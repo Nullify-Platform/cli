@@ -551,3 +551,24 @@ func TestMCPRemoteClientRefusesHostsOutsideNullify(t *testing.T) {
 		require.Error(t, err, raw)
 	}
 }
+
+func TestMCPRelayClientUsesTheTokenInTheEnvironment(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("NULLIFY_MCP_TOKEN", " test-relay-token\n")
+
+	relay, err := newMCPRelayClient("https://mcp.nullify.ai/mcp")
+	require.NoError(t, err)
+	require.Equal(t, "test-relay-token", relay.StaticToken)
+
+	login, err := newMCPRemoteClient("https://mcp.nullify.ai/mcp")
+	require.NoError(t, err)
+	require.Empty(t, login.StaticToken)
+
+	_, err = newMCPRelayClient("https://mcp.example.com/mcp")
+	require.Error(t, err)
+
+	t.Setenv("NULLIFY_MCP_TOKEN", "")
+	relay, err = newMCPRelayClient("https://mcp.nullify.ai/mcp")
+	require.NoError(t, err)
+	require.Empty(t, relay.StaticToken)
+}

@@ -32,6 +32,12 @@ const (
 // server refused, as opposed to one that did not reach it.
 var errSignInRefused = errors.New("sign-in refused")
 
+// StaticTokenEnv names the environment variable that gives the relay a
+// fixed bearer token instead of a browser sign-in.
+const StaticTokenEnv = "NULLIFY_MCP_TOKEN"
+
+var errStaticTokenRefused = errors.New("the hosted Nullify MCP server refused the token in " + StaticTokenEnv + " (HTTP 401)")
+
 var oauthErrorCode = regexp.MustCompile(`^[a-z_]{1,64}$`)
 
 // Client holds the relay's sign-in to one hosted server. It never sends the
@@ -42,6 +48,9 @@ type Client struct {
 	// HTTP must not follow redirects.
 	HTTP  *http.Client
 	Store Store
+	// StaticToken, when set, is the only token sent to the server. The
+	// client then never signs in, refreshes or writes to Store.
+	StaticToken string
 	// OpenBrowser opens the sign-in page. The URL is also written to Prompt.
 	OpenBrowser func(string) error
 	// Prompt receives sign-in instructions. It must not be the MCP channel.
@@ -74,6 +83,13 @@ func (c *Client) now() time.Time {
 // again when the stored token is expired or is refused, the token that the
 // server answered with HTTP 401.
 func (c *Client) Token(ctx context.Context, refused string) (string, error) {
+	if c.StaticToken != "" {
+		if c.StaticToken == refused {
+			return "", errStaticTokenRefused
+		}
+		return c.StaticToken, nil
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 

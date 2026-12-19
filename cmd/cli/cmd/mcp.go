@@ -40,7 +40,8 @@ var mcpServeCmd = &cobra.Command{
 		"The selfhosted and selfhosted-write tool sets operate a self-hosted install through your kubeconfig and need no login: " +
 		"selfhosted reads it, and selfhosted-write also plans and applies changes such as an upgrade or a backup. " +
 		"With --remote it runs no tools itself: it relays to the hosted Nullify MCP server, for AI tools that start MCP servers only over stdio. " +
-		"The relay signs in to the hosted server in your browser as its own OAuth client ('nullify mcp login'), not with your 'nullify auth login' session.",
+		"The relay signs in to the hosted server in your browser as its own OAuth client ('nullify mcp login'), not with your 'nullify auth login' session. " +
+		"For automation, set NULLIFY_MCP_TOKEN to a token for the hosted server: the relay then sends only that token and never signs in or stores it.",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
 
@@ -404,7 +405,7 @@ var mcpLoginCmd = &cobra.Command{
 // serveRemoteRelay relays stdio to the hosted MCP server. Stdout carries
 // only MCP messages; sign-in prompts and relay errors go to stderr.
 func serveRemoteRelay(ctx context.Context, remoteURL string) error {
-	client, err := newMCPRemoteClient(remoteURL)
+	client, err := newMCPRelayClient(remoteURL)
 	if err != nil {
 		return err
 	}
@@ -413,6 +414,17 @@ func serveRemoteRelay(ctx context.Context, remoteURL string) error {
 		return fmt.Errorf("MCP relay error: %w", err)
 	}
 	return nil
+}
+
+// newMCPRelayClient is the relay's client: it uses the token in
+// NULLIFY_MCP_TOKEN, when set, instead of a browser sign-in.
+func newMCPRelayClient(remoteURL string) (*mcpremote.Client, error) {
+	client, err := newMCPRemoteClient(remoteURL)
+	if err != nil {
+		return nil, err
+	}
+	client.StaticToken = strings.TrimSpace(os.Getenv(mcpremote.StaticTokenEnv))
+	return client, nil
 }
 
 func newMCPRemoteClient(remoteURL string) (*mcpremote.Client, error) {
