@@ -39,6 +39,7 @@ type LicenseStatus struct {
 	InstallID         string     `json:"installId,omitempty"`
 	Connectivity      string     `json:"connectivity"`
 	Region            string     `json:"region,omitempty"`
+	AISource          string     `json:"aiSource,omitempty"`
 	State             string     `json:"state"`
 	NotBefore         *time.Time `json:"notBefore,omitempty"`
 	ExpiresAt         *time.Time `json:"expiresAt,omitempty"`
@@ -87,6 +88,7 @@ func evaluateLicenseClaims(claims LicenseClaims, hasCredential bool, now time.Ti
 		InstallID:     claims.InstallID,
 		Connectivity:  string(p.EffectiveConnectivity()),
 		Region:        p.Region,
+		AISource:      string(p.AISource),
 		GraceDays:     graceDays,
 		State:         licenseStateUnknown,
 	}
@@ -205,6 +207,11 @@ func printLicenseStatus(w io.Writer, st LicenseStatus, now time.Time) error {
 	}
 	if st.Region != "" {
 		if err := line("Region:       %s", st.Region); err != nil {
+			return err
+		}
+	}
+	if st.AISource != "" {
+		if err := line("AI:           %s", st.AISource); err != nil {
 			return err
 		}
 	}

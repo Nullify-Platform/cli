@@ -569,7 +569,7 @@ func (s *settings) installedChart(cmd *cobra.Command, k *kube) (chartSource, fun
 		return chart, cleanup, nil
 	}
 
-	bundle, claims, err := s.installedLicense(ctx, k)
+	bundle, claims, _, err := s.installedLicense(ctx, k)
 	if err != nil {
 		chart, err := resolveInstalledChart(ctx, k, "", "")
 		if err != nil {
@@ -582,32 +582,6 @@ func (s *settings) installedChart(cmd *cobra.Command, k *kube) (chartSource, fun
 		return chartSource{}, nil, fmt.Errorf("read the chart version of release %s: %w", k.release, err)
 	}
 	return s.chartOfVersion(cmd, &installLicenseFile{bundle: bundle, claims: claims}, metadata.Version)
-}
-
-// installedLicense returns the licence of --license, else of the licence
-// Secret. A --license file without a credential uses the credential of the
-// licence Secret.
-func (s *settings) installedLicense(ctx context.Context, k *kube) (LicenseBundle, LicenseClaims, error) {
-	raw, err := licenseFile(ctx, s.g.license, k)
-	if err != nil {
-		return LicenseBundle{}, LicenseClaims{}, err
-	}
-	bundle, err := parseLicenseBundle(raw)
-	if err != nil {
-		return LicenseBundle{}, LicenseClaims{}, err
-	}
-	claims, err := bundle.claims()
-	if err != nil {
-		return LicenseBundle{}, LicenseClaims{}, err
-	}
-	if bundle.Credential == "" && s.g.license != "" {
-		if raw, err := licenseFile(ctx, "", k); err == nil {
-			if installed, err := parseLicenseBundle(raw); err == nil {
-				bundle.Credential = installed.Credential
-			}
-		}
-	}
-	return bundle, claims, nil
 }
 
 // chartOfVersion returns the signed chart of version, or of the newest
@@ -655,7 +629,7 @@ func (s *settings) chartWithoutRelease(cmd *cobra.Command, k *kube, version stri
 		return chartSource{ref: private}, cleanup, err
 	}
 
-	bundle, claims, err := s.installedLicense(cmd.Context(), k)
+	bundle, claims, _, err := s.installedLicense(cmd.Context(), k)
 	if err != nil {
 		return chartSource{}, nil, fmt.Errorf("%w: release %s is not installed and this machine has no chart %s. Pass --license with your licence file to download it, or --chart with the chart archive of the release",
 			ErrNoChart, k.release, version)

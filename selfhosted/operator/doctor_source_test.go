@@ -226,6 +226,51 @@ func TestLicenseResult(t *testing.T) {
 	}
 }
 
+func TestLicenseResultIntegrityFixByProfile(t *testing.T) {
+	now := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	summary := LicenseSummary{
+		ID:               "lic-1",
+		Customer:         "acme",
+		InstallID:        "install-a",
+		NotBefore:        now.AddDate(-1, 0, 0),
+		ExpiresAt:        now.AddDate(1, 0, 0),
+		IntegrityChecked: true,
+		IntegrityNote:    "licence state verification failed",
+	}
+
+	tests := []struct {
+		name           string
+		billingMode    string
+		wantFix        string
+		wantNotContain string
+	}{
+		{
+			name:        "connected install includes usage report hint",
+			billingMode: "local",
+			wantFix:     "ask Nullify for a new licence of this install, run nullify selfhosted license install <license.json> --apply, then let the next usage report reach Nullify",
+		},
+		{
+			name:           "air-gapped install omits usage report hint",
+			billingMode:    "offline",
+			wantFix:        "ask Nullify for a new licence of this install, run nullify selfhosted license install <license.json> --apply",
+			wantNotContain: "then let the next usage report reach Nullify",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			values := &chartValues{facts: chartFacts{BillingMode: tt.billingMode}}
+			got := licenseResultFor(summary, nil, "install-a", now, values.InstallProfile())
+
+			require.Equal(t, statusFail, got.status)
+			require.Equal(t, tt.wantFix, got.fix)
+			if tt.wantNotContain != "" {
+				require.NotContains(t, got.fix, tt.wantNotContain)
+			}
+		})
+	}
+}
+
 func TestCheckLicense(t *testing.T) {
 	tests := []struct {
 		name       string

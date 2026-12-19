@@ -55,7 +55,18 @@ func updateCheckCommand(s *settings) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			result := UpdateCheck{Installed: strings.TrimPrefix(installed, "v")}
 			var index *release.Index
-			if offline || !s.installProfile().CanCallDistribution() {
+			useCache := offline || !s.installProfile().CanCallDistribution()
+			var ch *release.Channel
+			if !useCache {
+				var err error
+				ch, err = s.installChannel(cmd)
+				if errors.Is(err, errAirgapped) {
+					useCache = true
+				} else if err != nil {
+					return err
+				}
+			}
+			if useCache {
 				keys, err := s.releaseKeys()
 				if err != nil {
 					return err
@@ -69,10 +80,6 @@ func updateCheckCommand(s *settings) *cobra.Command {
 				}
 				result.Source = "cache"
 			} else {
-				ch, err := s.installChannel(cmd)
-				if err != nil {
-					return err
-				}
 				releases, err := ch.Check(cmd.Context())
 				if err != nil {
 					return err
@@ -185,7 +192,7 @@ func updateNotesCommand(s *settings) *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			from, to = strings.TrimPrefix(from, "v"), strings.TrimPrefix(to, "v")
-			offline = offline || !s.installProfile().CanCallDistribution()
+			useCache := offline || !s.installProfile().CanCallDistribution()
 			keys, err := s.releaseKeys()
 			if err != nil {
 				return err
@@ -197,14 +204,19 @@ func updateNotesCommand(s *settings) *cobra.Command {
 
 			var ch *release.Channel
 			var index *release.Index
-			if offline {
+			if !useCache {
+				ch, err = s.installChannel(cmd)
+				if errors.Is(err, errAirgapped) {
+					useCache = true
+				} else if err != nil {
+					return err
+				}
+			}
+			if useCache {
 				if index, err = cache.Index(keys, s.now()); err != nil {
 					return fmt.Errorf("read the cached release index: %w", err)
 				}
 			} else {
-				if ch, err = s.installChannel(cmd); err != nil {
-					return err
-				}
 				releases, err := ch.Check(cmd.Context())
 				if err != nil {
 					return err

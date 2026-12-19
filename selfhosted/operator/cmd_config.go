@@ -71,7 +71,7 @@ func configInitCommand(s *settings) *cobra.Command {
 			if err := valuesInit(newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr()), cmd.OutOrStdout(), a); err != nil {
 				return err
 			}
-			if a.postgresMode == "internal" && a.postgresStorageGuess {
+			if a.usesInternalPostgres() && a.postgresStorageGuess {
 				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "NOTE: "+postgresSizeNote)
 			}
 			return nil

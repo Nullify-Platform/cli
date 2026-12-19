@@ -635,7 +635,7 @@ func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, 
 		}
 	}
 
-	if a.postgresMode == "internal" {
+	if a.usesInternalPostgres() {
 		size, err := r.k.postgresStorage(ctx)
 		if err != nil && r.releaseExists {
 			return nil, err
@@ -864,8 +864,8 @@ func (r *setupRun) summary() {
 		r.say("\nRepositories: %s", repositoriesText(values))
 	}
 	r.sayOutbound()
-	r.say("\nData: PostgreSQL %s, object store %s, AI %s.", dataPlace(string(values.PostgresMode()), values.PostgreSQL.External.Host),
-		dataPlace(values.ObjectStore.Mode, hostOf(values.facts.Blob.Endpoint)), aiText(values))
+	r.say("\nData: PostgreSQL %s, object store %s, AI %s.", dataPlace(values.UsesExternalPostgres(), values.PostgreSQL.External.Host),
+		dataPlace(values.ObjectStore.Mode == "external", hostOf(values.facts.Blob.Endpoint)), aiText(values))
 	if r.a.managedCloud() && (!values.UsesExternalPostgres() || values.ObjectStore.Mode != "external") {
 		r.say("  For a trial only: data in the cluster is lost with its volumes, and a later move to your cloud database or buckets is a manual copy.")
 	}
@@ -907,9 +907,9 @@ func backupAdvice(postgresMode PostgresMode) string {
 	return "Use the snapshots of your database service."
 }
 
-func dataPlace(mode, host string) string {
+func dataPlace(external bool, host string) string {
 	switch {
-	case mode != "external":
+	case !external:
 		return "runs in the cluster"
 	case host == "":
 		return "is yours (managed)"

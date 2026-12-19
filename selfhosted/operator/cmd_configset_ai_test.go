@@ -74,6 +74,18 @@ func TestAIChangeReadsTheRelease(t *testing.T) {
 			args: []string{"--ai-providers", "fireworks"}, wantErr: "Use --ai-providers nullify"},
 		{name: "own providers and another AI mode", release: `{"platform":"eks","ai":{"mode":"nullifyGateway"}}`,
 			args: []string{"--ai-providers", "fireworks"}, changes: []string{"ai.mode=byo"}},
+		{name: "offline billing refuses direct cloud providers", release: `{"platform":"eks","billing":{"mode":"offline"}}`,
+			args: []string{"--ai-providers", "fireworks"}, wantErr: "the airgapped profile reaches only an in-network gateway"},
+		{name: "offline billing allows in-network gateway", release: `{"platform":"eks","billing":{"mode":"offline"}}`,
+			args: []string{"--ai-providers", "openaiCompatible", "--ai-base-url", "https://ai.internal", "--ai-model", "sonnet-5.5:3:15"}},
+		{name: "advanced airGapped refuses direct cloud providers", release: `{"platform":"eks","advanced":{"airGapped":true}}`,
+			args: []string{"--ai-providers", "fireworks"}, wantErr: "the airgapped profile reaches only an in-network gateway"},
+		{name: "customerGateway refuses direct cloud providers", release: `{"platform":"eks","ai":{"mode":"customerGateway"}}`,
+			args: []string{"--ai-providers", "fireworks"}, wantErr: "ai.mode=customerGateway"},
+		{name: "customerGateway allows openaiCompatible", release: `{"platform":"eks","ai":{"mode":"customerGateway"}}`,
+			args: []string{"--ai-providers", "openaiCompatible", "--ai-base-url", "https://ai.internal", "--ai-model", "sonnet-5.5:3:15"}},
+		{name: "customerGateway allows own providers when ai.mode changes", release: `{"platform":"eks","ai":{"mode":"customerGateway"}}`,
+			args: []string{"--ai-providers", "fireworks"}, changes: []string{"ai.mode=byo"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, []response{{match: "helm * get values nullify --all --output json", out: tt.release}})

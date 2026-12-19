@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/nullify-platform/cli/selfhosted/release"
 )
 
 // TestPullSecretRefreshWithARenewalFile checks that a renewal file, which has
@@ -36,4 +38,143 @@ func TestPullSecretRefreshWithARenewalFile(t *testing.T) {
 
 	require.ErrorIs(t, err, ErrLicenseInvalid)
 	require.ErrorContains(t, err, "the credential of the first licence file of this installation stays valid")
+}
+
+func TestUpgradeCheckRenewalCredential(t *testing.T) {
+	testHome(t)
+	installedFile := writeLicenseFile(t, LicenseClaims{ID: "lic-1", Region: "eu"})
+	installedRaw, err := os.ReadFile(installedFile)
+	require.NoError(t, err)
+	installedSecret := string(mustJSON(t, map[string]any{
+		"data": map[string]string{licenseSecretKey: base64.StdEncoding.EncodeToString(installedRaw)},
+	}))
+
+	renewalFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, Region: "eu"}, "")
+	wrongFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, Region: "eu"}, "wrong-credential")
+
+	tests := []struct {
+		name           string
+		license        string
+		wantErr        error
+		wantSecretRead bool
+	}{
+		{
+			name:           "upgrade --check inherits cluster Secret credential for renewal file",
+			license:        renewalFile,
+			wantSecretRead: true,
+		},
+		{
+			name:           "upgrade --check fails with wrong non-empty --license credential",
+			license:        wrongFile,
+			wantErr:        release.ErrUnauthorized,
+			wantSecretRead: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newReleaseFixture(t)
+			calls := fakeTools(t, []response{
+				{match: "helm*list*", out: "[]"},
+				{match: "kubectl*get configmap nullify-operator*", out: factsVersion("1.2.0")},
+				{match: "kubectl * get secret nullify-license * -o json", out: installedSecret},
+			})
+
+			_, _, err := runSelfhosted(t, f.options(), "upgrade", "--check", "--kube-context", "c", "--license", tt.license, "--dist-url", f.server.URL)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantSecretRead, hasLoggedCall(t, calls, "get secret nullify-license"))
+			require.Equal(t, 1, f.requests["releases"])
+		})
+	}
+}
+
+func TestRegistryStatusClusterLicenseAndRenewal(t *testing.T) {
+	connectedFile := writeLicenseFile(t, LicenseClaims{ID: "lic-1", Region: "eu"})
+	connectedRaw, err := os.ReadFile(connectedFile)
+	require.NoError(t, err)
+
+	airgappedFile := writeLicenseFile(t, LicenseClaims{
+		ID:         "lic-air",
+		Region:     "eu",
+		Deployment: &LicenseDeployment{Connectivity: "airgapped"},
+	})
+	airgappedRaw, err := os.ReadFile(airgappedFile)
+	require.NoError(t, err)
+
+	renewalFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, Region: "eu"}, "")
+	wrongFile, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, Region: "eu"}, "wrong-credential")
+
+	secretOf := func(raw []byte) string {
+		return string(mustJSON(t, map[string]any{
+			"data": map[string]string{licenseSecretKey: base64.StdEncoding.EncodeToString(raw)},
+		}))
+	}
+
+	tests := []struct {
+		name           string
+		secretOut      string
+		licenseFlag    string
+		wantErr        error
+		wantContains   []string
+		wantTokenCalls int
+		wantSecretRead bool
+	}{
+		{
+			name:           "fresh air-gapped cluster skips registry login without calling distribution",
+			secretOut:      secretOf(airgappedRaw),
+			wantContains:   []string{"SKIP", "registry login", "the install is air-gapped"},
+			wantTokenCalls: 0,
+			wantSecretRead: true,
+		},
+		{
+			name:           "fresh connected cluster checks registry login using cluster Secret",
+			secretOut:      secretOf(connectedRaw),
+			wantContains:   []string{"PASS", "registry login"},
+			wantTokenCalls: 1,
+			wantSecretRead: true,
+		},
+		{
+			name:           "connected cluster with renewal file inherits cluster Secret credential",
+			secretOut:      secretOf(connectedRaw),
+			licenseFlag:    renewalFile,
+			wantContains:   []string{"PASS", "registry login"},
+			wantTokenCalls: 1,
+			wantSecretRead: true,
+		},
+		{
+			name:           "connected cluster with wrong non-empty --license credential fails without reading Secret",
+			secretOut:      secretOf(connectedRaw),
+			licenseFlag:    wrongFile,
+			wantErr:        ErrChecksFailed,
+			wantContains:   []string{"FAIL", "registry login"},
+			wantTokenCalls: 1,
+			wantSecretRead: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			f := newReleaseFixture(t)
+			calls := fakeTools(t, []response{
+				{match: "helm*list*", out: "[]"},
+				{match: "helm * get values nullify --all --output json", out: "{}"},
+				{match: "kubectl * get secret nullify-license * -o json", out: tt.secretOut},
+			})
+
+			args := []string{"registry", "status", "--kube-context", "c", "--dist-url", f.server.URL}
+			if tt.licenseFlag != "" {
+				args = append(args, "--license", tt.licenseFlag)
+			}
+			out, _, err := runSelfhosted(t, f.options(), args...)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			for _, want := range tt.wantContains {
+				require.Contains(t, out, want)
+			}
+			require.Equal(t, tt.wantTokenCalls, f.requests["token"])
+			require.Equal(t, tt.wantSecretRead, hasLoggedCall(t, calls, "get secret nullify-license"))
+		})
+	}
 }

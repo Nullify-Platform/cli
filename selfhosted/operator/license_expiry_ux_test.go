@@ -141,6 +141,53 @@ func TestPrintInstallStateLicenseExpiry(t *testing.T) {
 				"Licence sync: off. This install does not receive a renewal from Nullify: install each licence file with nullify selfhosted license install <license.json> --apply",
 			},
 		},
+		{
+			name: "air-gapped install prints offline usage report, offline update hint, and profile",
+			state: InstallState{
+				License: InstallLicense{
+					State: "active", ID: "lic-air", Customer: "acme", Plan: "enterprise",
+					ExpiresAt: at(now.AddDate(0, 0, 90)), Connectivity: "airgapped", Region: "eu", AISource: "byok",
+				},
+				Modes: InstallModes{Billing: "offline", AI: "customerGateway"},
+			},
+			wantContains: []string{
+				"Profile:      region eu, airgapped, AI byok",
+				"Usage report: offline (export with nullify selfhosted license usage export)",
+				"Update:       offline (import offline bundles with nullify selfhosted bundle import and check with nullify selfhosted update check)",
+			},
+			wantNotContain: []string{
+				"0 pending days",
+				"unknown (no usage report acknowledgement yet)",
+			},
+		},
+		{
+			name: "air-gapped install inferred from offline billing shows profile and offline hints",
+			state: InstallState{
+				License: InstallLicense{State: "active", ID: "lic-air-2", Customer: "acme", Plan: "enterprise"},
+				Modes:   InstallModes{Billing: "offline", AI: "byo"},
+			},
+			wantContains: []string{
+				"Profile:      region -, airgapped, AI byok",
+				"Usage report: offline (export with nullify selfhosted license usage export)",
+				"Update:       offline (import offline bundles with nullify selfhosted bundle import and check with nullify selfhosted update check)",
+			},
+			wantNotContain: []string{
+				"0 pending days",
+				"unknown (no usage report acknowledgement yet)",
+			},
+		},
+		{
+			name: "connected install without acknowledgement keeps pending days and unknown update",
+			state: InstallState{
+				License: InstallLicense{State: "active", ID: "lic-conn", Customer: "acme", Plan: "enterprise", Connectivity: "connected"},
+				Modes:   InstallModes{Billing: "local", AI: "byo"},
+			},
+			wantContains: []string{
+				"Profile:      region -, connected, AI byok",
+				"Usage report: 0 pending days",
+				"Update:       unknown (no usage report acknowledgement yet)",
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -315,6 +362,7 @@ func TestLicenseShowAndStatus(t *testing.T) {
 		wantState          string
 		wantHumanState     string
 		wantConnectivity   string
+		wantAISource       string
 		wantDaysExpiry     int
 		wantDaysGraceEnd   int
 		wantTextContains   []string
@@ -543,6 +591,49 @@ func TestLicenseShowAndStatus(t *testing.T) {
 				"Grace ends:   2026-12-27 (5 days left)",
 				"WARNING: licence expired on 2026-12-13 and runs in grace until 2026-12-27 (5 days left)",
 			},
+			wantTextNotContain: []string{"AI:"},
+		},
+		{
+			name: "BYOK AI source printed in status text and JSON",
+			claims: LicenseClaims{
+				ID: "lic-byok", Customer: "acme", InstallID: "install-a", Plan: "enterprise",
+				NotBefore: now.AddDate(-1, 0, 0), ExpiresAt: now.AddDate(0, 0, 90), GraceDays: 14,
+				Connectivity: "connected", Region: "eu", AISource: "byok",
+			},
+			wantState:        licenseStateActive,
+			wantHumanState:   "State:        active",
+			wantConnectivity: "connected",
+			wantAISource:     "byok",
+			wantDaysExpiry:   90,
+			wantDaysGraceEnd: 104,
+			wantTextContains: []string{
+				"Connectivity: connected",
+				"Region:       eu",
+				"AI:           byok",
+			},
+		},
+		{
+			name: "Nullify gateway AI source printed in status text and JSON",
+			claims: LicenseClaims{
+				ID: "lic-gw", Customer: "acme", InstallID: "install-a", Plan: "enterprise",
+				NotBefore: now.AddDate(-1, 0, 0), ExpiresAt: now.AddDate(0, 0, 90), GraceDays: 14,
+				Deployment: func() *LicenseDeployment {
+					d := &LicenseDeployment{Connectivity: "connected", Region: "us"}
+					d.AI.Source = "nullify-gateway"
+					return d
+				}(),
+			},
+			wantState:        licenseStateActive,
+			wantHumanState:   "State:        active",
+			wantConnectivity: "connected",
+			wantAISource:     "nullify-gateway",
+			wantDaysExpiry:   90,
+			wantDaysGraceEnd: 104,
+			wantTextContains: []string{
+				"Connectivity: connected",
+				"Region:       us",
+				"AI:           nullify-gateway",
+			},
 		},
 	}
 	for _, tt := range tests {
@@ -615,6 +706,7 @@ func TestLicenseShowAndStatus(t *testing.T) {
 			require.Equal(t, tt.claims.ID, statusData.ID)
 			require.Equal(t, tt.wantState, statusData.State)
 			require.Equal(t, tt.wantConnectivity, statusData.Connectivity)
+			require.Equal(t, tt.wantAISource, statusData.AISource)
 			require.Equal(t, tt.wantDaysExpiry, statusData.DaysUntilExpiry)
 			require.Equal(t, tt.wantDaysGraceEnd, statusData.DaysUntilGraceEnd)
 			require.GreaterOrEqual(t, statusData.GraceDays, 0)

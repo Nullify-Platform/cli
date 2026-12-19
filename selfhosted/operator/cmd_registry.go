@@ -96,22 +96,29 @@ func registryStatusCommand(s *settings) *cobra.Command {
 			r := &report{out: cmd.OutOrStdout(), table: true}
 			defer r.flush()
 
-			switch {
-			case s.installProfile().IsAirgapped():
+			k, kubeErr := s.kube(cmd)
+			if s.installProfile().IsAirgapped() {
 				r.skip("registry login", "the install is air-gapped")
-			case s.g.license == "":
-				r.skip("registry login", "no --license and no licence in the install profile")
-			default:
-				if token, err := s.registryToken(cmd.Context(), nil); err != nil {
+			} else {
+				lic, claims, p, err := s.installedLicense(cmd.Context(), k)
+				switch {
+				case err != nil && s.g.license == "" && s.installLicense == nil && !errors.Is(err, ErrLicenseInvalid):
+					r.skip("registry login", "no --license, no licence in the install profile and no readable cluster licence Secret")
+				case err != nil:
 					r.add(checkResult{check: "registry login", status: statusFail, detail: err.Error(), fix: distributionFix(err)})
-				} else {
-					r.pass("registry login", token.Registry+" until "+token.ExpiresAt.UTC().Format(time.RFC3339))
+				case p.IsAirgapped():
+					r.skip("registry login", "the install is air-gapped")
+				default:
+					if token, err := s.registryTokenFor(cmd.Context(), lic, claims); err != nil {
+						r.add(checkResult{check: "registry login", status: statusFail, detail: err.Error(), fix: distributionFix(err)})
+					} else {
+						r.pass("registry login", token.Registry+" until "+token.ExpiresAt.UTC().Format(time.RFC3339))
+					}
 				}
 			}
 
-			k, err := s.kube(cmd)
-			if err != nil {
-				r.skip("image pull credentials", err.Error())
+			if kubeErr != nil {
+				r.skip("image pull credentials", kubeErr.Error())
 				return r.result()
 			}
 			values, _, err := installedValues(cmd.Context(), k)
@@ -250,28 +257,14 @@ func (s *settings) writePullSecrets(ctx context.Context, k *kube, values *chartV
 // renewal file of --license has no credential, so the credential of the
 // licence Secret is used with it.
 func (s *settings) registryToken(ctx context.Context, k *kube) (release.RegistryToken, error) {
-	var lic LicenseBundle
-	var claims LicenseClaims
-	var err error
-	switch {
-	case s.g.license != "":
-		lic, claims, err = s.licenseClaims()
-		if err == nil && lic.Credential == "" && k != nil {
-			var installed LicenseBundle
-			if installed, err = licenseSecretBundle(ctx, k); err == nil {
-				lic.Credential = installed.Credential
-			}
-		}
-	case k != nil:
-		if lic, err = licenseSecretBundle(ctx, k); err == nil {
-			claims, err = lic.claims()
-		}
-	default:
-		err = fmt.Errorf("%w: pass --license %s or add it to the install profile", ErrInvalidOption, LicenseFileName)
-	}
+	lic, claims, _, err := s.installedLicense(ctx, k)
 	if err != nil {
 		return release.RegistryToken{}, err
 	}
+	return s.registryTokenFor(ctx, lic, claims)
+}
+
+func (s *settings) registryTokenFor(ctx context.Context, lic LicenseBundle, claims LicenseClaims) (release.RegistryToken, error) {
 	client, err := s.distributionClient(lic, claims)
 	if err != nil {
 		return release.RegistryToken{}, err

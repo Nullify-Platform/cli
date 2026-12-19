@@ -178,6 +178,7 @@ func printInstallStateAt(w io.Writer, state *InstallState, now time.Time) error 
 	if label, warning := installLicenseWarning(lic, now); warning != "" {
 		line("              %s: %s", label, warning)
 	}
+	p := InstallProfileFromState(state)
 	const licenseSyncOff = "off. This install does not receive a renewal from Nullify: install each licence file with " + licenseInstallHint
 	switch {
 	case state.LicenseSync != nil:
@@ -186,11 +187,11 @@ func printInstallStateAt(w io.Writer, state *InstallState, now time.Time) error 
 			sync = licenseSyncOff
 		}
 		line("Licence sync: %s", sync)
-	case InstallProfileFromState(state).IsAirgapped():
+	case p.IsAirgapped():
 		line("Licence sync: %s", licenseSyncOff)
 	}
-	if lic.Region != "" || lic.Connectivity != "" {
-		line("Profile:      region %s, %s, AI %s", firstNonEmpty(lic.Region, "-"), firstNonEmpty(lic.Connectivity, "-"), firstNonEmpty(lic.AISource, "-"))
+	if p.Region != "" || p.Connectivity != "" || p.AISource != "" {
+		line("Profile:      region %s, %s, AI %s", firstNonEmpty(p.Region, "-"), firstNonEmpty(string(p.Connectivity), "-"), firstNonEmpty(string(p.AISource), "-"))
 	}
 	line("Modes:        billing %s, AI %s", state.Modes.Billing, state.Modes.AI)
 	for _, limit := range state.Limits {
@@ -204,12 +205,17 @@ func printInstallStateAt(w io.Writer, state *InstallState, now time.Time) error 
 		}
 		line("Limit:        %s %s of %s%s%s", limit.Name, used, max, overLimit(limit), suffix(limit.Error))
 	}
-	report := fmt.Sprintf("%d pending days", state.UsageReport.PendingDays)
-	if state.UsageReport.LastAcknowledgedAt != nil {
-		report = "last acknowledged " + state.UsageReport.LastAcknowledgedAt.UTC().Format(time.RFC3339) + ", " + report
-	}
-	if due := state.UsageReport.OverdueAt; due != nil {
-		report += ", due " + due.UTC().Format(time.RFC3339)
+	var report string
+	if p.IsAirgapped() && state.UsageReport.LastAcknowledgedAt == nil && state.UsageReport.PendingDays == 0 && state.UsageReport.OverdueAt == nil && state.UsageReport.Error == "" {
+		report = "offline (export with nullify selfhosted license usage export)"
+	} else {
+		report = fmt.Sprintf("%d pending days", state.UsageReport.PendingDays)
+		if state.UsageReport.LastAcknowledgedAt != nil {
+			report = "last acknowledged " + state.UsageReport.LastAcknowledgedAt.UTC().Format(time.RFC3339) + ", " + report
+		}
+		if due := state.UsageReport.OverdueAt; due != nil {
+			report += ", due " + due.UTC().Format(time.RFC3339)
+		}
 	}
 	line("Usage report: %s%s", report, suffix(state.UsageReport.Error))
 	if warning := usageReportWarning(state.UsageReport, now); warning != "" {
@@ -221,6 +227,8 @@ func printInstallStateAt(w io.Writer, state *InstallState, now time.Time) error 
 		update = fmt.Sprintf("UNSUPPORTED: older than %s; upgrade to %s", state.Update.MinSupportedVersion, state.Update.LatestVersion)
 	case state.Update.Available:
 		update = "update available: " + state.Update.LatestVersion
+	case state.Update.LatestVersion == "" && p.IsAirgapped():
+		update = "offline (import offline bundles with nullify selfhosted bundle import and check with nullify selfhosted update check)"
 	case state.Update.LatestVersion == "":
 		update = "unknown (no usage report acknowledgement yet)"
 	}

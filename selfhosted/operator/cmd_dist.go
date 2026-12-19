@@ -228,23 +228,82 @@ func (s *settings) channelWith(ctx context.Context, allowConnectedDownload bool)
 	return ch, claims, err
 }
 
-// installChannel returns the release channel of the licence of --license or
-// of the install profile, else of the licence Secret of the release, which
-// the CLI reads with the kube access of the operator. An operator on a new
-// machine then needs no local copy of the licence. The licence of the Secret
-// gets the same checks as a --license file.
-func (s *settings) installChannel(cmd *cobra.Command) (*release.Channel, error) {
+// installedLicense returns the effective licence bundle, claims and install
+// profile: --license (or the install profile licence) first, else the licence
+// Secret of the release when k is not nil. When a local licence file is a
+// renewal (no credential) for a connected profile and k is not nil, it
+// inherits the credential of the cluster licence Secret without overriding a
+// non-empty local credential.
+func (s *settings) installedLicense(ctx context.Context, k *kube) (LicenseBundle, LicenseClaims, InstallProfile, error) {
 	if s.installLicense != nil || s.g.license != "" {
-		ch, _, err := s.channel(cmd.Context())
-		return ch, err
+		bundle, claims, err := s.licenseClaims()
+		if err != nil {
+			return LicenseBundle{}, LicenseClaims{}, InstallProfile{}, err
+		}
+		p := s.installProfileFor(claims)
+		if bundle.Credential == "" && k != nil && p.CanCallDistribution() {
+			if installed, err := licenseSecretBundle(ctx, k); err == nil && installed.Credential != "" {
+				bundle.Credential = installed.Credential
+			}
+		}
+		return bundle, claims, p, nil
 	}
-	bundle, err := installedLicenseBundle(cmd, s)
+	if k == nil {
+		return LicenseBundle{}, LicenseClaims{}, s.installProfile(), fmt.Errorf("%w: pass --license %s or add it to the install profile (nullify selfhosted install add)", ErrInvalidOption, LicenseFileName)
+	}
+	bundle, err := licenseSecretBundle(ctx, k)
 	if err != nil {
-		return nil, fmt.Errorf("%w: pass --license %s, add it to the install profile (nullify selfhosted install add), or give the kube context of the install so that the CLI reads its licence Secret: %w", ErrInvalidOption, LicenseFileName, err)
+		return LicenseBundle{}, LicenseClaims{}, s.installProfile(), err
 	}
 	claims, err := bundle.claims()
 	if err != nil {
-		return nil, fmt.Errorf("read the licence in the licence Secret of the release: %w", err)
+		return LicenseBundle{}, LicenseClaims{}, s.installProfile(), fmt.Errorf("read the licence in the licence Secret of the release: %w", err)
+	}
+	return bundle, claims, s.installProfileFor(claims), nil
+}
+
+// installLicenseForCommand resolves the effective licence bundle, claims and
+// install profile for a command that may read the cluster licence Secret.
+func (s *settings) installLicenseForCommand(cmd *cobra.Command) (LicenseBundle, LicenseClaims, InstallProfile, error) {
+	if s.installLicense != nil || s.g.license != "" {
+		bundle, claims, err := s.licenseClaims()
+		if err != nil {
+			return LicenseBundle{}, LicenseClaims{}, InstallProfile{}, err
+		}
+		p := s.installProfileFor(claims)
+		if bundle.Credential == "" && p.CanCallDistribution() {
+			if k, err := s.kube(cmd); err == nil {
+				if installed, err := licenseSecretBundle(cmd.Context(), k); err == nil && installed.Credential != "" {
+					bundle.Credential = installed.Credential
+				}
+			}
+		}
+		return bundle, claims, p, nil
+	}
+
+	k, err := s.kube(cmd)
+	if err != nil {
+		return LicenseBundle{}, LicenseClaims{}, s.installProfile(), fmt.Errorf("%w: pass --license %s, add it to the install profile (nullify selfhosted install add), or give the kube context of the install so that the CLI reads its licence Secret: %w", ErrInvalidOption, LicenseFileName, err)
+	}
+	bundle, claims, p, err := s.installedLicense(cmd.Context(), k)
+	if err != nil {
+		if errors.Is(err, ErrLicenseInvalid) {
+			return LicenseBundle{}, LicenseClaims{}, p, err
+		}
+		return LicenseBundle{}, LicenseClaims{}, p, fmt.Errorf("%w: pass --license %s, add it to the install profile (nullify selfhosted install add), or give the kube context of the install so that the CLI reads its licence Secret: %w", ErrInvalidOption, LicenseFileName, err)
+	}
+	return bundle, claims, p, nil
+}
+
+// installChannel returns the release channel of the licence of --license or
+// of the install profile, else of the licence Secret of the release, which
+// the CLI reads with the kube access of the operator. An operator on a new
+// machine then needs no local copy of the licence. A renewal file without a
+// credential inherits the credential of the cluster licence Secret.
+func (s *settings) installChannel(cmd *cobra.Command) (*release.Channel, error) {
+	bundle, claims, _, err := s.installLicenseForCommand(cmd)
+	if err != nil {
+		return nil, err
 	}
 	return s.channelFor(cmd.Context(), bundle, claims)
 }

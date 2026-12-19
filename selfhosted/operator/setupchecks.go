@@ -561,7 +561,7 @@ func (c *setupCheck) checkPostgres(ctx context.Context, r *report) {
 		r.notChecked(check, notTestedFromValues, notTestedFix)
 		return
 	}
-	if c.a == nil || !c.a.external(c.a.postgresMode) {
+	if c.a == nil || !c.a.usesExternalPostgres() {
 		r.skip(check, "in the cluster")
 		return
 	}

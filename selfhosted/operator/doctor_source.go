@@ -340,7 +340,7 @@ func checkInstalledLicense(ctx context.Context, k *kube, values *chartValues, r 
 		err = fmt.Errorf("%w: %w", ErrLicenseInvalid, err)
 	}
 	if err != nil {
-		r.add(licenseResult(LicenseSummary{}, err, installID, time.Now()))
+		r.add(licenseResultFor(LicenseSummary{}, err, installID, time.Now(), values.InstallProfile()))
 		return LicenseSummary{}, false
 	}
 	claims, claimsErr := (LicenseBundle{License: signed}).claims()
@@ -363,7 +363,7 @@ func checkInstalledLicense(ctx context.Context, k *kube, values *chartValues, r 
 			summary.GraceEndsAt = claims.ExpiresAt.AddDate(0, 0, graceDays)
 		}
 	}
-	result := licenseResult(summary, err, installID, time.Now())
+	result := licenseResultFor(summary, err, installID, time.Now(), values.InstallProfile())
 	r.add(result)
 	return summary, result.status != statusFail
 }
@@ -397,6 +397,10 @@ func deploymentOf(values *chartValues) Deployment {
 }
 
 func licenseResult(lic LicenseSummary, err error, installID string, now time.Time) checkResult {
+	return licenseResultFor(lic, err, installID, now, InstallProfile{})
+}
+
+func licenseResultFor(lic LicenseSummary, err error, installID string, now time.Time, profile InstallProfile) checkResult {
 	switch {
 	case errors.Is(err, ErrLicenseWrongInstall):
 		return checkResult{check: "license", status: statusFail, detail: fmt.Sprintf("%v; the install id of this release is %s", err, installID),
@@ -427,8 +431,12 @@ func licenseResult(lic LicenseSummary, err error, installID string, now time.Tim
 	case err != nil:
 		return licenseNotChecked(err.Error())
 	case lic.IntegrityChecked && lic.IntegrityNote != "":
+		fix := "ask Nullify for a new licence of this install, run " + licenseInstallHint
+		if !profile.IsAirgapped() {
+			fix += ", then let the next usage report reach Nullify"
+		}
 		return checkResult{check: "license", status: statusFail, detail: fmt.Sprintf("licence %s: %s. %s", lic.ID, lic.IntegrityNote, readOnlyInstall),
-			fix: "ask Nullify for a new licence of this install, run nullify selfhosted license install <license.json> --apply, then let the next usage report reach Nullify"}
+			fix: fix}
 	case !lic.NotBefore.IsZero() && now.Before(lic.NotBefore):
 		return checkResult{check: "license", status: statusFail, detail: fmt.Sprintf("licence %s starts on %s", lic.ID, lic.NotBefore.UTC().Format(time.RFC3339)), fix: "check the cluster clock and licence start date"}
 	case !lic.ExpiresAt.IsZero() && !now.Before(lic.ExpiresAt) && (lic.GraceEndsAt.IsZero() || !now.Before(lic.GraceEndsAt)):
