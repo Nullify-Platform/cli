@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nullify-platform/cli/internal/agentwire"
 )
 
 // ProtocolVersion is the major version of the nullify-daemon wire protocol.
@@ -78,6 +80,9 @@ const (
 	EventKindApprovalResponse = "approval_response"
 	EventKindExit             = "exit"
 )
+
+// AgentNullify is the agent label of the in-process Nullify agent.
+const AgentNullify = "nullify"
 
 // WireError carries a structured error code and message inside an envelope.
 type WireError struct {
@@ -318,6 +323,13 @@ type CreateSessionRequest struct {
 	PTY        bool              `json:"pty,omitempty"`
 	Cols       uint16            `json:"cols,omitempty"`
 	Rows       uint16            `json:"rows,omitempty"`
+	// RemoteID is the Nullify session id of a session that Nullify started.
+	RemoteID   string `json:"remoteId,omitempty"`
+	Title      string `json:"title,omitempty"`
+	Mode       string `json:"mode,omitempty"`
+	Model      string `json:"model,omitempty"`
+	OriginKind string `json:"originKind,omitempty"`
+	OriginID   string `json:"originId,omitempty"`
 }
 
 // PendingApproval describes an approval gate waiting on a user decision.
@@ -342,6 +354,26 @@ type SessionInfo struct {
 	UpdatedAt       time.Time        `json:"updatedAt"`
 	ViaGateway      bool             `json:"viaGateway,omitempty"`
 	PendingApproval *PendingApproval `json:"pendingApproval,omitempty"`
+
+	// RemoteID is the Nullify session id after the agent link opened the
+	// session, or the id of a session that Nullify started.
+	RemoteID    string           `json:"remoteId,omitempty"`
+	Title       string           `json:"title,omitempty"`
+	Mode        string           `json:"mode,omitempty"`
+	Model       string           `json:"model,omitempty"`
+	OriginKind  string           `json:"originKind,omitempty"`
+	OriginID    string           `json:"originId,omitempty"`
+	TokenSource string           `json:"tokenSource,omitempty"`
+	Requests    []PendingRequest `json:"requests,omitempty"`
+	// Controller is the user who took over the session; empty when the
+	// agent drives it.
+	Controller string `json:"controller,omitempty"`
+	// LinkAcked is the last ACP event that Nullify committed, "<epoch>:<seq>".
+	LinkAcked string `json:"linkAcked,omitempty"`
+	// LinkDenied is the reason Nullify refused to record the session.
+	LinkDenied string `json:"linkDenied,omitempty"`
+	// OutboundCancels are request cancels that the agent link has not sent.
+	OutboundCancels []agentwire.RequestCancel `json:"outboundCancels,omitempty"`
 }
 
 // ListSessionsResponse wraps the session list payload.
@@ -416,6 +448,8 @@ type JournalEvent struct {
 	Decision   string    `json:"decision,omitempty"`
 	Reason     string    `json:"reason,omitempty"`
 	ExitCode   *int      `json:"exitCode,omitempty"`
+	// Payload is the JSON payload of an ACP journal event.
+	Payload json.RawMessage `json:"payload,omitempty"`
 }
 
 // Reader reads newline-delimited JSON envelopes with a bounded line size.

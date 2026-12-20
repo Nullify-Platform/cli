@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 
@@ -224,6 +225,8 @@ func (j *Journal) Info() SessionInfo {
 		cp := *info.PendingApproval
 		info.PendingApproval = &cp
 	}
+	info.Requests = slices.Clone(info.Requests)
+	info.OutboundCancels = slices.Clone(info.OutboundCancels)
 	return info
 }
 
