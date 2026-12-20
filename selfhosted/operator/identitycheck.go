@@ -324,6 +324,9 @@ func identityProbeManifest(release string, account cloudAccount, values *chartVa
 		labels[key] = value
 	}
 	labels["app.kubernetes.io/component"] = "toolbox"
+	if labels["app.kubernetes.io/name"] == "nullify" && labels["nullify.io/job-class"] == "" {
+		labels["nullify.io/workload"] = "true"
+	}
 
 	env := []any{map[string]any{"name": "PREFLIGHT_CLOUD", "value": account.cloud}}
 	if region := values.facts.Blob.Region; account.cloud == "aws" && region != "" {
