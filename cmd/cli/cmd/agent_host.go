@@ -194,7 +194,7 @@ func runAgentStatus(cmd *cobra.Command, asJSON bool) error {
 	for _, e := range view.Enrolments {
 		_, _ = fmt.Fprintf(out, "%-28s host %s (%s), token valid until %s\n", e.Instance, e.HostID, e.Kind, e.ExpiresAt.Local().Format(time.RFC3339))
 	}
-	_, _ = fmt.Fprintf(out, "Sync level: %s (the stricter of this and the organization setting applies)\n", orDefault(cfg.SyncLevel, agentwire.SyncFull))
+	_, _ = fmt.Fprintf(out, "This host allows sync: %s (Nullify uses the stricter of this and the organization setting)\n", orDefault(cfg.SyncLevel, agentwire.SyncFull))
 	_, _ = fmt.Fprintf(out, "Allowed roots for remote starts: %s\n", rootsText(cfg.AllowedRoots))
 	_, _ = fmt.Fprintf(out, "Daemon: %s\n", view.Daemon)
 	for _, l := range view.Links {
