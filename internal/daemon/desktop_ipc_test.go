@@ -8,6 +8,11 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/nullify-platform/cli/internal/agentlink"
+	"github.com/nullify-platform/cli/internal/agentwire"
 )
 
 func TestDesktopIPCRequiresBearerToken(t *testing.T) {
@@ -113,5 +118,37 @@ func TestDesktopIPCRoundTripSessionsAndShutdown(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for Desktop IPC server shutdown")
+	}
+}
+
+func TestDesktopIPCServesAgentRoutes(t *testing.T) {
+	created := time.Date(2026, 12, 20, 1, 2, 3, 0, time.UTC)
+	infos := []SessionInfo{{
+		ID: "work-1", Name: "work-1", Agent: "claude-code", Status: StatusWaitingApproval, WorkDir: "/work/app", RemoteID: "remote-1", OriginKind: "cli",
+		Requests:  []PendingRequest{{Request: agentwire.Request{RequestID: "r1", Kind: agentwire.RequestPermission, Title: "Bash", AnswerType: agentwire.AnswerSingle}, CreatedAt: created}},
+		CreatedAt: created, UpdatedAt: created,
+	}}
+	status := AgentStatusResponse{Enrolled: true, Enrolments: []EnrolmentView{{Instance: "acme.nullify.ai", HostID: "host-1", Kind: "laptop", ExpiresAt: created}}, Links: []agentlink.State{{Phase: agentlink.PhaseConnected, Instance: "acme.nullify.ai", HostID: "host-1", Kind: "laptop"}}}
+	tests := []struct {
+		path string
+		want string
+	}{
+		{path: "/v1/agent/sessions", want: `{"sessions":[{"id":"work-1","name":"work-1","agent":"claude-code","status":"waiting_approval","waiting":true,"workDir":"/work/app","remoteId":"remote-1","originKind":"cli","requests":[{"id":"r1","kind":"permission","title":"Bash","answerType":"single_choice","createdAt":"2026-12-20T01:02:03Z"}],"createdAt":"2026-12-20T01:02:03Z","updatedAt":"2026-12-20T01:02:03Z"}]}`},
+		{path: "/v1/agent/status", want: `{"enrolled":true,"enrolments":[{"instance":"acme.nullify.ai","hostId":"host-1","kind":"laptop","expiresAt":"2026-12-20T01:02:03Z"}],"links":[{"phase":"connected","instance":"acme.nullify.ai","hostId":"host-1","kind":"laptop"}]}`},
+	}
+	srv, err := NewDesktopIPCServer(DesktopIPCPathsInDir(t.TempDir()), DesktopIPCOptions{
+		AgentSessions: func() []SessionInfo { return infos },
+		AgentStatus:   func() AgentStatusResponse { return status },
+	})
+	require.NoError(t, err)
+	for _, tc := range tests {
+		t.Run(tc.path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			req.Header.Set("Authorization", "Bearer "+srv.Token())
+			rec := httptest.NewRecorder()
+			srv.routes().ServeHTTP(rec, req)
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.JSONEq(t, tc.want, rec.Body.String())
+		})
 	}
 }

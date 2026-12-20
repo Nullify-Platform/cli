@@ -148,6 +148,7 @@ type Server struct {
 	nullifyBin  string
 	epoch       string
 	logger      func(string)
+	links       *LinkSupervisor
 	nullifyAI   NullifyAgentFactory
 	onChange    func(string)
 
@@ -568,6 +569,11 @@ func (s *Server) handleConn(conn net.Conn) {
 
 		case MethodSessionList:
 			if !writeOK(env.ID, ListSessionsResponse{Sessions: s.ListSessions()}) {
+				return
+			}
+
+		case MethodAgentStatus:
+			if !writeOK(env.ID, s.AgentStatus()) {
 				return
 			}
 

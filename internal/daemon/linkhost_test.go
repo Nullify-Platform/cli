@@ -1,0 +1,152 @@
+package daemon
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/nullify-platform/cli/internal/agentlink"
+	"github.com/nullify-platform/cli/internal/agentwire"
+)
+
+func newLinkTestServer(t *testing.T) (*Server, *LinkHost, agentlink.Store) {
+	t.Helper()
+	srv, err := NewServer(ServerOptions{BaseDir: shortTempDir(t)})
+	require.NoError(t, err)
+	require.NoError(t, srv.Start())
+	t.Cleanup(func() { _ = srv.Stop() })
+	store := agentlink.Store{Dir: t.TempDir()}
+	return srv, NewLinkHost(srv, store), store
+}
+
+func startWaitingSession(t *testing.T, srv *Server, id string) *managedSession {
+	t.Helper()
+	_, err := srv.CreateSession(CreateSessionRequest{ID: id, Name: id, Agent: "custom", Command: "/bin/sh", Args: []string{"-c", "read -r line"}, WorkDir: t.TempDir()})
+	require.NoError(t, err)
+	sess, err := srv.lookupSession(id)
+	require.NoError(t, err)
+	return sess
+}
+
+func TestLinkHostStartsSessionsOnlyUnderAllowedRoots(t *testing.T) {
+	work, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	repo := filepath.Join(work, "app")
+	require.NoError(t, os.MkdirAll(repo, 0o755))
+	tests := []struct {
+		name         string
+		roots        []string
+		cwd          string
+		wantCode     string
+		wantSessions int
+	}{
+		{name: "no allowed roots by default", roots: nil, cwd: repo, wantCode: agentwire.AckRootRefused, wantSessions: 0},
+		{name: "folder outside the roots", roots: []string{filepath.Join(work, "other")}, cwd: repo, wantCode: agentwire.AckRootRefused, wantSessions: 0},
+		{name: "folder under a root", roots: []string{work}, cwd: repo, wantCode: "", wantSessions: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, host, store := newLinkTestServer(t)
+			require.NoError(t, store.SaveConfig(agentlink.Config{AllowedRoots: tc.roots}))
+			t.Setenv("SHELL", "/bin/cat")
+
+			_, code := host.Start(context.Background(), agentwire.SessionStart{
+				SessionID: "01JFKSESSION0000000000000A", ControlID: "c1", Backend: "shell", Mode: "coding", Cwd: tc.cwd,
+				Origin: agentwire.Origin{Kind: "web", ID: "u1"}, TokenSource: agentwire.TokenSourceCustomer, Actor: agentwire.Actor{UserID: "u1"},
+			})
+			require.Equal(t, tc.wantCode, code)
+			require.Len(t, srv.ListSessions(), tc.wantSessions)
+		})
+	}
+}
+
+func TestLinkHostClosesRequestsByWhoAnswered(t *testing.T) {
+	allow := agentwire.AnswerValue{OptionID: agentwire.OptionAllowOnce}
+	tests := []struct {
+		name        string
+		via         string
+		wantCancels []agentwire.RequestCancel
+		wantAnswers []agentwire.AnswerValue
+	}{
+		{name: "answer from the web", via: "web", wantCancels: []agentwire.RequestCancel{}, wantAnswers: []agentwire.AnswerValue{allow}},
+		{name: "answer at the terminal", via: agentwire.ViaHost, wantCancels: []agentwire.RequestCancel{{RequestID: "r1", Reason: agentwire.CancelAnsweredLocally, Via: agentwire.ViaHost, Answer: &allow}}, wantAnswers: []agentwire.AnswerValue{allow}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, host, _ := newLinkTestServer(t)
+			sess := startWaitingSession(t, srv, "work-1")
+			var mu sync.Mutex
+			answers := []agentwire.AnswerValue{}
+			srv.raiseRequest(sess, agentwire.Request{RequestID: "r1", Kind: agentwire.RequestPermission, Title: "Bash", Question: "Run make test?", AnswerType: agentwire.AnswerSingle,
+				Options: []agentwire.Option{{ID: agentwire.OptionAllowOnce, Label: "Allow"}, {ID: agentwire.OptionRejectOnce, Label: "Deny"}}},
+				func(_ context.Context, v agentwire.AnswerValue) error {
+					mu.Lock()
+					defer mu.Unlock()
+					answers = append(answers, v)
+					return nil
+				})
+
+			waiting := host.Sessions()
+			require.Len(t, waiting, 1)
+			require.Equal(t, "r1", waiting[0].Requests[0].RequestID)
+			require.Equal(t, StatusWaitingApproval, srv.ListSessions()[0].Status)
+
+			require.ErrorIs(t, host.Answer(context.Background(), "work-1", agentwire.Answer{SessionID: "remote-1", RequestID: "r1", Answer: allow, Via: tc.via, By: "u1"}), nil)
+			require.ErrorIs(t, host.Answer(context.Background(), "work-1", agentwire.Answer{SessionID: "remote-1", RequestID: "r1", Answer: allow, Via: tc.via, By: "u2"}), ErrInvalidAction)
+
+			info := srv.ListSessions()[0]
+			require.Equal(t, StatusRunning, info.Status)
+			require.Empty(t, info.Requests)
+			require.Equal(t, tc.wantCancels, append([]agentwire.RequestCancel{}, info.OutboundCancels...))
+			mu.Lock()
+			defer mu.Unlock()
+			require.Equal(t, tc.wantAnswers, answers)
+		})
+	}
+}
+
+func TestLinkHostCommandsRespectTakeover(t *testing.T) {
+	owner := agentwire.Actor{UserID: "u-owner"}
+	other := agentwire.Actor{UserID: "u-other"}
+	tests := []struct {
+		name  string
+		steps []agentwire.Command
+		want  []string
+	}{
+		{
+			name:  "message after a takeover by someone else",
+			steps: []agentwire.Command{{Kind: agentwire.CommandTakeover, Actor: owner}, {Kind: agentwire.CommandMessage, Text: "hi", Actor: other}},
+			want:  []string{"", agentwire.AckTakenOver},
+		},
+		{
+			name:  "controller sends a message",
+			steps: []agentwire.Command{{Kind: agentwire.CommandTakeover, Actor: owner}, {Kind: agentwire.CommandMessage, Text: "hi", Actor: owner}},
+			want:  []string{"", ""},
+		},
+		{
+			name:  "release lets the agent take messages again",
+			steps: []agentwire.Command{{Kind: agentwire.CommandTakeover, Actor: owner}, {Kind: agentwire.CommandRelease, Actor: owner}, {Kind: agentwire.CommandMessage, Text: "hi", Actor: other}},
+			want:  []string{"", "", ""},
+		},
+		{
+			name:  "pause then resume",
+			steps: []agentwire.Command{{Kind: agentwire.CommandPause, Actor: owner}, {Kind: agentwire.CommandResume, Actor: owner}},
+			want:  []string{"", ""},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, host, _ := newLinkTestServer(t)
+			startWaitingSession(t, srv, "work-1")
+			got := []string{}
+			for _, cmd := range tc.steps {
+				got = append(got, host.Command(context.Background(), "work-1", cmd))
+			}
+			require.Equal(t, tc.want, got)
+		})
+	}
+}

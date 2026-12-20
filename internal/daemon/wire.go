@@ -53,6 +53,7 @@ const (
 	MethodSessionDiff    = "session.diff"
 	MethodSessionResize  = "session.resize"
 	MethodSessionSignal  = "session.signal"
+	MethodAgentStatus    = "agent.status"
 
 	TypeSessionResize = MethodSessionResize
 	TypeSessionSignal = MethodSessionSignal
