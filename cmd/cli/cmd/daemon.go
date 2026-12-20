@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"syscall"
 	"text/tabwriter"
+	"time"
 
+	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/daemon"
 	"github.com/spf13/cobra"
 )
@@ -186,12 +188,25 @@ func newDaemonCmd() *cobra.Command {
 }
 
 func runDaemonForeground(cmd *cobra.Command, baseDir string) error {
-	srv, err := daemon.NewServer(daemon.ServerOptions{BaseDir: baseDir})
+	logf := func(m string) {
+		_, _ = fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().UTC().Format(time.RFC3339), m)
+	}
+	srv, err := daemon.NewServer(daemon.ServerOptions{BaseDir: baseDir, NullifyAgent: daemonNullifyAgent(), Logf: logf})
 	if err != nil {
 		return err
 	}
 	ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+
+	store, err := agentlink.DefaultStore()
+	if err != nil {
+		return err
+	}
+	var cdp agentlink.CDPLauncher
+	if chrome := agentlink.FindChrome(); chrome != nil {
+		cdp = chrome
+	}
+	srv.StartAgentLinks(ctx, store, agentUserAgent(), cdp)
 
 	var desktopPaths daemon.DesktopIPCPaths
 	defaultBase, _ := daemon.DefaultBaseDir()
@@ -202,8 +217,10 @@ func runDaemonForeground(cmd *cobra.Command, baseDir string) error {
 	}
 	if err == nil {
 		if desktopSrv, derr := daemon.NewDesktopIPCServer(desktopPaths, daemon.DesktopIPCOptions{
-			ListSessions: srv.SessionIDs,
-			OnShutdown:   cancel,
+			ListSessions:  srv.SessionIDs,
+			AgentSessions: srv.ListSessions,
+			AgentStatus:   srv.AgentStatus,
+			OnShutdown:    cancel,
 		}); derr == nil {
 			desktopDone := make(chan struct{})
 			go func() {
