@@ -130,18 +130,18 @@ type codexDriver struct {
 
 	writeMu sync.Mutex
 
-	mu        sync.Mutex
-	nextID    int64
-	pending   map[string]chan codexMessage
-	threadID  string
-	turnID    string
-	streamed  map[string]bool
-	titles    map[string]string
-	open      map[string]codexOpen
-	readDone  chan struct{}
-	stopped   bool
-	waitOnce  sync.Once
-	waitErr   error
+	mu       sync.Mutex
+	nextID   int64
+	pending  map[string]chan codexMessage
+	threadID string
+	turnID   string
+	streamed map[string]bool
+	titles   map[string]string
+	open     map[string]codexOpen
+	readDone chan struct{}
+	stopped  bool
+	waitOnce sync.Once
+	waitErr  error
 }
 
 func (s *Server) newCodexDriver(req CreateSessionRequest, _ string) (Driver, error) {
