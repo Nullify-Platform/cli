@@ -13,8 +13,9 @@ var secretsScanStagedCmd = &cobra.Command{
 	Use:   "scan-staged",
 	Short: "Scan the staged changes for secrets, as a pre-commit check",
 	Long: `Scans the staged content of the files that the next commit adds or changes, on this computer. It reports
-each secret on an added or changed line as file:line and rule, and never shows the secret value. The pre-commit hook
-of 'nullify hooks install' runs it.
+each secret on an added or changed line as file:line and rule, and never shows the secret value. Use this command for
+standalone offline secret scanning; 'nullify hooks install' runs 'nullify git check-commit --hook' to enforce your
+workspace Git firewall policy.
 
 Exit codes: 0 no secrets, 1 a secret is staged, 3 the scan could not run, 4 not in a git repository.`,
 	Args: cobra.NoArgs,

@@ -14,7 +14,7 @@ import (
 // Guidance tells a coding agent how to use Nullify. AGENTS.md and the Cursor rule hold it.
 const Guidance = `## Nullify security checks
 
-- Before you install or add a package (npm, pnpm, yarn, pip, uv, poetry, conda), run ` + "`nullify packages check -- <install command>`" + `, or ` + "`nullify packages check <ecosystem>:<name>@<version>`" + ` for each new package. Do not install a package that it reports as blocked. If it cannot check a package, tell the user.
+- Before you install or add a package (npm, pnpm, yarn, bun, pip, uv, poetry, conda, go, cargo, gem, brew), run ` + "`nullify packages check -- <install command>`" + `, or ` + "`nullify packages check <ecosystem>:<name>@<version>`" + ` for each new package. Do not install a package that it reports as blocked. If it cannot check a package, tell the user.
 - After you create or change a file, run ` + "`nullify secrets scan-file <path>`" + `. If it reports a secret, remove the value from the file and read it from an environment variable or a secret store.
 - For the security findings of this repository (open issues, their priority, triage and fixes), use the Nullify MCP tools, such as ` + "`get_findings_for_repo`, `nullify_search_findings` and `nullify_get_finding`" + `.
 `

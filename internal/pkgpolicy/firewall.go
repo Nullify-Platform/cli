@@ -36,6 +36,7 @@ type Decision struct {
 	RetryAfter      *time.Time      `json:"retryAfter"`
 	Requestable     bool            `json:"requestable"`
 	Overridable     bool            `json:"overridable,omitempty"`
+	Enforced        bool            `json:"enforced,omitempty"`
 	EnforcementTier EnforcementTier `json:"enforcementTier,omitempty"`
 	OpenRequest     *OpenRequest    `json:"openRequest"`
 }
@@ -62,13 +63,13 @@ func (a APIExplainer) Explain(ctx context.Context, e Ecosystem, name, version st
 		Ecosystem: &ecosystem, Name: &name, Version: &version,
 	})
 
-	const disabledMessage = "pkgfirewall: package firewall is not enabled for this tenant"
+	const disabledReason = "package_firewall_disabled"
 	var apiErr *apierror.APIError
 	switch {
 	case errors.As(err, &apiErr) && apiErr.IsRouteMissing():
 		return Decision{}, fmt.Errorf("%w: %w", ErrFirewall, ErrNoFirewall)
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound &&
-		(apiErr.Message == disabledMessage || apiErr.Message == "not found: "+disabledMessage):
+		apiErr.ContextReason() == disabledReason:
 		return Decision{}, ErrNoPolicy
 	case errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden):
 		return Decision{}, fmt.Errorf("%w: Nullify %w (HTTP %d); check that you are signed in to the right organisation",
@@ -85,7 +86,10 @@ func (a APIExplainer) Explain(ctx context.Context, e Ecosystem, name, version st
 
 // decisionOf converts the answer of the policy route.
 func decisionOf(out *models.EndpointsExplainPkgFirewallRequestOutput) (Decision, error) {
-	d := Decision{Ecosystem: out.Ecosystem, Name: out.Name, PackageVersion: out.PackageVersion, Action: out.Action}
+	d := Decision{Ecosystem: out.Ecosystem, Name: out.Name, Action: out.Action}
+	if out.PackageVersion != nil {
+		d.PackageVersion = *out.PackageVersion
+	}
 	if out.Rule != nil {
 		d.Rule = *out.Rule
 	}
@@ -94,6 +98,17 @@ func decisionOf(out *models.EndpointsExplainPkgFirewallRequestOutput) (Decision,
 	}
 	if out.Requestable != nil {
 		d.Requestable = *out.Requestable
+	}
+	if out.Overridable != nil {
+		d.Overridable = *out.Overridable
+	}
+	if out.Enforced != nil {
+		d.Enforced = *out.Enforced
+	}
+	if out.EnforcementTier != nil && *out.EnforcementTier != "" {
+		if tier, ok := ParseEnforcementTier(*out.EnforcementTier); ok {
+			d.EnforcementTier = tier
+		}
 	}
 	if out.RetryAfter != nil && *out.RetryAfter != "" {
 		at, err := time.Parse(time.RFC3339, *out.RetryAfter)

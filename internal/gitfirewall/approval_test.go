@@ -17,7 +17,7 @@ import (
 func TestGitApprovalRequiresOtherChecks(t *testing.T) {
 	dir, base, _, tip := historyFixture(t)
 	p := offPolicy()
-	p.Author, p.Secrets, p.Domains = Block, Block, "work.example"
+	p.Author, p.Secrets, p.CodeVulns, p.Domains = Block, Block, Block, "work.example"
 	updates := []Update{{Ref: "refs/heads/test", Old: base, New: tip}}
 	scanned := false
 	pass := func(context.Context, []Change) ([]Finding, error) {
@@ -31,19 +31,23 @@ func TestGitApprovalRequiresOtherChecks(t *testing.T) {
 	require.True(t, scanned)
 	require.True(t, result.Blocked)
 	require.Equal(t, []string{"author"}, result.approvalRules)
-	// Widened approvals allow overridable rules like secrets alongside author.
-	secretBlock := func(context.Context, []Change) ([]Finding, error) {
-		return []Finding{{"secrets", "possible credential"}}, nil
+	// Widened approvals allow overridable rules like codeVulns alongside author.
+	codeVulnBlock := func(context.Context, []Change) ([]Finding, error) {
+		return []Finding{{"codeVulns", "high severity vuln"}}, nil
 	}
-	result = p.EvaluateForApproval(t.Context(), dir, "", updates, secretBlock, nil)
+	result = p.EvaluateForApproval(t.Context(), dir, "", updates, codeVulnBlock, nil)
 	require.True(t, result.Blocked)
-	require.Equal(t, []string{"author", "secrets"}, result.approvalRules)
-	// Incomplete and unknown checks still cannot be approved.
-	for _, rule := range []string{"incomplete", "unknown"} {
+	require.Equal(t, []string{"author", "codeVulns"}, result.approvalRules)
+	// Non-overridable rules (secrets, integrity, incomplete, unknown) cannot be approved.
+	for _, rule := range []string{"secrets", "integrity", "incomplete", "unknown"} {
+		tp := p
+		if rule == "integrity" {
+			tp.Integrity = Block
+		}
 		block := func(context.Context, []Change) ([]Finding, error) {
 			return []Finding{{rule, "cannot approve"}}, nil
 		}
-		result = p.EvaluateForApproval(t.Context(), dir, "", updates, block, nil)
+		result = tp.EvaluateForApproval(t.Context(), dir, "", updates, block, nil)
 		require.True(t, result.Blocked)
 		require.Empty(t, result.approvalRules)
 	}

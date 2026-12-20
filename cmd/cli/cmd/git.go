@@ -26,6 +26,9 @@ func init() {
 		Use:   "git <command> [arguments...]",
 		Short: "Run native Git and check commits and outgoing pushes against your workspace policy",
 		Long: `Run native Git. Use 'nullify git commit' and 'nullify git push' for policy-checked commits and pushes. Sign in with 'nullify auth login' first.
+Use 'nullify git policy' to inspect the active workspace Git firewall policy.
+Use 'nullify git events' to list recent Git firewall events and break-glass overrides.
+Use 'nullify git requests' to list Git firewall approval requests.
 Use 'nullify git check-commit' to check staged changes or a commit message file against your workspace policy.
 Use 'nullify git check-push <destination>' to check pre-push records on standard input.
 Use 'nullify git check-receive' in a bare server pre-receive hook with managed host and org,
@@ -99,6 +102,21 @@ func runGitCommand(cmd *cobra.Command, args []string) error {
 		ctx = pkgpolicy.WithNoCache(ctx)
 	}
 	switch internal {
+	case "policy":
+		if len(dirs) > 0 {
+			return usageError("use 'nullify git policy' without -C/--directory")
+		}
+		return runGitPolicyCommand(ctx, cmd, args[1:])
+	case "events":
+		if len(dirs) > 0 {
+			return usageError("use 'nullify git events' without -C/--directory")
+		}
+		return runGitEventsCommand(ctx, cmd, args[1:])
+	case "requests":
+		if len(dirs) > 0 {
+			return usageError("use 'nullify git requests' without -C/--directory")
+		}
+		return runGitRequestsCommand(ctx, cmd, args[1:])
 	case "check-push", "check-commit", "check-destination", "check-receive", "check-hook":
 		bin, err := checkedGitBinary()
 		if err != nil {
@@ -219,8 +237,7 @@ func tryPersonalGitPushPolicy(ctx context.Context, cmd *cobra.Command, repo stri
 		}
 		return false, nil
 	}
-	blocked, monitored := p.RuleCounts()
-	if blocked == 0 && monitored == 0 {
+	if !p.HasActiveRules() {
 		return false, nil
 	}
 	return true, enforceGitUpdatesWithPolicy(checkCtx, cmd, authCtx, p, repo, updates, gitfirewall.Approval{}, false)
@@ -779,14 +796,15 @@ func writePushHooksWithOverride(hooks, original, self string, approval gitfirewa
 	oldPath := filepath.Join(original, "pre-push")
 	old := shellPath(filepath.ToSlash(oldPath))
 	script += "if test -x " + old + "; then exec " + old + " \"$@\"; fi\n"
-	if managedPush() {
-		if info, err := os.Stat(oldPath); err == nil && info.Mode().IsRegular() && info.Size() < 1<<20 && info.Mode().Perm()&0111 != 0 {
-			content, err := os.ReadFile(oldPath)
-			if err != nil {
-				return errors.New("cannot read the existing pre-push hook")
-			}
-			if first, rest, ok := strings.Cut(string(content), "\n"); ok && (first == "#!/bin/sh" || first == "#!/bin/bash") && strings.HasPrefix(rest, prePushHook.block()) {
-				script = first + "\n" + block + "\n" + strings.TrimPrefix(rest, prePushHook.block())
+	if info, err := os.Stat(oldPath); err == nil && info.Mode().IsRegular() && info.Size() < 1<<20 && info.Mode().Perm()&0111 != 0 {
+		content, err := os.ReadFile(oldPath)
+		if err != nil {
+			return errors.New("cannot read the existing pre-push hook")
+		}
+		if start, end, ok := findBlock(string(content), prePushHook); ok {
+			stripped := string(content)[:start] + string(content)[end:]
+			if first, rest, hasNL := strings.Cut(stripped, "\n"); hasNL && (first == "#!/bin/sh" || first == "#!/bin/bash") {
+				script = first + "\n" + block + "\n" + rest
 			}
 		}
 	}

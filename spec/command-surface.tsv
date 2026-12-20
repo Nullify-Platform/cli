@@ -875,6 +875,7 @@ nullify api pkgfirewall create-exception-requests		POST /pkgfirewall/exception-r
 nullify api pkgfirewall create-exception-requests-approve-by-id	<requestId>	POST /pkgfirewall/exception-requests/{requestId}/approve	data,data-file,github-installation-id	active
 nullify api pkgfirewall create-exceptions		POST /pkgfirewall/exceptions	data,data-file,github-installation-id	active
 nullify api pkgfirewall create-inventory-import		POST /pkgfirewall/coverage/inventory-import	data,data-file,github-installation-id	active
+nullify api pkgfirewall create-overrides		POST /pkgfirewall/overrides	data,data-file,github-installation-id	active
 nullify api pkgfirewall create-pool-tokens		POST /pkgfirewall/pool-tokens	data,data-file,github-installation-id	active
 nullify api pkgfirewall create-pool-tokens-rotate-by-id	<deviceId>	POST /pkgfirewall/pool-tokens/{deviceId}/rotate	github-installation-id	active
 nullify api pkgfirewall create-revoke-by-id	<deviceId>	POST /pkgfirewall/devices/{deviceId}/revoke	github-installation-id	active
@@ -895,12 +896,13 @@ nullify api pkgfirewall list-devices		GET /pkgfirewall/devices	cursor,github-ins
 nullify api pkgfirewall list-downloads		GET /pkgfirewall/downloads	action,cursor,device-id,ecosystem,github-installation-id,limit,name,rule,since,until	active
 nullify api pkgfirewall list-enrollment-keys		GET /pkgfirewall/enrollment-keys	cursor,github-installation-id,limit	active
 nullify api pkgfirewall list-exception-requests		GET /pkgfirewall/exception-requests	cursor,github-installation-id,limit,state	active
-nullify api pkgfirewall list-exception-requests-explain		GET /pkgfirewall/exception-requests/explain	ecosystem,github-installation-id,name	active
+nullify api pkgfirewall list-exception-requests-explain		GET /pkgfirewall/exception-requests/explain	ecosystem,github-installation-id,license,name	active
 nullify api pkgfirewall list-exceptions		GET /pkgfirewall/exceptions	cursor,github-installation-id,limit,state	active
-nullify api pkgfirewall list-explain		GET /pkgfirewall/explain	ecosystem,github-installation-id,name	active
+nullify api pkgfirewall list-explain		GET /pkgfirewall/explain	ecosystem,github-installation-id,license,name	active
 nullify api pkgfirewall list-exposure		GET /pkgfirewall/downloads/exposure	ecosystem,github-installation-id,name	active
 nullify api pkgfirewall list-history		GET /pkgfirewall/coverage/history	cursor,device-id,github-installation-id,limit,report-id	active
 nullify api pkgfirewall list-integrations		GET /pkgfirewall/coverage/integrations	cursor,github-installation-id,limit	active
+nullify api pkgfirewall list-overrides		GET /pkgfirewall/overrides	ecosystem,github-installation-id,limit,offset,rule,user-id	active
 nullify api pkgfirewall list-policy		GET /pkgfirewall/policy	github-installation-id	active
 nullify api pkgfirewall list-pool-tokens		GET /pkgfirewall/pool-tokens	github-installation-id	active
 nullify api pkgfirewall update-exceptions	<exceptionId>	PUT /pkgfirewall/exceptions/{exceptionId}	data,data-file,github-installation-id	active
@@ -1110,7 +1112,7 @@ nullify daemon status			json	active
 nullify daemon stop				active
 nullify deps				active
 nullify deps analyze			base,fail-on,format,head,idempotency-seed,repo,wait,wait-interval,wait-timeout	active
-nullify doctor			firewall,managed,report,shell	active
+nullify doctor			firewall,json,managed,no-cache,report,shell	active
 nullify findings			all,debug,from,limit,priority,repo,severity,status,to,type	active
 nullify findings allowlist	<finding-id>		allowlist-type,reason,type	active
 nullify findings archive	<finding-id>		type	active

@@ -75,29 +75,15 @@ func runPackagesExplain(ctx context.Context, out io.Writer, client *api.Client, 
 	}
 
 	settings, settingsErr := pkgpolicy.FetchPolicySettingsCached(ctx, client)
-	tier := pkgpolicy.TierHardBlock
-	if settingsErr == nil && settings.EnforcementTier != "" {
+	verdict := pkgpolicy.VerdictFromDecision(pkg, decision)
+	tier := verdict.EnforcementTier
+	if tier == "" && settingsErr == nil && settings.EnforcementTier != "" {
 		tier = settings.EnforcementTier
-	} else if decision.EnforcementTier != "" {
-		tier = decision.EnforcementTier
 	}
-
-	verdict := pkgpolicy.Verdict{
-		Package:         pkg,
-		Action:          decision.Action,
-		Rule:            decision.Rule,
-		Reason:          decision.Reason,
-		RetryAfter:      decision.RetryAfter,
-		Requestable:     decision.Requestable,
-		Overridable:     decision.Overridable,
-		EnforcementTier: tier,
-		OpenRequest:     decision.OpenRequest,
+	if tier == "" {
+		tier = pkgpolicy.TierHardBlock
 	}
-	if decision.Action == "allow" {
-		verdict.Status = pkgpolicy.StatusAllowed
-	} else {
-		verdict.Status = pkgpolicy.StatusBlocked
-	}
+	verdict.EnforcementTier = tier
 
 	allowLicenseOverride := settingsErr == nil && settings.AllowLicenseOverride
 	overridable := verdict.CanOverride(tier, allowLicenseOverride)
@@ -108,13 +94,18 @@ func runPackagesExplain(ctx context.Context, out io.Writer, client *api.Client, 
 	if decision.Reason != "" {
 		facts = append(facts, chat.SafeLine(decision.Reason))
 	}
+	if verdict.Problem != "" {
+		facts = append(facts, chat.SafeLine(verdict.Problem))
+	}
 	if decision.RetryAfter != nil {
 		facts = append(facts, "Cooldown expires at "+decision.RetryAfter.UTC().Format(time.RFC3339))
 	}
-	if pkgpolicy.NonOverridableRule(decision.Rule) {
-		facts = append(facts, "Hard security rule: break-glass override is disabled for "+chat.SafeLine(decision.Rule))
-	} else if !pkgpolicy.CanOverrideRule(decision.Rule, allowLicenseOverride) {
-		facts = append(facts, "License override disabled: break-glass override is disabled for "+chat.SafeLine(decision.Rule))
+	if verdict.Status == pkgpolicy.StatusBlocked {
+		if pkgpolicy.NonOverridableRule(decision.Rule) {
+			facts = append(facts, "Hard security rule: break-glass override is disabled for "+chat.SafeLine(decision.Rule))
+		} else if !pkgpolicy.CanOverrideRule(decision.Rule, allowLicenseOverride) {
+			facts = append(facts, "License override disabled: break-glass override is disabled for "+chat.SafeLine(decision.Rule))
+		}
 	}
 
 	result := packageExplainOutput{
@@ -300,13 +291,13 @@ func runPackagesOverrides(ctx context.Context, out io.Writer, client *api.Client
 		if !ev.CreatedAt.IsZero() {
 			ts = ev.CreatedAt.UTC().Format(time.RFC3339)
 		}
-		actor := chat.SafeLine(ev.EffectiveActor())
+		actor := chat.SafeLine(strings.TrimSpace(ev.UserID))
 		if actor == "" {
 			actor = "-"
 		}
-		pkgLabel := chat.SafeLine(ev.Ecosystem + ":" + ev.EffectivePackageName())
-		if ev.PackageVersion != "" {
-			pkgLabel += "@" + chat.SafeLine(ev.PackageVersion)
+		pkgLabel := chat.SafeLine(ev.Ecosystem + ":" + strings.TrimSpace(ev.Name))
+		if ev.Version != "" {
+			pkgLabel += "@" + chat.SafeLine(ev.Version)
 		}
 		rule := chat.SafeLine(ev.Rule)
 		if rule == "" {

@@ -51,7 +51,7 @@ const (
 var Integrations = []string{"claude-code", "codex", "cursor", "vscode", "windsurf", "jetbrains"}
 
 // GitHooks are the values of requiredGuardrails.gitHooks.
-var GitHooks = []string{"pre-commit", "pre-push"}
+var GitHooks = []string{"pre-commit", "commit-msg", "pre-push"}
 
 // Defaults apply when the user has made no choice.
 type Defaults struct {

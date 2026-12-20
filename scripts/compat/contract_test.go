@@ -146,9 +146,9 @@ func TestSupplementalCommandContracts(t *testing.T) {
 			supplemental = append(supplemental, entry)
 		}
 	}
-	require.Len(t, supplemental, 42)
+	require.Len(t, supplemental, 44)
 	results := checkCommandContracts(supplemental, spec)
-	require.Len(t, results, 42)
+	require.Len(t, results, 44)
 	for i, result := range results {
 		require.Equal(t, Result{Name: supplemental[i].Command, Kind: kindCommandContract, Status: statusFail, Error: supplemental[i].Route + ": path not in the spec"}, result)
 	}

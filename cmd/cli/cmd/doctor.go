@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,6 +41,9 @@ repository of the git remote. Each failed check says what to do. The command exi
 		if cmd.Flags().Changed("shell") && !doctorFirewall {
 			return usageError("--shell needs --firewall")
 		}
+		if cmd.Flags().Changed("no-cache") && !doctorFirewall {
+			return usageError("--no-cache needs --firewall")
+		}
 		if doctorFirewall {
 			return runFirewallDoctor(cmd, nil)
 		}
@@ -55,7 +59,11 @@ repository of the git remote. Each failed check says what to do. The command exi
 		if err != nil {
 			return err
 		}
-		if err := printView(cmd, data, func() (string, error) { return seccmd.DoctorText(checks), nil }); err != nil {
+		if doctorJSON {
+			if err := writeDoctorJSON(cmd.OutOrStdout(), data); err != nil {
+				return err
+			}
+		} else if err := printView(cmd, data, func() (string, error) { return seccmd.DoctorText(checks), nil }); err != nil {
 			return err
 		}
 
@@ -73,11 +81,13 @@ repository of the git remote. Each failed check says what to do. The command exi
 }
 
 // doctorManaged selects the compliance report of the managed settings, and doctorReport also sends it to Nullify.
-var doctorManaged, doctorReport, doctorFirewall bool
+var doctorManaged, doctorReport, doctorFirewall, doctorJSON bool
 
 func init() {
 	doctorCmd.Flags().BoolVar(&doctorFirewall, "firewall", false, "Check per-user Git and package manager routing and workspace policies")
 	doctorCmd.Flags().String("shell", "", "Choose the shell profile to check with --firewall")
+	doctorCmd.Flags().Bool("no-cache", false, "Bypass the local 60s firewall policy cache with --firewall")
+	doctorCmd.Flags().BoolVar(&doctorJSON, "json", false, "Write the result as JSON (same as -o json)")
 
 	doctorCmd.Flags().BoolVar(&doctorManaged, "managed", false, "Check that this device complies with your organisation's "+
 		"managed settings. Exits 0 when it complies, 1 on drift, 2 when the managed settings are missing or not valid")
@@ -87,6 +97,16 @@ func init() {
 	doctorCmd.MarkFlagsMutuallyExclusive("firewall", "managed")
 	doctorCmd.MarkFlagsMutuallyExclusive("firewall", "report")
 	rootCmd.AddCommand(doctorCmd)
+}
+
+func writeDoctorJSON(w interface{ Write([]byte) (int, error) }, raw []byte) error {
+	var buf bytes.Buffer
+	if err := json.Indent(&buf, raw, "", "  "); err != nil {
+		return err
+	}
+	buf.WriteByte('\n')
+	_, err := w.Write(buf.Bytes())
+	return err
 }
 
 // runDoctorManaged prints the compliance report of the managed settings. It exits 0 when the device complies, 1 on
@@ -130,7 +150,11 @@ func runDoctorManaged(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	if err := printView(cmd, data, func() (string, error) { return managedReportText(report), nil }); err != nil {
+	if doctorJSON {
+		if err := writeDoctorJSON(cmd.OutOrStdout(), data); err != nil {
+			return err
+		}
+	} else if err := printView(cmd, data, func() (string, error) { return managedReportText(report), nil }); err != nil {
 		return err
 	}
 
@@ -417,7 +441,7 @@ func gitHookStates(ctx context.Context, names []string) (map[string]string, bool
 		return nil, false, err
 	}
 	states := map[string]string{}
-	for _, h := range []gitHook{preCommitHook, prePushHook} {
+	for _, h := range []gitHook{preCommitHook, commitMsgHook, prePushHook} {
 		if slices.Contains(names, h.name) {
 			states[h.name] = hookStatus(filepath.Join(dir, h.name), h)
 		}

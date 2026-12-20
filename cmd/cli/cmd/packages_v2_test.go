@@ -80,7 +80,7 @@ func TestEvaluateAndEnforcePackageRunTiers(t *testing.T) {
 			require.Equal(t, http.MethodPost, r.Method)
 			require.Equal(t, "/pkgfirewall/overrides", r.URL.Path)
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&posted))
-			_ = json.NewEncoder(w).Encode(pkgpolicy.OverrideEvent{ID: "ovr_1", CreatedAt: time.Now().UTC()})
+			_ = json.NewEncoder(w).Encode(map[string]any{"override": pkgpolicy.OverrideRecord{ID: "ovr_1", CreatedAt: time.Now().UTC()}})
 		}))
 		defer srv.Close()
 
@@ -92,7 +92,8 @@ func TestEvaluateAndEnforcePackageRunTiers(t *testing.T) {
 			client, []string{"npm", "install", "fresh-pkg@1.0.0"}, "npm install fresh-pkg@1.0.0", "needed for urgent hotfix",
 		)
 		require.NoError(t, err)
-		require.Equal(t, "fresh-pkg", posted.PackageName)
+		require.Equal(t, "fresh-pkg", posted.Name)
+		require.Equal(t, "1.0.0", posted.Version)
 		require.Equal(t, "needed for urgent hotfix", posted.Reason)
 		require.Equal(t, "npm install fresh-pkg@1.0.0", posted.Command)
 		require.Contains(t, errOut.String(), "break-glass override recorded")
@@ -119,7 +120,7 @@ func TestEvaluateAndEnforcePackageRunTiers(t *testing.T) {
 
 	t.Run("block_with_override without notify does not print security team notified", func(t *testing.T) {
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_ = json.NewEncoder(w).Encode(pkgpolicy.OverrideEvent{ID: "ovr_2", CreatedAt: time.Now().UTC()})
+			_ = json.NewEncoder(w).Encode(map[string]any{"override": pkgpolicy.OverrideRecord{ID: "ovr_2", CreatedAt: time.Now().UTC()}})
 		}))
 		defer srv.Close()
 
@@ -139,7 +140,7 @@ func TestEvaluateAndEnforcePackageRunTiers(t *testing.T) {
 		var posted pkgpolicy.OverrideRequest
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&posted))
-			_ = json.NewEncoder(w).Encode(pkgpolicy.OverrideEvent{ID: "ovr_tty", CreatedAt: time.Now().UTC()})
+			_ = json.NewEncoder(w).Encode(map[string]any{"override": pkgpolicy.OverrideRecord{ID: "ovr_tty", CreatedAt: time.Now().UTC()}})
 		}))
 		defer srv.Close()
 
@@ -212,7 +213,7 @@ func TestEvaluateAndEnforcePackageRunTiers(t *testing.T) {
 			var posted pkgpolicy.OverrideRequest
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				require.NoError(t, json.NewDecoder(r.Body).Decode(&posted))
-				_ = json.NewEncoder(w).Encode(pkgpolicy.OverrideEvent{ID: "ovr_lic", CreatedAt: time.Now().UTC()})
+				_ = json.NewEncoder(w).Encode(map[string]any{"override": pkgpolicy.OverrideRecord{ID: "ovr_lic", CreatedAt: time.Now().UTC()}})
 			}))
 			defer srv.Close()
 
@@ -274,8 +275,8 @@ func TestPackagesExplainRequestAndOverridesCommands(t *testing.T) {
 					"userId":          "alice@acme.com",
 					"deviceId":        "mac-01",
 					"ecosystem":       "brew",
-					"packageName":     "jq",
-					"packageVersion":  "1.7.1",
+					"name":            "jq",
+					"version":         "1.7.1",
 					"rule":            "cooldown",
 					"reason":          "CI tooling update",
 					"enforcementTier": "block_with_override",
@@ -358,14 +359,13 @@ func TestPackagesPolicyExceptionsAndRequestsAdminCommands(t *testing.T) {
 				"policyRevision": 11,
 				"gatewayHost":    "gw.acme.nullify.ai",
 				"policy": map[string]any{
-					"mode":                   "enforce",
 					"enforcementTier":        "block_with_override",
 					"allowLicenseOverride":   true,
 					"overrideNotifySecurity": true,
 					"vulnBlockSeverity":      "high",
 					"ecosystems": map[string]any{
-						"npm":  map[string]any{"enabled": true, "mode": "enforce"},
-						"pypi": map[string]any{"enabled": true, "mode": "warn"},
+						"npm":  map[string]any{"enabled": true, "enforcementTier": "hard_block"},
+						"pypi": map[string]any{"enabled": true, "enforcementTier": "warn"},
 					},
 				},
 			})
@@ -464,4 +464,57 @@ func TestPythonAndRubyShimFastPath(t *testing.T) {
 	require.False(t, isRubyPackageManagerArgs([]string{"-e", "puts 1"}))
 	require.True(t, isRubyPackageManagerArgs([]string{"-S", "gem", "install", "rack"}))
 	require.True(t, isRubyPackageManagerArgs([]string{"-S", "bundle", "install"}))
+}
+
+func TestPackagesExplainCooldownUnknownMatchesCheck(t *testing.T) {
+	t.Setenv("NULLIFY_FIREWALL_NO_CACHE", "1")
+	var policyCalls int
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/pkgfirewall/exception-requests/explain":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ecosystem":       "npm",
+				"name":            "mystery-pkg",
+				"packageVersion":  "1.0.0",
+				"action":          "allow",
+				"rule":            "cooldown_unknown",
+				"reason":          "Release timestamp unavailable.",
+				"enforcementTier": "block_with_override",
+				"requestable":     false,
+			})
+		case "/pkgfirewall/policy":
+			policyCalls++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"policyRevision": 3,
+				"policy": map[string]any{
+					"enforcementTier":        "block_with_override",
+					"overrideNotifySecurity": true,
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := &api.Client{BaseURL: srv.URL, Token: "tok", HTTPClient: srv.Client()}
+	pkg, err := pkgpolicy.ParseSpec("npm:mystery-pkg@1.0.0")
+	require.NoError(t, err)
+
+	var jsonOut bytes.Buffer
+	require.NoError(t, runPackagesExplain(t.Context(), &jsonOut, client, pkg, true))
+	var parsed packageExplainOutput
+	require.NoError(t, json.Unmarshal(jsonOut.Bytes(), &parsed))
+	require.Equal(t, string(pkgpolicy.RulingUnknown), parsed.Verdict)
+	require.False(t, parsed.Overridable)
+	for _, fact := range parsed.RiskFacts {
+		require.NotContains(t, fact, "Hard security rule: break-glass override is disabled")
+	}
+
+	// packages policy must make a single GET /pkgfirewall/policy request and never print v1 Policy Mode.
+	policyCalls = 0
+	var polText bytes.Buffer
+	require.NoError(t, runPackagesPolicy(t.Context(), &polText, client, false))
+	require.Equal(t, 1, policyCalls)
+	require.NotContains(t, polText.String(), "Policy Mode:")
 }

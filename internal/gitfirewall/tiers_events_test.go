@@ -38,7 +38,7 @@ func TestDecodePolicyV2AndV1BackwardCompat(t *testing.T) {
 	require.Equal(t, 1, blockOverride)
 	require.Equal(t, 1, warn)
 	require.Equal(t, 1, audit)
-	require.Equal(t, 10, off)
+	require.Equal(t, 8, off)
 
 	// V1 policy omitting codeVulns and extra fields decodes cleanly with CodeVulns defaulting to Off.
 	v1Raw := []byte(`{"revision":3,"policy":{"version":1,"kind":"git-firewall-policy","owners":"","domains":"","destination":"off","signatures":"off","author":"off","committer":"off","protectedRefs":"off","secrets":"block","dependencies":"off","packages":"off","integrity":"off","automation":"off","incomplete":"off"}}`)
@@ -57,15 +57,13 @@ func TestFiveTierEvaluationAndProtectedRefPatterns(t *testing.T) {
 	dir, base, _, tip := historyFixture(t)
 	updates := []Update{{Old: base, New: tip, Ref: "refs/heads/prod/deploy"}}
 
-	t.Run("audit and monitor tiers are silent and do not block", func(t *testing.T) {
-		for _, mode := range []Mode{Audit, Monitor} {
-			p := offPolicy()
-			p.Automation = mode
-			res := p.Evaluate(t.Context(), dir, "", updates, nil, nil)
-			require.False(t, res.Blocked)
-			require.Empty(t, res.Findings)
-			require.NotEmpty(t, res.AuditFindings)
-		}
+	t.Run("audit tier is silent and does not block", func(t *testing.T) {
+		p := offPolicy()
+		p.Automation = Audit
+		res := p.Evaluate(t.Context(), dir, "", updates, nil, nil)
+		require.False(t, res.Blocked)
+		require.Empty(t, res.Findings)
+		require.NotEmpty(t, res.AuditFindings)
 	})
 
 	t.Run("warn tier emits visible findings and does not block", func(t *testing.T) {
@@ -109,7 +107,7 @@ func TestReportDecisionEventsAndFailClosedOverride(t *testing.T) {
 	var rawBodies []map[string]any
 	statusCode := http.StatusOK
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, http.MethodPost, r.Method)
 		require.Equal(t, "/admin/git-firewall/events", r.URL.Path)
 		require.Equal(t, "Bearer tok", r.Header.Get("Authorization"))
@@ -233,6 +231,19 @@ func TestReportDecisionEventsAndFailClosedOverride(t *testing.T) {
 	overridden, err = ReportDecisionEvents(t.Context(), client, policy, "push", "github.com/acme/app", nil, decision, "emergency hotfix INC-44")
 	require.ErrorIs(t, err, ErrOverrideNotificationRequired)
 	require.False(t, overridden)
+
+	// 6. Plain HTTP server must never receive the Bearer token (client.BearerAllowed enforced).
+	var plainAuth string
+	plainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		plainAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer plainSrv.Close()
+	plainClient := &api.Client{BaseURL: plainSrv.URL, Token: "tok", HTTPClient: plainSrv.Client()}
+	require.NoError(t, PostEvent(t.Context(), plainClient, Event{
+		Repository: "github.com/acme/app", Command: "push", Rule: "automation", Action: "audit",
+	}))
+	require.Empty(t, plainAuth, "Bearer token must never be sent over plain HTTP")
 }
 
 func TestEvaluateStagedAndCommitMessage(t *testing.T) {
@@ -272,14 +283,14 @@ func TestEvaluateStagedAndCommitMessage(t *testing.T) {
 
 func TestApprovalWidenedToAllOverridableRules(t *testing.T) {
 	for _, rule := range []string{
-		"secrets", "codeVulns", "dependencies", "packages", "integrity",
+		"codeVulns", "dependencies", "packages",
 		"automation", "signatures", "destination", "protectedRefs", "author", "committer",
-		"code_vulns", "protected_refs",
 	} {
 		require.True(t, approvableRule(rule), rule)
 	}
-	require.False(t, approvableRule("incomplete"))
-	require.False(t, approvableRule("unknown"))
+	for _, rule := range []string{"secrets", "integrity", "incomplete", "unknown", "code_vulns", "protected_refs"} {
+		require.False(t, approvableRule(rule), rule)
+	}
 }
 
 func TestSecretTriageUnavailableRespectsBlockWithOverride(t *testing.T) {
@@ -326,53 +337,34 @@ func TestSecretTriageUnavailableRespectsBlockWithOverride(t *testing.T) {
 		require.Equal(t, []string{"integrity"}, intRes.BlockedRules)
 	})
 
-	for _, incompleteMode := range []Mode{Off, Audit, Warn, BlockWithOverride} {
-		t.Run("staged secrets=block_with_override with explicit AllowSecretOverride incomplete="+string(incompleteMode), func(t *testing.T) {
+	t.Run("secrets and integrity are never overridable even with incomplete=off", func(t *testing.T) {
+		for _, incompleteMode := range []Mode{Off, Audit, Warn, BlockWithOverride, Block} {
 			p := offPolicy()
 			p.Secrets = BlockWithOverride
-			p.AllowSecretOverride = true
 			p.Incomplete = incompleteMode
 
 			res := p.EvaluateStaged(t.Context(), dir, triageUnavailableCheck, nil)
 			require.True(t, res.Blocked)
-			require.True(t, res.OverridableOnly, "secret triage fallback must remain overridable when Secrets=block_with_override, AllowSecretOverride=true, and Incomplete=%s", incompleteMode)
+			require.False(t, res.OverridableOnly)
 			require.ElementsMatch(t, []string{"incomplete", "secrets"}, res.BlockedRules)
-			require.ElementsMatch(t, []string{"incomplete", "secrets"}, res.OverridableRules)
-
-			// Commit message check with nil secrets check also remains overridable.
-			msgRes := p.EvaluateCommitMessage(t.Context(), []byte("test message"), nil)
-			require.True(t, msgRes.Blocked)
-			require.True(t, msgRes.OverridableOnly)
-			require.Equal(t, []string{"incomplete"}, msgRes.OverridableRules)
-		})
-	}
-
-	t.Run("staged secrets=block_with_override incomplete=block remains hard block", func(t *testing.T) {
-		p := offPolicy()
-		p.Secrets = BlockWithOverride
-		p.AllowSecretOverride = true
-		p.Incomplete = Block
-
-		res := p.EvaluateStaged(t.Context(), dir, triageUnavailableCheck, nil)
-		require.True(t, res.Blocked)
-		require.False(t, res.OverridableOnly)
-		require.ElementsMatch(t, []string{"incomplete", "secrets"}, res.BlockedRules)
-		require.Equal(t, []string{"secrets"}, res.OverridableRules)
+			require.NotContains(t, res.OverridableRules, "secrets")
+		}
 	})
 
-	t.Run("push evaluate secrets=block_with_override with AllowSecretOverride incomplete=off remains overridable", func(t *testing.T) {
+	t.Run("overridable rule with incomplete fallback respects block_with_override", func(t *testing.T) {
 		pushDir, base, _, tip := historyFixture(t)
 		updates := []Update{{Old: base, New: tip, Ref: "refs/heads/feature/triage"}}
 
 		p := offPolicy()
-		p.Secrets = BlockWithOverride
-		p.AllowSecretOverride = true
+		p.Dependencies = BlockWithOverride
 		p.Incomplete = Off
 
-		res := p.Evaluate(t.Context(), pushDir, "", updates, triageUnavailableCheck, nil)
+		res := p.Evaluate(t.Context(), pushDir, "", updates, nil, func(context.Context, []Change) ([]Finding, error) {
+			return []Finding{{Rule: "incomplete", Message: "dependency check timed out"}}, nil
+		})
 		require.True(t, res.Blocked)
 		require.True(t, res.OverridableOnly)
-		require.ElementsMatch(t, []string{"incomplete", "secrets"}, res.OverridableRules)
+		require.Equal(t, []string{"incomplete"}, res.OverridableRules)
 	})
 
 	t.Run("push evaluate secrets=block incomplete=off stays hard block", func(t *testing.T) {

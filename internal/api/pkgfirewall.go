@@ -1111,6 +1111,7 @@ func (c *Client) CreatePkgfirewallExceptionRequests(ctx context.Context, in Crea
 type ListPkgfirewallExceptionRequestsExplainInput struct {
 	Ecosystem *string `url:"ecosystem,omitempty" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	License *string `url:"license,omitempty" json:"-"`
 	Name *string `url:"name,omitempty" json:"-"`
 	Version *string `url:"version,omitempty" json:"-"`
 	models.RequestScope
@@ -1133,6 +1134,9 @@ func (c *Client) ListPkgfirewallExceptionRequestsExplain(ctx context.Context, in
 	}
 	if in.Version != nil {
 		query.Set("version", string(*in.Version))
+	}
+	if in.License != nil {
+		query.Set("license", string(*in.License))
 	}
 	if in.GithubInstallationID != nil {
 		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
@@ -1596,6 +1600,7 @@ func (c *Client) UpdatePkgfirewallExceptionsExceptionId(ctx context.Context, in 
 type ListPkgfirewallExplainInput struct {
 	Ecosystem *string `url:"ecosystem,omitempty" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	License *string `url:"license,omitempty" json:"-"`
 	Name *string `url:"name,omitempty" json:"-"`
 	Version *string `url:"version,omitempty" json:"-"`
 	models.RequestScope
@@ -1618,6 +1623,9 @@ func (c *Client) ListPkgfirewallExplain(ctx context.Context, in ListPkgfirewallE
 	}
 	if in.Version != nil {
 		query.Set("version", string(*in.Version))
+	}
+	if in.License != nil {
+		query.Set("license", string(*in.License))
 	}
 	if in.GithubInstallationID != nil {
 		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
@@ -1688,6 +1696,125 @@ func (c *Client) CreatePkgfirewallInstallersWindowsMst(ctx context.Context, in C
 		return nil, err
 	}
 	var out models.EndpointsCreatePkgFirewallWindowsTransformOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListPkgfirewallOverridesInput is the input for ListPkgfirewallOverrides — List package firewall break-glass overrides.
+type ListPkgfirewallOverridesInput struct {
+	Ecosystem *string `url:"ecosystem,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Limit *int32 `url:"limit,omitempty" json:"-"`
+	Offset *int32 `url:"offset,omitempty" json:"-"`
+	Rule *string `url:"rule,omitempty" json:"-"`
+	UserID *string `url:"userId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListPkgfirewallOverrides - List package firewall break-glass overrides
+// GET /pkgfirewall/overrides
+func (c *Client) ListPkgfirewallOverrides(ctx context.Context, in ListPkgfirewallOverridesInput) (*models.EndpointsListPkgFirewallOverridesOutput, error) {
+	path := "/pkgfirewall/overrides"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.Ecosystem != nil {
+		query.Set("ecosystem", string(*in.Ecosystem))
+	}
+	if in.Rule != nil {
+		query.Set("rule", string(*in.Rule))
+	}
+	if in.UserID != nil {
+		query.Set("userId", string(*in.UserID))
+	}
+	if in.Limit != nil {
+		query.Set("limit", strconv.Itoa(int(*in.Limit)))
+	}
+	if in.Offset != nil {
+		query.Set("offset", strconv.Itoa(int(*in.Offset)))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsListPkgFirewallOverridesOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreatePkgfirewallOverridesInput is the input for CreatePkgfirewallOverrides — Record package firewall break-glass override.
+type CreatePkgfirewallOverridesInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Command *string `json:"command,omitempty"`
+	DeviceID *string `json:"deviceId,omitempty"`
+	Ecosystem string `json:"ecosystem"`
+	Name string `json:"name"`
+	Reason string `json:"reason"`
+	Rule string `json:"rule"`
+	Version *string `json:"version,omitempty"`
+	models.RequestScope
+}
+
+// CreatePkgfirewallOverrides - Record package firewall break-glass override
+// POST /pkgfirewall/overrides
+func (c *Client) CreatePkgfirewallOverrides(ctx context.Context, in CreatePkgfirewallOverridesInput) (*models.EndpointsRecordPkgFirewallOverrideOutput, error) {
+	path := "/pkgfirewall/overrides"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Command *string `json:"command,omitempty"`
+		DeviceID *string `json:"deviceId,omitempty"`
+		Ecosystem string `json:"ecosystem"`
+		Name string `json:"name"`
+		Reason string `json:"reason"`
+		Rule string `json:"rule"`
+		Version *string `json:"version,omitempty"`
+	}{
+		Command: in.Command,
+		DeviceID: in.DeviceID,
+		Ecosystem: in.Ecosystem,
+		Name: in.Name,
+		Reason: in.Reason,
+		Rule: in.Rule,
+		Version: in.Version,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsRecordPkgFirewallOverrideOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}

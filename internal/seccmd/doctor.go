@@ -23,6 +23,8 @@ import (
 const (
 	// doctorCheckTimeout bounds each check of Doctor.
 	doctorCheckTimeout = 10 * time.Second
+	// packageFirewallCheckTimeout matches pkgpolicy's checkTimeout to accommodate Lambda cold starts.
+	packageFirewallCheckTimeout = 20 * time.Second
 	// maxClientConfigBytes bounds the MCP client config files that Doctor reads.
 	maxClientConfigBytes = 1 << 20
 )
@@ -70,17 +72,26 @@ var mcpClientConfigs = []struct{ client, path string }{
 // Doctor runs the checks of the CLI setup in parallel and returns them in a fixed order: sign-in, API host, server
 // features, MCP, hooks, package firewall and repository.
 func Doctor(ctx context.Context, d DoctorDeps) []DoctorCheck {
-	checks := []func(context.Context, DoctorDeps) DoctorCheck{
-		checkSignIn, checkHost, checkCapabilities, checkMCP, checkHooks, checkPackageFirewall, checkRepository,
+	checks := []struct {
+		fn      func(context.Context, DoctorDeps) DoctorCheck
+		timeout time.Duration
+	}{
+		{checkSignIn, doctorCheckTimeout},
+		{checkHost, doctorCheckTimeout},
+		{checkCapabilities, doctorCheckTimeout},
+		{checkMCP, doctorCheckTimeout},
+		{checkHooks, doctorCheckTimeout},
+		{checkPackageFirewall, packageFirewallCheckTimeout},
+		{checkRepository, doctorCheckTimeout},
 	}
 	out := make([]DoctorCheck, len(checks))
 
 	var wg sync.WaitGroup
 	for i, check := range checks {
 		wg.Go(func() {
-			ctx, cancel := context.WithTimeout(ctx, doctorCheckTimeout)
+			ctx, cancel := context.WithTimeout(ctx, check.timeout)
 			defer cancel()
-			out[i] = check(ctx, d)
+			out[i] = check.fn(ctx, d)
 		})
 	}
 	wg.Wait()

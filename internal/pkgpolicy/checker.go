@@ -26,8 +26,11 @@ const (
 // checkTimeout bounds one check of all the packages of a command or manifest change.
 const checkTimeout = 20 * time.Second
 
-// policyProbeName is the package that a check asks about to learn whether the organisation has a package policy.
-const policyProbeName = "nullify-policy-probe"
+// policyProbeName and policyProbeVersion hit the backend canary fast path without loading full registry snapshots.
+const (
+	policyProbeName    = "nullify-pkgfirewall-canary"
+	policyProbeVersion = "1.0.0"
+)
 
 // maxPackages bounds the packages of one check.
 const maxPackages = 50
@@ -107,7 +110,7 @@ type Status int
 const (
 	// StatusAllowed: the policy allows the version.
 	StatusAllowed Status = iota
-	// StatusNotCovered: the policy does not cover the ecosystem, such as go, cargo or gem.
+	// StatusNotCovered: the policy does not cover the ecosystem, such as jsr.
 	StatusNotCovered
 	// StatusNoPolicy: the organisation has no package policy.
 	StatusNoPolicy
@@ -352,12 +355,26 @@ func (c *Checker) checkOne(ctx context.Context, p Package) Verdict {
 		v.Status, v.Problem = StatusUnchecked, err.Error()
 		return v
 	}
-	if d.Rule == "cooldown_unknown" && d.Action == "allow" {
-		v.Status, v.Problem, v.Rule = StatusUnchecked, "release time unavailable. The gateway must check the download", d.Rule
-		return v
+	verdict := VerdictFromDecision(v.Package, d)
+	verdict.Resolved = v.Resolved
+	if verdict.Status == StatusAllowed && verdict.Package.Version == "" && p.Ecosystem != EcosystemBrew && c.denyUnchecked {
+		verdict.Status = StatusUnchecked
+		verdict.Problem = "pin an exact version or use the managed gateway to check the download"
 	}
-	if v.Package.Version == "" && d.Action == "allow" && p.Ecosystem != EcosystemBrew && c.denyUnchecked {
-		v.Status, v.Problem = StatusUnchecked, "pin an exact version or use the managed gateway to check the download"
+	return verdict
+}
+
+// VerdictFromDecision converts a policy Decision for pkg into a Verdict.
+// Both Checker and packages explain share this mapping so verdicts stay consistent.
+func VerdictFromDecision(pkg Package, d Decision) Verdict {
+	v := Verdict{Package: pkg}
+	if d.Rule == "cooldown_unknown" && d.Action == "allow" {
+		v.Status = StatusUnchecked
+		v.Action = d.Action
+		v.Rule = chat.SafeLine(d.Rule)
+		v.Reason = chat.SafeLine(d.Reason)
+		v.EnforcementTier = d.EnforcementTier
+		v.Problem = "release time unavailable. The gateway must check the download"
 		return v
 	}
 	return decisionVerdict(v, d)
@@ -451,7 +468,7 @@ func (c *Checker) markNoPolicy(ctx context.Context, verdicts []Verdict) {
 	if asked {
 		return
 	}
-	if _, err := c.explain(ctx, EcosystemNPM, policyProbeName, "0.0.0"); !errors.Is(err, ErrNoPolicy) {
+	if _, err := c.explain(ctx, EcosystemNPM, policyProbeName, policyProbeVersion); !errors.Is(err, ErrNoPolicy) {
 		return
 	}
 	for i, v := range verdicts {
@@ -492,6 +509,6 @@ func (c *Checker) Probe(ctx context.Context) error {
 		_, err := deviceDecisions(ctx, c.gateway, EcosystemNPM, "", nil)
 		return err
 	}
-	_, err := c.explain(ctx, EcosystemNPM, policyProbeName, "0.0.0")
+	_, err := c.explain(ctx, EcosystemNPM, policyProbeName, policyProbeVersion)
 	return err
 }

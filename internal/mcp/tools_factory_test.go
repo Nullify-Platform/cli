@@ -282,7 +282,7 @@ func TestScanDiffSecurityTool(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(res.Content[0].(mcp.TextContent).Text), &out))
 	require.Equal(t, 1, out.FilesScanned)
 	require.NotEmpty(t, out.SASTFindings)
-	require.Equal(t, "tls-insecure-skip-verify", out.SASTFindings[0].RuleID)
+	require.Equal(t, "insecure-tls", out.SASTFindings[0].RuleID)
 
 	// Poisoned repo git config must not execute arbitrary commands during scanGitDiffSAST.
 	pwnFile := filepath.Join(dir, "pwned")
@@ -441,9 +441,9 @@ func TestMCPContractAndSecurityFixes(t *testing.T) {
 		var sandboxBody string
 		ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
 			switch req.path {
-			case "/pkgfirewall/explain":
+			case "/pkgfirewall/exception-requests/explain":
 				pkgPath = req.path
-				return 200, `{"decision":"allow","ecosystem":"go","name":"github.com/pkg/errors"}`
+				return 200, `{"action":"allow","ecosystem":"go","name":"github.com/pkg/errors"}`
 			case "/manager/sandboxes":
 				sandboxBody = string(req.body)
 				return 200, `{"sessionId":"sbx-2","status":"starting"}`
@@ -454,7 +454,10 @@ func TestMCPContractAndSecurityFixes(t *testing.T) {
 
 		res := callFindingTool(t, s, "nullify_check_package", map[string]any{"ecosystem": "go", "name": "github.com/pkg/errors"})
 		require.False(t, res.IsError, res.Content)
-		require.Equal(t, "/pkgfirewall/explain", pkgPath)
+		require.Equal(t, "/pkgfirewall/exception-requests/explain", pkgPath)
+
+		badEco := callFindingTool(t, s, "nullify_check_package", map[string]any{"ecosystem": "maven", "name": "com.example:foo"})
+		require.True(t, badEco.IsError)
 
 		res = callFindingTool(t, s, "nullify_create_sandbox", map[string]any{"prompt": "run tests"})
 		require.False(t, res.IsError, res.Content)

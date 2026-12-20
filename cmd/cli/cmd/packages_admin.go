@@ -19,7 +19,6 @@ import (
 type packagePolicyView struct {
 	PolicyRevision         int64                                 `json:"policyRevision"`
 	EnforcementTier        pkgpolicy.EnforcementTier             `json:"enforcementTier"`
-	Mode                   string                                `json:"mode"`
 	GatewayHost            string                                `json:"gatewayHost,omitempty"`
 	AllowlistOnly          bool                                  `json:"allowlistOnly"`
 	AllowLicenseOverride   bool                                  `json:"allowLicenseOverride"`
@@ -32,8 +31,8 @@ type packagePolicyView struct {
 }
 
 type packagePolicyEcosystemView struct {
-	Enabled bool   `json:"enabled"`
-	Mode    string `json:"mode,omitempty"`
+	Enabled         bool   `json:"enabled"`
+	EnforcementTier string `json:"enforcementTier,omitempty"`
 }
 
 func newPackagesPolicyCommand() *cobra.Command {
@@ -67,19 +66,22 @@ func runPackagesPolicy(ctx context.Context, out io.Writer, client *api.Client, a
 	if err != nil {
 		return networkError("cannot fetch package firewall policy: %w", err)
 	}
-	settings, settingsErr := pkgpolicy.FetchPolicySettingsCached(ctx, client)
 
-	tier, _ := pkgpolicy.ParseEnforcementTier(polOut.Policy.Mode)
-	if settingsErr == nil && settings.EnforcementTier != "" {
-		tier = settings.EnforcementTier
+	tier, ok := pkgpolicy.ParseEnforcementTier(polOut.Policy.EnforcementTier)
+	if !ok {
+		tier = pkgpolicy.TierHardBlock
+	}
+	allowLicenseOverride := polOut.Policy.AllowLicenseOverride != nil && *polOut.Policy.AllowLicenseOverride
+	overrideNotify := true
+	if polOut.Policy.OverrideNotifySecurity != nil {
+		overrideNotify = *polOut.Policy.OverrideNotifySecurity
 	}
 	view := packagePolicyView{
 		PolicyRevision:         polOut.PolicyRevision,
 		EnforcementTier:        tier,
-		Mode:                   polOut.Policy.Mode,
 		Suspicious:             polOut.Policy.Suspicious,
-		AllowLicenseOverride:   settingsErr == nil && settings.AllowLicenseOverride,
-		OverrideNotifySecurity: settingsErr != nil || settings.OverrideNotifySecurity,
+		AllowLicenseOverride:   allowLicenseOverride,
+		OverrideNotifySecurity: overrideNotify,
 		Ecosystems:             make(map[string]packagePolicyEcosystemView, len(polOut.Policy.Ecosystems)),
 	}
 	if view.PolicyRevision == 0 {
@@ -93,8 +95,6 @@ func runPackagesPolicy(ctx context.Context, out io.Writer, client *api.Client, a
 	}
 	if polOut.Policy.VulnBlockSeverity != nil {
 		view.VulnBlockSeverity = *polOut.Policy.VulnBlockSeverity
-	} else if settingsErr == nil {
-		view.VulnBlockSeverity = settings.VulnBlockSeverity
 	}
 	if polOut.UpdatedAt != nil {
 		view.UpdatedAt = *polOut.UpdatedAt
@@ -103,12 +103,14 @@ func runPackagesPolicy(ctx context.Context, out io.Writer, client *api.Client, a
 		view.UpdatedBy = *polOut.UpdatedBy
 	}
 	for eco, cfg := range polOut.Policy.Ecosystems {
-		ev := packagePolicyEcosystemView{}
+		ev := packagePolicyEcosystemView{
+			Enabled: eco != "go" && eco != "cargo" && eco != "gem" && eco != "brew",
+		}
 		if cfg.Enabled != nil {
 			ev.Enabled = *cfg.Enabled
 		}
-		if cfg.Mode != nil {
-			ev.Mode = *cfg.Mode
+		if cfg.EnforcementTier != nil {
+			ev.EnforcementTier = *cfg.EnforcementTier
 		}
 		view.Ecosystems[eco] = ev
 	}
@@ -121,9 +123,6 @@ func runPackagesPolicy(ctx context.Context, out io.Writer, client *api.Client, a
 
 	fmt.Fprintf(out, "Policy Revision:        %d\n", view.PolicyRevision)
 	fmt.Fprintf(out, "Enforcement Tier:       %s\n", view.EnforcementTier)
-	if view.Mode != "" {
-		fmt.Fprintf(out, "Policy Mode:            %s\n", chat.SafeLine(view.Mode))
-	}
 	if view.GatewayHost != "" {
 		fmt.Fprintf(out, "Gateway Host:           %s\n", chat.SafeLine(view.GatewayHost))
 	}
@@ -142,14 +141,14 @@ func runPackagesPolicy(ctx context.Context, out io.Writer, client *api.Client, a
 	if len(view.Ecosystems) > 0 {
 		fmt.Fprintln(out, "\nEcosystems:")
 		tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(tw, "ECOSYSTEM\tENABLED\tMODE")
+		fmt.Fprintln(tw, "ECOSYSTEM\tENABLED\tENFORCEMENT TIER")
 		for _, eco := range slices.Sorted(maps.Keys(view.Ecosystems)) {
 			cfg := view.Ecosystems[eco]
-			mode := cfg.Mode
-			if mode == "" {
-				mode = "-"
+			ecoTier := cfg.EnforcementTier
+			if ecoTier == "" {
+				ecoTier = "-"
 			}
-			fmt.Fprintf(tw, "%s\t%t\t%s\n", chat.SafeLine(eco), cfg.Enabled, chat.SafeLine(mode))
+			fmt.Fprintf(tw, "%s\t%t\t%s\n", chat.SafeLine(eco), cfg.Enabled, chat.SafeLine(ecoTier))
 		}
 		_ = tw.Flush()
 	}

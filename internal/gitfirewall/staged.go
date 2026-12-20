@@ -12,12 +12,12 @@ import (
 func (p Policy) EvaluateStaged(ctx context.Context, dir string, secrets, dependencies Check) Decision {
 	b := newDecisionBuilder(p, false)
 	deps := p.Dependencies.Enabled() || p.Packages.Enabled() || p.Integrity.Enabled()
-	if !deps && !p.Secrets.Enabled() && !p.CodeVulns.Enabled() && !p.Automation.Enabled() && !p.LargeFiles.Enabled() {
+	if !deps && !p.Secrets.Enabled() && !p.CodeVulns.Enabled() && !p.Automation.Enabled() {
 		return b.finish()
 	}
 
 	requireDeps := strictestBlockingMode(p.Dependencies, p.Packages, p.Integrity)
-	requireStaged := strictestBlockingMode(p.Dependencies, p.Packages, p.Integrity, p.Secrets, p.CodeVulns, p.Automation, p.LargeFiles)
+	requireStaged := strictestBlockingMode(p.Dependencies, p.Packages, p.Integrity, p.Secrets, p.CodeVulns, p.Automation)
 
 	opts, err := gitsafe.OptionsWithGit(ctx, dir, gitExecutable(ctx))
 	if err != nil {
@@ -42,17 +42,11 @@ func (p Policy) EvaluateStaged(ctx context.Context, dir string, secrets, depende
 		}
 	}
 
-	needBlobs := deps || p.Secrets.Enabled() || p.CodeVulns.Enabled() || p.LargeFiles.Enabled()
+	needBlobs := deps || p.Secrets.Enabled() || p.CodeVulns.Enabled()
 	if needBlobs && !b.hasHardBlock {
 		if err := r.loadBlobs(ctx, changes); err != nil {
 			b.add(Finding{"incomplete", err.Error()}, requireStaged)
 			return b.finish()
-		}
-	}
-
-	if p.LargeFiles.Enabled() && !b.hasHardBlock {
-		for _, f := range checkLargeAndBinaryFiles(changes, p.MaxFileSizeBytes) {
-			b.add(f, Off)
 		}
 	}
 
