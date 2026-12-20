@@ -47,6 +47,9 @@ func (e *APIError) Error() string {
 	if e.IsRouteMissing() && strings.HasPrefix(e.route, "/admin/git-firewall/") {
 		return fmt.Sprintf("Git firewall operation is unavailable on this server (API error %d on %s)", e.StatusCode, e.Path)
 	}
+	if e.IsRouteMissing() {
+		return fmt.Sprintf("operation is unavailable on this server, which may run an older Nullify version than this CLI (API error %d on %s)", e.StatusCode, e.Path)
+	}
 
 	if e.IsPermissionDenied() {
 		return fmt.Sprintf("%s (API error %d on %s %s: %s)", e.permissionHint(), e.StatusCode, e.Method, e.Path, e.Message)
