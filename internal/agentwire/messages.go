@@ -1,4 +1,4 @@
-// Copied from nullify hyperdrive/pkg/lib/agentwire at 0e3937f0161 by make fetch-agentwire. DO NOT EDIT.
+// Copied from nullify hyperdrive/pkg/lib/agentwire at e6523a16f70 by make fetch-agentwire. DO NOT EDIT.
 
 package agentwire
 
@@ -22,13 +22,14 @@ const (
 )
 
 // Message types Nullify sends to a host. hello.ok, session.opened,
-// session.denied, ack, request.cancel.ack and error are replies on the
+// session.denied, ack, request.ack, request.cancel.ack and error are replies on the
 // calling connection; the others are rows on the host's agent_host topic.
 const (
 	TypeHelloOK          = "hello.ok"
 	TypeSessionOpened    = "session.opened"
 	TypeSessionDenied    = "session.denied"
 	TypeAck              = "ack"
+	TypeRequestAck       = "request.ack"
 	TypeRequestCancelAck = "request.cancel.ack"
 	TypeCommand          = "command"
 	TypeAnswer           = "answer"
@@ -325,6 +326,24 @@ func (r RequestCancel) Validate() error {
 		return invalid("answer must be JSON")
 	}
 	return nil
+}
+
+// RequestAck confirms that Nullify stored a request that the host raised.
+// A host sends the request again until it gets this reply.
+type RequestAck struct {
+	SessionID string `json:"sessionId"`
+	RequestID string `json:"requestId"`
+}
+
+// MessageType returns TypeRequestAck.
+func (RequestAck) MessageType() string { return TypeRequestAck }
+
+// Validate checks both ids.
+func (a RequestAck) Validate() error {
+	if err := requireField("sessionId", a.SessionID); err != nil {
+		return err
+	}
+	return requireField("requestId", a.RequestID)
 }
 
 // RequestCancelAck confirms that Nullify closed a request that the host
@@ -711,6 +730,7 @@ var newBody = map[string]func() Body{
 	TypeEvents:           func() Body { return &Events{} },
 	TypeRequest:          func() Body { return &Request{} },
 	TypeRequestCancel:    func() Body { return &RequestCancel{} },
+	TypeRequestAck:       func() Body { return &RequestAck{} },
 	TypeRequestCancelAck: func() Body { return &RequestCancelAck{} },
 	TypeHeartbeat:        func() Body { return &Heartbeat{} },
 	TypeCommandAck:       func() Body { return &CommandAck{} },

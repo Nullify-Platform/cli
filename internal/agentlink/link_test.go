@@ -338,3 +338,90 @@ func TestLinkKeepsARequestCancelUntilNullifyAcksIt(t *testing.T) {
 		})
 	}
 }
+
+func TestLinkSendsARequestAgainOnReconnectUntilNullifyAcksIt(t *testing.T) {
+	tests := []struct {
+		name       string
+		requestAck bool
+		wantSent   int
+		wantAcked  []string
+	}{
+		{name: "nullify acks the request", requestAck: true, wantSent: 1, wantAcked: []string{"perm-9"}},
+		{name: "no ack sends it again on the next connection", requestAck: false, wantSent: 2, wantAcked: nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeNullify(t)
+			f.requestAck = tc.requestAck
+			req := agentwire.Request{RequestID: "perm-9", Kind: agentwire.RequestPermission, Title: "Run tests", Question: "May I run make test?", AnswerType: agentwire.AnswerApproveDeny}
+			local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning, Requests: []agentwire.Request{req}}}, nil)
+			startLink(t, f, local, testEnrolment(KindServer, ""), Config{})
+
+			got := f.waitFor(agentwire.TypeRequest, 1)
+			f.quiet(agentwire.TypeRequest, 200*time.Millisecond)
+			f.drop()
+			f.waitFor(agentwire.TypeHello, 1)
+			got = append(got, f.quiet(agentwire.TypeRequest, time.Second)...)
+
+			require.Len(t, got, tc.wantSent)
+			local.mu.Lock()
+			defer local.mu.Unlock()
+			require.Equal(t, tc.wantAcked, local.requestsAcked)
+		})
+	}
+}
+
+func TestLinkStopsWhenNullifyRevokesALinkedHost(t *testing.T) {
+	f := newFakeNullify(t)
+	f.revoke = true
+	local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
+	link, done := startLink(t, f, local, testEnrolment(KindServer, ""), Config{})
+	f.waitFor(agentwire.TypeHello, 1)
+
+	require.Eventually(t, func() bool { return link.State().Phase == PhaseRevoked }, 5*time.Second, 10*time.Millisecond)
+	err := <-done
+	done <- err
+	require.ErrorIs(t, err, ErrRevoked)
+	require.Len(t, f.quiet(agentwire.TypeHello, 200*time.Millisecond), 0)
+}
+
+func TestLinkAcksASessionStartWithItsControlID(t *testing.T) {
+	start := agentwire.SessionStart{
+		SessionID: "01JGXK6T7Z0000000000000S01", Backend: "claude-code", Mode: agentwire.ModeCoding, Cwd: "/work/app",
+		Origin: agentwire.Origin{Kind: "api", ID: "user-ops"}, TokenSource: agentwire.TokenSourceCustomer, Actor: agentwire.Actor{UserID: "user-ops"},
+	}
+	tests := []struct {
+		name       string
+		controlID  string
+		wantAck    agentwire.CommandAck
+		wantStarts int
+	}{
+		{name: "start with a controlId", controlID: "01JGXK6T7Z00000000000CTL01", wantAck: agentwire.CommandAck{ControlID: "01JGXK6T7Z00000000000CTL01", SessionID: start.SessionID, OK: true}, wantStarts: 1},
+		{name: "start without a controlId", controlID: "", wantAck: agentwire.CommandAck{ControlID: start.SessionID, SessionID: start.SessionID, OK: true}, wantStarts: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeNullify(t)
+			local := newFakeLocal(nil, nil)
+			startLink(t, f, local, testEnrolment(KindServer, ""), Config{})
+			f.waitFor(agentwire.TypeHello, 1)
+			<-f.connCh
+
+			row := struct {
+				agentwire.SessionStart
+				ControlID string `json:"controlId,omitempty"`
+			}{start, tc.controlID}
+			f.push(agentwire.TypeSessionStart, "row-1", row)
+			f.push(agentwire.TypeSessionStart, "row-2", row)
+
+			for _, env := range f.waitFor(agentwire.TypeCommandAck, 2) {
+				got, err := decodeBody[agentwire.CommandAck](env)
+				require.NoError(t, err)
+				require.Equal(t, tc.wantAck, got)
+			}
+			local.mu.Lock()
+			defer local.mu.Unlock()
+			require.Len(t, local.starts, tc.wantStarts)
+		})
+	}
+}

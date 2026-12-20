@@ -150,3 +150,34 @@ func TestLinkHostCommandsRespectTakeover(t *testing.T) {
 		})
 	}
 }
+
+func TestLinkHostStopsListingARequestThatNullifyAcked(t *testing.T) {
+	tests := []struct {
+		name         string
+		ackedID      string
+		wantRequests []string
+		wantPending  int
+	}{
+		{name: "acked request", ackedID: "r1", wantRequests: []string{"r2"}, wantPending: 2},
+		{name: "ack of an unknown request", ackedID: "r9", wantRequests: []string{"r1", "r2"}, wantPending: 2},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, host, _ := newLinkTestServer(t)
+			sess := startWaitingSession(t, srv, "work-1")
+			for _, id := range []string{"r1", "r2"} {
+				srv.raiseRequest(sess, agentwire.Request{RequestID: id, Kind: agentwire.RequestPermission, Title: "Bash", Question: "Run make test?", AnswerType: agentwire.AnswerApproveDeny},
+					func(context.Context, agentlink.AnswerValue) error { return nil })
+			}
+
+			require.ErrorIs(t, host.RequestAcked("work-1", tc.ackedID), nil)
+
+			listed := []string{}
+			for _, r := range host.Sessions()[0].Requests {
+				listed = append(listed, r.RequestID)
+			}
+			require.Equal(t, tc.wantRequests, listed)
+			require.Len(t, srv.ListSessions()[0].Requests, tc.wantPending)
+		})
+	}
+}

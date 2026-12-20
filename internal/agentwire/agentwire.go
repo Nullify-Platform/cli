@@ -1,4 +1,4 @@
-// Copied from nullify hyperdrive/pkg/lib/agentwire at 0e3937f0161 by make fetch-agentwire. DO NOT EDIT.
+// Copied from nullify hyperdrive/pkg/lib/agentwire at e6523a16f70 by make fetch-agentwire. DO NOT EDIT.
 
 // Package agentwire holds the wire types of the Nullify agent link: the
 // messages a host (a CLI daemon on a laptop or server, or a sandbox relay)
@@ -42,6 +42,9 @@ const (
 	MaxStreamDataBytes     = 64 * 1024
 	MaxStreamsPerSession   = 4
 	MaxStreamBytesPerSec   = 256 * 1024
+	MaxCDPFrameBytes       = 48 * 1024
+	MaxCDPFramesPerSec     = 5
+	CDPJPEGQuality         = 60
 	HeartbeatInterval      = 20 * time.Second
 	StreamIdleTimeout      = 2 * time.Minute
 	CommandExpiry          = 10 * time.Minute
@@ -224,6 +227,18 @@ const (
 	ErrorCodeUnauthorized = "unauthorized"
 	ErrorCodeExpired      = "expired"
 	ErrorCodeInternal     = "internal"
+	// ErrorCodeRevoked tells a host that Nullify refuses it for good: its
+	// host is revoked, unknown or not enrolled, or its session ended. The
+	// host stops linking.
+	ErrorCodeRevoked = "revoked"
+	// ErrorCodeNotFound names a session, request or stream that does not
+	// exist for the sender.
+	ErrorCodeNotFound = "not_found"
+	// ErrorCodeConflict refuses an action that the current state does not
+	// allow.
+	ErrorCodeConflict = "conflict"
+	// ErrorCodeRateLimited refuses a frame over a stream rate cap.
+	ErrorCodeRateLimited = "rate_limited"
 )
 
 // ErrInvalidMessage is the error every validation failure wraps.

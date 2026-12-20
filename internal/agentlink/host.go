@@ -52,6 +52,9 @@ type Local interface {
 	Acked(localID string, c agentwire.Cursor) error
 	// CancelSent records that a request cancel reached the connection.
 	CancelSent(localID, requestID string) error
+	// RequestAcked records that Nullify stored a request. Sessions does not
+	// list the request again.
+	RequestAcked(localID, requestID string) error
 	// Command runs an authorized command and returns an ack error code, or
 	// "" for success.
 	Command(ctx context.Context, localID string, cmd agentwire.Command) string

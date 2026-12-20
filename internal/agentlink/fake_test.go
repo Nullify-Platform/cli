@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,7 +27,10 @@ type fakeNullify struct {
 	helloOK     func(agentwire.Hello) agentwire.HelloOK
 	autoAck     bool
 	cancelAck   bool
+	requestAck  bool
 	silentHello bool
+	// revoke answers hello.ok with a revoked error.
+	revoke bool
 
 	mu       sync.Mutex
 	frames   []string
@@ -103,6 +107,16 @@ func (f *fakeNullify) answer(ctx context.Context, ws *websocket.Conn, env agentw
 		h, err := decodeBody[agentwire.Hello](env)
 		require.NoError(f.t, err)
 		f.reply(ctx, ws, agentwire.TypeHelloOK, "", f.helloOK(h))
+		if f.revoke {
+			f.reply(ctx, ws, agentwire.TypeError, "", agentwire.Error{Code: agentwire.ErrorCodeRevoked, Message: "This host is revoked."})
+		}
+	case agentwire.TypeRequest:
+		if !f.requestAck {
+			return
+		}
+		r, err := decodeBody[agentwire.Request](env)
+		require.NoError(f.t, err)
+		f.reply(ctx, ws, agentwire.TypeRequestAck, env.SessionID, agentwire.RequestAck{SessionID: env.SessionID, RequestID: r.RequestID})
 	case agentwire.TypeEvents:
 		if !f.autoAck {
 			return
@@ -130,6 +144,13 @@ func (f *fakeNullify) reply(ctx context.Context, ws *websocket.Conn, typ, sessio
 	raw, err := env.Encode()
 	require.NoError(f.t, err)
 	_ = ws.Write(ctx, websocket.MessageText, raw)
+}
+
+// drop closes the host's connection, so the host reconnects.
+func (f *fakeNullify) drop() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_ = f.conn.CloseNow()
 }
 
 // push sends a host topic row to the connected host.
@@ -233,7 +254,8 @@ type fakeLocal struct {
 	acked    map[string]agentwire.Cursor
 	pty      *fakeSource
 
-	cancelsSent []string
+	cancelsSent   []string
+	requestsAcked []string
 }
 
 // fakeSource is a terminal or browser that records viewer input.
@@ -320,6 +342,18 @@ func (l *fakeLocal) CancelSent(localID, requestID string) error {
 	for i := range l.sessions {
 		if l.sessions[i].LocalID == localID {
 			l.sessions[i].Cancels = nil
+		}
+	}
+	return nil
+}
+
+func (l *fakeLocal) RequestAcked(localID, requestID string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.requestsAcked = append(l.requestsAcked, requestID)
+	for i := range l.sessions {
+		if l.sessions[i].LocalID == localID {
+			l.sessions[i].Requests = slices.DeleteFunc(l.sessions[i].Requests, func(r agentwire.Request) bool { return r.RequestID == requestID })
 		}
 	}
 	return nil

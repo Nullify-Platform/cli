@@ -791,6 +791,16 @@ func (c *conn) reply(raw []byte) error {
 		if err := c.l.opts.Local.Denied(d.LocalID, d.Reason, d.Message); err != nil {
 			c.l.logf("agent link: record denial of %s: %v", d.LocalID, err)
 		}
+	case agentwire.TypeRequestAck:
+		a, err := decodeBody[agentwire.RequestAck](env)
+		if err != nil {
+			return err
+		}
+		if local := c.localOf(a.SessionID); local != "" {
+			if err := c.l.opts.Local.RequestAcked(local, a.RequestID); err != nil {
+				c.l.logf("agent link: record ack of request %s: %v", a.RequestID, err)
+			}
+		}
 	case agentwire.TypeRequestCancelAck:
 		a, err := decodeBody[agentwire.RequestCancelAck](env)
 		if err != nil {
@@ -808,7 +818,10 @@ func (c *conn) reply(raw []byte) error {
 		if err != nil {
 			return err
 		}
-		if e.Code == agentwire.ErrorCodeUnauthorized {
+		switch e.Code {
+		case agentwire.ErrorCodeRevoked:
+			return fmt.Errorf("%w: %s", ErrRevoked, e.Message)
+		case agentwire.ErrorCodeUnauthorized:
 			return fmt.Errorf("nullify refused this host: %s", e.Message)
 		}
 		c.l.logf("agent link: server error %s: %s (message %s)", e.Code, e.Message, e.RefID)
@@ -907,7 +920,7 @@ func (c *conn) handlePush(ctx context.Context, p pushFrame) {
 			c.l.logf("agent link: drop session start: %v", err)
 			return
 		}
-		c.start(ctx, s)
+		c.start(ctx, s, startControlID(env.Body, s.SessionID))
 	case agentwire.TypeStreamOpen:
 		o, err := decodeBody[agentwire.StreamOpen](env)
 		if err != nil {
@@ -983,8 +996,8 @@ func (c *conn) answer(ctx context.Context, a agentwire.Answer) {
 	c.l.Wake()
 }
 
-func (c *conn) start(ctx context.Context, s agentwire.SessionStart) {
-	if prev, ok := c.l.seen(s.SessionID); ok {
+func (c *conn) start(ctx context.Context, s agentwire.SessionStart, controlID string) {
+	if prev, ok := c.l.seen(controlID); ok {
 		c.sendAck(ctx, prev)
 		return
 	}
@@ -998,10 +1011,22 @@ func (c *conn) start(ctx context.Context, s agentwire.SessionStart) {
 			c.mu.Unlock()
 		}
 	}
-	ack := agentwire.CommandAck{ControlID: s.SessionID, SessionID: s.SessionID, OK: code == "", Error: code}
+	ack := agentwire.CommandAck{ControlID: controlID, SessionID: s.SessionID, OK: code == "", Error: code}
 	c.l.remember(ack)
 	c.sendAck(ctx, ack)
 	c.l.Wake()
+}
+
+// startControlID returns the controlId of a session.start body, or the
+// session id when the body has none.
+func startControlID(body json.RawMessage, sessionID string) string {
+	var control struct {
+		ControlID string `json:"controlId"`
+	}
+	if json.Unmarshal(body, &control) != nil || control.ControlID == "" {
+		return sessionID
+	}
+	return control.ControlID
 }
 
 func (l *Link) seen(controlID string) (agentwire.CommandAck, bool) {

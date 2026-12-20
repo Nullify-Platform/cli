@@ -53,6 +53,8 @@ type Driver interface {
 type PendingRequest struct {
 	agentwire.Request
 	CreatedAt time.Time `json:"createdAt"`
+	// LinkAcked is true once Nullify stored the request.
+	LinkAcked bool `json:"linkAcked,omitempty"`
 }
 
 // Local event kinds of the ACP journal. The agent link sends them as event

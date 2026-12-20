@@ -1,4 +1,4 @@
-// Copied from nullify hyperdrive/pkg/lib/agentwire at 0e3937f0161 by make fetch-agentwire. DO NOT EDIT.
+// Copied from nullify hyperdrive/pkg/lib/agentwire at e6523a16f70 by make fetch-agentwire. DO NOT EDIT.
 
 package agentwire
 
@@ -23,6 +23,7 @@ func TestGoldenMessagesRoundTrip(t *testing.T) {
 		{fixture: "events", want: &Events{}},
 		{fixture: "request", want: &Request{}},
 		{fixture: "request.cancel", want: &RequestCancel{}},
+		{fixture: "request.ack", want: &RequestAck{}},
 		{fixture: "request.cancel.ack", want: &RequestCancelAck{}},
 		{fixture: "heartbeat", want: &Heartbeat{}},
 		{fixture: "command.ack", want: &CommandAck{}},

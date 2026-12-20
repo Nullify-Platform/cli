@@ -79,7 +79,9 @@ func (h *LinkHost) Sessions() []agentlink.Session {
 		}
 		requests := make([]agentwire.Request, 0, len(info.Requests))
 		for _, r := range info.Requests {
-			requests = append(requests, r.Request)
+			if !r.LinkAcked {
+				requests = append(requests, r.Request)
+			}
 		}
 		out = append(out, agentlink.Session{
 			LocalID:  info.ID,
@@ -175,6 +177,18 @@ func (h *LinkHost) Acked(localID string, c agentwire.Cursor) error {
 	return h.update(localID, func(si *SessionInfo) {
 		if c.Seq >= si.LinkAcked.Seq {
 			si.LinkAcked = c
+		}
+	})
+}
+
+// RequestAcked marks a request that Nullify stored, so the link does not
+// send it again.
+func (h *LinkHost) RequestAcked(localID, requestID string) error {
+	return h.update(localID, func(si *SessionInfo) {
+		for i := range si.Requests {
+			if si.Requests[i].RequestID == requestID {
+				si.Requests[i].LinkAcked = true
+			}
 		}
 	})
 }
