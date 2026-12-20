@@ -1,0 +1,1 @@
+{"action":"agent","v":1,"type":"command","id":"01JFKX00000000000000000014","sessionId":"01JFKXSESSION0000000000001","body":{"sessionId":"01JFKXSESSION0000000000001","controlId":"01JFKXCTRL0000000000000001","kind":"message","text":"also add a test","actor":{"userId":"usr_owner"},"issuedAt":"2026-12-20T03:00:00Z"}}

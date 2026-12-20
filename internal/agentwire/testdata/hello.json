@@ -1,0 +1,1 @@
+{"action":"agent","v":1,"type":"hello","id":"01JFKX00000000000000000001","body":{"protocol":"nullify-agentlink/1","host":{"hostname":"tims-mbp","platform":"darwin/arm64","osVersion":"27.2.0","cliVersion":"v0.40.0","backends":["nullify","claude-code","codex"]},"sessions":[{"sessionId":"01JFKXSESSION0000000000001","epoch":"01JFKX0000000000000000EPCH","lastSeq":42}]}}

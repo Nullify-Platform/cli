@@ -1,0 +1,1 @@
+{"action":"agent","v":1,"type":"request.cancel","id":"01JFKX00000000000000000005","sessionId":"01JFKXSESSION0000000000001","body":{"requestId":"ch_abcde","reason":"answered_locally","via":"host","answer":{"optionId":"allow_once"}}}

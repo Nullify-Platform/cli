@@ -1,0 +1,1 @@
+{"action":"agent","v":1,"type":"session.open","id":"01JFKX00000000000000000002","body":{"localId":"sess-01jfkx","backend":"claude-code","mode":"coding","cwd":"/Users/dev/api","repo":{"name":"acme/api","branch":"fix-auth","baseBranch":"main"},"title":"Fix auth","tokenSource":"customer","origin":{"kind":"cli","id":"sess-01jfkx"}}}

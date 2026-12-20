@@ -1,0 +1,1 @@
+{"action":"agent","v":1,"type":"session.denied","id":"01JFKX00000000000000000011","body":{"localId":"sess-01jfkx","reason":"budget_denied","message":"The AI budget for agent sessions is used up."}}

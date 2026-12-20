@@ -1,4 +1,4 @@
-.PHONY: build clean lint lint-go lint-docker fetch-spec git-firewall-spec generate-api command-surface compat unit cov
+.PHONY: build clean lint lint-go lint-docker fetch-agentwire fetch-spec git-firewall-spec generate-api command-surface compat unit cov
 
 # set the version as the latest commit sha if it's not already defined
 ifndef VERSION
@@ -55,6 +55,27 @@ GITFIREWALL_SPEC_LOCAL ?= spec/gitfirewall-openapi-public.yaml
 
 git-firewall-spec:
 	GOWORK=off go run ./scripts/gitfirewallspec "$(ADMIN_SPEC)" "$(GITFIREWALL_SPEC_LOCAL)"
+
+# fetch-agentwire copies the agent link wire types from the (private) monorepo
+# into internal/agentwire, with the same golden fixtures. The CLI cannot import
+# the monorepo, so the copy is verbatim and pinned to AGENTWIRE_REF. Run it
+# with the sha of the monorepo commit, then `go test ./internal/agentwire`.
+AGENTWIRE_REF ?= $(SPEC_REF)
+AGENTWIRE_PATH_IN_REPO ?= hyperdrive/pkg/lib/agentwire
+AGENTWIRE_LOCAL ?= internal/agentwire
+
+fetch-agentwire:
+	@test -n "$(AGENTWIRE_REF)" || (echo "set AGENTWIRE_REF=<monorepo sha>" && exit 1)
+	rm -rf $(AGENTWIRE_LOCAL) && mkdir -p $(AGENTWIRE_LOCAL)/testdata
+	@for f in $$(gh api "repos/$(SPEC_REPO)/contents/$(AGENTWIRE_PATH_IN_REPO)?ref=$(AGENTWIRE_REF)" --jq '.[] | select(.type=="file") | .name'); do \
+		case $$f in *.go) printf '// Copied from nullify $(AGENTWIRE_PATH_IN_REPO) at $(AGENTWIRE_REF) by make fetch-agentwire. DO NOT EDIT.\n\n' > $(AGENTWIRE_LOCAL)/$$f ;; *) : > $(AGENTWIRE_LOCAL)/$$f ;; esac; \
+		gh api "repos/$(SPEC_REPO)/contents/$(AGENTWIRE_PATH_IN_REPO)/$$f?ref=$(AGENTWIRE_REF)" -H "Accept: application/vnd.github.raw" >> $(AGENTWIRE_LOCAL)/$$f; \
+	done
+	@for f in $$(gh api "repos/$(SPEC_REPO)/contents/$(AGENTWIRE_PATH_IN_REPO)/testdata?ref=$(AGENTWIRE_REF)" --jq '.[] | select(.type=="file") | .name'); do \
+		gh api "repos/$(SPEC_REPO)/contents/$(AGENTWIRE_PATH_IN_REPO)/testdata/$$f?ref=$(AGENTWIRE_REF)" -H "Accept: application/vnd.github.raw" > $(AGENTWIRE_LOCAL)/testdata/$$f; \
+	done
+	gofmt -l $(AGENTWIRE_LOCAL)
+	@echo "copied $(AGENTWIRE_LOCAL) from $(SPEC_REPO)@$(AGENTWIRE_REF)"
 
 # fetch-spec downloads the pinned OpenAPI bundle from the monorepo. Requires
 # GitHub auth (`gh auth login`) with access to the private monorepo.

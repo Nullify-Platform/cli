@@ -1,0 +1,1 @@
+{"action":"agent","v":1,"type":"command.ack","id":"01JFKX00000000000000000007","sessionId":"01JFKXSESSION0000000000001","body":{"controlId":"01JFKXCTRL0000000000000001","sessionId":"01JFKXSESSION0000000000001","ok":false,"error":"unauthorized"}}
