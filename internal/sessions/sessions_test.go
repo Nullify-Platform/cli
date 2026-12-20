@@ -236,11 +236,11 @@ func TestDaemonTransportAutoSelectFromHostsRegistry(t *testing.T) {
 	require.NoError(t, srv.Start())
 	t.Cleanup(func() { _ = srv.Stop() })
 
-	// Create fake "codex" and "nullify" binaries on PATH so ViaGateway wrapping executes cleanly.
+	// Create fake "codex" app-server and "nullify" binaries on PATH so ViaGateway wrapping executes cleanly.
 	binDir := t.TempDir()
 	require.NoError(t, os.WriteFile(
 		filepath.Join(binDir, "codex"),
-		[]byte("#!/bin/sh\necho daemon-hello\nsleep 30\n"),
+		[]byte("#!/bin/sh\nread -r l\necho '{\"id\":1,\"result\":{}}'\nread -r l\nread -r l\necho '{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-1\"}}}'\nsleep 30\n"),
 		0o700,
 	))
 	require.NoError(t, os.WriteFile(
