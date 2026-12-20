@@ -20,9 +20,20 @@ const (
 )
 
 type githubVerifyOptions struct {
-	scmCAFile string
-	now       time.Time
-	client    *http.Client
+	scmCAFile           string
+	now                 time.Time
+	client              *http.Client
+	skipInstallRequired bool
+}
+
+func githubAppSecretName(k *kube, values *chartValues) string {
+	if values != nil && strings.TrimSpace(values.GitHub.ExistingSecret) != "" {
+		return strings.TrimSpace(values.GitHub.ExistingSecret)
+	}
+	if k != nil && strings.TrimSpace(k.release) != "" {
+		return name(k.release, "github")
+	}
+	return githubAppSecret
 }
 
 type githubHookConfig struct {
@@ -53,7 +64,7 @@ func checkGitHubAppWithOptions(ctx context.Context, k *kube, values *chartValues
 		return
 	}
 
-	secretName := firstNonEmpty(values.GitHub.ExistingSecret, githubAppSecret)
+	secretName := githubAppSecretName(k, values)
 	_, data, found, err := readSecret(ctx, k, secretName)
 	if err != nil {
 		r.add(checkResult{
@@ -103,7 +114,7 @@ func checkGitHubAppWithOptions(ctx context.Context, k *kube, values *chartValues
 	r.pass(githubSecretCheck, fmt.Sprintf("Secret %s has private-key, webhook-secret and client-secret (App %s)", secretName, appID))
 
 	baseURL := strings.TrimSuffix(firstNonEmpty(values.GitHub.BaseURL, githubCom), "/")
-	isGitHubCom := baseURL == githubCom
+	isGitHubCom := strings.EqualFold(baseURL, githubCom)
 	dexSecretName, dexKeyName, usesDexGitHub := dexGitHubConnectorSecret(values, !isGitHubCom)
 	if usesDexGitHub {
 		checkGitHubDexSecret(ctx, k, secretName, data["client-secret"], dexSecretName, dexKeyName, r)
@@ -194,23 +205,19 @@ func checkGitHubAppWithOptions(ctx context.Context, k *kube, values *chartValues
 
 	webhooksMode := firstNonEmpty(values.Webhooks, "direct")
 	checkGitHubWebhookConfig(ctx, client, api, token, values, secretName, webhooksMode, r)
-	checkGitHubInstallations(ctx, client, api, baseURL, token, appID, app.Slug, ownerID, string(values.GitHub.InstallationID), reqPerms, len(missingPermissionsFor(app.Permissions, reqPerms)) == 0, r)
+	checkGitHubInstallations(ctx, client, api, baseURL, token, appID, app.Slug, ownerID, string(values.GitHub.InstallationID), reqPerms, len(missingPermissionsFor(app.Permissions, reqPerms)) == 0, opts.skipInstallRequired, r)
 	checkGitHubWebhookDeliveries(ctx, client, api, token, secretName, webhooksMode, r)
 }
 
-func dexGitHubConnectorSecret(values *chartValues, ghes bool) (secretName, keyName string, ok bool) {
-	if values == nil || values.Identity.Mode != "dex" {
-		return "", "", false
-	}
+func dexGitHubConnectorKey(connectors []any, ghes bool) (keyName string, found bool) {
 	defaultKey := "GITHUB_CLIENT_SECRET"
 	if ghes {
 		defaultKey = "GHES_CLIENT_SECRET"
 	}
-	secretName = firstNonEmpty(values.Identity.Dex.ConnectorSecret, dexConnectorSecret)
-	if len(values.Identity.Dex.Connectors) == 0 {
-		return secretName, defaultKey, true
+	if len(connectors) == 0 {
+		return defaultKey, true
 	}
-	for _, entry := range values.Identity.Dex.Connectors {
+	for _, entry := range connectors {
 		connector, isMap := entry.(map[string]any)
 		if !isMap || fmt.Sprint(connector["type"]) != "github" {
 			continue
@@ -221,9 +228,21 @@ func dexGitHubConnectorSecret(values *chartValues, ghes bool) (secretName, keyNa
 				key = strings.TrimPrefix(raw, "$")
 			}
 		}
-		return secretName, key, true
+		return key, true
 	}
-	return "", "", false
+	return "", false
+}
+
+func dexGitHubConnectorSecret(values *chartValues, ghes bool) (secretName, keyName string, ok bool) {
+	if values == nil || values.Identity.Mode != "dex" {
+		return "", "", false
+	}
+	secretName = firstNonEmpty(values.Identity.Dex.ConnectorSecret, dexConnectorSecret)
+	keyName, ok = dexGitHubConnectorKey(values.Identity.Dex.Connectors, ghes)
+	if !ok {
+		return "", "", false
+	}
+	return secretName, keyName, true
 }
 
 func checkGitHubDexSecret(ctx context.Context, k *kube, githubSecretName string, appClientSecret []byte, dexSecretName, dexKeyName string, r *report) {
@@ -344,7 +363,7 @@ func checkGitHubWebhookConfig(ctx context.Context, client *http.Client, api, tok
 	r.pass(githubWebhookCheck, fmt.Sprintf("webhook sends JSON to %s with secret configured", hook.URL))
 }
 
-func checkGitHubInstallations(ctx context.Context, client *http.Client, api, baseURL, token, appID, appSlug, ownerID, installationID string, reqPerms map[string]string, appHasPerms bool, r *report) {
+func checkGitHubInstallations(ctx context.Context, client *http.Client, api, baseURL, token, appID, appSlug, ownerID, installationID string, reqPerms map[string]string, appHasPerms, skipInstallRequired bool, r *report) {
 	installURL := baseURL + "/apps/" + appSlug + "/installations/new"
 	if appSlug == "" {
 		installURL = baseURL + "/settings/apps"
@@ -385,6 +404,15 @@ func checkGitHubInstallations(ctx context.Context, client *http.Client, api, bas
 	}
 
 	if len(installations) == 0 {
+		if skipInstallRequired {
+			r.add(checkResult{
+				check:  githubInstallationCheck,
+				status: statusWarn,
+				detail: "the GitHub App is not installed yet (--wait-install=false)",
+				fix:    "install the GitHub App at " + installURL,
+			})
+			return
+		}
 		r.add(checkResult{
 			check:  githubInstallationCheck,
 			status: statusFail,
@@ -456,6 +484,10 @@ func checkGitHubWebhookDeliveries(ctx context.Context, client *http.Client, api,
 	latest := deliveries[0]
 	code := latest.StatusCode
 	event := firstNonEmpty(latest.Event, "webhook")
+	if webhooksMode == "relay" && (code == 0 || code >= 400) {
+		r.pass(githubDeliveriesCheck, fmt.Sprintf("relay mode: direct delivery returned %s (HTTP %d); the relay poller replays events from the GitHub API", firstNonEmpty(latest.Status, "non-2xx"), code))
+		return
+	}
 	switch {
 	case code >= 200 && code < 300:
 		r.pass(githubDeliveriesCheck, fmt.Sprintf("latest delivery (%s) succeeded with HTTP %d", event, code))
@@ -474,10 +506,6 @@ func checkGitHubWebhookDeliveries(ctx context.Context, client *http.Client, api,
 			fix:    fmt.Sprintf("set the GitHub App webhook URL to end with %s (App settings, General, Webhook)", githubWebhookPath),
 		})
 	case code == 0 || code >= 500:
-		if webhooksMode == "relay" {
-			r.pass(githubDeliveriesCheck, fmt.Sprintf("relay mode: direct delivery %s (HTTP %d); the relay poller replays events from the GitHub API", firstNonEmpty(latest.Status, "unreachable"), code))
-			return
-		}
 		r.add(checkResult{
 			check:  githubDeliveriesCheck,
 			status: statusWarn,
@@ -485,10 +513,6 @@ func checkGitHubWebhookDeliveries(ctx context.Context, client *http.Client, api,
 			fix:    "check that GitHub can reach the webhook ingress and that the API workloads are healthy",
 		})
 	default:
-		if webhooksMode == "relay" {
-			r.pass(githubDeliveriesCheck, fmt.Sprintf("relay mode: direct delivery returned HTTP %d; the relay poller replays events from the GitHub API", code))
-			return
-		}
 		r.add(checkResult{
 			check:  githubDeliveriesCheck,
 			status: statusWarn,

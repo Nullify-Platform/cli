@@ -22,7 +22,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -35,9 +35,10 @@ const (
 )
 
 var (
-	githubInstallPollInterval = 2 * time.Second
-	githubInstallWaitTimeout  = 10 * time.Minute
-	githubOpenBrowser         = openBrowserURL
+	githubInstallPollInterval    = 2 * time.Second
+	githubInstallWaitTimeout     = 10 * time.Minute
+	githubManifestHandoffTimeout = 10 * time.Minute
+	githubOpenBrowser            = openBrowserURL
 )
 
 var githubSecretCanonicalKeys = []string{
@@ -226,6 +227,7 @@ func githubVerifyCommand(s *settings) *cobra.Command {
 			if values == nil {
 				values = &chartValues{}
 				values.GitHub.Enabled = true
+				values.GitHub.ExistingSecret = githubAppSecret
 			}
 			if baseURL != "" {
 				origin, err := normalizeHTTPSOrigin(baseURL)
@@ -469,7 +471,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 	}
 
 	if resolved.valuesOutput != "" {
-		if err := updateValuesOutputGitHub(resolved.valuesOutput, summary, resolved.baseURL != githubCom); err != nil {
+		if err := updateValuesOutputGitHub(resolved.valuesOutput, summary, !strings.EqualFold(resolved.baseURL, githubCom)); err != nil {
 			return err
 		}
 	}
@@ -481,8 +483,9 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 		verifyReport.out = sink
 	}
 	checkGitHubAppWithOptions(ctx, k, verifyValues, githubVerifyOptions{
-		scmCAFile: resolved.scmCAFile,
-		client:    client,
+		scmCAFile:           resolved.scmCAFile,
+		client:              client,
+		skipInstallRequired: !o.waitInstall,
 	}, verifyReport)
 
 	return emit(cmd, summary, func(w io.Writer) error {
@@ -507,12 +510,16 @@ type resolvedGitHubCreate struct {
 	identityMode  string
 	secretName    string
 	dexSecretName string
+	dexKeyName    string
 	scmCAFile     string
 	valuesOutput  string
 }
 
 func (r resolvedGitHubCreate) dexSecretKey() string {
-	if r.baseURL != githubCom {
+	if r.dexKeyName != "" {
+		return r.dexKeyName
+	}
+	if !strings.EqualFold(r.baseURL, githubCom) {
 		return "GHES_CLIENT_SECRET"
 	}
 	return "GITHUB_CLIENT_SECRET"
@@ -576,7 +583,7 @@ func resolveGitHubCreateConfig(o *githubCreateOptions, values *chartValues) (res
 			return resolvedGitHubCreate{}, err
 		}
 	}
-	if webhooks == "direct" && baseURL == githubCom && webhookHost == "" {
+	if webhooks == "direct" && strings.EqualFold(baseURL, githubCom) && webhookHost == "" {
 		return resolvedGitHubCreate{}, fmt.Errorf("%w: --webhook-host is required for %s with --webhooks direct (or pass --webhooks relay)", ErrInvalidOption, githubCom)
 	}
 
@@ -587,6 +594,12 @@ func resolveGitHubCreateConfig(o *githubCreateOptions, values *chartValues) (res
 
 	secretName := strings.TrimSpace(firstNonEmpty(o.secretName, v.GitHub.ExistingSecret, githubAppSecret))
 	dexSecretName := strings.TrimSpace(firstNonEmpty(o.dexSecretName, v.Identity.Dex.ConnectorSecret, dexConnectorSecret))
+	dexKeyName := ""
+	if identityMode == "dex" {
+		if key, ok := dexGitHubConnectorKey(v.Identity.Dex.Connectors, !strings.EqualFold(baseURL, githubCom)); ok {
+			dexKeyName = key
+		}
+	}
 
 	return resolvedGitHubCreate{
 		org:           org,
@@ -598,6 +611,7 @@ func resolveGitHubCreateConfig(o *githubCreateOptions, values *chartValues) (res
 		identityMode:  identityMode,
 		secretName:    secretName,
 		dexSecretName: dexSecretName,
+		dexKeyName:    dexKeyName,
 		scmCAFile:     strings.TrimSpace(o.scmCAFile),
 		valuesOutput:  strings.TrimSpace(o.valuesOutput),
 	}, nil
@@ -614,7 +628,7 @@ func normalizeHTTPSOrigin(raw string) (string, error) {
 	if parsed.Path != "" && parsed.Path != "/" {
 		return "", fmt.Errorf("%w: --github-base-url %q must be an origin without a path", ErrInvalidOption, raw)
 	}
-	return "https://" + parsed.Host, nil
+	return "https://" + strings.ToLower(parsed.Host), nil
 }
 
 func validateDomainFlag(domain string) error {
@@ -693,44 +707,37 @@ code { background: #f3f4f6; padding: 0.15rem 0.35rem; border-radius: 4px; }
 </html>
 `))
 
-func runManifestHandoff(ctx context.Context, cmd *cobra.Command, cfg resolvedGitHubCreate, listenAddr string, noBrowser bool) (string, error) {
-	if err := validateLoopbackListen(listenAddr); err != nil {
-		return "", err
+func allowedLoopbackHosts(listenAddr, boundAddr string) map[string]struct{} {
+	allowed := map[string]struct{}{
+		strings.ToLower(boundAddr): {},
 	}
-	stateBytes := make([]byte, 32)
-	if _, err := rand.Read(stateBytes); err != nil {
-		return "", fmt.Errorf("generate manifest state: %w", err)
+	boundHost, port, err := net.SplitHostPort(boundAddr)
+	if err != nil || port == "" {
+		return allowed
 	}
-	state := hex.EncodeToString(stateBytes)
+	listenHost, _, _ := net.SplitHostPort(listenAddr)
+	if strings.EqualFold(listenHost, "localhost") || boundHost == "127.0.0.1" || boundHost == "::1" {
+		allowed[strings.ToLower(net.JoinHostPort("localhost", port))] = struct{}{}
+	}
+	return allowed
+}
 
-	ln, err := net.Listen("tcp", listenAddr)
-	if err != nil {
-		return "", fmt.Errorf("listen on %s: %w", listenAddr, err)
-	}
-	defer func() { _ = ln.Close() }()
+func isAllowedLoopbackHost(reqHost string, allowed map[string]struct{}) bool {
+	_, ok := allowed[strings.ToLower(strings.TrimSpace(reqHost))]
+	return ok
+}
 
-	boundAddr := ln.Addr().String()
-	startURL := "http://" + boundAddr + "/start"
-	redirectURL := "http://" + boundAddr + "/callback"
-
-	manifest := buildGitHubAppManifest(cfg, redirectURL)
-	manifestJSON, err := json.Marshal(manifest)
-	if err != nil {
-		return "", fmt.Errorf("encode GitHub App manifest: %w", err)
-	}
+func newManifestHandoffHandler(cfg resolvedGitHubCreate, state, listenAddr, boundAddr string, manifestJSON []byte, deliver func(string) bool) http.Handler {
+	allowedHosts := allowedLoopbackHosts(listenAddr, boundAddr)
 	actionURL := githubManifestRegisterURL(cfg.baseURL, cfg.org, state)
 	startCSP := fmt.Sprintf("default-src 'none'; style-src 'unsafe-inline'; form-action %s; frame-ancestors 'none'; base-uri 'none'", cfg.baseURL)
 
-	var once sync.Once
-	codeCh := make(chan string, 1)
-	deliver := func(code string) {
-		once.Do(func() {
-			codeCh <- code
-		})
-	}
-
 	mux := http.NewServeMux()
 	mux.HandleFunc("/start", func(w http.ResponseWriter, r *http.Request) {
+		if !isAllowedLoopbackHost(r.Host, allowedHosts) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		if r.Method != http.MethodGet {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
@@ -758,6 +765,10 @@ func runManifestHandoff(ctx context.Context, cmd *cobra.Command, cfg resolvedGit
 	})
 
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
+		if !isAllowedLoopbackHost(r.Host, allowedHosts) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
 		w.Header().Set("Cache-Control", "no-store")
@@ -767,24 +778,78 @@ func runManifestHandoff(ctx context.Context, cmd *cobra.Command, cfg resolvedGit
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		gotState := r.URL.Query().Get("state")
+		q := r.URL.Query()
+		if len(q["state"]) != 1 || len(q["code"]) != 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, "<html><body><h1>Invalid callback</h1><p>Expected single state and code query parameters.</p></body></html>")
+			return
+		}
+		gotState := q["state"][0]
 		if len(gotState) != len(state) || subtle.ConstantTimeCompare([]byte(gotState), []byte(state)) != 1 {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, "<html><body><h1>Invalid state</h1><p>Manifest callback state did not match.</p></body></html>")
 			return
 		}
-		code := strings.TrimSpace(r.URL.Query().Get("code"))
+		code := strings.TrimSpace(q["code"][0])
 		if code == "" {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, "<html><body><h1>Missing code</h1><p>Manifest callback did not include a code.</p></body></html>")
 			return
 		}
-		deliver(code)
+		if !deliver(code) {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(w, "<html><body><h1>Already used</h1><p>Manifest callback has already been processed.</p></body></html>")
+			return
+		}
 		_, _ = io.WriteString(w, "<html><body><h1>GitHub App registered</h1><p>You can close this tab and return to your terminal.</p></body></html>")
 	})
 
+	return mux
+}
+
+func runManifestHandoff(ctx context.Context, cmd *cobra.Command, cfg resolvedGitHubCreate, listenAddr string, noBrowser bool) (string, error) {
+	if err := validateLoopbackListen(listenAddr); err != nil {
+		return "", err
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, githubManifestHandoffTimeout)
+		defer cancel()
+	}
+	stateBytes := make([]byte, 32)
+	if _, err := rand.Read(stateBytes); err != nil {
+		return "", fmt.Errorf("generate manifest state: %w", err)
+	}
+	state := hex.EncodeToString(stateBytes)
+
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		return "", fmt.Errorf("listen on %s: %w", listenAddr, err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	boundAddr := ln.Addr().String()
+	startURL := "http://" + boundAddr + "/start"
+	redirectURL := "http://" + boundAddr + "/callback"
+
+	manifest := buildGitHubAppManifest(cfg, redirectURL)
+	manifestJSON, err := json.Marshal(manifest)
+	if err != nil {
+		return "", fmt.Errorf("encode GitHub App manifest: %w", err)
+	}
+
+	var consumed atomic.Bool
+	codeCh := make(chan string, 1)
+	deliver := func(code string) bool {
+		if !consumed.CompareAndSwap(false, true) {
+			return false
+		}
+		codeCh <- code
+		return true
+	}
+
 	server := &http.Server{
-		Handler:           mux,
+		Handler:           newManifestHandoffHandler(cfg, state, listenAddr, boundAddr, manifestJSON, deliver),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
@@ -816,7 +881,7 @@ func runManifestHandoff(ctx context.Context, cmd *cobra.Command, cfg resolvedGit
 	}
 }
 
-func readManifestCodeFromStdin(in io.Reader, expectedState string, errOut io.Writer, deliver func(string)) {
+func readManifestCodeFromStdin(in io.Reader, expectedState string, errOut io.Writer, deliver func(string) bool) {
 	if in == nil {
 		return
 	}
@@ -864,17 +929,26 @@ func parseManifestCodeInput(raw string) (code, state string, err error) {
 }
 
 func convertGitHubAppManifest(ctx context.Context, client *http.Client, baseURL, code string) (*githubManifestConversion, error) {
-	endpoint := githubAPIURL(baseURL) + "/app-manifests/" + url.PathEscape(code) + "/conversions"
+	api := githubAPIURL(baseURL)
+	endpoint := api + "/app-manifests/" + url.PathEscape(code) + "/conversions"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
 	if err != nil {
-		return nil, err
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return nil, fmt.Errorf("build GitHub App manifest conversion request for %s: %w", api, err)
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("convert GitHub App manifest at %s: %w", endpoint, err)
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return nil, fmt.Errorf("convert GitHub App manifest at %s: %w", api, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 

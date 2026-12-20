@@ -661,3 +661,206 @@ func readStoredSecret(t *testing.T, stateDir, name string) map[string]string {
 	}
 	return out
 }
+
+func TestManifestHandoffHandler_HostCheckDuplicateParamsAndReplay(t *testing.T) {
+	cfg := resolvedGitHubCreate{
+		name:         "Nullify",
+		baseURL:      githubCom,
+		domain:       "nullify.acme.example",
+		webhookHost:  "hooks.acme.example",
+		webhooks:     "direct",
+		identityMode: "dex",
+	}
+	const (
+		listenAddr = "127.0.0.1:0"
+		boundAddr  = "127.0.0.1:43210"
+		state      = "valid-state-token"
+		code       = "valid-code-token"
+	)
+	manifestJSON, err := json.Marshal(buildGitHubAppManifest(cfg, "http://"+boundAddr+"/callback"))
+	require.NoError(t, err)
+
+	var consumed atomic.Bool
+	var gotCode string
+	handler := newManifestHandoffHandler(cfg, state, listenAddr, boundAddr, manifestJSON, func(c string) bool {
+		if !consumed.CompareAndSwap(false, true) {
+			return false
+		}
+		gotCode = c
+		return true
+	})
+
+	// DNS rebinding Host rejected on both /start and /callback.
+	for _, target := range []string{"/start", "/callback?state=" + state + "&code=" + code} {
+		req := httptest.NewRequest(http.MethodGet, "http://"+boundAddr+target, nil)
+		req.Host = "evil.example:43210"
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusForbidden, rec.Code, "target %s", target)
+	}
+
+	// Allowed localhost Host succeeds on /start.
+	startReq := httptest.NewRequest(http.MethodGet, "http://"+boundAddr+"/start", nil)
+	startReq.Host = "localhost:43210"
+	startRec := httptest.NewRecorder()
+	handler.ServeHTTP(startRec, startReq)
+	require.Equal(t, http.StatusOK, startRec.Code)
+
+	// Duplicate or missing query parameters rejected with 400.
+	for _, query := range []string{
+		"state=" + state + "&state=other&code=" + code,
+		"state=" + state + "&code=" + code + "&code=other",
+		"state=" + state,
+		"code=" + code,
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://"+boundAddr+"/callback?"+query, nil)
+		req.Host = boundAddr
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code, "query %s", query)
+	}
+
+	// First valid callback succeeds with 200.
+	okReq := httptest.NewRequest(http.MethodGet, "http://"+boundAddr+"/callback?state="+state+"&code="+code, nil)
+	okReq.Host = boundAddr
+	okRec := httptest.NewRecorder()
+	handler.ServeHTTP(okRec, okReq)
+	require.Equal(t, http.StatusOK, okRec.Code)
+	require.Equal(t, code, gotCode)
+
+	// Replay callback returns 409 Conflict.
+	replayReq := httptest.NewRequest(http.MethodGet, "http://"+boundAddr+"/callback?state="+state+"&code="+code, nil)
+	replayReq.Host = boundAddr
+	replayRec := httptest.NewRecorder()
+	handler.ServeHTTP(replayRec, replayReq)
+	require.Equal(t, http.StatusConflict, replayRec.Code)
+}
+
+func TestConvertGitHubAppManifest_ErrorRedactsSingleUseCode(t *testing.T) {
+	closed := httptest.NewTLSServer(http.NotFoundHandler())
+	baseURL := closed.URL
+	closed.Close()
+
+	const rawCode = "single-use-secret-manifest-code-987654"
+	_, err := convertGitHubAppManifest(t.Context(), http.DefaultClient, baseURL, rawCode)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), rawCode)
+	require.Contains(t, err.Error(), githubAPIURL(baseURL))
+}
+
+func TestResolveGitHubCreateConfig_BaseURLNormalizationAndCustomDexKey(t *testing.T) {
+	// Reject /api/v3 path on --github-base-url.
+	_, err := resolveGitHubCreateConfig(&githubCreateOptions{
+		name:          "Nullify",
+		githubBaseURL: "https://ghes.acme.example/api/v3",
+		domain:        "nullify.acme.example",
+	}, nil)
+	require.ErrorIs(t, err, ErrInvalidOption)
+
+	// Uppercase https://GITHUB.COM normalizes to https://github.com and still requires --webhook-host in direct mode.
+	_, err = resolveGitHubCreateConfig(&githubCreateOptions{
+		name:          "Nullify",
+		githubBaseURL: "https://GITHUB.COM",
+		domain:        "nullify.acme.example",
+		webhooks:      "direct",
+	}, nil)
+	require.ErrorIs(t, err, ErrInvalidOption)
+	require.ErrorContains(t, err, "--webhook-host")
+
+	cfg, err := resolveGitHubCreateConfig(&githubCreateOptions{
+		name:          "Nullify",
+		githubBaseURL: "https://GITHUB.COM",
+		domain:        "nullify.acme.example",
+		webhookHost:   "hooks.acme.example",
+		webhooks:      "direct",
+		identityMode:  "dex",
+	}, nil)
+	require.NoError(t, err)
+	require.Equal(t, githubCom, cfg.baseURL)
+	require.Equal(t, "GITHUB_CLIENT_SECRET", cfg.dexSecretKey())
+	require.Equal(t, "https://api.github.com", githubAPIURL("https://GITHUB.COM"))
+
+	// Custom Dex clientSecret key in values is preserved by create.
+	values := &chartValues{Domain: "nullify.acme.example"}
+	values.Identity.Mode = "dex"
+	values.Identity.Dex.Connectors = []any{
+		map[string]any{
+			"type": "github",
+			"config": map[string]any{
+				"clientSecret": "$CUSTOM_GH_DEX_SECRET",
+			},
+		},
+	}
+	cfgCustom, err := resolveGitHubCreateConfig(&githubCreateOptions{
+		name:        "Nullify",
+		webhookHost: "hooks.acme.example",
+	}, values)
+	require.NoError(t, err)
+	require.Equal(t, "CUSTOM_GH_DEX_SECRET", cfgCustom.dexSecretKey())
+}
+
+func TestGitHubSecretWrite_SpecialCharsAndPatchTempFileModeAndCleanup(t *testing.T) {
+	const (
+		specialWebhook = "whsec:\"quote\":\\slash\\\nline2"
+		specialClient  = "ghcs:\"colon:value\"\\tail\n"
+	)
+
+	stateDir := t.TempDir()
+	callsPath := fakeToolsStatefulSecrets(t, stateDir)
+	k := &kube{context: "prod-ctx", namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+
+	// 1. Create path (stdin) preserves special characters verbatim.
+	require.NoError(t, upsertGitHubSecret(t.Context(), k, githubAppSecret, map[string][]byte{
+		"webhook-secret": []byte(specialWebhook),
+		"client-secret":  []byte(specialClient),
+	}, true, false))
+
+	created := readStoredSecret(t, stateDir, githubAppSecret)
+	require.Equal(t, specialWebhook, created["webhook-secret"])
+	require.Equal(t, specialClient, created["client-secret"])
+
+	// 2. Patch path (--patch-file) preserves special characters verbatim.
+	const updatedWebhook = "whsec2:\n\"escaped\":\\path\\"
+	require.NoError(t, upsertGitHubSecret(t.Context(), k, githubAppSecret, map[string][]byte{
+		"webhook-secret": []byte(updatedWebhook),
+		"client-secret":  []byte(specialClient),
+	}, true, true))
+
+	patched := readStoredSecret(t, stateDir, githubAppSecret)
+	require.Equal(t, updatedWebhook, patched["webhook-secret"])
+	require.Equal(t, specialClient, patched["client-secret"])
+
+	callsRaw, err := os.ReadFile(callsPath)
+	require.NoError(t, err)
+	require.NotContains(t, string(callsRaw), specialWebhook)
+	require.NotContains(t, string(callsRaw), updatedWebhook)
+	require.NotContains(t, string(callsRaw), specialClient)
+
+	// 3. Verify patchSecret temp file is mode 0600 and removed even when kubectl patch fails.
+	dir := t.TempDir()
+	recordPath := filepath.Join(dir, "patch-info.txt")
+	failKubectl := `#!/usr/bin/env python3
+import os, stat, sys
+args = sys.argv[1:]
+pf = args[args.index("--patch-file") + 1]
+mode = stat.S_IMODE(os.stat(pf).st_mode)
+with open(os.environ["RECORD_PATH"], "w") as f:
+    f.write(f"{pf}\n{oct(mode)}\n")
+sys.stderr.write("simulated patch failure\n")
+sys.exit(1)
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kubectl"), []byte(failKubectl), 0o700))
+	t.Setenv("RECORD_PATH", recordPath)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	err = patchSecret(t.Context(), k, githubAppSecret, map[string][]byte{"webhook-secret": []byte(updatedWebhook)})
+	require.Error(t, err)
+
+	infoRaw, err := os.ReadFile(recordPath)
+	require.NoError(t, err)
+	parts := strings.Split(strings.TrimSpace(string(infoRaw)), "\n")
+	require.Len(t, parts, 2)
+	require.Equal(t, "0o600", parts[1])
+	_, statErr := os.Stat(parts[0])
+	require.ErrorIs(t, statErr, os.ErrNotExist, "patch temp file must be removed on error")
+}

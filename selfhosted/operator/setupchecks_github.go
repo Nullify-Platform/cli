@@ -209,7 +209,12 @@ func (c *setupCheck) githubClient() (*http.Client, error) {
 // --ca-bundle or NULLIFY_CA_BUNDLE), and appends PEM certificates from
 // extraCAFile and advanced.trust.caConfigMap when configured.
 func githubHTTPClient(ctx context.Context, k *kube, values *chartValues, extraCAFile string) (*http.Client, error) {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	var transport *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		transport = base.Clone()
+	} else {
+		transport = &http.Transport{}
+	}
 	var pool *x509.CertPool
 	if transport.TLSClientConfig != nil && transport.TLSClientConfig.RootCAs != nil {
 		pool = transport.TLSClientConfig.RootCAs.Clone()
@@ -239,14 +244,23 @@ func githubHTTPClient(ctx context.Context, k *kube, values *chartValues, extraCA
 		extended = true
 	}
 
-	if k != nil && values != nil && values.Advanced.Trust.CAConfigMap != "" {
-		var configMap struct {
-			Data map[string]string `json:"data"`
+	if values != nil {
+		if inlineCA := strings.TrimSpace(values.Advanced.Trust.CABundle); inlineCA != "" {
+			if ensurePool().AppendCertsFromPEM([]byte(inlineCA)) {
+				extended = true
+			}
 		}
-		if k.getJSON(ctx, &configMap, "configmap", values.Advanced.Trust.CAConfigMap) == nil {
-			if raw := strings.TrimSpace(configMap.Data["ca.crt"]); raw != "" {
-				if ensurePool().AppendCertsFromPEM([]byte(raw)) {
-					extended = true
+		if k != nil && values.Advanced.Trust.CAConfigMap != "" {
+			var configMap struct {
+				Data map[string]string `json:"data"`
+			}
+			if k.getJSON(ctx, &configMap, "configmap", values.Advanced.Trust.CAConfigMap) == nil {
+				for _, key := range sortedKeys(configMap.Data) {
+					if raw := strings.TrimSpace(configMap.Data[key]); raw != "" {
+						if ensurePool().AppendCertsFromPEM([]byte(raw)) {
+							extended = true
+						}
+					}
 				}
 			}
 		}
@@ -270,7 +284,7 @@ func githubHTTPClient(ctx context.Context, k *kube, values *chartValues, extraCA
 // githubAPIURL returns the REST API root of a GitHub web origin.
 func githubAPIURL(baseURL string) string {
 	base := strings.TrimSuffix(firstNonEmpty(baseURL, githubCom), "/")
-	if base == githubCom {
+	if strings.EqualFold(base, githubCom) {
 		return "https://api.github.com"
 	}
 	return base + "/api/v3"
