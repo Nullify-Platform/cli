@@ -165,8 +165,8 @@ func (hs *hookSocket) serve(s *Server, conn net.Conn) {
 			_ = writer.Write(NewError(first.ID, "bad_request", err.Error()))
 			return
 		}
-		_ = writer.Write(ok)
 		obs.hook(body.Event, body.Payload)
+		_ = writer.Write(ok)
 
 	case typeChannelHello:
 		var hello claudeChannelHello
