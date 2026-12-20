@@ -513,6 +513,24 @@ nullify review -o sarif > review.sarif           # also json, markdown, github (
 
 A finding blocks when its severity is at or above `--fail-on` (default `high`) and its confidence is medium or high. A secret found on an added line always blocks, unless `--fail-on none`. Exit codes match `nullify ci gate`: 0 nothing blocks, 1 a finding blocks, 2 sign-in or access, 3 the network, a server error or a review that did not finish, and 4 invalid flags.
 
+## Agent hosts
+
+Enrol a laptop or server so its coding agent sessions show in every Nullify client and take messages, approvals and commands from the web, desktop, mobile, Slack and Teams. The daemon links over one outbound connection; nothing listens on the machine.
+
+```sh
+nullify agent enroll                  # laptop: uses your login; only you may drive its sessions remotely
+nullify agent enroll --code K7QX-4M2P # server: code from Settings > Agent hosts; server operators drive it
+nullify agent roots add ~/work        # allow remote session starts under ~/work (none by default)
+nullify agent sync metadata           # send status, tool names and approvals only, never transcript text
+nullify daemon start                  # links to Nullify by itself while the machine is enrolled
+nullify agent status                  # enrolment, sync setting, roots and link state
+nullify agent unenroll
+```
+
+The host token is stored in `~/.nullify/agent/host.json` (mode 0600) and is renewed at half its life. A revoked host stops its link with a clear message; local sessions keep running. An instance without agent link support is left alone and checked again hourly.
+
+Sessions report in ACP from the Nullify agent, claude-code (hooks and a channel permission relay), codex (app-server), and cursor-agent and antigravity (print mode). An approval can be answered at the terminal or from any client; the first answer wins and the others close. Terminal and browser streams need `full` sync on both the host and the organization.
+
 ## Authentication
 
 ### Interactive (SSO/IdP)
