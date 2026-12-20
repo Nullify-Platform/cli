@@ -1,4 +1,4 @@
-// Copied from nullify hyperdrive/pkg/lib/agentwire at e6523a16f70 by make fetch-agentwire. DO NOT EDIT.
+// Copied from nullify hyperdrive/pkg/lib/agentwire at 490c462796f by make fetch-agentwire. DO NOT EDIT.
 
 package agentwire
 
@@ -222,6 +222,22 @@ func TestCommandExpired(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, Command{IssuedAt: issued}.Expired(tt.now))
+		})
+	}
+}
+
+func TestSessionStartAckID(t *testing.T) {
+	tests := []struct {
+		name  string
+		start SessionStart
+		want  string
+	}{
+		{name: "client control id", start: SessionStart{SessionID: "01JFQ3Y0A1B2C3D4E5F6G7H8J9", ControlID: "01JFQ3ZC7D8E9F0G1H2J3K4M5N"}, want: "01JFQ3ZC7D8E9F0G1H2J3K4M5N"},
+		{name: "no control id acks with the session id", start: SessionStart{SessionID: "01JFQ3Y0A1B2C3D4E5F6G7H8J9"}, want: "01JFQ3Y0A1B2C3D4E5F6G7H8J9"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, tt.start.AckID())
 		})
 	}
 }

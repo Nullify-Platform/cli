@@ -270,7 +270,7 @@ func (l *Link) connect(ctx context.Context) (bool, error) {
 	e := l.opts.Creds.Enrolment()
 	header := http.Header{}
 	if tok.Token != "" {
-		header.Set("Cookie", "access_token="+url.QueryEscape(tok.Token))
+		header.Set("Authorization", "Bearer "+tok.Token)
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	ws, _, err := websocket.Dial(dialCtx, l.opts.URL(e.Instance, tok), &websocket.DialOptions{
@@ -823,6 +823,10 @@ func (c *conn) reply(raw []byte) error {
 			return fmt.Errorf("%w: %s", ErrRevoked, e.Message)
 		case agentwire.ErrorCodeUnauthorized:
 			return fmt.Errorf("nullify refused this host: %s", e.Message)
+		case agentwire.ErrorCodeRateLimited:
+			wait := c.streams.rateLimited(c.l.opts.Now())
+			c.l.logf("agent link: over a stream rate limit; streams wait %s", wait)
+			return nil
 		}
 		c.l.logf("agent link: server error %s: %s (message %s)", e.Code, e.Message, e.RefID)
 	default:
@@ -920,7 +924,7 @@ func (c *conn) handlePush(ctx context.Context, p pushFrame) {
 			c.refuseStart(ctx, env.Body, err)
 			return
 		}
-		c.start(ctx, s, startControlID(env.Body, s.SessionID))
+		c.start(ctx, s)
 	case agentwire.TypeStreamOpen:
 		o, err := decodeBody[agentwire.StreamOpen](env)
 		if err != nil {
@@ -996,7 +1000,8 @@ func (c *conn) answer(ctx context.Context, a agentwire.Answer) {
 	c.l.Wake()
 }
 
-func (c *conn) start(ctx context.Context, s agentwire.SessionStart, controlID string) {
+func (c *conn) start(ctx context.Context, s agentwire.SessionStart) {
+	controlID := s.AckID()
 	if prev, ok := c.l.seen(controlID); ok {
 		c.sendAck(ctx, prev)
 		return
@@ -1017,21 +1022,19 @@ func (c *conn) start(ctx context.Context, s agentwire.SessionStart, controlID st
 	c.l.Wake()
 }
 
-// refuseStart acks a session.start that is not valid with the error
-// "invalid: <reason>", so Nullify marks the session failed. A start with no
-// session id cannot be acked and is only logged.
+// refuseStart acks a session.start that is not valid with the error code
+// invalid and the reason, so Nullify marks the session failed. A start with
+// no session id cannot be acked and is only logged.
 func (c *conn) refuseStart(ctx context.Context, body json.RawMessage, cause error) {
-	var ids struct {
-		SessionID string `json:"sessionId"`
-	}
-	_ = json.Unmarshal(body, &ids)
-	if ids.SessionID == "" {
+	var s agentwire.SessionStart
+	_ = json.Unmarshal(body, &s)
+	if s.SessionID == "" {
 		c.l.logf("agent link: drop session start with no session id: %v", cause)
 		return
 	}
 	reason := strings.TrimPrefix(cause.Error(), agentwire.ErrInvalidMessage.Error()+": ")
-	ack := agentwire.CommandAck{ControlID: startControlID(body, ids.SessionID), SessionID: ids.SessionID, Error: AckInvalid + ": " + truncateReason(reason)}
-	c.l.logf("agent link: refuse session start %s: %s", ids.SessionID, reason)
+	ack := agentwire.CommandAck{ControlID: s.AckID(), SessionID: s.SessionID, Error: agentwire.ErrorCodeInvalid, Reason: truncateReason(reason)}
+	c.l.logf("agent link: refuse session start %s: %s", s.SessionID, reason)
 	c.l.remember(ack)
 	c.sendAck(ctx, ack)
 }
@@ -1043,18 +1046,6 @@ func truncateReason(reason string) string {
 		return reason
 	}
 	return strings.ToValidUTF8(reason[:maxAckReasonBytes], "")
-}
-
-// startControlID returns the controlId of a session.start body, or the
-// session id when the body has none.
-func startControlID(body json.RawMessage, sessionID string) string {
-	var control struct {
-		ControlID string `json:"controlId"`
-	}
-	if json.Unmarshal(body, &control) != nil || control.ControlID == "" {
-		return sessionID
-	}
-	return control.ControlID
 }
 
 func (l *Link) seen(controlID string) (agentwire.CommandAck, bool) {

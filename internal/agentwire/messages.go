@@ -1,4 +1,4 @@
-// Copied from nullify hyperdrive/pkg/lib/agentwire at e6523a16f70 by make fetch-agentwire. DO NOT EDIT.
+// Copied from nullify hyperdrive/pkg/lib/agentwire at 490c462796f by make fetch-agentwire. DO NOT EDIT.
 
 package agentwire
 
@@ -391,12 +391,15 @@ func (h Heartbeat) Validate() error {
 	return nil
 }
 
-// CommandAck reports whether the host ran a command.
+// CommandAck reports whether the host ran a command. A failed command sets
+// Error to an error code (ErrorCodeInvalid, ErrorCodeExpired and others) and
+// may set Reason to text that Nullify shows to the person.
 type CommandAck struct {
 	ControlID string `json:"controlId"`
 	SessionID string `json:"sessionId"`
 	OK        bool   `json:"ok"`
 	Error     string `json:"error,omitempty"`
+	Reason    string `json:"reason,omitempty"`
 }
 
 // MessageType returns TypeCommandAck.
@@ -636,9 +639,12 @@ func (a Answer) Validate() error {
 }
 
 // SessionStart tells a host to start a session that a person created in
-// Nullify. The host starts it only in a directory its owner allows.
+// Nullify. The host starts it only in a directory its owner allows. The host
+// sends a command.ack with ControlID, or with SessionID when ControlID is
+// empty (see AckID).
 type SessionStart struct {
 	SessionID        string   `json:"sessionId"`
+	ControlID        string   `json:"controlId,omitempty"`
 	Backend          string   `json:"backend"`
 	Mode             string   `json:"mode"`
 	Cwd              string   `json:"cwd,omitempty"`
@@ -655,6 +661,14 @@ type SessionStart struct {
 
 // MessageType returns TypeSessionStart.
 func (SessionStart) MessageType() string { return TypeSessionStart }
+
+// AckID returns the controlId that the host puts in its command.ack.
+func (s SessionStart) AckID() string {
+	if s.ControlID != "" {
+		return s.ControlID
+	}
+	return s.SessionID
+}
 
 // Validate checks the required fields and the enumerations.
 func (s SessionStart) Validate() error {

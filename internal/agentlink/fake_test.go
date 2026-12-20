@@ -63,7 +63,8 @@ func (f *fakeNullify) host() string {
 }
 
 func (f *fakeNullify) broadcast(w http.ResponseWriter, r *http.Request) {
-	require.Equal(f.t, "access_token=link-jwt", r.Header.Get("Cookie"))
+	require.Equal(f.t, "Bearer link-jwt", r.Header.Get("Authorization"))
+	require.Empty(f.t, r.Header.Get("Cookie"))
 	require.Equal(f.t, "tenant-1", r.URL.Query().Get("tenantId"))
 	ws, err := websocket.Accept(w, r, nil)
 	require.NoError(f.t, err)
@@ -171,6 +172,30 @@ func (f *fakeNullify) ack(sessionID, epoch string, seq int64) {
 	ws := f.conn
 	f.mu.Unlock()
 	f.reply(context.Background(), ws, agentwire.TypeAck, "", agentwire.Ack{SessionID: sessionID, Epoch: epoch, Seq: seq})
+}
+
+// refuse sends the host an error reply with code.
+func (f *fakeNullify) refuse(code string) {
+	f.mu.Lock()
+	ws := f.conn
+	f.mu.Unlock()
+	f.reply(context.Background(), ws, agentwire.TypeError, "", agentwire.Error{Code: code, Message: "refused"})
+}
+
+// dataFrames returns the stream data frames from the host that arrive within d.
+func (f *fakeNullify) dataFrames(d time.Duration) []agentwire.StreamFrame {
+	deadline := time.After(d)
+	var got []agentwire.StreamFrame
+	for {
+		select {
+		case sf := <-f.streams:
+			if sf.Type == agentwire.StreamFrameData {
+				got = append(got, sf)
+			}
+		case <-deadline:
+			return got
+		}
+	}
 }
 
 // viewer sends a stream frame from a viewer.

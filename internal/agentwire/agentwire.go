@@ -1,4 +1,4 @@
-// Copied from nullify hyperdrive/pkg/lib/agentwire at e6523a16f70 by make fetch-agentwire. DO NOT EDIT.
+// Copied from nullify hyperdrive/pkg/lib/agentwire at 490c462796f by make fetch-agentwire. DO NOT EDIT.
 
 // Package agentwire holds the wire types of the Nullify agent link: the
 // messages a host (a CLI daemon on a laptop or server, or a sandbox relay)
@@ -44,6 +44,7 @@ const (
 	MaxStreamBytesPerSec   = 256 * 1024
 	MaxCDPFrameBytes       = 48 * 1024
 	MaxCDPFramesPerSec     = 5
+	MaxPTYFramesPerSec     = 60
 	CDPJPEGQuality         = 60
 	HeartbeatInterval      = 20 * time.Second
 	StreamIdleTimeout      = 2 * time.Minute
@@ -239,6 +240,9 @@ const (
 	ErrorCodeConflict = "conflict"
 	// ErrorCodeRateLimited refuses a frame over a stream rate cap.
 	ErrorCodeRateLimited = "rate_limited"
+	// ErrorCodeHostGone tells a viewer that the host of the stream is
+	// offline.
+	ErrorCodeHostGone = "host_gone"
 )
 
 // ErrInvalidMessage is the error every validation failure wraps.

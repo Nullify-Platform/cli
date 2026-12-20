@@ -27,6 +27,15 @@ const (
 	ptyFrameRawBytes  = 48 << 10
 	idleCheckInterval = 15 * time.Second
 	skippedNotice     = "\r\n[output skipped: the viewer fell behind]\r\n"
+
+	// streamByteBurst is the burst of the byte bucket. The bucket fills at
+	// the cap less the burst, so no one-second window of Nullify's counter
+	// sees more than MaxStreamBytesPerSec.
+	streamByteBurst = 64 << 10
+
+	rateLimitBase  = 250 * time.Millisecond
+	rateLimitCap   = 8 * time.Second
+	rateLimitReset = 10 * time.Second
 )
 
 // streamMux runs the open streams of one connection.
@@ -34,10 +43,37 @@ type streamMux struct {
 	c       *conn
 	mu      sync.Mutex
 	streams map[string]*stream
+
+	// The backoff that rate_limited errors from Nullify set on every stream.
+	limitedAt   time.Time
+	limitWait   time.Duration
+	pausedUntil time.Time
 }
 
 func newStreamMux(c *conn) *streamMux {
 	return &streamMux{c: c, streams: map[string]*stream{}}
+}
+
+// rateLimited backs every stream off after Nullify refused a frame over a
+// rate cap. The wait doubles for each refusal that follows within
+// rateLimitReset, up to rateLimitCap.
+func (m *streamMux) rateLimited(now time.Time) time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.limitWait == 0 || now.Sub(m.limitedAt) > rateLimitReset {
+		m.limitWait = rateLimitBase
+	} else {
+		m.limitWait = min(2*m.limitWait, rateLimitCap)
+	}
+	m.limitedAt = now
+	m.pausedUntil = now.Add(m.limitWait)
+	return m.limitWait
+}
+
+func (m *streamMux) pause(now time.Time) time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return max(0, m.pausedUntil.Sub(now))
 }
 
 type stream struct {
@@ -50,19 +86,19 @@ type stream struct {
 	chunks      chan []byte
 	skipped     atomic.Bool
 	lastActive  atomic.Int64
-	seq         int64
+	seq         atomic.Int64
 	cancel      context.CancelFunc
 	once        sync.Once
 }
 
 func (m *streamMux) open(ctx context.Context, o agentwire.StreamOpen) {
 	if m.c.metadataOnly() {
-		m.closeFrame(ctx, o.StreamID, closeMetadataSync)
+		m.closeFrame(ctx, o.StreamID, closeMetadataSync, 0)
 		return
 	}
 	local := m.c.localOf(o.SessionID)
 	if local == "" {
-		m.closeFrame(ctx, o.StreamID, closeNotFound)
+		m.closeFrame(ctx, o.StreamID, closeNotFound, 0)
 		return
 	}
 	action := actStreamView
@@ -70,7 +106,7 @@ func (m *streamMux) open(ctx context.Context, o agentwire.StreamOpen) {
 		action = actStreamInput
 	}
 	if code := authorize(m.c.e, action, o.Actor); code != "" {
-		m.closeFrame(ctx, o.StreamID, closeUnauthorized)
+		m.closeFrame(ctx, o.StreamID, closeUnauthorized, 0)
 		return
 	}
 
@@ -87,7 +123,7 @@ func (m *streamMux) open(ctx context.Context, o agentwire.StreamOpen) {
 		return
 	}
 	if count >= agentwire.MaxStreamsPerSession {
-		m.closeFrame(ctx, o.StreamID, closeTooMany)
+		m.closeFrame(ctx, o.StreamID, closeTooMany, 0)
 		return
 	}
 
@@ -99,7 +135,7 @@ func (m *streamMux) open(ctx context.Context, o agentwire.StreamOpen) {
 	if err != nil {
 		cancel()
 		m.c.l.logf("agent link: open %s stream %s: %v", o.Kind, o.StreamID, err)
-		m.closeFrame(ctx, o.StreamID, closeUnavailable)
+		m.closeFrame(ctx, o.StreamID, closeUnavailable, 0)
 		return
 	}
 	st.src = src
@@ -144,6 +180,7 @@ func (m *streamMux) handle(f agentwire.StreamFrame) {
 	}
 	switch f.Type {
 	case agentwire.StreamFrameClose:
+		m.c.l.logf("agent link: Nullify closed stream %s: %s", f.StreamID, f.Reason)
 		st.stop(closeByViewer)
 	case agentwire.StreamFrameInput, agentwire.StreamFrameResize:
 		actor := agentwire.Actor{}
@@ -179,8 +216,10 @@ func (m *streamMux) closeAll() {
 	}
 }
 
-func (m *streamMux) closeFrame(ctx context.Context, id, reason string) {
-	raw, err := encodeFrame(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: id, Reason: reason})
+// closeFrame closes a stream on Nullify. seq is the seq of the last data
+// frame of the stream, or 0 when it sent none.
+func (m *streamMux) closeFrame(ctx context.Context, id, reason string, seq int64) {
+	raw, err := encodeFrame(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: id, Seq: seq, Reason: reason})
 	if err != nil {
 		return
 	}
@@ -204,8 +243,19 @@ func (st *stream) emit(p []byte) {
 	}
 }
 
+// framesPerSec is the frame rate of a stream kind: one less than Nullify's
+// cap, because a bucket with a burst of one frame can put one extra frame in
+// a one-second window.
+func framesPerSec(kind string) int {
+	if kind == agentwire.StreamPTY {
+		return agentwire.MaxPTYFramesPerSec - 1
+	}
+	return agentwire.MaxCDPFramesPerSec - 1
+}
+
 func (st *stream) pump(ctx context.Context) {
-	limit := newBucket(agentwire.MaxStreamBytesPerSec, time.Now)
+	bytes := newBucket(agentwire.MaxStreamBytesPerSec-streamByteBurst, streamByteBurst, time.Now)
+	frames := newBucket(framesPerSec(st.kind), 1, time.Now)
 	for {
 		var frame []byte
 		select {
@@ -213,16 +263,18 @@ func (st *stream) pump(ctx context.Context) {
 			return
 		case frame = <-st.chunks:
 		}
+		if !sleep(ctx, frames.take(1)) || !sleep(ctx, st.mux.pause(time.Now())) {
+			return
+		}
 		if st.kind == agentwire.StreamPTY {
 			frame = st.coalesce(frame)
 		} else if len(frame) > MaxCDPFrameBytes {
 			continue
 		}
-		if !sleep(ctx, limit.take(len(frame))) {
+		if !sleep(ctx, bytes.take(len(frame))) {
 			return
 		}
-		st.seq++
-		raw, err := encodeFrame(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameData, StreamID: st.id, Seq: st.seq, Data: frame})
+		raw, err := encodeFrame(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameData, StreamID: st.id, Seq: st.seq.Load() + 1, Data: frame})
 		if err != nil {
 			st.mux.c.l.logf("agent link: encode stream frame: %v", err)
 			continue
@@ -231,6 +283,7 @@ func (st *stream) pump(ctx context.Context) {
 			st.stop(closeEnded)
 			return
 		}
+		st.seq.Add(1)
 		st.touch()
 	}
 }
@@ -279,26 +332,27 @@ func (st *stream) stop(reason string) {
 		st.mux.mu.Lock()
 		delete(st.mux.streams, st.id)
 		st.mux.mu.Unlock()
-		st.mux.closeFrame(context.Background(), st.id, reason)
+		st.mux.closeFrame(context.Background(), st.id, reason, st.seq.Load())
 	})
 }
 
-// bucket is a token bucket of bytes per second with one second of burst.
+// bucket is a token bucket that fills at rate per second up to burst.
 type bucket struct {
 	rate   float64
+	burst  float64
 	tokens float64
 	last   time.Time
 	now    func() time.Time
 }
 
-func newBucket(perSecond int, now func() time.Time) *bucket {
-	return &bucket{rate: float64(perSecond), tokens: float64(perSecond), last: now(), now: now}
+func newBucket(perSecond, burst int, now func() time.Time) *bucket {
+	return &bucket{rate: float64(perSecond), burst: float64(burst), tokens: float64(burst), last: now(), now: now}
 }
 
-// take spends n bytes and returns how long to wait before sending them.
+// take spends n tokens and returns how long to wait before using them.
 func (b *bucket) take(n int) time.Duration {
 	t := b.now()
-	b.tokens = min(b.rate, b.tokens+t.Sub(b.last).Seconds()*b.rate)
+	b.tokens = min(b.burst, b.tokens+t.Sub(b.last).Seconds()*b.rate)
 	b.last = t
 	b.tokens -= float64(n)
 	if b.tokens >= 0 {

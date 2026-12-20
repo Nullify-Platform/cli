@@ -17,9 +17,6 @@ const (
 	AckFailed       = "failed"
 	AckTakenOver    = "taken_over"
 	AckRootRefused  = "root_not_allowed"
-	// AckInvalid starts the error of a session.start that is not valid:
-	// "invalid: <reason>".
-	AckInvalid = "invalid"
 )
 
 // Option ids of a permission request (contract section 9.2).

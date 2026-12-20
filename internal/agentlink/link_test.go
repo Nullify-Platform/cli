@@ -407,10 +407,8 @@ func TestLinkAcksASessionStartWithItsControlID(t *testing.T) {
 			f.waitFor(agentwire.TypeHello, 1)
 			<-f.connCh
 
-			row := struct {
-				agentwire.SessionStart
-				ControlID string `json:"controlId,omitempty"`
-			}{start, tc.controlID}
+			row := start
+			row.ControlID = tc.controlID
 			f.push(agentwire.TypeSessionStart, "row-1", row)
 			f.push(agentwire.TypeSessionStart, "row-2", row)
 
@@ -436,13 +434,13 @@ func TestLinkAcksASessionStartThatIsNotValidWithAnError(t *testing.T) {
 			name: "unknown origin kind",
 			row: map[string]any{"sessionId": "01JGXK6T7Z0000000000000S01", "controlId": "01JGXK6T7Z00000000000CTL01", "backend": "claude-code", "mode": "coding",
 				"tokenSource": "customer", "origin": map[string]string{"kind": "web", "id": "user-ops"}, "actor": map[string]string{"userId": "user-ops"}},
-			wantAck: []agentwire.CommandAck{{ControlID: "01JGXK6T7Z00000000000CTL01", SessionID: "01JGXK6T7Z0000000000000S01", Error: `invalid: origin.kind "web" is not one of [operator_chat api cli desktop daemon slack teams job parent_session plugin]`}},
+			wantAck: []agentwire.CommandAck{{ControlID: "01JGXK6T7Z00000000000CTL01", SessionID: "01JGXK6T7Z0000000000000S01", Error: agentwire.ErrorCodeInvalid, Reason: `origin.kind "web" is not one of [operator_chat api cli desktop daemon slack teams job parent_session plugin]`}},
 		},
 		{
 			name: "no actor and no controlId",
 			row: map[string]any{"sessionId": "01JGXK6T7Z0000000000000S02", "backend": "nullify", "mode": "coding",
 				"tokenSource": "nullify", "origin": map[string]string{"kind": "api", "id": "user-ops"}},
-			wantAck: []agentwire.CommandAck{{ControlID: "01JGXK6T7Z0000000000000S02", SessionID: "01JGXK6T7Z0000000000000S02", Error: "invalid: actor.userId is required"}},
+			wantAck: []agentwire.CommandAck{{ControlID: "01JGXK6T7Z0000000000000S02", SessionID: "01JGXK6T7Z0000000000000S02", Error: agentwire.ErrorCodeInvalid, Reason: "actor.userId is required"}},
 		},
 		{
 			name:    "no session id cannot be acked",

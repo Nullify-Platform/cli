@@ -1,4 +1,4 @@
-// Copied from nullify hyperdrive/pkg/lib/agentwire at e6523a16f70 by make fetch-agentwire. DO NOT EDIT.
+// Copied from nullify hyperdrive/pkg/lib/agentwire at 490c462796f by make fetch-agentwire. DO NOT EDIT.
 
 package agentwire
 
@@ -18,12 +18,40 @@ const (
 	StreamFrameClose  = "close"
 )
 
+// Reasons of stream close frames.
+const (
+	// StreamCloseNoViewers tells a host that the stream had no viewer for a
+	// short time. A viewer that joins later opens it again.
+	StreamCloseNoViewers = "no_viewers"
+	// StreamCloseByViewer is the reason of the close frame that a host sends
+	// back for a close frame from Nullify.
+	StreamCloseByViewer = "closed_by_viewer"
+	// StreamCloseUnauthorized tells a viewer that it lost the authority to
+	// see the stream.
+	StreamCloseUnauthorized = "unauthorized"
+	// StreamCloseUnavailable tells a viewer that Nullify could not check its
+	// authority. The viewer can join again.
+	StreamCloseUnavailable = "unavailable"
+	// StreamCloseSlowViewer tells a viewer that it did not read the frames
+	// fast enough. The viewer can join again.
+	StreamCloseSlowViewer = "slow_viewer"
+	// StreamCloseIdle is the reason of a host that stopped a stream with no
+	// activity for StreamIdleTimeout. A viewer that joins later opens it
+	// again.
+	StreamCloseIdle = "idle"
+	// StreamCloseEnded tells a viewer that the stream or its session ended.
+	StreamCloseEnded = "ended"
+)
+
 // StreamFrameTypes lists every stream frame type.
 var StreamFrameTypes = []string{StreamFrameJoin, StreamFrameData, StreamFrameInput, StreamFrameResize, StreamFrameClose}
 
 // StreamFrame is one frame of a viewer stream:
 // {"action":"stream","type":"data","streamId":"...","seq":1,"data":"<base64>"}.
-// Stream frames carry bytes and are not stored.
+// Stream frames carry bytes and are not stored. Seq orders the frames of one
+// sender on one stream: a host numbers its data frames from 1, and its close
+// frame carries the seq of its last data frame. A receiver applies frames in
+// seq order and applies a close only after the frames before it.
 type StreamFrame struct {
 	Action   string `json:"action"`
 	Type     string `json:"type"`
