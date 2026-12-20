@@ -89,3 +89,34 @@ func TestReleaseKeyFileNeedsATestLicenseFromTheCluster(t *testing.T) {
 	require.NoError(t, s.checkReleaseKeyFileLicense(LicenseClaims{Deployment: &LicenseDeployment{StaffTestStack: true}}))
 	require.NoError(t, (&settings{}).checkReleaseKeyFileLicense(customer))
 }
+
+func TestReleaseKeyFileWarnsOncePerInvocation(t *testing.T) {
+	testHome(t)
+	keyFile := writeReleaseKeyFile(t)
+	var warnings strings.Builder
+	s := &settings{g: globalOptions{releaseKeyFile: keyFile}, errOut: &warnings}
+
+	_, err := s.releaseKeys()
+	require.NoError(t, err)
+	_, err = s.releaseKeys()
+	require.NoError(t, err)
+
+	require.Equal(t, 1, strings.Count(warnings.String(), "WARNING: the release keys of"))
+	require.Equal(t, 1, strings.Count(warnings.String(), "nullify selfhosted: release key "))
+}
+
+func TestContextBannerPrintsOncePerInvocation(t *testing.T) {
+	fakeTools(t, nil)
+	var stderr strings.Builder
+	cmd := &cobra.Command{Use: "status"}
+	cmd.SetOut(new(strings.Builder))
+	cmd.SetErr(&stderr)
+	s := &settings{kubeContext: "test-ctx", namespace: "nullify", release: "nullify"}
+
+	_, err := s.kube(cmd)
+	require.NoError(t, err)
+	_, err = s.kube(cmd)
+	require.NoError(t, err)
+
+	require.Equal(t, 1, strings.Count(stderr.String(), "nullify selfhosted: context test-ctx, namespace nullify, release nullify"))
+}

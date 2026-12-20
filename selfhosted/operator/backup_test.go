@@ -730,3 +730,31 @@ func TestDatabaseScriptsTakeTheClientOfTheServer(t *testing.T) {
 		})
 	}
 }
+
+func TestBackupRestrictsSecretsCMSPermissions(t *testing.T) {
+	fixture, _ := backupFixture(t)
+	chart := chartArchive(t, map[string]string{
+		"export-secrets.sh": "#!/bin/sh\nprintf secret > \"$4\"\nchmod 644 \"$4\"\n",
+	})
+	fakeTools(t, []response{
+		{match: "helm * get values *", out: "{}"},
+		{match: "helm * status *", out: `{"version":1,"info":{"status":"deployed"}}`},
+		{match: "helm * get metadata *", out: `{"version":"1.2.0","appVersion":"1.2.0","revision":1}`},
+		{match: "kubectl * get configmap *", out: `{"data":{"facts.json":"{}"}}`},
+		{match: "kubectl * get lease *", out: ""},
+		{match: "kubectl * config view *", out: "apiVersion: v1\nkind: Config\n"},
+	})
+	output := filepath.Join(t.TempDir(), "backup")
+	k := &kube{context: "test-ctx", namespace: "nullify", release: "nullify", stdout: new(bytes.Buffer), stderr: new(bytes.Buffer)}
+
+	err := backup(t.Context(), k, backupOptions{
+		chart:         chartSource{ref: chart},
+		recipient:     filepath.Join(fixture, "cert.pem"),
+		output:        output,
+		skipDatabases: true,
+	})
+	require.NoError(t, err)
+	info, err := os.Stat(filepath.Join(output, secretsFile))
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+}

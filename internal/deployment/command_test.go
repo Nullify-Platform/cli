@@ -1,6 +1,7 @@
 package deployment
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -36,5 +37,19 @@ func TestCommandNamesAndAliases(t *testing.T) {
 
 	update, _, err := root.Find([]string{"selfhosted", "update"})
 	require.NoError(t, err)
-	require.False(t, update.Runnable(), "update has only the check and notes subcommands")
+	var names []string
+	for _, sub := range update.Commands() {
+		names = append(names, sub.Name())
+	}
+	require.ElementsMatch(t, []string{"check", "notes"}, names, "update has only the check and notes subcommands")
+
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&out)
+	root.SetArgs([]string{"selfhosted", "update"})
+	require.NoError(t, root.Execute())
+	require.Contains(t, out.String(), "Available Commands:")
+
+	root.SetArgs([]string{"selfhosted", "update", "__unknown__"})
+	require.ErrorContains(t, root.Execute(), `unknown command "__unknown__"`)
 }

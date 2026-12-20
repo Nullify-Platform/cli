@@ -121,8 +121,12 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 		return err
 	}
 	defer cleanup()
-	if err := runChartScript(ctx, k, dir, "export-secrets.sh", k.release, k.namespace, o.recipient, filepath.Join(staging, secretsFile)); err != nil {
+	secretsPath := filepath.Join(staging, secretsFile)
+	if err := runChartScript(ctx, k, dir, "export-secrets.sh", k.release, k.namespace, o.recipient, secretsPath); err != nil {
 		return fmt.Errorf("export the key Secrets: %w", err)
+	}
+	if err := os.Chmod(secretsPath, 0o600); err != nil {
+		return fmt.Errorf("restrict permissions on %s: %w", secretsFile, err)
 	}
 	buckets := backupBuckets{Endpoint: values.facts.Blob.Endpoint, Region: values.facts.Blob.Region, Buckets: values.facts.Blob.Buckets}
 	if values.Advanced.Backup.Enabled {
@@ -646,11 +650,16 @@ func fileDigest(path string) (string, error) {
 // toolbox Pod of the release. It returns ErrConnectionLost, and checks no
 // other dump, when the connection to the Pod fails.
 func verifyBackup(ctx context.Context, k *kube, dir, secretsKey string, out io.Writer) error {
+	_, err := verifyBackupReport(ctx, k, dir, secretsKey, out)
+	return err
+}
+
+func verifyBackupReport(ctx context.Context, k *kube, dir, secretsKey string, out io.Writer) ([]checkResult, error) {
 	r := &report{out: out}
 	manifest, err := readBackup(dir, true)
 	if err != nil {
 		r.fail("files", err.Error())
-		return r.result()
+		return r.results, r.result()
 	}
 	r.pass("files", fmt.Sprintf("release %s revision %d, chart %s, %s, %d databases", manifest.Release, manifest.Revision,
 		firstNonEmpty(manifest.ChartVersion, "unknown"), manifest.CreatedAt.Format(time.RFC3339), len(manifest.Databases)))
@@ -670,18 +679,18 @@ func verifyBackup(ctx context.Context, k *kube, dir, secretsKey string, out io.W
 		r.pass("key Secrets", fmt.Sprintf("--secrets-key opens %s, which holds %d Secrets", secretsFile, len(secrets)))
 	}
 	if k == nil || len(manifest.Databases) == 0 || r.failed > 0 {
-		return r.result()
+		return r.results, r.result()
 	}
 
 	values, err := installedRelease(ctx, k)
 	if err != nil {
 		r.fail("dumps", err.Error())
-		return r.result()
+		return r.results, r.result()
 	}
 	box, err := startToolbox(ctx, k, values)
 	if err != nil {
 		r.fail("dumps", err.Error())
-		return r.result()
+		return r.results, r.result()
 	}
 	defer box.stop(ctx)
 	for i, database := range manifest.Databases {
@@ -690,11 +699,11 @@ func verifyBackup(ctx context.Context, k *kube, dir, secretsKey string, out io.W
 		toc, err := box.dumpTOC(ctx, filepath.Join(dir, "databases", database+".dump"))
 		if err != nil && ctx.Err() != nil {
 			r.fail(check, "not checked: the check was stopped")
-			return errors.Join(r.result(), context.Cause(ctx))
+			return r.results, errors.Join(r.result(), context.Cause(ctx))
 		}
 		if errors.Is(err, ErrConnectionLost) {
 			r.fail(check, "not checked: "+err.Error()+". This does not mean that the dump is bad: check the connection to the cluster and run nullify selfhosted backup verify again")
-			return errors.Join(r.result(), ErrConnectionLost)
+			return r.results, errors.Join(r.result(), ErrConnectionLost)
 		}
 		if err != nil {
 			r.fail(check, err.Error())
@@ -720,7 +729,7 @@ func verifyBackup(ctx context.Context, k *kube, dir, secretsKey string, out io.W
 			r.pass(check, fmt.Sprintf("pg_restore lists %d entries, and the roles, the extensions and the version of the database fit", entries))
 		}
 	}
-	return r.result()
+	return r.results, r.result()
 }
 
 // listedBackup is one backup directory that listBackups finds.

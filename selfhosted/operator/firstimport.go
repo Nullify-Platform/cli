@@ -54,7 +54,21 @@ func checkFirstImport(ctx context.Context, k *kube, r *report) {
 		r.fail(vulnDataImportCheck, err.Error())
 		return
 	}
-	r.add(state.result(now))
+	r.add(state.resultFor(now, coreVulnDataReady(r)))
+}
+
+// coreVulnDataReady reports whether an earlier check in r already proved that
+// the core vulnerability data (OSV) is fresh.
+func coreVulnDataReady(r *report) bool {
+	if r == nil {
+		return false
+	}
+	for _, result := range r.results {
+		if result.check == "vulnerability data" && result.status == statusPass {
+			return true
+		}
+	}
+	return false
 }
 
 func firstImportState(jobs jobList, pods podList, release string, now time.Time) firstImport {
@@ -154,6 +168,12 @@ func (f firstImport) unfinished(now time.Time) string {
 // result is the row of the first import. It needs action when no run of the
 // import can end on its own.
 func (f firstImport) result(now time.Time) checkResult {
+	return f.resultFor(now, false)
+}
+
+// resultFor is result when coreDataReady tells whether the core vulnerability
+// data is already populated and fresh.
+func (f firstImport) resultFor(now time.Time, coreDataReady bool) checkResult {
 	result := checkResult{check: vulnDataImportCheck, status: statusWarn, detail: f.unfinished(now)}
 	switch {
 	case result.detail == "":
@@ -168,6 +188,8 @@ func (f firstImport) result(now time.Time) checkResult {
 	default:
 		result.fix = "wait; nullify selfhosted logs vulndb-refresh shows the import"
 	}
-	result.detail += "; dependency (SCA) findings start when the import ends"
+	if !coreDataReady {
+		result.detail += "; dependency (SCA) findings start when the import ends"
+	}
 	return result
 }

@@ -65,7 +65,8 @@ func (s *settings) checkServedReleaseKey(ctx context.Context, client *release.Cl
 	}
 	for _, key := range keys.ReleaseKeys() {
 		if strings.EqualFold(key.Fingerprint, served.Fingerprint) {
-			if s.errOut != nil {
+			if s.errOut != nil && s.warnedServedReleaseKey != served.Fingerprint {
+				s.warnedServedReleaseKey = served.Fingerprint
 				_, _ = fmt.Fprintf(s.errOut, "nullify selfhosted: the distribution service publishes release key %s, which the release key file holds\n", served.Fingerprint)
 			}
 			return nil
@@ -89,7 +90,9 @@ func fingerprints(keys release.KeySet) []string {
 // not verify the licence signature, so this check stops mistakes, not an
 // attacker; the cluster verifies the licence.
 func (s *settings) testReleaseKeys(path string) (release.KeySet, error) {
-	if s.errOut != nil {
+	warn := s.errOut != nil && s.warnedReleaseKeyFile != path
+	if warn {
+		s.warnedReleaseKeyFile = path
 		_, _ = fmt.Fprintf(s.errOut, "nullify selfhosted: WARNING: the release keys of %s replace the release keys of this CLI; use them only for a Nullify test install\n", path)
 	}
 	if s.g.license != "" {
@@ -113,7 +116,7 @@ func (s *settings) testReleaseKeys(path string) (release.KeySet, error) {
 	if len(set) == 0 {
 		return nil, fmt.Errorf("%w: %s has no PUBLIC KEY block", trust.ErrNoReleaseKeys, path)
 	}
-	if s.errOut != nil {
+	if warn {
 		for _, key := range set {
 			_, _ = fmt.Fprintf(s.errOut, "nullify selfhosted: release key %s of %s\n", key.Fingerprint, path)
 		}
@@ -214,9 +217,16 @@ func (s *settings) channel(ctx context.Context) (*release.Channel, LicenseClaims
 
 // downloadChannel returns the release channel for a connected download command
 // such as release download or vulndata download, which may fetch offline
-// artifacts for an air-gapped licence from a connected machine.
-func (s *settings) downloadChannel(ctx context.Context) (*release.Channel, LicenseClaims, error) {
-	return s.channelWith(ctx, true)
+// artifacts for an air-gapped licence from a connected machine. When --license
+// and the install profile name no licence file, it falls back to the licence
+// Secret of the release in the cluster.
+func (s *settings) downloadChannel(ctx context.Context, cmd *cobra.Command) (*release.Channel, LicenseClaims, error) {
+	bundle, claims, _, err := s.installLicenseForCommand(cmd)
+	if err != nil {
+		return nil, LicenseClaims{}, err
+	}
+	ch, err := s.channelForWith(ctx, bundle, claims, true)
+	return ch, claims, err
 }
 
 func (s *settings) channelWith(ctx context.Context, allowConnectedDownload bool) (*release.Channel, LicenseClaims, error) {

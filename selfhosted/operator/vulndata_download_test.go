@@ -129,3 +129,105 @@ func TestDownloadDBSnapshot(t *testing.T) {
 		})
 	}
 }
+
+func TestReleaseDownloadLicenseExplicitAndClusterFallback(t *testing.T) {
+	for _, tt := range []struct {
+		name            string
+		claims          LicenseClaims
+		clusterFallback bool
+	}{
+		{name: "explicit download licence", claims: LicenseClaims{ID: "lic-dl", Connectivity: "airgapped", Region: "eu"}},
+		{name: "cluster licence Secret fallback", claims: LicenseClaims{ID: "lic-cluster", InstallID: "install-1", Connectivity: "online", Region: "eu"}, clusterFallback: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			f := newReleaseFixture(t)
+			dir := t.TempDir()
+			args := []string{"release", "download", "1.2.0", "--dir", dir, "--no-infra", "--dist-url", f.server.URL, "--output", "json"}
+			if tt.clusterFallback {
+				raw, err := LicenseBundle{License: licenseDocument(t, tt.claims), Credential: testCredential}.encode()
+				require.NoError(t, err)
+				fakeTools(t, []response{
+					{match: "helm*list*", out: "[]"},
+					{match: "kubectl*get secret nullify-license*", out: secretJSON(t, map[string]string{licenseSecretKey: string(raw)})},
+				})
+				args = append(args, "--kube-context", "test-ctx")
+			} else {
+				licence := writeLicenseFile(t, tt.claims)
+				args = append(args, "--license", licence)
+			}
+
+			out, _, err := runSelfhosted(t, f.options(), args...)
+			require.NoError(t, err)
+			var files ReleaseFiles
+			dataOf(t, decodeEnvelope(t, out), &files)
+			require.Equal(t, "1.2.0", files.Version)
+			require.NotEmpty(t, files.Chart)
+		})
+	}
+}
+
+func TestVulnDataDownloadLicenseExplicitAndClusterFallback(t *testing.T) {
+	for _, tt := range []struct {
+		name            string
+		claims          LicenseClaims
+		clusterFallback bool
+	}{
+		{name: "explicit download licence", claims: LicenseClaims{ID: "lic-dl", Connectivity: "airgapped", Region: "eu"}},
+		{name: "cluster licence Secret fallback", claims: LicenseClaims{ID: "lic-cluster", InstallID: "install-1", Connectivity: "online", Region: "eu"}, clusterFallback: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			f := newReleaseFixture(t)
+			source := t.TempDir()
+			bundlePath := vulnDataTar(t, source, "vdb.tar", map[string]string{"vdb/feeds/osv.db": "osv"})
+			content, err := os.ReadFile(bundlePath)
+			require.NoError(t, err)
+			descriptor := mustJSON(t, VulnDataDescriptor{Format: VulnDataFormat, ID: "vdb-0123456789abcdef", BuiltAt: "2026-12-14T00:00:00Z", SHA256: sha256Text(content)})
+			files := map[string][]byte{
+				"latest.tar":      content,
+				"latest.tar.sig":  f.signer.sign(t, content),
+				"latest.json":     descriptor,
+				"latest.json.sig": f.signer.sign(t, descriptor),
+			}
+			var server *httptest.Server
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /v1/downloads", func(w http.ResponseWriter, _ *http.Request) {
+				var downloads []release.Download
+				for name := range files {
+					downloads = append(downloads, release.Download{Name: name, URL: server.URL + "/files/" + name})
+				}
+				writeTestJSON(w, map[string]any{"downloads": downloads})
+			})
+			mux.HandleFunc("GET /files/{name}", func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write(files[r.PathValue("name")])
+			})
+			server = httptest.NewTLSServer(mux)
+			t.Cleanup(server.Close)
+
+			opts := f.options()
+			opts.Distribution.HTTPClient = server.Client()
+			dir := t.TempDir()
+			args := []string{"vulndata", "download", "--dir", dir, "--dist-url", server.URL, "--output", "json"}
+			if tt.clusterFallback {
+				raw, err := LicenseBundle{License: licenseDocument(t, tt.claims), Credential: testCredential}.encode()
+				require.NoError(t, err)
+				fakeTools(t, []response{
+					{match: "helm*list*", out: "[]"},
+					{match: "kubectl*get secret nullify-license*", out: secretJSON(t, map[string]string{licenseSecretKey: string(raw)})},
+				})
+				args = append(args, "--kube-context", "test-ctx")
+			} else {
+				licence := writeLicenseFile(t, tt.claims)
+				args = append(args, "--license", licence)
+			}
+
+			out, _, err := runSelfhosted(t, opts, args...)
+			require.NoError(t, err)
+			var got VulnDataDownload
+			dataOf(t, decodeEnvelope(t, out), &got)
+			require.Equal(t, "vdb-0123456789abcdef", got.ID)
+			require.FileExists(t, got.Bundle)
+		})
+	}
+}

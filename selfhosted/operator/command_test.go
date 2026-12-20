@@ -960,3 +960,25 @@ func TestReleaseInstalledWorksWithHelm4(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, installed)
 }
+
+func TestBackupVerifyJSONPopulatesChecks(t *testing.T) {
+	dir, key := backupFixture(t)
+	fakeTools(t, nil)
+
+	out, _, err := runSelfhosted(t, Options{}, "backup", "verify", dir, "--offline", "--secrets-key", key, "--output", "json")
+	require.NoError(t, err)
+	env := decodeEnvelope(t, out)
+	require.True(t, env.OK)
+	require.NotEmpty(t, env.Checks)
+	var names []string
+	for _, c := range env.Checks {
+		names = append(names, c.Check)
+	}
+	require.Contains(t, names, "files")
+	require.Contains(t, names, "checksums")
+	require.Contains(t, names, "key Secrets")
+	var data map[string]any
+	dataOf(t, env, &data)
+	require.Equal(t, dir, data["dir"])
+	require.Contains(t, data["report"], "PASS  key Secrets")
+}

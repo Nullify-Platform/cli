@@ -15,7 +15,10 @@ import (
 
 const terraformUpgradeDocs = "https://docs.nullify.ai/self-hosted/operations#apply-the-terraform-module-of-the-release-first"
 
-const identityCheck = "cloud identity"
+const (
+	identityCheck            = "cloud identity"
+	olderIdentityImageDetail = "the schema-runner image of this release is older than the check"
+)
 
 // identityAnnotations maps the ServiceAccount annotation of each cloud to the
 // name that k8s-preflight uses for that cloud.
@@ -51,8 +54,22 @@ func checkCloudIdentities(ctx context.Context, k *kube, values *chartValues, r *
 		r.fail(identityCheck, err.Error())
 		return
 	}
+	unsupportedImage := false
 	for _, account := range accounts {
-		r.add(checkCloudAccount(ctx, k.in(account.namespace), values, account))
+		if unsupportedImage {
+			role := firstNonEmpty(account.role, "its EKS Pod Identity association")
+			r.add(checkResult{
+				check:  identityCheck + " " + account.name,
+				status: statusNotChecked,
+				detail: role + ": " + olderIdentityImageDetail,
+			})
+			continue
+		}
+		result, unsupported := checkCloudAccount(ctx, k.in(account.namespace), values, account)
+		r.add(result)
+		if unsupported {
+			unsupportedImage = true
+		}
 	}
 }
 
@@ -121,7 +138,7 @@ func checkInstalledIdentities(ctx context.Context, k *kube, values *chartValues,
 	checkCloudIdentities(ctx, k, &installed, r)
 }
 
-func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, account cloudAccount) checkResult {
+func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, account cloudAccount) (checkResult, bool) {
 	check := identityCheck + " " + account.name
 	role := firstNonEmpty(account.role, "its EKS Pod Identity association")
 	notChecked := func(why, fix string) checkResult {
@@ -134,19 +151,19 @@ func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, accoun
 		} `json:"items"`
 	}
 	if err := k.getJSON(ctx, &live, "serviceaccounts", "--field-selector", "metadata.name="+account.name); err != nil {
-		return notChecked(err.Error(), "check that the namespace exists and that your kubeconfig user can read it")
+		return notChecked(err.Error(), "check that the namespace exists and that your kubeconfig user can read it"), false
 	}
 	if len(live.Items) == 0 && account.object == nil {
-		return notChecked("the ServiceAccount does not exist yet", "run doctor after the install")
+		return notChecked("the ServiceAccount does not exist yet", "run doctor after the install"), false
 	}
 	if len(live.Items) > 0 && account.annotation != "" && live.Items[0].Metadata.Annotations[account.annotation] != account.role {
 		return notChecked("the installed ServiceAccount names "+firstNonEmpty(live.Items[0].Metadata.Annotations[account.annotation], "no role")+", and the upgrade changes it",
-			"run doctor after the upgrade")
+			"run doctor after the upgrade"), false
 	}
 
 	manifest, err := identityProbeManifest(k.release, account, values)
 	if err != nil {
-		return notChecked(err.Error(), "")
+		return notChecked(err.Error(), ""), false
 	}
 	objects := map[string]map[string]any{}
 	if account.object != nil {
@@ -155,22 +172,38 @@ func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, accoun
 	remove, err := createHookObjects(ctx, k, objects)
 	defer remove()
 	if err != nil {
-		return notChecked(err.Error(), "check that your kubeconfig user can create ServiceAccounts in namespace "+k.namespace)
+		return notChecked(err.Error(), "check that your kubeconfig user can create ServiceAccounts in namespace "+k.namespace), false
 	}
 	box, err := startPod(ctx, k, manifest)
 	if err != nil {
-		return notChecked(err.Error(), "kubectl --namespace "+k.namespace+" get events shows why")
+		return notChecked(err.Error(), "kubectl --namespace "+k.namespace+" get events shows why"), false
 	}
 	defer box.stop(ctx)
 
 	out, err := box.output(ctx, "/usr/local/bin/k8s-preflight", "-phase", "health", "-format", "json", "-checks", "identity")
 	results := preflightResults(out, err)
 	if results[0].check != identityCheck {
-		return notChecked("the schema-runner image of this release is older than the check", "")
+		if isUnsupportedIdentityCheck(results) {
+			return notChecked(olderIdentityImageDetail, ""), true
+		}
+		return notChecked(results[0].detail, results[0].fix), false
 	}
 	result := results[0]
 	result.check, result.detail = check, role+": "+result.detail
-	return result
+	return result, false
+}
+
+// isUnsupportedIdentityCheck reports whether k8s-preflight rejected -checks
+// identity because the schema-runner image predates the identity check.
+func isUnsupportedIdentityCheck(results []checkResult) bool {
+	if len(results) == 0 {
+		return false
+	}
+	r := results[0]
+	if r.check == "config" && strings.Contains(strings.ToLower(r.detail), "identity") {
+		return true
+	}
+	return r.check == "k8s-preflight" && strings.Contains(r.detail, "flag provided but not defined: -checks")
 }
 
 // cloudAccounts lists the ServiceAccounts of the rendered chart that have a

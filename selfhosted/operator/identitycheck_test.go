@@ -79,7 +79,7 @@ func TestCheckCloudIdentitiesStopsOnARefusal(t *testing.T) {
 }
 
 func TestCheckCloudIdentitiesWithAnOlderImage(t *testing.T) {
-	fakeTools(t, []response{
+	calls := fakeToolsWithInput(t, []response{
 		{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
 		{match: "kubectl*exec*k8s-preflight*", exit: 1, out: `{"check":"config","status":"fail","detail":"-checks \"identity\": \"identity\" is not postgres or objectstore"}`},
 	})
@@ -89,9 +89,45 @@ func TestCheckCloudIdentitiesWithAnOlderImage(t *testing.T) {
 
 	checkCloudIdentities(t.Context(), testKube(), values, r)
 
+	require.Len(t, r.results, 3)
 	for _, result := range r.results {
 		require.Equal(t, statusNotChecked, result.status)
 	}
+	require.Contains(t, r.results[1].detail, olderIdentityImageDetail)
+	require.Contains(t, r.results[2].detail, olderIdentityImageDetail)
+	execCount := 0
+	for _, call := range loggedCalls(t, calls) {
+		if strings.Contains(call, "k8s-preflight") {
+			execCount++
+		}
+	}
+	require.Equal(t, 1, execCount, "remaining accounts short-circuit once the first probe proves the image does not support -checks identity")
+}
+
+func TestCheckCloudIdentitiesSurfacesRealProbeErrors(t *testing.T) {
+	calls := fakeToolsWithInput(t, []response{
+		{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
+		{match: "kubectl*exec*k8s-preflight*", exit: 1, stderr: "error: unable to upgrade connection: pod not found"},
+	})
+	values := &chartValues{manifest: identityManifest}
+	values.facts.SchemaRunnerImage = "registry.example.com/schema-runner:1"
+	r := &report{out: new(strings.Builder)}
+
+	checkCloudIdentities(t.Context(), testKube(), values, r)
+
+	require.Len(t, r.results, 3)
+	for _, idx := range []int{1, 2} {
+		require.Equal(t, statusNotChecked, r.results[idx].status)
+		require.Contains(t, r.results[idx].detail, "unable to upgrade connection")
+		require.NotContains(t, r.results[idx].detail, olderIdentityImageDetail)
+	}
+	execCount := 0
+	for _, call := range loggedCalls(t, calls) {
+		if strings.Contains(call, "k8s-preflight") {
+			execCount++
+		}
+	}
+	require.Equal(t, 2, execCount, "transient exec errors do not short-circuit remaining accounts")
 }
 
 func TestCheckTerraformModule(t *testing.T) {

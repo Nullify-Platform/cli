@@ -24,6 +24,7 @@ const (
 	VerdictUpdateAvailable   = "update-available"
 	VerdictCLIUpdateRequired = "cli-update-required"
 	VerdictUnsupportedFacts  = "unsupported-facts"
+	VerdictNoReleaseKeys     = "no-release-keys"
 	VerdictUnknown           = "unknown"
 )
 
@@ -46,7 +47,7 @@ type VersionReport struct {
 	// CLI accepts no release.
 	ReleaseKeys []string `json:"releaseKeys"`
 	// Verdict is ok, update-available, cli-update-required,
-	// unsupported-facts or unknown.
+	// unsupported-facts, no-release-keys or unknown.
 	Verdict  string   `json:"verdict"`
 	Problems []string `json:"problems,omitempty"`
 }
@@ -66,7 +67,7 @@ func versionCommand(s *settings) *cobra.Command {
 		Long: "version prints the CLI version, the release version of the install (from GET /admin/install of --host, else\n" +
 			"the facts of the chart in the cluster), the newest release that the cached release index names, and a verdict:\n" +
 			"ok, update-available, cli-update-required (the release needs a newer CLI: run nullify update),\n" +
-			"unsupported-facts (the chart is newer than this CLI understands) or unknown. It makes no call to Nullify.",
+			"unsupported-facts (the chart is newer than this CLI understands), no-release-keys (this CLI has no release signing key) or unknown. It makes no call to Nullify.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			report := s.versionReport(cmd)
@@ -106,8 +107,14 @@ func (s *settings) versionReport(cmd *cobra.Command) VersionReport {
 	report.FactsSchema, report.ReleaseManifestSHA256 = facts.FactsSchema, facts.ReleaseManifestSHA256
 
 	keys, err := s.releaseKeys()
-	if err != nil && !errors.Is(err, trust.ErrNoReleaseKeys) {
-		report.Problems = append(report.Problems, err.Error())
+	keyProblemRecorded := false
+	if err != nil {
+		keyProblemRecorded = true
+		if errors.Is(err, trust.ErrNoReleaseKeys) {
+			report.Problems = append(report.Problems, "this CLI has no Nullify release signing key, so it accepts no self-hosted release")
+		} else {
+			report.Problems = append(report.Problems, err.Error())
+		}
 	}
 	if err == nil {
 		report.ReleaseKeys = fingerprints(keys)
@@ -136,6 +143,11 @@ func (s *settings) versionReport(cmd *cobra.Command) VersionReport {
 	case report.Installed == "":
 	case report.Latest != "" && release.ValidVersion(report.Installed) && release.Compare(report.Latest, report.Installed) > 0:
 		report.Verdict = VerdictUpdateAvailable
+	case len(report.ReleaseKeys) == 0:
+		report.Verdict = VerdictNoReleaseKeys
+		if !keyProblemRecorded {
+			report.Problems = append(report.Problems, "this CLI has no Nullify release signing key, so it accepts no self-hosted release")
+		}
 	default:
 		report.Verdict = VerdictOK
 	}
