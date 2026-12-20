@@ -142,7 +142,6 @@ type codexDriver struct {
 	stopped   bool
 	waitOnce  sync.Once
 	waitErr   error
-	processed chan struct{}
 }
 
 func (s *Server) newCodexDriver(req CreateSessionRequest, _ string) (Driver, error) {

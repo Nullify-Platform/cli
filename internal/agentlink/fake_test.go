@@ -1,0 +1,387 @@
+package agentlink
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/stretchr/testify/require"
+
+	"github.com/nullify-platform/cli/internal/agentwire"
+)
+
+// fakeNullify is the agent link side of Nullify for tests: the host token
+// routes and the broadcast socket.
+type fakeNullify struct {
+	t           *testing.T
+	srv         *httptest.Server
+	linkStatus  int
+	helloOK     func(agentwire.Hello) agentwire.HelloOK
+	autoAck     bool
+	silentHello bool
+
+	mu       sync.Mutex
+	frames   []string
+	envs     []agentwire.Envelope
+	conn     *websocket.Conn
+	connCh   chan struct{}
+	received chan agentwire.Envelope
+	streams  chan agentwire.StreamFrame
+}
+
+func newFakeNullify(t *testing.T) *fakeNullify {
+	f := &fakeNullify{t: t, linkStatus: http.StatusOK, autoAck: true, connCh: make(chan struct{}, 4), received: make(chan agentwire.Envelope, 4096), streams: make(chan agentwire.StreamFrame, 256)}
+	f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
+		return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedCursor{}, ServerTime: time.Unix(0, 0).UTC()}
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /manager/agent-hosts/link-token", func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "Bearer host-token", r.Header.Get("Authorization"))
+		w.WriteHeader(f.linkStatus)
+		_ = json.NewEncoder(w).Encode(LinkToken{Token: "link-jwt", ExpiresAt: time.Now().Add(10 * time.Minute), TenantID: "tenant-1"})
+	})
+	mux.HandleFunc("/broadcast", f.broadcast)
+	f.srv = httptest.NewTLSServer(mux)
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func (f *fakeNullify) host() string {
+	return strings.TrimPrefix(f.srv.URL, "https://")
+}
+
+func (f *fakeNullify) broadcast(w http.ResponseWriter, r *http.Request) {
+	require.Equal(f.t, "access_token=link-jwt", r.Header.Get("Cookie"))
+	require.Equal(f.t, "tenant-1", r.URL.Query().Get("tenantId"))
+	ws, err := websocket.Accept(w, r, nil)
+	require.NoError(f.t, err)
+	ws.SetReadLimit(1 << 20)
+	f.mu.Lock()
+	f.conn = ws
+	f.mu.Unlock()
+	f.connCh <- struct{}{}
+	ctx := r.Context()
+	for {
+		_, raw, err := ws.Read(ctx)
+		if err != nil {
+			return
+		}
+		f.mu.Lock()
+		f.frames = append(f.frames, string(raw))
+		f.mu.Unlock()
+		var sf agentwire.StreamFrame
+		if json.Unmarshal(raw, &sf) == nil && sf.Action == agentwire.ActionStream {
+			f.streams <- sf
+			continue
+		}
+		var env agentwire.Envelope
+		if json.Unmarshal(raw, &env) != nil || env.Action != agentwire.ActionAgent {
+			continue
+		}
+		f.mu.Lock()
+		f.envs = append(f.envs, env)
+		f.mu.Unlock()
+		f.received <- env
+		f.answer(ctx, ws, env)
+	}
+}
+
+func (f *fakeNullify) answer(ctx context.Context, ws *websocket.Conn, env agentwire.Envelope) {
+	switch env.Type {
+	case agentwire.TypeHello:
+		if f.silentHello {
+			return
+		}
+		h, err := agentwire.DecodeBody[agentwire.Hello](env)
+		require.NoError(f.t, err)
+		f.reply(ctx, ws, agentwire.TypeHelloOK, "", f.helloOK(h))
+	case agentwire.TypeEvents:
+		if !f.autoAck {
+			return
+		}
+		ev, err := agentwire.DecodeBody[agentwire.Events](env)
+		require.NoError(f.t, err)
+		f.reply(ctx, ws, agentwire.TypeAck, "", agentwire.Ack{SessionID: env.SessionID, Epoch: ev.Epoch, Seq: ev.Items[len(ev.Items)-1].Seq})
+	case agentwire.TypeSessionOpen:
+		o, err := agentwire.DecodeBody[agentwire.SessionOpen](env)
+		require.NoError(f.t, err)
+		f.reply(ctx, ws, agentwire.TypeSessionOpened, "", agentwire.SessionOpened{LocalID: o.LocalID, SessionID: "remote-" + o.LocalID})
+	}
+}
+
+func (f *fakeNullify) reply(ctx context.Context, ws *websocket.Conn, typ, sessionID string, body agentwire.Validator) {
+	env, err := agentwire.NewEnvelope(typ, "srv", sessionID, body)
+	require.NoError(f.t, err)
+	raw, err := env.Encode()
+	require.NoError(f.t, err)
+	_ = ws.Write(ctx, websocket.MessageText, raw)
+}
+
+// push sends a host topic row to the connected host.
+func (f *fakeNullify) push(typ, id string, body any) {
+	raw, err := json.Marshal(body)
+	require.NoError(f.t, err)
+	frame, err := json.Marshal(agentwire.Push{V: 1, Type: typ, Topic: agentwire.HostTopic("host-1"), ID: id, Data: raw})
+	require.NoError(f.t, err)
+	f.mu.Lock()
+	ws := f.conn
+	f.mu.Unlock()
+	require.NoError(f.t, ws.Write(context.Background(), websocket.MessageText, frame))
+}
+
+// ack sends an ack for a session up to seq.
+func (f *fakeNullify) ack(sessionID, epoch string, seq int64) {
+	f.mu.Lock()
+	ws := f.conn
+	f.mu.Unlock()
+	f.reply(context.Background(), ws, agentwire.TypeAck, "", agentwire.Ack{SessionID: sessionID, Epoch: epoch, Seq: seq})
+}
+
+// viewer sends a stream frame from a viewer.
+func (f *fakeNullify) viewer(sf agentwire.StreamFrame) {
+	raw, err := sf.Encode()
+	require.NoError(f.t, err)
+	f.mu.Lock()
+	ws := f.conn
+	f.mu.Unlock()
+	require.NoError(f.t, ws.Write(context.Background(), websocket.MessageText, raw))
+}
+
+// nextStream returns the next stream frame from the host.
+func (f *fakeNullify) nextStream() agentwire.StreamFrame {
+	select {
+	case sf := <-f.streams:
+		return sf
+	case <-time.After(10 * time.Second):
+		f.t.Fatal("no stream frame from the host")
+		return agentwire.StreamFrame{}
+	}
+}
+
+// nextClose returns the next stream close frame from the host.
+func (f *fakeNullify) nextClose() agentwire.StreamFrame {
+	for {
+		sf := f.nextStream()
+		if sf.Type == agentwire.StreamClose {
+			return sf
+		}
+	}
+}
+
+func (f *fakeNullify) allFrames() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Join(f.frames, "\n")
+}
+
+// waitFor returns the received envelopes of type typ once n have arrived.
+func (f *fakeNullify) waitFor(typ string, n int) []agentwire.Envelope {
+	deadline := time.After(10 * time.Second)
+	var got []agentwire.Envelope
+	for len(got) < n {
+		select {
+		case env := <-f.received:
+			if env.Type == typ {
+				got = append(got, env)
+			}
+		case <-deadline:
+			f.t.Fatalf("got %d %s messages, want %d", len(got), typ, n)
+		}
+	}
+	return got
+}
+
+// quiet reports the envelopes of type typ that arrive within d.
+func (f *fakeNullify) quiet(typ string, d time.Duration) []agentwire.Envelope {
+	deadline := time.After(d)
+	var got []agentwire.Envelope
+	for {
+		select {
+		case env := <-f.received:
+			if env.Type == typ {
+				got = append(got, env)
+			}
+		case <-deadline:
+			return got
+		}
+	}
+}
+
+// fakeLocal is an in-memory daemon.
+type fakeLocal struct {
+	mu       sync.Mutex
+	sessions []Session
+	items    map[string][]Item
+	commands []agentwire.Command
+	answers  []agentwire.Answer
+	starts   []agentwire.SessionStart
+	acked    map[string]agentwire.Cursor
+	pty      *fakeSource
+}
+
+// fakeSource is a terminal or browser that records viewer input.
+type fakeSource struct {
+	mu     sync.Mutex
+	emit   func([]byte)
+	inputs []string
+	closed bool
+}
+
+func (s *fakeSource) Input(_ agentwire.Actor, p []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.inputs = append(s.inputs, string(p))
+	return nil
+}
+
+func (s *fakeSource) Resize(int, int) error { return nil }
+
+func (s *fakeSource) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+}
+
+func (s *fakeSource) Open(_ context.Context, _ string, _ bool, emit func([]byte)) (StreamSource, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.emit = emit
+	emit([]byte("$ "))
+	return s, nil
+}
+
+func newFakeLocal(sessions []Session, items map[string][]Item) *fakeLocal {
+	return &fakeLocal{sessions: sessions, items: items, acked: map[string]agentwire.Cursor{}, pty: &fakeSource{}}
+}
+
+func (l *fakeLocal) HostInfo() agentwire.HostInfo {
+	return agentwire.HostInfo{Hostname: "test-host", Platform: "linux/amd64"}
+}
+
+func (l *fakeLocal) Sessions() []Session {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]Session(nil), l.sessions...)
+}
+
+func (l *fakeLocal) Items(localID string, after agentwire.Cursor, max int) ([]Item, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []Item
+	for _, it := range l.items[localID] {
+		if it.Seq > after.Seq && len(out) < max {
+			out = append(out, it)
+		}
+	}
+	return out, nil
+}
+
+func (l *fakeLocal) Opened(localID, remoteID string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i := range l.sessions {
+		if l.sessions[i].LocalID == localID {
+			l.sessions[i].RemoteID = remoteID
+		}
+	}
+	return nil
+}
+
+func (l *fakeLocal) Denied(string, string, string) error { return nil }
+
+func (l *fakeLocal) Acked(localID string, c agentwire.Cursor) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.acked[localID] = c
+	return nil
+}
+
+func (l *fakeLocal) CancelSent(string, string) error { return nil }
+
+func (l *fakeLocal) Command(_ context.Context, _ string, cmd agentwire.Command) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.commands = append(l.commands, cmd)
+	return ""
+}
+
+func (l *fakeLocal) Answer(_ context.Context, _ string, a agentwire.Answer) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.answers = append(l.answers, a)
+	return nil
+}
+
+func (l *fakeLocal) Start(_ context.Context, s agentwire.SessionStart) (string, string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.starts = append(l.starts, s)
+	return "local-" + s.SessionID, ""
+}
+
+func (l *fakeLocal) OpenPTY(ctx context.Context, _ string, emit func([]byte)) (StreamSource, error) {
+	return l.pty.Open(ctx, "", true, emit)
+}
+
+func (l *fakeLocal) executed() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := []string{}
+	for _, c := range l.commands {
+		out = append(out, c.ControlID)
+	}
+	return out
+}
+
+// startLink runs a link against f until the test ends.
+func startLink(t *testing.T, f *fakeNullify, local Local, e Enrolment, cfg Config) (*Link, chan error) {
+	return startLinkWith(t, f, local, e, cfg, nil)
+}
+
+func startLinkWith(t *testing.T, f *fakeNullify, local Local, e Enrolment, cfg Config, cdp CDPLauncher) (*Link, chan error) {
+	e.Instance = f.host()
+	creds := NewCredentials(Store{Dir: t.TempDir()}, &API{Host: f.host(), HTTP: f.srv.Client()}, e)
+	link := New(Options{
+		Creds:            creds,
+		Local:            local,
+		Config:           func() (Config, error) { return cfg, nil },
+		HTTPClient:       f.srv.Client(),
+		BackoffBase:      10 * time.Millisecond,
+		BackoffCap:       50 * time.Millisecond,
+		HelloTimeout:     300 * time.Millisecond,
+		UnsupportedRetry: time.Hour,
+		CDP:              cdp,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- link.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	return link, done
+}
+
+func testEnrolment(kind, owner string) Enrolment {
+	now := time.Now()
+	return Enrolment{HostID: "host-1", Kind: kind, OwnerUserID: owner, Token: "host-token", IssuedAt: now, ExpiresAt: now.Add(30 * 24 * time.Hour)}
+}
+
+func update(kind, text string) json.RawMessage {
+	raw, _ := json.Marshal(agentwire.SessionUpdate{SessionUpdate: kind, Content: &agentwire.ContentBlock{Type: "text", Text: text}})
+	return raw
+}
+
+func items(epoch string, from, to int64) []Item {
+	var out []Item
+	for seq := from; seq <= to; seq++ {
+		out = append(out, Item{Epoch: epoch, EventItem: agentwire.EventItem{Seq: seq, TS: time.Unix(seq, 0).UTC(), Type: agentwire.ItemSessionUpdate, Payload: update(agentwire.UpdateAgentMessage, "chunk")}})
+	}
+	return out
+}

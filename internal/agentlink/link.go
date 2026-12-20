@@ -1,0 +1,994 @@
+package agentlink
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/nullify-platform/cli/internal/agentwire"
+	"github.com/nullify-platform/cli/internal/instance"
+	"github.com/oklog/ulid/v2"
+)
+
+// Link phases reported by State.
+const (
+	PhaseConnecting  = "connecting"
+	PhaseConnected   = "connected"
+	PhaseBackoff     = "backoff"
+	PhaseUnsupported = "unsupported"
+	PhaseRevoked     = "revoked"
+	PhaseExpired     = "expired"
+	PhaseStopped     = "stopped"
+)
+
+const (
+	defaultBackoffBase      = time.Second
+	defaultBackoffCap       = 30 * time.Second
+	defaultHelloTimeout     = 10 * time.Second
+	defaultUnsupportedRetry = time.Hour
+	writeTimeout            = 10 * time.Second
+	readLimit               = 256 << 10
+	pumpInterval            = 2 * time.Second
+	renewInterval           = 5 * time.Minute
+	handledKeep             = 512
+)
+
+// errNoHelloOK means the server took the connection but never answered
+// hello: it does not speak the agent link.
+var errNoHelloOK = errors.New("the server did not answer hello")
+
+// State is what the link reports to `nullify agent status` and Desktop.
+type State struct {
+	Phase       string     `json:"phase"`
+	Instance    string     `json:"instance"`
+	HostID      string     `json:"hostId"`
+	Kind        string     `json:"kind"`
+	SyncLevel   string     `json:"syncLevel,omitempty"`
+	ConnectedAt *time.Time `json:"connectedAt,omitempty"`
+	LastError   string     `json:"lastError,omitempty"`
+	LastErrorAt *time.Time `json:"lastErrorAt,omitempty"`
+}
+
+// Options configures a Link.
+type Options struct {
+	Creds *Credentials
+	Local Local
+	// Config returns the host owner's agent config on each use.
+	Config func() (Config, error)
+	Logf   func(string)
+	// URL returns the broadcast socket URL for a link token. The default is
+	// wss://<api>/broadcast with the tenant of the token.
+	URL        func(instanceKey string, t LinkToken) string
+	HTTPClient *http.Client
+	// CDP starts a headless browser for cdp and port streams; nil means the
+	// host has none.
+	CDP CDPLauncher
+	Now func() time.Time
+
+	BackoffBase      time.Duration
+	BackoffCap       time.Duration
+	HelloTimeout     time.Duration
+	Heartbeat        time.Duration
+	UnsupportedRetry time.Duration
+}
+
+// Link is the outbound agent link of one enrolment.
+type Link struct {
+	opts Options
+	wake chan struct{}
+
+	mu      sync.Mutex
+	state   State
+	sinceID string
+	handled map[string]agentwire.CommandAck
+	order   []string
+}
+
+// New returns a link for opts with defaults filled in.
+func New(opts Options) *Link {
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.BackoffBase <= 0 {
+		opts.BackoffBase = defaultBackoffBase
+	}
+	if opts.BackoffCap <= 0 {
+		opts.BackoffCap = defaultBackoffCap
+	}
+	if opts.HelloTimeout <= 0 {
+		opts.HelloTimeout = defaultHelloTimeout
+	}
+	if opts.Heartbeat <= 0 {
+		opts.Heartbeat = agentwire.HeartbeatInterval
+	}
+	if opts.UnsupportedRetry <= 0 {
+		opts.UnsupportedRetry = defaultUnsupportedRetry
+	}
+	if opts.URL == nil {
+		opts.URL = BroadcastURL
+	}
+	if opts.HTTPClient == nil {
+		opts.HTTPClient = &http.Client{}
+	}
+	if opts.Config == nil {
+		opts.Config = func() (Config, error) { return Config{}, nil }
+	}
+	e := opts.Creds.Enrolment()
+	return &Link{
+		opts:    opts,
+		wake:    make(chan struct{}, 1),
+		state:   State{Phase: PhaseConnecting, Instance: e.Instance, HostID: e.HostID, Kind: e.Kind},
+		handled: map[string]agentwire.CommandAck{},
+	}
+}
+
+// BroadcastURL is the broadcast socket of an instance.
+func BroadcastURL(instanceKey string, t LinkToken) string {
+	u := "wss://" + strings.TrimPrefix(instance.BaseURL(instanceKey), "https://") + "/broadcast"
+	if t.TenantID != "" {
+		u += "?tenantId=" + url.QueryEscape(t.TenantID)
+	}
+	return u
+}
+
+// Wake asks the link to send new session data now.
+func (l *Link) Wake() {
+	select {
+	case l.wake <- struct{}{}:
+	default:
+	}
+}
+
+// State returns the current link state.
+func (l *Link) State() State {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.state
+}
+
+func (l *Link) setPhase(phase string, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.state.Phase = phase
+	if phase == PhaseConnected {
+		now := l.opts.Now()
+		l.state.ConnectedAt = &now
+	}
+	if err != nil {
+		now := l.opts.Now()
+		l.state.LastError = err.Error()
+		l.state.LastErrorAt = &now
+	}
+}
+
+func (l *Link) logf(format string, args ...any) {
+	if l.opts.Logf != nil {
+		l.opts.Logf(fmt.Sprintf(format, args...))
+	}
+}
+
+// Run keeps the link up until ctx ends. It returns ErrRevoked or ErrExpired
+// when Nullify refuses the host for good; local sessions keep running.
+func (l *Link) Run(ctx context.Context) error {
+	go l.renewLoop(ctx)
+
+	attempt := 0
+	for {
+		connected, err := l.connect(ctx)
+		if ctx.Err() != nil {
+			l.setPhase(PhaseStopped, nil)
+			return nil
+		}
+		switch {
+		case errors.Is(err, ErrRevoked):
+			l.setPhase(PhaseRevoked, err)
+			l.logf("agent link stopped: %v", err)
+			return ErrRevoked
+		case errors.Is(err, ErrExpired):
+			l.setPhase(PhaseExpired, err)
+			l.logf("agent link stopped: %v", err)
+			return ErrExpired
+		case errors.Is(err, ErrUnsupported) || errors.Is(err, errNoHelloOK):
+			l.setPhase(PhaseUnsupported, ErrUnsupported)
+			l.logf("agent link: %v; local sessions keep running, next check in %s", ErrUnsupported, l.opts.UnsupportedRetry)
+			if !sleep(ctx, l.opts.UnsupportedRetry) {
+				l.setPhase(PhaseStopped, nil)
+				return nil
+			}
+			attempt = 0
+			continue
+		}
+		if connected {
+			attempt = 0
+		}
+		wait := fullJitter(l.opts.BackoffBase, l.opts.BackoffCap, attempt)
+		l.setPhase(PhaseBackoff, err)
+		l.logf("agent link dropped: %v; reconnecting in %s", err, wait.Round(time.Millisecond))
+		attempt++
+		if !sleep(ctx, wait) {
+			l.setPhase(PhaseStopped, nil)
+			return nil
+		}
+	}
+}
+
+func (l *Link) renewLoop(ctx context.Context) {
+	t := time.NewTicker(renewInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if err := l.opts.Creds.MaybeRenew(ctx); err != nil {
+				l.logf("agent link: %v", err)
+			}
+		}
+	}
+}
+
+// fullJitter is a random wait in [0, min(cap, base*2^attempt)], at least base.
+func fullJitter(base, maxWait time.Duration, attempt int) time.Duration {
+	ceiling := base << min(attempt, 16)
+	if ceiling <= 0 || ceiling > maxWait {
+		ceiling = maxWait
+	}
+	return max(base, time.Duration(rand.Int64N(int64(ceiling)+1)))
+}
+
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// connect runs one connection. connected reports whether hello succeeded.
+func (l *Link) connect(ctx context.Context) (bool, error) {
+	l.setPhase(PhaseConnecting, nil)
+	tok, err := l.opts.Creds.LinkToken(ctx)
+	if tok.Token == "" {
+		return false, err
+	}
+	if err != nil {
+		l.logf("agent link: %v", err)
+	}
+
+	e := l.opts.Creds.Enrolment()
+	header := http.Header{}
+	header.Set("Cookie", "access_token="+url.QueryEscape(tok.Token))
+	dialCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ws, _, err := websocket.Dial(dialCtx, l.opts.URL(e.Instance, tok), &websocket.DialOptions{
+		HTTPClient: l.opts.HTTPClient,
+		HTTPHeader: header,
+	})
+	cancel()
+	if err != nil {
+		return false, fmt.Errorf("dial agent link: %w", err)
+	}
+	ws.SetReadLimit(readLimit)
+	defer func() { _ = ws.CloseNow() }()
+
+	c := newConn(l, ws, e)
+	return c.run(ctx)
+}
+
+type flight struct {
+	seq   int64
+	bytes int
+}
+
+// conn is one live agent link connection.
+type conn struct {
+	l  *Link
+	ws *websocket.Conn
+	e  Enrolment
+
+	writeMu sync.Mutex
+
+	mu            sync.Mutex
+	limits        agentwire.Limits
+	syncLevel     string
+	sent          map[string]int64
+	inflight      map[string][]flight
+	inflightBytes int
+	opening       map[string]string
+	sentRequests  map[string]bool
+	remoteToLocal map[string]string
+	streams       *streamMux
+	acked         chan struct{}
+	helloOK       chan agentwire.HelloOK
+	commands      chan agentwire.Push
+}
+
+func newConn(l *Link, ws *websocket.Conn, e Enrolment) *conn {
+	c := &conn{
+		l:             l,
+		ws:            ws,
+		e:             e,
+		sent:          map[string]int64{},
+		inflight:      map[string][]flight{},
+		opening:       map[string]string{},
+		sentRequests:  map[string]bool{},
+		remoteToLocal: map[string]string{},
+		acked:         make(chan struct{}, 1),
+		helloOK:       make(chan agentwire.HelloOK, 1),
+		commands:      make(chan agentwire.Push, 64),
+	}
+	c.streams = newStreamMux(c)
+	return c
+}
+
+func (c *conn) run(ctx context.Context) (bool, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer c.streams.closeAll()
+
+	readErr := make(chan error, 1)
+	go func() { readErr <- c.readLoop(ctx) }()
+
+	if err := c.hello(ctx); err != nil {
+		return false, err
+	}
+	var ok agentwire.HelloOK
+	timer := time.NewTimer(c.l.opts.HelloTimeout)
+	select {
+	case ok = <-c.helloOK:
+		timer.Stop()
+	case err := <-readErr:
+		timer.Stop()
+		return false, fmt.Errorf("read hello reply: %w", err)
+	case <-timer.C:
+		return false, errNoHelloOK
+	case <-ctx.Done():
+		timer.Stop()
+		return false, ctx.Err()
+	}
+	if err := c.applyHelloOK(ok); err != nil {
+		return false, err
+	}
+	if err := c.subscribe(ctx); err != nil {
+		return true, err
+	}
+	c.l.setPhase(PhaseConnected, nil)
+	c.l.logf("agent link connected as host %s (sync %s)", c.e.HostID, c.syncLevel)
+
+	go c.commandLoop(ctx)
+
+	heartbeat := time.NewTicker(c.l.opts.Heartbeat)
+	defer heartbeat.Stop()
+	pump := time.NewTicker(pumpInterval)
+	defer pump.Stop()
+
+	if err := c.pump(ctx); err != nil {
+		return true, err
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return true, ctx.Err()
+		case err := <-readErr:
+			return true, err
+		case <-heartbeat.C:
+			if err := c.heartbeat(ctx); err != nil {
+				return true, err
+			}
+		case <-c.l.wake:
+		case <-c.acked:
+		case <-pump.C:
+		}
+		if err := c.pump(ctx); err != nil {
+			return true, err
+		}
+	}
+}
+
+func (c *conn) send(ctx context.Context, raw []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	wctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	if err := c.ws.Write(wctx, websocket.MessageText, raw); err != nil {
+		return fmt.Errorf("write agent link: %w", err)
+	}
+	return nil
+}
+
+func (c *conn) sendEnvelope(ctx context.Context, typ, sessionID string, body agentwire.Validator) (int, error) {
+	env, err := agentwire.NewEnvelope(typ, ulid.Make().String(), sessionID, body)
+	if err != nil {
+		return 0, err
+	}
+	raw, err := env.Encode()
+	if err != nil {
+		return 0, err
+	}
+	return len(raw), c.send(ctx, raw)
+}
+
+func (c *conn) hello(ctx context.Context) error {
+	h := agentwire.Hello{Protocol: agentwire.Protocol, Host: c.l.opts.Local.HostInfo(), Sessions: []agentwire.SessionCursor{}}
+	for _, s := range c.l.opts.Local.Sessions() {
+		if s.RemoteID == "" {
+			continue
+		}
+		cur := helloCursor(c.l.opts.Local, s)
+		if cur.Epoch == "" {
+			continue
+		}
+		h.Sessions = append(h.Sessions, agentwire.SessionCursor{SessionID: s.RemoteID, Epoch: cur.Epoch, LastSeq: cur.Seq})
+	}
+	_, err := c.sendEnvelope(ctx, agentwire.TypeHello, "", h)
+	return err
+}
+
+// helloCursor names the epoch to resume a session from: the epoch of the last
+// acked event, else the epoch of the first journaled event. Seq is the last
+// journaled sequence.
+func helloCursor(local Local, s Session) agentwire.Cursor {
+	epoch := s.Acked.Epoch
+	if epoch == "" {
+		first, err := local.Items(s.LocalID, agentwire.Cursor{}, 1)
+		if err != nil || len(first) == 0 {
+			return agentwire.Cursor{}
+		}
+		epoch = first[0].Epoch
+	}
+	last := max(s.LastSeq, s.Acked.Seq)
+	return agentwire.Cursor{Epoch: epoch, Seq: last}
+}
+
+func (c *conn) applyHelloOK(ok agentwire.HelloOK) error {
+	if ok.HostID != c.e.HostID {
+		return fmt.Errorf("hello.ok names host %s, this machine is %s", ok.HostID, c.e.HostID)
+	}
+	cfg, err := c.l.opts.Config()
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.limits = ok.Limits
+	c.syncLevel = effectiveSync(ok.Limits.SyncLevel, cfg.SyncLevel)
+	c.mu.Unlock()
+	c.l.mu.Lock()
+	c.l.state.SyncLevel = c.syncLevel
+	c.l.mu.Unlock()
+
+	local := map[string]Session{}
+	for _, s := range c.l.opts.Local.Sessions() {
+		if s.RemoteID != "" {
+			local[s.RemoteID] = s
+			c.remoteToLocal[s.RemoteID] = s.LocalID
+			c.sent[s.RemoteID] = s.Acked.Seq
+		}
+	}
+	for _, a := range ok.Sessions {
+		s, found := local[a.SessionID]
+		if !found {
+			continue
+		}
+		c.sent[a.SessionID] = a.AckedSeq
+		if err := c.l.opts.Local.Acked(s.LocalID, agentwire.Cursor{Epoch: a.Epoch, Seq: a.AckedSeq}); err != nil {
+			c.l.logf("agent link: save cursor of %s: %v", s.LocalID, err)
+		}
+	}
+	return nil
+}
+
+func (c *conn) subscribe(ctx context.Context) error {
+	c.l.mu.Lock()
+	since := c.l.sinceID
+	c.l.mu.Unlock()
+	raw, err := json.Marshal(agentwire.Subscribe{Action: agentwire.ActionSubscribe, RunKind: agentwire.RunKindAgentHost, RunID: c.e.HostID, SinceID: since})
+	if err != nil {
+		return err
+	}
+	return c.send(ctx, raw)
+}
+
+func (c *conn) heartbeat(ctx context.Context) error {
+	hb := agentwire.Heartbeat{Sessions: []agentwire.SessionState{}}
+	for _, s := range c.l.opts.Local.Sessions() {
+		if s.RemoteID != "" && s.Status != "" {
+			hb.Sessions = append(hb.Sessions, agentwire.SessionState{SessionID: s.RemoteID, Status: s.Status})
+		}
+	}
+	_, err := c.sendEnvelope(ctx, agentwire.TypeHeartbeat, "", hb)
+	return err
+}
+
+func (c *conn) maxUnacked() (int, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	items, bytes := agentwire.MaxUnackedItems, agentwire.MaxUnackedBytes
+	if c.limits.MaxUnackedItems > 0 {
+		items = min(items, c.limits.MaxUnackedItems)
+	}
+	if c.limits.MaxUnackedBytes > 0 {
+		bytes = min(bytes, c.limits.MaxUnackedBytes)
+	}
+	return items, bytes
+}
+
+func (c *conn) metadataOnly() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.syncLevel != agentwire.SyncFull
+}
+
+// pump sends what the host has that Nullify lacks: session opens, requests,
+// request cancels and journaled events, within the backpressure caps.
+func (c *conn) pump(ctx context.Context) error {
+	for _, s := range c.l.opts.Local.Sessions() {
+		if err := c.pumpSession(ctx, s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *conn) pumpSession(ctx context.Context, s Session) error {
+	if s.Denied {
+		return nil
+	}
+	if s.RemoteID == "" {
+		return c.open(ctx, s)
+	}
+	c.mu.Lock()
+	c.remoteToLocal[s.RemoteID] = s.LocalID
+	if _, ok := c.sent[s.RemoteID]; !ok {
+		c.sent[s.RemoteID] = s.Acked.Seq
+	}
+	c.mu.Unlock()
+
+	for _, r := range s.Requests {
+		key := s.RemoteID + "/" + r.RequestID
+		c.mu.Lock()
+		done := c.sentRequests[key]
+		c.mu.Unlock()
+		if done {
+			continue
+		}
+		if c.metadataOnly() {
+			r = stripRequest(r)
+		}
+		if _, err := c.sendEnvelope(ctx, agentwire.TypeRequest, s.RemoteID, r); err != nil {
+			return err
+		}
+		c.mu.Lock()
+		c.sentRequests[key] = true
+		c.mu.Unlock()
+	}
+	for _, rc := range s.Cancels {
+		if _, err := c.sendEnvelope(ctx, agentwire.TypeRequestCancel, s.RemoteID, rc); err != nil {
+			return err
+		}
+		if err := c.l.opts.Local.CancelSent(s.LocalID, rc.RequestID); err != nil {
+			c.l.logf("agent link: record cancel of %s: %v", rc.RequestID, err)
+		}
+	}
+	return c.pumpEvents(ctx, s)
+}
+
+func (c *conn) open(ctx context.Context, s Session) error {
+	c.mu.Lock()
+	_, pending := c.opening[s.LocalID]
+	c.mu.Unlock()
+	if pending {
+		return nil
+	}
+	o := s.Open
+	if c.metadataOnly() {
+		o = stripOpen(o)
+	}
+	if _, err := c.sendEnvelope(ctx, agentwire.TypeSessionOpen, "", o); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.opening[s.LocalID] = o.LocalID
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *conn) pumpEvents(ctx context.Context, s Session) error {
+	maxItems, maxBytes := c.maxUnacked()
+	for {
+		c.mu.Lock()
+		room := maxItems - len(c.inflight[s.RemoteID])
+		full := c.inflightBytes >= maxBytes
+		after := c.sent[s.RemoteID]
+		c.mu.Unlock()
+		if room <= 0 || full {
+			return nil
+		}
+
+		items, err := c.l.opts.Local.Items(s.LocalID, agentwire.Cursor{Seq: after}, min(room, agentwire.MaxEventItems))
+		if err != nil {
+			return fmt.Errorf("read events of %s: %w", s.LocalID, err)
+		}
+		if len(items) == 0 {
+			return nil
+		}
+		batch, raw, err := c.buildBatch(s.RemoteID, items)
+		if err != nil {
+			return err
+		}
+		if err := c.send(ctx, raw); err != nil {
+			return err
+		}
+
+		c.mu.Lock()
+		per := len(raw) / len(batch.Items)
+		for _, it := range batch.Items {
+			c.inflight[s.RemoteID] = append(c.inflight[s.RemoteID], flight{seq: it.Seq, bytes: per})
+		}
+		c.inflightBytes += per * len(batch.Items)
+		c.sent[s.RemoteID] = batch.Items[len(batch.Items)-1].Seq
+		c.mu.Unlock()
+
+		for _, it := range batch.Items {
+			if err := c.reportTerminal(ctx, s.RemoteID, it); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// buildBatch makes one events message from consecutive items of one epoch
+// that fits MaxMessageBytes.
+func (c *conn) buildBatch(remoteID string, items []Item) (agentwire.Events, []byte, error) {
+	metadata := c.metadataOnly()
+	epoch := items[0].Epoch
+	batch := agentwire.Events{Epoch: epoch, FromSeq: items[0].Seq}
+	for _, it := range items {
+		if it.Epoch != epoch {
+			break
+		}
+		ev := it.EventItem
+		if metadata {
+			ev = stripItem(ev)
+		}
+		batch.Items = append(batch.Items, ev)
+	}
+	for len(batch.Items) > 0 {
+		env, err := agentwire.NewEnvelope(agentwire.TypeEvents, ulid.Make().String(), remoteID, batch)
+		if err != nil {
+			return batch, nil, err
+		}
+		raw, err := env.Encode()
+		if err == nil {
+			return batch, raw, nil
+		}
+		if !errors.Is(err, agentwire.ErrTooLarge) {
+			return batch, nil, err
+		}
+		if len(batch.Items) == 1 {
+			batch.Items[0].Payload = stripUpdate(batch.Items[0].Payload)
+			continue
+		}
+		batch.Items = batch.Items[:len(batch.Items)/2]
+	}
+	return batch, nil, fmt.Errorf("no event of %s fits one message", remoteID)
+}
+
+func (c *conn) reportTerminal(ctx context.Context, remoteID string, it agentwire.EventItem) error {
+	if it.Type != agentwire.ItemStatus {
+		return nil
+	}
+	var st agentwire.SessionStatus
+	if json.Unmarshal(it.Payload, &st) != nil || !terminalStatus(st.Status) {
+		return nil
+	}
+	_, err := c.sendEnvelope(ctx, agentwire.TypeSessionStatus, remoteID, st)
+	return err
+}
+
+func terminalStatus(s string) bool {
+	return slices.Contains([]string{agentwire.StatusCompleted, agentwire.StatusFailed, agentwire.StatusStopped, agentwire.StatusKilled, agentwire.StatusTimedOut}, s)
+}
+
+// readLoop decodes every frame from the server.
+func (c *conn) readLoop(ctx context.Context) error {
+	for {
+		_, raw, err := c.ws.Read(ctx)
+		if err != nil {
+			return fmt.Errorf("read agent link: %w", err)
+		}
+		var probe struct {
+			Action string `json:"action"`
+			Topic  string `json:"topic"`
+		}
+		if err := json.Unmarshal(raw, &probe); err != nil {
+			c.l.logf("agent link: drop frame that is not JSON: %v", err)
+			continue
+		}
+		switch {
+		case probe.Action == agentwire.ActionAgent:
+			if err := c.reply(raw); err != nil {
+				return err
+			}
+		case probe.Action == agentwire.ActionStream:
+			var f agentwire.StreamFrame
+			if err := json.Unmarshal(raw, &f); err != nil || f.Validate() != nil {
+				c.l.logf("agent link: drop invalid stream frame")
+				continue
+			}
+			c.streams.handle(f)
+		case probe.Topic != "":
+			if err := c.push(raw); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// reply handles a synchronous reply on the connection.
+func (c *conn) reply(raw []byte) error {
+	var env agentwire.Envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return fmt.Errorf("decode agent reply: %w", err)
+	}
+	switch env.Type {
+	case agentwire.TypeHelloOK:
+		ok, err := agentwire.DecodeBody[agentwire.HelloOK](env)
+		if err != nil {
+			return err
+		}
+		c.helloOK <- ok
+	case agentwire.TypeAck:
+		a, err := agentwire.DecodeBody[agentwire.Ack](env)
+		if err != nil {
+			return err
+		}
+		c.ack(a)
+	case agentwire.TypeSessionOpened:
+		o, err := agentwire.DecodeBody[agentwire.SessionOpened](env)
+		if err != nil {
+			return err
+		}
+		c.mu.Lock()
+		delete(c.opening, o.LocalID)
+		c.remoteToLocal[o.SessionID] = o.LocalID
+		c.sent[o.SessionID] = 0
+		c.mu.Unlock()
+		if err := c.l.opts.Local.Opened(o.LocalID, o.SessionID); err != nil {
+			c.l.logf("agent link: record session %s: %v", o.LocalID, err)
+		}
+		c.l.Wake()
+	case agentwire.TypeSessionDenied:
+		d, err := agentwire.DecodeBody[agentwire.SessionDenied](env)
+		if err != nil {
+			return err
+		}
+		c.mu.Lock()
+		delete(c.opening, d.LocalID)
+		c.mu.Unlock()
+		c.l.logf("agent link: Nullify did not record session %s: %s %s", d.LocalID, d.Reason, d.Message)
+		if err := c.l.opts.Local.Denied(d.LocalID, d.Reason, d.Message); err != nil {
+			c.l.logf("agent link: record denial of %s: %v", d.LocalID, err)
+		}
+	case agentwire.TypeError:
+		e, err := agentwire.DecodeBody[agentwire.Error](env)
+		if err != nil {
+			return err
+		}
+		if e.Code == agentwire.CodeRevoked {
+			return ErrRevoked
+		}
+		c.l.logf("agent link: server error %s: %s (message %s)", e.Code, e.Message, e.RefID)
+	default:
+		c.l.logf("agent link: ignore reply %q", env.Type)
+	}
+	return nil
+}
+
+func (c *conn) ack(a agentwire.Ack) {
+	c.mu.Lock()
+	local := c.remoteToLocal[a.SessionID]
+	flights := c.inflight[a.SessionID]
+	i := 0
+	for i < len(flights) && flights[i].seq <= a.Seq {
+		c.inflightBytes -= flights[i].bytes
+		i++
+	}
+	c.inflight[a.SessionID] = flights[i:]
+	c.mu.Unlock()
+
+	if local != "" {
+		if err := c.l.opts.Local.Acked(local, agentwire.Cursor{Epoch: a.Epoch, Seq: a.Seq}); err != nil {
+			c.l.logf("agent link: save cursor of %s: %v", local, err)
+		}
+	}
+	select {
+	case c.acked <- struct{}{}:
+	default:
+	}
+}
+
+// push queues a row of the host topic for the command worker.
+func (c *conn) push(raw []byte) error {
+	var p agentwire.Push
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return fmt.Errorf("decode host topic frame: %w", err)
+	}
+	if p.Topic != agentwire.HostTopic(c.e.HostID) {
+		c.l.logf("agent link: drop frame for topic %q", p.Topic)
+		return nil
+	}
+	select {
+	case c.commands <- p:
+		return nil
+	default:
+		return errors.New("command queue is full; reconnecting to replay from the cursor")
+	}
+}
+
+func (c *conn) commandLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case p := <-c.commands:
+			c.handlePush(ctx, p)
+			if p.ID != "" {
+				c.l.mu.Lock()
+				c.l.sinceID = p.ID
+				c.l.mu.Unlock()
+			}
+		}
+	}
+}
+
+func (c *conn) handlePush(ctx context.Context, p agentwire.Push) {
+	env := agentwire.Envelope{Action: agentwire.ActionAgent, V: agentwire.Version, Type: p.Type, ID: p.ID, Body: p.Data}
+	switch p.Type {
+	case agentwire.TypeCommand:
+		cmd, err := agentwire.DecodeBody[agentwire.Command](env)
+		if err != nil {
+			c.l.logf("agent link: drop command: %v", err)
+			return
+		}
+		c.command(ctx, cmd)
+	case agentwire.TypeAnswer:
+		a, err := agentwire.DecodeBody[agentwire.Answer](env)
+		if err != nil {
+			c.l.logf("agent link: drop answer: %v", err)
+			return
+		}
+		c.answer(ctx, a)
+	case agentwire.TypeSessionStart:
+		s, err := agentwire.DecodeBody[agentwire.SessionStart](env)
+		if err != nil {
+			c.l.logf("agent link: drop session start: %v", err)
+			return
+		}
+		c.start(ctx, s)
+	case agentwire.TypeStreamOpen:
+		o, err := agentwire.DecodeBody[agentwire.StreamOpen](env)
+		if err != nil {
+			c.l.logf("agent link: drop stream open: %v", err)
+			return
+		}
+		c.streams.open(ctx, o)
+	default:
+		c.l.logf("agent link: ignore host topic frame %q", p.Type)
+	}
+}
+
+func (c *conn) localOf(remoteID string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if local, ok := c.remoteToLocal[remoteID]; ok {
+		return local
+	}
+	for _, s := range c.l.opts.Local.Sessions() {
+		if s.RemoteID == remoteID {
+			c.remoteToLocal[remoteID] = s.LocalID
+			return s.LocalID
+		}
+	}
+	return ""
+}
+
+func (c *conn) command(ctx context.Context, cmd agentwire.Command) {
+	if prev, ok := c.l.seen(cmd.ControlID); ok {
+		c.sendAck(ctx, prev)
+		return
+	}
+	code := ""
+	local := c.localOf(cmd.SessionID)
+	switch {
+	case !cmd.IssuedAt.IsZero() && c.l.opts.Now().Sub(cmd.IssuedAt) > agentwire.CommandMaxAge:
+		code = agentwire.AckExpired
+	case local == "":
+		code = agentwire.AckNotFound
+	case cmd.Kind == agentwire.CommandAnswer:
+		code = agentwire.AckUnsupported
+	default:
+		code = authorize(c.e, cmd.Kind, cmd.Actor)
+	}
+	if code == "" {
+		code = c.l.opts.Local.Command(ctx, local, cmd)
+	}
+	ack := agentwire.CommandAck{ControlID: cmd.ControlID, SessionID: cmd.SessionID, OK: code == "", Error: code}
+	c.l.remember(ack)
+	c.sendAck(ctx, ack)
+	c.l.Wake()
+}
+
+func (c *conn) sendAck(ctx context.Context, ack agentwire.CommandAck) {
+	if _, err := c.sendEnvelope(ctx, agentwire.TypeCommandAck, ack.SessionID, ack); err != nil {
+		c.l.logf("agent link: send ack of %s: %v", ack.ControlID, err)
+	}
+}
+
+func (c *conn) answer(ctx context.Context, a agentwire.Answer) {
+	local := c.localOf(a.SessionID)
+	if local == "" {
+		c.l.logf("agent link: answer %s names unknown session %s", a.RequestID, a.SessionID)
+		return
+	}
+	if code := authorize(c.e, actAnswer, agentwire.Actor{UserID: a.By}); code != "" {
+		c.l.logf("agent link: refuse answer %s: %s", a.RequestID, code)
+		return
+	}
+	if err := c.l.opts.Local.Answer(ctx, local, a); err != nil {
+		c.l.logf("agent link: answer %s: %v", a.RequestID, err)
+	}
+	c.l.Wake()
+}
+
+func (c *conn) start(ctx context.Context, s agentwire.SessionStart) {
+	if prev, ok := c.l.seen(s.ControlID); ok {
+		c.sendAck(ctx, prev)
+		return
+	}
+	code := authorize(c.e, actStart, s.Actor)
+	if code == "" {
+		var local string
+		local, code = c.l.opts.Local.Start(ctx, s)
+		if code == "" {
+			c.mu.Lock()
+			c.remoteToLocal[s.SessionID] = local
+			c.mu.Unlock()
+		}
+	}
+	ack := agentwire.CommandAck{ControlID: s.ControlID, SessionID: s.SessionID, OK: code == "", Error: code}
+	c.l.remember(ack)
+	c.sendAck(ctx, ack)
+	c.l.Wake()
+}
+
+func (l *Link) seen(controlID string) (agentwire.CommandAck, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	ack, ok := l.handled[controlID]
+	return ack, ok
+}
+
+func (l *Link) remember(ack agentwire.CommandAck) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, ok := l.handled[ack.ControlID]; ok {
+		return
+	}
+	l.handled[ack.ControlID] = ack
+	l.order = append(l.order, ack.ControlID)
+	if len(l.order) > handledKeep {
+		delete(l.handled, l.order[0])
+		l.order = l.order[1:]
+	}
+}
