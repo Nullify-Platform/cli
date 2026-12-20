@@ -270,11 +270,12 @@ func TestServerUnixSocketRoundtrip(t *testing.T) {
 
 	require.NoError(t, client.SendInput(ctx, "work-1", "hello-world"))
 	require.NoError(t, client.SteerSession(ctx, "work-1", "focus-tests"))
-	require.NoError(t, client.ApproveSession(ctx, "work-1", ApproveRequest{
+	approveErr := client.ApproveSession(ctx, "work-1", ApproveRequest{
 		ApprovalID: "appr-1",
 		Decision:   "approved",
 		Reason:     "looks good",
-	}))
+	})
+	require.ErrorContains(t, approveErr, `has no open request "appr-1"`)
 
 	// Pause and resume via SIGSTOP/SIGCONT.
 	require.NoError(t, client.PauseSession(ctx, "work-1"))

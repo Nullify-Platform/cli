@@ -1507,6 +1507,12 @@ func (s *Server) SendInput(id, content string) error {
 		_, err = sess.appendAndBroadcast(JournalEvent{Kind: EventKindInput, Data: content})
 		return err
 	}
+	if delivered, err := s.claudeDeliver(id, content); err != nil {
+		return err
+	} else if delivered {
+		_, err = sess.appendAndBroadcast(JournalEvent{Kind: EventKindInput, Data: content})
+		return err
+	}
 	if err := writeSessionStdin(sess, content); err != nil {
 		return err
 	}
