@@ -1,0 +1,204 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/nullify-platform/cli/internal/agentlink"
+	"github.com/nullify-platform/cli/internal/agentwire"
+)
+
+// Environment of the daemon in a sandbox guest. The guest server sets it
+// before it starts `nullify daemon serve --guest`.
+const (
+	GuestLinkURLEnv     = "NULLIFY_AGENT_LINK_URL"
+	GuestSessionFileEnv = "NULLIFY_AGENT_SESSION_FILE"
+	GuestWorkspaceEnv   = "NULLIFY_AGENT_WORKSPACE"
+	GuestModelURLPrefix = "NULLIFY_MODEL_URL_"
+)
+
+// Model providers that the session relay serves to a guest.
+const (
+	ProviderAnthropic = "anthropic"
+	ProviderFireworks = "fireworks"
+	ProviderOpenAI    = "openai"
+)
+
+// guestRelayToken is the bearer that claude-code sends to the model relay.
+// Claude Code does not start without one. It is not a credential: the relay
+// removes it and adds the session's own credential.
+const guestRelayToken = "nullify-sandbox-relay"
+
+const maxGuestStartBytes = 1 << 20
+
+// GuestBackends are the agent backends a guest daemon runs.
+var GuestBackends = []string{AgentNullify, "claude-code"}
+
+// ErrGuestConfig means the guest environment or session file is not valid.
+var ErrGuestConfig = errors.New("invalid sandbox guest configuration")
+
+// GuestStart is the session start request in the guest's session file.
+type GuestStart struct {
+	SessionID string            `json:"sessionId"`
+	Mode      string            `json:"mode"`
+	Backend   string            `json:"backend"`
+	Model     string            `json:"model,omitempty"`
+	Prompt    string            `json:"prompt"`
+	Title     string            `json:"title,omitempty"`
+	Repo      agentwire.RepoRef `json:"repo"`
+	Providers []string          `json:"providers"`
+	Snapshot  bool              `json:"snapshot"`
+	ExpiresAt time.Time         `json:"expiresAt"`
+}
+
+// Guest is the configuration of a daemon in a sandbox guest. Every address
+// is a loopback address of the session relay.
+type Guest struct {
+	Start     GuestStart
+	LinkURL   string
+	Workspace string
+	// ModelURLs maps each model provider to the base URL of its relay.
+	ModelURLs map[string]string
+}
+
+// LoadGuest reads the guest configuration from environ. It refuses an
+// address that is not loopback, a backend that a guest does not run, and a
+// provider of the session that has no model relay.
+func LoadGuest(environ []string) (Guest, error) {
+	env := map[string]string{}
+	models := map[string]string{}
+	for _, entry := range environ {
+		name, value, _ := strings.Cut(entry, "=")
+		env[name] = value
+		if provider, ok := strings.CutPrefix(name, GuestModelURLPrefix); ok && provider != "" {
+			models[strings.ToLower(provider)] = value
+		}
+	}
+
+	link, err := agentlink.GuestLinkURL(env[GuestLinkURLEnv])
+	if err != nil {
+		return Guest{}, fmt.Errorf("%w: %s: %w", ErrGuestConfig, GuestLinkURLEnv, err)
+	}
+	for provider, raw := range models {
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "http" || !agentlink.Loopback(u.Host) {
+			return Guest{}, fmt.Errorf("%w: the model relay of %s is not a loopback http:// URL", ErrGuestConfig, provider)
+		}
+	}
+	workspace := env[GuestWorkspaceEnv]
+	if info, err := os.Stat(workspace); !filepath.IsAbs(workspace) || err != nil || !info.IsDir() {
+		return Guest{}, fmt.Errorf("%w: %s %q is not a folder", ErrGuestConfig, GuestWorkspaceEnv, workspace)
+	}
+
+	start, err := readGuestStart(env[GuestSessionFileEnv])
+	if err != nil {
+		return Guest{}, err
+	}
+	for _, provider := range start.Providers {
+		if _, ok := models[provider]; !ok {
+			return Guest{}, fmt.Errorf("%w: the session uses %s, which has no model relay", ErrGuestConfig, provider)
+		}
+	}
+	return Guest{Start: start, LinkURL: link, Workspace: workspace, ModelURLs: models}, nil
+}
+
+func readGuestStart(path string) (GuestStart, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return GuestStart{}, fmt.Errorf("%w: read the session file: %w", ErrGuestConfig, err)
+	}
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(f, maxGuestStartBytes+1))
+	if err != nil {
+		return GuestStart{}, fmt.Errorf("%w: read the session file: %w", ErrGuestConfig, err)
+	}
+	if len(raw) > maxGuestStartBytes {
+		return GuestStart{}, fmt.Errorf("%w: the session file is over %d bytes", ErrGuestConfig, maxGuestStartBytes)
+	}
+
+	var start GuestStart
+	if err := json.Unmarshal(raw, &start); err != nil {
+		return GuestStart{}, fmt.Errorf("%w: decode the session file: %w", ErrGuestConfig, err)
+	}
+	switch {
+	case start.SessionID == "" || !ValidSessionID(guestLocalID(start.SessionID)):
+		return GuestStart{}, fmt.Errorf("%w: session id %q", ErrGuestConfig, start.SessionID)
+	case !slices.Contains(GuestBackends, start.Backend):
+		return GuestStart{}, fmt.Errorf("%w: a sandbox guest does not run the %q backend", ErrGuestConfig, start.Backend)
+	case !slices.Contains(agentwire.Modes, start.Mode):
+		return GuestStart{}, fmt.Errorf("%w: mode %q", ErrGuestConfig, start.Mode)
+	}
+	return start, nil
+}
+
+func guestLocalID(sessionID string) string { return "nl-" + strings.ToLower(sessionID) }
+
+// sessionRequest is the daemon session of the guest. claude-code sends its
+// model calls to the anthropic relay, and no provider key reaches it.
+func (g Guest) sessionRequest() CreateSessionRequest {
+	req := CreateSessionRequest{
+		ID:       guestLocalID(g.Start.SessionID),
+		Agent:    g.Start.Backend,
+		WorkDir:  g.Workspace,
+		Prompt:   g.Start.Prompt,
+		RemoteID: g.Start.SessionID,
+		Title:    g.Start.Title,
+		Mode:     g.Start.Mode,
+		Model:    g.Start.Model,
+		Env: map[string]string{
+			"ANTHROPIC_API_KEY":       "",
+			"ANTHROPIC_AUTH_TOKEN":    "",
+			"CLAUDE_CODE_OAUTH_TOKEN": "",
+			"OPENAI_API_KEY":          "",
+			"FIREWORKS_API_KEY":       "",
+			"GEMINI_API_KEY":          "",
+			"GOOGLE_API_KEY":          "",
+		},
+	}
+	if anthropic, ok := g.ModelURLs[ProviderAnthropic]; ok && req.Agent == "claude-code" {
+		req.Env["ANTHROPIC_BASE_URL"] = anthropic
+		req.Env["ANTHROPIC_AUTH_TOKEN"] = guestRelayToken
+	}
+	return req
+}
+
+func (g Guest) config() (agentlink.Config, error) {
+	return agentlink.Config{AllowedRoots: []string{g.Workspace}}, nil
+}
+
+func (g Guest) hostInfo() agentwire.HostInfo {
+	info := LocalHostInfo()
+	info.Backends = []string{g.Start.Backend}
+	return info
+}
+
+// RunGuest starts the session of a sandbox guest and reports it over the
+// guest's agent link until ctx ends. It reads no host token, login or model
+// key: the session relay adds every credential.
+func (s *Server) RunGuest(ctx context.Context, g Guest, cdp agentlink.CDPLauncher) error {
+	if _, err := s.CreateSession(g.sessionRequest()); err != nil {
+		return fmt.Errorf("start the guest session %s: %w", g.Start.SessionID, err)
+	}
+
+	host := &LinkHost{s: s, config: g.config, info: g.hostInfo}
+	link := agentlink.New(agentlink.Options{
+		Creds:  agentlink.Guest{SessionID: g.Start.SessionID},
+		Local:  host,
+		Config: g.config,
+		Logf:   func(m string) { s.logf("%s", m) },
+		URL:    func(string, agentlink.LinkToken) string { return g.LinkURL },
+		CDP:    cdp,
+	})
+	s.SetChangeObserver(func(string) { link.Wake() })
+	defer s.SetChangeObserver(nil)
+	return link.Run(ctx)
+}

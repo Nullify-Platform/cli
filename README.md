@@ -531,6 +531,8 @@ The host token is stored in `~/.nullify/agent/host.json` (mode 0600) and is rene
 
 Sessions report in ACP from the Nullify agent, claude-code (hooks and a channel permission relay), codex (app-server), and cursor-agent and antigravity (print mode). An approval can be answered at the terminal or from any client; the first answer wins and the others close. Terminal and browser streams need `full` sync on both the host and the organization.
 
+In a Nullify sandbox, the guest image runs `nullify daemon serve --guest`. It reads the session from `NULLIFY_AGENT_SESSION_FILE`, works in `NULLIFY_AGENT_WORKSPACE`, links through the loopback `NULLIFY_AGENT_LINK_URL` with the session id as its host key, and sends model calls to the loopback `NULLIFY_MODEL_URL_<PROVIDER>` relays. It runs the `nullify` and `claude-code` backends. It uses no login, host token, keychain or provider key: the session relay outside the guest adds every credential.
+
 ## Authentication
 
 ### Interactive (SSO/IdP)

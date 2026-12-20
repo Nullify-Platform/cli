@@ -25,8 +25,9 @@ const (
 
 // Host kinds.
 const (
-	KindLaptop = "laptop"
-	KindServer = "server"
+	KindLaptop  = "laptop"
+	KindServer  = "server"
+	KindSandbox = "sandbox"
 )
 
 // Enrolment is the host credential of one Nullify instance.

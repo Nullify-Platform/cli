@@ -20,7 +20,7 @@ func newLinkTestServer(t *testing.T) (*Server, *LinkHost, agentlink.Store) {
 	require.NoError(t, srv.Start())
 	t.Cleanup(func() { _ = srv.Stop() })
 	store := agentlink.Store{Dir: t.TempDir()}
-	return srv, NewLinkHost(srv, store), store
+	return srv, NewLinkHost(srv, store.LoadConfig), store
 }
 
 func startWaitingSession(t *testing.T, srv *Server, id string) *managedSession {

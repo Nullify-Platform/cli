@@ -91,11 +91,18 @@ func newDaemonCmd() *cobra.Command {
 
 	var stdioMode bool
 	var autoStart bool
+	var guestMode bool
 	serveCmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Run the daemon listener or a stateless NDJSON stdio bridge for SSH",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if guestMode && stdioMode {
+				return errors.New("--guest and --stdio cannot be set together")
+			}
+			if guestMode {
+				return runDaemonGuest(cmd, baseDir)
+			}
 			if stdioMode {
 				ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 				defer cancel()
@@ -109,6 +116,7 @@ func newDaemonCmd() *cobra.Command {
 	}
 	serveCmd.Flags().BoolVar(&stdioMode, "stdio", false, "bridge NDJSON over stdin/stdout to daemon.sock (for ssh -T)")
 	serveCmd.Flags().BoolVar(&autoStart, "auto-start", true, "automatically start the daemon if not running in --stdio mode")
+	serveCmd.Flags().BoolVar(&guestMode, "guest", false, "run the session of a sandbox guest from the NULLIFY_AGENT_* environment, with no login or host token")
 
 	var dryRun, noEnable bool
 	installCmd := &cobra.Command{
@@ -187,10 +195,42 @@ func newDaemonCmd() *cobra.Command {
 	return root
 }
 
-func runDaemonForeground(cmd *cobra.Command, baseDir string) error {
-	logf := func(m string) {
-		_, _ = fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().UTC().Format(time.RFC3339), m)
+func daemonLogf(m string) {
+	_, _ = fmt.Fprintf(os.Stderr, "%s %s\n", time.Now().UTC().Format(time.RFC3339), m)
+}
+
+// runDaemonGuest runs the daemon in a sandbox guest. It reads no login, host
+// token or model key, and connects only to the loopback addresses of the
+// session relay.
+func runDaemonGuest(cmd *cobra.Command, baseDir string) error {
+	g, err := daemon.LoadGuest(os.Environ())
+	if err != nil {
+		return err
 	}
+	srv, err := daemon.NewServer(daemon.ServerOptions{BaseDir: baseDir, NullifyAgent: guestNullifyAgent(g), Logf: daemonLogf})
+	if err != nil {
+		return err
+	}
+	ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if err := srv.Start(); err != nil {
+		return err
+	}
+	defer func() {
+		if err := srv.Stop(); err != nil {
+			daemonLogf(fmt.Sprintf("stop the guest daemon: %v", err))
+		}
+	}()
+
+	var cdp agentlink.CDPLauncher
+	if chrome := agentlink.FindChrome(); chrome != nil {
+		cdp = chrome
+	}
+	return srv.RunGuest(ctx, g, cdp)
+}
+
+func runDaemonForeground(cmd *cobra.Command, baseDir string) error {
+	logf := daemonLogf
 	srv, err := daemon.NewServer(daemon.ServerOptions{BaseDir: baseDir, NullifyAgent: daemonNullifyAgent(), Logf: logf})
 	if err != nil {
 		return err

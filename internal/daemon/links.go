@@ -35,7 +35,7 @@ type runningLink struct {
 
 // NewLinkSupervisor returns a supervisor for the daemon srv.
 func NewLinkSupervisor(srv *Server, store agentlink.Store, userAgent string, cdp agentlink.CDPLauncher, logf func(string)) *LinkSupervisor {
-	return &LinkSupervisor{srv: srv, store: store, host: NewLinkHost(srv, store), userAgent: userAgent, cdp: cdp, logf: logf, links: map[string]*runningLink{}}
+	return &LinkSupervisor{srv: srv, store: store, host: NewLinkHost(srv, store.LoadConfig), userAgent: userAgent, cdp: cdp, logf: logf, links: map[string]*runningLink{}}
 }
 
 // Run starts and stops links as enrolments change until ctx ends.

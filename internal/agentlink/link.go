@@ -60,7 +60,7 @@ type State struct {
 
 // Options configures a Link.
 type Options struct {
-	Creds *Credentials
+	Creds Auth
 	Local Local
 	// Config returns the host owner's agent config on each use.
 	Config func() (Config, error)
@@ -260,7 +260,7 @@ func sleep(ctx context.Context, d time.Duration) bool {
 func (l *Link) connect(ctx context.Context) (bool, error) {
 	l.setPhase(PhaseConnecting, nil)
 	tok, err := l.opts.Creds.LinkToken(ctx)
-	if tok.Token == "" {
+	if tok.Token == "" && err != nil {
 		return false, err
 	}
 	if err != nil {
@@ -269,7 +269,9 @@ func (l *Link) connect(ctx context.Context) (bool, error) {
 
 	e := l.opts.Creds.Enrolment()
 	header := http.Header{}
-	header.Set("Cookie", "access_token="+url.QueryEscape(tok.Token))
+	if tok.Token != "" {
+		header.Set("Cookie", "access_token="+url.QueryEscape(tok.Token))
+	}
 	dialCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	ws, _, err := websocket.Dial(dialCtx, l.opts.URL(e.Instance, tok), &websocket.DialOptions{
 		HTTPClient: l.opts.HTTPClient,

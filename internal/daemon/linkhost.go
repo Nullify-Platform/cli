@@ -20,20 +20,21 @@ const ptySnapshotBytes = 32 << 10
 // sessions and runs the commands, answers, starts and streams that Nullify
 // sends.
 type LinkHost struct {
-	s     *Server
-	store agentlink.Store
+	s      *Server
+	config func() (agentlink.Config, error)
+	info   func() agentwire.HostInfo
 }
 
-// NewLinkHost returns the link host of s. The store holds the owner's
-// allowed roots.
-func NewLinkHost(s *Server, store agentlink.Store) *LinkHost {
-	return &LinkHost{s: s, store: store}
+// NewLinkHost returns the link host of s. config returns the owner's
+// allowed roots on each use.
+func NewLinkHost(s *Server, config func() (agentlink.Config, error)) *LinkHost {
+	return &LinkHost{s: s, config: config, info: LocalHostInfo}
 }
 
 var _ agentlink.Local = (*LinkHost)(nil)
 
 // HostInfo describes this machine and the backends it can run.
-func (h *LinkHost) HostInfo() agentwire.HostInfo { return LocalHostInfo() }
+func (h *LinkHost) HostInfo() agentwire.HostInfo { return h.info() }
 
 // LocalHostInfo describes this machine and the agent backends on its PATH.
 func LocalHostInfo() agentwire.HostInfo {
@@ -244,7 +245,7 @@ func (h *LinkHost) Start(_ context.Context, st agentwire.SessionStart) (string, 
 			return info.ID, ""
 		}
 	}
-	cfg, err := h.store.LoadConfig()
+	cfg, err := h.config()
 	if err != nil {
 		h.s.logf("session start %s: %v", st.SessionID, err)
 		return "", agentlink.AckFailed
