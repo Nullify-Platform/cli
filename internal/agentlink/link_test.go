@@ -425,3 +425,51 @@ func TestLinkAcksASessionStartWithItsControlID(t *testing.T) {
 		})
 	}
 }
+
+func TestLinkAcksASessionStartThatIsNotValidWithAnError(t *testing.T) {
+	tests := []struct {
+		name    string
+		row     map[string]any
+		wantAck []agentwire.CommandAck
+	}{
+		{
+			name: "unknown origin kind",
+			row: map[string]any{"sessionId": "01JGXK6T7Z0000000000000S01", "controlId": "01JGXK6T7Z00000000000CTL01", "backend": "claude-code", "mode": "coding",
+				"tokenSource": "customer", "origin": map[string]string{"kind": "web", "id": "user-ops"}, "actor": map[string]string{"userId": "user-ops"}},
+			wantAck: []agentwire.CommandAck{{ControlID: "01JGXK6T7Z00000000000CTL01", SessionID: "01JGXK6T7Z0000000000000S01", Error: `invalid: origin.kind "web" is not one of [operator_chat api cli desktop daemon slack teams job parent_session plugin]`}},
+		},
+		{
+			name: "no actor and no controlId",
+			row: map[string]any{"sessionId": "01JGXK6T7Z0000000000000S02", "backend": "nullify", "mode": "coding",
+				"tokenSource": "nullify", "origin": map[string]string{"kind": "api", "id": "user-ops"}},
+			wantAck: []agentwire.CommandAck{{ControlID: "01JGXK6T7Z0000000000000S02", SessionID: "01JGXK6T7Z0000000000000S02", Error: "invalid: actor.userId is required"}},
+		},
+		{
+			name:    "no session id cannot be acked",
+			row:     map[string]any{"controlId": "01JGXK6T7Z00000000000CTL03", "backend": "nullify", "mode": "coding"},
+			wantAck: []agentwire.CommandAck{},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeNullify(t)
+			local := newFakeLocal(nil, nil)
+			startLink(t, f, local, testEnrolment(KindServer, ""), Config{})
+			f.waitFor(agentwire.TypeHello, 1)
+			<-f.connCh
+
+			f.push(agentwire.TypeSessionStart, "row-1", tc.row)
+
+			got := []agentwire.CommandAck{}
+			for _, env := range f.quiet(agentwire.TypeCommandAck, 500*time.Millisecond) {
+				ack, err := decodeBody[agentwire.CommandAck](env)
+				require.NoError(t, err)
+				got = append(got, ack)
+			}
+			require.Equal(t, tc.wantAck, got)
+			local.mu.Lock()
+			defer local.mu.Unlock()
+			require.Empty(t, local.starts)
+		})
+	}
+}

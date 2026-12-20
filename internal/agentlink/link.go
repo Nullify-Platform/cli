@@ -917,7 +917,7 @@ func (c *conn) handlePush(ctx context.Context, p pushFrame) {
 	case agentwire.TypeSessionStart:
 		s, err := decodeBody[agentwire.SessionStart](env)
 		if err != nil {
-			c.l.logf("agent link: drop session start: %v", err)
+			c.refuseStart(ctx, env.Body, err)
 			return
 		}
 		c.start(ctx, s, startControlID(env.Body, s.SessionID))
@@ -1015,6 +1015,34 @@ func (c *conn) start(ctx context.Context, s agentwire.SessionStart, controlID st
 	c.l.remember(ack)
 	c.sendAck(ctx, ack)
 	c.l.Wake()
+}
+
+// refuseStart acks a session.start that is not valid with the error
+// "invalid: <reason>", so Nullify marks the session failed. A start with no
+// session id cannot be acked and is only logged.
+func (c *conn) refuseStart(ctx context.Context, body json.RawMessage, cause error) {
+	var ids struct {
+		SessionID string `json:"sessionId"`
+	}
+	_ = json.Unmarshal(body, &ids)
+	if ids.SessionID == "" {
+		c.l.logf("agent link: drop session start with no session id: %v", cause)
+		return
+	}
+	reason := strings.TrimPrefix(cause.Error(), agentwire.ErrInvalidMessage.Error()+": ")
+	ack := agentwire.CommandAck{ControlID: startControlID(body, ids.SessionID), SessionID: ids.SessionID, Error: AckInvalid + ": " + truncateReason(reason)}
+	c.l.logf("agent link: refuse session start %s: %s", ids.SessionID, reason)
+	c.l.remember(ack)
+	c.sendAck(ctx, ack)
+}
+
+const maxAckReasonBytes = 200
+
+func truncateReason(reason string) string {
+	if len(reason) <= maxAckReasonBytes {
+		return reason
+	}
+	return strings.ToValidUTF8(reason[:maxAckReasonBytes], "")
 }
 
 // startControlID returns the controlId of a session.start body, or the
