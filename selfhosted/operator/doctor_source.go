@@ -493,6 +493,11 @@ type sourceSecretKey struct {
 // values name. The chart mounts each key, so a Pod does not start without it.
 func sourceSecretKeys(values *chartValues) []sourceSecretKey {
 	var keys []sourceSecretKey
+	if gh := values.GitHub; gh.Enabled && gh.ExistingSecret != "" {
+		for _, key := range []string{"private-key", "webhook-secret", "client-secret"} {
+			keys = append(keys, sourceSecretKey{"github.existingSecret", secretRef{Name: gh.ExistingSecret, Key: key}})
+		}
+	}
 	if gitlab := values.Advanced.SCM.GitLab; gitlab.Enabled && gitlab.ExistingSecret != "" {
 		for _, key := range []string{"token", "webhook-secret"} {
 			keys = append(keys, sourceSecretKey{"advanced.scm.gitlab.existingSecret", secretRef{Name: gitlab.ExistingSecret, Key: key}})

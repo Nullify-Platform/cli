@@ -242,7 +242,7 @@ func checkWebhooks(values *chartValues, r *report) {
 		if values.Exposure.Webhooks.Host != "" {
 			origin = "https://" + values.Exposure.Webhooks.Host
 		}
-		r.pass("webhooks", "direct: the git servers send events to "+origin+"/webhooks/")
+		r.pass("webhooks", "direct: the git servers send events to "+origin+githubWebhookPath)
 	case "relay":
 		r.pass("webhooks", "relay: the install reads the GitHub deliveries and the changes of each relay connection")
 	default:
@@ -1039,6 +1039,7 @@ func exists(ctx context.Context, k *kube, r *report, option, kind, objectName st
 // secretKeyHints are the keys of the Secrets that the operator makes, by the
 // option that names the Secret.
 var secretKeyHints = map[string]string{
+	"github.existingSecret":                       "private-key=<app.pem> --from-file=webhook-secret=<file with the webhook secret> --from-file=client-secret=<file with the client secret>",
 	"advanced.scm.gitlab.existingSecret":          "token=<file with the group or personal access token> --from-file=webhook-secret=<file with a secret you choose>",
 	"advanced.integrations.gitlab.existingSecret": "client-secret=<file with the secret of the OAuth application>",
 	"identity.dex.connectorSecret":                "<CONNECTOR_SECRET_NAME>=<file with the client secret of the sign-in application>",

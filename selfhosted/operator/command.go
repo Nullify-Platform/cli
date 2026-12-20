@@ -228,6 +228,7 @@ Guide: https://docs.nullify.ai/self-hosted`,
 	cmd.AddCommand(
 		setupCommand(s),
 		secretsCommand(s),
+		githubCommand(s),
 		doctorCommand(s),
 		healthCommand(s),
 		installCommand(s),
@@ -321,6 +322,7 @@ func doctorCommand(s *settings) *cobra.Command {
 			}
 			preflight(ctx, k, values, r)
 			checkAIKeys(ctx, k, values, r)
+			checkGitHubApp(ctx, k, values, r)
 			if noPods {
 				r.notChecked(plannedCheck, "--no-pods", "run doctor without --no-pods")
 				r.notChecked(identityCheck, "--no-pods", "run doctor without --no-pods")

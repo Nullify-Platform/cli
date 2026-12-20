@@ -1,0 +1,701 @@
+package operator
+
+import (
+	"bytes"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+type fakeGitHubDoctorServer struct {
+	key           *rsa.PrivateKey
+	appID         string
+	app           githubApp
+	hook          githubHookConfig
+	hookStatus    int
+	installations []githubInstallation
+	deliveries    []githubHookDelivery
+}
+
+func (f *fakeGitHubDoctorServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	if err != nil || rsa.VerifyPKCS1v15(&f.key.PublicKey, crypto.SHA256, digest[:], sig) != nil {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	rawClaims, _ := base64.RawURLEncoding.DecodeString(parts[1])
+	var claims struct {
+		Iss string `json:"iss"`
+	}
+	if json.Unmarshal(rawClaims, &claims) != nil || claims.Iss != f.appID {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+
+	switch r.URL.Path {
+	case "/api/v3/app":
+		_ = json.NewEncoder(w).Encode(f.app)
+	case "/api/v3/app/hook/config":
+		if f.hookStatus != 0 && f.hookStatus != http.StatusOK {
+			w.WriteHeader(f.hookStatus)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(f.hook)
+	case "/api/v3/app/installations":
+		_ = json.NewEncoder(w).Encode(f.installations)
+	case "/api/v3/app/hook/deliveries":
+		_ = json.NewEncoder(w).Encode(f.deliveries)
+	default:
+		if strings.HasPrefix(r.URL.Path, "/api/v3/app/installations/") {
+			id := strings.TrimPrefix(r.URL.Path, "/api/v3/app/installations/")
+			for _, inst := range f.installations {
+				if id == string(scalar(itoa64(inst.ID))) {
+					_ = json.NewEncoder(w).Encode(inst)
+					return
+				}
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func itoa64(v int64) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func encodeRSAKeyPEM(t *testing.T, key *rsa.PrivateKey) string {
+	t.Helper()
+	return string(pem.EncodeToMemory(&pem.Block{
+		Type:  "RSA PRIVATE KEY",
+		Bytes: x509.MarshalPKCS1PrivateKey(key),
+	}))
+}
+
+func secretGetResponse(name string, data map[string]string) response {
+	encoded := make(map[string]string, len(data))
+	for k, v := range data {
+		encoded[k] = base64.StdEncoding.EncodeToString([]byte(v))
+	}
+	body, _ := json.Marshal(map[string]any{"data": encoded})
+	return response{
+		match: "kubectl*get secret " + name + " --ignore-not-found -o json",
+		out:   string(body),
+	}
+}
+
+func secretNotFoundResponse(name string) response {
+	return response{
+		match: "kubectl*get secret " + name + " --ignore-not-found -o json",
+		out:   "",
+	}
+}
+
+func configMapResponse(name, caPEM string) response {
+	body, _ := json.Marshal(map[string]any{
+		"data": map[string]string{"ca.crt": caPEM},
+	})
+	return response{
+		match: "kubectl*get configmap " + name + " -o json",
+		out:   string(body),
+	}
+}
+
+func writeServerCAPEM(t *testing.T, srv *httptest.Server) (string, string) {
+	t.Helper()
+	certPEM := string(pem.EncodeToMemory(&pem.Block{
+		Type:  "CERTIFICATE",
+		Bytes: srv.Certificate().Raw,
+	}))
+	path := filepath.Join(t.TempDir(), "ghes-ca.pem")
+	require.NoError(t, os.WriteFile(path, []byte(certPEM), 0o600))
+	return path, certPEM
+}
+
+func findCheck(t *testing.T, r *report, name string) checkResult {
+	t.Helper()
+	for _, res := range r.results {
+		if res.check == name {
+			return res
+		}
+	}
+	t.Fatalf("check %q not found in %+v", name, r.results)
+	return checkResult{}
+}
+
+func TestCheckGitHubApp_FullPassWithCustomCAAndDexSync(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	keyPEM := encodeRSAKeyPEM(t, key)
+
+	perms := requiredGitHubPermissions(true)
+	inst := githubInstallation{ID: 777, Permissions: perms}
+	inst.Account.ID, inst.Account.Login, inst.Account.Type = 42, "acme", "Organization"
+
+	fake := &fakeGitHubDoctorServer{
+		key:   key,
+		appID: "12345",
+		app: githubApp{
+			Slug:        "nullify-acme",
+			ClientID:    "Iv1.acme",
+			Permissions: perms,
+			Events:      githubAppEvents,
+		},
+		hook: githubHookConfig{
+			URL:         "https://hooks.acme.example/api/core/github/webhook",
+			ContentType: "json",
+			Secret:      "********",
+		},
+		installations: []githubInstallation{inst},
+		deliveries: []githubHookDelivery{
+			{ID: 1, Event: "push", Status: "OK", StatusCode: 200},
+		},
+	}
+	srv := httptest.NewTLSServer(fake)
+	defer srv.Close()
+	caFile, _ := writeServerCAPEM(t, srv)
+
+	const (
+		webhookSecret = "whsec-example-secret-value"
+		clientSecret  = "ghcs-example-secret-value"
+	)
+	fakeTools(t, []response{
+		secretGetResponse(githubAppSecret, map[string]string{
+			"private-key":    keyPEM,
+			"webhook-secret": webhookSecret,
+			"client-secret":  clientSecret,
+			"app-id":         "12345",
+			"app-slug":       "nullify-acme",
+			"client-id":      "Iv1.acme",
+			"owner-id":       "42",
+		}),
+		secretGetResponse(dexConnectorSecret, map[string]string{
+			"GHES_CLIENT_SECRET": clientSecret,
+		}),
+	})
+
+	values := &chartValues{Domain: "nullify.acme.example", Webhooks: "direct"}
+	values.Exposure.Webhooks.Host = "hooks.acme.example"
+	values.Identity.Mode = "dex"
+	values.Identity.Dex.ConnectorSecret = dexConnectorSecret
+	values.GitHub.Enabled = true
+	values.GitHub.BaseURL = srv.URL
+	values.GitHub.AppID = "12345"
+	values.GitHub.AppSlug = "nullify-acme"
+	values.GitHub.ClientID = "Iv1.acme"
+	values.GitHub.ExistingSecret = githubAppSecret
+	values.GitHub.OwnerID = "42"
+	values.GitHub.InstallationID = "777"
+
+	var out bytes.Buffer
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &out, stderr: &bytes.Buffer{}}
+	r := &report{out: &out}
+
+	checkGitHubAppWithOptions(t.Context(), k, values, githubVerifyOptions{
+		scmCAFile: caFile,
+		now:       time.Now(),
+	}, r)
+
+	for _, name := range []string{githubSecretCheck, githubDexSecretCheck, githubAppCheck, githubWebhookCheck, githubInstallationCheck, githubDeliveriesCheck} {
+		res := findCheck(t, r, name)
+		require.Equal(t, statusPass, res.status, "check %s: %+v", name, res)
+	}
+	require.NotContains(t, out.String(), webhookSecret)
+	require.NotContains(t, out.String(), clientSecret)
+	require.NotContains(t, out.String(), "PRIVATE KEY")
+}
+
+func TestCheckGitHubApp_WebhookSecretMismatch401And403(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	keyPEM := encodeRSAKeyPEM(t, key)
+
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run("HTTP "+itoa64(int64(code)), func(t *testing.T) {
+			perms := requiredGitHubPermissions(false)
+			inst := githubInstallation{ID: 55, Permissions: perms}
+			inst.Account.ID, inst.Account.Login, inst.Account.Type = 42, "acme", "Organization"
+
+			fake := &fakeGitHubDoctorServer{
+				key:   key,
+				appID: "12345",
+				app: githubApp{
+					Slug:        "nullify-acme",
+					ClientID:    "Iv1.acme",
+					Permissions: perms,
+					Events:      githubAppEvents,
+				},
+				hook: githubHookConfig{
+					URL:         "https://nullify.acme.example/api/core/github/webhook",
+					ContentType: "json",
+					Secret:      "********",
+				},
+				installations: []githubInstallation{inst},
+				deliveries: []githubHookDelivery{
+					{ID: 9, Event: "pull_request", Status: "Invalid signature", StatusCode: code},
+				},
+			}
+			srv := httptest.NewTLSServer(fake)
+			defer srv.Close()
+			_, caPEM := writeServerCAPEM(t, srv)
+
+			fakeTools(t, []response{
+				secretGetResponse(githubAppSecret, map[string]string{
+					"private-key":    keyPEM,
+					"webhook-secret": "whsec-local",
+					"client-secret":  "ghcs-local",
+					"app-id":         "12345",
+				}),
+				configMapResponse("custom-ca", caPEM),
+			})
+
+			values := &chartValues{Domain: "nullify.acme.example", Webhooks: "direct"}
+			values.Identity.Mode = "oidc"
+			values.GitHub.Enabled = true
+			values.GitHub.BaseURL = srv.URL
+			values.GitHub.AppID = "12345"
+			values.GitHub.ExistingSecret = githubAppSecret
+			values.GitHub.OwnerID = "42"
+			values.Advanced.Trust.CAConfigMap = "custom-ca"
+
+			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+			r := &report{table: true}
+
+			checkGitHubApp(t.Context(), k, values, r)
+
+			deliv := findCheck(t, r, githubDeliveriesCheck)
+			require.Equal(t, statusFail, deliv.status)
+			require.Contains(t, deliv.detail, "webhook-secret")
+			require.Contains(t, deliv.detail, githubAppSecret)
+		})
+	}
+}
+
+func TestCheckGitHubApp_Webhook404AndEmptySecretAndRelayDeliveries(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	keyPEM := encodeRSAKeyPEM(t, key)
+	perms := requiredGitHubPermissions(false)
+	inst := githubInstallation{ID: 55, Permissions: perms}
+	inst.Account.ID, inst.Account.Login, inst.Account.Type = 42, "acme", "Organization"
+
+	t.Run("direct 404 delivery and missing hook secret", func(t *testing.T) {
+		fake := &fakeGitHubDoctorServer{
+			key:           key,
+			appID:         "12345",
+			app:           githubApp{Slug: "nullify-acme", ClientID: "Iv1.acme", Permissions: perms, Events: githubAppEvents},
+			hook:          githubHookConfig{URL: "https://nullify.acme.example/api/core/github/webhook", ContentType: "json", Secret: ""},
+			installations: []githubInstallation{inst},
+			deliveries:    []githubHookDelivery{{ID: 2, Event: "push", Status: "Not Found", StatusCode: 404}},
+		}
+		srv := httptest.NewTLSServer(fake)
+		defer srv.Close()
+		caFile, _ := writeServerCAPEM(t, srv)
+
+		fakeTools(t, []response{
+			secretGetResponse(githubAppSecret, map[string]string{
+				"private-key":    keyPEM,
+				"webhook-secret": "whsec-local",
+				"client-secret":  "ghcs-local",
+			}),
+		})
+		values := &chartValues{Domain: "nullify.acme.example", Webhooks: "direct"}
+		values.Identity.Mode = "oidc"
+		values.GitHub.Enabled = true
+		values.GitHub.BaseURL = srv.URL
+		values.GitHub.AppID = "12345"
+		values.GitHub.ExistingSecret = githubAppSecret
+
+		k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+		r := &report{table: true}
+		checkGitHubAppWithOptions(t.Context(), k, values, githubVerifyOptions{scmCAFile: caFile}, r)
+
+		hookRes := findCheck(t, r, githubWebhookCheck)
+		require.Equal(t, statusFail, hookRes.status)
+		require.Contains(t, hookRes.detail, "no secret")
+
+		delivRes := findCheck(t, r, githubDeliveriesCheck)
+		require.Equal(t, statusFail, delivRes.status)
+		require.Contains(t, delivRes.detail, githubWebhookPath)
+	})
+
+	t.Run("relay mode does not false-fail on unreachable direct delivery", func(t *testing.T) {
+		fake := &fakeGitHubDoctorServer{
+			key:           key,
+			appID:         "12345",
+			app:           githubApp{Slug: "nullify-acme", ClientID: "Iv1.acme", Permissions: perms, Events: githubAppEvents},
+			hook:          githubHookConfig{URL: "https://nullify.acme.example/api/core/github/webhook", ContentType: "json", Secret: "********"},
+			installations: []githubInstallation{inst},
+			deliveries:    []githubHookDelivery{{ID: 3, Event: "push", Status: "Failed to connect", StatusCode: 0}},
+		}
+		srv := httptest.NewTLSServer(fake)
+		defer srv.Close()
+		caFile, _ := writeServerCAPEM(t, srv)
+
+		fakeTools(t, []response{
+			secretGetResponse(githubAppSecret, map[string]string{
+				"private-key":    keyPEM,
+				"webhook-secret": "whsec-local",
+				"client-secret":  "ghcs-local",
+			}),
+		})
+		values := &chartValues{Domain: "nullify.acme.example", Webhooks: "relay"}
+		values.Identity.Mode = "oidc"
+		values.GitHub.Enabled = true
+		values.GitHub.BaseURL = srv.URL
+		values.GitHub.AppID = "12345"
+		values.GitHub.ExistingSecret = githubAppSecret
+
+		k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+		r := &report{table: true}
+		checkGitHubAppWithOptions(t.Context(), k, values, githubVerifyOptions{scmCAFile: caFile}, r)
+
+		require.Equal(t, statusPass, findCheck(t, r, githubWebhookCheck).status)
+		delivRes := findCheck(t, r, githubDeliveriesCheck)
+		require.Equal(t, statusPass, delivRes.status)
+		require.Contains(t, delivRes.detail, "relay")
+	})
+}
+
+func TestCheckGitHubApp_DexSecretMismatchNeverLeaksSecret(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	keyPEM := encodeRSAKeyPEM(t, key)
+
+	const (
+		appClientSecret = "super-secret-app-client-123"
+		dexClientSecret = "super-secret-dex-client-999"
+	)
+
+	fakeTools(t, []response{
+		secretGetResponse(githubAppSecret, map[string]string{
+			"private-key":    keyPEM,
+			"webhook-secret": "whsec-123",
+			"client-secret":  appClientSecret,
+			"app-id":         "12345",
+		}),
+		secretGetResponse(dexConnectorSecret, map[string]string{
+			"GITHUB_CLIENT_SECRET": dexClientSecret,
+		}),
+	})
+
+	values := &chartValues{Domain: "nullify.acme.example", Webhooks: "relay"}
+	values.Identity.Mode = "dex"
+	values.Identity.Dex.ConnectorSecret = dexConnectorSecret
+	values.GitHub.Enabled = true
+	values.GitHub.BaseURL = githubCom
+	values.GitHub.ExistingSecret = githubAppSecret
+	values.Advanced.AirGapped = true
+
+	var out bytes.Buffer
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &out, stderr: &bytes.Buffer{}}
+	r := &report{out: &out}
+
+	checkGitHubApp(t.Context(), k, values, r)
+
+	dexRes := findCheck(t, r, githubDexSecretCheck)
+	require.Equal(t, statusFail, dexRes.status)
+	require.Contains(t, dexRes.detail, "GITHUB_CLIENT_SECRET")
+	require.NotContains(t, out.String(), appClientSecret)
+	require.NotContains(t, out.String(), dexClientSecret)
+	require.NotContains(t, dexRes.detail, appClientSecret)
+	require.NotContains(t, dexRes.detail, dexClientSecret)
+
+	// Air-gapped + github.com skips live API checks.
+	appRes := findCheck(t, r, githubAppCheck)
+	require.Equal(t, statusSkip, appRes.status)
+}
+
+func TestCheckGitHubApp_AirGappedGHESDegradesUnreachableToWarn(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	keyPEM := encodeRSAKeyPEM(t, key)
+
+	closed := httptest.NewTLSServer(http.NotFoundHandler())
+	closedURL := closed.URL
+	closed.Close()
+
+	fakeTools(t, []response{
+		secretGetResponse(githubAppSecret, map[string]string{
+			"private-key":    keyPEM,
+			"webhook-secret": "whsec-123",
+			"client-secret":  "ghcs-123",
+			"app-id":         "12345",
+		}),
+	})
+
+	values := &chartValues{Domain: "nullify.acme.example", Webhooks: "direct"}
+	values.Identity.Mode = "oidc"
+	values.GitHub.Enabled = true
+	values.GitHub.BaseURL = closedURL
+	values.GitHub.ExistingSecret = githubAppSecret
+	values.Advanced.AirGapped = true
+
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+	r := &report{table: true}
+
+	checkGitHubApp(t.Context(), k, values, r)
+
+	appRes := findCheck(t, r, githubAppCheck)
+	require.Equal(t, statusWarn, appRes.status)
+	require.Contains(t, appRes.detail, "cannot reach")
+}
+
+func TestGitHubHTTPClient_PreservesDefaultTransportRootCAs(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	otherSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer otherSrv.Close()
+	otherCAFile, _ := writeServerCAPEM(t, otherSrv)
+
+	origTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = origTransport })
+
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	cloned := origTransport.(*http.Transport).Clone()
+	cloned.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	http.DefaultTransport = cloned
+
+	// Loading an extra --scm-ca-file must preserve existing DefaultTransport RootCAs.
+	client, err := githubHTTPClient(t.Context(), nil, nil, otherCAFile)
+	require.NoError(t, err)
+
+	resp1, err := client.Get(srv.URL)
+	require.NoError(t, err)
+	_ = resp1.Body.Close()
+	require.Equal(t, http.StatusOK, resp1.StatusCode)
+
+	resp2, err := client.Get(otherSrv.URL)
+	require.NoError(t, err)
+	_ = resp2.Body.Close()
+	require.Equal(t, http.StatusOK, resp2.StatusCode)
+}
+
+func TestSetupCheckGitHubApp_EmptyHookSecretFails(t *testing.T) {
+	appKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	goodApp := githubApp{Slug: "nullify-acme", ClientID: "Iv1.acme", Permissions: requiredGitHubPermissions(false), Events: githubAppEvents}
+	fake := &fakeGitHubDoctorServer{
+		key:   appKey,
+		appID: "123",
+		app:   goodApp,
+		hook:  githubHookConfig{URL: "https://nullify.acme.example/api/core/github/webhook", ContentType: "json", Secret: ""},
+	}
+	srv := httptest.NewTLSServer(fake)
+	defer srv.Close()
+	caFile, _ := writeServerCAPEM(t, srv)
+
+	keyPath := writeRSAKey(t, appKey)
+	a := &answers{
+		scm:            scmGitHubEnterprise,
+		githubBaseURL:  srv.URL,
+		githubAppID:    "123",
+		githubAppSlug:  "nullify-acme",
+		githubClientID: "Iv1.acme",
+		scmCAFile:      caFile,
+		webhooks:       "direct",
+		secretInputs:   map[string]*string{"github-private-key": &keyPath},
+	}
+	values := &chartValues{Webhooks: "direct", facts: chartFacts{PublicURL: map[string]string{"ui": "https://nullify.acme.example"}}}
+	r := &report{table: true}
+	c := &setupCheck{a: a, values: values, now: time.Now()}
+	c.checkGitHubAppCredentials(t.Context(), r)
+
+	res := findCheck(t, r, githubAppCheck)
+	require.Equal(t, statusFail, res.status)
+	require.Contains(t, res.detail, "no secret")
+}
+
+func TestCheckGitHubApp_RelayModePassesOn401_403_404Deliveries(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	keyPEM := encodeRSAKeyPEM(t, key)
+	perms := requiredGitHubPermissions(false)
+	inst := githubInstallation{ID: 55, Permissions: perms}
+	inst.Account.ID, inst.Account.Login, inst.Account.Type = 42, "acme", "Organization"
+
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
+		t.Run("relay HTTP "+itoa64(int64(code)), func(t *testing.T) {
+			fake := &fakeGitHubDoctorServer{
+				key:           key,
+				appID:         "12345",
+				app:           githubApp{Slug: "nullify-acme", ClientID: "Iv1.acme", Permissions: perms, Events: githubAppEvents},
+				hook:          githubHookConfig{URL: "https://nullify.acme.example/api/core/github/webhook", ContentType: "json", Secret: "********"},
+				installations: []githubInstallation{inst},
+				deliveries:    []githubHookDelivery{{ID: 11, Event: "push", Status: "Blocked by proxy", StatusCode: code}},
+			}
+			srv := httptest.NewTLSServer(fake)
+			defer srv.Close()
+			caFile, _ := writeServerCAPEM(t, srv)
+
+			fakeTools(t, []response{
+				secretGetResponse(githubAppSecret, map[string]string{
+					"private-key":    keyPEM,
+					"webhook-secret": "whsec-local",
+					"client-secret":  "ghcs-local",
+				}),
+			})
+
+			values := &chartValues{Domain: "nullify.acme.example", Webhooks: "relay"}
+			values.Identity.Mode = "oidc"
+			values.GitHub.Enabled = true
+			values.GitHub.BaseURL = srv.URL
+			values.GitHub.AppID = "12345"
+			values.GitHub.ExistingSecret = githubAppSecret
+
+			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+			r := &report{table: true}
+			checkGitHubAppWithOptions(t.Context(), k, values, githubVerifyOptions{scmCAFile: caFile}, r)
+
+			delivRes := findCheck(t, r, githubDeliveriesCheck)
+			require.Equal(t, statusPass, delivRes.status)
+			require.Contains(t, delivRes.detail, "relay mode")
+		})
+	}
+}
+
+func TestCheckGitHubApp_EmptyExistingSecretUsesReleaseDefault(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	keyPEM := encodeRSAKeyPEM(t, key)
+
+	fakeTools(t, []response{
+		secretGetResponse("nullify-github", map[string]string{
+			"private-key":    keyPEM,
+			"webhook-secret": "whsec-default",
+			"client-secret":  "ghcs-default",
+			"app-id":         "12345",
+		}),
+	})
+
+	values := &chartValues{Domain: "nullify.acme.example", Webhooks: "relay"}
+	values.Identity.Mode = "oidc"
+	values.GitHub.Enabled = true
+	values.GitHub.BaseURL = "https://GITHUB.COM"
+	values.Advanced.AirGapped = true
+
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+	r := &report{table: true}
+	checkGitHubApp(t.Context(), k, values, r)
+
+	secRes := findCheck(t, r, githubSecretCheck)
+	require.Equal(t, statusPass, secRes.status)
+	require.Contains(t, secRes.detail, "nullify-github")
+
+	// Uppercase https://GITHUB.COM is recognized as github.com and skipped in air-gapped mode.
+	appRes := findCheck(t, r, githubAppCheck)
+	require.Equal(t, statusSkip, appRes.status)
+}
+
+func TestGitHubHTTPClient_MultiKeyConfigMapAndInlineCABundle(t *testing.T) {
+	srv1 := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv1.Close()
+	_, caPEM1 := writeServerCAPEM(t, srv1)
+
+	srv2 := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv2.Close()
+	_, caPEM2 := writeServerCAPEM(t, srv2)
+
+	cmBody, _ := json.Marshal(map[string]any{
+		"data": map[string]string{"ghes.pem": caPEM1},
+	})
+	fakeTools(t, []response{
+		{match: "kubectl*get configmap multi-ca -o json", out: string(cmBody)},
+	})
+
+	values := &chartValues{}
+	values.Advanced.Trust.CAConfigMap = "multi-ca"
+	values.Advanced.Trust.CABundle = caPEM2
+
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+	client, err := githubHTTPClient(t.Context(), k, values, "")
+	require.NoError(t, err)
+
+	resp1, err := client.Get(srv1.URL)
+	require.NoError(t, err)
+	_ = resp1.Body.Close()
+	require.Equal(t, http.StatusOK, resp1.StatusCode)
+
+	resp2, err := client.Get(srv2.URL)
+	require.NoError(t, err)
+	_ = resp2.Body.Close()
+	require.Equal(t, http.StatusOK, resp2.StatusCode)
+}
+
+func TestCheckGitHubApp_SkipInstallRequiredWarnsInsteadOfFail(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	keyPEM := encodeRSAKeyPEM(t, key)
+	perms := requiredGitHubPermissions(false)
+
+	fake := &fakeGitHubDoctorServer{
+		key:           key,
+		appID:         "12345",
+		app:           githubApp{Slug: "nullify-acme", ClientID: "Iv1.acme", Permissions: perms, Events: githubAppEvents},
+		hook:          githubHookConfig{URL: "https://nullify.acme.example/api/core/github/webhook", ContentType: "json", Secret: "********"},
+		installations: []githubInstallation{},
+		deliveries:    []githubHookDelivery{},
+	}
+	srv := httptest.NewTLSServer(fake)
+	defer srv.Close()
+	caFile, _ := writeServerCAPEM(t, srv)
+
+	fakeTools(t, []response{
+		secretGetResponse(githubAppSecret, map[string]string{
+			"private-key":    keyPEM,
+			"webhook-secret": "whsec-local",
+			"client-secret":  "ghcs-local",
+		}),
+	})
+
+	values := &chartValues{Domain: "nullify.acme.example", Webhooks: "direct"}
+	values.Identity.Mode = "oidc"
+	values.GitHub.Enabled = true
+	values.GitHub.BaseURL = srv.URL
+	values.GitHub.AppID = "12345"
+	values.GitHub.ExistingSecret = githubAppSecret
+
+	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+	r := &report{table: true}
+	checkGitHubAppWithOptions(t.Context(), k, values, githubVerifyOptions{
+		scmCAFile:           caFile,
+		skipInstallRequired: true,
+	}, r)
+
+	instRes := findCheck(t, r, githubInstallationCheck)
+	require.Equal(t, statusWarn, instRes.status)
+	require.Contains(t, instRes.detail, "--wait-install=false")
+}

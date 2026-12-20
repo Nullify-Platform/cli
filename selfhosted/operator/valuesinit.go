@@ -1111,7 +1111,8 @@ func (a *answers) githubAppSteps() string {
 	if a.identityMode != "oidc" {
 		callback = " and callback URL https://dex." + a.domain + "/dex/callback"
 	}
-	return "Create the GitHub App and install it on the organization before you continue: Nullify does not have to run for that. " +
+	return "Run nullify selfhosted github create --apply to create the private GitHub App and its Secret, " +
+		"or create the GitHub App and install it on the organization before you continue: Nullify does not have to run for that. " +
 		"Give the App the " + webhook + callback + ", and the permissions and events of the source control guide"
 }
 

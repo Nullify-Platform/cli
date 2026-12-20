@@ -92,7 +92,7 @@ func TestCheckWebhooks(t *testing.T) {
 		webhooks string
 		want     checkResult
 	}{
-		{webhooks: "direct", want: checkResult{check: "webhooks", status: statusPass, detail: "direct: the git servers send events to https://acme.example/webhooks/"}},
+		{webhooks: "direct", want: checkResult{check: "webhooks", status: statusPass, detail: "direct: the git servers send events to https://acme.example/api/core/github/webhook"}},
 		{webhooks: "relay", want: checkResult{check: "webhooks", status: statusPass, detail: "relay: the install reads the GitHub deliveries and the changes of each relay connection"}},
 		{webhooks: "poll", want: checkResult{check: "webhooks", status: statusFail, detail: `"poll" is not direct or relay`, fix: "set webhooks in the values file"}},
 	}
@@ -116,7 +116,7 @@ func TestCheckWebhooksNamesThePublicWebhookHost(t *testing.T) {
 
 	checkWebhooks(values, r)
 
-	require.Equal(t, "direct: the git servers send events to https://hooks.acme.example/webhooks/", r.results[0].detail)
+	require.Equal(t, "direct: the git servers send events to https://hooks.acme.example/api/core/github/webhook", r.results[0].detail)
 }
 
 // awsNode is the aws-node DaemonSet of the vpc-cni add-on, trimmed to its
@@ -430,7 +430,7 @@ func TestDoctorOperatorFacts(t *testing.T) {
 	checkAI(&values, r)
 
 	require.Equal(t, []checkResult{
-		{check: "webhooks", status: statusPass, detail: "direct: the git servers send events to https://app.example/webhooks/"},
+		{check: "webhooks", status: statusPass, detail: "direct: the git servers send events to https://app.example/api/core/github/webhook"},
 		{check: "ai providers", status: statusPass, detail: "Nullify gateway"},
 	}, r.results)
 
