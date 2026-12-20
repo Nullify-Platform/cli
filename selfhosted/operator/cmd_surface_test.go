@@ -1190,6 +1190,7 @@ func TestUnknownSubcommandsExitNonZero(t *testing.T) {
 		{"update", "__nonexistent__"},
 		{"vulndata", "__nonexistent__"},
 		{"backup", "__nonexistent__"},
+		{"github", "__nonexistent__"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			_, _, err := runSelfhosted(t, Options{}, args...)

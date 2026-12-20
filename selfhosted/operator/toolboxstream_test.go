@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -214,4 +216,117 @@ func TestAnExecWithoutAnAnswerStops(t *testing.T) {
 
 	require.ErrorIs(t, err, ErrTimeout)
 	require.ErrorContains(t, err, "no answer from Pod box")
+}
+
+func TestTOCScriptDrainsStdinWithoutDeadlock(t *testing.T) {
+	binDir := t.TempDir()
+	stub := "#!/bin/sh\nhead -c 65536 >/dev/null\ni=1\nwhile [ \"$i\" -le 4000 ]; do\n  printf '215; 1259 16385 TABLE public table_%d owner\\n' \"$i\"\n  i=$((i + 1))\ndone\n"
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "pg_restore"), []byte(stub), 0o700))
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "sh", "-c", tocScript)
+	cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	stdin, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	stdout, err := cmd.StdoutPipe()
+	require.NoError(t, err)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+
+	require.NoError(t, cmd.Start())
+
+	// Write the entire payload before reading stdout so a script that prints
+	// before draining stdin would fill both 64 KiB pipes and deadlock.
+	payload := bytes.Repeat([]byte("A"), 2<<20)
+	_, err = stdin.Write(payload)
+	require.NoError(t, err)
+	require.NoError(t, stdin.Close())
+
+	outBytes, err := io.ReadAll(stdout)
+	require.NoError(t, err)
+	require.NoError(t, cmd.Wait(), "stderr: %s", stderr.String())
+
+	toc, rest, ok := strings.Cut(string(outBytes), "\n"+tocMarker)
+	require.True(t, ok, "missing tocMarker in output")
+	require.Equal(t, "0", strings.TrimSpace(rest))
+	require.Contains(t, toc, "table_1 owner")
+	require.Contains(t, toc, "table_4000 owner")
+}
+
+func TestTOCScriptEmitsMarkerWhenStdinStaysOpen(t *testing.T) {
+	binDir := t.TempDir()
+	stub := "#!/bin/sh\nhead -c 16 >/dev/null\nprintf '215; 1259 16385 TABLE public findings owner\\n'\n"
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "pg_restore"), []byte(stub), 0o700))
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "sh", "-c", tocScript)
+	cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	stdin, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	stdout, err := cmd.StdoutPipe()
+	require.NoError(t, err)
+
+	require.NoError(t, cmd.Start())
+	_, err = stdin.Write(bytes.Repeat([]byte("P"), 64))
+	require.NoError(t, err)
+
+	// Keep stdin open (simulating a transport that does not deliver stdin EOF)
+	// and confirm the marker still arrives promptly.
+	got := make(chan string, 1)
+	go func() {
+		var buf bytes.Buffer
+		chunk := make([]byte, 4096)
+		for {
+			n, readErr := stdout.Read(chunk)
+			if n > 0 {
+				buf.Write(chunk[:n])
+				if strings.Contains(buf.String(), "\n"+tocMarker+"0\n") {
+					got <- buf.String()
+					return
+				}
+			}
+			if readErr != nil {
+				got <- buf.String()
+				return
+			}
+		}
+	}()
+
+	select {
+	case out := <-got:
+		require.Contains(t, out, "\n"+tocMarker+"0\n")
+	case <-time.After(3 * time.Second):
+		t.Fatal("tocScript did not emit status marker while stdin remained open")
+	}
+
+	require.NoError(t, stdin.Close())
+	require.NoError(t, cmd.Wait())
+}
+
+func TestDumpHeadTOCFallsBackToSPDYOnRetry(t *testing.T) {
+	setForTest(t, &dumpRetryDelay, 0)
+	t.Setenv("KUBECTL_REMOTE_COMMAND_WEBSOCKETS", "")
+	require.NoError(t, os.Unsetenv("KUBECTL_REMOTE_COMMAND_WEBSOCKETS"))
+
+	path := filepath.Join(t.TempDir(), "dump")
+	require.NoError(t, os.WriteFile(path, []byte("PGDMP"), 0o600))
+
+	fake := fakeExec(t, `printf '%s\n' "${KUBECTL_REMOTE_COMMAND_WEBSOCKETS:-<unset>}" >>"$FAKE_DIR/ws.log"; echo 'error: read tcp: connection reset by peer' >&2; exit 1`)
+	box := &toolbox{k: testKube(), pod: "box"}
+
+	_, err := box.dumpTOC(t.Context(), path)
+	require.ErrorIs(t, err, ErrConnectionLost)
+	require.Equal(t, []string{"<unset>", "false", "<unset>"}, strings.Split(strings.TrimSpace(string(mustRead(t, filepath.Join(fake, "ws.log")))), "\n"))
+
+	t.Run("respects explicit caller env", func(t *testing.T) {
+		t.Setenv("KUBECTL_REMOTE_COMMAND_WEBSOCKETS", "true")
+		fakePinned := fakeExec(t, `printf '%s\n' "${KUBECTL_REMOTE_COMMAND_WEBSOCKETS:-<unset>}" >>"$FAKE_DIR/ws.log"; echo 'error: read tcp: connection reset by peer' >&2; exit 1`)
+		_, err := box.dumpTOC(t.Context(), path)
+		require.ErrorIs(t, err, ErrConnectionLost)
+		require.Equal(t, []string{"true", "true", "true"}, strings.Split(strings.TrimSpace(string(mustRead(t, filepath.Join(fakePinned, "ws.log")))), "\n"))
+	})
 }

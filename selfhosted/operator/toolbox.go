@@ -403,12 +403,18 @@ func namedContainer(spec map[string]any, list, containerName string) map[string]
 
 // exec runs a command in the toolbox with the given streams.
 func (t *toolbox) exec(ctx context.Context, stdin io.Reader, stdout io.Writer, command ...string) error {
+	return t.execEnv(ctx, nil, stdin, stdout, command...)
+}
+
+// execEnv runs a command in the toolbox with extra environment overrides and
+// the given streams.
+func (t *toolbox) execEnv(ctx context.Context, env map[string]string, stdin io.Reader, stdout io.Writer, command ...string) error {
 	args := []string{"exec"}
 	if stdin != nil {
 		args = append(args, "-i")
 	}
 	args = append(append(args, t.pod, "-c", toolboxContainer, "--"), command...)
-	return t.k.kubectlStream(ctx, stdin, stdout, args...)
+	return t.k.kubectlStreamEnv(ctx, env, stdin, stdout, args...)
 }
 
 func (t *toolbox) psql(ctx context.Context, stdin io.Reader, stdout io.Writer, args ...string) error {
