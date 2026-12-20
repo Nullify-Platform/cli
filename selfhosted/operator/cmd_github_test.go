@@ -33,7 +33,13 @@ func TestGitHubCommand_RejectsUnknownSubcommand(t *testing.T) {
 
 	err := cmd.Execute()
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "unknown command")
+	require.Contains(t, err.Error(), `unknown command "unknown-verb" for "selfhosted github"`)
+	require.NotErrorIs(t, err, ErrInvalidOption)
+	require.NotContains(t, err.Error(), "invalid option:")
+
+	helpOut, _, helpErr := runSelfhosted(t, Options{}, "github")
+	require.NoError(t, helpErr)
+	require.Contains(t, helpOut, "Available Commands:")
 }
 
 func TestBuildGitHubAppManifest_PrivateAndModes(t *testing.T) {

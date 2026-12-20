@@ -191,7 +191,7 @@ func checkGitHubAppWithOptions(ctx context.Context, k *kube, values *chartValues
 	}
 	if missing := missingPermissionsFor(app.Permissions, reqPerms); len(missing) > 0 {
 		problems = append(problems, "the App lacks permissions "+strings.Join(missing, ", "))
-		fixes = append(fixes, "grant the missing permissions in the GitHub App settings (Permissions and events), then accept them in the installation")
+		fixes = append(fixes, githubPermissionsFix(missing))
 	}
 	if missing := missingEvents(app.Events); len(missing) > 0 {
 		problems = append(problems, "the App does not subscribe to events "+strings.Join(missing, ", "))
@@ -205,7 +205,8 @@ func checkGitHubAppWithOptions(ctx context.Context, k *kube, values *chartValues
 
 	webhooksMode := firstNonEmpty(values.Webhooks, "direct")
 	checkGitHubWebhookConfig(ctx, client, api, token, values, secretName, webhooksMode, r)
-	checkGitHubInstallations(ctx, client, api, baseURL, token, appID, app.Slug, ownerID, string(values.GitHub.InstallationID), reqPerms, len(missingPermissionsFor(app.Permissions, reqPerms)) == 0, opts.skipInstallRequired, r)
+	appHasInstPerms := len(missingPermissionsFor(app.Permissions, githubAppPermissions)) == 0
+	checkGitHubInstallations(ctx, client, api, baseURL, token, appID, app.Slug, ownerID, string(values.GitHub.InstallationID), githubAppPermissions, appHasInstPerms, opts.skipInstallRequired, r)
 	checkGitHubWebhookDeliveries(ctx, client, api, token, secretName, webhooksMode, r)
 }
 
@@ -461,7 +462,31 @@ func checkOneGitHubInstallation(inst githubInstallation, ownerID string, reqPerm
 		r.add(checkResult{check: githubInstallationCheck, status: statusFail, detail: strings.Join(problems, "; "), fix: strings.Join(fixes, "; ")})
 		return
 	}
-	r.pass(githubInstallationCheck, fmt.Sprintf("installation %d active on %s (id %d) with required permissions", inst.ID, inst.Account.Login, inst.Account.ID))
+	if !appHasPerms {
+		r.pass(githubInstallationCheck, fmt.Sprintf("installation %d active on %s (id %d) (repository/organization permissions not checked until App permissions are granted)", inst.ID, inst.Account.Login, inst.Account.ID))
+		return
+	}
+	r.pass(githubInstallationCheck, fmt.Sprintf("installation %d active on %s (id %d) with required repository/organization permissions", inst.ID, inst.Account.Login, inst.Account.ID))
+}
+
+func githubPermissionsFix(missing []string) string {
+	hasEmails := false
+	hasOther := false
+	for _, perm := range missing {
+		if perm == "emails=read" {
+			hasEmails = true
+		} else {
+			hasOther = true
+		}
+	}
+	switch {
+	case hasEmails && !hasOther:
+		return "grant Account permissions -> Email addresses (Read-only) in the GitHub App settings (Permissions and events)"
+	case hasEmails && hasOther:
+		return "grant the missing permissions in the GitHub App settings (Permissions and events; for emails=read set Account permissions -> Email addresses (Read-only)), then accept them in the installation"
+	default:
+		return "grant the missing permissions in the GitHub App settings (Permissions and events), then accept them in the installation"
+	}
 }
 
 func checkGitHubWebhookDeliveries(ctx context.Context, client *http.Client, api, token, secretName, webhooksMode string, r *report) {

@@ -699,3 +699,103 @@ func TestCheckGitHubApp_SkipInstallRequiredWarnsInsteadOfFail(t *testing.T) {
 	require.Equal(t, statusWarn, instRes.status)
 	require.Contains(t, instRes.detail, "--wait-install=false")
 }
+
+func TestCheckGitHubApp_MissingEmailsPermissionFixAndInstallationMessage(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	keyPEM := encodeRSAKeyPEM(t, key)
+
+	runCase := func(t *testing.T, appPerms, instPerms map[string]string) *report {
+		t.Helper()
+		inst := githubInstallation{ID: 777, Permissions: instPerms}
+		inst.Account.ID, inst.Account.Login, inst.Account.Type = 42, "acme", "Organization"
+		fake := &fakeGitHubDoctorServer{
+			key:   key,
+			appID: "12345",
+			app: githubApp{
+				Slug:        "nullify-acme",
+				ClientID:    "Iv1.acme",
+				Permissions: appPerms,
+				Events:      githubAppEvents,
+			},
+			hook: githubHookConfig{
+				URL:         "https://hooks.acme.example/api/core/github/webhook",
+				ContentType: "json",
+				Secret:      "********",
+			},
+			installations: []githubInstallation{inst},
+			deliveries:    []githubHookDelivery{{ID: 1, Event: "push", Status: "OK", StatusCode: 200}},
+		}
+		srv := httptest.NewTLSServer(fake)
+		t.Cleanup(srv.Close)
+		caFile, _ := writeServerCAPEM(t, srv)
+
+		fakeTools(t, []response{
+			secretGetResponse(githubAppSecret, map[string]string{
+				"private-key":    keyPEM,
+				"webhook-secret": "whsec-local",
+				"client-secret":  "ghcs-local",
+				"app-id":         "12345",
+			}),
+			secretGetResponse(dexConnectorSecret, map[string]string{
+				"GHES_CLIENT_SECRET": "ghcs-local",
+			}),
+		})
+
+		values := &chartValues{Domain: "nullify.acme.example", Webhooks: "direct"}
+		values.Exposure.Webhooks.Host = "hooks.acme.example"
+		values.Identity.Mode = "dex"
+		values.Identity.Dex.ConnectorSecret = dexConnectorSecret
+		values.GitHub.Enabled = true
+		values.GitHub.BaseURL = srv.URL
+		values.GitHub.AppID = "12345"
+		values.GitHub.ExistingSecret = githubAppSecret
+		values.GitHub.OwnerID = "42"
+		values.GitHub.InstallationID = "777"
+
+		k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+		r := &report{table: true}
+		checkGitHubAppWithOptions(t.Context(), k, values, githubVerifyOptions{scmCAFile: caFile, now: time.Now()}, r)
+		return r
+	}
+
+	t.Run("missing only emails=read mentions Account permissions and scopes installation detail", func(t *testing.T) {
+		r := runCase(t, requiredGitHubPermissions(false), requiredGitHubPermissions(false))
+		appRes := findCheck(t, r, githubAppCheck)
+		require.Equal(t, statusFail, appRes.status)
+		require.Contains(t, appRes.detail, "emails=read")
+		require.Contains(t, appRes.fix, "Account permissions -> Email addresses (Read-only)")
+		require.NotContains(t, appRes.fix, "accept them in the installation")
+
+		instRes := findCheck(t, r, githubInstallationCheck)
+		require.Equal(t, statusPass, instRes.status)
+		require.Contains(t, instRes.detail, "with required repository/organization permissions")
+	})
+
+	t.Run("dex passes when installation omits account emails permission", func(t *testing.T) {
+		r := runCase(t, requiredGitHubPermissions(true), requiredGitHubPermissions(false))
+		appRes := findCheck(t, r, githubAppCheck)
+		require.Equal(t, statusPass, appRes.status)
+		instRes := findCheck(t, r, githubInstallationCheck)
+		require.Equal(t, statusPass, instRes.status)
+		require.Contains(t, instRes.detail, "with required repository/organization permissions")
+	})
+
+	t.Run("missing emails=read and repo permission mentions both and avoids false installation claim", func(t *testing.T) {
+		appPerms := requiredGitHubPermissions(false)
+		delete(appPerms, "contents")
+		r := runCase(t, appPerms, appPerms)
+
+		appRes := findCheck(t, r, githubAppCheck)
+		require.Equal(t, statusFail, appRes.status)
+		require.Contains(t, appRes.detail, "contents=write")
+		require.Contains(t, appRes.detail, "emails=read")
+		require.Contains(t, appRes.fix, "Account permissions -> Email addresses (Read-only)")
+		require.Contains(t, appRes.fix, "accept them in the installation")
+
+		instRes := findCheck(t, r, githubInstallationCheck)
+		require.Equal(t, statusPass, instRes.status)
+		require.NotContains(t, instRes.detail, "with required repository/organization permissions")
+		require.Contains(t, instRes.detail, "repository/organization permissions not checked")
+	})
+}

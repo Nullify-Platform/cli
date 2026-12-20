@@ -138,18 +138,8 @@ type githubCreateOptions struct {
 
 func githubCommand(s *settings) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:         "github",
-		Short:       "Create and verify the private GitHub App for a self-hosted install",
-		Annotations: map[string]string{annotationProfile: profileSkip},
-		Args: func(cmd *cobra.Command, args []string) error {
-			if len(args) > 0 {
-				return fmt.Errorf("%w: unknown command %q for %q", ErrInvalidOption, args[0], cmd.CommandPath())
-			}
-			return nil
-		},
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return cmd.Help()
-		},
+		Use:   "github",
+		Short: "Create and verify the private GitHub App for a self-hosted install",
 	}
 	cmd.AddCommand(githubCreateCommand(s), githubVerifyCommand(s))
 	return cmd
