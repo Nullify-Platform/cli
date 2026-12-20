@@ -492,3 +492,34 @@ func TestClaudeChannelRelay(t *testing.T) {
 	_ = stdinW.Close()
 	require.NoError(t, <-done)
 }
+
+func TestClaudeDeliver(t *testing.T) {
+	tests := []struct {
+		name      string
+		relay     *fakeRelay
+		hello     claudeChannelHello
+		want      bool
+		wantRelay []string
+	}{
+		{"ready relay takes the message", &fakeRelay{}, claudeChannelHello{Ready: true}, true, []string{`channel.message {"content":"also add a test"}`}},
+		{"relay before Claude initialized it", &fakeRelay{}, claudeChannelHello{}, false, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			o := newClaudeObserver(nil, "s1")
+			o.relayUp(tt.relay, tt.hello)
+			got, err := o.deliver("also add a test")
+			require.ErrorIs(t, err, nil)
+			require.Equal(t, tt.want, got)
+			require.Equal(t, tt.wantRelay, tt.relay.sent)
+		})
+	}
+}
+
+func TestClaudeDeliverWithoutSession(t *testing.T) {
+	srv, err := NewServer(ServerOptions{BaseDir: t.TempDir()})
+	require.NoError(t, err)
+	got, err := srv.claudeDeliver("missing", "hello")
+	require.ErrorIs(t, err, nil)
+	require.False(t, got)
+}
