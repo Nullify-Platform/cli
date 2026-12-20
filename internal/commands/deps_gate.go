@@ -61,7 +61,7 @@ func depsGateResult(analyzed []analyzedDep, failOn string) error {
 	}
 	if incomplete > 0 {
 		return exitError(exitTransientFailure,
-			"%d of %d dependency analyses returned no verdict, so the gate cannot pass; re-run with --wait, or pass --fail-on=none to only queue analyses",
+			"%d of %d dependencies have no verdict, so the gate cannot pass; --wait waits only for versions the index is still analysing, a version it has not analysed has no verdict yet, and --fail-on=none reports without gating",
 			incomplete, len(analyzed))
 	}
 	return nil

@@ -129,8 +129,9 @@ Exit codes:
   20 suspicious malware signal
   30 confirmed (or unrecognised) malicious verdict
   2  invalid invocation
-  1  transient failure / incomplete analysis: no verdict came back for
-     at least one dependency (retry, or pass --wait)
+  1  transient failure / incomplete analysis: at least one dependency
+     has no verdict (--wait helps only versions the index is still
+     analysing; a version it has not analysed has no verdict yet)
 `,
 		// A verdict-based failure is a legitimate gate result, not a
 		// usage error — don't dump cobra usage text on it.
