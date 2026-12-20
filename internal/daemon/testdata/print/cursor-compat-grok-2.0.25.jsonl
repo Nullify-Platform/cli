@@ -1,0 +1,14 @@
+{"type":"system","subtype":"init","apiKeySource":"login","cwd":"/work/demo","session_id":"67542bdb-6609-47e9-9a82-c3822820c03a","model":"grok-4.7","permissionMode":"default"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Read README.md with your file read tool and reply with its first line only."}]},"session_id":"67542bdb-6609-47e9-9a82-c3822820c03a"}
+{"type":"thinking","subtype":"delta","text":"The","session_id":"67542bdb-6609-47e9-9a82-c3822820c03a","timestamp_ms":1797737724985}
+{"type":"thinking","subtype":"delta","text":" user","session_id":"67542bdb-6609-47e9-9a82-c3822820c03a","timestamp_ms":1797737725030}
+{"type":"thinking","subtype":"delta","text":" wants me to read README.md with the file read tool and reply with its first line only.","session_id":"67542bdb-6609-47e9-9a82-c3822820c03a","timestamp_ms":1797737725278}
+{"type":"thinking","subtype":"completed","session_id":"67542bdb-6609-47e9-9a82-c3822820c03a","timestamp_ms":1797737725327}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"I'll read README.md and return only its first line."}]},"session_id":"67542bdb-6609-47e9-9a82-c3822820c03a","timestamp_ms":1797737725373}
+{"type":"tool_call","subtype":"started","call_id":"call-ac262fcd-d9c1-43c9-af75-17d62e36d12f-0\nfc_e43f0c15-dc38-9039-871f-ee87e6bed561_0","tool_call":{"readToolCall":{"args":{"path":"/work/demo/README.md"}},"startedAtMs":"1797737725373"},"session_id":"67542bdb-6609-47e9-9a82-c3822820c03a","timestamp_ms":1797737725373}
+{"type":"tool_call","subtype":"completed","call_id":"call-ac262fcd-d9c1-43c9-af75-17d62e36d12f-0\nfc_e43f0c15-dc38-9039-871f-ee87e6bed561_0","tool_call":{"readToolCall":{"args":{"path":"/work/demo/README.md"},"result":{"success":{"content":"# demo\n","totalLines":1,"path":"/work/demo/README.md"}}},"startedAtMs":"1797737725373","completedAtMs":"1797737725817"},"session_id":"67542bdb-6609-47e9-9a82-c3822820c03a","timestamp_ms":1797737725817}
+{"type":"thinking","subtype":"delta","text":"The","session_id":"67542bdb-6609-47e9-9a82-c3822820c03a","timestamp_ms":1797737726727}
+{"type":"thinking","subtype":"delta","text":" README.md first line is \"# demo\".","session_id":"67542bdb-6609-47e9-9a82-c3822820c03a","timestamp_ms":1797737726999}
+{"type":"thinking","subtype":"completed","session_id":"67542bdb-6609-47e9-9a82-c3822820c03a","timestamp_ms":1797737727000}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"# demo"}]},"session_id":"67542bdb-6609-47e9-9a82-c3822820c03a"}
+{"type":"result","subtype":"success","duration_ms":8907,"duration_api_ms":8907,"is_error":false,"result":"I'll read README.md and return only its first line.# demo","session_id":"67542bdb-6609-47e9-9a82-c3822820c03a","request_id":"2d67aeb5-2afe-4612-b5cc-1cf6cd6e046e","usage":{"inputTokens":21031,"outputTokens":100,"cacheReadTokens":34560,"cacheWriteTokens":0,"reasoningTokens":53}}

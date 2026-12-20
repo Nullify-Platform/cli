@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/agentbackend/streamparse"
 	"github.com/nullify-platform/cli/internal/gateway"
 	"github.com/nullify-platform/cli/internal/providerhome"
 )
@@ -299,17 +300,7 @@ func detectBudgetErrorStatus(raw []byte) int {
 	if len(raw) == 0 {
 		return 0
 	}
-	return inferAPIStatusFromText(string(raw))
-}
-
-func inferAPIStatusFromText(text string) int {
-	lower := strings.ToLower(text)
-	if strings.Contains(lower, "ai budget limit reached") ||
-		strings.Contains(lower, "budget exceeded") ||
-		(strings.Contains(lower, "402") && (strings.Contains(lower, "payment required") || strings.Contains(lower, "budget") || strings.Contains(lower, "limit") || strings.Contains(lower, "quota"))) {
-		return http.StatusPaymentRequired
-	}
-	return 0
+	return streamparse.InferAPIStatus(string(raw))
 }
 
 func gatewayProviderForBackend(name string) string {
