@@ -30,16 +30,16 @@ var drives = map[string]bool{
 }
 
 // authorize returns "" when actor may do action on this host, else
-// agentwire.AckUnauthorized. On a laptop only the device owner drives; a
+// AckUnauthorized. On a laptop only the device owner drives; a
 // tenant admin may still view and cancel. On a server Nullify checks the
 // operators, and the host needs a named actor. A laptop with no recorded
 // owner refuses every drive.
 func authorize(e Enrolment, action string, actor agentwire.Actor) string {
 	if actor.UserID == "" {
-		return agentwire.AckUnauthorized
+		return AckUnauthorized
 	}
 	if e.Kind == KindLaptop && drives[action] && (e.OwnerUserID == "" || actor.UserID != e.OwnerUserID) {
-		return agentwire.AckUnauthorized
+		return AckUnauthorized
 	}
 	return ""
 }

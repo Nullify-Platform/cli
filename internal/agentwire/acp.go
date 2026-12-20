@@ -1,5 +1,4 @@
-// Written from the agent platform contract (docs/architecture/agent-platform.md section 4.4 at nullify
-// 6f7f2d9aff0). make fetch-agentwire replaces this file with hyperdrive/pkg/lib/agentwire. DO NOT EDIT.
+// Copied from nullify hyperdrive/pkg/lib/agentwire at 0e3937f0161 by make fetch-agentwire. DO NOT EDIT.
 
 package agentwire
 

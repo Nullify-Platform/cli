@@ -1,1 +1,11 @@
-{"action":"agent","v":1,"type":"session.status","id":"01JFKX00000000000000000008","sessionId":"01JFKXSESSION0000000000001","body":{"status":"completed","reason":"exited with code 0"}}
+{
+  "action": "agent",
+  "v": 1,
+  "type": "session.status",
+  "id": "01JFQ3Z8K4M2N6P7R9S0T1V2W3",
+  "sessionId": "01JFQ3Y0A1B2C3D4E5F6G7H8J9",
+  "body": {
+    "status": "completed",
+    "reason": "the agent finished"
+  }
+}

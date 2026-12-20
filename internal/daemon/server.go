@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
 	"github.com/nullify-platform/cli/internal/gitsafe"
 	"github.com/oklog/ulid/v2"
@@ -1186,7 +1187,7 @@ func (s *Server) acpDir() string {
 // run raised: their backend is gone, so no answer can reach it.
 func (s *Server) dropOrphanRequests(sess *managedSession) {
 	for _, req := range sess.journal.Info().Requests {
-		s.closeRequest(sess, req.RequestID, agentwire.AnswerValue{}, "", "")
+		s.closeRequest(sess, req.RequestID, agentlink.AnswerValue{}, "", "")
 	}
 }
 
@@ -1436,7 +1437,7 @@ func (s *Server) superviseDriver(sess *managedSession) {
 // final status for the agent link.
 func (s *Server) endSession(sess *managedSession, status, reason string) {
 	for _, req := range sess.journal.Info().Requests {
-		s.closeRequest(sess, req.RequestID, agentwire.AnswerValue{}, "", "")
+		s.closeRequest(sess, req.RequestID, agentlink.AnswerValue{}, "", "")
 	}
 	if sess.hooks != nil && sess.hooks.Close != nil {
 		sess.hooks.Close()

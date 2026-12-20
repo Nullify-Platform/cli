@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
 	"github.com/nullify-platform/cli/internal/providerhome"
 )
@@ -406,7 +407,7 @@ func (d *codexDriver) approval(m codexMessage) {
 		AnswerType: agentwire.AnswerApproveDeny,
 		Options:    options,
 		ToolCall:   m.Params,
-	}, func(_ context.Context, value agentwire.AnswerValue) error {
+	}, func(_ context.Context, value agentlink.AnswerValue) error {
 		decision, ok := decisions[value.OptionID]
 		if !ok {
 			return fmt.Errorf("%w: codex does not offer %q here", ErrInvalidAction, value.OptionID)
@@ -420,7 +421,7 @@ func (d *codexDriver) approval(m codexMessage) {
 
 // codexOptions maps the decisions that codex offers to request options and
 // keeps the raw decision of each option.
-func codexOptions(available []json.RawMessage) ([]agentwire.Option, map[string]json.RawMessage) {
+func codexOptions(available []json.RawMessage) ([]agentwire.RequestOption, map[string]json.RawMessage) {
 	if len(available) == 0 {
 		available = []json.RawMessage{json.RawMessage(`"accept"`), json.RawMessage(`"acceptForSession"`), json.RawMessage(`"decline"`), json.RawMessage(`"cancel"`)}
 	}
@@ -429,18 +430,18 @@ func codexOptions(available []json.RawMessage) ([]agentwire.Option, map[string]j
 		names[decisionName(raw)] = raw
 	}
 
-	var options []agentwire.Option
+	var options []agentwire.RequestOption
 	decisions := map[string]json.RawMessage{}
 	add := func(id, label string, raw json.RawMessage) {
-		options = append(options, agentwire.Option{ID: id, Label: label})
+		options = append(options, agentwire.RequestOption{ID: id, Label: label})
 		decisions[id] = raw
 	}
 	if raw, ok := names["accept"]; ok {
-		add(agentwire.OptionAllowOnce, "Yes", raw)
+		add(agentlink.OptionAllowOnce, "Yes", raw)
 	}
 	for _, name := range []string{"acceptForSession", "acceptWithExecpolicyAmendment"} {
 		if raw, ok := names[name]; ok {
-			add(agentwire.OptionAllowAlways, "Yes, and do not ask again for this", raw)
+			add(agentlink.OptionAllowAlways, "Yes, and do not ask again for this", raw)
 			break
 		}
 	}
@@ -448,12 +449,12 @@ func codexOptions(available []json.RawMessage) ([]agentwire.Option, map[string]j
 	cancel, hasCancel := names["cancel"]
 	switch {
 	case hasDecline && hasCancel:
-		add(agentwire.OptionRejectOnce, "No", decline)
-		add(agentwire.OptionRejectAlways, "No, and stop the turn", cancel)
+		add(agentlink.OptionRejectOnce, "No", decline)
+		add(agentlink.OptionRejectAlways, "No, and stop the turn", cancel)
 	case hasDecline:
-		add(agentwire.OptionRejectOnce, "No", decline)
+		add(agentlink.OptionRejectOnce, "No", decline)
 	case hasCancel:
-		add(agentwire.OptionRejectOnce, "No, and stop the turn", cancel)
+		add(agentlink.OptionRejectOnce, "No, and stop the turn", cancel)
 	}
 	return options, decisions
 }

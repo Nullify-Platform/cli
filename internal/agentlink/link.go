@@ -300,18 +300,19 @@ type conn struct {
 	writeMu sync.Mutex
 
 	mu            sync.Mutex
-	limits        agentwire.Limits
+	limits        agentwire.LinkLimits
 	syncLevel     string
 	sent          map[string]int64
 	inflight      map[string][]flight
 	inflightBytes int
 	opening       map[string]string
 	sentRequests  map[string]bool
+	sentCancels   map[string]bool
 	remoteToLocal map[string]string
 	streams       *streamMux
 	acked         chan struct{}
 	helloOK       chan agentwire.HelloOK
-	commands      chan agentwire.Push
+	commands      chan pushFrame
 }
 
 func newConn(l *Link, ws *websocket.Conn, e Enrolment) *conn {
@@ -323,10 +324,11 @@ func newConn(l *Link, ws *websocket.Conn, e Enrolment) *conn {
 		inflight:      map[string][]flight{},
 		opening:       map[string]string{},
 		sentRequests:  map[string]bool{},
+		sentCancels:   map[string]bool{},
 		remoteToLocal: map[string]string{},
 		acked:         make(chan struct{}, 1),
 		helloOK:       make(chan agentwire.HelloOK, 1),
-		commands:      make(chan agentwire.Push, 64),
+		commands:      make(chan pushFrame, 64),
 	}
 	c.streams = newStreamMux(c)
 	return c
@@ -407,8 +409,8 @@ func (c *conn) send(ctx context.Context, raw []byte) error {
 	return nil
 }
 
-func (c *conn) sendEnvelope(ctx context.Context, typ, sessionID string, body agentwire.Validator) (int, error) {
-	env, err := agentwire.NewEnvelope(typ, ulid.Make().String(), sessionID, body)
+func (c *conn) sendEnvelope(ctx context.Context, sessionID string, body agentwire.Body) (int, error) {
+	env, err := agentwire.NewEnvelope(ulid.Make().String(), sessionID, body)
 	if err != nil {
 		return 0, err
 	}
@@ -420,7 +422,7 @@ func (c *conn) sendEnvelope(ctx context.Context, typ, sessionID string, body age
 }
 
 func (c *conn) hello(ctx context.Context) error {
-	h := agentwire.Hello{Protocol: agentwire.Protocol, Host: c.l.opts.Local.HostInfo(), Sessions: []agentwire.SessionCursor{}}
+	h := agentwire.Hello{Protocol: agentwire.Protocol, Host: c.l.opts.Local.HostInfo(), Sessions: []agentwire.HelloSession{}}
 	for _, s := range c.l.opts.Local.Sessions() {
 		if s.RemoteID == "" {
 			continue
@@ -429,9 +431,9 @@ func (c *conn) hello(ctx context.Context) error {
 		if cur.Epoch == "" {
 			continue
 		}
-		h.Sessions = append(h.Sessions, agentwire.SessionCursor{SessionID: s.RemoteID, Epoch: cur.Epoch, LastSeq: cur.Seq})
+		h.Sessions = append(h.Sessions, agentwire.HelloSession{SessionID: s.RemoteID, Epoch: cur.Epoch, LastSeq: cur.Seq})
 	}
-	_, err := c.sendEnvelope(ctx, agentwire.TypeHello, "", h)
+	_, err := c.sendEnvelope(ctx, "", h)
 	return err
 }
 
@@ -492,7 +494,7 @@ func (c *conn) subscribe(ctx context.Context) error {
 	c.l.mu.Lock()
 	since := c.l.sinceID
 	c.l.mu.Unlock()
-	raw, err := json.Marshal(agentwire.Subscribe{Action: agentwire.ActionSubscribe, RunKind: agentwire.RunKindAgentHost, RunID: c.e.HostID, SinceID: since})
+	raw, err := json.Marshal(subscribe{Action: "subscribe", RunKind: RunKindAgentHost, RunID: c.e.HostID, SinceID: since})
 	if err != nil {
 		return err
 	}
@@ -500,13 +502,13 @@ func (c *conn) subscribe(ctx context.Context) error {
 }
 
 func (c *conn) heartbeat(ctx context.Context) error {
-	hb := agentwire.Heartbeat{Sessions: []agentwire.SessionState{}}
+	hb := agentwire.Heartbeat{Sessions: []agentwire.HeartbeatSession{}}
 	for _, s := range c.l.opts.Local.Sessions() {
 		if s.RemoteID != "" && s.Status != "" {
-			hb.Sessions = append(hb.Sessions, agentwire.SessionState{SessionID: s.RemoteID, Status: s.Status})
+			hb.Sessions = append(hb.Sessions, agentwire.HeartbeatSession{SessionID: s.RemoteID, Status: s.Status})
 		}
 	}
-	_, err := c.sendEnvelope(ctx, agentwire.TypeHeartbeat, "", hb)
+	_, err := c.sendEnvelope(ctx, "", hb)
 	return err
 }
 
@@ -565,7 +567,7 @@ func (c *conn) pumpSession(ctx context.Context, s Session) error {
 		if c.metadataOnly() {
 			r = stripRequest(r)
 		}
-		if _, err := c.sendEnvelope(ctx, agentwire.TypeRequest, s.RemoteID, r); err != nil {
+		if _, err := c.sendEnvelope(ctx, s.RemoteID, r); err != nil {
 			return err
 		}
 		c.mu.Lock()
@@ -573,12 +575,19 @@ func (c *conn) pumpSession(ctx context.Context, s Session) error {
 		c.mu.Unlock()
 	}
 	for _, rc := range s.Cancels {
-		if _, err := c.sendEnvelope(ctx, agentwire.TypeRequestCancel, s.RemoteID, rc); err != nil {
+		key := s.RemoteID + "/" + rc.RequestID
+		c.mu.Lock()
+		done := c.sentCancels[key]
+		c.mu.Unlock()
+		if done {
+			continue
+		}
+		if _, err := c.sendEnvelope(ctx, s.RemoteID, rc); err != nil {
 			return err
 		}
-		if err := c.l.opts.Local.CancelSent(s.LocalID, rc.RequestID); err != nil {
-			c.l.logf("agent link: record cancel of %s: %v", rc.RequestID, err)
-		}
+		c.mu.Lock()
+		c.sentCancels[key] = true
+		c.mu.Unlock()
 	}
 	return c.pumpEvents(ctx, s)
 }
@@ -594,7 +603,7 @@ func (c *conn) open(ctx context.Context, s Session) error {
 	if c.metadataOnly() {
 		o = stripOpen(o)
 	}
-	if _, err := c.sendEnvelope(ctx, agentwire.TypeSessionOpen, "", o); err != nil {
+	if _, err := c.sendEnvelope(ctx, "", o); err != nil {
 		return err
 	}
 	c.mu.Lock()
@@ -615,7 +624,7 @@ func (c *conn) pumpEvents(ctx context.Context, s Session) error {
 			return nil
 		}
 
-		items, err := c.l.opts.Local.Items(s.LocalID, agentwire.Cursor{Seq: after}, min(room, agentwire.MaxEventItems))
+		items, err := c.l.opts.Local.Items(s.LocalID, agentwire.Cursor{Seq: after}, min(room, agentwire.MaxBatchItems))
 		if err != nil {
 			return fmt.Errorf("read events of %s: %w", s.LocalID, err)
 		}
@@ -664,7 +673,7 @@ func (c *conn) buildBatch(remoteID string, items []Item) (agentwire.Events, []by
 		batch.Items = append(batch.Items, ev)
 	}
 	for len(batch.Items) > 0 {
-		env, err := agentwire.NewEnvelope(agentwire.TypeEvents, ulid.Make().String(), remoteID, batch)
+		env, err := agentwire.NewEnvelope(ulid.Make().String(), remoteID, batch)
 		if err != nil {
 			return batch, nil, err
 		}
@@ -685,14 +694,14 @@ func (c *conn) buildBatch(remoteID string, items []Item) (agentwire.Events, []by
 }
 
 func (c *conn) reportTerminal(ctx context.Context, remoteID string, it agentwire.EventItem) error {
-	if it.Type != agentwire.ItemStatus {
+	if it.Type != agentwire.EventStatus {
 		return nil
 	}
 	var st agentwire.SessionStatus
 	if json.Unmarshal(it.Payload, &st) != nil || !terminalStatus(st.Status) {
 		return nil
 	}
-	_, err := c.sendEnvelope(ctx, agentwire.TypeSessionStatus, remoteID, st)
+	_, err := c.sendEnvelope(ctx, remoteID, st)
 	return err
 }
 
@@ -721,9 +730,9 @@ func (c *conn) readLoop(ctx context.Context) error {
 				return err
 			}
 		case probe.Action == agentwire.ActionStream:
-			var f agentwire.StreamFrame
-			if err := json.Unmarshal(raw, &f); err != nil || f.Validate() != nil {
-				c.l.logf("agent link: drop invalid stream frame")
+			f, err := agentwire.DecodeStreamFrame(raw)
+			if err != nil {
+				c.l.logf("agent link: drop stream frame: %v", err)
 				continue
 			}
 			c.streams.handle(f)
@@ -743,19 +752,19 @@ func (c *conn) reply(raw []byte) error {
 	}
 	switch env.Type {
 	case agentwire.TypeHelloOK:
-		ok, err := agentwire.DecodeBody[agentwire.HelloOK](env)
+		ok, err := decodeBody[agentwire.HelloOK](env)
 		if err != nil {
 			return err
 		}
 		c.helloOK <- ok
 	case agentwire.TypeAck:
-		a, err := agentwire.DecodeBody[agentwire.Ack](env)
+		a, err := decodeBody[agentwire.Ack](env)
 		if err != nil {
 			return err
 		}
 		c.ack(a)
 	case agentwire.TypeSessionOpened:
-		o, err := agentwire.DecodeBody[agentwire.SessionOpened](env)
+		o, err := decodeBody[agentwire.SessionOpened](env)
 		if err != nil {
 			return err
 		}
@@ -769,7 +778,7 @@ func (c *conn) reply(raw []byte) error {
 		}
 		c.l.Wake()
 	case agentwire.TypeSessionDenied:
-		d, err := agentwire.DecodeBody[agentwire.SessionDenied](env)
+		d, err := decodeBody[agentwire.SessionDenied](env)
 		if err != nil {
 			return err
 		}
@@ -780,13 +789,25 @@ func (c *conn) reply(raw []byte) error {
 		if err := c.l.opts.Local.Denied(d.LocalID, d.Reason, d.Message); err != nil {
 			c.l.logf("agent link: record denial of %s: %v", d.LocalID, err)
 		}
-	case agentwire.TypeError:
-		e, err := agentwire.DecodeBody[agentwire.Error](env)
+	case agentwire.TypeRequestCancelAck:
+		a, err := decodeBody[agentwire.RequestCancelAck](env)
 		if err != nil {
 			return err
 		}
-		if e.Code == agentwire.CodeRevoked {
-			return ErrRevoked
+		if local := c.localOf(a.SessionID); local != "" {
+			if err := c.l.opts.Local.CancelSent(local, a.RequestID); err != nil {
+				c.l.logf("agent link: record cancel of %s: %v", a.RequestID, err)
+			}
+		}
+	case agentwire.TypeCommand, agentwire.TypeAnswer, agentwire.TypeSessionStart, agentwire.TypeStreamOpen:
+		return c.queue(pushFrame{V: env.V, Type: env.Type, Topic: HostTopic(c.e.HostID), Data: raw})
+	case agentwire.TypeError:
+		e, err := decodeBody[agentwire.Error](env)
+		if err != nil {
+			return err
+		}
+		if e.Code == agentwire.ErrorCodeUnauthorized {
+			return fmt.Errorf("nullify refused this host: %s", e.Message)
 		}
 		c.l.logf("agent link: server error %s: %s (message %s)", e.Code, e.Message, e.RefID)
 	default:
@@ -820,14 +841,19 @@ func (c *conn) ack(a agentwire.Ack) {
 
 // push queues a row of the host topic for the command worker.
 func (c *conn) push(raw []byte) error {
-	var p agentwire.Push
+	var p pushFrame
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return fmt.Errorf("decode host topic frame: %w", err)
 	}
-	if p.Topic != agentwire.HostTopic(c.e.HostID) {
+	if p.Topic != HostTopic(c.e.HostID) {
 		c.l.logf("agent link: drop frame for topic %q", p.Topic)
 		return nil
 	}
+	return c.queue(p)
+}
+
+// queue hands a server-to-host message to the command worker.
+func (c *conn) queue(p pushFrame) error {
 	select {
 	case c.commands <- p:
 		return nil
@@ -852,39 +878,43 @@ func (c *conn) commandLoop(ctx context.Context) {
 	}
 }
 
-func (c *conn) handlePush(ctx context.Context, p agentwire.Push) {
+func (c *conn) handlePush(ctx context.Context, p pushFrame) {
 	env := agentwire.Envelope{Action: agentwire.ActionAgent, V: agentwire.Version, Type: p.Type, ID: p.ID, Body: p.Data}
-	switch p.Type {
+	var inner agentwire.Envelope
+	if json.Unmarshal(p.Data, &inner) == nil && inner.Action == agentwire.ActionAgent {
+		env = inner
+	}
+	switch env.Type {
 	case agentwire.TypeCommand:
-		cmd, err := agentwire.DecodeBody[agentwire.Command](env)
+		cmd, err := decodeBody[agentwire.Command](env)
 		if err != nil {
 			c.l.logf("agent link: drop command: %v", err)
 			return
 		}
 		c.command(ctx, cmd)
 	case agentwire.TypeAnswer:
-		a, err := agentwire.DecodeBody[agentwire.Answer](env)
+		a, err := decodeBody[agentwire.Answer](env)
 		if err != nil {
 			c.l.logf("agent link: drop answer: %v", err)
 			return
 		}
 		c.answer(ctx, a)
 	case agentwire.TypeSessionStart:
-		s, err := agentwire.DecodeBody[agentwire.SessionStart](env)
+		s, err := decodeBody[agentwire.SessionStart](env)
 		if err != nil {
 			c.l.logf("agent link: drop session start: %v", err)
 			return
 		}
 		c.start(ctx, s)
 	case agentwire.TypeStreamOpen:
-		o, err := agentwire.DecodeBody[agentwire.StreamOpen](env)
+		o, err := decodeBody[agentwire.StreamOpen](env)
 		if err != nil {
 			c.l.logf("agent link: drop stream open: %v", err)
 			return
 		}
 		c.streams.open(ctx, o)
 	default:
-		c.l.logf("agent link: ignore host topic frame %q", p.Type)
+		c.l.logf("agent link: ignore host topic frame %q", env.Type)
 	}
 }
 
@@ -911,12 +941,12 @@ func (c *conn) command(ctx context.Context, cmd agentwire.Command) {
 	code := ""
 	local := c.localOf(cmd.SessionID)
 	switch {
-	case !cmd.IssuedAt.IsZero() && c.l.opts.Now().Sub(cmd.IssuedAt) > agentwire.CommandMaxAge:
-		code = agentwire.AckExpired
+	case cmd.Expired(c.l.opts.Now()):
+		code = AckExpired
 	case local == "":
-		code = agentwire.AckNotFound
+		code = AckNotFound
 	case cmd.Kind == agentwire.CommandAnswer:
-		code = agentwire.AckUnsupported
+		code = AckUnsupported
 	default:
 		code = authorize(c.e, cmd.Kind, cmd.Actor)
 	}
@@ -930,7 +960,7 @@ func (c *conn) command(ctx context.Context, cmd agentwire.Command) {
 }
 
 func (c *conn) sendAck(ctx context.Context, ack agentwire.CommandAck) {
-	if _, err := c.sendEnvelope(ctx, agentwire.TypeCommandAck, ack.SessionID, ack); err != nil {
+	if _, err := c.sendEnvelope(ctx, ack.SessionID, ack); err != nil {
 		c.l.logf("agent link: send ack of %s: %v", ack.ControlID, err)
 	}
 }
@@ -952,7 +982,7 @@ func (c *conn) answer(ctx context.Context, a agentwire.Answer) {
 }
 
 func (c *conn) start(ctx context.Context, s agentwire.SessionStart) {
-	if prev, ok := c.l.seen(s.ControlID); ok {
+	if prev, ok := c.l.seen(s.SessionID); ok {
 		c.sendAck(ctx, prev)
 		return
 	}
@@ -966,7 +996,7 @@ func (c *conn) start(ctx context.Context, s agentwire.SessionStart) {
 			c.mu.Unlock()
 		}
 	}
-	ack := agentwire.CommandAck{ControlID: s.ControlID, SessionID: s.SessionID, OK: code == "", Error: code}
+	ack := agentwire.CommandAck{ControlID: s.SessionID, SessionID: s.SessionID, OK: code == "", Error: code}
 	c.l.remember(ack)
 	c.sendAck(ctx, ack)
 	c.l.Wake()

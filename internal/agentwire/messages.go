@@ -1,27 +1,113 @@
-// Written from the agent platform contract (docs/architecture/agent-platform.md section 4.4 at nullify
-// 6f7f2d9aff0). make fetch-agentwire replaces this file with hyperdrive/pkg/lib/agentwire. DO NOT EDIT.
+// Copied from nullify hyperdrive/pkg/lib/agentwire at 0e3937f0161 by make fetch-agentwire. DO NOT EDIT.
 
 package agentwire
 
 import (
 	"encoding/json"
-	"fmt"
 	"slices"
+	"strconv"
 	"time"
 )
 
-// HostInfo describes the host in hello.
+// Message types a host sends to Nullify.
+const (
+	TypeHello         = "hello"
+	TypeSessionOpen   = "session.open"
+	TypeEvents        = "events"
+	TypeRequest       = "request"
+	TypeRequestCancel = "request.cancel"
+	TypeHeartbeat     = "heartbeat"
+	TypeCommandAck    = "command.ack"
+	TypeSessionStatus = "session.status"
+)
+
+// Message types Nullify sends to a host. hello.ok, session.opened,
+// session.denied, ack, request.cancel.ack and error are replies on the
+// calling connection; the others are rows on the host's agent_host topic.
+const (
+	TypeHelloOK          = "hello.ok"
+	TypeSessionOpened    = "session.opened"
+	TypeSessionDenied    = "session.denied"
+	TypeAck              = "ack"
+	TypeRequestCancelAck = "request.cancel.ack"
+	TypeCommand          = "command"
+	TypeAnswer           = "answer"
+	TypeSessionStart     = "session.start"
+	TypeStreamOpen       = "stream.open"
+	TypeError            = "error"
+)
+
+// Body is the body of an agent message.
+type Body interface {
+	// MessageType returns the envelope type that carries the body.
+	MessageType() string
+	// Validate reports the first field that breaks the protocol.
+	Validate() error
+}
+
+// Cursor is a position in a host's event stream: the daemon epoch (a ULID
+// string that changes when the daemon restarts) and the sequence number in
+// that epoch.
+type Cursor struct {
+	Epoch string `json:"epoch"`
+	Seq   int64  `json:"seq"`
+}
+
+// Origin names what started a session.
+type Origin struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id,omitempty"`
+}
+
+// Validate reports an unknown origin kind.
+func (o Origin) Validate() error {
+	return requireOneOf("origin.kind", o.Kind, OriginKinds)
+}
+
+// RepoRef names the repository a session works in.
+type RepoRef struct {
+	RepositoryID string `json:"repositoryId,omitempty"`
+	Name         string `json:"name"`
+	Branch       string `json:"branch,omitempty"`
+	BaseBranch   string `json:"baseBranch,omitempty"`
+}
+
+// Open names the source of a viewer stream: a PTY, a view-only preview of a
+// local port, or a browser tab over the DevTools protocol.
+type Open struct {
+	Kind   string `json:"kind"`
+	Target string `json:"target,omitempty"`
+}
+
+// Validate reports an unknown stream kind or a target that the kind cannot
+// use.
+func (o Open) Validate() error {
+	if err := requireOneOf("kind", o.Kind, StreamKinds); err != nil {
+		return err
+	}
+	switch o.Kind {
+	case StreamPort:
+		port, err := strconv.Atoi(o.Target)
+		if err != nil || port < 1 || port > 65535 {
+			return invalid("port target %q must be a port from 1 to 65535", o.Target)
+		}
+	case StreamCDP:
+		return requireField("target", o.Target)
+	}
+	return nil
+}
+
+// HostInfo describes a host in its hello.
 type HostInfo struct {
 	Hostname   string   `json:"hostname"`
 	Platform   string   `json:"platform"`
 	OSVersion  string   `json:"osVersion,omitempty"`
-	CLIVersion string   `json:"cliVersion,omitempty"`
+	CLIVersion string   `json:"cliVersion"`
 	Backends   []string `json:"backends,omitempty"`
 }
 
-// SessionCursor is the last sequence that a host journaled for a session in
-// an epoch.
-type SessionCursor struct {
+// HelloSession is the last event a host sent for one of its sessions.
+type HelloSession struct {
 	SessionID string `json:"sessionId"`
 	Epoch     string `json:"epoch"`
 	LastSeq   int64  `json:"lastSeq"`
@@ -29,69 +115,74 @@ type SessionCursor struct {
 
 // Hello is the first message of a host connection.
 type Hello struct {
-	Protocol string          `json:"protocol"`
-	Host     HostInfo        `json:"host"`
-	Sessions []SessionCursor `json:"sessions"`
+	Protocol string         `json:"protocol"`
+	Host     HostInfo       `json:"host"`
+	Sessions []HelloSession `json:"sessions"`
 }
 
-// Validate checks hello.
+// MessageType returns TypeHello.
+func (Hello) MessageType() string { return TypeHello }
+
+// Validate checks the protocol, the host and each session cursor.
 func (h Hello) Validate() error {
 	if h.Protocol != Protocol {
-		return fmt.Errorf("%w: protocol %q", ErrInvalid, h.Protocol)
+		return invalid("protocol %q is not %q", h.Protocol, Protocol)
 	}
-	if h.Host.Hostname == "" || h.Host.Platform == "" {
-		return fmt.Errorf("%w: hello needs host hostname and platform", ErrInvalid)
+	if err := requireField("host.hostname", h.Host.Hostname); err != nil {
+		return err
+	}
+	if err := requireField("host.cliVersion", h.Host.CLIVersion); err != nil {
+		return err
 	}
 	for _, s := range h.Sessions {
 		if s.SessionID == "" || s.Epoch == "" || s.LastSeq < 0 {
-			return fmt.Errorf("%w: hello session needs sessionId, epoch and lastSeq", ErrInvalid)
+			return invalid("session cursor needs a sessionId, an epoch and a lastSeq of 0 or more")
 		}
 	}
 	return nil
 }
 
-// Origin is what started a session.
-type Origin struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
-}
-
-// Repo is the repository of a session.
-type Repo struct {
-	RepositoryID string `json:"repositoryId,omitempty"`
-	Name         string `json:"name"`
-	Branch       string `json:"branch,omitempty"`
-	BaseBranch   string `json:"baseBranch,omitempty"`
-}
-
-// SessionOpen asks Nullify to record a session that the host started.
+// SessionOpen asks Nullify to record a session the host started.
 type SessionOpen struct {
-	LocalID         string `json:"localId"`
-	Backend         string `json:"backend"`
-	Mode            string `json:"mode"`
-	Cwd             string `json:"cwd,omitempty"`
-	Repo            *Repo  `json:"repo,omitempty"`
-	Title           string `json:"title,omitempty"`
-	Model           string `json:"model,omitempty"`
-	TokenSource     string `json:"tokenSource"`
-	Origin          Origin `json:"origin"`
-	ParentSessionID string `json:"parentSessionId,omitempty"`
+	LocalID         string   `json:"localId"`
+	Backend         string   `json:"backend"`
+	Mode            string   `json:"mode"`
+	Cwd             string   `json:"cwd,omitempty"`
+	Repo            *RepoRef `json:"repo,omitempty"`
+	Title           string   `json:"title,omitempty"`
+	Model           string   `json:"model,omitempty"`
+	TokenSource     string   `json:"tokenSource"`
+	Origin          Origin   `json:"origin"`
+	ParentSessionID string   `json:"parentSessionId,omitempty"`
 }
 
-// Validate checks session.open.
+// MessageType returns TypeSessionOpen.
+func (SessionOpen) MessageType() string { return TypeSessionOpen }
+
+// Validate checks the required fields and the enumerations.
 func (s SessionOpen) Validate() error {
-	switch {
-	case s.LocalID == "" || s.Backend == "" || s.Mode == "":
-		return fmt.Errorf("%w: session.open needs localId, backend and mode", ErrInvalid)
-	case s.TokenSource != TokenSourceNullify && s.TokenSource != TokenSourceCustomer:
-		return fmt.Errorf("%w: tokenSource %q", ErrInvalid, s.TokenSource)
-	case s.Origin.Kind == "":
-		return fmt.Errorf("%w: session.open needs origin kind", ErrInvalid)
+	if err := requireField("localId", s.LocalID); err != nil {
+		return err
 	}
-	return nil
+	if err := requireField("backend", s.Backend); err != nil {
+		return err
+	}
+	if err := requireOneOf("mode", s.Mode, Modes); err != nil {
+		return err
+	}
+	if err := requireOneOf("tokenSource", s.TokenSource, TokenSources); err != nil {
+		return err
+	}
+	if s.Repo != nil && s.Repo.Name == "" {
+		return invalid("repo.name is required")
+	}
+	if s.Origin.Kind == OriginParentSession && s.ParentSessionID == "" {
+		return invalid("parentSessionId is required for a parent_session origin")
+	}
+	return s.Origin.Validate()
 }
 
-// EventItem is one journaled event of a session.
+// EventItem is one event of a session.
 type EventItem struct {
 	Seq     int64           `json:"seq"`
 	TS      time.Time       `json:"ts"`
@@ -99,128 +190,189 @@ type EventItem struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
-var itemTypes = []string{ItemSessionUpdate, ItemStatus, ItemUsage, ItemError, ItemDiffChanged}
-
-// Events carries consecutive journaled events of one session in one epoch.
+// Events is a batch of a session's events, in sequence order from FromSeq.
 type Events struct {
 	Epoch   string      `json:"epoch"`
 	FromSeq int64       `json:"fromSeq"`
 	Items   []EventItem `json:"items"`
 }
 
-// Validate checks the batch caps and that the items are in order.
+// MessageType returns TypeEvents.
+func (Events) MessageType() string { return TypeEvents }
+
+// Validate checks the epoch, the batch size and that the items run without a
+// gap from FromSeq.
 func (e Events) Validate() error {
-	switch {
-	case e.Epoch == "":
-		return fmt.Errorf("%w: events needs epoch", ErrInvalid)
-	case len(e.Items) == 0 || len(e.Items) > MaxEventItems:
-		return fmt.Errorf("%w: events has %d items, want 1 to %d", ErrInvalid, len(e.Items), MaxEventItems)
-	case e.Items[0].Seq != e.FromSeq:
-		return fmt.Errorf("%w: events fromSeq %d is not the first item seq %d", ErrInvalid, e.FromSeq, e.Items[0].Seq)
+	if err := requireField("epoch", e.Epoch); err != nil {
+		return err
 	}
-	for i, it := range e.Items {
-		if !slices.Contains(itemTypes, it.Type) {
-			return fmt.Errorf("%w: event item type %q", ErrInvalid, it.Type)
+	if e.FromSeq < 1 {
+		return invalid("fromSeq must be 1 or more")
+	}
+	if len(e.Items) == 0 || len(e.Items) > MaxBatchItems {
+		return invalid("a batch has from 1 to %d items, not %d", MaxBatchItems, len(e.Items))
+	}
+	for i, item := range e.Items {
+		if item.Seq != e.FromSeq+int64(i) {
+			return invalid("item %d has seq %d, want %d", i, item.Seq, e.FromSeq+int64(i))
 		}
-		if i > 0 && it.Seq <= e.Items[i-1].Seq {
-			return fmt.Errorf("%w: event item seq %d is not after %d", ErrInvalid, it.Seq, e.Items[i-1].Seq)
+		if err := requireOneOf("item type", item.Type, EventTypes); err != nil {
+			return err
 		}
-		if !json.Valid(it.Payload) {
-			return fmt.Errorf("%w: event item %d payload is not JSON", ErrInvalid, it.Seq)
+		if !json.Valid(item.Payload) {
+			return invalid("item %d payload is not JSON", i)
+		}
+		if item.Type == EventSessionUpdate && len(item.Payload) > MaxUpdateBytes {
+			return invalid("item %d session update is over %d bytes: %w", i, MaxUpdateBytes, ErrTooLarge)
 		}
 	}
 	return nil
 }
 
-// Option is one answer choice of a request.
-type Option struct {
+// Last returns the cursor of the batch's last item.
+func (e Events) Last() Cursor {
+	return Cursor{Epoch: e.Epoch, Seq: e.FromSeq + int64(len(e.Items)) - 1}
+}
+
+// RequestOption is one answer a person can choose.
+type RequestOption struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
 }
 
-// Owner is the user or team that may answer a request.
-type Owner struct {
+// RequestOwner names the user or the team that must answer a request.
+type RequestOwner struct {
 	UserID string `json:"userId,omitempty"`
 	TeamID string `json:"teamId,omitempty"`
 }
 
-// Request asks a person for a decision. Nullify stores it as an
-// AGENT_REQUEST action item.
+// Request asks a person to approve an action, answer a question or accept a
+// plan. ToolCall is the raw call the host reports and is shown as it is.
 type Request struct {
 	RequestID  string          `json:"requestId"`
 	Kind       string          `json:"kind"`
 	Title      string          `json:"title"`
 	Question   string          `json:"question"`
 	AnswerType string          `json:"answerType"`
-	Options    []Option        `json:"options,omitempty"`
+	Options    []RequestOption `json:"options,omitempty"`
 	ToolCall   json.RawMessage `json:"toolCall,omitempty"`
-	Owner      *Owner          `json:"owner,omitempty"`
+	Owner      *RequestOwner   `json:"owner,omitempty"`
 	ExpiresAt  *time.Time      `json:"expiresAt,omitempty"`
 }
 
-// Validate checks request.
+// MessageType returns TypeRequest.
+func (Request) MessageType() string { return TypeRequest }
+
+// Validate checks the required fields, the options a choice needs and that
+// the owner is one user or one team.
 func (r Request) Validate() error {
-	switch {
-	case r.RequestID == "" || r.Title == "":
-		return fmt.Errorf("%w: request needs requestId and title", ErrInvalid)
-	case !slices.Contains([]string{RequestPermission, RequestQuestion, RequestPlan}, r.Kind):
-		return fmt.Errorf("%w: request kind %q", ErrInvalid, r.Kind)
-	case !slices.Contains([]string{AnswerApproveDeny, AnswerSingle, AnswerMulti, AnswerFreeText, AnswerYesNo}, r.AnswerType):
-		return fmt.Errorf("%w: answerType %q", ErrInvalid, r.AnswerType)
-	case (r.AnswerType == AnswerSingle || r.AnswerType == AnswerMulti) && len(r.Options) == 0:
-		return fmt.Errorf("%w: %s request needs options", ErrInvalid, r.AnswerType)
-	case r.Owner != nil && (r.Owner.UserID == "") == (r.Owner.TeamID == ""):
-		return fmt.Errorf("%w: request owner needs exactly one of userId and teamId", ErrInvalid)
-	case len(r.ToolCall) > 0 && !json.Valid(r.ToolCall):
-		return fmt.Errorf("%w: request toolCall is not JSON", ErrInvalid)
+	if err := requireField("requestId", r.RequestID); err != nil {
+		return err
+	}
+	if err := requireOneOf("kind", r.Kind, RequestKinds); err != nil {
+		return err
+	}
+	if err := requireField("question", r.Question); err != nil {
+		return err
+	}
+	if err := requireOneOf("answerType", r.AnswerType, AnswerTypes); err != nil {
+		return err
+	}
+	if (r.AnswerType == AnswerSingleChoice || r.AnswerType == AnswerMultiChoice) && len(r.Options) == 0 {
+		return invalid("a %s request needs options", r.AnswerType)
+	}
+	for _, o := range r.Options {
+		if o.ID == "" || o.Label == "" {
+			return invalid("each option needs an id and a label")
+		}
+	}
+	if len(r.ToolCall) > 0 && !json.Valid(r.ToolCall) {
+		return invalid("toolCall is not JSON")
+	}
+	if r.Owner != nil && (r.Owner.UserID == "") == (r.Owner.TeamID == "") {
+		return invalid("owner names exactly one of userId and teamId")
 	}
 	return nil
 }
 
-// RequestCancel withdraws a request that was answered at the host or is no
-// longer needed. Via names where a local answer came from.
+// RequestCancel withdraws a request: it was answered in the terminal or is no
+// longer needed.
 type RequestCancel struct {
-	RequestID string       `json:"requestId"`
-	Reason    string       `json:"reason"`
-	Via       string       `json:"via,omitempty"`
-	Answer    *AnswerValue `json:"answer,omitempty"`
+	RequestID string          `json:"requestId"`
+	Reason    string          `json:"reason"`
+	Via       string          `json:"via,omitempty"`
+	Answer    json.RawMessage `json:"answer,omitempty"`
 }
 
-// Validate checks request.cancel.
+// MessageType returns TypeRequestCancel.
+func (RequestCancel) MessageType() string { return TypeRequestCancel }
+
+// Validate checks the request id, the reason, and that a local answer names
+// where it was given.
 func (r RequestCancel) Validate() error {
-	switch {
-	case r.RequestID == "":
-		return fmt.Errorf("%w: request.cancel needs requestId", ErrInvalid)
-	case r.Reason != CancelAnsweredLocally && r.Reason != CancelNotNeeded:
-		return fmt.Errorf("%w: request.cancel reason %q", ErrInvalid, r.Reason)
-	case r.Reason == CancelAnsweredLocally && r.Via == "":
-		return fmt.Errorf("%w: a local answer needs via", ErrInvalid)
+	if err := requireField("requestId", r.RequestID); err != nil {
+		return err
+	}
+	if err := requireOneOf("reason", r.Reason, CancelReasons); err != nil {
+		return err
+	}
+	if r.Reason == CancelAnsweredLocally {
+		if err := requireOneOf("via", r.Via, Vias); err != nil {
+			return err
+		}
+	}
+	if len(r.Answer) > 0 && !json.Valid(r.Answer) {
+		return invalid("answer must be JSON")
 	}
 	return nil
 }
 
-// SessionState is the status of one session in a heartbeat.
-type SessionState struct {
+// RequestCancelAck confirms that Nullify closed a request that the host
+// withdrew.
+type RequestCancelAck struct {
+	SessionID string `json:"sessionId"`
+	RequestID string `json:"requestId"`
+}
+
+// MessageType returns TypeRequestCancelAck.
+func (RequestCancelAck) MessageType() string { return TypeRequestCancelAck }
+
+// Validate checks both ids.
+func (a RequestCancelAck) Validate() error {
+	if err := requireField("sessionId", a.SessionID); err != nil {
+		return err
+	}
+	return requireField("requestId", a.RequestID)
+}
+
+// HeartbeatSession is the status of one session in a heartbeat.
+type HeartbeatSession struct {
 	SessionID string `json:"sessionId"`
 	Status    string `json:"status"`
 }
 
-// Heartbeat keeps the host online and the connection open.
+// Heartbeat keeps the connection open and reports the host's live sessions.
 type Heartbeat struct {
-	Sessions []SessionState `json:"sessions"`
+	Sessions []HeartbeatSession `json:"sessions"`
 }
 
-// Validate checks heartbeat.
+// MessageType returns TypeHeartbeat.
+func (Heartbeat) MessageType() string { return TypeHeartbeat }
+
+// Validate checks each session's id and status.
 func (h Heartbeat) Validate() error {
 	for _, s := range h.Sessions {
-		if s.SessionID == "" || s.Status == "" {
-			return fmt.Errorf("%w: heartbeat session needs sessionId and status", ErrInvalid)
+		if err := requireField("sessionId", s.SessionID); err != nil {
+			return err
+		}
+		if err := requireOneOf("status", s.Status, Statuses); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// CommandAck reports the result of a command.
+// CommandAck reports whether the host ran a command.
 type CommandAck struct {
 	ControlID string `json:"controlId"`
 	SessionID string `json:"sessionId"`
@@ -228,152 +380,169 @@ type CommandAck struct {
 	Error     string `json:"error,omitempty"`
 }
 
-// Command ack errors.
-const (
-	AckExpired      = "expired"
-	AckUnauthorized = "unauthorized"
-	AckUnsupported  = "unsupported"
-	AckNotFound     = "not_found"
-	AckFailed       = "failed"
-	AckTakenOver    = "taken_over"
-	AckRootRefused  = "root_not_allowed"
-)
+// MessageType returns TypeCommandAck.
+func (CommandAck) MessageType() string { return TypeCommandAck }
 
-// Validate checks command.ack.
-func (c CommandAck) Validate() error {
-	switch {
-	case c.ControlID == "" || c.SessionID == "":
-		return fmt.Errorf("%w: command.ack needs controlId and sessionId", ErrInvalid)
-	case c.OK == (c.Error != ""):
-		return fmt.Errorf("%w: command.ack needs an error exactly when not ok", ErrInvalid)
+// Validate checks the ids and that a failed command says why.
+func (a CommandAck) Validate() error {
+	if err := requireField("controlId", a.ControlID); err != nil {
+		return err
+	}
+	if err := requireField("sessionId", a.SessionID); err != nil {
+		return err
+	}
+	if !a.OK && a.Error == "" {
+		return invalid("a failed command ack needs an error")
 	}
 	return nil
 }
 
-// SessionStatus reports a session status change.
+// SessionStatus reports a change of a session's status.
 type SessionStatus struct {
 	Status string `json:"status"`
 	Reason string `json:"reason,omitempty"`
 }
 
-var statuses = []string{StatusQueued, StatusProvisioning, StatusRunning, StatusPaused, StatusCompleted, StatusFailed, StatusStopped, StatusKilled, StatusTimedOut}
+// MessageType returns TypeSessionStatus.
+func (SessionStatus) MessageType() string { return TypeSessionStatus }
 
-// Validate checks session.status.
+// Validate checks the status.
 func (s SessionStatus) Validate() error {
-	if !slices.Contains(statuses, s.Status) {
-		return fmt.Errorf("%w: status %q", ErrInvalid, s.Status)
-	}
-	return nil
+	return requireOneOf("status", s.Status, Statuses)
 }
 
-// AckedCursor is the committed sequence of a session in an epoch.
-type AckedCursor struct {
+// AckedSession is the last event Nullify stored for one of a host's sessions.
+type AckedSession struct {
 	SessionID string `json:"sessionId"`
 	Epoch     string `json:"epoch"`
 	AckedSeq  int64  `json:"ackedSeq"`
 }
 
-// Limits are the server limits for the connection. A zero field means the
-// default constant. SyncLevel is the customer's transcript sync setting.
-type Limits struct {
-	MaxMessageBytes int    `json:"maxMessageBytes,omitempty"`
-	MaxEventItems   int    `json:"maxEventItems,omitempty"`
-	MaxUnackedItems int    `json:"maxUnackedItems,omitempty"`
-	MaxUnackedBytes int    `json:"maxUnackedBytes,omitempty"`
-	SyncLevel       string `json:"syncLevel,omitempty"`
+// LinkLimits are the limits Nullify applies to a host connection.
+type LinkLimits struct {
+	MaxMessageBytes   int `json:"maxMessageBytes"`
+	MaxBatchItems     int `json:"maxBatchItems"`
+	MaxUnackedItems   int `json:"maxUnackedItems"`
+	MaxUnackedBytes   int `json:"maxUnackedBytes"`
+	HeartbeatSeconds  int `json:"heartbeatSeconds"`
+	MaxStreamsSession int `json:"maxStreamsPerSession"`
+	// SyncLevel is the customer's transcript sync setting.
+	SyncLevel string `json:"syncLevel"`
 }
 
-// HelloOK answers hello.
-type HelloOK struct {
-	HostID     string        `json:"hostId"`
-	Sessions   []AckedCursor `json:"sessions"`
-	ServerTime time.Time     `json:"serverTime"`
-	Limits     Limits        `json:"limits"`
-}
-
-// Validate checks hello.ok.
-func (h HelloOK) Validate() error {
-	if h.HostID == "" {
-		return fmt.Errorf("%w: hello.ok needs hostId", ErrInvalid)
+// DefaultLinkLimits returns the limits of this protocol version for a
+// customer's sync level.
+func DefaultLinkLimits(syncLevel string) LinkLimits {
+	return LinkLimits{
+		MaxMessageBytes:   MaxMessageBytes,
+		MaxBatchItems:     MaxBatchItems,
+		MaxUnackedItems:   MaxUnackedItems,
+		MaxUnackedBytes:   MaxUnackedBytes,
+		HeartbeatSeconds:  int(HeartbeatInterval / time.Second),
+		MaxStreamsSession: MaxStreamsPerSession,
+		SyncLevel:         syncLevel,
 	}
-	if h.Limits.SyncLevel != "" && h.Limits.SyncLevel != SyncMetadata && h.Limits.SyncLevel != SyncFull {
-		return fmt.Errorf("%w: syncLevel %q", ErrInvalid, h.Limits.SyncLevel)
+}
+
+// HelloOK accepts a hello and tells the host where each session resumes.
+type HelloOK struct {
+	HostID     string         `json:"hostId"`
+	Sessions   []AckedSession `json:"sessions"`
+	ServerTime time.Time      `json:"serverTime"`
+	Limits     LinkLimits     `json:"limits"`
+}
+
+// MessageType returns TypeHelloOK.
+func (HelloOK) MessageType() string { return TypeHelloOK }
+
+// Validate checks the host id, the sync level and each session cursor.
+func (h HelloOK) Validate() error {
+	if err := requireField("hostId", h.HostID); err != nil {
+		return err
+	}
+	if err := requireOneOf("limits.syncLevel", h.Limits.SyncLevel, SyncLevels); err != nil {
+		return err
+	}
+	for _, s := range h.Sessions {
+		if s.SessionID == "" || s.Epoch == "" || s.AckedSeq < 0 {
+			return invalid("session cursor needs a sessionId, an epoch and an ackedSeq of 0 or more")
+		}
 	}
 	return nil
 }
 
-// SessionOpened answers session.open with the session id.
+// SessionOpened accepts a session.open and gives the session id.
 type SessionOpened struct {
 	LocalID   string `json:"localId"`
 	SessionID string `json:"sessionId"`
 }
 
-// Validate checks session.opened.
+// MessageType returns TypeSessionOpened.
+func (SessionOpened) MessageType() string { return TypeSessionOpened }
+
+// Validate checks both ids.
 func (s SessionOpened) Validate() error {
-	if s.LocalID == "" || s.SessionID == "" {
-		return fmt.Errorf("%w: session.opened needs localId and sessionId", ErrInvalid)
+	if err := requireField("localId", s.LocalID); err != nil {
+		return err
 	}
-	return nil
+	return requireField("sessionId", s.SessionID)
 }
 
-// SessionDenied answers session.open with a refusal.
+// SessionDenied refuses a session.open.
 type SessionDenied struct {
 	LocalID string `json:"localId"`
 	Reason  string `json:"reason"`
-	Message string `json:"message"`
+	Message string `json:"message,omitempty"`
 }
 
-// Validate checks session.denied.
+// MessageType returns TypeSessionDenied.
+func (SessionDenied) MessageType() string { return TypeSessionDenied }
+
+// Validate checks the local id and the reason.
 func (s SessionDenied) Validate() error {
-	if s.LocalID == "" || s.Reason == "" {
-		return fmt.Errorf("%w: session.denied needs localId and reason", ErrInvalid)
+	if err := requireField("localId", s.LocalID); err != nil {
+		return err
 	}
-	return nil
+	return requireField("reason", s.Reason)
 }
 
-// Ack confirms that the server committed a session's events up to Seq.
+// Ack confirms that Nullify stored a session's events up to Seq.
 type Ack struct {
 	SessionID string `json:"sessionId"`
 	Epoch     string `json:"epoch"`
 	Seq       int64  `json:"seq"`
 }
 
-// Validate checks ack.
+// MessageType returns TypeAck.
+func (Ack) MessageType() string { return TypeAck }
+
+// Validate checks the session, the epoch and the sequence number.
 func (a Ack) Validate() error {
-	if a.SessionID == "" || a.Epoch == "" || a.Seq < 0 {
-		return fmt.Errorf("%w: ack needs sessionId, epoch and seq", ErrInvalid)
+	if err := requireField("sessionId", a.SessionID); err != nil {
+		return err
+	}
+	if err := requireField("epoch", a.Epoch); err != nil {
+		return err
+	}
+	if a.Seq < 1 {
+		return invalid("seq must be 1 or more")
 	}
 	return nil
 }
 
-// Error is an error reply. Error codes.
-type Error struct {
-	Code    string `json:"code"`
-	Message string `json:"message,omitempty"`
-	RefID   string `json:"refId,omitempty"`
-}
-
-// Error reply codes.
-const (
-	CodeTooLarge = "too_large"
-	CodeRevoked  = "revoked"
-	CodeInvalid  = "invalid"
-)
-
-// Validate checks error.
-func (e Error) Validate() error {
-	if e.Code == "" {
-		return fmt.Errorf("%w: error needs code", ErrInvalid)
-	}
-	return nil
-}
-
-// Actor is the user who caused a command, answer, start or stream.
+// Actor is the user who caused a command, a session start, a stream or a
+// stream frame. Nullify sets it on every message it forwards to a host.
 type Actor struct {
 	UserID string `json:"userId"`
 }
 
-// Command is a command row for a session on the host.
+// Validate checks the user id.
+func (a Actor) Validate() error {
+	return requireField("actor.userId", a.UserID)
+}
+
+// Command tells a host to act on a session for a person. A host drops a
+// command issued more than CommandExpiry ago.
 type Command struct {
 	SessionID string    `json:"sessionId"`
 	ControlID string    `json:"controlId"`
@@ -384,103 +553,225 @@ type Command struct {
 	IssuedAt  time.Time `json:"issuedAt"`
 }
 
-var commandKinds = []string{CommandMessage, CommandAnswer, CommandPause, CommandResume, CommandCancel, CommandTakeover, CommandRelease}
+// Expired reports whether the command was issued more than CommandExpiry
+// before now.
+func (c Command) Expired(now time.Time) bool {
+	return now.Sub(c.IssuedAt) > CommandExpiry
+}
 
-// Validate checks command.
+// MessageType returns TypeCommand.
+func (Command) MessageType() string { return TypeCommand }
+
+// Validate checks the ids, the kind, that a message has text, the actor and
+// the issue time.
 func (c Command) Validate() error {
-	switch {
-	case c.SessionID == "" || c.ControlID == "":
-		return fmt.Errorf("%w: command needs sessionId and controlId", ErrInvalid)
-	case !slices.Contains(commandKinds, c.Kind):
-		return fmt.Errorf("%w: command kind %q", ErrInvalid, c.Kind)
-	case c.Kind == CommandMessage && c.Text == "":
-		return fmt.Errorf("%w: message command needs text", ErrInvalid)
-	case c.Actor.UserID == "":
-		return fmt.Errorf("%w: command needs actor", ErrInvalid)
+	if err := requireField("sessionId", c.SessionID); err != nil {
+		return err
 	}
-	return nil
+	if err := requireField("controlId", c.ControlID); err != nil {
+		return err
+	}
+	if err := requireOneOf("kind", c.Kind, Commands); err != nil {
+		return err
+	}
+	if c.Kind == CommandMessage && c.Text == "" {
+		return invalid("a message command needs text")
+	}
+	if c.IssuedAt.IsZero() {
+		return invalid("a command needs issuedAt")
+	}
+	return c.Actor.Validate()
 }
 
-// AnswerValue is the answer to a request: an option, options or text.
-type AnswerValue struct {
-	OptionID  string   `json:"optionId,omitempty"`
-	OptionIDs []string `json:"optionIds,omitempty"`
-	Text      string   `json:"text,omitempty"`
-}
-
-// Answer is the first answer to a request, from any client.
+// Answer gives a host the answer to one of its requests.
 type Answer struct {
-	SessionID    string      `json:"sessionId"`
-	RequestID    string      `json:"requestId"`
-	ActionItemID string      `json:"actionItemId"`
-	Answer       AnswerValue `json:"answer"`
-	By           string      `json:"by"`
-	Via          string      `json:"via"`
+	SessionID    string          `json:"sessionId"`
+	RequestID    string          `json:"requestId"`
+	ActionItemID string          `json:"actionItemId"`
+	Answer       json.RawMessage `json:"answer"`
+	By           string          `json:"by"`
+	Via          string          `json:"via"`
 }
 
-// Validate checks answer.
+// MessageType returns TypeAnswer.
+func (Answer) MessageType() string { return TypeAnswer }
+
+// Validate checks the ids, the answer and the client.
 func (a Answer) Validate() error {
-	switch {
-	case a.SessionID == "" || a.RequestID == "":
-		return fmt.Errorf("%w: answer needs sessionId and requestId", ErrInvalid)
-	case a.Answer.OptionID == "" && len(a.Answer.OptionIDs) == 0 && a.Answer.Text == "":
-		return fmt.Errorf("%w: answer is empty", ErrInvalid)
-	case a.By == "" || a.Via == "":
-		return fmt.Errorf("%w: answer needs by and via", ErrInvalid)
+	if err := requireField("sessionId", a.SessionID); err != nil {
+		return err
 	}
-	return nil
+	if err := requireField("requestId", a.RequestID); err != nil {
+		return err
+	}
+	if err := requireField("actionItemId", a.ActionItemID); err != nil {
+		return err
+	}
+	if len(a.Answer) == 0 || !json.Valid(a.Answer) {
+		return invalid("answer must be JSON")
+	}
+	if err := requireField("by", a.By); err != nil {
+		return err
+	}
+	return requireOneOf("via", a.Via, Vias)
 }
 
-// SessionStart asks the host to start a session.
+// SessionStart tells a host to start a session that a person created in
+// Nullify. The host starts it only in a directory its owner allows.
 type SessionStart struct {
-	SessionID   string `json:"sessionId"`
-	ControlID   string `json:"controlId"`
-	Backend     string `json:"backend"`
-	Mode        string `json:"mode"`
-	Cwd         string `json:"cwd"`
-	Prompt      string `json:"prompt,omitempty"`
-	Model       string `json:"model,omitempty"`
-	Title       string `json:"title,omitempty"`
-	Repo        *Repo  `json:"repo,omitempty"`
-	Origin      Origin `json:"origin"`
-	TokenSource string `json:"tokenSource"`
-	Actor       Actor  `json:"actor"`
+	SessionID        string   `json:"sessionId"`
+	Backend          string   `json:"backend"`
+	Mode             string   `json:"mode"`
+	Cwd              string   `json:"cwd,omitempty"`
+	Repo             *RepoRef `json:"repo,omitempty"`
+	Title            string   `json:"title,omitempty"`
+	Model            string   `json:"model,omitempty"`
+	Prompt           string   `json:"prompt"`
+	TokenSource      string   `json:"tokenSource"`
+	Origin           Origin   `json:"origin"`
+	BudgetLimitCents int64    `json:"budgetLimitCents,omitempty"`
+	TTLSeconds       int32    `json:"ttlSeconds,omitempty"`
+	Actor            Actor    `json:"actor"`
 }
 
-// Validate checks session.start.
+// MessageType returns TypeSessionStart.
+func (SessionStart) MessageType() string { return TypeSessionStart }
+
+// Validate checks the required fields and the enumerations.
 func (s SessionStart) Validate() error {
-	switch {
-	case s.SessionID == "" || s.ControlID == "":
-		return fmt.Errorf("%w: session.start needs sessionId and controlId", ErrInvalid)
-	case s.Backend == "" || s.Cwd == "":
-		return fmt.Errorf("%w: session.start needs backend and cwd", ErrInvalid)
-	case s.Actor.UserID == "":
-		return fmt.Errorf("%w: session.start needs actor", ErrInvalid)
+	if err := requireField("sessionId", s.SessionID); err != nil {
+		return err
 	}
-	return nil
+	if err := requireField("backend", s.Backend); err != nil {
+		return err
+	}
+	if err := requireOneOf("mode", s.Mode, Modes); err != nil {
+		return err
+	}
+	if err := requireOneOf("tokenSource", s.TokenSource, TokenSources); err != nil {
+		return err
+	}
+	if s.BudgetLimitCents < 0 || s.TTLSeconds < 0 {
+		return invalid("budgetLimitCents and ttlSeconds must be 0 or more")
+	}
+	if err := s.Actor.Validate(); err != nil {
+		return err
+	}
+	return s.Origin.Validate()
 }
 
-// StreamOpen asks the host to start an open stream for a session.
+// StreamOpen tells a host to start a viewer stream.
 type StreamOpen struct {
-	SessionID   string `json:"sessionId"`
-	StreamID    string `json:"streamId"`
-	Kind        string `json:"kind"`
-	Target      string `json:"target"`
-	Interactive bool   `json:"interactive"`
-	Actor       Actor  `json:"actor"`
+	SessionID string `json:"sessionId"`
+	StreamID  string `json:"streamId"`
+	Open
+	Interactive bool  `json:"interactive"`
+	Actor       Actor `json:"actor"`
 }
 
-// Validate checks stream.open.
+// MessageType returns TypeStreamOpen.
+func (StreamOpen) MessageType() string { return TypeStreamOpen }
+
+// Validate checks the ids and the stream source.
 func (s StreamOpen) Validate() error {
-	switch {
-	case s.SessionID == "" || s.StreamID == "":
-		return fmt.Errorf("%w: stream.open needs sessionId and streamId", ErrInvalid)
-	case !slices.Contains([]string{OpenPTY, OpenPort, OpenCDP}, s.Kind):
-		return fmt.Errorf("%w: stream kind %q", ErrInvalid, s.Kind)
-	case s.Kind == OpenPort && s.Interactive:
-		return fmt.Errorf("%w: a port preview is view only", ErrInvalid)
-	case s.Actor.UserID == "":
-		return fmt.Errorf("%w: stream.open needs actor", ErrInvalid)
+	if err := requireField("sessionId", s.SessionID); err != nil {
+		return err
 	}
-	return nil
+	if err := requireField("streamId", s.StreamID); err != nil {
+		return err
+	}
+	if s.Interactive && s.Kind == StreamPort {
+		return invalid("a port stream is view-only")
+	}
+	if err := s.Actor.Validate(); err != nil {
+		return err
+	}
+	return s.Open.Validate()
+}
+
+// Error refuses a message.
+type Error struct {
+	Code    string `json:"code"`
+	Message string `json:"message,omitempty"`
+	// RefID is the id of the message refused.
+	RefID string `json:"refId,omitempty"`
+}
+
+// MessageType returns TypeError.
+func (Error) MessageType() string { return TypeError }
+
+// Validate checks the code.
+func (e Error) Validate() error {
+	return requireField("code", e.Code)
+}
+
+var newBody = map[string]func() Body{
+	TypeHello:            func() Body { return &Hello{} },
+	TypeSessionOpen:      func() Body { return &SessionOpen{} },
+	TypeEvents:           func() Body { return &Events{} },
+	TypeRequest:          func() Body { return &Request{} },
+	TypeRequestCancel:    func() Body { return &RequestCancel{} },
+	TypeRequestCancelAck: func() Body { return &RequestCancelAck{} },
+	TypeHeartbeat:        func() Body { return &Heartbeat{} },
+	TypeCommandAck:       func() Body { return &CommandAck{} },
+	TypeSessionStatus:    func() Body { return &SessionStatus{} },
+	TypeHelloOK:          func() Body { return &HelloOK{} },
+	TypeSessionOpened:    func() Body { return &SessionOpened{} },
+	TypeSessionDenied:    func() Body { return &SessionDenied{} },
+	TypeAck:              func() Body { return &Ack{} },
+	TypeCommand:          func() Body { return &Command{} },
+	TypeAnswer:           func() Body { return &Answer{} },
+	TypeSessionStart:     func() Body { return &SessionStart{} },
+	TypeStreamOpen:       func() Body { return &StreamOpen{} },
+	TypeError:            func() Body { return &Error{} },
+}
+
+// sessionScoped lists the message types whose envelope must name a session.
+var sessionScoped = []string{TypeEvents, TypeRequest, TypeRequestCancel, TypeSessionStatus}
+
+// MessageTypes lists every agent message type.
+func MessageTypes() []string {
+	types := make([]string, 0, len(newBody))
+	for t := range newBody {
+		types = append(types, t)
+	}
+	slices.Sort(types)
+	return types
+}
+
+// HostToken is the reply of POST /manager/agent-hosts/enroll, redeem and
+// renew. Nullify returns the token once.
+type HostToken struct {
+	HostID      string    `json:"hostId"`
+	HostToken   string    `json:"hostToken"`
+	ExpiresAt   time.Time `json:"expiresAt"`
+	Kind        string    `json:"kind"`
+	OwnerUserID string    `json:"ownerUserId"`
+}
+
+// Validate checks that the reply is complete.
+func (t HostToken) Validate() error {
+	if t.HostID == "" || t.HostToken == "" || t.ExpiresAt.IsZero() {
+		return invalid("a host token reply needs hostId, hostToken and expiresAt")
+	}
+	if err := requireOneOf("kind", t.Kind, []string{HostLaptop, HostServer}); err != nil {
+		return err
+	}
+	return requireField("ownerUserId", t.OwnerUserID)
+}
+
+// LinkToken is the reply of POST /manager/agent-hosts/link-token: a
+// short-lived agent link token for host:<hostId>. TenantID is not secret.
+type LinkToken struct {
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expiresAt"`
+	TenantID  string    `json:"tenantId"`
+}
+
+// Validate checks that the reply is complete.
+func (t LinkToken) Validate() error {
+	if t.Token == "" || t.ExpiresAt.IsZero() {
+		return invalid("a link token reply needs token and expiresAt")
+	}
+	return requireField("tenantId", t.TenantID)
 }

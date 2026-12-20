@@ -1,1 +1,16 @@
-{"action":"agent","v":1,"type":"stream.open","id":"01JFKX00000000000000000017","sessionId":"01JFKXSESSION0000000000001","body":{"sessionId":"01JFKXSESSION0000000000001","streamId":"str_1","kind":"pty","target":"session","interactive":true,"actor":{"userId":"usr_owner"}}}
+{
+  "action": "agent",
+  "v": 1,
+  "type": "stream.open",
+  "id": "01JFQ3Z8K4M2N6P7R9S0T1V2W3",
+  "body": {
+    "sessionId": "01JFQ3Y0A1B2C3D4E5F6G7H8J9",
+    "streamId": "01JFQ41111111111111111STRM",
+    "kind": "port",
+    "target": "3000",
+    "interactive": false,
+    "actor": {
+      "userId": "user-42"
+    }
+  }
+}

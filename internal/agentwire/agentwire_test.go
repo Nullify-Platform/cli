@@ -1,5 +1,4 @@
-// Written from the agent platform contract (docs/architecture/agent-platform.md section 4.4 at nullify
-// 6f7f2d9aff0). make fetch-agentwire replaces this file with hyperdrive/pkg/lib/agentwire. DO NOT EDIT.
+// Copied from nullify hyperdrive/pkg/lib/agentwire at 0e3937f0161 by make fetch-agentwire. DO NOT EDIT.
 
 package agentwire
 
@@ -9,130 +8,219 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
 
-func roundTrip[T Validator](t *testing.T, env Envelope) []byte {
-	body, err := DecodeBody[T](env)
-	require.NoError(t, err)
-	out, err := NewEnvelope(env.Type, env.ID, env.SessionID, body)
-	require.NoError(t, err)
-	raw, err := out.Encode()
-	require.NoError(t, err)
-	return raw
+func TestGoldenMessagesRoundTrip(t *testing.T) {
+	tests := []struct {
+		fixture string
+		want    Body
+	}{
+		{fixture: "hello", want: &Hello{}},
+		{fixture: "session.open", want: &SessionOpen{}},
+		{fixture: "events", want: &Events{}},
+		{fixture: "request", want: &Request{}},
+		{fixture: "request.cancel", want: &RequestCancel{}},
+		{fixture: "request.cancel.ack", want: &RequestCancelAck{}},
+		{fixture: "heartbeat", want: &Heartbeat{}},
+		{fixture: "command.ack", want: &CommandAck{}},
+		{fixture: "session.status", want: &SessionStatus{}},
+		{fixture: "hello.ok", want: &HelloOK{}},
+		{fixture: "session.opened", want: &SessionOpened{}},
+		{fixture: "session.denied", want: &SessionDenied{}},
+		{fixture: "ack", want: &Ack{}},
+		{fixture: "command", want: &Command{}},
+		{fixture: "answer", want: &Answer{}},
+		{fixture: "session.start", want: &SessionStart{}},
+		{fixture: "stream.open", want: &StreamOpen{}},
+		{fixture: "error", want: &Error{}},
+	}
+
+	covered := make([]string, 0, len(tests))
+	for _, tt := range tests {
+		covered = append(covered, tt.fixture)
+		t.Run(tt.fixture, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("testdata", tt.fixture+".json"))
+			require.NoError(t, err)
+
+			env, body, err := DecodeEnvelope(raw)
+			require.ErrorIs(t, err, nil)
+			require.IsType(t, tt.want, body)
+			require.Equal(t, tt.fixture, env.Type)
+
+			again, err := NewEnvelope(env.ID, env.SessionID, body)
+			require.ErrorIs(t, err, nil)
+			encoded, err := again.Encode()
+			require.ErrorIs(t, err, nil)
+			require.JSONEq(t, string(raw), string(encoded))
+		})
+	}
+	require.ElementsMatch(t, MessageTypes(), covered)
 }
 
-func TestGoldenFixturesRoundTrip(t *testing.T) {
-	tests := []struct {
-		file   string
-		decode func(*testing.T, Envelope) []byte
-	}{
-		{"hello.json", roundTrip[Hello]},
-		{"session.open.json", roundTrip[SessionOpen]},
-		{"events.json", roundTrip[Events]},
-		{"request.json", roundTrip[Request]},
-		{"request.cancel.json", roundTrip[RequestCancel]},
-		{"heartbeat.json", roundTrip[Heartbeat]},
-		{"command.ack.json", roundTrip[CommandAck]},
-		{"session.status.json", roundTrip[SessionStatus]},
-		{"hello.ok.json", roundTrip[HelloOK]},
-		{"session.opened.json", roundTrip[SessionOpened]},
-		{"session.denied.json", roundTrip[SessionDenied]},
-		{"ack.json", roundTrip[Ack]},
-		{"error.json", roundTrip[Error]},
-		{"command.json", roundTrip[Command]},
-		{"answer.json", roundTrip[Answer]},
-		{"session.start.json", roundTrip[SessionStart]},
-		{"stream.open.json", roundTrip[StreamOpen]},
-	}
-	for _, tt := range tests {
-		t.Run(tt.file, func(t *testing.T) {
-			want, err := os.ReadFile(filepath.Join("testdata", tt.file))
-			require.NoError(t, err)
-			var env Envelope
-			require.NoError(t, json.Unmarshal(want, &env))
-			require.Equal(t, strings.TrimSuffix(tt.file, ".json"), env.Type)
+func TestGoldenStreamFramesRoundTrip(t *testing.T) {
+	tests := []string{"stream.data", "stream.resize", "stream.input"}
 
-			require.JSONEq(t, string(want), string(tt.decode(t, env)))
+	for _, fixture := range tests {
+		t.Run(fixture, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("testdata", fixture+".json"))
+			require.NoError(t, err)
+
+			frame, err := DecodeStreamFrame(raw)
+			require.ErrorIs(t, err, nil)
+			encoded, err := json.Marshal(frame)
+			require.NoError(t, err)
+			require.JSONEq(t, string(raw), string(encoded))
 		})
 	}
 }
 
-func TestValidateRefusesBadMessages(t *testing.T) {
+func TestDecodeEnvelopeRefusesBrokenMessages(t *testing.T) {
+	const id = "01JFQ3Z8K4M2N6P7R9S0T1V2W3"
+	tests := []struct {
+		name    string
+		raw     string
+		wantErr error
+	}{
+		{name: "wrong action", raw: `{"action":"subscribe","v":1,"type":"heartbeat","id":"` + id + `","body":{"sessions":[]}}`, wantErr: ErrInvalidMessage},
+		{name: "wrong version", raw: `{"action":"agent","v":2,"type":"heartbeat","id":"` + id + `","body":{"sessions":[]}}`, wantErr: ErrInvalidMessage},
+		{name: "unknown type", raw: `{"action":"agent","v":1,"type":"telemetry","id":"` + id + `","body":{}}`, wantErr: ErrUnknownType},
+		{name: "id is not a ULID", raw: `{"action":"agent","v":1,"type":"heartbeat","id":"msg-1","body":{"sessions":[]}}`, wantErr: ErrInvalidMessage},
+		{name: "events without a session", raw: `{"action":"agent","v":1,"type":"events","id":"` + id + `","body":{"epoch":"e","fromSeq":1,"items":[{"seq":1,"ts":"2026-12-20T03:10:00Z","type":"status","payload":{}}]}}`, wantErr: ErrInvalidMessage},
+		{name: "events with a gap", raw: `{"action":"agent","v":1,"type":"events","id":"` + id + `","sessionId":"s","body":{"epoch":"e","fromSeq":1,"items":[{"seq":2,"ts":"2026-12-20T03:10:00Z","type":"status","payload":{}}]}}`, wantErr: ErrInvalidMessage},
+		{name: "events with an unknown item type", raw: `{"action":"agent","v":1,"type":"events","id":"` + id + `","sessionId":"s","body":{"epoch":"e","fromSeq":1,"items":[{"seq":1,"ts":"2026-12-20T03:10:00Z","type":"log","payload":{}}]}}`, wantErr: ErrInvalidMessage},
+		{name: "empty events batch", raw: `{"action":"agent","v":1,"type":"events","id":"` + id + `","sessionId":"s","body":{"epoch":"e","fromSeq":1,"items":[]}}`, wantErr: ErrInvalidMessage},
+		{name: "hello with another protocol", raw: `{"action":"agent","v":1,"type":"hello","id":"` + id + `","body":{"protocol":"acp/1","host":{"hostname":"h","platform":"p","cliVersion":"1"},"sessions":[]}}`, wantErr: ErrInvalidMessage},
+		{name: "choice request without options", raw: `{"action":"agent","v":1,"type":"request","id":"` + id + `","sessionId":"s","body":{"requestId":"r","kind":"question","title":"t","question":"q","answerType":"single_choice"}}`, wantErr: ErrInvalidMessage},
+		{name: "request owned by a user and a team", raw: `{"action":"agent","v":1,"type":"request","id":"` + id + `","sessionId":"s","body":{"requestId":"r","kind":"question","title":"t","question":"q","answerType":"free_text","owner":{"userId":"u","teamId":"t"}}}`, wantErr: ErrInvalidMessage},
+		{name: "failed ack without an error", raw: `{"action":"agent","v":1,"type":"command.ack","id":"` + id + `","body":{"controlId":"c","sessionId":"s","ok":false}}`, wantErr: ErrInvalidMessage},
+		{name: "message command without text", raw: `{"action":"agent","v":1,"type":"command","id":"` + id + `","body":{"sessionId":"s","controlId":"c","kind":"message","actor":{"userId":"u"},"issuedAt":"2026-12-20T03:10:00Z"}}`, wantErr: ErrInvalidMessage},
+		{name: "command without an actor", raw: `{"action":"agent","v":1,"type":"command","id":"` + id + `","body":{"sessionId":"s","controlId":"c","kind":"pause","actor":{"userId":""},"issuedAt":"2026-12-20T03:10:00Z"}}`, wantErr: ErrInvalidMessage},
+		{name: "command without issuedAt", raw: `{"action":"agent","v":1,"type":"command","id":"` + id + `","body":{"sessionId":"s","controlId":"c","kind":"pause","actor":{"userId":"u"}}}`, wantErr: ErrInvalidMessage},
+		{name: "session start without an actor", raw: `{"action":"agent","v":1,"type":"session.start","id":"` + id + `","body":{"sessionId":"s","backend":"codex","mode":"coding","prompt":"p","tokenSource":"customer","origin":{"kind":"api"}}}`, wantErr: ErrInvalidMessage},
+		{name: "stream open without an actor", raw: `{"action":"agent","v":1,"type":"stream.open","id":"` + id + `","body":{"sessionId":"s","streamId":"x","kind":"pty","interactive":true}}`, wantErr: ErrInvalidMessage},
+		{name: "hello.ok without a sync level", raw: `{"action":"agent","v":1,"type":"hello.ok","id":"` + id + `","body":{"hostId":"h","sessions":[],"serverTime":"2026-12-20T03:10:00Z","limits":{}}}`, wantErr: ErrInvalidMessage},
+		{name: "local answer cancel without via", raw: `{"action":"agent","v":1,"type":"request.cancel","id":"` + id + `","sessionId":"s","body":{"requestId":"r","reason":"answered_locally"}}`, wantErr: ErrInvalidMessage},
+		{name: "cancel with an unknown reason", raw: `{"action":"agent","v":1,"type":"request.cancel","id":"` + id + `","sessionId":"s","body":{"requestId":"r","reason":"bored"}}`, wantErr: ErrInvalidMessage},
+		{name: "cancel ack without a request", raw: `{"action":"agent","v":1,"type":"request.cancel.ack","id":"` + id + `","body":{"sessionId":"s"}}`, wantErr: ErrInvalidMessage},
+		{name: "valid not needed cancel", raw: `{"action":"agent","v":1,"type":"request.cancel","id":"` + id + `","sessionId":"s","body":{"requestId":"r","reason":"not_needed"}}`, wantErr: nil},
+		{name: "answer from an unknown client", raw: `{"action":"agent","v":1,"type":"answer","id":"` + id + `","body":{"sessionId":"s","requestId":"r","actionItemId":"a","answer":{"optionId":"x"},"by":"u","via":"fax"}}`, wantErr: ErrInvalidMessage},
+		{name: "interactive port stream", raw: `{"action":"agent","v":1,"type":"stream.open","id":"` + id + `","body":{"sessionId":"s","streamId":"x","kind":"port","target":"3000","interactive":true,"actor":{"userId":"u"}}}`, wantErr: ErrInvalidMessage},
+		{name: "port stream on port 0", raw: `{"action":"agent","v":1,"type":"stream.open","id":"` + id + `","body":{"sessionId":"s","streamId":"x","kind":"port","target":"0","interactive":false,"actor":{"userId":"u"}}}`, wantErr: ErrInvalidMessage},
+		{name: "session open with an unknown origin", raw: `{"action":"agent","v":1,"type":"session.open","id":"` + id + `","body":{"localId":"l","backend":"codex","mode":"coding","tokenSource":"customer","origin":{"kind":"email"}}}`, wantErr: ErrInvalidMessage},
+		{name: "message over the size limit", raw: `{"action":"agent","v":1,"type":"error","id":"` + id + `","body":{"code":"x","message":"` + strings.Repeat("a", MaxMessageBytes) + `"}}`, wantErr: ErrTooLarge},
+		{name: "valid heartbeat", raw: `{"action":"agent","v":1,"type":"heartbeat","id":"` + id + `","body":{"sessions":[{"sessionId":"s","status":"running"}]}}`, wantErr: nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, err := DecodeEnvelope([]byte(tt.raw))
+			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+}
+
+func TestDecodeStreamFrameRefusesBrokenFrames(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		wantErr error
+	}{
+		{name: "unknown frame type", raw: `{"action":"stream","type":"seek","streamId":"x"}`, wantErr: ErrUnknownType},
+		{name: "data frame without data", raw: `{"action":"stream","type":"data","streamId":"x","seq":1}`, wantErr: ErrInvalidMessage},
+		{name: "resize without rows", raw: `{"action":"stream","type":"resize","streamId":"x","cols":80}`, wantErr: ErrInvalidMessage},
+		{name: "frame without a stream", raw: `{"action":"stream","type":"join"}`, wantErr: ErrInvalidMessage},
+		{name: "viewer frame with an empty actor", raw: `{"action":"stream","type":"input","streamId":"x","data":"bHMK","actor":{"userId":""}}`, wantErr: ErrInvalidMessage},
+		{name: "valid join", raw: `{"action":"stream","type":"join","streamId":"x"}`, wantErr: nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := DecodeStreamFrame([]byte(tt.raw))
+			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+}
+
+func TestIsULID(t *testing.T) {
+	tests := []struct {
+		id   string
+		want bool
+	}{
+		{id: "01JFQ3Z8K4M2N6P7R9S0T1V2W3", want: true},
+		{id: "81JFQ3Z8K4M2N6P7R9S0T1V2W3", want: false},
+		{id: "01JFQ3Z8K4M2N6P7R9S0T1V2WI", want: false},
+		{id: "01jfq3z8k4m2n6p7r9s0t1v2w3", want: false},
+		{id: "01JFQ3Z8K4M2N6P7R9S0T1V2W", want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.id, func(t *testing.T) {
+			require.Equal(t, tt.want, IsULID(tt.id))
+		})
+	}
+}
+
+func TestGoldenTokenRepliesValidate(t *testing.T) {
+	tests := []struct {
+		fixture string
+		reply   interface{ Validate() error }
+	}{
+		{fixture: "host-token", reply: &HostToken{}},
+		{fixture: "link-token", reply: &LinkToken{}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.fixture, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("testdata", tt.fixture+".json"))
+			require.NoError(t, err)
+
+			require.NoError(t, json.Unmarshal(raw, tt.reply))
+			require.ErrorIs(t, tt.reply.Validate(), nil)
+			encoded, err := json.Marshal(tt.reply)
+			require.NoError(t, err)
+			require.JSONEq(t, string(raw), string(encoded))
+		})
+	}
+}
+
+func TestTokenRepliesRefuseMissingFields(t *testing.T) {
+	expires := time.Date(2027, 1, 19, 3, 10, 0, 0, time.UTC)
+	tests := []struct {
+		name    string
+		reply   interface{ Validate() error }
+		wantErr error
+	}{
+		{name: "host token without an owner", reply: HostToken{HostID: "h", HostToken: "t", ExpiresAt: expires, Kind: HostLaptop}, wantErr: ErrInvalidMessage},
+		{name: "host token of a sandbox", reply: HostToken{HostID: "h", HostToken: "t", ExpiresAt: expires, Kind: HostSandbox, OwnerUserID: "u"}, wantErr: ErrInvalidMessage},
+		{name: "server host token", reply: HostToken{HostID: "h", HostToken: "t", ExpiresAt: expires, Kind: HostServer, OwnerUserID: "u"}, wantErr: nil},
+		{name: "link token without a tenant", reply: LinkToken{Token: "t", ExpiresAt: expires}, wantErr: ErrInvalidMessage},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.ErrorIs(t, tt.reply.Validate(), tt.wantErr)
+		})
+	}
+}
+
+func TestCommandExpired(t *testing.T) {
+	issued := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)
 	tests := []struct {
 		name string
-		msg  Validator
+		now  time.Time
+		want bool
 	}{
-		{"hello wrong protocol", Hello{Protocol: "nullify-daemon/1", Host: HostInfo{Hostname: "h", Platform: "p"}}},
-		{"hello session without epoch", Hello{Protocol: Protocol, Host: HostInfo{Hostname: "h", Platform: "p"}, Sessions: []SessionCursor{{SessionID: "s"}}}},
-		{"events over item cap", Events{Epoch: "e", FromSeq: 1, Items: make([]EventItem, MaxEventItems+1)}},
-		{"events out of order", Events{Epoch: "e", FromSeq: 2, Items: []EventItem{{Seq: 2, Type: ItemStatus, Payload: json.RawMessage(`{}`)}, {Seq: 2, Type: ItemStatus, Payload: json.RawMessage(`{}`)}}}},
-		{"events fromSeq mismatch", Events{Epoch: "e", FromSeq: 1, Items: []EventItem{{Seq: 2, Type: ItemStatus, Payload: json.RawMessage(`{}`)}}}},
-		{"events unknown item", Events{Epoch: "e", FromSeq: 1, Items: []EventItem{{Seq: 1, Type: "stdout", Payload: json.RawMessage(`{}`)}}}},
-		{"request choice without options", Request{RequestID: "r", Kind: RequestQuestion, Title: "t", AnswerType: AnswerSingle}},
-		{"request two owners", Request{RequestID: "r", Kind: RequestPermission, Title: "t", AnswerType: AnswerApproveDeny, Owner: &Owner{UserID: "u", TeamID: "t"}}},
-		{"cancel local without via", RequestCancel{RequestID: "r", Reason: CancelAnsweredLocally}},
-		{"ack ok with error", CommandAck{ControlID: "c", SessionID: "s", OK: true, Error: AckFailed}},
-		{"status unknown", SessionStatus{Status: "awaiting_approval"}},
-		{"hello.ok bad sync level", HelloOK{HostID: "h", Limits: Limits{SyncLevel: "everything"}}},
-		{"command without actor", Command{SessionID: "s", ControlID: "c", Kind: CommandPause}},
-		{"command empty message", Command{SessionID: "s", ControlID: "c", Kind: CommandMessage, Actor: Actor{UserID: "u"}}},
-		{"answer empty", Answer{SessionID: "s", RequestID: "r", By: "u", Via: "web"}},
-		{"start without cwd", SessionStart{SessionID: "s", ControlID: "c", Backend: "codex", Actor: Actor{UserID: "u"}}},
-		{"interactive port", StreamOpen{SessionID: "s", StreamID: "x", Kind: OpenPort, Interactive: true, Actor: Actor{UserID: "u"}}},
-		{"stream resize without size", StreamFrame{Action: ActionStream, Type: StreamResize, StreamID: "x"}},
+		{name: "just issued", now: issued, want: false},
+		{name: "at the expiry", now: issued.Add(CommandExpiry), want: false},
+		{name: "past the expiry", now: issued.Add(CommandExpiry + time.Second), want: true},
 	}
+
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.ErrorIs(t, tt.msg.Validate(), ErrInvalid)
-		})
-	}
-}
-
-func TestEncodeRefusesOversizedMessages(t *testing.T) {
-	big := strings.Repeat("x", MaxMessageBytes)
-	tests := []struct {
-		name   string
-		encode func() ([]byte, error)
-		want   error
-	}{
-		{"small envelope", func() ([]byte, error) {
-			return Envelope{Action: ActionAgent, V: Version, Type: TypeHeartbeat, ID: "1"}.Encode()
-		}, nil},
-		{"envelope over cap", func() ([]byte, error) {
-			return Envelope{Action: ActionAgent, V: Version, Type: TypeHeartbeat, ID: big}.Encode()
-		}, ErrTooLarge},
-		{"stream frame over cap", func() ([]byte, error) {
-			return StreamFrame{Action: ActionStream, Type: StreamData, StreamID: "s", Data: []byte(big)}.Encode()
-		}, ErrTooLarge},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := tt.encode()
-			require.ErrorIs(t, err, tt.want)
-		})
-	}
-}
-
-func TestCursorUsesStringEpochs(t *testing.T) {
-	tests := []struct {
-		in     string
-		want   Cursor
-		err    error
-		format string
-	}{
-		{"", Cursor{}, nil, ""},
-		{"01JFKX0000000000000000EPCH:42", Cursor{Epoch: "01JFKX0000000000000000EPCH", Seq: 42}, nil, "01JFKX0000000000000000EPCH:42"},
-		{"42", Cursor{}, ErrBadCursor, ""},
-		{"e:-1", Cursor{}, ErrBadCursor, ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.in, func(t *testing.T) {
-			got, err := ParseCursor(tt.in)
-			require.ErrorIs(t, err, tt.err)
-			require.Equal(t, tt.want, got)
-			require.Equal(t, tt.format, got.String())
+			require.Equal(t, tt.want, Command{IssuedAt: issued}.Expired(tt.now))
 		})
 	}
 }

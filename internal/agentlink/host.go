@@ -105,9 +105,9 @@ func stripUpdate(raw json.RawMessage) json.RawMessage {
 // stripItem applies metadata sync to one event item.
 func stripItem(it agentwire.EventItem) agentwire.EventItem {
 	switch it.Type {
-	case agentwire.ItemSessionUpdate:
+	case agentwire.EventSessionUpdate:
 		it.Payload = stripUpdate(it.Payload)
-	case agentwire.ItemError, agentwire.ItemDiffChanged:
+	case agentwire.EventError, agentwire.EventDiffChanged:
 		var keep struct {
 			Code  string `json:"code,omitempty"`
 			Files int    `json:"files,omitempty"`
@@ -122,6 +122,9 @@ func stripItem(it agentwire.EventItem) agentwire.EventItem {
 // request for metadata sync. The title names the tool only.
 func stripRequest(r agentwire.Request) agentwire.Request {
 	r.Question = r.Title
+	if r.Question == "" {
+		r.Question = r.Kind
+	}
 	r.ToolCall = nil
 	return r
 }

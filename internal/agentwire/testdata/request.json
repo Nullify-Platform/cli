@@ -1,1 +1,39 @@
-{"action":"agent","v":1,"type":"request","id":"01JFKX00000000000000000004","sessionId":"01JFKXSESSION0000000000001","body":{"requestId":"ch_abcde","kind":"permission","title":"Claude Code wants to run Bash","question":"Allow Bash: go test ./...?","answerType":"approve_deny","options":[{"id":"allow_once","label":"Allow once"},{"id":"reject_once","label":"Deny"}],"toolCall":{"tool_name":"Bash","input_preview":"go test ./..."}}}
+{
+  "action": "agent",
+  "v": 1,
+  "type": "request",
+  "id": "01JFQ3Z8K4M2N6P7R9S0T1V2W3",
+  "sessionId": "01JFQ3Y0A1B2C3D4E5F6G7H8J9",
+  "body": {
+    "requestId": "perm-9",
+    "kind": "permission",
+    "title": "Run the test suite",
+    "question": "Allow the agent to run go test ./internal/refunds/...?",
+    "answerType": "single_choice",
+    "options": [
+      {
+        "id": "allow_once",
+        "label": "Allow once"
+      },
+      {
+        "id": "allow_always",
+        "label": "Always allow"
+      },
+      {
+        "id": "reject_once",
+        "label": "Reject"
+      },
+      {
+        "id": "reject_always",
+        "label": "Always reject"
+      }
+    ],
+    "toolCall": {
+      "name": "Bash",
+      "input": {
+        "command": "go test ./internal/refunds/..."
+      }
+    },
+    "expiresAt": "2026-12-20T04:10:00Z"
+  }
+}

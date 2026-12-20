@@ -1,1 +1,25 @@
-{"action":"agent","v":1,"type":"session.start","id":"01JFKX00000000000000000016","sessionId":"01JFKXSESSION0000000000002","body":{"sessionId":"01JFKXSESSION0000000000002","controlId":"01JFKXCTRL0000000000000002","backend":"codex","mode":"coding","cwd":"/srv/work/api","prompt":"fix the flaky test","origin":{"kind":"slack","id":"T1:C1:1734663600.000100"},"tokenSource":"customer","actor":{"userId":"usr_owner"}}}
+{
+  "action": "agent",
+  "v": 1,
+  "type": "session.start",
+  "id": "01JFQ3Z8K4M2N6P7R9S0T1V2W3",
+  "body": {
+    "sessionId": "01JFQ3Y0A1B2C3D4E5F6G7H8J9",
+    "backend": "codex",
+    "mode": "security",
+    "cwd": "/srv/checkouts/payments",
+    "repo": {
+      "name": "acme/payments",
+      "branch": "main"
+    },
+    "title": "Review the refund endpoint",
+    "prompt": "Check the refund endpoint for authorization gaps.",
+    "tokenSource": "customer",
+    "origin": {
+      "kind": "api"
+    },
+    "actor": {
+      "userId": "user-42"
+    }
+  }
+}

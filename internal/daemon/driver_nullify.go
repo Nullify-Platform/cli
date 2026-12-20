@@ -8,6 +8,7 @@ import (
 
 	"github.com/oklog/ulid/v2"
 
+	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
 	"github.com/nullify-platform/cli/internal/chat"
 )
@@ -215,15 +216,15 @@ func (d *nullifyDriver) pendingAction(fr chat.PendingActionFrame) {
 		Title:      "Nullify wants to " + strings.ToLower(nullifyToolTitle(fr.DisplayName, fr.ToolName)),
 		Question:   question,
 		AnswerType: agentwire.AnswerApproveDeny,
-		Options: []agentwire.Option{
-			{ID: agentwire.OptionAllowOnce, Label: "Approve"},
-			{ID: agentwire.OptionRejectOnce, Label: "Deny"},
+		Options: []agentwire.RequestOption{
+			{ID: agentlink.OptionAllowOnce, Label: "Approve"},
+			{ID: agentlink.OptionRejectOnce, Label: "Deny"},
 		},
 		ToolCall: mustJSON(map[string]any{"toolName": fr.ToolName, "params": fr.Params}),
-	}, func(ctx context.Context, value agentwire.AnswerValue) error {
+	}, func(ctx context.Context, value agentlink.AnswerValue) error {
 		decide := map[string]func(context.Context, string) error{
-			agentwire.OptionAllowOnce:  d.agent.Approve,
-			agentwire.OptionRejectOnce: d.agent.Deny,
+			agentlink.OptionAllowOnce:  d.agent.Approve,
+			agentlink.OptionRejectOnce: d.agent.Deny,
 		}[value.OptionID]
 		if decide == nil {
 			return fmt.Errorf("%w: the Nullify agent does not offer %q", ErrInvalidAction, value.OptionID)

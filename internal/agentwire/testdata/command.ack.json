@@ -1,1 +1,12 @@
-{"action":"agent","v":1,"type":"command.ack","id":"01JFKX00000000000000000007","sessionId":"01JFKXSESSION0000000000001","body":{"controlId":"01JFKXCTRL0000000000000001","sessionId":"01JFKXSESSION0000000000001","ok":false,"error":"unauthorized"}}
+{
+  "action": "agent",
+  "v": 1,
+  "type": "command.ack",
+  "id": "01JFQ3Z8K4M2N6P7R9S0T1V2W3",
+  "body": {
+    "controlId": "01JFQ40000000000000000CTRL",
+    "sessionId": "01JFQ3Y0A1B2C3D4E5F6G7H8J9",
+    "ok": false,
+    "error": "expired"
+  }
+}

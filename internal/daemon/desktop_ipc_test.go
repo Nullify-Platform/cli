@@ -125,7 +125,7 @@ func TestDesktopIPCServesAgentRoutes(t *testing.T) {
 	created := time.Date(2026, 12, 20, 1, 2, 3, 0, time.UTC)
 	infos := []SessionInfo{{
 		ID: "work-1", Name: "work-1", Agent: "claude-code", Status: StatusWaitingApproval, WorkDir: "/work/app", RemoteID: "remote-1", OriginKind: "cli",
-		Requests:  []PendingRequest{{Request: agentwire.Request{RequestID: "r1", Kind: agentwire.RequestPermission, Title: "Bash", AnswerType: agentwire.AnswerSingle}, CreatedAt: created}},
+		Requests:  []PendingRequest{{Request: agentwire.Request{RequestID: "r1", Kind: agentwire.RequestPermission, Title: "Bash", AnswerType: agentwire.AnswerSingleChoice}, CreatedAt: created}},
 		CreatedAt: created, UpdatedAt: created,
 	}}
 	status := AgentStatusResponse{Enrolled: true, Enrolments: []EnrolmentView{{Instance: "acme.nullify.ai", HostID: "host-1", Kind: "laptop", ExpiresAt: created}}, Links: []agentlink.State{{Phase: agentlink.PhaseConnected, Instance: "acme.nullify.ai", HostID: "host-1", Kind: "laptop"}}}

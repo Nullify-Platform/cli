@@ -113,14 +113,14 @@ func (m *streamMux) open(ctx context.Context, o agentwire.StreamOpen) {
 
 func (m *streamMux) source(ctx context.Context, local string, o agentwire.StreamOpen, emit func([]byte)) (StreamSource, error) {
 	switch o.Kind {
-	case agentwire.OpenPTY:
+	case agentwire.StreamPTY:
 		return m.c.l.opts.Local.OpenPTY(ctx, local, emit)
-	case agentwire.OpenCDP:
+	case agentwire.StreamCDP:
 		if m.c.l.opts.CDP == nil {
 			return nil, ErrNoBrowser
 		}
 		return m.c.l.opts.CDP.Open(ctx, o.Target, o.Interactive, emit)
-	case agentwire.OpenPort:
+	case agentwire.StreamPort:
 		port, err := strconv.Atoi(o.Target)
 		if err != nil || port < 1 || port > 65535 {
 			return nil, errBadPort
@@ -143,9 +143,9 @@ func (m *streamMux) handle(f agentwire.StreamFrame) {
 		return
 	}
 	switch f.Type {
-	case agentwire.StreamClose:
+	case agentwire.StreamFrameClose:
 		st.stop(closeByViewer)
-	case agentwire.StreamInput, agentwire.StreamResize:
+	case agentwire.StreamFrameInput, agentwire.StreamFrameResize:
 		actor := agentwire.Actor{}
 		if f.Actor != nil {
 			actor = *f.Actor
@@ -156,7 +156,7 @@ func (m *streamMux) handle(f agentwire.StreamFrame) {
 		}
 		st.touch()
 		var err error
-		if f.Type == agentwire.StreamInput {
+		if f.Type == agentwire.StreamFrameInput {
 			err = st.src.Input(actor, f.Data)
 		} else {
 			err = st.src.Resize(f.Cols, f.Rows)
@@ -180,7 +180,7 @@ func (m *streamMux) closeAll() {
 }
 
 func (m *streamMux) closeFrame(ctx context.Context, id, reason string) {
-	raw, err := agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamClose, StreamID: id, Reason: reason}.Encode()
+	raw, err := encodeFrame(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: id, Reason: reason})
 	if err != nil {
 		return
 	}
@@ -213,16 +213,16 @@ func (st *stream) pump(ctx context.Context) {
 			return
 		case frame = <-st.chunks:
 		}
-		if st.kind == agentwire.OpenPTY {
+		if st.kind == agentwire.StreamPTY {
 			frame = st.coalesce(frame)
-		} else if len(frame) > agentwire.MaxCDPFrameBytes {
+		} else if len(frame) > MaxCDPFrameBytes {
 			continue
 		}
 		if !sleep(ctx, limit.take(len(frame))) {
 			return
 		}
 		st.seq++
-		raw, err := agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamData, StreamID: st.id, Seq: st.seq, Data: frame}.Encode()
+		raw, err := encodeFrame(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameData, StreamID: st.id, Seq: st.seq, Data: frame})
 		if err != nil {
 			st.mux.c.l.logf("agent link: encode stream frame: %v", err)
 			continue

@@ -44,8 +44,8 @@ func TestLinkHostStartsSessionsOnlyUnderAllowedRoots(t *testing.T) {
 		wantCode     string
 		wantSessions int
 	}{
-		{name: "no allowed roots by default", roots: nil, cwd: repo, wantCode: agentwire.AckRootRefused, wantSessions: 0},
-		{name: "folder outside the roots", roots: []string{filepath.Join(work, "other")}, cwd: repo, wantCode: agentwire.AckRootRefused, wantSessions: 0},
+		{name: "no allowed roots by default", roots: nil, cwd: repo, wantCode: agentlink.AckRootRefused, wantSessions: 0},
+		{name: "folder outside the roots", roots: []string{filepath.Join(work, "other")}, cwd: repo, wantCode: agentlink.AckRootRefused, wantSessions: 0},
 		{name: "folder under a root", roots: []string{work}, cwd: repo, wantCode: "", wantSessions: 1},
 	}
 	for _, tc := range tests {
@@ -55,7 +55,7 @@ func TestLinkHostStartsSessionsOnlyUnderAllowedRoots(t *testing.T) {
 			t.Setenv("SHELL", "/bin/cat")
 
 			_, code := host.Start(context.Background(), agentwire.SessionStart{
-				SessionID: "01JFKSESSION0000000000000A", ControlID: "c1", Backend: "shell", Mode: "coding", Cwd: tc.cwd,
+				SessionID: "01JFKSESSION0000000000000A", Backend: "shell", Mode: "coding", Cwd: tc.cwd,
 				Origin: agentwire.Origin{Kind: "web", ID: "u1"}, TokenSource: agentwire.TokenSourceCustomer, Actor: agentwire.Actor{UserID: "u1"},
 			})
 			require.Equal(t, tc.wantCode, code)
@@ -65,25 +65,25 @@ func TestLinkHostStartsSessionsOnlyUnderAllowedRoots(t *testing.T) {
 }
 
 func TestLinkHostClosesRequestsByWhoAnswered(t *testing.T) {
-	allow := agentwire.AnswerValue{OptionID: agentwire.OptionAllowOnce}
+	allow := agentlink.AnswerValue{OptionID: agentlink.OptionAllowOnce}
 	tests := []struct {
 		name        string
 		via         string
 		wantCancels []agentwire.RequestCancel
-		wantAnswers []agentwire.AnswerValue
+		wantAnswers []agentlink.AnswerValue
 	}{
-		{name: "answer from the web", via: "web", wantCancels: []agentwire.RequestCancel{}, wantAnswers: []agentwire.AnswerValue{allow}},
-		{name: "answer at the terminal", via: agentwire.ViaHost, wantCancels: []agentwire.RequestCancel{{RequestID: "r1", Reason: agentwire.CancelAnsweredLocally, Via: agentwire.ViaHost, Answer: &allow}}, wantAnswers: []agentwire.AnswerValue{allow}},
+		{name: "answer from the web", via: "web", wantCancels: []agentwire.RequestCancel{}, wantAnswers: []agentlink.AnswerValue{allow}},
+		{name: "answer at the terminal", via: agentwire.ViaHost, wantCancels: []agentwire.RequestCancel{{RequestID: "r1", Reason: agentwire.CancelAnsweredLocally, Via: agentwire.ViaHost, Answer: allow.RawAnswer()}}, wantAnswers: []agentlink.AnswerValue{allow}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, host, _ := newLinkTestServer(t)
 			sess := startWaitingSession(t, srv, "work-1")
 			var mu sync.Mutex
-			answers := []agentwire.AnswerValue{}
-			srv.raiseRequest(sess, agentwire.Request{RequestID: "r1", Kind: agentwire.RequestPermission, Title: "Bash", Question: "Run make test?", AnswerType: agentwire.AnswerSingle,
-				Options: []agentwire.Option{{ID: agentwire.OptionAllowOnce, Label: "Allow"}, {ID: agentwire.OptionRejectOnce, Label: "Deny"}}},
-				func(_ context.Context, v agentwire.AnswerValue) error {
+			answers := []agentlink.AnswerValue{}
+			srv.raiseRequest(sess, agentwire.Request{RequestID: "r1", Kind: agentwire.RequestPermission, Title: "Bash", Question: "Run make test?", AnswerType: agentwire.AnswerSingleChoice,
+				Options: []agentwire.RequestOption{{ID: agentlink.OptionAllowOnce, Label: "Allow"}, {ID: agentlink.OptionRejectOnce, Label: "Deny"}}},
+				func(_ context.Context, v agentlink.AnswerValue) error {
 					mu.Lock()
 					defer mu.Unlock()
 					answers = append(answers, v)
@@ -95,8 +95,8 @@ func TestLinkHostClosesRequestsByWhoAnswered(t *testing.T) {
 			require.Equal(t, "r1", waiting[0].Requests[0].RequestID)
 			require.Equal(t, StatusWaitingApproval, srv.ListSessions()[0].Status)
 
-			require.ErrorIs(t, host.Answer(context.Background(), "work-1", agentwire.Answer{SessionID: "remote-1", RequestID: "r1", Answer: allow, Via: tc.via, By: "u1"}), nil)
-			require.ErrorIs(t, host.Answer(context.Background(), "work-1", agentwire.Answer{SessionID: "remote-1", RequestID: "r1", Answer: allow, Via: tc.via, By: "u2"}), ErrInvalidAction)
+			require.ErrorIs(t, host.Answer(context.Background(), "work-1", agentwire.Answer{SessionID: "remote-1", RequestID: "r1", Answer: allow.RawAnswer(), Via: tc.via, By: "u1"}), nil)
+			require.ErrorIs(t, host.Answer(context.Background(), "work-1", agentwire.Answer{SessionID: "remote-1", RequestID: "r1", Answer: allow.RawAnswer(), Via: tc.via, By: "u2"}), ErrInvalidAction)
 
 			info := srv.ListSessions()[0]
 			require.Equal(t, StatusRunning, info.Status)
@@ -120,7 +120,7 @@ func TestLinkHostCommandsRespectTakeover(t *testing.T) {
 		{
 			name:  "message after a takeover by someone else",
 			steps: []agentwire.Command{{Kind: agentwire.CommandTakeover, Actor: owner}, {Kind: agentwire.CommandMessage, Text: "hi", Actor: other}},
-			want:  []string{"", agentwire.AckTakenOver},
+			want:  []string{"", agentlink.AckTakenOver},
 		},
 		{
 			name:  "controller sends a message",

@@ -71,7 +71,7 @@ func (h *LinkHost) Sessions() []agentlink.Session {
 			continue
 		}
 		info := sess.journal.Info()
-		acked, _ := agentwire.ParseCursor(info.LinkAcked)
+		acked := info.LinkAcked
 		last := int64(sess.acp.Info().LastSeq)
 		if !isActiveStatus(info.Status) && (info.RemoteID == "" || acked.Seq >= last) && len(info.OutboundCancels) == 0 {
 			continue
@@ -172,9 +172,8 @@ func (h *LinkHost) Denied(localID, reason, message string) error {
 // Acked records the committed cursor of a session when it moves forward.
 func (h *LinkHost) Acked(localID string, c agentwire.Cursor) error {
 	return h.update(localID, func(si *SessionInfo) {
-		prev, _ := agentwire.ParseCursor(si.LinkAcked)
-		if c.Seq >= prev.Seq {
-			si.LinkAcked = c.String()
+		if c.Seq >= si.LinkAcked.Seq {
+			si.LinkAcked = c
 		}
 	})
 }
@@ -191,13 +190,13 @@ func (h *LinkHost) CancelSent(localID, requestID string) error {
 func (h *LinkHost) Command(_ context.Context, localID string, cmd agentwire.Command) string {
 	sess, err := h.s.lookupSession(localID)
 	if err != nil {
-		return agentwire.AckNotFound
+		return agentlink.AckNotFound
 	}
 	info := sess.journal.Info()
 	switch cmd.Kind {
 	case agentwire.CommandMessage:
 		if info.Controller != "" && info.Controller != cmd.Actor.UserID {
-			return agentwire.AckTakenOver
+			return agentlink.AckTakenOver
 		}
 		err = h.s.SendInput(localID, cmd.Text)
 	case agentwire.CommandPause:
@@ -211,11 +210,11 @@ func (h *LinkHost) Command(_ context.Context, localID string, cmd agentwire.Comm
 	case agentwire.CommandRelease:
 		err = h.setController(sess, "", "released to the agent")
 	default:
-		return agentwire.AckUnsupported
+		return agentlink.AckUnsupported
 	}
 	if err != nil {
 		h.s.logf("command %s on %s: %v", cmd.Kind, localID, err)
-		return agentwire.AckFailed
+		return agentlink.AckFailed
 	}
 	return ""
 }
@@ -230,7 +229,11 @@ func (h *LinkHost) setController(sess *managedSession, userID, note string) erro
 
 // Answer gives a remote answer to the backend of a session.
 func (h *LinkHost) Answer(ctx context.Context, localID string, a agentwire.Answer) error {
-	return h.s.AnswerRequest(ctx, localID, a.RequestID, a.Answer, a.Via, a.By)
+	value, err := agentlink.ParseAnswer(a.Answer)
+	if err != nil {
+		return err
+	}
+	return h.s.AnswerRequest(ctx, localID, a.RequestID, value, a.Via, a.By)
 }
 
 // Start starts a session that Nullify asked for. It runs only in a directory
@@ -244,10 +247,10 @@ func (h *LinkHost) Start(_ context.Context, st agentwire.SessionStart) (string, 
 	cfg, err := h.store.LoadConfig()
 	if err != nil {
 		h.s.logf("session start %s: %v", st.SessionID, err)
-		return "", agentwire.AckFailed
+		return "", agentlink.AckFailed
 	}
 	if !agentlink.RootAllowed(cfg.AllowedRoots, st.Cwd) {
-		return "", agentwire.AckRootRefused
+		return "", agentlink.AckRootRefused
 	}
 	id := "nl-" + strings.ToLower(st.SessionID)
 	if !ValidSessionID(id) {
@@ -268,7 +271,7 @@ func (h *LinkHost) Start(_ context.Context, st agentwire.SessionStart) (string, 
 	})
 	if err != nil {
 		h.s.logf("session start %s: %v", st.SessionID, err)
-		return "", agentwire.AckFailed
+		return "", agentlink.AckFailed
 	}
 	return info.ID, ""
 }

@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/nullify-platform/cli/internal/agentwire"
+	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/chat"
 )
 
@@ -82,7 +82,7 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 		{
 			name:   "pending action asks and the approve answer approves it",
 			frames: []string{"pending_action"},
-			answer: agentwire.OptionAllowOnce,
+			answer: agentlink.OptionAllowOnce,
 			wantEvents: []string{
 				"user_message_chunk hello",
 				"ask nx_act-1 Nullify wants to create ticket: Open a Jira ticket for the SQL injection (severity: medium) [allow_once,reject_once]",
@@ -92,7 +92,7 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 		{
 			name:   "pending action denied",
 			frames: []string{"pending_action"},
-			answer: agentwire.OptionRejectOnce,
+			answer: agentlink.OptionRejectOnce,
 			wantEvents: []string{
 				"user_message_chunk hello",
 				"ask nx_act-1 Nullify wants to create ticket: Open a Jira ticket for the SQL injection (severity: medium) [allow_once,reject_once]",

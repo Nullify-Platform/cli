@@ -369,8 +369,8 @@ type SessionInfo struct {
 	// Controller is the user who took over the session; empty when the
 	// agent drives it.
 	Controller string `json:"controller,omitempty"`
-	// LinkAcked is the last ACP event that Nullify committed, "<epoch>:<seq>".
-	LinkAcked string `json:"linkAcked,omitempty"`
+	// LinkAcked is the last ACP event that Nullify committed.
+	LinkAcked agentwire.Cursor `json:"linkAcked,omitzero"`
 	// LinkDenied is the reason Nullify refused to record the session.
 	LinkDenied string `json:"linkDenied,omitempty"`
 	// OutboundCancels are request cancels that the agent link has not sent.

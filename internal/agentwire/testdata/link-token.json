@@ -1,0 +1,5 @@
+{
+  "token": "eyJhbGciOiJFUzI1NiJ9.example.sig",
+  "expiresAt": "2026-12-20T03:20:00Z",
+  "tenantId": "GitHub-123456"
+}

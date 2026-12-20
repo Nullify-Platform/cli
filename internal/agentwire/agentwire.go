@@ -1,90 +1,88 @@
-// Written from the agent platform contract (docs/architecture/agent-platform.md section 4.4 at nullify
-// 6f7f2d9aff0). make fetch-agentwire replaces this file with hyperdrive/pkg/lib/agentwire. DO NOT EDIT.
+// Copied from nullify hyperdrive/pkg/lib/agentwire at 0e3937f0161 by make fetch-agentwire. DO NOT EDIT.
 
-// Package agentwire holds the messages of the agent link (protocol
-// nullify-agentlink/1) between a host and Nullify, and the ACP session updates
-// that the messages carry. It uses only the standard library.
+// Package agentwire holds the wire types of the Nullify agent link: the
+// messages a host (a CLI daemon on a laptop or server, or a sandbox relay)
+// and Nullify send over the broadcast WebSocket, the ACP session updates the
+// events carry, and the stream frames of the terminal and browser viewers.
+//
+// The package uses only the standard library. The public CLI repository keeps
+// a verbatim copy in internal/agentwire (make fetch-agentwire), and both
+// repositories test the same golden fixtures in testdata. The ACP types in
+// acp.go are a copy of cmd/cli/internal/remoteagent/wire/acp.go.
 package agentwire
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
 )
 
-// Protocol identifies the agent link protocol in hello.
+// Protocol is the agent link protocol a hello names.
 const Protocol = "nullify-agentlink/1"
 
-// Version is the envelope version.
+// Version is the envelope version this package writes and reads.
 const Version = 1
 
 // Envelope actions on the broadcast socket.
 const (
-	ActionAgent     = "agent"
-	ActionStream    = "stream"
-	ActionSubscribe = "subscribe"
-	ActionPing      = "ping"
+	ActionAgent  = "agent"
+	ActionStream = "stream"
 )
 
-// Host to server message types.
+// Limits of the agent link. API Gateway refuses WebSocket frames over 128 KB,
+// so every message stays under MaxMessageBytes.
 const (
-	TypeHello         = "hello"
-	TypeSessionOpen   = "session.open"
-	TypeEvents        = "events"
-	TypeRequest       = "request"
-	TypeRequestCancel = "request.cancel"
-	TypeHeartbeat     = "heartbeat"
-	TypeCommandAck    = "command.ack"
-	TypeSessionStatus = "session.status"
+	MaxMessageBytes        = 96 * 1024
+	MaxBatchItems          = 64
+	MaxUnackedItems        = 256
+	MaxUnackedBytes        = 1 << 20
+	MaxUpdateBytes         = 32 * 1024
+	MaxStreamDataBytes     = 64 * 1024
+	MaxStreamsPerSession   = 4
+	MaxStreamBytesPerSec   = 256 * 1024
+	HeartbeatInterval      = 20 * time.Second
+	StreamIdleTimeout      = 2 * time.Minute
+	CommandExpiry          = 10 * time.Minute
+	HostOnlineWindow       = 90 * time.Second
+	LinkTokenLifetime      = 10 * time.Minute
+	RevocationCheckMaxTime = 30 * time.Second
 )
 
-// Server to host message types. Replies come back on the calling connection;
-// the others are rows on the agent_host#<hostKey> topic.
+// Host kinds. A sandbox is a Nullify microVM or Kubernetes sandbox, nullify is
+// a run that Nullify hosts (such as a job), and cloud is a third-party cloud
+// agent.
 const (
-	TypeHelloOK       = "hello.ok"
-	TypeSessionOpened = "session.opened"
-	TypeSessionDenied = "session.denied"
-	TypeAck           = "ack"
-	TypeError         = "error"
-	TypeCommand       = "command"
-	TypeAnswer        = "answer"
-	TypeSessionStart  = "session.start"
-	TypeStreamOpen    = "stream.open"
+	HostSandbox = "sandbox"
+	HostLaptop  = "laptop"
+	HostServer  = "server"
+	HostPlugin  = "plugin"
+	HostNullify = "nullify"
+	HostCloud   = "cloud"
 )
 
-// Stream frame types.
+// HostKinds lists every host kind.
+var HostKinds = []string{HostSandbox, HostLaptop, HostServer, HostPlugin, HostNullify, HostCloud}
+
+// Origin kinds: what started a session.
 const (
-	StreamJoin   = "join"
-	StreamData   = "data"
-	StreamInput  = "input"
-	StreamResize = "resize"
-	StreamClose  = "close"
+	OriginOperatorChat  = "operator_chat"
+	OriginAPI           = "api"
+	OriginCLI           = "cli"
+	OriginDesktop       = "desktop"
+	OriginDaemon        = "daemon"
+	OriginSlack         = "slack"
+	OriginTeams         = "teams"
+	OriginJob           = "job"
+	OriginParentSession = "parent_session"
+	OriginPlugin        = "plugin"
 )
 
-// Event item types inside an events message.
-const (
-	ItemSessionUpdate = "session.update"
-	ItemStatus        = "status"
-	ItemUsage         = "usage"
-	ItemError         = "error"
-	ItemDiffChanged   = "diff.changed"
-)
+// OriginKinds lists every origin kind.
+var OriginKinds = []string{OriginOperatorChat, OriginAPI, OriginCLI, OriginDesktop, OriginDaemon, OriginSlack, OriginTeams, OriginJob, OriginParentSession, OriginPlugin}
 
-// Command kinds.
-const (
-	CommandMessage  = "message"
-	CommandAnswer   = "answer"
-	CommandPause    = "pause"
-	CommandResume   = "resume"
-	CommandCancel   = "cancel"
-	CommandTakeover = "takeover"
-	CommandRelease  = "release"
-)
-
-// Session status values.
+// Session statuses.
 const (
 	StatusQueued       = "queued"
 	StatusProvisioning = "provisioning"
@@ -97,6 +95,49 @@ const (
 	StatusTimedOut     = "timed_out"
 )
 
+// Statuses lists every session status.
+var Statuses = []string{StatusQueued, StatusProvisioning, StatusRunning, StatusPaused, StatusCompleted, StatusFailed, StatusStopped, StatusKilled, StatusTimedOut}
+
+// TerminalStatuses lists the statuses a session does not leave.
+var TerminalStatuses = []string{StatusCompleted, StatusFailed, StatusStopped, StatusKilled, StatusTimedOut}
+
+// IsTerminalStatus reports whether a session in status has ended.
+func IsTerminalStatus(status string) bool {
+	return slices.Contains(TerminalStatuses, status)
+}
+
+// Session modes.
+const (
+	ModeCoding   = "coding"
+	ModeSecurity = "security"
+)
+
+// Modes lists every session mode.
+var Modes = []string{ModeCoding, ModeSecurity}
+
+// Token sources: who pays for a session's model calls.
+const (
+	TokenSourceNullify  = "nullify"
+	TokenSourceCustomer = "customer"
+)
+
+// TokenSources lists every token source.
+var TokenSources = []string{TokenSourceNullify, TokenSourceCustomer}
+
+// Commands a person sends to a session.
+const (
+	CommandMessage  = "message"
+	CommandAnswer   = "answer"
+	CommandPause    = "pause"
+	CommandResume   = "resume"
+	CommandCancel   = "cancel"
+	CommandTakeover = "takeover"
+	CommandRelease  = "release"
+)
+
+// Commands lists every command kind.
+var Commands = []string{CommandMessage, CommandAnswer, CommandPause, CommandResume, CommandCancel, CommandTakeover, CommandRelease}
+
 // Request kinds.
 const (
 	RequestPermission = "permission"
@@ -104,256 +145,126 @@ const (
 	RequestPlan       = "plan"
 )
 
-// Answer types of a request.
+// RequestKinds lists every request kind.
+var RequestKinds = []string{RequestPermission, RequestQuestion, RequestPlan}
+
+// Answer types of a request. They are values of the action item answer_type.
 const (
-	AnswerApproveDeny = "approve_deny"
-	AnswerSingle      = "single_choice"
-	AnswerMulti       = "multi_choice"
-	AnswerFreeText    = "free_text"
-	AnswerYesNo       = "yes_no"
+	AnswerApproveDeny  = "approve_deny"
+	AnswerSingleChoice = "single_choice"
+	AnswerMultiChoice  = "multi_choice"
+	AnswerFreeText     = "free_text"
+	AnswerYesNo        = "yes_no"
 )
 
-// Permission request options.
+// AnswerTypes lists every answer type a request may use.
+var AnswerTypes = []string{AnswerApproveDeny, AnswerSingleChoice, AnswerMultiChoice, AnswerFreeText, AnswerYesNo}
+
+// Clients an answer can arrive from.
 const (
-	OptionAllowOnce    = "allow_once"
-	OptionAllowAlways  = "allow_always"
-	OptionRejectOnce   = "reject_once"
-	OptionRejectAlways = "reject_always"
+	ViaWeb     = "web"
+	ViaDesktop = "desktop"
+	ViaMobile  = "mobile"
+	ViaCLI     = "cli"
+	ViaSlack   = "slack"
+	ViaTeams   = "teams"
+	ViaEmail   = "email"
+	ViaHost    = "host"
 )
 
-// Open stream kinds.
-const (
-	OpenPTY  = "pty"
-	OpenPort = "port"
-	OpenCDP  = "cdp"
-)
+// Vias lists every client an answer can arrive from.
+var Vias = []string{ViaWeb, ViaDesktop, ViaMobile, ViaCLI, ViaSlack, ViaTeams, ViaEmail, ViaHost}
 
-// Token sources of a session.
-const (
-	TokenSourceNullify  = "nullify"
-	TokenSourceCustomer = "customer"
-)
-
-// Request cancel reasons.
-const (
-	CancelAnsweredLocally = "answered_locally"
-	CancelNotNeeded       = "not_needed"
-)
-
-// Answer channels. ViaHost marks an answer that the user gave at the host
-// terminal.
-const (
-	ViaHost = "host"
-	ViaCLI  = "cli"
-)
-
-// Sync levels. In SyncMetadata the host sends no transcript text.
+// Sync levels: how much of a session the host sends. In SyncMetadata the host
+// sends no transcript text.
 const (
 	SyncMetadata = "metadata"
 	SyncFull     = "full"
 )
 
-// Limits of the agent link.
+// SyncLevels lists every sync level.
+var SyncLevels = []string{SyncMetadata, SyncFull}
+
+// Reasons a host withdraws a request.
 const (
-	MaxMessageBytes      = 96 << 10
-	MaxEventItems        = 64
-	MaxUpdateBytes       = 32 << 10
-	MaxUnackedItems      = 256
-	MaxUnackedBytes      = 1 << 20
-	MaxStreamsPerSession = 4
-	MaxStreamBytesPerSec = 256 << 10
-	MaxCDPFrameBytes     = 48 << 10
-	MaxCDPFramesPerSec   = 5
-	CDPJPEGQuality       = 60
-	HeartbeatInterval    = 20 * time.Second
-	StreamIdleTimeout    = 2 * time.Minute
-	CommandMaxAge        = 10 * time.Minute
+	CancelAnsweredLocally = "answered_locally"
+	CancelNotNeeded       = "not_needed"
 )
 
-var (
-	// ErrInvalid marks a message that fails validation.
-	ErrInvalid = errors.New("invalid agent link message")
-	// ErrTooLarge marks a message over MaxMessageBytes.
-	ErrTooLarge = errors.New("agent link message too large")
-	// ErrBadCursor marks a cursor that is not "<epoch>:<seq>".
-	ErrBadCursor = errors.New("invalid agent link cursor")
+// CancelReasons lists every reason a host withdraws a request.
+var CancelReasons = []string{CancelAnsweredLocally, CancelNotNeeded}
+
+// Event item types in an events batch.
+const (
+	EventSessionUpdate = "session.update"
+	EventStatus        = "status"
+	EventUsage         = "usage"
+	EventError         = "error"
+	EventDiffChanged   = "diff.changed"
 )
 
-// Envelope is one agent link message. Stream frames use StreamFrame.
-type Envelope struct {
-	Action    string          `json:"action"`
-	V         int             `json:"v"`
-	Type      string          `json:"type"`
-	ID        string          `json:"id"`
-	SessionID string          `json:"sessionId,omitempty"`
-	Body      json.RawMessage `json:"body,omitempty"`
+// EventTypes lists every event item type.
+var EventTypes = []string{EventSessionUpdate, EventStatus, EventUsage, EventError, EventDiffChanged}
+
+// Stream kinds of a viewer stream. A port stream is a view-only preview: a
+// screencast of a host-side headless tab, not proxied HTTP.
+const (
+	StreamPTY  = "pty"
+	StreamPort = "port"
+	StreamCDP  = "cdp"
+)
+
+// StreamKinds lists every stream kind.
+var StreamKinds = []string{StreamPTY, StreamPort, StreamCDP}
+
+// Error codes of an error message.
+const (
+	ErrorCodeTooLarge     = "too_large"
+	ErrorCodeInvalid      = "invalid"
+	ErrorCodeUnauthorized = "unauthorized"
+	ErrorCodeExpired      = "expired"
+	ErrorCodeInternal     = "internal"
+)
+
+// ErrInvalidMessage is the error every validation failure wraps.
+var ErrInvalidMessage = errors.New("agentwire: invalid message")
+
+// ErrTooLarge is the error a message over a size limit wraps.
+var ErrTooLarge = fmt.Errorf("%w: too large", ErrInvalidMessage)
+
+// ErrUnknownType is the error a message of an unknown type wraps.
+var ErrUnknownType = fmt.Errorf("%w: unknown type", ErrInvalidMessage)
+
+func invalid(format string, args ...any) error {
+	return fmt.Errorf("%w: "+format, append([]any{ErrInvalidMessage}, args...)...)
 }
 
-// NewEnvelope builds an agent envelope for body after it validates body.
-func NewEnvelope(typ, id, sessionID string, body Validator) (Envelope, error) {
-	if body != nil {
-		if err := body.Validate(); err != nil {
-			return Envelope{}, fmt.Errorf("%s: %w", typ, err)
-		}
-	}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return Envelope{}, fmt.Errorf("encode %s: %w", typ, err)
-	}
-	return Envelope{Action: ActionAgent, V: Version, Type: typ, ID: id, SessionID: sessionID, Body: raw}, nil
-}
-
-// Validate checks the envelope fields.
-func (e Envelope) Validate() error {
-	switch {
-	case e.Action != ActionAgent:
-		return fmt.Errorf("%w: action %q", ErrInvalid, e.Action)
-	case e.V != Version:
-		return fmt.Errorf("%w: version %d", ErrInvalid, e.V)
-	case e.Type == "":
-		return fmt.Errorf("%w: no type", ErrInvalid)
+func requireField(name, value string) error {
+	if value == "" {
+		return invalid("%s is required", name)
 	}
 	return nil
 }
 
-// Encode marshals the envelope and refuses one over MaxMessageBytes.
-func (e Envelope) Encode() ([]byte, error) {
-	if err := e.Validate(); err != nil {
-		return nil, err
-	}
-	raw, err := json.Marshal(e)
-	if err != nil {
-		return nil, fmt.Errorf("encode envelope: %w", err)
-	}
-	if len(raw) > MaxMessageBytes {
-		return nil, fmt.Errorf("%w: %s is %d bytes", ErrTooLarge, e.Type, len(raw))
-	}
-	return raw, nil
-}
-
-// Validator is a message body that can check itself.
-type Validator interface {
-	Validate() error
-}
-
-// DecodeBody decodes the body of e into a T and validates it.
-func DecodeBody[T Validator](e Envelope) (T, error) {
-	var out T
-	if err := json.Unmarshal(e.Body, &out); err != nil {
-		return out, fmt.Errorf("%w: decode %s: %v", ErrInvalid, e.Type, err)
-	}
-	if err := out.Validate(); err != nil {
-		return out, fmt.Errorf("%s: %w", e.Type, err)
-	}
-	return out, nil
-}
-
-// StreamFrame is one frame of an open stream (action "stream").
-type StreamFrame struct {
-	Action   string `json:"action"`
-	Type     string `json:"type"`
-	StreamID string `json:"streamId"`
-	Seq      int64  `json:"seq,omitempty"`
-	Data     []byte `json:"data,omitempty"`
-	Cols     int    `json:"cols,omitempty"`
-	Rows     int    `json:"rows,omitempty"`
-	Reason   string `json:"reason,omitempty"`
-	Actor    *Actor `json:"actor,omitempty"`
-}
-
-// Validate checks the frame fields and size.
-func (f StreamFrame) Validate() error {
-	switch {
-	case f.Action != ActionStream:
-		return fmt.Errorf("%w: action %q", ErrInvalid, f.Action)
-	case f.StreamID == "":
-		return fmt.Errorf("%w: no streamId", ErrInvalid)
-	}
-	switch f.Type {
-	case StreamJoin, StreamClose:
-	case StreamData, StreamInput:
-		if len(f.Data) == 0 {
-			return fmt.Errorf("%w: %s frame has no data", ErrInvalid, f.Type)
-		}
-	case StreamResize:
-		if f.Cols <= 0 || f.Rows <= 0 {
-			return fmt.Errorf("%w: resize needs cols and rows", ErrInvalid)
-		}
-	default:
-		return fmt.Errorf("%w: stream type %q", ErrInvalid, f.Type)
+func requireOneOf(name, value string, allowed []string) error {
+	if !slices.Contains(allowed, value) {
+		return invalid("%s %q is not one of %v", name, value, allowed)
 	}
 	return nil
 }
 
-// Encode marshals the frame and refuses one over MaxMessageBytes.
-func (f StreamFrame) Encode() ([]byte, error) {
-	if err := f.Validate(); err != nil {
-		return nil, err
-	}
-	raw, err := json.Marshal(f)
-	if err != nil {
-		return nil, fmt.Errorf("encode stream frame: %w", err)
-	}
-	if len(raw) > MaxMessageBytes {
-		return nil, fmt.Errorf("%w: stream frame is %d bytes", ErrTooLarge, len(raw))
-	}
-	return raw, nil
-}
+const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
-// Push is one frame that the broadcast pusher sends for a topic row.
-type Push struct {
-	V      int             `json:"v"`
-	Type   string          `json:"type"`
-	Topic  string          `json:"topic"`
-	ID     string          `json:"id"`
-	Cursor string          `json:"cursor,omitempty"`
-	Data   json.RawMessage `json:"data"`
-}
-
-// Subscribe is the broadcast subscribe action. A host subscribes only to
-// agent_host#<hostKey>.
-type Subscribe struct {
-	Action  string `json:"action"`
-	RunKind string `json:"runKind"`
-	RunID   string `json:"runId"`
-	SinceID string `json:"sinceId,omitempty"`
-}
-
-// RunKindAgentHost is the run kind of the host topic.
-const RunKindAgentHost = "agent_host"
-
-// HostTopic returns the topic of a host key.
-func HostTopic(hostKey string) string {
-	return RunKindAgentHost + "#" + hostKey
-}
-
-// Cursor is a position in a session's event stream: the daemon epoch (a ULID
-// string) and the sequence number in that epoch.
-type Cursor struct {
-	Epoch string
-	Seq   int64
-}
-
-// String formats the cursor as "<epoch>:<seq>", or "" for the zero cursor.
-func (c Cursor) String() string {
-	if c.Epoch == "" && c.Seq == 0 {
-		return ""
+// IsULID reports whether s is a canonical ULID: 26 Crockford base32
+// characters whose first character is at most 7.
+func IsULID(s string) bool {
+	if len(s) != 26 || s[0] > '7' {
+		return false
 	}
-	return c.Epoch + ":" + strconv.FormatInt(c.Seq, 10)
-}
-
-// ParseCursor parses "<epoch>:<seq>". The empty string is the zero cursor.
-func ParseCursor(s string) (Cursor, error) {
-	if s == "" {
-		return Cursor{}, nil
+	for i := range len(s) {
+		if strings.IndexByte(crockford, s[i]) < 0 {
+			return false
+		}
 	}
-	i := strings.LastIndexByte(s, ':')
-	if i <= 0 {
-		return Cursor{}, fmt.Errorf("%w: %q", ErrBadCursor, s)
-	}
-	seq, err := strconv.ParseInt(s[i+1:], 10, 64)
-	if err != nil || seq < 0 {
-		return Cursor{}, fmt.Errorf("%w: %q", ErrBadCursor, s)
-	}
-	return Cursor{Epoch: s[:i], Seq: seq}, nil
+	return true
 }

@@ -1,1 +1,11 @@
-{"action":"agent","v":1,"type":"error","id":"01JFKX00000000000000000013","body":{"code":"too_large","message":"batch over 96 KB","refId":"01JFKX00000000000000000003"}}
+{
+  "action": "agent",
+  "v": 1,
+  "type": "error",
+  "id": "01JFQ3Z8K4M2N6P7R9S0T1V2W3",
+  "body": {
+    "code": "too_large",
+    "message": "the batch is over 96 KB",
+    "refId": "01JFQ3Z8K4M2N6P7R9S0T1V2W3"
+  }
+}

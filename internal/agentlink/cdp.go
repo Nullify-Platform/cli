@@ -35,7 +35,7 @@ const (
 	minJPEGQuality    = 20
 	minScreencastSide = 320
 	cdpCallTimeout    = 15 * time.Second
-	frameInterval     = time.Second / agentwire.MaxCDPFramesPerSec
+	frameInterval     = time.Second / MaxCDPFramesPerSec
 )
 
 // ChromeLauncher starts a headless Chromium with --remote-debugging-pipe for
@@ -142,7 +142,7 @@ type screencast struct {
 
 func startScreencast(ctx context.Context, r io.Reader, w io.Writer, url string, interactive bool, emit func([]byte), now func() time.Time) (*screencast, error) {
 	sc := &screencast{w: w, emit: emit, now: now, interactive: interactive, pending: map[int]chan cdpMessage{},
-		quality: agentwire.CDPJPEGQuality, width: screencastWidth, closed: make(chan struct{}), frames: make(chan cdpMessage, 4)}
+		quality: CDPJPEGQuality, width: screencastWidth, closed: make(chan struct{}), frames: make(chan cdpMessage, 4)}
 	go sc.read(r)
 	go sc.frameLoop()
 
@@ -305,7 +305,7 @@ func (sc *screencast) frame(m cdpMessage) {
 	now := sc.now()
 	sc.mu.Lock()
 	tooSoon := !sc.last.IsZero() && now.Sub(sc.last) < frameInterval
-	tooBig := len(jpeg) > agentwire.MaxCDPFrameBytes
+	tooBig := len(jpeg) > MaxCDPFrameBytes
 	if tooBig {
 		switch {
 		case sc.quality-10 >= minJPEGQuality:

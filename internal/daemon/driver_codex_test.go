@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
 )
 
@@ -102,13 +103,13 @@ func (r *recordedReport) Ask(req agentwire.Request, answer Answerer) {
 		ids = append(ids, o.ID)
 	}
 	r.add("ask " + req.RequestID + " " + req.Title + ": " + req.Question + " [" + strings.Join(ids, ",") + "]")
-	err := answer(context.Background(), agentwire.AnswerValue{OptionID: r.answer})
+	err := answer(context.Background(), agentlink.AnswerValue{OptionID: r.answer})
 	r.mu.Lock()
 	r.answerErr = append(r.answerErr, err)
 	r.mu.Unlock()
 }
 
-func (r *recordedReport) AnsweredAtHost(requestID string, _ agentwire.AnswerValue) {
+func (r *recordedReport) AnsweredAtHost(requestID string, _ agentlink.AnswerValue) {
 	r.add("host " + requestID)
 }
 
@@ -127,7 +128,7 @@ func TestCodexDriverReplaysRecordedTurn(t *testing.T) {
 			name:    "codex 0.179.0 runs a command and adds a file after two approvals",
 			fixture: "testdata/codex/turn-0.179.0.jsonl",
 			prompt:  "Run the shell command `touch made.txt`, then use apply_patch to add a file hello.txt containing the line hi. Then reply done. Do nothing else.",
-			answer:  agentwire.OptionAllowOnce,
+			answer:  agentlink.OptionAllowOnce,
 			wantEvents: []string{
 				"user_message_chunk Run the shell command `touch made.txt`, then use apply_patch to add a file hello.txt containing the line hi. Then reply done. Do nothing else.",
 				"agent_message_chunk I",
@@ -195,20 +196,20 @@ func TestCodexOptions(t *testing.T) {
 		{
 			name:          "recorded command decisions with an exec policy amendment and no decline",
 			available:     `["accept",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["touch","made.txt"]}},"cancel"]`,
-			wantOptions:   []string{agentwire.OptionAllowOnce, agentwire.OptionAllowAlways, agentwire.OptionRejectOnce},
-			wantDecisions: map[string]string{agentwire.OptionAllowOnce: `"accept"`, agentwire.OptionAllowAlways: `{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["touch","made.txt"]}}`, agentwire.OptionRejectOnce: `"cancel"`},
+			wantOptions:   []string{agentlink.OptionAllowOnce, agentlink.OptionAllowAlways, agentlink.OptionRejectOnce},
+			wantDecisions: map[string]string{agentlink.OptionAllowOnce: `"accept"`, agentlink.OptionAllowAlways: `{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["touch","made.txt"]}}`, agentlink.OptionRejectOnce: `"cancel"`},
 		},
 		{
 			name:          "file change with no listed decisions offers the protocol defaults",
 			available:     `[]`,
-			wantOptions:   []string{agentwire.OptionAllowOnce, agentwire.OptionAllowAlways, agentwire.OptionRejectOnce, agentwire.OptionRejectAlways},
-			wantDecisions: map[string]string{agentwire.OptionAllowOnce: `"accept"`, agentwire.OptionAllowAlways: `"acceptForSession"`, agentwire.OptionRejectOnce: `"decline"`, agentwire.OptionRejectAlways: `"cancel"`},
+			wantOptions:   []string{agentlink.OptionAllowOnce, agentlink.OptionAllowAlways, agentlink.OptionRejectOnce, agentlink.OptionRejectAlways},
+			wantDecisions: map[string]string{agentlink.OptionAllowOnce: `"accept"`, agentlink.OptionAllowAlways: `"acceptForSession"`, agentlink.OptionRejectOnce: `"decline"`, agentlink.OptionRejectAlways: `"cancel"`},
 		},
 		{
 			name:          "accept and decline only",
 			available:     `["accept","decline"]`,
-			wantOptions:   []string{agentwire.OptionAllowOnce, agentwire.OptionRejectOnce},
-			wantDecisions: map[string]string{agentwire.OptionAllowOnce: `"accept"`, agentwire.OptionRejectOnce: `"decline"`},
+			wantOptions:   []string{agentlink.OptionAllowOnce, agentlink.OptionRejectOnce},
+			wantDecisions: map[string]string{agentlink.OptionAllowOnce: `"accept"`, agentlink.OptionRejectOnce: `"decline"`},
 		},
 	}
 	for _, tt := range tests {

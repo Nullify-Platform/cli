@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/agentwire"
 	"github.com/nullify-platform/cli/internal/instance"
 )
 
@@ -62,27 +63,16 @@ type HostDetails struct {
 
 // HostToken is the reply of enroll, redeem and renew. Nullify returns the
 // token once.
-type HostToken struct {
-	HostID      string    `json:"hostId"`
-	HostToken   string    `json:"hostToken"`
-	ExpiresAt   time.Time `json:"expiresAt"`
-	Kind        string    `json:"kind,omitempty"`
-	OwnerUserID string    `json:"ownerUserId,omitempty"`
-	TenantID    string    `json:"tenantId,omitempty"`
-}
+type HostToken = agentwire.HostToken
 
-func (t HostToken) validate() error {
+// LinkToken is a short-lived agent link token for host:<id>.
+type LinkToken = agentwire.LinkToken
+
+func validRenewal(t HostToken) error {
 	if t.HostID == "" || t.HostToken == "" || t.ExpiresAt.IsZero() {
 		return errors.New("the Nullify instance returned an incomplete host token reply")
 	}
 	return nil
-}
-
-// LinkToken is a short-lived agent link token for host:<id>.
-type LinkToken struct {
-	Token     string    `json:"token"`
-	ExpiresAt time.Time `json:"expiresAt"`
-	TenantID  string    `json:"tenantId,omitempty"`
 }
 
 // Enroll enrols this machine as a laptop host of the signed-in user.
@@ -91,7 +81,7 @@ func (a *API) Enroll(ctx context.Context, userToken string, query map[string]str
 	if err := a.post(ctx, routeEnroll, userToken, query, d, &out, ErrLoginRefused); err != nil {
 		return HostToken{}, err
 	}
-	return out, out.validate()
+	return out, out.Validate()
 }
 
 // Redeem swaps a one-time enrolment code for the host token of a server host.
@@ -104,7 +94,7 @@ func (a *API) Redeem(ctx context.Context, code string, d HostDetails) (HostToken
 	if err := a.post(ctx, routeRedeem, "", nil, body, &out, ErrCodeRefused); err != nil {
 		return HostToken{}, err
 	}
-	return out, out.validate()
+	return out, out.Validate()
 }
 
 // Renew rotates the host token. Nullify keeps the old token valid for ten
@@ -114,7 +104,7 @@ func (a *API) Renew(ctx context.Context, hostToken string) (HostToken, error) {
 	if err := a.post(ctx, routeRenew, hostToken, nil, struct{}{}, &out, ErrRevoked); err != nil {
 		return HostToken{}, err
 	}
-	return out, out.validate()
+	return out, validRenewal(out)
 }
 
 // LinkToken returns a ten-minute agent link token.
@@ -123,10 +113,7 @@ func (a *API) LinkToken(ctx context.Context, hostToken string) (LinkToken, error
 	if err := a.post(ctx, routeLinkToken, hostToken, nil, struct{}{}, &out, ErrRevoked); err != nil {
 		return LinkToken{}, err
 	}
-	if out.Token == "" {
-		return LinkToken{}, errors.New("the Nullify instance returned no agent link token")
-	}
-	return out, nil
+	return out, out.Validate()
 }
 
 // StatusError is a reply that is not a success and has no specific meaning.

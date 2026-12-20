@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
 )
 
@@ -153,7 +154,7 @@ func (f *fakeReport) Ask(req agentwire.Request, answer Answerer) {
 	f.answerers[req.RequestID] = answer
 }
 
-func (f *fakeReport) AnsweredAtHost(id string, v agentwire.AnswerValue) {
+func (f *fakeReport) AnsweredAtHost(id string, v agentlink.AnswerValue) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "host "+id+" "+v.OptionID)
@@ -207,7 +208,7 @@ func recordedStep(line int) observerStep {
 
 func answerStep(id, option string) observerStep {
 	return func(t *testing.T, _ *claudeObserver, rep *fakeReport) {
-		require.NoError(t, rep.answerers[id](t.Context(), agentwire.AnswerValue{OptionID: option}))
+		require.NoError(t, rep.answerers[id](t.Context(), agentlink.AnswerValue{OptionID: option}))
 	}
 }
 
@@ -222,13 +223,13 @@ func TestClaudeObserverRequests(t *testing.T) {
 	}{
 		{
 			name:      "answer from a client sends a verdict and no host answer",
-			steps:     []observerStep{permStep("r1", "Bash"), answerStep("ch_r1", agentwire.OptionAllowOnce), recordedStep(bashPostToolUse)},
+			steps:     []observerStep{permStep("r1", "Bash"), answerStep("ch_r1", agentlink.OptionAllowOnce), recordedStep(bashPostToolUse)},
 			wantCalls: []string{"ask ch_r1 Claude Code wants to use Bash"},
 			wantRelay: []string{`channel.verdict {"request_id":"r1","behavior":"allow"}`, `channel.forget {"request_id":"r1"}`},
 		},
 		{
 			name:      "reject from a client sends deny",
-			steps:     []observerStep{permStep("r1", "Bash"), answerStep("ch_r1", agentwire.OptionRejectAlways), recordedStep(stop)},
+			steps:     []observerStep{permStep("r1", "Bash"), answerStep("ch_r1", agentlink.OptionRejectAlways), recordedStep(stop)},
 			wantCalls: []string{"ask ch_r1 Claude Code wants to use Bash"},
 			wantRelay: []string{`channel.verdict {"request_id":"r1","behavior":"deny"}`, `channel.forget {"request_id":"r1"}`},
 		},
@@ -280,8 +281,8 @@ func TestClaudeVerdictErrors(t *testing.T) {
 		option string
 		want   error
 	}{
-		{"allow with a relay", &fakeRelay{}, agentwire.OptionAllowAlways, nil},
-		{"no relay connected", nil, agentwire.OptionAllowOnce, ErrInvalidAction},
+		{"allow with a relay", &fakeRelay{}, agentlink.OptionAllowAlways, nil},
+		{"no relay connected", nil, agentlink.OptionAllowOnce, ErrInvalidAction},
 		{"free text is no permission answer", &fakeRelay{}, "", ErrInvalidAction},
 	}
 	for _, tt := range tests {
@@ -291,7 +292,7 @@ func TestClaudeVerdictErrors(t *testing.T) {
 			o.attach(rep)
 			o.relay = tt.relay
 			o.permission(claudePermission{RequestID: "r1", ToolName: "Bash"})
-			require.ErrorIs(t, rep.answerers["ch_r1"](t.Context(), agentwire.AnswerValue{OptionID: tt.option}), tt.want)
+			require.ErrorIs(t, rep.answerers["ch_r1"](t.Context(), agentlink.AnswerValue{OptionID: tt.option}), tt.want)
 		})
 	}
 }

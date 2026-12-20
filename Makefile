@@ -67,6 +67,15 @@ AGENTWIRE_LOCAL ?= internal/agentwire
 fetch-agentwire:
 	@test -n "$(AGENTWIRE_REF)" || (echo "set AGENTWIRE_REF=<monorepo sha>" && exit 1)
 	rm -rf $(AGENTWIRE_LOCAL) && mkdir -p $(AGENTWIRE_LOCAL)/testdata
+ifneq ($(AGENTWIRE_SRC),)
+	@for f in $$(git -C $(AGENTWIRE_SRC) ls-tree --name-only $(AGENTWIRE_REF) $(AGENTWIRE_PATH_IN_REPO)/ | sed 's|.*/||'); do \
+		case $$f in testdata) continue ;; *.go) printf '// Copied from nullify $(AGENTWIRE_PATH_IN_REPO) at $(AGENTWIRE_REF) by make fetch-agentwire. DO NOT EDIT.\n\n' > $(AGENTWIRE_LOCAL)/$$f ;; *) : > $(AGENTWIRE_LOCAL)/$$f ;; esac; \
+		git -C $(AGENTWIRE_SRC) show $(AGENTWIRE_REF):$(AGENTWIRE_PATH_IN_REPO)/$$f >> $(AGENTWIRE_LOCAL)/$$f; \
+	done
+	@for f in $$(git -C $(AGENTWIRE_SRC) ls-tree --name-only $(AGENTWIRE_REF) $(AGENTWIRE_PATH_IN_REPO)/testdata/ | sed 's|.*/||'); do \
+		git -C $(AGENTWIRE_SRC) show $(AGENTWIRE_REF):$(AGENTWIRE_PATH_IN_REPO)/testdata/$$f > $(AGENTWIRE_LOCAL)/testdata/$$f; \
+	done
+else
 	@for f in $$(gh api "repos/$(SPEC_REPO)/contents/$(AGENTWIRE_PATH_IN_REPO)?ref=$(AGENTWIRE_REF)" --jq '.[] | select(.type=="file") | .name'); do \
 		case $$f in *.go) printf '// Copied from nullify $(AGENTWIRE_PATH_IN_REPO) at $(AGENTWIRE_REF) by make fetch-agentwire. DO NOT EDIT.\n\n' > $(AGENTWIRE_LOCAL)/$$f ;; *) : > $(AGENTWIRE_LOCAL)/$$f ;; esac; \
 		gh api "repos/$(SPEC_REPO)/contents/$(AGENTWIRE_PATH_IN_REPO)/$$f?ref=$(AGENTWIRE_REF)" -H "Accept: application/vnd.github.raw" >> $(AGENTWIRE_LOCAL)/$$f; \
@@ -74,8 +83,9 @@ fetch-agentwire:
 	@for f in $$(gh api "repos/$(SPEC_REPO)/contents/$(AGENTWIRE_PATH_IN_REPO)/testdata?ref=$(AGENTWIRE_REF)" --jq '.[] | select(.type=="file") | .name'); do \
 		gh api "repos/$(SPEC_REPO)/contents/$(AGENTWIRE_PATH_IN_REPO)/testdata/$$f?ref=$(AGENTWIRE_REF)" -H "Accept: application/vnd.github.raw" > $(AGENTWIRE_LOCAL)/testdata/$$f; \
 	done
+endif
 	gofmt -l $(AGENTWIRE_LOCAL)
-	@echo "copied $(AGENTWIRE_LOCAL) from $(SPEC_REPO)@$(AGENTWIRE_REF)"
+	@echo "copied $(AGENTWIRE_LOCAL) from nullify@$(AGENTWIRE_REF)"
 
 # fetch-spec downloads the pinned OpenAPI bundle from the monorepo. Requires
 # GitHub auth (`gh auth login`) with access to the private monorepo.

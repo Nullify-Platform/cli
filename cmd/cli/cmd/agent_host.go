@@ -114,7 +114,6 @@ func runAgentEnroll(cmd *cobra.Command, code, label string) error {
 		HostID:      tok.HostID,
 		Kind:        kind,
 		OwnerUserID: tok.OwnerUserID,
-		TenantID:    tok.TenantID,
 		Token:       tok.HostToken,
 		IssuedAt:    now,
 		ExpiresAt:   tok.ExpiresAt,

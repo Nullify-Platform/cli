@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
 	"github.com/nullify-platform/cli/internal/scanfile"
 )
@@ -25,13 +26,13 @@ type Report interface {
 	Ask(req agentwire.Request, answer Answerer)
 	// AnsweredAtHost records that the user answered a request in the agent's
 	// own terminal UI.
-	AnsweredAtHost(requestID string, value agentwire.AnswerValue)
+	AnsweredAtHost(requestID string, value agentlink.AnswerValue)
 	// Withdraw records that a request is no longer needed.
 	Withdraw(requestID string)
 }
 
 // Answerer delivers an answer to the backend in its native form.
-type Answerer func(ctx context.Context, value agentwire.AnswerValue) error
+type Answerer func(ctx context.Context, value agentlink.AnswerValue) error
 
 // Driver runs a backend that is not a plain terminal process: a headless
 // JSON-RPC server, a print-mode CLI or the in-process Nullify agent.
@@ -57,8 +58,8 @@ type PendingRequest struct {
 // Local event kinds of the ACP journal. The agent link sends them as event
 // items of the same type.
 const (
-	acpKindUpdate = agentwire.ItemSessionUpdate
-	acpKindStatus = agentwire.ItemStatus
+	acpKindUpdate = agentwire.EventSessionUpdate
+	acpKindStatus = agentwire.EventStatus
 )
 
 type reporter struct {
@@ -89,12 +90,12 @@ func (r reporter) Ask(req agentwire.Request, answer Answerer) {
 	r.s.raiseRequest(r.sess, req, answer)
 }
 
-func (r reporter) AnsweredAtHost(requestID string, value agentwire.AnswerValue) {
+func (r reporter) AnsweredAtHost(requestID string, value agentlink.AnswerValue) {
 	r.s.closeRequest(r.sess, requestID, value, agentwire.ViaHost, "")
 }
 
 func (r reporter) Withdraw(requestID string) {
-	r.s.closeRequest(r.sess, requestID, agentwire.AnswerValue{}, "", "")
+	r.s.closeRequest(r.sess, requestID, agentlink.AnswerValue{}, "", "")
 }
 
 // redactUpdate removes secrets from the text of an update before it is
@@ -255,13 +256,13 @@ func requestSummary(req agentwire.Request) string {
 }
 
 // answerFromDecision maps a terminal /approve or /deny to an answer.
-func answerFromDecision(decision string) (agentwire.AnswerValue, error) {
+func answerFromDecision(decision string) (agentlink.AnswerValue, error) {
 	switch strings.ToLower(strings.TrimSpace(decision)) {
 	case "approved", "approve", "allow":
-		return agentwire.AnswerValue{OptionID: agentwire.OptionAllowOnce}, nil
+		return agentlink.AnswerValue{OptionID: agentlink.OptionAllowOnce}, nil
 	case "denied", "deny", "reject":
-		return agentwire.AnswerValue{OptionID: agentwire.OptionRejectOnce}, nil
+		return agentlink.AnswerValue{OptionID: agentlink.OptionRejectOnce}, nil
 	default:
-		return agentwire.AnswerValue{}, fmt.Errorf("%w: decision must be approved or denied", ErrInvalidAction)
+		return agentlink.AnswerValue{}, fmt.Errorf("%w: decision must be approved or denied", ErrInvalidAction)
 	}
 }

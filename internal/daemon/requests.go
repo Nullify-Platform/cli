@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
 )
 
@@ -56,7 +57,7 @@ func (s *Server) raiseRequest(sess *managedSession, req agentwire.Request, answe
 // AnswerRequest gives the first answer to an open request to the backend and
 // closes the request. via names the client: agentwire.ViaHost for the
 // terminal, or the client of a remote answer.
-func (s *Server) AnswerRequest(ctx context.Context, id, requestID string, value agentwire.AnswerValue, via, by string) error {
+func (s *Server) AnswerRequest(ctx context.Context, id, requestID string, value agentlink.AnswerValue, via, by string) error {
 	sess, err := s.lookupSession(id)
 	if err != nil {
 		return err
@@ -76,7 +77,7 @@ func (s *Server) AnswerRequest(ctx context.Context, id, requestID string, value 
 
 // closeRequest removes an open request. A local answer or a withdrawn
 // request also queues a request.cancel for Nullify.
-func (s *Server) closeRequest(sess *managedSession, requestID string, value agentwire.AnswerValue, via, by string) {
+func (s *Server) closeRequest(sess *managedSession, requestID string, value agentlink.AnswerValue, via, by string) {
 	sess.mu.Lock()
 	delete(sess.answerers, requestID)
 	sess.mu.Unlock()
@@ -119,19 +120,18 @@ func (s *Server) closeRequest(sess *managedSession, requestID string, value agen
 	s.changed(sess)
 }
 
-func cancelFor(requestID string, value agentwire.AnswerValue, via string) *agentwire.RequestCancel {
+func cancelFor(requestID string, value agentlink.AnswerValue, via string) *agentwire.RequestCancel {
 	switch via {
 	case "":
 		return &agentwire.RequestCancel{RequestID: requestID, Reason: agentwire.CancelNotNeeded}
 	case agentwire.ViaHost:
-		v := value
-		return &agentwire.RequestCancel{RequestID: requestID, Reason: agentwire.CancelAnsweredLocally, Via: agentwire.ViaHost, Answer: &v}
+		return &agentwire.RequestCancel{RequestID: requestID, Reason: agentwire.CancelAnsweredLocally, Via: agentwire.ViaHost, Answer: value.RawAnswer()}
 	default:
 		return nil
 	}
 }
 
-func decisionOf(value agentwire.AnswerValue, via string) string {
+func decisionOf(value agentlink.AnswerValue, via string) string {
 	switch {
 	case via == "":
 		return "withdrawn"

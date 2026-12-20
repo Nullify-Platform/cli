@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/internal/agentwire"
@@ -24,6 +25,7 @@ type fakeNullify struct {
 	linkStatus  int
 	helloOK     func(agentwire.Hello) agentwire.HelloOK
 	autoAck     bool
+	cancelAck   bool
 	silentHello bool
 
 	mu       sync.Mutex
@@ -38,7 +40,7 @@ type fakeNullify struct {
 func newFakeNullify(t *testing.T) *fakeNullify {
 	f := &fakeNullify{t: t, linkStatus: http.StatusOK, autoAck: true, connCh: make(chan struct{}, 4), received: make(chan agentwire.Envelope, 4096), streams: make(chan agentwire.StreamFrame, 256)}
 	f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
-		return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedCursor{}, ServerTime: time.Unix(0, 0).UTC()}
+		return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, ServerTime: time.Unix(0, 0).UTC(), Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncMetadata}}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /manager/agent-hosts/link-token", func(w http.ResponseWriter, r *http.Request) {
@@ -98,25 +100,32 @@ func (f *fakeNullify) answer(ctx context.Context, ws *websocket.Conn, env agentw
 		if f.silentHello {
 			return
 		}
-		h, err := agentwire.DecodeBody[agentwire.Hello](env)
+		h, err := decodeBody[agentwire.Hello](env)
 		require.NoError(f.t, err)
 		f.reply(ctx, ws, agentwire.TypeHelloOK, "", f.helloOK(h))
 	case agentwire.TypeEvents:
 		if !f.autoAck {
 			return
 		}
-		ev, err := agentwire.DecodeBody[agentwire.Events](env)
+		ev, err := decodeBody[agentwire.Events](env)
 		require.NoError(f.t, err)
 		f.reply(ctx, ws, agentwire.TypeAck, "", agentwire.Ack{SessionID: env.SessionID, Epoch: ev.Epoch, Seq: ev.Items[len(ev.Items)-1].Seq})
+	case agentwire.TypeRequestCancel:
+		if !f.cancelAck {
+			return
+		}
+		rc, err := decodeBody[agentwire.RequestCancel](env)
+		require.NoError(f.t, err)
+		f.reply(ctx, ws, agentwire.TypeRequestCancelAck, "", agentwire.RequestCancelAck{SessionID: env.SessionID, RequestID: rc.RequestID})
 	case agentwire.TypeSessionOpen:
-		o, err := agentwire.DecodeBody[agentwire.SessionOpen](env)
+		o, err := decodeBody[agentwire.SessionOpen](env)
 		require.NoError(f.t, err)
 		f.reply(ctx, ws, agentwire.TypeSessionOpened, "", agentwire.SessionOpened{LocalID: o.LocalID, SessionID: "remote-" + o.LocalID})
 	}
 }
 
-func (f *fakeNullify) reply(ctx context.Context, ws *websocket.Conn, typ, sessionID string, body agentwire.Validator) {
-	env, err := agentwire.NewEnvelope(typ, "srv", sessionID, body)
+func (f *fakeNullify) reply(ctx context.Context, ws *websocket.Conn, typ, sessionID string, body agentwire.Body) {
+	env, err := agentwire.NewEnvelope(ulid.Make().String(), sessionID, body)
 	require.NoError(f.t, err)
 	raw, err := env.Encode()
 	require.NoError(f.t, err)
@@ -127,7 +136,7 @@ func (f *fakeNullify) reply(ctx context.Context, ws *websocket.Conn, typ, sessio
 func (f *fakeNullify) push(typ, id string, body any) {
 	raw, err := json.Marshal(body)
 	require.NoError(f.t, err)
-	frame, err := json.Marshal(agentwire.Push{V: 1, Type: typ, Topic: agentwire.HostTopic("host-1"), ID: id, Data: raw})
+	frame, err := json.Marshal(pushFrame{V: 1, Type: typ, Topic: HostTopic("host-1"), ID: id, Data: raw})
 	require.NoError(f.t, err)
 	f.mu.Lock()
 	ws := f.conn
@@ -145,7 +154,7 @@ func (f *fakeNullify) ack(sessionID, epoch string, seq int64) {
 
 // viewer sends a stream frame from a viewer.
 func (f *fakeNullify) viewer(sf agentwire.StreamFrame) {
-	raw, err := sf.Encode()
+	raw, err := encodeFrame(sf)
 	require.NoError(f.t, err)
 	f.mu.Lock()
 	ws := f.conn
@@ -168,7 +177,7 @@ func (f *fakeNullify) nextStream() agentwire.StreamFrame {
 func (f *fakeNullify) nextClose() agentwire.StreamFrame {
 	for {
 		sf := f.nextStream()
-		if sf.Type == agentwire.StreamClose {
+		if sf.Type == agentwire.StreamFrameClose {
 			return sf
 		}
 	}
@@ -223,6 +232,8 @@ type fakeLocal struct {
 	starts   []agentwire.SessionStart
 	acked    map[string]agentwire.Cursor
 	pty      *fakeSource
+
+	cancelsSent []string
 }
 
 // fakeSource is a terminal or browser that records viewer input.
@@ -261,7 +272,7 @@ func newFakeLocal(sessions []Session, items map[string][]Item) *fakeLocal {
 }
 
 func (l *fakeLocal) HostInfo() agentwire.HostInfo {
-	return agentwire.HostInfo{Hostname: "test-host", Platform: "linux/amd64"}
+	return agentwire.HostInfo{Hostname: "test-host", Platform: "linux/amd64", CLIVersion: "1.0.0"}
 }
 
 func (l *fakeLocal) Sessions() []Session {
@@ -302,7 +313,17 @@ func (l *fakeLocal) Acked(localID string, c agentwire.Cursor) error {
 	return nil
 }
 
-func (l *fakeLocal) CancelSent(string, string) error { return nil }
+func (l *fakeLocal) CancelSent(localID, requestID string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.cancelsSent = append(l.cancelsSent, requestID)
+	for i := range l.sessions {
+		if l.sessions[i].LocalID == localID {
+			l.sessions[i].Cancels = nil
+		}
+	}
+	return nil
+}
 
 func (l *fakeLocal) Command(_ context.Context, _ string, cmd agentwire.Command) string {
 	l.mu.Lock()
@@ -381,7 +402,7 @@ func update(kind, text string) json.RawMessage {
 func items(epoch string, from, to int64) []Item {
 	var out []Item
 	for seq := from; seq <= to; seq++ {
-		out = append(out, Item{Epoch: epoch, EventItem: agentwire.EventItem{Seq: seq, TS: time.Unix(seq, 0).UTC(), Type: agentwire.ItemSessionUpdate, Payload: update(agentwire.UpdateAgentMessage, "chunk")}})
+		out = append(out, Item{Epoch: epoch, EventItem: agentwire.EventItem{Seq: seq, TS: time.Unix(seq, 0).UTC(), Type: agentwire.EventSessionUpdate, Payload: update(agentwire.UpdateAgentMessage, "chunk")}})
 	}
 	return out
 }

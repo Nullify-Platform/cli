@@ -1,0 +1,9 @@
+{
+  "action": "stream",
+  "type": "input",
+  "streamId": "01JFQ41111111111111111STRM",
+  "data": "bHMK",
+  "actor": {
+    "userId": "user-42"
+  }
+}

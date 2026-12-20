@@ -21,7 +21,7 @@ func TestLinkResumesFromTheAckedCursor(t *testing.T) {
 		name      string
 		acked     agentwire.Cursor
 		serverAck int64
-		wantHello agentwire.SessionCursor
+		wantHello agentwire.HelloSession
 		wantFirst int64
 		wantCount int
 	}{
@@ -29,7 +29,7 @@ func TestLinkResumesFromTheAckedCursor(t *testing.T) {
 			name:      "server has nothing past the saved cursor",
 			acked:     agentwire.Cursor{Epoch: epochA, Seq: 3},
 			serverAck: 3,
-			wantHello: agentwire.SessionCursor{SessionID: "remote-1", Epoch: epochA, LastSeq: 10},
+			wantHello: agentwire.HelloSession{SessionID: "remote-1", Epoch: epochA, LastSeq: 10},
 			wantFirst: 4,
 			wantCount: 7,
 		},
@@ -37,7 +37,7 @@ func TestLinkResumesFromTheAckedCursor(t *testing.T) {
 			name:      "server committed more than the host saved",
 			acked:     agentwire.Cursor{Epoch: epochA, Seq: 3},
 			serverAck: 8,
-			wantHello: agentwire.SessionCursor{SessionID: "remote-1", Epoch: epochA, LastSeq: 10},
+			wantHello: agentwire.HelloSession{SessionID: "remote-1", Epoch: epochA, LastSeq: 10},
 			wantFirst: 9,
 			wantCount: 2,
 		},
@@ -45,7 +45,7 @@ func TestLinkResumesFromTheAckedCursor(t *testing.T) {
 			name:      "nothing acked yet names the epoch of the first event",
 			acked:     agentwire.Cursor{},
 			serverAck: 0,
-			wantHello: agentwire.SessionCursor{SessionID: "remote-1", Epoch: epochA, LastSeq: 10},
+			wantHello: agentwire.HelloSession{SessionID: "remote-1", Epoch: epochA, LastSeq: 10},
 			wantFirst: 1,
 			wantCount: 10,
 		},
@@ -54,7 +54,7 @@ func TestLinkResumesFromTheAckedCursor(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeNullify(t)
 			f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
-				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedCursor{{SessionID: "remote-1", Epoch: epochA, AckedSeq: tc.serverAck}}}
+				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{{SessionID: "remote-1", Epoch: epochA, AckedSeq: tc.serverAck}}, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
 			}
 			local := newFakeLocal(
 				[]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning, Acked: tc.acked, LastSeq: 10}},
@@ -62,11 +62,11 @@ func TestLinkResumesFromTheAckedCursor(t *testing.T) {
 			)
 			startLink(t, f, local, testEnrolment(KindServer, ""), Config{})
 
-			hello, err := agentwire.DecodeBody[agentwire.Hello](f.waitFor(agentwire.TypeHello, 1)[0])
+			hello, err := decodeBody[agentwire.Hello](f.waitFor(agentwire.TypeHello, 1)[0])
 			require.NoError(t, err)
-			require.Equal(t, []agentwire.SessionCursor{tc.wantHello}, hello.Sessions)
+			require.Equal(t, []agentwire.HelloSession{tc.wantHello}, hello.Sessions)
 
-			ev, err := agentwire.DecodeBody[agentwire.Events](f.waitFor(agentwire.TypeEvents, 1)[0])
+			ev, err := decodeBody[agentwire.Events](f.waitFor(agentwire.TypeEvents, 1)[0])
 			require.NoError(t, err)
 			require.Equal(t, epochA, ev.Epoch)
 			require.Equal(t, tc.wantFirst, ev.Items[0].Seq)
@@ -84,7 +84,7 @@ func TestLinkStopsSendingAtTheUnackedCap(t *testing.T) {
 	)
 	startLink(t, f, local, testEnrolment(KindServer, ""), Config{})
 
-	sent := countItems(f.waitFor(agentwire.TypeEvents, agentwire.MaxUnackedItems/agentwire.MaxEventItems))
+	sent := countItems(f.waitFor(agentwire.TypeEvents, agentwire.MaxUnackedItems/agentwire.MaxBatchItems))
 	require.Equal(t, agentwire.MaxUnackedItems, sent)
 	require.Empty(t, f.quiet(agentwire.TypeEvents, 300*time.Millisecond))
 
@@ -99,7 +99,7 @@ func TestLinkStopsSendingAtTheUnackedCap(t *testing.T) {
 func countItems(envs []agentwire.Envelope) int {
 	n := 0
 	for _, env := range envs {
-		ev, _ := agentwire.DecodeBody[agentwire.Events](env)
+		ev, _ := decodeBody[agentwire.Events](env)
 		n += len(ev.Items)
 	}
 	return n
@@ -128,7 +128,7 @@ func TestLinkAuthorizesRemoteCommands(t *testing.T) {
 			kind:     KindLaptop,
 			owner:    "user-owner",
 			cmd:      agentwire.Command{SessionID: "remote-1", ControlID: "c2", Kind: agentwire.CommandMessage, Text: "hi", Actor: agentwire.Actor{UserID: "user-admin"}, IssuedAt: recent},
-			wantAck:  agentwire.CommandAck{ControlID: "c2", SessionID: "remote-1", Error: agentwire.AckUnauthorized},
+			wantAck:  agentwire.CommandAck{ControlID: "c2", SessionID: "remote-1", Error: AckUnauthorized},
 			executed: []string{},
 		},
 		{
@@ -144,7 +144,7 @@ func TestLinkAuthorizesRemoteCommands(t *testing.T) {
 			kind:     KindLaptop,
 			owner:    "",
 			cmd:      agentwire.Command{SessionID: "remote-1", ControlID: "c4", Kind: agentwire.CommandTakeover, Actor: agentwire.Actor{UserID: "user-owner"}, IssuedAt: recent},
-			wantAck:  agentwire.CommandAck{ControlID: "c4", SessionID: "remote-1", Error: agentwire.AckUnauthorized},
+			wantAck:  agentwire.CommandAck{ControlID: "c4", SessionID: "remote-1", Error: AckUnauthorized},
 			executed: []string{},
 		},
 		{
@@ -160,7 +160,7 @@ func TestLinkAuthorizesRemoteCommands(t *testing.T) {
 			kind:     KindServer,
 			owner:    "",
 			cmd:      agentwire.Command{SessionID: "remote-1", ControlID: "c7", Kind: agentwire.CommandPause, Actor: agentwire.Actor{UserID: "user-ops"}, IssuedAt: recent.Add(-11 * time.Minute)},
-			wantAck:  agentwire.CommandAck{ControlID: "c7", SessionID: "remote-1", Error: agentwire.AckExpired},
+			wantAck:  agentwire.CommandAck{ControlID: "c7", SessionID: "remote-1", Error: AckExpired},
 			executed: []string{},
 		},
 		{
@@ -168,7 +168,7 @@ func TestLinkAuthorizesRemoteCommands(t *testing.T) {
 			kind:     KindServer,
 			owner:    "",
 			cmd:      agentwire.Command{SessionID: "remote-9", ControlID: "c8", Kind: agentwire.CommandPause, Actor: agentwire.Actor{UserID: "user-ops"}, IssuedAt: recent},
-			wantAck:  agentwire.CommandAck{ControlID: "c8", SessionID: "remote-9", Error: agentwire.AckNotFound},
+			wantAck:  agentwire.CommandAck{ControlID: "c8", SessionID: "remote-9", Error: AckNotFound},
 			executed: []string{},
 		},
 	}
@@ -185,7 +185,7 @@ func TestLinkAuthorizesRemoteCommands(t *testing.T) {
 
 			acks := f.waitFor(agentwire.TypeCommandAck, 2)
 			for _, env := range acks {
-				got, err := agentwire.DecodeBody[agentwire.CommandAck](env)
+				got, err := decodeBody[agentwire.CommandAck](env)
 				require.NoError(t, err)
 				require.Equal(t, tc.wantAck, got)
 			}
@@ -270,7 +270,6 @@ func TestLinkKeepsTranscriptTextOnTheHostInMetadataSync(t *testing.T) {
 		wantLevel string
 		wantText  bool
 	}{
-		{name: "no customer setting", customer: "", local: "", wantLevel: agentwire.SyncMetadata, wantText: false},
 		{name: "customer chose metadata", customer: agentwire.SyncMetadata, local: agentwire.SyncFull, wantLevel: agentwire.SyncMetadata, wantText: false},
 		{name: "customer chose full and the owner chose metadata", customer: agentwire.SyncFull, local: agentwire.SyncMetadata, wantLevel: agentwire.SyncMetadata, wantText: false},
 		{name: "customer and owner chose full", customer: agentwire.SyncFull, local: "", wantLevel: agentwire.SyncFull, wantText: true},
@@ -279,10 +278,10 @@ func TestLinkKeepsTranscriptTextOnTheHostInMetadataSync(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var its []Item
 			for i, text := range texts {
-				its = append(its, Item{Epoch: epochA, EventItem: agentwire.EventItem{Seq: int64(i + 1), TS: time.Unix(int64(i), 0).UTC(), Type: agentwire.ItemSessionUpdate, Payload: update(agentwire.UpdateAgentMessage, text)}})
+				its = append(its, Item{Epoch: epochA, EventItem: agentwire.EventItem{Seq: int64(i + 1), TS: time.Unix(int64(i), 0).UTC(), Type: agentwire.EventSessionUpdate, Payload: update(agentwire.UpdateAgentMessage, text)}})
 			}
-			req := agentwire.Request{RequestID: "r1", Kind: agentwire.RequestPermission, Title: "Bash", Question: texts[0], AnswerType: agentwire.AnswerSingle,
-				Options: []agentwire.Option{{ID: agentwire.OptionAllowOnce, Label: "Allow"}, {ID: agentwire.OptionRejectOnce, Label: "Deny"}}}
+			req := agentwire.Request{RequestID: "r1", Kind: agentwire.RequestPermission, Title: "Bash", Question: texts[0], AnswerType: agentwire.AnswerSingleChoice,
+				Options: []agentwire.RequestOption{{ID: OptionAllowOnce, Label: "Allow"}, {ID: OptionRejectOnce, Label: "Deny"}}}
 			local := newFakeLocal(
 				[]Session{
 					{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning, LastSeq: int64(len(its)), Requests: []agentwire.Request{req}},
@@ -292,7 +291,7 @@ func TestLinkKeepsTranscriptTextOnTheHostInMetadataSync(t *testing.T) {
 			)
 			f := newFakeNullify(t)
 			f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
-				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedCursor{}, Limits: agentwire.Limits{SyncLevel: tc.customer}}
+				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: tc.customer}}
 			}
 			link, _ := startLink(t, f, local, testEnrolment(KindServer, ""), Config{SyncLevel: tc.local})
 
@@ -306,6 +305,36 @@ func TestLinkKeepsTranscriptTextOnTheHostInMetadataSync(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, tc.wantText, strings.Contains(frames, strings.Trim(string(raw), `"`)), text)
 			}
+		})
+	}
+}
+
+func TestLinkKeepsARequestCancelUntilNullifyAcksIt(t *testing.T) {
+	allow := AnswerValue{OptionID: OptionAllowOnce}
+	tests := []struct {
+		name       string
+		cancelAck  bool
+		wantSent   int
+		wantClosed []string
+	}{
+		{name: "nullify acks the cancel", cancelAck: true, wantSent: 1, wantClosed: []string{"r1"}},
+		{name: "no ack keeps the cancel and sends it once per connection", cancelAck: false, wantSent: 1, wantClosed: nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeNullify(t)
+			f.cancelAck = tc.cancelAck
+			cancel := agentwire.RequestCancel{RequestID: "r1", Reason: agentwire.CancelAnsweredLocally, Via: agentwire.ViaHost, Answer: allow.RawAnswer()}
+			local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning, Cancels: []agentwire.RequestCancel{cancel}}}, nil)
+			link, _ := startLink(t, f, local, testEnrolment(KindServer, ""), Config{})
+
+			got := f.waitFor(agentwire.TypeRequestCancel, 1)
+			link.Wake()
+			got = append(got, f.quiet(agentwire.TypeRequestCancel, 2500*time.Millisecond)...)
+			require.Len(t, got, tc.wantSent)
+			local.mu.Lock()
+			defer local.mu.Unlock()
+			require.Equal(t, tc.wantClosed, local.cancelsSent)
 		})
 	}
 }

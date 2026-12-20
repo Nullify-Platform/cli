@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
 )
 
@@ -196,22 +197,22 @@ func claudePermissionRequest(p claudePermission) agentwire.Request {
 		Title:      "Claude Code wants to use " + p.ToolName,
 		Question:   question,
 		AnswerType: agentwire.AnswerApproveDeny,
-		Options: []agentwire.Option{
-			{ID: agentwire.OptionAllowOnce, Label: "Allow once"},
-			{ID: agentwire.OptionAllowAlways, Label: "Always allow"},
-			{ID: agentwire.OptionRejectOnce, Label: "Deny"},
-			{ID: agentwire.OptionRejectAlways, Label: "Always deny"},
+		Options: []agentwire.RequestOption{
+			{ID: agentlink.OptionAllowOnce, Label: "Allow once"},
+			{ID: agentlink.OptionAllowAlways, Label: "Always allow"},
+			{ID: agentlink.OptionRejectOnce, Label: "Deny"},
+			{ID: agentlink.OptionRejectAlways, Label: "Always deny"},
 		},
 		ToolCall: mustJSON(p),
 	}
 }
 
 // channelBehavior maps an answer to the channel verdict behaviour.
-func channelBehavior(v agentwire.AnswerValue) (string, error) {
+func channelBehavior(v agentlink.AnswerValue) (string, error) {
 	switch v.OptionID {
-	case agentwire.OptionAllowOnce, agentwire.OptionAllowAlways:
+	case agentlink.OptionAllowOnce, agentlink.OptionAllowAlways:
 		return "allow", nil
-	case agentwire.OptionRejectOnce, agentwire.OptionRejectAlways:
+	case agentlink.OptionRejectOnce, agentlink.OptionRejectAlways:
 		return "deny", nil
 	default:
 		return "", fmt.Errorf("%w: claude-code permission needs an allow or reject option, not %q", ErrInvalidAction, v.OptionID)
@@ -276,9 +277,9 @@ func (o *claudeObserver) hook(event string, raw json.RawMessage) {
 	_ = json.Unmarshal(raw, &p)
 	switch event {
 	case "PostToolUse":
-		o.answeredAtHost(r, p.ToolName, agentwire.OptionAllowOnce)
+		o.answeredAtHost(r, p.ToolName, agentlink.OptionAllowOnce)
 	case "PostToolUseFailure":
-		o.answeredAtHost(r, p.ToolName, agentwire.OptionRejectOnce)
+		o.answeredAtHost(r, p.ToolName, agentlink.OptionRejectOnce)
 	case "Stop", "StopFailure", "SessionEnd":
 		o.withdrawAll(r)
 	}
@@ -303,7 +304,7 @@ func (o *claudeObserver) answeredAtHost(r Report, tool, option string) {
 	o.forgetLocked(id)
 	o.mu.Unlock()
 	if !verdictSent {
-		r.AnsweredAtHost(id, agentwire.AnswerValue{OptionID: option})
+		r.AnsweredAtHost(id, agentlink.AnswerValue{OptionID: option})
 	}
 }
 
@@ -372,12 +373,12 @@ func (o *claudeObserver) permission(p claudePermission) {
 	o.order = append(o.order, req.RequestID)
 	o.mu.Unlock()
 
-	r.Ask(req, func(_ context.Context, v agentwire.AnswerValue) error {
+	r.Ask(req, func(_ context.Context, v agentlink.AnswerValue) error {
 		return o.verdict(req.RequestID, v)
 	})
 }
 
-func (o *claudeObserver) verdict(id string, v agentwire.AnswerValue) error {
+func (o *claudeObserver) verdict(id string, v agentlink.AnswerValue) error {
 	behavior, err := channelBehavior(v)
 	if err != nil {
 		return err
