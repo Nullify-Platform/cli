@@ -262,6 +262,7 @@ func (t tenantEntry) idOption() (string, string) {
 }
 
 type advancedValues struct {
+	AirGapped  bool `json:"airGapped"`
 	Migrations struct {
 		Mode string `json:"mode"`
 	} `json:"migrations"`

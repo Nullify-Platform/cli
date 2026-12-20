@@ -24,7 +24,7 @@ func bootstrap(ctx context.Context, k *kube, values *chartValues, wait time.Dura
 	}
 	checkWorkloads(ctx, k, values.managedPullRegistry(), r)
 	checkIdentity(values, r)
-	checkGitHubApp(ctx, k, values, r)
+	checkBootstrapGitHubApp(ctx, k, values, r)
 
 	box, err := startOperatorToolbox(ctx, k, values)
 	if err != nil {
@@ -45,7 +45,7 @@ func bootstrap(ctx context.Context, k *kube, values *chartValues, wait time.Dura
 	return r.result()
 }
 
-func checkGitHubApp(ctx context.Context, k *kube, values *chartValues, r *report) {
+func checkBootstrapGitHubApp(ctx context.Context, k *kube, values *chartValues, r *report) {
 	if !values.GitHub.Enabled {
 		return
 	}

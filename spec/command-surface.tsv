@@ -1318,6 +1318,9 @@ nullify selfhosted config validate			set	active
 nullify selfhosted diagnose			log-lines,since	active
 nullify selfhosted doctor			apply,drain-workers,fix,in-cluster,no-pods	active
 nullify selfhosted events			since,warnings	active
+nullify selfhosted github				active
+nullify selfhosted github create			apply,code,dex-secret-name,domain,github-base-url,identity-mode,listen,name,no-browser,org,replace,scm-ca-file,secret-name,values-output,wait-install,webhook-host,webhooks	active
+nullify selfhosted github verify			dex-secret-name,domain,github-base-url,identity-mode,scm-ca-file,secret-name,webhook-host,webhooks	active
 nullify selfhosted health			watch	active
 nullify selfhosted images				active
 nullify selfhosted images list			release	active

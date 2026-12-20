@@ -55,9 +55,12 @@ type githubApp struct {
 }
 
 type githubInstallation struct {
-	Account struct {
+	ID          int64   `json:"id"`
+	SuspendedAt *string `json:"suspended_at"`
+	Account     struct {
 		ID    int64  `json:"id"`
 		Login string `json:"login"`
+		Type  string `json:"type"`
 	} `json:"account"`
 	Permissions map[string]string `json:"permissions"`
 }
@@ -138,7 +141,8 @@ func (c *setupCheck) checkGitHubAppCredentials(ctx context.Context, r *report) {
 	if c.values != nil && c.values.Webhooks != "relay" && c.a.webhooks != "relay" {
 		want := c.values.githubWebhookURL(c.values.appURL())
 		var hook struct {
-			URL string `json:"url"`
+			URL    string `json:"url"`
+			Secret string `json:"secret"`
 		}
 		status, err := githubGet(ctx, client, api+"/app/hook/config", token, &hook)
 		switch {
@@ -147,9 +151,15 @@ func (c *setupCheck) checkGitHubAppCredentials(ctx context.Context, r *report) {
 		case status == http.StatusNotFound || (status == http.StatusOK && hook.URL == ""):
 			problems = append(problems, "the App has no webhook")
 			fixes = append(fixes, "turn on the webhook of the App with the URL "+want+" (App settings, General, Webhook)")
-		case status == http.StatusOK && !strings.EqualFold(strings.TrimRight(hook.URL, "/"), want):
-			problems = append(problems, fmt.Sprintf("the App sends webhooks to %s, not to %s", hook.URL, want))
-			fixes = append(fixes, "set the Webhook URL of the App to "+want+" (App settings, General, Webhook)")
+		case status == http.StatusOK:
+			if !strings.EqualFold(strings.TrimRight(hook.URL, "/"), want) {
+				problems = append(problems, fmt.Sprintf("the App sends webhooks to %s, not to %s", hook.URL, want))
+				fixes = append(fixes, "set the Webhook URL of the App to "+want+" (App settings, General, Webhook)")
+			}
+			if strings.TrimSpace(hook.Secret) == "" {
+				problems = append(problems, "the App webhook has no secret")
+				fixes = append(fixes, "set the Webhook secret of the App to match key webhook-secret of the GitHub App Secret (App settings, General, Webhook)")
+			}
 		}
 	}
 
@@ -185,27 +195,76 @@ func (c *setupCheck) checkGitHubAppCredentials(ctx context.Context, r *report) {
 }
 
 // githubClient returns an HTTP client that trusts --scm-ca-file on GitHub
-// Enterprise Server.
+// Enterprise Server while preserving any RootCAs configured on http.DefaultTransport.
 func (c *setupCheck) githubClient() (*http.Client, error) {
-	client := &http.Client{Timeout: probeTimeout}
-	if c.a.scm != scmGitHubEnterprise || c.a.scmCAFile == "" {
-		return client, nil
+	extraCA := ""
+	if c.a.scm == scmGitHubEnterprise {
+		extraCA = c.a.scmCAFile
 	}
-	pool, err := x509.SystemCertPool()
-	if err != nil {
-		pool = x509.NewCertPool()
-	}
-	raw, err := os.ReadFile(c.a.scmCAFile)
-	if err != nil {
-		return nil, fmt.Errorf("read --scm-ca-file: %w", err)
-	}
-	if !pool.AppendCertsFromPEM(raw) {
-		return nil, fmt.Errorf("%s has no PEM certificate", c.a.scmCAFile)
-	}
+	return githubHTTPClient(context.Background(), nil, nil, extraCA)
+}
+
+// githubHTTPClient returns an HTTP client for GitHub API calls that clones
+// http.DefaultTransport, preserves existing TLSClientConfig.RootCAs (such as
+// --ca-bundle or NULLIFY_CA_BUNDLE), and appends PEM certificates from
+// extraCAFile and advanced.trust.caConfigMap when configured.
+func githubHTTPClient(ctx context.Context, k *kube, values *chartValues, extraCAFile string) (*http.Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
-	client.Transport = transport
-	return client, nil
+	var pool *x509.CertPool
+	if transport.TLSClientConfig != nil && transport.TLSClientConfig.RootCAs != nil {
+		pool = transport.TLSClientConfig.RootCAs.Clone()
+	}
+
+	ensurePool := func() *x509.CertPool {
+		if pool != nil {
+			return pool
+		}
+		p, err := x509.SystemCertPool()
+		if err != nil || p == nil {
+			p = x509.NewCertPool()
+		}
+		pool = p
+		return pool
+	}
+
+	extended := false
+	if extraCAFile != "" {
+		raw, err := os.ReadFile(extraCAFile)
+		if err != nil {
+			return nil, fmt.Errorf("read --scm-ca-file: %w", err)
+		}
+		if !ensurePool().AppendCertsFromPEM(raw) {
+			return nil, fmt.Errorf("%s has no PEM certificate", extraCAFile)
+		}
+		extended = true
+	}
+
+	if k != nil && values != nil && values.Advanced.Trust.CAConfigMap != "" {
+		var configMap struct {
+			Data map[string]string `json:"data"`
+		}
+		if k.getJSON(ctx, &configMap, "configmap", values.Advanced.Trust.CAConfigMap) == nil {
+			if raw := strings.TrimSpace(configMap.Data["ca.crt"]); raw != "" {
+				if ensurePool().AppendCertsFromPEM([]byte(raw)) {
+					extended = true
+				}
+			}
+		}
+	}
+
+	if extended {
+		tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
+		if transport.TLSClientConfig != nil {
+			tlsConfig = transport.TLSClientConfig.Clone()
+			if tlsConfig.MinVersion == 0 {
+				tlsConfig.MinVersion = tls.VersionTLS12
+			}
+		}
+		tlsConfig.RootCAs = pool
+		transport.TLSClientConfig = tlsConfig
+	}
+
+	return &http.Client{Timeout: probeTimeout, Transport: transport}, nil
 }
 
 // githubAPIURL returns the REST API root of a GitHub web origin.
@@ -273,9 +332,24 @@ func githubAppJWT(key *rsa.PrivateKey, appID string, now time.Time) (string, err
 	return unsigned + "." + base64.RawURLEncoding.EncodeToString(signature), nil
 }
 
+func requiredGitHubPermissions(includeEmails bool) map[string]string {
+	perms := make(map[string]string, len(githubAppPermissions)+1)
+	for name, level := range githubAppPermissions {
+		perms[name] = level
+	}
+	if includeEmails {
+		perms["emails"] = "read"
+	}
+	return perms
+}
+
 func missingPermissions(granted map[string]string) []string {
+	return missingPermissionsFor(granted, githubAppPermissions)
+}
+
+func missingPermissionsFor(granted, required map[string]string) []string {
 	var missing []string
-	for name, need := range githubAppPermissions {
+	for name, need := range required {
 		have := granted[name]
 		if have == "write" || have == "admin" || (need == "read" && have == "read") {
 			continue
