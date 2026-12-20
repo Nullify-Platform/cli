@@ -332,6 +332,7 @@ func (s *Server) Stop() error {
 		}
 	}
 
+	s.closeHookSocket()
 	_ = os.Remove(s.socketPath)
 	_ = os.Remove(s.pidPath)
 	return nil
