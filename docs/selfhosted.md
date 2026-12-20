@@ -185,6 +185,7 @@ workload.
 | `update-available` | The cached index has a newer release. |
 | `cli-update-required` | The installed release needs a newer CLI. |
 | `unsupported-facts` | The release writes a facts schema that this CLI does not read. Update the CLI. |
+| `no-release-keys` | This CLI has no Nullify release signing key, so it accepts no self-hosted release. |
 | `unknown` | The CLI cannot read the installed version. |
 
 ### Upgrade, migrations and maintenance

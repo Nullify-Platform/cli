@@ -841,8 +841,12 @@ func backupCommand(s *settings) *cobra.Command {
 				}
 				ctx, stop := interruptible(cmd.Context())
 				defer stop()
-				err := verifyBackup(ctx, cluster, args[0], secretsKey, &out)
-				if !jsonMode(cmd) {
+				checks, err := verifyBackupReport(ctx, cluster, args[0], secretsKey, &out)
+				if sink, ok := jsonOutput(cmd); ok {
+					for _, result := range checks {
+						sink.addCheck(result)
+					}
+				} else {
 					_, _ = fmt.Fprint(k.stdout, out.String())
 				}
 				return map[string]any{"dir": args[0], "report": out.String()}, err

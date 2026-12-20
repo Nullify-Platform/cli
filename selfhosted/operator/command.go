@@ -43,6 +43,12 @@ type settings struct {
 	// signedChart is true when chart is the signed release chart that
 	// licensedChart pulled, not a chart that the operator named.
 	signedChart bool
+	// printedContext is the last context banner written during this command.
+	printedContext string
+	// warnedReleaseKeyFile is the --release-key-file path warned during this command.
+	warnedReleaseKeyFile string
+	// warnedServedReleaseKey is the served release key fingerprint logged during this command.
+	warnedServedReleaseKey string
 }
 
 func settingFromEnv(flag, env, fallback string) string {
@@ -78,7 +84,11 @@ func (s *settings) kube(cmd *cobra.Command) (*kube, error) {
 			ErrNoKubeContext, s.commandName(cmd), name)
 	}
 	k.context = name
-	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: context %s, namespace %s, release %s\n", k.context, k.namespace, k.release)
+	banner := fmt.Sprintf("nullify selfhosted: context %s, namespace %s, release %s\n", k.context, k.namespace, k.release)
+	if k.stderr != nil && k.stderr != io.Discard && s.printedContext != banner {
+		s.printedContext = banner
+		_, _ = io.WriteString(k.stderr, banner)
+	}
 	if err := s.checkCluster(cmd, k); err != nil {
 		return nil, err
 	}

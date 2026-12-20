@@ -94,3 +94,22 @@ func TestCheckFirstImportReportsFailedRuns(t *testing.T) {
 	require.Equal(t, statusWarn, r.results[0].status)
 	require.Contains(t, r.results[0].detail, "the last run failed")
 }
+
+func TestCheckFirstImportOmitsPendingSCAMessageWhenCoreDataIsFresh(t *testing.T) {
+	truncatedJSONPod := `{"metadata":{"name":"nullify-vulndb-first-import-3-x","creationTimestamp":"2026-12-16T03:00:00Z","labels":{"app.kubernetes.io/component":"vulndb-refresh","job-name":"nullify-vulndb-first-import-3"}},"status":{"phase":"Failed",
+		"initContainerStatuses":[{"name":"nvd","state":{"terminated":{"exitCode":1,"message":"{\"level\":\"info\",\"msg\":\"start\",\"errors\":0}\n{\"level\":\"error\",\"msg\":\"download nvd\",\"error\":\"upstream 503\"}\n{\"level\":\"info\",\"msg\":\"partial"}}}]}}`
+	fakeTools(t, []response{
+		{match: "kubectl * get pods *", out: podsJSON(truncatedJSONPod)},
+		{match: "kubectl * get jobs *", out: `{"items":[` + importJob(3, "Failed") + `]}`},
+	})
+	r := &report{table: true}
+	r.pass("vulnerability data", "fresh: osv 10m")
+
+	checkFirstImport(t.Context(), testKube(), r)
+
+	require.Len(t, r.results, 2)
+	got := r.results[1]
+	require.Equal(t, statusWarn, got.status)
+	require.Contains(t, got.detail, "nvd ended with exit code 1: download nvd: upstream 503")
+	require.NotContains(t, got.detail, "dependency (SCA) findings start when the import ends")
+}

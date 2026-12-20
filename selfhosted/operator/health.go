@@ -89,13 +89,6 @@ func runHealthChecks(ctx context.Context, k *kube, more ...func(context.Context,
 	} else {
 		r.add(crashLoopResult(pods))
 		r.add(podStartupResult(pods, now, values.managedPullRegistry()))
-		if values.Advanced.VulnDatabase.Enabled {
-			if state, err := readFirstImport(ctx, k, pods, now); err != nil {
-				r.fail(vulnDataImportCheck, err.Error())
-			} else {
-				r.add(state.result(now))
-			}
-		}
 	}
 	checkBackfill(ctx, k, r)
 	checkClientSecret(ctx, k, http.DefaultClient, values, r)
@@ -105,6 +98,13 @@ func runHealthChecks(ctx context.Context, k *kube, more ...func(context.Context,
 	checkTemporalNamespace(ctx, k, values, r)
 	if values.Advanced.VulnDatabase.Enabled {
 		checkVulnDatabase(ctx, k, r)
+		if podsErr == nil {
+			if state, err := readFirstImport(ctx, k, pods, now); err != nil {
+				r.fail(vulnDataImportCheck, err.Error())
+			} else {
+				r.add(state.resultFor(now, coreVulnDataReady(r)))
+			}
+		}
 	}
 	if values.AI.Enabled {
 		checkAIGateway(ctx, k, r)

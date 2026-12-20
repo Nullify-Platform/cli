@@ -435,8 +435,12 @@ func renewedLicenseData(bundle LicenseBundle, installed map[string][]byte, split
 		return nil, err
 	}
 	if end := next.ExpiresAt.AddDate(0, 0, next.GraceDays); !next.ExpiresAt.IsZero() && !now.Before(end) {
-		return nil, fmt.Errorf("%w: licence %s expired on %s and its grace period ended on %s. Nothing changed. Ask Nullify for a renewal",
-			ErrLicenseInvalid, next.ID, next.ExpiresAt.UTC().Format(time.DateOnly), end.UTC().Format(time.DateOnly))
+		if next.GraceDays > 0 {
+			return nil, fmt.Errorf("%w: licence %s expired on %s and its grace period ended on %s. Nothing changed. Ask Nullify for a renewal",
+				ErrLicenseInvalid, next.ID, next.ExpiresAt.UTC().Format(time.DateOnly), end.UTC().Format(time.DateOnly))
+		}
+		return nil, fmt.Errorf("%w: licence %s expired on %s. Nothing changed. Ask Nullify for a renewal",
+			ErrLicenseInvalid, next.ID, next.ExpiresAt.UTC().Format(time.DateOnly))
 	}
 	if current, err := parseLicenseBundle(installed[licenseSecretKey]); err == nil {
 		if claims, err := current.claims(); err == nil && olderLicense(next, claims) {

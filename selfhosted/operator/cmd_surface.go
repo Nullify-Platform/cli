@@ -152,6 +152,11 @@ func wrapCommands(cmd *cobra.Command, s *settings) {
 		cmd.RunE = func(cmd *cobra.Command, args []string) error {
 			return s.run(cmd, args, run)
 		}
+	} else if cmd.Run == nil && cmd.HasSubCommands() {
+		cmd.Args = cobra.NoArgs
+		cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+			return cmd.Help()
+		}
 	}
 	for _, child := range cmd.Commands() {
 		wrapCommands(child, s)
@@ -169,6 +174,9 @@ func (s *settings) run(cmd *cobra.Command, args []string, run func(*cobra.Comman
 	}
 	cmd.SilenceUsage = true
 	s.errOut = cmd.ErrOrStderr()
+	s.printedContext = ""
+	s.warnedReleaseKeyFile = ""
+	s.warnedServedReleaseKey = ""
 	if cmd.Annotations[annotationProfile] != profileSkip {
 		if err := s.applyProfile(); err != nil {
 			return err
