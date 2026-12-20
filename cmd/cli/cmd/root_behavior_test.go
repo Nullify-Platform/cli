@@ -135,9 +135,14 @@ func TestGeneratedRuntimeErrorsUsage(t *testing.T) {
 			want:      "API error 403 on /admin/assessments/scan-coverage: permission denied: insufficient permissions",
 		},
 		{
-			name:      "a not found answer prints only the error",
+			name:      "a missing route prints only the unavailable error",
 			transport: answer(http.StatusNotFound, `{"message":"Not Found"}`),
-			want:      `API error 404 on /admin/assessments/scan-coverage: {"message":"Not Found"}`,
+			want:      "operation is unavailable on this server, which may run an older Nullify version than this CLI (API error 404 on /admin/assessments/scan-coverage)",
+		},
+		{
+			name:      "a not found answer prints only the error",
+			transport: answer(http.StatusNotFound, `{"error":"not found"}`),
+			want:      "API error 404 on /admin/assessments/scan-coverage: not found",
 		},
 	}
 	for _, tt := range tests {
