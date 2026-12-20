@@ -161,5 +161,5 @@ func TestPackageFirewallServiceSpec(t *testing.T) {
 		require.Equal(t, statusFail, before[r.Name].Status)
 		require.Equal(t, Result{Name: r.Name, Kind: kindCommandContract, Status: statusPass, ServiceSpec: "/pkgfirewall"}, r)
 	}
-	require.Equal(t, 42, firewall)
+	require.Equal(t, 44, firewall)
 }

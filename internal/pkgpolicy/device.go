@@ -21,15 +21,17 @@ type devicePackage struct {
 }
 
 type deviceReply struct {
-	Ecosystem   string       `json:"ecosystem"`
-	Name        string       `json:"name"`
-	Version     string       `json:"version"`
-	Action      string       `json:"action"`
-	Rule        string       `json:"rule"`
-	Reason      string       `json:"reason"`
-	RetryAfter  *time.Time   `json:"retry_after"`
-	Requestable bool         `json:"requestable"`
-	OpenRequest *OpenRequest `json:"open_request"`
+	Ecosystem       string       `json:"ecosystem"`
+	Name            string       `json:"name"`
+	Version         string       `json:"version"`
+	Action          string       `json:"action"`
+	Rule            string       `json:"rule"`
+	Reason          string       `json:"reason"`
+	RetryAfter      *time.Time   `json:"retry_after"`
+	Requestable     bool         `json:"requestable"`
+	Overridable     bool         `json:"overridable,omitempty"`
+	EnforcementTier string       `json:"enforcement_tier,omitempty"`
+	OpenRequest     *OpenRequest `json:"open_request"`
 }
 
 func (c *Checker) deviceChecks(ctx context.Context, pkgs []Package, manager string) []Verdict {
@@ -58,10 +60,26 @@ func (c *Checker) deviceChecks(ctx context.Context, pkgs []Package, manager stri
 					continue
 				}
 				d := replies[j]
-				if v.Package.Version == "" {
-					v.Resolved = "the gateway checks the selected version at download"
+				var tier EnforcementTier
+				if d.EnforcementTier != "" {
+					if parsed, ok := ParseEnforcementTier(d.EnforcementTier); ok {
+						tier = parsed
+					}
 				}
-				verdicts[i] = decisionVerdict(v, Decision{Action: d.Action, Rule: d.Rule, Reason: d.Reason, RetryAfter: d.RetryAfter, Requestable: d.Requestable, OpenRequest: d.OpenRequest})
+				verdict := VerdictFromDecision(pkgs[i], Decision{
+					Action:          d.Action,
+					Rule:            d.Rule,
+					Reason:          d.Reason,
+					RetryAfter:      d.RetryAfter,
+					Requestable:     d.Requestable,
+					Overridable:     d.Overridable,
+					EnforcementTier: tier,
+					OpenRequest:     d.OpenRequest,
+				})
+				if v.Package.Version == "" {
+					verdict.Resolved = "the gateway checks the selected version at download"
+				}
+				verdicts[i] = verdict
 			}
 		})
 	}

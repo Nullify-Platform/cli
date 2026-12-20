@@ -229,12 +229,11 @@ func buildSessionStartContextPack(ctx context.Context, c *api.Client, repo, _ st
 		rulesBlock = strings.Join(lines, "\n")
 	}()
 
-	if repoID != "" || repo != "" {
+	if repoID != "" {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			target := cmp.Or(repoID, repo)
-			data, err := doCmdAPIGet(ctx, c, "/admin/code-ownership", url.Values{"repositoryId": {target}})
+			data, err := doCmdAPIGet(ctx, c, "/admin/code-ownership", url.Values{"repositoryId": {repoID}})
 			if err != nil {
 				return
 			}

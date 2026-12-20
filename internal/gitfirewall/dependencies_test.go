@@ -114,8 +114,8 @@ func TestDependencyPackageDecision(t *testing.T) {
 					http.Error(w, "bad request", 400)
 					return
 				}
-				if (tt.rule == "cooldown_unknown" || tt.name == "other") && q.Get("ecosystem") == "npm" && q.Get("name") == "nullify-policy-probe" && q.Get("version") == "0.0.0" {
-					fmt.Fprint(w, `{"action":"allow","name":"nullify-policy-probe","ecosystem":"npm","packageVersion":"0.0.0"}`)
+				if (tt.rule == "cooldown_unknown" || tt.name == "other") && q.Get("ecosystem") == "npm" && q.Get("name") == "nullify-pkgfirewall-canary" && q.Get("version") == "1.0.0" {
+					fmt.Fprint(w, `{"action":"allow","name":"nullify-pkgfirewall-canary","ecosystem":"npm","packageVersion":"1.0.0"}`)
 					return
 				}
 				if q.Get("ecosystem") != "pypi" || q.Get("name") != "demo" || q.Get("version") != "2.1.0" {

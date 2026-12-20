@@ -14,17 +14,28 @@ import (
 const MaxMessageBytes = 2048
 
 type errorBody struct {
-	Error string `json:"error"`
+	Error   string         `json:"error"`
+	Context map[string]any `json:"context,omitempty"`
 }
 
 // APIError represents a structured error response from the Nullify API.
 type APIError struct {
 	StatusCode int
 	Message    string
+	Context    map[string]any
 	// Method is the HTTP method of the request. It is empty when the response has no request.
 	Method string
 	Path   string
 	route  string
+}
+
+// ContextReason returns the string value of context.reason when present in the structured API error body.
+func (e *APIError) ContextReason() string {
+	if e == nil || e.Context == nil {
+		return ""
+	}
+	reason, _ := e.Context["reason"].(string)
+	return reason
 }
 
 // Error returns the status, the route and the message of the API. For a permission denial it first says which
@@ -87,6 +98,7 @@ func handleError(resp *http.Response) *APIError {
 			return &APIError{
 				StatusCode: resp.StatusCode,
 				Message:    boundMessage(errBody.Error),
+				Context:    errBody.Context,
 				Method:     method,
 				Path:       path,
 			}

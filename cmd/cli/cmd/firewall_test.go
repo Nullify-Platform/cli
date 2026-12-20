@@ -136,7 +136,9 @@ func TestFirewallDoctorReportsStaleLaunchers(t *testing.T) {
 	self, err := os.Executable()
 	require.NoError(t, err)
 	f := userFirewall{bin: localfirewall.BinDir(home), profile: filepath.Join(home, ".zshrc"), self: self}
-	require.NoError(t, localfirewall.SetProfile(f.profile, f.bin, true))
+	for _, p := range f.allProfiles() {
+		require.NoError(t, localfirewall.SetProfile(p, f.bin, true))
+	}
 	require.NoError(t, localfirewall.Install(f.bin, self, []string{"git", "npm", "pip"}))
 	for _, name := range []string{"git", "npm"} {
 		require.NoError(t, os.WriteFile(filepath.Join(native, name), []byte("#!/bin/sh\nexit 0\n"), 0o700))
@@ -235,7 +237,9 @@ func TestFirewallStatusAndCanaryTestCommands(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(native, "git"), []byte("#!/bin/sh\nexit 0\n"), 0o700))
 	f := userFirewall{bin: localfirewall.BinDir(home), profile: filepath.Join(home, ".zshrc"), self: self}
-	require.NoError(t, localfirewall.SetProfile(f.profile, f.bin, true))
+	for _, p := range f.allProfiles() {
+		require.NoError(t, localfirewall.SetProfile(p, f.bin, true))
+	}
 	require.NoError(t, localfirewall.Install(f.bin, self, []string{"git"}))
 	t.Setenv("PATH", f.bin+":"+native)
 
@@ -265,4 +269,43 @@ func TestFirewallStatusAndCanaryTestCommands(t *testing.T) {
 	require.True(t, byName["Shims"].OK, byName["Shims"].Detail)
 	require.True(t, byName["Secret canary"].OK, byName["Secret canary"].Detail)
 	require.True(t, byName["Code vuln canary"].OK, byName["Code vuln canary"].Detail)
+}
+
+func TestFirewallDoctorOutputTableVsJSONAndCompanionProfile(t *testing.T) {
+	// Explicit -o table must output human-readable text even when outputFmt defaults to json.
+	old := outputFmt
+	t.Cleanup(func() { outputFmt = old })
+	outputFmt = "json"
+
+	tableCmd := &cobra.Command{}
+	tableCmd.Flags().StringP("output", "o", "json", "")
+	tableCmd.Flags().Bool("json", false, "")
+	require.NoError(t, tableCmd.Flags().Set("output", "table"))
+	var tableOut bytes.Buffer
+	tableCmd.SetOut(&tableOut)
+	require.NoError(t, writeFirewallChecks(tableCmd, []routingCheck{{"Shims", true, "active"}}))
+	require.Contains(t, tableOut.String(), "OK    Shims")
+	require.NotContains(t, tableOut.String(), `"checks"`)
+
+	// Companion ~/.zshenv missing fails Shell profile check and is reported in status.
+	home := t.TempDir()
+	self, err := os.Executable()
+	require.NoError(t, err)
+	f := userFirewall{bin: localfirewall.BinDir(home), profile: filepath.Join(home, ".zshrc"), self: self}
+	require.NoError(t, localfirewall.SetProfile(f.profile, f.bin, true))
+	checks := f.checks()
+	require.Equal(t, "Shell profile", checks[0].Name)
+	require.False(t, checks[0].OK)
+	require.Contains(t, checks[0].Detail, ".zshenv")
+
+	st := collectFirewallStatus(t.Context(), f)
+	zshenv := filepath.Join(home, ".zshenv")
+	require.True(t, st.ProfileActive)
+	require.Contains(t, st.CompanionProfiles, zshenv)
+	require.False(t, st.CompanionProfiles[zshenv])
+
+	var statusText bytes.Buffer
+	require.NoError(t, writeFirewallStatus(&statusText, st, false))
+	require.Contains(t, statusText.String(), "Shell Companion:")
+	require.Contains(t, statusText.String(), ".zshenv (inactive)")
 }

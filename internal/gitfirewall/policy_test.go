@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/firewallcache"
 	"github.com/stretchr/testify/require"
 )
 
@@ -18,7 +19,8 @@ func TestGitPolicy(t *testing.T) {
 	p := offPolicy()
 	p.Revision = 7
 	p.Destination, p.Owners = Block, "github.com/acme"
-	p.Author, p.Domains = Monitor, "company.example, example.org"
+	p.Author, p.Domains = Audit, "company.example, example.org"
+	p.OverrideNotifySecurity = true
 	raw, err := json.Marshal(map[string]any{"revision": 7, "policy": p, "updatedAt": "2025-01-01T00:00:00Z", "updatedBy": "admin"})
 	require.NoError(t, err)
 	decoded, err := decodePolicy(raw)
@@ -28,7 +30,9 @@ func TestGitPolicy(t *testing.T) {
 		{`"revision":7`, `"revision":7,"revision":0`},
 		{`"version":1`, `"version":1,"version":1`},
 		{`"version":1`, `"version":2`}, {`"revision":7`, `"revision":-1`},
-		{`"off"`, `"disabled"`}, {`"secrets":"off"`, `"future":"off"`},
+		{`"off"`, `"disabled"`}, {`"off"`, `"monitor"`}, {`"secrets":"off"`, `"future":"off"`},
+		{`"secrets":"off"`, `"secrets":"block_with_override"`},
+		{`"integrity":"off"`, `"integrity":"block_with_override"`},
 		{`"github.com/acme"`, `""`}, {"company.example", "*.example"},
 		{"github.com/acme", "github.com/../evil"}, {"git-firewall-policy", "git-firewall-draft"},
 	} {
@@ -62,7 +66,9 @@ func TestGitPolicyFetch(t *testing.T) {
 	client := api.NewClient(strings.TrimPrefix(server.URL, "https://")+"/", "sample", map[string]string{"githubOwnerId": "123"}, api.WithHTTPClient(server.Client()))
 	got, err := FetchPolicy(t.Context(), client)
 	require.NoError(t, err)
-	require.Equal(t, offPolicy(), got)
+	want := offPolicy()
+	want.OverrideNotifySecurity = true
+	require.Equal(t, want, got)
 	for range 2 {
 		_, err := FetchPolicy(t.Context(), client)
 		require.Error(t, err)
@@ -178,7 +184,7 @@ func TestGitPolicyCache(t *testing.T) {
 	require.Equal(t, int32(1), requests.Load())
 
 	// Cache file has mode 0600.
-	cachePath, err := policyCachePath(c1)
+	cachePath, err := firewallcache.Path("git", c1)
 	require.NoError(t, err)
 	info, err := os.Stat(cachePath)
 	require.NoError(t, err)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -341,6 +342,8 @@ func isCommentLine(trimmed string) bool {
 		strings.HasPrefix(trimmed, "-- ")
 }
 
+var diffHunkRe = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
+
 // ScanCodeVulns runs the zero-dependency SAST scanner over added lines in changes.
 func ScanCodeVulns(changes []Change, minSeverity string) []CodeVuln {
 	minRank := severityLevel(minSeverity)
@@ -351,47 +354,94 @@ func ScanCodeVulns(changes []Change, minSeverity string) []CodeVuln {
 		if change.NewOID == "" || len(change.After) == 0 || bytes.IndexByte(change.After, 0) >= 0 {
 			continue
 		}
-		if isSkippedCodeFile(change.Path) {
+		added := diffAddedLines(change.Before, change.After)
+		out = scanAddedLines(change.Path, change.Commit, added, minRank, maxFindings, out)
+		if len(out) >= maxFindings {
+			return out
+		}
+	}
+	return out
+}
+
+// ScanUnifiedDiffCodeVulns runs the zero-dependency SAST scanner over added lines in a unified git diff.
+func ScanUnifiedDiffCodeVulns(diff, minSeverity string) []CodeVuln {
+	minRank := severityLevel(minSeverity)
+	const maxFindings = 200
+	var (
+		out         []CodeVuln
+		currentFile string
+		lineNum     int
+		fileLines   []addedLine
+	)
+	flush := func() {
+		if currentFile == "" || len(fileLines) == 0 || len(out) >= maxFindings {
+			fileLines = fileLines[:0]
+			return
+		}
+		out = scanAddedLines(currentFile, "", fileLines, minRank, maxFindings, out)
+		fileLines = fileLines[:0]
+	}
+
+	for line := range strings.SplitSeq(diff, "\n") {
+		switch {
+		case strings.HasPrefix(line, "+++ b/"):
+			flush()
+			currentFile = strings.TrimPrefix(line, "+++ b/")
+		case strings.HasPrefix(line, "+++ "):
+			flush()
+			currentFile = ""
+		case strings.HasPrefix(line, "@@ "):
+			if m := diffHunkRe.FindStringSubmatch(line); len(m) == 2 {
+				if n, err := strconv.Atoi(m[1]); err == nil {
+					lineNum = n
+				}
+			}
+		case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
+			fileLines = append(fileLines, addedLine{number: lineNum, text: strings.TrimPrefix(line, "+")})
+			lineNum++
+		}
+	}
+	flush()
+	return out
+}
+
+func scanAddedLines(filePath, commit string, added []addedLine, minRank, maxFindings int, out []CodeVuln) []CodeVuln {
+	if isSkippedCodeFile(filePath) {
+		return out
+	}
+	lang := codeLang(filePath)
+	testFile := isTestFixture(filePath)
+	for _, line := range added {
+		trimmed := strings.TrimSpace(line.text)
+		if isCommentLine(trimmed) && !rePrivateKeyHeader.MatchString(trimmed) {
 			continue
 		}
-		lang := codeLang(change.Path)
-		testFile := isTestFixture(change.Path)
-		added := diffAddedLines(change.Before, change.After)
-		for _, line := range added {
-			trimmed := strings.TrimSpace(line.text)
-			if isCommentLine(trimmed) && !rePrivateKeyHeader.MatchString(trimmed) {
+		for _, rule := range codeVulnRules {
+			if minRank > 0 && severityLevel(rule.severity) < minRank {
 				continue
 			}
-			for _, rule := range codeVulnRules {
-				if minRank > 0 && severityLevel(rule.severity) < minRank {
-					continue
-				}
-				if testFile && !rule.alwaysInTests {
-					continue
-				}
-				if rule.langs != nil && lang != "" && !rule.langs[lang] {
-					continue
-				}
-				if rule.langs != nil && lang == "" {
-					continue
-				}
-				if !rule.match(line.text, lang) {
-					continue
-				}
-				out = append(out, CodeVuln{
-					RuleID:   rule.id,
-					Category: rule.category,
-					Severity: rule.severity,
-					CWE:      rule.cwe,
-					File:     change.Path,
-					Line:     line.number,
-					Commit:   change.Commit,
-					Message:  rule.message,
-					FixHint:  rule.fixHint,
-				})
-				if len(out) >= maxFindings {
-					return out
-				}
+			if testFile && !rule.alwaysInTests {
+				continue
+			}
+			if rule.langs != nil && (lang == "" || !rule.langs[lang]) {
+				continue
+			}
+			if !rule.match(line.text, lang) {
+				continue
+			}
+			out = append(out, CodeVuln{
+				RuleID:   rule.id,
+				Category: rule.category,
+				Severity: rule.severity,
+				CWE:      rule.cwe,
+				File:     filePath,
+				Line:     line.number,
+				Commit:   commit,
+				Message:  rule.message,
+				FixHint:  rule.fixHint,
+			})
+			if len(out) >= maxFindings {
+				return out
 			}
 		}
 	}

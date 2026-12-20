@@ -33,14 +33,14 @@ func newPolicy(t *testing.T, denyUnchecked bool) *pkgpolicy.Checker {
 		switch r.URL.Query().Get("name") + "@" + r.URL.Query().Get("version") {
 		case "evil-pkg@1.0.0":
 			_, _ = w.Write([]byte(`{"action":"block","rule":"malware","reason":"Known malware.","requestable":false}`))
-		case "lodash@4.17.21", "nullify-policy-probe@0.0.0":
+		case "lodash@4.17.21", "nullify-pkgfirewall-canary@1.0.0":
 			_, _ = w.Write([]byte(`{"action":"allow"}`))
 		case "down-pkg@1.0.0":
 			w.WriteHeader(http.StatusBadGateway)
 		default:
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"status":"NOT_FOUND","error":"not found: pkgfirewall: package firewall is not enabled for this tenant"}`))
+			_, _ = w.Write([]byte(`{"status":"NOT_FOUND","error":"not found: pkgfirewall: package firewall is not enabled for this tenant","context":{"reason":"package_firewall_disabled"}}`))
 		}
 	}))
 	t.Cleanup(srv.Close)

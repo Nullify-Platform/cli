@@ -56,8 +56,11 @@ func packagesContext(cmd *cobra.Command) context.Context {
 }
 
 func wantsPackagesJSON(cmd *cobra.Command, jsonFlag bool) (bool, error) {
+	if cmd == nil {
+		return jsonFlag, nil
+	}
 	fmtName := output.Format(cmd)
-	if cmd != nil && cmd.Flags().Lookup("output") != nil && cmd.Flags().Changed("output") && fmtName != "json" && fmtName != "table" {
+	if cmd.Flags().Lookup("output") != nil && cmd.Flags().Changed("output") && fmtName != "json" && fmtName != "table" {
 		return false, usageError("this command writes table or json, not %q", fmtName)
 	}
 	return jsonFlag || fmtName == "json", nil
@@ -74,8 +77,8 @@ var packagesCheckCmd = &cobra.Command{
 	Short: "Check packages, an install command or a manifest change against your package policy",
 	Long: `Checks packages against your organisation's package policy: packages given as <ecosystem> <name>[@version]
 or <ecosystem>:<name>[@version], the packages of an install command after --, or the dependencies that a manifest
-adds or changes compared with the last commit (--manifest). The policy covers npm, pypi, conda, pytorch, go, cargo
-and gem. Use an exact module, crate or gem version. Packages from a git host, a URL or an archive cannot be
+adds or changes compared with the last commit (--manifest). The policy covers npm, pypi, conda, pytorch, go, cargo,
+gem and brew. Use an exact module, crate or gem version. Packages from a git host, a URL or an archive cannot be
 verified.
 
 --json (or -o json) writes one JSON document: schemaVersion 1, a verdict (allow, warn, unknown or deny), the

@@ -263,12 +263,12 @@ func evaluateAndEnforcePackageRunWithInput(
 		}
 		for _, v := range eval.Blocked {
 			_, postErr := pkgpolicy.PostOverride(ctx, client, pkgpolicy.OverrideRequest{
-				Ecosystem:      string(v.Package.Ecosystem),
-				PackageName:    v.Package.Name,
-				PackageVersion: v.Package.Version,
-				Rule:           v.Rule,
-				Reason:         cleanReason,
-				Command:        command,
+				Ecosystem: string(v.Package.Ecosystem),
+				Name:      v.Package.Name,
+				Version:   v.Package.Version,
+				Rule:      v.Rule,
+				Reason:    cleanReason,
+				Command:   command,
 			})
 			if postErr != nil {
 				return withExitCode(ExitFindings, fmt.Errorf("cannot record package firewall override: %w", postErr))

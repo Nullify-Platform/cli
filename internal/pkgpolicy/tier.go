@@ -15,12 +15,12 @@ const (
 	TierHardBlock         EnforcementTier = "hard_block"
 )
 
-// ParseEnforcementTier parses a server or config enforcement tier string, normalizing legacy aliases.
+// ParseEnforcementTier parses a canonical package firewall enforcement tier string.
 func ParseEnforcementTier(s string) (EnforcementTier, bool) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "", "hard_block", "enforce", "block":
+	case "", "hard_block":
 		return TierHardBlock, true
-	case "audit", "monitor":
+	case "audit":
 		return TierAudit, true
 	case "warn":
 		return TierWarn, true
@@ -77,11 +77,11 @@ func (v Verdict) CanOverride(tier EnforcementTier, allowLicenseOverride bool) bo
 }
 
 func effectiveVerdictTier(v Verdict, policyTier EnforcementTier) EnforcementTier {
-	if policyTier != "" {
-		return policyTier.Normalized()
-	}
 	if v.EnforcementTier != "" {
 		return v.EnforcementTier.Normalized()
+	}
+	if policyTier != "" {
+		return policyTier.Normalized()
 	}
 	switch strings.ToLower(v.Action) {
 	case "audit":
