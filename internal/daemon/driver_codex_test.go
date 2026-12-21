@@ -87,7 +87,7 @@ func (r *recordedReport) Update(u agentwire.SessionUpdate) {
 	case agentwire.UpdateToolCall, agentwire.UpdateToolCallUpdate:
 		r.add(strings.Join([]string{u.SessionUpdate, u.ToolCallID, u.Kind, u.Status, u.Title}, " "))
 	default:
-		r.add(strings.TrimSpace(u.SessionUpdate + " " + u.Content.Text + " " + reasonTag(u.Meta)))
+		r.add(u.SessionUpdate + " " + u.Content.Text + reasonTag(u.Meta))
 	}
 }
 
@@ -95,7 +95,7 @@ func reasonTag(m *agentwire.UpdateMeta) string {
 	if m == nil || m.Nullify.Reason == "" {
 		return ""
 	}
-	return "[" + m.Nullify.Reason + "]"
+	return " [" + m.Nullify.Reason + "]"
 }
 
 func (r *recordedReport) Output(text string) {
