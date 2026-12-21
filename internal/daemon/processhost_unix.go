@@ -247,15 +247,18 @@ func (s *hostServer) reap(sigs <-chan os.Signal) {
 func (s *hostServer) stopAll() {
 	s.mu.Lock()
 	for pgid := range s.groups {
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		if pgid > 1 {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		}
 	}
 	s.mu.Unlock()
 	denied := map[int]bool{}
+	self := os.Getpid()
 	for range maxStopRounds {
-		pids, err := procports.Descendants(os.Getpid())
+		pids, err := procports.Descendants(self)
 		left := 0
 		for _, pid := range pids {
-			if denied[pid] {
+			if pid <= 1 || pid == self || denied[pid] {
 				continue
 			}
 			if err := syscall.Kill(pid, syscall.SIGKILL); errors.Is(err, syscall.EPERM) {

@@ -16,21 +16,21 @@ func configureProcessGroup(cmd *exec.Cmd) {
 }
 
 func pauseProcessGroup(pid int) error {
-	if pid <= 0 {
+	if pid <= 1 {
 		return ErrInvalidAction
 	}
 	return syscall.Kill(-pid, syscall.SIGSTOP)
 }
 
 func resumeProcessGroup(pid int) error {
-	if pid <= 0 {
+	if pid <= 1 {
 		return ErrInvalidAction
 	}
 	return syscall.Kill(-pid, syscall.SIGCONT)
 }
 
 func terminateProcessGroup(pid int, force bool, grace time.Duration) error {
-	if pid <= 0 {
+	if pid <= 1 {
 		return nil
 	}
 	if force {
@@ -85,7 +85,7 @@ func configureDetachedDaemon(cmd *exec.Cmd) {
 }
 
 func sendProcessGroupSignal(pid int, sigName string) error {
-	if pid <= 0 {
+	if pid <= 1 {
 		return ErrInvalidAction
 	}
 	sig, err := parsePOSIXSignal(sigName)
