@@ -816,7 +816,7 @@ func TestGitHubSecretWrite_SpecialCharsAndPatchTempFileModeAndCleanup(t *testing
 	k := &kube{context: "prod-ctx", namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
 
 	// 1. Create path (stdin) preserves special characters verbatim.
-	require.NoError(t, upsertGitHubSecret(t.Context(), k, githubAppSecret, map[string][]byte{
+	require.NoError(t, upsertSecret(t.Context(), k, githubAppSecret, map[string][]byte{
 		"webhook-secret": []byte(specialWebhook),
 		"client-secret":  []byte(specialClient),
 	}, true, false))
@@ -827,7 +827,7 @@ func TestGitHubSecretWrite_SpecialCharsAndPatchTempFileModeAndCleanup(t *testing
 
 	// 2. Patch path (--patch-file) preserves special characters verbatim.
 	const updatedWebhook = "whsec2:\n\"escaped\":\\path\\"
-	require.NoError(t, upsertGitHubSecret(t.Context(), k, githubAppSecret, map[string][]byte{
+	require.NoError(t, upsertSecret(t.Context(), k, githubAppSecret, map[string][]byte{
 		"webhook-secret": []byte(updatedWebhook),
 		"client-secret":  []byte(specialClient),
 	}, true, true))

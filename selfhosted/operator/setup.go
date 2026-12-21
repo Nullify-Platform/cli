@@ -106,6 +106,10 @@ type setupRun struct {
 	// bootstrap is the PostgreSQL master user that the bootstrap Job of the
 	// chart uses during the install; nil without --postgres-master-password.
 	bootstrap *postgresBootstrap
+
+	// nodePoolsErr is the error of the node list of the node pools, which
+	// the checks report.
+	nodePoolsErr error
 }
 
 func setupCommand(s *settings) *cobra.Command {
@@ -152,6 +156,9 @@ func setupCommand(s *settings) *cobra.Command {
 	answerFlags(f, a)
 	secretInputFlags(f, a)
 	f.StringVar(&replaceInstallation, "replace-installation", "", replaceInstallationUsage)
+	f.StringVar(&a.githubOrg, "github-org", "", "GitHub organization that owns the App that --github-create makes (default --dex-github-org); "+githubPersonal+" makes it on your personal account")
+	f.BoolVar(&a.githubCreate, "github-create", false, "create the private GitHub App through the manifest flow of github create (setup offers it on a terminal when no --github-app-id is given): "+
+		"with --apply, setup opens GitHub in your browser, keeps the keys in Secret "+githubAppSecret+" and waits for the installation")
 	f.BoolVar(&databasesExist, "postgres-databases-exist", false, "with IAM sign-in (rdsIam): you created the databases, roles, IAM grants and extensions yourself, so setup needs no master user")
 	f.StringVar(&masterUser, "postgres-master-user", "", "master user of an external RDS or Aurora PostgreSQL with IAM sign-in, for --postgres-master-password (default postgres)")
 	f.StringVar(&masterPassword, "postgres-master-password", "",
@@ -424,6 +431,14 @@ func (r *setupRun) prepare(ctx context.Context) error {
 			return r.refusedValues(ctx, options, err)
 		}
 	}
+	if pools, err := r.nodePoolsFile(ctx); err != nil {
+		return err
+	} else if pools != "" {
+		options.values = append(options.values, pools)
+		if r.values, err = plannedRelease(ctx, r.k, options, r.releaseExists); err != nil {
+			return r.refusedValues(ctx, options, err)
+		}
+	}
 	if limit, err := r.limitJobs(ctx); err != nil {
 		return err
 	} else if limit != "" {
@@ -591,6 +606,7 @@ func (r *setupRun) detectSandboxNetwork(ctx context.Context) {
 // name.
 func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, error) {
 	a := r.a
+	a.githubAppHook = func() error { return r.githubAppAnswers(ctx) }
 	createSecrets := r.state == nil || !r.state.done(setupStepSecrets)
 	hint := "Answer on a terminal, or pass the flags (nullify selfhosted setup --help lists them), or give your values files with -f"
 	var overrides map[string]any
@@ -699,8 +715,8 @@ func deepCopyValue(value any) any {
 }
 
 // check runs the doctor preflight and the setup checks. A check that fails
-// stops setup before it changes anything. In a preview, a missing Secret
-// that setup makes is a warning.
+// stops setup before it changes anything. A missing Secret that setup makes
+// is a planned action (PLAN), not a warning.
 func (r *setupRun) check(ctx context.Context) error {
 	r.say("\nChecks:")
 	rep := &report{out: r.out(), table: true, progress: progressTo(r.out(), r.cmd.ErrOrStderr())}
@@ -725,10 +741,16 @@ func (r *setupRun) check(ctx context.Context) error {
 		if result.check == "license" {
 			result = checkResult{check: "license", status: statusSkip, detail: "setup writes the licence of --license to Secret " + r.lic.secret + "; the rows licence and licence install check that file"}
 		}
-		if result.status == statusFail && (result.fix == secretsInitFix || namesPending(result, pending)) {
+		switch {
+		case plannedResult(result, pending):
+			result.status, result.detail, result.fix = statusPlanned, result.detail+" (setup makes it)", ""
+		case result.status == statusFail && namesPending(result, pending):
 			result.status, result.detail = statusWarn, result.detail+" (setup makes it)"
 		}
 		rep.add(result)
+	}
+	if r.nodePoolsErr != nil {
+		rep.add(nodePoolsResult(r.nodePoolsErr))
 	}
 	rep.progress = progress
 	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false, bootstrap: r.bootstrap != nil || r.databasesExist}
@@ -745,6 +767,17 @@ func (r *setupRun) check(ctx context.Context) error {
 		return fmt.Errorf("%w. Setup stopped before it changed anything: fix each FAIL row (its FIX column says how), then run the same command again", err)
 	}
 	return nil
+}
+
+// plannedResult reports a failed or warning check about a Secret or
+// ConfigMap that does not exist and that setup makes before the install (a
+// Secret of the answers or of the licence), or about a Secret or key that
+// secrets init makes.
+func plannedResult(result checkResult, pending map[string]bool) bool {
+	if result.status != statusFail && result.status != statusWarn {
+		return false
+	}
+	return result.fix == secretsInitFix || (namesPending(result, pending) && strings.Contains(result.detail, "does not exist"))
 }
 
 // namesPending reports a check result about a Secret or ConfigMap that setup
@@ -805,6 +838,9 @@ func endpoints(values *chartValues, a *answers) []SetupEndpoint {
 func (r *setupRun) summary() {
 	k, values := r.k, r.values
 	creates := []string{"namespace " + k.namespace}
+	if r.a.githubCreatePlanned() {
+		creates = append(creates, "the private GitHub App, in your browser on GitHub, and its keys in Secret "+githubAppSecret)
+	}
 	if r.a.createSecrets {
 		for _, spec := range r.a.secrets() {
 			creates = append(creates, "Secret "+spec.name)
@@ -1319,10 +1355,11 @@ func (r *setupRun) nextSteps() []string {
 		steps = append(steps, "Connect Bitbucket Data Center in the web app: Settings, Connectors, Source control connections.")
 	case r.a.scm == scmGitLab:
 		steps = append(steps, "Finish the GitLab connection: nullify selfhosted bootstrap prints the webhook URL and the steps.")
-	default:
-		steps = append(steps, "Make sure that the GitHub App has the webhook URL and the callback URLs of this install: nullify selfhosted bootstrap prints them.")
+	case githubAppStep(r.values) != "":
+		steps = append(steps, githubAppStep(r.values))
 	}
 	steps = append(steps, "Finish the onboarding in the web app as an administrator: it starts the reviews and the scheduled scans.")
+	steps = append(steps, optionalSteps(r.values)...)
 	if r.result.BackupKey != "" {
 		steps = append(steps, "Copy the backup key "+r.result.BackupKey+" to safe storage; restore needs it.")
 	}

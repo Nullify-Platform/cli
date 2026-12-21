@@ -393,47 +393,18 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 		return err
 	}
 
-	code := strings.TrimSpace(o.code)
-	if code != "" {
-		extracted, _, err := parseManifestCodeInput(code)
-		if err != nil {
-			return err
-		}
-		code = extracted
-	} else {
-		code, err = runManifestHandoff(ctx, cmd, resolved, o.listen, o.noBrowser)
-		if err != nil {
-			return err
-		}
-	}
-
-	conv, err := convertGitHubAppManifest(ctx, client, resolved.baseURL, code)
+	conv, err := registerGitHubApp(ctx, cmd, client, resolved, o.listen, o.noBrowser, o.code)
 	if err != nil {
 		return err
 	}
-	if err := validateManifestConversion(conv, resolved.org); err != nil {
-		return err
-	}
-
-	secretData := map[string][]byte{
-		"private-key":    []byte(conv.PEM),
-		"webhook-secret": []byte(conv.WebhookSecret),
-		"client-secret":  []byte(conv.ClientSecret),
-		"app-id":         []byte(strconv.FormatInt(conv.ID, 10)),
-		"app-slug":       []byte(conv.Slug),
-		"client-id":      []byte(conv.ClientID),
-		"owner-id":       []byte(strconv.FormatInt(conv.Owner.ID, 10)),
-		"owner-login":    []byte(conv.Owner.Login),
-		"owner-type":     []byte(conv.Owner.Type),
-	}
-	if err := upsertGitHubSecret(ctx, k, resolved.secretName, secretData, true, o.replace); err != nil {
+	if err := upsertSecret(ctx, k, resolved.secretName, githubAppSecretData(conv), true, o.replace); err != nil {
 		return err
 	}
 	if resolved.identityMode == "dex" {
 		dexData := map[string][]byte{
 			resolved.dexSecretKey(): []byte(conv.ClientSecret),
 		}
-		if err := upsertGitHubSecret(ctx, k, resolved.dexSecretName, dexData, false, true); err != nil {
+		if err := upsertSecret(ctx, k, resolved.dexSecretName, dexData, false, true); err != nil {
 			return err
 		}
 	}
@@ -488,6 +459,47 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 		}
 		return nil
 	})
+}
+
+// registerGitHubApp registers a private GitHub App through the manifest flow
+// and returns its credentials. code is a conversion code (or callback URL)
+// that the operator gives for a registration without the local handoff, or
+// "" for the browser handoff.
+func registerGitHubApp(ctx context.Context, cmd *cobra.Command, client *http.Client, cfg resolvedGitHubCreate, listen string, noBrowser bool, code string) (*githubManifestConversion, error) {
+	code = strings.TrimSpace(code)
+	var err error
+	if code != "" {
+		if code, _, err = parseManifestCodeInput(code); err != nil {
+			return nil, err
+		}
+	} else if code, err = runManifestHandoff(ctx, cmd, cfg, listen, noBrowser); err != nil {
+		return nil, err
+	}
+
+	conv, err := convertGitHubAppManifest(ctx, client, cfg.baseURL, code)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateManifestConversion(conv, cfg.org); err != nil {
+		return nil, err
+	}
+	return conv, nil
+}
+
+// githubAppSecretData is the data of the GitHub App Secret of a new App: the
+// canonical keys that the chart and github verify read.
+func githubAppSecretData(conv *githubManifestConversion) map[string][]byte {
+	return map[string][]byte{
+		"private-key":    []byte(conv.PEM),
+		"webhook-secret": []byte(conv.WebhookSecret),
+		"client-secret":  []byte(conv.ClientSecret),
+		"app-id":         []byte(strconv.FormatInt(conv.ID, 10)),
+		"app-slug":       []byte(conv.Slug),
+		"client-id":      []byte(conv.ClientID),
+		"owner-id":       []byte(strconv.FormatInt(conv.Owner.ID, 10)),
+		"owner-login":    []byte(conv.Owner.Login),
+		"owner-type":     []byte(conv.Owner.Type),
+	}
 }
 
 type resolvedGitHubCreate struct {
@@ -984,7 +996,7 @@ func validateManifestConversion(conv *githubManifestConversion, expectedOrg stri
 	return nil
 }
 
-func upsertGitHubSecret(ctx context.Context, k *kube, secretName string, data map[string][]byte, guardPrivateKey, replace bool) error {
+func upsertSecret(ctx context.Context, k *kube, secretName string, data map[string][]byte, guardPrivateKey, replace bool) error {
 	_, existing, found, err := readSecret(ctx, k, secretName)
 	if err != nil {
 		return err

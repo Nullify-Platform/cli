@@ -283,6 +283,22 @@ type answers struct {
 	// it is set, setup makes only the Secrets that the values name.
 	referenced map[string]bool
 
+	// githubCreate is true when setup creates the GitHub App through the
+	// manifest flow of github create (--github-create, or yes on the
+	// terminal). Until it does, the App questions are not asked.
+	githubCreate bool
+	// githubOrg is the owner of the App that setup creates (--github-org).
+	githubOrg string
+	// githubAppHook runs once when collect comes to the GitHub App
+	// questions: setup reads, creates or completes the App there. Nil asks
+	// the questions.
+	githubAppHook  func() error
+	githubHookDone bool
+	// knownSecrets are secret values by flag that setup has already: those
+	// of the GitHub App that it created, or of the GitHub App Secret in the
+	// cluster.
+	knownSecrets map[string]string
+
 	aiModel map[string]any
 }
 
@@ -553,16 +569,21 @@ func (a *answers) questions() []question {
 		if a.scm == scmGitHubEnterprise {
 			baseURL.prompt, baseURL.fallback = "GitHub Enterprise Server URL (https origin)", ""
 		}
-		qs = append(qs,
-			baseURL,
-			question{field: &a.githubAppID, flag: "github-app-id", prompt: "GitHub App id"},
-			question{field: &a.githubAppSlug, flag: "github-app-slug", prompt: "GitHub App slug (the name in its URL)", optional: true},
-			question{field: &a.githubClientID, flag: "github-client-id", prompt: "GitHub App client id", optional: a.identityMode == "oidc" && a.valuesAnswered["github-app-id"]},
-			question{field: &a.githubOwnerID, flag: "github-owner-id", prompt: "GitHub owner id of the organization or user (the tenant)"},
-			question{field: &a.githubOwnerType, flag: "github-owner-type", prompt: "GitHub owner type", choices: ownerTypes, fallback: "Organization"},
-			question{field: &a.githubInstallationID, flag: "github-installation-id", prompt: "GitHub App installation id (install the App on the organization first; the id ends its settings URL, .../settings/installations/<id>)",
+		app := []question{
+			{field: &a.githubAppID, flag: "github-app-id", prompt: "GitHub App id"},
+			{field: &a.githubAppSlug, flag: "github-app-slug", prompt: "GitHub App slug (the name in its URL)", optional: true},
+			{field: &a.githubClientID, flag: "github-client-id", prompt: "GitHub App client id", optional: a.identityMode == "oidc" && a.valuesAnswered["github-app-id"]},
+			{field: &a.githubOwnerID, flag: "github-owner-id", prompt: "GitHub owner id of the organization or user (the tenant)"},
+			{field: &a.githubOwnerType, flag: "github-owner-type", prompt: "GitHub owner type", choices: ownerTypes, fallback: "Organization"},
+			{field: &a.githubInstallationID, flag: "github-installation-id", prompt: "GitHub App installation id (install the App on the organization first; the id ends its settings URL, .../settings/installations/<id>)",
 				usage: "GitHub App installation id: install the App on the organization first; the id ends the URL of its settings page (.../settings/installations/<id>). The release does not start without it"},
-		)
+		}
+		if a.githubCreatePlanned() {
+			for i := range app {
+				app[i].optional, app[i].flagOnly = true, true
+			}
+		}
+		qs = append(append(qs, baseURL), app...)
 		if a.scm == scmGitHubEnterprise {
 			qs = append(qs,
 				question{field: &a.scmCIDRs, flag: "scm-cidrs", prompt: "CIDRs of GitHub Enterprise Server, comma-separated (empty: on a public address)", optional: !a.airgapped()},
@@ -982,7 +1003,7 @@ func (a *answers) secretQuestions() []question {
 	asked := map[string]bool{}
 	for _, spec := range a.secrets() {
 		for _, key := range spec.keys {
-			if key.flag == "" || key.generate || asked[key.flag] {
+			if key.flag == "" || key.generate || asked[key.flag] || a.secretKnown(key.flag) {
 				continue
 			}
 			asked[key.flag] = true
@@ -990,6 +1011,35 @@ func (a *answers) secretQuestions() []question {
 		}
 	}
 	return qs
+}
+
+// githubSecretFlags are the secret inputs of the GitHub App.
+var githubSecretFlags = []string{"github-private-key", "github-webhook-secret", "github-client-secret"}
+
+// githubCreatePlanned is true when setup creates the GitHub App and has not
+// created it yet.
+func (a *answers) githubCreatePlanned() bool {
+	return a.githubCreate && a.githubAppID == ""
+}
+
+// secretKnown reports a secret input that the operator does not give: setup
+// has its value already, or gets it when it creates the GitHub App.
+func (a *answers) secretKnown(flag string) bool {
+	if *a.secretInput(flag) != "" {
+		return false
+	}
+	return a.knownSecrets[flag] != "" || (a.githubCreatePlanned() && slices.Contains(githubSecretFlags, flag))
+}
+
+// githubPrivateKey returns the PEM of the GitHub App key: the key that setup
+// has already, else the one of --github-private-key. It returns "" when
+// neither gives a key.
+func (a *answers) githubPrivateKey() (string, error) {
+	input := *a.secretInput("github-private-key")
+	if input == "" {
+		return a.knownSecrets["github-private-key"], nil
+	}
+	return resolveSecret(input, true)
 }
 
 func (a *answers) secretInput(flag string) *string {
@@ -1127,6 +1177,13 @@ func (a *answers) collect(p *prompter) error {
 		q := a.questions()[i]
 		if *q.field == "" && a.valuesAnswered[q.flag] {
 			continue
+		}
+		if q.flag == "github-app-id" && a.githubAppHook != nil && !a.githubHookDone {
+			a.githubHookDone = true
+			if err := a.githubAppHook(); err != nil {
+				return err
+			}
+			q = a.questions()[i]
 		}
 		if *q.field == "" && p != nil && !q.flagOnly {
 			if q.flag == "github-app-id" {
@@ -2315,6 +2372,10 @@ func (a *answers) secretData(spec secretSpec) (map[string]string, error) {
 		input := key.path
 		if key.flag != "" {
 			input = *a.secretInput(key.flag)
+		}
+		if known := a.knownSecrets[key.flag]; input == "" && known != "" {
+			data[key.key] = known
+			continue
 		}
 		value, err := resolveSecret(input, key.file)
 		if err != nil {

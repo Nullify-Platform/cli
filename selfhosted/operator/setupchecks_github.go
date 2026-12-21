@@ -74,11 +74,10 @@ func (c *setupCheck) checkGitHubAppCredentials(ctx context.Context, r *report) {
 	if c.a == nil || !c.a.githubApp() || c.a.githubAppID == "" {
 		return
 	}
-	input := c.a.secretInputs["github-private-key"]
-	if input == nil || *input == "" {
+	raw, err := c.a.githubPrivateKey()
+	if err == nil && raw == "" {
 		return
 	}
-	raw, err := resolveSecret(*input, true)
 	if err != nil {
 		r.add(checkResult{check: githubAppCheck, status: statusFail, detail: "--github-private-key: " + err.Error(),
 			fix: "give --github-private-key the .pem file that the App settings gave (Private keys, Generate a private key)"})
@@ -179,6 +178,11 @@ func (c *setupCheck) checkGitHubAppCredentials(ctx context.Context, r *report) {
 				problems = append(problems, fmt.Sprintf("installation %s is on %s (id %d), not on owner id %s",
 					c.a.githubInstallationID, installation.Account.Login, installation.Account.ID, c.a.githubOwnerID))
 				fixes = append(fixes, fmt.Sprintf("set --github-owner-id %d, or use the installation on the owner of --github-owner-id", installation.Account.ID))
+			}
+			if c.a.githubOwnerType != "" && installation.Account.Type != "" && c.a.githubOwnerType != installation.Account.Type {
+				problems = append(problems, fmt.Sprintf("installation %s is on the %s %s, not on an owner of type %s",
+					c.a.githubInstallationID, installation.Account.Type, installation.Account.Login, c.a.githubOwnerType))
+				fixes = append(fixes, "set --github-owner-type "+installation.Account.Type)
 			}
 			if missing := missingPermissions(installation.Permissions); len(missing) > 0 && len(missingPermissions(app.Permissions)) == 0 {
 				problems = append(problems, "the installation has not accepted the permissions "+strings.Join(missing, ", "))
