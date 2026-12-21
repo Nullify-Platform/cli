@@ -74,6 +74,7 @@ type recordedReport struct {
 	output    strings.Builder
 	answer    string
 	answerErr []error
+	toolCalls []json.RawMessage
 }
 
 func (r *recordedReport) add(e string) {
@@ -110,6 +111,9 @@ func (r *recordedReport) Ask(req agentwire.Request, answer Answerer) {
 		ids = append(ids, o.ID)
 	}
 	r.add("ask " + req.RequestID + " " + req.Title + ": " + req.Question + " [" + strings.Join(ids, ",") + "]")
+	r.mu.Lock()
+	r.toolCalls = append(r.toolCalls, req.ToolCall)
+	r.mu.Unlock()
 	err := answer(context.Background(), agentlink.AnswerValue{OptionID: r.answer})
 	r.mu.Lock()
 	r.answerErr = append(r.answerErr, err)
@@ -130,6 +134,8 @@ func TestCodexDriverReplaysRecordedTurn(t *testing.T) {
 		answer     string
 		wantEvents []string
 		wantOutput string
+		// wantChanges are the changes that the file approval carries.
+		wantChanges string
 	}{
 		{
 			name:    "codex 0.179.0 runs a command and adds a file after two approvals",
@@ -159,6 +165,7 @@ func TestCodexDriverReplaysRecordedTurn(t *testing.T) {
 			},
 			wantOutput: "\n> Run the shell command `touch made.txt`, then use apply_patch to add a file hello.txt containing the line hi. Then reply done. Do nothing else.\n" +
 				"I’ll create the two files in the requested order.\n$ touch made.txt\n\n$ Edit /work/demo/hello.txt\ndone\n",
+			wantChanges: `[{"path":"/work/demo/hello.txt","kind":{"type":"add"},"diff":"hi\n"}]`,
 		},
 	}
 	for _, tt := range tests {
@@ -191,6 +198,9 @@ func TestCodexDriverReplaysRecordedTurn(t *testing.T) {
 			require.Equal(t, tt.wantEvents, r.events)
 			require.Equal(t, tt.wantOutput, r.output.String())
 			require.Equal(t, []error{nil, nil}, r.answerErr)
+			var fileCall map[string]json.RawMessage
+			require.ErrorIs(t, json.Unmarshal(r.toolCalls[1], &fileCall), nil)
+			require.JSONEq(t, tt.wantChanges, string(fileCall["changes"]))
 		})
 	}
 }
@@ -269,6 +279,41 @@ func TestCodexDiffs(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, codexDiffs(tt.changes))
+		})
+	}
+}
+
+func TestCodexFileApprovalCarriesTheFullChange(t *testing.T) {
+	recorded := []codexFileChange{{Path: "/work/demo/hello.txt", Kind: json.RawMessage(`{"type":"add"}`), Diff: "hi\n"}}
+	params := json.RawMessage(`{"threadId":"01a29183-c6a6-7f43-b8ba-0828c95817ef","turnId":"01a29183-c9da-77c3-a158-4dc726c51eb3","itemId":"exec-8511ec50-fc53-4a14-a4f9-31a384652656","startedAtMs":1797737669925,"reason":null,"grantRoot":null}`)
+	huge := []codexFileChange{
+		{Path: "/work/demo/a.txt", Kind: json.RawMessage(`{"type":"add"}`), Diff: strings.Repeat("x", approvalMaxBytes)},
+		{Path: "/work/demo/b.txt", Kind: json.RawMessage(`{"type":"update"}`), Diff: "-old\n+new\n"},
+	}
+	tests := []struct {
+		name        string
+		changes     []codexFileChange
+		seen        bool
+		wantChanges string
+		wantNote    string
+	}{
+		{name: "the recorded change of codex 0.179.0", changes: recorded, seen: true,
+			wantChanges: `[{"path":"/work/demo/hello.txt","kind":{"type":"add"},"diff":"hi\n"}]`},
+		{name: "a change over the limit keeps every path and says so", changes: huge, seen: true,
+			wantChanges: `[{"path":"/work/demo/a.txt","kind":{"type":"add"}},{"path":"/work/demo/b.txt","kind":{"type":"update"}}]`,
+			wantNote:    "The change is 1048712 bytes, over the 1048576 byte limit of an approval, so this request leaves it out. Answer at the terminal of the session to see it."},
+		{name: "a change that codex did not report", seen: false, wantChanges: "",
+			wantNote: "Codex did not report the change before it asked, so this request cannot show it. Answer at the terminal of the session to see it."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			call, note := codexFileApprovalCall(params, tt.changes, tt.seen)
+
+			var got map[string]json.RawMessage
+			require.ErrorIs(t, json.Unmarshal(call, &got), nil)
+			require.Equal(t, tt.wantChanges, string(got["changes"]))
+			require.Equal(t, `"exec-8511ec50-fc53-4a14-a4f9-31a384652656"`, string(got["itemId"]))
+			require.Equal(t, tt.wantNote, note)
 		})
 	}
 }

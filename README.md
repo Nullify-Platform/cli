@@ -529,7 +529,7 @@ nullify agent unenroll
 
 The host token is stored in `~/.nullify/agent/host.json` (mode 0600) and is renewed at half its life. A revoked host stops its link with a clear message; local sessions keep running. An instance without agent link support is left alone and checked again hourly.
 
-Sessions report in ACP from the Nullify agent, claude-code (hooks and a channel permission relay), codex (app-server), and cursor-agent and antigravity (print mode). An approval can be answered at the terminal or from any client; the first answer wins and the others close. Terminal and browser streams need `full` sync on both the host and the organization.
+Sessions report in ACP from the Nullify agent, claude-code (hooks and a channel permission relay), codex (app-server), and cursor-agent and antigravity (print mode). An approval can be answered at the terminal or from any client; the first answer wins and the others close. A codex file change approval carries each file with its diff or new content, and a claude-code approval carries the complete tool input. A change or input over 1 MiB is left out, and the request says so. Terminal and browser streams need `full` sync on both the host and the organization.
 
 Only agent sessions link to Nullify. A shell, a gateway chat or a custom command stays on this machine. With more than one enrolment, the sessions you start go to the default instance: the first one you enrolled, or the one you enrol with `--default`. On a laptop, only its owner may answer, view a stream or type in one.
 

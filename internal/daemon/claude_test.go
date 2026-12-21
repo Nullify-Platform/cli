@@ -137,6 +137,7 @@ type fakeReport struct {
 	calls     []string
 	updates   []agentwire.SessionUpdate
 	answerers map[string]Answerer
+	requests  []agentwire.Request
 }
 
 func (f *fakeReport) Update(u agentwire.SessionUpdate) {
@@ -151,6 +152,7 @@ func (f *fakeReport) Ask(req agentwire.Request, answer Answerer) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "ask "+req.RequestID+" "+req.Title)
+	f.requests = append(f.requests, req)
 	f.answerers[req.RequestID] = answer
 }
 
@@ -270,6 +272,48 @@ func TestClaudeObserverRequests(t *testing.T) {
 			calls, _ := rep.snapshot()
 			require.Equal(t, tt.wantCalls, calls)
 			require.Equal(t, tt.wantRelay, relay.sent)
+		})
+	}
+}
+
+func TestClaudeApprovalCarriesTheFullToolInput(t *testing.T) {
+	const bashPreToolUse = 3
+	huge := `{"tool_name":"Write","tool_use_id":"toolu_w","tool_input":{"file_path":"/work/w1/big.txt","content":"` + strings.Repeat("x", approvalMaxBytes) + `"}}`
+	tests := []struct {
+		name         string
+		steps        []observerStep
+		wantInput    string
+		wantQuestion string
+	}{
+		{name: "the recorded Bash call of claude-code 2.1.330", steps: []observerStep{recordedStep(bashPreToolUse), permStep("r1", "Bash")},
+			wantInput:    `{"command":"sleep 20; touch p1.txt","description":"Sleep 20 seconds, then create p1.txt"}`,
+			wantQuestion: "run a command\ntouch p1.txt"},
+		{name: "an input over the limit is left out and the question says so", steps: []observerStep{hookStep("PreToolUse", huge), permStep("r1", "Write")},
+			wantQuestion: "run a command\ntouch p1.txt\nThe tool input is 1048621 bytes, over the 1048576 byte limit of an approval, so this request leaves it out. Answer at the terminal of the session to see it."},
+		{name: "a request with no PreToolUse says it shows the preview only", steps: []observerStep{permStep("r1", "Bash")},
+			wantQuestion: "run a command\ntouch p1.txt\nClaude Code did not report the full tool input before it asked, so this request shows its preview only. Answer at the terminal of the session to see it."},
+		{name: "a call of another tool is not used", steps: []observerStep{hookStep("PreToolUse", `{"tool_name":"Read","tool_use_id":"toolu_r","tool_input":{"file_path":"/etc/hosts"}}`), permStep("r1", "Bash")},
+			wantQuestion: "run a command\ntouch p1.txt\nClaude Code did not report the full tool input before it asked, so this request shows its preview only. Answer at the terminal of the session to see it."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rep := &fakeReport{answerers: map[string]Answerer{}}
+			o := newClaudeObserver(nil, "s1")
+			o.attach(rep)
+			o.relayUp(&fakeRelay{}, claudeChannelHello{Ready: true})
+			for _, step := range tt.steps {
+				step(t, o, rep)
+			}
+
+			rep.mu.Lock()
+			defer rep.mu.Unlock()
+			require.Len(t, rep.requests, 1)
+			var call struct {
+				ToolInput json.RawMessage `json:"tool_input"`
+			}
+			require.ErrorIs(t, json.Unmarshal(rep.requests[0].ToolCall, &call), nil)
+			require.Equal(t, tt.wantInput, string(call.ToolInput))
+			require.Equal(t, tt.wantQuestion, rep.requests[0].Question)
 		})
 	}
 }

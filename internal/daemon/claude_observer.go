@@ -182,14 +182,32 @@ func claudeToolLocations(raw json.RawMessage) []agentwire.ToolLocation {
 	return []agentwire.ToolLocation{{Path: in.FilePath}}
 }
 
-// claudePermissionRequest maps a channel permission request to a request.
-func claudePermissionRequest(p claudePermission) agentwire.Request {
+// claudeApprovalCall is the tool call of a Claude Code approval: the
+// channel request and the complete tool input.
+type claudeApprovalCall struct {
+	claudePermission
+	ToolInput json.RawMessage `json:"tool_input,omitempty"`
+}
+
+// claudePermissionRequest maps a channel permission request to a request
+// that carries input, the complete tool input from the PreToolUse hook. An
+// input that is missing or over approvalMaxBytes is left out, and the
+// question says so.
+func claudePermissionRequest(p claudePermission, input json.RawMessage) agentwire.Request {
 	question := strings.TrimSpace(p.Description)
 	if preview := strings.TrimSpace(p.InputPreview); preview != "" {
 		question = strings.TrimSpace(question + "\n" + preview)
 	}
 	if question == "" {
 		question = "Allow " + p.ToolName + "?"
+	}
+	call := claudeApprovalCall{claudePermission: p, ToolInput: input}
+	switch {
+	case len(input) == 0:
+		question = withNote(question, "Claude Code did not report the full tool input before it asked, so this request shows its preview only. Answer at the terminal of the session to see it.")
+	case len(input) > approvalMaxBytes:
+		call.ToolInput = nil
+		question = withNote(question, approvalTooLarge("The tool input", len(input)))
 	}
 	return agentwire.Request{
 		RequestID:  "ch_" + p.RequestID,
@@ -203,7 +221,7 @@ func claudePermissionRequest(p claudePermission) agentwire.Request {
 			{ID: agentlink.OptionRejectOnce, Label: "Deny"},
 			{ID: agentlink.OptionRejectAlways, Label: "Always deny"},
 		},
-		ToolCall: mustJSON(p),
+		ToolCall: mustJSON(call),
 	}
 }
 
@@ -229,6 +247,16 @@ type claudeOpenRequest struct {
 	verdictSent bool
 }
 
+// claudeToolUse is a tool call that Claude announced with PreToolUse and
+// that has not ended.
+type claudeToolUse struct {
+	id    string
+	tool  string
+	input json.RawMessage
+	// asked is set when a permission request took this input.
+	asked bool
+}
+
 // claudeObserver turns the hook calls, channel requests and terminal output
 // of one claude-code session into reports.
 type claudeObserver struct {
@@ -241,6 +269,7 @@ type claudeObserver struct {
 	ready  bool
 	open   map[string]*claudeOpenRequest
 	order  []string
+	uses   []claudeToolUse
 	screen strings.Builder
 	acked  bool
 	press  func() error
@@ -276,13 +305,43 @@ func (o *claudeObserver) hook(event string, raw json.RawMessage) {
 	var p claudeHookPayload
 	_ = json.Unmarshal(raw, &p)
 	switch event {
+	case "PreToolUse":
+		o.mu.Lock()
+		o.uses = append(o.uses, claudeToolUse{id: p.ToolUseID, tool: p.ToolName, input: p.ToolInput})
+		o.mu.Unlock()
 	case "PostToolUse":
+		o.endUse(p.ToolUseID)
 		o.answeredAtHost(r, p.ToolName, agentlink.OptionAllowOnce)
 	case "PostToolUseFailure":
+		o.endUse(p.ToolUseID)
 		o.answeredAtHost(r, p.ToolName, agentlink.OptionRejectOnce)
 	case "Stop", "StopFailure", "SessionEnd":
+		o.mu.Lock()
+		o.uses = nil
+		o.mu.Unlock()
 		o.withdrawAll(r)
 	}
+}
+
+// endUse forgets the tool call id.
+func (o *claudeObserver) endUse(id string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.uses = slices.DeleteFunc(o.uses, func(u claudeToolUse) bool { return u.id == id })
+}
+
+// takeInput returns the tool input of the oldest open call of tool that no
+// permission request took yet, or nil.
+func (o *claudeObserver) takeInput(tool string) json.RawMessage {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for i := range o.uses {
+		if o.uses[i].tool == tool && !o.uses[i].asked {
+			o.uses[i].asked = true
+			return o.uses[i].input
+		}
+	}
+	return nil
 }
 
 // answeredAtHost closes the oldest open request for tool that got no verdict
@@ -363,7 +422,13 @@ func (o *claudeObserver) permission(p claudePermission) {
 	if r == nil || p.RequestID == "" {
 		return
 	}
-	req := claudePermissionRequest(p)
+	o.mu.Lock()
+	_, exists := o.open["ch_"+p.RequestID]
+	o.mu.Unlock()
+	if exists {
+		return
+	}
+	req := claudePermissionRequest(p, o.takeInput(p.ToolName))
 	o.mu.Lock()
 	if _, exists := o.open[req.RequestID]; exists {
 		o.mu.Unlock()

@@ -138,6 +138,8 @@ type codexDriver struct {
 	turnID   string
 	streamed map[string]bool
 	titles   map[string]string
+	// changes are the file changes of each fileChange item that started.
+	changes map[string][]codexFileChange
 	open     map[string]codexOpen
 	readDone chan struct{}
 	stopped  bool
@@ -168,6 +170,7 @@ func newCodexAppServer(argv []string, cwd, model string, env []string) *codexDri
 		pending:  map[string]chan codexMessage{},
 		streamed: map[string]bool{},
 		titles:   map[string]string{},
+		changes:  map[string][]codexFileChange{},
 		open:     map[string]codexOpen{},
 		readDone: make(chan struct{}),
 	}
@@ -390,6 +393,7 @@ func (d *codexDriver) approval(m codexMessage) {
 	requestID := "cx_" + strings.Trim(string(m.ID), `"`)
 
 	title, question := "Codex wants to change files", ""
+	toolCall, note := m.Params, ""
 	switch m.Method {
 	case codexCommandApproval:
 		title = "Codex wants to run a command"
@@ -401,11 +405,16 @@ func (d *codexDriver) approval(m codexMessage) {
 	if question == "" {
 		question = d.titles[p.ItemID]
 	}
+	if m.Method == codexFileApproval {
+		changes, seen := d.changes[p.ItemID]
+		toolCall, note = codexFileApprovalCall(m.Params, changes, seen)
+	}
 	d.open[requestID] = codexOpen{requestID: requestID, turnID: p.TurnID, rpcID: m.ID}
 	d.mu.Unlock()
 	if reason := deref(p.Reason); reason != "" {
 		question = strings.TrimSpace(question + " (" + reason + ")")
 	}
+	question = withNote(question, note)
 
 	d.r.Ask(agentwire.Request{
 		RequestID:  requestID,
@@ -414,7 +423,7 @@ func (d *codexDriver) approval(m codexMessage) {
 		Question:   question,
 		AnswerType: agentwire.AnswerApproveDeny,
 		Options:    options,
-		ToolCall:   m.Params,
+		ToolCall:   toolCall,
 	}, func(_ context.Context, value agentlink.AnswerValue) error {
 		decision, ok := decisions[value.OptionID]
 		if !ok {
@@ -425,6 +434,37 @@ func (d *codexDriver) approval(m codexMessage) {
 		d.mu.Unlock()
 		return d.write(codexMessage{ID: m.ID, Result: mustJSON(map[string]json.RawMessage{"decision": decision})})
 	})
+}
+
+// codexFileApprovalCall returns the tool call of a file change approval:
+// the request of codex with the full change of each file, the diff or the
+// new content. seen is false when codex did not report the change before it
+// asked. A change over approvalMaxBytes keeps only its paths. note says what
+// the request leaves out, or is empty.
+func codexFileApprovalCall(params json.RawMessage, changes []codexFileChange, seen bool) (json.RawMessage, string) {
+	call := map[string]json.RawMessage{}
+	if err := json.Unmarshal(params, &call); err != nil {
+		return params, "Codex sent an approval that could not be read, so this request cannot show the change. Answer at the terminal of the session to see it."
+	}
+	if !seen {
+		return params, "Codex did not report the change before it asked, so this request cannot show it. Answer at the terminal of the session to see it."
+	}
+
+	full := mustJSON(changes)
+	note := ""
+	if len(full) > approvalMaxBytes {
+		type changedPath struct {
+			Path string          `json:"path"`
+			Kind json.RawMessage `json:"kind,omitempty"`
+		}
+		paths := make([]changedPath, 0, len(changes))
+		for _, c := range changes {
+			paths = append(paths, changedPath{Path: c.Path, Kind: c.Kind})
+		}
+		full, note = mustJSON(paths), approvalTooLarge("The change", len(full))
+	}
+	call["changes"] = full
+	return mustJSON(call), note
 }
 
 // codexOptions maps the decisions that codex offers to request options and
@@ -560,6 +600,9 @@ func (d *codexDriver) notification(m codexMessage) {
 		u := codexToolCall(it)
 		d.mu.Lock()
 		d.titles[it.ID] = u.Title
+		if it.Type == "fileChange" {
+			d.changes[it.ID] = it.Changes
+		}
 		d.mu.Unlock()
 		d.r.Update(u)
 		d.r.Output("\n$ " + u.Title + "\n")
@@ -570,6 +613,9 @@ func (d *codexDriver) notification(m codexMessage) {
 			return
 		}
 		if codexIsTool(it.Type) {
+			d.mu.Lock()
+			delete(d.changes, it.ID)
+			d.mu.Unlock()
 			d.r.Update(codexToolUpdate(it))
 			return
 		}
