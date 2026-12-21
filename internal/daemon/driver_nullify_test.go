@@ -150,7 +150,7 @@ func (h scriptedHooks) Submit(context.Context, string) (string, []string, error)
 
 func (h scriptedHooks) Stop(context.Context) []string { return h.stop }
 
-var errPromptBlocked = errors.New("a UserPromptSubmit hook blocked this prompt: no secrets.")
+var errPromptBlocked = errors.New("a UserPromptSubmit hook blocked this prompt: no secrets")
 
 func TestNullifyDriverShowsItsSetupAndRunsPromptHooks(t *testing.T) {
 	tests := []struct {
@@ -180,7 +180,7 @@ func TestNullifyDriverShowsItsSetupAndRunsPromptHooks(t *testing.T) {
 		}, wantCalls: []string{"send hello\n\n<hook-context>\nbranch main\n</hook-context>"}},
 		{name: "a prompt hook blocks the prompt", setup: NullifySetup{Hooks: scriptedHooks{err: errPromptBlocked}}, wantSend: errPromptBlocked, wantEvents: []string{
 			"user_message_chunk hello",
-			"agent_message_chunk A UserPromptSubmit hook blocked this prompt: no secrets. [notice]",
+			"agent_message_chunk A UserPromptSubmit hook blocked this prompt: no secrets [notice]",
 		}},
 		{name: "a stop hook speaks when the reply ends", setup: NullifySetup{Hooks: scriptedHooks{text: "hello", stop: []string{"A Stop hook says: run the tests."}}},
 			frames: []string{"response_finished"}, wantEvents: []string{
