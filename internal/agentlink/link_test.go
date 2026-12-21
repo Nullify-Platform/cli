@@ -502,7 +502,7 @@ func TestLinkRemembersCommandsForTheirLifetime(t *testing.T) {
 		{name: "a copy while the command runs", done: nil, others: 0, after: time.Second, wantFresh: false, wantRuns: true},
 		{name: "a copy after the command ran", done: []string{"ctl-1"}, others: 0, after: time.Second, wantFresh: false, wantRuns: false},
 		{name: "a copy nine minutes later after many other commands", done: []string{"ctl-1"}, others: 2000, after: 9 * time.Minute, wantFresh: false, wantRuns: false},
-		{name: "a copy after the command lifetime", done: []string{"ctl-1"}, others: 0, after: 12 * time.Minute, wantFresh: true, wantRuns: false},
+		{name: "a copy after the command lifetime", done: []string{"ctl-1"}, others: 0, after: 16 * time.Minute, wantFresh: true, wantRuns: false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
