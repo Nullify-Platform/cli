@@ -104,6 +104,7 @@ func (h *processHost) ensure() (string, error) {
 	}
 	sock := filepath.Join(dir, "s")
 	cmd := exec.Command(h.self[0], append(slices.Clone(h.self[1:]), "process-host", sock)...)
+	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		_ = os.RemoveAll(dir)
@@ -241,20 +242,34 @@ func (s *hostServer) reap(sigs <-chan os.Signal) {
 // command that moved to its own group or session, and each process that
 // the tree tracker saw under the host and that still runs. It kills again
 // until none is left, so a process that forks while it is killed also
-// stops.
+// stops. A process that it may not stop is reported once on stderr, and the
+// stop does not wait for it.
 func (s *hostServer) stopAll() {
 	s.mu.Lock()
 	for pgid := range s.groups {
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 	}
 	s.mu.Unlock()
+	denied := map[int]bool{}
 	for range maxStopRounds {
 		pids, err := procports.Descendants(os.Getpid())
+		left := 0
 		for _, pid := range pids {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+			if denied[pid] {
+				continue
+			}
+			if err := syscall.Kill(pid, syscall.SIGKILL); errors.Is(err, syscall.EPERM) {
+				denied[pid] = true
+				fmt.Fprintf(os.Stderr, "nullify: the process host may not stop process %d: %v\n", pid, err)
+				continue
+			}
+			left++
 		}
-		tracked := s.tree.kill()
-		if (err != nil || len(pids) == 0) && !tracked {
+		killed, failed := s.tree.kill()
+		for _, err := range failed {
+			fmt.Fprintf(os.Stderr, "nullify: the process host may not %v\n", err)
+		}
+		if (err != nil || left == 0) && killed == 0 {
 			return
 		}
 		time.Sleep(stopRoundPause)

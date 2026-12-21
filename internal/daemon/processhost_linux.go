@@ -19,4 +19,4 @@ func (*treeTracker) track(int) {}
 
 func (*treeTracker) run(<-chan struct{}) {}
 
-func (*treeTracker) kill() bool { return false }
+func (*treeTracker) kill() (int, []error) { return 0, nil }

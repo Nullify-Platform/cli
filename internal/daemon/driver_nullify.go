@@ -275,7 +275,7 @@ func (d *nullifyDriver) pendingAction(fr chat.PendingActionFrame) {
 		Question:   question,
 		AnswerType: agentwire.AnswerApproveDeny,
 		Options:    options,
-		ToolCall: mustJSON(map[string]any{"toolName": fr.ToolName, "params": fr.Params}),
+		ToolCall:   mustJSON(map[string]any{"toolName": fr.ToolName, "params": fr.Params}),
 	}, func(ctx context.Context, value agentlink.AnswerValue) error {
 		decide := map[string]func(context.Context, string) error{
 			agentlink.OptionAllowOnce:  d.agent.Approve,
