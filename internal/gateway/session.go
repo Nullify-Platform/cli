@@ -940,7 +940,7 @@ func (a *sessionAsker) Ask(ctx context.Context, p localtools.Prompt) (localtools
 		ToolName:    a.toolName,
 		DisplayName: display,
 		Description: p.Preview.Subject,
-		Params:      map[string]any{"subject": p.Preview.Subject},
+		Params:      approvalParams(p.Preview),
 	}})
 
 	var allow bool
@@ -966,6 +966,58 @@ func (a *sessionAsker) Ask(ctx context.Context, p localtools.Prompt) (localtools
 	}})
 
 	return localtools.Answer{Allow: allow}, nil
+}
+
+// Bounds of the change that an approval shows.
+const (
+	approvalMaxLines = 400
+	approvalMaxBytes = 32 << 10
+)
+
+// approvalParams returns what an approval shows: the subject, and for an
+// edit or a new file the change itself, as a unified diff or as the new
+// content. A long change is cut, and "more" says how many lines are not
+// shown.
+func approvalParams(p localtools.Preview) map[string]any {
+	params := map[string]any{"subject": p.Subject}
+	var lines []string
+	key := ""
+	switch {
+	case p.Diff != nil:
+		key, lines = "diff", diffLines(p.Diff)
+	case p.Body != "" && (p.Kind == localtools.PreviewWrite || p.Kind == localtools.PreviewEdit):
+		key, lines = "content", strings.Split(strings.TrimSuffix(p.Body, "\n"), "\n")
+	default:
+		return params
+	}
+
+	shown, size := 0, 0
+	for shown < len(lines) && shown < approvalMaxLines && size+len(lines[shown])+1 <= approvalMaxBytes {
+		size += len(lines[shown]) + 1
+		shown++
+	}
+	params[key] = strings.Join(lines[:shown], "\n")
+	more := len(lines) - shown
+	if p.Diff != nil {
+		more += p.Diff.Omitted
+	}
+	if more > 0 {
+		params["more"] = fmt.Sprintf("%d more lines are not shown. Open the session on its machine to see the whole change.", more)
+	}
+	return params
+}
+
+// diffLines returns d as the lines of a unified diff.
+func diffLines(d *localtools.Diff) []string {
+	lines := []string{"--- " + d.Path, "+++ " + d.Path}
+	prefix := map[localtools.DiffLineKind]string{localtools.DiffContext: " ", localtools.DiffAdd: "+", localtools.DiffDel: "-"}
+	for _, h := range d.Hunks {
+		lines = append(lines, fmt.Sprintf("@@ -%d +%d @@", h.FromLine, h.ToLine))
+		for _, l := range h.Lines {
+			lines = append(lines, prefix[l.Kind]+l.Text)
+		}
+	}
+	return lines
 }
 
 func compactHistory(history []historyEntry, limitBytes int) []historyEntry {
