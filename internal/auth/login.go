@@ -896,8 +896,10 @@ func refreshToken(ctx context.Context, authHost string, stored HostCredentials) 
 	}
 	defer resp.Body.Close()
 
+	// The auth host refuses a refresh token with 400, 401 or 403. Any other
+	// failure, such as 429 or a 5xx, can pass on a new try.
 	switch {
-	case resp.StatusCode >= 400 && resp.StatusCode < 500:
+	case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return "", fmt.Errorf("%w with status %d", errRefreshRefused, resp.StatusCode)
 	case resp.StatusCode != http.StatusOK:
 		return "", fmt.Errorf("refresh failed with status %d", resp.StatusCode)

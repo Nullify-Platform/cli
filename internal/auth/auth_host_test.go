@@ -578,6 +578,8 @@ func TestGetValidTokenSaysWhenTheLoginExpired(t *testing.T) {
 			wantErrSubstr: "token expired and refresh failed - run 'nullify auth login': refresh failed with status 401"},
 		{name: "the auth host fails", refresh: "rt", status: http.StatusBadGateway, wantExpired: false,
 			wantErrSubstr: "token expired and refresh failed - run 'nullify auth login': refresh failed with status 502"},
+		{name: "the auth host limits the rate of refreshes", refresh: "rt", status: http.StatusTooManyRequests, wantExpired: false,
+			wantErrSubstr: "token expired and refresh failed - run 'nullify auth login': refresh failed with status 429"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
