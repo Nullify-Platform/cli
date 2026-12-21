@@ -18,6 +18,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/nullify-platform/cli/internal/procports"
 )
 
 // errProcessHostEnded means the process host of a session stopped, so it
@@ -29,6 +31,8 @@ const (
 	processHostStartup  = 10 * time.Second
 	maxProcessRequest   = 16 << 20
 	processRequestFiles = 3
+	maxStopRounds       = 50
+	stopRoundPause      = 20 * time.Millisecond
 )
 
 // processHost runs the shell commands of one in-process agent session under
@@ -117,7 +121,9 @@ func (h *processHost) ensure() (string, error) {
 	go func() {
 		_ = cmd.Wait()
 		h.mu.Lock()
-		h.exited = true
+		if h.cmd == cmd {
+			h.exited = true
+		}
 		h.mu.Unlock()
 		_ = os.RemoveAll(dir)
 	}()
@@ -225,11 +231,24 @@ func (s *hostServer) reap(sigs <-chan os.Signal) {
 	}
 }
 
+// stopAll stops every command and every process under the host, also a
+// command that moved to its own group or session. It kills the tree again
+// until it is empty, so a process that forks while it is killed also stops.
 func (s *hostServer) stopAll() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for pgid := range s.groups {
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	}
+	s.mu.Unlock()
+	for range maxStopRounds {
+		pids, err := procports.Descendants(os.Getpid())
+		if err != nil || len(pids) == 0 {
+			return
+		}
+		for _, pid := range pids {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		time.Sleep(stopRoundPause)
 	}
 }
 

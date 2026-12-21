@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -36,6 +37,16 @@ func TestProcessHostProcess(t *testing.T) {
 		os.Exit(0)
 	case "process-run":
 		os.Exit(RunInProcessHost(args[1], args[3:]))
+	case "detach":
+		child := exec.Command(os.Args[0], "-test.run=^TestProcessHostProcess$", "--", "listen")
+		child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		out, err := child.StdoutPipe()
+		if err != nil || child.Start() != nil {
+			os.Exit(2)
+		}
+		line, _ := bufio.NewReader(out).ReadString('\n')
+		fmt.Print(line)
+		os.Exit(0)
 	case "listen":
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -119,6 +130,87 @@ func TestProcessHostTreeHoldsThePortsOfItsCommands(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Equal(t, tc.wantFound, slices.Contains(ports, port))
+		})
+	}
+}
+
+// listenUnderHost starts the test listener in mode under host and returns
+// its port.
+func listenUnderHost(t *testing.T, host *processHost, mode string) int {
+	t.Helper()
+	path, args, err := host.Wrap(os.Args[0], []string{os.Args[0], "-test.run=^TestProcessHostProcess$", "--", mode})
+	require.NoError(t, err)
+	cmd := exec.Command(path)
+	cmd.Args = args
+	stdout, err := cmd.StdoutPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	require.NoError(t, err)
+	port, err := strconv.Atoi(strings.TrimSpace(line))
+	require.NoError(t, err)
+	return port
+}
+
+// requireStopEnds starts the test listener in mode under a host, stops the
+// host and checks that the listener stops too.
+func requireStopEnds(t *testing.T, mode string) {
+	t.Helper()
+	host := testProcessHost(t)
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(listenUnderHost(t, host, mode)))
+	conn, err := net.Dial("tcp", addr)
+	require.NoError(t, err)
+	_ = conn.Close()
+
+	host.Stop()
+
+	require.Eventually(t, func() bool {
+		_, err := net.DialTimeout("tcp", addr, time.Second)
+		return err != nil
+	}, 10*time.Second, 50*time.Millisecond)
+}
+
+func TestProcessHostStopEndsItsCommands(t *testing.T) {
+	tests := []struct {
+		name string
+		mode string
+	}{
+		{name: "a command that still runs", mode: "listen"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			requireStopEnds(t, tc.mode)
+		})
+	}
+}
+
+func TestProcessHostStartsAgainAfterAFailedStart(t *testing.T) {
+	tests := []struct {
+		name     string
+		firstErr bool
+		wantOut  string
+	}{
+		{name: "a host that did not start is started on the next command", firstErr: true, wantOut: "hello\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			host := testProcessHost(t)
+			good := host.self
+			host.self = []string{"/bin/sh", "-c", "exit 1", "--"}
+			_, _, err := host.Wrap("/bin/sh", []string{"sh", "-c", "echo hello"})
+			require.Equal(t, tc.firstErr, err != nil)
+			time.Sleep(200 * time.Millisecond)
+
+			host.self = good
+			path, args, err := host.Wrap("/bin/sh", []string{"sh", "-c", "echo hello"})
+			require.NoError(t, err)
+			cmd := exec.Command(path)
+			cmd.Args = args
+			out, err := cmd.Output()
+
+			require.NoError(t, err)
+			require.Equal(t, tc.wantOut, string(out))
 		})
 	}
 }

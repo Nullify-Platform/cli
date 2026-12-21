@@ -30,6 +30,19 @@ func Loopback(root int) ([]int, error) {
 	return slices.Compact(ports), nil
 }
 
+// Descendants returns every process under root, without root. A root of 0
+// or less has none.
+func Descendants(root int) ([]int, error) {
+	if root <= 0 {
+		return nil, nil
+	}
+	pids, err := tree(root)
+	if err != nil {
+		return nil, err
+	}
+	return pids[1:], nil
+}
+
 // descendants returns root and every process under it in parents, a map
 // from each pid to its parent pid.
 func descendants(root int, parents map[int]int) []int {
