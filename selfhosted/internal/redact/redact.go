@@ -24,7 +24,8 @@ var (
 	sigV4Signature   = regexp.MustCompile(`(?i)(\bSignature=)[0-9a-f]{16,}`)
 	loginPassword    = regexp.MustCompile(`(?i)(\blogin\b[^\r\n]*?\s-p(?:=|\s+))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s]+)`)
 	urlUserinfo      = regexp.MustCompile(`://[^/@\s]*@`)
-	slashedPassword  = regexp.MustCompile(`://[^\s"'/?#@:]*:[0-9]*[^\s"'/?#@0-9][^\s"']*[/?#][^\s"']*@`)
+	slashedPassword  = regexp.MustCompile(`://(\[[^\]\s"'@]*\]|[^\s"'/?#@:]*):([^\s"'/?#]*)[/?#][^\s"']*@`)
+	port             = regexp.MustCompile(`^[0-9]{1,5}$`)
 	knownToken       = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+|sk-(?:proj-)?[A-Za-z0-9_-]{16,}|AKIA[A-Z0-9]{16}|ASIA[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|glpat-[A-Za-z0-9_-]{20,}|fw_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{36}|AIza[0-9A-Za-z_-]{35}|whsec_[A-Za-z0-9]{24,}|pypi-[A-Za-z0-9_-]{50,}|hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_+-]+)\b`)
 	urlPattern       = regexp.MustCompile(`[a-z][a-z0-9+.-]*://[^\s<>"']+`)
 	cookieHeader     = regexp.MustCompile(`(?im)\b(?:cookie|set-cookie)\s*:\s*[^\r\n]+`)
@@ -148,7 +149,7 @@ func plain(text string) string {
 	text = jsonAuth.ReplaceAllString(text, "${1}"+`"`+replacement+`"`)
 	text = knownToken.ReplaceAllString(text, replacement)
 	return urlPattern.ReplaceAllStringFunc(text, func(raw string) string {
-		raw = slashedPassword.ReplaceAllString(raw, "://"+replacement+"@")
+		raw = slashedPassword.ReplaceAllStringFunc(raw, maskSlashedPassword)
 		parsed, err := url.Parse(raw)
 		if err != nil {
 			return urlUserinfo.ReplaceAllString(raw, "://"+replacement+"@")
@@ -186,4 +187,16 @@ func decode(text string, out any) bool {
 	}
 	var extra any
 	return decoder.Decode(&extra) == io.EOF
+}
+
+// maskSlashedPassword masks the user information of a URL whose password
+// holds an unencoded /, ? or #, which a URL parser reads as the end of the
+// host. A host name or an IPv6 address with a port before the first /, ? or #
+// is a host, not a user: the URL then stays as it is.
+func maskSlashedPassword(match string) string {
+	parts := slashedPassword.FindStringSubmatch(match)
+	if strings.ContainsAny(parts[1], ".[") && port.MatchString(parts[2]) {
+		return match
+	}
+	return "://" + replacement + "@"
 }

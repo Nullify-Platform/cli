@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -722,7 +723,8 @@ func (s *settings) chartOfPurge(cmd *cobra.Command, k *kube) (chartSource, func(
 func removeRelease(ctx context.Context, k *kube, o uninstallOptions, values *chartValues, installed bool) error {
 	if installed {
 		if err := quiesce(ctx, k, values, o.timeout); err != nil {
-			return fmt.Errorf("stop the workloads of release %s, which start the task Jobs, before the uninstall: %w. The uninstall stopped before helm uninstall and the purge, and the workloads that stopped stay stopped", k.release, err)
+			return fmt.Errorf("stop the workloads of release %s, which start the task Jobs, before the uninstall: %w. The uninstall stopped before helm uninstall and the purge, and the workloads that stopped stay stopped: "+
+				"nullify selfhosted maintenance off --apply starts them again", k.release, err)
 		}
 	}
 	if err := deleteTaskJobs(ctx, k, cmp.Or(o.jobsNamespace, values.jobsNamespace(k.namespace))); err != nil {
@@ -804,7 +806,7 @@ func checkNamespaceHoldsOnlyRelease(ctx context.Context, k *kube, values *chartV
 
 // namespaceKinds are the kinds of objects that --delete-namespace checks
 // before it deletes the release namespace.
-const namespaceKinds = "persistentvolumeclaims,secrets,configmaps,statefulsets,deployments,daemonsets,cronjobs,jobs,services"
+const namespaceKinds = "persistentvolumeclaims,secrets,configmaps,serviceaccounts,statefulsets,deployments,daemonsets,cronjobs,jobs,services"
 
 // ownerKinds are kinds of other operators whose objects of the release own
 // objects in the namespace. The check lists them when the cluster has them.
@@ -827,29 +829,42 @@ type namespaceObject struct {
 // CloudNativePG operator put in a namespace by themselves.
 var platformConfigMaps = []string{"kube-root-ca.crt", "openshift-service-ca.crt", "cnpg-default-monitoring"}
 
+// platformServiceAccounts are the ServiceAccounts that Kubernetes and
+// OpenShift put in a namespace by themselves.
+var platformServiceAccounts = []string{"default", "builder", "deployer", "pipeline"}
+
 // foreignObjects names the objects that are not of release. An object is of
 // the release when it has the instance label of the release or the
 // managed-by label of the CLI, when it is a Helm record of the release, a
 // Secret or ConfigMap that the values name, a GitHub App Secret that the
-// release writes (githubApp, or githubApp-<organization>), or a Secret of a
-// Certificate of the release, or when an object of the release owns it. The
-// ConfigMaps in platformConfigMaps and the Secrets of ServiceAccounts are of
-// the platform, so they do not count either.
+// release writes (githubApp, or githubApp-github-<owner id> of an
+// organization with its own App), a Secret of a Certificate of the release,
+// or the token Secret of a ServiceAccount of the release, or when an object
+// of the release owns it. The objects that Kubernetes and OpenShift put in
+// every namespace (platformConfigMaps, platformServiceAccounts and their
+// token Secrets) do not count either.
 func foreignObjects(objects []namespaceObject, release string, referenced []string, githubApp string) []string {
 	ours := map[string]bool{}
 	certificates := map[string]bool{}
+	serviceAccounts := map[string]bool{}
+	for _, name := range platformServiceAccounts {
+		serviceAccounts[name] = true
+	}
+	tenantApp := regexp.MustCompile(`^` + regexp.QuoteMeta(githubApp) + `-github-[0-9]+$`)
 	isOurs := func(o namespaceObject) bool {
 		labels, kind, name := o.Metadata.Labels, o.Kind, o.Metadata.Name
 		switch {
+		case kind == "ServiceAccount" && slices.Contains(platformServiceAccounts, name):
+			return true
 		case labels["app.kubernetes.io/instance"] == release, labels["app.kubernetes.io/managed-by"] == cliManager:
 			return true
 		case kind == "Secret" && labels["owner"] == "helm" && labels["name"] == release:
 			return true
 		case kind == "ConfigMap" && slices.Contains(platformConfigMaps, name):
 			return true
-		case kind == "Secret" && (o.Metadata.Annotations["kubernetes.io/service-account.name"] != "" || o.Type == "kubernetes.io/service-account-token"):
+		case kind == "Secret" && serviceAccounts[o.Metadata.Annotations["kubernetes.io/service-account.name"]]:
 			return true
-		case kind == "Secret" && (name == githubApp || strings.HasPrefix(name, githubApp+"-")):
+		case kind == "Secret" && (name == githubApp || tenantApp.MatchString(name)):
 			return true
 		case (kind == "Secret" || kind == "ConfigMap") && slices.Contains(referenced, name):
 			return true
@@ -865,8 +880,11 @@ func foreignObjects(objects []namespaceObject, release string, referenced []stri
 				continue
 			}
 			ours[o.Metadata.UID], changed = true, true
-			if o.Kind == "Certificate" {
+			switch o.Kind {
+			case "Certificate":
 				certificates[o.Metadata.Name] = true
+			case "ServiceAccount":
+				serviceAccounts[o.Metadata.Name] = true
 			}
 		}
 	}

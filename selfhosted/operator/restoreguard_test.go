@@ -356,16 +356,22 @@ func TestInstallRefusesTheDatabasesOfAnotherInstallation(t *testing.T) {
 	masterSecret := `{"data":{"username":"` + base64.StdEncoding.EncodeToString([]byte("admin")) + `","password":"` + base64.StdEncoding.EncodeToString([]byte("master-pw")) + `"}}`
 	withBootstrap := strings.Replace(plannedRestore, `"postgresql":{"mode":"external"}`, `"postgresql":{"mode":"external","external":{"bootstrap":{"masterSecret":"pg-master"}}}`, 1)
 	tests := []struct {
-		name      string
-		planned   string
-		wantPsql  string
-		wantInput string
+		name         string
+		planned      string
+		masterSecret string
+		wantPsql     string
+		wantInput    string
 	}{
 		{name: "as the roles of the release", planned: plannedRestore,
 			wantPsql: "-c toolbox -- psql -XAtq -v ON_ERROR_STOP=1 -v databases=nullify -v roles= --dbname=postgres", wantInput: "SELECT"},
-		{name: "as the master user of the bootstrap", planned: withBootstrap,
+		{name: "as the master user of the bootstrap", planned: withBootstrap, masterSecret: masterSecret,
 			wantPsql:  "-c toolbox -- sh -c " + masterPsql + " sh --username=admin -XAtq -v ON_ERROR_STOP=1 -v databases=nullify -v roles=postgres --dbname=postgres",
 			wantInput: "master-pw\nSELECT"},
+		{name: "as the master user, to the database of the bootstrap", planned: strings.Replace(withBootstrap, `"masterSecret":"pg-master"`, `"masterSecret":"pg-master","database":"rdsadmin_db"`, 1), masterSecret: masterSecret,
+			wantPsql:  "-c toolbox -- sh -c " + masterPsql + " sh --username=admin -XAtq -v ON_ERROR_STOP=1 -v databases=nullify -v roles=postgres --dbname=rdsadmin_db",
+			wantInput: "master-pw\nSELECT"},
+		{name: "as the roles of the release when the master Secret is gone", planned: withBootstrap,
+			wantPsql: "-c toolbox -- psql -XAtq -v ON_ERROR_STOP=1 -v databases=nullify -v roles= --dbname=postgres", wantInput: "SELECT"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -373,8 +379,9 @@ func TestInstallRefusesTheDatabasesOfAnotherInstallation(t *testing.T) {
 			calls := fakeToolsWithInput(t, []response{
 				{match: "helm*list*", out: "[]"},
 				{match: "helm*--dry-run=client*", out: tt.planned},
-				{match: "kubectl*get secret pg-master *", out: masterSecret},
+				{match: "kubectl*get secret pg-master *", out: tt.masterSecret},
 				{match: "kubectl*exec * --dbname=postgres", out: "", next: "nullify\n"},
+				{match: "kubectl*exec * --dbname=rdsadmin_db", out: "", next: "nullify\n"},
 				{match: "kubectl*exec * --dbname=nullify", out: "312\ninstall-b\n"},
 			})
 			root, _ := commandRoot(t, "--kube-context", "prod", "install", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml", "--skip-preflight")
@@ -389,6 +396,39 @@ func TestInstallRefusesTheDatabasesOfAnotherInstallation(t *testing.T) {
 			require.True(t, strings.HasPrefix(string(callInput(t, calls, sessions+1)), tt.wantInput))
 			require.NotContains(t, strings.Join(got, "\n"), "master-pw")
 			require.NotContains(t, strings.Join(got, "\n"), "upgrade --install nullify /chart --values /tmp/values.yaml --timeout")
+		})
+	}
+}
+
+// TestInstallWarnsWhenNoRoleCanAskTheDatabases warns, and does not stop the
+// install, only when the master Secret is gone and psql cannot sign in as the
+// roles of the release, which the bootstrap Job makes during the install. The
+// fake helm then lists no release after the install, so the install that went
+// on stops with ErrReleaseMissing.
+func TestInstallWarnsWhenNoRoleCanAskTheDatabases(t *testing.T) {
+	withBootstrap := strings.Replace(plannedRestore, `"postgresql":{"mode":"external"}`, `"postgresql":{"mode":"external","external":{"bootstrap":{"masterSecret":"pg-master"}}}`, 1)
+	tests := []struct {
+		name       string
+		exit       int
+		wantErr    error
+		wantStderr string
+	}{
+		{name: "psql cannot sign in", exit: 2, wantErr: ErrReleaseMissing, wantStderr: "Secret pg-master does not exist, and the roles of the release cannot sign in yet"},
+		{name: "psql fails after it signs in", exit: 1, wantErr: ErrCommand, wantStderr: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			fakeTools(t, []response{
+				{match: "helm*list*", out: "[]"},
+				{match: "helm*--dry-run=client*", out: withBootstrap},
+				{match: "kubectl*exec * --dbname=postgres", exit: tt.exit},
+			})
+
+			_, stderr, err := runSelfhosted(t, Options{}, "--kube-context", "prod", "install", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml", "--skip-preflight")
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, stderr, tt.wantStderr)
 		})
 	}
 }

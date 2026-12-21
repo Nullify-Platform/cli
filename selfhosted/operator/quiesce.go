@@ -203,7 +203,7 @@ func stopWorkloads(ctx context.Context, k *kube, values *chartValues, timeout st
 	}
 	limit = max(limit, grace)
 
-	workloads := ownedSelector(k.release) + ",nullify.io/workload=true,app.kubernetes.io/component!=toolbox"
+	workloads := ownedSelector(k.release) + ",nullify.io/workload=true,app.kubernetes.io/component!=toolbox,!cnpg.io/cluster"
 	if err := waitPodsGone(ctx, k, workloads+",!batch.kubernetes.io/job-name", limit); err != nil {
 		return err
 	}
@@ -550,11 +550,19 @@ func waitPodsGone(ctx context.Context, k *kube, selector string, limit time.Dura
 			return nil
 		}
 		if !time.Now().Before(deadline) {
-			var names []string
+			var names, stuck []string
 			for _, p := range pods.Items {
 				names = append(names, p.Metadata.Name)
+				if p.Metadata.DeletionTimestamp != nil {
+					stuck = append(stuck, p.Metadata.Name)
+				}
 			}
-			return fmt.Errorf("%w: %w: Pods of namespace %s still run: %s", ErrWritersRunning, ErrTimeout, k.namespace, strings.Join(names, ", "))
+			err := fmt.Errorf("%w: %w: Pods of namespace %s still run: %s", ErrWritersRunning, ErrTimeout, k.namespace, strings.Join(names, ", "))
+			if len(stuck) > 0 {
+				err = fmt.Errorf("%w. Kubernetes is deleting %s; a Pod on a node that is lost stays in Terminating. When its node is lost, delete it by force: %s",
+					err, strings.Join(stuck, ", "), k.kubectlHint("delete pod "+strings.Join(stuck, " ")+" --grace-period=0 --force"))
+			}
+			return err
 		}
 		if err := sleep(ctx, pollInterval); err != nil {
 			return err

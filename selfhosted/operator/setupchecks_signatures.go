@@ -61,7 +61,7 @@ const policyIncludeLabel = "policy.sigstore.dev/include"
 // namespace of the release has the label that makes policy-controller check
 // its images: the release namespace, the Job namespace and the recipe sandbox
 // namespace. The chart labels only the namespaces that it makes, and install
-// and setup label the release namespace of a release that is not installed.
+// and setup label the release namespace when they make it.
 // It passes only when every namespace is covered.
 func checkSignatureNamespaces(ctx context.Context, k *kube, values *chartValues, installed bool, r *report) {
 	const check = "image signatures"
@@ -103,8 +103,11 @@ func checkSignatureNamespaces(ctx context.Context, k *kube, values *chartValues,
 			covered = append(covered, ns.name)
 		case ns.chartMakes && (!found || labels["app.kubernetes.io/instance"] == k.release):
 			covered = append(covered, ns.name+" (the chart labels it)")
-		case ns.name == k.namespace && !installed:
-			covered = append(covered, ns.name+" (the install labels it)")
+		case ns.name == k.namespace && !installed && !found:
+			covered = append(covered, ns.name+" (the install makes and labels it)")
+		case labels[policyIncludeLabel] == "false":
+			problems = append(problems, "namespace "+ns.name+" has the label "+policyIncludeLabel+"=false")
+			fixes = append(fixes, fmt.Sprintf("when the images of %s must be checked: kubectl%s label namespace %s %s=true --overwrite", ns.name, k.clusterFlags("--context"), ns.name, policyIncludeLabel))
 		case !found:
 			problems = append(problems, "namespace "+ns.name+" does not exist")
 			fixes = append(fixes, fmt.Sprintf("kubectl%s create namespace %s && kubectl%s label namespace %s %s=true", k.clusterFlags("--context"), ns.name, k.clusterFlags("--context"), ns.name, policyIncludeLabel))
@@ -124,13 +127,31 @@ func checkSignatureNamespaces(ctx context.Context, k *kube, values *chartValues,
 
 // labelReleaseNamespace gives the release namespace the label that makes
 // Sigstore policy-controller check its images, when the values use
-// policyController. The chart labels only the namespaces that it makes.
+// policyController. The chart labels only the namespaces that it makes. It
+// says when it adds the label, and it refuses to change the label when an
+// operator set it to false.
 func labelReleaseNamespace(ctx context.Context, k *kube, values *chartValues) error {
 	if values.Advanced.Images.VerifySignatures.Mode != policyControllerMode {
 		return nil
 	}
-	if _, err := k.kubectl(ctx, "label", "namespace", k.namespace, policyIncludeLabel+"=true", "--overwrite"); err != nil {
+	var namespace struct {
+		Metadata struct {
+			Labels map[string]string `json:"labels"`
+		} `json:"metadata"`
+	}
+	if err := k.getJSON(ctx, &namespace, "namespace", k.namespace); err != nil {
+		return fmt.Errorf("read namespace %s: %w", k.namespace, err)
+	}
+	switch namespace.Metadata.Labels[policyIncludeLabel] {
+	case "true":
+		return nil
+	case "false":
+		return fmt.Errorf("%w: namespace %s has the label %s=false, so Sigstore policy-controller does not check the images there, but advanced.images.verifySignatures.mode is policyController. "+
+			"Set the label to true (%s) or choose another mode", ErrInvalidOption, k.namespace, policyIncludeLabel, k.kubectlHint("label namespace "+k.namespace+" "+policyIncludeLabel+"=true --overwrite"))
+	}
+	if _, err := k.kubectl(ctx, "label", "namespace", k.namespace, policyIncludeLabel+"=true"); err != nil {
 		return fmt.Errorf("label namespace %s with %s=true for Sigstore policy-controller: %w", k.namespace, policyIncludeLabel, err)
 	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: labelled namespace %s with %s=true, so that Sigstore policy-controller checks the images of its Pods\n", k.namespace, policyIncludeLabel)
 	return nil
 }

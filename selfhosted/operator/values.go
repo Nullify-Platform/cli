@@ -163,6 +163,7 @@ type chartValues struct {
 			Bootstrap        struct {
 				MasterSecret            string `json:"masterSecret"`
 				MasterUser              string `json:"masterUser"`
+				Database                string `json:"database"`
 				MasterPasswordSecretARN string `json:"masterPasswordSecretArn"`
 			} `json:"bootstrap"`
 		} `json:"external"`

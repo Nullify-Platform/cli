@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -60,7 +61,7 @@ func TestForeignObjectsOfTheReleaseNamespace(t *testing.T) {
 		return o
 	}
 	release := map[string]string{"app.kubernetes.io/instance": "nullify"}
-	serviceAccountToken := object("Secret", "default-token-x7k2p", "5", nil, nil)
+	serviceAccountToken := object("Secret", "default-token-x7k2p", "5", nil, map[string]string{"kubernetes.io/service-account.name": "default"})
 	serviceAccountToken.Type = "kubernetes.io/service-account-token"
 	tests := []struct {
 		name    string
@@ -86,6 +87,10 @@ func TestForeignObjectsOfTheReleaseNamespace(t *testing.T) {
 			object("Secret", "nullify-github", "4", nil, nil),
 			serviceAccountToken,
 			object("Secret", "nullify-github-github-123456", "6", nil, nil),
+			object("ServiceAccount", "nullify-api", "7", release, nil),
+			object("ServiceAccount", "default", "8", nil, nil),
+			object("ServiceAccount", "builder", "9", nil, nil),
+			object("Secret", "builder-dockercfg-x2k9p", "10", nil, map[string]string{"kubernetes.io/service-account.name": "builder"}),
 		}},
 		{name: "objects of another application", objects: []namespaceObject{
 			object("PersistentVolumeClaim", "data-billing-0", "1", map[string]string{"app.kubernetes.io/instance": "billing"}, nil),
@@ -95,11 +100,33 @@ func TestForeignObjectsOfTheReleaseNamespace(t *testing.T) {
 			object("Secret", "sh.helm.release.v1.billing.v1", "5", map[string]string{"owner": "helm", "name": "billing"}, nil),
 			object("Secret", "billing-tls", "6", nil, map[string]string{"cert-manager.io/certificate-name": "billing-tls"}),
 			object("Secret", "billing-github", "7", nil, nil),
-		}, want: []string{"PersistentVolumeClaim data-billing-0", "Secret billing-db", "Deployment billing", "Job billing-migrate", "Secret sh.helm.release.v1.billing.v1", "Secret billing-tls", "Secret billing-github"}},
+			object("ServiceAccount", "billing", "8", nil, nil),
+			object("Secret", "billing-token-q8x2z", "9", nil, map[string]string{"kubernetes.io/service-account.name": "billing"}),
+			object("Secret", "nullify-github-backup", "10", nil, nil),
+		}, want: []string{"PersistentVolumeClaim data-billing-0", "Secret billing-db", "Deployment billing", "Job billing-migrate", "Secret sh.helm.release.v1.billing.v1", "Secret billing-tls", "Secret billing-github",
+			"ServiceAccount billing", "Secret billing-token-q8x2z", "Secret nullify-github-backup"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, foreignObjects(tt.objects, "nullify", []string{"nullify-postgres"}, "nullify-github"))
 		})
 	}
+}
+
+// TestUninstallStopsWhenTheWorkloadsDoNotStop keeps the release when its
+// workloads do not stop, and says how to start the stopped ones again.
+func TestUninstallStopsWhenTheWorkloadsDoNotStop(t *testing.T) {
+	testHome(t)
+	calls := fakeTools(t, []response{
+		{match: "helm*list*", out: `[{"name":"nullify"}]`},
+		{match: "helm*get values*", out: `{}`},
+		{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
+		{match: "kubectl*get deployments*", exit: 1, stderr: "Forbidden"},
+	})
+
+	_, _, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c", "--confirm-release", "nullify", "--apply")
+
+	require.ErrorIs(t, err, ErrCommand)
+	require.ErrorContains(t, err, "nullify selfhosted maintenance off --apply starts them again")
+	require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), " uninstall nullify")
 }

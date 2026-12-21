@@ -318,13 +318,18 @@ func streamEnv(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, e
 	err := command.Run()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		return fmt.Errorf("%w: %s: exit %d", ErrCommand, what, exit.ExitCode())
+		return fmt.Errorf("%w: %s: %w", ErrCommand, what, exitCode(exit.ExitCode()))
 	}
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrCommand, what, err)
 	}
 	return nil
 }
+
+// exitCode is the exit status of a command that streams its output.
+type exitCode int
+
+func (c exitCode) Error() string { return fmt.Sprintf("exit %d", int(c)) }
 
 // label names a call by its tool and first two words, never by flag values
 // that may hold long manifests.

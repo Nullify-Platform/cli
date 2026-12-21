@@ -286,8 +286,12 @@ func TestCheckSignatureNamespaces(t *testing.T) {
 		{name: "Job namespace that the chart makes", responses: []response{{match: "kubectl *get namespace nullify *", out: labelled}},
 			status: statusPass, text: "nullify-jobs (the chart labels it)"},
 		{name: "no access", responses: []response{{match: "kubectl *", exit: 1}}, status: statusWarn, text: "could not read namespace nullify"},
-		{name: "release namespace of a setup that did not install yet", fresh: true, responses: []response{{match: "kubectl *get namespace nullify *", out: unlabelled}},
-			status: statusPass, text: "nullify (the install labels it)"},
+		{name: "release namespace that the install makes", fresh: true, responses: []response{{match: "kubectl *get namespace nullify-jobs *", out: labelled}},
+			status: statusPass, text: "nullify (the install makes and labels it)"},
+		{name: "release namespace of the operator before the install", fresh: true, responses: []response{{match: "kubectl *get namespace nullify *", out: unlabelled}},
+			status: statusFail, text: "label namespace nullify policy.sigstore.dev/include=true"},
+		{name: "release namespace that leaves out the check", fresh: true, responses: []response{{match: "kubectl *get namespace nullify *", out: `{"metadata":{"labels":{"policy.sigstore.dev/include":"false"}}}`}},
+			status: statusFail, text: "policy.sigstore.dev/include=true --overwrite"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, tt.responses)
@@ -307,23 +311,35 @@ func TestCheckSignatureNamespaces(t *testing.T) {
 }
 
 func TestLabelReleaseNamespace(t *testing.T) {
+	const get = "kubectl --context prod --namespace nullify get namespace nullify -o json"
 	for _, tt := range []struct {
-		name      string
-		mode      string
-		wantCalls []string
+		name       string
+		mode       string
+		namespace  string
+		wantErr    error
+		wantCalls  []string
+		wantStderr string
 	}{
-		{name: "policyController", mode: "policyController", wantCalls: []string{"kubectl --context prod label namespace nullify policy.sigstore.dev/include=true --overwrite"}},
+		{name: "a namespace without the label", mode: "policyController", namespace: `{"metadata":{"labels":{}}}`,
+			wantCalls:  []string{get, "kubectl --context prod label namespace nullify policy.sigstore.dev/include=true"},
+			wantStderr: "labelled namespace nullify with policy.sigstore.dev/include=true"},
+		{name: "a namespace with the label", mode: "policyController", namespace: `{"metadata":{"labels":{"policy.sigstore.dev/include":"true"}}}`,
+			wantCalls: []string{get}},
+		{name: "a namespace that leaves out the check", mode: "policyController", namespace: `{"metadata":{"labels":{"policy.sigstore.dev/include":"false"}}}`,
+			wantErr: ErrInvalidOption, wantCalls: []string{get}},
 		{name: "kyverno", mode: "kyverno"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			calls := fakeTools(t, nil)
+			calls := fakeTools(t, []response{{match: "kubectl*get namespace nullify*", out: tt.namespace}})
 			values := &chartValues{}
 			values.Advanced.Images.VerifySignatures.Mode = tt.mode
+			k := testKube()
 
-			err := labelReleaseNamespace(t.Context(), testKube(), values)
+			err := labelReleaseNamespace(t.Context(), k, values)
 
-			require.ErrorIs(t, err, nil)
+			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.wantCalls, loggedCalls(t, calls))
+			require.Contains(t, k.stderr.(*bytes.Buffer).String(), tt.wantStderr)
 		})
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -215,24 +216,21 @@ func checkRestoreDatabases(ctx context.Context, k *kube, values *chartValues, o 
 // New install keys cannot read the credentials that such data holds. Before
 // a bootstrap Job makes the roles, no role of the release can sign in: the
 // check then signs in as master, the master user of setup, or the master user
-// of the Secret that postgresql.external.bootstrap.masterSecret names. When
-// that Secret has no password, the check does not run, and a warning says so.
+// of the Secret that postgresql.external.bootstrap.masterSecret names, to the
+// database of postgresql.external.bootstrap.database. When that Secret is
+// missing or has no password, the roles of the release sign in, as on a
+// release that has them already. When they cannot sign in either, the check
+// does not run, and a warning says so.
 func checkInstallDatabases(ctx context.Context, k *kube, values *chartValues, installArgs []string, master *postgresBootstrap, replaceInstallation string) error {
 	if !values.UsesExternalPostgres() {
 		return nil
 	}
-	bootstrap := master != nil || values.PostgreSQL.External.Bootstrap.MasterSecret != ""
-	if bootstrap && master == nil {
+	var missingMaster string
+	if secret := values.PostgreSQL.External.Bootstrap.MasterSecret; master == nil && secret != "" {
 		var err error
-		if master, err = masterFromSecret(ctx, k, values); err != nil {
+		if master, missingMaster, err = masterFromSecret(ctx, k, values); err != nil {
 			return err
 		}
-	}
-	if bootstrap && master == nil {
-		_, _ = fmt.Fprintf(k.stderr, "WARNING: the CLI cannot ask the databases on %s whether another installation has data there: Secret %s has no master password, and the bootstrap Job makes the roles of the release during the install. "+
-			"New install keys cannot read the credentials that the data of another installation holds: if these databases hold such data, stop and put the keys of that installation back first with nullify selfhosted restore --from <backup> --secrets-only\n",
-			firstNonEmpty(values.facts.PostgresHost, "the PostgreSQL server"), values.PostgreSQL.External.Bootstrap.MasterSecret)
-		return nil
 	}
 
 	box, remove, err := restoreCheckPod(ctx, k, values, false, installArgs, nil)
@@ -244,17 +242,39 @@ func checkInstallDatabases(ctx context.Context, k *kube, values *chartValues, in
 	box.master = master
 
 	contents, err := targetContents(ctx, box, values, false, installSessions, "Nothing changed in the databases, and the install keys were not made")
+	if missingMaster != "" && errors.As(err, new(signInError)) && errors.Is(err, psqlCannotConnect) {
+		_, _ = fmt.Fprintf(k.stderr, "WARNING: the CLI cannot ask the databases on %s whether another installation has data there: Secret %s %s, and the roles of the release cannot sign in yet (%v). "+
+			"New install keys cannot read the credentials that the data of another installation holds: if these databases hold such data, stop and put the keys of that installation back first with nullify selfhosted restore --from <backup> --secrets-only\n",
+			firstNonEmpty(values.facts.PostgresHost, "the PostgreSQL server"), values.PostgreSQL.External.Bootstrap.MasterSecret, missingMaster, err)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
 	return restoreTargetState{install: true, replaceInstallation: replaceInstallation}.checkContent(contents)
 }
 
+// psqlCannotConnect is the exit status of psql when it cannot sign in to the
+// server, for example because the role does not exist.
+const psqlCannotConnect = exitCode(2)
+
+// signInError is the error of the first query on a database server, which
+// fails when the role cannot sign in.
+type signInError struct{ err error }
+
+func (e signInError) Error() string { return e.err.Error() }
+
+func (e signInError) Unwrap() error { return e.err }
+
 // targetContents reads what the target databases of the release hold. For a
 // release that is not installed it reads only the databases that exist, and
 // refuses when the roles of the release have sessions on them.
 func targetContents(ctx context.Context, box *toolbox, values *chartValues, installed bool, action, state string) ([]databaseContent, error) {
 	var contents []databaseContent
+	serverDatabase := "postgres"
+	if box.master != nil {
+		serverDatabase = firstNonEmpty(values.PostgreSQL.External.Bootstrap.Database, "postgres")
+	}
 	for _, server := range databaseServers(values) {
 		host := firstNonEmpty(server.host, values.facts.PostgresHost)
 		if !installed {
@@ -262,9 +282,9 @@ func targetContents(ctx context.Context, box *toolbox, values *chartValues, inst
 			if box.master != nil {
 				sessionsSQL = masterSessionsSQL
 			}
-			sessions, err := box.serverQuery(ctx, values, server, "postgres", sessionsSQL)
+			sessions, err := box.serverQuery(ctx, values, server, serverDatabase, sessionsSQL)
 			if err != nil {
-				return nil, fmt.Errorf("read the sessions of the databases on %s: %w", host, err)
+				return nil, signInError{fmt.Errorf("read the sessions of the databases on %s: %w", host, err)}
 			}
 			if sessions != "" {
 				return nil, otherSessionsError(host, sessions, action, state)
@@ -273,7 +293,7 @@ func targetContents(ctx context.Context, box *toolbox, values *chartValues, inst
 
 		present := server.databases
 		if !installed {
-			out, err := box.serverQuery(ctx, values, server, "postgres", presentDatabasesSQL)
+			out, err := box.serverQuery(ctx, values, server, serverDatabase, presentDatabasesSQL)
 			if err != nil {
 				return nil, fmt.Errorf("list the databases on %s: %w", host, err)
 			}

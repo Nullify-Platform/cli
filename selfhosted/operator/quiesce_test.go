@@ -31,8 +31,8 @@ const (
 	listBackfill    = kctl + "get cronjobs " + selector + ",app.kubernetes.io/component=backfill -o json"
 	listDeployments = kctl + "get deployments " + owned + " -o json"
 	podFilter       = " --field-selector status.phase!=Succeeded,status.phase!=Failed -o json"
-	listDeployPods  = kctl + "get pods " + owned + ",nullify.io/workload=true,app.kubernetes.io/component!=toolbox,!batch.kubernetes.io/job-name" + podFilter
-	listPods        = kctl + "get pods " + owned + ",nullify.io/workload=true,app.kubernetes.io/component!=toolbox" + podFilter
+	listDeployPods  = kctl + "get pods " + owned + ",nullify.io/workload=true,app.kubernetes.io/component!=toolbox,!cnpg.io/cluster,!batch.kubernetes.io/job-name" + podFilter
+	listPods        = kctl + "get pods " + owned + ",nullify.io/workload=true,app.kubernetes.io/component!=toolbox,!cnpg.io/cluster" + podFilter
 )
 
 var errLoad = errors.New("load failed")
@@ -297,6 +297,30 @@ func TestJobHint(t *testing.T) {
 				return
 			}
 			require.Contains(t, got, tt.want)
+		})
+	}
+}
+
+// TestWaitPodsGoneNamesThePodsThatKubernetesDeletes gives the force delete of
+// the Pods that stay in Terminating, which a lost node keeps there.
+func TestWaitPodsGoneNamesThePodsThatKubernetesDeletes(t *testing.T) {
+	tests := []struct {
+		name string
+		pods string
+		want string
+	}{
+		{name: "a running Pod", pods: runningPods, want: "Pods of namespace nullify still run: nullify-api-0"},
+		{name: "a Pod in Terminating", pods: `{"items":[{"metadata":{"name":"nullify-api-0","deletionTimestamp":"2026-12-21T01:00:00Z"}},{"metadata":{"name":"nullify-api-1"}}]}`,
+			want: "delete it by force: kubectl --context prod --namespace nullify delete pod nullify-api-0 --grace-period=0 --force"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "kubectl*get pods*", out: tt.pods}})
+
+			err := waitPodsGone(t.Context(), testKube(), owned, 0)
+
+			require.ErrorIs(t, err, ErrTimeout)
+			require.ErrorContains(t, err, tt.want)
 		})
 	}
 }
