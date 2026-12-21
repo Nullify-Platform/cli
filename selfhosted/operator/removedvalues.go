@@ -39,7 +39,9 @@ func refuseRemovedValues(ctx context.Context, k *kube, planned *chartValues) err
 // o. The chart then often stops on a setting that the files left out, such
 // as platform, and the refusal tells why. Without the render, the planned
 // values are the defaults of the chart, the values files, the licence values
-// and the --set values, in the order of helm.
+// and the --set values, in the order of helm. A --set key with a list
+// index, such as a.b[0], sets all of a.b, and the value null removes a key
+// without an index.
 func refuseRemovedValuesOfFiles(ctx context.Context, k *kube, o releaseOptions) error {
 	files := slices.Clone(o.values)
 	if o.licenseValues != "" {
@@ -51,12 +53,12 @@ func refuseRemovedValuesOfFiles(ctx context.Context, k *kube, o releaseOptions) 
 	}
 	for _, set := range o.set {
 		for key, value := range setValues(set) {
-			key, _, _ = strings.Cut(key, "[")
-			if value == "null" {
-				unsetPath(config, key)
+			path, _, indexed := strings.Cut(key, "[")
+			if value == "null" && !indexed {
+				unsetPath(config, path)
 				continue
 			}
-			setPath(config, key, value)
+			setPath(config, path, value)
 		}
 	}
 
@@ -76,8 +78,7 @@ func refuseRemovedValuesOfFiles(ctx context.Context, k *kube, o releaseOptions) 
 
 // setValues returns the keys and values of one --set value of helm, such as
 // a=1,b.c={x,y}: a comma outside braces that no backslash escapes starts the
-// next key. A key with a list index, such as a.b[0], sets all of a.b, and
-// the value null removes the key, as in helm.
+// next key.
 func setValues(set string) map[string]string {
 	var parts []string
 	depth, start := 0, 0
