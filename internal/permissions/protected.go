@@ -169,7 +169,6 @@ func (g guards) isProtected(p string) bool {
 	return !g.insideRoot(p) || matchAny(g.protected, foldString(p, true))
 }
 
-// insideRoot reports whether p is the trusted root or below it.
 // scopeRoot returns the spellings of scope when scope is in root, and root when it is not.
 func scopeRoot(root []string, scope string, fold bool) []string {
 	if scope == "" {
@@ -186,6 +185,7 @@ func scopeRoot(root []string, scope string, fold bool) []string {
 	return root
 }
 
+// insideRoot reports whether p is the trusted root or below it.
 func (g guards) insideRoot(p string) bool {
 	for _, r := range g.root {
 		if _, ok := relWithin(r, p); ok {

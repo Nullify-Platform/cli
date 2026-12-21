@@ -61,8 +61,8 @@ type gatewayNullify struct {
 }
 
 // openGatewayNullifyAgent opens the Nullify agent of a daemon session on
-// the AI gateway. An organization that the gateway refuses gets the hosted
-// chat, and a login that the gateway refuses is an error. When the gateway
+// the AI gateway. A session that the gateway refuses gets the hosted chat,
+// and a login that has expired or that the gateway refuses is an error. When the gateway
 // cannot be reached, the agent opens with its local tools and each message
 // tries the gateway again.
 func openGatewayNullifyAgent(ctx context.Context, g gatewayNullify, start daemon.NullifyStart) (daemon.NullifySetup, error) {
@@ -71,8 +71,8 @@ func openGatewayNullifyAgent(ctx context.Context, g gatewayNullify, start daemon
 	switch {
 	case errors.Is(err, gateway.ErrForbidden):
 		agent, hostedErr := g.hosted(ctx)
-		return daemon.NullifySetup{Agent: agent, LocalToolsOff: "your organization does not use the AI gateway, so this session is a hosted Nullify chat"}, hostedErr
-	case errors.Is(err, gateway.ErrUnauthorized), errors.Is(err, gateway.ErrNoAuthToken):
+		return daemon.NullifySetup{Agent: agent, LocalToolsOff: "the AI gateway refused this session (" + chat.SafeLine(err.Error()) + "), so it is a hosted Nullify chat"}, hostedErr
+	case errors.Is(err, gateway.ErrUnauthorized), errors.Is(err, auth.ErrLoginExpired):
 		return daemon.NullifySetup{}, fmt.Errorf("%w: %w", daemon.ErrLoginExpired, err)
 	case err != nil:
 		notices = append(notices, "Nullify cannot use the AI gateway yet: "+chat.SafeLine(err.Error())+". Each message tries again.")
@@ -137,10 +137,11 @@ func gatewayToken(ctx context.Context, tokens *gateway.TokenManager) (gateway.Ga
 	return tok, err
 }
 
-// gatewayRefused reports whether the gateway refused the login or the
-// organization, so that a new try gets the same answer.
+// gatewayRefused reports whether the gateway refused the session or the
+// login has expired, so that a new try gets the same answer. Any other
+// error, such as a network failure while the login refreshes, can pass.
 func gatewayRefused(err error) bool {
-	return errors.Is(err, gateway.ErrForbidden) || errors.Is(err, gateway.ErrUnauthorized) || errors.Is(err, gateway.ErrNoAuthToken)
+	return errors.Is(err, gateway.ErrForbidden) || errors.Is(err, gateway.ErrUnauthorized) || errors.Is(err, auth.ErrLoginExpired)
 }
 
 // promptHookRunner runs the prompt hooks of a daemon session as the chat

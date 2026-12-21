@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/nullify-platform/cli/internal/agentwire"
 	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/daemon"
 	"github.com/nullify-platform/cli/internal/gateway"
@@ -209,7 +211,10 @@ func TestGuestNullifyAgentRunsItsToolsInTheWorkspace(t *testing.T) {
 	}
 }
 
-var errHostedChat = errors.New("the hosted chat opened")
+var (
+	errHostedChat     = errors.New("the hosted chat opened")
+	errRefreshNetwork = errors.New("dial tcp: connection refused")
+)
 
 // gatewayStub is the token mint of an AI gateway with a fixed answer, in
 // front of a model relay.
@@ -229,10 +234,10 @@ func gatewayStub(t *testing.T, mintStatus int, relay *modelRelay) *httptest.Serv
 	return server
 }
 
-func gatewayNullifyFor(t *testing.T, server *httptest.Server) gatewayNullify {
+func gatewayNullifyFor(t *testing.T, server *httptest.Server, loginErr error) gatewayNullify {
 	t.Helper()
 	tokens, err := gateway.NewTokenManager(gateway.TokenManagerConfig{BaseURL: server.URL,
-		AuthToken: func(context.Context) (string, error) { return "login-token", nil }})
+		AuthToken: func(context.Context) (string, error) { return "login-token", loginErr }})
 	require.NoError(t, err)
 	host := strings.TrimPrefix(server.URL, "http://")
 	return gatewayNullify{
@@ -247,14 +252,19 @@ func TestGatewayNullifyAgentChoosesItsSetupFromTheGatewayAnswer(t *testing.T) {
 	tests := []struct {
 		name        string
 		mintStatus  int
+		loginErr    error
 		wantErr     error
 		wantOff     string
 		wantNotices []string
 	}{
 		{name: "the gateway gives a token", mintStatus: http.StatusOK},
-		{name: "the organization does not use the gateway", mintStatus: http.StatusForbidden, wantErr: errHostedChat,
-			wantOff: "your organization does not use the AI gateway, so this session is a hosted Nullify chat"},
+		{name: "the gateway refuses the session", mintStatus: http.StatusForbidden, wantErr: errHostedChat,
+			wantOff: "the AI gateway refused this session (ai gateway access forbidden (HTTP 403)), so it is a hosted Nullify chat"},
 		{name: "the login is expired", mintStatus: http.StatusUnauthorized, wantErr: daemon.ErrLoginExpired},
+		{name: "the login has expired", mintStatus: http.StatusOK, loginErr: fmt.Errorf("stored credentials: %w - run 'nullify auth login'", auth.ErrLoginExpired),
+			wantErr: daemon.ErrLoginExpired},
+		{name: "the network fails while the login refreshes", mintStatus: http.StatusOK, loginErr: errRefreshNetwork,
+			wantNotices: []string{"Nullify cannot use the AI gateway yet: resolve nullify auth token: dial tcp: connection refused. Each message tries again."}},
 		{name: "the gateway fails", mintStatus: http.StatusBadGateway,
 			wantNotices: []string{"Nullify cannot use the AI gateway yet: ai gateway returned HTTP 502. Each message tries again."}},
 	}
@@ -267,7 +277,7 @@ func TestGatewayNullifyAgentChoosesItsSetupFromTheGatewayAnswer(t *testing.T) {
 			require.NoError(t, permissions.Trust(home, workDir))
 			server := gatewayStub(t, tc.mintStatus, &modelRelay{replies: []string{textTurn}})
 
-			setup, err := openGatewayNullifyAgent(t.Context(), gatewayNullifyFor(t, server), daemon.NullifyStart{WorkDir: workDir})
+			setup, err := openGatewayNullifyAgent(t.Context(), gatewayNullifyFor(t, server, tc.loginErr), daemon.NullifyStart{WorkDir: workDir})
 
 			require.ErrorIs(t, err, tc.wantErr)
 			require.Equal(t, tc.wantOff, setup.LocalToolsOff)
@@ -307,7 +317,7 @@ func TestGatewayNullifyAgentToolsOnALaptopAndAServer(t *testing.T) {
 			server := gatewayStub(t, http.StatusOK, relay)
 			start := daemon.NullifyStart{WorkDir: filepath.Join(base, "repo/svc-a"), Scope: filepath.Join(base, tc.scope)}
 
-			setup, err := openGatewayNullifyAgent(t.Context(), gatewayNullifyFor(t, server), start)
+			setup, err := openGatewayNullifyAgent(t.Context(), gatewayNullifyFor(t, server, nil), start)
 			require.NoError(t, err)
 			t.Cleanup(setup.Agent.Close)
 			asks, second := relay.turn(t, setup.Agent, "Read the notes of service b.")
