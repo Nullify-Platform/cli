@@ -182,6 +182,13 @@ func (x *Executor) SetGuards(g Guards) {
 	x.impl.guards = g
 }
 
+// SetProcessHost sets the process host that starts the shell commands. Call it before the first call.
+func (x *Executor) SetProcessHost(host func(path string, args []string) (string, []string, error)) {
+	x.impl.mu.Lock()
+	defer x.impl.mu.Unlock()
+	x.impl.env.ProcessHost = host
+}
+
 // BeginTurn starts a new chat turn: it clears the read ledger and the engine's per-turn state.
 func (x *Executor) BeginTurn(requestID string) { x.impl.beginTurn(requestID) }
 

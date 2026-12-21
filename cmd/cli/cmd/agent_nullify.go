@@ -6,32 +6,101 @@ import (
 	"os"
 	"runtime"
 
+	"github.com/oklog/ulid/v2"
+
 	"github.com/nullify-platform/cli/internal/agentwire"
+	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/daemon"
 	"github.com/nullify-platform/cli/internal/gateway"
 	"github.com/nullify-platform/cli/internal/localtools"
+	"github.com/nullify-platform/cli/internal/logger"
+	nullifymcp "github.com/nullify-platform/cli/internal/mcp"
 	"github.com/nullify-platform/cli/internal/permissions"
 )
 
-// daemonNullifyAgent opens a new Nullify chat with the CLI login for each
-// "nullify" session of the daemon.
+// daemonNullifyAgent opens the Nullify agent of a "nullify" session of the
+// daemon with the CLI login. It is the agent of `nullify chat` with the
+// gateway backend: its file and shell tools work in the session folder when
+// that folder is trusted, its commands run under the session's process host,
+// and each edit and command asks the session's user.
 func daemonNullifyAgent() daemon.NullifyAgentFactory {
-	return func(ctx context.Context, _, _ string, _ daemon.ProcessHost) (daemon.NullifyAgent, error) {
-		setup, err := prepareChat(ctx)
+	return func(ctx context.Context, workDir, model string, host daemon.ProcessHost) (daemon.NullifyAgent, error) {
+		setup, err := prepareChatForBackend(ctx, false)
 		if err != nil {
 			return nil, err
 		}
-		opened, err := newChat(ctx, setup.rest, setup.general)
+		apiClient, err := orgAPIClient(ctx, setup.auth, setup.rest.Query)
 		if err != nil {
 			return nil, err
 		}
-		session, _, err := openChosenChat(ctx, setup, opened)
+		mgr, err := tokenManagerForAuth(ctx, setup.auth, setup.rest.Query)
 		if err != nil {
 			return nil, err
 		}
-		return session, nil
+		tok, err := mgr.Token(ctx)
+		if err != nil {
+			logger.L(ctx).Warn("the AI gateway is not available, so the Nullify session runs as a hosted chat with no local tools", logger.Err(err))
+			return hostedNullifyAgent(ctx)
+		}
+		client, err := gateway.NewClient(gateway.ClientConfig{Tokens: mgr, UserAgent: agentUserAgent()})
+		if err != nil {
+			return nil, err
+		}
+		if model == "" && len(tok.AllowedModels) > 0 {
+			model = tok.AllowedModels[0]
+		}
+
+		local := prepareLocalTools(ctx, chat.General{LocalTools: true}, setup.auth.DataHost, workDir, permissions.ModeDefault, false)
+		wireChatWithPersona(ctx, setup, local, workDir, ulid.Make().String(), func() auth.PersonaMode { return auth.ModeDev })
+		var defs []localtools.Definition
+		if local.executor != nil {
+			local.executor.SetProcessHost(host)
+			for _, d := range local.declarations {
+				defs = append(defs, localtools.Definition{Name: d.Name, Description: d.Description, InputSchema: d.InputSchema})
+			}
+		}
+		platform, err := gateway.NewMCPPlatformExecutor(ctx, nullifymcp.NewGatewayServer(apiClient, gatewayToolSetForPersona(auth.ModeDev), nullifymcp.Defaults{WorkspaceDir: workDir}))
+		if err != nil {
+			return nil, fmt.Errorf("initialize in-process platform tools: %w", err)
+		}
+
+		return gateway.NewSession(gateway.SessionConfig{
+			Client:        client,
+			Model:         model,
+			SystemPrompt:  chat.PersonaSystemPrompt(string(auth.ModeDev)),
+			LocalRunner:   localRunner(local.executor),
+			LocalTools:    defs,
+			PlatformTools: platform,
+		})
 	}
+}
+
+// hostedNullifyAgent opens a hosted Nullify chat. Its tools run at Nullify,
+// not on this machine.
+func hostedNullifyAgent(ctx context.Context) (daemon.NullifyAgent, error) {
+	setup, err := prepareChat(ctx)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := newChat(ctx, setup.rest, setup.general)
+	if err != nil {
+		return nil, err
+	}
+	session, _, err := openChosenChat(ctx, setup, opened)
+	if err != nil {
+		return nil, err
+	}
+	return session, nil
+}
+
+// localRunner returns executor as a runner, or nil when local tools are off,
+// so that the session declares no local tool.
+func localRunner(executor *localtools.Executor) gateway.LocalToolRunner {
+	if executor == nil {
+		return nil
+	}
+	return executor
 }
 
 // guestNullifyAgent opens the Nullify agent of a sandbox guest. It uses no
