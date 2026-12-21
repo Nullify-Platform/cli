@@ -47,9 +47,10 @@ func denyOnly(options []agentwire.RequestOption) []agentwire.RequestOption {
 // exist yet resolves to that target, and for a file or folders that do not
 // exist yet the links of the nearest folder that exists resolve. ok is
 // false when where the write lands is not known for certain: path is not
-// absolute, or its links cannot be read or followed.
+// absolute, it or a link on the way has a ".." part, or its links cannot
+// be read or followed.
 func realPath(path string) (real string, ok bool) {
-	if !filepath.IsAbs(path) {
+	if !filepath.IsAbs(path) || goesUp(path) {
 		return "", false
 	}
 	clean := filepath.Clean(path)
@@ -61,6 +62,12 @@ func realPath(path string) (real string, ok bool) {
 		return "", true
 	}
 	return real, true
+}
+
+// goesUp reports whether path has a ".." part. A ".." after a link goes up
+// from where that link points, which cleaning the text does not follow.
+func goesUp(path string) bool {
+	return slices.Contains(strings.Split(filepath.ToSlash(path), "/"), "..")
 }
 
 // maxLinks bounds the links that resolveLinks follows, as the system does.
@@ -77,12 +84,10 @@ func resolveLinks(path string, links int) (string, error) {
 		return real, err
 	}
 	if target, err := os.Readlink(path); err == nil {
+		if goesUp(target) {
+			return "", fmt.Errorf("the link %s goes up a folder", path)
+		}
 		if !filepath.IsAbs(target) {
-			// A ".." after a link in target goes up from where that link
-			// points, which joining the text does not follow.
-			if slices.Contains(strings.Split(filepath.ToSlash(target), "/"), "..") {
-				return "", fmt.Errorf("the link %s goes up a folder", path)
-			}
 			dir, err := filepath.EvalSymlinks(filepath.Dir(path))
 			if err != nil {
 				return "", err

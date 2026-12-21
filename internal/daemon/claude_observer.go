@@ -548,18 +548,23 @@ func (o *claudeObserver) verdict(id string, v agentlink.AnswerValue) error {
 		return err
 	}
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	req := o.open[id]
+	o.mu.Unlock()
 	if req == nil {
 		return fmt.Errorf("%w: claude-code request %s is closed", ErrInvalidAction, id)
-	}
-	if o.relay == nil {
-		return fmt.Errorf("%w: the claude-code channel relay is not connected", ErrInvalidAction)
 	}
 	if behavior == "allow" && req.path != "" {
 		if err := linkMoved(req.path, req.realPath); err != nil {
 			return err
 		}
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.open[id] != req {
+		return fmt.Errorf("%w: claude-code request %s is closed", ErrInvalidAction, id)
+	}
+	if o.relay == nil {
+		return fmt.Errorf("%w: the claude-code channel relay is not connected", ErrInvalidAction)
 	}
 	if err := o.relay.send(typeChannelVerdict, claudeVerdictBody{RequestID: strings.TrimPrefix(id, "ch_"), Behavior: behavior}); err != nil {
 		return fmt.Errorf("send claude-code verdict: %w", err)
