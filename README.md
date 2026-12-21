@@ -750,7 +750,7 @@ nullify auth switch
 
 `ci gate` and `ci report` cover one repository. They read its ID from GitHub Actions (`GITHUB_REPOSITORY_ID`), GitLab CI (`CI_PROJECT_ID`), Bitbucket Pipelines (`BITBUCKET_REPO_UUID`) or Azure Pipelines with Azure Repos (`BUILD_REPOSITORY_ID`). Elsewhere, pass `--repository-id <provider repository ID>`, or `--all-repositories` to gate on every repository; with neither, they exit 4. `--severity-threshold` applies to every scanner; secrets findings, and findings of unknown severity, count at any threshold. Pentest, bug hunt and cloud findings have no repository, so they count in every repository's gate. Exit codes: 0 pass, 1 findings at or above the threshold, 2 authentication failed or a scanner refused access, 3 an API or network failure, 4 invalid flags or no repository ID.
 
-`deps analyze` fails (exit 1) when a dependency has no verdict yet, so a pass always means every dependency was judged benign. Pass `--wait` to wait for verdicts, or `--fail-on=none` to queue analyses without gating.
+`deps analyze` reads the malware verdict and known vulnerabilities of each new or changed dependency from the Nullify dependency index. It fails (exit 1) when a dependency has no verdict, because the index is still analysing the version (pass `--wait` to wait for it) or has not analysed it, so a pass always means every dependency was judged benign. A benign version with a known vulnerability fails `--fail-on=vulnerable` (exit 10). Pass `--fail-on=none` to report without gating.
 
 ### Tooling
 

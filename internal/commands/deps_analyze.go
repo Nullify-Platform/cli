@@ -2,14 +2,9 @@ package commands
 
 // RegisterDepsAnalyzeCommand wires `nullify deps analyze` — a hand-written
 // CI-pipeline workflow that detects changed dependencies between two
-// commits and requests malware analysis for each via scpm's public API.
-//
-// Follows the RegisterContextPushCommand pattern (same file pkg,
-// cobra-based, built on top of the generic api.Client for auth). The
-// scpm calls are hand-rolled HTTP POSTs rather than generated API
-// methods because scpm's OpenAPI regen happens in a separate pipeline
-// — the generator will replace this file with a thinner version once
-// the spec lands in the cli repo.
+// commits and reads the malware verdict of each from scpm's batch
+// dependency query. The request is hand-rolled so it carries the CI
+// provider headers.
 
 import (
 	"bytes"
@@ -20,10 +15,12 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/api/models"
 	"github.com/nullify-platform/cli/internal/ci"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/scan"
@@ -45,33 +42,29 @@ const (
 	exitTransientFailure  = 1
 )
 
-// Default polling cadence/cap for --wait. Analysis is asynchronous, so
-// without --wait the first response usually carries an empty verdict.
+// Default polling cadence/cap for --wait. An analysis can still be queued
+// or running when the command starts, so --wait looks the version up again
+// until the index finishes it.
 const (
 	defaultWaitTimeout  = 5 * time.Minute
 	defaultWaitInterval = 5 * time.Second
 )
 
-// terminalStatuses are the job statuses we treat as "done" when polling.
-// The exact strings originate in vuln-database (queued, running, completed,
-// failed, cancelled, timed_out); this set is intentionally broad so an
-// unanticipated terminal label still ends the poll rather than spinning to
-// the --wait timeout. A populated verdict is also treated as terminal
-// regardless of status. A cache hit is not: vuln-database reports a hit for
-// a job that is still queued or running.
-var terminalStatuses = map[string]bool{
-	"completed": true, "complete": true,
-	"succeeded": true, "success": true,
-	"failed": true, "failure": true,
-	"error": true, "cancelled": true, "canceled": true,
-	"timed_out": true, "timed-out": true, "timeout": true,
-}
+// batchQueryCap is the largest number of packages one batch query accepts.
+const batchQueryCap = 1000
+
+// analysisComplete is the status of a version the index finished analysing.
+const analysisComplete = "complete"
+
+// pendingStatuses are the statuses of a version the index is still
+// analysing, so a later lookup can return a verdict. "none" (indexed, never
+// analysed) and "unknown" (never indexed) do not change while the command
+// waits, so --wait does not look them up again.
+var pendingStatuses = map[string]bool{"queued": true, "tier2_running": true}
 
 // RegisterDepsAnalyzeCommand attaches `deps analyze` to the given
-// parent command. api.Client is reused for auth (BaseURL + Token) —
-// even though the scpm calls aren't in the generated surface yet,
-// credentials and host come from the same source as every other
-// nullify command.
+// parent command. It takes the host and credentials from api.Client,
+// as every other nullify command does.
 func RegisterDepsAnalyzeCommand(parent *cobra.Command, getClient ClientFactory) {
 	var depsCmd *cobra.Command
 	for _, c := range parent.Commands() {
@@ -102,30 +95,33 @@ func RegisterDepsAnalyzeCommand(parent *cobra.Command, getClient ClientFactory) 
 
 	analyzeCmd := &cobra.Command{
 		Use:   "analyze",
-		Short: "Detect changed dependencies + request malware analysis",
-		Long: `Analyse dependencies that changed between two commits.
+		Short: "Detect changed dependencies and gate on their malware verdicts",
+		Long: `Gate on the malware verdicts of dependencies that changed between two commits.
 
 Detects the current CI/CD platform, computes the dependency diff
 between --base (default: CI-provided target branch) and --head (default
-HEAD), and requests malware analysis for each new or bumped dep via
-scpm /scpm/dependencies/analyze.
+HEAD), and looks up the malware verdict and known vulnerabilities of each
+new or bumped dep in the Nullify dependency index, in batches of up to
+1000.
 
-Analysis is asynchronous: by default each dep is enqueued and the command
-returns immediately with whatever verdict is already cached. Pass --wait
-to poll every job together until all of them reach a terminal verdict or
---wait-timeout ends; a progress line goes to stderr on each poll.
+By default the command reports the verdicts the index has now. A version
+the index is still analysing has no verdict yet: pass --wait to look those
+up again together until all of them finish or --wait-timeout ends; a
+progress line goes to stderr on each poll. A version the index has not
+analysed is reported without a verdict; waiting does not change it.
 
 The diff runs from the merge base of --base and --head, so changes that
 reached the base branch after the branch point are not counted. A
 package.json whose lockfile did not change is read too: each new or
-changed range is analysed at the version it starts at, and a range with
+changed range is looked up at the version it starts at, and a range with
 no single version (such as "*" or a git URL) has no verdict.
 
-The gate never passes a dependency without a verdict. A job that is still
-queued or running, that failed, timed out or was cancelled, that completed
-without a verdict, or whose verdict is inconclusive makes the run exit 1,
-unless a malicious or suspicious verdict elsewhere fails it first. To only
-queue analyses without gating, pass --fail-on=none.
+The gate never passes a dependency without a verdict. A version that is
+still being analysed, that the index has not analysed, or whose verdict is
+inconclusive makes the run exit 1, unless a malicious or suspicious
+verdict elsewhere fails it first. A benign version with a known
+vulnerability counts as vulnerable. To report without gating, pass
+--fail-on=none.
 
 Exit codes:
   0  no concerning findings (or --fail-on=none)
@@ -133,8 +129,9 @@ Exit codes:
   20 suspicious malware signal
   30 confirmed (or unrecognised) malicious verdict
   2  invalid invocation
-  1  transient failure / incomplete analysis: no verdict came back for
-     at least one dependency (retry, or pass --wait)
+  1  transient failure / incomplete analysis: at least one dependency
+     has no verdict (--wait helps only versions the index is still
+     analysing; a version it has not analysed has no verdict yet)
 `,
 		// A verdict-based failure is a legitimate gate result, not a
 		// usage error — don't dump cobra usage text on it.
@@ -146,15 +143,14 @@ Exit codes:
 				return err
 			}
 			return runDepsAnalyze(ctx, client, depsAnalyzeOpts{
-				BaseRef:         baseRef,
-				HeadRef:         headRef,
-				RepoPath:        repoPath,
-				Wait:            wait,
-				WaitTimeout:     waitTimeout,
-				WaitInterval:    waitInterval,
-				FailOn:          failOn,
-				OutputFormat:    outputFormat,
-				IdempotencySeed: idempotencySeed,
+				BaseRef:      baseRef,
+				HeadRef:      headRef,
+				RepoPath:     repoPath,
+				Wait:         wait,
+				WaitTimeout:  waitTimeout,
+				WaitInterval: waitInterval,
+				FailOn:       failOn,
+				OutputFormat: outputFormat,
 			})
 		},
 	}
@@ -162,55 +158,42 @@ Exit codes:
 	analyzeCmd.Flags().StringVar(&baseRef, "base", "", "Base commit SHA or ref; defaults to the CI-provided target branch")
 	analyzeCmd.Flags().StringVar(&headRef, "head", "HEAD", "Head commit SHA or ref")
 	analyzeCmd.Flags().StringVar(&repoPath, "repo", ".", "Path to the git repository")
-	analyzeCmd.Flags().BoolVar(&wait, "wait", false, "Block until every analysis job reaches a terminal verdict")
-	analyzeCmd.Flags().DurationVar(&waitTimeout, "wait-timeout", defaultWaitTimeout, "With --wait, stop polling every job after this long in total")
+	analyzeCmd.Flags().BoolVar(&wait, "wait", false, "Block until the index finishes every analysis that is still running")
+	analyzeCmd.Flags().DurationVar(&waitTimeout, "wait-timeout", defaultWaitTimeout, "With --wait, stop polling after this long in total")
 	analyzeCmd.Flags().DurationVar(&waitInterval, "wait-interval", defaultWaitInterval, "With --wait, delay between poll attempts")
 	analyzeCmd.Flags().StringVar(&failOn, "fail-on", "malicious", "Exit non-zero when any finding of this severity or worse: vulnerable|suspicious|malicious|none")
 	analyzeCmd.Flags().StringVar(&outputFormat, "format", "text", "Output format: text|json")
-	analyzeCmd.Flags().StringVar(&idempotencySeed, "idempotency-seed", "", "Prefix for the scpm idempotency key, which is matched across all tenants, so make it unique to your org; by default no key is sent and scpm keys each job by tenant and package version")
+	analyzeCmd.Flags().StringVar(&idempotencySeed, "idempotency-seed", "", "Ignored: the command no longer starts analysis jobs")
+	_ = analyzeCmd.Flags().MarkDeprecated("idempotency-seed", "the command reads verdicts and no longer starts analysis jobs, so it sends no idempotency key")
 	depsCmd.AddCommand(analyzeCmd)
 }
 
 type depsAnalyzeOpts struct {
-	BaseRef         string
-	HeadRef         string
-	RepoPath        string
-	Wait            bool
-	WaitTimeout     time.Duration
-	WaitInterval    time.Duration
-	FailOn          string
-	OutputFormat    string
-	IdempotencySeed string
+	BaseRef      string
+	HeadRef      string
+	RepoPath     string
+	Wait         bool
+	WaitTimeout  time.Duration
+	WaitInterval time.Duration
+	FailOn       string
+	OutputFormat string
 }
 
-// scpmAnalyzeRequest / Response mirror the shape in
-// scpm/internal/endpoints/dependencies_analyze_post.go. Kept in-file
-// (not a shared client package) because until the OpenAPI
-// regeneration cycle completes, these are the only structs the CLI
-// needs.
-type scpmAnalyzeRequest struct {
-	Ecosystem       manifest.Ecosystem `json:"ecosystem"`
-	Name            string             `json:"name"`
-	Version         string             `json:"version"`
-	PreviousVersion string             `json:"previousVersion,omitempty"`
-	IdempotencyKey  string             `json:"idempotencyKey,omitempty"`
-}
-
-type scpmAnalyzeResponse struct {
-	JobID    string  `json:"jobId"`
-	Status   string  `json:"status"`
-	CacheHit bool    `json:"cacheHit"`
-	Verdict  Verdict `json:"verdict,omitempty"`
+// depVerdict is what the dependency index reports for one dependency
+// version: its analysis status and the verdict the gate reads.
+type depVerdict struct {
+	Status  string  `json:"status"`
+	Verdict Verdict `json:"verdict,omitempty"`
 }
 
 // analyzedDep pairs an actionable dependency with the outcome of its
-// analyze call. One entry exists per actionable dep — including failures
+// lookup. One entry exists per actionable dep — including failures
 // (Resp nil, Err set) — so rendering and gating never rely on two
 // index-aligned slices staying in sync.
 type analyzedDep struct {
-	Dep  scan.ChangedDep      `json:"dep"`
-	Resp *scpmAnalyzeResponse `json:"resp,omitempty"`
-	Err  string               `json:"error,omitempty"`
+	Dep  scan.ChangedDep `json:"dep"`
+	Resp *depVerdict     `json:"resp,omitempty"`
+	Err  string          `json:"error,omitempty"`
 }
 
 func runDepsAnalyze(ctx context.Context, client *api.Client, opts depsAnalyzeOpts) error {
@@ -281,30 +264,12 @@ func runDepsAnalyze(ctx context.Context, client *api.Client, opts depsAnalyzeOpt
 	return depsGateResult(analyzed, opts.FailOn)
 }
 
-// buildIdempotencyKey combines the caller-supplied seed with the
-// (ecosystem, name, version) tuple. Without a seed it returns "", so the
-// request carries no key and scpm builds its own from the tenant ID and the
-// same tuple. vuln-database looks keys up across every tenant, so a key the
-// CLI built from the CI provider alone was shared by every tenant on that
-// provider. The tenant-scoped key still lets re-runs and re-triggers of a
-// flaky pipeline coalesce onto the same job and reuse its cached verdict.
-func buildIdempotencyKey(seed string, d scan.ChangedDep) string {
-	if seed == "" {
-		seed = os.Getenv("NULLIFY_IDEMPOTENCY_SEED")
-	}
-	if seed == "" {
-		return ""
-	}
-	return fmt.Sprintf("%s|%s|%s|%s", seed, d.Ecosystem, d.Name, d.Version)
-}
-
 // errNoSingleVersion reports a manifest range that names no single version to analyse.
 const errNoSingleVersion = "the manifest names a range with no single version, so it cannot be analysed; update the lockfile"
 
-// analyzeDeps POSTs one analyze request a dependency and, when --wait is set, polls every job that is not finished
-// in one loop until all of them finish or one overall wait timeout ends. Re-POSTing with the same idempotency key
-// coalesces onto the existing job (idempotent within 24h) and returns its updated status/verdict. Progress lines go
-// to progress.
+// analyzeDeps looks up the verdict of every dependency in batch queries and, when --wait is set, looks up again
+// every version the index is still analysing until all of them finish or one overall wait timeout ends. Progress
+// lines go to progress.
 func analyzeDeps(
 	ctx context.Context,
 	client *api.Client,
@@ -314,8 +279,7 @@ func analyzeDeps(
 	progress io.Writer,
 ) []analyzedDep {
 	analyzed := make([]analyzedDep, len(deps))
-	requests := make([]scpmAnalyzeRequest, len(deps))
-	var pending []int
+	var lookup []int
 	for i, d := range deps {
 		analyzed[i] = analyzedDep{Dep: d}
 		if d.Version == "" {
@@ -323,24 +287,10 @@ func analyzeDeps(
 			fmt.Fprintf(progress, "  %s/%s (%s): %s\n", d.Ecosystem, d.Name, d.File, errNoSingleVersion)
 			continue
 		}
-		requests[i] = scpmAnalyzeRequest{
-			Ecosystem:       d.Ecosystem,
-			Name:            d.Name,
-			Version:         d.Version,
-			PreviousVersion: d.PreviousVersion,
-			IdempotencyKey:  buildIdempotencyKey(opts.IdempotencySeed, d),
-		}
-		resp, err := postSCPMAnalyze(ctx, client, provider, requests[i])
-		if err != nil {
-			analyzed[i].Err = err.Error()
-			fmt.Fprintf(progress, "  %s/%s@%s: analyze failed: %v\n", d.Ecosystem, d.Name, d.Version, err)
-			continue
-		}
-		analyzed[i].Resp = resp
-		if !isTerminal(resp) {
-			pending = append(pending, i)
-		}
+		lookup = append(lookup, i)
 	}
+
+	pending := lookUpVerdicts(ctx, client, provider, analyzed, lookup, progress)
 	if !opts.Wait || len(pending) == 0 {
 		return analyzed
 	}
@@ -375,44 +325,112 @@ func analyzeDeps(
 		case <-time.After(min(interval, remaining)):
 		}
 
-		var still []int
-		for _, i := range pending {
-			resp, err := postSCPMAnalyze(ctx, client, provider, requests[i])
-			if err != nil {
-				analyzed[i].Err = err.Error()
-				analyzed[i].Resp = nil
-				fmt.Fprintf(progress, "  %s/%s@%s: analyze failed: %v\n", deps[i].Ecosystem, deps[i].Name, deps[i].Version, err)
-				continue
-			}
-			analyzed[i].Resp = resp
-			if !isTerminal(resp) {
-				still = append(still, i)
-			}
-		}
-		pending = still
+		pending = lookUpVerdicts(ctx, client, provider, analyzed, pending, progress)
 	}
 	return analyzed
 }
 
-// isTerminal reports whether an analyze response represents a finished
-// job: a populated verdict, or a terminal status string. A cache hit alone
-// is not enough, because the cached job may still be queued or running.
-func isTerminal(resp *scpmAnalyzeResponse) bool {
-	if resp.Verdict != "" {
-		return true
+// lookUpVerdicts queries the verdicts of analyzed[i] for every i in indexes, in batches of batchQueryCap, and sets
+// Resp or Err on each. It returns the indexes whose analysis is still running.
+func lookUpVerdicts(
+	ctx context.Context,
+	client *api.Client,
+	provider ci.Provider,
+	analyzed []analyzedDep,
+	indexes []int,
+	progress io.Writer,
+) []int {
+	var pending []int
+	for batch := range slices.Chunk(indexes, batchQueryCap) {
+		packages := make([]models.EndpointsBatchQueryDependencyPackage, len(batch))
+		for j, i := range batch {
+			d := analyzed[i].Dep
+			packages[j] = models.EndpointsBatchQueryDependencyPackage{Ecosystem: string(d.Ecosystem), Name: d.Name, Version: d.Version}
+		}
+
+		results, err := postSCPMBatchQuery(ctx, client, provider, packages)
+		if err == nil && len(results) != len(batch) {
+			err = fmt.Errorf("the dependency query returned %d results for %d packages", len(results), len(batch))
+		}
+		for j, i := range batch {
+			d := analyzed[i].Dep
+			if err == nil && !sameDependency(packages[j], results[j]) {
+				err = fmt.Errorf("the dependency query answered for another package than %s/%s@%s", d.Ecosystem, d.Name, d.Version)
+			}
+			if err != nil {
+				analyzed[i].Resp = nil
+				analyzed[i].Err = err.Error()
+				fmt.Fprintf(progress, "  %s/%s@%s: lookup failed: %v\n", d.Ecosystem, d.Name, d.Version, err)
+				continue
+			}
+			analyzed[i].Err = ""
+			analyzed[i].Resp = verdictFromResult(results[j])
+			if isPending(analyzed[i].Resp) {
+				pending = append(pending, i)
+			}
+		}
 	}
-	return terminalStatuses[strings.ToLower(strings.TrimSpace(resp.Status))]
+	return pending
 }
 
-func postSCPMAnalyze(ctx context.Context, client *api.Client, provider ci.Provider, req scpmAnalyzeRequest) (*scpmAnalyzeResponse, error) {
-	body, err := json.Marshal(req)
+func sameDependency(p models.EndpointsBatchQueryDependencyPackage, r models.EndpointsBatchQueryDependencyResult) bool {
+	return r.Ecosystem != nil && strings.EqualFold(*r.Ecosystem, p.Ecosystem) &&
+		r.Name != nil && *r.Name == p.Name &&
+		r.Version != nil && *r.Version == p.Version
+}
+
+// verdictFromResult reads the gate verdict from a batch query row. A malware
+// flag on the row or on one of its vulnerabilities is malicious; a benign
+// verdict on a version with known vulnerabilities is vulnerable; a complete
+// analysis that names no verdict and flags no malware is benign.
+func verdictFromResult(r models.EndpointsBatchQueryDependencyResult) *depVerdict {
+	out := &depVerdict{}
+	if r.AnalysisStatus != nil {
+		out.Status = *r.AnalysisStatus
+	}
+	if r.MalwareVerdict != nil {
+		out.Verdict = Verdict(*r.MalwareVerdict)
+	}
+
+	malware := r.IsMalicious != nil && *r.IsMalicious
+	for _, v := range r.Vulnerabilities {
+		if v.IsMalware != nil && *v.IsMalware {
+			malware = true
+		}
+	}
+
+	switch {
+	case malware && verdictRank(out.Verdict) < verdictRank(VerdictMalicious):
+		out.Verdict = VerdictMalicious
+	case out.Verdict == "" && out.Status == analysisComplete:
+		out.Verdict = VerdictBenign
+	}
+	if out.Verdict == VerdictBenign && len(r.Vulnerabilities) > 0 {
+		out.Verdict = VerdictVulnerable
+	}
+	return out
+}
+
+// isPending reports whether the index is still analysing the version, so a
+// later lookup can return a verdict.
+func isPending(v *depVerdict) bool {
+	return v.Verdict == "" && pendingStatuses[strings.ToLower(strings.TrimSpace(v.Status))]
+}
+
+func postSCPMBatchQuery(
+	ctx context.Context,
+	client *api.Client,
+	provider ci.Provider,
+	packages []models.EndpointsBatchQueryDependencyPackage,
+) ([]models.EndpointsBatchQueryDependencyResult, error) {
+	body, err := json.Marshal(models.EndpointsBatchQueryDependenciesInput{Packages: packages})
 	if err != nil {
 		return nil, err
 	}
-	// The org parameters must be sent: the analyze route takes the tenant
-	// from them for a user login, and only an API token carries its own.
-	analyzeURL := client.DefaultParamsURL("/scpm/dependencies/analyze")
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, analyzeURL, bytes.NewReader(body))
+	// The org parameters must be sent: the route takes the tenant from them
+	// for a user login, and only an API token carries its own.
+	queryURL := client.DefaultParamsURL("/scpm/dependencies/query/batch")
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, queryURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -436,11 +454,11 @@ func postSCPMAnalyze(ctx context.Context, client *api.Client, provider ci.Provid
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 		return nil, fmt.Errorf("scpm %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
-	var out scpmAnalyzeResponse
+	var out models.EndpointsBatchQueryDependenciesOutput
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return nil, err
 	}
-	return &out, nil
+	return out.Results, nil
 }
 
 func renderResults(format string, analyzed []analyzedDep) error {
@@ -465,8 +483,8 @@ func renderResults(format string, analyzed []analyzedDep) error {
 			if verdict == "" {
 				verdict = a.Resp.Status
 			}
-			fmt.Fprintf(os.Stdout, "  %s/%s  %s → %s  [%s]  job=%s\n",
-				d.Ecosystem, d.Name, prev, d.Version, verdict, a.Resp.JobID)
+			fmt.Fprintf(os.Stdout, "  %s/%s  %s → %s  [%s]\n",
+				d.Ecosystem, d.Name, prev, d.Version, verdict)
 		}
 		return nil
 	default:
