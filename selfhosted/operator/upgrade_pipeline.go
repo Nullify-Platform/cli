@@ -483,6 +483,11 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	}
 	values, err := plannedRelease(ctx, k, o.release, true)
 	if err != nil {
+		if len(o.release.values) > 0 && !o.resume && !o.allowRemovedValues {
+			if refusal := refuseRemovedValuesOfFiles(ctx, k, o.release.values); refusal != nil {
+				return errors.Join(refusal, err)
+			}
+		}
 		return err
 	}
 	if targetManifest != nil {

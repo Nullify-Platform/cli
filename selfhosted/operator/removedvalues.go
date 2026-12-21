@@ -31,6 +31,19 @@ func refuseRemovedValues(ctx context.Context, k *kube, planned *chartValues) err
 		"To remove them, add --allow-removed-values", ErrInvalidOption, k.release, strings.Join(removed, ", "))
 }
 
+// refuseRemovedValuesOfFiles refuses values files that leave out settings of
+// the installed release when the chart does not render with the files. The
+// chart then often stops on a setting that the files left out, such as
+// platform, and the refusal tells why. Without the render, a setting counts
+// as left out when the files do not set it.
+func refuseRemovedValuesOfFiles(ctx context.Context, k *kube, files []string) error {
+	config, err := readValuesFiles(files)
+	if err != nil {
+		return err
+	}
+	return refuseRemovedValues(ctx, k, &chartValues{config: config, merged: config})
+}
+
 // removedValues returns the paths of the settings in installed that the
 // planned release neither sets nor has as a default of the chart. The Secret
 // of the master user is not one: setup sets it for one install only.

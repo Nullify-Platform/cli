@@ -52,6 +52,7 @@
 
 ### Fixed
 
+- `nullify selfhosted upgrade -f <file>` with a file that leaves out settings of the release names those settings and says to give `nullify selfhosted config show` first, also when the chart does not render without them. Before, it stopped with the error of the chart, such as `platform must be eks, gke, ...`.
 - A command or MCP tool that calls a route the Nullify server does not serve yet now says that the operation is unavailable on this server, which may run an older Nullify version than the CLI, instead of printing `404 page not found` or `{"message":"Not Found"}`. A 404 that the API itself sends, such as a missing record, keeps its message.
 - `/resume` and F4 open the list of saved chats at once, and show the chats of each source when it answers. Before, the list stayed closed until the slowest source answered.
 - `nullify selfhosted doctor` checks the installed licence against the licence state of the install, and `health` and `status` (cluster plane) show the same `license` row. A licence that Nullify revoked, or that the install refuses, is FAIL with the reason and the statement that the install is read-only. Before, `doctor` passed a revoked licence and `health` and `status` showed no licence row. A licence near its expiry stays WARN. When the check cannot run (no access, a Job that does not start, values that cannot be read), the row is WARN `licence not checked: <reason>` and names the access that the check needs.
