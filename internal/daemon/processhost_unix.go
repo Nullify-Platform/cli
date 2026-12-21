@@ -178,6 +178,10 @@ type hostServer struct {
 	// tree remembers the processes that were under the host, where the
 	// system can move a process that detaches out of the host's tree.
 	tree *treeTracker
+	// descendants lists the processes under a pid, and signal sends a
+	// signal to a pid, or to a process group for a negative pid.
+	descendants func(pid int) ([]int, error)
+	signal      func(pid int, sig syscall.Signal) error
 }
 
 // ServeProcessHost runs the process host of a session: it starts each
@@ -187,7 +191,8 @@ type hostServer struct {
 // daemon stops the session or exits.
 func ServeProcessHost(sock string, parent io.Reader, ready io.Writer) error {
 	adoptOrphans()
-	s := &hostServer{children: map[int]chan syscall.WaitStatus{}, groups: map[int]bool{}, tree: newTreeTracker()}
+	s := &hostServer{children: map[int]chan syscall.WaitStatus{}, groups: map[int]bool{}, tree: newTreeTracker(),
+		descendants: procports.Descendants, signal: syscall.Kill}
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGCHLD)
 	go s.reap(sigs)
@@ -248,20 +253,20 @@ func (s *hostServer) stopAll() {
 	s.mu.Lock()
 	for pgid := range s.groups {
 		if pgid > 1 {
-			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			_ = s.signal(-pgid, syscall.SIGKILL)
 		}
 	}
 	s.mu.Unlock()
 	denied := map[int]bool{}
 	self := os.Getpid()
 	for range maxStopRounds {
-		pids, err := procports.Descendants(self)
+		pids, err := s.descendants(self)
 		left := 0
 		for _, pid := range pids {
 			if pid <= 1 || pid == self || denied[pid] {
 				continue
 			}
-			if err := syscall.Kill(pid, syscall.SIGKILL); errors.Is(err, syscall.EPERM) {
+			if err := s.signal(pid, syscall.SIGKILL); errors.Is(err, syscall.EPERM) {
 				denied[pid] = true
 				fmt.Fprintf(os.Stderr, "nullify: the process host may not stop process %d: %v\n", pid, err)
 				continue
