@@ -20,10 +20,11 @@ import (
 //   - "app.acme.nullify.ai" (the dashboard) → "api.acme.nullify.ai"
 //   - "nullify.ai", "app.nullify.ai" or "api.nullify.ai" → "api.nullify.ai"
 //     (and likewise for the dev router, router.dev.nullify.ai)
-//   - any other host is a self-hosted install; see parseSelfHosted. A host
-//     name with no dot is a customer name, unless the input has a port
-//     other than 443 or a path that ends in /api: then it is a self-hosted
-//     install, as an in-cluster host name.
+//   - an input whose path ends in /api is a self-hosted install, in the
+//     nullify.ai domain too; see parseSelfHosted.
+//   - any other host is a self-hosted install. A host name with no dot is a
+//     customer name, unless the input has a port other than 443: then it is
+//     a self-hosted install, as an in-cluster host name.
 func ParseCustomerDomain(input string) (string, error) {
 	input = strings.TrimSpace(input)
 	if input == "" {
@@ -35,7 +36,7 @@ func ParseCustomerDomain(input string) (string, error) {
 		return "", err
 	}
 
-	if instance.IsSelfHosted(hostname) && (strings.Contains(hostname, ".") || inClusterAPI(u)) {
+	if hasAPIPath(u) || instance.IsSelfHosted(hostname) && (strings.Contains(hostname, ".") || inClusterAPI(u)) {
 		return parseSelfHosted(u, hostname)
 	}
 	if strings.Contains(u.Host, ":") {
@@ -94,13 +95,19 @@ func parseHostURL(input string) (*url.URL, string, error) {
 }
 
 // inClusterAPI reports whether u, whose host name has no dot, names an API
-// rather than a customer: it has a port other than 443, or a path that ends
-// in /api. The forms parseSelfHosted returns for such a host keep that port
-// or path, so they read back as the same install.
+// rather than a customer: it has a port other than 443. The form
+// parseSelfHosted returns for such a host keeps that port, so it reads back
+// as the same install.
 func inClusterAPI(u *url.URL) bool {
-	if port := u.Port(); port != "" && port != "443" {
-		return true
-	}
+	port := u.Port()
+	return port != "" && port != "443"
+}
+
+// hasAPIPath reports whether the path of u, without a trailing "/", ends in
+// /api: the address of a self-hosted API behind a proxy prefix. The form
+// parseSelfHosted returns keeps that path, so instance.IsSelfHosted reads it
+// back as the same install, in the nullify.ai domain too.
+func hasAPIPath(u *url.URL) bool {
 	return strings.HasSuffix(strings.TrimSuffix(u.EscapedPath(), "/"), instance.SelfHostedAPIPath)
 }
 

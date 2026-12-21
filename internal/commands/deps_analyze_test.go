@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/api/models"
 	"github.com/nullify-platform/cli/internal/ci"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/scan"
@@ -68,7 +70,7 @@ func TestClassifyVerdict_InconclusiveIsNotMalicious(t *testing.T) {
 
 func TestDepsGateResult(t *testing.T) {
 	answered := func(name string, status string, verdict Verdict) analyzedDep {
-		return analyzedDep{Dep: dep(name), Resp: &scpmAnalyzeResponse{JobID: "j-" + name, Status: status, Verdict: verdict}}
+		return analyzedDep{Dep: dep(name), Resp: &depVerdict{Status: status, Verdict: verdict}}
 	}
 	failed := func(name string) analyzedDep {
 		return analyzedDep{Dep: dep(name), Err: "scpm 500"}
@@ -79,19 +81,20 @@ func TestDepsGateResult(t *testing.T) {
 		analyzed []analyzedDep
 		wantExit int
 	}{
-		{"every dependency benign", "malicious", []analyzedDep{answered("a", "completed", VerdictBenign)}, 0},
-		{"a malicious dependency", "malicious", []analyzedDep{answered("a", "completed", VerdictMalicious)}, exitMaliciousFound},
-		{"a suspicious dependency at a suspicious gate", "suspicious", []analyzedDep{answered("a", "completed", VerdictSuspicious)}, exitSuspiciousFound},
-		{"an unrecognised verdict fails closed", "malicious", []analyzedDep{answered("a", "completed", "brand_new_label")}, exitMaliciousFound},
-		{"a completed job without a verdict is incomplete", "malicious", []analyzedDep{answered("a", "completed", "")}, exitTransientFailure},
-		{"a failed job is incomplete", "malicious", []analyzedDep{answered("a", "failed", "")}, exitTransientFailure},
-		{"a timed out job is incomplete", "malicious", []analyzedDep{answered("a", "timed_out", "")}, exitTransientFailure},
-		{"a queued job without --wait is incomplete", "malicious", []analyzedDep{answered("a", "queued", "")}, exitTransientFailure},
-		{"an inconclusive verdict is incomplete", "malicious", []analyzedDep{answered("a", "completed", VerdictInconclusive)}, exitTransientFailure},
-		{"a request that failed is incomplete", "malicious", []analyzedDep{failed("a")}, exitTransientFailure},
-		{"a verdict below the gate does not hide an incomplete one", "malicious", []analyzedDep{answered("a", "completed", VerdictSuspicious), answered("b", "completed", "")}, exitTransientFailure},
-		{"a malicious verdict outranks an incomplete one", "malicious", []analyzedDep{answered("a", "completed", ""), answered("b", "completed", VerdictMalicious)}, exitMaliciousFound},
-		{"--fail-on none never fails", "none", []analyzedDep{answered("a", "completed", ""), answered("b", "completed", VerdictMalicious)}, 0},
+		{"every dependency benign", "malicious", []analyzedDep{answered("a", "complete", VerdictBenign)}, 0},
+		{"a malicious dependency", "malicious", []analyzedDep{answered("a", "complete", VerdictMalicious)}, exitMaliciousFound},
+		{"a suspicious dependency at a suspicious gate", "suspicious", []analyzedDep{answered("a", "complete", VerdictSuspicious)}, exitSuspiciousFound},
+		{"a vulnerable dependency at a vulnerable gate", "vulnerable", []analyzedDep{answered("a", "complete", VerdictVulnerable)}, exitVulnerableFound},
+		{"an unrecognised verdict fails closed", "malicious", []analyzedDep{answered("a", "complete", "brand_new_label")}, exitMaliciousFound},
+		{"a version the index never indexed is incomplete", "malicious", []analyzedDep{answered("a", "unknown", "")}, exitTransientFailure},
+		{"a version the index never analysed is incomplete", "malicious", []analyzedDep{answered("a", "none", "")}, exitTransientFailure},
+		{"a queued analysis without --wait is incomplete", "malicious", []analyzedDep{answered("a", "queued", "")}, exitTransientFailure},
+		{"a running analysis without --wait is incomplete", "malicious", []analyzedDep{answered("a", "tier2_running", "")}, exitTransientFailure},
+		{"an inconclusive verdict is incomplete", "malicious", []analyzedDep{answered("a", "complete", VerdictInconclusive)}, exitTransientFailure},
+		{"a lookup that failed is incomplete", "malicious", []analyzedDep{failed("a")}, exitTransientFailure},
+		{"a verdict below the gate does not hide an incomplete one", "malicious", []analyzedDep{answered("a", "complete", VerdictSuspicious), answered("b", "unknown", "")}, exitTransientFailure},
+		{"a malicious verdict outranks an incomplete one", "malicious", []analyzedDep{answered("a", "unknown", ""), answered("b", "complete", VerdictMalicious)}, exitMaliciousFound},
+		{"--fail-on none never fails", "none", []analyzedDep{answered("a", "unknown", ""), answered("b", "complete", VerdictMalicious)}, 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -103,26 +106,6 @@ func TestDepsGateResult(t *testing.T) {
 			assertExitCode(t, err, c.wantExit)
 		})
 	}
-}
-
-func TestAnalyzeDep_WaitKeepsPollingACachedJobThatIsStillRunning(t *testing.T) {
-	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) < 3 {
-			_, _ = w.Write([]byte(`{"jobId":"j1","status":"queued","cacheHit":true}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"jobId":"j1","status":"completed","cacheHit":true,"verdict":"benign"}`))
-	}))
-	defer srv.Close()
-
-	client := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
-	opts := depsAnalyzeOpts{Wait: true, WaitInterval: time.Millisecond, WaitTimeout: 5 * time.Second}
-	got := analyzeDeps(context.Background(), client, ci.NewLocal(), []scan.ChangedDep{dep("x")}, opts, io.Discard)
-
-	require.Empty(t, got[0].Err)
-	require.Equal(t, VerdictBenign, got[0].Resp.Verdict)
-	require.Equal(t, int32(3), calls.Load())
 }
 
 func TestClassifyVerdict_UnknownFailsClosed(t *testing.T) {
@@ -159,57 +142,13 @@ func assertExitCode(t *testing.T, err error, want int) {
 	}
 }
 
-func TestBuildIdempotencyKey(t *testing.T) {
-	d := dep("lodash")
-	cases := []struct {
-		name    string
-		seed    string
-		envSeed string
-		want    string
-	}{
-		{"no seed sends no key, so scpm keys the job by tenant", "", "", ""},
-		{"an explicit seed wins", "myseed", "envseed", "myseed|npm|lodash|1.0.0"},
-		{"the environment seed is used without a flag", "", "envseed", "envseed|npm|lodash|1.0.0"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			t.Setenv("NULLIFY_IDEMPOTENCY_SEED", c.envSeed)
-			clearLocalEnv(t)
-
-			require.Equal(t, c.want, buildIdempotencyKey(c.seed, d))
-		})
-	}
-}
-
-func TestPostSCPMAnalyzeOmitsAnEmptyIdempotencyKey(t *testing.T) {
-	var body map[string]any
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		_, _ = w.Write([]byte(`{"jobId":"j1","status":"queued"}`))
-	}))
-	defer srv.Close()
-
-	client := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
-	_, err := postSCPMAnalyze(context.Background(), client, ci.NewLocal(), scpmAnalyzeRequest{Ecosystem: manifest.EcosystemNPM, Name: "x", Version: "1.0.0"})
-
-	require.NoError(t, err)
-	require.NotContains(t, body, "idempotencyKey")
-}
-
-func clearLocalEnv(t *testing.T) {
-	t.Helper()
-	for _, k := range []string{"GITHUB_ACTIONS", "GITLAB_CI", "CIRCLECI", "BITBUCKET_BUILD_NUMBER", "JENKINS_URL", "TF_BUILD", "BUILD_ID", "PROJECT_ID", "CODEBUILD_BUILD_ID"} {
-		t.Setenv(k, "")
-	}
-}
-
 func TestRenderResults_AlignmentWithFailure(t *testing.T) {
 	// A middle failure must not shift verdicts onto the wrong dep — the
 	// JSON path encodes one entry per dep with its own outcome.
 	analyzed := []analyzedDep{
-		{Dep: dep("a"), Resp: &scpmAnalyzeResponse{JobID: "j1", Verdict: VerdictBenign}},
+		{Dep: dep("a"), Resp: &depVerdict{Status: "complete", Verdict: VerdictBenign}},
 		{Dep: dep("b"), Err: "scpm 500"},
-		{Dep: dep("c"), Resp: &scpmAnalyzeResponse{JobID: "j3", Verdict: VerdictMalicious}},
+		{Dep: dep("c"), Resp: &depVerdict{Status: "complete", Verdict: VerdictMalicious}},
 	}
 	// text + json render without panicking / mismatching lengths.
 	if err := renderResults("text", analyzed); err != nil {
@@ -220,157 +159,6 @@ func TestRenderResults_AlignmentWithFailure(t *testing.T) {
 	}
 	if err := renderResults("bogus", analyzed); err == nil {
 		t.Error("expected error for unknown format")
-	}
-}
-
-func TestIsTerminal(t *testing.T) {
-	cases := []struct {
-		resp scpmAnalyzeResponse
-		want bool
-	}{
-		{scpmAnalyzeResponse{CacheHit: true, Status: "completed"}, true},
-		{scpmAnalyzeResponse{CacheHit: true, Status: "queued"}, false},
-		{scpmAnalyzeResponse{CacheHit: true, Status: "running"}, false},
-		{scpmAnalyzeResponse{Verdict: VerdictBenign}, true},
-		{scpmAnalyzeResponse{Status: "completed"}, true},
-		{scpmAnalyzeResponse{Status: "FAILED"}, true},
-		{scpmAnalyzeResponse{Status: "timed_out"}, true},
-		{scpmAnalyzeResponse{Status: "cancelled"}, true},
-		{scpmAnalyzeResponse{Status: "queued"}, false},
-		{scpmAnalyzeResponse{Status: "running"}, false},
-		{scpmAnalyzeResponse{}, false},
-	}
-	for _, c := range cases {
-		if got := isTerminal(&c.resp); got != c.want {
-			t.Errorf("isTerminal(%+v) = %v, want %v", c.resp, got, c.want)
-		}
-	}
-}
-
-func TestAnalyzeDep_CacheHitNoWait(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"jobId":"j1","status":"completed","cacheHit":true,"verdict":"benign"}`))
-	}))
-	defer srv.Close()
-
-	client := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
-	got := analyzeDeps(context.Background(), client, ci.NewLocal(), []scan.ChangedDep{dep("x")}, depsAnalyzeOpts{}, io.Discard)
-	require.Empty(t, got[0].Err)
-	require.Equal(t, VerdictBenign, got[0].Resp.Verdict)
-}
-
-func TestAnalyzeDep_WaitPollsUntilTerminal(t *testing.T) {
-	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := calls.Add(1)
-		if n < 3 {
-			_, _ = w.Write([]byte(`{"jobId":"j1","status":"running"}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"jobId":"j1","status":"completed","verdict":"confirmed_malicious"}`))
-	}))
-	defer srv.Close()
-
-	client := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
-	opts := depsAnalyzeOpts{Wait: true, WaitInterval: time.Millisecond, WaitTimeout: 5 * time.Second}
-	got := analyzeDeps(context.Background(), client, ci.NewLocal(), []scan.ChangedDep{dep("x")}, opts, io.Discard)
-	require.Empty(t, got[0].Err)
-	require.Equal(t, VerdictMalicious, got[0].Resp.Verdict)
-	if calls.Load() < 3 {
-		t.Errorf("expected >=3 polls, got %d", calls.Load())
-	}
-}
-
-func TestAnalyzeDep_WaitTimeout(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"jobId":"j1","status":"running"}`))
-	}))
-	defer srv.Close()
-
-	client := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
-	opts := depsAnalyzeOpts{Wait: true, WaitInterval: time.Millisecond, WaitTimeout: 20 * time.Millisecond}
-	got := analyzeDeps(context.Background(), client, ci.NewLocal(), []scan.ChangedDep{dep("x")}, opts, io.Discard)
-	require.Nil(t, got[0].Resp)
-	require.Contains(t, got[0].Err, "wait timeout")
-}
-
-func TestAnalyzeDepsPollsEveryJobUnderOneTimeout(t *testing.T) {
-	tests := []struct {
-		name      string
-		deps      []scan.ChangedDep
-		doneAfter map[string]int32
-		timeout   time.Duration
-		wantOrder []string
-		wantErrs  []string
-	}{
-		{
-			name:      "jobs are polled together, not one after another",
-			deps:      []scan.ChangedDep{dep("a"), dep("b"), dep("c")},
-			doneAfter: map[string]int32{"a": 3, "b": 3, "c": 3},
-			timeout:   5 * time.Second,
-			wantOrder: []string{"a", "b", "c", "a", "b", "c", "a", "b", "c"},
-			wantErrs:  []string{"", "", ""},
-		},
-		{
-			name:      "a finished job is not polled again",
-			deps:      []scan.ChangedDep{dep("a"), dep("b")},
-			doneAfter: map[string]int32{"a": 1, "b": 3},
-			timeout:   5 * time.Second,
-			wantOrder: []string{"a", "b", "b", "b"},
-			wantErrs:  []string{"", ""},
-		},
-		{
-			name:      "a manifest range with no single version is not sent",
-			deps:      []scan.ChangedDep{{Ecosystem: manifest.EcosystemNPM, Name: "x", Kind: scan.KindAdded, File: "package.json"}, dep("b")},
-			doneAfter: map[string]int32{"b": 1},
-			timeout:   5 * time.Second,
-			wantOrder: []string{"b"},
-			wantErrs:  []string{errNoSingleVersion, ""},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var mu sync.Mutex
-			var order []string
-			calls := map[string]int32{}
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var req scpmAnalyzeRequest
-				require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-				mu.Lock()
-				order = append(order, req.Name)
-				calls[req.Name]++
-				done := calls[req.Name] >= tt.doneAfter[req.Name]
-				mu.Unlock()
-				status := map[bool]string{true: `{"jobId":"j","status":"completed","verdict":"benign"}`, false: `{"jobId":"j","status":"queued"}`}[done]
-				_, _ = w.Write([]byte(status))
-			}))
-			defer srv.Close()
-
-			client := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
-			opts := depsAnalyzeOpts{Wait: true, WaitInterval: time.Millisecond, WaitTimeout: tt.timeout}
-			got := analyzeDeps(context.Background(), client, ci.NewLocal(), tt.deps, opts, io.Discard)
-
-			errs := make([]string, len(got))
-			for i, a := range got {
-				errs[i] = a.Err
-			}
-			require.Equal(t, tt.wantErrs, errs)
-			require.Equal(t, tt.wantOrder, order)
-		})
-	}
-}
-
-func TestPostSCPMAnalyze_HTTPError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"error":"boom"}`))
-	}))
-	defer srv.Close()
-
-	client := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
-	if _, err := postSCPMAnalyze(context.Background(), client, ci.NewLocal(), scpmAnalyzeRequest{Name: "x"}); err == nil {
-		t.Fatal("expected error on 500")
 	}
 }
 
@@ -413,35 +201,6 @@ func TestResolveCommitRevisionBoundary(t *testing.T) {
 	}
 }
 
-func TestPostSCPMAnalyzeSendsTheClientDefaultParams(t *testing.T) {
-	tests := []struct {
-		name      string
-		params    map[string]string
-		wantQuery string
-	}{
-		{"an org query", map[string]string{"githubOwnerId": "42"}, "githubOwnerId=42"},
-		{"several org parameters", map[string]string{"azureOrganizationId": "org", "installationId": "i1"}, "azureOrganizationId=org&installationId=i1"},
-		{"no parameters", nil, ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var gotPath, gotQuery string
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				gotPath, gotQuery = r.URL.Path, r.URL.RawQuery
-				_, _ = w.Write([]byte(`{"jobId":"j1","status":"queued"}`))
-			}))
-			defer srv.Close()
-
-			client := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client(), DefaultParams: tt.params}
-			_, err := postSCPMAnalyze(context.Background(), client, ci.NewLocal(), scpmAnalyzeRequest{Name: "x"})
-
-			require.NoError(t, err)
-			require.Equal(t, "/scpm/dependencies/analyze", gotPath)
-			require.Equal(t, tt.wantQuery, gotQuery)
-		})
-	}
-}
-
 func TestRunDepsAnalyzeRejectsAnUnknownFailOn(t *testing.T) {
 	cases := []struct {
 		failOn   string
@@ -466,6 +225,275 @@ func TestValidateFailOnAcceptsEveryDocumentedValue(t *testing.T) {
 	for _, failOn := range []string{"vulnerable", "suspicious", "malicious", "none"} {
 		t.Run(failOn, func(t *testing.T) {
 			require.NoError(t, validateFailOn(failOn))
+		})
+	}
+}
+
+// batchServer serves the batch dependency query with answer, records every
+// request in order, and refuses the staff-only analysis trigger the way
+// production does.
+type batchServer struct {
+	mu           sync.Mutex
+	batches      [][]string
+	analyzeCalls atomic.Int32
+	query        string
+}
+
+func newBatchServer(t *testing.T, answer func(call int, p models.EndpointsBatchQueryDependencyPackage) map[string]any) (*batchServer, *httptest.Server) {
+	t.Helper()
+	bs := &batchServer{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/scpm/dependencies/analyze" {
+			bs.analyzeCalls.Add(1)
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"forbidden"}`))
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/scpm/dependencies/query/batch" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var in models.EndpointsBatchQueryDependenciesInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		bs.mu.Lock()
+		names := make([]string, len(in.Packages))
+		for i, p := range in.Packages {
+			names[i] = p.Name
+		}
+		bs.batches = append(bs.batches, names)
+		call := len(bs.batches)
+		bs.query = r.URL.RawQuery
+		bs.mu.Unlock()
+
+		results := make([]map[string]any, len(in.Packages))
+		for i, p := range in.Packages {
+			row := map[string]any{"ecosystem": p.Ecosystem, "name": p.Name, "version": p.Version}
+			for k, v := range answer(call, p) {
+				row[k] = v
+			}
+			results[i] = row
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"results": results})
+	}))
+	t.Cleanup(srv.Close)
+	return bs, srv
+}
+
+func completeBenign(int, models.EndpointsBatchQueryDependencyPackage) map[string]any {
+	return map[string]any{"analysisStatus": "complete", "found": true, "isMalicious": false, "malwareVerdict": "benign", "vulnerabilities": []any{}}
+}
+
+func TestDepsAnalyzeNeverCallsTheStaffOnlyAnalysisTrigger(t *testing.T) {
+	bs, srv := newBatchServer(t, completeBenign)
+	client := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client(), DefaultParams: map[string]string{"githubOwnerId": "42"}}
+
+	got := analyzeDeps(context.Background(), client, ci.NewLocal(), []scan.ChangedDep{dep("a"), dep("b")}, depsAnalyzeOpts{Wait: true}, io.Discard)
+
+	require.NoError(t, depsGateResult(got, "malicious"))
+	require.Zero(t, bs.analyzeCalls.Load())
+	require.Equal(t, [][]string{{"a", "b"}}, bs.batches)
+	require.Equal(t, "githubOwnerId=42", bs.query)
+}
+
+func TestVerdictFromResult(t *testing.T) {
+	yes, no := true, false
+	str := func(s string) *string { return &s }
+	malwareVuln := []models.EndpointsBatchQueryVulnInfo{{IsMalware: &yes}}
+	plainVuln := []models.EndpointsBatchQueryVulnInfo{{AdvisoryID: str("GHSA-x")}}
+	cases := []struct {
+		name string
+		row  models.EndpointsBatchQueryDependencyResult
+		want depVerdict
+	}{
+		{"a benign complete analysis", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), MalwareVerdict: str("benign"), IsMalicious: &no}, depVerdict{"complete", VerdictBenign}},
+		{"a complete analysis with no verdict and no malware is benign", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), IsMalicious: &no}, depVerdict{"complete", VerdictBenign}},
+		{"a confirmed malicious verdict", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), MalwareVerdict: str("confirmed_malicious"), IsMalicious: &yes}, depVerdict{"complete", VerdictMalicious}},
+		{"a suspicious verdict", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), MalwareVerdict: str("suspicious")}, depVerdict{"complete", VerdictSuspicious}},
+		{"the malicious flag outranks a benign verdict", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), MalwareVerdict: str("benign"), IsMalicious: &yes}, depVerdict{"complete", VerdictMalicious}},
+		{"a malware advisory on a version the index has not analysed", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("none"), Vulnerabilities: malwareVuln}, depVerdict{"none", VerdictMalicious}},
+		{"a benign version with a known vulnerability is vulnerable", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), MalwareVerdict: str("benign"), Vulnerabilities: plainVuln}, depVerdict{"complete", VerdictVulnerable}},
+		{"a suspicious version with a known vulnerability stays suspicious", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), MalwareVerdict: str("suspicious"), Vulnerabilities: plainVuln}, depVerdict{"complete", VerdictSuspicious}},
+		{"an inconclusive verdict stays inconclusive", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), MalwareVerdict: str("inconclusive")}, depVerdict{"complete", VerdictInconclusive}},
+		{"a queued analysis has no verdict", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("queued")}, depVerdict{"queued", ""}},
+		{"a never-indexed version has no verdict", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("unknown"), Found: &no}, depVerdict{"unknown", ""}},
+		{"a row with no status has no verdict", models.EndpointsBatchQueryDependencyResult{}, depVerdict{"", ""}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			require.Equal(t, c.want, *verdictFromResult(c.row))
+		})
+	}
+}
+
+func TestIsPending(t *testing.T) {
+	cases := []struct {
+		v    depVerdict
+		want bool
+	}{
+		{depVerdict{Status: "queued"}, true},
+		{depVerdict{Status: "tier2_running"}, true},
+		{depVerdict{Status: "complete"}, false},
+		{depVerdict{Status: "none"}, false},
+		{depVerdict{Status: "unknown"}, false},
+		{depVerdict{Status: "queued", Verdict: VerdictMalicious}, false},
+		{depVerdict{}, false},
+	}
+	for _, c := range cases {
+		require.Equal(t, c.want, isPending(&c.v), "%+v", c.v)
+	}
+}
+
+func TestAnalyzeDepsWait(t *testing.T) {
+	tests := []struct {
+		name        string
+		deps        []scan.ChangedDep
+		wait        bool
+		timeout     time.Duration
+		answer      func(call int, p models.EndpointsBatchQueryDependencyPackage) map[string]any
+		wantBatches [][]string
+		wantErrs    []string
+		wantVerdict []Verdict
+	}{
+		{
+			name: "without --wait a queued analysis is looked up once",
+			deps: []scan.ChangedDep{dep("a")},
+			answer: func(int, models.EndpointsBatchQueryDependencyPackage) map[string]any {
+				return map[string]any{"analysisStatus": "queued"}
+			},
+			wantBatches: [][]string{{"a"}},
+			wantErrs:    []string{""},
+			wantVerdict: []Verdict{""},
+		},
+		{
+			name:    "--wait looks up again only the versions still being analysed",
+			deps:    []scan.ChangedDep{dep("a"), dep("b"), dep("c")},
+			wait:    true,
+			timeout: 5 * time.Second,
+			answer: func(call int, p models.EndpointsBatchQueryDependencyPackage) map[string]any {
+				switch {
+				case p.Name == "a":
+					return completeBenign(call, p)
+				case p.Name == "b":
+					return map[string]any{"analysisStatus": "unknown", "found": false}
+				case call < 3:
+					return map[string]any{"analysisStatus": "tier2_running"}
+				default:
+					return map[string]any{"analysisStatus": "complete", "malwareVerdict": "confirmed_malicious", "isMalicious": true}
+				}
+			},
+			wantBatches: [][]string{{"a", "b", "c"}, {"c"}, {"c"}},
+			wantErrs:    []string{"", "", ""},
+			wantVerdict: []Verdict{VerdictBenign, "", VerdictMalicious},
+		},
+		{
+			name:    "--wait ends at the timeout",
+			deps:    []scan.ChangedDep{dep("a")},
+			wait:    true,
+			timeout: 20 * time.Millisecond,
+			answer: func(int, models.EndpointsBatchQueryDependencyPackage) map[string]any {
+				return map[string]any{"analysisStatus": "queued"}
+			},
+			wantErrs:    []string{`analysis still "queued" after 20ms wait timeout`},
+			wantVerdict: []Verdict{""},
+		},
+		{
+			name:        "a manifest range with no single version is not sent",
+			deps:        []scan.ChangedDep{{Ecosystem: manifest.EcosystemNPM, Name: "x", Kind: scan.KindAdded, File: "package.json"}, dep("b")},
+			answer:      completeBenign,
+			wantBatches: [][]string{{"b"}},
+			wantErrs:    []string{errNoSingleVersion, ""},
+			wantVerdict: []Verdict{"", VerdictBenign},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bs, srv := newBatchServer(t, tt.answer)
+			client := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
+			opts := depsAnalyzeOpts{Wait: tt.wait, WaitInterval: time.Millisecond, WaitTimeout: tt.timeout}
+
+			got := analyzeDeps(context.Background(), client, ci.NewLocal(), tt.deps, opts, io.Discard)
+
+			errs := make([]string, len(got))
+			verdicts := make([]Verdict, len(got))
+			for i, a := range got {
+				errs[i] = a.Err
+				if a.Resp != nil {
+					verdicts[i] = a.Resp.Verdict
+				}
+			}
+			require.Equal(t, tt.wantErrs, errs)
+			require.Equal(t, tt.wantVerdict, verdicts)
+			if tt.wantBatches != nil {
+				require.Equal(t, tt.wantBatches, bs.batches)
+			}
+		})
+	}
+}
+
+func TestAnalyzeDepsSplitsLargeChangesIntoBatches(t *testing.T) {
+	deps := make([]scan.ChangedDep, batchQueryCap+1)
+	for i := range deps {
+		deps[i] = dep(fmt.Sprintf("p%d", i))
+	}
+	bs, srv := newBatchServer(t, completeBenign)
+	client := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
+
+	got := analyzeDeps(context.Background(), client, ci.NewLocal(), deps, depsAnalyzeOpts{}, io.Discard)
+
+	require.NoError(t, depsGateResult(got, "malicious"))
+	require.Len(t, bs.batches, 2)
+	require.Len(t, bs.batches[0], batchQueryCap)
+	require.Equal(t, []string{fmt.Sprintf("p%d", batchQueryCap)}, bs.batches[1])
+}
+
+func TestAnalyzeDepsRefusesAnAnswerItCannotMatch(t *testing.T) {
+	tests := []struct {
+		name    string
+		handler http.HandlerFunc
+		wantErr string
+	}{
+		{
+			name: "an HTTP error",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":"boom"}`))
+			},
+			wantErr: "scpm 500",
+		},
+		{
+			name: "fewer results than packages",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"results":[{"ecosystem":"npm","name":"a","version":"1.0.0","analysisStatus":"complete","malwareVerdict":"benign"}]}`))
+			},
+			wantErr: "returned 1 results for 2 packages",
+		},
+		{
+			name: "a result for another package",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"results":[` +
+					`{"ecosystem":"npm","name":"b","version":"1.0.0","analysisStatus":"complete","malwareVerdict":"benign"},` +
+					`{"ecosystem":"npm","name":"a","version":"1.0.0","analysisStatus":"complete","malwareVerdict":"benign"}]}`))
+			},
+			wantErr: "answered for another package",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(tt.handler)
+			defer srv.Close()
+			client := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
+
+			got := analyzeDeps(context.Background(), client, ci.NewLocal(), []scan.ChangedDep{dep("a"), dep("b")}, depsAnalyzeOpts{}, io.Discard)
+
+			for _, a := range got {
+				require.Nil(t, a.Resp)
+				require.Contains(t, a.Err, tt.wantErr)
+			}
+			assertExitCode(t, depsGateResult(got, "malicious"), exitTransientFailure)
 		})
 	}
 }

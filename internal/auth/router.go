@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+
+	"github.com/nullify-platform/cli/internal/instance"
 )
 
 // RouterHost is the bare host of the Nullify router, which serves sign-in but not tenant data.
@@ -33,8 +35,12 @@ var routers = []Router{
 var ErrNoDataHost = errors.New("no organization selected for the router sign-in - run 'nullify auth login'")
 
 // RouterFor returns the router environment host names in its bare, "api." or
-// "app." form.
+// "app." form. A self-hosted host, such as a router host name with an API
+// path, is not a router.
 func RouterFor(host string) (Router, bool) {
+	if instance.IsSelfHosted(host) {
+		return Router{}, false
+	}
 	h := strings.ToLower(strings.TrimSpace(host))
 	if i := strings.Index(h, "://"); i >= 0 {
 		h = h[i+len("://"):]

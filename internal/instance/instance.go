@@ -1,11 +1,13 @@
 // Package instance maps a host, as the CLI stores it, to the Nullify API that
 // serves it.
 //
-// A host in the nullify.ai domain is a Nullify-hosted instance. Its API is at
-// api.<instance> and its dashboard at app.<instance>. The CLI stores it in the
-// bare form, for example acme.nullify.ai.
+// A host in the nullify.ai domain with no API path is a Nullify-hosted
+// instance. Its API is at api.<instance> and its dashboard at app.<instance>.
+// The CLI stores it in the bare form, for example acme.nullify.ai.
 //
-// Any other host is a self-hosted install. The CLI stores it as the API base
+// Any other host is a self-hosted install: a host outside the nullify.ai
+// domain, or a host in that domain whose API path ends in /api, for example
+// acme.example.nullify.ai/api. The CLI stores it as the API base
 // URL without the scheme: the authority and the API path, for example
 // api.nullify.example.com/ for an API at the root of its own host, or
 // tools.example.com/nullify/api for an API behind a proxy prefix. The path
@@ -26,10 +28,13 @@ const SaaSDomain = "nullify.ai"
 const SelfHostedAPIPath = "/api"
 
 // IsSelfHosted reports whether host names a self-hosted install: a host
-// outside the nullify.ai domain.
+// outside the nullify.ai domain, or a host whose path ends in /api.
 func IsSelfHosted(host string) bool {
 	h := hostname(host)
-	return h != "" && h != SaaSDomain && !strings.HasSuffix(h, "."+SaaSDomain)
+	if h == "" {
+		return false
+	}
+	return h != SaaSDomain && !strings.HasSuffix(h, "."+SaaSDomain) || hasAPIPath(host)
 }
 
 // APIHost returns the API of host without the scheme: api.<instance> for a
@@ -109,6 +114,23 @@ func split(host string) (authority, path string) {
 		return authority, "/"
 	}
 	return authority, "/" + path
+}
+
+// hasAPIPath reports whether the path in host, without a trailing "/", ends
+// in /api.
+func hasAPIPath(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if _, rest, found := strings.Cut(h, "://"); found {
+		h = rest
+	}
+	if i := strings.IndexAny(h, "?#"); i >= 0 {
+		h = h[:i]
+	}
+	_, path, found := strings.Cut(h, "/")
+	if !found {
+		return false
+	}
+	return strings.HasSuffix("/"+strings.TrimSuffix(path, "/"), SelfHostedAPIPath)
 }
 
 // hostname returns the lower-case host name in host, without a scheme, port

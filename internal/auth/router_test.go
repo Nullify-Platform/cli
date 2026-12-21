@@ -24,6 +24,8 @@ func TestIsRouterHost(t *testing.T) {
 		{"sandbox.dev.nullify.ai", false},
 		{"dev.nullify.ai", false},
 		{"", false},
+		{"router.dev.nullify.ai/api", false},
+		{"https://api.nullify.ai/api", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.host, func(t *testing.T) {

@@ -995,8 +995,6 @@ nullify api scpm				active
 nullify api scpm create-allowlist		POST /scpm/findings/allowlist	data,data-file,github-installation-id	active
 nullify api scpm create-allowlist-by-id	<findingId>	POST /scpm/findings/{findingId}/allowlist	data,data-file,github-installation-id	active
 nullify api scpm create-batch		POST /scpm/dependencies/query/batch	data,data-file,github-installation-id	active
-nullify api scpm create-containers-analyze		POST /scpm/containers/analyze	data,data-file,github-installation-id	active
-nullify api scpm create-dependencies-analyze		POST /scpm/dependencies/analyze	data,data-file,github-installation-id	active
 nullify api scpm create-fix-by-id	<findingId>	POST /scpm/findings/{findingId}/autofix/fix	data,data-file,github-installation-id	active
 nullify api scpm create-ticket-by-id	<findingId>	POST /scpm/findings/{findingId}/ticket	data,data-file,github-installation-id	active
 nullify api scpm create-unallowlist		POST /scpm/findings/unallowlist	data,data-file,github-installation-id	active
@@ -1103,6 +1101,7 @@ nullify ci				active
 nullify ci gate			all-repositories,repo,repository-id,severity-threshold,type	active
 nullify ci report			all-repositories,format,repo,repository-id	active
 nullify completion	[bash|zsh|fish|powershell]			active
+nullify completion install	[bash|zsh|fish]			active
 nullify daemon			dir	active
 nullify daemon install-service			dry-run,no-enable	active
 nullify daemon serve			auto-start,stdio	active
