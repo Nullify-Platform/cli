@@ -6,7 +6,7 @@ nullify actions reviews			limit,page	active
 nullify activity			limit,page	active
 nullify agent				active
 nullify agent channel			session	active
-nullify agent enroll			code,label	active
+nullify agent enroll			code,default,label	active
 nullify agent hook	<event>			active
 nullify agent roots				active
 nullify agent roots add	<dir>			active
