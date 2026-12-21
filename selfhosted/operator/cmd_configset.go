@@ -776,6 +776,29 @@ func (s *settings) installedChart(cmd *cobra.Command, k *kube) (chartSource, fun
 	return s.chartOfVersion(cmd, &installLicenseFile{bundle: bundle, claims: claims}, metadata.Version)
 }
 
+// scriptChart returns the chart whose operator scripts run on this machine:
+// --chart, else the signed chart of the installed version from the cache of
+// this machine or from the distribution service. It never returns the chart
+// that helm keeps in the cluster. cleanup removes a private chart copy.
+func (s *settings) scriptChart(cmd *cobra.Command, k *kube) (chartSource, func(), error) {
+	if s.chart != "" {
+		return chartSource{ref: s.chart, version: s.version}, func() {}, nil
+	}
+	metadata, err := readReleaseMetadata(cmd.Context(), k)
+	if err != nil {
+		return chartSource{}, nil, fmt.Errorf("read the chart version of release %s: %w", k.release, err)
+	}
+	if path, _, sum, err := s.cachedChart(metadata.Version); err == nil {
+		private, _, cleanup, err := privateChart(path, sum)
+		return chartSource{ref: private}, cleanup, err
+	}
+	bundle, claims, _, err := s.installedLicense(cmd.Context(), k)
+	if err != nil {
+		return chartSource{}, nil, fmt.Errorf("%w: this machine has no signed chart %s, and %v. Then %s", ErrNoChart, metadata.Version, err, scriptChartHint)
+	}
+	return s.chartOfVersion(cmd, &installLicenseFile{bundle: bundle, claims: claims}, metadata.Version)
+}
+
 // chartOfVersion returns the signed chart of version, or of the newest
 // release that the licence allows when version is empty. cleanup removes the
 // private chart copy.

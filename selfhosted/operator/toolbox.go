@@ -23,6 +23,9 @@ type toolbox struct {
 	k         *kube
 	pod       string
 	tokenAuth bool
+	// master is the PostgreSQL master user that the queries of the toolbox
+	// use, when the roles of the release do not exist yet.
+	master *postgresBootstrap
 }
 
 type podTemplate struct {

@@ -163,6 +163,7 @@ type chartValues struct {
 			Bootstrap        struct {
 				MasterSecret            string `json:"masterSecret"`
 				MasterUser              string `json:"masterUser"`
+				Database                string `json:"database"`
 				MasterPasswordSecretARN string `json:"masterPasswordSecretArn"`
 			} `json:"bootstrap"`
 		} `json:"external"`
@@ -435,13 +436,16 @@ type advancedValues struct {
 		Enabled bool `json:"enabled"`
 	} `json:"gitmirror"`
 	Jobs struct {
-		Namespace     string            `json:"namespace"`
-		ClusterDomain string            `json:"clusterDomain"`
-		MaxConcurrent int               `json:"maxConcurrent"`
-		NodeSelector  map[string]string `json:"nodeSelector"`
-		Tolerations   []toleration      `json:"tolerations"`
-		Resources     jobResources      `json:"resources"`
-		TaskClasses   map[string]struct {
+		// CreateNamespace is false when the operator makes the Job and recipe
+		// sandbox namespaces. Nil means the chart default, true.
+		CreateNamespace *bool             `json:"createNamespace"`
+		Namespace       string            `json:"namespace"`
+		ClusterDomain   string            `json:"clusterDomain"`
+		MaxConcurrent   int               `json:"maxConcurrent"`
+		NodeSelector    map[string]string `json:"nodeSelector"`
+		Tolerations     []toleration      `json:"tolerations"`
+		Resources       jobResources      `json:"resources"`
+		TaskClasses     map[string]struct {
 			MaxConcurrent int          `json:"maxConcurrent"`
 			Resources     jobResources `json:"resources"`
 		} `json:"taskClasses"`

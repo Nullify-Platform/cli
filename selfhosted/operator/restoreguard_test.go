@@ -2,8 +2,10 @@ package operator
 
 import (
 	"bytes"
+	"encoding/base64"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,6 +33,10 @@ func TestRestoreTargetStateCheckContent(t *testing.T) {
 		{name: "data without an install id has the name of its server", contents: []databaseContent{app(0), vulns}, want: "--replace-installation vuln.test"},
 		{name: "the typed installation covers every database", state: restoreTargetState{replaceInstallation: "install-a"}, contents: []databaseContent{app(300, "install-a"), vulns}},
 		{name: "another typed name", state: restoreTargetState{replaceInstallation: "install-b"}, contents: []databaseContent{app(300, "install-a")}, want: "--replace-installation install-a"},
+		{name: "empty databases of a new install", state: restoreTargetState{install: true}, contents: []databaseContent{app(0)}},
+		{name: "a new install on the data of another installation", state: restoreTargetState{install: true}, contents: []databaseContent{app(300, "install-a"), vulns},
+			want: "restore --from <backup> --secrets-only"},
+		{name: "a new install over the data of the typed installation", state: restoreTargetState{install: true, replaceInstallation: "install-a"}, contents: []databaseContent{app(300, "install-a"), vulns}},
 		{name: "a rehearsal never replaces data", state: restoreTargetState{rehearsal: true, replaceInstallation: "install-a"}, contents: []databaseContent{app(300, "install-a")}, want: "A rehearsal needs empty databases"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -337,6 +343,97 @@ func TestCheckBackupTracksLicense(t *testing.T) {
 			err := checkBackupTracksLicense(t.Context(), k, values, dir, tt.databases)
 
 			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+}
+
+// TestInstallRefusesTheDatabasesOfAnotherInstallation installs a release on
+// external databases that hold the data of another installation. The install
+// stops before it makes the install keys or runs helm. With the master user of
+// a bootstrap, which the roles of the release do not exist for yet, the CLI
+// asks the databases as the master user, with the password on stdin.
+func TestInstallRefusesTheDatabasesOfAnotherInstallation(t *testing.T) {
+	masterSecret := `{"data":{"username":"` + base64.StdEncoding.EncodeToString([]byte("admin")) + `","password":"` + base64.StdEncoding.EncodeToString([]byte("master-pw")) + `"}}`
+	withBootstrap := strings.Replace(plannedRestore, `"postgresql":{"mode":"external"}`, `"postgresql":{"mode":"external","external":{"bootstrap":{"masterSecret":"pg-master"}}}`, 1)
+	tests := []struct {
+		name         string
+		planned      string
+		masterSecret string
+		wantPsql     string
+		wantInput    string
+	}{
+		{name: "as the roles of the release", planned: plannedRestore,
+			wantPsql: "-c toolbox -- psql -XAtq -v ON_ERROR_STOP=1 -v databases=nullify -v roles= --dbname=postgres", wantInput: "SELECT"},
+		{name: "as the master user of the bootstrap", planned: withBootstrap, masterSecret: masterSecret,
+			wantPsql:  "-c toolbox -- sh -c " + masterPsql + " sh --username=admin -XAtq -v ON_ERROR_STOP=1 -v databases=nullify -v roles=postgres --dbname=postgres",
+			wantInput: "master-pw\nSELECT"},
+		{name: "as the master user, to the database of the bootstrap", planned: strings.Replace(withBootstrap, `"masterSecret":"pg-master"`, `"masterSecret":"pg-master","database":"rdsadmin_db"`, 1), masterSecret: masterSecret,
+			wantPsql:  "-c toolbox -- sh -c " + masterPsql + " sh --username=admin -XAtq -v ON_ERROR_STOP=1 -v databases=nullify -v roles=postgres --dbname=rdsadmin_db",
+			wantInput: "master-pw\nSELECT"},
+		{name: "as the roles of the release when the master Secret is gone", planned: withBootstrap,
+			wantPsql: "-c toolbox -- psql -XAtq -v ON_ERROR_STOP=1 -v databases=nullify -v roles= --dbname=postgres", wantInput: "SELECT"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			calls := fakeToolsWithInput(t, []response{
+				{match: "helm*list*", out: "[]"},
+				{match: "helm*--dry-run=client*", out: tt.planned},
+				{match: "kubectl*get secret pg-master *", out: tt.masterSecret},
+				{match: "kubectl*exec * --dbname=postgres", out: "", next: "nullify\n"},
+				{match: "kubectl*exec * --dbname=rdsadmin_db", out: "", next: "nullify\n"},
+				{match: "kubectl*exec * --dbname=nullify", out: "312\ninstall-b\n"},
+			})
+			root, _ := commandRoot(t, "--kube-context", "prod", "install", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml", "--skip-preflight")
+
+			err := root.Execute()
+
+			require.ErrorIs(t, err, ErrOtherInstallation)
+			require.ErrorContains(t, err, "restore --from <backup> --secrets-only")
+			got := loggedCalls(t, calls)
+			sessions := slices.IndexFunc(got, func(call string) bool { return strings.Contains(call, " exec ") })
+			require.Contains(t, got[sessions], tt.wantPsql)
+			require.True(t, strings.HasPrefix(string(callInput(t, calls, sessions+1)), tt.wantInput))
+			require.NotContains(t, strings.Join(got, "\n"), "master-pw")
+			require.NotContains(t, strings.Join(got, "\n"), "upgrade --install nullify /chart --values /tmp/values.yaml --timeout")
+		})
+	}
+}
+
+// TestInstallStopsWhenNoRoleCanAskTheDatabases stops the install, and says
+// how to give the master user again, when the master Secret is gone and the
+// roles of the release cannot sign in yet.
+func TestInstallStopsWhenNoRoleCanAskTheDatabases(t *testing.T) {
+	withBootstrap := strings.Replace(plannedRestore, `"postgresql":{"mode":"external"}`, `"postgresql":{"mode":"external","external":{"bootstrap":{"masterSecret":"pg-master"}}}`, 1)
+	tokenAuth := strings.Replace(withBootstrap, `\"postgresHost\":\"db.test\"`, `\"postgresHost\":\"db.test\",\"readonlyPostgres\":{\"tokenAuth\":true}`, 1)
+	tests := []struct {
+		name       string
+		planned    string
+		secret     string
+		psql       string
+		wantSecret string
+	}{
+		{name: "token sign-in, Secret gone", planned: tokenAuth, psql: "kubectl*exec */schema-runner --psql *--dbname=postgres",
+			wantSecret: "Secret pg-master, which postgresql.external.bootstrap.masterSecret names, does not exist"},
+		{name: "password sign-in, Secret without a password", planned: withBootstrap, secret: `{"data":{"username":"YWRtaW4="}}`, psql: "kubectl*exec * psql *--dbname=postgres",
+			wantSecret: "Secret pg-master, which postgresql.external.bootstrap.masterSecret names, has no key password"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			calls := fakeTools(t, []response{
+				{match: "helm*list*", out: "[]"},
+				{match: "helm*--dry-run=client*", out: tt.planned},
+				{match: "kubectl*get secret pg-master *", out: tt.secret},
+				{match: tt.psql, exit: 1},
+			})
+
+			_, _, err := runSelfhosted(t, Options{}, "--kube-context", "prod", "install", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml", "--skip-preflight")
+
+			require.ErrorIs(t, err, ErrCommand)
+			require.ErrorContains(t, err, tt.wantSecret)
+			require.ErrorContains(t, err, "--postgres-master-password")
+			require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), "upgrade --install nullify /chart --values /tmp/values.yaml --timeout")
 		})
 	}
 }

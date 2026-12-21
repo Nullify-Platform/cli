@@ -99,6 +99,8 @@ type setupRun struct {
 	masterUser, masterPassword string
 	// databasesExist is --postgres-databases-exist.
 	databasesExist bool
+	// replaceInstallation is --replace-installation.
+	replaceInstallation string
 	// awsMaster is the master user that masterFromAWS read, or nil.
 	awsMaster *postgresBootstrap
 	// bootstrap is the PostgreSQL master user that the bootstrap Job of the
@@ -113,7 +115,7 @@ type setupRun struct {
 func setupCommand(s *settings) *cobra.Command {
 	a := &answers{catalog: s.opts.Catalog}
 	var apply, databasesExist bool
-	var masterUser, masterPassword string
+	var masterUser, masterPassword, replaceInstallation string
 	testTimeout := "10m"
 	cmd := &cobra.Command{
 		Use:   "setup",
@@ -141,7 +143,7 @@ func setupCommand(s *settings) *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			a.postgresMaster = masterPassword != ""
-			run := &setupRun{cmd: cmd, s: s, a: a, apply: apply, testTimeout: testTimeout, masterUser: masterUser, masterPassword: masterPassword, databasesExist: databasesExist}
+			run := &setupRun{cmd: cmd, s: s, a: a, apply: apply, testTimeout: testTimeout, masterUser: masterUser, masterPassword: masterPassword, databasesExist: databasesExist, replaceInstallation: replaceInstallation}
 			defer run.close()
 			err := run.run(cmd.Context())
 			setData(cmd.OutOrStdout(), run.result)
@@ -153,6 +155,7 @@ func setupCommand(s *settings) *cobra.Command {
 	f.StringVar(&testTimeout, "test-timeout", testTimeout, "helm test timeout")
 	answerFlags(f, a)
 	secretInputFlags(f, a)
+	f.StringVar(&replaceInstallation, "replace-installation", "", replaceInstallationUsage)
 	f.StringVar(&a.githubOrg, "github-org", "", "GitHub organization that owns the App that --github-create makes (default --dex-github-org); "+githubPersonal+" makes it on your personal account")
 	f.BoolVar(&a.githubCreate, "github-create", false, "create the private GitHub App through the manifest flow of github create (setup offers it on a terminal when no --github-app-id is given): "+
 		"with --apply, setup opens GitHub in your browser, keeps the keys in Secret "+githubAppSecret+" and waits for the installation")
@@ -989,7 +992,12 @@ func (r *setupRun) steps(ctx context.Context) error {
 		run  func(context.Context) error
 	}{
 		{setupStepState, r.saveState},
-		{setupStepNamespace, func(ctx context.Context) error { return ensureNamespace(ctx, k) }},
+		{setupStepNamespace, func(ctx context.Context) error {
+			if err := ensureNamespace(ctx, k); err != nil {
+				return err
+			}
+			return labelReleaseNamespace(ctx, k, r.values)
+		}},
 		{setupStepSecrets, func(ctx context.Context) error {
 			if !r.a.createSecrets {
 				return nil
@@ -998,7 +1006,7 @@ func (r *setupRun) steps(ctx context.Context) error {
 		}},
 		{setupStepLicense, func(ctx context.Context) error { return writeInstallLicense(ctx, k, r.values, r.lic) }},
 		{setupStepPullSecret, r.pullSecret},
-		{setupStepSecretsInit, func(ctx context.Context) error { return initSecrets(ctx, k, r.values) }},
+		{setupStepSecretsInit, func(ctx context.Context) error { return initSecretsChecked(ctx, k, r.values, r.checkDatabases) }},
 		{setupStepPreflight, r.preflight},
 		{setupStepInstall, r.install},
 		{setupStepVerify, r.verify},
@@ -1107,6 +1115,15 @@ func (r *setupRun) preflight(ctx context.Context) error {
 		return fmt.Errorf("preflight: %w (each FAIL row has its fix)", err)
 	}
 	return nil
+}
+
+// checkDatabases refuses new install keys for databases that hold the data
+// of another installation.
+func (r *setupRun) checkDatabases(ctx context.Context) error {
+	o := r.options
+	args := append([]string{"upgrade", "--install", r.k.release, o.chart.ref}, o.chart.versionArgs()...)
+	args = append(args, o.helmValues()...)
+	return checkInstallDatabases(ctx, r.k, r.values, args, r.bootstrap, r.replaceInstallation)
 }
 
 // install installs the release and shows the rollout while helm waits.

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -459,9 +460,12 @@ func TestDumpedDatabasesLeaveOutTheVulnDatabaseOnlyWhenAsked(t *testing.T) {
 
 func TestUpgradeBackupIncludesTheVulnDatabaseWhenAReleaseMigratesIt(t *testing.T) {
 	const note = "includes the vulnerability database, because release"
+	unsigned := chartArchive(t, nil)
 	tests := []struct {
 		name      string
 		to        string
+		chart     string
+		skipVulns bool
 		added     map[string][]string
 		missing   string
 		skipDumps bool
@@ -475,6 +479,8 @@ func TestUpgradeBackupIncludesTheVulnDatabaseWhenAReleaseMigratesIt(t *testing.T
 		{name: "a backup without database dumps", to: "1.3.0", added: map[string][]string{"1.3.0": {"20261201000000_findings.sql"}}, skipDumps: true},
 		{name: "a release before the target whose manifest cannot be read", to: "1.4.0", missing: "1.3.0",
 			wantNote: note + " 1.3.0 adds migrations to it"},
+		{name: "a chart of --chart", chart: unsigned, wantNote: note + " " + unsigned + " of --chart has no signed release.json"},
+		{name: "a chart of --chart without the vulnerability database", chart: unsigned, skipVulns: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -488,8 +494,9 @@ func TestUpgradeBackupIncludesTheVulnDatabaseWhenAReleaseMigratesIt(t *testing.T
 			o := upgradeOptions{
 				release: releaseOptions{backupDir: filepath.Join(t.TempDir(), "backup"), timeout: "45m", skipPreflight: true},
 				backup:  backupOptions{recipient: filepath.Join(fixture, "cert.pem"), skipDatabases: tt.skipDumps, timeout: "45m"},
-				to:      tt.to, cliVersion: "0.44.0",
+				to:      tt.to, cliVersion: "0.44.0", backupSkipVulnDatabase: tt.skipVulns,
 			}
+			o.release.chart.ref = tt.chart
 			k := testKube()
 
 			err := runUpgrade(t.Context(), k, strings.NewReader(""), o, src)
@@ -757,4 +764,95 @@ func TestBackupRestrictsSecretsCMSPermissions(t *testing.T) {
 	info, err := os.Stat(filepath.Join(output, secretsFile))
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+}
+
+func TestBackupWarnsThatTheDumpsOfARunningReleaseDisagree(t *testing.T) {
+	tests := []struct {
+		name    string
+		options backupOptions
+		want    bool
+	}{
+		{name: "a backup of a running release", want: true},
+		{name: "a backup with the workloads stopped by --quiesce", options: backupOptions{quiesce: true}},
+		{name: "the backup of an upgrade under the maintenance lock", options: backupOptions{underLease: true}},
+		{name: "a backup without databases", options: backupOptions{skipDatabases: true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{
+				{match: "helm * get values *", out: "{}"},
+				{match: "kubectl * get configmap *", out: `{"data":{"facts.json":"{}"}}`},
+			})
+			options := tt.options
+			options.output = filepath.Join(t.TempDir(), "backup")
+			options.recipient = filepath.Join(t.TempDir(), "missing.pem")
+			var stderr bytes.Buffer
+			k := &kube{namespace: "nullify", release: "nullify", stdout: new(bytes.Buffer), stderr: &stderr}
+
+			err := backup(t.Context(), k, options)
+
+			require.ErrorIs(t, err, ErrInvalidOption)
+			require.Equal(t, tt.want, strings.Contains(stderr.String(), "add --quiesce"))
+		})
+	}
+}
+
+func TestQuiescedBackupDumpsWhileTheWorkloadsAreStopped(t *testing.T) {
+	const apiTemplate = `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`
+	const facts = `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":1,\"databases\":[\"nullify\",\"temporal\"]}"}}`
+	const running = `{"items":[{"metadata":{"name":"nullify-api"},"spec":{"replicas":2,"template":{"metadata":{"labels":{"nullify.io/workload":"true"}}}}}]}`
+	const stopped = `{"items":[{"metadata":{"name":"nullify-api","annotations":{"` + replicasAnnotation + `":"2"}},"spec":{"replicas":0,"template":{"metadata":{"labels":{"nullify.io/workload":"true"}}}}}]}`
+	holder := runHolder(t, "me@host/run-1")
+	calls := fakeToolsWithInput(t, upgradeResponses(t, holder,
+		response{match: "kubectl*get deployments*", out: running, next: stopped},
+		response{match: "kubectl*get deployment/nullify-api*", out: `{"metadata":{"generation":1},"spec":{"replicas":2},"status":{"observedGeneration":1,"replicas":2,"updatedReplicas":2,"readyReplicas":2,"availableReplicas":2}}`},
+		response{match: "kubectl*get configmap nullify-operator*", out: facts},
+		response{match: "helm*get values*", out: `{"advanced":{"postgresql":{"databases":{"app":"nullify"}}}}`},
+		response{match: "kubectl*get deployment nullify-api*", out: apiTemplate},
+		response{match: "kubectl*exec * pg-tool dump *", out: "dump"},
+	))
+	fixture, _ := backupFixture(t)
+	o := backupOptions{chart: chartSource{ref: chartArchive(t, map[string]string{"export-secrets.sh": exportScript})}, recipient: filepath.Join(fixture, "cert.pem"),
+		output: filepath.Join(t.TempDir(), "backup"), timeout: "45m", quiesce: true}
+	k := testKube()
+
+	err := quiescedBackup(t.Context(), k, o)
+
+	require.ErrorIs(t, err, nil, "%s", k.stderr.(*bytes.Buffer).String())
+	phases := slices.DeleteFunc(loggedCalls(t, calls), func(call string) bool {
+		return !strings.Contains(call, "patch deployment/nullify-api") && !strings.Contains(call, "pg-tool dump")
+	})
+	require.Greater(t, len(phases), 2, "%v", phases)
+	require.Contains(t, phases[0], "patch deployment/nullify-api", "the workloads stop first")
+	require.Contains(t, phases[1], "pg-tool dump")
+	require.Contains(t, phases[len(phases)-1], "patch deployment/nullify-api", "the workloads start after the dumps")
+}
+
+// TestQuiescedBackupChecksTheTargetBeforeTheWorkloadsStop refuses a backup
+// that cannot be written before it stops the service.
+func TestQuiescedBackupChecksTheTargetBeforeTheWorkloadsStop(t *testing.T) {
+	fixture, _ := backupFixture(t)
+	full := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(full, "old"), []byte("x"), 0o600))
+	tests := []struct {
+		name      string
+		recipient string
+		output    string
+		wantErr   error
+	}{
+		{name: "a recipient that is not a certificate", recipient: filepath.Join(fixture, "missing.pem"), output: filepath.Join(t.TempDir(), "backup"), wantErr: ErrInvalidOption},
+		{name: "a folder that is not empty", recipient: filepath.Join(fixture, "cert.pem"), output: full, wantErr: ErrOutputExists},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeTools(t, []response{{match: "helm*get values*", out: `{}`},
+				{match: "kubectl*get configmap nullify-operator*", out: `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":1,\"databases\":[\"nullify\"]}"}}`}})
+			o := backupOptions{recipient: tt.recipient, output: tt.output, timeout: "45m", quiesce: true}
+
+			err := quiescedBackup(t.Context(), testKube(), o)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), "lease")
+		})
+	}
 }

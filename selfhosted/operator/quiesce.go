@@ -203,7 +203,7 @@ func stopWorkloads(ctx context.Context, k *kube, values *chartValues, timeout st
 	}
 	limit = max(limit, grace)
 
-	workloads := ownedSelector(k.release) + ",nullify.io/workload=true,app.kubernetes.io/component!=toolbox"
+	workloads := ownedSelector(k.release) + ",nullify.io/workload=true,app.kubernetes.io/component!=toolbox,!cnpg.io/cluster"
 	if err := waitPodsGone(ctx, k, workloads+",!batch.kubernetes.io/job-name", limit); err != nil {
 		return err
 	}
@@ -216,10 +216,10 @@ func stopWorkloads(ctx context.Context, k *kube, values *chartValues, timeout st
 	jobs := k.in(values.jobsNamespace(k.namespace))
 	owned := func(j job) bool { return releaseJob(k.release, cronJobs, j) }
 	tasks := func(j job) bool { return j.Metadata.Labels[jobOwnerLabel] == k.release }
-	if err := deleteUnfinishedJobs(ctx, k, owned); err != nil {
+	if _, err := deleteUnfinishedJobs(ctx, k, owned); err != nil {
 		return err
 	}
-	if err := deleteUnfinishedJobs(ctx, jobs, tasks); err != nil {
+	if _, err := deleteUnfinishedJobs(ctx, jobs, tasks); err != nil {
 		return err
 	}
 	if err := waitPodsGone(ctx, k, workloads, limit); err != nil {
@@ -508,17 +508,20 @@ func unfinishedJobs(ctx context.Context, k *kube, match func(job) bool) ([]strin
 	return names, nil
 }
 
-func deleteUnfinishedJobs(ctx context.Context, k *kube, match func(job) bool) error {
+// deleteUnfinishedJobs deletes the Jobs of the namespace that match and did
+// not finish, and returns the names of the Jobs that it deleted, also when it
+// fails.
+func deleteUnfinishedJobs(ctx context.Context, k *kube, match func(job) bool) ([]string, error) {
 	names, err := unfinishedJobs(ctx, k, match)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for _, name := range names {
+	for i, name := range names {
 		if _, err := k.kubectlIn(ctx, "delete", "job", name, "--ignore-not-found", "--wait=false"); err != nil {
-			return fmt.Errorf("stop Job %s: %w", name, err)
+			return names[:i], fmt.Errorf("stop Job %s: %w", name, err)
 		}
 	}
-	return nil
+	return names, nil
 }
 
 // checkJobsStopped fails when a Job started after the unfinished Jobs were
@@ -551,7 +554,8 @@ func waitPodsGone(ctx context.Context, k *kube, selector string, limit time.Dura
 			for _, p := range pods.Items {
 				names = append(names, p.Metadata.Name)
 			}
-			return fmt.Errorf("%w: %w: Pods of namespace %s still run: %s", ErrWritersRunning, ErrTimeout, k.namespace, strings.Join(names, ", "))
+			err := fmt.Errorf("%w: %w: Pods of namespace %s still run: %s", ErrWritersRunning, ErrTimeout, k.namespace, strings.Join(names, ", "))
+			return podsOnLostNodes(ctx, k, pods.Items, err)
 		}
 		if err := sleep(ctx, pollInterval); err != nil {
 			return err
@@ -649,4 +653,39 @@ func (k *kube) patch(ctx context.Context, object string, annotations, spec map[s
 	}
 	_, err = k.kubectlIn(ctx, "patch", object, "--type=merge", "--patch", string(data))
 	return err
+}
+
+// podsOnLostNodes adds to err the Pods that Kubernetes deletes on a node that
+// is not Ready or is gone. Such a Pod stays in Terminating until an operator
+// deletes it by force.
+func podsOnLostNodes(ctx context.Context, k *kube, pods []pod, err error) error {
+	var terminating []pod
+	for _, p := range pods {
+		if p.Metadata.DeletionTimestamp != nil {
+			terminating = append(terminating, p)
+		}
+	}
+	if len(terminating) == 0 {
+		return err
+	}
+
+	var nodes nodeList
+	if readErr := k.getJSON(ctx, &nodes, "nodes"); readErr != nil {
+		return fmt.Errorf("%w. Pods are in Terminating, and the CLI could not read the nodes to find Pods on a lost node: %w", err, readErr)
+	}
+	ready := map[string]bool{}
+	for _, n := range nodes.Items {
+		ready[n.Metadata.Name] = n.ready()
+	}
+	var lost []string
+	for _, p := range terminating {
+		if !ready[p.Spec.NodeName] {
+			lost = append(lost, p.Metadata.Name)
+		}
+	}
+	if len(lost) == 0 {
+		return err
+	}
+	return fmt.Errorf("%w. %s %s in Terminating on a node that is not Ready or is gone. When the node is lost, delete %s by force: %s",
+		err, strings.Join(lost, ", "), plural(len(lost), "is", "are"), plural(len(lost), "it", "them"), k.kubectlHint("delete pod "+strings.Join(lost, " ")+" --grace-period=0 --force"))
 }

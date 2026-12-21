@@ -116,6 +116,9 @@ func (c *aiChange) resolve() ([]string, error) {
 	if slices.Contains(c.answers.aiProviderList(), "bedrock") && c.answers.bedrockRegion == "" {
 		return nil, fmt.Errorf("%w: --ai-providers bedrock needs --bedrock-region", ErrInvalidOption)
 	}
+	if c.answers.gateway() && c.answers.aiBaseURL == "" {
+		return nil, fmt.Errorf("%w: --ai-providers openaiCompatible needs --ai-base-url, the base URL of your OpenAI-compatible gateway", ErrInvalidOption)
+	}
 	if c.answers.aiProviderList() == nil {
 		return []string{"ai.enabled"}, nil
 	}

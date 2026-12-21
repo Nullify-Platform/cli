@@ -358,8 +358,10 @@ func schedulableCapacity(list nodeList, workloads []workload) (nodeCapacity, err
 	return capacity, nil
 }
 
+// ownerReference names the object that owns another object.
 type ownerReference struct {
 	Kind string `json:"kind"`
+	UID  string `json:"uid"`
 }
 
 type requestedPods struct {

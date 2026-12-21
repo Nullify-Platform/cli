@@ -1781,7 +1781,7 @@ func (a *answers) values() map[string]any {
 		a.gitlabAdvanced(advanced)
 	}
 	if a.profile != "minimal" && a.chartBackup() {
-		advanced["backup"] = map[string]any{"enabled": true}
+		advanced["backup"] = map[string]any{"enabled": true, "bucket": a.bucketPrefix + "-backups"}
 	}
 	networkPolicy := map[string]any{"kubeAPICIDRs": strings.Split(a.kubeAPICIDRs, ",")}
 	advanced["networkPolicy"] = networkPolicy

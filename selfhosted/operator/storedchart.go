@@ -48,7 +48,7 @@ func storedChart(ctx context.Context, k *kube) (chartSource, func(), error) {
 		cleanup()
 		return chartSource{}, nil, fmt.Errorf("read the chart in Secret %s: %w", secret, err)
 	}
-	return chartSource{ref: dir}, cleanup, nil
+	return chartSource{ref: dir, fromCluster: true}, cleanup, nil
 }
 
 // writeStoredChart writes the chart of an encoded helm release to dir.
