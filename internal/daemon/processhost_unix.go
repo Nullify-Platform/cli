@@ -174,6 +174,9 @@ type hostServer struct {
 	mu       sync.Mutex
 	children map[int]chan syscall.WaitStatus
 	groups   map[int]bool
+	// tree remembers the processes that were under the host, where the
+	// system can move a process that detaches out of the host's tree.
+	tree *treeTracker
 }
 
 // ServeProcessHost runs the process host of a session: it starts each
@@ -183,10 +186,12 @@ type hostServer struct {
 // daemon stops the session or exits.
 func ServeProcessHost(sock string, parent io.Reader, ready io.Writer) error {
 	adoptOrphans()
-	s := &hostServer{children: map[int]chan syscall.WaitStatus{}, groups: map[int]bool{}}
+	s := &hostServer{children: map[int]chan syscall.WaitStatus{}, groups: map[int]bool{}, tree: newTreeTracker()}
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGCHLD)
 	go s.reap(sigs)
+	tracking := make(chan struct{})
+	go s.tree.run(tracking)
 
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
@@ -207,6 +212,7 @@ func ServeProcessHost(sock string, parent io.Reader, ready io.Writer) error {
 		}
 		go s.serve(conn.(*net.UnixConn))
 	}
+	close(tracking)
 	s.stopAll()
 	return nil
 }
@@ -232,8 +238,10 @@ func (s *hostServer) reap(sigs <-chan os.Signal) {
 }
 
 // stopAll stops every command and every process under the host, also a
-// command that moved to its own group or session. It kills the tree again
-// until it is empty, so a process that forks while it is killed also stops.
+// command that moved to its own group or session, and each process that
+// the tree tracker saw under the host and that still runs. It kills again
+// until none is left, so a process that forks while it is killed also
+// stops.
 func (s *hostServer) stopAll() {
 	s.mu.Lock()
 	for pgid := range s.groups {
@@ -242,11 +250,12 @@ func (s *hostServer) stopAll() {
 	s.mu.Unlock()
 	for range maxStopRounds {
 		pids, err := procports.Descendants(os.Getpid())
-		if err != nil || len(pids) == 0 {
-			return
-		}
 		for _, pid := range pids {
 			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		tracked := s.tree.kill()
+		if (err != nil || len(pids) == 0) && !tracked {
+			return
 		}
 		time.Sleep(stopRoundPause)
 	}
@@ -269,6 +278,9 @@ func (s *hostServer) serve(conn *net.UnixConn) {
 		s.groups[p.Pid] = true
 	}
 	s.mu.Unlock()
+	if err == nil {
+		s.tree.track(p.Pid)
+	}
 	for _, f := range files {
 		_ = f.Close()
 	}

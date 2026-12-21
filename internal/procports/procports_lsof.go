@@ -13,8 +13,11 @@ import (
 	"strings"
 )
 
+// tree returns root and every process under it. The ps process that lists
+// them is not one of them.
 func tree(root int) ([]int, error) {
-	out, err := exec.Command("ps", "-A", "-o", "pid=,ppid=").Output()
+	ps := exec.Command("ps", "-A", "-o", "pid=,ppid=")
+	out, err := ps.Output()
 	if err != nil {
 		return nil, fmt.Errorf("list processes: %w", err)
 	}
@@ -27,7 +30,7 @@ func tree(root int) ([]int, error) {
 		}
 		pid, err1 := strconv.Atoi(fields[0])
 		ppid, err2 := strconv.Atoi(fields[1])
-		if err1 == nil && err2 == nil {
+		if err1 == nil && err2 == nil && pid != ps.Process.Pid {
 			parents[pid] = ppid
 		}
 	}

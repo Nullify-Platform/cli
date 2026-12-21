@@ -53,8 +53,13 @@ func TestProcessHostProcess(t *testing.T) {
 			os.Exit(2)
 		}
 		fmt.Println(ln.Addr().(*net.TCPAddr).Port)
-		time.Sleep(time.Minute)
-		os.Exit(0)
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				os.Exit(0)
+			}
+			_ = conn.Close()
+		}
 	}
 	os.Exit(2)
 }
@@ -195,12 +200,17 @@ func TestProcessHostStartsAgainAfterAFailedStart(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			tmp := shortTempDir(t)
+			t.Setenv("TMPDIR", tmp)
 			host := testProcessHost(t)
 			good := host.self
 			host.self = []string{"/bin/sh", "-c", "exit 1", "--"}
 			_, _, err := host.Wrap("/bin/sh", []string{"sh", "-c", "echo hello"})
 			require.Equal(t, tc.firstErr, err != nil)
-			time.Sleep(200 * time.Millisecond)
+			require.Eventually(t, func() bool {
+				entries, err := os.ReadDir(tmp)
+				return err == nil && len(entries) == 0
+			}, 10*time.Second, 5*time.Millisecond, "the failed host must end and remove its folder")
 
 			host.self = good
 			path, args, err := host.Wrap("/bin/sh", []string{"sh", "-c", "echo hello"})

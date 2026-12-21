@@ -39,3 +39,21 @@ func TestLoopbackListsThePortsOfAProcessTreeOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestDescendantsOfAProcessWithNoChildren(t *testing.T) {
+	tests := []struct {
+		name string
+		root int
+	}{
+		{name: "this test process", root: os.Getpid()},
+		{name: "no process", root: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pids, err := Descendants(tt.root)
+
+			require.ErrorIs(t, err, nil)
+			require.Empty(t, pids)
+		})
+	}
+}
