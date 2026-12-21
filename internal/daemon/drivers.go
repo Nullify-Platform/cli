@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"strings"
 )
 
@@ -56,6 +57,10 @@ type NullifyHooks interface {
 // NullifyAgentFactory opens the Nullify agent for a "nullify" session. The
 // daemon command sets it from the CLI login.
 type NullifyAgentFactory func(ctx context.Context, start NullifyStart) (NullifySetup, error)
+
+// ErrLoginExpired reports that a session cannot start because the Nullify
+// login on this machine has expired.
+var ErrLoginExpired = errors.New("the Nullify login on this machine has expired; run `nullify auth login` on it")
 
 // ReasonLocalToolsOff marks the session update that says a Nullify session
 // runs without local tools.

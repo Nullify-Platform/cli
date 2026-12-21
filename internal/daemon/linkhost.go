@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -346,7 +347,11 @@ func (h *LinkHost) Start(_ context.Context, st agentwire.SessionStart) (string, 
 		ToolScope:    scope,
 		ViaGateway:   st.TokenSource == agentwire.TokenSourceNullify && st.Backend != AgentNullify,
 	})
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrLoginExpired):
+		h.s.errorf("session start %s: %v", st.SessionID, err)
+		return "", agentlink.AckLoginExpired
+	case err != nil:
 		h.s.logf("session start %s: %v", st.SessionID, err)
 		return "", agentlink.AckFailed
 	}

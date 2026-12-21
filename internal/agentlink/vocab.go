@@ -17,6 +17,9 @@ const (
 	AckFailed       = "failed"
 	AckTakenOver    = "taken_over"
 	AckRootRefused  = "root_not_allowed"
+	// AckLoginExpired refuses a session start because the Nullify login on
+	// this host has expired. The user must run `nullify auth login` on it.
+	AckLoginExpired = "login_expired"
 )
 
 // Option ids of a permission request (contract section 9.2).

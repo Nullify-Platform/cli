@@ -254,7 +254,7 @@ func TestGatewayNullifyAgentChoosesItsSetupFromTheGatewayAnswer(t *testing.T) {
 		{name: "the gateway gives a token", mintStatus: http.StatusOK},
 		{name: "the organization does not use the gateway", mintStatus: http.StatusForbidden, wantErr: errHostedChat,
 			wantOff: "your organization does not use the AI gateway, so this session is a hosted Nullify chat"},
-		{name: "the login is expired", mintStatus: http.StatusUnauthorized, wantErr: gateway.ErrUnauthorized},
+		{name: "the login is expired", mintStatus: http.StatusUnauthorized, wantErr: daemon.ErrLoginExpired},
 		{name: "the gateway fails", mintStatus: http.StatusBadGateway,
 			wantNotices: []string{"Nullify cannot use the AI gateway yet: ai gateway returned HTTP 502. Each message tries again."}},
 	}

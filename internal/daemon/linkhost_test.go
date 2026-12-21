@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -123,6 +125,53 @@ func TestLinkHostGivesANullifySessionTheAllowedRootThatHoldsIt(t *testing.T) {
 
 			require.Empty(t, code)
 			require.Equal(t, tc.wantScope, <-scopes)
+		})
+	}
+}
+
+var errDiskFull = errors.New("disk full")
+
+func TestLinkHostSaysWhyANullifySessionDidNotStart(t *testing.T) {
+	tests := []struct {
+		name     string
+		openErr  error
+		wantCode string
+		wantLog  string
+	}{
+		{name: "an expired login", openErr: fmt.Errorf("%w: token expired - run 'nullify auth login'", ErrLoginExpired), wantCode: "login_expired",
+			wantLog: "ERROR session start 01JFKSESSION0000000000000E: start nullify session: open the Nullify agent: the Nullify login on this machine has expired; run `nullify auth login` on it: token expired - run 'nullify auth login'"},
+		{name: "another failure", openErr: errDiskFull, wantCode: agentlink.AckFailed,
+			wantLog: "session start 01JFKSESSION0000000000000E: start nullify session: open the Nullify agent: disk full"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			work, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			var mu sync.Mutex
+			var logs []string
+			srv, err := NewServer(ServerOptions{BaseDir: shortTempDir(t),
+				NullifyAgent: func(context.Context, NullifyStart) (NullifySetup, error) { return NullifySetup{}, tc.openErr },
+				Logf: func(m string) {
+					mu.Lock()
+					defer mu.Unlock()
+					logs = append(logs, m)
+				}})
+			require.NoError(t, err)
+			require.NoError(t, srv.Start())
+			t.Cleanup(func() { _ = srv.Stop() })
+			store := agentlink.Store{Dir: t.TempDir()}
+			host := NewLinkHost(srv, store.LoadConfig, testInstance, func() string { return testInstance })
+			require.NoError(t, store.SaveConfig(agentlink.Config{AllowedRoots: []string{work}}))
+
+			_, code := host.Start(context.Background(), agentwire.SessionStart{
+				SessionID: "01JFKSESSION0000000000000E", Backend: AgentNullify, Mode: "coding", Cwd: work,
+				Origin: agentwire.Origin{Kind: "web", ID: "u1"}, TokenSource: agentwire.TokenSourceNullify, Actor: agentwire.Actor{UserID: "u1"},
+			})
+
+			require.Equal(t, tc.wantCode, code)
+			mu.Lock()
+			defer mu.Unlock()
+			require.Contains(t, logs, tc.wantLog)
 		})
 	}
 }

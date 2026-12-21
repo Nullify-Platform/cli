@@ -197,6 +197,11 @@ func (s *Server) SetChangeObserver(fn func(sessionID string)) {
 	s.mu.Unlock()
 }
 
+// errorf logs a problem that the owner of this machine must fix.
+func (s *Server) errorf(format string, args ...any) {
+	s.logf("ERROR "+format, args...)
+}
+
 func (s *Server) logf(format string, args ...any) {
 	if s.logger != nil {
 		s.logger(fmt.Sprintf(format, args...))

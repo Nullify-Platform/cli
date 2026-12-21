@@ -31,6 +31,9 @@ import (
 func daemonNullifyAgent() daemon.NullifyAgentFactory {
 	return func(ctx context.Context, start daemon.NullifyStart) (daemon.NullifySetup, error) {
 		setup, err := prepareChatForBackend(ctx, false)
+		if errors.Is(err, auth.ErrLoginExpired) {
+			return daemon.NullifySetup{}, fmt.Errorf("%w: %w", daemon.ErrLoginExpired, err)
+		}
 		if err != nil {
 			return daemon.NullifySetup{}, err
 		}
@@ -70,7 +73,7 @@ func openGatewayNullifyAgent(ctx context.Context, g gatewayNullify, start daemon
 		agent, hostedErr := g.hosted(ctx)
 		return daemon.NullifySetup{Agent: agent, LocalToolsOff: "your organization does not use the AI gateway, so this session is a hosted Nullify chat"}, hostedErr
 	case errors.Is(err, gateway.ErrUnauthorized), errors.Is(err, gateway.ErrNoAuthToken):
-		return daemon.NullifySetup{}, fmt.Errorf("the Nullify login on this machine is expired or not valid; run `nullify auth login` and start the session again: %w", err)
+		return daemon.NullifySetup{}, fmt.Errorf("%w: %w", daemon.ErrLoginExpired, err)
 	case err != nil:
 		notices = append(notices, "Nullify cannot use the AI gateway yet: "+chat.SafeLine(err.Error())+". Each message tries again.")
 	}
