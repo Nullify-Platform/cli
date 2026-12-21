@@ -3,38 +3,6 @@ package models
 
 import "encoding/json"
 
-type EndpointsAnalyzeContainerInput struct {
-	IdempotencyKey *string `json:"idempotencyKey,omitempty"`
-	PreviousReference *string `json:"previousReference,omitempty"`
-	Reference string `json:"reference"`
-	Registry string `json:"registry"`
-	Repository string `json:"repository"`
-}
-
-type EndpointsAnalyzeContainerOutput struct {
-	CacheHit *bool `json:"cacheHit,omitempty"`
-	JobID *string `json:"jobId,omitempty"`
-	Status *string `json:"status,omitempty"`
-	Verdict *string `json:"verdict,omitempty"`
-	Version *string `json:"version,omitempty"`
-}
-
-type EndpointsAnalyzeDependencyInput struct {
-	Ecosystem string `json:"ecosystem"`
-	IdempotencyKey *string `json:"idempotencyKey,omitempty"`
-	Name string `json:"name"`
-	PreviousVersion *string `json:"previousVersion,omitempty"`
-	Version string `json:"version"`
-}
-
-type EndpointsAnalyzeDependencyOutput struct {
-	CacheHit *bool `json:"cacheHit,omitempty"`
-	JobID *string `json:"jobId,omitempty"`
-	Status *string `json:"status,omitempty"`
-	Verdict *string `json:"verdict,omitempty"`
-	Version *string `json:"version,omitempty"`
-}
-
 type EndpointsBatchQueryDependenciesInput struct {
 	Packages []EndpointsBatchQueryDependencyPackage `json:"packages,omitempty"`
 }

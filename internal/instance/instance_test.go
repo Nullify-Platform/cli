@@ -86,6 +86,26 @@ func TestHostForms(t *testing.T) {
 			dashboardURL: "https://tools.example.com:8443/nullify",
 		},
 		{
+			name:         "self-hosted API path on a nullify.ai name",
+			host:         "install.acme.nullify.ai/api",
+			selfHosted:   true,
+			apiHost:      "install.acme.nullify.ai/api",
+			key:          "install.acme.nullify.ai/api",
+			baseURL:      "https://install.acme.nullify.ai/api",
+			authority:    "install.acme.nullify.ai",
+			dashboardURL: "https://install.acme.nullify.ai",
+		},
+		{
+			name:         "self-hosted API path on a nullify.ai api name",
+			host:         "api.install.acme.nullify.ai/api",
+			selfHosted:   true,
+			apiHost:      "api.install.acme.nullify.ai/api",
+			key:          "api.install.acme.nullify.ai/api",
+			baseURL:      "https://api.install.acme.nullify.ai/api",
+			authority:    "api.install.acme.nullify.ai",
+			dashboardURL: "https://api.install.acme.nullify.ai",
+		},
+		{
 			name:         "lookalike of nullify.ai is self-hosted",
 			host:         "acme.nullify.ai.example.com/api",
 			selfHosted:   true,
@@ -134,6 +154,9 @@ func TestIsAPIOrigin(t *testing.T) {
 		{name: "self-hosted dot-dot out of the API path", host: "nullify.example.com/api", url: "https://nullify.example.com/api/../settings.json"},
 		{name: "self-hosted escaped dot-dot out of the API path", host: "nullify.example.com/api", url: "https://nullify.example.com/api/%2e%2e/settings.json"},
 		{name: "self-hosted dot segment", host: "nullify.example.com/api", url: "https://nullify.example.com/api/./x"},
+		{name: "self-hosted nullify.ai name API path", host: "install.acme.nullify.ai/api", url: "https://install.acme.nullify.ai/api/sast/findings", want: true},
+		{name: "self-hosted nullify.ai name web app path", host: "api.install.acme.nullify.ai/api", url: "https://api.install.acme.nullify.ai/settings.json"},
+		{name: "self-hosted nullify.ai name api sibling", host: "install.acme.nullify.ai/api", url: "https://api.install.acme.nullify.ai/api/x"},
 		{name: "self-hosted dot-dot on an API host root", host: "api.nullify.example.com/", url: "https://api.nullify.example.com/a/../b"},
 	}
 	for _, tt := range tests {

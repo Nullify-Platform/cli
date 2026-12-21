@@ -126,6 +126,7 @@ func TestLoadCredentialsKeepsSelfHostedKeys(t *testing.T) {
 		{name: "nullify.ai api key moves to the bare key", stored: "api.acme.nullify.ai", wantKey: "acme.nullify.ai"},
 		{name: "self-hosted api host stays", stored: "api.nullify.example.com/", wantKey: "api.nullify.example.com/"},
 		{name: "self-hosted API path stays", stored: "nullify.example.com/api", wantKey: "nullify.example.com/api"},
+		{name: "self-hosted API path on a nullify.ai api name stays", stored: "api.install.acme.nullify.ai/api", wantKey: "api.install.acme.nullify.ai/api"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

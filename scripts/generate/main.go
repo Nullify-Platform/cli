@@ -22,6 +22,8 @@ import (
 	"unicode"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/nullify-platform/cli/scripts/internal/apiexclude"
 )
 
 type OpenAPISpec struct {
@@ -91,7 +93,7 @@ type Schema struct {
 // Service grouping based on path prefix.
 //
 // Prefixes are matched against the full request path. A path whose prefix is in
-// neither this map nor excludePrefixes fails generation with ErrUnmappedPath.
+// neither this map nor apiexclude.Prefixes fails generation with ErrUnmappedPath.
 var serviceMapping = map[string]string{
 	"/sast/":         "sast",
 	"/sca/":          "sca",
@@ -121,54 +123,6 @@ var serviceDescriptions = map[string]string{
 	"orchestrator": "Scan Orchestration (autofix batches, code reviews, retriage, onboarding)",
 	"findings":     "Findings across all scanner types (feedback)",
 	"pkgfirewall":  "Package Firewall (package policy, exceptions, devices)",
-}
-
-// Paths to exclude from CLI generation.
-//
-// These are all paths the published bundle does carry but that aren't useful
-// CLI commands: /auth/* are the auth handshake endpoints (access/refresh/github
-// tokens, logout) the CLI drives through internal/auth, /core/{bitbucket,jira}/*
-// are integration webhooks/descriptors, and /public/* are the unauthenticated
-// feedback-link and workspace bootstrap flows that a browser drives. Genuinely
-// internal endpoints are kept out of the published bundle at the source (each
-// service's openapi-public.yml), so they never reach here.
-var excludePrefixes = []string{
-	"/auth/",
-	"/core/bitbucket/",
-	"/core/jira/",
-	"/public/",
-	// Staff and operator routes. The bundle filter drops only routes tagged
-	// Private, and these are registered with OperatorAuth or StaffAuth but
-	// not tagged, so they reach the bundle and a customer token only ever
-	// gets 403 from them. Remove an entry once the route is tagged Private
-	// at source.
-	"/admin/operator/",
-	"/dast/runs/{kind}/{runId}/changes",
-}
-
-// excludeOperations are single operations, as "METHOD /path", kept out of
-// the CLI while their siblings stay in. Each is either staff-only (the route
-// or its handler refuses anyone who is not Nullify staff) or a deprecated
-// alias of another route the CLI already has.
-var excludeOperations = map[string]string{
-	"POST /context/azure-connector-pr/runs/{runId}/recover":           "staff only: OperatorAuth",
-	"POST /context/cloud-connector-pr/runs/{runId}/recover":           "staff only: OperatorAuth",
-	"POST /context/gcp-connector-pr/runs/{runId}/recover":             "staff only: OperatorAuth",
-	"POST /context/waf-allowlist-pr/runs/{runId}/recover":             "staff only: OperatorAuth",
-	"POST /dast/credentials/migration/census":                         "staff only: the handler admits only staff",
-	"POST /dast/credentials/{credentialId}/migration/{operation}":     "staff only: the handler admits only staff",
-	"POST /dast/credentials/{credentialId}/login-reset":               "staff only: the handler admits only staff",
-	"POST /dast/credentials/{credentialId}/recorded-login":            "staff only: the handler admits only staff",
-	"GET /dast/credentials/{credentialId}/recorded-logins/{uploadId}": "staff only: the handler admits only staff",
-	"POST /secrets/findings/allowlist":                                "deprecated alias of POST /secrets/credentials/findings/allowlist",
-	"POST /secrets/findings/unallowlist":                              "deprecated alias of POST /secrets/credentials/findings/unallowlist",
-}
-
-// excludedOperation reports whether method and path name an operation in
-// excludeOperations.
-func excludedOperation(method, path string) bool {
-	_, ok := excludeOperations[strings.ToUpper(method)+" "+path]
-	return ok
 }
 
 type Endpoint struct {
@@ -300,15 +254,7 @@ func extractEndpoints(spec OpenAPISpec) ([]Endpoint, error) {
 	var unmapped []string
 
 	for path, methods := range spec.Paths {
-		// Skip excluded paths
-		skip := false
-		for _, prefix := range excludePrefixes {
-			if strings.HasPrefix(path, prefix) {
-				skip = true
-				break
-			}
-		}
-		if skip {
+		if _, ok := apiexclude.PathReason(path); ok {
 			continue
 		}
 
@@ -319,7 +265,7 @@ func extractEndpoints(spec OpenAPISpec) ([]Endpoint, error) {
 		}
 
 		for method, op := range methods {
-			if excludedOperation(method, path) {
+			if _, ok := apiexclude.Reason(method, path); ok {
 				continue
 			}
 			ep := Endpoint{
