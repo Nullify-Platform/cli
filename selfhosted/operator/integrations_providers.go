@@ -616,9 +616,14 @@ func oktaCall(ctx context.Context, client *http.Client, method, url, token strin
 	return nil
 }
 
+// oktaMaxClientSecrets is the most client secrets that Okta lets one
+// application have.
+const oktaMaxClientSecrets = 2
+
 // oktaEnsureApp finds the OIDC application of Nullify through the Okta Apps
 // API, or creates it, and takes its client id and a client secret: the
 // secret of the release when it belongs to the same client, else a new one.
+// It refuses to add a secret to an application that already has the most.
 func oktaEnsureApp(ctx context.Context, cmd *cobra.Command, client *http.Client, org, api string, o *integrationOptions) error {
 	token, err := secretFlagValue("okta-api-token", o.oktaToken)
 	if err != nil {
@@ -660,6 +665,16 @@ func oktaEnsureApp(ctx context.Context, cmd *cobra.Command, client *http.Client,
 	case o.clientID == clientID && len(o.existing["client-secret"]) > 0:
 		secret = string(o.existing["client-secret"])
 	default:
+		var secrets []struct {
+			ID string `json:"id"`
+		}
+		if err := oktaCall(ctx, client, http.MethodGet, org+"/api/v1/apps/"+app.ID+"/credentials/secrets", token, nil, &secrets); err != nil {
+			return fmt.Errorf("%s exists, but %w", o.created, err)
+		}
+		if len(secrets) >= oktaMaxClientSecrets {
+			return fmt.Errorf("%w: %s already has %d client secrets, the most that Okta allows, and the release has neither of them. Delete an unused secret on the General tab of the application, or give --client-id and --client-secret without --okta-api-token. Nothing changed",
+				ErrInvalidOption, o.created, len(secrets))
+		}
 		var created struct {
 			ClientSecret string `json:"client_secret"`
 		}

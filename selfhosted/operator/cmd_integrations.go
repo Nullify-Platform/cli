@@ -860,14 +860,14 @@ type azApp struct {
 	expires time.Time
 }
 
-// azEnsureApp returns the single-tenant Entra application of the name: the
-// one that exists, else a new one. settings are arguments of az ad app
+// azEnsureApp returns the single-tenant Entra application with exactly the
+// name: the one that exists, else a new one. settings are arguments of az ad app
 // create and update, which a found application gets too. It makes the
 // service principal when the application has none, and a client secret that
 // expires after one year, unless the release already has the secret of this
 // application (clientID and secret of the release).
 func azEnsureApp(ctx context.Context, name, clientID string, secret []byte, settings ...string) (azApp, error) {
-	found, err := runAz(ctx, "ad", "app", "list", "--display-name", name, "--query", "[].appId", "--output", "tsv")
+	found, err := runAz(ctx, "ad", "app", "list", "--filter", "displayName eq '"+strings.ReplaceAll(name, "'", "''")+"'", "--query", "[].appId", "--output", "tsv")
 	if err != nil {
 		return azApp{}, err
 	}

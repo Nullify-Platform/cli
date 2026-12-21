@@ -216,6 +216,32 @@ func restoreSecretKeys(ctx context.Context, k *kube, snapshots []secretSnapshot)
 	return " Secret " + strings.Join(names, ", ") + " has its earlier keys again.", nil
 }
 
+// writeSecretKeys writes the keys of each Secret, and returns the earlier
+// keys for restoreAfter. When a write fails, it restores the Secrets before
+// it returns the error.
+func writeSecretKeys(ctx context.Context, k *kube, writes []secretWrite) ([]secretSnapshot, error) {
+	snapshots, err := snapshotSecrets(ctx, k, writes)
+	if err != nil {
+		return nil, err
+	}
+	for _, secret := range writes {
+		if err := upsertSecret(ctx, k, secret.name, secret.data, false, true); err != nil {
+			return nil, restoreAfter(ctx, k, snapshots, err)
+		}
+	}
+	return snapshots, nil
+}
+
+// restoreAfter gives the Secrets their earlier keys after the failure err,
+// and returns err with the result of the restore.
+func restoreAfter(ctx context.Context, k *kube, snapshots []secretSnapshot, err error) error {
+	restored, restoreErr := restoreSecretKeys(context.WithoutCancel(ctx), k, snapshots)
+	if restoreErr != nil {
+		return errors.Join(err, restoreErr)
+	}
+	return fmt.Errorf("%w.%s", err, restored)
+}
+
 // secretWrite is a Secret of the release namespace that a configuration
 // change makes, or whose keys it adds or replaces. The other keys stay.
 type secretWrite struct {
@@ -588,14 +614,9 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			return err
 		}
 	}
-	snapshots, err := snapshotSecrets(ctx, k, o.secrets)
+	snapshots, err := writeSecretKeys(ctx, k, o.secrets)
 	if err != nil {
 		return err
-	}
-	for _, secret := range o.secrets {
-		if err := upsertSecret(ctx, k, secret.name, secret.data, false, true); err != nil {
-			return err
-		}
 	}
 	if !valuesChange {
 		if err := restartDeployments(ctx, k, out, options.timeout); err != nil {
@@ -608,7 +629,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 
 	before0, err := currentRevision(ctx, k)
 	if err != nil {
-		return err
+		return restoreAfter(ctx, k, snapshots, err)
 	}
 	upgrade := upgradeOptions{release: options, apply: true, allowRemovedValues: true, noBackup: true, noMaintenance: true, noteless: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion, license: s.g.license}
 	runErr := runUpgrade(ctx, k, cmd.InOrStdin(), upgrade, nil)
@@ -621,7 +642,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		}
 		setData(out, result)
 		if errors.Is(runErr, ErrNotConfirmed) {
-			return runErr
+			return errors.Join(runErr, restoreErr)
 		}
 		if err != nil {
 			return errors.Join(runErr, fmt.Errorf("the rollback to revision %d also failed: %w. Run %s, then nullify selfhosted health", before0, err, k.helmHint(fmt.Sprintf("rollback %s %d", k.release, before0))), restoreErr)

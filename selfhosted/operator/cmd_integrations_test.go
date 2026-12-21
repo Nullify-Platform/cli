@@ -3,12 +3,14 @@ package operator
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -129,7 +131,7 @@ func TestOktaPlanIssuer(t *testing.T) {
 
 func TestSlackManifestLink(t *testing.T) {
 	plan, err := slackPlan(testIntegrationEnv("dex"), &integrationOptions{})
-	require.NoError(t, err)
+	require.ErrorIs(t, err, nil)
 	link, err := url.Parse(plan.open)
 	require.NoError(t, err)
 	var manifest struct {
@@ -277,6 +279,7 @@ func TestCheckSecretFlags(t *testing.T) {
 // paths and the bodies of the writes.
 type fakeOkta struct {
 	listed  string
+	secrets string
 	refuse  bool
 	writes  []string
 	created map[string]any
@@ -294,6 +297,8 @@ func (f *fakeOkta) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		f.writes = append(f.writes, req.URL.Path)
 		_ = json.NewDecoder(req.Body).Decode(&f.created)
 		_, _ = w.Write([]byte(`{"id":"0oanew","label":"Nullify","signOnMode":"OPENID_CONNECT","credentials":{"oauthClient":{"client_id":"0oaclientnew","client_secret":"made-secret"}}}`))
+	case req.Method == http.MethodGet && req.URL.Path == "/api/v1/apps/0oa1/credentials/secrets":
+		_, _ = w.Write([]byte(f.secrets))
 	case req.Method == http.MethodPost && req.URL.Path == "/api/v1/apps/0oa1/credentials/secrets":
 		f.writes = append(f.writes, req.URL.Path)
 		_, _ = w.Write([]byte(`{"id":"ocs1","client_secret":"rotated-secret","status":"ACTIVE"}`))
@@ -308,6 +313,7 @@ func TestOktaEnsureApp(t *testing.T) {
 	tests := []struct {
 		name         string
 		listed       string
+		secrets      string
 		refuse       bool
 		clientID     string
 		existing     map[string][]byte
@@ -322,16 +328,18 @@ func TestOktaEnsureApp(t *testing.T) {
 		{name: "the application and the secret of the release are reused", listed: "[" + nullifyApp + "]", token: "env:TEST_OKTA_TOKEN",
 			clientID: "0oaclient", existing: map[string][]byte{"client-secret": []byte("kept-secret")},
 			wantClientID: "0oaclient", wantKnown: map[string]string{"client-secret": "kept-secret"}},
-		{name: "the application is reused with a new secret when the release has none for it", listed: "[" + nullifyApp + "]", token: "env:TEST_OKTA_TOKEN",
+		{name: "the application is reused with a new secret when the release has none for it", listed: "[" + nullifyApp + "]", secrets: `[{"id":"ocs0"}]`, token: "env:TEST_OKTA_TOKEN",
 			clientID: "0oaother", existing: map[string][]byte{"client-secret": []byte("other-secret")},
 			wantWrites: []string{"/api/v1/apps/0oa1/credentials/secrets"}, wantClientID: "0oaclient", wantKnown: map[string]string{"client-secret": "rotated-secret"}},
+		{name: "an application with two client secrets gets no third", listed: "[" + nullifyApp + "]", secrets: `[{"id":"ocs0"},{"id":"ocs1"}]`, token: "env:TEST_OKTA_TOKEN",
+			clientID: "0oaother", existing: map[string][]byte{"client-secret": []byte("other-secret")}, wantErr: ErrInvalidOption},
 		{name: "two applications of the name", listed: "[" + nullifyApp + "," + strings.Replace(nullifyApp, "0oa1", "0oa2", 1) + "]", token: "env:TEST_OKTA_TOKEN", wantErr: ErrInvalidOption},
 		{name: "Okta refuses the token", refuse: true, token: "env:TEST_OKTA_TOKEN", wantErr: ErrInvalidOption},
 		{name: "a plain API token", listed: "[]", token: "okta-token", wantErr: ErrInvalidOption},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fake := &fakeOkta{listed: tt.listed, refuse: tt.refuse}
+			fake := &fakeOkta{listed: tt.listed, secrets: tt.secrets, refuse: tt.refuse}
 			server := httptest.NewServer(fake)
 			t.Cleanup(server.Close)
 			stderr := &bytes.Buffer{}
@@ -359,7 +367,9 @@ func TestOktaCreatesTheNullifyApplication(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.SetErr(&bytes.Buffer{})
 
-	require.NoError(t, oktaEnsureApp(t.Context(), cmd, server.Client(), server.URL, "https://nullify.example.com/api", &integrationOptions{oktaToken: "env:TEST_OKTA_TOKEN"}))
+	err := oktaEnsureApp(t.Context(), cmd, server.Client(), server.URL, "https://nullify.example.com/api", &integrationOptions{oktaToken: "env:TEST_OKTA_TOKEN"})
+
+	require.ErrorIs(t, err, nil)
 
 	require.Equal(t, oktaJSON(t, oktaAppRequest("https://nullify.example.com/api")), fake.created)
 }
@@ -436,7 +446,7 @@ func TestEntraPreviewWithAzRendersOnlyTheRoute(t *testing.T) {
 	spec := specNamed(ssoSpecs, "entra")
 	o := &integrationOptions{useAz: true, adminGroup: "g"}
 	plan, err := entraPlan(testIntegrationEnv("oidc"), o)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, nil)
 	values := map[string]any{}
 	addPlanValues(values, spec, plan, o, oidcSecret)
 
@@ -445,6 +455,66 @@ func TestEntraPreviewWithAzRendersOnlyTheRoute(t *testing.T) {
 	require.Equal(t, "https://login.microsoftonline.com/<from --tenant-id>/v2.0", preview.Values["identity.issuerURL"])
 	require.Equal(t, "<from --client-id>", preview.Values["identity.clientId"])
 	require.Empty(t, previewValues(values, spec, o))
+}
+
+func TestAzEnsureApp(t *testing.T) {
+	const (
+		exact  = "az ad app list --filter displayName eq 'Nullify' --query [].appId --output tsv"
+		create = "az ad app create --display-name Nullify --sign-in-audience AzureADMyOrg --query appId --output tsv --web-redirect-uris https://nullify.example.com/callback"
+		update = "az ad app update --id app-1 --web-redirect-uris https://nullify.example.com/callback"
+		reset  = "az ad app credential reset --id %s --append --display-name nullify --years 1 --query password --output tsv"
+		spList = "az ad sp list --filter appId eq '%s' --query [].id --output tsv"
+	)
+	for _, tc := range []struct {
+		name      string
+		appName   string
+		clientID  string
+		secret    string
+		found     string
+		prefixed  string
+		principal string
+		wantApp   azApp
+		wantCalls []string
+		wantErr   error
+	}{
+		{name: "no application makes one with a service principal and a secret", appName: "Nullify",
+			wantApp:   azApp{id: "app-new", secret: "new-secret"},
+			wantCalls: []string{exact, create, fmt.Sprintf(spList, "app-new"), "az ad sp create --id app-new --query id --output tsv", fmt.Sprintf(reset, "app-new")}},
+		{name: "an application whose name only starts with the name is not used", appName: "Nullify", prefixed: "app-bot",
+			wantApp:   azApp{id: "app-new", secret: "new-secret"},
+			wantCalls: []string{exact, create, fmt.Sprintf(spList, "app-new"), "az ad sp create --id app-new --query id --output tsv", fmt.Sprintf(reset, "app-new")}},
+		{name: "one application of the name gets the settings and a new secret", appName: "Nullify", found: "app-1", principal: "sp-1",
+			wantApp:   azApp{id: "app-1", secret: "new-secret", reused: true},
+			wantCalls: []string{exact, update, fmt.Sprintf(spList, "app-1"), fmt.Sprintf(reset, "app-1")}},
+		{name: "the application of the release keeps the secret of the release", appName: "Nullify", found: "app-1", principal: "sp-1", clientID: "app-1", secret: "kept",
+			wantApp:   azApp{id: "app-1", secret: "kept", reused: true},
+			wantCalls: []string{exact, update, fmt.Sprintf(spList, "app-1")}},
+		{name: "two applications of the name are refused", appName: "Nullify", found: "app-1\napp-2",
+			wantCalls: []string{exact}, wantErr: ErrInvalidOption},
+		{name: "a quote in the name is escaped in the filter", appName: "Nullify's", found: "app-1\napp-2",
+			wantCalls: []string{"az ad app list --filter displayName eq 'Nullify''s' --query [].appId --output tsv"}, wantErr: ErrInvalidOption},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := fakeTools(t, []response{
+				{match: "az ad app list --filter*", out: tc.found},
+				{match: "az ad app list --display-name*", out: tc.prefixed},
+				{match: "az ad app create*", out: "app-new"},
+				{match: "az ad app update*"},
+				{match: "az ad sp list*", out: tc.principal},
+				{match: "az ad sp create*", out: "sp-new"},
+				{match: "az ad app credential reset*", out: "new-secret"},
+			})
+			require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(calls), "az"), []byte(fakeTool), 0o700))
+
+			app, err := azEnsureApp(t.Context(), tc.appName, tc.clientID, []byte(tc.secret), "--web-redirect-uris", "https://nullify.example.com/callback")
+
+			require.ErrorIs(t, err, tc.wantErr)
+			app.expires = time.Time{}
+			require.Equal(t, tc.wantApp, app)
+			logged, _ := os.ReadFile(calls)
+			require.Equal(t, tc.wantCalls, strings.Split(strings.TrimSpace(string(logged)), "\n"))
+		})
+	}
 }
 
 func TestRotationText(t *testing.T) {
@@ -471,6 +541,56 @@ func TestSecretSnapshotRestorePatch(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, tt.snapshot.restorePatch())
+		})
+	}
+}
+
+func TestWriteSecretKeys(t *testing.T) {
+	const (
+		getSlack    = "kubectl --namespace nullify get secret nullify-slack --ignore-not-found -o json"
+		getLinear   = "kubectl --namespace nullify get secret nullify-linear --ignore-not-found -o json"
+		patchSlack  = "kubectl --namespace nullify patch secret nullify-slack --type merge --patch-file <file>"
+		createNew   = "kubectl --namespace nullify create -f -"
+		deleteNew   = "kubectl --namespace nullify delete secret nullify-linear --ignore-not-found"
+		slackSecret = `{"metadata":{"name":"nullify-slack"},"data":{"client-secret":"b2xk"}}`
+	)
+	writes := []secretWrite{
+		{name: "nullify-slack", data: map[string][]byte{"client-secret": []byte("new")}},
+		{name: "nullify-linear", data: map[string][]byte{"client-secret": []byte("new")}},
+	}
+	for _, tc := range []struct {
+		name       string
+		createExit int
+		deleteExit int
+		wantCalls  []string
+		wantText   string
+		wantErr    error
+	}{
+		{name: "every Secret is written",
+			wantCalls: []string{getSlack, getLinear, getSlack, patchSlack, getLinear, createNew}},
+		{name: "a failed write gives the written Secrets their earlier keys", createExit: 1,
+			wantCalls: []string{getSlack, getLinear, getSlack, patchSlack, getLinear, createNew, patchSlack, deleteNew},
+			wantText:  "Secret nullify-slack, nullify-linear has its earlier keys again.", wantErr: ErrCommand},
+		{name: "a failed restore says which Secret keeps the new keys", createExit: 1, deleteExit: 1,
+			wantCalls: []string{getSlack, getLinear, getSlack, patchSlack, getLinear, createNew, patchSlack, deleteNew},
+			wantText:  "the new keys stay in Secret nullify-linear", wantErr: ErrCommand},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := fakeTools(t, []response{
+				{match: "kubectl*get secret nullify-slack*", out: slackSecret},
+				{match: "kubectl*get secret nullify-linear*"},
+				{match: "kubectl*patch secret*"},
+				{match: "kubectl*create -f -", exit: tc.createExit},
+				{match: "kubectl*delete secret*", out: `secret "nullify-linear" deleted`, exit: tc.deleteExit},
+			})
+			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+
+			_, err := writeSecretKeys(t.Context(), k, writes)
+
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Contains(t, fmt.Sprint(err), tc.wantText)
+			logged, _ := os.ReadFile(calls)
+			require.Equal(t, tc.wantCalls, strings.Split(strings.TrimSpace(regexp.MustCompile(`--patch-file \S+`).ReplaceAllString(string(logged), "--patch-file <file>")), "\n"))
 		})
 	}
 }
@@ -511,7 +631,7 @@ func TestIntegrationPreview(t *testing.T) {
 				*o.answer(flag) = value
 			}
 			plan, err := spec.plan(testIntegrationEnv("dex"), o)
-			require.NoError(t, err)
+			require.ErrorIs(t, err, nil)
 			extra := maps.Clone(route)
 			addPlanValues(extra, spec, plan, o, "nullify-linear")
 			out := &bytes.Buffer{}
