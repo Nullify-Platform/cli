@@ -46,6 +46,13 @@ var GuestBackends = []string{AgentNullify, "claude-code"}
 // ErrGuestConfig means the guest environment or session file is not valid.
 var ErrGuestConfig = errors.New("invalid sandbox guest configuration")
 
+// ErrGuestDenied means Nullify refused the session of the guest.
+var ErrGuestDenied = errors.New("nullify refused the sandbox guest session")
+
+// guestEndCheck is how often a guest checks whether its session ended and
+// Nullify has every event of it.
+const guestEndCheck = time.Second
+
 // GuestStart is the session start request in the guest's session file.
 type GuestStart struct {
 	SessionID string            `json:"sessionId"`
@@ -182,10 +189,14 @@ func (g Guest) hostInfo() agentwire.HostInfo {
 }
 
 // RunGuest starts the session of a sandbox guest and reports it over the
-// guest's agent link until ctx ends. It reads no host token, login or model
-// key: the session relay adds every credential.
+// guest's agent link. It reads no host token, login or model key: the
+// session relay adds every credential. It returns once the session ended
+// and Nullify has every event, request and cancel of it, so the daemon
+// exits and the guest status route reports the exit. It returns when ctx
+// ends too.
 func (s *Server) RunGuest(ctx context.Context, g Guest, cdp agentlink.CDPLauncher) error {
-	if _, err := s.CreateSession(g.sessionRequest()); err != nil {
+	info, err := s.CreateSession(g.sessionRequest())
+	if err != nil {
 		return fmt.Errorf("start the guest session %s: %w", g.Start.SessionID, err)
 	}
 
@@ -200,5 +211,53 @@ func (s *Server) RunGuest(ctx context.Context, g Guest, cdp agentlink.CDPLaunche
 	})
 	s.SetChangeObserver(func(string) { link.Wake() })
 	defer s.SetChangeObserver(nil)
-	return link.Run(ctx)
+
+	linkCtx, stopLink := context.WithCancel(ctx)
+	defer stopLink()
+	linkDone := make(chan error, 1)
+	go func() { linkDone <- link.Run(linkCtx) }()
+
+	tick := time.NewTicker(guestEndCheck)
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-linkDone:
+			return err
+		case <-tick.C:
+		}
+		sess, err := s.lookupSession(info.ID)
+		if err != nil {
+			return fmt.Errorf("read the guest session %s: %w", g.Start.SessionID, err)
+		}
+		ended, err := guestEnded(sess)
+		if !ended {
+			continue
+		}
+		s.logf("guest session %s ended and Nullify has all of it; the daemon exits", g.Start.SessionID)
+		stopLink()
+		<-linkDone
+		return err
+	}
+}
+
+// guestEnded reports whether the session of a guest ended and Nullify has
+// every event, request and cancel of it. A session that Nullify refused
+// ends with ErrGuestDenied.
+func guestEnded(sess *managedSession) (bool, error) {
+	info := sess.journal.Info()
+	if info.LinkDenied != "" {
+		return true, fmt.Errorf("%w: %s", ErrGuestDenied, info.LinkDenied)
+	}
+	if isActiveStatus(info.Status) || sess.acp == nil {
+		return false, nil
+	}
+	if info.LinkAcked.Seq < int64(sess.acp.Info().LastSeq) || len(info.OutboundCancels) > 0 {
+		return false, nil
+	}
+	for _, r := range info.Requests {
+		if !r.LinkAcked {
+			return false, nil
+		}
+	}
+	return true, nil
 }

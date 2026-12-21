@@ -1,4 +1,4 @@
-// Copied from nullify hyperdrive/pkg/lib/agentwire at 490c462796f by make fetch-agentwire. DO NOT EDIT.
+// Copied from nullify hyperdrive/pkg/lib/agentwire at 90f20a8f304 by make fetch-agentwire. DO NOT EDIT.
 
 package agentwire
 

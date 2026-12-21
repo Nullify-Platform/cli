@@ -289,6 +289,7 @@ type fakeSource struct {
 	emit   func([]byte)
 	inputs []string
 	closed bool
+	opens  int
 }
 
 func (s *fakeSource) Input(_ agentwire.Actor, p []byte) error {
@@ -310,6 +311,7 @@ func (s *fakeSource) Open(_ context.Context, _ string, _ bool, emit func([]byte)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.emit = emit
+	s.opens++
 	emit([]byte("$ "))
 	return s, nil
 }

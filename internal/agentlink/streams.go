@@ -23,7 +23,11 @@ const (
 )
 
 const (
-	streamQueue       = 64
+	streamQueue = 64
+	// ptyFramesPerSec is Nullify's cap on terminal frames. The pump sends
+	// terminal output in batches at least 100 ms apart, so no second of
+	// Nullify's counter sees more.
+	ptyFramesPerSec   = 10
 	ptyFrameRawBytes  = 48 << 10
 	idleCheckInterval = 15 * time.Second
 	skippedNotice     = "\r\n[output skipped: the viewer fell behind]\r\n"
@@ -36,6 +40,10 @@ const (
 	rateLimitBase  = 250 * time.Millisecond
 	rateLimitCap   = 8 * time.Second
 	rateLimitReset = 10 * time.Second
+
+	// runsKept is how many streams the mux remembers the last run of, so a
+	// repeated stream.open does not start a run again.
+	runsKept = 1024
 )
 
 // streamMux runs the open streams of one connection.
@@ -43,6 +51,9 @@ type streamMux struct {
 	c       *conn
 	mu      sync.Mutex
 	streams map[string]*stream
+	// runs holds the last run of each stream, also after the run stopped.
+	runs     map[string]*streamRun
+	runOrder []string
 
 	// The backoff that rate_limited errors from Nullify set on every stream.
 	limitedAt   time.Time
@@ -50,8 +61,40 @@ type streamMux struct {
 	pausedUntil time.Time
 }
 
+// streamRun is the last run of a stream: its epoch, and the order of the
+// viewer input, which goes on across epochs because a viewer numbers its
+// frames per connection.
+type streamRun struct {
+	epoch int64
+	mu    sync.Mutex
+	input *inputOrder
+}
+
 func newStreamMux(c *conn) *streamMux {
-	return &streamMux{c: c, streams: map[string]*stream{}}
+	return &streamMux{c: c, streams: map[string]*stream{}, runs: map[string]*streamRun{}}
+}
+
+// claim records epoch as the run of a stream. It returns false when the
+// stream already has this run or a later one, and the live stream of an
+// earlier run, which the caller stops.
+func (m *streamMux) claim(id string, epoch int64) (bool, *stream) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	run := m.runs[id]
+	if run != nil && epoch <= run.epoch {
+		return false, nil
+	}
+	if run == nil {
+		run = &streamRun{input: newInputOrder()}
+		m.runs[id] = run
+		m.runOrder = append(m.runOrder, id)
+		if len(m.runOrder) > runsKept {
+			delete(m.runs, m.runOrder[0])
+			m.runOrder = m.runOrder[1:]
+		}
+	}
+	run.epoch = epoch
+	return true, m.streams[id]
 }
 
 // rateLimited backs every stream off after Nullify refused a frame over a
@@ -79,6 +122,7 @@ func (m *streamMux) pause(now time.Time) time.Duration {
 type stream struct {
 	mux         *streamMux
 	id          string
+	epoch       int64
 	local       string
 	kind        string
 	interactive bool
@@ -91,14 +135,26 @@ type stream struct {
 	once        sync.Once
 }
 
+// open starts the run of a stream that stream.open names. It starts each
+// controlId once: a repeat or an earlier epoch does nothing, and a later
+// epoch stops the run before it.
 func (m *streamMux) open(ctx context.Context, o agentwire.StreamOpen) {
+	fresh, prev := m.claim(o.StreamID, o.Epoch)
+	if !fresh {
+		m.c.l.logf("agent link: ignore stream.open %s: the stream already has this run or a later one", o.ControlID)
+		return
+	}
+	if prev != nil {
+		prev.halt()
+	}
+
 	if m.c.metadataOnly() {
-		m.closeFrame(ctx, o.StreamID, closeMetadataSync, 0)
+		m.closeFrame(ctx, o.StreamID, o.Epoch, closeMetadataSync, 0)
 		return
 	}
 	local := m.c.localOf(o.SessionID)
 	if local == "" {
-		m.closeFrame(ctx, o.StreamID, closeNotFound, 0)
+		m.closeFrame(ctx, o.StreamID, o.Epoch, closeNotFound, 0)
 		return
 	}
 	action := actStreamView
@@ -106,7 +162,7 @@ func (m *streamMux) open(ctx context.Context, o agentwire.StreamOpen) {
 		action = actStreamInput
 	}
 	if code := authorize(m.c.e, action, o.Actor); code != "" {
-		m.closeFrame(ctx, o.StreamID, closeUnauthorized, 0)
+		m.closeFrame(ctx, o.StreamID, o.Epoch, closeUnauthorized, 0)
 		return
 	}
 
@@ -117,25 +173,21 @@ func (m *streamMux) open(ctx context.Context, o agentwire.StreamOpen) {
 			count++
 		}
 	}
-	_, dup := m.streams[o.StreamID]
 	m.mu.Unlock()
-	if dup {
-		return
-	}
 	if count >= agentwire.MaxStreamsPerSession {
-		m.closeFrame(ctx, o.StreamID, closeTooMany, 0)
+		m.closeFrame(ctx, o.StreamID, o.Epoch, closeTooMany, 0)
 		return
 	}
 
 	sctx, cancel := context.WithCancel(ctx)
-	st := &stream{mux: m, id: o.StreamID, local: local, kind: o.Kind, interactive: o.Interactive, chunks: make(chan []byte, streamQueue), cancel: cancel}
+	st := &stream{mux: m, id: o.StreamID, epoch: o.Epoch, local: local, kind: o.Kind, interactive: o.Interactive, chunks: make(chan []byte, streamQueue), cancel: cancel}
 	st.touch()
 
 	src, err := m.source(sctx, local, o, st.emit)
 	if err != nil {
 		cancel()
 		m.c.l.logf("agent link: open %s stream %s: %v", o.Kind, o.StreamID, err)
-		m.closeFrame(ctx, o.StreamID, closeUnavailable, 0)
+		m.closeFrame(ctx, o.StreamID, o.Epoch, closeUnavailable, 0)
 		return
 	}
 	st.src = src
@@ -170,37 +222,65 @@ func (m *streamMux) source(ctx context.Context, local string, o agentwire.Stream
 	}
 }
 
-// handle takes a viewer frame that Nullify relayed.
+// handle takes a viewer frame that Nullify relayed. It drops a frame of
+// another epoch than the run, and a duplicate or stale input or resize
+// frame of a sender.
 func (m *streamMux) handle(f agentwire.StreamFrame) {
 	m.mu.Lock()
 	st := m.streams[f.StreamID]
+	run := m.runs[f.StreamID]
 	m.mu.Unlock()
-	if st == nil {
+	if st == nil || run == nil {
+		return
+	}
+	if f.Epoch != st.epoch {
+		m.c.l.logf("agent link: drop %s frame of stream %s at epoch %d: the run is at epoch %d", f.Type, f.StreamID, f.Epoch, st.epoch)
 		return
 	}
 	switch f.Type {
 	case agentwire.StreamFrameClose:
 		m.c.l.logf("agent link: Nullify closed stream %s: %s", f.StreamID, f.Reason)
-		st.stop(closeByViewer)
-	case agentwire.StreamFrameInput, agentwire.StreamFrameResize:
-		actor := agentwire.Actor{}
-		if f.Actor != nil {
-			actor = *f.Actor
-		}
-		if !st.interactive || authorize(m.c.e, actStreamInput, actor) != "" {
-			m.c.l.logf("agent link: refuse %s on view-only stream %s", f.Type, f.StreamID)
+		if f.Reason == agentwire.StreamCloseRateLimited {
+			st.halt()
 			return
 		}
-		st.touch()
-		var err error
-		if f.Type == agentwire.StreamFrameInput {
-			err = st.src.Input(actor, f.Data)
-		} else {
-			err = st.src.Resize(f.Cols, f.Rows)
+		st.stop(closeByViewer)
+	case agentwire.StreamFrameInput, agentwire.StreamFrameResize:
+		run.mu.Lock()
+		defer run.mu.Unlock()
+		if !run.input.take(f) {
+			m.c.l.logf("agent link: drop duplicate or stale %s frame %d from %s on stream %s", f.Type, f.Seq, senderOf(f), f.StreamID)
+			return
 		}
-		if err != nil {
-			m.c.l.logf("agent link: %s on stream %s: %v", f.Type, f.StreamID, err)
-		}
+		m.apply(f)
+	}
+}
+
+// apply gives an input or resize frame to the live run of its epoch.
+func (m *streamMux) apply(f agentwire.StreamFrame) {
+	m.mu.Lock()
+	st := m.streams[f.StreamID]
+	m.mu.Unlock()
+	if st == nil || st.epoch != f.Epoch {
+		return
+	}
+	actor := agentwire.Actor{}
+	if f.Actor != nil {
+		actor = *f.Actor
+	}
+	if !st.interactive || authorize(m.c.e, actStreamInput, actor) != "" {
+		m.c.l.logf("agent link: refuse %s on view-only stream %s", f.Type, f.StreamID)
+		return
+	}
+	st.touch()
+	var err error
+	if f.Type == agentwire.StreamFrameInput {
+		err = st.src.Input(actor, f.Data)
+	} else {
+		err = st.src.Resize(f.Cols, f.Rows)
+	}
+	if err != nil {
+		m.c.l.logf("agent link: %s on stream %s: %v", f.Type, f.StreamID, err)
 	}
 }
 
@@ -216,10 +296,10 @@ func (m *streamMux) closeAll() {
 	}
 }
 
-// closeFrame closes a stream on Nullify. seq is the seq of the last data
-// frame of the stream, or 0 when it sent none.
-func (m *streamMux) closeFrame(ctx context.Context, id, reason string, seq int64) {
-	raw, err := encodeFrame(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: id, Seq: seq, Reason: reason})
+// closeFrame closes the run epoch of a stream on Nullify. seq is the seq of
+// the last data frame of the run, or 0 when it sent none.
+func (m *streamMux) closeFrame(ctx context.Context, id string, epoch int64, reason string, seq int64) {
+	raw, err := encodeFrame(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: id, Epoch: epoch, Seq: seq, Reason: reason})
 	if err != nil {
 		return
 	}
@@ -243,12 +323,13 @@ func (st *stream) emit(p []byte) {
 	}
 }
 
-// framesPerSec is the frame rate of a stream kind: one less than Nullify's
-// cap, because a bucket with a burst of one frame can put one extra frame in
-// a one-second window.
+// framesPerSec is the frame rate of a stream kind. A terminal sends at most
+// ptyFramesPerSec frames, each a batch of the output of the last 100 ms. A
+// browser stream sends one less than Nullify's cap, because a bucket with a
+// burst of one frame can put one extra frame in a one-second window.
 func framesPerSec(kind string) int {
 	if kind == agentwire.StreamPTY {
-		return agentwire.MaxPTYFramesPerSec - 1
+		return ptyFramesPerSec
 	}
 	return agentwire.MaxCDPFramesPerSec - 1
 }
@@ -274,7 +355,7 @@ func (st *stream) pump(ctx context.Context) {
 		if !sleep(ctx, bytes.take(len(frame))) {
 			return
 		}
-		raw, err := encodeFrame(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameData, StreamID: st.id, Seq: st.seq.Load() + 1, Data: frame})
+		raw, err := encodeFrame(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameData, StreamID: st.id, Epoch: st.epoch, Seq: st.seq.Load() + 1, Data: frame})
 		if err != nil {
 			st.mux.c.l.logf("agent link: encode stream frame: %v", err)
 			continue
@@ -323,17 +404,35 @@ func (st *stream) watchIdle(ctx context.Context) {
 	}
 }
 
+// stop ends the run and closes it on Nullify.
 func (st *stream) stop(reason string) {
+	if st.end() {
+		st.mux.closeFrame(context.Background(), st.id, st.epoch, reason, st.seq.Load())
+	}
+}
+
+// halt ends the run and sends nothing more on it: Nullify refuses the
+// frames of the run, or a later run replaced it.
+func (st *stream) halt() {
+	st.end()
+}
+
+// end stops the run once and reports whether this call stopped it.
+func (st *stream) end() bool {
+	ended := false
 	st.once.Do(func() {
+		ended = true
 		st.cancel()
 		if st.src != nil {
 			st.src.Close()
 		}
 		st.mux.mu.Lock()
-		delete(st.mux.streams, st.id)
+		if st.mux.streams[st.id] == st {
+			delete(st.mux.streams, st.id)
+		}
 		st.mux.mu.Unlock()
-		st.mux.closeFrame(context.Background(), st.id, reason, st.seq.Load())
 	})
+	return ended
 }
 
 // bucket is a token bucket that fills at rate per second up to burst.

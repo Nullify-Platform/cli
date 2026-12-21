@@ -1,4 +1,4 @@
-// Copied from nullify hyperdrive/pkg/lib/agentwire at 490c462796f by make fetch-agentwire. DO NOT EDIT.
+// Copied from nullify hyperdrive/pkg/lib/agentwire at 90f20a8f304 by make fetch-agentwire. DO NOT EDIT.
 
 package agentwire
 
@@ -21,6 +21,11 @@ const (
 	TypeSessionStatus = "session.status"
 )
 
+// Message types a viewer sends to Nullify on a person's connection.
+const (
+	TypeStreamJoin = "stream.join"
+)
+
 // Message types Nullify sends to a host. hello.ok, session.opened,
 // session.denied, ack, request.ack, request.cancel.ack and error are replies on the
 // calling connection; the others are rows on the host's agent_host topic.
@@ -35,6 +40,7 @@ const (
 	TypeAnswer           = "answer"
 	TypeSessionStart     = "session.start"
 	TypeStreamOpen       = "stream.open"
+	TypeStreamJoined     = "stream.joined"
 	TypeError            = "error"
 )
 
@@ -553,9 +559,12 @@ func (a Ack) Validate() error {
 }
 
 // Actor is the user who caused a command, a session start, a stream or a
-// stream frame. Nullify sets it on every message it forwards to a host.
+// stream frame. Nullify sets it on every message it forwards to a host. On a
+// viewer's stream frame SenderID names the viewer connection, so the host
+// orders the frames of each sender by seq.
 type Actor struct {
-	UserID string `json:"userId"`
+	UserID   string `json:"userId"`
+	SenderID string `json:"senderId,omitempty"`
 }
 
 // Validate checks the user id.
@@ -693,13 +702,24 @@ func (s SessionStart) Validate() error {
 	return s.Origin.Validate()
 }
 
-// StreamOpen tells a host to start a viewer stream.
+// StreamOpen tells a host to start a run of a viewer stream. Epoch numbers
+// the run from 1; a re-open sends the same stream with the next epoch, and
+// the host restarts the stream at seq 1. ControlID is StreamOpenControlID of
+// the stream and epoch, so a host that gets a run twice starts it once.
 type StreamOpen struct {
 	SessionID string `json:"sessionId"`
 	StreamID  string `json:"streamId"`
+	Epoch     int64  `json:"epoch"`
+	ControlID string `json:"controlId"`
 	Open
 	Interactive bool  `json:"interactive"`
 	Actor       Actor `json:"actor"`
+}
+
+// StreamOpenControlID is the controlId of the stream.open of one run of a
+// stream.
+func StreamOpenControlID(streamID string, epoch int64) string {
+	return streamID + ":" + strconv.FormatInt(epoch, 10)
 }
 
 // MessageType returns TypeStreamOpen.
@@ -713,6 +733,12 @@ func (s StreamOpen) Validate() error {
 	if err := requireField("streamId", s.StreamID); err != nil {
 		return err
 	}
+	if s.Epoch < 1 {
+		return invalid("a stream.open needs an epoch of 1 or more")
+	}
+	if s.ControlID != StreamOpenControlID(s.StreamID, s.Epoch) {
+		return invalid("the controlId of a stream.open is <streamId>:<epoch>")
+	}
 	if s.Interactive && s.Kind == StreamPort {
 		return invalid("a port stream is view-only")
 	}
@@ -720,6 +746,46 @@ func (s StreamOpen) Validate() error {
 		return err
 	}
 	return s.Open.Validate()
+}
+
+// StreamJoin asks Nullify for a grant to view a stream. A viewer sends it to
+// join and again every StreamGrantRenewal while it views, and stops after it
+// gets a close frame of the stream. A join of a stream that its host stopped
+// for no viewer, for no activity or after a viewer close opens it again.
+type StreamJoin struct {
+	StreamID string `json:"streamId"`
+}
+
+// MessageType returns TypeStreamJoin.
+func (StreamJoin) MessageType() string { return TypeStreamJoin }
+
+// Validate checks the stream id.
+func (j StreamJoin) Validate() error {
+	return requireField("streamId", j.StreamID)
+}
+
+// StreamJoined grants a viewer the stream until ExpiresAt. Epoch is the
+// current run of the stream. MayInput reports whether the viewer may send
+// input and resize frames.
+type StreamJoined struct {
+	StreamID  string    `json:"streamId"`
+	Epoch     int64     `json:"epoch"`
+	MayInput  bool      `json:"mayInput"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+// MessageType returns TypeStreamJoined.
+func (StreamJoined) MessageType() string { return TypeStreamJoined }
+
+// Validate checks the stream, the epoch and the expiry.
+func (j StreamJoined) Validate() error {
+	if err := requireField("streamId", j.StreamID); err != nil {
+		return err
+	}
+	if j.Epoch < 1 || j.ExpiresAt.IsZero() {
+		return invalid("a stream.joined needs an epoch of 1 or more and expiresAt")
+	}
+	return nil
 }
 
 // Error refuses a message.
@@ -757,6 +823,8 @@ var newBody = map[string]func() Body{
 	TypeAnswer:           func() Body { return &Answer{} },
 	TypeSessionStart:     func() Body { return &SessionStart{} },
 	TypeStreamOpen:       func() Body { return &StreamOpen{} },
+	TypeStreamJoin:       func() Body { return &StreamJoin{} },
+	TypeStreamJoined:     func() Body { return &StreamJoined{} },
 	TypeError:            func() Body { return &Error{} },
 }
 

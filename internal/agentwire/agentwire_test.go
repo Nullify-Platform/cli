@@ -1,4 +1,4 @@
-// Copied from nullify hyperdrive/pkg/lib/agentwire at 490c462796f by make fetch-agentwire. DO NOT EDIT.
+// Copied from nullify hyperdrive/pkg/lib/agentwire at 90f20a8f304 by make fetch-agentwire. DO NOT EDIT.
 
 package agentwire
 
@@ -36,6 +36,8 @@ func TestGoldenMessagesRoundTrip(t *testing.T) {
 		{fixture: "answer", want: &Answer{}},
 		{fixture: "session.start", want: &SessionStart{}},
 		{fixture: "stream.open", want: &StreamOpen{}},
+		{fixture: "stream.join", want: &StreamJoin{}},
+		{fixture: "stream.joined", want: &StreamJoined{}},
 		{fixture: "error", want: &Error{}},
 	}
 
@@ -101,15 +103,19 @@ func TestDecodeEnvelopeRefusesBrokenMessages(t *testing.T) {
 		{name: "command without an actor", raw: `{"action":"agent","v":1,"type":"command","id":"` + id + `","body":{"sessionId":"s","controlId":"c","kind":"pause","actor":{"userId":""},"issuedAt":"2026-12-20T03:10:00Z"}}`, wantErr: ErrInvalidMessage},
 		{name: "command without issuedAt", raw: `{"action":"agent","v":1,"type":"command","id":"` + id + `","body":{"sessionId":"s","controlId":"c","kind":"pause","actor":{"userId":"u"}}}`, wantErr: ErrInvalidMessage},
 		{name: "session start without an actor", raw: `{"action":"agent","v":1,"type":"session.start","id":"` + id + `","body":{"sessionId":"s","backend":"codex","mode":"coding","prompt":"p","tokenSource":"customer","origin":{"kind":"api"}}}`, wantErr: ErrInvalidMessage},
-		{name: "stream open without an actor", raw: `{"action":"agent","v":1,"type":"stream.open","id":"` + id + `","body":{"sessionId":"s","streamId":"x","kind":"pty","interactive":true}}`, wantErr: ErrInvalidMessage},
+		{name: "stream open without an actor", raw: `{"action":"agent","v":1,"type":"stream.open","id":"` + id + `","body":{"sessionId":"s","streamId":"x","epoch":1,"controlId":"x:1","kind":"pty","interactive":true}}`, wantErr: ErrInvalidMessage},
 		{name: "hello.ok without a sync level", raw: `{"action":"agent","v":1,"type":"hello.ok","id":"` + id + `","body":{"hostId":"h","sessions":[],"serverTime":"2026-12-20T03:10:00Z","limits":{}}}`, wantErr: ErrInvalidMessage},
 		{name: "local answer cancel without via", raw: `{"action":"agent","v":1,"type":"request.cancel","id":"` + id + `","sessionId":"s","body":{"requestId":"r","reason":"answered_locally"}}`, wantErr: ErrInvalidMessage},
 		{name: "cancel with an unknown reason", raw: `{"action":"agent","v":1,"type":"request.cancel","id":"` + id + `","sessionId":"s","body":{"requestId":"r","reason":"bored"}}`, wantErr: ErrInvalidMessage},
 		{name: "cancel ack without a request", raw: `{"action":"agent","v":1,"type":"request.cancel.ack","id":"` + id + `","body":{"sessionId":"s"}}`, wantErr: ErrInvalidMessage},
 		{name: "valid not needed cancel", raw: `{"action":"agent","v":1,"type":"request.cancel","id":"` + id + `","sessionId":"s","body":{"requestId":"r","reason":"not_needed"}}`, wantErr: nil},
 		{name: "answer from an unknown client", raw: `{"action":"agent","v":1,"type":"answer","id":"` + id + `","body":{"sessionId":"s","requestId":"r","actionItemId":"a","answer":{"optionId":"x"},"by":"u","via":"fax"}}`, wantErr: ErrInvalidMessage},
-		{name: "interactive port stream", raw: `{"action":"agent","v":1,"type":"stream.open","id":"` + id + `","body":{"sessionId":"s","streamId":"x","kind":"port","target":"3000","interactive":true,"actor":{"userId":"u"}}}`, wantErr: ErrInvalidMessage},
-		{name: "port stream on port 0", raw: `{"action":"agent","v":1,"type":"stream.open","id":"` + id + `","body":{"sessionId":"s","streamId":"x","kind":"port","target":"0","interactive":false,"actor":{"userId":"u"}}}`, wantErr: ErrInvalidMessage},
+		{name: "interactive port stream", raw: `{"action":"agent","v":1,"type":"stream.open","id":"` + id + `","body":{"sessionId":"s","streamId":"x","epoch":1,"controlId":"x:1","kind":"port","target":"3000","interactive":true,"actor":{"userId":"u"}}}`, wantErr: ErrInvalidMessage},
+		{name: "port stream on port 0", raw: `{"action":"agent","v":1,"type":"stream.open","id":"` + id + `","body":{"sessionId":"s","streamId":"x","epoch":1,"controlId":"x:1","kind":"port","target":"0","interactive":false,"actor":{"userId":"u"}}}`, wantErr: ErrInvalidMessage},
+		{name: "stream open without an epoch", raw: `{"action":"agent","v":1,"type":"stream.open","id":"` + id + `","body":{"sessionId":"s","streamId":"x","controlId":"x:0","kind":"pty","interactive":true,"actor":{"userId":"u"}}}`, wantErr: ErrInvalidMessage},
+		{name: "stream open whose controlId names another epoch", raw: `{"action":"agent","v":1,"type":"stream.open","id":"` + id + `","body":{"sessionId":"s","streamId":"x","epoch":2,"controlId":"x:1","kind":"pty","interactive":true,"actor":{"userId":"u"}}}`, wantErr: ErrInvalidMessage},
+		{name: "stream join without a stream", raw: `{"action":"agent","v":1,"type":"stream.join","id":"` + id + `","body":{}}`, wantErr: ErrInvalidMessage},
+		{name: "stream joined without an expiry", raw: `{"action":"agent","v":1,"type":"stream.joined","id":"` + id + `","body":{"streamId":"x","epoch":1,"mayInput":false}}`, wantErr: ErrInvalidMessage},
 		{name: "session open with an unknown origin", raw: `{"action":"agent","v":1,"type":"session.open","id":"` + id + `","body":{"localId":"l","backend":"codex","mode":"coding","tokenSource":"customer","origin":{"kind":"email"}}}`, wantErr: ErrInvalidMessage},
 		{name: "message over the size limit", raw: `{"action":"agent","v":1,"type":"error","id":"` + id + `","body":{"code":"x","message":"` + strings.Repeat("a", MaxMessageBytes) + `"}}`, wantErr: ErrTooLarge},
 		{name: "valid heartbeat", raw: `{"action":"agent","v":1,"type":"heartbeat","id":"` + id + `","body":{"sessions":[{"sessionId":"s","status":"running"}]}}`, wantErr: nil},
@@ -130,11 +136,17 @@ func TestDecodeStreamFrameRefusesBrokenFrames(t *testing.T) {
 		wantErr error
 	}{
 		{name: "unknown frame type", raw: `{"action":"stream","type":"seek","streamId":"x"}`, wantErr: ErrUnknownType},
+		{name: "a join frame, which stream.join replaced", raw: `{"action":"stream","type":"join","streamId":"x"}`, wantErr: ErrUnknownType},
 		{name: "data frame without data", raw: `{"action":"stream","type":"data","streamId":"x","seq":1}`, wantErr: ErrInvalidMessage},
-		{name: "resize without rows", raw: `{"action":"stream","type":"resize","streamId":"x","cols":80}`, wantErr: ErrInvalidMessage},
-		{name: "frame without a stream", raw: `{"action":"stream","type":"join"}`, wantErr: ErrInvalidMessage},
-		{name: "viewer frame with an empty actor", raw: `{"action":"stream","type":"input","streamId":"x","data":"bHMK","actor":{"userId":""}}`, wantErr: ErrInvalidMessage},
-		{name: "valid join", raw: `{"action":"stream","type":"join","streamId":"x"}`, wantErr: nil},
+		{name: "data frame without a seq", raw: `{"action":"stream","type":"data","streamId":"x","epoch":1,"data":"bHMK"}`, wantErr: ErrInvalidMessage},
+		{name: "input frame without a seq", raw: `{"action":"stream","type":"input","streamId":"x","data":"bHMK"}`, wantErr: ErrInvalidMessage},
+		{name: "resize frame without a seq", raw: `{"action":"stream","type":"resize","streamId":"x","cols":80,"rows":24}`, wantErr: ErrInvalidMessage},
+		{name: "resize without rows", raw: `{"action":"stream","type":"resize","streamId":"x","seq":1,"cols":80}`, wantErr: ErrInvalidMessage},
+		{name: "frame without a stream", raw: `{"action":"stream","type":"close"}`, wantErr: ErrInvalidMessage},
+		{name: "frame with a negative epoch", raw: `{"action":"stream","type":"close","streamId":"x","epoch":-1}`, wantErr: ErrInvalidMessage},
+		{name: "viewer frame with an empty actor", raw: `{"action":"stream","type":"input","streamId":"x","seq":1,"data":"bHMK","actor":{"userId":""}}`, wantErr: ErrInvalidMessage},
+		{name: "valid input", raw: `{"action":"stream","type":"input","streamId":"x","seq":1,"data":"bHMK"}`, wantErr: nil},
+		{name: "valid close", raw: `{"action":"stream","type":"close","streamId":"x","epoch":1,"seq":4,"reason":"idle"}`, wantErr: nil},
 	}
 
 	for _, tt := range tests {

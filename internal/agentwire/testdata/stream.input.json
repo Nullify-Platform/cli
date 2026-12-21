@@ -2,8 +2,11 @@
   "action": "stream",
   "type": "input",
   "streamId": "01JFQ41111111111111111STRM",
+  "epoch": 2,
+  "seq": 3,
   "data": "bHMK",
   "actor": {
-    "userId": "user-42"
+    "userId": "user-42",
+    "senderId": "Lz8nVdXhoAMCJfQ="
   }
 }

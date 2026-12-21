@@ -100,6 +100,8 @@ type guestRelay struct {
 	subscribe map[string]any
 	types     []string
 	hello     chan agentwire.Hello
+	// ackEvents makes the relay ack every events batch.
+	ackEvents bool
 }
 
 func (f *guestRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -134,6 +136,12 @@ func (f *guestRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.types = append(f.types, env.Type)
 		f.mu.Unlock()
+		if events, ok := body.(*agentwire.Events); ok && f.ackEvents && len(events.Items) > 0 {
+			ack, _ := agentwire.NewEnvelope(ulid.Make().String(), env.SessionID, agentwire.Ack{SessionID: env.SessionID, Epoch: events.Epoch, Seq: events.Items[len(events.Items)-1].Seq})
+			encoded, _ := ack.Encode()
+			_ = ws.Write(ctx, websocket.MessageText, encoded)
+			continue
+		}
 		hello, ok := body.(*agentwire.Hello)
 		if !ok {
 			continue
@@ -229,6 +237,59 @@ func TestGuestDaemonReadsAndSendsNoCredential(t *testing.T) {
 	still, err := os.ReadFile(filepath.Join(home, ".nullify"))
 	require.NoError(t, err)
 	require.Equal(t, "not a folder", string(still))
+}
+
+// TestGuestDaemonExitsOnceNullifyHasTheEndedSession runs a guest session
+// whose agent exits at once. The daemon must exit after Nullify acked every
+// event of the session, so the guest status route reports the exit, and
+// must keep running while events wait for an ack.
+func TestGuestDaemonExitsOnceNullifyHasTheEndedSession(t *testing.T) {
+	tests := []struct {
+		name       string
+		ackEvents  bool
+		wantReturn bool
+	}{
+		{name: "Nullify acks every event", ackEvents: true, wantReturn: true},
+		{name: "Nullify acks no event", ackEvents: false, wantReturn: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			bin := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexit 0\n"), 0o700))
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+			relay := &guestRelay{hello: make(chan agentwire.Hello, 8), ackEvents: tc.ackEvents}
+			srv := httptest.NewServer(relay)
+			t.Cleanup(srv.Close)
+			fixture, err := os.ReadFile(filepath.Join("testdata", "guest", "session.json"))
+			require.NoError(t, err)
+			g, err := LoadGuest(guestEnviron(t, string(fixture), map[string]string{
+				GuestLinkURLEnv: "ws" + strings.TrimPrefix(srv.URL, "http") + "/broadcast",
+			}))
+			require.NoError(t, err)
+
+			daemon, err := NewServer(ServerOptions{BaseDir: shortTempDir(t)})
+			require.NoError(t, err)
+			require.NoError(t, daemon.Start())
+			t.Cleanup(func() { _ = daemon.Stop() })
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+			done := make(chan error, 1)
+			go func() { done <- daemon.RunGuest(ctx, g, nil) }()
+
+			var returned bool
+			var runErr error
+			select {
+			case runErr = <-done:
+				returned = true
+			case <-time.After(8 * time.Second):
+			}
+
+			require.Equal(t, tc.wantReturn, returned)
+			require.NoError(t, runErr)
+		})
+	}
 }
 
 func names(entries []os.DirEntry) []string {

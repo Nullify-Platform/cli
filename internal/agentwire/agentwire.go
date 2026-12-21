@@ -1,4 +1,4 @@
-// Copied from nullify hyperdrive/pkg/lib/agentwire at 490c462796f by make fetch-agentwire. DO NOT EDIT.
+// Copied from nullify hyperdrive/pkg/lib/agentwire at 90f20a8f304 by make fetch-agentwire. DO NOT EDIT.
 
 // Package agentwire holds the wire types of the Nullify agent link: the
 // messages a host (a CLI daemon on a laptop or server, or a sandbox relay)
@@ -52,6 +52,11 @@ const (
 	HostOnlineWindow       = 90 * time.Second
 	LinkTokenLifetime      = 10 * time.Minute
 	RevocationCheckMaxTime = 30 * time.Second
+	// StreamGrantLifetime is how long a stream.joined grant lasts.
+	StreamGrantLifetime = 60 * time.Second
+	// StreamGrantRenewal is how often a viewer sends stream.join again while
+	// it views a stream.
+	StreamGrantRenewal = 30 * time.Second
 )
 
 // Host kinds. A sandbox is a Nullify microVM or Kubernetes sandbox, nullify is

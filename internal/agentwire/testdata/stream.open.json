@@ -6,6 +6,8 @@
   "body": {
     "sessionId": "01JFQ3Y0A1B2C3D4E5F6G7H8J9",
     "streamId": "01JFQ41111111111111111STRM",
+    "epoch": 2,
+    "controlId": "01JFQ41111111111111111STRM:2",
     "kind": "port",
     "target": "3000",
     "interactive": false,

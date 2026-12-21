@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"strconv"
 	"testing"
 	"time"
 
@@ -22,12 +23,12 @@ func TestLinkOpensStreamsWithinTheRules(t *testing.T) {
 		wantType  string
 		wantClose string
 	}{
-		{name: "owner opens an interactive terminal", sync: agentwire.SyncFull, open: agentwire.StreamOpen{StreamID: "s1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Interactive: true, Actor: owner}, wantType: agentwire.StreamFrameData},
-		{name: "admin views the terminal", sync: agentwire.SyncFull, open: agentwire.StreamOpen{StreamID: "s1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Actor: admin}, wantType: agentwire.StreamFrameData},
-		{name: "admin may not type in the terminal of a laptop", sync: agentwire.SyncFull, open: agentwire.StreamOpen{StreamID: "s1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Interactive: true, Actor: admin}, wantType: agentwire.StreamFrameClose, wantClose: closeUnauthorized},
-		{name: "metadata sync sends no terminal", sync: agentwire.SyncMetadata, open: agentwire.StreamOpen{StreamID: "s1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Actor: owner}, wantType: agentwire.StreamFrameClose, wantClose: closeMetadataSync},
-		{name: "unknown session", sync: agentwire.SyncFull, open: agentwire.StreamOpen{StreamID: "s1", SessionID: "remote-9", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Actor: owner}, wantType: agentwire.StreamFrameClose, wantClose: closeNotFound},
-		{name: "browser stream on a host with no browser", sync: agentwire.SyncFull, open: agentwire.StreamOpen{StreamID: "s1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamCDP, Target: "http://localhost:3000"}, Actor: owner}, wantType: agentwire.StreamFrameClose, wantClose: closeUnavailable},
+		{name: "owner opens an interactive terminal", sync: agentwire.SyncFull, open: agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Interactive: true, Actor: owner}, wantType: agentwire.StreamFrameData},
+		{name: "admin views the terminal", sync: agentwire.SyncFull, open: agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Actor: admin}, wantType: agentwire.StreamFrameData},
+		{name: "admin may not type in the terminal of a laptop", sync: agentwire.SyncFull, open: agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Interactive: true, Actor: admin}, wantType: agentwire.StreamFrameClose, wantClose: closeUnauthorized},
+		{name: "metadata sync sends no terminal", sync: agentwire.SyncMetadata, open: agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Actor: owner}, wantType: agentwire.StreamFrameClose, wantClose: closeMetadataSync},
+		{name: "unknown session", sync: agentwire.SyncFull, open: agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-9", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Actor: owner}, wantType: agentwire.StreamFrameClose, wantClose: closeNotFound},
+		{name: "browser stream on a host with no browser", sync: agentwire.SyncFull, open: agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamCDP, Target: "http://localhost:3000"}, Actor: owner}, wantType: agentwire.StreamFrameClose, wantClose: closeUnavailable},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -68,15 +69,15 @@ func TestLinkPassesTerminalInputOnlyFromAnInteractiveViewer(t *testing.T) {
 			f.waitFor(agentwire.TypeHello, 1)
 			<-f.connCh
 			owner := agentwire.Actor{UserID: "user-owner"}
-			f.push(agentwire.TypeStreamOpen, "row-1", agentwire.StreamOpen{StreamID: "s1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Interactive: tc.interactive, Actor: owner})
+			f.push(agentwire.TypeStreamOpen, "row-1", agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Interactive: tc.interactive, Actor: owner})
 			require.Eventually(t, func() bool {
 				local.pty.mu.Lock()
 				defer local.pty.mu.Unlock()
 				return local.pty.emit != nil
 			}, 5*time.Second, 5*time.Millisecond)
 
-			f.viewer(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameInput, StreamID: "s1", Seq: 1, Data: []byte("ls\r"), Actor: &owner})
-			f.viewer(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: "s1"})
+			f.viewer(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameInput, StreamID: "s1", Epoch: 1, Seq: 1, Data: []byte("ls\r"), Actor: &owner})
+			f.viewer(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: "s1", Epoch: 1})
 			require.Equal(t, closeByViewer, f.nextClose().Reason)
 
 			local.pty.mu.Lock()
@@ -99,10 +100,10 @@ func TestLinkRefusesAFifthStreamOfASession(t *testing.T) {
 
 	viewer := agentwire.Actor{UserID: "user-ops"}
 	for _, id := range []string{"s1", "s2", "s3", "s4", "s5"} {
-		f.push(agentwire.TypeStreamOpen, "row-"+id, agentwire.StreamOpen{StreamID: id, SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPort, Target: "3000"}, Actor: viewer})
+		f.push(agentwire.TypeStreamOpen, "row-"+id, agentwire.StreamOpen{StreamID: id, Epoch: 1, ControlID: agentwire.StreamOpenControlID(id, 1), SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPort, Target: "3000"}, Actor: viewer})
 	}
 	got := f.nextClose()
-	require.Equal(t, agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: "s5", Reason: closeTooMany}, got)
+	require.Equal(t, agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: "s5", Epoch: 1, Reason: closeTooMany}, got)
 }
 
 func TestScreencastKeepsFramesWithinTheCaps(t *testing.T) {
@@ -175,15 +176,15 @@ func TestLinkPacesStreamFramesUnderTheCaps(t *testing.T) {
 		wantMax int
 	}{
 		{
-			name:    "terminal at most 60 frames a second",
-			open:    agentwire.StreamOpen{StreamID: "s1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Actor: agentwire.Actor{UserID: "user-ops"}},
+			name:    "terminal at most 10 frames a second",
+			open:    agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Actor: agentwire.Actor{UserID: "user-ops"}},
 			source:  func(local *fakeLocal, _ *fakeSource) *fakeSource { return local.pty },
-			wantMin: 30,
-			wantMax: agentwire.MaxPTYFramesPerSec,
+			wantMin: 5,
+			wantMax: 10,
 		},
 		{
 			name:    "port preview at most 5 frames a second",
-			open:    agentwire.StreamOpen{StreamID: "s1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPort, Target: "3000"}, Actor: agentwire.Actor{UserID: "user-ops"}},
+			open:    agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPort, Target: "3000"}, Actor: agentwire.Actor{UserID: "user-ops"}},
 			source:  func(_ *fakeLocal, browser *fakeSource) *fakeSource { return browser },
 			wantMin: 3,
 			wantMax: agentwire.MaxCDPFramesPerSec,
@@ -230,7 +231,7 @@ func TestLinkStopsAStreamThatNullifyClosesAndRestartsItAtSeqOne(t *testing.T) {
 			startLink(t, f, local, testEnrolment(KindServer, ""), Config{SyncLevel: agentwire.SyncFull})
 			f.waitFor(agentwire.TypeHello, 1)
 			<-f.connCh
-			open := agentwire.StreamOpen{StreamID: "s1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Actor: agentwire.Actor{UserID: "user-ops"}}
+			open := agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Actor: agentwire.Actor{UserID: "user-ops"}}
 
 			f.push(agentwire.TypeStreamOpen, "row-1", open)
 			first := []agentwire.StreamFrame{f.nextStream()}
@@ -242,14 +243,18 @@ func TestLinkStopsAStreamThatNullifyClosesAndRestartsItAtSeqOne(t *testing.T) {
 				emit([]byte(line))
 				first = append(first, f.nextStream())
 			}
-			f.viewer(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: "s1", Reason: tc.reason})
+			f.viewer(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: "s1", Epoch: 1, Reason: tc.reason})
 			closed := f.nextClose()
 
-			f.push(agentwire.TypeStreamOpen, "row-2", open)
+			reopen := open
+			reopen.Epoch, reopen.ControlID = 2, "s1:2"
+			f.push(agentwire.TypeStreamOpen, "row-2", reopen)
 			again := f.nextStream()
 
 			require.Equal(t, []int64{1, 2, 3}, []int64{first[0].Seq, first[1].Seq, first[2].Seq})
-			require.Equal(t, agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: "s1", Seq: 3, Reason: agentwire.StreamCloseByViewer}, closed)
+			require.Equal(t, agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: "s1", Epoch: 1, Seq: 3, Reason: agentwire.StreamCloseByViewer}, closed)
+			require.Equal(t, []int64{1, 1}, []int64{first[0].Epoch, first[2].Epoch})
+			require.Equal(t, int64(2), again.Epoch)
 			require.Equal(t, int64(1), again.Seq)
 			require.Equal(t, agentwire.StreamFrameData, again.Type)
 		})
@@ -292,7 +297,7 @@ func TestLinkHoldsStreamFramesAfterARateLimitError(t *testing.T) {
 	f.waitFor(agentwire.TypeHello, 1)
 	<-f.connCh
 
-	f.push(agentwire.TypeStreamOpen, "row-1", agentwire.StreamOpen{StreamID: "s1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Actor: agentwire.Actor{UserID: "user-ops"}})
+	f.push(agentwire.TypeStreamOpen, "row-1", agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Actor: agentwire.Actor{UserID: "user-ops"}})
 	f.nextStream()
 	f.refuse(agentwire.ErrorCodeRateLimited)
 	time.Sleep(20 * time.Millisecond)
@@ -300,4 +305,167 @@ func TestLinkHoldsStreamFramesAfterARateLimitError(t *testing.T) {
 
 	require.Empty(t, f.dataFrames(150*time.Millisecond))
 	require.NotEmpty(t, f.dataFrames(500*time.Millisecond))
+}
+
+// linkWithTerminal starts a link with one running session and returns the
+// fake Nullify and the session's terminal.
+func linkWithTerminal(t *testing.T) (*fakeNullify, *fakeLocal) {
+	t.Helper()
+	f := newFakeNullify(t)
+	f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
+		return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
+	}
+	local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
+	startLink(t, f, local, testEnrolment(KindLaptop, "user-owner"), Config{SyncLevel: agentwire.SyncFull})
+	f.waitFor(agentwire.TypeHello, 1)
+	<-f.connCh
+	return f, local
+}
+
+func ptyOpen(epoch int64) agentwire.StreamOpen {
+	return agentwire.StreamOpen{StreamID: "s1", Epoch: epoch, ControlID: agentwire.StreamOpenControlID("s1", epoch), SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Interactive: true, Actor: agentwire.Actor{UserID: "user-owner"}}
+}
+
+func TestLinkStartsEachStreamRunOncePerControlID(t *testing.T) {
+	tests := []struct {
+		name       string
+		epochs     []int64
+		wantOpens  int
+		wantFrames []agentwire.StreamFrame
+	}{
+		{
+			name:       "a repeated stream.open starts one run",
+			epochs:     []int64{1, 1},
+			wantOpens:  1,
+			wantFrames: []agentwire.StreamFrame{{Type: agentwire.StreamFrameData, Epoch: 1, Seq: 1}},
+		},
+		{
+			name:       "a later epoch replaces the run and restarts seq",
+			epochs:     []int64{1, 2},
+			wantOpens:  2,
+			wantFrames: []agentwire.StreamFrame{{Type: agentwire.StreamFrameData, Epoch: 1, Seq: 1}, {Type: agentwire.StreamFrameData, Epoch: 2, Seq: 1}},
+		},
+		{
+			name:       "an earlier epoch after a later one starts nothing",
+			epochs:     []int64{2, 1},
+			wantOpens:  1,
+			wantFrames: []agentwire.StreamFrame{{Type: agentwire.StreamFrameData, Epoch: 2, Seq: 1}},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f, local := linkWithTerminal(t)
+
+			var got []agentwire.StreamFrame
+			for i, epoch := range tc.epochs {
+				f.push(agentwire.TypeStreamOpen, "row-"+strconv.Itoa(i), ptyOpen(epoch))
+				time.Sleep(150 * time.Millisecond)
+			}
+			for _, sf := range f.dataFrames(300 * time.Millisecond) {
+				got = append(got, agentwire.StreamFrame{Type: sf.Type, Epoch: sf.Epoch, Seq: sf.Seq})
+			}
+
+			local.pty.mu.Lock()
+			defer local.pty.mu.Unlock()
+			require.Equal(t, tc.wantOpens, local.pty.opens)
+			require.Equal(t, tc.wantFrames, got)
+		})
+	}
+}
+
+func TestLinkAppliesViewerInputOfTheRunInArrivalOrderPerSender(t *testing.T) {
+	owner := func(sender string) *agentwire.Actor {
+		return &agentwire.Actor{UserID: "user-owner", SenderID: sender}
+	}
+	input := func(epoch, seq int64, sender, data string) agentwire.StreamFrame {
+		return agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameInput, StreamID: "s1", Epoch: epoch, Seq: seq, Data: []byte(data), Actor: owner(sender)}
+	}
+	tests := []struct {
+		name   string
+		frames []agentwire.StreamFrame
+		want   []string
+	}{
+		{name: "frames in order", frames: []agentwire.StreamFrame{input(1, 1, "c1", "a"), input(1, 2, "c1", "b")}, want: []string{"a", "b"}},
+		{name: "a duplicate is dropped", frames: []agentwire.StreamFrame{input(1, 1, "c1", "a"), input(1, 1, "c1", "a"), input(1, 2, "c1", "b")}, want: []string{"a", "b"}},
+		{name: "a stale frame after a later one is dropped", frames: []agentwire.StreamFrame{input(1, 2, "c1", "b"), input(1, 1, "c1", "a"), input(1, 3, "c1", "c")}, want: []string{"b", "c"}},
+		{name: "a gap is not waited for", frames: []agentwire.StreamFrame{input(1, 1, "c1", "a"), input(1, 5, "c1", "e")}, want: []string{"a", "e"}},
+		{name: "each sender has its own seq", frames: []agentwire.StreamFrame{input(1, 4, "c1", "a"), input(1, 1, "c2", "b"), input(1, 2, "c2", "c")}, want: []string{"a", "b", "c"}},
+		{name: "a frame of another epoch is dropped", frames: []agentwire.StreamFrame{input(2, 1, "c1", "a"), input(0, 2, "c1", "b"), input(1, 3, "c1", "c")}, want: []string{"c"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f, local := linkWithTerminal(t)
+			f.push(agentwire.TypeStreamOpen, "row-1", ptyOpen(1))
+			f.nextStream()
+
+			for _, sf := range tc.frames {
+				f.viewer(sf)
+			}
+			f.viewer(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: "s1", Epoch: 1})
+			require.Equal(t, closeByViewer, f.nextClose().Reason)
+
+			local.pty.mu.Lock()
+			defer local.pty.mu.Unlock()
+			require.Equal(t, tc.want, local.pty.inputs)
+		})
+	}
+}
+
+func TestLinkStopsAStreamThatNullifyCloses(t *testing.T) {
+	tests := []struct {
+		name       string
+		close      agentwire.StreamFrame
+		wantClosed bool
+		wantFrames []agentwire.StreamFrame
+	}{
+		{
+			name:       "rate limited: the host stops and sends nothing more",
+			close:      agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: "s1", Epoch: 1, Reason: agentwire.StreamCloseRateLimited},
+			wantClosed: true,
+			wantFrames: nil,
+		},
+		{
+			name:       "no viewers: the host stops and closes its run",
+			close:      agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: "s1", Epoch: 1, Reason: agentwire.StreamCloseNoViewers},
+			wantClosed: true,
+			wantFrames: []agentwire.StreamFrame{{Type: agentwire.StreamFrameClose, Epoch: 1, Seq: 1, Reason: closeByViewer}},
+		},
+		{
+			name:       "a close of another epoch is dropped",
+			close:      agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: "s1", Epoch: 2, Reason: agentwire.StreamCloseNoViewers},
+			wantClosed: false,
+			wantFrames: []agentwire.StreamFrame{{Type: agentwire.StreamFrameData, Epoch: 1, Seq: 2}},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f, local := linkWithTerminal(t)
+			f.push(agentwire.TypeStreamOpen, "row-1", ptyOpen(1))
+			f.nextStream()
+
+			f.viewer(tc.close)
+			time.Sleep(100 * time.Millisecond)
+			local.pty.mu.Lock()
+			emit := local.pty.emit
+			local.pty.mu.Unlock()
+			emit([]byte("more output\r\n"))
+
+			var got []agentwire.StreamFrame
+			deadline := time.After(400 * time.Millisecond)
+		collect:
+			for {
+				select {
+				case sf := <-f.streams:
+					got = append(got, agentwire.StreamFrame{Type: sf.Type, Epoch: sf.Epoch, Seq: sf.Seq, Reason: sf.Reason})
+				case <-deadline:
+					break collect
+				}
+			}
+
+			local.pty.mu.Lock()
+			defer local.pty.mu.Unlock()
+			require.Equal(t, tc.wantClosed, local.pty.closed)
+			require.Equal(t, tc.wantFrames, got)
+		})
+	}
 }

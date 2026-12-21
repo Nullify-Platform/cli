@@ -1,4 +1,4 @@
-// Copied from nullify hyperdrive/pkg/lib/agentwire at 490c462796f by make fetch-agentwire. DO NOT EDIT.
+// Copied from nullify hyperdrive/pkg/lib/agentwire at 90f20a8f304 by make fetch-agentwire. DO NOT EDIT.
 
 package agentwire
 
@@ -8,10 +8,10 @@ import (
 	"slices"
 )
 
-// Stream frame types. A viewer joins a stream, the host sends data, and a
-// viewer with authority sends input and resize. Either side closes it.
+// Stream frame types. The host sends data, and a viewer with authority sends
+// input and resize. Either side closes the stream. A viewer joins a stream
+// with the stream.join agent message, not with a stream frame.
 const (
-	StreamFrameJoin   = "join"
 	StreamFrameData   = "data"
 	StreamFrameInput  = "input"
 	StreamFrameResize = "resize"
@@ -41,21 +41,41 @@ const (
 	StreamCloseIdle = "idle"
 	// StreamCloseEnded tells a viewer that the stream or its session ended.
 	StreamCloseEnded = "ended"
+	// StreamCloseExpired tells a viewer that its stream grant expired before
+	// it renewed the grant with stream.join. The viewer can join again.
+	StreamCloseExpired = "expired"
+	// StreamCloseRateLimited tells a host that Nullify refused too many of
+	// its frames in a short time. The host stops the stream. Nullify closes
+	// the connection of a host that keeps sending.
+	StreamCloseRateLimited = "rate_limited"
 )
 
 // StreamFrameTypes lists every stream frame type.
-var StreamFrameTypes = []string{StreamFrameJoin, StreamFrameData, StreamFrameInput, StreamFrameResize, StreamFrameClose}
+var StreamFrameTypes = []string{StreamFrameData, StreamFrameInput, StreamFrameResize, StreamFrameClose}
 
 // StreamFrame is one frame of a viewer stream:
-// {"action":"stream","type":"data","streamId":"...","seq":1,"data":"<base64>"}.
-// Stream frames carry bytes and are not stored. Seq orders the frames of one
-// sender on one stream: a host numbers its data frames from 1, and its close
-// frame carries the seq of its last data frame. A receiver applies frames in
-// seq order and applies a close only after the frames before it.
+// {"action":"stream","type":"data","streamId":"...","epoch":1,"seq":1,"data":"<base64>"}.
+// Stream frames carry bytes and are not stored.
+//
+// Epoch is the run of the stream on its host: stream.open names it, and each
+// re-open of the stream increments it. A host sends its data and close frames
+// with the epoch of the run, and numbers its data frames from 1 in each
+// epoch; its close frame carries the seq of its last data frame. Nullify
+// drops a host frame of an epoch that is not the current one, and stamps the
+// current epoch on every frame it sends to the host. A host ignores a frame
+// of an epoch older than its run.
+//
+// A viewer numbers its input and resize frames from 1 on each connection,
+// with no reset at a new epoch. Nullify stamps the viewer's sender id in
+// Actor, and the host applies the frames of each sender in seq order.
+//
+// A receiver applies frames in seq order and applies a close only after the
+// frames before it.
 type StreamFrame struct {
 	Action   string `json:"action"`
 	Type     string `json:"type"`
 	StreamID string `json:"streamId"`
+	Epoch    int64  `json:"epoch,omitempty"`
 	Seq      int64  `json:"seq,omitempty"`
 	Data     []byte `json:"data,omitempty"`
 	Cols     int    `json:"cols,omitempty"`
@@ -81,6 +101,15 @@ func (f StreamFrame) Validate() error {
 	if f.Actor != nil {
 		if err := f.Actor.Validate(); err != nil {
 			return err
+		}
+	}
+	if f.Epoch < 0 {
+		return invalid("epoch must be 0 or more")
+	}
+	switch f.Type {
+	case StreamFrameData, StreamFrameInput, StreamFrameResize:
+		if f.Seq < 1 {
+			return invalid("a %s frame needs a seq of 1 or more", f.Type)
 		}
 	}
 	switch f.Type {
