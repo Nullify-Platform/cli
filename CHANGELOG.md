@@ -4,6 +4,7 @@
 
 ### Breaking
 
+- `nullify api scpm create-containers-analyze` and `nullify api scpm create-dependencies-analyze` are removed. Their routes now admit only Nullify staff, so a customer call gets 403. To read the vulnerability and malware verdict of dependencies, use `nullify api scpm create-batch`.
 - `nullify deps analyze` reads verdicts from the dependency index (`POST /scpm/dependencies/query/batch`, up to 1000 dependencies a request) instead of starting an analysis job for each dependency through `POST /scpm/dependencies/analyze`, which the API now reserves for Nullify staff and refuses for customer logins and API tokens. A version the index has not analysed has no verdict and fails the gate (exit 1) as before; `--wait` waits only for versions the index is still analysing. A benign version with a known vulnerability now counts as `vulnerable`. `--idempotency-seed` and `NULLIFY_IDEMPOTENCY_SEED` are ignored, and `--format json` results no longer carry `jobId` or `cacheHit`.
 
 - `nullify selfhosted uninstall` without `--purge` stops before it changes anything when the installed chart version deletes the CloudNativePG database at an uninstall, or when the stored manifest of the release cannot be read. It reads the keep policy from the stored manifest, which is what helm uses, not from the live object. Take a backup and add `--delete-database`, or upgrade first to a chart version that keeps the database when one is released.

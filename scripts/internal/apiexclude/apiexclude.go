@@ -39,6 +39,8 @@ var Operations = map[string]string{
 	"POST /dast/credentials/{credentialId}/login-reset":               "staff only: the handler admits only staff",
 	"POST /dast/credentials/{credentialId}/recorded-login":            "staff only: the handler admits only staff",
 	"GET /dast/credentials/{credentialId}/recorded-logins/{uploadId}": "staff only: the handler admits only staff",
+	"POST /scpm/containers/analyze":                                   "staff only: OperatorAuth",
+	"POST /scpm/dependencies/analyze":                                 "staff only: OperatorAuth",
 	"POST /secrets/findings/allowlist":                                "deprecated alias of POST /secrets/credentials/findings/allowlist",
 	"POST /secrets/findings/unallowlist":                              "deprecated alias of POST /secrets/credentials/findings/unallowlist",
 }
