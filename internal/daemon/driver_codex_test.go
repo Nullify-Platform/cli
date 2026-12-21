@@ -174,8 +174,10 @@ func TestCodexDriverReplaysRecordedTurn(t *testing.T) {
 				defer drv.mu.Unlock()
 				return drv.turnID == "" && len(drv.open) == 0
 			}, 5*time.Second, 10*time.Millisecond)
+			require.NotZero(t, drv.PID())
 			require.ErrorIs(t, drv.Stop(false), nil)
 			require.ErrorIs(t, drv.Wait(), nil)
+			require.Zero(t, drv.PID())
 
 			r.mu.Lock()
 			defer r.mu.Unlock()

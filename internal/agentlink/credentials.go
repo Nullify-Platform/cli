@@ -17,6 +17,8 @@ type Credentials struct {
 
 	mu sync.Mutex
 	e  Enrolment
+	// unsaved is true when the token in e is newer than the saved token.
+	unsaved bool
 
 	// renewMu makes renewal single-flight: Nullify rotates the token on
 	// each renewal, so two at once would save a token it already replaced.
@@ -35,14 +37,24 @@ func (c *Credentials) Enrolment() Enrolment {
 	return c.e
 }
 
-// MaybeRenew rotates the host token once its half-life passed. A failure
-// that is not a refusal leaves the current token in use, so the caller
-// retries later; after expiry it returns ErrExpired.
+// MaybeRenew rotates the host token once its half-life passed. It saves the
+// new token before it uses it. Nullify already replaced the old token, so
+// when the save fails the new token is still used and the save is tried
+// again on the next call. A failure that is not a refusal leaves the current
+// token in use, so the caller retries later; after expiry it returns
+// ErrExpired.
 func (c *Credentials) MaybeRenew(ctx context.Context) error {
 	c.renewMu.Lock()
 	defer c.renewMu.Unlock()
-	e := c.Enrolment()
+	c.mu.Lock()
+	e, unsaved := c.e, c.unsaved
+	c.mu.Unlock()
 
+	if unsaved {
+		if err := c.save(e); err != nil {
+			return err
+		}
+	}
 	now := c.now()
 	if !now.Before(e.ExpiresAt) {
 		return ErrExpired
@@ -56,10 +68,17 @@ func (c *Credentials) MaybeRenew(ctx context.Context) error {
 		return fmt.Errorf("renew host token: %w", err)
 	}
 	e.Token, e.IssuedAt, e.ExpiresAt = t.HostToken, now, t.ExpiresAt
+	return c.save(e)
+}
+
+// save writes e to the store and then makes it the current enrolment. When
+// the write fails, e is still current and marked unsaved.
+func (c *Credentials) save(e Enrolment) error {
+	err := c.store.Save(e)
 	c.mu.Lock()
-	c.e = e
+	c.e, c.unsaved = e, err != nil
 	c.mu.Unlock()
-	if err := c.store.Save(e); err != nil {
+	if err != nil {
 		return fmt.Errorf("save renewed host token: %w", err)
 	}
 	return nil

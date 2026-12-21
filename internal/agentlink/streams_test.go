@@ -2,9 +2,13 @@ package agentlink
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -556,6 +560,73 @@ func TestLinkRunsCommandsWhileABrowserStreamStarts(t *testing.T) {
 			var ack agentwire.CommandAck
 			require.NoError(t, json.Unmarshal(acks[0].Body, &ack))
 			require.Equal(t, tc.wantOK, ack.OK)
+		})
+	}
+}
+
+func TestScreencastPassesOnlyMouseKeyTextAndTouchInput(t *testing.T) {
+	tests := []struct {
+		name        string
+		input       string
+		interactive bool
+		wantErr     error
+		wantSent    string
+	}{
+		{name: "a click", input: `{"method":"Input.dispatchMouseEvent","params":{"type":"mousePressed","x":10,"y":10,"button":"left","clickCount":1}}`, interactive: true, wantErr: errCDPClosed, wantSent: "Input.dispatchMouseEvent"},
+		{name: "a key", input: `{"method":"Input.dispatchKeyEvent","params":{"type":"keyDown","key":"a"}}`, interactive: true, wantErr: errCDPClosed, wantSent: "Input.dispatchKeyEvent"},
+		{name: "text", input: `{"method":"Input.insertText","params":{"text":"hello"}}`, interactive: true, wantErr: errCDPClosed, wantSent: "Input.insertText"},
+		{name: "a touch", input: `{"method":"Input.dispatchTouchEvent","params":{"type":"touchStart","touchPoints":[]}}`, interactive: true, wantErr: errCDPClosed, wantSent: "Input.dispatchTouchEvent"},
+		{name: "a drag that drops a local file", input: `{"method":"Input.dispatchDragEvent","params":{"type":"drop","x":10,"y":10,"data":{"items":[],"files":["/home/u/.aws/credentials"],"dragOperationsMask":1}}}`, interactive: true, wantErr: errBrowserInputRefused, wantSent: ""},
+		{name: "drag interception", input: `{"method":"Input.setInterceptDrags","params":{"enabled":true}}`, interactive: true, wantErr: errBrowserInputRefused, wantSent: ""},
+		{name: "a file chosen for a file input", input: `{"method":"Page.handleFileChooser","params":{"action":"accept","files":["/etc/passwd"]}}`, interactive: true, wantErr: errBrowserInputRefused, wantSent: ""},
+		{name: "files set on a file input", input: `{"method":"DOM.setFileInputFiles","params":{"files":["/etc/passwd"],"backendNodeId":1}}`, interactive: true, wantErr: errBrowserInputRefused, wantSent: ""},
+		{name: "a page navigation", input: `{"method":"Page.navigate","params":{"url":"file:///etc/passwd"}}`, interactive: true, wantErr: errBrowserInputRefused, wantSent: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var wire bytes.Buffer
+			sc := &screencast{w: &wire, interactive: tc.interactive, pending: map[int]chan cdpMessage{}, closed: make(chan struct{})}
+			close(sc.closed)
+
+			err := sc.Input(agentwire.Actor{UserID: "user-owner"}, []byte(tc.input))
+
+			var sent cdpMessage
+			_ = json.Unmarshal(bytes.TrimRight(wire.Bytes(), "\x00"), &sent)
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Equal(t, tc.wantSent, sent.Method)
+		})
+	}
+}
+
+func TestDevToolsProbeStaysOnTheSessionPort(t *testing.T) {
+	version := `{"webSocketDebuggerUrl":"ws://127.0.0.1:1/devtools/browser/abc"}`
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, version) }))
+	defer elsewhere.Close()
+	tests := []struct {
+		name     string
+		handler  http.HandlerFunc
+		wantPath string
+		wantOK   bool
+	}{
+		{name: "a browser on the port", handler: func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, version) }, wantPath: "/devtools/browser/abc", wantOK: true},
+		{name: "a port that redirects to another host", handler: func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, elsewhere.URL+"/json/version", http.StatusFound)
+		}, wantPath: "", wantOK: false},
+		{name: "a reply that names a page, not the browser", handler: func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"webSocketDebuggerUrl":"ws://127.0.0.1:1/devtools/page/abc"}`)
+		}, wantPath: "", wantOK: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.handler)
+			defer srv.Close()
+			port, err := strconv.Atoi(srv.URL[strings.LastIndex(srv.URL, ":")+1:])
+			require.NoError(t, err)
+
+			path, ok := devToolsPath(context.Background(), port)
+
+			require.Equal(t, tc.wantPath, path)
+			require.Equal(t, tc.wantOK, ok)
 		})
 	}
 }

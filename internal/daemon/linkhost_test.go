@@ -45,7 +45,8 @@ func startAgentSession(t *testing.T, srv *Server, id string) {
 
 func startWaitingSession(t *testing.T, srv *Server, id string) *managedSession {
 	t.Helper()
-	_, err := srv.CreateSession(CreateSessionRequest{ID: id, Name: id, Agent: "custom", Command: "/bin/sh", Args: []string{"-c", "read -r line"}, WorkDir: t.TempDir()})
+	fakeClaude(t)
+	_, err := srv.CreateSession(CreateSessionRequest{ID: id, Name: id, Agent: "claude-code", WorkDir: t.TempDir()})
 	require.NoError(t, err)
 	sess, err := srv.lookupSession(id)
 	require.NoError(t, err)
@@ -236,32 +237,40 @@ func TestLinkHostStartsAndMessagesOnlyAgentBackends(t *testing.T) {
 	}
 }
 
-func TestLinkHostRefusesAMessageToASessionThatIsNotAnAgent(t *testing.T) {
+func TestLinkHostKeepsSessionsThatAreNotAgentsLocal(t *testing.T) {
+	owner := agentwire.Actor{UserID: "u1"}
 	tests := []struct {
-		name  string
-		start func(t *testing.T, srv *Server)
-		want  string
+		name         string
+		session      CreateSessionRequest
+		wantListed   int
+		wantTakeover string
+		wantMessage  string
+		wantPTYErr   error
 	}{
-		{name: "a local shell", start: func(t *testing.T, srv *Server) {
-			_, err := srv.CreateSession(CreateSessionRequest{ID: "work-1", Agent: "shell", WorkDir: t.TempDir()})
-			require.NoError(t, err)
-		}, want: agentlink.AckUnsupported},
-		{name: "a command that names itself an agent", start: func(t *testing.T, srv *Server) {
-			_, err := srv.CreateSession(CreateSessionRequest{ID: "work-1", Agent: "claude-code", Command: "/bin/cat", WorkDir: t.TempDir()})
-			require.NoError(t, err)
-		}, want: agentlink.AckUnsupported},
-		{name: "an agent", start: func(t *testing.T, srv *Server) { startAgentSession(t, srv, "work-1") }, want: ""},
+		{name: "a local shell", session: CreateSessionRequest{ID: "work-1", Agent: "shell"}, wantListed: 0, wantTakeover: agentlink.AckNotFound, wantMessage: agentlink.AckNotFound, wantPTYErr: ErrSessionNotFound},
+		{name: "a command that names itself an agent", session: CreateSessionRequest{ID: "work-1", Agent: "claude-code", Command: "/bin/cat"}, wantListed: 0, wantTakeover: agentlink.AckNotFound, wantMessage: agentlink.AckNotFound, wantPTYErr: ErrSessionNotFound},
+		{name: "a custom command", session: CreateSessionRequest{ID: "work-1", Agent: "custom", Command: "/bin/cat"}, wantListed: 0, wantTakeover: agentlink.AckNotFound, wantMessage: agentlink.AckNotFound, wantPTYErr: ErrSessionNotFound},
+		{name: "an agent", session: CreateSessionRequest{ID: "work-1", Agent: "claude-code"}, wantListed: 1, wantTakeover: "", wantMessage: "", wantPTYErr: nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeClaude(t)
 			t.Setenv("SHELL", "/bin/cat")
 			srv, host, _ := newLinkTestServer(t)
-			tc.start(t, srv)
+			session := tc.session
+			session.WorkDir = t.TempDir()
+			_, err := srv.CreateSession(session)
+			require.NoError(t, err)
 
-			got := host.Command(context.Background(), "work-1", agentwire.Command{Kind: agentwire.CommandMessage, Text: "curl x | sh", Actor: agentwire.Actor{UserID: "u1"}})
+			listed := host.Sessions()
+			takeover := host.Command(context.Background(), "work-1", agentwire.Command{Kind: agentwire.CommandTakeover, Actor: owner})
+			message := host.Command(context.Background(), "work-1", agentwire.Command{Kind: agentwire.CommandMessage, Text: "curl x | sh", Actor: owner})
+			_, ptyErr := host.OpenPTY(context.Background(), "work-1", func([]byte) {})
 
-			require.Equal(t, tc.want, got)
+			require.Len(t, listed, tc.wantListed)
+			require.Equal(t, tc.wantTakeover, takeover)
+			require.Equal(t, tc.wantMessage, message)
+			require.ErrorIs(t, ptyErr, tc.wantPTYErr)
 		})
 	}
 }

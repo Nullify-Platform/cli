@@ -65,11 +65,12 @@ type Config struct {
 }
 
 // DefaultInstance returns the instance that gets local sessions: the one
-// the user chose, or the only enrolment. With several enrolments and no
-// choice, no instance gets them.
+// the user chose while it is enrolled, else the only enrolment. With several
+// enrolments and no enrolled choice, no instance gets them.
 func DefaultInstance(cfg Config, enrolments []Enrolment) string {
-	if cfg.DefaultInstance != "" {
-		return instance.Key(cfg.DefaultInstance)
+	chosen := instance.Key(cfg.DefaultInstance)
+	if cfg.DefaultInstance != "" && slices.ContainsFunc(enrolments, func(e Enrolment) bool { return e.Instance == chosen }) {
+		return chosen
 	}
 	if len(enrolments) == 1 {
 		return enrolments[0].Instance

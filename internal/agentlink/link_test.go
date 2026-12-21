@@ -165,12 +165,20 @@ func TestLinkAuthorizesRemoteCommands(t *testing.T) {
 			executed: []string{},
 		},
 		{
-			name:     "command stamped in the future",
+			name:     "command stamped too far in the future",
 			kind:     KindServer,
 			owner:    "",
-			cmd:      agentwire.Command{SessionID: "remote-1", ControlID: "c9", Kind: agentwire.CommandPause, Actor: agentwire.Actor{UserID: "user-ops"}, IssuedAt: recent.Add(5 * time.Minute)},
+			cmd:      agentwire.Command{SessionID: "remote-1", ControlID: "c9", Kind: agentwire.CommandPause, Actor: agentwire.Actor{UserID: "user-ops"}, IssuedAt: recent.Add(6 * time.Minute)},
 			wantAck:  agentwire.CommandAck{ControlID: "c9", SessionID: "remote-1", Error: agentwire.ErrorCodeInvalid},
 			executed: []string{},
+		},
+		{
+			name:     "command from a clock some minutes ahead",
+			kind:     KindServer,
+			owner:    "",
+			cmd:      agentwire.Command{SessionID: "remote-1", ControlID: "c10", Kind: agentwire.CommandPause, Actor: agentwire.Actor{UserID: "user-ops"}, IssuedAt: recent.Add(4 * time.Minute)},
+			wantAck:  agentwire.CommandAck{ControlID: "c10", SessionID: "remote-1", OK: true},
+			executed: []string{"c10"},
 		},
 		{
 			name:     "command for an unknown session",

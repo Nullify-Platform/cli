@@ -148,3 +148,92 @@ func TestCredentialsRenewOnceWhenManyCallersRenewAtOnce(t *testing.T) {
 		})
 	}
 }
+
+func TestCredentialsSaveARenewedTokenAgainAfterAFailedSave(t *testing.T) {
+	issued := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	life := 30 * 24 * time.Hour
+	now := issued.Add(life/2 + time.Hour)
+	type store struct {
+		before, after func(t *testing.T, dir string)
+	}
+	nothing := func(*testing.T, string) {}
+	stores := map[string]store{
+		"works": {before: nothing, after: nothing},
+		"fails": {
+			before: func(t *testing.T, dir string) {
+				require.NoError(t, os.Rename(filepath.Join(dir, "host.json"), filepath.Join(dir, "host.json.kept")))
+				require.NoError(t, os.MkdirAll(filepath.Join(dir, "host.json", "block"), 0o700))
+			},
+			after: func(t *testing.T, dir string) {
+				require.NoError(t, os.RemoveAll(filepath.Join(dir, "host.json")))
+				require.NoError(t, os.Rename(filepath.Join(dir, "host.json.kept"), filepath.Join(dir, "host.json")))
+			},
+		},
+	}
+	tests := []struct {
+		name         string
+		steps        []string
+		wantErrs     []bool
+		wantRenews   int32
+		wantSaved    string
+		wantInMemory string
+	}{
+		{name: "the save works", steps: []string{"works"}, wantErrs: []bool{false}, wantRenews: 1, wantSaved: "host-token-2", wantInMemory: "host-token-2"},
+		{name: "the save fails and the new token stays in use", steps: []string{"fails"}, wantErrs: []bool{true}, wantRenews: 1, wantSaved: "host-token", wantInMemory: "host-token-2"},
+		{name: "the next call saves the token", steps: []string{"fails", "works"}, wantErrs: []bool{true, false}, wantRenews: 1, wantSaved: "host-token-2", wantInMemory: "host-token-2"},
+		{name: "a later call saves the token", steps: []string{"fails", "fails", "works"}, wantErrs: []bool{true, true, false}, wantRenews: 1, wantSaved: "host-token-2", wantInMemory: "host-token-2"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var renews atomic.Int32
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				renews.Add(1)
+				_ = json.NewEncoder(w).Encode(HostToken{HostID: "host-1", HostToken: "host-token-2", ExpiresAt: now.Add(life)})
+			}))
+			defer srv.Close()
+			host := strings.TrimPrefix(srv.URL, "https://")
+			st := Store{Dir: t.TempDir()}
+			e := Enrolment{Instance: host, HostID: "host-1", Kind: KindServer, Token: "host-token", IssuedAt: issued, ExpiresAt: issued.Add(life)}
+			require.NoError(t, st.Save(e))
+			creds := NewCredentials(st, &API{Host: host, HTTP: srv.Client()}, e)
+			creds.now = func() time.Time { return now }
+
+			gotErrs := []bool{}
+			for _, step := range tc.steps {
+				stores[step].before(t, st.Dir)
+				gotErrs = append(gotErrs, creds.MaybeRenew(context.Background()) != nil)
+				stores[step].after(t, st.Dir)
+			}
+
+			saved, err := st.Load(host)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantErrs, gotErrs)
+			require.Equal(t, tc.wantRenews, renews.Load())
+			require.Equal(t, tc.wantSaved, saved.Token)
+			require.Equal(t, tc.wantInMemory, creds.Enrolment().Token)
+		})
+	}
+}
+
+func TestDefaultInstanceGetsTheSessionsStartedOnThisMachine(t *testing.T) {
+	acme := Enrolment{Instance: "acme.nullify.ai"}
+	other := Enrolment{Instance: "other.nullify.ai"}
+	tests := []struct {
+		name       string
+		chosen     string
+		enrolments []Enrolment
+		want       string
+	}{
+		{name: "the chosen instance", chosen: "other.nullify.ai", enrolments: []Enrolment{acme, other}, want: "other.nullify.ai"},
+		{name: "the only enrolment when none is chosen", chosen: "", enrolments: []Enrolment{acme}, want: "acme.nullify.ai"},
+		{name: "the only enrolment left after the chosen one is removed", chosen: "other.nullify.ai", enrolments: []Enrolment{acme}, want: "acme.nullify.ai"},
+		{name: "no instance of several when none is chosen", chosen: "", enrolments: []Enrolment{acme, other}, want: ""},
+		{name: "no instance of several when the chosen one is removed", chosen: "gone.nullify.ai", enrolments: []Enrolment{acme, other}, want: ""},
+		{name: "no instance when nothing is enrolled", chosen: "acme.nullify.ai", enrolments: nil, want: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, DefaultInstance(Config{DefaultInstance: tc.chosen}, tc.enrolments))
+		})
+	}
+}

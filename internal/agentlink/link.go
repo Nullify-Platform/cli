@@ -44,8 +44,9 @@ const (
 	handledKeep = agentwire.CommandExpiry + commandSkew
 	// handledMax bounds the remembered commands.
 	handledMax = 8192
-	// commandSkew is how far in the future a command may be stamped.
-	commandSkew = time.Minute
+	// commandSkew is how far in the future a command may be stamped. Clocks
+	// of virtual machines can drift by minutes after a sleep.
+	commandSkew = 5 * time.Minute
 )
 
 // errNoHelloOK means the server took the connection but never answered
@@ -984,6 +985,7 @@ func (c *conn) command(ctx context.Context, cmd agentwire.Command) {
 	case cmd.Expired(now):
 		code = AckExpired
 	case cmd.IssuedAt.After(now.Add(commandSkew)):
+		c.l.logf("agent link: refuse command %s: it is stamped %s in the future; check the clock of this host", cmd.ControlID, cmd.IssuedAt.Sub(now).Round(time.Second))
 		code = agentwire.ErrorCodeInvalid
 	case local == "":
 		code = AckNotFound

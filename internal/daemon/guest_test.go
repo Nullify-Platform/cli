@@ -317,6 +317,16 @@ func TestGuestEnvKeepsOnlyAllowedVariables(t *testing.T) {
 			want:    []string{"PATH=/usr/bin"},
 		},
 		{
+			name:    "proxies and certificate bundles stay",
+			environ: []string{"HTTPS_PROXY=http://10.0.0.1:3128", "no_proxy=localhost,127.0.0.1", "SSL_CERT_FILE=/etc/ssl/certs/ca.pem", "NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca.pem", "GIT_SSL_CAINFO=/etc/ssl/certs/ca.pem", "REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca.pem", "SHELL=/bin/bash"},
+			want:    []string{"HTTPS_PROXY=http://10.0.0.1:3128", "no_proxy=localhost,127.0.0.1", "SSL_CERT_FILE=/etc/ssl/certs/ca.pem", "NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca.pem", "GIT_SSL_CAINFO=/etc/ssl/certs/ca.pem", "REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca.pem", "SHELL=/bin/bash"},
+		},
+		{
+			name:    "proxy credentials go",
+			environ: []string{"HTTPS_PROXY=http://user:s3cret@proxy.internal:3128", "http_proxy=user:s3cret@proxy.internal:3128/", "ALL_PROXY=socks5://token@10.0.0.1:1080"},
+			want:    []string{"HTTPS_PROXY=http://proxy.internal:3128", "http_proxy=proxy.internal:3128/", "ALL_PROXY=socks5://10.0.0.1:1080"},
+		},
+		{
 			name:    "other Nullify variables go",
 			environ: []string{"NULLIFY_TOKEN=secret", "NULLIFY_HOST=example.nullify.ai", GuestModelURLPrefix + "=http://127.0.0.1:1"},
 			want:    nil,

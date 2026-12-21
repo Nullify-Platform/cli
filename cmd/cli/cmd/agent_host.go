@@ -67,12 +67,47 @@ func addAgentHostCommands(root *cobra.Command) {
 			if err := store.Delete(host); err != nil {
 				return err
 			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Removed the agent host enrolment for %s.\n", instance.Key(host))
+			out := cmd.OutOrStdout()
+			_, _ = fmt.Fprintf(out, "Removed the agent host enrolment for %s.\n", instance.Key(host))
+			cfg, err := store.LoadConfig()
+			if err != nil {
+				return err
+			}
+			if instance.Key(cfg.DefaultInstance) == instance.Key(host) {
+				cfg.DefaultInstance = ""
+				if err := store.SaveConfig(cfg); err != nil {
+					return err
+				}
+			}
+			enrolments, err := store.List()
+			if err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintln(out, localSessionsLine(cfg, enrolments))
 			return nil
 		},
 	}
 
 	root.AddCommand(enrollCmd, statusCmd, unenrollCmd, newAgentRootsCmd(), newAgentSyncCmd())
+}
+
+// enrolled reports whether host is one of the enrolments.
+func enrolled(enrolments []agentlink.Enrolment, host string) bool {
+	key := instance.Key(host)
+	return host != "" && slices.ContainsFunc(enrolments, func(e agentlink.Enrolment) bool { return e.Instance == key })
+}
+
+// localSessionsLine says which instance gets the sessions the user starts
+// on this machine.
+func localSessionsLine(cfg agentlink.Config, enrolments []agentlink.Enrolment) string {
+	switch to := agentlink.DefaultInstance(cfg, enrolments); {
+	case to != "":
+		return "Sessions you start on this machine go to " + to + "."
+	case len(enrolments) == 0:
+		return "Sessions you start on this machine stay on this machine: it is not enrolled."
+	default:
+		return "Sessions you start on this machine go to no instance. Choose one with 'nullify agent enroll --default'."
+	}
 }
 
 // errEnrolKind means Nullify enrolled this machine as another kind of host
@@ -149,7 +184,11 @@ func runAgentEnroll(cmd *cobra.Command, code, label string, makeDefault bool) er
 	if err != nil {
 		return err
 	}
-	if makeDefault || cfg.DefaultInstance == "" {
+	enrolments, err := store.List()
+	if err != nil {
+		return err
+	}
+	if makeDefault || !enrolled(enrolments, cfg.DefaultInstance) {
 		cfg.DefaultInstance = e.Instance
 		if err := store.SaveConfig(cfg); err != nil {
 			return err
@@ -158,7 +197,7 @@ func runAgentEnroll(cmd *cobra.Command, code, label string, makeDefault bool) er
 	out := cmd.OutOrStdout()
 	_, _ = fmt.Fprintf(out, "Enrolled %s as %s host %s on %s.\n", info.Hostname, kind, e.HostID, e.Instance)
 	_, _ = fmt.Fprintf(out, "Backends found: %v\n", info.Backends)
-	_, _ = fmt.Fprintf(out, "Sessions you start on this machine go to %s. Change it with 'nullify agent enroll --default' on another instance.\n", cfg.DefaultInstance)
+	_, _ = fmt.Fprintln(out, localSessionsLine(cfg, enrolments))
 	_, _ = fmt.Fprintln(out, "Remote session starts are off until you allow a folder: nullify agent roots add <dir>")
 	_, _ = fmt.Fprintln(out, "Run 'nullify daemon start' (or restart it) to link this machine.")
 	return nil
@@ -226,7 +265,7 @@ func runAgentStatus(cmd *cobra.Command, asJSON bool) error {
 	}
 	_, _ = fmt.Fprintf(out, "This host allows sync: %s (Nullify uses the stricter of this and the organization setting)\n", orDefault(cfg.SyncLevel, agentwire.SyncFull))
 	_, _ = fmt.Fprintf(out, "Allowed roots for remote starts: %s\n", rootsText(cfg.AllowedRoots))
-	_, _ = fmt.Fprintf(out, "Sessions you start go to: %s\n", orDefault(agentlink.DefaultInstance(cfg, enrolments), "no instance; choose one with 'nullify agent enroll --default'"))
+	_, _ = fmt.Fprintln(out, localSessionsLine(cfg, enrolments))
 	_, _ = fmt.Fprintf(out, "Daemon: %s\n", view.Daemon)
 	for _, l := range view.Links {
 		line := fmt.Sprintf("Link %s: %s", l.Instance, l.Phase)

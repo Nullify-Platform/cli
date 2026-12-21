@@ -46,20 +46,52 @@ const guestLinkInstance = "sandbox-guest"
 
 // guestEnvNames are the environment variables a guest daemon keeps. Every
 // other variable is removed, so no credential in the guest reaches a
-// backend.
-var guestEnvNames = []string{"PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "TZ", "USER", GuestLinkURLEnv, GuestSessionFileEnv, GuestWorkspaceEnv}
+// backend. The proxy and certificate variables let git, npm and the model
+// clients reach the network through the sandbox egress.
+var guestEnvNames = []string{
+	"PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "TZ", "USER", "SHELL",
+	"NO_PROXY", "no_proxy",
+	"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+	GuestLinkURLEnv, GuestSessionFileEnv, GuestWorkspaceEnv,
+}
+
+// guestProxyNames are the proxy URL variables a guest daemon keeps, with
+// any user name and password removed.
+var guestProxyNames = []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"}
 
 // GuestEnv returns the entries of environ that a guest daemon keeps: the
-// names in an allow-list and the model relay addresses.
+// names in an allow-list, the proxy addresses without their credentials and
+// the model relay addresses.
 func GuestEnv(environ []string) []string {
 	var out []string
 	for _, entry := range environ {
-		name, _, _ := strings.Cut(entry, "=")
-		if slices.Contains(guestEnvNames, name) || (strings.HasPrefix(name, GuestModelURLPrefix) && name != GuestModelURLPrefix) {
+		name, value, _ := strings.Cut(entry, "=")
+		switch {
+		case slices.Contains(guestEnvNames, name), strings.HasPrefix(name, GuestModelURLPrefix) && name != GuestModelURLPrefix:
 			out = append(out, entry)
+		case slices.Contains(guestProxyNames, name):
+			out = append(out, name+"="+withoutUserinfo(value))
 		}
 	}
 	return out
+}
+
+// withoutUserinfo removes the user name and password from a proxy URL, with
+// or without a scheme.
+func withoutUserinfo(proxy string) string {
+	start := 0
+	if i := strings.Index(proxy, "://"); i >= 0 {
+		start = i + len("://")
+	}
+	end := len(proxy)
+	if i := strings.IndexAny(proxy[start:], "/?#"); i >= 0 {
+		end = start + i
+	}
+	at := strings.LastIndex(proxy[start:end], "@")
+	if at < 0 {
+		return proxy
+	}
+	return proxy[:start] + proxy[start+at+1:]
 }
 
 // GuestBackends are the agent backends a guest daemon runs.

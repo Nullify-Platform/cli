@@ -13,6 +13,7 @@ import (
 	neturl "net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -143,7 +144,7 @@ func (l *ChromeLauncher) Attach(ctx context.Context, ports []int, target string,
 		if !ok {
 			continue
 		}
-		ws, _, err := websocket.Dial(ctx, "ws://127.0.0.1:"+strconv.Itoa(port)+path, nil)
+		ws, _, err := websocket.Dial(ctx, "ws://127.0.0.1:"+strconv.Itoa(port)+path, &websocket.DialOptions{HTTPClient: noRedirects})
 		if err != nil {
 			return nil, fmt.Errorf("connect to the session browser: %w", err)
 		}
@@ -172,6 +173,10 @@ func (l *ChromeLauncher) Attach(ctx context.Context, ports []int, target string,
 	return nil, ErrNoSessionBrowser
 }
 
+// noRedirects is the HTTP client of the DevTools probe and dial. It does not
+// follow a redirect, so a session port cannot send them to another host.
+var noRedirects = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
 // devToolsPath asks a loopback port for its DevTools browser endpoint and
 // returns the path of its WebSocket. The host part of the reply is not
 // used, so the stream stays on the loopback port.
@@ -182,7 +187,7 @@ func devToolsPath(ctx context.Context, port int) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := noRedirects.Do(req)
 	if err != nil {
 		return "", false
 	}
@@ -331,6 +336,11 @@ func startScreencast(ctx context.Context, r io.Reader, w io.Writer, pick pickTar
 	sc.mu.Unlock()
 	if err := sc.call(ctx, attached.SessionID, "Page.enable", nil, nil); err != nil {
 		return nil, err
+	}
+	if interactive {
+		if err := sc.call(ctx, attached.SessionID, "Page.setInterceptFileChooserDialog", map[string]any{"enabled": true}, nil); err != nil {
+			return nil, err
+		}
 	}
 	if err := sc.start(ctx); err != nil {
 		return nil, err
@@ -497,7 +507,17 @@ func (sc *screencast) frame(m cdpMessage) {
 	}
 }
 
-// Input sends one DevTools Input.* command from an authorized viewer.
+// browserInputs are the DevTools commands that a viewer may send: mouse,
+// keys, text and touch. Drag events can carry local files, so they are not
+// among them.
+var browserInputs = []string{"Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText", "Input.dispatchTouchEvent"}
+
+// errBrowserInputRefused means a viewer sent a DevTools command that is not
+// mouse, key, text or touch input.
+var errBrowserInputRefused = errors.New("this browser input is not allowed")
+
+// Input sends one mouse, key, text or touch command from an authorized
+// viewer.
 func (sc *screencast) Input(_ agentwire.Actor, p []byte) error {
 	if !sc.interactive {
 		return errors.New("this browser stream is view only")
@@ -509,8 +529,8 @@ func (sc *screencast) Input(_ agentwire.Actor, p []byte) error {
 	if err := json.Unmarshal(p, &in); err != nil {
 		return fmt.Errorf("decode browser input: %w", err)
 	}
-	if !strings.HasPrefix(in.Method, "Input.") {
-		return fmt.Errorf("browser input %q is not an Input command", in.Method)
+	if !slices.Contains(browserInputs, in.Method) {
+		return fmt.Errorf("%w: %q", errBrowserInputRefused, in.Method)
 	}
 	sc.mu.Lock()
 	session := sc.session

@@ -42,10 +42,14 @@ func NewLinkHost(s *Server, config func() (agentlink.Config, error), instance st
 	return &LinkHost{s: s, config: config, info: LocalHostInfo, instance: instance, defaultInstance: defaultInstance}
 }
 
-// belongs reports whether a session is for this link: a session that this
-// instance started or opened, or a local session with no instance when this
-// is the default instance.
+// belongs reports whether a session is for this link: an agent session
+// that this instance started or opened, or a local agent session with no
+// instance when this is the default instance. Shell, gateway and custom
+// sessions stay local: no link reports, commands or streams them.
 func (h *LinkHost) belongs(info SessionInfo) bool {
+	if !remoteAgent(info) {
+		return false
+	}
 	if info.LinkInstance != "" {
 		return info.LinkInstance == h.instance
 	}
@@ -258,9 +262,6 @@ func (h *LinkHost) Command(_ context.Context, localID string, cmd agentwire.Comm
 	info := sess.journal.Info()
 	switch cmd.Kind {
 	case agentwire.CommandMessage:
-		if !remoteAgent(info) {
-			return agentlink.AckUnsupported
-		}
 		if info.Controller != "" && info.Controller != cmd.Actor.UserID {
 			return agentlink.AckTakenOver
 		}
@@ -351,19 +352,34 @@ func (h *LinkHost) Start(_ context.Context, st agentwire.SessionStart) (string, 
 }
 
 // SessionPorts returns the loopback ports that the process tree of a
-// session listens on. A session with no process of its own has none.
+// session listens on. A session with no live process of its own has none.
+// The pid is read again after the walk, so a pid that the system gave to
+// another process after the session ended is not used.
 func (h *LinkHost) SessionPorts(localID string) ([]int, error) {
 	sess, err := h.own(localID)
 	if err != nil {
 		return nil, err
 	}
-	sess.mu.Lock()
-	pid := sess.pid
-	sess.mu.Unlock()
-	if sess.drv != nil {
-		pid = sess.drv.PID()
+	pid := livePID(sess)
+	ports, err := procports.Loopback(pid)
+	if err != nil {
+		return nil, err
 	}
-	return procports.Loopback(pid)
+	if livePID(sess) != pid {
+		return nil, nil
+	}
+	return ports, nil
+}
+
+// livePID returns the pid of the running process of a session, or 0.
+func livePID(sess *managedSession) int {
+	sess.mu.Lock()
+	pid, drv := sess.pid, sess.drv
+	sess.mu.Unlock()
+	if drv != nil {
+		return drv.PID()
+	}
+	return pid
 }
 
 // OpenPTY streams a session's terminal: the recent output first, then live

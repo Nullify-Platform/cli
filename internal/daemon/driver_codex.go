@@ -143,6 +143,8 @@ type codexDriver struct {
 	stopped  bool
 	waitOnce sync.Once
 	waitErr  error
+	// exited is true once Wait collected the exit of the app server.
+	exited bool
 }
 
 func (s *Server) newCodexDriver(req CreateSessionRequest, _ string) (Driver, error) {
@@ -241,8 +243,13 @@ func (d *codexDriver) Send(ctx context.Context, text string) error {
 	return err
 }
 
+// PID is the pid of the app server while it runs, and 0 once Wait has
+// collected its exit, because the system can then give the pid to another
+// process.
 func (d *codexDriver) PID() int {
-	if d.cmd == nil || d.cmd.Process == nil {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.exited || d.cmd == nil || d.cmd.Process == nil {
 		return 0
 	}
 	return d.cmd.Process.Pid
@@ -254,6 +261,7 @@ func (d *codexDriver) Wait() error {
 		err := d.cmd.Wait()
 		d.mu.Lock()
 		stopped := d.stopped
+		d.exited = true
 		d.mu.Unlock()
 		if err != nil && !stopped {
 			d.waitErr = fmt.Errorf("codex app-server exited: %w: %s", err, strings.TrimSpace(d.stderr.String()))
