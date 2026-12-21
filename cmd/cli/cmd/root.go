@@ -235,6 +235,13 @@ func init() {
 		newUsageCmd(),
 	)
 	commands.ApplySurfaceDecisions(rootCmd, commands.Decisions)
+	rootCmd.SetHelpFunc(lazyHelp)
+	rootCmd.SetUsageFunc(lazyUsage)
+	cobra.OnInitialize(func() {
+		if embedding == nil {
+			applyHelp(rootCmd)
+		}
+	})
 }
 
 func resolvePersonaMode() (auth.PersonaMode, error) {
