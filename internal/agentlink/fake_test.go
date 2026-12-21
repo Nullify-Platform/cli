@@ -3,9 +3,11 @@ package agentlink
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -278,6 +280,8 @@ type fakeLocal struct {
 	starts   []agentwire.SessionStart
 	acked    map[string]agentwire.Cursor
 	pty      *fakeSource
+	// ports are the loopback ports the session listens on.
+	ports []int
 
 	cancelsSent   []string
 	requestsAcked []string
@@ -290,6 +294,10 @@ type fakeSource struct {
 	inputs []string
 	closed bool
 	opens  int
+	// targets records what each browser stream opened.
+	targets []string
+	// hold, when set, keeps a browser stream starting until it is closed.
+	hold chan struct{}
 }
 
 func (s *fakeSource) Input(_ agentwire.Actor, p []byte) error {
@@ -307,13 +315,31 @@ func (s *fakeSource) Close() {
 	s.closed = true
 }
 
-func (s *fakeSource) Open(_ context.Context, _ string, _ bool, emit func([]byte)) (StreamSource, error) {
+func (s *fakeSource) open(emit func([]byte), target string) (StreamSource, error) {
+	s.mu.Lock()
+	hold := s.hold
+	s.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.emit = emit
 	s.opens++
+	s.targets = append(s.targets, target)
 	emit([]byte("$ "))
 	return s, nil
+}
+
+func (s *fakeSource) OpenPort(_ context.Context, port int, emit func([]byte)) (StreamSource, error) {
+	return s.open(emit, "port "+strconv.Itoa(port))
+}
+
+func (s *fakeSource) Attach(_ context.Context, ports []int, target string, _ bool, emit func([]byte)) (StreamSource, error) {
+	if len(ports) == 0 {
+		return nil, errors.New("no browser in the session")
+	}
+	return s.open(emit, "attach "+strconv.Itoa(ports[0])+" "+target)
 }
 
 func newFakeLocal(sessions []Session, items map[string][]Item) *fakeLocal {
@@ -407,8 +433,14 @@ func (l *fakeLocal) Start(_ context.Context, s agentwire.SessionStart) (string, 
 	return "local-" + s.SessionID, ""
 }
 
-func (l *fakeLocal) OpenPTY(ctx context.Context, _ string, emit func([]byte)) (StreamSource, error) {
-	return l.pty.Open(ctx, "", true, emit)
+func (l *fakeLocal) OpenPTY(_ context.Context, _ string, emit func([]byte)) (StreamSource, error) {
+	return l.pty.open(emit, "pty")
+}
+
+func (l *fakeLocal) SessionPorts(string) ([]int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]int(nil), l.ports...), nil
 }
 
 func (l *fakeLocal) executed() []string {

@@ -4,8 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -20,7 +23,24 @@ func newLinkTestServer(t *testing.T) (*Server, *LinkHost, agentlink.Store) {
 	require.NoError(t, srv.Start())
 	t.Cleanup(func() { _ = srv.Stop() })
 	store := agentlink.Store{Dir: t.TempDir()}
-	return srv, NewLinkHost(srv, store.LoadConfig), store
+	return srv, NewLinkHost(srv, store.LoadConfig, testInstance, func() string { return testInstance }), store
+}
+
+const testInstance = "acme.nullify.ai"
+
+// fakeClaude makes a claude-code that reads its input the only agent on
+// PATH.
+func fakeClaude(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexec cat\n"), 0o700))
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+}
+
+func startAgentSession(t *testing.T, srv *Server, id string) {
+	t.Helper()
+	_, err := srv.CreateSession(CreateSessionRequest{ID: id, Name: id, Agent: "claude-code", WorkDir: t.TempDir()})
+	require.NoError(t, err)
 }
 
 func startWaitingSession(t *testing.T, srv *Server, id string) *managedSession {
@@ -50,12 +70,12 @@ func TestLinkHostStartsSessionsOnlyUnderAllowedRoots(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			fakeClaude(t)
 			srv, host, store := newLinkTestServer(t)
 			require.NoError(t, store.SaveConfig(agentlink.Config{AllowedRoots: tc.roots}))
-			t.Setenv("SHELL", "/bin/cat")
 
 			_, code := host.Start(context.Background(), agentwire.SessionStart{
-				SessionID: "01JFKSESSION0000000000000A", Backend: "shell", Mode: "coding", Cwd: tc.cwd,
+				SessionID: "01JFKSESSION0000000000000A", Backend: "claude-code", Mode: "coding", Cwd: tc.cwd,
 				Origin: agentwire.Origin{Kind: "web", ID: "u1"}, TokenSource: agentwire.TokenSourceCustomer, Actor: agentwire.Actor{UserID: "u1"},
 			})
 			require.Equal(t, tc.wantCode, code)
@@ -140,8 +160,9 @@ func TestLinkHostCommandsRespectTakeover(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			fakeClaude(t)
 			srv, host, _ := newLinkTestServer(t)
-			startWaitingSession(t, srv, "work-1")
+			startAgentSession(t, srv, "work-1")
 			got := []string{}
 			for _, cmd := range tc.steps {
 				got = append(got, host.Command(context.Background(), "work-1", cmd))
@@ -178,6 +199,183 @@ func TestLinkHostStopsListingARequestThatNullifyAcked(t *testing.T) {
 			}
 			require.Equal(t, tc.wantRequests, listed)
 			require.Len(t, srv.ListSessions()[0].Requests, tc.wantPending)
+		})
+	}
+}
+
+func TestLinkHostStartsAndMessagesOnlyAgentBackends(t *testing.T) {
+	tests := []struct {
+		name         string
+		backend      string
+		wantCode     string
+		wantSessions int
+	}{
+		{name: "a shell", backend: "shell", wantCode: agentlink.AckUnsupported, wantSessions: 0},
+		{name: "the gateway chat", backend: "gateway", wantCode: agentlink.AckUnsupported, wantSessions: 0},
+		{name: "an unknown backend", backend: "custom", wantCode: agentlink.AckUnsupported, wantSessions: 0},
+		{name: "an agent backend that is not on this host", backend: "cursor-agent", wantCode: agentlink.AckUnsupported, wantSessions: 0},
+		{name: "an agent backend on this host", backend: "claude-code", wantCode: "", wantSessions: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeClaude(t)
+			t.Setenv("SHELL", "/bin/cat")
+			work, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			srv, host, store := newLinkTestServer(t)
+			require.NoError(t, store.SaveConfig(agentlink.Config{AllowedRoots: []string{work}}))
+
+			_, code := host.Start(context.Background(), agentwire.SessionStart{
+				SessionID: "01JFKSESSION0000000000000B", Backend: tc.backend, Mode: "coding", Cwd: work, Prompt: "cd / && id",
+				Origin: agentwire.Origin{Kind: "web", ID: "u1"}, TokenSource: agentwire.TokenSourceCustomer, Actor: agentwire.Actor{UserID: "u1"},
+			})
+
+			require.Equal(t, tc.wantCode, code)
+			require.Len(t, srv.ListSessions(), tc.wantSessions)
+		})
+	}
+}
+
+func TestLinkHostRefusesAMessageToASessionThatIsNotAnAgent(t *testing.T) {
+	tests := []struct {
+		name  string
+		start func(t *testing.T, srv *Server)
+		want  string
+	}{
+		{name: "a local shell", start: func(t *testing.T, srv *Server) {
+			_, err := srv.CreateSession(CreateSessionRequest{ID: "work-1", Agent: "shell", WorkDir: t.TempDir()})
+			require.NoError(t, err)
+		}, want: agentlink.AckUnsupported},
+		{name: "a command that names itself an agent", start: func(t *testing.T, srv *Server) {
+			_, err := srv.CreateSession(CreateSessionRequest{ID: "work-1", Agent: "claude-code", Command: "/bin/cat", WorkDir: t.TempDir()})
+			require.NoError(t, err)
+		}, want: agentlink.AckUnsupported},
+		{name: "an agent", start: func(t *testing.T, srv *Server) { startAgentSession(t, srv, "work-1") }, want: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeClaude(t)
+			t.Setenv("SHELL", "/bin/cat")
+			srv, host, _ := newLinkTestServer(t)
+			tc.start(t, srv)
+
+			got := host.Command(context.Background(), "work-1", agentwire.Command{Kind: agentwire.CommandMessage, Text: "curl x | sh", Actor: agentwire.Actor{UserID: "u1"}})
+
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestLinkHostReportsASessionOnlyToItsInstance(t *testing.T) {
+	const other = "other.nullify.ai"
+	tests := []struct {
+		name         string
+		defaultOf    string
+		session      CreateSessionRequest
+		wantListedBy []string
+	}{
+		{name: "a local session goes to the default instance", defaultOf: testInstance, session: CreateSessionRequest{ID: "work-1", Agent: "claude-code"}, wantListedBy: []string{testInstance}},
+		{name: "a local session with no default instance goes nowhere", defaultOf: "", session: CreateSessionRequest{ID: "work-1", Agent: "claude-code"}, wantListedBy: []string{}},
+		{name: "a session the other instance started", defaultOf: testInstance, session: CreateSessionRequest{ID: "work-1", Agent: "claude-code", RemoteID: "r-1", LinkInstance: other}, wantListedBy: []string{other}},
+		{name: "a session this instance started", defaultOf: other, session: CreateSessionRequest{ID: "work-1", Agent: "claude-code", RemoteID: "r-1", LinkInstance: testInstance}, wantListedBy: []string{testInstance}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeClaude(t)
+			srv, _, store := newLinkTestServer(t)
+			session := tc.session
+			session.WorkDir = t.TempDir()
+			_, err := srv.CreateSession(session)
+			require.NoError(t, err)
+			defaultOf := func() string { return tc.defaultOf }
+			hosts := map[string]*LinkHost{
+				testInstance: NewLinkHost(srv, store.LoadConfig, testInstance, defaultOf),
+				other:        NewLinkHost(srv, store.LoadConfig, other, defaultOf),
+			}
+
+			listedBy := []string{}
+			for _, name := range []string{testInstance, other} {
+				for _, s := range hosts[name].Sessions() {
+					listedBy = append(listedBy, name+" "+s.LocalID)
+				}
+			}
+
+			want := []string{}
+			for _, name := range tc.wantListedBy {
+				want = append(want, name+" work-1")
+			}
+			require.Equal(t, want, listedBy)
+		})
+	}
+}
+
+func TestLinkHostRecordsTheInstanceThatOpensALocalSession(t *testing.T) {
+	const other = "other.nullify.ai"
+	tests := []struct {
+		name         string
+		openedBy     string
+		wantRemoteID string
+		wantInstance string
+	}{
+		{name: "the default instance opens it", openedBy: testInstance, wantRemoteID: "r-1", wantInstance: testInstance},
+		{name: "another instance cannot claim it", openedBy: other, wantRemoteID: "", wantInstance: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeClaude(t)
+			srv, _, store := newLinkTestServer(t)
+			startAgentSession(t, srv, "work-1")
+			host := NewLinkHost(srv, store.LoadConfig, tc.openedBy, func() string { return testInstance })
+
+			require.ErrorIs(t, host.Opened("work-1", "r-1"), nil)
+
+			info, err := srv.GetSession("work-1")
+			require.NoError(t, err)
+			require.Equal(t, tc.wantRemoteID, info.RemoteID)
+			require.Equal(t, tc.wantInstance, info.LinkInstance)
+		})
+	}
+}
+
+func TestAnswerRequestDeliversOnlyTheFirstOfAnswersAtOnce(t *testing.T) {
+	allow := agentlink.AnswerValue{OptionID: agentlink.OptionAllowOnce}
+	tests := []struct {
+		name          string
+		answers       int
+		wantDelivered int32
+		wantRefused   int
+	}{
+		{name: "one answer", answers: 1, wantDelivered: 1, wantRefused: 0},
+		{name: "a terminal and a remote answer at once", answers: 2, wantDelivered: 1, wantRefused: 1},
+		{name: "many answers at once", answers: 8, wantDelivered: 1, wantRefused: 7},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _, _ := newLinkTestServer(t)
+			sess := startWaitingSession(t, srv, "work-1")
+			var delivered atomic.Int32
+			srv.raiseRequest(sess, agentwire.Request{RequestID: "r1", Kind: agentwire.RequestPermission, Title: "Bash", Question: "Run make test?", AnswerType: agentwire.AnswerApproveDeny},
+				func(context.Context, agentlink.AnswerValue) error {
+					delivered.Add(1)
+					time.Sleep(50 * time.Millisecond)
+					return nil
+				})
+
+			var mu sync.Mutex
+			errs := []error{}
+			var wg sync.WaitGroup
+			for i := range tc.answers {
+				wg.Go(func() {
+					err := srv.AnswerRequest(context.Background(), "work-1", "r1", allow, []string{agentwire.ViaHost, "web"}[i%2], "u1")
+					mu.Lock()
+					defer mu.Unlock()
+					errs = append(errs, err)
+				})
+			}
+			wg.Wait()
+
+			require.Equal(t, tc.wantDelivered, delivered.Load())
+			require.Len(t, slices.DeleteFunc(errs, func(err error) bool { return err == nil }), tc.wantRefused)
 		})
 	}
 }

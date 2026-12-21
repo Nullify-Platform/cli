@@ -40,6 +40,28 @@ const guestRelayToken = "nullify-sandbox-relay"
 
 const maxGuestStartBytes = 1 << 20
 
+// guestLinkInstance names the one agent link of a guest; its session
+// belongs to it.
+const guestLinkInstance = "sandbox-guest"
+
+// guestEnvNames are the environment variables a guest daemon keeps. Every
+// other variable is removed, so no credential in the guest reaches a
+// backend.
+var guestEnvNames = []string{"PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "TZ", "USER", GuestLinkURLEnv, GuestSessionFileEnv, GuestWorkspaceEnv}
+
+// GuestEnv returns the entries of environ that a guest daemon keeps: the
+// names in an allow-list and the model relay addresses.
+func GuestEnv(environ []string) []string {
+	var out []string
+	for _, entry := range environ {
+		name, _, _ := strings.Cut(entry, "=")
+		if slices.Contains(guestEnvNames, name) || (strings.HasPrefix(name, GuestModelURLPrefix) && name != GuestModelURLPrefix) {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
 // GuestBackends are the agent backends a guest daemon runs.
 var GuestBackends = []string{AgentNullify, "claude-code"}
 
@@ -118,6 +140,20 @@ func LoadGuest(environ []string) (Guest, error) {
 	return Guest{Start: start, LinkURL: link, Workspace: workspace, ModelURLs: models}, nil
 }
 
+// ApplyGuestEnv keeps only the GuestEnv entries in the environment of this
+// process, so the daemon and everything it starts see no other variable.
+func ApplyGuestEnv() error {
+	kept := GuestEnv(os.Environ())
+	os.Clearenv()
+	for _, entry := range kept {
+		name, value, _ := strings.Cut(entry, "=")
+		if err := os.Setenv(name, value); err != nil {
+			return fmt.Errorf("set the guest environment: %w", err)
+		}
+	}
+	return nil
+}
+
 func readGuestStart(path string) (GuestStart, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -153,14 +189,15 @@ func guestLocalID(sessionID string) string { return "nl-" + strings.ToLower(sess
 // model calls to the anthropic relay, and no provider key reaches it.
 func (g Guest) sessionRequest() CreateSessionRequest {
 	req := CreateSessionRequest{
-		ID:       guestLocalID(g.Start.SessionID),
-		Agent:    g.Start.Backend,
-		WorkDir:  g.Workspace,
-		Prompt:   g.Start.Prompt,
-		RemoteID: g.Start.SessionID,
-		Title:    g.Start.Title,
-		Mode:     g.Start.Mode,
-		Model:    g.Start.Model,
+		ID:           guestLocalID(g.Start.SessionID),
+		Agent:        g.Start.Backend,
+		WorkDir:      g.Workspace,
+		Prompt:       g.Start.Prompt,
+		RemoteID:     g.Start.SessionID,
+		LinkInstance: guestLinkInstance,
+		Title:        g.Start.Title,
+		Mode:         g.Start.Mode,
+		Model:        g.Start.Model,
 		Env: map[string]string{
 			"ANTHROPIC_API_KEY":       "",
 			"ANTHROPIC_AUTH_TOKEN":    "",
@@ -200,7 +237,7 @@ func (s *Server) RunGuest(ctx context.Context, g Guest, cdp agentlink.CDPLaunche
 		return fmt.Errorf("start the guest session %s: %w", g.Start.SessionID, err)
 	}
 
-	host := &LinkHost{s: s, config: g.config, info: g.hostInfo}
+	host := &LinkHost{s: s, config: g.config, info: g.hostInfo, instance: guestLinkInstance, defaultInstance: func() string { return guestLinkInstance }}
 	link := agentlink.New(agentlink.Options{
 		Creds:  agentlink.Guest{SessionID: g.Start.SessionID},
 		Local:  host,

@@ -2,31 +2,45 @@ package agentlink
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	neturl "net/url"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/nullify-platform/cli/internal/agentwire"
 )
 
 var (
-	// ErrNoBrowser means the host has no Chromium for cdp and port streams.
+	// ErrNoBrowser means the host has no Chromium for port streams.
 	ErrNoBrowser = errors.New("no Chromium or Chrome on this host for a browser stream")
-	errBadPort   = errors.New("a port preview needs a port from 1 to 65535")
-	errCDPClosed = errors.New("the browser closed the DevTools pipe")
+	// ErrNoSessionBrowser means the session runs no browser that a cdp
+	// stream can attach to.
+	ErrNoSessionBrowser = errors.New("the session runs no browser with a DevTools port")
+	errBadPort          = errors.New("a port preview needs a port from 1 to 65535")
+	errCDPClosed        = errors.New("the browser closed the DevTools pipe")
 )
 
-// CDPLauncher opens a browser screencast of url.
+// CDPLauncher opens the browser streams of a session.
 type CDPLauncher interface {
-	Open(ctx context.Context, url string, interactive bool, emit func([]byte)) (StreamSource, error)
+	// OpenPort starts a view-only browser on http://127.0.0.1:<port>.
+	OpenPort(ctx context.Context, port int, emit func([]byte)) (StreamSource, error)
+	// Attach screencasts a page of the browser whose DevTools endpoint
+	// listens on one of ports. target picks a page by its target id; any
+	// other value picks the first page.
+	Attach(ctx context.Context, ports []int, target string, interactive bool, emit func([]byte)) (StreamSource, error)
 }
 
 const (
@@ -36,16 +50,20 @@ const (
 	minScreencastSide = 320
 	cdpCallTimeout    = 15 * time.Second
 	frameInterval     = time.Second / MaxCDPFramesPerSec
+	devToolsProbe     = 2 * time.Second
+	devToolsReadLimit = 32 << 20
 )
 
 // ChromeLauncher starts a headless Chromium with --remote-debugging-pipe for
-// each stream.
+// each port stream, and attaches cdp streams to the session's own browser.
+// With no Path it attaches but has no port streams.
 type ChromeLauncher struct {
 	Path string
 }
 
-// FindChrome returns a launcher for the first browser it finds, or nil.
-// NULLIFY_CHROME names one explicitly.
+// FindChrome returns a launcher with the first browser it finds.
+// NULLIFY_CHROME names one explicitly. A launcher with no browser still
+// attaches to the browser of a session.
 func FindChrome() *ChromeLauncher {
 	candidates := []string{os.Getenv("NULLIFY_CHROME"), "chromium", "chromium-browser", "google-chrome", "google-chrome-stable",
 		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium"}
@@ -57,11 +75,19 @@ func FindChrome() *ChromeLauncher {
 			return &ChromeLauncher{Path: p}
 		}
 	}
-	return nil
+	return &ChromeLauncher{}
 }
 
-// Open starts the browser on url and streams JPEG frames to emit.
-func (l *ChromeLauncher) Open(ctx context.Context, url string, interactive bool, emit func([]byte)) (StreamSource, error) {
+// OpenPort starts the browser on a loopback port and streams JPEG frames to
+// emit. The browser and every process it starts end with the stream.
+func (l *ChromeLauncher) OpenPort(ctx context.Context, port int, emit func([]byte)) (StreamSource, error) {
+	if l.Path == "" {
+		return nil, ErrNoBrowser
+	}
+	if port < 1 || port > 65535 {
+		return nil, errBadPort
+	}
+	url := "http://127.0.0.1:" + strconv.Itoa(port)
 	dir, err := os.MkdirTemp("", "nullify-cdp-*")
 	if err != nil {
 		return nil, fmt.Errorf("create browser profile: %w", err)
@@ -81,6 +107,7 @@ func (l *ChromeLauncher) Open(ctx context.Context, url string, interactive bool,
 	cmd := exec.CommandContext(ctx, l.Path, "--headless=new", "--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check",
 		"--user-data-dir="+dir, fmt.Sprintf("--window-size=%d,%d", screencastWidth, screencastHeight), "about:blank")
 	cmd.ExtraFiles = []*os.File{toChrome, fromChrome}
+	containBrowser(cmd)
 	if err := cmd.Start(); err != nil {
 		for _, f := range []*os.File{toChrome, chromeIn, chromeOut, fromChrome} {
 			_ = f.Close()
@@ -94,17 +121,160 @@ func (l *ChromeLauncher) Open(ctx context.Context, url string, interactive bool,
 	cleanup := func() {
 		_ = chromeIn.Close()
 		_ = chromeOut.Close()
-		_ = cmd.Process.Kill()
+		killBrowser(cmd)
 		_ = cmd.Wait()
 		_ = os.RemoveAll(dir)
 	}
-	sc, err := startScreencast(ctx, chromeOut, chromeIn, url, interactive, emit, time.Now)
+	sc, err := startScreencast(ctx, chromeOut, chromeIn, createTarget(url), false, emit, time.Now)
 	if err != nil {
 		cleanup()
 		return nil, err
 	}
 	sc.cleanup = cleanup
 	return sc, nil
+}
+
+// Attach finds the DevTools endpoint among ports and screencasts one of its
+// pages. It never opens a page or a URL, and it leaves the browser running
+// when the stream ends.
+func (l *ChromeLauncher) Attach(ctx context.Context, ports []int, target string, interactive bool, emit func([]byte)) (StreamSource, error) {
+	for _, port := range ports {
+		path, ok := devToolsPath(ctx, port)
+		if !ok {
+			continue
+		}
+		ws, _, err := websocket.Dial(ctx, "ws://127.0.0.1:"+strconv.Itoa(port)+path, nil)
+		if err != nil {
+			return nil, fmt.Errorf("connect to the session browser: %w", err)
+		}
+		ws.SetReadLimit(devToolsReadLimit)
+		wctx, cancel := context.WithCancel(context.Background())
+		pipe := newWSPipe(wctx, ws)
+		sc, err := startScreencast(ctx, pipe, pipe, existingPage(target), interactive, emit, time.Now)
+		if err != nil {
+			cancel()
+			_ = ws.CloseNow()
+			return nil, err
+		}
+		sc.cleanup = func() {
+			detachCtx, stop := context.WithTimeout(context.Background(), time.Second)
+			sc.mu.Lock()
+			session := sc.session
+			sc.mu.Unlock()
+			_ = sc.call(detachCtx, session, "Page.stopScreencast", nil, nil)
+			_ = sc.call(detachCtx, "", "Target.detachFromTarget", map[string]any{"sessionId": session}, nil)
+			stop()
+			cancel()
+			_ = ws.Close(websocket.StatusNormalClosure, "")
+		}
+		return sc, nil
+	}
+	return nil, ErrNoSessionBrowser
+}
+
+// devToolsPath asks a loopback port for its DevTools browser endpoint and
+// returns the path of its WebSocket. The host part of the reply is not
+// used, so the stream stays on the loopback port.
+func devToolsPath(ctx context.Context, port int) (string, bool) {
+	pctx, cancel := context.WithTimeout(ctx, devToolsProbe)
+	defer cancel()
+	req, err := http.NewRequestWithContext(pctx, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+"/json/version", nil)
+	if err != nil {
+		return "", false
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var v struct {
+		WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&v) != nil {
+		return "", false
+	}
+	u, err := neturl.Parse(v.WebSocketDebuggerURL)
+	if err != nil || u.Scheme != "ws" || !strings.HasPrefix(u.Path, "/devtools/browser/") {
+		return "", false
+	}
+	return u.Path, true
+}
+
+// pickTarget returns the target id that a screencast attaches to.
+type pickTarget func(ctx context.Context, sc *screencast) (string, error)
+
+func createTarget(url string) pickTarget {
+	return func(ctx context.Context, sc *screencast) (string, error) {
+		var target struct {
+			TargetID string `json:"targetId"`
+		}
+		err := sc.call(ctx, "", "Target.createTarget", map[string]any{"url": url}, &target)
+		return target.TargetID, err
+	}
+}
+
+func existingPage(want string) pickTarget {
+	return func(ctx context.Context, sc *screencast) (string, error) {
+		var targets struct {
+			TargetInfos []struct {
+				TargetID string `json:"targetId"`
+				Type     string `json:"type"`
+			} `json:"targetInfos"`
+		}
+		if err := sc.call(ctx, "", "Target.getTargets", nil, &targets); err != nil {
+			return "", err
+		}
+		first := ""
+		for _, t := range targets.TargetInfos {
+			if t.Type != "page" {
+				continue
+			}
+			if t.TargetID == want {
+				return t.TargetID, nil
+			}
+			if first == "" {
+				first = t.TargetID
+			}
+		}
+		if first == "" {
+			return "", ErrNoSessionBrowser
+		}
+		return first, nil
+	}
+}
+
+// wsPipe carries DevTools messages over a WebSocket as the NUL-delimited
+// stream of --remote-debugging-pipe.
+type wsPipe struct {
+	ctx context.Context
+	ws  *websocket.Conn
+	r   *io.PipeReader
+}
+
+func newWSPipe(ctx context.Context, ws *websocket.Conn) *wsPipe {
+	r, w := io.Pipe()
+	go func() {
+		for {
+			_, msg, err := ws.Read(ctx)
+			if err != nil {
+				_ = w.CloseWithError(err)
+				return
+			}
+			if _, err := w.Write(append(msg, 0)); err != nil {
+				return
+			}
+		}
+	}()
+	return &wsPipe{ctx: ctx, ws: ws, r: r}
+}
+
+func (p *wsPipe) Read(b []byte) (int, error) { return p.r.Read(b) }
+
+func (p *wsPipe) Write(b []byte) (int, error) {
+	if err := p.ws.Write(p.ctx, websocket.MessageText, bytes.TrimSuffix(b, []byte{0})); err != nil {
+		return 0, err
+	}
+	return len(b), nil
 }
 
 type cdpMessage struct {
@@ -140,22 +310,20 @@ type screencast struct {
 	once    sync.Once
 }
 
-func startScreencast(ctx context.Context, r io.Reader, w io.Writer, url string, interactive bool, emit func([]byte), now func() time.Time) (*screencast, error) {
+func startScreencast(ctx context.Context, r io.Reader, w io.Writer, pick pickTarget, interactive bool, emit func([]byte), now func() time.Time) (*screencast, error) {
 	sc := &screencast{w: w, emit: emit, now: now, interactive: interactive, pending: map[int]chan cdpMessage{},
 		quality: CDPJPEGQuality, width: screencastWidth, closed: make(chan struct{}), frames: make(chan cdpMessage, 4)}
 	go sc.read(r)
 	go sc.frameLoop()
 
-	var target struct {
-		TargetID string `json:"targetId"`
-	}
-	if err := sc.call(ctx, "", "Target.createTarget", map[string]any{"url": url}, &target); err != nil {
+	targetID, err := pick(ctx, sc)
+	if err != nil {
 		return nil, err
 	}
 	var attached struct {
 		SessionID string `json:"sessionId"`
 	}
-	if err := sc.call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": target.TargetID, "flatten": true}, &attached); err != nil {
+	if err := sc.call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": targetID, "flatten": true}, &attached); err != nil {
 		return nil, err
 	}
 	sc.mu.Lock()

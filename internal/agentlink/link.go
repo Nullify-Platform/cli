@@ -39,7 +39,13 @@ const (
 	readLimit               = 256 << 10
 	pumpInterval            = 2 * time.Second
 	renewInterval           = 5 * time.Minute
-	handledKeep             = 512
+	// handledKeep is how long the link remembers a command it handled, so a
+	// command that Nullify sends again within its lifetime runs once.
+	handledKeep = agentwire.CommandExpiry + commandSkew
+	// handledMax bounds the remembered commands.
+	handledMax = 8192
+	// commandSkew is how far in the future a command may be stamped.
+	commandSkew = time.Minute
 )
 
 // errNoHelloOK means the server took the connection but never answered
@@ -89,8 +95,15 @@ type Link struct {
 	mu      sync.Mutex
 	state   State
 	sinceID string
-	handled map[string]agentwire.CommandAck
+	handled map[string]*handledCommand
 	order   []string
+}
+
+// handledCommand is a command that the link runs or ran. ack is nil while
+// it runs.
+type handledCommand struct {
+	ack *agentwire.CommandAck
+	at  time.Time
 }
 
 // New returns a link for opts with defaults filled in.
@@ -127,7 +140,7 @@ func New(opts Options) *Link {
 		opts:    opts,
 		wake:    make(chan struct{}, 1),
 		state:   State{Phase: PhaseConnecting, Instance: e.Instance, HostID: e.HostID, Kind: e.Kind},
-		handled: map[string]agentwire.CommandAck{},
+		handled: map[string]*handledCommand{},
 	}
 }
 
@@ -370,7 +383,15 @@ func (c *conn) run(ctx context.Context) (bool, error) {
 	c.l.setPhase(PhaseConnected, nil)
 	c.l.logf("agent link connected as host %s (sync %s)", c.e.HostID, c.syncLevel)
 
-	go c.commandLoop(ctx)
+	commandsDone := make(chan struct{})
+	go func() {
+		defer close(commandsDone)
+		c.commandLoop(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-commandsDone
+	}()
 
 	heartbeat := time.NewTicker(c.l.opts.Heartbeat)
 	defer heartbeat.Stop()
@@ -953,15 +974,17 @@ func (c *conn) localOf(remoteID string) string {
 }
 
 func (c *conn) command(ctx context.Context, cmd agentwire.Command) {
-	if prev, ok := c.l.seen(cmd.ControlID); ok {
-		c.sendAck(ctx, prev)
+	if !c.reserve(ctx, cmd.ControlID) {
 		return
 	}
 	code := ""
 	local := c.localOf(cmd.SessionID)
+	now := c.l.opts.Now()
 	switch {
-	case cmd.Expired(c.l.opts.Now()):
+	case cmd.Expired(now):
 		code = AckExpired
+	case cmd.IssuedAt.After(now.Add(commandSkew)):
+		code = agentwire.ErrorCodeInvalid
 	case local == "":
 		code = AckNotFound
 	case cmd.Kind == agentwire.CommandAnswer:
@@ -1002,8 +1025,7 @@ func (c *conn) answer(ctx context.Context, a agentwire.Answer) {
 
 func (c *conn) start(ctx context.Context, s agentwire.SessionStart) {
 	controlID := s.AckID()
-	if prev, ok := c.l.seen(controlID); ok {
-		c.sendAck(ctx, prev)
+	if !c.reserve(ctx, controlID) {
 		return
 	}
 	code := authorize(c.e, actStart, s.Actor)
@@ -1032,6 +1054,9 @@ func (c *conn) refuseStart(ctx context.Context, body json.RawMessage, cause erro
 		c.l.logf("agent link: drop session start with no session id: %v", cause)
 		return
 	}
+	if !c.reserve(ctx, s.AckID()) {
+		return
+	}
 	reason := strings.TrimPrefix(cause.Error(), agentwire.ErrInvalidMessage.Error()+": ")
 	ack := agentwire.CommandAck{ControlID: s.AckID(), SessionID: s.SessionID, Error: agentwire.ErrorCodeInvalid, Reason: truncateReason(reason)}
 	c.l.logf("agent link: refuse session start %s: %s", s.SessionID, reason)
@@ -1048,23 +1073,56 @@ func truncateReason(reason string) string {
 	return strings.ToValidUTF8(reason[:maxAckReasonBytes], "")
 }
 
-func (l *Link) seen(controlID string) (agentwire.CommandAck, bool) {
+// reserve claims a controlId before its command runs. It returns false
+// when the link already ran the command, after it sends the ack again, or
+// while the command still runs, whose own ack answers Nullify.
+func (c *conn) reserve(ctx context.Context, controlID string) bool {
+	prev, running, fresh := c.l.reserve(controlID)
+	switch {
+	case fresh:
+		return true
+	case running:
+		c.l.logf("agent link: command %s already runs; drop the copy", controlID)
+	default:
+		c.sendAck(ctx, prev)
+	}
+	return false
+}
+
+func (l *Link) reserve(controlID string) (ack agentwire.CommandAck, running, fresh bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	ack, ok := l.handled[controlID]
-	return ack, ok
+	now := l.opts.Now()
+	for len(l.order) > 0 {
+		h := l.handled[l.order[0]]
+		if h != nil && h.ack == nil && len(l.order) <= handledMax {
+			break
+		}
+		if h != nil && now.Sub(h.at) <= handledKeep && len(l.order) <= handledMax {
+			break
+		}
+		delete(l.handled, l.order[0])
+		l.order = l.order[1:]
+	}
+	if h, ok := l.handled[controlID]; ok {
+		if h.ack == nil {
+			return agentwire.CommandAck{}, true, false
+		}
+		return *h.ack, false, false
+	}
+	l.handled[controlID] = &handledCommand{at: now}
+	l.order = append(l.order, controlID)
+	return agentwire.CommandAck{}, false, true
 }
 
 func (l *Link) remember(ack agentwire.CommandAck) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if _, ok := l.handled[ack.ControlID]; ok {
-		return
+	h, ok := l.handled[ack.ControlID]
+	if !ok {
+		h = &handledCommand{}
+		l.handled[ack.ControlID] = h
+		l.order = append(l.order, ack.ControlID)
 	}
-	l.handled[ack.ControlID] = ack
-	l.order = append(l.order, ack.ControlID)
-	if len(l.order) > handledKeep {
-		delete(l.handled, l.order[0])
-		l.order = l.order[1:]
-	}
+	h.ack, h.at = &ack, l.opts.Now()
 }

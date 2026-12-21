@@ -12,23 +12,63 @@ import (
 	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
 	"github.com/nullify-platform/cli/internal/logger"
+	"github.com/nullify-platform/cli/internal/procports"
 )
 
 const ptySnapshotBytes = 32 << 10
 
-// LinkHost is the daemon side of the agent link: it reports the daemon's
-// sessions and runs the commands, answers, starts and streams that Nullify
-// sends.
+// AgentBackends are the agent backends that Nullify may start or message.
+// A shell, the gateway chat and a custom command are not among them.
+var AgentBackends = []string{AgentNullify, "claude-code", "codex", "cursor-agent", "antigravity"}
+
+// LinkHost is the daemon side of the agent link of one enrolled instance: it
+// reports the sessions of that instance and runs the commands, answers,
+// starts and streams that it sends.
 type LinkHost struct {
 	s      *Server
 	config func() (agentlink.Config, error)
 	info   func() agentwire.HostInfo
+	// instance is the enrolled instance of the link.
+	instance string
+	// defaultInstance returns the instance that gets the sessions the user
+	// started on this machine.
+	defaultInstance func() string
 }
 
-// NewLinkHost returns the link host of s. config returns the owner's
-// allowed roots on each use.
-func NewLinkHost(s *Server, config func() (agentlink.Config, error)) *LinkHost {
-	return &LinkHost{s: s, config: config, info: LocalHostInfo}
+// NewLinkHost returns the link host of s for the agent link of instance.
+// config returns the owner's allowed roots on each use. defaultInstance
+// returns the instance that the user chose for local sessions.
+func NewLinkHost(s *Server, config func() (agentlink.Config, error), instance string, defaultInstance func() string) *LinkHost {
+	return &LinkHost{s: s, config: config, info: LocalHostInfo, instance: instance, defaultInstance: defaultInstance}
+}
+
+// belongs reports whether a session is for this link: a session that this
+// instance started or opened, or a local session with no instance when this
+// is the default instance.
+func (h *LinkHost) belongs(info SessionInfo) bool {
+	if info.LinkInstance != "" {
+		return info.LinkInstance == h.instance
+	}
+	return h.instance == h.defaultInstance()
+}
+
+// own returns a session of this link, or ErrSessionNotFound for a session
+// of another instance.
+func (h *LinkHost) own(localID string) (*managedSession, error) {
+	sess, err := h.s.lookupSession(localID)
+	if err != nil {
+		return nil, err
+	}
+	if !h.belongs(sess.journal.Info()) {
+		return nil, fmt.Errorf("%w: %s", ErrSessionNotFound, localID)
+	}
+	return sess, nil
+}
+
+// remoteAgent reports whether Nullify may message a session: it runs an
+// agent backend, not a shell or a command the user named.
+func remoteAgent(info SessionInfo) bool {
+	return !info.Custom && slices.Contains(AgentBackends, info.Agent)
 }
 
 var _ agentlink.Local = (*LinkHost)(nil)
@@ -72,6 +112,9 @@ func (h *LinkHost) Sessions() []agentlink.Session {
 			continue
 		}
 		info := sess.journal.Info()
+		if !h.belongs(info) {
+			continue
+		}
 		acked := info.LinkAcked
 		last := int64(sess.acp.Info().LastSeq)
 		if !isActiveStatus(info.Status) && (info.RemoteID == "" || acked.Seq >= last) && len(info.OutboundCancels) == 0 {
@@ -162,9 +205,14 @@ func (h *LinkHost) update(localID string, fn func(*SessionInfo)) error {
 	return sess.journal.UpdateInfo(fn)
 }
 
-// Opened records the Nullify id of a session.
+// Opened records the Nullify id of a session and that it belongs to the
+// instance of this link.
 func (h *LinkHost) Opened(localID, remoteID string) error {
-	return h.update(localID, func(si *SessionInfo) { si.RemoteID = remoteID })
+	return h.update(localID, func(si *SessionInfo) {
+		if h.belongs(*si) {
+			si.RemoteID, si.LinkInstance = remoteID, h.instance
+		}
+	})
 }
 
 // Denied records that Nullify refused a session.
@@ -203,13 +251,16 @@ func (h *LinkHost) CancelSent(localID, requestID string) error {
 // Command runs a command that the link authorized. A taken-over session
 // refuses messages from anyone but its controller.
 func (h *LinkHost) Command(_ context.Context, localID string, cmd agentwire.Command) string {
-	sess, err := h.s.lookupSession(localID)
+	sess, err := h.own(localID)
 	if err != nil {
 		return agentlink.AckNotFound
 	}
 	info := sess.journal.Info()
 	switch cmd.Kind {
 	case agentwire.CommandMessage:
+		if !remoteAgent(info) {
+			return agentlink.AckUnsupported
+		}
 		if info.Controller != "" && info.Controller != cmd.Actor.UserID {
 			return agentlink.AckTakenOver
 		}
@@ -248,6 +299,9 @@ func (h *LinkHost) Answer(ctx context.Context, localID string, a agentwire.Answe
 	if err != nil {
 		return err
 	}
+	if _, err := h.own(localID); err != nil {
+		return err
+	}
 	return h.s.AnswerRequest(ctx, localID, a.RequestID, value, a.Via, a.By)
 }
 
@@ -255,9 +309,13 @@ func (h *LinkHost) Answer(ctx context.Context, localID string, a agentwire.Answe
 // under the owner's allowed roots, which are none by default.
 func (h *LinkHost) Start(_ context.Context, st agentwire.SessionStart) (string, string) {
 	for _, info := range h.s.ListSessions() {
-		if info.RemoteID == st.SessionID {
+		if info.RemoteID == st.SessionID && info.LinkInstance == h.instance {
 			return info.ID, ""
 		}
+	}
+	if !slices.Contains(AgentBackends, st.Backend) || !slices.Contains(h.HostInfo().Backends, st.Backend) {
+		h.s.logf("session start %s: refuse backend %q", st.SessionID, st.Backend)
+		return "", agentlink.AckUnsupported
 	}
 	cfg, err := h.config()
 	if err != nil {
@@ -272,17 +330,18 @@ func (h *LinkHost) Start(_ context.Context, st agentwire.SessionStart) (string, 
 		id = ""
 	}
 	info, err := h.s.CreateSession(CreateSessionRequest{
-		ID:         id,
-		Agent:      st.Backend,
-		WorkDir:    st.Cwd,
-		Prompt:     st.Prompt,
-		RemoteID:   st.SessionID,
-		Title:      st.Title,
-		Mode:       st.Mode,
-		Model:      st.Model,
-		OriginKind: st.Origin.Kind,
-		OriginID:   st.Origin.ID,
-		ViaGateway: st.TokenSource == agentwire.TokenSourceNullify && st.Backend != AgentNullify,
+		ID:           id,
+		Agent:        st.Backend,
+		WorkDir:      st.Cwd,
+		Prompt:       st.Prompt,
+		RemoteID:     st.SessionID,
+		LinkInstance: h.instance,
+		Title:        st.Title,
+		Mode:         st.Mode,
+		Model:        st.Model,
+		OriginKind:   st.Origin.Kind,
+		OriginID:     st.Origin.ID,
+		ViaGateway:   st.TokenSource == agentwire.TokenSourceNullify && st.Backend != AgentNullify,
 	})
 	if err != nil {
 		h.s.logf("session start %s: %v", st.SessionID, err)
@@ -291,10 +350,26 @@ func (h *LinkHost) Start(_ context.Context, st agentwire.SessionStart) (string, 
 	return info.ID, ""
 }
 
+// SessionPorts returns the loopback ports that the process tree of a
+// session listens on. A session with no process of its own has none.
+func (h *LinkHost) SessionPorts(localID string) ([]int, error) {
+	sess, err := h.own(localID)
+	if err != nil {
+		return nil, err
+	}
+	sess.mu.Lock()
+	pid := sess.pid
+	sess.mu.Unlock()
+	if sess.drv != nil {
+		pid = sess.drv.PID()
+	}
+	return procports.Loopback(pid)
+}
+
 // OpenPTY streams a session's terminal: the recent output first, then live
 // output. Input reaches the terminal only from the user who took it over.
 func (h *LinkHost) OpenPTY(_ context.Context, localID string, emit func([]byte)) (agentlink.StreamSource, error) {
-	sess, err := h.s.lookupSession(localID)
+	sess, err := h.own(localID)
 	if err != nil {
 		return nil, err
 	}

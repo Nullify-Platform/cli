@@ -2,7 +2,11 @@ package agentlink
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -126,13 +130,17 @@ type stream struct {
 	local       string
 	kind        string
 	interactive bool
-	src         StreamSource
 	chunks      chan []byte
 	skipped     atomic.Bool
 	lastActive  atomic.Int64
 	seq         atomic.Int64
 	cancel      context.CancelFunc
 	once        sync.Once
+
+	// mu guards src, which is nil until the source started.
+	mu    sync.Mutex
+	src   StreamSource
+	ended bool
 }
 
 // open starts the run of a stream that stream.open names. It starts each
@@ -182,41 +190,75 @@ func (m *streamMux) open(ctx context.Context, o agentwire.StreamOpen) {
 	sctx, cancel := context.WithCancel(ctx)
 	st := &stream{mux: m, id: o.StreamID, epoch: o.Epoch, local: local, kind: o.Kind, interactive: o.Interactive, chunks: make(chan []byte, streamQueue), cancel: cancel}
 	st.touch()
-
-	src, err := m.source(sctx, local, o, st.emit)
-	if err != nil {
-		cancel()
-		m.c.l.logf("agent link: open %s stream %s: %v", o.Kind, o.StreamID, err)
-		m.closeFrame(ctx, o.StreamID, o.Epoch, closeUnavailable, 0)
-		return
-	}
-	st.src = src
 	m.mu.Lock()
 	m.streams[o.StreamID] = st
 	m.mu.Unlock()
 
-	go st.pump(sctx)
-	go st.watchIdle(sctx)
+	go st.start(sctx, o)
 }
+
+// start opens the source of a stream off the command worker: a browser can
+// take many seconds to start.
+func (st *stream) start(ctx context.Context, o agentwire.StreamOpen) {
+	src, err := st.mux.source(ctx, st.local, o, st.emit)
+	if err != nil {
+		st.mux.c.l.logf("agent link: open %s stream %s: %v", o.Kind, o.StreamID, err)
+		reason := closeUnavailable
+		if errors.Is(err, errStreamRefused) {
+			reason = closeUnauthorized
+		}
+		st.stop(reason)
+		return
+	}
+	st.mu.Lock()
+	if st.ended {
+		st.mu.Unlock()
+		src.Close()
+		return
+	}
+	st.src = src
+	st.mu.Unlock()
+
+	go st.pump(ctx)
+	go st.watchIdle(ctx)
+}
+
+// errStreamRefused means the host does not let a stream open the target it
+// names: a URL, or a port the session does not listen on.
+var errStreamRefused = errors.New("the stream target is not the session's own")
 
 func (m *streamMux) source(ctx context.Context, local string, o agentwire.StreamOpen, emit func([]byte)) (StreamSource, error) {
 	switch o.Kind {
 	case agentwire.StreamPTY:
 		return m.c.l.opts.Local.OpenPTY(ctx, local, emit)
 	case agentwire.StreamCDP:
+		if strings.ContainsAny(o.Target, ":/\\") {
+			return nil, fmt.Errorf("%w: a browser stream attaches to the session's browser and opens no URL", errStreamRefused)
+		}
 		if m.c.l.opts.CDP == nil {
 			return nil, ErrNoBrowser
 		}
-		return m.c.l.opts.CDP.Open(ctx, o.Target, o.Interactive, emit)
+		ports, err := m.c.l.opts.Local.SessionPorts(local)
+		if err != nil {
+			return nil, err
+		}
+		return m.c.l.opts.CDP.Attach(ctx, ports, o.Target, o.Interactive, emit)
 	case agentwire.StreamPort:
 		port, err := strconv.Atoi(o.Target)
 		if err != nil || port < 1 || port > 65535 {
 			return nil, errBadPort
 		}
+		ports, err := m.c.l.opts.Local.SessionPorts(local)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(ports, port) {
+			return nil, fmt.Errorf("%w: the session does not listen on port %d", errStreamRefused, port)
+		}
 		if m.c.l.opts.CDP == nil {
 			return nil, ErrNoBrowser
 		}
-		return m.c.l.opts.CDP.Open(ctx, "http://localhost:"+strconv.Itoa(port), false, emit)
+		return m.c.l.opts.CDP.OpenPort(ctx, port, emit)
 	default:
 		return nil, errBadPort
 	}
@@ -272,12 +314,19 @@ func (m *streamMux) apply(f agentwire.StreamFrame) {
 		m.c.l.logf("agent link: refuse %s on view-only stream %s", f.Type, f.StreamID)
 		return
 	}
+	st.mu.Lock()
+	src := st.src
+	st.mu.Unlock()
+	if src == nil {
+		m.c.l.logf("agent link: drop %s on stream %s: the stream is still starting", f.Type, f.StreamID)
+		return
+	}
 	st.touch()
 	var err error
 	if f.Type == agentwire.StreamFrameInput {
-		err = st.src.Input(actor, f.Data)
+		err = src.Input(actor, f.Data)
 	} else {
-		err = st.src.Resize(f.Cols, f.Rows)
+		err = src.Resize(f.Cols, f.Rows)
 	}
 	if err != nil {
 		m.c.l.logf("agent link: %s on stream %s: %v", f.Type, f.StreamID, err)
@@ -423,8 +472,12 @@ func (st *stream) end() bool {
 	st.once.Do(func() {
 		ended = true
 		st.cancel()
-		if st.src != nil {
-			st.src.Close()
+		st.mu.Lock()
+		st.ended = true
+		src := st.src
+		st.mu.Unlock()
+		if src != nil {
+			src.Close()
 		}
 		st.mux.mu.Lock()
 		if st.mux.streams[st.id] == st {

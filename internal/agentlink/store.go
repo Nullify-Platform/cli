@@ -58,6 +58,23 @@ type Config struct {
 	// SyncLevel caps what the host sends: metadata or full. The stricter of
 	// this and the customer setting applies.
 	SyncLevel string `json:"syncLevel,omitempty"`
+	// DefaultInstance is the enrolled instance that gets the sessions the
+	// user starts on this machine. Other instances get only the sessions
+	// they start.
+	DefaultInstance string `json:"defaultInstance,omitempty"`
+}
+
+// DefaultInstance returns the instance that gets local sessions: the one
+// the user chose, or the only enrolment. With several enrolments and no
+// choice, no instance gets them.
+func DefaultInstance(cfg Config, enrolments []Enrolment) string {
+	if cfg.DefaultInstance != "" {
+		return instance.Key(cfg.DefaultInstance)
+	}
+	if len(enrolments) == 1 {
+		return enrolments[0].Instance
+	}
+	return ""
 }
 
 // Store keeps the host enrolments and the agent config in a private folder,

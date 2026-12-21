@@ -65,6 +65,9 @@ type Local interface {
 	Start(ctx context.Context, s agentwire.SessionStart) (string, string)
 	// OpenPTY starts a terminal stream of a session; emit gets its output.
 	OpenPTY(ctx context.Context, localID string, emit func([]byte)) (StreamSource, error)
+	// SessionPorts returns the TCP ports that the processes of a session
+	// listen on, reachable on loopback.
+	SessionPorts(localID string) ([]int, error)
 }
 
 // stripUpdate removes transcript text from an ACP update for metadata sync:

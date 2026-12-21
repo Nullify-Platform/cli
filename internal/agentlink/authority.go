@@ -18,20 +18,23 @@ const (
 	actStreamInput = "stream.input"
 )
 
-// drives are the actions that control the agent or its terminal.
+// drives are the actions that control the agent, answer for it, or see or
+// use the live terminal, browser or ports of the machine.
 var drives = map[string]bool{
 	actMessage:     true,
 	actPause:       true,
 	actResume:      true,
 	actTakeover:    true,
 	actRelease:     true,
+	actAnswer:      true,
 	actStart:       true,
+	actStreamView:  true,
 	actStreamInput: true,
 }
 
 // authorize returns "" when actor may do action on this host, else
-// AckUnauthorized. On a laptop only the device owner drives; a
-// tenant admin may still view and cancel. On a server Nullify checks the
+// AckUnauthorized. On a laptop only the device owner drives, answers or
+// opens a live stream; a tenant admin may still cancel. On a server Nullify checks the
 // operators, and the host needs a named actor. A laptop with no recorded
 // owner refuses every drive.
 func authorize(e Enrolment, action string, actor agentwire.Actor) string {

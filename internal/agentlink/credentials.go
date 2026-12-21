@@ -17,6 +17,10 @@ type Credentials struct {
 
 	mu sync.Mutex
 	e  Enrolment
+
+	// renewMu makes renewal single-flight: Nullify rotates the token on
+	// each renewal, so two at once would save a token it already replaced.
+	renewMu sync.Mutex
 }
 
 // NewCredentials returns the credentials of e.
@@ -35,9 +39,9 @@ func (c *Credentials) Enrolment() Enrolment {
 // that is not a refusal leaves the current token in use, so the caller
 // retries later; after expiry it returns ErrExpired.
 func (c *Credentials) MaybeRenew(ctx context.Context) error {
-	c.mu.Lock()
-	e := c.e
-	c.mu.Unlock()
+	c.renewMu.Lock()
+	defer c.renewMu.Unlock()
+	e := c.Enrolment()
 
 	now := c.now()
 	if !now.Before(e.ExpiresAt) {
@@ -52,12 +56,12 @@ func (c *Credentials) MaybeRenew(ctx context.Context) error {
 		return fmt.Errorf("renew host token: %w", err)
 	}
 	e.Token, e.IssuedAt, e.ExpiresAt = t.HostToken, now, t.ExpiresAt
-	if err := c.store.Save(e); err != nil {
-		return fmt.Errorf("save renewed host token: %w", err)
-	}
 	c.mu.Lock()
 	c.e = e
 	c.mu.Unlock()
+	if err := c.store.Save(e); err != nil {
+		return fmt.Errorf("save renewed host token: %w", err)
+	}
 	return nil
 }
 

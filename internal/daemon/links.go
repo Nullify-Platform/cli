@@ -17,7 +17,6 @@ const enrolmentScanInterval = 15 * time.Second
 type LinkSupervisor struct {
 	srv       *Server
 	store     agentlink.Store
-	host      *LinkHost
 	userAgent string
 	cdp       agentlink.CDPLauncher
 	logf      func(string)
@@ -35,7 +34,7 @@ type runningLink struct {
 
 // NewLinkSupervisor returns a supervisor for the daemon srv.
 func NewLinkSupervisor(srv *Server, store agentlink.Store, userAgent string, cdp agentlink.CDPLauncher, logf func(string)) *LinkSupervisor {
-	return &LinkSupervisor{srv: srv, store: store, host: NewLinkHost(srv, store.LoadConfig), userAgent: userAgent, cdp: cdp, logf: logf, links: map[string]*runningLink{}}
+	return &LinkSupervisor{srv: srv, store: store, userAgent: userAgent, cdp: cdp, logf: logf, links: map[string]*runningLink{}}
 }
 
 // Run starts and stops links as enrolments change until ctx ends.
@@ -83,7 +82,7 @@ func (sup *LinkSupervisor) scan(ctx context.Context) {
 		creds := agentlink.NewCredentials(sup.store, agentlink.NewAPI(e.Instance, sup.userAgent), e)
 		link := agentlink.New(agentlink.Options{
 			Creds:  creds,
-			Local:  sup.host,
+			Local:  NewLinkHost(sup.srv, sup.store.LoadConfig, e.Instance, sup.defaultInstance),
 			Config: sup.store.LoadConfig,
 			Logf:   sup.logf,
 			CDP:    sup.cdp,
@@ -96,6 +95,22 @@ func (sup *LinkSupervisor) scan(ctx context.Context) {
 			_ = link.Run(lctx)
 		}()
 	}
+}
+
+// defaultInstance returns the instance that gets the sessions the user
+// starts on this machine, or "" when none does.
+func (sup *LinkSupervisor) defaultInstance() string {
+	cfg, err := sup.store.LoadConfig()
+	if err != nil {
+		sup.logf(fmt.Sprintf("agent link: read agent config: %v", err))
+		return ""
+	}
+	enrolments, err := sup.store.List()
+	if err != nil {
+		sup.logf(fmt.Sprintf("agent link: read enrolments: %v", err))
+		return ""
+	}
+	return agentlink.DefaultInstance(cfg, enrolments)
 }
 
 func finished(rl *runningLink) bool {

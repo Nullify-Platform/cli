@@ -55,7 +55,9 @@ func (s *Server) raiseRequest(sess *managedSession, req agentwire.Request, answe
 }
 
 // AnswerRequest gives the first answer to an open request to the backend and
-// closes the request. via names the client: agentwire.ViaHost for the
+// closes the request. It claims the request before it delivers the answer,
+// so of answers that arrive at once only the first reaches the backend; a
+// delivery that fails opens the request again. via names the client: agentwire.ViaHost for the
 // terminal, or the client of a remote answer.
 func (s *Server) AnswerRequest(ctx context.Context, id, requestID string, value agentlink.AnswerValue, via, by string) error {
 	sess, err := s.lookupSession(id)
@@ -64,11 +66,17 @@ func (s *Server) AnswerRequest(ctx context.Context, id, requestID string, value 
 	}
 	sess.mu.Lock()
 	answer := sess.answerers[requestID]
+	delete(sess.answerers, requestID)
 	sess.mu.Unlock()
 	if answer == nil {
 		return fmt.Errorf("%w: session %s has no open request %q", ErrInvalidAction, id, requestID)
 	}
 	if err := answer(ctx, value); err != nil {
+		sess.mu.Lock()
+		if _, again := sess.answerers[requestID]; !again {
+			sess.answerers[requestID] = answer
+		}
+		sess.mu.Unlock()
 		return fmt.Errorf("deliver answer to %s: %w", requestID, err)
 	}
 	s.closeRequest(sess, requestID, value, via, by)

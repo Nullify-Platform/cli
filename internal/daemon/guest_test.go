@@ -299,3 +299,32 @@ func names(entries []os.DirEntry) []string {
 	}
 	return out
 }
+
+func TestGuestEnvKeepsOnlyAllowedVariables(t *testing.T) {
+	tests := []struct {
+		name    string
+		environ []string
+		want    []string
+	}{
+		{
+			name:    "the relay addresses and the basics stay",
+			environ: []string{"PATH=/usr/bin", "HOME=/root", GuestLinkURLEnv + "=ws://127.0.0.1:4100/broadcast", GuestModelURLPrefix + "ANTHROPIC=http://127.0.0.1:4101"},
+			want:    []string{"PATH=/usr/bin", "HOME=/root", GuestLinkURLEnv + "=ws://127.0.0.1:4100/broadcast", GuestModelURLPrefix + "ANTHROPIC=http://127.0.0.1:4101"},
+		},
+		{
+			name:    "cloud and repository credentials go",
+			environ: []string{"PATH=/usr/bin", "AWS_ACCESS_KEY_ID=AKIA0000", "AWS_SESSION_TOKEN=token", "GITHUB_TOKEN=ghp_0000", "NPM_TOKEN=npm_0000"},
+			want:    []string{"PATH=/usr/bin"},
+		},
+		{
+			name:    "other Nullify variables go",
+			environ: []string{"NULLIFY_TOKEN=secret", "NULLIFY_HOST=example.nullify.ai", GuestModelURLPrefix + "=http://127.0.0.1:1"},
+			want:    nil,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, GuestEnv(tc.environ))
+		})
+	}
+}

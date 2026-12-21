@@ -207,6 +207,9 @@ func runDaemonGuest(cmd *cobra.Command, baseDir string) error {
 	if err != nil {
 		return err
 	}
+	if err := daemon.ApplyGuestEnv(); err != nil {
+		return err
+	}
 	srv, err := daemon.NewServer(daemon.ServerOptions{BaseDir: baseDir, NullifyAgent: guestNullifyAgent(g), Logf: daemonLogf})
 	if err != nil {
 		return err

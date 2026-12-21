@@ -23,6 +23,7 @@ func agentUserAgent() string { return "Nullify-CLI/" + logger.Version }
 
 func addAgentHostCommands(root *cobra.Command) {
 	var code, label string
+	var makeDefault bool
 	enrollCmd := &cobra.Command{
 		Use:   "enroll",
 		Short: "Enrol this machine as an agent host",
@@ -31,11 +32,12 @@ func addAgentHostCommands(root *cobra.Command) {
 			"server operators then drive it. The host token is stored in ~/.nullify/agent/host.json (mode 0600).",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runAgentEnroll(cmd, code, label)
+			return runAgentEnroll(cmd, code, label, makeDefault)
 		},
 	}
 	enrollCmd.Flags().StringVar(&code, "code", "", "enrolment code for a server host (from Settings > Agent hosts)")
 	enrollCmd.Flags().StringVar(&label, "label", "", "name to show for this host (default: the hostname)")
+	enrollCmd.Flags().BoolVar(&makeDefault, "default", false, "send the sessions you start on this machine to this instance (the first enrolment is the default)")
 
 	var statusJSON bool
 	statusCmd := &cobra.Command{
@@ -73,7 +75,29 @@ func addAgentHostCommands(root *cobra.Command) {
 	root.AddCommand(enrollCmd, statusCmd, unenrollCmd, newAgentRootsCmd(), newAgentSyncCmd())
 }
 
-func runAgentEnroll(cmd *cobra.Command, code, label string) error {
+// errEnrolKind means Nullify enrolled this machine as another kind of host
+// than the enrolment asked for.
+var errEnrolKind = errors.New("the enrolment reply does not match this enrolment")
+
+// enrolmentKind decides the kind of host this machine enrols as: a server
+// with an enrolment code, else a laptop of the signed-in user. A reply that
+// names another kind, or a laptop reply with no owner, is refused, so a
+// server fault cannot give others control of a laptop.
+func enrolmentKind(withCode bool, tok agentlink.HostToken) (string, error) {
+	want := agentlink.KindLaptop
+	if withCode {
+		want = agentlink.KindServer
+	}
+	if tok.Kind != "" && tok.Kind != want {
+		return "", fmt.Errorf("%w: Nullify named a %s host, and this enrolment is for a %s", errEnrolKind, tok.Kind, want)
+	}
+	if want == agentlink.KindLaptop && tok.OwnerUserID == "" {
+		return "", fmt.Errorf("%w: Nullify did not name the owner of this laptop", errEnrolKind)
+	}
+	return want, nil
+}
+
+func runAgentEnroll(cmd *cobra.Command, code, label string, makeDefault bool) error {
 	ctx := cmd.Context()
 	store, err := agentlink.DefaultStore()
 	if err != nil {
@@ -85,10 +109,8 @@ func runAgentEnroll(cmd *cobra.Command, code, label string) error {
 	var (
 		host string
 		tok  agentlink.HostToken
-		kind = agentlink.KindLaptop
 	)
 	if code != "" {
-		kind = agentlink.KindServer
 		if host, err = resolveHostE(ctx); err != nil {
 			return err
 		}
@@ -104,8 +126,9 @@ func runAgentEnroll(cmd *cobra.Command, code, label string) error {
 	if err != nil {
 		return enrollError(err)
 	}
-	if tok.Kind != "" {
-		kind = tok.Kind
+	kind, err := enrolmentKind(code != "", tok)
+	if err != nil {
+		return withExitCode(1, err)
 	}
 
 	now := time.Now().UTC()
@@ -122,12 +145,20 @@ func runAgentEnroll(cmd *cobra.Command, code, label string) error {
 	if err := store.Save(e); err != nil {
 		return err
 	}
+	cfg, err := store.LoadConfig()
+	if err != nil {
+		return err
+	}
+	if makeDefault || cfg.DefaultInstance == "" {
+		cfg.DefaultInstance = e.Instance
+		if err := store.SaveConfig(cfg); err != nil {
+			return err
+		}
+	}
 	out := cmd.OutOrStdout()
 	_, _ = fmt.Fprintf(out, "Enrolled %s as %s host %s on %s.\n", info.Hostname, kind, e.HostID, e.Instance)
 	_, _ = fmt.Fprintf(out, "Backends found: %v\n", info.Backends)
-	if kind == agentlink.KindLaptop && e.OwnerUserID == "" {
-		_, _ = fmt.Fprintln(out, "Nullify did not name the owner of this laptop, so remote users may view and cancel sessions but not drive them.")
-	}
+	_, _ = fmt.Fprintf(out, "Sessions you start on this machine go to %s. Change it with 'nullify agent enroll --default' on another instance.\n", cfg.DefaultInstance)
 	_, _ = fmt.Fprintln(out, "Remote session starts are off until you allow a folder: nullify agent roots add <dir>")
 	_, _ = fmt.Fprintln(out, "Run 'nullify daemon start' (or restart it) to link this machine.")
 	return nil
@@ -195,6 +226,7 @@ func runAgentStatus(cmd *cobra.Command, asJSON bool) error {
 	}
 	_, _ = fmt.Fprintf(out, "This host allows sync: %s (Nullify uses the stricter of this and the organization setting)\n", orDefault(cfg.SyncLevel, agentwire.SyncFull))
 	_, _ = fmt.Fprintf(out, "Allowed roots for remote starts: %s\n", rootsText(cfg.AllowedRoots))
+	_, _ = fmt.Fprintf(out, "Sessions you start go to: %s\n", orDefault(agentlink.DefaultInstance(cfg, enrolments), "no instance; choose one with 'nullify agent enroll --default'"))
 	_, _ = fmt.Fprintf(out, "Daemon: %s\n", view.Daemon)
 	for _, l := range view.Links {
 		line := fmt.Sprintf("Link %s: %s", l.Instance, l.Phase)

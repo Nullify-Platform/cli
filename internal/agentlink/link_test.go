@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -161,6 +162,14 @@ func TestLinkAuthorizesRemoteCommands(t *testing.T) {
 			owner:    "",
 			cmd:      agentwire.Command{SessionID: "remote-1", ControlID: "c7", Kind: agentwire.CommandPause, Actor: agentwire.Actor{UserID: "user-ops"}, IssuedAt: recent.Add(-11 * time.Minute)},
 			wantAck:  agentwire.CommandAck{ControlID: "c7", SessionID: "remote-1", Error: AckExpired},
+			executed: []string{},
+		},
+		{
+			name:     "command stamped in the future",
+			kind:     KindServer,
+			owner:    "",
+			cmd:      agentwire.Command{SessionID: "remote-1", ControlID: "c9", Kind: agentwire.CommandPause, Actor: agentwire.Actor{UserID: "user-ops"}, IssuedAt: recent.Add(5 * time.Minute)},
+			wantAck:  agentwire.CommandAck{ControlID: "c9", SessionID: "remote-1", Error: agentwire.ErrorCodeInvalid},
 			executed: []string{},
 		},
 		{
@@ -468,6 +477,44 @@ func TestLinkAcksASessionStartThatIsNotValidWithAnError(t *testing.T) {
 			local.mu.Lock()
 			defer local.mu.Unlock()
 			require.Empty(t, local.starts)
+		})
+	}
+}
+
+func TestLinkRemembersCommandsForTheirLifetime(t *testing.T) {
+	start := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name      string
+		done      []string
+		others    int
+		after     time.Duration
+		wantFresh bool
+		wantRuns  bool
+	}{
+		{name: "a copy while the command runs", done: nil, others: 0, after: time.Second, wantFresh: false, wantRuns: true},
+		{name: "a copy after the command ran", done: []string{"ctl-1"}, others: 0, after: time.Second, wantFresh: false, wantRuns: false},
+		{name: "a copy nine minutes later after many other commands", done: []string{"ctl-1"}, others: 2000, after: 9 * time.Minute, wantFresh: false, wantRuns: false},
+		{name: "a copy after the command lifetime", done: []string{"ctl-1"}, others: 0, after: 12 * time.Minute, wantFresh: true, wantRuns: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			now := start
+			l := New(Options{Creds: Guest{SessionID: "s-1"}, Now: func() time.Time { return now }})
+			_, _, fresh := l.reserve("ctl-1")
+			require.True(t, fresh)
+			for _, id := range tc.done {
+				l.remember(agentwire.CommandAck{ControlID: id, OK: true})
+			}
+			for i := range tc.others {
+				l.reserve("other-" + strconv.Itoa(i))
+				l.remember(agentwire.CommandAck{ControlID: "other-" + strconv.Itoa(i), OK: true})
+			}
+
+			now = start.Add(tc.after)
+			_, running, fresh := l.reserve("ctl-1")
+
+			require.Equal(t, tc.wantFresh, fresh)
+			require.Equal(t, tc.wantRuns, running)
 		})
 	}
 }

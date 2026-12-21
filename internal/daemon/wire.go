@@ -325,12 +325,15 @@ type CreateSessionRequest struct {
 	Cols       uint16            `json:"cols,omitempty"`
 	Rows       uint16            `json:"rows,omitempty"`
 	// RemoteID is the Nullify session id of a session that Nullify started.
-	RemoteID   string `json:"remoteId,omitempty"`
-	Title      string `json:"title,omitempty"`
-	Mode       string `json:"mode,omitempty"`
-	Model      string `json:"model,omitempty"`
-	OriginKind string `json:"originKind,omitempty"`
-	OriginID   string `json:"originId,omitempty"`
+	RemoteID string `json:"remoteId,omitempty"`
+	// LinkInstance is the enrolled instance whose agent link started the
+	// session.
+	LinkInstance string `json:"linkInstance,omitempty"`
+	Title        string `json:"title,omitempty"`
+	Mode         string `json:"mode,omitempty"`
+	Model        string `json:"model,omitempty"`
+	OriginKind   string `json:"originKind,omitempty"`
+	OriginID     string `json:"originId,omitempty"`
 }
 
 // PendingApproval describes an approval gate waiting on a user decision.
@@ -375,6 +378,12 @@ type SessionInfo struct {
 	LinkDenied string `json:"linkDenied,omitempty"`
 	// OutboundCancels are request cancels that the agent link has not sent.
 	OutboundCancels []agentwire.RequestCancel `json:"outboundCancels,omitempty"`
+	// LinkInstance is the enrolled instance that the session belongs to. Only
+	// the agent link of that instance reports it and runs its commands.
+	LinkInstance string `json:"linkInstance,omitempty"`
+	// Custom is true for a session that runs a command the user named, not
+	// an agent backend.
+	Custom bool `json:"custom,omitempty"`
 }
 
 // ListSessionsResponse wraps the session list payload.

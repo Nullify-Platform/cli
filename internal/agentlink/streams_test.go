@@ -24,11 +24,11 @@ func TestLinkOpensStreamsWithinTheRules(t *testing.T) {
 		wantClose string
 	}{
 		{name: "owner opens an interactive terminal", sync: agentwire.SyncFull, open: agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Interactive: true, Actor: owner}, wantType: agentwire.StreamFrameData},
-		{name: "admin views the terminal", sync: agentwire.SyncFull, open: agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Actor: admin}, wantType: agentwire.StreamFrameData},
+		{name: "admin may not view the terminal of a laptop", sync: agentwire.SyncFull, open: agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Actor: admin}, wantType: agentwire.StreamFrameClose, wantClose: closeUnauthorized},
 		{name: "admin may not type in the terminal of a laptop", sync: agentwire.SyncFull, open: agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Interactive: true, Actor: admin}, wantType: agentwire.StreamFrameClose, wantClose: closeUnauthorized},
 		{name: "metadata sync sends no terminal", sync: agentwire.SyncMetadata, open: agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Actor: owner}, wantType: agentwire.StreamFrameClose, wantClose: closeMetadataSync},
 		{name: "unknown session", sync: agentwire.SyncFull, open: agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-9", Open: agentwire.Open{Kind: agentwire.StreamPTY}, Actor: owner}, wantType: agentwire.StreamFrameClose, wantClose: closeNotFound},
-		{name: "browser stream on a host with no browser", sync: agentwire.SyncFull, open: agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamCDP, Target: "http://localhost:3000"}, Actor: owner}, wantType: agentwire.StreamFrameClose, wantClose: closeUnavailable},
+		{name: "browser stream on a host with no browser", sync: agentwire.SyncFull, open: agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamCDP, Target: "page"}, Actor: owner}, wantType: agentwire.StreamFrameClose, wantClose: closeUnavailable},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -94,6 +94,7 @@ func TestLinkRefusesAFifthStreamOfASession(t *testing.T) {
 		return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
 	}
 	local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
+	local.ports = []int{3000}
 	startLinkWith(t, f, local, testEnrolment(KindServer, ""), Config{SyncLevel: agentwire.SyncFull}, &fakeSource{})
 	f.waitFor(agentwire.TypeHello, 1)
 	<-f.connCh
@@ -197,6 +198,7 @@ func TestLinkPacesStreamFramesUnderTheCaps(t *testing.T) {
 				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
 			}
 			local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
+			local.ports = []int{3000}
 			browser := &fakeSource{}
 			startLinkWith(t, f, local, testEnrolment(KindServer, ""), Config{SyncLevel: agentwire.SyncFull}, browser)
 			f.waitFor(agentwire.TypeHello, 1)
@@ -466,6 +468,94 @@ func TestLinkStopsAStreamThatNullifyCloses(t *testing.T) {
 			defer local.pty.mu.Unlock()
 			require.Equal(t, tc.wantClosed, local.pty.closed)
 			require.Equal(t, tc.wantFrames, got)
+		})
+	}
+}
+
+func TestLinkOpensOnlyTheSessionsOwnBrowserAndPorts(t *testing.T) {
+	owner := agentwire.Actor{UserID: "user-owner"}
+	admin := agentwire.Actor{UserID: "user-admin"}
+	open := func(kind, target string, actor agentwire.Actor) agentwire.StreamOpen {
+		return agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-1", Open: agentwire.Open{Kind: kind, Target: target}, Actor: actor}
+	}
+	tests := []struct {
+		name        string
+		kind        string
+		open        agentwire.StreamOpen
+		ports       []int
+		wantType    string
+		wantClose   string
+		wantTargets []string
+	}{
+		{name: "a file URL", kind: KindServer, open: open(agentwire.StreamCDP, "file:///home/owner/.ssh/id_ed25519", admin), ports: []int{9222}, wantType: agentwire.StreamFrameClose, wantClose: closeUnauthorized},
+		{name: "the cloud metadata address", kind: KindServer, open: open(agentwire.StreamCDP, "http://169.254.169.254/latest/meta-data/", admin), ports: []int{9222}, wantType: agentwire.StreamFrameClose, wantClose: closeUnauthorized},
+		{name: "a browser settings page", kind: KindServer, open: open(agentwire.StreamCDP, "chrome://settings", admin), ports: []int{9222}, wantType: agentwire.StreamFrameClose, wantClose: closeUnauthorized},
+		{name: "a data URL", kind: KindServer, open: open(agentwire.StreamCDP, "data:text/html,<script>", admin), ports: []int{9222}, wantType: agentwire.StreamFrameClose, wantClose: closeUnauthorized},
+		{name: "a session with no browser", kind: KindServer, open: open(agentwire.StreamCDP, "page", admin), ports: nil, wantType: agentwire.StreamFrameClose, wantClose: closeUnavailable},
+		{name: "the session's own browser", kind: KindServer, open: open(agentwire.StreamCDP, "page", admin), ports: []int{9222}, wantType: agentwire.StreamFrameData, wantTargets: []string{"attach 9222 page"}},
+		{name: "a port the session does not listen on", kind: KindServer, open: open(agentwire.StreamPort, "5432", admin), ports: []int{3000}, wantType: agentwire.StreamFrameClose, wantClose: closeUnauthorized},
+		{name: "a port the session listens on", kind: KindServer, open: open(agentwire.StreamPort, "3000", admin), ports: []int{3000}, wantType: agentwire.StreamFrameData, wantTargets: []string{"port 3000"}},
+		{name: "an admin views a port of a laptop", kind: KindLaptop, open: open(agentwire.StreamPort, "3000", admin), ports: []int{3000}, wantType: agentwire.StreamFrameClose, wantClose: closeUnauthorized},
+		{name: "an admin views the browser of a laptop", kind: KindLaptop, open: open(agentwire.StreamCDP, "page", admin), ports: []int{9222}, wantType: agentwire.StreamFrameClose, wantClose: closeUnauthorized},
+		{name: "the owner views a port of a laptop", kind: KindLaptop, open: open(agentwire.StreamPort, "3000", owner), ports: []int{3000}, wantType: agentwire.StreamFrameData, wantTargets: []string{"port 3000"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeNullify(t)
+			f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
+				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
+			}
+			local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
+			local.ports = tc.ports
+			browser := &fakeSource{}
+			startLinkWith(t, f, local, testEnrolment(tc.kind, "user-owner"), Config{SyncLevel: agentwire.SyncFull}, browser)
+			f.waitFor(agentwire.TypeHello, 1)
+			<-f.connCh
+
+			f.push(agentwire.TypeStreamOpen, "row-1", tc.open)
+			got := f.nextStream()
+
+			browser.mu.Lock()
+			defer browser.mu.Unlock()
+			require.Equal(t, tc.wantType, got.Type)
+			require.Equal(t, tc.wantClose, got.Reason)
+			require.Equal(t, tc.wantTargets, browser.targets)
+		})
+	}
+}
+
+func TestLinkRunsCommandsWhileABrowserStreamStarts(t *testing.T) {
+	tests := []struct {
+		name    string
+		command agentwire.Command
+		wantOK  bool
+	}{
+		{name: "a cancel while the browser starts", command: agentwire.Command{ControlID: "ctl-1", SessionID: "remote-1", Kind: agentwire.CommandCancel, Actor: agentwire.Actor{UserID: "user-ops"}}, wantOK: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeNullify(t)
+			f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
+				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
+			}
+			local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
+			local.ports = []int{3000}
+			browser := &fakeSource{hold: make(chan struct{})}
+			t.Cleanup(func() { close(browser.hold) })
+			startLinkWith(t, f, local, testEnrolment(KindServer, ""), Config{SyncLevel: agentwire.SyncFull}, browser)
+			f.waitFor(agentwire.TypeHello, 1)
+			<-f.connCh
+
+			f.push(agentwire.TypeStreamOpen, "row-1", agentwire.StreamOpen{StreamID: "s1", Epoch: 1, ControlID: "s1:1", SessionID: "remote-1", Open: agentwire.Open{Kind: agentwire.StreamPort, Target: "3000"}, Actor: agentwire.Actor{UserID: "user-ops"}})
+			cmd := tc.command
+			cmd.IssuedAt = time.Now()
+			f.push(agentwire.TypeCommand, "row-2", cmd)
+			acks := f.waitFor(agentwire.TypeCommandAck, 1)
+			require.Len(t, acks, 1)
+
+			var ack agentwire.CommandAck
+			require.NoError(t, json.Unmarshal(acks[0].Body, &ack))
+			require.Equal(t, tc.wantOK, ack.OK)
 		})
 	}
 }
