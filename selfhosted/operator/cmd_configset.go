@@ -138,7 +138,11 @@ func changedSecretWrites(writes []secretWrite, current map[string]map[string][]b
 }
 
 // secretHas reports that data holds each key of keys with the same value.
+// A write with no keys is not yet known, so it is never unchanged.
 func secretHas(data, keys map[string][]byte) bool {
+	if len(keys) == 0 {
+		return false
+	}
 	for key, value := range keys {
 		existing, ok := data[key]
 		if !ok || !bytes.Equal(existing, value) {
@@ -574,15 +578,13 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		warnPentestModel(ctx, k, plan, cmd.ErrOrStderr())
 	}
 	valuesChange := len(result.Diff.Values) > 0 || len(result.Diff.Added)+len(result.Diff.Removed)+len(result.Diff.Changed) > 0
-	if o.apply {
-		unchanged, err := dropUnchangedSecrets(ctx, k, &o)
-		if err != nil {
-			return err
-		}
-		for _, name := range unchanged {
-			if !jsonMode(cmd) {
-				_, _ = fmt.Fprintf(out, "Secret %s: unchanged.\n", name)
-			}
+	unchanged, err := dropUnchangedSecrets(ctx, k, &o)
+	if err != nil {
+		return err
+	}
+	for _, name := range unchanged {
+		if !jsonMode(cmd) {
+			_, _ = fmt.Fprintf(out, "Secret %s: unchanged.\n", name)
 		}
 	}
 	if len(o.ai.keys) > 0 && !jsonMode(cmd) {

@@ -753,6 +753,8 @@ func TestChangedSecretWrites(t *testing.T) {
 			wantChanged: []secretWrite{{name: "nullify-slack", data: map[string][]byte{"webhook-secret": []byte("w")}}}},
 		{name: "a Secret that does not exist is written", writes: []secretWrite{{name: "nullify-linear", data: map[string][]byte{"client-secret": []byte("cs")}}},
 			wantChanged: []secretWrite{{name: "nullify-linear", data: map[string][]byte{"client-secret": []byte("cs")}}}},
+		{name: "a write whose keys are not known yet is not unchanged", writes: []secretWrite{{name: "nullify-slack", data: map[string][]byte{}}},
+			wantChanged: []secretWrite{{name: "nullify-slack", data: map[string][]byte{}}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
