@@ -22,8 +22,8 @@ func TestGuestNullifyAgentCallsTheModelRelayWithoutACredential(t *testing.T) {
 		wantPath  string
 		wantReply string
 	}{
-		{name: "claude through the anthropic relay", model: "claude-sonnet-4-5", wantPath: "/anthropic/v1/messages", wantReply: "The route is added."},
-		{name: "glm through the fireworks relay", model: "accounts/fireworks/models/glm-5p3-flash", wantPath: "/fireworks/v1/messages", wantReply: "The route is added."},
+		{name: "claude through the anthropic relay", model: "claude-example", wantPath: "/anthropic/v1/messages", wantReply: "The route is added."},
+		{name: "a fireworks model through the fireworks relay", model: "accounts/fireworks/models/example-model", wantPath: "/fireworks/v1/messages", wantReply: "The route is added."},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

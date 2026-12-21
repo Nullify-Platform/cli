@@ -56,36 +56,43 @@ GITFIREWALL_SPEC_LOCAL ?= spec/gitfirewall-openapi-public.yaml
 git-firewall-spec:
 	GOWORK=off go run ./scripts/gitfirewallspec "$(ADMIN_SPEC)" "$(GITFIREWALL_SPEC_LOCAL)"
 
-# fetch-agentwire copies the agent link wire types from the (private) monorepo
-# into internal/agentwire, with the same golden fixtures. The CLI cannot import
-# the monorepo, so the copy is verbatim and pinned to AGENTWIRE_REF. Run it
-# with the sha of the monorepo commit, then `go test ./internal/agentwire`.
+# fetch-agentwire copies the agent link wire types shared with the Nullify
+# service into internal/agentwire, with the same golden fixtures. The copy is
+# verbatim: each Go file starts with AGENTWIRE_HEADER, which the source keeps
+# too, and the target adds it to a source file that lacks it. Set
+# AGENTWIRE_REF to the source commit and AGENTWIRE_PATH_IN_REPO to the
+# folder of the wire types, then run `go test ./internal/agentwire`.
 AGENTWIRE_REF ?= $(SPEC_REF)
-AGENTWIRE_PATH_IN_REPO ?= hyperdrive/pkg/lib/agentwire
 AGENTWIRE_LOCAL ?= internal/agentwire
+AGENTWIRE_HEADER := // Wire types shared with the Nullify service. Do not edit; run make fetch-agentwire.
 
 fetch-agentwire:
-	@test -n "$(AGENTWIRE_REF)" || (echo "set AGENTWIRE_REF=<monorepo sha>" && exit 1)
+	@test -n "$(AGENTWIRE_REF)" || (echo "set AGENTWIRE_REF=<source commit>" && exit 1)
+	@test -n "$(AGENTWIRE_PATH_IN_REPO)" || (echo "set AGENTWIRE_PATH_IN_REPO=<folder of the wire types in the source repository>" && exit 1)
 	rm -rf $(AGENTWIRE_LOCAL) && mkdir -p $(AGENTWIRE_LOCAL)/testdata
 ifneq ($(AGENTWIRE_SRC),)
 	@for f in $$(git -C $(AGENTWIRE_SRC) ls-tree --name-only $(AGENTWIRE_REF) $(AGENTWIRE_PATH_IN_REPO)/ | sed 's|.*/||'); do \
-		case $$f in testdata) continue ;; *.go) printf '// Copied from nullify $(AGENTWIRE_PATH_IN_REPO) at $(AGENTWIRE_REF) by make fetch-agentwire. DO NOT EDIT.\n\n' > $(AGENTWIRE_LOCAL)/$$f ;; *) : > $(AGENTWIRE_LOCAL)/$$f ;; esac; \
-		git -C $(AGENTWIRE_SRC) show $(AGENTWIRE_REF):$(AGENTWIRE_PATH_IN_REPO)/$$f >> $(AGENTWIRE_LOCAL)/$$f; \
+		case $$f in testdata) continue ;; esac; \
+		git -C $(AGENTWIRE_SRC) show $(AGENTWIRE_REF):$(AGENTWIRE_PATH_IN_REPO)/$$f > $(AGENTWIRE_LOCAL)/$$f; \
 	done
 	@for f in $$(git -C $(AGENTWIRE_SRC) ls-tree --name-only $(AGENTWIRE_REF) $(AGENTWIRE_PATH_IN_REPO)/testdata/ | sed 's|.*/||'); do \
 		git -C $(AGENTWIRE_SRC) show $(AGENTWIRE_REF):$(AGENTWIRE_PATH_IN_REPO)/testdata/$$f > $(AGENTWIRE_LOCAL)/testdata/$$f; \
 	done
 else
 	@for f in $$(gh api "repos/$(SPEC_REPO)/contents/$(AGENTWIRE_PATH_IN_REPO)?ref=$(AGENTWIRE_REF)" --jq '.[] | select(.type=="file") | .name'); do \
-		case $$f in *.go) printf '// Copied from nullify $(AGENTWIRE_PATH_IN_REPO) at $(AGENTWIRE_REF) by make fetch-agentwire. DO NOT EDIT.\n\n' > $(AGENTWIRE_LOCAL)/$$f ;; *) : > $(AGENTWIRE_LOCAL)/$$f ;; esac; \
-		gh api "repos/$(SPEC_REPO)/contents/$(AGENTWIRE_PATH_IN_REPO)/$$f?ref=$(AGENTWIRE_REF)" -H "Accept: application/vnd.github.raw" >> $(AGENTWIRE_LOCAL)/$$f; \
+		gh api "repos/$(SPEC_REPO)/contents/$(AGENTWIRE_PATH_IN_REPO)/$$f?ref=$(AGENTWIRE_REF)" -H "Accept: application/vnd.github.raw" > $(AGENTWIRE_LOCAL)/$$f; \
 	done
 	@for f in $$(gh api "repos/$(SPEC_REPO)/contents/$(AGENTWIRE_PATH_IN_REPO)/testdata?ref=$(AGENTWIRE_REF)" --jq '.[] | select(.type=="file") | .name'); do \
 		gh api "repos/$(SPEC_REPO)/contents/$(AGENTWIRE_PATH_IN_REPO)/testdata/$$f?ref=$(AGENTWIRE_REF)" -H "Accept: application/vnd.github.raw" > $(AGENTWIRE_LOCAL)/testdata/$$f; \
 	done
 endif
+	@for f in $(AGENTWIRE_LOCAL)/*.go; do \
+		if [ "$$(head -n 1 $$f)" != '$(AGENTWIRE_HEADER)' ]; then \
+			{ printf '%s\n\n' '$(AGENTWIRE_HEADER)'; cat $$f; } > $$f.tmp && mv $$f.tmp $$f; \
+		fi; \
+	done
 	gofmt -l $(AGENTWIRE_LOCAL)
-	@echo "copied $(AGENTWIRE_LOCAL) from nullify@$(AGENTWIRE_REF)"
+	@echo "copied $(AGENTWIRE_LOCAL) at $(AGENTWIRE_REF)"
 
 # fetch-spec downloads the pinned OpenAPI bundle from the monorepo. Requires
 # GitHub auth (`gh auth login`) with access to the private monorepo.

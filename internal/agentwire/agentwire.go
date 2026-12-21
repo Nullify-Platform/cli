@@ -1,4 +1,4 @@
-// Copied from nullify hyperdrive/pkg/lib/agentwire at 90f20a8f304 by make fetch-agentwire. DO NOT EDIT.
+// Wire types shared with the Nullify service. Do not edit; run make fetch-agentwire.
 
 // Package agentwire holds the wire types of the Nullify agent link: the
 // messages a host (a CLI daemon on a laptop or server, or a sandbox relay)
