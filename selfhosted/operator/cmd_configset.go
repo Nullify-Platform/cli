@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -93,6 +94,58 @@ type configChangeOptions struct {
 	// checkOnly stops after the render: the chart accepts the values, and
 	// nothing is printed or changed.
 	checkOnly bool
+}
+
+// dropUnchangedSecrets reads each Secret that the change writes, and leaves
+// out the writes whose keys have these values already, so that a run with
+// the same answers writes nothing and restarts nothing. It returns the names
+// of the Secrets that stay as they are.
+func dropUnchangedSecrets(ctx context.Context, k *kube, o *configChangeOptions) ([]string, error) {
+	writes := slices.Clone(o.secrets)
+	if len(o.ai.keys) > 0 {
+		writes = append(writes, secretWrite{name: aiSecret, data: o.ai.keys})
+	}
+	current := map[string]map[string][]byte{}
+	for _, write := range writes {
+		_, data, _, err := readSecret(ctx, k, write.name)
+		if err != nil {
+			return nil, err
+		}
+		current[write.name] = data
+	}
+	changed, unchanged := changedSecretWrites(o.secrets, current)
+	o.secrets = changed
+	if len(o.ai.keys) > 0 && secretHas(current[aiSecret], o.ai.keys) {
+		o.ai.keys = nil
+		unchanged = append(unchanged, aiSecret)
+	}
+	return unchanged, nil
+}
+
+// changedSecretWrites splits the writes into those that change a key of the
+// current data of their Secret and the names of those that change none.
+func changedSecretWrites(writes []secretWrite, current map[string]map[string][]byte) ([]secretWrite, []string) {
+	var changed []secretWrite
+	var unchanged []string
+	for _, write := range writes {
+		if secretHas(current[write.name], write.data) {
+			unchanged = append(unchanged, write.name)
+			continue
+		}
+		changed = append(changed, write)
+	}
+	return changed, unchanged
+}
+
+// secretHas reports that data holds each key of keys with the same value.
+func secretHas(data, keys map[string][]byte) bool {
+	for key, value := range keys {
+		existing, ok := data[key]
+		if !ok || !bytes.Equal(existing, value) {
+			return false
+		}
+	}
+	return true
 }
 
 // secretSnapshot is a Secret that a change writes, as it was before.
@@ -495,6 +548,17 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		warnPentestModel(ctx, k, plan, cmd.ErrOrStderr())
 	}
 	valuesChange := len(result.Diff.Values) > 0 || len(result.Diff.Added)+len(result.Diff.Removed)+len(result.Diff.Changed) > 0
+	if o.apply {
+		unchanged, err := dropUnchangedSecrets(ctx, k, &o)
+		if err != nil {
+			return err
+		}
+		for _, name := range unchanged {
+			if !jsonMode(cmd) {
+				_, _ = fmt.Fprintf(out, "Secret %s: unchanged.\n", name)
+			}
+		}
+	}
 	if len(o.ai.keys) > 0 && !jsonMode(cmd) {
 		_, _ = fmt.Fprintf(out, "Secret %s: sets %s (values not shown), then the Deployments of the release restart to read them.\n", aiSecret, strings.Join(sortedKeys(o.ai.keys), ", "))
 	}

@@ -614,3 +614,32 @@ func TestConfirmReplaceDex(t *testing.T) {
 		})
 	}
 }
+
+func TestChangedSecretWrites(t *testing.T) {
+	current := map[string]map[string][]byte{
+		"nullify-slack": {"client-secret": []byte("cs"), "signing-secret": []byte("ss"), "other": []byte("o")},
+	}
+	tests := []struct {
+		name          string
+		writes        []secretWrite
+		wantChanged   []secretWrite
+		wantUnchanged []string
+	}{
+		{name: "the same keys and values write nothing", writes: []secretWrite{{name: "nullify-slack", data: map[string][]byte{"client-secret": []byte("cs"), "signing-secret": []byte("ss")}}},
+			wantUnchanged: []string{"nullify-slack"}},
+		{name: "a new value is written", writes: []secretWrite{{name: "nullify-slack", data: map[string][]byte{"client-secret": []byte("new"), "signing-secret": []byte("ss")}}},
+			wantChanged: []secretWrite{{name: "nullify-slack", data: map[string][]byte{"client-secret": []byte("new"), "signing-secret": []byte("ss")}}}},
+		{name: "a new key is written", writes: []secretWrite{{name: "nullify-slack", data: map[string][]byte{"webhook-secret": []byte("w")}}},
+			wantChanged: []secretWrite{{name: "nullify-slack", data: map[string][]byte{"webhook-secret": []byte("w")}}}},
+		{name: "a Secret that does not exist is written", writes: []secretWrite{{name: "nullify-linear", data: map[string][]byte{"client-secret": []byte("cs")}}},
+			wantChanged: []secretWrite{{name: "nullify-linear", data: map[string][]byte{"client-secret": []byte("cs")}}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			changed, unchanged := changedSecretWrites(tt.writes, current)
+
+			require.Equal(t, tt.wantChanged, changed)
+			require.Equal(t, tt.wantUnchanged, unchanged)
+		})
+	}
+}
