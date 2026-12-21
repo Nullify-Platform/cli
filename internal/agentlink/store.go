@@ -226,21 +226,28 @@ func (s Store) ensureDir() error {
 // absolute paths after symbolic links resolve; a path that does not resolve
 // is refused.
 func RootAllowed(roots []string, dir string) bool {
+	return AllowedRoot(roots, dir) != ""
+}
+
+// AllowedRoot returns the deepest of roots that holds dir, with symbolic
+// links resolved, or "" when no root holds it.
+func AllowedRoot(roots []string, dir string) string {
 	target, err := resolvePath(dir)
 	if err != nil {
-		return false
+		return ""
 	}
+	best := ""
 	for _, root := range roots {
 		r, err := resolvePath(root)
 		if err != nil {
 			continue
 		}
 		rel, err := filepath.Rel(r, target)
-		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
-			return true
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) && len(r) > len(best) {
+			best = r
 		}
 	}
-	return false
+	return best
 }
 
 func resolvePath(p string) (string, error) {

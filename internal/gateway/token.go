@@ -208,7 +208,7 @@ func (m *TokenManager) mintSingleflight(ctx context.Context, force bool) (Gatewa
 func (m *TokenManager) mint(ctx context.Context) (GatewayToken, error) {
 	authToken, err := m.authToken(ctx)
 	if err != nil {
-		return GatewayToken{}, fmt.Errorf("resolve nullify auth token: %w", err)
+		return GatewayToken{}, fmt.Errorf("%w: %w", ErrNoAuthToken, err)
 	}
 	if strings.TrimSpace(authToken) == "" {
 		return GatewayToken{}, fmt.Errorf("%w: empty auth token", ErrUnauthorized)

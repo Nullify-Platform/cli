@@ -16,16 +16,54 @@ type processHooks struct {
 	Close  func()
 }
 
+// NullifyStart is what a "nullify" session opens its agent with.
+type NullifyStart struct {
+	WorkDir string
+	Model   string
+	// Scope is the allowed root that holds WorkDir when Nullify started the
+	// session, or "" for a session that the owner started on this machine.
+	// The local tools ask before they use a path out of it.
+	Scope string
+	// Host starts each shell command of the agent, so that the commands all
+	// run under the process host of the session.
+	Host ProcessHost
+}
+
+// NullifySetup is an open Nullify agent and what the session tells its
+// users about it.
+type NullifySetup struct {
+	Agent NullifyAgent
+	// LocalToolsOff is empty when the agent has its local tools, else it
+	// says in plain words why it has none.
+	LocalToolsOff string
+	// Notices are problems found while the agent was set up, in plain words.
+	Notices []string
+	// Hooks run the prompt hooks of the session, or are nil.
+	Hooks NullifyHooks
+}
+
+// NullifyHooks runs the prompt hooks of a Nullify session, as `nullify chat`
+// runs them.
+type NullifyHooks interface {
+	// Submit runs before a prompt goes to the agent. It returns the text to
+	// send and the notices to show. It returns an error when a hook blocks
+	// the prompt.
+	Submit(ctx context.Context, prompt string) (string, []string, error)
+	// Stop runs when a reply ends and returns the notices to show.
+	Stop(ctx context.Context) []string
+}
+
 // NullifyAgentFactory opens the Nullify agent for a "nullify" session. The
-// daemon command sets it from the CLI login. An agent that runs shell
-// commands starts each one with host, so that they all run under the
-// process host of the session. localToolsOff is empty when the agent has
-// its local tools, else it says in plain words why it has none.
-type NullifyAgentFactory func(ctx context.Context, workDir, model string, host ProcessHost) (agent NullifyAgent, localToolsOff string, err error)
+// daemon command sets it from the CLI login.
+type NullifyAgentFactory func(ctx context.Context, start NullifyStart) (NullifySetup, error)
 
 // ReasonLocalToolsOff marks the session update that says a Nullify session
 // runs without local tools.
 const ReasonLocalToolsOff = "local_tools_off"
+
+// ReasonNotice marks a session update that tells the users of a Nullify
+// session about a problem, such as a hook that failed.
+const ReasonNotice = "notice"
 
 // ProcessHost returns the command that runs path with args under the
 // process host of one session.

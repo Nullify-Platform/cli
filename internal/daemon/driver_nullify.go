@@ -26,14 +26,17 @@ type NullifyAgent interface {
 // nullifyDriver maps the chat frames of the Nullify agent to session
 // updates and its pending actions to requests.
 type nullifyDriver struct {
-	open    NullifyAgentFactory
-	workDir string
-	model   string
+	open  NullifyAgentFactory
+	start NullifyStart
 	// host runs the shell commands of the agent, so the session has one
 	// process tree.
 	host *processHost
+	// ctx ends when the session stops. The Stop hooks run with it.
+	ctx    context.Context
+	cancel context.CancelFunc
 
 	agent NullifyAgent
+	hooks NullifyHooks
 	r     Report
 	done  chan struct{}
 
@@ -48,15 +51,17 @@ func (s *Server) newNullifyDriver(req CreateSessionRequest, _ string) (Driver, e
 	if s.nullifyAI == nil {
 		return nil, fmt.Errorf("%w: this daemon cannot open the Nullify agent; run `nullify auth login` and restart the daemon", ErrInvalidAction)
 	}
-	return newNullifyChat(s.nullifyAI, req.WorkDir, req.Model, newProcessHost(s.self)), nil
+	return newNullifyChat(s.nullifyAI, NullifyStart{WorkDir: req.WorkDir, Model: req.Model, Scope: req.ToolScope}, newProcessHost(s.self)), nil
 }
 
-func newNullifyChat(open NullifyAgentFactory, workDir, model string, host *processHost) *nullifyDriver {
+func newNullifyChat(open NullifyAgentFactory, start NullifyStart, host *processHost) *nullifyDriver {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &nullifyDriver{
 		open:    open,
-		workDir: workDir,
-		model:   model,
+		start:   start,
 		host:    host,
+		ctx:     ctx,
+		cancel:  cancel,
 		done:    make(chan struct{}),
 		texts:   map[string]string{},
 		actions: map[string]bool{},
@@ -64,25 +69,50 @@ func newNullifyChat(open NullifyAgentFactory, workDir, model string, host *proce
 }
 
 func (d *nullifyDriver) Start(ctx context.Context, r Report) error {
-	agent, off, err := d.open(ctx, d.workDir, d.model, d.host.Wrap)
+	start := d.start
+	start.Host = d.host.Wrap
+	setup, err := d.open(ctx, start)
 	if err != nil {
+		d.cancel()
 		return fmt.Errorf("open the Nullify agent: %w", err)
 	}
-	d.agent, d.r = agent, r
-	if off != "" {
-		text := "Running without local tools: " + off + ". Nullify cannot read or change files or run commands on this machine in this session."
-		r.Update(agentwire.SessionUpdate{SessionUpdate: agentwire.UpdateAgentMessage, Content: &agentwire.ContentBlock{Type: "text", Text: text},
-			Meta: &agentwire.UpdateMeta{Nullify: agentwire.UpdateNullify{Reason: ReasonLocalToolsOff}}})
-		r.Output("\n[" + text + "]\n")
+	d.agent, d.hooks, d.r = setup.Agent, setup.Hooks, r
+	if setup.LocalToolsOff != "" {
+		d.notice(ReasonLocalToolsOff, "Running without local tools: "+setup.LocalToolsOff+". Nullify cannot read or change files or run commands on this machine in this session.")
 	}
+	d.notices(setup.Notices)
 	go d.loop()
 	return nil
 }
 
+// notice tells the users of the session about the state of the agent.
+func (d *nullifyDriver) notice(reason, text string) {
+	d.r.Update(agentwire.SessionUpdate{SessionUpdate: agentwire.UpdateAgentMessage, Content: &agentwire.ContentBlock{Type: "text", Text: text},
+		Meta: &agentwire.UpdateMeta{Nullify: agentwire.UpdateNullify{Reason: reason}}})
+	d.r.Output("\n[" + text + "]\n")
+}
+
+func (d *nullifyDriver) notices(texts []string) {
+	for _, text := range texts {
+		d.notice(ReasonNotice, text)
+	}
+}
+
+// Send sends text to the agent after the UserPromptSubmit hooks. A hook can
+// add to the text or block it.
 func (d *nullifyDriver) Send(ctx context.Context, text string) error {
 	d.r.Update(agentwire.SessionUpdate{SessionUpdate: agentwire.UpdateUserMessage, Content: &agentwire.ContentBlock{Type: "text", Text: text}})
 	d.r.Output("\n> " + text + "\n")
-	return d.agent.SendMessage(ctx, chat.Message{RequestID: ulid.Make().String(), Text: text, ModelID: d.model})
+	if d.hooks != nil {
+		sent, notices, err := d.hooks.Submit(ctx, text)
+		d.notices(notices)
+		if err != nil {
+			d.notice(ReasonNotice, chat.Sentence(err.Error()))
+			return err
+		}
+		text = sent
+	}
+	return d.agent.SendMessage(ctx, chat.Message{RequestID: ulid.Make().String(), Text: text, ModelID: d.start.Model})
 }
 
 // PID is the pid of the process host that runs the agent's commands, or 0
@@ -100,6 +130,7 @@ func (d *nullifyDriver) Stop(_ bool) error {
 	d.mu.Lock()
 	d.stopped = true
 	d.mu.Unlock()
+	d.cancel()
 	d.agent.Close()
 	d.host.Stop()
 	return nil
@@ -108,6 +139,7 @@ func (d *nullifyDriver) Stop(_ bool) error {
 func (d *nullifyDriver) loop() {
 	defer close(d.done)
 	defer d.host.Stop()
+	defer d.cancel()
 	for ev := range d.agent.Events() {
 		switch e := ev.(type) {
 		case chat.FrameEvent:
@@ -206,11 +238,15 @@ func (d *nullifyDriver) response(fr chat.ResponseFrame) {
 	}
 }
 
+// endTurn ends the reply to requestID and runs the Stop hooks.
 func (d *nullifyDriver) endTurn(requestID string) {
 	d.mu.Lock()
 	delete(d.texts, requestID)
 	d.mu.Unlock()
 	d.r.Output("\n")
+	if d.hooks != nil {
+		d.notices(d.hooks.Stop(d.ctx))
+	}
 }
 
 func (d *nullifyDriver) pendingAction(fr chat.PendingActionFrame) {

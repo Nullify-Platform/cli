@@ -101,6 +101,7 @@ func load(ctx context.Context, opts Options) (*Engine, error) {
 		git:    newGitCheck(),
 		sets:   map[Source]ruleSet{SourceSession: {source: SourceSession}},
 	}
+	e.guards.root = scopeRoot(e.guards.root, opts.Scope, fold)
 
 	files := map[Source]string{
 		SourceUser:    userSettingsPath(opts.Home),

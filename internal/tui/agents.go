@@ -344,7 +344,7 @@ func (m model) runAgentRole(job *agentJob, roleIdx, priorLimit int) tea.Cmd {
 				return msg
 			}
 			if result.Context != "" {
-				prompt += hookContextBlock(result.Context)
+				prompt += HookContextBlock(result.Context)
 			}
 		}
 		switch {

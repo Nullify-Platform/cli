@@ -323,7 +323,8 @@ func (h *LinkHost) Start(_ context.Context, st agentwire.SessionStart) (string, 
 		h.s.logf("session start %s: %v", st.SessionID, err)
 		return "", agentlink.AckFailed
 	}
-	if !agentlink.RootAllowed(cfg.AllowedRoots, st.Cwd) {
+	scope := agentlink.AllowedRoot(cfg.AllowedRoots, st.Cwd)
+	if scope == "" {
 		return "", agentlink.AckRootRefused
 	}
 	id := "nl-" + strings.ToLower(st.SessionID)
@@ -342,6 +343,7 @@ func (h *LinkHost) Start(_ context.Context, st agentwire.SessionStart) (string, 
 		Model:        st.Model,
 		OriginKind:   st.Origin.Kind,
 		OriginID:     st.Origin.ID,
+		ToolScope:    scope,
 		ViaGateway:   st.TokenSource == agentwire.TokenSourceNullify && st.Backend != AgentNullify,
 	})
 	if err != nil {

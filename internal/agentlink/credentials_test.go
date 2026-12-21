@@ -74,11 +74,12 @@ func TestStoreKeepsHostTokensPrivate(t *testing.T) {
 	require.Equal(t, os.FileMode(0o600), file.Mode().Perm())
 }
 
-func TestRootAllowed(t *testing.T) {
+func TestAllowedRoot(t *testing.T) {
 	base := t.TempDir()
 	base, err := filepath.EvalSymlinks(base)
 	require.NoError(t, err)
-	repo := filepath.Join(base, "repos", "app")
+	repos := filepath.Join(base, "repos")
+	repo := filepath.Join(repos, "app")
 	other := filepath.Join(base, "secrets")
 	require.NoError(t, os.MkdirAll(repo, 0o755))
 	require.NoError(t, os.MkdirAll(other, 0o755))
@@ -88,20 +89,22 @@ func TestRootAllowed(t *testing.T) {
 		name  string
 		roots []string
 		dir   string
-		want  bool
+		want  string
 	}{
-		{name: "no roots refuse everything", roots: nil, dir: repo, want: false},
-		{name: "directory under a root", roots: []string{filepath.Join(base, "repos")}, dir: repo, want: true},
-		{name: "the root itself", roots: []string{repo}, dir: repo, want: true},
-		{name: "sibling with a shared prefix", roots: []string{filepath.Join(base, "repos", "ap")}, dir: repo, want: false},
-		{name: "symbolic link out of the root", roots: []string{repo}, dir: filepath.Join(repo, "escape"), want: false},
-		{name: "dot dot out of the root", roots: []string{repo}, dir: filepath.Join(repo, "..", "..", "secrets"), want: false},
-		{name: "relative directory", roots: []string{repo}, dir: "repos/app", want: false},
-		{name: "missing directory", roots: []string{repo}, dir: filepath.Join(repo, "missing"), want: false},
+		{name: "no roots refuse everything", roots: nil, dir: repo, want: ""},
+		{name: "directory under a root", roots: []string{repos}, dir: repo, want: repos},
+		{name: "the root itself", roots: []string{repo}, dir: repo, want: repo},
+		{name: "the deepest of two roots", roots: []string{repos, repo, base}, dir: repo, want: repo},
+		{name: "sibling with a shared prefix", roots: []string{filepath.Join(repos, "ap")}, dir: repo, want: ""},
+		{name: "symbolic link out of the root", roots: []string{repo}, dir: filepath.Join(repo, "escape"), want: ""},
+		{name: "dot dot out of the root", roots: []string{repo}, dir: filepath.Join(repo, "..", "..", "secrets"), want: ""},
+		{name: "relative directory", roots: []string{repo}, dir: "repos/app", want: ""},
+		{name: "missing directory", roots: []string{repo}, dir: filepath.Join(repo, "missing"), want: ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, RootAllowed(tc.roots, tc.dir))
+			require.Equal(t, tc.want, AllowedRoot(tc.roots, tc.dir))
+			require.Equal(t, tc.want != "", RootAllowed(tc.roots, tc.dir))
 		})
 	}
 }

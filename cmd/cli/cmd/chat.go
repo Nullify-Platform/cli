@@ -447,7 +447,13 @@ func (l localSetup) mode() permissions.Mode {
 // the server reads a turn without local tools as a turn from another surface; each call to them gets a refusal and
 // nothing runs. A chat with a self-hosted install also gets the selfhosted tool, which operates that install.
 func prepareLocalTools(ctx context.Context, general chat.General, host, cwd string, mode permissions.Mode, interactive bool) localSetup {
-	setup := prepareLocalToolsOn(ctx, general, host, cwd, mode, interactive)
+	return prepareScopedLocalTools(ctx, general, host, cwd, "", mode, interactive)
+}
+
+// prepareScopedLocalTools is prepareLocalTools for local tools that ask before they use a path out of scope. An
+// empty scope, or a scope out of the trusted root, is the trusted root.
+func prepareScopedLocalTools(ctx context.Context, general chat.General, host, cwd, scope string, mode permissions.Mode, interactive bool) localSetup {
+	setup := prepareLocalToolsOn(ctx, general, host, cwd, scope, mode, interactive)
 	if setup.executor == nil {
 		env := localtools.Env{Cwd: cwd, OS: runtime.GOOS, Arch: runtime.GOARCH}
 		for _, d := range localtools.ReadOnlyDefinitions(env) {
@@ -457,7 +463,7 @@ func prepareLocalTools(ctx context.Context, general chat.General, host, cwd stri
 	return setup
 }
 
-func prepareLocalToolsOn(ctx context.Context, general chat.General, host, cwd string, mode permissions.Mode, interactive bool) localSetup {
+func prepareLocalToolsOn(ctx context.Context, general chat.General, host, cwd, scope string, mode permissions.Mode, interactive bool) localSetup {
 	if usesMachineToken() {
 		return localSetup{offReason: "an API token is in use, so only chat is available"}
 	}
@@ -477,7 +483,7 @@ func prepareLocalToolsOn(ctx context.Context, general chat.General, host, cwd st
 		return localSetup{offReason: chat.SafeLine(status.Refused)}
 	}
 
-	engine, err := permissions.Load(ctx, permissions.Options{Root: status.Root, Cwd: cwd, Home: home, GOOS: runtime.GOOS,
+	engine, err := permissions.Load(ctx, permissions.Options{Root: status.Root, Scope: scope, Cwd: cwd, Home: home, GOOS: runtime.GOOS,
 		Mode: mode, Managed: managedPermissions(managedSettings)})
 	if err != nil {
 		return localSetup{offReason: "your permission settings could not be read: " + chat.SafeLine(err.Error())}

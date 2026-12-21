@@ -170,6 +170,22 @@ func (g guards) isProtected(p string) bool {
 }
 
 // insideRoot reports whether p is the trusted root or below it.
+// scopeRoot returns the spellings of scope when scope is in root, and root when it is not.
+func scopeRoot(root []string, scope string, fold bool) []string {
+	if scope == "" {
+		return root
+	}
+	spellings := anchorSpellings(scope, fold)
+	for _, r := range root {
+		for _, s := range spellings {
+			if _, ok := relWithin(r, s); ok {
+				return spellings
+			}
+		}
+	}
+	return root
+}
+
 func (g guards) insideRoot(p string) bool {
 	for _, r := range g.root {
 		if _, ok := relWithin(r, p); ok {

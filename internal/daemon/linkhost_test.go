@@ -14,6 +14,7 @@ import (
 
 	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
+	"github.com/nullify-platform/cli/internal/chat"
 )
 
 func newLinkTestServer(t *testing.T) (*Server, *LinkHost, agentlink.Store) {
@@ -81,6 +82,47 @@ func TestLinkHostStartsSessionsOnlyUnderAllowedRoots(t *testing.T) {
 			})
 			require.Equal(t, tc.wantCode, code)
 			require.Len(t, srv.ListSessions(), tc.wantSessions)
+		})
+	}
+}
+
+func TestLinkHostGivesANullifySessionTheAllowedRootThatHoldsIt(t *testing.T) {
+	work, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	repo := filepath.Join(work, "mono")
+	svc := filepath.Join(repo, "svc-a")
+	require.NoError(t, os.MkdirAll(svc, 0o755))
+	tests := []struct {
+		name      string
+		roots     []string
+		wantScope string
+	}{
+		{name: "one root above the repository", roots: []string{work}, wantScope: work},
+		{name: "a root in the repository", roots: []string{work, svc}, wantScope: svc},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			scopes := make(chan string, 1)
+			srv, err := NewServer(ServerOptions{BaseDir: shortTempDir(t), NullifyAgent: func(_ context.Context, start NullifyStart) (NullifySetup, error) {
+				scopes <- start.Scope
+				events := make(chan chat.Event)
+				close(events)
+				return NullifySetup{Agent: &framedAgent{events: events}}, nil
+			}})
+			require.NoError(t, err)
+			require.NoError(t, srv.Start())
+			t.Cleanup(func() { _ = srv.Stop() })
+			store := agentlink.Store{Dir: t.TempDir()}
+			host := NewLinkHost(srv, store.LoadConfig, testInstance, func() string { return testInstance })
+			require.NoError(t, store.SaveConfig(agentlink.Config{AllowedRoots: tc.roots}))
+
+			_, code := host.Start(context.Background(), agentwire.SessionStart{
+				SessionID: "01JFKSESSION0000000000000S", Backend: AgentNullify, Mode: "coding", Cwd: svc,
+				Origin: agentwire.Origin{Kind: "web", ID: "u1"}, TokenSource: agentwire.TokenSourceNullify, Actor: agentwire.Actor{UserID: "u1"},
+			})
+
+			require.Empty(t, code)
+			require.Equal(t, tc.wantScope, <-scopes)
 		})
 	}
 }

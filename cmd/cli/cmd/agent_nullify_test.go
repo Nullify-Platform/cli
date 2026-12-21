@@ -1,12 +1,15 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,8 +17,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/internal/agentwire"
+	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/daemon"
+	"github.com/nullify-platform/cli/internal/gateway"
+	"github.com/nullify-platform/cli/internal/permissions"
 )
 
 func TestGuestNullifyAgentCallsTheModelRelayWithoutACredential(t *testing.T) {
@@ -63,9 +69,10 @@ func TestGuestNullifyAgentCallsTheModelRelayWithoutACredential(t *testing.T) {
 				Workspace: workspace,
 				ModelURLs: map[string]string{daemon.ProviderAnthropic: relay.URL + "/anthropic", daemon.ProviderFireworks: relay.URL + "/fireworks"},
 			}
-			agent, off, err := guestNullifyAgent(g)(t.Context(), workspace, tc.model, nil)
+			setup, err := guestNullifyAgent(g)(t.Context(), daemon.NullifyStart{WorkDir: workspace, Model: tc.model})
 			require.NoError(t, err)
-			require.Empty(t, off)
+			require.Empty(t, setup.LocalToolsOff)
+			agent := setup.Agent
 			t.Cleanup(agent.Close)
 
 			require.NoError(t, agent.SendMessage(t.Context(), chat.Message{RequestID: "req-1", Text: "Add a health check route."}))
@@ -92,63 +99,226 @@ func TestGuestNullifyAgentCallsTheModelRelayWithoutACredential(t *testing.T) {
 	}
 }
 
-func TestGuestNullifyAgentRunsItsToolsInTheWorkspace(t *testing.T) {
-	readHello := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":10}}}\n\n" +
+// toolTurn is a model reply that reads path with the read tool.
+func toolTurn(path string) string {
+	input, _ := json.Marshal(map[string]string{"file_path": path})
+	partial, _ := json.Marshal(string(input))
+	return "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":10}}}\n\n" +
 		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"read\"}}\n\n" +
-		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"file_path\\\":\\\"hello.txt\\\"}\"}}\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":" + string(partial) + "}}\n\n" +
 		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
 		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":5}}\n\n" +
 		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
-	done := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_2\",\"usage\":{\"input_tokens\":10}}}\n\n" +
-		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
-		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Read it.\"}}\n\n" +
-		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
-		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n" +
-		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+}
+
+const textTurn = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_2\",\"usage\":{\"input_tokens\":10}}}\n\n" +
+	"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+	"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Read it.\"}}\n\n" +
+	"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+	"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n" +
+	"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+
+// modelRelay is a model endpoint that answers with replies in turn, and
+// keeps the request bodies.
+type modelRelay struct {
+	mu      sync.Mutex
+	bodies  []string
+	replies []string
+}
+
+func (m *modelRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	m.mu.Lock()
+	m.bodies = append(m.bodies, string(body))
+	reply := m.replies[min(len(m.bodies), len(m.replies))-1]
+	m.mu.Unlock()
+	w.Header().Set("Content-Type", "text/event-stream")
+	_, _ = io.WriteString(w, reply)
+}
+
+// turn sends text to agent, denies each approval that it asks for, and
+// returns the subjects of the approvals and the second model request.
+func (m *modelRelay) turn(t *testing.T, agent daemon.NullifyAgent, text string) ([]string, string) {
+	t.Helper()
+	require.NoError(t, agent.SendMessage(t.Context(), chat.Message{RequestID: "req-1", Text: text}))
+	var asks []string
+	deadline := time.After(10 * time.Second)
+	for {
+		m.mu.Lock()
+		got := len(m.bodies)
+		m.mu.Unlock()
+		if got >= 2 {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return asks, m.bodies[1]
+		}
+		select {
+		case ev := <-agent.Events():
+			frame, _ := ev.(chat.FrameEvent)
+			if pending, ok := frame.Frame.(chat.PendingActionFrame); ok {
+				asks = append(asks, pending.Description)
+				require.NoError(t, agent.Deny(t.Context(), pending.ActionID))
+			}
+		case <-time.After(10 * time.Millisecond):
+		case <-deadline:
+			t.Fatal("the Nullify agent did not call the model again")
+		}
+	}
+}
+
+func TestGuestNullifyAgentRunsItsToolsInTheWorkspace(t *testing.T) {
 	tests := []struct {
 		name       string
-		file       string
+		gitDirs    []string
+		workDir    string
+		wantOff    string
 		wantResult string
 	}{
-		{name: "a file in the workspace", file: "health check route\n", wantResult: "health check route"},
+		{name: "a session in the workspace", gitDirs: []string{".git"}, workDir: ".", wantResult: "health check route"},
+		{name: "a session in a subfolder of the workspace", gitDirs: []string{".git"}, workDir: "web", wantResult: "health check route"},
+		{name: "a session in a nested repository that the guest does not trust", gitDirs: []string{".git", "web/.git"}, workDir: "web",
+			wantOff: "the session folder is not in the trusted workspace", wantResult: `unknown tool \"read\"`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
-			workspace := t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(workspace, "hello.txt"), []byte(tc.file), 0o644))
-			var mu sync.Mutex
-			bodies := []string{}
-			replies := []string{readHello, done}
-			relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				body, _ := io.ReadAll(r.Body)
-				mu.Lock()
-				bodies = append(bodies, string(body))
-				reply := replies[min(len(bodies), len(replies))-1]
-				mu.Unlock()
-				w.Header().Set("Content-Type", "text/event-stream")
-				_, _ = io.WriteString(w, reply)
-			}))
-			t.Cleanup(relay.Close)
+			workspace, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			for _, dir := range append(tc.gitDirs, "web") {
+				require.NoError(t, os.MkdirAll(filepath.Join(workspace, dir), 0o755))
+			}
+			workDir := filepath.Join(workspace, tc.workDir)
+			require.NoError(t, os.WriteFile(filepath.Join(workDir, "hello.txt"), []byte("health check route\n"), 0o644))
+			relay := &modelRelay{replies: []string{toolTurn("hello.txt"), textTurn}}
+			server := httptest.NewServer(relay)
+			t.Cleanup(server.Close)
 			g := daemon.Guest{
 				Start:     daemon.GuestStart{SessionID: "01JGXK6T7Z0000000000000S02", Mode: agentwire.ModeCoding, Backend: daemon.AgentNullify},
 				Workspace: workspace,
-				ModelURLs: map[string]string{daemon.ProviderAnthropic: relay.URL + "/anthropic"},
+				ModelURLs: map[string]string{daemon.ProviderAnthropic: server.URL + "/anthropic"},
 			}
-			agent, _, err := guestNullifyAgent(g)(t.Context(), workspace, "claude-example", nil)
+
+			setup, err := guestNullifyAgent(g)(t.Context(), daemon.NullifyStart{WorkDir: workDir, Model: "claude-example", Scope: workspace})
 			require.NoError(t, err)
-			t.Cleanup(agent.Close)
+			t.Cleanup(setup.Agent.Close)
+			_, second := relay.turn(t, setup.Agent, "Read hello.txt.")
 
-			require.NoError(t, agent.SendMessage(t.Context(), chat.Message{RequestID: "req-1", Text: "Read hello.txt."}))
-			require.Eventually(t, func() bool {
-				mu.Lock()
-				defer mu.Unlock()
-				return len(bodies) >= 2
-			}, 10*time.Second, 10*time.Millisecond)
+			require.Equal(t, tc.wantOff, setup.LocalToolsOff)
+			require.Contains(t, second, tc.wantResult)
+		})
+	}
+}
 
-			mu.Lock()
-			defer mu.Unlock()
-			require.Contains(t, bodies[1], tc.wantResult)
+var errHostedChat = errors.New("the hosted chat opened")
+
+// gatewayStub is the token mint of an AI gateway with a fixed answer, in
+// front of a model relay.
+func gatewayStub(t *testing.T, mintStatus int, relay *modelRelay) *httptest.Server {
+	t.Helper()
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/auth/ai-gateway/token" {
+			relay.ServeHTTP(w, r)
+			return
+		}
+		w.WriteHeader(mintStatus)
+		_ = json.NewEncoder(w).Encode(map[string]any{"token": "gateway-token", "gatewayUrl": server.URL, "allowedModels": []string{"claude-example"},
+			"expiresAt": time.Now().Add(time.Hour)})
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func gatewayNullifyFor(t *testing.T, server *httptest.Server) gatewayNullify {
+	t.Helper()
+	tokens, err := gateway.NewTokenManager(gateway.TokenManagerConfig{BaseURL: server.URL,
+		AuthToken: func(context.Context) (string, error) { return "login-token", nil }})
+	require.NoError(t, err)
+	host := strings.TrimPrefix(server.URL, "http://")
+	return gatewayNullify{
+		setup:  chatSetup{auth: &commandAuthContext{AuthHost: host, DataHost: host}, rest: &chat.REST{BaseURL: server.URL}},
+		api:    api.NewClient(host, "login-token", nil),
+		tokens: tokens,
+		hosted: func(context.Context) (daemon.NullifyAgent, error) { return nil, errHostedChat },
+	}
+}
+
+func TestGatewayNullifyAgentChoosesItsSetupFromTheGatewayAnswer(t *testing.T) {
+	tests := []struct {
+		name        string
+		mintStatus  int
+		wantErr     error
+		wantOff     string
+		wantNotices []string
+	}{
+		{name: "the gateway gives a token", mintStatus: http.StatusOK},
+		{name: "the organization does not use the gateway", mintStatus: http.StatusForbidden, wantErr: errHostedChat,
+			wantOff: "your organization does not use the AI gateway, so this session is a hosted Nullify chat"},
+		{name: "the login is expired", mintStatus: http.StatusUnauthorized, wantErr: gateway.ErrUnauthorized},
+		{name: "the gateway fails", mintStatus: http.StatusBadGateway,
+			wantNotices: []string{"Nullify cannot use the AI gateway yet: ai gateway returned HTTP 502. Each message tries again."}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("NULLIFY_TOKEN", "")
+			workDir := t.TempDir()
+			require.NoError(t, permissions.Trust(home, workDir))
+			server := gatewayStub(t, tc.mintStatus, &modelRelay{replies: []string{textTurn}})
+
+			setup, err := openGatewayNullifyAgent(t.Context(), gatewayNullifyFor(t, server), daemon.NullifyStart{WorkDir: workDir})
+
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Equal(t, tc.wantOff, setup.LocalToolsOff)
+			require.Subset(t, setup.Notices, tc.wantNotices)
+		})
+	}
+}
+
+func TestGatewayNullifyAgentToolsOnALaptopAndAServer(t *testing.T) {
+	tests := []struct {
+		name       string
+		trust      string
+		scope      string
+		wantOff    string
+		wantAsks   []string
+		wantResult string
+	}{
+		{name: "a laptop session reads in its repository", trust: "repo", wantResult: "service b notes"},
+		{name: "a server session asks before it reads out of its allowed root", trust: "repo", scope: "repo/svc-a",
+			wantAsks: []string{"repo/svc-b/notes.txt"}, wantResult: "the user declined this action."},
+		{name: "a session in a folder that is not trusted has no local tools", trust: "other",
+			wantOff: "this folder is not trusted; run 'nullify' here once to trust it", wantResult: `unknown tool \"read\"`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("NULLIFY_TOKEN", "")
+			base, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			for _, dir := range []string{"repo/.git", "repo/svc-a", "repo/svc-b", "other"} {
+				require.NoError(t, os.MkdirAll(filepath.Join(base, dir), 0o755))
+			}
+			require.NoError(t, os.WriteFile(filepath.Join(base, "repo/svc-b/notes.txt"), []byte("service b notes\n"), 0o644))
+			require.NoError(t, permissions.Trust(home, filepath.Join(base, tc.trust)))
+			relay := &modelRelay{replies: []string{toolTurn("../svc-b/notes.txt"), textTurn}}
+			server := gatewayStub(t, http.StatusOK, relay)
+			start := daemon.NullifyStart{WorkDir: filepath.Join(base, "repo/svc-a"), Scope: filepath.Join(base, tc.scope)}
+
+			setup, err := openGatewayNullifyAgent(t.Context(), gatewayNullifyFor(t, server), start)
+			require.NoError(t, err)
+			t.Cleanup(setup.Agent.Close)
+			asks, second := relay.turn(t, setup.Agent, "Read the notes of service b.")
+
+			require.Equal(t, tc.wantOff, setup.LocalToolsOff)
+			var wantAsks []string
+			for _, p := range tc.wantAsks {
+				wantAsks = append(wantAsks, filepath.Join(base, p))
+			}
+			require.Equal(t, wantAsks, asks)
+			require.Contains(t, strings.ToLower(second), tc.wantResult)
 		})
 	}
 }

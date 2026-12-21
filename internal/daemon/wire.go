@@ -334,6 +334,9 @@ type CreateSessionRequest struct {
 	Model        string `json:"model,omitempty"`
 	OriginKind   string `json:"originKind,omitempty"`
 	OriginID     string `json:"originId,omitempty"`
+	// ToolScope is the allowed root that holds WorkDir for a session that
+	// Nullify started. Only the agent link sets it, never a local client.
+	ToolScope string `json:"-"`
 }
 
 // PendingApproval describes an approval gate waiting on a user decision.
