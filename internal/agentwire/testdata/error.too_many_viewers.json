@@ -1,0 +1,11 @@
+{
+  "action": "agent",
+  "v": 1,
+  "type": "error",
+  "id": "01JFQ3Z8K4M2N6P7R9S0T1V2W4",
+  "body": {
+    "code": "too_many_viewers",
+    "message": "too many viewers: this stream has the most viewers it allows; try again when one leaves",
+    "refId": "01JFQ3Z8K4M2N6P7R9S0T1V2W3"
+  }
+}

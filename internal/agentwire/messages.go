@@ -794,6 +794,11 @@ type Error struct {
 	Message string `json:"message,omitempty"`
 	// RefID is the id of the message refused.
 	RefID string `json:"refId,omitempty"`
+	// StreamID and Seq name the stream frame refused, so a viewer can tell
+	// which stream and which input or resize it was. A refused viewer
+	// frame does not close the view.
+	StreamID string `json:"streamId,omitempty"`
+	Seq      int64  `json:"seq,omitempty"`
 }
 
 // MessageType returns TypeError.

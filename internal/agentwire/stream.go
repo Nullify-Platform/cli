@@ -67,10 +67,28 @@ var StreamFrameTypes = []string{StreamFrameData, StreamFrameInput, StreamFrameRe
 //
 // A viewer numbers its input and resize frames from 1 on each connection,
 // with no reset at a new epoch. Nullify stamps the viewer's sender id in
-// Actor, and the host applies the frames of each sender in seq order.
+// Actor. A viewer joins the input and resizes of each 100 ms into one frame:
+// Nullify accepts at most 10 input and resize frames a second on a stream,
+// from all its viewers together. Nullify drops a resize from a view-only
+// viewer with no reply.
 //
-// A receiver applies frames in seq order and applies a close only after the
-// frames before it.
+// A viewer renews its grant every StreamGrantRenewal, and the renewal is
+// also how it finds a new epoch. On Kubernetes a no-viewer close on one
+// replica can cross a join on another replica at the end of the no-viewer
+// grace: the viewer then holds a grant on the closed epoch and gets no
+// frames until its next renewal, at most StreamGrantRenewal later, which
+// opens the next epoch.
+//
+// A receiver applies the frames of each sender (the host for data, each
+// sender id for input and resize) in the order they arrive. It applies a
+// frame whose seq is above the last seq it applied from that sender and
+// drops a frame at or below it, which is a frame sent again. It never waits
+// for a missing seq: Nullify refuses some frames (over a cap, after a grant
+// ended, of an old epoch), so a seq can be missing for good. The first frame
+// it gets from a sender sets the start, so a viewer that reconnects, or
+// input that crosses into a new epoch, is applied at once. For data frames
+// the last seq starts again at each epoch. A close takes effect after the
+// frames of its sender that arrived before it.
 type StreamFrame struct {
 	Action   string `json:"action"`
 	Type     string `json:"type"`

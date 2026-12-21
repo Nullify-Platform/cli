@@ -63,6 +63,33 @@ func TestGoldenMessagesRoundTrip(t *testing.T) {
 	require.ElementsMatch(t, MessageTypes(), covered)
 }
 
+// The error codes of refusals that clients tell apart have their own golden
+// frames.
+func TestGoldenErrorCodesRoundTrip(t *testing.T) {
+	tests := []struct {
+		fixture  string
+		wantCode string
+	}{
+		{fixture: "error.too_many_viewers", wantCode: ErrorCodeTooManyViewers},
+	}
+	for _, tt := range tests {
+		t.Run(tt.fixture, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("testdata", tt.fixture+".json"))
+			require.NoError(t, err)
+
+			env, body, err := DecodeEnvelope(raw)
+			require.ErrorIs(t, err, nil)
+			require.Equal(t, tt.wantCode, body.(*Error).Code)
+
+			again, err := NewEnvelope(env.ID, env.SessionID, body)
+			require.ErrorIs(t, err, nil)
+			encoded, err := again.Encode()
+			require.ErrorIs(t, err, nil)
+			require.JSONEq(t, string(raw), string(encoded))
+		})
+	}
+}
+
 func TestGoldenStreamFramesRoundTrip(t *testing.T) {
 	tests := []string{"stream.data", "stream.resize", "stream.input"}
 

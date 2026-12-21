@@ -32,7 +32,10 @@ const (
 )
 
 // Limits of the agent link. API Gateway refuses WebSocket frames over 128 KB,
-// so every message stays under MaxMessageBytes.
+// so every message stays under MaxMessageBytes. A host joins the pty output
+// of each 100 ms into one data frame, so a pty stream sends at most
+// MaxPTYFramesPerSec frames: each frame costs one API Gateway message in,
+// one out per viewer and one stream Lambda invocation.
 const (
 	MaxMessageBytes        = 96 * 1024
 	MaxBatchItems          = 64
@@ -44,7 +47,7 @@ const (
 	MaxStreamBytesPerSec   = 256 * 1024
 	MaxCDPFrameBytes       = 48 * 1024
 	MaxCDPFramesPerSec     = 5
-	MaxPTYFramesPerSec     = 60
+	MaxPTYFramesPerSec     = 10
 	CDPJPEGQuality         = 60
 	HeartbeatInterval      = 20 * time.Second
 	StreamIdleTimeout      = 2 * time.Minute
@@ -243,8 +246,14 @@ const (
 	// ErrorCodeConflict refuses an action that the current state does not
 	// allow.
 	ErrorCodeConflict = "conflict"
-	// ErrorCodeRateLimited refuses a frame over a stream rate cap.
+	// ErrorCodeRateLimited refuses a frame over a stream rate cap, and a
+	// join over the join rate or a quota.
 	ErrorCodeRateLimited = "rate_limited"
+	// ErrorCodeTooManyViewers refuses a stream.join over a viewer cap: the
+	// viewers of the stream, the viewer grants of the tenant, or the viewer
+	// connections of the person. The message says which. The viewer can
+	// join again when a view closes.
+	ErrorCodeTooManyViewers = "too_many_viewers"
 	// ErrorCodeHostGone tells a viewer that the host of the stream is
 	// offline.
 	ErrorCodeHostGone = "host_gone"
