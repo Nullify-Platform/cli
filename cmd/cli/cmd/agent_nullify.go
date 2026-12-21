@@ -105,8 +105,9 @@ func localRunner(executor *localtools.Executor) gateway.LocalToolRunner {
 
 // guestNullifyAgent opens the Nullify agent of a sandbox guest. It uses no
 // CLI login: its model calls go to the session relay, which adds the
-// credential, and its tools run in the guest workspace. Edits in the
-// workspace run without approval; commands ask the session's user.
+// credential, and its tools run in the guest workspace, which it trusts:
+// the sandbox holds only the session's repository. Edits in the workspace
+// run without approval; commands ask the session's user.
 func guestNullifyAgent(g daemon.Guest) daemon.NullifyAgentFactory {
 	return func(ctx context.Context, workDir, model string, host daemon.ProcessHost) (daemon.NullifyAgent, string, error) {
 		relays := map[gateway.Provider]string{}
@@ -121,6 +122,9 @@ func guestNullifyAgent(g daemon.Guest) daemon.NullifyAgentFactory {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return nil, "", fmt.Errorf("find the guest home folder: %w", err)
+		}
+		if err := permissions.Trust(home, workDir); err != nil {
+			return nil, "", fmt.Errorf("trust the guest workspace: %w", err)
 		}
 		engine, err := permissions.Load(ctx, permissions.Options{Root: workDir, Cwd: workDir, Home: home, GOOS: runtime.GOOS, Mode: permissions.ModeAcceptEdits})
 		if err != nil {
