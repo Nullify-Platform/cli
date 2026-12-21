@@ -147,10 +147,13 @@ type RuleEntry struct {
 // Options configures Load.
 type Options struct {
 	Root string // trusted root (git root or cwd)
-	Cwd  string
-	Home string
-	GOOS string
-	Mode Mode
+	// Scope is a folder in Root that the session may use without approval. A path in Root but not in Scope is
+	// outside the project: a read or a write there asks. An empty Scope, or a Scope that is not in Root, is Root.
+	Scope string
+	Cwd   string
+	Home  string
+	GOOS  string
+	Mode  Mode
 	// Managed are the permission settings of the organisation's managed settings.
 	Managed Managed
 }

@@ -4,6 +4,7 @@ package localtools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -267,4 +268,30 @@ func TestRunUserCommandWithholdsSecrets(t *testing.T) {
 	require.Equal(t, okResult("[secret withheld: aws-access-key-id]\n"+
 		"[Nullify withheld 1 secret from this output on the user's computer: aws-access-key-id at output line 1.]",
 		"Exit 0 · 1 line"), got)
+}
+
+func TestShellRunsCommandsThroughTheProcessHost(t *testing.T) {
+	errHostGone := errors.New("the process host ended")
+	tests := []struct {
+		name string
+		host func(path string, args []string) (string, []string, error)
+		want Result
+	}{
+		{name: "no process host", host: nil, want: okResult("hi\n", "Exit 0 · 1 line")},
+		{name: "a process host", host: func(path string, args []string) (string, []string, error) {
+			return "/bin/sh", append([]string{"sh", "-c", `echo hosted; exec "$0" "$@"`, path}, args[1:]...), nil
+		}, want: okResult("hosted\nhi\n", "Exit 0 · 2 lines")},
+		{name: "a process host that ended", host: func(string, []string) (string, []string, error) {
+			return "", nil, errHostGone
+		}, want: errorResult(fmt.Errorf("start the command: %w", errHostGone))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x, _ := newTestExecutor(t, fixture{processHost: tt.host})
+
+			got := x.RunUserCommand(context.Background(), "echo hi")
+
+			require.Equal(t, tt.want, got)
+		})
+	}
 }

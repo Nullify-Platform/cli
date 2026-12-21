@@ -13,6 +13,8 @@ import (
 var (
 	// ErrUnauthorized indicates that gateway authentication or token minting failed (HTTP 401).
 	ErrUnauthorized = errors.New("gateway authentication failed")
+	// ErrNoAuthToken indicates that the Nullify login token for a gateway token mint could not be read.
+	ErrNoAuthToken = errors.New("resolve nullify auth token")
 	// ErrForbidden indicates that the gateway denied access due to policy or user block (HTTP 403).
 	ErrForbidden = errors.New("ai gateway access forbidden")
 	// ErrModelNotAllowed indicates that the requested model is not allowed by tenant or user policy (HTTP 403).

@@ -129,6 +129,15 @@ func (x *executorImpl) runShell(ctx context.Context, command string, timeout tim
 			cmd.Args = append([]string{path}, args...)
 		}
 	}
+	if host := x.env.ProcessHost; host != nil {
+		path, args, err := host(cmd.Path, cmd.Args)
+		if err != nil {
+			r := errorResult(fmt.Errorf("start the command: %w", err))
+			r.notStarted = true
+			return r
+		}
+		cmd.Path, cmd.Args = path, args
+	}
 	cmd.Stdout = out
 	cmd.Stderr = out
 	if err := cmd.Start(); err != nil {

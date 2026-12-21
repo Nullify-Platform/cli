@@ -1,0 +1,51 @@
+{
+  "action": "agent",
+  "v": 1,
+  "type": "events",
+  "id": "01JFQ3Z8K4M2N6P7R9S0T1V2W3",
+  "sessionId": "01JFQ3Y0A1B2C3D4E5F6G7H8J9",
+  "body": {
+    "epoch": "01JFQ2X9Z8Y7X6W5V4T3S2R1Q0",
+    "fromSeq": 42,
+    "items": [
+      {
+        "seq": 42,
+        "ts": "2026-12-20T03:10:00Z",
+        "type": "session.update",
+        "payload": {
+          "sessionUpdate": "agent_message_chunk",
+          "content": {
+            "type": "text",
+            "text": "I will read the refund handler first."
+          }
+        }
+      },
+      {
+        "seq": 43,
+        "ts": "2026-12-20T03:10:01Z",
+        "type": "session.update",
+        "payload": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "call_1",
+          "title": "Read refunds.go",
+          "kind": "read",
+          "status": "pending",
+          "locations": [
+            {
+              "path": "internal/refunds/refunds.go"
+            }
+          ]
+        }
+      },
+      {
+        "seq": 44,
+        "ts": "2026-12-20T03:10:02Z",
+        "type": "usage",
+        "payload": {
+          "inputTokens": 1200,
+          "outputTokens": 80
+        }
+      }
+    ]
+  }
+}

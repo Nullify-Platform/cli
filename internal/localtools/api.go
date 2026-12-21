@@ -38,6 +38,9 @@ type Env struct {
 	ReadOnly bool
 	// Selfhosted runs the actions of the selfhosted tool. Nil does not declare the tool.
 	Selfhosted SelfhostedRunner
+	// ProcessHost, when set, returns the command that starts path with args under the process host of the session,
+	// so that every shell command runs in the process tree of one session process. Nil starts commands directly.
+	ProcessHost func(path string, args []string) (string, []string, error)
 }
 
 // Definitions returns the tools to declare for env. shell is not declared on Windows, and only read, glob and grep
@@ -177,6 +180,13 @@ func (x *Executor) SetGuards(g Guards) {
 	x.impl.mu.Lock()
 	defer x.impl.mu.Unlock()
 	x.impl.guards = g
+}
+
+// SetProcessHost sets the process host that starts the shell commands. Call it before the first call.
+func (x *Executor) SetProcessHost(host func(path string, args []string) (string, []string, error)) {
+	x.impl.mu.Lock()
+	defer x.impl.mu.Unlock()
+	x.impl.env.ProcessHost = host
 }
 
 // BeginTurn starts a new chat turn: it clears the read ledger and the engine's per-turn state.

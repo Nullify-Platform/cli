@@ -1,0 +1,340 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/oklog/ulid/v2"
+	"github.com/stretchr/testify/require"
+
+	"github.com/nullify-platform/cli/internal/agentwire"
+)
+
+const guestSessionID = "01JGXK6T7Z0000000000000S01"
+
+func guestEnviron(t *testing.T, start string, overrides map[string]string) []string {
+	t.Helper()
+	dir := t.TempDir()
+	workspace := filepath.Join(dir, "repo")
+	require.NoError(t, os.Mkdir(workspace, 0o700))
+	sessionFile := filepath.Join(dir, "session.json")
+	require.NoError(t, os.WriteFile(sessionFile, []byte(start), 0o600))
+
+	env := map[string]string{
+		GuestLinkURLEnv:                   "ws://127.0.0.1:4100/broadcast",
+		GuestWorkspaceEnv:                 workspace,
+		GuestSessionFileEnv:               sessionFile,
+		GuestModelURLPrefix + "ANTHROPIC": "http://127.0.0.1:4101",
+		"PATH":                            "/usr/bin:/bin",
+	}
+	maps.Copy(env, overrides)
+	out := make([]string, 0, len(env))
+	for k, v := range env {
+		out = append(out, k+"="+v)
+	}
+	return out
+}
+
+func TestLoadGuestRefusesAnAddressOrSessionAGuestMayNotUse(t *testing.T) {
+	fixture, err := os.ReadFile(filepath.Join("testdata", "guest", "session.json"))
+	require.NoError(t, err)
+	start := string(fixture)
+
+	tests := []struct {
+		name      string
+		start     string
+		env       map[string]string
+		wantErr   error
+		wantModel map[string]string
+	}{
+		{name: "claude-code with its anthropic relay", start: start, wantModel: map[string]string{"anthropic": "http://127.0.0.1:4101"}},
+		{
+			name:      "nullify with its anthropic and fireworks relays",
+			start:     strings.Replace(strings.Replace(start, `"claude-code"`, `"nullify"`, 1), `["anthropic"]`, `["anthropic","fireworks"]`, 1),
+			env:       map[string]string{GuestModelURLPrefix + "FIREWORKS": "http://[::1]:4102"},
+			wantModel: map[string]string{"anthropic": "http://127.0.0.1:4101", "fireworks": "http://[::1]:4102"},
+		},
+		{name: "an agent link off the loopback address", start: start, env: map[string]string{GuestLinkURLEnv: "ws://10.0.0.7:4100/broadcast"}, wantErr: ErrGuestConfig},
+		{name: "an agent link by host name", start: start, env: map[string]string{GuestLinkURLEnv: "ws://api.nullify.ai/broadcast"}, wantErr: ErrGuestConfig},
+		{name: "an agent link over wss", start: start, env: map[string]string{GuestLinkURLEnv: "wss://127.0.0.1:4100/broadcast"}, wantErr: ErrGuestConfig},
+		{name: "no agent link", start: start, env: map[string]string{GuestLinkURLEnv: ""}, wantErr: ErrGuestConfig},
+		{name: "a model relay off the loopback address", start: start, env: map[string]string{GuestModelURLPrefix + "ANTHROPIC": "https://api.anthropic.com"}, wantErr: ErrGuestConfig},
+		{name: "a provider of the session with no relay", start: strings.Replace(start, `["anthropic"]`, `["anthropic","openai"]`, 1), wantErr: ErrGuestConfig},
+		{name: "a backend that needs a credential in the guest", start: strings.Replace(start, `"claude-code"`, `"codex"`, 1), wantErr: ErrGuestConfig},
+		{name: "an unknown mode", start: strings.Replace(start, `"coding"`, `"admin"`, 1), wantErr: ErrGuestConfig},
+		{name: "no session id", start: strings.Replace(start, guestSessionID, "", 1), wantErr: ErrGuestConfig},
+		{name: "a session file that is not JSON", start: "sessionId=" + guestSessionID, wantErr: ErrGuestConfig},
+		{name: "a missing session file", start: start, env: map[string]string{GuestSessionFileEnv: "/nonexistent/session.json"}, wantErr: ErrGuestConfig},
+		{name: "a relative workspace", start: start, env: map[string]string{GuestWorkspaceEnv: "repo"}, wantErr: ErrGuestConfig},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			g, err := LoadGuest(guestEnviron(t, tc.start, tc.env))
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Equal(t, tc.wantModel, g.ModelURLs)
+		})
+	}
+}
+
+// relayGuestTypes are the agent message types the session relay lets a
+// guest send. It closes the link at any other type.
+var relayGuestTypes = []string{
+	agentwire.TypeHello, agentwire.TypeEvents, agentwire.TypeRequest, agentwire.TypeRequestCancel,
+	agentwire.TypeHeartbeat, agentwire.TypeCommandAck, agentwire.TypeSessionStatus,
+}
+
+type guestRelay struct {
+	mu        sync.Mutex
+	headers   http.Header
+	subscribe map[string]any
+	types     []string
+	hello     chan agentwire.Hello
+	// ackEvents makes the relay ack every events batch.
+	ackEvents bool
+}
+
+func (f *guestRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	f.headers = r.Header.Clone()
+	f.mu.Unlock()
+	ws, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer func() { _ = ws.CloseNow() }()
+	ctx := r.Context()
+	for {
+		_, raw, err := ws.Read(ctx)
+		if err != nil {
+			return
+		}
+		var probe map[string]any
+		if json.Unmarshal(raw, &probe) != nil {
+			return
+		}
+		if probe["action"] == "subscribe" {
+			f.mu.Lock()
+			f.subscribe = probe
+			f.mu.Unlock()
+			continue
+		}
+		env, body, err := agentwire.DecodeEnvelope(raw)
+		if err != nil {
+			continue
+		}
+		f.mu.Lock()
+		f.types = append(f.types, env.Type)
+		f.mu.Unlock()
+		if events, ok := body.(*agentwire.Events); ok && f.ackEvents && len(events.Items) > 0 {
+			ack, _ := agentwire.NewEnvelope(ulid.Make().String(), env.SessionID, agentwire.Ack{SessionID: env.SessionID, Epoch: events.Epoch, Seq: events.Items[len(events.Items)-1].Seq})
+			encoded, _ := ack.Encode()
+			_ = ws.Write(ctx, websocket.MessageText, encoded)
+			continue
+		}
+		hello, ok := body.(*agentwire.Hello)
+		if !ok {
+			continue
+		}
+		reply, _ := agentwire.NewEnvelope(ulid.Make().String(), "", agentwire.HelloOK{
+			HostID: guestSessionID, Sessions: []agentwire.AckedSession{}, ServerTime: time.Now().UTC(),
+			Limits: agentwire.DefaultLinkLimits(agentwire.SyncFull),
+		})
+		encoded, _ := reply.Encode()
+		_ = ws.Write(ctx, websocket.MessageText, encoded)
+		f.hello <- *hello
+	}
+}
+
+// TestGuestDaemonReadsAndSendsNoCredential runs a claude-code guest session
+// with credentials in the daemon's environment and a home folder where every
+// CLI credential store fails. The backend must get no provider key, the
+// link must carry no token, and the home folder must stay as it was.
+func TestGuestDaemonReadsAndSendsNoCredential(t *testing.T) {
+	home := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".nullify"), []byte("not a folder"), 0o600))
+	t.Setenv("HOME", home)
+	secrets := map[string]string{
+		"ANTHROPIC_API_KEY":       "sk-ant-guest-secret-1",
+		"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat-guest-secret-2",
+		"OPENAI_API_KEY":          "sk-guest-secret-3",
+		"FIREWORKS_API_KEY":       "fw-guest-secret-4",
+		"NULLIFY_TOKEN":           "nullify-guest-secret-5",
+	}
+	for k, v := range secrets {
+		t.Setenv(k, v)
+	}
+
+	bin := t.TempDir()
+	envOut := filepath.Join(t.TempDir(), "claude.env")
+	t.Setenv("GUEST_ENV_OUT", envOut)
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nenv > \"$GUEST_ENV_OUT.tmp\" && mv \"$GUEST_ENV_OUT.tmp\" \"$GUEST_ENV_OUT\"\nexec cat\n"), 0o700))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	relay := &guestRelay{hello: make(chan agentwire.Hello, 8)}
+	srv := httptest.NewServer(relay)
+	t.Cleanup(srv.Close)
+
+	fixture, err := os.ReadFile(filepath.Join("testdata", "guest", "session.json"))
+	require.NoError(t, err)
+	environ := guestEnviron(t, string(fixture), map[string]string{
+		GuestLinkURLEnv:                   "ws" + strings.TrimPrefix(srv.URL, "http") + "/broadcast",
+		GuestModelURLPrefix + "ANTHROPIC": "http://127.0.0.1:4101",
+	})
+	g, err := LoadGuest(environ)
+	require.NoError(t, err)
+
+	daemon, err := NewServer(ServerOptions{BaseDir: shortTempDir(t)})
+	require.NoError(t, err)
+	require.NoError(t, daemon.Start())
+	t.Cleanup(func() { _ = daemon.Stop() })
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- daemon.RunGuest(ctx, g, nil) }()
+
+	var hello agentwire.Hello
+	select {
+	case hello = <-relay.hello:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the guest daemon sent no hello")
+	}
+	require.Eventually(t, func() bool { _, err := os.Stat(envOut); return err == nil }, 10*time.Second, 20*time.Millisecond)
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+	require.NoError(t, <-done)
+
+	backendEnv, err := os.ReadFile(envOut)
+	require.NoError(t, err)
+	for name, secret := range secrets {
+		require.False(t, strings.Contains(string(backendEnv), secret), "the backend got %s", name)
+	}
+	require.Contains(t, strings.Split(string(backendEnv), "\n"), "ANTHROPIC_BASE_URL=http://127.0.0.1:4101")
+	require.Contains(t, strings.Split(string(backendEnv), "\n"), "ANTHROPIC_AUTH_TOKEN="+guestRelayToken)
+
+	require.Equal(t, []agentwire.HelloSession{{SessionID: guestSessionID, Epoch: hello.Sessions[0].Epoch, LastSeq: hello.Sessions[0].LastSeq}}, hello.Sessions)
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	require.Empty(t, relay.headers.Get("Cookie"))
+	require.Empty(t, relay.headers.Get("Authorization"))
+	require.Equal(t, map[string]any{"action": "subscribe", "runKind": "agent_host", "runId": guestSessionID}, relay.subscribe)
+	for _, typ := range relay.types {
+		require.True(t, slices.Contains(relayGuestTypes, typ), "the relay refuses a guest %s", typ)
+	}
+
+	entries, err := os.ReadDir(home)
+	require.NoError(t, err)
+	require.Equal(t, []string{".nullify"}, names(entries))
+	still, err := os.ReadFile(filepath.Join(home, ".nullify"))
+	require.NoError(t, err)
+	require.Equal(t, "not a folder", string(still))
+}
+
+// TestGuestDaemonExitsOnceNullifyHasTheEndedSession runs a guest session
+// whose agent exits at once. The daemon must exit after Nullify acked every
+// event of the session, so the guest status route reports the exit, and
+// must keep running while events wait for an ack.
+func TestGuestDaemonExitsOnceNullifyHasTheEndedSession(t *testing.T) {
+	tests := []struct {
+		name       string
+		ackEvents  bool
+		wantReturn bool
+	}{
+		{name: "Nullify acks every event", ackEvents: true, wantReturn: true},
+		{name: "Nullify acks no event", ackEvents: false, wantReturn: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			bin := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexit 0\n"), 0o700))
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+			relay := &guestRelay{hello: make(chan agentwire.Hello, 8), ackEvents: tc.ackEvents}
+			srv := httptest.NewServer(relay)
+			t.Cleanup(srv.Close)
+			fixture, err := os.ReadFile(filepath.Join("testdata", "guest", "session.json"))
+			require.NoError(t, err)
+			g, err := LoadGuest(guestEnviron(t, string(fixture), map[string]string{
+				GuestLinkURLEnv: "ws" + strings.TrimPrefix(srv.URL, "http") + "/broadcast",
+			}))
+			require.NoError(t, err)
+
+			daemon, err := NewServer(ServerOptions{BaseDir: shortTempDir(t)})
+			require.NoError(t, err)
+			require.NoError(t, daemon.Start())
+			t.Cleanup(func() { _ = daemon.Stop() })
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+			done := make(chan error, 1)
+			go func() { done <- daemon.RunGuest(ctx, g, nil) }()
+
+			var returned bool
+			var runErr error
+			select {
+			case runErr = <-done:
+				returned = true
+			case <-time.After(8 * time.Second):
+			}
+
+			require.Equal(t, tc.wantReturn, returned)
+			require.NoError(t, runErr)
+		})
+	}
+}
+
+func names(entries []os.DirEntry) []string {
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.Name())
+	}
+	return out
+}
+
+func TestGuestEnvKeepsOnlyAllowedVariables(t *testing.T) {
+	tests := []struct {
+		name    string
+		environ []string
+		want    []string
+	}{
+		{
+			name:    "the relay addresses and the basics stay",
+			environ: []string{"PATH=/usr/bin", "HOME=/root", GuestLinkURLEnv + "=ws://127.0.0.1:4100/broadcast", GuestModelURLPrefix + "ANTHROPIC=http://127.0.0.1:4101"},
+			want:    []string{"PATH=/usr/bin", "HOME=/root", GuestLinkURLEnv + "=ws://127.0.0.1:4100/broadcast", GuestModelURLPrefix + "ANTHROPIC=http://127.0.0.1:4101"},
+		},
+		{
+			name:    "cloud and repository credentials go",
+			environ: []string{"PATH=/usr/bin", "AWS_ACCESS_KEY_ID=AKIA0000", "AWS_SESSION_TOKEN=token", "GITHUB_TOKEN=ghp_0000", "NPM_TOKEN=npm_0000"},
+			want:    []string{"PATH=/usr/bin"},
+		},
+		{
+			name:    "proxies and certificate bundles stay",
+			environ: []string{"HTTPS_PROXY=http://10.0.0.1:3128", "no_proxy=localhost,127.0.0.1", "SSL_CERT_FILE=/etc/ssl/certs/ca.pem", "NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca.pem", "GIT_SSL_CAINFO=/etc/ssl/certs/ca.pem", "REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca.pem", "SHELL=/bin/bash"},
+			want:    []string{"HTTPS_PROXY=http://10.0.0.1:3128", "no_proxy=localhost,127.0.0.1", "SSL_CERT_FILE=/etc/ssl/certs/ca.pem", "NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca.pem", "GIT_SSL_CAINFO=/etc/ssl/certs/ca.pem", "REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca.pem", "SHELL=/bin/bash"},
+		},
+		{
+			name:    "proxy credentials go",
+			environ: []string{"HTTPS_PROXY=http://user:s3cret@proxy.internal:3128", "http_proxy=user:s3cret@proxy.internal:3128/", "ALL_PROXY=socks5://token@10.0.0.1:1080"},
+			want:    []string{"HTTPS_PROXY=http://proxy.internal:3128", "http_proxy=proxy.internal:3128/", "ALL_PROXY=socks5://10.0.0.1:1080"},
+		},
+		{
+			name:    "other Nullify variables go",
+			environ: []string{"NULLIFY_TOKEN=secret", "NULLIFY_HOST=example.nullify.ai", GuestModelURLPrefix + "=http://127.0.0.1:1"},
+			want:    nil,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, GuestEnv(tc.environ))
+		})
+	}
+}

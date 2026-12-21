@@ -516,6 +516,13 @@ func (c *Client) ListSessions(ctx context.Context) ([]SessionInfo, error) {
 	return resp.Sessions, nil
 }
 
+// AgentStatus returns the enrolments and agent link states of the daemon.
+func (c *Client) AgentStatus(ctx context.Context) (AgentStatusResponse, error) {
+	var resp AgentStatusResponse
+	err := c.callUnary(ctx, MethodAgentStatus, "", nil, &resp)
+	return resp, err
+}
+
 // GetSession retrieves metadata for one session.
 func (c *Client) GetSession(ctx context.Context, sessionID string) (SessionInfo, error) {
 	var info SessionInfo

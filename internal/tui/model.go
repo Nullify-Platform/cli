@@ -926,7 +926,7 @@ func (m model) submit(text string) (model, tea.Cmd) {
 func (m model) deliver(display, text, hookContext string) (model, tea.Cmd) {
 	message := chat.Message{RequestID: ulid.Make().String(), Text: text}
 	if hookContext != "" {
-		message.Text += hookContextBlock(hookContext)
+		message.Text += HookContextBlock(hookContext)
 	}
 	if m.userCommand != "" {
 		message.Text = m.userCommand + "\n\n" + message.Text
@@ -1316,7 +1316,8 @@ func (m model) waitsForApproval() bool {
 	return m.state.Agent && (m.serverPanel != nil || len(m.serverQueue) > 0)
 }
 
-func hookContextBlock(hookContext string) string {
+// HookContextBlock returns the text that a prompt gets for the context that a UserPromptSubmit hook added.
+func HookContextBlock(hookContext string) string {
 	hookContext, _ = scanfile.Redact(hookContext)
 	return "\n\n<hook-context>\n" + escapeLocalCommand(hookContext) + "\n</hook-context>"
 }

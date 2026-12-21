@@ -1,0 +1,27 @@
+{
+  "action": "agent",
+  "v": 1,
+  "type": "hello",
+  "id": "01JFQ3Z8K4M2N6P7R9S0T1V2W3",
+  "body": {
+    "protocol": "nullify-agentlink/1",
+    "host": {
+      "hostname": "build-01",
+      "platform": "linux/amd64",
+      "osVersion": "Ubuntu 24.04",
+      "cliVersion": "0.42.0",
+      "backends": [
+        "nullify",
+        "claude-code",
+        "codex"
+      ]
+    },
+    "sessions": [
+      {
+        "sessionId": "01JFQ3Y0A1B2C3D4E5F6G7H8J9",
+        "epoch": "01JFQ2X9Z8Y7X6W5V4T3S2R1Q0",
+        "lastSeq": 41
+      }
+    ]
+  }
+}

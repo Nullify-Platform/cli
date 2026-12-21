@@ -666,6 +666,13 @@ func expired(hostCreds HostCredentials) bool {
 	return now.Unix() >= hostCreds.ExpiresAt
 }
 
+// ErrLoginExpired reports that the stored login has expired and cannot be
+// refreshed: the user must sign in again.
+var ErrLoginExpired = errors.New("token expired")
+
+// errRefreshRefused reports that the auth host refused the refresh token.
+var errRefreshRefused = errors.New("refresh failed")
+
 // ErrNotRefreshable reports that the stored credentials for a host carry no
 // refresh token, so no amount of retrying will produce a new access token.
 var ErrNotRefreshable = errors.New("no refresh token stored")
@@ -717,14 +724,17 @@ func refreshOnce(ctx context.Context, host string, force bool) (string, error) {
 		if force {
 			return "", ErrNotRefreshable
 		}
-		return "", fmt.Errorf("token expired - run 'nullify auth login'")
+		return "", fmt.Errorf("%w - run 'nullify auth login'", ErrLoginExpired)
 	}
 
 	logger.L(ctx).Debug("refreshing access token", logger.String("authHost", authHost))
 	token, err := refreshToken(ctx, authHost, hostCreds)
 	if err != nil {
-		if force {
+		switch {
+		case force:
 			return "", err
+		case errors.Is(err, errRefreshRefused):
+			return "", fmt.Errorf("%w and refresh failed - run 'nullify auth login': %w", ErrLoginExpired, err)
 		}
 		return "", fmt.Errorf("token expired and refresh failed - run 'nullify auth login': %w", err)
 	}
@@ -886,7 +896,12 @@ func refreshToken(ctx context.Context, authHost string, stored HostCredentials) 
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
+	// The auth host refuses a refresh token with 400, 401 or 403. Any other
+	// failure, such as 429 or a 5xx, can pass on a new try.
+	switch {
+	case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		return "", fmt.Errorf("%w with status %d", errRefreshRefused, resp.StatusCode)
+	case resp.StatusCode != http.StatusOK:
 		return "", fmt.Errorf("refresh failed with status %d", resp.StatusCode)
 	}
 

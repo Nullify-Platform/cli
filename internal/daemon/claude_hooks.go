@@ -1,0 +1,317 @@
+package daemon
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+)
+
+var claudeHookEvents = []string{
+	"SessionStart",
+	"SessionEnd",
+	"UserPromptSubmit",
+	"PreToolUse",
+	"PostToolUse",
+	"PostToolUseFailure",
+	"Stop",
+	"StopFailure",
+	"Notification",
+}
+
+const claudeHookTimeoutSeconds = 30
+
+type claudeHookCommand struct {
+	Type    string `json:"type"`
+	Command string `json:"command"`
+	Timeout int    `json:"timeout,omitempty"`
+}
+
+type claudeHookMatcher struct {
+	Matcher string              `json:"matcher,omitempty"`
+	Hooks   []claudeHookCommand `json:"hooks"`
+}
+
+type claudeMCPServer struct {
+	Command string            `json:"command"`
+	Args    []string          `json:"args"`
+	Env     map[string]string `json:"env,omitempty"`
+}
+
+// hookSocket is the unix socket that claude-code hook calls and channel
+// relays of every session connect to.
+type hookSocket struct {
+	path string
+	ln   net.Listener
+
+	mu        sync.Mutex
+	observers map[string]*claudeObserver
+	conns     map[net.Conn]struct{}
+	closed    bool
+	wg        sync.WaitGroup
+}
+
+var hookSockets sync.Map
+
+func (s *Server) hookSocket() (*hookSocket, error) {
+	if v, ok := hookSockets.Load(s); ok {
+		return v.(*hookSocket), nil
+	}
+	path := filepath.Join(s.baseDir, "agent.sock")
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("remove stale hook socket: %w", err)
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, fmt.Errorf("listen on hook socket %s: %w", path, err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("chmod hook socket: %w", err)
+	}
+	hs := &hookSocket{path: path, ln: ln, observers: map[string]*claudeObserver{}, conns: map[net.Conn]struct{}{}}
+	if prev, loaded := hookSockets.LoadOrStore(s, hs); loaded {
+		_ = ln.Close()
+		return prev.(*hookSocket), nil
+	}
+	hs.wg.Add(1)
+	go hs.accept(s)
+	return hs, nil
+}
+
+func (s *Server) closeHookSocket() {
+	v, ok := hookSockets.LoadAndDelete(s)
+	if !ok {
+		return
+	}
+	hs := v.(*hookSocket)
+	hs.mu.Lock()
+	hs.closed = true
+	for c := range hs.conns {
+		_ = c.Close()
+	}
+	hs.mu.Unlock()
+	_ = hs.ln.Close()
+	hs.wg.Wait()
+	_ = os.Remove(hs.path)
+}
+
+func (hs *hookSocket) observer(id string) *claudeObserver {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	return hs.observers[id]
+}
+
+func (hs *hookSocket) accept(s *Server) {
+	defer hs.wg.Done()
+	for {
+		conn, err := hs.ln.Accept()
+		if err != nil {
+			return
+		}
+		hs.mu.Lock()
+		if hs.closed {
+			hs.mu.Unlock()
+			_ = conn.Close()
+			return
+		}
+		hs.conns[conn] = struct{}{}
+		hs.wg.Add(1)
+		hs.mu.Unlock()
+		go func() {
+			defer hs.wg.Done()
+			defer func() {
+				hs.mu.Lock()
+				delete(hs.conns, conn)
+				hs.mu.Unlock()
+				_ = conn.Close()
+			}()
+			hs.serve(s, conn)
+		}()
+	}
+}
+
+func (hs *hookSocket) serve(s *Server, conn net.Conn) {
+	if peerUIDSupported {
+		uid, err := peerUID(conn)
+		if err != nil || uid != os.Getuid() {
+			return
+		}
+	}
+	reader := NewReader(conn, MaxLine)
+	writer := NewWriter(conn)
+	first, err := reader.Next()
+	if err != nil {
+		return
+	}
+	obs := hs.observer(first.SessionID)
+	if obs == nil {
+		_ = writer.Write(NewError(first.ID, "not_found", "no claude-code session "+first.SessionID))
+		return
+	}
+	ok, err := NewOK(first.ID, nil)
+	if err != nil {
+		return
+	}
+
+	switch first.Type {
+	case typeHookEvent:
+		var body claudeHookBody
+		if err := first.DecodePayload(&body); err != nil {
+			_ = writer.Write(NewError(first.ID, "bad_request", err.Error()))
+			return
+		}
+		obs.hook(body.Event, body.Payload)
+		_ = writer.Write(ok)
+
+	case typeChannelHello:
+		var hello claudeChannelHello
+		if err := first.DecodePayload(&hello); err != nil {
+			_ = writer.Write(NewError(first.ID, "bad_request", err.Error()))
+			return
+		}
+		if writer.Write(ok) != nil {
+			return
+		}
+		relay := relayWriter{w: writer, sid: first.SessionID}
+		obs.relayUp(relay, hello)
+		defer obs.relayDown(relay)
+		for {
+			env, err := reader.Next()
+			if err != nil {
+				return
+			}
+			switch env.Type {
+			case typeChannelReady:
+				obs.relayReady()
+			case typeChannelPermReq:
+				var body claudePermReqBody
+				if env.DecodePayload(&body) == nil {
+					obs.permission(body.Request)
+				}
+			}
+		}
+
+	default:
+		_ = writer.Write(NewError(first.ID, "unknown_method", "unknown hook socket message "+first.Type))
+	}
+}
+
+type relayWriter struct {
+	w   *Writer
+	sid string
+}
+
+func (r relayWriter) send(typ string, body any) error {
+	env, err := NewRequest("", typ, r.sid, body)
+	if err != nil {
+		return err
+	}
+	return r.w.Write(env)
+}
+
+// claudeHooks writes the hook settings and channel MCP configuration of a
+// claude-code session and returns the hooks that report it.
+func (s *Server) claudeHooks(id, _ string) (*processHooks, error) {
+	hs, err := s.hookSocket()
+	if err != nil {
+		return nil, err
+	}
+	exe, err := s.claudeHookExe()
+	if err != nil {
+		return nil, err
+	}
+
+	dir := filepath.Join(s.baseDir, "sessions", id)
+	if err := os.MkdirAll(dir, journalDirPerm); err != nil {
+		return nil, fmt.Errorf("create session directory: %w", err)
+	}
+	settingsPath := filepath.Join(dir, "claude-hooks.json")
+	channelPath := filepath.Join(dir, "claude-channel.json")
+	if err := writeJSONFile(settingsPath, claudeHookSettings(exe)); err != nil {
+		return nil, err
+	}
+	env := map[string]string{ClaudeSocketEnv: hs.path, ClaudeSessionEnv: id}
+	if err := writeJSONFile(channelPath, map[string]any{"mcpServers": map[string]claudeMCPServer{
+		claudeChannelName: {Command: exe, Args: []string{"agent", "channel", "--session", id}, Env: env},
+	}}); err != nil {
+		return nil, err
+	}
+
+	obs := newClaudeObserver(s, id)
+	hs.mu.Lock()
+	hs.observers[id] = obs
+	hs.mu.Unlock()
+
+	return &processHooks{
+		Args: []string{
+			"--settings", settingsPath,
+			"--mcp-config", channelPath,
+			"--dangerously-load-development-channels", "server:" + claudeChannelName,
+		},
+		Env:    env,
+		Attach: obs.attach,
+		Output: obs.output,
+		Close: func() {
+			hs.mu.Lock()
+			if hs.observers[id] == obs {
+				delete(hs.observers, id)
+			}
+			hs.mu.Unlock()
+		},
+	}, nil
+}
+
+// claudeDeliver sends a message to a claude-code session through its channel
+// relay. It returns false when the session has no ready relay, so the caller
+// writes the message to the terminal instead.
+func (s *Server) claudeDeliver(id, text string) (bool, error) {
+	v, ok := hookSockets.Load(s)
+	if !ok {
+		return false, nil
+	}
+	obs := v.(*hookSocket).observer(id)
+	if obs == nil {
+		return false, nil
+	}
+	return obs.deliver(text)
+}
+
+func (s *Server) claudeHookExe() (string, error) {
+	if s.nullifyBin != "" {
+		return s.nullifyBin, nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("resolve nullify executable for claude-code hooks: %w", err)
+	}
+	return exe, nil
+}
+
+func claudeHookSettings(exe string) map[string]any {
+	hooks := make(map[string][]claudeHookMatcher, len(claudeHookEvents))
+	for _, event := range claudeHookEvents {
+		m := claudeHookMatcher{Hooks: []claudeHookCommand{{
+			Type:    "command",
+			Command: shellQuote(exe) + " agent hook " + event,
+			Timeout: claudeHookTimeoutSeconds,
+		}}}
+		if strings.Contains(event, "ToolUse") {
+			m.Matcher = "*"
+		}
+		hooks[event] = []claudeHookMatcher{m}
+	}
+	return map[string]any{"hooks": hooks}
+}
+
+func writeJSONFile(path string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode %s: %w", path, err)
+	}
+	return writeFileAtomic(path, append(data, '\n'), journalFilePerm)
+}

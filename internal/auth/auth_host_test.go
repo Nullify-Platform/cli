@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -558,5 +561,38 @@ func TestLoginWithACorruptHostsFileSavesNothing(t *testing.T) {
 	}
 	if _, err := LoadCredentials(); !os.IsNotExist(err) {
 		t.Errorf("credentials were written: %v", err)
+	}
+}
+
+func TestGetValidTokenSaysWhenTheLoginExpired(t *testing.T) {
+	tests := []struct {
+		name          string
+		refresh       string
+		status        int
+		wantExpired   bool
+		wantErrSubstr string
+	}{
+		{name: "no refresh token", refresh: "", status: http.StatusOK, wantExpired: true,
+			wantErrSubstr: "token expired - run 'nullify auth login'"},
+		{name: "the auth host refuses the refresh token", refresh: "rt", status: http.StatusUnauthorized, wantExpired: true,
+			wantErrSubstr: "token expired and refresh failed - run 'nullify auth login': refresh failed with status 401"},
+		{name: "the auth host fails", refresh: "rt", status: http.StatusBadGateway, wantExpired: false,
+			wantErrSubstr: "token expired and refresh failed - run 'nullify auth login': refresh failed with status 502"},
+		{name: "the auth host limits the rate of refreshes", refresh: "rt", status: http.StatusTooManyRequests, wantExpired: false,
+			wantErrSubstr: "token expired and refresh failed - run 'nullify auth login': refresh failed with status 429"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			newRoutedAuthServer(t, func(w http.ResponseWriter, _ *http.Request, _, _ string) {
+				w.WriteHeader(tt.status)
+			})
+			seed(t, routerAPI, "expired", tt.refresh, time.Now().Add(-time.Hour).Unix())
+			require.NoError(t, UpdateHostConfig(tenantHost, func(hc HostConfig) HostConfig { hc.AuthHost = routerAPI; return hc }))
+
+			_, err := GetValidToken(context.Background(), tenantHost)
+
+			require.Equal(t, tt.wantExpired, errors.Is(err, ErrLoginExpired))
+			require.ErrorContains(t, err, tt.wantErrSubstr)
+		})
 	}
 }

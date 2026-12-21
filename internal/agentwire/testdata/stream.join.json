@@ -1,0 +1,9 @@
+{
+  "action": "agent",
+  "v": 1,
+  "type": "stream.join",
+  "id": "01JFQ3Z8K4M2N6P7R9S0T1V2W3",
+  "body": {
+    "streamId": "01JFQ41111111111111111STRM"
+  }
+}

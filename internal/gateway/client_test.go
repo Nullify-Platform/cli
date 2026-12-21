@@ -534,3 +534,101 @@ func TestClientPromptCachingThinkingTruncatedJSONFireworksAndRetries(t *testing.
 		require.Equal(t, []time.Duration{2 * time.Second, 200 * time.Millisecond, 400 * time.Millisecond}, slept)
 	})
 }
+
+func TestClientSendsModelCallsToTheModelRelayWithoutACredential(t *testing.T) {
+	anthropicReply := "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+	openaiReply := "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n"
+	for _, tt := range []struct {
+		name      string
+		relays    []Provider
+		stream    func(*Client) error
+		wantPath  string
+		wantCalls int32
+		wantErr   error
+	}{
+		{
+			name:   "claude goes to the anthropic relay",
+			relays: []Provider{ProviderAnthropic, ProviderFireworks},
+			stream: func(c *Client) error {
+				_, err := c.StreamAnthropic(t.Context(), AnthropicRequest{Model: "claude-sonnet-4-5"}, nil)
+				return err
+			},
+			wantPath:  "/anthropic/v1/messages",
+			wantCalls: 1,
+		},
+		{
+			name:   "glm goes to the fireworks relay",
+			relays: []Provider{ProviderAnthropic, ProviderFireworks},
+			stream: func(c *Client) error {
+				_, err := c.StreamAnthropic(t.Context(), AnthropicRequest{Model: "accounts/fireworks/models/glm-5p3-flash"}, nil)
+				return err
+			},
+			wantPath:  "/fireworks/v1/messages",
+			wantCalls: 1,
+		},
+		{
+			name:   "openai goes to the openai relay",
+			relays: []Provider{ProviderOpenAI},
+			stream: func(c *Client) error {
+				_, err := c.StreamOpenAI(t.Context(), OpenAIRequest{Model: "gpt-5"}, nil)
+				return err
+			},
+			wantPath:  "/openai/v1/responses",
+			wantCalls: 1,
+		},
+		{
+			name:   "a provider with no relay is refused before any call",
+			relays: []Provider{ProviderAnthropic},
+			stream: func(c *Client) error {
+				_, err := c.StreamOpenAI(t.Context(), OpenAIRequest{Model: "gpt-5"}, nil)
+				return err
+			},
+			wantErr: ErrInvalidProvider,
+		},
+		{
+			name:   "a refused call is not retried with a new token",
+			relays: []Provider{ProviderAnthropic},
+			stream: func(c *Client) error {
+				_, err := c.StreamAnthropic(t.Context(), AnthropicRequest{Model: "claude-unauthorized"}, nil)
+				return err
+			},
+			wantPath:  "/anthropic/v1/messages",
+			wantCalls: 1,
+			wantErr:   ErrUnauthorized,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls atomic.Int32
+			var gotPath, gotAuth, gotKey string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				gotPath, gotAuth, gotKey = r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("X-Api-Key")
+				body := map[string]any{}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				w.Header().Set("Content-Type", "text/event-stream")
+				switch {
+				case body["model"] == "claude-unauthorized":
+					w.WriteHeader(http.StatusUnauthorized)
+				case strings.HasPrefix(r.URL.Path, "/openai/"):
+					_, _ = w.Write([]byte(openaiReply))
+				default:
+					_, _ = w.Write([]byte(anthropicReply))
+				}
+			}))
+			defer srv.Close()
+
+			urls := map[Provider]string{}
+			for _, p := range tt.relays {
+				urls[p] = srv.URL + "/" + string(p)
+			}
+			client, err := NewClient(ClientConfig{ModelURLs: urls, HTTPClient: srv.Client()})
+			require.NoError(t, err)
+
+			require.ErrorIs(t, tt.stream(client), tt.wantErr)
+			require.Equal(t, tt.wantCalls, calls.Load())
+			require.Equal(t, tt.wantPath, gotPath)
+			require.Empty(t, gotAuth)
+			require.Empty(t, gotKey)
+		})
+	}
+}

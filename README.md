@@ -513,6 +513,32 @@ nullify review -o sarif > review.sarif           # also json, markdown, github (
 
 A finding blocks when its severity is at or above `--fail-on` (default `high`) and its confidence is medium or high. A secret found on an added line always blocks, unless `--fail-on none`. Exit codes match `nullify ci gate`: 0 nothing blocks, 1 a finding blocks, 2 sign-in or access, 3 the network, a server error or a review that did not finish, and 4 invalid flags.
 
+## Agent hosts
+
+Enrol a laptop or server so its coding agent sessions show in every Nullify client and take messages, approvals and commands from the web, desktop, mobile, Slack and Teams. The daemon links over one outbound connection; nothing listens on the machine.
+
+```sh
+nullify agent enroll                  # laptop: uses your login; only you may drive its sessions remotely
+nullify agent enroll --code K7QX-4M2P # server: code from Settings > Agent hosts; server operators drive it
+nullify agent roots add ~/work        # allow remote session starts under ~/work (none by default)
+nullify agent sync metadata           # send status, tool names and approvals only, never transcript text
+nullify daemon start                  # links to Nullify by itself while the machine is enrolled
+nullify agent status                  # enrolment, sync setting, roots and link state
+nullify agent unenroll
+```
+
+The host token is stored in `~/.nullify/agent/host.json` (mode 0600) and is renewed at half its life. A revoked host stops its link with a clear message; local sessions keep running. An instance without agent link support is left alone and checked again hourly.
+
+Sessions report in ACP from the Nullify agent, claude-code (hooks and a channel permission relay), codex (app-server), and cursor-agent and antigravity (print mode). An approval can be answered at the terminal or from any client; the first answer wins and the others close. A codex file change approval carries each file with its diff or new content, and a claude-code approval carries the complete tool input. A change or input over 1 MiB is left out, and the request says so. Terminal and browser streams need `full` sync on both the host and the organization.
+
+Only agent sessions link to Nullify. A shell, a gateway chat or a custom command stays on this machine. With more than one enrolment, the sessions you start go to the default instance: the first one you enrolled, or the one you enrol with `--default`. On a laptop, only its owner may answer, view a stream or type in one.
+
+A browser stream shows the browser that the session itself started, and a port preview shows a port that the session's own processes listen on, on loopback. A dev server that runs in Docker is outside the session's processes, so it has no port preview.
+
+A `nullify` session runs the agent of `nullify chat` with the gateway backend. In a folder you trust, its file and shell tools work on this machine, and each edit and command asks for approval at the terminal or in any Nullify client. An edit approval shows the diff or the new file, up to 400 lines, and says how many lines it leaves out. In a session that Nullify started, the tools also ask before they read or change a path outside the allowed root that holds the session folder, also when the repository around it is larger. Your UserPromptSubmit and Stop hooks run as in `nullify chat`, and the session shows their notices and each problem found while it was set up. Its commands run under one process host per session (`nullify daemon process-host`), so browser streams and port previews find what they start. When the session stops, the host stops every command and every process under it. On Linux the host adopts a command that detaches, so that command stops too and keeps its port preview. On macOS a command that detaches leaves the session's processes and has no port preview. The host looks for such processes each time a command forks and at least every 50 ms, and stops each one it saw. A process that detaches and loses its parent before the host looks keeps running after the session stops. In a folder you have not trusted, the session has no tools on this machine and says why. When your organization does not use the AI gateway, the session is a hosted Nullify chat with no tools on this machine. When the gateway cannot be reached, the session starts with its tools and each message tries the gateway again. When the login on the machine has expired, the session does not start, Nullify says that the machine's sign-in has expired, and the daemon logs an error: run `nullify auth login` on that machine.
+
+In a Nullify sandbox, the guest image runs `nullify daemon serve --guest`. It reads the session from `NULLIFY_AGENT_SESSION_FILE`, works in `NULLIFY_AGENT_WORKSPACE`, links through the loopback `NULLIFY_AGENT_LINK_URL` with the session id as its host key, and sends model calls to the loopback `NULLIFY_MODEL_URL_<PROVIDER>` relays. It runs the `nullify` and `claude-code` backends. A `nullify` session trusts the repository of the workspace, also from a subfolder; a session folder in another repository runs without local tools and says why. It uses no login, host token, keychain or provider key: the session relay outside the guest adds every credential.
+
 ## Authentication
 
 ### Interactive (SSO/IdP)

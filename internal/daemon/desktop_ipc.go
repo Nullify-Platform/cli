@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/localfirewall"
 	"github.com/nullify-platform/cli/internal/logger"
@@ -94,24 +95,93 @@ type SessionsResponse struct {
 	Sessions []string `json:"sessions"`
 }
 
+// AgentStatusResponse is returned by GET /v1/agent/status: the enrolments of
+// this machine and the state of each agent link.
+type AgentStatusResponse struct {
+	Enrolled   bool              `json:"enrolled"`
+	Enrolments []EnrolmentView   `json:"enrolments"`
+	Links      []agentlink.State `json:"links"`
+}
+
+// EnrolmentView is an enrolment without its token.
+type EnrolmentView struct {
+	Instance  string    `json:"instance"`
+	HostID    string    `json:"hostId"`
+	Kind      string    `json:"kind"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+// AgentSessionsResponse is returned by GET /v1/agent/sessions.
+type AgentSessionsResponse struct {
+	Sessions []AgentSessionView `json:"sessions"`
+}
+
+// AgentSessionView is one local session with its waiting state.
+type AgentSessionView struct {
+	ID         string        `json:"id"`
+	Name       string        `json:"name"`
+	Agent      string        `json:"agent"`
+	Status     string        `json:"status"`
+	Waiting    bool          `json:"waiting"`
+	WorkDir    string        `json:"workDir"`
+	Title      string        `json:"title,omitempty"`
+	RemoteID   string        `json:"remoteId,omitempty"`
+	OriginKind string        `json:"originKind,omitempty"`
+	Controller string        `json:"controller,omitempty"`
+	LinkDenied string        `json:"linkDenied,omitempty"`
+	Requests   []RequestView `json:"requests"`
+	CreatedAt  time.Time     `json:"createdAt"`
+	UpdatedAt  time.Time     `json:"updatedAt"`
+}
+
+// RequestView is an open request of a local session.
+type RequestView struct {
+	ID         string    `json:"id"`
+	Kind       string    `json:"kind"`
+	Title      string    `json:"title"`
+	AnswerType string    `json:"answerType"`
+	CreatedAt  time.Time `json:"createdAt"`
+}
+
+// AgentSessionViews builds the Desktop view of sessions.
+func AgentSessionViews(infos []SessionInfo) []AgentSessionView {
+	out := make([]AgentSessionView, 0, len(infos))
+	for _, info := range infos {
+		reqs := make([]RequestView, 0, len(info.Requests))
+		for _, r := range info.Requests {
+			reqs = append(reqs, RequestView{ID: r.RequestID, Kind: r.Kind, Title: r.Title, AnswerType: r.AnswerType, CreatedAt: r.CreatedAt})
+		}
+		out = append(out, AgentSessionView{
+			ID: info.ID, Name: info.Name, Agent: info.Agent, Status: info.Status, Waiting: len(info.Requests) > 0,
+			WorkDir: info.WorkDir, Title: info.Title, RemoteID: info.RemoteID, OriginKind: info.OriginKind,
+			Controller: info.Controller, LinkDenied: info.LinkDenied, Requests: reqs, CreatedAt: info.CreatedAt, UpdatedAt: info.UpdatedAt,
+		})
+	}
+	return out
+}
+
 // DesktopIPCOptions configures optional hooks on DesktopIPCServer.
 type DesktopIPCOptions struct {
-	ListSessions func() []string
-	OnShutdown   func()
+	ListSessions  func() []string
+	AgentSessions func() []SessionInfo
+	AgentStatus   func() AgentStatusResponse
+	OnShutdown    func()
 }
 
 // DesktopIPCServer serves authenticated local HTTP IPC requests for Nullify
 // Desktop (Tauri v2) over a 0600 per-user Unix socket (or loopback TCP on
 // Windows) until Shutdown or context cancellation.
 type DesktopIPCServer struct {
-	paths        DesktopIPCPaths
-	token        string
-	homeDir      string
-	loadAuth     func() (AuthStatusResponse, MCPStatusResponse)
-	listSessions func() []string
-	onShutdown   func()
-	httpSrv      *http.Server
-	cancelCtx    context.CancelFunc
+	paths         DesktopIPCPaths
+	token         string
+	homeDir       string
+	loadAuth      func() (AuthStatusResponse, MCPStatusResponse)
+	listSessions  func() []string
+	agentSessions func() []SessionInfo
+	agentStatus   func() AgentStatusResponse
+	onShutdown    func()
+	httpSrv       *http.Server
+	cancelCtx     context.CancelFunc
 }
 
 // NewDesktopIPCServer constructs a Desktop IPC server rooted at paths.
@@ -122,12 +192,14 @@ func NewDesktopIPCServer(paths DesktopIPCPaths, opts DesktopIPCOptions) (*Deskto
 	}
 	home, _ := os.UserHomeDir()
 	return &DesktopIPCServer{
-		paths:        paths,
-		token:        token,
-		homeDir:      home,
-		loadAuth:     defaultDesktopAuthReader,
-		listSessions: opts.ListSessions,
-		onShutdown:   opts.OnShutdown,
+		paths:         paths,
+		token:         token,
+		homeDir:       home,
+		loadAuth:      defaultDesktopAuthReader,
+		listSessions:  opts.ListSessions,
+		agentSessions: opts.AgentSessions,
+		agentStatus:   opts.AgentStatus,
+		onShutdown:    opts.OnShutdown,
 	}, nil
 }
 
@@ -188,6 +260,8 @@ func (s *DesktopIPCServer) routes() http.Handler {
 	mux.HandleFunc("GET /v1/firewall/status", s.handleFirewall)
 	mux.HandleFunc("GET /v1/mcp/status", s.handleMCP)
 	mux.HandleFunc("GET /v1/sessions", s.handleSessions)
+	mux.HandleFunc("GET /v1/agent/status", s.handleAgentStatus)
+	mux.HandleFunc("GET /v1/agent/sessions", s.handleAgentSessions)
 	mux.HandleFunc("POST /v1/shutdown", s.handleShutdown)
 	return s.requireBearerToken(mux)
 }
@@ -252,6 +326,22 @@ func (s *DesktopIPCServer) handleSessions(w http.ResponseWriter, _ *http.Request
 		}
 	}
 	writeDesktopJSON(w, SessionsResponse{Sessions: sessions})
+}
+
+func (s *DesktopIPCServer) handleAgentStatus(w http.ResponseWriter, _ *http.Request) {
+	resp := AgentStatusResponse{Enrolments: []EnrolmentView{}, Links: []agentlink.State{}}
+	if s.agentStatus != nil {
+		resp = s.agentStatus()
+	}
+	writeDesktopJSON(w, resp)
+}
+
+func (s *DesktopIPCServer) handleAgentSessions(w http.ResponseWriter, _ *http.Request) {
+	var infos []SessionInfo
+	if s.agentSessions != nil {
+		infos = s.agentSessions()
+	}
+	writeDesktopJSON(w, AgentSessionsResponse{Sessions: AgentSessionViews(infos)})
 }
 
 func (s *DesktopIPCServer) handleShutdown(w http.ResponseWriter, _ *http.Request) {

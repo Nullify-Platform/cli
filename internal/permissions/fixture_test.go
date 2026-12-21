@@ -25,6 +25,7 @@ type fixture struct {
 	mode     Mode
 	goos     string
 	env      map[string]string // environment variables; paths may use {home} and {root}
+	scope    string            // Options.Scope; may use {home} and {root}
 }
 
 type fixtureEnv struct {
@@ -132,7 +133,7 @@ func loadFixture(t *testing.T, f fixture) (*Engine, fixtureEnv) {
 	if goos == "" {
 		goos = runtime.GOOS
 	}
-	e, err := Load(context.Background(), Options{Root: fx.root, Cwd: fx.root, Home: fx.home, GOOS: goos, Mode: f.mode})
+	e, err := Load(context.Background(), Options{Root: fx.root, Scope: fx.expand(f.scope), Cwd: fx.root, Home: fx.home, GOOS: goos, Mode: f.mode})
 	require.NoError(t, err)
 	return e, fx
 }

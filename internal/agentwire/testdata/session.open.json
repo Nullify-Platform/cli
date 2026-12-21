@@ -1,0 +1,25 @@
+{
+  "action": "agent",
+  "v": 1,
+  "type": "session.open",
+  "id": "01JFQ3Z8K4M2N6P7R9S0T1V2W3",
+  "body": {
+    "localId": "local-7",
+    "backend": "claude-code",
+    "mode": "coding",
+    "cwd": "/home/dev/payments",
+    "repo": {
+      "repositoryId": "repo-123",
+      "name": "acme/payments",
+      "branch": "fix-refunds",
+      "baseBranch": "main"
+    },
+    "title": "Fix refund rounding",
+    "model": "claude-sonnet-4-6",
+    "tokenSource": "customer",
+    "origin": {
+      "kind": "cli",
+      "id": "tty-3"
+    }
+  }
+}

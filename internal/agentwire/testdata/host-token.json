@@ -1,0 +1,7 @@
+{
+  "hostId": "host-01JFQ",
+  "hostToken": "nhk_example",
+  "expiresAt": "2027-01-19T03:10:00Z",
+  "kind": "laptop",
+  "ownerUserId": "user-42"
+}

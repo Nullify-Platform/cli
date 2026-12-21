@@ -1,0 +1,11 @@
+{
+  "action": "agent",
+  "v": 1,
+  "type": "session.denied",
+  "id": "01JFQ3Z8K4M2N6P7R9S0T1V2W3",
+  "body": {
+    "localId": "local-7",
+    "reason": "budget_exhausted",
+    "message": "The AI budget for agent sessions is used up until the next window."
+  }
+}

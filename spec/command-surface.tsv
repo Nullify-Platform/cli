@@ -4,6 +4,17 @@ nullify actions get	<id>			active
 nullify actions list			limit,page,state,team	active
 nullify actions reviews			limit,page	active
 nullify activity			limit,page	active
+nullify agent				active
+nullify agent channel			session	active
+nullify agent enroll			code,default,label	active
+nullify agent hook	<event>			active
+nullify agent roots				active
+nullify agent roots add	<dir>			active
+nullify agent roots list				active
+nullify agent roots remove	<dir>			active
+nullify agent status			json	active
+nullify agent sync	<metadata|full>			active
+nullify agent unenroll				active
 nullify api				active
 nullify api admin				active
 nullify api admin create-access-token		POST /admin/integrations/cloud/gcp/access-token	github-installation-id	active
@@ -1104,7 +1115,9 @@ nullify completion	[bash|zsh|fish|powershell]			active
 nullify completion install	[bash|zsh|fish]			active
 nullify daemon			dir	active
 nullify daemon install-service			dry-run,no-enable	active
-nullify daemon serve			auto-start,stdio	active
+nullify daemon process-host	<socket>			active
+nullify daemon process-run	<socket> -- <command> [args...]			active
+nullify daemon serve			auto-start,guest,stdio	active
 nullify daemon sessions			json	active
 nullify daemon start			background,foreground	active
 nullify daemon status			json	active

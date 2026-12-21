@@ -1,0 +1,458 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"runtime"
+	"slices"
+	"strings"
+
+	"github.com/nullify-platform/cli/internal/agentlink"
+	"github.com/nullify-platform/cli/internal/agentwire"
+	"github.com/nullify-platform/cli/internal/logger"
+	"github.com/nullify-platform/cli/internal/procports"
+)
+
+const ptySnapshotBytes = 32 << 10
+
+// AgentBackends are the agent backends that Nullify may start or message.
+// A shell, the gateway chat and a custom command are not among them.
+var AgentBackends = []string{AgentNullify, "claude-code", "codex", "cursor-agent", "antigravity"}
+
+// LinkHost is the daemon side of the agent link of one enrolled instance: it
+// reports the sessions of that instance and runs the commands, answers,
+// starts and streams that it sends.
+type LinkHost struct {
+	s      *Server
+	config func() (agentlink.Config, error)
+	info   func() agentwire.HostInfo
+	// instance is the enrolled instance of the link.
+	instance string
+	// defaultInstance returns the instance that gets the sessions the user
+	// started on this machine.
+	defaultInstance func() string
+}
+
+// NewLinkHost returns the link host of s for the agent link of instance.
+// config returns the owner's allowed roots on each use. defaultInstance
+// returns the instance that the user chose for local sessions.
+func NewLinkHost(s *Server, config func() (agentlink.Config, error), instance string, defaultInstance func() string) *LinkHost {
+	return &LinkHost{s: s, config: config, info: LocalHostInfo, instance: instance, defaultInstance: defaultInstance}
+}
+
+// belongs reports whether a session is for this link: an agent session
+// that this instance started or opened, or a local agent session with no
+// instance when this is the default instance. Shell, gateway and custom
+// sessions stay local: no link reports, commands or streams them.
+func (h *LinkHost) belongs(info SessionInfo) bool {
+	if !remoteAgent(info) {
+		return false
+	}
+	if info.LinkInstance != "" {
+		return info.LinkInstance == h.instance
+	}
+	return h.instance == h.defaultInstance()
+}
+
+// own returns a session of this link, or ErrSessionNotFound for a session
+// of another instance.
+func (h *LinkHost) own(localID string) (*managedSession, error) {
+	sess, err := h.s.lookupSession(localID)
+	if err != nil {
+		return nil, err
+	}
+	if !h.belongs(sess.journal.Info()) {
+		return nil, fmt.Errorf("%w: %s", ErrSessionNotFound, localID)
+	}
+	return sess, nil
+}
+
+// remoteAgent reports whether Nullify may message a session: it runs an
+// agent backend, not a shell or a command the user named.
+func remoteAgent(info SessionInfo) bool {
+	return !info.Custom && slices.Contains(AgentBackends, info.Agent)
+}
+
+var _ agentlink.Local = (*LinkHost)(nil)
+
+// HostInfo describes this machine and the backends it can run.
+func (h *LinkHost) HostInfo() agentwire.HostInfo { return h.info() }
+
+// LocalHostInfo describes this machine and the agent backends on its PATH.
+func LocalHostInfo() agentwire.HostInfo {
+	hostname, _ := os.Hostname()
+	if hostname == "" {
+		hostname = "unknown"
+	}
+	backends := []string{AgentNullify}
+	for _, b := range []struct{ name, bin string }{{"claude-code", "claude"}, {"codex", "codex"}, {"cursor-agent", "cursor-agent"}, {"antigravity", "agy"}} {
+		if _, err := exec.LookPath(b.bin); err == nil {
+			backends = append(backends, b.name)
+		}
+	}
+	return agentwire.HostInfo{
+		Hostname:   hostname,
+		Platform:   runtime.GOOS + "/" + runtime.GOARCH,
+		CLIVersion: logger.Version,
+		Backends:   backends,
+	}
+}
+
+// Sessions returns the sessions the link reports: every live session, and
+// every session Nullify knows that still has unsent events.
+func (h *LinkHost) Sessions() []agentlink.Session {
+	h.s.mu.RLock()
+	all := make([]*managedSession, 0, len(h.s.sessions))
+	for _, sess := range h.s.sessions {
+		all = append(all, sess)
+	}
+	h.s.mu.RUnlock()
+
+	out := make([]agentlink.Session, 0, len(all))
+	for _, sess := range all {
+		if sess.acp == nil {
+			continue
+		}
+		info := sess.journal.Info()
+		if !h.belongs(info) {
+			continue
+		}
+		acked := info.LinkAcked
+		last := int64(sess.acp.Info().LastSeq)
+		if !isActiveStatus(info.Status) && (info.RemoteID == "" || acked.Seq >= last) && len(info.OutboundCancels) == 0 {
+			continue
+		}
+		requests := make([]agentwire.Request, 0, len(info.Requests))
+		for _, r := range info.Requests {
+			if !r.LinkAcked {
+				requests = append(requests, r.Request)
+			}
+		}
+		out = append(out, agentlink.Session{
+			LocalID:  info.ID,
+			RemoteID: info.RemoteID,
+			Denied:   info.LinkDenied != "",
+			Open:     openOf(info),
+			Status:   linkStatus(info.Status),
+			Acked:    acked,
+			LastSeq:  last,
+			Requests: requests,
+			Cancels:  info.OutboundCancels,
+		})
+	}
+	slices.SortFunc(out, func(a, b agentlink.Session) int { return strings.Compare(a.LocalID, b.LocalID) })
+	return out
+}
+
+func openOf(info SessionInfo) agentwire.SessionOpen {
+	mode := info.Mode
+	if mode == "" {
+		mode = "coding"
+	}
+	origin := agentwire.Origin{Kind: info.OriginKind, ID: info.OriginID}
+	if origin.Kind == "" {
+		origin = agentwire.Origin{Kind: "cli", ID: info.ID}
+	}
+	tokens := info.TokenSource
+	if tokens == "" {
+		tokens = agentwire.TokenSourceCustomer
+	}
+	return agentwire.SessionOpen{
+		LocalID:     info.ID,
+		Backend:     info.Agent,
+		Mode:        mode,
+		Cwd:         info.WorkDir,
+		Title:       info.Title,
+		Model:       info.Model,
+		TokenSource: tokens,
+		Origin:      origin,
+	}
+}
+
+// Items returns up to max ACP events of a session after cursor.
+func (h *LinkHost) Items(localID string, after agentwire.Cursor, max int) ([]agentlink.Item, error) {
+	sess, err := h.s.lookupSession(localID)
+	if err != nil {
+		return nil, err
+	}
+	if sess.acp == nil {
+		return nil, nil
+	}
+	events, err := sess.acp.ReplayAfterSeq(uint64(max64(after.Seq, 0)))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]agentlink.Item, 0, min(len(events), max))
+	for _, ev := range events {
+		if len(out) == max {
+			break
+		}
+		out = append(out, agentlink.Item{Epoch: ev.Epoch, EventItem: agentwire.EventItem{Seq: int64(ev.Seq), TS: ev.Timestamp, Type: ev.Kind, Payload: ev.Payload}})
+	}
+	return out, nil
+}
+
+func max64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func (h *LinkHost) update(localID string, fn func(*SessionInfo)) error {
+	sess, err := h.s.lookupSession(localID)
+	if err != nil {
+		return err
+	}
+	return sess.journal.UpdateInfo(fn)
+}
+
+// Opened records the Nullify id of a session and that it belongs to the
+// instance of this link.
+func (h *LinkHost) Opened(localID, remoteID string) error {
+	return h.update(localID, func(si *SessionInfo) {
+		if h.belongs(*si) {
+			si.RemoteID, si.LinkInstance = remoteID, h.instance
+		}
+	})
+}
+
+// Denied records that Nullify refused a session.
+func (h *LinkHost) Denied(localID, reason, message string) error {
+	return h.update(localID, func(si *SessionInfo) { si.LinkDenied = strings.TrimSpace(reason + ": " + message) })
+}
+
+// Acked records the committed cursor of a session when it moves forward.
+func (h *LinkHost) Acked(localID string, c agentwire.Cursor) error {
+	return h.update(localID, func(si *SessionInfo) {
+		if c.Seq >= si.LinkAcked.Seq {
+			si.LinkAcked = c
+		}
+	})
+}
+
+// RequestAcked marks a request that Nullify stored, so the link does not
+// send it again.
+func (h *LinkHost) RequestAcked(localID, requestID string) error {
+	return h.update(localID, func(si *SessionInfo) {
+		for i := range si.Requests {
+			if si.Requests[i].RequestID == requestID {
+				si.Requests[i].LinkAcked = true
+			}
+		}
+	})
+}
+
+// CancelSent removes a sent request cancel.
+func (h *LinkHost) CancelSent(localID, requestID string) error {
+	return h.update(localID, func(si *SessionInfo) {
+		si.OutboundCancels = slices.DeleteFunc(si.OutboundCancels, func(c agentwire.RequestCancel) bool { return c.RequestID == requestID })
+	})
+}
+
+// Command runs a command that the link authorized. A taken-over session
+// refuses messages from anyone but its controller.
+func (h *LinkHost) Command(_ context.Context, localID string, cmd agentwire.Command) string {
+	sess, err := h.own(localID)
+	if err != nil {
+		return agentlink.AckNotFound
+	}
+	info := sess.journal.Info()
+	switch cmd.Kind {
+	case agentwire.CommandMessage:
+		if info.Controller != "" && info.Controller != cmd.Actor.UserID {
+			return agentlink.AckTakenOver
+		}
+		err = h.s.SendInput(localID, cmd.Text)
+	case agentwire.CommandPause:
+		err = h.s.PauseSession(localID)
+	case agentwire.CommandResume:
+		err = h.s.ResumeSession(localID)
+	case agentwire.CommandCancel:
+		err = h.s.StopSession(localID, false)
+	case agentwire.CommandTakeover:
+		err = h.setController(sess, cmd.Actor.UserID, "taken over by "+cmd.Actor.UserID)
+	case agentwire.CommandRelease:
+		err = h.setController(sess, "", "released to the agent")
+	default:
+		return agentlink.AckUnsupported
+	}
+	if err != nil {
+		h.s.logf("command %s on %s: %v", cmd.Kind, localID, err)
+		return agentlink.AckFailed
+	}
+	return ""
+}
+
+func (h *LinkHost) setController(sess *managedSession, userID, note string) error {
+	if err := sess.journal.UpdateInfo(func(si *SessionInfo) { si.Controller = userID }); err != nil {
+		return err
+	}
+	_, err := sess.appendAndBroadcast(JournalEvent{Kind: EventKindStatus, Status: sess.journal.Info().Status, Data: note})
+	return err
+}
+
+// Answer gives a remote answer to the backend of a session.
+func (h *LinkHost) Answer(ctx context.Context, localID string, a agentwire.Answer) error {
+	value, err := agentlink.ParseAnswer(a.Answer)
+	if err != nil {
+		return err
+	}
+	if _, err := h.own(localID); err != nil {
+		return err
+	}
+	return h.s.AnswerRequest(ctx, localID, a.RequestID, value, a.Via, a.By)
+}
+
+// Start starts a session that Nullify asked for. It runs only in a directory
+// under the owner's allowed roots, which are none by default.
+func (h *LinkHost) Start(_ context.Context, st agentwire.SessionStart) (string, string) {
+	for _, info := range h.s.ListSessions() {
+		if info.RemoteID == st.SessionID && info.LinkInstance == h.instance {
+			return info.ID, ""
+		}
+	}
+	if !slices.Contains(AgentBackends, st.Backend) || !slices.Contains(h.HostInfo().Backends, st.Backend) {
+		h.s.logf("session start %s: refuse backend %q", st.SessionID, st.Backend)
+		return "", agentlink.AckUnsupported
+	}
+	cfg, err := h.config()
+	if err != nil {
+		h.s.logf("session start %s: %v", st.SessionID, err)
+		return "", agentlink.AckFailed
+	}
+	scope := agentlink.AllowedRoot(cfg.AllowedRoots, st.Cwd)
+	if scope == "" {
+		return "", agentlink.AckRootRefused
+	}
+	id := "nl-" + strings.ToLower(st.SessionID)
+	if !ValidSessionID(id) {
+		id = ""
+	}
+	info, err := h.s.CreateSession(CreateSessionRequest{
+		ID:           id,
+		Agent:        st.Backend,
+		WorkDir:      st.Cwd,
+		Prompt:       st.Prompt,
+		RemoteID:     st.SessionID,
+		LinkInstance: h.instance,
+		Title:        st.Title,
+		Mode:         st.Mode,
+		Model:        st.Model,
+		OriginKind:   st.Origin.Kind,
+		OriginID:     st.Origin.ID,
+		ToolScope:    scope,
+		ViaGateway:   st.TokenSource == agentwire.TokenSourceNullify && st.Backend != AgentNullify,
+	})
+	switch {
+	case errors.Is(err, ErrLoginExpired):
+		h.s.errorf("session start %s: %v", st.SessionID, err)
+		return "", agentlink.AckLoginExpired
+	case err != nil:
+		h.s.logf("session start %s: %v", st.SessionID, err)
+		return "", agentlink.AckFailed
+	}
+	return info.ID, ""
+}
+
+// SessionPorts returns the loopback ports that the process tree of a
+// session listens on. A session with no live process of its own has none.
+// The pid is read again after the walk, so a pid that the system gave to
+// another process after the session ended is not used.
+func (h *LinkHost) SessionPorts(localID string) ([]int, error) {
+	sess, err := h.own(localID)
+	if err != nil {
+		return nil, err
+	}
+	pid := livePID(sess)
+	ports, err := procports.Loopback(pid)
+	if err != nil {
+		return nil, err
+	}
+	if livePID(sess) != pid {
+		return nil, nil
+	}
+	return ports, nil
+}
+
+// livePID returns the pid of the running process of a session, or 0.
+func livePID(sess *managedSession) int {
+	sess.mu.Lock()
+	pid, drv := sess.pid, sess.drv
+	sess.mu.Unlock()
+	if drv != nil {
+		return drv.PID()
+	}
+	return pid
+}
+
+// OpenPTY streams a session's terminal: the recent output first, then live
+// output. Input reaches the terminal only from the user who took it over.
+func (h *LinkHost) OpenPTY(_ context.Context, localID string, emit func([]byte)) (agentlink.StreamSource, error) {
+	sess, err := h.own(localID)
+	if err != nil {
+		return nil, err
+	}
+	sess.mu.Lock()
+	hasPTY := sess.ptyMaster != nil
+	sess.mu.Unlock()
+	if !hasPTY {
+		return nil, fmt.Errorf("%w: session %s has no terminal", ErrInvalidAction, localID)
+	}
+	emit(h.snapshot(sess))
+	untap, err := h.s.AddOutputTap(localID, emit)
+	if err != nil {
+		return nil, err
+	}
+	return &ptySource{h: h, id: localID, untap: untap}, nil
+}
+
+func (h *LinkHost) snapshot(sess *managedSession) []byte {
+	last := sess.journal.Info().LastSeq
+	events, err := sess.journal.ReplayAfterSeq(last - min(last, 512))
+	if err != nil {
+		return nil
+	}
+	var out []byte
+	for _, ev := range events {
+		if ev.Kind == EventKindStdout {
+			out = append(out, ev.Data...)
+		}
+	}
+	if len(out) > ptySnapshotBytes {
+		out = out[len(out)-ptySnapshotBytes:]
+	}
+	return out
+}
+
+type ptySource struct {
+	h     *LinkHost
+	id    string
+	untap func()
+}
+
+// Input writes viewer keystrokes when the viewer controls the session.
+func (p *ptySource) Input(actor agentwire.Actor, data []byte) error {
+	info, err := p.h.s.GetSession(p.id)
+	if err != nil {
+		return err
+	}
+	if info.Controller == "" || info.Controller != actor.UserID {
+		return fmt.Errorf("%w: take over session %s before typing in its terminal", ErrInvalidAction, p.id)
+	}
+	return p.h.s.WriteTerminal(p.id, data)
+}
+
+// Resize sets the terminal size.
+func (p *ptySource) Resize(cols, rows int) error {
+	if cols <= 0 || rows <= 0 || cols > 1000 || rows > 1000 {
+		return fmt.Errorf("%w: terminal size %dx%d", ErrInvalidAction, cols, rows)
+	}
+	return p.h.s.ResizeSession(p.id, uint16(cols), uint16(rows))
+}
+
+// Close stops the output copy.
+func (p *ptySource) Close() { p.untap() }

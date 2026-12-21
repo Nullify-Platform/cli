@@ -212,7 +212,11 @@ type OpenAIRequest struct {
 
 // ClientConfig configures an AI Gateway SSE client.
 type ClientConfig struct {
-	Tokens         *TokenManager
+	Tokens *TokenManager
+	// ModelURLs sends the calls of each provider to a model relay that adds
+	// the credential itself, for example a sandbox guest's loopback relay.
+	// When set, the client sends no credential and Tokens is not used.
+	ModelURLs      map[Provider]string
 	HTTPClient     *http.Client
 	UserAgent      string
 	UsageSource    string
@@ -224,6 +228,7 @@ type ClientConfig struct {
 // Client streams Anthropic Messages and OpenAI Responses over the Nullify AI Gateway.
 type Client struct {
 	tokens         *TokenManager
+	modelURLs      map[Provider]string
 	httpClient     *http.Client
 	userAgent      string
 	usageSource    string
@@ -234,8 +239,8 @@ type Client struct {
 
 // NewClient constructs a streaming AI Gateway client using HTTP/2 when supported.
 func NewClient(cfg ClientConfig) (*Client, error) {
-	if cfg.Tokens == nil {
-		return nil, fmt.Errorf("gateway client requires TokenManager")
+	if cfg.Tokens == nil && len(cfg.ModelURLs) == 0 {
+		return nil, fmt.Errorf("gateway client requires TokenManager or ModelURLs")
 	}
 
 	httpClient := cfg.HTTPClient
@@ -265,6 +270,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 
 	return &Client{
 		tokens:         cfg.Tokens,
+		modelURLs:      cfg.ModelURLs,
 		httpClient:     httpClient,
 		userAgent:      cfg.UserAgent,
 		usageSource:    usageSource,
@@ -456,18 +462,7 @@ func (c *Client) doStreamRequest(ctx context.Context, path string, body []byte, 
 	transientRetries := 0
 
 	for {
-		var tok GatewayToken
-		var err error
-		if refreshedAuth {
-			tok, err = c.tokens.Refresh(ctx)
-		} else {
-			tok, err = c.tokens.Token(ctx)
-		}
-		if err != nil {
-			return nil, err
-		}
-
-		endpoint, err := buildGatewayEndpoint(tok.GatewayURL, path)
+		endpoint, bearer, err := c.target(ctx, path, refreshedAuth)
 		if err != nil {
 			return nil, err
 		}
@@ -475,7 +470,9 @@ func (c *Client) doStreamRequest(ctx context.Context, path string, body []byte, 
 		if err != nil {
 			return nil, fmt.Errorf("create gateway request: %w", err)
 		}
-		req.Header.Set("Authorization", "Bearer "+tok.Token)
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "text/event-stream")
 		req.Header.Set(usageSourceHeader, c.usageSource)
@@ -491,7 +488,7 @@ func (c *Client) doStreamRequest(ctx context.Context, path string, body []byte, 
 			return nil, fmt.Errorf("call ai gateway: %w", err)
 		}
 
-		if resp.StatusCode == http.StatusUnauthorized && !refreshedAuth {
+		if resp.StatusCode == http.StatusUnauthorized && !refreshedAuth && c.modelURLs == nil {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBodyBytes))
 			_ = resp.Body.Close()
 			refreshedAuth = true
@@ -520,6 +517,34 @@ func (c *Client) doStreamRequest(ctx context.Context, path string, body []byte, 
 
 		return nil, classified
 	}
+}
+
+// target returns the endpoint of an AI Gateway path and the bearer token to
+// send. With ModelURLs it returns the relay endpoint of the path's provider
+// and no token.
+func (c *Client) target(ctx context.Context, path string, refresh bool) (string, string, error) {
+	if c.modelURLs != nil {
+		provider, rest, _ := strings.Cut(strings.TrimPrefix(path, "/ai/v1/"), "/")
+		base, ok := c.modelURLs[Provider(provider)]
+		if !ok {
+			return "", "", fmt.Errorf("%w: no model relay for provider %q", ErrInvalidProvider, provider)
+		}
+		endpoint, err := buildGatewayEndpoint(base, "/"+rest)
+		return endpoint, "", err
+	}
+
+	var tok GatewayToken
+	var err error
+	if refresh {
+		tok, err = c.tokens.Refresh(ctx)
+	} else {
+		tok, err = c.tokens.Token(ctx)
+	}
+	if err != nil {
+		return "", "", err
+	}
+	endpoint, err := buildGatewayEndpoint(tok.GatewayURL, path)
+	return endpoint, tok.Token, err
 }
 
 func shouldRetryTransientStatus(statusCode int, classified error) bool {
