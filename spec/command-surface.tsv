@@ -1103,6 +1103,7 @@ nullify ci				active
 nullify ci gate			all-repositories,repo,repository-id,severity-threshold,type	active
 nullify ci report			all-repositories,format,repo,repository-id	active
 nullify completion	[bash|zsh|fish|powershell]			active
+nullify completion install	[bash|zsh|fish]			active
 nullify daemon			dir	active
 nullify daemon install-service			dry-run,no-enable	active
 nullify daemon serve			auto-start,stdio	active
