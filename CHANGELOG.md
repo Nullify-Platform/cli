@@ -25,6 +25,7 @@
 
 ### Added
 
+- The compatibility check (`make compat`) with `--spec` adds a `coverage` section to its report: every spec operation that no command routes to, classified `uncovered` or, for an operation the command generator leaves out on purpose (staff-only routes, deprecated aliases, sign-in and webhook routes), `excluded: <reason>`. The generator and the check read one list of exclusions.
 - `nullify mcp serve --remote` uses the token in `NULLIFY_MCP_TOKEN` when it is set, for automation without a browser. It then sends only that token to the hosted server, never signs in or refreshes, and does not store it. A refused token stops with an error instead of a browser sign-in.
 - The compatibility check (`make compat`) takes `--mcp-bridge` to check the `--mcp-url` server through the binary's relay, `nullify mcp serve --remote`, as well as directly. Its results have the target `bridge`.
 - `nullify mcp serve --remote` relays an MCP client that speaks only stdio to the hosted Nullify MCP server (`https://mcp.nullify.ai/mcp`, or another `nullify.ai` server with `--remote-url`), so the client gets the hosted tools without running them locally. The relay signs in through the browser as its own OAuth client: it registers itself, uses PKCE with S256 and an exact loopback redirect URI, and refreshes its token. It never sends your `nullify auth login` session to the hosted server, sends its own token only to `nullify.ai` hosts, and does not follow redirects. `nullify mcp login` signs in ahead of time. Without `--remote`, `nullify mcp serve` works as before.

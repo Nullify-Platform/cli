@@ -9,6 +9,9 @@
 // capture server instead, with a dummy token, and the requests it sends are
 // checked against the OpenAPI bundle: the method and path must exist, and
 // every top-level JSON body field must be a property of the request schema.
+// The report also gets a coverage section that lists each spec operation no
+// command routes to. An operation the command generator leaves out on purpose
+// is classified "excluded: <reason>"; every other one is "uncovered".
 //
 // Usage:
 //
@@ -245,7 +248,12 @@ func run(ctx context.Context, cfg config) (Report, error) {
 	if shape != nil {
 		results = append(results, checkCommandContracts(surface, shape.spec)...)
 	}
-	return newReport(cfg.bin, results), nil
+
+	report := newReport(cfg.bin, results)
+	if shape != nil {
+		report.Coverage = checkCoverage(surface, shape.spec)
+	}
+	return report, nil
 }
 
 func writeReport(path string, report Report) error {

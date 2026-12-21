@@ -43,6 +43,8 @@ type Report struct {
 	Binary  string         `json:"binary"`
 	Totals  map[string]int `json:"totals"`
 	Results []Result       `json:"results"`
+	// Coverage is set only when the run has a spec.
+	Coverage *Coverage `json:"coverage,omitempty"`
 }
 
 func newReport(bin string, results []Result) Report {
