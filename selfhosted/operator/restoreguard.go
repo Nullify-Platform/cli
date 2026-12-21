@@ -28,6 +28,20 @@ WHERE datname = ANY (string_to_array(:'databases', ',')) AND pid <> pg_backend_p
 ORDER BY datname, pid;
 `
 
+// masterSessionsSQL lists the sessions of the roles of the release, as the
+// master user. The sessions of the master user itself do not count.
+const masterSessionsSQL = `SELECT format('%s on database %s (pid %s, user %s)', coalesce(nullif(application_name, ''), 'unnamed client'), datname, pid, usename)
+FROM pg_stat_activity
+WHERE datname = ANY (string_to_array(:'databases', ',')) AND pid <> pg_backend_pid()
+  AND usename = ANY (string_to_array(:'roles', ','))
+ORDER BY datname, pid;
+`
+
+// masterPsql runs psql as the master user. The password comes on the first
+// line of the input, so that it is in no argument and no environment of the
+// Pod.
+const masterPsql = `IFS= read -r PGPASSWORD && export PGPASSWORD && exec psql "$@"`
+
 // presentDatabasesSQL names the databases of a list that the server has.
 const presentDatabasesSQL = `SELECT datname FROM pg_database WHERE datname = ANY (string_to_array(:'databases', ',')) ORDER BY datname;
 `
@@ -37,7 +51,7 @@ const presentDatabasesSQL = `SELECT datname FROM pg_database WHERE datname = ANY
 const databaseContentSQL = `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relkind IN ('r', 'p') AND n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
   AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e');
-SELECT to_regclass('billing_license_state') IS NOT NULL AS licensed \gset
+SELECT CASE WHEN to_regclass('billing_license_state') IS NULL THEN false ELSE has_table_privilege('billing_license_state', 'SELECT') END AS licensed \gset
 \if :licensed
 SELECT install_id FROM billing_license_state ORDER BY updated_at DESC;
 \endif
@@ -200,15 +214,24 @@ func checkRestoreDatabases(ctx context.Context, k *kube, values *chartValues, o 
 // that has no install keys yet whether another installation has data there.
 // New install keys cannot read the credentials that such data holds. Before
 // a bootstrap Job makes the roles, no role of the release can sign in: the
-// check then does not run, and a warning says so.
-func checkInstallDatabases(ctx context.Context, k *kube, values *chartValues, installArgs []string, bootstrap bool, replaceInstallation string) error {
+// check then signs in as master, the master user of setup, or the master user
+// of the Secret that postgresql.external.bootstrap.masterSecret names. When
+// that Secret has no password, the check does not run, and a warning says so.
+func checkInstallDatabases(ctx context.Context, k *kube, values *chartValues, installArgs []string, master *postgresBootstrap, replaceInstallation string) error {
 	if !values.UsesExternalPostgres() {
 		return nil
 	}
-	if bootstrap || values.PostgreSQL.External.Bootstrap.MasterSecret != "" {
-		_, _ = fmt.Fprintf(k.stderr, "WARNING: the CLI cannot ask the databases on %s whether another installation has data there, because the bootstrap Job makes the roles of the release during the install. "+
+	bootstrap := master != nil || values.PostgreSQL.External.Bootstrap.MasterSecret != ""
+	if bootstrap && master == nil {
+		var err error
+		if master, err = masterFromSecret(ctx, k, values); err != nil {
+			return err
+		}
+	}
+	if bootstrap && master == nil {
+		_, _ = fmt.Fprintf(k.stderr, "WARNING: the CLI cannot ask the databases on %s whether another installation has data there: Secret %s has no master password, and the bootstrap Job makes the roles of the release during the install. "+
 			"New install keys cannot read the credentials that the data of another installation holds: if these databases hold such data, stop and put the keys of that installation back first with nullify selfhosted restore --from <backup> --secrets-only\n",
-			firstNonEmpty(values.facts.PostgresHost, "the PostgreSQL server"))
+			firstNonEmpty(values.facts.PostgresHost, "the PostgreSQL server"), values.PostgreSQL.External.Bootstrap.MasterSecret)
 		return nil
 	}
 
@@ -218,6 +241,7 @@ func checkInstallDatabases(ctx context.Context, k *kube, values *chartValues, in
 	}
 	defer remove()
 	box.tokenAuth = values.facts.ReadonlyPostgres.TokenAuth
+	box.master = master
 
 	contents, err := targetContents(ctx, box, values, false, installSessions, "Nothing changed in the databases, and the install keys were not made")
 	if err != nil {
@@ -234,7 +258,11 @@ func targetContents(ctx context.Context, box *toolbox, values *chartValues, inst
 	for _, server := range databaseServers(values) {
 		host := firstNonEmpty(server.host, values.facts.PostgresHost)
 		if !installed {
-			sessions, err := box.serverQuery(ctx, values, server, "postgres", targetSessionsSQL)
+			sessionsSQL := targetSessionsSQL
+			if box.master != nil {
+				sessionsSQL = masterSessionsSQL
+			}
+			sessions, err := box.serverQuery(ctx, values, server, "postgres", sessionsSQL)
 			if err != nil {
 				return nil, fmt.Errorf("read the sessions of the databases on %s: %w", host, err)
 			}
@@ -343,11 +371,18 @@ func checkNoForeignSessions(ctx context.Context, k *kube, values *chartValues) e
 // serverQuery runs a query of the guard on one server and returns its rows.
 func (t *toolbox) serverQuery(ctx context.Context, values *chartValues, server databaseServer, database, query string) (string, error) {
 	psql := []string{"psql"}
-	if t.tokenAuth {
+	roles := writingRoles(values)
+	input := query
+	switch {
+	case t.master != nil:
+		psql = []string{"sh", "-c", masterPsql, "sh", "--username=" + t.master.user}
+		roles = append(roles, firstNonEmpty(values.PostgreSQL.External.OwnerUser, "postgres"))
+		input = t.master.password + "\n" + query
+	case t.tokenAuth:
 		psql = []string{"/usr/local/bin/schema-runner", "--psql"}
 	}
 	command := append(psql, "-XAtq", "-v", "ON_ERROR_STOP=1", "-v", "databases="+strings.Join(server.databases, ","),
-		"-v", "roles="+strings.Join(writingRoles(values), ","), "--dbname="+database)
+		"-v", "roles="+strings.Join(roles, ","), "--dbname="+database)
 	if server.host != "" {
 		command = append(command, "--host="+server.host)
 	}
@@ -355,7 +390,7 @@ func (t *toolbox) serverQuery(ctx context.Context, values *chartValues, server d
 	var out strings.Builder
 	limited, cancel := context.WithTimeout(ctx, execLimit)
 	defer cancel()
-	err := t.exec(limited, strings.NewReader(query), &out, command...)
+	err := t.exec(limited, strings.NewReader(input), &out, command...)
 	return strings.TrimSpace(out.String()), execTimeout(ctx, limited, t.pod, err)
 }
 

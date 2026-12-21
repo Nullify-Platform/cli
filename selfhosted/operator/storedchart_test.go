@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
 
@@ -144,4 +145,29 @@ func TestOperatorScriptsNeverComeFromTheCluster(t *testing.T) {
 			require.NotContains(t, out, "nullify in nullify")
 		})
 	}
+}
+
+// TestOperatorScriptsComeFromTheCachedSignedChart takes the scripts of an
+// installed release from the signed chart of its version in the release
+// cache, without --chart and without the network.
+func TestOperatorScriptsComeFromTheCachedSignedChart(t *testing.T) {
+	testHome(t)
+	f := newReleaseFixture(t)
+	f.cacheIndex(t)
+	f.cacheRelease(t, "1.2.0")
+	calls := fakeTools(t, []response{{match: "helm*get metadata*", out: `{"chart":"nullify","version":"1.2.0","revision":3,"status":"deployed"}`}})
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	s := &settings{opts: f.options()}
+
+	chart, cleanup, err := s.scriptChart(cmd, testKube())
+
+	require.ErrorIs(t, err, nil)
+	t.Cleanup(cleanup)
+	archive, err := os.ReadFile(chart.ref)
+	require.NoError(t, err)
+	require.Equal(t, f.archive, archive)
+	require.False(t, chart.fromCluster)
+	require.Equal(t, []string{"helm --kube-context prod --namespace nullify get metadata nullify --output json"}, loggedCalls(t, calls))
+	require.Empty(t, f.requests)
 }

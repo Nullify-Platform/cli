@@ -194,3 +194,11 @@ func TestRedactBundleValuesMasksCredentialsInText(t *testing.T) {
 		})
 	}
 }
+
+func TestRedactBundleValuesKeepsWordsThatEndInPass(t *testing.T) {
+	for _, key := range []string{"bypass", "compass", "proxyBypass", "BYPASS"} {
+		t.Run(key, func(t *testing.T) {
+			require.False(t, credentialKey(key))
+		})
+	}
+}

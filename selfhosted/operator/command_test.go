@@ -159,6 +159,15 @@ func loggedCalls(t *testing.T, path string) []string {
 	return strings.Split(strings.TrimSpace(string(data)), "\n")
 }
 
+// stoppedRelease answers the calls that stop the workloads of a release that
+// has none running.
+var stoppedRelease = []response{
+	{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
+	{match: "kubectl*get deployments*", out: `{"items":[]}`},
+	{match: "kubectl*get pods*", out: `{"items":[]}`},
+	{match: "kubectl*get jobs -o json", out: `{"items":[]}`},
+}
+
 // plannedExternal is the dry run of a release with an external PostgreSQL and
 // object store and no observability, which reads only the install keys.
 const plannedExternal = `{"manifest":"kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n",` +
@@ -506,8 +515,8 @@ func TestCommand(t *testing.T) {
 			wantErr: ErrInvalidOption},
 		{name: "purge runs the chart's purge script on the selected context", dir: noCheckout,
 			args: []string{"uninstall", "--purge", "--confirm-release", "nullify", "--apply", "--kube-context", "prod", "--chart", "{chart}"},
-			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{"advanced":{"jobs":{"namespace":"scan-jobs"}}}`}, {match: "kubectl*config view*", out: "kind: Config\n"},
-				{match: "kubectl*get secrets*", out: "nullify-generated-before-restore\nother-before-restore\n"}},
+			responses: append([]response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{"advanced":{"jobs":{"namespace":"scan-jobs"}}}`}, {match: "kubectl*config view*", out: "kind: Config\n"},
+				{match: "kubectl*get secrets*", out: "nullify-generated-before-restore\nother-before-restore\n"}}, stoppedRelease...),
 			want: "uninstall-purge.sh nullify nullify --yes-delete-all-data context prod config kind: Config\n" +
 				"a restore saved old keys and passwords in Secrets that the purge keeps. To delete them: kubectl delete secret --namespace nullify nullify-generated-before-restore\n",
 			wantCalls: []string{
@@ -516,6 +525,15 @@ func TestCommand(t *testing.T) {
 				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify create --field-manager=nullify-maintenance --filename -",
+				"kubectl --context prod --namespace nullify get cronjobs " + selector + ",app.kubernetes.io/name=nullify -o json",
+				"kubectl --context prod --namespace nullify get deployments " + selector + ",app.kubernetes.io/name=nullify -o json",
+				"kubectl --context prod --namespace nullify get pods " + selector + ",app.kubernetes.io/name=nullify,nullify.io/workload=true,app.kubernetes.io/component!=toolbox,!batch.kubernetes.io/job-name --field-selector status.phase!=Succeeded,status.phase!=Failed -o json",
+				"kubectl --context prod --namespace nullify get jobs -o json",
+				"kubectl --context prod --namespace scan-jobs get jobs -o json",
+				"kubectl --context prod --namespace nullify get pods " + selector + ",app.kubernetes.io/name=nullify,nullify.io/workload=true,app.kubernetes.io/component!=toolbox --field-selector status.phase!=Succeeded,status.phase!=Failed -o json",
+				"kubectl --context prod --namespace scan-jobs get pods --selector nullify.io/job-owner=nullify --field-selector status.phase!=Succeeded,status.phase!=Failed -o json",
+				"kubectl --context prod --namespace nullify get jobs -o json",
+				"kubectl --context prod --namespace scan-jobs get jobs -o json",
 				"kubectl --context prod --namespace scan-jobs get jobs -o json",
 				"kubectl --context prod --namespace nullify-recipe-sandbox get jobs -o json",
 				"kubectl --context prod --namespace nullify delete deployment " + selector + ",app.kubernetes.io/name=nullify,app.kubernetes.io/component=pipelineworker --ignore-not-found --wait=true --timeout=10m",
@@ -735,9 +753,9 @@ func TestCommand(t *testing.T) {
 			wantErr: ErrCommand},
 		{name: "uninstall without purge keeps the data and needs no chart", dir: noCheckout,
 			args: []string{"uninstall", "--apply", "--confirm-release", "nullify", "--kube-context", "prod"},
-			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{}`},
-				{match: "kubectl*nullify-jobs get jobs -o json", out: `{"items":[{"metadata":{"name":"nullify-scan-1","labels":{"nullify.io/job-owner":"nullify"}}},` +
-					`{"metadata":{"name":"nullify-scan-0","labels":{"nullify.io/job-owner":"nullify"}},"status":{"conditions":[{"type":"Complete","status":"True"}]}}]}`}},
+			responses: append([]response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{}`},
+				{match: "kubectl*nullify-recipe-sandbox get jobs -o json", out: `{"items":[{"metadata":{"name":"nullify-recipe-1","labels":{"nullify.io/job-owner":"nullify"}}},` +
+					`{"metadata":{"name":"nullify-recipe-0","labels":{"nullify.io/job-owner":"nullify"}},"status":{"conditions":[{"type":"Complete","status":"True"}]}}]}`}}, stoppedRelease...),
 			want: "release nullify removed. Kept: the generated Secrets, the PersistentVolumeClaims and their PersistentVolumes (cloud disks that still cost money), " +
 				"namespace nullify-recipe-sandbox, and namespace nullify-jobs. uninstall --purge --apply deletes them\n",
 			wantCalls: []string{
@@ -747,17 +765,26 @@ func TestCommand(t *testing.T) {
 				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify create --field-manager=nullify-maintenance --filename -",
+				"kubectl --context prod --namespace nullify get cronjobs " + selector + ",app.kubernetes.io/name=nullify -o json",
+				"kubectl --context prod --namespace nullify get deployments " + selector + ",app.kubernetes.io/name=nullify -o json",
+				"kubectl --context prod --namespace nullify get pods " + selector + ",app.kubernetes.io/name=nullify,nullify.io/workload=true,app.kubernetes.io/component!=toolbox,!batch.kubernetes.io/job-name --field-selector status.phase!=Succeeded,status.phase!=Failed -o json",
+				"kubectl --context prod --namespace nullify get jobs -o json",
 				"kubectl --context prod --namespace nullify-jobs get jobs -o json",
-				"kubectl --context prod --namespace nullify-jobs delete job nullify-scan-1 --ignore-not-found --wait=false",
+				"kubectl --context prod --namespace nullify get pods " + selector + ",app.kubernetes.io/name=nullify,nullify.io/workload=true,app.kubernetes.io/component!=toolbox --field-selector status.phase!=Succeeded,status.phase!=Failed -o json",
+				"kubectl --context prod --namespace nullify-jobs get pods --selector nullify.io/job-owner=nullify --field-selector status.phase!=Succeeded,status.phase!=Failed -o json",
+				"kubectl --context prod --namespace nullify get jobs -o json",
+				"kubectl --context prod --namespace nullify-jobs get jobs -o json",
+				"kubectl --context prod --namespace nullify-jobs get jobs -o json",
 				"kubectl --context prod --namespace nullify-recipe-sandbox get jobs -o json",
+				"kubectl --context prod --namespace nullify-recipe-sandbox delete job nullify-recipe-1 --ignore-not-found --wait=false",
 				"helm --kube-context prod --namespace nullify uninstall nullify --wait --timeout 30m",
 				"kubectl --context prod --namespace nullify delete deployment " + selector + ",app.kubernetes.io/name=nullify,app.kubernetes.io/component=pipelineworker --ignore-not-found --wait=true --timeout=10m",
 				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
 			}},
 		{name: "a failed uninstall frees the maintenance lock so the same command can run again", dir: noCheckout,
 			args: []string{"uninstall", "--apply", "--confirm-release", "nullify", "--kube-context", "prod"},
-			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{}`},
-				{match: "helm*uninstall*", exit: 1, stderr: "Error: timed out waiting for the condition"}},
+			responses: append([]response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{}`},
+				{match: "helm*uninstall*", exit: 1, stderr: "Error: timed out waiting for the condition"}}, stoppedRelease...),
 			wantCalls: []string{
 				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
@@ -765,6 +792,15 @@ func TestCommand(t *testing.T) {
 				"kubectl --context prod --namespace nullify get configmap nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify create --field-manager=nullify-maintenance --filename -",
+				"kubectl --context prod --namespace nullify get cronjobs " + selector + ",app.kubernetes.io/name=nullify -o json",
+				"kubectl --context prod --namespace nullify get deployments " + selector + ",app.kubernetes.io/name=nullify -o json",
+				"kubectl --context prod --namespace nullify get pods " + selector + ",app.kubernetes.io/name=nullify,nullify.io/workload=true,app.kubernetes.io/component!=toolbox,!batch.kubernetes.io/job-name --field-selector status.phase!=Succeeded,status.phase!=Failed -o json",
+				"kubectl --context prod --namespace nullify get jobs -o json",
+				"kubectl --context prod --namespace nullify-jobs get jobs -o json",
+				"kubectl --context prod --namespace nullify get pods " + selector + ",app.kubernetes.io/name=nullify,nullify.io/workload=true,app.kubernetes.io/component!=toolbox --field-selector status.phase!=Succeeded,status.phase!=Failed -o json",
+				"kubectl --context prod --namespace nullify-jobs get pods --selector nullify.io/job-owner=nullify --field-selector status.phase!=Succeeded,status.phase!=Failed -o json",
+				"kubectl --context prod --namespace nullify get jobs -o json",
+				"kubectl --context prod --namespace nullify-jobs get jobs -o json",
 				"kubectl --context prod --namespace nullify-jobs get jobs -o json",
 				"kubectl --context prod --namespace nullify-recipe-sandbox get jobs -o json",
 				"helm --kube-context prod --namespace nullify uninstall nullify --wait --timeout 30m",

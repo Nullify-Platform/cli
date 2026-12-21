@@ -509,15 +509,16 @@ func unfinishedJobs(ctx context.Context, k *kube, match func(job) bool) ([]strin
 }
 
 // deleteUnfinishedJobs deletes the Jobs of the namespace that match and did
-// not finish, and returns their names.
+// not finish, and returns the names of the Jobs that it deleted, also when it
+// fails.
 func deleteUnfinishedJobs(ctx context.Context, k *kube, match func(job) bool) ([]string, error) {
 	names, err := unfinishedJobs(ctx, k, match)
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range names {
+	for i, name := range names {
 		if _, err := k.kubectlIn(ctx, "delete", "job", name, "--ignore-not-found", "--wait=false"); err != nil {
-			return nil, fmt.Errorf("stop Job %s: %w", name, err)
+			return names[:i], fmt.Errorf("stop Job %s: %w", name, err)
 		}
 	}
 	return names, nil

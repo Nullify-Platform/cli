@@ -835,8 +835,8 @@ func TestUninstallSaysWhatHappensToACloudNativePGDatabase(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			testHome(t)
 			tt.manifest.match = "helm*get manifest nullify"
-			calls := fakeTools(t, []response{{match: "helm*list*", out: `[{"name":"nullify"}]`}, {match: "helm*get values*", out: `{"postgresql":{"mode":"cloudnativepg"}}`},
-				{match: "kubectl*get clusters.postgresql.cnpg.io*", out: liveKept}, tt.manifest})
+			calls := fakeTools(t, append([]response{{match: "helm*list*", out: `[{"name":"nullify"}]`}, {match: "helm*get values*", out: `{"postgresql":{"mode":"cloudnativepg"}}`},
+				{match: "kubectl*get clusters.postgresql.cnpg.io*", out: liveKept}, tt.manifest}, stoppedRelease...))
 
 			preview, previewStderr, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c")
 			require.NoError(t, err)

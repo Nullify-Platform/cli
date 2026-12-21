@@ -269,6 +269,7 @@ func TestCheckSignatureNamespaces(t *testing.T) {
 		name       string
 		createJobs *bool
 		recipe     string
+		fresh      bool
 		responses  []response
 		status     string
 		text       string
@@ -285,6 +286,8 @@ func TestCheckSignatureNamespaces(t *testing.T) {
 		{name: "Job namespace that the chart makes", responses: []response{{match: "kubectl *get namespace nullify *", out: labelled}},
 			status: statusPass, text: "nullify-jobs (the chart labels it)"},
 		{name: "no access", responses: []response{{match: "kubectl *", exit: 1}}, status: statusWarn, text: "could not read namespace nullify"},
+		{name: "release namespace of a setup that did not install yet", fresh: true, responses: []response{{match: "kubectl *get namespace nullify *", out: unlabelled}},
+			status: statusPass, text: "nullify (the install labels it)"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, tt.responses)
@@ -294,11 +297,33 @@ func TestCheckSignatureNamespaces(t *testing.T) {
 			values.Advanced.Sandbox.Recipe.RuntimeClassName = tt.recipe
 			r := &report{table: true}
 
-			(&setupCheck{values: values, k: &kube{context: "prod", namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}}).checkImageSignatures(t.Context(), r)
+			(&setupCheck{values: values, installed: !tt.fresh, k: &kube{context: "prod", namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}}).checkImageSignatures(t.Context(), r)
 
 			require.Len(t, r.results, 1)
 			require.Equal(t, tt.status, r.results[0].status)
 			require.Contains(t, r.results[0].detail+r.results[0].fix, tt.text)
+		})
+	}
+}
+
+func TestLabelReleaseNamespace(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		mode      string
+		wantCalls []string
+	}{
+		{name: "policyController", mode: "policyController", wantCalls: []string{"kubectl --context prod label namespace nullify policy.sigstore.dev/include=true --overwrite"}},
+		{name: "kyverno", mode: "kyverno"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeTools(t, nil)
+			values := &chartValues{}
+			values.Advanced.Images.VerifySignatures.Mode = tt.mode
+
+			err := labelReleaseNamespace(t.Context(), testKube(), values)
+
+			require.ErrorIs(t, err, nil)
+			require.Equal(t, tt.wantCalls, loggedCalls(t, calls))
 		})
 	}
 }

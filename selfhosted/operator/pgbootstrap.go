@@ -81,6 +81,25 @@ func masterFromAWS(ctx context.Context, values *chartValues) (*postgresBootstrap
 	return &postgresBootstrap{user: firstNonEmpty(values.PostgreSQL.External.Bootstrap.MasterUser, secret.Username, "postgres"), password: secret.Password}, nil
 }
 
+// masterFromSecret reads the master user from the Secret that
+// postgresql.external.bootstrap.masterSecret names. It returns nil when the
+// values name no such Secret or the Secret has no password.
+func masterFromSecret(ctx context.Context, k *kube, values *chartValues) (*postgresBootstrap, error) {
+	secret := values.PostgreSQL.External.Bootstrap.MasterSecret
+	if secret == "" {
+		return nil, nil
+	}
+	_, data, found, err := readSecret(ctx, k, secret)
+	if err != nil {
+		return nil, err
+	}
+	if !found || len(data["password"]) == 0 {
+		return nil, nil
+	}
+	user := firstNonEmpty(string(data["username"]), values.PostgreSQL.External.Bootstrap.MasterUser, "postgres")
+	return &postgresBootstrap{user: user, password: string(data["password"])}, nil
+}
+
 // create writes the Secret of the master user and returns the helm
 // argument that names it.
 func (b *postgresBootstrap) create(ctx context.Context, k *kube) ([]string, error) {

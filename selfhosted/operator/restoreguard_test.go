@@ -2,8 +2,10 @@ package operator
 
 import (
 	"bytes"
+	"encoding/base64"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -347,23 +349,46 @@ func TestCheckBackupTracksLicense(t *testing.T) {
 
 // TestInstallRefusesTheDatabasesOfAnotherInstallation installs a release on
 // external databases that hold the data of another installation. The install
-// stops before it makes the install keys or runs helm.
+// stops before it makes the install keys or runs helm. With the master user of
+// a bootstrap, which the roles of the release do not exist for yet, the CLI
+// asks the databases as the master user, with the password on stdin.
 func TestInstallRefusesTheDatabasesOfAnotherInstallation(t *testing.T) {
-	testHome(t)
-	calls := fakeTools(t, []response{
-		{match: "helm*list*", out: "[]"},
-		{match: "helm*--dry-run=client*", out: plannedRestore},
-		{match: "kubectl*exec * --dbname=postgres", out: "", next: "nullify\n"},
-		{match: "kubectl*exec * --dbname=nullify", out: "312\ninstall-b\n"},
-	})
-	root, _ := commandRoot(t, "--kube-context", "prod", "install", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml", "--skip-preflight")
+	masterSecret := `{"data":{"username":"` + base64.StdEncoding.EncodeToString([]byte("admin")) + `","password":"` + base64.StdEncoding.EncodeToString([]byte("master-pw")) + `"}}`
+	withBootstrap := strings.Replace(plannedRestore, `"postgresql":{"mode":"external"}`, `"postgresql":{"mode":"external","external":{"bootstrap":{"masterSecret":"pg-master"}}}`, 1)
+	tests := []struct {
+		name      string
+		planned   string
+		wantPsql  string
+		wantInput string
+	}{
+		{name: "as the roles of the release", planned: plannedRestore,
+			wantPsql: "-c toolbox -- psql -XAtq -v ON_ERROR_STOP=1 -v databases=nullify -v roles= --dbname=postgres", wantInput: "SELECT"},
+		{name: "as the master user of the bootstrap", planned: withBootstrap,
+			wantPsql:  "-c toolbox -- sh -c " + masterPsql + " sh --username=admin -XAtq -v ON_ERROR_STOP=1 -v databases=nullify -v roles=postgres --dbname=postgres",
+			wantInput: "master-pw\nSELECT"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			calls := fakeToolsWithInput(t, []response{
+				{match: "helm*list*", out: "[]"},
+				{match: "helm*--dry-run=client*", out: tt.planned},
+				{match: "kubectl*get secret pg-master *", out: masterSecret},
+				{match: "kubectl*exec * --dbname=postgres", out: "", next: "nullify\n"},
+				{match: "kubectl*exec * --dbname=nullify", out: "312\ninstall-b\n"},
+			})
+			root, _ := commandRoot(t, "--kube-context", "prod", "install", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml", "--skip-preflight")
 
-	err := root.Execute()
+			err := root.Execute()
 
-	require.ErrorIs(t, err, ErrOtherInstallation)
-	require.ErrorContains(t, err, "restore --from <backup> --secrets-only")
-	got := strings.Join(loggedCalls(t, calls), "\n")
-	require.Contains(t, got, "psql -XAtq -v ON_ERROR_STOP=1 -v databases=nullify")
-	require.NotContains(t, got, "upgrade --install nullify /chart --values /tmp/values.yaml --timeout")
-	require.NotContains(t, got, " create -f -")
+			require.ErrorIs(t, err, ErrOtherInstallation)
+			require.ErrorContains(t, err, "restore --from <backup> --secrets-only")
+			got := loggedCalls(t, calls)
+			sessions := slices.IndexFunc(got, func(call string) bool { return strings.Contains(call, " exec ") })
+			require.Contains(t, got[sessions], tt.wantPsql)
+			require.True(t, strings.HasPrefix(string(callInput(t, calls, sessions+1)), tt.wantInput))
+			require.NotContains(t, strings.Join(got, "\n"), "master-pw")
+			require.NotContains(t, strings.Join(got, "\n"), "upgrade --install nullify /chart --values /tmp/values.yaml --timeout")
+		})
+	}
 }

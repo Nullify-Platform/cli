@@ -956,7 +956,12 @@ func (r *setupRun) steps(ctx context.Context) error {
 		run  func(context.Context) error
 	}{
 		{setupStepState, r.saveState},
-		{setupStepNamespace, func(ctx context.Context) error { return ensureNamespace(ctx, k) }},
+		{setupStepNamespace, func(ctx context.Context) error {
+			if err := ensureNamespace(ctx, k); err != nil {
+				return err
+			}
+			return labelReleaseNamespace(ctx, k, r.values)
+		}},
 		{setupStepSecrets, func(ctx context.Context) error {
 			if !r.a.createSecrets {
 				return nil
@@ -1082,7 +1087,7 @@ func (r *setupRun) checkDatabases(ctx context.Context) error {
 	o := r.options
 	args := append([]string{"upgrade", "--install", r.k.release, o.chart.ref}, o.chart.versionArgs()...)
 	args = append(args, o.helmValues()...)
-	return checkInstallDatabases(ctx, r.k, r.values, args, r.bootstrap != nil, r.replaceInstallation)
+	return checkInstallDatabases(ctx, r.k, r.values, args, r.bootstrap, r.replaceInstallation)
 }
 
 // install installs the release and shows the rollout while helm waits.

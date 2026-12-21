@@ -190,6 +190,8 @@ func TestURLsWithoutPasswordsAreKept(t *testing.T) {
 		"npm install from https://registry.npmjs.org/@scope/pkg",
 		"see https://example.test/users/@alice/profile",
 		"posted to https://example.test/a?b=c@d",
+		"GET https://api.example.test:8443/v1/users/alice@example.test",
+		"pull oci://registry.example.test:5000/charts/nullify@sha256:0123abcd",
 	} {
 		require.Equal(t, text, Text(text))
 	}

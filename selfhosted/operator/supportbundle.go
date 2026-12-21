@@ -21,7 +21,7 @@ import (
 // secretKey matches values keys that hold a credential. secretRefKey matches
 // the chart options that only name a Secret, which are kept.
 var (
-	secretKey    = regexp.MustCompile(`(?i)(password|passwd|token|apikey|api-key|privatekey|private-key|credential|secret|bindpw|^hash$|(^|[_.-])pass$)|[a-z0-9]Pass$`)
+	secretKey    = regexp.MustCompile(`(?i:password|passwd|token|apikey|api-key|privatekey|private-key|credential|secret|bindpw|^hash$|(^|[_.-])pass$)|[a-z0-9]Pass$`)
 	secretRefKey = regexp.MustCompile(`(?i)(existingSecret|existingSecrets|envSecrets|SecretSecret|passwordSecret|tlsSecret|headersSecret|connectorSecret|tokenSecret|adminSecret|secretName|apiKeySecret|signingKeySecret|generatedSecret|webhookSecret|pagerdutySecret)$`)
 )
 

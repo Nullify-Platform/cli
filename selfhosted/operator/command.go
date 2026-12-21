@@ -323,7 +323,7 @@ func doctorCommand(s *settings) *cobra.Command {
 			preflight(ctx, k, values, r)
 			checkAIKeys(ctx, k, values, r)
 			checkGitHubApp(ctx, k, values, r)
-			checkSignatureNamespaces(ctx, k, values, r)
+			checkSignatureNamespaces(ctx, k, values, installed, r)
 			if noPods {
 				r.notChecked(plannedCheck, "--no-pods", "run doctor without --no-pods")
 				r.notChecked(identityCheck, "--no-pods", "run doctor without --no-pods")
@@ -887,7 +887,7 @@ func uninstallCommand(s *settings) *cobra.Command {
 			if s.g.yes && confirmRelease == "" {
 				return fmt.Errorf("%w. Uninstall stops the service: run the same command with --confirm-release %s; --yes does not confirm it. Nothing changed", ErrNotConfirmable, k.release)
 			}
-			o.yes, o.confirmRelease = s.g.yes, confirmRelease
+			o.yes, o.confirmRelease, o.timeout = s.g.yes, confirmRelease, s.timeoutValue()
 			return uninstall(cmd.Context(), k, cmd.InOrStdin(), o)
 		},
 	}

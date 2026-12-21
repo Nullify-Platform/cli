@@ -60,6 +60,8 @@ func TestForeignObjectsOfTheReleaseNamespace(t *testing.T) {
 		return o
 	}
 	release := map[string]string{"app.kubernetes.io/instance": "nullify"}
+	serviceAccountToken := object("Secret", "default-token-x7k2p", "5", nil, nil)
+	serviceAccountToken.Type = "kubernetes.io/service-account-token"
 	tests := []struct {
 		name    string
 		objects []namespaceObject
@@ -77,6 +79,14 @@ func TestForeignObjectsOfTheReleaseNamespace(t *testing.T) {
 			object("Certificate", "nullify-temporal-ca", "9", release, nil),
 			object("Secret", "nullify-temporal-ca", "10", nil, map[string]string{"cert-manager.io/certificate-name": "nullify-temporal-ca"}),
 		}},
+		{name: "objects that the platform and the running release make", objects: []namespaceObject{
+			object("ConfigMap", "openshift-service-ca.crt", "1", nil, nil),
+			object("ConfigMap", "cnpg-default-monitoring", "2", nil, nil),
+			object("Secret", "nullify-api-dockercfg-5qx9z", "3", nil, map[string]string{"kubernetes.io/service-account.name": "nullify-api"}),
+			object("Secret", "nullify-github", "4", nil, nil),
+			serviceAccountToken,
+			object("Secret", "nullify-github-github-123456", "6", nil, nil),
+		}},
 		{name: "objects of another application", objects: []namespaceObject{
 			object("PersistentVolumeClaim", "data-billing-0", "1", map[string]string{"app.kubernetes.io/instance": "billing"}, nil),
 			object("Secret", "billing-db", "2", nil, nil),
@@ -84,11 +94,12 @@ func TestForeignObjectsOfTheReleaseNamespace(t *testing.T) {
 			object("Job", "billing-migrate", "4", nil, nil, "3"),
 			object("Secret", "sh.helm.release.v1.billing.v1", "5", map[string]string{"owner": "helm", "name": "billing"}, nil),
 			object("Secret", "billing-tls", "6", nil, map[string]string{"cert-manager.io/certificate-name": "billing-tls"}),
-		}, want: []string{"PersistentVolumeClaim data-billing-0", "Secret billing-db", "Deployment billing", "Job billing-migrate", "Secret sh.helm.release.v1.billing.v1", "Secret billing-tls"}},
+			object("Secret", "billing-github", "7", nil, nil),
+		}, want: []string{"PersistentVolumeClaim data-billing-0", "Secret billing-db", "Deployment billing", "Job billing-migrate", "Secret sh.helm.release.v1.billing.v1", "Secret billing-tls", "Secret billing-github"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, foreignObjects(tt.objects, "nullify", []string{"nullify-postgres"}))
+			require.Equal(t, tt.want, foreignObjects(tt.objects, "nullify", []string{"nullify-postgres"}, "nullify-github"))
 		})
 	}
 }

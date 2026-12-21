@@ -25,7 +25,7 @@ func (c *setupCheck) checkImageSignatures(ctx context.Context, r *report) {
 		return
 	}
 	if mode := c.values.Advanced.Images.VerifySignatures.Mode; mode == policyControllerMode {
-		checkSignatureNamespaces(ctx, c.k, c.values, r)
+		checkSignatureNamespaces(ctx, c.k, c.values, c.installed, r)
 		return
 	} else if mode != "" && mode != "off" {
 		r.pass(check, "the cluster admits only signed Nullify images (advanced.images.verifySignatures.mode "+mode+")")
@@ -60,9 +60,10 @@ const policyIncludeLabel = "policy.sigstore.dev/include"
 // checkSignatureNamespaces checks, with Sigstore policy-controller, that each
 // namespace of the release has the label that makes policy-controller check
 // its images: the release namespace, the Job namespace and the recipe sandbox
-// namespace. The chart labels only the namespaces that it makes. It passes
-// only when every namespace is covered.
-func checkSignatureNamespaces(ctx context.Context, k *kube, values *chartValues, r *report) {
+// namespace. The chart labels only the namespaces that it makes, and install
+// and setup label the release namespace of a release that is not installed.
+// It passes only when every namespace is covered.
+func checkSignatureNamespaces(ctx context.Context, k *kube, values *chartValues, installed bool, r *report) {
 	const check = "image signatures"
 	if values.Advanced.Images.VerifySignatures.Mode != policyControllerMode {
 		return
@@ -102,6 +103,8 @@ func checkSignatureNamespaces(ctx context.Context, k *kube, values *chartValues,
 			covered = append(covered, ns.name)
 		case ns.chartMakes && (!found || labels["app.kubernetes.io/instance"] == k.release):
 			covered = append(covered, ns.name+" (the chart labels it)")
+		case ns.name == k.namespace && !installed:
+			covered = append(covered, ns.name+" (the install labels it)")
 		case !found:
 			problems = append(problems, "namespace "+ns.name+" does not exist")
 			fixes = append(fixes, fmt.Sprintf("kubectl%s create namespace %s && kubectl%s label namespace %s %s=true", k.clusterFlags("--context"), ns.name, k.clusterFlags("--context"), ns.name, policyIncludeLabel))
@@ -117,4 +120,17 @@ func checkSignatureNamespaces(ctx context.Context, k *kube, values *chartValues,
 		return
 	}
 	r.pass(check, "Sigstore policy-controller admits only signed Nullify images in namespaces "+strings.Join(covered, ", "))
+}
+
+// labelReleaseNamespace gives the release namespace the label that makes
+// Sigstore policy-controller check its images, when the values use
+// policyController. The chart labels only the namespaces that it makes.
+func labelReleaseNamespace(ctx context.Context, k *kube, values *chartValues) error {
+	if values.Advanced.Images.VerifySignatures.Mode != policyControllerMode {
+		return nil
+	}
+	if _, err := k.kubectl(ctx, "label", "namespace", k.namespace, policyIncludeLabel+"=true", "--overwrite"); err != nil {
+		return fmt.Errorf("label namespace %s with %s=true for Sigstore policy-controller: %w", k.namespace, policyIncludeLabel, err)
+	}
+	return nil
 }

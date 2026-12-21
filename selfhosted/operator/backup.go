@@ -180,6 +180,16 @@ func runningBackupWarning(release string) string {
 // local backup and starts the workloads again, so that the dumps of the
 // databases agree with each other.
 func quiescedBackup(ctx context.Context, k *kube, o backupOptions) error {
+	values, err := installedRelease(ctx, k)
+	if err != nil {
+		return err
+	}
+	if err := checkBackupMode(values, o, o.skipDatabasesFlag()); err != nil {
+		return err
+	}
+	if err := checkBackupTarget(ctx, o); err != nil {
+		return err
+	}
 	if err := refuseUnfinished(ctx, k); err != nil {
 		return err
 	}
