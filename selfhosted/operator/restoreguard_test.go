@@ -31,6 +31,10 @@ func TestRestoreTargetStateCheckContent(t *testing.T) {
 		{name: "data without an install id has the name of its server", contents: []databaseContent{app(0), vulns}, want: "--replace-installation vuln.test"},
 		{name: "the typed installation covers every database", state: restoreTargetState{replaceInstallation: "install-a"}, contents: []databaseContent{app(300, "install-a"), vulns}},
 		{name: "another typed name", state: restoreTargetState{replaceInstallation: "install-b"}, contents: []databaseContent{app(300, "install-a")}, want: "--replace-installation install-a"},
+		{name: "empty databases of a new install", state: restoreTargetState{install: true}, contents: []databaseContent{app(0)}},
+		{name: "a new install on the data of another installation", state: restoreTargetState{install: true}, contents: []databaseContent{app(300, "install-a"), vulns},
+			want: "restore --from <backup> --secrets-only"},
+		{name: "a new install over the data of the typed installation", state: restoreTargetState{install: true, replaceInstallation: "install-a"}, contents: []databaseContent{app(300, "install-a"), vulns}},
 		{name: "a rehearsal never replaces data", state: restoreTargetState{rehearsal: true, replaceInstallation: "install-a"}, contents: []databaseContent{app(300, "install-a")}, want: "A rehearsal needs empty databases"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -339,4 +343,27 @@ func TestCheckBackupTracksLicense(t *testing.T) {
 			require.ErrorIs(t, err, tt.wantErr)
 		})
 	}
+}
+
+// TestInstallRefusesTheDatabasesOfAnotherInstallation installs a release on
+// external databases that hold the data of another installation. The install
+// stops before it makes the install keys or runs helm.
+func TestInstallRefusesTheDatabasesOfAnotherInstallation(t *testing.T) {
+	testHome(t)
+	calls := fakeTools(t, []response{
+		{match: "helm*list*", out: "[]"},
+		{match: "helm*--dry-run=client*", out: plannedRestore},
+		{match: "kubectl*exec * --dbname=postgres", out: "", next: "nullify\n"},
+		{match: "kubectl*exec * --dbname=nullify", out: "312\ninstall-b\n"},
+	})
+	root, _ := commandRoot(t, "--kube-context", "prod", "install", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml", "--skip-preflight")
+
+	err := root.Execute()
+
+	require.ErrorIs(t, err, ErrOtherInstallation)
+	require.ErrorContains(t, err, "restore --from <backup> --secrets-only")
+	got := strings.Join(loggedCalls(t, calls), "\n")
+	require.Contains(t, got, "psql -XAtq -v ON_ERROR_STOP=1 -v databases=nullify")
+	require.NotContains(t, got, "upgrade --install nullify /chart --values /tmp/values.yaml --timeout")
+	require.NotContains(t, got, " create -f -")
 }

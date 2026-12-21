@@ -261,3 +261,44 @@ func TestCheckImageSignatures(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckSignatureNamespaces(t *testing.T) {
+	labelled := `{"metadata":{"labels":{"policy.sigstore.dev/include":"true"}}}`
+	unlabelled := `{"metadata":{"labels":{"kubernetes.io/metadata.name":"x"}}}`
+	for _, tt := range []struct {
+		name       string
+		createJobs *bool
+		recipe     string
+		responses  []response
+		status     string
+		text       string
+	}{
+		{name: "every namespace labelled", createJobs: new(false), recipe: "kata", responses: []response{{match: "kubectl *get namespace *", out: labelled}},
+			status: statusPass, text: "nullify, nullify-jobs, nullify-recipe-sandbox"},
+		{name: "release namespace without the label",
+			responses: []response{{match: "kubectl *get namespace nullify *", out: unlabelled}},
+			status:    statusFail, text: "kubectl --context prod label namespace nullify policy.sigstore.dev/include=true"},
+		{name: "own Job namespace without the label", createJobs: new(false), responses: []response{{match: "kubectl *get namespace nullify *", out: labelled}, {match: "kubectl *get namespace nullify-jobs *", out: unlabelled}},
+			status: statusFail, text: "label namespace nullify-jobs policy.sigstore.dev/include=true"},
+		{name: "own Job namespace missing", createJobs: new(false), responses: []response{{match: "kubectl *get namespace nullify *", out: labelled}},
+			status: statusFail, text: "create namespace nullify-jobs"},
+		{name: "Job namespace that the chart makes", responses: []response{{match: "kubectl *get namespace nullify *", out: labelled}},
+			status: statusPass, text: "nullify-jobs (the chart labels it)"},
+		{name: "no access", responses: []response{{match: "kubectl *", exit: 1}}, status: statusWarn, text: "could not read namespace nullify"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, tt.responses)
+			values := &chartValues{}
+			values.Advanced.Images.VerifySignatures.Mode = "policyController"
+			values.Advanced.Jobs.CreateNamespace = tt.createJobs
+			values.Advanced.Sandbox.Recipe.RuntimeClassName = tt.recipe
+			r := &report{table: true}
+
+			(&setupCheck{values: values, k: &kube{context: "prod", namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}}).checkImageSignatures(t.Context(), r)
+
+			require.Len(t, r.results, 1)
+			require.Equal(t, tt.status, r.results[0].status)
+			require.Contains(t, r.results[0].detail+r.results[0].fix, tt.text)
+		})
+	}
+}

@@ -2,6 +2,8 @@ package operator
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"strings"
 )
 
@@ -22,7 +24,10 @@ func (c *setupCheck) checkImageSignatures(ctx context.Context, r *report) {
 	if c.values == nil || c.k == nil {
 		return
 	}
-	if mode := c.values.Advanced.Images.VerifySignatures.Mode; mode != "" && mode != "off" {
+	if mode := c.values.Advanced.Images.VerifySignatures.Mode; mode == policyControllerMode {
+		checkSignatureNamespaces(ctx, c.k, c.values, r)
+		return
+	} else if mode != "" && mode != "off" {
 		r.pass(check, "the cluster admits only signed Nullify images (advanced.images.verifySignatures.mode "+mode+")")
 		return
 	}
@@ -42,4 +47,74 @@ func (c *setupCheck) checkImageSignatures(ctx context.Context, r *report) {
 		return
 	}
 	r.skip(check, "the cluster does not check the signatures of the release images: it has no Kyverno and no Sigstore policy-controller")
+}
+
+// policyControllerMode is the mode of advanced.images.verifySignatures that
+// uses Sigstore policy-controller.
+const policyControllerMode = "policyController"
+
+// policyIncludeLabel is the namespace label that makes Sigstore
+// policy-controller check the images of the Pods of the namespace.
+const policyIncludeLabel = "policy.sigstore.dev/include"
+
+// checkSignatureNamespaces checks, with Sigstore policy-controller, that each
+// namespace of the release has the label that makes policy-controller check
+// its images: the release namespace, the Job namespace and the recipe sandbox
+// namespace. The chart labels only the namespaces that it makes. It passes
+// only when every namespace is covered.
+func checkSignatureNamespaces(ctx context.Context, k *kube, values *chartValues, r *report) {
+	const check = "image signatures"
+	if values.Advanced.Images.VerifySignatures.Mode != policyControllerMode {
+		return
+	}
+	type releaseNamespace struct {
+		name       string
+		chartMakes bool
+	}
+	chartMakes := values.Advanced.Jobs.CreateNamespace == nil || *values.Advanced.Jobs.CreateNamespace
+	namespaces := []releaseNamespace{{k.namespace, false}, {values.jobsNamespace(k.namespace), chartMakes}}
+	if values.Advanced.Sandbox.Recipe.RuntimeClassName != "" {
+		namespaces = append(namespaces, releaseNamespace{k.namespace + "-recipe-sandbox", chartMakes})
+	}
+
+	var covered, fixes, problems []string
+	for _, ns := range namespaces {
+		out, err := k.kubectl(ctx, "get", "namespace", ns.name, "--ignore-not-found", "-o", "json")
+		if err != nil {
+			r.warn(check, fmt.Sprintf("could not read namespace %s, so this run cannot say whether Sigstore policy-controller checks the images there: %v", ns.name, err))
+			return
+		}
+		var namespace struct {
+			Metadata struct {
+				Labels map[string]string `json:"labels"`
+			} `json:"metadata"`
+		}
+		found := strings.TrimSpace(string(out)) != ""
+		if found {
+			if err := json.Unmarshal(out, &namespace); err != nil {
+				r.warn(check, fmt.Sprintf("could not decode namespace %s: %v", ns.name, err))
+				return
+			}
+		}
+		labels := namespace.Metadata.Labels
+		switch {
+		case labels[policyIncludeLabel] == "true":
+			covered = append(covered, ns.name)
+		case ns.chartMakes && (!found || labels["app.kubernetes.io/instance"] == k.release):
+			covered = append(covered, ns.name+" (the chart labels it)")
+		case !found:
+			problems = append(problems, "namespace "+ns.name+" does not exist")
+			fixes = append(fixes, fmt.Sprintf("kubectl%s create namespace %s && kubectl%s label namespace %s %s=true", k.clusterFlags("--context"), ns.name, k.clusterFlags("--context"), ns.name, policyIncludeLabel))
+		default:
+			problems = append(problems, "namespace "+ns.name+" has no label "+policyIncludeLabel+"=true")
+			fixes = append(fixes, fmt.Sprintf("kubectl%s label namespace %s %s=true", k.clusterFlags("--context"), ns.name, policyIncludeLabel))
+		}
+	}
+	if len(problems) > 0 {
+		r.add(checkResult{check: check, status: statusFail,
+			detail: "advanced.images.verifySignatures.mode is policyController, but Sigstore policy-controller does not check the images of every namespace of the release: " + strings.Join(problems, "; "),
+			fix:    strings.Join(fixes, "; ")})
+		return
+	}
+	r.pass(check, "Sigstore policy-controller admits only signed Nullify images in namespaces "+strings.Join(covered, ", "))
 }

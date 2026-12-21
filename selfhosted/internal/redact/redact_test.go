@@ -102,6 +102,8 @@ func TestReviewRoundShapesAreMasked(t *testing.T) {
 	for _, tt := range []struct{ name, input, canary string }{
 		{"unparseable url userinfo", "Fetching https://alice:" + canary + "%zz@example.test/x", canary},
 		{"url userinfo with a bad port", "Fetching https://alice:" + canary + "@example.test:99999999999/x", canary},
+		{"url password with a slash", "dial postgres://nullify:ab/" + canary + "+c=@db.example.test:5432/nullify failed", canary},
+		{"url password with a slash and an at sign", "postgres://nullify:a@b/" + canary + "@db.example.test/nullify", canary},
 		{"npmrc auth token", "//registry.npmjs.org/:_authToken=" + canary, canary},
 		{"camel auth token", "authToken=" + canary, canary},
 		{"camel api token", "apiToken: " + canary, canary},
@@ -181,4 +183,14 @@ func TestHarmlessKeysAreNotMasked(t *testing.T) {
 		})
 	}
 	require.Equal(t, `log {"hasCredential":"yes","password":"[REDACTED]"}`, Text(`log {"hasCredential":"yes","password":"private-canary"}`))
+}
+
+func TestURLsWithoutPasswordsAreKept(t *testing.T) {
+	for _, text := range []string{
+		"npm install from https://registry.npmjs.org/@scope/pkg",
+		"see https://example.test/users/@alice/profile",
+		"posted to https://example.test/a?b=c@d",
+	} {
+		require.Equal(t, text, Text(text))
+	}
 }

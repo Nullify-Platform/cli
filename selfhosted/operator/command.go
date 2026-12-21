@@ -323,6 +323,7 @@ func doctorCommand(s *settings) *cobra.Command {
 			preflight(ctx, k, values, r)
 			checkAIKeys(ctx, k, values, r)
 			checkGitHubApp(ctx, k, values, r)
+			checkSignatureNamespaces(ctx, k, values, r)
 			if noPods {
 				r.notChecked(plannedCheck, "--no-pods", "run doctor without --no-pods")
 				r.notChecked(identityCheck, "--no-pods", "run doctor without --no-pods")
@@ -520,6 +521,7 @@ func installCommand(s *settings) *cobra.Command {
 	f.StringVar(&a.output, "values-output", "nullify-values.yaml", "without -f: the values file to write")
 	f.BoolVar(&a.force, "force", false, "overwrite the values file")
 	f.BoolVar(&a.createSecrets, "create-secrets", false, "with the wizard (no -f), create the Secrets the written values file names that do not exist")
+	f.StringVar(&o.replaceInstallation, "replace-installation", "", replaceInstallationUsage)
 	answerFlags(f, a)
 	secretInputFlags(f, a)
 	return cmd

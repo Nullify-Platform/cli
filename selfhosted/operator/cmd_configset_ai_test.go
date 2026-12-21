@@ -52,9 +52,22 @@ func TestAIChangeKeyOnly(t *testing.T) {
 	require.Equal(t, map[string]any{"ai": map[string]any{"enabled": true}}, values)
 }
 
-func TestAIChangeRefusesUnknownProvider(t *testing.T) {
-	_, err := newAIChange(t, "--ai-providers", "openai").resolve()
-	require.ErrorIs(t, err, ErrInvalidOption)
+func TestAIChangeRefusesAnIncompleteProvider(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		args    []string
+		wantMsg string
+	}{
+		{name: "unknown provider", args: []string{"--ai-providers", "openai"}, wantMsg: "--ai-providers \"openai\""},
+		{name: "gateway without a base URL", args: []string{"--ai-providers", "openaiCompatible", "--ai-model", "sonnet-5.5:3:15"}, wantMsg: "needs --ai-base-url"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := newAIChange(t, tt.args...).resolve()
+
+			require.ErrorIs(t, err, ErrInvalidOption)
+			require.ErrorContains(t, err, tt.wantMsg)
+		})
+	}
 }
 
 func TestAIChangeReadsTheRelease(t *testing.T) {

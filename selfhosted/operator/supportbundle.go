@@ -21,7 +21,7 @@ import (
 // secretKey matches values keys that hold a credential. secretRefKey matches
 // the chart options that only name a Secret, which are kept.
 var (
-	secretKey    = regexp.MustCompile(`(?i)(password|passwd|token|apikey|api-key|privatekey|private-key|credential|secret|bindpw|^hash$)`)
+	secretKey    = regexp.MustCompile(`(?i)(password|passwd|token|apikey|api-key|privatekey|private-key|credential|secret|bindpw|^hash$|(^|[_.-])pass$)|[a-z0-9]Pass$`)
 	secretRefKey = regexp.MustCompile(`(?i)(existingSecret|existingSecrets|envSecrets|SecretSecret|passwordSecret|tlsSecret|headersSecret|connectorSecret|tokenSecret|adminSecret|secretName|apiKeySecret|signingKeySecret|generatedSecret|webhookSecret|pagerdutySecret)$`)
 )
 
@@ -182,7 +182,7 @@ func (b *bundle) collect(ctx context.Context, since string) {
 	if values, err := k.helm(ctx, "get", "values", k.release, "--output", "json"); err != nil {
 		b.fail("helm/values.yaml", err)
 	} else {
-		b.add("helm/values.yaml", redactValues(values))
+		b.add("helm/values.yaml", redactBundleValues(values))
 	}
 
 	values, _, err := installedValues(ctx, k)
@@ -383,6 +383,13 @@ func redactLogLines(data []byte) []byte {
 		output.WriteString(line)
 	}
 	return []byte(output.String())
+}
+
+// redactBundleValues masks the credentials of the values of the release for
+// the support bundle: the credential keys, and then the same credentials in
+// text as in every other file of the bundle.
+func redactBundleValues(data []byte) []byte {
+	return redactBundleOutput(redactValues(data))
 }
 
 func redactValues(data []byte) []byte {

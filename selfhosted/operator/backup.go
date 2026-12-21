@@ -33,6 +33,8 @@ type backupOptions struct {
 	timeout   string
 	// underLease is true when the caller holds the maintenance Lease.
 	underLease bool
+	// quiesce stops the workloads for the time of the backup.
+	quiesce bool
 }
 
 // backupManifest is release.json of a backup directory.
@@ -81,6 +83,9 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 	}
 	if o.inCluster {
 		return backupInCluster(ctx, k, values, o.timeout)
+	}
+	if !o.skipDatabases && !o.underLease && !o.quiesce {
+		_, _ = fmt.Fprintf(k.stderr, "WARNING: %s\n", runningBackupWarning(k.release))
 	}
 	if err := checkBackupTarget(ctx, o); err != nil {
 		return err
@@ -161,6 +166,32 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 	_, _ = fmt.Fprintln(k.stdout, "The database dumps are not encrypted: store the directory encrypted. Back up the buckets in "+
 		"buckets.json with the object store's own tooling, and keep the Secrets you supplied (AI key, SCM, OIDC) yourself.")
 	return nil
+}
+
+// runningBackupWarning says that the dumps of a running release do not agree
+// with each other, unless its workloads are stopped.
+func runningBackupWarning(release string) string {
+	return fmt.Sprintf("unless the workloads of release %s are stopped (nullify selfhosted maintenance on), the backup dumps the databases one after the other while it runs. "+
+		"The dumps of the app and Temporal databases are then not consistent with each other, and a restore can leave workflows and app records out of step. "+
+		"For a consistent backup, add --quiesce: it stops the workloads for the time of the backup", release)
+}
+
+// quiescedBackup stops the workloads under the maintenance lock, writes the
+// local backup and starts the workloads again, so that the dumps of the
+// databases agree with each other.
+func quiescedBackup(ctx context.Context, k *kube, o backupOptions) error {
+	if err := refuseUnfinished(ctx, k); err != nil {
+		return err
+	}
+	if err := maintenanceOn(ctx, k, o.timeout, false); err != nil {
+		return err
+	}
+	o.underLease = true
+	backupErr := backup(ctx, k, o)
+	if backupErr != nil {
+		backupErr = fmt.Errorf("%w. The workloads start again", backupErr)
+	}
+	return errors.Join(backupErr, maintenanceOff(context.WithoutCancel(ctx), k, o.timeout, false))
 }
 
 // skipDatabasesFlag is the flag that leaves out the database dumps.

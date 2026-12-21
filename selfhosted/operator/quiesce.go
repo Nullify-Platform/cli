@@ -216,10 +216,10 @@ func stopWorkloads(ctx context.Context, k *kube, values *chartValues, timeout st
 	jobs := k.in(values.jobsNamespace(k.namespace))
 	owned := func(j job) bool { return releaseJob(k.release, cronJobs, j) }
 	tasks := func(j job) bool { return j.Metadata.Labels[jobOwnerLabel] == k.release }
-	if err := deleteUnfinishedJobs(ctx, k, owned); err != nil {
+	if _, err := deleteUnfinishedJobs(ctx, k, owned); err != nil {
 		return err
 	}
-	if err := deleteUnfinishedJobs(ctx, jobs, tasks); err != nil {
+	if _, err := deleteUnfinishedJobs(ctx, jobs, tasks); err != nil {
 		return err
 	}
 	if err := waitPodsGone(ctx, k, workloads, limit); err != nil {
@@ -508,17 +508,19 @@ func unfinishedJobs(ctx context.Context, k *kube, match func(job) bool) ([]strin
 	return names, nil
 }
 
-func deleteUnfinishedJobs(ctx context.Context, k *kube, match func(job) bool) error {
+// deleteUnfinishedJobs deletes the Jobs of the namespace that match and did
+// not finish, and returns their names.
+func deleteUnfinishedJobs(ctx context.Context, k *kube, match func(job) bool) ([]string, error) {
 	names, err := unfinishedJobs(ctx, k, match)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, name := range names {
 		if _, err := k.kubectlIn(ctx, "delete", "job", name, "--ignore-not-found", "--wait=false"); err != nil {
-			return fmt.Errorf("stop Job %s: %w", name, err)
+			return nil, fmt.Errorf("stop Job %s: %w", name, err)
 		}
 	}
-	return nil
+	return names, nil
 }
 
 // checkJobsStopped fails when a Job started after the unfinished Jobs were

@@ -49,3 +49,46 @@ func TestUninstallPreviewNamesOnlyTheNamespacesThatAPurgeDeletes(t *testing.T) {
 		})
 	}
 }
+
+func TestForeignObjectsOfTheReleaseNamespace(t *testing.T) {
+	object := func(kind, name, uid string, labels, annotations map[string]string, owners ...string) namespaceObject {
+		o := namespaceObject{Kind: kind}
+		o.Metadata.Name, o.Metadata.UID, o.Metadata.Labels, o.Metadata.Annotations = name, uid, labels, annotations
+		for _, owner := range owners {
+			o.Metadata.OwnerReferences = append(o.Metadata.OwnerReferences, ownerReference{UID: owner})
+		}
+		return o
+	}
+	release := map[string]string{"app.kubernetes.io/instance": "nullify"}
+	tests := []struct {
+		name    string
+		objects []namespaceObject
+		want    []string
+	}{
+		{name: "objects of the release", objects: []namespaceObject{
+			object("StatefulSet", "nullify-postgresql", "1", release, nil),
+			object("PersistentVolumeClaim", "data-nullify-postgresql-0", "2", release, nil),
+			object("Secret", "nullify-setup", "3", map[string]string{"app.kubernetes.io/managed-by": cliManager}, nil),
+			object("Secret", "sh.helm.release.v1.nullify.v3", "4", map[string]string{"owner": "helm", "name": "nullify"}, nil),
+			object("ConfigMap", "kube-root-ca.crt", "5", nil, nil),
+			object("Secret", "nullify-postgres", "6", nil, nil),
+			object("Job", "nullify-backup-1", "7", nil, nil, "8"),
+			object("CronJob", "nullify-backup", "8", release, nil),
+			object("Certificate", "nullify-temporal-ca", "9", release, nil),
+			object("Secret", "nullify-temporal-ca", "10", nil, map[string]string{"cert-manager.io/certificate-name": "nullify-temporal-ca"}),
+		}},
+		{name: "objects of another application", objects: []namespaceObject{
+			object("PersistentVolumeClaim", "data-billing-0", "1", map[string]string{"app.kubernetes.io/instance": "billing"}, nil),
+			object("Secret", "billing-db", "2", nil, nil),
+			object("Deployment", "billing", "3", nil, nil),
+			object("Job", "billing-migrate", "4", nil, nil, "3"),
+			object("Secret", "sh.helm.release.v1.billing.v1", "5", map[string]string{"owner": "helm", "name": "billing"}, nil),
+			object("Secret", "billing-tls", "6", nil, map[string]string{"cert-manager.io/certificate-name": "billing-tls"}),
+		}, want: []string{"PersistentVolumeClaim data-billing-0", "Secret billing-db", "Deployment billing", "Job billing-migrate", "Secret sh.helm.release.v1.billing.v1", "Secret billing-tls"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, foreignObjects(tt.objects, "nullify", []string{"nullify-postgres"}))
+		})
+	}
+}

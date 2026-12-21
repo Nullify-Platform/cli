@@ -62,22 +62,22 @@ func writeProfile(t *testing.T, profile string) string {
 
 func TestValuesInitProfiles(t *testing.T) {
 	type essentials struct {
-		Platform, AdminEmail, Tenant, SandboxRuntimeClass, PostgresMode, StoreMode string
-		AISecrets                                                                  map[string]string
-		ReferencedSecrets                                                          map[string]string
+		Platform, AdminEmail, Tenant, SandboxRuntimeClass, PostgresMode, StoreMode, BackupBucket string
+		AISecrets                                                                                map[string]string
+		ReferencedSecrets                                                                        map[string]string
 	}
 	tests := []struct {
 		profile string
 		want    essentials
 	}{
 		{profile: "minimal", want: essentials{
-			Platform: "onprem", AdminEmail: "admin@acme.example", Tenant: "GitHub-123", PostgresMode: "internal", StoreMode: "internal",
+			Platform: "onprem", AdminEmail: "admin@acme.example", Tenant: "GitHub-123", PostgresMode: "internal", StoreMode: "internal", BackupBucket: "nullify-backups",
 			AISecrets: map[string]string{"anthropic": "nullify-ai/anthropic-api-key", "fireworks": "nullify-ai/fireworks-api-key"},
 			ReferencedSecrets: map[string]string{"ai.providers[0].auth.apiKeySecret": "nullify-ai", "ai.providers[1].auth.apiKeySecret": "nullify-ai",
 				"github.existingSecret": "nullify-github-app", "identity.dex.connectorSecret": "nullify-dex-connectors"},
 		}},
 		{profile: "production", want: essentials{
-			Platform: "aks", AdminEmail: "admin@acme.example", Tenant: "GitHub-123", PostgresMode: "external", StoreMode: "external",
+			Platform: "aks", AdminEmail: "admin@acme.example", Tenant: "GitHub-123", PostgresMode: "external", StoreMode: "external", BackupBucket: "acme-nullify-backups",
 			AISecrets: map[string]string{"anthropic": "nullify-ai/anthropic-api-key", "fireworks": "nullify-ai/fireworks-api-key"},
 			ReferencedSecrets: map[string]string{"ai.providers[0].auth.apiKeySecret": "nullify-ai", "ai.providers[1].auth.apiKeySecret": "nullify-ai",
 				"github.existingSecret": "nullify-github-app", "identity.clientSecretSecret": "nullify-oidc",
@@ -85,7 +85,7 @@ func TestValuesInitProfiles(t *testing.T) {
 				"postgresql.external.existingSecret":            "nullify-postgres", "tls.secretName": "nullify-tls"},
 		}},
 		{profile: "airgapped", want: essentials{
-			Platform: "onprem", AdminEmail: "admin@acme.internal", Tenant: "GitHub-123", PostgresMode: "external", StoreMode: "external",
+			Platform: "onprem", AdminEmail: "admin@acme.internal", Tenant: "GitHub-123", PostgresMode: "external", StoreMode: "external", BackupBucket: "acme-backups",
 			AISecrets: map[string]string{"openai-compatible": "nullify-ai/gateway-api-key"},
 			ReferencedSecrets: map[string]string{"ai.providers[0].auth.apiKeySecret": "nullify-ai", "github.existingSecret": "nullify-github-app",
 				"identity.clientSecretSecret": "nullify-oidc", "objectStore.external.accessKey.existingSecret": "nullify-object-store",
@@ -112,7 +112,7 @@ func TestValuesInitProfiles(t *testing.T) {
 			}
 			got := essentials{
 				Platform: values.Platform, AdminEmail: values.Admin.Email, Tenant: values.tenantID(), SandboxRuntimeClass: values.Advanced.Jobs.Sandbox.RuntimeClassName,
-				PostgresMode: values.PostgreSQL.Mode, StoreMode: values.ObjectStore.Mode,
+				PostgresMode: values.PostgreSQL.Mode, StoreMode: values.ObjectStore.Mode, BackupBucket: values.Advanced.Backup.Bucket,
 				AISecrets: aiSecrets, ReferencedSecrets: nonEmpty(values.referencedSecrets()),
 			}
 			require.Equal(t, tt.want, got)

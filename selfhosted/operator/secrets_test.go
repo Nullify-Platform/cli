@@ -1,6 +1,8 @@
 package operator
 
 import (
+	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
@@ -379,6 +381,38 @@ func TestNeedsPatch(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, needsPatch(tt.secret, tt.added, "nullify"))
+		})
+	}
+}
+
+func TestInitSecretsCheckedMakesTheInstallKeysLast(t *testing.T) {
+	refused := fmt.Errorf("%w: data of install-b", ErrOtherInstallation)
+	existingKeys := response{match: "kubectl*get secret nullify-generated*", out: `{"metadata":{"name":"nullify-generated"},"data":{"install-id":"aW5zdGFsbC1h"}}`}
+	tests := []struct {
+		name        string
+		responses   []response
+		check       error
+		wantErr     error
+		wantCreated []string
+	}{
+		{name: "a refused check makes no install keys", check: refused, wantErr: ErrOtherInstallation,
+			wantCreated: []string{"created Secret nullify-minio"}},
+		{name: "an accepted check makes the install keys last",
+			wantCreated: []string{"created Secret nullify-minio", "created Secret nullify-generated"}},
+		{name: "install keys that exist need no check", responses: []response{existingKeys}, check: refused,
+			wantCreated: []string{"created Secret nullify-minio"}},
+	}
+	values, err := decodeValues(mustMap(t, `{"postgresql":{"mode":"external"},"objectStore":{"mode":"internal"},"observability":{"mode":"otlp"}}`))
+	require.NoError(t, err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeToolsWithInput(t, tt.responses)
+			k := testKube()
+
+			err := initSecretsChecked(t.Context(), k, values, func(context.Context) error { return tt.check })
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantCreated, regexp.MustCompile(`created Secret \S+`).FindAllString(k.stderr.(*bytes.Buffer).String(), -1))
 		})
 	}
 }

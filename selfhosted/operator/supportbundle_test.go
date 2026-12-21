@@ -178,3 +178,19 @@ func TestRedactValuesMasksEnvironmentVariableCredentials(t *testing.T) {
 `
 	require.Equal(t, want, string(redactValues(data)))
 }
+
+func TestRedactBundleValuesMasksCredentialsInText(t *testing.T) {
+	tests := []struct {
+		name, values, secret string
+	}{
+		{name: "a key that ends in PASS", values: `{"advanced":{"api":{"env":{"SMTP_PASS":"smtp-secret-1"}}}}`, secret: "smtp-secret-1"},
+		{name: "a camel case key that ends in Pass", values: `{"smtp":{"relayPass":"smtp-secret-2"}}`, secret: "smtp-secret-2"},
+		{name: "an environment variable in a command", values: `{"advanced":{"jobs":{"args":["PGPASSWORD=pg-secret-3 psql"]}}}`, secret: "pg-secret-3"},
+		{name: "a SQL password literal", values: `{"advanced":{"postgresql":{"initSQL":"ALTER ROLE app PASSWORD 'sql-secret-4'"}}}`, secret: "sql-secret-4"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.NotContains(t, string(redactBundleValues([]byte(tt.values))), tt.secret)
+		})
+	}
+}

@@ -24,6 +24,7 @@ var (
 	sigV4Signature   = regexp.MustCompile(`(?i)(\bSignature=)[0-9a-f]{16,}`)
 	loginPassword    = regexp.MustCompile(`(?i)(\blogin\b[^\r\n]*?\s-p(?:=|\s+))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s]+)`)
 	urlUserinfo      = regexp.MustCompile(`://[^/@\s]*@`)
+	slashedPassword  = regexp.MustCompile(`://[^\s"'/?#@:]*:[^\s"']*[/?#][^\s"']*@`)
 	knownToken       = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+|sk-(?:proj-)?[A-Za-z0-9_-]{16,}|AKIA[A-Z0-9]{16}|ASIA[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|glpat-[A-Za-z0-9_-]{20,}|fw_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{36}|AIza[0-9A-Za-z_-]{35}|whsec_[A-Za-z0-9]{24,}|pypi-[A-Za-z0-9_-]{50,}|hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_+-]+)\b`)
 	urlPattern       = regexp.MustCompile(`[a-z][a-z0-9+.-]*://[^\s<>"']+`)
 	cookieHeader     = regexp.MustCompile(`(?im)\b(?:cookie|set-cookie)\s*:\s*[^\r\n]+`)
@@ -147,6 +148,7 @@ func plain(text string) string {
 	text = jsonAuth.ReplaceAllString(text, "${1}"+`"`+replacement+`"`)
 	text = knownToken.ReplaceAllString(text, replacement)
 	return urlPattern.ReplaceAllStringFunc(text, func(raw string) string {
+		raw = slashedPassword.ReplaceAllString(raw, "://"+replacement+"@")
 		parsed, err := url.Parse(raw)
 		if err != nil {
 			return urlUserinfo.ReplaceAllString(raw, "://"+replacement+"@")

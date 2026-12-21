@@ -15,6 +15,9 @@ import (
 // disk: the chart directory itself, or the chart pulled from its archive or
 // OCI reference. The returned function removes a pulled copy.
 func chartScripts(ctx context.Context, k *kube, chart chartSource) (string, func(), error) {
+	if chart.fromCluster {
+		return "", nil, fmt.Errorf("%w: %s", ErrNoChart, scriptChartHint)
+	}
 	info, statErr := os.Stat(chart.ref)
 	if statErr == nil && info.IsDir() {
 		return chart.ref, func() {}, nil
@@ -43,6 +46,10 @@ func chartScripts(ctx context.Context, k *kube, chart chartSource) (string, func
 	}
 	return filepath.Join(dir, "nullify"), cleanup, nil
 }
+
+// scriptChartHint says where the CLI takes the operator scripts from.
+const scriptChartHint = "the operator scripts of the chart run on this machine with your kubeconfig, so the CLI takes them only from --chart or from the signed chart of the installed version, " +
+	"never from the chart that helm keeps in the cluster. Pass --chart with the chart archive or directory of the installed version, or --license with your licence file so that the CLI downloads the signed chart"
 
 // runChartScript runs one operator script of the chart against the selected
 // context. The scripts call kubectl and helm without a context flag, so they

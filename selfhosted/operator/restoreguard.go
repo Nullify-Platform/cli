@@ -119,6 +119,8 @@ type restoreTargetState struct {
 	rehearsal bool
 	// replaceInstallation is the installation that the operator typed.
 	replaceInstallation string
+	// install is a new install that makes new install keys, not a restore.
+	install bool
 }
 
 // checkContent refuses to replace the data of another installation. A release
@@ -148,6 +150,12 @@ func (s restoreTargetState) checkContent(contents []databaseContent) error {
 	}
 
 	what := fmt.Sprintf("installation %s has data in database %s", owner, strings.Join(used, ", "))
+	if s.install {
+		return fmt.Errorf("%w: %s. The install would make new install keys, which cannot read the credentials that this data holds. "+
+			"To install that installation again, put its keys back first with nullify selfhosted restore --from <backup> --secrets-only, then run the same command again. "+
+			"To keep that installation, give this install other databases in postgresql.external. "+
+			"To install over that data and lose the credentials that it holds, stop that installation and add --replace-installation %s. Nothing changed in the databases, and the install keys were not made", ErrOtherInstallation, what, owner)
+	}
 	if s.rehearsal {
 		return fmt.Errorf("%w: %s. A rehearsal needs empty databases on another server: change postgresql.external in the values file of -f. Nothing changed", ErrOtherInstallation, what)
 	}
@@ -181,16 +189,57 @@ func checkRestoreDatabases(ctx context.Context, k *kube, values *chartValues, o 
 		state.installID = strings.TrimSpace(string(data["install-id"]))
 	}
 
+	contents, err := targetContents(ctx, box, values, installed, restoreSessions, "Nothing changed")
+	if err != nil {
+		return err
+	}
+	return state.checkContent(contents)
+}
+
+// checkInstallDatabases asks the external database servers of a release
+// that has no install keys yet whether another installation has data there.
+// New install keys cannot read the credentials that such data holds. Before
+// a bootstrap Job makes the roles, no role of the release can sign in: the
+// check then does not run, and a warning says so.
+func checkInstallDatabases(ctx context.Context, k *kube, values *chartValues, installArgs []string, bootstrap bool, replaceInstallation string) error {
+	if !values.UsesExternalPostgres() {
+		return nil
+	}
+	if bootstrap || values.PostgreSQL.External.Bootstrap.MasterSecret != "" {
+		_, _ = fmt.Fprintf(k.stderr, "WARNING: the CLI cannot ask the databases on %s whether another installation has data there, because the bootstrap Job makes the roles of the release during the install. "+
+			"New install keys cannot read the credentials that the data of another installation holds: if these databases hold such data, stop and put the keys of that installation back first with nullify selfhosted restore --from <backup> --secrets-only\n",
+			firstNonEmpty(values.facts.PostgresHost, "the PostgreSQL server"))
+		return nil
+	}
+
+	box, remove, err := restoreCheckPod(ctx, k, values, false, installArgs, nil)
+	if err != nil {
+		return fmt.Errorf("%w. The install asks the databases first whether another installation has data there. Nothing changed in the databases, and the install keys were not made", err)
+	}
+	defer remove()
+	box.tokenAuth = values.facts.ReadonlyPostgres.TokenAuth
+
+	contents, err := targetContents(ctx, box, values, false, installSessions, "Nothing changed in the databases, and the install keys were not made")
+	if err != nil {
+		return err
+	}
+	return restoreTargetState{install: true, replaceInstallation: replaceInstallation}.checkContent(contents)
+}
+
+// targetContents reads what the target databases of the release hold. For a
+// release that is not installed it reads only the databases that exist, and
+// refuses when the roles of the release have sessions on them.
+func targetContents(ctx context.Context, box *toolbox, values *chartValues, installed bool, action, state string) ([]databaseContent, error) {
 	var contents []databaseContent
 	for _, server := range databaseServers(values) {
 		host := firstNonEmpty(server.host, values.facts.PostgresHost)
 		if !installed {
 			sessions, err := box.serverQuery(ctx, values, server, "postgres", targetSessionsSQL)
 			if err != nil {
-				return fmt.Errorf("read the sessions of the databases on %s: %w", host, err)
+				return nil, fmt.Errorf("read the sessions of the databases on %s: %w", host, err)
 			}
 			if sessions != "" {
-				return otherSessionsError(host, sessions, "Nothing changed")
+				return nil, otherSessionsError(host, sessions, action, state)
 			}
 		}
 
@@ -198,23 +247,23 @@ func checkRestoreDatabases(ctx context.Context, k *kube, values *chartValues, o 
 		if !installed {
 			out, err := box.serverQuery(ctx, values, server, "postgres", presentDatabasesSQL)
 			if err != nil {
-				return fmt.Errorf("list the databases on %s: %w", host, err)
+				return nil, fmt.Errorf("list the databases on %s: %w", host, err)
 			}
 			present = strings.Fields(out)
 		}
 		for _, database := range present {
 			out, err := box.serverQuery(ctx, values, server, database, databaseContentSQL)
 			if err != nil {
-				return fmt.Errorf("read what database %s on %s holds: %w", database, host, err)
+				return nil, fmt.Errorf("read what database %s on %s holds: %w", database, host, err)
 			}
 			content := databaseContent{host: host, database: database}
 			if content.tables, content.installIDs, err = parseDatabaseContent(out); err != nil {
-				return fmt.Errorf("database %s on %s: %w", database, host, err)
+				return nil, fmt.Errorf("database %s on %s: %w", database, host, err)
 			}
 			contents = append(contents, content)
 		}
 	}
-	return state.checkContent(contents)
+	return contents, nil
 }
 
 // savedSecretData returns the decoded data of a Secret of the backup, which a
@@ -234,11 +283,22 @@ func savedSecretData(secrets []savedSecret, secretName string) map[string][]byte
 	return data
 }
 
-func otherSessionsError(host, sessions, state string) error {
-	return fmt.Errorf("%w: these sessions are open on %s: %s. A restore would delete the data of a running installation. "+
+// replaceInstallationUsage is the help of --replace-installation of install
+// and setup.
+const replaceInstallationUsage = "install over the data that another installation has in the target databases, with new install keys that cannot read the credentials in it: the install id or the server that the refusal names"
+
+// restoreSessions and installSessions say what a session of another
+// installation puts at risk.
+const (
+	restoreSessions = "A restore would delete the data of a running installation"
+	installSessions = "An install would make new install keys for the data of a running installation"
+)
+
+func otherSessionsError(host, sessions, action, state string) error {
+	return fmt.Errorf("%w: these sessions are open on %s: %s. %s. "+
 		"Stop that installation, then run the same command again. A workload that was killed can leave a session until its query ends: when you know that no installation is connected, "+
 		"end the session as an administrator of the server with SELECT pg_terminate_backend(<pid>). No flag skips this. %s",
-		ErrOtherInstallation, host, strings.ReplaceAll(sessions, "\n", ", "), state)
+		ErrOtherInstallation, host, strings.ReplaceAll(sessions, "\n", ", "), action, state)
 }
 
 // checkNoForeignSessions waits until the sessions of the stopped workloads
@@ -270,7 +330,7 @@ func checkNoForeignSessions(ctx context.Context, k *kube, values *chartValues) e
 				break
 			}
 			if time.Now().After(deadline) {
-				return otherSessionsError(host, sessions, "The databases are unchanged")
+				return otherSessionsError(host, sessions, restoreSessions, "The databases are unchanged")
 			}
 			if err := sleep(ctx, pollInterval); err != nil {
 				return err
@@ -282,8 +342,12 @@ func checkNoForeignSessions(ctx context.Context, k *kube, values *chartValues) e
 
 // serverQuery runs a query of the guard on one server and returns its rows.
 func (t *toolbox) serverQuery(ctx context.Context, values *chartValues, server databaseServer, database, query string) (string, error) {
-	command := []string{"psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-v", "databases=" + strings.Join(server.databases, ","),
-		"-v", "roles=" + strings.Join(writingRoles(values), ","), "--dbname=" + database}
+	psql := []string{"psql"}
+	if t.tokenAuth {
+		psql = []string{"/usr/local/bin/schema-runner", "--psql"}
+	}
+	command := append(psql, "-XAtq", "-v", "ON_ERROR_STOP=1", "-v", "databases="+strings.Join(server.databases, ","),
+		"-v", "roles="+strings.Join(writingRoles(values), ","), "--dbname="+database)
 	if server.host != "" {
 		command = append(command, "--host="+server.host)
 	}

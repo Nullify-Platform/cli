@@ -167,7 +167,8 @@ func TestCommandsTestTheSandboxes(t *testing.T) {
 	install := []string{"install", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml", "--skip-preflight"}
 	running := []response{{match: "helm*list*", out: installed}}
 	fresh := []response{{match: "helm*list*", out: "[]", next: installed},
-		{match: "helm*--dry-run=client*", out: strings.Replace(plannedExternal, `"values":{`, `"values":{"advanced":{"networkPolicy":{"enabled":true}},`, 1)}}
+		{match: "helm*--dry-run=client*", out: strings.Replace(plannedExternal, `"values":{`, `"values":{"advanced":{"networkPolicy":{"enabled":true}},`, 1)},
+		{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))}}
 	tests := []struct {
 		name      string
 		args      []string
@@ -256,6 +257,7 @@ func TestCtrlCStopsTheSandboxTest(t *testing.T) {
 			log := fakeTools(t, append([]response{
 				{match: "helm*list*", out: "[]", next: installed},
 				{match: "helm*--dry-run=client*", out: strings.Replace(plannedExternal, `"values":{`, `"values":{"advanced":{"networkPolicy":{"enabled":true}},`, 1)},
+				{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))},
 				{match: "kubectl*wait --for=jsonpath=*", exit: 1, stderr: "error: timed out waiting for the condition on pods/nullify-sandbox-probe"},
 				{match: "kubectl*get pod nullify-sandbox-probe-*", out: "Running"},
 				{match: "kubectl*get pods --field-selector*", out: `{"items":[{"status":{"phase":"Running"}}]}`},

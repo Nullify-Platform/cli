@@ -757,14 +757,30 @@ func planSecretsInit(ctx context.Context, k *kube, values *chartValues, pending 
 // the keys an owned Secret lacks and keeps every key that exists. It checks
 // the Secrets that the values name and fails when one lacks a key.
 func initSecrets(ctx context.Context, k *kube, values *chartValues) error {
+	return initSecretsChecked(ctx, k, values, nil)
+}
+
+// initSecretsChecked is initSecrets for a new install. It makes the install
+// keys Secret last, and only after newKeys accepts the new keys. newKeys may
+// be nil.
+func initSecretsChecked(ctx context.Context, k *kube, values *chartValues, newKeys func(context.Context) error) error {
 	changes, incomplete, err := planSecretsInit(ctx, k, values, nil)
 	if err != nil {
 		return err
 	}
+	isKeys := func(change secretChange) bool {
+		return change.plan.owned && change.plan.name == name(k.release, "generated")
+	}
+	changes = append(slices.DeleteFunc(slices.Clone(changes), isKeys), slices.DeleteFunc(changes, func(change secretChange) bool { return !isKeys(change) })...)
 
 	for _, change := range changes {
 		switch {
 		case !change.found:
+			if newKeys != nil && isKeys(change) {
+				if err := newKeys(ctx); err != nil {
+					return err
+				}
+			}
 			if err := createSecret(ctx, k, change.plan, change.added); err != nil {
 				return err
 			}
