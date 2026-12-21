@@ -191,7 +191,7 @@ func (g Guest) hostInfo() agentwire.HostInfo {
 // RunGuest starts the session of a sandbox guest and reports it over the
 // guest's agent link. It reads no host token, login or model key: the
 // session relay adds every credential. It returns once the session ended
-// and Nullify has every event, request and cancel of it, so the daemon
+// and Nullify has every event and cancel of it, so the daemon
 // exits and the guest status route reports the exit. It returns when ctx
 // ends too.
 func (s *Server) RunGuest(ctx context.Context, g Guest, cdp agentlink.CDPLauncher) error {
@@ -241,8 +241,8 @@ func (s *Server) RunGuest(ctx context.Context, g Guest, cdp agentlink.CDPLaunche
 }
 
 // guestEnded reports whether the session of a guest ended and Nullify has
-// every event, request and cancel of it. A session that Nullify refused
-// ends with ErrGuestDenied.
+// every event and cancel of it, as LinkHost.Sessions decides. A session
+// that Nullify refused ends with ErrGuestDenied.
 func guestEnded(sess *managedSession) (bool, error) {
 	info := sess.journal.Info()
 	if info.LinkDenied != "" {
@@ -251,13 +251,6 @@ func guestEnded(sess *managedSession) (bool, error) {
 	if isActiveStatus(info.Status) || sess.acp == nil {
 		return false, nil
 	}
-	if info.LinkAcked.Seq < int64(sess.acp.Info().LastSeq) || len(info.OutboundCancels) > 0 {
-		return false, nil
-	}
-	for _, r := range info.Requests {
-		if !r.LinkAcked {
-			return false, nil
-		}
-	}
-	return true, nil
+	reported := info.LinkAcked.Seq >= int64(sess.acp.Info().LastSeq) && len(info.OutboundCancels) == 0
+	return reported, nil
 }
