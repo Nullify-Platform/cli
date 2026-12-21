@@ -106,6 +106,7 @@ func TestReviewRoundShapesAreMasked(t *testing.T) {
 		{"url password with a slash and an at sign", "postgres://nullify:a@b/" + canary + "@db.example.test/nullify", canary},
 		{"url password of digits and a slash", "postgres://admin:2024/" + canary + "@db.example.test:5432/app", canary},
 		{"url password of digits and a question mark", "postgres://admin:12345?" + canary + "@db.example.test/app", canary},
+		{"url of a short host name with a port and an at sign in the path", "GET http://nullify-api:8080/v1/users/" + canary + "@example.test", canary},
 		{"npmrc auth token", "//registry.npmjs.org/:_authToken=" + canary, canary},
 		{"camel auth token", "authToken=" + canary, canary},
 		{"camel api token", "apiToken: " + canary, canary},
@@ -195,6 +196,15 @@ func TestURLsWithoutPasswordsAreKept(t *testing.T) {
 		"GET https://api.example.test:8443/v1/users/alice@example.test",
 		"pull oci://registry.example.test:5000/charts/nullify@sha256:0123abcd",
 		"GET http://[::1]:8080/a@b",
+	} {
+		require.Equal(t, text, Text(text))
+	}
+}
+
+func TestURLsWithADottedUserAndADigitPasswordReadAsAHostAndPort(t *testing.T) {
+	for _, text := range []string{
+		"dial postgres://first.last:2024/kept@db.example.test/app",
+		"dial postgres://svc.user:5432?kept@db.example.test/app",
 	} {
 		require.Equal(t, text, Text(text))
 	}

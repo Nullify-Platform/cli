@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -219,8 +218,8 @@ func checkRestoreDatabases(ctx context.Context, k *kube, values *chartValues, o 
 // of the Secret that postgresql.external.bootstrap.masterSecret names, to the
 // database of postgresql.external.bootstrap.database. When that Secret is
 // missing or has no password, the roles of the release sign in, as on a
-// release that has them already. When they cannot sign in either, the check
-// does not run, and a warning says so.
+// release that has them already. When they cannot sign in either, the install
+// stops and says how to give the master user again.
 func checkInstallDatabases(ctx context.Context, k *kube, values *chartValues, installArgs []string, master *postgresBootstrap, replaceInstallation string) error {
 	if !values.UsesExternalPostgres() {
 		return nil
@@ -242,29 +241,17 @@ func checkInstallDatabases(ctx context.Context, k *kube, values *chartValues, in
 	box.master = master
 
 	contents, err := targetContents(ctx, box, values, false, installSessions, "Nothing changed in the databases, and the install keys were not made")
-	if missingMaster != "" && errors.As(err, new(signInError)) && errors.Is(err, psqlCannotConnect) {
-		_, _ = fmt.Fprintf(k.stderr, "WARNING: the CLI cannot ask the databases on %s whether another installation has data there: Secret %s %s, and the roles of the release cannot sign in yet (%v). "+
-			"New install keys cannot read the credentials that the data of another installation holds: if these databases hold such data, stop and put the keys of that installation back first with nullify selfhosted restore --from <backup> --secrets-only\n",
-			firstNonEmpty(values.facts.PostgresHost, "the PostgreSQL server"), values.PostgreSQL.External.Bootstrap.MasterSecret, missingMaster, err)
-		return nil
+	if missingMaster != "" && err != nil {
+		secret := values.PostgreSQL.External.Bootstrap.MasterSecret
+		return fmt.Errorf("%w. Secret %s, which postgresql.external.bootstrap.masterSecret names, %s, so the install asked the databases as the roles of the release, which the bootstrap Job has not made yet. "+
+			"Make Secret %s again with the keys username and password of the master user, or run nullify selfhosted setup with --postgres-master-password or postgresql.external.bootstrap.masterPasswordSecretArn. Nothing changed in the databases, and the install keys were not made",
+			err, secret, missingMaster, secret)
 	}
 	if err != nil {
 		return err
 	}
 	return restoreTargetState{install: true, replaceInstallation: replaceInstallation}.checkContent(contents)
 }
-
-// psqlCannotConnect is the exit status of psql when it cannot sign in to the
-// server, for example because the role does not exist.
-const psqlCannotConnect = exitCode(2)
-
-// signInError is the error of the first query on a database server, which
-// fails when the role cannot sign in.
-type signInError struct{ err error }
-
-func (e signInError) Error() string { return e.err.Error() }
-
-func (e signInError) Unwrap() error { return e.err }
 
 // targetContents reads what the target databases of the release hold. For a
 // release that is not installed it reads only the databases that exist, and
@@ -284,7 +271,7 @@ func targetContents(ctx context.Context, box *toolbox, values *chartValues, inst
 			}
 			sessions, err := box.serverQuery(ctx, values, server, serverDatabase, sessionsSQL)
 			if err != nil {
-				return nil, signInError{fmt.Errorf("read the sessions of the databases on %s: %w", host, err)}
+				return nil, fmt.Errorf("read the sessions of the databases on %s: %w", host, err)
 			}
 			if sessions != "" {
 				return nil, otherSessionsError(host, sessions, action, state)

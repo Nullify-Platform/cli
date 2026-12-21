@@ -287,9 +287,9 @@ func TestCheckSignatureNamespaces(t *testing.T) {
 			status: statusPass, text: "nullify-jobs (the chart labels it)"},
 		{name: "no access", responses: []response{{match: "kubectl *", exit: 1}}, status: statusWarn, text: "could not read namespace nullify"},
 		{name: "release namespace that the install makes", fresh: true, responses: []response{{match: "kubectl *get namespace nullify-jobs *", out: labelled}},
-			status: statusPass, text: "nullify (the install makes and labels it)"},
+			status: statusPass, text: "nullify (the install labels it)"},
 		{name: "release namespace of the operator before the install", fresh: true, responses: []response{{match: "kubectl *get namespace nullify *", out: unlabelled}},
-			status: statusFail, text: "label namespace nullify policy.sigstore.dev/include=true"},
+			status: statusPass, text: "nullify (the install labels it)"},
 		{name: "release namespace that leaves out the check", fresh: true, responses: []response{{match: "kubectl *get namespace nullify *", out: `{"metadata":{"labels":{"policy.sigstore.dev/include":"false"}}}`}},
 			status: statusFail, text: "policy.sigstore.dev/include=true --overwrite"},
 	} {
@@ -322,7 +322,7 @@ func TestLabelReleaseNamespace(t *testing.T) {
 	}{
 		{name: "a namespace without the label", mode: "policyController", namespace: `{"metadata":{"labels":{}}}`,
 			wantCalls:  []string{get, "kubectl --context prod label namespace nullify policy.sigstore.dev/include=true"},
-			wantStderr: "labelled namespace nullify with policy.sigstore.dev/include=true"},
+			wantStderr: "nullify selfhosted: labelled namespace nullify with policy.sigstore.dev/include=true, so that Sigstore policy-controller checks the images of its Pods\n"},
 		{name: "a namespace with the label", mode: "policyController", namespace: `{"metadata":{"labels":{"policy.sigstore.dev/include":"true"}}}`,
 			wantCalls: []string{get}},
 		{name: "a namespace that leaves out the check", mode: "policyController", namespace: `{"metadata":{"labels":{"policy.sigstore.dev/include":"false"}}}`,
@@ -339,7 +339,7 @@ func TestLabelReleaseNamespace(t *testing.T) {
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.wantCalls, loggedCalls(t, calls))
-			require.Contains(t, k.stderr.(*bytes.Buffer).String(), tt.wantStderr)
+			require.Equal(t, tt.wantStderr, k.stderr.(*bytes.Buffer).String())
 		})
 	}
 }

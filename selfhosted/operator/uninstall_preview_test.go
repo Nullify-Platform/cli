@@ -116,17 +116,35 @@ func TestForeignObjectsOfTheReleaseNamespace(t *testing.T) {
 // TestUninstallStopsWhenTheWorkloadsDoNotStop keeps the release when its
 // workloads do not stop, and says how to start the stopped ones again.
 func TestUninstallStopsWhenTheWorkloadsDoNotStop(t *testing.T) {
-	testHome(t)
-	calls := fakeTools(t, []response{
-		{match: "helm*list*", out: `[{"name":"nullify"}]`},
-		{match: "helm*get values*", out: `{}`},
-		{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
-		{match: "kubectl*get deployments*", exit: 1, stderr: "Forbidden"},
-	})
+	const nodes = `{"items":[{"metadata":{"name":"lost-1"},"status":{"conditions":[{"type":"Ready","status":"Unknown"}]}}]}`
+	tests := []struct {
+		name string
+		pods string
+		want string
+	}{
+		{name: "a Pod that keeps running", pods: `{"items":[{"metadata":{"name":"nullify-api-0"},"spec":{"nodeName":"lost-1"}}]}`,
+			want: "still run: nullify-api-0"},
+		{name: "a Pod in Terminating on a lost node", pods: `{"items":[{"metadata":{"name":"nullify-api-0","deletionTimestamp":"2026-12-21T01:00:00Z"},"spec":{"nodeName":"lost-1"}}]}`,
+			want: "delete pod nullify-api-0 --grace-period=0 --force"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			calls := fakeTools(t, []response{
+				{match: "helm*list*", out: `[{"name":"nullify"}]`},
+				{match: "helm*get values*", out: `{}`},
+				{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
+				{match: "kubectl*get deployments*", out: `{"items":[{"metadata":{"name":"nullify-api"},"spec":{"replicas":0}}]}`},
+				{match: "kubectl*get pods*", out: tt.pods},
+				{match: "kubectl*get nodes*", out: nodes},
+			})
 
-	_, _, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c", "--confirm-release", "nullify", "--apply")
+			_, _, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c", "--confirm-release", "nullify", "--timeout", "1s", "--apply")
 
-	require.ErrorIs(t, err, ErrCommand)
-	require.ErrorContains(t, err, "nullify selfhosted maintenance off --apply starts them again")
-	require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), " uninstall nullify")
+			require.ErrorIs(t, err, ErrTimeout)
+			require.ErrorContains(t, err, tt.want)
+			require.ErrorContains(t, err, "nullify selfhosted maintenance off --apply starts them again")
+			require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), " uninstall nullify")
+		})
+	}
 }

@@ -73,6 +73,14 @@ func SensitiveKey(key string) bool {
 }
 
 // Text preserves narration while masking structured and labelled credentials.
+//
+// In a URL, an unencoded /, ? or # in the password makes the user and password
+// look like a host and a path. Text masks such user information unless the
+// part before the colon has a dot or is an IPv6 address and the part after
+// it is a port, as in https://api.example.test:8443/users/alice@example.test.
+// Thus a short host name with a port and an @ in the path is masked, and the
+// user information is kept when the user name has a dot and the password
+// starts with one to five digits and then a /, ? or #.
 func Text(text string) string {
 	var value any
 	if decode(text, &value) {

@@ -61,7 +61,7 @@ const policyIncludeLabel = "policy.sigstore.dev/include"
 // namespace of the release has the label that makes policy-controller check
 // its images: the release namespace, the Job namespace and the recipe sandbox
 // namespace. The chart labels only the namespaces that it makes, and install
-// and setup label the release namespace when they make it.
+// and setup label the release namespace unless its label is false.
 // It passes only when every namespace is covered.
 func checkSignatureNamespaces(ctx context.Context, k *kube, values *chartValues, installed bool, r *report) {
 	const check = "image signatures"
@@ -103,11 +103,11 @@ func checkSignatureNamespaces(ctx context.Context, k *kube, values *chartValues,
 			covered = append(covered, ns.name)
 		case ns.chartMakes && (!found || labels["app.kubernetes.io/instance"] == k.release):
 			covered = append(covered, ns.name+" (the chart labels it)")
-		case ns.name == k.namespace && !installed && !found:
-			covered = append(covered, ns.name+" (the install makes and labels it)")
 		case labels[policyIncludeLabel] == "false":
 			problems = append(problems, "namespace "+ns.name+" has the label "+policyIncludeLabel+"=false")
 			fixes = append(fixes, fmt.Sprintf("when the images of %s must be checked: kubectl%s label namespace %s %s=true --overwrite", ns.name, k.clusterFlags("--context"), ns.name, policyIncludeLabel))
+		case ns.name == k.namespace && !installed:
+			covered = append(covered, ns.name+" (the install labels it)")
 		case !found:
 			problems = append(problems, "namespace "+ns.name+" does not exist")
 			fixes = append(fixes, fmt.Sprintf("kubectl%s create namespace %s && kubectl%s label namespace %s %s=true", k.clusterFlags("--context"), ns.name, k.clusterFlags("--context"), ns.name, policyIncludeLabel))

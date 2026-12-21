@@ -400,35 +400,40 @@ func TestInstallRefusesTheDatabasesOfAnotherInstallation(t *testing.T) {
 	}
 }
 
-// TestInstallWarnsWhenNoRoleCanAskTheDatabases warns, and does not stop the
-// install, only when the master Secret is gone and psql cannot sign in as the
-// roles of the release, which the bootstrap Job makes during the install. The
-// fake helm then lists no release after the install, so the install that went
-// on stops with ErrReleaseMissing.
-func TestInstallWarnsWhenNoRoleCanAskTheDatabases(t *testing.T) {
+// TestInstallStopsWhenNoRoleCanAskTheDatabases stops the install, and says
+// how to give the master user again, when the master Secret is gone and the
+// roles of the release cannot sign in yet.
+func TestInstallStopsWhenNoRoleCanAskTheDatabases(t *testing.T) {
 	withBootstrap := strings.Replace(plannedRestore, `"postgresql":{"mode":"external"}`, `"postgresql":{"mode":"external","external":{"bootstrap":{"masterSecret":"pg-master"}}}`, 1)
+	tokenAuth := strings.Replace(withBootstrap, `\"postgresHost\":\"db.test\"`, `\"postgresHost\":\"db.test\",\"readonlyPostgres\":{\"tokenAuth\":true}`, 1)
 	tests := []struct {
 		name       string
-		exit       int
-		wantErr    error
-		wantStderr string
+		planned    string
+		secret     string
+		psql       string
+		wantSecret string
 	}{
-		{name: "psql cannot sign in", exit: 2, wantErr: ErrReleaseMissing, wantStderr: "Secret pg-master does not exist, and the roles of the release cannot sign in yet"},
-		{name: "psql fails after it signs in", exit: 1, wantErr: ErrCommand, wantStderr: ""},
+		{name: "token sign-in, Secret gone", planned: tokenAuth, psql: "kubectl*exec */schema-runner --psql *--dbname=postgres",
+			wantSecret: "Secret pg-master, which postgresql.external.bootstrap.masterSecret names, does not exist"},
+		{name: "password sign-in, Secret without a password", planned: withBootstrap, secret: `{"data":{"username":"YWRtaW4="}}`, psql: "kubectl*exec * psql *--dbname=postgres",
+			wantSecret: "Secret pg-master, which postgresql.external.bootstrap.masterSecret names, has no key password"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			testHome(t)
-			fakeTools(t, []response{
+			calls := fakeTools(t, []response{
 				{match: "helm*list*", out: "[]"},
-				{match: "helm*--dry-run=client*", out: withBootstrap},
-				{match: "kubectl*exec * --dbname=postgres", exit: tt.exit},
+				{match: "helm*--dry-run=client*", out: tt.planned},
+				{match: "kubectl*get secret pg-master *", out: tt.secret},
+				{match: tt.psql, exit: 1},
 			})
 
-			_, stderr, err := runSelfhosted(t, Options{}, "--kube-context", "prod", "install", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml", "--skip-preflight")
+			_, _, err := runSelfhosted(t, Options{}, "--kube-context", "prod", "install", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml", "--skip-preflight")
 
-			require.ErrorIs(t, err, tt.wantErr)
-			require.Contains(t, stderr, tt.wantStderr)
+			require.ErrorIs(t, err, ErrCommand)
+			require.ErrorContains(t, err, tt.wantSecret)
+			require.ErrorContains(t, err, "--postgres-master-password")
+			require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), "upgrade --install nullify /chart --values /tmp/values.yaml --timeout")
 		})
 	}
 }

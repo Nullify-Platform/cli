@@ -550,19 +550,12 @@ func waitPodsGone(ctx context.Context, k *kube, selector string, limit time.Dura
 			return nil
 		}
 		if !time.Now().Before(deadline) {
-			var names, stuck []string
+			var names []string
 			for _, p := range pods.Items {
 				names = append(names, p.Metadata.Name)
-				if p.Metadata.DeletionTimestamp != nil {
-					stuck = append(stuck, p.Metadata.Name)
-				}
 			}
 			err := fmt.Errorf("%w: %w: Pods of namespace %s still run: %s", ErrWritersRunning, ErrTimeout, k.namespace, strings.Join(names, ", "))
-			if len(stuck) > 0 {
-				err = fmt.Errorf("%w. Kubernetes is deleting %s; a Pod on a node that is lost stays in Terminating. When its node is lost, delete it by force: %s",
-					err, strings.Join(stuck, ", "), k.kubectlHint("delete pod "+strings.Join(stuck, " ")+" --grace-period=0 --force"))
-			}
-			return err
+			return podsOnLostNodes(ctx, k, pods.Items, err)
 		}
 		if err := sleep(ctx, pollInterval); err != nil {
 			return err
@@ -660,4 +653,39 @@ func (k *kube) patch(ctx context.Context, object string, annotations, spec map[s
 	}
 	_, err = k.kubectlIn(ctx, "patch", object, "--type=merge", "--patch", string(data))
 	return err
+}
+
+// podsOnLostNodes adds to err the Pods that Kubernetes deletes on a node that
+// is not Ready or is gone. Such a Pod stays in Terminating until an operator
+// deletes it by force.
+func podsOnLostNodes(ctx context.Context, k *kube, pods []pod, err error) error {
+	var terminating []pod
+	for _, p := range pods {
+		if p.Metadata.DeletionTimestamp != nil {
+			terminating = append(terminating, p)
+		}
+	}
+	if len(terminating) == 0 {
+		return err
+	}
+
+	var nodes nodeList
+	if readErr := k.getJSON(ctx, &nodes, "nodes"); readErr != nil {
+		return fmt.Errorf("%w. Pods are in Terminating, and the CLI could not read the nodes to find Pods on a lost node: %w", err, readErr)
+	}
+	ready := map[string]bool{}
+	for _, n := range nodes.Items {
+		ready[n.Metadata.Name] = n.ready()
+	}
+	var lost []string
+	for _, p := range terminating {
+		if !ready[p.Spec.NodeName] {
+			lost = append(lost, p.Metadata.Name)
+		}
+	}
+	if len(lost) == 0 {
+		return err
+	}
+	return fmt.Errorf("%w. %s %s in Terminating on a node that is not Ready or is gone. When the node is lost, delete %s by force: %s",
+		err, strings.Join(lost, ", "), plural(len(lost), "is", "are"), plural(len(lost), "it", "them"), k.kubectlHint("delete pod "+strings.Join(lost, " ")+" --grace-period=0 --force"))
 }
