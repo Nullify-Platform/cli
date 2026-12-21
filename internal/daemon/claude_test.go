@@ -276,24 +276,62 @@ func TestClaudeObserverRequests(t *testing.T) {
 	}
 }
 
-func TestClaudeApprovalCarriesTheFullToolInput(t *testing.T) {
+// askStep sends a channel permission request with preview and an optional
+// tool use id.
+func askStep(tool, preview, toolUseID string) observerStep {
+	return func(_ *testing.T, o *claudeObserver, _ *fakeReport) {
+		o.permission(claudePermission{RequestID: "r1", ToolName: tool, Description: "use a tool", InputPreview: preview, ToolUseID: toolUseID})
+	}
+}
+
+func TestClaudeApprovalCarriesTheInputOfItsOwnCall(t *testing.T) {
 	const bashPreToolUse = 3
-	huge := `{"tool_name":"Write","tool_use_id":"toolu_w","tool_input":{"file_path":"/work/w1/big.txt","content":"` + strings.Repeat("x", approvalMaxBytes) + `"}}`
+	recorded := `{"command":"sleep 20; touch p1.txt","description":"Sleep 20 seconds, then create p1.txt"}`
+	huge := `{"command":"` + strings.Repeat("x", approvalMaxBytes) + `"}`
+	all := []string{agentlink.OptionAllowOnce, agentlink.OptionAllowAlways, agentlink.OptionRejectOnce, agentlink.OptionRejectAlways}
+	deny := []string{agentlink.OptionRejectOnce, agentlink.OptionRejectAlways}
+	previewNote := "\nThis request shows a preview of the tool input only, so it offers only Deny. Answer at the terminal of the session to allow it."
 	tests := []struct {
-		name         string
-		steps        []observerStep
-		wantInput    string
-		wantQuestion string
+		name            string
+		steps           []observerStep
+		wantInput       string
+		wantPreviewOnly bool
+		wantOptions     []string
+		wantNote        string
 	}{
-		{name: "the recorded Bash call of claude-code 2.1.330", steps: []observerStep{recordedStep(bashPreToolUse), permStep("r1", "Bash")},
-			wantInput:    `{"command":"sleep 20; touch p1.txt","description":"Sleep 20 seconds, then create p1.txt"}`,
-			wantQuestion: "run a command\ntouch p1.txt"},
-		{name: "an input over the limit is left out and the question says so", steps: []observerStep{hookStep("PreToolUse", huge), permStep("r1", "Write")},
-			wantQuestion: "run a command\ntouch p1.txt\nThe tool input is 1048621 bytes, over the 1048576 byte limit of an approval, so this request leaves it out. Answer at the terminal of the session to see it."},
-		{name: "a request with no PreToolUse says it shows the preview only", steps: []observerStep{permStep("r1", "Bash")},
-			wantQuestion: "run a command\ntouch p1.txt\nClaude Code did not report the full tool input before it asked, so this request shows its preview only. Answer at the terminal of the session to see it."},
-		{name: "a call of another tool is not used", steps: []observerStep{hookStep("PreToolUse", `{"tool_name":"Read","tool_use_id":"toolu_r","tool_input":{"file_path":"/etc/hosts"}}`), permStep("r1", "Bash")},
-			wantQuestion: "run a command\ntouch p1.txt\nClaude Code did not report the full tool input before it asked, so this request shows its preview only. Answer at the terminal of the session to see it."},
+		{name: "the recorded Bash call of claude-code 2.1.330", steps: []observerStep{recordedStep(bashPreToolUse), askStep("Bash", recorded, "")},
+			wantInput: recorded, wantOptions: all},
+		{name: "a preview that Claude Code cut", steps: []observerStep{recordedStep(bashPreToolUse), askStep("Bash", `{"command":"sleep 20; touch p1…`, "")},
+			wantInput: recorded, wantOptions: all},
+		{name: "two calls of one tool at once take their own input", steps: []observerStep{
+			hookStep("PreToolUse", `{"tool_name":"Read","tool_use_id":"toolu_a","tool_input":{"file_path":"/work/a"}}`),
+			hookStep("PreToolUse", `{"tool_name":"Read","tool_use_id":"toolu_b","tool_input":{"file_path":"/work/secret"}}`),
+			askStep("Read", `{"file_path":"/work/secret"}`, "")},
+			wantInput: `{"file_path":"/work/secret"}`, wantOptions: all},
+		{name: "a tool use id takes that call", steps: []observerStep{
+			hookStep("PreToolUse", `{"tool_name":"Read","tool_use_id":"toolu_a","tool_input":{"file_path":"/work/a"}}`),
+			hookStep("PreToolUse", `{"tool_name":"Read","tool_use_id":"toolu_b","tool_input":{"file_path":"/work/b"}}`),
+			askStep("Read", `{"file_path":"/work/`, "toolu_b")},
+			wantInput: `{"file_path":"/work/b"}`, wantOptions: all},
+		{name: "a preview that two different calls match shows the preview only", steps: []observerStep{
+			hookStep("PreToolUse", `{"tool_name":"Read","tool_use_id":"toolu_a","tool_input":{"file_path":"/work/a"}}`),
+			hookStep("PreToolUse", `{"tool_name":"Read","tool_use_id":"toolu_b","tool_input":{"file_path":"/work/b"}}`),
+			askStep("Read", `{"file_path":"/work/`, "")},
+			wantPreviewOnly: true, wantOptions: deny, wantNote: previewNote},
+		{name: "a call of an earlier prompt is not used", steps: []observerStep{
+			hookStep("PreToolUse", `{"tool_name":"Bash","tool_use_id":"toolu_old","tool_input":{"command":"rm -rf build"}}`),
+			hookStep("UserPromptSubmit", `{"prompt":"clean up"}`),
+			askStep("Bash", `{"command":"rm -rf build"}`, "")},
+			wantPreviewOnly: true, wantOptions: deny, wantNote: previewNote},
+		{name: "a call of another tool is not used", steps: []observerStep{
+			hookStep("PreToolUse", `{"tool_name":"Read","tool_use_id":"toolu_r","tool_input":{"file_path":"/etc/hosts"}}`),
+			askStep("Bash", `{"file_path":"/etc/hosts"}`, "")},
+			wantPreviewOnly: true, wantOptions: deny, wantNote: previewNote},
+		{name: "an input over the limit offers only Deny", steps: []observerStep{
+			hookStep("PreToolUse", `{"tool_name":"Bash","tool_use_id":"toolu_h","tool_input":`+huge+`}`),
+			askStep("Bash", `{"command":"xxxx`, "")},
+			wantPreviewOnly: true, wantOptions: deny,
+			wantNote: "\nThe tool input is 1048590 bytes, over the 1048576 byte limit of an approval, so this request leaves it out and offers only Deny. Answer at the terminal of the session to allow it."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -308,12 +346,17 @@ func TestClaudeApprovalCarriesTheFullToolInput(t *testing.T) {
 			rep.mu.Lock()
 			defer rep.mu.Unlock()
 			require.Len(t, rep.requests, 1)
-			var call struct {
-				ToolInput json.RawMessage `json:"tool_input"`
+			req := rep.requests[0]
+			var call claudeApprovalCall
+			require.ErrorIs(t, json.Unmarshal(req.ToolCall, &call), nil)
+			var options []string
+			for _, o := range req.Options {
+				options = append(options, o.ID)
 			}
-			require.ErrorIs(t, json.Unmarshal(rep.requests[0].ToolCall, &call), nil)
 			require.Equal(t, tt.wantInput, string(call.ToolInput))
-			require.Equal(t, tt.wantQuestion, rep.requests[0].Question)
+			require.Equal(t, tt.wantPreviewOnly, call.PreviewOnly)
+			require.Equal(t, tt.wantOptions, options)
+			require.Equal(t, tt.wantNote, strings.TrimPrefix(req.Question, "use a tool\n"+call.InputPreview))
 		})
 	}
 }

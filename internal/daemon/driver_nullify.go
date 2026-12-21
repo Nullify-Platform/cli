@@ -259,16 +259,22 @@ func (d *nullifyDriver) pendingAction(fr chat.PendingActionFrame) {
 	if fr.Severity != "" {
 		question = strings.TrimSpace(question + " (severity: " + fr.Severity + ")")
 	}
+	options := []agentwire.RequestOption{
+		{ID: agentlink.OptionAllowOnce, Label: "Approve"},
+		{ID: agentlink.OptionRejectOnce, Label: "Deny"},
+	}
+	if partial, _ := fr.Params["partial"].(bool); partial {
+		options = denyOnly(options)
+		more, _ := fr.Params["more"].(string)
+		question = withNote(question, more)
+	}
 	d.r.Ask(agentwire.Request{
 		RequestID:  requestID,
 		Kind:       agentwire.RequestPermission,
 		Title:      "Nullify wants to " + strings.ToLower(nullifyToolTitle(fr.DisplayName, fr.ToolName)),
 		Question:   question,
 		AnswerType: agentwire.AnswerApproveDeny,
-		Options: []agentwire.RequestOption{
-			{ID: agentlink.OptionAllowOnce, Label: "Approve"},
-			{ID: agentlink.OptionRejectOnce, Label: "Deny"},
-		},
+		Options:    options,
 		ToolCall: mustJSON(map[string]any{"toolName": fr.ToolName, "params": fr.Params}),
 	}, func(ctx context.Context, value agentlink.AnswerValue) error {
 		decide := map[string]func(context.Context, string) error{

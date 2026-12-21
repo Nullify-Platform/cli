@@ -62,6 +62,7 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 	tests := []struct {
 		name       string
 		frames     []string
+		local      []chat.Event
 		end        chat.Event
 		answer     string
 		wantEvents []string
@@ -100,6 +101,18 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 			wantCalls: []string{"send hello", "deny act-1"},
 		},
 		{
+			name: "a local change that the approval cuts offers only Deny",
+			local: []chat.Event{chat.FrameEvent{Frame: chat.PendingActionFrame{ActionID: "act-2", ToolName: "local_write", DisplayName: "Create(Makefile)", Description: "Makefile",
+				Params: map[string]any{"subject": "Makefile", "content": "all:", "partial": true,
+					"more": "50 more lines are not shown, so this request offers only Deny. Answer at the terminal of the session to allow it."}}}},
+			answer: agentlink.OptionRejectOnce,
+			wantEvents: []string{
+				"user_message_chunk hello",
+				"ask nx_act-2 Nullify wants to create(makefile): Makefile\n50 more lines are not shown, so this request offers only Deny. Answer at the terminal of the session to allow it. [reject_once]",
+			},
+			wantCalls: []string{"send hello", "deny act-2"},
+		},
+		{
 			name:   "an unanswered action is withdrawn when the agent stops with an error",
 			frames: []string{"pending_action"},
 			end:    chat.Fatal{Err: errSocketGone},
@@ -115,7 +128,7 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			agent := &framedAgent{events: make(chan chat.Event, len(tt.frames)+1)}
+			agent := &framedAgent{events: make(chan chat.Event, len(tt.frames)+len(tt.local)+1)}
 			drv := newNullifyChat(func(context.Context, NullifyStart) (NullifySetup, error) {
 				return NullifySetup{Agent: agent}, nil
 			}, NullifyStart{WorkDir: "/work/demo"}, newProcessHost(nil))
@@ -125,6 +138,9 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 			require.ErrorIs(t, drv.Send(context.Background(), "hello"), nil)
 			for _, name := range tt.frames {
 				agent.events <- chatFrame(t, name)
+			}
+			for _, e := range tt.local {
+				agent.events <- e
 			}
 			agent.events <- tt.end
 			close(agent.events)

@@ -968,16 +968,13 @@ func (a *sessionAsker) Ask(ctx context.Context, p localtools.Prompt) (localtools
 	return localtools.Answer{Allow: allow}, nil
 }
 
-// Bounds of the change that an approval shows.
-const (
-	approvalMaxLines = 400
-	approvalMaxBytes = 32 << 10
-)
+// approvalMaxBytes bounds the change that an approval shows.
+const approvalMaxBytes = 1 << 20
 
 // approvalParams returns what an approval shows: the subject, and for an
 // edit or a new file the change itself, as a unified diff or as the new
-// content. A long change is cut, and "more" says how many lines are not
-// shown.
+// content. A long change is cut: "more" says how many lines are not shown,
+// and "partial" is true so that a remote approval offers only Deny.
 func approvalParams(p localtools.Preview) map[string]any {
 	params := map[string]any{"subject": p.Subject}
 	var lines []string
@@ -992,7 +989,7 @@ func approvalParams(p localtools.Preview) map[string]any {
 	}
 
 	shown, size := 0, 0
-	for shown < len(lines) && shown < approvalMaxLines && size+len(lines[shown])+1 <= approvalMaxBytes {
+	for shown < len(lines) && size+len(lines[shown])+1 <= approvalMaxBytes {
 		size += len(lines[shown]) + 1
 		shown++
 	}
@@ -1002,7 +999,8 @@ func approvalParams(p localtools.Preview) map[string]any {
 		more += p.Diff.Omitted
 	}
 	if more > 0 {
-		params["more"] = fmt.Sprintf("%d more lines are not shown. Open the session on its machine to see the whole change.", more)
+		params["more"] = fmt.Sprintf("%d more lines are not shown, so this request offers only Deny. Answer at the terminal of the session to allow it.", more)
+		params["partial"] = true
 	}
 	return params
 }

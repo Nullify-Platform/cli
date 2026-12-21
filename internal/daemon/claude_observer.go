@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -35,6 +36,8 @@ type claudePermission struct {
 	ToolName     string `json:"tool_name"`
 	Description  string `json:"description"`
 	InputPreview string `json:"input_preview"`
+	// ToolUseID names the call when Claude Code sends it.
+	ToolUseID string `json:"tool_use_id,omitempty"`
 }
 
 var channelWrapper = regexp.MustCompile(`(?s)^\s*<channel\b([^>]*)>\s*(.*?)\s*</channel>\s*$`)
@@ -183,16 +186,23 @@ func claudeToolLocations(raw json.RawMessage) []agentwire.ToolLocation {
 }
 
 // claudeApprovalCall is the tool call of a Claude Code approval: the
-// channel request and the complete tool input.
+// channel request and the complete tool input of the same call. When the
+// input is not known for certain, or is too large, the request carries the
+// preview only and says so.
 type claudeApprovalCall struct {
 	claudePermission
 	ToolInput json.RawMessage `json:"tool_input,omitempty"`
+	// PreviewOnly is set when the request shows input_preview and not the
+	// complete tool input.
+	PreviewOnly bool `json:"preview_only,omitempty"`
+	// RealPath is where a write through a symbolic link lands.
+	RealPath string `json:"real_path,omitempty"`
 }
 
 // claudePermissionRequest maps a channel permission request to a request
-// that carries input, the complete tool input from the PreToolUse hook. An
-// input that is missing or over approvalMaxBytes is left out, and the
-// question says so.
+// that carries input, the complete tool input of the same call. A request
+// without input, or with an input over approvalMaxBytes, shows the preview
+// only and offers only Deny.
 func claudePermissionRequest(p claudePermission, input json.RawMessage) agentwire.Request {
 	question := strings.TrimSpace(p.Description)
 	if preview := strings.TrimSpace(p.InputPreview); preview != "" {
@@ -201,13 +211,26 @@ func claudePermissionRequest(p claudePermission, input json.RawMessage) agentwir
 	if question == "" {
 		question = "Allow " + p.ToolName + "?"
 	}
+	options := []agentwire.RequestOption{
+		{ID: agentlink.OptionAllowOnce, Label: "Allow once"},
+		{ID: agentlink.OptionAllowAlways, Label: "Always allow"},
+		{ID: agentlink.OptionRejectOnce, Label: "Deny"},
+		{ID: agentlink.OptionRejectAlways, Label: "Always deny"},
+	}
 	call := claudeApprovalCall{claudePermission: p, ToolInput: input}
 	switch {
 	case len(input) == 0:
-		question = withNote(question, "Claude Code did not report the full tool input before it asked, so this request shows its preview only. Answer at the terminal of the session to see it.")
+		call.PreviewOnly = true
+		options = denyOnly(options)
+		question = withNote(question, "This request shows a preview of the tool input only, so it offers only Deny. Answer at the terminal of the session to allow it.")
 	case len(input) > approvalMaxBytes:
-		call.ToolInput = nil
-		question = withNote(question, approvalTooLarge("The tool input", len(input)))
+		call.ToolInput, call.PreviewOnly = nil, true
+		options = denyOnly(options)
+		question = withNote(question, approvalTooLarge("The tool input", len(input))+" Answer at the terminal of the session to allow it.")
+	}
+	if real := realPath(claudeInputPath(input)); real != "" {
+		call.RealPath = real
+		question = withNote(question, "The file is a link: this changes "+real+".")
 	}
 	return agentwire.Request{
 		RequestID:  "ch_" + p.RequestID,
@@ -215,14 +238,39 @@ func claudePermissionRequest(p claudePermission, input json.RawMessage) agentwir
 		Title:      "Claude Code wants to use " + p.ToolName,
 		Question:   question,
 		AnswerType: agentwire.AnswerApproveDeny,
-		Options: []agentwire.RequestOption{
-			{ID: agentlink.OptionAllowOnce, Label: "Allow once"},
-			{ID: agentlink.OptionAllowAlways, Label: "Always allow"},
-			{ID: agentlink.OptionRejectOnce, Label: "Deny"},
-			{ID: agentlink.OptionRejectAlways, Label: "Always deny"},
-		},
-		ToolCall: mustJSON(call),
+		Options:    options,
+		ToolCall:   mustJSON(call),
 	}
+}
+
+// claudeInputPath returns the file_path of a tool input, or "".
+func claudeInputPath(input json.RawMessage) string {
+	var in claudeToolInput
+	_ = json.Unmarshal(input, &in)
+	return in.FilePath
+}
+
+// claudeInputMatches reports whether input is the call that preview
+// describes: the compact JSON of input, or one of its string values, starts
+// with preview, which Claude Code may cut and end with an ellipsis.
+func claudeInputMatches(input json.RawMessage, preview string) bool {
+	preview = strings.TrimSpace(preview)
+	preview = strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(preview, "…"), "..."))
+	if preview == "" {
+		return false
+	}
+	var compact bytes.Buffer
+	if json.Compact(&compact, input) == nil && strings.HasPrefix(compact.String(), preview) {
+		return true
+	}
+	var fields map[string]any
+	_ = json.Unmarshal(input, &fields)
+	for _, v := range fields {
+		if text, ok := v.(string); ok && strings.HasPrefix(text, preview) {
+			return true
+		}
+	}
+	return false
 }
 
 // channelBehavior maps an answer to the channel verdict behaviour.
@@ -305,6 +353,10 @@ func (o *claudeObserver) hook(event string, raw json.RawMessage) {
 	var p claudeHookPayload
 	_ = json.Unmarshal(raw, &p)
 	switch event {
+	case "UserPromptSubmit":
+		o.mu.Lock()
+		o.uses = nil
+		o.mu.Unlock()
 	case "PreToolUse":
 		o.mu.Lock()
 		o.uses = append(o.uses, claudeToolUse{id: p.ToolUseID, tool: p.ToolName, input: p.ToolInput})
@@ -330,18 +382,42 @@ func (o *claudeObserver) endUse(id string) {
 	o.uses = slices.DeleteFunc(o.uses, func(u claudeToolUse) bool { return u.id == id })
 }
 
-// takeInput returns the tool input of the oldest open call of tool that no
-// permission request took yet, or nil.
-func (o *claudeObserver) takeInput(tool string) json.RawMessage {
+// takeInput returns the tool input of the open call that p asks about, or
+// nil when it is not known for certain. A request with a tool use id takes
+// that call. Else the calls of the tool that no request took yet must match
+// the preview, and all that match must have the same input.
+func (o *claudeObserver) takeInput(p claudePermission) json.RawMessage {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	for i := range o.uses {
-		if o.uses[i].tool == tool && !o.uses[i].asked {
-			o.uses[i].asked = true
-			return o.uses[i].input
+	var match []int
+	for i, u := range o.uses {
+		switch {
+		case u.asked || u.tool != p.ToolName:
+		case p.ToolUseID != "":
+			if u.id == p.ToolUseID {
+				match = append(match, i)
+			}
+		case claudeInputMatches(u.input, p.InputPreview):
+			match = append(match, i)
 		}
 	}
-	return nil
+	if len(match) == 0 {
+		return nil
+	}
+	first := o.uses[match[0]].input
+	for _, i := range match[1:] {
+		if !jsonEqual(o.uses[i].input, first) {
+			return nil
+		}
+	}
+	o.uses[match[0]].asked = true
+	return first
+}
+
+// jsonEqual reports whether a and b are the same JSON text without spaces.
+func jsonEqual(a, b json.RawMessage) bool {
+	var ca, cb bytes.Buffer
+	return json.Compact(&ca, a) == nil && json.Compact(&cb, b) == nil && bytes.Equal(ca.Bytes(), cb.Bytes())
 }
 
 // answeredAtHost closes the oldest open request for tool that got no verdict
@@ -428,7 +504,7 @@ func (o *claudeObserver) permission(p claudePermission) {
 	if exists {
 		return
 	}
-	req := claudePermissionRequest(p, o.takeInput(p.ToolName))
+	req := claudePermissionRequest(p, o.takeInput(p))
 	o.mu.Lock()
 	if _, exists := o.open[req.RequestID]; exists {
 		o.mu.Unlock()

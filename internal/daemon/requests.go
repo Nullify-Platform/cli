@@ -83,6 +83,19 @@ func (s *Server) AnswerRequest(ctx context.Context, id, requestID string, value 
 	return nil
 }
 
+// offered reports whether the open request requestID offers option. A
+// request without options, or an answer without an option, is not checked
+// here, and the backend checks it.
+func offered(open []PendingRequest, requestID, option string) bool {
+	for _, r := range open {
+		if r.RequestID != requestID || option == "" || len(r.Options) == 0 {
+			continue
+		}
+		return slices.ContainsFunc(r.Options, func(o agentwire.RequestOption) bool { return o.ID == option })
+	}
+	return true
+}
+
 // closeRequest removes an open request. A local answer or a withdrawn
 // request also queues a request.cancel for Nullify.
 func (s *Server) closeRequest(sess *managedSession, requestID string, value agentlink.AnswerValue, via, by string) {

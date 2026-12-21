@@ -98,6 +98,8 @@ type codexFileChange struct {
 	Path string          `json:"path"`
 	Kind json.RawMessage `json:"kind"`
 	Diff string          `json:"diff"`
+	// RealPath is where a change through a symbolic link lands.
+	RealPath string `json:"real_path,omitempty"`
 }
 
 type codexApproval struct {
@@ -407,7 +409,11 @@ func (d *codexDriver) approval(m codexMessage) {
 	}
 	if m.Method == codexFileApproval {
 		changes, seen := d.changes[p.ItemID]
-		toolCall, note = codexFileApprovalCall(m.Params, changes, seen)
+		var partial bool
+		toolCall, note, partial = codexFileApprovalCall(m.Params, changes, seen)
+		if partial {
+			options = denyOnly(options)
+		}
 	}
 	d.open[requestID] = codexOpen{requestID: requestID, turnID: p.TurnID, rpcID: m.ID}
 	d.mu.Unlock()
@@ -438,33 +444,44 @@ func (d *codexDriver) approval(m codexMessage) {
 
 // codexFileApprovalCall returns the tool call of a file change approval:
 // the request of codex with the full change of each file, the diff or the
-// new content. seen is false when codex did not report the change before it
-// asked. A change over approvalMaxBytes keeps only its paths. note says what
-// the request leaves out, or is empty.
-func codexFileApprovalCall(params json.RawMessage, changes []codexFileChange, seen bool) (json.RawMessage, string) {
-	call := map[string]json.RawMessage{}
-	if err := json.Unmarshal(params, &call); err != nil {
-		return params, "Codex sent an approval that could not be read, so this request cannot show the change. Answer at the terminal of the session to see it."
+// new content, and the real path of a file that is a link. seen is false
+// when codex did not report the change before it asked. A change over
+// approvalMaxBytes keeps only its paths. note says what the request leaves
+// out or where a link goes, and partial is true when the request does not
+// show the whole change, so that it offers only Deny.
+func codexFileApprovalCall(params json.RawMessage, changes []codexFileChange, seen bool) (call json.RawMessage, note string, partial bool) {
+	fields := map[string]json.RawMessage{}
+	if err := json.Unmarshal(params, &fields); err != nil {
+		return params, "Codex sent an approval that could not be read, so this request cannot show the change and offers only Deny. Answer at the terminal of the session to allow it.", true
 	}
 	if !seen {
-		return params, "Codex did not report the change before it asked, so this request cannot show it. Answer at the terminal of the session to see it."
+		return params, "Codex did not report the change before it asked, so this request cannot show it and offers only Deny. Answer at the terminal of the session to allow it.", true
+	}
+
+	var links []string
+	for i, c := range changes {
+		if real := realPath(c.Path); real != "" {
+			changes[i].RealPath = real
+			links = append(links, c.Path+" is a link: this changes "+real+".")
+		}
 	}
 
 	full := mustJSON(changes)
-	note := ""
 	if len(full) > approvalMaxBytes {
 		type changedPath struct {
-			Path string          `json:"path"`
-			Kind json.RawMessage `json:"kind,omitempty"`
+			Path     string          `json:"path"`
+			Kind     json.RawMessage `json:"kind,omitempty"`
+			RealPath string          `json:"real_path,omitempty"`
 		}
 		paths := make([]changedPath, 0, len(changes))
 		for _, c := range changes {
-			paths = append(paths, changedPath{Path: c.Path, Kind: c.Kind})
+			paths = append(paths, changedPath{Path: c.Path, Kind: c.Kind, RealPath: c.RealPath})
 		}
-		full, note = mustJSON(paths), approvalTooLarge("The change", len(full))
+		links = append(links, approvalTooLarge("The change", len(full))+" Answer at the terminal of the session to allow it.")
+		full, partial = mustJSON(paths), true
 	}
-	call["changes"] = full
-	return mustJSON(call), note
+	fields["changes"] = full
+	return mustJSON(fields), strings.Join(links, "\n"), partial
 }
 
 // codexOptions maps the decisions that codex offers to request options and

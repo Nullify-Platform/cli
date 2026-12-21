@@ -221,6 +221,49 @@ func TestLinkHostClosesRequestsByWhoAnswered(t *testing.T) {
 	}
 }
 
+func TestLinkHostRefusesARemoteAllowThatTheRequestDoesNotOffer(t *testing.T) {
+	allow := agentlink.AnswerValue{OptionID: agentlink.OptionAllowOnce}
+	deny := agentlink.AnswerValue{OptionID: agentlink.OptionRejectOnce}
+	tests := []struct {
+		name        string
+		answer      func(srv *Server, host *LinkHost) error
+		wantErr     error
+		wantAnswers []agentlink.AnswerValue
+	}{
+		{name: "allow from the web", answer: func(_ *Server, host *LinkHost) error {
+			return host.Answer(context.Background(), "work-1", agentwire.Answer{SessionID: "remote-1", RequestID: "r1", Answer: allow.RawAnswer(), Via: "web", By: "u1"})
+		}, wantErr: ErrInvalidAction, wantAnswers: []agentlink.AnswerValue{}},
+		{name: "deny from the web", answer: func(_ *Server, host *LinkHost) error {
+			return host.Answer(context.Background(), "work-1", agentwire.Answer{SessionID: "remote-1", RequestID: "r1", Answer: deny.RawAnswer(), Via: "web", By: "u1"})
+		}, wantAnswers: []agentlink.AnswerValue{deny}},
+		{name: "allow at the terminal of the session", answer: func(srv *Server, _ *LinkHost) error {
+			return srv.ApproveSession("work-1", ApproveRequest{ApprovalID: "r1", Decision: "approve"})
+		}, wantAnswers: []agentlink.AnswerValue{allow}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, host, _ := newLinkTestServer(t)
+			sess := startWaitingSession(t, srv, "work-1")
+			var mu sync.Mutex
+			answers := []agentlink.AnswerValue{}
+			srv.raiseRequest(sess, agentwire.Request{RequestID: "r1", Kind: agentwire.RequestPermission, Title: "Write", Question: "The change is too large to show here.", AnswerType: agentwire.AnswerApproveDeny,
+				Options: denyOnly([]agentwire.RequestOption{{ID: agentlink.OptionAllowOnce, Label: "Allow"}, {ID: agentlink.OptionRejectOnce, Label: "Deny"}})},
+				func(_ context.Context, v agentlink.AnswerValue) error {
+					mu.Lock()
+					defer mu.Unlock()
+					answers = append(answers, v)
+					return nil
+				})
+
+			require.ErrorIs(t, tc.answer(srv, host), tc.wantErr)
+
+			mu.Lock()
+			defer mu.Unlock()
+			require.Equal(t, tc.wantAnswers, answers)
+		})
+	}
+}
+
 func TestLinkHostCommandsRespectTakeover(t *testing.T) {
 	owner := agentwire.Actor{UserID: "u-owner"}
 	other := agentwire.Actor{UserID: "u-other"}
