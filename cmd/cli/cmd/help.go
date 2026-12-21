@@ -416,6 +416,22 @@ func registerPublicCompletions(cmd *cobra.Command) {
 		_ = cmd.RegisterFlagCompletionFunc("org", completePublicOrgs)
 	}
 	registerPublicUsageLists(cmd)
+	if flag := declaredFlag(cmd, "mode"); flag != nil {
+		if values := publicModeValues(flag.Usage); len(values) > 0 {
+			_ = cmd.RegisterFlagCompletionFunc("mode", cobra.FixedCompletions(values, cobra.ShellCompDirectiveNoFileComp))
+		}
+	}
+}
+
+func publicModeValues(usage string) []string {
+	switch {
+	case strings.Contains(usage, "Persona mode"):
+		return []string{"dev", "sec"}
+	case strings.Contains(usage, "coding or security"):
+		return []string{"coding", "security"}
+	default:
+		return nil
+	}
 }
 
 func fillPublicFlagUsage(cmd *cobra.Command) {

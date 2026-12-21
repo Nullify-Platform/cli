@@ -96,6 +96,24 @@ func TestCompletePriorityStatusAndOrg(t *testing.T) {
 	require.Contains(t, org.String(), "acme-web")
 	require.Contains(t, org.String(), "1001")
 	require.Contains(t, org.String(), ":4")
+
+	resetRootCommand(t)
+	var persona bytes.Buffer
+	rootCmd.SetOut(&persona)
+	rootCmd.SetArgs([]string{"__complete", "--mode", ""})
+	require.NoError(t, rootCmd.Execute())
+	require.Contains(t, persona.String(), "dev")
+	require.Contains(t, persona.String(), "sec")
+	require.NotContains(t, persona.String(), "coding")
+
+	resetRootCommand(t)
+	var sandbox bytes.Buffer
+	rootCmd.SetOut(&sandbox)
+	rootCmd.SetArgs([]string{"__complete", "sandbox", "create", "--mode", ""})
+	require.NoError(t, rootCmd.Execute())
+	require.Contains(t, sandbox.String(), "coding")
+	require.Contains(t, sandbox.String(), "security")
+	require.NotContains(t, sandbox.String(), "\ndev\n")
 }
 
 func TestGeneratedAPIHelpFillsEmptyFilterUsage(t *testing.T) {
