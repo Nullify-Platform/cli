@@ -64,6 +64,7 @@ func TestRunRouteContractReport(t *testing.T) {
 				}
 			}
 			require.Equal(t, tt.wantContracts, contracts)
+			require.Equal(t, tt.spec != "", report.Coverage != nil)
 			require.Equal(t, tt.wantFailures, report.Totals[statusFail], "%+v", report.Results)
 			require.Zero(t, hits.Load())
 			args := []string{"--bin", os.Args[0], "--surface", surface, "--tools", tools, "--parallel", "1"}
