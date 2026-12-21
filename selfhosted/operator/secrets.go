@@ -869,6 +869,13 @@ func patchSecret(ctx context.Context, k *kube, secretName string, added map[stri
 	if len(added) > 0 {
 		patch["data"] = encodeData(added)
 	}
+	return mergePatchSecret(ctx, k, secretName, patch)
+}
+
+// mergePatchSecret applies a JSON merge patch to the Secret from a private
+// file, so no key reaches a command line. A key with a null value is
+// removed.
+func mergePatchSecret(ctx context.Context, k *kube, secretName string, patch map[string]any) error {
 	encoded, err := json.Marshal(patch)
 	if err != nil {
 		return fmt.Errorf("encode the patch of Secret %s: %w", secretName, err)

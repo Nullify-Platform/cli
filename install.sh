@@ -393,6 +393,7 @@ main() {
   else
     echo "Run 'nullify auth login' to sign in through nullify.ai, or 'nullify auth login --host <your-instance>.nullify.ai' for your own instance."
   fi
+  echo "To install self-hosted Nullify on your Kubernetes cluster, run 'nullify selfhosted setup --license nullify-license.json' (guide: https://docs.nullify.ai/self-hosted)."
 }
 
 main "$@"

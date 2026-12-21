@@ -207,9 +207,10 @@ and run setup with the licence file that Nullify sends for it.
 
 Commands: setup, config, install (-f values and --license), secrets init,
 doctor, health, bootstrap, test, status, info, logs, upgrade, backup, restore,
-support-bundle, license, uninstall. Every command that changes the cluster
-prints a preview and writes nothing without --apply. The chart is --chart,
-else the recorded chart source of the installed release.
+support-bundle, license, uninstall, and integrations and sso for the optional
+apps. Every command that changes the cluster prints a preview and writes
+nothing without --apply. The chart is --chart, else the recorded chart source
+of the installed release.
 
 Guide: https://docs.nullify.ai/self-hosted`,
 	}
@@ -229,6 +230,8 @@ Guide: https://docs.nullify.ai/self-hosted`,
 		setupCommand(s),
 		secretsCommand(s),
 		githubCommand(s),
+		integrationsCommand(s),
+		ssoCommand(s),
 		doctorCommand(s),
 		healthCommand(s),
 		installCommand(s),

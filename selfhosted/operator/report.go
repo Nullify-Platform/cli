@@ -17,6 +17,9 @@ const (
 	// statusNotChecked marks a check that applies and did not run: its
 	// subject can be wrong.
 	statusNotChecked = "NOT CHECKED"
+	// statusPlanned marks a missing object that the running command makes
+	// before it needs it, such as a Secret that setup creates.
+	statusPlanned = "PLAN"
 )
 
 // checkResult is one check of a report.
@@ -29,7 +32,7 @@ type checkResult struct {
 	needsAction bool
 }
 
-// report prints one PASS, WARN, FAIL, SKIP or NOT CHECKED line per check and counts
+// report prints one PASS, WARN, FAIL, SKIP, NOT CHECKED or PLAN line per check and counts
 // failures. Every report keeps the results. A table report prints them as
 // one table with a fix column at flush.
 type report struct {
