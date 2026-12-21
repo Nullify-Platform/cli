@@ -64,11 +64,17 @@ func newNullifyChat(open NullifyAgentFactory, workDir, model string, host *proce
 }
 
 func (d *nullifyDriver) Start(ctx context.Context, r Report) error {
-	agent, err := d.open(ctx, d.workDir, d.model, d.host.Wrap)
+	agent, off, err := d.open(ctx, d.workDir, d.model, d.host.Wrap)
 	if err != nil {
 		return fmt.Errorf("open the Nullify agent: %w", err)
 	}
 	d.agent, d.r = agent, r
+	if off != "" {
+		text := "Running without local tools: " + off + ". Nullify cannot read or change files or run commands on this machine in this session."
+		r.Update(agentwire.SessionUpdate{SessionUpdate: agentwire.UpdateAgentMessage, Content: &agentwire.ContentBlock{Type: "text", Text: text},
+			Meta: &agentwire.UpdateMeta{Nullify: agentwire.UpdateNullify{Reason: ReasonLocalToolsOff}}})
+		r.Output("\n[" + text + "]\n")
+	}
 	go d.loop()
 	return nil
 }

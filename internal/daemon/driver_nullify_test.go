@@ -116,7 +116,9 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			agent := &framedAgent{events: make(chan chat.Event, len(tt.frames)+1)}
-			drv := newNullifyChat(func(context.Context, string, string, ProcessHost) (NullifyAgent, error) { return agent, nil }, "/work/demo", "", newProcessHost(nil))
+			drv := newNullifyChat(func(context.Context, string, string, ProcessHost) (NullifyAgent, string, error) {
+				return agent, "", nil
+			}, "/work/demo", "", newProcessHost(nil))
 			r := &recordedReport{answer: tt.answer}
 
 			require.ErrorIs(t, drv.Start(context.Background(), r), nil)
@@ -130,6 +132,40 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 			require.ErrorIs(t, drv.Wait(), tt.wantErr)
 			require.Equal(t, tt.wantEvents, r.events)
 			require.Equal(t, tt.wantCalls, agent.calls)
+		})
+	}
+}
+
+func TestNullifyDriverSaysWhenItRunsWithoutLocalTools(t *testing.T) {
+	tests := []struct {
+		name       string
+		off        string
+		wantEvents []string
+	}{
+		{name: "local tools on", off: "", wantEvents: []string{"user_message_chunk hello"}},
+		{name: "no AI gateway", off: "the AI gateway is not available to your organization", wantEvents: []string{
+			"agent_message_chunk Running without local tools: the AI gateway is not available to your organization. Nullify cannot read or change files or run commands on this machine in this session.",
+			"user_message_chunk hello",
+		}},
+		{name: "a folder that is not trusted", off: "this folder is not trusted; run 'nullify' here once to trust it", wantEvents: []string{
+			"agent_message_chunk Running without local tools: this folder is not trusted; run 'nullify' here once to trust it. Nullify cannot read or change files or run commands on this machine in this session.",
+			"user_message_chunk hello",
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := &framedAgent{events: make(chan chat.Event)}
+			drv := newNullifyChat(func(context.Context, string, string, ProcessHost) (NullifyAgent, string, error) {
+				return agent, tt.off, nil
+			}, "/work/demo", "", newProcessHost(nil))
+			r := &recordedReport{}
+
+			require.ErrorIs(t, drv.Start(context.Background(), r), nil)
+			require.ErrorIs(t, drv.Send(context.Background(), "hello"), nil)
+			close(agent.events)
+
+			require.ErrorIs(t, drv.Wait(), nil)
+			require.Equal(t, tt.wantEvents, r.events)
 		})
 	}
 }

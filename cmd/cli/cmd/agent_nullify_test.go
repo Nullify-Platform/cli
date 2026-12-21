@@ -60,8 +60,9 @@ func TestGuestNullifyAgentCallsTheModelRelayWithoutACredential(t *testing.T) {
 				Workspace: workspace,
 				ModelURLs: map[string]string{daemon.ProviderAnthropic: relay.URL + "/anthropic", daemon.ProviderFireworks: relay.URL + "/fireworks"},
 			}
-			agent, err := guestNullifyAgent(g)(t.Context(), workspace, tc.model, nil)
+			agent, off, err := guestNullifyAgent(g)(t.Context(), workspace, tc.model, nil)
 			require.NoError(t, err)
+			require.Empty(t, off)
 			t.Cleanup(agent.Close)
 
 			require.NoError(t, agent.SendMessage(t.Context(), chat.Message{RequestID: "req-1", Text: "Add a health check route."}))

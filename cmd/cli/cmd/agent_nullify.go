@@ -14,7 +14,6 @@ import (
 	"github.com/nullify-platform/cli/internal/daemon"
 	"github.com/nullify-platform/cli/internal/gateway"
 	"github.com/nullify-platform/cli/internal/localtools"
-	"github.com/nullify-platform/cli/internal/logger"
 	nullifymcp "github.com/nullify-platform/cli/internal/mcp"
 	"github.com/nullify-platform/cli/internal/permissions"
 )
@@ -25,27 +24,27 @@ import (
 // that folder is trusted, its commands run under the session's process host,
 // and each edit and command asks the session's user.
 func daemonNullifyAgent() daemon.NullifyAgentFactory {
-	return func(ctx context.Context, workDir, model string, host daemon.ProcessHost) (daemon.NullifyAgent, error) {
+	return func(ctx context.Context, workDir, model string, host daemon.ProcessHost) (daemon.NullifyAgent, string, error) {
 		setup, err := prepareChatForBackend(ctx, false)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		apiClient, err := orgAPIClient(ctx, setup.auth, setup.rest.Query)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		mgr, err := tokenManagerForAuth(ctx, setup.auth, setup.rest.Query)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		tok, err := mgr.Token(ctx)
 		if err != nil {
-			logger.L(ctx).Warn("the AI gateway is not available, so the Nullify session runs as a hosted chat with no local tools", logger.Err(err))
-			return hostedNullifyAgent(ctx)
+			agent, hostedErr := hostedNullifyAgent(ctx)
+			return agent, "the AI gateway is not available to your organization (" + chat.SafeLine(err.Error()) + ")", hostedErr
 		}
 		client, err := gateway.NewClient(gateway.ClientConfig{Tokens: mgr, UserAgent: agentUserAgent()})
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if model == "" && len(tok.AllowedModels) > 0 {
 			model = tok.AllowedModels[0]
@@ -62,10 +61,10 @@ func daemonNullifyAgent() daemon.NullifyAgentFactory {
 		}
 		platform, err := gateway.NewMCPPlatformExecutor(ctx, nullifymcp.NewGatewayServer(apiClient, gatewayToolSetForPersona(auth.ModeDev), nullifymcp.Defaults{WorkspaceDir: workDir}))
 		if err != nil {
-			return nil, fmt.Errorf("initialize in-process platform tools: %w", err)
+			return nil, "", fmt.Errorf("initialize in-process platform tools: %w", err)
 		}
 
-		return gateway.NewSession(gateway.SessionConfig{
+		session, err := gateway.NewSession(gateway.SessionConfig{
 			Client:        client,
 			Model:         model,
 			SystemPrompt:  chat.PersonaSystemPrompt(string(auth.ModeDev)),
@@ -73,6 +72,7 @@ func daemonNullifyAgent() daemon.NullifyAgentFactory {
 			LocalTools:    defs,
 			PlatformTools: platform,
 		})
+		return session, local.offReason, err
 	}
 }
 
@@ -108,33 +108,34 @@ func localRunner(executor *localtools.Executor) gateway.LocalToolRunner {
 // credential, and its tools run in the guest workspace. Edits in the
 // workspace run without approval; commands ask the session's user.
 func guestNullifyAgent(g daemon.Guest) daemon.NullifyAgentFactory {
-	return func(ctx context.Context, workDir, model string, host daemon.ProcessHost) (daemon.NullifyAgent, error) {
+	return func(ctx context.Context, workDir, model string, host daemon.ProcessHost) (daemon.NullifyAgent, string, error) {
 		relays := map[gateway.Provider]string{}
 		for provider, base := range g.ModelURLs {
 			relays[gateway.Provider(provider)] = base
 		}
 		client, err := gateway.NewClient(gateway.ClientConfig{ModelURLs: relays, UserAgent: agentUserAgent()})
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return nil, fmt.Errorf("find the guest home folder: %w", err)
+			return nil, "", fmt.Errorf("find the guest home folder: %w", err)
 		}
 		engine, err := permissions.Load(ctx, permissions.Options{Root: workDir, Cwd: workDir, Home: home, GOOS: runtime.GOOS, Mode: permissions.ModeAcceptEdits})
 		if err != nil {
-			return nil, fmt.Errorf("load the guest permissions: %w", err)
+			return nil, "", fmt.Errorf("load the guest permissions: %w", err)
 		}
 		env := localtools.Env{Root: workDir, Cwd: workDir, Home: home, OS: runtime.GOOS, Arch: runtime.GOARCH, ProcessHost: host}
 
-		return gateway.NewSession(gateway.SessionConfig{
+		session, err := gateway.NewSession(gateway.SessionConfig{
 			Client:       client,
 			Model:        model,
 			SystemPrompt: chat.PersonaSystemPrompt(guestPersona[g.Start.Mode]),
 			LocalRunner:  localtools.NewExecutor(engine, env),
 			LocalTools:   localtools.Definitions(env),
 		})
+		return session, "", err
 	}
 }
 
