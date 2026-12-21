@@ -17,8 +17,14 @@ type processHooks struct {
 }
 
 // NullifyAgentFactory opens the Nullify agent for a "nullify" session. The
-// daemon command sets it from the CLI login.
-type NullifyAgentFactory func(ctx context.Context, workDir, model string) (NullifyAgent, error)
+// daemon command sets it from the CLI login. An agent that runs shell
+// commands starts each one with host, so that they all run under the
+// process host of the session.
+type NullifyAgentFactory func(ctx context.Context, workDir, model string, host ProcessHost) (NullifyAgent, error)
+
+// ProcessHost returns the command that runs path with args under the
+// process host of one session.
+type ProcessHost func(path string, args []string) (string, []string, error)
 
 // driverFor returns the driver of a headless backend, or nil for a terminal
 // process. Codex, Cursor and Antigravity run headless unless the caller asks

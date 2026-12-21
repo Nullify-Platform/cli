@@ -27,6 +27,8 @@ type fixture struct {
 	goos      string
 	// selfhosted runs the selfhosted tool; nil does not declare it.
 	selfhosted SelfhostedRunner
+	// processHost wraps shell commands; nil starts them directly.
+	processHost func(path string, args []string) (string, []string, error)
 }
 
 type testEnv struct {
@@ -91,7 +93,7 @@ func newTestExecutor(t *testing.T, f fixture) (*Executor, testEnv) {
 	})
 	require.NoError(t, err)
 	x := NewExecutor(engine, Env{Root: root, Cwd: root, Home: home, OS: goos, Arch: runtime.GOARCH, ReadOnly: f.readOnly,
-		Selfhosted: f.selfhosted})
+		Selfhosted: f.selfhosted, ProcessHost: f.processHost})
 	x.BeginTurn("turn-1")
 	return x, env
 }

@@ -17,7 +17,7 @@ import (
 // daemonNullifyAgent opens a new Nullify chat with the CLI login for each
 // "nullify" session of the daemon.
 func daemonNullifyAgent() daemon.NullifyAgentFactory {
-	return func(ctx context.Context, _, _ string) (daemon.NullifyAgent, error) {
+	return func(ctx context.Context, _, _ string, _ daemon.ProcessHost) (daemon.NullifyAgent, error) {
 		setup, err := prepareChat(ctx)
 		if err != nil {
 			return nil, err
@@ -39,7 +39,7 @@ func daemonNullifyAgent() daemon.NullifyAgentFactory {
 // credential, and its tools run in the guest workspace. Edits in the
 // workspace run without approval; commands ask the session's user.
 func guestNullifyAgent(g daemon.Guest) daemon.NullifyAgentFactory {
-	return func(ctx context.Context, workDir, model string) (daemon.NullifyAgent, error) {
+	return func(ctx context.Context, workDir, model string, host daemon.ProcessHost) (daemon.NullifyAgent, error) {
 		relays := map[gateway.Provider]string{}
 		for provider, base := range g.ModelURLs {
 			relays[gateway.Provider(provider)] = base
@@ -57,7 +57,7 @@ func guestNullifyAgent(g daemon.Guest) daemon.NullifyAgentFactory {
 		if err != nil {
 			return nil, fmt.Errorf("load the guest permissions: %w", err)
 		}
-		env := localtools.Env{Root: workDir, Cwd: workDir, Home: home, OS: runtime.GOOS, Arch: runtime.GOARCH}
+		env := localtools.Env{Root: workDir, Cwd: workDir, Home: home, OS: runtime.GOOS, Arch: runtime.GOARCH, ProcessHost: host}
 
 		return gateway.NewSession(gateway.SessionConfig{
 			Client:       client,

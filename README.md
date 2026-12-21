@@ -531,6 +531,10 @@ The host token is stored in `~/.nullify/agent/host.json` (mode 0600) and is rene
 
 Sessions report in ACP from the Nullify agent, claude-code (hooks and a channel permission relay), codex (app-server), and cursor-agent and antigravity (print mode). An approval can be answered at the terminal or from any client; the first answer wins and the others close. Terminal and browser streams need `full` sync on both the host and the organization.
 
+Only agent sessions link to Nullify. A shell, a gateway chat or a custom command stays on this machine. With more than one enrolment, the sessions you start go to the default instance: the first one you enrolled, or the one you enrol with `--default`. On a laptop, only its owner may answer, view a stream or type in one.
+
+A browser stream shows the browser that the session itself started, and a port preview shows a port that the session's own processes listen on, on loopback. The Nullify agent runs its commands under one process host per session (`nullify daemon process-host`), so the browsers and servers that its commands start are found. A dev server that runs in Docker is outside the session's processes, so it has no port preview.
+
 In a Nullify sandbox, the guest image runs `nullify daemon serve --guest`. It reads the session from `NULLIFY_AGENT_SESSION_FILE`, works in `NULLIFY_AGENT_WORKSPACE`, links through the loopback `NULLIFY_AGENT_LINK_URL` with the session id as its host key, and sends model calls to the loopback `NULLIFY_MODEL_URL_<PROVIDER>` relays. It runs the `nullify` and `claude-code` backends. It uses no login, host token, keychain or provider key: the session relay outside the guest adds every credential.
 
 ## Authentication

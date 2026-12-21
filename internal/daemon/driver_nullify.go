@@ -29,6 +29,9 @@ type nullifyDriver struct {
 	open    NullifyAgentFactory
 	workDir string
 	model   string
+	// host runs the shell commands of the agent, so the session has one
+	// process tree.
+	host *processHost
 
 	agent NullifyAgent
 	r     Report
@@ -45,14 +48,15 @@ func (s *Server) newNullifyDriver(req CreateSessionRequest, _ string) (Driver, e
 	if s.nullifyAI == nil {
 		return nil, fmt.Errorf("%w: this daemon cannot open the Nullify agent; run `nullify auth login` and restart the daemon", ErrInvalidAction)
 	}
-	return newNullifyChat(s.nullifyAI, req.WorkDir, req.Model), nil
+	return newNullifyChat(s.nullifyAI, req.WorkDir, req.Model, newProcessHost(s.self)), nil
 }
 
-func newNullifyChat(open NullifyAgentFactory, workDir, model string) *nullifyDriver {
+func newNullifyChat(open NullifyAgentFactory, workDir, model string, host *processHost) *nullifyDriver {
 	return &nullifyDriver{
 		open:    open,
 		workDir: workDir,
 		model:   model,
+		host:    host,
 		done:    make(chan struct{}),
 		texts:   map[string]string{},
 		actions: map[string]bool{},
@@ -60,7 +64,7 @@ func newNullifyChat(open NullifyAgentFactory, workDir, model string) *nullifyDri
 }
 
 func (d *nullifyDriver) Start(ctx context.Context, r Report) error {
-	agent, err := d.open(ctx, d.workDir, d.model)
+	agent, err := d.open(ctx, d.workDir, d.model, d.host.Wrap)
 	if err != nil {
 		return fmt.Errorf("open the Nullify agent: %w", err)
 	}
@@ -75,8 +79,9 @@ func (d *nullifyDriver) Send(ctx context.Context, text string) error {
 	return d.agent.SendMessage(ctx, chat.Message{RequestID: ulid.Make().String(), Text: text, ModelID: d.model})
 }
 
-// PID is 0: the agent runs in the daemon process.
-func (d *nullifyDriver) PID() int { return 0 }
+// PID is the pid of the process host that runs the agent's commands, or 0
+// before the first command and after the session ends.
+func (d *nullifyDriver) PID() int { return d.host.PID() }
 
 func (d *nullifyDriver) Wait() error {
 	<-d.done
@@ -90,11 +95,13 @@ func (d *nullifyDriver) Stop(_ bool) error {
 	d.stopped = true
 	d.mu.Unlock()
 	d.agent.Close()
+	d.host.Stop()
 	return nil
 }
 
 func (d *nullifyDriver) loop() {
 	defer close(d.done)
+	defer d.host.Stop()
 	for ev := range d.agent.Events() {
 		switch e := ev.(type) {
 		case chat.FrameEvent:

@@ -191,7 +191,30 @@ func newDaemonCmd() *cobra.Command {
 	}
 	sessionsCmd.Flags().BoolVar(&sessionsJSON, "json", false, "output sessions as JSON")
 
-	root.AddCommand(startCmd, stopCmd, statusCmd, serveCmd, installCmd, sessionsCmd)
+	processHostCmd := &cobra.Command{
+		Use:    "process-host <socket>",
+		Short:  "Run the shell commands of one in-process agent session (started by the daemon)",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return daemon.ServeProcessHost(args[0], os.Stdin, os.Stdout)
+		},
+	}
+	processRunCmd := &cobra.Command{
+		Use:                "process-run <socket> -- <command> [args...]",
+		Short:              "Run one command under the process host of a session (started by the agent)",
+		Hidden:             true,
+		DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) < 3 || args[1] != "--" {
+				return usageError("usage: nullify daemon process-run <socket> -- <command> [args...]")
+			}
+			os.Exit(daemon.RunInProcessHost(args[0], args[2:]))
+			return nil
+		},
+	}
+
+	root.AddCommand(startCmd, stopCmd, statusCmd, serveCmd, installCmd, sessionsCmd, processHostCmd, processRunCmd)
 	return root
 }
 

@@ -116,7 +116,7 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			agent := &framedAgent{events: make(chan chat.Event, len(tt.frames)+1)}
-			drv := newNullifyChat(func(context.Context, string, string) (NullifyAgent, error) { return agent, nil }, "/work/demo", "")
+			drv := newNullifyChat(func(context.Context, string, string, ProcessHost) (NullifyAgent, error) { return agent, nil }, "/work/demo", "", newProcessHost(nil))
 			r := &recordedReport{answer: tt.answer}
 
 			require.ErrorIs(t, drv.Start(context.Background(), r), nil)

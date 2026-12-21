@@ -63,6 +63,9 @@ type ServerOptions struct {
 	Logf func(string)
 	// NullifyAgent starts the in-process Nullify agent for "nullify" sessions.
 	NullifyAgent NullifyAgentFactory
+	// Self is the command that runs `nullify daemon`, for the process host
+	// of in-process agent sessions. The default is this executable.
+	Self []string
 }
 
 // DaemonStatus describes the liveness and state of a local daemon.
@@ -151,6 +154,7 @@ type Server struct {
 	logger      func(string)
 	links       *LinkSupervisor
 	nullifyAI   NullifyAgentFactory
+	self        []string
 	onChange    func(string)
 
 	mu       sync.RWMutex
@@ -195,6 +199,15 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		}
 	}
 
+	self := opts.Self
+	if len(self) == 0 {
+		exe, err := os.Executable()
+		if err != nil {
+			return nil, fmt.Errorf("find the nullify executable: %w", err)
+		}
+		self = []string{exe, "daemon"}
+	}
+
 	return &Server{
 		baseDir:     baseDir,
 		socketPath:  sockPath,
@@ -205,6 +218,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		epoch:       ulid.Make().String(),
 		logger:      opts.Logf,
 		nullifyAI:   opts.NullifyAgent,
+		self:        self,
 		sessions:    make(map[string]*managedSession),
 		creating:    make(map[string]struct{}),
 		conns:       make(map[net.Conn]struct{}),

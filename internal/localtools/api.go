@@ -38,6 +38,9 @@ type Env struct {
 	ReadOnly bool
 	// Selfhosted runs the actions of the selfhosted tool. Nil does not declare the tool.
 	Selfhosted SelfhostedRunner
+	// ProcessHost, when set, returns the command that starts path with args under the process host of the session,
+	// so that every shell command runs in the process tree of one session process. Nil starts commands directly.
+	ProcessHost func(path string, args []string) (string, []string, error)
 }
 
 // Definitions returns the tools to declare for env. shell is not declared on Windows, and only read, glob and grep

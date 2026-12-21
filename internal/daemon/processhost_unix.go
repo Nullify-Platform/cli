@@ -1,0 +1,421 @@
+//go:build !windows
+
+package daemon
+
+import (
+	"bufio"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// errProcessHostEnded means the process host of a session stopped, so it
+// starts no more commands.
+var errProcessHostEnded = errors.New("the process host of this session ended")
+
+const (
+	processHostReady    = "ready"
+	processHostStartup  = 10 * time.Second
+	maxProcessRequest   = 16 << 20
+	processRequestFiles = 3
+)
+
+// processHost runs the shell commands of one in-process agent session under
+// one child process. The session's process tree then has one root, so the
+// ports that its commands listen on and the browsers that they start are
+// found from one pid. The host starts on the first command.
+type processHost struct {
+	self []string
+
+	mu     sync.Mutex
+	cmd    *exec.Cmd
+	stdin  io.Closer
+	sock   string
+	exited bool
+}
+
+// newProcessHost returns a process host. self is the command that runs
+// `nullify daemon`.
+func newProcessHost(self []string) *processHost {
+	return &processHost{self: self}
+}
+
+// Wrap returns the command that runs path with args under the host.
+func (h *processHost) Wrap(path string, args []string) (string, []string, error) {
+	sock, err := h.ensure()
+	if err != nil {
+		return "", nil, err
+	}
+	argv := append(slices.Clone(h.self), "process-run", sock, "--", path)
+	if len(args) > 1 {
+		argv = append(argv, args[1:]...)
+	}
+	return argv[0], argv, nil
+}
+
+// PID returns the pid of the host while it runs, else 0.
+func (h *processHost) PID() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.cmd == nil || h.exited {
+		return 0
+	}
+	return h.cmd.Process.Pid
+}
+
+// Stop ends the host and every command that it runs.
+func (h *processHost) Stop() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.exited = true
+	if h.stdin != nil {
+		_ = h.stdin.Close()
+	}
+}
+
+func (h *processHost) ensure() (string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.exited {
+		return "", errProcessHostEnded
+	}
+	if h.cmd != nil {
+		return h.sock, nil
+	}
+
+	dir, err := os.MkdirTemp("", "nullify-host-")
+	if err != nil {
+		return "", fmt.Errorf("create the process host folder: %w", err)
+	}
+	sock := filepath.Join(dir, "s")
+	cmd := exec.Command(h.self[0], append(slices.Clone(h.self[1:]), "process-host", sock)...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	if err := cmd.Start(); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", fmt.Errorf("start the process host: %w", err)
+	}
+	go func() {
+		_ = cmd.Wait()
+		h.mu.Lock()
+		h.exited = true
+		h.mu.Unlock()
+		_ = os.RemoveAll(dir)
+	}()
+
+	ready := make(chan bool, 1)
+	go func() {
+		line, _ := bufio.NewReader(stdout).ReadString('\n')
+		ready <- line == processHostReady+"\n"
+	}()
+	select {
+	case ok := <-ready:
+		if !ok {
+			_ = stdin.Close()
+			return "", errors.New("the process host did not start")
+		}
+	case <-time.After(processHostStartup):
+		_ = cmd.Process.Kill()
+		return "", fmt.Errorf("the process host did not start in %s", processHostStartup)
+	}
+	h.cmd, h.stdin, h.sock = cmd, stdin, sock
+	return sock, nil
+}
+
+// processRequest asks the host to start a command. The command's stdin,
+// stdout and stderr come with it as file descriptors.
+type processRequest struct {
+	Argv []string `json:"argv"`
+	Dir  string   `json:"dir"`
+	Env  []string `json:"env"`
+}
+
+// processReply is the start, and later the end, of a command.
+type processReply struct {
+	PID    int    `json:"pid,omitempty"`
+	Error  string `json:"error,omitempty"`
+	Exit   int    `json:"exit"`
+	Signal int    `json:"signal,omitempty"`
+	Ended  bool   `json:"ended,omitempty"`
+}
+
+// processSignal passes a signal from the caller to the command.
+type processSignal struct {
+	Signal int `json:"signal"`
+}
+
+// hostServer starts commands and collects their exit.
+type hostServer struct {
+	mu       sync.Mutex
+	children map[int]chan syscall.WaitStatus
+	groups   map[int]bool
+}
+
+// ServeProcessHost runs the process host of a session: it starts each
+// command that RunInProcessHost sends on the socket at sock, as its own
+// child. It writes "ready" to ready when it listens, and it stops every
+// command and returns when parent reaches its end, which is when the
+// daemon stops the session or exits.
+func ServeProcessHost(sock string, parent io.Reader, ready io.Writer) error {
+	adoptOrphans()
+	s := &hostServer{children: map[int]chan syscall.WaitStatus{}, groups: map[int]bool{}}
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGCHLD)
+	go s.reap(sigs)
+
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		return fmt.Errorf("listen on the process host socket: %w", err)
+	}
+	if _, err := fmt.Fprintln(ready, processHostReady); err != nil {
+		_ = ln.Close()
+		return err
+	}
+	go func() {
+		_, _ = io.Copy(io.Discard, parent)
+		_ = ln.Close()
+	}()
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			break
+		}
+		go s.serve(conn.(*net.UnixConn))
+	}
+	s.stopAll()
+	return nil
+}
+
+// reap collects the exit of every child, also of an orphan that the host
+// adopted, and passes the exit of a command to its connection.
+func (s *hostServer) reap(sigs <-chan os.Signal) {
+	for range sigs {
+		for {
+			var ws syscall.WaitStatus
+			pid, err := syscall.Wait4(-1, &ws, syscall.WNOHANG, nil)
+			if pid <= 0 || err != nil {
+				break
+			}
+			s.mu.Lock()
+			if ch, ok := s.children[pid]; ok {
+				ch <- ws
+				delete(s.children, pid)
+			}
+			s.mu.Unlock()
+		}
+	}
+}
+
+func (s *hostServer) stopAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for pgid := range s.groups {
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	}
+}
+
+func (s *hostServer) serve(conn *net.UnixConn) {
+	defer func() { _ = conn.Close() }()
+	enc := json.NewEncoder(conn)
+
+	req, files, err := readProcessRequest(conn)
+	if err != nil {
+		_ = enc.Encode(processReply{Error: err.Error()})
+		return
+	}
+	exited := make(chan syscall.WaitStatus, 1)
+	s.mu.Lock()
+	p, err := os.StartProcess(req.Argv[0], req.Argv, &os.ProcAttr{Dir: req.Dir, Env: req.Env, Files: files, Sys: &syscall.SysProcAttr{Setsid: true}})
+	if err == nil {
+		s.children[p.Pid] = exited
+		s.groups[p.Pid] = true
+	}
+	s.mu.Unlock()
+	for _, f := range files {
+		_ = f.Close()
+	}
+	if err != nil {
+		_ = enc.Encode(processReply{Error: err.Error()})
+		return
+	}
+	pid := p.Pid
+	_ = p.Release()
+	defer func() {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		s.mu.Lock()
+		delete(s.groups, pid)
+		s.mu.Unlock()
+	}()
+	if err := enc.Encode(processReply{PID: pid}); err != nil {
+		return
+	}
+
+	callerGone := make(chan struct{})
+	go func() {
+		defer close(callerGone)
+		dec := json.NewDecoder(conn)
+		for {
+			var m processSignal
+			if dec.Decode(&m) != nil {
+				return
+			}
+			_ = syscall.Kill(-pid, syscall.Signal(m.Signal))
+		}
+	}()
+	select {
+	case ws := <-exited:
+		end := processReply{Ended: true, Exit: ws.ExitStatus()}
+		if ws.Signaled() {
+			end.Signal = int(ws.Signal())
+		}
+		if enc.Encode(end) == nil {
+			<-callerGone
+		}
+	case <-callerGone:
+	}
+}
+
+// readProcessRequest reads a request and the three files that come with it.
+func readProcessRequest(conn *net.UnixConn) (processRequest, []*os.File, error) {
+	head := make([]byte, 4)
+	oob := make([]byte, syscall.CmsgSpace(processRequestFiles*4))
+	n, oobn, _, _, err := conn.ReadMsgUnix(head, oob)
+	if err != nil {
+		return processRequest{}, nil, fmt.Errorf("read the command request: %w", err)
+	}
+	files, err := requestFiles(oob[:oobn])
+	if err != nil {
+		return processRequest{}, nil, err
+	}
+	if _, err := io.ReadFull(conn, head[n:]); err != nil {
+		closeFiles(files)
+		return processRequest{}, nil, fmt.Errorf("read the command request: %w", err)
+	}
+	size := binary.BigEndian.Uint32(head)
+	if size > maxProcessRequest {
+		closeFiles(files)
+		return processRequest{}, nil, fmt.Errorf("the command request is over %d bytes", maxProcessRequest)
+	}
+	body := make([]byte, size)
+	if _, err := io.ReadFull(conn, body); err != nil {
+		closeFiles(files)
+		return processRequest{}, nil, fmt.Errorf("read the command request: %w", err)
+	}
+	var req processRequest
+	if err := json.Unmarshal(body, &req); err != nil || len(req.Argv) == 0 {
+		closeFiles(files)
+		return processRequest{}, nil, errors.New("the command request is not valid")
+	}
+	return req, files, nil
+}
+
+func requestFiles(oob []byte) ([]*os.File, error) {
+	msgs, err := syscall.ParseSocketControlMessage(oob)
+	if err != nil {
+		return nil, fmt.Errorf("read the command files: %w", err)
+	}
+	var fds []int
+	for _, m := range msgs {
+		got, err := syscall.ParseUnixRights(&m)
+		if err != nil {
+			return nil, fmt.Errorf("read the command files: %w", err)
+		}
+		fds = append(fds, got...)
+	}
+	files := make([]*os.File, 0, len(fds))
+	for _, fd := range fds {
+		files = append(files, os.NewFile(uintptr(fd), "command-file"))
+	}
+	if len(files) != processRequestFiles {
+		closeFiles(files)
+		return nil, fmt.Errorf("the command request has %d files, not %d", len(files), processRequestFiles)
+	}
+	return files, nil
+}
+
+func closeFiles(files []*os.File) {
+	for _, f := range files {
+		_ = f.Close()
+	}
+}
+
+// RunInProcessHost asks the process host at sock to run argv with the
+// stdin, stdout, stderr, folder and environment of this process. It passes
+// on the signals that it gets and returns the exit code of the command. When
+// a signal ended the command, it ends this process with the same signal.
+func RunInProcessHost(sock string, argv []string) int {
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "nullify: reach the process host of this session: %v\n", err)
+		return 126
+	}
+	uc := conn.(*net.UnixConn)
+	defer func() { _ = uc.Close() }()
+
+	dir, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "nullify: find the command folder: %v\n", err)
+		return 126
+	}
+	body, err := json.Marshal(processRequest{Argv: argv, Dir: dir, Env: os.Environ()})
+	if err != nil {
+		return 126
+	}
+	head := binary.BigEndian.AppendUint32(nil, uint32(len(body)))
+	if _, _, err := uc.WriteMsgUnix(head, syscall.UnixRights(0, 1, 2), nil); err != nil {
+		fmt.Fprintf(os.Stderr, "nullify: send the command to the process host: %v\n", err)
+		return 126
+	}
+	if _, err := uc.Write(body); err != nil {
+		fmt.Fprintf(os.Stderr, "nullify: send the command to the process host: %v\n", err)
+		return 126
+	}
+
+	dec := json.NewDecoder(uc)
+	var started processReply
+	if err := dec.Decode(&started); err != nil || started.Error != "" {
+		fmt.Fprintf(os.Stderr, "nullify: start the command: %v%s\n", err, started.Error)
+		return 127
+	}
+	sigs := make(chan os.Signal, 4)
+	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT)
+	go func() {
+		enc := json.NewEncoder(uc)
+		for sig := range sigs {
+			_ = enc.Encode(processSignal{Signal: int(sig.(syscall.Signal))})
+		}
+	}()
+
+	var end processReply
+	if err := dec.Decode(&end); err != nil || !end.Ended {
+		fmt.Fprintln(os.Stderr, "nullify: the process host of this session stopped")
+		return 1
+	}
+	if end.Signal != 0 {
+		sig := syscall.Signal(end.Signal)
+		signal.Reset(sig)
+		_ = syscall.Kill(os.Getpid(), sig)
+		time.Sleep(time.Second)
+		return 128 + end.Signal
+	}
+	return end.Exit
+}

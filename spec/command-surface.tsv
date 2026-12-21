@@ -1114,6 +1114,8 @@ nullify ci report			all-repositories,format,repo,repository-id	active
 nullify completion	[bash|zsh|fish|powershell]			active
 nullify daemon			dir	active
 nullify daemon install-service			dry-run,no-enable	active
+nullify daemon process-host	<socket>			active
+nullify daemon process-run	<socket> -- <command> [args...]			active
 nullify daemon serve			auto-start,guest,stdio	active
 nullify daemon sessions			json	active
 nullify daemon start			background,foreground	active
