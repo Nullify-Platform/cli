@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // refuseRemovedValues refuses values files that leave out settings of the
@@ -29,6 +32,80 @@ func refuseRemovedValues(ctx context.Context, k *kube, planned *chartValues) err
 	return fmt.Errorf("%w: the values files leave out settings that release %s has: %s. With -f, the files replace all values of the release. "+
 		"To keep the settings, run nullify selfhosted config show > nullify-values.yaml, and give that file first: -f nullify-values.yaml -f <your file>. "+
 		"To remove them, add --allow-removed-values", ErrInvalidOption, k.release, strings.Join(removed, ", "))
+}
+
+// refuseRemovedValuesOfFiles refuses values files that leave out settings of
+// the installed release when the chart does not render with the values of
+// o. The chart then often stops on a setting that the files left out, such
+// as platform, and the refusal tells why. Without the render, the planned
+// values are the defaults of the chart, the values files, the licence values
+// and the --set values, in the order of helm. A --set key with a list
+// index, such as a.b[0], sets all of a.b, and the value null removes a key
+// without an index.
+func refuseRemovedValuesOfFiles(ctx context.Context, k *kube, o releaseOptions) error {
+	files := slices.Clone(o.values)
+	if o.licenseValues != "" {
+		files = append(files, o.licenseValues)
+	}
+	config, err := readValuesFiles(files)
+	if err != nil {
+		return err
+	}
+	for _, set := range o.set {
+		for key, value := range setValues(set) {
+			path, _, indexed := strings.Cut(key, "[")
+			if value == "null" && !indexed {
+				unsetPath(config, path)
+				continue
+			}
+			setPath(config, path, value)
+		}
+	}
+
+	out, err := k.helm(ctx, append([]string{"show", "values", o.chart.ref}, o.chart.versionArgs()...)...)
+	if err != nil {
+		return fmt.Errorf("read the default values of chart %s: %w", o.chart.ref, err)
+	}
+	var defaults map[string]any
+	if err := yaml.Unmarshal(out, &defaults); err != nil {
+		return fmt.Errorf("decode the default values of chart %s: %w", o.chart.ref, err)
+	}
+	merged := map[string]any{}
+	mergeValues(merged, defaults)
+	mergeValues(merged, config)
+	return refuseRemovedValues(ctx, k, &chartValues{config: config, merged: merged})
+}
+
+// setValues returns the keys and values of one --set value of helm, such as
+// a=1,b.c={x,y}: a comma outside braces that no backslash escapes starts the
+// next key.
+func setValues(set string) map[string]string {
+	var parts []string
+	depth, start := 0, 0
+	for i := 0; i < len(set); i++ {
+		switch set[i] {
+		case '\\':
+			i++
+		case '{':
+			depth++
+		case '}':
+			depth--
+		case ',':
+			if depth == 0 {
+				parts = append(parts, set[start:i])
+				start = i + 1
+			}
+		}
+	}
+	parts = append(parts, set[start:])
+
+	values := map[string]string{}
+	for _, part := range parts {
+		if key, value, ok := strings.Cut(part, "="); ok && key != "" {
+			values[key] = value
+		}
+	}
+	return values
 }
 
 // removedValues returns the paths of the settings in installed that the

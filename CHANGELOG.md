@@ -26,6 +26,7 @@
 
 ### Added
 
+- The compatibility check (`make compat`) with `--spec` adds a `coverage` section to its report: every spec operation that no command routes to, classified `uncovered` or, for an operation the command generator leaves out on purpose (staff-only routes, deprecated aliases, sign-in and webhook routes), `excluded: <reason>`. The generator and the check read one list of exclusions.
 - `nullify mcp serve --remote` uses the token in `NULLIFY_MCP_TOKEN` when it is set, for automation without a browser. It then sends only that token to the hosted server, never signs in or refreshes, and does not store it. A refused token stops with an error instead of a browser sign-in.
 - The compatibility check (`make compat`) takes `--mcp-bridge` to check the `--mcp-url` server through the binary's relay, `nullify mcp serve --remote`, as well as directly. Its results have the target `bridge`.
 - `nullify mcp serve --remote` relays an MCP client that speaks only stdio to the hosted Nullify MCP server (`https://mcp.nullify.ai/mcp`, or another `nullify.ai` server with `--remote-url`), so the client gets the hosted tools without running them locally. The relay signs in through the browser as its own OAuth client: it registers itself, uses PKCE with S256 and an exact loopback redirect URI, and refreshes its token. It never sends your `nullify auth login` session to the hosted server, sends its own token only to `nullify.ai` hosts, and does not follow redirects. `nullify mcp login` signs in ahead of time. Without `--remote`, `nullify mcp serve` works as before.
@@ -55,6 +56,7 @@
 
 ### Fixed
 
+- `nullify selfhosted upgrade -f <file>` with a file that leaves out settings of the release names those settings and says to give `nullify selfhosted config show` first, also when the chart does not render without them. Before, it stopped with the error of the chart, such as `platform must be eks, gke, ...`.
 - A command or MCP tool that calls a route the Nullify server does not serve yet now says that the operation is unavailable on this server, which may run an older Nullify version than the CLI, instead of printing `404 page not found` or `{"message":"Not Found"}`. A 404 that the API itself sends, such as a missing record, keeps its message.
 - `/resume` and F4 open the list of saved chats at once, and show the chats of each source when it answers. Before, the list stayed closed until the slowest source answered.
 - `nullify selfhosted doctor` checks the installed licence against the licence state of the install, and `health` and `status` (cluster plane) show the same `license` row. A licence that Nullify revoked, or that the install refuses, is FAIL with the reason and the statement that the install is read-only. Before, `doctor` passed a revoked licence and `health` and `status` showed no licence row. A licence near its expiry stays WARN. When the check cannot run (no access, a Job that does not start, values that cannot be read), the row is WARN `licence not checked: <reason>` and names the access that the check needs.
