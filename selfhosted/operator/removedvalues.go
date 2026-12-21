@@ -51,6 +51,11 @@ func refuseRemovedValuesOfFiles(ctx context.Context, k *kube, o releaseOptions) 
 	}
 	for _, set := range o.set {
 		for key, value := range setValues(set) {
+			key, _, _ = strings.Cut(key, "[")
+			if value == "null" {
+				unsetPath(config, key)
+				continue
+			}
 			setPath(config, key, value)
 		}
 	}
@@ -71,7 +76,8 @@ func refuseRemovedValuesOfFiles(ctx context.Context, k *kube, o releaseOptions) 
 
 // setValues returns the keys and values of one --set value of helm, such as
 // a=1,b.c={x,y}: a comma outside braces that no backslash escapes starts the
-// next key.
+// next key. A key with a list index, such as a.b[0], sets all of a.b, and
+// the value null removes the key, as in helm.
 func setValues(set string) map[string]string {
 	var parts []string
 	depth, start := 0, 0
