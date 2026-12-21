@@ -31,11 +31,12 @@ var (
 const (
 	tocAttempts = 3
 	tocMarker   = "nullify-status:"
-	// tocScript prints the table of contents of the dump on stdin, and then the exit code of pg_restore, so
-	// that a failed connection is not taken for a bad dump. The script itself succeeds: kubectl would report an
-	// exit code to the operator, also for a dump that needs a second read with more bytes. It reads the rest of stdin, because kubectl exec can hang when
-	// the command ends before its stdin does.
-	tocScript = `pg_restore --list 2>&1; status=$?; printf '\n` + tocMarker + `%s\n' "$status"; cat >/dev/null`
+	// tocScript captures the table of contents of the dump on stdin, drains the rest of stdin in the background,
+	// and prints the output and exit code of pg_restore so that a failed connection is not taken for a bad dump.
+	// Buffering pg_restore output and draining stdin concurrently avoids deadlocking stdin/stdout pipes when
+	// pg_restore stops reading after the header, while still emitting the marker if the cluster transport does
+	// not deliver stdin EOF.
+	tocScript = `out=$( pg_restore --list 2>&1); status=$?; exec 3<&0; cat <&3 >/dev/null 2>&1 & exec 3<&-; printf '%s\n\n` + tocMarker + `%s\n' "$out" "$status"; wait`
 	// restoreStrikes is how many checks in a row must find no running restore before the CLI stops to wait.
 	restoreStrikes = 3
 )
@@ -86,7 +87,7 @@ func (t *toolbox) dumpHeadTOC(ctx context.Context, path string, head int64) (str
 		}
 		var toc string
 		var status int
-		if toc, status, err = t.tryHeadTOC(ctx, path, head); err == nil {
+		if toc, status, err = t.tryHeadTOC(ctx, path, head, tocAttemptEnv(attempt)); err == nil {
 			return toc, status, nil
 		}
 		if ctx.Err() != nil {
@@ -96,7 +97,19 @@ func (t *toolbox) dumpHeadTOC(ctx context.Context, path string, head int64) (str
 	return "", 0, fmt.Errorf("%w: %d attempts to read the dump in toolbox Pod %s failed, the last with: %w", ErrConnectionLost, tocAttempts, t.pod, err)
 }
 
-func (t *toolbox) tryHeadTOC(ctx context.Context, path string, head int64) (string, int, error) {
+// tocAttemptEnv returns extra kubectl environment overrides for one TOC read attempt.
+// When the first attempt fails and the caller has not pinned KUBECTL_REMOTE_COMMAND_WEBSOCKETS,
+// the second attempt falls back to SPDY in case the cluster or proxy drops WebSocket stdin streams.
+func tocAttemptEnv(attempt int) map[string]string {
+	if attempt == 2 {
+		if _, pinned := os.LookupEnv("KUBECTL_REMOTE_COMMAND_WEBSOCKETS"); !pinned {
+			return map[string]string{"KUBECTL_REMOTE_COMMAND_WEBSOCKETS": "false"}
+		}
+	}
+	return nil
+}
+
+func (t *toolbox) tryHeadTOC(ctx context.Context, path string, head int64, env map[string]string) (string, int, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return "", 0, err
@@ -106,7 +119,7 @@ func (t *toolbox) tryHeadTOC(ctx context.Context, path string, head int64) (stri
 	limited, cancel := context.WithTimeout(ctx, tocLimit)
 	defer cancel()
 	out := &markerWriter{found: func() { time.AfterFunc(tocExitDelay, cancel) }}
-	execErr := t.exec(limited, io.LimitReader(file, head), out, tocScriptCommand()...)
+	execErr := t.execEnv(limited, env, io.LimitReader(file, head), out, tocScriptCommand()...)
 
 	toc, rest, ok := strings.Cut(out.String(), "\n"+tocMarker)
 	if ok {

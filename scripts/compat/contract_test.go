@@ -64,6 +64,7 @@ func TestRunRouteContractReport(t *testing.T) {
 				}
 			}
 			require.Equal(t, tt.wantContracts, contracts)
+			require.Equal(t, tt.spec != "", report.Coverage != nil)
 			require.Equal(t, tt.wantFailures, report.Totals[statusFail], "%+v", report.Results)
 			require.Zero(t, hits.Load())
 			args := []string{"--bin", os.Args[0], "--surface", surface, "--tools", tools, "--parallel", "1"}
@@ -146,9 +147,9 @@ func TestSupplementalCommandContracts(t *testing.T) {
 			supplemental = append(supplemental, entry)
 		}
 	}
-	require.Len(t, supplemental, 42)
+	require.Len(t, supplemental, 44)
 	results := checkCommandContracts(supplemental, spec)
-	require.Len(t, results, 42)
+	require.Len(t, results, 44)
 	for i, result := range results {
 		require.Equal(t, Result{Name: supplemental[i].Command, Kind: kindCommandContract, Status: statusFail, Error: supplemental[i].Route + ": path not in the spec"}, result)
 	}

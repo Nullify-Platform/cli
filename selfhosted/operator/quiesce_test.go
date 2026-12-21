@@ -31,8 +31,8 @@ const (
 	listBackfill    = kctl + "get cronjobs " + selector + ",app.kubernetes.io/component=backfill -o json"
 	listDeployments = kctl + "get deployments " + owned + " -o json"
 	podFilter       = " --field-selector status.phase!=Succeeded,status.phase!=Failed -o json"
-	listDeployPods  = kctl + "get pods " + owned + ",nullify.io/workload=true,app.kubernetes.io/component!=toolbox,!batch.kubernetes.io/job-name" + podFilter
-	listPods        = kctl + "get pods " + owned + ",nullify.io/workload=true,app.kubernetes.io/component!=toolbox" + podFilter
+	listDeployPods  = kctl + "get pods " + owned + ",nullify.io/workload=true,app.kubernetes.io/component!=toolbox,!cnpg.io/cluster,!batch.kubernetes.io/job-name" + podFilter
+	listPods        = kctl + "get pods " + owned + ",nullify.io/workload=true,app.kubernetes.io/component!=toolbox,!cnpg.io/cluster" + podFilter
 )
 
 var errLoad = errors.New("load failed")
@@ -297,6 +297,41 @@ func TestJobHint(t *testing.T) {
 				return
 			}
 			require.Contains(t, got, tt.want)
+		})
+	}
+}
+
+// TestWaitPodsGoneNamesThePodsOnLostNodes gives the force delete only of the
+// Pods in Terminating whose node is not Ready or is gone.
+func TestWaitPodsGoneNamesThePodsOnLostNodes(t *testing.T) {
+	const (
+		nodes      = `{"items":[{"metadata":{"name":"ready-1"},"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"metadata":{"name":"lost-1"},"status":{"conditions":[{"type":"Ready","status":"Unknown"}]}}]}`
+		forceHint  = "delete pod "
+		deleting   = `"deletionTimestamp":"2026-12-21T01:00:00Z"`
+		terminated = `{"items":[{"metadata":{"name":"api-on-lost",` + deleting + `},"spec":{"nodeName":"lost-1"}},{"metadata":{"name":"api-on-gone",` + deleting + `},"spec":{"nodeName":"gone-1"}},{"metadata":{"name":"api-on-ready",` + deleting + `},"spec":{"nodeName":"ready-1"}},{"metadata":{"name":"api-running"},"spec":{"nodeName":"lost-1"}}]}`
+	)
+	tests := []struct {
+		name        string
+		pods        string
+		want        string
+		wantMissing string
+	}{
+		{name: "a running Pod", pods: runningPods, want: "Pods of namespace nullify still run: nullify-api-0", wantMissing: forceHint},
+		{name: "Pods in Terminating", pods: terminated,
+			want:        "delete them by force: kubectl --context prod --namespace nullify delete pod api-on-lost api-on-gone --grace-period=0 --force",
+			wantMissing: "api-on-ready --grace-period"},
+		{name: "a Pod in Terminating in its grace period", pods: `{"items":[{"metadata":{"name":"api-on-ready",` + deleting + `},"spec":{"nodeName":"ready-1"}}]}`,
+			want: "Pods of namespace nullify still run: api-on-ready", wantMissing: forceHint},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "kubectl*get pods*", out: tt.pods}, {match: "kubectl*get nodes*", out: nodes}})
+
+			err := waitPodsGone(t.Context(), testKube(), owned, 0)
+
+			require.ErrorIs(t, err, ErrTimeout)
+			require.ErrorContains(t, err, tt.want)
+			require.NotContains(t, err.Error(), tt.wantMissing)
 		})
 	}
 }

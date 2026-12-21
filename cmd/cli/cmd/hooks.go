@@ -116,8 +116,9 @@ var hooksInstallCmd = &cobra.Command{
 	Use:   "install",
 	Short: "Add Nullify checks to the git hooks of this repository",
 	Long: `Adds Nullify checks to the git hooks of this repository, in the hooks folder that git uses (core.hooksPath
-is respected). The pre-commit hook scans the staged changes for secrets ('nullify secrets scan-staged'). The pre-push
-hook checks the Git firewall on managed devices and runs 'nullify review' on personal installations. With no flag, it adds the pre-commit hook.
+is respected). The pre-commit hook checks staged changes against your workspace Git firewall policy ('nullify git check-commit --hook').
+The commit-msg hook checks commit messages ('nullify git check-commit --hook --commit-msg "$1"'). The pre-push hook checks outgoing
+pushes against your workspace Git firewall policy (falling back to 'nullify review' when no policy is configured). With no flag, it adds the pre-commit hook.
 
 Nullify writes a marked block. An existing shell hook keeps its content and runs after the block. Nullify does not
 change a hook that is not a shell script. Running it again updates the block.`,
@@ -326,8 +327,8 @@ func planInstall(dir string, h gitHook) (hookPlan, error) {
 
 	first, rest, _ := strings.Cut(text, "\n")
 	if !shellShebang.MatchString(first) {
-		return hookPlan{}, fmt.Errorf("%w: %s is not a shell script. Add 'nullify secrets scan-staged' (pre-commit) or "+
-			"'nullify git check-push \"$2\"' (pre-push) to it yourself", errForeignHook, path)
+		return hookPlan{}, fmt.Errorf("%w: %s is not a shell script. Add 'nullify git check-commit --hook' (pre-commit), "+
+			"'nullify git check-commit --hook --commit-msg \"$1\"' (commit-msg), or 'nullify git check-push --hook' (pre-push) to it yourself", errForeignHook, path)
 	}
 	return hookPlan{hook: h, path: path, action: "add to the existing hook",
 		content: first + "\n" + h.block() + rest}, nil

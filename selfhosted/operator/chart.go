@@ -14,6 +14,10 @@ import (
 type chartSource struct {
 	ref     string
 	version string
+	// fromCluster marks the chart that helm keeps in the cluster. Anyone who
+	// can write Secrets in the namespace can change it, so its scripts never
+	// run on this machine.
+	fromCluster bool
 }
 
 func (c chartSource) versionArgs() []string {

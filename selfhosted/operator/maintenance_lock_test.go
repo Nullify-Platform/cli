@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -742,4 +743,48 @@ func TestMaintenanceOnStopsAFailedUpgrade(t *testing.T) {
 	require.Equal(t, holder, j.Holder)
 	require.Contains(t, out.String(), "restore the provider snapshot")
 	require.Contains(t, out.String(), "then helm rollback nullify 3")
+}
+
+func TestAutoRollbackKeepsEveryError(t *testing.T) {
+	holder := runHolder(t, "me@host/run-1")
+	upgradeFailed := errors.New("helm upgrade failed")
+	deployments := `{"items":[{"metadata":{"name":"nullify-api","annotations":{"` + replicasAnnotation + `":"2"}},"spec":{"replicas":0}}]}`
+	tests := []struct {
+		name           string
+		responses      []response
+		wantHandled    bool
+		wantErr        error
+		wantText       string
+		wantRolledBack string
+	}{
+		{name: "a failed helm rollback is in the error",
+			responses: []response{{match: "helm*rollback nullify 3*", exit: 1, stderr: "rollback refused"}},
+			wantErr:   ErrCommand, wantText: "the automatic helm rollback to revision 3 failed"},
+		{name: "workloads that do not start after the helm rollback",
+			responses:   []response{{match: "kubectl*patch deployment/nullify-api*", exit: 1, stderr: "quota exceeded"}},
+			wantHandled: true, wantErr: upgradeFailed, wantText: "Do not run upgrade --resume", wantRolledBack: "helm"},
+		{name: "a rollback that finishes",
+			wantHandled: true, wantErr: ErrRolledBack, wantText: "Release nullify runs 1.0.0 again", wantRolledBack: "helm"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeToolsWithInput(t, append(tt.responses,
+				response{match: "helm*status nullify*", out: `{"version":4}`},
+				response{match: "helm*get values*", out: `{}`},
+				response{match: "kubectl*get lease*", out: leaseJSON(t, holder, time.Now())},
+				response{match: "kubectl*get deployments*", out: deployments},
+				response{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
+				response{match: "kubectl*get deployment/nullify-api*", out: `{"metadata":{"generation":1},"spec":{"replicas":2},"status":{"observedGeneration":1,"replicas":2,"updatedReplicas":2,"readyReplicas":2,"availableReplicas":2}}`},
+			))
+			j := &journal{Operation: operationUpgrade, State: journalRunning, Holder: holder, From: "1.0.0", FromRevision: 3, MigrationKey: "m1", TargetMigrationKey: "m1"}
+			u := &upgradeRun{k: testKube(), journal: j, now: time.Now, o: upgradeOptions{release: releaseOptions{timeout: "1m"}}}
+
+			handled, err := u.autoRollback(t.Context(), holder, upgradeFailed)
+
+			require.Equal(t, tt.wantHandled, handled)
+			require.ErrorIs(t, err, tt.wantErr)
+			require.ErrorContains(t, err, tt.wantText)
+			require.Equal(t, tt.wantRolledBack, j.RolledBack)
+		})
+	}
 }

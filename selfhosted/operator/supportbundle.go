@@ -18,10 +18,14 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// secretKey matches values keys that hold a credential. secretRefKey matches
-// the chart options that only name a Secret, which are kept.
+// secretKey matches values keys that hold a credential. passKey matches the
+// keys that end in pass, and passWord the words among them that name no
+// credential. secretRefKey matches the chart options that only name a Secret,
+// which are kept.
 var (
 	secretKey    = regexp.MustCompile(`(?i)(password|passwd|token|apikey|api-key|privatekey|private-key|credential|secret|bindpw|^hash$)`)
+	passKey      = regexp.MustCompile(`(?i)pass$`)
+	passWord     = regexp.MustCompile(`(?i)(by|com|encom|sur|tres|over|under)pass$`)
 	secretRefKey = regexp.MustCompile(`(?i)(existingSecret|existingSecrets|envSecrets|SecretSecret|passwordSecret|tlsSecret|headersSecret|connectorSecret|tokenSecret|adminSecret|secretName|apiKeySecret|signingKeySecret|generatedSecret|webhookSecret|pagerdutySecret)$`)
 )
 
@@ -182,7 +186,7 @@ func (b *bundle) collect(ctx context.Context, since string) {
 	if values, err := k.helm(ctx, "get", "values", k.release, "--output", "json"); err != nil {
 		b.fail("helm/values.yaml", err)
 	} else {
-		b.add("helm/values.yaml", redactValues(values))
+		b.add("helm/values.yaml", redactBundleValues(values))
 	}
 
 	values, _, err := installedValues(ctx, k)
@@ -385,6 +389,13 @@ func redactLogLines(data []byte) []byte {
 	return []byte(output.String())
 }
 
+// redactBundleValues masks the credentials of the values of the release for
+// the support bundle: the credential keys, and then the same credentials in
+// text as in every other file of the bundle.
+func redactBundleValues(data []byte) []byte {
+	return redactBundleOutput(redactValues(data))
+}
+
 func redactValues(data []byte) []byte {
 	var values map[string]any
 	if err := json.Unmarshal(data, &values); err != nil {
@@ -436,5 +447,6 @@ func redactValue(value any, key string) any {
 // matches environment variable names such as OPENAI_API_KEY or SIGNING_KEY in
 // the env maps of the values.
 func credentialKey(key string) bool {
-	return (secretKey.MatchString(key) || redact.SensitiveKey(key)) && !secretRefKey.MatchString(key)
+	credential := secretKey.MatchString(key) || passKey.MatchString(key) && !passWord.MatchString(key) || redact.SensitiveKey(key)
+	return credential && !secretRefKey.MatchString(key)
 }

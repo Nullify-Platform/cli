@@ -246,7 +246,9 @@ func upgradeCommand(s *settings) *cobra.Command {
 	f.BoolVar(&o.allowRemovedValues, "allow-removed-values", false, "with -f, remove the settings of the release that the values files leave out (default: refuse, and list them)")
 	f.BoolVar(&o.allowDataStoreChange, "allow-data-store-change", false, "upgrade although the values change postgresql.mode or objectStore.mode: the upgrade does not move the data")
 	f.BoolVar(&o.backup.skipDatabases, "backup-skip-databases", false, "save Secrets and values only in the backup before the upgrade")
-	f.BoolVar(&o.backupVulnDatabase, "backup-include-vuln-database", false, "also dump the vulnerability database in the backup before the upgrade (default: left out, because the vulnerability data snapshot or import makes it again)")
+	f.BoolVar(&o.backupVulnDatabase, "backup-include-vuln-database", false, "also dump the vulnerability database in the backup before the upgrade (default: left out, because the vulnerability data snapshot or import makes it again, "+
+		"unless the target release adds migrations to it or comes from --chart)")
+	f.BoolVar(&o.backupSkipVulnDatabase, "backup-skip-vuln-database", false, "leave the vulnerability database out of the backup before the upgrade, also when the upgrade may add migrations to it: a rollback then leaves it on the new schema")
 	f.StringVar(&o.backup.recipient, "backup-recipient", "", "the certificate (PEM) the key Secrets of the backup are encrypted to (default the certificate that setup made)")
 	f.StringVar(&o.backupRecipientNew, "backup-recipient-new", "", "with --apply, make a new backup key pair in this directory and encrypt the backup to it: keep the private key backup-key.pem, which a restore needs")
 	f.StringVar(&o.testTimeout, "test-timeout", "10m", "helm test timeout of the smoke test")
@@ -302,6 +304,8 @@ func (o *upgradeOptions) validate(s *settings) error {
 		return fmt.Errorf("%w: --resume needs the journal that --no-maintenance does not write", ErrInvalidOption)
 	case o.to != "" && s.chart != "":
 		return fmt.Errorf("%w: give one of --to and --chart", ErrInvalidOption)
+	case o.backupVulnDatabase && o.backupSkipVulnDatabase:
+		return fmt.Errorf("%w: give one of --backup-include-vuln-database and --backup-skip-vuln-database", ErrInvalidOption)
 	case o.noBackup && o.release.backupDir != "":
 		return fmt.Errorf("%w: give one of --backup-dir and --no-backup", ErrInvalidOption)
 	case o.backupRecipientNew != "" && (!o.apply || o.resume || o.noBackup || o.backup.recipient != ""):
@@ -745,6 +749,7 @@ func backupCommand(s *settings) *cobra.Command {
 		f.StringVar(&o.recipient, "recipient", "", "certificate (PEM) the key Secrets are encrypted to (the chart's export-secrets.sh)")
 		f.BoolVar(&o.skipDatabases, "skip-databases", false, "save values and Secrets only")
 		f.BoolVar(&o.inCluster, "in-cluster", false, "run the scheduled backups of the release once and wait for them: the chart's backup CronJob and the CloudNativePG base backup")
+		f.BoolVar(&o.quiesce, "quiesce", false, "stop the workloads under the maintenance lock for the time of the backup, so that the database dumps agree with each other (the service is down meanwhile)")
 	}
 	run := func(cmd *cobra.Command, preview bool) error {
 		k, err := s.kube(cmd)
@@ -752,8 +757,11 @@ func backupCommand(s *settings) *cobra.Command {
 			return err
 		}
 		o.timeout = s.timeoutValue()
+		if o.quiesce && (o.inCluster || o.skipDatabases) {
+			return fmt.Errorf("%w: --quiesce makes the database dumps of a local backup agree; it does not go with --in-cluster or --skip-databases", ErrInvalidOption)
+		}
 		if !preview && !o.inCluster {
-			chart, cleanup, err := s.installedChart(cmd, k)
+			chart, cleanup, err := s.scriptChart(cmd, k)
 			if err != nil {
 				return err
 			}
@@ -771,7 +779,11 @@ func backupCommand(s *settings) *cobra.Command {
 				_, _ = fmt.Fprintf(k.stdout, "dry run: would back up release %s to %s. Add --apply\n", k.release, firstNonEmpty(o.output, "its scheduled backup store"))
 				return result, nil
 			}
-			if err := backup(cmd.Context(), k, o); err != nil {
+			backupRun := backup
+			if o.quiesce {
+				backupRun = quiescedBackup
+			}
+			if err := backupRun(cmd.Context(), k, o); err != nil {
 				return result, err
 			}
 			if !o.inCluster {
@@ -785,7 +797,11 @@ func backupCommand(s *settings) *cobra.Command {
 	long := "backup writes release.json, values.yaml, the key Secrets encrypted to --recipient (the chart's\n" +
 		"export-secrets.sh), buckets.json, a pg_dump of every database and checksums.sha256 to --dir.\n" +
 		"--in-cluster runs the scheduled backups of the release once instead: the chart's backup CronJob, and the base\n" +
-		"backup of postgresql.mode cloudnativepg."
+		"backup of postgresql.mode cloudnativepg.\n" +
+		"backup does not stop the release by default. While the release runs, it dumps the databases one after the other,\n" +
+		"so the dumps of the app and Temporal databases are not consistent with each other: a restore can leave workflows\n" +
+		"and app records out of step. --quiesce stops the workloads under the maintenance lock for the time of the backup\n" +
+		"and starts them again after it; the service is down meanwhile."
 	cmd := &cobra.Command{
 		Use:   "backup",
 		Short: "Save the release values, Secrets and database dumps to a local directory (with --apply)",
@@ -841,8 +857,12 @@ func backupCommand(s *settings) *cobra.Command {
 				}
 				ctx, stop := interruptible(cmd.Context())
 				defer stop()
-				err := verifyBackup(ctx, cluster, args[0], secretsKey, &out)
-				if !jsonMode(cmd) {
+				checks, err := verifyBackupReport(ctx, cluster, args[0], secretsKey, &out)
+				if sink, ok := jsonOutput(cmd); ok {
+					for _, result := range checks {
+						sink.addCheck(result)
+					}
+				} else {
 					_, _ = fmt.Fprint(k.stdout, out.String())
 				}
 				return map[string]any{"dir": args[0], "report": out.String()}, err

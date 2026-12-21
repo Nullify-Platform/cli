@@ -24,7 +24,7 @@ func bootstrap(ctx context.Context, k *kube, values *chartValues, wait time.Dura
 	}
 	checkWorkloads(ctx, k, values.managedPullRegistry(), r)
 	checkIdentity(values, r)
-	checkGitHubApp(ctx, k, values, r)
+	checkBootstrapGitHubApp(ctx, k, values, r)
 
 	box, err := startOperatorToolbox(ctx, k, values)
 	if err != nil {
@@ -45,7 +45,7 @@ func bootstrap(ctx context.Context, k *kube, values *chartValues, wait time.Dura
 	return r.result()
 }
 
-func checkGitHubApp(ctx context.Context, k *kube, values *chartValues, r *report) {
+func checkBootstrapGitHubApp(ctx context.Context, k *kube, values *chartValues, r *report) {
 	if !values.GitHub.Enabled {
 		return
 	}
@@ -186,8 +186,50 @@ func printNextSteps(k *kube, values *chartValues) {
 	lines = append(lines,
 		"  3. Sign in at "+app+" as "+firstNonEmpty(values.Admin.Email, "a user of an admin role mapping")+" and finish onboarding.",
 		"  4. Run nullify selfhosted test, then open a pull request on a connected repository to see the first scan and review.",
+		"",
+		"Optional:",
 	)
+	for _, step := range optionalSteps(values) {
+		lines = append(lines, "  - "+step)
+	}
 	_, _ = fmt.Fprintln(k.stdout, strings.Join(lines, "\n"))
+}
+
+// optionalSteps are the commands that connect the optional integrations of
+// the release, and the sign-in through an identity provider when people
+// sign in through Dex.
+func optionalSteps(values *chartValues) []string {
+	commands := []string{
+		"Slack: nullify selfhosted integrations create slack",
+		"Linear: nullify selfhosted integrations create linear",
+		"Microsoft Teams: nullify selfhosted integrations create teams",
+		"Jira Cloud: nullify selfhosted integrations create jira",
+	}
+	if values.Advanced.SCM.GitLab.Enabled {
+		commands = append(commands, "GitLab connect flow: nullify selfhosted integrations create gitlab")
+	}
+	steps := []string{"Connect integrations (nullify selfhosted integrations list shows what each one needs). " + strings.Join(commands, "; ") + "."}
+	if values.Identity.Mode != "oidc" {
+		steps = append(steps, "Sign people in through your identity provider instead of Dex: nullify selfhosted sso create <entra|okta|google|keycloak|oidc>.")
+	}
+	return steps
+}
+
+// githubAppStep says what the GitHub App needs from the install: the webhook
+// URL with webhooks direct, and the Dex callback URL when people sign in
+// with GitHub through Dex. It returns "" when the App needs neither.
+func githubAppStep(values *chartValues) string {
+	var needs []string
+	if values.Webhooks != "relay" {
+		needs = append(needs, "the webhook URL")
+	}
+	if values.Identity.Mode == "dex" {
+		needs = append(needs, "the callback URL of Dex")
+	}
+	if len(needs) == 0 {
+		return ""
+	}
+	return "Make sure that the GitHub App has " + strings.Join(needs, " and ") + " of this install: nullify selfhosted bootstrap prints them."
 }
 
 // redirectStep names the redirect URIs to register at the identity provider.

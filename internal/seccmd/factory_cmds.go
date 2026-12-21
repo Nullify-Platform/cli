@@ -1152,11 +1152,14 @@ func (s *Service) Firewall(ctx context.Context, line string) (Result, error) {
 	if pkgErr != nil {
 		fmt.Fprintf(&b, "  Unavailable (%v)\n", pkgErr)
 	} else {
+		type pkgEcosystemBody struct {
+			Enabled         *bool  `json:"enabled"`
+			EnforcementTier string `json:"enforcementTier"`
+		}
 		type pkgPolicyBody struct {
-			EnforcementTier   string   `json:"enforcementTier"`
-			Mode              string   `json:"mode"`
-			VulnBlockSeverity string   `json:"vulnBlockSeverity"`
-			Ecosystems        []string `json:"ecosystems"`
+			EnforcementTier   string                      `json:"enforcementTier"`
+			VulnBlockSeverity string                      `json:"vulnBlockSeverity"`
+			Ecosystems        map[string]pkgEcosystemBody `json:"ecosystems"`
 		}
 		var ppEnv struct {
 			pkgPolicyBody
@@ -1167,14 +1170,37 @@ func (s *Service) Firewall(ctx context.Context, line string) (Result, error) {
 		if ppEnv.Policy != nil {
 			pp = *ppEnv.Policy
 		}
-		tier := cmp.Or(pp.EnforcementTier, pp.Mode, "configured")
+		tier := cmp.Or(pp.EnforcementTier, "configured")
 		fmt.Fprintf(&b, "  Enforcement: %s", safeCell(tier, 30))
 		if pp.VulnBlockSeverity != "" {
 			fmt.Fprintf(&b, " · vuln block >= %s", safeCell(pp.VulnBlockSeverity, 20))
 		}
 		b.WriteByte('\n')
 		if len(pp.Ecosystems) > 0 {
-			fmt.Fprintf(&b, "  Ecosystems:  %s\n", safeListOrNone(pp.Ecosystems))
+			ecoNames := make([]string, 0, len(pp.Ecosystems))
+			for name := range pp.Ecosystems {
+				ecoNames = append(ecoNames, name)
+			}
+			sort.Strings(ecoNames)
+			formatted := make([]string, 0, len(ecoNames))
+			for _, name := range ecoNames {
+				cfg := pp.Ecosystems[name]
+				enabled := name != "go" && name != "cargo" && name != "gem" && name != "brew"
+				if cfg.Enabled != nil {
+					enabled = *cfg.Enabled
+				}
+				if !enabled {
+					continue
+				}
+				label := name
+				if cfg.EnforcementTier != "" {
+					label += "(" + cfg.EnforcementTier + ")"
+				}
+				formatted = append(formatted, label)
+			}
+			if len(formatted) > 0 {
+				fmt.Fprintf(&b, "  Ecosystems:  %s\n", safeListOrNone(formatted))
+			}
 		}
 	}
 
@@ -1358,31 +1384,20 @@ func parsePackageOverrideRows(data []byte) []overrideAuditRow {
 		return nil
 	}
 	type pkgItem struct {
-		Ecosystem      string `json:"ecosystem"`
-		PackageName    string `json:"packageName"`
-		Package        string `json:"package"`
-		Name           string `json:"name"`
-		PackageVersion string `json:"packageVersion"`
-		Version        string `json:"version"`
-		Rule           string `json:"rule"`
-		Reason         string `json:"reason"`
-		Actor          string `json:"actor"`
-		UserEmail      string `json:"userEmail"`
-		UserID         string `json:"userId"`
-		User           string `json:"user"`
-		CreatedAt      string `json:"createdAt"`
-		Timestamp      string `json:"timestamp"`
+		Ecosystem string `json:"ecosystem"`
+		Name      string `json:"name"`
+		Version   string `json:"version"`
+		Rule      string `json:"rule"`
+		Reason    string `json:"reason"`
+		UserID    string `json:"userId"`
+		CreatedAt string `json:"createdAt"`
 	}
 	var env struct {
 		Overrides []pkgItem `json:"overrides"`
-		Items     []pkgItem `json:"items"`
 	}
 	var items []pkgItem
 	if json.Unmarshal(data, &env) == nil {
 		items = env.Overrides
-		if len(items) == 0 {
-			items = env.Items
-		}
 	}
 	if len(items) == 0 {
 		_ = json.Unmarshal(data, &items)
@@ -1390,23 +1405,21 @@ func parsePackageOverrideRows(data []byte) []overrideAuditRow {
 
 	out := make([]overrideAuditRow, 0, len(items))
 	for _, o := range items {
-		pkg := cmp.Or(o.PackageName, o.Package, o.Name)
-		ver := cmp.Or(o.PackageVersion, o.Version)
-		target := pkg
-		if o.Ecosystem != "" && pkg != "" {
-			target = o.Ecosystem + "/" + pkg
+		target := o.Name
+		if o.Ecosystem != "" && o.Name != "" {
+			target = o.Ecosystem + "/" + o.Name
 		} else if o.Ecosystem != "" {
 			target = o.Ecosystem
 		}
-		if ver != "" && target != "" {
-			target += "@" + ver
+		if o.Version != "" && target != "" {
+			target += "@" + o.Version
 		}
-		ts := cmp.Or(o.CreatedAt, o.Timestamp)
+		ts := o.CreatedAt
 		out = append(out, overrideAuditRow{
 			source:    "pkg",
 			timestamp: formatOverrideTime(ts),
 			parsedAt:  parseOverrideTime(ts),
-			actor:     cmp.Or(o.Actor, o.UserEmail, o.User, o.UserID),
+			actor:     o.UserID,
 			target:    target,
 			rule:      o.Rule,
 			reason:    o.Reason,

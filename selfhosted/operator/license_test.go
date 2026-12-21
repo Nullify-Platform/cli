@@ -417,10 +417,15 @@ func TestLicenseInstallPreviewRefusesWhatTheInstallRefuses(t *testing.T) {
 			want:    ErrLicenseInvalid,
 			message: "is older than the installed licence lic-2"},
 		{name: "a licence whose grace period ended",
-			claims:    LicenseClaims{ID: "lic-1", InstallID: "install-a", ExpiresAt: now.Add(-48 * time.Hour)},
+			claims:    LicenseClaims{ID: "lic-1", InstallID: "install-a", ExpiresAt: now.Add(-48 * time.Hour), GraceDays: 1},
 			responses: []response{{match: "kubectl*get secret nullify-generated*", out: generatedSecretJSON("install-a")}},
 			want:      ErrLicenseInvalid,
 			message:   "its grace period ended"},
+		{name: "an expired licence with no grace period",
+			claims:    LicenseClaims{ID: "lic-1", InstallID: "install-a", ExpiresAt: now.Add(-48 * time.Hour), GraceDays: 0},
+			responses: []response{{match: "kubectl*get secret nullify-generated*", out: generatedSecretJSON("install-a")}},
+			want:      ErrLicenseInvalid,
+			message:   "expired on"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -435,6 +440,9 @@ func TestLicenseInstallPreviewRefusesWhatTheInstallRefuses(t *testing.T) {
 
 			require.ErrorIs(t, err, tt.want)
 			require.ErrorContains(t, err, tt.message)
+			if tt.claims.GraceDays == 0 && !tt.claims.ExpiresAt.IsZero() {
+				require.NotContains(t, err.Error(), "grace period ended")
+			}
 			for _, call := range loggedCalls(t, calls) {
 				require.Regexp(t, " --namespace nullify (get|list) ", call, "the preview only reads")
 			}
@@ -648,6 +656,7 @@ func TestRenewedLicenseData(t *testing.T) {
 		{name: "a lower serial is refused", claims: claims("lic-0", 1, now, now.AddDate(1, 0, 0)), wantErr: "older than the installed licence lic-1"},
 		{name: "the same serial issued earlier is refused", claims: claims("lic-0", 2, now.AddDate(-1, 0, 0), now.AddDate(1, 0, 0)), wantErr: "older than the installed licence lic-1"},
 		{name: "a licence past its grace period is refused", claims: claims("lic-2", 3, now.AddDate(-1, 0, 0), now.AddDate(0, 0, -15)), wantErr: "grace period ended"},
+		{name: "an expired licence without grace omits grace period wording", claims: LicenseClaims{ID: "lic-2", Customer: "acme", InstallID: "install-1", Serial: 3, IssuedAt: now.AddDate(-1, 0, 0), ExpiresAt: now.AddDate(0, 0, -2), GraceDays: 0}, wantErr: "expired on 2026-12-14. Nothing changed"},
 		{name: "a licence in its grace period is written", claims: claims("lic-2", 3, now.AddDate(-1, 0, 0), now.AddDate(0, 0, -1)), wantCredential: testCredential},
 	}
 	for _, tt := range tests {

@@ -18,13 +18,15 @@ import (
 	"unicode/utf8"
 
 	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/client"
+	"github.com/nullify-platform/cli/internal/firewallcache"
 )
 
 const (
 	// MinOverrideReasonLen is the minimum required length for a break-glass override justification.
-	MinOverrideReasonLen = 8
+	MinOverrideReasonLen = firewallcache.MinOverrideReasonLen
 	// MaxOverrideReasonLen is the maximum allowed length for a break-glass override justification.
-	MaxOverrideReasonLen = 512
+	MaxOverrideReasonLen = firewallcache.MaxOverrideReasonLen
 
 	eventPostTimeout       = 5 * time.Second
 	maxEventRepoLen        = 512
@@ -37,7 +39,7 @@ const (
 )
 
 // ErrInvalidOverrideReason is returned when a break-glass override reason is missing or malformed.
-var ErrInvalidOverrideReason = errors.New("override reason must be a single line between 8 and 512 characters")
+var ErrInvalidOverrideReason = firewallcache.ErrInvalidOverrideReason
 
 // ErrOverrideNotificationRequired is returned when break-glass override telemetry cannot be recorded.
 var ErrOverrideNotificationRequired = errors.New("cannot notify Nullify security telemetry of this break-glass override")
@@ -54,8 +56,6 @@ var validEventRules = []string{
 	"packages",
 	"integrity",
 	"automation",
-	"forcePush",
-	"largeFiles",
 	"incomplete",
 }
 
@@ -74,19 +74,12 @@ type Event struct {
 
 // ValidateOverrideReason checks that a break-glass override justification meets length and format rules.
 func ValidateOverrideReason(reason string) (string, error) {
-	if strings.ContainsAny(reason, "\r\n\x00") {
-		return "", ErrInvalidOverrideReason
-	}
-	trimmed := strings.TrimSpace(reason)
-	if len(trimmed) < MinOverrideReasonLen || len(trimmed) > MaxOverrideReasonLen {
-		return "", ErrInvalidOverrideReason
-	}
-	return trimmed, nil
+	return firewallcache.ValidateOverrideReason(reason)
 }
 
 // PostEvent submits one Git firewall audit, warn, block, or override event to Nullify.
-func PostEvent(ctx context.Context, client *api.Client, event Event) error {
-	if client == nil || client.BaseURL == "" {
+func PostEvent(ctx context.Context, apiClient *api.Client, event Event) error {
+	if apiClient == nil || apiClient.BaseURL == "" {
 		return errors.New("missing Nullify API client")
 	}
 
@@ -99,20 +92,28 @@ func PostEvent(ctx context.Context, client *api.Client, event Event) error {
 	reqCtx, cancel := context.WithTimeout(ctx, eventPostTimeout)
 	defer cancel()
 
-	endpoint := buildClientURL(client, "/admin/git-firewall/events")
+	endpoint := buildClientURL(apiClient, "/admin/git-firewall/events")
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "Nullify-CLI/"+api.Version)
-	if client.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+client.Token)
+	if apiClient.Token != "" {
+		if baseParsed, parseErr := url.Parse(apiClient.BaseURL); parseErr == nil && baseParsed.Host != "" {
+			host := baseParsed.Host
+			if baseParsed.Path != "" && baseParsed.Path != "/" {
+				host += strings.TrimRight(baseParsed.Path, "/")
+			}
+			if client.BearerAllowed(host, req) {
+				req.Header.Set("Authorization", "Bearer "+apiClient.Token)
+			}
+		}
 	}
 
 	hc := http.Client{Timeout: eventPostTimeout}
-	if client.HTTPClient != nil {
-		hc = *client.HTTPClient
+	if apiClient.HTTPClient != nil {
+		hc = *apiClient.HTTPClient
 	}
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 

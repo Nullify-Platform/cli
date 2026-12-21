@@ -79,7 +79,7 @@ func TestCheckCloudIdentitiesStopsOnARefusal(t *testing.T) {
 }
 
 func TestCheckCloudIdentitiesWithAnOlderImage(t *testing.T) {
-	fakeTools(t, []response{
+	calls := fakeToolsWithInput(t, []response{
 		{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
 		{match: "kubectl*exec*k8s-preflight*", exit: 1, out: `{"check":"config","status":"fail","detail":"-checks \"identity\": \"identity\" is not postgres or objectstore"}`},
 	})
@@ -89,9 +89,45 @@ func TestCheckCloudIdentitiesWithAnOlderImage(t *testing.T) {
 
 	checkCloudIdentities(t.Context(), testKube(), values, r)
 
+	require.Len(t, r.results, 3)
 	for _, result := range r.results {
 		require.Equal(t, statusNotChecked, result.status)
 	}
+	require.Contains(t, r.results[1].detail, olderIdentityImageDetail)
+	require.Contains(t, r.results[2].detail, olderIdentityImageDetail)
+	execCount := 0
+	for _, call := range loggedCalls(t, calls) {
+		if strings.Contains(call, "k8s-preflight") {
+			execCount++
+		}
+	}
+	require.Equal(t, 1, execCount, "remaining accounts short-circuit once the first probe proves the image does not support -checks identity")
+}
+
+func TestCheckCloudIdentitiesSurfacesRealProbeErrors(t *testing.T) {
+	calls := fakeToolsWithInput(t, []response{
+		{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
+		{match: "kubectl*exec*k8s-preflight*", exit: 1, stderr: "error: unable to upgrade connection: pod not found"},
+	})
+	values := &chartValues{manifest: identityManifest}
+	values.facts.SchemaRunnerImage = "registry.example.com/schema-runner:1"
+	r := &report{out: new(strings.Builder)}
+
+	checkCloudIdentities(t.Context(), testKube(), values, r)
+
+	require.Len(t, r.results, 3)
+	for _, idx := range []int{1, 2} {
+		require.Equal(t, statusNotChecked, r.results[idx].status)
+		require.Contains(t, r.results[idx].detail, "unable to upgrade connection")
+		require.NotContains(t, r.results[idx].detail, olderIdentityImageDetail)
+	}
+	execCount := 0
+	for _, call := range loggedCalls(t, calls) {
+		if strings.Contains(call, "k8s-preflight") {
+			execCount++
+		}
+	}
+	require.Equal(t, 2, execCount, "transient exec errors do not short-circuit remaining accounts")
 }
 
 func TestCheckTerraformModule(t *testing.T) {
@@ -123,6 +159,87 @@ func TestCheckTerraformModule(t *testing.T) {
 				got = append(got, result.status)
 			}
 			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestIdentityProbeManifestNetworkLabels(t *testing.T) {
+	values := &chartValues{}
+	values.facts.SchemaRunnerImage = "registry.example.com/schema-runner:1"
+	values.facts.Blob.Region = "us-east-1"
+
+	makeAccount := func(ns, name string, labels map[string]string) cloudAccount {
+		account := cloudAccount{namespace: ns, name: name, cloud: "aws"}
+		account.template.Metadata.Labels = labels
+		return account
+	}
+
+	tests := []struct {
+		name        string
+		account     cloudAccount
+		wantHasWork bool
+	}{
+		{
+			name: "self-policed tenant-retention gets workload egress label",
+			account: makeAccount("nullify", "nullify-tenant-retention", map[string]string{
+				"app.kubernetes.io/name":      "nullify",
+				"app.kubernetes.io/instance":  "nullify",
+				"app.kubernetes.io/component": "tenant-retention",
+			}),
+			wantHasWork: true,
+		},
+		{
+			name: "self-policed usage-report preserves pod identity label and gets workload egress label",
+			account: makeAccount("nullify", "nullify-usage-report", map[string]string{
+				"app.kubernetes.io/name":      "nullify",
+				"app.kubernetes.io/instance":  "nullify",
+				"app.kubernetes.io/component": "usage-report",
+				"nullify.io/eks-pod-identity": "true",
+				"nullify.io/temporal-client":  "true",
+			}),
+			wantHasWork: true,
+		},
+		{
+			name: "ai-gateway keeps its own selector without workload label",
+			account: makeAccount("nullify", "nullify-ai-gateway", map[string]string{
+				"app.kubernetes.io/name":      "nullify-ai-gateway",
+				"app.kubernetes.io/instance":  "nullify",
+				"app.kubernetes.io/component": "ai-gateway",
+			}),
+			wantHasWork: false,
+		},
+		{
+			name: "jobs-namespace task account does not get release workload label",
+			account: makeAccount("nullify-jobs", "nullify-job", map[string]string{
+				"app.kubernetes.io/name":      "nullify",
+				"app.kubernetes.io/instance":  "nullify",
+				"app.kubernetes.io/component": "job",
+				"nullify.io/job-class":        "task",
+			}),
+			wantHasWork: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			manifest, err := identityProbeManifest("nullify", tt.account, values)
+			require.NoError(t, err)
+
+			meta := manifest["metadata"].(map[string]any)
+			labels := meta["labels"].(map[string]string)
+			require.Equal(t, "toolbox", labels["app.kubernetes.io/component"])
+
+			got, ok := labels["nullify.io/workload"]
+			require.Equal(t, tt.wantHasWork, ok)
+			if tt.wantHasWork {
+				require.Equal(t, "true", got)
+			}
+			for k, v := range tt.account.template.Metadata.Labels {
+				if k == "app.kubernetes.io/component" {
+					continue
+				}
+				require.Equal(t, v, labels[k])
+			}
 		})
 	}
 }

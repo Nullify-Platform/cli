@@ -54,11 +54,11 @@ func TestGitDestinationPreflight(t *testing.T) {
 	require.True(t, p.CheckDestinations(t.Context(), dir, "origin", true).Blocked)
 	git("remote", "set-url", "--add", "--push", "origin", other)
 	check("origin", true)
-	p.Destination = Monitor
-	monitor := p.CheckDestinations(t.Context(), dir, "origin", false)
-	require.False(t, monitor.Blocked)
-	require.Empty(t, monitor.Findings)
-	require.Len(t, monitor.AuditFindings, 1)
+	p.Destination = Audit
+	audit := p.CheckDestinations(t.Context(), dir, "origin", false)
+	require.False(t, audit.Blocked)
+	require.Empty(t, audit.Findings)
+	require.Len(t, audit.AuditFindings, 1)
 
 	p.Destination = Warn
 	warned := p.CheckDestinations(t.Context(), dir, "origin", false)

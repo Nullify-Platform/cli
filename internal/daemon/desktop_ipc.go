@@ -374,7 +374,7 @@ func defaultDesktopAuthReader() (AuthStatusResponse, MCPStatusResponse) {
 		return authResp, mcpResp
 	}
 	hostCreds, ok := creds[auth.CredentialKey(authResp.Host)]
-	if ok && hostCreds.AccessToken != "" {
+	if ok && hostCreds.AccessToken != "" && (hostCreds.ExpiresAt == 0 || hostCreds.ExpiresAt > time.Now().Unix() || hostCreds.RefreshToken != "") {
 		authResp.Authenticated = true
 		authResp.ExpiresAt = hostCreds.ExpiresAt
 		authResp.Installation = hostCreds.Installation

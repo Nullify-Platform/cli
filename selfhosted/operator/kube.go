@@ -134,7 +134,13 @@ func (k *kube) kubectlIn(ctx context.Context, args ...string) ([]byte, error) {
 
 // kubectlStream runs kubectl in the release namespace with the given streams.
 func (k *kube) kubectlStream(ctx context.Context, stdin io.Reader, stdout io.Writer, args ...string) error {
-	return stream(ctx, stdin, stdout, k.stderr, label("kubectl", args), "kubectl", k.kubectlArgs(append([]string{"--namespace", k.namespace}, args...))...)
+	return k.kubectlStreamEnv(ctx, nil, stdin, stdout, args...)
+}
+
+// kubectlStreamEnv runs kubectl in the release namespace with extra environment
+// overrides and the given streams.
+func (k *kube) kubectlStreamEnv(ctx context.Context, env map[string]string, stdin io.Reader, stdout io.Writer, args ...string) error {
+	return streamEnv(ctx, stdin, stdout, k.stderr, mergeEnvironment(nil, env), label("kubectl", args), "kubectl", k.kubectlArgs(append([]string{"--namespace", k.namespace}, args...))...)
 }
 
 // helm runs helm in the release namespace and returns its stdout.

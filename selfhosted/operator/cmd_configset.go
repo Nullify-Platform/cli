@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -87,6 +88,175 @@ type configChangeOptions struct {
 	show        bool
 	testTimeout string
 	ai          aiChange
+	// secrets are the Secrets that the change writes before the upgrade,
+	// such as the keys of an integration.
+	secrets []secretWrite
+	// checkOnly stops after the render: the chart accepts the values, and
+	// nothing is printed or changed.
+	checkOnly bool
+}
+
+// dropUnchangedSecrets reads each Secret that the change writes, and leaves
+// out the writes whose keys have these values already, so that a run with
+// the same answers writes nothing and restarts nothing. It returns the names
+// of the Secrets that stay as they are.
+func dropUnchangedSecrets(ctx context.Context, k *kube, o *configChangeOptions) ([]string, error) {
+	writes := slices.Clone(o.secrets)
+	if len(o.ai.keys) > 0 {
+		writes = append(writes, secretWrite{name: aiSecret, data: o.ai.keys})
+	}
+	current := map[string]map[string][]byte{}
+	for _, write := range writes {
+		_, data, _, err := readSecret(ctx, k, write.name)
+		if err != nil {
+			return nil, err
+		}
+		current[write.name] = data
+	}
+	changed, unchanged := changedSecretWrites(o.secrets, current)
+	o.secrets = changed
+	if len(o.ai.keys) > 0 && secretHas(current[aiSecret], o.ai.keys) {
+		o.ai.keys = nil
+		unchanged = append(unchanged, aiSecret)
+	}
+	return unchanged, nil
+}
+
+// changedSecretWrites splits the writes into those that change a key of the
+// current data of their Secret and the names of those that change none.
+func changedSecretWrites(writes []secretWrite, current map[string]map[string][]byte) ([]secretWrite, []string) {
+	var changed []secretWrite
+	var unchanged []string
+	for _, write := range writes {
+		if secretHas(current[write.name], write.data) {
+			unchanged = append(unchanged, write.name)
+			continue
+		}
+		changed = append(changed, write)
+	}
+	return changed, unchanged
+}
+
+// secretHas reports that data holds each key of keys with the same value.
+// A write with no keys is not yet known, so it is never unchanged.
+func secretHas(data, keys map[string][]byte) bool {
+	if len(keys) == 0 {
+		return false
+	}
+	for key, value := range keys {
+		existing, ok := data[key]
+		if !ok || !bytes.Equal(existing, value) {
+			return false
+		}
+	}
+	return true
+}
+
+// secretSnapshot is a Secret that a change writes, as it was before.
+type secretSnapshot struct {
+	name  string
+	found bool
+	// data are the earlier values of the keys that the change writes; a key
+	// that the Secret did not have is not in data.
+	data map[string][]byte
+	keys []string
+}
+
+// snapshotSecrets reads the keys that the writes replace.
+func snapshotSecrets(ctx context.Context, k *kube, writes []secretWrite) ([]secretSnapshot, error) {
+	var snapshots []secretSnapshot
+	for _, write := range writes {
+		_, data, found, err := readSecret(ctx, k, write.name)
+		if err != nil {
+			return nil, err
+		}
+		snapshot := secretSnapshot{name: write.name, found: found, data: map[string][]byte{}, keys: sortedKeys(write.data)}
+		for _, key := range snapshot.keys {
+			if value, ok := data[key]; ok {
+				snapshot.data[key] = value
+			}
+		}
+		snapshots = append(snapshots, snapshot)
+	}
+	return snapshots, nil
+}
+
+// restorePatch is the merge patch that gives the Secret its earlier keys
+// again, or nil when the change made the Secret.
+func (s secretSnapshot) restorePatch() map[string]any {
+	if !s.found {
+		return nil
+	}
+	data := map[string]any{}
+	for _, key := range s.keys {
+		data[key] = nil
+	}
+	for key, value := range encodeData(s.data) {
+		data[key] = value
+	}
+	return map[string]any{"data": data}
+}
+
+// restoreSecretKeys gives each Secret its earlier keys again, and deletes a
+// Secret that the change made. It returns a sentence for the error of the
+// rollback.
+func restoreSecretKeys(ctx context.Context, k *kube, snapshots []secretSnapshot) (string, error) {
+	var names []string
+	for _, snapshot := range snapshots {
+		var err error
+		if patch := snapshot.restorePatch(); patch != nil {
+			err = mergePatchSecret(ctx, k, snapshot.name, patch)
+		} else {
+			_, err = k.kubectlIn(ctx, "delete", "secret", snapshot.name, "--ignore-not-found")
+		}
+		if err != nil {
+			return "", fmt.Errorf("the new keys stay in Secret %s, because its earlier keys cannot be written again: %w", snapshot.name, err)
+		}
+		names = append(names, snapshot.name)
+	}
+	if len(names) == 0 {
+		return "", nil
+	}
+	return " Secret " + strings.Join(names, ", ") + " has its earlier keys again.", nil
+}
+
+// writeSecretKeys writes the keys of each Secret, and returns the earlier
+// keys for restoreAfter. When a write fails, it restores the Secrets before
+// it returns the error.
+func writeSecretKeys(ctx context.Context, k *kube, writes []secretWrite) ([]secretSnapshot, error) {
+	snapshots, err := snapshotSecrets(ctx, k, writes)
+	if err != nil {
+		return nil, err
+	}
+	for _, secret := range writes {
+		if err := upsertSecret(ctx, k, secret.name, secret.data, false, true); err != nil {
+			return nil, restoreAfter(ctx, k, snapshots, err)
+		}
+	}
+	return snapshots, nil
+}
+
+// restoreAfter gives the Secrets their earlier keys after the failure err,
+// and returns err with the result of the restore.
+func restoreAfter(ctx context.Context, k *kube, snapshots []secretSnapshot, err error) error {
+	restored, restoreErr := restoreSecretKeys(context.WithoutCancel(ctx), k, snapshots)
+	if restoreErr != nil {
+		return errors.Join(err, restoreErr)
+	}
+	return fmt.Errorf("%w.%s", err, restored)
+}
+
+// secretWrite is a Secret of the release namespace that a configuration
+// change makes, or whose keys it adds or replaces. The other keys stay.
+type secretWrite struct {
+	name string
+	data map[string][]byte
+}
+
+// writesSecrets reports a change that writes keys to a Secret, which the
+// Deployments read only after a restart.
+func (o *configChangeOptions) writesSecrets() bool {
+	return len(o.ai.keys) > 0 || len(o.secrets) > 0
 }
 
 func configSetCommand(s *settings) *cobra.Command {
@@ -381,6 +551,9 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	if err := refuseChartChange(ctx, k, plan); err != nil {
 		return err
 	}
+	if o.checkOnly {
+		return nil
+	}
 	manifest, err := k.helm(ctx, "get", "manifest", k.release)
 	if err != nil {
 		return fmt.Errorf("read the manifest of release %s: %w", k.release, unreachable(err))
@@ -405,10 +578,24 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		warnPentestModel(ctx, k, plan, cmd.ErrOrStderr())
 	}
 	valuesChange := len(result.Diff.Values) > 0 || len(result.Diff.Added)+len(result.Diff.Removed)+len(result.Diff.Changed) > 0
+	unchanged, err := dropUnchangedSecrets(ctx, k, &o)
+	if err != nil {
+		return err
+	}
+	for _, name := range unchanged {
+		if !jsonMode(cmd) {
+			_, _ = fmt.Fprintf(out, "Secret %s: unchanged.\n", name)
+		}
+	}
 	if len(o.ai.keys) > 0 && !jsonMode(cmd) {
 		_, _ = fmt.Fprintf(out, "Secret %s: sets %s (values not shown), then the Deployments of the release restart to read them.\n", aiSecret, strings.Join(sortedKeys(o.ai.keys), ", "))
 	}
-	if !valuesChange && len(o.ai.keys) == 0 {
+	for _, secret := range o.secrets {
+		if !jsonMode(cmd) {
+			_, _ = fmt.Fprintf(out, "Secret %s: sets %s (values not shown), then the Deployments of the release restart to read them.\n", secret.name, strings.Join(sortedKeys(secret.data), ", "))
+		}
+	}
+	if !valuesChange && !o.writesSecrets() {
 		if o.apply {
 			if err := recordReleaseValues(ctx, k); err != nil {
 				return err
@@ -429,6 +616,10 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			return err
 		}
 	}
+	snapshots, err := writeSecretKeys(ctx, k, o.secrets)
+	if err != nil {
+		return err
+	}
 	if !valuesChange {
 		if err := restartDeployments(ctx, k, out, options.timeout); err != nil {
 			return err
@@ -440,28 +631,29 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 
 	before0, err := currentRevision(ctx, k)
 	if err != nil {
-		return err
+		return restoreAfter(ctx, k, snapshots, err)
 	}
 	upgrade := upgradeOptions{release: options, apply: true, allowRemovedValues: true, noBackup: true, noMaintenance: true, noteless: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion, license: s.g.license}
 	runErr := runUpgrade(ctx, k, cmd.InOrStdin(), upgrade, nil)
 	if runErr != nil && !needsAction(runErr) {
 		result.RolledBack, err = rollbackConfig(context.WithoutCancel(ctx), k, before0, options.timeout)
+		restored, restoreErr := restoreSecretKeys(context.WithoutCancel(ctx), k, snapshots)
 		var reapplyErr error
 		if result.RolledBack && err == nil {
 			reapplyErr = s.reapplyLicenseValues(cmd, k)
 		}
 		setData(out, result)
 		if errors.Is(runErr, ErrNotConfirmed) {
-			return runErr
+			return errors.Join(runErr, restoreErr)
 		}
 		if err != nil {
-			return errors.Join(runErr, fmt.Errorf("the rollback to revision %d also failed: %w. Run %s, then nullify selfhosted health", before0, err, k.helmHint(fmt.Sprintf("rollback %s %d", k.release, before0))))
+			return errors.Join(runErr, fmt.Errorf("the rollback to revision %d also failed: %w. Run %s, then nullify selfhosted health", before0, err, k.helmHint(fmt.Sprintf("rollback %s %d", k.release, before0))), restoreErr)
 		}
 		if result.RolledBack {
-			return errors.Join(fmt.Errorf("%w: %w. Release %s runs revision %d with the earlier values again; the stored values did not change. Fix the cause and run the same command again",
-				ErrRolledBack, runErr, k.release, before0), reapplyErr)
+			return errors.Join(fmt.Errorf("%w: %w. Release %s runs revision %d with the earlier values again; the stored values did not change.%s Fix the cause and run the same command again",
+				ErrRolledBack, runErr, k.release, before0, restored), restoreErr, reapplyErr)
 		}
-		return runErr
+		return errors.Join(runErr, restoreErr)
 	}
 
 	state, err := readSetupState(ctx, k)
@@ -482,7 +674,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		return fmt.Errorf("release %s has the new values, but %w. Run the same command again to record them", k.release, err)
 	}
 	result.Revision, _ = currentRevision(ctx, k)
-	if len(o.ai.keys) > 0 {
+	if o.writesSecrets() {
 		if err := restartDeployments(ctx, k, out, options.timeout); err != nil {
 			return err
 		}
@@ -580,6 +772,29 @@ func (s *settings) installedChart(cmd *cobra.Command, k *kube) (chartSource, fun
 	metadata, err := readReleaseMetadata(ctx, k)
 	if err != nil {
 		return chartSource{}, nil, fmt.Errorf("read the chart version of release %s: %w", k.release, err)
+	}
+	return s.chartOfVersion(cmd, &installLicenseFile{bundle: bundle, claims: claims}, metadata.Version)
+}
+
+// scriptChart returns the chart whose operator scripts run on this machine:
+// --chart, else the signed chart of the installed version from the cache of
+// this machine or from the distribution service. It never returns the chart
+// that helm keeps in the cluster. cleanup removes a private chart copy.
+func (s *settings) scriptChart(cmd *cobra.Command, k *kube) (chartSource, func(), error) {
+	if s.chart != "" {
+		return chartSource{ref: s.chart, version: s.version}, func() {}, nil
+	}
+	metadata, err := readReleaseMetadata(cmd.Context(), k)
+	if err != nil {
+		return chartSource{}, nil, fmt.Errorf("read the chart version of release %s: %w", k.release, err)
+	}
+	if path, _, sum, err := s.cachedChart(metadata.Version); err == nil {
+		private, _, cleanup, err := privateChart(path, sum)
+		return chartSource{ref: private}, cleanup, err
+	}
+	bundle, claims, _, err := s.installedLicense(cmd.Context(), k)
+	if err != nil {
+		return chartSource{}, nil, fmt.Errorf("%w: this machine has no signed chart %s, and %v. Then %s", ErrNoChart, metadata.Version, err, scriptChartHint)
 	}
 	return s.chartOfVersion(cmd, &installLicenseFile{bundle: bundle, claims: claims}, metadata.Version)
 }

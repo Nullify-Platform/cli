@@ -24,7 +24,6 @@ const (
 	Off               Mode = "off"
 	Audit             Mode = "audit"
 	Warn              Mode = "warn"
-	Monitor           Mode = "monitor"
 	BlockWithOverride Mode = "block_with_override"
 	Block             Mode = "block"
 )
@@ -32,17 +31,14 @@ const (
 // Valid reports whether m is a supported enforcement tier.
 func (m Mode) Valid() bool {
 	switch m {
-	case Off, Audit, Warn, Monitor, BlockWithOverride, Block:
+	case Off, Audit, Warn, BlockWithOverride, Block:
 		return true
 	}
 	return false
 }
 
-// Effective normalizes backward-compatible mode aliases (monitor -> audit).
+// Effective returns m, defaulting an empty mode to Off.
 func (m Mode) Effective() Mode {
-	if m == Monitor {
-		return Audit
-	}
 	if m == "" {
 		return Off
 	}
@@ -84,14 +80,9 @@ type Policy struct {
 	Integrity              Mode     `json:"integrity"`
 	Automation             Mode     `json:"automation"`
 	Incomplete             Mode     `json:"incomplete"`
-	ForcePush              Mode     `json:"forcePush,omitempty"`
-	LargeFiles             Mode     `json:"largeFiles,omitempty"`
-	MaxFileSizeBytes       int64    `json:"maxFileSizeBytes,omitempty"`
 	VulnMinSeverity        string   `json:"vulnMinSeverity,omitempty"`
 	ProtectedRefPatterns   []string `json:"protectedRefPatterns,omitempty"`
 	OverrideNotifySecurity bool     `json:"overrideNotifySecurity,omitempty"`
-	AllowSecretOverride    bool     `json:"allowSecretOverride,omitempty"`
-	AllowIntegrityOverride bool     `json:"allowIntegrityOverride,omitempty"`
 }
 
 // Change holds one path at one outgoing commit. Empty object IDs mean absent files.
@@ -113,36 +104,16 @@ func (p Policy) modes() map[string]Mode {
 	if codeVulns == "" {
 		codeVulns = Off
 	}
-	forcePush := p.ForcePush
-	if forcePush == "" {
-		forcePush = Off
-	}
-	largeFiles := p.LargeFiles
-	if largeFiles == "" {
-		largeFiles = Off
-	}
 	return map[string]Mode{
 		"destination": p.Destination, "signatures": p.Signatures, "author": p.Author,
 		"committer": p.Committer, "protectedRefs": p.ProtectedRefs, "secrets": p.Secrets,
 		"codeVulns": codeVulns, "dependencies": p.Dependencies, "packages": p.Packages,
 		"integrity": p.Integrity, "automation": p.Automation, "incomplete": p.Incomplete,
-		"forcePush": forcePush, "largeFiles": largeFiles,
 	}
 }
 
 func canonicalRuleName(rule string) string {
-	switch rule {
-	case "code_vulns":
-		return "codeVulns"
-	case "protected_refs":
-		return "protectedRefs"
-	case "force_push":
-		return "forcePush"
-	case "large_files":
-		return "largeFiles"
-	default:
-		return rule
-	}
+	return rule
 }
 
 // ErrUnavailable means the Nullify server does not serve the Git firewall yet.
@@ -215,27 +186,22 @@ func decodePolicy(data []byte) (Policy, error) {
 			return Policy{}, errPolicy
 		}
 	}
-	for _, key := range []string{"codeVulns", "forcePush", "largeFiles"} {
-		if val, exists := fields[key]; exists && bytes.Equal(val, []byte("null")) {
-			return Policy{}, errPolicy
-		}
+	if val, exists := fields["codeVulns"]; exists && bytes.Equal(val, []byte("null")) {
+		return Policy{}, errPolicy
 	}
 	if json.Unmarshal(raw, &p) != nil {
 		return Policy{}, errPolicy
 	}
+	if fields["overrideNotifySecurity"] == nil {
+		p.OverrideNotifySecurity = true
+	}
 	if p.CodeVulns == "" {
 		p.CodeVulns = Off
 	}
-	if p.ForcePush == "" {
-		p.ForcePush = Off
-	}
-	if p.LargeFiles == "" {
-		p.LargeFiles = Off
-	}
-	if p.MaxFileSizeBytes < 0 {
+	if p.Kind != "git-firewall-policy" || p.Version != 1 || len(p.Owners) > 4096 || len(p.Domains) > 2048 {
 		return Policy{}, errPolicy
 	}
-	if p.Kind != "git-firewall-policy" || p.Version != 1 || len(p.Owners) > 4096 || len(p.Domains) > 2048 {
+	if p.Secrets == BlockWithOverride || p.Integrity == BlockWithOverride {
 		return Policy{}, errPolicy
 	}
 	for _, mode := range p.modes() {

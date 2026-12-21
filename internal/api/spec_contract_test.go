@@ -57,9 +57,6 @@ var unreleasedRoutes = map[string]string{
 	" /manager/sandboxes/":                "nullify sandbox & MCP sandbox tools: sandbox session status, events, control, diff and PR",
 	"GET /manager/sandboxes":              "nullify sandbox list & Fleet overlay: list cloud agent sandboxes",
 	"POST /manager/sandboxes":             "nullify sandbox create: launch a cloud agent sandbox",
-	" /pkgfirewall/overrides":             "/firewall: recent package firewall overrides",
-	"GET /pkgfirewall/overrides":          "nullify packages override list: list package firewall overrides",
-	"POST /pkgfirewall/overrides":         "nullify packages override create: create a package firewall override",
 }
 
 // specRoutes maps each spec path, with its parameters written as {}, to the

@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,16 +17,20 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 
 	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/gitfirewall"
 	"github.com/nullify-platform/cli/internal/gitsafe"
+	"github.com/nullify-platform/cli/internal/pkgpolicy"
 	"github.com/nullify-platform/cli/internal/scanfile"
 )
 
 type localSASTFinding struct {
 	RuleID   string `json:"ruleId"`
 	Severity string `json:"severity"`
+	CWE      string `json:"cwe,omitempty"`
 	File     string `json:"file"`
 	Line     int    `json:"line"`
 	Message  string `json:"message"`
+	FixHint  string `json:"fixHint,omitempty"`
 }
 
 type diffSecurityResult struct {
@@ -39,27 +42,11 @@ type diffSecurityResult struct {
 	Skipped        []string                     `json:"skipped,omitempty"`
 }
 
-type sastPattern struct {
-	ruleID   string
-	severity string
-	message  string
-	re       *regexp.Regexp
-}
-
-var localSASTPatterns = []sastPattern{
-	{ruleID: "tls-insecure-skip-verify", severity: "high", message: "TLS certificate verification disabled (InsecureSkipVerify)", re: regexp.MustCompile(`InsecureSkipVerify\s*:\s*true`)},
-	{ruleID: "js-eval", severity: "high", message: "Dynamic code execution via eval()", re: regexp.MustCompile(`\beval\s*\(`)},
-	{ruleID: "react-dangerous-html", severity: "medium", message: "Unescaped HTML injection sink (dangerouslySetInnerHTML)", re: regexp.MustCompile(`dangerouslySetInnerHTML`)},
-	{ruleID: "python-shell-true", severity: "high", message: "Subprocess execution with shell=True", re: regexp.MustCompile(`subprocess\.\w+\([^)]*shell\s*=\s*True`)},
-	{ruleID: "sql-string-concat", severity: "high", message: "Possible SQL injection via string concatenation in query", re: regexp.MustCompile(`(?i)\b(SELECT|INSERT|UPDATE|DELETE)\b[^;\n]*(\+|\$\{|%\s*s)`)},
-	{ruleID: "world-writable-chmod", severity: "medium", message: "World-writable file permission (0777)", re: regexp.MustCompile(`\bchmod\s+.*777\b|0o?777\b`)},
-}
-
 func registerCheckPackageTool(s *server.MCPServer, c *api.Client) {
 	s.AddTool(
 		readOnlyTool("nullify_check_package",
 			mcp.WithDescription("Evaluate an open-source package against the organization's Package Firewall policy."),
-			mcp.WithString("ecosystem", mcp.Required(), mcp.Description("Package ecosystem (npm, pypi, go, cargo, gem, brew, conda, pytorch, maven, nuget)")),
+			mcp.WithString("ecosystem", mcp.Required(), mcp.Description("Package ecosystem (npm, pypi, pytorch, conda, go, cargo, gem, brew)")),
 			mcp.WithString("name", mcp.Required(), mcp.Description("Package name")),
 			mcp.WithString("version", mcp.Description("Package version (optional)")),
 		),
@@ -71,20 +58,22 @@ func registerCheckPackageTool(s *server.MCPServer, c *api.Client) {
 			if eco == "" || name == "" {
 				return toolError(errors.New("ecosystem and name are required")), nil
 			}
+			parsedEco, err := pkgpolicy.ParseEcosystem(eco)
+			if err != nil {
+				return toolError(err), nil
+			}
+			ecoStr := string(parsedEco)
 			if err := checkSecretInput("name", name); err != nil {
 				return toolError(err), nil
 			}
-			if version == "" {
-				return redactToolResult(wrapTyped(c.ListPkgfirewallExplain(ctx, api.ListPkgfirewallExplainInput{
-					Ecosystem: &eco,
-					Name:      &name,
-				})))
-			}
-			return redactToolResult(wrapTyped(c.ListPkgfirewallExceptionRequestsExplain(ctx, api.ListPkgfirewallExceptionRequestsExplainInput{
-				Ecosystem: &eco,
+			in := api.ListPkgfirewallExceptionRequestsExplainInput{
+				Ecosystem: &ecoStr,
 				Name:      &name,
-				Version:   &version,
-			})))
+			}
+			if version != "" {
+				in.Version = &version
+			}
+			return redactToolResult(wrapTyped(c.ListPkgfirewallExceptionRequestsExplain(ctx, in)))
 		},
 	)
 }
@@ -310,8 +299,6 @@ func scanDiffSecurity(ctx context.Context, dir string, staged bool) (diffSecurit
 	}, nil
 }
 
-var diffHunkRe = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
-
 func scanGitDiffSAST(ctx context.Context, root string, staged bool) []localSASTFinding {
 	diffCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -351,36 +338,18 @@ func scanGitDiffSAST(ctx context.Context, root string, staged bool) []localSASTF
 }
 
 func scanUnifiedDiffSAST(diff string) []localSASTFinding {
-	var findings []localSASTFinding
-	var currentFile string
-	lineNum := 0
-
-	for line := range strings.SplitSeq(diff, "\n") {
-		switch {
-		case strings.HasPrefix(line, "+++ b/"):
-			currentFile = strings.TrimPrefix(line, "+++ b/")
-		case strings.HasPrefix(line, "@@ "):
-			if m := diffHunkRe.FindStringSubmatch(line); len(m) == 2 {
-				n, err := strconv.Atoi(m[1])
-				if err == nil {
-					lineNum = n
-				}
-			}
-		case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
-			added := strings.TrimPrefix(line, "+")
-			for _, pat := range localSASTPatterns {
-				if pat.re.MatchString(added) {
-					findings = append(findings, localSASTFinding{
-						RuleID:   pat.ruleID,
-						Severity: pat.severity,
-						File:     currentFile,
-						Line:     lineNum,
-						Message:  pat.message,
-					})
-				}
-			}
-			lineNum++
-		}
+	vulns := gitfirewall.ScanUnifiedDiffCodeVulns(diff, "")
+	findings := make([]localSASTFinding, 0, len(vulns))
+	for _, v := range vulns {
+		findings = append(findings, localSASTFinding{
+			RuleID:   v.RuleID,
+			Severity: v.Severity,
+			CWE:      v.CWE,
+			File:     v.File,
+			Line:     v.Line,
+			Message:  v.Message,
+			FixHint:  v.FixHint,
+		})
 	}
 	return findings
 }

@@ -1300,6 +1300,10 @@ func RegisterPkgfirewallCommands(parent *cobra.Command, getClient ClientFactory)
 						in.GithubInstallationID = &x
 					}
 				}
+				if v, _ := cmd.Flags().GetString("license"); v != "" {
+					x := string(v)
+					in.License = &x
+				}
 				if v, _ := cmd.Flags().GetString("name"); v != "" {
 					x := string(v)
 					in.Name = &x
@@ -1323,8 +1327,9 @@ func RegisterPkgfirewallCommands(parent *cobra.Command, getClient ClientFactory)
 		setRoute(cmd, "GET /pkgfirewall/exception-requests/explain")
 		cmd.Flags().String("ecosystem", "", "")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("license", "", "Declared SPDX license expression for the package when known")
 		cmd.Flags().String("name", "", "")
-		cmd.Flags().String("version", "", "")
+		cmd.Flags().String("version", "", "Exact package version; optional for ecosystems such as brew")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -1836,6 +1841,10 @@ func RegisterPkgfirewallCommands(parent *cobra.Command, getClient ClientFactory)
 						in.GithubInstallationID = &x
 					}
 				}
+				if v, _ := cmd.Flags().GetString("license"); v != "" {
+					x := string(v)
+					in.License = &x
+				}
 				if v, _ := cmd.Flags().GetString("name"); v != "" {
 					x := string(v)
 					in.Name = &x
@@ -1859,6 +1868,7 @@ func RegisterPkgfirewallCommands(parent *cobra.Command, getClient ClientFactory)
 		setRoute(cmd, "GET /pkgfirewall/explain")
 		cmd.Flags().String("ecosystem", "", "")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("license", "", "Declared SPDX license expression for the package when known")
 		cmd.Flags().String("name", "", "")
 		cmd.Flags().String("version", "", "Absent explains the project as a range request")
 		serviceCmd.AddCommand(cmd)
@@ -1926,6 +1936,143 @@ func RegisterPkgfirewallCommands(parent *cobra.Command, getClient ClientFactory)
 		}
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "POST /pkgfirewall/installers/windows.mst")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("data", "", "Request body as a raw JSON string")
+		cmd.Flags().String("data-file", "", "Read request body JSON from a file (- for stdin)")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "list-overrides",
+			Short: "List package firewall break-glass overrides",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.ListPkgfirewallOverridesInput{}
+				if v, _ := cmd.Flags().GetString("ecosystem"); v != "" {
+					x := string(v)
+					in.Ecosystem = &x
+				}
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				if v, _ := cmd.Flags().GetString("limit"); v != "" {
+					if n, err := strconv.Atoi(v); err != nil {
+						return fmt.Errorf("limit"+": %w", err)
+					} else {
+						x := int32(n)
+						in.Limit = &x
+					}
+				}
+				if v, _ := cmd.Flags().GetString("offset"); v != "" {
+					if n, err := strconv.Atoi(v); err != nil {
+						return fmt.Errorf("offset"+": %w", err)
+					} else {
+						x := int32(n)
+						in.Offset = &x
+					}
+				}
+				if v, _ := cmd.Flags().GetString("rule"); v != "" {
+					x := string(v)
+					in.Rule = &x
+				}
+				if v, _ := cmd.Flags().GetString("user-id"); v != "" {
+					x := string(v)
+					in.UserID = &x
+				}
+				out, err := client.ListPkgfirewallOverrides(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /pkgfirewall/overrides")
+		cmd.Flags().String("ecosystem", "", "")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("limit", "", "")
+		cmd.Flags().String("offset", "", "")
+		cmd.Flags().String("rule", "", "")
+		cmd.Flags().String("user-id", "", "")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "create-overrides",
+			Short: "Record package firewall break-glass override",
+			Long: "Request body (JSON) fields: command (string), deviceId (string), ecosystem (string, required), name (string, required), reason (string, required), rule (string, required), version (string).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.CreatePkgfirewallOverridesInput{}
+				dataFlag, _ := cmd.Flags().GetString("data")
+				dataFile, _ := cmd.Flags().GetString("data-file")
+				switch {
+				case dataFlag != "":
+					if err := json.NewDecoder(strings.NewReader(dataFlag)).Decode(&in); err != nil {
+						return fmt.Errorf("decode --data: %w", err)
+					}
+				case dataFile == "-":
+					if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
+						return fmt.Errorf("decode --data-file stdin: %w", err)
+					}
+				case dataFile != "":
+					f, err := os.Open(dataFile)
+					if err != nil {
+						return fmt.Errorf("open --data-file: %w", err)
+					}
+					dec := json.NewDecoder(f)
+					decErr := dec.Decode(&in)
+					f.Close()
+					if decErr != nil {
+						return fmt.Errorf("decode --data-file: %w", decErr)
+					}
+				default:
+					if stat, _ := os.Stdin.Stat(); (stat.Mode() & os.ModeCharDevice) == 0 {
+						if err := json.NewDecoder(os.Stdin).Decode(&in); err != nil {
+							return fmt.Errorf("decode body from stdin: %w", err)
+						}
+					}
+				}
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				out, err := client.CreatePkgfirewallOverrides(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "POST /pkgfirewall/overrides")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		cmd.Flags().String("data", "", "Request body as a raw JSON string")
 		cmd.Flags().String("data-file", "", "Read request body JSON from a file (- for stdin)")

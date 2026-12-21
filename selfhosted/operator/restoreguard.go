@@ -28,6 +28,20 @@ WHERE datname = ANY (string_to_array(:'databases', ',')) AND pid <> pg_backend_p
 ORDER BY datname, pid;
 `
 
+// masterSessionsSQL lists the sessions of the roles of the release, as the
+// master user. The sessions of the master user itself do not count.
+const masterSessionsSQL = `SELECT format('%s on database %s (pid %s, user %s)', coalesce(nullif(application_name, ''), 'unnamed client'), datname, pid, usename)
+FROM pg_stat_activity
+WHERE datname = ANY (string_to_array(:'databases', ',')) AND pid <> pg_backend_pid()
+  AND usename = ANY (string_to_array(:'roles', ','))
+ORDER BY datname, pid;
+`
+
+// masterPsql runs psql as the master user. The password comes on the first
+// line of the input, so that it is in no argument and no environment of the
+// Pod.
+const masterPsql = `IFS= read -r PGPASSWORD && export PGPASSWORD && exec psql "$@"`
+
 // presentDatabasesSQL names the databases of a list that the server has.
 const presentDatabasesSQL = `SELECT datname FROM pg_database WHERE datname = ANY (string_to_array(:'databases', ',')) ORDER BY datname;
 `
@@ -37,7 +51,7 @@ const presentDatabasesSQL = `SELECT datname FROM pg_database WHERE datname = ANY
 const databaseContentSQL = `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relkind IN ('r', 'p') AND n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
   AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e');
-SELECT to_regclass('billing_license_state') IS NOT NULL AS licensed \gset
+SELECT CASE WHEN to_regclass('billing_license_state') IS NULL THEN false ELSE has_table_privilege('billing_license_state', 'SELECT') END AS licensed \gset
 \if :licensed
 SELECT install_id FROM billing_license_state ORDER BY updated_at DESC;
 \endif
@@ -119,6 +133,8 @@ type restoreTargetState struct {
 	rehearsal bool
 	// replaceInstallation is the installation that the operator typed.
 	replaceInstallation string
+	// install is a new install that makes new install keys, not a restore.
+	install bool
 }
 
 // checkContent refuses to replace the data of another installation. A release
@@ -148,6 +164,12 @@ func (s restoreTargetState) checkContent(contents []databaseContent) error {
 	}
 
 	what := fmt.Sprintf("installation %s has data in database %s", owner, strings.Join(used, ", "))
+	if s.install {
+		return fmt.Errorf("%w: %s. The install would make new install keys, which cannot read the credentials that this data holds. "+
+			"To install that installation again, put its keys back first with nullify selfhosted restore --from <backup> --secrets-only, then run the same command again. "+
+			"To keep that installation, give this install other databases in postgresql.external. "+
+			"To install over that data and lose the credentials that it holds, stop that installation and add --replace-installation %s. Nothing changed in the databases, and the install keys were not made", ErrOtherInstallation, what, owner)
+	}
 	if s.rehearsal {
 		return fmt.Errorf("%w: %s. A rehearsal needs empty databases on another server: change postgresql.external in the values file of -f. Nothing changed", ErrOtherInstallation, what)
 	}
@@ -181,40 +203,102 @@ func checkRestoreDatabases(ctx context.Context, k *kube, values *chartValues, o 
 		state.installID = strings.TrimSpace(string(data["install-id"]))
 	}
 
+	contents, err := targetContents(ctx, box, values, installed, restoreSessions, "Nothing changed")
+	if err != nil {
+		return err
+	}
+	return state.checkContent(contents)
+}
+
+// checkInstallDatabases asks the external database servers of a release
+// that has no install keys yet whether another installation has data there.
+// New install keys cannot read the credentials that such data holds. Before
+// a bootstrap Job makes the roles, no role of the release can sign in: the
+// check then signs in as master, the master user of setup, or the master user
+// of the Secret that postgresql.external.bootstrap.masterSecret names, to the
+// database of postgresql.external.bootstrap.database. When that Secret is
+// missing or has no password, the roles of the release sign in, as on a
+// release that has them already. When they cannot sign in either, the install
+// stops and says how to give the master user again.
+func checkInstallDatabases(ctx context.Context, k *kube, values *chartValues, installArgs []string, master *postgresBootstrap, replaceInstallation string) error {
+	if !values.UsesExternalPostgres() {
+		return nil
+	}
+	var missingMaster string
+	if secret := values.PostgreSQL.External.Bootstrap.MasterSecret; master == nil && secret != "" {
+		var err error
+		if master, missingMaster, err = masterFromSecret(ctx, k, values); err != nil {
+			return err
+		}
+	}
+
+	box, remove, err := restoreCheckPod(ctx, k, values, false, installArgs, nil)
+	if err != nil {
+		return fmt.Errorf("%w. The install asks the databases first whether another installation has data there. Nothing changed in the databases, and the install keys were not made", err)
+	}
+	defer remove()
+	box.tokenAuth = values.facts.ReadonlyPostgres.TokenAuth
+	box.master = master
+
+	contents, err := targetContents(ctx, box, values, false, installSessions, "Nothing changed in the databases, and the install keys were not made")
+	if missingMaster != "" && err != nil {
+		secret := values.PostgreSQL.External.Bootstrap.MasterSecret
+		return fmt.Errorf("%w. Secret %s, which postgresql.external.bootstrap.masterSecret names, %s, so the install asked the databases as the roles of the release, which the bootstrap Job has not made yet. "+
+			"Make Secret %s again with the keys username and password of the master user, or run nullify selfhosted setup with --postgres-master-password or postgresql.external.bootstrap.masterPasswordSecretArn. Nothing changed in the databases, and the install keys were not made",
+			err, secret, missingMaster, secret)
+	}
+	if err != nil {
+		return err
+	}
+	return restoreTargetState{install: true, replaceInstallation: replaceInstallation}.checkContent(contents)
+}
+
+// targetContents reads what the target databases of the release hold. For a
+// release that is not installed it reads only the databases that exist, and
+// refuses when the roles of the release have sessions on them.
+func targetContents(ctx context.Context, box *toolbox, values *chartValues, installed bool, action, state string) ([]databaseContent, error) {
 	var contents []databaseContent
+	serverDatabase := "postgres"
+	if box.master != nil {
+		serverDatabase = firstNonEmpty(values.PostgreSQL.External.Bootstrap.Database, "postgres")
+	}
 	for _, server := range databaseServers(values) {
 		host := firstNonEmpty(server.host, values.facts.PostgresHost)
 		if !installed {
-			sessions, err := box.serverQuery(ctx, values, server, "postgres", targetSessionsSQL)
+			sessionsSQL := targetSessionsSQL
+			if box.master != nil {
+				sessionsSQL = masterSessionsSQL
+			}
+			sessions, err := box.serverQuery(ctx, values, server, serverDatabase, sessionsSQL)
 			if err != nil {
-				return fmt.Errorf("read the sessions of the databases on %s: %w", host, err)
+				return nil, fmt.Errorf("read the sessions of the databases on %s: %w", host, err)
 			}
 			if sessions != "" {
-				return otherSessionsError(host, sessions, "Nothing changed")
+				return nil, otherSessionsError(host, sessions, action, state)
 			}
 		}
 
 		present := server.databases
 		if !installed {
-			out, err := box.serverQuery(ctx, values, server, "postgres", presentDatabasesSQL)
+			out, err := box.serverQuery(ctx, values, server, serverDatabase, presentDatabasesSQL)
 			if err != nil {
-				return fmt.Errorf("list the databases on %s: %w", host, err)
+				return nil, fmt.Errorf("list the databases on %s: %w", host, err)
 			}
 			present = strings.Fields(out)
 		}
 		for _, database := range present {
 			out, err := box.serverQuery(ctx, values, server, database, databaseContentSQL)
 			if err != nil {
-				return fmt.Errorf("read what database %s on %s holds: %w", database, host, err)
+				return nil, fmt.Errorf("read what database %s on %s holds: %w", database, host, err)
 			}
 			content := databaseContent{host: host, database: database}
 			if content.tables, content.installIDs, err = parseDatabaseContent(out); err != nil {
-				return fmt.Errorf("database %s on %s: %w", database, host, err)
+				return nil, fmt.Errorf("database %s on %s: %w", database, host, err)
 			}
 			contents = append(contents, content)
 		}
 	}
-	return state.checkContent(contents)
+	return contents, nil
 }
 
 // savedSecretData returns the decoded data of a Secret of the backup, which a
@@ -234,11 +318,22 @@ func savedSecretData(secrets []savedSecret, secretName string) map[string][]byte
 	return data
 }
 
-func otherSessionsError(host, sessions, state string) error {
-	return fmt.Errorf("%w: these sessions are open on %s: %s. A restore would delete the data of a running installation. "+
+// replaceInstallationUsage is the help of --replace-installation of install
+// and setup.
+const replaceInstallationUsage = "install over the data that another installation has in the target databases, with new install keys that cannot read the credentials in it: the install id or the server that the refusal names"
+
+// restoreSessions and installSessions say what a session of another
+// installation puts at risk.
+const (
+	restoreSessions = "A restore would delete the data of a running installation"
+	installSessions = "An install would make new install keys for the data of a running installation"
+)
+
+func otherSessionsError(host, sessions, action, state string) error {
+	return fmt.Errorf("%w: these sessions are open on %s: %s. %s. "+
 		"Stop that installation, then run the same command again. A workload that was killed can leave a session until its query ends: when you know that no installation is connected, "+
 		"end the session as an administrator of the server with SELECT pg_terminate_backend(<pid>). No flag skips this. %s",
-		ErrOtherInstallation, host, strings.ReplaceAll(sessions, "\n", ", "), state)
+		ErrOtherInstallation, host, strings.ReplaceAll(sessions, "\n", ", "), action, state)
 }
 
 // checkNoForeignSessions waits until the sessions of the stopped workloads
@@ -270,7 +365,7 @@ func checkNoForeignSessions(ctx context.Context, k *kube, values *chartValues) e
 				break
 			}
 			if time.Now().After(deadline) {
-				return otherSessionsError(host, sessions, "The databases are unchanged")
+				return otherSessionsError(host, sessions, restoreSessions, "The databases are unchanged")
 			}
 			if err := sleep(ctx, pollInterval); err != nil {
 				return err
@@ -282,8 +377,19 @@ func checkNoForeignSessions(ctx context.Context, k *kube, values *chartValues) e
 
 // serverQuery runs a query of the guard on one server and returns its rows.
 func (t *toolbox) serverQuery(ctx context.Context, values *chartValues, server databaseServer, database, query string) (string, error) {
-	command := []string{"psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-v", "databases=" + strings.Join(server.databases, ","),
-		"-v", "roles=" + strings.Join(writingRoles(values), ","), "--dbname=" + database}
+	psql := []string{"psql"}
+	roles := writingRoles(values)
+	input := query
+	switch {
+	case t.master != nil:
+		psql = []string{"sh", "-c", masterPsql, "sh", "--username=" + t.master.user}
+		roles = append(roles, firstNonEmpty(values.PostgreSQL.External.OwnerUser, "postgres"))
+		input = t.master.password + "\n" + query
+	case t.tokenAuth:
+		psql = []string{"/usr/local/bin/schema-runner", "--psql"}
+	}
+	command := append(psql, "-XAtq", "-v", "ON_ERROR_STOP=1", "-v", "databases="+strings.Join(server.databases, ","),
+		"-v", "roles="+strings.Join(roles, ","), "--dbname="+database)
 	if server.host != "" {
 		command = append(command, "--host="+server.host)
 	}
@@ -291,7 +397,7 @@ func (t *toolbox) serverQuery(ctx context.Context, values *chartValues, server d
 	var out strings.Builder
 	limited, cancel := context.WithTimeout(ctx, execLimit)
 	defer cancel()
-	err := t.exec(limited, strings.NewReader(query), &out, command...)
+	err := t.exec(limited, strings.NewReader(input), &out, command...)
 	return strings.TrimSpace(out.String()), execTimeout(ctx, limited, t.pod, err)
 }
 

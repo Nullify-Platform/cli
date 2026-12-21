@@ -119,6 +119,31 @@ func TestParseCustomerDomain(t *testing.T) {
 			want:  "nullify-api/api",
 		},
 		{
+			name:  "API path on a nullify.ai name is self-hosted",
+			input: "https://install.acme.nullify.ai/api",
+			want:  "install.acme.nullify.ai/api",
+		},
+		{
+			name:  "API path with a trailing slash on a nullify.ai api name",
+			input: "https://api.install.acme.nullify.ai/api/",
+			want:  "api.install.acme.nullify.ai/api",
+		},
+		{
+			name:  "stored API path on a nullify.ai name reads back the same",
+			input: "install.acme.nullify.ai/api",
+			want:  "install.acme.nullify.ai/api",
+		},
+		{
+			name:  "API path on a router name is self-hosted",
+			input: "https://router.dev.nullify.ai/api",
+			want:  "router.dev.nullify.ai/api",
+		},
+		{
+			name:    "API path on a nullify.ai name over http",
+			input:   "http://install.acme.nullify.ai/api",
+			wantErr: true,
+		},
+		{
 			name:  "customer name with the root path",
 			input: "https://acme/",
 			want:  "api.acme.nullify.ai",
@@ -264,6 +289,11 @@ func TestSanitizeNullifyHost(t *testing.T) {
 			name:         "self-hosted install keeps its API path",
 			inputHost:    "https://tools.example.com/nullify/api/",
 			expectedHost: "tools.example.com/nullify/api",
+		},
+		{
+			name:         "self-hosted install on a nullify.ai name keeps its API path",
+			inputHost:    "https://install.acme.nullify.ai/api",
+			expectedHost: "install.acme.nullify.ai/api",
 		},
 		{
 			name:         "input host with invalid scheme delimiter",

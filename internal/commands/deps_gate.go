@@ -10,7 +10,7 @@ import (
 )
 
 // Verdict is a dependency malware-analysis verdict as returned by
-// vuln-database (passed through scpm). The recognised set is below; any
+// the dependency index (passed through scpm). The recognised set is below; any
 // other non-empty verdict is treated as unknown and fails closed (see
 // classifyVerdict) so a server-side rename can't silently bypass the gate.
 // vuln-database writes confirmed_malicious, suspicious, benign and
@@ -61,7 +61,7 @@ func depsGateResult(analyzed []analyzedDep, failOn string) error {
 	}
 	if incomplete > 0 {
 		return exitError(exitTransientFailure,
-			"%d of %d dependency analyses returned no verdict, so the gate cannot pass; re-run with --wait, or pass --fail-on=none to only queue analyses",
+			"%d of %d dependencies have no verdict, so the gate cannot pass; --wait waits only for versions the index is still analysing, a version it has not analysed has no verdict yet, and --fail-on=none reports without gating",
 			incomplete, len(analyzed))
 	}
 	return nil
@@ -72,15 +72,15 @@ func depsGateResult(analyzed []analyzedDep, failOn string) error {
 func missingVerdict(a analyzedDep) (string, bool) {
 	switch {
 	case a.Resp == nil:
-		return "the analysis request failed", true
+		return "the verdict lookup failed", true
 	case a.Resp.Verdict == VerdictInconclusive:
 		return "the analysis was inconclusive", true
 	case a.Resp.Verdict != "":
 		return "", false
-	case isTerminal(a.Resp):
-		return fmt.Sprintf("the job ended %q without a verdict", a.Resp.Status), true
+	case isPending(a.Resp):
+		return fmt.Sprintf("the analysis is still %q; pass --wait to wait for it", a.Resp.Status), true
 	default:
-		return fmt.Sprintf("the job is still %q; pass --wait to wait for it", a.Resp.Status), true
+		return fmt.Sprintf("the dependency index has not analysed this version (status %q)", a.Resp.Status), true
 	}
 }
 

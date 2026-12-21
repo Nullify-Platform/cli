@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -46,6 +47,104 @@ func TestUninstallPreviewNamesOnlyTheNamespacesThatAPurgeDeletes(t *testing.T) {
 			for _, notWant := range tt.notWant {
 				require.NotContains(t, out, notWant)
 			}
+		})
+	}
+}
+
+func TestForeignObjectsOfTheReleaseNamespace(t *testing.T) {
+	object := func(kind, name, uid string, labels, annotations map[string]string, owners ...string) namespaceObject {
+		o := namespaceObject{Kind: kind}
+		o.Metadata.Name, o.Metadata.UID, o.Metadata.Labels, o.Metadata.Annotations = name, uid, labels, annotations
+		for _, owner := range owners {
+			o.Metadata.OwnerReferences = append(o.Metadata.OwnerReferences, ownerReference{UID: owner})
+		}
+		return o
+	}
+	release := map[string]string{"app.kubernetes.io/instance": "nullify"}
+	serviceAccountToken := object("Secret", "default-token-x7k2p", "5", nil, map[string]string{"kubernetes.io/service-account.name": "default"})
+	serviceAccountToken.Type = "kubernetes.io/service-account-token"
+	tests := []struct {
+		name    string
+		objects []namespaceObject
+		want    []string
+	}{
+		{name: "objects of the release", objects: []namespaceObject{
+			object("StatefulSet", "nullify-postgresql", "1", release, nil),
+			object("PersistentVolumeClaim", "data-nullify-postgresql-0", "2", release, nil),
+			object("Secret", "nullify-setup", "3", map[string]string{"app.kubernetes.io/managed-by": cliManager}, nil),
+			object("Secret", "sh.helm.release.v1.nullify.v3", "4", map[string]string{"owner": "helm", "name": "nullify"}, nil),
+			object("ConfigMap", "kube-root-ca.crt", "5", nil, nil),
+			object("Secret", "nullify-postgres", "6", nil, nil),
+			object("Job", "nullify-backup-1", "7", nil, nil, "8"),
+			object("CronJob", "nullify-backup", "8", release, nil),
+			object("Certificate", "nullify-temporal-ca", "9", release, nil),
+			object("Secret", "nullify-temporal-ca", "10", nil, map[string]string{"cert-manager.io/certificate-name": "nullify-temporal-ca"}),
+		}},
+		{name: "objects that the platform and the running release make", objects: []namespaceObject{
+			object("ConfigMap", "openshift-service-ca.crt", "1", nil, nil),
+			object("ConfigMap", "cnpg-default-monitoring", "2", nil, nil),
+			object("Secret", "nullify-api-dockercfg-5qx9z", "3", nil, map[string]string{"kubernetes.io/service-account.name": "nullify-api"}),
+			object("Secret", "nullify-github", "4", nil, nil),
+			serviceAccountToken,
+			object("Secret", "nullify-github-github-123456", "6", nil, nil),
+			object("ServiceAccount", "nullify-api", "7", release, nil),
+			object("ServiceAccount", "default", "8", nil, nil),
+			object("ServiceAccount", "builder", "9", nil, nil),
+			object("Secret", "builder-dockercfg-x2k9p", "10", nil, map[string]string{"kubernetes.io/service-account.name": "builder"}),
+		}},
+		{name: "objects of another application", objects: []namespaceObject{
+			object("PersistentVolumeClaim", "data-billing-0", "1", map[string]string{"app.kubernetes.io/instance": "billing"}, nil),
+			object("Secret", "billing-db", "2", nil, nil),
+			object("Deployment", "billing", "3", nil, nil),
+			object("Job", "billing-migrate", "4", nil, nil, "3"),
+			object("Secret", "sh.helm.release.v1.billing.v1", "5", map[string]string{"owner": "helm", "name": "billing"}, nil),
+			object("Secret", "billing-tls", "6", nil, map[string]string{"cert-manager.io/certificate-name": "billing-tls"}),
+			object("Secret", "billing-github", "7", nil, nil),
+			object("ServiceAccount", "billing", "8", nil, nil),
+			object("Secret", "billing-token-q8x2z", "9", nil, map[string]string{"kubernetes.io/service-account.name": "billing"}),
+			object("Secret", "nullify-github-backup", "10", nil, nil),
+		}, want: []string{"PersistentVolumeClaim data-billing-0", "Secret billing-db", "Deployment billing", "Job billing-migrate", "Secret sh.helm.release.v1.billing.v1", "Secret billing-tls", "Secret billing-github",
+			"ServiceAccount billing", "Secret billing-token-q8x2z", "Secret nullify-github-backup"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, foreignObjects(tt.objects, "nullify", []string{"nullify-postgres"}, "nullify-github"))
+		})
+	}
+}
+
+// TestUninstallStopsWhenTheWorkloadsDoNotStop keeps the release when its
+// workloads do not stop, and says how to start the stopped ones again.
+func TestUninstallStopsWhenTheWorkloadsDoNotStop(t *testing.T) {
+	const nodes = `{"items":[{"metadata":{"name":"lost-1"},"status":{"conditions":[{"type":"Ready","status":"Unknown"}]}}]}`
+	tests := []struct {
+		name string
+		pods string
+		want string
+	}{
+		{name: "a Pod that keeps running", pods: `{"items":[{"metadata":{"name":"nullify-api-0"},"spec":{"nodeName":"lost-1"}}]}`,
+			want: "still run: nullify-api-0"},
+		{name: "a Pod in Terminating on a lost node", pods: `{"items":[{"metadata":{"name":"nullify-api-0","deletionTimestamp":"2026-12-21T01:00:00Z"},"spec":{"nodeName":"lost-1"}}]}`,
+			want: "delete pod nullify-api-0 --grace-period=0 --force"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			calls := fakeTools(t, []response{
+				{match: "helm*list*", out: `[{"name":"nullify"}]`},
+				{match: "helm*get values*", out: `{}`},
+				{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
+				{match: "kubectl*get deployments*", out: `{"items":[{"metadata":{"name":"nullify-api"},"spec":{"replicas":0}}]}`},
+				{match: "kubectl*get pods*", out: tt.pods},
+				{match: "kubectl*get nodes*", out: nodes},
+			})
+
+			_, _, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c", "--confirm-release", "nullify", "--timeout", "1s", "--apply")
+
+			require.ErrorIs(t, err, ErrTimeout)
+			require.ErrorContains(t, err, tt.want)
+			require.ErrorContains(t, err, "nullify selfhosted maintenance off --apply starts them again")
+			require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), " uninstall nullify")
 		})
 	}
 }

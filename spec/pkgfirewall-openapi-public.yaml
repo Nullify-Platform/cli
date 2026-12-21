@@ -2044,6 +2044,7 @@ paths:
           - go
           - cargo
           - gem
+          - brew
           type: string
       - in: query
         name: name
@@ -2234,6 +2235,7 @@ paths:
           - go
           - cargo
           - gem
+          - brew
           type: string
       - in: query
         name: name
@@ -2900,8 +2902,8 @@ paths:
       - Package firewall
   /pkgfirewall/exception-requests:
     get:
-      description: List exception requests from engineers, filtered by state, newest
-        first.
+      description: List requests by the caller or their individually owned devices,
+        newest first. Policy editors see all tenant requests.
       parameters:
       - description: Absent lists every state
         in: query
@@ -3184,7 +3186,8 @@ paths:
       - Package firewall
   /pkgfirewall/exception-requests/{requestId}:
     get:
-      description: Return one exception request of the tenant.
+      description: Return a request to its requester, verified device owner or a policy
+        editor.
       parameters:
       - description: The Azure organization ID
         in: query
@@ -3717,7 +3720,8 @@ paths:
     get:
       description: 'Show an engineer the decision for one package version before an
         exception request: the action, the rule, the reason, the retry time and the
-        open request.'
+        open request. The gateway checks the file license separately at download time
+        when enabled.'
       parameters:
       - in: query
         name: ecosystem
@@ -3731,16 +3735,24 @@ paths:
           - go
           - cargo
           - gem
+          - brew
           type: string
       - in: query
         name: name
         required: true
         schema:
           type: string
-      - in: query
+      - description: Exact package version; optional for ecosystems such as brew
+        in: query
         name: version
-        required: true
         schema:
+          description: Exact package version; optional for ecosystems such as brew
+          type: string
+      - description: Declared SPDX license expression for the package when known
+        in: query
+        name: license
+        schema:
+          description: Declared SPDX license expression for the package when known
           type: string
       - description: The Azure organization ID
         in: query
@@ -4540,7 +4552,8 @@ paths:
   /pkgfirewall/explain:
     get:
       description: Explain the decision that the current policy makes for one package
-        version, with the rule, the reason and the exceptions that apply.
+        version, with the rule, the reason and the exceptions that apply. The gateway
+        checks the file license separately at download time when enabled.
       parameters:
       - in: query
         name: ecosystem
@@ -4554,6 +4567,7 @@ paths:
           - go
           - cargo
           - gem
+          - brew
           type: string
       - in: query
         name: name
@@ -4565,6 +4579,12 @@ paths:
         name: version
         schema:
           description: Absent explains the project as a range request
+          type: string
+      - description: Declared SPDX license expression for the package when known
+        in: query
+        name: license
+        schema:
+          description: Declared SPDX license expression for the package when known
           type: string
       - description: The Azure organization ID
         in: query
@@ -4816,6 +4836,302 @@ paths:
                 $ref: '#/components/schemas/RestErrResponse'
           description: Service Unavailable
       summary: Create package firewall Windows transform
+      tags:
+      - Package firewall
+  /pkgfirewall/overrides:
+    get:
+      description: List recent package firewall break-glass override events for the
+        tenant.
+      parameters:
+      - in: query
+        name: ecosystem
+        schema:
+          enum:
+          - pypi
+          - pytorch
+          - conda
+          - npm
+          - go
+          - cargo
+          - gem
+          - brew
+          type: string
+      - in: query
+        name: rule
+        schema:
+          type: string
+      - in: query
+        name: userId
+        schema:
+          type: string
+      - in: query
+        name: limit
+        schema:
+          format: int32
+          maximum: 200
+          minimum: 1
+          type: integer
+      - in: query
+        name: offset
+        schema:
+          format: int32
+          minimum: 0
+          type: integer
+      - description: The Azure organization ID
+        in: query
+        name: azureOrganizationId
+        schema:
+          description: The Azure organization ID
+          type: string
+      - description: The Bitbucket workspace ID
+        in: query
+        name: bitbucketWorkspaceId
+        schema:
+          description: The Bitbucket workspace ID
+          type: string
+      - description: The Github owner ID
+        in: query
+        name: githubOwnerId
+        schema:
+          description: The Github owner ID
+          format: int64
+          type: integer
+      - description: 'Operator routes only: the GitHub App installation ID to use
+          alongside githubOwnerId when the tenant''s stored record has none. Ignored
+          on customer routes.'
+        in: query
+        name: githubInstallationId
+        schema:
+          description: 'Operator routes only: the GitHub App installation ID to use
+            alongside githubOwnerId when the tenant''s stored record has none. Ignored
+            on customer routes.'
+          format: int64
+          type: integer
+      - description: The GitLab group ID
+        in: query
+        name: gitlabGroupId
+        schema:
+          description: The GitLab group ID
+          format: int64
+          type: integer
+      - description: The Nullify installation ID
+        in: query
+        name: installationId
+        schema:
+          description: The Nullify installation ID
+          type: string
+      - description: Filter by Azure repository IDs
+        in: query
+        name: azureRepositoryId
+        schema:
+          description: Filter by Azure repository IDs
+          items:
+            type: string
+          type: array
+      - description: Filter by GitHub repository IDs
+        in: query
+        name: githubRepositoryId
+        schema:
+          description: Filter by GitHub repository IDs
+          items:
+            format: int64
+            type: integer
+          type: array
+      - description: Filter by GitHub team ID
+        in: query
+        name: githubTeamId
+        schema:
+          description: Filter by GitHub team ID
+          format: int64
+          type: integer
+      - description: Filter by Bitbucket repository IDs
+        in: query
+        name: bitbucketRepositoryId
+        schema:
+          description: Filter by Bitbucket repository IDs
+          items:
+            type: string
+          type: array
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsListPkgFirewallOverridesOutput'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Service Unavailable
+      summary: List package firewall break-glass overrides
+      tags:
+      - Package firewall
+    post:
+      description: Record an audited break-glass override for an overridable package
+        firewall rule and notify the security team.
+      parameters:
+      - description: The Azure organization ID
+        in: query
+        name: azureOrganizationId
+        schema:
+          description: The Azure organization ID
+          type: string
+      - description: The Bitbucket workspace ID
+        in: query
+        name: bitbucketWorkspaceId
+        schema:
+          description: The Bitbucket workspace ID
+          type: string
+      - description: The Github owner ID
+        in: query
+        name: githubOwnerId
+        schema:
+          description: The Github owner ID
+          format: int64
+          type: integer
+      - description: 'Operator routes only: the GitHub App installation ID to use
+          alongside githubOwnerId when the tenant''s stored record has none. Ignored
+          on customer routes.'
+        in: query
+        name: githubInstallationId
+        schema:
+          description: 'Operator routes only: the GitHub App installation ID to use
+            alongside githubOwnerId when the tenant''s stored record has none. Ignored
+            on customer routes.'
+          format: int64
+          type: integer
+      - description: The GitLab group ID
+        in: query
+        name: gitlabGroupId
+        schema:
+          description: The GitLab group ID
+          format: int64
+          type: integer
+      - description: The Nullify installation ID
+        in: query
+        name: installationId
+        schema:
+          description: The Nullify installation ID
+          type: string
+      - description: Filter by Azure repository IDs
+        in: query
+        name: azureRepositoryId
+        schema:
+          description: Filter by Azure repository IDs
+          items:
+            type: string
+          type: array
+      - description: Filter by GitHub repository IDs
+        in: query
+        name: githubRepositoryId
+        schema:
+          description: Filter by GitHub repository IDs
+          items:
+            format: int64
+            type: integer
+          type: array
+      - description: Filter by GitHub team ID
+        in: query
+        name: githubTeamId
+        schema:
+          description: Filter by GitHub team ID
+          format: int64
+          type: integer
+      - description: Filter by Bitbucket repository IDs
+        in: query
+        name: bitbucketRepositoryId
+        schema:
+          description: Filter by Bitbucket repository IDs
+          items:
+            type: string
+          type: array
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EndpointsRecordPkgFirewallOverrideInput'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsRecordPkgFirewallOverrideOutput'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Service Unavailable
+      summary: Record package firewall break-glass override
       tags:
       - Package firewall
   /pkgfirewall/policy:
@@ -5081,6 +5397,8 @@ paths:
     post:
       description: Evaluate a proposed policy over the last 30 days of downloads and
         report what it would newly block, hide or allow, grouped by rule and package.
+        Historical records omit license declarations, so this simulation excludes
+        download license checks.
       parameters:
       - description: The Azure organization ID
         in: query
@@ -5728,7 +6046,7 @@ components:
     EndpointsApprovePkgFirewallExceptionRequestInput:
       properties:
         days:
-          description: Absent uses the policy default
+          description: Defaults to the requested duration or the policy default
           maximum: 365
           minimum: 1
           type: integer
@@ -5741,7 +6059,8 @@ components:
             type: string
           type: array
         scopeKind:
-          description: Absent means tenant
+          description: Defaults to the requesting device for device requests and the
+            tenant for signed-in user requests
           enum:
           - tenant
           - group
@@ -5775,8 +6094,6 @@ components:
             type: string
           nullable: true
           type: array
-        version:
-          type: string
       required:
       - approved
       - skipped
@@ -5831,6 +6148,7 @@ components:
           - go
           - cargo
           - gem
+          - brew
           type: string
         kind:
           enum:
@@ -5881,6 +6199,7 @@ components:
           - go
           - cargo
           - gem
+          - brew
           type: string
         name:
           maxLength: 214
@@ -5941,8 +6260,6 @@ components:
           type: string
         fileName:
           type: string
-        version:
-          type: string
       required:
       - enrollmentKeyId
       - fileName
@@ -5966,6 +6283,13 @@ components:
           type: string
         enforced:
           type: boolean
+        enforcementTier:
+          enum:
+          - audit
+          - warn
+          - block_with_override
+          - hard_block
+          type: string
         exceptionId:
           description: The exception that cleared the rule on an allow. Empty when
             the SCPM package allowlist cleared the cooldown or the policy only warns
@@ -5993,8 +6317,6 @@ components:
           type: string
         rule:
           type: string
-        version:
-          type: string
       required:
       - ecosystem
       - name
@@ -6010,10 +6332,21 @@ components:
           type: string
         ecosystem:
           type: string
+        enforced:
+          type: boolean
+        enforcementTier:
+          enum:
+          - audit
+          - warn
+          - block_with_override
+          - hard_block
+          type: string
         name:
           type: string
         openRequest:
           $ref: '#/components/schemas/EndpointsPkgFirewallOpenRequest'
+        overridable:
+          type: boolean
         packageVersion:
           type: string
         reason:
@@ -6027,12 +6360,9 @@ components:
           type: string
         rule:
           type: string
-        version:
-          type: string
       required:
       - ecosystem
       - name
-      - packageVersion
       - action
       type: object
     EndpointsGetPkgFirewallCoverageOutput:
@@ -6065,8 +6395,6 @@ components:
         nextCursor:
           description: Absent on the last page
           type: string
-        version:
-          type: string
       required:
       - counts
       - devices
@@ -6087,8 +6415,6 @@ components:
           type: string
         since:
           format: date-time
-          type: string
-        version:
           type: string
       required:
       - ecosystem
@@ -6129,8 +6455,6 @@ components:
           nullable: true
           type: string
         updatedBy:
-          type: string
-        version:
           type: string
       required:
       - policy
@@ -6199,8 +6523,6 @@ components:
         rows:
           format: int32
           type: integer
-        version:
-          type: string
       required:
       - rows
       - matched
@@ -6220,8 +6542,6 @@ components:
         nextCursor:
           description: Absent on the last page
           type: string
-        version:
-          type: string
       required:
       - changes
       type: object
@@ -6234,8 +6554,6 @@ components:
           type: array
         nextCursor:
           description: Absent on the last page
-          type: string
-        version:
           type: string
       required:
       - devices
@@ -6250,8 +6568,6 @@ components:
         nextCursor:
           description: Absent on the last page
           type: string
-        version:
-          type: string
       required:
       - downloads
       type: object
@@ -6265,8 +6581,6 @@ components:
         nextCursor:
           description: Absent on the last page
           type: string
-        version:
-          type: string
       required:
       - keys
       type: object
@@ -6276,9 +6590,7 @@ components:
           description: Absent on the last page
           type: string
         pendingTotal:
-          description: The number of the tenant's pending requests over every page
-            and state filter, so the UI can show requests that no notification rule
-            announced
+          description: Count of visible pending requests across all pages and states
           format: int64
           type: integer
         requests:
@@ -6286,8 +6598,6 @@ components:
             $ref: '#/components/schemas/EndpointsPkgFirewallExceptionRequest'
           nullable: true
           type: array
-        version:
-          type: string
       required:
       - requests
       - pendingTotal
@@ -6301,8 +6611,6 @@ components:
           type: array
         nextCursor:
           description: Absent on the last page
-          type: string
-        version:
           type: string
       required:
       - exceptions
@@ -6326,11 +6634,18 @@ components:
             $ref: '#/components/schemas/EndpointsPkgFirewallIntegrationsReport'
           nullable: true
           type: array
-        version:
-          type: string
       required:
       - counts
       - reports
+      type: object
+    EndpointsListPkgFirewallOverridesOutput:
+      properties:
+        overrides:
+          items:
+            $ref: '#/components/schemas/EndpointsPkgFirewallOverrideEvent'
+          type: array
+      required:
+      - overrides
       type: object
     EndpointsListPkgFirewallSharedTokensOutput:
       properties:
@@ -6339,8 +6654,6 @@ components:
             $ref: '#/components/schemas/EndpointsPkgFirewallSharedToken'
           nullable: true
           type: array
-        version:
-          type: string
       required:
       - tokens
       type: object
@@ -6508,8 +6821,6 @@ components:
       properties:
         device:
           $ref: '#/components/schemas/EndpointsPkgFirewallDevice'
-        version:
-          type: string
       required:
       - device
       type: object
@@ -6569,6 +6880,7 @@ components:
           - go
           - cargo
           - gem
+          - brew
           type: string
         enforced:
           type: boolean
@@ -6660,8 +6972,6 @@ components:
       properties:
         enrollmentKey:
           $ref: '#/components/schemas/EndpointsPkgFirewallEnrollmentKey'
-        version:
-          type: string
       required:
       - enrollmentKey
       type: object
@@ -6673,8 +6983,6 @@ components:
           type: string
         key:
           description: The plaintext key, shown once
-          type: string
-        version:
           type: string
       required:
       - enrollmentKey
@@ -6699,6 +7007,7 @@ components:
           - go
           - cargo
           - gem
+          - brew
           type: string
         expiresAt:
           format: date-time
@@ -6767,8 +7076,6 @@ components:
       properties:
         exception:
           $ref: '#/components/schemas/EndpointsPkgFirewallException'
-        version:
-          type: string
       required:
       - exception
       type: object
@@ -6796,6 +7103,7 @@ components:
           - go
           - cargo
           - gem
+          - brew
           type: string
         exceptionExpiresAt:
           format: date-time
@@ -6874,8 +7182,6 @@ components:
       properties:
         request:
           $ref: '#/components/schemas/EndpointsPkgFirewallExceptionRequest'
-        version:
-          type: string
       required:
       - request
       type: object
@@ -7087,6 +7393,54 @@ components:
       - state
       - url
       type: object
+    EndpointsPkgFirewallOverrideEvent:
+      properties:
+        command:
+          type: string
+        createdAt:
+          format: date-time
+          type: string
+        deviceId:
+          type: string
+        ecosystem:
+          enum:
+          - pypi
+          - pytorch
+          - conda
+          - npm
+          - go
+          - cargo
+          - gem
+          - brew
+          type: string
+        enforcementTier:
+          enum:
+          - audit
+          - warn
+          - block_with_override
+          - hard_block
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        reason:
+          type: string
+        rule:
+          type: string
+        userId:
+          type: string
+        version:
+          type: string
+      required:
+      - id
+      - ecosystem
+      - name
+      - rule
+      - reason
+      - enforcementTier
+      - createdAt
+      type: object
     EndpointsPkgFirewallSharedToken:
       properties:
         approvedBy:
@@ -7140,8 +7494,6 @@ components:
         token:
           description: The plaintext token, shown once; use it as the password with
             deviceId as the user name
-          type: string
-        version:
           type: string
       required:
       - credential
@@ -7211,8 +7563,7 @@ components:
     EndpointsPutPkgFirewallPolicyInput:
       properties:
         expectedRevision:
-          description: The policyRevision the editor read (the effective revision
-            is also accepted when it is still current); a policy saved since gives
+          description: The policyRevision the editor read; a policy saved since gives
             409, an exception change does not
           format: int64
           type: integer
@@ -7221,6 +7572,51 @@ components:
       required:
       - policy
       - expectedRevision
+      type: object
+    EndpointsRecordPkgFirewallOverrideInput:
+      properties:
+        command:
+          maxLength: 1024
+          type: string
+        deviceId:
+          maxLength: 214
+          type: string
+        ecosystem:
+          enum:
+          - pypi
+          - pytorch
+          - conda
+          - npm
+          - go
+          - cargo
+          - gem
+          - brew
+          type: string
+        name:
+          maxLength: 214
+          minLength: 1
+          type: string
+        reason:
+          maxLength: 1024
+          minLength: 1
+          type: string
+        rule:
+          type: string
+        version:
+          maxLength: 128
+          type: string
+      required:
+      - ecosystem
+      - name
+      - rule
+      - reason
+      type: object
+    EndpointsRecordPkgFirewallOverrideOutput:
+      properties:
+        override:
+          $ref: '#/components/schemas/EndpointsPkgFirewallOverrideEvent'
+      required:
+      - override
       type: object
     EndpointsReportPkgFirewallDeviceCheckInput:
       properties:
@@ -7275,8 +7671,6 @@ components:
           description: False when the check is older than the stored report, so nothing
             changed
           type: boolean
-        version:
-          type: string
       required:
       - reportId
       - complianceState
@@ -7320,8 +7714,6 @@ components:
         privateNamespaces:
           type: boolean
         token:
-          type: string
-        version:
           type: string
       required:
       - deviceId
@@ -7371,8 +7763,6 @@ components:
         truncated:
           description: The input hit the row limit, so the counts are a lower bound
           type: boolean
-        version:
-          type: string
       required:
       - from
       - to
@@ -7421,45 +7811,28 @@ components:
             enabled
           nullable: true
           type: boolean
-        mode:
-          description: Absent uses the tenant mode
+        enforcementTier:
+          description: Absent uses the tenant enforcement tier
           enum:
-          - monitor
-          - enforce
+          - audit
+          - warn
+          - block_with_override
+          - hard_block
           type: string
       type: object
-    PkgverdictManagedToolPolicy:
-      properties:
-        automaticInstall:
-          type: boolean
-        dockerEnabled:
-          type: boolean
-        mode:
-          type: string
-        revokedDigests:
-          items:
-            type: string
-          nullable: true
-          type: array
-        tools:
-          items:
-            $ref: '#/components/schemas/PkgverdictToolRule'
-          nullable: true
-          type: array
-      required:
-      - mode
-      - automaticInstall
-      - dockerEnabled
-      - tools
-      - revokedDigests
-      type: object
-    PkgverdictMode:
+    PkgverdictEnforcementTier:
       enum:
-      - monitor
-      - enforce
+      - audit
+      - warn
+      - block_with_override
+      - hard_block
       type: string
     PkgverdictPolicy:
       properties:
+        allowLicenseOverride:
+          description: Allow exceptions or break-glass overrides to clear license
+            violations
+          type: boolean
         allowlistOnly:
           description: Serve only packages that an allow exception approves
           type: boolean
@@ -7476,15 +7849,17 @@ components:
           additionalProperties:
             $ref: '#/components/schemas/PkgverdictEcosystemPolicy'
           description: Per-ecosystem overrides keyed by pypi, pytorch, conda, npm,
-            go, cargo or gem; a missing key uses the tenant values
+            go, cargo, gem or brew; a missing key uses the tenant values
           type: object
-        managedTools:
-          $ref: '#/components/schemas/PkgverdictManagedToolPolicy'
-        mode:
-          description: monitor logs every decision and blocks nothing; enforce blocks
+        enforcementTier:
+          description: 'Controls how the firewall responds to a policy violation:
+            audit logs only, warn notifies, block_with_override blocks with break-glass
+            override, hard_block blocks without override'
           enum:
-          - monitor
-          - enforce
+          - audit
+          - warn
+          - block_with_override
+          - hard_block
           type: string
         nameRiskWindowDays:
           description: A project younger than this many days with a name close to
@@ -7492,6 +7867,9 @@ components:
           maximum: 365
           minimum: 0
           type: integer
+        overrideNotifySecurity:
+          description: Notify security when an engineer records a break-glass override
+          type: boolean
         privateNamespaces:
           description: Name globs the firewall never serves from a public registry
             (404)
@@ -7521,10 +7899,10 @@ components:
           type: string
         vulnBlockSeverity:
           description: 'Block versions with a known vulnerability at or above this
-            severity: empty (off), critical or high'
+            severity: empty (off), critical, high, medium or low'
           type: string
       required:
-      - mode
+      - enforcementTier
       - suspicious
       - nameRiskWindowDays
       - requests
@@ -7559,22 +7937,6 @@ components:
         requireReason:
           description: A request must give a reason
           type: boolean
-      type: object
-    PkgverdictToolRule:
-      properties:
-        defaultVersion:
-          type: string
-        name:
-          type: string
-        versions:
-          items:
-            type: string
-          nullable: true
-          type: array
-      required:
-      - name
-      - versions
-      - defaultVersion
       type: object
     RestErrResponse:
       properties:

@@ -115,9 +115,12 @@ func TestCheckSourceControl(t *testing.T) {
 }
 
 func TestSourceSecretKeys(t *testing.T) {
-	values := valuesFrom(t, `{"advanced":{"scm":{"gitlab":{"enabled":true,"existingSecret":"nullify-gitlab"}},"integrations":{"gitlab":{"clientId":"id","existingSecret":"nullify-gitlab-oauth"}}}}`)
+	values := valuesFrom(t, `{"github":{"enabled":true,"existingSecret":"nullify-github-app"},"advanced":{"scm":{"gitlab":{"enabled":true,"existingSecret":"nullify-gitlab"}},"integrations":{"gitlab":{"clientId":"id","existingSecret":"nullify-gitlab-oauth"}}}}`)
 
 	require.Equal(t, []sourceSecretKey{
+		{"github.existingSecret", secretRef{Name: "nullify-github-app", Key: "private-key"}},
+		{"github.existingSecret", secretRef{Name: "nullify-github-app", Key: "webhook-secret"}},
+		{"github.existingSecret", secretRef{Name: "nullify-github-app", Key: "client-secret"}},
 		{"advanced.scm.gitlab.existingSecret", secretRef{Name: "nullify-gitlab", Key: "token"}},
 		{"advanced.scm.gitlab.existingSecret", secretRef{Name: "nullify-gitlab", Key: "webhook-secret"}},
 		{"advanced.integrations.gitlab.existingSecret", secretRef{Name: "nullify-gitlab-oauth", Key: "client-secret"}},

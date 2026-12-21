@@ -9,8 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,6 +41,9 @@ type releaseOptions struct {
 	// values, and an upgrade without values files still reuses the values of
 	// the release.
 	licenseValues string
+	// replaceInstallation is --replace-installation of install: the
+	// installation whose data a new install may take with new install keys.
+	replaceInstallation string
 }
 
 func (o releaseOptions) helmValues() []string {
@@ -190,6 +196,9 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 	if err := ensureNamespace(ctx, k); err != nil {
 		return fmt.Errorf("%w%s", err, retryHint)
 	}
+	if err := labelReleaseNamespace(ctx, k, values); err != nil {
+		return fmt.Errorf("%w%s", err, retryHint)
+	}
 	if a.createSecrets {
 		if err := createSecrets(ctx, k, a); err != nil {
 			return fmt.Errorf("%w%s", err, retryHint)
@@ -200,7 +209,13 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 			return fmt.Errorf("%w%s", err, retryHint)
 		}
 	}
-	if err := initSecrets(ctx, k, values); err != nil {
+	args := append([]string{"upgrade", "--install", k.release, o.chart.ref}, o.chart.versionArgs()...)
+	args = append(args, chartDescriptionArgs(o.chart)...)
+	args = append(args, o.helmValues()...)
+	newKeys := func(ctx context.Context) error {
+		return checkInstallDatabases(ctx, k, values, args, nil, o.replaceInstallation)
+	}
+	if err := initSecretsChecked(ctx, k, values, newKeys); err != nil {
 		return fmt.Errorf("%w%s", err, retryHint)
 	}
 	if !o.skipPreflight {
@@ -219,9 +234,6 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 		}
 	}
 
-	args := append([]string{"upgrade", "--install", k.release, o.chart.ref}, o.chart.versionArgs()...)
-	args = append(args, chartDescriptionArgs(o.chart)...)
-	args = append(args, o.helmValues()...)
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: installing release %s from %s\n", k.release, o.chart.ref)
 	if err := k.helmWait(ctx, o.timeout, args...); err != nil {
 		printHookLogs(ctx, k)
@@ -582,6 +594,7 @@ type uninstallOptions struct {
 	yes             bool
 	confirmRelease  string
 	deleteDatabase  bool
+	timeout         string
 }
 
 // uninstall removes the release. With purge it also deletes what the chart
@@ -615,7 +628,7 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 			_, _ = fmt.Fprintln(k.stderr, warning)
 		}
 	}
-	what := fmt.Sprintf("Uninstall removes release %s and its pipeline workers and stops the service; the generated Secrets, volumes and namespace %s are kept", k.release, jobsNamespace)
+	what := fmt.Sprintf("Uninstall deletes the task Jobs that still run, removes release %s and its pipeline workers and stops the service; the generated Secrets, volumes and namespace %s are kept", k.release, jobsNamespace)
 	if o.purge {
 		what = fmt.Sprintf("Purge deletes the generated Secrets (wrapping and encryption keys), the database, object store and "+
 			"vulnerability data volumes and the namespaces %s and %s-recipe-sandbox. Data encrypted under the deleted keys cannot be "+
@@ -629,7 +642,7 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 	}
 
 	if o.deleteNamespace {
-		if err := checkNamespaceHoldsOnlyRelease(ctx, k); err != nil {
+		if err := checkNamespaceHoldsOnlyRelease(ctx, k, values); err != nil {
 			return err
 		}
 	}
@@ -640,7 +653,7 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 	if err != nil {
 		return err
 	}
-	if err := removeRelease(sig.run, k, o); err != nil {
+	if err := removeRelease(sig.run, k, o, values, installed); err != nil {
 		if releaseErr := release(); releaseErr != nil {
 			return errors.Join(err, fmt.Errorf("%w. Then run nullify selfhosted maintenance unlock --force --apply --confirm-release %s", releaseErr, k.release))
 		}
@@ -652,7 +665,7 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 
 	if !o.purge {
 		_, _ = fmt.Fprintf(k.stdout, "release %s removed. Kept: the generated Secrets, the PersistentVolumeClaims and their PersistentVolumes "+
-			"(cloud disks that still cost money), namespace %s-recipe-sandbox, and namespace %s with any task Jobs that still run. "+
+			"(cloud disks that still cost money), namespace %s-recipe-sandbox, and namespace %s. "+
 			"uninstall --purge --apply deletes them\n", k.release, k.namespace, jobsNamespace)
 		noteClusters(k, keptClusters, deletedClusters)
 		return nil
@@ -661,6 +674,24 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 		step := []string{"delete", "namespace", k.namespace, "--ignore-not-found", "--wait=true"}
 		if err := stream(sig.run, nil, k.stdout, k.stderr, label("kubectl", step), "kubectl", k.kubectlArgs(step)...); err != nil {
 			return fmt.Errorf("delete namespace %s: %w. Run the same command again", k.namespace, err)
+		}
+	}
+	return nil
+}
+
+// deleteTaskJobs deletes the unfinished task Jobs of the release in its Job
+// namespace and its recipe sandbox namespace, and names each Job that it
+// deletes. The uninstall removes the NetworkPolicies that isolate these Jobs,
+// so none of them may still run.
+func deleteTaskJobs(ctx context.Context, k *kube, jobsNamespace string) error {
+	tasks := func(j job) bool { return j.Metadata.Labels[jobOwnerLabel] == k.release }
+	for _, namespace := range []string{jobsNamespace, k.namespace + "-recipe-sandbox"} {
+		deleted, err := deleteUnfinishedJobs(ctx, k.in(namespace), tasks)
+		if len(deleted) > 0 {
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: deleted the unfinished task Jobs %s in namespace %s: the uninstall removes the network policies that isolate them\n", strings.Join(deleted, ", "), namespace)
+		}
+		if err != nil {
+			return fmt.Errorf("stop the task Jobs in namespace %s before the uninstall: %w. The uninstall stopped before helm uninstall and the purge", namespace, err)
 		}
 	}
 	return nil
@@ -679,15 +710,26 @@ func (s *settings) chartOfPurge(cmd *cobra.Command, k *kube) (chartSource, func(
 		return chartSource{}, nil, err
 	}
 	if installed {
-		return s.installedChart(cmd, k)
+		return s.scriptChart(cmd, k)
 	}
 	return s.chartWithoutRelease(cmd, k, "")
 }
 
-// removeRelease uninstalls the Helm release and deletes the pipeline worker
-// Deployments, which the chart keeps on uninstall with worker versioning and
-// which hold no data. With purge it then runs the purge script of the chart.
-func removeRelease(ctx context.Context, k *kube, o uninstallOptions) error {
+// removeRelease stops the workloads of an installed release, which start the
+// task Jobs, and deletes the unfinished task Jobs. It then uninstalls the Helm
+// release and deletes the pipeline worker Deployments, which the chart keeps
+// on uninstall with worker versioning and which hold no data. With purge it
+// then runs the purge script of the chart.
+func removeRelease(ctx context.Context, k *kube, o uninstallOptions, values *chartValues, installed bool) error {
+	if installed {
+		if err := quiesce(ctx, k, values, o.timeout); err != nil {
+			return fmt.Errorf("stop the workloads of release %s, which start the task Jobs, before the uninstall: %w. The uninstall stopped before helm uninstall and the purge, and the workloads that stopped stay stopped: "+
+				"nullify selfhosted maintenance off --apply starts them again", k.release, err)
+		}
+	}
+	if err := deleteTaskJobs(ctx, k, cmp.Or(o.jobsNamespace, values.jobsNamespace(k.namespace))); err != nil {
+		return err
+	}
 	if !o.purge {
 		if err := k.helmStream(ctx, "uninstall", k.release, "--wait", "--timeout", "30m"); err != nil {
 			return fmt.Errorf("uninstall release %s: %w", k.release, err)
@@ -718,8 +760,9 @@ func removeRelease(ctx context.Context, k *kube, o uninstallOptions) error {
 }
 
 // checkNamespaceHoldsOnlyRelease refuses to delete the release namespace when
-// it holds another Helm release or a Pod that is not of the release.
-func checkNamespaceHoldsOnlyRelease(ctx context.Context, k *kube) error {
+// it holds another Helm release, or a Pod or another object that is not of
+// the release.
+func checkNamespaceHoldsOnlyRelease(ctx context.Context, k *kube, values *chartValues) error {
 	out, err := k.helm(ctx, append(append([]string{"list"}, helmListAnyStatus...), "--short")...)
 	if err != nil {
 		return fmt.Errorf("list the Helm releases of namespace %s: %w", k.namespace, unreachable(err))
@@ -739,11 +782,120 @@ func checkNamespaceHoldsOnlyRelease(ctx context.Context, k *kube) error {
 			others = append(others, "Pod "+p.Metadata.Name)
 		}
 	}
+	kinds := namespaceKinds
+	for _, crd := range ownerKinds {
+		if _, err := k.kubectl(ctx, "get", "crd", crd, "-o", "name"); err == nil {
+			kinds += "," + crd
+		}
+	}
+	var objects struct {
+		Items []namespaceObject `json:"items"`
+	}
+	if err := k.getJSON(ctx, &objects, kinds); err != nil {
+		return fmt.Errorf("list the objects of namespace %s: %w", k.namespace, err)
+	}
+	referenced := slices.Concat(slices.Collect(maps.Values(values.referencedSecrets())), slices.Collect(maps.Values(values.referencedConfigMaps())))
+	githubApp := firstNonEmpty(values.GitHub.ExistingSecret, name(k.release, "github"))
+	others = append(others, foreignObjects(objects.Items, k.release, referenced, githubApp)...)
 	if len(others) > 0 {
-		return fmt.Errorf("%w: --delete-namespace deletes namespace %s, which also holds %s. Nothing changed. Run without --delete-namespace",
+		return fmt.Errorf("%w: --delete-namespace deletes namespace %s, which also holds %s. Nothing changed. Run without --delete-namespace, or move or delete these objects first",
 			ErrInvalidOption, k.namespace, strings.Join(others, ", "))
 	}
 	return nil
+}
+
+// namespaceKinds are the kinds of objects that --delete-namespace checks
+// before it deletes the release namespace.
+const namespaceKinds = "persistentvolumeclaims,secrets,configmaps,serviceaccounts,statefulsets,deployments,daemonsets,cronjobs,jobs,services"
+
+// ownerKinds are kinds of other operators whose objects of the release own
+// objects in the namespace. The check lists them when the cluster has them.
+var ownerKinds = []string{"certificates.cert-manager.io", "clusters.postgresql.cnpg.io"}
+
+// namespaceObject is an object of the release namespace.
+type namespaceObject struct {
+	Kind     string `json:"kind"`
+	Type     string `json:"type"`
+	Metadata struct {
+		Name            string            `json:"name"`
+		UID             string            `json:"uid"`
+		Labels          map[string]string `json:"labels"`
+		Annotations     map[string]string `json:"annotations"`
+		OwnerReferences []ownerReference  `json:"ownerReferences"`
+	} `json:"metadata"`
+}
+
+// platformConfigMaps are the ConfigMaps that Kubernetes, OpenShift and the
+// CloudNativePG operator put in a namespace by themselves.
+var platformConfigMaps = []string{"kube-root-ca.crt", "openshift-service-ca.crt", "cnpg-default-monitoring"}
+
+// platformServiceAccounts are the ServiceAccounts that Kubernetes and
+// OpenShift put in a namespace by themselves.
+var platformServiceAccounts = []string{"default", "builder", "deployer", "pipeline"}
+
+// foreignObjects names the objects that are not of release. An object is of
+// the release when it has the instance label of the release or the
+// managed-by label of the CLI, when it is a Helm record of the release, a
+// Secret or ConfigMap that the values name, a GitHub App Secret that the
+// release writes (githubApp, or githubApp-github-<owner id> of an
+// organization with its own App), a Secret of a Certificate of the release,
+// or the token Secret of a ServiceAccount of the release, or when an object
+// of the release owns it. The objects that Kubernetes and OpenShift put in
+// every namespace (platformConfigMaps, platformServiceAccounts and their
+// token Secrets) do not count either.
+func foreignObjects(objects []namespaceObject, release string, referenced []string, githubApp string) []string {
+	ours := map[string]bool{}
+	certificates := map[string]bool{}
+	serviceAccounts := map[string]bool{}
+	for _, name := range platformServiceAccounts {
+		serviceAccounts[name] = true
+	}
+	tenantApp := regexp.MustCompile(`^` + regexp.QuoteMeta(githubApp) + `-github-[0-9]+$`)
+	isOurs := func(o namespaceObject) bool {
+		labels, kind, name := o.Metadata.Labels, o.Kind, o.Metadata.Name
+		switch {
+		case kind == "ServiceAccount" && slices.Contains(platformServiceAccounts, name):
+			return true
+		case labels["app.kubernetes.io/instance"] == release, labels["app.kubernetes.io/managed-by"] == cliManager:
+			return true
+		case kind == "Secret" && labels["owner"] == "helm" && labels["name"] == release:
+			return true
+		case kind == "ConfigMap" && slices.Contains(platformConfigMaps, name):
+			return true
+		case kind == "Secret" && serviceAccounts[o.Metadata.Annotations["kubernetes.io/service-account.name"]]:
+			return true
+		case kind == "Secret" && (name == githubApp || tenantApp.MatchString(name)):
+			return true
+		case (kind == "Secret" || kind == "ConfigMap") && slices.Contains(referenced, name):
+			return true
+		case kind == "Secret" && certificates[o.Metadata.Annotations["cert-manager.io/certificate-name"]]:
+			return true
+		}
+		return slices.ContainsFunc(o.Metadata.OwnerReferences, func(owner ownerReference) bool { return ours[owner.UID] })
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, o := range objects {
+			if ours[o.Metadata.UID] || !isOurs(o) {
+				continue
+			}
+			ours[o.Metadata.UID], changed = true, true
+			switch o.Kind {
+			case "Certificate":
+				certificates[o.Metadata.Name] = true
+			case "ServiceAccount":
+				serviceAccounts[o.Metadata.Name] = true
+			}
+		}
+	}
+
+	var others []string
+	for _, o := range objects {
+		if !ours[o.Metadata.UID] {
+			others = append(others, o.Kind+" "+o.Metadata.Name)
+		}
+	}
+	return others
 }
 
 // lockUninstall takes the maintenance Lease for an uninstall of an installed

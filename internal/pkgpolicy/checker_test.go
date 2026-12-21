@@ -36,7 +36,7 @@ func newFirewall(t *testing.T, decisions map[string]string, statuses map[string]
 		}
 		w.WriteHeader(code)
 		if code == http.StatusNotFound {
-			_, _ = w.Write([]byte(`{"status":"NOT_FOUND","error":"not found: pkgfirewall: package firewall is not enabled for this tenant"}`))
+			_, _ = w.Write([]byte(`{"status":"NOT_FOUND","error":"not found: pkgfirewall: package firewall is not enabled for this tenant","context":{"reason":"package_firewall_disabled"}}`))
 		}
 	}))
 	t.Cleanup(srv.Close)
@@ -72,13 +72,13 @@ func newRegistry(t *testing.T) *httptest.Server {
 
 func TestCheckCommand(t *testing.T) {
 	decisions := map[string]string{
-		"lodash@4.17.21":             `{"ecosystem":"npm","name":"lodash","packageVersion":"4.17.21","action":"allow","rule":"","reason":"","requestable":false}`,
-		"requests@2.31.0":            `{"ecosystem":"pypi","name":"requests","packageVersion":"2.31.0","action":"allow","requestable":false}`,
-		"evil-pkg@1.0.0":             `{"ecosystem":"npm","name":"evil-pkg","packageVersion":"1.0.0","action":"block","rule":"malware","reason":"Known malware.","requestable":false}`,
-		"fresh-pkg@2.0.0":            `{"ecosystem":"npm","name":"fresh-pkg","packageVersion":"2.0.0","action":"hide","rule":"cooldown","reason":"Published 2 days ago.","requestable":true,"openRequest":{"requestId":"r1","state":"pending","url":"https://app.acme.nullify.ai/r/r1"}}`,
-		"typo-pkg@1.0.0":             `{"ecosystem":"npm","name":"typo-pkg","packageVersion":"1.0.0","action":"block","rule":"typosquat","reason":"Looks like lodash.","requestable":true}`,
-		"strange-pkg@1.0.0":          `{"action":"maybe"}`,
-		"nullify-policy-probe@0.0.0": `{"action":"allow"}`,
+		"lodash@4.17.21":                   `{"ecosystem":"npm","name":"lodash","packageVersion":"4.17.21","action":"allow","rule":"","reason":"","requestable":false}`,
+		"requests@2.31.0":                  `{"ecosystem":"pypi","name":"requests","packageVersion":"2.31.0","action":"allow","requestable":false}`,
+		"evil-pkg@1.0.0":                   `{"ecosystem":"npm","name":"evil-pkg","packageVersion":"1.0.0","action":"block","rule":"malware","reason":"Known malware.","requestable":false}`,
+		"fresh-pkg@2.0.0":                  `{"ecosystem":"npm","name":"fresh-pkg","packageVersion":"2.0.0","action":"hide","rule":"cooldown","reason":"Published 2 days ago.","requestable":true,"openRequest":{"requestId":"r1","state":"pending","url":"https://app.acme.nullify.ai/r/r1"}}`,
+		"typo-pkg@1.0.0":                   `{"ecosystem":"npm","name":"typo-pkg","packageVersion":"1.0.0","action":"block","rule":"typosquat","reason":"Looks like lodash.","requestable":true}`,
+		"strange-pkg@1.0.0":                `{"action":"maybe"}`,
+		"nullify-pkgfirewall-canary@1.0.0": `{"action":"allow"}`,
 	}
 	statuses := map[string]int{"down-pkg": http.StatusBadGateway, "denied-pkg": http.StatusForbidden}
 	tests := []struct {
@@ -101,7 +101,7 @@ func TestCheckCommand(t *testing.T) {
 				"  Your exception request is pending: https://app.acme.nullify.ai/r/r1\n", outcome: OutcomeBlocked},
 		{name: "blocked and requestable", command: "npm install typo-pkg@1.0.0", installs: true,
 			want: "npm typo-pkg 1.0.0: blocked by your package policy (rule typosquat: Looks like lodash)\n" +
-				"  An exception can be requested in the Nullify dashboard (Package firewall, exception requests).\n", outcome: OutcomeBlocked},
+				"  Request an exception with 'nullify packages request npm:typo-pkg@1.0.0 --reason \"<reason>\"' or in the Nullify dashboard.\n", outcome: OutcomeBlocked},
 		{name: "firewall unavailable asks", command: "npm install down-pkg@1.0.0", installs: true,
 			want: "npm down-pkg 1.0.0: could not check, the package policy could not be read: Nullify answered HTTP 502\n", outcome: OutcomeUnchecked},
 		{name: "firewall refuses access asks", command: "npm install denied-pkg@1.0.0", installs: true,

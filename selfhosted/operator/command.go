@@ -43,6 +43,12 @@ type settings struct {
 	// signedChart is true when chart is the signed release chart that
 	// licensedChart pulled, not a chart that the operator named.
 	signedChart bool
+	// printedContext is the last context banner written during this command.
+	printedContext string
+	// warnedReleaseKeyFile is the --release-key-file path warned during this command.
+	warnedReleaseKeyFile string
+	// warnedServedReleaseKey is the served release key fingerprint logged during this command.
+	warnedServedReleaseKey string
 }
 
 func settingFromEnv(flag, env, fallback string) string {
@@ -78,7 +84,11 @@ func (s *settings) kube(cmd *cobra.Command) (*kube, error) {
 			ErrNoKubeContext, s.commandName(cmd), name)
 	}
 	k.context = name
-	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: context %s, namespace %s, release %s\n", k.context, k.namespace, k.release)
+	banner := fmt.Sprintf("nullify selfhosted: context %s, namespace %s, release %s\n", k.context, k.namespace, k.release)
+	if k.stderr != nil && k.stderr != io.Discard && s.printedContext != banner {
+		s.printedContext = banner
+		_, _ = io.WriteString(k.stderr, banner)
+	}
 	if err := s.checkCluster(cmd, k); err != nil {
 		return nil, err
 	}
@@ -197,9 +207,10 @@ and run setup with the licence file that Nullify sends for it.
 
 Commands: setup, config, install (-f values and --license), secrets init,
 doctor, health, bootstrap, test, status, info, logs, upgrade, backup, restore,
-support-bundle, license, uninstall. Every command that changes the cluster
-prints a preview and writes nothing without --apply. The chart is --chart,
-else the recorded chart source of the installed release.
+support-bundle, license, uninstall, and integrations and sso for the optional
+apps. Every command that changes the cluster prints a preview and writes
+nothing without --apply. The chart is --chart, else the recorded chart source
+of the installed release.
 
 Guide: https://docs.nullify.ai/self-hosted`,
 	}
@@ -218,6 +229,9 @@ Guide: https://docs.nullify.ai/self-hosted`,
 	cmd.AddCommand(
 		setupCommand(s),
 		secretsCommand(s),
+		githubCommand(s),
+		integrationsCommand(s),
+		ssoCommand(s),
 		doctorCommand(s),
 		healthCommand(s),
 		installCommand(s),
@@ -311,6 +325,8 @@ func doctorCommand(s *settings) *cobra.Command {
 			}
 			preflight(ctx, k, values, r)
 			checkAIKeys(ctx, k, values, r)
+			checkGitHubApp(ctx, k, values, r)
+			checkSignatureNamespaces(ctx, k, values, installed, r)
 			if noPods {
 				r.notChecked(plannedCheck, "--no-pods", "run doctor without --no-pods")
 				r.notChecked(identityCheck, "--no-pods", "run doctor without --no-pods")
@@ -508,6 +524,7 @@ func installCommand(s *settings) *cobra.Command {
 	f.StringVar(&a.output, "values-output", "nullify-values.yaml", "without -f: the values file to write")
 	f.BoolVar(&a.force, "force", false, "overwrite the values file")
 	f.BoolVar(&a.createSecrets, "create-secrets", false, "with the wizard (no -f), create the Secrets the written values file names that do not exist")
+	f.StringVar(&o.replaceInstallation, "replace-installation", "", replaceInstallationUsage)
 	answerFlags(f, a)
 	secretInputFlags(f, a)
 	return cmd
@@ -873,7 +890,7 @@ func uninstallCommand(s *settings) *cobra.Command {
 			if s.g.yes && confirmRelease == "" {
 				return fmt.Errorf("%w. Uninstall stops the service: run the same command with --confirm-release %s; --yes does not confirm it. Nothing changed", ErrNotConfirmable, k.release)
 			}
-			o.yes, o.confirmRelease = s.g.yes, confirmRelease
+			o.yes, o.confirmRelease, o.timeout = s.g.yes, confirmRelease, s.timeoutValue()
 			return uninstall(cmd.Context(), k, cmd.InOrStdin(), o)
 		},
 	}

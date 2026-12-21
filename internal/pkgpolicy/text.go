@@ -72,7 +72,7 @@ func (v Verdict) exceptionText() string {
 	case v.OpenRequest != nil:
 		return fmt.Sprintf("Your exception request is %s.", v.OpenRequest.State)
 	case v.Requestable:
-		return "An exception can be requested in the Nullify dashboard (Package firewall, exception requests)."
+		return fmt.Sprintf("Request an exception with '%s' or in the Nullify dashboard.", ExceptionRequestHint(v.Package))
 	}
 	return "This rule does not take exception requests."
 }

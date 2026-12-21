@@ -835,8 +835,8 @@ func TestUninstallSaysWhatHappensToACloudNativePGDatabase(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			testHome(t)
 			tt.manifest.match = "helm*get manifest nullify"
-			calls := fakeTools(t, []response{{match: "helm*list*", out: `[{"name":"nullify"}]`}, {match: "helm*get values*", out: `{"postgresql":{"mode":"cloudnativepg"}}`},
-				{match: "kubectl*get clusters.postgresql.cnpg.io*", out: liveKept}, tt.manifest})
+			calls := fakeTools(t, append([]response{{match: "helm*list*", out: `[{"name":"nullify"}]`}, {match: "helm*get values*", out: `{"postgresql":{"mode":"cloudnativepg"}}`},
+				{match: "kubectl*get clusters.postgresql.cnpg.io*", out: liveKept}, tt.manifest}, stoppedRelease...))
 
 			preview, previewStderr, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c")
 			require.NoError(t, err)
@@ -1082,9 +1082,11 @@ func TestLegacyCommandsAreGone(t *testing.T) {
 		cmd, _, err := group.Find(strings.Fields(path))
 		require.True(t, err != nil || cmd.Name() != strings.Fields(path)[len(strings.Fields(path))-1], path)
 	}
-	update, _, err := group.Find([]string{"update"})
+	out, _, err := runSelfhosted(t, Options{}, "update")
 	require.NoError(t, err)
-	require.False(t, update.Runnable(), "update with no subcommand no longer runs upgrade")
+	require.Contains(t, out, "Available Commands:", "update with no subcommand prints help instead of running upgrade")
+	_, _, err = runSelfhosted(t, Options{}, "update", "__unknown__")
+	require.ErrorContains(t, err, `unknown command "__unknown__"`)
 	upgrade, _, err := group.Find([]string{"upgrade"})
 	require.NoError(t, err)
 	require.Nil(t, upgrade.Flags().Lookup("dry-run"))
@@ -1168,4 +1170,51 @@ func TestReleaseChartUsesTheSignedChartOfTheInstalledVersion(t *testing.T) {
 	chart, _, err = s.installedChart(cmd, testKube())
 	require.NoError(t, err)
 	require.Equal(t, "./mine.tgz", chart.ref)
+}
+
+func TestUnknownSubcommandsExitNonZero(t *testing.T) {
+	for _, args := range [][]string{
+		{"__nonexistent__"},
+		{"release", "list"},
+		{"bundle", "__nonexistent__"},
+		{"certs", "__nonexistent__"},
+		{"config", "__nonexistent__"},
+		{"images", "__nonexistent__"},
+		{"license", "__nonexistent__"},
+		{"license", "usage", "__nonexistent__"},
+		{"maintenance", "__nonexistent__"},
+		{"migrate", "__nonexistent__"},
+		{"registry", "__nonexistent__"},
+		{"registry", "pull-secret", "__nonexistent__"},
+		{"secrets", "__nonexistent__"},
+		{"update", "__nonexistent__"},
+		{"vulndata", "__nonexistent__"},
+		{"backup", "__nonexistent__"},
+		{"github", "__nonexistent__"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			_, _, err := runSelfhosted(t, Options{}, args...)
+			require.Error(t, err)
+			require.ErrorContains(t, err, "unknown command")
+		})
+	}
+
+	out, _, err := runSelfhosted(t, Options{}, "release")
+	require.NoError(t, err)
+	require.Contains(t, out, "Available Commands:")
+}
+
+func TestVersionWithoutReleaseKeys(t *testing.T) {
+	testHome(t)
+	fakeTools(t, []response{{match: "kubectl * get configmap nullify-operator -o json", out: `{"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":2}"}}`}})
+
+	out, _, err := runSelfhosted(t, Options{}, "version", "--kube-context", "c", "--output", "json")
+	require.NoError(t, err)
+	var report VersionReport
+	dataOf(t, decodeEnvelope(t, out), &report)
+	require.Equal(t, "1.2.0", report.Installed)
+	require.Empty(t, report.ReleaseKeys)
+	require.Equal(t, VerdictNoReleaseKeys, report.Verdict)
+	require.NotEmpty(t, report.Problems)
+	require.Contains(t, report.Problems[0], "no Nullify release signing key")
 }

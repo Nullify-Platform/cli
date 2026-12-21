@@ -69,29 +69,75 @@ func vulnDataImport(pods podList) ([]string, time.Time) {
 	return sources, started
 }
 
+type logJSONEntry struct {
+	Level   string `json:"level"`
+	Msg     string `json:"msg"`
+	Message string `json:"message"`
+	Error   string `json:"error"`
+	Err     string `json:"err"`
+}
+
+func parseLogJSONLine(line string) (text string, isError bool, ok bool) {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "{") {
+		return "", false, false
+	}
+	var entry logJSONEntry
+	if err := json.Unmarshal([]byte(trimmed), &entry); err != nil {
+		return "", false, false
+	}
+	msg := firstNonEmpty(entry.Msg, entry.Message)
+	errText := firstNonEmpty(entry.Error, entry.Err)
+	level := strings.ToLower(entry.Level)
+	isError = level == "error" || level == "fatal" || level == "panic" || level == "dpanic" || errText != ""
+	switch {
+	case msg != "" && errText != "":
+		text = msg + ": " + errText
+	case msg != "":
+		text = msg
+	case errText != "":
+		text = errText
+	default:
+		return "", isError, false
+	}
+	return text, isError, true
+}
+
 // lastError returns the last line of a log that reports an error, else the
-// last line. A JSON line gives its message and its error.
+// last complete line. A JSON line gives its message and its error.
 func lastError(log string) string {
 	lines := strings.Split(strings.TrimSpace(log), "\n")
-	pick := lines[len(lines)-1]
+	fallback := ""
+	lastNonEmpty := ""
 	for i := len(lines) - 1; i >= 0; i-- {
-		lower := strings.ToLower(lines[i])
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		if lastNonEmpty == "" {
+			lastNonEmpty = line
+		}
+		if text, isError, ok := parseLogJSONLine(line); ok {
+			if isError {
+				return redact.Text(strings.TrimSpace(text))
+			}
+			if fallback == "" {
+				fallback = text
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "{") {
+			continue
+		}
+		lower := strings.ToLower(line)
 		if strings.Contains(lower, "error") || strings.Contains(lower, "fatal") || strings.Contains(lower, "panic") {
-			pick = lines[i]
-			break
+			return redact.Text(line)
+		}
+		if fallback == "" {
+			fallback = line
 		}
 	}
-	var entry struct {
-		Msg   string `json:"msg"`
-		Error string `json:"error"`
-	}
-	if json.Unmarshal([]byte(pick), &entry) == nil && entry.Msg != "" {
-		pick = entry.Msg
-		if entry.Error != "" {
-			pick += ": " + entry.Error
-		}
-	}
-	return redact.Text(strings.TrimSpace(pick))
+	return redact.Text(strings.TrimSpace(firstNonEmpty(fallback, lastNonEmpty)))
 }
 
 // rolloutNotes shows each new crash loop of the release once, with the last

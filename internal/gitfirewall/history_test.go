@@ -17,7 +17,7 @@ func offPolicy() Policy {
 		Version: 1, Kind: "git-firewall-policy",
 		Destination: Off, Signatures: Off, Author: Off, Committer: Off,
 		ProtectedRefs: Off, Secrets: Off, CodeVulns: Off, Dependencies: Off, Packages: Off,
-		Integrity: Off, Automation: Off, Incomplete: Off, ForcePush: Off, LargeFiles: Off,
+		Integrity: Off, Automation: Off, Incomplete: Off,
 	}
 }
 
@@ -127,7 +127,7 @@ func TestGitPushIncompleteCoverage(t *testing.T) {
 	partial := func(ctx context.Context, changes []Change) ([]Finding, error) {
 		return []Finding{{"incomplete", "coverage unavailable"}}, nil
 	}
-	for _, mode := range []Mode{Off, Monitor, Block} {
+	for _, mode := range []Mode{Off, Audit, Block} {
 		p := offPolicy()
 		p.Incomplete, p.Secrets = mode, Block
 		bad := []Update{{New: strings.Repeat("f", len(tip)), Old: base, Ref: "refs/heads/topic"}}
@@ -141,7 +141,7 @@ func TestGitPushIncompleteCoverage(t *testing.T) {
 		require.True(t, p.Evaluate(t.Context(), dir, "", updates, never, partial).Blocked)
 		p.Automation = Block
 		require.True(t, p.Evaluate(t.Context(), dir, "", updates, never, never).Blocked)
-		p.Automation, p.Secrets, p.Packages = Off, Monitor, Off
+		p.Automation, p.Secrets, p.Packages = Off, Audit, Off
 		require.Equal(t, mode == Block, p.Evaluate(t.Context(), dir, "", updates, failed, nil).Blocked)
 	}
 }
@@ -263,61 +263,4 @@ func TestGitHistoryNewBranchExcludesRemoteCommits(t *testing.T) {
 	}})
 	require.NoError(t, err)
 	require.Equal(t, []string{feat2, feat1}, commits)
-}
-
-func TestGitForcePushAndLargeBinaryFileDetection(t *testing.T) {
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	dir := t.TempDir()
-	git := func(args ...string) string {
-		t.Helper()
-		prefix := []string{"-C", dir, "-c", "user.name=Tester", "-c", "user.email=test@work.example", "-c", "commit.gpgsign=false"}
-		out, err := exec.CommandContext(t.Context(), "git", append(prefix, args...)...).CombinedOutput()
-		require.NoError(t, err, string(out))
-		return strings.TrimSpace(string(out))
-	}
-	git("init", "-q")
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "small.txt"), []byte("hello\n"), 0o600))
-	git("add", "small.txt")
-	git("commit", "-qm", "base")
-	base := git("rev-parse", "HEAD")
-
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("branch a\n"), 0o600))
-	git("add", "a.txt")
-	git("commit", "-qm", "branch a")
-	tipA := git("rev-parse", "HEAD")
-
-	git("checkout", "-q", base)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "b.bin"), []byte{0x7f, 'E', 'L', 'F', 0x00, 0x01}, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "large.txt"), []byte(strings.Repeat("x", 128)), 0o600))
-	git("add", "b.bin", "large.txt")
-	git("commit", "-qm", "diverged with binary and large file")
-	tipB := git("rev-parse", "HEAD")
-
-	// Fast-forward push passes forcePush check.
-	p := offPolicy()
-	p.ForcePush = Block
-	ffRes := p.Evaluate(t.Context(), dir, "", []Update{{Old: base, New: tipA, Ref: "refs/heads/topic"}}, nil, nil)
-	require.False(t, ffRes.Blocked)
-
-	// Non-fast-forward update (tipA -> tipB) is blocked by forcePush.
-	nffRes := p.Evaluate(t.Context(), dir, "", []Update{{Old: tipA, New: tipB, Ref: "refs/heads/topic"}}, nil, nil)
-	require.True(t, nffRes.Blocked)
-	require.Equal(t, []string{"forcePush"}, nffRes.BlockedRules)
-
-	// Large and binary files detected on push.
-	lp := offPolicy()
-	lp.LargeFiles = Block
-	lp.MaxFileSizeBytes = 64
-	largeRes := lp.Evaluate(t.Context(), dir, "", []Update{{Old: base, New: tipB, Ref: "refs/heads/topic"}}, nil, nil)
-	require.True(t, largeRes.Blocked)
-	require.Equal(t, []string{"largeFiles"}, largeRes.BlockedRules)
-	require.Len(t, largeRes.BlockedFindings, 2)
-
-	// Large and binary files detected on staged pre-commit.
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "staged.bin"), []byte("bin\x00data"), 0o600))
-	git("add", "staged.bin")
-	stagedRes := lp.EvaluateStaged(t.Context(), dir, nil, nil)
-	require.True(t, stagedRes.Blocked)
-	require.Equal(t, []string{"largeFiles"}, stagedRes.BlockedRules)
 }

@@ -142,8 +142,8 @@ func TestRecipeBudgetAndFirewallCommands(t *testing.T) {
 		ok("GET", "/admin/ai-limits/me", `{"userId":"u1","dailySpentCents":2500,"dailyLimitCents":5000,"monthlySpentCents":12000,"monthlyLimitCents":20000,"softWarningActive":true,"enforcementMode":"warn","allowedModels":["claude-sonnet-4-6"],"bySource":[{"source":"cli_chat","dailyCents":1500,"monthlyCents":8000},{"source":"ai_gateway","dailyCents":1000,"monthlyCents":4000}]}`),
 		ok("GET", "/admin/git-firewall/policy", `{"revision":4,"vulnMinSeverity":"high","rules":{"secrets":"block","protectedRefs":"block_with_override"}}`),
 		ok("GET", "/admin/git-firewall/events", `{"events":[{"rule":"protectedRefs","repository":"acme/api","reason":"hotfix release"}]}`),
-		ok("GET", "/pkgfirewall/policy", `{"enforcementTier":"block_with_override","vulnBlockSeverity":"critical","ecosystems":["npm","pypi","go"]}`),
-		ok("GET", "/pkgfirewall/overrides", `{"overrides":[{"ecosystem":"npm","package":"left-pad","reason":"legacy build"}]}`),
+		ok("GET", "/pkgfirewall/policy", `{"policy":{"enforcementTier":"block_with_override","vulnBlockSeverity":"critical","ecosystems":{"npm":{"enabled":true},"pypi":{"enabled":true,"enforcementTier":"hard_block"},"go":{"enabled":true}}}}`),
+		ok("GET", "/pkgfirewall/overrides", `{"overrides":[{"ecosystem":"npm","name":"left-pad","reason":"legacy build","userId":"bob"}]}`),
 	}}
 	svc := f.service("acme/api", "")
 
@@ -173,7 +173,7 @@ func TestOverridesCommand(t *testing.T) {
 	t.Run("combined git and packages audit table sorted newest first", func(t *testing.T) {
 		f := &fakeAPI{routes: []route{
 			ok("GET", "/admin/git-firewall/events", `{"events":[{"rules":["protectedRefs"],"repository":"acme/api","overrideReason":"hotfix release","actor":"alice","timestamp":"2026-12-19T02:00:00Z"}]}`),
-			ok("GET", "/pkgfirewall/overrides", `{"overrides":[{"ecosystem":"npm","name":"left-pad","packageVersion":"1.3.0","rule":"vuln","reason":"legacy build","actor":"bob","createdAt":"2026-12-19T03:30:00Z"}]}`),
+			ok("GET", "/pkgfirewall/overrides", `{"overrides":[{"ecosystem":"npm","name":"left-pad","version":"1.3.0","rule":"vuln","reason":"legacy build","userId":"bob","createdAt":"2026-12-19T03:30:00Z"}]}`),
 		}}
 		svc := f.service("acme/api", "")
 
@@ -211,7 +211,7 @@ func TestOverridesCommand(t *testing.T) {
 
 	t.Run("filter packages only", func(t *testing.T) {
 		f := &fakeAPI{routes: []route{
-			ok("GET", "/pkgfirewall/overrides", `{"overrides":[{"ecosystem":"pypi","package":"requests","reason":"pinned mirror","actor":"dave"}]}`),
+			ok("GET", "/pkgfirewall/overrides", `{"overrides":[{"ecosystem":"pypi","name":"requests","reason":"pinned mirror","userId":"dave"}]}`),
 		}}
 		svc := f.service("acme/api", "")
 
@@ -258,8 +258,8 @@ func TestFactoryContractsAndSecurityFixes(t *testing.T) {
 		f := &fakeAPI{routes: []route{
 			ok("GET", "/admin/git-firewall/policy", `{"policy":{"revision":7,"vulnMinSeverity":"critical","rules":{"secrets":"block"}}}`),
 			ok("GET", "/admin/git-firewall/events", `{"events":[{"rule":"protectedRefs","repository":"acme/api","overrideReason":"emergency fix","userEmail":"oncall@acme.io"}]}`),
-			ok("GET", "/pkgfirewall/policy", `{"policy":{"enforcementTier":"block","vulnBlockSeverity":"high","ecosystems":["go","npm"]}}`),
-			ok("GET", "/pkgfirewall/overrides", `{"overrides":[{"ecosystem":"go","packageName":"example.com/mod","reason":"approved exception","userEmail":"sec@acme.io"}]}`),
+			ok("GET", "/pkgfirewall/policy", `{"policy":{"enforcementTier":"hard_block","vulnBlockSeverity":"high","ecosystems":{"go":{"enabled":true},"npm":{"enabled":true}}}}`),
+			ok("GET", "/pkgfirewall/overrides", `{"overrides":[{"ecosystem":"go","name":"example.com/mod","reason":"approved exception","userId":"sec@acme.io"}]}`),
 		}}
 		svc := f.service("acme/api", "")
 		res, err := svc.Firewall(context.Background(), "")
