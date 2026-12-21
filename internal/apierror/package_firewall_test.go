@@ -28,9 +28,9 @@ func TestPackageFirewallUnavailableMessage(t *testing.T) {
 		{"server failure", "/pkgfirewall/devices", 500, `{"message":"Not Found"}`, `API error 500 on /pkgfirewall/devices: {"message":"Not Found"}`},
 		{"malformed response", "/pkgfirewall/devices", 404, `not json`, "API error 404 on /pkgfirewall/devices: not json"},
 		{"extra field", "/pkgfirewall/devices", 404, `{"message":"Not Found","detail":"other"}`, `API error 404 on /pkgfirewall/devices: {"message":"Not Found","detail":"other"}`},
-		{"other service", "/context/devices", 404, `{"message":"Not Found"}`, `API error 404 on /context/devices: {"message":"Not Found"}`},
-		{"service name in id", "/context/pkgfirewall/devices", 404, `{"message":"Not Found"}`, `API error 404 on /context/pkgfirewall/devices: {"message":"Not Found"}`},
-		{"similar service name", "/pkgfirewall-other/devices", 404, `{"message":"Not Found"}`, `API error 404 on /pkgfirewall-other/devices: {"message":"Not Found"}`},
+		{"other service", "/context/devices", 404, `{"message":"Not Found"}`, "operation is unavailable on this server, which may run an older Nullify version than this CLI (API error 404 on /context/devices)"},
+		{"service name in id", "/context/pkgfirewall/devices", 404, `{"message":"Not Found"}`, "operation is unavailable on this server, which may run an older Nullify version than this CLI (API error 404 on /context/pkgfirewall/devices)"},
+		{"similar service name", "/pkgfirewall-other/devices", 404, `{"message":"Not Found"}`, "operation is unavailable on this server, which may run an older Nullify version than this CLI (API error 404 on /pkgfirewall-other/devices)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

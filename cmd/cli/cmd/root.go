@@ -219,8 +219,8 @@ func init() {
 	commands.RegisterPentestSubcommands(pentestCmd, getAPIClient)
 	commands.RegisterBughuntSubcommands(bughuntCmd, getAPIClient)
 
-	// Hand-written workflow — not generated from OpenAPI. Routes through
-	// scpm's /scpm/dependencies/analyze. Wired at top level (not under
+	// Hand-written workflow — not generated from OpenAPI. Reads verdicts from
+	// scpm's /scpm/dependencies/query/batch. Wired at top level (not under
 	// apiCmd) so `nullify deps analyze` reads naturally in CI scripts.
 	commands.RegisterDepsAnalyzeCommand(rootCmd, getAPIClient)
 
@@ -235,6 +235,13 @@ func init() {
 		newUsageCmd(),
 	)
 	commands.ApplySurfaceDecisions(rootCmd, commands.Decisions)
+	rootCmd.SetHelpFunc(lazyHelp)
+	rootCmd.SetUsageFunc(lazyUsage)
+	cobra.OnInitialize(func() {
+		if embedding == nil {
+			applyHelp(rootCmd)
+		}
+	})
 }
 
 func resolvePersonaMode() (auth.PersonaMode, error) {

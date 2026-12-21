@@ -24,7 +24,7 @@ func TestGitFirewallUnavailableMessage(t *testing.T) {
 		{"missing request", "/admin/git-firewall/requests/r1/decision", 404, "application/json", `{"error":"request not found"}`, "API error 404 on /admin/git-firewall/requests/r1/decision: request not found"},
 		{"forbidden", "/admin/git-firewall/policy", 403, "text/plain", "404 page not found", "API error 403 on /admin/git-firewall/policy: 404 page not found"},
 		{"server failure", "/admin/git-firewall/policy", 500, "text/plain", "404 page not found", "API error 500 on /admin/git-firewall/policy: 404 page not found"},
-		{"other admin route", "/admin/teams", 404, "text/plain", "404 page not found", "API error 404 on /admin/teams: 404 page not found"},
+		{"other admin route", "/admin/teams", 404, "text/plain", "404 page not found", "operation is unavailable on this server, which may run an older Nullify version than this CLI (API error 404 on /admin/teams)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
