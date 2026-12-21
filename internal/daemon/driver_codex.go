@@ -139,7 +139,7 @@ type codexDriver struct {
 	streamed map[string]bool
 	titles   map[string]string
 	// changes are the file changes of each fileChange item that started.
-	changes map[string][]codexFileChange
+	changes  map[string][]codexFileChange
 	open     map[string]codexOpen
 	readDone chan struct{}
 	stopped  bool
