@@ -14,8 +14,9 @@ import (
 	"github.com/nullify-platform/cli/internal/agentlink"
 )
 
-// linkTree makes a folder with a real folder, a link to it, a link whose
-// target does not exist yet, and links that go up a folder.
+// linkTree makes a folder with a real folder, links to it and to a folder
+// in it, a link whose target does not exist yet, and links that go up a
+// folder: from deep, ".." is real, while the text says the top folder.
 func linkTree(t *testing.T) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -25,7 +26,9 @@ func linkTree(t *testing.T) string {
 	require.ErrorIs(t, os.Symlink(filepath.Join(dir, "real"), filepath.Join(dir, "linkdir")), nil)
 	require.ErrorIs(t, os.Symlink(filepath.Join(dir, "real", "missing.txt"), filepath.Join(dir, "dangling")), nil)
 	require.ErrorIs(t, os.Symlink("../notes.txt", filepath.Join(dir, "real", "up")), nil)
-	require.ErrorIs(t, os.Symlink(filepath.Join(dir, "linkdir")+"/../new.txt", filepath.Join(dir, "upabs")), nil)
+	require.ErrorIs(t, os.Mkdir(filepath.Join(dir, "real", "sub"), 0o700), nil)
+	require.ErrorIs(t, os.Symlink(filepath.Join(dir, "real", "sub"), filepath.Join(dir, "deep")), nil)
+	require.ErrorIs(t, os.Symlink(filepath.Join(dir, "deep")+"/../new.txt", filepath.Join(dir, "upabs")), nil)
 	return dir
 }
 
@@ -49,8 +52,8 @@ func TestLinkNoteSaysWhereAWriteLands(t *testing.T) {
 			wantNote: "This request cannot tell where the change to " + filepath.Join(dir, "real", "up") + " lands, so it offers only Deny."},
 		{name: "a link to an absolute path that goes up a folder", path: filepath.Join(dir, "upabs"),
 			wantNote: "This request cannot tell where the change to " + filepath.Join(dir, "upabs") + " lands, so it offers only Deny."},
-		{name: "a path that goes up from a linked folder", path: filepath.Join(dir, "linkdir") + "/../x.txt",
-			wantNote: "This request cannot tell where the change to " + filepath.Join(dir, "linkdir") + "/../x.txt lands, so it offers only Deny."},
+		{name: "a path that goes up from a linked folder", path: filepath.Join(dir, "deep") + "/../x.txt",
+			wantNote: "This request cannot tell where the change to " + filepath.Join(dir, "deep") + "/../x.txt lands, so it offers only Deny."},
 		{name: "a relative path", path: "notes.txt",
 			wantNote: "This request cannot tell where the change to notes.txt lands, so it offers only Deny."},
 	}
