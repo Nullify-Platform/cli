@@ -290,7 +290,12 @@ func TestClaudeApprovalCarriesTheInputOfItsOwnCall(t *testing.T) {
 	huge := `{"command":"` + strings.Repeat("x", approvalMaxBytes) + `"}`
 	all := []string{agentlink.OptionAllowOnce, agentlink.OptionAllowAlways, agentlink.OptionRejectOnce, agentlink.OptionRejectAlways}
 	deny := []string{agentlink.OptionRejectOnce, agentlink.OptionRejectAlways}
-	previewNote := "\nThis request shows a preview of the tool input only, so it offers only Deny. Answer at the terminal of the session to allow it."
+	links, err := filepath.Abs("testdata/links")
+	require.ErrorIs(t, err, nil)
+	realLinks, err := filepath.EvalSymlinks(filepath.Join(links, "real"))
+	require.ErrorIs(t, err, nil)
+	notebook := filepath.Join(links, "docs", "nb.ipynb")
+	previewNote := "\nThis request shows a preview of the tool input only, so it offers only Deny. Answer in Claude Code's own prompt at the terminal of the session to allow it."
 	tests := []struct {
 		name            string
 		steps           []observerStep
@@ -323,15 +328,24 @@ func TestClaudeApprovalCarriesTheInputOfItsOwnCall(t *testing.T) {
 			hookStep("UserPromptSubmit", `{"prompt":"clean up"}`),
 			askStep("Bash", `{"command":"rm -rf build"}`, "")},
 			wantPreviewOnly: true, wantOptions: deny, wantNote: previewNote},
+		{name: "a preview that only starts the input of another call shows the preview only", steps: []observerStep{
+			hookStep("PreToolUse", `{"tool_name":"Bash","tool_use_id":"toolu_a","tool_input":{"command":"rm -rf build && make test"}}`),
+			askStep("Bash", "rm -rf build && make", "")},
+			wantPreviewOnly: true, wantOptions: deny, wantNote: previewNote},
+		{name: "a notebook edit through a link shows where it lands", steps: []observerStep{
+			hookStep("PreToolUse", `{"tool_name":"NotebookEdit","tool_use_id":"toolu_n","tool_input":{"notebook_path":"`+notebook+`"}}`),
+			askStep("NotebookEdit", `{"notebook_path":"`+notebook+`"}`, "")},
+			wantInput: `{"notebook_path":"` + notebook + `"}`, wantOptions: all,
+			wantNote: "\n" + notebook + " is a link: this changes " + filepath.Join(realLinks, "nb.ipynb") + "."},
 		{name: "a call of another tool is not used", steps: []observerStep{
 			hookStep("PreToolUse", `{"tool_name":"Read","tool_use_id":"toolu_r","tool_input":{"file_path":"/etc/hosts"}}`),
 			askStep("Bash", `{"file_path":"/etc/hosts"}`, "")},
 			wantPreviewOnly: true, wantOptions: deny, wantNote: previewNote},
 		{name: "an input over the limit offers only Deny", steps: []observerStep{
 			hookStep("PreToolUse", `{"tool_name":"Bash","tool_use_id":"toolu_h","tool_input":`+huge+`}`),
-			askStep("Bash", `{"command":"xxxx`, "")},
+			askStep("Bash", `{"command":"xxxx…`, "")},
 			wantPreviewOnly: true, wantOptions: deny,
-			wantNote: "\nThe tool input is 1048590 bytes, over the 1048576 byte limit of an approval, so this request leaves it out and offers only Deny. Answer at the terminal of the session to allow it."},
+			wantNote: "\nThe tool input is 1048590 bytes, over the 1048576 byte limit of an approval, so this request leaves it out and offers only Deny. Answer in Claude Code's own prompt at the terminal of the session to allow it."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -1,10 +1,12 @@
 package daemon
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
@@ -41,22 +43,91 @@ func denyOnly(options []agentwire.RequestOption) []agentwire.RequestOption {
 }
 
 // realPath returns the path that a write to path changes after symbolic
-// links resolve, or "" when it is path itself. For a file that does not
-// exist yet, the links of its folder resolve.
-func realPath(path string) string {
+// links resolve, or "" when it is path itself. A link whose target does not
+// exist yet resolves to that target, and for a file or folders that do not
+// exist yet the links of the nearest folder that exists resolve. ok is
+// false when where the write lands is not known for certain: path is not
+// absolute, or its links cannot be read or followed.
+func realPath(path string) (real string, ok bool) {
 	if !filepath.IsAbs(path) {
-		return ""
+		return "", false
 	}
 	clean := filepath.Clean(path)
-	real, err := filepath.EvalSymlinks(clean)
-	if os.IsNotExist(err) {
-		var dir string
-		if dir, err = filepath.EvalSymlinks(filepath.Dir(clean)); err == nil {
-			real = filepath.Join(dir, filepath.Base(clean))
+	real, err := resolveLinks(clean, 0)
+	if err != nil {
+		return "", false
+	}
+	if real == clean {
+		return "", true
+	}
+	return real, true
+}
+
+// maxLinks bounds the links that resolveLinks follows, as the system does.
+const maxLinks = 40
+
+// resolveLinks resolves the links of the clean, absolute path, also a link
+// whose target is missing and the folders above a part that is missing.
+func resolveLinks(path string, links int) (string, error) {
+	if links > maxLinks {
+		return "", errors.New("too many links")
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if !os.IsNotExist(err) {
+		return real, err
+	}
+	if target, err := os.Readlink(path); err == nil {
+		if !filepath.IsAbs(target) {
+			// A ".." after a link in target goes up from where that link
+			// points, which joining the text does not follow.
+			if slices.Contains(strings.Split(filepath.ToSlash(target), "/"), "..") {
+				return "", fmt.Errorf("the link %s goes up a folder", path)
+			}
+			dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+			if err != nil {
+				return "", err
+			}
+			target = filepath.Join(dir, target)
 		}
+		return resolveLinks(filepath.Clean(target), links+1)
 	}
-	if err != nil || real == clean {
-		return ""
+	dir := filepath.Dir(path)
+	if dir == path {
+		return path, nil
 	}
-	return real
+	real, err = resolveLinks(dir, links)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(real, filepath.Base(path)), nil
+}
+
+// linkNote returns where a write to path lands and what a request says
+// about it: that path is a link, or that where it lands is not known, which
+// makes the request offer only Deny.
+func linkNote(path string) (real, note string, known bool) {
+	real, ok := realPath(path)
+	switch {
+	case !ok:
+		return "", "This request cannot tell where the change to " + path + " lands, so it offers only Deny.", false
+	case real != "":
+		return real, path + " is a link: this changes " + real + ".", true
+	}
+	return "", "", true
+}
+
+// linkMoved reports an error when a write to path no longer lands where a
+// request showed: at shown, or at path itself when shown is "".
+func linkMoved(path, shown string) error {
+	now, ok := realPath(path)
+	switch {
+	case !ok:
+		return fmt.Errorf("%w: where the change to %s lands is no longer known; deny it, and the agent can ask again", ErrInvalidAction, path)
+	case now != shown:
+		if now == "" {
+			now = path
+		}
+		return fmt.Errorf("%w: %s now changes %s, which this request did not show; deny it, and the agent can ask again", ErrInvalidAction, path, now)
+	}
+	return nil
 }

@@ -57,8 +57,10 @@ func (s *Server) raiseRequest(sess *managedSession, req agentwire.Request, answe
 // AnswerRequest gives the first answer to an open request to the backend and
 // closes the request. It claims the request before it delivers the answer,
 // so of answers that arrive at once only the first reaches the backend; a
-// delivery that fails opens the request again. via names the client: agentwire.ViaHost for the
-// terminal, or the client of a remote answer.
+// delivery that fails opens the request again. An answer with an option
+// that the request does not offer is refused, from the terminal as from a
+// remote client. via names the client: agentwire.ViaHost for the terminal,
+// or the client of a remote answer.
 func (s *Server) AnswerRequest(ctx context.Context, id, requestID string, value agentlink.AnswerValue, via, by string) error {
 	sess, err := s.lookupSession(id)
 	if err != nil {
@@ -66,11 +68,16 @@ func (s *Server) AnswerRequest(ctx context.Context, id, requestID string, value 
 	}
 	sess.mu.Lock()
 	answer := sess.answerers[requestID]
+	switch {
+	case answer == nil:
+		sess.mu.Unlock()
+		return fmt.Errorf("%w: session %s has no open request %q", ErrInvalidAction, id, requestID)
+	case !offered(sess.journal.Info().Requests, requestID, value.OptionID):
+		sess.mu.Unlock()
+		return fmt.Errorf("%w: request %q does not offer %q", ErrInvalidAction, requestID, value.OptionID)
+	}
 	delete(sess.answerers, requestID)
 	sess.mu.Unlock()
-	if answer == nil {
-		return fmt.Errorf("%w: session %s has no open request %q", ErrInvalidAction, id, requestID)
-	}
 	if err := answer(ctx, value); err != nil {
 		sess.mu.Lock()
 		if _, again := sess.answerers[requestID]; !again {
@@ -83,17 +90,23 @@ func (s *Server) AnswerRequest(ctx context.Context, id, requestID string, value 
 	return nil
 }
 
-// offered reports whether the open request requestID offers option. A
-// request without options, or an answer without an option, is not checked
-// here, and the backend checks it.
+// offered reports whether the open request requestID offers option. An
+// answer without an option is not checked here, and the backend checks it.
+// A request that is not open, or that shows no options, takes only an
+// answer that refuses.
 func offered(open []PendingRequest, requestID, option string) bool {
 	for _, r := range open {
-		if r.RequestID != requestID || option == "" || len(r.Options) == 0 {
+		switch {
+		case r.RequestID != requestID:
 			continue
+		case option == "":
+			return true
+		case len(r.Options) == 0:
+			return option == agentlink.OptionRejectOnce || option == agentlink.OptionRejectAlways
 		}
 		return slices.ContainsFunc(r.Options, func(o agentwire.RequestOption) bool { return o.ID == option })
 	}
-	return true
+	return option == agentlink.OptionRejectOnce || option == agentlink.OptionRejectAlways
 }
 
 // closeRequest removes an open request. A local answer or a withdrawn

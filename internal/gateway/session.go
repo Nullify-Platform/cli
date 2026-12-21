@@ -999,7 +999,7 @@ func approvalParams(p localtools.Preview) map[string]any {
 		more += p.Diff.Omitted
 	}
 	if more > 0 {
-		params["more"] = fmt.Sprintf("%d more lines are not shown, so this request offers only Deny. Answer at the terminal of the session to allow it.", more)
+		params["more"] = fmt.Sprintf("%d more lines are not shown, so this request offers only Deny.", more)
 		params["partial"] = true
 	}
 	return params

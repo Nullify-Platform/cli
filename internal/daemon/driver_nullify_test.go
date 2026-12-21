@@ -104,11 +104,11 @@ func TestNullifyDriverMapsRecordedFrames(t *testing.T) {
 			name: "a local change that the approval cuts offers only Deny",
 			local: []chat.Event{chat.FrameEvent{Frame: chat.PendingActionFrame{ActionID: "act-2", ToolName: "local_write", DisplayName: "Create(Makefile)", Description: "Makefile",
 				Params: map[string]any{"subject": "Makefile", "content": "all:", "partial": true,
-					"more": "50 more lines are not shown, so this request offers only Deny. Answer at the terminal of the session to allow it."}}}},
+					"more": "50 more lines are not shown, so this request offers only Deny."}}}},
 			answer: agentlink.OptionRejectOnce,
 			wantEvents: []string{
 				"user_message_chunk hello",
-				"ask nx_act-2 Nullify wants to create(makefile): Makefile\n50 more lines are not shown, so this request offers only Deny. Answer at the terminal of the session to allow it. [reject_once]",
+				"ask nx_act-2 Nullify wants to create(makefile): Makefile\n50 more lines are not shown, so this request offers only Deny. [reject_once]",
 			},
 			wantCalls: []string{"send hello", "deny act-2"},
 		},

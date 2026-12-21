@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -222,15 +223,19 @@ func claudePermissionRequest(p claudePermission, input json.RawMessage) agentwir
 	case len(input) == 0:
 		call.PreviewOnly = true
 		options = denyOnly(options)
-		question = withNote(question, "This request shows a preview of the tool input only, so it offers only Deny. Answer at the terminal of the session to allow it.")
+		question = withNote(question, "This request shows a preview of the tool input only, so it offers only Deny. Answer in Claude Code's own prompt at the terminal of the session to allow it.")
 	case len(input) > approvalMaxBytes:
 		call.ToolInput, call.PreviewOnly = nil, true
 		options = denyOnly(options)
-		question = withNote(question, approvalTooLarge("The tool input", len(input))+" Answer at the terminal of the session to allow it.")
+		question = withNote(question, approvalTooLarge("The tool input", len(input))+" Answer in Claude Code's own prompt at the terminal of the session to allow it.")
 	}
-	if real := realPath(claudeInputPath(input)); real != "" {
+	if path := claudeInputPath(input); path != "" {
+		real, note, known := linkNote(path)
 		call.RealPath = real
-		question = withNote(question, "The file is a link: this changes "+real+".")
+		question = withNote(question, note)
+		if !known {
+			options = denyOnly(options)
+		}
 	}
 	return agentwire.Request{
 		RequestID:  "ch_" + p.RequestID,
@@ -243,30 +248,42 @@ func claudePermissionRequest(p claudePermission, input json.RawMessage) agentwir
 	}
 }
 
-// claudeInputPath returns the file_path of a tool input, or "".
+// claudeInputPath returns the file_path, or the notebook_path, of a tool
+// input, or "".
 func claudeInputPath(input json.RawMessage) string {
-	var in claudeToolInput
+	var in struct {
+		FilePath     string `json:"file_path"`
+		NotebookPath string `json:"notebook_path"`
+	}
 	_ = json.Unmarshal(input, &in)
-	return in.FilePath
+	return cmp.Or(in.FilePath, in.NotebookPath)
 }
 
 // claudeInputMatches reports whether input is the call that preview
-// describes: the compact JSON of input, or one of its string values, starts
-// with preview, which Claude Code may cut and end with an ellipsis.
+// describes: the compact JSON of input, or one of its string values, is
+// preview. Claude Code may cut a long preview and end it with an ellipsis:
+// then the value is longer than what is left and starts with it.
 func claudeInputMatches(input json.RawMessage, preview string) bool {
 	preview = strings.TrimSpace(preview)
-	preview = strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(preview, "…"), "..."))
-	if preview == "" {
+	cut := strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(preview, "…"), "..."))
+	if cut == "" {
 		return false
 	}
+	matches := func(value string) bool {
+		value = strings.TrimSpace(value)
+		if cut == preview {
+			return value == preview
+		}
+		return len(value) > len(cut) && strings.HasPrefix(value, cut)
+	}
 	var compact bytes.Buffer
-	if json.Compact(&compact, input) == nil && strings.HasPrefix(compact.String(), preview) {
+	if json.Compact(&compact, input) == nil && matches(compact.String()) {
 		return true
 	}
 	var fields map[string]any
 	_ = json.Unmarshal(input, &fields)
 	for _, v := range fields {
-		if text, ok := v.(string); ok && strings.HasPrefix(text, preview) {
+		if text, ok := v.(string); ok && matches(text) {
 			return true
 		}
 	}
@@ -293,6 +310,9 @@ type claudeRelay interface {
 type claudeOpenRequest struct {
 	toolName    string
 	verdictSent bool
+	// path is the file that the call changes, and realPath where the
+	// request showed that it lands, "" for path itself.
+	path, realPath string
 }
 
 // claudeToolUse is a tool call that Claude announced with PreToolUse and
@@ -504,13 +524,16 @@ func (o *claudeObserver) permission(p claudePermission) {
 	if exists {
 		return
 	}
-	req := claudePermissionRequest(p, o.takeInput(p))
+	input := o.takeInput(p)
+	req := claudePermissionRequest(p, input)
+	var call claudeApprovalCall
+	_ = json.Unmarshal(req.ToolCall, &call)
 	o.mu.Lock()
 	if _, exists := o.open[req.RequestID]; exists {
 		o.mu.Unlock()
 		return
 	}
-	o.open[req.RequestID] = &claudeOpenRequest{toolName: p.ToolName}
+	o.open[req.RequestID] = &claudeOpenRequest{toolName: p.ToolName, path: claudeInputPath(input), realPath: call.RealPath}
 	o.order = append(o.order, req.RequestID)
 	o.mu.Unlock()
 
@@ -532,6 +555,11 @@ func (o *claudeObserver) verdict(id string, v agentlink.AnswerValue) error {
 	}
 	if o.relay == nil {
 		return fmt.Errorf("%w: the claude-code channel relay is not connected", ErrInvalidAction)
+	}
+	if behavior == "allow" && req.path != "" {
+		if err := linkMoved(req.path, req.realPath); err != nil {
+			return err
+		}
 	}
 	if err := o.relay.send(typeChannelVerdict, claudeVerdictBody{RequestID: strings.TrimPrefix(id, "ch_"), Behavior: behavior}); err != nil {
 		return fmt.Errorf("send claude-code verdict: %w", err)

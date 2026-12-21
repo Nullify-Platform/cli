@@ -221,7 +221,7 @@ func TestLinkHostClosesRequestsByWhoAnswered(t *testing.T) {
 	}
 }
 
-func TestLinkHostRefusesARemoteAllowThatTheRequestDoesNotOffer(t *testing.T) {
+func TestAnswersRefuseAnAllowThatTheRequestDoesNotOffer(t *testing.T) {
 	allow := agentlink.AnswerValue{OptionID: agentlink.OptionAllowOnce}
 	deny := agentlink.AnswerValue{OptionID: agentlink.OptionRejectOnce}
 	tests := []struct {
@@ -238,7 +238,10 @@ func TestLinkHostRefusesARemoteAllowThatTheRequestDoesNotOffer(t *testing.T) {
 		}, wantAnswers: []agentlink.AnswerValue{deny}},
 		{name: "allow at the terminal of the session", answer: func(srv *Server, _ *LinkHost) error {
 			return srv.ApproveSession("work-1", ApproveRequest{ApprovalID: "r1", Decision: "approve"})
-		}, wantAnswers: []agentlink.AnswerValue{allow}},
+		}, wantErr: ErrInvalidAction, wantAnswers: []agentlink.AnswerValue{}},
+		{name: "deny at the terminal of the session", answer: func(srv *Server, _ *LinkHost) error {
+			return srv.ApproveSession("work-1", ApproveRequest{ApprovalID: "r1", Decision: "deny"})
+		}, wantAnswers: []agentlink.AnswerValue{deny}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -497,7 +500,8 @@ func TestAnswerRequestDeliversOnlyTheFirstOfAnswersAtOnce(t *testing.T) {
 			srv, _, _ := newLinkTestServer(t)
 			sess := startWaitingSession(t, srv, "work-1")
 			var delivered atomic.Int32
-			srv.raiseRequest(sess, agentwire.Request{RequestID: "r1", Kind: agentwire.RequestPermission, Title: "Bash", Question: "Run make test?", AnswerType: agentwire.AnswerApproveDeny},
+			srv.raiseRequest(sess, agentwire.Request{RequestID: "r1", Kind: agentwire.RequestPermission, Title: "Bash", Question: "Run make test?", AnswerType: agentwire.AnswerApproveDeny,
+				Options: []agentwire.RequestOption{{ID: agentlink.OptionAllowOnce, Label: "Allow"}, {ID: agentlink.OptionRejectOnce, Label: "Deny"}}},
 				func(context.Context, agentlink.AnswerValue) error {
 					delivered.Add(1)
 					time.Sleep(50 * time.Millisecond)

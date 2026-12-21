@@ -301,12 +301,8 @@ func (h *LinkHost) Answer(ctx context.Context, localID string, a agentwire.Answe
 	if err != nil {
 		return err
 	}
-	sess, err := h.own(localID)
-	if err != nil {
+	if _, err := h.own(localID); err != nil {
 		return err
-	}
-	if !offered(sess.journal.Info().Requests, a.RequestID, value.OptionID) {
-		return fmt.Errorf("%w: request %q does not offer %q to a remote answer", ErrInvalidAction, a.RequestID, value.OptionID)
 	}
 	return h.s.AnswerRequest(ctx, localID, a.RequestID, value, a.Via, a.By)
 }

@@ -306,9 +306,9 @@ func TestCodexFileApprovalCarriesTheFullChange(t *testing.T) {
 			wantChanges: `[{"path":"/work/demo/hello.txt","kind":{"type":"add"},"diff":"hi\n"}]`},
 		{name: "a change over the limit keeps every path and says so", changes: huge, seen: true,
 			wantChanges: `[{"path":"/work/demo/a.txt","kind":{"type":"add"}},{"path":"/work/demo/b.txt","kind":{"type":"update"}}]`,
-			wantNote:    "The change is 1048712 bytes, over the 1048576 byte limit of an approval, so this request leaves it out and offers only Deny. Answer at the terminal of the session to allow it.", wantPartial: true},
+			wantNote:    "The change is 1048712 bytes, over the 1048576 byte limit of an approval, so this request leaves it out and offers only Deny.", wantPartial: true},
 		{name: "a change that codex did not report", seen: false, wantChanges: "",
-			wantNote: "Codex did not report the change before it asked, so this request cannot show it and offers only Deny. Answer at the terminal of the session to allow it.", wantPartial: true},
+			wantNote: "Codex did not report the change before it asked, so this request cannot show it and offers only Deny.", wantPartial: true},
 		{name: "a change through a linked folder shows where it lands", seen: true,
 			changes:     []codexFileChange{{Path: filepath.Join(links, "docs", "notes.txt"), Kind: json.RawMessage(`{"type":"update"}`), Diff: "-notes\n+more\n"}},
 			wantChanges: `[{"path":"` + filepath.Join(links, "docs", "notes.txt") + `","kind":{"type":"update"},"diff":"-notes\n+more\n","real_path":"` + filepath.Join(real, "notes.txt") + `"}]`,
@@ -317,6 +317,14 @@ func TestCodexFileApprovalCarriesTheFullChange(t *testing.T) {
 			changes:     []codexFileChange{{Path: filepath.Join(links, "docs", "new.txt"), Kind: json.RawMessage(`{"type":"add"}`), Diff: "new\n"}},
 			wantChanges: `[{"path":"` + filepath.Join(links, "docs", "new.txt") + `","kind":{"type":"add"},"diff":"new\n","real_path":"` + filepath.Join(real, "new.txt") + `"}]`,
 			wantNote:    filepath.Join(links, "docs", "new.txt") + " is a link: this changes " + filepath.Join(real, "new.txt") + "."},
+		{name: "a move into a linked folder shows where it lands", seen: true,
+			changes:     []codexFileChange{{Path: "/work/demo/b.txt", Kind: json.RawMessage(`{"type":"update","move_path":"` + filepath.Join(links, "docs", "b.txt") + `"}`), Diff: ""}},
+			wantChanges: `[{"path":"/work/demo/b.txt","kind":{"type":"update","move_path":"` + filepath.Join(links, "docs", "b.txt") + `"},"diff":"","move_real_path":"` + filepath.Join(real, "b.txt") + `"}]`,
+			wantNote:    filepath.Join(links, "docs", "b.txt") + " is a link: this changes " + filepath.Join(real, "b.txt") + "."},
+		{name: "a relative path offers only Deny", seen: true,
+			changes:     []codexFileChange{{Path: "notes.txt", Kind: json.RawMessage(`{"type":"add"}`), Diff: "new\n"}},
+			wantChanges: `[{"path":"notes.txt","kind":{"type":"add"},"diff":"new\n"}]`,
+			wantNote:    "This request cannot tell where the change to notes.txt lands, so it offers only Deny.", wantPartial: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

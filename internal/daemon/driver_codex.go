@@ -3,6 +3,7 @@ package daemon
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -98,8 +100,36 @@ type codexFileChange struct {
 	Path string          `json:"path"`
 	Kind json.RawMessage `json:"kind"`
 	Diff string          `json:"diff"`
-	// RealPath is where a change through a symbolic link lands.
-	RealPath string `json:"real_path,omitempty"`
+	// RealPath is where a change through a symbolic link lands, and
+	// MoveRealPath where the file that an update moves lands.
+	RealPath     string `json:"real_path,omitempty"`
+	MoveRealPath string `json:"move_real_path,omitempty"`
+}
+
+// movePath returns the path that an update moves the file to, or "".
+func (c codexFileChange) movePath() string {
+	var kind struct {
+		MovePath      string `json:"move_path"`
+		MovePathCamel string `json:"movePath"`
+	}
+	_ = json.Unmarshal(c.Kind, &kind)
+	return cmp.Or(kind.MovePath, kind.MovePathCamel)
+}
+
+// linksMoved reports an error when a change no longer lands where the
+// request showed.
+func linksMoved(changes []codexFileChange) error {
+	for _, c := range changes {
+		if err := linkMoved(c.Path, c.RealPath); err != nil {
+			return err
+		}
+		if move := c.movePath(); move != "" {
+			if err := linkMoved(move, c.MoveRealPath); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 type codexApproval struct {
@@ -407,6 +437,7 @@ func (d *codexDriver) approval(m codexMessage) {
 	if question == "" {
 		question = d.titles[p.ItemID]
 	}
+	var shown []codexFileChange
 	if m.Method == codexFileApproval {
 		changes, seen := d.changes[p.ItemID]
 		var partial bool
@@ -414,6 +445,7 @@ func (d *codexDriver) approval(m codexMessage) {
 		if partial {
 			options = denyOnly(options)
 		}
+		shown = slices.Clone(changes)
 	}
 	d.open[requestID] = codexOpen{requestID: requestID, turnID: p.TurnID, rpcID: m.ID}
 	d.mu.Unlock()
@@ -435,6 +467,11 @@ func (d *codexDriver) approval(m codexMessage) {
 		if !ok {
 			return fmt.Errorf("%w: codex does not offer %q here", ErrInvalidAction, value.OptionID)
 		}
+		if strings.HasPrefix(value.OptionID, "allow") {
+			if err := linksMoved(shown); err != nil {
+				return err
+			}
+		}
 		d.mu.Lock()
 		delete(d.open, requestID)
 		d.mu.Unlock()
@@ -452,32 +489,40 @@ func (d *codexDriver) approval(m codexMessage) {
 func codexFileApprovalCall(params json.RawMessage, changes []codexFileChange, seen bool) (call json.RawMessage, note string, partial bool) {
 	fields := map[string]json.RawMessage{}
 	if err := json.Unmarshal(params, &fields); err != nil {
-		return params, "Codex sent an approval that could not be read, so this request cannot show the change and offers only Deny. Answer at the terminal of the session to allow it.", true
+		return params, "Codex sent an approval that could not be read, so this request cannot show the change and offers only Deny.", true
 	}
 	if !seen {
-		return params, "Codex did not report the change before it asked, so this request cannot show it and offers only Deny. Answer at the terminal of the session to allow it.", true
+		return params, "Codex did not report the change before it asked, so this request cannot show it and offers only Deny.", true
 	}
 
 	var links []string
 	for i, c := range changes {
-		if real := realPath(c.Path); real != "" {
-			changes[i].RealPath = real
-			links = append(links, c.Path+" is a link: this changes "+real+".")
+		real, note, known := linkNote(c.Path)
+		changes[i].RealPath = real
+		links = append(links, note)
+		partial = partial || !known
+		if move := c.movePath(); move != "" {
+			real, note, known = linkNote(move)
+			changes[i].MoveRealPath = real
+			links = append(links, note)
+			partial = partial || !known
 		}
 	}
+	links = slices.DeleteFunc(links, func(l string) bool { return l == "" })
 
 	full := mustJSON(changes)
 	if len(full) > approvalMaxBytes {
 		type changedPath struct {
-			Path     string          `json:"path"`
-			Kind     json.RawMessage `json:"kind,omitempty"`
-			RealPath string          `json:"real_path,omitempty"`
+			Path         string          `json:"path"`
+			Kind         json.RawMessage `json:"kind,omitempty"`
+			RealPath     string          `json:"real_path,omitempty"`
+			MoveRealPath string          `json:"move_real_path,omitempty"`
 		}
 		paths := make([]changedPath, 0, len(changes))
 		for _, c := range changes {
-			paths = append(paths, changedPath{Path: c.Path, Kind: c.Kind, RealPath: c.RealPath})
+			paths = append(paths, changedPath{Path: c.Path, Kind: c.Kind, RealPath: c.RealPath, MoveRealPath: c.MoveRealPath})
 		}
-		links = append(links, approvalTooLarge("The change", len(full))+" Answer at the terminal of the session to allow it.")
+		links = append(links, approvalTooLarge("The change", len(full)))
 		full, partial = mustJSON(paths), true
 	}
 	fields["changes"] = full
