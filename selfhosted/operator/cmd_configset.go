@@ -90,6 +90,77 @@ type configChangeOptions struct {
 	// secrets are the Secrets that the change writes before the upgrade,
 	// such as the keys of an integration.
 	secrets []secretWrite
+	// checkOnly stops after the render: the chart accepts the values, and
+	// nothing is printed or changed.
+	checkOnly bool
+}
+
+// secretSnapshot is a Secret that a change writes, as it was before.
+type secretSnapshot struct {
+	name  string
+	found bool
+	// data are the earlier values of the keys that the change writes; a key
+	// that the Secret did not have is not in data.
+	data map[string][]byte
+	keys []string
+}
+
+// snapshotSecrets reads the keys that the writes replace.
+func snapshotSecrets(ctx context.Context, k *kube, writes []secretWrite) ([]secretSnapshot, error) {
+	var snapshots []secretSnapshot
+	for _, write := range writes {
+		_, data, found, err := readSecret(ctx, k, write.name)
+		if err != nil {
+			return nil, err
+		}
+		snapshot := secretSnapshot{name: write.name, found: found, data: map[string][]byte{}, keys: sortedKeys(write.data)}
+		for _, key := range snapshot.keys {
+			if value, ok := data[key]; ok {
+				snapshot.data[key] = value
+			}
+		}
+		snapshots = append(snapshots, snapshot)
+	}
+	return snapshots, nil
+}
+
+// restorePatch is the merge patch that gives the Secret its earlier keys
+// again, or nil when the change made the Secret.
+func (s secretSnapshot) restorePatch() map[string]any {
+	if !s.found {
+		return nil
+	}
+	data := map[string]any{}
+	for _, key := range s.keys {
+		data[key] = nil
+	}
+	for key, value := range encodeData(s.data) {
+		data[key] = value
+	}
+	return map[string]any{"data": data}
+}
+
+// restoreSecretKeys gives each Secret its earlier keys again, and deletes a
+// Secret that the change made. It returns a sentence for the error of the
+// rollback.
+func restoreSecretKeys(ctx context.Context, k *kube, snapshots []secretSnapshot) (string, error) {
+	var names []string
+	for _, snapshot := range snapshots {
+		var err error
+		if patch := snapshot.restorePatch(); patch != nil {
+			err = mergePatchSecret(ctx, k, snapshot.name, patch)
+		} else {
+			_, err = k.kubectlIn(ctx, "delete", "secret", snapshot.name, "--ignore-not-found")
+		}
+		if err != nil {
+			return "", fmt.Errorf("the new keys stay in Secret %s, because its earlier keys cannot be written again: %w", snapshot.name, err)
+		}
+		names = append(names, snapshot.name)
+	}
+	if len(names) == 0 {
+		return "", nil
+	}
+	return " Secret " + strings.Join(names, ", ") + " has its earlier keys again.", nil
 }
 
 // secretWrite is a Secret of the release namespace that a configuration
@@ -397,6 +468,9 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	if err := refuseChartChange(ctx, k, plan); err != nil {
 		return err
 	}
+	if o.checkOnly {
+		return nil
+	}
 	manifest, err := k.helm(ctx, "get", "manifest", k.release)
 	if err != nil {
 		return fmt.Errorf("read the manifest of release %s: %w", k.release, unreachable(err))
@@ -450,6 +524,10 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			return err
 		}
 	}
+	snapshots, err := snapshotSecrets(ctx, k, o.secrets)
+	if err != nil {
+		return err
+	}
 	for _, secret := range o.secrets {
 		if err := upsertSecret(ctx, k, secret.name, secret.data, false, true); err != nil {
 			return err
@@ -472,6 +550,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	runErr := runUpgrade(ctx, k, cmd.InOrStdin(), upgrade, nil)
 	if runErr != nil && !needsAction(runErr) {
 		result.RolledBack, err = rollbackConfig(context.WithoutCancel(ctx), k, before0, options.timeout)
+		restored, restoreErr := restoreSecretKeys(context.WithoutCancel(ctx), k, snapshots)
 		var reapplyErr error
 		if result.RolledBack && err == nil {
 			reapplyErr = s.reapplyLicenseValues(cmd, k)
@@ -481,13 +560,13 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			return runErr
 		}
 		if err != nil {
-			return errors.Join(runErr, fmt.Errorf("the rollback to revision %d also failed: %w. Run %s, then nullify selfhosted health", before0, err, k.helmHint(fmt.Sprintf("rollback %s %d", k.release, before0))))
+			return errors.Join(runErr, fmt.Errorf("the rollback to revision %d also failed: %w. Run %s, then nullify selfhosted health", before0, err, k.helmHint(fmt.Sprintf("rollback %s %d", k.release, before0))), restoreErr)
 		}
 		if result.RolledBack {
-			return errors.Join(fmt.Errorf("%w: %w. Release %s runs revision %d with the earlier values again; the stored values did not change. Fix the cause and run the same command again",
-				ErrRolledBack, runErr, k.release, before0), reapplyErr)
+			return errors.Join(fmt.Errorf("%w: %w. Release %s runs revision %d with the earlier values again; the stored values did not change.%s Fix the cause and run the same command again",
+				ErrRolledBack, runErr, k.release, before0, restored), restoreErr, reapplyErr)
 		}
-		return runErr
+		return errors.Join(runErr, restoreErr)
 	}
 
 	state, err := readSetupState(ctx, k)

@@ -7,9 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
@@ -70,7 +73,7 @@ func TestIntegrationPlans(t *testing.T) {
 		{name: "entra without an administrator stops at --apply", spec: specNamed(ssoSpecs, "entra"), answers: map[string]string{"tenant-id": "tid"}, apply: true, wantErr: ErrInvalidOption},
 		{name: "entra without a tenant or az previews the manual steps", spec: specNamed(ssoSpecs, "entra"), mode: "oidc", adminGroup: "g",
 			wantRegister: []string{"Redirect URI (browser): https://nullify.example.com/api/auth/oidc/callback", "Redirect URI (CLI): https://nullify.example.com/api/auth/cli/callback"},
-			wantValues: map[string]any{"identity.mode": "oidc", "identity.scopes": oidcRefreshScopes,
+			wantValues: map[string]any{"identity.mode": "oidc", "identity.scopes": oidcRefreshScopes, "identity.issuerURL": "https://login.microsoftonline.com/<from --tenant-id>/v2.0",
 				"identity.roleMapping": []any{map[string]any{"group": "security", "role": "member"}, map[string]any{"group": "g", "role": "admin"}}}},
 		{name: "google keeps the people of the domain", spec: specNamed(ssoSpecs, "google"), mode: "oidc", answers: map[string]string{"google-domain": "example.com"},
 			wantRegister: []string{"Redirect URI (browser): https://nullify.example.com/api/auth/oidc/callback", "Redirect URI (CLI): https://nullify.example.com/api/auth/cli/callback"},
@@ -79,7 +82,7 @@ func TestIntegrationPlans(t *testing.T) {
 		{name: "keycloak gives a refresh token without offline_access", spec: specNamed(ssoSpecs, "keycloak"), mode: "oidc", answers: map[string]string{"issuer": "https://kc.example.com/realms/acme"},
 			wantRegister: []string{"Redirect URI (browser): https://nullify.example.com/api/auth/oidc/callback", "Redirect URI (CLI): https://nullify.example.com/api/auth/cli/callback"},
 			wantValues:   map[string]any{"identity.mode": "oidc", "identity.issuerURL": "https://kc.example.com/realms/acme"}},
-		{name: "okta with the org", spec: specNamed(ssoSpecs, "okta"), mode: "oidc", answers: map[string]string{},
+		{name: "okta without an org or issuer", spec: specNamed(ssoSpecs, "okta"), mode: "oidc", answers: map[string]string{},
 			wantErr: ErrInvalidOption},
 		{name: "oidc without an issuer", spec: specNamed(ssoSpecs, "oidc"), wantErr: ErrInvalidOption},
 	}
@@ -161,6 +164,8 @@ func routeEnv(platform, mode, class string, computed map[string]any) integration
 
 func TestWebhookRoute(t *testing.T) {
 	traefikPeers := []any{map[string]any{"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": "traefik"}}}}
+	publicOff := routeEnv("gke", "ingress", "gce-internal", nil)
+	publicOff.values.Exposure.Webhooks.Public = false
 	lbPeers := []any{map[string]any{"ipBlock": map[string]any{"cidr": "203.0.113.0/24"}}, map[string]any{"ipBlock": map[string]any{"cidr": "198.51.100.7/32"}}}
 	tests := []struct {
 		name        string
@@ -181,6 +186,8 @@ func TestWebhookRoute(t *testing.T) {
 				"ingress.allowFrom": []any{map[string]any{"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": "traefik-private"}}}}}},
 		{name: "a release that has the class and the peers", env: routeEnv("onprem", "ingress", "traefik", map[string]any{"exposure": map[string]any{"webhooks": map[string]any{"className": "traefik-public", "allowFrom": lbPeers}}}),
 			o: integrationOptions{webhookHost: "hooks.example.com"}, want: map[string]any{"exposure.webhooks.host": "hooks.example.com", "ingress.allowFrom": traefikPeers}, wantNotes: 1},
+		{name: "a release with the public route off gets it again", env: publicOff, o: integrationOptions{webhookHost: "hooks.example.com"},
+			want: map[string]any{"exposure.webhooks.host": "hooks.example.com", "exposure.webhooks.public": "auto"}, wantNotes: 1},
 		{name: "gke derives the class and the peers", env: routeEnv("gke", "ingress", "gce-internal", nil), o: integrationOptions{webhookHost: "hooks.example.com"},
 			want: map[string]any{"exposure.webhooks.host": "hooks.example.com"}},
 		{name: "eks needs the peers of the ALB", env: routeEnv("eks", "ingress", "alb", nil), o: integrationOptions{webhookHost: "hooks.example.com"},
@@ -208,6 +215,8 @@ func TestWebhookRoute(t *testing.T) {
 
 func TestAskIntegrationInputsWithoutATerminal(t *testing.T) {
 	t.Setenv("TEST_SLACK_SIGNING", "signing-value")
+	secretFile := filepath.Join(t.TempDir(), "client-secret.txt")
+	require.NoError(t, os.WriteFile(secretFile, []byte("file-secret\n"), 0o600))
 	tests := []struct {
 		name    string
 		answers map[string]string
@@ -215,12 +224,14 @@ func TestAskIntegrationInputsWithoutATerminal(t *testing.T) {
 		want    map[string][]byte
 		wantErr error
 	}{
-		{name: "flags and env: references", answers: map[string]string{"client-id": "123.456", "client-secret": "secret-value", "signing-secret": "env:TEST_SLACK_SIGNING"},
-			want: map[string][]byte{"client-secret": []byte("secret-value"), "signing-secret": []byte("signing-value")}},
+		{name: "file: and env: references", answers: map[string]string{"client-id": "123.456", "client-secret": "file:" + secretFile, "signing-secret": "env:TEST_SLACK_SIGNING"},
+			want: map[string][]byte{"client-secret": []byte("file-secret"), "signing-secret": []byte("signing-value")}},
+		{name: "a plain secret on the command line", answers: map[string]string{"client-id": "123.456", "client-secret": "secret-value", "signing-secret": "env:TEST_SLACK_SIGNING"},
+			wantErr: ErrInvalidOption},
 		{name: "a secret that the command got itself", answers: map[string]string{"client-id": "123.456", "signing-secret": "env:TEST_SLACK_SIGNING"},
 			known: map[string]string{"client-secret": "made"}, want: map[string][]byte{"client-secret": []byte("made"), "signing-secret": []byte("signing-value")}},
 		{name: "missing answers", answers: map[string]string{"client-id": "123.456"}, wantErr: ErrInvalidOption},
-		{name: "an env: reference to nothing", answers: map[string]string{"client-id": "123.456", "client-secret": "env:TEST_NOT_SET_ANYWHERE", "signing-secret": "x"}, wantErr: ErrInvalidOption},
+		{name: "an env: reference to nothing", answers: map[string]string{"client-id": "123.456", "client-secret": "env:TEST_NOT_SET_ANYWHERE", "signing-secret": "env:TEST_SLACK_SIGNING"}, wantErr: ErrInvalidOption},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -237,45 +248,229 @@ func TestAskIntegrationInputsWithoutATerminal(t *testing.T) {
 	}
 }
 
-func TestOktaCreateApp(t *testing.T) {
+func TestCheckSecretFlags(t *testing.T) {
+	tests := []struct {
+		name    string
+		spec    integrationSpec
+		answers map[string]string
+		token   string
+		wantErr error
+	}{
+		{name: "file: and env:", spec: specNamed(integrationSpecs, "linear"), answers: map[string]string{"client-id": "plain-id", "client-secret": "file:secret.txt", "webhook-signing-secret": "env:SIGNING"}},
+		{name: "a plain client secret", spec: specNamed(integrationSpecs, "linear"), answers: map[string]string{"client-secret": "abc"}, wantErr: ErrInvalidOption},
+		{name: "a plain Okta API token", spec: specNamed(ssoSpecs, "okta"), token: "abc", wantErr: ErrInvalidOption},
+		{name: "an Okta API token from the environment", spec: specNamed(ssoSpecs, "okta"), token: "env:OKTA_API_TOKEN"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			o := &integrationOptions{oktaToken: tt.token}
+			for flag, value := range tt.answers {
+				*o.answer(flag) = value
+			}
+
+			require.ErrorIs(t, checkSecretFlags(tt.spec, o), tt.wantErr)
+		})
+	}
+}
+
+// fakeOkta serves the Okta Apps API calls of oktaEnsureApp, and records the
+// paths and the bodies of the writes.
+type fakeOkta struct {
+	listed  string
+	refuse  bool
+	writes  []string
+	created map[string]any
+}
+
+func (f *fakeOkta) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if req.Header.Get("Authorization") != "SSWS okta-token" || f.refuse {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	switch {
+	case req.Method == http.MethodGet && req.URL.Path == "/api/v1/apps":
+		_, _ = w.Write([]byte(f.listed))
+	case req.Method == http.MethodPost && req.URL.Path == "/api/v1/apps":
+		f.writes = append(f.writes, req.URL.Path)
+		_ = json.NewDecoder(req.Body).Decode(&f.created)
+		_, _ = w.Write([]byte(`{"id":"0oanew","label":"Nullify","signOnMode":"OPENID_CONNECT","credentials":{"oauthClient":{"client_id":"0oaclientnew","client_secret":"made-secret"}}}`))
+	case req.Method == http.MethodPost && req.URL.Path == "/api/v1/apps/0oa1/credentials/secrets":
+		f.writes = append(f.writes, req.URL.Path)
+		_, _ = w.Write([]byte(`{"id":"ocs1","client_secret":"rotated-secret","status":"ACTIVE"}`))
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func TestOktaEnsureApp(t *testing.T) {
 	t.Setenv("TEST_OKTA_TOKEN", "okta-token")
+	nullifyApp := `{"id":"0oa1","label":"Nullify","signOnMode":"OPENID_CONNECT","credentials":{"oauthClient":{"client_id":"0oaclient"}}}`
 	tests := []struct {
 		name         string
-		status       int
-		body         string
+		listed       string
+		refuse       bool
+		clientID     string
+		existing     map[string][]byte
+		token        string
+		wantWrites   []string
 		wantClientID string
 		wantKnown    map[string]string
 		wantErr      error
 	}{
-		{name: "Okta creates the application", status: http.StatusOK, body: `{"id":"0oa1","credentials":{"oauthClient":{"client_id":"0oaclient","client_secret":"made-secret"}}}`,
-			wantClientID: "0oaclient", wantKnown: map[string]string{"client-secret": "made-secret"}},
-		{name: "Okta refuses the token", status: http.StatusForbidden, body: `{}`, wantErr: ErrInvalidOption},
-		{name: "an application without a secret", status: http.StatusOK, body: `{"id":"0oa1","credentials":{"oauthClient":{"client_id":"0oaclient"}}}`, wantErr: ErrInvalidOption},
+		{name: "no application: Okta creates it", listed: `[{"id":"0oa9","label":"Other","signOnMode":"OPENID_CONNECT"}]`, token: "env:TEST_OKTA_TOKEN",
+			wantWrites: []string{"/api/v1/apps"}, wantClientID: "0oaclientnew", wantKnown: map[string]string{"client-secret": "made-secret"}},
+		{name: "the application and the secret of the release are reused", listed: "[" + nullifyApp + "]", token: "env:TEST_OKTA_TOKEN",
+			clientID: "0oaclient", existing: map[string][]byte{"client-secret": []byte("kept-secret")},
+			wantClientID: "0oaclient", wantKnown: map[string]string{"client-secret": "kept-secret"}},
+		{name: "the application is reused with a new secret when the release has none for it", listed: "[" + nullifyApp + "]", token: "env:TEST_OKTA_TOKEN",
+			clientID: "0oaother", existing: map[string][]byte{"client-secret": []byte("other-secret")},
+			wantWrites: []string{"/api/v1/apps/0oa1/credentials/secrets"}, wantClientID: "0oaclient", wantKnown: map[string]string{"client-secret": "rotated-secret"}},
+		{name: "two applications of the name", listed: "[" + nullifyApp + "," + strings.Replace(nullifyApp, "0oa1", "0oa2", 1) + "]", token: "env:TEST_OKTA_TOKEN", wantErr: ErrInvalidOption},
+		{name: "Okta refuses the token", refuse: true, token: "env:TEST_OKTA_TOKEN", wantErr: ErrInvalidOption},
+		{name: "a plain API token", listed: "[]", token: "okta-token", wantErr: ErrInvalidOption},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var got map[string]any
-			var auth string
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				auth = req.Header.Get("Authorization")
-				_ = json.NewDecoder(req.Body).Decode(&got)
-				w.WriteHeader(tt.status)
-				_, _ = w.Write([]byte(tt.body))
-			}))
+			fake := &fakeOkta{listed: tt.listed, refuse: tt.refuse}
+			server := httptest.NewServer(fake)
 			t.Cleanup(server.Close)
 			stderr := &bytes.Buffer{}
 			cmd := &cobra.Command{}
 			cmd.SetErr(stderr)
-			o := &integrationOptions{oktaToken: "env:TEST_OKTA_TOKEN"}
+			o := &integrationOptions{oktaToken: tt.token, clientID: tt.clientID, existing: tt.existing}
 
-			err := oktaCreateApp(t.Context(), cmd, server.Client(), server.URL, "https://nullify.example.com/api", o)
+			err := oktaEnsureApp(t.Context(), cmd, server.Client(), server.URL, "https://nullify.example.com/api", o)
 
 			require.ErrorIs(t, err, tt.wantErr)
-			require.Equal(t, "SSWS okta-token", auth)
-			require.Equal(t, oktaJSON(t, oktaAppRequest("https://nullify.example.com/api")), got)
+			require.Equal(t, tt.wantWrites, fake.writes)
 			require.Equal(t, tt.wantClientID, *o.answer("client-id"))
 			require.Equal(t, tt.wantKnown, o.known)
 			require.NotContains(t, stderr.String(), "made-secret")
+			require.NotContains(t, stderr.String(), "rotated-secret")
+		})
+	}
+}
+
+func TestOktaCreatesTheNullifyApplication(t *testing.T) {
+	t.Setenv("TEST_OKTA_TOKEN", "okta-token")
+	fake := &fakeOkta{listed: "[]"}
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	cmd := &cobra.Command{}
+	cmd.SetErr(&bytes.Buffer{})
+
+	require.NoError(t, oktaEnsureApp(t.Context(), cmd, server.Client(), server.URL, "https://nullify.example.com/api", &integrationOptions{oktaToken: "env:TEST_OKTA_TOKEN"}))
+
+	require.Equal(t, oktaJSON(t, oktaAppRequest("https://nullify.example.com/api")), fake.created)
+}
+
+func TestOktaStepsWithAToken(t *testing.T) {
+	tests := []struct {
+		name      string
+		mode      string
+		wantSteps []string
+	}{
+		{name: "a release that signs in through Dex", mode: "dex", wantSteps: []string{dexReplaced(testIntegrationEnv("dex")),
+			"With --apply, this command creates the OIDC web application Nullify through the Okta Apps API with --okta-api-token, with the redirect URIs and the authorization code and refresh token grants, or reuses the application of that name.",
+			"In its Sign On tab, add a groups claim to the ID token with a filter that matches your Nullify groups."}},
+		{name: "a release on oidc", mode: "oidc", wantSteps: []string{
+			"With --apply, this command creates the OIDC web application Nullify through the Okta Apps API with --okta-api-token, with the redirect URIs and the authorization code and refresh token grants, or reuses the application of that name.",
+			"In its Sign On tab, add a groups claim to the ID token with a filter that matches your Nullify groups."}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			plan, err := oktaPlan(testIntegrationEnv(tt.mode), &integrationOptions{oktaOrg: "https://acme.okta.com", oktaToken: "env:OKTA_API_TOKEN"})
+
+			require.ErrorIs(t, err, nil)
+			require.Equal(t, tt.wantSteps, plan.steps)
+		})
+	}
+}
+
+func TestTeamsOnAReleaseWithAzureDevOps(t *testing.T) {
+	ado := func(secret string) integrationEnv {
+		e := testIntegrationEnv("oidc")
+		e.values.Advanced.SCM.AzureDevOps.Enabled, e.values.Advanced.SCM.AzureDevOps.ExistingSecret = true, secret
+		e.computed["advanced"].(map[string]any)["scm"] = map[string]any{"azureDevOps": map[string]any{"tenantId": "tid", "clientId": "ado-client"}}
+		return e
+	}
+	tests := []struct {
+		name       string
+		env        integrationEnv
+		clientID   string
+		useAz      bool
+		wantShared string
+		wantTenant string
+		wantClient string
+		wantErr    error
+	}{
+		{name: "the bot takes the application and the Secret of Azure DevOps", env: ado("nullify-azure-devops"), wantShared: "nullify-azure-devops", wantTenant: "tid", wantClient: "ado-client"},
+		{name: "Azure DevOps without a Secret", env: ado(""), wantTenant: "tid", wantClient: "ado-client"},
+		{name: "another client id", env: ado("nullify-azure-devops"), clientID: "other", wantTenant: "tid", wantClient: "other", wantErr: ErrInvalidOption},
+		{name: "--use-az would register a second application", env: ado("nullify-azure-devops"), useAz: true, wantErr: ErrInvalidOption},
+		{name: "no Azure DevOps", env: testIntegrationEnv("oidc")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			o := &integrationOptions{useAz: tt.useAz}
+			*o.answer("client-id") = tt.clientID
+
+			plan, err := teamsPlan(tt.env, o)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantShared, plan.sharedSecret)
+			require.Equal(t, tt.wantTenant, *o.answer("tenant-id"))
+			require.Equal(t, tt.wantClient, *o.answer("client-id"))
+		})
+	}
+}
+
+func TestWithSharedSecretAsksForNoKey(t *testing.T) {
+	spec := withSharedSecret(specNamed(integrationSpecs, "teams"), integrationPlan{sharedSecret: "nullify-azure-devops"})
+
+	require.Empty(t, spec.secretKeys())
+	require.Equal(t, []string{"client-secret"}, specNamed(integrationSpecs, "teams").secretKeys())
+}
+
+func TestEntraPreviewWithAzRendersOnlyTheRoute(t *testing.T) {
+	spec := specNamed(ssoSpecs, "entra")
+	o := &integrationOptions{useAz: true, adminGroup: "g"}
+	plan, err := entraPlan(testIntegrationEnv("oidc"), o)
+	require.NoError(t, err)
+	values := map[string]any{}
+	addPlanValues(values, spec, plan, o, oidcSecret)
+
+	preview := integrationPreview(spec, plan, oidcSecret, o, values)
+
+	require.Equal(t, "https://login.microsoftonline.com/<from --tenant-id>/v2.0", preview.Values["identity.issuerURL"])
+	require.Equal(t, "<from --client-id>", preview.Values["identity.clientId"])
+	require.Empty(t, previewValues(values, spec, o))
+}
+
+func TestRotationText(t *testing.T) {
+	app := azApp{id: "app-1", expires: time.Date(2027, 12, 21, 0, 0, 0, 0, time.UTC)}
+
+	got := rotationText("nullify selfhosted sso create entra", "tid", app)
+
+	require.Equal(t, "The client secret of Entra application app-1 expires on 2027-12-21: sign-in through it stops then. Before that date, make a new secret and give it to the release:\n"+
+		"  NEW_SECRET=$(az ad app credential reset --id app-1 --append --display-name nullify --years 1 --query password --output tsv)\n"+
+		"  nullify selfhosted sso create entra --tenant-id tid --client-id app-1 --client-secret env:NEW_SECRET --apply", got)
+}
+
+func TestSecretSnapshotRestorePatch(t *testing.T) {
+	tests := []struct {
+		name     string
+		snapshot secretSnapshot
+		want     map[string]any
+	}{
+		{name: "a Secret that the change made is deleted", snapshot: secretSnapshot{name: "nullify-slack", keys: []string{"client-secret"}}},
+		{name: "a key that the Secret had gets its value again, a new key goes", snapshot: secretSnapshot{name: "nullify-oidc", found: true,
+			data: map[string][]byte{"client-secret": []byte("old")}, keys: []string{"client-secret", "signing-secret"}},
+			want: map[string]any{"data": map[string]any{"client-secret": "b2xk", "signing-secret": nil}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, tt.snapshot.restorePatch())
 		})
 	}
 }

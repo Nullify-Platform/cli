@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -219,37 +220,76 @@ func gitlabPlan(e integrationEnv, _ *integrationOptions) (integrationPlan, error
 }
 
 func teamsPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) {
-	steps := []string{
-		"In the Microsoft Entra admin center, register a single-tenant application for the Teams bot, and add a client secret.",
-		"Give this command the tenant id, the application (client) id and the client secret.",
-		"The bot only sends messages: Teams needs no messaging endpoint, and nothing of the install becomes public.",
-		"Confirm with Nullify which Microsoft Graph permissions and which Teams app your release needs before you share the bot with your people.",
+	plan := integrationPlan{
+		steps: []string{
+			"In the Microsoft Entra admin center, register a single-tenant application for the Teams bot, and add a client secret.",
+			"Give this command the tenant id, the application (client) id and the client secret.",
+			"The bot only sends messages: Teams needs no messaging endpoint, and nothing of the install becomes public.",
+			"Confirm with Nullify which Microsoft Graph permissions and which Teams app your release needs before you share the bot with your people.",
+		},
+		open: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
+		next: "an administrator connects Microsoft Teams in the web app (Settings, Connectors).",
 	}
 	if e.values.Advanced.SCM.AzureDevOps.Enabled {
-		steps = append(steps, "Azure DevOps of this release uses an Entra application too: the Teams bot uses the same one, so give the tenant id and the client id of advanced.scm.azureDevOps.")
-	}
-	plan := integrationPlan{
-		steps: steps,
-		open:  "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
-		next:  "an administrator connects Microsoft Teams in the web app (Settings, Connectors).",
+		return teamsWithAzureDevOps(e, o, plan)
 	}
 	if o.useAz {
+		plan.prepare = azTenantAnswer
 		plan.create = func(ctx context.Context, cmd *cobra.Command, o *integrationOptions) error {
-			tenant, err := azTenant(ctx)
+			app, err := azEnsureApp(ctx, "Nullify Teams bot", o.clientID, o.existing["client-secret"])
 			if err != nil {
 				return err
 			}
-			appID, secret, err := azCreateApp(ctx, "Nullify Teams bot")
-			if err != nil {
-				return err
-			}
-			*o.answer("tenant-id"), *o.answer("client-id") = firstNonEmpty(*o.answer("tenant-id"), tenant), appID
-			o.known = map[string]string{"client-secret": secret}
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Registered the Entra application %s in tenant %s with a client secret (not shown).\n", appID, tenant)
+			useAzApp(cmd.ErrOrStderr(), o, app, *o.answer("tenant-id"), "")
 			return nil
 		}
 	}
 	return plan, nil
+}
+
+// teamsWithAzureDevOps is the plan of Teams on a release with Azure DevOps.
+// The chart takes one Entra application for both: the Teams bot gets the
+// tenant id, the client id and the Secret of advanced.scm.azureDevOps.
+func teamsWithAzureDevOps(e integrationEnv, o *integrationOptions, plan integrationPlan) (integrationPlan, error) {
+	const rule = "the chart takes one Entra application for the Teams bot and Azure DevOps"
+	if o.useAz {
+		return integrationPlan{}, fmt.Errorf("%w: Azure DevOps of this release has its Entra application, and %s: leave out --use-az. Nothing changed", ErrInvalidOption, rule)
+	}
+	for _, pair := range [][2]string{{"tenant-id", "advanced.scm.azureDevOps.tenantId"}, {"client-id", "advanced.scm.azureDevOps.clientId"}} {
+		flag, path := pair[0], pair[1]
+		want, given := e.value(path), *o.answer(flag)
+		switch {
+		case want == "":
+		case given == "":
+			*o.answer(flag) = want
+		case given != want:
+			return integrationPlan{}, fmt.Errorf("%w: --%s %s is not %s of %s, and %s: leave out --%s. Nothing changed", ErrInvalidOption, flag, given, want, path, rule, flag)
+		}
+	}
+	plan.steps = []string{
+		"Azure DevOps of this release has its Entra application, and " + rule + ": the bot uses its tenant id and client id.",
+		"The bot only sends messages: Teams needs no messaging endpoint, and nothing of the install becomes public.",
+		"Confirm with Nullify which Microsoft Graph permissions and which Teams app your release needs before you share the bot with your people.",
+	}
+	if secret := e.values.Advanced.SCM.AzureDevOps.ExistingSecret; secret != "" {
+		plan.sharedSecret = secret
+		plan.steps[0] += " Its client secret is in Secret " + secret + ", so the command asks for none."
+	}
+	return plan, nil
+}
+
+// azTenantAnswer takes the tenant of az as --tenant-id, and refuses a
+// --tenant-id of another tenant.
+func azTenantAnswer(ctx context.Context, o *integrationOptions) error {
+	tenant, err := azTenant(ctx)
+	if err != nil {
+		return err
+	}
+	if given := *o.answer("tenant-id"); given != "" && given != tenant {
+		return fmt.Errorf("%w: --tenant-id %s is not the tenant %s of az; sign in to that tenant with az login --tenant %s. Nothing changed", ErrInvalidOption, given, tenant, given)
+	}
+	*o.answer("tenant-id") = tenant
+	return nil
 }
 
 func jiraPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) {
@@ -419,13 +459,16 @@ func entraPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error)
 	plan.values["identity.scopes"] = oidcRefreshScopes
 	if tenant != "" {
 		plan.values["identity.requiredClaims"] = map[string]any{"tid": tenant}
+	} else {
+		plan.values["identity.issuerURL"] = entraIssuerURL("<from --tenant-id>")
 	}
 	if o.adminSubject != "" {
 		plan.values["identity.claims.subject"] = "oid"
 	}
 	if o.useAz {
+		plan.prepare = azTenantAnswer
 		plan.create = func(ctx context.Context, cmd *cobra.Command, o *integrationOptions) error {
-			return entraWithAz(ctx, cmd, e, o, plan.values)
+			return entraWithAz(ctx, cmd, e, o)
 		}
 	}
 	return plan, nil
@@ -448,37 +491,28 @@ var entraGraphScopes = []string{
 	"7427e0e9-2fba-42fe-b0c0-848c9e6a8182=Scope",
 }
 
-// entraWithAz registers the Entra application with the Azure CLI: the web
-// redirect URIs, the groups claim of the groups assigned to the application,
-// the Graph permissions and a client secret. Admin consent needs a person
-// with that right: when az cannot grant it, the command says so.
-func entraWithAz(ctx context.Context, cmd *cobra.Command, e integrationEnv, o *integrationOptions, values map[string]any) error {
-	tenant, err := azTenant(ctx)
+// entraWithAz registers the Entra application with the Azure CLI, or
+// updates the one of the name Nullify: the web redirect URIs, the groups
+// claim of the groups assigned to the application, the Graph permissions and
+// a client secret. Admin consent needs a person with that right: when az
+// cannot grant it, the command says so.
+func entraWithAz(ctx context.Context, cmd *cobra.Command, e integrationEnv, o *integrationOptions) error {
+	app, err := azEnsureApp(ctx, "Nullify", o.clientID, o.existing["client-secret"], "--web-redirect-uris", e.api+"/auth/oidc/callback", e.api+"/auth/cli/callback")
 	if err != nil {
 		return err
 	}
-	if given := *o.answer("tenant-id"); given != "" && given != tenant {
-		return fmt.Errorf("%w: --tenant-id %s is not the tenant %s of az; sign in to that tenant with az login --tenant %s", ErrInvalidOption, given, tenant, given)
+	if _, err := runAz(ctx, "ad", "app", "update", "--id", app.id, "--set", "groupMembershipClaims=ApplicationGroup"); err != nil {
+		return fmt.Errorf("application %s is registered, but %w", app.id, err)
 	}
-	appID, secret, err := azCreateApp(ctx, "Nullify", "--web-redirect-uris", e.api+"/auth/oidc/callback", e.api+"/auth/cli/callback")
-	if err != nil {
-		return err
-	}
-	if _, err := runAz(ctx, "ad", "app", "update", "--id", appID, "--set", "groupMembershipClaims=ApplicationGroup"); err != nil {
-		return fmt.Errorf("application %s is registered, but %w", appID, err)
-	}
-	if _, err := runAz(ctx, append([]string{"ad", "app", "permission", "add", "--id", appID, "--api", "00000003-0000-0000-c000-000000000000", "--api-permissions"}, entraGraphScopes...)...); err != nil {
-		return fmt.Errorf("application %s is registered, but %w", appID, err)
+	if _, err := runAz(ctx, append([]string{"ad", "app", "permission", "add", "--id", app.id, "--api", "00000003-0000-0000-c000-000000000000", "--api-permissions"}, entraGraphScopes...)...); err != nil {
+		return fmt.Errorf("application %s is registered, but %w", app.id, err)
 	}
 	errOut := cmd.ErrOrStderr()
-	if _, err := runAz(ctx, "ad", "app", "permission", "admin-consent", "--id", appID); err != nil {
-		_, _ = fmt.Fprintf(errOut, "NOTE: az cannot grant admin consent (%v). A person with that right grants it in the Entra admin center: App registrations, %s, API permissions, Grant admin consent.\n", err, appID)
+	if _, err := runAz(ctx, "ad", "app", "permission", "admin-consent", "--id", app.id); err != nil {
+		_, _ = fmt.Fprintf(errOut, "NOTE: az cannot grant admin consent (%v). A person with that right grants it in the Entra admin center: App registrations, %s, API permissions, Grant admin consent.\n", err, app.id)
 	}
-	*o.answer("tenant-id"), *o.answer("client-id") = tenant, appID
-	o.known = map[string]string{"client-secret": secret}
-	values["identity.issuerURL"] = entraIssuerURL(tenant)
-	values["identity.requiredClaims"] = map[string]any{"tid": tenant}
-	_, _ = fmt.Fprintf(errOut, "Registered the Entra application %s in tenant %s with the redirect URIs, the groups claim and a client secret (not shown). Assign the groups of identity.roleMapping to its enterprise application.\n", appID, tenant)
+	useAzApp(errOut, o, app, *o.answer("tenant-id"), " with the redirect URIs and the groups claim")
+	_, _ = fmt.Fprintln(errOut, "Assign the groups of identity.roleMapping to its enterprise application.")
 	return nil
 }
 
@@ -491,10 +525,15 @@ func oktaPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) 
 	if org == "" && *o.answer("issuer") == "" {
 		return integrationPlan{}, fmt.Errorf("%w: give --okta-org-url <https://<org>.okta.com> or --issuer <authorization server URL>", ErrInvalidOption)
 	}
+	groups := "In its Sign On tab, add a groups claim to the ID token with a filter that matches your Nullify groups."
 	steps := []string{
 		"Create an OIDC web application with the authorization code and refresh token grants, and the redirect URIs.",
-		"In its Sign On tab, add a groups claim to the ID token with a filter that matches your Nullify groups.",
+		groups,
 		"Give this command the client id and the client secret.",
+	}
+	if o.oktaToken != "" {
+		steps = []string{"With --apply, this command creates the OIDC web application " + oktaAppLabel + " through the Okta Apps API with --okta-api-token, " +
+			"with the redirect URIs and the authorization code and refresh token grants, or reuses the application of that name.", groups}
 	}
 	plan, err := ssoPlan(e, o, issuer, steps, firstNonEmpty(org, issuer))
 	if err != nil {
@@ -505,17 +544,22 @@ func oktaPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) 
 		if org == "" {
 			return integrationPlan{}, fmt.Errorf("%w: --okta-api-token needs --okta-org-url", ErrInvalidOption)
 		}
-		plan.steps = append([]string{"With --apply, this command creates the application through the Okta Apps API with --okta-api-token."}, plan.steps[1:2]...)
 		plan.create = func(ctx context.Context, cmd *cobra.Command, o *integrationOptions) error {
-			return oktaCreateApp(ctx, cmd, http.DefaultClient, org, e.api, o)
+			return oktaEnsureApp(ctx, cmd, http.DefaultClient, org, e.api, o)
 		}
 	}
 	return plan, nil
 }
 
-// oktaApp is the answer of the Okta Apps API that has the client.
+// oktaAppLabel is the label of the application of Nullify in Okta, by
+// which the command finds it again.
+const oktaAppLabel = "Nullify"
+
+// oktaApp is an application of the Okta Apps API.
 type oktaApp struct {
 	ID          string `json:"id"`
+	Label       string `json:"label"`
+	SignOnMode  string `json:"signOnMode"`
 	Credentials struct {
 		OAuthClient struct {
 			ClientID     string `json:"client_id"`
@@ -527,7 +571,7 @@ type oktaApp struct {
 // oktaAppRequest is the OIDC web application of Nullify for the Okta Apps API.
 func oktaAppRequest(api string) map[string]any {
 	return map[string]any{
-		"name": "oidc_client", "label": "Nullify", "signOnMode": "OPENID_CONNECT",
+		"name": "oidc_client", "label": oktaAppLabel, "signOnMode": "OPENID_CONNECT",
 		"credentials": map[string]any{"oauthClient": map[string]any{"token_endpoint_auth_method": "client_secret_basic"}},
 		"settings": map[string]any{"oauthClient": map[string]any{
 			"redirect_uris":    []string{api + "/auth/oidc/callback", api + "/auth/cli/callback"},
@@ -538,20 +582,20 @@ func oktaAppRequest(api string) map[string]any {
 	}
 }
 
-// oktaCreateApp creates the OIDC web application through the Okta Apps API
-// and takes its client id and secret.
-func oktaCreateApp(ctx context.Context, cmd *cobra.Command, client *http.Client, org, api string, o *integrationOptions) error {
-	token, err := resolveSecret(o.oktaToken, false)
-	if err != nil {
-		return fmt.Errorf("--okta-api-token: %w", err)
-	}
-	body, err := json.Marshal(oktaAppRequest(api))
-	if err != nil {
-		return fmt.Errorf("encode the Okta application: %w", err)
+// oktaCall sends one request of the Okta API with the API token and decodes
+// the answer into out.
+func oktaCall(ctx context.Context, client *http.Client, method, url, token string, body, out any) error {
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("encode the Okta request: %w", err)
+		}
+		reader = bytes.NewReader(encoded)
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, org+"/api/v1/apps", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, url, reader)
 	if err != nil {
 		return fmt.Errorf("build the Okta request: %w", err)
 	}
@@ -560,22 +604,80 @@ func oktaCreateApp(ctx context.Context, cmd *cobra.Command, client *http.Client,
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("create the Okta application at %s: %w", org, err)
+		return fmt.Errorf("%s %s: %w", method, url, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return fmt.Errorf("%w: Okta refused the application with HTTP %d: check that the API token is of an administrator who can create applications", ErrInvalidOption, resp.StatusCode)
+		return fmt.Errorf("%w: Okta answered %s %s with HTTP %d: check that the API token is of an administrator who can manage applications", ErrInvalidOption, method, url, resp.StatusCode)
 	}
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return fmt.Errorf("read the Okta answer of %s %s: %w", method, url, err)
+	}
+	return nil
+}
+
+// oktaEnsureApp finds the OIDC application of Nullify through the Okta Apps
+// API, or creates it, and takes its client id and a client secret: the
+// secret of the release when it belongs to the same client, else a new one.
+func oktaEnsureApp(ctx context.Context, cmd *cobra.Command, client *http.Client, org, api string, o *integrationOptions) error {
+	token, err := secretFlagValue("okta-api-token", o.oktaToken)
+	if err != nil {
+		return err
+	}
+	var listed []oktaApp
+	if err := oktaCall(ctx, client, http.MethodGet, org+"/api/v1/apps?q="+url.QueryEscape(oktaAppLabel)+"&limit=200", token, nil, &listed); err != nil {
+		return err
+	}
+	listed = slices.DeleteFunc(listed, func(app oktaApp) bool { return app.Label != oktaAppLabel || app.SignOnMode != "OPENID_CONNECT" })
+
 	var app oktaApp
-	if err := json.NewDecoder(resp.Body).Decode(&app); err != nil {
-		return fmt.Errorf("read the Okta application: %w", err)
+	verb := "Reused"
+	switch len(listed) {
+	case 0:
+		verb = "Created"
+		if err := oktaCall(ctx, client, http.MethodPost, org+"/api/v1/apps", token, oktaAppRequest(api), &app); err != nil {
+			return err
+		}
+	case 1:
+		app = listed[0]
+	default:
+		var ids []string
+		for _, found := range listed {
+			ids = append(ids, found.ID)
+		}
+		return fmt.Errorf("%w: %d Okta applications are named %q (%s): give --client-id and --client-secret of the one to use, without --okta-api-token. Nothing changed",
+			ErrInvalidOption, len(listed), oktaAppLabel, strings.Join(ids, ", "))
 	}
-	if app.Credentials.OAuthClient.ClientID == "" || app.Credentials.OAuthClient.ClientSecret == "" {
-		return fmt.Errorf("%w: Okta created application %s without a client id or secret", ErrInvalidOption, app.ID)
+	clientID := app.Credentials.OAuthClient.ClientID
+	if clientID == "" {
+		return fmt.Errorf("%w: Okta application %s has no client id", ErrInvalidOption, app.ID)
 	}
-	*o.answer("client-id") = app.Credentials.OAuthClient.ClientID
-	o.known = map[string]string{"client-secret": app.Credentials.OAuthClient.ClientSecret}
-	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Created the Okta application %s (client %s) with a client secret (not shown). Assign it to your people and add its groups claim.\n", app.ID, app.Credentials.OAuthClient.ClientID)
+	o.created = "Okta application " + app.ID
+
+	secret, made := app.Credentials.OAuthClient.ClientSecret, verb == "Created"
+	switch {
+	case secret != "":
+	case o.clientID == clientID && len(o.existing["client-secret"]) > 0:
+		secret = string(o.existing["client-secret"])
+	default:
+		var created struct {
+			ClientSecret string `json:"client_secret"`
+		}
+		if err := oktaCall(ctx, client, http.MethodPost, org+"/api/v1/apps/"+app.ID+"/credentials/secrets", token, map[string]any{}, &created); err != nil {
+			return fmt.Errorf("%s exists, but %w", o.created, err)
+		}
+		secret, made = created.ClientSecret, true
+	}
+	if secret == "" {
+		return fmt.Errorf("%w: %s gave no client secret", ErrInvalidOption, o.created)
+	}
+	*o.answer("client-id") = clientID
+	o.known = map[string]string{"client-secret": secret}
+	what := "the client secret of the release"
+	if made {
+		what = "a new client secret (not shown)"
+	}
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "%s the Okta application %s (client %s), with %s. Assign it to your people and add its groups claim.\n", verb, app.ID, clientID, what)
 	return nil
 }
 

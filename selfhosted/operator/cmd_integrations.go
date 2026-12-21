@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -104,9 +106,16 @@ type integrationPlan struct {
 	// values are the settings besides the answers.
 	values map[string]any
 	next   string
+	// prepare reads with --apply what the render check before create needs,
+	// such as the tenant of az. It changes nothing.
+	prepare func(ctx context.Context, o *integrationOptions) error
 	// create registers the app itself with --apply (az, the Okta API) and
-	// fills the answers.
+	// fills the answers. It reuses the app of the same name when one exists.
 	create func(ctx context.Context, cmd *cobra.Command, o *integrationOptions) error
+	// sharedSecret is the Secret of another part of the release that holds
+	// the keys of the integration: the command then asks for no key and
+	// writes no Secret.
+	sharedSecret string
 	// write runs with --apply before the answers are asked, such as the
 	// Forge app files of Jira.
 	write func(ctx context.Context, cmd *cobra.Command, s *settings, k *kube) error
@@ -137,7 +146,18 @@ type integrationOptions struct {
 	webhookHost, webhookClass, webhookAllowFrom string
 	webhookGateway, ingressPeerNamespace        string
 	replaceDex                                  bool
-	answers                                     map[string]*string
+	// existing are the keys of the Secret of the integration before the
+	// command, and clientID the client id of the release, so that create
+	// reuses a client secret only for the same app.
+	existing map[string][]byte
+	clientID string
+	// created names the app that create registered or reused, for the error
+	// of a later step; rotation says how to rotate a client secret that
+	// expires.
+	created, rotation string
+	// command is the command path, for the rotation command.
+	command string
+	answers map[string]*string
 	// known are secret answers by flag that the command got itself, such as
 	// the client secret that az made. They are never printed.
 	known                                        map[string]string
@@ -164,7 +184,8 @@ func integrationsCommand(s *settings) *cobra.Command {
 		Long: "integrations shows the optional integrations of the release and connects each one: create prints the addresses to\n" +
 			"register and the steps in the product, opens its page, asks for the client id and the secrets (or takes them from\n" +
 			"flags), writes the Secret in the release namespace and sets the values as config set does. Without --apply it\n" +
-			"prints a preview and changes nothing. It is safe to run again.",
+			"prints a preview and changes nothing. When the upgrade fails, the values and the keys of the Secret go back to\n" +
+			"what they were. With --use-az or --okta-api-token, the app stays at the provider, and a new run reuses it.",
 	}
 	create := &cobra.Command{
 		Use:   "create <slack|linear|teams|jira|gitlab>",
@@ -370,6 +391,10 @@ func integrationCreateCommand(s *settings, spec integrationSpec) *cobra.Command 
 // path of config set.
 func runIntegration(cmd *cobra.Command, s *settings, spec integrationSpec, o *integrationOptions) error {
 	ctx := cmd.Context()
+	o.command = cmd.CommandPath()
+	if err := checkSecretFlags(spec, o); err != nil {
+		return err
+	}
 	k, err := s.installedRelease(cmd)
 	if err != nil {
 		return err
@@ -410,19 +435,26 @@ func runIntegration(cmd *cobra.Command, s *settings, spec integrationSpec, o *in
 			return err
 		}
 	}
-	secret := firstNonEmpty(o.secretName, e.value(spec.secretValue), spec.defaultSecret)
+	spec = withSharedSecret(spec, plan)
+	secret := firstNonEmpty(plan.sharedSecret, o.secretName, e.value(spec.secretValue), spec.defaultSecret)
+	if _, o.existing, _, err = readSecret(ctx, k, secret); err != nil {
+		return err
+	}
+	o.clientID = e.value(spec.clientIDPath())
 	addPlanValues(extra, spec, plan, o, secret)
 
 	out := cmd.OutOrStdout()
 	preview := integrationPreview(spec, plan, secret, o, extra)
 	printIntegrationPlan(out, spec, preview)
 	if !o.apply {
-		if len(preview.Missing) == 0 {
-			return setIntegrationValues(cmd, s, spec, o, secret, extra, nil)
+		if len(preview.Missing) > 0 {
+			_, _ = fmt.Fprintf(out, "With --apply, the command asks for %s on the terminal (or give the flags), writes Secret %s and sets the values.\n", strings.Join(preview.Missing, ", "), secret)
 		}
-		_, _ = fmt.Fprintf(out, "With --apply, the command asks for %s on the terminal (or give the flags), writes Secret %s and sets the values. "+
-			"Until then, the preview renders only the values that do not need them.\n", strings.Join(preview.Missing, ", "), secret)
-		return setIntegrationValues(cmd, s, spec, o, secret, previewValues(extra, spec, o), nil)
+		if values := previewValues(extra, spec, o); len(values) < len(extra) {
+			_, _ = fmt.Fprintln(out, "Until the settings of the integration are given, the preview renders only the route of the install.")
+			return setIntegrationValues(cmd, s, spec, o, secret, values, nil)
+		}
+		return setIntegrationValues(cmd, s, spec, o, secret, extra, nil)
 	}
 
 	if plan.write != nil {
@@ -431,6 +463,9 @@ func runIntegration(cmd *cobra.Command, s *settings, spec integrationSpec, o *in
 		}
 	}
 	if plan.create != nil {
+		if err := checkBeforeCreate(ctx, cmd, s, spec, e, o, plan, secret, extra); err != nil {
+			return err
+		}
 		if err := plan.create(ctx, cmd, o); err != nil {
 			return err
 		}
@@ -439,19 +474,126 @@ func runIntegration(cmd *cobra.Command, s *settings, spec integrationSpec, o *in
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Could not open the browser (%v): open the page above yourself.\n", err)
 		}
 	}
+	if err := finishIntegration(cmd, s, spec, e, o, p, secret, extra); err != nil {
+		if o.created != "" {
+			return fmt.Errorf("%w. %s stays registered: run the same command again, which reuses it", err, o.created)
+		}
+		return err
+	}
+	return nil
+}
+
+// finishIntegration asks for the answers, writes the Secret and sets the
+// values.
+func finishIntegration(cmd *cobra.Command, s *settings, spec integrationSpec, e integrationEnv, o *integrationOptions, p *prompter, secret string, extra map[string]any) error {
 	data, err := askIntegrationInputs(spec, o, p)
 	if err != nil {
 		return err
 	}
-	if plan, err = spec.plan(e, o); err != nil {
+	plan, err := spec.plan(e, o)
+	if err != nil {
 		return err
 	}
 	addPlanValues(extra, spec, plan, o, secret)
 	if err := setIntegrationValues(cmd, s, spec, o, secret, extra, data); err != nil {
 		return err
 	}
+	out := cmd.OutOrStdout()
 	if plan.next != "" {
 		_, _ = fmt.Fprintf(out, "Next: %s\n", plan.next)
+	}
+	if o.rotation != "" {
+		_, _ = fmt.Fprintln(out, o.rotation)
+	}
+	return nil
+}
+
+// checkBeforeCreate renders the change with a stand-in for each setting that
+// create fills, so that a value that the chart refuses stops the command
+// before it registers anything at the provider.
+func checkBeforeCreate(ctx context.Context, cmd *cobra.Command, s *settings, spec integrationSpec, e integrationEnv, o *integrationOptions, plan integrationPlan, secret string, extra map[string]any) error {
+	if plan.prepare != nil {
+		if err := plan.prepare(ctx, o); err != nil {
+			return err
+		}
+		next, err := spec.plan(e, o)
+		if err != nil {
+			return err
+		}
+		plan = next
+	}
+	values := maps.Clone(extra)
+	addPlanValues(values, spec, plan, o, secret)
+	for _, in := range spec.inputs {
+		if in.value != "" && *o.answer(in.flag) == "" {
+			values[in.value] = renderStandIn
+		}
+	}
+	keys := sortedKeys(values)
+	err := s.changeConfig(cmd, configChangeOptions{checkOnly: true}, keys, func(current map[string]any) {
+		for _, key := range keys {
+			setPath(current, key, values[key])
+		}
+	}, false)
+	if err != nil {
+		return fmt.Errorf("%w. The command registered nothing at the provider", err)
+	}
+	return nil
+}
+
+// renderStandIn is the value of a setting that create fills, in the render
+// check before create.
+const renderStandIn = "nullify-render-check"
+
+// withSharedSecret returns the spec without its secret inputs when the plan
+// uses the Secret of another part of the release.
+func withSharedSecret(spec integrationSpec, plan integrationPlan) integrationSpec {
+	if plan.sharedSecret == "" {
+		return spec
+	}
+	spec.inputs = slices.DeleteFunc(slices.Clone(spec.inputs), func(in integrationInput) bool { return in.secretKey != "" })
+	return spec
+}
+
+// clientIDPath is the values key of the client id of the integration.
+func (spec integrationSpec) clientIDPath() string {
+	for _, in := range spec.inputs {
+		if in.flag == "client-id" {
+			return in.value
+		}
+	}
+	return ""
+}
+
+// secretFormsHint names the forms of a secret flag.
+const secretFormsHint = "file:<path> or env:<variable>, or leave the flag out to type the value on the terminal without echo: a value on the command line shows in the shell history and the process list"
+
+// secretFlagValue reads a secret flag, which takes file:<path> or
+// env:<variable> only.
+func secretFlagValue(flag, input string) (string, error) {
+	if !strings.HasPrefix(input, "file:") && !strings.HasPrefix(input, "env:") {
+		return "", fmt.Errorf("%w: --%s takes %s. Nothing changed", ErrInvalidOption, flag, secretFormsHint)
+	}
+	value, err := resolveSecret(input, false)
+	if err != nil {
+		return "", fmt.Errorf("--%s: %w", flag, err)
+	}
+	return value, nil
+}
+
+// checkSecretFlags refuses a secret flag with a plain value before the
+// command reads the cluster.
+func checkSecretFlags(spec integrationSpec, o *integrationOptions) error {
+	flags := map[string]string{"okta-api-token": o.oktaToken}
+	for _, in := range spec.inputs {
+		if in.secretKey != "" {
+			flags[in.flag] = *o.answer(in.flag)
+		}
+	}
+	for _, flag := range sortedKeys(flags) {
+		if input := flags[flag]; input != "" && !strings.HasPrefix(input, "file:") && !strings.HasPrefix(input, "env:") {
+			return fmt.Errorf("%w: --%s takes %s. Nothing changed", ErrInvalidOption, flag, secretFormsHint)
+		}
 	}
 	return nil
 }
@@ -496,6 +638,10 @@ func webhookRoute(o *integrationOptions, e integrationEnv, values map[string]any
 		return nil, nil, fmt.Errorf("--webhook-host: %w", err)
 	}
 	values["exposure.webhooks.host"] = o.webhookHost
+	if fmt.Sprint(e.values.Exposure.Webhooks.Public) == "false" {
+		values["exposure.webhooks.public"] = "auto"
+		notes = append(notes, "exposure.webhooks.public is false on the release, so no public route renders: the command sets it to auto.")
+	}
 
 	platform := e.values.Platform
 	a := &answers{platform: platform, ingressMode: firstNonEmpty(e.values.Ingress.Mode, "ingress"),
@@ -602,7 +748,11 @@ func printIntegrationPlan(w io.Writer, spec integrationSpec, preview Integration
 	if preview.Open != "" {
 		_, _ = fmt.Fprintf(w, "\nPage: %s\n", preview.Open)
 	}
-	_, _ = fmt.Fprintf(w, "\nSecret %s in the release namespace, keys %s (values never shown).\n", preview.Secret, strings.Join(preview.SecretKeys, ", "))
+	if len(preview.SecretKeys) == 0 {
+		_, _ = fmt.Fprintf(w, "\nSecret %s in the release namespace holds the keys already; the command writes none.\n", preview.Secret)
+	} else {
+		_, _ = fmt.Fprintf(w, "\nSecret %s in the release namespace, keys %s (values never shown).\n", preview.Secret, strings.Join(preview.SecretKeys, ", "))
+	}
 	_, _ = fmt.Fprintln(w, "Values:")
 	for _, key := range sortedKeys(preview.Values) {
 		_, _ = fmt.Fprintf(w, "  %s: %s\n", key, preview.Values[key])
@@ -627,6 +777,10 @@ func askIntegrationInputs(spec integrationSpec, o *integrationOptions, p *prompt
 			if err != nil {
 				return nil, err
 			}
+			if in.secretKey != "" && value != "" {
+				data[in.secretKey] = []byte(value)
+				continue
+			}
 			*answer = value
 		}
 		if *answer == "" {
@@ -638,9 +792,9 @@ func askIntegrationInputs(spec integrationSpec, o *integrationOptions, p *prompt
 		if in.secretKey == "" {
 			continue
 		}
-		value, err := resolveSecret(*answer, false)
+		value, err := secretFlagValue(in.flag, *answer)
 		if err != nil {
-			return nil, fmt.Errorf("--%s: %w", in.flag, err)
+			return nil, err
 		}
 		data[in.secretKey] = []byte(value)
 	}
@@ -659,7 +813,7 @@ func setIntegrationValues(cmd *cobra.Command, s *settings, spec integrationSpec,
 	if o.apply && len(data) > 0 {
 		change.secrets = []secretWrite{{name: secret, data: data}}
 	}
-	if !o.apply {
+	if !o.apply && len(spec.secretKeys()) > 0 {
 		preview := map[string][]byte{}
 		for _, key := range spec.secretKeys() {
 			preview[key] = nil
@@ -695,21 +849,90 @@ func azTenant(ctx context.Context) (string, error) {
 	return tenant, nil
 }
 
-// azCreateApp registers a single-tenant Entra application, makes its service
-// principal and a client secret, and returns the application id and the
-// secret.
-func azCreateApp(ctx context.Context, name string, extra ...string) (string, string, error) {
-	args := append([]string{"ad", "app", "create", "--display-name", name, "--sign-in-audience", "AzureADMyOrg", "--query", "appId", "--output", "tsv"}, extra...)
-	appID, err := runAz(ctx, args...)
+// azApp is an Entra application that the Azure CLI registered or found,
+// with its client secret.
+type azApp struct {
+	id     string
+	secret string
+	reused bool
+	// expires is the end of a client secret that the command made; zero
+	// when it reused the secret of the release.
+	expires time.Time
+}
+
+// azEnsureApp returns the single-tenant Entra application of the name: the
+// one that exists, else a new one. settings are arguments of az ad app
+// create and update, which a found application gets too. It makes the
+// service principal when the application has none, and a client secret that
+// expires after one year, unless the release already has the secret of this
+// application (clientID and secret of the release).
+func azEnsureApp(ctx context.Context, name, clientID string, secret []byte, settings ...string) (azApp, error) {
+	found, err := runAz(ctx, "ad", "app", "list", "--display-name", name, "--query", "[].appId", "--output", "tsv")
 	if err != nil {
-		return "", "", err
+		return azApp{}, err
 	}
-	if _, err := runAz(ctx, "ad", "sp", "create", "--id", appID, "--query", "id", "--output", "tsv"); err != nil {
-		return "", "", fmt.Errorf("application %s is registered, but %w", appID, err)
+	var app azApp
+	switch ids := strings.Fields(found); len(ids) {
+	case 0:
+		args := append([]string{"ad", "app", "create", "--display-name", name, "--sign-in-audience", "AzureADMyOrg", "--query", "appId", "--output", "tsv"}, settings...)
+		if app.id, err = runAz(ctx, args...); err != nil {
+			return azApp{}, err
+		}
+	case 1:
+		app.id, app.reused = ids[0], true
+		if len(settings) > 0 {
+			if _, err := runAz(ctx, append([]string{"ad", "app", "update", "--id", app.id}, settings...)...); err != nil {
+				return azApp{}, fmt.Errorf("application %s exists, but %w", app.id, err)
+			}
+		}
+	default:
+		return azApp{}, fmt.Errorf("%w: %d Entra applications are named %q (%s): give --client-id and --client-secret of the one to use, without --use-az. Nothing changed",
+			ErrInvalidOption, len(ids), name, strings.Join(ids, ", "))
 	}
-	secret, err := runAz(ctx, "ad", "app", "credential", "reset", "--id", appID, "--append", "--display-name", "nullify", "--years", "1", "--query", "password", "--output", "tsv")
+
+	principal, err := runAz(ctx, "ad", "sp", "list", "--filter", "appId eq '"+app.id+"'", "--query", "[].id", "--output", "tsv")
 	if err != nil {
-		return "", "", fmt.Errorf("application %s is registered, but %w", appID, err)
+		return azApp{}, fmt.Errorf("application %s is registered, but %w", app.id, err)
 	}
-	return appID, secret, nil
+	if principal == "" {
+		if _, err := runAz(ctx, "ad", "sp", "create", "--id", app.id, "--query", "id", "--output", "tsv"); err != nil {
+			return azApp{}, fmt.Errorf("application %s is registered, but %w", app.id, err)
+		}
+	}
+	if app.reused && clientID == app.id && len(secret) > 0 {
+		app.secret = string(secret)
+		return app, nil
+	}
+	if app.secret, err = runAz(ctx, "ad", "app", "credential", "reset", "--id", app.id, "--append", "--display-name", "nullify", "--years", "1", "--query", "password", "--output", "tsv"); err != nil {
+		return azApp{}, fmt.Errorf("application %s is registered, but %w", app.id, err)
+	}
+	app.expires = time.Now().AddDate(1, 0, 0)
+	return app, nil
+}
+
+// useAzApp takes the application and its secret as the answers, and says
+// what the command did, with the date and the rotation of a new secret.
+func useAzApp(w io.Writer, o *integrationOptions, app azApp, tenant, what string) {
+	*o.answer("tenant-id"), *o.answer("client-id") = tenant, app.id
+	o.known = map[string]string{"client-secret": app.secret}
+	o.created = "Entra application " + app.id
+	verb := "Registered"
+	if app.reused {
+		verb = "Reused"
+	}
+	secret := "the client secret of the release"
+	if !app.expires.IsZero() {
+		secret = "a new client secret (not shown) that expires on " + app.expires.Format(time.DateOnly)
+		o.rotation = rotationText(o.command, tenant, app)
+	}
+	_, _ = fmt.Fprintf(w, "%s the Entra application %s in tenant %s%s, with %s.\n", verb, app.id, tenant, what, secret)
+}
+
+// rotationText says when the client secret of the application expires and
+// how to give the release a new one.
+func rotationText(command, tenant string, app azApp) string {
+	return fmt.Sprintf("The client secret of Entra application %s expires on %s: sign-in through it stops then. Before that date, make a new secret and give it to the release:\n"+
+		"  NEW_SECRET=$(az ad app credential reset --id %s --append --display-name nullify --years 1 --query password --output tsv)\n"+
+		"  %s --tenant-id %s --client-id %s --client-secret env:NEW_SECRET --apply",
+		app.id, app.expires.Format(time.DateOnly), app.id, command, tenant, app.id)
 }
