@@ -87,6 +87,22 @@ type configChangeOptions struct {
 	show        bool
 	testTimeout string
 	ai          aiChange
+	// secrets are the Secrets that the change writes before the upgrade,
+	// such as the keys of an integration.
+	secrets []secretWrite
+}
+
+// secretWrite is a Secret of the release namespace that a configuration
+// change makes, or whose keys it adds or replaces. The other keys stay.
+type secretWrite struct {
+	name string
+	data map[string][]byte
+}
+
+// writesSecrets reports a change that writes keys to a Secret, which the
+// Deployments read only after a restart.
+func (o *configChangeOptions) writesSecrets() bool {
+	return len(o.ai.keys) > 0 || len(o.secrets) > 0
 }
 
 func configSetCommand(s *settings) *cobra.Command {
@@ -408,7 +424,12 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	if len(o.ai.keys) > 0 && !jsonMode(cmd) {
 		_, _ = fmt.Fprintf(out, "Secret %s: sets %s (values not shown), then the Deployments of the release restart to read them.\n", aiSecret, strings.Join(sortedKeys(o.ai.keys), ", "))
 	}
-	if !valuesChange && len(o.ai.keys) == 0 {
+	for _, secret := range o.secrets {
+		if !jsonMode(cmd) {
+			_, _ = fmt.Fprintf(out, "Secret %s: sets %s (values not shown), then the Deployments of the release restart to read them.\n", secret.name, strings.Join(sortedKeys(secret.data), ", "))
+		}
+	}
+	if !valuesChange && !o.writesSecrets() {
 		if o.apply {
 			if err := recordReleaseValues(ctx, k); err != nil {
 				return err
@@ -426,6 +447,11 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 
 	if len(o.ai.keys) > 0 {
 		if err := o.ai.writeKeys(ctx, k); err != nil {
+			return err
+		}
+	}
+	for _, secret := range o.secrets {
+		if err := upsertSecret(ctx, k, secret.name, secret.data, false, true); err != nil {
 			return err
 		}
 	}
@@ -482,7 +508,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		return fmt.Errorf("release %s has the new values, but %w. Run the same command again to record them", k.release, err)
 	}
 	result.Revision, _ = currentRevision(ctx, k)
-	if len(o.ai.keys) > 0 {
+	if o.writesSecrets() {
 		if err := restartDeployments(ctx, k, out, options.timeout); err != nil {
 			return err
 		}

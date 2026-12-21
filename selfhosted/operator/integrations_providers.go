@@ -1,0 +1,625 @@
+package operator
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+)
+
+// slackBotEvents are the bot events that the Slack webhook of the release
+// handles: mentions and messages of the channels, groups and direct messages
+// of the bot, and the channels that the bot joins or leaves.
+var slackBotEvents = []string{
+	"app_mention", "member_joined_channel", "member_left_channel",
+	"message.channels", "message.groups", "message.im", "message.mpim",
+}
+
+// oidcRefreshScopes are the scopes of a provider that gives a refresh token
+// for offline_access.
+var oidcRefreshScopes = []any{"openid", "email", "profile", "offline_access"}
+
+func clientInputs(path, clientName string, secrets ...integrationInput) []integrationInput {
+	inputs := []integrationInput{{flag: "client-id", prompt: clientName + " client id", usage: clientName + " client id (" + path + ".clientId)", value: path + ".clientId"}}
+	return append(inputs, secrets...)
+}
+
+func clientSecretInput(clientName string) integrationInput {
+	return integrationInput{flag: "client-secret", prompt: clientName + " client secret", usage: clientName + " client secret", secretKey: "client-secret"}
+}
+
+var integrationSpecs = []integrationSpec{
+	{
+		name: "slack", title: "Slack", short: "Create the Slack app of the release from a manifest and connect it",
+		secretValue: "advanced.integrations.slack.existingSecret", defaultSecret: "nullify-slack", configured: "advanced.integrations.slack.clientId", inbound: true,
+		inputs: clientInputs("advanced.integrations.slack", "Slack app", clientSecretInput("Slack app"),
+			integrationInput{flag: "signing-secret", prompt: "Slack app signing secret", usage: "Slack app signing secret", secretKey: "signing-secret"}),
+		plan: slackPlan,
+		example: "  nullify selfhosted integrations create slack\n" +
+			"  nullify selfhosted integrations create slack --webhook-host hooks.nullify.example.com --apply",
+	},
+	{
+		name: "linear", title: "Linear", short: "Register the Linear OAuth application of the release and connect it",
+		secretValue: "advanced.integrations.linear.existingSecret", defaultSecret: "nullify-linear", configured: "advanced.integrations.linear.clientId", inbound: true,
+		inputs: clientInputs("advanced.integrations.linear", "Linear OAuth application", clientSecretInput("Linear OAuth application"),
+			integrationInput{flag: "webhook-signing-secret", prompt: "Linear webhook signing secret", usage: "signing secret of the webhook of the Linear OAuth application", secretKey: "webhook-signing-secret"}),
+		plan:    linearPlan,
+		example: "  nullify selfhosted integrations create linear --apply",
+	},
+	{
+		name: "teams", title: "Microsoft Teams", short: "Register the Entra application of the Teams bot and connect it",
+		secretValue: "advanced.integrations.teams.existingSecret", defaultSecret: "nullify-teams", configured: "advanced.integrations.teams.clientId",
+		inputs: append([]integrationInput{{flag: "tenant-id", prompt: "Entra tenant id", usage: "Entra tenant id (advanced.integrations.teams.tenantId)", value: "advanced.integrations.teams.tenantId"}},
+			clientInputs("advanced.integrations.teams", "Entra application", clientSecretInput("Entra application"))...),
+		flags: func(f *pflag.FlagSet, o *integrationOptions) {
+			f.BoolVar(&o.useAz, "use-az", false, "register the Entra application and its client secret with the Azure CLI (az), signed in to your tenant")
+		},
+		plan:    teamsPlan,
+		example: "  nullify selfhosted integrations create teams --use-az --apply",
+	},
+	{
+		name: "jira", title: "Jira Cloud", short: "Make the Forge app and the OAuth integration of Jira Cloud and connect them",
+		secretValue: "advanced.integrations.jira.existingSecret", defaultSecret: "nullify-jira", configured: "advanced.integrations.jira.forgeAppId", inbound: true,
+		inputs: append([]integrationInput{
+			{flag: "forge-app-id", prompt: "Forge app id (ari:cloud:ecosystem::app/<id>, or the id)", usage: "id of your Forge app (advanced.integrations.jira.forgeAppId)", value: "advanced.integrations.jira.forgeAppId"},
+			{flag: "install-url", prompt: "Installation link of the Forge app", usage: "installation link of the Forge app (advanced.integrations.jira.forgeInstallURL)", value: "advanced.integrations.jira.forgeInstallURL"},
+		}, clientInputs("advanced.integrations.jira", "Atlassian OAuth 2.0 integration", clientSecretInput("Atlassian OAuth 2.0 integration"))...),
+		flags: func(f *pflag.FlagSet, o *integrationOptions) {
+			f.StringVar(&o.appDir, "app-dir", "nullify-jira-app", "new folder for the Forge app files that scripts/jira-app.sh of the chart makes with --apply (kept when it exists)")
+		},
+		plan:    jiraPlan,
+		example: "  nullify selfhosted integrations create jira --apply",
+	},
+	{
+		name: "gitlab", title: "GitLab connect flow", short: "Register the GitLab OAuth application of the connect flow and connect it",
+		secretValue: "advanced.integrations.gitlab.existingSecret", defaultSecret: gitlabOAuthSecret, configured: "advanced.integrations.gitlab.clientId",
+		inputs:  clientInputs("advanced.integrations.gitlab", "GitLab OAuth application", clientSecretInput("GitLab OAuth application")),
+		plan:    gitlabPlan,
+		example: "  nullify selfhosted integrations create gitlab --apply",
+	},
+}
+
+// ssoListSpec is the row of the sign-in in integrations list.
+var ssoListSpec = integrationSpec{
+	name: "sso", title: "Single sign-on (identity.mode oidc)", secretValue: "identity.clientSecretSecret", defaultSecret: oidcSecret, configured: "identity.issuerURL",
+	inputs: []integrationInput{clientSecretInput("OIDC")},
+	plan: func(e integrationEnv, _ *integrationOptions) (integrationPlan, error) {
+		return integrationPlan{register: oidcRedirects(e)}, nil
+	},
+}
+
+func ssoSpec(name, title string, plan func(e integrationEnv, o *integrationOptions) (integrationPlan, error), flags func(f *pflag.FlagSet, o *integrationOptions), example string, inputs ...integrationInput) integrationSpec {
+	return integrationSpec{
+		name: name, title: title, short: "Sign people in through " + title,
+		secretValue: "identity.clientSecretSecret", defaultSecret: oidcSecret, configured: "identity.issuerURL",
+		inputs: append([]integrationInput{
+			{flag: "client-id", prompt: title + " client id", usage: "client id of Nullify at " + title + " (identity.clientId)", value: "identity.clientId"},
+			clientSecretInput(title),
+		}, inputs...),
+		flags: func(f *pflag.FlagSet, o *integrationOptions) {
+			f.StringVar(&o.adminGroup, "admin-group", "", "group whose members are administrators (adds it to identity.roleMapping with role admin); with Entra ID, the object id of the group")
+			f.BoolVar(&o.replaceDex, "replace-dex", false, "confirm that the provider replaces the Dex sign-in of the release: Dex sign-in stops at the upgrade")
+			f.StringVar(&o.adminSubject, "admin-subject", "", "subject of the first administrator (admin.subject); with Entra ID, the object id of the person")
+			if flags != nil {
+				flags(f, o)
+			}
+		},
+		plan:    plan,
+		example: example,
+	}
+}
+
+var ssoSpecs = []integrationSpec{
+	ssoSpec("entra", "Microsoft Entra ID", entraPlan, func(f *pflag.FlagSet, o *integrationOptions) {
+		f.BoolVar(&o.useAz, "use-az", false, "register the application, its redirect URIs, its groups claim and its client secret with the Azure CLI (az)")
+	}, "  nullify selfhosted sso create entra --use-az --admin-group 00000000-0000-0000-0000-000000000000 --apply",
+		integrationInput{flag: "tenant-id", prompt: "Entra tenant id", usage: "Entra tenant id (default the tenant of az with --use-az)"}),
+	ssoSpec("okta", "Okta", oktaPlan, func(f *pflag.FlagSet, o *integrationOptions) {
+		f.StringVar(&o.oktaOrg, "okta-org-url", "", "URL of your Okta organization, such as https://example.okta.com")
+		f.StringVar(&o.oktaToken, "okta-api-token", "", "Okta API token that creates the application through the Okta Apps API (file:<path> or env:<variable>)")
+		f.StringVar(o.answer("issuer"), "issuer", "", "issuer URL (default <okta-org-url>/oauth2/default)")
+	}, "  nullify selfhosted sso create okta --okta-org-url https://example.okta.com --okta-api-token env:OKTA_API_TOKEN --admin-group nullify-admins --apply"),
+	ssoSpec("google", "Google", googlePlan, func(f *pflag.FlagSet, o *integrationOptions) {
+		f.StringVar(o.answer("google-domain"), "google-domain", "", "your Google Workspace domain: only its people sign in (identity.requiredClaims.hd)")
+	}, "  nullify selfhosted sso create google --google-domain example.com --apply"),
+	ssoSpec("keycloak", "Keycloak", keycloakPlan, func(f *pflag.FlagSet, o *integrationOptions) {
+		f.StringVar(o.answer("issuer"), "issuer", "", "issuer URL of the realm, https://<keycloak>/realms/<realm>")
+	}, "  nullify selfhosted sso create keycloak --issuer https://keycloak.example.com/realms/example --admin-group nullify-admins --apply"),
+	ssoSpec("oidc", "your OIDC provider", genericOIDCPlan, func(f *pflag.FlagSet, o *integrationOptions) {
+		f.StringVar(o.answer("issuer"), "issuer", "", "issuer URL of the provider (it publishes <issuer>/.well-known/openid-configuration)")
+	}, "  nullify selfhosted sso create oidc --issuer https://idp.example.com --admin-group nullify-admins --apply"),
+}
+
+func slackPlan(e integrationEnv, _ *integrationOptions) (integrationPlan, error) {
+	redirect := firstNonEmpty(e.value("advanced.integrations.slack.redirectURI"), e.api+"/admin/integrations/slack/oauth/callback")
+	events := e.webhookURL("/api/core/slack/webhook")
+	manifest, err := json.Marshal(slackManifest(redirect, events, e.value("advanced.integrations.slack.scopes")))
+	if err != nil {
+		return integrationPlan{}, fmt.Errorf("encode the Slack app manifest: %w", err)
+	}
+	return integrationPlan{
+		register: []string{"OAuth redirect URL: " + redirect, "Event Subscriptions request URL: " + events + " (bot events " + strings.Join(slackBotEvents, ", ") + ")"},
+		steps: []string{
+			"Open the page, choose your workspace and create the app from the manifest: it has the redirect URL, the bot scopes and the bot events. Interactivity stays off: the release reads no interactive payloads.",
+			"In Basic Information, copy the Client ID, the Client Secret and the Signing Secret, and give them to this command.",
+			"Slack checks the request URL only when the release answers with the signing secret: after this command, open Event Subscriptions of the app and select Retry if Slack shows it as not verified.",
+		},
+		open: "https://api.slack.com/apps?new_app=1&manifest_json=" + url.QueryEscape(string(manifest)),
+		next: "an administrator connects Slack in the web app (Settings, Connectors) and installs the app in the workspace.",
+	}, nil
+}
+
+// slackManifest is the app manifest of the Slack app of the release.
+func slackManifest(redirect, events, scopes string) map[string]any {
+	var bot []string
+	for _, scope := range strings.Split(scopes, ",") {
+		if scope = strings.TrimSpace(scope); scope != "" {
+			bot = append(bot, scope)
+		}
+	}
+	return map[string]any{
+		"display_information": map[string]any{"name": "Nullify"},
+		"features":            map[string]any{"bot_user": map[string]any{"display_name": "Nullify", "always_online": true}},
+		"oauth_config":        map[string]any{"redirect_urls": []string{redirect}, "scopes": map[string]any{"bot": bot}},
+		"settings": map[string]any{
+			"event_subscriptions":    map[string]any{"request_url": events, "bot_events": slackBotEvents},
+			"org_deploy_enabled":     false,
+			"socket_mode_enabled":    false,
+			"token_rotation_enabled": false,
+		},
+	}
+}
+
+func linearPlan(e integrationEnv, _ *integrationOptions) (integrationPlan, error) {
+	callback := firstNonEmpty(e.value("advanced.integrations.linear.redirectURI"), e.api+"/admin/integrations/linear/oauth/callback")
+	webhook := e.webhookURL("/api/core/linear/webhook")
+	return integrationPlan{
+		register: []string{"Callback URL: " + callback, "Webhook URL: " + webhook + " (data change events Issues and Comments)"},
+		steps: []string{
+			"As an admin of the Linear workspace, create an OAuth application (Settings, API, OAuth applications) with the callback URL.",
+			"Turn on its webhook with the webhook URL and the data change events Issues and Comments.",
+			"Copy the client ID, the client secret and the webhook signing secret, and give them to this command. Nullify asks for the scopes read and write when an admin connects Linear.",
+		},
+		open: "https://linear.app/settings/api/applications/new",
+		next: "an admin of the Linear workspace connects Linear in the web app (Settings, Connectors).",
+	}, nil
+}
+
+func gitlabPlan(e integrationEnv, _ *integrationOptions) (integrationPlan, error) {
+	if !strings.HasPrefix(e.api, "https://") {
+		return integrationPlan{}, fmt.Errorf("%w: the GitLab connect flow needs an https API origin for its redirect URI, and the release has %s", ErrInvalidOption, e.api)
+	}
+	redirect := e.api + "/admin/integrations/gitlab/connect/callback"
+	base := strings.TrimSuffix(firstNonEmpty(e.value("advanced.scm.gitlab.baseURL"), "https://gitlab.com"), "/")
+	page := base + "/admin/applications/new"
+	switch group := e.value("advanced.tenant.gitlab.groupName"); {
+	case group != "":
+		page = base + "/groups/" + group + "/-/settings/applications"
+	case base == "https://gitlab.com":
+		page = base + "/-/user_settings/applications"
+	}
+	return integrationPlan{
+		register: []string{"Redirect URI: " + redirect, "Scopes: api, read_repository, write_repository", "Confidential: on"},
+		steps: []string{
+			"In GitLab, add an application to the top-level group of the tenant (or, on GitLab Self-Managed, in the Admin area) with the redirect URI, the scopes and Confidential on.",
+			"Copy its Application ID and Secret, and give them to this command as the client id and the client secret.",
+		},
+		open: page,
+		next: "an Owner of the top-level group connects GitLab in the web app (Settings, Connectors).",
+	}, nil
+}
+
+func teamsPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) {
+	steps := []string{
+		"In the Microsoft Entra admin center, register a single-tenant application for the Teams bot, and add a client secret.",
+		"Give this command the tenant id, the application (client) id and the client secret.",
+		"The bot only sends messages: Teams needs no messaging endpoint, and nothing of the install becomes public.",
+		"Confirm with Nullify which Microsoft Graph permissions and which Teams app your release needs before you share the bot with your people.",
+	}
+	if e.values.Advanced.SCM.AzureDevOps.Enabled {
+		steps = append(steps, "Azure DevOps of this release uses an Entra application too: the Teams bot uses the same one, so give the tenant id and the client id of advanced.scm.azureDevOps.")
+	}
+	plan := integrationPlan{
+		steps: steps,
+		open:  "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
+		next:  "an administrator connects Microsoft Teams in the web app (Settings, Connectors).",
+	}
+	if o.useAz {
+		plan.create = func(ctx context.Context, cmd *cobra.Command, o *integrationOptions) error {
+			tenant, err := azTenant(ctx)
+			if err != nil {
+				return err
+			}
+			appID, secret, err := azCreateApp(ctx, "Nullify Teams bot")
+			if err != nil {
+				return err
+			}
+			*o.answer("tenant-id"), *o.answer("client-id") = firstNonEmpty(*o.answer("tenant-id"), tenant), appID
+			o.known = map[string]string{"client-secret": secret}
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Registered the Entra application %s in tenant %s with a client secret (not shown).\n", appID, tenant)
+			return nil
+		}
+	}
+	return plan, nil
+}
+
+func jiraPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) {
+	callback := firstNonEmpty(e.value("advanced.integrations.jira.redirectURI"), e.api+"/admin/integrations/jira/oauth/callback")
+	if id := *o.answer("forge-app-id"); id != "" && !strings.HasPrefix(id, jiraAppPrefix) {
+		*o.answer("forge-app-id") = jiraAppPrefix + id
+	}
+	if err := checkJiraInstallURL(*o.answer("forge-app-id"), *o.answer("install-url")); err != nil {
+		return integrationPlan{}, err
+	}
+	host := strings.TrimPrefix(e.webhook, "https://")
+	plan := integrationPlan{
+		register: []string{"Forge app remote: " + e.webhookURL("") + " (the app files of scripts/jira-app.sh hold it)", "OAuth 2.0 callback URL: " + callback, "OAuth 2.0 scopes (Jira API): read:jira-user, read:permission:jira"},
+		steps: []string{
+			"With --apply, this command makes the Forge app files in " + o.appDir + " with scripts/jira-app.sh of the chart of the release.",
+			"In that folder, run forge login, forge register and forge deploy --environment production (the Forge CLI), as a person who can create Atlassian apps.",
+			"In the developer console, turn on sharing in Distribution and copy the installation link.",
+			"Create an OAuth 2.0 integration with the callback URL and the scopes; turn on its sharing when another person connects the site. Copy its client id and secret.",
+			"Give this command the Forge app id, the installation link, the client id and the client secret.",
+		},
+		open: "https://developer.atlassian.com/console/myapps/",
+		next: "a Jira site admin connects the site in the web app (Settings, Connectors, Atlassian), installs the app with the link and selects Check installation.",
+	}
+	plan.write = func(ctx context.Context, cmd *cobra.Command, s *settings, k *kube) error {
+		if _, err := os.Stat(o.appDir); err == nil {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Folder %s exists: the command keeps it as it is.\n", o.appDir)
+			return nil
+		}
+		chart, cleanup, err := s.installedChart(cmd, k)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		dir, removeScripts, err := chartScripts(ctx, k, chart)
+		if err != nil {
+			return err
+		}
+		defer removeScripts()
+		return runChartScript(ctx, k, dir, "jira-app.sh", host, o.appDir)
+	}
+	return plan, nil
+}
+
+// jiraAppPrefix is the start of the id of a Forge app.
+const jiraAppPrefix = "ari:cloud:ecosystem::app/"
+
+// checkJiraInstallURL refuses an installation link that is not the one of
+// the Forge app, as the chart does.
+func checkJiraInstallURL(appID, link string) error {
+	if appID == "" || link == "" {
+		return nil
+	}
+	want := "https://developer.atlassian.com/console/install/" + strings.TrimPrefix(appID, jiraAppPrefix)
+	if link != want && !strings.HasPrefix(link, want+"?") {
+		return fmt.Errorf("%w: --install-url must be the installation link of the Forge app %s: it starts with %s", ErrInvalidOption, appID, want)
+	}
+	return nil
+}
+
+// oidcRedirects are the redirect URIs that the identity provider allows for
+// identity.mode oidc.
+func oidcRedirects(e integrationEnv) []string {
+	return []string{"Redirect URI (browser): " + e.api + "/auth/oidc/callback", "Redirect URI (CLI): " + e.api + "/auth/cli/callback"}
+}
+
+// ssoPlan is the plan of every provider: the redirect URIs, identity.mode
+// oidc with the issuer, and the administrator of the flags.
+func ssoPlan(e integrationEnv, o *integrationOptions, issuer string, steps []string, open string) (integrationPlan, error) {
+	values := map[string]any{"identity.mode": "oidc"}
+	if issuer != "" {
+		values["identity.issuerURL"] = issuer
+	}
+	if o.adminGroup != "" {
+		mapping, _ := valueTree{e.computed}.get("identity.roleMapping")
+		list, _ := mapping.([]any)
+		list = slices.Clone(list)
+		entry := map[string]any{"group": o.adminGroup, "role": "admin"}
+		if !slices.ContainsFunc(list, func(item any) bool {
+			m, _ := item.(map[string]any)
+			return m["group"] == o.adminGroup && m["role"] == "admin"
+		}) {
+			list = append(list, entry)
+		}
+		values["identity.roleMapping"] = list
+	}
+	if o.adminSubject != "" {
+		values["admin.subject"] = o.adminSubject
+	}
+	if e.values.Identity.Mode != "oidc" {
+		steps = append([]string{dexReplaced(e)}, steps...)
+	}
+	return integrationPlan{
+		register: oidcRedirects(e),
+		steps:    steps,
+		open:     open,
+		values:   values,
+		next:     "sign in at " + strings.TrimSuffix(e.api, "/api") + " through the provider, then run nullify selfhosted health.",
+	}, nil
+}
+
+// dexReplaced says what the change of identity.mode does to a release that
+// signs people in through Dex.
+func dexReplaced(e integrationEnv) string {
+	return "WARNING: the release signs people in through Dex now (callback https://dex." + e.domain + "/dex/callback). This command sets identity.mode oidc: " +
+		"at the upgrade, Dex sign-in stops and everybody signs in through the provider. --apply needs --replace-dex, or the name of the provider typed on the terminal."
+}
+
+// confirmReplaceDex stops an sso create --apply that would replace the Dex
+// sign-in of the release, unless --replace-dex or the name of the provider
+// typed on the terminal confirms it.
+func confirmReplaceDex(spec integrationSpec, e integrationEnv, o *integrationOptions, p *prompter) error {
+	if !o.apply || o.replaceDex || e.values.Identity.Mode == "oidc" {
+		return nil
+	}
+	refused := fmt.Errorf("%w: the release signs people in through Dex, and sso create %s replaces it: Dex sign-in stops at the upgrade. Add --replace-dex to confirm. Nothing changed",
+		ErrInvalidOption, spec.name)
+	if p == nil {
+		return refused
+	}
+	answer, err := p.ask(question{flag: "replace-dex", prompt: "Dex sign-in stops at the upgrade. Type " + spec.name + " to sign people in through " + spec.title + " instead"})
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(answer) != spec.name {
+		return refused
+	}
+	return nil
+}
+
+// hasAdmin reports a release or a change that names an administrator that a
+// provider without verified email signs in: a group of role admin or
+// admin.subject.
+func hasAdmin(e integrationEnv, o *integrationOptions) bool {
+	if o.adminGroup != "" || o.adminSubject != "" || e.value("admin.subject") != "" {
+		return true
+	}
+	return slices.ContainsFunc(e.values.Identity.RoleMapping, func(m struct {
+		Role string `json:"role"`
+	}) bool {
+		return m.Role == "admin"
+	})
+}
+
+func entraPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) {
+	admin := hasAdmin(e, o)
+	if !admin && o.apply {
+		return integrationPlan{}, fmt.Errorf("%w: Microsoft Entra ID sends no verified email, so admin.email does not make an administrator. Give --admin-group <object id of a group> "+
+			"or --admin-subject <object id of a person>. Nothing changed", ErrInvalidOption)
+	}
+	steps := []string{
+		"Register a single-tenant application with the two redirect URIs as Web redirect URIs, and add a client secret.",
+		"In Token configuration, add the groups claim with Groups assigned to the application, and assign the groups of identity.roleMapping to its enterprise application.",
+		"Add the delegated Microsoft Graph permissions openid, email, profile and offline_access, and grant admin consent.",
+		"Give this command the tenant id, the application (client) id and the client secret. Entra sends group object ids: use them in identity.roleMapping.",
+	}
+	if !admin {
+		steps = append(steps, "Give --admin-group <object id of a group> or --admin-subject <object id of a person>: Entra sends no verified email, so --apply refuses without one.")
+	}
+	tenant := *o.answer("tenant-id")
+	if tenant == "" && !o.useAz {
+		steps = append(steps, "Give --tenant-id <Entra tenant id> (on the Overview page of Microsoft Entra ID), or --use-az to register the application with the Azure CLI; on a terminal, --apply asks for it.")
+	}
+	plan, err := ssoPlan(e, o, entraIssuerURL(tenant), steps, "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade")
+	if err != nil {
+		return plan, err
+	}
+	plan.values["identity.scopes"] = oidcRefreshScopes
+	if tenant != "" {
+		plan.values["identity.requiredClaims"] = map[string]any{"tid": tenant}
+	}
+	if o.adminSubject != "" {
+		plan.values["identity.claims.subject"] = "oid"
+	}
+	if o.useAz {
+		plan.create = func(ctx context.Context, cmd *cobra.Command, o *integrationOptions) error {
+			return entraWithAz(ctx, cmd, e, o, plan.values)
+		}
+	}
+	return plan, nil
+}
+
+// entraIssuerURL is the issuer of an Entra tenant, or "" without one.
+func entraIssuerURL(tenant string) string {
+	if tenant == "" {
+		return ""
+	}
+	return "https://login.microsoftonline.com/" + tenant + "/v2.0"
+}
+
+// entraGraphScopes are the ids of the delegated Microsoft Graph permissions
+// openid, email, profile and offline_access.
+var entraGraphScopes = []string{
+	"37f7f235-527c-4136-accd-4a02d197296e=Scope",
+	"64a6cdd6-aab1-4aaf-94b8-3cc8405e90d0=Scope",
+	"14dad69e-099b-42c9-810b-d002981feec1=Scope",
+	"7427e0e9-2fba-42fe-b0c0-848c9e6a8182=Scope",
+}
+
+// entraWithAz registers the Entra application with the Azure CLI: the web
+// redirect URIs, the groups claim of the groups assigned to the application,
+// the Graph permissions and a client secret. Admin consent needs a person
+// with that right: when az cannot grant it, the command says so.
+func entraWithAz(ctx context.Context, cmd *cobra.Command, e integrationEnv, o *integrationOptions, values map[string]any) error {
+	tenant, err := azTenant(ctx)
+	if err != nil {
+		return err
+	}
+	if given := *o.answer("tenant-id"); given != "" && given != tenant {
+		return fmt.Errorf("%w: --tenant-id %s is not the tenant %s of az; sign in to that tenant with az login --tenant %s", ErrInvalidOption, given, tenant, given)
+	}
+	appID, secret, err := azCreateApp(ctx, "Nullify", "--web-redirect-uris", e.api+"/auth/oidc/callback", e.api+"/auth/cli/callback")
+	if err != nil {
+		return err
+	}
+	if _, err := runAz(ctx, "ad", "app", "update", "--id", appID, "--set", "groupMembershipClaims=ApplicationGroup"); err != nil {
+		return fmt.Errorf("application %s is registered, but %w", appID, err)
+	}
+	if _, err := runAz(ctx, append([]string{"ad", "app", "permission", "add", "--id", appID, "--api", "00000003-0000-0000-c000-000000000000", "--api-permissions"}, entraGraphScopes...)...); err != nil {
+		return fmt.Errorf("application %s is registered, but %w", appID, err)
+	}
+	errOut := cmd.ErrOrStderr()
+	if _, err := runAz(ctx, "ad", "app", "permission", "admin-consent", "--id", appID); err != nil {
+		_, _ = fmt.Fprintf(errOut, "NOTE: az cannot grant admin consent (%v). A person with that right grants it in the Entra admin center: App registrations, %s, API permissions, Grant admin consent.\n", err, appID)
+	}
+	*o.answer("tenant-id"), *o.answer("client-id") = tenant, appID
+	o.known = map[string]string{"client-secret": secret}
+	values["identity.issuerURL"] = entraIssuerURL(tenant)
+	values["identity.requiredClaims"] = map[string]any{"tid": tenant}
+	_, _ = fmt.Fprintf(errOut, "Registered the Entra application %s in tenant %s with the redirect URIs, the groups claim and a client secret (not shown). Assign the groups of identity.roleMapping to its enterprise application.\n", appID, tenant)
+	return nil
+}
+
+func oktaPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) {
+	org := strings.TrimSuffix(o.oktaOrg, "/")
+	if org != "" && !strings.HasPrefix(org, "https://") {
+		return integrationPlan{}, fmt.Errorf("%w: --okta-org-url %q must be an https URL, such as https://example.okta.com", ErrInvalidOption, o.oktaOrg)
+	}
+	issuer := firstNonEmpty(*o.answer("issuer"), org+"/oauth2/default")
+	if org == "" && *o.answer("issuer") == "" {
+		return integrationPlan{}, fmt.Errorf("%w: give --okta-org-url <https://<org>.okta.com> or --issuer <authorization server URL>", ErrInvalidOption)
+	}
+	steps := []string{
+		"Create an OIDC web application with the authorization code and refresh token grants, and the redirect URIs.",
+		"In its Sign On tab, add a groups claim to the ID token with a filter that matches your Nullify groups.",
+		"Give this command the client id and the client secret.",
+	}
+	plan, err := ssoPlan(e, o, issuer, steps, firstNonEmpty(org, issuer))
+	if err != nil {
+		return plan, err
+	}
+	plan.values["identity.scopes"] = oidcRefreshScopes
+	if o.oktaToken != "" {
+		if org == "" {
+			return integrationPlan{}, fmt.Errorf("%w: --okta-api-token needs --okta-org-url", ErrInvalidOption)
+		}
+		plan.steps = append([]string{"With --apply, this command creates the application through the Okta Apps API with --okta-api-token."}, plan.steps[1:2]...)
+		plan.create = func(ctx context.Context, cmd *cobra.Command, o *integrationOptions) error {
+			return oktaCreateApp(ctx, cmd, http.DefaultClient, org, e.api, o)
+		}
+	}
+	return plan, nil
+}
+
+// oktaApp is the answer of the Okta Apps API that has the client.
+type oktaApp struct {
+	ID          string `json:"id"`
+	Credentials struct {
+		OAuthClient struct {
+			ClientID     string `json:"client_id"`
+			ClientSecret string `json:"client_secret"`
+		} `json:"oauthClient"`
+	} `json:"credentials"`
+}
+
+// oktaAppRequest is the OIDC web application of Nullify for the Okta Apps API.
+func oktaAppRequest(api string) map[string]any {
+	return map[string]any{
+		"name": "oidc_client", "label": "Nullify", "signOnMode": "OPENID_CONNECT",
+		"credentials": map[string]any{"oauthClient": map[string]any{"token_endpoint_auth_method": "client_secret_basic"}},
+		"settings": map[string]any{"oauthClient": map[string]any{
+			"redirect_uris":    []string{api + "/auth/oidc/callback", api + "/auth/cli/callback"},
+			"response_types":   []string{"code"},
+			"grant_types":      []string{"authorization_code", "refresh_token"},
+			"application_type": "web",
+		}},
+	}
+}
+
+// oktaCreateApp creates the OIDC web application through the Okta Apps API
+// and takes its client id and secret.
+func oktaCreateApp(ctx context.Context, cmd *cobra.Command, client *http.Client, org, api string, o *integrationOptions) error {
+	token, err := resolveSecret(o.oktaToken, false)
+	if err != nil {
+		return fmt.Errorf("--okta-api-token: %w", err)
+	}
+	body, err := json.Marshal(oktaAppRequest(api))
+	if err != nil {
+		return fmt.Errorf("encode the Okta application: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, org+"/api/v1/apps", bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("build the Okta request: %w", err)
+	}
+	req.Header.Set("Authorization", "SSWS "+token)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("create the Okta application at %s: %w", org, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		return fmt.Errorf("%w: Okta refused the application with HTTP %d: check that the API token is of an administrator who can create applications", ErrInvalidOption, resp.StatusCode)
+	}
+	var app oktaApp
+	if err := json.NewDecoder(resp.Body).Decode(&app); err != nil {
+		return fmt.Errorf("read the Okta application: %w", err)
+	}
+	if app.Credentials.OAuthClient.ClientID == "" || app.Credentials.OAuthClient.ClientSecret == "" {
+		return fmt.Errorf("%w: Okta created application %s without a client id or secret", ErrInvalidOption, app.ID)
+	}
+	*o.answer("client-id") = app.Credentials.OAuthClient.ClientID
+	o.known = map[string]string{"client-secret": app.Credentials.OAuthClient.ClientSecret}
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Created the Okta application %s (client %s) with a client secret (not shown). Assign it to your people and add its groups claim.\n", app.ID, app.Credentials.OAuthClient.ClientID)
+	return nil
+}
+
+func googlePlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) {
+	domain := *o.answer("google-domain")
+	if domain == "" {
+		return integrationPlan{}, fmt.Errorf("%w: give --google-domain <your Workspace domain>: the release refuses the Google issuer without it, because every Google account could sign in", ErrInvalidOption)
+	}
+	steps := []string{
+		"In the Google Cloud console, create an OAuth client ID of type Web application with the two redirect URIs.",
+		"Give this command its client id and client secret.",
+		"Google sends no groups claim: keep admin.email for the first administrator, and manage the roles in Nullify.",
+	}
+	plan, err := ssoPlan(e, o, "https://accounts.google.com", steps, "https://console.cloud.google.com/apis/credentials/oauthclient")
+	if err != nil {
+		return plan, err
+	}
+	plan.values["identity.scopes"] = oidcRefreshScopes
+	plan.values["identity.requiredClaims"] = map[string]any{"hd": domain}
+	return plan, nil
+}
+
+func keycloakPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) {
+	issuer := *o.answer("issuer")
+	if issuer == "" {
+		return integrationPlan{}, fmt.Errorf("%w: give --issuer https://<keycloak>/realms/<realm>", ErrInvalidOption)
+	}
+	steps := []string{
+		"In your realm, create an OpenID Connect client with Client authentication on and the two redirect URIs.",
+		"Add a Group Membership mapper with the token claim name groups, Full group path off, added to the ID token.",
+		"Give this command the client id and the secret of its Credentials tab. Do not add offline_access: Keycloak gives a refresh token without it.",
+	}
+	return ssoPlan(e, o, issuer, steps, "")
+}
+
+func genericOIDCPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) {
+	issuer := *o.answer("issuer")
+	if issuer == "" {
+		return integrationPlan{}, fmt.Errorf("%w: give --issuer <issuer URL of the provider>", ErrInvalidOption)
+	}
+	steps := []string{
+		"Register a web client (authorization code grant) with the two redirect URIs at your provider.",
+		"The provider must publish " + strings.TrimSuffix(issuer, "/") + "/.well-known/openid-configuration, sign ID tokens with a verified email, and send the groups claim in the ID token when you map groups.",
+		"Give this command the client id and the client secret.",
+	}
+	return ssoPlan(e, o, issuer, steps, "")
+}
