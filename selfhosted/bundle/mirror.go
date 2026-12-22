@@ -102,9 +102,9 @@ func MirrorBundle(ctx context.Context, dir string, m *release.Manifest, to Targe
 
 // MirrorBundleSkipping is MirrorBundle that leaves out the images of m whose
 // repository paths skip names, such as the images that the values override.
-// The bundle still holds their layouts, which m pins. A repository path with
-// one pinned image has its layout in images/<path>. A path with more has one
-// in images/<path>/sha256-<hex> for each digest.
+// The bundle still holds their layouts, which m pins. The last image of a
+// repository path in m has its layout in images/<path>, and each other image of
+// that path has one below it, in images/<path>/sha256-<hex>.
 func MirrorBundleSkipping(ctx context.Context, dir string, m *release.Manifest, skip map[string]bool, to Target) ([]Mirrored, error) {
 	pins := map[string][]release.ImageRef{}
 	for _, ref := range m.ImageList() {
@@ -129,6 +129,9 @@ func MirrorBundleSkipping(ctx context.Context, dir string, m *release.Manifest, 
 		if !entry.IsDir() {
 			return nil
 		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(p), "oci-layout")); err == nil && entry.Name() == "blobs" {
+			return filepath.SkipDir
+		}
 		if _, err := os.Stat(filepath.Join(p, "oci-layout")); err != nil {
 			return nil
 		}
@@ -152,7 +155,7 @@ func MirrorBundleSkipping(ctx context.Context, dir string, m *release.Manifest, 
 			for _, pin := range pinned {
 				found[pin.Path+"@"+pin.Digest] = true
 			}
-			return filepath.SkipDir
+			return nil
 		}
 		mirrored, err := mirrorLayout(ctx, p, repoPath, pinned, m.Version, to)
 		if err != nil {
@@ -160,7 +163,7 @@ func MirrorBundleSkipping(ctx context.Context, dir string, m *release.Manifest, 
 		}
 		out = append(out, mirrored)
 		found[mirrored.Path+"@"+mirrored.Digest] = true
-		return filepath.SkipDir
+		return nil
 	})
 	if err != nil {
 		return out, err

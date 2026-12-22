@@ -236,30 +236,34 @@ func TestMirrorBundleCopiesExactlyThePinnedImages(t *testing.T) {
 	}
 }
 
-// TestMirrorBundleWithTwoImagesOfOnePath has two pinned versions of one
-// third-party image, as a release with two versions of one tool.
-func TestMirrorBundleWithTwoImagesOfOnePath(t *testing.T) {
+// TestMirrorBundleWithThreeImagesOfOnePath has three pinned
+// versions of one third-party image, as a release with three versions of one tool.
+func TestMirrorBundleWithThreeImagesOfOnePath(t *testing.T) {
 	const repository = "nullify/third-party/tools/admin"
 	first, err := random.Image(64, 1)
 	require.NoError(t, err)
 	second, err := random.Image(64, 1)
+	require.NoError(t, err)
+	last, err := random.Image(64, 1)
 	require.NoError(t, err)
 	signature, err := random.Image(32, 1)
 	require.NoError(t, err)
 	pin := func(tag string, image v1.Image) release.ThirdParty {
 		return release.ThirdParty{Source: "docker.io/tools/admin:" + tag + "@" + digestOf(t, image), Mirror: "registry.example.com/" + repository + ":" + tag}
 	}
-	m := &release.Manifest{Version: "1.3.0", Registries: release.Registries{Distribution: "registry.example.com"}, ThirdParty: []release.ThirdParty{pin("1.0", first), pin("2.0", second)}}
+	m := &release.Manifest{Version: "1.3.0", Registries: release.Registries{Distribution: "registry.example.com"}, ThirdParty: []release.ThirdParty{pin("1.0", first), pin("2.0", second), pin("3.0", last)}}
 	digestDir := func(image v1.Image) string { return "/" + strings.Replace(digestOf(t, image), ":", "-", 1) }
 
 	for _, tt := range []struct {
 		name    string
 		layouts map[string]v1.Image
+		skip    map[string]bool
 		want    []string
 		wantErr error
 	}{
-		{name: "a layout for each digest", layouts: map[string]v1.Image{digestDir(first): first, digestDir(second): second}, want: []string{"1.0", "2.0"}},
-		{name: "one layout that lost the first image", layouts: map[string]v1.Image{"": second}, want: []string{"2.0"}, wantErr: ErrBadBundle},
+		{name: "the last image in the directory of the path", layouts: map[string]v1.Image{"": last, digestDir(first): first, digestDir(second): second}, want: []string{"1.0", "2.0", "3.0"}},
+		{name: "a bundle that lost one image", layouts: map[string]v1.Image{"": last, digestDir(first): first}, want: []string{"1.0", "3.0"}, wantErr: ErrBadBundle},
+		{name: "a path that the values override", layouts: map[string]v1.Image{"": last, digestDir(first): first, digestDir(second): second}, skip: map[string]bool{repository: true}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -272,7 +276,7 @@ func TestMirrorBundleWithTwoImagesOfOnePath(t *testing.T) {
 				require.NoError(t, path.AppendImage(signature, layout.WithAnnotations(map[string]string{cosignKindAnnotation: cosignSignatures})))
 			}
 
-			mirrored, err := MirrorBundle(context.Background(), dir, m, Target{Registry: newRegistry(t)})
+			mirrored, err := MirrorBundleSkipping(t.Context(), dir, m, tt.skip, Target{Registry: newRegistry(t)})
 
 			require.ErrorIs(t, err, tt.wantErr)
 			var tags []string
