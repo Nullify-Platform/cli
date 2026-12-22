@@ -236,6 +236,7 @@ func healthyRelease(t *testing.T, values string) []response {
 		{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)},
 		{match: "kubectl*get nodes*", out: `{"items":[` + readyNode("n1", "", "32") + `]}`},
 		{match: "kubectl*get runtimeclass gvisor*", out: "runsc"},
+		{match: "kubectl*get namespace kube-system*", out: "5f3b9c1e-0000-4000-8000-000000000001"},
 		{match: "kubectl*get *--ignore-not-found --output=name*", out: "found"},
 		{match: "kubectl*get *--ignore-not-found*"},
 		{match: "kubectl*get *-o json", out: `{"items":[]}`},
