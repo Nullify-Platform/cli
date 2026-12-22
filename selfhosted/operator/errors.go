@@ -155,6 +155,10 @@ var ErrClusterMismatch = errors.New("the context points to another cluster than 
 // and the CLI put the release back to the state from before it.
 var ErrRolledBack = errors.New("the change failed and the release was rolled back")
 
+// ErrNoAutoRollback is returned when a failed upgrade keeps the data of the
+// release, because a rollback would delete data that the backup does not have.
+var ErrNoAutoRollback = errors.New("no automatic rollback")
+
 // ErrConnectionLost is returned when the connection to a Pod stops before the
 // result of a command is known.
 var ErrConnectionLost = errors.New("the connection to the cluster was lost")

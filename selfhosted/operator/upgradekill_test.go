@@ -1,0 +1,398 @@
+package operator
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+// clusterTool stands in for helm and kubectl of a cluster that keeps its state:
+// the journal, the Lease, one Deployment, the helm revision and the database. It
+// logs each change to the file events. After event number $(cat kill), the run
+// that uses the cluster is dead: each later call fails and changes nothing. A
+// call that the state does not answer goes to the responses of fakeTools.
+const clusterTool = `#!/usr/bin/env bash
+cd "$FAKE_DIR" || exit 1
+call="${0##*/} $*"
+if [[ -e dead ]]; then echo 'error: the run was killed' >&2; exit 1; fi
+printf '%s\n' "$call" >>calls.log
+IFS= read -r -d '' input
+if [[ -n "$input" ]]; then printf '%s\n---\n' "$input" >>stdin.all; fi
+event() {
+  printf '%s\n' "$*" >>events
+  events=0
+  while read -r _; do events=$((events + 1)); done <events
+  if (( events == $(<kill) )); then : >dead; exit 1; fi
+}
+show() { printf '%s' "$(<"$1")"; }
+refuse() { echo "error: $1" >&2; exit 1; }
+revision="$(<revision)"
+broken="$(<broken)"
+if [[ -n "$broken" && "$call" == *"$broken"* ]]; then refuse 'no space left on device'; fi
+case "$call" in
+  *" get configmap nullify-maintenance "*) show journal; exit ;;
+  *" apply --field-manager=nullify-maintenance "*)
+    rejected="$(<rejected)"
+    if [[ -n "$rejected" && "$input" == *"$rejected"* ]]; then refuse 'etcdserver: request timed out'; fi
+    printf '%s' "$input" >journal
+    record=journal
+    if [[ "$input" =~ .*\\\"name\\\":\\\"([a-z]+)\\\",\\\"state\\\":\\\"([a-z]+) ]]; then record="journal ${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"; fi
+    if [[ "$input" == *'\"state\":\"aborted\"'* ]]; then record='journal aborted'; fi
+    event "$record"; exit ;;
+  *" get lease "*) show lease; exit ;;
+  *" create --field-manager=nullify-maintenance "* | *" replace --field-manager=nullify-maintenance "*) printf '%s' "$input" >lease; event lock; exit ;;
+  *" delete lease "*) : >lease; event unlock; exit ;;
+  *" get deployments "*) show "deployments.$(<workloads)"; exit ;;
+  *" patch deployment/nullify-api "*'"replicas":0'*) echo stopped >workloads; event stop; exit ;;
+  *" patch deployment/nullify-api "*) echo running >workloads; event start; exit ;;
+  *" rollout status "*) event wait; exit ;;
+  *"pg-tool dump"*) event backup; printf 'dump %s' "$events"; exit ;;
+  *"--single-transaction"*) if [[ "$input" == 'dump '* ]]; then event "restore ${input#dump }"; exit; fi ;;
+  "helm "*" status "*) printf '{"version":%s,"info":{"status":"deployed","last_deployed":"%s"}}' "$revision" "$revision"; exit ;;
+  "helm "*" history "*) printf '[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":%s,"status":"failed","chart":"nullify-1.3.0"}]' "$revision"; exit ;;
+  "helm "*" rollback "*) echo "$((revision + 1))" >revision; event 'helm rollback'; exit ;;
+  "helm "*" --dry-run"*) ;;
+  "helm "*" upgrade nullify "*)
+    event helm
+    case "$(<result)" in
+      'changes nothing') refuse 'the chart does not fit the cluster' ;;
+      'fails in the migration') echo "$((revision + 1))" >revision; refuse 'pre-upgrade hooks failed' ;;
+    esac
+    echo "$((revision + 1))" >revision; echo running >workloads
+    event start; exit ;;
+esac
+i=0
+while IFS=$'\t' read -r pattern code; do
+  if [[ "$call" == $pattern ]]; then show "out.$i"; exit "$code"; fi
+  i=$((i + 1))
+done <responses
+`
+
+// The results of helm upgrade in the cluster of clusterTool.
+const (
+	helmWorks          = "works"
+	helmChangesNothing = "changes nothing"
+	helmFails          = "fails in the migration"
+)
+
+// upgradeCluster is a cluster of clusterTool with the inputs of its upgrade.
+type upgradeCluster struct {
+	dir       string
+	chart     string
+	recipient string
+	backups   string
+}
+
+func newUpgradeCluster(t *testing.T, chart, recipient string) *upgradeCluster {
+	t.Helper()
+	const facts = `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":1,\"databases\":[\"nullify\"]}"}}`
+	calls := fakeTools(t, upgradeResponses(t, "",
+		response{match: "kubectl*get configmap nullify-operator*", out: facts},
+		response{match: "helm*get values*", out: `{"postgresql":{"mode":"external"}}`},
+		response{match: "kubectl*get deployment nullify-api*", out: strings.Replace(apiDeployment, `"containers":`, `"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}],"containers":`, 1)},
+		response{match: "kubectl*exec * pg_restore --list *", out: tocAnswer(";\n215; 1259 16390 TABLE public findings owner\n", 0)},
+		response{match: "kubectl*exec * psql -XAtq -v ON_ERROR_STOP=1 -v creators=*", out: "16\n"},
+		response{match: "kubectl*get job *-o json", out: `{"status":{"conditions":[{"type":"Complete","status":"True"}]}}`},
+		response{match: "kubectl*logs job/* -c job *", out: `nullify-result: {"recorded":true}` + "\n"},
+	))
+	c := &upgradeCluster{dir: filepath.Dir(calls), chart: chart, recipient: recipient, backups: filepath.Join(t.TempDir(), "backup")}
+	const deployment = `{"items":[{"metadata":{"name":"nullify-api"%s},"spec":{"replicas":%d,"template":{"metadata":{"labels":{"nullify.io/workload":"true"}}}}}]}`
+	c.set(t, "deployments.running", fmt.Sprintf(deployment, "", 2))
+	c.set(t, "deployments.stopped", fmt.Sprintf(deployment, `,"annotations":{"`+replicasAnnotation+`":"2"}`, 0))
+	c.set(t, "workloads", "running")
+	c.set(t, "revision", "3")
+	c.set(t, "kill", "0")
+	for _, name := range []string{"journal", "lease", "events", "broken", "rejected", "result"} {
+		c.set(t, name, "")
+	}
+	for _, tool := range []string{"helm", "kubectl"} {
+		require.NoError(t, os.WriteFile(filepath.Join(c.dir, tool), []byte(clusterTool), 0o700))
+	}
+	saved, runs := newHolder, 0
+	newHolder = func() string { runs++; return fmt.Sprintf("me@host/run-%d", runs) }
+	t.Cleanup(func() { newHolder = saved })
+	return c
+}
+
+func (c *upgradeCluster) set(t *testing.T, name, value string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(filepath.Join(c.dir, name), []byte(value), 0o600))
+}
+
+func (c *upgradeCluster) events(t *testing.T) []string {
+	t.Helper()
+	return strings.Split(strings.TrimSpace(string(mustRead(t, filepath.Join(c.dir, "events")))), "\n")
+}
+
+// journal returns the journal that the cluster holds.
+func (c *upgradeCluster) journal(t *testing.T) *journal {
+	t.Helper()
+	j, err := readJournal(t.Context(), testKube())
+	require.NoError(t, err)
+	return j
+}
+
+// stopWriter cancels a run when the run prints text, as a signal does.
+type stopWriter struct {
+	bytes.Buffer
+	text   string
+	cancel context.CancelFunc
+}
+
+func (w *stopWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), w.text) {
+		w.cancel()
+	}
+	return w.Buffer.Write(p)
+}
+
+// upgrade runs upgrade --apply, with helm upgrade that ends as helm says. A
+// signal stops the run at the start of the step stopAt. It returns what the run
+// printed on stderr.
+func (c *upgradeCluster) upgrade(t *testing.T, helm, stopAt string, resume bool) (string, error) {
+	t.Helper()
+	c.set(t, "result", helm)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stderr := &stopWriter{text: "nullify selfhosted: step " + stopAt + "\n", cancel: cancel}
+	k := testKube()
+	k.stderr = stderr
+	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: c.chart}, timeout: "45m", skipPreflight: true, backupDir: c.backups},
+		backup: backupOptions{recipient: c.recipient, timeout: "45m"}, skipVerify: true, apply: true, yes: true, resume: resume, cliVersion: "0.44.0"}
+	err := runUpgrade(ctx, k, strings.NewReader(""), o, nil)
+	return stderr.String(), err
+}
+
+// revive ends the kill of the run, so a next run can use the cluster.
+func (c *upgradeCluster) revive(t *testing.T) {
+	t.Helper()
+	require.NoError(t, os.RemoveAll(filepath.Join(c.dir, "dead")))
+	c.set(t, "kill", "0")
+}
+
+// unlock runs maintenance unlock --force --apply.
+func (c *upgradeCluster) unlock(t *testing.T) {
+	t.Helper()
+	require.NoError(t, maintenanceUnlock(t.Context(), testKube(), strings.NewReader(""), true, true, testConfirmation))
+}
+
+// oldRestores returns the restores of events that used a backup from before a
+// start of the workloads, so the restore deleted what they wrote.
+func oldRestores(events []string) []string {
+	var old []string
+	for i, event := range events {
+		taken, found := strings.CutPrefix(event, "restore ")
+		n, _ := strconv.Atoi(taken)
+		if found && slices.Contains(events[n:i], "start") {
+			old = append(old, fmt.Sprintf("%s after %v", event, events[n:i]))
+		}
+	}
+	return old
+}
+
+// upgradeKill is a first run of an upgrade that is killed after event kill of
+// its events. It ends without a kill when kill is 0.
+type upgradeKill struct {
+	name   string
+	helm   string
+	stopAt string
+	kill   int
+}
+
+// upgradeKills runs the upgrade once for each result of helm upgrade and once
+// with a signal at each step that the pipeline prints, and returns a kill after
+// each change that these runs make to the cluster. It leaves out the changes
+// that a run has in common with the first one.
+func upgradeKills(t *testing.T, chart, recipient string) []upgradeKill {
+	t.Helper()
+	whole := newUpgradeCluster(t, chart, recipient)
+	printed, err := whole.upgrade(t, helmWorks, "", false)
+	require.NoError(t, err, "%s", printed)
+	runs := []upgradeKill{{name: "helm changes nothing", helm: helmChangesNothing}, {name: "helm fails", helm: helmFails}}
+	for line := range strings.Lines(printed) {
+		if step, found := strings.CutPrefix(strings.TrimSpace(line), "nullify selfhosted: step "); found {
+			runs = append(runs, upgradeKill{name: "a signal at step " + step, helm: helmWorks, stopAt: step})
+		}
+	}
+
+	common := whole.events(t)
+	kills := killsOf(upgradeKill{name: "helm works", helm: helmWorks}, common, 0)
+	for _, run := range runs {
+		c := newUpgradeCluster(t, chart, recipient)
+		_, err := c.upgrade(t, run.helm, run.stopAt, false)
+		require.Error(t, err)
+		events, same := c.events(t), 0
+		for same < min(len(events), len(common)) && events[same] == common[same] {
+			same++
+		}
+		kills = append(kills, killsOf(run, events, same)...)
+	}
+	return kills
+}
+
+func killsOf(run upgradeKill, events []string, from int) []upgradeKill {
+	kills := []upgradeKill{{name: run.name + ", no kill", helm: run.helm, stopAt: run.stopAt}}
+	for i := from; i < len(events); i++ {
+		kills = append(kills, upgradeKill{name: fmt.Sprintf("%s, killed after %d %s", run.name, i+1, events[i]), helm: run.helm, stopAt: run.stopAt, kill: i + 1})
+	}
+	return kills
+}
+
+// TestNoResumeRestoresOverNewerData kills an upgrade after each change that it
+// makes to the cluster, also in its cleanup. A resume that runs helm
+// upgrade fails there, which starts an automatic restore. No restore can use a backup that is older
+// than the last start of the workloads.
+func TestNoResumeRestoresOverNewerData(t *testing.T) {
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	recipient := filepath.Join(fixture, "cert.pem")
+	followUps := []struct {
+		name  string
+		start func(*upgradeCluster, *testing.T)
+	}{
+		{name: "resume", start: (*upgradeCluster).revive},
+		{name: "unlock and resume", start: func(c *upgradeCluster, t *testing.T) {
+			c.revive(t)
+			c.unlock(t)
+		}},
+	}
+	restores := 0
+	for _, first := range upgradeKills(t, chart, recipient) {
+		for _, next := range followUps {
+			t.Run(first.name+"/"+next.name, func(t *testing.T) {
+				c := newUpgradeCluster(t, chart, recipient)
+				c.set(t, "kill", strconv.Itoa(first.kill))
+				_, _ = c.upgrade(t, first.helm, first.stopAt, false)
+
+				next.start(c, t)
+				_, err := c.upgrade(t, helmFails, "", true)
+
+				events := c.events(t)
+				require.Empty(t, oldRestores(events), "%v: %v", events, err)
+				restores += strings.Count(strings.Join(events, "\n"), "restore ")
+			})
+		}
+	}
+	require.Positive(t, restores, "the runs restore a backup")
+}
+
+// TestResumeBeforeHelmTakesItsOwnBackup resumes an upgrade that was killed after
+// its backup, before helm upgrade.
+func TestResumeBeforeHelmTakesItsOwnBackup(t *testing.T) {
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	tests := []struct {
+		name       string
+		broken     string
+		wantErr    error
+		wantState  string
+		wantEvents []string
+	}{
+		{name: "the resume uses a new backup", wantState: journalDone,
+			wantEvents: []string{"stop", "backup", "journal backup done", "journal secrets done", "journal upgrade started", "helm", "start"}},
+		{name: "the new backup fails", broken: "pg-tool dump", wantErr: ErrCommand, wantState: journalAborted,
+			wantEvents: []string{"stop", "journal quiesce done", "journal backup failed", "journal aborted", "start", "wait", "unlock"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+			_, err := c.upgrade(t, helmWorks, stepSecrets, false)
+			require.ErrorIs(t, err, ErrInterrupted)
+			taken := slices.Index(c.events(t), "journal backup done") + 1
+			c = newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+			c.set(t, "kill", strconv.Itoa(taken))
+			_, err = c.upgrade(t, helmWorks, "", false)
+			require.Error(t, err)
+			c.revive(t)
+			c.unlock(t)
+			earlier := mustRead(t, filepath.Join(c.backups, checksumsFile))
+			manifest, err := readBackup(c.backups, false)
+			require.NoError(t, err)
+			c.set(t, "broken", tt.broken)
+
+			printed, err := c.upgrade(t, helmWorks, "", true)
+
+			require.ErrorIs(t, err, tt.wantErr, "%s", printed)
+			require.Subset(t, c.events(t)[taken:], tt.wantEvents)
+			require.Equal(t, tt.wantErr != nil, !slices.Contains(c.events(t), "helm"))
+			require.Equal(t, tt.wantState, c.journal(t).State)
+			require.NoError(t, verifyChecksums(c.backups))
+			require.Equal(t, earlier, mustRead(t, filepath.Join(c.backups, checksumsFile)), "the earlier backup stays")
+			require.Contains(t, printed, c.backups+" holds the backup of "+manifest.CreatedAt.UTC().Format(time.RFC3339))
+			require.Regexp(t, `the new backup of \S+Z goes to `+c.backups+`/resume-\d{8}T\d{6}Z\n`, printed)
+		})
+	}
+}
+
+// TestUpgradeStopsWhenTheJournalCannotBeWritten rejects one write of the journal
+// that a later resume needs.
+func TestUpgradeStopsWhenTheJournalCannotBeWritten(t *testing.T) {
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	const stays = "Run nullify selfhosted maintenance off --apply --force to start them and free the lock"
+	tests := []struct {
+		name     string
+		rejected string
+		helm     string
+		stopAt   string
+		notWant  string
+		wantText string
+	}{
+		{name: "the start of helm", rejected: `\"state\":\"started\"`, helm: helmWorks, notWant: "helm", wantText: "record the start of helm upgrade, which did not run"},
+		{name: "the end of a run before helm", rejected: `\"state\":\"aborted\"`, helm: helmWorks, stopAt: stepSecrets, notWant: "start", wantText: stays},
+		{name: "the end of a run in which helm changed nothing", rejected: `\"state\":\"aborted\"`, helm: helmChangesNothing, notWant: "start", wantText: stays},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+			c.set(t, "rejected", tt.rejected)
+
+			_, err := c.upgrade(t, tt.helm, tt.stopAt, false)
+
+			require.ErrorIs(t, err, ErrCommand)
+			require.ErrorContains(t, err, tt.wantText)
+			require.NotContains(t, c.events(t), tt.notWant)
+		})
+	}
+}
+
+func TestNextBackupDir(t *testing.T) {
+	now := time.Date(2026, 12, 22, 15, 4, 5, 0, time.UTC)
+	tests := []struct {
+		name  string
+		files []string
+		from  string
+		want  string
+	}{
+		{name: "no directory", want: "."},
+		{name: "a backup that stopped in its staging directory", files: []string{".nullify-backup/values.yaml"}, want: "."},
+		{name: "a complete backup", files: []string{"release.json"}, want: "resume-20261222T150405Z"},
+		{name: "an incomplete backup", files: []string{"values.yaml"}, want: "resume-20261222T150405Z"},
+		{name: "a second resume", files: []string{"release.json", "resume-20261222T140000Z/release.json"}, from: "resume-20261222T140000Z", want: "resume-20261222T150405Z"},
+		{name: "a second resume in the same second", files: []string{"release.json", "resume-20261222T150405Z/release.json"}, from: "resume-20261222T150405Z", want: "resume-20261222T150405Z-2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "backup")
+			for _, file := range tt.files {
+				require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, file)), 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte("{}"), 0o600))
+			}
+
+			got, err := nextBackupDir(&kube{stderr: io.Discard}, filepath.Join(dir, tt.from), now)
+
+			require.NoError(t, err)
+			require.Equal(t, filepath.Join(dir, tt.want), got)
+		})
+	}
+}
