@@ -69,6 +69,7 @@
 
 ### Fixed
 
+- The scheduled API spec sync works again: `make generate-api` no longer merges a separate copy of the Git firewall routes, which the published spec already contains.
 - `nullify selfhosted config init` and `setup` set `advanced.backup.bucket` to `<bucket prefix>-backups`, so the scheduled backups of a new install go to a bucket of the install.
 - `nullify selfhosted uninstall` first stops the workloads of the release, which start the task Jobs, then deletes the task Jobs that still run in the Job namespace and the recipe sandbox namespace, and names them, before `helm uninstall`. The uninstall removes the NetworkPolicies that isolate these Jobs.
 - `nullify selfhosted uninstall --purge --delete-namespace` refuses a namespace that holds objects of another application of any common kind (Secrets, ConfigMaps, workloads, Services, Jobs, certificates and database clusters), not only volume claims. Objects that the release made, owns, refers to or writes while it runs (its GitHub App Secrets) do not count, and neither do the objects that Kubernetes, OpenShift and the CloudNativePG operator put in every namespace (the CA ConfigMaps, `cnpg-default-monitoring`, the `default`, `builder`, `deployer` and `pipeline` ServiceAccounts and their token Secrets).
