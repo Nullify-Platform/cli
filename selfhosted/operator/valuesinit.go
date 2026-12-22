@@ -1105,25 +1105,20 @@ func (p *prompter) ask(q question) (string, error) {
 // read returns the line of next, or ErrInterrupted when the command stops
 // before somebody types it. It then gives the terminal its echo again.
 func (p *prompter) read(next func() (string, error)) (string, error) {
-	type answer struct {
-		line string
-		err  error
-	}
 	state, stateErr := term.GetState(p.fd)
-	typed := make(chan answer, 1)
-	go func() {
-		line, err := next()
-		typed <- answer{line, err}
-	}()
-	select {
-	case a := <-typed:
-		return a.line, a.err
-	case <-p.interrupted:
+	line := make(chan string, 1)
+	err := untilDone(p.interrupted, func() error {
+		typed, err := next()
+		line <- typed
+		return err
+	})
+	if errors.Is(err, ErrInterrupted) {
 		if stateErr == nil {
 			_ = term.Restore(p.fd, state)
 		}
-		return "", ErrInterrupted
+		return "", err
 	}
+	return <-line, err
 }
 
 // askValid asks q until the answer is valid: a required question without a

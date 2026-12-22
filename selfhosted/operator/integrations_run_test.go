@@ -133,12 +133,14 @@ func TestKeepReplaced(t *testing.T) {
 		name         string
 		replaced     bool
 		secretName   string
+		liveID       string
 		wantSecret   string
 		wantRestarts int
 	}{
-		{name: "the vendor refuses the earlier secret", replaced: true, secretName: "nullify-gitlab", wantSecret: "new", wantRestarts: 1},
-		{name: "the earlier secret still works", secretName: "nullify-gitlab", wantSecret: "earlier"},
-		{name: "the release does not use the Secret", replaced: true, secretName: "nullify-other", wantSecret: "earlier"},
+		{name: "the vendor refuses the earlier secret", replaced: true, secretName: "nullify-gitlab", liveID: "app-7", wantSecret: "new", wantRestarts: 1},
+		{name: "the release uses another app", replaced: true, secretName: "nullify-gitlab", liveID: "app-9", wantSecret: "earlier"},
+		{name: "the earlier secret still works", secretName: "nullify-gitlab", liveID: "app-7", wantSecret: "earlier"},
+		{name: "the release does not use the Secret", replaced: true, secretName: "nullify-other", liveID: "app-7", wantSecret: "earlier"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -150,7 +152,7 @@ func TestKeepReplaced(t *testing.T) {
 			cmd, _ := quietCommand()
 			e := integrationEnv{computed: map[string]any{"configured": "app-7", "secret": tt.secretName}}
 			item := &integrationItem{spec: integrationSpec{name: "gitlab", configured: "configured", secretValue: "secret"}, secret: "nullify-gitlab",
-				o: &integrationOptions{replaced: tt.replaced}, data: map[string][]byte{"client-secret": []byte("new")}}
+				o: &integrationOptions{replaced: tt.replaced}, liveID: tt.liveID, data: map[string][]byte{"client-id": []byte("app-7"), "client-secret": []byte("new")}}
 
 			err := keepReplaced(t.Context(), cmd, &settings{}, testKube(), e, []*integrationItem{item})
 

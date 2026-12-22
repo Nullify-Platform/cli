@@ -166,7 +166,8 @@ func runIntegrations(cmd *cobra.Command, s *settings, run *integrationRun, items
 		if err := item.register(ctx, cmd, s, k, e, p, route); err != nil {
 			stopped = append(stopped, item.stopped(err))
 			if ctx.Err() != nil {
-				return fmt.Errorf("%w. The release did not change. The apps stay at the vendors and their keys in the Secrets: run the same command again, which reuses them", joinStopped(stopped))
+				stopped = append(stopped, keepReplaced(ctx, cmd, s, k, e, items))
+				return fmt.Errorf("%w. The upgrade did not start. The apps stay at the vendors and their keys in the Secrets: run the same command again, which reuses them", joinStopped(stopped))
 			}
 			continue
 		}
@@ -204,12 +205,12 @@ func runIntegrations(cmd *cobra.Command, s *settings, run *integrationRun, items
 
 // keepReplaced gives the release the new secret of each rotated app whose
 // vendor refuses the earlier one: the rollback of a failed upgrade brought
-// that one back.
+// that one back. It writes no secret beside the client id of another app.
 func keepReplaced(ctx context.Context, cmd *cobra.Command, s *settings, k *kube, e integrationEnv, items []*integrationItem) error {
 	ctx = context.WithoutCancel(ctx)
 	var names []string
 	for _, item := range items {
-		if !item.o.replaced || !item.live(e) {
+		if !item.o.replaced || !item.live(e) || string(item.data["client-id"]) != item.liveID {
 			continue
 		}
 		if err := patchSecret(ctx, k, item.secret, item.data); err != nil {
@@ -399,6 +400,7 @@ func takeStoredAnswers(spec integrationSpec, e integrationEnv, o *integrationOpt
 	o.clientID = storedID
 	given := *o.answer("client-id")
 	if given != "" && storedID != "" && given != storedID {
+		o.replaced, o.resumed = false, false
 		return
 	}
 	if spec.identity && stored == "" {
