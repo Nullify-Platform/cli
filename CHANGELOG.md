@@ -66,6 +66,7 @@
 ### Changed
 
 - The checks of `nullify selfhosted setup` show a Secret or key that setup makes itself with the new status `PLAN` instead of `WARN`.
+- The README and the help of `nullify agent` and `nullify agent enroll` say that agent hosts need a Nullify server that supports them, and that this support is not generally available yet.
 
 ### Fixed
 

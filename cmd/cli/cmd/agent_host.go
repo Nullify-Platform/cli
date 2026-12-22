@@ -29,7 +29,8 @@ func addAgentHostCommands(root *cobra.Command) {
 		Short: "Enrol this machine as an agent host",
 		Long: "Enrol this machine so the Nullify daemon links it to Nullify. On a laptop, enrolment uses your login and only you " +
 			"may drive its sessions remotely. On a server, pass --code with an enrolment code from Settings > Agent hosts; " +
-			"server operators then drive it. The host token is stored in ~/.nullify/agent/host.json (mode 0600).",
+			"server operators then drive it. The host token is stored in ~/.nullify/agent/host.json (mode 0600).\n\n" +
+			agentHostServerRequirement,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runAgentEnroll(cmd, code, label, makeDefault)
