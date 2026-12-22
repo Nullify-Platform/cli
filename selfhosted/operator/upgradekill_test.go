@@ -26,7 +26,7 @@ import (
 const clusterTool = `#!/usr/bin/env bash
 cd "$FAKE_DIR" || exit 1
 call="${0##*/} $*"
-if [[ -e dead ]]; then cat dead >&2; exit 1; fi
+if dead="$(cat dead 2>/dev/null)"; then printf '%s\n' "$dead" >&2; exit 1; fi
 printf '%s\n' "$call" >>calls.log
 IFS= read -r -d '' input
 if [[ -n "$input" ]]; then printf '%s\n---\n' "$input" >>stdin.all; fi
@@ -34,7 +34,7 @@ event() {
   printf '%s\n' "$*" >>events
   events=0
   while read -r _; do events=$((events + 1)); done <events
-  if (( events == $(<kill) )); then if [[ -s death ]]; then cp death dead; cat death >&2; else echo 'error: the answer was lost' >&2; fi; exit 1; fi
+  if (( events == $(<kill) )); then if [[ -s death ]]; then cp death dead.new; mv dead.new dead; cat death >&2; else echo 'error: the answer was lost' >&2; fi; exit 1; fi
 }
 show() { printf '%s' "$(<"$1")"; }
 refuse() { echo "error: $1" >&2; exit 1; }
