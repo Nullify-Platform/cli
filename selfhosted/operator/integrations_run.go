@@ -137,6 +137,9 @@ func runIntegrations(cmd *cobra.Command, s *settings, run *integrationRun, items
 	}
 	run.client = s.opts.vendorClient(e.values.Advanced.Trust.CABundle)
 	p := newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr())
+	if p != nil {
+		p.interrupted = ctx.Done()
+	}
 	route, err := runWebhookRoute(cmd, run, p, &e, items)
 	if err != nil {
 		return err
@@ -162,6 +165,9 @@ func runIntegrations(cmd *cobra.Command, s *settings, run *integrationRun, items
 		printIntegrationPlan(cmd.OutOrStdout(), item.spec, item.preview(route))
 		if err := item.register(ctx, cmd, s, k, e, p, route); err != nil {
 			stopped = append(stopped, item.stopped(err))
+			if ctx.Err() != nil {
+				return fmt.Errorf("%w. The release did not change. The apps stay at the vendors and their keys in the Secrets: run the same command again, which reuses them", joinStopped(stopped))
+			}
 			continue
 		}
 		ready = append(ready, item)
@@ -183,6 +189,11 @@ func runIntegrations(cmd *cobra.Command, s *settings, run *integrationRun, items
 		}
 		if upgradeErr != nil {
 			stopped = append(stopped, upgradeErr)
+		}
+		if slices.ContainsFunc(ready, func(item *integrationItem) bool { return item.o.resumed && item.live(e) }) {
+			if err := restartDeployments(ctx, k, cmd.ErrOrStderr(), s.timeoutValue()); err != nil {
+				return joinStopped(append(stopped, err))
+			}
 		}
 		if err := finishIntegrations(ctx, cmd, k, ready); err != nil {
 			stopped = append(stopped, err)
@@ -216,12 +227,21 @@ func keepReplaced(ctx context.Context, cmd *cobra.Command, s *settings, k *kube,
 // joinStopped is the error of the integrations that did not finish. When
 // every one waits for a person, the error is one personNeeded with the flags
 // of all of them. Beside a failure, the steps for a person are only text, so
-// that the exit code is the one of the failure.
+// that the exit code is the one of the failure. An upgrade that needs an
+// action has its own exit code only when nothing else stopped.
 func joinStopped(stopped []error) error {
 	var texts, flags []string
 	var failed []error
+	stopped = slices.DeleteFunc(slices.Clone(stopped), func(err error) bool { return err == nil })
+	if len(stopped) == 1 {
+		return stopped[0]
+	}
 	for _, err := range stopped {
 		var person *personNeeded
+		if needsAction(err) {
+			texts = append(texts, err.Error())
+			continue
+		}
 		if !errors.As(err, &person) {
 			failed = append(failed, err)
 			continue
@@ -281,9 +301,11 @@ func (item *integrationItem) prepare(ctx context.Context, k *kube, e integration
 		return err
 	}
 	item.stored, item.liveID = data, firstNonEmpty(e.value(item.spec.clientIDPath()), string(data["client-id"]))
-	if o.existing, o.rotated, err = unusedKeys(item.spec, data); err != nil {
+	unused, err := unusedKeys(item.spec, data, o.rotate)
+	if err != nil {
 		return fmt.Errorf("read Secret %s: %w", item.secret, err)
 	}
+	o.existing, o.rotated, o.replaced, o.resumed = unused.keys, unused.rotated, unused.replaced, unused.replaced
 	takeStoredAnswers(item.spec, e, o)
 	if item.plan, err = item.spec.plan(e, o); err != nil {
 		return err
@@ -308,8 +330,18 @@ func (item *integrationItem) prepare(ctx context.Context, k *kube, e integration
 // so that a sign-in provider does not take the answers of another one.
 const integrationKey = "integration"
 
-// rotatedKey marks the unused keys that a run with --rotate made.
-const rotatedKey = "rotated"
+// rotatedKey marks the unused keys that a run with --rotate made, and
+// replacedKey those whose earlier secret the vendor refuses.
+const (
+	rotatedKey  = "rotated"
+	replacedKey = "replaced"
+)
+
+// storedKeys are the keys that a run starts with.
+type storedKeys struct {
+	keys              map[string][]byte
+	rotated, replaced bool
+}
 
 // unusedKey is the key of the Secret that holds, as one JSON object, what a
 // run got for the integration until the release uses it. The keys of one app
@@ -318,27 +350,33 @@ const rotatedKey = "rotated"
 func (spec integrationSpec) unusedKey() string { return "next-" + spec.name }
 
 // unusedKeys returns the keys that an earlier run left for the release, else
-// the keys that the release uses, and whether the earlier run made them with
-// --rotate.
-func unusedKeys(spec integrationSpec, data map[string][]byte) (map[string][]byte, bool, error) {
+// the keys that the release uses. A run without --rotate does not take a
+// rotation that stopped before every new secret was there.
+func unusedKeys(spec integrationSpec, data map[string][]byte, rotate bool) (storedKeys, error) {
 	raw := data[spec.unusedKey()]
 	if len(raw) == 0 {
-		return data, false, nil
+		return storedKeys{keys: data}, nil
 	}
 	var text map[string]string
 	if err := json.Unmarshal(raw, &text); err != nil {
-		return nil, false, fmt.Errorf("%w: the key %s is not the JSON object of an earlier run. Remove this key", ErrInvalidOption, spec.unusedKey())
+		return storedKeys{}, fmt.Errorf("%w: the key %s is not the JSON object of an earlier run. Remove this key", ErrInvalidOption, spec.unusedKey())
 	}
 	if len(text) == 0 {
-		return data, false, nil
+		return storedKeys{keys: data}, nil
 	}
 	keys := map[string][]byte{}
 	for key, value := range text {
 		keys[key] = []byte(value)
 	}
 	_, rotated := keys[rotatedKey]
+	_, replaced := keys[replacedKey]
 	delete(keys, rotatedKey)
-	return keys, rotated, nil
+	delete(keys, replacedKey)
+	incomplete := slices.ContainsFunc(spec.inputs, func(in integrationInput) bool { return in.secretKey != "" && !in.optional && len(keys[in.secretKey]) == 0 })
+	if rotated && !rotate && incomplete {
+		return storedKeys{keys: data}, nil
+	}
+	return storedKeys{keys: keys, rotated: rotated, replaced: replaced}, nil
 }
 
 // appIDKeys are the keys of the Secret with the ids of the app at the
@@ -443,7 +481,7 @@ func (item *integrationItem) register(ctx context.Context, cmd *cobra.Command, s
 			return fmt.Errorf("%w. The command registered nothing at the vendor", err)
 		}
 		if err := item.plan.create(ctx, cmd, o); err != nil {
-			return errors.Join(err, item.keepMade(ctx, k))
+			return joinStopped([]error{err, item.keepMade(ctx, k)})
 		}
 	case !complete && item.plan.open != "" && p != nil && !o.noBrowser:
 		if err := githubOpenBrowser(item.plan.open); err != nil {
@@ -456,7 +494,7 @@ func (item *integrationItem) register(ctx context.Context, cmd *cobra.Command, s
 			o.created = ""
 			err = fmt.Errorf("%w. The keys of %s are not in the cluster, and the vendor does not show them again: delete it at the vendor, then run the same command again", err, created)
 		}
-		return errors.Join(askErr, err)
+		return joinStopped([]error{askErr, err})
 	}
 	if askErr != nil {
 		return askErr
@@ -531,6 +569,9 @@ func (item *integrationItem) keep(ctx context.Context, k *kube, data map[string]
 	}
 	if item.o.rotate {
 		text[rotatedKey] = "true"
+	}
+	if item.o.replaced {
+		text[replacedKey] = "true"
 	}
 	unused, err := json.Marshal(text)
 	if err != nil {

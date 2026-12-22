@@ -184,8 +184,9 @@ type integrationOptions struct {
 	// with --rotate and that the release does not use yet.
 	rotated bool
 	// replaced is true when the vendor made a new secret and refuses the
-	// earlier one from then on.
-	replaced bool
+	// earlier one from then on. resumed is true when an earlier run did that,
+	// so that the Deployments possibly still have the earlier secret.
+	replaced, resumed bool
 	// created names the app that create registered or reused, for the error
 	// of a later step; rotation says how to rotate a client secret that
 	// expires.

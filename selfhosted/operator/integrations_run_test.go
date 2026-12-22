@@ -1,8 +1,10 @@
 package operator
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -102,26 +104,26 @@ func TestUnusedKeys(t *testing.T) {
 		return map[string][]byte{"client-id": []byte("lin-1"), "client-secret": []byte("cs"), "next-linear": []byte(unused)}
 	}
 	tests := []struct {
-		name        string
-		data        map[string][]byte
-		want        map[string][]byte
-		wantRotated bool
-		wantErr     error
+		name    string
+		data    map[string][]byte
+		rotate  bool
+		want    storedKeys
+		wantErr error
 	}{
-		{name: "the keys of the release", data: live, want: live},
-		{name: "an empty record of the write check", data: with("{}"), want: with("{}")},
-		{name: "the keys of another app are not mixed with those of the release", data: with(`{"client-id":"lin-2"}`), want: map[string][]byte{"client-id": []byte("lin-2")}},
-		{name: "an interrupted rotation", data: with(`{"client-id":"lin-1","client-secret":"new","rotated":"true"}`),
-			want: map[string][]byte{"client-id": []byte("lin-1"), "client-secret": []byte("new")}, wantRotated: true},
+		{name: "the keys of the release", data: live, want: storedKeys{keys: live}},
+		{name: "an empty record of the write check", data: with("{}"), want: storedKeys{keys: with("{}")}},
+		{name: "the keys of another app are not mixed with those of the release", data: with(`{"client-id":"lin-2"}`), want: storedKeys{keys: map[string][]byte{"client-id": []byte("lin-2")}}},
+		{name: "an interrupted rotation", data: with(`{"client-id":"lin-1","client-secret":"new","rotated":"true","replaced":"true"}`), rotate: true,
+			want: storedKeys{keys: map[string][]byte{"client-id": []byte("lin-1"), "client-secret": []byte("new")}, rotated: true, replaced: true}},
+		{name: "a rotation that somebody gave up does not hide the keys of the release", data: with(`{"client-id":"lin-1","rotated":"true"}`), want: storedKeys{keys: with(`{"client-id":"lin-1","rotated":"true"}`)}},
 		{name: "a key that somebody changed", data: with("cs"), wantErr: ErrInvalidOption},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, rotated, err := unusedKeys(linear, tt.data)
+			got, err := unusedKeys(linear, tt.data, tt.rotate)
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.want, got)
-			require.Equal(t, tt.wantRotated, rotated)
 		})
 	}
 }
@@ -160,6 +162,18 @@ func TestKeepReplaced(t *testing.T) {
 	}
 }
 
+func TestPrompterStopsAtAnInterrupt(t *testing.T) {
+	in, typed := io.Pipe()
+	t.Cleanup(func() { _ = typed.Close() })
+	interrupted := make(chan struct{})
+	close(interrupted)
+	p := &prompter{reader: bufio.NewReader(in), out: io.Discard, fd: -1, interrupted: interrupted}
+
+	_, err := p.askValid(question{flag: "client-id", prompt: "Client id"})
+
+	require.ErrorIs(t, err, ErrInterrupted)
+}
+
 func TestJoinStopped(t *testing.T) {
 	slack := &personNeeded{text: "Slack: open the page", flags: "--slack-client-id <client-id>"}
 	teams := &personNeeded{text: "Teams: sign in"}
@@ -176,7 +190,10 @@ func TestJoinStopped(t *testing.T) {
 		{name: "people are needed twice", stopped: []error{slack, teams}, wantErr: ErrPersonNeeded, wantCoded: true,
 			wantText: []string{"Slack: open the page\nTeams: sign in", "add: --slack-client-id <client-id>"}},
 		{name: "a failure is a failure, also beside a person", stopped: []error{slack, failed}, wantErr: ErrInvalidOption, wantText: []string{"gitlab: ", "Slack: open the page", "--slack-client-id <client-id>"}},
-		{name: "an upgrade that needs an action", stopped: []error{action, teams}, wantErr: action.err, wantCoded: true, wantText: []string{"Teams: sign in"}},
+		{name: "an upgrade that needs an action", stopped: []error{action}, wantErr: action, wantCoded: true},
+		{name: "a person is needed after an upgrade that needs an action", stopped: []error{action, teams}, wantErr: ErrPersonNeeded, wantCoded: true, wantText: []string{"the release serves", "Teams: sign in"}},
+		{name: "a failure after an upgrade that needs an action", stopped: []error{action, failed}, wantErr: ErrInvalidOption, wantText: []string{"the release serves"}},
+		{name: "no error is not a failure", stopped: []error{nil, teams}, wantErr: ErrPersonNeeded, wantCoded: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -1060,6 +1060,8 @@ type prompter struct {
 	reader *bufio.Reader
 	out    io.Writer
 	fd     int
+	// interrupted ends the wait for an answer. A nil channel never does.
+	interrupted <-chan struct{}
 }
 
 func newPrompter(in io.Reader, out io.Writer) *prompter {
@@ -1080,14 +1082,17 @@ func (p *prompter) ask(q question) (string, error) {
 	}
 	_, _ = fmt.Fprintf(p.out, "%s: ", prompt)
 	if q.secret {
-		line, err := term.ReadPassword(p.fd)
+		line, err := p.read(func() (string, error) {
+			password, err := term.ReadPassword(p.fd)
+			return string(password), err
+		})
 		_, _ = fmt.Fprintln(p.out)
 		if err != nil {
 			return "", fmt.Errorf("read answer: %w", err)
 		}
-		return strings.TrimSpace(string(line)), nil
+		return strings.TrimSpace(line), nil
 	}
-	line, err := p.reader.ReadString('\n')
+	line, err := p.read(func() (string, error) { return p.reader.ReadString('\n') })
 	if errors.Is(err, io.EOF) && line == "" {
 		return "", fmt.Errorf("read answer of --%s: %w: the input ended", q.flag, ErrInvalidOption)
 	}
@@ -1095,6 +1100,30 @@ func (p *prompter) ask(q question) (string, error) {
 		return "", fmt.Errorf("read answer: %w", err)
 	}
 	return strings.TrimSpace(line), nil
+}
+
+// read returns the line of next, or ErrInterrupted when the command stops
+// before somebody types it. It then gives the terminal its echo again.
+func (p *prompter) read(next func() (string, error)) (string, error) {
+	type answer struct {
+		line string
+		err  error
+	}
+	state, stateErr := term.GetState(p.fd)
+	typed := make(chan answer, 1)
+	go func() {
+		line, err := next()
+		typed <- answer{line, err}
+	}()
+	select {
+	case a := <-typed:
+		return a.line, a.err
+	case <-p.interrupted:
+		if stateErr == nil {
+			_ = term.Restore(p.fd, state)
+		}
+		return "", ErrInterrupted
+	}
 }
 
 // askValid asks q until the answer is valid: a required question without a
