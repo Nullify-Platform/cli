@@ -837,7 +837,7 @@ func resumableJournal(ctx context.Context, k *kube, operation string) (*journal,
 	case j == nil || j.State == journalDone:
 		return nil, fmt.Errorf("%w: release %s has no unfinished maintenance journal", ErrNoJournal, k.release)
 	case j.State == journalAborted:
-		return nil, fmt.Errorf("%w: the %s of release %s stopped before it changed the release, and the workloads started again; run it again without --resume", ErrNoJournal, j.Operation, k.release)
+		return nil, fmt.Errorf("%w: the %s of release %s stopped before it changed the release, so there is nothing to resume. Its workloads can still be stopped: run nullify selfhosted maintenance off --apply, which starts them, then run the %s again without --resume", ErrNoJournal, j.Operation, k.release, j.Operation)
 	case j.State == journalForced:
 		return nil, fmt.Errorf("%w: nullify selfhosted maintenance off --force ended the %s of release %s, and the workloads run on the current helm revision; run it again without --resume", ErrNoJournal, j.Operation, k.release)
 	case j.Operation != operation:

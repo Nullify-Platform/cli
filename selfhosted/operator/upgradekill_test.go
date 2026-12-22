@@ -3,6 +3,7 @@ package operator
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -56,7 +57,7 @@ case "$call" in
   *" patch deployment/nullify-api "*'"replicas":0'*) echo stopped >workloads; event stop; exit ;;
   *" patch deployment/nullify-api "*) echo running >workloads; event start; exit ;;
   *" rollout status "*) event wait; exit ;;
-  *"pg-tool dump"*) event backup; printf 'dump %s' "$events"; exit ;;
+  *"pg-tool dump"*) event "backup $(<workloads)"; printf 'dump %s' "$events"; exit ;;
   *"--single-transaction"*) if [[ "$input" == 'dump '* ]]; then event "restore ${input#dump }"; exit; fi ;;
   "helm "*" status "*) printf '{"version":%s,"info":{"status":"deployed","last_deployed":"%s"}}' "$revision" "$revision"; exit ;;
   "helm "*" history "*) printf '[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":%s,"status":"failed","chart":"nullify-1.3.0"}]' "$revision"; exit ;;
@@ -186,18 +187,35 @@ func (c *upgradeCluster) unlock(t *testing.T) {
 	require.NoError(t, maintenanceUnlock(t.Context(), testKube(), strings.NewReader(""), true, true, testConfirmation))
 }
 
-// oldRestores returns the restores of events that used a backup from before a
-// start of the workloads, so the restore deleted what they wrote.
+// oldRestores returns the restores of events that deleted what the workloads
+// wrote: they ran while the backup was made, or started after it.
 func oldRestores(events []string) []string {
 	var old []string
 	for i, event := range events {
 		taken, found := strings.CutPrefix(event, "restore ")
 		n, _ := strconv.Atoi(taken)
-		if found && slices.Contains(events[n:i], "start") {
-			old = append(old, fmt.Sprintf("%s after %v", event, events[n:i]))
+		if found && (events[n-1] != "backup stopped" || slices.Contains(events[n:i], "start")) {
+			old = append(old, fmt.Sprintf("%s after %v", event, events[n-1:i]))
 		}
 	}
 	return old
+}
+
+func TestOldRestores(t *testing.T) {
+	tests := []struct {
+		name   string
+		events []string
+		want   []string
+	}{
+		{name: "the backup of stopped workloads", events: []string{"start", "stop", "backup stopped", "helm", "restore 3", "start"}},
+		{name: "a start after the backup", events: []string{"stop", "backup stopped", "start", "stop", "restore 2"}, want: []string{"restore 2 after [backup stopped start stop]"}},
+		{name: "a backup of workloads that run", events: []string{"start", "backup running", "restore 2"}, want: []string{"restore 2 after [backup running]"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, oldRestores(tt.events))
+		})
+	}
 }
 
 // upgradeKill is a first run of an upgrade that is killed after event kill of
@@ -249,9 +267,12 @@ func killsOf(run upgradeKill, events []string, from int) []upgradeKill {
 }
 
 // TestNoResumeRestoresOverNewerData kills an upgrade after each change that it
-// makes to the cluster, also in its cleanup. A resume that runs helm
-// upgrade fails there, which starts an automatic restore. No restore can use a backup that is older
-// than the last start of the workloads.
+// makes to the cluster, also in its cleanup. No restore can use a backup that is
+// older than the last start of the workloads, or that was made while they ran.
+//
+// A plain resume proves a refusal: while the journal says that the killed run
+// is running, the resume changes nothing. After maintenance unlock the resume
+// goes on: it fails in helm upgrade, which starts an automatic restore.
 func TestNoResumeRestoresOverNewerData(t *testing.T) {
 	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
 	fixture, _ := backupFixture(t)
@@ -266,7 +287,7 @@ func TestNoResumeRestoresOverNewerData(t *testing.T) {
 			c.unlock(t)
 		}},
 	}
-	restores := 0
+	restores := map[string]int{}
 	for _, first := range upgradeKills(t, chart, recipient) {
 		for _, next := range followUps {
 			t.Run(first.name+"/"+next.name, func(t *testing.T) {
@@ -275,15 +296,54 @@ func TestNoResumeRestoresOverNewerData(t *testing.T) {
 				_, _ = c.upgrade(t, first.helm, first.stopAt, false)
 
 				next.start(c, t)
+				before, running := c.events(t), c.journal(t) != nil && c.journal(t).State == journalRunning
 				_, err := c.upgrade(t, helmFails, "", true)
 
 				events := c.events(t)
+				resumed := events[len(before):]
 				require.Empty(t, oldRestores(events), "%v: %v", events, err)
-				restores += strings.Count(strings.Join(events, "\n"), "restore ")
+				refused := errors.Is(err, ErrMaintenanceLocked) || errors.Is(err, ErrNoJournal)
+				require.True(t, refused || !running, "a resume of a run that the journal shows as running: %v: %v", resumed, err)
+				require.True(t, !refused || len(resumed) == 0, "a refused resume changes nothing: %v: %v", resumed, err)
+				restores[next.name] += strings.Count(strings.Join(resumed, "\n"), "restore ")
 			})
 		}
 	}
-	require.Positive(t, restores, "the runs restore a backup")
+	require.Positive(t, restores["unlock and resume"], "a resume after the unlock restores its backup")
+}
+
+// TestResumeOfAnUpgradeThatClosedItsJournal kills the cleanup of an upgrade
+// before and after it starts the workloads. The journal is closed in both.
+func TestResumeOfAnUpgradeThatClosedItsJournal(t *testing.T) {
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	tests := []struct {
+		name          string
+		killAfter     string
+		wantWorkloads string
+	}{
+		{name: "the workloads are still stopped", killAfter: "journal aborted", wantWorkloads: "stopped"},
+		{name: "the workloads started", killAfter: "start", wantWorkloads: "running"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+			_, err := c.upgrade(t, helmWorks, stepSecrets, false)
+			require.ErrorIs(t, err, ErrInterrupted)
+			kill := slices.Index(c.events(t), tt.killAfter) + 1
+			c = newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+			c.set(t, "kill", strconv.Itoa(kill))
+			_, err = c.upgrade(t, helmWorks, stepSecrets, false)
+			require.Error(t, err)
+			c.revive(t)
+
+			_, err = c.upgrade(t, helmWorks, "", true)
+
+			require.ErrorIs(t, err, ErrNoJournal)
+			require.ErrorContains(t, err, "Its workloads can still be stopped: run nullify selfhosted maintenance off --apply, which starts them, then run the upgrade again without --resume")
+			require.Equal(t, tt.wantWorkloads, strings.TrimSpace(string(mustRead(t, filepath.Join(c.dir, "workloads")))))
+		})
+	}
 }
 
 // TestResumeBeforeHelmTakesItsOwnBackup resumes an upgrade that was killed after
@@ -299,7 +359,7 @@ func TestResumeBeforeHelmTakesItsOwnBackup(t *testing.T) {
 		wantEvents []string
 	}{
 		{name: "the resume uses a new backup", wantState: journalDone,
-			wantEvents: []string{"stop", "backup", "journal backup done", "journal secrets done", "journal upgrade started", "helm", "start"}},
+			wantEvents: []string{"stop", "backup stopped", "journal backup done", "journal secrets done", "journal upgrade started", "helm", "start"}},
 		{name: "the new backup fails", broken: "pg-tool dump", wantErr: ErrCommand, wantState: journalAborted,
 			wantEvents: []string{"stop", "journal quiesce done", "journal backup failed", "journal aborted", "start", "wait", "unlock"}},
 	}

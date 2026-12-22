@@ -551,7 +551,7 @@ func TestUpgradeFailureBeforeHelmUpgradeResumesTheWorkloads(t *testing.T) {
 	o.resume, o.to = true, ""
 	err = runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, src)
 	require.ErrorIs(t, err, ErrNoJournal)
-	require.ErrorContains(t, err, "run it again without --resume")
+	require.ErrorContains(t, err, "nullify selfhosted maintenance off --apply, which starts them, then run the upgrade again without --resume")
 	require.Len(t, loggedCalls(t, calls), 3)
 }
 
