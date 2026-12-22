@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -36,7 +37,6 @@ const (
 
 var (
 	githubInstallPollInterval    = 2 * time.Second
-	githubInstallWaitTimeout     = 10 * time.Minute
 	githubManifestHandoffTimeout = 10 * time.Minute
 	githubOpenBrowser            = openBrowserURL
 )
@@ -131,6 +131,8 @@ type githubCreateOptions struct {
 	listen        string
 	noBrowser     bool
 	code          string
+	pageFile      string
+	waitBrowser   time.Duration
 	replace       bool
 	waitInstall   bool
 	apply         bool
@@ -141,7 +143,7 @@ func githubCommand(s *settings) *cobra.Command {
 		Use:   "github",
 		Short: "Create and verify the private GitHub App for a self-hosted install",
 	}
-	cmd.AddCommand(githubCreateCommand(s), githubVerifyCommand(s))
+	cmd.AddCommand(githubCreateCommand(s), githubVerifyCommand(s), githubRepairCommand(s))
 	return cmd
 }
 
@@ -150,6 +152,7 @@ func githubCreateCommand(s *settings) *cobra.Command {
 		name:        "Nullify",
 		listen:      "127.0.0.1:0",
 		waitInstall: true,
+		pageFile:    "nullify-github-app.html",
 	}
 	cmd := &cobra.Command{
 		Use:   "create",
@@ -157,10 +160,16 @@ func githubCreateCommand(s *settings) *cobra.Command {
 		Long: "create builds a private GitHub App manifest, opens a local loopback handoff page to register the\n" +
 			"App on GitHub.com or GitHub Enterprise Server, converts the callback code into App credentials,\n" +
 			"and writes the canonical keys into the Kubernetes Secret (and Dex connector Secret when\n" +
-			"--identity-mode=dex). Without --apply it prints a preview and changes nothing.",
+			"--identity-mode=dex). Without --apply it prints a preview and changes nothing.\n\n" +
+			"A person must confirm the App on GitHub and then install it. The browser can be on another machine: the\n" +
+			"command writes a page (--page-file) to open there. After the person confirms, the browser goes to an address\n" +
+			"on 127.0.0.1 that does not load; run the same command with --code and that address. Without a terminal the\n" +
+			"command does not wait: it ends with exit code 5 and the next command. A second run continues with the App\n" +
+			"whose keys are in the Secret.",
 		Example: "  nullify selfhosted github create --org acme --domain nullify.acme.example --webhook-host hooks.acme.example\n" +
 			"  nullify selfhosted github create --org acme -f values.yaml --values-output values.yaml --apply --kube-context prod\n" +
-			"  nullify selfhosted github create --org acme -f values.yaml --no-browser --apply --kube-context prod",
+			"  nullify selfhosted github create --org acme -f values.yaml --no-browser --apply --kube-context prod\n" +
+			"  nullify selfhosted github create --org acme -f values.yaml --code file:callback-url.txt --apply --kube-context prod",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := interruptible(cmd.Context())
@@ -182,10 +191,12 @@ func githubCreateCommand(s *settings) *cobra.Command {
 	f.StringVar(&o.scmCAFile, "scm-ca-file", "", "extra PEM CA bundle for GitHub Enterprise Server")
 	f.StringVar(&o.valuesOutput, "values-output", "", "YAML values file to update with non-secret github: settings")
 	f.StringVar(&o.listen, "listen", o.listen, "local loopback listen address for the manifest callback server")
-	f.BoolVar(&o.noBrowser, "no-browser", false, "print the local start URL instead of opening a browser; also accepts a pasted callback URL or code on stdin")
-	f.StringVar(&o.code, "code", "", "manifest conversion code (or callback URL containing ?code=...) for headless/SSH registration")
+	f.BoolVar(&o.noBrowser, "no-browser", false, "print the local start URL instead of opening a browser; also accepts a pasted callback URL on stdin")
+	f.StringVar(&o.code, "code", "", "the address that the browser shows after a person confirmed the App, as file:<path> or env:<variable>: it works once, for one hour")
+	f.StringVar(&o.pageFile, "page-file", o.pageFile, "HTML page to write, which a person opens on any machine to confirm the App")
+	f.DurationVar(&o.waitBrowser, "wait-browser", 0, "how long to wait for the person in the browser (default 10m on a terminal; without one the command writes --page-file and ends with the next command)")
 	f.BoolVar(&o.replace, "replace", false, "allow overwriting an existing private-key in --secret-name")
-	f.BoolVar(&o.waitInstall, "wait-install", o.waitInstall, "wait for the GitHub App to be installed on the owner account after creation")
+	f.BoolVar(&o.waitInstall, "wait-install", o.waitInstall, "wait for the installation of the GitHub App on the owner account, for as long as --wait-browser")
 	f.BoolVar(&o.apply, "apply", false, "create the GitHub App and write the Kubernetes Secrets")
 	return cmd
 }
@@ -343,6 +354,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 
 	var secretExists *bool
 	var existingPrivateKey bool
+	var existing *githubManifestConversion
 	if k != nil {
 		_, data, found, err := readSecret(ctx, k, resolved.secretName)
 		if err != nil {
@@ -352,6 +364,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 		} else {
 			secretExists = &found
 			existingPrivateKey = found && len(bytes.TrimSpace(data["private-key"])) > 0
+			existing = githubAppOfSecret(data)
 		}
 	}
 
@@ -384,7 +397,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 		})
 	}
 
-	if existingPrivateKey && !o.replace {
+	if existingPrivateKey && !o.replace && (existing == nil || o.code != "") {
 		return fmt.Errorf("%w: Secret %s already has a private-key; pass --replace to overwrite it", ErrInvalidOption, resolved.secretName)
 	}
 
@@ -393,12 +406,23 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 		return err
 	}
 
-	conv, err := registerGitHubApp(ctx, cmd, client, resolved, o.listen, o.noBrowser, o.code)
-	if err != nil {
-		return err
-	}
-	if err := upsertSecret(ctx, k, resolved.secretName, githubAppSecretData(conv), true, o.replace); err != nil {
-		return err
+	handoff := githubHandoff{listen: o.listen, noBrowser: o.noBrowser, code: o.code, pageFile: o.pageFile, wait: browserWait(o.waitBrowser, cmd.InOrStdin())}
+	conv := existing
+	if conv == nil || o.replace {
+		if conv, err = registerGitHubApp(ctx, cmd, client, resolved, handoff); err != nil {
+			return err
+		}
+		if err := upsertSecret(ctx, k, resolved.secretName, githubAppSecretData(conv), true, o.replace); err != nil {
+			return err
+		}
+		if err := setGitHubWebhook(ctx, client, resolved.baseURL, conv, resolved.webhookOrigin()+githubWebhookPath); err != nil {
+			return fmt.Errorf("GitHub App %s exists and its keys are saved, but its webhook is not set: %w. Run nullify selfhosted github repair --apply", conv.Slug, err)
+		}
+	} else {
+		if err := validateManifestConversion(conv, resolved.org); err != nil {
+			return fmt.Errorf("the App of Secret %s: %w. Pass --replace to make another App", resolved.secretName, err)
+		}
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Secret %s holds GitHub App %s (id %d): the command continues with it. --replace makes another App.\n", resolved.secretName, conv.Slug, conv.ID)
 	}
 	if resolved.identityMode == "dex" {
 		dexData := map[string][]byte{
@@ -421,9 +445,12 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 	summary.SecretExists = &existsNow
 
 	if o.waitInstall {
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Install the private GitHub App on %s: %s\nWaiting for installation...\n", conv.Owner.Login, installURL)
-		instID, err := waitForGitHubInstallation(ctx, client, resolved.baseURL, conv)
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Install the private GitHub App on %s: %s\nWaiting for the installation (up to %s)...\n", conv.Owner.Login, installURL, handoff.wait)
+		instID, err := waitForGitHubInstallation(ctx, client, resolved.baseURL, conv, handoff.wait)
 		if err != nil {
+			if sink, ok := jsonOutput(cmd); ok {
+				sink.data, sink.hasData = summary, true
+			}
 			return err
 		}
 		if instID > 0 {
@@ -461,18 +488,68 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 	})
 }
 
+// githubHandoff is how a person confirms the App in a browser.
+type githubHandoff struct {
+	listen    string
+	noBrowser bool
+	// code is the conversion code, or the callback URL, of an App that a
+	// person confirmed already.
+	code string
+	// pageFile is the page that a person can open on another machine.
+	pageFile string
+	// wait is how long to wait for the person. Zero does not wait.
+	wait time.Duration
+}
+
+// browserWait returns how long to wait for a person: given, else ten minutes
+// when somebody is at the terminal.
+func browserWait(given time.Duration, in io.Reader) time.Duration {
+	if given > 0 || noTerminal(in) {
+		return given
+	}
+	return githubManifestHandoffTimeout
+}
+
+// personNeeded stops a command that a person must continue. It has the next
+// command.
+type personNeeded struct {
+	text string
+	// flags are the flags to add to the same command.
+	flags string
+}
+
+func (e *personNeeded) Error() string { return ErrPersonNeeded.Error() + ": " + e.text }
+
+func (e *personNeeded) Unwrap() error { return ErrPersonNeeded }
+
+// githubAppOfSecret returns the App whose keys and ids a Secret of github
+// create holds, or nil.
+func githubAppOfSecret(data map[string][]byte) *githubManifestConversion {
+	id, err := strconv.ParseInt(strings.TrimSpace(string(data["app-id"])), 10, 64)
+	owner, ownerErr := strconv.ParseInt(strings.TrimSpace(string(data["owner-id"])), 10, 64)
+	if err != nil || ownerErr != nil {
+		return nil
+	}
+	conv := &githubManifestConversion{ID: id, Slug: string(data["app-slug"]), ClientID: string(data["client-id"]),
+		ClientSecret: string(data["client-secret"]), WebhookSecret: string(data["webhook-secret"]), PEM: string(data["private-key"])}
+	conv.Owner.ID, conv.Owner.Login, conv.Owner.Type = owner, string(data["owner-login"]), string(data["owner-type"])
+	return conv
+}
+
 // registerGitHubApp registers a private GitHub App through the manifest flow
-// and returns its credentials. code is a conversion code (or callback URL)
-// that the operator gives for a registration without the local handoff, or
-// "" for the browser handoff.
-func registerGitHubApp(ctx context.Context, cmd *cobra.Command, client *http.Client, cfg resolvedGitHubCreate, listen string, noBrowser bool, code string) (*githubManifestConversion, error) {
-	code = strings.TrimSpace(code)
+// and returns its credentials. The code comes from the browser on this
+// machine, or from a person who confirmed the App on another one.
+func registerGitHubApp(ctx context.Context, cmd *cobra.Command, client *http.Client, cfg resolvedGitHubCreate, handoff githubHandoff) (*githubManifestConversion, error) {
+	code := strings.TrimSpace(handoff.code)
 	var err error
 	if code != "" {
-		if code, _, err = parseManifestCodeInput(code); err != nil {
+		if code, err = secretFlagValue("code", code); err != nil {
 			return nil, err
 		}
-	} else if code, err = runManifestHandoff(ctx, cmd, cfg, listen, noBrowser); err != nil {
+		if code, err = checkedManifestCode(code, handoff.pageFile); err != nil {
+			return nil, err
+		}
+	} else if code, err = runManifestHandoff(ctx, cmd, cfg, handoff); err != nil {
 		return nil, err
 	}
 
@@ -483,7 +560,48 @@ func registerGitHubApp(ctx context.Context, cmd *cobra.Command, client *http.Cli
 	if err := validateManifestConversion(conv, cfg.org); err != nil {
 		return nil, err
 	}
+	_ = os.Remove(handoff.pageFile)
 	return conv, nil
+}
+
+// manifestPageState finds the state in the page that github create wrote.
+var manifestPageState = regexp.MustCompile(`[?&;]state=([0-9a-f]{64})"`)
+
+// handoffState returns the state of an earlier page at path, or "".
+func handoffState(path string) string {
+	page, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	match := manifestPageState.FindSubmatch(page)
+	if match == nil {
+		return ""
+	}
+	return string(match[1])
+}
+
+// checkedManifestCode returns the code of a callback address whose state is
+// the state of the page that this machine wrote. Without that check, an
+// address of somebody else could give the install the App of that person.
+func checkedManifestCode(address, pageFile string) (string, error) {
+	code, state, err := parseManifestCodeInput(address)
+	if err != nil {
+		return "", err
+	}
+	want := handoffState(pageFile)
+	switch {
+	case want == "":
+		return "", fmt.Errorf("%w: %s, the page of this App, is not here, so --code cannot be checked. Run the command without --code first, or give --page-file. Nothing changed", ErrInvalidOption, pageFile)
+	case state == "":
+		return "", fmt.Errorf("%w: --code needs the whole address of the browser, with code and state, not the code alone. Nothing changed", ErrInvalidOption)
+	case !sameState(state, want):
+		return "", fmt.Errorf("%w: the address of --code does not belong to the page %s: its state differs. Nothing changed", ErrInvalidOption, pageFile)
+	}
+	return code, nil
+}
+
+func sameState(got, want string) bool {
+	return len(got) == len(want) && subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
 // githubAppSecretData is the data of the GitHub App Secret of a new App: the
@@ -686,6 +804,26 @@ func githubManifestRegisterURL(baseURL, org, state string) string {
 	return baseURL + path + "?state=" + url.QueryEscape(state)
 }
 
+// writeManifestPage writes the page that posts the manifest to GitHub. It
+// holds no secret.
+func writeManifestPage(w io.Writer, cfg resolvedGitHubCreate, state string, manifestJSON []byte) error {
+	target := cfg.baseURL
+	if cfg.org != "" {
+		target = cfg.baseURL + "/organizations/" + cfg.org
+	}
+	return githubManifestStartPage.Execute(w, struct {
+		AppName      string
+		Target       string
+		ActionURL    string
+		ManifestJSON string
+	}{
+		AppName:      cfg.name,
+		Target:       target,
+		ActionURL:    githubManifestRegisterURL(cfg.baseURL, cfg.org, state),
+		ManifestJSON: string(manifestJSON),
+	})
+}
+
 var githubManifestStartPage = template.Must(template.New("start").Parse(`<!doctype html>
 <html lang="en">
 <head>
@@ -731,7 +869,6 @@ func isAllowedLoopbackHost(reqHost string, allowed map[string]struct{}) bool {
 
 func newManifestHandoffHandler(cfg resolvedGitHubCreate, state, listenAddr, boundAddr string, manifestJSON []byte, deliver func(string) bool) http.Handler {
 	allowedHosts := allowedLoopbackHosts(listenAddr, boundAddr)
-	actionURL := githubManifestRegisterURL(cfg.baseURL, cfg.org, state)
 	startCSP := fmt.Sprintf("default-src 'none'; style-src 'unsafe-inline'; form-action %s; frame-ancestors 'none'; base-uri 'none'", cfg.baseURL)
 
 	mux := http.NewServeMux()
@@ -749,21 +886,7 @@ func newManifestHandoffHandler(cfg resolvedGitHubCreate, state, listenAddr, boun
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		target := cfg.baseURL
-		if cfg.org != "" {
-			target = cfg.baseURL + "/organizations/" + cfg.org
-		}
-		_ = githubManifestStartPage.Execute(w, struct {
-			AppName      string
-			Target       string
-			ActionURL    string
-			ManifestJSON string
-		}{
-			AppName:      cfg.name,
-			Target:       target,
-			ActionURL:    actionURL,
-			ManifestJSON: string(manifestJSON),
-		})
+		_ = writeManifestPage(w, cfg, state, manifestJSON)
 	})
 
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
@@ -787,7 +910,7 @@ func newManifestHandoffHandler(cfg resolvedGitHubCreate, state, listenAddr, boun
 			return
 		}
 		gotState := q["state"][0]
-		if len(gotState) != len(state) || subtle.ConstantTimeCompare([]byte(gotState), []byte(state)) != 1 {
+		if !sameState(gotState, state) {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, "<html><body><h1>Invalid state</h1><p>Manifest callback state did not match.</p></body></html>")
 			return
@@ -809,20 +932,22 @@ func newManifestHandoffHandler(cfg resolvedGitHubCreate, state, listenAddr, boun
 	return mux
 }
 
-func runManifestHandoff(ctx context.Context, cmd *cobra.Command, cfg resolvedGitHubCreate, listenAddr string, noBrowser bool) (string, error) {
+// runManifestHandoff lets a person confirm the App and returns the code. The
+// person uses the browser of this machine, or opens the page file on another
+// one. The wait ends with the command that continues.
+func runManifestHandoff(ctx context.Context, cmd *cobra.Command, cfg resolvedGitHubCreate, handoff githubHandoff) (string, error) {
+	listenAddr := handoff.listen
 	if err := validateLoopbackListen(listenAddr); err != nil {
 		return "", err
 	}
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, githubManifestHandoffTimeout)
-		defer cancel()
+	state := handoffState(handoff.pageFile)
+	if state == "" {
+		stateBytes := make([]byte, 32)
+		if _, err := rand.Read(stateBytes); err != nil {
+			return "", fmt.Errorf("generate manifest state: %w", err)
+		}
+		state = hex.EncodeToString(stateBytes)
 	}
-	stateBytes := make([]byte, 32)
-	if _, err := rand.Read(stateBytes); err != nil {
-		return "", fmt.Errorf("generate manifest state: %w", err)
-	}
-	state := hex.EncodeToString(stateBytes)
 
 	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
@@ -838,6 +963,13 @@ func runManifestHandoff(ctx context.Context, cmd *cobra.Command, cfg resolvedGit
 	manifestJSON, err := json.Marshal(manifest)
 	if err != nil {
 		return "", fmt.Errorf("encode GitHub App manifest: %w", err)
+	}
+	stopped, err := writeHandoffPage(handoff.pageFile, cfg, state, redirectURL, manifestJSON)
+	if err != nil {
+		return "", err
+	}
+	if handoff.wait <= 0 {
+		return "", stopped
 	}
 
 	var consumed atomic.Bool
@@ -864,23 +996,52 @@ func runManifestHandoff(ctx context.Context, cmd *cobra.Command, cfg resolvedGit
 	}()
 
 	errOut := cmd.ErrOrStderr()
-	if noBrowser {
-		_, _ = fmt.Fprintf(errOut, "Open this URL in your browser to create the private GitHub App:\n  %s\n", startURL)
-		_, _ = fmt.Fprintf(errOut, "Waiting for the local callback (or paste the callback URL or code and press Enter)...\n")
+	_, port, _ := net.SplitHostPort(boundAddr)
+	remote := fmt.Sprintf("On another machine: open the file %s there, or run ssh -L %s:%s <this machine> and open the URL.", handoff.pageFile, port, boundAddr)
+	if handoff.noBrowser {
+		_, _ = fmt.Fprintf(errOut, "A person must open this URL in a browser and confirm the private GitHub App:\n  %s\n%s\n", startURL, remote)
+		_, _ = fmt.Fprintf(errOut, "Waiting for the browser for %s (or paste the address that the browser shows at the end and press Enter)...\n", handoff.wait)
 		go readManifestCodeFromStdin(cmd.InOrStdin(), state, errOut, deliver)
 	} else {
-		_, _ = fmt.Fprintf(errOut, "Opening browser to create the private GitHub App: %s\n", startURL)
+		_, _ = fmt.Fprintf(errOut, "Opening the browser, where a person confirms the private GitHub App (waiting %s): %s\n%s\n", handoff.wait, startURL, remote)
 		if err := githubOpenBrowser(startURL); err != nil {
 			_, _ = fmt.Fprintf(errOut, "Could not open browser automatically (%v); open this URL manually:\n  %s\n", err, startURL)
 		}
 	}
 
+	timer := time.NewTimer(handoff.wait)
+	defer timer.Stop()
 	select {
 	case code := <-codeCh:
 		return code, nil
+	case <-timer.C:
+		return "", stopped
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
+}
+
+// writeHandoffPage writes the page and returns the stop that tells a person
+// how to continue with it.
+func writeHandoffPage(path string, cfg resolvedGitHubCreate, state, redirectURL string, manifestJSON []byte) (*personNeeded, error) {
+	var page bytes.Buffer
+	if err := writeManifestPage(&page, cfg, state, manifestJSON); err != nil {
+		return nil, fmt.Errorf("make the GitHub App page: %w", err)
+	}
+	if err := os.WriteFile(path, page.Bytes(), 0o600); err != nil {
+		return nil, fmt.Errorf("write --page-file: %w", err)
+	}
+	full, err := filepath.Abs(path)
+	if err != nil {
+		full = path
+	}
+	return &personNeeded{
+		text: fmt.Sprintf("nobody confirmed the GitHub App yet, and nothing changed. (1) Copy %s to a machine with a browser that is signed in to GitHub, and open it there. "+
+			"(2) Confirm the App; GitHub can ask for a passkey or a password. (3) The browser then goes to %s?code=..., which does not load: this is expected. "+
+			"Save that address from the address bar in a file. (4) Within one hour, run the same command again with --code file:<that file>. "+
+			"When this machine has a browser, run it with --wait-browser 10m instead: nothing is copied then", full, redirectURL),
+		flags: " --code file:<file with the address>",
+	}, nil
 }
 
 func readManifestCodeFromStdin(in io.Reader, expectedState string, errOut io.Writer, deliver func(string) bool) {
@@ -898,8 +1059,8 @@ func readManifestCodeFromStdin(in io.Reader, expectedState string, errOut io.Wri
 			_, _ = fmt.Fprintf(errOut, "Invalid input: %v\n", err)
 			continue
 		}
-		if gotState != "" && (len(gotState) != len(expectedState) || subtle.ConstantTimeCompare([]byte(gotState), []byte(expectedState)) != 1) {
-			_, _ = fmt.Fprintf(errOut, "Callback state mismatch; ignoring input.\n")
+		if !sameState(gotState, expectedState) {
+			_, _ = fmt.Fprintf(errOut, "This is not the whole address that the browser shows for this App (its state differs). Paste it again.\n")
 			continue
 		}
 		deliver(code)
@@ -915,7 +1076,7 @@ func parseManifestCodeInput(raw string) (code, state string, err error) {
 	if strings.Contains(trimmed, "://") || strings.Contains(trimmed, "?") {
 		u, parseErr := url.Parse(trimmed)
 		if parseErr != nil {
-			return "", "", fmt.Errorf("%w: parse callback URL: %w", ErrInvalidOption, parseErr)
+			return "", "", fmt.Errorf("%w: the callback URL does not parse", ErrInvalidOption)
 		}
 		q := u.Query()
 		c := strings.TrimSpace(q.Get("code"))
@@ -1010,7 +1171,7 @@ func upsertSecret(ctx context.Context, k *kube, secretName string, data map[stri
 	return patchSecret(ctx, k, secretName, data)
 }
 
-func waitForGitHubInstallation(ctx context.Context, client *http.Client, baseURL string, conv *githubManifestConversion) (int64, error) {
+func waitForGitHubInstallation(ctx context.Context, client *http.Client, baseURL string, conv *githubManifestConversion, wait time.Duration) (int64, error) {
 	key, err := parseGitHubAppKey([]byte(conv.PEM))
 	if err != nil {
 		return 0, err
@@ -1018,9 +1179,10 @@ func waitForGitHubInstallation(ctx context.Context, client *http.Client, baseURL
 	api := githubAPIURL(baseURL)
 	appID := strconv.FormatInt(conv.ID, 10)
 
-	waitCtx, cancel := context.WithTimeout(ctx, githubInstallWaitTimeout)
+	waitCtx, cancel := context.WithTimeout(ctx, max(wait, githubInstallPollInterval))
 	defer cancel()
 
+	var last error
 	checkOnce := func() (int64, bool, error) {
 		token, err := githubAppJWT(key, appID, time.Now())
 		if err != nil {
@@ -1028,9 +1190,15 @@ func waitForGitHubInstallation(ctx context.Context, client *http.Client, baseURL
 		}
 		var installations []githubInstallation
 		status, err := githubGet(waitCtx, client, api+"/app/installations?per_page=100", token, &installations)
-		if err != nil || status != http.StatusOK {
+		if err != nil {
+			last = err
 			return 0, false, nil
 		}
+		if status != http.StatusOK {
+			last = fmt.Errorf("GET %s/app/installations answered HTTP %d", api, status)
+			return 0, false, nil
+		}
+		last = nil
 		for _, inst := range installations {
 			if inst.Account.ID == conv.Owner.ID {
 				return inst.ID, true, nil
@@ -1047,7 +1215,14 @@ func waitForGitHubInstallation(ctx context.Context, client *http.Client, baseURL
 	for {
 		select {
 		case <-waitCtx.Done():
-			return 0, fmt.Errorf("timed out waiting for GitHub App %s to be installed on %s: %w", conv.Slug, conv.Owner.Login, waitCtx.Err())
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
+			if last != nil {
+				return 0, fmt.Errorf("read the installations of GitHub App %s: %w", conv.Slug, last)
+			}
+			return 0, &personNeeded{text: fmt.Sprintf("GitHub App %s exists and its keys are saved, but nobody installed it on %s yet. A person with rights on %s must open %s/apps/%s/installations/new, "+
+				"choose the repositories and confirm. Then run the same command again: it continues with this App", conv.Slug, conv.Owner.Login, conv.Owner.Login, baseURL, url.PathEscape(conv.Slug))}
 		case <-ticker.C:
 			if id, ok, err := checkOnce(); err != nil || ok {
 				return id, err

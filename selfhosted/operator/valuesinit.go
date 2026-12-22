@@ -289,6 +289,9 @@ type answers struct {
 	githubCreate bool
 	// githubOrg is the owner of the App that setup creates (--github-org).
 	githubOrg string
+	// githubCode is the address of the browser after a person confirmed the
+	// App on another machine (--github-code).
+	githubCode string
 	// githubAppHook runs once when collect comes to the GitHub App
 	// questions: setup reads, creates or completes the App there. Nil asks
 	// the questions.

@@ -159,6 +159,7 @@ func setupCommand(s *settings) *cobra.Command {
 	f.StringVar(&a.githubOrg, "github-org", "", "GitHub organization that owns the App that --github-create makes (default --dex-github-org); "+githubPersonal+" makes it on your personal account")
 	f.BoolVar(&a.githubCreate, "github-create", false, "create the private GitHub App through the manifest flow of github create (setup offers it on a terminal when no --github-app-id is given): "+
 		"with --apply, setup opens GitHub in your browser, keeps the keys in Secret "+githubAppSecret+" and waits for the installation")
+	f.StringVar(&a.githubCode, "github-code", "", "the address that the browser shows after a person confirmed the App of --github-create on another machine, as file:<path> or env:<variable>")
 	f.BoolVar(&databasesExist, "postgres-databases-exist", false, "with IAM sign-in (rdsIam): you created the databases, roles, IAM grants and extensions yourself, so setup needs no master user")
 	f.StringVar(&masterUser, "postgres-master-user", "", "master user of an external RDS or Aurora PostgreSQL with IAM sign-in, for --postgres-master-password (default postgres)")
 	f.StringVar(&masterPassword, "postgres-master-password", "",

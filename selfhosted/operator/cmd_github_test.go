@@ -190,7 +190,7 @@ func TestGitHubCreate_FullLoopbackFlow_SecretsDexValuesAndNoLeak(t *testing.T) {
 
 	perms := requiredGitHubPermissions(true)
 	var installCalls atomic.Int32
-	var convertedCode atomic.Value
+	var convertedCode, patchedHook atomic.Value
 
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -220,6 +220,10 @@ func TestGitHubCreate_FullLoopbackFlow_SecretsDexValuesAndNoLeak(t *testing.T) {
 				Permissions: perms,
 				Events:      githubAppEvents,
 			})
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v3/app/hook/config":
+			raw, _ := io.ReadAll(r.Body)
+			patchedHook.Store(string(raw))
+			_, _ = w.Write(raw)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v3/app/hook/config":
 			_ = json.NewEncoder(w).Encode(githubHookConfig{
 				URL:         "https://hooks.acme.example/api/core/github/webhook",
@@ -310,6 +314,7 @@ func TestGitHubCreate_FullLoopbackFlow_SecretsDexValuesAndNoLeak(t *testing.T) {
 		"--github-base-url", srv.URL,
 		"--scm-ca-file", caFile,
 		"--values-output", valuesFile,
+		"--page-file", filepath.Join(t.TempDir(), "app.html"),
 		"--apply",
 		"--output", "json",
 	})
@@ -326,6 +331,7 @@ func TestGitHubCreate_FullLoopbackFlow_SecretsDexValuesAndNoLeak(t *testing.T) {
 	require.Contains(t, html.UnescapeString(startBody), `"public":false`)
 	require.Equal(t, http.StatusBadRequest, badStateStatus)
 	require.Equal(t, convCode, convertedCode.Load())
+	require.JSONEq(t, `{"url":"https://hooks.acme.example/api/core/github/webhook","content_type":"json","secret":"`+webhookSecret+`","insecure_ssl":"0"}`, patchedHook.Load().(string))
 
 	// 2. Verify JSON envelope & summary.
 	var env Envelope
@@ -448,7 +454,7 @@ func TestGitHubCreate_ReplaceGuardAndNoBrowserStdinPaste(t *testing.T) {
 			"--github-base-url", srv.URL,
 			"--scm-ca-file", caFile,
 			"--identity-mode", "oidc",
-			"--code", "unused-code",
+			"--code", "env:UNUSED_CODE",
 			"--apply",
 		})
 		err := cmd.Execute()
@@ -457,11 +463,13 @@ func TestGitHubCreate_ReplaceGuardAndNoBrowserStdinPaste(t *testing.T) {
 	})
 
 	t.Run("--replace with --no-browser stdin paste updates Secret via patch-file", func(t *testing.T) {
+		state := strings.Repeat("a", 64)
+		pageFile := writeHandoffPageFixture(t, state)
 		cmd := New(Options{})
 		var out, errBuf bytes.Buffer
 		cmd.SetOut(&out)
 		cmd.SetErr(&errBuf)
-		cmd.SetIn(strings.NewReader("http://127.0.0.1:12345/callback?code=pasted-code\n"))
+		cmd.SetIn(strings.NewReader("http://127.0.0.1:12345/callback?code=other&state=" + strings.Repeat("b", 64) + "\nhttp://127.0.0.1:12345/callback?code=pasted-code&state=" + state + "\n"))
 		cmd.SetArgs([]string{
 			"--kube-context", "prod-ctx",
 			"github", "create",
@@ -470,6 +478,7 @@ func TestGitHubCreate_ReplaceGuardAndNoBrowserStdinPaste(t *testing.T) {
 			"--scm-ca-file", caFile,
 			"--identity-mode", "oidc",
 			"--no-browser",
+			"--page-file", pageFile,
 			"--wait-install=false",
 			"--replace",
 			"--apply",

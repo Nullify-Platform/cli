@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"golang.org/x/term"
 	"io"
 	"maps"
 	"os"
@@ -925,6 +926,12 @@ func lockUninstall(ctx context.Context, k *kube, installed bool) (func() error, 
 		}
 	}
 	return func() error { return releaseLease(ctx, k, holder) }, nil
+}
+
+// noTerminal reports a standard input that nobody can type on.
+func noTerminal(in io.Reader) bool {
+	file, ok := in.(*os.File)
+	return ok && !term.IsTerminal(int(file.Fd()))
 }
 
 // confirm reads one line and accepts only the expected word.
