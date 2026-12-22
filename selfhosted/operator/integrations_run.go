@@ -35,9 +35,9 @@ func integrationsSetupCommand(s *settings) *cobra.Command {
 	items := map[string]*integrationItem{}
 	var names []string
 	cmd := &cobra.Command{
-		Use:   "setup <name>...",
+		Use:   "setup [name]...",
 		Short: "Connect several integrations and your sign-in provider in one run, with one upgrade",
-		Long: "setup connects the integrations that you name. For each one it registers the app at the vendor when you give\n" +
+		Long: "setup connects the integrations that you name; on a terminal it asks for the names when you give none. For each one it registers the app at the vendor when you give\n" +
 			"the credential or the command-line tool of the vendor (see the flags), opens the page of the vendor where a\n" +
 			"person must act, and takes the keys. Then it upgrades the release once and checks each app at its vendor.\n\n" +
 			"Without a terminal it asks nothing: it connects the integrations that are complete, and ends with exit code 5\n" +
@@ -47,8 +47,12 @@ func integrationsSetupCommand(s *settings) *cobra.Command {
 			"  nullify selfhosted integrations setup slack teams entra --slack-config-token env:SLACK_CONFIG_TOKEN --use-teams-cli --entra-use-az \\\n" +
 			"    --entra-admin-group nullify-admins --webhook-host hooks.nullify.example.com --apply\n" +
 			"  nullify selfhosted integrations setup slack --rotate --apply",
-		Args: cobra.MinimumNArgs(1),
+		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			args, err := askIntegrationNames(args, names, newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr()))
+			if err != nil {
+				return err
+			}
 			chosen, err := chosenIntegrations(args, items, names)
 			if err != nil {
 				return err
@@ -65,6 +69,19 @@ func integrationsSetupCommand(s *settings) *cobra.Command {
 	run.addFlags(cmd.Flags(), true)
 	cmd.ValidArgs = names
 	return cmd
+}
+
+// askIntegrationNames asks for the integrations on a terminal when the
+// command line names none.
+func askIntegrationNames(args, names []string, p *prompter) ([]string, error) {
+	if len(args) > 0 {
+		return args, nil
+	}
+	if p == nil {
+		return nil, fmt.Errorf("%w: name the integrations to set up: %s. Nothing changed", ErrInvalidOption, strings.Join(names, ", "))
+	}
+	answer, err := p.askValid(question{flag: "name", prompt: "Integrations to set up, separated by spaces (" + strings.Join(names, ", ") + ")"})
+	return strings.Fields(strings.ReplaceAll(answer, ",", " ")), err
 }
 
 // chosenIntegrations are the integrations of the arguments, each one once.

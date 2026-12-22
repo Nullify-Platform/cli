@@ -678,9 +678,9 @@ func TestOptionalSteps(t *testing.T) {
 			steps := strings.Join(optionalSteps(values), "\n")
 
 			require.Equal(t, tt.wantGitHub, githubAppStep(values))
-			require.Contains(t, steps, "nullify selfhosted integrations create slack")
-			require.Equal(t, tt.wantSSO, strings.Contains(steps, "nullify selfhosted sso create <entra|okta|google|keycloak|oidc>"))
-			require.Equal(t, tt.wantGitLab, strings.Contains(steps, "nullify selfhosted integrations create gitlab"))
+			require.Contains(t, steps, "nullify selfhosted integrations setup, with one or more of slack linear teams jira")
+			require.Equal(t, tt.wantSSO, strings.Contains(steps, "nullify selfhosted integrations setup <entra|okta|google|keycloak|oidc>"))
+			require.Equal(t, tt.wantGitLab, strings.Contains(steps, "jira gitlab"))
 		})
 	}
 }
