@@ -188,7 +188,7 @@ func TestKeycloakEnsureClient(t *testing.T) {
 		wantErr   error
 	}{
 		{name: "a new client keeps the secret that Keycloak made", issuer: "https://keycloak.example.com/realms/acme",
-			answers: map[string][]vendorAnswer{"GET " + clients: append(answer("[]"), found...), "POST " + clients: {{status: http.StatusCreated}}, "GET " + secret: answer(`{"value":"made-secret"}`)},
+			answers:   map[string][]vendorAnswer{"GET " + clients: append(answer("[]"), found...), "POST " + clients: {{status: http.StatusCreated}}, "GET " + secret: answer(`{"value":"made-secret"}`)},
 			wantCalls: []string{"GET " + clients, "POST " + clients, "GET " + clients, "GET " + secret}, wantKnown: map[string]string{"client-secret": "made-secret"}},
 		{name: "the client and the secret of the release are reused", issuer: "https://keycloak.example.com/realms/acme", clientID: "nullify", existing: map[string][]byte{"client-secret": []byte("kept")},
 			answers: map[string][]vendorAnswer{"GET " + clients: found}, wantCalls: []string{"GET " + clients}, wantKnown: map[string]string{"client-secret": "kept"}},

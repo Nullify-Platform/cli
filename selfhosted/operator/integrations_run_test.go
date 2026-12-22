@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -96,34 +97,21 @@ func TestTakeStoredAnswers(t *testing.T) {
 func TestJoinStopped(t *testing.T) {
 	slack := &personNeeded{text: "Slack: open the page", flags: "--slack-client-id <client-id>"}
 	teams := &personNeeded{text: "Teams: sign in"}
+	failed := fmt.Errorf("gitlab: %w", ErrInvalidOption)
 	tests := []struct {
-		name      string
-		stopped   []error
-		wantErr   error
-		wantText  string
-		wantFlags string
+		name    string
+		stopped []error
+		want    error
 	}{
-		{name: "nothing stopped", wantText: "<nil>"},
-		{name: "people are needed twice", stopped: []error{slack, teams}, wantErr: ErrPersonNeeded, wantText: "Slack: open the page\nTeams: sign in", wantFlags: "--slack-client-id <client-id>"},
-		{name: "a failure is a failure, also beside a person", stopped: []error{fmt.Errorf("gitlab: %w", ErrInvalidOption), teams}, wantErr: ErrInvalidOption, wantText: "Teams: sign in"},
+		{name: "nothing stopped"},
+		{name: "people are needed twice", stopped: []error{slack, teams}, want: &personNeeded{text: "Slack: open the page\nTeams: sign in", flags: "--slack-client-id <client-id>"}},
+		{name: "a failure is a failure, also beside a person", stopped: []error{failed, teams}, want: errors.Join(failed, teams)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := joinStopped(tt.stopped)
-
-			require.ErrorIs(t, err, tt.wantErr)
-			require.Contains(t, fmt.Sprint(err), tt.wantText)
-			person, _ := err.(*personNeeded)
-			require.Equal(t, tt.wantFlags, fmt.Sprint(append(flagsOf(person), "")[0]))
+			require.Equal(t, tt.want, joinStopped(tt.stopped))
 		})
 	}
-}
-
-func flagsOf(person *personNeeded) []string {
-	if person == nil {
-		return nil
-	}
-	return []string{person.flags}
 }
 
 // secretsKubectl sends the calls for the Secrets of the integrations to the
