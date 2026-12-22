@@ -10,7 +10,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -251,7 +250,9 @@ func TestMaintenanceUnlock(t *testing.T) {
 	locked := indexOf(t, got, "replace "+maintenanceFieldManager)
 	require.Greater(t, indexOf(t, got, "delete pod nullify-toolbox-a1"), locked)
 	require.Greater(t, indexOf(t, got, journalWrite), locked)
-	require.Equal(t, kubectlProd+"delete lease nullify-maintenance --ignore-not-found", got[len(got)-1], "a run that takes the free lock loses nothing")
+	free := indexOf(t, got, "delete lease nullify-maintenance")
+	require.Greater(t, free, indexOf(t, got, "delete pod nullify-toolbox-a1"), "a run that takes the free lock loses nothing")
+	require.Greater(t, free, indexOf(t, got, journalWrite), "a run that takes the free lock loses nothing")
 	j := c.journal(t)
 	require.Equal(t, journalFailed, j.State)
 	require.True(t, j.Killed)
@@ -270,7 +271,7 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 		{operation: operationUninstall, journal: earlier, want: "next: run the same nullify selfhosted uninstall command again. Or, to keep the release while it is still installed, start its workloads with nullify selfhosted maintenance off --apply\n"},
 		{operation: operationMigrate, journal: earlier, want: "next: run nullify selfhosted migrate up --apply again with the same options\n"},
 		{operation: operationRestore, journal: earlier, want: "next: the restore stopped before its first change: run it again\n"},
-		{operation: operationRestore, journal: killed, want: "(nullify selfhosted maintenance status shows the journal)\n"},
+		{operation: operationRestore, journal: killed, want: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.operation+" with the journal of "+tt.journal, func(t *testing.T) {
@@ -283,7 +284,7 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 			printed, err := runCommand(t, removeLock+" --apply --yes --confirm-release "+testConfirmation)
 
 			require.NoError(t, err, printed)
-			require.Regexp(t, regexp.QuoteMeta(tt.want)+"$", strings.TrimRight(printed, " "))
+			require.Contains(t, printed, "maintenance status shows the journal)\n"+tt.want+"nullify selfhosted: context prod")
 			_, locked := c.state(t)
 			require.False(t, locked)
 		})
@@ -1451,14 +1452,12 @@ func TestBackupCreateWithoutApplyWritesNothing(t *testing.T) {
 // marks a journal that says running as failed when its Lease is gone, so a
 // resume can continue it.
 func TestUnlockEndsARunningJournalWithoutALease(t *testing.T) {
-	running := journal{Operation: operationUpgrade, Holder: "me@host/run-1", State: journalRunning}
-	calls := fakeToolsWithInput(t, []response{
-		{match: "kubectl*get lease*", out: ""},
-		{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, running)},
-	})
+	c := newUpgradeCluster(t, "", "")
+	c.set(t, "journal", journalConfigMap(t, journal{Operation: operationUpgrade, Holder: "other@laptop/run-0", State: journalRunning}))
 
-	require.NoError(t, maintenanceUnlock(t.Context(), testKube(), nil, true, true, testConfirmation))
+	c.unlock(t)
 
-	j, _ := lastJournal(t, calls)
-	require.Equal(t, journalFailed, j.State)
+	require.Equal(t, journalFailed, c.journal(t).State)
+	_, locked := c.state(t)
+	require.False(t, locked)
 }
