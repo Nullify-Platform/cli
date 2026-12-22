@@ -119,10 +119,10 @@ func registryStatusCommand(s *settings) *cobra.Command {
 				case p.IsAirgapped():
 					r.skip("registry login", "the install is air-gapped")
 				default:
-					if token, _, err := s.registryTokenFor(cmd.Context(), lic, claims, values); err != nil {
+					if token, address, err := s.registryTokenFor(cmd.Context(), lic, claims, s.releaseOfLicence(cmd.Context(), k, claims, values)); err != nil {
 						r.add(checkResult{check: "registry login", status: statusFail, detail: err.Error(), fix: distributionFix(err)})
 					} else {
-						r.pass("registry login", token.Registry+" until "+token.ExpiresAt.UTC().Format(time.RFC3339))
+						r.pass("registry login", fmt.Sprintf("%s until %s, from %s", token.Registry, token.ExpiresAt.UTC().Format(time.RFC3339), address))
 					}
 				}
 			}
@@ -142,6 +142,24 @@ func registryStatusCommand(s *settings) *cobra.Command {
 			return r.result()
 		},
 	}
+}
+
+// releaseOfLicence returns values when the release of the cluster is the install
+// that claims name, else nil: the current context can be another install, and
+// the credential of a local licence must not go to the address of that one.
+func (s *settings) releaseOfLicence(ctx context.Context, k *kube, claims LicenseClaims, values *chartValues) *chartValues {
+	if values == nil || values.Advanced.Images.PullCredentials.TokenServiceURL == "" || s.installLicense == nil && s.g.license == "" {
+		return values
+	}
+	bundle, err := licenseSecretBundle(ctx, k)
+	if err != nil {
+		return nil
+	}
+	installed, err := bundle.claims()
+	if err != nil || installed.InstallID == "" || installed.InstallID != claims.InstallID {
+		return nil
+	}
+	return values
 }
 
 func registryPullSecretCommand(s *settings) *cobra.Command {

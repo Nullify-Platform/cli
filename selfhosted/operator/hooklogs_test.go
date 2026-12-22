@@ -2,6 +2,9 @@ package operator
 
 import (
 	"bytes"
+	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -23,20 +26,22 @@ func TestHookLogs(t *testing.T) {
 	tests := []struct {
 		name string
 		pods response
+		end  string
 		log  response
 		want string
 	}{
-		{name: "a container that restarts, and a Pod that is gone", pods: response{out: restarted, next: gone},
+		{name: "a container that restarts, and a Pod that is gone", pods: response{out: gone, next: restarted}, end: gone,
 			log:  response{match: "kubectl*logs nullify-migrate-x1 -c vuln-database --tail=40 --limit-bytes=65536 --previous", out: "schema \"vuln_database\" does not exist\n"},
 			want: "nullify selfhosted: container vuln-database of Pod nullify-migrate-x1 failed with exit code 1. The end of its log:\nschema \"vuln_database\" does not exist\n"},
-		{name: "a container that ended", pods: response{out: ended},
+		{name: "a container that ended", pods: response{out: gone, next: ended}, end: ended,
 			log:  response{match: "kubectl*logs nullify-preflight-x1 -c preflight --tail=40 --limit-bytes=65536", out: "FAIL postgres.connect\n"},
 			want: "nullify selfhosted: container preflight of Pod nullify-preflight-x1 failed with exit code 2. The end of its log:\nFAIL postgres.connect\n"},
-		{name: "a connection string, a password and a token", pods: response{out: ended},
+		{name: "a connection string, a password and a token", pods: response{out: gone, next: ended}, end: ended,
 			log: response{match: "kubectl*logs nullify-preflight-x1*", out: "connect postgres://app:example-password@db.example:5432/nullify\nPGPASSWORD=example-password\nALTER ROLE app PASSWORD 'example-password'\n{\"password\":\"example-password\"}\n"},
 			want: "nullify selfhosted: container preflight of Pod nullify-preflight-x1 failed with exit code 2. The end of its log:\n" +
 				"connect postgres://%5BREDACTED%5D@db.example:5432/nullify\nPGPASSWORD=[REDACTED]\nALTER ROLE app PASSWORD '[REDACTED]'\n{\"password\":\"[REDACTED]\"}\n"},
-		{name: "a container that passed", pods: response{out: passed}, want: ""},
+		{name: "a container that passed", pods: response{out: gone, next: passed}, end: passed, want: ""},
+		{name: "a container that failed before helm started", pods: response{out: ended, next: ended}, end: ended, want: ""},
 		{name: "Pods that cannot be read", pods: response{exit: 1, stderr: "Forbidden"},
 			want: "nullify selfhosted: the Pods of the preflight and migration Jobs cannot be read, so a failure can be missing here: command failed: kubectl get pods: exit 1: Forbidden\n"},
 	}
@@ -47,11 +52,29 @@ func TestHookLogs(t *testing.T) {
 			k := testKube()
 
 			logs := followHookLogs(t.Context(), k)
-			require.Eventually(t, func() bool { return len(callsWith(t, calls, "get pods")) > 1 }, 10*time.Second, 10*time.Millisecond)
+			require.Eventually(t, func() bool { return len(callsWith(t, calls, "get pods")) > 2 }, 10*time.Second, 10*time.Millisecond)
 			logs.stop()
+			require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(calls), "out.0"), []byte(tt.end), 0o600))
 			logs.print(t.Context())
 
 			require.Equal(t, tt.want, k.stderr.(*bytes.Buffer).String())
 		})
 	}
+}
+
+// TestHookLogsOfAnInterruptedRun checks that a run that the operator interrupted
+// reads nothing more and does not say that the Pods cannot be read.
+func TestHookLogsOfAnInterruptedRun(t *testing.T) {
+	calls := fakeTools(t, []response{{match: "kubectl*get pods*", out: `{"items":[]}`}})
+	k := testKube()
+	ctx, cancel := context.WithCancel(t.Context())
+	logs := followHookLogs(ctx, k)
+	before := len(loggedCalls(t, calls))
+
+	cancel()
+	logs.stop()
+	logs.print(ctx)
+
+	require.Empty(t, k.stderr.(*bytes.Buffer).String())
+	require.Len(t, loggedCalls(t, calls), before)
 }

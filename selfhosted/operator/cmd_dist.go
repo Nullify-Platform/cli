@@ -190,6 +190,8 @@ func (s *settings) licenseClaims() (LicenseBundle, LicenseClaims, error) {
 type distributionAddress struct {
 	url    string
 	source string
+	// region reports an address of the region table.
+	region bool
 }
 
 func (a distributionAddress) String() string {
@@ -236,7 +238,7 @@ func (s *settings) distributionFor(claims LicenseClaims, values *chartValues) (d
 		}
 	}
 	if url := s.installProfileFor(claims).DistributionURL; url != "" {
-		return distributionAddress{url: url, source: "the region of the licence or of the install profile"}, nil
+		return distributionAddress{url: url, source: "the region of the licence or of the install profile", region: true}, nil
 	}
 	return distributionAddress{}, fmt.Errorf("%w: the licence names no region; pass --dist-url or set distURL in the install profile", ErrInvalidOption)
 }

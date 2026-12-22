@@ -24,8 +24,10 @@ var hookComponents = []string{"preflight", "postgres-bootstrap", "migrate", "tem
 // hookLogs keeps the end of the logs of the containers that failed in
 // the Jobs of hookComponents while helm runs.
 type hookLogs struct {
-	k      *kube
-	failed map[string]hookFailure
+	k *kube
+	// earlier names the Pods from before helm started.
+	earlier map[string]bool
+	failed  map[string]hookFailure
 	// err is why the last list of the Pods could not be read.
 	err  error
 	stop func()
@@ -40,10 +42,14 @@ type hookFailure struct {
 	log       string
 }
 
-// followHookLogs starts to read the logs. The caller calls stop when helm
-// ended, before print.
+// followHookLogs starts to read the logs. The caller starts helm after it, and
+// calls stop when helm ended, before print.
 func followHookLogs(ctx context.Context, k *kube) *hookLogs {
-	h := &hookLogs{k: k, failed: map[string]hookFailure{}}
+	h := &hookLogs{k: k, earlier: map[string]bool{}, failed: map[string]hookFailure{}}
+	for _, p := range h.pods(ctx).Items {
+		h.earlier[p.Metadata.Name] = true
+	}
+
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -66,14 +72,26 @@ func followHookLogs(ctx context.Context, k *kube) *hookLogs {
 	return h
 }
 
-// read adds the containers that failed since the last read. A list that cannot
-// be read is read again at the next interval.
-func (h *hookLogs) read(ctx context.Context) {
+// pods lists the Pods of the Jobs. A list that cannot be read is empty, and is
+// read again at the next interval, not at once.
+func (h *hookLogs) pods(ctx context.Context) podList {
 	var pods podList
-	if h.err = h.k.getJSON(ctx, &pods, "pods", "--selector", releaseSelector(h.k.release)+",app.kubernetes.io/component in ("+strings.Join(hookComponents, ",")+")"); h.err != nil {
-		return
+	err := h.k.getJSON(context.WithValue(ctx, reconnectKey{}, nil), &pods, "pods", "--selector", releaseSelector(h.k.release)+",app.kubernetes.io/component in ("+strings.Join(hookComponents, ",")+")")
+	if ctx.Err() == nil {
+		h.err = err
 	}
-	for _, p := range pods.Items {
+	if err != nil {
+		return podList{}
+	}
+	return pods
+}
+
+// read adds the containers that failed since the last read.
+func (h *hookLogs) read(ctx context.Context) {
+	for _, p := range h.pods(ctx).Items {
+		if h.earlier[p.Metadata.Name] {
+			continue
+		}
 		for _, status := range slices.Concat(p.Status.InitContainerStatuses, p.Status.ContainerStatuses) {
 			failure := hookFailure{pod: p.Metadata.Name, name: status.Name, restarts: status.RestartCount, seen: time.Now()}
 			args := []string{"logs", failure.pod, "-c", failure.name, fmt.Sprintf("--tail=%d", hookLogLines), "--limit-bytes=65536"}
@@ -93,7 +111,7 @@ func (h *hookLogs) read(ctx context.Context) {
 			if ok && known.restarts >= failure.restarts {
 				continue
 			}
-			out, err := h.k.kubectlIn(ctx, args...)
+			out, err := h.k.kubectlIn(context.WithValue(ctx, reconnectKey{}, nil), args...)
 			if err != nil {
 				if !ok {
 					failure.restarts--
@@ -109,9 +127,15 @@ func (h *hookLogs) read(ctx context.Context) {
 }
 
 // print writes the end of the log of each container that failed, the last
-// failure last, without the credentials that a support bundle masks too.
+// failure last, without the credentials that a support bundle masks too. When
+// it knows no failure, it prints the logs of the Pods that exist.
 func (h *hookLogs) print(ctx context.Context) {
-	h.read(ctx)
+	if ctx.Err() == nil {
+		h.read(ctx)
+	}
+	if len(h.failed) == 0 {
+		printHookLogs(ctx, h.k)
+	}
 	failures := make([]hookFailure, 0, len(h.failed))
 	for _, failure := range h.failed {
 		failures = append(failures, failure)

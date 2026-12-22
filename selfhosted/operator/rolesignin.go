@@ -44,7 +44,7 @@ func checkRoleSignIns(ctx context.Context, k *kube, box *toolbox, values *chartV
 	for _, key := range slices.Sorted(maps.Keys(passwords.Items)) {
 		role := passwords.Items[key]
 		for _, host := range signInHosts(values, key) {
-			result := signInResult(k, values, key, role, host, box.signIn(ctx, role, host, data[key]))
+			result := signInResult(k, values, key, role, host, box.signIn(ctx, role, host, signInDatabase(values, key), data[key]))
 			if result.status == statusPass {
 				signedIn++
 				continue
@@ -76,10 +76,20 @@ func signInHosts(values *chartValues, key string) []string {
 	return hosts
 }
 
-// signIn runs one query as role. The password goes through the standard input,
+// signInDatabase returns the database of the role of a key. A server of its own
+// has only the databases of that server.
+func signInDatabase(values *chartValues, key string) string {
+	databases := values.Advanced.PostgreSQL.Databases
+	if strings.HasPrefix(key, "vulndb-") {
+		return databases.VulnDatabase
+	}
+	return databases.App
+}
+
+// signIn runs one query as role on database. The password goes through the standard input,
 // so it is in no argument, no environment of the Pod and no error.
-func (t *toolbox) signIn(ctx context.Context, role, host string, password []byte) error {
-	command := []string{"exec", "-i", t.pod, "-c", toolboxContainer, "--", "sh", "-c", masterPsql, "sh", "-w", "-XAtq", "--username=" + role}
+func (t *toolbox) signIn(ctx context.Context, role, host, database string, password []byte) error {
+	command := []string{"exec", "-i", t.pod, "-c", toolboxContainer, "--", "sh", "-c", masterPsql, "sh", "-w", "-XAtq", "--dbname=" + database, "--username=" + role}
 	if host != "" {
 		command = append(command, "--host="+host)
 	}
@@ -99,8 +109,8 @@ func signInResult(k *kube, values *chartValues, key, role, host string, err erro
 		return checkResult{check: signInCheck, status: statusPass}
 	case strings.Contains(err.Error(), authenticationFailed):
 		return checkResult{check: signInCheck, status: statusFail,
-			detail: fmt.Sprintf("%s refuses the password of role %s, which the Pods read from key %s of Secret %s: the Pods that use this role do not get ready", server, role, key, secret),
-			fix:    fmt.Sprintf("give the role the password of the Secret: %s. If the Secret has the wrong password, correct key %s of Secret %s instead; the Pods read it again in about a minute", setPasswordCommand(k, values, key, role, server), key, secret)}
+			detail: fmt.Sprintf("%s refuses role %s with the password that the Pods read from key %s of Secret %s: the password is wrong or the role does not exist. The Pods that use this role do not get ready", server, role, key, secret),
+			fix:    fmt.Sprintf("give the role the password of the Secret: %s. It prints ALTER ROLE; when it prints nothing, the role does not exist or the administrator may not change it. If the Secret has the wrong password, correct key %s of Secret %s instead; the Pods read it again in about a minute", setPasswordCommand(k, values, key, role, server), key, secret)}
 	case errors.Is(err, ErrConnectionLost), !strings.Contains(err.Error(), remoteExit):
 		return dialNotTested(signInCheck, "role "+role+" on "+server, err)
 	}
@@ -110,9 +120,12 @@ func signInResult(k *kube, values *chartValues, key, role, host string, err erro
 
 // setPasswordCommand returns the command that gives role the password of the
 // Secret. The password goes from kubectl to psql: no person sees it, and no
-// argument has it.
+// argument has it. PostgreSQL removes the line end as the Pods do, and changes only
+// a role that exists and that the administrator may change: a statement that
+// fails goes to the log of the server with the password.
 func setPasswordCommand(k *kube, values *chartValues, key, role, server string) string {
-	read := k.kubectlHint(fmt.Sprintf(`get secret %s -o go-template='ALTER ROLE "%s" PASSWORD $nullify${{index .data "%s" | base64decode}}$nullify$;'`, values.facts.PostgresPasswords.Secret, role, key))
+	read := k.kubectlHint(fmt.Sprintf(`get secret %s -o go-template='SELECT format($f$ALTER ROLE %%I PASSWORD %%L$f$, rolname, rtrim($nullify${{index .data "%s" | base64decode}}$nullify$, chr(13) || chr(10))) FROM pg_roles `+
+		`WHERE rolname = $r$%s$r$ AND (SELECT rolsuper OR rolcreaterole FROM pg_roles WHERE rolname = current_user) \gexec'`, values.facts.PostgresPasswords.Secret, key, role))
 	psql := " -- psql -X -v ON_ERROR_STOP=1 -d postgres -U "
 	if values.UsesBundledPostgres() {
 		owner := firstNonEmpty(values.facts.PostgresPasswords.Items["owner-password"], "postgres")

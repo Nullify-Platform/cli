@@ -470,6 +470,13 @@ type pod struct {
 	} `json:"status"`
 }
 
+// startedContainers reports a Pod that no init container holds back: each one
+// succeeded, or runs beside the other containers, or the Pod ended.
+func (p pod) startedContainers() bool {
+	return p.Status.Phase == "Succeeded" || p.Status.Phase == "Failed" ||
+		slices.ContainsFunc(p.Status.Conditions, func(c podCondition) bool { return c.Type == "Initialized" && c.Status == "True" })
+}
+
 // background reports a Pod of a Job that no workload waits for. The
 // workloads wait for the migrations.
 func (p pod) background() bool {
@@ -549,8 +556,8 @@ func releasePods(ctx context.Context, k *kube) (podList, error) {
 }
 
 // crashLoopResult fails when a container of the release is in
-// CrashLoopBackOff, or when the last run of an init container failed. A Pod
-// starts no other container before its init containers succeed.
+// CrashLoopBackOff, or when the last run of an init container failed and the Pod
+// waits for it.
 func crashLoopResult(pods podList) checkResult {
 	var failing, fixes []string
 	status := statusWarn
@@ -569,8 +576,7 @@ func crashLoopResult(pods podList) checkResult {
 	for _, p := range pods.Items {
 		for _, container := range p.Status.InitContainerStatuses {
 			last := container.failure()
-			ended := p.Status.Phase == "Succeeded" || p.Status.Phase == "Failed"
-			if ended || last == nil && !container.crashLoop() {
+			if !container.crashLoop() && (last == nil || p.startedContainers()) {
 				continue
 			}
 

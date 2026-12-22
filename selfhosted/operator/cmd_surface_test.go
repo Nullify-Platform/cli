@@ -559,15 +559,15 @@ func TestDistributionFor(t *testing.T) {
 		want    distributionAddress
 		wantErr error
 	}{
-		{name: "licence region", claims: LicenseClaims{Region: "eu"}, want: distributionAddress{url: "https://distribution.eu.nullify.ai", source: table}},
-		{name: "licence service_urls are ignored", claims: LicenseClaims{Region: "us", Deployment: testStack}, want: distributionAddress{url: "https://distribution.us.nullify.ai", source: table}},
-		{name: "licence cloud_url is ignored", claims: LicenseClaims{Region: "au", CloudURL: "https://billing.test.example"}, want: distributionAddress{url: "https://distribution.au.nullify.ai", source: table}},
+		{name: "licence region", claims: LicenseClaims{Region: "eu"}, want: distributionAddress{url: "https://distribution.eu.nullify.ai", source: table, region: true}},
+		{name: "licence service_urls are ignored", claims: LicenseClaims{Region: "us", Deployment: testStack}, want: distributionAddress{url: "https://distribution.us.nullify.ai", source: table, region: true}},
+		{name: "licence cloud_url is ignored", claims: LicenseClaims{Region: "au", CloudURL: "https://billing.test.example"}, want: distributionAddress{url: "https://distribution.au.nullify.ai", source: table, region: true}},
 		{name: "service_urls without a region", claims: LicenseClaims{Deployment: testStack}, wantErr: ErrInvalidOption},
 		{name: "unknown licence region", claims: LicenseClaims{Region: "mars"}, wantErr: ErrLicenseInvalid},
 		{name: "no region", wantErr: ErrInvalidOption},
-		{name: "profile region", g: globalOptions{hasProfile: true, profile: profile.Install{Region: "au"}}, want: distributionAddress{url: "https://distribution.au.nullify.ai", source: table}},
+		{name: "profile region", g: globalOptions{hasProfile: true, profile: profile.Install{Region: "au"}}, want: distributionAddress{url: "https://distribution.au.nullify.ai", source: table, region: true}},
 		{name: "the release wins over the region", claims: LicenseClaims{Region: "eu"}, values: installed("https://release.example/base"), want: distributionAddress{url: "https://release.example/base", source: release}},
-		{name: "a release without an address uses the region", claims: LicenseClaims{Region: "eu"}, values: installed(""), want: distributionAddress{url: "https://distribution.eu.nullify.ai", source: table}},
+		{name: "a release without an address uses the region", claims: LicenseClaims{Region: "eu"}, values: installed(""), want: distributionAddress{url: "https://distribution.eu.nullify.ai", source: table, region: true}},
 		{name: "the profile wins over the release", g: profileWith("https://profile.example"), claims: LicenseClaims{Region: "eu"}, values: installed("https://release.example"), want: distributionAddress{url: "https://profile.example", source: saved}},
 		{name: "the profile wins over an unknown region", g: profileWith("https://profile.example"), claims: LicenseClaims{Region: "mars"}, want: distributionAddress{url: "https://profile.example", source: saved}},
 		{name: "the flag wins over all", g: globalOptions{distURL: "https://flag.example", hasProfile: true, profile: profile.Install{DistURL: "https://profile.example"}}, claims: LicenseClaims{Region: "eu"}, values: installed("https://release.example"), want: distributionAddress{url: "https://flag.example", source: flag}},
