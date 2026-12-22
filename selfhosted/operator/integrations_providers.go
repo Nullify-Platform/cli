@@ -168,16 +168,20 @@ func slackPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error)
 			"Slack checks the request URL only when the release answers with the signing secret: after this command, open Event Subscriptions of the app and select Retry if Slack shows it as not verified.",
 		},
 		open: "https://api.slack.com/apps?new_app=1&manifest_json=" + url.QueryEscape(string(encoded)),
-		next: "an administrator connects Slack in the web app (Settings, Connectors) and installs the app in the workspace.",
+		next: []string{
+			"open https://api.slack.com/apps, select the app and Event Subscriptions, and select Retry if Slack shows the request URL as not verified.",
+			"an administrator connects Slack on " + e.connectorsPage() + " and installs the app in the workspace, if nobody did that yet.",
+		},
 	}
+	plan.hand = plan.steps[:2]
 	if *o.token(slackTokenFlag) != "" {
 		plan.steps = []string{"With --apply, this command creates the Slack app from its manifest with the app configuration token, or updates the app that it created before. After the upgrade it gives Slack the request URL."}
-		plan.open = ""
+		plan.open, plan.next = "", plan.next[1:]
 		plan.create = func(ctx context.Context, cmd *cobra.Command, o *integrationOptions) error {
 			return slackEnsureApp(ctx, cmd.ErrOrStderr(), manifest, o)
 		}
-		plan.after = func(ctx context.Context, _ *cobra.Command, o *integrationOptions) error {
-			return slackUpdateApp(ctx, manifest, o)
+		plan.after = func(ctx context.Context, cmd *cobra.Command, o *integrationOptions) error {
+			return slackUpdateApp(ctx, cmd.ErrOrStderr(), manifest, o)
 		}
 	}
 	return plan, nil
@@ -223,7 +227,7 @@ func linearPlan(e integrationEnv, _ *integrationOptions) (integrationPlan, error
 			"Copy the client ID, the client secret and the webhook signing secret, and give them to this command. Nullify asks for the scopes read and write when an admin connects Linear.",
 		},
 		open: "https://linear.app/settings/api/applications/new?" + form.Encode(),
-		next: "an admin of the Linear workspace connects Linear in the web app (Settings, Connectors).",
+		next: []string{"an admin of the Linear workspace connects Linear on " + e.connectorsPage() + ", if nobody did that yet."},
 	}, nil
 }
 
@@ -248,7 +252,7 @@ func gitlabPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error
 			"Copy its Application ID and Secret, and give them to this command as the client id and the client secret.",
 		},
 		open: page,
-		next: "an Owner of the top-level group connects GitLab in the web app (Settings, Connectors).",
+		next: []string{"an Owner of the top-level group connects GitLab on " + e.connectorsPage() + ", if nobody did that yet."},
 	}
 	if *o.token(gitlabTokenFlag) != "" {
 		plan.steps = []string{"With --apply, this command creates the application through the API of GitLab with the access token, or reuses the one that it created before."}
@@ -270,7 +274,7 @@ func teamsPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error)
 			"Or run this command with " + o.flag("use-teams-cli") + ", which does these steps.",
 		},
 		open: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
-		next: "an administrator connects Microsoft Teams in the web app (Settings, Connectors).",
+		next: []string{"an administrator connects Microsoft Teams on " + e.connectorsPage() + ", if nobody did that yet."},
 	}
 	if e.values.Advanced.SCM.AzureDevOps.Enabled {
 		return teamsWithAzureDevOps(e, o, plan)
@@ -351,7 +355,7 @@ func jiraPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) 
 			"Give this command the Forge app id, the installation link, the client id and the client secret.",
 		},
 		open: "https://developer.atlassian.com/console/myapps/",
-		next: "a Jira site admin connects the site in the web app (Settings, Connectors, Atlassian), installs the app with the link and selects Check installation.",
+		next: []string{"a Jira site admin connects the site on " + e.connectorsPage() + " (Atlassian), installs the app with the link and selects Check installation, if nobody did that yet."},
 	}
 	if o.useForgeCLI {
 		plan.steps = append([]string{
@@ -359,6 +363,12 @@ func jiraPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) 
 			jiraInstallStep(o),
 		}, plan.steps[3], "Give this command the client id and the client secret of the OAuth 2.0 integration.")
 		plan.create = forgeEnsureApp
+		plan.hand, plan.asks = plan.steps[2:], []string{"client-id", "client-secret"}
+		if o.jiraSite == "" {
+			plan.hand, plan.asks = plan.steps[1:], append(plan.asks, "install-url")
+		}
+	} else {
+		plan.hand = plan.steps[1:]
 	}
 	plan.write = func(ctx context.Context, cmd *cobra.Command, s *settings, k *kube) error {
 		if _, err := os.Stat(o.appDir); err == nil {
@@ -375,7 +385,11 @@ func jiraPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) 
 			return err
 		}
 		defer removeScripts()
-		return runChartScript(ctx, k, dir, "jira-app.sh", host, o.appDir)
+		if err := runChartScript(ctx, k, dir, "jira-app.sh", host, o.appDir); err != nil {
+			return err
+		}
+		o.did(cmd.ErrOrStderr(), "Created", "the files of the Forge app in the folder %s.", o.appDir)
+		return nil
 	}
 	return plan, nil
 }
@@ -447,7 +461,7 @@ func ssoPlan(e integrationEnv, o *integrationOptions, issuer string, steps []str
 		steps:    steps,
 		open:     open,
 		values:   values,
-		next:     "sign in at " + strings.TrimSuffix(e.api, "/api") + " through the provider, then run nullify selfhosted health.",
+		next:     []string{"sign in at " + strings.TrimSuffix(e.api, "/api") + " through the provider, and make sure that you are an administrator there."},
 	}, nil
 }
 
@@ -521,7 +535,11 @@ func entraPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error)
 	if tenant != "" {
 		plan.values["identity.requiredClaims"] = map[string]any{"tid": tenant}
 	} else {
-		plan.values["identity.issuerURL"] = entraIssuerURL("<from " + o.flag("tenant-id") + ">")
+		tenant = "<from " + o.flag("tenant-id") + ">"
+		if o.useAz {
+			tenant = createdValue
+		}
+		plan.values["identity.issuerURL"] = entraIssuerURL(tenant)
 	}
 	if o.adminSubject != "" {
 		plan.values["identity.claims.subject"] = "oid"
@@ -571,9 +589,9 @@ func entraWithAz(ctx context.Context, cmd *cobra.Command, e integrationEnv, o *i
 		return fmt.Errorf("application %s is registered, but %w", app.id, err)
 	}
 	if _, err := runAz(ctx, "ad", "app", "permission", "admin-consent", "--id", app.id); err != nil {
-		_, _ = fmt.Fprintf(errOut, "NOTE: az cannot grant admin consent (%v). A person with that right grants it in the Entra admin center: App registrations, %s, API permissions, Grant admin consent.\n", err, app.id)
+		o.next = append(o.next, fmt.Sprintf("a Global Administrator or Privileged Role Administrator grants the consent for the permissions of the application, on one page: %s (az cannot: %v)", adminConsentURL(*o.answer("tenant-id"), app.id), err))
 	}
-	assignEntraGroups(ctx, errOut, app, mappedGroups(e, o))
+	o.next = append(o.next, assignEntraGroups(ctx, app, mappedGroups(e, o))...)
 	return nil
 }
 
@@ -747,7 +765,7 @@ func oktaEnsureApp(ctx context.Context, cmd *cobra.Command, client *http.Client,
 	if made {
 		what = "a new client secret (not shown)"
 	}
-	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "%s the Okta application %s (client %s), with %s.\n", verb, app.ID, clientID, what)
+	o.did(cmd.ErrOrStderr(), verb, "the Okta application %s (client %s), with %s.", app.ID, clientID, what)
 	o.next = oktaGiveAccess(ctx, client, org, token, app.ID, access)
 	return nil
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"slices"
@@ -27,6 +28,11 @@ type integrationItem struct {
 	stored, data map[string][]byte
 	// liveID is the client id that the release uses, or "".
 	liveID string
+	// connected is true when the upgrade gave the release the keys of data,
+	// and again when a step after it failed, so that the same command must
+	// run again. person is the step that stops the integration.
+	connected, again bool
+	person           *personNeeded
 }
 
 // allIntegrationSpecs are the integrations and the sign-in providers.
@@ -159,20 +165,35 @@ func runIntegrations(cmd *cobra.Command, s *settings, run *integrationRun, items
 		return fmt.Errorf("%w: without a terminal, give --yes with --apply. Nothing changed, and the command registered nothing at a vendor", ErrNotConfirmed)
 	}
 
+	checks, err := applyIntegrations(ctx, cmd, s, run, k, e, p, route, items)
+	result := run.result(cmd, items, checks)
+	if len(route) > 0 && slices.ContainsFunc(items, func(item *integrationItem) bool { return item.connected }) {
+		result.Done = append([]IntegrationDone{{Integration: "webhooks", Action: "updated", Detail: "The public webhook host of the release is " + run.webhookHost + "."}}, result.Done...)
+	}
+	setData(cmd.OutOrStdout(), result)
+	if !jsonMode(cmd) {
+		result.print(cmd.OutOrStdout(), err != nil)
+	}
+	return err
+}
+
+// applyIntegrations registers the integrations, upgrades the release once and
+// checks each app at its vendor. It returns the rows of the checks.
+func applyIntegrations(ctx context.Context, cmd *cobra.Command, s *settings, run *integrationRun, k *kube, e integrationEnv, p *prompter, route map[string]any, items []*integrationItem) ([]checkResult, error) {
 	var ready []*integrationItem
 	var stopped []error
 	for _, item := range items {
-		printIntegrationPlan(cmd.OutOrStdout(), item.spec, item.preview(route))
 		if err := item.register(ctx, cmd, s, k, e, p, route); err != nil {
 			stopped = append(stopped, item.stopped(err))
 			if ctx.Err() != nil {
 				stopped = append(stopped, keepReplaced(ctx, cmd, s, k, e, items))
-				return fmt.Errorf("%w. The upgrade did not start. The apps stay at the vendors and their keys in the Secrets: run the same command again, which reuses them", joinStopped(stopped))
+				return nil, fmt.Errorf("%w. The upgrade did not start. The apps stay at the vendors and their keys in the Secrets: run the same command again, which reuses them", joinStopped(stopped))
 			}
 			continue
 		}
 		ready = append(ready, item)
 	}
+	var checks []checkResult
 	if len(ready) > 0 {
 		values := maps.Clone(route)
 		var secrets []secretWrite
@@ -186,21 +207,34 @@ func runIntegrations(cmd *cobra.Command, s *settings, run *integrationRun, items
 		if upgradeErr != nil && !needsAction(upgradeErr) {
 			upgradeErr = errors.Join(fmt.Errorf("%w. The apps stay at the vendors and their keys in the Secrets: run the same command again, which reuses them", upgradeErr),
 				keepReplaced(ctx, cmd, s, k, e, ready))
-			return joinStopped(append([]error{upgradeErr}, stopped...))
+			return nil, joinStopped(append([]error{upgradeErr}, stopped...))
 		}
 		if upgradeErr != nil {
 			stopped = append(stopped, upgradeErr)
 		}
+		for _, item := range ready {
+			item.connect(k)
+		}
 		if slices.ContainsFunc(ready, func(item *integrationItem) bool { return item.o.resumed && item.live(e) }) {
 			if err := restartDeployments(ctx, k, cmd.ErrOrStderr(), s.timeoutValue()); err != nil {
-				return joinStopped(append(stopped, err))
+				return nil, joinStopped(append(stopped, err))
 			}
 		}
-		if err := finishIntegrations(ctx, cmd, k, ready); err != nil {
+		checks, err = finishIntegrations(ctx, cmd, k, ready)
+		if err != nil {
 			stopped = append(stopped, err)
 		}
 	}
-	return joinStopped(stopped)
+	return checks, joinStopped(stopped)
+}
+
+// connect records that the release uses the integration.
+func (item *integrationItem) connect(k *kube) {
+	values := map[string]any{}
+	addPlanValues(values, item.spec, item.plan, item.o, item.secret)
+	item.connected = true
+	item.o.done = append(item.o.done, IntegrationDone{Integration: item.spec.name, Action: "connected",
+		Detail: fmt.Sprintf("Release %s in namespace %s uses the client id %s and Secret %s (%s).", k.release, k.namespace, *item.o.answer("client-id"), item.secret, strings.Join(sortedKeys(values), ", "))})
 }
 
 // keepReplaced gives the release the new secret of each rotated app whose
@@ -226,12 +260,11 @@ func keepReplaced(ctx context.Context, cmd *cobra.Command, s *settings, k *kube,
 }
 
 // joinStopped is the error of the integrations that did not finish. When
-// every one waits for a person, the error is one personNeeded with the flags
-// of all of them. Beside a failure, the steps for a person are only text, so
+// every one waits for a person, the error is one personNeeded. Beside a failure, the steps for a person are only text, so
 // that the exit code is the one of the failure. An upgrade that needs an
 // action has its own exit code only when nothing else stopped.
 func joinStopped(stopped []error) error {
-	var texts, flags []string
+	var texts []string
 	var failed []error
 	stopped = slices.DeleteFunc(slices.Clone(stopped), func(err error) bool { return err == nil })
 	if len(stopped) == 1 {
@@ -248,11 +281,8 @@ func joinStopped(stopped []error) error {
 			continue
 		}
 		texts = append(texts, person.text)
-		if person.flags != "" {
-			flags = append(flags, person.flags)
-		}
 	}
-	person := &personNeeded{text: strings.Join(texts, "\n"), flags: strings.Join(flags, " ")}
+	person := &personNeeded{text: strings.Join(texts, "\n")}
 	switch {
 	case len(texts) == 0:
 		return errors.Join(failed...)
@@ -317,7 +347,7 @@ func (item *integrationItem) prepare(ctx context.Context, k *kube, e integration
 		}
 	}
 	if o.rotate && item.plan.create == nil && o.clientID != "" {
-		item.plan.open = item.spec.rotatePage
+		item.plan.open, item.plan.register, item.plan.hand = item.spec.rotatePage, nil, nil
 		item.plan.steps = []string{"Open the app with the client id " + o.clientID + " at " + item.spec.title + ", make a new secret, and give it to this command. The other settings of the app stay as they are."}
 	}
 	item.spec = withSharedSecret(item.spec, item.plan)
@@ -474,8 +504,7 @@ func (item *integrationItem) register(ctx context.Context, cmd *cobra.Command, s
 			return err
 		}
 	}
-	switch complete := len(o.missingInputs(item.spec)) == 0; {
-	case item.plan.create != nil:
+	if item.plan.create != nil {
 		if err := checkBeforeCreate(ctx, cmd, s, e, item, route); err != nil {
 			return err
 		}
@@ -487,9 +516,13 @@ func (item *integrationItem) register(ctx context.Context, cmd *cobra.Command, s
 		if err := item.plan.create(ctx, cmd, o); err != nil {
 			return joinStopped([]error{err, item.keepMade(ctx, k)})
 		}
-	case !complete && item.plan.open != "" && p != nil && !o.noBrowser:
-		if err := githubOpenBrowser(item.plan.open); err != nil {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Could not open the browser (%v): open the page above yourself.\n", err)
+	}
+	if p != nil && len(o.missingInputs(item.spec)) > 0 {
+		printIntegrationPlan(cmd.ErrOrStderr(), item.spec, item.preview(route))
+		if item.plan.create == nil && item.plan.open != "" && !o.noBrowser {
+			if err := githubOpenBrowser(item.plan.open); err != nil {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Could not open the browser (%v): open the page above yourself.\n", err)
+			}
 		}
 	}
 	data, askErr := askIntegrationInputs(item.spec, item.plan, o, p)
@@ -601,12 +634,14 @@ func (item *integrationItem) dropUnused(ctx context.Context, k *kube) error {
 	return mergePatchSecret(context.WithoutCancel(ctx), k, item.secret, map[string]any{"data": map[string]any{item.spec.unusedKey(): nil}})
 }
 
-// stopped names the integration and its app in the error of a step.
+// stopped names the integration and its app in the error of a step. The step
+// for a person goes to the result, and the error only names the integration.
 func (item *integrationItem) stopped(err error) error {
 	var person *personNeeded
 	switch {
 	case errors.As(err, &person):
-		return err
+		item.person = person
+		return &personNeeded{text: item.spec.title + " waits. The steps are at the end of the result"}
 	case item.o.created != "":
 		return fmt.Errorf("%s: %w. %s stays registered: run the same command again, which reuses it", item.spec.name, err, item.o.created)
 	}
@@ -614,38 +649,28 @@ func (item *integrationItem) stopped(err error) error {
 }
 
 // finishIntegrations does the steps at the vendors that need the running
-// release, checks each app and prints the steps that stay for a person.
-func finishIntegrations(ctx context.Context, cmd *cobra.Command, k *kube, items []*integrationItem) error {
+// release, and checks each app.
+func finishIntegrations(ctx context.Context, cmd *cobra.Command, k *kube, items []*integrationItem) ([]checkResult, error) {
 	for _, item := range items {
 		if err := item.dropUnused(ctx, k); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	e, err := readIntegrationEnv(ctx, k)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	out := cmd.OutOrStdout()
-	r := &report{out: out}
+	r := &report{out: io.Discard}
 	for _, item := range items {
 		if item.plan.after != nil {
 			if err := item.plan.after(ctx, cmd, item.o); err != nil {
-				r.add(checkResult{check: item.spec.name + " app", status: statusFail, detail: err.Error(), fix: "run the same command again"})
+				item.again = true
+				r.add(checkResult{check: item.spec.name + " app", status: statusFail, detail: err.Error(), fix: "run the command at the end again"})
 			}
 		}
 		checkIntegration(ctx, k, item.o.client, e, item.spec, r)
 	}
-	for _, item := range items {
-		for _, step := range append(slices.Clone(item.o.next), item.plan.next, item.o.rotation) {
-			if step != "" {
-				_, _ = fmt.Fprintf(out, "Next for %s: %s\n", item.spec.title, step)
-			}
-		}
-	}
-	if items[0].o.rotate {
-		_, _ = fmt.Fprintln(out, "Delete the earlier secrets at the vendors that still list them: the release uses the new ones.")
-	}
-	return r.result()
+	return r.results, r.result()
 }
 
 // githubStatus is the row of the GitHub App in integrations list.

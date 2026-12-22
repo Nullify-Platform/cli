@@ -452,8 +452,8 @@ func TestEntraPreviewWithAzRendersOnlyTheRoute(t *testing.T) {
 
 	preview := integrationPreview(spec, plan, oidcSecret, o, values)
 
-	require.Equal(t, "https://login.microsoftonline.com/<from --tenant-id>/v2.0", preview.Values["identity.issuerURL"])
-	require.Equal(t, "<from --client-id>", preview.Values["identity.clientId"])
+	require.Equal(t, "https://login.microsoftonline.com/<this command gets it>/v2.0", preview.Values["identity.issuerURL"])
+	require.Equal(t, "<this command gets it>", preview.Values["identity.clientId"])
 	require.Empty(t, previewValues(values, spec, o))
 }
 

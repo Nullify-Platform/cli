@@ -120,7 +120,7 @@ func TestSlackApp(t *testing.T) {
 	fake := &fakeVendor{answers: map[string][]vendorAnswer{update: answer(`{"ok":true,"app_id":"A1"}`)}}
 	o := &integrationOptions{app: "slack", ids: map[string]string{"app-id": "A1"}, integrationRun: integrationRun{client: &http.Client{Transport: fake}}}
 	*o.token(slackTokenFlag) = "env:TEST_SLACK_TOKEN"
-	require.NoError(t, slackUpdateApp(t.Context(), slackManifest("https://api/callback", "https://hooks/events", "chat:write"), o))
+	require.NoError(t, slackUpdateApp(t.Context(), io.Discard, slackManifest("https://api/callback", "https://hooks/events", "chat:write"), o))
 	form, err := url.ParseQuery(fake.bodies[0])
 	require.NoError(t, err)
 	require.Equal(t, "A1", form.Get("app_id"))
@@ -514,19 +514,18 @@ func TestAssignEntraGroups(t *testing.T) {
 		{name: "the groups that are missing", assigned: "g1", want: []string{list,
 			`az rest --method POST --url ` + address + ` --body {"appRoleId":"00000000-0000-0000-0000-000000000000","principalId":"g2","resourceId":"sp-1"} --query id --output tsv`}},
 		{name: "a refusal is a step for an administrator", assigned: "g1", postExit: 1, want: []string{list,
-			`az rest --method POST --url ` + address + ` --body {"appRoleId":"00000000-0000-0000-0000-000000000000","principalId":"g2","resourceId":"sp-1"} --query id --output tsv`}, wantNote: "A person with that right assigns g1, g2"},
+			`az rest --method POST --url ` + address + ` --body {"appRoleId":"00000000-0000-0000-0000-000000000000","principalId":"g2","resourceId":"sp-1"} --query id --output tsv`}, wantNote: "assigns g1, g2 in the Entra admin center"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := fakeTools(t, []response{{match: "az rest --method GET*", out: tt.assigned}, {match: "az rest --method POST*", exit: tt.postExit}})
 			addFakeTool(t, calls, "az", fakeTool)
-			_, out := quietCommand()
 
-			assignEntraGroups(t.Context(), out, azApp{id: "app-1", principal: "sp-1"}, []string{"g1", "g2"})
+			steps := assignEntraGroups(t.Context(), azApp{id: "app-1", principal: "sp-1"}, []string{"g1", "g2"})
 
 			logged, _ := os.ReadFile(calls)
 			require.Equal(t, tt.want, strings.Split(strings.TrimSpace(string(logged)), "\n"))
-			require.Contains(t, out.String(), tt.wantNote)
+			require.Contains(t, strings.Join(steps, ""), tt.wantNote)
 		})
 	}
 }

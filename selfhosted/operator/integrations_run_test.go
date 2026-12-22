@@ -177,7 +177,7 @@ func TestPrompterStopsAtAnInterrupt(t *testing.T) {
 }
 
 func TestJoinStopped(t *testing.T) {
-	slack := &personNeeded{text: "Slack: open the page", flags: "--slack-client-id <client-id>"}
+	slack := &personNeeded{text: "Slack: open the page"}
 	teams := &personNeeded{text: "Teams: sign in"}
 	failed := fmt.Errorf("gitlab: %w", ErrInvalidOption)
 	action := &outcomeError{code: ExitNeedsAction, err: errors.New("the release serves")}
@@ -190,8 +190,8 @@ func TestJoinStopped(t *testing.T) {
 		wantCoded bool
 	}{
 		{name: "people are needed twice", stopped: []error{slack, teams}, wantErr: ErrPersonNeeded, wantCoded: true,
-			wantText: []string{"Slack: open the page\nTeams: sign in", "add: --slack-client-id <client-id>"}},
-		{name: "a failure is a failure, also beside a person", stopped: []error{slack, failed}, wantErr: ErrInvalidOption, wantText: []string{"gitlab: ", "Slack: open the page", "--slack-client-id <client-id>"}},
+			wantText: []string{"Slack: open the page\nTeams: sign in"}},
+		{name: "a failure is a failure, also beside a person", stopped: []error{slack, failed}, wantErr: ErrInvalidOption, wantText: []string{"gitlab: ", "Slack: open the page"}},
 		{name: "an upgrade that needs an action", stopped: []error{action}, wantErr: action, wantCoded: true},
 		{name: "a person is needed after an upgrade that needs an action", stopped: []error{action, teams}, wantErr: ErrPersonNeeded, wantCoded: true, wantText: []string{"the release serves", "Teams: sign in"}},
 		{name: "a failure after an upgrade that needs an action", stopped: []error{action, failed}, wantErr: ErrInvalidOption, wantText: []string{"the release serves"}},
@@ -243,6 +243,22 @@ func healthyRelease(t *testing.T, values string) []response {
 	}
 }
 
+// fakeIntegrationRelease fakes a release with values, whose upgrade gives it
+// the values after, and its Secrets. It returns the folder of the Secrets and
+// the log of the calls.
+func fakeIntegrationRelease(t *testing.T, values, after string, stored map[string]string, upgradeExit int) (string, string) {
+	t.Helper()
+	stateDir := t.TempDir()
+	seedStoredSecret(t, stateDir, "nullify-slack", stored)
+	seedStoredSecret(t, stateDir, "nullify-linear", map[string]string{"client-id": "lin-1", "client-secret": "linear-secret", "webhook-signing-secret": "linear-signing"})
+	t.Setenv("SECRETS_KUBECTL", filepath.Join(filepath.Dir(fakeToolsStatefulSecrets(t, stateDir)), "kubectl"))
+	calls := fakeTools(t, append(healthyRelease(t, values), response{match: "helm*upgrade nullify*--timeout*", exit: upgradeExit}))
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(calls), "after.json"), []byte(after), 0o600))
+	addFakeTool(t, calls, "helm", strings.Replace(fakeTool, "i=0\n", `[[ "$call" == *" upgrade "*" --timeout "* ]] && cp "$FAKE_DIR/after.json" "$FAKE_DIR/out.1"`+"\ni=0\n", 1))
+	addFakeTool(t, calls, "kubectl", secretsKubectl+fakeTool)
+	return stateDir, calls
+}
+
 func TestSetUpIntegrations(t *testing.T) {
 	t.Setenv("TEST_SLACK_TOKEN", "xoxe-config-token")
 	t.Setenv("TEST_LINEAR_SECRET", "linear-secret")
@@ -269,22 +285,29 @@ func TestSetUpIntegrations(t *testing.T) {
 		wantSlack    map[string]string
 		wantLinear   string
 		wantOutput   []string
+		wantEnd      string
 		wantErr      error
 	}{
 		{name: "a preview registers and writes nothing", args: append(append([]string{}, slackArgs...), linearArgs...),
-			wantSlack: map[string]string{}, wantOutput: []string{"advanced.integrations.linear.clientId: lin-1", "advanced.integrations.slack.clientId: <from --slack-client-id>"}},
+			wantSlack: map[string]string{}, wantOutput: []string{"advanced.integrations.linear.clientId: lin-1", "advanced.integrations.slack.clientId: <this command gets it>"}},
 		{name: "two apps get one upgrade, and the one that needs a person says how to go on", args: append(append(append([]string{"--apply", "gitlab"}, slackArgs...), linearArgs...), "--yes"),
 			after: before + `,"integrations":{` + slack + "," + linear + `}}}`, wantUpgrades: 1, wantVendor: vendorCalls,
 			wantSlack: map[string]string{"integration": "slack", "app-id": "A1", "client-id": "1.2", "client-secret": "made-secret", "signing-secret": "made-signing"},
-			wantErr:   ErrPersonNeeded},
+			wantOutput: []string{"  slack: Created the Slack app A1", "  slack: Updated the Slack app A1", "  slack: Release nullify in namespace nullify uses the client id 1.2 and Secret nullify-slack", "  linear: Release nullify in namespace nullify uses the client id lin-1",
+				"\nChecks:\n  PASS  slack client: ", "\nStill to do by a person:\n  1. slack: Open https://api.slack.com/apps/A1/event-subscriptions", "  2. slack: An administrator connects Slack on https://nullify.example.com/settings?tab=connectors", "  3. linear: ",
+				"  4. gitlab: In GitLab, add an application", "     - Redirect URI: https://nullify.example.com/api/admin/integrations/gitlab/connect/callback\n", "     Page: https://gitlab.com/-/user_settings/applications\n"},
+			wantEnd: "\nNot finished: gitlab\n\nRun next:\n  nullify selfhosted integrations setup gitlab --apply --chart=/chart --kube-context=prod --yes --gitlab-client-id <client-id> --gitlab-client-secret file:<path>\n",
+			wantErr: ErrPersonNeeded},
 		{name: "a failed upgrade keeps the keys of the new app for the next run", args: append(append([]string{"--apply"}, slackArgs...), "--yes"), upgradeExit: 1, wantUpgrades: 1, wantVendor: vendorCalls[:1],
-			wantSlack: map[string]string{"next-slack": madeSlack}, wantErr: ErrCommand},
+			wantSlack: map[string]string{"next-slack": madeSlack}, wantErr: ErrCommand,
+			wantEnd: "\nDone:\n  slack: Created the Slack app A1 with its scopes and its redirect URL (its secrets are not shown).\n\nNot finished: slack\n\nRun next:\n  nullify selfhosted integrations setup slack --apply --chart=/chart --kube-context=prod --slack-config-token=env:TEST_SLACK_TOKEN --yes\n"},
 		{name: "the next run uses these keys", args: append(append([]string{"--apply"}, slackArgs...), "--yes"), stored: map[string]string{"next-slack": madeSlack},
 			after: before + `,"integrations":{` + slack + `}}}`, wantUpgrades: 1, wantVendor: vendorCalls[1:4],
 			wantSlack: map[string]string{"integration": "slack", "app-id": "A1", "client-id": "1.2", "client-secret": "made-secret", "signing-secret": "made-signing"}},
 		{name: "no terminal and no --yes registers nothing", args: append([]string{"--apply"}, slackArgs...), wantSlack: map[string]string{}, wantErr: ErrNotConfirmed},
 		{name: "another client id does not get the secrets beside it", args: []string{"--apply", "linear", "--linear-client-id", "lin-2"}, wantSlack: map[string]string{},
-			wantLinear: `{"client-id":"lin-2","integration":"linear"}`, wantErr: ErrPersonNeeded},
+			wantLinear: `{"client-id":"lin-2","integration":"linear"}`, wantErr: ErrPersonNeeded,
+			wantEnd: "\nRun next:\n  nullify selfhosted integrations setup linear --apply --chart=/chart --kube-context=prod --linear-client-id=lin-2 --linear-client-secret file:<path> --linear-webhook-signing-secret file:<path>\n"},
 		{name: "a second run reuses the app of the Secret", args: append(append([]string{"--apply"}, slackArgs...), "--yes"),
 			stored: map[string]string{"integration": "slack", "app-id": "A1", "client-id": "1.2", "client-secret": "made-secret", "signing-secret": "made-signing"},
 			after:  before + `,"integrations":{` + slack + `}}}`, wantUpgrades: 1, wantVendor: vendorCalls[1:4],
@@ -294,14 +317,7 @@ func TestSetUpIntegrations(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			testHome(t)
-			stateDir := t.TempDir()
-			seedStoredSecret(t, stateDir, "nullify-slack", tt.stored)
-			seedStoredSecret(t, stateDir, "nullify-linear", map[string]string{"client-id": "lin-1", "client-secret": "linear-secret", "webhook-signing-secret": "linear-signing"})
-			t.Setenv("SECRETS_KUBECTL", filepath.Join(filepath.Dir(fakeToolsStatefulSecrets(t, stateDir)), "kubectl"))
-			calls := fakeTools(t, append(healthyRelease(t, before+"}}"), response{match: "helm*upgrade nullify*--timeout*", exit: tt.upgradeExit}))
-			require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(calls), "after.json"), []byte(tt.after), 0o600))
-			addFakeTool(t, calls, "helm", strings.Replace(fakeTool, "i=0\n", `[[ "$call" == *" upgrade "*" --timeout "* ]] && cp "$FAKE_DIR/after.json" "$FAKE_DIR/out.1"`+"\ni=0\n", 1))
-			addFakeTool(t, calls, "kubectl", secretsKubectl+fakeTool)
+			stateDir, calls := fakeIntegrationRelease(t, before+"}}", tt.after, tt.stored, tt.upgradeExit)
 			fake := &fakeVendor{answers: map[string][]vendorAnswer{
 				vendorCalls[0]: answer(`{"ok":true,"app_id":"A1","credentials":{"client_id":"1.2","client_secret":"made-secret","signing_secret":"made-signing"}}`),
 				vendorCalls[1]: answer(`{"ok":true}`),
@@ -322,9 +338,85 @@ func TestSetUpIntegrations(t *testing.T) {
 			for _, want := range tt.wantOutput {
 				require.Contains(t, stdout, want)
 			}
+			require.True(t, strings.HasSuffix(stdout, tt.wantEnd), stdout)
 			for _, secret := range []string{"made-secret", "made-signing", "xoxe-config-token", "linear-secret", "linear-signing"} {
 				require.NotContains(t, stdout+stderr+fmt.Sprint(err)+string(logged), secret)
 			}
+		})
+	}
+}
+
+func TestResultOfSetUpIntegrations(t *testing.T) {
+	const (
+		values = `{"domain":"nullify.example.com","admin":{"email":"admin@example.com"},"exposure":{"webhooks":{"host":"hooks.example.com"}},"platform":"onprem","webhooks":"direct",` +
+			`"postgresql":{"mode":"external","external":{"host":"db.example.com"}},"objectStore":{"mode":"external"},"observability":{"mode":"off"},"advanced":{"install":{"testInstall":true}`
+		connect = "An admin of the Linear workspace connects Linear on https://nullify.example.com/settings?tab=connectors, if nobody did that yet."
+	)
+	t.Setenv("TEST_LINEAR_SECRET", "linear-secret")
+	t.Setenv("TEST_LINEAR_SIGNING", "linear-signing")
+	_, _ = fakeIntegrationRelease(t, values+"}}", values+`,"integrations":{"linear":{"clientId":"lin-1","existingSecret":"nullify-linear"}}}}`, nil, 0)
+	fake := &fakeVendor{answers: map[string][]vendorAnswer{
+		"POST api.linear.app/oauth/token":                {{status: http.StatusBadRequest, body: `{"error":"invalid_grant"}`}},
+		"POST hooks.example.com/api/core/linear/webhook": {{status: http.StatusUnauthorized}},
+	}}
+
+	stdout, _, err := runSelfhosted(t, Options{VendorClient: &http.Client{Transport: fake}}, "--kube-context", "prod", "--chart", "/chart", "--output", "json", "integrations", "setup", "linear", "gitlab",
+		"--linear-client-id", "lin-1", "--linear-client-secret", "env:TEST_LINEAR_SECRET", "--linear-webhook-signing-secret", "env:TEST_LINEAR_SIGNING", "--apply", "--yes")
+
+	require.ErrorIs(t, err, ErrPersonNeeded)
+	var result map[string]any
+	dataOf(t, decodeEnvelope(t, stdout), &result)
+	require.Equal(t, []string{"checks", "done", "next", "remaining", "unfinished"}, sortedKeys(result))
+	require.Equal(t, []any{map[string]any{"integration": "linear", "action": "connected",
+		"detail": "Release nullify in namespace nullify uses the client id lin-1 and Secret nullify-linear (advanced.integrations.linear.clientId, advanced.integrations.linear.existingSecret)."}}, result["done"])
+	require.Len(t, result["checks"], 2)
+	require.Equal(t, []any{"gitlab"}, result["unfinished"])
+	require.Equal(t, "nullify selfhosted integrations setup gitlab --apply --chart=/chart --kube-context=prod --output=json --yes --gitlab-client-id <client-id> --gitlab-client-secret file:<path>", result["next"])
+	remaining, _ := result["remaining"].([]any)
+	require.Len(t, remaining, 2)
+	require.Equal(t, map[string]any{"integration": "linear", "do": []any{connect}, "page": "https://nullify.example.com/settings?tab=connectors", "blocking": false}, remaining[0])
+	require.Subset(t, remaining[1], map[string]any{"integration": "gitlab", "page": "https://gitlab.com/-/user_settings/applications", "blocking": true,
+		"flags": "--gitlab-client-id <client-id> --gitlab-client-secret file:<path>"})
+}
+
+func TestResultOfARun(t *testing.T) {
+	linear := specNamed(integrationSpecs, "linear")
+	person := &personNeeded{text: "make a new secret at https://api.slack.com/apps/A1/general.", flags: "--slack-client-secret file:<path>", without: "--slack-config-token"}
+	tests := []struct {
+		name     string
+		args     []string
+		items    []*integrationItem
+		checks   []checkResult
+		failed   bool
+		wantText string
+	}{
+		{name: "nothing left", items: []*integrationItem{{spec: linear, o: &integrationOptions{}, connected: true}}, wantText: "\nNothing left to do.\n"},
+		{name: "a rotation connects nothing again", items: []*integrationItem{{spec: linear, plan: integrationPlan{next: []string{"connect Linear."}}, o: &integrationOptions{integrationRun: integrationRun{rotate: true}}, connected: true}},
+			wantText: "\nStill to do by a person:\n  1. linear: Delete the earlier secret of the app at https://linear.app/settings/api when the page still lists it: the release uses the new one.\n"},
+		{name: "a rotation at a vendor that refuses the earlier secret", items: []*integrationItem{{spec: linear, o: &integrationOptions{replaced: true, integrationRun: integrationRun{rotate: true}}, connected: true}},
+			wantText: "\nNothing left to do.\n"},
+		{name: "a check that fails names the check, not the setup", args: []string{"--namespace", "apps", "--yes"}, items: []*integrationItem{{spec: linear, o: &integrationOptions{}, connected: true}}, failed: true,
+			checks:   []checkResult{{check: "linear client", status: statusFail, detail: "refused", fix: "rotate"}},
+			wantText: "\nChecks:\n  FAIL  linear client: refused (fix: rotate)\n\nRun next:\n  nullify selfhosted integrations check --namespace=apps\n"},
+		{name: "an error after the upgrade is not nothing left", items: []*integrationItem{{spec: linear, o: &integrationOptions{}, connected: true}}, failed: true},
+		{name: "the next command leaves out the token that the step replaces, and quotes", args: []string{"--slack-config-token", "env:TOKEN", "--slack-secret-name", "my secret", "--linear-client-id", "lin-1", "--apply"},
+			items: []*integrationItem{{spec: linear, o: &integrationOptions{}, connected: true}, {spec: specNamed(integrationSpecs, "slack"), o: &integrationOptions{}, person: person}}, failed: true,
+			wantText: "\nStill to do by a person:\n  1. slack: Make a new secret at https://api.slack.com/apps/A1/general.\n\nNot finished: slack\n\n" +
+				"Run next:\n  nullify selfhosted integrations setup slack --apply --slack-secret-name='my secret' --slack-client-secret file:<path>\n"},
+		{name: "an app that needs its last step again", args: []string{"--slack-config-token", "env:TOKEN", "--apply"}, items: []*integrationItem{{spec: specNamed(integrationSpecs, "slack"), o: &integrationOptions{}, connected: true, again: true}}, failed: true,
+			wantText: "\nNot finished: slack\n\nRun next:\n  nullify selfhosted integrations setup slack --apply --slack-config-token=env:TOKEN\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := New(Options{})
+			cmd, args, err := root.Find(append([]string{"integrations", "setup"}, tt.args...))
+			require.NoError(t, err)
+			require.NoError(t, cmd.ParseFlags(args))
+			out := &strings.Builder{}
+
+			(&integrationRun{prefixed: true}).result(cmd, tt.items, tt.checks).print(out, tt.failed)
+
+			require.Equal(t, tt.wantText, out.String())
 		})
 	}
 }

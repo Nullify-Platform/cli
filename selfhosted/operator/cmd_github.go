@@ -523,8 +523,13 @@ func webhookNotSet(slug string, err error) string {
 // command.
 type personNeeded struct {
 	text string
-	// flags are the flags to add to the same command.
-	flags string
+	// flags are the flags to add to the same command, and without is a flag
+	// to leave out of it.
+	flags, without string
+	// do, register and page are the text as single instructions, settings
+	// and the page of the vendor, for a step of the integrations.
+	do, register []string
+	page         string
 }
 
 func (e *personNeeded) Error() string {

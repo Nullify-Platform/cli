@@ -202,10 +202,11 @@ func slackEnsureApp(ctx context.Context, w io.Writer, manifest map[string]any, o
 	case appID != "":
 		o.created = "Slack app " + appID
 		if len(o.reusable("client-secret")) == 0 || len(o.reusable("signing-secret")) == 0 {
-			return &personNeeded{text: "Slack makes new secrets for an app only on its page: open https://api.slack.com/apps/" + appID + "/general, select Regenerate beside the Client Secret and the Signing Secret, and give both to the command without --" + slackTokenFlag,
-				flags: o.flag("client-secret") + " file:<path> " + o.flag("signing-secret") + " file:<path>"}
+			return &personNeeded{text: "Slack makes new secrets for an app only on its page: open https://api.slack.com/apps/" + appID + "/general, select Regenerate beside the Client Secret and the Signing Secret, and give both to the command.",
+				without: o.flag(slackTokenFlag),
+				flags:   o.flag("client-secret") + " file:<path> " + o.flag("signing-secret") + " file:<path>"}
 		}
-		_, _ = fmt.Fprintf(w, "Reused the Slack app %s.\n", appID)
+		o.did(w, "Reused", "the Slack app %s.", appID)
 		return nil
 	case o.clientID != "":
 		return fmt.Errorf("%w: the release has the Slack app with the client id %s, which this command did not create: leave out --%s to keep it. The command changed nothing at Slack", ErrInvalidOption, o.clientID, slackTokenFlag)
@@ -225,17 +226,18 @@ func slackEnsureApp(ctx context.Context, w io.Writer, manifest map[string]any, o
 	*o.answer("client-id") = answer.Credentials.ClientID
 	o.setKnown("client-secret", answer.Credentials.ClientSecret)
 	o.setKnown("signing-secret", answer.Credentials.SigningSecret)
-	_, _ = fmt.Fprintf(w, "Created the Slack app %s with its scopes and its redirect URL (its secrets are not shown).\n", answer.AppID)
+	o.did(w, "Created", "the Slack app %s with its scopes and its redirect URL (its secrets are not shown).", answer.AppID)
 	return nil
 }
 
 // slackUpdateApp gives Slack the whole manifest, with the request URL, when
 // the release answers with the signing secret of the app.
-func slackUpdateApp(ctx context.Context, manifest map[string]any, o *integrationOptions) error {
+func slackUpdateApp(ctx context.Context, w io.Writer, manifest map[string]any, o *integrationOptions) error {
 	appID := o.ids["app-id"]
 	if _, err := slackManifestCall(ctx, o, "apps.manifest.update", url.Values{"app_id": {appID}}, manifest); err != nil {
 		return fmt.Errorf("the release has the keys of Slack app %s, but the app has no request URL yet: %w", appID, err)
 	}
+	o.did(w, "Updated", "the Slack app %s with its events and its request URL.", appID)
 	o.next = append(o.next, "open https://api.slack.com/apps/"+appID+"/event-subscriptions and select Retry if Slack does not show the request URL as verified.")
 	return nil
 }
@@ -309,18 +311,18 @@ func teamsEnsureApp(ctx context.Context, cmd *cobra.Command, o *integrationOptio
 	switch {
 	case stored && o.clientID != "" && len(o.reusable("client-secret")) > 0:
 		app.Credentials.ClientID, app.Credentials.ClientSecret = o.clientID, string(o.existing["client-secret"])
-		_, _ = fmt.Fprintf(w, "Reused the Teams app %s and the client secret of the release.\n", appID)
+		o.did(w, "Reused", "the Teams app %s and the client secret of the release.", appID)
 	case appID != "":
 		if err := teamsCLI(ctx, &app, "app", "auth", "secret", "create", appID); err != nil {
 			return err
 		}
-		_, _ = fmt.Fprintf(w, "Reused the Teams app %s with a new client secret (not shown).\n", appID)
+		o.did(w, "Reused", "the Teams app %s with a new client secret (not shown).", appID)
 	default:
 		if err := teamsCLI(ctx, &app, "app", "create", "--name", teamsAppName, "--sign-in-audience", "myOrg", "--teams-managed"); err != nil {
 			return err
 		}
 		appID = app.TeamsAppID
-		_, _ = fmt.Fprintf(w, "Created the Teams app %s, its bot and the Entra application %s (its client secret is not shown).\n", appID, app.Credentials.ClientID)
+		o.did(w, "Created", "the Teams app %s, its bot and the Entra application %s (its client secret is not shown).", appID, app.Credentials.ClientID)
 	}
 	if app.Credentials.ClientID == "" || app.Credentials.ClientSecret == "" {
 		return fmt.Errorf("%w: the Teams CLI gave no client id and client secret for the Teams app %s: update it with teams self-update", ErrCommand, appID)
@@ -397,7 +399,7 @@ func entraAnswers(ctx context.Context, o *integrationOptions) error {
 // assignEntraGroups assigns the groups to the enterprise application, so
 // that their members can sign in and the token names the groups. A refusal is
 // a step for an administrator.
-func assignEntraGroups(ctx context.Context, w io.Writer, app azApp, groups []string) {
+func assignEntraGroups(ctx context.Context, app azApp, groups []string) []string {
 	address := "https://graph.microsoft.com/v1.0/servicePrincipals/" + app.principal + "/appRoleAssignedTo"
 	assigned, err := runAz(ctx, "rest", "--method", "GET", "--url", address, "--query", "value[].principalId", "--output", "tsv")
 	for _, group := range groups {
@@ -411,8 +413,9 @@ func assignEntraGroups(ctx context.Context, w io.Writer, app azApp, groups []str
 		_, err = runAz(ctx, "rest", "--method", "POST", "--url", address, "--body", string(body), "--query", "id", "--output", "tsv")
 	}
 	if err != nil {
-		_, _ = fmt.Fprintf(w, "NOTE: az cannot assign every group of identity.roleMapping to the enterprise application (%v). A person with that right assigns %s in the Entra admin center: Enterprise applications, %s, Users and groups. Microsoft Entra ID assigns groups only with a P1 or P2 licence.\n", err, strings.Join(groups, ", "), app.id)
+		return []string{fmt.Sprintf("a person who can assign groups assigns %s in the Entra admin center: Enterprise applications, %s, Users and groups. Microsoft Entra ID assigns groups only with a P1 or P2 licence. (az cannot: %v)", strings.Join(groups, ", "), app.id, err)}
 	}
+	return nil
 }
 
 // oktaAccess is what gives people access to the Okta application: the
@@ -571,8 +574,9 @@ func gitlabEnsureApp(ctx context.Context, w io.Writer, base, group, redirect str
 		}
 		o.replaced = true
 	default:
-		return &personNeeded{text: "GitLab renews the secret of the application " + vendorAppName + " of the group " + group + " only on its page: open " + base + "/groups/" + group + "/-/settings/applications, select the application and Renew secret, and give the secret to the command without --" + gitlabTokenFlag,
-			flags: o.flag("client-id") + " " + listed[0].ApplicationID + " " + o.flag("client-secret") + " file:<path>"}
+		return &personNeeded{text: "GitLab renews the secret of the application " + vendorAppName + " of the group " + group + " only on its page: open " + base + "/groups/" + group + "/-/settings/applications, select the application and Renew secret, and give the secret to the command.",
+			without: o.flag(gitlabTokenFlag),
+			flags:   o.flag("client-id") + " " + listed[0].ApplicationID + " " + o.flag("client-secret") + " file:<path>"}
 	}
 	if app.ApplicationID == "" || app.Secret == "" {
 		return fmt.Errorf("%w: GitLab gave no client id and secret for the application", ErrInvalidOption)
@@ -580,7 +584,7 @@ func gitlabEnsureApp(ctx context.Context, w io.Writer, base, group, redirect str
 	o.created = "GitLab application " + app.ApplicationID
 	*o.answer("client-id") = app.ApplicationID
 	o.setKnown("client-secret", app.Secret)
-	_, _ = fmt.Fprintf(w, "%s the GitLab application %s (its secret is not shown).\n", verb, app.ApplicationID)
+	o.did(w, verb, "the GitLab application %s (its secret is not shown).", app.ApplicationID)
 	return nil
 }
 
@@ -667,7 +671,7 @@ func keycloakEnsureClient(ctx context.Context, w io.Writer, issuer, api string, 
 	}
 	*o.answer("client-id") = keycloakClientID
 	o.setKnown("client-secret", secret)
-	_, _ = fmt.Fprintf(w, "%s the Keycloak client %s (its secret is not shown).\n", verb, keycloakClientID)
+	o.did(w, verb, "the Keycloak client %s (its secret is not shown).", keycloakClientID)
 	return nil
 }
 
@@ -736,7 +740,7 @@ func forgeEnsureApp(ctx context.Context, cmd *cobra.Command, o *integrationOptio
 		if appID == "" {
 			return fmt.Errorf("%w: forge register wrote no app id to %s", ErrCommand, filepath.Join(o.appDir, "manifest.yml"))
 		}
-		_, _ = fmt.Fprintf(w, "Registered the Forge app %s. Keep the folder %s: it holds the id of the app.\n", appID, o.appDir)
+		o.did(w, "Created", "the Forge app %s. Keep the folder %s: it holds the id of the app.", appID, o.appDir)
 	}
 	o.created = "Forge app " + appID
 	if given := *o.answer("forge-app-id"); given != "" && given != appID {
@@ -746,7 +750,7 @@ func forgeEnsureApp(ctx context.Context, cmd *cobra.Command, o *integrationOptio
 	if err := forge("deploy", "--environment", "production"); err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(w, "Deployed the Forge app %s to its production environment.\n", appID)
+	o.did(w, "Updated", "the production environment of the Forge app %s.", appID)
 	if o.jiraSite == "" {
 		return nil
 	}
@@ -762,7 +766,7 @@ func forgeEnsureApp(ctx context.Context, cmd *cobra.Command, o *integrationOptio
 	if *o.answer("install-url") == "" {
 		*o.answer("install-url") = jiraInstallPrefix + strings.TrimPrefix(appID, jiraAppPrefix)
 	}
-	_, _ = fmt.Fprintf(w, "Installed the Forge app on %s: the installation link in the web app is not needed for this site.\n", o.jiraSite)
+	o.did(w, "Updated", "the site %s, which has the Forge app now: the installation link in the web app is not needed for this site.", o.jiraSite)
 	return nil
 }
 

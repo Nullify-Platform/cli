@@ -78,6 +78,11 @@ func (e integrationEnv) webhookURL(path string) string {
 	return firstNonEmpty(e.webhook, "https://<exposure.webhooks.host>") + path
 }
 
+// connectorsPage is the page of the web app that connects a vendor.
+func (e integrationEnv) connectorsPage() string {
+	return strings.TrimSuffix(e.api, "/api") + "/settings?tab=connectors"
+}
+
 // has reports a values key that the release sets to a value that is not
 // empty.
 func (e integrationEnv) has(path string) bool {
@@ -110,7 +115,13 @@ type integrationPlan struct {
 	open string
 	// values are the settings besides the answers.
 	values map[string]any
-	next   string
+	// next are the steps that stay for a person after the first connection.
+	next []string
+	// hand are the steps for a person when an answer is missing; empty for
+	// steps.
+	hand []string
+	// asks are the inputs that create does not fill.
+	asks []string
 	// prepare reads with --apply what the render check before create needs,
 	// such as the tenant of az. It changes nothing.
 	prepare func(ctx context.Context, o *integrationOptions) error
@@ -192,7 +203,9 @@ type integrationOptions struct {
 	// expires.
 	created, rotation string
 	// next are the steps that stay for a person after create.
-	next    []string
+	next []string
+	// done is what the command did for the integration.
+	done    []IntegrationDone
 	answers map[string]*string
 	// tokens are the administrator credentials of the vendor by flag. The
 	// command uses them once and never stores them.
@@ -686,6 +699,10 @@ func previewValues(values map[string]any, spec integrationSpec, o *integrationOp
 	return route
 }
 
+// createdValue stands in a preview for a setting that the command itself gets
+// when it registers the app.
+const createdValue = "<this command gets it>"
+
 // integrationPreview is the plan without secret values: the answers that a
 // flag gives and those that --apply asks.
 func integrationPreview(spec integrationSpec, plan integrationPlan, secret string, o *integrationOptions, extra map[string]any) IntegrationPlan {
@@ -695,10 +712,14 @@ func integrationPreview(spec integrationSpec, plan integrationPlan, secret strin
 	}
 	for _, in := range spec.inputs {
 		answer := *o.answer(in.flag)
+		asked := plan.create == nil || slices.Contains(plan.asks, in.flag)
 		if in.value != "" && answer == "" {
-			preview.Values[in.value] = "<from " + o.flag(in.flag) + ">"
+			preview.Values[in.value] = createdValue
+			if asked {
+				preview.Values[in.value] = "<from " + o.flag(in.flag) + ">"
+			}
 		}
-		if answer == "" && o.known[in.flag] == "" && !in.optional && plan.create == nil {
+		if answer == "" && o.known[in.flag] == "" && !in.optional && asked {
 			preview.Missing = append(preview.Missing, o.flag(in.flag))
 		}
 	}
@@ -785,11 +806,11 @@ func askIntegrationInputs(spec integrationSpec, plan integrationPlan, o *integra
 		data[in.secretKey] = []byte(value)
 	}
 	if len(missing) > 0 {
-		text := spec.title + ": " + strings.Join(plan.steps, " ")
-		if plan.open != "" {
-			text += " Page: " + plan.open
+		steps := plan.hand
+		if len(steps) == 0 {
+			steps = plan.steps
 		}
-		return data, &personNeeded{text: text, flags: strings.Join(missing, " ")}
+		return data, &personNeeded{text: spec.title + ": " + strings.Join(steps, " "), do: steps, register: plan.register, page: plan.open, flags: strings.Join(missing, " ")}
 	}
 	return data, nil
 }
@@ -808,7 +829,7 @@ func (o *integrationOptions) missingFlag(in integrationInput) string {
 // the stored values of setup.
 func setIntegrationValues(cmd *cobra.Command, s *settings, run *integrationRun, values map[string]any, secrets []secretWrite) error {
 	keys := sortedKeys(values)
-	return s.changeConfig(cmd, configChangeOptions{apply: run.apply, testTimeout: run.testTimeout, secrets: secrets}, keys, func(current map[string]any) {
+	return s.changeConfig(cmd, configChangeOptions{apply: run.apply, brief: run.apply && s.g.yes, testTimeout: run.testTimeout, secrets: secrets}, keys, func(current map[string]any) {
 		for _, key := range keys {
 			setPath(current, key, values[key])
 		}
@@ -902,7 +923,7 @@ func useAzApp(w io.Writer, o *integrationOptions, app azApp, tenant, what string
 	*o.answer("tenant-id"), *o.answer("client-id") = tenant, app.id
 	o.setKnown("client-secret", app.secret)
 	o.created = "Entra application " + app.id
-	verb := "Registered"
+	verb := "Created"
 	if app.reused {
 		verb = "Reused"
 	}
@@ -911,7 +932,7 @@ func useAzApp(w io.Writer, o *integrationOptions, app azApp, tenant, what string
 		secret = "a new client secret (not shown) that expires on " + app.expires.Format(time.DateOnly)
 		o.rotation = rotationText(o, app)
 	}
-	_, _ = fmt.Fprintf(w, "%s the Entra application %s in tenant %s%s, with %s.\n", verb, app.id, tenant, what, secret)
+	o.did(w, verb, "the Entra application %s in tenant %s%s, with %s.", app.id, tenant, what, secret)
 }
 
 // rotationText says when the client secret of the application expires and
