@@ -246,7 +246,7 @@ func TestSetUpIntegrations(t *testing.T) {
 	t.Setenv("TEST_LINEAR_SIGNING", "linear-signing")
 	const (
 		before = `{"domain":"nullify.example.com","admin":{"email":"admin@example.com"},"exposure":{"webhooks":{"host":"hooks.example.com"}},"platform":"onprem","webhooks":"direct",` +
-			`"postgresql":{"mode":"external"},"objectStore":{"mode":"external"},"observability":{"mode":"off"},"advanced":{"install":{"testInstall":true}`
+			`"postgresql":{"mode":"external","external":{"host":"db.example.com"}},"objectStore":{"mode":"external"},"observability":{"mode":"off"},"advanced":{"install":{"testInstall":true}`
 		slack  = `"slack":{"clientId":"1.2","existingSecret":"nullify-slack","scopes":"chat:write"}`
 		linear = `"linear":{"clientId":"lin-1","existingSecret":"nullify-linear"}`
 	)
