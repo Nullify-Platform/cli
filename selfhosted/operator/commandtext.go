@@ -105,8 +105,9 @@ var commandEnd = regexp.MustCompile("[\n;\"`]|, | && |\\. ")
 // selectedFlags are the flags that select the target as the operator did, which
 // the command rest does not have: the install profile, and the cluster, the
 // namespace and the release that a flag or the environment gives, which win over
-// the profile. A command that names a part of its target gets the other parts. It
-// is empty for the current profile, which the next command uses too.
+// the profile. A command that names its cluster or its namespace gets the other
+// parts; --release alone can be the version of images mirror. It is empty for the
+// current profile, which the next command uses too.
 func (s *settings) selectedFlags(rest string) string {
 	target := []targetFlag{
 		{"--kube-context", settingFromEnv(s.kubeContext, "K8S_CONTEXT", "")},
@@ -115,7 +116,7 @@ func (s *settings) selectedFlags(rest string) string {
 		{"--release", settingFromEnv(s.release, "K8S_RELEASE", "")},
 	}
 	missing := missingFrom(rest, target)
-	named := slices.ContainsFunc(target, func(flag targetFlag) bool { return hasFlag(rest, flag.name) })
+	named := slices.ContainsFunc(target, func(flag targetFlag) bool { return flag.name != "--release" && hasFlag(rest, flag.name) })
 	switch {
 	case hasFlag(rest, "--install"):
 		return ""

@@ -34,6 +34,7 @@ func TestCommandText(t *testing.T) {
 		{name: "a command with its target", settings: target, text: "kubectl --context west --namespace nullify get pods", want: "kubectl --context west --namespace nullify get pods"},
 		{name: "a part of the target after the verb", settings: target, text: "nullify selfhosted health --kube-context west", want: "nullify selfhosted --namespace team-a --release acme health --kube-context west"},
 		{name: "an install after the verb", settings: target, text: "nullify selfhosted health --install prod", want: "nullify selfhosted health --install prod"},
+		{name: "a release that is a version, with an install profile", settings: settings{g: globalOptions{install: "prod"}}, text: "nullify selfhosted images mirror --release 1.2.3", want: "nullify selfhosted --install prod images mirror --release 1.2.3"},
 		{name: "a release that is a version", settings: target, text: "nullify selfhosted images mirror --release 1.2.3", want: "nullify selfhosted --kube-context east --namespace team-a images mirror --release 1.2.3"},
 		{name: "prose", settings: target, text: "install kubectl and helm first", want: "install kubectl and helm first"},
 		{name: "a command that uses no cluster", settings: target, text: "nullify selfhosted install list", want: "nullify selfhosted install list"},

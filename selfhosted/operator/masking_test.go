@@ -54,7 +54,7 @@ func TestConfigShowPrintsOnlyTheKey(t *testing.T) {
 
 func TestMaskSecretObjects(t *testing.T) {
 	const configMap = "kind: ConfigMap\ndata: {a: b}\n"
-	const chartVariables = "kind: Pod\nspec: {containers: [{env: [{name: NULLIFY_BLOB_CREDENTIALS, value: workloadIdentity}, {name: NULLIFY_BLOB_USERS_SECRET, value: a}, {name: NULLIFY_LICENSE_SYNC_SECRET, value: b}, {name: MASTER_SECRET, value: c}]}]}\n"
+	const chartVariables = "kind: Pod\nspec: {containers: [{env: [{name: NULLIFY_BLOB_CREDENTIALS, value: workloadIdentity}, {name: NULLIFY_BLOB_USERS_SECRET, value: a}, {name: NULLIFY_LICENSE_SYNC_SECRET, value: b}, {name: MASTER_SECRET, value: c}, {name: NULLIFY_CLOUD_AWS_CREDENTIALS, value: webIdentity}]}]}\n"
 	for _, tt := range []struct {
 		name, manifest, want string
 		wantMasked           bool

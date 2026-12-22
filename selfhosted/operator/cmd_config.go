@@ -428,7 +428,7 @@ func maskedObject(object string) string {
 
 // referenceVariables are variables of the chart whose names look like those of
 // credentials, but which hold a mode or the name of a Secret.
-var referenceVariables = []string{"MASTER_SECRET", "NULLIFY_BLOB_CREDENTIALS", "NULLIFY_BLOB_USERS_SECRET", "NULLIFY_LICENSE_SYNC_SECRET"}
+var referenceVariables = []string{"MASTER_SECRET", "NULLIFY_BLOB_CREDENTIALS", "NULLIFY_BLOB_USERS_SECRET", "NULLIFY_CLOUD_AWS_CREDENTIALS", "NULLIFY_LICENSE_SYNC_SECRET"}
 
 // maskVariables masks the container variables of node whose name names a
 // credential, and reports whether it had one.
