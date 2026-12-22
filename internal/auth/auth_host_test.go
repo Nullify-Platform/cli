@@ -536,8 +536,8 @@ func TestCorruptHostsFileIsReportedNotTreatedAsLoggedOut(t *testing.T) {
 	}
 
 	_, err := GetValidToken(context.Background(), tenantHost)
-	if err == nil || !strings.Contains(err.Error(), "hosts.json") {
-		t.Fatalf("err = %v, want the hosts.json problem named", err)
+	if err == nil || !strings.Contains(err.Error(), "hosts.json") || !strings.Contains(err.Error(), "nullify auth login") {
+		t.Fatalf("err = %v, want the hosts.json problem and the recovery named", err)
 	}
 }
 
@@ -553,8 +553,8 @@ func TestLoginWithACorruptHostsFileSavesNothing(t *testing.T) {
 	}
 
 	err := Login(context.Background(), tenantHost, InstallationPicker{})
-	if err == nil || !strings.Contains(err.Error(), "hosts.json") {
-		t.Fatalf("err = %v, want the hosts.json problem named", err)
+	if err == nil || !strings.Contains(err.Error(), "hosts.json") || !strings.Contains(err.Error(), "nullify auth login") {
+		t.Fatalf("err = %v, want the hosts.json problem and the recovery named", err)
 	}
 	if len(*calls) != 0 {
 		t.Errorf("calls = %v, want none", *calls)

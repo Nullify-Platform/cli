@@ -250,7 +250,7 @@ func TestDaemonTransportAutoSelectFromHostsRegistry(t *testing.T) {
 	))
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	store := remotehosts.NewStore(filepath.Join(t.TempDir(), "hosts.json"))
+	store := remotehosts.NewStore(filepath.Join(t.TempDir(), "remote-hosts.json"))
 	_, err = store.Add(remotehosts.HostConfig{
 		Name:         "office2",
 		SSH:          "dev@office2",
@@ -269,7 +269,7 @@ func TestDaemonTransportAutoSelectFromHostsRegistry(t *testing.T) {
 		Err:          io.Discard,
 	}
 
-	// Transport omitted -> auto-selects daemon from hosts.json, plus default dir & agent.
+	// Transport omitted -> auto-selects daemon from the registry, plus default dir & agent.
 	require.NoError(t, c.Do(t.Context(), Request{Action: "new", Name: "work-1", ViaGateway: true}))
 	require.Contains(t, out.String(), "Created daemon session work-1")
 
@@ -281,7 +281,7 @@ func TestDaemonTransportAutoSelectFromHostsRegistry(t *testing.T) {
 }
 
 func TestRemoteTmuxEnvAndTildeExpansion(t *testing.T) {
-	store := remotehosts.NewStore(filepath.Join(t.TempDir(), "hosts.json"))
+	store := remotehosts.NewStore(filepath.Join(t.TempDir(), "remote-hosts.json"))
 	_, err := store.Add(remotehosts.HostConfig{
 		Name:       "box",
 		SSH:        "dev@box",

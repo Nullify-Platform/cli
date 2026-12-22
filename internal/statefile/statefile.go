@@ -19,7 +19,7 @@ func regularFile(path string, limit int64) (os.FileInfo, error) {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s: not a regular file", path)
+		return nil, fmt.Errorf("%s: %w", path, ErrNotRegular)
 	}
 	if info.Size() > limit {
 		return nil, fmt.Errorf("%s: %w (limit %d bytes)", path, ErrTooLarge, limit)
