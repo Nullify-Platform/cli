@@ -326,7 +326,7 @@ func (j *journal) save(ctx context.Context, k *kube, now time.Time) error {
 // checks the Lease again, so a late try does not replace the journal of the run
 // that has the Lease by then.
 func (j *journal) saveAs(ctx context.Context, k *kube, holder string, now time.Time) error {
-	_, err := reconnect(ctx, func() ([]byte, error) {
+	_, err := reconnect(ctx, func(ctx context.Context) ([]byte, error) {
 		if err := checkHolder(ctx, k, holder); err != nil {
 			return nil, err
 		}

@@ -260,29 +260,41 @@ func TestMaintenanceUnlock(t *testing.T) {
 }
 
 // TestUnlockNamesTheNextCommand ends the lock of a run that has no journal of its
-// own, and of one that finished.
+// own, and of one that finished. The first unlock cannot delete the Lease, so the
+// second one ends what the first one left.
 func TestUnlockNamesTheNextCommand(t *testing.T) {
 	const killed, earlier = "other@laptop/run-1", "other@laptop/run-0"
+	const uninstallAgain = "next: run the same nullify selfhosted uninstall command again. Or, to keep the release, start its workloads with nullify selfhosted maintenance off --apply\n"
 	tests := []struct {
+		name      string
 		operation string
 		journal   string
+		releases  string
 		want      string
 	}{
-		{operation: operationUninstall, journal: earlier, want: "next: run the same nullify selfhosted uninstall command again. Or, to keep the release while it is still installed, start its workloads with nullify selfhosted maintenance off --apply\n"},
-		{operation: operationMigrate, journal: earlier, want: "next: run nullify selfhosted migrate up --apply again with the same options\n"},
-		{operation: operationRestore, journal: earlier, want: "next: the restore stopped before its first change: run it again\n"},
-		{operation: operationRestore, journal: killed, want: ""},
+		{name: "uninstall", operation: operationUninstall, journal: earlier, releases: installed, want: uninstallAgain},
+		{name: "uninstall that replaced an unfinished journal", operation: operationUninstall, journal: killed, releases: installed, want: uninstallAgain},
+		{name: "uninstall that removed the release", operation: operationUninstall, journal: earlier, releases: "[]",
+			want: "next: the release is not installed any more. If the uninstall was with --purge, run the same command again to delete what is left\n"},
+		{name: "migrate", operation: operationMigrate, journal: earlier, releases: installed, want: "next: run nullify selfhosted migrate up --apply again with the same options\n"},
+		{name: "restore before its journal", operation: operationRestore, journal: earlier, releases: installed, want: "next: the restore stopped before its first change: run it again\n"},
+		{name: "restore that finished", operation: operationRestore, journal: killed, releases: installed},
 	}
 	for _, tt := range tests {
-		t.Run(tt.operation+" with the journal of "+tt.journal, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			testHome(t)
 			t.Setenv("K8S_CONTEXT", "prod")
-			c := newUpgradeCluster(t, "", "")
+			c := newUpgradeCluster(t, "", "", response{match: "helm*list*", out: tt.releases})
 			c.set(t, "journal", journalConfigMap(t, journal{Operation: operationUpgrade, Holder: tt.journal, State: journalDone}))
 			c.set(t, "lease", strings.Replace(leaseJSON(t, killed, time.Now()), `"`+operationUpgrade+`"`, `"`+tt.operation+`"`, 1))
+			unlock := removeLock + " --apply --yes --confirm-release " + testConfirmation
 
-			printed, err := runCommand(t, removeLock+" --apply --yes --confirm-release "+testConfirmation)
+			c.set(t, "broken", "delete lease")
+			_, err := runCommand(t, unlock)
+			require.ErrorContains(t, err, "run the same nullify selfhosted maintenance unlock command again")
 
+			c.set(t, "broken", "")
+			printed, err := runCommand(t, unlock)
 			require.NoError(t, err, printed)
 			require.Contains(t, printed, "maintenance status shows the journal)\n"+tt.want+"nullify selfhosted: context prod")
 			_, locked := c.state(t)

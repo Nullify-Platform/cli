@@ -215,7 +215,7 @@ func writeLease(ctx context.Context, k *kube, verb string, l *maintenanceLease) 
 // Lease of another holder is then the one of a later run, and stays.
 func releaseLease(ctx context.Context, k *kube, holder string) error {
 	asked := false
-	_, err := reconnect(ctx, func() ([]byte, error) {
+	_, err := reconnect(ctx, func(ctx context.Context) ([]byte, error) {
 		current, err := readLease(ctx, k)
 		switch {
 		case err != nil || current == nil:

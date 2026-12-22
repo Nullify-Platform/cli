@@ -1,6 +1,8 @@
 package operator
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -662,6 +664,28 @@ func TestAShortLossOfTheConnection(t *testing.T) {
 			require.Equal(t, journalHeld, c.journal(t).State)
 		})
 	}
+}
+
+// TestARepeatedCallRepeatsNoCallInside checks that a call which reconnect repeats
+// does not spend the time limit once more in each try.
+func TestARepeatedCallRepeatsNoCallInside(t *testing.T) {
+	limit, delay := reconnectLimit, reconnectDelay
+	reconnectLimit, reconnectDelay = 100*time.Millisecond, time.Millisecond
+	t.Cleanup(func() { reconnectLimit, reconnectDelay = limit, delay })
+	lost := errors.New("dial tcp: lookup api.example: no such host")
+	tries, calls := 0, 0
+
+	_, err := reconnect(context.WithValue(t.Context(), reconnectKey{}, true), func(ctx context.Context) ([]byte, error) {
+		tries++
+		return reconnect(ctx, func(context.Context) ([]byte, error) {
+			calls++
+			return nil, lost
+		})
+	})
+
+	require.ErrorIs(t, err, lost)
+	require.Greater(t, tries, 1)
+	require.Equal(t, tries, calls)
 }
 
 // TestARollbackAfterAHalfRestoreKeepsTheWorkloadsStopped kills a rollback while

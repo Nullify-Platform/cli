@@ -137,11 +137,11 @@ func (k *kube) kubectl(ctx context.Context, args ...string) ([]byte, error) {
 
 // kubectlIn runs kubectl in the release namespace and returns its stdout.
 func (k *kube) kubectlIn(ctx context.Context, args ...string) ([]byte, error) {
-	run := func() ([]byte, error) {
+	run := func(ctx context.Context) ([]byte, error) {
 		return capture(ctx, nil, label("kubectl", args), "kubectl", k.kubectlArgs(append([]string{"--namespace", k.namespace}, args...))...)
 	}
 	if !slices.Contains(repeatableCalls, args[0]) {
-		return run()
+		return run(ctx)
 	}
 	return reconnect(ctx, run)
 }
@@ -164,14 +164,16 @@ type reconnectKey struct{}
 
 // reconnect runs a repeatable call. In an operation that holds the maintenance
 // lock, it runs the call again while the cluster cannot be reached, so a short
-// loss of the connection does not end the operation.
-func reconnect(ctx context.Context, call func() ([]byte, error)) ([]byte, error) {
-	out, err := call()
+// loss of the connection does not end the operation. The calls that call makes
+// with its context are not tried again on their own.
+func reconnect(ctx context.Context, call func(context.Context) ([]byte, error)) ([]byte, error) {
+	once := context.WithValue(ctx, reconnectKey{}, nil)
+	out, err := call(once)
 	for deadline := time.Now().Add(reconnectLimit); err != nil && ctx.Value(reconnectKey{}) != nil && connectionLost(err) && time.Now().Before(deadline); {
 		if sleep(ctx, reconnectDelay) != nil {
 			break
 		}
-		out, err = call()
+		out, err = call(once)
 	}
 	return out, err
 }

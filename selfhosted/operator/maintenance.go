@@ -389,32 +389,50 @@ func (s maintenanceState) result(k *kube) checkResult {
 }
 
 // afterUnlock tells how to continue after maintenance unlock removed the lock of
-// a run. It is empty for a run that finished.
-func (s maintenanceState) afterUnlock(k *kube) string {
+// a run. It is empty for a run that finished. An uninstall records nothing in
+// the journal when it ends, so the state of the release tells what is left.
+func (s maintenanceState) afterUnlock(ctx context.Context, k *kube) (string, error) {
 	switch {
 	case s.Journal.unfinished():
-		return s.Journal.nextStep(k)
+		return s.Journal.nextStep(k), nil
+	case s.Lease != nil && s.Lease.operation() == operationUninstall:
+		installed, err := k.releaseInstalled(ctx)
+		if err != nil {
+			return "", err
+		}
+		if !installed {
+			return "the release is not installed any more. If the uninstall was with --purge, run the same command again to delete what is left", nil
+		}
+		return "run the same nullify selfhosted uninstall command again. Or, to keep the release, start its workloads with nullify selfhosted maintenance off --apply", nil
 	case s.Lease == nil || s.Journal != nil && s.Journal.Holder == s.Lease.Spec.HolderIdentity:
-		return ""
+		return "", nil
 	}
 
 	switch operation := s.Lease.operation(); operation {
-	case operationUninstall:
-		return "run the same nullify selfhosted uninstall command again. Or, to keep the release while it is still installed, start its workloads with nullify selfhosted maintenance off --apply"
 	case operationMigrate:
-		return "run nullify selfhosted migrate up --apply again with the same options"
+		return "run nullify selfhosted migrate up --apply again with the same options", nil
 	case operationUnlock, "":
-		return ""
+		return "", nil
 	default:
-		return "the " + operation + " stopped before its first change: run it again"
+		return "the " + operation + " stopped before its first change: run it again", nil
 	}
+}
+
+// unlockAgain tells how to continue when maintenance unlock stopped after it
+// took the lock over. A lock that another run took since then stays.
+func unlockAgain(err error) error {
+	if errors.Is(err, ErrLeaseLost) || errors.Is(err, ErrMaintenanceLocked) {
+		return err
+	}
+	return fmt.Errorf("%w. The lock is not removed: run the same nullify selfhosted maintenance unlock command again", err)
 }
 
 // maintenanceUnlock deletes the Lease of the release whoever holds it, and
 // marks a running journal as failed. The workloads stay as they are.
 // Without apply it only prints the lock that it would remove. It takes the Lease
 // over before it changes anything and deletes it last, so it never changes the
-// journal or the Pods of a run that starts at the same time.
+// journal or the Pods of a run that starts at the same time. The Lease keeps the
+// operation of the run that ended, so an unlock that is cut off can run again.
 func maintenanceUnlock(ctx context.Context, k *kube, in io.Reader, apply, yes bool, confirmRelease string) error {
 	lease, err := readLease(ctx, k)
 	if err != nil {
@@ -442,18 +460,24 @@ func maintenanceUnlock(ctx context.Context, k *kube, in io.Reader, apply, yes bo
 		return err
 	}
 
-	next := maintenanceState{Lease: lease, Journal: j}.afterUnlock(k)
-	holder, ended := newHolder(), ""
+	next, err := maintenanceState{Lease: lease, Journal: j}.afterUnlock(ctx, k)
+	if err != nil {
+		return err
+	}
+	holder, ended, operation := newHolder(), "", operationUnlock
 	if lease != nil {
 		ended = lease.Spec.HolderIdentity
+		if next != "" {
+			operation = lease.operation()
+		}
 	}
-	if _, err := acquireLease(ctx, k, holder, operationUnlock, time.Now(), ended); err != nil {
+	if _, err := acquireLease(ctx, k, holder, operation, time.Now(), ended); err != nil {
 		return err
 	}
 	if running {
 		j.State, j.Killed, j.Error = journalFailed, true, "unlocked by "+operatorName()+" with nullify selfhosted maintenance unlock --force"
 		if err := j.saveAs(ctx, k, holder, time.Now()); err != nil {
-			return err
+			return unlockAgain(err)
 		}
 		next = j.nextStep(k)
 	}
@@ -461,7 +485,7 @@ func maintenanceUnlock(ctx context.Context, k *kube, in io.Reader, apply, yes bo
 		deleteEndedToolboxes(ctx, k, holder)
 	}
 	if err := releaseLease(ctx, k, holder); err != nil {
-		return err
+		return unlockAgain(err)
 	}
 	_, _ = fmt.Fprintf(k.stdout, "maintenance lock of release %s removed; the workloads stay as they are (nullify selfhosted maintenance status shows the journal)\n", k.release)
 	if next != "" {

@@ -279,7 +279,7 @@ run no longer runs:
 |---|---|---|
 | `backup --quiesce`, `maintenance on` | `maintenance off --apply --force` | Starts the workloads and frees the lock. These operations change no data. |
 | `restore`, `rollback` | `maintenance unlock --force` | Its preview prints how to confirm it. It frees the lock and prints the next command, which is the same `restore` or `rollback` again. The workloads stay as they are, because the databases can be half restored: some hold the backup and others the data from before. |
-| `upgrade`, `migrate up`, `uninstall` | `maintenance unlock --force` | Frees the lock and prints the next command: `upgrade --resume --apply` for an upgrade, the same command again for the others. The workloads stay as they are. |
+| `upgrade`, `migrate up`, `uninstall` | `maintenance unlock --force` | Frees the lock and prints the next command: `upgrade --resume --apply` for an upgrade, the same command again for the others. When the uninstall removed the release already, it says so. The workloads stay as they are. |
 
 `health` and `status` fail while CronJobs of the release are suspended by a run
 that holds the lock, or when that run missed three renewals (after about 18
