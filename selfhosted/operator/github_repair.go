@@ -102,7 +102,7 @@ func runGitHubRepair(ctx context.Context, cmd *cobra.Command, s *settings, apply
 	_, _, usesDex := dexGitHubConnectorSecret(e.values, !strings.EqualFold(baseURL, githubCom))
 	summary := GitHubRepairSummary{Apply: apply, AppID: appID, AppSlug: app.Slug, WebhookURL: hook.URL, WantWebhookURL: expectedGitHubWebhookURL(e.values), RotateSecret: rotate}
 	summary.Changes = webhookChanges(hook, summary.WantWebhookURL, secretName, rotate)
-	summary.Person = githubPersonSteps(app, requiredGitHubPermissions(usesDex), githubAppSettingsURL(baseURL, string(data["owner-login"]), string(data["owner-type"]), app.Slug))
+	summary.Person = githubPersonSteps(app, requiredGitHubPermissions(usesDex), githubAppSettingsURL(baseURL, app.Owner.Login, app.Owner.Type, app.Slug))
 
 	if apply && len(summary.Changes) > 0 {
 		if rotate {

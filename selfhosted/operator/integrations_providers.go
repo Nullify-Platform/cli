@@ -82,7 +82,7 @@ var integrationSpecs = []integrationSpec{
 			f.str(&o.forgeEmail, "forge-email", "", "Atlassian account of --forge-api-token (default the account of forge login)")
 			f.secret(o.token(forgeTokenFlag), forgeTokenFlag, "Atlassian API token with scopes for the app Forge, from https://id.atlassian.com/manage-profile/security/api-tokens: the Forge CLI uses it, and it is not stored")
 		},
-		auto:    "With --use-forge-cli, the command registers the Forge app",
+		auto:    "With --jira-use-forge-cli, the command registers the Forge app",
 		plan:    jiraPlan,
 		example: "  nullify selfhosted integrations create jira --apply",
 	},

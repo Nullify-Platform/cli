@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -89,7 +90,9 @@ func (f *fakeGitHubApps) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/app/hook/config":
 		_ = json.NewEncoder(w).Encode(f.hook)
 	case path == "/app":
-		_ = json.NewEncoder(w).Encode(githubApp{Slug: "nullify-acme", ClientID: "Iv1.new", Permissions: perms, Events: githubAppEvents})
+		app := githubApp{Slug: "nullify-acme", ClientID: "Iv1.new", Permissions: perms, Events: slices.Clone(githubAppEvents[1:])}
+		app.Owner.Login, app.Owner.Type = "acme", "Organization"
+		_ = json.NewEncoder(w).Encode(app)
 	case path == "/app/installations" && f.installed:
 		_ = json.NewEncoder(w).Encode([]githubInstallation{inst})
 	case path == "/app/installations", path == "/app/hook/deliveries":
@@ -184,7 +187,7 @@ func TestGitHubRepair(t *testing.T) {
 			t.Cleanup(server.Close)
 			caFile, _ := writeServerCAPEM(t, server)
 			stateDir := t.TempDir()
-			seedStoredSecret(t, stateDir, githubAppSecret, map[string]string{"private-key": encodeRSAKeyPEM(t, key), "webhook-secret": "earlier-secret", "app-id": "999", "owner-login": "acme", "owner-type": "Organization"})
+			seedStoredSecret(t, stateDir, githubAppSecret, map[string]string{"private-key": encodeRSAKeyPEM(t, key), "webhook-secret": "earlier-secret", "app-id": "999"})
 			t.Setenv("SECRETS_KUBECTL", filepath.Join(filepath.Dir(fakeToolsStatefulSecrets(t, stateDir)), "kubectl"))
 			calls := fakeTools(t, []response{
 				{match: "helm*list*", out: installed},
@@ -198,6 +201,7 @@ func TestGitHubRepair(t *testing.T) {
 
 			require.ErrorIs(t, err, tt.wantErr, stdout+stderr)
 			require.Contains(t, stdout, tt.wantText)
+			require.Equal(t, tt.wantErr == nil, strings.Contains(stdout, "/organizations/acme/settings/apps/nullify-acme/permissions"))
 			require.Equal(t, tt.wantWrites, fake.writes)
 			require.Equal(t, tt.wantURL, fake.hook.URL)
 			stored := readStoredSecret(t, stateDir, githubAppSecret)["webhook-secret"]

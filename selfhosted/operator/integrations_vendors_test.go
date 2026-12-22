@@ -533,6 +533,26 @@ func jwtWithRoles(roles ...string) string {
 	return "h." + base64.RawURLEncoding.EncodeToString(raw) + ".s"
 }
 
+func TestCheckIntegrationsWithoutOne(t *testing.T) {
+	tests := []struct {
+		name  string
+		names []string
+		want  []checkResult
+	}{
+		{name: "nothing to check says so", want: []checkResult{{check: "integrations", status: statusSkip, detail: "the release has none besides source control: nullify selfhosted integrations list shows what it can have"}}},
+		{name: "a name that the release does not have", names: []string{"slack"}, want: []checkResult{{check: "slack", status: statusNotChecked, detail: "the release does not have it", fix: "nullify selfhosted integrations setup slack --apply"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &report{out: io.Discard}
+
+			checkIntegrations(t.Context(), testKube(), http.DefaultClient, testIntegrationEnv("dex"), tt.names, r)
+
+			require.Equal(t, tt.want, r.results)
+		})
+	}
+}
+
 func TestCheckIntegration(t *testing.T) {
 	const (
 		slackAccess = "POST slack.com/api/oauth.v2.access"

@@ -32,10 +32,15 @@ func checkIntegrations(ctx context.Context, k *kube, client *http.Client, e inte
 			r.fail(name, "not an integration: choose from "+strings.Join(known, ", "))
 		}
 	}
-	for _, spec := range append(slices.Clone(integrationSpecs), ssoListSpec) {
-		switch configured := e.value(spec.configured) != ""; {
+	configured := func(spec integrationSpec) bool { return e.value(spec.configured) != "" }
+	specs := append(slices.Clone(integrationSpecs), ssoListSpec)
+	if len(names) == 0 && !slices.ContainsFunc(specs, configured) {
+		r.skip("integrations", "the release has none besides source control: nullify selfhosted integrations list shows what it can have")
+	}
+	for _, spec := range specs {
+		switch {
 		case len(names) > 0 && !slices.Contains(names, spec.name):
-		case configured:
+		case configured(spec):
 			checkIntegration(ctx, k, client, e, spec, r)
 		case len(names) > 0:
 			r.notChecked(spec.name, "the release does not have it", "nullify selfhosted integrations setup "+spec.name+" --apply")
