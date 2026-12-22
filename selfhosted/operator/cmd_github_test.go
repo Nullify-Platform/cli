@@ -315,6 +315,7 @@ func TestGitHubCreate_FullLoopbackFlow_SecretsDexValuesAndNoLeak(t *testing.T) {
 		"--scm-ca-file", caFile,
 		"--values-output", valuesFile,
 		"--page-file", filepath.Join(t.TempDir(), "app.html"),
+		"--wait-browser", "1m",
 		"--apply",
 		"--output", "json",
 	})
