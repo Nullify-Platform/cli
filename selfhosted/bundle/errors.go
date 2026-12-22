@@ -12,6 +12,8 @@ var (
 	ErrChanged = errors.New("the bundle changed during the import")
 	// ErrBadInfra is returned when the Terraform module archive of a release does not unpack.
 	ErrBadInfra = errors.New("not a Terraform module archive")
+	// ErrNotMirrored is returned when the target registry does not have an image that the mirror copied.
+	ErrNotMirrored = errors.New("the target registry does not have these copied images")
 	// ErrInfraExists is returned when both directories for the Terraform modules have other content.
 	ErrInfraExists = errors.New("the Terraform modules were not unpacked")
 )

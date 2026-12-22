@@ -2,7 +2,10 @@ package bundle
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +13,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/empty"
+	"github.com/google/go-containerregistry/pkg/v1/layout"
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/stretchr/testify/require"
@@ -86,9 +91,9 @@ func TestMirrorRelease(t *testing.T) {
 	mirrored, err := MirrorRelease(context.Background(), m, source, Target{Registry: target, Prefix: "mirror"})
 	require.NoError(t, err)
 	require.Equal(t, []Mirrored{
-		{Path: "nullify/api", Digest: apiDigest, Tag: "1.3.0", Signatures: 1},
-		{Path: "nullify/third-party/org/tool", Digest: toolDigest, Tag: "2"},
-		{Path: "nullify/charts/nullify", Digest: chartDigest, Tag: "1.3.0"},
+		{Path: "nullify/api", Digest: apiDigest, Pinned: apiDigest, Tag: "1.3.0", Signatures: 1},
+		{Path: "nullify/third-party/org/tool", Digest: toolDigest, Pinned: toolDigest, Tag: "2"},
+		{Path: "nullify/charts/nullify", Digest: chartDigest, Pinned: chartDigest, Tag: "1.3.0"},
 	}, mirrored)
 
 	tests := []struct {
@@ -105,6 +110,42 @@ func TestMirrorRelease(t *testing.T) {
 			got, err := remoteDigest(t, target, tt.reference)
 			require.NoError(t, err)
 			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// TestMirrorChecksTheTargetForEachDigest copies to a registry that accepts an
+// image and does not keep it.
+func TestMirrorChecksTheTargetForEachDigest(t *testing.T) {
+	image, err := random.Image(16, 1)
+	require.NoError(t, err)
+	digest := digestOf(t, image)
+	m := &release.Manifest{Version: "1.3.0", Chart: release.Chart{Reference: "oci://registry.example.com/nullify/charts/nullify", Digest: digest}}
+	tests := []struct {
+		name    string
+		lost    string
+		wantErr error
+	}{
+		{name: "the registry has the image", lost: "none"},
+		{name: "the registry lost the image", lost: digest, wantErr: ErrNotMirrored},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			source := newRegistry(t)
+			push(t, source, "nullify/charts/nullify:1.3.0", image)
+			backend := registry.New()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/manifests/"+tt.lost) {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				backend.ServeHTTP(w, r)
+			}))
+			t.Cleanup(server.Close)
+
+			_, err := MirrorRelease(context.Background(), m, source, Target{Registry: release.Registry{Host: strings.TrimPrefix(server.URL, "http://"), Insecure: true}})
+
+			require.ErrorIs(t, err, tt.wantErr)
 		})
 	}
 }
@@ -133,7 +174,7 @@ func TestMirrorBundle(t *testing.T) {
 	mirrored, err := MirrorBundle(context.Background(), imported.Dir, imported.Manifest, Target{Registry: target, Prefix: "corp/nullify"})
 	require.NoError(t, err)
 	imageDigest := digestOf(t, f.image)
-	require.Equal(t, []Mirrored{{Path: "nullify/api", Digest: imageDigest, Tag: "1.3.0", Signatures: 1}}, mirrored)
+	require.Equal(t, []Mirrored{{Path: "nullify/api", Digest: imageDigest, Pinned: imageDigest, Tag: "1.3.0", Signatures: 1}}, mirrored)
 
 	got, err := remoteDigest(t, target, "corp/nullify/nullify/api:1.3.0")
 	require.NoError(t, err)
@@ -191,6 +232,55 @@ func TestMirrorBundleCopiesExactlyThePinnedImages(t *testing.T) {
 
 			_, err = MirrorBundle(context.Background(), imported.Dir, &m, Target{Registry: newRegistry(t)})
 			require.ErrorIs(t, err, ErrBadBundle)
+		})
+	}
+}
+
+// TestMirrorBundleWithTwoImagesOfOnePath has two pinned versions of one
+// third-party image, as a release with two versions of one tool.
+func TestMirrorBundleWithTwoImagesOfOnePath(t *testing.T) {
+	const repository = "nullify/third-party/tools/admin"
+	first, err := random.Image(64, 1)
+	require.NoError(t, err)
+	second, err := random.Image(64, 1)
+	require.NoError(t, err)
+	signature, err := random.Image(32, 1)
+	require.NoError(t, err)
+	pin := func(tag string, image v1.Image) release.ThirdParty {
+		return release.ThirdParty{Source: "docker.io/tools/admin:" + tag + "@" + digestOf(t, image), Mirror: "registry.example.com/" + repository + ":" + tag}
+	}
+	m := &release.Manifest{Version: "1.3.0", Registries: release.Registries{Distribution: "registry.example.com"}, ThirdParty: []release.ThirdParty{pin("1.0", first), pin("2.0", second)}}
+	digestDir := func(image v1.Image) string { return "/" + strings.Replace(digestOf(t, image), ":", "-", 1) }
+
+	for _, tt := range []struct {
+		name    string
+		layouts map[string]v1.Image
+		want    []string
+		wantErr error
+	}{
+		{name: "a layout for each digest", layouts: map[string]v1.Image{digestDir(first): first, digestDir(second): second}, want: []string{"1.0", "2.0"}},
+		{name: "one layout that lost the first image", layouts: map[string]v1.Image{"": second}, want: []string{"2.0"}, wantErr: ErrBadBundle},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for suffix, image := range tt.layouts {
+				layoutDir := filepath.Join(dir, "images", filepath.FromSlash(repository+suffix))
+				require.NoError(t, os.MkdirAll(layoutDir, 0o755))
+				path, err := layout.Write(layoutDir, empty.Index)
+				require.NoError(t, err)
+				require.NoError(t, path.AppendImage(image, layout.WithAnnotations(map[string]string{cosignKindAnnotation: cosignImage})))
+				require.NoError(t, path.AppendImage(signature, layout.WithAnnotations(map[string]string{cosignKindAnnotation: cosignSignatures})))
+			}
+
+			mirrored, err := MirrorBundle(context.Background(), dir, m, Target{Registry: newRegistry(t)})
+
+			require.ErrorIs(t, err, tt.wantErr)
+			var tags []string
+			for _, image := range mirrored {
+				tags = append(tags, image.Tag)
+				require.Equal(t, 1, image.Signatures)
+			}
+			require.ElementsMatch(t, tt.want, tags)
 		})
 	}
 }

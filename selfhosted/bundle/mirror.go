@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -46,6 +47,9 @@ type Target struct {
 type Mirrored struct {
 	Path   string
 	Digest string
+	// Pinned is the digest in release.json. It is not Digest when the bundle has one architecture of a
+	// multi-architecture image.
+	Pinned string
 	Tag    string
 	// Signatures counts the signature and attestation manifests copied with it.
 	Signatures int
@@ -62,7 +66,30 @@ func MirrorRelease(ctx context.Context, m *release.Manifest, from release.Regist
 		}
 		out = append(out, mirrored)
 	}
-	return out, nil
+	return out, checkMirrored(ctx, out, to)
+}
+
+// checkMirrored asks the target for each copied digest. Two images of one repository path can have one tag, and
+// a registry can delete a manifest that lost its tag.
+func checkMirrored(ctx context.Context, mirrored []Mirrored, to Target) error {
+	var missing []string
+	for _, m := range mirrored {
+		target, err := to.repository(m.Path)
+		if err != nil {
+			return err
+		}
+		_, err = remote.Head(target.Digest(m.Digest), to.Registry.RemoteOptions(ctx)...)
+		switch {
+		case isNotFound(err):
+			missing = append(missing, m.Path+"@"+m.Digest)
+		case err != nil:
+			return fmt.Errorf("check %s@%s in the target registry: %w", m.Path, m.Digest, err)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("%w: %s", ErrNotMirrored, strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 // MirrorBundle copies the OCI layouts under images/ of an imported bundle, with their signatures and
@@ -75,13 +102,15 @@ func MirrorBundle(ctx context.Context, dir string, m *release.Manifest, to Targe
 
 // MirrorBundleSkipping is MirrorBundle that leaves out the images of m whose
 // repository paths skip names, such as the images that the values override.
-// The bundle still holds their layouts, which m pins.
+// The bundle still holds their layouts, which m pins. A repository path with
+// one pinned image has its layout in images/<path>. A path with more has one
+// in images/<path>/sha256-<hex> for each digest.
 func MirrorBundleSkipping(ctx context.Context, dir string, m *release.Manifest, skip map[string]bool, to Target) ([]Mirrored, error) {
-	pins := map[string]release.ImageRef{}
+	pins := map[string][]release.ImageRef{}
 	for _, ref := range m.ImageList() {
-		pins[ref.Path] = ref
+		pins[ref.Path] = append(pins[ref.Path], ref)
 	}
-	mirroredPaths := map[string]bool{}
+	found := map[string]bool{}
 
 	images := filepath.Join(dir, "images")
 	architecture, err := Architecture(dir)
@@ -112,39 +141,44 @@ func MirrorBundleSkipping(ctx context.Context, dir string, m *release.Manifest, 
 			return fmt.Errorf("%w: image directory %s", ErrUnsafeEntry, p)
 		}
 		repoPath := filepath.ToSlash(rel)
-		pin, ok := pins[repoPath]
+		if digestDirectory.MatchString(path.Base(repoPath)) {
+			repoPath = path.Dir(repoPath)
+		}
+		pinned, ok := pins[repoPath]
 		if !ok {
 			return fmt.Errorf("%w: the image layout %s is not in release.json", ErrBadBundle, repoPath)
 		}
 		if skip[repoPath] {
-			mirroredPaths[repoPath] = true
+			for _, pin := range pinned {
+				found[pin.Path+"@"+pin.Digest] = true
+			}
 			return filepath.SkipDir
 		}
-		mirrored, err := mirrorLayout(ctx, p, repoPath, pin, m.Version, to)
+		mirrored, err := mirrorLayout(ctx, p, repoPath, pinned, m.Version, to)
 		if err != nil {
 			return fmt.Errorf("mirror %s: %w", repoPath, err)
 		}
 		out = append(out, mirrored)
-		mirroredPaths[repoPath] = true
+		found[mirrored.Path+"@"+mirrored.Digest] = true
 		return filepath.SkipDir
 	})
 	if err != nil {
 		return out, err
 	}
-	if len(mirroredPaths) == 0 {
+	if len(found) == 0 {
 		return nil, fmt.Errorf("%w: no OCI layout under %s", ErrBadBundle, images)
 	}
 
 	var missing []string
 	for _, ref := range m.ImageList() {
-		if ref.Kind != release.KindChart && !mirroredPaths[ref.Path] {
-			missing = append(missing, ref.Path)
+		if ref.Kind != release.KindChart && !found[ref.Path+"@"+ref.Digest] {
+			missing = append(missing, ref.Path+"@"+ref.Digest)
 		}
 	}
 	if len(missing) > 0 {
 		return out, fmt.Errorf("%w: the bundle has no image layout for these images of release.json: %s", ErrBadBundle, strings.Join(missing, ", "))
 	}
-	return out, nil
+	return out, checkMirrored(ctx, out, to)
 }
 
 // mirrorShared copies the images of a bundle with one OCI layout for all repositories. It copies exactly the images
@@ -166,12 +200,13 @@ func mirrorShared(ctx context.Context, dir string, m *release.Manifest, architec
 
 	var out []Mirrored
 	var missing []string
+	used, pinned := map[string]bool{}, map[string]bool{}
 	for _, ref := range m.ImageList() {
 		if err := ctx.Err(); err != nil {
 			return out, err
 		}
 		found, ok := entries[ref.Path]
-		delete(entries, ref.Path)
+		used[ref.Path] = true
 		switch {
 		case !ok && ref.Kind != release.KindChart:
 			missing = append(missing, ref.Path)
@@ -179,23 +214,31 @@ func mirrorShared(ctx context.Context, dir string, m *release.Manifest, architec
 		case !ok || skip[ref.Path]:
 			continue
 		}
+		released := ref.Digest
 		if ref.Kind != release.KindChart {
 			ref.Digest = digests[ref.Digest]
 		}
+		pinned[ref.Path+"@"+ref.Digest] = true
 		mirrored, err := mirrorEntries(ctx, index, found, ref.Path, ref, m.Version, to)
 		if err != nil {
 			return out, fmt.Errorf("mirror %s: %w", ref.Path, err)
 		}
+		mirrored.Pinned = released
 		out = append(out, mirrored)
 	}
 	if len(missing) > 0 {
 		return out, fmt.Errorf("%w: the bundle has no image for these images of release.json: %s", ErrBadBundle, strings.Join(missing, ", "))
 	}
+	maps.DeleteFunc(entries, func(repository string, found []v1.Descriptor) bool {
+		return used[repository] && (skip[repository] || !slices.ContainsFunc(found, func(desc v1.Descriptor) bool {
+			return isImage(desc) && !pinned[repository+"@"+desc.Digest.String()]
+		}))
+	})
 	if len(entries) > 0 {
 		return out, fmt.Errorf("%w: these images of the bundle are not in release.json: %s", ErrBadBundle,
 			strings.Join(slices.Sorted(maps.Keys(entries)), ", "))
 	}
-	return out, nil
+	return out, checkMirrored(ctx, out, to)
 }
 
 func readLayout(dir string) (v1.ImageIndex, *v1.IndexManifest, error) {
@@ -248,7 +291,7 @@ func mirrorRemote(ctx context.Context, ref release.ImageRef, from release.Regist
 			copied++
 		}
 	}
-	return Mirrored{Path: ref.Path, Digest: desc.Digest.String(), Tag: ref.Tag, Signatures: copied}, nil
+	return Mirrored{Path: ref.Path, Digest: desc.Digest.String(), Pinned: ref.Digest, Tag: ref.Tag, Signatures: copied}, nil
 }
 
 // writeDescriptor writes an image or an image index to target under tag and returns the digests of the
@@ -285,16 +328,37 @@ func writeIndex(ctx context.Context, index v1.ImageIndex, target name.Repository
 
 // mirrorLayout copies one `cosign save` OCI layout: the image or image index, then its signatures and
 // attestations under the cosign tags of its digest.
-func mirrorLayout(ctx context.Context, dir, repoPath string, pin release.ImageRef, version string, to Target) (Mirrored, error) {
+func mirrorLayout(ctx context.Context, dir, repoPath string, pinned []release.ImageRef, version string, to Target) (Mirrored, error) {
 	index, manifest, err := readLayout(dir)
 	if err != nil {
 		return Mirrored{}, err
 	}
+	pin, images := pinned[0], 0
+	for _, desc := range manifest.Manifests {
+		if !isImage(desc) {
+			continue
+		}
+		images++
+		if i := slices.IndexFunc(pinned, func(ref release.ImageRef) bool { return ref.Digest == desc.Digest.String() }); i >= 0 {
+			pin = pinned[i]
+		}
+	}
+	if images > 1 {
+		return Mirrored{}, fmt.Errorf("%w: %s has more than one image", ErrBadBundle, repoPath)
+	}
 	return mirrorEntries(ctx, index, manifest.Manifests, repoPath, pin, version, to)
 }
 
-// mirrorEntries copies the image of entries, which must have the digest of pin, then its signatures and
-// attestations. index is the OCI layout that holds entries.
+// digestDirectory is the last directory of the layout of one of several images of a repository path.
+var digestDirectory = regexp.MustCompile(`^sha256-[0-9a-f]{64}$`)
+
+func isImage(desc v1.Descriptor) bool {
+	kind := desc.Annotations[cosignKindAnnotation]
+	return kind == cosignImage || kind == cosignImageIndex
+}
+
+// mirrorEntries copies the image of entries that has the digest of pin, then its signatures and
+// attestations, which follow it in the layout. index is the OCI layout that holds entries.
 func mirrorEntries(ctx context.Context, index v1.ImageIndex, entries []v1.Descriptor, repoPath string, pin release.ImageRef, version string, to Target) (Mirrored, error) {
 	target, err := to.repository(repoPath)
 	if err != nil {
@@ -303,22 +367,25 @@ func mirrorEntries(ctx context.Context, index v1.ImageIndex, entries []v1.Descri
 
 	var main *v1.Descriptor
 	var signatures []v1.Descriptor
+	var others []string
+	wanted := false
 	for i, desc := range entries {
-		switch desc.Annotations[cosignKindAnnotation] {
-		case cosignImage, cosignImageIndex:
-			if main != nil {
-				return Mirrored{}, fmt.Errorf("%w: %s has more than one image", ErrBadBundle, repoPath)
+		switch kind := desc.Annotations[cosignKindAnnotation]; {
+		case isImage(desc):
+			if wanted = desc.Digest.String() == pin.Digest; wanted {
+				main = &entries[i]
+			} else {
+				others = append(others, desc.Digest.String())
 			}
-			main = &entries[i]
-		case cosignSignatures, cosignAttestations:
+		case wanted && (kind == cosignSignatures || kind == cosignAttestations):
 			signatures = append(signatures, desc)
 		}
 	}
-	if main == nil {
+	switch {
+	case main == nil && len(others) == 0:
 		return Mirrored{}, fmt.Errorf("%w: %s has no image", ErrBadBundle, repoPath)
-	}
-	if main.Digest.String() != pin.Digest {
-		return Mirrored{}, fmt.Errorf("%w: %s is %s in the bundle, release.json pins %s", release.ErrDigestMismatch, repoPath, main.Digest, pin.Digest)
+	case main == nil:
+		return Mirrored{}, fmt.Errorf("%w: %s is %s in the bundle, release.json pins %s", release.ErrDigestMismatch, repoPath, strings.Join(others, ", "), pin.Digest)
 	}
 
 	tag := pin.Tag
@@ -356,7 +423,7 @@ func mirrorEntries(ctx context.Context, index v1.ImageIndex, entries []v1.Descri
 			return Mirrored{}, err
 		}
 	}
-	return Mirrored{Path: repoPath, Digest: main.Digest.String(), Tag: tag, Signatures: len(signatures)}, nil
+	return Mirrored{Path: repoPath, Digest: main.Digest.String(), Pinned: pin.Digest, Tag: tag, Signatures: len(signatures)}, nil
 }
 
 func (t Target) repository(repoPath string) (name.Repository, error) {
