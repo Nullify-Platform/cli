@@ -185,7 +185,7 @@ func TestRestoreRefusesTheDatabasesOfAnotherInstallation(t *testing.T) {
 				{match: "kubectl*exec*--dbname=nullify*", out: "300\ninstall-a\n"},
 			})
 
-			_, stderr, err := runSelfhosted(t, Options{}, append([]string{"restore", "--from", dir, "--secrets-key", key, "--confirm-release", "nullify", "--apply", "--kube-context", "new", "--chart", "/chart"}, tt.args...)...)
+			_, stderr, err := runSelfhosted(t, Options{}, append([]string{"restore", "--from", dir, "--secrets-key", key, "--confirm-release", testConfirmation, "--apply", "--kube-context", "new", "--chart", "/chart"}, tt.args...)...)
 
 			require.ErrorIs(t, err, ErrOtherInstallation)
 			require.ErrorContains(t, err, tt.want)

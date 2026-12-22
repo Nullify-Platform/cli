@@ -72,7 +72,8 @@ type Action struct {
 	// which must say that the release is not installed.
 	NewRelease bool
 	// ConfirmRelease is set for a write that cannot be undone. Its apply
-	// passes --confirm-release with the release of the approved plan.
+	// passes --confirm-release with the value that the preview of the
+	// approved plan printed.
 	ConfirmRelease bool
 }
 
@@ -136,12 +137,12 @@ var actions = []Action{
 			{Name: "dir", Flag: "--dir", Kind: KindString, Required: true, Path: LocalPath, Description: "Folder on this computer for the backup. Must be empty or absent."},
 			{Name: "recipient", Flag: "--recipient", Kind: KindString, Required: true, Path: LocalPath, Description: "Certificate (PEM) that the key Secrets of the backup are encrypted to."},
 		}},
-	{Name: "restore", Command: []string{"restore"}, Write: true, ConfirmRelease: true, Description: "Restore the installation from a backup. Replaces the databases: the data written since the backup is lost.",
+	{Name: "restore", Command: []string{"restore"}, Write: true, ConfirmRelease: true, Description: "Restore the installation from a backup. Replaces the databases: the data written since the backup is lost. Its plan preview names the install and the cluster in confirmRelease: show that value to the user before the apply.",
 		Params: []Param{
 			{Name: "from", Flag: "--from", Kind: KindString, Required: true, Path: LocalPath, Description: "Backup folder to restore from."},
 			{Name: "secrets_key", Flag: "--secrets-key", Kind: KindString, Required: true, Path: LocalPath, Description: "Private key (PEM) of the certificate that the backup was encrypted to."},
 		}},
-	{Name: "rollback", Command: []string{"rollback"}, Write: true, Journaled: true, ConfirmRelease: true, Description: "Return the installation to the version and data of a backup taken before an upgrade. The data written since the backup is lost.",
+	{Name: "rollback", Command: []string{"rollback"}, Write: true, Journaled: true, ConfirmRelease: true, Description: "Return the installation to the version and data of a backup taken before an upgrade. The data written since the backup is lost. Its plan preview names the install and the cluster in confirmRelease: show that value to the user before the apply.",
 		Params: []Param{{Name: "backup", Flag: "--backup", Kind: KindString, Required: true, Path: LocalPath, Description: "Backup folder of the upgrade to undo."}}},
 	{Name: "license_install", Command: []string{"license", "install"}, Write: true, Description: "Install a new or renewed licence file.",
 		Params: []Param{{Name: "file", Kind: KindString, Required: true, Path: LocalPath, Description: "Path of the licence file, for example nullify-license.json."}}},

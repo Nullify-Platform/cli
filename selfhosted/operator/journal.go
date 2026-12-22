@@ -211,7 +211,7 @@ const replacesData = "replaces the databases with the backup, and the data writt
 // upgrade and ends the journal.
 func (j *journal) revertHint(k *kube) string {
 	if j.BackupDir != "" && !j.SkipDatabases && !j.NoBackup {
-		return fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s --confirm-release %s --apply (it %s)", j.BackupDir, k.release, replacesData)
+		return fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s (the preview prints how to confirm it; it %s)", j.BackupDir, replacesData)
 	}
 	if j.FromRevision > 0 {
 		return fmt.Sprintf(", or revert it: stop the workloads with nullify selfhosted maintenance on --apply, restore the provider snapshot of the databases taken before the upgrade, run nullify selfhosted migrate reset-runtime --apply, "+

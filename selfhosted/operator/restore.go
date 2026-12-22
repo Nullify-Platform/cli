@@ -40,8 +40,8 @@ type restoreOptions struct {
 	// replaceInstallation names another installation whose data the operator
 	// wants to replace.
 	replaceInstallation string
-	// confirmed is true when --confirm-release names the release.
-	confirmed bool
+	// confirmRelease is --confirm-release.
+	confirmRelease string
 	// refreshPullSecrets writes a fresh registry login to the image pull
 	// Secrets of the release, whose saved copy has expired.
 	refreshPullSecrets func(context.Context, *kube, *chartValues) error
@@ -101,7 +101,7 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 			prior.step(stepRestore).At.Format(time.RFC3339), k.release, k.namespace)
 	}
 	if o.secretsOnly {
-		if err := confirmRestore(k, in, o, question); err != nil {
+		if err := confirmRestore(ctx, k, in, o, question); err != nil {
 			return err
 		}
 		if _, err := checkNoActiveRun(ctx, k, time.Now()); err != nil {
@@ -142,7 +142,7 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 			_, _ = fmt.Fprintln(k.stderr, warning)
 		}
 	}
-	if err := confirmRestore(k, in, o, question); err != nil {
+	if err := confirmRestore(ctx, k, in, o, question); err != nil {
 		return err
 	}
 	present, load, err := planRestore(ctx, k, values, o, manifest.Databases, secrets)
@@ -861,14 +861,19 @@ func errRehearsalInstalled(k *kube) error {
 	return fmt.Errorf("%w: release %s is installed and keeps its values, so a restore takes no values files (-f). Run the same command without -f, or rehearse in another namespace or cluster", ErrInvalidOption, k.release)
 }
 
-// confirmRestore asks for the release name unless a flag confirmed the
-// restore.
-func confirmRestore(k *kube, in io.Reader, o restoreOptions, question string) error {
-	if o.confirmed || o.yes && o.secretsOnly && !o.force {
+// needsNoConfirmation reports a restore that only adds Secrets which do not
+// exist, so --yes is enough.
+func (o restoreOptions) needsNoConfirmation() bool {
+	return o.yes && o.secretsOnly && !o.force
+}
+
+// confirmRestore asks for the confirmation value of the install unless a flag
+// confirmed the restore.
+func confirmRestore(ctx context.Context, k *kube, in io.Reader, o restoreOptions, question string) error {
+	if o.needsNoConfirmation() {
 		return nil
 	}
-	_, _ = fmt.Fprintf(k.stdout, "%s Type the release name (%s) to continue: ", question, k.release)
-	return confirm(in, k.release)
+	return confirmDestructive(ctx, k, in, o.yes, o.confirmRelease, question)
 }
 
 // restoreInstallArgs are the helm arguments that install the release of a

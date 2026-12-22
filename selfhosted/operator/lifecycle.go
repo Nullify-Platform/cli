@@ -637,7 +637,7 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 			what += fmt.Sprintf(". It then deletes the release namespace %s with everything in it", k.namespace)
 		}
 	}
-	if err := confirmDestructive(k, in, o.yes, o.confirmRelease, what); err != nil {
+	if err := confirmDestructive(ctx, k, in, o.yes, o.confirmRelease, what); err != nil {
 		return err
 	}
 
@@ -655,7 +655,7 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 	}
 	if err := removeRelease(sig.run, k, o, values, installed); err != nil {
 		if releaseErr := release(); releaseErr != nil {
-			return errors.Join(err, fmt.Errorf("%w. Then run nullify selfhosted maintenance unlock --force --apply --confirm-release %s", releaseErr, k.release))
+			return errors.Join(err, fmt.Errorf("%w. Then run nullify selfhosted maintenance unlock --force; its preview prints how to confirm it", releaseErr))
 		}
 		return fmt.Errorf("%w. Run the same uninstall command again", err)
 	}

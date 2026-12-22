@@ -139,7 +139,7 @@ func TestUninstallStopsWhenTheWorkloadsDoNotStop(t *testing.T) {
 				{match: "kubectl*get nodes*", out: nodes},
 			})
 
-			_, _, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c", "--confirm-release", "nullify", "--timeout", "1s", "--apply")
+			_, _, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c", "--confirm-release", testConfirmation, "--timeout", "1s", "--apply")
 
 			require.ErrorIs(t, err, ErrTimeout)
 			require.ErrorContains(t, err, tt.want)

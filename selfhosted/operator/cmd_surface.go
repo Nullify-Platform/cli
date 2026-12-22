@@ -327,6 +327,9 @@ func (s *settings) applyProfile() error {
 			*value = fromProfile
 		}
 	}
+	if settingFromEnv(s.kubeContext, "K8S_CONTEXT", "") == "" {
+		s.profileContext = p.KubeContext
+	}
 	fill(&s.kubeContext, "K8S_CONTEXT", p.KubeContext)
 	fill(&s.kubeconfig, "", p.Kubeconfig)
 	fill(&s.namespace, "K8S_NAMESPACE", p.Namespace)

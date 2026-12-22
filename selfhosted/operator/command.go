@@ -33,6 +33,9 @@ type settings struct {
 	g           globalOptions
 	// nodeAutoscaler is --node-autoscaler.
 	nodeAutoscaler bool
+	// profileContext is the kube context of the install profile when no flag
+	// and no environment variable names one.
+	profileContext string
 	// removeChart removes the private chart copy of licensedChart.
 	removeChart func()
 	// installLicense is the licence that setup or install keeps
@@ -64,13 +67,15 @@ func (s *settings) kube(cmd *cobra.Command) (*kube, error) {
 		return nil, err
 	}
 	k := &kube{
-		context:    settingFromEnv(s.kubeContext, "K8S_CONTEXT", ""),
-		kubeconfig: s.kubeconfig,
-		namespace:  settingFromEnv(s.namespace, "K8S_NAMESPACE", "nullify"),
-		release:    settingFromEnv(s.release, "K8S_RELEASE", "nullify"),
-		stdout:     cmd.OutOrStdout(),
-		stderr:     cmd.ErrOrStderr(),
-		opts:       s.opts,
+		context:     settingFromEnv(s.kubeContext, "K8S_CONTEXT", ""),
+		kubeconfig:  s.kubeconfig,
+		namespace:   settingFromEnv(s.namespace, "K8S_NAMESPACE", "nullify"),
+		release:     settingFromEnv(s.release, "K8S_RELEASE", "nullify"),
+		stdout:      cmd.OutOrStdout(),
+		stderr:      cmd.ErrOrStderr(),
+		opts:        s.opts,
+		command:     "nullify " + s.commandName(cmd),
+		commandLine: commandLine("nullify "+s.commandName(cmd), cmd.Flags()),
 
 		nodeAutoscaler: s.nodeAutoscaler,
 	}
@@ -667,24 +672,21 @@ func restoreCommand(s *settings) *cobra.Command {
 			"CronJobs and replicas back. A restore that failed continues when you run it again: it keeps databases that\n" +
 			"it already restored, unless you add --restore-again.\n" +
 			"Without --apply, restore only reads the backup and prints what it would restore. A restore of the databases\n" +
-			"and --secrets-only --force replace data: they need --confirm-release with the release name, or the name\n" +
-			"typed on a terminal; --yes does not confirm them.\n" +
+			"and --secrets-only --force replace data: they need --confirm-release with the value that the preview\n" +
+			"prints, or that value typed on a terminal; --yes does not confirm them.\n" +
 			"With an external PostgreSQL, restore first asks the databases whether another installation uses them. It always\n" +
 			"refuses while that installation is connected. Data that is not of this release needs --replace-installation.\n" +
 			"For a test on another cluster, use --rehearsal with -f and the address of another database server.",
 		Example: "  nullify selfhosted restore --from ./backup-1.3.2 --secrets-key ./key.pem\n" +
-			"  nullify selfhosted restore --from ./backup-1.3.2 --secrets-key ./key.pem --confirm-release nullify --apply",
+			"  nullify selfhosted restore --from ./backup-1.3.2 --secrets-key ./key.pem --confirm-release nullify/nullify@3f2a9c1b --apply",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			k, err := s.kube(cmd)
+			k, err := s.destructiveKube(cmd)
 			if err != nil {
 				return err
 			}
 			if (o.from == "") == (o.stamp == "") {
 				return fmt.Errorf("%w: give one of --from and --stamp", ErrInvalidOption)
-			}
-			if confirmRelease != "" && confirmRelease != k.release {
-				return fmt.Errorf("%w: --confirm-release %q is not the release %q", ErrInvalidOption, confirmRelease, k.release)
 			}
 			if o.rehearsal && (o.from == "" || o.secretsOnly || o.replaceInstallation != "") {
 				return fmt.Errorf("%w: --rehearsal restores the data of --from into other databases, so it goes with no --stamp, --secrets-only or --replace-installation", ErrInvalidOption)
@@ -710,10 +712,12 @@ func restoreCommand(s *settings) *cobra.Command {
 			}
 			o.timeout = s.timeoutValue()
 			o.yes = s.g.yes
-			o.confirmed = confirmRelease == k.release
+			o.confirmRelease = confirmRelease
 			o.refreshPullSecrets = s.refreshPullSecrets
-			if (!o.secretsOnly || o.force) && !o.confirmed && o.yes {
-				return fmt.Errorf("%w. A restore replaces data: run the same command with --confirm-release %s; --yes does not confirm it. Nothing changed", ErrNotConfirmable, k.release)
+			if !o.needsNoConfirmation() {
+				if err := refuseUnconfirmed(cmd.Context(), k, cmd.InOrStdin(), o.yes, confirmRelease, "A restore replaces data"); err != nil {
+					return err
+				}
 			}
 			return restore(cmd.Context(), k, cmd.InOrStdin(), o)
 		},
@@ -735,6 +739,7 @@ func restoreCommand(s *settings) *cobra.Command {
 // restorePreview is the data of restore without --apply.
 type restorePreview struct {
 	Apply       bool            `json:"apply"`
+	Context     string          `json:"context"`
 	Release     string          `json:"release"`
 	Namespace   string          `json:"namespace"`
 	From        string          `json:"from,omitempty"`
@@ -751,13 +756,20 @@ type restorePreview struct {
 	Warning string `json:"warning,omitempty"`
 	// SecretsKeyChecked is true when --secrets-key decrypted the Secrets.
 	SecretsKeyChecked bool `json:"secretsKeyChecked,omitempty"`
+	// ConfirmRelease is the value of --confirm-release that confirms the
+	// restore of this install.
+	ConfirmRelease string `json:"confirmRelease"`
 }
 
 // previewRestore reads the backup of a restore and prints what restore
 // --apply would do. It changes nothing.
 func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
-	preview := restorePreview{Release: k.release, Namespace: k.namespace, From: o.from, Stamp: o.stamp, SecretsOnly: o.secretsOnly}
-	text := fmt.Sprintf("dry run: would restore release %s in namespace %s from the in-cluster backup %s. Add --apply\n", k.release, k.namespace, o.stamp)
+	confirmation, err := k.confirmation(cmd.Context())
+	if err != nil {
+		return err
+	}
+	preview := restorePreview{Context: k.context, ConfirmRelease: confirmation, Release: k.release, Namespace: k.namespace, From: o.from, Stamp: o.stamp, SecretsOnly: o.secretsOnly}
+	text := fmt.Sprintf("dry run: would restore release %s in namespace %s from the in-cluster backup %s\n", k.release, k.namespace, o.stamp)
 	if o.from != "" {
 		manifest, err := checkBackupFiles(k, o)
 		if err != nil {
@@ -774,7 +786,7 @@ func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
 		if o.secretsOnly {
 			what = "the key Secrets"
 		}
-		text = fmt.Sprintf("dry run: would restore %s of release %s in namespace %s from %s (revision %d, chart %s). Add --apply\n",
+		text = fmt.Sprintf("dry run: would restore %s of release %s in namespace %s from %s (revision %d, chart %s)\n",
 			what, k.release, k.namespace, o.from, manifest.Revision, manifest.ChartVersion)
 	}
 	keepData, prior, err := planRepeat(cmd.Context(), k, o)
@@ -783,7 +795,7 @@ func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
 	}
 	if keepData {
 		preview.KeepsDatabases = true
-		text = fmt.Sprintf("dry run: would keep the databases of release %s in namespace %s, because an earlier run of this restore restored them at %s, and finish the other steps. Add --apply\n",
+		text = fmt.Sprintf("dry run: would keep the databases of release %s in namespace %s, because an earlier run of this restore restored them at %s, and finish the other steps\n",
 			k.release, k.namespace, prior.step(stepRestore).At.Format(time.RFC3339))
 	}
 	if !o.secretsOnly {
@@ -796,8 +808,10 @@ func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
 		}
 	}
 	return emit(cmd, preview, func(w io.Writer) error {
-		_, err := io.WriteString(w, text)
-		return err
+		if _, err := io.WriteString(w, text); err != nil {
+			return err
+		}
+		return k.printConfirmation(cmd.Context(), w)
 	})
 }
 
@@ -850,10 +864,11 @@ func uninstallCommand(s *settings) *cobra.Command {
 		Long: "uninstall without --apply prints what it would delete and changes nothing. With --apply it removes the\n" +
 			"release and keeps the generated Secrets, the volumes and the Job namespace (--keep-data, the default), so a\n" +
 			"new install with the same values finds its data. --purge --apply also deletes them. Every uninstall --apply\n" +
-			"needs --confirm-release with the release name, or the name typed on a terminal; --yes does not confirm it.\n" +
+			"needs --confirm-release with the value that the preview prints, or that value typed on a terminal; --yes does\n" +
+			"not confirm it.\n" +
 			"Data encrypted under the deleted keys of a purge cannot be read again.",
-		Example: "  nullify selfhosted uninstall --confirm-release nullify --apply\n" +
-			"  nullify selfhosted uninstall --purge --confirm-release nullify --apply",
+		Example: "  nullify selfhosted uninstall --confirm-release nullify/nullify@3f2a9c1b --apply\n" +
+			"  nullify selfhosted uninstall --purge --confirm-release nullify/nullify@3f2a9c1b --apply",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if keepData && o.purge {
@@ -865,12 +880,14 @@ func uninstallCommand(s *settings) *cobra.Command {
 			if o.deleteNamespace && !o.purge {
 				return fmt.Errorf("%w: --delete-namespace needs --purge", ErrInvalidOption)
 			}
-			k, err := s.kube(cmd)
+			k, err := s.destructiveKube(cmd)
 			if err != nil {
 				return err
 			}
-			if confirmRelease != "" && confirmRelease != k.release {
-				return fmt.Errorf("%w: --confirm-release %q is not the release %q", ErrInvalidOption, confirmRelease, k.release)
+			if apply {
+				if err := refuseUnconfirmed(cmd.Context(), k, cmd.InOrStdin(), s.g.yes, confirmRelease, "Uninstall stops the service"); err != nil {
+					return err
+				}
 			}
 			if o.purge {
 				chart, cleanup, err := s.chartOfPurge(cmd, k)
@@ -886,9 +903,6 @@ func uninstallCommand(s *settings) *cobra.Command {
 			}
 			if !apply {
 				return previewUninstall(cmd, k, o.purge, o.deleteNamespace, o.deleteDatabase)
-			}
-			if s.g.yes && confirmRelease == "" {
-				return fmt.Errorf("%w. Uninstall stops the service: run the same command with --confirm-release %s; --yes does not confirm it. Nothing changed", ErrNotConfirmable, k.release)
 			}
 			o.yes, o.confirmRelease, o.timeout = s.g.yes, confirmRelease, s.timeoutValue()
 			return uninstall(cmd.Context(), k, cmd.InOrStdin(), o)

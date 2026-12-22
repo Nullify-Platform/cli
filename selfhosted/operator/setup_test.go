@@ -12,6 +12,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math/big"
 	"net/http"
@@ -25,6 +26,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/selfhosted/release"
@@ -137,14 +139,87 @@ func TestChartRulesMatchTheChart(t *testing.T) {
 }
 
 func TestConfirmDestructive(t *testing.T) {
-	k := &kube{release: "acme", stderr: &bytes.Buffer{}}
-	require.NoError(t, confirmDestructive(k, strings.NewReader(""), true, "acme", "Purge"))
-	require.ErrorIs(t, confirmDestructive(k, strings.NewReader(""), true, "other", "Purge"), ErrInvalidOption)
-	err := confirmDestructive(k, strings.NewReader(""), true, "", "Purge")
-	require.ErrorIs(t, err, ErrNotConfirmable)
-	require.ErrorContains(t, err, "--confirm-release acme")
-	require.NoError(t, confirmDestructive(k, strings.NewReader("acme\n"), false, "", "Purge"))
-	require.ErrorIs(t, confirmDestructive(k, strings.NewReader("nullify\n"), false, "", "Purge"), ErrNotConfirmed)
+	const (
+		value  = "nullify/acme@3f2a9c1b"
+		target = "release acme in namespace nullify of cluster context east"
+	)
+	noInput, err := os.Open(os.DevNull)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = noInput.Close() })
+	for _, tt := range []struct {
+		name    string
+		in      io.Reader
+		given   string
+		yes     bool
+		uid     response
+		wantErr error
+		// want is in the error, and wantPrompt in the prompt.
+		want, wantPrompt string
+		// printed reports that the message or the prompt gives the value.
+		printed bool
+	}{
+		{name: "the flag names the install", in: noInput, given: value, yes: true},
+		{name: "the release name alone, which every install shares", in: noInput, given: "acme", yes: true, wantErr: ErrInvalidOption, printed: true,
+			want: "--confirm-release acme is no longer enough, because most installs share the release name. The value now names one install, here " + target + ". Nothing changed. If you mean this install, run: nullify selfhosted uninstall --apply --purge --confirm-release " + value},
+		{name: "the value of another cluster", in: noInput, given: "nullify/acme@99999999", yes: true, wantErr: ErrInvalidOption, want: "without --apply: the preview shows"},
+		{name: "--yes does not confirm", in: strings.NewReader(""), yes: true, wantErr: ErrNotConfirmable, want: target},
+		{name: "a standard input that is not a terminal", in: noInput, wantErr: ErrNotConfirmable, want: "without --apply: the preview shows"},
+		{name: "the typed value", in: strings.NewReader(value + "\n"), wantPrompt: target, printed: true},
+		{name: "the typed release name", in: strings.NewReader("acme\n"), wantErr: ErrNotConfirmed, wantPrompt: target, printed: true},
+		{name: "a cluster that does not answer", in: noInput, given: value, uid: response{match: "kubectl*get namespace nullify *", exit: 1, stderr: "i/o timeout"}, wantErr: ErrClusterUnreachable},
+		{name: "an account that reads only the release namespace", in: noInput, given: value, uid: response{match: "kubectl*get namespace kube-system *", exit: 1, stderr: "Forbidden"}},
+		{name: "an account that cannot read the release namespace", in: noInput, given: value, uid: response{match: "kubectl*get namespace nullify *", exit: 1, stderr: "Forbidden"}, wantErr: ErrCommand, want: "your account needs get on this namespace"},
+		{name: "a cluster without the release namespace", in: noInput, given: value, uid: response{match: "kubectl*get namespace nullify *"}, wantErr: ErrNamespaceMissing, want: "kubectl --context east create namespace nullify"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{tt.uid})
+			var stderr bytes.Buffer
+			k := &kube{context: "east", namespace: "nullify", release: "acme", command: "nullify selfhosted uninstall", commandLine: "nullify selfhosted uninstall --apply --purge", stderr: &stderr}
+
+			err := confirmDestructive(t.Context(), k, tt.in, tt.yes, tt.given, "Purge")
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, fmt.Sprint(err), tt.want)
+			require.Contains(t, stderr.String(), tt.wantPrompt)
+			require.Equal(t, tt.printed, strings.Contains(fmt.Sprint(err)+stderr.String(), value))
+		})
+	}
+}
+
+func TestCommandLine(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "switches, names and files", args: []string{"--apply", "--wait=false", "--release", "acme", "--values", "a b.yaml", "--values", "it's.yaml"},
+			want: `nullify selfhosted upgrade --apply --release acme --values 'a b.yaml' --values 'it'\''s.yaml' --wait=false`},
+		{name: "the earlier confirmation", args: []string{"--confirm-release", "acme"}, want: "nullify selfhosted upgrade"},
+		{name: "a chart value", args: []string{"--set", "ai.key=example-password"}, want: "nullify selfhosted upgrade --set 'ai.key=<value>'"},
+		{name: "a chart value without its key", args: []string{"--set", "example-password"}, want: "nullify selfhosted upgrade --set '<value>'"},
+		{name: "the API token", args: []string{"--nullify-token", "example-password"}, want: "nullify selfhosted upgrade --nullify-token '<value>'"},
+		{name: "the GitHub token", args: []string{"--github-token", "example-password"}, want: "nullify selfhosted upgrade --github-token '<value>'"},
+		{name: "a chart address with a login and a signature", args: []string{"--chart", "https://user:example-password@charts.example.com/nullify-1.3.0.tgz?sig=example-password"},
+			want: "nullify selfhosted upgrade --chart https://charts.example.com/nullify-1.3.0.tgz"},
+		{name: "a chart address with a digest", args: []string{"--chart", "oci://registry.example.com/nullify@sha256:0123"}, want: "nullify selfhosted upgrade --chart oci://registry.example.com/nullify@sha256:0123"},
+		{name: "a values address with a token", args: []string{"--values", "https://example.com/values.yaml?token=example-password"}, want: "nullify selfhosted upgrade --values https://example.com/values.yaml"},
+		{name: "a flag that nobody listed", args: []string{"--added-later", "example-password"}, want: "nullify selfhosted upgrade --added-later '<value>'"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			flags := pflag.NewFlagSet("upgrade", pflag.ContinueOnError)
+			flags.Bool("apply", false, "")
+			flags.Bool("wait", true, "")
+			flags.StringArray("values", nil, "")
+			flags.StringArray("set", nil, "")
+			for _, name := range []string{"release", "chart", "confirm-release", "nullify-token", "github-token", "added-later"} {
+				flags.String(name, "", "")
+			}
+			require.NoError(t, flags.Parse(tt.args))
+
+			require.Equal(t, tt.want, commandLine("nullify selfhosted upgrade", flags))
+		})
+	}
 }
 
 func TestUpgradePath(t *testing.T) {
@@ -407,6 +482,44 @@ func TestClusterGuard(t *testing.T) {
 	fakeTools(t, []response{{match: "kubectl --context prod get namespace kube-system --request-timeout 30s --output jsonpath={.metadata.uid}", out: "uid-of-another-cluster"}})
 	_, _, err = runSelfhosted(t, Options{}, "status")
 	require.ErrorIs(t, err, ErrClusterMismatch)
+}
+
+func TestDestructiveCommandsRefuseAProfileOfAnotherContext(t *testing.T) {
+	commands := map[string][]string{
+		"uninstall": {"uninstall", "--purge"},
+		"restore":   {"restore", "--from", "./backup", "--secrets-only"},
+		"rollback":  {"rollback", "--backup", "./backup"},
+		"unlock":    {"maintenance", "unlock", "--force"},
+	}
+	tests := []struct {
+		name    string
+		current response
+		args    []string
+		want    bool
+	}{
+		{name: "the kubeconfig points at another cluster", current: response{out: "staging\n"}, want: true},
+		{name: "the kubeconfig points at another cluster, with --apply", current: response{out: "staging\n"}, args: []string{"--apply", "--yes", "--confirm-release", testConfirmation}, want: true},
+		{name: "the same context", current: response{out: "prod\n"}},
+		{name: "no current context", current: response{exit: 1, stderr: "error: current-context is not set"}},
+		{name: "the command names the cluster", current: response{out: "staging\n"}, args: []string{"--kube-context", "prod"}},
+	}
+	for command, args := range commands {
+		for _, tt := range tests {
+			t.Run(command+": "+tt.name, func(t *testing.T) {
+				testHome(t)
+				fakeTools(t, nil)
+				_, _, err := runSelfhosted(t, Options{}, "install", "add", "prod", "--kube-context", "prod")
+				require.NoError(t, err)
+				tt.current.match = "kubectl config current-context*"
+				calls := fakeTools(t, []response{tt.current, {match: "helm*list*", out: "[]"}})
+
+				_, _, err = runSelfhosted(t, Options{}, append(slices.Clone(args), tt.args...)...)
+
+				require.Equal(t, tt.want, errors.Is(err, ErrClusterMismatch), "%v", err)
+				require.False(t, slices.ContainsFunc(loggedCalls(t, calls), regexp.MustCompile(writeCalls).MatchString))
+			})
+		}
+	}
 }
 
 func TestOpenShiftAPI(t *testing.T) {

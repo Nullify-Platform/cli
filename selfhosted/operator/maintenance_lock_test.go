@@ -138,7 +138,7 @@ func TestNewOperationsRefuseAnUnfinishedJournal(t *testing.T) {
 
 	t.Run("upgrade", func(t *testing.T) {
 		calls := fakeToolsWithInput(t, upgradeResponses(t, "me@host/run-1", response{match: "kubectl*get configmap nullify-maintenance*", out: failedUpgrade}))
-		o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chartArchive(t, nil)}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: "nullify", cliVersion: "0.44.0"}
+		o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chartArchive(t, nil)}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: testConfirmation, cliVersion: "0.44.0"}
 
 		err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
 
@@ -169,7 +169,7 @@ func TestNewOperationsRefuseAnUnfinishedJournal(t *testing.T) {
 			{match: "kubectl*get configmap nullify-maintenance*", out: window},
 		})
 
-		err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "45m", apply: true, yes: true, confirmRelease: "nullify"})
+		err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "45m", apply: true, yes: true, confirmRelease: testConfirmation})
 
 		require.ErrorIs(t, err, ErrUnfinishedJournal)
 		requireNoWrites(t, calls)
@@ -183,7 +183,7 @@ func TestUpgradePartialStopRestoresTheWorkloads(t *testing.T) {
 		response{match: "kubectl*get deployments*", out: `{"items":[{"metadata":{"name":"nullify-api"},"spec":{"replicas":2,"template":{"metadata":{"labels":{"nullify.io/workload":"true"}}}}}]}`, next: stopped},
 		response{match: "kubectl*get pods*", out: `{"items":[{"metadata":{"name":"nullify-api-7d9"}}]}`},
 	))
-	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chartArchive(t, nil)}, timeout: "1ms", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: "nullify", cliVersion: "0.44.0"}
+	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chartArchive(t, nil)}, timeout: "1ms", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: testConfirmation, cliVersion: "0.44.0"}
 
 	err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
 
@@ -262,7 +262,7 @@ func TestRollbackThatCannotStopTheWorkloads(t *testing.T) {
 				{match: "kubectl*get jobs*", out: `{"items":[]}`},
 			})
 
-			err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "1ms", apply: true, yes: true, restoreAgain: tt.restoreAgain, confirmRelease: "nullify"})
+			err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "1ms", apply: true, yes: true, restoreAgain: tt.restoreAgain, confirmRelease: testConfirmation})
 
 			require.ErrorIs(t, err, ErrWritersRunning)
 			require.ErrorContains(t, err, tt.wantMessage)
@@ -394,7 +394,7 @@ func TestUpgradeInterrupted(t *testing.T) {
 		holder := runHolder(t, "me@host/run-1")
 		interruptNow(t)
 		calls := fakeToolsWithInput(t, upgradeResponses(t, holder))
-		o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: "nullify", cliVersion: "0.44.0"}
+		o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: testConfirmation, cliVersion: "0.44.0"}
 
 		err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
 
@@ -446,7 +446,7 @@ func TestRollbackRequiresChecksums(t *testing.T) {
 	require.NoError(t, os.Remove(filepath.Join(dir, checksumsFile)))
 	calls := fakeToolsWithInput(t, nil)
 
-	err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "45m", apply: true, yes: true, confirmRelease: "nullify"})
+	err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "45m", apply: true, yes: true, confirmRelease: testConfirmation})
 
 	require.ErrorIs(t, err, ErrNoChecksums)
 	require.Empty(t, loggedCalls(t, calls))
@@ -508,10 +508,10 @@ func TestCommandsRespectTheMaintenanceLock(t *testing.T) {
 			responses: []response{{match: "helm*list*", out: "[]"}, {match: "helm*--dry-run=client*", out: plannedExternal}}},
 		{name: "secrets init", args: []string{"secrets", "init", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml"},
 			responses: []response{{match: "helm*list*", out: "[]"}, {match: "helm*--dry-run=client*", out: plannedExternal}}},
-		{name: "uninstall", args: []string{"uninstall", "--apply", "--confirm-release", "nullify"},
+		{name: "uninstall", args: []string{"uninstall", "--apply", "--confirm-release", testConfirmation},
 			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: "{}"}}},
 		{name: "a restore of the key Secrets", args: []string{"restore", "--apply", "--yes", "--secrets-only", "--from", "{backup}", "--secrets-key", "{backup-key}"}},
-		{name: "a restore of the data", args: []string{"restore", "--apply", "--yes", "--confirm-release", "nullify", "--from", "{backup}", "--secrets-key", "{backup-key}", "--chart", "/chart"},
+		{name: "a restore of the data", args: []string{"restore", "--apply", "--yes", "--confirm-release", testConfirmation, "--from", "{backup}", "--secrets-key", "{backup-key}", "--chart", "/chart"},
 			responses: []response{{match: "helm*list*", out: "[]"}, {match: "helm*show chart*", out: "version: 1.2.0\n"}, {match: "helm*--dry-run=client*", out: plannedRestore}}},
 	}
 	for _, tt := range tests {
@@ -685,7 +685,7 @@ func TestMaintenanceCheckNamesTheNextStep(t *testing.T) {
 		{name: "an open window", state: maintenanceState{Lock: "held", Lease: lease(me), Journal: &journal{Operation: operationMaintenance, Holder: me, State: journalHeld}}, want: statusWarn, fix: "maintenance off --apply"},
 		{name: "a failed rollback that keeps the lock", state: maintenanceState{Lock: "held", Lease: lease(me), Journal: &journal{Operation: operationRollback, Holder: me, State: journalFailed}}, want: statusFail, fix: "run nullify selfhosted rollback again"},
 		{name: "a failed upgrade whose lock expired", state: maintenanceState{Lock: "expired", Lease: lease(me), Journal: &journal{Operation: operationUpgrade, Holder: me, State: journalFailed}}, want: statusFail, fix: "upgrade --resume --apply"},
-		{name: "a run that died", state: maintenanceState{Lock: "expired", Lease: lease(me), Journal: &journal{Operation: operationUpgrade, Holder: me, State: journalRunning}}, want: statusFail, fix: "maintenance unlock --force --apply --confirm-release nullify, then continue it with nullify selfhosted upgrade --resume --apply"},
+		{name: "a run that died", state: maintenanceState{Lock: "expired", Lease: lease(me), Journal: &journal{Operation: operationUpgrade, Holder: me, State: journalRunning}}, want: statusFail, fix: "maintenance unlock --force (the preview prints how to confirm it), then continue it with nullify selfhosted upgrade --resume --apply"},
 		{name: "a lock without a run", state: maintenanceState{Lock: "expired", Lease: lease(me)}, want: statusWarn, fix: "maintenance off --apply --force"},
 	}
 	for _, tt := range tests {

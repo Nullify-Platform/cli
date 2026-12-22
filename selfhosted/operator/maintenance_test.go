@@ -242,7 +242,7 @@ func TestMaintenanceUnlock(t *testing.T) {
 		require.NotRegexp(t, ` (patch|delete|create|apply|replace) `, call)
 	}
 
-	root.SetArgs([]string{"selfhosted", "maintenance", "unlock", "--force", "--apply", "--yes", "--confirm-release", "nullify", "--kube-context", "prod"})
+	root.SetArgs([]string{"selfhosted", "maintenance", "unlock", "--force", "--apply", "--yes", "--confirm-release", testConfirmation, "--kube-context", "prod"})
 	require.NoError(t, root.Execute())
 	got := loggedCalls(t, calls)
 	require.Contains(t, got, kubectlProd+"delete lease nullify-maintenance --ignore-not-found")
@@ -507,7 +507,7 @@ func TestUpgradeStartsTheDeploymentsBeforeItChecksTheRelease(t *testing.T) {
 	calls := fakeToolsWithInput(t, upgradeResponses(t, holder, response{match: "kubectl*get deployments*", out: stoppedAutoscaledAPI}))
 	src := testSource(chartArchive(t, nil), release.IndexEntry{Version: "1.2.0"}, release.IndexEntry{Version: "1.3.0"})
 	o := upgradeOptions{release: releaseOptions{timeout: "45m", skipPreflight: true}, to: "1.3.0", apply: true, yes: true, noBackup: true,
-		skipVerify: true, confirmRelease: "nullify", cliVersion: "0.44.0"}
+		skipVerify: true, confirmRelease: testConfirmation, cliVersion: "0.44.0"}
 	k := testKube()
 
 	err := runUpgrade(t.Context(), k, strings.NewReader(""), o, src)
@@ -525,7 +525,7 @@ func TestUpgradeFailureBeforeHelmUpgradeResumesTheWorkloads(t *testing.T) {
 	holder := runHolder(t, "me@host/run-1")
 	calls := fakeToolsWithInput(t, upgradeResponses(t, holder, response{match: "kubectl*get secret nullify-generated*", exit: 1, stderr: "forbidden"}))
 	src := testSource(chartArchive(t, nil), release.IndexEntry{Version: "1.2.0"}, release.IndexEntry{Version: "1.3.0"})
-	o := upgradeOptions{release: releaseOptions{timeout: "45m", skipPreflight: true}, to: "1.3.0", apply: true, yes: true, noBackup: true, confirmRelease: "nullify", cliVersion: "0.44.0"}
+	o := upgradeOptions{release: releaseOptions{timeout: "45m", skipPreflight: true}, to: "1.3.0", apply: true, yes: true, noBackup: true, confirmRelease: testConfirmation, cliVersion: "0.44.0"}
 
 	err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, src)
 
@@ -567,7 +567,7 @@ func TestUpgradeResumesAfterAnInterruptedMigration(t *testing.T) {
 	// The migration hook fails: the release stays in maintenance mode.
 	first := runHolder(t, "me@host/run-1")
 	calls := fakeToolsWithInput(t, upgradeResponses(t, first, response{match: "helm*upgrade nullify " + upgradeCall, exit: 1, stderr: "pre-upgrade hooks failed"}))
-	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: "nullify", skipVerify: true, cliVersion: "0.44.0"}
+	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: testConfirmation, skipVerify: true, cliVersion: "0.44.0"}
 	err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
 	require.ErrorIs(t, err, ErrCommand)
 	require.ErrorContains(t, err, "migrate up --resume --apply")
@@ -821,7 +821,7 @@ func TestRollback(t *testing.T) {
 			root.AddCommand(New(Options{}))
 			root.SetOut(new(bytes.Buffer))
 			root.SetErr(new(bytes.Buffer))
-			root.SetArgs([]string{"selfhosted", "rollback", "--backup", dir, "--apply", "--yes", "--confirm-release", "nullify", "--kube-context", "prod"})
+			root.SetArgs([]string{"selfhosted", "rollback", "--backup", dir, "--apply", "--yes", "--confirm-release", testConfirmation, "--kube-context", "prod"})
 
 			err := root.Execute()
 
@@ -867,7 +867,7 @@ func TestRollbackRefusesABackupThatPredatesLicenceTracking(t *testing.T) {
 	root.AddCommand(New(Options{}))
 	root.SetOut(new(bytes.Buffer))
 	root.SetErr(new(bytes.Buffer))
-	root.SetArgs([]string{"selfhosted", "rollback", "--backup", dir, "--apply", "--yes", "--confirm-release", "nullify", "--kube-context", "prod"})
+	root.SetArgs([]string{"selfhosted", "rollback", "--backup", dir, "--apply", "--yes", "--confirm-release", testConfirmation, "--kube-context", "prod"})
 
 	err := root.Execute()
 
@@ -909,7 +909,7 @@ func TestRollbackAgainSkipsTheRestoreThatAnEarlierRunFinished(t *testing.T) {
 	root.AddCommand(New(Options{}))
 	root.SetOut(new(bytes.Buffer))
 	root.SetErr(new(bytes.Buffer))
-	root.SetArgs([]string{"selfhosted", "rollback", "--backup", "./" + filepath.Base(dir), "--apply", "--yes", "--confirm-release", "nullify", "--kube-context", "prod"})
+	root.SetArgs([]string{"selfhosted", "rollback", "--backup", "./" + filepath.Base(dir), "--apply", "--yes", "--confirm-release", testConfirmation, "--kube-context", "prod"})
 
 	require.NoError(t, root.Execute())
 
@@ -952,7 +952,7 @@ func TestRestoreAgainKeepsTheDatabasesThatAnEarlierRunRestored(t *testing.T) {
 	root.AddCommand(New(Options{}))
 	root.SetOut(new(bytes.Buffer))
 	root.SetErr(new(bytes.Buffer))
-	root.SetArgs([]string{"selfhosted", "restore", "--from", dir, "--secrets-key", key, "--apply", "--yes", "--confirm-release", "nullify", "--kube-context", "prod", "--chart", "/chart"})
+	root.SetArgs([]string{"selfhosted", "restore", "--from", dir, "--secrets-key", key, "--apply", "--yes", "--confirm-release", testConfirmation, "--kube-context", "prod", "--chart", "/chart"})
 
 	require.NoError(t, root.Execute())
 
@@ -1415,7 +1415,7 @@ func TestUnlockEndsARunningJournalWithoutALease(t *testing.T) {
 		{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, running)},
 	})
 
-	require.NoError(t, maintenanceUnlock(t.Context(), testKube(), nil, true, true, "nullify"))
+	require.NoError(t, maintenanceUnlock(t.Context(), testKube(), nil, true, true, testConfirmation))
 
 	j, _ := lastJournal(t, calls)
 	require.Equal(t, journalFailed, j.State)
