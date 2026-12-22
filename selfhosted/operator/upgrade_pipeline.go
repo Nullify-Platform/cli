@@ -619,7 +619,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: helm upgrade did not start in the earlier run, so this run stops the workloads again and makes its own backup")
 		j.forget(stepQuiesce, stepBackup)
 	}
-	j.Holder, j.State, j.Error = holder, journalRunning, ""
+	j.Holder, j.State, j.Error, j.Killed = holder, journalRunning, "", false
 	u.journal = j
 	if err := j.open(ctx, k, prior, u.now()); err != nil {
 		return err
@@ -1296,7 +1296,7 @@ func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) er
 		if !u.o.noMaintenance && j.finished(stepQuiesce) {
 			started = " (its workloads started again)"
 		}
-		return errors.Join(fmt.Errorf("%w; release %s was not upgraded and runs as before%s. The journal is closed: run the upgrade again, without --resume", runErr, k.release, started), freeLock(ctx, k, holder))
+		return errors.Join(fmt.Errorf("%w; release %s was not upgraded and runs as before%s. The journal is closed: run the upgrade again, without --resume", runErr, k.release, started), freeLock(ctx, k, holder, j.Operation))
 	case stepUpgrade, stepCheck:
 		if !interrupted && !u.o.noRollback && !u.o.noMaintenance {
 			handled, err := u.autoRollback(ctx, holder, runErr)
@@ -1343,7 +1343,7 @@ func (u *upgradeRun) keepLock(ctx context.Context, failed string, interrupted bo
 			hint = "helm may report the release as pending-upgrade; nullify selfhosted upgrade --resume --apply checks that first and tells how to clear it"
 		}
 		hint += j.revertHint(k)
-		return j.fail(ctx, k, u.now(), runErr, "the release stays in maintenance mode", hint)
+		return j.fail(ctx, k, u.now(), runErr, "the release stays in maintenance mode", hint, "")
 	}
 	hint := "fix the cause and run nullify selfhosted upgrade --resume --apply"
 	if interrupted {
@@ -1352,7 +1352,7 @@ func (u *upgradeRun) keepLock(ctx context.Context, failed string, interrupted bo
 	if failed == stepCheck {
 		hint += j.revertHint(k)
 	}
-	return j.fail(ctx, k, u.now(), runErr, "the release keeps the maintenance lock", hint)
+	return j.fail(ctx, k, u.now(), runErr, "the release keeps the maintenance lock", hint, "")
 }
 
 // autoRollback undoes an upgrade whose helm upgrade or checks failed, and
@@ -1390,7 +1390,7 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 				"Do not run upgrade --resume: run nullify selfhosted maintenance off --apply to start the workloads and free the lock, then run the upgrade again", k.release, err))
 		}
 		return true, errors.Join(fmt.Errorf("%w; helm made no new revision, so release %s runs as before. The journal is closed: fix the cause and run the upgrade again", runErr, k.release),
-			freeLock(ctx, k, holder))
+			freeLock(ctx, k, holder, j.Operation))
 	}
 
 	switch {
@@ -1425,7 +1425,7 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 				j.FromRevision, k.release, firstNonEmpty(j.From, "the earlier release"), err))
 		}
 		return true, errors.Join(fmt.Errorf("%w to revision %d: %w. Release %s runs %s again. Fix the cause, then run the upgrade again",
-			ErrRolledBack, j.FromRevision, runErr, k.release, firstNonEmpty(j.From, "the earlier release")), freeLock(ctx, k, holder))
+			ErrRolledBack, j.FromRevision, runErr, k.release, firstNonEmpty(j.From, "the earlier release")), freeLock(ctx, k, holder, j.Operation))
 	}
 	return false, nil
 }

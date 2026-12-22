@@ -58,10 +58,15 @@ case "$call" in
   *" patch deployment/nullify-api "*'"replicas":0'*) echo stopped >workloads; event stop; exit ;;
   *" patch deployment/nullify-api "*) echo running >workloads; event start; exit ;;
   *" rollout status "*) event wait; exit ;;
-  *" get cronjobs "*) if [[ -s cronjobs ]]; then show "cronjobs.$(<cronjobs)"; exit; fi ;;
+  *" apply -f -"*)
+    if [[ "$input" == *'"kind":"Pod"'* ]]; then printf '%s' "$input" >toolbox; exit; fi ;;
+  *" get pods "*"component=toolbox "*) printf '{"items":[%s]}' "$(<toolbox)"; exit ;;
+  *" delete pod "*) : >toolbox; exit ;;
+  *" get cronjobs "* | *" get cronjob "*) if [[ -s cronjobs ]]; then show "cronjobs.$(<cronjobs)"; exit; fi ;;
   *" patch cronjob/nullify-retention "*'"suspend":true'*) echo suspended >cronjobs; event suspend; exit ;;
   *" patch cronjob/nullify-retention "*) echo active >cronjobs; event resume; exit ;;
   *"pg-tool dump"*) event "backup $(<workloads)"; printf 'dump %s' "$events"; exit ;;
+  *" -v databases="*) if [[ "$input" != *pg_stat_activity* ]]; then echo 0; fi; exit ;;
   *"--single-transaction"*) if [[ "$input" == 'dump '* ]]; then event "restore ${input#dump }"; exit; fi ;;
   "helm "*" status "*) printf '{"version":%s,"info":{"status":"deployed","last_deployed":"%s"}}' "$revision" "$revision"; exit ;;
   "helm "*" history "*) printf '[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":%s,"status":"failed","chart":"nullify-1.3.0"}]' "$revision"; exit ;;
@@ -122,7 +127,7 @@ func newUpgradeCluster(t *testing.T, chart, recipient string, extra ...response)
 	c.set(t, "cronjobs.suspended", `{"items":[{"metadata":{"name":"nullify-retention","annotations":{"`+suspendAnnotation+`":"false"}},"spec":{"suspend":true}}]}`)
 	c.set(t, "kill", "0")
 	c.set(t, "death", "error: the run was killed\n")
-	for _, name := range []string{"journal", "lease", "events", "broken", "rejected", "result", "cronjobs"} {
+	for _, name := range []string{"journal", "lease", "events", "broken", "rejected", "result", "cronjobs", "toolbox"} {
 		c.set(t, name, "")
 	}
 	for _, tool := range []string{"helm", "kubectl"} {

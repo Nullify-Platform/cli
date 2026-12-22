@@ -20,16 +20,21 @@ const (
 	endWindow    = "selfhosted maintenance off --apply"
 	removeLock   = "selfhosted maintenance unlock --force"
 	restoreAgain = "selfhosted restore again"
+	// The rollback names its backup in its own error, and the journal does not.
+	rollbackFrom  = "selfhosted rollback --backup"
+	rollbackAgain = "selfhosted rollback again"
 )
 
 // outcome is the state of a release after a run that did not finish: said is the
-// command that the error of the run names first, and next the one that the next
-// command names, or "" when nothing is open.
+// command that the error of the run names first, next the one that the next
+// command names, or "" when nothing is open, and health the maintenance row of
+// health, which exits with an error for a FAIL.
 type outcome struct {
 	workloads string
 	locked    bool
 	said      string
 	next      string
+	health    string
 }
 
 // boundary has the outcome of an operation that ends after event: killed, with
@@ -58,7 +63,7 @@ const noConnection = "Unable to connect to the server: dial tcp: lookup api.test
 
 // printedCommand finds a command that continues or ends an operation in the text
 // of the CLI.
-var printedCommand = regexp.MustCompile(`selfhosted (?:maintenance (?:off|unlock)(?: --[a-z]+)+|(?:restore|rollback) again|upgrade --resume --apply)`)
+var printedCommand = regexp.MustCompile(`selfhosted (?:maintenance (?:off|unlock)(?: --[a-z]+)+|(?:restore|rollback) again|rollback --backup|upgrade --resume --apply)`)
 
 // state returns whether the workloads run or are stopped, and whether a Lease
 // holds the release.
@@ -75,6 +80,15 @@ func (c *upgradeCluster) requireRuns(t *testing.T) {
 	require.Equal(t, "running", workloads)
 	require.False(t, locked)
 	require.Equal(t, "active", strings.TrimSpace(string(mustRead(t, filepath.Join(c.dir, "cronjobs")))))
+	require.NotContains(t, string(mustRead(t, filepath.Join(c.dir, "toolbox"))), runAnnotation, "the toolbox Pod of the ended run")
+}
+
+// maintenanceHealth returns the status of the maintenance row of health.
+func maintenanceHealth(t *testing.T) string {
+	t.Helper()
+	r := &report{}
+	checkMaintenance(t.Context(), testKube(), r)
+	return r.results[0].status
 }
 
 // runCommand runs a command of the CLI as an operator types it. DIR stands for a
@@ -104,185 +118,245 @@ func TestAnUnfinishedRunNamesTheWayOut(t *testing.T) {
 	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
 	fixture, key := backupFixture(t)
 	require.NoError(t, os.WriteFile(filepath.Join(fixture, "databases", "nullify.dump"), []byte("dump 0"), 0o600))
+	const confirmed = " --apply --yes --confirm-release " + testConfirmation
 	backupArgs := "selfhosted backup --dir DIR --recipient " + filepath.Join(fixture, "cert.pem") + " --chart " + chart + " --apply"
-	restoreArgs := "selfhosted restore --from " + fixture + " --secrets-key " + key + " --chart " + chart + " --apply --yes --confirm-release " + testConfirmation
-	// ways has the commands that follow each printed command. With nothing
-	// open, the maintenance on of the test opened a window.
-	ways := map[string][]string{
-		"":           {endWindow},
-		endWindow:    {endWindow},
-		startAgain:   {startAgain},
-		restoreAgain: {restoreArgs},
-		removeLock:   {removeLock, removeLock + " --apply --yes --confirm-release " + testConfirmation, restoreArgs},
-	}
-	free := outcome{workloads: "running"}
+	installed := func(*testing.T, *upgradeCluster) {}
+	free := outcome{workloads: "running", health: statusPass}
 	tests := []struct {
-		name       string
-		args       string
+		name string
+		args string
+		// prepare changes the cluster before the operation.
+		prepare    func(*testing.T, *upgradeCluster)
 		boundaries []boundary
 	}{
-		{name: "backup --quiesce", args: backupArgs + " --quiesce", boundaries: []boundary{
+		{name: "backup --quiesce", args: backupArgs + " --quiesce", prepare: installed, boundaries: []boundary{
 			{event: "lock",
-				killed:  outcome{workloads: "running", locked: true, next: startAgain},
+				killed:  outcome{workloads: "running", locked: true, next: startAgain, health: statusWarn},
 				failed:  free,
-				offline: outcome{workloads: "running", locked: true, next: startAgain}},
+				offline: outcome{workloads: "running", locked: true, next: startAgain, health: statusWarn}},
 			{event: "journal",
-				killed:  outcome{workloads: "running", locked: true, next: startAgain},
+				killed:  outcome{workloads: "running", locked: true, next: startAgain, health: statusWarn},
 				failed:  free,
-				offline: outcome{workloads: "running", locked: true, said: startAgain, next: startAgain}},
+				offline: outcome{workloads: "running", locked: true, said: startAgain, next: startAgain, health: statusWarn}},
 			{event: "suspend",
-				killed:  outcome{workloads: "running", locked: true, next: startAgain},
+				killed:  outcome{workloads: "running", locked: true, next: startAgain, health: statusFail},
 				failed:  free,
-				offline: outcome{workloads: "running", locked: true, said: startAgain, next: startAgain}},
+				offline: outcome{workloads: "running", locked: true, said: startAgain, next: startAgain, health: statusFail}},
 			{event: "stop",
-				killed:  outcome{workloads: "stopped", locked: true, next: startAgain},
+				killed:  outcome{workloads: "stopped", locked: true, next: startAgain, health: statusFail},
 				failed:  free,
-				offline: outcome{workloads: "stopped", locked: true, said: startAgain, next: startAgain}},
+				offline: outcome{workloads: "stopped", locked: true, said: startAgain, next: startAgain, health: statusFail}},
 			{event: "journal quiesce done",
-				killed:  outcome{workloads: "stopped", locked: true, next: startAgain},
+				killed:  outcome{workloads: "stopped", locked: true, next: startAgain, health: statusFail},
 				failed:  free,
-				offline: outcome{workloads: "stopped", locked: true, said: startAgain, next: startAgain}},
+				offline: outcome{workloads: "stopped", locked: true, said: startAgain, next: startAgain, health: statusFail}},
 			{event: "backup stopped",
-				killed:  outcome{workloads: "stopped", locked: true, next: startAgain},
+				killed:  outcome{workloads: "stopped", locked: true, next: startAgain, health: statusFail},
 				failed:  free,
-				offline: outcome{workloads: "stopped", locked: true, said: startAgain, next: startAgain}},
+				offline: outcome{workloads: "stopped", locked: true, said: startAgain, next: startAgain, health: statusFail}},
 			{event: "journal backup done",
-				killed:  outcome{workloads: "stopped", locked: true, next: startAgain},
+				killed:  outcome{workloads: "stopped", locked: true, next: startAgain, health: statusFail},
 				failed:  free,
-				offline: outcome{workloads: "stopped", locked: true, said: startAgain, next: startAgain}},
+				offline: outcome{workloads: "stopped", locked: true, said: startAgain, next: startAgain, health: statusFail}},
 			{event: "start",
-				killed:  outcome{workloads: "running", locked: true, next: startAgain},
-				failed:  outcome{workloads: "running", locked: true, said: startAgain, next: startAgain},
-				offline: outcome{workloads: "running", locked: true, said: startAgain, next: startAgain}},
+				killed:  outcome{workloads: "running", locked: true, next: startAgain, health: statusFail},
+				failed:  outcome{workloads: "running", locked: true, said: startAgain, next: startAgain, health: statusFail},
+				offline: outcome{workloads: "running", locked: true, said: startAgain, next: startAgain, health: statusFail}},
 			{event: "wait",
-				killed:  outcome{workloads: "running", locked: true, next: startAgain},
-				failed:  outcome{workloads: "running", locked: true, said: startAgain, next: startAgain},
-				offline: outcome{workloads: "running", locked: true, said: startAgain, next: startAgain}},
+				killed:  outcome{workloads: "running", locked: true, next: startAgain, health: statusFail},
+				failed:  outcome{workloads: "running", locked: true, said: startAgain, next: startAgain, health: statusFail},
+				offline: outcome{workloads: "running", locked: true, said: startAgain, next: startAgain, health: statusFail}},
 			{event: "resume",
-				killed:  outcome{workloads: "running", locked: true, next: startAgain},
-				failed:  outcome{workloads: "running", locked: true, said: startAgain, next: startAgain},
-				offline: outcome{workloads: "running", locked: true, said: startAgain, next: startAgain}},
+				killed:  outcome{workloads: "running", locked: true, next: startAgain, health: statusWarn},
+				failed:  outcome{workloads: "running", locked: true, said: startAgain, next: startAgain, health: statusFail},
+				offline: outcome{workloads: "running", locked: true, said: startAgain, next: startAgain, health: statusWarn}},
 			{event: "journal resume done",
-				killed:  outcome{workloads: "running", locked: true, next: startAgain},
-				failed:  outcome{workloads: "running", said: startAgain},
-				offline: outcome{workloads: "running", locked: true, said: startAgain, next: startAgain}},
+				killed:  outcome{workloads: "running", locked: true, next: startAgain, health: statusWarn},
+				failed:  outcome{workloads: "running", said: startAgain, health: statusPass},
+				offline: outcome{workloads: "running", locked: true, said: startAgain, next: startAgain, health: statusWarn}},
 			{event: "unlock",
 				killed:  free,
-				failed:  outcome{workloads: "running", said: startAgain},
-				offline: outcome{workloads: "running", said: startAgain}},
+				failed:  outcome{workloads: "running", said: startAgain, health: statusPass},
+				offline: outcome{workloads: "running", said: startAgain, health: statusPass}},
 		}},
-		{name: "backup", args: backupArgs, boundaries: []boundary{
+		{name: "backup", args: backupArgs, prepare: installed, boundaries: []boundary{
 			{event: "backup running",
 				killed:  free,
 				failed:  free,
 				offline: free},
 		}},
-		{name: "maintenance on", args: "selfhosted maintenance on --apply", boundaries: []boundary{
+		{name: "maintenance on", args: "selfhosted maintenance on --apply", prepare: installed, boundaries: []boundary{
 			{event: "lock",
-				killed:  outcome{workloads: "running", locked: true, next: startAgain},
-				failed:  outcome{workloads: "stopped", locked: true, next: endWindow},
-				offline: outcome{workloads: "running", locked: true, next: startAgain}},
+				killed:  outcome{workloads: "running", locked: true, next: startAgain, health: statusWarn},
+				failed:  outcome{workloads: "stopped", locked: true, next: endWindow, health: statusWarn},
+				offline: outcome{workloads: "running", locked: true, next: startAgain, health: statusWarn}},
 			{event: "journal",
-				killed:  outcome{workloads: "running", locked: true, next: startAgain},
+				killed:  outcome{workloads: "running", locked: true, next: startAgain, health: statusWarn},
 				failed:  free,
-				offline: outcome{workloads: "running", locked: true, said: startAgain, next: startAgain}},
+				offline: outcome{workloads: "running", locked: true, said: startAgain, next: startAgain, health: statusWarn}},
 			{event: "suspend",
-				killed:  outcome{workloads: "running", locked: true, next: startAgain},
+				killed:  outcome{workloads: "running", locked: true, next: startAgain, health: statusFail},
 				failed:  free,
-				offline: outcome{workloads: "running", locked: true, said: startAgain, next: startAgain}},
+				offline: outcome{workloads: "running", locked: true, said: startAgain, next: startAgain, health: statusFail}},
 			{event: "stop",
-				killed:  outcome{workloads: "stopped", locked: true, next: startAgain},
+				killed:  outcome{workloads: "stopped", locked: true, next: startAgain, health: statusFail},
 				failed:  free,
-				offline: outcome{workloads: "stopped", locked: true, said: startAgain, next: startAgain}},
+				offline: outcome{workloads: "stopped", locked: true, said: startAgain, next: startAgain, health: statusFail}},
 			{event: "journal quiesce done",
-				killed:  outcome{workloads: "stopped", locked: true, next: endWindow},
-				failed:  outcome{workloads: "stopped", locked: true, said: startAgain, next: endWindow},
-				offline: outcome{workloads: "stopped", locked: true, said: startAgain, next: endWindow}},
+				killed:  outcome{workloads: "stopped", locked: true, next: endWindow, health: statusWarn},
+				failed:  outcome{workloads: "stopped", locked: true, said: startAgain, next: endWindow, health: statusWarn},
+				offline: outcome{workloads: "stopped", locked: true, said: startAgain, next: endWindow, health: statusWarn}},
 		}},
-		{name: "restore", args: restoreArgs, boundaries: []boundary{
+		{name: "restore", args: "selfhosted restore --from " + fixture + " --secrets-key " + key + " --chart " + chart + confirmed, prepare: installed, boundaries: []boundary{
 			{event: "lock",
-				killed:  outcome{workloads: "running", locked: true, next: removeLock},
+				killed:  outcome{workloads: "running", locked: true, next: removeLock, health: statusWarn},
 				failed:  free,
-				offline: outcome{workloads: "running", locked: true, next: removeLock}},
+				offline: outcome{workloads: "running", locked: true, next: removeLock, health: statusWarn}},
 			{event: "journal",
-				killed:  outcome{workloads: "running", locked: true, next: removeLock},
+				killed:  outcome{workloads: "running", locked: true, next: removeLock, health: statusWarn},
 				failed:  free,
-				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock}},
+				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock, health: statusWarn}},
 			{event: "journal secrets done",
-				killed:  outcome{workloads: "running", locked: true, next: removeLock},
-				failed:  outcome{workloads: "running", locked: true, said: restoreAgain, next: restoreAgain},
-				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock}},
+				killed:  outcome{workloads: "running", locked: true, next: removeLock, health: statusWarn},
+				failed:  outcome{workloads: "running", locked: true, said: restoreAgain, next: restoreAgain, health: statusFail},
+				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock, health: statusWarn}},
 			{event: "suspend",
-				killed:  outcome{workloads: "running", locked: true, next: removeLock},
-				failed:  outcome{workloads: "running", locked: true, said: restoreAgain, next: restoreAgain},
-				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock}},
+				killed:  outcome{workloads: "running", locked: true, next: removeLock, health: statusFail},
+				failed:  outcome{workloads: "running", locked: true, said: restoreAgain, next: restoreAgain, health: statusFail},
+				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock, health: statusFail}},
 			{event: "stop",
-				killed:  outcome{workloads: "stopped", locked: true, next: removeLock},
-				failed:  outcome{workloads: "stopped", locked: true, said: restoreAgain, next: restoreAgain},
-				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock}},
+				killed:  outcome{workloads: "stopped", locked: true, next: removeLock, health: statusFail},
+				failed:  outcome{workloads: "stopped", locked: true, said: restoreAgain, next: restoreAgain, health: statusFail},
+				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock, health: statusFail}},
 			{event: "journal quiesce done",
-				killed:  outcome{workloads: "stopped", locked: true, next: removeLock},
-				failed:  outcome{workloads: "stopped", locked: true, said: restoreAgain, next: restoreAgain},
-				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock}},
+				killed:  outcome{workloads: "stopped", locked: true, next: removeLock, health: statusFail},
+				failed:  outcome{workloads: "stopped", locked: true, said: restoreAgain, next: restoreAgain, health: statusFail},
+				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock, health: statusFail}},
 			{event: "journal quiesce done",
-				killed:  outcome{workloads: "stopped", locked: true, next: removeLock},
-				failed:  outcome{workloads: "stopped", locked: true, said: restoreAgain, next: restoreAgain},
-				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock}},
+				killed:  outcome{workloads: "stopped", locked: true, next: removeLock, health: statusFail},
+				failed:  outcome{workloads: "stopped", locked: true, said: restoreAgain, next: restoreAgain, health: statusFail},
+				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock, health: statusFail}},
 			{event: "restore 0",
-				killed:  outcome{workloads: "stopped", locked: true, next: removeLock},
-				failed:  outcome{workloads: "stopped", locked: true, said: restoreAgain, next: restoreAgain},
-				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock}},
+				killed:  outcome{workloads: "stopped", locked: true, next: removeLock, health: statusFail},
+				failed:  outcome{workloads: "stopped", locked: true, said: restoreAgain, next: restoreAgain, health: statusFail},
+				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock, health: statusFail}},
 			{event: "journal restore done",
-				killed:  outcome{workloads: "stopped", locked: true, next: removeLock},
-				failed:  outcome{workloads: "stopped", locked: true, said: restoreAgain, next: restoreAgain},
-				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock}},
+				killed:  outcome{workloads: "stopped", locked: true, next: removeLock, health: statusFail},
+				failed:  outcome{workloads: "stopped", locked: true, said: restoreAgain, next: restoreAgain, health: statusFail},
+				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock, health: statusFail}},
 			{event: "helm",
-				killed:  outcome{workloads: "stopped", locked: true, next: removeLock},
-				failed:  outcome{workloads: "stopped", locked: true, said: restoreAgain, next: restoreAgain},
-				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock}},
+				killed:  outcome{workloads: "stopped", locked: true, next: removeLock, health: statusFail},
+				failed:  outcome{workloads: "stopped", locked: true, said: restoreAgain, next: restoreAgain, health: statusFail},
+				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock, health: statusFail}},
 			{event: "start",
-				killed:  outcome{workloads: "running", locked: true, next: removeLock},
-				failed:  outcome{workloads: "running", locked: true, said: restoreAgain, next: restoreAgain},
-				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock}},
+				killed:  outcome{workloads: "running", locked: true, next: removeLock, health: statusFail},
+				failed:  outcome{workloads: "running", locked: true, said: restoreAgain, next: restoreAgain, health: statusFail},
+				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock, health: statusFail}},
 			{event: "journal upgrade done",
-				killed:  outcome{workloads: "running", locked: true, next: removeLock},
-				failed:  outcome{workloads: "running", locked: true, said: restoreAgain, next: restoreAgain},
-				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock}},
+				killed:  outcome{workloads: "running", locked: true, next: removeLock, health: statusFail},
+				failed:  outcome{workloads: "running", locked: true, said: restoreAgain, next: restoreAgain, health: statusFail},
+				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock, health: statusFail}},
 			{event: "resume",
-				killed:  outcome{workloads: "running", locked: true, next: removeLock},
-				failed:  outcome{workloads: "running", locked: true, said: restoreAgain, next: restoreAgain},
-				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock}},
+				killed:  outcome{workloads: "running", locked: true, next: removeLock, health: statusWarn},
+				failed:  outcome{workloads: "running", locked: true, said: restoreAgain, next: restoreAgain, health: statusFail},
+				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock, health: statusWarn}},
 			{event: "journal resume done",
-				killed:  outcome{workloads: "running", locked: true, next: removeLock},
-				failed:  outcome{workloads: "running", locked: true, said: restoreAgain, next: restoreAgain},
-				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock}},
+				killed:  outcome{workloads: "running", locked: true, next: removeLock, health: statusWarn},
+				failed:  outcome{workloads: "running", locked: true, said: restoreAgain, next: restoreAgain, health: statusFail},
+				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock, health: statusWarn}},
 			{event: "journal resume done",
-				killed:  outcome{workloads: "running", locked: true, next: startAgain},
-				failed:  outcome{workloads: "running", locked: true, said: removeLock, next: startAgain},
-				offline: outcome{workloads: "running", locked: true, said: removeLock, next: startAgain}},
+				killed:  outcome{workloads: "running", locked: true, next: removeLock, health: statusWarn},
+				failed:  outcome{workloads: "running", locked: true, said: removeLock, next: removeLock, health: statusWarn},
+				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock, health: statusWarn}},
 			{event: "unlock",
 				killed:  free,
-				failed:  outcome{workloads: "running", said: startAgain},
-				offline: outcome{workloads: "running", said: startAgain}},
+				failed:  outcome{workloads: "running", said: removeLock, health: statusPass},
+				offline: outcome{workloads: "running", said: removeLock, health: statusPass}},
+		}},
+		{name: "rollback", args: "selfhosted rollback --backup BACKUP" + confirmed, prepare: func(t *testing.T, c *upgradeCluster) {
+			_, err := c.upgrade(t, helmWorks, "", false)
+			require.NoError(t, err)
+			c.set(t, "events", "")
+		}, boundaries: []boundary{
+			{event: "lock",
+				killed:  outcome{workloads: "running", locked: true, next: removeLock, health: statusWarn},
+				failed:  free,
+				offline: outcome{workloads: "running", locked: true, next: removeLock, health: statusWarn}},
+			{event: "journal",
+				killed:  outcome{workloads: "running", locked: true, next: removeLock, health: statusWarn},
+				failed:  free,
+				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock, health: statusWarn}},
+			{event: "suspend",
+				killed:  outcome{workloads: "running", locked: true, next: removeLock, health: statusFail},
+				failed:  free,
+				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock, health: statusFail}},
+			{event: "stop",
+				killed:  outcome{workloads: "stopped", locked: true, next: removeLock, health: statusFail},
+				failed:  free,
+				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock, health: statusFail}},
+			{event: "journal quiesce done",
+				killed:  outcome{workloads: "stopped", locked: true, next: removeLock, health: statusFail},
+				failed:  outcome{workloads: "stopped", locked: true, said: rollbackAgain, next: rollbackAgain, health: statusFail},
+				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock, health: statusFail}},
+			{event: "restore 6",
+				killed:  outcome{workloads: "stopped", locked: true, next: removeLock, health: statusFail},
+				failed:  outcome{workloads: "stopped", locked: true, said: rollbackAgain, next: rollbackAgain, health: statusFail},
+				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock, health: statusFail}},
+			{event: "journal restore done",
+				killed:  outcome{workloads: "stopped", locked: true, next: removeLock, health: statusFail},
+				failed:  outcome{workloads: "stopped", locked: true, said: rollbackAgain, next: rollbackAgain, health: statusFail},
+				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock, health: statusFail}},
+			{event: "helm rollback",
+				killed:  outcome{workloads: "stopped", locked: true, next: removeLock, health: statusFail},
+				failed:  outcome{workloads: "stopped", locked: true, said: rollbackAgain, next: rollbackAgain, health: statusFail},
+				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock, health: statusFail}},
+			{event: "journal rollback done",
+				killed:  outcome{workloads: "stopped", locked: true, next: removeLock, health: statusFail},
+				failed:  outcome{workloads: "stopped", locked: true, said: rollbackAgain, next: rollbackAgain, health: statusFail},
+				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock, health: statusFail}},
+			{event: "start",
+				killed:  outcome{workloads: "running", locked: true, next: removeLock, health: statusFail},
+				failed:  outcome{workloads: "running", locked: true, said: rollbackAgain, next: rollbackAgain, health: statusFail},
+				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock, health: statusFail}},
+			{event: "wait",
+				killed:  outcome{workloads: "running", locked: true, next: removeLock, health: statusFail},
+				failed:  outcome{workloads: "running", locked: true, said: rollbackAgain, next: rollbackAgain, health: statusFail},
+				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock, health: statusFail}},
+			{event: "resume",
+				killed:  outcome{workloads: "running", locked: true, next: removeLock, health: statusWarn},
+				failed:  outcome{workloads: "running", locked: true, said: rollbackAgain, next: rollbackAgain, health: statusFail},
+				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock, health: statusWarn}},
+			{event: "journal resume done",
+				killed:  outcome{workloads: "running", locked: true, next: removeLock, health: statusWarn},
+				failed:  outcome{workloads: "running", locked: true, said: rollbackAgain, next: rollbackAgain, health: statusFail},
+				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock, health: statusWarn}},
+			{event: "journal resume done",
+				killed:  outcome{workloads: "running", locked: true, next: removeLock, health: statusWarn},
+				failed:  outcome{workloads: "running", locked: true, said: removeLock, next: removeLock, health: statusWarn},
+				offline: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock, health: statusWarn}},
+			{event: "unlock",
+				killed:  free,
+				failed:  outcome{workloads: "running", said: removeLock, health: statusPass},
+				offline: outcome{workloads: "running", said: removeLock, health: statusPass}},
 		}},
 	}
 	for _, tt := range tests {
-		cluster := func(t *testing.T, kill int, death string) *upgradeCluster {
-			c := newUpgradeCluster(t, chart, "", response{match: "helm*show chart*", out: "version: 1.2.0\n"},
-				response{match: "kubectl*get secret nullify-generated*", out: `{"metadata":{"name":"nullify-generated","labels":{"app.kubernetes.io/instance":"nullify"}},"data":{"k":"eA=="}}`},
-				response{match: "kubectl*exec*-v databases=nullify*", out: "0\n"})
+		cluster := func(t *testing.T, kill int, death string) (*upgradeCluster, string) {
+			c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"), response{match: "helm*show chart*", out: "version: 1.2.0\n"},
+				response{match: "kubectl*get secret nullify-generated*", out: `{"metadata":{"name":"nullify-generated","labels":{"app.kubernetes.io/instance":"nullify"}},"data":{"k":"eA=="}}`})
 			testHome(t)
 			t.Setenv("K8S_CONTEXT", "prod")
 			c.set(t, "result", helmWorks)
 			c.set(t, "cronjobs", "active")
+			tt.prepare(t, c)
 			c.set(t, "death", death)
 			c.set(t, "kill", strconv.Itoa(kill))
-			return c
+			return c, strings.ReplaceAll(tt.args, "BACKUP", c.backups)
 		}
 
 		t.Run(tt.name, func(t *testing.T) {
-			c := cluster(t, 0, "")
-			printed, err := runCommand(t, tt.args)
+			c, args := cluster(t, 0, "")
+			printed, err := runCommand(t, args)
 			require.NoError(t, err, printed)
 			events := make([]string, 0, len(tt.boundaries))
 			for _, b := range tt.boundaries {
@@ -293,19 +367,29 @@ func TestAnUnfinishedRunNamesTheWayOut(t *testing.T) {
 		for i, b := range tt.boundaries {
 			for _, ending := range endings {
 				t.Run(fmt.Sprintf("%s, %s after %d %s", tt.name, ending.name, i+1, b.event), func(t *testing.T) {
-					c := cluster(t, i+1, ending.death)
-					_, runErr := runCommand(t, tt.args)
+					c, args := cluster(t, i+1, ending.death)
+					_, runErr := runCommand(t, args)
 					c.revive(t)
 
 					workloads, locked := c.state(t)
 					status, err := runCommand(t, "selfhosted maintenance status")
 					require.NoError(t, err)
-					got := outcome{workloads: workloads, locked: locked, said: ending.said.FindString(fmt.Sprint(runErr)), next: printedCommand.FindString(status)}
+					got := outcome{workloads: workloads, locked: locked, said: ending.said.FindString(fmt.Sprint(runErr)), next: printedCommand.FindString(status), health: maintenanceHealth(t)}
 					want := ending.want(b)
 					require.Equal(t, want, got, "%v\n%s", runErr, status)
 
 					_, err = runCommand(t, "selfhosted maintenance on --apply")
 					require.Equal(t, want.next, printedCommand.FindString(fmt.Sprint(err)), "%v", err)
+					// ways has the commands that follow each printed command. With
+					// nothing open, the maintenance on above opened a window.
+					ways := map[string][]string{
+						"":            {endWindow},
+						endWindow:     {endWindow},
+						startAgain:    {startAgain},
+						restoreAgain:  {args},
+						rollbackAgain: {args},
+						removeLock:    {removeLock, removeLock + confirmed, args},
+					}
 					for _, command := range ways[want.next] {
 						printed, err := runCommand(t, command)
 						require.NoError(t, err, "%s: %s", command, printed)
@@ -327,7 +411,7 @@ func TestAnUpgradeOrRollbackThatEndsEarlyNamesTheWayOut(t *testing.T) {
 		_, err := c.upgrade(t, helmWorks, "", true)
 		return err
 	}
-	rollbackAgain := func(c *upgradeCluster) error {
+	runRollback := func(c *upgradeCluster) error {
 		_, err := runCommand(t, "selfhosted rollback --backup "+c.backups+" --apply --yes --confirm-release "+testConfirmation)
 		return err
 	}
@@ -343,13 +427,13 @@ func TestAnUpgradeOrRollbackThatEndsEarlyNamesTheWayOut(t *testing.T) {
 		then     func(*upgradeCluster) error
 	}{
 		{name: "an upgrade that lost the connection in helm upgrade", helm: helmWorks, event: "helm", death: noConnection,
-			want: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock}, commands: unlock, then: resume},
+			want: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock, health: statusFail}, commands: unlock, then: resume},
 		{name: "an upgrade that lost the connection when it ended", helm: helmWorks, event: "journal resume done", death: noConnection,
-			want: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock}, commands: unlock, then: resume},
+			want: outcome{workloads: "running", locked: true, said: removeLock, next: removeLock, health: statusWarn}, commands: unlock, then: resume},
 		{name: "a rollback that lost the connection in helm rollback", helm: helmFails, event: "helm rollback", death: noConnection,
-			want: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock}, commands: unlock, then: rollbackAgain},
+			want: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock, health: statusFail}, commands: unlock, then: runRollback},
 		{name: "a rollback that failed in helm rollback", helm: helmFails, event: "helm rollback",
-			want: outcome{workloads: "stopped", locked: true, said: "selfhosted rollback again", next: "selfhosted rollback again"}, then: rollbackAgain},
+			want: outcome{workloads: "stopped", locked: true, said: rollbackAgain, next: rollbackAgain, health: statusFail}, then: runRollback},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -370,7 +454,7 @@ func TestAnUpgradeOrRollbackThatEndsEarlyNamesTheWayOut(t *testing.T) {
 			workloads, locked := c.state(t)
 			status, err := runCommand(t, "selfhosted maintenance status")
 			require.NoError(t, err)
-			require.Equal(t, tt.want, outcome{workloads: workloads, locked: locked, said: printedCommand.FindString(fmt.Sprint(runErr)), next: printedCommand.FindString(status)}, "%v\n%s", runErr, status)
+			require.Equal(t, tt.want, outcome{workloads: workloads, locked: locked, said: printedCommand.FindString(fmt.Sprint(runErr)), next: printedCommand.FindString(status), health: maintenanceHealth(t)}, "%v\n%s", runErr, status)
 			for _, command := range tt.commands {
 				printed, err := runCommand(t, command)
 				require.NoError(t, err, printed)
@@ -379,6 +463,72 @@ func TestAnUpgradeOrRollbackThatEndsEarlyNamesTheWayOut(t *testing.T) {
 			c.requireRuns(t)
 		})
 	}
+}
+
+// TestAKilledRunIsNotEndedByAStart checks that no message after the kill of a run
+// that can leave the databases or the release half changed names the command that
+// starts the workloads.
+func TestAKilledRunIsNotEndedByAStart(t *testing.T) {
+	for _, operation := range []string{operationUpgrade, operationRollback, operationRestore} {
+		t.Run(operation, func(t *testing.T) {
+			testHome(t)
+			t.Setenv("K8S_CONTEXT", "prod")
+			c := newUpgradeCluster(t, "", "")
+			c.set(t, "journal", journalConfigMap(t, journal{Operation: operation, Holder: "other@laptop/run-0", State: journalRunning, LoadStarted: true}))
+			c.set(t, "lease", leaseJSON(t, "other@laptop/run-0", time.Now()))
+
+			for _, command := range []string{"maintenance status", "maintenance on --apply", "maintenance unlock --force --apply --yes --confirm-release " + testConfirmation, "maintenance status"} {
+				printed, err := runCommand(t, "selfhosted "+command)
+
+				require.NotContains(t, printed+fmt.Sprint(err), startAgain, command)
+			}
+		})
+	}
+}
+
+// TestDeleteEndedToolboxes keeps the Pod of the run that has the lock, and a Pod
+// of a command without the lock, which can still run.
+func TestDeleteEndedToolboxes(t *testing.T) {
+	const pods = `{"items":[{"metadata":{"name":"mine","annotations":{"` + runAnnotation + `":"me@host/run-2"}}},` +
+		`{"metadata":{"name":"ended","annotations":{"` + runAnnotation + `":"me@host/run-1"}}},{"metadata":{"name":"doctor"}}]}`
+	const list = "kubectl --context prod --namespace nullify get pods --selector app.kubernetes.io/instance=nullify,app.kubernetes.io/component=toolbox -o json"
+	tests := []struct {
+		name string
+		pods string
+		want []string
+	}{
+		{name: "no Pod", pods: `{"items":[]}`, want: []string{list}},
+		{name: "a Pod of an ended run", pods: pods, want: []string{list, "kubectl --context prod --namespace nullify delete pod ended --ignore-not-found --wait=false"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeTools(t, []response{{match: "kubectl*get pods*", out: tt.pods}})
+
+			deleteEndedToolboxes(t.Context(), testKube(), "me@host/run-2")
+
+			require.Equal(t, tt.want, loggedCalls(t, calls))
+		})
+	}
+}
+
+// TestAPurgeNamesThePodsThatItWaitsFor runs a purge script that waits for a Pod.
+func TestAPurgeNamesThePodsThatItWaitsFor(t *testing.T) {
+	interval := purgeNoteInterval
+	purgeNoteInterval = 10 * time.Millisecond
+	t.Cleanup(func() { purgeNoteInterval = interval })
+	testHome(t)
+	chart := chartFixture(t)
+	calls := fakeTools(t, []response{{match: "helm*list*", out: "[]"}, {match: "kubectl*config view*", out: "kind: Config\n"},
+		{match: "kubectl*nullify get pods*--output=name", out: "pod/nullify-toolbox-a1b2c3\n"}})
+	script := "until grep -q 'recipe-sandbox get pods' '" + calls + "'; do sleep 0.05; done\n"
+	require.NoError(t, os.WriteFile(filepath.Join(chart, "scripts", "uninstall-purge.sh"), []byte(script), 0o700))
+
+	printed, err := runCommand(t, "selfhosted uninstall --purge --apply --jobs-namespace scan-jobs --kube-context prod --confirm-release "+testConfirmation+" --chart "+chart)
+
+	require.NoError(t, err, printed)
+	require.Contains(t, printed, "the purge waits until these Pods in namespace nullify end: pod/nullify-toolbox-a1b2c3")
+	require.Contains(t, printed, "kubectl --context prod --namespace nullify delete pod <name>")
+	require.NotContains(t, printed, "in namespace scan-jobs end")
 }
 
 // TestAShortLossOfTheConnection loses the connection in an operation that holds

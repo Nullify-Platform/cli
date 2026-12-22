@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -735,6 +736,7 @@ func removeRelease(ctx context.Context, k *kube, o uninstallOptions, values *cha
 				"nullify selfhosted maintenance off --apply starts them again", k.release, err)
 		}
 	}
+	deleteEndedToolboxes(ctx, k, "")
 	if err := deleteTaskJobs(ctx, k, cmp.Or(o.jobsNamespace, values.jobsNamespace(k.namespace))); err != nil {
 		return err
 	}
@@ -760,11 +762,57 @@ func removeRelease(ctx context.Context, k *kube, o uninstallOptions, values *cha
 	if o.jobsNamespace != "" {
 		args = append(args, o.jobsNamespace)
 	}
-	if err := runChartScript(ctx, k, dir, "uninstall-purge.sh", args...); err != nil {
+	stop := notePodsOfPurge(ctx, k, cmp.Or(o.jobsNamespace, values.jobsNamespace(k.namespace)))
+	err = runChartScript(ctx, k, dir, "uninstall-purge.sh", args...)
+	stop()
+	if err != nil {
 		return fmt.Errorf("purge release %s: %w", k.release, err)
 	}
 	noteSavedSecrets(ctx, k)
 	return nil
+}
+
+// purgeNoteInterval is the time between two notes of notePodsOfPurge. Tests
+// replace it.
+var purgeNoteInterval = 30 * time.Second
+
+// notePodsOfPurge names, until the returned function runs, the Pods of the
+// release that still run. The purge deletes no key and no volume before they
+// end, and its script waits for them without a word.
+func notePodsOfPurge(ctx context.Context, k *kube, jobsNamespace string) func() {
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for sleep(ctx, purgeNoteInterval) == nil {
+			notePurgePods(ctx, k, "app.kubernetes.io/instance="+k.release+",app.kubernetes.io/name in (nullify,nullify-ai-gateway),!cnpg.io/cluster")
+			notePurgePods(ctx, k.in(jobsNamespace), jobOwnerLabel+"="+k.release)
+			notePurgePods(ctx, k.in(k.namespace+"-recipe-sandbox"), jobOwnerLabel+"="+k.release)
+		}
+	}()
+	return func() {
+		cancel()
+		wg.Wait()
+	}
+}
+
+// notePurgePods names the running Pods of selector in the namespace of k.
+func notePurgePods(ctx context.Context, k *kube, selector string) {
+	out, err := k.kubectlIn(ctx, "get", "pods", "--selector", selector, "--field-selector", "status.phase!=Succeeded,status.phase!=Failed", "--output=name")
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the purge still runs; read the Pods that it waits for: %v\n", err)
+		return
+	}
+	pods := strings.Fields(string(out))
+	if len(pods) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the purge waits until these Pods in namespace %s end: %s. A toolbox Pod belongs to another nullify selfhosted command, such as a backup, and stays for up to 6 hours when that command was killed. When it no longer runs, delete its Pod with %s\n",
+		k.namespace, strings.Join(pods, ", "), k.kubectlHint("delete pod <name>"))
 }
 
 // checkNamespaceHoldsOnlyRelease refuses to delete the release namespace when

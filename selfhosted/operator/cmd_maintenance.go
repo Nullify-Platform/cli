@@ -585,7 +585,7 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 		return err
 	}
 	previous := j.State
-	j.Holder, j.State = holder, journalRunning
+	j.Holder, j.State, j.Killed = holder, journalRunning, false
 	if err := j.save(ctx, k, time.Now()); err != nil {
 		return err
 	}
@@ -725,7 +725,7 @@ func maintenanceCommand(s *settings) *cobra.Command {
 				state, err := readMaintenanceState(cmd.Context(), k)
 				if err == nil && !jsonMode(cmd) {
 					state.print(k.stdout)
-					if result := state.result(k); result.status != statusPass {
+					if result := state.judge(cmd.Context(), k); result.status != statusPass {
 						_, _ = fmt.Fprintf(k.stdout, "next: %s\n", result.fix)
 					}
 				}

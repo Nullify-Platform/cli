@@ -87,11 +87,56 @@ const toolboxContainer = "toolbox"
 // noPriorityClass is the refusal of a Pod whose priority class does not exist.
 const noPriorityClass = "no PriorityClass with name"
 
+// runAnnotation names the run with the maintenance Lease that made a Pod.
+const runAnnotation = "nullify.io/maintenance-run"
+
+// deleteEndedToolboxes deletes the toolbox Pods of the runs that had the
+// maintenance Lease before holder. A run that was killed leaves its Pod for up
+// to 6 hours. A Pod of a command that takes no Lease stays, because that command
+// can still run. A failure is only a warning: the Pod ends by itself.
+func deleteEndedToolboxes(ctx context.Context, k *kube, holder string) {
+	var pods struct {
+		Items []struct {
+			Metadata objectMeta `json:"metadata"`
+		} `json:"items"`
+	}
+	if err := k.getJSON(ctx, &pods, "pods", "--selector", releaseSelector(k.release)+",app.kubernetes.io/component=toolbox"); err != nil {
+		_, _ = fmt.Fprintf(k.stderr, "WARNING: the toolbox Pods of ended runs are not deleted: %v\n", err)
+		return
+	}
+	var ended []string
+	for _, pod := range pods.Items {
+		if run := pod.Metadata.Annotations[runAnnotation]; run != "" && run != holder {
+			ended = append(ended, pod.Metadata.Name)
+		}
+	}
+	if len(ended) == 0 {
+		return
+	}
+
+	if _, err := k.kubectlIn(ctx, slices.Concat([]string{"delete", "pod"}, ended, []string{"--ignore-not-found", "--wait=false"})...); err != nil {
+		_, _ = fmt.Fprintf(k.stderr, "WARNING: delete the toolbox Pods of an ended run with %s: %v\n", k.kubectlHint("delete pod "+strings.Join(ended, " ")), err)
+		return
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: deleted the toolbox Pods that an ended run left: %s\n", strings.Join(ended, ", "))
+}
+
 // startPod creates the Pod of manifest and waits until it is ready. Before the
 // first install, and before an upgrade to a chart with a new class, the chart
-// has not made the priority class yet: the Pod then starts without it.
+// has not made the priority class yet: the Pod then starts without it. The Pod
+// of a run with the maintenance Lease names that run.
 func startPod(ctx context.Context, k *kube, manifest map[string]any) (*toolbox, error) {
-	pod := manifest["metadata"].(map[string]any)["name"].(string)
+	metadata := manifest["metadata"].(map[string]any)
+	pod := metadata["name"].(string)
+	if run, ok := ctx.Value(runKey{}).(string); ok {
+		annotations, _ := metadata["annotations"].(map[string]string)
+		annotations = maps.Clone(annotations)
+		if annotations == nil {
+			annotations = map[string]string{}
+		}
+		annotations[runAnnotation] = run
+		metadata["annotations"] = annotations
+	}
 	data, err := json.Marshal(manifest)
 	if err != nil {
 		return nil, fmt.Errorf("encode toolbox Pod: %w", err)

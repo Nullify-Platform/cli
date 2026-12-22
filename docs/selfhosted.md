@@ -280,7 +280,15 @@ run no longer runs:
 | `restore`, `rollback` | `maintenance unlock --force` | Its preview prints how to confirm it. It frees the lock and prints the next command, which is the same `restore` or `rollback` again. The workloads stay as they are, because the databases can be half restored: some hold the backup and others the data from before. |
 | `upgrade`, `migrate up`, `uninstall` | `maintenance unlock --force` | Frees the lock. For an upgrade it prints the next command, `upgrade --resume --apply`. The workloads stay as they are. |
 
-A plain `backup` takes no lock and stops nothing, so there is nothing to end.
+`health` and `status` fail while CronJobs of the release are suspended by a run
+that holds the lock, or when that run missed three renewals (after about 18
+minutes). A live run gives the same result until it ends.
+
+The command that ends a killed run also deletes the toolbox Pod that the run
+left. `uninstall --purge` names every 30 seconds the Pods that it waits for.
+
+A plain `backup` takes no lock and stops nothing, so there is no lock to end. When
+it was killed, its toolbox Pod stays for up to 6 hours: delete it with `kubectl`.
 The previews of `maintenance off` and `maintenance unlock` refuse and warn as
 `--apply` does.
 

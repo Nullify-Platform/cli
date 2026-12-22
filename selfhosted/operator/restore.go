@@ -277,8 +277,8 @@ func finishRestore(ctx context.Context, k *kube, j *journal, err error) error {
 			err = errors.Join(err, putBackErr)
 		}
 		return j.fail(ctx, k, time.Now(), err, "the release keeps the maintenance lock, and workloads can be stopped",
-			fmt.Sprintf("fix the cause and run nullify selfhosted restore again%s. Or, to give up the restore and start the workloads on the data they now hold, run %s%s",
-				j.repeatNote(), startAndUnlock, j.halfRestoredNote()))
+			"fix the cause and run nullify selfhosted restore again"+j.repeatNote(),
+			". Or, to give up the restore and start the workloads on the data they now hold, run "+startAndUnlock+j.halfRestoredNote())
 	}
 	return j.complete(ctx, k, time.Now())
 }
