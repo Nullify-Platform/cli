@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -886,7 +887,16 @@ func TestABackupThatLostTheLockChangesNothingMore(t *testing.T) {
 	}
 }
 
+// withoutNohup lets SIGHUP work in a test that nohup started.
+func withoutNohup(t *testing.T) {
+	t.Helper()
+	caught := make(chan os.Signal, 1)
+	signal.Notify(caught, syscall.SIGHUP)
+	t.Cleanup(func() { signal.Stop(caught) })
+}
+
 func TestAHeldOperationCatchesAClosedTerminal(t *testing.T) {
+	withoutNohup(t)
 	signals, stop := notifySignals()
 	defer stop()
 	self, err := os.FindProcess(os.Getpid())
@@ -901,6 +911,7 @@ func TestAHeldOperationCatchesAClosedTerminal(t *testing.T) {
 // output, is gone.
 func TestARunOutlivesItsTerminal(t *testing.T) {
 	t.Run("the kubectl calls of the cleanup ignore SIGHUP", func(t *testing.T) {
+		withoutNohup(t)
 		ignoreHangup, stop := outliveTerminal()
 		defer stop()
 		ignoreHangup()
