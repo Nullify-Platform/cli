@@ -39,6 +39,11 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 					return err
 				}
 				in := api.ListSecretsCredentialsFindingsInput{}
+				if v, _ := cmd.Flags().GetString("author"); v != "" {
+					for _, s := range strings.Split(v, ",") {
+						in.Author = append(in.Author, string(s))
+					}
+				}
 				if v, _ := cmd.Flags().GetString("branch"); v != "" {
 					x := string(v)
 					in.Branch = &x
@@ -109,6 +114,7 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 		}
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /secrets/credentials/findings")
+		cmd.Flags().String("author", "", "if set, only findings whose commit author is one of these names, in any letter case, are returned")
 		cmd.Flags().String("branch", "", "")
 		cmd.Flags().String("file-owner-name", "", "")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
@@ -267,6 +273,11 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 					return err
 				}
 				in := api.ListSecretsCredentialsFindingsDetailedInput{}
+				if v, _ := cmd.Flags().GetString("author"); v != "" {
+					for _, s := range strings.Split(v, ",") {
+						in.Author = append(in.Author, string(s))
+					}
+				}
 				if v, _ := cmd.Flags().GetString("branch"); v != "" {
 					x := string(v)
 					in.Branch = &x
@@ -342,6 +353,7 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 		}
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /secrets/credentials/findings/detailed")
+		cmd.Flags().String("author", "", "if set, only findings whose commit author is one of these names, in any letter case, are returned")
 		cmd.Flags().String("branch", "", "")
 		cmd.Flags().String("file-owner-name", "", "")
 		cmd.Flags().String("file-path", "", "if set, only findings in one of these files are returned")
@@ -995,6 +1007,11 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 					return err
 				}
 				in := api.ListSecretsFindingsInput{}
+				if v, _ := cmd.Flags().GetString("author"); v != "" {
+					for _, s := range strings.Split(v, ",") {
+						in.Author = append(in.Author, string(s))
+					}
+				}
 				if v, _ := cmd.Flags().GetString("branch"); v != "" {
 					x := string(v)
 					in.Branch = &x
@@ -1065,6 +1082,7 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 		}
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /secrets/findings")
+		cmd.Flags().String("author", "", "if set, only findings whose commit author is one of these names, in any letter case, are returned")
 		cmd.Flags().String("branch", "", "")
 		cmd.Flags().String("file-owner-name", "", "")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
@@ -1155,6 +1173,11 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 					return err
 				}
 				in := api.ListSecretsFindingsDetailedInput{}
+				if v, _ := cmd.Flags().GetString("author"); v != "" {
+					for _, s := range strings.Split(v, ",") {
+						in.Author = append(in.Author, string(s))
+					}
+				}
 				if v, _ := cmd.Flags().GetString("branch"); v != "" {
 					x := string(v)
 					in.Branch = &x
@@ -1230,6 +1253,7 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 		}
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /secrets/findings/detailed")
+		cmd.Flags().String("author", "", "if set, only findings whose commit author is one of these names, in any letter case, are returned")
 		cmd.Flags().String("branch", "", "")
 		cmd.Flags().String("file-owner-name", "", "")
 		cmd.Flags().String("file-path", "", "if set, only findings in one of these files are returned")
@@ -1257,6 +1281,11 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 					return err
 				}
 				in := api.ListSecretsFindingsPreviewInput{}
+				if v, _ := cmd.Flags().GetString("author"); v != "" {
+					for _, s := range strings.Split(v, ",") {
+						in.Author = append(in.Author, string(s))
+					}
+				}
 				if v, _ := cmd.Flags().GetString("branch"); v != "" {
 					x := string(v)
 					in.Branch = &x
@@ -1327,6 +1356,7 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 		}
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /secrets/findings/preview")
+		cmd.Flags().String("author", "", "if set, only findings whose commit author is one of these names, in any letter case, are returned")
 		cmd.Flags().String("branch", "", "")
 		cmd.Flags().String("file-owner-name", "", "")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
@@ -1935,6 +1965,10 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.NextToken = &x
 				}
+				if v, _ := cmd.Flags().GetString("repository-id"); v != "" {
+					x := string(v)
+					in.RepositoryID = &x
+				}
 				if v, _ := cmd.Flags().GetString("secret-type"); v != "" {
 					x := string(v)
 					in.SecretType = &x
@@ -1968,6 +2002,7 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd.Flags().String("is-resolved", "", "")
 		cmd.Flags().String("limit", "", "")
 		cmd.Flags().String("next-token", "", "")
+		cmd.Flags().String("repository-id", "", "if set, only findings for this repository are returned")
 		cmd.Flags().String("secret-type", "", "")
 		cmd.Flags().String("sort", "", "")
 		cmd.Flags().String("sort-by", "", "")

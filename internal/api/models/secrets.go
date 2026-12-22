@@ -424,6 +424,12 @@ const (
 	ModelsSecretsFindingPriorityLabelUrgent ModelsSecretsFindingPriorityLabel = "URGENT"
 )
 
+type ModelsSecretsPIIClassification struct {
+	Category string `json:"category"`
+	Confidence float64 `json:"confidence"`
+	Reasoning *string `json:"reasoning,omitempty"`
+}
+
 type ModelsSecretsSensitiveDataField struct {
 	DataType string `json:"dataType"`
 	EndColumn int `json:"endColumn"`
@@ -561,6 +567,7 @@ type ModelsTriagedSecretsSensitiveDataFinding struct {
 	InvestigationSteps []ModelsInvestigationStep `json:"investigationSteps,omitempty"`
 	IsFalsePositive bool `json:"isFalsePositive"`
 	OrgContextVersion string `json:"orgContextVersion"`
+	PiiClassification *ModelsSecretsPIIClassification `json:"piiClassification,omitempty"`
 	Priority *ModelsSecretsFindingPriority `json:"priority,omitempty"`
 	RepoContextVersion string `json:"repoContextVersion"`
 	Triage *ModelsTriage `json:"triage,omitempty"`

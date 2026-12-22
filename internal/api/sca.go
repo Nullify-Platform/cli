@@ -632,6 +632,68 @@ func (c *Client) CreateScaContainersFindingsFindingIdAutofixFix(ctx context.Cont
 	return &out, nil
 }
 
+// CreateScaContainersFindingsFindingIdAutofixRetryInput is the input for CreateScaContainersFindingsFindingIdAutofixRetry — Retry Container Finding Autofix.
+type CreateScaContainersFindingsFindingIdAutofixRetryInput struct {
+	FindingID string `path:"findingId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	BypassAllCooldowns *bool `json:"bypass_all_cooldowns,omitempty"`
+	Force *bool `json:"force,omitempty"`
+	Message *string `json:"message,omitempty"`
+	OriginCampaignID *string `json:"origin_campaign_id,omitempty"`
+	Username *string `json:"username,omitempty"`
+	models.RequestScope
+}
+
+// SetFindingID sets the finding that the request targets.
+func (in *CreateScaContainersFindingsFindingIdAutofixRetryInput) SetFindingID(id string) { in.FindingID = id }
+
+// CreateScaContainersFindingsFindingIdAutofixRetry - Retry Container Finding Autofix
+// POST /sca/containers/findings/{findingId}/autofix/retry
+func (c *Client) CreateScaContainersFindingsFindingIdAutofixRetry(ctx context.Context, in CreateScaContainersFindingsFindingIdAutofixRetryInput) (*models.EndpointsPostSCAAutofixRetryOutput, error) {
+	path := "/sca/containers/findings/{findingId}/autofix/retry"
+	path = strings.Replace(path, "{findingId}", url.PathEscape(in.FindingID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		BypassAllCooldowns *bool `json:"bypass_all_cooldowns,omitempty"`
+		Force *bool `json:"force,omitempty"`
+		Message *string `json:"message,omitempty"`
+		OriginCampaignID *string `json:"origin_campaign_id,omitempty"`
+		Username *string `json:"username,omitempty"`
+	}{
+		BypassAllCooldowns: in.BypassAllCooldowns,
+		Force: in.Force,
+		Message: in.Message,
+		OriginCampaignID: in.OriginCampaignID,
+		Username: in.Username,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsPostSCAAutofixRetryOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListScaContainersFindingsFindingIdAutofixStateInput is the input for ListScaContainersFindingsFindingIdAutofixState — Get Container Finding Autofix State.
 type ListScaContainersFindingsFindingIdAutofixStateInput struct {
 	FindingID string `path:"findingId" json:"-"`
@@ -1765,6 +1827,68 @@ func (c *Client) CreateScaDependenciesFindingsFindingIdAutofixFix(ctx context.Co
 	return &out, nil
 }
 
+// CreateScaDependenciesFindingsFindingIdAutofixRetryInput is the input for CreateScaDependenciesFindingsFindingIdAutofixRetry — Retry Dependency Finding Autofix.
+type CreateScaDependenciesFindingsFindingIdAutofixRetryInput struct {
+	FindingID string `path:"findingId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	BypassAllCooldowns *bool `json:"bypass_all_cooldowns,omitempty"`
+	Force *bool `json:"force,omitempty"`
+	Message *string `json:"message,omitempty"`
+	OriginCampaignID *string `json:"origin_campaign_id,omitempty"`
+	Username *string `json:"username,omitempty"`
+	models.RequestScope
+}
+
+// SetFindingID sets the finding that the request targets.
+func (in *CreateScaDependenciesFindingsFindingIdAutofixRetryInput) SetFindingID(id string) { in.FindingID = id }
+
+// CreateScaDependenciesFindingsFindingIdAutofixRetry - Retry Dependency Finding Autofix
+// POST /sca/dependencies/findings/{findingId}/autofix/retry
+func (c *Client) CreateScaDependenciesFindingsFindingIdAutofixRetry(ctx context.Context, in CreateScaDependenciesFindingsFindingIdAutofixRetryInput) (*models.EndpointsPostSCAAutofixRetryOutput, error) {
+	path := "/sca/dependencies/findings/{findingId}/autofix/retry"
+	path = strings.Replace(path, "{findingId}", url.PathEscape(in.FindingID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		BypassAllCooldowns *bool `json:"bypass_all_cooldowns,omitempty"`
+		Force *bool `json:"force,omitempty"`
+		Message *string `json:"message,omitempty"`
+		OriginCampaignID *string `json:"origin_campaign_id,omitempty"`
+		Username *string `json:"username,omitempty"`
+	}{
+		BypassAllCooldowns: in.BypassAllCooldowns,
+		Force: in.Force,
+		Message: in.Message,
+		OriginCampaignID: in.OriginCampaignID,
+		Username: in.Username,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsPostSCAAutofixRetryOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListScaDependenciesFindingsFindingIdAutofixStateInput is the input for ListScaDependenciesFindingsFindingIdAutofixState — Get Dependency Finding Autofix State.
 type ListScaDependenciesFindingsFindingIdAutofixStateInput struct {
 	FindingID string `path:"findingId" json:"-"`
@@ -2647,6 +2771,98 @@ func (c *Client) CreateScaExternalSbomsProductsProductIdUploadsUploadIdFinish(ct
 		return nil, err
 	}
 	var out models.EndpointsPostSCAExternalSBOMUploadFinishOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateScaReevaluationsInput is the input for CreateScaReevaluations — Re-evaluate Stored SBOMs.
+type CreateScaReevaluationsInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	CveIds []string `json:"cve_ids,omitempty"`
+	Kind *string `json:"kind,omitempty"`
+	RepositoryIds []string `json:"repository_ids,omitempty"`
+	ThreatID *string `json:"threat_id,omitempty"`
+	models.RequestScope
+}
+
+// CreateScaReevaluations - Re-evaluate Stored SBOMs
+// POST /sca/reevaluations
+func (c *Client) CreateScaReevaluations(ctx context.Context, in CreateScaReevaluationsInput) (*models.EndpointsSCAReevaluationRunOutput, error) {
+	path := "/sca/reevaluations"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		CveIds []string `json:"cve_ids,omitempty"`
+		Kind *string `json:"kind,omitempty"`
+		RepositoryIds []string `json:"repository_ids,omitempty"`
+		ThreatID *string `json:"threat_id,omitempty"`
+	}{
+		CveIds: in.CveIds,
+		Kind: in.Kind,
+		RepositoryIds: in.RepositoryIds,
+		ThreatID: in.ThreatID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsSCAReevaluationRunOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// GetScaReevaluationsRunIdInput is the input for GetScaReevaluationsRunId — Get Stored-SBOM Re-evaluation Run.
+type GetScaReevaluationsRunIdInput struct {
+	RunID string `path:"runId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// GetScaReevaluationsRunId - Get Stored-SBOM Re-evaluation Run
+// GET /sca/reevaluations/{runId}
+func (c *Client) GetScaReevaluationsRunId(ctx context.Context, in GetScaReevaluationsRunIdInput) (*models.EndpointsSCAReevaluationRunOutput, error) {
+	path := "/sca/reevaluations/{runId}"
+	path = strings.Replace(path, "{runId}", url.PathEscape(in.RunID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsSCAReevaluationRunOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}

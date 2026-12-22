@@ -21,6 +21,58 @@ var _ = fmt.Sprintf
 var _ = url.PathEscape
 var _ = models.RequestScope{}
 
+// ListOrchestratorAutofixBatchInput is the input for ListOrchestratorAutofixBatch — List Batch Autofix Executions.
+type ListOrchestratorAutofixBatchInput struct {
+	Cursor *string `url:"cursor,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Limit *int `url:"limit,omitempty" json:"-"`
+	Offset *int `url:"offset,omitempty" json:"-"`
+	Status *string `url:"status,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListOrchestratorAutofixBatch - List Batch Autofix Executions
+// GET /orchestrator/autofix/batch
+func (c *Client) ListOrchestratorAutofixBatch(ctx context.Context, in ListOrchestratorAutofixBatchInput) (*models.EndpointsListBatchAutofixOutput, error) {
+	path := "/orchestrator/autofix/batch"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	if in.Status != nil {
+		query.Set("status", string(*in.Status))
+	}
+	if in.Limit != nil {
+		query.Set("limit", strconv.Itoa(int(*in.Limit)))
+	}
+	if in.Offset != nil {
+		query.Set("offset", strconv.Itoa(int(*in.Offset)))
+	}
+	if in.Cursor != nil {
+		query.Set("cursor", string(*in.Cursor))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsListBatchAutofixOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // CreateOrchestratorAutofixBatchInput is the input for CreateOrchestratorAutofixBatch — Start Batch Autofix.
 type CreateOrchestratorAutofixBatchInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
@@ -110,6 +162,232 @@ func (c *Client) GetOrchestratorAutofixBatchExecutionId(ctx context.Context, in 
 		return nil, err
 	}
 	var out models.EndpointsGetBatchAutofixStatusOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateOrchestratorAutofixBatchExecutionIdRetryInput is the input for CreateOrchestratorAutofixBatchExecutionIdRetry — Retry Batch Autofix.
+type CreateOrchestratorAutofixBatchExecutionIdRetryInput struct {
+	ExecutionID string `path:"executionId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	BypassCooldown *bool `json:"bypass_cooldown,omitempty"`
+	Mode *string `json:"mode,omitempty"`
+	SplitGroup *bool `json:"split_group,omitempty"`
+	models.RequestScope
+}
+
+// CreateOrchestratorAutofixBatchExecutionIdRetry - Retry Batch Autofix
+// POST /orchestrator/autofix/batch/{executionId}/retry
+func (c *Client) CreateOrchestratorAutofixBatchExecutionIdRetry(ctx context.Context, in CreateOrchestratorAutofixBatchExecutionIdRetryInput) (*models.EndpointsPostRetryBatchAutofixOutput, error) {
+	path := "/orchestrator/autofix/batch/{executionId}/retry"
+	path = strings.Replace(path, "{executionId}", url.PathEscape(in.ExecutionID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		BypassCooldown *bool `json:"bypass_cooldown,omitempty"`
+		Mode *string `json:"mode,omitempty"`
+		SplitGroup *bool `json:"split_group,omitempty"`
+	}{
+		BypassCooldown: in.BypassCooldown,
+		Mode: in.Mode,
+		SplitGroup: in.SplitGroup,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsPostRetryBatchAutofixOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateOrchestratorAutofixBatchExecutionIdStopInput is the input for CreateOrchestratorAutofixBatchExecutionIdStop — Stop Batch Autofix.
+type CreateOrchestratorAutofixBatchExecutionIdStopInput struct {
+	ExecutionID string `path:"executionId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Reason *string `json:"reason,omitempty"`
+	models.RequestScope
+}
+
+// CreateOrchestratorAutofixBatchExecutionIdStop - Stop Batch Autofix
+// POST /orchestrator/autofix/batch/{executionId}/stop
+func (c *Client) CreateOrchestratorAutofixBatchExecutionIdStop(ctx context.Context, in CreateOrchestratorAutofixBatchExecutionIdStopInput) (*models.EndpointsPostStopBatchAutofixOutput, error) {
+	path := "/orchestrator/autofix/batch/{executionId}/stop"
+	path = strings.Replace(path, "{executionId}", url.PathEscape(in.ExecutionID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Reason *string `json:"reason,omitempty"`
+	}{
+		Reason: in.Reason,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsPostStopBatchAutofixOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// GetOrchestratorAutofixGroupsGroupIdInput is the input for GetOrchestratorAutofixGroupsGroupId — Get Autofix Group.
+type GetOrchestratorAutofixGroupsGroupIdInput struct {
+	GroupID string `path:"groupId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// GetOrchestratorAutofixGroupsGroupId - Get Autofix Group
+// GET /orchestrator/autofix/groups/{groupId}
+func (c *Client) GetOrchestratorAutofixGroupsGroupId(ctx context.Context, in GetOrchestratorAutofixGroupsGroupIdInput) (*models.EndpointsGetAutofixGroupOutput, error) {
+	path := "/orchestrator/autofix/groups/{groupId}"
+	path = strings.Replace(path, "{groupId}", url.PathEscape(in.GroupID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetAutofixGroupOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateOrchestratorAutofixGroupsGroupIdRecoverInput is the input for CreateOrchestratorAutofixGroupsGroupIdRecover — Recover Autofix Group.
+type CreateOrchestratorAutofixGroupsGroupIdRecoverInput struct {
+	GroupID string `path:"groupId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// CreateOrchestratorAutofixGroupsGroupIdRecover - Recover Autofix Group
+// POST /orchestrator/autofix/groups/{groupId}/recover
+func (c *Client) CreateOrchestratorAutofixGroupsGroupIdRecover(ctx context.Context, in CreateOrchestratorAutofixGroupsGroupIdRecoverInput) (*models.EndpointsPostRecoverAutofixGroupOutput, error) {
+	path := "/orchestrator/autofix/groups/{groupId}/recover"
+	path = strings.Replace(path, "{groupId}", url.PathEscape(in.GroupID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "POST", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsPostRecoverAutofixGroupOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateOrchestratorAutofixGroupsGroupIdReleaseInput is the input for CreateOrchestratorAutofixGroupsGroupIdRelease — Release Autofix Group.
+type CreateOrchestratorAutofixGroupsGroupIdReleaseInput struct {
+	GroupID string `path:"groupId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Force *bool `json:"force,omitempty"`
+	Reason *string `json:"reason,omitempty"`
+	models.RequestScope
+}
+
+// CreateOrchestratorAutofixGroupsGroupIdRelease - Release Autofix Group
+// POST /orchestrator/autofix/groups/{groupId}/release
+func (c *Client) CreateOrchestratorAutofixGroupsGroupIdRelease(ctx context.Context, in CreateOrchestratorAutofixGroupsGroupIdReleaseInput) (*models.EndpointsPostReleaseAutofixGroupOutput, error) {
+	path := "/orchestrator/autofix/groups/{groupId}/release"
+	path = strings.Replace(path, "{groupId}", url.PathEscape(in.GroupID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Force *bool `json:"force,omitempty"`
+		Reason *string `json:"reason,omitempty"`
+	}{
+		Force: in.Force,
+		Reason: in.Reason,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsPostReleaseAutofixGroupOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
@@ -1263,6 +1541,60 @@ func (c *Client) ListOrchestratorRunsKindRunIdControlCapabilities(ctx context.Co
 		return nil, err
 	}
 	var out models.EndpointsGetRunControlCapabilitiesOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateOrchestratorScansRescanFailedInput is the input for CreateOrchestratorScansRescanFailed — Rescan Failed or Held Repositories.
+type CreateOrchestratorScansRescanFailedInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	DryRun *bool `json:"dry_run,omitempty"`
+	Limit *int `json:"limit,omitempty"`
+	RepositoryIds []string `json:"repository_ids,omitempty"`
+	Services []models.EndpointsRepositoryScanService `json:"services,omitempty"`
+	models.RequestScope
+}
+
+// CreateOrchestratorScansRescanFailed - Rescan Failed or Held Repositories
+// POST /orchestrator/scans/rescan-failed
+func (c *Client) CreateOrchestratorScansRescanFailed(ctx context.Context, in CreateOrchestratorScansRescanFailedInput) (*models.EndpointsPostRescanFailedScansOutput, error) {
+	path := "/orchestrator/scans/rescan-failed"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		DryRun *bool `json:"dry_run,omitempty"`
+		Limit *int `json:"limit,omitempty"`
+		RepositoryIds []string `json:"repository_ids,omitempty"`
+		Services []models.EndpointsRepositoryScanService `json:"services,omitempty"`
+	}{
+		DryRun: in.DryRun,
+		Limit: in.Limit,
+		RepositoryIds: in.RepositoryIds,
+		Services: in.Services,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsPostRescanFailedScansOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}

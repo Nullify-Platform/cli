@@ -313,6 +313,42 @@ func (c *Client) UpdateAdminAccessUsersRoles(ctx context.Context, in UpdateAdmin
 	return &out, nil
 }
 
+// ListAdminAiLimitsMeInput is the input for ListAdminAiLimitsMe — Get My AI Limits.
+type ListAdminAiLimitsMeInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminAiLimitsMe - Get My AI Limits
+// GET /admin/ai-limits/me
+func (c *Client) ListAdminAiLimitsMe(ctx context.Context, in ListAdminAiLimitsMeInput) (*models.EndpointsUserAILimitsSelfStatusOutput, error) {
+	path := "/admin/ai-limits/me"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsUserAILimitsSelfStatusOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListAdminAssessmentsScanCoverageInput is the input for ListAdminAssessmentsScanCoverage — Get Scan Coverage.
 type ListAdminAssessmentsScanCoverageInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
@@ -925,6 +961,50 @@ func (c *Client) ListAdminChecklist(ctx context.Context, in ListAdminChecklistIn
 		return nil, err
 	}
 	var out models.EndpointsAdminChecklistOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListAdminCodeOwnershipInput is the input for ListAdminCodeOwnership — Get Code Ownership.
+type ListAdminCodeOwnershipInput struct {
+	FilePath *string `url:"filePath,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	RepositoryID *string `url:"repositoryId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminCodeOwnership - Get Code Ownership
+// GET /admin/code-ownership
+func (c *Client) ListAdminCodeOwnership(ctx context.Context, in ListAdminCodeOwnershipInput) (*models.EndpointsCodeOwnershipOutput, error) {
+	path := "/admin/code-ownership"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.RepositoryID != nil {
+		query.Set("repositoryId", string(*in.RepositoryID))
+	}
+	if in.FilePath != nil {
+		query.Set("filePath", string(*in.FilePath))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsCodeOwnershipOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
@@ -1806,6 +1886,62 @@ func (c *Client) ListAdminGetPullRequest(ctx context.Context, in ListAdminGetPul
 		return nil, err
 	}
 	var out models.EndpointsGetPullRequestStateOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListAdminGitFirewallEventsInput is the input for ListAdminGitFirewallEvents — List Git firewall events.
+type ListAdminGitFirewallEventsInput struct {
+	Action *string `url:"action,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Limit *int32 `url:"limit,omitempty" json:"-"`
+	Offset *int32 `url:"offset,omitempty" json:"-"`
+	Repository *string `url:"repository,omitempty" json:"-"`
+	Rule *string `url:"rule,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminGitFirewallEvents - List Git firewall events
+// GET /admin/git-firewall/events
+func (c *Client) ListAdminGitFirewallEvents(ctx context.Context, in ListAdminGitFirewallEventsInput) (*models.EndpointsListGitFirewallEventsOutput, error) {
+	path := "/admin/git-firewall/events"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.Action != nil {
+		query.Set("action", string(*in.Action))
+	}
+	if in.Rule != nil {
+		query.Set("rule", string(*in.Rule))
+	}
+	if in.Repository != nil {
+		query.Set("repository", string(*in.Repository))
+	}
+	if in.Limit != nil {
+		query.Set("limit", strconv.Itoa(int(*in.Limit)))
+	}
+	if in.Offset != nil {
+		query.Set("offset", strconv.Itoa(int(*in.Offset)))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsListGitFirewallEventsOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
@@ -6653,6 +6789,7 @@ func (c *Client) ListAdminIntegrationsNotifications(ctx context.Context, in List
 type UpdateAdminIntegrationsNotificationsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	CentralSecurityChannel *models.ModelsMessageChannelProvider `json:"centralSecurityChannel,omitempty"`
+	ExpectedRulesFingerprint *string `json:"expectedRulesFingerprint,omitempty"`
 	Notifications []models.ModelsNotification `json:"notifications,omitempty"`
 	models.RequestScope
 }
@@ -6678,9 +6815,11 @@ func (c *Client) UpdateAdminIntegrationsNotifications(ctx context.Context, in Up
 
 	bodyBytes, err := json.Marshal(struct {
 		CentralSecurityChannel *models.ModelsMessageChannelProvider `json:"centralSecurityChannel,omitempty"`
+		ExpectedRulesFingerprint *string `json:"expectedRulesFingerprint,omitempty"`
 		Notifications []models.ModelsNotification `json:"notifications,omitempty"`
 	}{
 		CentralSecurityChannel: in.CentralSecurityChannel,
+		ExpectedRulesFingerprint: in.ExpectedRulesFingerprint,
 		Notifications: in.Notifications,
 	})
 	if err != nil {
@@ -8305,6 +8444,86 @@ func (c *Client) CreateAdminNetworkIpAllowlistPreview(ctx context.Context, in Cr
 	return &out, nil
 }
 
+// ListAdminObservabilitySourcesInput is the input for ListAdminObservabilitySources — List Observability Sources.
+type ListAdminObservabilitySourcesInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminObservabilitySources - List Observability Sources
+// GET /admin/observability/sources
+func (c *Client) ListAdminObservabilitySources(ctx context.Context, in ListAdminObservabilitySourcesInput) (*models.EndpointsListObservabilitySourcesOutput, error) {
+	path := "/admin/observability/sources"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsListObservabilitySourcesOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListAdminOrgChartSearchInput is the input for ListAdminOrgChartSearch — Search Org Chart.
+type ListAdminOrgChartSearchInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Limit *int32 `url:"limit,omitempty" json:"-"`
+	Q *string `url:"q,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminOrgChartSearch - Search Org Chart
+// GET /admin/org-chart/search
+func (c *Client) ListAdminOrgChartSearch(ctx context.Context, in ListAdminOrgChartSearchInput) (*models.EndpointsOrgChartSearchOutput, error) {
+	path := "/admin/org-chart/search"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.Q != nil {
+		query.Set("q", string(*in.Q))
+	}
+	if in.Limit != nil {
+		query.Set("limit", strconv.Itoa(int(*in.Limit)))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsOrgChartSearchOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListAdminOrganizationInput is the input for ListAdminOrganization — Get Organization.
 type ListAdminOrganizationInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
@@ -8522,6 +8741,7 @@ type UpdateAdminPrGateSettingsInput struct {
 	DependencyExclusions []models.DependencyexclusionRule `json:"dependencyExclusions,omitempty"`
 	Enabled bool `json:"enabled"`
 	ExpectedMergeApprovedFixPullRequests *bool `json:"expectedMergeApprovedFixPullRequests,omitempty"`
+	ExpectedMergeUnreviewedCodeFixPullRequests *bool `json:"expectedMergeUnreviewedCodeFixPullRequests,omitempty"`
 	ExpectedMergeUnreviewedDependencyFixPullRequests *bool `json:"expectedMergeUnreviewedDependencyFixPullRequests,omitempty"`
 	ExpectedPrScansEnabled *bool `json:"expectedPrScansEnabled,omitempty"`
 	ExpectedPushScansEnabled *bool `json:"expectedPushScansEnabled,omitempty"`
@@ -8530,6 +8750,7 @@ type UpdateAdminPrGateSettingsInput struct {
 	FindingsPolicy *models.EndpointsPRGateFindingsPolicy `json:"findingsPolicy,omitempty"`
 	HoldUnprovenReachability *bool `json:"holdUnprovenReachability,omitempty"`
 	MergeApprovedFixPullRequests *bool `json:"mergeApprovedFixPullRequests,omitempty"`
+	MergeUnreviewedCodeFixPullRequests *bool `json:"mergeUnreviewedCodeFixPullRequests,omitempty"`
 	MergeUnreviewedDependencyFixPullRequests *bool `json:"mergeUnreviewedDependencyFixPullRequests,omitempty"`
 	MinPriority models.ModelsPriorityEnum `json:"minPriority"`
 	MinSeverity *models.EndpointsPRGateMinSeverity `json:"minSeverity,omitempty"`
@@ -8570,6 +8791,7 @@ func (c *Client) UpdateAdminPrGateSettings(ctx context.Context, in UpdateAdminPr
 		DependencyExclusions []models.DependencyexclusionRule `json:"dependencyExclusions,omitempty"`
 		Enabled bool `json:"enabled"`
 		ExpectedMergeApprovedFixPullRequests *bool `json:"expectedMergeApprovedFixPullRequests,omitempty"`
+		ExpectedMergeUnreviewedCodeFixPullRequests *bool `json:"expectedMergeUnreviewedCodeFixPullRequests,omitempty"`
 		ExpectedMergeUnreviewedDependencyFixPullRequests *bool `json:"expectedMergeUnreviewedDependencyFixPullRequests,omitempty"`
 		ExpectedPrScansEnabled *bool `json:"expectedPrScansEnabled,omitempty"`
 		ExpectedPushScansEnabled *bool `json:"expectedPushScansEnabled,omitempty"`
@@ -8578,6 +8800,7 @@ func (c *Client) UpdateAdminPrGateSettings(ctx context.Context, in UpdateAdminPr
 		FindingsPolicy *models.EndpointsPRGateFindingsPolicy `json:"findingsPolicy,omitempty"`
 		HoldUnprovenReachability *bool `json:"holdUnprovenReachability,omitempty"`
 		MergeApprovedFixPullRequests *bool `json:"mergeApprovedFixPullRequests,omitempty"`
+		MergeUnreviewedCodeFixPullRequests *bool `json:"mergeUnreviewedCodeFixPullRequests,omitempty"`
 		MergeUnreviewedDependencyFixPullRequests *bool `json:"mergeUnreviewedDependencyFixPullRequests,omitempty"`
 		MinPriority models.ModelsPriorityEnum `json:"minPriority"`
 		MinSeverity *models.EndpointsPRGateMinSeverity `json:"minSeverity,omitempty"`
@@ -8596,6 +8819,7 @@ func (c *Client) UpdateAdminPrGateSettings(ctx context.Context, in UpdateAdminPr
 		DependencyExclusions: in.DependencyExclusions,
 		Enabled: in.Enabled,
 		ExpectedMergeApprovedFixPullRequests: in.ExpectedMergeApprovedFixPullRequests,
+		ExpectedMergeUnreviewedCodeFixPullRequests: in.ExpectedMergeUnreviewedCodeFixPullRequests,
 		ExpectedMergeUnreviewedDependencyFixPullRequests: in.ExpectedMergeUnreviewedDependencyFixPullRequests,
 		ExpectedPrScansEnabled: in.ExpectedPrScansEnabled,
 		ExpectedPushScansEnabled: in.ExpectedPushScansEnabled,
@@ -8604,6 +8828,7 @@ func (c *Client) UpdateAdminPrGateSettings(ctx context.Context, in UpdateAdminPr
 		FindingsPolicy: in.FindingsPolicy,
 		HoldUnprovenReachability: in.HoldUnprovenReachability,
 		MergeApprovedFixPullRequests: in.MergeApprovedFixPullRequests,
+		MergeUnreviewedCodeFixPullRequests: in.MergeUnreviewedCodeFixPullRequests,
 		MergeUnreviewedDependencyFixPullRequests: in.MergeUnreviewedDependencyFixPullRequests,
 		MinPriority: in.MinPriority,
 		MinSeverity: in.MinSeverity,
@@ -10199,6 +10424,259 @@ func (c *Client) CreateAdminServiceAccountsTokensRotate(ctx context.Context, in 
 		return nil, err
 	}
 	var out models.EndpointsPostServiceAccountTokenRotateOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListAdminSettingsAiLimitsDefaultsInput is the input for ListAdminSettingsAiLimitsDefaults — Get Per-User AI Limit Defaults.
+type ListAdminSettingsAiLimitsDefaultsInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminSettingsAiLimitsDefaults - Get Per-User AI Limit Defaults
+// GET /admin/settings/ai-limits/defaults
+func (c *Client) ListAdminSettingsAiLimitsDefaults(ctx context.Context, in ListAdminSettingsAiLimitsDefaultsInput) (*models.EndpointsAILimitDefaultsOutput, error) {
+	path := "/admin/settings/ai-limits/defaults"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAILimitDefaultsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// UpdateAdminSettingsAiLimitsDefaultsInput is the input for UpdateAdminSettingsAiLimitsDefaults — Set Per-User AI Limit Defaults.
+type UpdateAdminSettingsAiLimitsDefaultsInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	AllowedModels []string `json:"allowedModels,omitempty"`
+	DailyLimitCents *int `json:"dailyLimitCents,omitempty"`
+	Enabled *bool `json:"enabled,omitempty"`
+	EnforcementMode string `json:"enforcementMode"`
+	MonthlyLimitCents *int `json:"monthlyLimitCents,omitempty"`
+	Reason *string `json:"reason,omitempty"`
+	SoftWarningPct int32 `json:"softWarningPct"`
+	models.RequestScope
+}
+
+// UpdateAdminSettingsAiLimitsDefaults - Set Per-User AI Limit Defaults
+// PUT /admin/settings/ai-limits/defaults
+func (c *Client) UpdateAdminSettingsAiLimitsDefaults(ctx context.Context, in UpdateAdminSettingsAiLimitsDefaultsInput) (*models.EndpointsAILimitDefaultsOutput, error) {
+	path := "/admin/settings/ai-limits/defaults"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		AllowedModels []string `json:"allowedModels,omitempty"`
+		DailyLimitCents *int `json:"dailyLimitCents,omitempty"`
+		Enabled *bool `json:"enabled,omitempty"`
+		EnforcementMode string `json:"enforcementMode"`
+		MonthlyLimitCents *int `json:"monthlyLimitCents,omitempty"`
+		Reason *string `json:"reason,omitempty"`
+		SoftWarningPct int32 `json:"softWarningPct"`
+	}{
+		AllowedModels: in.AllowedModels,
+		DailyLimitCents: in.DailyLimitCents,
+		Enabled: in.Enabled,
+		EnforcementMode: in.EnforcementMode,
+		MonthlyLimitCents: in.MonthlyLimitCents,
+		Reason: in.Reason,
+		SoftWarningPct: in.SoftWarningPct,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "PUT", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAILimitDefaultsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListAdminSettingsAiLimitsUsersInput is the input for ListAdminSettingsAiLimitsUsers — List Per-User AI Limits.
+type ListAdminSettingsAiLimitsUsersInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Limit *int32 `url:"limit,omitempty" json:"-"`
+	Offset *int32 `url:"offset,omitempty" json:"-"`
+	Search *string `url:"search,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListAdminSettingsAiLimitsUsers - List Per-User AI Limits
+// GET /admin/settings/ai-limits/users
+func (c *Client) ListAdminSettingsAiLimitsUsers(ctx context.Context, in ListAdminSettingsAiLimitsUsersInput) (*models.EndpointsAdminListAILimitUsersOutput, error) {
+	path := "/admin/settings/ai-limits/users"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.Search != nil {
+		query.Set("search", string(*in.Search))
+	}
+	if in.Limit != nil {
+		query.Set("limit", strconv.Itoa(int(*in.Limit)))
+	}
+	if in.Offset != nil {
+		query.Set("offset", strconv.Itoa(int(*in.Offset)))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAdminListAILimitUsersOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// DeleteAdminSettingsAiLimitsUsersUserIdInput is the input for DeleteAdminSettingsAiLimitsUsersUserId — Delete User AI Limit Override.
+type DeleteAdminSettingsAiLimitsUsersUserIdInput struct {
+	UserID string `path:"userId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// DeleteAdminSettingsAiLimitsUsersUserId - Delete User AI Limit Override
+// DELETE /admin/settings/ai-limits/users/{userId}
+func (c *Client) DeleteAdminSettingsAiLimitsUsersUserId(ctx context.Context, in DeleteAdminSettingsAiLimitsUsersUserIdInput) (*models.EndpointsDeleteAdminUserAILimitOverrideOutput, error) {
+	path := "/admin/settings/ai-limits/users/{userId}"
+	path = strings.Replace(path, "{userId}", url.PathEscape(in.UserID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "DELETE", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsDeleteAdminUserAILimitOverrideOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// UpdateAdminSettingsAiLimitsUsersUserIdInput is the input for UpdateAdminSettingsAiLimitsUsersUserId — Set User AI Limit Override.
+type UpdateAdminSettingsAiLimitsUsersUserIdInput struct {
+	UserID string `path:"userId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	AllowedModels []string `json:"allowedModels,omitempty"`
+	DailyLimitCents *int `json:"dailyLimitCents,omitempty"`
+	EnforcementMode *string `json:"enforcementMode,omitempty"`
+	IsBlocked *bool `json:"isBlocked,omitempty"`
+	MonthlyLimitCents *int `json:"monthlyLimitCents,omitempty"`
+	OverrideUntil *string `json:"overrideUntil,omitempty"`
+	Reason *string `json:"reason,omitempty"`
+	SoftWarningPct *int `json:"softWarningPct,omitempty"`
+	models.RequestScope
+}
+
+// UpdateAdminSettingsAiLimitsUsersUserId - Set User AI Limit Override
+// PUT /admin/settings/ai-limits/users/{userId}
+func (c *Client) UpdateAdminSettingsAiLimitsUsersUserId(ctx context.Context, in UpdateAdminSettingsAiLimitsUsersUserIdInput) (*models.EndpointsUserAILimitSummary, error) {
+	path := "/admin/settings/ai-limits/users/{userId}"
+	path = strings.Replace(path, "{userId}", url.PathEscape(in.UserID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		AllowedModels []string `json:"allowedModels,omitempty"`
+		DailyLimitCents *int `json:"dailyLimitCents,omitempty"`
+		EnforcementMode *string `json:"enforcementMode,omitempty"`
+		IsBlocked *bool `json:"isBlocked,omitempty"`
+		MonthlyLimitCents *int `json:"monthlyLimitCents,omitempty"`
+		OverrideUntil *string `json:"overrideUntil,omitempty"`
+		Reason *string `json:"reason,omitempty"`
+		SoftWarningPct *int `json:"softWarningPct,omitempty"`
+	}{
+		AllowedModels: in.AllowedModels,
+		DailyLimitCents: in.DailyLimitCents,
+		EnforcementMode: in.EnforcementMode,
+		IsBlocked: in.IsBlocked,
+		MonthlyLimitCents: in.MonthlyLimitCents,
+		OverrideUntil: in.OverrideUntil,
+		Reason: in.Reason,
+		SoftWarningPct: in.SoftWarningPct,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "PUT", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsUserAILimitSummary
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
