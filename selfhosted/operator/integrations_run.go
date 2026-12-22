@@ -220,6 +220,7 @@ func applyIntegrations(ctx context.Context, cmd *cobra.Command, s *settings, run
 				return nil, joinStopped(append(stopped, err))
 			}
 		}
+		var err error
 		checks, err = finishIntegrations(ctx, cmd, k, ready)
 		if err != nil {
 			stopped = append(stopped, err)
@@ -260,9 +261,10 @@ func keepReplaced(ctx context.Context, cmd *cobra.Command, s *settings, k *kube,
 }
 
 // joinStopped is the error of the integrations that did not finish. When
-// every one waits for a person, the error is one personNeeded. Beside a failure, the steps for a person are only text, so
-// that the exit code is the one of the failure. An upgrade that needs an
-// action has its own exit code only when nothing else stopped.
+// every one waits for a person, the error is one personNeeded. Beside a
+// failure, the wait for a person is only text, so that the exit code is the
+// one of the failure. An upgrade that needs an action has its own exit code
+// only when nothing else stopped.
 func joinStopped(stopped []error) error {
 	var texts []string
 	var failed []error
