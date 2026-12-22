@@ -114,12 +114,14 @@ type startWatch struct {
 	out io.Writer
 	// lasting is the limit of a block that only a person ends.
 	lasting time.Duration
+	// passing is the limit of a block that can end by itself.
+	passing time.Duration
 	since   map[string]time.Time
 	said    map[string]string
 }
 
-func newStartWatch(out io.Writer, lasting time.Duration) *startWatch {
-	return &startWatch{out: out, lasting: lasting, since: map[string]time.Time{}, said: map[string]string{}}
+func newStartWatch(k *kube, out io.Writer, lasting time.Duration) *startWatch {
+	return &startWatch{out: out, lasting: lasting, passing: max(blockLimit, k.blockLimit), since: map[string]time.Time{}, said: map[string]string{}}
 }
 
 // look prints each new block, by the name of its Pod or Job. It returns
@@ -139,7 +141,7 @@ func (w *startWatch) look(blocks map[string]podBlock, now time.Time) error {
 		if w.since[name].IsZero() {
 			w.since[name] = now
 		}
-		limit := blockLimit
+		limit := w.passing
 		if block.lasting {
 			limit = w.lasting
 		}
@@ -194,7 +196,7 @@ func watchWorkloads(ctx context.Context, k *kube, workloads []waitTarget, deadli
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		watch, started, said := newStartWatch(k.stderr, blockLimit), time.Now(), time.Now()
+		watch, started, said := newStartWatch(k, k.stderr, blockLimit), time.Now(), time.Now()
 		for sleep(watched, blockLook) == nil {
 			if err := watch.look(rolloutBlocks(watched, k, workloads), time.Now()); err != nil {
 				cancel(err)

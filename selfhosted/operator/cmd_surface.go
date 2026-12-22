@@ -199,7 +199,7 @@ func (s *settings) run(cmd *cobra.Command, args []string, run func(*cobra.Comman
 	}()
 	cmd.SetErr(targetWriter{out: sharedWriter(stderr), s: s})
 	if s.g.output == OutputJSON {
-		stdout = targetWriter{out: stdout, s: s, json: true}
+		stdout = targetWriter{out: stdout, s: s, json: true, keepData: slices.Contains(dataCommands, s.commandName(cmd))}
 	} else if !slices.Contains(dataCommands, s.commandName(cmd)) {
 		cmd.SetOut(targetWriter{out: stdout, s: s})
 	}

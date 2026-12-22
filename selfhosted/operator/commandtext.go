@@ -25,37 +25,62 @@ var clusterVerbs = map[string][]string{
 // clusterFreeCommands act on no cluster.
 var clusterFreeCommands = []string{"install list", "install use", "release download"}
 
+// targetFlag is one flag that selects the target of a command.
+type targetFlag struct{ name, value string }
+
+func flagText(flags []targetFlag) string {
+	var text strings.Builder
+	for _, flag := range flags {
+		text.WriteString(" " + flag.name + " " + shellWord(flag.value))
+	}
+	return text.String()
+}
+
+// missingFrom returns the flags with a value that the command rest does not
+// have.
+func missingFrom(rest string, flags []targetFlag) []targetFlag {
+	return slices.DeleteFunc(slices.Clone(flags), func(flag targetFlag) bool {
+		return flag.value == "" || slices.ContainsFunc(append([]string{flag.name}, otherNames[flag.name]...), func(name string) bool { return hasFlag(rest, name) })
+	})
+}
+
+// otherNames are the flags of kubectl and helm that select what a flag of the
+// target selects.
+var otherNames = map[string][]string{"--namespace": {"-n", "-A", "--all-namespaces"}}
+
+func hasFlag(command, name string) bool {
+	return strings.Contains(command+" ", " "+name+" ") || strings.Contains(command, " "+name+"=")
+}
+
+// toolFlags are the flags that select the cluster and the namespace for
+// kubectl or helm. These tools read no install profile, so they always get
+// them.
+func (s *settings) toolFlags(contextFlag string) []targetFlag {
+	return []targetFlag{
+		{contextFlag, settingFromEnv(s.kubeContext, "K8S_CONTEXT", "")},
+		{"--kubeconfig", s.kubeconfig},
+		{"--namespace", settingFromEnv(s.namespace, "K8S_NAMESPACE", "nullify")},
+	}
+}
+
 // commandText adds the target of this command to the commands in text, so
 // that a person or an AI tool that runs one does not change another install.
-// It returns the text as it is when nothing selects a target.
 func (s *settings) commandText(text string) string {
-	own := s.selectedFlags()
-	context := s.kubeFlags("--context")
-	if own == "" {
-		return text
-	}
-	namespace := " --namespace " + shellWord(settingFromEnv(s.namespace, "K8S_NAMESPACE", "nullify"))
-
 	var out strings.Builder
 	last := 0
 	for _, m := range printedCommand.FindAllStringSubmatchIndex(text, -1) {
 		tool, verb := text[m[2]:m[3]], text[m[4]:m[5]]
 		rest := commandEnd.Split(text[m[3]:], 2)[0]
-		flags := own
+		argument, _, _ := strings.Cut(strings.TrimPrefix(rest, " "+verb+" "), " ")
+
+		var flags string
 		switch {
-		case tool != "nullify selfhosted" && !slices.Contains(clusterVerbs[tool], verb):
-			continue
-		case tool == "kubectl":
-			flags = context + namespace
-		case tool == "helm":
-			flags = s.kubeFlags("--kube-context") + namespace
-		case slices.ContainsFunc(clusterFreeCommands, func(c string) bool { return strings.HasPrefix(strings.TrimSpace(rest), c) }):
-			continue
-		}
-		for _, flag := range []string{" --context ", " --kube-context ", " --namespace ", " --release ", " --kubeconfig ", " --install "} {
-			if strings.Contains(rest, flag) {
-				flags = ""
-			}
+		case tool == "kubectl" && slices.Contains(clusterVerbs[tool], verb) && argument != "":
+			flags = flagText(missingFrom(rest, s.toolFlags("--context")))
+		case tool == "helm" && slices.Contains(clusterVerbs[tool], verb) && s.helmArgument(verb, argument):
+			flags = flagText(missingFrom(rest, s.toolFlags("--kube-context")))
+		case tool == "nullify selfhosted" && !namesTarget(rest) && !slices.ContainsFunc(clusterFreeCommands, func(c string) bool { return strings.HasPrefix(strings.TrimSpace(rest), c) }):
+			flags = s.selectedFlags()
 		}
 		out.WriteString(text[last:m[3]])
 		out.WriteString(flags)
@@ -65,21 +90,36 @@ func (s *settings) commandText(text string) string {
 	return out.String()
 }
 
+// helmArgument reports whether argument follows the verb in a helm command.
+// Another word is prose, such as "helm upgrade starts".
+func (s *settings) helmArgument(verb, argument string) bool {
+	return verb == "get" && argument != "" || strings.HasPrefix(argument, "-") || strings.HasPrefix(argument, "<") ||
+		argument == settingFromEnv(s.release, "K8S_RELEASE", "nullify")
+}
+
+// namesTarget reports whether a command of the CLI names its target already.
+func namesTarget(rest string) bool {
+	return slices.ContainsFunc([]string{"--kube-context", "--kubeconfig", "--namespace", "--release", "--install"}, func(name string) bool {
+		return hasFlag(rest, name)
+	})
+}
+
 // commandEnd is what ends a command in a sentence or in a JSON text.
 var commandEnd = regexp.MustCompile("[\n;\"`]|, | && |\\. ")
 
 // selectedFlags are the flags that select the target as the operator did: the
-// install profile, or the cluster, the namespace and the release that a flag or
-// the environment gives. It is empty for the current profile, which the next
-// command uses too.
+// install profile, and the cluster, the namespace and the release that a flag or
+// the environment gives, which win over the profile. It is empty for the current
+// profile, which the next command uses too.
 func (s *settings) selectedFlags() string {
+	var flags string
 	if install := firstNonEmpty(s.g.install, os.Getenv(profile.EnvInstall)); install != "" {
-		return " --install " + shellWord(install)
+		flags = " --install " + shellWord(install)
 	}
-	if !s.targetGiven {
-		return ""
+	if s.targetGiven {
+		flags += s.targetFlags()
 	}
-	return s.targetFlags()
+	return flags
 }
 
 // targetWriter prints the text of the CLI with the target in each command.
@@ -87,19 +127,47 @@ type targetWriter struct {
 	out  io.Writer
 	s    *settings
 	json bool
+	// keepData leaves the data and the output of a JSON envelope as they are.
+	keepData bool
 }
 
 func (w targetWriter) Write(p []byte) (int, error) {
 	text := string(p)
-	if w.json {
+	switch {
+	case w.json && w.keepData:
+		text = w.s.envelopeJSON(text)
+	case w.json:
 		text = w.s.commandJSON(text)
-	} else {
+	default:
 		text = w.s.commandText(text)
 	}
 	if _, err := io.WriteString(w.out, text); err != nil {
 		return 0, err
 	}
 	return len(p), nil
+}
+
+// envelopeJSON is commandJSON for the members of one envelope that are not
+// its data or its output.
+func (s *settings) envelopeJSON(text string) string {
+	var kept struct {
+		Data   json.RawMessage `json:"data"`
+		Output json.RawMessage `json:"output"`
+	}
+	if err := json.Unmarshal([]byte(text), &kept); err != nil {
+		return text
+	}
+	var out strings.Builder
+	for _, member := range []string{`"data":` + string(kept.Data), `"output":` + string(kept.Output)} {
+		before, after, found := strings.Cut(text, member)
+		if found {
+			out.WriteString(s.commandJSON(before))
+			out.WriteString(member)
+			text = after
+		}
+	}
+	out.WriteString(s.commandJSON(text))
+	return out.String()
 }
 
 // commandJSON is commandText for each string of one JSON document. It returns

@@ -43,22 +43,30 @@ type securityGroupRule struct {
 	FromPort       int    `json:"FromPort"`
 	ToPort         int    `json:"ToPort"`
 	CIDR           string `json:"CidrIpv4"`
+	CIDR6          string `json:"CidrIpv6"`
+	PrefixList     string `json:"PrefixListId"`
 	ReferencedInfo struct {
 		GroupID string `json:"GroupId"`
 	} `json:"ReferencedGroupInfo"`
 }
 
-// peer is the cluster side that the rule opens: another security group, or a
-// range with private addresses. It is "" for a public range.
+// sharedAddresses is the range of RFC 6598, which clusters use for Pods and
+// nodes.
+var sharedAddresses = netip.MustParsePrefix("100.64.0.0/10")
+
+// peer is the side that the rule opens: another security group, a prefix list,
+// or a range with private addresses. It is "" for a public range, which can be
+// the internet or the network of the cluster.
 func (r securityGroupRule) peer() string {
-	if r.ReferencedInfo.GroupID != "" {
-		return r.ReferencedInfo.GroupID
+	if group := firstNonEmpty(r.ReferencedInfo.GroupID, r.PrefixList); group != "" {
+		return group
 	}
-	prefix, err := netip.ParsePrefix(r.CIDR)
-	if err != nil || (prefix.Bits() > 0 && !prefix.Addr().IsPrivate()) {
+	cidr := firstNonEmpty(r.CIDR, r.CIDR6)
+	prefix, err := netip.ParsePrefix(cidr)
+	if err != nil || (prefix.Bits() > 0 && !prefix.Addr().IsPrivate() && !sharedAddresses.Contains(prefix.Addr())) {
 		return ""
 	}
-	return r.CIDR
+	return cidr
 }
 
 // sandboxPorts are the ports of the cluster that the sandbox Pods need: DNS,
@@ -69,14 +77,20 @@ var sandboxPorts = []struct {
 }{{"udp", "17", 53}, {"tcp", "6", 53}, {"tcp", "6", 8084}}
 
 // closedSandboxPorts returns the ports that no egress rule opens to the
-// cluster, and the peers of the rules that open the others.
-func closedSandboxPorts(rules []securityGroupRule) (closed, peers []string) {
+// cluster, and the peers of the rules that open the others. public has the public
+// ranges that rules open for each closed port, "" for none.
+func closedSandboxPorts(rules []securityGroupRule) (closed, peers, public []string) {
 	for _, want := range sandboxPorts {
 		open := false
+		var reached []string
 		for _, rule := range rules {
 			protocol := rule.Protocol == "-1" || ((rule.Protocol == want.protocol || rule.Protocol == want.number) && rule.FromPort <= want.port && want.port <= rule.ToPort)
+			if !rule.IsEgress || !protocol {
+				continue
+			}
 			peer := rule.peer()
-			if !rule.IsEgress || !protocol || peer == "" {
+			if peer == "" {
+				reached = append(reached, firstNonEmpty(rule.CIDR, rule.CIDR6))
 				continue
 			}
 			open = true
@@ -86,9 +100,10 @@ func closedSandboxPorts(rules []securityGroupRule) (closed, peers []string) {
 		}
 		if !open {
 			closed = append(closed, fmt.Sprintf("%s %d", want.protocol, want.port))
+			public = append(public, strings.Join(reached, ", "))
 		}
 	}
-	return closed, peers
+	return closed, peers, public
 }
 
 // sandboxGroupResult reads the rules of the security groups of the sandbox
@@ -114,7 +129,13 @@ func sandboxGroupResult(ctx context.Context, k *kube, groups []string, check str
 			fix: "check the id and the AWS account of your sign-in. " + setValue}
 	}
 
-	closed, peers := closedSandboxPorts(answer.Rules)
+	closed, peers, public := closedSandboxPorts(answer.Rules)
+	if len(closed) > 0 && !slices.Contains(public, "") {
+		slices.Sort(public)
+		return checkResult{check: check, status: statusWarn,
+			detail: fmt.Sprintf("security group %s of the sandbox Pods opens %s only to the public ranges %s (read from AWS). It is not known if the nodes of the cluster have addresses there", names, strings.Join(closed, ", "), strings.Join(slices.Compact(public), ", ")),
+			fix:    "nothing, when the nodes are in these ranges. Else add these egress rules, with the security group of the nodes as the destination"}
+	}
 	if len(closed) > 0 {
 		return checkResult{check: check, status: statusFail,
 			detail: fmt.Sprintf("security group %s of the sandbox Pods does not open %s to the cluster (read from AWS), so the sandboxes resolve no name or do not reach the API", names, strings.Join(closed, ", ")),

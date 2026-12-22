@@ -1106,12 +1106,12 @@ func checkPendingJobs(ctx context.Context, k *kube, values *chartValues, now tim
 	stuck, waiting := pendingJobs(pods, now)
 	if len(stuck) > 0 {
 		r.add(checkResult{check: "pending jobs", status: statusFail, detail: "cannot start in " + namespace + ": " + strings.Join(stuck, ", "),
-			fix: "kubectl describe pod in " + namespace + ": image pull, Secret or RuntimeClass"})
+			fix: k.in(namespace).kubectlHint("describe pod <Pod>") + " shows why: image pull, Secret or RuntimeClass"})
 		return
 	}
 	if len(waiting) > 0 {
 		r.add(checkResult{check: "pending jobs", status: statusWarn, detail: "waiting over 10 minutes in " + namespace + ": " + strings.Join(waiting, ", "),
-			fix: "add nodes, or lower advanced.jobs.maxConcurrent; kubectl describe pod in " + namespace + " shows what a Pod waits for (capacity, ResourceQuota or a volume)"})
+			fix: "add nodes, or lower advanced.jobs.maxConcurrent; " + k.in(namespace).kubectlHint("describe pod <Pod>") + " shows what a Pod waits for (capacity, ResourceQuota or a volume)"})
 		return
 	}
 	r.pass("pending jobs", "no Job Pod in "+namespace+" pending over 10 minutes")

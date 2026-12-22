@@ -60,7 +60,7 @@ var ErrSecretConflict = errors.New("secret in the cluster differs from the backu
 
 // ErrInvalidBackup is returned by restore when the backup directory is not
 // complete.
-var ErrInvalidBackup = errors.New("backup directory is not a nullify selfhosted backup")
+var ErrInvalidBackup = errors.New("the directory is not a backup of nullify selfhosted")
 
 // ErrInvalidOption is returned for a flag value the command does not accept.
 var ErrInvalidOption = errors.New("invalid option")
@@ -195,9 +195,10 @@ var ErrDiagnosisIncomplete = errors.New("the diagnosis is not complete")
 // sign-in of the kubeconfig.
 var ErrSignInExpired = errors.New("the sign-in to the cluster expired or is refused: sign in again, then run the same command")
 
-// ErrPersonNeeded is returned when a step that only a person can do did not
-// happen in time. The same command continues it.
-var ErrPersonNeeded = errors.New("a person must finish this step")
+// ErrMaintenanceKept is returned when a command fails and keeps the maintenance
+// lock of the release. The same command does not run again before the operation
+// ends.
+var ErrMaintenanceKept = errors.New("the release keeps the maintenance lock")
 
 // ErrUnknownCommand is returned for a subcommand that does not exist.
 var ErrUnknownCommand = errors.New("unknown command")

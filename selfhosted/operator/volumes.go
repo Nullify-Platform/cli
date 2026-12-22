@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -502,11 +503,12 @@ func volumeCommands(ctx context.Context, k *kube, changes []storageClassChange) 
 			sets = append(sets, change.statefulSet)
 		}
 		for _, claim := range claims.Items {
-			if !strings.HasPrefix(claim.Metadata.Name, change.template+"-"+change.statefulSet+"-") {
+			ordinal, ours := strings.CutPrefix(claim.Metadata.Name, change.template+"-"+change.statefulSet+"-")
+			if _, err := strconv.ParseUint(ordinal, 10, 32); !ours || err != nil {
 				continue
 			}
 			names = append(names, claim.Metadata.Name)
-			if claim.Status.Phase == "Bound" {
+			if claim.Status.Phase != "Pending" {
 				bound = append(bound, claim.Metadata.Name)
 			}
 		}
@@ -517,7 +519,7 @@ func volumeCommands(ctx context.Context, k *kube, changes []storageClassChange) 
 		commands += " && " + k.kubectlHint("delete pvc "+strings.Join(names, " "))
 	}
 	if len(bound) == 0 {
-		return "run " + commands + ", then the same command again. No claim is bound to a volume, so this deletes no data", nil
+		return "run " + commands + ", then the same command again. No claim has a volume yet, so this deletes no data", nil
 	}
 	return "keep the installed class in the values. To change it, take a backup first, then run " + commands +
 		": this DELETES ALL DATA in the volumes of " + strings.Join(bound, ", "), nil

@@ -59,7 +59,7 @@ func rerunBucketJob(ctx context.Context, k *kube, values *chartValues) error {
 
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for bucket Job %s, which makes the object store users\n", jobName)
 	if err := waitJob(ctx, k, jobName, bucketJobLimit); err != nil {
-		return fmt.Errorf("make the object store users: %w. nullify selfhosted logs %s shows why", err, bucketsComponent)
+		return fmt.Errorf("make the object store users: %w. nullify selfhosted logs %s shows why", deleteBlockedJob(ctx, k, jobName, err), bucketsComponent)
 	}
 	return nil
 }

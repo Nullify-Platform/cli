@@ -1,6 +1,8 @@
 package operator
 
 import (
+	"bytes"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -58,6 +60,8 @@ func TestMaskSecretObjects(t *testing.T) {
 	}{
 		{name: "no Secret", manifest: configMap, want: configMap},
 		{name: "a Secret without data", manifest: "kind: Secret\n", want: "kind: Secret\n"},
+		{name: "a credential in a container variable", manifest: "kind: Pod\nspec: {containers: [{env: [{name: DB_PASSWORD, value: private-canary}, {name: MODE, value: fast}]}]}\n",
+			want: "kind: Pod\nspec:\n    containers:\n        - env:\n            - name: DB_PASSWORD\n              value: " + redacted + "\n            - name: MODE\n              value: fast\n", wantMasked: true},
 		{name: "a Secret with data", manifest: "kind: Secret\nstringData: {key: value}\n", want: "kind: Secret\nstringData:\n    key: " + redacted + "\n", wantMasked: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -68,4 +72,24 @@ func TestMaskSecretObjects(t *testing.T) {
 			require.Equal(t, tt.want, string(got))
 		})
 	}
+}
+
+// TestConfigDiffMasksContainerVariables changes a credential whose name and
+// value are on two lines.
+func TestConfigDiffMasksContainerVariables(t *testing.T) {
+	const object = "kind: Pod\nmetadata: {name: api}\nspec: {containers: [{env: [{name: DB_PASSWORD, value: %s}, {name: MODE, value: %s}]}]}\n"
+	before, err := manifestObjects(fmt.Appendf(nil, object, "private-canary-1", "slow"))
+	require.NoError(t, err)
+	after, err := manifestObjects(fmt.Appendf(nil, object, "private-canary-2", "fast"))
+	require.NoError(t, err)
+	rotated, err := manifestObjects(fmt.Appendf(nil, object, "private-canary-2", "slow"))
+	require.NoError(t, err)
+
+	var out, masked bytes.Buffer
+	require.NoError(t, printConfigDiff(&out, diffObjects(before, after), before, after, true))
+	require.NoError(t, printConfigDiff(&masked, diffObjects(before, rotated), before, rotated, true))
+
+	require.NotContains(t, out.String(), "private-canary")
+	require.Contains(t, out.String(), "value: fast")
+	require.Equal(t, "change  Pod/api\n        (only masked values change)\n", masked.String())
 }

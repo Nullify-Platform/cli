@@ -454,8 +454,9 @@ func maskValues(values map[string]any) map[string]any {
 	return values
 }
 
-// maskSecretObjects masks the data of the Secrets in a rendered manifest. It
-// returns the manifest as it is when no Secret has data.
+// maskSecretObjects masks the data of the Secrets and the credentials in
+// container variables of a rendered manifest. It returns the manifest as it is
+// when it has neither.
 func maskSecretObjects(manifest []byte) ([]byte, bool, error) {
 	var out bytes.Buffer
 	encoder := yaml.NewEncoder(&out)
@@ -474,6 +475,7 @@ func maskSecretObjects(manifest []byte) ([]byte, bool, error) {
 			continue
 		}
 		masked = maskSecretData(object) || masked
+		masked = maskVariables(object) || masked
 		if err := encoder.Encode(object); err != nil {
 			return nil, false, fmt.Errorf("encode the manifest: %w", err)
 		}

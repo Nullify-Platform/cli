@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
+	"github.com/nullify-platform/cli/selfhosted/internal/redact"
 	"github.com/nullify-platform/cli/selfhosted/release"
 )
 
@@ -397,12 +398,53 @@ func printConfigDiff(w io.Writer, diff ConfigDiff, before, after map[string]stri
 		if show && strings.HasPrefix(key, "Secret/") {
 			_, _ = fmt.Fprintln(w, "        (the data of a Secret is masked)")
 		} else if show {
-			for _, line := range lineDiff(before[key], after[key]) {
+			lines := lineDiff(maskedObject(before[key]), maskedObject(after[key]))
+			if len(lines) == 0 {
+				_, _ = fmt.Fprintln(w, "        (only masked values change)")
+			}
+			for _, line := range lines {
 				_, _ = fmt.Fprintf(w, "        %s\n", redactBundleOutput([]byte(line)))
 			}
 		}
 	}
 	return nil
+}
+
+// maskedObject returns the YAML of an object with the value of each container
+// variable masked whose name names a credential. The name and the value are on
+// two lines, so no check of one line finds them.
+func maskedObject(object string) string {
+	var node any
+	if err := yaml.Unmarshal([]byte(object), &node); err != nil {
+		return "(not shown: the object does not decode)"
+	}
+	maskVariables(node)
+	masked, err := yaml.Marshal(node)
+	if err != nil {
+		return "(not shown: the object does not encode)"
+	}
+	return string(masked)
+}
+
+// maskVariables masks the container variables of node whose name names a
+// credential, and reports whether it had one.
+func maskVariables(node any) bool {
+	masked := false
+	switch node := node.(type) {
+	case []any:
+		for _, item := range node {
+			masked = maskVariables(item) || masked
+		}
+	case map[string]any:
+		name, _ := node["name"].(string)
+		if _, hasValue := node["value"].(string); hasValue && redact.SensitiveKey(name) {
+			node["value"], masked = redacted, true
+		}
+		for _, item := range node {
+			masked = maskVariables(item) || masked
+		}
+	}
+	return masked
 }
 
 // lineDiff returns the removed (-) and added (+) lines between a and b, in

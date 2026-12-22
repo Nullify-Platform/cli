@@ -148,7 +148,8 @@ func TestFailuresOfACommand(t *testing.T) {
 		{name: "a backup of another install", err: fmt.Errorf("%w: the backup is of install a", ErrSecretConflict), code: "secret-conflict", exit: ExitFailed},
 		{name: "a rollback that was not made", err: errors.Join(ErrNoAutoRollback, ErrTimeout), code: "not-rolled-back", exit: 1, next: "nullify selfhosted maintenance status" + target},
 		{name: "no confirmation", err: wrap(ErrNotConfirmed), code: "confirmation-needed", exit: 5, next: "nullify selfhosted upgrade" + target + " --to 1.2.3"},
-		{name: "a step of a person", err: wrap(ErrPersonNeeded), code: "person-needed", exit: 5, retrySafe: true, next: "nullify selfhosted upgrade --apply" + target + " --to 1.2.3"},
+		{name: "an unreachable cluster in an upgrade that keeps the lock", err: errors.Join(ErrClusterUnreachable, wrap(ErrMaintenanceKept)), code: "maintenance-kept", exit: ExitFailed, next: "nullify selfhosted maintenance status" + target},
+		{name: "an interrupted upgrade that keeps the lock", err: errors.Join(ErrInterrupted, wrap(ErrMaintenanceKept)), code: "interrupted", exit: ExitFailed, next: "nullify selfhosted maintenance status" + target},
 		{name: "a cluster that does not answer", err: wrap(ErrClusterUnreachable), code: "cluster-unreachable", exit: 3, retrySafe: true, next: "kubectl --context west cluster-info"},
 		{name: "an expired cloud sign-in", err: fmt.Errorf("executable aws failed: %w", ErrSignInExpired), code: "cluster-sign-in", exit: 2, next: "aws sso login"},
 		{name: "a refused licence", err: wrap(release.ErrForbidden), code: "licence-refused", exit: 2, next: "nullify selfhosted license show" + target},
@@ -288,4 +289,80 @@ func TestConfirmDoesNotWaitWithoutATerminal(t *testing.T) {
 	require.ErrorIs(t, confirm(in, "acme"), ErrNotConfirmed)
 	require.ErrorIs(t, confirm(file, "acme"), ErrNotConfirmed)
 	require.NoError(t, confirm(strings.NewReader("acme\n"), "acme"))
+}
+
+// TestTheNextCommandHidesSettings prints no value of config set, which can be
+// a credential.
+func TestTheNextCommandHidesSettings(t *testing.T) {
+	s := &settings{}
+	cmd := &cobra.Command{Use: "set"}
+	config := &cobra.Command{Use: "config"}
+	config.AddCommand(cmd)
+	group := &cobra.Command{Use: "selfhosted"}
+	group.AddCommand(config)
+	for _, tt := range []struct{ name, arg, want string }{
+		{name: "a setting", arg: "advanced.x.password=private-canary", want: "nullify selfhosted config set 'advanced.x.password=<value>'"},
+		{name: "a value with an equals sign", arg: "advanced.x.url=https://a.example/?token=private-canary", want: "nullify selfhosted config set 'advanced.x.url=<value>'"},
+		{name: "a name", arg: "advanced.x", want: "nullify selfhosted config set advanced.x"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var got *failure
+			require.ErrorAs(t, s.failed(cmd, []string{tt.arg}, ErrNotConfirmed), &got)
+
+			require.Equal(t, tt.want, got.next)
+		})
+	}
+}
+
+// TestDestructiveCommandsDoNotWaitForAnAnswer runs the changes that cannot be
+// undone against a cluster that answers, with a standard input that stays open
+// and sends nothing.
+func TestDestructiveCommandsDoNotWaitForAnAnswer(t *testing.T) {
+	restored, key := backupFixture(t)
+	for _, tt := range []struct {
+		name  string
+		args  []string
+		lease string
+	}{
+		{name: "uninstall", args: []string{"uninstall"}},
+		{name: "uninstall with the data", args: []string{"uninstall", "--purge", "--chart", "/chart"}},
+		{name: "restore", args: []string{"restore", "--from", restored, "--secrets-key", key, "--chart", "/chart"}},
+		{name: "forced restore of the Secrets", args: []string{"restore", "--from", restored, "--secrets-key", key, "--secrets-only", "--force"}},
+		{name: "rollback", args: []string{"rollback", "--backup", rollbackBackup(t)}},
+		{name: "unlock", args: []string{"maintenance", "unlock", "--force"}, lease: leaseJSON(t, "other@laptop", time.Now())},
+		{name: "upgrade without a backup", args: []string{"upgrade", "--no-backup", "--skip-verify", "--skip-preflight", "--chart", "/chart"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			calls := fakeTools(t, upgradeResponses(t, "me@host/run-1",
+				response{match: "helm*history*", out: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`},
+				response{match: "helm*show chart*", out: "version: 1.2.0\n"},
+				response{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.2.0\",\"databases\":[\"nullify\"]}"}}`},
+				response{match: "kubectl*get deployment nullify-api*", out: `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`},
+				response{match: "kubectl*pg_restore --list*", out: tocAnswer("", 0)},
+				response{match: "kubectl*get lease*", out: tt.lease},
+				response{match: "helm*get manifest*", out: "kind: ConfigMap\nmetadata: {name: a}\n"},
+				response{match: "kubectl*get priorityclasses*", out: `{"items":[]}`},
+			))
+			in, keepOpen, err := os.Pipe()
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, errors.Join(keepOpen.Close(), in.Close())) })
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+
+			var stdout, stderr bytes.Buffer
+			group := New(Options{})
+			group.SilenceErrors = true
+			group.SetIn(in)
+			group.SetOut(&stdout)
+			group.SetErr(&stderr)
+			group.SetArgs(append(tt.args, "--apply", "--yes", "--kube-context", "prod", "--output", "json"))
+			err = group.ExecuteContext(ctx)
+
+			require.NoError(t, ctx.Err(), "the command waits for an answer")
+			require.Equal(t, ExitNeedsPerson, exitCode(err), "%v", err)
+			require.Equal(t, "confirmation-needed", decodeEnvelope(t, stdout.String()).ErrorCode)
+			require.NotRegexp(t, ` (patch|delete|create|apply|replace|rollback|uninstall) `, strings.Join(loggedCalls(t, calls), "\n"))
+		})
+	}
 }

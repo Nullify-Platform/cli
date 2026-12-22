@@ -24,9 +24,6 @@ type githubVerifyOptions struct {
 	now                 time.Time
 	client              *http.Client
 	skipInstallRequired bool
-	// created is true right after the App was made, before GitHub records an
-	// event of it.
-	created bool
 }
 
 func githubAppSecretName(k *kube, values *chartValues) string {
@@ -210,7 +207,7 @@ func checkGitHubAppWithOptions(ctx context.Context, k *kube, values *chartValues
 	checkGitHubWebhookConfig(ctx, client, api, token, values, secretName, webhooksMode, r)
 	appHasInstPerms := len(missingPermissionsFor(app.Permissions, githubAppPermissions)) == 0
 	checkGitHubInstallations(ctx, client, api, baseURL, token, appID, app.Slug, ownerID, string(values.GitHub.InstallationID), githubAppPermissions, appHasInstPerms, opts.skipInstallRequired, r)
-	checkGitHubWebhookDeliveries(ctx, client, api, token, secretName, webhooksMode, opts.created, r)
+	checkGitHubWebhookDeliveries(ctx, client, api, token, secretName, webhooksMode, r)
 }
 
 func dexGitHubConnectorKey(connectors []any, ghes bool) (keyName string, found bool) {
@@ -460,7 +457,7 @@ func githubPermissionsFix(missing []string) string {
 	}
 }
 
-func checkGitHubWebhookDeliveries(ctx context.Context, client *http.Client, api, token, secretName, webhooksMode string, created bool, r *report) {
+func checkGitHubWebhookDeliveries(ctx context.Context, client *http.Client, api, token, secretName, webhooksMode string, r *report) {
 	var deliveries []githubHookDelivery
 	status, err := githubGet(ctx, client, api+"/app/hook/deliveries?per_page=10", token, &deliveries)
 	switch {
@@ -473,7 +470,7 @@ func checkGitHubWebhookDeliveries(ctx context.Context, client *http.Client, api,
 	}
 
 	if webhooksMode == "relay" {
-		r.add(relayDeliveriesResult(deliveries, created))
+		r.add(relayDeliveriesResult(deliveries))
 		return
 	}
 	if len(deliveries) == 0 {

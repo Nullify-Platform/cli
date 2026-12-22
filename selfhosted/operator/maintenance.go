@@ -65,7 +65,7 @@ func maintenanceOn(ctx context.Context, k *kube, timeout string, temporal, stopI
 		j.Error = err.Error()
 		if resumeErr := resumeWorkloads(cleanup, k, cleanupTimeout(timeout)); resumeErr != nil {
 			j.State = journalHeld
-			return errors.Join(err, fmt.Errorf("start the workloads again: %w. Release %s may be partly stopped and keeps the maintenance lock: run nullify selfhosted maintenance off --apply", resumeErr, k.release),
+			return errors.Join(err, fmt.Errorf("start the workloads again: %w. Release %s may be partly stopped, and %w: run nullify selfhosted maintenance off --apply", resumeErr, k.release, ErrMaintenanceKept),
 				j.save(cleanup, k, time.Now()))
 		}
 		j.State = journalAborted

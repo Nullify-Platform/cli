@@ -95,15 +95,11 @@ func webhookResult(check string, faults []webhookFault) checkResult {
 
 // relayDeliveriesResult says whether GitHub recorded events that relay can
 // read. An empty list has two causes that GitHub does not tell apart.
-func relayDeliveriesResult(deliveries []githubHookDelivery, created bool) checkResult {
+func relayDeliveriesResult(deliveries []githubHookDelivery) checkResult {
 	if len(deliveries) == 0 {
-		result := checkResult{check: githubDeliveriesCheck, status: statusFail,
+		return checkResult{check: githubDeliveriesCheck, status: statusWarn,
 			detail: "GitHub has no recorded delivery for the App. Either the webhook is not active, or the App had no event in the last days: " + githubActiveNote,
 			fix:    "check that Active is on (" + githubWebhookPlace + "), push a commit to a repository of the App, wait a few minutes and run nullify selfhosted github verify. If the list is still empty, the webhook is not active"}
-		if created {
-			result.status = statusWarn
-		}
-		return result
 	}
 	latest := deliveries[0]
 	return checkResult{check: githubDeliveriesCheck, status: statusPass,

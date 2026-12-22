@@ -579,6 +579,7 @@ func runBackupCronJob(ctx context.Context, k *kube, values *chartValues, limit t
 	}
 	if err := waitJob(ctx, k, job, limit); err != nil {
 		_ = k.kubectlStream(ctx, nil, k.stdout, "logs", "job/"+job, "--all-containers", "--prefix", "--tail=100")
+		err = deleteBlockedJob(ctx, k, job, err)
 		return fmt.Errorf("backup Job %s: %w. The log above shows the cause; fix it and run the same command again", job, err)
 	}
 	_, _ = fmt.Fprintf(k.stdout, "backup Job %s complete; the dumps are in bucket %s under postgres/\n", job, values.Advanced.Backup.Bucket)

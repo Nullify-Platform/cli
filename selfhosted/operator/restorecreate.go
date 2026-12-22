@@ -82,7 +82,7 @@ func missingDatabases(ctx context.Context, k *kube, values *chartValues, dir str
 			}
 			if allowed != "t" || server.host != "" && server.host == values.runtimeServer() {
 				return nil, fmt.Errorf("%w: %s on %s, and this restore cannot make it. Run this as an administrator of the server, then run the restore again:\n%s\nNothing changed",
-					ErrDatabaseMissing, database.name, host, createCommands(database, host, extensions))
+					ErrDatabaseMissing, database.name, host, createCommands(k, values, database, host, extensions))
 			}
 			missing = append(missing, database)
 		}
@@ -140,12 +140,21 @@ func tocExtensions(toc string) []string {
 	return extensions
 }
 
-// createCommands are the commands of an administrator that make database.
-func createCommands(database missingDatabase, host string, extensions []string) string {
-	psql := "  psql --host=" + shellWord(host) + " '--username=<administrator>' --dbname="
-	commands := []string{psql + "postgres --command=" + shellWord("CREATE DATABASE "+quoteIdentifier(database.name)+" OWNER "+quoteIdentifier(database.owner))}
+// createCommands are the commands of an administrator that make database. An
+// administrator who is not a superuser must be a member of the owner role. A
+// server in the cluster has no address outside it, so its commands run in its
+// Pod.
+func createCommands(k *kube, values *chartValues, database missingDatabase, host string, extensions []string) string {
+	psql := "  psql --host=" + shellWord(host) + " --port=" + shellWord(firstNonEmpty(string(values.PostgreSQL.External.Port), "5432")) + " '--username=<administrator>'"
+	if !values.UsesExternalPostgres() {
+		psql = "  " + k.kubectlHint("exec '<primary PostgreSQL Pod>' -- psql '--username=<administrator>'")
+	}
+
+	owner := quoteIdentifier(database.owner)
+	commands := []string{psql + " --dbname=postgres --command=" + shellWord("GRANT "+owner+" TO CURRENT_USER") +
+		" --command=" + shellWord("CREATE DATABASE "+quoteIdentifier(database.name)+" OWNER "+owner)}
 	for _, extension := range extensions {
-		commands = append(commands, psql+shellWord(database.name)+" --command="+shellWord("CREATE EXTENSION IF NOT EXISTS "+quoteIdentifier(extension)))
+		commands = append(commands, psql+" --dbname="+shellWord(database.name)+" --command="+shellWord("CREATE EXTENSION IF NOT EXISTS "+quoteIdentifier(extension)))
 	}
 	return strings.Join(commands, "\n")
 }
@@ -171,8 +180,8 @@ func databaseNames(missing []missingDatabase) string {
 }
 
 // createDatabases makes the missing databases, empty and with the owner that
-// they have on a new install. The signed-in role is a member of another owner
-// only while it makes the database, as in the chart.
+// they have on a new install. A signed-in role that is no member of another
+// owner is one only while it makes the database, as in the chart.
 func createDatabases(ctx context.Context, k *kube, values *chartValues, missing []missingDatabase) error {
 	if len(missing) == 0 {
 		return nil
@@ -192,10 +201,28 @@ func createDatabases(ctx context.Context, k *kube, values *chartValues, missing 
 	return nil
 }
 
+// createDatabaseSQL makes the database, and gives the membership back also when
+// that fails. From PostgreSQL 16 on, a member needs the SET option too, and
+// REVOKE removes only the grant of this role.
 func createDatabaseSQL(database missingDatabase) string {
-	owner := quoteIdentifier(database.owner)
-	other := " WHERE current_user <> " + quoteLiteral(database.owner)
-	return "SELECT " + quoteLiteral("GRANT "+owner+" TO CURRENT_USER") + other + " \\gexec\n" +
+	owner, literal := quoteIdentifier(database.owner), quoteLiteral(database.owner)
+	return "SELECT current_setting('server_version_num')::int >= 160000 AS has_set_option \\gset\n" +
+		"\\if :has_set_option\n" +
+		"SELECT NOT pg_has_role(current_user, " + literal + ", 'SET') AS lend \\gset\n" +
+		"\\else\n" +
+		"SELECT NOT pg_has_role(current_user, " + literal + ", 'MEMBER') AS lend \\gset\n" +
+		"\\endif\n" +
+		"\\if :lend\n" +
+		"GRANT " + owner + " TO CURRENT_USER;\n" +
+		"\\endif\n" +
+		"\\set ON_ERROR_STOP 0\n" +
 		"CREATE DATABASE " + quoteIdentifier(database.name) + " OWNER " + owner + ";\n" +
-		"SELECT " + quoteLiteral("REVOKE "+owner+" FROM CURRENT_USER") + other + " \\gexec\n"
+		"\\set failed :ERROR\n" +
+		"\\set ON_ERROR_STOP 1\n" +
+		"\\if :lend\n" +
+		"REVOKE " + owner + " FROM CURRENT_USER;\n" +
+		"\\endif\n" +
+		"\\if :failed\n" +
+		"DO $$BEGIN RAISE EXCEPTION 'the database was not made'; END$$;\n" +
+		"\\endif\n"
 }

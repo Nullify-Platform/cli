@@ -98,14 +98,16 @@ func TestCheckVolumeTemplates(t *testing.T) {
 	}{
 		{name: "the same class", planned: "gp2", phase: "Pending"},
 		{name: "a claim that never got a volume", planned: "gp3", phase: "Pending",
-			want: []string{"run " + commands + ", then the same command again. No claim is bound to a volume, so this deletes no data"}},
+			want: []string{"run " + commands + ", then the same command again. No claim has a volume yet, so this deletes no data"}},
+		{name: "a claim that lost its volume", planned: "gp3", phase: "Lost",
+			want: []string{"keep the installed class in the values. To change it, take a backup first, then run " + commands + ": this DELETES ALL DATA in the volumes of data-nullify-minio-0"}},
 		{name: "a claim with data", planned: "gp3", phase: "Bound",
 			want: []string{"keep the installed class in the values. To change it, take a backup first, then run " + commands + ": this DELETES ALL DATA in the volumes of data-nullify-minio-0"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := fakeTools(t, []response{
 				{match: "kubectl*get statefulset*", out: installed},
-				{match: "kubectl*get persistentvolumeclaims*", out: `{"items":[{"metadata":{"name":"data-nullify-minio-0"},"status":{"phase":"` + tt.phase + `"}}]}`},
+				{match: "kubectl*get persistentvolumeclaims*", out: `{"items":[{"metadata":{"name":"data-nullify-minio-replica-0"},"status":{"phase":"Bound"}},{"metadata":{"name":"data-nullify-minio-0"},"status":{"phase":"` + tt.phase + `"}}]}`},
 			})
 			values := &chartValues{manifest: volumeManifest("gp3", tt.planned, "efs")}
 			r := &report{table: true}

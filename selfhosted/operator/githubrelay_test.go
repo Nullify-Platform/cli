@@ -53,15 +53,13 @@ func TestRelayDeliveriesResult(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
 		deliveries []githubHookDelivery
-		created    bool
 		want       string
 	}{
 		{name: "a recorded delivery that failed", deliveries: []githubHookDelivery{{ID: 1, Event: "push", StatusCode: 502}}, want: statusPass},
-		{name: "no recorded delivery", want: statusFail},
-		{name: "a new App has none", created: true, want: statusWarn},
+		{name: "no recorded delivery, as after some quiet days", want: statusWarn},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, relayDeliveriesResult(tt.deliveries, tt.created).status)
+			require.Equal(t, tt.want, relayDeliveriesResult(tt.deliveries).status)
 		})
 	}
 }
@@ -83,8 +81,8 @@ func TestCheckGitHubRelay(t *testing.T) {
 		want           map[string]string
 	}{
 		{name: "relay that works", webhooks: "relay", hook: good, deliveries: recorded, want: map[string]string{githubWebhookCheck: statusPass, githubDeliveriesCheck: statusPass}},
-		{name: "relay without a webhook URL", webhooks: "relay", want: map[string]string{githubWebhookCheck: statusFail, githubDeliveriesCheck: statusFail}},
-		{name: "relay without events", webhooks: "relay", hook: good, want: map[string]string{githubWebhookCheck: statusPass, githubDeliveriesCheck: statusFail}},
+		{name: "relay without a webhook URL", webhooks: "relay", want: map[string]string{githubWebhookCheck: statusFail, githubDeliveriesCheck: statusWarn}},
+		{name: "relay without events", webhooks: "relay", hook: good, want: map[string]string{githubWebhookCheck: statusPass, githubDeliveriesCheck: statusWarn}},
 		{name: "direct mode", webhooks: "direct", want: map[string]string{}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

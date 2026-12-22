@@ -420,7 +420,7 @@ func (t *toolbox) dial(ctx context.Context, host, port string) ([]byte, error) {
 // dialNotTested is the row of an address that dial could not test.
 func dialNotTested(check, address string, err error) checkResult {
 	return checkResult{check: check, status: statusWarn, detail: address + " is not tested: " + err.Error(),
-		fix: "make kubectl exec work in the release namespace (the Kubernetes API must answer, and your account needs create on pods/exec), then run the same command again"}
+		fix: "make exec into the Pods of the release namespace work (the Kubernetes API must answer, and your account needs create on pods/exec), then run the same command again"}
 }
 
 // execOutput runs a command in a container and returns its stdout. It stops

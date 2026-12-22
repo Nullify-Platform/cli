@@ -1243,11 +1243,11 @@ func checkHelmNotPending(ctx context.Context, k *kube) error {
 	}
 	if state.Info.Status == "pending-install" {
 		return fmt.Errorf("%w: the first install of release %s was interrupted, so there is no earlier revision to go back to. Make sure that no other helm command runs on the release, "+
-			"run %s, then run the same nullify selfhosted command again. The generated Secrets and the volumes stay",
+			"run %s, then run the same command again. The generated Secrets and the volumes stay",
 			ErrHelmPending, k.release, k.helmHint("uninstall "+k.release))
 	}
 	return fmt.Errorf("%w: revision %d of release %s is %s, which an interrupted helm command leaves. Make sure that no other helm command runs on the release, "+
-		"find the last deployed revision with %s, run %s, then run the same nullify selfhosted command again",
+		"find the last deployed revision with %s, run %s, then run the same command again",
 		ErrHelmPending, state.Version, k.release, state.Info.Status, k.helmHint("history "+k.release), k.helmHint("rollback "+k.release+" <revision>"))
 }
 
@@ -1301,8 +1301,8 @@ func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) er
 		}
 		if !u.o.noMaintenance && (failed == stepQuiesce || j.finished(stepQuiesce)) {
 			if err := resumeWorkloads(ctx, k, cleanupTimeout(u.o.release.timeout)); err != nil {
-				return errors.Join(runErr, fmt.Errorf("start the workloads again: %w. Release %s was not upgraded, but it may be partly stopped and keeps the maintenance lock: "+
-					"run nullify selfhosted maintenance off --apply to start the workloads and free the lock, then run the upgrade again", err, k.release))
+				return errors.Join(runErr, fmt.Errorf("start the workloads again: %w. Release %s was not upgraded, but it may be partly stopped, and %w: "+
+					"run nullify selfhosted maintenance off --apply to start the workloads and free the lock, then run the upgrade again", err, k.release, ErrMaintenanceKept))
 			}
 		}
 		started := ""
@@ -1356,7 +1356,7 @@ func (u *upgradeRun) keepLock(ctx context.Context, failed string, interrupted bo
 			hint = "helm may report the release as pending-upgrade; nullify selfhosted upgrade --resume --apply checks that first and tells how to clear it"
 		}
 		hint += j.revertHint(k)
-		return errors.Join(fmt.Errorf("%w; the release stays in maintenance mode: %s", runErr, hint), j.save(ctx, k, u.now()))
+		return errors.Join(fmt.Errorf("%w; %w and stays in maintenance mode: %s", runErr, ErrMaintenanceKept, hint), j.save(ctx, k, u.now()))
 	}
 	hint := "fix the cause and run nullify selfhosted upgrade --resume --apply"
 	if interrupted {
@@ -1365,7 +1365,7 @@ func (u *upgradeRun) keepLock(ctx context.Context, failed string, interrupted bo
 	if failed == stepCheck {
 		hint += j.revertHint(k)
 	}
-	return errors.Join(fmt.Errorf("%w; the release keeps the maintenance lock: %s", runErr, hint), j.save(ctx, k, u.now()))
+	return errors.Join(fmt.Errorf("%w; %w: %s", runErr, ErrMaintenanceKept, hint), j.save(ctx, k, u.now()))
 }
 
 // autoRollback undoes an upgrade whose helm upgrade or checks failed, and

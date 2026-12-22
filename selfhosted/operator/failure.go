@@ -66,12 +66,13 @@ var failureClasses = []failureClass{
 	{err: ErrNoAutoRollback, code: "not-rolled-back", exit: ExitFailed, next: "maintenance status"},
 	{err: ErrRolledBack, code: "rolled-back", exit: ExitFailed, next: "health"},
 	{err: ErrLeaseLost, code: "lock-lost", exit: ExitBusy, next: "maintenance status"},
+	{err: ErrInterrupted, code: "interrupted", exit: ExitFailed, next: "maintenance status"},
+	{err: ErrMaintenanceKept, code: "maintenance-kept", exit: ExitFailed, next: "maintenance status"},
 	{err: ErrMaintenanceLocked, code: "locked", exit: ExitBusy, retrySafe: true, next: "maintenance status"},
 	{err: ErrUnfinishedJournal, code: "unfinished-operation", exit: ExitBusy, next: "maintenance status"},
 	{err: ErrHelmPending, code: "helm-pending", exit: ExitBusy, next: "doctor --fix"},
 	{err: ErrMigrationRunning, code: "migration-running", exit: ExitBusy, retrySafe: true, next: "migrate status"},
 	{err: ErrFirstImportRuns, code: "first-import-running", exit: ExitBusy, retrySafe: true, next: "vulndata status"},
-	{err: ErrPersonNeeded, code: "person-needed", exit: ExitNeedsPerson, retrySafe: true},
 	{err: ErrNotConfirmable, code: "confirmation-needed", exit: ExitNeedsPerson},
 	{err: ErrNotConfirmed, code: "confirmation-needed", exit: ExitNeedsPerson},
 	{err: ErrSignInExpired, code: "cluster-sign-in", exit: ExitSignIn},
@@ -88,7 +89,6 @@ var failureClasses = []failureClass{
 	{err: release.ErrCLITooOld, code: "cli-too-old", exit: ExitFailed},
 	{err: ErrNamespaceMissing, code: "namespace-missing", exit: ExitUsage},
 	{err: ErrKeysLost, code: "keys-lost", exit: ExitFailed, next: "doctor --fix"},
-	{err: ErrInterrupted, code: "interrupted", exit: ExitFailed, next: "maintenance status"},
 	{err: ErrSetupIncomplete, code: "setup-incomplete", exit: ExitFailed, retrySafe: true},
 	{err: ErrChecksFailed, code: "checks-failed", exit: ExitFailed, retrySafe: true, next: "doctor --fix"},
 	{err: ErrPodBlocked, code: "pod-blocked", exit: ExitFailed, retrySafe: true, next: "doctor"},
@@ -163,7 +163,7 @@ func (s *settings) failed(cmd *cobra.Command, args []string, err error) error {
 	switch class.err {
 	case ErrNotConfirmable, ErrNotConfirmed:
 		f.next = s.sameCommand(cmd, args, "apply", "yes")
-	case ErrPersonNeeded, ErrSetupIncomplete:
+	case ErrSetupIncomplete:
 		f.next = s.sameCommand(cmd, args)
 	case ErrClusterUnreachable:
 		f.next = "kubectl" + s.kubeFlags("--context") + " cluster-info"
@@ -218,6 +218,9 @@ func (s *settings) targetFlags() string {
 func (s *settings) sameCommand(cmd *cobra.Command, args []string, without ...string) string {
 	command := "nullify " + s.commandName(cmd)
 	for _, arg := range args {
+		if key, _, isSetting := strings.Cut(arg, "="); isSetting {
+			arg = key + "=" + hiddenValue
+		}
 		command += " " + shellWord(arg)
 	}
 	return commandLine(command, cmd.Flags(), append(without, "code")...)

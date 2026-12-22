@@ -21,6 +21,14 @@ func TestCommandText(t *testing.T) {
 		{name: "a command of the CLI", settings: target, text: "run nullify selfhosted health, then nullify selfhosted doctor --fix",
 			want: "run nullify selfhosted --kube-context east --namespace team-a --release acme health, then nullify selfhosted --kube-context east --namespace team-a --release acme doctor --fix"},
 		{name: "an install profile", settings: settings{g: globalOptions{install: "prod"}}, text: "run nullify selfhosted health", want: "run nullify selfhosted --install prod health"},
+		{name: "an install profile and another target", settings: settings{g: globalOptions{install: "prod"}, kubeContext: "west", namespace: "team-a", targetGiven: true}, text: "run nullify selfhosted health",
+			want: "run nullify selfhosted --install prod --kube-context west --namespace team-a health"},
+		{name: "kubectl with an install profile, which it does not read", settings: settings{g: globalOptions{install: "prod"}, kubeContext: "east", namespace: "team-a"}, text: "kubectl get pods shows them",
+			want: "kubectl --context east --namespace team-a get pods shows them"},
+		{name: "kubectl in the default namespace", settings: settings{kubeContext: "east"}, text: "kubectl get pods shows them", want: "kubectl --context east --namespace nullify get pods shows them"},
+		{name: "kubectl with a namespace only", settings: target, text: "kubectl get pods --namespace jobs", want: "kubectl --context east get pods --namespace jobs"},
+		{name: "kubectl in each namespace", settings: target, text: "kubectl get pods -A", want: "kubectl --context east get pods -A"},
+		{name: "prose about helm", settings: target, text: "Before helm upgrade starts, Ctrl-C stops it; helm upgrade did not start", want: "Before helm upgrade starts, Ctrl-C stops it; helm upgrade did not start"},
 		{name: "kubectl without a target", settings: target, text: "kubectl get pods shows them", want: "kubectl --context east --namespace team-a get pods shows them"},
 		{name: "helm without a target", settings: target, text: "helm rollback acme", want: "helm --kube-context east --namespace team-a rollback acme"},
 		{name: "a command with its target", settings: target, text: "kubectl --context west --namespace nullify get pods", want: "kubectl --context west --namespace nullify get pods"},
@@ -106,4 +114,33 @@ func TestCommandsPrintTheirTarget(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDataOfAnEnvelopeIsNotChanged renders a chart with commands in its
+// objects, as the alert runbooks have.
+func TestDataOfAnEnvelopeIsNotChanged(t *testing.T) {
+	testHome(t)
+	const manifest = "kind: ConfigMap\ndata:\n  runbook: run nullify selfhosted health, then kubectl get pods\n"
+	fakeTools(t, []response{{match: "helm template *", out: manifest}})
+	args := []string{"config", "render", "--chart", "./chart", "--kube-context", "east"}
+
+	text, _, err := runSelfhosted(t, Options{}, args...)
+	require.NoError(t, err)
+	stdout, _, err := runSelfhosted(t, Options{}, append(args, "--output", "json")...)
+	require.NoError(t, err)
+
+	var data struct {
+		Manifest string `json:"manifest"`
+	}
+	dataOf(t, decodeEnvelope(t, stdout), &data)
+	require.Equal(t, manifest, text)
+	require.Equal(t, manifest, data.Manifest)
+}
+
+func TestEnvelopeJSONKeepsOnlyTheData(t *testing.T) {
+	s := &settings{kubeContext: "east", targetGiven: true}
+
+	got := s.envelopeJSON(`{"error":"run nullify selfhosted health","data":{"a":"run nullify selfhosted health"},"output":"kubectl get pods","nextCommand":"nullify selfhosted doctor"}`)
+
+	require.JSONEq(t, `{"error":"run nullify selfhosted --kube-context east health","data":{"a":"run nullify selfhosted health"},"output":"kubectl get pods","nextCommand":"nullify selfhosted --kube-context east doctor"}`, got)
 }

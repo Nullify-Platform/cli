@@ -572,6 +572,7 @@ func TestUpgradeResumesAfterAnInterruptedMigration(t *testing.T) {
 	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: testConfirmation, skipVerify: true, cliVersion: "0.44.0"}
 	err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
 	require.ErrorIs(t, err, ErrCommand)
+	require.ErrorIs(t, err, ErrMaintenanceKept)
 	require.ErrorContains(t, err, "migrate up --resume --apply")
 	got := loggedCalls(t, calls)
 	require.NotContains(t, strings.Join(got, "\n"), "delete lease")

@@ -249,7 +249,7 @@ func runMigrationJob(ctx context.Context, k *kube, j *migrationJob, out io.Write
 	err := waitJob(ctx, k, j.name, migrationJobLimit)
 	logsErr := k.kubectlStream(ctx, nil, out, "logs", "job/"+j.name, "--all-containers", "--prefix", "--tail=200")
 	if err != nil {
-		return errors.Join(err, logsErr)
+		return errors.Join(deleteBlockedJob(ctx, k, j.name, err), logsErr)
 	}
 	return nil
 }

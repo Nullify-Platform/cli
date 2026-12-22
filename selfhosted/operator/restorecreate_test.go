@@ -23,6 +23,7 @@ func TestMissingDatabases(t *testing.T) {
 		values := splitDatabases()
 		values.Advanced.PostgreSQL.Roles.Temporal = "temporal_owner"
 		values.PostgreSQL.External.ExistingSecret = "postgres"
+		values.PostgreSQL.External.Port = "6432"
 		return values
 	}
 	tests := []struct {
@@ -40,8 +41,8 @@ func TestMissingDatabases(t *testing.T) {
 		{name: "a Temporal database is made for its own role", app: listDatabases("", "nullify|t|owner\ntemporal|f|owner", "t"),
 			vuln: listDatabases(" --host=vuln.test", "vuln_database|t|owner", ""), runtime: listDatabases(" --host=runtime.test", "nullify|t|owner", ""), want: []string{"temporal temporal_owner"}},
 		{name: "the role cannot make the database", app: listDatabases("", "nullify|f|owner\ntemporal|t|owner", "f"), wantErr: ErrDatabaseMissing,
-			wantText: []string{"nullify on app.test", `psql --host=app.test '--username=<administrator>' --dbname=postgres --command='CREATE DATABASE "nullify" OWNER "owner"'`,
-				`psql --host=app.test '--username=<administrator>' --dbname=nullify --command='CREATE EXTENSION IF NOT EXISTS "vector"'`, "Nothing changed"}},
+			wantText: []string{"nullify on app.test", `psql --host=app.test --port=6432 '--username=<administrator>' --dbname=postgres --command='GRANT "owner" TO CURRENT_USER' --command='CREATE DATABASE "nullify" OWNER "owner"'`,
+				`psql --host=app.test --port=6432 '--username=<administrator>' --dbname=nullify --command='CREATE EXTENSION IF NOT EXISTS "vector"'`, "Nothing changed"}},
 		{name: "the database of the runtime server is for an administrator", app: listDatabases("", present, ""), vuln: listDatabases(" --host=vuln.test", "vuln_database|t|owner", ""),
 			runtime: listDatabases(" --host=runtime.test", "nullify|f|owner", "t"), wantErr: ErrDatabaseMissing, wantText: []string{"nullify on runtime.test"}},
 		{name: "no answer is not a missing database", app: listDatabases("", "", ""), wantErr: ErrCommand, wantText: []string{"Nothing changed"}},
@@ -129,11 +130,48 @@ func TestRestoreOfADroppedDatabase(t *testing.T) {
 	}
 }
 
+// TestCreateDatabaseSQL gives the membership back also when the server refuses
+// the database, and only when this script lent it.
 func TestCreateDatabaseSQL(t *testing.T) {
-	require.Equal(t, `SELECT 'GRANT "o''x""y" TO CURRENT_USER' WHERE current_user <> 'o''x"y' \gexec
+	require.Equal(t, `SELECT current_setting('server_version_num')::int >= 160000 AS has_set_option \gset
+\if :has_set_option
+SELECT NOT pg_has_role(current_user, 'o''x"y', 'SET') AS lend \gset
+\else
+SELECT NOT pg_has_role(current_user, 'o''x"y', 'MEMBER') AS lend \gset
+\endif
+\if :lend
+GRANT "o'x""y" TO CURRENT_USER;
+\endif
+\set ON_ERROR_STOP 0
 CREATE DATABASE "a""b" OWNER "o'x""y";
-SELECT 'REVOKE "o''x""y" FROM CURRENT_USER' WHERE current_user <> 'o''x"y' \gexec
+\set failed :ERROR
+\set ON_ERROR_STOP 1
+\if :lend
+REVOKE "o'x""y" FROM CURRENT_USER;
+\endif
+\if :failed
+DO $$BEGIN RAISE EXCEPTION 'the database was not made'; END$$;
+\endif
 `, createDatabaseSQL(missingDatabase{name: `a"b`, owner: `o'x"y`}))
+}
+
+// TestCreateCommands gives an administrator commands that reach the server.
+func TestCreateCommands(t *testing.T) {
+	database := missingDatabase{name: "nullify", owner: "owner"}
+	for _, tt := range []struct{ name, mode, port, want string }{
+		{name: "an external server", mode: "external", want: `  psql --host=db.test --port=5432 '--username=<administrator>' --dbname=postgres `},
+		{name: "an external server on another port", mode: "external", port: "6432", want: `  psql --host=db.test --port=6432 '--username=<administrator>' --dbname=postgres `},
+		{name: "a server in the cluster", mode: "cloudnativepg", want: `  kubectl --context prod --namespace nullify exec '<primary PostgreSQL Pod>' -- psql '--username=<administrator>' --dbname=postgres `},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			values := &chartValues{}
+			values.PostgreSQL.Mode, values.PostgreSQL.External.Port = tt.mode, scalar(tt.port)
+
+			got := createCommands(testKube(), values, database, "db.test", nil)
+
+			require.Equal(t, tt.want+`--command='GRANT "owner" TO CURRENT_USER' --command='CREATE DATABASE "nullify" OWNER "owner"'`, got)
+		})
+	}
 }
 
 func TestCreateDatabasesMakesNoPodWithoutAMissingDatabase(t *testing.T) {

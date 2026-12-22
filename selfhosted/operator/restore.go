@@ -672,7 +672,7 @@ func restoreStamp(ctx context.Context, k *kube, job string, manifest []byte, tim
 	err := waitJob(ctx, k, job, restoreJobLimit)
 	logsErr := k.kubectlStream(ctx, nil, k.stdout, "logs", "job/"+job, "--all-containers", "--prefix", "--tail=100")
 	if err != nil {
-		return errors.Join(err, logsErr)
+		return errors.Join(deleteBlockedJob(ctx, k, job, err), logsErr)
 	}
 	return nil
 }

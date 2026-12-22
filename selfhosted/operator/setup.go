@@ -1212,7 +1212,7 @@ func watchRollout(ctx context.Context, k *kube, out io.Writer, interval time.Dur
 	defer ticker.Stop()
 	last := ""
 	shown := map[string]bool{}
-	watch := newStartWatch(out, blockLimit)
+	watch := newStartWatch(k, out, blockLimit)
 	started, said := time.Now(), time.Now()
 	for {
 		select {

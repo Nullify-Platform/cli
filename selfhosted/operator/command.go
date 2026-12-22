@@ -81,6 +81,7 @@ func (s *settings) kube(cmd *cobra.Command) (*kube, error) {
 		commandLine: commandLine("nullify "+s.commandName(cmd), cmd.Flags()),
 
 		nodeAutoscaler: s.nodeAutoscaler,
+		blockLimit:     s.blockLimit(),
 	}
 	name, err := k.contextName(cmd.Context())
 	if err != nil {
@@ -155,6 +156,16 @@ func (s *settings) changesCluster(cmd *cobra.Command) bool {
 		}
 	}
 	return false
+}
+
+// blockLimit is how long a wait goes on with a Pod that can still start: longer
+// than usual when --timeout or K8S_TIMEOUT asks for a longer wait.
+func (s *settings) blockLimit() time.Duration {
+	given, err := time.ParseDuration(settingFromEnv(s.timeout, "K8S_TIMEOUT", ""))
+	if err != nil {
+		return blockLimit
+	}
+	return max(blockLimit, given)
 }
 
 func (s *settings) timeoutValue() string {
@@ -482,8 +493,8 @@ func installCommand(s *settings) *cobra.Command {
 			"the values file (--values-output) and, with --create-secrets, creates the Secrets it names: random values for\n" +
 			"what Nullify owns, your input for the rest (GitHub App, AI keys, OIDC client, database and object store\n" +
 			"credentials). With -f it uses those files. Then it renders the chart, runs nullify selfhosted secrets init and\n" +
-			"the doctor preflight, installs the release, waits for it and runs helm test. A secret flag takes a value,\n" +
-			"file:<path> or env:<variable>.\n" +
+			"the doctor preflight, installs the release, waits for it and runs helm test. A secret flag takes\n" +
+			"file:<path> or env:<variable>, not the value itself.\n" +
 			"--license " + LicenseFileName + " writes the licence bundle to the Secret <release>-license and sets the\n" +
 			"values that the licence decides (billing mode, region and origin, AI mode). Values that conflict with the\n" +
 			"licence stop the install. Without --chart it logs in to the registry with the licence credential, pulls the\n" +
@@ -745,7 +756,7 @@ func restoreCommand(s *settings) *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.BoolVar(&apply, "apply", false, "restore (default: print what would be restored)")
-	f.StringVar(&o.from, "from", "", "backup directory of nullify selfhosted backup")
+	f.StringVar(&o.from, "from", "", "directory that nullify selfhosted backup wrote")
 	f.StringVar(&o.secretsKey, "secrets-key", "", "with --from, the private key (PEM) of the backup's --recipient certificate")
 	f.BoolVar(&o.secretsOnly, "secrets-only", false, "with --from, restore only the key Secrets without installing, upgrading or stopping workloads")
 	f.BoolVar(&o.onlyMissing, "only-missing", false, "with --secrets-only, add only the Secrets and keys that the cluster lacks, and keep every value that it has")

@@ -280,7 +280,7 @@ func checkTemporalStopped(ctx context.Context, k *kube, values *chartValues) err
 			return fmt.Errorf("read the sessions of database %s: %w", database, err)
 		}
 		if sessions := strings.TrimSpace(out.String()); sessions != "" {
-			return fmt.Errorf("%w: database %s has open sessions: %s. nullify selfhosted restore does not stop the Temporal server at %s. Stop it (kubectl scale its frontend, history, matching and worker Deployments to 0, or stop the service) and close every other session, then run the restore again and start Temporal when it asks",
+			return fmt.Errorf("%w: database %s has open sessions: %s. The restore does not stop the Temporal server at %s. Stop it (kubectl scale its frontend, history, matching and worker Deployments to 0, or stop the service) and close every other session, then run the restore again and start Temporal when it asks",
 				ErrWritersRunning, database, strings.ReplaceAll(sessions, "\n", ", "), values.facts.TemporalAddress)
 		}
 	}
@@ -576,7 +576,7 @@ func waitPodsGone(ctx context.Context, k *kube, selector string, limit time.Dura
 func waitJob(ctx context.Context, k *kube, jobName string, limit time.Duration) error {
 	started := time.Now()
 	said, looked := started, started
-	watch := newStartWatch(k.stderr, lastingLimit)
+	watch := newStartWatch(k, k.stderr, lastingLimit)
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for Job %s (up to %s)\n", jobName, limit.Round(time.Second))
 	for {
 		var j job
@@ -600,8 +600,11 @@ func waitJob(ctx context.Context, k *kube, jobName string, limit time.Duration) 
 			if err := watch.look(blocks, now); err != nil {
 				return fmt.Errorf("job %s: %w", jobName, err)
 			}
+			if block := blockText(blocks); late && block != "" {
+				return fmt.Errorf("%w: Job %s did not end in %s: %w: %s", ErrTimeout, jobName, limit, ErrPodBlocked, block)
+			}
 			if late {
-				return fmt.Errorf("%w: Job %s did not end in %s%s", ErrTimeout, jobName, limit, blockText(blocks))
+				return fmt.Errorf("%w: Job %s did not end in %s. The Job can still run: %s shows it", ErrTimeout, jobName, limit, k.kubectlHint("get job "+jobName))
 			}
 		}
 		if now.Sub(said) >= progressInterval {
@@ -614,10 +617,25 @@ func waitJob(ctx context.Context, k *kube, jobName string, limit time.Duration) 
 	}
 }
 
+// deleteBlockedJob deletes a Job of the CLI whose wait ended because its Pod
+// cannot start, so that it does not start later with nobody waiting for it. It
+// returns waitErr with what happened to the Job.
+func deleteBlockedJob(ctx context.Context, k *kube, jobName string, waitErr error) error {
+	if !errors.Is(waitErr, ErrPodBlocked) {
+		return waitErr
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	if _, err := k.kubectlIn(cleanup, "delete", "job", jobName, "--ignore-not-found", "--cascade=foreground"); err != nil {
+		return fmt.Errorf("%w. Job %s still exists and starts when the cause ends: delete it with %s (%w)", waitErr, jobName, k.kubectlHint("delete job "+jobName), err)
+	}
+	return fmt.Errorf("%w. The CLI deleted Job %s, so it does not start later", waitErr, jobName)
+}
+
 func blockText(blocks map[string]podBlock) string {
 	for _, name := range slices.Sorted(maps.Keys(blocks)) {
 		if blocks[name].reason != "" {
-			return ": " + name + ": " + blocks[name].reason
+			return name + ": " + blocks[name].reason
 		}
 	}
 	return ""

@@ -28,6 +28,9 @@ type kube struct {
 	// nodeAutoscaler is set when the operator says that the cluster adds
 	// nodes for Pending Pods (--node-autoscaler).
 	nodeAutoscaler bool
+	// blockLimit is how long a wait goes on with a Pod that can still start.
+	// Zero is the usual limit.
+	blockLimit time.Duration
 	// command is the command line of the running command, without its flags.
 	command string
 	// commandLine is command with the flags of the operator, except

@@ -447,7 +447,6 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 		scmCAFile:           resolved.scmCAFile,
 		client:              client,
 		skipInstallRequired: !o.waitInstall,
-		created:             true,
 	}, verifyReport)
 
 	return emit(cmd, summary, func(w io.Writer) error {
