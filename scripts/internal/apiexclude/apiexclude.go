@@ -27,9 +27,13 @@ var Prefixes = []Prefix{
 }
 
 // Operations are single operations, as "METHOD /path", kept out of the CLI
-// while their siblings stay in. Each is either staff-only or a deprecated
-// alias of another route the CLI already has.
+// while their siblings stay in. Each is staff-only, a deprecated alias of
+// another route the CLI already has, or a call that only one client can make.
 var Operations = map[string]string{
+	"DELETE /admin/me/push-devices":                                   "mobile app only: needs the push token of the phone",
+	"GET /admin/me/push-devices":                                      "mobile app only: lists the phones that get push notifications",
+	"PUT /admin/me/push-devices":                                      "mobile app only: needs the push token of the phone",
+	"POST /admin/git-firewall/events":                                 "audit event that the Git firewall records itself",
 	"POST /context/azure-connector-pr/runs/{runId}/recover":           "staff only: OperatorAuth",
 	"POST /context/cloud-connector-pr/runs/{runId}/recover":           "staff only: OperatorAuth",
 	"POST /context/gcp-connector-pr/runs/{runId}/recover":             "staff only: OperatorAuth",

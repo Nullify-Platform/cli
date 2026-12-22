@@ -9915,6 +9915,74 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 
 	{
 		cmd := &cobra.Command{
+			Use:   "get-execution-recipes <repositoryId>",
+			Short: "List Repository Execution Recipes",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.ListContextRepositoriesRepositoryIdExecutionRecipesInput{}
+				in.RepositoryID = args[0]
+				if v, _ := cmd.Flags().GetString("allow-edits"); v != "" {
+					b := v == "true"
+					in.AllowEdits = &b
+				}
+				if v, _ := cmd.Flags().GetString("capabilities"); v != "" {
+					x := string(v)
+					in.Capabilities = &x
+				}
+				if v, _ := cmd.Flags().GetString("commit-sha"); v != "" {
+					x := string(v)
+					in.CommitSha = &x
+				}
+				if v, _ := cmd.Flags().GetString("docker"); v != "" {
+					b := v == "true"
+					in.Docker = &b
+				}
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				if v, _ := cmd.Flags().GetString("input-hash"); v != "" {
+					x := string(v)
+					in.InputHash = &x
+				}
+				if v, _ := cmd.Flags().GetString("recipe-capabilities"); v != "" {
+					x := string(v)
+					in.RecipeCapabilities = &x
+				}
+				out, err := client.ListContextRepositoriesRepositoryIdExecutionRecipes(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /context/repositories/{repositoryId}/execution-recipes")
+		cmd.Flags().String("allow-edits", "", "Whether the caller will apply the file edits a recipe carries. Defaults to true; false returns incompatible rather than a recipe the caller would refuse")
+		cmd.Flags().String("capabilities", "", "Comma separated sandbox capabilities beyond docker, from docker_compose, network, nested_virtualization, gpu, service_postgres, service_mysql, service_redis, service_mongo, service_elasticsearch, service_kafka")
+		cmd.Flags().String("commit-sha", "", "The commit the caller wants to stand the target up at")
+		cmd.Flags().String("docker", "", "Whether the caller's sandbox provides a Docker daemon")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("input-hash", "", "The build input hash the caller computed from its own checkout, used when Context has never observed the commit")
+		cmd.Flags().String("recipe-capabilities", "", "Comma separated recipe capabilities the caller needs, such as build,unit_test. The last known good version then skips only versions where one of them is stale. Without it, the last known good version skips versions with any stale capability")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
 			Use:   "create-discover-by-id <repositoryId>",
 			Short: "Start Repository Execution Recipe Discovery",
 			Long: "Request body (JSON) fields: branch (string), projectIds (array).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
@@ -11789,6 +11857,44 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		}
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /context/spec-artifacts/{artifactId}")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "get-spec-requests <requestId>",
+			Short: "Get Spec Request",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.GetContextSpecRequestsRequestIdInput{}
+				in.RequestID = args[0]
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				out, err := client.GetContextSpecRequestsRequestId(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /context/spec-requests/{requestId}")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		serviceCmd.AddCommand(cmd)
 	}

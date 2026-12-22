@@ -75,3 +75,20 @@ func TestCheckCoverage(t *testing.T) {
 		})
 	}
 }
+
+func TestVendoredSpecHasNoUncoveredOperation(t *testing.T) {
+	text, err := os.ReadFile("../../spec/command-surface.tsv")
+	require.NoError(t, err)
+	surface, err := commands.ParseSurface(string(text))
+	require.NoError(t, err)
+	spec, err := loadSpec("../../spec/nullify-openapi-bundle.yaml")
+	require.NoError(t, err)
+	services := serviceSpecFlag{{prefix: "/pkgfirewall", file: "../../spec/pkgfirewall-openapi-public.yaml"}}
+	spec, err = withServiceSpecs(spec, services, surface)
+	require.NoError(t, err)
+
+	for _, operation := range checkCoverage(surface, spec).Operations {
+		require.NotEqual(t, classUncovered, operation.Classification,
+			"%s has no command; run make generate-api and make command-surface, or add a reason to scripts/internal/apiexclude", operation.Operation)
+	}
+}
