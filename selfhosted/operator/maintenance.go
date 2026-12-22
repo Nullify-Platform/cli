@@ -358,7 +358,7 @@ func (s maintenanceState) result(k *kube) checkResult {
 	switch {
 	case s.running():
 		warn.detail = fmt.Sprintf("a run is in progress: %s; it renewed the lock at %s and does so every %s", s.Lease.describe(), s.Lease.renewed().Format(time.RFC3339), leaseHeartbeat)
-		warn.fix = "wait until it ends; nullify selfhosted maintenance status shows its steps. " + deadRunHint(s.Lease.operation())
+		warn.fix = "wait for it if it still runs; nullify selfhosted maintenance status shows its steps. " + deadRunHint(s.Lease.operation())
 		return warn
 	case j != nil && j.State == journalHeld && j.Operation == operationMaintenance:
 		warn.detail = "the maintenance window of " + j.Holder + " is open: the workloads are stopped and the CronJobs are suspended"

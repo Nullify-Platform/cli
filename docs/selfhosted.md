@@ -282,7 +282,7 @@ run no longer runs:
 
 `health` and `status` fail while CronJobs of the release are suspended by a run
 that holds the lock, or when that run missed three renewals (after about 18
-minutes). A live run gives the same result until it ends.
+minutes). A live run gives the same result until it ends: wait for it.
 
 The command that ends a killed run also deletes the toolbox Pod that the run
 left. `uninstall --purge` names every 30 seconds the Pods that it waits for.

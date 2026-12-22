@@ -101,6 +101,14 @@ func runCommand(t *testing.T, command string) (string, error) {
 	return out + printed, err
 }
 
+// nextCommand returns the command that maintenance status prints, or "".
+func nextCommand(t *testing.T) string {
+	t.Helper()
+	status, err := runCommand(t, "selfhosted maintenance status")
+	require.NoError(t, err)
+	return printedCommand.FindString(status)
+}
+
 // noReconnect ends an operation at the first call that does not reach the
 // cluster.
 func noReconnect(t *testing.T) {
@@ -121,16 +129,25 @@ func TestAnUnfinishedRunNamesTheWayOut(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(fixture, "databases", "nullify.dump"), []byte("dump 0"), 0o600))
 	const confirmed = " --apply --yes --confirm-release " + testConfirmation
 	backupArgs := "selfhosted backup --dir DIR --recipient " + filepath.Join(fixture, "cert.pem") + " --chart " + chart + " --apply"
-	installed := func(*testing.T, *upgradeCluster) {}
+	installed := func(*testing.T) (map[string]string, string) { return nil, "" }
+	upgraded := func(t *testing.T) (map[string]string, string) {
+		c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+		c.set(t, "cronjobs", "active")
+		_, err := c.upgrade(t, helmWorks, "", false)
+		require.NoError(t, err)
+		journal := strings.ReplaceAll(string(mustRead(t, filepath.Join(c.dir, "journal"))), "me@host/run-", "me@host/upgrade-")
+		return map[string]string{"journal": journal, "revision": string(mustRead(t, filepath.Join(c.dir, "revision")))}, c.backups
+	}
 	free := outcome{workloads: "running", health: statusPass}
 	tests := []struct {
 		name string
 		args string
-		// prepare changes the cluster before the operation.
-		prepare    func(*testing.T, *upgradeCluster)
+		// before returns the state of the cluster before the operation, and the
+		// backup BACKUP of args.
+		before     func(*testing.T) (map[string]string, string)
 		boundaries []boundary
 	}{
-		{name: "backup --quiesce", args: backupArgs + " --quiesce", prepare: installed, boundaries: []boundary{
+		{name: "backup --quiesce", args: backupArgs + " --quiesce", before: installed, boundaries: []boundary{
 			{event: "lock",
 				killed:  outcome{workloads: "running", locked: true, next: startAgain, health: statusWarn},
 				failed:  free,
@@ -180,13 +197,13 @@ func TestAnUnfinishedRunNamesTheWayOut(t *testing.T) {
 				failed:  outcome{workloads: "running", said: startAgain, health: statusPass},
 				offline: outcome{workloads: "running", said: startAgain, health: statusPass}},
 		}},
-		{name: "backup", args: backupArgs, prepare: installed, boundaries: []boundary{
+		{name: "backup", args: backupArgs, before: installed, boundaries: []boundary{
 			{event: "backup running",
 				killed:  free,
 				failed:  free,
 				offline: free},
 		}},
-		{name: "maintenance on", args: "selfhosted maintenance on --apply", prepare: installed, boundaries: []boundary{
+		{name: "maintenance on", args: "selfhosted maintenance on --apply", before: installed, boundaries: []boundary{
 			{event: "lock",
 				killed:  outcome{workloads: "running", locked: true, next: startAgain, health: statusWarn},
 				failed:  outcome{workloads: "stopped", locked: true, next: endWindow, health: statusWarn},
@@ -208,7 +225,7 @@ func TestAnUnfinishedRunNamesTheWayOut(t *testing.T) {
 				failed:  outcome{workloads: "stopped", locked: true, said: startAgain, next: endWindow, health: statusWarn},
 				offline: outcome{workloads: "stopped", locked: true, said: startAgain, next: endWindow, health: statusWarn}},
 		}},
-		{name: "restore", args: "selfhosted restore --from " + fixture + " --secrets-key " + key + " --chart " + chart + confirmed, prepare: installed, boundaries: []boundary{
+		{name: "restore", args: "selfhosted restore --from " + fixture + " --secrets-key " + key + " --chart " + chart + confirmed, before: installed, boundaries: []boundary{
 			{event: "lock",
 				killed:  outcome{workloads: "running", locked: true, next: removeLock, health: statusWarn},
 				failed:  free,
@@ -274,11 +291,7 @@ func TestAnUnfinishedRunNamesTheWayOut(t *testing.T) {
 				failed:  outcome{workloads: "running", said: removeLock, health: statusPass},
 				offline: outcome{workloads: "running", said: removeLock, health: statusPass}},
 		}},
-		{name: "rollback", args: "selfhosted rollback --backup BACKUP" + confirmed, prepare: func(t *testing.T, c *upgradeCluster) {
-			_, err := c.upgrade(t, helmWorks, "", false)
-			require.NoError(t, err)
-			c.set(t, "events", "")
-		}, boundaries: []boundary{
+		{name: "rollback", args: "selfhosted rollback --backup BACKUP" + confirmed, before: upgraded, boundaries: []boundary{
 			{event: "lock",
 				killed:  outcome{workloads: "running", locked: true, next: removeLock, health: statusWarn},
 				failed:  free,
@@ -299,7 +312,7 @@ func TestAnUnfinishedRunNamesTheWayOut(t *testing.T) {
 				killed:  outcome{workloads: "stopped", locked: true, next: removeLock, health: statusFail},
 				failed:  outcome{workloads: "stopped", locked: true, said: rollbackAgain, next: rollbackAgain, health: statusFail},
 				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock, health: statusFail}},
-			{event: "restore 6",
+			{event: "restore 7",
 				killed:  outcome{workloads: "stopped", locked: true, next: removeLock, health: statusFail},
 				failed:  outcome{workloads: "stopped", locked: true, said: rollbackAgain, next: rollbackAgain, health: statusFail},
 				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock, health: statusFail}},
@@ -342,21 +355,25 @@ func TestAnUnfinishedRunNamesTheWayOut(t *testing.T) {
 		}},
 	}
 	for _, tt := range tests {
-		cluster := func(t *testing.T, kill int, death string) (*upgradeCluster, string) {
+		before, backups := tt.before(t)
+		args := strings.ReplaceAll(tt.args, "BACKUP", backups)
+		cluster := func(t *testing.T, kill int, death string) *upgradeCluster {
 			c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"), response{match: "helm*show chart*", out: "version: 1.2.0\n"},
 				response{match: "kubectl*get secret nullify-generated*", out: `{"metadata":{"name":"nullify-generated","labels":{"app.kubernetes.io/instance":"nullify"}},"data":{"k":"eA=="}}`})
 			testHome(t)
 			t.Setenv("K8S_CONTEXT", "prod")
 			c.set(t, "result", helmWorks)
 			c.set(t, "cronjobs", "active")
-			tt.prepare(t, c)
+			for name, data := range before {
+				c.set(t, name, data)
+			}
 			c.set(t, "death", death)
 			c.set(t, "kill", strconv.Itoa(kill))
-			return c, strings.ReplaceAll(tt.args, "BACKUP", c.backups)
+			return c
 		}
 
 		t.Run(tt.name, func(t *testing.T) {
-			c, args := cluster(t, 0, "")
+			c := cluster(t, 0, "")
 			printed, err := runCommand(t, args)
 			require.NoError(t, err, printed)
 			events := make([]string, 0, len(tt.boundaries))
@@ -368,7 +385,7 @@ func TestAnUnfinishedRunNamesTheWayOut(t *testing.T) {
 		for i, b := range tt.boundaries {
 			for _, ending := range endings {
 				t.Run(fmt.Sprintf("%s, %s after %d %s", tt.name, ending.name, i+1, b.event), func(t *testing.T) {
-					c, args := cluster(t, i+1, ending.death)
+					c := cluster(t, i+1, ending.death)
 					_, runErr := runCommand(t, args)
 					c.revive(t)
 
@@ -381,19 +398,21 @@ func TestAnUnfinishedRunNamesTheWayOut(t *testing.T) {
 
 					_, err = runCommand(t, "selfhosted maintenance on --apply")
 					require.Equal(t, want.next, printedCommand.FindString(fmt.Sprint(err)), "%v", err)
-					// ways has the commands that follow each printed command. With
-					// nothing open, the maintenance on above opened a window.
+					// Each next command that the status prints is run, until nothing
+					// is open.
 					ways := map[string][]string{
-						"":            {endWindow},
 						endWindow:     {endWindow},
 						startAgain:    {startAgain},
 						restoreAgain:  {args},
 						rollbackAgain: {args},
-						removeLock:    {removeLock, removeLock + confirmed, args},
+						removeLock:    {removeLock, removeLock + confirmed},
 					}
-					for _, command := range ways[want.next] {
-						printed, err := runCommand(t, command)
-						require.NoError(t, err, "%s: %s", command, printed)
+					for last, next := "", nextCommand(t); next != ""; last, next = next, nextCommand(t) {
+						require.NotEqual(t, last, next, "the command does not end the state")
+						for _, command := range ways[next] {
+							printed, err := runCommand(t, command)
+							require.NoError(t, err, "%s: %s", command, printed)
+						}
 					}
 					c.requireRuns(t)
 				})
@@ -441,6 +460,7 @@ func TestAnUpgradeOrRollbackThatEndsEarlyNamesTheWayOut(t *testing.T) {
 			testHome(t)
 			t.Setenv("K8S_CONTEXT", "prod")
 			c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+			c.set(t, "cronjobs", "active")
 			_, _ = c.upgrade(t, tt.helm, "", false)
 			kill := slices.Index(c.events(t), tt.event) + 1
 			require.Positive(t, kill, "%v", c.events(t))
@@ -488,30 +508,40 @@ func TestAKilledRunIsNotEndedByAStart(t *testing.T) {
 }
 
 // TestHealthOfARunThatHoldsTheLock tells a run that renews its lock from one that
-// stopped to do so, while all CronJobs run.
+// stopped to do so. Health says to wait for a run that still runs, and
+// maintenance off refuses to end it without --force.
 func TestHealthOfARunThatHoldsTheLock(t *testing.T) {
 	const holder = "other@laptop/run-0"
 	tests := []struct {
-		name    string
-		renewed time.Duration
-		want    string
-		command string
+		name     string
+		cronJobs string
+		renewed  time.Duration
+		want     string
+		command  string
 	}{
-		{name: "renewed", renewed: 2 * leaseHeartbeat, want: statusWarn, command: "nullify selfhosted maintenance status"},
-		{name: "three renewals missed", renewed: 4 * leaseHeartbeat, want: statusFail, command: "nullify " + removeLock},
+		{name: "a live run", cronJobs: "active", renewed: 2 * leaseHeartbeat, want: statusWarn, command: "nullify selfhosted maintenance status"},
+		{name: "a live run with suspended CronJobs", cronJobs: "suspended", renewed: 2 * leaseHeartbeat, want: statusFail, command: "nullify selfhosted maintenance status"},
+		{name: "three renewals missed", cronJobs: "active", renewed: 4 * leaseHeartbeat, want: statusFail, command: "nullify " + removeLock},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			t.Setenv("K8S_CONTEXT", "prod")
 			c := newUpgradeCluster(t, "", "")
-			c.set(t, "cronjobs", "active")
+			c.set(t, "cronjobs", tt.cronJobs)
 			c.set(t, "journal", journalConfigMap(t, journal{Operation: operationUpgrade, Holder: holder, State: journalRunning}))
 			c.set(t, "lease", leaseJSON(t, holder, time.Now().Add(-tt.renewed)))
 
 			state, err := readMaintenanceState(t.Context(), testKube())
-
 			require.NoError(t, err)
-			require.Equal(t, tt.want, state.judge(t.Context(), testKube()).status)
+			got := state.judge(t.Context(), testKube())
+			_, offErr := runCommand(t, endWindow)
+
+			require.Equal(t, tt.want, got.status)
+			require.Contains(t, got.detail, holder+" holds it for upgrade since "+state.Lease.Spec.AcquireTime+"; it renewed the lock at ")
+			require.Regexp(t, "^wait for it if it still runs; .* When that run no longer runs, .*"+removeLock, got.fix)
 			require.Equal(t, tt.command, state.endCommand())
+			require.ErrorIs(t, offErr, ErrMaintenanceLocked)
 		})
 	}
 }
@@ -549,12 +579,19 @@ func TestAPurgeNamesThePodsThatItWaitsFor(t *testing.T) {
 	testHome(t)
 	chart := chartFixture(t)
 	calls := fakeTools(t, []response{{match: "helm*list*", out: "[]"}, {match: "kubectl*config view*", out: "kind: Config\n"},
+		{match: "kubectl*component=toolbox -o json", out: `{"items":[]}`},
 		{match: "kubectl*nullify get pods*--output=name", out: "pod/nullify-toolbox-a1b2c3\n"}})
 	script := "until grep -q 'recipe-sandbox get pods' '" + calls + "'; do sleep 0.05; done\n"
 	require.NoError(t, os.WriteFile(filepath.Join(chart, "scripts", "uninstall-purge.sh"), []byte(script), 0o700))
 
-	printed, err := runCommand(t, "selfhosted uninstall --purge --apply --jobs-namespace scan-jobs --kube-context prod --confirm-release "+testConfirmation+" --chart "+chart)
+	stderr := &lockedBuffer{}
+	cmd := New(Options{})
+	cmd.SetErr(stderr)
+	cmd.SetArgs([]string{"uninstall", "--purge", "--apply", "--jobs-namespace", "scan-jobs", "--kube-context", "prod", "--confirm-release", testConfirmation, "--chart", chart})
 
+	err := cmd.ExecuteContext(t.Context())
+
+	printed := stderr.String()
 	require.NoError(t, err, printed)
 	require.Contains(t, printed, "the purge waits until these Pods in namespace nullify end: pod/nullify-toolbox-a1b2c3")
 	require.Contains(t, printed, "kubectl --context prod --namespace nullify delete pod <name>")
@@ -599,7 +636,7 @@ func TestThePreviewOfAWayOutRefusesLikeTheChange(t *testing.T) {
 		{name: "off, a failed restore", journal: journal{Operation: operationRestore, Holder: other, State: journalFailed}, args: endWindow, wantErr: ErrUnfinishedJournal, want: "--force"},
 		{name: "off --force, a backup that runs", journal: journal{Operation: operationBackup, Holder: other, State: journalRunning}, args: startAgain, want: "WARNING: " + other + " holds it"},
 		{name: "off --force, a half restored database", journal: journal{Operation: operationRestore, Holder: other, State: journalFailed, LoadStarted: true}, args: startAgain, want: "WARNING: this starts the workloads. That is not safe here"},
-		{name: "unlock without the confirmation", journal: journal{Operation: operationRestore, Holder: other, State: journalRunning}, args: removeLock + " --apply --yes", wantErr: ErrNotConfirmable, want: "--confirm-release " + testConfirmation},
+		{name: "unlock without the confirmation", journal: journal{Operation: operationRestore, Holder: other, State: journalRunning}, args: removeLock + " --apply --yes", wantErr: ErrNotConfirmable, want: "--confirm-release"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

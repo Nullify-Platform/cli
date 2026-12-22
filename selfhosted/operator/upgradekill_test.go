@@ -62,6 +62,7 @@ case "$call" in
     if [[ "$input" == *'"kind":"Pod"'* ]]; then printf '%s' "$input" >toolbox; exit; fi ;;
   *" get pods "*"component=toolbox "*) printf '{"items":[%s]}' "$(<toolbox)"; exit ;;
   *" delete pod "*) : >toolbox; exit ;;
+  *" get cronjobs "*component=* | *" get cronjob "*component=*) echo '{"items":[]}'; exit ;;
   *" get cronjobs "* | *" get cronjob "*) if [[ -s cronjobs ]]; then show "cronjobs.$(<cronjobs)"; exit; fi ;;
   *" patch cronjob/nullify-tenant-retention "*'"suspend":true'*) echo suspended >cronjobs; event suspend; exit ;;
   *" patch cronjob/nullify-tenant-retention "*) echo active >cronjobs; event resume; exit ;;

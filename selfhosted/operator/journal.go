@@ -344,9 +344,7 @@ func (j *journal) unrecorded(err error, next string) error {
 func (j *journal) complete(ctx context.Context, k *kube, now time.Time) error {
 	j.State = journalDone
 	if err := j.save(ctx, k, now); err != nil {
-		stopped := *j
-		stopped.State, stopped.Killed = journalFailed, true
-		return j.unrecorded(err, stopped.nextStep(k))
+		return j.unrecorded(err, "run the command that it prints as next, if it prints one. Every step of this "+j.Operation+" finished")
 	}
 	return freeLock(ctx, k, j.Holder, j.Operation)
 }

@@ -838,7 +838,7 @@ func TestMaintenanceCheckNamesTheNextStep(t *testing.T) {
 	}{
 		{name: "nothing is open", state: maintenanceState{Lock: "free"}, want: statusPass},
 		{name: "a finished upgrade", state: maintenanceState{Lock: "free", Journal: &journal{Operation: operationUpgrade, Holder: me, State: journalDone}}, want: statusPass},
-		{name: "a run in progress", state: maintenanceState{Lock: "held", Lease: lease(me), Journal: &journal{Operation: operationUpgrade, Holder: me, State: journalRunning}}, want: statusWarn, fix: "wait until it ends"},
+		{name: "a run in progress", state: maintenanceState{Lock: "held", Lease: lease(me), Journal: &journal{Operation: operationUpgrade, Holder: me, State: journalRunning}}, want: statusWarn, fix: "wait for it if it still runs"},
 		{name: "an open window", state: maintenanceState{Lock: "held", Lease: lease(me), Journal: &journal{Operation: operationMaintenance, Holder: me, State: journalHeld}}, want: statusWarn, fix: "maintenance off --apply"},
 		{name: "a failed rollback that keeps the lock", state: maintenanceState{Lock: "held", Lease: lease(me), Journal: &journal{Operation: operationRollback, Holder: me, State: journalFailed}}, want: statusFail, fix: "run nullify selfhosted rollback again"},
 		{name: "a failed upgrade whose lock expired", state: maintenanceState{Lock: "expired", Lease: lease(me), Journal: &journal{Operation: operationUpgrade, Holder: me, State: journalFailed}}, want: statusFail, fix: "upgrade --resume --apply"},
