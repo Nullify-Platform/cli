@@ -221,12 +221,32 @@ case "$*" in
 esac
 `
 
+// healthyRelease answers the calls of a config change of an installed release
+// with values: its preflight, its health checks and its smoke test pass.
+func healthyRelease(t *testing.T, values string) []response {
+	return []response{
+		{match: "helm*list*", out: installed},
+		{match: "helm*get values*", out: values},
+		{match: "helm*get metadata*", out: deployed},
+		{match: "helm*status nullify --output json", out: `{"version":3,"info":{"status":"deployed"}}`},
+		{match: "helm*--dry-run=client*", out: `{"manifest":"kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n","chart":{"metadata":{"version":"1.2.0"},"values":` + values + `}}`},
+		{match: "kubectl*version --output=json*", out: `{"serverVersion":{"major":"1","minor":"32","gitVersion":"v1.32.2"}}`},
+		{match: "kubectl*get configmap nullify-operator*", out: operator},
+		{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))},
+		{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)},
+		{match: "kubectl*get *--ignore-not-found --output=name", out: "found"},
+		{match: "kubectl*get *--ignore-not-found*"},
+		{match: "kubectl*get *-o json", out: `{"items":[]}`},
+	}
+}
+
 func TestSetUpIntegrations(t *testing.T) {
 	t.Setenv("TEST_SLACK_TOKEN", "xoxe-config-token")
 	t.Setenv("TEST_LINEAR_SECRET", "linear-secret")
 	t.Setenv("TEST_LINEAR_SIGNING", "linear-signing")
 	const (
-		before = `{"domain":"nullify.example.com","admin":{"email":"admin@example.com"},"exposure":{"webhooks":{"host":"hooks.example.com"}}`
+		before = `{"domain":"nullify.example.com","admin":{"email":"admin@example.com"},"exposure":{"webhooks":{"host":"hooks.example.com"}},"platform":"onprem","webhooks":"direct",` +
+			`"postgresql":{"mode":"external"},"objectStore":{"mode":"external"},"observability":{"mode":"off"},"advanced":{"install":{"testInstall":true}`
 		slack  = `"slack":{"clientId":"1.2","existingSecret":"nullify-slack","scopes":"chat:write"}`
 		linear = `"linear":{"clientId":"lin-1","existingSecret":"nullify-linear"}`
 	)
@@ -251,20 +271,20 @@ func TestSetUpIntegrations(t *testing.T) {
 		{name: "a preview registers and writes nothing", args: append(append([]string{}, slackArgs...), linearArgs...),
 			wantSlack: map[string]string{}, wantOutput: []string{"advanced.integrations.linear.clientId: lin-1", "advanced.integrations.slack.clientId: <from --slack-client-id>"}},
 		{name: "two apps get one upgrade, and the one that needs a person says how to go on", args: append(append(append([]string{"--apply", "gitlab"}, slackArgs...), linearArgs...), "--yes"),
-			after: before + `,"advanced":{"integrations":{` + slack + "," + linear + `}}}`, wantUpgrades: 1, wantVendor: vendorCalls,
+			after: before + `,"integrations":{` + slack + "," + linear + `}}}`, wantUpgrades: 1, wantVendor: vendorCalls,
 			wantSlack: map[string]string{"integration": "slack", "app-id": "A1", "client-id": "1.2", "client-secret": "made-secret", "signing-secret": "made-signing"},
 			wantErr:   ErrPersonNeeded},
 		{name: "a failed upgrade keeps the keys of the new app for the next run", args: append(append([]string{"--apply"}, slackArgs...), "--yes"), upgradeExit: 1, wantUpgrades: 1, wantVendor: vendorCalls[:1],
 			wantSlack: map[string]string{"next-slack": madeSlack}, wantErr: ErrCommand},
 		{name: "the next run uses these keys", args: append(append([]string{"--apply"}, slackArgs...), "--yes"), stored: map[string]string{"next-slack": madeSlack},
-			after: before + `,"advanced":{"integrations":{` + slack + `}}}`, wantUpgrades: 1, wantVendor: vendorCalls[1:4],
+			after: before + `,"integrations":{` + slack + `}}}`, wantUpgrades: 1, wantVendor: vendorCalls[1:4],
 			wantSlack: map[string]string{"integration": "slack", "app-id": "A1", "client-id": "1.2", "client-secret": "made-secret", "signing-secret": "made-signing"}},
 		{name: "no terminal and no --yes registers nothing", args: append([]string{"--apply"}, slackArgs...), wantSlack: map[string]string{}, wantErr: ErrNotConfirmed},
 		{name: "another client id does not get the secrets beside it", args: []string{"--apply", "linear", "--linear-client-id", "lin-2"}, wantSlack: map[string]string{},
 			wantLinear: `{"client-id":"lin-2","integration":"linear"}`, wantErr: ErrPersonNeeded},
 		{name: "a second run reuses the app of the Secret", args: append(append([]string{"--apply"}, slackArgs...), "--yes"),
 			stored: map[string]string{"integration": "slack", "app-id": "A1", "client-id": "1.2", "client-secret": "made-secret", "signing-secret": "made-signing"},
-			after:  before + `,"advanced":{"integrations":{` + slack + `}}}`, wantUpgrades: 1, wantVendor: vendorCalls[1:4],
+			after:  before + `,"integrations":{` + slack + `}}}`, wantUpgrades: 1, wantVendor: vendorCalls[1:4],
 			wantSlack: map[string]string{"integration": "slack", "app-id": "A1", "client-id": "1.2", "client-secret": "made-secret", "signing-secret": "made-signing"}},
 		{name: "no name and no terminal", wantSlack: map[string]string{}, wantErr: ErrInvalidOption},
 	}
@@ -275,17 +295,7 @@ func TestSetUpIntegrations(t *testing.T) {
 			seedStoredSecret(t, stateDir, "nullify-slack", tt.stored)
 			seedStoredSecret(t, stateDir, "nullify-linear", map[string]string{"client-id": "lin-1", "client-secret": "linear-secret", "webhook-signing-secret": "linear-signing"})
 			t.Setenv("SECRETS_KUBECTL", filepath.Join(filepath.Dir(fakeToolsStatefulSecrets(t, stateDir)), "kubectl"))
-			calls := fakeTools(t, []response{
-				{match: "helm*list*", out: installed},
-				{match: "helm*get values*", out: before + "}"},
-				{match: "helm*get metadata*", out: deployed},
-				{match: "helm*status nullify --output json", out: `{"version":3,"info":{"status":"deployed"}}`},
-				{match: "helm*--dry-run=client*", out: strings.Replace(plannedExternal, `"chart":{`, `"chart":{"metadata":{"version":"1.2.0"},`, 1)},
-				{match: "kubectl*version --output=json*", out: `{"serverVersion":{"gitVersion":"v1.32.2"}}`},
-				{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))},
-				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)},
-				{match: "helm*upgrade nullify*--timeout*", exit: tt.upgradeExit},
-			})
+			calls := fakeTools(t, append(healthyRelease(t, before+"}}"), response{match: "helm*upgrade nullify*--timeout*", exit: tt.upgradeExit}))
 			require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(calls), "after.json"), []byte(tt.after), 0o600))
 			addFakeTool(t, calls, "helm", strings.Replace(fakeTool, "i=0\n", `[[ "$call" == *" upgrade "*" --timeout "* ]] && cp "$FAKE_DIR/after.json" "$FAKE_DIR/out.1"`+"\ni=0\n", 1))
 			addFakeTool(t, calls, "kubectl", secretsKubectl+fakeTool)
