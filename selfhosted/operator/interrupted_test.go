@@ -665,6 +665,59 @@ func TestThePreviewOfAWayOutRefusesLikeTheChange(t *testing.T) {
 	}
 }
 
+// printedAll finds each command of a message, with the flags of that command.
+var printedAll = regexp.MustCompile(`nullify (selfhosted maintenance [a-z]+(?: --[a-z][a-z-]*)*)`)
+
+// TestTheCommandsOfASecondSignalWork runs each command that a second signal
+// prints as it is printed, with no terminal. The preview of a command that needs
+// a confirmation prints that command complete.
+func TestTheCommandsOfASecondSignalWork(t *testing.T) {
+	const status = "selfhosted maintenance status"
+	const value = " --confirm-release " + testConfirmation + " --apply"
+	tests := []struct {
+		operation string
+		want      []string
+		confirm   string
+	}{
+		{operation: operationBackup, want: []string{status, startAgain}, confirm: status},
+		{operation: operationMaintenance, want: []string{status, startAgain}, confirm: status},
+		{operation: operationUpgrade, want: []string{status, removeLock}, confirm: removeLock + value},
+		{operation: operationRollback, want: []string{status, removeLock}, confirm: removeLock + value},
+		{operation: operationRestore, want: []string{status, removeLock}, confirm: removeLock + value},
+		{operation: operationMigrate, want: []string{status, removeLock}, confirm: removeLock + value},
+		{operation: operationUninstall, want: []string{status, removeLock}, confirm: removeLock + value},
+	}
+	for _, tt := range tests {
+		t.Run(tt.operation, func(t *testing.T) {
+			testHome(t)
+			t.Setenv("K8S_CONTEXT", "prod")
+			c := newUpgradeCluster(t, "", "")
+			c.set(t, "journal", journalConfigMap(t, journal{Operation: tt.operation, Holder: "me@laptop/run-0", State: journalRunning}))
+			c.set(t, "lease", leaseJSON(t, "me@laptop/run-0", time.Now()))
+			signals := make(chan os.Signal, 2)
+			replaceSignals(t, signals)
+			stderr := &lockedBuffer{}
+			sig := catchSignals(t.Context(), stderr, tt.operation)
+			signals <- os.Interrupt
+			signals <- os.Interrupt
+			<-sig.cleanup.Done()
+			sig.stop()
+
+			var commands []string
+			for _, match := range printedAll.FindAllStringSubmatch(stderr.String(), -1) {
+				commands = append(commands, match[1])
+			}
+			require.Equal(t, tt.want, commands, stderr.String())
+			for _, command := range append(commands, tt.confirm) {
+				printed, err := runCommand(t, command)
+				require.NoError(t, err, "%s: %s", command, printed)
+			}
+			_, locked := c.state(t)
+			require.False(t, locked)
+		})
+	}
+}
+
 // TestAnInterruptedBackupStartsTheWorkloads sends a signal to backup --quiesce,
 // or lets a step of it fail.
 func TestAnInterruptedBackupStartsTheWorkloads(t *testing.T) {
