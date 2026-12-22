@@ -82,6 +82,10 @@ var ErrSecretIncomplete = errors.New("secret is incomplete")
 // release namespace that the cluster does not have.
 var ErrNamespaceMissing = errors.New("the release namespace does not exist")
 
+// ErrKeysLost is returned when the installed release uses encryption keys
+// that its Secret no longer has.
+var ErrKeysLost = errors.New("the encryption keys of the release are missing")
+
 // ErrTestInstall is returned by bootstrap and test on a test-profile release
 // when the build has no TestInstallRunner.
 var ErrTestInstall = errors.New("this release is a test install (install.testInstall): use the developer tooling that installed it")

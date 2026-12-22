@@ -621,7 +621,7 @@ func TestUpgradeResumeFinishesAStoppedBackup(t *testing.T) {
 	got := loggedCalls(t, calls)
 	require.Contains(t, k.stderr.(*bytes.Buffer).String(), "step quiesce finished in an earlier run")
 	require.Contains(t, k.stderr.(*bytes.Buffer).String(), "removing the staging directory of the backup that stopped")
-	require.Less(t, indexOf(t, got, "export-secrets.sh"), indexOf(t, got, "get secret nullify-generated"))
+	require.Positive(t, indexOf(t, got[indexOf(t, got, "export-secrets.sh"):], "get secret nullify-generated"), "the secrets step runs after the backup")
 	require.NoError(t, verifyChecksums(output))
 	manifest, err := readBackup(output, true)
 	require.NoError(t, err)
@@ -750,6 +750,39 @@ func TestHelmStarted(t *testing.T) {
 			fakeTools(t, []response{tt.status})
 
 			require.Equal(t, tt.want, helmStarted(t.Context(), testKube(), &tt.journal))
+		})
+	}
+}
+
+// TestLostKeysStopNoPod proves that no command stops the Pods that hold the
+// last copy of the encryption keys.
+func TestLostKeysStopNoPod(t *testing.T) {
+	fixture, _ := backupFixture(t)
+	chart := chartArchive(t, nil)
+	tests := []struct {
+		name string
+		run  func(context.Context, *kube) error
+	}{
+		{name: "upgrade --skip-preflight", run: func(ctx context.Context, k *kube) error {
+			return runUpgrade(ctx, k, strings.NewReader(""), upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m", skipPreflight: true},
+				apply: true, yes: true, noBackup: true, confirmRelease: testConfirmation, cliVersion: "0.44.0"}, nil)
+		}},
+		{name: "maintenance on", run: func(ctx context.Context, k *kube) error { return maintenanceOn(ctx, k, "45m", false) }},
+		{name: "backup --quiesce", run: func(ctx context.Context, k *kube) error {
+			return quiescedBackup(ctx, k, backupOptions{output: filepath.Join(t.TempDir(), "backup"), recipient: filepath.Join(fixture, "cert.pem"), skipDatabases: true, timeout: "45m"})
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeToolsWithInput(t, upgradeResponses(t, runHolder(t, "me@host/run-1"),
+				response{match: "kubectl*get secret nullify-generated*"},
+				response{match: "helm*get manifest*", out: "key: wrapping-key-k1\n"}))
+
+			err := tt.run(t.Context(), testKube())
+
+			require.ErrorIs(t, err, ErrKeysLost)
+			require.ErrorContains(t, err, "No Pod was stopped")
+			requireNoWrites(t, calls)
 		})
 	}
 }

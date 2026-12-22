@@ -474,13 +474,12 @@ func TestUpgradeBacksUpBeforeSecretsInit(t *testing.T) {
 	got := loggedCalls(t, calls)
 	quiesced := indexOf(t, got, "get cronjobs")
 	backedUp := indexOf(t, got, "export-secrets.sh")
-	secrets := indexOf(t, got, "get secret nullify-generated")
+	secrets := backedUp + indexOf(t, got[backedUp:], "get secret nullify-generated")
 	upgraded, private := helmUpgradeCall(t, got)
 	require.NotEqual(t, chart, private, "helm reads a private copy of the verified chart")
 	require.Equal(t, "nullify-1.3.0.tgz", filepath.Base(private))
 	require.NoFileExists(t, private, "the private copy is removed after the upgrade")
 	require.Less(t, quiesced, backedUp)
-	require.Less(t, backedUp, secrets)
 	require.Less(t, secrets, upgraded)
 	require.Equal(t, kubectlProd+"delete lease nullify-maintenance --ignore-not-found", got[len(got)-1])
 
@@ -523,7 +522,9 @@ func TestUpgradeStartsTheDeploymentsBeforeItChecksTheRelease(t *testing.T) {
 
 func TestUpgradeFailureBeforeHelmUpgradeResumesTheWorkloads(t *testing.T) {
 	holder := runHolder(t, "me@host/run-1")
-	calls := fakeToolsWithInput(t, upgradeResponses(t, holder, response{match: "kubectl*get secret nullify-generated*", exit: 1, stderr: "forbidden"}))
+	calls := fakeToolsWithInput(t, upgradeResponses(t, holder,
+		response{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, nil)},
+		response{match: "kubectl*patch secret nullify-generated*", exit: 1, stderr: "forbidden"}))
 	src := testSource(chartArchive(t, nil), release.IndexEntry{Version: "1.2.0"}, release.IndexEntry{Version: "1.3.0"})
 	o := upgradeOptions{release: releaseOptions{timeout: "45m", skipPreflight: true}, to: "1.3.0", apply: true, yes: true, noBackup: true, confirmRelease: testConfirmation, cliVersion: "0.44.0"}
 
@@ -533,9 +534,9 @@ func TestUpgradeFailureBeforeHelmUpgradeResumesTheWorkloads(t *testing.T) {
 	require.ErrorContains(t, err, "was not upgraded and runs as before (its workloads started again)")
 	got := loggedCalls(t, calls)
 	require.NotContains(t, strings.Join(got, "\n"), " --timeout 45m")
-	require.Greater(t, indexOf(t, got[indexOf(t, got, "get secret nullify-generated"):], "get cronjobs"), 0)
+	require.Greater(t, indexOf(t, got[indexOf(t, got, "patch secret nullify-generated"):], "get cronjobs"), 0)
 	require.Equal(t, kubectlProd+"delete lease nullify-maintenance --ignore-not-found", got[len(got)-1])
-	afterFailure := got[indexOf(t, got, "get secret nullify-generated"):]
+	afterFailure := got[indexOf(t, got, "patch secret nullify-generated"):]
 	require.Less(t, indexOf(t, afterFailure, "get deployment nullify-api"), indexOf(t, afterFailure, "get cronjobs"), "the failed step is reported before the workloads start again")
 	j, abortedJournal := lastJournal(t, calls)
 	require.Equal(t, journalAborted, j.State)
@@ -635,7 +636,7 @@ func TestUpgradeResumesAfterAnInterruptedMigration(t *testing.T) {
 	root.SetArgs([]string{"selfhosted", "upgrade", "--resume", "--apply", "--yes", "--timeout", "45m", "--kube-context", "prod", "--chart", chart})
 	require.NoError(t, root.Execute())
 	got = loggedCalls(t, calls)
-	require.NotContains(t, strings.Join(got, "\n"), "get secret nullify-generated")
+	require.NotContains(t, strings.Join(got[indexOf(t, got, "get lease nullify-maintenance"):], "\n"), "get secret nullify-generated", "the secrets step does not run again")
 	upgraded, _ := helmUpgradeCall(t, got)
 	require.Less(t, indexOf(t, got, "status nullify --output json"), upgraded, "helm status is checked for a pending release first")
 	require.Greater(t, indexOf(t, got, "get cronjobs"), upgraded)

@@ -558,6 +558,9 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 			return err
 		}
 	}
+	if err := refuseLostKeys(ctx, k, values); err != nil {
+		return err
+	}
 
 	confirmNoBackup, err := o.confirmsNoBackup(ctx, k, values)
 	if err != nil {
@@ -1058,7 +1061,7 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 	if err := checkNoMigrationRunning(ctx, u.k); err != nil {
 		return fmt.Errorf("preflight: %w", err)
 	}
-	_, created, err := printSecretsPlan(ctx, u.k, u.values, nil)
+	_, created, err := printSecretsPlan(ctx, u.k, u.values, nil, "")
 	if err != nil {
 		return err
 	}

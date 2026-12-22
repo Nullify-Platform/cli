@@ -1006,7 +1006,9 @@ func (r *setupRun) steps(ctx context.Context) error {
 		}},
 		{setupStepLicense, func(ctx context.Context) error { return writeInstallLicense(ctx, k, r.values, r.lic) }},
 		{setupStepPullSecret, r.pullSecret},
-		{setupStepSecretsInit, func(ctx context.Context) error { return initSecretsChecked(ctx, k, r.values, r.checkDatabases) }},
+		{setupStepSecretsInit, func(ctx context.Context) error {
+			return initSecretsChecked(ctx, k, r.values, keyGuard{newKeys: r.checkDatabases})
+		}},
 		{setupStepPreflight, r.preflight},
 		{setupStepInstall, r.install},
 		{setupStepVerify, r.verify},

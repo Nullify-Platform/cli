@@ -20,6 +20,9 @@ func maintenanceOn(ctx context.Context, k *kube, timeout string, temporal bool) 
 	if err != nil {
 		return err
 	}
+	if err := refuseLostKeys(ctx, k, values); err != nil {
+		return err
+	}
 	failed, err := readJournal(ctx, k)
 	if err != nil {
 		return err

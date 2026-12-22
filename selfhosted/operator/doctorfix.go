@@ -12,7 +12,7 @@ import (
 
 // DoctorFix is one fix that doctor --fix found.
 type DoctorFix struct {
-	// Name is pull-secret, license, secrets-init, object-store-users, helm-pending or lock.
+	// Name is pull-secret, license, install-keys, secrets-init, object-store-users, helm-pending or lock.
 	Name   string `json:"name"`
 	Detail string `json:"detail"`
 	// Command is the command that makes the fix.
@@ -36,7 +36,7 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 		runs = append(runs, run)
 	}
 
-	pull, initNeeded, usersMissing, policies := false, false, false, false
+	pull, initNeeded, keysLost, usersMissing, policies := false, false, false, false, false
 	for _, result := range r.results {
 		if result.status != statusFail && result.status != statusWarn {
 			continue
@@ -46,6 +46,9 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 		}
 		if result.fix == secretsInitFix {
 			initNeeded = true
+		}
+		if result.fix == lostKeysFix {
+			keysLost = true
 		}
 		if result.fix == objectStoreUsersFix {
 			usersMissing = true
@@ -70,10 +73,14 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 	if fix, run := s.licenseFix(ctx, k); fix != nil {
 		add(*fix, run)
 	}
+	if keysLost {
+		add(DoctorFix{Name: "install-keys", Detail: "the installed release has lost encryption keys, and new keys cannot read its stored credentials: " + lostKeysFix,
+			Command: "nullify selfhosted restore --from <backup> --secrets-key <key> --secrets-only --only-missing"}, nil)
+	}
 	if initNeeded && values != nil {
 		add(DoctorFix{Name: "secrets-init", Safe: true, Detail: "add the missing install keys and generated Secrets; existing values do not change",
 			Command: secretsInitFix}, func(ctx context.Context) error {
-			return initSecretsChecked(ctx, k, values, func(ctx context.Context) error { return s.checkNewKeys(ctx, k, values, "") })
+			return initSecretsChecked(ctx, k, values, keyGuard{newKeys: func(ctx context.Context) error { return s.checkNewKeys(ctx, k, values, "") }})
 		})
 	}
 	if usersMissing && values != nil {

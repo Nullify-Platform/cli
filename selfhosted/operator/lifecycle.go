@@ -213,7 +213,7 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 	newKeys := func(ctx context.Context) error {
 		return checkInstallDatabases(ctx, k, values, args, nil, o.replaceInstallation)
 	}
-	if err := initSecretsChecked(ctx, k, values, newKeys); err != nil {
+	if err := initSecretsChecked(ctx, k, values, keyGuard{newKeys: newKeys}); err != nil {
 		return fmt.Errorf("%w%s", err, retryHint)
 	}
 	if !o.skipPreflight {
@@ -303,7 +303,7 @@ func previewInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions,
 		}
 	}
 
-	initialized, _, secretsErr := printSecretsPlan(ctx, k, run.values, pending)
+	initialized, _, secretsErr := printSecretsPlan(ctx, k, run.values, pending, "")
 	plan.Secrets = append(plan.Secrets, initialized...)
 	makesFirst := plan.CreateNamespace || len(plan.Secrets) > 0
 
@@ -463,7 +463,7 @@ func upgradePlan(ctx context.Context, k *kube, o releaseOptions, values *chartVa
 	_, _ = fmt.Fprintf(k.stdout, "dry run: release %s would upgrade from chart %s to chart %s (%s); the chart renders\n",
 		k.release, firstNonEmpty(installed.Version, "unknown"), firstNonEmpty(values.chartVersion, "unknown"), o.chart.ref)
 
-	_, created, secretsErr := printSecretsPlan(ctx, k, values, nil)
+	_, created, secretsErr := printSecretsPlan(ctx, k, values, nil, "")
 	if o.skipPreflight {
 		_, _ = fmt.Fprintln(k.stdout, "dry run: the preflight was skipped (--skip-preflight)")
 		if secretsErr != nil {
@@ -502,9 +502,12 @@ func upgradePlan(ctx context.Context, k *kube, o releaseOptions, values *chartVa
 // install or upgrade. It returns the names of the Secrets that secrets init
 // would create or change, the number it would create, and the error that
 // would stop the install or upgrade.
-func printSecretsPlan(ctx context.Context, k *kube, values *chartValues, pending []string) ([]string, int, error) {
+func printSecretsPlan(ctx context.Context, k *kube, values *chartValues, pending []string, replaceInstallation string) ([]string, int, error) {
 	changes, incomplete, err := planSecretsInit(ctx, k, values, pending)
-	if errors.Is(err, ErrSecretIncomplete) {
+	if err == nil {
+		_, err = checkLostKeys(ctx, k, changes, replaceInstallation)
+	}
+	if errors.Is(err, ErrSecretIncomplete) || errors.Is(err, ErrKeysLost) {
 		_, _ = fmt.Fprintf(k.stdout, "dry run: secrets init refuses: %v\n", err)
 		return nil, 0, err
 	}

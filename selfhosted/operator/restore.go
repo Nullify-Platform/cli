@@ -31,6 +31,9 @@ type restoreOptions struct {
 	restoreAgain bool
 	yes          bool
 	secretsOnly  bool
+	// onlyMissing is --only-missing: with secretsOnly, add what the cluster
+	// lacks and keep every value that it has.
+	onlyMissing bool
 	// values are the values files that a rehearsal puts over the values of
 	// the backup.
 	values []string
@@ -107,7 +110,7 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		if _, err := checkNoActiveRun(ctx, k, time.Now()); err != nil {
 			return err
 		}
-		return restoreKeySecrets(ctx, k, secrets, o.force)
+		return restoreKeySecrets(ctx, k, in, manifest, secrets, o)
 	}
 
 	if err := detectReleaseOwner(ctx, k).checkRecovery(ctx, k); err != nil {
@@ -346,7 +349,10 @@ func installForRestore(ctx context.Context, k *kube, o restoreOptions, installAr
 	return checkTemporalStopped(ctx, k, values)
 }
 
-func restoreKeySecrets(ctx context.Context, k *kube, secrets []savedSecret, force bool) error {
+func restoreKeySecrets(ctx context.Context, k *kube, in io.Reader, manifest backupManifest, secrets []savedSecret, o restoreOptions) error {
+	if o.onlyMissing {
+		return addMissingSecrets(ctx, k, in, manifest, secrets, o)
+	}
 	exists, err := namespaceExists(ctx, k, k.namespace)
 	if err != nil {
 		return err
@@ -356,7 +362,7 @@ func restoreKeySecrets(ctx context.Context, k *kube, secrets []savedSecret, forc
 			return err
 		}
 	}
-	present, err := presentSecrets(ctx, k, secrets, force)
+	present, err := presentSecrets(ctx, k, secrets, o.force)
 	if err != nil {
 		return err
 	}
@@ -364,6 +370,136 @@ func restoreKeySecrets(ctx context.Context, k *kube, secrets []savedSecret, forc
 		return err
 	}
 	_, _ = fmt.Fprintf(k.stdout, "%d key Secrets of release %s restored in namespace %s; continue with the provider restore and install the licence separately if needed\n", len(secrets), k.release, k.namespace)
+	return nil
+}
+
+// missingSecrets is what restore --only-missing adds to the cluster.
+type missingSecrets struct {
+	absent []savedSecret
+	added  map[string]map[string]string
+	// unproved tells why nothing shows that the backup is of this install. It is
+	// empty when the install id or an encryption key is the same.
+	unproved string
+}
+
+// otherInstallSteps tells how to continue when a backup has another identity
+// than the cluster. The operator can know that both are one install.
+const otherInstallSteps = "Use a backup of this installation. If the databases hold the data of this backup and only the install id changed, for example with a new licence request, " +
+	"run the command without --only-missing. --secrets-only alone adds the Secrets that the cluster lacks and overwrites nothing: it stops when a Secret of the cluster differs from the backup. " +
+	"--secrets-only --force with the --confirm-release value of its preview overwrites each Secret that differs with the one of the backup, install id and keys included, and keeps the old one as <name>" + savedSecretSuffix
+
+// planMissingSecrets compares the saved Secrets with those of the cluster and
+// changes nothing. It refuses a backup with another install id or another
+// encryption key: the keys of another installation cannot read the stored data.
+// The install id of the installed licence stands in for the one of the cluster
+// when the cluster lost it with its keys.
+func planMissingSecrets(ctx context.Context, k *kube, manifest backupManifest, secrets []savedSecret) (missingSecrets, error) {
+	plan := missingSecrets{added: map[string]map[string]string{}}
+	var other []string
+	var backupID string
+	proved := false
+	for _, secret := range secrets {
+		current, found, err := readPresentSecret(ctx, k, secret.Metadata.Name)
+		if err != nil {
+			return plan, err
+		}
+		if !found {
+			plan.absent = append(plan.absent, secret)
+		}
+		for key, value := range secret.Data {
+			if key == "install-id" {
+				backupID = value
+			}
+			identity := key == "install-id" || slices.Contains(encryptionKeys, key)
+			switch kept := current.Data[key]; {
+			case !found || value == "":
+			case kept == "":
+				if plan.added[secret.Metadata.Name] == nil {
+					plan.added[secret.Metadata.Name] = map[string]string{}
+				}
+				plan.added[secret.Metadata.Name][key] = value
+			case identity && kept != value:
+				other = append(other, key+" of Secret "+secret.Metadata.Name)
+			case identity:
+				proved = true
+			}
+		}
+	}
+	if len(other) > 0 {
+		slices.Sort(other)
+		return plan, fmt.Errorf("%w: the backup has another %s than the cluster, so its keys can be those of another installation. %s. Nothing changed", ErrSecretConflict, strings.Join(other, ", "), otherInstallSteps)
+	}
+	if proved || len(plan.absent)+len(plan.added) == 0 {
+		return plan, nil
+	}
+
+	id, err := base64.StdEncoding.DecodeString(backupID)
+	if err != nil {
+		return plan, fmt.Errorf("%w: decode the install id: %w", ErrInvalidBackup, err)
+	}
+	saved := strings.TrimSpace(string(id))
+	if saved == "" {
+		plan.unproved = manifest.unproved("the backup has no install id")
+		return plan, nil
+	}
+	claims, err := installedLicenseClaims(ctx, k)
+	var missing string
+	switch {
+	case err != nil:
+		missing = fmt.Sprintf("the installed licence, which can name the install id, cannot be read (%v)", err)
+	case claims.InstallID == "":
+		missing = "the installed licence names no install id"
+	case claims.InstallID == saved:
+		return plan, nil
+	default:
+		return plan, fmt.Errorf("%w: the backup is of install %s, and the installed licence is for install %s. %s. Nothing changed", ErrSecretConflict, saved, claims.InstallID, otherInstallSteps)
+	}
+	plan.unproved = manifest.unproved(missing)
+	return plan, nil
+}
+
+// unproved tells the operator that nothing shows that the backup is of this
+// install, what is missing for that, and what the backup says about itself.
+func (m backupManifest) unproved(missing string) string {
+	made := "at an unknown time"
+	if !m.CreatedAt.IsZero() {
+		made = "on " + m.CreatedAt.UTC().Format("2006-01-02 15:04 MST")
+	}
+	return fmt.Sprintf("Nothing shows that the backup is of this install: the cluster has no install id and no encryption key to compare, and %s. "+
+		"The backup says that it is of release %s in namespace %s of cluster context %s, made %s. "+
+		"The keys of another install cannot read the stored data, and once they are in the cluster, an upgrade stops the Pods that still hold the right keys",
+		missing, firstNonEmpty(m.Release, "(not recorded)"), firstNonEmpty(m.Namespace, "(not recorded)"), firstNonEmpty(m.Context, "(not recorded)"), made)
+}
+
+// addMissingSecrets adds the saved Secrets and keys that the cluster lacks, and
+// changes no value that the cluster has. A backup that nothing shows to be of
+// this install needs the confirmation value.
+func addMissingSecrets(ctx context.Context, k *kube, in io.Reader, manifest backupManifest, secrets []savedSecret, o restoreOptions) error {
+	plan, err := planMissingSecrets(ctx, k, manifest, secrets)
+	if err != nil {
+		return err
+	}
+	if plan.unproved != "" {
+		if err := confirmDestructive(ctx, k, in, o.yes, o.confirmRelease, plan.unproved); err != nil {
+			return err
+		}
+	}
+
+	if err := restoreSecrets(ctx, k, plan.absent, nil, nil); err != nil {
+		return err
+	}
+	for _, secret := range plan.absent {
+		_, _ = fmt.Fprintf(k.stdout, "Secret %s restored in namespace %s\n", secret.Metadata.Name, k.namespace)
+	}
+	for _, secret := range sortedKeys(plan.added) {
+		if err := mergePatchSecret(ctx, k, secret, map[string]any{"data": plan.added[secret]}); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(k.stdout, "Secret %s in namespace %s: added %s; every other key stays\n", secret, k.namespace, strings.Join(sortedKeys(plan.added[secret]), ", "))
+	}
+	if len(plan.absent)+len(plan.added) == 0 {
+		_, _ = fmt.Fprintf(k.stdout, "namespace %s has every Secret and key of the backup; nothing changed\n", k.namespace)
+	}
 	return nil
 }
 
@@ -476,7 +612,7 @@ func restoreChart(ctx context.Context, k *kube, chart chartSource, backupVersion
 	}
 	out, err := k.helm(ctx, append([]string{"show", "chart", chart.ref}, chart.versionArgs()...)...)
 	if err != nil {
-		return chart, fmt.Errorf("read chart %s: %w", chart.ref, err)
+		return chart, fmt.Errorf("read chart %s: %w", withoutURLSecrets(chart.ref), urlSafeError{err})
 	}
 	var metadata struct {
 		Version string `yaml:"version"`
@@ -658,6 +794,22 @@ func moveSetupRecord(ctx context.Context, k *kube, secret savedSecret) (savedSec
 	return secret, nil
 }
 
+// readPresentSecret reads a Secret of the cluster in the form of a saved one.
+func readPresentSecret(ctx context.Context, k *kube, secretName string) (savedSecret, bool, error) {
+	var current savedSecret
+	out, err := k.kubectlIn(ctx, "get", "secret", secretName, "--ignore-not-found", "--output=json")
+	if err != nil {
+		return current, false, fmt.Errorf("read Secret %s: %w", secretName, err)
+	}
+	if len(strings.TrimSpace(string(out))) == 0 {
+		return current, false, nil
+	}
+	if err := json.Unmarshal(out, &current); err != nil {
+		return current, false, fmt.Errorf("decode Secret %s: %w", secretName, err)
+	}
+	return current, true, nil
+}
+
 // presentSecrets returns the saved Secrets that the cluster has. One with
 // other data is a conflict, unless force is set. A backup from before one of
 // the workerKeys keeps the one of the cluster.
@@ -665,18 +817,14 @@ func presentSecrets(ctx context.Context, k *kube, secrets []savedSecret, force b
 	present := map[string]bool{}
 	var conflicts, dataKeys []string
 	for _, secret := range secrets {
-		out, err := k.kubectlIn(ctx, "get", "secret", secret.Metadata.Name, "--ignore-not-found", "--output=json")
+		current, found, err := readPresentSecret(ctx, k, secret.Metadata.Name)
 		if err != nil {
-			return nil, fmt.Errorf("read Secret %s: %w", secret.Metadata.Name, err)
+			return nil, err
 		}
-		if len(strings.TrimSpace(string(out))) == 0 {
+		if !found {
 			continue
 		}
 		present[secret.Metadata.Name] = true
-		var current savedSecret
-		if err := json.Unmarshal(out, &current); err != nil {
-			return nil, fmt.Errorf("decode Secret %s: %w", secret.Metadata.Name, err)
-		}
 		for _, name := range workerKeys {
 			if key := current.Data[name]; key != "" && secret.Data[name] == "" {
 				secret.Data[name] = key
@@ -861,10 +1009,12 @@ func errRehearsalInstalled(k *kube) error {
 	return fmt.Errorf("%w: release %s is installed and keeps its values, so a restore takes no values files (-f). Run the same command without -f, or rehearse in another namespace or cluster", ErrInvalidOption, k.release)
 }
 
-// needsNoConfirmation reports a restore that only adds Secrets which do not
-// exist, so --yes is enough.
+// needsNoConfirmation reports a restore that replaces nothing: one of only the
+// missing Secrets and keys, which asks by itself when nothing shows that the
+// backup is of this install, or one that only adds Secrets which do not exist and
+// that --yes confirms.
 func (o restoreOptions) needsNoConfirmation() bool {
-	return o.yes && o.secretsOnly && !o.force
+	return o.onlyMissing || o.yes && o.secretsOnly && !o.force
 }
 
 // confirmRestore asks for the confirmation value of the install unless a flag

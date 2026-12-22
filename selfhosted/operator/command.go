@@ -673,7 +673,9 @@ func restoreCommand(s *settings) *cobra.Command {
 			"it already restored, unless you add --restore-again.\n" +
 			"Without --apply, restore only reads the backup and prints what it would restore. A restore of the databases\n" +
 			"and --secrets-only --force replace data: they need --confirm-release with the value that the preview\n" +
-			"prints, or that value typed on a terminal; --yes does not confirm them.\n" +
+			"prints, or that value typed on a terminal; --yes does not confirm them. --secrets-only --only-missing adds\n" +
+			"the Secrets and keys that the cluster lacks and replaces nothing. It needs the value only when nothing in the\n" +
+			"cluster shows that the backup is of this install: no install id, no encryption key and no licence to compare.\n" +
 			"With an external PostgreSQL, restore first asks the databases whether another installation uses them. It always\n" +
 			"refuses while that installation is connected. Data that is not of this release needs --replace-installation.\n" +
 			"For a test on another cluster, use --rehearsal with -f and the address of another database server.",
@@ -693,6 +695,12 @@ func restoreCommand(s *settings) *cobra.Command {
 			}
 			if len(s.values) > 0 && !o.rehearsal {
 				return fmt.Errorf("%w: restore uses the values of the backup, or those of the installed release. Values files (-f) go only with --rehearsal", ErrInvalidOption)
+			}
+			if o.onlyMissing && (!o.secretsOnly || o.force) {
+				return fmt.Errorf("%w: --only-missing goes with --secrets-only and without --force", ErrInvalidOption)
+			}
+			if o.onlyMissing && o.secretsKey == "" {
+				return fmt.Errorf("%w: --only-missing needs --secrets-key, to compare the backup with the cluster", ErrInvalidOption)
 			}
 			o.values = s.values
 			if o.secretsOnly {
@@ -727,6 +735,7 @@ func restoreCommand(s *settings) *cobra.Command {
 	f.StringVar(&o.from, "from", "", "backup directory of nullify selfhosted backup")
 	f.StringVar(&o.secretsKey, "secrets-key", "", "with --from, the private key (PEM) of the backup's --recipient certificate")
 	f.BoolVar(&o.secretsOnly, "secrets-only", false, "with --from, restore only the key Secrets without installing, upgrading or stopping workloads")
+	f.BoolVar(&o.onlyMissing, "only-missing", false, "with --secrets-only, add only the Secrets and keys that the cluster lacks, and keep every value that it has")
 	f.StringVar(&o.stamp, "stamp", "", "restore the in-cluster backup of this CronJob run (a folder of <backup.bucket>/snapshots/) with the chart's restore Job")
 	f.BoolVar(&o.restoreAgain, "restore-again", false, "restore the databases although an earlier run of this restore did: the data written since then is lost")
 	f.BoolVar(&o.force, "force", false, "replace Secrets whose data differs from the backup")
@@ -752,25 +761,34 @@ type restorePreview struct {
 	// Target names the cluster and the database servers.
 	Target string `json:"target,omitempty"`
 	// Warning names the backup stores that the restored release would share
-	// with the installation of the backup.
+	// with the installation of the backup, or tells why nothing shows that the
+	// backup of a restore with --only-missing is of this install.
 	Warning string `json:"warning,omitempty"`
 	// SecretsKeyChecked is true when --secrets-key decrypted the Secrets.
 	SecretsKeyChecked bool `json:"secretsKeyChecked,omitempty"`
 	// ConfirmRelease is the value of --confirm-release that confirms the
 	// restore of this install.
-	ConfirmRelease string `json:"confirmRelease"`
+	// It is empty when the restore replaces nothing and needs no value.
+	ConfirmRelease string `json:"confirmRelease,omitempty"`
 }
 
 // previewRestore reads the backup of a restore and prints what restore
 // --apply would do. It changes nothing.
 func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
-	confirmation, err := k.confirmation(cmd.Context())
-	if err != nil {
-		return err
+	confirmation, addsOnly := "", o.onlyMissing
+	if !addsOnly {
+		var err error
+		confirmation, err = k.confirmation(cmd.Context())
+		addsOnly = o.secretsOnly && !o.force && errors.Is(err, ErrNamespaceMissing)
+		if err != nil && !addsOnly {
+			return err
+		}
 	}
 	preview := restorePreview{Context: k.context, ConfirmRelease: confirmation, Release: k.release, Namespace: k.namespace, From: o.from, Stamp: o.stamp, SecretsOnly: o.secretsOnly}
 	text := fmt.Sprintf("dry run: would restore release %s in namespace %s from the in-cluster backup %s\n", k.release, k.namespace, o.stamp)
+	unproved := ""
 	if o.from != "" {
+		var secrets []savedSecret
 		manifest, err := checkBackupFiles(k, o)
 		if err != nil {
 			return err
@@ -778,7 +796,7 @@ func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
 		preview.Backup = &manifest
 		if o.secretsKey == "" {
 			_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: the private key is not checked: add --secrets-key")
-		} else if _, err := decryptSecrets(cmd.Context(), filepath.Join(o.from, secretsFile), o.secretsKey); err != nil {
+		} else if secrets, err = decryptSecrets(cmd.Context(), filepath.Join(o.from, secretsFile), o.secretsKey); err != nil {
 			return err
 		}
 		preview.SecretsKeyChecked = o.secretsKey != ""
@@ -786,8 +804,22 @@ func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
 		if o.secretsOnly {
 			what = "the key Secrets"
 		}
+		if o.onlyMissing {
+			what = "the key Secrets and keys that the cluster lacks"
+			if unproved, err = previewMissingSecrets(cmd.Context(), k, manifest, secrets); err != nil {
+				return err
+			}
+			addsOnly = unproved == ""
+		}
 		text = fmt.Sprintf("dry run: would restore %s of release %s in namespace %s from %s (revision %d, chart %s)\n",
 			what, k.release, k.namespace, o.from, manifest.Revision, manifest.ChartVersion)
+		if unproved != "" {
+			if preview.ConfirmRelease, err = k.confirmation(cmd.Context()); err != nil {
+				return err
+			}
+			text += unproved + "\n"
+			preview.Warning = unproved
+		}
 	}
 	keepData, prior, err := planRepeat(cmd.Context(), k, o)
 	if err != nil {
@@ -811,8 +843,23 @@ func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
 		if _, err := io.WriteString(w, text); err != nil {
 			return err
 		}
+		if addsOnly {
+			_, err := fmt.Fprintln(w, "It replaces nothing. To make the change, run the same command with --yes --apply")
+			return err
+		}
 		return k.printConfirmation(cmd.Context(), w)
 	})
+}
+
+// previewMissingSecrets returns why a restore of only the missing Secrets needs
+// a confirmation, or "".
+func previewMissingSecrets(ctx context.Context, k *kube, manifest backupManifest, secrets []savedSecret) (string, error) {
+	secrets, err := keepNewerSecrets(ctx, k, secrets)
+	if err != nil {
+		return "", err
+	}
+	plan, err := planMissingSecrets(ctx, k, manifest, secrets)
+	return plan.unproved, err
 }
 
 // previewRestoreTarget names the databases that a restore would replace, and

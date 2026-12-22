@@ -726,6 +726,86 @@ func (c secretChange) newEncryptionKeys() []string {
 	return slices.DeleteFunc(sortedKeys(c.added), func(key string) bool { return !slices.Contains(encryptionKeys, key) })
 }
 
+// checkLostKeys refuses to make new values of encryption keys that the
+// installed release already uses: the Secret or the key was deleted, and new
+// values cannot read the stored credentials. It accepts a key that the
+// manifest of the installed release does not name, because this chart is the
+// first that reads it, and every key when replaceInstallation names the
+// release. It reports whether the release is installed.
+func checkLostKeys(ctx context.Context, k *kube, changes []secretChange, replaceInstallation string) (bool, error) {
+	var missing []string
+	for _, change := range changes {
+		missing = append(missing, change.newEncryptionKeys()...)
+	}
+	if len(missing) == 0 {
+		return false, nil
+	}
+	installed, lost, err := lostKeys(ctx, k, missing)
+	if err != nil || len(lost) == 0 || replaceInstallation == k.release {
+		return installed, err
+	}
+	return true, lostKeysError(k, lost)
+}
+
+// lostKeys returns the keys of missing that the manifest of the installed
+// release names, and whether the release is installed.
+func lostKeys(ctx context.Context, k *kube, missing []string) (bool, []string, error) {
+	manifest, err := k.helm(ctx, "get", "manifest", k.release)
+	if err != nil && strings.Contains(err.Error(), "release: not found") {
+		return false, nil, nil
+	}
+	if err != nil {
+		return false, nil, fmt.Errorf("read the manifest of release %s, to find out if it already uses the encryption keys: %w", k.release, unreachable(err))
+	}
+	lost := slices.DeleteFunc(slices.Clone(missing), func(key string) bool { return !strings.Contains(string(manifest), key) })
+	return len(strings.TrimSpace(string(manifest))) > 0, lost, nil
+}
+
+// lostKeysFix is the fix of a check that finds lost encryption keys.
+const lostKeysFix = "put the keys back from a backup: nullify selfhosted restore --from <backup> --secrets-key <key> --secrets-only --only-missing --apply. " +
+	"Do not restart Pods until then: the Pods that run still have the old keys"
+
+// refuseLostKeys refuses to stop the Pods of an installed release that lost
+// encryption keys: the Pods that run hold the last copy of them.
+func refuseLostKeys(ctx context.Context, k *kube, values *chartValues) error {
+	for _, plan := range secretPlans(values, k.release, k.namespace) {
+		if !plan.owned || len(plan.encryptionKeysMissing(nil)) == 0 {
+			continue
+		}
+		_, data, _, err := readSecret(ctx, k, plan.name)
+		if err != nil {
+			return err
+		}
+		missing := plan.encryptionKeysMissing(data)
+		if len(missing) == 0 {
+			continue
+		}
+		_, lost, err := lostKeys(ctx, k, missing)
+		if err != nil {
+			return err
+		}
+		if len(lost) > 0 {
+			return fmt.Errorf("%w. No Pod was stopped", lostKeysError(k, lost))
+		}
+	}
+	return nil
+}
+
+// encryptionKeysMissing returns the encryption keys of the Secret that data
+// lacks.
+func (p secretPlan) encryptionKeysMissing(data map[string][]byte) []string {
+	return slices.DeleteFunc(p.keys(), func(key string) bool {
+		return !slices.Contains(encryptionKeys, key) || len(data[key]) > 0
+	})
+}
+
+func lostKeysError(k *kube, lost []string) error {
+	return fmt.Errorf("%w: Secret %s of the installed release %s lacks %s. New keys cannot read the credentials that the release stored, so none were made. Fix: %s. "+
+		"Without a backup, ask Nullify support before you restart a Pod. Only when the release never had this Secret, because helm ran before secrets init, "+
+		"run nullify selfhosted secrets init --replace-installation %s --apply",
+		ErrKeysLost, name(k.release, "generated"), k.release, strings.Join(lost, ", "), lostKeysFix, k.release)
+}
+
 // planSecretsInit reads the Secrets of the release and returns the changes
 // that secrets init makes to the owned Secrets, and the problems of every
 // Secret that secrets init cannot fix. A Secret of the values in pending is
@@ -772,14 +852,28 @@ func planSecretsInit(ctx context.Context, k *kube, values *chartValues, pending 
 // the keys an owned Secret lacks and keeps every key that exists. It checks
 // the Secrets that the values name and fails when one lacks a key.
 func initSecrets(ctx context.Context, k *kube, values *chartValues) error {
-	return initSecretsChecked(ctx, k, values, nil)
+	return initSecretsChecked(ctx, k, values, keyGuard{})
+}
+
+// keyGuard decides whether secrets init may make new encryption keys.
+type keyGuard struct {
+	// newKeys accepts new keys for a release that is not installed. Nil
+	// accepts them.
+	newKeys func(context.Context) error
+	// replaceInstallation is --replace-installation. The name of the release
+	// accepts new keys for an installed release that has lost its keys.
+	replaceInstallation string
 }
 
 // initSecretsChecked is initSecrets for a release that may not be installed.
 // It changes the install keys Secret last, and makes new encryption keys only
-// when newKeys accepts them. newKeys may be nil.
-func initSecretsChecked(ctx context.Context, k *kube, values *chartValues, newKeys func(context.Context) error) error {
+// when guard accepts them.
+func initSecretsChecked(ctx context.Context, k *kube, values *chartValues, guard keyGuard) error {
 	changes, incomplete, err := planSecretsInit(ctx, k, values, nil)
+	if err != nil {
+		return err
+	}
+	installed, err := checkLostKeys(ctx, k, changes, guard.replaceInstallation)
 	if err != nil {
 		return err
 	}
@@ -789,8 +883,8 @@ func initSecretsChecked(ctx context.Context, k *kube, values *chartValues, newKe
 	changes = append(slices.DeleteFunc(slices.Clone(changes), isKeys), slices.DeleteFunc(changes, func(change secretChange) bool { return !isKeys(change) })...)
 
 	for _, change := range changes {
-		if newKeys != nil && isKeys(change) && len(change.newEncryptionKeys()) > 0 {
-			if err := newKeys(ctx); err != nil {
+		if guard.newKeys != nil && !installed && isKeys(change) && len(change.newEncryptionKeys()) > 0 {
+			if err := guard.newKeys(ctx); err != nil {
 				return err
 			}
 		}
@@ -942,18 +1036,36 @@ func checkSecretPlans(ctx context.Context, k *kube, values *chartValues, r *repo
 		case err != nil:
 			r.fail(check, err.Error())
 		case !found && plan.owned:
-			r.add(checkResult{check: check, status: statusFail, detail: "Secret " + plan.name + " does not exist", fix: secretsInitFix})
+			r.add(checkResult{check: check, status: statusFail, detail: "Secret " + plan.name + " does not exist", fix: secretsFix(ctx, k, plan, nil)})
 		case !found:
 		case len(plan.problems(data)) > 0:
-			fix := secretsInitFix
-			if !plan.owned {
-				fix = "add the keys to Secret " + plan.name
+			fix := "add the keys to Secret " + plan.name
+			if plan.owned {
+				fix = secretsFix(ctx, k, plan, data)
 			}
 			r.add(checkResult{check: check, status: statusFail, detail: "Secret " + plan.name + ": " + strings.Join(plan.problems(data), "; "), fix: fix})
 		default:
 			r.pass(check, fmt.Sprintf("Secret %s has the keys that the release needs", plan.name))
 		}
 	}
+}
+
+// secretsFix returns the fix of an owned Secret that has only data: secrets
+// init, or a restore when the installed release already uses an encryption
+// key that the Secret lacks.
+func secretsFix(ctx context.Context, k *kube, plan secretPlan, data map[string][]byte) string {
+	missing := plan.encryptionKeysMissing(data)
+	if len(missing) == 0 {
+		return secretsInitFix
+	}
+	_, lost, err := lostKeys(ctx, k, missing)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("make no new keys yet: %v. Run the check again when the cluster answers", err)
+	case len(lost) > 0:
+		return lostKeysFix
+	}
+	return secretsInitFix
 }
 
 // releaseValues reads the values of the installed release, or of the install
@@ -995,7 +1107,7 @@ func secretsCommand(s *settings) *cobra.Command {
 			"With --apply and an external PostgreSQL, secrets init first asks the databases from a temporary Pod whether\n" +
 			"another installation has data there, and then makes no keys: new keys cannot read the credentials in that\n" +
 			"data. The Pod needs the database Secret and the image pull Secret (nullify selfhosted license pull-secret),\n" +
-			"so make those first.",
+			"so make those first. It also makes no new encryption keys for an installed release that lost them.",
 		Example: "  nullify selfhosted secrets init -f values.yaml\n" +
 			"  nullify selfhosted secrets init -f values.yaml --apply\n" +
 			"  nullify selfhosted secrets init -f values.yaml --license nullify-license.json --install-key-file install-key.pem --apply",
@@ -1035,7 +1147,7 @@ func secretsCommand(s *settings) *cobra.Command {
 				if identity.ID != "" {
 					_, _ = fmt.Fprintf(k.stdout, "dry run: would write install id %s and its install key to Secret %s, unless it holds them\n", identity.ID, generated)
 				}
-				return previewSecretsInit(cmd, k, values)
+				return previewSecretsInit(cmd, k, values, replaceInstallation)
 			}
 			if err := ensureNamespace(ctx, k); err != nil {
 				return err
@@ -1045,12 +1157,12 @@ func secretsCommand(s *settings) *cobra.Command {
 					return err
 				}
 			}
-			return initSecretsChecked(ctx, k, values, func(ctx context.Context) error {
+			return initSecretsChecked(ctx, k, values, keyGuard{replaceInstallation: replaceInstallation, newKeys: func(ctx context.Context) error {
 				return s.checkNewKeys(ctx, k, values, replaceInstallation)
-			})
+			}})
 		},
 	}
-	initCmd.Flags().StringVar(&replaceInstallation, "replace-installation", "", replaceInstallationUsage)
+	initCmd.Flags().StringVar(&replaceInstallation, "replace-installation", "", replaceInstallationUsage+"; the release name accepts new keys for an installed release that never had them")
 	initCmd.Flags().BoolVar(&apply, "apply", false, "make the Secrets (default: preview only)")
 	initCmd.Flags().StringVar(&installKeyFile, "install-key-file", "", "PKCS #8 PEM install key that Nullify made for an air-gapped licence; needs --license")
 	cmd.AddCommand(initCmd)
@@ -1165,7 +1277,7 @@ type SecretsInitPlan struct {
 
 // previewSecretsInit prints the Secrets that secrets init --apply would make
 // or change, and fails when secrets init would refuse. It changes nothing.
-func previewSecretsInit(cmd *cobra.Command, k *kube, values *chartValues) error {
+func previewSecretsInit(cmd *cobra.Command, k *kube, values *chartValues, replaceInstallation string) error {
 	ctx := cmd.Context()
 	plan := SecretsInitPlan{Namespace: k.namespace, Secrets: []string{}}
 	exists, err := namespaceExists(ctx, k, k.namespace)
@@ -1176,7 +1288,7 @@ func previewSecretsInit(cmd *cobra.Command, k *kube, values *chartValues) error 
 		plan.CreateNamespace = true
 		_, _ = fmt.Fprintf(k.stdout, "dry run: would create namespace %s\n", k.namespace)
 	}
-	names, _, err := printSecretsPlan(ctx, k, values, nil)
+	names, _, err := printSecretsPlan(ctx, k, values, nil, replaceInstallation)
 	plan.Secrets = append(plan.Secrets, names...)
 	setData(k.stdout, plan)
 	if err != nil {
