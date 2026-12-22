@@ -46,18 +46,25 @@ func LoadHosts() (Hosts, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return Hosts{}, nil
 	}
+	if errors.Is(err, statefile.ErrTooLarge) || errors.Is(err, statefile.ErrNotRegular) {
+		return nil, damagedHosts(err)
+	}
 	if err != nil {
 		return nil, err
 	}
 
 	var hosts Hosts
 	if err := json.Unmarshal(data, &hosts); err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
+		return nil, damagedHosts(fmt.Errorf("read %s: %w", path, err))
 	}
 	if hosts == nil {
 		hosts = Hosts{}
 	}
 	return hosts, nil
+}
+
+func damagedHosts(err error) error {
+	return fmt.Errorf("%w - remove the file and log in again with 'nullify auth login'", err)
 }
 
 func saveHosts(hosts Hosts) error {

@@ -1011,6 +1011,7 @@ The CLI stores configuration in `~/.nullify/`. Limits apply to each encoded file
 | `config.json` | The active instance, interactive backend and optional adapter argv | 4 MiB |
 | `credentials.json` | Login tokens shared by instances that use the same login host | 4 MiB |
 | `hosts.json` | Each instance's login host and selected organization | 4 MiB |
+| `remote-hosts.json` | Your remote machines, registered with `nullify hosts add` | 1 MiB |
 | `workflows.json` | Personal subagent roles and ordered workflows | 64 KiB |
 | `tui.json` | Theme and status line preferences | 1 MiB |
 | `settings.json` | Permission rules and user hooks | 1 MiB |

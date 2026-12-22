@@ -13,7 +13,7 @@ func newHostsCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "hosts",
 		Short: "Manage remote dev machines for Nullify agent sessions",
-		Long:  "Register customer SSH dev servers in ~/.nullify/hosts.json, check their readiness, and bootstrap the Nullify daemon.",
+		Long:  "Register your own SSH dev machines in ~/.nullify/remote-hosts.json, check their readiness, and bootstrap the Nullify daemon.",
 	}
 
 	var (
@@ -172,7 +172,7 @@ func newHostsCmd() *cobra.Command {
 
 	removeCmd := &cobra.Command{
 		Use:   "remove <name>",
-		Short: "Remove a remote host from ~/.nullify/hosts.json",
+		Short: "Remove a remote host from ~/.nullify/remote-hosts.json",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			store, err := remotehosts.DefaultStore()

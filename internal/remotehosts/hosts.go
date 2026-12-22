@@ -1,4 +1,4 @@
-// Package remotehosts manages the registry of customer dev servers in ~/.nullify/hosts.json.
+// Package remotehosts manages the registry of customer dev servers in ~/.nullify/remote-hosts.json.
 package remotehosts
 
 import (
@@ -110,16 +110,16 @@ type Store struct {
 	path string
 }
 
-// DefaultPath returns ~/.nullify/hosts.json.
+// DefaultPath returns ~/.nullify/remote-hosts.json.
 func DefaultPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("resolve home directory: %w", err)
 	}
-	return filepath.Join(home, ".nullify", "hosts.json"), nil
+	return filepath.Join(home, ".nullify", "remote-hosts.json"), nil
 }
 
-// DefaultStore returns a Store backed by ~/.nullify/hosts.json.
+// DefaultStore returns a Store backed by ~/.nullify/remote-hosts.json.
 func DefaultStore() (*Store, error) {
 	path, err := DefaultPath()
 	if err != nil {
