@@ -282,7 +282,7 @@ func (item *integrationItem) prepare(ctx context.Context, k *kube, e integration
 	}
 	item.stored, item.liveID = data, firstNonEmpty(e.value(item.spec.clientIDPath()), string(data["client-id"]))
 	if o.existing, o.rotated, err = unusedKeys(item.spec, data); err != nil {
-		return fmt.Errorf("Secret %s: %w", item.secret, err)
+		return fmt.Errorf("read Secret %s: %w", item.secret, err)
 	}
 	takeStoredAnswers(item.spec, e, o)
 	if item.plan, err = item.spec.plan(e, o); err != nil {
