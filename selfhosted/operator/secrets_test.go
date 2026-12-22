@@ -387,7 +387,7 @@ func TestNeedsPatch(t *testing.T) {
 
 func TestInitSecretsCheckedMakesTheInstallKeysLast(t *testing.T) {
 	refused := fmt.Errorf("%w: data of install-b", ErrOtherInstallation)
-	existingKeys := response{match: "kubectl*get secret nullify-generated*", out: `{"metadata":{"name":"nullify-generated"},"data":{"install-id":"aW5zdGFsbC1h"}}`}
+	onlyID := response{match: "kubectl*get secret nullify-generated*", out: `{"metadata":{"name":"nullify-generated"},"data":{"install-id":"aW5zdGFsbC1h"}}`}
 	tests := []struct {
 		name        string
 		responses   []response
@@ -399,7 +399,7 @@ func TestInitSecretsCheckedMakesTheInstallKeysLast(t *testing.T) {
 			wantCreated: []string{"created Secret nullify-minio"}},
 		{name: "an accepted check makes the install keys last",
 			wantCreated: []string{"created Secret nullify-minio", "created Secret nullify-generated"}},
-		{name: "install keys that exist need no check", responses: []response{existingKeys}, check: refused,
+		{name: "a Secret with only the install id of a license request needs the check", responses: []response{onlyID}, check: refused, wantErr: ErrOtherInstallation,
 			wantCreated: []string{"created Secret nullify-minio"}},
 	}
 	values, err := decodeValues(mustMap(t, `{"postgresql":{"mode":"external"},"objectStore":{"mode":"internal"},"observability":{"mode":"otlp"}}`))

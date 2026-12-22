@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -343,6 +344,126 @@ func TestCheckBackupTracksLicense(t *testing.T) {
 			err := checkBackupTracksLicense(t.Context(), k, values, dir, tt.databases)
 
 			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+}
+
+// TestNewKeysRefuseTheDatabasesOfAnotherInstallation runs the commands that
+// make the install keys on external databases with the data of another
+// installation, before and after license request made the install id.
+func TestNewKeysRefuseTheDatabasesOfAnotherInstallation(t *testing.T) {
+	onlyID := `{"metadata":{"name":"nullify-generated"},"data":{"install-id":"aW5zdGFsbC1h"}}`
+	secretsInit := []string{"--kube-context", "prod", "secrets", "init", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml"}
+	install := []string{"--kube-context", "prod", "install", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml", "--skip-preflight"}
+	replace := []string{"--replace-installation", "install-b"}
+	tests := []struct {
+		name    string
+		keys    string
+		args    []string
+		wantErr error
+		writes  bool
+	}{
+		{name: "secrets init: no install keys Secret", args: secretsInit, wantErr: ErrOtherInstallation},
+		{name: "secrets init: a Secret with only the install id", keys: onlyID, args: secretsInit, wantErr: ErrOtherInstallation},
+		{name: "secrets init: --replace-installation accepts it", keys: onlyID, args: slices.Concat(secretsInit, replace), writes: true},
+		{name: "install: no install keys Secret", args: install, wantErr: ErrOtherInstallation},
+		{name: "install: a Secret with only the install id", keys: onlyID, args: install, wantErr: ErrOtherInstallation},
+		{name: "install: --replace-installation goes on to helm install", keys: onlyID, args: slices.Concat(install, replace), wantErr: ErrCommand, writes: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			calls := fakeToolsWithInput(t, []response{
+				{match: "helm*list*", out: "[]"},
+				{match: "helm*get manifest*", exit: 1, stderr: "Error: release: not found"},
+				{match: "helm*--dry-run=client*", out: plannedRestore},
+				{match: "helm*install nullify*", exit: 1, stderr: "the test stops here"},
+				{match: "kubectl*get secret nullify-generated*", out: tt.keys},
+				{match: "kubectl*exec * --dbname=postgres", out: "", next: "nullify\n"},
+				{match: "kubectl*exec * --dbname=nullify", out: "312\ninstall-b\n"},
+			})
+			root, _ := commandRoot(t, tt.args...)
+
+			err := root.Execute()
+
+			require.ErrorIs(t, err, tt.wantErr)
+			input, _ := os.ReadFile(filepath.Join(filepath.Dir(calls), "stdin.all"))
+			written := string(input) + strings.Join(loggedCalls(t, calls), "\n")
+			require.Equal(t, tt.writes, regexp.MustCompile("integrations-encryption-key|patch secret nullify-generated").MatchString(written))
+		})
+	}
+}
+
+// TestDoctorFixChecksTheDatabasesBeforeNewKeys proves that doctor --fix --apply
+// makes no install keys over the data of another installation.
+func TestDoctorFixChecksTheDatabasesBeforeNewKeys(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		wantErr error
+		writes  bool
+	}{
+		{name: "the data of another installation", content: "312\ninstall-b\n", wantErr: ErrOtherInstallation},
+		{name: "empty databases", content: "0\n", writes: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			calls := fakeToolsWithInput(t, []response{
+				{match: "helm*list*", out: "[]"},
+				{match: "helm*get manifest*", exit: 1, stderr: "Error: release: not found"},
+				{match: "helm*--dry-run=client*", out: plannedRestore},
+				{match: "kubectl*exec * --dbname=postgres", out: "", next: "nullify\n"},
+				{match: "kubectl*exec * --dbname=nullify", out: tt.content},
+			})
+			k := testKube()
+			s := &settings{chart: "/chart", values: []string{"/tmp/values.yaml"}}
+			options, err := s.releaseOptions(nil, releaseOptions{}, nil)
+			require.NoError(t, err)
+			values, err := plannedRelease(t.Context(), k, options, false)
+			require.NoError(t, err)
+			r := &report{table: true}
+			checkSecretPlans(t.Context(), k, values, r)
+
+			_, err = s.doctorFixes(t.Context(), k, values, r, true)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			input, _ := os.ReadFile(filepath.Join(filepath.Dir(calls), "stdin.all"))
+			require.Equal(t, tt.writes, strings.Contains(string(input), "integrations-encryption-key"))
+		})
+	}
+}
+
+// TestPodReferencesNameTheCommandOfEachSecret proves that the first secrets init
+// on an external PostgreSQL says how to make the image pull Secret and the
+// Secret with the role passwords.
+func TestPodReferencesNameTheCommandOfEachSecret(t *testing.T) {
+	tests := []struct {
+		name   string
+		values string
+		want   string
+	}{
+		{name: "the pull credential of the licence", values: `{"advanced":{"images":{"pullCredentials":{"enabled":true,"tokenServiceURL":"https://token.example.com"}}}}`,
+			want: "nullify selfhosted license pull-secret --license-file nullify-license.json --token-service-url https://token.example.com --secret nullify-registry --apply"},
+		{name: "a registry of the customer", values: `{"advanced":{"images":{"pullSecrets":[{"name":"nullify-registry"}]}}}`,
+			want: "kubectl --context prod --namespace nullify create secret docker-registry nullify-registry"},
+		{name: "a Secret that the values do not name", values: `{}`, want: "needs secret/nullify-registry"},
+		{name: "the role passwords of the databases", values: `{}`,
+			want: ". Make Secret db-passwords with kubectl --context prod --namespace nullify create secret generic db-passwords --from-file=app-password=<(printf %s \"$(cat <file with the value>)\") --from-file=owner-password=<(printf %s \"$(cat <file with the value>)\") (in bash or zsh"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, nil)
+			values, err := decodeValues(mustMap(t, tt.values))
+			require.NoError(t, err)
+			pod := mustMap(t, `{"spec":{"imagePullSecrets":[{"name":"nullify-registry"}],
+				"volumes":[{"name":"postgres-passwords","secret":{"secretName":"db-passwords","items":[{"key":"app-password","path":"nullify_app"}]}}],
+				"containers":[{"env":[{"name":"PGPASSWORD","valueFrom":{"secretKeyRef":{"name":"db-passwords","key":"owner-password"}}}]}]}}`)
+
+			err = checkPodReferences(t.Context(), testKube(), values, pod, nil)
+
+			require.ErrorIs(t, err, ErrReleaseMissing)
+			require.ErrorContains(t, err, tt.want)
 		})
 	}
 }

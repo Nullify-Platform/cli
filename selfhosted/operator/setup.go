@@ -1121,9 +1121,7 @@ func (r *setupRun) preflight(ctx context.Context) error {
 // of another installation.
 func (r *setupRun) checkDatabases(ctx context.Context) error {
 	o := r.options
-	args := append([]string{"upgrade", "--install", r.k.release, o.chart.ref}, o.chart.versionArgs()...)
-	args = append(args, o.helmValues()...)
-	return checkInstallDatabases(ctx, r.k, r.values, args, r.bootstrap, r.replaceInstallation)
+	return checkInstallDatabases(ctx, r.k, r.values, o.installArgs(r.k.release), r.bootstrap, r.replaceInstallation)
 }
 
 // install installs the release and shows the rollout while helm waits.
@@ -1132,9 +1130,7 @@ func (r *setupRun) install(ctx context.Context) error {
 	if err := checkHelmNotPending(ctx, k); err != nil {
 		return err
 	}
-	args := append([]string{"upgrade", "--install", k.release, o.chart.ref}, o.chart.versionArgs()...)
-	args = append(args, chartDescriptionArgs(o.chart)...)
-	args = append(args, o.helmValues()...)
+	args := o.installArgs(k.release)
 	if r.bootstrap != nil {
 		bootstrapArgs, err := r.bootstrap.create(ctx, k)
 		if err != nil {

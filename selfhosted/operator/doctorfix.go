@@ -72,7 +72,9 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 	}
 	if initNeeded && values != nil {
 		add(DoctorFix{Name: "secrets-init", Safe: true, Detail: "add the missing install keys and generated Secrets; existing values do not change",
-			Command: secretsInitFix}, func(ctx context.Context) error { return initSecrets(ctx, k, values) })
+			Command: secretsInitFix}, func(ctx context.Context) error {
+			return initSecretsChecked(ctx, k, values, func(ctx context.Context) error { return s.checkNewKeys(ctx, k, values, "") })
+		})
 	}
 	if usersMissing && values != nil {
 		add(DoctorFix{Name: "object-store-users", Safe: true, Detail: "run the bucket Job again, which makes the object store users and fills Secret " + values.facts.Blob.UsersSecret,

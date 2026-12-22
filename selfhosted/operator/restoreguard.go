@@ -446,7 +446,7 @@ func restoreCheckPod(ctx context.Context, k *kube, values *chartValues, installe
 	if err := ensureNamespace(ctx, k); err != nil {
 		return nil, nil, err
 	}
-	if err := checkPodReferences(ctx, k, pod, objects); err != nil {
+	if err := checkPodReferences(ctx, k, values, pod, objects); err != nil {
 		return nil, nil, err
 	}
 	remove, err := createHookObjects(ctx, k, objects)
@@ -499,7 +499,7 @@ func addSavedSecrets(pod map[string]any, objects map[string]map[string]any, secr
 
 // checkPodReferences refuses when neither the cluster nor objects hold
 // something that the Pod needs to start.
-func checkPodReferences(ctx context.Context, k *kube, pod map[string]any, objects map[string]map[string]any) error {
+func checkPodReferences(ctx context.Context, k *kube, values *chartValues, pod map[string]any, objects map[string]map[string]any) error {
 	spec, _ := pod["spec"].(map[string]any)
 	missing, err := missingReferences(ctx, k, spec, objects)
 	if err != nil {
@@ -508,8 +508,88 @@ func checkPodReferences(ctx context.Context, k *kube, pod map[string]any, object
 	if len(missing) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%w: the Pod that asks the databases needs %s, which is neither in the backup nor in namespace %s. Create it as for the first install, then run the same command again",
-		ErrReleaseMissing, strings.Join(missing, ", "), k.namespace)
+	return fmt.Errorf("%w: the Pod that asks the databases needs %s, which is neither in the backup nor in namespace %s. Create it as for the first install, then run the same command again%s",
+		ErrReleaseMissing, strings.Join(missing, ", "), k.namespace, pullSecretStep(k, values, missing)+podSecretSteps(k, values, spec, missing))
+}
+
+// pullSecretStep tells how to make the image pull Secret when it is one of
+// missing, because the first secrets init on an external PostgreSQL needs it.
+func pullSecretStep(k *kube, values *chartValues, missing []string) string {
+	credentials := values.Advanced.Images.PullCredentials
+	managed := firstNonEmpty(credentials.SecretName, name(k.release, "registry"))
+	if credentials.Enabled && slices.Contains(missing, "secret/"+managed) {
+		return fmt.Sprintf(". Make Secret %s with nullify selfhosted license pull-secret --license-file %s --token-service-url %s --secret %s --apply",
+			managed, LicenseFileName, firstNonEmpty(credentials.TokenServiceURL, "<url>"), managed)
+	}
+	for _, secret := range values.Advanced.Images.PullSecrets {
+		if slices.Contains(missing, "secret/"+secret.Name) {
+			return fmt.Sprintf(". Make Secret %s with %s", secret.Name,
+				k.kubectlHint("create secret docker-registry "+secret.Name+" --docker-server <registry> --docker-username <user> --docker-password <password>"))
+		}
+	}
+	return ""
+}
+
+// podSecretSteps tells how to make each Secret of missing that the Pod reads
+// keys of, such as the role passwords of an external PostgreSQL. It leaves out
+// the Secrets that secrets init makes.
+func podSecretSteps(k *kube, values *chartValues, spec map[string]any, missing []string) string {
+	owned := map[string]bool{}
+	for _, plan := range secretPlans(values, k.release, k.namespace) {
+		owned[plan.name] = plan.owned
+	}
+
+	var steps strings.Builder
+	for _, ref := range missing {
+		kind, secret, _ := strings.Cut(ref, "/")
+		keys := podSecretKeys(spec, secret)
+		if kind != "secret" || owned[secret] || len(keys) == 0 {
+			continue
+		}
+		command := "create secret generic " + secret
+		for _, key := range keys {
+			command += fmt.Sprintf(` --from-file=%s=<(printf %%s "$(cat <file with the value>)")`, key)
+		}
+		_, _ = fmt.Fprintf(&steps, ". Make Secret %s with %s (in bash or zsh, so that the newline at the end of a file does not become part of the value)", secret, k.kubectlHint(command))
+	}
+	return steps.String()
+}
+
+// podSecretKeys returns the keys of a Secret that a Pod mounts by name or reads
+// into its environment.
+func podSecretKeys(spec map[string]any, secret string) []string {
+	var keys []string
+	add := func(source any, field string, items ...any) {
+		ref, _ := source.(map[string]any)
+		if ref[field] != secret {
+			return
+		}
+		for _, item := range append(items, anyList(ref["items"])...) {
+			entry, _ := item.(map[string]any)
+			if key, _ := entry["key"].(string); key != "" {
+				keys = append(keys, key)
+			}
+		}
+	}
+	for _, volume := range anyList(spec["volumes"]) {
+		v, _ := volume.(map[string]any)
+		add(v["secret"], "secretName")
+		projected, _ := v["projected"].(map[string]any)
+		for _, source := range anyList(projected["sources"]) {
+			s, _ := source.(map[string]any)
+			add(s["secret"], "name")
+		}
+	}
+	for _, item := range anyList(spec["containers"]) {
+		container, _ := item.(map[string]any)
+		for _, variable := range anyList(container["env"]) {
+			v, _ := variable.(map[string]any)
+			from, _ := v["valueFrom"].(map[string]any)
+			add(from["secretKeyRef"], "name", from["secretKeyRef"])
+		}
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys)
 }
 
 // postgresArchive returns the path of the PostgreSQL archive of the release,

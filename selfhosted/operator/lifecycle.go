@@ -209,9 +209,7 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 			return fmt.Errorf("%w%s", err, retryHint)
 		}
 	}
-	args := append([]string{"upgrade", "--install", k.release, o.chart.ref}, o.chart.versionArgs()...)
-	args = append(args, chartDescriptionArgs(o.chart)...)
-	args = append(args, o.helmValues()...)
+	args := o.installArgs(k.release)
 	newKeys := func(ctx context.Context) error {
 		return checkInstallDatabases(ctx, k, values, args, nil, o.replaceInstallation)
 	}
@@ -346,6 +344,13 @@ func previewInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions,
 func wizardRetryHint(output string) string {
 	return fmt.Sprintf(". The wizard wrote %s: to ask again, run the same command with --force (Secrets that exist are kept); "+
 		"to keep the file, edit it, create the Secrets it names and run nullify selfhosted install -f %s --apply", output, output)
+}
+
+// installArgs are the helm arguments that install the release.
+func (o releaseOptions) installArgs(release string) []string {
+	args := append([]string{"upgrade", "--install", release, o.chart.ref}, o.chart.versionArgs()...)
+	args = append(args, chartDescriptionArgs(o.chart)...)
+	return append(args, o.helmValues()...)
 }
 
 // upgradeArgs are the arguments of helm upgrade. Without values files the

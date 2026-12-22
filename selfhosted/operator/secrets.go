@@ -115,6 +115,16 @@ func (p secretPlan) problems(data map[string][]byte) []string {
 	return problems
 }
 
+// encryptionKeys are the keys of the install keys Secret that encrypt stored
+// data. New values of them cannot read the data that the old ones wrote.
+var encryptionKeys = []string{
+	"integrations-encryption-key",
+	"package-registry-encryption-key",
+	"cloud-connections-encryption-key",
+	"threat-destinations-encryption-key",
+	"wrapping-key-k1",
+}
+
 // workerKeys are the keys of the generated Secret that only the pipeline
 // worker reads: they derive the tokens of the sandbox guests and sign the
 // task tokens.
@@ -711,6 +721,11 @@ func (c secretChange) pending() bool {
 	return !c.found || c.patch
 }
 
+// newEncryptionKeys returns the keys of encryptionKeys that the change makes.
+func (c secretChange) newEncryptionKeys() []string {
+	return slices.DeleteFunc(sortedKeys(c.added), func(key string) bool { return !slices.Contains(encryptionKeys, key) })
+}
+
 // planSecretsInit reads the Secrets of the release and returns the changes
 // that secrets init makes to the owned Secrets, and the problems of every
 // Secret that secrets init cannot fix. A Secret of the values in pending is
@@ -760,9 +775,9 @@ func initSecrets(ctx context.Context, k *kube, values *chartValues) error {
 	return initSecretsChecked(ctx, k, values, nil)
 }
 
-// initSecretsChecked is initSecrets for a new install. It makes the install
-// keys Secret last, and only after newKeys accepts the new keys. newKeys may
-// be nil.
+// initSecretsChecked is initSecrets for a release that may not be installed.
+// It changes the install keys Secret last, and makes new encryption keys only
+// when newKeys accepts them. newKeys may be nil.
 func initSecretsChecked(ctx context.Context, k *kube, values *chartValues, newKeys func(context.Context) error) error {
 	changes, incomplete, err := planSecretsInit(ctx, k, values, nil)
 	if err != nil {
@@ -774,13 +789,13 @@ func initSecretsChecked(ctx context.Context, k *kube, values *chartValues, newKe
 	changes = append(slices.DeleteFunc(slices.Clone(changes), isKeys), slices.DeleteFunc(changes, func(change secretChange) bool { return !isKeys(change) })...)
 
 	for _, change := range changes {
+		if newKeys != nil && isKeys(change) && len(change.newEncryptionKeys()) > 0 {
+			if err := newKeys(ctx); err != nil {
+				return err
+			}
+		}
 		switch {
 		case !change.found:
-			if newKeys != nil && isKeys(change) {
-				if err := newKeys(ctx); err != nil {
-					return err
-				}
-			}
 			if err := createSecret(ctx, k, change.plan, change.added); err != nil {
 				return err
 			}
@@ -962,7 +977,7 @@ func releaseValues(ctx context.Context, k *kube, s *settings, cmd *cobra.Command
 func secretsCommand(s *settings) *cobra.Command {
 	cmd := &cobra.Command{Use: "secrets", Short: "Make the Secrets that the release reads"}
 	var apply bool
-	var installKeyFile string
+	var installKeyFile, replaceInstallation string
 	initCmd := &cobra.Command{
 		Use:   "init",
 		Short: "Make the install keys and the bundled service credentials once; never change a key that exists",
@@ -976,7 +991,11 @@ func secretsCommand(s *settings) *cobra.Command {
 			"change and writes nothing.\n\n" +
 			"For an air-gapped licence whose install key Nullify made, give the key file with --install-key-file and\n" +
 			"the licence with --license: secrets init checks that the licence names that key, and writes the install id\n" +
-			"of the licence and the key into <release>-generated before it makes the other keys.",
+			"of the licence and the key into <release>-generated before it makes the other keys.\n\n" +
+			"With --apply and an external PostgreSQL, secrets init first asks the databases from a temporary Pod whether\n" +
+			"another installation has data there, and then makes no keys: new keys cannot read the credentials in that\n" +
+			"data. The Pod needs the database Secret and the image pull Secret (nullify selfhosted license pull-secret),\n" +
+			"so make those first.",
 		Example: "  nullify selfhosted secrets init -f values.yaml\n" +
 			"  nullify selfhosted secrets init -f values.yaml --apply\n" +
 			"  nullify selfhosted secrets init -f values.yaml --license nullify-license.json --install-key-file install-key.pem --apply",
@@ -1026,13 +1045,29 @@ func secretsCommand(s *settings) *cobra.Command {
 					return err
 				}
 			}
-			return initSecrets(ctx, k, values)
+			return initSecretsChecked(ctx, k, values, func(ctx context.Context) error {
+				return s.checkNewKeys(ctx, k, values, replaceInstallation)
+			})
 		},
 	}
+	initCmd.Flags().StringVar(&replaceInstallation, "replace-installation", "", replaceInstallationUsage)
 	initCmd.Flags().BoolVar(&apply, "apply", false, "make the Secrets (default: preview only)")
 	initCmd.Flags().StringVar(&installKeyFile, "install-key-file", "", "PKCS #8 PEM install key that Nullify made for an air-gapped licence; needs --license")
 	cmd.AddCommand(initCmd)
 	return cmd
+}
+
+// checkNewKeys refuses new encryption keys for a release that is not
+// installed when its external databases hold the data of another installation.
+func (s *settings) checkNewKeys(ctx context.Context, k *kube, values *chartValues, replaceInstallation string) error {
+	if !values.UsesExternalPostgres() {
+		return nil
+	}
+	options, err := s.releaseOptions(nil, releaseOptions{}, nil)
+	if err != nil {
+		return err
+	}
+	return checkInstallDatabases(ctx, k, values, options.installArgs(k.release), nil, replaceInstallation)
 }
 
 // addSecretsInitLicenseValues adds the values that the licence decides to the
