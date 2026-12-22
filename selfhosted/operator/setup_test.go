@@ -354,6 +354,9 @@ func TestEndpoints(t *testing.T) {
 	require.Equal(t, SetupEndpoint{Name: "webhooks", URL: "https://hooks.nullify.example.com", Exposure: exposurePublic,
 		Detail: "only the webhook paths, for the source control service on the internet; every other path is 404"}, list[2])
 	require.Equal(t, exposurePrivate, list[0].Exposure)
+
+	values.Webhooks = "relay"
+	require.Len(t, endpoints(values, &answers{scm: scmGitHub, webhooks: "relay"}), 2, "the chart makes no public ingress for the relay")
 }
 
 func TestConfigPaths(t *testing.T) {

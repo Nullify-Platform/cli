@@ -136,6 +136,9 @@ type answers struct {
 	force         bool
 	keysSecret    string
 	createSecrets bool
+	// kept names the Secrets and ConfigMaps of the answers that an earlier setup
+	// made and that the cluster has: setup asks nothing for them.
+	kept map[string]bool
 
 	platform     string
 	webhooks     string
@@ -994,7 +997,7 @@ func (a *answers) secrets() []secretSpec {
 	if a.referenced != nil {
 		specs = slices.DeleteFunc(specs, func(spec secretSpec) bool { return !a.referenced[spec.name] })
 	}
-	return specs
+	return slices.DeleteFunc(specs, func(spec secretSpec) bool { return a.kept[spec.name] })
 }
 
 // secretQuestions asks for each secret input the Secrets need once.

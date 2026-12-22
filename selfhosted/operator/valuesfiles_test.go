@@ -130,6 +130,42 @@ func TestSetupMakesNoSecretThatTheFilesReplace(t *testing.T) {
 	}
 }
 
+// TestSetupMakesTheSecretOfAChangedAnswer runs setup again after a run that
+// finished the step secrets.
+func TestSetupMakesTheSecretOfAChangedAnswer(t *testing.T) {
+	first := []string{githubAppSecret, dexConnectorSecret, aiSecret, "nullify-temporal-postgres"}
+	var made []response
+	for _, name := range first {
+		made = append(made, response{match: "kubectl*get secret " + name + " *", out: "secret/" + name + "\n"})
+	}
+	tests := []struct {
+		name    string
+		args    []string
+		want    []string
+		creates bool
+	}{
+		{name: "the same answers", want: first},
+		{name: "a password where the first run used IAM", args: []string{"--postgres-auth", "password", "--postgres-provision", "true", "--postgres-owner-password", "owner"}, want: []string{postgresSecretName}, creates: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := setupWithFlags(t, made, append(slices.Clone(eksAnswerFlags), tt.args...)...)
+			r.state = &setupState{Steps: map[string]string{setupStepSecrets: stepDone}}
+
+			_, err := r.answerValues(t.Context(), []string{writeOverlay(t, eksOverlay)})
+			require.NoError(t, err)
+
+			var names []string
+			for _, spec := range r.a.secrets() {
+				names = append(names, spec.name)
+			}
+			require.ElementsMatch(t, tt.want, names)
+			require.Equal(t, tt.creates, r.a.createSecrets)
+			require.Equal(t, tt.creates, !r.state.done(setupStepSecrets))
+		})
+	}
+}
+
 func TestSetupAsksOnlyWhatTheFilesDoNotAnswer(t *testing.T) {
 	overlay := writeOverlay(t, eksOverlay)
 	r := setupWithFlags(t, nil)

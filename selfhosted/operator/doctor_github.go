@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/subtle"
 	"fmt"
+	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -208,6 +210,27 @@ func checkGitHubAppWithOptions(ctx context.Context, k *kube, values *chartValues
 	appHasInstPerms := len(missingPermissionsFor(app.Permissions, githubAppPermissions)) == 0
 	checkGitHubInstallations(ctx, client, api, baseURL, token, appID, app.Slug, ownerID, string(values.GitHub.InstallationID), githubAppPermissions, appHasInstPerms, opts.skipInstallRequired, r)
 	checkGitHubWebhookDeliveries(ctx, client, api, token, secretName, webhooksMode, r)
+}
+
+// warnGitHubWebhook warns when the GitHub App does not send its webhooks to the
+// address that a planned change of the webhook values gives: the release then
+// gets no event. A plan that cannot be read prints nothing: the checks of the
+// upgrade report it.
+func warnGitHubWebhook(ctx context.Context, k *kube, plan *helmPlan, out io.Writer) {
+	values, err := plan.values(k.release)
+	if err != nil || values.Webhooks == "relay" {
+		return
+	}
+
+	found := &report{out: io.Discard}
+	checkGitHubApp(ctx, k, values, found)
+	for _, result := range found.results {
+		if result.status == statusPass || !slices.Contains([]string{githubSecretCheck, githubAppCheck, githubWebhookCheck}, result.check) {
+			continue
+		}
+		_, _ = fmt.Fprintf(out, "Warning: %s: %s. With direct webhooks the release gets events only from a GitHub App that sends them to %s. Fix: %s.\n",
+			result.check, result.detail, expectedGitHubWebhookURL(values), firstNonEmpty(result.fix, "run nullify selfhosted doctor to check it"))
+	}
 }
 
 func dexGitHubConnectorKey(connectors []any, ghes bool) (keyName string, found bool) {

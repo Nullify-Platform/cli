@@ -35,7 +35,7 @@ func TestHookLogs(t *testing.T) {
 		{name: "a connection string, a password and a token", pods: response{out: ended},
 			log: response{match: "kubectl*logs nullify-preflight-x1*", out: "connect postgres://app:example-password@db.example:5432/nullify\nPGPASSWORD=example-password\nALTER ROLE app PASSWORD 'example-password'\n{\"password\":\"example-password\"}\n"},
 			want: "nullify selfhosted: container preflight of Pod nullify-preflight-x1 failed with exit code 2. The end of its log:\n" +
-				"connect postgres://[REDACTED]@db.example:5432/nullify\nPGPASSWORD=[REDACTED]\nALTER ROLE app PASSWORD '[REDACTED]'\n{\"password\":\"[REDACTED]\"}\n"},
+				"connect postgres://%5BREDACTED%5D@db.example:5432/nullify\nPGPASSWORD=[REDACTED]\nALTER ROLE app PASSWORD '[REDACTED]'\n{\"password\":\"[REDACTED]\"}\n"},
 		{name: "a container that passed", pods: response{out: passed}, want: ""},
 		{name: "Pods that cannot be read", pods: response{exit: 1, stderr: "Forbidden"},
 			want: "nullify selfhosted: the Pods of the preflight and migration Jobs cannot be read, so a failure can be missing here: command failed: kubectl get pods: exit 1: Forbidden\n"},
