@@ -30,8 +30,9 @@ type fakeVendor struct {
 }
 
 type vendorAnswer struct {
-	status int
-	body   string
+	status   int
+	body     string
+	location string
 }
 
 func answer(body string) []vendorAnswer { return []vendorAnswer{{status: http.StatusOK, body: body}} }
@@ -49,6 +50,7 @@ func (f *fakeVendor) RoundTrip(r *http.Request) (*http.Response, error) {
 		next = queue[0]
 		f.answers[key] = queue[min(len(queue)-1, 1):]
 	}
+	recorder.Header().Set("Location", next.location)
 	recorder.WriteHeader(next.status)
 	_, _ = recorder.WriteString(next.body)
 	return recorder.Result(), nil
@@ -242,7 +244,7 @@ func TestVendorCallNeedsTLS(t *testing.T) {
 }
 
 func TestVendorCallSendsNoTokenToARedirect(t *testing.T) {
-	fake := &fakeVendor{answers: map[string][]vendorAnswer{"GET vendor.example.com/apps": {{status: http.StatusFound, body: "leaked-answer"}}}}
+	fake := &fakeVendor{answers: map[string][]vendorAnswer{"GET vendor.example.com/apps": {{status: http.StatusFound, body: "leaked-answer", location: "https://vendor.example.com/elsewhere"}}}}
 
 	status, err := vendorCall(t.Context(), &http.Client{Transport: fake}, http.MethodGet, "https://vendor.example.com/apps", map[string]string{"Authorization": "Bearer secret-token"}, nil, nil)
 

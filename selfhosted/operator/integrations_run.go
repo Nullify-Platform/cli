@@ -372,7 +372,9 @@ func unusedKeys(spec integrationSpec, data map[string][]byte, rotate bool) (stor
 	_, replaced := keys[replacedKey]
 	delete(keys, rotatedKey)
 	delete(keys, replacedKey)
-	incomplete := slices.ContainsFunc(spec.inputs, func(in integrationInput) bool { return in.secretKey != "" && !in.optional && len(keys[in.secretKey]) == 0 })
+	incomplete := slices.ContainsFunc(spec.inputs, func(in integrationInput) bool {
+		return in.secretKey != "" && !in.optional && len(keys[in.secretKey]) == 0
+	})
 	if rotated && !rotate && incomplete {
 		return storedKeys{keys: data}, nil
 	}
