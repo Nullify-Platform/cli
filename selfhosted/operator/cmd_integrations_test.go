@@ -90,7 +90,7 @@ func TestIntegrationPlans(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			o := &integrationOptions{adminGroup: tt.adminGroup, adminSubject: tt.adminSubject, apply: tt.apply}
+			o := &integrationOptions{adminGroup: tt.adminGroup, adminSubject: tt.adminSubject, integrationRun: integrationRun{apply: tt.apply}}
 			for flag, value := range tt.answers {
 				*o.answer(flag) = value
 			}
