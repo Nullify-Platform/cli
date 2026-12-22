@@ -104,7 +104,7 @@ func TestHealthAndDoctorSignInAsTheRoles(t *testing.T) {
 			secret, err := json.Marshal(map[string]any{"data": encodeData(map[string][]byte{"app-password": []byte("example-password")})})
 			require.NoError(t, err)
 			calls := fakeTools(t, []response{
-				{match: "kubectl*get deployment nullify-api*", out: apiDeployment},
+				{match: "kubectl*get deployment nullify-api*", out: `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}],"containers":[{"name":"api","image":"api"}]}}}}`},
 				{match: "kubectl*get secret nullify-postgresql*", out: string(secret)},
 			})
 			var values chartValues

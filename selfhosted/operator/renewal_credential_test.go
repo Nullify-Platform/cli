@@ -226,7 +226,7 @@ func TestRegistryStatusSendsALocalLicenceOnlyToItsOwnInstall(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.secret.match = "kubectl*get secret nullify-license*"
-			fakeTools(t, []response{tt.secret})
+			fakeTools(t, []response{tt.secret, {match: "helm*list*", out: installed}, {match: "helm*get values*", out: "{}"}})
 			s := &settings{g: globalOptions{license: tt.license}}
 			claims := LicenseClaims{InstallID: "install-a", Region: "eu"}
 
