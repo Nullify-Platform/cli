@@ -44,7 +44,7 @@ func TestChosenIntegrations(t *testing.T) {
 	}
 }
 
-func TestIntegrationFlag(t *testing.T) {
+func TestFlagOfAnIntegration(t *testing.T) {
 	tests := []struct {
 		app, flag string
 		prefixed  bool
@@ -221,7 +221,7 @@ case "$*" in
 esac
 `
 
-func TestIntegrationsSetup(t *testing.T) {
+func TestSetUpIntegrations(t *testing.T) {
 	t.Setenv("TEST_SLACK_TOKEN", "xoxe-config-token")
 	t.Setenv("TEST_LINEAR_SECRET", "linear-secret")
 	t.Setenv("TEST_LINEAR_SIGNING", "linear-signing")
@@ -283,6 +283,7 @@ func TestIntegrationsSetup(t *testing.T) {
 				{match: "helm*--dry-run=client*", out: strings.Replace(plannedExternal, `"chart":{`, `"chart":{"metadata":{"version":"1.2.0"},`, 1)},
 				{match: "kubectl*version --output=json*", out: `{"serverVersion":{"gitVersion":"v1.32.2"}}`},
 				{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))},
+				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)},
 				{match: "helm*upgrade nullify*--timeout*", exit: tt.upgradeExit},
 			})
 			require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(calls), "after.json"), []byte(tt.after), 0o600))

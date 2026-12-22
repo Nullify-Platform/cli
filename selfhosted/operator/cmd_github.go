@@ -1209,7 +1209,11 @@ func waitForGitHubInstallation(ctx context.Context, client *http.Client, baseURL
 		var installations []githubInstallation
 		status, err := githubGet(waitCtx, client, api+"/app/installations?per_page=100", token, &installations)
 		if err != nil {
-			last = err
+			// The end of the wait can cut a request off: that says nothing
+			// about GitHub.
+			if waitCtx.Err() == nil {
+				last = err
+			}
 			return 0, false, nil
 		}
 		if status != http.StatusOK {

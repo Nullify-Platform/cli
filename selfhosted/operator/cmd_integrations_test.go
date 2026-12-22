@@ -34,7 +34,7 @@ func specNamed(specs []integrationSpec, name string) integrationSpec {
 	return specs[slices.IndexFunc(specs, func(spec integrationSpec) bool { return spec.name == name })]
 }
 
-func TestIntegrationPlans(t *testing.T) {
+func TestPlanOfEachIntegration(t *testing.T) {
 	tests := []struct {
 		name         string
 		spec         integrationSpec
@@ -606,7 +606,7 @@ func oktaJSON(t *testing.T, value any) map[string]any {
 	return out
 }
 
-func TestIntegrationPreview(t *testing.T) {
+func TestPreviewOfAnIntegration(t *testing.T) {
 	route := map[string]any{"exposure.webhooks.host": "hooks.example.com"}
 	tests := []struct {
 		name        string
