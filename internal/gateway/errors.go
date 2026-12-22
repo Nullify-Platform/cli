@@ -17,6 +17,8 @@ var (
 	ErrNoAuthToken = errors.New("resolve nullify auth token")
 	// ErrForbidden indicates that the gateway denied access due to policy or user block (HTTP 403).
 	ErrForbidden = errors.New("ai gateway access forbidden")
+	// ErrUnavailable indicates that the installation does not serve the AI gateway (HTTP 501). A new try gets the same answer.
+	ErrUnavailable = errors.New("ai gateway is not available")
 	// ErrModelNotAllowed indicates that the requested model is not allowed by tenant or user policy (HTTP 403).
 	ErrModelNotAllowed = errors.New("ai gateway model not allowed")
 	// ErrBudgetExceeded indicates that the user or tenant AI budget limit was reached.
