@@ -306,6 +306,7 @@ func TestSetUpIntegrations(t *testing.T) {
 				vendorCalls[0]: answer(`{"ok":true,"app_id":"A1","credentials":{"client_id":"1.2","client_secret":"made-secret","signing_secret":"made-signing"}}`),
 				vendorCalls[1]: answer(`{"ok":true}`),
 				vendorCalls[2]: answer(`{"ok":false,"error":"invalid_code"}`),
+				vendorCalls[3]: answer("$request"),
 				vendorCalls[4]: {{status: http.StatusBadRequest, body: `{"error":"invalid_grant"}`}},
 				vendorCalls[5]: {{status: http.StatusUnauthorized}},
 			}}

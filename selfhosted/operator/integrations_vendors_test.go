@@ -29,6 +29,7 @@ type fakeVendor struct {
 	headers []http.Header
 }
 
+// vendorAnswer is one answer. $request in its body is the body of the request.
 type vendorAnswer struct {
 	status   int
 	body     string
@@ -52,7 +53,7 @@ func (f *fakeVendor) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	recorder.Header().Set("Location", next.location)
 	recorder.WriteHeader(next.status)
-	_, _ = recorder.WriteString(next.body)
+	_, _ = recorder.WriteString(strings.ReplaceAll(next.body, "$request", string(raw)))
 	return recorder.Result(), nil
 }
 
