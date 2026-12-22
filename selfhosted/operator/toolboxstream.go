@@ -135,7 +135,7 @@ func (t *toolbox) tryHeadTOC(ctx context.Context, path string, head int64, env m
 	case execErr != nil:
 		return "", 0, execErr
 	}
-	return "", 0, fmt.Errorf("%w: kubectl exec ended before the answer was complete", ErrCommand)
+	return "", 0, fmt.Errorf("%w: the connection to the toolbox Pod ended before the answer was complete", ErrCommand)
 }
 
 // markerWriter keeps the output of a command and calls found once when the line of tocMarker is complete.
@@ -260,6 +260,6 @@ func (t *toolbox) restoreStalled() func(context.Context) error {
 		if strikes < restoreStrikes {
 			return nil
 		}
-		return fmt.Errorf("%w: the restore does not run any more in toolbox Pod %s, and kubectl exec did not give its result", ErrConnectionLost, t.pod)
+		return fmt.Errorf("%w: the restore does not run any more in toolbox Pod %s, and its result did not arrive", ErrConnectionLost, t.pod)
 	}
 }

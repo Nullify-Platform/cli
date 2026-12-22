@@ -175,7 +175,7 @@ func configRenderCommand(s *settings) *cobra.Command {
 					return err
 				}
 				if masked {
-					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "nullify selfhosted: the data of the Secrets is masked, so do not apply this manifest. --reveal prints the data")
+					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "nullify selfhosted: the data of Secrets and the credentials in container variables are masked, so do not apply this manifest. --reveal prints them")
 				}
 			}
 			return emit(cmd, map[string]string{"manifest": string(manifest)}, func(w io.Writer) error {
@@ -426,6 +426,10 @@ func maskedObject(object string) string {
 	return string(masked)
 }
 
+// referenceVariables are variables of the chart whose names look like those of
+// credentials, but which hold a mode or the name of a Secret.
+var referenceVariables = []string{"MASTER_SECRET", "NULLIFY_BLOB_CREDENTIALS", "NULLIFY_BLOB_USERS_SECRET", "NULLIFY_LICENSE_SYNC_SECRET"}
+
 // maskVariables masks the container variables of node whose name names a
 // credential, and reports whether it had one.
 func maskVariables(node any) bool {
@@ -437,7 +441,7 @@ func maskVariables(node any) bool {
 		}
 	case map[string]any:
 		name, _ := node["name"].(string)
-		if _, hasValue := node["value"].(string); hasValue && redact.SensitiveKey(name) {
+		if _, hasValue := node["value"].(string); hasValue && redact.SensitiveKey(name) && !slices.Contains(referenceVariables, name) {
 			node["value"], masked = redacted, true
 		}
 		for _, item := range node {

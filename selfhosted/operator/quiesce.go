@@ -280,7 +280,7 @@ func checkTemporalStopped(ctx context.Context, k *kube, values *chartValues) err
 			return fmt.Errorf("read the sessions of database %s: %w", database, err)
 		}
 		if sessions := strings.TrimSpace(out.String()); sessions != "" {
-			return fmt.Errorf("%w: database %s has open sessions: %s. The restore does not stop the Temporal server at %s. Stop it (kubectl scale its frontend, history, matching and worker Deployments to 0, or stop the service) and close every other session, then run the restore again and start Temporal when it asks",
+			return fmt.Errorf("%w: database %s has open sessions: %s. The restore does not stop the Temporal server at %s. Stop it (scale its frontend, history, matching and worker Deployments to 0, or stop the service) and close every other session, then run the restore again and start Temporal when it asks",
 				ErrWritersRunning, database, strings.ReplaceAll(sessions, "\n", ", "), values.facts.TemporalAddress)
 		}
 	}

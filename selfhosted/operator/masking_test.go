@@ -54,6 +54,7 @@ func TestConfigShowPrintsOnlyTheKey(t *testing.T) {
 
 func TestMaskSecretObjects(t *testing.T) {
 	const configMap = "kind: ConfigMap\ndata: {a: b}\n"
+	const chartVariables = "kind: Pod\nspec: {containers: [{env: [{name: NULLIFY_BLOB_CREDENTIALS, value: workloadIdentity}, {name: NULLIFY_BLOB_USERS_SECRET, value: a}, {name: NULLIFY_LICENSE_SYNC_SECRET, value: b}, {name: MASTER_SECRET, value: c}]}]}\n"
 	for _, tt := range []struct {
 		name, manifest, want string
 		wantMasked           bool
@@ -62,6 +63,7 @@ func TestMaskSecretObjects(t *testing.T) {
 		{name: "a Secret without data", manifest: "kind: Secret\n", want: "kind: Secret\n"},
 		{name: "a credential in a container variable", manifest: "kind: Pod\nspec: {containers: [{env: [{name: DB_PASSWORD, value: private-canary}, {name: MODE, value: fast}]}]}\n",
 			want: "kind: Pod\nspec:\n    containers:\n        - env:\n            - name: DB_PASSWORD\n              value: " + redacted + "\n            - name: MODE\n              value: fast\n", wantMasked: true},
+		{name: "variables that hold a mode or the name of a Secret", manifest: chartVariables, want: chartVariables},
 		{name: "a Secret with data", manifest: "kind: Secret\nstringData: {key: value}\n", want: "kind: Secret\nstringData:\n    key: " + redacted + "\n", wantMasked: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

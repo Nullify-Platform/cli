@@ -1340,8 +1340,8 @@ func (u *upgradeRun) saveAborted(ctx context.Context) error {
 		return fmt.Errorf("%w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock", err)
 	}
 	if err != nil {
-		return fmt.Errorf("close the journal of the upgrade: %w. So this run did not start the workloads of release %s again. "+
-			"Run nullify selfhosted maintenance off --apply --force to start them and free the lock, then run the upgrade again", err, u.k.release)
+		return fmt.Errorf("close the journal of the upgrade: %w. So this run did not start the workloads of release %s again, and %w. "+
+			"Run nullify selfhosted maintenance off --apply --force to start them and free the lock, then run the upgrade again", err, u.k.release, ErrMaintenanceKept)
 	}
 	return nil
 }

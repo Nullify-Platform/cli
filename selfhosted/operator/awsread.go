@@ -54,16 +54,16 @@ type securityGroupRule struct {
 // nodes.
 var sharedAddresses = netip.MustParsePrefix("100.64.0.0/10")
 
-// peer is the side that the rule opens: another security group, a prefix list,
-// or a range with private addresses. It is "" for a public range, which can be
-// the internet or the network of the cluster.
+// peer is the side that the rule opens: another security group, or a range with
+// private addresses. It is "" for the others, which can be the internet, a cloud
+// service or the network of the cluster.
 func (r securityGroupRule) peer() string {
-	if group := firstNonEmpty(r.ReferencedInfo.GroupID, r.PrefixList); group != "" {
-		return group
+	if r.ReferencedInfo.GroupID != "" {
+		return r.ReferencedInfo.GroupID
 	}
 	cidr := firstNonEmpty(r.CIDR, r.CIDR6)
 	prefix, err := netip.ParsePrefix(cidr)
-	if err != nil || (prefix.Bits() > 0 && !prefix.Addr().IsPrivate() && !sharedAddresses.Contains(prefix.Addr())) {
+	if err != nil || cidr == "::/0" || (prefix.Bits() > 0 && !prefix.Addr().IsPrivate() && !sharedAddresses.Contains(prefix.Addr())) {
 		return ""
 	}
 	return cidr
@@ -77,8 +77,8 @@ var sandboxPorts = []struct {
 }{{"udp", "17", 53}, {"tcp", "6", 53}, {"tcp", "6", 8084}}
 
 // closedSandboxPorts returns the ports that no egress rule opens to the
-// cluster, and the peers of the rules that open the others. public has the public
-// ranges that rules open for each closed port, "" for none.
+// cluster, and the peers of the rules that open the others. public has the ranges
+// and prefix lists that rules open for each closed port, "" for none.
 func closedSandboxPorts(rules []securityGroupRule) (closed, peers, public []string) {
 	for _, want := range sandboxPorts {
 		open := false
@@ -90,7 +90,7 @@ func closedSandboxPorts(rules []securityGroupRule) (closed, peers, public []stri
 			}
 			peer := rule.peer()
 			if peer == "" {
-				reached = append(reached, firstNonEmpty(rule.CIDR, rule.CIDR6))
+				reached = append(reached, firstNonEmpty(rule.CIDR, rule.CIDR6, rule.PrefixList))
 				continue
 			}
 			open = true
@@ -133,8 +133,8 @@ func sandboxGroupResult(ctx context.Context, k *kube, groups []string, check str
 	if len(closed) > 0 && !slices.Contains(public, "") {
 		slices.Sort(public)
 		return checkResult{check: check, status: statusWarn,
-			detail: fmt.Sprintf("security group %s of the sandbox Pods opens %s only to the public ranges %s (read from AWS). It is not known if the nodes of the cluster have addresses there", names, strings.Join(closed, ", "), strings.Join(slices.Compact(public), ", ")),
-			fix:    "nothing, when the nodes are in these ranges. Else add these egress rules, with the security group of the nodes as the destination"}
+			detail: fmt.Sprintf("security group %s of the sandbox Pods opens %s only to %s (read from AWS). It is not known if the nodes of the cluster have addresses there", names, strings.Join(closed, ", "), strings.Join(slices.Compact(public), ", ")),
+			fix:    "nothing, when the nodes are there. Else add these egress rules, with the security group of the nodes as the destination"}
 	}
 	if len(closed) > 0 {
 		return checkResult{check: check, status: statusFail,

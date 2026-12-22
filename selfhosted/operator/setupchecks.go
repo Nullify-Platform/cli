@@ -117,7 +117,7 @@ func (c *setupCheck) checkInstallIdentity(ctx context.Context, r *report) {
 		return
 	}
 	installID := strings.TrimSpace(string(data["install-id"]))
-	keyFix := fmt.Sprintf("if Nullify made the install key of this licence, give it: nullify selfhosted secrets init --kube-context %s --license <licence file> --install-key-file <key file> --apply, and run setup again", c.k.context)
+	keyFix := fmt.Sprintf("if Nullify made the install key of this licence, give it: nullify selfhosted secrets init --kube-context %s --namespace %s --release %s --license <licence file> --install-key-file <key file> --apply, and run setup again", shellWord(c.k.context), c.k.namespace, c.k.release)
 	if !found || installID == "" {
 		fix := fmt.Sprintf("run %s, send Nullify the token, and run setup again with the licence file that Nullify sends for it", request)
 		if claims.InstallPublicKey != "" {

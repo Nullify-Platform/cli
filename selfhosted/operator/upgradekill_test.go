@@ -406,11 +406,12 @@ func TestUpgradeStopsWhenTheJournalCannotBeWritten(t *testing.T) {
 		helm     string
 		stopAt   string
 		notWant  string
+		wantErr  error
 		wantText string
 	}{
-		{name: "the start of helm", rejected: `\"state\":\"started\"`, helm: helmWorks, notWant: "helm", wantText: "record the start of helm upgrade, which did not run"},
-		{name: "the end of a run before helm", rejected: `\"state\":\"aborted\"`, helm: helmWorks, stopAt: stepSecrets, notWant: "start", wantText: stays},
-		{name: "the end of a run in which helm changed nothing", rejected: `\"state\":\"aborted\"`, helm: helmChangesNothing, notWant: "start", wantText: stays},
+		{name: "the start of helm", rejected: `\"state\":\"started\"`, helm: helmWorks, notWant: "helm", wantErr: ErrCommand, wantText: "record the start of helm upgrade, which did not run"},
+		{name: "the end of a run before helm", rejected: `\"state\":\"aborted\"`, helm: helmWorks, stopAt: stepSecrets, notWant: "start", wantErr: ErrMaintenanceKept, wantText: stays},
+		{name: "the end of a run in which helm changed nothing", rejected: `\"state\":\"aborted\"`, helm: helmChangesNothing, notWant: "start", wantErr: ErrMaintenanceKept, wantText: stays},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -420,6 +421,7 @@ func TestUpgradeStopsWhenTheJournalCannotBeWritten(t *testing.T) {
 			_, err := c.upgrade(t, tt.helm, tt.stopAt, false)
 
 			require.ErrorIs(t, err, ErrCommand)
+			require.ErrorIs(t, err, tt.wantErr)
 			require.ErrorContains(t, err, tt.wantText)
 			require.NotContains(t, c.events(t), tt.notWant)
 		})

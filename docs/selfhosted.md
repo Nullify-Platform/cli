@@ -648,7 +648,7 @@ The `data` of each command:
 | `registry pull-secret refresh` | `{"registry", "expiresAt", "secrets", "applied"}` |
 | `license request` | `{"token", "installId", "installPublicKey", "customer", "createdAt"}`; without `--apply` on a cluster that has no install id or install key: `{"apply": false, "namespace", "secretName", "wouldMake"}` |
 | `config show` | `{"source", "values"}`, or `{"source", "key", "value"}` with a key. Credentials are masked without `--reveal`. |
-| `config render` | `{"manifest"}`. The data of Secrets is masked without `--reveal`. |
+| `config render` | `{"manifest"}`. The data of Secrets and the credentials in container variables are masked without `--reveal`. |
 | `config diff` | `{"added", "removed", "changed", "values"}` |
 | `diagnose` | `{"pods": [{"namespace", "pod", "component", "reasons", "log"}], "events": [<event>]}` |
 | `events` | `[{"namespace", "type", "reason", "object", "message", "count", "lastSeen"}]` |

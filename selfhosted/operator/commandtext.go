@@ -28,19 +28,21 @@ var clusterFreeCommands = []string{"install list", "install use", "release downl
 // targetFlag is one flag that selects the target of a command.
 type targetFlag struct{ name, value string }
 
+// flagText is the text of the flags that have a value.
 func flagText(flags []targetFlag) string {
 	var text strings.Builder
 	for _, flag := range flags {
-		text.WriteString(" " + flag.name + " " + shellWord(flag.value))
+		if flag.value != "" {
+			text.WriteString(" " + flag.name + " " + shellWord(flag.value))
+		}
 	}
 	return text.String()
 }
 
-// missingFrom returns the flags with a value that the command rest does not
-// have.
+// missingFrom returns the flags that the command rest does not have.
 func missingFrom(rest string, flags []targetFlag) []targetFlag {
 	return slices.DeleteFunc(slices.Clone(flags), func(flag targetFlag) bool {
-		return flag.value == "" || slices.ContainsFunc(append([]string{flag.name}, otherNames[flag.name]...), func(name string) bool { return hasFlag(rest, name) })
+		return slices.ContainsFunc(append([]string{flag.name}, otherNames[flag.name]...), func(name string) bool { return hasFlag(rest, name) })
 	})
 }
 
@@ -79,8 +81,8 @@ func (s *settings) commandText(text string) string {
 			flags = flagText(missingFrom(rest, s.toolFlags("--context")))
 		case tool == "helm" && slices.Contains(clusterVerbs[tool], verb) && s.helmArgument(verb, argument):
 			flags = flagText(missingFrom(rest, s.toolFlags("--kube-context")))
-		case tool == "nullify selfhosted" && !namesTarget(rest) && !slices.ContainsFunc(clusterFreeCommands, func(c string) bool { return strings.HasPrefix(strings.TrimSpace(rest), c) }):
-			flags = s.selectedFlags()
+		case tool == "nullify selfhosted" && !slices.ContainsFunc(clusterFreeCommands, func(c string) bool { return strings.HasPrefix(strings.TrimSpace(rest), c) }):
+			flags = s.selectedFlags(rest)
 		}
 		out.WriteString(text[last:m[3]])
 		out.WriteString(flags)
@@ -97,27 +99,33 @@ func (s *settings) helmArgument(verb, argument string) bool {
 		argument == settingFromEnv(s.release, "K8S_RELEASE", "nullify")
 }
 
-// namesTarget reports whether a command of the CLI names its target already.
-func namesTarget(rest string) bool {
-	return slices.ContainsFunc([]string{"--kube-context", "--kubeconfig", "--namespace", "--release", "--install"}, func(name string) bool {
-		return hasFlag(rest, name)
-	})
-}
-
 // commandEnd is what ends a command in a sentence or in a JSON text.
 var commandEnd = regexp.MustCompile("[\n;\"`]|, | && |\\. ")
 
-// selectedFlags are the flags that select the target as the operator did: the
-// install profile, and the cluster, the namespace and the release that a flag or
-// the environment gives, which win over the profile. It is empty for the current
-// profile, which the next command uses too.
-func (s *settings) selectedFlags() string {
-	var flags string
-	if install := firstNonEmpty(s.g.install, os.Getenv(profile.EnvInstall)); install != "" {
-		flags = " --install " + shellWord(install)
+// selectedFlags are the flags that select the target as the operator did, which
+// the command rest does not have: the install profile, and the cluster, the
+// namespace and the release that a flag or the environment gives, which win over
+// the profile. A command that names a part of its target gets the other parts. It
+// is empty for the current profile, which the next command uses too.
+func (s *settings) selectedFlags(rest string) string {
+	target := []targetFlag{
+		{"--kube-context", settingFromEnv(s.kubeContext, "K8S_CONTEXT", "")},
+		{"--kubeconfig", s.kubeconfig},
+		{"--namespace", settingFromEnv(s.namespace, "K8S_NAMESPACE", "")},
+		{"--release", settingFromEnv(s.release, "K8S_RELEASE", "")},
 	}
+	missing := missingFrom(rest, target)
+	named := slices.ContainsFunc(target, func(flag targetFlag) bool { return hasFlag(rest, flag.name) })
+	switch {
+	case hasFlag(rest, "--install"):
+		return ""
+	case named:
+		return flagText(missing)
+	}
+
+	flags := flagText([]targetFlag{{"--install", firstNonEmpty(s.g.install, os.Getenv(profile.EnvInstall))}})
 	if s.targetGiven {
-		flags += s.targetFlags()
+		flags += flagText(missing)
 	}
 	return flags
 }
