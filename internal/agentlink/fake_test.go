@@ -458,10 +458,10 @@ func startLink(t *testing.T, f *fakeNullify, local Local, e Enrolment, cfg Confi
 	return startLinkWith(t, f, local, e, cfg, nil)
 }
 
-func startLinkWith(t *testing.T, f *fakeNullify, local Local, e Enrolment, cfg Config, cdp CDPLauncher) (*Link, chan error) {
+func newTestLink(t *testing.T, f *fakeNullify, local Local, e Enrolment, cfg Config, cdp CDPLauncher) *Link {
 	e.Instance = f.host()
 	creds := NewCredentials(Store{Dir: t.TempDir()}, &API{Host: f.host(), HTTP: f.srv.Client()}, e)
-	link := New(Options{
+	return New(Options{
 		Creds:            creds,
 		Local:            local,
 		Config:           func() (Config, error) { return cfg, nil },
@@ -472,6 +472,10 @@ func startLinkWith(t *testing.T, f *fakeNullify, local Local, e Enrolment, cfg C
 		UnsupportedRetry: time.Hour,
 		CDP:              cdp,
 	})
+}
+
+func startLinkWith(t *testing.T, f *fakeNullify, local Local, e Enrolment, cfg Config, cdp CDPLauncher) (*Link, chan error) {
+	link := newTestLink(t, f, local, e, cfg, cdp)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- link.Run(ctx) }()

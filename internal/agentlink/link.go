@@ -36,6 +36,7 @@ const (
 	defaultHelloTimeout     = 10 * time.Second
 	defaultUnsupportedRetry = time.Hour
 	writeTimeout            = 10 * time.Second
+	stopWriteTimeout        = time.Second // of a write once its connection stops
 	readLimit               = 256 << 10
 	pumpInterval            = 2 * time.Second
 	renewInterval           = 5 * time.Minute
@@ -313,6 +314,8 @@ type conn struct {
 	ws *websocket.Conn
 	e  Enrolment
 
+	// life ends when the connection starts to stop. run sets it.
+	life    context.Context
 	writeMu sync.Mutex
 
 	mu            sync.Mutex
@@ -353,6 +356,7 @@ func newConn(l *Link, ws *websocket.Conn, e Enrolment) *conn {
 func (c *conn) run(ctx context.Context) (bool, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	c.life = ctx
 	defer c.streams.closeAll()
 
 	readErr := make(chan error, 1)
@@ -422,11 +426,25 @@ func (c *conn) run(ctx context.Context) (bool, error) {
 	}
 }
 
+// send writes one message, or nothing when ctx ends before its turn. A write
+// that started runs to its end: a WebSocket write whose context is canceled
+// closes the connection, which every session of the host shares. Once the
+// connection stops, a write has stopWriteTimeout left: enough for the last
+// frames of a healthy link, while a stuck one does not hold the stop.
 func (c *conn) send(ctx context.Context, raw []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	wctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("write agent link: %w", err)
+	}
+
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 	defer cancel()
+	stop := context.AfterFunc(c.life, func() {
+		sleep(wctx, stopWriteTimeout)
+		cancel()
+	})
+	defer stop()
 	if err := c.ws.Write(wctx, websocket.MessageText, raw); err != nil {
 		return fmt.Errorf("write agent link: %w", err)
 	}

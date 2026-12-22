@@ -137,6 +137,10 @@ type stream struct {
 	cancel      context.CancelFunc
 	once        sync.Once
 
+	// sendMu is held while a data frame is sent and counted in seq, so the
+	// close of the run names the last data frame that went out.
+	sendMu sync.Mutex
+
 	// mu guards src, which is nil until the source started.
 	mu    sync.Mutex
 	src   StreamSource
@@ -409,13 +413,22 @@ func (st *stream) pump(ctx context.Context) {
 			st.mux.c.l.logf("agent link: encode stream frame: %v", err)
 			continue
 		}
-		if err := st.mux.c.send(ctx, raw); err != nil {
+		if err := st.sendData(ctx, raw); err != nil {
 			st.stop(closeEnded)
 			return
 		}
-		st.seq.Add(1)
 		st.touch()
 	}
+}
+
+func (st *stream) sendData(ctx context.Context, raw []byte) error {
+	st.sendMu.Lock()
+	defer st.sendMu.Unlock()
+	if err := st.mux.c.send(ctx, raw); err != nil {
+		return err
+	}
+	st.seq.Add(1)
+	return nil
 }
 
 // coalesce joins queued terminal output up to one frame and puts the
@@ -455,9 +468,13 @@ func (st *stream) watchIdle(ctx context.Context) {
 
 // stop ends the run and closes it on Nullify.
 func (st *stream) stop(reason string) {
-	if st.end() {
-		st.mux.closeFrame(context.Background(), st.id, st.epoch, reason, st.seq.Load())
+	if !st.end() {
+		return
 	}
+	st.sendMu.Lock()
+	last := st.seq.Load()
+	st.sendMu.Unlock()
+	st.mux.closeFrame(context.Background(), st.id, st.epoch, reason, last)
 }
 
 // halt ends the run and sends nothing more on it: Nullify refuses the
