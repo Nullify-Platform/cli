@@ -138,6 +138,7 @@ func TestSetupMakesTheSecretOfAChangedAnswer(t *testing.T) {
 	for _, name := range first {
 		made = append(made, response{match: "kubectl*get secret " + name + " *", out: "secret/" + name + "\n"})
 	}
+	made = append(made, response{match: "kubectl*create secret generic " + postgresSecretName + " *", out: "secret/" + postgresSecretName + " created\n"})
 	tests := []struct {
 		name    string
 		args    []string
