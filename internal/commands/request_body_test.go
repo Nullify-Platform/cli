@@ -188,6 +188,48 @@ func TestWriteCommandRefusesUnknownField(t *testing.T) {
 	}
 }
 
+func TestCreateRawSendsNamedMapQuery(t *testing.T) {
+	tests := []struct {
+		name      string
+		body      string
+		wantErr   string
+		wantCalls int
+	}{
+		{name: "metric names are free-form", body: `{"query":{"open":{"severity":["CRITICAL"]}}}`, wantCalls: 1},
+		{name: "unknown field of a metric sends nothing", body: `{"query":{"open":{"futureFilter":true}}}`, wantErr: `"futureFilter"`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				assert.Equal(t, "/admin/metrics/raw", r.URL.Path)
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				assert.JSONEq(t, tt.body, string(body))
+				_, err = io.WriteString(w, `{}`)
+				assert.NoError(t, err)
+			}))
+			defer server.Close()
+
+			client := &api.Client{BaseURL: server.URL, HTTPClient: server.Client()}
+			root := &cobra.Command{Use: "api", SilenceErrors: true, SilenceUsage: true}
+			root.SetOut(io.Discard)
+			RegisterAdminCommands(root, func(context.Context) (*api.Client, error) { return client, nil })
+			root.SetArgs([]string{"admin", "create-raw", "--data", tt.body})
+
+			err := root.ExecuteContext(t.Context())
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tt.wantCalls, calls)
+		})
+	}
+}
+
 func TestEveryWriteCommandRefusesUnknownField(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
