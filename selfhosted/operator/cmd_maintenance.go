@@ -568,7 +568,7 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 		if _, err := acquireLease(ctx, k, holder, operationMigrate, time.Now(), ""); err != nil {
 			return err
 		}
-		sig := catchSignals(ctx, k.stderr)
+		sig := catchSignals(ctx, k.stderr, operationMigrate)
 		defer sig.stop()
 		runErr := runHeld(sig, k, holder, operationMigrate, func(ctx context.Context) error { return migrateApply(ctx, k, o, k.stdout) })
 		if errors.Is(runErr, ErrLeaseLost) {
@@ -589,7 +589,7 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 	if err := j.save(ctx, k, time.Now()); err != nil {
 		return err
 	}
-	sig := catchSignals(ctx, k.stderr)
+	sig := catchSignals(ctx, k.stderr, operationUpgrade)
 	defer sig.stop()
 	cleanup := sig.cleanup
 	runErr := runHeld(sig, k, holder, operationUpgrade, func(ctx context.Context) error { return migrateApply(ctx, k, o, k.stdout) })
@@ -717,6 +717,9 @@ func maintenanceCommand(s *settings) *cobra.Command {
 				state, err := readMaintenanceState(cmd.Context(), k)
 				if err == nil && !jsonMode(cmd) {
 					state.print(k.stdout)
+					if result := state.result(k); result.status != statusPass {
+						_, _ = fmt.Fprintf(k.stdout, "next: %s\n", result.fix)
+					}
 				}
 				return state, err
 			})

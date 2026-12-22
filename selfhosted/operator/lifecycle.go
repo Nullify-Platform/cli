@@ -655,7 +655,7 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 		}
 	}
 
-	sig := catchSignals(ctx, k.stderr)
+	sig := catchSignals(ctx, k.stderr, operationUninstall)
 	defer sig.stop()
 	release, err := lockUninstall(sig.cleanup, k, installed)
 	if err != nil {

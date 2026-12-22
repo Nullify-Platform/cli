@@ -190,18 +190,65 @@ func quiescedBackup(ctx context.Context, k *kube, o backupOptions) error {
 	if err := checkBackupTarget(ctx, o); err != nil {
 		return err
 	}
+	if err := refuseLostKeys(ctx, k, values); err != nil {
+		return err
+	}
 	if err := refuseUnfinished(ctx, k); err != nil {
 		return err
 	}
-	if err := maintenanceOn(ctx, k, o.timeout, false); err != nil {
+
+	sig := catchSignals(ctx, k.stderr, operationBackup)
+	defer sig.stop()
+	cleanup := sig.cleanup
+	j, err := openWindow(cleanup, k, operationBackup)
+	if err != nil {
 		return err
 	}
 	o.underLease = true
-	backupErr := backup(ctx, k, o)
+	err = runHeld(sig, k, j.Holder, operationBackup, func(ctx context.Context) error {
+		if err := runStep(cleanup, k, j, stepQuiesce, func() error { return quiesce(ctx, k, values, o.timeout) }); err != nil {
+			return err
+		}
+		return runStep(cleanup, k, j, stepBackup, func() error { return backup(ctx, k, o) })
+	})
+	return endQuiescedBackup(cleanup, k, j, o, err)
+}
+
+// endQuiescedBackup starts the workloads again after a backup, also after one
+// that failed or was interrupted with backupErr, closes the journal and frees
+// the Lease. When the workloads do not start, the Lease stays and the error
+// names the command that starts them.
+func endQuiescedBackup(ctx context.Context, k *kube, j *journal, o backupOptions, backupErr error) error {
+	timeout := o.timeout
 	if backupErr != nil {
-		backupErr = fmt.Errorf("%w. The workloads start again", backupErr)
+		timeout = cleanupTimeout(o.timeout)
+		j.Error = backupErr.Error()
 	}
-	return errors.Join(backupErr, maintenanceOff(context.WithoutCancel(ctx), k, o.timeout, false))
+	if !errors.Is(backupErr, ErrLeaseLost) {
+		held, stopLease := holdLease(ctx, k, j.Holder, operationBackup)
+		err := errors.Join(resumeWorkloads(held, k, timeout), stopLease())
+		if err != nil && !errors.Is(err, ErrLeaseLost) {
+			j.State = journalHeld
+			j.record(stepResume, stepFailed, err.Error(), time.Now())
+			return errors.Join(backupErr, fmt.Errorf("start the workloads again: %w. Release %s can be stopped and keeps the maintenance lock: run %s", err, k.release, startAndUnlock),
+				j.save(ctx, k, time.Now()))
+		}
+		backupErr = errors.Join(backupErr, err)
+	}
+	if errors.Is(backupErr, ErrLeaseLost) {
+		return fmt.Errorf("%w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock. Do not use a backup in %s: workloads can have run while it was made", backupErr, o.output)
+	}
+
+	j.State = journalDone
+	if backupErr != nil {
+		j.State = journalAborted
+		backupErr = fmt.Errorf("%w; release %s runs again", backupErr, k.release)
+	}
+	j.record(stepResume, stepDone, "", time.Now())
+	if err := errors.Join(j.save(ctx, k, time.Now()), releaseLease(ctx, k, j.Holder)); err != nil {
+		return errors.Join(backupErr, fmt.Errorf("%w. The workloads of release %s run, but it keeps the maintenance lock: run %s", err, k.release, startAndUnlock))
+	}
+	return backupErr
 }
 
 // skipDatabasesFlag is the flag that leaves out the database dumps.

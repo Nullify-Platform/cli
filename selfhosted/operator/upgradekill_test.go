@@ -94,10 +94,12 @@ type upgradeCluster struct {
 	backups   string
 }
 
-func newUpgradeCluster(t *testing.T, chart, recipient string) *upgradeCluster {
+// newUpgradeCluster makes a cluster whose workloads run. The answers of extra win
+// over the others.
+func newUpgradeCluster(t *testing.T, chart, recipient string, extra ...response) *upgradeCluster {
 	t.Helper()
 	const facts = `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":1,\"databases\":[\"nullify\"]}"}}`
-	calls := fakeTools(t, upgradeResponses(t, "",
+	calls := fakeTools(t, append(extra, upgradeResponses(t, "",
 		response{match: "kubectl*get configmap nullify-operator*", out: facts},
 		response{match: "helm*get values*", out: `{"postgresql":{"mode":"external"}}`},
 		response{match: "kubectl*get deployment nullify-api*", out: strings.Replace(apiDeployment, `"containers":`, `"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}],"containers":`, 1)},
@@ -105,7 +107,7 @@ func newUpgradeCluster(t *testing.T, chart, recipient string) *upgradeCluster {
 		response{match: "kubectl*exec * psql -XAtq -v ON_ERROR_STOP=1 -v creators=*", out: "16\n"},
 		response{match: "kubectl*get job *-o json", out: `{"status":{"conditions":[{"type":"Complete","status":"True"}]}}`},
 		response{match: "kubectl*logs job/* -c job *", out: `nullify-result: {"recorded":true}` + "\n"},
-	))
+	)...))
 	c := &upgradeCluster{dir: filepath.Dir(calls), chart: chart, recipient: recipient, backups: filepath.Join(t.TempDir(), "backup")}
 	const deployment = `{"items":[{"metadata":{"name":"nullify-api"%s},"spec":{"replicas":%d,"template":{"metadata":{"labels":{"nullify.io/workload":"true"}}}}}]}`
 	c.set(t, "deployments.running", fmt.Sprintf(deployment, "", 2))

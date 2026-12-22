@@ -75,6 +75,8 @@
 
 ### Fixed
 
+- `nullify selfhosted backup --quiesce` starts the workloads again and frees the maintenance lock when a signal (Ctrl-C, SIGTERM, or a terminal or connection that closes) or a failed step stops it. Before, a signal during the backup left the release stopped and locked. It also keeps its lock during a backup of more than 2 hours. When the workloads do not start, the error prints the command that starts them.
+- After a kill or a lost machine, `nullify selfhosted maintenance status`, `status`, `health`, `doctor` and each command that the lock refuses say which operation holds the maintenance lock, when it was last renewed, and one command that ends it: `maintenance off --apply --force` after `backup --quiesce` and `maintenance on`, which starts the workloads, and `maintenance unlock --force` after the other operations, which leaves them as they are and prints the next command. Before, they said to wait for a run that no longer ran, or named a command that was refused.
 - The scheduled API spec sync works again: `make generate-api` no longer merges a separate copy of the Git firewall routes, which the published spec already contains.
 - `nullify hosts add` no longer overwrites the saved login in `~/.nullify/hosts.json`. Remote machines now have their own file, `~/.nullify/remote-hosts.json`. Add your remote machines again after you upgrade. If `nullify hosts add` already broke your sign-in, also remove `~/.nullify/hosts.json` and run `nullify auth login`.
 - The connection of a Nullify agent host no longer drops when a viewer closes a terminal, browser or port view, or a new view replaces it, while a frame of that view is being sent. Before, the host reconnected after a short wait, and every other open view of its sessions stopped.

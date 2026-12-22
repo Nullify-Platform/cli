@@ -40,6 +40,7 @@ const (
 	operationRollback    = "rollback"
 	operationMaintenance = "maintenance"
 	operationRestore     = "restore"
+	operationBackup      = "backup"
 )
 
 // Operations that hold the Lease without a journal.
@@ -98,8 +99,8 @@ type journal struct {
 	// SavedSecrets maps each Secret that a restore replaced to the Secret
 	// with its data from before the restore.
 	SavedSecrets map[string]string `json:"savedSecrets,omitempty"`
-	// LoadStarted is true when a restore that replaced Secrets started to
-	// load the databases, so they can need the keys of the backup.
+	// LoadStarted is true when a restore started to load the databases, so
+	// they can hold the backup in part and need its keys.
 	LoadStarted bool `json:"loadStarted,omitempty"`
 	// RolledBack tells how a failed upgrade was undone: backup (databases
 	// and chart) or helm (chart only).
@@ -197,17 +198,56 @@ func refuseUnfinished(ctx context.Context, k *kube) error {
 func (j *journal) nextStep(k *kube) string {
 	switch {
 	case j.State == journalRunning:
-		return "wait until it ends (nullify selfhosted maintenance status shows it)"
-	case j.State == journalHeld:
+		return "wait until it ends. " + deadRunHint(j.Operation)
+	case j.State == journalHeld && j.Operation == operationMaintenance:
 		return "end the maintenance window with nullify selfhosted maintenance off --apply first"
+	case j.Operation == operationBackup || j.Operation == operationMaintenance:
+		return "start the workloads and free the lock with " + startAndUnlock
 	case j.Operation == operationUpgrade:
 		return "continue it with nullify selfhosted upgrade --resume --apply" + j.revertHint(k) + ", or end it with nullify selfhosted maintenance off --apply --force"
 	case j.Operation == operationRestore || j.Operation == operationRollback:
 		return fmt.Sprintf("run nullify selfhosted %s again (databases that it did not restore yet: it %s), "+
-			"or keep the data as it is and end it with nullify selfhosted maintenance off --apply --force", j.Operation, replacesData)
+			"or keep the data as it is and end it with %s%s", j.Operation, replacesData, startAndUnlock, j.halfRestoredNote())
 	default:
 		return fmt.Sprintf("run nullify selfhosted %s again, or end it with nullify selfhosted maintenance off --apply --force", j.Operation)
 	}
+}
+
+// startAndUnlock is the command that starts the workloads and frees the lock,
+// whoever holds it and whatever the journal says.
+const startAndUnlock = "nullify selfhosted maintenance off --apply --force"
+
+// endDeadRun returns the command that ends an operation whose run was killed.
+// A backup and a maintenance window change no data, so the workloads can start.
+// The others can leave the databases or the release half changed: their lock is
+// removed, and the workloads stay as they are.
+func endDeadRun(operation string) string {
+	if operation == operationBackup || operation == operationMaintenance {
+		return startAndUnlock
+	}
+	return "nullify selfhosted maintenance unlock --force"
+}
+
+// deadRunHint tells how to end an operation whose run was killed. The CLI
+// cannot see whether a run on another machine still lives.
+func deadRunHint(operation string) string {
+	hint := "When that run no longer runs, for example because it was killed, run " + endDeadRun(operation)
+	switch operation {
+	case operationBackup, operationMaintenance:
+		return hint + ": it starts the workloads, which can be stopped, and frees the lock"
+	case operationRestore, operationRollback:
+		return hint + " (its preview prints how to confirm it): it frees the lock and prints the next command. Do not start the workloads before that: the databases can be half restored"
+	}
+	return hint + " (its preview prints how to confirm it): it frees the lock and prints the next command, and the workloads stay as they are"
+}
+
+// halfRestoredNote warns about the start of the workloads after a restore that
+// started to load the databases and did not finish it, or returns "".
+func (j *journal) halfRestoredNote() string {
+	if !j.LoadStarted || j.stepDone(stepRestore) {
+		return ""
+	}
+	return ". That is not safe here: this restore stopped while it loaded the databases, so some can hold the backup and others the data from before"
 }
 
 // replacesData warns about the rollback and restore commands in a message.

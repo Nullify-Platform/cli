@@ -85,7 +85,7 @@ func TestASecondSignalStopsTheCleanup(t *testing.T) {
 	stderr := &lockedBuffer{}
 	k := testKube()
 	k.stderr = stderr
-	sig := catchSignals(t.Context(), stderr)
+	sig := catchSignals(t.Context(), stderr, operationUpgrade)
 	defer sig.stop()
 
 	signals <- os.Interrupt

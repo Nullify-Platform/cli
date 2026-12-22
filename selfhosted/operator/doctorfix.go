@@ -96,7 +96,7 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 	}
 	if state, err := readMaintenanceState(ctx, k); err == nil && !state.running() {
 		if result := state.result(k); result.status != statusPass {
-			add(DoctorFix{Name: "lock", Detail: result.detail + ". " + result.fix, Command: state.endCommand(k)}, nil)
+			add(DoctorFix{Name: "lock", Detail: result.detail + ". " + result.fix, Command: state.endCommand()}, nil)
 		}
 	}
 

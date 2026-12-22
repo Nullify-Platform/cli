@@ -620,7 +620,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		return err
 	}
 
-	sig := catchSignals(ctx, k.stderr)
+	sig := catchSignals(ctx, k.stderr, operationUpgrade)
 	defer sig.stop()
 	u.cleanup = sig.cleanup
 	return u.finish(u.cleanup, holder, runHeld(sig, k, holder, operationUpgrade, u.run))

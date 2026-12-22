@@ -15,7 +15,7 @@ import (
 // interrupted operation waits for all the Deployments that it starts again.
 const cleanupRolloutLimit = 10 * time.Minute
 
-// heldSignals catches SIGINT and SIGTERM while an operation that holds the
+// heldSignals catches SIGINT, SIGTERM and SIGHUP while an operation that holds the
 // maintenance Lease runs and while it cleans up. The first signal cancels
 // run: the operation stops its step and cleans up on cleanup, which that
 // signal does not cancel. A second signal cancels cleanup, so the CLI stops
@@ -26,8 +26,8 @@ type heldSignals struct {
 	stop    func()
 }
 
-// catchSignals starts to catch the signals of an operation. stop ends it.
-func catchSignals(ctx context.Context, stderr io.Writer) *heldSignals {
+// catchSignals starts to catch the signals of operation. stop ends it.
+func catchSignals(ctx context.Context, stderr io.Writer, operation string) *heldSignals {
 	signals, stopNotify := notifySignals()
 	run, cancelRun := context.WithCancelCause(ctx)
 	cleanup, cancelCleanup := context.WithCancelCause(context.WithoutCancel(ctx))
@@ -43,8 +43,7 @@ func catchSignals(ctx context.Context, stderr io.Writer) *heldSignals {
 		select {
 		case sig := <-signals:
 			_, _ = fmt.Fprintf(stderr, "nullify selfhosted: a second %s: stopping now. The release may be partly stopped and keep the maintenance lock: "+
-				"nullify selfhosted maintenance status names the command that continues. When that run no longer runs, remove its lock first with nullify selfhosted maintenance unlock --force --apply. "+
-				"Do not use maintenance off --force: it starts the workloads, also on a database that is half migrated\n", sig)
+				"nullify selfhosted maintenance status names the command that continues. %s\n", sig, deadRunHint(operation))
 			cancelCleanup(fmt.Errorf("%w: a second %s stopped the cleanup", ErrInterrupted, sig))
 		case <-quit:
 		}
@@ -63,7 +62,7 @@ func (h *heldSignals) interrupted() bool {
 	return errors.Is(context.Cause(h.run), ErrInterrupted)
 }
 
-// interruptible returns a context that the first SIGINT or SIGTERM cancels, for
+// interruptible returns a context that the first such signal cancels, for
 // a command that holds no maintenance Lease but can have a toolbox Pod to
 // delete. A second signal ends the process at once. stop releases the signals.
 func interruptible(ctx context.Context) (context.Context, func()) {
@@ -95,10 +94,15 @@ func interruption(ctx context.Context) error {
 	return nil
 }
 
-// notifySignals returns the channel that receives SIGINT and SIGTERM, and the
-// function that stops it. Tests replace it.
+// notifySignals returns the channel that receives SIGINT, SIGTERM and SIGHUP,
+// which a terminal or a connection that closes sends, and the function that
+// stops it. It leaves SIGHUP ignored when nohup started the CLI. Tests replace
+// it.
 var notifySignals = func() (<-chan os.Signal, func()) {
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	if !signal.Ignored(syscall.SIGHUP) {
+		signal.Notify(signals, syscall.SIGHUP)
+	}
 	return signals, func() { signal.Stop(signals) }
 }

@@ -177,7 +177,7 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 	if err != nil {
 		return err
 	}
-	sig := catchSignals(ctx, k.stderr)
+	sig := catchSignals(ctx, k.stderr, operationRestore)
 	defer sig.stop()
 	cleanup := sig.cleanup
 	err = runHeld(sig, k, holder, operationRestore, func(ctx context.Context) error {
@@ -277,7 +277,7 @@ func finishRestore(ctx context.Context, k *kube, holder string, j *journal, err 
 			err = errors.Join(err, putBackErr)
 		}
 		return errors.Join(fmt.Errorf("%w; the release keeps the maintenance lock, and workloads can be stopped. Fix the cause and run the restore again%s. "+
-			"Or, to give up the restore and start the workloads on the data they now hold, run nullify selfhosted maintenance off --apply --force", err, j.repeatNote()),
+			"Or, to give up the restore and start the workloads on the data they now hold, run %s%s", err, j.repeatNote(), startAndUnlock, j.halfRestoredNote()),
 			j.save(ctx, k, time.Now()))
 	}
 	j.State = journalDone
@@ -318,11 +318,9 @@ func restoreData(ctx context.Context, k *kube, o restoreOptions, j *journal, ins
 
 	loadData := load
 	load = func(ctx context.Context) error {
-		if len(j.SavedSecrets) > 0 {
-			j.LoadStarted = true
-			if err := j.save(ctx, k, time.Now()); err != nil {
-				return err
-			}
+		j.LoadStarted = true
+		if err := j.save(ctx, k, time.Now()); err != nil {
+			return err
 		}
 		return loadData(ctx)
 	}
