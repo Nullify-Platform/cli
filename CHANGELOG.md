@@ -69,6 +69,7 @@
 
 ### Fixed
 
+- The scheduled API spec sync works again: `make generate-api` no longer merges a separate copy of the Git firewall routes, which the published spec already contains.
 - `nullify hosts add` no longer overwrites the saved login in `~/.nullify/hosts.json`. Remote machines now have their own file, `~/.nullify/remote-hosts.json`. Add your remote machines again after you upgrade. If `nullify hosts add` already broke your sign-in, also remove `~/.nullify/hosts.json` and run `nullify auth login`.
 - The connection of a Nullify agent host no longer drops when a viewer closes a terminal, browser or port view, or a new view replaces it, while a frame of that view is being sent. Before, the host reconnected after a short wait, and every other open view of its sessions stopped.
 - `nullify selfhosted config init` and `setup` set `advanced.backup.bucket` to `<bucket prefix>-backups`, so the scheduled backups of a new install go to a bucket of the install.
