@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -21,8 +22,11 @@ type integrationItem struct {
 	o      *integrationOptions
 	plan   integrationPlan
 	secret string
-	// data are the keys that the run writes to the Secret.
-	data map[string][]byte
+	// stored are the keys of the Secret before the run, and data the keys
+	// that the upgrade writes to it.
+	stored, data map[string][]byte
+	// liveID is the client id that the release uses, or "".
+	liveID string
 }
 
 // allIntegrationSpecs are the integrations and the sign-in providers.
@@ -117,7 +121,6 @@ func runIntegrations(cmd *cobra.Command, s *settings, run *integrationRun, items
 	ctx, stop := interruptible(cmd.Context())
 	defer stop()
 	cmd.SetContext(ctx)
-	run.command = cmd.CommandPath()
 	for _, item := range items {
 		item.o.integrationRun = *run
 		if err := checkSecretFlags(item.spec, item.o); err != nil {
@@ -147,6 +150,11 @@ func runIntegrations(cmd *cobra.Command, s *settings, run *integrationRun, items
 	if !run.apply {
 		return previewIntegrations(cmd, s, run, route, items)
 	}
+	// The upgrade asks for the release name after the vendors made the apps.
+	registers := slices.ContainsFunc(items, func(item *integrationItem) bool { return item.plan.create != nil })
+	if registers && p == nil && !s.g.yes {
+		return fmt.Errorf("%w: without a terminal, give --yes with --apply. Nothing changed, and the command registered nothing at a vendor", ErrNotConfirmed)
+	}
 
 	var ready []*integrationItem
 	var stopped []error
@@ -167,8 +175,14 @@ func runIntegrations(cmd *cobra.Command, s *settings, run *integrationRun, items
 				secrets = append(secrets, secretWrite{name: item.secret, data: item.data})
 			}
 		}
-		if err := setIntegrationValues(cmd, s, run, values, secrets); err != nil {
-			return errors.Join(append([]error{fmt.Errorf("%w. The apps stay at the vendors and their keys in the Secrets: run the same command again, which reuses them", err)}, stopped...)...)
+		upgradeErr := setIntegrationValues(cmd, s, run, values, secrets)
+		if upgradeErr != nil && !needsAction(upgradeErr) {
+			upgradeErr = errors.Join(fmt.Errorf("%w. The apps stay at the vendors and their keys in the Secrets: run the same command again, which reuses them", upgradeErr),
+				keepReplaced(ctx, cmd, s, k, e, ready))
+			return joinStopped(append([]error{upgradeErr}, stopped...))
+		}
+		if upgradeErr != nil {
+			stopped = append(stopped, upgradeErr)
 		}
 		if err := finishIntegrations(ctx, cmd, k, ready); err != nil {
 			stopped = append(stopped, err)
@@ -177,25 +191,54 @@ func runIntegrations(cmd *cobra.Command, s *settings, run *integrationRun, items
 	return joinStopped(stopped)
 }
 
+// keepReplaced gives the release the new secret of each rotated app whose
+// vendor refuses the earlier one: the rollback of a failed upgrade brought
+// that one back.
+func keepReplaced(ctx context.Context, cmd *cobra.Command, s *settings, k *kube, e integrationEnv, items []*integrationItem) error {
+	ctx = context.WithoutCancel(ctx)
+	var names []string
+	for _, item := range items {
+		if !item.o.replaced || !item.live(e) {
+			continue
+		}
+		if err := patchSecret(ctx, k, item.secret, item.data); err != nil {
+			return fmt.Errorf("%s accepts only the new client secret, and Secret %s has the earlier one: %w", item.spec.title, item.secret, err)
+		}
+		names = append(names, item.secret)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Secret %s keeps the new client secret, because the vendor refuses the earlier one.\n", strings.Join(names, ", "))
+	return restartDeployments(ctx, k, cmd.ErrOrStderr(), s.timeoutValue())
+}
+
 // joinStopped is the error of the integrations that did not finish. When
 // every one waits for a person, the error is one personNeeded with the flags
-// of all of them.
+// of all of them. Beside a failure, the steps for a person are only text, so
+// that the exit code is the one of the failure.
 func joinStopped(stopped []error) error {
 	var texts, flags []string
+	var failed []error
 	for _, err := range stopped {
 		var person *personNeeded
 		if !errors.As(err, &person) {
-			return errors.Join(stopped...)
+			failed = append(failed, err)
+			continue
 		}
 		texts = append(texts, person.text)
 		if person.flags != "" {
 			flags = append(flags, person.flags)
 		}
 	}
-	if len(texts) == 0 {
-		return nil
+	person := &personNeeded{text: strings.Join(texts, "\n"), flags: strings.Join(flags, " ")}
+	switch {
+	case len(texts) == 0:
+		return errors.Join(failed...)
+	case len(failed) == 0:
+		return person
 	}
-	return &personNeeded{text: strings.Join(texts, "\n"), flags: strings.Join(flags, " ")}
+	return fmt.Errorf("%w\n%s", errors.Join(failed...), person.Error())
 }
 
 // runWebhookRoute returns the values of the public webhook host when an
@@ -233,9 +276,13 @@ func runWebhookRoute(cmd *cobra.Command, run *integrationRun, p *prompter, e *in
 func (item *integrationItem) prepare(ctx context.Context, k *kube, e integrationEnv, p *prompter) error {
 	o := item.o
 	item.secret = firstNonEmpty(o.secretName, e.value(item.spec.secretValue), item.spec.defaultSecret)
-	var err error
-	if _, o.existing, _, err = readSecret(ctx, k, item.secret); err != nil {
+	_, data, _, err := readSecret(ctx, k, item.secret)
+	if err != nil {
 		return err
+	}
+	item.stored, item.liveID = data, firstNonEmpty(e.value(item.spec.clientIDPath()), string(data["client-id"]))
+	if o.existing, o.rotated, err = unusedKeys(item.spec, data); err != nil {
+		return fmt.Errorf("Secret %s: %w", item.secret, err)
 	}
 	takeStoredAnswers(item.spec, e, o)
 	if item.plan, err = item.spec.plan(e, o); err != nil {
@@ -261,6 +308,43 @@ func (item *integrationItem) prepare(ctx context.Context, k *kube, e integration
 // so that a sign-in provider does not take the answers of another one.
 const integrationKey = "integration"
 
+// rotatedKey marks the unused keys that a run with --rotate made.
+const rotatedKey = "rotated"
+
+// unusedKey is the key of the Secret that holds, as one JSON object, what a
+// run got for the integration until the release uses it. The keys of one app
+// stay together there, and the keys that the release uses do not change
+// before the upgrade.
+func (spec integrationSpec) unusedKey() string { return "next-" + spec.name }
+
+// unusedKeys returns the keys that an earlier run left for the release, else
+// the keys that the release uses, and whether the earlier run made them with
+// --rotate.
+func unusedKeys(spec integrationSpec, data map[string][]byte) (map[string][]byte, bool, error) {
+	raw := data[spec.unusedKey()]
+	if len(raw) == 0 {
+		return data, false, nil
+	}
+	var text map[string]string
+	if err := json.Unmarshal(raw, &text); err != nil {
+		return nil, false, fmt.Errorf("%w: the key %s is not the JSON object of an earlier run. Remove this key", ErrInvalidOption, spec.unusedKey())
+	}
+	if len(text) == 0 {
+		return data, false, nil
+	}
+	keys := map[string][]byte{}
+	for key, value := range text {
+		keys[key] = []byte(value)
+	}
+	_, rotated := keys[rotatedKey]
+	delete(keys, rotatedKey)
+	return keys, rotated, nil
+}
+
+// appIDKeys are the keys of the Secret with the ids of the app at the
+// vendor, besides the answers.
+var appIDKeys = []string{"app-id", "teams-app-id", "jira-site"}
+
 // takeStoredAnswers fills the answers that no flag gives from the Secret of
 // an earlier run and from the values of the release. The secrets belong to
 // the client id beside them: with another --client-id, or with --rotate, the
@@ -274,7 +358,7 @@ func takeStoredAnswers(spec integrationSpec, e integrationEnv, o *integrationOpt
 	storedID := firstNonEmpty(string(o.existing["client-id"]), e.value(spec.clientIDPath()))
 	o.clientID = storedID
 	given := *o.answer("client-id")
-	if given != "" && given != storedID {
+	if given != "" && storedID != "" && given != storedID {
 		return
 	}
 	if spec.identity && stored == "" {
@@ -282,13 +366,18 @@ func takeStoredAnswers(spec integrationSpec, e integrationEnv, o *integrationOpt
 		// compares the client id with the application that it finds.
 		return
 	}
+	for _, key := range appIDKeys {
+		if value := string(o.existing[key]); value != "" {
+			o.setID(key, value)
+		}
+	}
 	o.known = map[string]string{}
 	for _, in := range spec.inputs {
 		answer := o.answer(in.flag)
 		switch {
 		case *answer != "":
 		case in.secretKey != "":
-			if value := string(o.existing[in.secretKey]); value != "" && !o.rotate {
+			if value := string(o.reusable(in.secretKey)); value != "" {
 				o.known[in.flag] = value
 			}
 		default:
@@ -350,11 +439,11 @@ func (item *integrationItem) register(ctx context.Context, cmd *cobra.Command, s
 		}
 		// The vendor shows some keys only once: make sure that this account
 		// can write the Secret before the vendor makes them.
-		if err := item.keep(ctx, k, e, map[string][]byte{}); err != nil {
+		if err := item.checkWrite(ctx, k); err != nil {
 			return fmt.Errorf("%w. The command registered nothing at the vendor", err)
 		}
 		if err := item.plan.create(ctx, cmd, o); err != nil {
-			return err
+			return errors.Join(err, item.keepMade(ctx, k))
 		}
 	case !complete && item.plan.open != "" && p != nil && !o.noBrowser:
 		if err := githubOpenBrowser(item.plan.open); err != nil {
@@ -362,7 +451,7 @@ func (item *integrationItem) register(ctx context.Context, cmd *cobra.Command, s
 		}
 	}
 	data, askErr := askIntegrationInputs(item.spec, item.plan, o, p)
-	if err := item.keep(ctx, k, e, data); err != nil {
+	if err := item.keep(ctx, k, data); err != nil {
 		if created := o.created; created != "" {
 			o.created = ""
 			err = fmt.Errorf("%w. The keys of %s are not in the cluster, and the vendor does not show them again: delete it at the vendor, then run the same command again", err, created)
@@ -388,11 +477,41 @@ func (o *integrationOptions) missingInputs(spec integrationSpec) []string {
 	return missing
 }
 
+// live reports that the release uses the Secret of the integration.
+func (item *integrationItem) live(e integrationEnv) bool {
+	return e.value(item.spec.configured) != "" && e.value(item.spec.secretValue) == item.secret
+}
+
+// checkWrite writes the unused keys again as they are, which shows that this
+// account can write the Secret.
+func (item *integrationItem) checkWrite(ctx context.Context, k *kube) error {
+	unused := item.stored[item.spec.unusedKey()]
+	if len(unused) == 0 {
+		unused = []byte("{}")
+	}
+	return upsertSecret(ctx, k, item.secret, map[string][]byte{item.spec.unusedKey(): unused}, false, true)
+}
+
+// keepMade keeps what the vendor gave before create failed, because it shows
+// a secret only once.
+func (item *integrationItem) keepMade(ctx context.Context, k *kube) error {
+	data := map[string][]byte{}
+	for _, in := range item.spec.inputs {
+		if known := item.o.known[in.flag]; known != "" {
+			data[in.secretKey] = []byte(known)
+		}
+	}
+	if len(data) == 0 {
+		return nil
+	}
+	return item.keep(ctx, k, data)
+}
+
 // keep takes data and the ids of the app as the keys of the Secret, and
-// writes them at once when the release does not use the Secret yet: a run
-// that stops later then continues with them. The Secret of a live
-// integration changes only with the upgrade, which can roll it back.
-func (item *integrationItem) keep(ctx context.Context, k *kube, e integrationEnv, data map[string][]byte) error {
+// writes them at once as its unused keys: a run that stops later then
+// continues with them. The upgrade writes the keys that the release uses, and
+// can roll them back. A key of another app is emptied there.
+func (item *integrationItem) keep(ctx context.Context, k *kube, data map[string][]byte) error {
 	if item.plan.sharedSecret != "" {
 		return nil
 	}
@@ -406,10 +525,35 @@ func (item *integrationItem) keep(ctx context.Context, k *kube, e integrationEnv
 	for key, value := range item.o.ids {
 		item.data[key] = []byte(value)
 	}
-	if e.value(item.spec.configured) != "" && e.value(item.spec.secretValue) == item.secret {
+	text := map[string]string{}
+	for key, value := range item.data {
+		text[key] = string(value)
+	}
+	if item.o.rotate {
+		text[rotatedKey] = "true"
+	}
+	unused, err := json.Marshal(text)
+	if err != nil {
+		return fmt.Errorf("encode the keys of Secret %s: %w", item.secret, err)
+	}
+	if string(item.data["client-id"]) != item.liveID {
+		for _, key := range append(item.spec.secretKeys(), appIDKeys...) {
+			if _, ok := item.data[key]; !ok && len(item.stored[key]) > 0 {
+				item.data[key] = []byte{}
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	return upsertSecret(ctx, k, item.secret, map[string][]byte{item.spec.unusedKey(): unused}, false, true)
+}
+
+// dropUnused removes the unused keys, which the release uses now.
+func (item *integrationItem) dropUnused(ctx context.Context, k *kube) error {
+	if item.plan.sharedSecret != "" {
 		return nil
 	}
-	return upsertSecret(ctx, k, item.secret, item.data, false, true)
+	return mergePatchSecret(context.WithoutCancel(ctx), k, item.secret, map[string]any{"data": map[string]any{item.spec.unusedKey(): nil}})
 }
 
 // stopped names the integration and its app in the error of a step.
@@ -427,6 +571,11 @@ func (item *integrationItem) stopped(err error) error {
 // finishIntegrations does the steps at the vendors that need the running
 // release, checks each app and prints the steps that stay for a person.
 func finishIntegrations(ctx context.Context, cmd *cobra.Command, k *kube, items []*integrationItem) error {
+	for _, item := range items {
+		if err := item.dropUnused(ctx, k); err != nil {
+			return err
+		}
+	}
 	e, err := readIntegrationEnv(ctx, k)
 	if err != nil {
 		return err

@@ -1,7 +1,6 @@
 package operator
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -561,21 +560,21 @@ var entraGraphScopes = []string{
 // a client secret. Admin consent needs a person with that right: when az
 // cannot grant it, the command says so.
 func entraWithAz(ctx context.Context, cmd *cobra.Command, e integrationEnv, o *integrationOptions) error {
-	app, err := azEnsureApp(ctx, "Nullify", o.clientID, o.reusable("client-secret"), "--web-redirect-uris", e.api+"/auth/oidc/callback", e.api+"/auth/cli/callback")
+	app, err := azEnsureApp(ctx, vendorAppName, o.clientID, o.reusable("client-secret"), "--web-redirect-uris", e.api+"/auth/oidc/callback", e.api+"/auth/cli/callback")
 	if err != nil {
 		return err
 	}
+	errOut := cmd.ErrOrStderr()
+	useAzApp(errOut, o, app, *o.answer("tenant-id"), " with the redirect URIs")
 	if _, err := runAz(ctx, "ad", "app", "update", "--id", app.id, "--set", "groupMembershipClaims=ApplicationGroup"); err != nil {
 		return fmt.Errorf("application %s is registered, but %w", app.id, err)
 	}
 	if _, err := runAz(ctx, append([]string{"ad", "app", "permission", "add", "--id", app.id, "--api", "00000003-0000-0000-c000-000000000000", "--api-permissions"}, entraGraphScopes...)...); err != nil {
 		return fmt.Errorf("application %s is registered, but %w", app.id, err)
 	}
-	errOut := cmd.ErrOrStderr()
 	if _, err := runAz(ctx, "ad", "app", "permission", "admin-consent", "--id", app.id); err != nil {
 		_, _ = fmt.Fprintf(errOut, "NOTE: az cannot grant admin consent (%v). A person with that right grants it in the Entra admin center: App registrations, %s, API permissions, Grant admin consent.\n", err, app.id)
 	}
-	useAzApp(errOut, o, app, *o.answer("tenant-id"), " with the redirect URIs and the groups claim")
 	assignEntraGroups(ctx, errOut, app, mappedGroups(e, o))
 	return nil
 }
@@ -668,36 +667,8 @@ func oktaAppRequest(api string) map[string]any {
 // oktaCall sends one request of the Okta API with the API token and decodes
 // the answer into out.
 func oktaCall(ctx context.Context, client *http.Client, method, url, token string, body, out any) error {
-	var reader io.Reader
-	if body != nil {
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			return fmt.Errorf("encode the Okta request: %w", err)
-		}
-		reader = bytes.NewReader(encoded)
-	}
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, method, url, reader)
-	if err != nil {
-		return fmt.Errorf("build the Okta request: %w", err)
-	}
-	req.Header.Set("Authorization", "SSWS "+token)
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("%s %s: %w", method, url, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("%w: Okta answered %s %s with HTTP %d: check that the API token is of an administrator who can manage applications", ErrInvalidOption, method, url, resp.StatusCode)
-	}
-	if out == nil {
-		return nil
-	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return fmt.Errorf("read the Okta answer of %s %s: %w", method, url, err)
+	if _, err := vendorCall(ctx, client, method, url, map[string]string{"Authorization": "SSWS " + token}, body, out); err != nil {
+		return fmt.Errorf("%w: check that the API token is of an administrator who can manage applications", err)
 	}
 	return nil
 }

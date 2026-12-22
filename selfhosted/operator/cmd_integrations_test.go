@@ -342,7 +342,7 @@ func TestOktaEnsureApp(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fake := &fakeOkta{listed: tt.listed, secrets: tt.secrets, refuse: tt.refuse}
-			server := httptest.NewServer(fake)
+			server := httptest.NewTLSServer(fake)
 			t.Cleanup(server.Close)
 			stderr := &bytes.Buffer{}
 			cmd := &cobra.Command{}
@@ -364,7 +364,7 @@ func TestOktaEnsureApp(t *testing.T) {
 func TestOktaCreatesTheNullifyApplication(t *testing.T) {
 	t.Setenv("TEST_OKTA_TOKEN", "okta-token")
 	fake := &fakeOkta{listed: "[]"}
-	server := httptest.NewServer(fake)
+	server := httptest.NewTLSServer(fake)
 	t.Cleanup(server.Close)
 	cmd := &cobra.Command{}
 	cmd.SetErr(&bytes.Buffer{})

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -64,12 +65,15 @@ func TestSlackApp(t *testing.T) {
 	t.Setenv("TEST_SLACK_TOKEN", "xoxe-config-token")
 	const create, update = "POST slack.com/api/apps.manifest.create", "POST slack.com/api/apps.manifest.update"
 	const made = `{"ok":true,"app_id":"A1","credentials":{"client_id":"1.2","client_secret":"made-secret","signing_secret":"made-signing"}}`
-	stored := map[string][]byte{"app-id": []byte("A1"), "client-secret": []byte("kept"), "signing-secret": []byte("kept-signing")}
+	stored := map[string][]byte{"client-secret": []byte("kept"), "signing-secret": []byte("kept-signing")}
+	appA1 := map[string]string{"app-id": "A1"}
 	tests := []struct {
 		name       string
 		existing   map[string][]byte
+		ids        map[string]string
 		clientID   string
 		rotate     bool
+		rotated    bool
 		answers    map[string][]vendorAnswer
 		wantCalls  []string
 		wantClient string
@@ -80,9 +84,11 @@ func TestSlackApp(t *testing.T) {
 	}{
 		{name: "no app: Slack creates it", answers: map[string][]vendorAnswer{create: answer(made)}, wantCalls: []string{create}, wantClient: "1.2",
 			wantIDs: map[string]string{"app-id": "A1"}, wantKnown: map[string]string{"client-secret": "made-secret", "signing-secret": "made-signing"}},
-		{name: "the app of an earlier run is reused", existing: stored, clientID: "1.2", wantIDs: map[string]string{"app-id": "A1"}},
+		{name: "the app of an earlier run is reused", existing: stored, ids: appA1, clientID: "1.2", wantIDs: appA1},
+		{name: "the new secrets of an interrupted rotation are used", existing: stored, ids: appA1, clientID: "1.2", rotate: true, rotated: true, wantIDs: appA1},
+		{name: "an app whose secrets are lost needs a person", ids: appA1, clientID: "1.2", wantIDs: appA1, wantText: "https://api.slack.com/apps/A1/general", wantErr: ErrPersonNeeded},
 		{name: "an app that a person made gets no second one", existing: map[string][]byte{"client-secret": []byte("kept")}, clientID: "9.9", wantText: "9.9", wantErr: ErrInvalidOption},
-		{name: "Slack makes new secrets only on its page", existing: stored, clientID: "1.2", rotate: true, wantIDs: map[string]string{"app-id": "A1"},
+		{name: "Slack makes new secrets only on its page", existing: stored, ids: appA1, clientID: "1.2", rotate: true, wantIDs: appA1,
 			wantText: "https://api.slack.com/apps/A1/general", wantErr: ErrPersonNeeded},
 		{name: "a token that expired", answers: map[string][]vendorAnswer{create: answer(`{"ok":false,"error":"token_expired"}`)}, wantCalls: []string{create},
 			wantText: "make a new one at the end of https://api.slack.com/apps", wantErr: ErrInvalidOption},
@@ -90,7 +96,7 @@ func TestSlackApp(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fake := &fakeVendor{answers: tt.answers}
-			o := &integrationOptions{app: "slack", existing: tt.existing, clientID: tt.clientID, integrationRun: integrationRun{client: &http.Client{Transport: fake}, rotate: tt.rotate}}
+			o := &integrationOptions{app: "slack", existing: tt.existing, ids: maps.Clone(tt.ids), rotated: tt.rotated, clientID: tt.clientID, integrationRun: integrationRun{client: &http.Client{Transport: fake}, rotate: tt.rotate}}
 			*o.token(slackTokenFlag) = "env:TEST_SLACK_TOKEN"
 			_, out := quietCommand()
 
@@ -175,7 +181,7 @@ func TestKeycloakEnsureClient(t *testing.T) {
 	t.Setenv("TEST_KEYCLOAK_TOKEN", "admin-token")
 	const clients = "keycloak.example.com/admin/realms/acme/clients"
 	const secret = clients + "/uuid-1/client-secret"
-	found := answer(`[{"id":"uuid-1"}]`)
+	found := answer(`[{"id":"uuid-1","redirectUris":["https://nullify.example.com/api/auth/oidc/callback"]}]`)
 	tests := []struct {
 		name      string
 		issuer    string
@@ -185,7 +191,9 @@ func TestKeycloakEnsureClient(t *testing.T) {
 		answers   map[string][]vendorAnswer
 		wantCalls []string
 		wantKnown map[string]string
-		wantErr   error
+		// wantReplaced is true when Keycloak refuses the earlier secret.
+		wantReplaced bool
+		wantErr      error
 	}{
 		{name: "a new client keeps the secret that Keycloak made", issuer: "https://keycloak.example.com/realms/acme",
 			answers:   map[string][]vendorAnswer{"GET " + clients: append(answer("[]"), found...), "POST " + clients: {{status: http.StatusCreated}}, "GET " + secret: answer(`{"value":"made-secret"}`)},
@@ -194,7 +202,13 @@ func TestKeycloakEnsureClient(t *testing.T) {
 			answers: map[string][]vendorAnswer{"GET " + clients: found}, wantCalls: []string{"GET " + clients}, wantKnown: map[string]string{"client-secret": "kept"}},
 		{name: "--rotate makes a new secret", issuer: "https://keycloak.example.com/realms/acme", rotate: true, clientID: "nullify", existing: map[string][]byte{"client-secret": []byte("kept")},
 			answers: map[string][]vendorAnswer{"GET " + clients: found, "POST " + secret: answer(`{"value":"rotated-secret"}`)}, wantCalls: []string{"GET " + clients, "POST " + secret},
-			wantKnown: map[string]string{"client-secret": "rotated-secret"}},
+			wantKnown: map[string]string{"client-secret": "rotated-secret"}, wantReplaced: true},
+		{name: "a client whose secret the release lost keeps it", issuer: "https://keycloak.example.com/realms/acme",
+			answers: map[string][]vendorAnswer{"GET " + clients: found, "GET " + secret: answer(`{"value":"made-secret"}`)}, wantCalls: []string{"GET " + clients, "GET " + secret},
+			wantKnown: map[string]string{"client-secret": "made-secret"}},
+		{name: "the client of another install keeps its secret", issuer: "https://keycloak.example.com/realms/acme",
+			answers:   map[string][]vendorAnswer{"GET " + clients: answer(`[{"id":"uuid-1","redirectUris":["https://staging.example.com/api/auth/oidc/callback"]}]`)},
+			wantCalls: []string{"GET " + clients}, wantErr: ErrInvalidOption},
 		{name: "an administrator token that Keycloak refuses", issuer: "https://keycloak.example.com/realms/acme",
 			answers: map[string][]vendorAnswer{"GET " + clients: {{status: http.StatusForbidden}}}, wantCalls: []string{"GET " + clients}, wantErr: ErrInvalidOption},
 		{name: "an issuer without a realm gets no token", issuer: "https://keycloak.example.com", wantErr: ErrInvalidOption},
@@ -212,9 +226,19 @@ func TestKeycloakEnsureClient(t *testing.T) {
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.wantCalls, fake.calls)
 			require.Equal(t, tt.wantKnown, o.known)
+			require.Equal(t, tt.wantReplaced, o.replaced)
 			require.NotContains(t, out.String()+fmt.Sprint(err), "made-secret")
 		})
 	}
+}
+
+func TestVendorCallNeedsTLS(t *testing.T) {
+	fake := &fakeVendor{}
+
+	_, err := vendorCall(t.Context(), &http.Client{Transport: fake}, http.MethodGet, "http://gitlab.example.com/api/v4/applications", map[string]string{"PRIVATE-TOKEN": "secret-token"}, nil, nil)
+
+	require.ErrorIs(t, err, ErrInvalidOption)
+	require.Empty(t, fake.calls)
 }
 
 func TestVendorCallSendsNoTokenToARedirect(t *testing.T) {
@@ -245,8 +269,11 @@ func TestOktaGiveAccess(t *testing.T) {
 		{name: "the group and its claim", access: oktaAccess{issuer: "https://acme.okta.com/oauth2/default", groups: []string{"nullify-admins"}},
 			answers:   map[string][]vendorAnswer{groups: group, assign: answer("{}"), "GET " + claims: answer("[]"), "POST " + claims: {{status: http.StatusCreated, body: "{}"}}},
 			wantCalls: []string{groups, assign, "GET " + claims, "POST " + claims}},
-		{name: "a claim that exists stays", access: oktaAccess{issuer: "https://acme.okta.com/oauth2/default", groups: []string{"nullify-admins"}},
-			answers:   map[string][]vendorAnswer{groups: group, assign: answer("{}"), "GET " + claims: answer(`[{"name":"groups","claimType":"IDENTITY"}]`)},
+		{name: "a claim that does not name a mapped group is a step for a person", access: oktaAccess{issuer: "https://acme.okta.com/oauth2/default", groups: []string{"nullify-admins"}},
+			answers:   map[string][]vendorAnswer{groups: group, assign: answer("{}"), "GET " + claims: answer(`[{"name":"groups","claimType":"IDENTITY","valueType":"GROUPS","group_filter_type":"REGEX","value":"^(old-admins)$"}]`)},
+			wantCalls: []string{groups, assign, "GET " + claims}, wantSteps: []string{"does not match nullify-admins"}},
+		{name: "a claim that names the group stays", access: oktaAccess{issuer: "https://acme.okta.com/oauth2/default", groups: []string{"nullify-admins"}},
+			answers:   map[string][]vendorAnswer{groups: group, assign: answer("{}"), "GET " + claims: answer(`[{"name":"groups","claimType":"IDENTITY","valueType":"GROUPS","group_filter_type":"STARTS_WITH","value":"nullify-"}]`)},
 			wantCalls: []string{groups, assign, "GET " + claims}},
 		{name: "a group that Okta does not have, and the org authorization server", access: oktaAccess{issuer: "https://acme.okta.com", groups: []string{"nobody"}},
 			answers: map[string][]vendorAnswer{groups: answer("[]")}, wantCalls: []string{groups}, wantSteps: []string{"assign the group nobody", "Okta has no API for the claim"}},
@@ -277,7 +304,7 @@ func addFakeTool(t *testing.T, calls, tool, script string) {
 func TestTeamsEnsureApp(t *testing.T) {
 	const (
 		list   = "teams app list --json"
-		create = "teams app create --name Nullify --sign-in-audience myOrg --teams-managed --json"
+		create = "teams app create --name Nullify Teams bot --sign-in-audience myOrg --teams-managed --json"
 		secret = "teams app auth secret create T1 --json"
 		tenant = "az account show --query tenantId --output tsv"
 		add    = "az ad app permission add --id bot-1 --api 00000003-0000-0000-c000-000000000000 --api-permissions role-1=Role role-1=Role role-1=Role role-1=Role"
@@ -293,6 +320,7 @@ func TestTeamsEnsureApp(t *testing.T) {
 		name      string
 		listed    string
 		existing  map[string][]byte
+		ids       map[string]string
 		clientID  string
 		azTenant  string
 		grantExit int
@@ -303,15 +331,18 @@ func TestTeamsEnsureApp(t *testing.T) {
 	}{
 		{name: "no app: the Teams CLI makes the bot and az its permissions", listed: "[]", azTenant: "tid", wantCalls: append([]string{list, create}, permissions...),
 			wantKnown: map[string]string{"client-secret": "made-secret"}, wantNext: []string{"https://teams.example/install"}},
-		{name: "the app of the name gets a new secret", listed: `[{"teamsAppId":"T1","appName":"Nullify"},{"teamsAppId":"T2","appName":"Other"}]`, azTenant: "tid",
+		{name: "the app of the name gets a new secret", listed: `[{"teamsAppId":"T1","appName":"Nullify Teams bot"},{"teamsAppId":"T2","appName":"Nullify"}]`, azTenant: "tid",
 			wantCalls: append(append([]string{list, secret}, permissions...), "teams app get T1 --json"), wantKnown: map[string]string{"client-secret": "made-secret"}, wantNext: []string{"--install-link"}},
 		{name: "the app and the secret of the release are reused, and an administrator grants the consent", clientID: "bot-1", azTenant: "tid", grantExit: 1,
-			existing:  map[string][]byte{"teams-app-id": []byte("T1"), "client-secret": []byte("kept")},
+			ids: map[string]string{"teams-app-id": "T1"}, existing: map[string][]byte{"client-secret": []byte("kept")},
 			wantCalls: append(append([]string{}, permissions...), "teams app get T1 --json"), wantKnown: map[string]string{"client-secret": "kept"},
 			wantNext: []string{"https://login.microsoftonline.com/tid/adminconsent?client_id=bot-1", "--install-link"}},
+		{name: "an app that is not of the release does not get the secret of the release", listed: `[{"teamsAppId":"T1","appName":"Nullify Teams bot"}]`, clientID: "other-1", azTenant: "tid",
+			existing:  map[string][]byte{"client-secret": []byte("kept")},
+			wantCalls: append(append([]string{list, secret}, permissions...), "teams app get T1 --json"), wantKnown: map[string]string{"client-secret": "made-secret"}, wantNext: []string{"--install-link"}},
 		{name: "az in another tenant changes nothing", listed: "[]", azTenant: "other", wantCalls: []string{list, create, tenant},
 			wantKnown: map[string]string{"client-secret": "made-secret"}, wantNext: []string{"Team.ReadBasic.All", "https://teams.example/install"}},
-		{name: "two apps of the name", listed: `[{"teamsAppId":"T1","appName":"Nullify"},{"teamsAppId":"T2","appName":"Nullify"}]`, wantCalls: []string{list}, wantErr: ErrInvalidOption},
+		{name: "two apps of the name", listed: `[{"teamsAppId":"T1","appName":"Nullify Teams bot"},{"teamsAppId":"T2","appName":"Nullify Teams bot"}]`, wantCalls: []string{list}, wantErr: ErrInvalidOption},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -328,7 +359,7 @@ func TestTeamsEnsureApp(t *testing.T) {
 			addFakeTool(t, calls, "teams", fakeTool)
 			addFakeTool(t, calls, "az", fakeTool)
 			cmd, out := quietCommand()
-			o := &integrationOptions{app: "teams", existing: tt.existing, clientID: tt.clientID}
+			o := &integrationOptions{app: "teams", existing: tt.existing, ids: maps.Clone(tt.ids), clientID: tt.clientID}
 			*o.answer("tenant-id") = "tid"
 
 			err := teamsEnsureApp(t.Context(), cmd, o)

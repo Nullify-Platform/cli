@@ -397,7 +397,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 		})
 	}
 
-	if existingPrivateKey && !o.replace && (existing == nil || o.code != "") {
+	if existingPrivateKey && !o.replace && existing == nil {
 		return fmt.Errorf("%w: Secret %s already has a private-key; pass --replace to overwrite it", ErrInvalidOption, resolved.secretName)
 	}
 
@@ -406,7 +406,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 		return err
 	}
 
-	handoff := githubHandoff{listen: o.listen, noBrowser: o.noBrowser, code: o.code, pageFile: o.pageFile, wait: browserWait(o.waitBrowser, cmd.InOrStdin())}
+	handoff := githubHandoff{codeFlag: "--code", waitFlag: "--wait-browser", listen: o.listen, noBrowser: o.noBrowser, code: o.code, pageFile: o.pageFile, wait: browserWait(o.waitBrowser, cmd.InOrStdin())}
 	conv := existing
 	if conv == nil || o.replace {
 		if conv, err = registerGitHubApp(ctx, cmd, client, resolved, handoff); err != nil {
@@ -416,7 +416,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 			return err
 		}
 		if err := setGitHubWebhook(ctx, client, resolved.baseURL, conv, resolved.webhookOrigin()+githubWebhookPath); err != nil {
-			return fmt.Errorf("GitHub App %s exists and its keys are saved, but its webhook is not set: %w. Run nullify selfhosted github repair --apply", conv.Slug, err)
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), webhookNotSet(conv.Slug, err))
 		}
 	} else {
 		if err := validateManifestConversion(conv, resolved.org); err != nil {
@@ -490,8 +490,11 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 
 // githubHandoff is how a person confirms the App in a browser.
 type githubHandoff struct {
-	listen    string
-	noBrowser bool
+	// codeFlag is the flag of the command that takes the address of the
+	// browser, and waitFlag the one that waits for a browser, or "".
+	codeFlag, waitFlag string
+	listen             string
+	noBrowser          bool
 	// code is the conversion code, or the callback URL, of an App that a
 	// person confirmed already.
 	code string
@@ -510,6 +513,12 @@ func browserWait(given time.Duration, in io.Reader) time.Duration {
 	return githubManifestHandoffTimeout
 }
 
+// webhookNotSet says how to set the webhook of a new App that GitHub refused
+// to change. The App and its keys are good, so the command continues.
+func webhookNotSet(slug string, err error) string {
+	return fmt.Sprintf("NOTE: GitHub App %s exists and its keys are saved, but its webhook is not set (%v). When the release is installed, run nullify selfhosted github repair --apply", slug, err)
+}
+
 // personNeeded stops a command that a person must continue. It has the next
 // command.
 type personNeeded struct {
@@ -518,7 +527,16 @@ type personNeeded struct {
 	flags string
 }
 
-func (e *personNeeded) Error() string { return ErrPersonNeeded.Error() + ": " + e.text }
+func (e *personNeeded) Error() string {
+	text := ErrPersonNeeded.Error() + ": " + e.text
+	if e.flags != "" {
+		text += "\nThen run the same command again and add: " + e.flags
+	}
+	return text
+}
+
+// ExitCode is the exit code of a command that a person must continue.
+func (e *personNeeded) ExitCode() int { return ExitNeedsPerson }
 
 func (e *personNeeded) Unwrap() error { return ErrPersonNeeded }
 
@@ -964,7 +982,7 @@ func runManifestHandoff(ctx context.Context, cmd *cobra.Command, cfg resolvedGit
 	if err != nil {
 		return "", fmt.Errorf("encode GitHub App manifest: %w", err)
 	}
-	stopped, err := writeHandoffPage(handoff.pageFile, cfg, state, redirectURL, manifestJSON)
+	stopped, err := writeHandoffPage(handoff, cfg, state, redirectURL, manifestJSON)
 	if err != nil {
 		return "", err
 	}
@@ -1023,25 +1041,25 @@ func runManifestHandoff(ctx context.Context, cmd *cobra.Command, cfg resolvedGit
 
 // writeHandoffPage writes the page and returns the stop that tells a person
 // how to continue with it.
-func writeHandoffPage(path string, cfg resolvedGitHubCreate, state, redirectURL string, manifestJSON []byte) (*personNeeded, error) {
+func writeHandoffPage(handoff githubHandoff, cfg resolvedGitHubCreate, state, redirectURL string, manifestJSON []byte) (*personNeeded, error) {
 	var page bytes.Buffer
 	if err := writeManifestPage(&page, cfg, state, manifestJSON); err != nil {
 		return nil, fmt.Errorf("make the GitHub App page: %w", err)
 	}
-	if err := os.WriteFile(path, page.Bytes(), 0o600); err != nil {
+	if err := os.WriteFile(handoff.pageFile, page.Bytes(), 0o600); err != nil {
 		return nil, fmt.Errorf("write --page-file: %w", err)
 	}
-	full, err := filepath.Abs(path)
+	full, err := filepath.Abs(handoff.pageFile)
 	if err != nil {
-		full = path
+		full = handoff.pageFile
 	}
-	return &personNeeded{
-		text: fmt.Sprintf("nobody confirmed the GitHub App yet, and nothing changed. (1) Copy %s to a machine with a browser that is signed in to GitHub, and open it there. "+
-			"(2) Confirm the App; GitHub can ask for a passkey or a password. (3) The browser then goes to %s?code=..., which does not load: this is expected. "+
-			"Save that address from the address bar in a file. (4) Within one hour, run the same command again with --code file:<that file>. "+
-			"When this machine has a browser, run it with --wait-browser 10m instead: nothing is copied then", full, redirectURL),
-		flags: " --code file:<file with the address>",
-	}, nil
+	text := fmt.Sprintf("nobody confirmed the GitHub App yet, and nothing changed. (1) Copy %s to a machine with a browser that is signed in to GitHub, and open it there. "+
+		"(2) Confirm the App; GitHub can ask for a passkey or a password. (3) The browser then goes to %s?code=..., which does not load: this is expected. "+
+		"Save that address from the address bar in a file. (4) Within one hour, run the same command again with %s file:<that file>", full, redirectURL, handoff.codeFlag)
+	if handoff.waitFlag != "" {
+		text += ". When this machine has a browser, run it with " + handoff.waitFlag + " 10m instead: nothing is copied then"
+	}
+	return &personNeeded{text: text}, nil
 }
 
 func readManifestCodeFromStdin(in io.Reader, expectedState string, errOut io.Writer, deliver func(string) bool) {

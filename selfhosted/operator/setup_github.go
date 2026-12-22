@@ -163,11 +163,10 @@ func (r *setupRun) createGitHubApp(ctx context.Context) error {
 		return err
 	}
 
-	handoff := githubHandoff{listen: "127.0.0.1:0", code: a.githubCode, pageFile: "nullify-github-app.html", wait: browserWait(0, r.cmd.InOrStdin())}
+	handoff := githubHandoff{codeFlag: "--github-code", listen: "127.0.0.1:0", code: a.githubCode, pageFile: "nullify-github-app.html", wait: browserWait(0, r.cmd.InOrStdin())}
 	conv, err := registerGitHubApp(ctx, r.cmd, client, cfg, handoff)
-	var person *personNeeded
-	if errors.As(err, &person) {
-		return &personNeeded{text: person.text, flags: strings.Replace(person.flags, "--code", "--github-code", 1)}
+	if errors.Is(err, ErrPersonNeeded) {
+		return err
 	}
 	if err != nil {
 		return fmt.Errorf("create the GitHub App: %w. Nothing else changed; run setup again, or create the App with nullify selfhosted github create", err)
@@ -179,7 +178,7 @@ func (r *setupRun) createGitHubApp(ctx context.Context) error {
 		return fmt.Errorf("GitHub App %s (id %d) is created, but %w. Write its keys with nullify selfhosted github create, or delete the App in its settings and run setup again", conv.Slug, conv.ID, err)
 	}
 	if err := setGitHubWebhook(ctx, client, cfg.baseURL, conv, cfg.webhookOrigin()+githubWebhookPath); err != nil {
-		return fmt.Errorf("GitHub App %s exists and its keys are saved, but its webhook is not set: %w. Run setup again after you set it with nullify selfhosted github repair --apply", conv.Slug, err)
+		r.say("%s", webhookNotSet(conv.Slug, err))
 	}
 	r.say("GitHub App: created the private App %s (id %d) of %s; its keys are in Secret %s.", conv.Slug, conv.ID, conv.Owner.Login, githubAppSecret)
 	githubAnswersFromSecret(a, githubAppSecretData(conv))

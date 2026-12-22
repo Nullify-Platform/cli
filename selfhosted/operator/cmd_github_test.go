@@ -623,7 +623,9 @@ if clean[:2] == ["patch", "secret"] and len(clean) >= 3:
     if os.path.exists(path):
         with open(path) as f:
             obj = json.load(f)
-    obj.setdefault("data", {}).update(patch.get("data", {}))
+    data = obj.setdefault("data", {})
+    data.update(patch.get("data", {}))
+    obj["data"] = {k: v for k, v in data.items() if v is not None}
     with open(path, "w") as f:
         json.dump(obj, f)
     print("secret/" + name + " patched")

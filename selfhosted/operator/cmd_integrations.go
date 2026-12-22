@@ -161,8 +161,6 @@ type integrationRun struct {
 	testTimeout                                 string
 	webhookHost, webhookClass, webhookAllowFrom string
 	webhookGateway, ingressPeerNamespace        string
-	// command is the command path, for the next command.
-	command string
 	// prefixed is true when the flags carry the name of the integration, as
 	// integrations setup has them.
 	prefixed bool
@@ -182,6 +180,12 @@ type integrationOptions struct {
 	// that create reuses a client secret only for the same app.
 	existing map[string][]byte
 	clientID string
+	// rotated is true when existing are the keys that an earlier run made
+	// with --rotate and that the release does not use yet.
+	rotated bool
+	// replaced is true when the vendor made a new secret and refuses the
+	// earlier one from then on.
+	replaced bool
 	// created names the app that create registered or reused, for the error
 	// of a later step; rotation says how to rotate a client secret that
 	// expires.

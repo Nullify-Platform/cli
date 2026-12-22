@@ -190,7 +190,7 @@ func checkTeamsApp(ctx context.Context, client *http.Client, spec integrationSpe
 		tokenError
 		AccessToken string `json:"access_token"`
 	}
-	_, err = doJSON(client, request, &answer)
+	_, err = doJSON(withoutRedirects(client), request, &answer)
 	switch {
 	case err != nil:
 	case answer.Error == "invalid_client", answer.Error == "unauthorized_client":

@@ -78,6 +78,7 @@ func TestTakeStoredAnswers(t *testing.T) {
 		{name: "--rotate asks for new secrets of the same app", spec: linear, existing: keys, rotate: true, wantClient: "lin-1", wantStored: "lin-1", wantKnown: map[string]string{}},
 		{name: "the sign-in provider of an earlier run", spec: okta, existing: oktaKeys, wantClient: "okta-1", wantStored: "okta-1", wantKnown: map[string]string{"client-secret": "cs"}},
 		{name: "the keys of another sign-in provider", spec: okta, existing: entraKeys},
+		{name: "the secrets of a run that had no client id", spec: linear, existing: map[string][]byte{"client-secret": []byte("cs")}, given: "lin-1", wantClient: "lin-1", wantKnown: map[string]string{"client-secret": "cs"}},
 		{name: "a Secret that does not name its provider", spec: okta, existing: keys, wantStored: "lin-1"},
 	}
 	for _, tt := range tests {
@@ -94,31 +95,76 @@ func TestTakeStoredAnswers(t *testing.T) {
 	}
 }
 
+func TestUnusedKeys(t *testing.T) {
+	linear := specNamed(integrationSpecs, "linear")
+	live := map[string][]byte{"client-id": []byte("lin-1"), "client-secret": []byte("cs")}
+	with := func(unused string) map[string][]byte {
+		return map[string][]byte{"client-id": []byte("lin-1"), "client-secret": []byte("cs"), "next-linear": []byte(unused)}
+	}
+	tests := []struct {
+		name        string
+		data        map[string][]byte
+		want        map[string][]byte
+		wantRotated bool
+		wantErr     error
+	}{
+		{name: "the keys of the release", data: live, want: live},
+		{name: "an empty record of the write check", data: with("{}"), want: with("{}")},
+		{name: "the keys of another app are not mixed with those of the release", data: with(`{"client-id":"lin-2"}`), want: map[string][]byte{"client-id": []byte("lin-2")}},
+		{name: "an interrupted rotation", data: with(`{"client-id":"lin-1","client-secret":"new","rotated":"true"}`),
+			want: map[string][]byte{"client-id": []byte("lin-1"), "client-secret": []byte("new")}, wantRotated: true},
+		{name: "a key that somebody changed", data: with("cs"), wantErr: ErrInvalidOption},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, rotated, err := unusedKeys(linear, tt.data)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.want, got)
+			require.Equal(t, tt.wantRotated, rotated)
+		})
+	}
+}
+
 func TestJoinStopped(t *testing.T) {
 	slack := &personNeeded{text: "Slack: open the page", flags: "--slack-client-id <client-id>"}
 	teams := &personNeeded{text: "Teams: sign in"}
 	failed := fmt.Errorf("gitlab: %w", ErrInvalidOption)
+	action := &outcomeError{code: ExitNeedsAction, err: errors.New("the release serves")}
 	tests := []struct {
-		name    string
-		stopped []error
-		want    error
+		name     string
+		stopped  []error
+		wantErr  error
+		wantText []string
+		// wantCoded is true for an error with its own exit code.
+		wantCoded bool
 	}{
-		{name: "nothing stopped"},
-		{name: "people are needed twice", stopped: []error{slack, teams}, want: &personNeeded{text: "Slack: open the page\nTeams: sign in", flags: "--slack-client-id <client-id>"}},
-		{name: "a failure is a failure, also beside a person", stopped: []error{failed, teams}, want: errors.Join(failed, teams)},
+		{name: "people are needed twice", stopped: []error{slack, teams}, wantErr: ErrPersonNeeded, wantCoded: true,
+			wantText: []string{"Slack: open the page\nTeams: sign in", "add: --slack-client-id <client-id>"}},
+		{name: "a failure is a failure, also beside a person", stopped: []error{slack, failed}, wantErr: ErrInvalidOption, wantText: []string{"gitlab: ", "Slack: open the page", "--slack-client-id <client-id>"}},
+		{name: "an upgrade that needs an action", stopped: []error{action, teams}, wantErr: action.err, wantCoded: true, wantText: []string{"Teams: sign in"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, joinStopped(tt.stopped))
+			err := joinStopped(tt.stopped)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			for _, want := range tt.wantText {
+				require.ErrorContains(t, err, want)
+			}
+			var coded interface{ ExitCode() int }
+			require.Equal(t, tt.wantCoded, errors.As(err, &coded))
 		})
 	}
+	require.ErrorIs(t, joinStopped(nil), nil)
+	require.Equal(t, ExitNeedsPerson, (&personNeeded{}).ExitCode())
 }
 
 // secretsKubectl sends the calls for the Secrets of the integrations to the
 // stateful fake, and answers the others as fakeTool does.
 const secretsKubectl = `#!/usr/bin/env bash
 case "$*" in
-*"get secret nullify-slack "*|*"get secret nullify-linear "*|*"get secret nullify-gitlab"*|*"patch secret"*|*"create -f -"*) exec "$SECRETS_KUBECTL" "$@" ;;
+*"get secret nullify-slack "*|*"get secret nullify-linear "*|*"get secret nullify-gitlab"*|*"get secret nullify-github-app "*|*"patch secret"*|*"create -f -"*) exec "$SECRETS_KUBECTL" "$@" ;;
 esac
 `
 
@@ -131,6 +177,7 @@ func TestIntegrationsSetup(t *testing.T) {
 		slack  = `"slack":{"clientId":"1.2","existingSecret":"nullify-slack","scopes":"chat:write"}`
 		linear = `"linear":{"clientId":"lin-1","existingSecret":"nullify-linear"}`
 	)
+	const madeSlack = `{"app-id":"A1","client-id":"1.2","client-secret":"made-secret","integration":"slack","signing-secret":"made-signing"}`
 	slackArgs := []string{"slack", "--slack-config-token", "env:TEST_SLACK_TOKEN"}
 	linearArgs := []string{"linear", "--linear-client-id", "lin-1", "--linear-client-secret", "env:TEST_LINEAR_SECRET", "--linear-webhook-signing-secret", "env:TEST_LINEAR_SIGNING"}
 	vendorCalls := []string{"POST slack.com/api/apps.manifest.create", "POST slack.com/api/apps.manifest.update", "POST slack.com/api/oauth.v2.access", "POST hooks.example.com/api/core/slack/webhook",
@@ -139,10 +186,12 @@ func TestIntegrationsSetup(t *testing.T) {
 		name         string
 		args         []string
 		stored       map[string]string
+		upgradeExit  int
 		after        string
 		wantUpgrades int
 		wantVendor   []string
 		wantSlack    map[string]string
+		wantLinear   string
 		wantOutput   []string
 		wantErr      error
 	}{
@@ -152,6 +201,14 @@ func TestIntegrationsSetup(t *testing.T) {
 			after: before + `,"advanced":{"integrations":{` + slack + "," + linear + `}}}`, wantUpgrades: 1, wantVendor: vendorCalls,
 			wantSlack: map[string]string{"integration": "slack", "app-id": "A1", "client-id": "1.2", "client-secret": "made-secret", "signing-secret": "made-signing"},
 			wantErr:   ErrPersonNeeded},
+		{name: "a failed upgrade keeps the keys of the new app for the next run", args: append(append([]string{"--apply"}, slackArgs...), "--yes"), upgradeExit: 1, wantUpgrades: 1, wantVendor: vendorCalls[:1],
+			wantSlack: map[string]string{"next-slack": madeSlack}, wantErr: ErrCommand},
+		{name: "the next run uses these keys", args: append(append([]string{"--apply"}, slackArgs...), "--yes"), stored: map[string]string{"next-slack": madeSlack},
+			after: before + `,"advanced":{"integrations":{` + slack + `}}}`, wantUpgrades: 1, wantVendor: vendorCalls[1:4],
+			wantSlack: map[string]string{"integration": "slack", "app-id": "A1", "client-id": "1.2", "client-secret": "made-secret", "signing-secret": "made-signing"}},
+		{name: "no terminal and no --yes registers nothing", args: append([]string{"--apply"}, slackArgs...), wantSlack: map[string]string{}, wantErr: ErrNotConfirmed},
+		{name: "another client id does not get the secrets beside it", args: []string{"--apply", "linear", "--linear-client-id", "lin-2"}, wantSlack: map[string]string{},
+			wantLinear: `{"client-id":"lin-2","integration":"linear"}`, wantErr: ErrPersonNeeded},
 		{name: "a second run reuses the app of the Secret", args: append(append([]string{"--apply"}, slackArgs...), "--yes"),
 			stored: map[string]string{"integration": "slack", "app-id": "A1", "client-id": "1.2", "client-secret": "made-secret", "signing-secret": "made-signing"},
 			after:  before + `,"advanced":{"integrations":{` + slack + `}}}`, wantUpgrades: 1, wantVendor: vendorCalls[1:4],
@@ -163,6 +220,7 @@ func TestIntegrationsSetup(t *testing.T) {
 			testHome(t)
 			stateDir := t.TempDir()
 			seedStoredSecret(t, stateDir, "nullify-slack", tt.stored)
+			seedStoredSecret(t, stateDir, "nullify-linear", map[string]string{"client-id": "lin-1", "client-secret": "linear-secret", "webhook-signing-secret": "linear-signing"})
 			t.Setenv("SECRETS_KUBECTL", filepath.Join(filepath.Dir(fakeToolsStatefulSecrets(t, stateDir)), "kubectl"))
 			calls := fakeTools(t, []response{
 				{match: "helm*list*", out: installed},
@@ -172,6 +230,7 @@ func TestIntegrationsSetup(t *testing.T) {
 				{match: "helm*--dry-run=client*", out: strings.Replace(plannedExternal, `"chart":{`, `"chart":{"metadata":{"version":"1.2.0"},`, 1)},
 				{match: "kubectl*version --output=json*", out: `{"serverVersion":{"gitVersion":"v1.32.2"}}`},
 				{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))},
+				{match: "helm*upgrade nullify*--timeout*", exit: tt.upgradeExit},
 			})
 			require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(calls), "after.json"), []byte(tt.after), 0o600))
 			addFakeTool(t, calls, "helm", strings.Replace(fakeTool, "i=0\n", `[[ "$call" == *" upgrade "*" --timeout "* ]] && cp "$FAKE_DIR/after.json" "$FAKE_DIR/out.1"`+"\ni=0\n", 1))
@@ -191,6 +250,7 @@ func TestIntegrationsSetup(t *testing.T) {
 			logged, _ := os.ReadFile(calls)
 			require.Equal(t, tt.wantUpgrades, strings.Count(string(logged), "upgrade nullify /chart")-strings.Count(string(logged), "--dry-run=client"))
 			require.Equal(t, tt.wantSlack, readStoredSecret(t, stateDir, "nullify-slack"))
+			require.Equal(t, tt.wantLinear, readStoredSecret(t, stateDir, "nullify-linear")["next-linear"])
 			for _, want := range tt.wantOutput {
 				require.Contains(t, stdout, want)
 			}

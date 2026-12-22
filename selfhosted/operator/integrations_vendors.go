@@ -33,6 +33,11 @@ const (
 	// vendorAppName is the name of the apps that the command registers, by
 	// which it finds them again.
 	vendorAppName = "Nullify"
+
+	// teamsAppName is the name of the Teams app. The Teams CLI gives it to
+	// the Entra application of the bot too, so it is not the name of the
+	// Entra application of the sign-in.
+	teamsAppName = "Nullify Teams bot"
 )
 
 // gitlabScopes are the scopes of the GitLab connect flow.
@@ -43,9 +48,10 @@ var gitlabScopes = []string{"api", "read_repository", "write_repository"}
 var teamsPermissions = []string{"Team.ReadBasic.All", "Channel.ReadBasic.All", "Group.ReadBasic.All", "User.Read.All"}
 
 // reusable is a key of the Secret that belongs to the app of the release,
-// or nil when --rotate asks for a new one.
+// or nil when --rotate asks for a new one. The key that an interrupted
+// rotation made is the new one.
 func (o *integrationOptions) reusable(key string) []byte {
-	if o.rotate {
+	if o.rotate && !o.rotated {
 		return nil
 	}
 	return o.existing[key]
@@ -69,8 +75,11 @@ func (o *integrationOptions) setKnown(flag, value string) {
 
 // vendorCall sends one request to the API of a vendor and decodes the JSON
 // answer into out. The error names the call and the status, and not the
-// answer, which can hold a secret.
+// answer, which can hold a secret. It refuses an address without TLS.
 func vendorCall(ctx context.Context, client *http.Client, method, address string, header map[string]string, body, out any) (int, error) {
+	if !strings.HasPrefix(address, "https://") {
+		return 0, fmt.Errorf("%w: %s %s needs an https address, because the request has a credential. The command sent nothing", ErrInvalidOption, method, address)
+	}
 	var reader io.Reader
 	contentType := "application/json"
 	switch v := body.(type) {
@@ -93,10 +102,7 @@ func vendorCall(ctx context.Context, client *http.Client, method, address string
 	for key, value := range header {
 		request.Header.Set(key, value)
 	}
-	// A credential must not go to the target of a redirect.
-	direct := *client
-	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	response, err := direct.Do(request)
+	response, err := withoutRedirects(client).Do(request)
 	if err != nil {
 		return 0, fmt.Errorf("%s %s: %w", method, address, err)
 	}
@@ -111,6 +117,14 @@ func vendorCall(ctx context.Context, client *http.Client, method, address string
 		return response.StatusCode, fmt.Errorf("read the answer of %s %s: %w", method, address, err)
 	}
 	return response.StatusCode, nil
+}
+
+// withoutRedirects is client for a request with a credential, which must not
+// go to the target of a redirect.
+func withoutRedirects(client *http.Client) *http.Client {
+	direct := *client
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &direct
 }
 
 // vendorAnswerLimit is far above the size of a list of the apps of a vendor.
@@ -183,13 +197,12 @@ func slackManifestCall(ctx context.Context, o *integrationOptions, method string
 // the release cannot answer before it has the signing secret. An app that an
 // earlier run made is kept: slackUpdateApp updates it.
 func slackEnsureApp(ctx context.Context, w io.Writer, manifest map[string]any, o *integrationOptions) error {
-	appID := string(o.existing["app-id"])
+	appID := o.ids["app-id"]
 	switch {
-	case appID != "" && len(o.existing["client-secret"]) > 0 && len(o.existing["signing-secret"]) > 0:
-		o.setID("app-id", appID)
+	case appID != "":
 		o.created = "Slack app " + appID
-		if o.rotate {
-			return &personNeeded{text: "Slack makes new secrets only on its page: open https://api.slack.com/apps/" + appID + "/general, select Regenerate beside the Client Secret and the Signing Secret, and give both to the command without --" + slackTokenFlag,
+		if len(o.reusable("client-secret")) == 0 || len(o.reusable("signing-secret")) == 0 {
+			return &personNeeded{text: "Slack makes new secrets for an app only on its page: open https://api.slack.com/apps/" + appID + "/general, select Regenerate beside the Client Secret and the Signing Secret, and give both to the command without --" + slackTokenFlag,
 				flags: o.flag("client-secret") + " file:<path> " + o.flag("signing-secret") + " file:<path>"}
 		}
 		_, _ = fmt.Fprintf(w, "Reused the Slack app %s.\n", appID)
@@ -272,19 +285,20 @@ type teamsApp struct {
 }
 
 // teamsEnsureApp makes the bot of the release with the Teams CLI, or a new
-// secret for the one of the name Nullify, and gives its Entra application
+// secret for the one of the name teamsAppName, and gives its Entra application
 // the Graph permissions.
 func teamsEnsureApp(ctx context.Context, cmd *cobra.Command, o *integrationOptions) error {
 	w := cmd.ErrOrStderr()
-	appID := string(o.existing["teams-app-id"])
-	if appID == "" {
+	appID := o.ids["teams-app-id"]
+	stored := appID != ""
+	if !stored {
 		var listed []teamsApp
 		if err := teamsCLI(ctx, &listed, "app", "list"); err != nil {
 			return err
 		}
-		listed = slices.DeleteFunc(listed, func(app teamsApp) bool { return app.AppName != vendorAppName })
+		listed = slices.DeleteFunc(listed, func(app teamsApp) bool { return app.AppName != teamsAppName })
 		if len(listed) > 1 {
-			return fmt.Errorf("%w: %d Teams apps are named %s: give the tenant id, the client id and the client secret of the one to use, without %s. Nothing changed", ErrInvalidOption, len(listed), vendorAppName, o.flag("use-teams-cli"))
+			return fmt.Errorf("%w: %d Teams apps are named %s: give the tenant id, the client id and the client secret of the one to use, without %s. Nothing changed", ErrInvalidOption, len(listed), teamsAppName, o.flag("use-teams-cli"))
 		}
 		if len(listed) == 1 {
 			appID = listed[0].TeamsAppID
@@ -293,7 +307,7 @@ func teamsEnsureApp(ctx context.Context, cmd *cobra.Command, o *integrationOptio
 
 	var app teamsApp
 	switch {
-	case appID != "" && o.clientID != "" && len(o.reusable("client-secret")) > 0:
+	case stored && o.clientID != "" && len(o.reusable("client-secret")) > 0:
 		app.Credentials.ClientID, app.Credentials.ClientSecret = o.clientID, string(o.existing["client-secret"])
 		_, _ = fmt.Fprintf(w, "Reused the Teams app %s and the client secret of the release.\n", appID)
 	case appID != "":
@@ -302,7 +316,7 @@ func teamsEnsureApp(ctx context.Context, cmd *cobra.Command, o *integrationOptio
 		}
 		_, _ = fmt.Fprintf(w, "Reused the Teams app %s with a new client secret (not shown).\n", appID)
 	default:
-		if err := teamsCLI(ctx, &app, "app", "create", "--name", vendorAppName, "--sign-in-audience", "myOrg", "--teams-managed"); err != nil {
+		if err := teamsCLI(ctx, &app, "app", "create", "--name", teamsAppName, "--sign-in-audience", "myOrg", "--teams-managed"); err != nil {
 			return err
 		}
 		appID = app.TeamsAppID
@@ -427,16 +441,18 @@ func oktaGiveAccess(ctx context.Context, client *http.Client, org, token, appID 
 		return append(steps, "in the Sign On tab of the application Nullify in Okta, add a groups claim to the ID token that matches "+strings.Join(access.groups, ", ")+": Okta has no API for the claim of its org authorization server.")
 	}
 	claims := org + "/api/v1/authorizationServers/" + url.PathEscape(server) + "/claims"
-	var existing []struct {
-		Name      string `json:"name"`
-		ClaimType string `json:"claimType"`
-	}
+	var existing []oktaClaim
 	err := oktaCall(ctx, client, http.MethodGet, claims, token, nil, &existing)
 	if err == nil {
 		for _, claim := range existing {
-			if claim.Name == "groups" && claim.ClaimType == "IDENTITY" {
-				return steps
+			if claim.Name != "groups" || claim.ClaimType != "IDENTITY" {
+				continue
 			}
+			if hidden := slices.DeleteFunc(slices.Clone(access.groups), claim.names); len(hidden) > 0 {
+				steps = append(steps, fmt.Sprintf("the filter of the claim groups of the authorization server %s in Okta does not match %s, so their members get no role: change it to match %s.",
+					server, strings.Join(hidden, ", "), strings.Join(access.groups, ", ")))
+			}
+			return steps
 		}
 		err = oktaCall(ctx, client, http.MethodPost, claims, token, oktaGroupsClaim(access.groups), nil)
 	}
@@ -444,6 +460,33 @@ func oktaGiveAccess(ctx context.Context, client *http.Client, org, token, appID 
 		steps = append(steps, fmt.Sprintf("in Okta, add the claim groups to the ID token of the authorization server %s, with a filter that matches %s (%v).", server, strings.Join(access.groups, ", "), err))
 	}
 	return steps
+}
+
+// oktaClaim is a claim of an authorization server of Okta.
+type oktaClaim struct {
+	Name       string `json:"name"`
+	ClaimType  string `json:"claimType"`
+	ValueType  string `json:"valueType"`
+	FilterType string `json:"group_filter_type"`
+	Value      string `json:"value"`
+}
+
+// names reports a claim whose filter matches the group. The command cannot
+// evaluate a claim that is an expression, and does not report it.
+func (c oktaClaim) names(group string) bool {
+	if c.ValueType != "GROUPS" {
+		return true
+	}
+	switch c.FilterType {
+	case "STARTS_WITH":
+		return strings.HasPrefix(group, c.Value)
+	case "EQUALS":
+		return group == c.Value
+	case "CONTAINS":
+		return strings.Contains(group, c.Value)
+	}
+	filter, err := regexp.Compile("^(?:" + c.Value + ")$")
+	return err != nil || filter.MatchString(group)
 }
 
 // oktaGroupsClaim is the claim that names only the mapped groups: Okta
@@ -526,6 +569,7 @@ func gitlabEnsureApp(ctx context.Context, w io.Writer, base, group, redirect str
 		if _, err := vendorCall(ctx, o.client, http.MethodPost, fmt.Sprintf("%s/%d/renew-secret", address, listed[0].ID), header, nil, &app); err != nil {
 			return err
 		}
+		o.replaced = true
 	default:
 		return &personNeeded{text: "GitLab renews the secret of the application " + vendorAppName + " of the group " + group + " only on its page: open " + base + "/groups/" + group + "/-/settings/applications, select the application and Renew secret, and give the secret to the command without --" + gitlabTokenFlag,
 			flags: o.flag("client-id") + " " + listed[0].ApplicationID + " " + o.flag("client-secret") + " file:<path>"}
@@ -572,7 +616,8 @@ func keycloakEnsureClient(ctx context.Context, w io.Writer, issuer, api string, 
 	header := map[string]string{"Authorization": "Bearer " + token}
 	find := func() (string, error) {
 		var found []struct {
-			ID string `json:"id"`
+			ID           string   `json:"id"`
+			RedirectURIs []string `json:"redirectUris"`
 		}
 		if _, err := vendorCall(ctx, o.client, http.MethodGet, clients+"?clientId="+keycloakClientID, header, nil, &found); err != nil {
 			return "", fmt.Errorf("%w: check that the token is new and belongs to a person with the role manage-clients of the realm", err)
@@ -580,15 +625,19 @@ func keycloakEnsureClient(ctx context.Context, w io.Writer, issuer, api string, 
 		if len(found) == 0 {
 			return "", nil
 		}
+		if !slices.Contains(found[0].RedirectURIs, api+"/auth/oidc/callback") {
+			return "", fmt.Errorf("%w: the realm %s has a client %s with other redirect URIs, which another install can use. Make a client for this release in Keycloak and give %s and %s, without --%s. The command changed nothing in Keycloak",
+				ErrInvalidOption, realm, keycloakClientID, o.flag("client-id"), o.flag("client-secret"), keycloakTokenFlag)
+		}
 		return found[0].ID, nil
 	}
 	id, err := find()
 	if err != nil {
 		return err
 	}
-	verb, method := "Reused", http.MethodPost
+	verb := "Reused"
 	if id == "" {
-		verb, method = "Created", http.MethodGet
+		verb = "Created"
 		if _, err := vendorCall(ctx, o.client, http.MethodPost, clients, header, keycloakClient(api), nil); err != nil {
 			return err
 		}
@@ -602,8 +651,12 @@ func keycloakEnsureClient(ctx context.Context, w io.Writer, issuer, api string, 
 		var answer struct {
 			Value string `json:"value"`
 		}
-		// GET reads the secret that Keycloak made for a new client; POST
-		// makes a new one for a client that exists.
+		// GET reads the secret of the client. POST replaces it, and Keycloak
+		// then refuses the earlier one.
+		method := http.MethodGet
+		if o.rotate && verb == "Reused" {
+			method, o.replaced = http.MethodPost, true
+		}
 		if _, err := vendorCall(ctx, o.client, method, clients+"/"+url.PathEscape(id)+"/client-secret", header, nil, &answer); err != nil {
 			return err
 		}
@@ -699,7 +752,7 @@ func forgeEnsureApp(ctx context.Context, cmd *cobra.Command, o *integrationOptio
 	}
 
 	install := []string{"install", "--environment", "production", "--site", o.jiraSite, "--product", "Jira", "--confirm-scopes"}
-	if string(o.existing["jira-site"]) == o.jiraSite {
+	if o.ids["jira-site"] == o.jiraSite {
 		install = append(install, "--upgrade")
 	}
 	if err := forge(install...); err != nil {

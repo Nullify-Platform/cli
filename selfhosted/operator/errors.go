@@ -142,6 +142,9 @@ var ErrVulnDataUnconfirmed = errors.New("the cluster did not confirm the content
 // happen in time. The same command continues it.
 var ErrPersonNeeded = errors.New("a person must finish this step")
 
+// ExitNeedsPerson is the exit code of ErrPersonNeeded.
+const ExitNeedsPerson = 5
+
 // ErrChartRefuses is returned when the values break a rule that the chart
 // refuses. The message is the message of the chart.
 var ErrChartRefuses = errors.New("the chart refuses these values")

@@ -115,8 +115,8 @@ func runGitHubRepair(ctx context.Context, cmd *cobra.Command, s *settings, apply
 		}
 		if err := patchGitHubWebhook(ctx, client, api, token, summary.WantWebhookURL, webhookSecret); err != nil {
 			if rotate {
-				if back := patchSecret(ctx, k, secretName, map[string][]byte{"webhook-secret": data["webhook-secret"]}); back != nil {
-					return fmt.Errorf("%w. Secret %s keeps a webhook-secret that the App does not have (%w): run github repair --apply", err, secretName, back)
+				if back := patchSecret(context.WithoutCancel(ctx), k, secretName, map[string][]byte{"webhook-secret": data["webhook-secret"]}); back != nil {
+					return fmt.Errorf("%w. Secret %s keeps a webhook-secret that the App does not have (%w): run nullify selfhosted github repair --rotate-webhook-secret --apply", err, secretName, back)
 				}
 			}
 			return fmt.Errorf("%w. Secret %s is as before", err, secretName)
@@ -234,7 +234,7 @@ func patchGitHubWebhook(ctx context.Context, client *http.Client, api, token, we
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
+	resp, err := withoutRedirects(client).Do(req)
 	if err != nil {
 		return fmt.Errorf("set the webhook of the GitHub App: %w", err)
 	}
