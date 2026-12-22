@@ -1,0 +1,220 @@
+package operator
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+)
+
+// awsJSON runs a read-only AWS CLI command with the AWS sign-in of the
+// operator and decodes its answer into out.
+func awsJSON(ctx context.Context, out any, args ...string) error {
+	data, err := capture(ctx, nil, "aws "+strings.Join(args[:2], " "), "aws", append(args, "--output", "json", "--no-cli-pager")...)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("decode aws %s: %w", strings.Join(args[:2], " "), err)
+	}
+	return nil
+}
+
+// awsRegion returns the AWS region of the nodes, or "".
+func awsRegion(ctx context.Context, k *kube) string {
+	var nodes nodeList
+	if err := k.getAny(ctx, &nodes, "nodes"); err != nil {
+		return ""
+	}
+	for _, n := range nodes.Items {
+		if region := n.Metadata.Labels["topology.kubernetes.io/region"]; region != "" {
+			return region
+		}
+	}
+	return ""
+}
+
+// securityGroupRule is one rule of an AWS security group.
+type securityGroupRule struct {
+	IsEgress       bool   `json:"IsEgress"`
+	Protocol       string `json:"IpProtocol"`
+	FromPort       int    `json:"FromPort"`
+	ToPort         int    `json:"ToPort"`
+	CIDR           string `json:"CidrIpv4"`
+	ReferencedInfo struct {
+		GroupID string `json:"GroupId"`
+	} `json:"ReferencedGroupInfo"`
+}
+
+// peer is the cluster side that the rule opens: another security group, or a
+// range with private addresses. It is "" for a public range.
+func (r securityGroupRule) peer() string {
+	if r.ReferencedInfo.GroupID != "" {
+		return r.ReferencedInfo.GroupID
+	}
+	prefix, err := netip.ParsePrefix(r.CIDR)
+	if err != nil || (prefix.Bits() > 0 && !prefix.Addr().IsPrivate()) {
+		return ""
+	}
+	return r.CIDR
+}
+
+// sandboxPorts are the ports of the cluster that the sandbox Pods need: DNS,
+// and the job port of the API.
+var sandboxPorts = []struct {
+	protocol, number string
+	port             int
+}{{"udp", "17", 53}, {"tcp", "6", 53}, {"tcp", "6", 8084}}
+
+// closedSandboxPorts returns the ports that no egress rule opens to the
+// cluster, and the peers of the rules that open the others.
+func closedSandboxPorts(rules []securityGroupRule) (closed, peers []string) {
+	for _, want := range sandboxPorts {
+		open := false
+		for _, rule := range rules {
+			protocol := rule.Protocol == "-1" || ((rule.Protocol == want.protocol || rule.Protocol == want.number) && rule.FromPort <= want.port && want.port <= rule.ToPort)
+			peer := rule.peer()
+			if !rule.IsEgress || !protocol || peer == "" {
+				continue
+			}
+			open = true
+			if !slices.Contains(peers, peer) {
+				peers = append(peers, peer)
+			}
+		}
+		if !open {
+			closed = append(closed, fmt.Sprintf("%s %d", want.protocol, want.port))
+		}
+	}
+	return closed, peers
+}
+
+// sandboxGroupResult reads the rules of the security groups of the sandbox
+// Pods, for values that do not say which Terraform module made them. It
+// states only what AWS answers.
+func sandboxGroupResult(ctx context.Context, k *kube, groups []string, check string) checkResult {
+	names := strings.Join(groups, ", ")
+	const setValue = "Set advanced.install.terraformModule to the value in the values_overlay output of the module (terraform output -raw values_overlay). " +
+		"When you made the security group yourself, open egress on udp 53, tcp 53 and tcp 8084 to the security group of the nodes and set it to none"
+
+	var answer struct {
+		Rules []securityGroupRule `json:"SecurityGroupRules"`
+	}
+	region := awsRegion(ctx, k)
+	args := []string{"ec2", "describe-security-group-rules", "--region", region, "--filters", "Name=group-id,Values=" + strings.Join(groups, ",")}
+	if err := awsJSON(ctx, &answer, args...); err != nil {
+		return checkResult{check: check, status: statusWarn,
+			detail: "not known: the values do not say which Terraform module made security group " + names + " of the sandbox Pods, and its rules could not be read: " + err.Error(),
+			fix:    "Sign in to AWS with ec2:DescribeSecurityGroupRules and run this command again, so that it reads the rules. Or: " + setValue}
+	}
+	if len(answer.Rules) == 0 {
+		return checkResult{check: check, status: statusFail, detail: fmt.Sprintf("AWS returns no rule for security group %s in region %s", names, firstNonEmpty(region, "?")),
+			fix: "check the id and the AWS account of your sign-in. " + setValue}
+	}
+
+	closed, peers := closedSandboxPorts(answer.Rules)
+	if len(closed) > 0 {
+		return checkResult{check: check, status: statusFail,
+			detail: fmt.Sprintf("security group %s of the sandbox Pods does not open %s to the cluster (read from AWS), so the sandboxes resolve no name or do not reach the API", names, strings.Join(closed, ", ")),
+			fix:    "add these egress rules, with the security group of the nodes as the destination, or apply the Terraform module of this release"}
+	}
+	return checkResult{check: check, status: statusPass,
+		detail: fmt.Sprintf("security group %s of the sandbox Pods opens udp 53, tcp 53 and tcp 8084 to %s (read from AWS). Not proved: that this is where the nodes of the cluster are", names, strings.Join(peers, ", "))}
+}
+
+// acmCertificate is a certificate of AWS Certificate Manager.
+type acmCertificate struct {
+	ARN    string   `json:"CertificateArn"`
+	Domain string   `json:"DomainName"`
+	Names  []string `json:"SubjectAlternativeNameSummaries"`
+	More   bool     `json:"HasAdditionalSubjectAlternativeNames"`
+}
+
+const albCertificateAnnotation = "alb.ingress.kubernetes.io/certificate-arn"
+
+// acmKeyTypes are all the key types of ACM: list-certificates leaves out most
+// of them unless the command names them.
+const acmKeyTypes = "keyTypes=RSA_1024,RSA_2048,RSA_3072,RSA_4096,EC_prime256v1,EC_secp384r1,EC_secp521r1"
+
+// certificatesOfALB returns the names of the certificates that an ALB of the
+// release can take: those of the annotation, else each issued certificate of
+// the region.
+func certificatesOfALB(ctx context.Context, region, annotation string) ([]string, error) {
+	var arns, names []string
+	for _, arn := range strings.Split(annotation, ",") {
+		if arn = strings.TrimSpace(arn); arn != "" {
+			arns = append(arns, arn)
+		}
+	}
+	if len(arns) == 0 {
+		var list struct {
+			Certificates []acmCertificate `json:"CertificateSummaryList"`
+		}
+		if err := awsJSON(ctx, &list, "acm", "list-certificates", "--region", region, "--certificate-statuses", "ISSUED", "--includes", acmKeyTypes); err != nil {
+			return nil, err
+		}
+		for _, certificate := range list.Certificates {
+			names = append(append(names, certificate.Domain), certificate.Names...)
+			if certificate.More {
+				arns = append(arns, certificate.ARN)
+			}
+		}
+	}
+	for _, arn := range arns {
+		var answer struct {
+			Certificate struct {
+				Status string   `json:"Status"`
+				Domain string   `json:"DomainName"`
+				Names  []string `json:"SubjectAlternativeNames"`
+			} `json:"Certificate"`
+		}
+		if err := awsJSON(ctx, &answer, "acm", "describe-certificate", "--region", region, "--certificate-arn", arn); err != nil {
+			return nil, err
+		}
+		if answer.Certificate.Status == "ISSUED" {
+			names = append(append(names, answer.Certificate.Domain), answer.Certificate.Names...)
+		}
+	}
+	return names, nil
+}
+
+// certificateCovers reports whether a certificate name covers the host. A
+// wildcard covers one label.
+func certificateCovers(name, host string) bool {
+	return strings.EqualFold(name, host) || strings.EqualFold(name, "*."+parentDomain(host))
+}
+
+// albCertificateResult checks that a certificate of ACM covers each host. The
+// AWS Load Balancer Controller makes no load balancer when one host has none.
+func albCertificateResult(ctx context.Context, k *kube, hosts []string, annotation string) checkResult {
+	const check = "tls certificate"
+	region := awsRegion(ctx, k)
+	names, err := certificatesOfALB(ctx, region, annotation)
+	if err != nil {
+		return checkResult{check: check, status: statusWarn, detail: "not checked: the certificates of AWS Certificate Manager could not be read: " + err.Error(),
+			fix: "sign in to AWS with acm:ListCertificates and acm:DescribeCertificate and run this command again, or check that an issued certificate covers " + strings.Join(hosts, ", ")}
+	}
+
+	var missing []string
+	for _, host := range hosts {
+		if !slices.ContainsFunc(names, func(name string) bool { return certificateCovers(name, host) }) {
+			missing = append(missing, host)
+		}
+	}
+	if len(missing) == 0 {
+		return checkResult{check: check, status: statusPass, detail: "issued ACM certificates of region " + region + " cover " + strings.Join(hosts, ", ")}
+	}
+	place := "region " + region
+	if annotation != "" {
+		place = "the annotation " + albCertificateAnnotation
+	}
+	request := "aws acm request-certificate --region " + region + " --validation-method DNS --domain-name " + missing[0]
+	if len(missing) > 1 {
+		request += " --subject-alternative-names " + strings.Join(missing[1:], " ")
+	}
+	return checkResult{check: check, status: statusFail,
+		detail: fmt.Sprintf("no issued ACM certificate of %s covers %s: the AWS Load Balancer Controller then makes no load balancer, and nobody can sign in", place, strings.Join(missing, ", ")),
+		fix:    request + ", then add the DNS records that ACM shows (a person with access to the DNS zone does this) and run this command again when the certificate is issued"}
+}

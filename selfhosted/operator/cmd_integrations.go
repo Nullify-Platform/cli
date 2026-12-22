@@ -363,11 +363,11 @@ func integrationCreateCommand(s *settings, spec integrationSpec) *cobra.Command 
 	}
 	f := cmd.Flags()
 	for _, in := range spec.inputs {
-		usage := in.usage
 		if in.secretKey != "" {
-			usage += " (file:<path> or env:<variable>; without it, the command asks on the terminal without echo)"
+			secretFlag(f, o.answer(in.flag), in.flag, in.usage+"; without it, the command asks on a terminal without echo")
+			continue
 		}
-		f.StringVar(o.answer(in.flag), in.flag, "", usage)
+		f.StringVar(o.answer(in.flag), in.flag, "", in.usage)
 	}
 	if spec.flags != nil {
 		spec.flags(f, o)
@@ -392,9 +392,6 @@ func integrationCreateCommand(s *settings, spec integrationSpec) *cobra.Command 
 func runIntegration(cmd *cobra.Command, s *settings, spec integrationSpec, o *integrationOptions) error {
 	ctx := cmd.Context()
 	o.command = cmd.CommandPath()
-	if err := checkSecretFlags(spec, o); err != nil {
-		return err
-	}
 	k, err := s.installedRelease(cmd)
 	if err != nil {
 		return err
@@ -565,37 +562,13 @@ func (spec integrationSpec) clientIDPath() string {
 	return ""
 }
 
-// secretFormsHint names the forms of a secret flag.
-const secretFormsHint = "file:<path> or env:<variable>, or leave the flag out to type the value on the terminal without echo: a value on the command line shows in the shell history and the process list"
-
-// secretFlagValue reads a secret flag, which takes file:<path> or
-// env:<variable> only.
+// secretFlagValue reads the value that a secret flag refers to.
 func secretFlagValue(flag, input string) (string, error) {
-	if !strings.HasPrefix(input, "file:") && !strings.HasPrefix(input, "env:") {
-		return "", fmt.Errorf("%w: --%s takes %s. Nothing changed", ErrInvalidOption, flag, secretFormsHint)
-	}
 	value, err := resolveSecret(input, false)
 	if err != nil {
 		return "", fmt.Errorf("--%s: %w", flag, err)
 	}
 	return value, nil
-}
-
-// checkSecretFlags refuses a secret flag with a plain value before the
-// command reads the cluster.
-func checkSecretFlags(spec integrationSpec, o *integrationOptions) error {
-	flags := map[string]string{"okta-api-token": o.oktaToken}
-	for _, in := range spec.inputs {
-		if in.secretKey != "" {
-			flags[in.flag] = *o.answer(in.flag)
-		}
-	}
-	for _, flag := range sortedKeys(flags) {
-		if input := flags[flag]; input != "" && !strings.HasPrefix(input, "file:") && !strings.HasPrefix(input, "env:") {
-			return fmt.Errorf("%w: --%s takes %s. Nothing changed", ErrInvalidOption, flag, secretFormsHint)
-		}
-	}
-	return nil
 }
 
 // addPlanValues adds the values of the plan, of the answers that are

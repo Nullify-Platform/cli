@@ -35,6 +35,9 @@ type backupOptions struct {
 	underLease bool
 	// quiesce stops the workloads for the time of the backup.
 	quiesce bool
+	// stopImport accepts that quiesce stops the first vulnerability data
+	// import.
+	stopImport bool
 }
 
 // backupManifest is release.json of a backup directory.
@@ -193,7 +196,7 @@ func quiescedBackup(ctx context.Context, k *kube, o backupOptions) error {
 	if err := refuseUnfinished(ctx, k); err != nil {
 		return err
 	}
-	if err := maintenanceOn(ctx, k, o.timeout, false); err != nil {
+	if err := maintenanceOn(ctx, k, o.timeout, false, o.stopImport); err != nil {
 		return err
 	}
 	o.underLease = true
@@ -352,7 +355,7 @@ func (v *chartValues) temporalLogin() (user, secret string) {
 // change.
 func checkBackupTarget(ctx context.Context, o backupOptions) error {
 	if o.output == "" || o.recipient == "" {
-		return fmt.Errorf("%w: --dir and --recipient are required (or --in-cluster)", ErrInvalidOption)
+		return fmt.Errorf("%w: --dir is required (or --in-cluster), and --recipient too when setup kept no backup certificate in the cluster", ErrInvalidOption)
 	}
 	if entries, err := os.ReadDir(o.output); err == nil && len(entries) > 0 {
 		return fmt.Errorf("%w: %s is not empty", ErrOutputExists, o.output)
@@ -574,7 +577,6 @@ func runBackupCronJob(ctx context.Context, k *kube, values *chartValues, limit t
 	if _, err := k.kubectlIn(ctx, "create", "job", job, "--from=cronjob/"+name(k.release, "backup")); err != nil {
 		return fmt.Errorf("start backup Job: %w", err)
 	}
-	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for backup Job %s\n", job)
 	if err := waitJob(ctx, k, job, limit); err != nil {
 		_ = k.kubectlStream(ctx, nil, k.stdout, "logs", "job/"+job, "--all-containers", "--prefix", "--tail=100")
 		return fmt.Errorf("backup Job %s: %w. The log above shows the cause; fix it and run the same command again", job, err)

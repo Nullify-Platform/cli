@@ -449,7 +449,7 @@ func requestVulnDataImport(ctx context.Context, k *kube, id, contentDigest strin
 	}
 	waitErr := waitJob(ctx, k, jobName, vulnDataRequestTimeout)
 	logs, _ := k.kubectlIn(ctx, "logs", "job/"+jobName, "--all-containers", "--tail=50")
-	log := strings.TrimSpace(string(logs))
+	log := strings.TrimSpace(string(redactBundleOutput(logs)))
 	if _, err := k.kubectlIn(context.WithoutCancel(ctx), "delete", "job", jobName, "--ignore-not-found", "--wait=false", "--cascade=background"); err != nil {
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: delete Job %s: %v\n", jobName, err)
 	}

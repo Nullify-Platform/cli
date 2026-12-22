@@ -72,8 +72,7 @@ type Action struct {
 	// which must say that the release is not installed.
 	NewRelease bool
 	// ConfirmRelease is set for a write that cannot be undone. Its apply
-	// passes --confirm-release with the value that the preview of the
-	// approved plan printed.
+	// must give the value that the preview printed.
 	ConfirmRelease bool
 }
 

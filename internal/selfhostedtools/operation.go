@@ -109,7 +109,7 @@ func journalState(result json.RawMessage) (string, string) {
 // launch starts the change of p on a context that the cancel of ctx does
 // not reach, bounded by applyTimeout.
 func (r *Runner) launch(ctx context.Context, p storedPlan) *operation {
-	argv := applyArgv(p.argv, p.confirm...)
+	argv := p.applyArgv()
 	op := &operation{
 		id:      newOperationID(),
 		action:  p.action,
@@ -149,9 +149,10 @@ func (r *Runner) wait(ctx context.Context, op *operation) (Output, error) {
 
 func runningText(op *operation) string {
 	text := "The change still runs in the background. Cancelling this call does not stop it. " +
-		"Read apply_status with operation_id " + op.id + " for its progress and its result."
+		"Read apply_status with operation_id " + op.id + " for its progress and its result. " +
+		"Keep this session open until it ends: the change runs in this process, and a stop of the process stops it halfway."
 	if op.action.Journaled {
-		text += " maintenance_status shows the journal of the change in the cluster, also after this process ends."
+		text += " maintenance_status shows the journal of the change in the cluster."
 	}
 	return text
 }
@@ -177,6 +178,19 @@ func (r *Runner) running() *operation {
 		}
 	}
 	return nil
+}
+
+// Drain waits for the change that still runs, so that the end of a session
+// does not stop it halfway.
+func (r *Runner) Drain(ctx context.Context) {
+	op := r.running()
+	if op == nil {
+		return
+	}
+	select {
+	case <-op.done:
+	case <-ctx.Done():
+	}
 }
 
 // operation returns the change with id, or the newest change when id is

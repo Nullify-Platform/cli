@@ -240,6 +240,12 @@ func updateNotesCommand(s *settings) *cobra.Command {
 			}
 			lower := firstNonEmpty(from, "0.0.0")
 			entries := index.Between(lower, to)
+			if len(entries) == 0 && from != "" && release.Compare(from, to) == 0 {
+				return emit(cmd, UpdateNotes{From: from, To: to, Releases: []ReleaseNotes{}}, func(w io.Writer) error {
+					_, err := fmt.Fprintf(w, "Release %s is up to date: there is no newer release.\n", from)
+					return err
+				})
+			}
 			if len(entries) == 0 {
 				return fmt.Errorf("%w: no release after %s up to %s", ErrInvalidOption, lower, to)
 			}

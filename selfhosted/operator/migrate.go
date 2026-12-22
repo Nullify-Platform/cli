@@ -246,7 +246,6 @@ func runMigrationJob(ctx context.Context, k *kube, j *migrationJob, out io.Write
 	if err := k.create(ctx, j.manifest); err != nil {
 		return fmt.Errorf("start migration Job %s: %w", j.name, err)
 	}
-	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for migration Job %s\n", j.name)
 	err := waitJob(ctx, k, j.name, migrationJobLimit)
 	logsErr := k.kubectlStream(ctx, nil, out, "logs", "job/"+j.name, "--all-containers", "--prefix", "--tail=200")
 	if err != nil {

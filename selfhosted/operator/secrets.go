@@ -179,15 +179,18 @@ func secretPlans(values *chartValues, release, namespace string) []secretPlan {
 			postgres.name, postgres.option, postgres.owned = custom, option, false
 		}
 		plans = append(plans, postgres)
-
-		if values.bundledPostgresTLS() {
-			tls := secretPlan{name: name(release, "postgresql-tls"), owned: true, secretType: "kubernetes.io/tls",
-				groups: []keyGroup{serverCertificate("postgresql", serviceNames(values, name(release, "postgresql"), namespace))}}
-			if custom := values.PostgreSQL.Internal.TLS.ExistingSecret; custom != "" {
-				tls.name, tls.option, tls.owned = custom, "postgresql.internal.tls.existingSecret", false
-			}
-			plans = append(plans, tls)
+	}
+	if custom := values.PostgreSQL.External.ExistingSecret; values.UsesExternalPostgres() && custom != "" && values.dexHasDatabase() {
+		plans = append(plans, secretPlan{name: custom, option: "postgresql.external.existingSecret",
+			groups: []keyGroup{randomKey(values.Advanced.PostgreSQL.Roles.Dex+"-password", 32, alphanumeric)}})
+	}
+	if values.bundledPostgresTLS() {
+		tls := secretPlan{name: name(release, "postgresql-tls"), owned: true, secretType: "kubernetes.io/tls",
+			groups: []keyGroup{serverCertificate("postgresql", serviceNames(values, name(release, "postgresql"), namespace))}}
+		if custom := values.PostgreSQL.Internal.TLS.ExistingSecret; custom != "" {
+			tls.name, tls.option, tls.owned = custom, "postgresql.internal.tls.existingSecret", false
 		}
+		plans = append(plans, tls)
 	}
 
 	if values.objectStoreInternal() {
@@ -290,9 +293,11 @@ func generatedGroups() []keyGroup {
 }
 
 // workloadRoles are the roles of their own of the workloads: the
-// advanced.postgresql.roles.workloads entries and, with the git mirror, the
-// only role that may write its signing keys, which no workload signs in as
-// (the chart's nullify.postgresWorkloadRoles).
+// advanced.postgresql.roles.workloads entries, with the git mirror the only
+// role that may write its signing keys, which no workload signs in as, with
+// the package firewall the role of its gateway (the chart's
+// nullify.postgresWorkloadRoles), and in Dex mode the owner of the Dex
+// database.
 func (v *chartValues) workloadRoles() map[string]string {
 	roles := maps.Clone(v.Advanced.PostgreSQL.Roles.Workloads)
 	if roles == nil {
@@ -301,7 +306,22 @@ func (v *chartValues) workloadRoles() map[string]string {
 	if v.Advanced.Gitmirror.Enabled && v.Advanced.PostgreSQL.Roles.RuntimeParamWriter != "" {
 		roles["runtime-param-writer"] = v.Advanced.PostgreSQL.Roles.RuntimeParamWriter
 	}
+	if v.Features.PackageFirewall && v.Advanced.PostgreSQL.Roles.PkgfirewallGateway != "" {
+		roles["pkgfirewall-gateway"] = v.Advanced.PostgreSQL.Roles.PkgfirewallGateway
+	}
+	if v.dexHasDatabase() {
+		roles["dex"] = v.Advanced.PostgreSQL.Roles.Dex
+	}
 	return roles
+}
+
+// dexHasDatabase reports whether Dex keeps its sessions in PostgreSQL (the
+// chart's nullify.dex.database). Dex cannot sign in to a server with a cloud
+// token.
+func (v *chartValues) dexHasDatabase() bool {
+	auth := v.PostgreSQL.External.Auth
+	tokenAuth := v.UsesExternalPostgres() && auth != "" && auth != "password"
+	return v.Identity.Mode == "dex" && v.Advanced.PostgreSQL.Roles.Dex != "" && !tokenAuth
 }
 
 // postgresGroups are the role passwords of the bundled PostgreSQL. With
@@ -826,7 +846,7 @@ func planSecretsInit(ctx context.Context, k *kube, values *chartValues, pending 
 			case !found:
 				incomplete = append(incomplete, fmt.Sprintf("%s names Secret %s, which does not exist (keys %s)", plan.option, plan.name, strings.Join(plan.keys(), ", ")))
 			case len(problems) > 0:
-				incomplete = append(incomplete, fmt.Sprintf("Secret %s of %s: %s", plan.name, plan.option, strings.Join(problems, "; ")))
+				incomplete = append(incomplete, fmt.Sprintf("Secret %s of %s: %s. Fix: %s", plan.name, plan.option, strings.Join(problems, "; "), addKeysFix(k, plan.name)))
 			default:
 				_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Secret %s (%s) has every key\n", plan.name, plan.option)
 			}
@@ -1039,7 +1059,7 @@ func checkSecretPlans(ctx context.Context, k *kube, values *chartValues, r *repo
 			r.add(checkResult{check: check, status: statusFail, detail: "Secret " + plan.name + " does not exist", fix: secretsFix(ctx, k, plan, nil)})
 		case !found:
 		case len(plan.problems(data)) > 0:
-			fix := "add the keys to Secret " + plan.name
+			fix := addKeysFix(k, plan.name)
 			if plan.owned {
 				fix = secretsFix(ctx, k, plan, data)
 			}
@@ -1048,6 +1068,13 @@ func checkSecretPlans(ctx context.Context, k *kube, values *chartValues, r *repo
 			r.pass(check, fmt.Sprintf("Secret %s has the keys that the release needs", plan.name))
 		}
 	}
+}
+
+// addKeysFix returns the command that adds keys to a Secret of the customer.
+// The values go through a file, not through the shell history.
+func addKeysFix(k *kube, secret string) string {
+	return "write the missing keys to a file as stringData: {<key>: <value>}, run " +
+		k.kubectlHint("patch secret "+secret+" --type merge --patch-file <file>") + ", and delete the file"
 }
 
 // secretsFix returns the fix of an owned Secret that has only data: secrets

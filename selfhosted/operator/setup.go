@@ -161,8 +161,8 @@ func setupCommand(s *settings) *cobra.Command {
 		"with --apply, setup opens GitHub in your browser, keeps the keys in Secret "+githubAppSecret+" and waits for the installation")
 	f.BoolVar(&databasesExist, "postgres-databases-exist", false, "with IAM sign-in (rdsIam): you created the databases, roles, IAM grants and extensions yourself, so setup needs no master user")
 	f.StringVar(&masterUser, "postgres-master-user", "", "master user of an external RDS or Aurora PostgreSQL with IAM sign-in, for --postgres-master-password (default postgres)")
-	f.StringVar(&masterPassword, "postgres-master-password", "",
-		"master password of an external RDS or Aurora PostgreSQL with IAM sign-in (rdsIam): a Job of the chart then makes the databases, roles, IAM grants and extensions once, and setup deletes the Secret with the password after the install (a value, file:<path> or env:<variable>)")
+	secretFlag(f, &masterPassword, "postgres-master-password",
+		"master password of an external RDS or Aurora PostgreSQL with IAM sign-in (rdsIam): a Job of the chart then makes the databases, roles, IAM grants and extensions once, and setup deletes the Secret with the password after the install")
 	return cmd
 }
 
@@ -243,10 +243,16 @@ func (r *setupRun) run(ctx context.Context) error {
 	if err := r.prepare(ctx); err != nil {
 		return err
 	}
-	if err := r.check(ctx); err != nil {
+	checked := r.check(ctx)
+	if checked != nil && r.apply {
+		return checked
+	}
+	if err := r.summary(); err != nil {
 		return err
 	}
-	r.summary()
+	if checked != nil {
+		return checked
+	}
 	if !r.apply {
 		r.say("\nPreview only: nothing changed. Run the same command with --apply to set up release %s.", r.k.release)
 		return nil
@@ -645,6 +651,11 @@ func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, 
 		r.detectSandboxNetwork(ctx)
 	}
 	a.createSecrets = createSecrets
+	if createSecrets {
+		if err := a.findSecrets(ctx, r.k); err != nil {
+			return nil, err
+		}
+	}
 	if err := a.collect(r.p); err != nil {
 		return nil, fmt.Errorf("%w. %s", err, hint)
 	}
@@ -732,14 +743,14 @@ func (r *setupRun) check(ctx context.Context) error {
 	}
 	all := &report{out: io.Discard, table: true, progress: rep.progress}
 	preflight(ctx, r.k, r.values, all)
+	if r.releaseExists {
+		checkVolumeTemplates(ctx, r.k, r.values, all)
+	}
 	progress := rep.progress
 	rep.progress = nil
 	for _, result := range all.results {
 		if result.check == checkPentests {
 			continue
-		}
-		if result.check == "license" {
-			result = checkResult{check: "license", status: statusSkip, detail: "setup writes the licence of --license to Secret " + r.lic.secret + "; the rows licence and licence install check that file"}
 		}
 		switch {
 		case plannedResult(result, pending):
@@ -764,7 +775,7 @@ func (r *setupRun) check(ctx context.Context) error {
 	}
 	rep.flush()
 	if err := rep.result(); err != nil {
-		return fmt.Errorf("%w. Setup stopped before it changed anything: fix each FAIL row (its FIX column says how), then run the same command again", err)
+		return fmt.Errorf("%w. Setup stopped before it changed anything: fix each FAIL row (its fix line says how), then run the same command again", err)
 	}
 	return nil
 }
@@ -835,7 +846,7 @@ func endpoints(values *chartValues, a *answers) []SetupEndpoint {
 }
 
 // summary prints what setup --apply creates and who can reach each address.
-func (r *setupRun) summary() {
+func (r *setupRun) summary() error {
 	k, values := r.k, r.values
 	creates := []string{"namespace " + k.namespace}
 	if r.a.githubCreatePlanned() {
@@ -857,6 +868,13 @@ func (r *setupRun) summary() {
 		creates = append(creates, fmt.Sprintf("Secret %s with the PostgreSQL master user %s, for the bootstrap Job of the install only (setup deletes it after the install)", postgresBootstrapSecret(k.release), r.bootstrap.user))
 	}
 	creates = append(creates, "the install keys (secrets init)", fmt.Sprintf("Helm release %s, chart %s", k.release, firstNonEmpty(values.chartVersion, "unknown")))
+	objects, err := clusterObjects(values.manifest + "\n---\n" + values.hooks)
+	if err != nil {
+		return err
+	}
+	for _, line := range clusterObjectsText(objects) {
+		creates = append(creates, "outside the namespace: "+line)
+	}
 	r.result.Creates = creates
 	if r.a.createSecrets {
 		r.result.Before = temporalDatabaseSteps(k, r.a, values)
@@ -914,6 +932,7 @@ func (r *setupRun) summary() {
 	if !values.Advanced.Backup.Enabled {
 		r.say("Backup: the release makes no database backups (advanced.backup.enabled is false). %s", backupAdvice(values.PostgresMode()))
 	}
+	return nil
 }
 
 // sayOutbound prints the addresses that a firewall must allow.
@@ -1150,19 +1169,7 @@ func (r *setupRun) install(ctx context.Context) error {
 	}
 	r.say("  installing release %s (chart %s); the CLI waits up to %s for every workload, and for vuln-database only until the first vulnerability data import starts", k.release, firstNonEmpty(r.values.chartVersion, o.chart.ref), o.timeout)
 
-	watchCtx, stopWatch := context.WithCancel(ctx)
-	done := make(chan struct{})
-	if !jsonMode(r.cmd) {
-		go func() {
-			defer close(done)
-			watchRollout(watchCtx, k, r.cmd.ErrOrStderr(), rolloutInterval)
-		}()
-	} else {
-		close(done)
-	}
 	err := k.helmWait(ctx, o.timeout, args...)
-	stopWatch()
-	<-done
 	if err != nil {
 		printHookLogs(ctx, k)
 		return fmt.Errorf("install release %s: %w. nullify selfhosted diagnose shows the Pods with problems", k.release, err)
@@ -1195,8 +1202,8 @@ func busyReleaseError(ctx context.Context, k *kube, timeout string, now time.Tim
 	return fmt.Errorf("%w: another setup, upgrade or helm command is changing release %s now. It ends within the helm wait (%s); then run setup again. Nothing changed", ErrHelmPending, k.release, wait)
 }
 
-// rolloutInterval is how often setup shows the rollout during the install.
-var rolloutInterval = 15 * time.Second
+// rolloutInterval is how often the CLI shows the rollout while helm runs.
+const rolloutInterval = 15 * time.Second
 
 // watchRollout prints how many workloads of the release are ready, at each
 // interval, until ctx ends.
@@ -1205,11 +1212,21 @@ func watchRollout(ctx context.Context, k *kube, out io.Writer, interval time.Dur
 	defer ticker.Stop()
 	last := ""
 	shown := map[string]bool{}
+	watch := newStartWatch(out, blockLimit)
+	started, said := time.Now(), time.Now()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		}
+		now := time.Now()
+		if err := watch.look(hookBlocks(ctx, k), now); err != nil {
+			_, _ = fmt.Fprintf(out, "  %v. helm waits for this Pod until its limit: fix the cause now, or press Ctrl-C\n", err)
+		}
+		if now.Sub(said) >= progressInterval {
+			said = now
+			_, _ = fmt.Fprintf(out, "  helm still runs after %s\n", now.Sub(started).Round(time.Second))
 		}
 		var list rolloutList
 		if err := k.getJSON(ctx, &list, "deployment,statefulset", "--selector", releaseSelector(k.release)); err != nil || len(list.Items) == 0 {
@@ -1263,6 +1280,7 @@ func (r *setupRun) doctorInstalled(ctx context.Context) error {
 	}
 	rep := &report{out: r.out(), table: true}
 	preflight(ctx, k, values, rep)
+	checkLicense(ctx, k, values, rep)
 	health(ctx, k, values, rep)
 	if err := testInstalledSandboxes(ctx, k, values, rep); err != nil {
 		return fmt.Errorf("release %s is installed, but %w", k.release, err)

@@ -100,6 +100,13 @@ func licenseRequestCommand(s *settings) *cobra.Command {
 			"Each install needs its own request and licence, a test install too. " + licencePerInstall,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if customer == "" && s.g.license != "" {
+				lic, err := readInstallLicense(s.g.license)
+				if err != nil {
+					return err
+				}
+				customer = lic.claims.Customer
+			}
 			k, err := s.kube(cmd)
 			if err != nil {
 				return err
@@ -137,7 +144,7 @@ func licenseRequestCommand(s *settings) *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.BoolVar(&apply, "apply", false, "make the install id and install key when the cluster has none (default: preview only)")
-	f.StringVar(&customer, "customer", "", "your customer name, as on the order")
+	f.StringVar(&customer, "customer", "", "your customer name, as on the order (default the one of the download licence of --license)")
 	f.StringVar(&secret, "signing-secret", "", "Secret with install-id and the install usage signing key (default: the Secrets of the release)")
 	f.StringVar(&keyName, "signing-key", "", "key of the usage signing key in --signing-secret (default "+usageSigningKeyName+")")
 	return cmd

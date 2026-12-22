@@ -106,6 +106,20 @@ func parseLogJSONLine(line string) (text string, isError bool, ok bool) {
 // lastError returns the last line of a log that reports an error, else the
 // last complete line. A JSON line gives its message and its error.
 func lastError(log string) string {
+	reported, last := scanLog(log)
+	return firstNonEmpty(reported, last)
+}
+
+// reportedError returns the last line of a log that reports an error, or
+// nothing when no line does.
+func reportedError(log string) string {
+	reported, _ := scanLog(log)
+	return reported
+}
+
+// scanLog returns the last line of a log that reports an error, and the last
+// complete line.
+func scanLog(log string) (reported, last string) {
 	lines := strings.Split(strings.TrimSpace(log), "\n")
 	fallback := ""
 	lastNonEmpty := ""
@@ -119,7 +133,7 @@ func lastError(log string) string {
 		}
 		if text, isError, ok := parseLogJSONLine(line); ok {
 			if isError {
-				return redact.Text(strings.TrimSpace(text))
+				return redact.Text(strings.TrimSpace(text)), ""
 			}
 			if fallback == "" {
 				fallback = text
@@ -131,13 +145,13 @@ func lastError(log string) string {
 		}
 		lower := strings.ToLower(line)
 		if strings.Contains(lower, "error") || strings.Contains(lower, "fatal") || strings.Contains(lower, "panic") {
-			return redact.Text(line)
+			return redact.Text(line), ""
 		}
 		if fallback == "" {
 			fallback = line
 		}
 	}
-	return redact.Text(strings.TrimSpace(firstNonEmpty(fallback, lastNonEmpty)))
+	return "", redact.Text(strings.TrimSpace(firstNonEmpty(fallback, lastNonEmpty)))
 }
 
 // rolloutNotes shows each new crash loop of the release once, with the last
@@ -167,7 +181,7 @@ func rolloutNotes(ctx context.Context, k *kube, out io.Writer, shown map[string]
 		}
 		shown[c.key()] = true
 		_, _ = fmt.Fprintf(out, "  pod %s: container %s crashed %d times: %s\n", c.pod, c.container, c.restarts, cause)
-		_, _ = fmt.Fprintf(out, "    the wait continues. To stop, press Ctrl-C, fix the cause and run setup again; nullify selfhosted diagnose shows the log\n")
+		_, _ = fmt.Fprintf(out, "    the wait continues. To stop, press Ctrl-C, fix the cause and run the same command again; nullify selfhosted diagnose shows the log\n")
 	}
 	sources, started := vulnDataImport(pods)
 	if len(sources) == 0 {

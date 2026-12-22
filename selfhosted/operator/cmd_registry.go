@@ -117,11 +117,15 @@ func registryStatusCommand(s *settings) *cobra.Command {
 				}
 			}
 
-			if kubeErr != nil {
-				r.skip("image pull credentials", kubeErr.Error())
-				return r.result()
+			var values *chartValues
+			err := kubeErr
+			if err == nil {
+				values, _, err = installedValues(cmd.Context(), k)
 			}
-			values, _, err := installedValues(cmd.Context(), k)
+			if noAnswer(err) {
+				r.fail("image pull credentials", err.Error())
+				return errors.Join(err, r.result())
+			}
 			if err != nil {
 				r.skip("image pull credentials", err.Error())
 				return r.result()

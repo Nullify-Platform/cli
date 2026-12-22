@@ -126,7 +126,7 @@ var ssoSpecs = []integrationSpec{
 		integrationInput{flag: "tenant-id", prompt: "Entra tenant id", usage: "Entra tenant id (default the tenant of az with --use-az)"}),
 	ssoSpec("okta", "Okta", oktaPlan, func(f *pflag.FlagSet, o *integrationOptions) {
 		f.StringVar(&o.oktaOrg, "okta-org-url", "", "URL of your Okta organization, such as https://example.okta.com")
-		f.StringVar(&o.oktaToken, "okta-api-token", "", "Okta API token that creates the application through the Okta Apps API (file:<path> or env:<variable>)")
+		secretFlag(f, &o.oktaToken, "okta-api-token", "Okta API token that creates the application through the Okta Apps API")
 		f.StringVar(o.answer("issuer"), "issuer", "", "issuer URL (default <okta-org-url>/oauth2/default)")
 	}, "  nullify selfhosted sso create okta --okta-org-url https://example.okta.com --okta-api-token env:OKTA_API_TOKEN --admin-group nullify-admins --apply"),
 	ssoSpec("google", "Google", googlePlan, func(f *pflag.FlagSet, o *integrationOptions) {

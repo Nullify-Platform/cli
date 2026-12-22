@@ -14,8 +14,9 @@ import (
 // maintenanceOff. A stop that fails partway puts the workloads back. With
 // temporal, it stops the bundled Temporal too, for work that replaces the
 // databases. After a failed upgrade, it stops everything and keeps the journal
-// of the upgrade.
-func maintenanceOn(ctx context.Context, k *kube, timeout string, temporal bool) error {
+// of the upgrade. It refuses while the first vulnerability data import runs,
+// unless stopImport is true.
+func maintenanceOn(ctx context.Context, k *kube, timeout string, temporal, stopImport bool) error {
 	values, err := installedRelease(ctx, k)
 	if err != nil {
 		return err
@@ -32,6 +33,11 @@ func maintenanceOn(ctx context.Context, k *kube, timeout string, temporal bool) 
 	}
 	if err := refuseUnfinished(ctx, k); err != nil {
 		return err
+	}
+	if !stopImport {
+		if err := refuseRunningImport(ctx, k); err != nil {
+			return err
+		}
 	}
 	holder := newHolder()
 	if _, err := acquireLease(ctx, k, holder, operationMaintenance, time.Now(), ""); err != nil {

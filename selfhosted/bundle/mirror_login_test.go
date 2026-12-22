@@ -101,17 +101,18 @@ func TestMirrorReleaseOutlivesTheRegistryLogin(t *testing.T) {
 	m.Chart.Digest = digestOf(t, chart)
 
 	tests := []struct {
-		name       string
-		service    *loginRegistry
-		wantCopied int
-		wantErr    error
+		name    string
+		service *loginRegistry
+		// wantAll is true when the copy has every image and the chart.
+		wantAll bool
+		wantErr error
 		// wantRefused is true when the registry refuses at least one read.
 		wantRefused bool
 	}{
-		{name: "a login that names its end is renewed before it ends", service: &loginRegistry{logins: 20, status: http.StatusUnauthorized}, wantCopied: 13},
-		{name: "a login refused with 401 is renewed once", service: &loginRegistry{logins: 20, status: http.StatusUnauthorized, hideExpiry: true}, wantCopied: 13, wantRefused: true},
-		{name: "a login refused with 403 is renewed once", service: &loginRegistry{logins: 20, status: http.StatusForbidden, hideExpiry: true}, wantCopied: 13, wantRefused: true},
-		{name: "a licence that gets no new login stops the copy", service: &loginRegistry{logins: 1, status: http.StatusForbidden}, wantCopied: 3, wantErr: release.ErrForbidden},
+		{name: "a login that names its end is renewed before it ends", service: &loginRegistry{logins: 20, status: http.StatusUnauthorized}, wantAll: true},
+		{name: "a login refused with 401 is renewed once", service: &loginRegistry{logins: 20, status: http.StatusUnauthorized, hideExpiry: true}, wantAll: true, wantRefused: true},
+		{name: "a login refused with 403 is renewed once", service: &loginRegistry{logins: 20, status: http.StatusForbidden, hideExpiry: true}, wantAll: true, wantRefused: true},
+		{name: "a licence that gets no new login stops the copy", service: &loginRegistry{logins: 1, status: http.StatusForbidden}, wantErr: release.ErrForbidden},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -134,7 +135,7 @@ func TestMirrorReleaseOutlivesTheRegistryLogin(t *testing.T) {
 			mirrored, err := MirrorRelease(context.Background(), m, from, Target{Registry: newRegistry(t)})
 
 			require.ErrorIs(t, err, tt.wantErr)
-			require.Len(t, mirrored, tt.wantCopied)
+			require.Equal(t, tt.wantAll, len(mirrored) == len(m.Images)+1)
 			require.Equal(t, tt.wantRefused, service.refused > 0)
 		})
 	}

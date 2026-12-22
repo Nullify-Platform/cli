@@ -32,10 +32,10 @@ const (
 	volumeFailRatio    = 0.9
 )
 
-// healthCheck runs every health check of an installed release and prints
-// them as one table.
-func healthCheck(ctx context.Context, k *kube) error {
-	r := runHealthChecks(ctx, k, checkMaintenance, checkReleaseLicence)
+// healthCheck runs every health check of an installed release and the more
+// checks, and prints them as one table.
+func healthCheck(ctx context.Context, k *kube, more ...func(context.Context, *kube, *report)) error {
+	r := runHealthChecks(ctx, k, append([]func(context.Context, *kube, *report){checkMaintenance, checkReleaseLicence}, more...)...)
 	return r.result()
 }
 
@@ -46,8 +46,6 @@ func healthCheck(ctx context.Context, k *kube) error {
 // and lose the data written since the backup.
 var servingChecks = []string{"release", "values", "expected workloads", "rollout", "pods", "crash loops", "pod startup", "migrations"}
 
-// runHealthChecks runs the health checks and the more checks, and prints
-// their table.
 // checkReleaseLicence checks the licence of the installed release
 // (checkInstalledLicense). When the values of the release cannot be read, the
 // licence is not checked, and the row says so.
@@ -60,6 +58,8 @@ func checkReleaseLicence(ctx context.Context, k *kube, r *report) {
 	checkInstalledLicense(ctx, k, values, r)
 }
 
+// runHealthChecks runs the health checks and the more checks, and prints
+// their table.
 func runHealthChecks(ctx context.Context, k *kube, more ...func(context.Context, *kube, *report)) *report {
 	r := &report{out: k.stdout, table: true}
 	defer r.flush()
@@ -164,12 +164,22 @@ func rolloutProblems(list rolloutList) []string {
 		if item.Spec.Replicas != nil {
 			want = *item.Spec.Replicas
 		}
+		if item.Kind == "StatefulSet" && want == 0 && storesData(item.Metadata.Name) {
+			problems = append(problems, fmt.Sprintf("statefulset/%s is scaled to 0, so nothing that needs it can work", item.Metadata.Name))
+			continue
+		}
 		revisionPending := item.Kind == "StatefulSet" && s.UpdateRevision != "" && s.CurrentRevision != s.UpdateRevision
 		if s.ObservedGeneration < item.Metadata.Generation || s.UpdatedReplicas < want || s.ReadyReplicas < want || s.Replicas > want || revisionPending {
 			problems = append(problems, fmt.Sprintf("%s/%s %d/%d ready, %d updated", strings.ToLower(item.Kind), item.Metadata.Name, s.ReadyReplicas, want, s.UpdatedReplicas))
 		}
 	}
 	return problems
+}
+
+// storesData reports the StatefulSet of the PostgreSQL or the object store of a
+// release, which always has a replica.
+func storesData(statefulSet string) bool {
+	return strings.HasSuffix(statefulSet, "-postgresql") || strings.HasSuffix(statefulSet, "-minio")
 }
 
 func checkRollout(ctx context.Context, k *kube, r *report) {
@@ -358,8 +368,9 @@ func checkCronJobs(ctx context.Context, k *kube, now time.Time, r *report) {
 		return
 	}
 	if problems := cronJobProblems(list, now); len(problems) > 0 {
+		name, _, _ := strings.Cut(problems[0], " ")
 		r.add(checkResult{check: "cron jobs", status: statusWarn, detail: strings.Join(problems, "; "),
-			fix: "nullify selfhosted logs <component> shows why a run failed; nullify selfhosted maintenance status shows the operation that suspended a CronJob and how to end it"})
+			fix: "nullify selfhosted logs " + name + " shows why its last run failed; nullify selfhosted maintenance status shows the operation that suspended a CronJob and how to end it"})
 		return
 	}
 	var running, waiting, succeeded int
@@ -473,9 +484,13 @@ type pod struct {
 // background reports a Pod of a Job that no workload waits for. The
 // workloads wait for the migrations.
 func (p pod) background() bool {
+	return p.ofJob() && !strings.HasPrefix(p.Metadata.Labels["app.kubernetes.io/component"], "migrate")
+}
+
+func (p pod) ofJob() bool {
 	for _, owner := range p.Metadata.OwnerReferences {
 		if owner.Kind == "Job" {
-			return !strings.HasPrefix(p.Metadata.Labels["app.kubernetes.io/component"], "migrate")
+			return true
 		}
 	}
 	return false
@@ -503,6 +518,7 @@ type containerStatus struct {
 		} `json:"running"`
 		Terminated *struct {
 			ExitCode int    `json:"exitCode"`
+			Reason   string `json:"reason"`
 			Message  string `json:"message"`
 		} `json:"terminated"`
 	} `json:"state"`

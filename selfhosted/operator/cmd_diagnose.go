@@ -346,7 +346,7 @@ func (s *settings) watchHealth(ctx context.Context, cmd *cobra.Command, k *kube,
 		if jsonMode {
 			run := &jsonSink{}
 			k.stdout = run
-			err := healthCheck(ctx, k)
+			err := healthCheck(ctx, k, checkGitHubRelay)
 			envelope := run.envelope(s.commandName(cmd), err)
 			envelope.Data = map[string]string{"checkedAt": s.now().UTC().Format(time.RFC3339)}
 			if err := writeEnvelope(sink.stdout, envelope); err != nil {
@@ -354,7 +354,7 @@ func (s *settings) watchHealth(ctx context.Context, cmd *cobra.Command, k *kube,
 			}
 		} else {
 			_, _ = fmt.Fprintf(k.stdout, "\n%s\n", s.now().UTC().Format(time.RFC3339))
-			_ = healthCheck(ctx, k)
+			_ = healthCheck(ctx, k, checkGitHubRelay)
 		}
 		select {
 		case <-ctx.Done():
@@ -426,6 +426,14 @@ func previewUninstall(cmd *cobra.Command, k *kube, purge, deleteNamespace, delet
 	plan := UninstallPlan{Context: k.context, ConfirmRelease: confirmation, Release: k.release, Namespace: k.namespace, Installed: installed, Purge: purge, Deletes: []string{}, Keeps: []string{}}
 	if installed {
 		plan.Deletes = append(plan.Deletes, "Helm release "+k.release+" and its workloads")
+	}
+	classes, err := priorityClassesLeft(cmd.Context(), k)
+	if err != nil {
+		return err
+	}
+	if len(classes) > 0 {
+		plan.Keeps = append(plan.Keeps, "the PriorityClasses "+strings.Join(classes, ", ")+": helm uninstall does not delete them. When no other release of the cluster uses them, delete them with "+
+			k.kubectlHint("delete priorityclass "+strings.Join(classes, " ")))
 	}
 	plan.Deletes = append(plan.Deletes, "the pipeline worker Deployments of every build (worker versioning keeps them on helm uninstall)")
 	if purge {

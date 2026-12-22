@@ -149,7 +149,7 @@ func noReleaseKeyError(err error, chart string) error {
 	if chart != "" {
 		return fmt.Errorf("%w; this command reads the signed release index, and --chart does not replace it", err)
 	}
-	return fmt.Errorf("%w; run nullify update to get a newer CLI, and contact Nullify support if the newest CLI has no key", err)
+	return fmt.Errorf("%w. Self-hosted releases are not open yet when the newest CLI says this: a newer CLI, another flag or a retry does not help. Ask your Nullify contact when they open", err)
 }
 
 // releaseCache returns the release cache.

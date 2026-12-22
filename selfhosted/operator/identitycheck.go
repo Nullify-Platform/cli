@@ -78,11 +78,15 @@ func checkCloudIdentities(ctx context.Context, k *kube, values *chartValues, r *
 // warns when they come from another revision of the module. The modules of
 // older releases wrote no revision: then a cloud identity in the values is the
 // sign that a module can have made them.
-func checkTerraformModule(values *chartValues, r *report) {
+func checkTerraformModule(ctx context.Context, k *kube, values *chartValues, r *report) {
 	const check = "terraform module"
 	used := values.Advanced.Install.TerraformModule
 	module, _, _ := strings.Cut(used, "-")
 	needed := values.facts.TerraformModuleNeeded
+	if groups := values.Advanced.Jobs.Sandbox.SecurityGroupIDs; used == "" && len(groups) > 0 {
+		r.add(sandboxGroupResult(ctx, k, groups, check))
+		return
+	}
 	if used == "" {
 		module = firstNonEmpty(needed.Module, cloudModule(values))
 	}

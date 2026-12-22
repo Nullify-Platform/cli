@@ -50,6 +50,10 @@ var ErrNotConfirmed = errors.New("not confirmed")
 // or directory.
 var ErrOutputExists = errors.New("output already exists")
 
+// ErrDatabaseMissing is returned by restore for a database that does not exist
+// and that the roles of the release cannot make.
+var ErrDatabaseMissing = errors.New("a database of the release does not exist")
+
 // ErrSecretConflict is returned by restore when a Secret in the cluster has
 // other data than the saved one.
 var ErrSecretConflict = errors.New("secret in the cluster differs from the backup")
@@ -163,6 +167,10 @@ var ErrRolledBack = errors.New("the change failed and the release was rolled bac
 // release, because a rollback would delete data that the backup does not have.
 var ErrNoAutoRollback = errors.New("no automatic rollback")
 
+// ErrFirstImportRuns is returned when an operation would stop the first
+// vulnerability data import, which loses the work of its unfinished sources.
+var ErrFirstImportRuns = errors.New("the first vulnerability data import is running")
+
 // ErrConnectionLost is returned when the connection to a Pod stops before the
 // result of a command is known.
 var ErrConnectionLost = errors.New("the connection to the cluster was lost")
@@ -182,3 +190,14 @@ var ErrNotConfirmable = errors.New("this change needs a confirmation that names 
 // ErrDiagnosisIncomplete reports that diagnose could not read the pods or the
 // events of the release.
 var ErrDiagnosisIncomplete = errors.New("the diagnosis is not complete")
+
+// ErrSignInExpired is returned when the cluster or its cloud refuses the
+// sign-in of the kubeconfig.
+var ErrSignInExpired = errors.New("the sign-in to the cluster expired or is refused: sign in again, then run the same command")
+
+// ErrPersonNeeded is returned when a step that only a person can do did not
+// happen in time. The same command continues it.
+var ErrPersonNeeded = errors.New("a person must finish this step")
+
+// ErrUnknownCommand is returned for a subcommand that does not exist.
+var ErrUnknownCommand = errors.New("unknown command")

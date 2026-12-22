@@ -401,8 +401,27 @@ func (c *setupCheck) checkCertificate(ctx context.Context, r *report) {
 		r.add(checkResult{check: "tls issuer", status: statusFail, detail: "ClusterIssuer " + issuer + " is not ready",
 			fix: "kubectl describe clusterissuer " + issuer + " shows why"})
 	default:
+		if hosts := c.albHosts(); len(hosts) > 0 {
+			r.add(albCertificateResult(ctx, c.k, hosts, c.values.Ingress.Annotations[albCertificateAnnotation]))
+			return
+		}
 		r.skip("tls certificate", "tls.mode "+c.values.TLS.Mode+": the load balancer or Gateway holds the certificate")
 	}
+}
+
+// albHosts returns the host names of the release that an AWS load balancer
+// serves.
+func (c *setupCheck) albHosts() []string {
+	hosts, public := c.publicHosts()
+	private := c.values.Ingress.ClassName == albIngressClass
+	webhook := firstNonEmpty(c.values.Exposure.Webhooks.ClassName, platformPublicClasses[c.values.Platform]) == albIngressClass
+	var served []string
+	for _, role := range sortedKeys(hosts) {
+		if host := hosts[role]; (private && !public[role] || webhook && public[role]) && !slices.Contains(served, host) {
+			served = append(served, host)
+		}
+	}
+	return served
 }
 
 func mapValues(m map[string]string) []string {

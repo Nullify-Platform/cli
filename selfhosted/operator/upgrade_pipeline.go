@@ -47,7 +47,10 @@ type upgradeOptions struct {
 	resume        bool
 	noBackup      bool
 	noMaintenance bool
-	skipVerify    bool
+	// stopImport accepts that maintenance mode stops the first vulnerability
+	// data import.
+	stopImport bool
+	skipVerify bool
 	// noRollback keeps a failed upgrade in maintenance mode instead of the
 	// automatic rollback.
 	noRollback bool
@@ -478,6 +481,9 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 			"A rollback to the backup returns it to the schema of release %s\n", reason, firstNonEmpty(j.From, "installed now"))
 	}
 	if o.release.backupDir != "" {
+		if o.release.backupDir, err = filepath.Abs(o.release.backupDir); err != nil {
+			return fmt.Errorf("find the backup folder: %w", err)
+		}
 		o.backup.output = o.release.backupDir
 		o.backup.chart = o.release.chart
 		o.backup.underLease = !o.noMaintenance
@@ -543,8 +549,12 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 			return err
 		}
 	}
+	var importErr error
+	if !o.noMaintenance && !o.stopImport && !j.finished(stepQuiesce) {
+		importErr = refuseRunningImport(ctx, k)
+	}
 	if !o.apply {
-		if err := upgradePlan(ctx, k, o.release, values); err != nil {
+		if err := errors.Join(upgradePlan(ctx, k, o.release, values), importErr); err != nil {
 			return err
 		}
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: with --apply the upgrade runs the steps %s\n", strings.Join(o.steps(), ", "))
@@ -557,6 +567,9 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		if err := refuseUnfinished(ctx, k); err != nil {
 			return err
 		}
+	}
+	if importErr != nil {
+		return importErr
 	}
 	if err := refuseLostKeys(ctx, k, values); err != nil {
 		return err
@@ -1068,6 +1081,7 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 
 	r := &report{out: io.Discard, table: true}
 	preflight(ctx, u.k, u.values, r)
+	checkLicense(ctx, u.k, u.values, r)
 	checkPlannedPreflight(ctx, u.k, u.values, true, r)
 	checkCloudIdentities(ctx, u.k, u.values, r)
 	checked := &report{out: u.k.stdout, table: true, revise: reviseUpgrade(ctx, u.k)}

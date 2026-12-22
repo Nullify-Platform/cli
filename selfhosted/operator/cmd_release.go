@@ -467,13 +467,9 @@ func imagesMirrorCommand(s *settings) *cobra.Command {
 				if chErr != nil {
 					return fmt.Errorf("the cache has no offline bundle images for %s and the release registry is not reachable: %w", m.Version, chErr)
 				}
-				token, tokenErr := ch.Client.RegistryToken(cmd.Context())
-				if tokenErr != nil {
-					return tokenErr
-				}
-				from := release.RegistryFromToken(token)
-				if ch.Registry != nil {
-					from = ch.Registry(token)
+				from, loginErr := ch.SourceRegistry(cmd.Context())
+				if loginErr != nil {
+					return loginErr
 				}
 				mirrored, err = offline.MirrorRelease(cmd.Context(), m, from, target)
 			}
@@ -531,10 +527,10 @@ func imageRows(refs []release.ImageRef) []ImageRow {
 func mirroredRows(rows []ImageRow, mirrored []offline.Mirrored) []ImageRow {
 	copies := map[string]offline.Mirrored{}
 	for _, m := range mirrored {
-		copies[m.Path+":"+m.Tag] = m
+		copies[m.Path+"@"+m.Pinned] = m
 	}
 	for i := range rows {
-		if m, ok := copies[rows[i].Path+":"+rows[i].Tag]; ok {
+		if m, ok := copies[rows[i].Path+"@"+rows[i].Digest]; ok {
 			rows[i].Digest, rows[i].Signatures = m.Digest, m.Signatures
 		}
 	}

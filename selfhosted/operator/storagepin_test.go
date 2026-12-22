@@ -39,7 +39,7 @@ func TestPinStorageClassKeepsTheInstalledClass(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "gp2", pinned)
 	require.Equal(t, []string{"advanced.storageClassName=gp2"}, o.set)
-	require.Contains(t, stderr.String(), "StatefulSet nullify-postgresql volume data: gp2, the upgrade makes gp3")
+	require.Contains(t, stderr.String(), "StatefulSet nullify-postgresql volume data: gp2, the values make gp3")
 }
 
 func TestPinStorageClassKeepsTheValuesClass(t *testing.T) {
@@ -81,7 +81,8 @@ spec:
 func TestPinStorageClassRefusesMixedClasses(t *testing.T) {
 	fakeTools(t, []response{{match: "kubectl * get statefulset *", out: `{"items":[
 {"kind":"StatefulSet","metadata":{"name":"a"},"spec":{"volumeClaimTemplates":[{"metadata":{"name":"data"},"spec":{"storageClassName":"gp2"}}]}},
-{"kind":"StatefulSet","metadata":{"name":"b"},"spec":{"volumeClaimTemplates":[{"metadata":{"name":"data"},"spec":{"storageClassName":"fast"}}]}}]}`}})
+{"kind":"StatefulSet","metadata":{"name":"b"},"spec":{"volumeClaimTemplates":[{"metadata":{"name":"data"},"spec":{"storageClassName":"fast"}}]}}]}`},
+		{match: "kubectl * get persistentvolumeclaims *", out: `{"items":[]}`}})
 	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
 	o := releaseOptions{}
 	manifest := "kind: StatefulSet\nmetadata: {name: a}\nspec: {volumeClaimTemplates: [{metadata: {name: data}, spec: {storageClassName: gp3}}]}\n---\n" +

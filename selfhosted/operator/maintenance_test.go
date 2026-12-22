@@ -208,9 +208,10 @@ func TestMaintenanceOnRefusesAHeldLockBeforeItStopsAnything(t *testing.T) {
 		{match: "helm*get values*", out: "{}"},
 		{match: "kubectl*get configmap nullify-operator*", out: operator},
 		{match: "kubectl*get lease*", out: leaseJSON(t, "other@laptop", time.Now())},
+		{match: "kubectl*get pods*", out: `{"items":[]}`},
 	})
 
-	err := maintenanceOn(t.Context(), testKube(), "45m", false)
+	err := maintenanceOn(t.Context(), testKube(), "45m", false, false)
 
 	require.ErrorIs(t, err, ErrMaintenanceLocked)
 	require.ErrorContains(t, err, "other@laptop")
@@ -618,7 +619,7 @@ func TestUpgradeResumesAfterAnInterruptedMigration(t *testing.T) {
 	require.Equal(t, "nullify-migrate", metadata["name"])
 	require.Nil(t, metadata["annotations"])
 	require.Equal(t, "abc123", metadata["labels"].(map[string]any)[migrationKeyLabel])
-	require.Contains(t, out.String(), "continue the upgrade with nullify selfhosted upgrade --resume --apply")
+	require.Contains(t, out.String(), "continue the upgrade with nullify selfhosted --kube-context prod upgrade --resume --apply")
 	j, migratedJournal := lastJournal(t, calls)
 	require.Equal(t, "migrate=done", stepStates(j)[len(j.Steps)-1])
 	require.Equal(t, second, j.Holder)
@@ -1348,13 +1349,15 @@ func TestMaintenanceCommandsPrintOneJSONDocument(t *testing.T) {
 			wantOK:    true,
 			wantCalls: []string{getLease, kubectlProd + "get configmap nullify-maintenance --ignore-not-found -o json"}},
 		{name: "maintenance on without --apply changes nothing", args: []string{"maintenance", "on"},
+			responses: []response{{match: "kubectl*get pods*", out: `{"items":[]}`}},
 			wantOK:    true,
-			wantCalls: []string{getLease, kubectlProd + "get configmap nullify-maintenance --ignore-not-found -o json"}},
+			wantCalls: []string{kubectlProd + "get pods --selector app.kubernetes.io/instance=nullify -o json", getLease, kubectlProd + "get configmap nullify-maintenance --ignore-not-found -o json"}},
 		{name: "a failed maintenance on", args: []string{"maintenance", "on", "--apply", "--yes"},
 			responses: []response{
 				{match: "helm*get values*", out: "{}"},
 				{match: "kubectl*get configmap nullify-operator*", out: operator},
 				{match: "kubectl*get lease*", out: leaseJSON(t, "other@laptop", time.Now())},
+				{match: "kubectl*get pods*", out: `{"items":[]}`},
 			}},
 	}
 	for _, tt := range tests {

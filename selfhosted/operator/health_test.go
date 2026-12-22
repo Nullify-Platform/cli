@@ -45,6 +45,9 @@ func TestRolloutProblems(t *testing.T) {
 		{name: "a StatefulSet on an old revision",
 			list: `{"items":[{"kind":"StatefulSet","metadata":{"name":"nullify-minio","generation":2},"spec":{"replicas":1},"status":{"observedGeneration":2,"replicas":1,"readyReplicas":1,"updatedReplicas":1,"currentRevision":"a","updateRevision":"b"}}]}`,
 			want: []string{"statefulset/nullify-minio 1/1 ready, 1 updated"}},
+		{name: "a database that is stopped",
+			list: `{"items":[{"kind":"StatefulSet","metadata":{"name":"nullify-postgresql","generation":2},"spec":{"replicas":0},"status":{"observedGeneration":2,"currentRevision":"a","updateRevision":"a"}}]}`,
+			want: []string{"statefulset/nullify-postgresql is scaled to 0, so nothing that needs it can work"}},
 		{name: "an Alloy collector is unavailable on a node",
 			list: `{"items":[{"kind":"DaemonSet","metadata":{"name":"nullify-alloy","generation":1},"status":{"observedGeneration":1,"desiredNumberScheduled":2,"numberReady":1,"numberAvailable":1,"updatedNumberScheduled":2}}]}`,
 			want: []string{"daemonset/nullify-alloy 1/2 ready, 1 available, 2 updated"}},
@@ -439,14 +442,12 @@ func TestReportTable(t *testing.T) {
 				{check: "gitmirror", status: statusSkip, detail: "not installed"},
 				{check: "volume data-nullify-minio-0", status: statusWarn, detail: "85% used", fix: "expand the PVC"},
 			},
-			want: "CHECK                        STATUS  DETAIL         FIX\n" +
-				"rollout                      PASS    12 rolled out  \n" +
-				"gitmirror                    SKIP    not installed  \n" +
-				"volume data-nullify-minio-0  WARN    85% used       expand the PVC\n"},
+			want: "PASS         rollout\n             12 rolled out\n" +
+				"SKIP         gitmirror\n             not installed\n" +
+				"WARN         volume data-nullify-minio-0\n             85% used\n             fix: expand the PVC\n"},
 		{name: "a failure fails the command",
 			results: []checkResult{{check: "postgres.extensions", status: statusFail, detail: "vector\nmissing", fix: "CREATE EXTENSION vector"}},
-			want: "CHECK                STATUS  DETAIL          FIX\n" +
-				"postgres.extensions  FAIL    vector missing  CREATE EXTENSION vector\n",
+			want:    "FAIL         postgres.extensions\n             vector missing\n             fix: CREATE EXTENSION vector\n",
 			wantErr: ErrChecksFailed},
 	}
 	for _, tt := range tests {

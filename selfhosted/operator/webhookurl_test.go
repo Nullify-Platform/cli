@@ -15,7 +15,7 @@ func TestGitHubWebhookURLIsAWebhookIngressRoute(t *testing.T) {
 		a := profileAnswers["minimal"]
 		a.webhooks, a.webhookHost = "direct", "hooks.acme.example"
 
-		out := a.nextSteps()
+		out := a.nextSteps(testKube())
 
 		require.Contains(t, out, "webhook URL https://hooks.acme.example/api/core/github/webhook")
 		require.NotContains(t, out, "/webhooks/github/webhook")
@@ -116,14 +116,14 @@ func TestConfigInitNamesTheCallbacksOfTheSignInMode(t *testing.T) {
 	a := profileAnswers["minimal"]
 	a.domain, a.identityMode = "acme.example", "dex"
 
-	out := a.nextSteps()
+	out := a.nextSteps(testKube())
 
 	require.Contains(t, out, "callback URL https://dex.acme.example/dex/callback")
 	require.NotContains(t, out, "/api/auth/oidc/callback")
 
 	a.identityMode, a.oidcIssuer = "oidc", "https://idp.acme.example"
 
-	out = a.nextSteps()
+	out = a.nextSteps(testKube())
 
 	require.Contains(t, out, "Identity provider https://idp.acme.example: register the redirect URIs https://acme.example/api/auth/oidc/callback and https://acme.example/api/auth/cli/callback")
 	require.NotContains(t, out, "/dex/callback")

@@ -38,6 +38,20 @@ func configCommand(s *settings) *cobra.Command {
 	return cmd
 }
 
+// printedTarget is the target of the commands that config init prints: the
+// cluster that it read, else the settings with the current context.
+func (s *settings) printedTarget(cmd *cobra.Command, cluster *kube) *kube {
+	if cluster != nil {
+		return cluster
+	}
+	k := &kube{context: settingFromEnv(s.kubeContext, "K8S_CONTEXT", ""), kubeconfig: s.kubeconfig,
+		namespace: settingFromEnv(s.namespace, "K8S_NAMESPACE", "nullify"), release: settingFromEnv(s.release, "K8S_RELEASE", "nullify")}
+	if name, err := k.contextName(cmd.Context()); err == nil {
+		k.context = name
+	}
+	return k
+}
+
 func configInitCommand(s *settings) *cobra.Command {
 	a := &answers{catalog: s.opts.Catalog}
 	cmd := &cobra.Command{
@@ -68,7 +82,7 @@ func configInitCommand(s *settings) *cobra.Command {
 				}
 			}
 			a.sizePostgres(cmd.Context(), cluster)
-			if err := valuesInit(newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr()), cmd.OutOrStdout(), a); err != nil {
+			if err := valuesInit(s.printedTarget(cmd, cluster), newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr()), cmd.OutOrStdout(), a); err != nil {
 				return err
 			}
 			if a.usesInternalPostgres() && a.postgresStorageGuess {
@@ -128,10 +142,13 @@ func configValidateCommand(s *settings) *cobra.Command {
 
 func configRenderCommand(s *settings) *cobra.Command {
 	var set []string
+	var reveal bool
 	cmd := &cobra.Command{
 		Use:   "render",
 		Short: "Print the Kubernetes objects that the chart renders with the values, without a cluster",
-		Args:  cobra.NoArgs,
+		Long: "render prints the objects of the chart with the values (-f and --set). The data of rendered Secrets is masked.\n" +
+			"Do not apply a masked manifest: --reveal prints the data.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var settings []licenseSetting
 			if s.g.license != "" {
@@ -151,12 +168,22 @@ func configRenderCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if !reveal {
+				masked := false
+				if manifest, masked, err = maskSecretObjects(manifest); err != nil {
+					return err
+				}
+				if masked {
+					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "nullify selfhosted: the data of the Secrets is masked, so do not apply this manifest. --reveal prints the data")
+				}
+			}
 			return emit(cmd, map[string]string{"manifest": string(manifest)}, func(w io.Writer) error {
 				_, err := w.Write(manifest)
 				return err
 			})
 		},
 	}
+	cmd.Flags().BoolVar(&reveal, "reveal", false, "print the data of the Secrets; keep it out of logs and AI transcripts")
 	cmd.Flags().StringArrayVar(&set, "set", nil, "value override key=value, repeatable")
 	return cmd
 }
@@ -264,7 +291,7 @@ func (s *settings) renderChart(cmd *cobra.Command, set []string, licence []licen
 }
 
 // manifestObjects splits a rendered manifest into its objects, keyed by
-// kind, namespace and name.
+// kind, namespace when the object has one, and name.
 func manifestObjects(manifest []byte) (map[string]string, error) {
 	objects := map[string]string{}
 	decoder := yaml.NewDecoder(bytes.NewReader(manifest))
@@ -281,7 +308,10 @@ func manifestObjects(manifest []byte) (map[string]string, error) {
 			continue
 		}
 		metadata, _ := object["metadata"].(map[string]any)
-		key := fmt.Sprintf("%v/%v/%v", object["kind"], metadata["namespace"], metadata["name"])
+		key := fmt.Sprintf("%v/%v", object["kind"], metadata["name"])
+		if namespace, _ := metadata["namespace"].(string); namespace != "" {
+			key = fmt.Sprintf("%v/%s/%v", object["kind"], namespace, metadata["name"])
+		}
 		encoded, err := yaml.Marshal(object)
 		if err != nil {
 			return nil, err
@@ -364,9 +394,11 @@ func printConfigDiff(w io.Writer, diff ConfigDiff, before, after map[string]stri
 	}
 	for _, key := range diff.Changed {
 		_, _ = fmt.Fprintf(w, "change  %s\n", key)
-		if show {
+		if show && strings.HasPrefix(key, "Secret/") {
+			_, _ = fmt.Fprintln(w, "        (the data of a Secret is masked)")
+		} else if show {
 			for _, line := range lineDiff(before[key], after[key]) {
-				_, _ = fmt.Fprintf(w, "        %s\n", line)
+				_, _ = fmt.Fprintf(w, "        %s\n", redactBundleOutput([]byte(line)))
 			}
 		}
 	}

@@ -58,9 +58,21 @@ func (k *kube) printConfirmation(ctx context.Context, w io.Writer) error {
 // printedFlags are the flags whose value commandLine prints: names, addresses of
 // files and times, never a credential.
 var printedFlags = []string{
-	"backup", "backup-dir", "backup-recipient", "backup-recipient-new", "chart", "dir", "from", "install", "jobs-namespace",
-	"kube-context", "kubeconfig", "license", "namespace", "output", "recipient", "release", "replace-installation", "secrets-key",
-	"stamp", "test-timeout", "timeout", "to", "values", "version",
+	"admin-email", "admin-group", "ai-model", "ai-providers", "app-dir", "arch", "aws-role-arn", "backup", "backup-dir", "backup-recipient",
+	"backup-recipient-new", "bedrock-models", "bedrock-region", "bitbucket-workspace-id", "bitbucket-workspace-name", "bucket-prefix", "chart",
+	"connectivity", "customer", "dex-github-org", "dex-secret-name", "dir", "domain", "features", "file", "from", "gateway-parent", "generated-secret",
+	"github-app-id", "github-app-slug", "github-client-id", "github-installation-id", "github-org", "github-owner-id", "github-owner-type",
+	"gitlab-group-id", "gitlab-group-name", "gitlab-oauth-client-id", "gitlab-signin-client-id", "identity-mode", "image-pull-secret", "image-registry",
+	"ingress-class", "ingress-mode", "ingress-peer-cidrs", "ingress-peer-namespace", "install", "install-key-file", "jobs-namespace", "keys-secret",
+	"kube-api-cidrs", "kube-context", "kubeconfig", "license", "license-file", "license-secret", "log-lines", "model-large", "model-small",
+	"model-standard", "name", "namespace", "object-store-auth", "object-store-cidr", "object-store-mode", "object-store-provider",
+	"object-store-region", "observability-mode", "oidc-client-id", "oidc-issuer", "output", "plane", "platform", "postgres-auth", "postgres-aws-region",
+	"postgres-ca-file", "postgres-host", "postgres-master-user", "postgres-mode", "postgres-owner-user", "postgres-port", "postgres-provider",
+	"postgres-ssl-mode", "private-ca-file", "private-cidrs", "recipient", "region", "release", "replace-installation", "sandbox-dns-ip",
+	"sandbox-runtime-class", "sandbox-security-group-ids", "sbom-image-mirror", "scm", "scm-ca-file", "scm-cidrs", "secret", "secret-name",
+	"secrets-key", "since", "stamp", "tail", "temporal-address", "test-timeout", "timeout", "tls-issuer", "tls-mode", "to", "tool", "values",
+	"values-output", "version", "vulndb-bundle-version", "wait-install", "watch", "webhook-allow-from", "webhook-host", "webhook-ingress-class",
+	"webhooks",
 }
 
 // urlPattern matches the address of a server in a text.
@@ -92,10 +104,10 @@ func (e urlSafeError) Unwrap() error { return e.err }
 const hiddenValue = "<value>"
 
 // commandLine returns command with the flags that the operator gave, quoted for
-// a shell. It leaves out --confirm-release. It prints the values of printedFlags
-// and of switches, and the key of a --set, and hides every other value, which
-// can be a credential.
-func commandLine(command string, flags *pflag.FlagSet) string {
+// a shell. It leaves out --confirm-release and the flags of without. It prints the
+// values of printedFlags and of switches, the references of secret flags and the
+// key of a --set, and hides every other value, which can be a credential.
+func commandLine(command string, flags *pflag.FlagSet, without ...string) string {
 	words := []string{command}
 	flags.Visit(func(flag *pflag.Flag) {
 		values := []string{flag.Value.String()}
@@ -104,7 +116,7 @@ func commandLine(command string, flags *pflag.FlagSet) string {
 		}
 		for _, value := range values {
 			switch {
-			case flag.Name == "confirm-release":
+			case flag.Name == "confirm-release", slices.Contains(without, flag.Name):
 			case flag.Name == "set" && strings.Contains(value, "="):
 				key, _, _ := strings.Cut(value, "=")
 				words = append(words, "--set", shellWord(key+"="+hiddenValue))
@@ -112,7 +124,7 @@ func commandLine(command string, flags *pflag.FlagSet) string {
 				words = append(words, "--"+flag.Name)
 			case flag.Value.Type() == "bool":
 				words = append(words, "--"+flag.Name+"="+value)
-			case slices.Contains(printedFlags, flag.Name):
+			case slices.Contains(printedFlags, flag.Name), flag.Annotations[annotationSecret] != nil && isSecretReference(value):
 				words = append(words, "--"+flag.Name, shellWord(withoutURLSecrets(value)))
 			default:
 				words = append(words, "--"+flag.Name, shellWord(hiddenValue))

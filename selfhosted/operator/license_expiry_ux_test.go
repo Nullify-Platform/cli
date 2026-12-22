@@ -369,6 +369,8 @@ func TestLicenseShowAndStatus(t *testing.T) {
 		wantTextNotContain []string
 		wantWarning        bool
 		wantNextStep       bool
+		// wantTarget is the target in the command of the next step.
+		wantTarget string
 	}{
 		{
 			name: "active more than 30 days connected",
@@ -585,6 +587,7 @@ func TestLicenseShowAndStatus(t *testing.T) {
 			wantDaysGraceEnd: 5,
 			wantWarning:      true,
 			wantNextStep:     true,
+			wantTarget:       " --kube-context fixture",
 			wantTextContains: []string{
 				"Licence:      lic-cluster (acme, plan enterprise)",
 				"Connectivity: airgapped",
@@ -682,7 +685,7 @@ func TestLicenseShowAndStatus(t *testing.T) {
 				require.NotContains(t, decoded, "warning")
 			}
 			if tt.wantNextStep {
-				require.Equal(t, licenseRenewNextStep, decoded["nextStep"])
+				require.Equal(t, strings.Replace(licenseRenewNextStep, "nullify selfhosted", "nullify selfhosted"+tt.wantTarget, 1), decoded["nextStep"])
 			} else {
 				require.NotContains(t, decoded, "nextStep")
 			}

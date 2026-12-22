@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/nullify-platform/cli/selfhosted/internal/redact"
 )
 
 // kube runs kubectl and helm against one kubeconfig context, namespace and
@@ -147,6 +149,11 @@ func (k *kube) kubectlStream(ctx context.Context, stdin io.Reader, stdout io.Wri
 // kubectlStreamEnv runs kubectl in the release namespace with extra environment
 // overrides and the given streams.
 func (k *kube) kubectlStreamEnv(ctx context.Context, env map[string]string, stdin io.Reader, stdout io.Writer, args ...string) error {
+	if args[0] == "logs" {
+		masked := &logWriter{out: stdout}
+		defer masked.flush()
+		stdout = masked
+	}
 	return streamEnv(ctx, stdin, stdout, k.stderr, mergeEnvironment(nil, env), label("kubectl", args), "kubectl", k.kubectlArgs(append([]string{"--namespace", k.namespace}, args...))...)
 }
 
@@ -268,13 +275,16 @@ func (k *kube) releaseInstalled(ctx context.Context) (bool, error) {
 	return len(releases) > 0, nil
 }
 
-// unreachable adds the way out to the error of a call that could not reach
-// the cluster. Other errors pass unchanged.
 // missingContext matches the kubectl and helm error for a context that the
 // kubeconfig does not have.
 var missingContext = regexp.MustCompile(`context "[^"]*" does not exist`)
 
+// unreachable adds the way out to the error of a call that could not reach
+// the cluster. Other errors pass unchanged.
 func unreachable(err error) error {
+	if errors.Is(err, ErrContextNotFound) || errors.Is(err, ErrClusterUnreachable) || errors.Is(err, ErrSignInExpired) {
+		return err
+	}
 	text := err.Error()
 	if strings.Contains(text, "context was not found") || missingContext.MatchString(text) {
 		return fmt.Errorf("%w (%w)", err, ErrContextNotFound)
@@ -285,6 +295,16 @@ func unreachable(err error) error {
 		}
 	}
 	return err
+}
+
+// noAnswer reports an error of a cluster that cannot be reached or refuses
+// the sign-in, so that nothing is known about the release.
+func noAnswer(err error) bool {
+	if err == nil {
+		return false
+	}
+	err = unreachable(err)
+	return errors.Is(err, ErrClusterUnreachable) || errors.Is(err, ErrSignInExpired)
 }
 
 // requireTools checks that helm and kubectl are on PATH.
@@ -300,9 +320,65 @@ func requireTools(names ...string) error {
 func capture(ctx context.Context, stdin io.Reader, what, name string, args ...string) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
 	if err := stream(ctx, stdin, &stdout, &stderr, what, name, args...); err != nil {
-		return stdout.Bytes(), fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+		return stdout.Bytes(), clusterError(fmt.Errorf("%w: %s", err, toolError(stderr.String())))
 	}
 	return stdout.Bytes(), nil
+}
+
+// clientNoise matches the lines that kubectl logs before its error, one for
+// each attempt.
+var clientNoise = regexp.MustCompile(`(?m)^[EWI][0-9]{4} .*(?:memcache|request)\.go:[0-9]+\].*\n?`)
+
+// toolError is the error text of helm or kubectl without its log lines and
+// without credentials: an error of the API server can repeat the object that
+// it refuses.
+func toolError(stderr string) string {
+	text := strings.TrimSpace(clientNoise.ReplaceAllString(stderr, ""))
+	return redact.Text(firstNonEmpty(text, strings.TrimSpace(stderr)))
+}
+
+// clusterSigns are the errors of helm and kubectl for a cluster that they
+// cannot use. No program in a Pod prints them.
+var clusterSigns = []struct {
+	text string
+	err  error
+}{
+	{"getting credentials: exec", ErrSignInExpired},
+	{"You must be logged in to the server", ErrSignInExpired},
+	{"the server has asked for the client to provide credentials", ErrSignInExpired},
+	{`cluster unreachable: context "`, ErrContextNotFound},
+	{`error: context "`, ErrContextNotFound},
+	{"context was not found for specified context", ErrContextNotFound},
+	{"Unable to connect to the server", ErrClusterUnreachable},
+	{"cluster unreachable", ErrClusterUnreachable},
+	{"The connection to the server", ErrClusterUnreachable},
+}
+
+// clusterError adds the way out to the error of any call that says itself
+// that the cluster or its sign-in is the cause.
+func clusterError(err error) error {
+	text := err.Error()
+	for _, sign := range clusterSigns {
+		if strings.Contains(text, sign.text) {
+			return fmt.Errorf("%w (%w)", err, sign.err)
+		}
+	}
+	return err
+}
+
+// signInCommand is the command that renews the sign-in of the cloud that the
+// error text names, or "".
+func signInCommand(text string) string {
+	for _, cloud := range []struct{ sign, command string }{
+		{"aws", "aws sso login"},
+		{"gcloud", "gcloud auth login"},
+		{"kubelogin", "az login"},
+	} {
+		if strings.Contains(text, cloud.sign) {
+			return cloud.command
+		}
+	}
+	return ""
 }
 
 func stream(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, what, name string, args ...string) error {

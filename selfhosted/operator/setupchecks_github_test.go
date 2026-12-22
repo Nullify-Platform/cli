@@ -115,10 +115,13 @@ func TestCheckGitHubAppCredentials(t *testing.T) {
 		{name: "a missing event", change: func(_ *answers, f *fakeGitHub) { f.app.Events = []string{"push"} }, status: statusFail, detail: "pull_request_review_thread"},
 		{name: "a webhook to another URL", change: func(_ *answers, f *fakeGitHub) { f.hookURL = "https://old.acme.example/api/core/github/webhook" },
 			status: statusFail, fixSubstr: "https://nullify.acme.example/api/core/github/webhook"},
-		{name: "no webhook", change: func(_ *answers, f *fakeGitHub) { f.hookURL = "" }, status: statusFail, detail: "the App has no webhook"},
-		{name: "relay reads the deliveries, so the webhook URL does not matter", change: func(a *answers, f *fakeGitHub) {
+		{name: "no webhook", change: func(_ *answers, f *fakeGitHub) { f.hookURL = "" }, status: statusFail, detail: "the GitHub App has no webhook URL"},
+		{name: "relay without a webhook gets no event", change: func(a *answers, f *fakeGitHub) {
 			a.webhooks, f.hookURL = "relay", ""
-		}, status: statusPass},
+		}, status: statusFail, detail: "GitHub records no event", fixSubstr: "https://nullify.acme.example/api/core/github/webhook"},
+		{name: "relay with the webhook of another server", change: func(a *answers, f *fakeGitHub) {
+			a.webhooks, f.hookURL = "relay", "https://user:hook-token@old.acme.example/hook?token=hook-token"
+		}, status: statusFail, detail: "the App sends webhooks to https://old.acme.example/hook, not to", fixSubstr: "its own GitHub App"},
 		{name: "permissions that the installation has not accepted", change: func(_ *answers, f *fakeGitHub) {
 			f.installation.Permissions = map[string]string{"metadata": "read"}
 		}, status: statusFail, detail: "has not accepted"},

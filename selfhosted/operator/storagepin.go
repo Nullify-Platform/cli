@@ -17,7 +17,8 @@ import (
 const storageClassValue = "advanced.storageClassName"
 
 // statefulSetClaims holds the StorageClass of each volume claim template of
-// a StatefulSet, by template name.
+// a StatefulSet, by template name. A template that names none has an empty
+// class.
 type statefulSetClaims map[string]string
 
 type statefulSetObject struct {
@@ -40,6 +41,7 @@ type statefulSetObject struct {
 func (s statefulSetObject) claims() statefulSetClaims {
 	claims := statefulSetClaims{}
 	for _, template := range s.Spec.VolumeClaimTemplates {
+		claims[template.Metadata.Name] = ""
 		if template.Spec.StorageClassName != nil {
 			claims[template.Metadata.Name] = *template.Spec.StorageClassName
 		}
@@ -90,7 +92,7 @@ type storageClassChange struct {
 }
 
 func (c storageClassChange) String() string {
-	return fmt.Sprintf("StatefulSet %s volume %s: %s, the upgrade makes %s", c.statefulSet, c.template, c.installed, firstNonEmpty(c.planned, "the cluster default"))
+	return fmt.Sprintf("StatefulSet %s volume %s: %s, the values make %s", c.statefulSet, c.template, firstNonEmpty(c.installed, "the cluster default"), firstNonEmpty(c.planned, "the cluster default"))
 }
 
 // storageClassChanges compares the installed volume claim templates with the
@@ -147,8 +149,12 @@ func pinStorageClass(ctx context.Context, k *kube, o *releaseOptions, planned *c
 	}
 	sort.Strings(classes)
 	if len(classes) > 1 || classes[0] == "" {
-		return "", fmt.Errorf("%w: the upgrade changes the StorageClass of volumes, which Kubernetes refuses: %s. Set the StorageClass of each volume in the values to the installed one",
-			ErrInvalidOption, joinChanges(changes))
+		fix, err := volumeCommands(ctx, k, changes)
+		if err != nil {
+			return "", err
+		}
+		return "", fmt.Errorf("%w: the upgrade changes the StorageClass of volumes, which Kubernetes refuses: %s. Set the StorageClass of each volume in the values to the installed one, or %s",
+			ErrInvalidOption, joinChanges(changes), fix)
 	}
 
 	o.set = append(o.set, storageClassValue+"="+classes[0])
