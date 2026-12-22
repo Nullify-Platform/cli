@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -319,6 +320,10 @@ func TestAnUnfinishedRunNamesTheWayOut(t *testing.T) {
 				killed:  outcome{workloads: "stopped", locked: true, next: removeLock, health: statusFail},
 				failed:  outcome{workloads: "stopped", locked: true, said: rollbackAgain, next: rollbackAgain, health: statusFail},
 				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock, health: statusFail}},
+			{event: "journal quiesce done",
+				killed:  outcome{workloads: "stopped", locked: true, next: removeLock, health: statusFail},
+				failed:  outcome{workloads: "stopped", locked: true, said: rollbackAgain, next: rollbackAgain, health: statusFail},
+				offline: outcome{workloads: "stopped", locked: true, said: removeLock, next: removeLock, health: statusFail}},
 			{event: "restore 7",
 				killed:  outcome{workloads: "stopped", locked: true, next: removeLock, health: statusFail},
 				failed:  outcome{workloads: "stopped", locked: true, said: rollbackAgain, next: rollbackAgain, health: statusFail},
@@ -497,12 +502,23 @@ func TestAnUpgradeOrRollbackThatEndsEarlyNamesTheWayOut(t *testing.T) {
 // that can leave the databases or the release half changed names the command that
 // starts the workloads.
 func TestAKilledRunIsNotEndedByAStart(t *testing.T) {
-	for _, operation := range []string{operationUpgrade, operationRollback, operationRestore} {
-		t.Run(operation, func(t *testing.T) {
+	tests := []struct {
+		operation string
+		backup    string
+		// fix is the command of doctor --fix after the unlock.
+		fix string
+	}{
+		{operation: operationUpgrade, backup: "/backup", fix: "nullify selfhosted upgrade --resume --apply"},
+		{operation: operationRollback, backup: "/my backup", fix: "nullify selfhosted rollback --backup '/my backup'"},
+		{operation: operationRestore, backup: "/backup", fix: "nullify selfhosted restore --from /backup --secrets-key <key>"},
+		{operation: operationRestore, backup: "20261201T000000Z", fix: "nullify selfhosted restore --stamp 20261201T000000Z"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.operation+" of "+tt.backup, func(t *testing.T) {
 			testHome(t)
 			t.Setenv("K8S_CONTEXT", "prod")
 			c := newUpgradeCluster(t, "", "")
-			c.set(t, "journal", journalConfigMap(t, journal{Operation: operation, Holder: "other@laptop/run-0", State: journalRunning, LoadStarted: true}))
+			c.set(t, "journal", journalConfigMap(t, journal{Operation: tt.operation, Holder: "other@laptop/run-0", BackupDir: tt.backup, State: journalRunning, LoadStarted: true}))
 			c.set(t, "lease", leaseJSON(t, "other@laptop/run-0", time.Now()))
 
 			for _, command := range []string{"maintenance status", "maintenance on --apply", "maintenance unlock --force --apply --yes --confirm-release " + testConfirmation, "maintenance status"} {
@@ -510,6 +526,14 @@ func TestAKilledRunIsNotEndedByAStart(t *testing.T) {
 
 				require.NotContains(t, printed+fmt.Sprint(err), startAgain, command)
 			}
+			for _, command := range []string{endWindow, strings.TrimSuffix(endWindow, " --apply")} {
+				_, err := runCommand(t, command)
+				require.ErrorIs(t, err, ErrUnfinishedJournal, command)
+				require.NotContains(t, err.Error(), "--force", command)
+			}
+			state, err := readMaintenanceState(t.Context(), testKube())
+			require.NoError(t, err)
+			require.Equal(t, tt.fix, state.endCommand())
 		})
 	}
 }
@@ -611,21 +635,65 @@ func TestAShortLossOfTheConnection(t *testing.T) {
 	delay := reconnectDelay
 	reconnectDelay = 10 * time.Millisecond
 	t.Cleanup(func() { reconnectDelay = delay })
-	c := newUpgradeCluster(t, "", "")
+	tests := []struct {
+		name  string
+		death string
+	}{
+		{name: "no name for the API server", death: noConnection},
+		{name: "kubectl apply on a refused connection", death: `error: error validating "STDIN": error validating data: failed to download openapi: Get "https://127.0.0.1:6443/openapi/v2?timeout=32s": ` +
+			"dial tcp 127.0.0.1:6443: connect: connection refused; if you choose to ignore these errors, turn validation off with --validate=false\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newUpgradeCluster(t, "", "")
+			c.set(t, "cronjobs", "active")
+			c.set(t, "death", tt.death)
+			c.set(t, "kill", "4")
+			k := testKube()
+			k.stderr = &stopWriter{text: "stopped nullify-api", cancel: func() {}}
+			go func() {
+				for os.Remove(filepath.Join(c.dir, "dead")) != nil {
+					time.Sleep(50 * time.Millisecond)
+				}
+			}()
+
+			require.NoError(t, maintenanceOn(t.Context(), k, "45m", false))
+
+			require.Equal(t, journalHeld, c.journal(t).State)
+		})
+	}
+}
+
+// TestARollbackAfterAHalfRestoreKeepsTheWorkloadsStopped kills a rollback while
+// it restores the databases, unlocks the release, and lets the next rollback fail
+// while it stops the workloads.
+func TestARollbackAfterAHalfRestoreKeepsTheWorkloadsStopped(t *testing.T) {
+	noReconnect(t)
+	testHome(t)
+	t.Setenv("K8S_CONTEXT", "prod")
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
 	c.set(t, "cronjobs", "active")
-	c.set(t, "death", noConnection)
-	c.set(t, "kill", "4")
-	k := testKube()
-	k.stderr = &stopWriter{text: "stopped nullify-api", cancel: func() {}}
-	go func() {
-		for os.Remove(filepath.Join(c.dir, "dead")) != nil {
-			time.Sleep(50 * time.Millisecond)
-		}
-	}()
+	_, err := c.upgrade(t, helmWorks, "", false)
+	require.NoError(t, err)
+	rollback := "selfhosted rollback --backup " + c.backups + " --apply --yes --confirm-release " + testConfirmation
+	c.set(t, "events", "")
+	c.set(t, "kill", "7")
 
-	require.NoError(t, maintenanceOn(t.Context(), k, "45m", false))
+	_, err = runCommand(t, rollback)
 
-	require.Equal(t, journalHeld, c.journal(t).State)
+	require.Error(t, err)
+	require.Contains(t, c.events(t)[6], "restore ")
+	c.revive(t)
+	c.unlock(t)
+	c.set(t, "broken", "get jobs")
+	_, err = runCommand(t, rollback)
+	require.ErrorIs(t, err, ErrCommand)
+	require.ErrorContains(t, err, "an earlier run stopped while it loaded the databases")
+	workloads, locked := c.state(t)
+	require.Equal(t, "stopped", workloads)
+	require.True(t, locked)
 }
 
 // TestThePreviewOfAWayOutRefusesLikeTheChange compares each preview with its
@@ -725,6 +793,7 @@ func TestAnInterruptedBackupStartsTheWorkloads(t *testing.T) {
 	fixture, _ := backupFixture(t)
 	tests := []struct {
 		name          string
+		signals       []os.Signal
 		signalAt      string
 		broken        string
 		wantErr       error
@@ -734,13 +803,14 @@ func TestAnInterruptedBackupStartsTheWorkloads(t *testing.T) {
 		wantState     string
 	}{
 		{name: "no signal", signalAt: "no such text", wantWorkloads: "running", wantState: journalDone},
-		{name: "a signal before the workloads stop", signalAt: "step quiesce", wantErr: ErrInterrupted, wantText: "release nullify runs again", wantWorkloads: "running", wantState: journalAborted},
-		{name: "a signal while they stop", signalAt: "stopped nullify-api", wantErr: ErrInterrupted, wantText: "release nullify runs again", wantWorkloads: "running", wantState: journalAborted},
-		{name: "a signal in the backup", signalAt: "step backup", wantErr: ErrInterrupted, wantText: "release nullify runs again", wantWorkloads: "running", wantState: journalAborted},
-		{name: "a signal while they start", signalAt: "waiting for deployment/nullify-api", wantWorkloads: "running", wantState: journalDone},
+		{name: "a signal before the workloads stop", signals: []os.Signal{syscall.SIGTERM}, signalAt: "step quiesce", wantErr: ErrInterrupted, wantText: "release nullify runs again", wantWorkloads: "running", wantState: journalAborted},
+		{name: "a signal while they stop", signals: []os.Signal{syscall.SIGTERM}, signalAt: "stopped nullify-api", wantErr: ErrInterrupted, wantText: "release nullify runs again", wantWorkloads: "running", wantState: journalAborted},
+		{name: "a signal in the backup", signals: []os.Signal{syscall.SIGTERM}, signalAt: "step backup", wantErr: ErrInterrupted, wantText: "release nullify runs again", wantWorkloads: "running", wantState: journalAborted},
+		{name: "a terminal that closes in the backup", signals: []os.Signal{syscall.SIGHUP, syscall.SIGHUP}, signalAt: "step backup", wantErr: ErrInterrupted, wantText: "release nullify runs again", wantWorkloads: "running", wantState: journalAborted},
+		{name: "a signal while they start", signals: []os.Signal{syscall.SIGTERM}, signalAt: "waiting for deployment/nullify-api", wantWorkloads: "running", wantState: journalDone},
 		{name: "the dump fails", signalAt: "no such text", broken: "pg-tool dump", wantErr: ErrCommand, wantText: "release nullify runs again", wantWorkloads: "running", wantState: journalAborted},
 		{name: "the workloads do not start", signalAt: "no such text", broken: `"replicas":2`, wantErr: ErrCommand, wantText: "keeps the maintenance lock: run nullify " + startAgain, wantWorkloads: "stopped", wantLocked: true, wantState: journalHeld},
-		{name: "the workloads do not start after a signal", signalAt: "step backup", broken: `"replicas":2`, wantErr: ErrInterrupted, wantText: "keeps the maintenance lock: run nullify " + startAgain, wantWorkloads: "stopped", wantLocked: true, wantState: journalHeld},
+		{name: "the workloads do not start after a signal", signals: []os.Signal{syscall.SIGTERM}, signalAt: "step backup", broken: `"replicas":2`, wantErr: ErrInterrupted, wantText: "keeps the maintenance lock: run nullify " + startAgain, wantWorkloads: "stopped", wantLocked: true, wantState: journalHeld},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -750,7 +820,9 @@ func TestAnInterruptedBackupStartsTheWorkloads(t *testing.T) {
 			replaceSignals(t, signals)
 			k := testKube()
 			k.stderr = &stopWriter{text: tt.signalAt, cancel: func() {
-				signals <- syscall.SIGTERM
+				for _, sig := range tt.signals {
+					signals <- sig
+				}
 				time.Sleep(200 * time.Millisecond)
 			}}
 
@@ -799,4 +871,46 @@ func TestAHeldOperationCatchesAClosedTerminal(t *testing.T) {
 	require.NoError(t, self.Signal(syscall.SIGHUP))
 
 	require.Equal(t, syscall.SIGHUP, <-signals)
+}
+
+// TestARunOutlivesItsTerminal checks a run whose terminal, or the reader of its
+// output, is gone.
+func TestARunOutlivesItsTerminal(t *testing.T) {
+	t.Run("the kubectl calls of the cleanup ignore SIGHUP", func(t *testing.T) {
+		ignoreHangup, stop := outliveTerminal()
+		defer stop()
+		ignoreHangup()
+
+		out, err := exec.CommandContext(t.Context(), "sh", "-c", "kill -HUP $$; echo alive").Output()
+
+		require.NoError(t, err)
+		require.Equal(t, "alive\n", string(out))
+	})
+	t.Run("a write to a closed pipe does not end the run", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "alive")
+		reader, writer, err := os.Pipe()
+		require.NoError(t, err)
+		require.NoError(t, reader.Close())
+		defer func() { _ = writer.Close() }()
+		run := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestWriteToAClosedPipe$")
+		run.Env, run.Stderr = append(os.Environ(), "ALIVE="+marker), writer
+
+		_ = run.Run()
+
+		require.FileExists(t, marker)
+	})
+}
+
+// TestWriteToAClosedPipe is the process of TestARunOutlivesItsTerminal.
+func TestWriteToAClosedPipe(t *testing.T) {
+	marker := os.Getenv("ALIVE")
+	if marker == "" {
+		t.Skip("TestARunOutlivesItsTerminal starts it")
+	}
+	sig := catchSignals(t.Context(), os.Stderr, operationBackup)
+	defer sig.stop()
+
+	_, _ = fmt.Fprintln(os.Stderr, "interrupted")
+
+	require.NoError(t, os.WriteFile(marker, nil, 0o600))
 }

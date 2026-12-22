@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -222,11 +223,11 @@ func TestMaintenanceOnRefusesAHeldLockBeforeItStopsAnything(t *testing.T) {
 }
 
 func TestMaintenanceUnlock(t *testing.T) {
-	running := `{"data":{"journal.json":"{\"operation\":\"upgrade\",\"holder\":\"other@laptop\",\"state\":\"running\",\"steps\":[]}"}}`
-	calls := fakeToolsWithInput(t, []response{
-		{match: "kubectl*get lease*", out: leaseJSON(t, "other@laptop", time.Now())},
-		{match: "kubectl*get configmap nullify-maintenance*", out: running},
-	})
+	c := newUpgradeCluster(t, "", "")
+	calls := filepath.Join(c.dir, "calls.log")
+	c.set(t, "journal", journalConfigMap(t, journal{Operation: operationUpgrade, Holder: "other@laptop", State: journalRunning}))
+	c.set(t, "lease", leaseJSON(t, "other@laptop", time.Now()))
+	c.set(t, "toolbox", `{"kind":"Pod","metadata":{"name":"nullify-toolbox-a1","annotations":{"`+runAnnotation+`":"other@laptop"}}}`)
 	var out bytes.Buffer
 	root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
 	root.AddCommand(New(Options{}))
@@ -247,10 +248,46 @@ func TestMaintenanceUnlock(t *testing.T) {
 	root.SetArgs([]string{"selfhosted", "maintenance", "unlock", "--force", "--apply", "--yes", "--confirm-release", testConfirmation, "--kube-context", "prod"})
 	require.NoError(t, root.Execute())
 	got := loggedCalls(t, calls)
-	require.Contains(t, got, kubectlProd+"delete lease nullify-maintenance --ignore-not-found")
-	j, _ := lastJournal(t, calls)
+	locked := indexOf(t, got, "replace "+maintenanceFieldManager)
+	require.Greater(t, indexOf(t, got, "delete pod nullify-toolbox-a1"), locked)
+	require.Greater(t, indexOf(t, got, journalWrite), locked)
+	require.Equal(t, kubectlProd+"delete lease nullify-maintenance --ignore-not-found", got[len(got)-1], "a run that takes the free lock loses nothing")
+	j := c.journal(t)
 	require.Equal(t, journalFailed, j.State)
+	require.True(t, j.Killed)
 	require.Contains(t, j.Error, "maintenance unlock --force")
+}
+
+// TestUnlockNamesTheNextCommand ends the lock of a run that has no journal of its
+// own, and of one that finished.
+func TestUnlockNamesTheNextCommand(t *testing.T) {
+	const killed, earlier = "other@laptop/run-1", "other@laptop/run-0"
+	tests := []struct {
+		operation string
+		journal   string
+		want      string
+	}{
+		{operation: operationUninstall, journal: earlier, want: "next: run the same nullify selfhosted uninstall command again. Or, to keep the release while it is still installed, start its workloads with nullify selfhosted maintenance off --apply\n"},
+		{operation: operationMigrate, journal: earlier, want: "next: run nullify selfhosted migrate up --apply again with the same options\n"},
+		{operation: operationRestore, journal: earlier, want: "next: the restore stopped before its first change: run it again\n"},
+		{operation: operationRestore, journal: killed, want: "(nullify selfhosted maintenance status shows the journal)\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.operation+" with the journal of "+tt.journal, func(t *testing.T) {
+			testHome(t)
+			t.Setenv("K8S_CONTEXT", "prod")
+			c := newUpgradeCluster(t, "", "")
+			c.set(t, "journal", journalConfigMap(t, journal{Operation: operationUpgrade, Holder: tt.journal, State: journalDone}))
+			c.set(t, "lease", strings.Replace(leaseJSON(t, killed, time.Now()), `"`+operationUpgrade+`"`, `"`+tt.operation+`"`, 1))
+
+			printed, err := runCommand(t, removeLock+" --apply --yes --confirm-release "+testConfirmation)
+
+			require.NoError(t, err, printed)
+			require.Regexp(t, regexp.QuoteMeta(tt.want)+"$", strings.TrimRight(printed, " "))
+			_, locked := c.state(t)
+			require.False(t, locked)
+		})
+	}
 }
 
 // fakeSource is a releaseSource of fixed, already verified releases.
@@ -587,8 +624,9 @@ func TestUpgradeResumesAfterAnInterruptedMigration(t *testing.T) {
 	// migrate up --resume needs the unverified chart again, then runs the
 	// migration Job of that chart under the Lease of the ended run.
 	second := runHolder(t, "me@host/run-2")
+	killedJournal := strings.Replace(failedJournal, `\"state\":\"failed\",\"error\"`, `\"state\":\"failed\",\"killed\":true,\"error\"`, 1)
 	migrateResponses := []response{
-		{match: "kubectl*get configmap nullify-maintenance*", out: failedJournal},
+		{match: "kubectl*get configmap nullify-maintenance*", out: killedJournal},
 		{match: "kubectl*get lease*", out: leaseJSON(t, first, time.Now()), next: leaseJSON(t, second, time.Now())},
 		{match: "helm*--set advanced.migrations.command=up --dry-run=client*", out: strings.Replace(migrationManifest, "COMMAND", "up", 1)},
 		{match: "kubectl*get job nullify-migrate -o json", out: `{"status":{"conditions":[{"type":"Complete","status":"True"}]}}`},
@@ -625,6 +663,7 @@ func TestUpgradeResumesAfterAnInterruptedMigration(t *testing.T) {
 	require.Equal(t, "migrate=done", stepStates(j)[len(j.Steps)-1])
 	require.Equal(t, second, j.Holder)
 	require.Equal(t, journalFailed, j.State)
+	require.True(t, j.Killed, "the migration does not tell what the killed helm upgrade changed")
 
 	// upgrade --resume --chart repeats helm upgrade and the steps after it
 	// only. The CLI has no release signing key: the unverified chart of the

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -273,6 +274,35 @@ func TestMaintenanceOffRefusesKeysThatMayNotFitTheData(t *testing.T) {
 	require.ErrorContains(t, err, "restore command again")
 	require.ErrorContains(t, err, "nullify-generated-before-restore")
 	requireNoWrites(t, calls)
+}
+
+// TestAFailedRestoreNamesOnlyCommandsThatWork checks the error of a restore that
+// stopped while it loaded the databases, and the status after it.
+func TestAFailedRestoreNamesOnlyCommandsThatWork(t *testing.T) {
+	const holder = "me@host/run-1"
+	tests := []struct {
+		name  string
+		saved map[string]string
+		want  []string
+	}{
+		{name: "no replaced Secret", want: []string{restoreAgain, startAgain}},
+		{name: "maintenance off refuses replaced Secrets", saved: map[string]string{"nullify-generated": "nullify-generated-before-restore"}, want: []string{restoreAgain}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			t.Setenv("K8S_CONTEXT", "prod")
+			c := newUpgradeCluster(t, "", "")
+			c.set(t, "lease", leaseJSON(t, holder, time.Now()))
+			j := &journal{Operation: operationRestore, Holder: holder, State: journalRunning, LoadStarted: true, SavedSecrets: tt.saved}
+
+			err := finishRestore(t.Context(), testKube(), j, ErrCommand)
+
+			require.ErrorIs(t, err, ErrCommand)
+			require.Equal(t, tt.want, printedCommand.FindAllString(err.Error(), -1))
+			require.Equal(t, tt.want, printedCommand.FindAllString(j.nextStep(testKube()), -1))
+		})
+	}
 }
 
 func TestCheckNoForeignSessions(t *testing.T) {

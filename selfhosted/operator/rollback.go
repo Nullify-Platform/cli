@@ -172,7 +172,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		AfterUpgrade: prior.continues(operationUpgrade) || (prior.continues(operationRollback) && prior.AfterUpgrade),
 		State:        journalRunning, StartedAt: time.Now().UTC()}
 	if prior.continues(operationRollback) {
-		j.Earlier = prior.changedSteps()
+		j.Earlier, j.LoadStarted = prior.changedSteps(), prior.halfRestored()
 	}
 	if keepData {
 		for _, step := range prior.Steps {
@@ -226,13 +226,17 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 }
 
 // changes tells what changed the release before this run of a rollback
-// stopped its workloads: the failed upgrade before the rollback, and the
-// steps that an earlier run of the rollback finished. It is empty when
+// stopped its workloads: the failed upgrade before the rollback, the load of
+// the databases that an earlier run of the rollback started, and the steps that
+// it finished. It is empty when
 // nothing changed.
 func (j *journal) changes() []string {
 	var changes []string
 	if j.AfterUpgrade {
 		changes = append(changes, "the failed upgrade before it changed the release or its databases")
+	}
+	if j.halfRestored() {
+		changes = append(changes, "an earlier run stopped while it loaded the databases, so some can hold the backup and others the data from before")
 	}
 	for _, step := range j.changedSteps() {
 		switch step.Name {
@@ -280,6 +284,10 @@ func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *ch
 			return checkNoForeignSessions(ctx, k, values)
 		}},
 		{stepRestore, func() error {
+			j.LoadStarted = true
+			if err := j.save(cleanup, k, time.Now()); err != nil {
+				return err
+			}
 			if err := restoreDatabases(ctx, k, values, o.backupDir, manifest.Databases); err != nil {
 				return err
 			}

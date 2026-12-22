@@ -178,7 +178,7 @@ func reconnect(ctx context.Context, call func() ([]byte, error)) ([]byte, error)
 
 // lostConnections are the texts of kubectl and helm for a cluster that did not
 // answer at all.
-var lostConnections = []string{"cluster unreachable", "Unable to connect to the server", "The connection to the server", "no such host", "i/o timeout"}
+var lostConnections = []string{"cluster unreachable", "failed to download openapi", "Unable to connect to the server", "The connection to the server", "no such host", "i/o timeout"}
 
 // connectionLost reports the error of a call that did not reach the cluster.
 func connectionLost(err error) bool {

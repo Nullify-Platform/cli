@@ -262,7 +262,8 @@ stopped and prints the command that starts them. This cleanup prints each Deploy
 waits at most 10 minutes (or `--timeout`, when it is shorter) for all of them
 together. A second Ctrl-C stops the cleanup at once: the release can then be
 partly stopped and keep the lock, and `maintenance status` prints the command
-that ends it. A terminal or a connection that closes (SIGHUP) counts as a signal.
+that ends it. A terminal or a connection that closes (SIGHUP) counts as a signal. It never
+counts as the second one, and the cleanup goes on when the reader of its output, such as `tee`, is gone.
 
 `backup --quiesce` holds the lock from the stop to the start of the workloads.
 A failure or a signal starts them again and frees the lock. When they do not
@@ -278,7 +279,7 @@ run no longer runs:
 |---|---|---|
 | `backup --quiesce`, `maintenance on` | `maintenance off --apply --force` | Starts the workloads and frees the lock. These operations change no data. |
 | `restore`, `rollback` | `maintenance unlock --force` | Its preview prints how to confirm it. It frees the lock and prints the next command, which is the same `restore` or `rollback` again. The workloads stay as they are, because the databases can be half restored: some hold the backup and others the data from before. |
-| `upgrade`, `migrate up`, `uninstall` | `maintenance unlock --force` | Frees the lock. For an upgrade it prints the next command, `upgrade --resume --apply`. The workloads stay as they are. |
+| `upgrade`, `migrate up`, `uninstall` | `maintenance unlock --force` | Frees the lock and prints the next command: `upgrade --resume --apply` for an upgrade, the same command again for the others. The workloads stay as they are. |
 
 `health` and `status` fail while CronJobs of the release are suspended by a run
 that holds the lock, or when that run missed three renewals (after about 18

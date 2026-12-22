@@ -664,7 +664,7 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 	}
 	if err := removeRelease(sig.run, k, o, values, installed); err != nil {
 		if releaseErr := release(); releaseErr != nil {
-			return errors.Join(err, fmt.Errorf("%w. Then run nullify selfhosted maintenance unlock --force; its preview prints how to confirm it", releaseErr))
+			return errors.Join(err, fmt.Errorf("%w. Then run the same uninstall command again", releaseErr))
 		}
 		return fmt.Errorf("%w. Run the same uninstall command again", err)
 	}
@@ -975,12 +975,13 @@ func lockUninstall(ctx context.Context, k *kube, installed bool) (func() error, 
 		return nil, err
 	}
 	if j.unfinished() {
+		prior := *j
 		j.Holder, j.State, j.Error = holder, journalDone, "ended by nullify selfhosted uninstall"
-		if err := j.save(ctx, k, time.Now()); err != nil {
+		if err := j.open(ctx, k, &prior, time.Now()); err != nil {
 			return nil, err
 		}
 	}
-	return func() error { return releaseLease(ctx, k, holder) }, nil
+	return func() error { return freeLock(ctx, k, holder, operationUninstall) }, nil
 }
 
 // confirm reads one line and accepts only the expected word.

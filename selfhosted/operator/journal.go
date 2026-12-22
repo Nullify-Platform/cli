@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"slices"
 	"time"
 )
@@ -48,6 +49,7 @@ const (
 const (
 	operationMigrate   = "migrate"
 	operationUninstall = "uninstall"
+	operationUnlock    = "unlock"
 )
 
 // journal records the inputs and the steps of an upgrade, a rollback or a
@@ -100,8 +102,8 @@ type journal struct {
 	// SavedSecrets maps each Secret that a restore replaced to the Secret
 	// with its data from before the restore.
 	SavedSecrets map[string]string `json:"savedSecrets,omitempty"`
-	// LoadStarted is true when a restore started to load the databases, so
-	// they can hold the backup in part and need its keys.
+	// LoadStarted is true when a restore or a rollback started to load the
+	// databases, so they can hold the backup in part and need its keys.
 	LoadStarted bool `json:"loadStarted,omitempty"`
 	// RolledBack tells how a failed upgrade was undone: backup (databases
 	// and chart) or helm (chart only).
@@ -218,15 +220,33 @@ func (j *journal) nextStep(k *kube) string {
 
 // giveUpHint tells how to end an upgrade, a rollback or a restore that failed,
 // without a new run. It is empty after a run that was killed: the workloads
-// could start on a release or on databases that are half changed.
+// could start on a release or on databases that are half changed. It is also
+// empty when maintenance off refuses to start the workloads.
 func (j *journal) giveUpHint() string {
 	switch {
-	case j.Killed:
+	case j.Killed || j.checkKeysFitData() != nil:
 		return ""
 	case j.Operation == operationUpgrade:
 		return ", or end it with " + startAndUnlock
 	}
 	return ", or keep the data as it is and end it with " + startAndUnlock + j.halfRestoredNote()
+}
+
+// continueCommand returns the command that continues an upgrade, a rollback or a
+// restore that failed, or the one that starts the workloads. A rollback and a
+// restore print there how to confirm them.
+func (j *journal) continueCommand() string {
+	switch {
+	case j.continues(operationUpgrade):
+		return "nullify selfhosted upgrade --resume --apply"
+	case j.continues(operationRollback):
+		return "nullify selfhosted rollback --backup " + shellWord(j.BackupDir)
+	case j.continues(operationRestore) && filepath.IsAbs(j.BackupDir):
+		return "nullify selfhosted restore --from " + shellWord(j.BackupDir) + " --secrets-key <key>"
+	case j.continues(operationRestore):
+		return "nullify selfhosted restore --stamp " + shellWord(j.BackupDir)
+	}
+	return startAndUnlock
 }
 
 // startAndUnlock is the command that starts the workloads and frees the lock,
@@ -257,13 +277,19 @@ func deadRunHint(operation string) string {
 	return hint + " (its preview prints how to confirm it): it frees the lock and prints the next command, and the workloads stay as they are"
 }
 
-// halfRestoredNote warns about the start of the workloads after a restore that
+// halfRestored reports a restore or a rollback that started to load the
+// databases and did not finish it.
+func (j *journal) halfRestored() bool {
+	return j.LoadStarted && !j.stepDone(stepRestore)
+}
+
+// halfRestoredNote warns about the start of the workloads after a run that
 // started to load the databases and did not finish it, or returns "".
 func (j *journal) halfRestoredNote() string {
-	if !j.LoadStarted || j.stepDone(stepRestore) {
+	if !j.halfRestored() {
 		return ""
 	}
-	return ". That is not safe here: this restore stopped while it loaded the databases, so some can hold the backup and others the data from before"
+	return ". That is not safe here: this " + j.Operation + " stopped while it loaded the databases, so some can hold the backup and others the data from before"
 }
 
 // replacesData warns about the rollback and restore commands in a message.
@@ -293,10 +319,20 @@ func (j *journal) snapshotRevert(k *kube) string {
 // save checks that the run of the journal still holds the maintenance Lease,
 // then writes the journal.
 func (j *journal) save(ctx context.Context, k *kube, now time.Time) error {
-	if err := checkHolder(ctx, k, j.Holder); err != nil {
-		return err
-	}
-	return j.write(ctx, k, now)
+	return j.saveAs(ctx, k, j.Holder, now)
+}
+
+// saveAs is save for a run that writes the journal of an earlier run. Each try
+// checks the Lease again, so a late try does not replace the journal of the run
+// that has the Lease by then.
+func (j *journal) saveAs(ctx context.Context, k *kube, holder string, now time.Time) error {
+	_, err := reconnect(ctx, func() ([]byte, error) {
+		if err := checkHolder(ctx, k, holder); err != nil {
+			return nil, err
+		}
+		return nil, j.write(ctx, k, now)
+	})
+	return err
 }
 
 // open writes the first journal of a run that has the Lease and changed nothing
@@ -312,7 +348,7 @@ func (j *journal) open(ctx context.Context, k *kube, prior *journal, now time.Ti
 		closed.State, closed.Error = journalAborted, err.Error()
 		prior = &closed
 	}
-	if undoErr := errors.Join(prior.write(ctx, k, now), releaseLease(ctx, k, j.Holder)); undoErr != nil {
+	if undoErr := errors.Join(prior.saveAs(ctx, k, j.Holder, now), releaseLease(ctx, k, j.Holder)); undoErr != nil {
 		return errors.Join(err, fmt.Errorf("%w. This run changed nothing, but the maintenance lock can say that it runs: when the cluster answers again, run %s", undoErr, endDeadRun(j.Operation)))
 	}
 	return fmt.Errorf("%w. This run changed nothing", err)
@@ -366,9 +402,7 @@ func (j *journal) write(ctx context.Context, k *kube, now time.Time) error {
 		return fmt.Errorf("encode ConfigMap %s: %w", maintenanceName(k.release), err)
 	}
 	args := k.kubectlArgs([]string{"--namespace", k.namespace, "apply", maintenanceFieldManager, "--filename", "-"})
-	if _, err := reconnect(ctx, func() ([]byte, error) {
-		return capture(ctx, bytes.NewReader(manifest), "kubectl apply", "kubectl", args...)
-	}); err != nil {
+	if _, err := capture(ctx, bytes.NewReader(manifest), "kubectl apply", "kubectl", args...); err != nil {
 		return fmt.Errorf("write the maintenance journal %s: %w", maintenanceName(k.release), err)
 	}
 	return nil

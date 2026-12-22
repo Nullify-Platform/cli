@@ -95,8 +95,9 @@ func stopFailedUpgrade(ctx context.Context, k *kube, values *chartValues, j *jou
 	if _, err := acquireLease(ctx, k, holder, operationUpgrade, time.Now(), j.endedHolder()); err != nil {
 		return err
 	}
+	prior := *j
 	j.Holder = holder
-	if err := j.save(ctx, k, time.Now()); err != nil {
+	if err := j.open(ctx, k, &prior, time.Now()); err != nil {
 		return err
 	}
 
@@ -149,12 +150,7 @@ func checkMaintenanceOff(ctx context.Context, k *kube, force bool) (*journal, er
 	case j != nil && j.State == journalRunning:
 		return nil, fmt.Errorf("%w: the %s of release %s is running in %s; %s", ErrMaintenanceLocked, j.Operation, k.release, j.Holder, j.nextStep(k))
 	case j.unfinished() && j.Operation != operationMaintenance && j.Operation != operationBackup:
-		next, revert := "nullify selfhosted "+j.Operation+" again", ""
-		if j.Operation == operationUpgrade {
-			next, revert = "nullify selfhosted upgrade --resume --apply", j.revertHint(k)
-		}
-		return nil, fmt.Errorf("%w: maintenance off would end the %s of release %s, which is %s. Continue it (%s)%s, or add --force to start the workloads on the current revision",
-			ErrUnfinishedJournal, j.Operation, k.release, j.State, next, revert)
+		return nil, fmt.Errorf("%w: maintenance off would end the %s of release %s, which is %s: %s", ErrUnfinishedJournal, j.Operation, k.release, j.State, j.nextStep(k))
 	case held:
 		return nil, lockedError(ctx, k, lease)
 	}
@@ -175,6 +171,7 @@ func maintenanceOff(ctx context.Context, k *kube, timeout string, force bool) er
 	if force {
 		ended = anyHolder
 	}
+	prior := j
 	if j == nil || !j.unfinished() && j.State != journalAborted {
 		j = &journal{Operation: operationMaintenance, StartedAt: time.Now().UTC()}
 	}
@@ -184,11 +181,13 @@ func maintenanceOff(ctx context.Context, k *kube, timeout string, force bool) er
 	if state := j.step(stepUpgrade).State; j.Operation == operationUpgrade && (state == stepFailed || state == stepStarted) {
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade to %s stopped in helm upgrade; the workloads start on the chart of the current revision\n", firstNonEmpty(j.To, j.ChartVersion, "the target"))
 	}
-	previous := j.State
-	j.Holder, j.State = holder, journalRunning
-	if err := j.save(ctx, k, time.Now()); err != nil {
+	opened := *j
+	opened.Holder, opened.State = holder, journalRunning
+	if err := opened.open(ctx, k, prior, time.Now()); err != nil {
 		return err
 	}
+	previous := j.State
+	j = &opened
 
 	sig := catchSignals(ctx, k.stderr, j.Operation)
 	defer sig.stop()
@@ -334,9 +333,10 @@ func (s maintenanceState) running() bool {
 	return s.Lock == "held" && (!s.Journal.ended() || s.Journal.Holder != s.Lease.Spec.HolderIdentity)
 }
 
-// endCommand returns the command that ends an operation whose run ended: it
-// starts the workloads, or marks a run that stopped without a record failed. For
-// a run that still renews its Lease, it is the command that shows its steps.
+// endCommand returns the command that comes next for an operation whose run
+// ended: it starts the workloads, continues the operation, or marks a run that
+// stopped without a record failed. For a run that still renews its Lease, it is
+// the command that shows its steps.
 func (s maintenanceState) endCommand() string {
 	if s.running() && !s.Lease.silent(time.Now()) {
 		return "nullify selfhosted maintenance status"
@@ -347,7 +347,7 @@ func (s maintenanceState) endCommand() string {
 	if s.Journal != nil && s.Journal.State == journalRunning {
 		return endDeadRun(s.Journal.Operation)
 	}
-	return startAndUnlock
+	return s.Journal.continueCommand()
 }
 
 // result judges the Lease and the journal. A run that renews its Lease is
@@ -388,9 +388,33 @@ func (s maintenanceState) result(k *kube) checkResult {
 	return checkResult{check: maintenanceCheck, status: statusPass, detail: "no maintenance operation is open"}
 }
 
+// afterUnlock tells how to continue after maintenance unlock removed the lock of
+// a run. It is empty for a run that finished.
+func (s maintenanceState) afterUnlock(k *kube) string {
+	switch {
+	case s.Journal.unfinished():
+		return s.Journal.nextStep(k)
+	case s.Lease == nil || s.Journal != nil && s.Journal.Holder == s.Lease.Spec.HolderIdentity:
+		return ""
+	}
+
+	switch operation := s.Lease.operation(); operation {
+	case operationUninstall:
+		return "run the same nullify selfhosted uninstall command again. Or, to keep the release while it is still installed, start its workloads with nullify selfhosted maintenance off --apply"
+	case operationMigrate:
+		return "run nullify selfhosted migrate up --apply again with the same options"
+	case operationUnlock, "":
+		return ""
+	default:
+		return "the " + operation + " stopped before its first change: run it again"
+	}
+}
+
 // maintenanceUnlock deletes the Lease of the release whoever holds it, and
 // marks a running journal as failed. The workloads stay as they are.
-// Without apply it only prints the lock that it would remove.
+// Without apply it only prints the lock that it would remove. It takes the Lease
+// over before it changes anything and deletes it last, so it never changes the
+// journal or the Pods of a run that starts at the same time.
 func maintenanceUnlock(ctx context.Context, k *kube, in io.Reader, apply, yes bool, confirmRelease string) error {
 	lease, err := readLease(ctx, k)
 	if err != nil {
@@ -417,22 +441,31 @@ func maintenanceUnlock(ctx context.Context, k *kube, in io.Reader, apply, yes bo
 		k.release, held)); err != nil {
 		return err
 	}
-	if lease != nil {
-		if err := deleteLease(ctx, k); err != nil {
-			return err
-		}
-	}
 
+	next := maintenanceState{Lease: lease, Journal: j}.afterUnlock(k)
+	holder, ended := newHolder(), ""
+	if lease != nil {
+		ended = lease.Spec.HolderIdentity
+	}
+	if _, err := acquireLease(ctx, k, holder, operationUnlock, time.Now(), ended); err != nil {
+		return err
+	}
 	if running {
 		j.State, j.Killed, j.Error = journalFailed, true, "unlocked by "+operatorName()+" with nullify selfhosted maintenance unlock --force"
-		if err := j.write(ctx, k, time.Now()); err != nil {
+		if err := j.saveAs(ctx, k, holder, time.Now()); err != nil {
 			return err
 		}
+		next = j.nextStep(k)
 	}
-	deleteEndedToolboxes(ctx, k, "")
+	if lease == nil {
+		deleteEndedToolboxes(ctx, k, holder)
+	}
+	if err := releaseLease(ctx, k, holder); err != nil {
+		return err
+	}
 	_, _ = fmt.Fprintf(k.stdout, "maintenance lock of release %s removed; the workloads stay as they are (nullify selfhosted maintenance status shows the journal)\n", k.release)
-	if running {
-		_, _ = fmt.Fprintf(k.stdout, "next: %s\n", j.nextStep(k))
+	if next != "" {
+		_, _ = fmt.Fprintf(k.stdout, "next: %s\n", next)
 	}
 	return nil
 }

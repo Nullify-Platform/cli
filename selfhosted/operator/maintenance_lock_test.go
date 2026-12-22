@@ -219,6 +219,8 @@ func TestRollbackThatCannotStopTheWorkloads(t *testing.T) {
 		Steps: []journalStep{{Name: stepQuiesce, State: stepDone}, {Name: stepBackup, State: stepDone}, {Name: stepSecrets, State: stepDone}, {Name: stepUpgrade, State: stepFailed}}}
 	failedRollback := journal{Operation: operationRollback, Holder: holder, BackupDir: dir, State: journalFailed, AfterUpgrade: true,
 		Steps: []journalStep{{Name: stepQuiesce, State: stepFailed}}}
+	killedRollback := journal{Operation: operationRollback, Holder: holder, BackupDir: dir, State: journalFailed, Killed: true, LoadStarted: true,
+		Steps: []journalStep{{Name: stepQuiesce, State: stepDone}}}
 	restoredRollback := journal{Operation: operationRollback, Holder: holder, BackupDir: dir, State: journalFailed,
 		Steps: []journalStep{{Name: stepQuiesce, State: stepDone}, {Name: stepRestore, State: stepDone, At: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)}, {Name: stepRollback, State: stepFailed}}}
 	tests := []struct {
@@ -244,6 +246,9 @@ func TestRollbackThatCannotStopTheWorkloads(t *testing.T) {
 		{name: "a rollback that continues a rollback that restored the databases keeps the workloads stopped and the lock",
 			prior: journalConfigMap(t, restoredRollback), wantState: journalFailed, wantSteps: []string{"restore=done", "quiesce=failed"}, wantPatches: 1,
 			wantMessage: "did not finish: an earlier run restored the databases at 2026-12-02T00:00:00Z"},
+		{name: "a rollback after one that was killed while it loaded the databases keeps the workloads stopped and the lock",
+			prior: journalConfigMap(t, killedRollback), wantState: journalFailed, wantSteps: []string{"quiesce=failed"}, wantPatches: 1,
+			wantMessage: "did not finish: an earlier run stopped while it loaded the databases"},
 		{name: "a rollback with --restore-again after a rollback that restored the databases keeps the workloads stopped and the lock",
 			prior: journalConfigMap(t, restoredRollback), restoreAgain: true, wantState: journalFailed, wantSteps: []string{"quiesce=failed"}, wantPatches: 1,
 			wantMessage: "did not finish: an earlier run restored the databases at 2026-12-02T00:00:00Z"},
@@ -369,6 +374,105 @@ func TestHoldLease(t *testing.T) {
 		require.ErrorIs(t, context.Cause(ctx), ErrLeaseLost)
 		require.ErrorIs(t, stop(), ErrLeaseLost)
 	})
+	t.Run("stops the step when the cluster accepts no renewal", func(t *testing.T) {
+		limit := renewalLimit
+		renewalLimit = 200 * time.Millisecond
+		t.Cleanup(func() { renewalLimit = limit })
+		fakeToolsWithInput(t, []response{
+			{match: "kubectl*get lease*", out: leaseJSON(t, me, time.Now().Add(-time.Minute))},
+			{match: "kubectl*replace*", exit: 1, stderr: "error: leases.coordination.k8s.io is forbidden"},
+		})
+		ctx, stop := holdLease(t.Context(), testKube(), me, operationUpgrade)
+
+		require.Eventually(t, func() bool { return ctx.Err() != nil }, 20*time.Second, 10*time.Millisecond)
+
+		err := stop()
+		require.ErrorIs(t, err, ErrLeaseLost)
+		require.ErrorContains(t, err, "is forbidden")
+	})
+}
+
+// TestARepeatedWriteLeavesTheNextRunAlone loses the answer of a write to the lock
+// or the journal. The cluster did the write, and another run took the lock before
+// the next try.
+func TestARepeatedWriteLeavesTheNextRunAlone(t *testing.T) {
+	const me = "me@host/run-1"
+	delay := reconnectDelay
+	reconnectDelay = time.Millisecond
+	t.Cleanup(func() { reconnectDelay = delay })
+	mine, others := leaseJSON(t, me, time.Now()), leaseJSON(t, "other@laptop/run-0", time.Now())
+	free := func(ctx context.Context) error { return releaseLease(ctx, testKube(), me) }
+	save := func(ctx context.Context) error {
+		return (&journal{Operation: operationUpgrade, Holder: me, State: journalDone}).save(ctx, testKube(), time.Now())
+	}
+	tests := []struct {
+		name    string
+		run     func(context.Context) error
+		first   string
+		then    string
+		writes  int
+		wantErr error
+	}{
+		{name: "the lock is free", run: free, first: mine, writes: 1},
+		{name: "another run has the lock", run: free, first: mine, then: others, writes: 1},
+		{name: "another run had the lock before", run: free, first: others, then: others, wantErr: ErrMaintenanceLocked},
+		{name: "a journal after another run took the lock", run: save, first: mine, then: others, writes: 1, wantErr: ErrLeaseLost},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			next := firstNonEmpty(tt.then, "\n")
+			calls := fakeToolsWithInput(t, []response{
+				{match: "kubectl*get lease*", out: tt.first, next: next},
+				{match: "kubectl*delete lease*", exit: 1, stderr: noConnection},
+				{match: "kubectl*apply*", exit: 1, stderr: noConnection},
+			})
+
+			err := tt.run(context.WithValue(t.Context(), reconnectKey{}, true))
+
+			require.ErrorIs(t, err, tt.wantErr)
+			got := strings.Join(loggedCalls(t, calls), "\n")
+			require.Equal(t, tt.writes, strings.Count(got, "delete lease")+strings.Count(got, journalWrite), got)
+		})
+	}
+}
+
+// TestARunThatCannotRecordItsStartChangesNothing rejects the first journal of
+// each command that goes on with the journal of an earlier run.
+func TestARunThatCannotRecordItsStartChangesNothing(t *testing.T) {
+	const other = "other@laptop/run-0"
+	chart := chartArchive(t, nil)
+	tests := []struct {
+		name    string
+		command string
+		journal journal
+	}{
+		{name: "maintenance off", command: endWindow, journal: journal{Operation: operationMaintenance, Holder: other, State: journalHeld}},
+		{name: "maintenance off --force", command: startAgain, journal: journal{Operation: operationRestore, Holder: other, State: journalFailed}},
+		{name: "maintenance on after a failed upgrade", command: "selfhosted maintenance on --apply", journal: journal{Operation: operationUpgrade, Holder: other, State: journalFailed}},
+		{name: "migrate up --resume", command: "selfhosted migrate up --resume --apply --chart " + chart,
+			journal: journal{Operation: operationUpgrade, Holder: other, State: journalFailed, Chart: chart, ChartSHA256: sha256Hex(mustRead(t, chart))}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			t.Setenv("K8S_CONTEXT", "prod")
+			c := newUpgradeCluster(t, chart, "")
+			c.set(t, "journal", journalConfigMap(t, tt.journal))
+			c.set(t, "lease", leaseJSON(t, other, time.Now()))
+			c.set(t, "rejected", "me@host/run-")
+
+			_, err := runCommand(t, tt.command)
+
+			require.ErrorIs(t, err, ErrCommand)
+			require.ErrorContains(t, err, "This run changed nothing")
+			require.Equal(t, tt.journal.State, c.journal(t).State)
+			require.Equal(t, other, c.journal(t).Holder)
+			_, locked := c.state(t)
+			require.False(t, locked)
+			require.NotContains(t, c.events(t), "stop")
+			require.NotContains(t, c.events(t), "start")
+		})
+	}
 }
 
 // interruptNow makes every operation of the test see a signal at once.

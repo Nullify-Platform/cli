@@ -23,6 +23,10 @@ const leaseDuration = 2 * time.Hour
 // Lease.
 var leaseHeartbeat = 5 * time.Minute
 
+// renewalLimit is how long a running operation goes on without a renewal of its
+// Lease. Tests replace it.
+var renewalLimit = leaseDuration / 2
+
 // maintenanceFieldManager is the field manager of every write to the Lease and
 // the journal, so the calls are easy to find in audit logs.
 const maintenanceFieldManager = "--field-manager=nullify-maintenance"
@@ -158,7 +162,7 @@ func acquireLease(ctx context.Context, k *kube, holder, operation string, now ti
 	l.Spec.RenewTime = l.Spec.AcquireTime
 
 	if current == nil {
-		if err := writeLease(ctx, k, "create", l); err != nil && checkHolder(ctx, k, holder) != nil {
+		if err := writeLease(ctx, k, "create", l); err != nil && !leaseWritten(ctx, k, l) {
 			return nil, fmt.Errorf("%w: %w", ErrMaintenanceLocked, err)
 		}
 		return l, nil
@@ -175,13 +179,21 @@ func acquireLease(ctx context.Context, k *kube, holder, operation string, now ti
 		return nil, lockedError(ctx, k, current)
 	}
 	l.Metadata.ResourceVersion = current.Metadata.ResourceVersion
-	if err := writeLease(ctx, k, "replace", l); err != nil && checkHolder(ctx, k, holder) != nil {
+	if err := writeLease(ctx, k, "replace", l); err != nil && !leaseWritten(ctx, k, l) {
 		return nil, fmt.Errorf("%w: %w", ErrMaintenanceLocked, err)
 	}
 	if current.Spec.HolderIdentity != holder {
 		deleteEndedToolboxes(ctx, k, holder)
 	}
 	return l, nil
+}
+
+// leaseWritten reports whether the cluster has the Lease as l has it, after a
+// write whose answer was an error. The holder alone does not prove the write: a
+// run that renews its Lease was the holder before it too.
+func leaseWritten(ctx context.Context, k *kube, l *maintenanceLease) bool {
+	current, err := readLease(ctx, k)
+	return err == nil && current != nil && current.Spec.HolderIdentity == l.Spec.HolderIdentity && current.renewed().Equal(l.renewed())
 }
 
 // writeLease creates the Lease, or replaces it at its resourceVersion, so a
@@ -198,16 +210,29 @@ func writeLease(ctx context.Context, k *kube, verb string, l *maintenanceLease) 
 	return nil
 }
 
-// releaseLease deletes the maintenance Lease when holder has it.
+// releaseLease deletes the maintenance Lease when holder has it. A delete whose
+// answer was lost can have worked, so each new try reads the Lease again: the
+// Lease of another holder is then the one of a later run, and stays.
 func releaseLease(ctx context.Context, k *kube, holder string) error {
-	current, err := readLease(ctx, k)
-	if err != nil || current == nil {
-		return err
-	}
-	if current.Spec.HolderIdentity != holder {
-		return fmt.Errorf("%w: %s", ErrMaintenanceLocked, current.describe())
-	}
-	return deleteLease(ctx, k)
+	asked := false
+	_, err := reconnect(ctx, func() ([]byte, error) {
+		current, err := readLease(ctx, k)
+		switch {
+		case err != nil || current == nil:
+			return nil, err
+		case current.Spec.HolderIdentity != holder && asked:
+			return nil, nil
+		case current.Spec.HolderIdentity != holder:
+			return nil, fmt.Errorf("%w: %s", ErrMaintenanceLocked, current.describe())
+		}
+
+		asked = true
+		if _, err := k.kubectlIn(ctx, "delete", "lease", maintenanceName(k.release), "--ignore-not-found"); err != nil {
+			return nil, fmt.Errorf("delete Lease %s: %w", maintenanceName(k.release), err)
+		}
+		return nil, nil
+	})
+	return err
 }
 
 // freeLock deletes the Lease of a run of operation that recorded its end in the
@@ -215,15 +240,6 @@ func releaseLease(ctx context.Context, k *kube, holder string) error {
 func freeLock(ctx context.Context, k *kube, holder, operation string) error {
 	if err := releaseLease(ctx, k, holder); err != nil {
 		return fmt.Errorf("%w. This run ended, but the maintenance lock stays: free it with %s", err, endDeadRun(operation))
-	}
-	return nil
-}
-
-func deleteLease(ctx context.Context, k *kube) error {
-	if _, err := reconnect(ctx, func() ([]byte, error) {
-		return k.kubectlIn(ctx, "delete", "lease", maintenanceName(k.release), "--ignore-not-found")
-	}); err != nil {
-		return fmt.Errorf("delete Lease %s: %w", maintenanceName(k.release), err)
 	}
 	return nil
 }
@@ -307,7 +323,7 @@ type runKey struct{}
 
 // holdLease renews the Lease of holder every leaseHeartbeat until the
 // returned stop function runs. When another holder takes the Lease, or no
-// renewal succeeds for half the Lease duration, it cancels the returned
+// renewal succeeds for renewalLimit, it cancels the returned
 // context, so the step that runs stops. stop returns that error.
 func holdLease(ctx context.Context, k *kube, holder, operation string) (context.Context, func() error) {
 	ctx, cancel := context.WithCancelCause(context.WithValue(ctx, runKey{}, holder))
@@ -333,7 +349,7 @@ func holdLease(ctx context.Context, k *kube, holder, operation string) (context.
 				renewed = time.Now()
 				continue
 			}
-			if errors.Is(checkHolder(ctx, k, holder), ErrLeaseLost) || time.Since(renewed) > leaseDuration/2 {
+			if errors.Is(checkHolder(ctx, k, holder), ErrLeaseLost) || time.Since(renewed) > renewalLimit {
 				lost = fmt.Errorf("%w: %w", ErrLeaseLost, err)
 				cancel(lost)
 				return

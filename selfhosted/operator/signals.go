@@ -18,8 +18,9 @@ const cleanupRolloutLimit = 10 * time.Minute
 // heldSignals catches SIGINT, SIGTERM and SIGHUP while an operation that holds the
 // maintenance Lease runs and while it cleans up. The first signal cancels
 // run: the operation stops its step and cleans up on cleanup, which that
-// signal does not cancel. A second signal cancels cleanup, so the CLI stops
-// at once.
+// signal does not cancel. A second SIGINT or SIGTERM cancels cleanup, so the CLI
+// stops at once. A second SIGHUP does not: a terminal that closes sends two of
+// them, one from the shell and one from the kernel.
 type heldSignals struct {
 	run     context.Context
 	cleanup context.Context
@@ -30,6 +31,7 @@ type heldSignals struct {
 // short loss of the connection to the cluster. stop ends it.
 func catchSignals(ctx context.Context, stderr io.Writer, operation string) *heldSignals {
 	signals, stopNotify := notifySignals()
+	ignoreHangup, stopKeep := outliveTerminal()
 	ctx = context.WithValue(ctx, reconnectKey{}, true)
 	run, cancelRun := context.WithCancelCause(ctx)
 	cleanup, cancelCleanup := context.WithCancelCause(context.WithoutCancel(ctx))
@@ -38,22 +40,31 @@ func catchSignals(ctx context.Context, stderr io.Writer, operation string) *held
 		defer close(done)
 		select {
 		case sig := <-signals:
+			ignoreHangup()
 			cancelRun(fmt.Errorf("%w: %s", ErrInterrupted, sig))
 		case <-quit:
 			return
 		}
-		select {
-		case sig := <-signals:
-			_, _ = fmt.Fprintf(stderr, "nullify selfhosted: a second %s: stopping now. The release may be partly stopped and keep the maintenance lock: "+
-				"nullify selfhosted maintenance status names the command that continues. %s\n", sig, deadRunHint(operation))
-			cancelCleanup(fmt.Errorf("%w: a second %s stopped the cleanup", ErrInterrupted, sig))
-		case <-quit:
+		for {
+			select {
+			case sig := <-signals:
+				if sig == syscall.SIGHUP {
+					continue
+				}
+				_, _ = fmt.Fprintf(stderr, "nullify selfhosted: a second %s: stopping now. The release may be partly stopped and keep the maintenance lock: "+
+					"nullify selfhosted maintenance status names the command that continues. %s\n", sig, deadRunHint(operation))
+				cancelCleanup(fmt.Errorf("%w: a second %s stopped the cleanup", ErrInterrupted, sig))
+				return
+			case <-quit:
+				return
+			}
 		}
 	}()
 	return &heldSignals{run: run, cleanup: cleanup, stop: func() {
 		close(quit)
 		<-done
 		stopNotify()
+		stopKeep()
 		cancelRun(nil)
 		cancelCleanup(nil)
 	}}
@@ -66,15 +77,17 @@ func (h *heldSignals) interrupted() bool {
 
 // interruptible returns a context that the first such signal cancels, for
 // a command that holds no maintenance Lease but can have a toolbox Pod to
-// delete. A second signal ends the process at once. stop releases the signals.
+// delete. A second SIGINT or SIGTERM ends the process at once. stop releases the signals.
 func interruptible(ctx context.Context) (context.Context, func()) {
 	signals, stopNotify := notifySignals()
+	ignoreHangup, stopKeep := outliveTerminal()
 	run, cancel := context.WithCancelCause(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		select {
 		case sig := <-signals:
+			ignoreHangup()
 			stopNotify()
 			cancel(fmt.Errorf("%w: %s", ErrInterrupted, sig))
 		case <-run.Done():
@@ -85,6 +98,7 @@ func interruptible(ctx context.Context) (context.Context, func()) {
 		cancel(nil)
 		<-done
 		stopNotify()
+		stopKeep()
 	}
 }
 
@@ -94,6 +108,22 @@ func interruption(ctx context.Context) error {
 		return cause
 	}
 	return nil
+}
+
+// outliveTerminal lets a run clean up after its terminal or the reader of its
+// output is gone. Until stop, a write to a closed pipe returns an error and does
+// not end the process. ignoreHangup ignores SIGHUP from then on, also in the
+// kubectl calls that start later.
+func outliveTerminal() (ignoreHangup, stop func()) {
+	caught := make(chan os.Signal, 1)
+	signal.Notify(caught, syscall.SIGPIPE)
+	if signal.Ignored(syscall.SIGHUP) {
+		return func() {}, func() { signal.Stop(caught) }
+	}
+	return func() { signal.Ignore(syscall.SIGHUP) }, func() {
+		signal.Notify(caught, syscall.SIGHUP)
+		signal.Stop(caught)
+	}
 }
 
 // notifySignals returns the channel that receives SIGINT, SIGTERM and SIGHUP,

@@ -277,8 +277,7 @@ func finishRestore(ctx context.Context, k *kube, j *journal, err error) error {
 			err = errors.Join(err, putBackErr)
 		}
 		return j.fail(ctx, k, time.Now(), err, "the release keeps the maintenance lock, and workloads can be stopped",
-			"fix the cause and run nullify selfhosted restore again"+j.repeatNote(),
-			". Or, to give up the restore and start the workloads on the data they now hold, run "+startAndUnlock+j.halfRestoredNote())
+			"fix the cause and run nullify selfhosted restore again"+j.repeatNote(), j.giveUpHint())
 	}
 	return j.complete(ctx, k, time.Now())
 }
@@ -977,7 +976,7 @@ func putBackSecrets(ctx context.Context, k *kube, j *journal) error {
 // Secrets and stopped while it loaded the databases: nobody knows then which
 // keys the data needs.
 func (j *journal) checkKeysFitData() error {
-	if j == nil || len(j.SavedSecrets) == 0 || !j.LoadStarted || j.stepDone(stepRestore) || !j.unfinished() {
+	if j == nil || len(j.SavedSecrets) == 0 || !j.halfRestored() || !j.unfinished() {
 		return nil
 	}
 	return fmt.Errorf("%w: the restore replaced key Secrets and stopped while it loaded the databases, so the workloads could fail to read the stored credentials. "+

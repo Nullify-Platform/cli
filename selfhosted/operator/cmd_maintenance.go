@@ -574,7 +574,7 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 		if errors.Is(runErr, ErrLeaseLost) {
 			return runErr
 		}
-		return errors.Join(runErr, releaseLease(sig.cleanup, k, holder))
+		return errors.Join(runErr, freeLock(sig.cleanup, k, holder, operationMigrate))
 	}
 
 	j, err := resumableJournal(ctx, k, operationUpgrade)
@@ -584,9 +584,9 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 	if _, err := acquireLease(ctx, k, holder, operationUpgrade, time.Now(), j.endedHolder()); err != nil {
 		return err
 	}
-	previous := j.State
-	j.Holder, j.State, j.Killed = holder, journalRunning, false
-	if err := j.save(ctx, k, time.Now()); err != nil {
+	prior := *j
+	j.Holder, j.State = holder, journalRunning
+	if err := j.open(ctx, k, &prior, time.Now()); err != nil {
 		return err
 	}
 	sig := catchSignals(ctx, k.stderr, operationUpgrade)
@@ -596,7 +596,7 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 	if errors.Is(runErr, ErrLeaseLost) {
 		return runErr
 	}
-	j.State = previous
+	j.State = prior.State
 	state, detail := stepDone, ""
 	if runErr != nil {
 		state, detail = stepFailed, runErr.Error()
@@ -605,10 +605,14 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 		}
 	}
 	j.record(stepMigrate, state, detail, time.Now())
-	if err := errors.Join(runErr, j.save(cleanup, k, time.Now())); err != nil {
-		return err
+	const next = "continue the upgrade with nullify selfhosted upgrade --resume --apply"
+	if err := j.save(cleanup, k, time.Now()); err != nil {
+		return errors.Join(runErr, j.unrecorded(err, next))
 	}
-	_, _ = fmt.Fprintln(k.stdout, "continue the upgrade with nullify selfhosted upgrade --resume --apply")
+	if runErr != nil {
+		return runErr
+	}
+	_, _ = fmt.Fprintln(k.stdout, next)
 	return nil
 }
 
