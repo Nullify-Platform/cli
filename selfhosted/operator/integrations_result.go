@@ -87,7 +87,7 @@ func (e *personNeeded) step(integration string) IntegrationStep {
 // integration. A rotation does not connect the integration again.
 func (item *integrationItem) nextSteps() []IntegrationStep {
 	texts := slices.Clone(item.o.next)
-	if !item.o.rotate {
+	if !item.rotated {
 		texts = append(texts, item.plan.next...)
 	} else if !item.o.replaced {
 		texts = append(texts, "delete the earlier secret of the app at "+firstNonEmpty(item.spec.rotatePage, item.spec.title)+" when the page still lists it: the release uses the new one.")
@@ -142,7 +142,9 @@ func (run *integrationRun) result(cmd *cobra.Command, items []*integrationItem, 
 // person gives. A secret flag has only a file: or env: reference.
 func (run *integrationRun) nextCommand(cmd *cobra.Command, finished, unfinished []*integrationItem) string {
 	words := []string{"nullify", strings.TrimPrefix(cmd.CommandPath(), "nullify ")}
-	leave := map[string]bool{}
+	// Working keys stay when only the steps after the upgrade must run again.
+	waits := slices.ContainsFunc(unfinished, func(item *integrationItem) bool { return !item.connected })
+	leave := map[string]bool{"rotate": !waits}
 	for _, item := range finished {
 		own := pflag.NewFlagSet(item.spec.name, pflag.ContinueOnError)
 		item.spec.addFlags(own, &integrationOptions{}, run.prefixed)

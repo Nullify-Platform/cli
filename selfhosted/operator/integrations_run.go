@@ -29,10 +29,11 @@ type integrationItem struct {
 	// liveID is the client id that the release uses, or "".
 	liveID string
 	// connected is true when the upgrade gave the release the keys of data,
-	// and again when a step after it failed, so that the same command must
-	// run again. person is the step that stops the integration.
-	connected, again bool
-	person           *personNeeded
+	// and again until the steps after it are done, so that the same command
+	// must run again. rotated is true when the release had the app before a
+	// run with --rotate. person is the step that stops the integration.
+	connected, again, rotated bool
+	person                    *personNeeded
 }
 
 // allIntegrationSpecs are the integrations and the sign-in providers.
@@ -213,7 +214,7 @@ func applyIntegrations(ctx context.Context, cmd *cobra.Command, s *settings, run
 			stopped = append(stopped, upgradeErr)
 		}
 		for _, item := range ready {
-			item.connect(k)
+			item.connect(k, e)
 		}
 		if slices.ContainsFunc(ready, func(item *integrationItem) bool { return item.o.resumed && item.live(e) }) {
 			if err := restartDeployments(ctx, k, cmd.ErrOrStderr(), s.timeoutValue()); err != nil {
@@ -229,11 +230,13 @@ func applyIntegrations(ctx context.Context, cmd *cobra.Command, s *settings, run
 	return checks, joinStopped(stopped)
 }
 
-// connect records that the release uses the integration.
-func (item *integrationItem) connect(k *kube) {
+// connect records that the release uses the integration. e is the release
+// before the run.
+func (item *integrationItem) connect(k *kube, e integrationEnv) {
 	values := map[string]any{}
 	addPlanValues(values, item.spec, item.plan, item.o, item.secret)
-	item.connected = true
+	item.connected, item.again = true, true
+	item.rotated = item.o.rotate && e.value(item.spec.configured) != ""
 	item.o.done = append(item.o.done, IntegrationDone{Integration: item.spec.name, Action: "connected",
 		Detail: fmt.Sprintf("Release %s in namespace %s uses the client id %s and Secret %s (%s).", k.release, k.namespace, *item.o.answer("client-id"), item.secret, strings.Join(sortedKeys(values), ", "))})
 }
@@ -664,6 +667,7 @@ func finishIntegrations(ctx context.Context, cmd *cobra.Command, k *kube, items 
 	}
 	r := &report{out: io.Discard}
 	for _, item := range items {
+		item.again = false
 		if item.plan.after != nil {
 			if err := item.plan.after(ctx, cmd, item.o); err != nil {
 				item.again = true

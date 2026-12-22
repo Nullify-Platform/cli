@@ -129,6 +129,13 @@ func TestOktaPlanIssuer(t *testing.T) {
 	}
 }
 
+func TestJiraStepNamesTheFolder(t *testing.T) {
+	plan, err := jiraPlan(testIntegrationEnv("dex"), &integrationOptions{appDir: "my-app"})
+
+	require.ErrorIs(t, err, nil)
+	require.Contains(t, plan.hand[0], "In the folder my-app, run forge login")
+}
+
 func TestSlackManifestLink(t *testing.T) {
 	plan, err := slackPlan(testIntegrationEnv("dex"), &integrationOptions{})
 	require.ErrorIs(t, err, nil)

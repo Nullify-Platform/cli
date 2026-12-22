@@ -349,7 +349,7 @@ func jiraPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) 
 		register: []string{"Forge app remote: " + e.webhookURL("") + " (the app files of scripts/jira-app.sh hold it)", "OAuth 2.0 callback URL: " + callback, "OAuth 2.0 scopes (Jira API): read:jira-user, read:permission:jira"},
 		steps: []string{
 			"With --apply, this command makes the Forge app files in " + o.appDir + " with scripts/jira-app.sh of the chart of the release.",
-			"In that folder, run forge login, forge register and forge deploy --environment production (the Forge CLI), as a person who can create Atlassian apps.",
+			"In the folder " + o.appDir + ", run forge login, forge register and forge deploy --environment production (the Forge CLI), as a person who can create Atlassian apps.",
 			"In the developer console, turn on sharing in Distribution and copy the installation link.",
 			"Create an OAuth 2.0 integration with the callback URL and the scopes; turn on its sharing when another person connects the site. Copy its client id and secret.",
 			"Give this command the Forge app id, the installation link, the client id and the client secret.",

@@ -216,6 +216,7 @@ func TestJoinStopped(t *testing.T) {
 // secretsKubectl sends the calls for the Secrets of the integrations to the
 // stateful fake, and answers the others as fakeTool does.
 const secretsKubectl = `#!/usr/bin/env bash
+[[ -n "$FAKE_DROP_EXIT" && "$*" == *"patch secret"* ]] && grep -q ':null' "${@: -1}" && exit "$FAKE_DROP_EXIT"
 case "$*" in
 *"get secret nullify-slack "*|*"get secret nullify-linear "*|*"get secret nullify-gitlab"*|*"get secret nullify-github-app "*|*"patch secret"*|*"create -f -"*) exec "$SECRETS_KUBECTL" "$@" ;;
 esac
@@ -279,6 +280,7 @@ func TestSetUpIntegrations(t *testing.T) {
 		args         []string
 		stored       map[string]string
 		upgradeExit  int
+		dropExit     string
 		after        string
 		wantUpgrades int
 		wantVendor   []string
@@ -301,6 +303,10 @@ func TestSetUpIntegrations(t *testing.T) {
 		{name: "a failed upgrade keeps the keys of the new app for the next run", args: append(append([]string{"--apply"}, slackArgs...), "--yes"), upgradeExit: 1, wantUpgrades: 1, wantVendor: vendorCalls[:1],
 			wantSlack: map[string]string{"next-slack": madeSlack}, wantErr: ErrCommand,
 			wantEnd: "\nDone:\n  slack: Created the Slack app A1 with its scopes and its redirect URL (its secrets are not shown).\n\nNot finished: slack\n\nRun next:\n  nullify selfhosted integrations setup slack --apply --chart=/chart --kube-context=prod --slack-config-token=env:TEST_SLACK_TOKEN --yes\n"},
+		{name: "a stop after the upgrade needs the same command again", args: append(append([]string{"--apply"}, slackArgs...), "--yes"), dropExit: "1",
+			after: before + `,"integrations":{` + slack + `}}}`, wantUpgrades: 1, wantVendor: vendorCalls[:1],
+			wantSlack: map[string]string{"integration": "slack", "app-id": "A1", "client-id": "1.2", "client-secret": "made-secret", "signing-secret": "made-signing", "next-slack": madeSlack}, wantErr: ErrCommand,
+			wantEnd: "\nNot finished: slack\n\nRun next:\n  nullify selfhosted integrations setup slack --apply --chart=/chart --kube-context=prod --slack-config-token=env:TEST_SLACK_TOKEN --yes\n"},
 		{name: "the next run uses these keys", args: append(append([]string{"--apply"}, slackArgs...), "--yes"), stored: map[string]string{"next-slack": madeSlack},
 			after: before + `,"integrations":{` + slack + `}}}`, wantUpgrades: 1, wantVendor: vendorCalls[1:4],
 			wantSlack: map[string]string{"integration": "slack", "app-id": "A1", "client-id": "1.2", "client-secret": "made-secret", "signing-secret": "made-signing"}},
@@ -317,6 +323,7 @@ func TestSetUpIntegrations(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			testHome(t)
+			t.Setenv("FAKE_DROP_EXIT", tt.dropExit)
 			stateDir, calls := fakeIntegrationRelease(t, before+"}}", tt.after, tt.stored, tt.upgradeExit)
 			fake := &fakeVendor{answers: map[string][]vendorAnswer{
 				vendorCalls[0]: answer(`{"ok":true,"app_id":"A1","credentials":{"client_id":"1.2","client_secret":"made-secret","signing_secret":"made-signing"}}`),
@@ -391,9 +398,9 @@ func TestResultOfARun(t *testing.T) {
 		wantText string
 	}{
 		{name: "nothing left", items: []*integrationItem{{spec: linear, o: &integrationOptions{}, connected: true}}, wantText: "\nNothing left to do.\n"},
-		{name: "a rotation connects nothing again", items: []*integrationItem{{spec: linear, plan: integrationPlan{next: []string{"connect Linear."}}, o: &integrationOptions{integrationRun: integrationRun{rotate: true}}, connected: true}},
+		{name: "a rotation connects nothing again", items: []*integrationItem{{spec: linear, plan: integrationPlan{next: []string{"connect Linear."}}, o: &integrationOptions{}, connected: true, rotated: true}},
 			wantText: "\nStill to do by a person:\n  1. linear: Delete the earlier secret of the app at https://linear.app/settings/api when the page still lists it: the release uses the new one.\n"},
-		{name: "a rotation at a vendor that refuses the earlier secret", items: []*integrationItem{{spec: linear, o: &integrationOptions{replaced: true, integrationRun: integrationRun{rotate: true}}, connected: true}},
+		{name: "a rotation at a vendor that refuses the earlier secret", items: []*integrationItem{{spec: linear, o: &integrationOptions{replaced: true}, connected: true, rotated: true}},
 			wantText: "\nNothing left to do.\n"},
 		{name: "a check that fails names the check, not the setup", args: []string{"--namespace", "apps", "--yes"}, items: []*integrationItem{{spec: linear, o: &integrationOptions{}, connected: true}}, failed: true,
 			checks:   []checkResult{{check: "linear client", status: statusFail, detail: "refused", fix: "rotate"}},
@@ -403,7 +410,9 @@ func TestResultOfARun(t *testing.T) {
 			items: []*integrationItem{{spec: linear, o: &integrationOptions{}, connected: true}, {spec: specNamed(integrationSpecs, "slack"), o: &integrationOptions{}, person: person}}, failed: true,
 			wantText: "\nStill to do by a person:\n  1. slack: Make a new secret at https://api.slack.com/apps/A1/general.\n\nNot finished: slack\n\n" +
 				"Run next:\n  nullify selfhosted integrations setup slack --apply --slack-secret-name='my secret' --slack-client-secret file:<path>\n"},
-		{name: "an app that needs its last step again", args: []string{"--slack-config-token", "env:TOKEN", "--apply"}, items: []*integrationItem{{spec: specNamed(integrationSpecs, "slack"), o: &integrationOptions{}, connected: true, again: true}}, failed: true,
+		{name: "a first connection beside a rotation stays a step", items: []*integrationItem{{spec: linear, plan: integrationPlan{next: []string{"connect Linear."}}, o: &integrationOptions{integrationRun: integrationRun{rotate: true}}, connected: true}},
+			wantText: "\nStill to do by a person:\n  1. linear: Connect Linear.\n"},
+		{name: "an app that needs its last step again keeps its new secrets", args: []string{"--slack-config-token", "env:TOKEN", "--rotate", "--apply"}, items: []*integrationItem{{spec: specNamed(integrationSpecs, "slack"), o: &integrationOptions{}, connected: true, again: true}}, failed: true,
 			wantText: "\nNot finished: slack\n\nRun next:\n  nullify selfhosted integrations setup slack --apply --slack-config-token=env:TOKEN\n"},
 	}
 	for _, tt := range tests {
