@@ -188,7 +188,7 @@ func TestGitHubRepair(t *testing.T) {
 			t.Setenv("SECRETS_KUBECTL", filepath.Join(filepath.Dir(fakeToolsStatefulSecrets(t, stateDir)), "kubectl"))
 			calls := fakeTools(t, []response{
 				{match: "helm*list*", out: installed},
-				{match: "helm*get values*", out: `{"domain":"nullify.acme.example","identity":{"mode":"oidc"},"exposure":{"webhooks":{"host":"hooks.acme.example"}},"github":{"enabled":true,"appId":"999","baseURL":"` + server.URL + `"}}`},
+				{match: "helm*get values*", out: `{"domain":"nullify.acme.example","identity":{"mode":"oidc"},"exposure":{"webhooks":{"host":"hooks.acme.example"}},"github":{"enabled":true,"appId":"999","existingSecret":"nullify-github-app","baseURL":"` + server.URL + `"}}`},
 				{match: "helm*get metadata*", out: deployed},
 				{match: "kubectl*get deployment*", out: "deployment.apps/nullify-api"},
 			})

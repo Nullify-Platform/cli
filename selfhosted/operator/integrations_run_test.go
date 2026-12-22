@@ -126,6 +126,40 @@ func TestUnusedKeys(t *testing.T) {
 	}
 }
 
+func TestKeepReplaced(t *testing.T) {
+	tests := []struct {
+		name         string
+		replaced     bool
+		secretName   string
+		wantSecret   string
+		wantRestarts int
+	}{
+		{name: "the vendor refuses the earlier secret", replaced: true, secretName: "nullify-gitlab", wantSecret: "new", wantRestarts: 1},
+		{name: "the earlier secret still works", secretName: "nullify-gitlab", wantSecret: "earlier"},
+		{name: "the release does not use the Secret", replaced: true, secretName: "nullify-other", wantSecret: "earlier"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			seedStoredSecret(t, stateDir, "nullify-gitlab", map[string]string{"client-secret": "earlier"})
+			t.Setenv("SECRETS_KUBECTL", filepath.Join(filepath.Dir(fakeToolsStatefulSecrets(t, stateDir)), "kubectl"))
+			calls := fakeTools(t, []response{{match: "kubectl*get deployment*", out: "deployment.apps/nullify-api"}})
+			addFakeTool(t, calls, "kubectl", secretsKubectl+fakeTool)
+			cmd, _ := quietCommand()
+			e := integrationEnv{computed: map[string]any{"configured": "app-7", "secret": tt.secretName}}
+			item := &integrationItem{spec: integrationSpec{name: "gitlab", configured: "configured", secretValue: "secret"}, secret: "nullify-gitlab",
+				o: &integrationOptions{replaced: tt.replaced}, data: map[string][]byte{"client-secret": []byte("new")}}
+
+			err := keepReplaced(t.Context(), cmd, &settings{}, testKube(), e, []*integrationItem{item})
+
+			require.ErrorIs(t, err, nil)
+			require.Equal(t, tt.wantSecret, readStoredSecret(t, stateDir, "nullify-gitlab")["client-secret"])
+			logged, _ := os.ReadFile(calls)
+			require.Equal(t, tt.wantRestarts, strings.Count(string(logged), "rollout restart"))
+		})
+	}
+}
+
 func TestJoinStopped(t *testing.T) {
 	slack := &personNeeded{text: "Slack: open the page", flags: "--slack-client-id <client-id>"}
 	teams := &personNeeded{text: "Teams: sign in"}

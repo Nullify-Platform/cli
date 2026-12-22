@@ -438,10 +438,10 @@ To turn AI on after setup: `nullify selfhosted config set --ai-providers firewor
 
 `integrations setup <name>...` connects the integrations that you name, and your sign-in provider, in one run with one upgrade. It reads the installed release, registers the app at the vendor where the vendor allows it, takes the client id and the secrets, writes them to the Secret of the integration, sets the values through the path of `config set` (schema check, upgrade with rollback, values kept in `<release>-setup`), and checks each app at its vendor. Without `--apply` it prints the preview and changes nothing. `integrations create <name>` and `sso create <provider>` do the same for one app, with flags that have no `<name>-` prefix.
 
-- **Stop and continue.** Each key goes to the Secret of the integration as soon as the vendor gives it. Run the same command again to continue. An app that exists already is used again. Without a terminal, the command asks nothing: it connects what is complete, and ends with the page and the flags that a person must give for the rest.
+- **Stop and continue.** What a vendor gives goes at once to the key `next-<name>` in the Secret of the integration. The keys that the release uses change only with the upgrade, and get their earlier values again when it fails. Run the same command again to continue: it uses the app and the keys that it has. Without a terminal, the command asks nothing: it connects what is complete, and ends with exit code 5, the page and the flags that a person must give for the rest. It needs `--yes` with `--apply` when it registers an app.
 - **Secrets.** A secret comes from a prompt without echo, or from `file:<path>` or `env:<variable>`. A plain value on a secret flag is refused, and no command prints a secret. The administrator credentials of a vendor (`--slack-config-token`, `--gitlab-api-token`, `--okta-api-token`, `--keycloak-admin-token`, `--jira-forge-api-token`) are used once and not stored.
 - **Before the vendor changes.** The command renders the chart with stand-ins, and makes sure that it can write the Secret, before it registers an app.
-- **Rotate.** `integrations setup <name> --rotate --apply` replaces the secrets: through the vendor where it has an API for that, else it asks for the new ones.
+- **Rotate.** `integrations setup <name> --rotate --apply` replaces the secrets: through the vendor where it has an API for that, else it asks for the new ones. Keycloak and an application of a GitLab instance refuse the earlier secret at once, so the release keeps the new one even when the upgrade fails.
 - **Check.** `integrations check [name]...` asks each vendor whether it refuses the keys. It sends a signed test event to the public webhook host for Slack, an event without a signature for Linear and Jira, and compares the permissions of the Teams app with those that the product uses. It changes nothing.
 
 | Integration | What the command does itself | What stays for a person |
@@ -449,14 +449,14 @@ To turn AI on after setup: `nullify selfhosted config set --ai-providers firewor
 | `github` (`github create`) | Fills in the App (permissions, events, URLs), takes its keys and sets its webhook | Confirm the App on one page of GitHub, and install it |
 | `slack` with `--slack-config-token` | Creates the app from its manifest, takes its keys, and gives Slack the request URL after the upgrade | Make the app configuration token at the end of <https://api.slack.com/apps> (it works for 12 hours) |
 | `slack` | Opens a page with the manifest filled in | Create the app, and give the client id, the client secret and the signing secret |
-| `teams` with `--use-teams-cli` | Creates the bot, its Entra application and its Teams app with the Teams CLI (`teams login`), and adds the Microsoft Graph permissions with the Azure CLI (`az login`) | Sign in to both. An administrator grants the consent when the signed-in person cannot. Add the app to each team |
+| `teams` with `--use-teams-cli` | Creates the bot, its Entra application and its Teams app, all named `Nullify Teams bot`, with the Teams CLI (`teams login`), and adds the Microsoft Graph permissions with the Azure CLI (`az login`) | Sign in to both. An administrator grants the consent when the signed-in person cannot. Add the app to each team |
 | `jira` with `--jira-use-forge-cli` and `--jira-site` | Makes the app files, registers, deploys and installs the Forge app with the Forge CLI | Sign in with `forge login`, or give `--jira-forge-email` and `--jira-forge-api-token`. Create the OAuth 2.0 integration and give its client id and secret |
 | `linear` | Opens a page with the name, the callback URL, the webhook URL and the events filled in | Create the application, and give the client id, the client secret and the webhook signing secret |
 | `gitlab` with `--gitlab-api-token` | Creates the application on the group of the tenant (GitLab 19.6 or later) or on the instance (GitLab Self-Managed) | Make the access token |
 | `entra` with `--entra-use-az` | Registers the application with its redirect URIs, groups claim, groups and client secret | Sign in with `az login`. An administrator grants the consent when the signed-in person cannot |
 | `okta` with `--okta-api-token` | Creates the application, assigns the mapped groups and adds the groups claim to a custom authorization server | Make the API token |
 | `google` with `--google-client-file` | Reads the client id and the secret from the file | Create the OAuth client in the Google Cloud console, and select Download JSON |
-| `keycloak` with `--keycloak-admin-token` | Creates the client with its redirect URIs and its groups mapper | Get an access token with the role `manage-clients` |
+| `keycloak` with `--keycloak-admin-token` | Creates the client `nullify` with its redirect URIs and its groups mapper. It does not touch a client `nullify` with the redirect URIs of another install | Get an access token with the role `manage-clients` |
 | `oidc` | Prints the redirect URIs | Create the client, and give its id and secret |
 
 `integrations list` shows each integration, whether the release has it, and the next command.
@@ -464,7 +464,7 @@ To turn AI on after setup: `nullify selfhosted config set --ai-providers firewor
 ```sh
 nullify selfhosted integrations setup slack linear
 nullify selfhosted integrations setup slack teams entra --slack-config-token env:SLACK_CONFIG_TOKEN --use-teams-cli \
-  --entra-use-az --entra-admin-group nullify-admins --webhook-host hooks.nullify.example.com --apply
+  --entra-use-az --entra-admin-group nullify-admins --webhook-host hooks.nullify.example.com --apply --yes
 nullify selfhosted integrations check
 ```
 
