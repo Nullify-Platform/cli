@@ -106,7 +106,14 @@ func nextCommand(t *testing.T) string {
 	t.Helper()
 	status, err := runCommand(t, "selfhosted maintenance status")
 	require.NoError(t, err)
-	return printedCommand.FindString(status)
+	return nextOf(status)
+}
+
+// nextOf returns the command of the next line of a status, or "". The lines
+// above it can name the commands of the past.
+func nextOf(status string) string {
+	_, next, _ := strings.Cut(status, "next: ")
+	return printedCommand.FindString(next)
 }
 
 // noReconnect ends an operation at the first call that does not reach the
@@ -392,7 +399,7 @@ func TestAnUnfinishedRunNamesTheWayOut(t *testing.T) {
 					workloads, locked := c.state(t)
 					status, err := runCommand(t, "selfhosted maintenance status")
 					require.NoError(t, err)
-					got := outcome{workloads: workloads, locked: locked, said: ending.said.FindString(fmt.Sprint(runErr)), next: printedCommand.FindString(status), health: maintenanceHealth(t)}
+					got := outcome{workloads: workloads, locked: locked, said: ending.said.FindString(fmt.Sprint(runErr)), next: nextOf(status), health: maintenanceHealth(t)}
 					want := ending.want(b)
 					require.Equal(t, want, got, "%v\n%s", runErr, status)
 
@@ -475,7 +482,7 @@ func TestAnUpgradeOrRollbackThatEndsEarlyNamesTheWayOut(t *testing.T) {
 			workloads, locked := c.state(t)
 			status, err := runCommand(t, "selfhosted maintenance status")
 			require.NoError(t, err)
-			require.Equal(t, tt.want, outcome{workloads: workloads, locked: locked, said: printedCommand.FindString(fmt.Sprint(runErr)), next: printedCommand.FindString(status), health: maintenanceHealth(t)}, "%v\n%s", runErr, status)
+			require.Equal(t, tt.want, outcome{workloads: workloads, locked: locked, said: printedCommand.FindString(fmt.Sprint(runErr)), next: nextOf(status), health: maintenanceHealth(t)}, "%v\n%s", runErr, status)
 			for _, command := range tt.commands {
 				printed, err := runCommand(t, command)
 				require.NoError(t, err, printed)
