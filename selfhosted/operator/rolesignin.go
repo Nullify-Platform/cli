@@ -121,11 +121,12 @@ func signInResult(k *kube, values *chartValues, key, role, host string, err erro
 // setPasswordCommand returns the command that gives role the password of the
 // Secret. The password goes from kubectl to psql: no person sees it, and no
 // argument has it. PostgreSQL removes the line end as the Pods do, and changes only
-// a role that exists and that the administrator may change: a statement that
+// a role that exists and that the administrator may change, which needs the admin
+// option on the role from PostgreSQL 16: a statement that
 // fails goes to the log of the server with the password.
 func setPasswordCommand(k *kube, values *chartValues, key, role, server string) string {
-	read := k.kubectlHint(fmt.Sprintf(`get secret %s -o go-template='SELECT format($f$ALTER ROLE %%I PASSWORD %%L$f$, rolname, rtrim($nullify${{index .data "%s" | base64decode}}$nullify$, chr(13) || chr(10))) FROM pg_roles `+
-		`WHERE rolname = $r$%s$r$ AND (SELECT rolsuper OR rolcreaterole FROM pg_roles WHERE rolname = current_user) \gexec'`, values.facts.PostgresPasswords.Secret, key, role))
+	read := k.kubectlHint(fmt.Sprintf(`get secret %s -o go-template='SELECT format($f$ALTER ROLE %%I PASSWORD %%L$f$, r.rolname, rtrim($nullify${{index .data "%s" | base64decode}}$nullify$, chr(13) || chr(10))) FROM pg_roles r `+
+		`WHERE r.rolname = $r$%s$r$ AND EXISTS (SELECT FROM pg_roles a WHERE a.rolname = current_user AND (a.rolsuper OR a.rolcreaterole AND (current_setting($s$server_version_num$s$)::int < 160000 OR pg_has_role(a.oid, r.oid, $m$MEMBER WITH ADMIN OPTION$m$)))) \gexec'`, values.facts.PostgresPasswords.Secret, key, role))
 	psql := " -- psql -X -v ON_ERROR_STOP=1 -d postgres -U "
 	if values.UsesBundledPostgres() {
 		owner := firstNonEmpty(values.facts.PostgresPasswords.Items["owner-password"], "postgres")

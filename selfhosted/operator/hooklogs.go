@@ -25,29 +25,32 @@ var hookComponents = []string{"preflight", "postgres-bootstrap", "migrate", "tem
 // the Jobs of hookComponents while helm runs.
 type hookLogs struct {
 	k *kube
-	// earlier names the Pods from before helm started.
-	earlier map[string]bool
+	// earlier has the last failed run of each container from before helm started.
+	earlier map[string]int
 	failed  map[string]hookFailure
 	// err is why the last list of the Pods could not be read.
 	err  error
 	stop func()
 }
 
-// hookFailure is the last failure of one container of a Job.
+// hookFailure is the last failure of one container of a Job. run counts the runs
+// of the container in its Pod.
 type hookFailure struct {
 	pod, name string
 	exitCode  int
-	restarts  int
-	seen      time.Time
-	log       string
+	run       int
+	// previous reports that the container runs again or waits for that.
+	previous bool
+	seen     time.Time
+	log      string
 }
 
 // followHookLogs starts to read the logs. The caller starts helm after it, and
 // calls stop when helm ended, before print.
 func followHookLogs(ctx context.Context, k *kube) *hookLogs {
-	h := &hookLogs{k: k, earlier: map[string]bool{}, failed: map[string]hookFailure{}}
-	for _, p := range h.pods(ctx).Items {
-		h.earlier[p.Metadata.Name] = true
+	h := &hookLogs{k: k, earlier: map[string]int{}, failed: map[string]hookFailure{}}
+	for _, failure := range hookFailures(h.pods(ctx)) {
+		h.earlier[failure.key()] = failure.run
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -86,43 +89,51 @@ func (h *hookLogs) pods(ctx context.Context) podList {
 	return pods
 }
 
+// hookFailures returns the containers of pods whose last run failed.
+func hookFailures(pods podList) []hookFailure {
+	var failures []hookFailure
+	for _, p := range pods.Items {
+		for _, status := range slices.Concat(p.Status.InitContainerStatuses, p.Status.ContainerStatuses) {
+			last := status.failure()
+			if last == nil {
+				continue
+			}
+			failure := hookFailure{pod: p.Metadata.Name, name: status.Name, exitCode: last.ExitCode, run: status.RestartCount, seen: time.Now()}
+			if status.State.Terminated == nil {
+				failure.previous = true
+				failure.run--
+			}
+			failures = append(failures, failure)
+		}
+	}
+	return failures
+}
+
+func (f hookFailure) key() string { return f.pod + "/" + f.name }
+
 // read adds the containers that failed since the last read.
 func (h *hookLogs) read(ctx context.Context) {
-	for _, p := range h.pods(ctx).Items {
-		if h.earlier[p.Metadata.Name] {
+	for _, failure := range hookFailures(h.pods(ctx)) {
+		known, ok := h.failed[failure.key()]
+		earlier, before := h.earlier[failure.key()]
+		if ok && known.run >= failure.run || before && earlier >= failure.run {
 			continue
 		}
-		for _, status := range slices.Concat(p.Status.InitContainerStatuses, p.Status.ContainerStatuses) {
-			failure := hookFailure{pod: p.Metadata.Name, name: status.Name, restarts: status.RestartCount, seen: time.Now()}
-			args := []string{"logs", failure.pod, "-c", failure.name, fmt.Sprintf("--tail=%d", hookLogLines), "--limit-bytes=65536"}
-			switch now, last := status.State.Terminated, status.LastState.Terminated; {
-			case now != nil && now.ExitCode != 0:
-				failure.exitCode = now.ExitCode
-			case now == nil && last != nil && last.ExitCode != 0:
-				failure.exitCode = last.ExitCode
-				failure.restarts--
-				args = append(args, "--previous")
-			default:
-				continue
-			}
 
-			key := failure.pod + "/" + failure.name
-			known, ok := h.failed[key]
-			if ok && known.restarts >= failure.restarts {
-				continue
-			}
-			out, err := h.k.kubectlIn(context.WithValue(ctx, reconnectKey{}, nil), args...)
-			if err != nil {
-				if !ok {
-					failure.restarts--
-					failure.log = "the log cannot be read: " + err.Error()
-					h.failed[key] = failure
-				}
-				continue
-			}
-			failure.log = string(out)
-			h.failed[key] = failure
+		args := []string{"logs", failure.pod, "-c", failure.name, fmt.Sprintf("--tail=%d", hookLogLines), "--limit-bytes=65536"}
+		if failure.previous {
+			args = append(args, "--previous")
 		}
+		out, err := h.k.kubectlIn(context.WithValue(ctx, reconnectKey{}, nil), args...)
+		if err != nil && ok {
+			continue
+		}
+		failure.log = string(out)
+		if err != nil {
+			failure.run--
+			failure.log = "the log cannot be read: " + err.Error()
+		}
+		h.failed[failure.key()] = failure
 	}
 }
 

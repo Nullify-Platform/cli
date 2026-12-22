@@ -22,8 +22,8 @@ func TestCheckRoleSignIns(t *testing.T) {
 	wrong := func(server, command string) checkResult {
 		return checkResult{check: signInCheck, status: statusFail,
 			detail: server + " refuses role nullify_app with the password that the Pods read from key app-password of Secret nullify-postgresql: the password is wrong or the role does not exist. The Pods that use this role do not get ready",
-			fix: "give the role the password of the Secret: kubectl --context prod --namespace nullify get secret nullify-postgresql -o go-template='SELECT format($f$ALTER ROLE %I PASSWORD %L$f$, rolname, rtrim($nullify${{index .data \"app-password\" | base64decode}}$nullify$, chr(13) || chr(10))) FROM pg_roles " +
-				`WHERE rolname = $r$nullify_app$r$ AND (SELECT rolsuper OR rolcreaterole FROM pg_roles WHERE rolname = current_user) \gexec' | ` + command +
+			fix: "give the role the password of the Secret: kubectl --context prod --namespace nullify get secret nullify-postgresql -o go-template='SELECT format($f$ALTER ROLE %I PASSWORD %L$f$, r.rolname, rtrim($nullify${{index .data \"app-password\" | base64decode}}$nullify$, chr(13) || chr(10))) FROM pg_roles r " +
+				`WHERE r.rolname = $r$nullify_app$r$ AND EXISTS (SELECT FROM pg_roles a WHERE a.rolname = current_user AND (a.rolsuper OR a.rolcreaterole AND (current_setting($s$server_version_num$s$)::int < 160000 OR pg_has_role(a.oid, r.oid, $m$MEMBER WITH ADMIN OPTION$m$)))) \gexec' | ` + command +
 				". It prints ALTER ROLE; when it prints nothing, the role does not exist or the administrator may not change it. If the Secret has the wrong password, correct key app-password of Secret nullify-postgresql instead; the Pods read it again in about a minute"}
 	}
 	const items = `"items":{"app-password":"nullify_app","owner-password":"postgres","readonly-password":"nullify_readonly","vulndb-app-password":"vulndb_app"}`
