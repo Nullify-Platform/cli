@@ -282,6 +282,7 @@ func TestSetUpIntegrations(t *testing.T) {
 		upgradeExit  int
 		dropExit     string
 		after        string
+		wantPlans    int
 		wantUpgrades int
 		wantVendor   []string
 		wantSlack    map[string]string
@@ -291,7 +292,7 @@ func TestSetUpIntegrations(t *testing.T) {
 		wantErr      error
 	}{
 		{name: "a preview registers and writes nothing", args: append(append([]string{}, slackArgs...), linearArgs...),
-			wantSlack: map[string]string{}, wantOutput: []string{"advanced.integrations.linear.clientId: lin-1", "advanced.integrations.slack.clientId: <this command gets it>"}},
+			wantPlans: 2, wantSlack: map[string]string{}, wantOutput: []string{"advanced.integrations.linear.clientId: lin-1", "advanced.integrations.slack.clientId: <this command gets it>"}},
 		{name: "two apps get one upgrade, and the one that needs a person says how to go on", args: append(append(append([]string{"--apply", "gitlab"}, slackArgs...), linearArgs...), "--yes"),
 			after: before + `,"integrations":{` + slack + "," + linear + `}}}`, wantUpgrades: 1, wantVendor: vendorCalls,
 			wantSlack: map[string]string{"integration": "slack", "app-id": "A1", "client-id": "1.2", "client-secret": "made-secret", "signing-secret": "made-signing"},
@@ -346,6 +347,8 @@ func TestSetUpIntegrations(t *testing.T) {
 				require.Contains(t, stdout, want)
 			}
 			require.True(t, strings.HasSuffix(stdout, tt.wantEnd), stdout)
+			require.Equal(t, tt.wantPlans, strings.Count(stdout+stderr, "Register these in the app:"))
+			require.Equal(t, tt.wantPlans, strings.Count(stdout+stderr, "then the Deployments of the release restart"))
 			for _, secret := range []string{"made-secret", "made-signing", "xoxe-config-token", "linear-secret", "linear-signing"} {
 				require.NotContains(t, stdout+stderr+fmt.Sprint(err)+string(logged), secret)
 			}
