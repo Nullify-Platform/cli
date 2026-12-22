@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
@@ -154,6 +155,30 @@ func TestGitHubCreateFromAnotherMachine(t *testing.T) {
 			for _, secret := range []string{"made-client-secret", "made-webhook-secret", "PRIVATE KEY", "code=good"} {
 				require.NotContains(t, stdout+stderr+fmt.Sprint(err), secret)
 			}
+		})
+	}
+}
+
+func TestWaitForGitHubInstallation(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	conv := &githubManifestConversion{ID: 999, Slug: "nullify-acme", PEM: encodeRSAKeyPEM(t, key)}
+	tests := []struct {
+		name    string
+		handler http.HandlerFunc
+		wantErr error
+	}{
+		{name: "nobody installed the App", handler: func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("[]")) }, wantErr: ErrPersonNeeded},
+		{name: "GitHub does not answer", handler: func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, wantErr: context.DeadlineExceeded},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(tt.handler)
+			t.Cleanup(server.Close)
+
+			_, err := waitForGitHubInstallation(t.Context(), server.Client(), server.URL, conv, 0)
+
+			require.ErrorIs(t, err, tt.wantErr)
 		})
 	}
 }

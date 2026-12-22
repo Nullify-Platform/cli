@@ -1200,7 +1200,7 @@ func waitForGitHubInstallation(ctx context.Context, client *http.Client, baseURL
 	waitCtx, cancel := context.WithTimeout(ctx, max(wait, githubInstallPollInterval))
 	defer cancel()
 
-	var last error
+	last := fmt.Errorf("GitHub did not answer: %w", context.DeadlineExceeded)
 	checkOnce := func() (int64, bool, error) {
 		token, err := githubAppJWT(key, appID, time.Now())
 		if err != nil {
