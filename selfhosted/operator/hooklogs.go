@@ -34,7 +34,7 @@ type hookLogs struct {
 }
 
 // hookFailure is the last failure of one container of a Job. run counts the runs
-// of the container in its Pod.
+// of the container in its Pod: the restart count goes up when the next run starts.
 type hookFailure struct {
 	pod, name string
 	exitCode  int
@@ -98,9 +98,8 @@ func hookFailures(pods podList) []hookFailure {
 			if last == nil {
 				continue
 			}
-			failure := hookFailure{pod: p.Metadata.Name, name: status.Name, exitCode: last.ExitCode, run: status.RestartCount, seen: time.Now()}
-			if status.State.Terminated == nil {
-				failure.previous = true
+			failure := hookFailure{pod: p.Metadata.Name, name: status.Name, exitCode: last.ExitCode, run: status.RestartCount, previous: status.State.Terminated == nil, seen: time.Now()}
+			if status.State.Running != nil {
 				failure.run--
 			}
 			failures = append(failures, failure)
