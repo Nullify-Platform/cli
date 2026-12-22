@@ -19,9 +19,9 @@ func sessionCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "session",
 		Short: "Manage native coding agent sessions locally or over SSH (daemon or tmux)",
-		Long:  "Run a native coding agent on a local or remote dev machine using the resumable Nullify daemon transport (default for daemon-configured hosts in ~/.nullify/hosts.json) or tmux.",
+		Long:  "Run a native coding agent on a local or remote dev machine using the resumable Nullify daemon transport (default for daemon-configured hosts in ~/.nullify/remote-hosts.json) or tmux.",
 	}
-	root.PersistentFlags().StringVar(&server, "server", "local", "local, host alias from ~/.nullify/hosts.json, or SSH destination such as user@builder")
+	root.PersistentFlags().StringVar(&server, "server", "local", "local, host alias from ~/.nullify/remote-hosts.json, or SSH destination such as user@builder")
 	root.PersistentFlags().StringVar(&transport, "transport", "", "session transport (daemon or tmux; defaults to host config or tmux)")
 
 	run := func(cmd *cobra.Command, args []string) error {

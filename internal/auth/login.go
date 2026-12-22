@@ -101,7 +101,7 @@ func LoginWith(ctx context.Context, host string, picker InstallationPicker, opts
 	// The login is saved across credentials and hosts; an unreadable hosts
 	// file would fail the second write after the first, so it fails first.
 	if _, err := LoadHosts(); err != nil {
-		return fmt.Errorf("%w - remove the file and log in again", err)
+		return err
 	}
 
 	router, onRouter := RouterFor(host)
