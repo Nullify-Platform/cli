@@ -648,11 +648,11 @@ nullify selfhosted upgrade --check
 nullify selfhosted upgrade --apply
 nullify selfhosted doctor --fix --apply
 nullify selfhosted integrations list
-nullify selfhosted integrations create slack --apply
-nullify selfhosted sso create okta --okta-org-url https://example.okta.com --okta-api-token env:OKTA_API_TOKEN --apply
+nullify selfhosted integrations setup slack linear --apply
+nullify selfhosted integrations check
 ```
 
-`setup` creates the GitHub App when you give no `--github-app-id`, and `integrations create` and `sso create` connect Slack, Linear, Microsoft Teams, Jira, the GitLab connect flow and your identity provider.
+`setup` creates the GitHub App when you give no `--github-app-id`, and `integrations setup` connects Slack, Linear, Microsoft Teams, Jira, the GitLab connect flow and your identity provider in one run.
 
 `install` stays for your own values files:
 
