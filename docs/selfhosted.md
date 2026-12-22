@@ -26,7 +26,7 @@ All commands of the group take these flags:
 | `--kube-context`, `--kubeconfig`, `--namespace`, `--release` | The cluster, the namespace (default `nullify`) and the Helm release (default `nullify`). |
 | `--host <url>` | The API address of the install, for example `https://nullify.example.com/api`. |
 | `--license <file>` | The licence file. |
-| `--dist-url <url>` | The HTTPS address of the distribution service. Default: the address of the licence region. |
+| `--dist-url <url>` | The HTTPS address of the distribution service. Default: the address in the install profile. `registry pull-secret refresh`, `registry status` and `doctor --fix` then use the address of the release (`advanced.images.pullCredentials.tokenServiceURL`). Else the address of the licence region. |
 | `--output text\|json` | `json` prints one envelope (see [JSON output](#json-output)). |
 | `--yes` | Do not ask for confirmation. |
 | `--chart <chart>`, `--version <version>` | The chart directory, archive or OCI reference, and the chart version of an OCI chart. Default: the recorded chart source of the release. |
@@ -637,7 +637,7 @@ The `data` of each command:
 | `bundle import` | `{"version", "dir", "indexStored", "indexNote", "infra", "infraNote"}` |
 | `images list`, `images mirror` | `{"version", "target", "applied", "images": [{"kind", "name", "path", "digest", "tag", "signatures"}]}` |
 | `registry login` | `{"registry", "expiresAt", "tool"}` |
-| `registry pull-secret refresh` | `{"registry", "expiresAt", "secrets", "applied"}` |
+| `registry pull-secret refresh` | `{"registry", "expiresAt", "secrets", "applied", "service", "serviceSource"}` |
 | `license request` | `{"token", "installId", "installPublicKey", "customer", "createdAt"}`; without `--apply` on a cluster that has no install id or install key: `{"apply": false, "namespace", "secretName", "wouldMake"}` |
 | `config render` | `{"manifest"}` |
 | `config diff` | `{"added", "removed", "changed", "values"}` |

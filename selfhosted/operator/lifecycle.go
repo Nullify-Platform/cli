@@ -234,8 +234,12 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 	}
 
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: installing release %s from %s\n", k.release, o.chart.ref)
-	if err := k.helmWait(ctx, o.timeout, args...); err != nil {
+	hooks := followHookLogs(ctx, k)
+	err = k.helmWait(ctx, o.timeout, args...)
+	hooks.stop()
+	if err != nil {
 		printHookLogs(ctx, k)
+		hooks.print(ctx)
 		return fmt.Errorf("install release %s: %w (nullify selfhosted status shows what is not ready)", k.release, err)
 	}
 	if err := status(ctx, k); err != nil {

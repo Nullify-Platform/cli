@@ -167,7 +167,7 @@ func (c *setupCheck) checkRegistry(ctx context.Context, r *report) {
 			fix: "run nullify selfhosted release download " + c.values.chartVersion})
 		return
 	}
-	token, err := c.s.registryToken(ctx, nil)
+	token, _, err := c.s.registryToken(ctx, nil, c.values)
 	if err != nil {
 		r.add(checkResult{check: "registry pull", status: statusFail, detail: "get a registry login with the licence credential: " + err.Error(),
 			fix: distributionFix(err)})

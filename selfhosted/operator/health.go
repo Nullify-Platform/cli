@@ -508,6 +508,7 @@ type containerStatus struct {
 	} `json:"state"`
 	LastState struct {
 		Terminated *struct {
+			ExitCode   int       `json:"exitCode"`
 			Reason     string    `json:"reason"`
 			FinishedAt time.Time `json:"finishedAt"`
 		} `json:"terminated"`
@@ -561,6 +562,7 @@ func checkToolboxHealth(ctx context.Context, k *kube, values *chartValues, r *re
 	for _, result := range databaseResults(preflightResults(out, err)) {
 		r.add(result)
 	}
+	checkRoleSignIns(ctx, k, box, values, r)
 	checkAlerts(ctx, box, values, r)
 
 	if values.AI.Enabled {

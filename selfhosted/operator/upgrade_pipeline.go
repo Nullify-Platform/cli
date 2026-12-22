@@ -1129,9 +1129,13 @@ func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 		return fmt.Errorf("record the start of helm upgrade, which did not run: %w", err)
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: upgrading release %s from %s\n", k.release, o.chart.ref)
-	if err := k.helmWait(ctx, o.timeout, args...); err != nil {
+	hooks := followHookLogs(ctx, k)
+	err := k.helmWait(ctx, o.timeout, args...)
+	hooks.stop()
+	if err != nil {
 		_ = k.helmStream(ctx, "history", k.release, "--max", "5")
 		printHookLogs(ctx, k)
+		hooks.print(ctx)
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade did not finish. %s\n", releaseFix("failed", k))
 		return fmt.Errorf("upgrade release %s: %w", k.release, err)
 	}

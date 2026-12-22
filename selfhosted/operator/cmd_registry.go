@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"strings"
 	"time"
@@ -30,6 +31,10 @@ type PullSecretPlan struct {
 	ExpiresAt time.Time `json:"expiresAt,omitempty"`
 	Secrets   []string  `json:"secrets"`
 	Applied   bool      `json:"applied"`
+	// Service is the distribution service that gives the login, and
+	// ServiceSource is what gave its address.
+	Service       string `json:"service,omitempty"`
+	ServiceSource string `json:"serviceSource,omitempty"`
 }
 
 func registryCommand(s *settings) *cobra.Command {
@@ -57,7 +62,7 @@ func registryLoginCommand(s *settings) *cobra.Command {
 			default:
 				return fmt.Errorf("%w: --tool %q: use helm, docker or none", ErrInvalidOption, tool)
 			}
-			token, err := s.registryToken(cmd.Context(), nil)
+			token, _, err := s.registryToken(cmd.Context(), nil, nil)
 			if err != nil {
 				return withDistributionFix(err)
 			}
@@ -97,6 +102,11 @@ func registryStatusCommand(s *settings) *cobra.Command {
 			defer r.flush()
 
 			k, kubeErr := s.kube(cmd)
+			var values *chartValues
+			var valuesErr error
+			if kubeErr == nil {
+				values, _, valuesErr = installedValues(cmd.Context(), k)
+			}
 			if s.installProfile().IsAirgapped() {
 				r.skip("registry login", "the install is air-gapped")
 			} else {
@@ -109,7 +119,7 @@ func registryStatusCommand(s *settings) *cobra.Command {
 				case p.IsAirgapped():
 					r.skip("registry login", "the install is air-gapped")
 				default:
-					if token, err := s.registryTokenFor(cmd.Context(), lic, claims); err != nil {
+					if token, _, err := s.registryTokenFor(cmd.Context(), lic, claims, values); err != nil {
 						r.add(checkResult{check: "registry login", status: statusFail, detail: err.Error(), fix: distributionFix(err)})
 					} else {
 						r.pass("registry login", token.Registry+" until "+token.ExpiresAt.UTC().Format(time.RFC3339))
@@ -121,9 +131,8 @@ func registryStatusCommand(s *settings) *cobra.Command {
 				r.skip("image pull credentials", kubeErr.Error())
 				return r.result()
 			}
-			values, _, err := installedValues(cmd.Context(), k)
-			if err != nil {
-				r.skip("image pull credentials", err.Error())
+			if valuesErr != nil {
+				r.skip("image pull credentials", valuesErr.Error())
 				return r.result()
 			}
 			if !values.Advanced.Images.PullCredentials.Enabled {
@@ -154,15 +163,14 @@ func registryPullSecretCommand(s *settings) *cobra.Command {
 			}
 			secretName := firstNonEmpty(secret, name(k.release, "registry"))
 			jobs := jobsNamespace
-			var values *chartValues
-			if jobs == "" {
-				if v, _, err := installedValues(cmd.Context(), k); err == nil {
-					values = v
-					jobs = values.jobsNamespace(k.namespace)
-					secretName = firstNonEmpty(secret, values.Advanced.Images.PullCredentials.SecretName, name(k.release, "registry"))
-				} else {
-					jobs = k.namespace + "-jobs"
-				}
+			values, _, valuesErr := installedValues(cmd.Context(), k)
+			switch {
+			case valuesErr != nil:
+				_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the values of release %s cannot be read, so the defaults apply: %v\n", k.release, valuesErr)
+				jobs = firstNonEmpty(jobs, k.namespace+"-jobs")
+			case jobs == "":
+				jobs = values.jobsNamespace(k.namespace)
+				secretName = firstNonEmpty(secret, values.Advanced.Images.PullCredentials.SecretName, name(k.release, "registry"))
 			}
 			namespaces := []string{k.namespace}
 			if jobs != k.namespace {
@@ -173,15 +181,21 @@ func registryPullSecretCommand(s *settings) *cobra.Command {
 				plan.Secrets = append(plan.Secrets, namespace+"/"+secretName)
 			}
 			if !apply {
+				_, claims, _, err := s.installedLicense(cmd.Context(), k)
+				if err != nil {
+					return err
+				}
+				address, err := s.distributionFor(claims, values)
+				if err != nil {
+					return err
+				}
+				plan.Service, plan.ServiceSource = address.url, address.source
 				return emit(cmd, plan, func(w io.Writer) error {
-					_, err := fmt.Fprintf(w, "Preview: add --apply to write %s.\n", strings.Join(plan.Secrets, " and "))
+					_, err := fmt.Fprintf(w, "Preview: add --apply to write %s.\nThe registry login comes from %s, which gets the licence credential.\n", strings.Join(plan.Secrets, " and "), address)
 					return err
 				})
 			}
 
-			if values == nil {
-				values, _, _ = installedValues(cmd.Context(), k)
-			}
 			if plan, err = s.writePullSecrets(cmd.Context(), k, values, secretName, namespaces); err != nil {
 				return err
 			}
@@ -216,10 +230,11 @@ func (s *settings) refreshPullSecrets(ctx context.Context, k *kube, values *char
 // exists. The release namespace must exist.
 func (s *settings) writePullSecrets(ctx context.Context, k *kube, values *chartValues, secretName string, namespaces []string) (PullSecretPlan, error) {
 	plan := PullSecretPlan{Secrets: []string{}}
-	token, err := s.registryToken(ctx, k)
+	token, address, err := s.registryToken(ctx, k, values)
 	if err != nil {
-		return plan, err
+		return plan, withDistributionFix(err)
 	}
+	plan.Service, plan.ServiceSource = address.url, address.source
 	checker := registrycred.Client{Now: s.now}
 	if values != nil {
 		checker.ExpectedRegistry = values.managedPullRegistry()
@@ -255,21 +270,30 @@ func (s *settings) writePullSecrets(ctx context.Context, k *kube, values *chartV
 // registryToken gets a registry login with the licence credential of
 // --license, else of the licence Secret of the release when k is not nil. A
 // renewal file of --license has no credential, so the credential of the
-// licence Secret is used with it.
-func (s *settings) registryToken(ctx context.Context, k *kube) (release.RegistryToken, error) {
+// licence Secret is used with it. values is nil without a release.
+func (s *settings) registryToken(ctx context.Context, k *kube, values *chartValues) (release.RegistryToken, distributionAddress, error) {
 	lic, claims, _, err := s.installedLicense(ctx, k)
 	if err != nil {
-		return release.RegistryToken{}, err
+		return release.RegistryToken{}, distributionAddress{}, err
 	}
-	return s.registryTokenFor(ctx, lic, claims)
+	return s.registryTokenFor(ctx, lic, claims, values)
 }
 
-func (s *settings) registryTokenFor(ctx context.Context, lic LicenseBundle, claims LicenseClaims) (release.RegistryToken, error) {
-	client, err := s.distributionClient(lic, claims)
+// registryTokenFor gets a registry login from the address of distributionFor.
+func (s *settings) registryTokenFor(ctx context.Context, lic LicenseBundle, claims LicenseClaims, values *chartValues) (release.RegistryToken, distributionAddress, error) {
+	client, err := s.distributionClientFor(lic, claims, values, false)
 	if err != nil {
-		return release.RegistryToken{}, err
+		return release.RegistryToken{}, distributionAddress{}, err
 	}
-	return client.RegistryToken(ctx)
+	address, err := s.distributionFor(claims, values)
+	if err != nil {
+		return release.RegistryToken{}, distributionAddress{}, err
+	}
+	token, err := client.RegistryToken(ctx)
+	if err != nil {
+		return release.RegistryToken{}, address, fmt.Errorf("get a registry login from %s: %w", address, err)
+	}
+	return token, address, nil
 }
 
 // licenseSecretBundle reads the licence bundle of the licence Secret of the release.
@@ -290,6 +314,7 @@ func licenseSecretBundle(ctx context.Context, k *kube) (LicenseBundle, error) {
 // names the licence, so a check of the network is the wrong action for it.
 func distributionFix(err error) string {
 	var network *url.Error
+	var name *net.DNSError
 	switch {
 	case errors.Is(err, release.ErrUnauthorized):
 		return "use " + LicenseFileName + " exactly as Nullify sent it, with its \"credential\" key; if Nullify rotated the credential, ask Nullify for a new licence file"
@@ -299,6 +324,8 @@ func distributionFix(err error) string {
 		return "the daily limit of the licence is used: run the command again after 00:00 UTC, when it resets, or ask Nullify support to raise the limit. The install keeps running"
 	case errors.Is(err, registrycred.ErrRefused):
 		return "the distribution service refused the licence for the reason above: ask Nullify support for a licence file that is valid for this install"
+	case errors.As(err, &name) && name.IsNotFound:
+		return "the name " + name.Name + " has no address: give the address of your distribution service with --dist-url https://<host> (" + tokenServiceValue + " in the values of the release names the one that the cluster uses), or check the DNS of this machine"
 	case errors.As(err, &network):
 		return "check the HTTPS egress of this machine to the distribution service (set HTTPS_PROXY when a proxy is necessary), or give the address with --dist-url"
 	default:

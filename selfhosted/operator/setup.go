@@ -1160,11 +1160,14 @@ func (r *setupRun) install(ctx context.Context) error {
 	} else {
 		close(done)
 	}
+	hooks := followHookLogs(ctx, k)
 	err := k.helmWait(ctx, o.timeout, args...)
+	hooks.stop()
 	stopWatch()
 	<-done
 	if err != nil {
 		printHookLogs(ctx, k)
+		hooks.print(ctx)
 		return fmt.Errorf("install release %s: %w. nullify selfhosted diagnose shows the Pods with problems", k.release, err)
 	}
 	return nil

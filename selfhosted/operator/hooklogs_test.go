@@ -1,0 +1,57 @@
+package operator
+
+import (
+	"bytes"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+// TestHookLogs checks that the end of the log of a failed container is printed
+// when its Pod is gone at the end of helm, and that no credential is in it.
+func TestHookLogs(t *testing.T) {
+	interval := hookLogInterval
+	hookLogInterval = 10 * time.Millisecond
+	t.Cleanup(func() { hookLogInterval = interval })
+	const gone = `{"items":[]}`
+	const restarted = `{"items":[{"metadata":{"name":"nullify-migrate-x1"},"status":{"initContainerStatuses":[` +
+		`{"name":"tenant","state":{"terminated":{"exitCode":0}}},` +
+		`{"name":"vuln-database","restartCount":1,"state":{"waiting":{"reason":"CrashLoopBackOff"}},"lastState":{"terminated":{"exitCode":1}}}]}}]}`
+	const ended = `{"items":[{"metadata":{"name":"nullify-preflight-x1"},"status":{"containerStatuses":[{"name":"preflight","state":{"terminated":{"exitCode":2}}}]}}]}`
+	const passed = `{"items":[{"metadata":{"name":"nullify-preflight-x1"},"status":{"containerStatuses":[{"name":"preflight","state":{"terminated":{"exitCode":0}}}]}}]}`
+	tests := []struct {
+		name string
+		pods response
+		log  response
+		want string
+	}{
+		{name: "a container that restarts, and a Pod that is gone", pods: response{out: restarted, next: gone},
+			log:  response{match: "kubectl*logs nullify-migrate-x1 -c vuln-database --tail=40 --limit-bytes=65536 --previous", out: "schema \"vuln_database\" does not exist\n"},
+			want: "nullify selfhosted: container vuln-database of Pod nullify-migrate-x1 failed with exit code 1. The end of its log:\nschema \"vuln_database\" does not exist\n"},
+		{name: "a container that ended", pods: response{out: ended},
+			log:  response{match: "kubectl*logs nullify-preflight-x1 -c preflight --tail=40 --limit-bytes=65536", out: "FAIL postgres.connect\n"},
+			want: "nullify selfhosted: container preflight of Pod nullify-preflight-x1 failed with exit code 2. The end of its log:\nFAIL postgres.connect\n"},
+		{name: "a connection string, a password and a token", pods: response{out: ended},
+			log: response{match: "kubectl*logs nullify-preflight-x1*", out: "connect postgres://app:example-password@db.example:5432/nullify\nPGPASSWORD=example-password\nALTER ROLE app PASSWORD 'example-password'\n{\"password\":\"example-password\"}\n"},
+			want: "nullify selfhosted: container preflight of Pod nullify-preflight-x1 failed with exit code 2. The end of its log:\n" +
+				"connect postgres://[REDACTED]@db.example:5432/nullify\nPGPASSWORD=[REDACTED]\nALTER ROLE app PASSWORD '[REDACTED]'\n{\"password\":\"[REDACTED]\"}\n"},
+		{name: "a container that passed", pods: response{out: passed}, want: ""},
+		{name: "Pods that cannot be read", pods: response{exit: 1, stderr: "Forbidden"},
+			want: "nullify selfhosted: the Pods of the preflight and migration Jobs cannot be read, so a failure can be missing here: command failed: kubectl get pods: exit 1: Forbidden\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.pods.match = "kubectl*get pods*"
+			calls := fakeTools(t, []response{tt.pods, tt.log})
+			k := testKube()
+
+			logs := followHookLogs(t.Context(), k)
+			require.Eventually(t, func() bool { return len(callsWith(t, calls, "get pods")) > 1 }, 10*time.Second, 10*time.Millisecond)
+			logs.stop()
+			logs.print(t.Context())
+
+			require.Equal(t, tt.want, k.stderr.(*bytes.Buffer).String())
+		})
+	}
+}
