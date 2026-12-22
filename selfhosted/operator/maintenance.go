@@ -296,10 +296,11 @@ func checkMaintenance(ctx context.Context, k *kube, r *report) {
 
 // judge is result, but a run that holds the lock is a failure while CronJobs of
 // the release are suspended, or when the run is silent: health cannot see
-// whether that run still lives, and without it nothing starts them again.
+// whether that run still lives, and without it nothing starts them again. The
+// status that the run itself prints does not fail for this.
 func (s maintenanceState) judge(ctx context.Context, k *kube) checkResult {
 	result := s.result(k)
-	if !s.running() {
+	if !s.running() || ctx.Value(runKey{}) == s.Lease.Spec.HolderIdentity {
 		return result
 	}
 	if s.Lease.silent(time.Now()) {

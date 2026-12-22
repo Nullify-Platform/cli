@@ -131,8 +131,10 @@ func testKube() *kube {
 }
 
 const (
-	kubectlProd = "kubectl --context prod --namespace nullify "
-	getLease    = kubectlProd + "get lease nullify-maintenance --ignore-not-found -o json"
+	kubectlProd  = "kubectl --context prod --namespace nullify "
+	getLease     = kubectlProd + "get lease nullify-maintenance --ignore-not-found -o json"
+	getJournal   = kubectlProd + "get configmap nullify-maintenance --ignore-not-found -o json"
+	getToolboxes = kubectlProd + "get pods --selector app.kubernetes.io/instance=nullify,app.kubernetes.io/component=toolbox -o json"
 )
 
 func TestAcquireLease(t *testing.T) {
@@ -149,33 +151,33 @@ func TestAcquireLease(t *testing.T) {
 			wantCalls: []string{getLease, kubectlProd + "create " + maintenanceFieldManager + " --filename -"}},
 		{name: "a lock that another operator created first is refused",
 			responses: []response{{match: "kubectl*create*", exit: 1, stderr: `leases "nullify-maintenance" already exists`}},
-			wantCalls: []string{getLease, kubectlProd + "create " + maintenanceFieldManager + " --filename -"},
+			wantCalls: []string{getLease, kubectlProd + "create " + maintenanceFieldManager + " --filename -", getLease},
 			wantErr:   ErrMaintenanceLocked},
 		{name: "a valid lock of another operator is refused without a write",
 			responses: []response{{match: "kubectl*get lease*", out: leaseJSON(t, "other@laptop", now.Add(-time.Minute))}},
-			wantCalls: []string{getLease},
+			wantCalls: []string{getLease, getJournal},
 			wantErr:   ErrMaintenanceLocked},
 		{name: "an expired lock of another operator is taken over at its resourceVersion",
 			responses: []response{{match: "kubectl*get lease*", out: leaseJSON(t, "other@laptop", now.Add(-3*time.Hour))}},
-			wantCalls: []string{getLease, kubectlProd + "replace " + maintenanceFieldManager + " --filename -"}},
+			wantCalls: []string{getLease, kubectlProd + "replace " + maintenanceFieldManager + " --filename -", getToolboxes}},
 		{name: "the lock of this operator is renewed",
 			responses: []response{{match: "kubectl*get lease*", out: leaseJSON(t, holder, now.Add(-time.Hour))}},
 			wantCalls: []string{getLease, kubectlProd + "replace " + maintenanceFieldManager + " --filename -"}},
 		{name: "a valid lock of a run that ended is taken over",
 			responses: []response{{match: "kubectl*get lease*", out: leaseJSON(t, "other@laptop/run-0", now.Add(-time.Minute))}},
 			ended:     "other@laptop/run-0",
-			wantCalls: []string{getLease, kubectlProd + "replace " + maintenanceFieldManager + " --filename -"}},
+			wantCalls: []string{getLease, kubectlProd + "replace " + maintenanceFieldManager + " --filename -", getToolboxes}},
 		{name: "a valid lock of the same operator in another run is refused",
 			responses: []response{{match: "kubectl*get lease*", out: leaseJSON(t, "me@host/run-0", now.Add(-time.Minute))}},
 			ended:     "me@host/run-9",
-			wantCalls: []string{getLease},
+			wantCalls: []string{getLease, getJournal},
 			wantErr:   ErrMaintenanceLocked},
 		{name: "a takeover that loses the race is refused",
 			responses: []response{
 				{match: "kubectl*get lease*", out: leaseJSON(t, "other@laptop", now.Add(-3*time.Hour))},
 				{match: "kubectl*replace*", exit: 1, stderr: "the object has been modified"},
 			},
-			wantCalls: []string{getLease, kubectlProd + "replace " + maintenanceFieldManager + " --filename -"},
+			wantCalls: []string{getLease, kubectlProd + "replace " + maintenanceFieldManager + " --filename -", getLease},
 			wantErr:   ErrMaintenanceLocked},
 	}
 	for _, tt := range tests {

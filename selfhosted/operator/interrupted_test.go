@@ -2,6 +2,7 @@ package operator
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -86,7 +87,7 @@ func (c *upgradeCluster) requireRuns(t *testing.T) {
 // maintenanceHealth returns the status of the maintenance row of health.
 func maintenanceHealth(t *testing.T) string {
 	t.Helper()
-	r := &report{}
+	r := &report{out: io.Discard}
 	checkMaintenance(t.Context(), testKube(), r)
 	return r.results[0].status
 }
@@ -482,6 +483,35 @@ func TestAKilledRunIsNotEndedByAStart(t *testing.T) {
 
 				require.NotContains(t, printed+fmt.Sprint(err), startAgain, command)
 			}
+		})
+	}
+}
+
+// TestHealthOfARunThatHoldsTheLock tells a run that renews its lock from one that
+// stopped to do so, while all CronJobs run.
+func TestHealthOfARunThatHoldsTheLock(t *testing.T) {
+	const holder = "other@laptop/run-0"
+	tests := []struct {
+		name    string
+		renewed time.Duration
+		want    string
+		command string
+	}{
+		{name: "renewed", renewed: 2 * leaseHeartbeat, want: statusWarn, command: "nullify selfhosted maintenance status"},
+		{name: "three renewals missed", renewed: 4 * leaseHeartbeat, want: statusFail, command: "nullify " + removeLock},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newUpgradeCluster(t, "", "")
+			c.set(t, "cronjobs", "active")
+			c.set(t, "journal", journalConfigMap(t, journal{Operation: operationUpgrade, Holder: holder, State: journalRunning}))
+			c.set(t, "lease", leaseJSON(t, holder, time.Now().Add(-tt.renewed)))
+
+			state, err := readMaintenanceState(t.Context(), testKube())
+
+			require.NoError(t, err)
+			require.Equal(t, tt.want, state.judge(t.Context(), testKube()).status)
+			require.Equal(t, tt.command, state.endCommand())
 		})
 	}
 }

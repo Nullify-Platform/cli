@@ -63,8 +63,8 @@ case "$call" in
   *" get pods "*"component=toolbox "*) printf '{"items":[%s]}' "$(<toolbox)"; exit ;;
   *" delete pod "*) : >toolbox; exit ;;
   *" get cronjobs "* | *" get cronjob "*) if [[ -s cronjobs ]]; then show "cronjobs.$(<cronjobs)"; exit; fi ;;
-  *" patch cronjob/nullify-retention "*'"suspend":true'*) echo suspended >cronjobs; event suspend; exit ;;
-  *" patch cronjob/nullify-retention "*) echo active >cronjobs; event resume; exit ;;
+  *" patch cronjob/nullify-tenant-retention "*'"suspend":true'*) echo suspended >cronjobs; event suspend; exit ;;
+  *" patch cronjob/nullify-tenant-retention "*) echo active >cronjobs; event resume; exit ;;
   *"pg-tool dump"*) event "backup $(<workloads)"; printf 'dump %s' "$events"; exit ;;
   *" -v databases="*) if [[ "$input" != *pg_stat_activity* ]]; then echo 0; fi; exit ;;
   *"--single-transaction"*) if [[ "$input" == 'dump '* ]]; then event "restore ${input#dump }"; exit; fi ;;
@@ -123,8 +123,8 @@ func newUpgradeCluster(t *testing.T, chart, recipient string, extra ...response)
 	c.set(t, "deployments.stopped", fmt.Sprintf(deployment, `,"annotations":{"`+replicasAnnotation+`":"2"}`, 0))
 	c.set(t, "workloads", "running")
 	c.set(t, "revision", "3")
-	c.set(t, "cronjobs.active", `{"items":[{"metadata":{"name":"nullify-retention"},"spec":{"suspend":false}}]}`)
-	c.set(t, "cronjobs.suspended", `{"items":[{"metadata":{"name":"nullify-retention","annotations":{"`+suspendAnnotation+`":"false"}},"spec":{"suspend":true}}]}`)
+	c.set(t, "cronjobs.active", `{"items":[{"metadata":{"name":"nullify-tenant-retention"},"spec":{"suspend":false}}]}`)
+	c.set(t, "cronjobs.suspended", `{"items":[{"metadata":{"name":"nullify-tenant-retention","annotations":{"`+suspendAnnotation+`":"false"}},"spec":{"suspend":true}}]}`)
 	c.set(t, "kill", "0")
 	c.set(t, "death", "error: the run was killed\n")
 	for _, name := range []string{"journal", "lease", "events", "broken", "rejected", "result", "cronjobs", "toolbox"} {
