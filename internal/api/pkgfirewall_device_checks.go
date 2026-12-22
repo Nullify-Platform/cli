@@ -5,8 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-
-	"github.com/nullify-platform/cli/internal/api/models"
+	"net/url"
 )
 
 // ReportPkgFirewallDeviceCheck sends POST /pkgfirewall/devices/checks with body as JSON and decodes the response into
@@ -19,7 +18,7 @@ func (c *Client) ReportPkgFirewallDeviceCheck(ctx context.Context, body, out any
 		return fmt.Errorf("marshal body: %w", err)
 	}
 
-	resp, err := c.do(ctx, "POST", c.scopedURL("/pkgfirewall/devices/checks", models.RequestScope{}), bytes.NewReader(data))
+	resp, err := c.do(ctx, "POST", c.defaultURL("/pkgfirewall/devices/checks"), bytes.NewReader(data))
 	if err != nil {
 		return err
 	}
@@ -28,4 +27,17 @@ func (c *Client) ReportPkgFirewallDeviceCheck(ctx context.Context, body, out any
 		return fmt.Errorf("decode response: %w", err)
 	}
 	return nil
+}
+
+// defaultURL is path on the API with the client's default parameters as its
+// query.
+func (c *Client) defaultURL(path string) string {
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if len(query) == 0 {
+		return c.BaseURL + path
+	}
+	return c.BaseURL + path + "?" + query.Encode()
 }
