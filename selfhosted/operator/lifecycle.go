@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"golang.org/x/term"
 	"io"
 	"maps"
 	"os"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"golang.org/x/mod/semver"
+	"golang.org/x/term"
 	"gopkg.in/yaml.v3"
 )
 

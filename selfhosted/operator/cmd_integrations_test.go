@@ -172,33 +172,33 @@ func TestWebhookRoute(t *testing.T) {
 	tests := []struct {
 		name        string
 		env         integrationEnv
-		o           integrationOptions
+		o           integrationRun
 		want        map[string]any
 		wantMissing []string
 		wantNotes   int
 		wantErr     error
 	}{
-		{name: "onprem with Traefik and no route flags names each flag", env: routeEnv("onprem", "ingress", "traefik", nil), o: integrationOptions{webhookHost: "hooks.example.com"},
+		{name: "onprem with Traefik and no route flags names each flag", env: routeEnv("onprem", "ingress", "traefik", nil), o: integrationRun{webhookHost: "hooks.example.com"},
 			want: map[string]any{"exposure.webhooks.host": "hooks.example.com", "ingress.allowFrom": traefikPeers},
 			wantMissing: []string{"--webhook-ingress-class <IngressClass of your internet-facing ingress controller> (platform onprem has no public class)",
 				"--webhook-allow-from <CIDRs of the internet-facing load balancer, or of the Pods of its controller>"}, wantNotes: 1},
 		{name: "onprem with Traefik and the route flags", env: routeEnv("onprem", "ingress", "traefik", nil),
-			o: integrationOptions{webhookHost: "hooks.example.com", webhookClass: "traefik-public", webhookAllowFrom: "203.0.113.0/24, 198.51.100.7/32", ingressPeerNamespace: "traefik-private"},
+			o: integrationRun{webhookHost: "hooks.example.com", webhookClass: "traefik-public", webhookAllowFrom: "203.0.113.0/24, 198.51.100.7/32", ingressPeerNamespace: "traefik-private"},
 			want: map[string]any{"exposure.webhooks.host": "hooks.example.com", "exposure.webhooks.className": "traefik-public", "exposure.webhooks.allowFrom": lbPeers,
 				"ingress.allowFrom": []any{map[string]any{"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": "traefik-private"}}}}}},
 		{name: "a release that has the class and the peers", env: routeEnv("onprem", "ingress", "traefik", map[string]any{"exposure": map[string]any{"webhooks": map[string]any{"className": "traefik-public", "allowFrom": lbPeers}}}),
-			o: integrationOptions{webhookHost: "hooks.example.com"}, want: map[string]any{"exposure.webhooks.host": "hooks.example.com", "ingress.allowFrom": traefikPeers}, wantNotes: 1},
-		{name: "a release with the public route off gets it again", env: publicOff, o: integrationOptions{webhookHost: "hooks.example.com"},
+			o: integrationRun{webhookHost: "hooks.example.com"}, want: map[string]any{"exposure.webhooks.host": "hooks.example.com", "ingress.allowFrom": traefikPeers}, wantNotes: 1},
+		{name: "a release with the public route off gets it again", env: publicOff, o: integrationRun{webhookHost: "hooks.example.com"},
 			want: map[string]any{"exposure.webhooks.host": "hooks.example.com", "exposure.webhooks.public": "auto"}, wantNotes: 1},
-		{name: "gke derives the class and the peers", env: routeEnv("gke", "ingress", "gce-internal", nil), o: integrationOptions{webhookHost: "hooks.example.com"},
+		{name: "gke derives the class and the peers", env: routeEnv("gke", "ingress", "gce-internal", nil), o: integrationRun{webhookHost: "hooks.example.com"},
 			want: map[string]any{"exposure.webhooks.host": "hooks.example.com"}},
-		{name: "eks needs the peers of the ALB", env: routeEnv("eks", "ingress", "alb", nil), o: integrationOptions{webhookHost: "hooks.example.com"},
+		{name: "eks needs the peers of the ALB", env: routeEnv("eks", "ingress", "alb", nil), o: integrationRun{webhookHost: "hooks.example.com"},
 			want: map[string]any{"exposure.webhooks.host": "hooks.example.com"}, wantMissing: []string{"--webhook-allow-from <CIDRs of the internet-facing load balancer, or of the Pods of its controller>"}},
-		{name: "gateway mode needs the internet-facing Gateway", env: routeEnv("onprem", "gateway", "", nil), o: integrationOptions{webhookHost: "hooks.example.com", webhookAllowFrom: "203.0.113.0/24"},
+		{name: "gateway mode needs the internet-facing Gateway", env: routeEnv("onprem", "gateway", "", nil), o: integrationRun{webhookHost: "hooks.example.com", webhookAllowFrom: "203.0.113.0/24"},
 			want:        map[string]any{"exposure.webhooks.host": "hooks.example.com", "exposure.webhooks.allowFrom": lbPeers[:1]},
 			wantMissing: []string{"--webhook-gateway-parent <namespace/name of the internet-facing Gateway>"}},
-		{name: "an address that is not a DNS name", env: routeEnv("gke", "ingress", "gce-internal", nil), o: integrationOptions{webhookHost: "https://hooks.example.com"}, want: map[string]any{}, wantErr: ErrInvalidOption},
-		{name: "every address of the internet", env: routeEnv("eks", "ingress", "alb", nil), o: integrationOptions{webhookHost: "hooks.example.com", webhookAllowFrom: "0.0.0.0/0"},
+		{name: "an address that is not a DNS name", env: routeEnv("gke", "ingress", "gce-internal", nil), o: integrationRun{webhookHost: "https://hooks.example.com"}, want: map[string]any{}, wantErr: ErrInvalidOption},
+		{name: "every address of the internet", env: routeEnv("eks", "ingress", "alb", nil), o: integrationRun{webhookHost: "hooks.example.com", webhookAllowFrom: "0.0.0.0/0"},
 			want: map[string]any{"exposure.webhooks.host": "hooks.example.com"}, wantErr: ErrInvalidOption},
 	}
 	for _, tt := range tests {
@@ -229,11 +229,13 @@ func TestAskIntegrationInputsWithoutATerminal(t *testing.T) {
 		{name: "file: and env: references", answers: map[string]string{"client-id": "123.456", "client-secret": "file:" + secretFile, "signing-secret": "env:TEST_SLACK_SIGNING"},
 			want: map[string][]byte{"client-secret": []byte("file-secret"), "signing-secret": []byte("signing-value")}},
 		{name: "a plain secret on the command line", answers: map[string]string{"client-id": "123.456", "client-secret": "secret-value", "signing-secret": "env:TEST_SLACK_SIGNING"},
-			wantErr: ErrInvalidOption},
+			want: map[string][]byte{}, wantErr: ErrInvalidOption},
 		{name: "a secret that the command got itself", answers: map[string]string{"client-id": "123.456", "signing-secret": "env:TEST_SLACK_SIGNING"},
 			known: map[string]string{"client-secret": "made"}, want: map[string][]byte{"client-secret": []byte("made"), "signing-secret": []byte("signing-value")}},
-		{name: "missing answers", answers: map[string]string{"client-id": "123.456"}, wantErr: ErrInvalidOption},
-		{name: "an env: reference to nothing", answers: map[string]string{"client-id": "123.456", "client-secret": "env:TEST_NOT_SET_ANYWHERE", "signing-secret": "env:TEST_SLACK_SIGNING"}, wantErr: ErrInvalidOption},
+		{name: "missing answers keep the ones that are given", answers: map[string]string{"client-id": "123.456", "signing-secret": "env:TEST_SLACK_SIGNING"},
+			want: map[string][]byte{"signing-secret": []byte("signing-value")}, wantErr: ErrPersonNeeded},
+		{name: "an env: reference to nothing", answers: map[string]string{"client-id": "123.456", "client-secret": "env:TEST_NOT_SET_ANYWHERE", "signing-secret": "env:TEST_SLACK_SIGNING"},
+			want: map[string][]byte{}, wantErr: ErrInvalidOption},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -242,7 +244,7 @@ func TestAskIntegrationInputsWithoutATerminal(t *testing.T) {
 				*o.answer(flag) = value
 			}
 
-			data, err := askIntegrationInputs(specNamed(integrationSpecs, "slack"), o, nil)
+			data, err := askIntegrationInputs(specNamed(integrationSpecs, "slack"), integrationPlan{}, o, nil)
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.want, data)
@@ -265,7 +267,7 @@ func TestCheckSecretFlags(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			o := &integrationOptions{oktaToken: tt.token}
+			o := &integrationOptions{tokens: oktaToken(tt.token)}
 			for flag, value := range tt.answers {
 				*o.answer(flag) = value
 			}
@@ -345,9 +347,9 @@ func TestOktaEnsureApp(t *testing.T) {
 			stderr := &bytes.Buffer{}
 			cmd := &cobra.Command{}
 			cmd.SetErr(stderr)
-			o := &integrationOptions{oktaToken: tt.token, clientID: tt.clientID, existing: tt.existing}
+			o := &integrationOptions{tokens: oktaToken(tt.token), clientID: tt.clientID, existing: tt.existing}
 
-			err := oktaEnsureApp(t.Context(), cmd, server.Client(), server.URL, "https://nullify.example.com/api", o)
+			err := oktaEnsureApp(t.Context(), cmd, server.Client(), server.URL, "https://nullify.example.com/api", o, oktaAccess{})
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.wantWrites, fake.writes)
@@ -367,7 +369,7 @@ func TestOktaCreatesTheNullifyApplication(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.SetErr(&bytes.Buffer{})
 
-	err := oktaEnsureApp(t.Context(), cmd, server.Client(), server.URL, "https://nullify.example.com/api", &integrationOptions{oktaToken: "env:TEST_OKTA_TOKEN"})
+	err := oktaEnsureApp(t.Context(), cmd, server.Client(), server.URL, "https://nullify.example.com/api", &integrationOptions{tokens: oktaToken("env:TEST_OKTA_TOKEN")}, oktaAccess{})
 
 	require.ErrorIs(t, err, nil)
 
@@ -381,15 +383,13 @@ func TestOktaStepsWithAToken(t *testing.T) {
 		wantSteps []string
 	}{
 		{name: "a release that signs in through Dex", mode: "dex", wantSteps: []string{dexReplaced(testIntegrationEnv("dex")),
-			"With --apply, this command creates the OIDC web application Nullify through the Okta Apps API with --okta-api-token, with the redirect URIs and the authorization code and refresh token grants, or reuses the application of that name.",
-			"In its Sign On tab, add a groups claim to the ID token with a filter that matches your Nullify groups."}},
+			"With --apply, this command creates the OIDC web application Nullify through the Okta Apps API with --okta-api-token, with the redirect URIs and the authorization code and refresh token grants, or reuses the application of that name. It assigns the groups of identity.roleMapping to the application and adds the groups claim to the authorization server."}},
 		{name: "a release on oidc", mode: "oidc", wantSteps: []string{
-			"With --apply, this command creates the OIDC web application Nullify through the Okta Apps API with --okta-api-token, with the redirect URIs and the authorization code and refresh token grants, or reuses the application of that name.",
-			"In its Sign On tab, add a groups claim to the ID token with a filter that matches your Nullify groups."}},
+			"With --apply, this command creates the OIDC web application Nullify through the Okta Apps API with --okta-api-token, with the redirect URIs and the authorization code and refresh token grants, or reuses the application of that name. It assigns the groups of identity.roleMapping to the application and adds the groups claim to the authorization server."}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			plan, err := oktaPlan(testIntegrationEnv(tt.mode), &integrationOptions{oktaOrg: "https://acme.okta.com", oktaToken: "env:OKTA_API_TOKEN"})
+			plan, err := oktaPlan(testIntegrationEnv(tt.mode), &integrationOptions{oktaOrg: "https://acme.okta.com", tokens: oktaToken("env:OKTA_API_TOKEN")})
 
 			require.ErrorIs(t, err, nil)
 			require.Equal(t, tt.wantSteps, plan.steps)
@@ -408,7 +408,7 @@ func TestTeamsOnAReleaseWithAzureDevOps(t *testing.T) {
 		name       string
 		env        integrationEnv
 		clientID   string
-		useAz      bool
+		teamsCLI   bool
 		wantShared string
 		wantTenant string
 		wantClient string
@@ -417,12 +417,12 @@ func TestTeamsOnAReleaseWithAzureDevOps(t *testing.T) {
 		{name: "the bot takes the application and the Secret of Azure DevOps", env: ado("nullify-azure-devops"), wantShared: "nullify-azure-devops", wantTenant: "tid", wantClient: "ado-client"},
 		{name: "Azure DevOps without a Secret", env: ado(""), wantTenant: "tid", wantClient: "ado-client"},
 		{name: "another client id", env: ado("nullify-azure-devops"), clientID: "other", wantTenant: "tid", wantClient: "other", wantErr: ErrInvalidOption},
-		{name: "--use-az would register a second application", env: ado("nullify-azure-devops"), useAz: true, wantErr: ErrInvalidOption},
+		{name: "the Teams CLI would register a second application", env: ado("nullify-azure-devops"), teamsCLI: true, wantErr: ErrInvalidOption},
 		{name: "no Azure DevOps", env: testIntegrationEnv("oidc")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			o := &integrationOptions{useAz: tt.useAz}
+			o := &integrationOptions{useTeamsCLI: tt.teamsCLI}
 			*o.answer("client-id") = tt.clientID
 
 			plan, err := teamsPlan(tt.env, o)
@@ -478,16 +478,16 @@ func TestAzEnsureApp(t *testing.T) {
 		wantErr   error
 	}{
 		{name: "no application makes one with a service principal and a secret", appName: "Nullify",
-			wantApp:   azApp{id: "app-new", secret: "new-secret"},
+			wantApp:   azApp{id: "app-new", principal: "sp-new", secret: "new-secret"},
 			wantCalls: []string{exact, create, fmt.Sprintf(spList, "app-new"), "az ad sp create --id app-new --query id --output tsv", fmt.Sprintf(reset, "app-new")}},
 		{name: "an application whose name only starts with the name is not used", appName: "Nullify", prefixed: "app-bot",
-			wantApp:   azApp{id: "app-new", secret: "new-secret"},
+			wantApp:   azApp{id: "app-new", principal: "sp-new", secret: "new-secret"},
 			wantCalls: []string{exact, create, fmt.Sprintf(spList, "app-new"), "az ad sp create --id app-new --query id --output tsv", fmt.Sprintf(reset, "app-new")}},
 		{name: "one application of the name gets the settings and a new secret", appName: "Nullify", found: "app-1", principal: "sp-1",
-			wantApp:   azApp{id: "app-1", secret: "new-secret", reused: true},
+			wantApp:   azApp{id: "app-1", principal: "sp-1", secret: "new-secret", reused: true},
 			wantCalls: []string{exact, update, fmt.Sprintf(spList, "app-1"), fmt.Sprintf(reset, "app-1")}},
 		{name: "the application of the release keeps the secret of the release", appName: "Nullify", found: "app-1", principal: "sp-1", clientID: "app-1", secret: "kept",
-			wantApp:   azApp{id: "app-1", secret: "kept", reused: true},
+			wantApp:   azApp{id: "app-1", principal: "sp-1", secret: "kept", reused: true},
 			wantCalls: []string{exact, update, fmt.Sprintf(spList, "app-1")}},
 		{name: "two applications of the name are refused", appName: "Nullify", found: "app-1\napp-2",
 			wantCalls: []string{exact}, wantErr: ErrInvalidOption},
@@ -520,11 +520,13 @@ func TestAzEnsureApp(t *testing.T) {
 func TestRotationText(t *testing.T) {
 	app := azApp{id: "app-1", expires: time.Date(2027, 12, 21, 0, 0, 0, 0, time.UTC)}
 
-	got := rotationText("nullify selfhosted sso create entra", "tid", app)
+	got := rotationText(&integrationOptions{app: "entra"}, app)
 
-	require.Equal(t, "The client secret of Entra application app-1 expires on 2027-12-21: sign-in through it stops then. Before that date, make a new secret and give it to the release:\n"+
-		"  NEW_SECRET=$(az ad app credential reset --id app-1 --append --display-name nullify --years 1 --query password --output tsv)\n"+
-		"  nullify selfhosted sso create entra --tenant-id tid --client-id app-1 --client-secret env:NEW_SECRET --apply", got)
+	require.Equal(t, "The client secret of Entra application app-1 expires on 2027-12-21, and the integration stops then. Before that date, run: nullify selfhosted integrations setup entra --rotate --entra-use-az --apply", got)
+}
+
+func oktaToken(input string) map[string]*string {
+	return map[string]*string{oktaTokenFlag: &input}
 }
 
 func TestSecretSnapshotRestorePatch(t *testing.T) {
@@ -726,7 +728,7 @@ func TestConfirmReplaceDex(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			o := &integrationOptions{apply: tt.apply, replaceDex: tt.replaceDex}
+			o := &integrationOptions{integrationRun: integrationRun{apply: tt.apply}, replaceDex: tt.replaceDex}
 
 			err := confirmReplaceDex(specNamed(ssoSpecs, "okta"), testIntegrationEnv(tt.mode), o, nil)
 
