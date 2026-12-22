@@ -664,7 +664,7 @@ func maintenanceCommand(s *settings) *cobra.Command {
 			"lock and the journal of the last upgrade, rollback or maintenance window. unlock --force removes the lock of an\n" +
 			"operation that no longer runs.",
 	}
-	switchCommand := func(use, short, preview string, run func(context.Context, *kube, string) error) *cobra.Command {
+	switchCommand := func(use, short, preview string, check func(context.Context, *kube) error, run func(context.Context, *kube, string) error) *cobra.Command {
 		var apply bool
 		c := &cobra.Command{
 			Use:   use,
@@ -677,6 +677,9 @@ func maintenanceCommand(s *settings) *cobra.Command {
 				}
 				return withResult(cmd, k, func() (any, error) {
 					if !apply {
+						if err := check(cmd.Context(), k); err != nil {
+							return nil, err
+						}
 						_, _ = fmt.Fprintf(k.stdout, "dry run: would %s of release %s. Add --apply\n", preview, k.release)
 					} else if err := run(cmd.Context(), k, s.timeoutValue()); err != nil {
 						return nil, err
@@ -692,6 +695,7 @@ func maintenanceCommand(s *settings) *cobra.Command {
 	var stopTemporal bool
 	on := switchCommand("on", "Stop the workloads of the release and take the maintenance lock",
 		"take the maintenance lock, stop the Deployments, suspend the CronJobs and delete the unfinished Jobs",
+		func(context.Context, *kube) error { return nil },
 		func(ctx context.Context, k *kube, timeout string) error {
 			return maintenanceOn(ctx, k, timeout, stopTemporal)
 		})
@@ -699,6 +703,10 @@ func maintenanceCommand(s *settings) *cobra.Command {
 	var offForce bool
 	off := switchCommand("off", "Start the workloads of the release and free the maintenance lock",
 		"start the stopped Deployments, resume the CronJobs and free the maintenance lock",
+		func(ctx context.Context, k *kube) error {
+			_, err := checkMaintenanceOff(ctx, k, offForce)
+			return err
+		},
 		func(ctx context.Context, k *kube, timeout string) error {
 			return maintenanceOff(ctx, k, timeout, offForce)
 		})

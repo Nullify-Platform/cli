@@ -224,6 +224,10 @@ func endQuiescedBackup(ctx context.Context, k *kube, j *journal, o backupOptions
 		timeout = cleanupTimeout(o.timeout)
 		j.Error = backupErr.Error()
 	}
+	if lost := checkHolder(ctx, k, j.Holder); errors.Is(lost, ErrLeaseLost) {
+		backupErr = errors.Join(backupErr, lost)
+	}
+
 	if !errors.Is(backupErr, ErrLeaseLost) {
 		held, stopLease := holdLease(ctx, k, j.Holder, operationBackup)
 		err := errors.Join(resumeWorkloads(held, k, timeout), stopLease())
@@ -246,7 +250,7 @@ func endQuiescedBackup(ctx context.Context, k *kube, j *journal, o backupOptions
 	}
 	j.record(stepResume, stepDone, "", time.Now())
 	if err := errors.Join(j.save(ctx, k, time.Now()), releaseLease(ctx, k, j.Holder)); err != nil {
-		return errors.Join(backupErr, fmt.Errorf("%w. The workloads of release %s run, but it keeps the maintenance lock: run %s", err, k.release, startAndUnlock))
+		return errors.Join(backupErr, fmt.Errorf("%w. The workloads of release %s run, but the maintenance lock can still say that the backup runs: run %s", err, k.release, startAndUnlock))
 	}
 	return backupErr
 }

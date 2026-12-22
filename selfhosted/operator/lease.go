@@ -152,7 +152,7 @@ func acquireLease(ctx context.Context, k *kube, holder, operation string, now ti
 	l.Spec.RenewTime = l.Spec.AcquireTime
 
 	if current == nil {
-		if err := writeLease(ctx, k, "create", l); err != nil {
+		if err := writeLease(ctx, k, "create", l); err != nil && checkHolder(ctx, k, holder) != nil {
 			return nil, fmt.Errorf("%w: %w", ErrMaintenanceLocked, err)
 		}
 		return l, nil
@@ -169,7 +169,7 @@ func acquireLease(ctx context.Context, k *kube, holder, operation string, now ti
 		return nil, lockedError(ctx, k, current)
 	}
 	l.Metadata.ResourceVersion = current.Metadata.ResourceVersion
-	if err := writeLease(ctx, k, "replace", l); err != nil {
+	if err := writeLease(ctx, k, "replace", l); err != nil && checkHolder(ctx, k, holder) != nil {
 		return nil, fmt.Errorf("%w: %w", ErrMaintenanceLocked, err)
 	}
 	return l, nil
@@ -201,8 +201,18 @@ func releaseLease(ctx context.Context, k *kube, holder string) error {
 	return deleteLease(ctx, k)
 }
 
+// freeLock deletes the Lease of a run that recorded its end in the journal.
+func freeLock(ctx context.Context, k *kube, holder string) error {
+	if err := releaseLease(ctx, k, holder); err != nil {
+		return fmt.Errorf("%w. This run ended, but the maintenance lock stays: free it with %s", err, startAndUnlock)
+	}
+	return nil
+}
+
 func deleteLease(ctx context.Context, k *kube) error {
-	if _, err := k.kubectlIn(ctx, "delete", "lease", maintenanceName(k.release), "--ignore-not-found"); err != nil {
+	if _, err := reconnect(ctx, func() ([]byte, error) {
+		return k.kubectlIn(ctx, "delete", "lease", maintenanceName(k.release), "--ignore-not-found")
+	}); err != nil {
 		return fmt.Errorf("delete Lease %s: %w", maintenanceName(k.release), err)
 	}
 	return nil

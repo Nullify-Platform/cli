@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -283,6 +284,56 @@ func (j *journal) save(ctx context.Context, k *kube, now time.Time) error {
 	return j.write(ctx, k, now)
 }
 
+// open writes the first journal of a run that has the Lease and changed nothing
+// yet. When that fails, it puts prior back, the journal from before the run,
+// and frees the Lease.
+func (j *journal) open(ctx context.Context, k *kube, prior *journal, now time.Time) error {
+	err := j.save(ctx, k, now)
+	if err == nil || errors.Is(err, ErrLeaseLost) {
+		return err
+	}
+	if prior == nil {
+		closed := *j
+		closed.State, closed.Error = journalAborted, err.Error()
+		prior = &closed
+	}
+	if undoErr := errors.Join(prior.write(ctx, k, now), releaseLease(ctx, k, j.Holder)); undoErr != nil {
+		return errors.Join(err, fmt.Errorf("%w. This run changed nothing, but the maintenance lock can say that it runs: when the cluster answers again, run %s", undoErr, endDeadRun(j.Operation)))
+	}
+	return fmt.Errorf("%w. This run changed nothing", err)
+}
+
+// fail records the end of a run that keeps the lock, and tells how to continue
+// with next. When the record fails, the lock still says that the run is in
+// progress, so the command that ends a dead run comes first.
+func (j *journal) fail(ctx context.Context, k *kube, now time.Time, runErr error, keeps, next string) error {
+	if err := j.save(ctx, k, now); err != nil {
+		return errors.Join(runErr, j.unrecorded(err, next))
+	}
+	return fmt.Errorf("%w; %s: %s", runErr, keeps, next)
+}
+
+// unrecorded is the error of a run whose end could not be recorded because of
+// err.
+func (j *journal) unrecorded(err error, next string) error {
+	if errors.Is(err, ErrLeaseLost) {
+		return err
+	}
+	return fmt.Errorf("record the end of this %s: %w. So the maintenance lock still says that it runs. When the cluster answers again, run %s first (its preview prints how to confirm it), then %s",
+		j.Operation, err, endDeadRun(j.Operation), next)
+}
+
+// complete records a run that finished, and frees its Lease.
+func (j *journal) complete(ctx context.Context, k *kube, now time.Time) error {
+	j.State = journalDone
+	if err := j.save(ctx, k, now); err != nil {
+		stopped := *j
+		stopped.State = journalFailed
+		return j.unrecorded(err, stopped.nextStep(k))
+	}
+	return freeLock(ctx, k, j.Holder)
+}
+
 // write writes the journal without a check of the Lease.
 func (j *journal) write(ctx context.Context, k *kube, now time.Time) error {
 	j.UpdatedAt = now.UTC()
@@ -300,7 +351,9 @@ func (j *journal) write(ctx context.Context, k *kube, now time.Time) error {
 		return fmt.Errorf("encode ConfigMap %s: %w", maintenanceName(k.release), err)
 	}
 	args := k.kubectlArgs([]string{"--namespace", k.namespace, "apply", maintenanceFieldManager, "--filename", "-"})
-	if _, err := capture(ctx, bytes.NewReader(manifest), "kubectl apply", "kubectl", args...); err != nil {
+	if _, err := reconnect(ctx, func() ([]byte, error) {
+		return capture(ctx, bytes.NewReader(manifest), "kubectl apply", "kubectl", args...)
+	}); err != nil {
 		return fmt.Errorf("write the maintenance journal %s: %w", maintenanceName(k.release), err)
 	}
 	return nil

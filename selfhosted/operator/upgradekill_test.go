@@ -20,12 +20,13 @@ import (
 // clusterTool stands in for helm and kubectl of a cluster that keeps its state:
 // the journal, the Lease, one Deployment, the helm revision and the database. It
 // logs each change to the file events. After event number $(cat kill), the run
-// that uses the cluster is dead: each later call fails and changes nothing. A
-// call that the state does not answer goes to the responses of fakeTools.
+// that uses the cluster is dead: each later call fails with the text of the file
+// death and changes nothing. With an empty death, only the call of that event
+// fails. A call that the state does not answer goes to the responses of fakeTools.
 const clusterTool = `#!/usr/bin/env bash
 cd "$FAKE_DIR" || exit 1
 call="${0##*/} $*"
-if [[ -e dead ]]; then echo 'error: the run was killed' >&2; exit 1; fi
+if [[ -e dead ]]; then cat dead >&2; exit 1; fi
 printf '%s\n' "$call" >>calls.log
 IFS= read -r -d '' input
 if [[ -n "$input" ]]; then printf '%s\n---\n' "$input" >>stdin.all; fi
@@ -33,7 +34,7 @@ event() {
   printf '%s\n' "$*" >>events
   events=0
   while read -r _; do events=$((events + 1)); done <events
-  if (( events == $(<kill) )); then : >dead; exit 1; fi
+  if (( events == $(<kill) )); then if [[ -s death ]]; then cp death dead; cat death >&2; else echo 'error: the answer was lost' >&2; fi; exit 1; fi
 }
 show() { printf '%s' "$(<"$1")"; }
 refuse() { echo "error: $1" >&2; exit 1; }
@@ -57,6 +58,9 @@ case "$call" in
   *" patch deployment/nullify-api "*'"replicas":0'*) echo stopped >workloads; event stop; exit ;;
   *" patch deployment/nullify-api "*) echo running >workloads; event start; exit ;;
   *" rollout status "*) event wait; exit ;;
+  *" get cronjobs "*) if [[ -s cronjobs ]]; then show "cronjobs.$(<cronjobs)"; exit; fi ;;
+  *" patch cronjob/nullify-retention "*'"suspend":true'*) echo suspended >cronjobs; event suspend; exit ;;
+  *" patch cronjob/nullify-retention "*) echo active >cronjobs; event resume; exit ;;
   *"pg-tool dump"*) event "backup $(<workloads)"; printf 'dump %s' "$events"; exit ;;
   *"--single-transaction"*) if [[ "$input" == 'dump '* ]]; then event "restore ${input#dump }"; exit; fi ;;
   "helm "*" status "*) printf '{"version":%s,"info":{"status":"deployed","last_deployed":"%s"}}' "$revision" "$revision"; exit ;;
@@ -114,8 +118,11 @@ func newUpgradeCluster(t *testing.T, chart, recipient string, extra ...response)
 	c.set(t, "deployments.stopped", fmt.Sprintf(deployment, `,"annotations":{"`+replicasAnnotation+`":"2"}`, 0))
 	c.set(t, "workloads", "running")
 	c.set(t, "revision", "3")
+	c.set(t, "cronjobs.active", `{"items":[{"metadata":{"name":"nullify-retention"},"spec":{"suspend":false}}]}`)
+	c.set(t, "cronjobs.suspended", `{"items":[{"metadata":{"name":"nullify-retention","annotations":{"`+suspendAnnotation+`":"false"}},"spec":{"suspend":true}}]}`)
 	c.set(t, "kill", "0")
-	for _, name := range []string{"journal", "lease", "events", "broken", "rejected", "result"} {
+	c.set(t, "death", "error: the run was killed\n")
+	for _, name := range []string{"journal", "lease", "events", "broken", "rejected", "result", "cronjobs"} {
 		c.set(t, name, "")
 	}
 	for _, tool := range []string{"helm", "kubectl"} {

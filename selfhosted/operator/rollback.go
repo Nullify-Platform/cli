@@ -181,7 +181,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 			}
 		}
 	}
-	if err := j.save(ctx, k, time.Now()); err != nil {
+	if err := j.open(ctx, k, prior, time.Now()); err != nil {
 		return err
 	}
 
@@ -198,31 +198,26 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		j.Error = err.Error()
 		if resumeErr := resumeWorkloads(cleanup, k, cleanupTimeout(o.timeout)); resumeErr != nil {
 			j.State = journalFailed
-			return errors.Join(err, fmt.Errorf("start the workloads again: %w. Release %s may be partly stopped and keeps the maintenance lock: run the rollback again, or nullify selfhosted maintenance off --apply --force", resumeErr, k.release),
+			return errors.Join(err, fmt.Errorf("start the workloads again: %w. Release %s may be partly stopped and keeps the maintenance lock: run %s, or the rollback again", resumeErr, k.release, startAndUnlock),
 				j.save(cleanup, k, time.Now()))
 		}
 		j.State = journalAborted
-		return errors.Join(fmt.Errorf("%w; nothing was restored and release %s runs as before", err, k.release), j.save(cleanup, k, time.Now()), releaseLease(cleanup, k, holder))
+		return errors.Join(fmt.Errorf("%w; nothing was restored and release %s runs as before", err, k.release), j.save(cleanup, k, time.Now()), freeLock(cleanup, k, holder))
 	case err != nil && j.failedStep() == stepQuiesce:
 		j.State, j.Error = journalFailed, err.Error()
 		if errors.Is(err, ErrInterrupted) {
 			j.State = journalInterrupted
 		}
-		return errors.Join(fmt.Errorf("%w; the rollback of release %s did not finish: %s. The workloads that this rollback stopped stay stopped and the release keeps the maintenance lock. "+
-			"Fix the cause, then continue the rollback with nullify selfhosted rollback --backup %s (the preview prints how to confirm it)", err, k.release, strings.Join(j.changes(), ", "), o.backupDir), j.save(cleanup, k, time.Now()))
+		return j.fail(cleanup, k, time.Now(), err, fmt.Sprintf("the rollback of release %s did not finish: %s. The workloads that this rollback stopped stay stopped and the release keeps the maintenance lock", k.release, strings.Join(j.changes(), ", ")),
+			fmt.Sprintf("fix the cause, then continue the rollback with nullify selfhosted rollback --backup %s (the preview prints how to confirm it)", o.backupDir))
 	case err != nil:
 		j.State, j.Error = journalFailed, err.Error()
 		if errors.Is(err, ErrInterrupted) {
 			j.State = journalInterrupted
 		}
-		again := "fix the cause and run the rollback again" + j.repeatNote()
-		return errors.Join(fmt.Errorf("%w; the release keeps the maintenance lock: %s", err, again), j.save(cleanup, k, time.Now()))
+		return j.fail(cleanup, k, time.Now(), err, "the release keeps the maintenance lock", "fix the cause and run nullify selfhosted rollback again"+j.repeatNote())
 	}
-	j.State = journalDone
-	if err := j.save(cleanup, k, time.Now()); err != nil {
-		return err
-	}
-	if err := releaseLease(cleanup, k, holder); err != nil {
+	if err := j.complete(cleanup, k, time.Now()); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(k.stdout, "release %s rolled back to revision %d with the data of %s\n", k.release, revision.Revision, o.backupDir)

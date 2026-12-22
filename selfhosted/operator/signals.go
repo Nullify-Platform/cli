@@ -26,9 +26,11 @@ type heldSignals struct {
 	stop    func()
 }
 
-// catchSignals starts to catch the signals of operation. stop ends it.
+// catchSignals starts to catch the signals of operation, whose calls survive a
+// short loss of the connection to the cluster. stop ends it.
 func catchSignals(ctx context.Context, stderr io.Writer, operation string) *heldSignals {
 	signals, stopNotify := notifySignals()
+	ctx = context.WithValue(ctx, reconnectKey{}, true)
 	run, cancelRun := context.WithCancelCause(ctx)
 	cleanup, cancelCleanup := context.WithCancelCause(context.WithoutCancel(ctx))
 	quit, done := make(chan struct{}), make(chan struct{})

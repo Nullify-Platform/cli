@@ -281,6 +281,13 @@ run no longer runs:
 | `upgrade`, `migrate up`, `uninstall` | `maintenance unlock --force` | Frees the lock. For an upgrade it prints the next command, `upgrade --resume --apply`. The workloads stay as they are. |
 
 A plain `backup` takes no lock and stops nothing, so there is nothing to end.
+The previews of `maintenance off` and `maintenance unlock` refuse and warn as
+`--apply` does.
+
+An operation that holds the lock tries again for up to 3 minutes when it cannot
+reach the cluster while it reads, waits, starts or stops workloads, or records
+its state. When the connection stays lost, its error names the command that ends
+its lock, then the one that continues it.
 
 `upgrade` and `config set` compare the size of each volume of PostgreSQL,
 MinIO, the git mirror, Loki, Prometheus and Tempo with the installed one,
