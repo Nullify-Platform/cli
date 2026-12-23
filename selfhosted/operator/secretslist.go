@@ -90,6 +90,10 @@ func listSecrets(ctx context.Context, k *kube) ([]SecretUse, error) {
 		}
 	}
 
+	values, _, err := installedValues(ctx, k)
+	if err != nil {
+		return nil, err
+	}
 	secrets := []SecretUse{}
 	for _, namespace := range sortedKeys(users) {
 		in := *k
@@ -100,7 +104,26 @@ func listSecrets(ctx context.Context, k *kube) ([]SecretUse, error) {
 		}
 		secrets = append(secrets, found...)
 	}
+	for i := range secrets {
+		secrets[i].EncryptionKeys = secrets[i].encryptionKeys(values.Advanced.Keys.ExistingSecret)
+	}
 	return secrets, nil
+}
+
+// encryptionKeys returns the keys that encrypt stored data. The Secret of
+// advanced.keys.existingSecret holds only wrapping keys, with names of the
+// operator.
+func (s SecretUse) encryptionKeys(wrappingKeys string) []string {
+	if s.Name == wrappingKeys {
+		return s.Keys
+	}
+	var keys []string
+	for _, key := range s.Keys {
+		if slices.Contains(encryptionKeys, key) {
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }
 
 // runningRevisions returns the newest revision of the release and, when that one
@@ -157,11 +180,6 @@ func namespaceSecrets(ctx context.Context, k *kube, users map[string]*secretUser
 			delete(users, secret.Name)
 		} else if fields[1] != k.release {
 			continue
-		}
-		for _, key := range secret.Keys {
-			if slices.Contains(encryptionKeys, key) {
-				secret.EncryptionKeys = append(secret.EncryptionKeys, key)
-			}
 		}
 		if created, err := time.Parse(time.RFC3339, fields[2]); err == nil {
 			secret.Created, secret.Changed = &created, &created

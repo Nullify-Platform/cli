@@ -61,6 +61,7 @@ spec: {template: {spec: {containers: [{env: [{name: KEY, valueFrom: {secretKeyRe
 func TestSecretsList(t *testing.T) {
 	calls := fakeTools(t, []response{
 		{match: "helm*list*", out: installed},
+		{match: "helm*get values*", out: `{"advanced":{"keys":{"existingSecret":"nullify-before"}}}`},
 		{match: "helm*history*", out: `[{"revision":1,"status":"superseded"},{"revision":2,"status":"deployed"},{"revision":3,"status":"failed"}]`},
 		{match: "helm*get manifest*--revision 3*", out: listedManifest},
 		{match: "helm*get manifest*--revision 2*", out: "kind: Deployment\nmetadata: {name: nullify-api}\nspec: {template: {spec: {imagePullSecrets: [{name: nullify-before}]}}}\n"},
@@ -78,7 +79,7 @@ func TestSecretsList(t *testing.T) {
 	require.Equal(t, []SecretUse{
 		{Namespace: "nullify", Name: "nullify-ai", Keys: []string{"anthropic-api-key", "fireworks-api-key"}, Created: &created, Changed: &rotated, UsedBy: []string{"Deployment/nullify-api", "Job/nullify-migrate"}},
 		{Namespace: "nullify", Name: "nullify-backup", Missing: true, UsedBy: pg},
-		{Namespace: "nullify", Name: "nullify-before", Keys: []string{"key"}, Created: &before, Changed: &before, UsedBy: api},
+		{Namespace: "nullify", Name: "nullify-before", Keys: []string{"key"}, EncryptionKeys: []string{"key"}, Created: &before, Changed: &before, UsedBy: api},
 		{Namespace: "nullify", Name: "nullify-ca", Missing: true, UsedBy: api},
 		{Namespace: "nullify", Name: "nullify-generated", Keys: []string{"install-id", "integrations-encryption-key", "job-token-key", "wrapping-key-k1"},
 			EncryptionKeys: []string{"integrations-encryption-key", "wrapping-key-k1"}, Created: &created, Changed: &created, UsedBy: api},
