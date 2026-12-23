@@ -365,6 +365,8 @@ type ImageRow struct {
 	Tag    string `json:"tag"`
 	// Signatures counts the signatures and attestations that a mirror copied.
 	Signatures int `json:"signatures,omitempty"`
+	// Unchecked is true when the registry did not show the copy to the mirror.
+	Unchecked bool `json:"unchecked,omitempty"`
 }
 
 // ImageList is the data of images list and images mirror.
@@ -540,7 +542,7 @@ func mirroredRows(rows []ImageRow, mirrored []offline.Mirrored) []ImageRow {
 	}
 	for i := range rows {
 		if m, ok := copies[rows[i].Path+":"+rows[i].Tag+"@"+rows[i].Digest]; ok {
-			rows[i].Digest, rows[i].Tag, rows[i].Signatures = m.Digest, m.Tag, m.Signatures
+			rows[i].Digest, rows[i].Tag, rows[i].Signatures, rows[i].Unchecked = m.Digest, m.Tag, m.Signatures, m.Unread
 		}
 	}
 	return rows
