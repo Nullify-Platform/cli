@@ -323,20 +323,15 @@ func checkDatabaseLayout(values *chartValues) error {
 	return nil
 }
 
-// runtimeServerFact tells what a backup of a release with a separate server of
-// the runtime tables does not hold.
-func runtimeServerFact(server string) string {
-	return fmt.Sprintf("the backup does not hold the runtime database on %s (postgresql.external.hosts.runtime). "+
-		"That database has the key rings of a key rotation (advanced.keys.rings): without them, nobody can read the credentials that they encrypt", server)
-}
-
 // runtimeServerNote tells what a backup, restore or rollback does not do for
 // the database of the runtime tables on server. The dumps leave it out, so a
 // restore does not replay its queues and sessions, and never puts older key
 // rings over the live ones.
 func runtimeServerNote(server string) string {
-	return runtimeServerFact(server) + ". A restore or rollback keeps its key rings, queues and sessions and the schema of the newest migrations, which the earlier release must read. " +
-		"Load a copy of that database only when that server is lost, never in a normal rollback: older key rings cannot read newer credentials"
+	return fmt.Sprintf("the backup does not hold the runtime database on %s (postgresql.external.hosts.runtime). "+
+		"That database has the key rings of a key rotation (advanced.keys.rings): without them, nobody can read the credentials that they encrypt. "+
+		"A restore or rollback keeps its key rings, queues and sessions and the schema of the newest migrations, which the earlier release must read. "+
+		"Load a copy of that database only when that server is lost, never in a normal rollback: older key rings cannot read newer credentials", server)
 }
 
 // runtimeRestoreNote is runtimeServerNote for a restore. A release that is not
