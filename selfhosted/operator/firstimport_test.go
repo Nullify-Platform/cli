@@ -2,6 +2,8 @@ package operator
 
 import (
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +50,69 @@ func TestFirstImportResult(t *testing.T) {
 			require.Equal(t, tt.status, got.status)
 			require.Contains(t, got.detail, tt.detail)
 			require.Equal(t, tt.needsAction, got.needsAction)
+		})
+	}
+}
+
+func TestFailedImportCause(t *testing.T) {
+	const heartbeat = `{\"level\":\"info\",\"msg\":\"vendor collection is running\"}`
+	for _, tt := range []struct {
+		name       string
+		terminated string
+		want       string
+	}{
+		{name: "an error line", terminated: `{"exitCode":1,"message":"{\"level\":\"error\",\"msg\":\"collect\",\"error\":\"429 from the vendor\"}\n` + heartbeat + `"}`,
+			want: "redhat ended with exit code 1: collect: 429 from the vendor"},
+		{name: "a heartbeat is not a cause", terminated: `{"exitCode":1,"message":"` + heartbeat + `"}`,
+			want: "redhat ended with exit code 1; its log ends without an error"},
+		{name: "out of memory", terminated: `{"exitCode":137,"reason":"OOMKilled","message":"` + heartbeat + `"}`,
+			want: "redhat ended with exit code 137 (out of memory: it went over its memory limit); its log ends without an error"},
+		{name: "killed", terminated: `{"exitCode":137,"reason":"Error"}`,
+			want: "redhat ended with exit code 137 (killed from outside: the node, an eviction or a deleted Pod stopped it); its log ends without an error"},
+		{name: "deleted", terminated: `{"exitCode":143,"reason":"Error","message":"` + heartbeat + `"}`,
+			want: "redhat ended with exit code 143 (stopped from outside: its Job or Pod was deleted, or its node drained); its log ends without an error"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pods := decodeJSON[podList](t, podsJSON(`{"metadata":{"name":"import-3-x","creationTimestamp":"2026-12-16T03:00:00Z","labels":{"job-name":"import-3"}},
+				"status":{"phase":"Failed","containerStatuses":[{"name":"redhat","state":{"terminated":`+tt.terminated+`}}]}}`))
+
+			require.Equal(t, tt.want, failedContainer(pods, "import-3"))
+		})
+	}
+}
+
+func TestMaintenanceModeProtectsARunningFirstImport(t *testing.T) {
+	importing := response{match: "kubectl*get pods*", out: podsJSON(firstImportPod)}
+	upgradeWith := func(o upgradeOptions) func(*testing.T, *kube) error {
+		o.release = releaseOptions{chart: chartSource{ref: chartArchive(t, nil)}, timeout: "1ms", skipPreflight: true}
+		o.yes, o.noBackup, o.confirmRelease, o.cliVersion = true, true, testConfirmation, "0.44.0"
+		return func(t *testing.T, k *kube) error {
+			return runUpgrade(t.Context(), k, strings.NewReader(""), o, nil)
+		}
+	}
+	window := func(stopImport bool) func(*testing.T, *kube) error {
+		return func(t *testing.T, k *kube) error { return maintenanceOn(t.Context(), k, "1ms", false, stopImport) }
+	}
+	for _, tt := range []struct {
+		name       string
+		run        func(*testing.T, *kube) error
+		wantErr    error
+		wantWrites require.BoolAssertionFunc
+	}{
+		{name: "upgrade refuses", run: upgradeWith(upgradeOptions{apply: true}), wantErr: ErrFirstImportRuns, wantWrites: require.False},
+		{name: "the upgrade preview says so", run: upgradeWith(upgradeOptions{}), wantErr: ErrFirstImportRuns, wantWrites: require.False},
+		{name: "upgrade stops it when told to", run: upgradeWith(upgradeOptions{apply: true, stopImport: true}), wantErr: ErrWritersRunning, wantWrites: require.True},
+		{name: "maintenance on refuses", run: window(false), wantErr: ErrFirstImportRuns, wantWrites: require.False},
+		{name: "maintenance on stops it when told to", run: window(true), wantErr: ErrWritersRunning, wantWrites: require.True},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			holder := runHolder(t, "me@host/run-1")
+			calls := fakeToolsWithInput(t, upgradeResponses(t, holder, importing))
+
+			err := tt.run(t, testKube())
+
+			require.ErrorIs(t, err, tt.wantErr)
+			tt.wantWrites(t, slices.ContainsFunc(loggedCalls(t, calls), regexp.MustCompile(` (patch|create|delete) `).MatchString))
 		})
 	}
 }

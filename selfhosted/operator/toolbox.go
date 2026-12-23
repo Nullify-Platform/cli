@@ -26,6 +26,9 @@ type toolbox struct {
 	// master is the PostgreSQL master user that the queries of the toolbox
 	// use, when the roles of the release do not exist yet.
 	master *postgresBootstrap
+
+	// template is the Pod template of the api Deployment.
+	template podTemplate
 }
 
 type podTemplate struct {
@@ -78,6 +81,7 @@ func startToolboxMode(ctx context.Context, k *kube, values *chartValues, mode to
 		return nil, err
 	}
 	t.tokenAuth = values.facts.ReadonlyPostgres.TokenAuth
+	t.template = deployment.Spec.Template
 	return t, nil
 }
 
@@ -87,11 +91,56 @@ const toolboxContainer = "toolbox"
 // noPriorityClass is the refusal of a Pod whose priority class does not exist.
 const noPriorityClass = "no PriorityClass with name"
 
+// runAnnotation names the run with the maintenance Lease that made a Pod.
+const runAnnotation = "nullify.io/maintenance-run"
+
+// deleteEndedToolboxes deletes the toolbox Pods of the runs that had the
+// maintenance Lease before holder. A run that was killed leaves its Pod for up
+// to 6 hours. A Pod of a command that takes no Lease stays, because that command
+// can still run. A failure is only a warning: the Pod ends by itself.
+func deleteEndedToolboxes(ctx context.Context, k *kube, holder string) {
+	var pods struct {
+		Items []struct {
+			Metadata objectMeta `json:"metadata"`
+		} `json:"items"`
+	}
+	if err := k.getJSON(ctx, &pods, "pods", "--selector", releaseSelector(k.release)+",app.kubernetes.io/component=toolbox"); err != nil {
+		_, _ = fmt.Fprintf(k.stderr, "WARNING: the toolbox Pods of ended runs are not deleted: %v\n", err)
+		return
+	}
+	var ended []string
+	for _, pod := range pods.Items {
+		if run := pod.Metadata.Annotations[runAnnotation]; run != "" && run != holder {
+			ended = append(ended, pod.Metadata.Name)
+		}
+	}
+	if len(ended) == 0 {
+		return
+	}
+
+	if _, err := k.kubectlIn(ctx, slices.Concat([]string{"delete", "pod"}, ended, []string{"--ignore-not-found", "--wait=false"})...); err != nil {
+		_, _ = fmt.Fprintf(k.stderr, "WARNING: delete the toolbox Pods of an ended run with %s: %v\n", k.kubectlHint("delete pod "+strings.Join(ended, " ")), err)
+		return
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: deleted the toolbox Pods that an ended run left: %s\n", strings.Join(ended, ", "))
+}
+
 // startPod creates the Pod of manifest and waits until it is ready. Before the
 // first install, and before an upgrade to a chart with a new class, the chart
-// has not made the priority class yet: the Pod then starts without it.
+// has not made the priority class yet: the Pod then starts without it. The Pod
+// of a run with the maintenance Lease names that run.
 func startPod(ctx context.Context, k *kube, manifest map[string]any) (*toolbox, error) {
-	pod := manifest["metadata"].(map[string]any)["name"].(string)
+	metadata := manifest["metadata"].(map[string]any)
+	pod := metadata["name"].(string)
+	if run, ok := ctx.Value(runKey{}).(string); ok {
+		annotations, _ := metadata["annotations"].(map[string]string)
+		annotations = maps.Clone(annotations)
+		if annotations == nil {
+			annotations = map[string]string{}
+		}
+		annotations[runAnnotation] = run
+		metadata["annotations"] = annotations
+	}
 	data, err := json.Marshal(manifest)
 	if err != nil {
 		return nil, fmt.Errorf("encode toolbox Pod: %w", err)
@@ -122,39 +171,55 @@ func startPod(ctx context.Context, k *kube, manifest map[string]any) (*toolbox, 
 // while a node autoscaler adds a node.
 var toolboxStartLimit = 5 * time.Minute
 
-// errPodBlocked is the reason that Kubernetes gives for a Pod that does not
-// start.
-var errPodBlocked = errors.New("the Pod cannot start")
-
-// podBlock is why a Pod does not start yet.
-type podBlock struct {
-	reason string
-	// lasting is true when only a person can end the block. A registry can
-	// answer again, and a node autoscaler can add a node.
-	lasting bool
-	// unschedulable is true when no node accepts the Pod yet.
-	unschedulable bool
-}
+// toolboxPullLimit is how much longer the Pod may take while a node pulls its
+// image and no pull failed: the first pull of a large image can be slow.
+var toolboxPullLimit = 10 * time.Minute
 
 // waitReady waits until the Pod is ready. It prints the reason when the Pod
 // does not start, and stops early when two reads, 15 seconds apart, find a
 // lasting one.
 func (t *toolbox) waitReady(ctx context.Context, deadline time.Time) error {
 	var previous podBlock
+	var refused time.Time
 	told := false
 	for {
 		_, err := t.k.kubectlIn(ctx, "wait", "--for=condition=Ready", "pod/"+t.pod, "--timeout=15s")
-		if err == nil || ctx.Err() != nil || !strings.Contains(err.Error(), "timed out waiting for the condition") {
+		if err != nil && ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		if err == nil || !strings.Contains(err.Error(), "timed out waiting for the condition") {
 			return err
 		}
 
 		block := t.startBlock(ctx)
-		late := time.Now().After(deadline)
+		now := time.Now()
+		late := now.After(deadline)
+		if block.pulling {
+			late = now.After(deadline.Add(toolboxPullLimit))
+		}
+		if block.pull == nil || block.pull.refusal == nil {
+			refused = time.Time{}
+		} else if refused.IsZero() {
+			refused = now
+		}
 		switch {
+		case !refused.IsZero() && (late || now.Sub(refused) >= block.pull.refusal.limit()):
+			cause := ErrImagePull
+			if block.pull.refusal.login {
+				cause = errPullLogin
+			}
+			return fmt.Errorf("%w: %w: %s", ErrPodBlocked, cause, block.reason)
+		case block.pull != nil && (late || block.lasting && previous.lasting):
+			return fmt.Errorf("%w: %w: %s", ErrPodBlocked, ErrImagePull, block.reason)
 		case block.reason != "" && (late || block.lasting && previous.lasting):
-			return fmt.Errorf("%w: %s", errPodBlocked, block.reason)
+			return fmt.Errorf("%w: %s", ErrPodBlocked, block.reason)
+		case late && block.pulling:
+			return fmt.Errorf("%w: a node still pulls the image. Try again: a node keeps the parts that it has", ErrPodBlocked)
 		case late:
 			return err
+		case block.pulling && now.After(deadline) && !told:
+			told = true
+			_, _ = fmt.Fprintf(t.k.stderr, "nullify selfhosted: toolbox Pod %s does not start yet: a node still pulls the image\n", t.pod)
 		case block.reason != "" && !told:
 			told = true
 			_, _ = fmt.Fprintf(t.k.stderr, "nullify selfhosted: toolbox Pod %s does not start yet: %s\n", t.pod, block.reason)
@@ -167,44 +232,23 @@ func (t *toolbox) waitReady(ctx context.Context, deadline time.Time) error {
 // Kubernetes gives none.
 func (t *toolbox) startBlock(ctx context.Context) podBlock {
 	var pods podList
-	if err := t.k.getJSON(ctx, &pods, "pods", "--field-selector", "metadata.name="+t.pod); err != nil {
+	if err := t.k.getJSON(ctx, &pods, "pods", "--field-selector", "metadata.name="+t.pod); err != nil || len(pods.Items) == 0 {
 		return podBlock{}
 	}
-	if stuck := findStuckPods(pods, time.Now(), ""); len(stuck) > 0 {
-		first := stuck[0]
-		return podBlock{
-			reason:        fmt.Sprintf("%s %s: %s (%s)", first.what, first.reason, truncate(cell(first.message), 240), first.fix),
-			lasting:       !slices.Contains([]string{"Unschedulable", "ErrImagePull", "ImagePullBackOff"}, first.reason),
-			unschedulable: first.reason == "Unschedulable",
+	block := blockOf(ctx, t.k, pods.Items[0])
+	if block.pull == nil {
+		return block
+	}
+	pull := block.pull
+	pull.refusal = refusalOf(pull.message)
+	if pull.refusal == nil {
+		if failure := pullFailure(ctx, t.k, t.pod); failure != "" {
+			pull.message, pull.refusal = cell(failure), refusalOf(failure)
+			block.reason += ": " + ending(pull.message, 200)
 		}
 	}
-	return t.mountBlock(ctx)
-}
-
-// mountBlock returns the Secret or ConfigMap that the Pod cannot mount because
-// it does not exist. The event stays after a later mount worked, so an event
-// of the image pull, which follows the mounts, cancels it.
-func (t *toolbox) mountBlock(ctx context.Context) podBlock {
-	var events struct {
-		Items []struct {
-			Reason  string `json:"reason"`
-			Message string `json:"message"`
-		} `json:"items"`
-	}
-	if err := t.k.getJSON(ctx, &events, "events", "--field-selector", "involvedObject.name="+t.pod); err != nil {
-		return podBlock{}
-	}
-
-	var block podBlock
-	for _, event := range events.Items {
-		switch event.Reason {
-		case "Pulling", "Pulled", "Created", "Started":
-			return podBlock{}
-		case "FailedMount":
-			if strings.Contains(event.Message, "not found") || strings.Contains(event.Message, "references non-existent") {
-				block = podBlock{reason: truncate(cell(event.Message), 240) + " (nullify selfhosted doctor lists every Secret and ConfigMap that the values name)", lasting: true}
-			}
-		}
+	if pull.refusal != nil {
+		block.reason = pull.what + ": " + ending(pull.message, 200) + ". Check " + pull.refusal.check
 	}
 	return block
 }
@@ -434,6 +478,43 @@ func (t *toolbox) output(ctx context.Context, command ...string) ([]byte, error)
 	return t.k.execOutput(ctx, t.pod, toolboxContainer, command...)
 }
 
+// firstQueryScript asks the database $1 for an answer after 3 seconds. A
+// NetworkPolicy can apply shortly after the Pod starts, and the answer to a
+// connection from before that can get lost. The connection stays open for this
+// time, so that a policy of the first seconds hits it and not the dump.
+const firstQueryScript = `exec psql -XAtq -v ON_ERROR_STOP=1 --command='SET statement_timeout = 0' --command='SELECT pg_sleep(3)' --dbname="$1"`
+
+// firstQueryAttempts is how often waitDatabase asks.
+const firstQueryAttempts = 5
+
+// firstQueryLimit bounds one attempt of waitDatabase. A serverless database can
+// need some seconds to start.
+var firstQueryLimit = 30 * time.Second
+
+// waitDatabase returns when database answers a query from the toolbox Pod.
+func (t *toolbox) waitDatabase(ctx context.Context, values *chartValues, database string) error {
+	command := append([]string{"exec", t.pod, "-c", toolboxContainer, "--"}, databaseScript(firstQueryScript, values, database)...)
+	for attempt := 1; ; attempt++ {
+		limited, cancel := context.WithTimeout(ctx, firstQueryLimit)
+		_, err := t.k.kubectlIn(limited, command...)
+		if err != nil && limited.Err() != nil && ctx.Err() == nil {
+			err = fmt.Errorf("%w: %w: no answer in %s", ErrConnectionLost, ErrTimeout, firstQueryLimit)
+		}
+		cancel()
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		if attempt == firstQueryAttempts {
+			return fmt.Errorf("database %s does not answer toolbox Pod %s, %d attempts failed, the last with: %w", database, t.pod, firstQueryAttempts, err)
+		}
+
+		_, _ = fmt.Fprintf(t.k.stderr, "nullify selfhosted: database %s does not answer toolbox Pod %s yet: %v; trying again (attempt %d of %d)\n", database, t.pod, err, attempt+1, firstQueryAttempts)
+		if err := sleep(ctx, dumpRetryDelay); err != nil {
+			return err
+		}
+	}
+}
+
 // dialAttempts is how often dial tries one address: a NetworkPolicy can apply
 // a few seconds after the Pod starts, and the Kubernetes API can drop a call.
 const dialAttempts = 2
@@ -466,7 +547,7 @@ func (t *toolbox) dial(ctx context.Context, host, port string) ([]byte, error) {
 // dialNotTested is the row of an address that dial could not test.
 func dialNotTested(check, address string, err error) checkResult {
 	return checkResult{check: check, status: statusWarn, detail: address + " is not tested: " + err.Error(),
-		fix: "make kubectl exec work in the release namespace (the Kubernetes API must answer, and your account needs create on pods/exec), then run the same command again"}
+		fix: "make exec into the Pods of the release namespace work (the Kubernetes API must answer, and your account needs create on pods/exec), then run the same command again"}
 }
 
 // execOutput runs a command in a container and returns its stdout. It stops

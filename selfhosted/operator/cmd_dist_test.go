@@ -12,7 +12,7 @@ func TestNoReleaseKeyErrorHint(t *testing.T) {
 	err := noReleaseKeyError(trust.ErrNoReleaseKeys, "")
 	require.ErrorIs(t, err, trust.ErrNoReleaseKeys)
 	require.ErrorContains(t, err, "accepts no self-hosted release")
-	require.ErrorContains(t, err, "nullify update")
+	require.ErrorContains(t, err, "Ask your Nullify contact when they open")
 	require.NotContains(t, err.Error(), "--chart", "the message names no way around the signature check")
 	require.NotContains(t, err.Error(), "release-key-file")
 

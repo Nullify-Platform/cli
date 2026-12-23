@@ -29,7 +29,7 @@ func status(ctx context.Context, k *kube) error {
 	}
 	if state, err := readMaintenanceState(ctx, k); err != nil {
 		r.fail(maintenanceCheck, err.Error())
-	} else if result := state.result(k); result.status != statusPass {
+	} else if result := state.judge(ctx, k); result.status != statusPass {
 		r.add(result)
 	}
 	warnBackfill(ctx, k, r)
@@ -66,8 +66,26 @@ func status(ctx context.Context, k *kube) error {
 // worker starts in the Job namespace.
 const jobsComponent = "jobs"
 
-// logs prints the logs of one chart component across its pods, or of the task
-// Jobs of the release for component "jobs". A component without pods is an
+// lastCronJobRun returns the name of the newest Job of the CronJob name that
+// still has a Pod, or nothing when the release has no such CronJob or Pod.
+func lastCronJobRun(ctx context.Context, k *kube, name string) (string, error) {
+	out, err := k.kubectlIn(ctx, "get", "pods", "--selector", releaseSelector(k.release)+",batch.kubernetes.io/job-name", "--sort-by=.metadata.creationTimestamp",
+		`--output=jsonpath={range .items[*]}{.metadata.labels.batch\.kubernetes\.io/job-name}{"\n"}{end}`)
+	if err != nil {
+		return "", err
+	}
+	last := ""
+	for _, job := range strings.Fields(string(out)) {
+		if i := strings.LastIndex(job, "-"); i > 0 && job[:i] == name {
+			last = job
+		}
+	}
+	return last, nil
+}
+
+// logs prints the logs of one chart component across its pods, of the last run
+// of a CronJob that the component names, or of the task Jobs of the release
+// for component "jobs". A component without pods is an
 // error that names the components that have pods.
 func logs(ctx context.Context, k *kube, component string, args []string) error {
 	if len(args) == 0 {
@@ -83,14 +101,21 @@ func logs(ctx context.Context, k *kube, component string, args []string) error {
 		return err
 	}
 	if len(strings.Fields(string(out))) == 0 {
-		return noComponentPods(ctx, k, component, namespace)
+		job, err := lastCronJobRun(ctx, k, component)
+		if err != nil {
+			return err
+		}
+		if job == "" {
+			return noComponentPods(ctx, k, component, namespace)
+		}
+		selector = "batch.kubernetes.io/job-name=" + job
 	}
 
-	flags := []string{"logs", "--namespace", namespace, "--selector", selector, "--prefix", "--max-log-requests=20"}
+	flags := []string{"logs", "--selector", selector, "--prefix", "--max-log-requests=20"}
 	if !slices.ContainsFunc(args, isContainerFlag) {
 		flags = append(flags, "--all-containers")
 	}
-	return stream(ctx, nil, k.stdout, k.stderr, "kubectl logs", "kubectl", k.kubectlArgs(append(flags, args...))...)
+	return k.in(namespace).kubectlStream(ctx, nil, k.stdout, append(flags, args...)...)
 }
 
 // isContainerFlag reports whether a kubectl logs flag selects one container,

@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/subtle"
 	"fmt"
+	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -210,6 +212,27 @@ func checkGitHubAppWithOptions(ctx context.Context, k *kube, values *chartValues
 	checkGitHubWebhookDeliveries(ctx, client, api, token, secretName, webhooksMode, r)
 }
 
+// warnGitHubWebhook warns when the GitHub App does not send its webhooks to the
+// address that a planned change of the webhook values gives: the release then
+// gets no event. A plan that cannot be read prints nothing: the checks of the
+// upgrade report it.
+func warnGitHubWebhook(ctx context.Context, k *kube, plan *helmPlan, out io.Writer) {
+	values, err := plan.values(k.release)
+	if err != nil || values.Webhooks == "relay" {
+		return
+	}
+
+	found := &report{out: io.Discard}
+	checkGitHubApp(ctx, k, values, found)
+	for _, result := range found.results {
+		if result.status == statusPass || !slices.Contains([]string{githubSecretCheck, githubAppCheck, githubWebhookCheck}, result.check) {
+			continue
+		}
+		_, _ = fmt.Fprintf(out, "Warning: %s: %s. With direct webhooks the release gets events only from a GitHub App that sends them to %s. Fix: %s.\n",
+			result.check, result.detail, expectedGitHubWebhookURL(values), firstNonEmpty(result.fix, "run nullify selfhosted doctor to check it"))
+	}
+}
+
 func dexGitHubConnectorKey(connectors []any, ghes bool) (keyName string, found bool) {
 	defaultKey := "GITHUB_CLIENT_SECRET"
 	if ghes {
@@ -314,54 +337,22 @@ func checkGitHubWebhookConfig(ctx context.Context, client *http.Client, api, tok
 	case err != nil:
 		r.warn(githubWebhookCheck, fmt.Sprintf("read webhook config from %s: %v", api, err))
 		return
-	case status == http.StatusNotFound:
-		fix := "enable the webhook in the GitHub App settings with key webhook-secret from Secret " + secretName
-		if wantURL != "" {
-			fix = "enable the webhook in the GitHub App settings with URL " + wantURL + " and key webhook-secret from Secret " + secretName
-		}
-		r.add(checkResult{check: githubWebhookCheck, status: statusFail, detail: "the GitHub App has no webhook configured", fix: fix})
-		return
-	case status != http.StatusOK:
+	case status != http.StatusOK && status != http.StatusNotFound:
 		r.warn(githubWebhookCheck, fmt.Sprintf("GET %s/app/hook/config answered HTTP %d", api, status))
 		return
 	}
 
-	var problems, fixes []string
-	if strings.TrimSpace(hook.URL) == "" {
-		problems = append(problems, "the GitHub App webhook URL is empty")
-		if wantURL != "" {
-			fixes = append(fixes, "set the Webhook URL to "+wantURL+" in the GitHub App settings")
-		} else {
-			fixes = append(fixes, "set an active Webhook URL in the GitHub App settings")
-		}
-	}
-	if strings.TrimSpace(hook.Secret) == "" {
-		problems = append(problems, "the GitHub App webhook has no secret configured")
-		fixes = append(fixes, "set the Webhook secret in the GitHub App settings to match key webhook-secret of Secret "+secretName)
-	}
-	if webhooksMode != "relay" && hook.URL != "" && wantURL != "" && !strings.EqualFold(strings.TrimRight(hook.URL, "/"), strings.TrimRight(wantURL, "/")) {
-		problems = append(problems, fmt.Sprintf("the App sends webhooks to %s, not %s", hook.URL, wantURL))
-		fixes = append(fixes, "set the Webhook URL of the App to "+wantURL+" (App settings, General, Webhook)")
-	}
-	if len(problems) > 0 {
-		r.add(checkResult{check: githubWebhookCheck, status: statusFail, detail: strings.Join(problems, "; "), fix: strings.Join(fixes, "; ")})
+	relay := webhooksMode == "relay"
+	faults := webhookFaults(hook, status, wantURL, secretName, relay, values.facts.GitHubRelayForwardsDelivered)
+	if len(faults) > 0 {
+		r.add(webhookResult(githubWebhookCheck, faults))
 		return
 	}
-
-	if webhooksMode == "relay" {
-		r.pass(githubWebhookCheck, fmt.Sprintf("webhook active (%s) with secret configured (relay mode)", hook.URL))
-		return
+	detail := fmt.Sprintf("the App webhook has URL %s, JSON content and a secret", shownURL(hook.URL))
+	if relay {
+		detail += "; " + githubActiveNote
 	}
-	if hook.ContentType != "" && !strings.EqualFold(hook.ContentType, "json") {
-		r.add(checkResult{
-			check:  githubWebhookCheck,
-			status: statusWarn,
-			detail: fmt.Sprintf("webhook URL %s has secret configured, but content_type is %q instead of json", hook.URL, hook.ContentType),
-			fix:    "set Content type to application/json in the GitHub App webhook settings",
-		})
-		return
-	}
-	r.pass(githubWebhookCheck, fmt.Sprintf("webhook sends JSON to %s with secret configured", hook.URL))
+	r.pass(githubWebhookCheck, detail)
 }
 
 func checkGitHubInstallations(ctx context.Context, client *http.Client, api, baseURL, token, appID, appSlug, ownerID, installationID string, reqPerms map[string]string, appHasPerms, skipInstallRequired bool, r *report) {
@@ -501,6 +492,10 @@ func checkGitHubWebhookDeliveries(ctx context.Context, client *http.Client, api,
 		return
 	}
 
+	if webhooksMode == "relay" {
+		r.add(relayDeliveriesResult(deliveries))
+		return
+	}
 	if len(deliveries) == 0 {
 		r.pass(githubDeliveriesCheck, "no deliveries recorded yet")
 		return
@@ -509,10 +504,6 @@ func checkGitHubWebhookDeliveries(ctx context.Context, client *http.Client, api,
 	latest := deliveries[0]
 	code := latest.StatusCode
 	event := firstNonEmpty(latest.Event, "webhook")
-	if webhooksMode == "relay" && (code == 0 || code >= 400) {
-		r.pass(githubDeliveriesCheck, fmt.Sprintf("relay mode: direct delivery returned %s (HTTP %d); the relay poller replays events from the GitHub API", firstNonEmpty(latest.Status, "non-2xx"), code))
-		return
-	}
 	switch {
 	case code >= 200 && code < 300:
 		r.pass(githubDeliveriesCheck, fmt.Sprintf("latest delivery (%s) succeeded with HTTP %d", event, code))

@@ -83,8 +83,9 @@ type chartValues struct {
 		AllowPublicApp bool `json:"allowPublicApp"`
 		Webhooks       struct {
 			// Public is auto, true or false.
-			Public any    `json:"public"`
-			Host   string `json:"host"`
+			Public    any    `json:"public"`
+			Host      string `json:"host"`
+			ClassName string `json:"className"`
 		} `json:"webhooks"`
 	} `json:"exposure"`
 	TLS struct {
@@ -93,10 +94,11 @@ type chartValues struct {
 		SecretName        string `json:"secretName"`
 	} `json:"tls"`
 	Ingress struct {
-		Mode      string            `json:"mode"`
-		ClassName string            `json:"className"`
-		Hosts     map[string]string `json:"hosts"`
-		AllowFrom []any             `json:"allowFrom"`
+		Mode        string            `json:"mode"`
+		ClassName   string            `json:"className"`
+		Hosts       map[string]string `json:"hosts"`
+		AllowFrom   []any             `json:"allowFrom"`
+		Annotations map[string]string `json:"annotations"`
 	} `json:"ingress"`
 	Identity struct {
 		Mode               string   `json:"mode"`
@@ -343,6 +345,7 @@ type advancedValues struct {
 			PkgfirewallGateway string            `json:"pkgfirewallGateway"`
 			Workloads          map[string]string `json:"workloads"`
 			RuntimeParamWriter string            `json:"runtimeParamWriter"`
+			Dex                string            `json:"dex"`
 		} `json:"roles"`
 	} `json:"postgresql"`
 	EnvSecrets []string `json:"envSecrets"`
@@ -514,8 +517,11 @@ func installedValues(ctx context.Context, k *kube) (*chartValues, map[string]any
 // chartFacts is what the chart derives from its values: facts.json of the
 // ConfigMap <release>-operator (templates/operator.yaml).
 type chartFacts struct {
-	Products []string `json:"products"`
-	Version  string   `json:"version"`
+	// GitHubRelayForwardsDelivered is true when relay of the release also reads
+	// the deliveries that another server accepted.
+	GitHubRelayForwardsDelivered bool     `json:"githubRelayForwardsDelivered"`
+	Products                     []string `json:"products"`
+	Version                      string   `json:"version"`
 	// TerraformModules maps each platform to the revision of its Terraform module in this release.
 	TerraformModules map[string]string `json:"terraformModules"`
 	// TerraformModuleNeeded names the module to apply before the release works.
@@ -533,8 +539,11 @@ type chartFacts struct {
 	SchemaRunnerImage      string            `json:"schemaRunnerImage"`
 	SchemaRunnerPullPolicy string            `json:"schemaRunnerPullPolicy"`
 	Databases              []string          `json:"databases"`
-	PostgresPasswords      struct {
-		Items map[string]string `json:"items"`
+	// PostgresPasswords names the Secret with the password of each role that
+	// signs in with one, and maps its keys to the roles.
+	PostgresPasswords struct {
+		Secret string            `json:"secret"`
+		Items  map[string]string `json:"items"`
 	} `json:"postgresPasswords"`
 	Blob struct {
 		Endpoint  string            `json:"endpoint"`
@@ -627,15 +636,6 @@ func (v *chartValues) UsesInClusterPostgres() bool {
 // server with AWS RDS IAM authentication.
 func (v *chartValues) UsesRDSIAM() bool {
 	return v.UsesExternalPostgres() && v.PostgreSQL.External.Auth == "rdsIam"
-}
-
-// NeedsPersistentVolumes reports whether any in-cluster dependency of the
-// release requires a PersistentVolume.
-func (v *chartValues) NeedsPersistentVolumes() bool {
-	if v == nil {
-		return false
-	}
-	return !v.UsesExternalPostgres() || v.objectStoreInternal() || v.Observability.Mode == "bundled"
 }
 
 func (v *chartValues) bundledPostgresTLS() bool {

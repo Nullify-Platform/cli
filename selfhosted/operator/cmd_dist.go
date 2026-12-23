@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -149,7 +150,7 @@ func noReleaseKeyError(err error, chart string) error {
 	if chart != "" {
 		return fmt.Errorf("%w; this command reads the signed release index, and --chart does not replace it", err)
 	}
-	return fmt.Errorf("%w; run nullify update to get a newer CLI, and contact Nullify support if the newest CLI has no key", err)
+	return fmt.Errorf("%w. Self-hosted releases are not open yet when the newest CLI says this: a newer CLI, another flag or a retry does not help. Ask your Nullify contact when they open", err)
 }
 
 // releaseCache returns the release cache.
@@ -184,29 +185,62 @@ func (s *settings) licenseClaims() (LicenseBundle, LicenseClaims, error) {
 	return bundle, claims, nil
 }
 
-// distributionURL returns the address of the distribution service that gets
-// the licence credential: --dist-url or the profile's, else the address of the
-// region table for the licence region, else for the profile region. It never
-// takes an address from a licence field: the CLI does not verify the licence
-// signature, so a changed licence file must not send the credential to
-// another host.
+// distributionAddress is the address of the distribution service and what gave
+// it.
+type distributionAddress struct {
+	url    string
+	source string
+	// region reports an address of the region table.
+	region bool
+}
+
+func (a distributionAddress) String() string {
+	return a.url + " (from " + a.source + ")"
+}
+
+// tokenServiceValue is the chart value with the address from which the release
+// itself gets its registry logins.
+const tokenServiceValue = "advanced.images.pullCredentials.tokenServiceURL"
+
+// tokenServiceAddress is the form of tokenServiceValue that the chart accepts.
+var tokenServiceAddress = regexp.MustCompile(`^https://[^/@?#\s]+(/[^?#\s]*)?$`)
+
+// distributionURL is distributionFor without a release.
 func (s *settings) distributionURL(claims LicenseClaims) (string, error) {
-	explicit := s.g.distURL
-	if explicit == "" && s.g.hasProfile {
-		explicit = s.g.profile.DistURL
+	address, err := s.distributionFor(claims, nil)
+	return address.url, err
+}
+
+// distributionFor returns the address of the distribution service that gets
+// the licence credential: --dist-url, else the profile's, else the one that
+// the release of values uses, else the address of the region table for the
+// licence region or the profile region. values is nil without a release. It
+// never takes an address from a licence field: the CLI does not verify the
+// licence signature, so a changed licence file must not send the credential to
+// another host.
+func (s *settings) distributionFor(claims LicenseClaims, values *chartValues) (distributionAddress, error) {
+	if s.g.distURL != "" {
+		return distributionAddress{url: s.g.distURL, source: "--dist-url"}, nil
 	}
-	if explicit != "" {
-		return explicit, nil
+	if s.g.hasProfile && s.g.profile.DistURL != "" {
+		return distributionAddress{url: s.g.profile.DistURL, source: "the install profile"}, nil
+	}
+	if values != nil && values.Advanced.Images.PullCredentials.TokenServiceURL != "" {
+		url := values.Advanced.Images.PullCredentials.TokenServiceURL
+		if !tokenServiceAddress.MatchString(url) {
+			return distributionAddress{}, fmt.Errorf("%w: %s of the release is not an https address without a user, a query and a fragment; correct it, or give the address with --dist-url", ErrInvalidOption, tokenServiceValue)
+		}
+		return distributionAddress{url: url, source: tokenServiceValue + " of the release"}, nil
 	}
 	if name := claims.RegionValue(); name != "" {
 		if _, err := region.Parse(name); err != nil {
-			return "", fmt.Errorf("%w: %w", ErrLicenseInvalid, err)
+			return distributionAddress{}, fmt.Errorf("%w: %w", ErrLicenseInvalid, err)
 		}
 	}
 	if url := s.installProfileFor(claims).DistributionURL; url != "" {
-		return url, nil
+		return distributionAddress{url: url, source: "the region of the licence or of the install profile", region: true}, nil
 	}
-	return "", fmt.Errorf("%w: the licence names no region; pass --dist-url or set distURL in the install profile", ErrInvalidOption)
+	return distributionAddress{}, fmt.Errorf("%w: the licence names no region; pass --dist-url or set distURL in the install profile", ErrInvalidOption)
 }
 
 // channel returns the release channel of the licence. It refuses an
@@ -366,13 +400,15 @@ func (s *settings) channelForWith(ctx context.Context, bundle LicenseBundle, cla
 	return &release.Channel{Client: client, Cache: cache, Keys: keys, Now: s.now, Registry: s.distributionOptions().Registry}, nil
 }
 
-// distributionClient returns a client of the distribution service that
+// distributionClientWith returns a client of the distribution service that
 // authenticates with the credential of the licence bundle.
-func (s *settings) distributionClient(bundle LicenseBundle, claims LicenseClaims) (*release.Client, error) {
-	return s.distributionClientWith(bundle, claims, false)
+func (s *settings) distributionClientWith(bundle LicenseBundle, claims LicenseClaims, allowConnectedDownload bool) (*release.Client, error) {
+	return s.distributionClientFor(bundle, claims, nil, allowConnectedDownload)
 }
 
-func (s *settings) distributionClientWith(bundle LicenseBundle, claims LicenseClaims, allowConnectedDownload bool) (*release.Client, error) {
+// distributionClientFor is distributionClientWith for the release of values,
+// or without one when values is nil.
+func (s *settings) distributionClientFor(bundle LicenseBundle, claims LicenseClaims, values *chartValues, allowConnectedDownload bool) (*release.Client, error) {
 	p := s.installProfileFor(claims)
 	if allowConnectedDownload {
 		if !p.CanDownloadOfflineArtifacts() {
@@ -381,7 +417,7 @@ func (s *settings) distributionClientWith(bundle LicenseBundle, claims LicenseCl
 	} else if !p.CanCallDistribution() {
 		return nil, errAirgapped
 	}
-	address, err := s.distributionURL(claims)
+	address, err := s.distributionFor(claims, values)
 	if err != nil {
 		return nil, err
 	}
@@ -389,7 +425,7 @@ func (s *settings) distributionClientWith(bundle LicenseBundle, claims LicenseCl
 		return nil, fmt.Errorf("%w: %s has no credential. A renewal file has none: the credential of the first licence file of this installation stays valid, "+
 			"and license install keeps it in the licence Secret. Pass that first file", ErrLicenseInvalid, firstNonEmpty(s.g.license, "the licence"))
 	}
-	return release.NewClient(address, release.Credentials{License: bundle.License, Credential: bundle.Credential}, s.distributionOptions().HTTPClient)
+	return release.NewClient(address.url, release.Credentials{License: bundle.License, Credential: bundle.Credential}, s.distributionOptions().HTTPClient)
 }
 
 func (s *settings) distributionOptions() DistributionOptions {

@@ -45,6 +45,9 @@ type restoreOptions struct {
 	replaceInstallation string
 	// confirmRelease is --confirm-release.
 	confirmRelease string
+	// missing are the databases that the restore makes, because they do not
+	// exist.
+	missing []missingDatabase
 	// refreshPullSecrets writes a fresh registry login to the image pull
 	// Secrets of the release, whose saved copy has expired.
 	refreshPullSecrets func(context.Context, *kube, *chartValues) error
@@ -78,7 +81,7 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		if manifest, err = checkBackupFiles(k, o); err != nil {
 			return err
 		}
-		if secrets, err = decryptSecrets(ctx, filepath.Join(o.from, secretsFile), o.secretsKey); err != nil {
+		if secrets, _, err = openRestoreSecrets(ctx, k, o); err != nil {
 			return err
 		}
 		if secrets, err = keepNewerSecrets(ctx, k, secrets); err != nil {
@@ -145,9 +148,21 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 			_, _ = fmt.Fprintln(k.stderr, warning)
 		}
 	}
+	if installed && o.stamp == "" && !keepData && !values.facts.ReadonlyPostgres.TokenAuth {
+		checkCtx, stop := interruptible(ctx)
+		o.missing, err = missingDatabases(checkCtx, k, values, o.from)
+		stop()
+		if err != nil {
+			return err
+		}
+		if len(o.missing) > 0 {
+			question += fmt.Sprintf(" These databases do not exist, and the restore makes them: %s.", databaseNames(o.missing))
+		}
+	}
 	if err := confirmRestore(ctx, k, in, o, question); err != nil {
 		return err
 	}
+	existing := values.withoutDatabases(o.missing)
 	present, load, err := planRestore(ctx, k, values, o, manifest.Databases, secrets)
 	if err != nil {
 		return err
@@ -156,8 +171,8 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		return refuseUnfinished(ctx, k)
 	}
 	checkCtx, stopCheck := interruptible(ctx)
-	err = checkRestoreDatabases(checkCtx, k, values, o, installed, installArgs, secrets)
-	if err == nil && installed && o.stamp == "" && !keepData {
+	err = checkRestoreDatabases(checkCtx, k, existing, o, installed, installArgs, secrets)
+	if err == nil && installed && o.stamp == "" && !keepData && slices.Contains(existing.facts.Databases, values.Advanced.PostgreSQL.Databases.App) {
 		err = checkBackupTracksLicense(checkCtx, k, values, o.from, manifest.Databases)
 	}
 	stopCheck()
@@ -166,7 +181,7 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 	}
 	if installed && !values.temporalBundled() {
 		checkCtx, stop := interruptible(ctx)
-		err := checkTemporalStopped(checkCtx, k, values)
+		err := checkTemporalStopped(checkCtx, k, existing)
 		stop()
 		if err != nil {
 			return err
@@ -177,14 +192,14 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 	if err != nil {
 		return err
 	}
-	sig := catchSignals(ctx, k.stderr)
+	sig := catchSignals(ctx, k.stderr, operationRestore)
 	defer sig.stop()
 	cleanup := sig.cleanup
 	err = runHeld(sig, k, holder, operationRestore, func(ctx context.Context) error {
 		step := func(name string, run func() error) error { return runStep(cleanup, k, j, name, run) }
 		return restoreData(ctx, k, o, j, installed, installArgs, values, secrets, present, load, step)
 	})
-	return finishRestore(cleanup, k, holder, j, err)
+	return finishRestore(cleanup, k, j, err)
 }
 
 // planRepeat reports whether this restore continues an earlier run that
@@ -256,7 +271,7 @@ func startRestore(ctx context.Context, k *kube, o restoreOptions, keepData bool)
 	if prior.unfinished() {
 		j.SavedSecrets, j.LoadStarted = prior.SavedSecrets, prior.LoadStarted
 	}
-	if err := j.save(ctx, k, time.Now()); err != nil {
+	if err := j.open(ctx, k, prior, time.Now()); err != nil {
 		return "", nil, err
 	}
 	return holder, j, nil
@@ -264,7 +279,7 @@ func startRestore(ctx context.Context, k *kube, o restoreOptions, keepData bool)
 
 // finishRestore closes the journal of a restore. A restore that failed keeps
 // the Lease, so only a new restore or maintenance off --force continues.
-func finishRestore(ctx context.Context, k *kube, holder string, j *journal, err error) error {
+func finishRestore(ctx context.Context, k *kube, j *journal, err error) error {
 	switch {
 	case errors.Is(err, ErrLeaseLost):
 		return fmt.Errorf("%w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock", err)
@@ -276,12 +291,10 @@ func finishRestore(ctx context.Context, k *kube, holder string, j *journal, err 
 		if putBackErr := putBackSecrets(ctx, k, j); putBackErr != nil {
 			err = errors.Join(err, putBackErr)
 		}
-		return errors.Join(fmt.Errorf("%w; the release keeps the maintenance lock, and workloads can be stopped. Fix the cause and run the restore again%s. "+
-			"Or, to give up the restore and start the workloads on the data they now hold, run nullify selfhosted maintenance off --apply --force", err, j.repeatNote()),
-			j.save(ctx, k, time.Now()))
+		return j.fail(ctx, k, time.Now(), err, "the release keeps the maintenance lock, and workloads can be stopped",
+			"fix the cause and run nullify selfhosted restore again"+j.repeatNote(), j.giveUpHint())
 	}
-	j.State = journalDone
-	return errors.Join(j.save(ctx, k, time.Now()), releaseLease(ctx, k, holder))
+	return j.complete(ctx, k, time.Now())
 }
 
 // restoreData restores the Secrets, installs an absent release and replaces
@@ -318,11 +331,12 @@ func restoreData(ctx context.Context, k *kube, o restoreOptions, j *journal, ins
 
 	loadData := load
 	load = func(ctx context.Context) error {
-		if len(j.SavedSecrets) > 0 {
-			j.LoadStarted = true
-			if err := j.save(ctx, k, time.Now()); err != nil {
-				return err
-			}
+		j.LoadStarted = true
+		if err := j.save(ctx, k, time.Now()); err != nil {
+			return err
+		}
+		if err := createDatabases(ctx, k, values, o.missing); err != nil {
+			return err
 		}
 		return loadData(ctx)
 	}
@@ -330,7 +344,51 @@ func restoreData(ctx context.Context, k *kube, o restoreOptions, j *journal, ins
 		return err
 	}
 	warnMissingLicense(ctx, k, values)
-	return status(ctx, k)
+	if err := status(ctx, k); err != nil {
+		return err
+	}
+	printRestoreSteps(ctx, k, o)
+	return nil
+}
+
+// printRestoreSteps prints what a restore leaves to the operator: the DNS
+// names, because a new install has a new load balancer, and the files of the
+// object store, which a backup directory does not hold.
+func printRestoreSteps(ctx context.Context, k *kube, o restoreOptions) {
+	var steps []string
+	if !o.rehearsal {
+		addresses := ingressAddresses(ctx, k)
+		hosts := slices.DeleteFunc(sortedKeys(addresses), func(host string) bool { return host == "" })
+		steps = dnsSteps(addresses, hosts, "if they point at another address")
+		waiting := slices.DeleteFunc(hosts, func(host string) bool { return addresses.of(host) != "" })
+		if len(waiting) > 0 {
+			steps = append(steps, fmt.Sprintf("Point the DNS names %s at their load balancer when it has an address: kubectl --namespace %s get ingress shows it.", strings.Join(waiting, ", "), k.namespace))
+		}
+		if len(steps) == 0 {
+			steps = append(steps, "Check that the DNS names of the release point at the load balancer of this cluster.")
+		}
+	}
+	if o.from != "" {
+		var saved backupBuckets
+		raw, err := os.ReadFile(filepath.Join(o.from, bucketsFile))
+		if err == nil {
+			err = json.Unmarshal(raw, &saved)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the names of the buckets are not known, because %s of the backup cannot be read: %v\n", bucketsFile, err)
+		}
+		buckets := slices.Compact(slices.Sorted(maps.Values(saved.Buckets)))
+		what := "The files of the object store were not restored"
+		if len(buckets) > 0 {
+			what = fmt.Sprintf("The files of %d buckets were not restored (%s)", len(buckets), strings.Join(buckets, ", "))
+		}
+		steps = append(steps, what+", because the backup does not hold them. If the object store of this release is new or empty, copy them there from your copy of the buckets with the tools of the object store.")
+	}
+
+	_, _ = fmt.Fprintln(k.stdout, "\nNext steps:")
+	for i, step := range steps {
+		_, _ = fmt.Fprintf(k.stdout, "  %d. %s\n", i+1, step)
+	}
 }
 
 // installForRestore installs the release of the backup with its saved values,
@@ -392,7 +450,8 @@ const otherInstallSteps = "Use a backup of this installation. If the databases h
 // changes nothing. It refuses a backup with another install id or another
 // encryption key: the keys of another installation cannot read the stored data.
 // The install id of the installed licence stands in for the one of the cluster
-// when the cluster lost it with its keys.
+// when the cluster lost it with its keys. In the Secret of an integration, an
+// empty key belongs to another app and unused keys were used, so both stay.
 func planMissingSecrets(ctx context.Context, k *kube, manifest backupManifest, secrets []savedSecret) (missingSecrets, error) {
 	plan := missingSecrets{added: map[string]map[string]string{}}
 	var other []string
@@ -411,8 +470,10 @@ func planMissingSecrets(ctx context.Context, k *kube, manifest backupManifest, s
 				backupID = value
 			}
 			identity := key == "install-id" || slices.Contains(encryptionKeys, key)
-			switch kept := current.Data[key]; {
+			kept, present := current.Data[key]
+			switch {
 			case !found || value == "":
+			case current.Data[integrationKey] != "" && (present || strings.HasPrefix(key, unusedKeyPrefix)):
 			case kept == "":
 				if plan.added[secret.Metadata.Name] == nil {
 					plan.added[secret.Metadata.Name] = map[string]string{}
@@ -651,11 +712,10 @@ func restoreStamp(ctx context.Context, k *kube, job string, manifest []byte, tim
 	if err := k.apply(ctx, manifest); err != nil {
 		return fmt.Errorf("start restore Job %s: %w", job, err)
 	}
-	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for restore Job %s\n", job)
 	err := waitJob(ctx, k, job, restoreJobLimit)
 	logsErr := k.kubectlStream(ctx, nil, k.stdout, "logs", "job/"+job, "--all-containers", "--prefix", "--tail=100")
 	if err != nil {
-		return errors.Join(err, logsErr)
+		return errors.Join(deleteBlockedJob(ctx, k, job, err), logsErr)
 	}
 	return nil
 }
@@ -688,22 +748,32 @@ func readBackup(dir string, secretsOnly bool) (backupManifest, error) {
 	return manifest, nil
 }
 
+// openRestoreSecrets decrypts the key Secrets of the backup of a restore. It
+// says which private key it uses when no flag names one, and returns its file.
+func openRestoreSecrets(ctx context.Context, k *kube, o restoreOptions) ([]savedSecret, string, error) {
+	secrets, key, err := openSecrets(ctx, o.from, o.secretsKey)
+	if errors.Is(err, errNoSavedKey) {
+		return nil, "", fmt.Errorf("%w: %w", ErrInvalidOption, err)
+	}
+	if err == nil && o.secretsKey == "" {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: using the private key %s, which opens the key Secrets of the backup\n", key)
+	}
+	return secrets, key, err
+}
+
 // decryptSecrets decrypts the export-secrets.sh file with the operator's
 // private key and returns its Secrets without their cluster-assigned fields.
 func decryptSecrets(ctx context.Context, path, key string) ([]savedSecret, error) {
-	if key == "" {
-		return nil, fmt.Errorf("%w: --secrets-key (the private key of the backup's --recipient) is required", ErrInvalidOption)
-	}
 	plain, err := capture(ctx, nil, "openssl cms -decrypt", "openssl", "cms", "-decrypt", "-binary", "-inform", "DER", "-inkey", key, "-in", path)
 	if err != nil {
-		return nil, fmt.Errorf("decrypt %s: %w", path, err)
+		return nil, fmt.Errorf("decrypt %s: %w: %w", path, errNotDecrypted, err)
 	}
 	var list struct {
 		Kind  string        `yaml:"kind"`
 		Items []savedSecret `yaml:"items"`
 	}
 	if err := yaml.Unmarshal(plain, &list); err != nil {
-		return nil, fmt.Errorf("%w: decode %s: %w", ErrInvalidBackup, path, err)
+		return nil, fmt.Errorf("%w: decode %s: %w: %w", ErrInvalidBackup, path, errNotDecrypted, err)
 	}
 	if list.Kind == "Secret" {
 		var secret savedSecret
@@ -980,7 +1050,7 @@ func putBackSecrets(ctx context.Context, k *kube, j *journal) error {
 // Secrets and stopped while it loaded the databases: nobody knows then which
 // keys the data needs.
 func (j *journal) checkKeysFitData() error {
-	if j == nil || len(j.SavedSecrets) == 0 || !j.LoadStarted || j.stepDone(stepRestore) || !j.unfinished() {
+	if j == nil || len(j.SavedSecrets) == 0 || !j.halfRestored() || !j.unfinished() {
 		return nil
 	}
 	return fmt.Errorf("%w: the restore replaced key Secrets and stopped while it loaded the databases, so the workloads could fail to read the stored credentials. "+

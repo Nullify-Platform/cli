@@ -60,6 +60,7 @@ func (f *fakeCluster) newCommand() *cobra.Command {
 		leaf := child(parent, a.Command[len(a.Command)-1])
 		leaf.Flags().Bool("apply", false, "")
 		leaf.Flags().Bool("yes", false, "")
+		leaf.Flags().String("confirm-release", "", "")
 		for _, p := range a.Params {
 			switch {
 			case p.Flag == "":
@@ -265,7 +266,7 @@ func TestPlanTakesTheConfirmationOfThePreview(t *testing.T) {
 
 // applyOf returns the confirmed apply of plan.
 func applyOf(plan Plan) ApplyRequest {
-	return ApplyRequest{PlanID: plan.ID, Action: plan.Action, Args: plan.Args, Confirm: true}
+	return ApplyRequest{PlanID: plan.ID, Action: plan.Action, Args: plan.Args, Confirm: true, Release: plan.ConfirmRelease}
 }
 
 func upgradeArgs(version string) Args {
@@ -351,6 +352,47 @@ func TestApplyRefusals(t *testing.T) {
 			require.NotContains(t, f.calls, "maintenance_on apply=true yes=true args=[]")
 		})
 	}
+}
+
+// TestApplyNeedsTheReleaseNameForAChangeThatCannotBeUndone checks that the
+// caller gives the value of the preview: confirm alone does not run a rollback.
+func TestApplyNeedsTheReleaseNameForAChangeThatCannotBeUndone(t *testing.T) {
+	for _, tt := range []struct {
+		name, release string
+		wantErr       error
+	}{
+		{name: "no value", wantErr: ErrReleaseNotConfirmed},
+		{name: "the release name alone", release: "nullify", wantErr: ErrReleaseNotConfirmed},
+		{name: "the value of the preview", release: "nullify/nullify@3f2a9c1b"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeCluster{revision: 1}
+			r := newTestRunner(f.newCommand)
+			plan, err := r.Plan(context.Background(), "rollback", Args{"backup": t.TempDir()})
+			require.ErrorIs(t, err, nil)
+			require.True(t, plan.NeedsConfirmRelease)
+
+			_, err = r.Apply(context.Background(), ApplyRequest{PlanID: plan.ID, Action: plan.Action, Args: plan.Args, Confirm: true, Release: tt.release})
+
+			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+}
+
+func TestDrainWaitsForTheRunningChange(t *testing.T) {
+	f := &fakeCluster{revision: 1, block: make(chan struct{})}
+	r := newTestRunner(f.newCommand)
+	r.applyWait = time.Millisecond
+	plan, err := r.Plan(context.Background(), "upgrade", upgradeArgs("1.42.0"))
+	require.ErrorIs(t, err, nil)
+	out, err := r.Apply(context.Background(), applyOf(plan))
+	require.ErrorIs(t, err, nil)
+	require.True(t, out.Running)
+
+	time.AfterFunc(20*time.Millisecond, func() { close(f.block) })
+	r.Drain(context.Background())
+
+	require.Nil(t, r.running())
 }
 
 func TestPlanRefusals(t *testing.T) {

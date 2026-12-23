@@ -12,14 +12,14 @@ type EndpointsDeleteTicketSecretsSensitiveDataFindingOutput struct {
 }
 
 type EndpointsGetSecretsEventsOutput struct {
-	Events []ModelsSecretsEventInterface `json:"events,omitempty"`
+	Events []ModelsSecretsEventInterface `json:"events,omitzero"`
 	NextToken string `json:"nextToken"`
 	NumItems int `json:"numItems"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetSecretsFindingEventsOutput struct {
-	Events []ModelsSecretsEventInterface `json:"events,omitempty"`
+	Events []ModelsSecretsEventInterface `json:"events,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	NumItems int `json:"numItems"`
 	Version *string `json:"version,omitempty"`
@@ -37,19 +37,19 @@ type EndpointsGetSecretsFindingTriageOutput struct {
 }
 
 type EndpointsGetSecretsFindingUsersOutput struct {
-	Users []ModelsCandidate `json:"users,omitempty"`
+	Users []ModelsCandidate `json:"users,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetSecretsFindingsDetailedOutput struct {
-	Findings []ModelsSecretsCredentialsFinding `json:"findings,omitempty"`
+	Findings []ModelsSecretsCredentialsFinding `json:"findings,omitzero"`
 	NextToken string `json:"nextToken"`
 	NumItems int `json:"numItems"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetSecretsFindingsOutput struct {
-	Findings []ModelsSecretsCredentialsFindingPreview `json:"findings,omitempty"`
+	Findings []ModelsSecretsCredentialsFindingPreview `json:"findings,omitzero"`
 	NextToken string `json:"nextToken"`
 	NumItems int `json:"numItems"`
 	Version *string `json:"version,omitempty"`
@@ -67,12 +67,12 @@ type EndpointsGetSecretsSensitiveDataFindingTriageOutput struct {
 }
 
 type EndpointsGetSecretsSensitiveDataFindingUsersOutput struct {
-	Users []ModelsCandidate `json:"users,omitempty"`
+	Users []ModelsCandidate `json:"users,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetSecretsSensitiveDataFindingsOutput struct {
-	Findings []ModelsSecretsSensitiveDataFindingPreview `json:"findings,omitempty"`
+	Findings []ModelsSecretsSensitiveDataFindingPreview `json:"findings,omitzero"`
 	NextToken string `json:"nextToken"`
 	NumItems int `json:"numItems"`
 	Version *string `json:"version,omitempty"`
@@ -107,35 +107,35 @@ type EndpointsPostAllowListSecretsCredentialFindingInput struct {
 type EndpointsPostAllowListSecretsCredentialFindingsInput struct {
 	AllowlistReason string `json:"allowlistReason"`
 	AllowlistType string `json:"allowlistType"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 }
 
 type EndpointsPostAllowListSecretsCredentialFindingsOutput struct {
-	Allowlisted []string `json:"allowlisted,omitempty"`
-	Failures []ModelsFindingBatchFailure `json:"failures,omitempty"`
+	Allowlisted []string `json:"allowlisted,omitzero"`
+	Failures []ModelsFindingBatchFailure `json:"failures,omitzero"`
 }
 
 type EndpointsPostAllowListSecretsFindingBatchInput struct {
 	AllowlistReason string `json:"allowlistReason"`
 	AllowlistType ModelsAllowlistType `json:"allowlistType"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 }
 
 type EndpointsPostAllowListSecretsSensitiveDataFindingsInput struct {
 	AllowlistReason string `json:"allowlistReason"`
 	AllowlistType string `json:"allowlistType"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 }
 
 type EndpointsPostAllowListSecretsSensitiveDataFindingsOutput struct {
-	Allowlisted []string `json:"allowlisted,omitempty"`
-	Failures []ModelsFindingBatchFailure `json:"failures,omitempty"`
+	Allowlisted []string `json:"allowlisted,omitzero"`
+	Failures []ModelsFindingBatchFailure `json:"failures,omitzero"`
 }
 
 type EndpointsPostAllowlistSecretsSensitiveDataFindingBatchInput struct {
 	AllowlistReason string `json:"allowlistReason"`
 	AllowlistType ModelsAllowlistType `json:"allowlistType"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 }
 
 type EndpointsPostAllowlistSecretsSensitiveDataFindingInput struct {
@@ -144,7 +144,7 @@ type EndpointsPostAllowlistSecretsSensitiveDataFindingInput struct {
 }
 
 type EndpointsPostCreateTicketSecretsFindingInput struct {
-	Assignees []ModelsUser `json:"assignees,omitempty"`
+	Assignees []ModelsUser `json:"assignees,omitzero"`
 	CampaignID *string `json:"campaignId,omitempty"`
 	CampaignTitle *string `json:"campaignTitle,omitempty"`
 	Message *string `json:"message,omitempty"`
@@ -157,7 +157,7 @@ type EndpointsPostCreateTicketSecretsFindingOutput struct {
 }
 
 type EndpointsPostCreateTicketSecretsSensitiveDataFindingInput struct {
-	Assignees []ModelsUser `json:"assignees,omitempty"`
+	Assignees []ModelsUser `json:"assignees,omitzero"`
 	CampaignID *string `json:"campaignId,omitempty"`
 	CampaignTitle *string `json:"campaignTitle,omitempty"`
 	Message *string `json:"message,omitempty"`
@@ -170,13 +170,13 @@ type EndpointsPostCreateTicketSecretsSensitiveDataFindingOutput struct {
 }
 
 type EndpointsPostUnallowListSecretsCredentialFindingBatchInput struct {
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 }
 
 type EndpointsPostUnallowListSecretsCredentialFindingBatchOutput struct {
-	Failures []ModelsFindingBatchFailure `json:"failures,omitempty"`
-	Unallowlisted []string `json:"unallowlisted,omitempty"`
+	Failures []ModelsFindingBatchFailure `json:"failures,omitzero"`
+	Unallowlisted []string `json:"unallowlisted,omitzero"`
 }
 
 type EndpointsPostUnallowListSecretsFindingInput struct {
@@ -185,13 +185,13 @@ type EndpointsPostUnallowListSecretsFindingInput struct {
 }
 
 type EndpointsPostUnallowListSecretsSensitiveDataFindingBatchInput struct {
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 }
 
 type EndpointsPostUnallowListSecretsSensitiveDataFindingBatchOutput struct {
-	Failures []ModelsFindingBatchFailure `json:"failures,omitempty"`
-	Unallowlisted []string `json:"unallowlisted,omitempty"`
+	Failures []ModelsFindingBatchFailure `json:"failures,omitzero"`
+	Unallowlisted []string `json:"unallowlisted,omitzero"`
 }
 
 type EndpointsPostUnallowlistSecretsSensitiveDataFindingInput struct {
@@ -254,7 +254,7 @@ type ModelsSecretsCredentialsFinding struct {
 	ExploitabilityLabel *string `json:"exploitabilityLabel,omitempty"`
 	FailedTriage *bool `json:"failedTriage,omitempty"`
 	FalsePositiveReason string `json:"falsePositiveReason"`
-	FileOwners []ModelsFileOwner `json:"fileOwners,omitempty"`
+	FileOwners []ModelsFileOwner `json:"fileOwners,omitzero"`
 	FilePath string `json:"filePath"`
 	HeadPresence *string `json:"headPresence,omitempty"`
 	HeadStartLine *int `json:"headStartLine,omitempty"`
@@ -294,7 +294,7 @@ type ModelsSecretsCredentialsFinding struct {
 	RuleID string `json:"ruleId"`
 	ScannedCommitSha *string `json:"scannedCommitSha,omitempty"`
 	Scanner string `json:"scanner"`
-	Scopes []string `json:"scopes,omitempty"`
+	Scopes []string `json:"scopes,omitzero"`
 	SecretHash string `json:"secretHash"`
 	SecretType string `json:"secretType"`
 	SecretValue *string `json:"secretValue,omitempty"`
@@ -334,7 +334,7 @@ type ModelsSecretsCredentialsFindingPreview struct {
 	CreatedAt string `json:"createdAt"`
 	EndLine int `json:"endLine"`
 	Entropy float64 `json:"entropy"`
-	FileOwners []ModelsFileOwner `json:"fileOwners,omitempty"`
+	FileOwners []ModelsFileOwner `json:"fileOwners,omitzero"`
 	FilePath string `json:"filePath"`
 	ID string `json:"id"`
 	InstallationID string `json:"installationId"`
@@ -363,7 +363,7 @@ type ModelsSecretsCredentialsFindingPreview struct {
 	RepositoryName string `json:"repositoryName"`
 	RequiredAction *ModelsFindingRequiredAction `json:"requiredAction,omitempty"`
 	RuleID string `json:"ruleId"`
-	Scopes []string `json:"scopes,omitempty"`
+	Scopes []string `json:"scopes,omitzero"`
 	SecretHash string `json:"secretHash"`
 	SecretType string `json:"secretType"`
 	StartLine int `json:"startLine"`
@@ -453,8 +453,8 @@ type ModelsSecretsSensitiveDataFinding struct {
 	DeletedTraceID *string `json:"deletedTraceId,omitempty"`
 	FailedTriage bool `json:"failedTriage"`
 	FalsePositiveReason string `json:"falsePositiveReason"`
-	Fields []ModelsSecretsSensitiveDataField `json:"fields,omitempty"`
-	FileOwners []ModelsFileOwner `json:"fileOwners,omitempty"`
+	Fields []ModelsSecretsSensitiveDataField `json:"fields,omitzero"`
+	FileOwners []ModelsFileOwner `json:"fileOwners,omitzero"`
 	FilePath string `json:"filePath"`
 	ID string `json:"id"`
 	InstallationID string `json:"installationId"`
@@ -504,7 +504,7 @@ type ModelsSecretsSensitiveDataFindingPreview struct {
 	Commit string `json:"commit"`
 	CreatedAt string `json:"createdAt"`
 	EndLine int `json:"endLine"`
-	FileOwners []ModelsFileOwner `json:"fileOwners,omitempty"`
+	FileOwners []ModelsFileOwner `json:"fileOwners,omitzero"`
 	FilePath string `json:"filePath"`
 	ID string `json:"id"`
 	InstallationID string `json:"installationId"`
@@ -542,12 +542,12 @@ type ModelsSecretsValidation struct {
 
 type ModelsTriagedSecretsCredentialsFinding struct {
 	AgentVersion string `json:"agentVersion"`
-	AssessmentFactors []ModelsAssessmentFactor `json:"assessmentFactors,omitempty"`
+	AssessmentFactors []ModelsAssessmentFactor `json:"assessmentFactors,omitzero"`
 	CodeContext *ModelsCodeContext `json:"codeContext,omitempty"`
 	FalsePositiveReason string `json:"falsePositiveReason"`
 	Finding *ModelsSecretsCredentialsFinding `json:"finding,omitempty"`
 	FixStoryPointEstimate *int `json:"fixStoryPointEstimate,omitempty"`
-	InvestigationSteps []ModelsInvestigationStep `json:"investigationSteps,omitempty"`
+	InvestigationSteps []ModelsInvestigationStep `json:"investigationSteps,omitzero"`
 	IsFalsePositive bool `json:"isFalsePositive"`
 	OrgContextVersion string `json:"orgContextVersion"`
 	Priority *ModelsSecretsFindingPriority `json:"priority,omitempty"`
@@ -559,12 +559,12 @@ type ModelsTriagedSecretsCredentialsFinding struct {
 
 type ModelsTriagedSecretsSensitiveDataFinding struct {
 	AgentVersion string `json:"agentVersion"`
-	AssessmentFactors []ModelsAssessmentFactor `json:"assessmentFactors,omitempty"`
+	AssessmentFactors []ModelsAssessmentFactor `json:"assessmentFactors,omitzero"`
 	CodeContext *ModelsCodeContext `json:"codeContext,omitempty"`
 	FalsePositiveReason string `json:"falsePositiveReason"`
 	Finding *ModelsSecretsSensitiveDataFinding `json:"finding,omitempty"`
 	FixStoryPointEstimate *int `json:"fixStoryPointEstimate,omitempty"`
-	InvestigationSteps []ModelsInvestigationStep `json:"investigationSteps,omitempty"`
+	InvestigationSteps []ModelsInvestigationStep `json:"investigationSteps,omitzero"`
 	IsFalsePositive bool `json:"isFalsePositive"`
 	OrgContextVersion string `json:"orgContextVersion"`
 	PiiClassification *ModelsSecretsPIIClassification `json:"piiClassification,omitempty"`

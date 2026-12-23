@@ -119,7 +119,7 @@ func (t *selfhostedTool) prepare(ctx context.Context, x *executorImpl, _ permiss
 		preview: Preview{Kind: PreviewShell, Title: "Change the self-hosted installation", Subject: displaySafe(plan.Apply, false),
 			Description: t.action.Description, Body: displaySafe(plan.Summary, false) + "\n\n" + previewBody(plan.Preview), Label: label},
 		run: func(ctx context.Context, _ func(string)) Result {
-			out, err := runner.Apply(ctx, selfhostedtools.ApplyRequest{PlanID: plan.ID, Action: plan.Action, Args: plan.Args, Confirm: true})
+			out, err := runner.Apply(ctx, selfhostedtools.ApplyRequest{PlanID: plan.ID, Action: plan.Action, Args: plan.Args, Confirm: true, Release: plan.ConfirmRelease})
 			return selfhostedResult(out, err, "Ran "+t.action.Name)
 		},
 	}, nil

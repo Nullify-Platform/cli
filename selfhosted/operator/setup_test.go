@@ -203,6 +203,8 @@ func TestCommandLine(t *testing.T) {
 			want: "nullify selfhosted upgrade --chart https://charts.example.com/nullify-1.3.0.tgz"},
 		{name: "a chart address with a digest", args: []string{"--chart", "oci://registry.example.com/nullify@sha256:0123"}, want: "nullify selfhosted upgrade --chart oci://registry.example.com/nullify@sha256:0123"},
 		{name: "a values address with a token", args: []string{"--values", "https://example.com/values.yaml?token=example-password"}, want: "nullify selfhosted upgrade --values https://example.com/values.yaml"},
+		{name: "a reference to a secret", args: []string{"--api-key", "file:key.txt"}, want: "nullify selfhosted upgrade --api-key file:key.txt"},
+		{name: "a secret in place of its reference", args: []string{"--api-key", "example-password"}, want: "nullify selfhosted upgrade --api-key '<value>'"},
 		{name: "a flag that nobody listed", args: []string{"--added-later", "example-password"}, want: "nullify selfhosted upgrade --added-later '<value>'"},
 	}
 	for _, tt := range tests {
@@ -215,6 +217,8 @@ func TestCommandLine(t *testing.T) {
 			for _, name := range []string{"release", "chart", "confirm-release", "nullify-token", "github-token", "added-later"} {
 				flags.String(name, "", "")
 			}
+			var key string
+			secretFlag(flags, &key, "api-key", "")
 			require.NoError(t, flags.Parse(tt.args))
 
 			require.Equal(t, tt.want, commandLine("nullify selfhosted upgrade", flags))
@@ -354,6 +358,9 @@ func TestEndpoints(t *testing.T) {
 	require.Equal(t, SetupEndpoint{Name: "webhooks", URL: "https://hooks.nullify.example.com", Exposure: exposurePublic,
 		Detail: "only the webhook paths, for the source control service on the internet; every other path is 404"}, list[2])
 	require.Equal(t, exposurePrivate, list[0].Exposure)
+
+	values.Webhooks = "relay"
+	require.Len(t, endpoints(values, &answers{scm: scmGitHub, webhooks: "relay"}), 2, "the chart makes no public ingress for the relay")
 }
 
 func TestConfigPaths(t *testing.T) {
@@ -645,7 +652,7 @@ func TestSetupSummaryListsTheLicenceSecretOnlyWhenItWrites(t *testing.T) {
 			r := &setupRun{cmd: cmd, s: &settings{opts: Options{Network: unresolvedNetwork{}}}, a: &answers{}, k: testKube(), values: &chartValues{},
 				lic: &installLicenseFile{secret: "nullify-license", write: tt.write}}
 
-			r.summary()
+			require.NoError(t, r.summary())
 
 			require.Equal(t, tt.want, strings.Contains(strings.Join(r.result.Creates, "\n"), "Secret nullify-license (licence)"))
 		})

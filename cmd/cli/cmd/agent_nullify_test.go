@@ -260,6 +260,8 @@ func TestGatewayNullifyAgentChoosesItsSetupFromTheGatewayAnswer(t *testing.T) {
 		{name: "the gateway gives a token", mintStatus: http.StatusOK},
 		{name: "the gateway refuses the session", mintStatus: http.StatusForbidden, wantErr: errHostedChat,
 			wantOff: "the AI gateway refused this session (ai gateway access forbidden (HTTP 403)), so it is a hosted Nullify chat"},
+		{name: "the installation has no gateway", mintStatus: http.StatusNotImplemented, wantErr: errHostedChat,
+			wantOff: "the AI gateway refused this session (ai gateway is not available (HTTP 501)), so it is a hosted Nullify chat"},
 		{name: "the login is expired", mintStatus: http.StatusUnauthorized, wantErr: daemon.ErrLoginExpired},
 		{name: "the login has expired", mintStatus: http.StatusOK, loginErr: fmt.Errorf("stored credentials: %w - run 'nullify auth login'", auth.ErrLoginExpired),
 			wantErr: daemon.ErrLoginExpired},

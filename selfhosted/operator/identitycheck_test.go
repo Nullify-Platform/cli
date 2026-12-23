@@ -1,8 +1,11 @@
 package operator
 
 import (
+	"context"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -130,6 +133,78 @@ func TestCheckCloudIdentitiesSurfacesRealProbeErrors(t *testing.T) {
 	require.Equal(t, 2, execCount, "transient exec errors do not short-circuit remaining accounts")
 }
 
+func TestCheckCloudIdentitiesStopsAtAnImageThatTheNodesCannotPull(t *testing.T) {
+	setForTest(t, &pullRefusedLimit, 0)
+	setForTest(t, &pullNetworkLimit, 0)
+	for _, tt := range []struct {
+		name       string
+		message    string
+		unpulled   []string
+		wantPods   int
+		wantStatus []string
+		want       string
+	}{
+		{name: "the DNS does not know the registry", message: "lookup registry.example.com: no such host", wantPods: 1,
+			wantStatus: []string{statusNotChecked, statusFail, statusNotChecked}, want: "no such host"},
+		{name: "a login that another workload does not use", message: "401 Unauthorized", wantPods: 2,
+			wantStatus: []string{statusNotChecked, statusFail, statusFail}, want: "with the login of this namespace"},
+		{name: "the preflight Pod could not pull it", unpulled: []string{everyPull},
+			wantStatus: []string{statusNotChecked, statusNotChecked, statusNotChecked}, want: notPulledDetail},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeToolsWithInput(t, []response{
+				{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
+				{match: "kubectl*wait*", exit: 1, stderr: "error: timed out waiting for the condition on pods/box"},
+				{match: "kubectl*get pods*", out: `{"items":[{"metadata":{"name":"box"},"status":{"phase":"Pending","containerStatuses":[{"name":"toolbox","image":"registry.example.com/schema-runner:1","state":{"waiting":{"reason":"ErrImagePull","message":"` + tt.message + `"}}}]}}]}`},
+			})
+			values := &chartValues{manifest: identityManifest}
+			values.facts.SchemaRunnerImage = "registry.example.com/schema-runner:1"
+			r := &report{out: new(strings.Builder), unpulled: tt.unpulled}
+
+			checkCloudIdentities(t.Context(), testKube(), values, r)
+
+			var statuses []string
+			for _, result := range r.results {
+				statuses = append(statuses, result.status)
+			}
+			require.Equal(t, tt.wantStatus, statuses)
+			require.Contains(t, r.results[1].detail, tt.want)
+			require.Len(t, callsWith(t, calls, "delete pod nullify-identity-"), tt.wantPods)
+		})
+	}
+}
+
+func TestCheckCloudIdentitiesKeepsTheOrderOfParallelPods(t *testing.T) {
+	var manifest strings.Builder
+	var want []checkResult
+	for i := range 9 {
+		account := fmt.Sprintf("nullify-%d", i)
+		_, _ = fmt.Fprintf(&manifest, "---\nkind: ServiceAccount\nmetadata: {name: %s, annotations: {eks.amazonaws.com/role-arn: role-%d}}\n---\nkind: Deployment\nmetadata: {name: %s}\nspec: {template: {spec: {serviceAccountName: %s}}}\n", account, i, account, account)
+		want = append(want, checkResult{check: identityCheck + " " + account, status: statusPass, detail: fmt.Sprintf("role-%d: accepted", i)})
+	}
+	calls := fakeToolsWithInput(t, []response{
+		{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
+		{match: "kubectl*exec*k8s-preflight*", out: `{"check":"cloud identity","status":"pass","detail":"accepted"}`},
+	})
+	values := &chartValues{manifest: manifest.String()}
+	values.facts.SchemaRunnerImage = "registry.example.com/schema-runner:1"
+	r := &report{out: new(strings.Builder)}
+
+	checkCloudIdentities(t.Context(), testKube(), values, r)
+
+	require.Equal(t, want, r.results)
+	require.Len(t, callsWith(t, calls, "delete pod nullify-identity-"), 9)
+}
+
+func TestLimitPodChecksFailsWhenTheTimeEnds(t *testing.T) {
+	setForTest(t, &podChecksLimit, time.Millisecond)
+	r := &report{out: new(strings.Builder)}
+
+	limitPodChecks(t.Context(), r, func(ctx context.Context) { <-ctx.Done() })
+
+	require.ErrorIs(t, r.result(), ErrChecksFailed)
+}
+
 func TestCheckTerraformModule(t *testing.T) {
 	for _, tt := range []struct {
 		name, used, role, needed string
@@ -152,7 +227,7 @@ func TestCheckTerraformModule(t *testing.T) {
 			values.facts.TerraformModules = map[string]string{"eks": "eks-0123456789ab"}
 			r := &report{out: new(strings.Builder)}
 
-			checkTerraformModule(values, r)
+			checkTerraformModule(t.Context(), testKube(), values, r)
 
 			var got []string
 			for _, result := range r.results {

@@ -93,7 +93,7 @@ func TestWatchRolloutShowsCrashAndImport(t *testing.T) {
 	text := out.String()
 	require.Equal(t, 1, strings.Count(text, "container api crashed"), text)
 	require.Contains(t, text, "pod nullify-api-1: container api crashed 4 times: start api: licence is for a different install")
-	require.Contains(t, text, "press Ctrl-C, fix the cause and run setup again")
+	require.Contains(t, text, "press Ctrl-C, fix the cause and run the same command again")
 	require.Contains(t, text, "0 of 2 workloads ready: waiting for deployment/nullify-api 0/1 ready, 1 updated; deployment/nullify-vuln-database 0/1 ready, 1 updated (vuln-database is ready after the first vulnerability data import: osv-advisories, running for ")
 	require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), "nullify-worker-1")
 }

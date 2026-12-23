@@ -92,7 +92,9 @@ func (c *setupCheck) clusterEgressTargets() []clusterEgressTarget {
 				targets = append(targets, clusterEgressTarget{name: "ai gateway", url: endpoints.GatewayURL, source: "the licence (AI from the Nullify gateway)"})
 			}
 		}
-		if dist, err := c.s.distributionURL(c.lic.claims); err == nil && c.values.Advanced.Images.PullCredentials.Enabled {
+		if address := c.values.Advanced.Images.PullCredentials.TokenServiceURL; address != "" && c.values.Advanced.Images.PullCredentials.Enabled {
+			targets = append(targets, clusterEgressTarget{name: "distribution", url: address, source: tokenServiceValue})
+		} else if dist, err := c.s.distributionURL(c.lic.claims); err == nil && c.values.Advanced.Images.PullCredentials.Enabled {
 			targets = append(targets, clusterEgressTarget{name: "distribution", url: dist, source: "the licence (the pull credential refresh)"})
 		}
 	}
@@ -390,6 +392,9 @@ func probePodState(pod egressProbePod) (checkResult, bool) {
 	return checkResult{}, false
 }
 
+// chartNoProxy are the names of the cluster that the chart adds to NO_PROXY.
+const chartNoProxy = ".svc,.cluster.local,"
+
 // probeDestination returns the host:port that the probe connects to: the
 // proxy of advanced.proxy.httpsProxy, unless advanced.proxy.noProxy names
 // the host, else the target itself.
@@ -399,12 +404,12 @@ func probeDestination(target string, values *chartValues) (string, string, error
 		return "", "", err
 	}
 	proxy := values.Advanced.Proxy.HTTPSProxy
-	if proxy == "" || noProxyMatches(values.Advanced.Proxy.NoProxy, host) {
+	if proxy == "" || noProxyMatches(chartNoProxy+values.Advanced.Proxy.NoProxy, host) {
 		return net.JoinHostPort(host, port), "", nil
 	}
 	parsed, err := url.Parse(proxy)
 	if err != nil || parsed.Hostname() == "" {
-		return "", "", fmt.Errorf("%w: advanced.proxy.httpsProxy %q is not a URL such as http://proxy.example.com:3128", ErrInvalidOption, proxy)
+		return "", "", fmt.Errorf("%w: advanced.proxy.httpsProxy is not a URL such as http://proxy.example.com:3128", ErrInvalidOption)
 	}
 	proxyPort := parsed.Port()
 	if proxyPort == "" {
@@ -449,7 +454,7 @@ func egressProbeResult(target clusterEgressTarget, dest, proxy string, out []byt
 	unresolved := strings.Contains(message, "bad address")
 	switch {
 	case proxy != "" && unresolved:
-		result.detail = fmt.Sprintf("the cluster DNS does not resolve the proxy of advanced.proxy.httpsProxy (%s)", proxy)
+		result.detail = fmt.Sprintf("the cluster DNS does not resolve the proxy of advanced.proxy.httpsProxy (%s)", hostOf(proxy))
 		result.fix = "correct advanced.proxy.httpsProxy, or make the DNS of the cluster resolve " + hostOf(proxy)
 	case proxy != "":
 		result.detail = fmt.Sprintf("a Pod of the release cannot open a connection to the proxy %s, which advanced.proxy.httpsProxy names for %s", dest, host)

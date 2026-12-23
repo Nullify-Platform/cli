@@ -9,7 +9,7 @@ type EndpointsAutofixStatusOutput struct {
 	AutofixID *string `json:"autofixId,omitempty"`
 	AutofixVerdictExplanation *string `json:"autofixVerdictExplanation,omitempty"`
 	AutofixVerdictReason *ModelsAutofixFailureReason `json:"autofixVerdictReason,omitempty"`
-	AvailableActions []EndpointsAvailableAction `json:"availableActions,omitempty"`
+	AvailableActions []EndpointsAvailableAction `json:"availableActions,omitzero"`
 	BlockMessage *string `json:"blockMessage,omitempty"`
 	BlockReason *EndpointsAutofixBlockReason `json:"blockReason,omitempty"`
 	Coordination *EndpointsAutofixCoordination `json:"coordination,omitempty"`
@@ -24,7 +24,7 @@ type EndpointsAutofixStatusOutput struct {
 	Preview *EndpointsAutofixPreview `json:"preview,omitempty"`
 	PullRequestState *ModelsPullRequestState `json:"pullRequestState,omitempty"`
 	PullRequestURL *string `json:"pullRequestUrl,omitempty"`
-	PullRequests []EndpointsPullRequestSummary `json:"pullRequests,omitempty"`
+	PullRequests []EndpointsPullRequestSummary `json:"pullRequests,omitzero"`
 	ReconciliationStale *bool `json:"reconciliationStale,omitempty"`
 	State ModelsAutoFixState `json:"state"`
 	Terminal bool `json:"terminal"`
@@ -40,12 +40,12 @@ const (
 )
 
 type EndpointsGetAutofixActivityLogOutput struct {
-	Entries []EndpointsAutofixActivityLogEntry `json:"entries,omitempty"`
+	Entries []EndpointsAutofixActivityLogEntry `json:"entries,omitzero"`
 	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
 type EndpointsGetScanRunsOutput struct {
-	ScanRuns []EndpointsScanRunSummary `json:"scanRuns,omitempty"`
+	ScanRuns []EndpointsScanRunSummary `json:"scanRuns,omitzero"`
 	TotalCount *int `json:"totalCount,omitempty"`
 }
 
@@ -339,15 +339,15 @@ const (
 )
 
 type FrameworksVulnManagementFrameworks struct {
-	Results []FrameworksResult `json:"results,omitempty"`
+	Results []FrameworksResult `json:"results,omitzero"`
 }
 
 type GraphGraph struct {
-	CveAssessments []GraphCVEAssessment `json:"cveAssessments,omitempty"`
-	Edges []GraphEdge `json:"edges,omitempty"`
+	CveAssessments []GraphCVEAssessment `json:"cveAssessments,omitzero"`
+	Edges []GraphEdge `json:"edges,omitzero"`
 	ExploitOverlay *GraphExploitOverlay `json:"exploitOverlay,omitempty"`
 	InvestigationStopReason *string `json:"investigationStopReason,omitempty"`
-	Nodes []json.RawMessage `json:"nodes,omitempty"`
+	Nodes []json.RawMessage `json:"nodes,omitzero"`
 	PathAssessment *GraphPathAssessment `json:"pathAssessment,omitempty"`
 	ScreenedOnlyAdvisories *string `json:"screenedOnlyAdvisories,omitempty"`
 	StorageVersion *string `json:"storageVersion,omitempty"`
@@ -487,7 +487,7 @@ const (
 )
 
 type ModelsCodeContext struct {
-	CodeBlocks []ModelsCodeBlock `json:"codeBlocks,omitempty"`
+	CodeBlocks []ModelsCodeBlock `json:"codeBlocks,omitzero"`
 	DataFlow *string `json:"dataFlow,omitempty"`
 	Error *string `json:"error,omitempty"`
 	ExitReason *string `json:"exitReason,omitempty"`
@@ -541,7 +541,7 @@ const (
 
 type ModelsDiffFile struct {
 	Header string `json:"header"`
-	Hunks []ModelsDiffHunk `json:"hunks,omitempty"`
+	Hunks []ModelsDiffHunk `json:"hunks,omitzero"`
 	Mode int `json:"mode"`
 	NewName string `json:"newName"`
 	OrigName string `json:"origName"`
@@ -672,7 +672,7 @@ type ModelsGitRepositoryProvider struct {
 }
 
 type ModelsInvestigationStep struct {
-	Details []string `json:"details,omitempty"`
+	Details []string `json:"details,omitzero"`
 	Title *string `json:"title,omitempty"`
 }
 
@@ -694,8 +694,8 @@ type ModelsOwnerProvider struct {
 }
 
 type ModelsPathScope struct {
-	Exclude []string `json:"exclude,omitempty"`
-	Include []string `json:"include,omitempty"`
+	Exclude []string `json:"exclude,omitzero"`
+	Include []string `json:"include,omitzero"`
 }
 
 type ModelsPriorityEnum string
@@ -861,8 +861,8 @@ const (
 
 type ModelsRepositoryPublic struct {
 	CodePaths *ModelsPathScope `json:"codePaths,omitempty"`
-	CountsBySeverity map[string]int `json:"countsBySeverity,omitempty"`
-	CountsByType map[string]int `json:"countsByType,omitempty"`
+	CountsBySeverity map[string]int `json:"countsBySeverity,omitzero"`
+	CountsByType map[string]int `json:"countsByType,omitzero"`
 	DefaultBranch *string `json:"defaultBranch,omitempty"`
 	DefaultBranchCommittedAt *string `json:"defaultBranchCommittedAt,omitempty"`
 	DefaultBranchSha *string `json:"defaultBranchSha,omitempty"`
@@ -872,7 +872,7 @@ type ModelsRepositoryPublic struct {
 	IsDefaultBranch bool `json:"isDefaultBranch"`
 	IsEnrolled bool `json:"isEnrolled"`
 	Language *string `json:"language,omitempty"`
-	Languages []string `json:"languages,omitempty"`
+	Languages []string `json:"languages,omitzero"`
 	Owner string `json:"owner"`
 	OwnerType string `json:"ownerType"`
 	Pii *ModelsPII `json:"pii,omitempty"`
@@ -884,7 +884,7 @@ type ModelsRepositoryPublic struct {
 	ScanScope *ModelsScanScopeExplanation `json:"scanScope,omitempty"`
 	ScopeUpdatedAt *string `json:"scopeUpdatedAt,omitempty"`
 	SecretsEnrolled *bool `json:"secretsEnrolled,omitempty"`
-	SecretsExcludes []string `json:"secretsExcludes,omitempty"`
+	SecretsExcludes []string `json:"secretsExcludes,omitzero"`
 	TenantID string `json:"tenantId"`
 	Timestamp string `json:"timestamp"`
 	TimestampUnix int64 `json:"timestampUnix"`
@@ -1000,14 +1000,14 @@ type ModelsTriage struct {
 	Impact *ModelsTriageImpact `json:"impact,omitempty"`
 	InvestigationConfidence *ModelsTriageInvestigationConfidence `json:"investigationConfidence,omitempty"`
 	InvestigationID *string `json:"investigationId,omitempty"`
-	InvestigationUnknowns []string `json:"investigationUnknowns,omitempty"`
+	InvestigationUnknowns []string `json:"investigationUnknowns,omitzero"`
 	LastTriagedAt *string `json:"lastTriagedAt,omitempty"`
-	MemoriesGenerated []string `json:"memoriesGenerated,omitempty"`
-	MemoriesUsed []string `json:"memoriesUsed,omitempty"`
+	MemoriesGenerated []string `json:"memoriesGenerated,omitzero"`
+	MemoriesUsed []string `json:"memoriesUsed,omitzero"`
 	ParentTriageID *string `json:"parentTriageId,omitempty"`
 	Pentest *ModelsTriagePentest `json:"pentest,omitempty"`
 	Priority *ModelsPriorityEnum `json:"priority,omitempty"`
-	References []ModelsTriageReference `json:"references,omitempty"`
+	References []ModelsTriageReference `json:"references,omitzero"`
 	RetriageComparison *ModelsTriageRetriageComparison `json:"retriageComparison,omitempty"`
 	RetriageMetadata *ModelsTriageRetriageMetadata `json:"retriageMetadata,omitempty"`
 	RetriageStatus *ModelsTriageRetriageStatus `json:"retriageStatus,omitempty"`

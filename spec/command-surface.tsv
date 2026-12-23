@@ -17,7 +17,6 @@ nullify agent sync	<metadata|full>			active
 nullify agent unenroll				active
 nullify api				active
 nullify api admin				active
-nullify api admin create-access-token		POST /admin/integrations/cloud/gcp/access-token	github-installation-id	active
 nullify api admin create-acknowledgment		POST /admin/privacy/acknowledgment	data,data-file,github-installation-id	active
 nullify api admin create-activate		POST /admin/users/activate	data,data-file,github-installation-id	active
 nullify api admin create-app-manifest		POST /admin/integrations/github/app-manifest	data,data-file,github-installation-id	active
@@ -118,7 +117,6 @@ nullify api admin create-sign-in		POST /admin/identity/entra/sign-in	github-inst
 nullify api admin create-sla		POST /admin/sla	data,data-file,github-installation-id	active
 nullify api admin create-sla-breakdown		POST /admin/teams/sla-breakdown	data,data-file,github-installation-id	active
 nullify api admin create-sources		POST /admin/autofix/base-images/sources	data,data-file,github-installation-id	active
-nullify api admin create-support-access		POST /admin/support-access	data,data-file,github-installation-id	active
 nullify api admin create-suspend		POST /admin/integrations/azure/installations/suspend	data,data-file,github-installation-id	active
 nullify api admin create-sync		POST /admin/teams/findings/sync	data,data-file,github-installation-id	active
 nullify api admin create-sync-by-id	<provider>	POST /admin/scanners/{provider}/sync	data,data-file,github-installation-id	active
@@ -163,7 +161,6 @@ nullify api admin delete-service_accounts		DELETE /admin/service_accounts	github
 nullify api admin delete-settings		DELETE /admin/integrations/cloud/k8s/settings	github-installation-id	active
 nullify api admin delete-settings-ai-limits-users	<userId>	DELETE /admin/settings/ai-limits/users/{userId}	github-installation-id	active
 nullify api admin delete-sources	<id>	DELETE /admin/autofix/base-images/sources/{id}	github-installation-id	active
-nullify api admin delete-support-access		DELETE /admin/support-access	github-installation-id	active
 nullify api admin delete-teams	<teamID>	DELETE /admin/teams/{teamID}	github-installation-id	active
 nullify api admin delete-tokens		DELETE /admin/service_accounts/tokens	github-installation-id,service-account-id,token-id	active
 nullify api admin get-bulk-operations	<operationId>	GET /admin/ticketing/bulk-operations/{operationId}	github-installation-id	active
@@ -290,7 +287,6 @@ nullify api admin list-slack		GET /admin/integrations/slack	github-installation-
 nullify api admin list-sources		GET /admin/autofix/base-images/sources	github-installation-id	active
 nullify api admin list-status		GET /admin/integrations/gitlab/connect/status	github-installation-id,handle	active
 nullify api admin list-suggestions		GET /admin/user/mapping/suggestions	github-installation-id	active
-nullify api admin list-support-access		GET /admin/support-access	github-installation-id,limit	active
 nullify api admin list-team-channels		GET /admin/integrations/slack/team-channels	channel-id,cursor,github-installation-id	active
 nullify api admin list-team-source-preferences		GET /admin/team-source-preferences	github-installation-id	active
 nullify api admin list-team-sync-runs		GET /admin/team-sync-runs	github-installation-id,limit,source	active
@@ -679,7 +675,6 @@ nullify api dast get-credentials-login-runs	<credentialId>	GET /dast/credentials
 nullify api dast get-credentials-login-runs-2	<credentialId> <runId>	GET /dast/credentials/{credentialId}/login-runs/{runId}	github-installation-id	active
 nullify api dast get-credentials-validations	<credentialId>	GET /dast/credentials/{credentialId}/validations	github-installation-id,limit,next-token	active
 nullify api dast get-credentials-validations-status	<credentialId>	GET /dast/credentials/{credentialId}/validations/status	github-installation-id	active
-nullify api dast get-download	<scanId>	GET /dast/pentest/scans/{scanId}/report/download	github-installation-id	active
 nullify api dast get-estimate	<applicationId>	GET /dast/pentest/applications/{applicationId}/estimate	github-installation-id	active
 nullify api dast get-events	<scanId>	GET /dast/pentest/scans/{scanId}/events	after-seq,github-installation-id,limit	active
 nullify api dast get-executions	<scanId>	GET /dast/pentest/scans/{scanId}/executions	github-installation-id,limit,offset	active
@@ -1238,7 +1233,7 @@ nullify packages requests approve	<request-id>		days,json,note,override,scope-ki
 nullify packages requests deny	<request-id>		json,note	active
 nullify packages run	-- <manager> [arguments...]		managed,override-reason	active
 nullify packages shims	<new-directory>			active
-nullify pentest			app-id,app-name,force-pull,github-owner,header,image-label,local,spec-path,target-host,use-host-network	active
+nullify pentest			app-id,app-name,github-owner,target-host	active
 nullify pentest create-allowlist-by-id	<findingId>	POST /dast/pentest/findings/{findingId}/allowlist	data,data-file,github-installation-id	active
 nullify pentest create-answer-by-id	<credentialId>	POST /dast/credentials/{credentialId}/login-assist/answer	data,data-file,github-installation-id	active
 nullify pentest create-applications		POST /dast/pentest/applications	data,data-file,github-installation-id	active
@@ -1280,7 +1275,6 @@ nullify pentest get-credentials-login-runs	<credentialId>	GET /dast/credentials/
 nullify pentest get-credentials-login-runs-2	<credentialId> <runId>	GET /dast/credentials/{credentialId}/login-runs/{runId}	github-installation-id	active
 nullify pentest get-credentials-validations	<credentialId>	GET /dast/credentials/{credentialId}/validations	github-installation-id,limit,next-token	active
 nullify pentest get-credentials-validations-status	<credentialId>	GET /dast/credentials/{credentialId}/validations/status	github-installation-id	active
-nullify pentest get-download	<scanId>	GET /dast/pentest/scans/{scanId}/report/download	github-installation-id	active
 nullify pentest get-estimate	<applicationId>	GET /dast/pentest/applications/{applicationId}/estimate	github-installation-id	active
 nullify pentest get-events	<scanId>	GET /dast/pentest/scans/{scanId}/events	after-seq,github-installation-id,limit	active
 nullify pentest get-executions	<scanId>	GET /dast/pentest/scans/{scanId}/executions	github-installation-id,limit,offset	active
@@ -1351,8 +1345,8 @@ nullify secrets				active
 nullify secrets scan-file	[path]		hook,path,repository,stdin	active
 nullify secrets scan-staged				active
 nullify selfhosted			chart,dist-url,host,install,kube-context,kubeconfig,license,namespace,node-autoscaler,output,release,release-key-file,timeout,values,yes	active
-nullify selfhosted backup			apply,dir,in-cluster,quiesce,recipient,skip-databases	active
-nullify selfhosted backup create			apply,dir,in-cluster,quiesce,recipient,skip-databases	active
+nullify selfhosted backup			apply,dir,in-cluster,quiesce,recipient,skip-databases,stop-vulnerability-import	active
+nullify selfhosted backup create			apply,dir,in-cluster,quiesce,recipient,skip-databases,stop-vulnerability-import	active
 nullify selfhosted backup list	<dir>			active
 nullify selfhosted backup verify	<dir>		offline,secrets-key	active
 nullify selfhosted bootstrap			wait	active
@@ -1362,36 +1356,40 @@ nullify selfhosted certs				active
 nullify selfhosted certs status				active
 nullify selfhosted config				active
 nullify selfhosted config diff			set,show	active
-nullify selfhosted config init			admin-email,admin-group,ai-base-url,ai-model,ai-providers,aws-role-arn,bedrock-models,bedrock-region,bitbucket-workspace-id,bitbucket-workspace-name,bucket-prefix,dex-github-org,domain,features,force,gateway-parent,github-app-id,github-app-slug,github-base-url,github-client-id,github-installation-id,github-owner-id,github-owner-type,gitlab-base-url,gitlab-group-id,gitlab-group-name,gitlab-oauth-client-id,gitlab-signin-client-id,identity-mode,image-pull-secret,image-registry,ingress-class,ingress-mode,ingress-peer-cidrs,ingress-peer-namespace,keys-secret,kube-api-cidrs,model-large,model-small,model-standard,network-policy-covers-nodes,object-store-auth,object-store-cidr,object-store-endpoint,object-store-mode,object-store-path-style,object-store-provider,object-store-region,observability-mode,oidc-client-id,oidc-issuer,otlp-endpoint,platform,postgres-auth,postgres-aws-region,postgres-ca-file,postgres-host,postgres-mode,postgres-owner-user,postgres-port,postgres-provider,postgres-provision,postgres-ssl-mode,private-ca-file,private-cidrs,profile,sandbox-dns-ip,sandbox-runtime-class,sandbox-security-group-ids,sbom-image-mirror,scm,scm-ca-file,scm-cidrs,temporal-address,tls-issuer,tls-mode,values-output,vulndb-bundle-version,webhook-allow-from,webhook-gateway-parent,webhook-host,webhook-ingress-class,webhooks	active
-nullify selfhosted config render			set	active
+nullify selfhosted config init			admin-email,admin-group,ai-base-url,ai-model,ai-providers,alert-receiver,aws-role-arn,bedrock-models,bedrock-region,bitbucket-workspace-id,bitbucket-workspace-name,bucket-prefix,dex-github-org,domain,features,force,gateway-parent,github-app-id,github-app-slug,github-base-url,github-client-id,github-installation-id,github-owner-id,github-owner-type,gitlab-base-url,gitlab-group-id,gitlab-group-name,gitlab-oauth-client-id,gitlab-signin-client-id,identity-mode,image-pull-secret,image-registry,ingress-class,ingress-mode,ingress-peer-cidrs,ingress-peer-namespace,keys-secret,kube-api-cidrs,model-large,model-small,model-standard,network-policy-covers-nodes,object-store-auth,object-store-cidr,object-store-endpoint,object-store-mode,object-store-path-style,object-store-provider,object-store-region,observability-mode,oidc-client-id,oidc-issuer,otlp-endpoint,platform,postgres-auth,postgres-aws-region,postgres-ca-file,postgres-host,postgres-mode,postgres-owner-user,postgres-port,postgres-provider,postgres-provision,postgres-ssl-mode,private-ca-file,private-cidrs,profile,sandbox-dns-ip,sandbox-runtime-class,sandbox-security-group-ids,sbom-image-mirror,scm,scm-ca-file,scm-cidrs,temporal-address,tls-issuer,tls-mode,values-output,vulndb-bundle-version,webhook-allow-from,webhook-gateway-parent,webhook-host,webhook-ingress-class,webhooks	active
+nullify selfhosted config render			reveal,set	active
 nullify selfhosted config set	<key>=<value>...		ai-base-url,ai-gateway-api-key,ai-model,ai-providers,anthropic-api-key,apply,bedrock-models,bedrock-region,fireworks-api-key,show,test-timeout	active
-nullify selfhosted config show	[key]		all	active
+nullify selfhosted config show	[key]		all,reveal	active
 nullify selfhosted config unset	<key>...		apply,show,test-timeout	active
 nullify selfhosted config validate			set	active
 nullify selfhosted diagnose			log-lines,since	active
 nullify selfhosted doctor			apply,drain-workers,fix,in-cluster,no-pods	active
 nullify selfhosted events			since,warnings	active
 nullify selfhosted github				active
-nullify selfhosted github create			apply,code,dex-secret-name,domain,github-base-url,identity-mode,listen,name,no-browser,org,replace,scm-ca-file,secret-name,values-output,wait-install,webhook-host,webhooks	active
+nullify selfhosted github create			apply,code,dex-secret-name,domain,github-base-url,identity-mode,listen,name,no-browser,org,page-file,replace,scm-ca-file,secret-name,values-output,wait-browser,wait-install,webhook-host,webhooks	active
+nullify selfhosted github repair			apply,rotate-webhook-secret,scm-ca-file	active
 nullify selfhosted github verify			dex-secret-name,domain,github-base-url,identity-mode,scm-ca-file,secret-name,webhook-host,webhooks	active
+nullify selfhosted guide				active
 nullify selfhosted health			watch	active
 nullify selfhosted images				active
 nullify selfhosted images list			release	active
 nullify selfhosted images mirror			apply,insecure,release,to	active
 nullify selfhosted info				active
-nullify selfhosted install			admin-email,admin-group,ai-base-url,ai-gateway-api-key,ai-model,ai-providers,anthropic-api-key,apply,aws-role-arn,bedrock-models,bedrock-region,bitbucket-workspace-id,bitbucket-workspace-name,bucket-prefix,create-secrets,dex-github-org,domain,features,fireworks-api-key,force,gateway-parent,github-app-id,github-app-slug,github-base-url,github-client-id,github-client-secret,github-installation-id,github-owner-id,github-owner-type,github-private-key,github-webhook-secret,gitlab-base-url,gitlab-client-secret,gitlab-group-id,gitlab-group-name,gitlab-oauth-client-id,gitlab-signin-client-id,gitlab-signin-client-secret,gitlab-token,identity-mode,image-pull-secret,image-registry,ingress-class,ingress-mode,ingress-peer-cidrs,ingress-peer-namespace,kube-api-cidrs,model-large,model-small,model-standard,network-policy-covers-nodes,object-store-access-key-id,object-store-auth,object-store-cidr,object-store-endpoint,object-store-mode,object-store-path-style,object-store-provider,object-store-region,object-store-secret-access-key,observability-mode,oidc-client-id,oidc-client-secret,oidc-issuer,otlp-endpoint,platform,postgres-app-password,postgres-auth,postgres-aws-region,postgres-ca-file,postgres-host,postgres-mode,postgres-owner-password,postgres-owner-user,postgres-port,postgres-provider,postgres-provision,postgres-readonly-password,postgres-ssl-mode,postgres-temporal-password,postgres-vulndb-app-password,postgres-vulndb-readonly-password,private-ca-file,private-cidrs,profile,replace-installation,sandbox-dns-ip,sandbox-runtime-class,sandbox-security-group-ids,sbom-image-mirror,scm,scm-ca-file,scm-cidrs,set,skip-preflight,temporal-address,test-timeout,tls-cert,tls-issuer,tls-key,tls-mode,values-output,vulndb-bundle-version,webhook-allow-from,webhook-gateway-parent,webhook-host,webhook-ingress-class,webhooks	active
+nullify selfhosted install			admin-email,admin-group,ai-base-url,ai-gateway-api-key,ai-model,ai-providers,alert-receiver,anthropic-api-key,apply,aws-role-arn,bedrock-models,bedrock-region,bitbucket-workspace-id,bitbucket-workspace-name,bucket-prefix,create-secrets,dex-github-org,domain,features,fireworks-api-key,force,gateway-parent,github-app-id,github-app-slug,github-base-url,github-client-id,github-client-secret,github-installation-id,github-owner-id,github-owner-type,github-private-key,github-webhook-secret,gitlab-base-url,gitlab-client-secret,gitlab-group-id,gitlab-group-name,gitlab-oauth-client-id,gitlab-signin-client-id,gitlab-signin-client-secret,gitlab-token,identity-mode,image-pull-secret,image-registry,ingress-class,ingress-mode,ingress-peer-cidrs,ingress-peer-namespace,kube-api-cidrs,model-large,model-small,model-standard,network-policy-covers-nodes,object-store-access-key-id,object-store-auth,object-store-cidr,object-store-endpoint,object-store-mode,object-store-path-style,object-store-provider,object-store-region,object-store-secret-access-key,observability-mode,oidc-client-id,oidc-client-secret,oidc-issuer,otlp-endpoint,platform,postgres-app-password,postgres-auth,postgres-aws-region,postgres-ca-file,postgres-dex-password,postgres-host,postgres-mode,postgres-owner-password,postgres-owner-user,postgres-port,postgres-provider,postgres-provision,postgres-readonly-password,postgres-ssl-mode,postgres-temporal-password,postgres-vulndb-app-password,postgres-vulndb-readonly-password,private-ca-file,private-cidrs,profile,replace-installation,sandbox-dns-ip,sandbox-runtime-class,sandbox-security-group-ids,sbom-image-mirror,scm,scm-ca-file,scm-cidrs,set,skip-preflight,temporal-address,test-timeout,tls-cert,tls-issuer,tls-key,tls-mode,values-output,vulndb-bundle-version,webhook-allow-from,webhook-gateway-parent,webhook-host,webhook-ingress-class,webhooks	active
 nullify selfhosted install add	<name>		connectivity,region,replace,use	active
 nullify selfhosted install list				active
 nullify selfhosted install remove	<name>			active
 nullify selfhosted install use	<name>			active
 nullify selfhosted integrations				active
+nullify selfhosted integrations check	[name]...			active
 nullify selfhosted integrations create	<slack|linear|teams|jira|gitlab>			active
-nullify selfhosted integrations create gitlab			apply,client-id,client-secret,no-browser,secret-name,test-timeout	active
-nullify selfhosted integrations create jira			app-dir,apply,client-id,client-secret,forge-app-id,ingress-peer-namespace,install-url,no-browser,secret-name,test-timeout,webhook-allow-from,webhook-gateway-parent,webhook-host,webhook-ingress-class	active
-nullify selfhosted integrations create linear			apply,client-id,client-secret,ingress-peer-namespace,no-browser,secret-name,test-timeout,webhook-allow-from,webhook-gateway-parent,webhook-host,webhook-ingress-class,webhook-signing-secret	active
-nullify selfhosted integrations create slack			apply,client-id,client-secret,ingress-peer-namespace,no-browser,secret-name,signing-secret,test-timeout,webhook-allow-from,webhook-gateway-parent,webhook-host,webhook-ingress-class	active
-nullify selfhosted integrations create teams			apply,client-id,client-secret,no-browser,secret-name,tenant-id,test-timeout,use-az	active
+nullify selfhosted integrations create gitlab			apply,client-id,client-secret,gitlab-api-token,no-browser,rotate,secret-name,test-timeout	active
+nullify selfhosted integrations create jira			app-dir,apply,client-id,client-secret,forge-api-token,forge-app-id,forge-email,ingress-peer-namespace,install-url,jira-site,no-browser,rotate,secret-name,test-timeout,use-forge-cli,webhook-allow-from,webhook-gateway-parent,webhook-host,webhook-ingress-class	active
+nullify selfhosted integrations create linear			apply,client-id,client-secret,ingress-peer-namespace,no-browser,rotate,secret-name,test-timeout,webhook-allow-from,webhook-gateway-parent,webhook-host,webhook-ingress-class,webhook-signing-secret	active
+nullify selfhosted integrations create slack			apply,client-id,client-secret,ingress-peer-namespace,no-browser,rotate,secret-name,signing-secret,slack-config-token,test-timeout,webhook-allow-from,webhook-gateway-parent,webhook-host,webhook-ingress-class	active
+nullify selfhosted integrations create teams			apply,client-id,client-secret,no-browser,rotate,secret-name,tenant-id,test-timeout,use-teams-cli	active
 nullify selfhosted integrations list				active
+nullify selfhosted integrations setup	[name]...		apply,entra-admin-group,entra-admin-subject,entra-client-id,entra-client-secret,entra-replace-dex,entra-secret-name,entra-tenant-id,entra-use-az,gitlab-api-token,gitlab-client-id,gitlab-client-secret,gitlab-secret-name,google-admin-group,google-admin-subject,google-client-file,google-client-id,google-client-secret,google-domain,google-replace-dex,google-secret-name,ingress-peer-namespace,jira-app-dir,jira-client-id,jira-client-secret,jira-forge-api-token,jira-forge-app-id,jira-forge-email,jira-install-url,jira-secret-name,jira-site,jira-use-forge-cli,keycloak-admin-group,keycloak-admin-subject,keycloak-admin-token,keycloak-client-id,keycloak-client-secret,keycloak-issuer,keycloak-replace-dex,keycloak-secret-name,linear-client-id,linear-client-secret,linear-secret-name,linear-webhook-signing-secret,no-browser,oidc-admin-group,oidc-admin-subject,oidc-client-id,oidc-client-secret,oidc-issuer,oidc-replace-dex,oidc-secret-name,okta-admin-group,okta-admin-subject,okta-api-token,okta-client-id,okta-client-secret,okta-issuer,okta-org-url,okta-replace-dex,okta-secret-name,rotate,slack-client-id,slack-client-secret,slack-config-token,slack-secret-name,slack-signing-secret,teams-client-id,teams-client-secret,teams-secret-name,teams-tenant-id,test-timeout,use-teams-cli,webhook-allow-from,webhook-gateway-parent,webhook-host,webhook-ingress-class	active
 nullify selfhosted license				active
 nullify selfhosted license install	<nullify-license.json>		apply,generated-secret,pending,revocations,secret,signing-key,signing-secret	active
 nullify selfhosted license public-key			signing-key,signing-secret	active
@@ -1404,7 +1402,7 @@ nullify selfhosted license usage export			file,from,license-secret,signing-key,s
 nullify selfhosted logs	<component> [-- kubectl logs flags...]		since,tail	active
 nullify selfhosted maintenance				active
 nullify selfhosted maintenance off			apply,force	active
-nullify selfhosted maintenance on			apply,stop-temporal	active
+nullify selfhosted maintenance on			apply,stop-temporal,stop-vulnerability-import	active
 nullify selfhosted maintenance status				active
 nullify selfhosted maintenance unlock			apply,confirm-release,force	active
 nullify selfhosted migrate				active
@@ -1427,14 +1425,15 @@ nullify selfhosted rollout				active
 nullify selfhosted rollout status			timeout	active
 nullify selfhosted secrets				active
 nullify selfhosted secrets init			apply,install-key-file,replace-installation	active
-nullify selfhosted setup			admin-email,admin-group,ai-base-url,ai-gateway-api-key,ai-model,ai-providers,anthropic-api-key,apply,aws-role-arn,bedrock-models,bedrock-region,bitbucket-workspace-id,bitbucket-workspace-name,bucket-prefix,dex-github-org,domain,features,fireworks-api-key,gateway-parent,github-app-id,github-app-slug,github-base-url,github-client-id,github-client-secret,github-create,github-installation-id,github-org,github-owner-id,github-owner-type,github-private-key,github-webhook-secret,gitlab-base-url,gitlab-client-secret,gitlab-group-id,gitlab-group-name,gitlab-oauth-client-id,gitlab-signin-client-id,gitlab-signin-client-secret,gitlab-token,identity-mode,image-pull-secret,image-registry,ingress-class,ingress-mode,ingress-peer-cidrs,ingress-peer-namespace,kube-api-cidrs,model-large,model-small,model-standard,network-policy-covers-nodes,object-store-access-key-id,object-store-auth,object-store-cidr,object-store-endpoint,object-store-mode,object-store-path-style,object-store-provider,object-store-region,object-store-secret-access-key,observability-mode,oidc-client-id,oidc-client-secret,oidc-issuer,otlp-endpoint,platform,postgres-app-password,postgres-auth,postgres-aws-region,postgres-ca-file,postgres-databases-exist,postgres-host,postgres-master-password,postgres-master-user,postgres-mode,postgres-owner-password,postgres-owner-user,postgres-port,postgres-provider,postgres-provision,postgres-readonly-password,postgres-ssl-mode,postgres-temporal-password,postgres-vulndb-app-password,postgres-vulndb-readonly-password,private-ca-file,private-cidrs,profile,replace-installation,sandbox-dns-ip,sandbox-runtime-class,sandbox-security-group-ids,sbom-image-mirror,scm,scm-ca-file,scm-cidrs,temporal-address,test-timeout,tls-cert,tls-issuer,tls-key,tls-mode,vulndb-bundle-version,webhook-allow-from,webhook-gateway-parent,webhook-host,webhook-ingress-class,webhooks	active
+nullify selfhosted secrets list				active
+nullify selfhosted setup			admin-email,admin-group,ai-base-url,ai-gateway-api-key,ai-model,ai-providers,alert-receiver,anthropic-api-key,apply,aws-role-arn,bedrock-models,bedrock-region,bitbucket-workspace-id,bitbucket-workspace-name,bucket-prefix,dex-github-org,domain,features,fireworks-api-key,gateway-parent,github-app-id,github-app-slug,github-base-url,github-client-id,github-client-secret,github-code,github-create,github-installation-id,github-org,github-owner-id,github-owner-type,github-private-key,github-webhook-secret,gitlab-base-url,gitlab-client-secret,gitlab-group-id,gitlab-group-name,gitlab-oauth-client-id,gitlab-signin-client-id,gitlab-signin-client-secret,gitlab-token,identity-mode,image-pull-secret,image-registry,ingress-class,ingress-mode,ingress-peer-cidrs,ingress-peer-namespace,kube-api-cidrs,model-large,model-small,model-standard,network-policy-covers-nodes,object-store-access-key-id,object-store-auth,object-store-cidr,object-store-endpoint,object-store-mode,object-store-path-style,object-store-provider,object-store-region,object-store-secret-access-key,observability-mode,oidc-client-id,oidc-client-secret,oidc-issuer,otlp-endpoint,platform,postgres-app-password,postgres-auth,postgres-aws-region,postgres-ca-file,postgres-databases-exist,postgres-dex-password,postgres-host,postgres-master-password,postgres-master-user,postgres-mode,postgres-owner-password,postgres-owner-user,postgres-port,postgres-provider,postgres-provision,postgres-readonly-password,postgres-ssl-mode,postgres-temporal-password,postgres-vulndb-app-password,postgres-vulndb-readonly-password,private-ca-file,private-cidrs,profile,replace-installation,sandbox-dns-ip,sandbox-runtime-class,sandbox-security-group-ids,sbom-image-mirror,scm,scm-ca-file,scm-cidrs,temporal-address,test-timeout,tls-cert,tls-issuer,tls-key,tls-mode,vulndb-bundle-version,webhook-allow-from,webhook-gateway-parent,webhook-host,webhook-ingress-class,webhooks	active
 nullify selfhosted sso				active
 nullify selfhosted sso create	<entra|okta|google|keycloak|oidc>			active
-nullify selfhosted sso create entra			admin-group,admin-subject,apply,client-id,client-secret,no-browser,replace-dex,secret-name,tenant-id,test-timeout,use-az	active
-nullify selfhosted sso create google			admin-group,admin-subject,apply,client-id,client-secret,google-domain,no-browser,replace-dex,secret-name,test-timeout	active
-nullify selfhosted sso create keycloak			admin-group,admin-subject,apply,client-id,client-secret,issuer,no-browser,replace-dex,secret-name,test-timeout	active
-nullify selfhosted sso create oidc			admin-group,admin-subject,apply,client-id,client-secret,issuer,no-browser,replace-dex,secret-name,test-timeout	active
-nullify selfhosted sso create okta			admin-group,admin-subject,apply,client-id,client-secret,issuer,no-browser,okta-api-token,okta-org-url,replace-dex,secret-name,test-timeout	active
+nullify selfhosted sso create entra			admin-group,admin-subject,apply,client-id,client-secret,no-browser,replace-dex,rotate,secret-name,tenant-id,test-timeout,use-az	active
+nullify selfhosted sso create google			admin-group,admin-subject,apply,client-id,client-secret,google-client-file,google-domain,no-browser,replace-dex,rotate,secret-name,test-timeout	active
+nullify selfhosted sso create keycloak			admin-group,admin-subject,apply,client-id,client-secret,issuer,keycloak-admin-token,no-browser,replace-dex,rotate,secret-name,test-timeout	active
+nullify selfhosted sso create oidc			admin-group,admin-subject,apply,client-id,client-secret,issuer,no-browser,replace-dex,rotate,secret-name,test-timeout	active
+nullify selfhosted sso create okta			admin-group,admin-subject,apply,client-id,client-secret,issuer,no-browser,okta-api-token,okta-org-url,replace-dex,rotate,secret-name,test-timeout	active
 nullify selfhosted status			plane	active
 nullify selfhosted support-bundle			file,full,since	active
 nullify selfhosted test			smoke,test-timeout	active
@@ -1442,7 +1441,7 @@ nullify selfhosted uninstall			apply,confirm-release,delete-database,delete-name
 nullify selfhosted update				active
 nullify selfhosted update check			installed,offline	active
 nullify selfhosted update notes			from,offline,to	active
-nullify selfhosted upgrade			allow-data-store-change,allow-downgrade,allow-removed-values,apply,backup-dir,backup-include-vuln-database,backup-recipient,backup-recipient-new,backup-skip-databases,backup-skip-vuln-database,check,confirm-release,no-backup,no-maintenance,no-rollback,release-cache,resume,set,skip-preflight,skip-verify,test-timeout,to	active
+nullify selfhosted upgrade			allow-data-store-change,allow-downgrade,allow-removed-values,apply,backup-dir,backup-include-vuln-database,backup-recipient,backup-recipient-new,backup-skip-databases,backup-skip-vuln-database,check,confirm-release,no-backup,no-maintenance,no-rollback,release-cache,resume,set,skip-preflight,skip-verify,stop-vulnerability-import,test-timeout,to	active
 nullify selfhosted version				active
 nullify selfhosted vulndata				active
 nullify selfhosted vulndata download			db-snapshot,dir	active

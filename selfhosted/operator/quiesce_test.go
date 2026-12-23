@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -149,7 +150,7 @@ func TestCheckTemporalStopped(t *testing.T) {
 	}{
 		{name: "an open session refuses and names its client", mode: "external", databases: []string{"nullify", "temporal"},
 			sessions: "temporal-history (pid 812, user temporal)\npostgres_exporter (pid 90, user exporter)\n", wantCalls: toolboxCalls,
-			wantText: "database temporal has open sessions: temporal-history (pid 812, user temporal), postgres_exporter (pid 90, user exporter). nullify selfhosted restore does not stop the Temporal server at temporal-frontend.temporal.svc:7233", wantErr: ErrWritersRunning},
+			wantText: "database temporal has open sessions: temporal-history (pid 812, user temporal), postgres_exporter (pid 90, user exporter). The restore does not stop the Temporal server at temporal-frontend.temporal.svc:7233", wantErr: ErrWritersRunning},
 		{name: "a Temporal that is stopped passes", mode: "external", databases: []string{"nullify", "temporal"}, wantCalls: toolboxCalls},
 		{name: "a Temporal with its own databases is not checked", mode: "external", databases: []string{"nullify"}},
 		{name: "the bundled Temporal keeps its data in PostgreSQL too", mode: "bundled", databases: []string{"nullify", "temporal"}, wantCalls: toolboxCalls},
@@ -277,26 +278,27 @@ func TestWaitJob(t *testing.T) {
 	}
 }
 
-func TestJobHint(t *testing.T) {
+func TestJobBlocks(t *testing.T) {
 	for _, tt := range []struct{ name, pods, events, want string }{
 		{name: "a running Pod", pods: `{"items":[{"metadata":{"name":"migrate-1"},"status":{"containerStatuses":[{"name":"record","state":{"running":{}}}]}}]}`},
 		{name: "an image that cannot be pulled", pods: `{"items":[{"metadata":{"name":"migrate-1"},"status":{"initContainerStatuses":[{"name":"schema","state":{"waiting":{"reason":"ImagePullBackOff","message":"401 Unauthorized"}}}]}}]}`,
-			want: "ImagePullBackOff: 401 Unauthorized. Fix: "},
+			want: "migrate-1: init container schema (image ) ImagePullBackOff: 401 Unauthorized ("},
 		{name: "no node", pods: `{"items":[{"metadata":{"name":"migrate-1"},"status":{"conditions":[{"type":"PodScheduled","status":"False","reason":"Unschedulable","message":"0/1 nodes are available"}]}}]}`,
-			want: "migrate-1 Pod Unschedulable: 0/1 nodes are available. Fix: "},
+			want: "migrate-1: Pod Unschedulable: 0/1 nodes are available ("},
 		{name: "a quota", pods: `{"items":[]}`, events: `{"items":[{"message":"pods is forbidden: exceeded quota"}]}`,
-			want: ": the cluster refuses its Pod: pods is forbidden: exceeded quota"},
+			want: "of Job migrate: the cluster refuses it: pods is forbidden: exceeded quota"},
+		{name: "a key that a Secret does not have yet", pods: `{"items":[{"metadata":{"name":"migrate-1"},"status":{"phase":"Pending"}}]}`,
+			events: `{"items":[{"reason":"FailedMount","message":"references non-existent secret key: api.access-key-id"}]}`,
+			want:   "migrate-1: references non-existent secret key: api.access-key-id ("},
+		{name: "a mount that worked later", pods: `{"items":[{"metadata":{"name":"migrate-1"},"status":{"phase":"Pending"}}]}`,
+			events: `{"items":[{"reason":"FailedMount","message":"secret not found"},{"reason":"Pulling","message":"Pulling image"}]}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, []response{{match: "kubectl * get pods *", out: tt.pods}, {match: "kubectl * get events *", out: tt.events}})
 
-			got := jobHint(t.Context(), testKube(), "migrate")
+			got := blockText(jobBlocks(t.Context(), testKube(), "migrate"))
 
-			if tt.want == "" {
-				require.Empty(t, got)
-				return
-			}
-			require.Contains(t, got, tt.want)
+			require.Truef(t, strings.HasPrefix(got, tt.want) && (got == "") == (tt.want == ""), "got %q", got)
 		})
 	}
 }

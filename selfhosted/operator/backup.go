@@ -35,6 +35,9 @@ type backupOptions struct {
 	underLease bool
 	// quiesce stops the workloads for the time of the backup.
 	quiesce bool
+	// stopImport accepts that quiesce stops the first vulnerability data
+	// import.
+	stopImport bool
 }
 
 // backupManifest is release.json of a backup directory.
@@ -53,6 +56,9 @@ type backupManifest struct {
 // secretsFile is the key Secrets of the release in a backup directory,
 // encrypted by the chart's export-secrets.sh to the operator's certificate.
 const secretsFile = "secrets.cms"
+
+// bucketsFile names the buckets whose files the backup does not hold.
+const bucketsFile = "buckets.json"
 
 // backupBuckets is buckets.json: the object store content the operator backs
 // up with the store's own tooling.
@@ -137,7 +143,7 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 	if values.Advanced.Backup.Enabled {
 		buckets.BackupBucket = values.Advanced.Backup.Bucket
 	}
-	if err := writeJSON(filepath.Join(staging, "buckets.json"), buckets); err != nil {
+	if err := writeJSON(filepath.Join(staging, bucketsFile), buckets); err != nil {
 		return err
 	}
 	if !o.skipDatabases {
@@ -190,18 +196,74 @@ func quiescedBackup(ctx context.Context, k *kube, o backupOptions) error {
 	if err := checkBackupTarget(ctx, o); err != nil {
 		return err
 	}
+	if err := refuseLostKeys(ctx, k, values); err != nil {
+		return err
+	}
 	if err := refuseUnfinished(ctx, k); err != nil {
 		return err
 	}
-	if err := maintenanceOn(ctx, k, o.timeout, false); err != nil {
+	if !o.stopImport {
+		if err := refuseRunningImport(ctx, k); err != nil {
+			return err
+		}
+	}
+
+	sig := catchSignals(ctx, k.stderr, operationBackup)
+	defer sig.stop()
+	cleanup := sig.cleanup
+	j, err := openWindow(cleanup, k, operationBackup)
+	if err != nil {
 		return err
 	}
 	o.underLease = true
-	backupErr := backup(ctx, k, o)
+	err = runHeld(sig, k, j.Holder, operationBackup, func(ctx context.Context) error {
+		if err := runStep(cleanup, k, j, stepQuiesce, func() error { return quiesce(ctx, k, values, o.timeout) }); err != nil {
+			return err
+		}
+		return runStep(cleanup, k, j, stepBackup, func() error { return backup(ctx, k, o) })
+	})
+	return endQuiescedBackup(cleanup, k, j, o, err)
+}
+
+// endQuiescedBackup starts the workloads again after a backup, also after one
+// that failed or was interrupted with backupErr, closes the journal and frees
+// the Lease. When the workloads do not start, the Lease stays and the error
+// names the command that starts them.
+func endQuiescedBackup(ctx context.Context, k *kube, j *journal, o backupOptions, backupErr error) error {
+	timeout := o.timeout
 	if backupErr != nil {
-		backupErr = fmt.Errorf("%w. The workloads start again", backupErr)
+		timeout = cleanupTimeout(o.timeout)
+		j.Error = backupErr.Error()
 	}
-	return errors.Join(backupErr, maintenanceOff(context.WithoutCancel(ctx), k, o.timeout, false))
+	if lost := checkHolder(ctx, k, j.Holder); errors.Is(lost, ErrLeaseLost) {
+		backupErr = errors.Join(backupErr, lost)
+	}
+
+	if !errors.Is(backupErr, ErrLeaseLost) {
+		held, stopLease := holdLease(ctx, k, j.Holder, operationBackup)
+		err := errors.Join(resumeWorkloads(held, k, timeout), stopLease())
+		if err != nil && !errors.Is(err, ErrLeaseLost) {
+			j.State = journalHeld
+			j.record(stepResume, stepFailed, err.Error(), time.Now())
+			return errors.Join(backupErr, lockKept{fmt.Errorf("start the workloads again: %w. Release %s can be stopped and keeps the maintenance lock: run %s", err, k.release, startAndUnlock)},
+				j.save(ctx, k, time.Now()))
+		}
+		backupErr = errors.Join(backupErr, err)
+	}
+	if errors.Is(backupErr, ErrLeaseLost) {
+		return fmt.Errorf("%w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock. Do not use a backup in %s: workloads can have run while it was made", backupErr, o.output)
+	}
+
+	j.State = journalDone
+	if backupErr != nil {
+		j.State = journalAborted
+		backupErr = fmt.Errorf("%w; release %s runs again", backupErr, k.release)
+	}
+	j.record(stepResume, stepDone, "", time.Now())
+	if err := errors.Join(j.save(ctx, k, time.Now()), releaseLease(ctx, k, j.Holder)); err != nil {
+		return errors.Join(backupErr, lockKept{fmt.Errorf("%w. The workloads of release %s run, but the maintenance lock can still say that the backup runs: run %s", err, k.release, startAndUnlock)})
+	}
+	return backupErr
 }
 
 // skipDatabasesFlag is the flag that leaves out the database dumps.
@@ -352,7 +414,7 @@ func (v *chartValues) temporalLogin() (user, secret string) {
 // change.
 func checkBackupTarget(ctx context.Context, o backupOptions) error {
 	if o.output == "" || o.recipient == "" {
-		return fmt.Errorf("%w: --dir and --recipient are required (or --in-cluster)", ErrInvalidOption)
+		return fmt.Errorf("%w: --dir is required (or --in-cluster), and --recipient too when setup kept no backup certificate in the cluster", ErrInvalidOption)
 	}
 	if entries, err := os.ReadDir(o.output); err == nil && len(entries) > 0 {
 		return fmt.Errorf("%w: %s is not empty", ErrOutputExists, o.output)
@@ -408,7 +470,7 @@ func publishBackup(output, staging string) error {
 		return fmt.Errorf("%w: %s changed during backup", ErrOutputExists, output)
 	}
 
-	planned := []string{"values.yaml", secretsFile, "buckets.json"}
+	planned := []string{"values.yaml", secretsFile, bucketsFile}
 	dumps, err := os.ReadDir(filepath.Join(staging, "databases"))
 	if err != nil {
 		return fmt.Errorf("read staged database dumps: %w", err)
@@ -495,7 +557,14 @@ func dumpDatabases(ctx context.Context, k *kube, values *chartValues, databases 
 	}
 	defer box.stop(ctx)
 
+	asked := map[string]bool{}
 	for _, database := range databases {
+		if host := databaseHost(values, database); !asked[host] {
+			if err := box.waitDatabase(ctx, values, database); err != nil {
+				return nil, fmt.Errorf("%w. To take the backup without the database dumps, pass %s and take a provider snapshot of the databases first", err, skipFlag)
+			}
+			asked[host] = true
+		}
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: dumping database %s\n", database)
 		if err := dumpDatabase(ctx, box, values, database, filepath.Join(dir, database+".dump")); err != nil {
 			return nil, fmt.Errorf("dump database %s: %w. To take the backup without the database dumps, pass %s and take a provider snapshot of the databases first", database, err, skipFlag)
@@ -574,9 +643,9 @@ func runBackupCronJob(ctx context.Context, k *kube, values *chartValues, limit t
 	if _, err := k.kubectlIn(ctx, "create", "job", job, "--from=cronjob/"+name(k.release, "backup")); err != nil {
 		return fmt.Errorf("start backup Job: %w", err)
 	}
-	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for backup Job %s\n", job)
 	if err := waitJob(ctx, k, job, limit); err != nil {
 		_ = k.kubectlStream(ctx, nil, k.stdout, "logs", "job/"+job, "--all-containers", "--prefix", "--tail=100")
+		err = deleteBlockedJob(ctx, k, job, err)
 		return fmt.Errorf("backup Job %s: %w. The log above shows the cause; fix it and run the same command again", job, err)
 	}
 	_, _ = fmt.Fprintf(k.stdout, "backup Job %s complete; the dumps are in bucket %s under postgres/\n", job, values.Advanced.Backup.Bucket)
@@ -605,7 +674,7 @@ const checksumsFile = "checksums.sha256"
 // backupFiles returns the files of a backup directory that the checksums
 // cover, relative to the directory, in a stable order.
 func backupFiles(dir string) ([]string, error) {
-	files := []string{"values.yaml", secretsFile, "buckets.json", "release.json"}
+	files := []string{"values.yaml", secretsFile, bucketsFile, "release.json"}
 	dumps, err := os.ReadDir(filepath.Join(dir, "databases"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("read database dumps: %w", err)
@@ -712,12 +781,13 @@ func verifyBackupReport(ctx context.Context, k *kube, dir, secretsKey string, ou
 	default:
 		r.pass("checksums", "every file matches "+checksumsFile)
 	}
-	if secretsKey == "" {
-		r.warn("key Secrets", secretsFile+" was not decrypted: pass --secrets-key to check that your private key opens it")
-	} else if secrets, err := decryptSecrets(ctx, filepath.Join(dir, secretsFile), secretsKey); err != nil {
+	switch secrets, key, err := openSecrets(ctx, dir, secretsKey); {
+	case errors.Is(err, errNoSavedKey):
+		r.warn("key Secrets", secretsFile+" was not decrypted: "+err.Error())
+	case err != nil:
 		r.fail("key Secrets", err.Error()+": the restore needs the private key of the backup's recipient")
-	} else {
-		r.pass("key Secrets", fmt.Sprintf("--secrets-key opens %s, which holds %d Secrets", secretsFile, len(secrets)))
+	default:
+		r.pass("key Secrets", fmt.Sprintf("the private key %s opens %s, which holds %d Secrets", key, secretsFile, len(secrets)))
 	}
 	if k == nil || len(manifest.Databases) == 0 || r.failed > 0 {
 		return r.results, r.result()

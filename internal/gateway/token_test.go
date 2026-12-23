@@ -270,3 +270,21 @@ func TestTokenManagerZeroExpiryAnd403ClassificationAndDeadlineRetry(t *testing.T
 		require.Equal(t, int32(2), calls.Load())
 	})
 }
+
+func TestTokenOfAnInstallationWithoutTheGateway(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotImplemented)
+		_, _ = w.Write([]byte(`{"message":"the direct AI gateway is not available on this installation: use the default chat backend"}`))
+	}))
+	defer srv.Close()
+	mgr, err := NewTokenManager(TokenManagerConfig{BaseURL: srv.URL, AuthToken: func(context.Context) (string, error) { return "tok", nil }})
+	require.NoError(t, err)
+
+	_, err = mgr.Token(t.Context())
+
+	require.ErrorIs(t, err, ErrUnavailable)
+	require.ErrorContains(t, err, "use the default chat backend")
+	answer := httptest.NewRecorder()
+	writeTokenError(answer, err)
+	require.Equal(t, http.StatusNotImplemented, answer.Code)
+}

@@ -2,9 +2,9 @@ package operator
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -142,22 +142,46 @@ func TestMissingAIKeys(t *testing.T) {
 	require.Equal(t, "--fireworks-api-key", keyFlag("fireworks-api-key"))
 }
 
-func TestWriteKeysKeepsOtherKeys(t *testing.T) {
-	calls := fakeToolsWithInput(t, []response{
-		{match: "kubectl * get secret nullify-ai --ignore-not-found -o json", out: `{"data":{"anthropic-api-key":"YW50"}}`},
-		{match: "kubectl * get secret nullify-ai --ignore-not-found -o name", out: "secret/nullify-ai\n"},
-		{match: "kubectl * replace -f -"},
-	})
-	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
-
-	require.NoError(t, (&aiChange{keys: map[string][]byte{"fireworks-api-key": []byte("fw")}}).writeKeys(t.Context(), k))
-
-	var secret struct {
-		Data map[string]string `json:"data"`
+func TestAIKeysGoToTheSecretThatTheProviderReads(t *testing.T) {
+	provider := func(kind, name, key string) any {
+		return map[string]any{"type": kind, "auth": map[string]any{"apiKeySecret": map[string]any{"name": name, "key": key}}}
 	}
-	require.NoError(t, json.Unmarshal(callInput(t, calls, 3), &secret))
-	require.Equal(t, map[string]string{"anthropic-api-key": "YW50", "fireworks-api-key": "Znc="}, secret.Data)
-	require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), "fw")
+	workloadIdentity := map[string]any{"type": "anthropic", "auth": map[string]any{"workloadIdentity": true}}
+	tests := []struct {
+		name      string
+		args      []string
+		providers []any
+		want      []secretWrite
+		wantErr   error
+	}{
+		{name: "the Secret that setup makes", args: []string{"--fireworks-api-key", "a"}, providers: []any{provider("fireworks", aiSecret, "fireworks-api-key")},
+			want: []secretWrite{{name: aiSecret, data: map[string][]byte{"fireworks-api-key": []byte("a")}}}},
+		{name: "a Secret and key of the operator", args: []string{"--fireworks-api-key", "a"}, providers: []any{provider("fireworks", "team-ai", "token")},
+			want: []secretWrite{{name: "team-ai", data: map[string][]byte{"token": []byte("a")}}}},
+		{name: "each provider in its own Secret", args: []string{"--anthropic-api-key", "a", "--fireworks-api-key", "b"},
+			providers: []any{provider("fireworks", "team-fireworks", "token"), provider("anthropic", "team-anthropic", "token")},
+			want:      []secretWrite{{name: "team-anthropic", data: map[string][]byte{"token": []byte("a")}}, {name: "team-fireworks", data: map[string][]byte{"token": []byte("b")}}}},
+		{name: "a gateway", args: []string{"--ai-gateway-api-key", "a"}, providers: []any{provider("openai-compatible", "team-ai", "gateway")},
+			want: []secretWrite{{name: "team-ai", data: map[string][]byte{"gateway": []byte("a")}}}},
+		{name: "no provider of the type", args: []string{"--anthropic-api-key", "a"}, providers: []any{provider("fireworks", "team-ai", "token")}, wantErr: ErrInvalidOption},
+		{name: "a provider without an API key", args: []string{"--anthropic-api-key", "a"}, providers: []any{workloadIdentity}, wantErr: ErrInvalidOption},
+		{name: "two providers of the type with two keys", args: []string{"--fireworks-api-key", "a"},
+			providers: []any{provider("fireworks", "team-ai", "one"), provider("fireworks", "team-ai", "two")}, wantErr: ErrInvalidOption},
+		{name: "two flags for one key", args: []string{"--anthropic-api-key", "a", "--fireworks-api-key", "b"},
+			providers: []any{provider("fireworks", "team-ai", "token"), provider("anthropic", "team-ai", "token")}, wantErr: ErrInvalidOption},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newAIChange(t, tt.args...)
+			_, err := c.resolve()
+			require.NoError(t, err)
+
+			got, err := c.secretWrites(map[string]any{"ai": map[string]any{"providers": tt.providers}})
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.want, got)
+		})
+	}
 }
 
 func TestRestartDeployments(t *testing.T) {
@@ -175,4 +199,60 @@ func TestRestartDeployments(t *testing.T) {
 	require.Contains(t, logged, "rollout restart deployment.apps/nullify-api deployment.apps/nullify-worker")
 	require.Contains(t, logged, "rollout status deployment.apps/nullify-worker --timeout=5m")
 	require.Contains(t, out.String(), "Restarted 2 Deployments")
+}
+
+func TestAFailedConfigSetGivesTheAIKeysTheirEarlierValue(t *testing.T) {
+	const (
+		facts      = `{"manifest":"kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n","chart":{"metadata":{"version":"1.2.0"},"values":{"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"}}}}`
+		deployment = "deployment.apps/nullify-api\n"
+	)
+	for _, tt := range []struct {
+		name      string
+		args      []string
+		responses []response
+		wantOrder []string
+		wantText  string
+	}{
+		{name: "a new key that the Deployments refuse", args: []string{"--fireworks-api-key", "env:TEST_FIREWORKS_KEY"},
+			responses: []response{{match: "kubectl*rollout status*", exit: 1, stderr: "timed out"}},
+			wantOrder: []string{"patch secret nullify-ai", "rollout restart", "rollout status", "patch secret nullify-ai", "rollout restart", "rollout status"},
+			wantText:  "Pod nullify-api-6c9f-x: api: CrashLoopBackOff"},
+		{name: "new values whose upgrade fails", args: []string{"domain=b.example", "--fireworks-api-key", "env:TEST_FIREWORKS_KEY"},
+			responses: []response{
+				{match: "helm*upgrade nullify *--timeout*", exit: 1, stderr: "timed out"},
+				{match: "helm*status nullify --output json", out: `{"version":3,"info":{"status":"deployed"}}`, next: `{"version":4,"info":{"status":"failed"}}`},
+			},
+			wantOrder: []string{"patch secret nullify-ai", "patch secret nullify-ai", "rollback nullify 3"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			runHolder(t, "me@host/run-1")
+			t.Setenv("TEST_FIREWORKS_KEY", "fw-new-key")
+			calls := fakeToolsWithInput(t, append(tt.responses,
+				response{match: "helm*list*", out: installed},
+				response{match: "helm*get values*", out: `{"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"},"ai":{"providers":[{"type":"fireworks","auth":{"apiKeySecret":{"name":"nullify-ai","key":"fireworks-api-key"}}}]}}`},
+				response{match: "helm*get metadata*", out: deployed},
+				response{match: "helm*status nullify --output json", out: `{"version":3,"info":{"status":"deployed"}}`},
+				response{match: "helm*--dry-run=client*", out: facts},
+				response{match: "helm*get manifest*", out: "kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n"},
+				response{match: "kubectl*get configmap nullify-operator*", out: operator},
+				response{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))},
+				response{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)},
+				response{match: "kubectl*get secret nullify-ai*", out: `{"metadata":{"name":"nullify-ai"},"data":{"fireworks-api-key":"b2xk"}}`},
+				response{match: "kubectl*get deployment --selector*", out: deployment},
+				response{match: "kubectl*get pods*", out: podsJSON(`{"metadata":{"name":"nullify-api-6c9f-x"},"status":{"containerStatuses":[{"name":"api","state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}`)},
+				response{match: "kubectl*get jobs*", out: `{"items":[]}`},
+			))
+			root, out := commandRoot(t, append([]string{"--kube-context", "prod", "config", "set", "--chart", "/chart", "--apply", "--yes"}, tt.args...)...)
+
+			err := root.Execute()
+
+			require.ErrorIs(t, err, ErrCommand)
+			require.ErrorContains(t, err, "Secret nullify-ai has its earlier keys again")
+			require.ErrorContains(t, err, tt.wantText)
+			got := regexp.MustCompile(`patch secret nullify-ai|rollout restart|rollout status|rollback nullify 3`).FindAllString(strings.Join(loggedCalls(t, calls), "\n"), -1)
+			require.Equal(t, tt.wantOrder, got)
+			require.NotContains(t, out.String()+err.Error(), "fw-new-key")
+		})
+	}
 }

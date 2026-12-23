@@ -93,6 +93,10 @@ type Plan struct {
 	Apply     string    `json:"apply_command"`
 	ExpiresAt time.Time `json:"expires_at"`
 	Preview   Output    `json:"preview"`
+	// NeedsConfirmRelease is true for a change that cannot be undone: the
+	// apply must give the value that the preview printed (ConfirmRelease).
+	NeedsConfirmRelease bool   `json:"needs_confirm_release,omitempty"`
+	ConfirmRelease      string `json:"-"`
 }
 
 // ApplyRequest is the apply of a plan. Action and Args repeat those of the
@@ -102,6 +106,9 @@ type ApplyRequest struct {
 	Action  string
 	Args    Args
 	Confirm bool
+	// Release is the value of the preview that confirms a change that cannot
+	// be undone.
+	Release string
 }
 
 type storedPlan struct {
@@ -109,9 +116,9 @@ type storedPlan struct {
 	args    Args
 	argv    []string
 	expires time.Time
-	// confirm are the flags that confirm a change that cannot be undone:
-	// the approval of the plan stands in for the typed value.
-	confirm []string
+	// confirm is the value of the preview that the apply of a change that
+	// cannot be undone must give, or "".
+	confirm string
 }
 
 // Runner runs the selfhosted commands in this process. It is safe for
@@ -186,22 +193,24 @@ func (r *Runner) Plan(ctx context.Context, name string, args Args) (Plan, error)
 		return Plan{}, err
 	}
 	preview := dryRun
-	var confirm []string
+	confirm := ""
 	if preview == nil {
 		out, e, err := r.run(ctx, a, argv, &capture{})
 		if err != nil {
 			return Plan{}, err
 		}
-		if confirm, err = confirmArgs(a, e.Data); err != nil {
+		if confirm, err = confirmation(a, e.Data); err != nil {
 			return Plan{}, err
 		}
 		preview = &out
 	}
 
 	expires := r.now().Add(planTTL)
-	r.store(id, storedPlan{action: a, args: args, argv: argv, expires: expires, confirm: confirm})
-	apply := display(applyArgv(argv, confirm...))
-	return Plan{ID: id, Action: a.Name, Args: args, Summary: summary(apply, facts), Apply: apply, ExpiresAt: expires, Preview: *preview}, nil
+	p := storedPlan{action: a, args: args, argv: argv, expires: expires, confirm: confirm}
+	r.store(id, p)
+	apply := display(p.applyArgv())
+	return Plan{ID: id, Action: a.Name, Args: args, Summary: summary(apply, facts), Apply: apply, ExpiresAt: expires, Preview: *preview,
+		NeedsConfirmRelease: p.confirm != "", ConfirmRelease: p.confirm}, nil
 }
 
 // withKubeContext returns args with kube_context set, so that the plan and
@@ -275,6 +284,10 @@ func (r *Runner) start(ctx context.Context, req ApplyRequest) (*operation, error
 	}
 	if argv, err := p.action.argv(req.Args); err != nil || !slices.Equal(argv, p.argv) {
 		return nil, fmt.Errorf("%w: the plan runs %s", ErrPlanMismatch, display(p.argv))
+	}
+
+	if req.Release != p.confirm {
+		return nil, fmt.Errorf("%w: %s", ErrReleaseNotConfirmed, p.action.Name)
 	}
 
 	current, _, _, err := r.planID(ctx, p.action, p.args, p.argv)
@@ -517,20 +530,27 @@ func applyArgv(argv []string, extra ...string) []string {
 	return append(append(append([]string(nil), argv...), "--apply", "--yes"), extra...)
 }
 
-// confirmArgs returns --confirm-release with the value that the preview of an
-// action that cannot be undone printed. The user approves the plan with its
-// preview, so the apply does not ask again.
-func confirmArgs(a Action, preview json.RawMessage) ([]string, error) {
+// confirmation returns the value that the preview of an action that cannot be
+// undone printed, or "" for any other action.
+func confirmation(a Action, preview json.RawMessage) (string, error) {
 	if !a.ConfirmRelease {
-		return nil, nil
+		return "", nil
 	}
 	var data struct {
 		ConfirmRelease string `json:"confirmRelease"`
 	}
 	if err := json.Unmarshal(preview, &data); err != nil || data.ConfirmRelease == "" {
-		return nil, fmt.Errorf("%s: %w", a.Name, ErrNoConfirmation)
+		return "", fmt.Errorf("%s: %w", a.Name, ErrNoConfirmation)
 	}
-	return []string{"--confirm-release=" + data.ConfirmRelease}, nil
+	return data.ConfirmRelease, nil
+}
+
+// applyArgv returns the command line that applies the plan.
+func (p storedPlan) applyArgv() []string {
+	if p.confirm == "" {
+		return applyArgv(p.argv)
+	}
+	return applyArgv(p.argv, "--confirm-release="+p.confirm)
 }
 
 // clean masks credentials: first the fields and labels that the selfhosted

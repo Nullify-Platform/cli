@@ -56,8 +56,8 @@ func checkClientSecret(ctx context.Context, k *kube, client *http.Client, values
 	case errors.Is(err, errClientRefused):
 		r.add(checkResult{check: clientSecretCheck, status: statusFail,
 			detail: fmt.Sprintf("%v; nobody can sign in, and the open sessions end soon", err),
-			fix: fmt.Sprintf("make a new secret for client %s at the provider, put it in the key %s of Secret %s in namespace %s, then restart the api with kubectl rollout restart deployment/%s --namespace %s",
-				identity.ClientID, clientSecretKey, identity.ClientSecretSecret, k.namespace, name(k.release, "api"), k.namespace)})
+			fix: fmt.Sprintf("make a new secret for client %s at the provider, put it in the key %s of Secret %s in namespace %s, then restart the api with %s",
+				identity.ClientID, clientSecretKey, identity.ClientSecretSecret, k.namespace, k.kubectlHint("rollout restart deployment/"+name(k.release, "api")))})
 	case err != nil:
 		notChecked(err)
 	default:
@@ -82,9 +82,7 @@ func testClientSecret(ctx context.Context, client *http.Client, endpoint tokenEn
 	if err != nil || address.Scheme != "https" {
 		return fmt.Errorf("%w: the discovery document names no https token endpoint", ErrInvalidOption)
 	}
-	// The secret must not go to the target of a redirect.
-	direct := *client
-	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	direct := withoutRedirects(client)
 	direct.Timeout = probeTimeout
 
 	var refused, unclear error
@@ -92,7 +90,7 @@ func testClientSecret(ctx context.Context, client *http.Client, endpoint tokenEn
 		if len(endpoint.Methods) > 0 && !slices.Contains(endpoint.Methods, method) {
 			continue
 		}
-		answer, err := tryClient(ctx, &direct, address.String(), method, clientID, secret, redirectURI)
+		answer, err := tryClient(ctx, direct, address.String(), method, clientID, secret, redirectURI)
 		if err != nil {
 			return err
 		}

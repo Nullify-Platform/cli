@@ -39,6 +39,16 @@ func (k *kube) helmWait(ctx context.Context, timeout string, args ...string) err
 	if err := deleteFailedMigrations(ctx, k); err != nil {
 		return err
 	}
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		watchRollout(watchCtx, k, k.stderr, rolloutInterval)
+	}()
+	defer func() {
+		stopWatch()
+		<-done
+	}()
 	if err := k.helmStream(ctx, append(args, "--timeout", timeout)...); err != nil {
 		return err
 	}
@@ -147,7 +157,8 @@ func waitVulnDatabase(ctx context.Context, k *kube, deployment string, deadline 
 			return nil
 		}
 		if !time.Now().Before(deadline) {
-			return fmt.Errorf("%w: deployment/%s was not ready and no first vulnerability data import ran; nullify selfhosted health shows why", ErrTimeout, deployment)
+			return withFailedPods(ctx, k, []waitTarget{{ref: "deployment/" + deployment}},
+				fmt.Errorf("%w: deployment/%s was not ready and no first vulnerability data import ran; nullify selfhosted health shows why", ErrTimeout, deployment))
 		}
 		if err := sleep(ctx, pollInterval); err != nil {
 			return err
@@ -194,7 +205,7 @@ func releaseVulnDataHold(ctx context.Context, k *kube) (string, bool) {
 // releaseWorkloads returns the Deployments, StatefulSets and DaemonSets of a
 // manifest without the vuln-database Deployment, and that Deployment.
 func releaseWorkloads(manifest []byte) ([]waitTarget, waitTarget, error) {
-	objects, err := manifestObjects(manifest)
+	objects, err := manifestObjects(manifest, "")
 	if err != nil {
 		return nil, waitTarget{}, err
 	}
@@ -247,7 +258,7 @@ func decodeManifestObject(encoded string) (labeledObject, error) {
 // releaseJobs returns the Jobs of a manifest, without the vulnerability data
 // imports.
 func releaseJobs(manifest []byte) ([]waitTarget, error) {
-	objects, err := manifestObjects(manifest)
+	objects, err := manifestObjects(manifest, "")
 	if err != nil {
 		return nil, err
 	}

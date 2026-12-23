@@ -3,7 +3,9 @@ package operator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -100,10 +102,11 @@ type stepRunner func(name string, run func() error) error
 // a step before the upgrade fails, the writers stay stopped.
 func replaceData(ctx context.Context, k *kube, values *chartValues, o restoreOptions, load func(context.Context) error, step stepRunner) error {
 	if err := step(stepQuiesce, func() error {
-		if err := stopWriters(ctx, k, values, o.timeout); err != nil {
+		existing := values.withoutDatabases(o.missing)
+		if err := stopWriters(ctx, k, existing, o.timeout); err != nil {
 			return err
 		}
-		return checkNoForeignSessions(ctx, k, values)
+		return checkNoForeignSessions(ctx, k, existing)
 	}); err != nil {
 		return err
 	}
@@ -277,7 +280,7 @@ func checkTemporalStopped(ctx context.Context, k *kube, values *chartValues) err
 			return fmt.Errorf("read the sessions of database %s: %w", database, err)
 		}
 		if sessions := strings.TrimSpace(out.String()); sessions != "" {
-			return fmt.Errorf("%w: database %s has open sessions: %s. nullify selfhosted restore does not stop the Temporal server at %s. Stop it (kubectl scale its frontend, history, matching and worker Deployments to 0, or stop the service) and close every other session, then run the restore again and start Temporal when it asks",
+			return fmt.Errorf("%w: database %s has open sessions: %s. The restore does not stop the Temporal server at %s. Stop it (scale its frontend, history, matching and worker Deployments to 0, or stop the service) and close every other session, then run the restore again and start Temporal when it asks",
 				ErrWritersRunning, database, strings.ReplaceAll(sessions, "\n", ", "), values.facts.TemporalAddress)
 		}
 	}
@@ -452,6 +455,8 @@ func waitRollouts(ctx context.Context, k *kube, workloads []waitTarget, timeout 
 		return fmt.Errorf("%w: timeout %q: %w", ErrInvalidOption, timeout, err)
 	}
 	deadline := time.Now().Add(limit)
+	watched, stop := watchWorkloads(ctx, k, workloads, deadline)
+	defer stop()
 	for i, w := range workloads {
 		in := k.inNamespaceOf(w)
 		wait := timeout
@@ -464,8 +469,11 @@ func waitRollouts(ctx context.Context, k *kube, workloads []waitTarget, timeout 
 			wait = left.String()
 		}
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for %s to be ready (%d of %d, up to %s)\n", w.ref, i+1, len(workloads), wait)
-		if _, err := in.kubectlIn(ctx, "rollout", "status", w.ref, "--timeout="+wait); err != nil {
-			return fmt.Errorf("start %s of namespace %s: %w", w.ref, in.namespace, err)
+		if _, err := in.kubectlIn(watched, "rollout", "status", w.ref, "--timeout="+wait); err != nil {
+			if cause := context.Cause(watched); errors.Is(cause, ErrPodBlocked) {
+				return withFailedPods(ctx, k, workloads, fmt.Errorf("start %s of namespace %s: %w", w.ref, in.namespace, cause))
+			}
+			return withFailedPods(ctx, k, []waitTarget{w}, fmt.Errorf("start %s of namespace %s: %w", w.ref, in.namespace, err))
 		}
 	}
 	return nil
@@ -563,11 +571,13 @@ func waitPodsGone(ctx context.Context, k *kube, selector string, limit time.Dura
 	}
 }
 
-// waitJob waits until the Job completes or fails, up to limit. A Job whose Pod
-// cannot start does not end by itself in time.
+// waitJob waits until the Job completes or fails, up to limit. It prints what
+// it waits for, and ends early when the Pod of the Job cannot start.
 func waitJob(ctx context.Context, k *kube, jobName string, limit time.Duration) error {
-	deadline := time.Now().Add(limit)
-	nextHint, hint := time.Now().Add(jobHintInterval), ""
+	started := time.Now()
+	said, looked := started, started
+	watch := newStartWatch(k, k.stderr, lastingLimit)
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for Job %s (up to %s)\n", jobName, limit.Round(time.Second))
 	for {
 		var j job
 		if err := k.getJSON(ctx, &j, "job", jobName); err != nil {
@@ -581,17 +591,25 @@ func waitJob(ctx context.Context, k *kube, jobName string, limit time.Duration) 
 				return fmt.Errorf("%w: Job %s failed", ErrCommand, jobName)
 			}
 		}
-		if !time.Now().Before(deadline) {
-			return fmt.Errorf("%w: Job %s did not end in %s%s", ErrTimeout, jobName, limit, hint)
-		}
-		if now := time.Now(); !now.Before(nextHint) {
-			nextHint = now.Add(jobHintInterval)
-			if found := jobHint(ctx, k, jobName); found != hint {
-				hint = found
-				if hint != "" {
-					_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Job %s waits%s. The command continues when the cause is gone\n", jobName, hint)
-				}
+
+		now := time.Now()
+		late := now.Sub(started) >= limit
+		if late || now.Sub(looked) >= blockLook {
+			looked = now
+			blocks := jobBlocks(ctx, k, jobName)
+			if err := watch.look(blocks, now); err != nil {
+				return fmt.Errorf("job %s: %w", jobName, err)
 			}
+			if block := blockText(blocks); late && block != "" {
+				return fmt.Errorf("%w: Job %s did not end in %s: %w: %s", ErrTimeout, jobName, limit, ErrPodBlocked, block)
+			}
+			if late {
+				return fmt.Errorf("%w: Job %s did not end in %s. The Job can still run: %s shows it", ErrTimeout, jobName, limit, k.kubectlHint("get job "+jobName))
+			}
+		}
+		if now.Sub(said) >= progressInterval {
+			said = now
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: still waiting for Job %s after %s, up to %s more\n", jobName, now.Sub(started).Round(time.Second), (limit - now.Sub(started)).Round(time.Second))
 		}
 		if err := sleep(ctx, pollInterval); err != nil {
 			return err
@@ -599,23 +617,43 @@ func waitJob(ctx context.Context, k *kube, jobName string, limit time.Duration) 
 	}
 }
 
-// jobHintInterval is the time between two looks at why a Job does not run.
-const jobHintInterval = 30 * time.Second
+// deleteBlockedJob deletes a Job of the CLI whose wait ended because its Pod
+// cannot start, so that it does not start later with nobody waiting for it. It
+// returns waitErr with what happened to the Job.
+func deleteBlockedJob(ctx context.Context, k *kube, jobName string, waitErr error) error {
+	if !errors.Is(waitErr, ErrPodBlocked) {
+		return waitErr
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	if _, err := k.kubectlIn(cleanup, "delete", "job", jobName, "--ignore-not-found", "--cascade=foreground"); err != nil {
+		return fmt.Errorf("%w. Job %s still exists and starts when the cause ends: delete it with %s (%w)", waitErr, jobName, k.kubectlHint("delete job "+jobName), err)
+	}
+	return fmt.Errorf("%w. The CLI deleted Job %s, so it does not start later", waitErr, jobName)
+}
 
-// jobHint says why a Job has no running Pod, as the end of a sentence, or is
-// empty: the cluster refuses the Pod, no node accepts it, or an image or a
-// Secret of it is missing.
-func jobHint(ctx context.Context, k *kube, jobName string) string {
+func blockText(blocks map[string]podBlock) string {
+	for _, name := range slices.Sorted(maps.Keys(blocks)) {
+		if blocks[name].reason != "" {
+			return name + ": " + blocks[name].reason
+		}
+	}
+	return ""
+}
+
+// jobBlocks returns why the Pods of a Job do not start: the cluster refuses
+// the Pod, no node accepts it, or an image or a Secret of it is missing.
+func jobBlocks(ctx context.Context, k *kube, jobName string) map[string]podBlock {
 	var pods podList
 	if err := k.getJSON(ctx, &pods, "pods", "--selector", "batch.kubernetes.io/job-name="+jobName); err != nil {
-		return ""
+		return nil
 	}
-	if stuck := findStuckPods(pods, time.Now(), ""); len(stuck) > 0 {
-		first := stuck[0]
-		return fmt.Sprintf(": %s %s %s: %s. Fix: %s", first.pod, first.what, first.reason, truncate(cell(first.message), 240), first.fix)
+	blocks := map[string]podBlock{}
+	for _, p := range pods.Items {
+		blocks[p.Metadata.Name] = blockOf(ctx, k, p)
 	}
 	if len(pods.Items) > 0 {
-		return ""
+		return blocks
 	}
 
 	var events struct {
@@ -624,9 +662,10 @@ func jobHint(ctx context.Context, k *kube, jobName string) string {
 		} `json:"items"`
 	}
 	if err := k.getJSON(ctx, &events, "events", "--field-selector", "involvedObject.kind=Job,involvedObject.name="+jobName+",reason=FailedCreate"); err != nil || len(events.Items) == 0 {
-		return ""
+		return nil
 	}
-	return ": the cluster refuses its Pod: " + truncate(cell(events.Items[len(events.Items)-1].Message), 240)
+	blocks["of Job "+jobName] = podBlock{reason: "the cluster refuses it: " + truncate(cell(events.Items[len(events.Items)-1].Message), 240)}
+	return blocks
 }
 
 func sleep(ctx context.Context, d time.Duration) error {

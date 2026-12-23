@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"testing"
@@ -38,6 +39,25 @@ func TestCheckEgressNamesAnEndpointThatDoesNotResolve(t *testing.T) {
 		require.Contains(t, result.detail, "does not resolve")
 		require.Contains(t, result.fix, "ask Nullify for a licence that names the service URLs")
 	}
+}
+
+// TestTheAddressOfTheValuesIsTheOneThatSetupTests checks that each check of setup
+// uses the distribution address that the release calls.
+func TestTheAddressOfTheValuesIsTheOneThatSetupTests(t *testing.T) {
+	values := &chartValues{}
+	values.Advanced.Images.PullCredentials.Enabled = true
+	values.Advanced.Images.PullCredentials.TokenServiceURL = "https://distribution.example.test"
+	c := &setupCheck{k: &kube{}, s: &settings{}, a: &answers{}, values: values, net: unresolvedNetwork{}, lic: &installLicenseFile{claims: LicenseClaims{Region: "eu"}}}
+	r := &report{table: true}
+
+	c.checkEgress(t.Context(), r)
+
+	require.Contains(t, r.results, checkResult{check: "egress distribution.example.test", status: statusFail,
+		detail: tokenServiceValue + " of the release gives https://distribution.example.test, and the name distribution.example.test does not resolve",
+		fix:    "correct the address in " + tokenServiceValue + " of the release, or check the DNS of this machine and of the cluster"})
+	require.Contains(t, c.clusterEgressTargets(), clusterEgressTarget{name: "distribution", url: "https://distribution.example.test", source: tokenServiceValue})
+	require.Contains(t, c.outboundAddresses(""), SetupOutbound{Host: "distribution.example.test", Port: "443", From: fromBoth, Use: outboundUse["distribution"]})
+	require.NotContains(t, fmt.Sprint(r.results, c.clusterEgressTargets(), c.outboundAddresses("")), "distribution.eu.nullify.ai")
 }
 
 func TestEgressFailureNamesTheProxyOfThisMachineAndOfTheCluster(t *testing.T) {

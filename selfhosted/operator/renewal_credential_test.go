@@ -201,6 +201,43 @@ func TestRegistryStatusClusterLicenseAndRenewal(t *testing.T) {
 	}
 }
 
+// TestRegistryStatusSendsALocalLicenceOnlyToItsOwnInstall checks that the address
+// of the release in the cluster gets a local licence only when both are one install.
+func TestRegistryStatusSendsALocalLicenceOnlyToItsOwnInstall(t *testing.T) {
+	const release, region = "https://127.0.0.1:1/dist", "https://distribution.eu.nullify.ai"
+	values := &chartValues{}
+	values.Advanced.Images.PullCredentials.TokenServiceURL = release
+	secret := func(installID string) string {
+		raw, err := os.ReadFile(writeLicenseFile(t, LicenseClaims{ID: "lic-1", InstallID: installID, Region: "eu"}))
+		require.NoError(t, err)
+		return string(mustJSON(t, map[string]any{"data": map[string]string{licenseSecretKey: base64.StdEncoding.EncodeToString(raw)}}))
+	}
+	tests := []struct {
+		name    string
+		license string
+		secret  response
+		want    string
+	}{
+		{name: "the licence of the release", license: "file", secret: response{out: secret("install-a")}, want: release},
+		{name: "the licence of another install", license: "file", secret: response{out: secret("install-b")}, want: region},
+		{name: "a release whose licence cannot be read", license: "file", secret: response{exit: 1, stderr: "Forbidden"}, want: region},
+		{name: "no local licence", secret: response{exit: 1, stderr: "not read"}, want: release},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.secret.match = "kubectl*get secret nullify-license*"
+			fakeTools(t, []response{tt.secret, {match: "helm*list*", out: installed}, {match: "helm*get values*", out: "{}"}})
+			s := &settings{g: globalOptions{license: tt.license}}
+			claims := LicenseClaims{InstallID: "install-a", Region: "eu"}
+
+			got, err := s.distributionFor(claims, s.releaseOfLicence(t.Context(), testKube(), claims, values))
+
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got.url)
+		})
+	}
+}
+
 func TestRegistryStatusWithoutClusterAccess(t *testing.T) {
 	connectedFile := writeLicenseFile(t, LicenseClaims{ID: "lic-1", InstallID: "install-a", Region: "eu"})
 	airgappedFile := writeLicenseFile(t, LicenseClaims{

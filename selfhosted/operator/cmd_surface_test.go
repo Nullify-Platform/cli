@@ -429,7 +429,8 @@ func TestRegistryLoginAndPullSecret(t *testing.T) {
 	text, _, err := runSelfhosted(t, f.options(), append([]string{"registry", "pull-secret", "refresh", "--kube-context", "c", "--jobs-namespace", "nullify-jobs"}, base...)...)
 	require.NoError(t, err)
 	require.Contains(t, text, "Preview: add --apply to write nullify/nullify-registry and nullify-jobs/nullify-registry.")
-	require.Empty(t, loggedCalls(t, calls))
+	require.Contains(t, text, "comes from "+f.server.URL+" (from --dist-url)")
+	require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), "create -f -")
 
 	calls = fakeTools(t, []response{{match: "kubectl * get namespace nullify-jobs *", out: "namespace/nullify-jobs\n"}})
 	_, _, err = runSelfhosted(t, f.options(), append([]string{"registry", "pull-secret", "refresh", "--kube-context", "c", "--jobs-namespace", "nullify-jobs", "--apply"}, base...)...)
@@ -534,37 +535,82 @@ func TestPullSecretRefreshChecksTheLogin(t *testing.T) {
 	}
 }
 
-func TestDistributionURL(t *testing.T) {
+func TestDistributionFor(t *testing.T) {
+	const flag, saved, release = "--dist-url", "the install profile", "advanced.images.pullCredentials.tokenServiceURL of the release"
+	const table = "the region of the licence or of the install profile"
 	testStack := &LicenseDeployment{ServiceURLs: &struct {
 		Billing      string `json:"billing,omitempty"`
 		Distribution string `json:"distribution,omitempty"`
 		AIGateway    string `json:"ai_gateway,omitempty"`
 	}{Distribution: "https://dist.test.example"}}
+	installed := func(url string) *chartValues {
+		values := &chartValues{}
+		values.Advanced.Images.PullCredentials.TokenServiceURL = url
+		return values
+	}
+	profileWith := func(url string) globalOptions {
+		return globalOptions{hasProfile: true, profile: profile.Install{DistURL: url}}
+	}
 	tests := []struct {
 		name    string
 		g       globalOptions
 		claims  LicenseClaims
-		want    string
+		values  *chartValues
+		want    distributionAddress
 		wantErr error
 	}{
-		{name: "licence region", claims: LicenseClaims{Region: "eu"}, want: "https://distribution.eu.nullify.ai"},
-		{name: "licence service_urls are ignored", claims: LicenseClaims{Region: "us", Deployment: testStack}, want: "https://distribution.us.nullify.ai"},
-		{name: "licence cloud_url is ignored", claims: LicenseClaims{Region: "au", CloudURL: "https://billing.test.example"}, want: "https://distribution.au.nullify.ai"},
+		{name: "licence region", claims: LicenseClaims{Region: "eu"}, want: distributionAddress{url: "https://distribution.eu.nullify.ai", source: table, region: true}},
+		{name: "licence service_urls are ignored", claims: LicenseClaims{Region: "us", Deployment: testStack}, want: distributionAddress{url: "https://distribution.us.nullify.ai", source: table, region: true}},
+		{name: "licence cloud_url is ignored", claims: LicenseClaims{Region: "au", CloudURL: "https://billing.test.example"}, want: distributionAddress{url: "https://distribution.au.nullify.ai", source: table, region: true}},
 		{name: "service_urls without a region", claims: LicenseClaims{Deployment: testStack}, wantErr: ErrInvalidOption},
 		{name: "unknown licence region", claims: LicenseClaims{Region: "mars"}, wantErr: ErrLicenseInvalid},
 		{name: "no region", wantErr: ErrInvalidOption},
-		{name: "flag wins", g: globalOptions{distURL: "https://flag.example"}, claims: LicenseClaims{Region: "eu"}, want: "https://flag.example"},
-		{name: "profile distURL wins over licence region", g: globalOptions{hasProfile: true, profile: profile.Install{DistURL: "https://profile.example"}}, claims: LicenseClaims{Region: "eu"}, want: "https://profile.example"},
-		{name: "profile distURL wins over unknown licence region", g: globalOptions{hasProfile: true, profile: profile.Install{DistURL: "https://profile.example"}}, claims: LicenseClaims{Region: "mars"}, want: "https://profile.example"},
-		{name: "flag distURL wins over profile distURL", g: globalOptions{distURL: "https://flag.example", hasProfile: true, profile: profile.Install{DistURL: "https://profile.example"}}, claims: LicenseClaims{Region: "eu"}, want: "https://flag.example"},
-		{name: "profile region", g: globalOptions{hasProfile: true, profile: profile.Install{Region: "au"}}, want: "https://distribution.au.nullify.ai"},
+		{name: "profile region", g: globalOptions{hasProfile: true, profile: profile.Install{Region: "au"}}, want: distributionAddress{url: "https://distribution.au.nullify.ai", source: table, region: true}},
+		{name: "the release wins over the region", claims: LicenseClaims{Region: "eu"}, values: installed("https://release.example/base"), want: distributionAddress{url: "https://release.example/base", source: release}},
+		{name: "a release without an address uses the region", claims: LicenseClaims{Region: "eu"}, values: installed(""), want: distributionAddress{url: "https://distribution.eu.nullify.ai", source: table, region: true}},
+		{name: "the profile wins over the release", g: profileWith("https://profile.example"), claims: LicenseClaims{Region: "eu"}, values: installed("https://release.example"), want: distributionAddress{url: "https://profile.example", source: saved}},
+		{name: "the profile wins over an unknown region", g: profileWith("https://profile.example"), claims: LicenseClaims{Region: "mars"}, want: distributionAddress{url: "https://profile.example", source: saved}},
+		{name: "the flag wins over all", g: globalOptions{distURL: "https://flag.example", hasProfile: true, profile: profile.Install{DistURL: "https://profile.example"}}, claims: LicenseClaims{Region: "eu"}, values: installed("https://release.example"), want: distributionAddress{url: "https://flag.example", source: flag}},
+		{name: "a release address without TLS", claims: LicenseClaims{Region: "eu"}, values: installed("http://release.example"), wantErr: ErrInvalidOption},
+		{name: "a release address with a user", claims: LicenseClaims{Region: "eu"}, values: installed("https://user:example-password@release.example"), wantErr: ErrInvalidOption},
+		{name: "a release address with a query", claims: LicenseClaims{Region: "eu"}, values: installed("https://release.example?to=other"), wantErr: ErrInvalidOption},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := &settings{g: tt.g}
-			got, err := s.distributionURL(tt.claims)
+			got, err := s.distributionFor(tt.claims, tt.values)
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.want, got)
+			require.NotContains(t, fmt.Sprint(err), "example-password")
+		})
+	}
+}
+
+// TestPullSecretRefreshUsesTheAddressOfTheRelease checks that the preview and the
+// error name the address that the cluster uses, and never the credential.
+func TestPullSecretRefreshUsesTheAddressOfTheRelease(t *testing.T) {
+	const address = "https://127.0.0.1:1/dist (from advanced.images.pullCredentials.tokenServiceURL of the release)"
+	tests := []struct {
+		name    string
+		apply   string
+		want    string
+		wantErr string
+	}{
+		{name: "the preview", apply: "--apply=false", want: "The registry login comes from " + address, wantErr: "<nil>"},
+		{name: "the error", apply: "--apply", want: "", wantErr: "get a registry login from " + address},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			f := newReleaseFixture(t)
+			licence := writeLicenseFile(t, LicenseClaims{ID: "lic-1", Region: "eu"})
+			fakeTools(t, []response{{match: "helm*get values*", out: `{"advanced":{"images":{"pullCredentials":{"enabled":true,"tokenServiceURL":"https://127.0.0.1:1/dist"}}}}`}})
+
+			out, errOut, err := runSelfhosted(t, f.options(), "registry", "pull-secret", "refresh", "--kube-context", "c", "--license", licence, tt.apply)
+
+			require.Contains(t, out, tt.want)
+			require.Contains(t, fmt.Sprint(err), tt.wantErr)
+			require.NotContains(t, out+errOut+fmt.Sprint(err), testCredential)
 		})
 	}
 }
@@ -754,12 +800,12 @@ func TestLicenseValuesFile(t *testing.T) {
 }
 
 func TestConfigDiffHelpers(t *testing.T) {
-	before, err := manifestObjects([]byte("kind: ConfigMap\nmetadata: {name: a}\ndata: {x: '1'}\n---\nkind: Service\nmetadata: {name: gone}\n"))
+	before, err := manifestObjects([]byte("kind: ConfigMap\nmetadata: {name: a}\ndata: {x: '1'}\n---\nkind: Service\nmetadata: {name: gone}\n"), "nullify")
 	require.NoError(t, err)
-	after, err := manifestObjects([]byte("kind: ConfigMap\nmetadata: {name: a}\ndata: {x: '2'}\n---\nkind: Secret\nmetadata: {name: new}\n---\n"))
+	after, err := manifestObjects([]byte("kind: ConfigMap\nmetadata: {name: a}\ndata: {x: '2'}\n---\nkind: Secret\nmetadata: {name: new}\n---\nkind: ClusterRole\nmetadata: {name: reader}\n"), "nullify")
 	require.NoError(t, err)
 	diff := diffObjects(before, after)
-	require.Equal(t, ConfigDiff{Added: []string{"Secret/<nil>/new"}, Removed: []string{"Service/<nil>/gone"}, Changed: []string{"ConfigMap/<nil>/a"}}, diff)
+	require.Equal(t, ConfigDiff{Added: []string{"ClusterRole/reader", "Secret/nullify/new"}, Removed: []string{"Service/nullify/gone"}, Changed: []string{"ConfigMap/nullify/a"}}, diff)
 	require.Equal(t, []string{"- x: \"1\"", "+ x: \"2\""}, lineDiff("x: \"1\"", "x: \"2\""))
 
 	require.Equal(t, []string{"a.b", "c"}, diffValues("", map[string]any{"a": map[string]any{"b": 1, "same": "x"}, "c": true}, map[string]any{"a": map[string]any{"b": 2.0, "same": "x"}}))
@@ -768,7 +814,7 @@ func TestConfigDiffHelpers(t *testing.T) {
 
 func TestUninstallPreviewAndConfirmation(t *testing.T) {
 	testHome(t)
-	calls := fakeTools(t, []response{{match: "helm * list *", out: `[{"name":"nullify"}]`},
+	calls := fakeTools(t, []response{{match: "helm * list *", out: `[{"name":"nullify"}]`}, {match: "kubectl*get priorityclasses*", out: `{"items":[]}`},
 		{match: "kubectl * get namespace nullify-recipe-sandbox *", out: "nullify/nullify/nullify"}})
 
 	out, _, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c", "--purge", "--output", "json")
@@ -838,7 +884,7 @@ func TestUninstallSaysWhatHappensToACloudNativePGDatabase(t *testing.T) {
 			testHome(t)
 			tt.manifest.match = "helm*get manifest nullify"
 			calls := fakeTools(t, append([]response{{match: "helm*list*", out: `[{"name":"nullify"}]`}, {match: "helm*get values*", out: `{"postgresql":{"mode":"cloudnativepg"}}`},
-				{match: "kubectl*get clusters.postgresql.cnpg.io*", out: liveKept}, tt.manifest}, stoppedRelease...))
+				{match: "kubectl*get priorityclasses*", out: `{"items":[]}`}, {match: "kubectl*get clusters.postgresql.cnpg.io*", out: liveKept}, tt.manifest}, stoppedRelease...))
 
 			preview, previewStderr, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c")
 			require.NoError(t, err)
@@ -861,7 +907,7 @@ func TestUninstallSaysWhatHappensToACloudNativePGDatabase(t *testing.T) {
 // --delete-database lists the database that the uninstall deletes.
 func TestUninstallPreviewWithDeleteDatabase(t *testing.T) {
 	testHome(t)
-	fakeTools(t, []response{{match: "helm*list*", out: `[{"name":"nullify"}]`},
+	fakeTools(t, []response{{match: "helm*list*", out: `[{"name":"nullify"}]`}, {match: "kubectl*get priorityclasses*", out: `{"items":[]}`},
 		{match: "helm*get manifest nullify", out: "apiVersion: postgresql.cnpg.io/v1\nkind: Cluster\nmetadata:\n  name: nullify-pg\n"}})
 
 	preview, _, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c", "--delete-database")

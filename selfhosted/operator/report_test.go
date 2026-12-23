@@ -17,7 +17,7 @@ func TestReportProgressInTextOutput(t *testing.T) {
 	require.Equal(t, "  checked helm\n  checked storage\n", progress.String())
 	require.Empty(t, out.String(), "the table prints at flush")
 	r.flush()
-	require.Contains(t, out.String(), "storage  FAIL")
+	require.Contains(t, out.String(), "FAIL         storage\n             no class\n")
 }
 
 func TestReportProgressNotInJSONOutput(t *testing.T) {

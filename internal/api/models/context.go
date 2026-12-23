@@ -7,7 +7,7 @@ type DotnetsetupSelection struct {
 	Command *string `json:"command,omitempty"`
 	Configuration *string `json:"configuration,omitempty"`
 	ConfigurationHash *string `json:"configurationHash,omitempty"`
-	ConfigurationInputs []string `json:"configurationInputs,omitempty"`
+	ConfigurationInputs []string `json:"configurationInputs,omitzero"`
 	Framework *string `json:"framework,omitempty"`
 	Invocation *string `json:"invocation,omitempty"`
 	PermittedTestPath *string `json:"permittedTestPath,omitempty"`
@@ -17,7 +17,7 @@ type DotnetsetupSelection struct {
 	RequestedSdk *string `json:"requestedSdk,omitempty"`
 	SdkAllowPrerelease *string `json:"sdkAllowPrerelease,omitempty"`
 	SdkRollForward *string `json:"sdkRollForward,omitempty"`
-	TargetFrameworks []string `json:"targetFrameworks,omitempty"`
+	TargetFrameworks []string `json:"targetFrameworks,omitzero"`
 	TestPlatform *string `json:"testPlatform,omitempty"`
 	TestProject *string `json:"testProject,omitempty"`
 	WorkingDir *string `json:"workingDir,omitempty"`
@@ -42,15 +42,15 @@ type EndpointsAWSAthenaDetailsView struct {
 }
 
 type EndpointsAWSAutoscalingGroupDetailsView struct {
-	AvailabilityZones []string `json:"availabilityZones,omitempty"`
+	AvailabilityZones []string `json:"availabilityZones,omitzero"`
 	DesiredCapacity *int `json:"desiredCapacity,omitempty"`
 	HealthCheckType *string `json:"healthCheckType,omitempty"`
 	LaunchTemplate *string `json:"launchTemplate,omitempty"`
-	LoadBalancerNames []string `json:"loadBalancerNames,omitempty"`
+	LoadBalancerNames []string `json:"loadBalancerNames,omitzero"`
 	MaxSize *int `json:"maxSize,omitempty"`
 	MinSize *int `json:"minSize,omitempty"`
-	TargetGroupArns []string `json:"targetGroupArns,omitempty"`
-	TerminationPolicies []string `json:"terminationPolicies,omitempty"`
+	TargetGroupArns []string `json:"targetGroupArns,omitzero"`
+	TerminationPolicies []string `json:"terminationPolicies,omitzero"`
 }
 
 type EndpointsAWSBackupVaultDetailsView struct {
@@ -109,17 +109,17 @@ type EndpointsAWSEBSVolumeDetailsView struct {
 
 type EndpointsAWSEC2DetailsView struct {
 	Architecture *string `json:"architecture,omitempty"`
-	EbsVolumeIds []string `json:"ebsVolumeIds,omitempty"`
+	EbsVolumeIds []string `json:"ebsVolumeIds,omitzero"`
 	Hypervisor *string `json:"hypervisor,omitempty"`
 	IamInstanceProfile *string `json:"iamInstanceProfile,omitempty"`
 	KernelID *string `json:"kernelId,omitempty"`
 	LaunchImage *EndpointsEC2LaunchImageView `json:"launchImage,omitempty"`
 	LaunchTime *string `json:"launchTime,omitempty"`
 	Monitoring *string `json:"monitoring,omitempty"`
-	NetworkInterfaceIds []string `json:"networkInterfaceIds,omitempty"`
+	NetworkInterfaceIds []string `json:"networkInterfaceIds,omitzero"`
 	PlatformDetails *string `json:"platformDetails,omitempty"`
 	RootDeviceType *string `json:"rootDeviceType,omitempty"`
-	SecurityGroupIds []string `json:"securityGroupIds,omitempty"`
+	SecurityGroupIds []string `json:"securityGroupIds,omitzero"`
 	Ssm *EndpointsEC2SSMFactsView `json:"ssm,omitempty"`
 	Tenancy *string `json:"tenancy,omitempty"`
 	UserDataSha256 *string `json:"userDataSha256,omitempty"`
@@ -139,7 +139,7 @@ type EndpointsAWSECSServiceDetailsView struct {
 type EndpointsAWSECSTaskDefinitionDetailsView struct {
 	CpuArchitecture *string `json:"cpuArchitecture,omitempty"`
 	OperatingSystemFamily *string `json:"operatingSystemFamily,omitempty"`
-	RequiresCompatibilities []string `json:"requiresCompatibilities,omitempty"`
+	RequiresCompatibilities []string `json:"requiresCompatibilities,omitzero"`
 }
 
 type EndpointsAWSECSTaskDetailsView struct {
@@ -157,7 +157,7 @@ type EndpointsAWSEIPDetailsView struct {
 
 type EndpointsAWSEKSClusterDetailsView struct {
 	KubernetesVersionRaw *string `json:"kubernetesVersionRaw,omitempty"`
-	NodeGroups []EndpointsEKSNodeGroupFactsView `json:"nodeGroups,omitempty"`
+	NodeGroups []EndpointsEKSNodeGroupFactsView `json:"nodeGroups,omitzero"`
 	NodeGroupsRead *ModelsEKSNodeGroupsRead `json:"nodeGroupsRead,omitempty"`
 	PlatformVersion *string `json:"platformVersion,omitempty"`
 }
@@ -202,10 +202,10 @@ type EndpointsAWSKinesisDetailsView struct {
 }
 
 type EndpointsAWSLambdaDetailsView struct {
-	Architectures []string `json:"architectures,omitempty"`
+	Architectures []string `json:"architectures,omitzero"`
 	ImageDigest *string `json:"imageDigest,omitempty"`
 	ImageURI *string `json:"imageUri,omitempty"`
-	Layers []string `json:"layers,omitempty"`
+	Layers []string `json:"layers,omitzero"`
 	PackageType *string `json:"packageType,omitempty"`
 	RuntimeVersionArn *string `json:"runtimeVersionArn,omitempty"`
 }
@@ -343,7 +343,7 @@ type EndpointsAiMlAssetDetailsView struct {
 
 type EndpointsAiMlAssetView struct {
 	AccountID *string `json:"accountId,omitempty"`
-	DataSourceRefs []string `json:"dataSourceRefs,omitempty"`
+	DataSourceRefs []string `json:"dataSourceRefs,omitzero"`
 	DeletedAtScanID *string `json:"deletedAtScanId,omitempty"`
 	EndpointVisibility *string `json:"endpointVisibility,omitempty"`
 	ExternalID *string `json:"externalId,omitempty"`
@@ -368,15 +368,15 @@ type EndpointsAiMlAssetView struct {
 	SourceType ModelsEndpointSourceType `json:"sourceType"`
 	State *string `json:"state,omitempty"`
 	SubType ModelsAiMlSubType `json:"subType"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 }
 
 type EndpointsApplicationFolderEdit struct {
-	Exclude []EndpointsApplicationFolderRef `json:"exclude,omitempty"`
+	Exclude []EndpointsApplicationFolderRef `json:"exclude,omitzero"`
 	ExpectedUpdatedAt *string `json:"expectedUpdatedAt,omitempty"`
-	Own []EndpointsApplicationFolderRef `json:"own,omitempty"`
+	Own []EndpointsApplicationFolderRef `json:"own,omitzero"`
 	Reason *string `json:"reason,omitempty"`
-	Reset []EndpointsApplicationFolderRef `json:"reset,omitempty"`
+	Reset []EndpointsApplicationFolderRef `json:"reset,omitzero"`
 }
 
 type EndpointsApplicationFolderGapsOutput struct {
@@ -403,10 +403,10 @@ type EndpointsApplicationFoldersMembershipStatusOutput struct {
 }
 
 type EndpointsApplicationFoldersOutput struct {
-	EffectiveFolders []EndpointsEffectiveFolder `json:"effectiveFolders,omitempty"`
+	EffectiveFolders []EndpointsEffectiveFolder `json:"effectiveFolders,omitzero"`
 	ExpectedUpdatedAt string `json:"expectedUpdatedAt"`
-	FolderCounts []EndpointsFolderCount `json:"folderCounts,omitempty"`
-	Folders []EndpointsApplicationFolderState `json:"folders,omitempty"`
+	FolderCounts []EndpointsFolderCount `json:"folderCounts,omitzero"`
+	Folders []EndpointsApplicationFolderState `json:"folders,omitzero"`
 	MembershipPending *bool `json:"membershipPending,omitempty"`
 	MembershipPendingSince *string `json:"membershipPendingSince,omitempty"`
 	MembershipRetaggedAt *string `json:"membershipRetaggedAt,omitempty"`
@@ -415,7 +415,7 @@ type EndpointsApplicationFoldersOutput struct {
 type EndpointsApplicationOverrideState struct {
 	Description *string `json:"description,omitempty"`
 	Name *string `json:"name,omitempty"`
-	Tags []string `json:"tags,omitempty"`
+	Tags []string `json:"tags,omitzero"`
 }
 
 type EndpointsApplicationSchemaComponent struct {
@@ -439,7 +439,7 @@ type EndpointsArtifactDeploymentSummary struct {
 	MatchConfidence *string `json:"matchConfidence,omitempty"`
 	MatchDetail *string `json:"matchDetail,omitempty"`
 	MatchMethod *string `json:"matchMethod,omitempty"`
-	Metadata map[string]json.RawMessage `json:"metadata,omitempty"`
+	Metadata map[string]json.RawMessage `json:"metadata,omitzero"`
 	ProjectID *string `json:"projectId,omitempty"`
 	Region *string `json:"region,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
@@ -493,7 +493,7 @@ type EndpointsArtifactRepositoriesAssetView struct {
 	SourceType ModelsEndpointSourceType `json:"sourceType"`
 	State *string `json:"state,omitempty"`
 	SubType ModelsArtifactRepositoriesSubType `json:"subType"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 }
 
 type EndpointsArtifactSummary struct {
@@ -506,7 +506,7 @@ type EndpointsArtifactSummary struct {
 	Name *string `json:"name,omitempty"`
 	NonProduction *bool `json:"nonProduction,omitempty"`
 	ProjectID *string `json:"projectId,omitempty"`
-	Registries []EndpointsArtifactRegistrySummary `json:"registries,omitempty"`
+	Registries []EndpointsArtifactRegistrySummary `json:"registries,omitzero"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
 	SubArtifactPath *string `json:"subArtifactPath,omitempty"`
 	SubArtifactType *string `json:"subArtifactType,omitempty"`
@@ -547,7 +547,7 @@ type EndpointsArtifactsAssetView struct {
 	State *string `json:"state,omitempty"`
 	SubArtifactType *string `json:"subArtifactType,omitempty"`
 	SubType ModelsArtifactsSubType `json:"subType"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 }
 
 type EndpointsAssessmentContextReadiness struct {
@@ -566,7 +566,7 @@ type EndpointsAssetFactGroupView struct {
 }
 
 type EndpointsAssetFactGroupsOutput struct {
-	Groups []EndpointsAssetFactGroupView `json:"groups,omitempty"`
+	Groups []EndpointsAssetFactGroupView `json:"groups,omitzero"`
 	Unknown *int `json:"unknown,omitempty"`
 	Version string `json:"version"`
 }
@@ -579,18 +579,18 @@ type EndpointsAssetGraphComponent struct {
 	ExpiresAt string `json:"expiresAt"`
 	ID string `json:"id"`
 	LastUpdated *string `json:"lastUpdated,omitempty"`
-	MissingServices []string `json:"missingServices,omitempty"`
+	MissingServices []string `json:"missingServices,omitzero"`
 	Name *string `json:"name,omitempty"`
 	NodeCount int `json:"nodeCount"`
 	OwnerID *string `json:"ownerId,omitempty"`
 	Partial *bool `json:"partial,omitempty"`
 	Platform *string `json:"platform,omitempty"`
-	Services []string `json:"services,omitempty"`
+	Services []string `json:"services,omitzero"`
 }
 
 type EndpointsAssetGraphNodeSummary struct {
 	AccountID *string `json:"accountId,omitempty"`
-	ChildCounts map[string]int `json:"childCounts,omitempty"`
+	ChildCounts map[string]int `json:"childCounts,omitzero"`
 	Name string `json:"name"`
 	NodeID string `json:"nodeId"`
 	NodeKind string `json:"nodeKind"`
@@ -662,13 +662,13 @@ type EndpointsAssetLinks struct {
 
 type EndpointsAttackPathDTO struct {
 	ComputedAt string `json:"computedAt"`
-	EdgeTypes []string `json:"edgeTypes,omitempty"`
+	EdgeTypes []string `json:"edgeTypes,omitzero"`
 	EntryNodeID string `json:"entryNodeId"`
 	EntryNodeKind string `json:"entryNodeKind"`
 	HasCriticalFinding bool `json:"hasCriticalFinding"`
 	ID string `json:"id"`
 	MaxFindingSeverity *string `json:"maxFindingSeverity,omitempty"`
-	PathNodeIds []string `json:"pathNodeIds,omitempty"`
+	PathNodeIds []string `json:"pathNodeIds,omitzero"`
 	TerminalNodeID string `json:"terminalNodeId"`
 	TerminalNodeKind string `json:"terminalNodeKind"`
 }
@@ -925,8 +925,8 @@ type EndpointsAzureSynapseDetailsView struct {
 type EndpointsAzureVMDetailsView struct {
 	AdminUsername *string `json:"adminUsername,omitempty"`
 	AvailabilitySet *string `json:"availabilitySet,omitempty"`
-	AzureTags map[string]string `json:"azureTags,omitempty"`
-	DataDisks []string `json:"dataDisks,omitempty"`
+	AzureTags map[string]string `json:"azureTags,omitzero"`
+	DataDisks []string `json:"dataDisks,omitzero"`
 	NetworkProfile *string `json:"networkProfile,omitempty"`
 	OsDisk *string `json:"osDisk,omitempty"`
 	OsType *string `json:"osType,omitempty"`
@@ -1006,7 +1006,7 @@ type EndpointsCDNAndDNSAssetView struct {
 	SourceType ModelsEndpointSourceType `json:"sourceType"`
 	State *string `json:"state,omitempty"`
 	SubType ModelsCDNAndDNSSubType `json:"subType"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 	TlsCertificateArn *string `json:"tlsCertificateArn,omitempty"`
 }
 
@@ -1046,14 +1046,14 @@ type EndpointsCiCdAssetView struct {
 	SourceType ModelsEndpointSourceType `json:"sourceType"`
 	State *string `json:"state,omitempty"`
 	SubType ModelsCiCdSubType `json:"subType"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 }
 
 type EndpointsCircleCIDetailsView struct {
 }
 
 type EndpointsCloudConnectorAutomation struct {
-	Actions []EndpointsCloudConnectorAutomationAction `json:"actions,omitempty"`
+	Actions []EndpointsCloudConnectorAutomationAction `json:"actions,omitzero"`
 	Attempt *int32 `json:"attempt,omitempty"`
 	MaxAttempts *int32 `json:"maxAttempts,omitempty"`
 	Message *string `json:"message,omitempty"`
@@ -1083,7 +1083,7 @@ type EndpointsCloudConnectorAutomationProposal struct {
 }
 
 type EndpointsCloudConnectorDeployment struct {
-	Accounts []EndpointsCloudConnectorDeploymentAccount `json:"accounts,omitempty"`
+	Accounts []EndpointsCloudConnectorDeploymentAccount `json:"accounts,omitzero"`
 	CheckedAt *string `json:"checkedAt,omitempty"`
 	MergedAt *string `json:"mergedAt,omitempty"`
 	NextCheckAt *string `json:"nextCheckAt,omitempty"`
@@ -1124,14 +1124,14 @@ type EndpointsCloudConnectorProposal struct {
 	BaseSha string `json:"baseSha"`
 	Body string `json:"body"`
 	Digest string `json:"digest"`
-	EgressIps []string `json:"egressIps,omitempty"`
-	Files []EndpointsCloudConnectorProposalFile `json:"files,omitempty"`
+	EgressIps []string `json:"egressIps,omitzero"`
+	Files []EndpointsCloudConnectorProposalFile `json:"files,omitzero"`
 	PrURL *string `json:"prUrl,omitempty"`
-	PreparedExclude []string `json:"preparedExclude,omitempty"`
-	PreparedInclude []string `json:"preparedInclude,omitempty"`
+	PreparedExclude []string `json:"preparedExclude,omitzero"`
+	PreparedInclude []string `json:"preparedInclude,omitzero"`
 	Repo string `json:"repo"`
 	RepositoryID string `json:"repositoryId"`
-	RetiredEgressIps []string `json:"retiredEgressIps,omitempty"`
+	RetiredEgressIps []string `json:"retiredEgressIps,omitzero"`
 	RunID string `json:"runId"`
 	Status string `json:"status"`
 	Title string `json:"title"`
@@ -1160,7 +1160,7 @@ type EndpointsCloudReconAccountOverviewDTO struct {
 	ScanID *string `json:"scanId,omitempty"`
 	ScanStatus *string `json:"scanStatus,omitempty"`
 	Summary *string `json:"summary,omitempty"`
-	TopHotspots []EndpointsCloudReconHotspotSummaryDTO `json:"topHotspots,omitempty"`
+	TopHotspots []EndpointsCloudReconHotspotSummaryDTO `json:"topHotspots,omitzero"`
 }
 
 type EndpointsCloudReconAccountSummaryDTO struct {
@@ -1206,7 +1206,7 @@ type EndpointsCloudReconCrossAccountRelationshipDTO struct {
 	ExternalAccountID *string `json:"externalAccountId,omitempty"`
 	ID *string `json:"id,omitempty"`
 	IsWideOpen *bool `json:"isWideOpen,omitempty"`
-	NodeIds []string `json:"nodeIds,omitempty"`
+	NodeIds []string `json:"nodeIds,omitzero"`
 	RelationshipType *string `json:"relationshipType,omitempty"`
 	ResourceID *string `json:"resourceId,omitempty"`
 }
@@ -1249,8 +1249,8 @@ type EndpointsCloudReconGraphGapDTO struct {
 	Description *string `json:"description,omitempty"`
 	ID *string `json:"id,omitempty"`
 	MissingObjectType *string `json:"missingObjectType,omitempty"`
-	RelatedArtifactIds []string `json:"relatedArtifactIds,omitempty"`
-	RelatedNodeIds []string `json:"relatedNodeIds,omitempty"`
+	RelatedArtifactIds []string `json:"relatedArtifactIds,omitzero"`
+	RelatedNodeIds []string `json:"relatedNodeIds,omitzero"`
 	Severity *string `json:"severity,omitempty"`
 	SuggestedNextStep *string `json:"suggestedNextStep,omitempty"`
 }
@@ -1260,7 +1260,7 @@ type EndpointsCloudReconHotspotDTO struct {
 	Confidence *string `json:"confidence,omitempty"`
 	Description *string `json:"description,omitempty"`
 	HotspotID *string `json:"hotspotId,omitempty"`
-	NodeIds []string `json:"nodeIds,omitempty"`
+	NodeIds []string `json:"nodeIds,omitzero"`
 	Severity *string `json:"severity,omitempty"`
 	Title *string `json:"title,omitempty"`
 }
@@ -1284,7 +1284,7 @@ type EndpointsCloudReconIamFindingDTO struct {
 type EndpointsCloudReconIamPostureDTO struct {
 	Confidence *string `json:"confidence,omitempty"`
 	CrossAccountRoleCount *int `json:"crossAccountRoleCount,omitempty"`
-	Findings []EndpointsCloudReconIamFindingDTO `json:"findings,omitempty"`
+	Findings []EndpointsCloudReconIamFindingDTO `json:"findings,omitzero"`
 	MfaAdoptionRate *string `json:"mfaAdoptionRate,omitempty"`
 	OverlyPermissiveRoleCount *int `json:"overlyPermissiveRoleCount,omitempty"`
 	RootAccountSecured *bool `json:"rootAccountSecured,omitempty"`
@@ -1313,7 +1313,7 @@ type EndpointsCloudReconInfrastructureSummaryDTO struct {
 	GraphGapCount *int `json:"graphGapCount,omitempty"`
 	InternetFacingHotspotCount *int `json:"internetFacingHotspotCount,omitempty"`
 	MajorTrafficFlowCount *int `json:"majorTrafficFlowCount,omitempty"`
-	Regions []string `json:"regions,omitempty"`
+	Regions []string `json:"regions,omitzero"`
 	SecurityBoundaryCount *int `json:"securityBoundaryCount,omitempty"`
 	TrustedServiceCount *int `json:"trustedServiceCount,omitempty"`
 }
@@ -1325,7 +1325,7 @@ type EndpointsCloudReconNetworkExposureDTO struct {
 	Description *string `json:"description,omitempty"`
 	ExposureType *string `json:"exposureType,omitempty"`
 	ID *string `json:"id,omitempty"`
-	NodeIds []string `json:"nodeIds,omitempty"`
+	NodeIds []string `json:"nodeIds,omitzero"`
 	Port *int `json:"port,omitempty"`
 	Protocol *string `json:"protocol,omitempty"`
 	ResourceID *string `json:"resourceId,omitempty"`
@@ -1342,13 +1342,13 @@ type EndpointsCloudReconOrgSynthesisDTO struct {
 	CrossAccountCorrelations *json.RawMessage `json:"crossAccountCorrelations,omitempty"`
 	ModelName *string `json:"modelName,omitempty"`
 	OrganizationID *string `json:"organizationId,omitempty"`
-	PerAccountSummaries []EndpointsCloudReconAccountSummaryDTO `json:"perAccountSummaries,omitempty"`
+	PerAccountSummaries []EndpointsCloudReconAccountSummaryDTO `json:"perAccountSummaries,omitzero"`
 	Provider *string `json:"provider,omitempty"`
 	S3Bucket *string `json:"s3Bucket,omitempty"`
 	S3Key *string `json:"s3Key,omitempty"`
 	ScanRunID *string `json:"scanRunId,omitempty"`
 	SchemaVersion *string `json:"schemaVersion,omitempty"`
-	SourceAccountIds []string `json:"sourceAccountIds,omitempty"`
+	SourceAccountIds []string `json:"sourceAccountIds,omitzero"`
 	StartedAt *string `json:"startedAt,omitempty"`
 	Status *string `json:"status,omitempty"`
 }
@@ -1375,12 +1375,12 @@ type EndpointsCloudReconSecurityBoundaryDTO struct {
 	Confidence *string `json:"confidence,omitempty"`
 	DataClassification *string `json:"dataClassification,omitempty"`
 	Description *string `json:"description,omitempty"`
-	EgressNodeIds []string `json:"egressNodeIds,omitempty"`
+	EgressNodeIds []string `json:"egressNodeIds,omitzero"`
 	Exposure *string `json:"exposure,omitempty"`
 	ID *string `json:"id,omitempty"`
-	IngressNodeIds []string `json:"ingressNodeIds,omitempty"`
+	IngressNodeIds []string `json:"ingressNodeIds,omitzero"`
 	Name *string `json:"name,omitempty"`
-	NodeIds []string `json:"nodeIds,omitempty"`
+	NodeIds []string `json:"nodeIds,omitzero"`
 	TrustLevel *string `json:"trustLevel,omitempty"`
 	Type *string `json:"type,omitempty"`
 }
@@ -1403,7 +1403,7 @@ type EndpointsCloudReconSynthesisMetadataDTO struct {
 type EndpointsCloudReconTenantTrustDTO struct {
 	ExternalAccountID *string `json:"externalAccountId,omitempty"`
 	TrustingAccountCount *int `json:"trustingAccountCount,omitempty"`
-	TrustingAccounts []string `json:"trustingAccounts,omitempty"`
+	TrustingAccounts []string `json:"trustingAccounts,omitzero"`
 }
 
 type EndpointsCloudReconTopologyDTO struct {
@@ -1415,24 +1415,24 @@ type EndpointsCloudReconTopologyDTO struct {
 }
 
 type EndpointsCloudReconTrafficFlowDTO struct {
-	BoundaryIds []string `json:"boundaryIds,omitempty"`
+	BoundaryIds []string `json:"boundaryIds,omitzero"`
 	Confidence *string `json:"confidence,omitempty"`
 	DataClassification *string `json:"dataClassification,omitempty"`
 	Description *string `json:"description,omitempty"`
 	ID *string `json:"id,omitempty"`
 	InternetReachable *bool `json:"internetReachable,omitempty"`
-	PathEdgeTypes []string `json:"pathEdgeTypes,omitempty"`
-	PathNodeIds []string `json:"pathNodeIds,omitempty"`
+	PathEdgeTypes []string `json:"pathEdgeTypes,omitzero"`
+	PathNodeIds []string `json:"pathNodeIds,omitzero"`
 	Protocol *string `json:"protocol,omitempty"`
 	SourceNodeID *string `json:"sourceNodeId,omitempty"`
 	TargetNodeID *string `json:"targetNodeId,omitempty"`
 	Title *string `json:"title,omitempty"`
-	TrustedServiceIds []string `json:"trustedServiceIds,omitempty"`
+	TrustedServiceIds []string `json:"trustedServiceIds,omitzero"`
 }
 
 type EndpointsCloudReconTrustedServiceDTO struct {
-	AccessedByNodeIds []string `json:"accessedByNodeIds,omitempty"`
-	BoundaryIds []string `json:"boundaryIds,omitempty"`
+	AccessedByNodeIds []string `json:"accessedByNodeIds,omitzero"`
+	BoundaryIds []string `json:"boundaryIds,omitzero"`
 	Category *string `json:"category,omitempty"`
 	Confidence *string `json:"confidence,omitempty"`
 	DataClassification *string `json:"dataClassification,omitempty"`
@@ -1441,7 +1441,7 @@ type EndpointsCloudReconTrustedServiceDTO struct {
 	ID *string `json:"id,omitempty"`
 	InternetReachable *bool `json:"internetReachable,omitempty"`
 	Name *string `json:"name,omitempty"`
-	NodeIds []string `json:"nodeIds,omitempty"`
+	NodeIds []string `json:"nodeIds,omitzero"`
 	PublicAccess *string `json:"publicAccess,omitempty"`
 	ServiceType *string `json:"serviceType,omitempty"`
 }
@@ -1450,10 +1450,10 @@ type EndpointsCloudflareWorkerDetailsView struct {
 	DeploymentID *string `json:"deploymentId,omitempty"`
 	DomainsComplete *bool `json:"domainsComplete,omitempty"`
 	DomainsError *string `json:"domainsError,omitempty"`
-	Hostnames []string `json:"hostnames,omitempty"`
+	Hostnames []string `json:"hostnames,omitzero"`
 	InternetExposureUnknownReason *string `json:"internetExposureUnknownReason,omitempty"`
 	Script *string `json:"script,omitempty"`
-	Versions []string `json:"versions,omitempty"`
+	Versions []string `json:"versions,omitzero"`
 }
 
 type EndpointsClusterAssetDetailsView struct {
@@ -1491,7 +1491,7 @@ type EndpointsClusterAssetView struct {
 	SourceType ModelsEndpointSourceType `json:"sourceType"`
 	State *string `json:"state,omitempty"`
 	SubType ModelsClusterSubType `json:"subType"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 }
 
 type EndpointsClusterFactGroupBy string
@@ -1546,7 +1546,7 @@ type EndpointsComputeAssetView struct {
 	State *string `json:"state,omitempty"`
 	SubType ModelsComputeSubType `json:"subType"`
 	SubnetID *string `json:"subnetId,omitempty"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 	VpcID *string `json:"vpcId,omitempty"`
 	WorkloadType *ModelsComputeWorkloadType `json:"workloadType,omitempty"`
 }
@@ -1603,7 +1603,7 @@ type EndpointsConnectivityAssetView struct {
 	SourceType ModelsEndpointSourceType `json:"sourceType"`
 	State *string `json:"state,omitempty"`
 	SubType ModelsConnectivitySubType `json:"subType"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 	TunnelStatus *string `json:"tunnelStatus,omitempty"`
 }
 
@@ -1628,7 +1628,7 @@ type EndpointsContainerAssetView struct {
 	ClusterID *string `json:"clusterId,omitempty"`
 	DeletedAtScanID *string `json:"deletedAtScanId,omitempty"`
 	DeployedBy *string `json:"deployedBy,omitempty"`
-	ExposedPorts []string `json:"exposedPorts,omitempty"`
+	ExposedPorts []string `json:"exposedPorts,omitzero"`
 	ExternalID *string `json:"externalId,omitempty"`
 	FirstFoundScanID string `json:"firstFoundScanId"`
 	FirstSeenAt string `json:"firstSeenAt"`
@@ -1650,7 +1650,7 @@ type EndpointsContainerAssetView struct {
 	SourceType ModelsEndpointSourceType `json:"sourceType"`
 	State *string `json:"state,omitempty"`
 	SubType ModelsContainerSubType `json:"subType"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 	WorkloadKind *string `json:"workloadKind,omitempty"`
 }
 
@@ -1706,7 +1706,7 @@ type EndpointsContextGetCloudConnectorProposalOutput struct {
 
 type EndpointsContextGetCloudScanStatusOutput struct {
 	OverallStatus string `json:"overallStatus"`
-	Providers []EndpointsProviderScanStatus `json:"providers,omitempty"`
+	Providers []EndpointsProviderScanStatus `json:"providers,omitzero"`
 	ScanID string `json:"scanId"`
 }
 
@@ -1768,11 +1768,11 @@ type EndpointsCreateOrganizationOutput struct {
 type EndpointsCreateRepoScanInput struct {
 	Branch *string `json:"branch,omitempty"`
 	CommitSha string `json:"commitSha"`
-	ProjectsTouched []EndpointsRepoScanProjectTouched `json:"projectsTouched,omitempty"`
+	ProjectsTouched []EndpointsRepoScanProjectTouched `json:"projectsTouched,omitzero"`
 	RepositoryID string `json:"repositoryId"`
-	SbomsGenerated []EndpointsRepoScanSBOMGenerated `json:"sbomsGenerated,omitempty"`
+	SbomsGenerated []EndpointsRepoScanSBOMGenerated `json:"sbomsGenerated,omitzero"`
 	Status *string `json:"status,omitempty"`
-	SubagentsRun map[string]EndpointsRepoScanSubagent `json:"subagentsRun,omitempty"`
+	SubagentsRun map[string]EndpointsRepoScanSubagent `json:"subagentsRun,omitzero"`
 }
 
 type EndpointsCreateRepoScanOutput struct {
@@ -1824,7 +1824,7 @@ type EndpointsDataPipelineAssetView struct {
 	SourceType ModelsEndpointSourceType `json:"sourceType"`
 	State *string `json:"state,omitempty"`
 	SubType ModelsDataPipelineSubType `json:"subType"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 	VpcAttached *bool `json:"vpcAttached,omitempty"`
 }
 
@@ -1878,7 +1878,7 @@ type EndpointsDatabaseAssetView struct {
 	State *string `json:"state,omitempty"`
 	StorageBytes *int64 `json:"storageBytes,omitempty"`
 	SubType ModelsDatabaseSubType `json:"subType"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 }
 
 type EndpointsDatabricksJobTaskDetailsView struct {
@@ -1940,8 +1940,8 @@ type EndpointsDeleteRepositoryOutput struct {
 }
 
 type EndpointsDeleteSBOMOutput struct {
-	DeletedKeys []string `json:"deletedKeys,omitempty"`
-	Repositories []ModelsSBOMRepository `json:"repositories,omitempty"`
+	DeletedKeys []string `json:"deletedKeys,omitzero"`
+	Repositories []ModelsSBOMRepository `json:"repositories,omitzero"`
 	TenantID string `json:"tenantId"`
 	TenantName *string `json:"tenantName,omitempty"`
 	Version *string `json:"version,omitempty"`
@@ -1979,7 +1979,7 @@ type EndpointsEKSNodeGroupFactsView struct {
 	CapacityType *string `json:"capacityType,omitempty"`
 	DistroID *string `json:"distroId,omitempty"`
 	DistroVersion *string `json:"distroVersion,omitempty"`
-	InstanceTypes []string `json:"instanceTypes,omitempty"`
+	InstanceTypes []string `json:"instanceTypes,omitzero"`
 	KubernetesVersion *string `json:"kubernetesVersion,omitempty"`
 	KubernetesVersionRaw *string `json:"kubernetesVersionRaw,omitempty"`
 	Name *string `json:"name,omitempty"`
@@ -1992,7 +1992,7 @@ type EndpointsEditApplicationFoldersInput struct {
 }
 
 type EndpointsEffectiveFolder struct {
-	AlsoOwnedBy []string `json:"alsoOwnedBy,omitempty"`
+	AlsoOwnedBy []string `json:"alsoOwnedBy,omitzero"`
 	OpenFindings *int `json:"openFindings,omitempty"`
 	Path *string `json:"path,omitempty"`
 	RepositoryID string `json:"repositoryId"`
@@ -2020,8 +2020,8 @@ type EndpointsEndpointsAssetView struct {
 }
 
 type EndpointsEntrypointSummary struct {
-	ApplicationTypes []string `json:"applicationTypes,omitempty"`
-	ArtifactIds []string `json:"artifactIds,omitempty"`
+	ApplicationTypes []string `json:"applicationTypes,omitzero"`
+	ArtifactIds []string `json:"artifactIds,omitzero"`
 	CreatedAt *string `json:"createdAt,omitempty"`
 	DeletedAt *string `json:"deletedAt,omitempty"`
 	Description *string `json:"description,omitempty"`
@@ -2032,7 +2032,7 @@ type EndpointsEntrypointSummary struct {
 	LineNumber *int `json:"lineNumber,omitempty"`
 	Name *string `json:"name,omitempty"`
 	Path *string `json:"path,omitempty"`
-	Ports []int `json:"ports,omitempty"`
+	Ports []int `json:"ports,omitzero"`
 	ProjectID *string `json:"projectId,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
 	UpdatedAt *string `json:"updatedAt,omitempty"`
@@ -2058,7 +2058,7 @@ type EndpointsFolderPreview struct {
 
 type EndpointsFolderPreviewOutput struct {
 	ExpectedUpdatedAt *string `json:"expectedUpdatedAt,omitempty"`
-	Folders []EndpointsFolderPreview `json:"folders,omitempty"`
+	Folders []EndpointsFolderPreview `json:"folders,omitzero"`
 	SelectionHash *string `json:"selectionHash,omitempty"`
 	Total *EndpointsFolderPreview `json:"total,omitempty"`
 }
@@ -2125,10 +2125,10 @@ type EndpointsGCPFirewallRuleDetailsView struct {
 
 type EndpointsGCPGCEDetailsView struct {
 	Architecture *string `json:"architecture,omitempty"`
-	DiskNames []string `json:"diskNames,omitempty"`
-	Labels map[string]string `json:"labels,omitempty"`
+	DiskNames []string `json:"diskNames,omitzero"`
+	Labels map[string]string `json:"labels,omitzero"`
 	MachineType *string `json:"machineType,omitempty"`
-	NetworkTags []string `json:"networkTags,omitempty"`
+	NetworkTags []string `json:"networkTags,omitzero"`
 	Preemptible *bool `json:"preemptible,omitempty"`
 	ServiceAccount *string `json:"serviceAccount,omitempty"`
 	Zone *string `json:"zone,omitempty"`
@@ -2155,7 +2155,7 @@ type EndpointsGCPMIGDetailsView struct {
 	InstanceTemplate *string `json:"instanceTemplate,omitempty"`
 	Region *string `json:"region,omitempty"`
 	TargetSize *int `json:"targetSize,omitempty"`
-	Zones []string `json:"zones,omitempty"`
+	Zones []string `json:"zones,omitzero"`
 }
 
 type EndpointsGCPMemorystoreDetailsView struct {
@@ -2210,7 +2210,7 @@ type EndpointsGHCRDetailsView struct {
 }
 
 type EndpointsGetActiveDepsOutput struct {
-	Dependencies []ModelsDependencyOccurrence `json:"dependencies,omitempty"`
+	Dependencies []ModelsDependencyOccurrence `json:"dependencies,omitzero"`
 	NextCursor string `json:"nextCursor"`
 	NumItems int `json:"numItems"`
 	Version string `json:"version"`
@@ -2236,13 +2236,13 @@ type EndpointsGetApplicationExecutionRecipeOutput struct {
 
 type EndpointsGetApplicationRebuildOutput struct {
 	ApplicationCount *int `json:"applicationCount,omitempty"`
-	Applications []ModelsApplication `json:"applications,omitempty"`
+	Applications []ModelsApplication `json:"applications,omitzero"`
 	Run EndpointsRunStatus `json:"run"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetApplicationSchemaOutput struct {
-	Components []EndpointsApplicationSchemaComponent `json:"components,omitempty"`
+	Components []EndpointsApplicationSchemaComponent `json:"components,omitzero"`
 	Format ModelsSchemaFormat `json:"format"`
 	Schema string `json:"schema"`
 	Type ModelsSchemaType `json:"type"`
@@ -2272,7 +2272,7 @@ type EndpointsGetArtifactsAssetOutput struct {
 }
 
 type EndpointsGetAssetGraphAttackPathsOutput struct {
-	AttackPaths []EndpointsAttackPathDTO `json:"attackPaths,omitempty"`
+	AttackPaths []EndpointsAttackPathDTO `json:"attackPaths,omitzero"`
 	GraphSyncedAt *string `json:"graphSyncedAt,omitempty"`
 	PathsComputedAt *string `json:"pathsComputedAt,omitempty"`
 	Truncated *bool `json:"truncated,omitempty"`
@@ -2280,12 +2280,12 @@ type EndpointsGetAssetGraphAttackPathsOutput struct {
 }
 
 type EndpointsGetAssetGraphLandingOutput struct {
-	Applications []EndpointsAssetGraphNodeSummary `json:"applications,omitempty"`
-	CloudAccounts []EndpointsAssetGraphNodeSummary `json:"cloudAccounts,omitempty"`
-	Counts map[string]int64 `json:"counts,omitempty"`
+	Applications []EndpointsAssetGraphNodeSummary `json:"applications,omitzero"`
+	CloudAccounts []EndpointsAssetGraphNodeSummary `json:"cloudAccounts,omitzero"`
+	Counts map[string]int64 `json:"counts,omitzero"`
 	InternetNodeID *string `json:"internetNodeId,omitempty"`
-	K8sClusters []EndpointsAssetGraphNodeSummary `json:"k8sClusters,omitempty"`
-	Repositories []EndpointsAssetGraphNodeSummary `json:"repositories,omitempty"`
+	K8sClusters []EndpointsAssetGraphNodeSummary `json:"k8sClusters,omitzero"`
+	Repositories []EndpointsAssetGraphNodeSummary `json:"repositories,omitzero"`
 	SyncCoverage *EndpointsAssetGraphSyncCoverage `json:"syncCoverage,omitempty"`
 	TotalEdgeCount *int64 `json:"totalEdgeCount,omitempty"`
 	TotalNodeCount *int64 `json:"totalNodeCount,omitempty"`
@@ -2299,7 +2299,7 @@ type EndpointsGetAssetGraphNodeOutput struct {
 }
 
 type EndpointsGetAssetGraphNodesOutput struct {
-	Nodes []EndpointsAssetGraphNodeSummary `json:"nodes,omitempty"`
+	Nodes []EndpointsAssetGraphNodeSummary `json:"nodes,omitzero"`
 	Total int `json:"total"`
 	Version *string `json:"version,omitempty"`
 }
@@ -2307,7 +2307,7 @@ type EndpointsGetAssetGraphNodesOutput struct {
 type EndpointsGetAssetGraphReachabilityOutput struct {
 	GraphSyncedAt *string `json:"graphSyncedAt,omitempty"`
 	IsInternetFacing bool `json:"isInternetFacing"`
-	Path []EndpointsReachabilityPathDTO `json:"path,omitempty"`
+	Path []EndpointsReachabilityPathDTO `json:"path,omitzero"`
 	Status EndpointsReachabilityStatus `json:"status"`
 	StatusReason *string `json:"statusReason,omitempty"`
 	TargetNodeFound bool `json:"targetNodeFound"`
@@ -2318,24 +2318,24 @@ type EndpointsGetAssetGraphReachabilityOutput struct {
 }
 
 type EndpointsGetAssetGraphRetrieveOutput struct {
-	Results []EndpointsAssetGraphRetrievedNode `json:"results,omitempty"`
+	Results []EndpointsAssetGraphRetrievedNode `json:"results,omitzero"`
 	Total int `json:"total"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetAssetGraphSearchOutput struct {
-	Results []EndpointsAssetGraphSearchResultEntry `json:"results,omitempty"`
+	Results []EndpointsAssetGraphSearchResultEntry `json:"results,omitzero"`
 	Total int `json:"total"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetAssetGraphSubgraphOutput struct {
-	HierarchyEdges []GraphEdge `json:"hierarchyEdges,omitempty"`
-	LateralEdges []GraphEdge `json:"lateralEdges,omitempty"`
-	Nodes []json.RawMessage `json:"nodes,omitempty"`
+	HierarchyEdges []GraphEdge `json:"hierarchyEdges,omitzero"`
+	LateralEdges []GraphEdge `json:"lateralEdges,omitzero"`
+	Nodes []json.RawMessage `json:"nodes,omitzero"`
 	RootNodeID string `json:"rootNodeId"`
 	TotalChildren int `json:"totalChildren"`
-	TotalChildrenByType map[string]int `json:"totalChildrenByType,omitempty"`
+	TotalChildrenByType map[string]int `json:"totalChildrenByType,omitzero"`
 	Truncated bool `json:"truncated"`
 	Version *string `json:"version,omitempty"`
 }
@@ -2345,19 +2345,19 @@ type EndpointsGetAssetGraphSummaryOutput struct {
 	CloudGraphBuiltAt *string `json:"cloudGraphBuiltAt,omitempty"`
 	CombinedGraphExpiresAt *string `json:"combinedGraphExpiresAt,omitempty"`
 	CombinedGraphURL *string `json:"combinedGraphUrl,omitempty"`
-	FailedAccounts []string `json:"failedAccounts,omitempty"`
+	FailedAccounts []string `json:"failedAccounts,omitzero"`
 	FindingNodeCount *int `json:"findingNodeCount,omitempty"`
 	GraphInfo *EndpointsInfrastructureGraphInfo `json:"graphInfo,omitempty"`
-	InfrastructureGraphs []EndpointsAssetGraphComponent `json:"infrastructureGraphs,omitempty"`
+	InfrastructureGraphs []EndpointsAssetGraphComponent `json:"infrastructureGraphs,omitzero"`
 	InternetFacingNodeCount *int `json:"internetFacingNodeCount,omitempty"`
 	LastUpdated string `json:"lastUpdated"`
 	MergedGraphEdgeCount *int `json:"mergedGraphEdgeCount,omitempty"`
 	MergedGraphExpiresAt *string `json:"mergedGraphExpiresAt,omitempty"`
 	MergedGraphNodeCount *int `json:"mergedGraphNodeCount,omitempty"`
 	MergedGraphURL *string `json:"mergedGraphUrl,omitempty"`
-	PartialAccounts []string `json:"partialAccounts,omitempty"`
-	PendingAccounts []string `json:"pendingAccounts,omitempty"`
-	RepoContextGraphs []EndpointsAssetGraphComponent `json:"repoContextGraphs,omitempty"`
+	PartialAccounts []string `json:"partialAccounts,omitzero"`
+	PendingAccounts []string `json:"pendingAccounts,omitzero"`
+	RepoContextGraphs []EndpointsAssetGraphComponent `json:"repoContextGraphs,omitzero"`
 	SyncCoverage *EndpointsAssetGraphSyncCoverage `json:"syncCoverage,omitempty"`
 	TotalInfraEdges int `json:"totalInfraEdges"`
 	TotalInfraNodes int `json:"totalInfraNodes"`
@@ -2389,19 +2389,19 @@ type EndpointsGetCloudReconAccountSynthesisOutput struct {
 }
 
 type EndpointsGetCloudReconCrossAccountRelationshipsOutput struct {
-	CrossAccountRelationships []EndpointsCloudReconCrossAccountRelationshipDTO `json:"crossAccountRelationships,omitempty"`
+	CrossAccountRelationships []EndpointsCloudReconCrossAccountRelationshipDTO `json:"crossAccountRelationships,omitzero"`
 }
 
 type EndpointsGetCloudReconDiscoveredNodesOutput struct {
-	Nodes []EndpointsCloudReconDiscoveredNodeDTO `json:"nodes,omitempty"`
+	Nodes []EndpointsCloudReconDiscoveredNodeDTO `json:"nodes,omitzero"`
 }
 
 type EndpointsGetCloudReconGraphGapsOutput struct {
-	GraphGaps []EndpointsCloudReconGraphGapDTO `json:"graphGaps,omitempty"`
+	GraphGaps []EndpointsCloudReconGraphGapDTO `json:"graphGaps,omitzero"`
 }
 
 type EndpointsGetCloudReconHotspotsOutput struct {
-	Hotspots []EndpointsCloudReconHotspotDTO `json:"hotspots,omitempty"`
+	Hotspots []EndpointsCloudReconHotspotDTO `json:"hotspots,omitzero"`
 }
 
 type EndpointsGetCloudReconIamPostureOutput struct {
@@ -2409,7 +2409,7 @@ type EndpointsGetCloudReconIamPostureOutput struct {
 }
 
 type EndpointsGetCloudReconNetworkExposuresOutput struct {
-	NetworkExposures []EndpointsCloudReconNetworkExposureDTO `json:"networkExposures,omitempty"`
+	NetworkExposures []EndpointsCloudReconNetworkExposureDTO `json:"networkExposures,omitzero"`
 }
 
 type EndpointsGetCloudReconOrgSynthesisOutput struct {
@@ -2417,11 +2417,11 @@ type EndpointsGetCloudReconOrgSynthesisOutput struct {
 }
 
 type EndpointsGetCloudReconSecurityBoundariesOutput struct {
-	SecurityBoundaries []EndpointsCloudReconSecurityBoundaryDTO `json:"securityBoundaries,omitempty"`
+	SecurityBoundaries []EndpointsCloudReconSecurityBoundaryDTO `json:"securityBoundaries,omitzero"`
 }
 
 type EndpointsGetCloudReconTenantTrustsOutput struct {
-	Trusts []EndpointsCloudReconTenantTrustDTO `json:"trusts,omitempty"`
+	Trusts []EndpointsCloudReconTenantTrustDTO `json:"trusts,omitzero"`
 }
 
 type EndpointsGetCloudReconTopologyOutput struct {
@@ -2429,11 +2429,11 @@ type EndpointsGetCloudReconTopologyOutput struct {
 }
 
 type EndpointsGetCloudReconTrafficFlowsOutput struct {
-	TrafficFlows []EndpointsCloudReconTrafficFlowDTO `json:"trafficFlows,omitempty"`
+	TrafficFlows []EndpointsCloudReconTrafficFlowDTO `json:"trafficFlows,omitzero"`
 }
 
 type EndpointsGetCloudReconTrustedServicesOutput struct {
-	TrustedServices []EndpointsCloudReconTrustedServiceDTO `json:"trustedServices,omitempty"`
+	TrustedServices []EndpointsCloudReconTrustedServiceDTO `json:"trustedServices,omitzero"`
 }
 
 type EndpointsGetClusterAssetOutput struct {
@@ -2466,7 +2466,7 @@ type EndpointsGetContextApplicationOutput struct {
 }
 
 type EndpointsGetContextApplicationsOutput struct {
-	Applications []ModelsApplication `json:"applications,omitempty"`
+	Applications []ModelsApplication `json:"applications,omitzero"`
 	Snapshot *string `json:"snapshot,omitempty"`
 	TotalCount int `json:"totalCount"`
 	Version *string `json:"version,omitempty"`
@@ -2486,20 +2486,20 @@ type EndpointsGetDatabaseAssetOutput struct {
 
 type EndpointsGetDepsAtCommitOutput struct {
 	CommitTimestamp string `json:"commitTimestamp"`
-	Dependencies []ModelsDependencyOccurrence `json:"dependencies,omitempty"`
+	Dependencies []ModelsDependencyOccurrence `json:"dependencies,omitzero"`
 	NumItems int `json:"numItems"`
 	Version string `json:"version"`
 }
 
 type EndpointsGetDepsByBomRefOutput struct {
-	Dependencies []ModelsDependencyOccurrence `json:"dependencies,omitempty"`
+	Dependencies []ModelsDependencyOccurrence `json:"dependencies,omitzero"`
 	NextCursor string `json:"nextCursor"`
 	NumItems int `json:"numItems"`
 	Version string `json:"version"`
 }
 
 type EndpointsGetDepsDependentsOutput struct {
-	Dependencies []ModelsDependencyOccurrence `json:"dependencies,omitempty"`
+	Dependencies []ModelsDependencyOccurrence `json:"dependencies,omitzero"`
 	NextCursor string `json:"nextCursor"`
 	NumItems int `json:"numItems"`
 	Version string `json:"version"`
@@ -2514,19 +2514,19 @@ type EndpointsGetDepsDiffOutput struct {
 type EndpointsGetDepsHistoryOut struct {
 	NumItems int `json:"numItems"`
 	Version string `json:"version"`
-	Windows []ModelsDependencyWindow `json:"windows,omitempty"`
+	Windows []ModelsDependencyWindow `json:"windows,omitzero"`
 }
 
 type EndpointsGetDepsOutput struct {
-	Dependencies []ModelsDependencyOccurrence `json:"dependencies,omitempty"`
+	Dependencies []ModelsDependencyOccurrence `json:"dependencies,omitzero"`
 	NextCursor string `json:"nextCursor"`
 	NumItems int `json:"numItems"`
 	Version string `json:"version"`
 }
 
 type EndpointsGetDepsWithoutLockfileOutput struct {
-	Projects []EndpointsProjectWithoutLockfile `json:"projects,omitempty"`
-	Repositories []EndpointsRepositoryWithoutLockfile `json:"repositories,omitempty"`
+	Projects []EndpointsProjectWithoutLockfile `json:"projects,omitzero"`
+	Repositories []EndpointsRepositoryWithoutLockfile `json:"repositories,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -2544,7 +2544,7 @@ type EndpointsGetExposureOutput struct {
 	NumItems int `json:"numItems"`
 	RangeComparisonSupported bool `json:"rangeComparisonSupported"`
 	Version string `json:"version"`
-	Windows []ModelsDependencyWindow `json:"windows,omitempty"`
+	Windows []ModelsDependencyWindow `json:"windows,omitzero"`
 }
 
 type EndpointsGetIdentityAssetOutput struct {
@@ -2570,16 +2570,16 @@ type EndpointsGetInfrastructureGraphSummaryOutput struct {
 	AccountCount int `json:"accountCount"`
 	CombinedGraphExpiresAt string `json:"combinedGraphExpiresAt"`
 	CombinedGraphURL *string `json:"combinedGraphUrl,omitempty"`
-	FailedAccounts []string `json:"failedAccounts,omitempty"`
+	FailedAccounts []string `json:"failedAccounts,omitzero"`
 	GraphInfo *EndpointsInfrastructureGraphInfo `json:"graphInfo,omitempty"`
-	Graphs []EndpointsInfrastructureGraphDownloadInfo `json:"graphs,omitempty"`
+	Graphs []EndpointsInfrastructureGraphDownloadInfo `json:"graphs,omitzero"`
 	IntegrationStatus EndpointsIntegrationStatus `json:"integrationStatus"`
 	LastUpdated string `json:"lastUpdated"`
-	PartialAccounts []string `json:"partialAccounts,omitempty"`
-	PendingAccounts []string `json:"pendingAccounts,omitempty"`
+	PartialAccounts []string `json:"partialAccounts,omitzero"`
+	PendingAccounts []string `json:"pendingAccounts,omitzero"`
 	TotalEdgeCount int `json:"totalEdgeCount"`
 	TotalNodeCount int `json:"totalNodeCount"`
-	UnhealthyAccounts []string `json:"unhealthyAccounts,omitempty"`
+	UnhealthyAccounts []string `json:"unhealthyAccounts,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -2593,8 +2593,8 @@ type EndpointsGetLatestCloudReconScanOutput struct {
 }
 
 type EndpointsGetLatestSBOMsOutput struct {
-	Sboms []ModelsCDXGenAtCommit `json:"sboms,omitempty"`
-	Urls []EndpointsLatestSBOMDocumentURL `json:"urls,omitempty"`
+	Sboms []ModelsCDXGenAtCommit `json:"sboms,omitzero"`
+	Urls []EndpointsLatestSBOMDocumentURL `json:"urls,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -2606,21 +2606,21 @@ type EndpointsGetLoadBalancerAssetOutput struct {
 
 type EndpointsGetMemoriesByDocumentAndTypeOutput struct {
 	Count int32 `json:"count"`
-	Memories []ModelsMemory `json:"memories,omitempty"`
+	Memories []ModelsMemory `json:"memories,omitzero"`
 	PaginationToken *string `json:"paginationToken,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetMemoriesByDocumentOutput struct {
 	Count int32 `json:"count"`
-	Memories []ModelsMemory `json:"memories,omitempty"`
+	Memories []ModelsMemory `json:"memories,omitzero"`
 	PaginationToken *string `json:"paginationToken,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetMemoriesByTypeOutput struct {
 	Count int32 `json:"count"`
-	Memories []ModelsMemory `json:"memories,omitempty"`
+	Memories []ModelsMemory `json:"memories,omitzero"`
 	PaginationToken *string `json:"paginationToken,omitempty"`
 	TotalCount int32 `json:"totalCount"`
 	Version *string `json:"version,omitempty"`
@@ -2628,14 +2628,14 @@ type EndpointsGetMemoriesByTypeOutput struct {
 
 type EndpointsGetMemoriesOutput struct {
 	Count int `json:"count"`
-	Memories []ModelsMemory `json:"memories,omitempty"`
+	Memories []ModelsMemory `json:"memories,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	TotalCount int `json:"totalCount"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetMemoryFindingsOutput struct {
-	Findings []EndpointsMemoryFinding `json:"findings,omitempty"`
+	Findings []EndpointsMemoryFinding `json:"findings,omitzero"`
 	TotalCount int `json:"totalCount"`
 	Version *string `json:"version,omitempty"`
 }
@@ -2648,7 +2648,7 @@ type EndpointsGetMemoryOutput struct {
 type EndpointsGetMemoryVersionsOutput struct {
 	Count int32 `json:"count"`
 	Version *string `json:"version,omitempty"`
-	Versions []EndpointsMemoryVersion `json:"versions,omitempty"`
+	Versions []EndpointsMemoryVersion `json:"versions,omitzero"`
 }
 
 type EndpointsGetMessagingAssetOutput struct {
@@ -2695,7 +2695,7 @@ type EndpointsGetPipelinesAssetOutput struct {
 }
 
 type EndpointsGetProjectActiveDepsOutput struct {
-	Dependencies []ModelsDependencyOccurrence `json:"dependencies,omitempty"`
+	Dependencies []ModelsDependencyOccurrence `json:"dependencies,omitzero"`
 	NumItems int `json:"numItems"`
 	Version string `json:"version"`
 }
@@ -2707,7 +2707,7 @@ type EndpointsGetProjectExecutionRecipeOutput struct {
 type EndpointsGetProjectExposureOutput struct {
 	NumItems int `json:"numItems"`
 	Version string `json:"version"`
-	Windows []ModelsDependencyWindow `json:"windows,omitempty"`
+	Windows []ModelsDependencyWindow `json:"windows,omitzero"`
 }
 
 type EndpointsGetProjectOutput struct {
@@ -2754,7 +2754,7 @@ type EndpointsGetProjectsAssetOutput struct {
 type EndpointsGetRepoScanOutput struct {
 	Run *EndpointsRunStatus `json:"run,omitempty"`
 	Scan EndpointsRepoScanSummary `json:"scan"`
-	SpecAttempts []EndpointsSpecAttemptSummary `json:"specAttempts,omitempty"`
+	SpecAttempts []EndpointsSpecAttemptSummary `json:"specAttempts,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -2763,7 +2763,7 @@ type EndpointsGetRepoScopeScanOutput struct {
 	RecommendedCount *int `json:"recommendedCount,omitempty"`
 	Run EndpointsRunStatus `json:"run"`
 	SupersededBy *string `json:"supersededBy,omitempty"`
-	Uncovered []string `json:"uncovered,omitempty"`
+	Uncovered []string `json:"uncovered,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -2776,8 +2776,8 @@ type EndpointsGetReposAssetOutput struct {
 type EndpointsGetRepositoriesOutput struct {
 	NextToken string `json:"nextToken"`
 	NumItems int `json:"numItems"`
-	Repositories []RepocontextRepoContext `json:"repositories,omitempty"`
-	RepositoryIds map[string]string `json:"repositoryIds,omitempty"`
+	Repositories []RepocontextRepoContext `json:"repositories,omitzero"`
+	RepositoryIds map[string]string `json:"repositoryIds,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -2792,7 +2792,7 @@ type EndpointsGetRepositorySBOMExportOutput struct {
 	BehindHead *bool `json:"behindHead,omitempty"`
 	CommitSha string `json:"commitSha"`
 	Coverage string `json:"coverage"`
-	ExcludedDirectories []string `json:"excludedDirectories,omitempty"`
+	ExcludedDirectories []string `json:"excludedDirectories,omitzero"`
 	Filename string `json:"filename"`
 	RepositoryID string `json:"repositoryId"`
 	RepositoryName string `json:"repositoryName"`
@@ -2801,13 +2801,13 @@ type EndpointsGetRepositorySBOMExportOutput struct {
 }
 
 type EndpointsGetSBOMSOutput struct {
-	Sboms []ModelsCDXGenAtCommit `json:"sboms,omitempty"`
-	Urls []EndpointsSBOMDocumentURL `json:"urls,omitempty"`
+	Sboms []ModelsCDXGenAtCommit `json:"sboms,omitzero"`
+	Urls []EndpointsSBOMDocumentURL `json:"urls,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetSBOMTreeOutput struct {
-	Repositories []ModelsSBOMRepository `json:"repositories,omitempty"`
+	Repositories []ModelsSBOMRepository `json:"repositories,omitzero"`
 	TenantID string `json:"tenantId"`
 	TenantName *string `json:"tenantName,omitempty"`
 	Version *string `json:"version,omitempty"`
@@ -2890,12 +2890,12 @@ type EndpointsGetVaultFileOutput struct {
 }
 
 type EndpointsGetVaultFilesListOutput struct {
-	Files []EndpointsVaultFileSimple `json:"files,omitempty"`
+	Files []EndpointsVaultFileSimple `json:"files,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetVaultFilesOutput struct {
-	Files []EndpointsVaultFile `json:"files,omitempty"`
+	Files []EndpointsVaultFile `json:"files,omitzero"`
 	TotalCount int `json:"totalCount"`
 	Version *string `json:"version,omitempty"`
 }
@@ -2915,7 +2915,7 @@ type EndpointsGitLabRepoDetailsView struct {
 type EndpointsGrepMemoriesInput struct {
 	Limit *int `json:"limit,omitempty"`
 	MemoryClass *ModelsMemoryMemoryClass `json:"memoryClass,omitempty"`
-	MemoryTypes []ModelsMemoryMemoryType `json:"memoryTypes,omitempty"`
+	MemoryTypes []ModelsMemoryMemoryType `json:"memoryTypes,omitzero"`
 	MinTrustTier *int `json:"minTrustTier,omitempty"`
 	Pattern string `json:"pattern"`
 	ResourceType *ModelsMemoryResourceType `json:"resourceType,omitempty"`
@@ -2924,13 +2924,13 @@ type EndpointsGrepMemoriesInput struct {
 
 type EndpointsGrepMemoriesOutput struct {
 	Count int `json:"count"`
-	Memories []ModelsMemory `json:"memories,omitempty"`
+	Memories []ModelsMemory `json:"memories,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGroupServerlessRuntimesWithoutFactsOutput struct {
 	GroupCount int `json:"groupCount"`
-	Groups []EndpointsServerlessRuntimeGroupView `json:"groups,omitempty"`
+	Groups []EndpointsServerlessRuntimeGroupView `json:"groups,omitzero"`
 	RowCount int `json:"rowCount"`
 	Truncated bool `json:"truncated"`
 	Version string `json:"version"`
@@ -2983,7 +2983,7 @@ type EndpointsIdentityAssetView struct {
 	SourceType ModelsEndpointSourceType `json:"sourceType"`
 	State *string `json:"state,omitempty"`
 	SubType ModelsIdentitySubType `json:"subType"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 }
 
 type EndpointsInfrastructureAccountInfo struct {
@@ -3012,8 +3012,8 @@ type EndpointsInfrastructureAccountInfo struct {
 	InternalServiceCount int `json:"internalServiceCount"`
 	NodeCount int `json:"nodeCount"`
 	PublicEndpointCount int `json:"publicEndpointCount"`
-	Regions []string `json:"regions,omitempty"`
-	Services []string `json:"services,omitempty"`
+	Regions []string `json:"regions,omitzero"`
+	Services []string `json:"services,omitzero"`
 }
 
 type EndpointsInfrastructureCloudAccount struct {
@@ -3031,18 +3031,18 @@ type EndpointsInfrastructureCrossAccountConnection struct {
 }
 
 type EndpointsInfrastructureCrossAccountStatistics struct {
-	CrossAccountConnections []EndpointsInfrastructureCrossAccountConnection `json:"crossAccountConnections,omitempty"`
+	CrossAccountConnections []EndpointsInfrastructureCrossAccountConnection `json:"crossAccountConnections,omitzero"`
 	CrossAccountEdgesCreated int `json:"crossAccountEdgesCreated"`
 	HasCrossAccountReferences bool `json:"hasCrossAccountReferences"`
 	OrphanedReferences int `json:"orphanedReferences"`
-	ReferencesByType map[string]int `json:"referencesByType,omitempty"`
+	ReferencesByType map[string]int `json:"referencesByType,omitzero"`
 	TotalReferences int `json:"totalReferences"`
 	ValidatedReferences int `json:"validatedReferences"`
 }
 
 type EndpointsInfrastructureEdgeStatistics struct {
 	BidirectionalEdges int `json:"bidirectionalEdges"`
-	EdgesByType map[string]int `json:"edgesByType,omitempty"`
+	EdgesByType map[string]int `json:"edgesByType,omitzero"`
 	TotalEdges int `json:"totalEdges"`
 	UnidirectionalEdges int `json:"unidirectionalEdges"`
 }
@@ -3061,11 +3061,11 @@ type EndpointsInfrastructureGraphDownloadInfo struct {
 	NodeCount int `json:"nodeCount"`
 	Region *string `json:"region,omitempty"`
 	Version *string `json:"version,omitempty"`
-	WithheldClusters []string `json:"withheldClusters,omitempty"`
+	WithheldClusters []string `json:"withheldClusters,omitzero"`
 }
 
 type EndpointsInfrastructureGraphInfo struct {
-	AccountsInfo []EndpointsInfrastructureAccountInfo `json:"accountsInfo,omitempty"`
+	AccountsInfo []EndpointsInfrastructureAccountInfo `json:"accountsInfo,omitzero"`
 	CrossAccountStatistics EndpointsInfrastructureCrossAccountStatistics `json:"crossAccountStatistics"`
 	EdgeStatistics EndpointsInfrastructureEdgeStatistics `json:"edgeStatistics"`
 	Metadata EndpointsInfrastructureGraphInfoMetadata `json:"metadata"`
@@ -3096,16 +3096,16 @@ type EndpointsInfrastructureGraphSummary struct {
 	NodeCount int `json:"nodeCount"`
 	Region *string `json:"region,omitempty"`
 	S3Key *string `json:"s3Key,omitempty"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 	Version string `json:"version"`
 }
 
 type EndpointsInfrastructureNodeStatistics struct {
-	NodesByAccount map[string]int `json:"nodesByAccount,omitempty"`
-	NodesByObjectType map[string]int `json:"nodesByObjectType,omitempty"`
-	NodesByRegion map[string]int `json:"nodesByRegion,omitempty"`
-	NodesBySubType map[string]int `json:"nodesBySubType,omitempty"`
-	NodesByType map[string]int `json:"nodesByType,omitempty"`
+	NodesByAccount map[string]int `json:"nodesByAccount,omitzero"`
+	NodesByObjectType map[string]int `json:"nodesByObjectType,omitzero"`
+	NodesByRegion map[string]int `json:"nodesByRegion,omitzero"`
+	NodesBySubType map[string]int `json:"nodesBySubType,omitzero"`
+	NodesByType map[string]int `json:"nodesByType,omitzero"`
 	TotalNodes int `json:"totalNodes"`
 }
 
@@ -3116,12 +3116,12 @@ type EndpointsInfrastructureValidationCheck struct {
 }
 
 type EndpointsInfrastructureValidationResults struct {
-	Checks []EndpointsInfrastructureValidationCheck `json:"checks,omitempty"`
+	Checks []EndpointsInfrastructureValidationCheck `json:"checks,omitzero"`
 	ErrorCount int `json:"errorCount"`
-	Errors []string `json:"errors,omitempty"`
+	Errors []string `json:"errors,omitzero"`
 	IsValid bool `json:"isValid"`
 	WarningCount int `json:"warningCount"`
-	Warnings []string `json:"warnings,omitempty"`
+	Warnings []string `json:"warnings,omitzero"`
 }
 
 type EndpointsIntegrationStatus string
@@ -3158,7 +3158,7 @@ type EndpointsK8SCollectorClusterView struct {
 	ClusterName *string `json:"clusterName,omitempty"`
 	LastCompletedAt string `json:"lastCompletedAt"`
 	LastScanID string `json:"lastScanId"`
-	RecordCounts map[string]int `json:"recordCounts,omitempty"`
+	RecordCounts map[string]int `json:"recordCounts,omitzero"`
 	ScanIdentity string `json:"scanIdentity"`
 }
 
@@ -3168,40 +3168,40 @@ type EndpointsK8SDaemonSetDetailsView struct {
 type EndpointsK8SDeploymentDetailsView struct {
 	AvailableReplicas *int `json:"availableReplicas,omitempty"`
 	ClusterID *string `json:"clusterId,omitempty"`
-	Images []string `json:"images,omitempty"`
+	Images []string `json:"images,omitzero"`
 	Namespace *string `json:"namespace,omitempty"`
 	ReadyReplicas *int `json:"readyReplicas,omitempty"`
-	Selector map[string]string `json:"selector,omitempty"`
+	Selector map[string]string `json:"selector,omitzero"`
 }
 
 type EndpointsK8SIngressDetailsView struct {
-	BackendServices []string `json:"backendServices,omitempty"`
+	BackendServices []string `json:"backendServices,omitzero"`
 	ClusterID *string `json:"clusterId,omitempty"`
-	Hosts []string `json:"hosts,omitempty"`
+	Hosts []string `json:"hosts,omitzero"`
 	IngressClass *string `json:"ingressClass,omitempty"`
 	Namespace *string `json:"namespace,omitempty"`
-	TlsHosts []string `json:"tlsHosts,omitempty"`
+	TlsHosts []string `json:"tlsHosts,omitzero"`
 }
 
 type EndpointsK8SNamespaceDetailsView struct {
 	ClusterID *string `json:"clusterId,omitempty"`
-	Finalizers []string `json:"finalizers,omitempty"`
+	Finalizers []string `json:"finalizers,omitzero"`
 	Phase *string `json:"phase,omitempty"`
 }
 
 type EndpointsK8SNodeDetailsView struct {
-	Allocatable map[string]string `json:"allocatable,omitempty"`
+	Allocatable map[string]string `json:"allocatable,omitzero"`
 	Architecture *string `json:"architecture,omitempty"`
-	Capacity map[string]string `json:"capacity,omitempty"`
+	Capacity map[string]string `json:"capacity,omitzero"`
 	ClusterName *string `json:"clusterName,omitempty"`
 	ContainerRuntime *string `json:"containerRuntime,omitempty"`
 	KernelVersion *string `json:"kernelVersion,omitempty"`
 	KubeletVersion *string `json:"kubeletVersion,omitempty"`
-	Labels map[string]string `json:"labels,omitempty"`
+	Labels map[string]string `json:"labels,omitzero"`
 	NodeName *string `json:"nodeName,omitempty"`
 	OperatingSystem *string `json:"operatingSystem,omitempty"`
 	OsImage *string `json:"osImage,omitempty"`
-	Taints []string `json:"taints,omitempty"`
+	Taints []string `json:"taints,omitzero"`
 }
 
 type EndpointsK8SPodDetailsView struct {
@@ -3226,12 +3226,12 @@ type EndpointsK8SServiceAccountDetailsView struct {
 
 type EndpointsK8SServiceDetailsView struct {
 	ClusterID *string `json:"clusterId,omitempty"`
-	ClusterIps []string `json:"clusterIps,omitempty"`
-	ExternalIps []string `json:"externalIps,omitempty"`
+	ClusterIps []string `json:"clusterIps,omitzero"`
+	ExternalIps []string `json:"externalIps,omitzero"`
 	ExternalName *string `json:"externalName,omitempty"`
 	Namespace *string `json:"namespace,omitempty"`
-	Ports []EndpointsK8SServicePortDetailsView `json:"ports,omitempty"`
-	Selector map[string]string `json:"selector,omitempty"`
+	Ports []EndpointsK8SServicePortDetailsView `json:"ports,omitzero"`
+	Selector map[string]string `json:"selector,omitzero"`
 }
 
 type EndpointsK8SServicePortDetailsView struct {
@@ -3252,73 +3252,73 @@ type EndpointsLatestSBOMDocumentURL struct {
 }
 
 type EndpointsListAiMlAssetsOutput struct {
-	Assets []EndpointsAiMlAssetView `json:"assets,omitempty"`
+	Assets []EndpointsAiMlAssetView `json:"assets,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
 	Version string `json:"version"`
 }
 
 type EndpointsListArtifactDeploymentsOutput struct {
-	Deployments []EndpointsArtifactDeploymentSummary `json:"deployments,omitempty"`
+	Deployments []EndpointsArtifactDeploymentSummary `json:"deployments,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsListArtifactRepositoriesAssetsOutput struct {
-	Assets []EndpointsArtifactRepositoriesAssetView `json:"assets,omitempty"`
+	Assets []EndpointsArtifactRepositoriesAssetView `json:"assets,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
 	Version string `json:"version"`
 }
 
 type EndpointsListArtifactsAssetsOutput struct {
-	Assets []EndpointsArtifactsAssetView `json:"assets,omitempty"`
+	Assets []EndpointsArtifactsAssetView `json:"assets,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
 	Version string `json:"version"`
 }
 
 type EndpointsListArtifactsOutput struct {
-	Artifacts []EndpointsArtifactSummary `json:"artifacts,omitempty"`
+	Artifacts []EndpointsArtifactSummary `json:"artifacts,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	TotalCount int64 `json:"totalCount"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsListAssetGraphResourceExposureInput struct {
-	Resources []EndpointsAssetGraphResourceRef `json:"resources,omitempty"`
+	Resources []EndpointsAssetGraphResourceRef `json:"resources,omitzero"`
 }
 
 type EndpointsListAssetGraphResourceExposureOutput struct {
 	GraphSyncedAt *string `json:"graphSyncedAt,omitempty"`
 	RebuildStartedAt *string `json:"rebuildStartedAt,omitempty"`
-	Results []EndpointsAssetGraphResourceExposure `json:"results,omitempty"`
+	Results []EndpointsAssetGraphResourceExposure `json:"results,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsListAssetInventoryOutput struct {
-	Assets []EndpointsUnifiedAssetView `json:"assets,omitempty"`
+	Assets []EndpointsUnifiedAssetView `json:"assets,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
 	Version string `json:"version"`
 }
 
 type EndpointsListCDNAndDNSAssetsOutput struct {
-	Assets []EndpointsCDNAndDNSAssetView `json:"assets,omitempty"`
+	Assets []EndpointsCDNAndDNSAssetView `json:"assets,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
 	Version string `json:"version"`
 }
 
 type EndpointsListCiCdAssetsOutput struct {
-	Assets []EndpointsCiCdAssetView `json:"assets,omitempty"`
+	Assets []EndpointsCiCdAssetView `json:"assets,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
 	Version string `json:"version"`
 }
 
 type EndpointsListClusterAssetsOutput struct {
-	Assets []EndpointsClusterAssetView `json:"assets,omitempty"`
+	Assets []EndpointsClusterAssetView `json:"assets,omitzero"`
 	MatchCount *int `json:"matchCount,omitempty"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
@@ -3327,7 +3327,7 @@ type EndpointsListClusterAssetsOutput struct {
 }
 
 type EndpointsListComputeAssetsOutput struct {
-	Assets []EndpointsComputeAssetView `json:"assets,omitempty"`
+	Assets []EndpointsComputeAssetView `json:"assets,omitzero"`
 	MatchCount *int `json:"matchCount,omitempty"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
@@ -3336,14 +3336,14 @@ type EndpointsListComputeAssetsOutput struct {
 }
 
 type EndpointsListConnectivityAssetsOutput struct {
-	Assets []EndpointsConnectivityAssetView `json:"assets,omitempty"`
+	Assets []EndpointsConnectivityAssetView `json:"assets,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
 	Version string `json:"version"`
 }
 
 type EndpointsListContainerAssetsOutput struct {
-	Assets []EndpointsContainerAssetView `json:"assets,omitempty"`
+	Assets []EndpointsContainerAssetView `json:"assets,omitzero"`
 	MatchCount *int `json:"matchCount,omitempty"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
@@ -3352,34 +3352,34 @@ type EndpointsListContainerAssetsOutput struct {
 }
 
 type EndpointsListDataPipelineAssetsOutput struct {
-	Assets []EndpointsDataPipelineAssetView `json:"assets,omitempty"`
+	Assets []EndpointsDataPipelineAssetView `json:"assets,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
 	Version string `json:"version"`
 }
 
 type EndpointsListDatabaseAssetsOutput struct {
-	Assets []EndpointsDatabaseAssetView `json:"assets,omitempty"`
+	Assets []EndpointsDatabaseAssetView `json:"assets,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
 	Version string `json:"version"`
 }
 
 type EndpointsListEndpointsAssetsOutput struct {
-	Endpoints []EndpointsEndpointsAssetView `json:"endpoints,omitempty"`
+	Endpoints []EndpointsEndpointsAssetView `json:"endpoints,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
 	Version string `json:"version"`
 }
 
 type EndpointsListEntrypointsOutput struct {
-	Entrypoints []EndpointsEntrypointSummary `json:"entrypoints,omitempty"`
+	Entrypoints []EndpointsEntrypointSummary `json:"entrypoints,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsListIdentityAssetsOutput struct {
-	Assets []EndpointsIdentityAssetView `json:"assets,omitempty"`
+	Assets []EndpointsIdentityAssetView `json:"assets,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
 	Version string `json:"version"`
@@ -3389,59 +3389,59 @@ type EndpointsListInfrastructureGraphVersionsOutput struct {
 	AccountID string `json:"accountId"`
 	Count int `json:"count"`
 	Version *string `json:"version,omitempty"`
-	Versions []string `json:"versions,omitempty"`
+	Versions []string `json:"versions,omitzero"`
 }
 
 type EndpointsListInfrastructureGraphsOutput struct {
-	Accounts []EndpointsInfrastructureCloudAccount `json:"accounts,omitempty"`
+	Accounts []EndpointsInfrastructureCloudAccount `json:"accounts,omitzero"`
 	Count int `json:"count"`
-	FailedAccounts []string `json:"failedAccounts,omitempty"`
+	FailedAccounts []string `json:"failedAccounts,omitzero"`
 	GcpAdmission *ModelsGCPProjectAdmission `json:"gcpAdmission,omitempty"`
 	GcpDiscovery *ModelsGCPProjectDiscoverySnapshot `json:"gcpDiscovery,omitempty"`
-	Graphs []EndpointsInfrastructureGraphSummary `json:"graphs,omitempty"`
+	Graphs []EndpointsInfrastructureGraphSummary `json:"graphs,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsListK8SClusterCoverageOutput struct {
-	Clusters []EndpointsK8SClusterCoverageView `json:"clusters,omitempty"`
+	Clusters []EndpointsK8SClusterCoverageView `json:"clusters,omitzero"`
 	Version string `json:"version"`
 }
 
 type EndpointsListK8SCollectorClustersOutput struct {
-	Clusters []EndpointsK8SCollectorClusterView `json:"clusters,omitempty"`
+	Clusters []EndpointsK8SCollectorClusterView `json:"clusters,omitzero"`
 	Version string `json:"version"`
 }
 
 type EndpointsListLoadBalancerAssetsOutput struct {
-	Assets []EndpointsLoadBalancerAssetView `json:"assets,omitempty"`
+	Assets []EndpointsLoadBalancerAssetView `json:"assets,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
 	Version string `json:"version"`
 }
 
 type EndpointsListMessagingAssetsOutput struct {
-	Assets []EndpointsMessagingAssetView `json:"assets,omitempty"`
+	Assets []EndpointsMessagingAssetView `json:"assets,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
 	Version string `json:"version"`
 }
 
 type EndpointsListNetworkAssetsOutput struct {
-	Assets []EndpointsNetworkAssetView `json:"assets,omitempty"`
+	Assets []EndpointsNetworkAssetView `json:"assets,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
 	Version string `json:"version"`
 }
 
 type EndpointsListObservabilityAssetsOutput struct {
-	Assets []EndpointsObservabilityAssetView `json:"assets,omitempty"`
+	Assets []EndpointsObservabilityAssetView `json:"assets,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
 	Version string `json:"version"`
 }
 
 type EndpointsListPipelinesAssetsOutput struct {
-	Assets []EndpointsPipelinesAssetView `json:"assets,omitempty"`
+	Assets []EndpointsPipelinesAssetView `json:"assets,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
 	Version string `json:"version"`
@@ -3449,24 +3449,24 @@ type EndpointsListPipelinesAssetsOutput struct {
 
 type EndpointsListPipelinesOutput struct {
 	NextToken *string `json:"nextToken,omitempty"`
-	Pipelines []EndpointsPipelineSummary `json:"pipelines,omitempty"`
+	Pipelines []EndpointsPipelineSummary `json:"pipelines,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsListProjectExecutionRecipeValidationsOutput struct {
 	Limit int `json:"limit"`
 	Offset int `json:"offset"`
-	Validations []ModelsExecutionRecipeValidation `json:"validations,omitempty"`
+	Validations []ModelsExecutionRecipeValidation `json:"validations,omitzero"`
 }
 
 type EndpointsListProjectExecutionRecipeVersionsOutput struct {
 	Limit int `json:"limit"`
 	Offset int `json:"offset"`
-	Versions []ModelsExecutionRecipe `json:"versions,omitempty"`
+	Versions []ModelsExecutionRecipe `json:"versions,omitzero"`
 }
 
 type EndpointsListProjectsAssetsOutput struct {
-	Assets []EndpointsProjectsAssetView `json:"assets,omitempty"`
+	Assets []EndpointsProjectsAssetView `json:"assets,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
 	Version string `json:"version"`
@@ -3475,42 +3475,42 @@ type EndpointsListProjectsAssetsOutput struct {
 type EndpointsListRepoScansOutput struct {
 	Page int `json:"page"`
 	PageSize int `json:"pageSize"`
-	Scans []EndpointsRepoScanSummary `json:"scans,omitempty"`
+	Scans []EndpointsRepoScanSummary `json:"scans,omitzero"`
 	Total int `json:"total"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsListReposAssetsOutput struct {
-	Assets []EndpointsReposAssetView `json:"assets,omitempty"`
+	Assets []EndpointsReposAssetView `json:"assets,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
 	Version string `json:"version"`
 }
 
 type EndpointsListRepositoryExecutionRecipesOutput struct {
-	Recipes []EndpointsRepositoryExecutionRecipe `json:"recipes,omitempty"`
+	Recipes []EndpointsRepositoryExecutionRecipe `json:"recipes,omitzero"`
 }
 
 type EndpointsListRepositoryProjectsOutput struct {
 	NextToken *string `json:"nextToken,omitempty"`
-	Projects []ModelsProjectSummary `json:"projects,omitempty"`
+	Projects []ModelsProjectSummary `json:"projects,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsListSchemasOutput struct {
-	Schemas []EndpointsSchemaSummary `json:"schemas,omitempty"`
+	Schemas []EndpointsSchemaSummary `json:"schemas,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsListSecurityAssetsOutput struct {
-	Assets []EndpointsSecurityAssetView `json:"assets,omitempty"`
+	Assets []EndpointsSecurityAssetView `json:"assets,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
 	Version string `json:"version"`
 }
 
 type EndpointsListServerlessAssetsOutput struct {
-	Assets []EndpointsServerlessAssetView `json:"assets,omitempty"`
+	Assets []EndpointsServerlessAssetView `json:"assets,omitzero"`
 	MatchCount *int `json:"matchCount,omitempty"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
@@ -3519,7 +3519,7 @@ type EndpointsListServerlessAssetsOutput struct {
 }
 
 type EndpointsListStorageAndBackupAssetsOutput struct {
-	Assets []EndpointsStorageAndBackupAssetView `json:"assets,omitempty"`
+	Assets []EndpointsStorageAndBackupAssetView `json:"assets,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
 	Version string `json:"version"`
@@ -3560,7 +3560,7 @@ type EndpointsLoadBalancerAssetView struct {
 	SourceType ModelsEndpointSourceType `json:"sourceType"`
 	State *string `json:"state,omitempty"`
 	SubType ModelsLoadBalancerSubType `json:"subType"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 	TargetCount *int `json:"targetCount,omitempty"`
 	TlsPolicy *string `json:"tlsPolicy,omitempty"`
 	WafAttached *bool `json:"wafAttached,omitempty"`
@@ -3628,7 +3628,7 @@ type EndpointsMessagingAssetView struct {
 	State *string `json:"state,omitempty"`
 	SubType ModelsMessagingSubType `json:"subType"`
 	SubscriberCount *int `json:"subscriberCount,omitempty"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 	ThroughputOrShardCount *int `json:"throughputOrShardCount,omitempty"`
 }
 
@@ -3655,7 +3655,7 @@ type EndpointsNetworkAssetDetailsView struct {
 
 type EndpointsNetworkAssetView struct {
 	AccountID *string `json:"accountId,omitempty"`
-	AttachedGatewayIds []string `json:"attachedGatewayIds,omitempty"`
+	AttachedGatewayIds []string `json:"attachedGatewayIds,omitzero"`
 	CidrBlock *string `json:"cidrBlock,omitempty"`
 	DeletedAtScanID *string `json:"deletedAtScanId,omitempty"`
 	DnsHostnamesEnabled *bool `json:"dnsHostnamesEnabled,omitempty"`
@@ -3679,7 +3679,7 @@ type EndpointsNetworkAssetView struct {
 	SourceType ModelsEndpointSourceType `json:"sourceType"`
 	State *string `json:"state,omitempty"`
 	SubType ModelsNetworkSubType `json:"subType"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 }
 
 type EndpointsNuGetDetailsView struct {
@@ -3721,7 +3721,7 @@ type EndpointsObservabilityAssetView struct {
 	SourceType ModelsEndpointSourceType `json:"sourceType"`
 	State *string `json:"state,omitempty"`
 	SubType ModelsObservabilitySubType `json:"subType"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 }
 
 type EndpointsOtherArtifactDetailsView struct {
@@ -3741,7 +3741,7 @@ type EndpointsPatchAssetFlagsOutput struct {
 }
 
 type EndpointsPatchAssetTagsInput struct {
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 }
 
 type EndpointsPatchAssetTagsOutput struct {
@@ -3760,15 +3760,15 @@ type EndpointsPatchContextApplicationOutput struct {
 }
 
 type EndpointsPatchMemoryInput struct {
-	Citations []ModelsMemoryCitationsElem `json:"citations,omitempty"`
+	Citations []ModelsMemoryCitationsElem `json:"citations,omitzero"`
 	Confidence *float64 `json:"confidence,omitempty"`
 	Content *string `json:"content,omitempty"`
-	CrossReferences []ModelsMemoryCrossReferencesElem `json:"crossReferences,omitempty"`
+	CrossReferences []ModelsMemoryCrossReferencesElem `json:"crossReferences,omitzero"`
 	Metadata *ModelsMemoryMetadata `json:"metadata,omitempty"`
 	ParentNoteID *string `json:"parentNoteId,omitempty"`
 	Priority *ModelsMemoryPriority `json:"priority,omitempty"`
 	SupersedesMemoryID *string `json:"supersedesMemoryId,omitempty"`
-	Tags []string `json:"tags,omitempty"`
+	Tags []string `json:"tags,omitzero"`
 	Title *string `json:"title,omitempty"`
 }
 
@@ -3780,10 +3780,10 @@ type EndpointsPatchMemoryOutput struct {
 type EndpointsPatchRepoScanInput struct {
 	CompletedAt *string `json:"completedAt,omitempty"`
 	ErrorMessage *string `json:"errorMessage,omitempty"`
-	ProjectsTouched []EndpointsRepoScanProjectTouched `json:"projectsTouched,omitempty"`
-	SbomsGenerated []EndpointsRepoScanSBOMGenerated `json:"sbomsGenerated,omitempty"`
+	ProjectsTouched []EndpointsRepoScanProjectTouched `json:"projectsTouched,omitzero"`
+	SbomsGenerated []EndpointsRepoScanSBOMGenerated `json:"sbomsGenerated,omitzero"`
 	Status *string `json:"status,omitempty"`
-	SubagentsRun map[string]EndpointsRepoScanSubagent `json:"subagentsRun,omitempty"`
+	SubagentsRun map[string]EndpointsRepoScanSubagent `json:"subagentsRun,omitzero"`
 }
 
 type EndpointsPatchRepoScanOutput struct {
@@ -3793,7 +3793,7 @@ type EndpointsPatchRepoScanOutput struct {
 
 type EndpointsPatchVaultFileInput struct {
 	DocumentID *string `json:"documentId,omitempty"`
-	Metadata map[string]json.RawMessage `json:"metadata,omitempty"`
+	Metadata map[string]json.RawMessage `json:"metadata,omitzero"`
 	ProcessedAt *string `json:"processedAt,omitempty"`
 }
 
@@ -3806,7 +3806,7 @@ type EndpointsPatchVaultFileOutput struct {
 type EndpointsPipelineJobSummary struct {
 	Name *string `json:"name,omitempty"`
 	RunsOn *string `json:"runsOn,omitempty"`
-	Steps []EndpointsPipelineStepSummary `json:"steps,omitempty"`
+	Steps []EndpointsPipelineStepSummary `json:"steps,omitzero"`
 }
 
 type EndpointsPipelineStepSummary struct {
@@ -3817,27 +3817,27 @@ type EndpointsPipelineStepSummary struct {
 }
 
 type EndpointsPipelineSummary struct {
-	ArtifactIds []string `json:"artifactIds,omitempty"`
+	ArtifactIds []string `json:"artifactIds,omitzero"`
 	CreatedAt *string `json:"createdAt,omitempty"`
 	DeletedAt *string `json:"deletedAt,omitempty"`
 	FilePath *string `json:"filePath,omitempty"`
 	ID *string `json:"id,omitempty"`
 	IsDeleted *bool `json:"isDeleted,omitempty"`
-	Jobs []EndpointsPipelineJobSummary `json:"jobs,omitempty"`
-	Metadata map[string]json.RawMessage `json:"metadata,omitempty"`
+	Jobs []EndpointsPipelineJobSummary `json:"jobs,omitzero"`
+	Metadata map[string]json.RawMessage `json:"metadata,omitzero"`
 	Name *string `json:"name,omitempty"`
 	Platform *string `json:"platform,omitempty"`
 	ProjectID *string `json:"projectId,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
 	RunsOnPr *bool `json:"runsOnPr,omitempty"`
-	Triggers []EndpointsPipelineTriggerSummary `json:"triggers,omitempty"`
+	Triggers []EndpointsPipelineTriggerSummary `json:"triggers,omitzero"`
 	UpdatedAt *string `json:"updatedAt,omitempty"`
 }
 
 type EndpointsPipelineTriggerSummary struct {
-	Branches []string `json:"branches,omitempty"`
+	Branches []string `json:"branches,omitzero"`
 	Cron *string `json:"cron,omitempty"`
-	Paths []string `json:"paths,omitempty"`
+	Paths []string `json:"paths,omitzero"`
 	Type *string `json:"type,omitempty"`
 }
 
@@ -3874,7 +3874,7 @@ type EndpointsPipelinesAssetView struct {
 	SourceType ModelsEndpointSourceType `json:"sourceType"`
 	State *string `json:"state,omitempty"`
 	SubType ModelsPipelinesSubType `json:"subType"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 }
 
 type EndpointsPostCloudReconScanInput struct {
@@ -3907,13 +3907,13 @@ type EndpointsPostContextApplicationOutput struct {
 }
 
 type EndpointsPostMemoryInput struct {
-	Anchors []string `json:"anchors,omitempty"`
-	Citations []ModelsMemoryCitationsElem `json:"citations,omitempty"`
-	CommentIds []string `json:"commentIds,omitempty"`
+	Anchors []string `json:"anchors,omitzero"`
+	Citations []ModelsMemoryCitationsElem `json:"citations,omitzero"`
+	CommentIds []string `json:"commentIds,omitzero"`
 	Confidence *float64 `json:"confidence,omitempty"`
 	Content string `json:"content"`
 	CreatedBy *string `json:"createdBy,omitempty"`
-	CrossReferences []ModelsMemoryCrossReferencesElem `json:"crossReferences,omitempty"`
+	CrossReferences []ModelsMemoryCrossReferencesElem `json:"crossReferences,omitzero"`
 	EventTime *string `json:"eventTime,omitempty"`
 	IsUserCreated *bool `json:"isUserCreated,omitempty"`
 	MemoryClass *ModelsMemoryMemoryClass `json:"memoryClass,omitempty"`
@@ -3928,7 +3928,7 @@ type EndpointsPostMemoryInput struct {
 	Scope *ModelsMemoryScope `json:"scope,omitempty"`
 	SourceEvent *string `json:"sourceEvent,omitempty"`
 	SupersedesMemoryID *string `json:"supersedesMemoryId,omitempty"`
-	Tags []string `json:"tags,omitempty"`
+	Tags []string `json:"tags,omitzero"`
 	Title *string `json:"title,omitempty"`
 	TrustTier *int `json:"trustTier,omitempty"`
 }
@@ -3995,13 +3995,13 @@ type EndpointsPostSBOMResolveInput struct {
 type EndpointsPostSBOMResolveOutput struct {
 	Components *int `json:"components,omitempty"`
 	CoverageRegression *bool `json:"coverageRegression,omitempty"`
-	Exclusions []ModelsSBOMScope `json:"exclusions,omitempty"`
-	FailedEcosystems []string `json:"failedEcosystems,omitempty"`
+	Exclusions []ModelsSBOMScope `json:"exclusions,omitzero"`
+	FailedEcosystems []string `json:"failedEcosystems,omitzero"`
 	FailureClass *string `json:"failureClass,omitempty"`
 	FailureReason *string `json:"failureReason,omitempty"`
 	Incomplete *bool `json:"incomplete,omitempty"`
-	IncompleteScopes []ModelsSBOMScope `json:"incompleteScopes,omitempty"`
-	PackageAuth []ModelsSBOMPackageAuth `json:"packageAuth,omitempty"`
+	IncompleteScopes []ModelsSBOMScope `json:"incompleteScopes,omitzero"`
+	PackageAuth []ModelsSBOMPackageAuth `json:"packageAuth,omitzero"`
 	SbomS3Key *string `json:"sbomS3Key,omitempty"`
 	SbomSha256 *string `json:"sbomSha256,omitempty"`
 	SbomSizeBytes *int64 `json:"sbomSizeBytes,omitempty"`
@@ -4051,12 +4051,12 @@ type EndpointsPostVaultFileOutput struct {
 	FileID string `json:"fileID"`
 	FileName string `json:"fileName"`
 	PresignedUploadURL string `json:"presignedUploadURL"`
-	UploadHeaders map[string]string `json:"uploadHeaders,omitempty"`
+	UploadHeaders map[string]string `json:"uploadHeaders,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsPostVaultIndexInput struct {
-	FileIDs []string `json:"fileIDs,omitempty"`
+	FileIDs []string `json:"fileIDs,omitzero"`
 }
 
 type EndpointsPostVaultIndexOutput struct {
@@ -4065,7 +4065,7 @@ type EndpointsPostVaultIndexOutput struct {
 }
 
 type EndpointsPostVaultOnboardInput struct {
-	FileIDs []string `json:"fileIDs,omitempty"`
+	FileIDs []string `json:"fileIDs,omitzero"`
 	RunID *string `json:"runId,omitempty"`
 }
 
@@ -4117,7 +4117,7 @@ type EndpointsProjectsAssetView struct {
 	IsActive bool `json:"isActive"`
 	IsInternetReachable bool `json:"isInternetReachable"`
 	IsPublicFacing bool `json:"isPublicFacing"`
-	Languages []string `json:"languages,omitempty"`
+	Languages []string `json:"languages,omitzero"`
 	LastSeenAt string `json:"lastSeenAt"`
 	Name string `json:"name"`
 	OwnerTeam *string `json:"ownerTeam,omitempty"`
@@ -4130,7 +4130,7 @@ type EndpointsProjectsAssetView struct {
 	SourceType ModelsEndpointSourceType `json:"sourceType"`
 	State *string `json:"state,omitempty"`
 	SubType ModelsProjectsSubType `json:"subType"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 }
 
 type EndpointsProviderScanStatus struct {
@@ -4146,7 +4146,7 @@ type EndpointsPyPIDetailsView struct {
 
 type EndpointsReachabilityPathDTO struct {
 	Depth int32 `json:"depth"`
-	NodeIds []string `json:"nodeIds,omitempty"`
+	NodeIds []string `json:"nodeIds,omitzero"`
 }
 
 type EndpointsReachabilityStatus string
@@ -4179,13 +4179,13 @@ type EndpointsRecomputeApplicationFoldersOutput struct {
 
 type EndpointsRepairApplicationOutput struct {
 	After ModelsApplication `json:"after"`
-	AfterEffectiveFolders []EndpointsEffectiveFolder `json:"afterEffectiveFolders,omitempty"`
-	AfterFolders []EndpointsApplicationFolderState `json:"afterFolders,omitempty"`
+	AfterEffectiveFolders []EndpointsEffectiveFolder `json:"afterEffectiveFolders,omitzero"`
+	AfterFolders []EndpointsApplicationFolderState `json:"afterFolders,omitzero"`
 	AfterOverrides EndpointsApplicationOverrideState `json:"afterOverrides"`
 	AuditID string `json:"auditId"`
 	Before ModelsApplication `json:"before"`
-	BeforeEffectiveFolders []EndpointsEffectiveFolder `json:"beforeEffectiveFolders,omitempty"`
-	BeforeFolders []EndpointsApplicationFolderState `json:"beforeFolders,omitempty"`
+	BeforeEffectiveFolders []EndpointsEffectiveFolder `json:"beforeEffectiveFolders,omitzero"`
+	BeforeFolders []EndpointsApplicationFolderState `json:"beforeFolders,omitzero"`
 	BeforeOverrides EndpointsApplicationOverrideState `json:"beforeOverrides"`
 	MembershipPending *bool `json:"membershipPending,omitempty"`
 }
@@ -4224,16 +4224,16 @@ type EndpointsRepoScanSummary struct {
 	ErrorMessage *string `json:"errorMessage,omitempty"`
 	ExecutionArn *string `json:"executionArn,omitempty"`
 	ID string `json:"id"`
-	ProjectsTouched []EndpointsRepoScanProjectTouched `json:"projectsTouched,omitempty"`
+	ProjectsTouched []EndpointsRepoScanProjectTouched `json:"projectsTouched,omitzero"`
 	PublishedAsLatest *bool `json:"publishedAsLatest,omitempty"`
 	RepositoryID string `json:"repositoryId"`
-	SbomsGenerated []EndpointsRepoScanSBOMGenerated `json:"sbomsGenerated,omitempty"`
-	ScopePathPrefixes []string `json:"scopePathPrefixes,omitempty"`
+	SbomsGenerated []EndpointsRepoScanSBOMGenerated `json:"sbomsGenerated,omitzero"`
+	ScopePathPrefixes []string `json:"scopePathPrefixes,omitzero"`
 	Source *string `json:"source,omitempty"`
 	StartedAt string `json:"startedAt"`
 	Status string `json:"status"`
-	SubagentAllowlist []string `json:"subagentAllowlist,omitempty"`
-	SubagentsRun map[string]EndpointsRepoScanSubagent `json:"subagentsRun,omitempty"`
+	SubagentAllowlist []string `json:"subagentAllowlist,omitzero"`
+	SubagentsRun map[string]EndpointsRepoScanSubagent `json:"subagentsRun,omitzero"`
 	UpdatedAt string `json:"updatedAt"`
 }
 
@@ -4265,7 +4265,7 @@ type EndpointsReposAssetView struct {
 	SourceType ModelsEndpointSourceType `json:"sourceType"`
 	State *string `json:"state,omitempty"`
 	SubType ModelsReposSubType `json:"subType"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 }
 
 type EndpointsRepositoryCloudInputStateProof struct {
@@ -4288,7 +4288,7 @@ type EndpointsRepositoryExecutionRecipe struct {
 
 type EndpointsRepositoryWithoutLockfile struct {
 	DepCount *int64 `json:"depCount,omitempty"`
-	Ecosystems []string `json:"ecosystems,omitempty"`
+	Ecosystems []string `json:"ecosystems,omitzero"`
 	ProjectCount *int64 `json:"projectCount,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
 	RepositoryName *string `json:"repositoryName,omitempty"`
@@ -4353,11 +4353,11 @@ type EndpointsSchemaSummary struct {
 }
 
 type EndpointsSearchMemoriesInput struct {
-	Anchors []string `json:"anchors,omitempty"`
+	Anchors []string `json:"anchors,omitzero"`
 	IncludeOrgWide *bool `json:"includeOrgWide,omitempty"`
 	Limit *int `json:"limit,omitempty"`
 	MemoryClass *ModelsMemoryMemoryClass `json:"memoryClass,omitempty"`
-	MemoryTypes []ModelsMemoryMemoryType `json:"memoryTypes,omitempty"`
+	MemoryTypes []ModelsMemoryMemoryType `json:"memoryTypes,omitzero"`
 	MinTrustTier *int `json:"minTrustTier,omitempty"`
 	Query string `json:"query"`
 	ResourceType *ModelsMemoryResourceType `json:"resourceType,omitempty"`
@@ -4366,7 +4366,7 @@ type EndpointsSearchMemoriesInput struct {
 
 type EndpointsSearchMemoriesOutput struct {
 	Count int `json:"count"`
-	Results []EndpointsSearchMemoryResult `json:"results,omitempty"`
+	Results []EndpointsSearchMemoryResult `json:"results,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -4376,15 +4376,15 @@ type EndpointsSearchMemoryResult struct {
 }
 
 type EndpointsSearchVaultInput struct {
-	DocTypes []string `json:"docTypes,omitempty"`
-	DocumentIds []string `json:"documentIds,omitempty"`
+	DocTypes []string `json:"docTypes,omitzero"`
+	DocumentIds []string `json:"documentIds,omitzero"`
 	Limit *int `json:"limit,omitempty"`
 	Query string `json:"query"`
 }
 
 type EndpointsSearchVaultOutput struct {
 	Count int `json:"count"`
-	Results []EndpointsVaultSearchResult `json:"results,omitempty"`
+	Results []EndpointsVaultSearchResult `json:"results,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -4436,7 +4436,7 @@ type EndpointsSecurityAssetView struct {
 	SourceType ModelsEndpointSourceType `json:"sourceType"`
 	State *string `json:"state,omitempty"`
 	SubType ModelsSecuritySubType `json:"subType"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 }
 
 type EndpointsServerlessAssetDetailsView struct {
@@ -4480,9 +4480,9 @@ type EndpointsServerlessAssetView struct {
 	SourceType ModelsEndpointSourceType `json:"sourceType"`
 	State *string `json:"state,omitempty"`
 	SubType ModelsServerlessSubType `json:"subType"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 	TimeoutS *int `json:"timeoutS,omitempty"`
-	TriggerSources []string `json:"triggerSources,omitempty"`
+	TriggerSources []string `json:"triggerSources,omitzero"`
 	UrlEnabled *bool `json:"urlEnabled,omitempty"`
 	VpcAttached *bool `json:"vpcAttached,omitempty"`
 }
@@ -4510,10 +4510,10 @@ type EndpointsSetupAssessmentTarget struct {
 	AppliedTargetID *string `json:"appliedTargetId,omitempty"`
 	Confidence string `json:"confidence"`
 	Environment string `json:"environment"`
-	Evidence []EndpointsSetupRecommendationEvidence `json:"evidence,omitempty"`
+	Evidence []EndpointsSetupRecommendationEvidence `json:"evidence,omitzero"`
 	Hostname string `json:"hostname"`
 	RecommendationID string `json:"recommendationId"`
-	RepositoryIds []string `json:"repositoryIds,omitempty"`
+	RepositoryIds []string `json:"repositoryIds,omitzero"`
 	Status string `json:"status"`
 }
 
@@ -4529,7 +4529,7 @@ type EndpointsSetupAssessmentWebService struct {
 type EndpointsSetupPentestAssessmentRecommendation struct {
 	ApplicationName string `json:"applicationName"`
 	AppliedApplicationID *string `json:"appliedApplicationId,omitempty"`
-	Blockers []EndpointsSetupAssessmentBlocker `json:"blockers,omitempty"`
+	Blockers []EndpointsSetupAssessmentBlocker `json:"blockers,omitzero"`
 	Confidence string `json:"confidence"`
 	ContextApplicationID string `json:"contextApplicationId"`
 	CreatedAt string `json:"createdAt"`
@@ -4537,13 +4537,13 @@ type EndpointsSetupPentestAssessmentRecommendation struct {
 	DecidedBy *string `json:"decidedBy,omitempty"`
 	ID string `json:"id"`
 	Status string `json:"status"`
-	Targets []EndpointsSetupAssessmentTarget `json:"targets,omitempty"`
+	Targets []EndpointsSetupAssessmentTarget `json:"targets,omitzero"`
 	UpdatedAt string `json:"updatedAt"`
-	WebServices []EndpointsSetupAssessmentWebService `json:"webServices,omitempty"`
+	WebServices []EndpointsSetupAssessmentWebService `json:"webServices,omitzero"`
 }
 
 type EndpointsSetupPentestAssessmentRecommendationsOutput struct {
-	Recommendations []EndpointsSetupPentestAssessmentRecommendation `json:"recommendations,omitempty"`
+	Recommendations []EndpointsSetupPentestAssessmentRecommendation `json:"recommendations,omitzero"`
 }
 
 type EndpointsSetupPentestTargetRecommendation struct {
@@ -4553,7 +4553,7 @@ type EndpointsSetupPentestTargetRecommendation struct {
 	DecidedAt *string `json:"decidedAt,omitempty"`
 	DecidedBy *string `json:"decidedBy,omitempty"`
 	Environment string `json:"environment"`
-	Evidence []EndpointsSetupRecommendationEvidence `json:"evidence,omitempty"`
+	Evidence []EndpointsSetupRecommendationEvidence `json:"evidence,omitzero"`
 	Hostname string `json:"hostname"`
 	ID string `json:"id"`
 	Status string `json:"status"`
@@ -4561,7 +4561,7 @@ type EndpointsSetupPentestTargetRecommendation struct {
 }
 
 type EndpointsSetupPentestTargetRecommendationsOutput struct {
-	Recommendations []EndpointsSetupPentestTargetRecommendation `json:"recommendations,omitempty"`
+	Recommendations []EndpointsSetupPentestTargetRecommendation `json:"recommendations,omitzero"`
 }
 
 type EndpointsSetupRecommendationEvidence struct {
@@ -4573,7 +4573,7 @@ type EndpointsSetupRecommendationEvidence struct {
 }
 
 type EndpointsSpecAttemptSummary struct {
-	ArtifactIds []string `json:"artifactIds,omitempty"`
+	ArtifactIds []string `json:"artifactIds,omitzero"`
 	Disposition *string `json:"disposition,omitempty"`
 	EngineRevision *string `json:"engineRevision,omitempty"`
 	ExecutionName *string `json:"executionName,omitempty"`
@@ -4584,7 +4584,7 @@ type EndpointsSpecAttemptSummary struct {
 	ReasonCode *string `json:"reasonCode,omitempty"`
 	RepositoryID string `json:"repositoryId"`
 	RequestedCommit *string `json:"requestedCommit,omitempty"`
-	Requests []EndpointsSpecRequestSummary `json:"requests,omitempty"`
+	Requests []EndpointsSpecRequestSummary `json:"requests,omitzero"`
 	RequireSchema *bool `json:"requireSchema,omitempty"`
 	Status string `json:"status"`
 }
@@ -4612,7 +4612,7 @@ type EndpointsSpecRequestSummary struct {
 
 type EndpointsStartRepositoryExecutionRecipeDiscoveryInput struct {
 	Branch *string `json:"branch,omitempty"`
-	ProjectIds []string `json:"projectIds,omitempty"`
+	ProjectIds []string `json:"projectIds,omitzero"`
 }
 
 type EndpointsStartRepositoryExecutionRecipeDiscoveryOutput struct {
@@ -4622,8 +4622,8 @@ type EndpointsStartRepositoryExecutionRecipeDiscoveryOutput struct {
 	ExecutionArn *string `json:"executionArn,omitempty"`
 	ExecutionName *string `json:"executionName,omitempty"`
 	Mode string `json:"mode"`
-	Queued []ModelsExecutionRecipeValidation `json:"queued,omitempty"`
-	Refused []ModelsExecutionRecipeDiscoveryRefusal `json:"refused,omitempty"`
+	Queued []ModelsExecutionRecipeValidation `json:"queued,omitzero"`
+	Refused []ModelsExecutionRecipeDiscoveryRefusal `json:"refused,omitzero"`
 	RunID string `json:"runId"`
 }
 
@@ -4669,7 +4669,7 @@ type EndpointsStorageAndBackupAssetView struct {
 	SourceType ModelsEndpointSourceType `json:"sourceType"`
 	State *string `json:"state,omitempty"`
 	SubType ModelsStorageAndBackupSubType `json:"subType"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 	VersioningEnabled *bool `json:"versioningEnabled,omitempty"`
 }
 
@@ -4697,8 +4697,8 @@ type EndpointsTriggerProjectSchemaOutput struct {
 type EndpointsTriggerRepoContextInput struct {
 	Branch *string `json:"branch,omitempty"`
 	Force *bool `json:"force,omitempty"`
-	PathPrefixes []string `json:"pathPrefixes,omitempty"`
-	Subagents []string `json:"subagents,omitempty"`
+	PathPrefixes []string `json:"pathPrefixes,omitzero"`
+	Subagents []string `json:"subagents,omitzero"`
 }
 
 type EndpointsTriggerRepoContextOutput struct {
@@ -4731,7 +4731,7 @@ type EndpointsUnifiedAssetView struct {
 	SourceType ModelsEndpointSourceType `json:"sourceType"`
 	State *string `json:"state,omitempty"`
 	SubType string `json:"subType"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 }
 
 type EndpointsUpdateOrganizationInput struct {
@@ -4744,8 +4744,8 @@ type EndpointsUpdateProjectInput struct {
 	DeletedAt *string `json:"deletedAt,omitempty"`
 	Description *string `json:"description,omitempty"`
 	IsDeleted *bool `json:"isDeleted,omitempty"`
-	Metadata map[string]json.RawMessage `json:"metadata,omitempty"`
-	Tags []string `json:"tags,omitempty"`
+	Metadata map[string]json.RawMessage `json:"metadata,omitzero"`
+	Tags []string `json:"tags,omitzero"`
 }
 
 type EndpointsUpdateProjectOutput struct {
@@ -4850,7 +4850,7 @@ type GraphCVEAssessment struct {
 	ArtifactIdentity *string `json:"artifactIdentity,omitempty"`
 	Confidence *GraphCVEAssessmentConfidence `json:"confidence,omitempty"`
 	CveNodeID *string `json:"cveNodeId,omitempty"`
-	EvidenceNodeIds []string `json:"evidenceNodeIds,omitempty"`
+	EvidenceNodeIds []string `json:"evidenceNodeIds,omitzero"`
 	Explanation *string `json:"explanation,omitempty"`
 	FindingID *string `json:"findingId,omitempty"`
 	ID *string `json:"id,omitempty"`
@@ -4858,14 +4858,14 @@ type GraphCVEAssessment struct {
 	InvestigationState *GraphCVEAssessmentInvestigationState `json:"investigationState,omitempty"`
 	LatestAttemptState *string `json:"latestAttemptState,omitempty"`
 	PackageNodeID *string `json:"packageNodeId,omitempty"`
-	Path []GraphEdge `json:"path,omitempty"`
+	Path []GraphEdge `json:"path,omitzero"`
 	Reachability *GraphCVEAssessmentReachability `json:"reachability,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
 	Revision *string `json:"revision,omitempty"`
 	ScreenedOnly *bool `json:"screenedOnly,omitempty"`
 	Severity *string `json:"severity,omitempty"`
 	SourceReportID *string `json:"sourceReportId,omitempty"`
-	Unknowns []string `json:"unknowns,omitempty"`
+	Unknowns []string `json:"unknowns,omitzero"`
 }
 
 type GraphCVEAssessmentConfidence string
@@ -4920,7 +4920,7 @@ const (
 type GraphEdge struct {
 	Confidence *float64 `json:"confidence,omitempty"`
 	Explanation *string `json:"explanation,omitempty"`
-	Properties map[string]json.RawMessage `json:"properties,omitempty"`
+	Properties map[string]json.RawMessage `json:"properties,omitzero"`
 	SourceID *string `json:"sourceId,omitempty"`
 	TargetID *string `json:"targetId,omitempty"`
 	Type *GraphEdgeType `json:"type,omitempty"`
@@ -5033,8 +5033,8 @@ type GraphExploitOverlay struct {
 	EntryPointID *string `json:"entryPointId,omitempty"`
 	FindingID *string `json:"findingId,omitempty"`
 	InternetReachability *GraphExploitOverlayInternetReachability `json:"internetReachability,omitempty"`
-	PathNodeIds []string `json:"pathNodeIds,omitempty"`
-	Steps []GraphExploitOverlayStep `json:"steps,omitempty"`
+	PathNodeIds []string `json:"pathNodeIds,omitzero"`
+	Steps []GraphExploitOverlayStep `json:"steps,omitzero"`
 	Summary *string `json:"summary,omitempty"`
 }
 
@@ -5086,9 +5086,9 @@ type GraphPathAssessment struct {
 	FindingID *string `json:"findingId,omitempty"`
 	ModelConfidence *GraphPathAssessmentModelConfidence `json:"modelConfidence,omitempty"`
 	ModelStatus *GraphPathAssessmentModelStatus `json:"modelStatus,omitempty"`
-	SourceIds []string `json:"sourceIds,omitempty"`
+	SourceIds []string `json:"sourceIds,omitzero"`
 	Status *GraphPathAssessmentStatus `json:"status,omitempty"`
-	Unknowns []string `json:"unknowns,omitempty"`
+	Unknowns []string `json:"unknowns,omitzero"`
 }
 
 type GraphPathAssessmentModelConfidence string
@@ -5118,7 +5118,7 @@ const (
 type ModelsAPISpecMetadata struct {
 	BasePath *string `json:"basePath,omitempty"`
 	NumEndpoints int `json:"numEndpoints"`
-	Servers []string `json:"servers,omitempty"`
+	Servers []string `json:"servers,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -5140,13 +5140,13 @@ type ModelsAPISurface struct {
 }
 
 type ModelsAgentAppContextSeed struct {
-	ComponentTypes []string `json:"componentTypes,omitempty"`
+	ComponentTypes []string `json:"componentTypes,omitzero"`
 	Description *string `json:"description,omitempty"`
 	ID *string `json:"id,omitempty"`
 	Name *string `json:"name,omitempty"`
 	ProductType *string `json:"productType,omitempty"`
 	ProductURL *string `json:"productUrl,omitempty"`
-	Tags []string `json:"tags,omitempty"`
+	Tags []string `json:"tags,omitzero"`
 }
 
 type ModelsAiMlSubType string
@@ -5161,7 +5161,7 @@ const (
 )
 
 type ModelsApplication struct {
-	Components []ModelsApplicationComponent `json:"components,omitempty"`
+	Components []ModelsApplicationComponent `json:"components,omitzero"`
 	CreatedAt string `json:"createdAt"`
 	Description string `json:"description"`
 	Discovery ModelsApplicationDiscovery `json:"discovery"`
@@ -5170,12 +5170,12 @@ type ModelsApplication struct {
 	Metadata ModelsApplicationMetadata `json:"metadata"`
 	Name string `json:"name"`
 	Origin *ModelsApplicationOrigin `json:"origin,omitempty"`
-	Tags []string `json:"tags,omitempty"`
+	Tags []string `json:"tags,omitzero"`
 	TenantID string `json:"tenantId"`
 	UpdatedAt string `json:"updatedAt"`
 	UserDescription *string `json:"userDescription,omitempty"`
 	UserName *string `json:"userName,omitempty"`
-	UserTags []string `json:"userTags,omitempty"`
+	UserTags []string `json:"userTags,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -5188,18 +5188,18 @@ type ModelsApplicationComponent struct {
 	Discovery ModelsComponentDiscovery `json:"discovery"`
 	ID string `json:"id"`
 	Name string `json:"name"`
-	Relationships []ModelsComponentRelationship `json:"relationships,omitempty"`
+	Relationships []ModelsComponentRelationship `json:"relationships,omitzero"`
 	Source ModelsComponentSource `json:"source"`
 	Type *string `json:"type,omitempty"`
 }
 
 type ModelsApplicationDiscovery struct {
-	ApiSpecs []ModelsAPISpecRef `json:"apiSpecs,omitempty"`
+	ApiSpecs []ModelsAPISpecRef `json:"apiSpecs,omitzero"`
 	ApiSurface ModelsAPISurface `json:"apiSurface"`
 	AuthModel *ModelsApplicationAuthModel `json:"authModel,omitempty"`
 	SecurityProfile ModelsSecurityProfile `json:"securityProfile"`
-	SharedInfrastructure []ModelsSharedInfrastructureRef `json:"sharedInfrastructure,omitempty"`
-	Technologies []string `json:"technologies,omitempty"`
+	SharedInfrastructure []ModelsSharedInfrastructureRef `json:"sharedInfrastructure,omitzero"`
+	Technologies []string `json:"technologies,omitzero"`
 }
 
 type ModelsApplicationMetadata struct {
@@ -5208,11 +5208,11 @@ type ModelsApplicationMetadata struct {
 	CliAppContext *json.RawMessage `json:"cliAppContext,omitempty"`
 	CliAppContextUpdatedAt *string `json:"cliAppContextUpdatedAt,omitempty"`
 	CliAppContextVersion *string `json:"cliAppContextVersion,omitempty"`
-	CustomFields map[string]string `json:"customFields,omitempty"`
+	CustomFields map[string]string `json:"customFields,omitzero"`
 	GeneratedByAgentVersion *string `json:"generatedByAgentVersion,omitempty"`
 	LastAttemptTime *string `json:"lastAttemptTime,omitempty"`
 	LastRebuildTime string `json:"lastRebuildTime"`
-	SourceRepositories []string `json:"sourceRepositories,omitempty"`
+	SourceRepositories []string `json:"sourceRepositories,omitzero"`
 	SourceRepositoryCount *int `json:"sourceRepositoryCount,omitempty"`
 	Status *string `json:"status,omitempty"`
 }
@@ -5307,12 +5307,12 @@ type ModelsCDXComponents struct {
 	Author string `json:"author"`
 	BomRef string `json:"bom-ref"`
 	Description string `json:"description"`
-	ExternalReferences []ModelsCDXReferences `json:"externalReferences,omitempty"`
+	ExternalReferences []ModelsCDXReferences `json:"externalReferences,omitzero"`
 	Group string `json:"group"`
-	Hashes []ModelsCDXHashes `json:"hashes,omitempty"`
-	Licenses []ModelsCDXLicenseEntry `json:"licenses,omitempty"`
+	Hashes []ModelsCDXHashes `json:"hashes,omitzero"`
+	Licenses []ModelsCDXLicenseEntry `json:"licenses,omitzero"`
 	Name string `json:"name"`
-	Properties []ModelsCDXProperties `json:"properties,omitempty"`
+	Properties []ModelsCDXProperties `json:"properties,omitzero"`
 	Publisher string `json:"publisher"`
 	Purl string `json:"purl"`
 	Scope string `json:"scope"`
@@ -5321,17 +5321,17 @@ type ModelsCDXComponents struct {
 }
 
 type ModelsCDXDeps struct {
-	DependsOn []string `json:"dependsOn,omitempty"`
+	DependsOn []string `json:"dependsOn,omitzero"`
 	Ref string `json:"ref"`
 }
 
 type ModelsCDXGen struct {
 	BomFormat string `json:"bomFormat"`
-	Components []ModelsCDXComponents `json:"components,omitempty"`
-	Dependencies []ModelsCDXDeps `json:"dependencies,omitempty"`
+	Components []ModelsCDXComponents `json:"components,omitzero"`
+	Dependencies []ModelsCDXDeps `json:"dependencies,omitzero"`
 	Metadata ModelsCDXMetaData `json:"metadata"`
 	SerialNumber string `json:"serialNumber"`
-	Services []ModelsCDXService `json:"services,omitempty"`
+	Services []ModelsCDXService `json:"services,omitzero"`
 	SpecVersion string `json:"specVersion"`
 	Version int `json:"version"`
 }
@@ -5344,22 +5344,22 @@ type ModelsCDXGenAtCommit struct {
 	CommitSha string `json:"commitSha"`
 	CommitTimestamp string `json:"commitTimestamp"`
 	CompletenessRecorded *bool `json:"completenessRecorded,omitempty"`
-	DetectedEcosystems []string `json:"detectedEcosystems,omitempty"`
-	DetectedLockfiles []string `json:"detectedLockfiles,omitempty"`
-	DetectedManifests []string `json:"detectedManifests,omitempty"`
+	DetectedEcosystems []string `json:"detectedEcosystems,omitzero"`
+	DetectedLockfiles []string `json:"detectedLockfiles,omitzero"`
+	DetectedManifests []string `json:"detectedManifests,omitzero"`
 	Empty *bool `json:"empty,omitempty"`
-	Exclusions []ModelsSBOMScope `json:"exclusions,omitempty"`
-	FailedEcosystems []string `json:"failedEcosystems,omitempty"`
+	Exclusions []ModelsSBOMScope `json:"exclusions,omitzero"`
+	FailedEcosystems []string `json:"failedEcosystems,omitzero"`
 	FailureClass *string `json:"failureClass,omitempty"`
 	FailureReason *string `json:"failureReason,omitempty"`
 	GeneratedAt *string `json:"generatedAt,omitempty"`
 	Incomplete *bool `json:"incomplete,omitempty"`
-	IncompleteScopes []ModelsSBOMScope `json:"incompleteScopes,omitempty"`
+	IncompleteScopes []ModelsSBOMScope `json:"incompleteScopes,omitzero"`
 	LockfileClassification *string `json:"lockfileClassification,omitempty"`
 	LockfileSetHash *string `json:"lockfileSetHash,omitempty"`
-	ManifestRangeSources map[string]ModelsManifestRangeSource `json:"manifestRangeSources,omitempty"`
-	ManifestRanges map[string]string `json:"manifestRanges,omitempty"`
-	PackageAuth []ModelsSBOMPackageAuth `json:"packageAuth,omitempty"`
+	ManifestRangeSources map[string]ModelsManifestRangeSource `json:"manifestRangeSources,omitzero"`
+	ManifestRanges map[string]string `json:"manifestRanges,omitzero"`
+	PackageAuth []ModelsSBOMPackageAuth `json:"packageAuth,omitzero"`
 	Provenance *ModelsSBOMProvenance `json:"provenance,omitempty"`
 	RepoContextCommitSha *string `json:"repoContextCommitSha,omitempty"`
 	RepoContextStaleReason *string `json:"repoContextStaleReason,omitempty"`
@@ -5384,10 +5384,10 @@ type ModelsCDXLicenseInfo struct {
 }
 
 type ModelsCDXMetaData struct {
-	Authors []ModelsCDXAuthors `json:"authors,omitempty"`
+	Authors []ModelsCDXAuthors `json:"authors,omitzero"`
 	Component ModelsCDXComponents `json:"component"`
 	Timestamp string `json:"timestamp"`
-	Tools map[string][]ModelsCDXTool `json:"tools,omitempty"`
+	Tools map[string][]ModelsCDXTool `json:"tools,omitzero"`
 }
 
 type ModelsCDXProperties struct {
@@ -5402,7 +5402,7 @@ type ModelsCDXReferences struct {
 
 type ModelsCDXService struct {
 	BomRef *string `json:"bom-ref,omitempty"`
-	Endpoints []string `json:"endpoints,omitempty"`
+	Endpoints []string `json:"endpoints,omitzero"`
 	Group *string `json:"group,omitempty"`
 	Name *string `json:"name,omitempty"`
 	Provider *string `json:"provider,omitempty"`
@@ -5417,10 +5417,10 @@ type ModelsCDXTool struct {
 
 type ModelsCSPMCoverageAccount struct {
 	AccountID *string `json:"accountId,omitempty"`
-	Errors []ModelsCSPMCoverageError `json:"errors,omitempty"`
-	ExpectedRegions []string `json:"expectedRegions,omitempty"`
-	Regions []ModelsCSPMCoverageRegion `json:"regions,omitempty"`
-	ServiceSummaries []ModelsCSPMCoverageServiceSummary `json:"serviceSummaries,omitempty"`
+	Errors []ModelsCSPMCoverageError `json:"errors,omitzero"`
+	ExpectedRegions []string `json:"expectedRegions,omitzero"`
+	Regions []ModelsCSPMCoverageRegion `json:"regions,omitzero"`
+	ServiceSummaries []ModelsCSPMCoverageServiceSummary `json:"serviceSummaries,omitzero"`
 }
 
 type ModelsCSPMCoverageError struct {
@@ -5430,10 +5430,10 @@ type ModelsCSPMCoverageError struct {
 
 type ModelsCSPMCoverageManifest struct {
 	Authoritative *bool `json:"authoritative,omitempty"`
-	Errors []ModelsCSPMCoverageError `json:"errors,omitempty"`
+	Errors []ModelsCSPMCoverageError `json:"errors,omitzero"`
 	GeneratedAt *string `json:"generatedAt,omitempty"`
 	GraphInputs *ModelsCSPMCoverageProvider `json:"graphInputs,omitempty"`
-	Providers []ModelsCSPMCoverageProvider `json:"providers,omitempty"`
+	Providers []ModelsCSPMCoverageProvider `json:"providers,omitzero"`
 	ScanID *string `json:"scanId,omitempty"`
 	TenantID *string `json:"tenantId,omitempty"`
 	Version *string `json:"version,omitempty"`
@@ -5450,29 +5450,29 @@ const (
 )
 
 type ModelsCSPMCoverageProvider struct {
-	Accounts []ModelsCSPMCoverageAccount `json:"accounts,omitempty"`
+	Accounts []ModelsCSPMCoverageAccount `json:"accounts,omitzero"`
 	CloudProvider *ModelsCloudProvider `json:"cloudProvider,omitempty"`
-	DiscoveredAccounts []string `json:"discoveredAccounts,omitempty"`
-	Errors []ModelsCSPMCoverageError `json:"errors,omitempty"`
-	RequestedAccounts []string `json:"requestedAccounts,omitempty"`
+	DiscoveredAccounts []string `json:"discoveredAccounts,omitzero"`
+	Errors []ModelsCSPMCoverageError `json:"errors,omitzero"`
+	RequestedAccounts []string `json:"requestedAccounts,omitzero"`
 }
 
 type ModelsCSPMCoverageRegion struct {
-	Errors []ModelsCSPMCoverageError `json:"errors,omitempty"`
+	Errors []ModelsCSPMCoverageError `json:"errors,omitzero"`
 	Region *string `json:"region,omitempty"`
-	Services []ModelsCSPMCoverageService `json:"services,omitempty"`
+	Services []ModelsCSPMCoverageService `json:"services,omitzero"`
 }
 
 type ModelsCSPMCoverageService struct {
-	Errors []ModelsCSPMCoverageError `json:"errors,omitempty"`
-	Notes []ModelsCSPMCoverageError `json:"notes,omitempty"`
+	Errors []ModelsCSPMCoverageError `json:"errors,omitzero"`
+	Notes []ModelsCSPMCoverageError `json:"notes,omitzero"`
 	Outcome *ModelsCSPMCoverageOutcome `json:"outcome,omitempty"`
 	ResourceCount *int `json:"resourceCount,omitempty"`
 	Service *string `json:"service,omitempty"`
 }
 
 type ModelsCSPMCoverageServiceSummary struct {
-	DeniedRegions []string `json:"deniedRegions,omitempty"`
+	DeniedRegions []string `json:"deniedRegions,omitzero"`
 	Outcome *ModelsCSPMCoverageOutcome `json:"outcome,omitempty"`
 	Service *string `json:"service,omitempty"`
 }
@@ -5499,10 +5499,10 @@ const (
 )
 
 type ModelsComponentDiscovery struct {
-	ApiSpecs []ModelsAPISpecRef `json:"apiSpecs,omitempty"`
-	Endpoints []string `json:"endpoints,omitempty"`
+	ApiSpecs []ModelsAPISpecRef `json:"apiSpecs,omitzero"`
+	Endpoints []string `json:"endpoints,omitzero"`
 	FrontendAssets *ModelsFrontendAssets `json:"frontendAssets,omitempty"`
-	Technologies []string `json:"technologies,omitempty"`
+	Technologies []string `json:"technologies,omitzero"`
 }
 
 type ModelsComponentRelationship struct {
@@ -5589,11 +5589,11 @@ type ModelsContextProject struct {
 	Description string `json:"description"`
 	ID string `json:"id"`
 	IsDeleted bool `json:"isDeleted"`
-	Metadata map[string]json.RawMessage `json:"metadata,omitempty"`
+	Metadata map[string]json.RawMessage `json:"metadata,omitzero"`
 	Name string `json:"name"`
 	Path string `json:"path"`
 	RepositoryID string `json:"repositoryId"`
-	Tags []string `json:"tags,omitempty"`
+	Tags []string `json:"tags,omitzero"`
 	UpdatedAt string `json:"updatedAt"`
 }
 
@@ -5639,10 +5639,10 @@ const (
 )
 
 type ModelsDependencyDiff struct {
-	Added []ModelsDependencyOccurrence `json:"added,omitempty"`
-	Downgraded []ModelsDependencyUpgrade `json:"downgraded,omitempty"`
-	Removed []ModelsDependencyOccurrence `json:"removed,omitempty"`
-	Upgraded []ModelsDependencyUpgrade `json:"upgraded,omitempty"`
+	Added []ModelsDependencyOccurrence `json:"added,omitzero"`
+	Downgraded []ModelsDependencyUpgrade `json:"downgraded,omitzero"`
+	Removed []ModelsDependencyOccurrence `json:"removed,omitzero"`
+	Upgraded []ModelsDependencyUpgrade `json:"upgraded,omitzero"`
 }
 
 type ModelsDependencyOccurrence struct {
@@ -5653,7 +5653,7 @@ type ModelsDependencyOccurrence struct {
 	IntroducedAt *string `json:"introducedAt,omitempty"`
 	IntroducedByCommit *string `json:"introducedByCommit,omitempty"`
 	Name string `json:"name"`
-	Parents []string `json:"parents,omitempty"`
+	Parents []string `json:"parents,omitzero"`
 	ProjectID string `json:"projectId"`
 	ProjectName *string `json:"projectName,omitempty"`
 	Purl *string `json:"purl,omitempty"`
@@ -5718,13 +5718,13 @@ const (
 )
 
 type ModelsEscalationPolicy struct {
-	Citations []ModelsEscalationPolicyCitationsElem `json:"citations,omitempty"`
+	Citations []ModelsEscalationPolicyCitationsElem `json:"citations,omitzero"`
 	Description *string `json:"description,omitempty"`
-	EscalationChain []ModelsEscalationPolicyEscalationChainElem `json:"escalationChain,omitempty"`
+	EscalationChain []ModelsEscalationPolicyEscalationChainElem `json:"escalationChain,omitzero"`
 	ID *string `json:"id,omitempty"`
 	Name *string `json:"name,omitempty"`
 	Scope *ModelsEscalationPolicyScope `json:"scope,omitempty"`
-	SeveritySLAs []ModelsEscalationPolicySeveritySLAsElem `json:"severitySLAs,omitempty"`
+	SeveritySLAs []ModelsEscalationPolicySeveritySLAsElem `json:"severitySLAs,omitzero"`
 }
 
 type ModelsEscalationPolicyCitationsElem struct {
@@ -5745,8 +5745,8 @@ type ModelsEscalationPolicyEscalationChainElemContact struct {
 }
 
 type ModelsEscalationPolicyScope struct {
-	Services []string `json:"services,omitempty"`
-	Teams []string `json:"teams,omitempty"`
+	Services []string `json:"services,omitzero"`
+	Teams []string `json:"teams,omitzero"`
 }
 
 type ModelsEscalationPolicySeveritySLAsElem struct {
@@ -5766,8 +5766,8 @@ const (
 
 type ModelsExecutionRecipe struct {
 	ApplicationID *string `json:"applicationId,omitempty"`
-	Capabilities map[string]ModelsExecutionRecipeCapability `json:"capabilities,omitempty"`
-	Components []ModelsExecutionRecipeComponent `json:"components,omitempty"`
+	Capabilities map[string]ModelsExecutionRecipeCapability `json:"capabilities,omitzero"`
+	Components []ModelsExecutionRecipeComponent `json:"components,omitzero"`
 	ComposePath *string `json:"composePath,omitempty"`
 	Confidence *float64 `json:"confidence,omitempty"`
 	CpuMillicores *int `json:"cpuMillicores,omitempty"`
@@ -5775,8 +5775,8 @@ type ModelsExecutionRecipe struct {
 	DiskMib *int `json:"diskMib,omitempty"`
 	DotnetSetup *DotnetsetupSelection `json:"dotnetSetup,omitempty"`
 	Ecosystem *string `json:"ecosystem,omitempty"`
-	Edits []ModelsExecutionRecipeFileEdit `json:"edits,omitempty"`
-	EnvNames []string `json:"envNames,omitempty"`
+	Edits []ModelsExecutionRecipeFileEdit `json:"edits,omitzero"`
+	EnvNames []string `json:"envNames,omitzero"`
 	FailureCode *string `json:"failureCode,omitempty"`
 	FixtureVersion *string `json:"fixtureVersion,omitempty"`
 	ID string `json:"id"`
@@ -5789,7 +5789,7 @@ type ModelsExecutionRecipe struct {
 	Proof string `json:"proof"`
 	Readiness *ModelsExecutionRecipeReadiness `json:"readiness,omitempty"`
 	RepositoryID string `json:"repositoryId"`
-	Requirements []string `json:"requirements,omitempty"`
+	Requirements []string `json:"requirements,omitzero"`
 	RunOutcome *string `json:"runOutcome,omitempty"`
 	SandboxImage *string `json:"sandboxImage,omitempty"`
 	SandboxImageVersion *string `json:"sandboxImageVersion,omitempty"`
@@ -5797,7 +5797,7 @@ type ModelsExecutionRecipe struct {
 	StaleAt *string `json:"staleAt,omitempty"`
 	StaleReason *string `json:"staleReason,omitempty"`
 	Status string `json:"status"`
-	Steps []ModelsExecutionRecipeStep `json:"steps,omitempty"`
+	Steps []ModelsExecutionRecipeStep `json:"steps,omitzero"`
 	TestOutcome *string `json:"testOutcome,omitempty"`
 	ToolchainImageDigest *string `json:"toolchainImageDigest,omitempty"`
 	ValidatedAt string `json:"validatedAt"`
@@ -5809,7 +5809,7 @@ type ModelsExecutionRecipeCapability struct {
 	Executable *bool `json:"executable,omitempty"`
 	Freshness *string `json:"freshness,omitempty"`
 	PassingTests *bool `json:"passingTests,omitempty"`
-	Prerequisites []string `json:"prerequisites,omitempty"`
+	Prerequisites []string `json:"prerequisites,omitzero"`
 	Reason *string `json:"reason,omitempty"`
 	StaleAt *string `json:"staleAt,omitempty"`
 	Status string `json:"status"`
@@ -5860,21 +5860,21 @@ type ModelsExecutionRecipeResolution struct {
 	Recipe *ModelsExecutionRecipe `json:"recipe,omitempty"`
 	Status string `json:"status"`
 	Trust string `json:"trust"`
-	UnmetRequirements []string `json:"unmetRequirements,omitempty"`
+	UnmetRequirements []string `json:"unmetRequirements,omitzero"`
 }
 
 type ModelsExecutionRecipeStep struct {
 	Background *bool `json:"background,omitempty"`
 	Command string `json:"command"`
 	Dependency *FixturesDependency `json:"dependency,omitempty"`
-	EnvNames []string `json:"envNames,omitempty"`
+	EnvNames []string `json:"envNames,omitzero"`
 	ExpectedExitCode *int `json:"expectedExitCode,omitempty"`
 	ID *string `json:"id,omitempty"`
 	Identity *FixturesIdentity `json:"identity,omitempty"`
 	Ordinal int `json:"ordinal"`
 	Phase string `json:"phase"`
 	ReadinessProven *bool `json:"readinessProven,omitempty"`
-	Requirements []string `json:"requirements,omitempty"`
+	Requirements []string `json:"requirements,omitzero"`
 	TimeoutSeconds int `json:"timeoutSeconds"`
 	WorkingDir *string `json:"workingDir,omitempty"`
 }
@@ -5902,19 +5902,19 @@ type ModelsExecutionRecipeValidation struct {
 }
 
 type ModelsFrontendAssets struct {
-	ApiEndpoints []string `json:"apiEndpoints,omitempty"`
+	ApiEndpoints []string `json:"apiEndpoints,omitzero"`
 	ExposedValues *int `json:"exposedValues,omitempty"`
-	Routes []string `json:"routes,omitempty"`
+	Routes []string `json:"routes,omitzero"`
 }
 
 type ModelsGCPProjectAdmission struct {
 	Configured bool `json:"configured"`
-	ProjectIds []string `json:"projectIds,omitempty"`
+	ProjectIds []string `json:"projectIds,omitzero"`
 }
 
 type ModelsGCPProjectDiscoverySnapshot struct {
 	IdentityKey string `json:"identityKey"`
-	ProjectIds []string `json:"projectIds,omitempty"`
+	ProjectIds []string `json:"projectIds,omitzero"`
 	ScanID string `json:"scanId"`
 }
 
@@ -5934,7 +5934,7 @@ type ModelsGraphCollectionCell struct {
 
 type ModelsGraphCollectionCoverage struct {
 	AccountID *string `json:"accountId,omitempty"`
-	FreshCells []ModelsGraphCollectionCell `json:"freshCells,omitempty"`
+	FreshCells []ModelsGraphCollectionCell `json:"freshCells,omitzero"`
 	Manifest *ModelsCSPMCoverageManifest `json:"manifest,omitempty"`
 	WrittenAt *string `json:"writtenAt,omitempty"`
 }
@@ -5993,15 +5993,15 @@ type ModelsManifestRangeSource struct {
 }
 
 type ModelsMemory struct {
-	Anchors []string `json:"anchors,omitempty"`
-	Citations []ModelsMemoryCitationsElem `json:"citations,omitempty"`
+	Anchors []string `json:"anchors,omitzero"`
+	Citations []ModelsMemoryCitationsElem `json:"citations,omitzero"`
 	Classification *ModelsMemoryClassification `json:"classification,omitempty"`
-	CommentIds []string `json:"commentIds,omitempty"`
+	CommentIds []string `json:"commentIds,omitzero"`
 	Confidence *float64 `json:"confidence,omitempty"`
 	Content *string `json:"content,omitempty"`
 	CreatedAt *string `json:"createdAt,omitempty"`
 	CreatedBy *string `json:"createdBy,omitempty"`
-	CrossReferences []ModelsMemoryCrossReferencesElem `json:"crossReferences,omitempty"`
+	CrossReferences []ModelsMemoryCrossReferencesElem `json:"crossReferences,omitzero"`
 	EventTime *string `json:"eventTime,omitempty"`
 	ID *string `json:"id,omitempty"`
 	InvalidateWhen *ModelsMemoryInvalidateWhen `json:"invalidateWhen,omitempty"`
@@ -6023,7 +6023,7 @@ type ModelsMemory struct {
 	SourceEvent *string `json:"sourceEvent,omitempty"`
 	Status *ModelsMemoryStatus `json:"status,omitempty"`
 	Support *int `json:"support,omitempty"`
-	Tags []string `json:"tags,omitempty"`
+	Tags []string `json:"tags,omitzero"`
 	Title *string `json:"title,omitempty"`
 	TrustTier *int `json:"trustTier,omitempty"`
 	UpdatedAt *string `json:"updatedAt,omitempty"`
@@ -6040,16 +6040,16 @@ type ModelsMemoryCitationsElem struct {
 
 type ModelsMemoryClassification struct {
 	BusinessImpact *ModelsMemoryClassificationBusinessImpact `json:"businessImpact,omitempty"`
-	ComputePlatforms []ModelsMemoryClassificationComputePlatformsElem `json:"computePlatforms,omitempty"`
+	ComputePlatforms []ModelsMemoryClassificationComputePlatformsElem `json:"computePlatforms,omitzero"`
 	ContainsSensitiveData *bool `json:"containsSensitiveData,omitempty"`
 	Criticality *ModelsMemoryClassificationCriticality `json:"criticality,omitempty"`
 	DataClassification *ModelsMemoryClassificationDataClassification `json:"dataClassification,omitempty"`
-	Environments []ModelsMemoryClassificationEnvironmentsElem `json:"environments,omitempty"`
+	Environments []ModelsMemoryClassificationEnvironmentsElem `json:"environments,omitzero"`
 	NetworkExposure *ModelsMemoryClassificationNetworkExposure `json:"networkExposure,omitempty"`
 	OrganizationalEntityType *ModelsMemoryClassificationOrganizationalEntityType `json:"organizationalEntityType,omitempty"`
 	RiskLevel *ModelsMemoryClassificationRiskLevel `json:"riskLevel,omitempty"`
-	SecurityDomains []ModelsMemoryClassificationSecurityDomainsElem `json:"securityDomains,omitempty"`
-	SystemTypes []ModelsMemoryClassificationSystemTypesElem `json:"systemTypes,omitempty"`
+	SecurityDomains []ModelsMemoryClassificationSecurityDomainsElem `json:"securityDomains,omitzero"`
+	SystemTypes []ModelsMemoryClassificationSystemTypesElem `json:"systemTypes,omitzero"`
 }
 
 type ModelsMemoryClassificationBusinessImpact string
@@ -6258,7 +6258,7 @@ const (
 
 type ModelsMemoryMetadataDocumentMetadataStructuralInfo struct {
 	Encoding *string `json:"encoding,omitempty"`
-	Sections []ModelsMemoryMetadataDocumentMetadataStructuralInfoSectionsElem `json:"sections,omitempty"`
+	Sections []ModelsMemoryMetadataDocumentMetadataStructuralInfoSectionsElem `json:"sections,omitzero"`
 	TotalCharacters *int `json:"totalCharacters,omitempty"`
 	TotalLines *int `json:"totalLines,omitempty"`
 }
@@ -6391,20 +6391,20 @@ const (
 type ModelsOrgContext struct {
 	BugBountyProgram *ModelsOrgContextBugBountyProgram `json:"bugBountyProgram,omitempty"`
 	CacheKey *string `json:"cacheKey,omitempty"`
-	ComplianceRequirements []string `json:"complianceRequirements,omitempty"`
+	ComplianceRequirements []string `json:"complianceRequirements,omitzero"`
 	Description *string `json:"description,omitempty"`
 	DetailedOverview *string `json:"detailedOverview,omitempty"`
-	DocumentCitations []ModelsOrgContextDocumentCitationsElem `json:"documentCitations,omitempty"`
-	EscalationPolicies []ModelsEscalationPolicy `json:"escalationPolicies,omitempty"`
-	Industries []ModelsOrgContextIndustriesElem `json:"industries,omitempty"`
+	DocumentCitations []ModelsOrgContextDocumentCitationsElem `json:"documentCitations,omitzero"`
+	EscalationPolicies []ModelsEscalationPolicy `json:"escalationPolicies,omitzero"`
+	Industries []ModelsOrgContextIndustriesElem `json:"industries,omitzero"`
 	Name *string `json:"name,omitempty"`
-	Notes []ModelsMemory `json:"notes,omitempty"`
+	Notes []ModelsMemory `json:"notes,omitzero"`
 	Onboarded *bool `json:"onboarded,omitempty"`
-	OtherIndustries []string `json:"otherIndustries,omitempty"`
-	Products []ModelsOrgContextProductsElem `json:"products,omitempty"`
+	OtherIndustries []string `json:"otherIndustries,omitzero"`
+	Products []ModelsOrgContextProductsElem `json:"products,omitzero"`
 	Questionnaire *ModelsSecurityOnboardingAnswers `json:"questionnaire,omitempty"`
 	TimeZone *string `json:"timeZone,omitempty"`
-	VaultFiles []ModelsOrgContextVaultFilesElem `json:"vaultFiles,omitempty"`
+	VaultFiles []ModelsOrgContextVaultFilesElem `json:"vaultFiles,omitzero"`
 }
 
 type ModelsOrgContextBugBountyProgram struct {
@@ -6526,7 +6526,7 @@ const (
 )
 
 type ModelsSBOMProject struct {
-	Commits []string `json:"commits,omitempty"`
+	Commits []string `json:"commits,omitzero"`
 	ProjectID string `json:"projectId"`
 	ProjectName *string `json:"projectName,omitempty"`
 	Superseded *bool `json:"superseded,omitempty"`
@@ -6542,7 +6542,7 @@ type ModelsSBOMProvenance struct {
 type ModelsSBOMRepository struct {
 	LatestCommit *string `json:"latestCommit,omitempty"`
 	LatestStoredAt *string `json:"latestStoredAt,omitempty"`
-	Projects []ModelsSBOMProject `json:"projects,omitempty"`
+	Projects []ModelsSBOMProject `json:"projects,omitzero"`
 	RepositoryID string `json:"repositoryId"`
 	RepositoryName *string `json:"repositoryName,omitempty"`
 }
@@ -6550,7 +6550,7 @@ type ModelsSBOMRepository struct {
 type ModelsSBOMScope struct {
 	Cause *string `json:"cause,omitempty"`
 	Dir *string `json:"dir,omitempty"`
-	Ecosystems []string `json:"ecosystems,omitempty"`
+	Ecosystems []string `json:"ecosystems,omitzero"`
 	Path *string `json:"path,omitempty"`
 	Reason *string `json:"reason,omitempty"`
 }
@@ -6578,12 +6578,12 @@ const (
 type ModelsSecurityOnboardingAnswers struct {
 	AdditionalNotes *string `json:"additionalNotes,omitempty"`
 	CompanyName *string `json:"companyName,omitempty"`
-	ComplianceStandards []string `json:"complianceStandards,omitempty"`
+	ComplianceStandards []string `json:"complianceStandards,omitzero"`
 	CoreProductsServices *string `json:"coreProductsServices,omitempty"`
-	DataTypes []string `json:"dataTypes,omitempty"`
-	Files []ModelsSecurityOnboardingAnswersFilesElem `json:"files,omitempty"`
-	ImpactConcerns []string `json:"impactConcerns,omitempty"`
-	PerceivedThreatActors []string `json:"perceivedThreatActors,omitempty"`
+	DataTypes []string `json:"dataTypes,omitzero"`
+	Files []ModelsSecurityOnboardingAnswersFilesElem `json:"files,omitzero"`
+	ImpactConcerns []string `json:"impactConcerns,omitzero"`
+	PerceivedThreatActors []string `json:"perceivedThreatActors,omitzero"`
 }
 
 type ModelsSecurityOnboardingAnswersFilesElem struct {
@@ -6594,7 +6594,7 @@ type ModelsSecurityOnboardingAnswersFilesElem struct {
 
 type ModelsSecurityProfile struct {
 	ExposedSecrets *int `json:"exposedSecrets,omitempty"`
-	Recommendations []string `json:"recommendations,omitempty"`
+	Recommendations []string `json:"recommendations,omitzero"`
 	RiskScore *int `json:"riskScore,omitempty"`
 }
 
@@ -6748,10 +6748,10 @@ type RepocontextAccountInfrastructureSummary struct {
 	AccountID *string `json:"accountId,omitempty"`
 	AccountType *RepocontextAccountInfrastructureSummaryAccountType `json:"accountType,omitempty"`
 	Capabilities *RepocontextAccountInfrastructureSummaryCapabilities `json:"capabilities,omitempty"`
-	ComputeServices []RepocontextAccountInfrastructureSummaryComputeServicesElem `json:"computeServices,omitempty"`
+	ComputeServices []RepocontextAccountInfrastructureSummaryComputeServicesElem `json:"computeServices,omitzero"`
 	InternetFacingServiceCount *int `json:"internetFacingServiceCount,omitempty"`
 	Narrative *string `json:"narrative,omitempty"`
-	Regions []string `json:"regions,omitempty"`
+	Regions []string `json:"regions,omitzero"`
 	TotalComputeServices *int `json:"totalComputeServices,omitempty"`
 }
 
@@ -6801,7 +6801,7 @@ type RepocontextArtifactLink struct {
 	DeployedCommit *string `json:"deployedCommit,omitempty"`
 	Description *string `json:"description,omitempty"`
 	EntrypointID *string `json:"entrypointId,omitempty"`
-	EvidencePaths []string `json:"evidencePaths,omitempty"`
+	EvidencePaths []string `json:"evidencePaths,omitzero"`
 	MatchMethod *RepocontextArtifactLinkMatchMethod `json:"matchMethod,omitempty"`
 	ProjectID *string `json:"projectId,omitempty"`
 	Reasoning *string `json:"reasoning,omitempty"`
@@ -6812,8 +6812,8 @@ type RepocontextArtifactLink struct {
 }
 
 type RepocontextArtifactLinkCoverage struct {
-	Projects []RepocontextProjectArtifactLinkCoverage `json:"projects,omitempty"`
-	UnreadInputs []string `json:"unreadInputs,omitempty"`
+	Projects []RepocontextProjectArtifactLinkCoverage `json:"projects,omitzero"`
+	UnreadInputs []string `json:"unreadInputs,omitzero"`
 }
 
 type RepocontextArtifactLinkMatchMethod string
@@ -6841,7 +6841,7 @@ const (
 
 type RepocontextAuthenticationGrounding struct {
 	Coverage *RepocontextAuthenticationGroundingCoverage `json:"coverage,omitempty"`
-	HeldMethods []string `json:"heldMethods,omitempty"`
+	HeldMethods []string `json:"heldMethods,omitzero"`
 	Scope *RepocontextAuthenticationGroundingScope `json:"scope,omitempty"`
 }
 
@@ -6861,7 +6861,7 @@ const (
 
 type RepocontextBuildAssessment struct {
 	Completion *RepocontextBuildAssessmentCompletion `json:"completion,omitempty"`
-	Gaps []RepocontextBuildCoverageGap `json:"gaps,omitempty"`
+	Gaps []RepocontextBuildCoverageGap `json:"gaps,omitzero"`
 }
 
 type RepocontextBuildAssessmentCompletion string
@@ -6874,7 +6874,7 @@ const (
 
 type RepocontextBuildCoverage struct {
 	FormatVersion *int `json:"formatVersion,omitempty"`
-	Projects []RepocontextProjectBuildCoverage `json:"projects,omitempty"`
+	Projects []RepocontextProjectBuildCoverage `json:"projects,omitzero"`
 	Repository *RepocontextBuildAssessment `json:"repository,omitempty"`
 	SourceCommit *string `json:"sourceCommit,omitempty"`
 }
@@ -6902,11 +6902,11 @@ type RepocontextBuildOwnership struct {
 	BaseImages *RepocontextContainerBaseImages `json:"baseImages,omitempty"`
 	BuildContext *string `json:"buildContext,omitempty"`
 	Dockerfile *string `json:"dockerfile,omitempty"`
-	EvidencePaths []string `json:"evidencePaths,omitempty"`
+	EvidencePaths []string `json:"evidencePaths,omitzero"`
 	Image *string `json:"image,omitempty"`
-	SourcePaths []string `json:"sourcePaths,omitempty"`
+	SourcePaths []string `json:"sourcePaths,omitzero"`
 	SourceRepository *string `json:"sourceRepository,omitempty"`
-	SupportingContexts []string `json:"supportingContexts,omitempty"`
+	SupportingContexts []string `json:"supportingContexts,omitzero"`
 	Target *string `json:"target,omitempty"`
 	Variant *string `json:"variant,omitempty"`
 }
@@ -6916,7 +6916,7 @@ type RepocontextBusinessFunction struct {
 	Description *string `json:"description,omitempty"`
 	ID *string `json:"id,omitempty"`
 	Name *string `json:"name,omitempty"`
-	OwnedPaths []string `json:"ownedPaths,omitempty"`
+	OwnedPaths []string `json:"ownedPaths,omitzero"`
 	Reasoning *string `json:"reasoning,omitempty"`
 }
 
@@ -6951,7 +6951,7 @@ const (
 type RepocontextCodeConvention struct {
 	Category *RepocontextCodeConventionCategory `json:"category,omitempty"`
 	Description *string `json:"description,omitempty"`
-	EvidencePaths []string `json:"evidencePaths,omitempty"`
+	EvidencePaths []string `json:"evidencePaths,omitzero"`
 	Scope *string `json:"scope,omitempty"`
 }
 
@@ -7048,17 +7048,17 @@ const (
 
 type RepocontextContainerBaseImages struct {
 	DockerfileSha256 *string `json:"dockerfileSha256,omitempty"`
-	Images []string `json:"images,omitempty"`
+	Images []string `json:"images,omitzero"`
 }
 
 type RepocontextCoverageGap struct {
-	AccountIds []string `json:"accountIds,omitempty"`
+	AccountIds []string `json:"accountIds,omitzero"`
 	Action *string `json:"action,omitempty"`
 	Effect *RepocontextCoverageGapEffect `json:"effect,omitempty"`
 	Image *string `json:"image,omitempty"`
 	Kind *RepocontextCoverageGapKind `json:"kind,omitempty"`
 	Missing *string `json:"missing,omitempty"`
-	PathNodeIds []string `json:"pathNodeIds,omitempty"`
+	PathNodeIds []string `json:"pathNodeIds,omitzero"`
 	Reason *string `json:"reason,omitempty"`
 	Region *string `json:"region,omitempty"`
 	ResourceID *string `json:"resourceId,omitempty"`
@@ -7095,15 +7095,15 @@ const (
 
 type RepocontextDataDomain struct {
 	AvailabilityRequirement *RepocontextImpactLevel `json:"availabilityRequirement,omitempty"`
-	ComplianceFrameworks []RepocontextComplianceFramework `json:"complianceFrameworks,omitempty"`
+	ComplianceFrameworks []RepocontextComplianceFramework `json:"complianceFrameworks,omitzero"`
 	Confidence *RepocontextConfidence `json:"confidence,omitempty"`
 	Description *string `json:"description,omitempty"`
-	Evidence []RepocontextRepoContextEvidence `json:"evidence,omitempty"`
-	ExamplePaths []string `json:"examplePaths,omitempty"`
+	Evidence []RepocontextRepoContextEvidence `json:"evidence,omitzero"`
+	ExamplePaths []string `json:"examplePaths,omitzero"`
 	ID *string `json:"id,omitempty"`
 	IntegrityRequirement *RepocontextImpactLevel `json:"integrityRequirement,omitempty"`
 	Name *string `json:"name,omitempty"`
-	PiiCategories []RepocontextDataDomainPiiCategoriesElem `json:"piiCategories,omitempty"`
+	PiiCategories []RepocontextDataDomainPiiCategoriesElem `json:"piiCategories,omitzero"`
 	Reasoning *string `json:"reasoning,omitempty"`
 	Sensitivity *RepocontextDataDomainSensitivity `json:"sensitivity,omitempty"`
 }
@@ -7132,25 +7132,25 @@ const (
 type RepocontextDataFlow struct {
 	AccessPattern *RepocontextDataFlowAccessPattern `json:"accessPattern,omitempty"`
 	CloudReconDataFlowID *string `json:"cloudReconDataFlowId,omitempty"`
-	CodeHops []RepocontextDataflowHop `json:"codeHops,omitempty"`
+	CodeHops []RepocontextDataflowHop `json:"codeHops,omitzero"`
 	Confidence *RepocontextConfidence `json:"confidence,omitempty"`
-	CrossedBoundaryIds []string `json:"crossedBoundaryIds,omitempty"`
+	CrossedBoundaryIds []string `json:"crossedBoundaryIds,omitzero"`
 	DataClassification *RepocontextDataClassification `json:"dataClassification,omitempty"`
-	DataDomainIds []string `json:"dataDomainIds,omitempty"`
+	DataDomainIds []string `json:"dataDomainIds,omitzero"`
 	Description *string `json:"description,omitempty"`
 	EntrypointID *string `json:"entrypointId,omitempty"`
-	EvidencePaths []string `json:"evidencePaths,omitempty"`
+	EvidencePaths []string `json:"evidencePaths,omitzero"`
 	Exposure *RepocontextExposureLevel `json:"exposure,omitempty"`
 	ID *string `json:"id,omitempty"`
 	InfraConnections *RepocontextDataFlowInfraConnections `json:"infraConnections,omitempty"`
 	Name *string `json:"name,omitempty"`
-	PathEdgeTypes []GraphEdgeType `json:"pathEdgeTypes,omitempty"`
-	PathNodeIds []string `json:"pathNodeIds,omitempty"`
+	PathEdgeTypes []GraphEdgeType `json:"pathEdgeTypes,omitzero"`
+	PathNodeIds []string `json:"pathNodeIds,omitzero"`
 	ProjectID *string `json:"projectId,omitempty"`
-	Protections []RepocontextDataFlowProtectionsElem `json:"protections,omitempty"`
+	Protections []RepocontextDataFlowProtectionsElem `json:"protections,omitzero"`
 	Sink *RepocontextDataFlowSink `json:"sink,omitempty"`
 	Source *RepocontextDataFlowSource `json:"source,omitempty"`
-	SourceSinkIds []string `json:"sourceSinkIds,omitempty"`
+	SourceSinkIds []string `json:"sourceSinkIds,omitzero"`
 	ValidationApplied *RepocontextDataFlowValidationApplied `json:"validationApplied,omitempty"`
 }
 
@@ -7275,7 +7275,7 @@ const (
 
 type RepocontextDeploymentTargetDetail struct {
 	Confidence *RepocontextConfidence `json:"confidence,omitempty"`
-	Evidence []RepocontextRepoContextEvidence `json:"evidence,omitempty"`
+	Evidence []RepocontextRepoContextEvidence `json:"evidence,omitzero"`
 	Reasoning *string `json:"reasoning,omitempty"`
 	Source *RepocontextDeploymentTargetDetailSource `json:"source,omitempty"`
 	Target *string `json:"target,omitempty"`
@@ -7291,10 +7291,10 @@ const (
 )
 
 type RepocontextEntrypointRoute struct {
-	AuthMethods []RepocontextEntrypointRouteAuthMethodsElem `json:"authMethods,omitempty"`
+	AuthMethods []RepocontextEntrypointRouteAuthMethodsElem `json:"authMethods,omitzero"`
 	AuthStatus *RepocontextEntrypointRouteAuthStatus `json:"authStatus,omitempty"`
-	DataDomainIds []string `json:"dataDomainIds,omitempty"`
-	DataFlowIds []string `json:"dataFlowIds,omitempty"`
+	DataDomainIds []string `json:"dataDomainIds,omitzero"`
+	DataFlowIds []string `json:"dataFlowIds,omitzero"`
 	FilePath *string `json:"filePath,omitempty"`
 	FrameworkName *string `json:"frameworkName,omitempty"`
 	Handler *string `json:"handler,omitempty"`
@@ -7305,15 +7305,15 @@ type RepocontextEntrypointRoute struct {
 	LineNumber *int `json:"lineNumber,omitempty"`
 	Method *RepocontextEntrypointRouteMethod `json:"method,omitempty"`
 	OperationID *string `json:"operationId,omitempty"`
-	Parameters []RepocontextRouteParameter `json:"parameters,omitempty"`
+	Parameters []RepocontextRouteParameter `json:"parameters,omitzero"`
 	Path *string `json:"path,omitempty"`
 	PathUnresolved *bool `json:"pathUnresolved,omitempty"`
 	ProjectPathPrefix *string `json:"projectPathPrefix,omitempty"`
 	RateLimit *bool `json:"rateLimit,omitempty"`
 	RegistrationCondition *string `json:"registrationCondition,omitempty"`
-	RequestBodyFields []string `json:"requestBodyFields,omitempty"`
+	RequestBodyFields []string `json:"requestBodyFields,omitzero"`
 	RequiresPrivilegedAccess *bool `json:"requiresPrivilegedAccess,omitempty"`
-	ResponseStatuses []int `json:"responseStatuses,omitempty"`
+	ResponseStatuses []int `json:"responseStatuses,omitzero"`
 	Summary *string `json:"summary,omitempty"`
 	ValidationApplied *RepocontextEntrypointRouteValidationApplied `json:"validationApplied,omitempty"`
 }
@@ -7401,8 +7401,8 @@ type RepocontextIaCCloudLink struct {
 	CloudSubType *string `json:"cloudSubType,omitempty"`
 	Confidence *RepocontextConfidence `json:"confidence,omitempty"`
 	DeclarationID *string `json:"declarationId,omitempty"`
-	Environments []string `json:"environments,omitempty"`
-	Evidence []RepocontextRepoContextEvidence `json:"evidence,omitempty"`
+	Environments []string `json:"environments,omitzero"`
+	Evidence []RepocontextRepoContextEvidence `json:"evidence,omitzero"`
 	File *string `json:"file,omitempty"`
 	Line *int `json:"line,omitempty"`
 	MatchMethod *RepocontextIaCCloudLinkMatchMethod `json:"matchMethod,omitempty"`
@@ -7413,7 +7413,7 @@ type RepocontextIaCCloudLink struct {
 	RootDir *string `json:"rootDir,omitempty"`
 	Source *RepocontextIaCCloudLinkSource `json:"source,omitempty"`
 	Status *RepocontextIaCCloudLinkStatus `json:"status,omitempty"`
-	VarFiles []string `json:"varFiles,omitempty"`
+	VarFiles []string `json:"varFiles,omitzero"`
 }
 
 type RepocontextIaCCloudLinkMatchMethod string
@@ -7462,7 +7462,7 @@ type RepocontextInfraNode struct {
 type RepocontextInfraPath struct {
 	Description *string `json:"description,omitempty"`
 	Exposure *RepocontextExposureLevel `json:"exposure,omitempty"`
-	Nodes []RepocontextInfraNode `json:"nodes,omitempty"`
+	Nodes []RepocontextInfraNode `json:"nodes,omitzero"`
 }
 
 type RepocontextInfrastructureMatch struct {
@@ -7470,7 +7470,7 @@ type RepocontextInfrastructureMatch struct {
 	AccountType *RepocontextInfrastructureMatchAccountType `json:"accountType,omitempty"`
 	ArtifactName *string `json:"artifactName,omitempty"`
 	ComputeType *RepocontextInfrastructureMatchComputeType `json:"computeType,omitempty"`
-	Evidence []RepocontextRepoContextEvidence `json:"evidence,omitempty"`
+	Evidence []RepocontextRepoContextEvidence `json:"evidence,omitzero"`
 	IsInternetFacing *bool `json:"isInternetFacing,omitempty"`
 	MatchConfidence *RepocontextConfidence `json:"matchConfidence,omitempty"`
 	MatchDetail *string `json:"matchDetail,omitempty"`
@@ -7520,20 +7520,20 @@ type RepocontextMetadata struct {
 	GeneratedAt *string `json:"generatedAt,omitempty"`
 	GeneratorModel *string `json:"generatorModel,omitempty"`
 	GeneratorPromptVersion *string `json:"generatorPromptVersion,omitempty"`
-	Warnings []string `json:"warnings,omitempty"`
+	Warnings []string `json:"warnings,omitzero"`
 }
 
 type RepocontextProjectArtifact struct {
 	ArtifactName *string `json:"artifactName,omitempty"`
-	BuildEvidencePaths []string `json:"buildEvidencePaths,omitempty"`
+	BuildEvidencePaths []string `json:"buildEvidencePaths,omitzero"`
 	DeploymentContext *RepocontextProjectArtifactDeploymentContext `json:"deploymentContext,omitempty"`
 	Description *string `json:"description,omitempty"`
 	ID *string `json:"id,omitempty"`
 	Name *string `json:"name,omitempty"`
 	NonProduction *bool `json:"nonProduction,omitempty"`
 	OtherArtifactType *string `json:"otherArtifactType,omitempty"`
-	Registries []RepocontextProjectArtifactRegistriesElem `json:"registries,omitempty"`
-	Story []RepocontextProjectArtifactStoryElem `json:"story,omitempty"`
+	Registries []RepocontextProjectArtifactRegistriesElem `json:"registries,omitzero"`
+	Story []RepocontextProjectArtifactStoryElem `json:"story,omitzero"`
 	SubArtifactPath *string `json:"subArtifactPath,omitempty"`
 	SubArtifactType *GraphBuildArtifactType `json:"subArtifactType,omitempty"`
 	Type *GraphBuildArtifactType `json:"type,omitempty"`
@@ -7564,7 +7564,7 @@ type RepocontextProjectArtifactStoryElem struct {
 	Command *string `json:"command,omitempty"`
 	Description *string `json:"description,omitempty"`
 	OtherTool *string `json:"otherTool,omitempty"`
-	RelatedFiles []string `json:"relatedFiles,omitempty"`
+	RelatedFiles []string `json:"relatedFiles,omitzero"`
 	Tool *RepocontextProjectArtifactStoryElemTool `json:"tool,omitempty"`
 	Type *RepocontextProjectArtifactStoryElemType `json:"type,omitempty"`
 }
@@ -7599,50 +7599,50 @@ const (
 
 type RepocontextProjectBuildCoverage struct {
 	Assessment *RepocontextBuildAssessment `json:"assessment,omitempty"`
-	Ownership []RepocontextBuildOwnership `json:"ownership,omitempty"`
+	Ownership []RepocontextBuildOwnership `json:"ownership,omitzero"`
 	PathPrefix *string `json:"pathPrefix,omitempty"`
 	ProjectID *string `json:"projectId,omitempty"`
 }
 
 type RepocontextProjectContext struct {
-	Artifacts []RepocontextProjectContextArtifactsElem `json:"artifacts,omitempty"`
-	BoundaryIds []string `json:"boundaryIds,omitempty"`
-	BuildArtifacts []map[string]json.RawMessage `json:"buildArtifacts,omitempty"`
-	BusinessFunctionIds []RepocontextProjectContextBusinessFunctionIdsElem `json:"businessFunctionIds,omitempty"`
+	Artifacts []RepocontextProjectContextArtifactsElem `json:"artifacts,omitzero"`
+	BoundaryIds []string `json:"boundaryIds,omitzero"`
+	BuildArtifacts []map[string]json.RawMessage `json:"buildArtifacts,omitzero"`
+	BusinessFunctionIds []RepocontextProjectContextBusinessFunctionIdsElem `json:"businessFunctionIds,omitzero"`
 	CacheKey *string `json:"cacheKey,omitempty"`
 	ClassificationConfidence *RepocontextConfidence `json:"classificationConfidence,omitempty"`
 	ClassificationReasoning *string `json:"classificationReasoning,omitempty"`
-	CodeSymbols []RepocontextCodeSymbol `json:"codeSymbols,omitempty"`
-	DataDomainIds []string `json:"dataDomainIds,omitempty"`
-	DataHandled []RepocontextProjectContextDataHandledElem `json:"dataHandled,omitempty"`
-	DependencyManifests []string `json:"dependencyManifests,omitempty"`
+	CodeSymbols []RepocontextCodeSymbol `json:"codeSymbols,omitzero"`
+	DataDomainIds []string `json:"dataDomainIds,omitzero"`
+	DataHandled []RepocontextProjectContextDataHandledElem `json:"dataHandled,omitzero"`
+	DependencyManifests []string `json:"dependencyManifests,omitzero"`
 	DeploymentGraph *GraphGraph `json:"deploymentGraph,omitempty"`
-	DeploymentSummary map[string]json.RawMessage `json:"deploymentSummary,omitempty"`
+	DeploymentSummary map[string]json.RawMessage `json:"deploymentSummary,omitzero"`
 	Description *string `json:"description,omitempty"`
-	DirectorySummaries []RepocontextRepoContextDirectorySummary `json:"directorySummaries,omitempty"`
-	Entrypoints []RepocontextProjectEntrypoint `json:"entrypoints,omitempty"`
-	FileSummaries []RepocontextFileSummary `json:"fileSummaries,omitempty"`
-	Frameworks []RepocontextProjectContextFrameworksElem `json:"frameworks,omitempty"`
+	DirectorySummaries []RepocontextRepoContextDirectorySummary `json:"directorySummaries,omitzero"`
+	Entrypoints []RepocontextProjectEntrypoint `json:"entrypoints,omitzero"`
+	FileSummaries []RepocontextFileSummary `json:"fileSummaries,omitzero"`
+	Frameworks []RepocontextProjectContextFrameworksElem `json:"frameworks,omitzero"`
 	Iac *RepocontextProjectContextIac `json:"iac,omitempty"`
-	IacPrograms []RepocontextProjectContextIacProgramsElem `json:"iacPrograms,omitempty"`
+	IacPrograms []RepocontextProjectContextIacProgramsElem `json:"iacPrograms,omitzero"`
 	ID *string `json:"id,omitempty"`
 	ImportanceReasoning *string `json:"importanceReasoning,omitempty"`
-	InternalDependencyIds []string `json:"internalDependencyIds,omitempty"`
+	InternalDependencyIds []string `json:"internalDependencyIds,omitzero"`
 	IsTruncatedAnalysis *bool `json:"isTruncatedAnalysis,omitempty"`
-	Languages []LanguageCodeLanguage `json:"languages,omitempty"`
+	Languages []LanguageCodeLanguage `json:"languages,omitzero"`
 	Name *string `json:"name,omitempty"`
 	OrgImportance *RepocontextRepoContextProjectImportance `json:"orgImportance,omitempty"`
 	OrgRole *RepocontextRepoContextProjectRole `json:"orgRole,omitempty"`
-	OtherDataHandled []string `json:"otherDataHandled,omitempty"`
-	Owners []RepocontextProjectContextOwnersElem `json:"owners,omitempty"`
+	OtherDataHandled []string `json:"otherDataHandled,omitzero"`
+	Owners []RepocontextProjectContextOwnersElem `json:"owners,omitzero"`
 	PathPrefix *string `json:"pathPrefix,omitempty"`
-	ProjectFiles []string `json:"projectFiles,omitempty"`
-	RepositoryReferences []RepocontextProjectContextRepositoryReferencesElem `json:"repositoryReferences,omitempty"`
+	ProjectFiles []string `json:"projectFiles,omitzero"`
+	RepositoryReferences []RepocontextProjectContextRepositoryReferencesElem `json:"repositoryReferences,omitzero"`
 	Role *RepocontextProjectContextRole `json:"role,omitempty"`
 	SecurityImportance *RepocontextProjectContextSecurityImportance `json:"securityImportance,omitempty"`
 	ShippedArtifact *RepocontextProjectContextShippedArtifact `json:"shippedArtifact,omitempty"`
 	TestCoverage *RepocontextProjectContextTestCoverage `json:"testCoverage,omitempty"`
-	TrustedServiceIds []string `json:"trustedServiceIds,omitempty"`
+	TrustedServiceIds []string `json:"trustedServiceIds,omitzero"`
 }
 
 type RepocontextProjectContextArtifactsElem struct {
@@ -7739,13 +7739,13 @@ type RepocontextProjectContextFrameworksElem struct {
 type RepocontextProjectContextIac struct {
 	Backend *string `json:"backend,omitempty"`
 	Confidence *RepocontextConfidence `json:"confidence,omitempty"`
-	ConsumedBy []string `json:"consumedBy,omitempty"`
+	ConsumedBy []string `json:"consumedBy,omitzero"`
 	Kind *RepocontextProjectContextIacKind `json:"kind,omitempty"`
-	Modules []string `json:"modules,omitempty"`
+	Modules []string `json:"modules,omitzero"`
 	Reasoning *string `json:"reasoning,omitempty"`
-	Roots []string `json:"roots,omitempty"`
-	Units []string `json:"units,omitempty"`
-	Uses []string `json:"uses,omitempty"`
+	Roots []string `json:"roots,omitzero"`
+	Units []string `json:"units,omitzero"`
+	Uses []string `json:"uses,omitzero"`
 }
 
 type RepocontextProjectContextIacKind string
@@ -7822,7 +7822,7 @@ const (
 type RepocontextProjectContextShippedArtifact struct {
 	DependenciesShipped *bool `json:"dependenciesShipped,omitempty"`
 	DevDependenciesShipped *bool `json:"devDependenciesShipped,omitempty"`
-	Evidence []string `json:"evidence,omitempty"`
+	Evidence []string `json:"evidence,omitzero"`
 	Kind *RepocontextProjectContextShippedArtifactKind `json:"kind,omitempty"`
 }
 
@@ -7843,23 +7843,23 @@ type RepocontextProjectContextTestCoverage struct {
 	ObservedAt *string `json:"observedAt,omitempty"`
 	Partial *bool `json:"partial,omitempty"`
 	TestFileCount *int `json:"testFileCount,omitempty"`
-	TestFrameworks []string `json:"testFrameworks,omitempty"`
+	TestFrameworks []string `json:"testFrameworks,omitzero"`
 }
 
 type RepocontextProjectEntrypoint struct {
-	AffinityHints []string `json:"affinityHints,omitempty"`
-	ApiSpecs []RepocontextAPISchema `json:"apiSpecs,omitempty"`
-	ApplicationTypes []GraphCodeArtifactType `json:"applicationTypes,omitempty"`
-	Artifacts []RepocontextProjectArtifact `json:"artifacts,omitempty"`
-	AuthMethods []RepocontextProjectEntrypointAuthMethodsElem `json:"authMethods,omitempty"`
-	BoundaryIds []string `json:"boundaryIds,omitempty"`
-	BuildArtifacts []map[string]json.RawMessage `json:"buildArtifacts,omitempty"`
+	AffinityHints []string `json:"affinityHints,omitzero"`
+	ApiSpecs []RepocontextAPISchema `json:"apiSpecs,omitzero"`
+	ApplicationTypes []GraphCodeArtifactType `json:"applicationTypes,omitzero"`
+	Artifacts []RepocontextProjectArtifact `json:"artifacts,omitzero"`
+	AuthMethods []RepocontextProjectEntrypointAuthMethodsElem `json:"authMethods,omitzero"`
+	BoundaryIds []string `json:"boundaryIds,omitzero"`
+	BuildArtifacts []map[string]json.RawMessage `json:"buildArtifacts,omitzero"`
 	CloudInternetFacing *bool `json:"cloudInternetFacing,omitempty"`
 	CloudInternetFacingConfidence *RepocontextConfidence `json:"cloudInternetFacingConfidence,omitempty"`
 	CloudInternetFacingConfidenceReason *string `json:"cloudInternetFacingConfidenceReason,omitempty"`
 	Confidence *float64 `json:"confidence,omitempty"`
-	DataFlowIds []string `json:"dataFlowIds,omitempty"`
-	DeploymentTargets []string `json:"deploymentTargets,omitempty"`
+	DataFlowIds []string `json:"dataFlowIds,omitzero"`
+	DeploymentTargets []string `json:"deploymentTargets,omitzero"`
 	Description *string `json:"description,omitempty"`
 	DetectionConfidence *RepocontextConfidence `json:"detectionConfidence,omitempty"`
 	FrameworkName *string `json:"frameworkName,omitempty"`
@@ -7869,14 +7869,14 @@ type RepocontextProjectEntrypoint struct {
 	Name *string `json:"name,omitempty"`
 	NodeID *string `json:"nodeId,omitempty"`
 	Path *string `json:"path,omitempty"`
-	Ports []int `json:"ports,omitempty"`
+	Ports []int `json:"ports,omitzero"`
 	ProjectPath *string `json:"projectPath,omitempty"`
-	Protocols []RepocontextProjectEntrypointProtocolsElem `json:"protocols,omitempty"`
-	Routes []RepocontextEntrypointRoute `json:"routes,omitempty"`
-	ServedHostnames []RepocontextProjectEntrypointServedHostnamesElem `json:"servedHostnames,omitempty"`
+	Protocols []RepocontextProjectEntrypointProtocolsElem `json:"protocols,omitzero"`
+	Routes []RepocontextEntrypointRoute `json:"routes,omitzero"`
+	ServedHostnames []RepocontextProjectEntrypointServedHostnamesElem `json:"servedHostnames,omitzero"`
 	SessionMechanism *RepocontextProjectEntrypointSessionMechanism `json:"sessionMechanism,omitempty"`
 	SymbolID *string `json:"symbolId,omitempty"`
-	TrustedServiceIds []string `json:"trustedServiceIds,omitempty"`
+	TrustedServiceIds []string `json:"trustedServiceIds,omitzero"`
 }
 
 type RepocontextProjectEntrypointAuthMethodsElem string
@@ -7940,17 +7940,17 @@ type RepocontextReachabilityPath struct {
 	ArtifactLinkID *string `json:"artifactLinkId,omitempty"`
 	Confidence *RepocontextConfidence `json:"confidence,omitempty"`
 	ConfidenceReason *string `json:"confidenceReason,omitempty"`
-	CoverageGaps []RepocontextCoverageGap `json:"coverageGaps,omitempty"`
-	EntrypointIds []string `json:"entrypointIds,omitempty"`
+	CoverageGaps []RepocontextCoverageGap `json:"coverageGaps,omitzero"`
+	EntrypointIds []string `json:"entrypointIds,omitzero"`
 	ExposureRoot *RepocontextReachabilityPathExposureRoot `json:"exposureRoot,omitempty"`
 	ExposureSummary *string `json:"exposureSummary,omitempty"`
 	ID *string `json:"id,omitempty"`
-	NetworkControls []string `json:"networkControls,omitempty"`
-	PathEdgeTypes []GraphEdgeType `json:"pathEdgeTypes,omitempty"`
-	PathNodeIds []string `json:"pathNodeIds,omitempty"`
+	NetworkControls []string `json:"networkControls,omitzero"`
+	PathEdgeTypes []GraphEdgeType `json:"pathEdgeTypes,omitzero"`
+	PathNodeIds []string `json:"pathNodeIds,omitzero"`
 	PrivateJustification *string `json:"privateJustification,omitempty"`
 	ProjectID *string `json:"projectId,omitempty"`
-	PublicRoutes []RepocontextReachabilityPathPublicRoutesElem `json:"publicRoutes,omitempty"`
+	PublicRoutes []RepocontextReachabilityPathPublicRoutesElem `json:"publicRoutes,omitzero"`
 	WorkloadKind *RepocontextReachabilityPathWorkloadKind `json:"workloadKind,omitempty"`
 	WorkloadNodeID *string `json:"workloadNodeId,omitempty"`
 }
@@ -7987,69 +7987,69 @@ const (
 
 type RepocontextRepoContext struct {
 	ArtifactLinkCoverage *RepocontextArtifactLinkCoverage `json:"artifactLinkCoverage,omitempty"`
-	ArtifactLinks []RepocontextArtifactLink `json:"artifactLinks,omitempty"`
-	AuthenticationMethods []string `json:"authenticationMethods,omitempty"`
+	ArtifactLinks []RepocontextArtifactLink `json:"artifactLinks,omitzero"`
+	AuthenticationMethods []string `json:"authenticationMethods,omitzero"`
 	BuildCoverage *RepocontextBuildCoverage `json:"buildCoverage,omitempty"`
-	BusinessFunctions []RepocontextBusinessFunction `json:"businessFunctions,omitempty"`
+	BusinessFunctions []RepocontextBusinessFunction `json:"businessFunctions,omitzero"`
 	CacheKey *string `json:"cacheKey,omitempty"`
-	CallEdges []RepocontextCallEdge `json:"callEdges,omitempty"`
+	CallEdges []RepocontextCallEdge `json:"callEdges,omitzero"`
 	CicdPipelineSummary *RepocontextRepoContextCicdPipelineSummary `json:"cicdPipelineSummary,omitempty"`
-	CloudAccounts []RepocontextAccountInfrastructureSummary `json:"cloudAccounts,omitempty"`
-	CodeConventions []RepocontextCodeConvention `json:"codeConventions,omitempty"`
+	CloudAccounts []RepocontextAccountInfrastructureSummary `json:"cloudAccounts,omitzero"`
+	CodeConventions []RepocontextCodeConvention `json:"codeConventions,omitzero"`
 	CommitPatterns *RepocontextRepoContextCommitPatterns `json:"commitPatterns,omitempty"`
-	ComplianceFrameworks []RepocontextComplianceFramework `json:"complianceFrameworks,omitempty"`
+	ComplianceFrameworks []RepocontextComplianceFramework `json:"complianceFrameworks,omitzero"`
 	ContextSummary *RepocontextRepoContextContextSummary `json:"contextSummary,omitempty"`
-	DataDomains []RepocontextDataDomain `json:"dataDomains,omitempty"`
-	DataFlows []RepocontextDataFlow `json:"dataFlows,omitempty"`
-	Databases []RepocontextRepoContextDatabasesElem `json:"databases,omitempty"`
-	DeploymentTargetDetails []RepocontextDeploymentTargetDetail `json:"deploymentTargetDetails,omitempty"`
-	DeploymentTargets []string `json:"deploymentTargets,omitempty"`
+	DataDomains []RepocontextDataDomain `json:"dataDomains,omitzero"`
+	DataFlows []RepocontextDataFlow `json:"dataFlows,omitzero"`
+	Databases []RepocontextRepoContextDatabasesElem `json:"databases,omitzero"`
+	DeploymentTargetDetails []RepocontextDeploymentTargetDetail `json:"deploymentTargetDetails,omitzero"`
+	DeploymentTargets []string `json:"deploymentTargets,omitzero"`
 	Description *string `json:"description,omitempty"`
 	DevelopmentGuidelines *RepocontextRepoContextDevelopmentGuidelines `json:"developmentGuidelines,omitempty"`
 	Graph *GraphGraph `json:"graph,omitempty"`
 	IacCloudLinkCoverage *RepocontextRepoContextIacCloudLinkCoverage `json:"iacCloudLinkCoverage,omitempty"`
-	IacCloudLinks []RepocontextIaCCloudLink `json:"iacCloudLinks,omitempty"`
-	IacCoverageGaps []RepocontextCoverageGap `json:"iacCoverageGaps,omitempty"`
+	IacCloudLinks []RepocontextIaCCloudLink `json:"iacCloudLinks,omitzero"`
+	IacCoverageGaps []RepocontextCoverageGap `json:"iacCoverageGaps,omitzero"`
 	ID *string `json:"id,omitempty"`
-	InfrastructureMatches []RepocontextInfrastructureMatch `json:"infrastructureMatches,omitempty"`
-	InputValidationFrameworks []string `json:"inputValidationFrameworks,omitempty"`
-	InternalDependencies map[string][]string `json:"internalDependencies,omitempty"`
+	InfrastructureMatches []RepocontextInfrastructureMatch `json:"infrastructureMatches,omitzero"`
+	InputValidationFrameworks []string `json:"inputValidationFrameworks,omitzero"`
+	InternalDependencies map[string][]string `json:"internalDependencies,omitzero"`
 	IsInitializedOnly *bool `json:"isInitializedOnly,omitempty"`
 	IsMonorepo *bool `json:"isMonorepo,omitempty"`
 	IsOpenAPISpecAvailable *bool `json:"isOpenAPISpecAvailable,omitempty"`
 	IsTruncatedAnalysis *bool `json:"isTruncatedAnalysis,omitempty"`
 	MermaidDiagram *string `json:"mermaidDiagram,omitempty"`
 	Metadata *RepocontextMetadata `json:"metadata,omitempty"`
-	MonitoringTooling []string `json:"monitoringTooling,omitempty"`
+	MonitoringTooling []string `json:"monitoringTooling,omitzero"`
 	Name *string `json:"name,omitempty"`
 	NetworkExposure *RepocontextRepoContextNetworkExposure `json:"networkExposure,omitempty"`
-	NonSecurityImportantPaths []RepocontextRepoContextNonSecurityImportantPathsElem `json:"nonSecurityImportantPaths,omitempty"`
-	OpenAPISpecPath []string `json:"openAPISpecPath,omitempty"`
-	Projects []RepocontextProjectContext `json:"projects,omitempty"`
+	NonSecurityImportantPaths []RepocontextRepoContextNonSecurityImportantPathsElem `json:"nonSecurityImportantPaths,omitzero"`
+	OpenAPISpecPath []string `json:"openAPISpecPath,omitzero"`
+	Projects []RepocontextProjectContext `json:"projects,omitzero"`
 	Public *bool `json:"public,omitempty"`
-	ReachabilityPaths []RepocontextReachabilityPath `json:"reachabilityPaths,omitempty"`
+	ReachabilityPaths []RepocontextReachabilityPath `json:"reachabilityPaths,omitzero"`
 	RepositoryClassification *RepocontextRepoContextRepositoryClassification `json:"repositoryClassification,omitempty"`
-	RepositoryReferences []RepocontextRepoContextRepositoryReferencesElem `json:"repositoryReferences,omitempty"`
+	RepositoryReferences []RepocontextRepoContextRepositoryReferencesElem `json:"repositoryReferences,omitzero"`
 	RootDirectorySummary *RepocontextRepoContextDirectorySummary `json:"rootDirectorySummary,omitempty"`
-	SecretsSurface []RepocontextSecretUsage `json:"secretsSurface,omitempty"`
-	SecurityBoundaries []RepocontextSecurityBoundary `json:"securityBoundaries,omitempty"`
+	SecretsSurface []RepocontextSecretUsage `json:"secretsSurface,omitzero"`
+	SecurityBoundaries []RepocontextSecurityBoundary `json:"securityBoundaries,omitzero"`
 	SecurityPosture *RepocontextRepoContextSecurityPosture `json:"securityPosture,omitempty"`
-	SecurityTooling []RepocontextRepoContextSecurityToolingElem `json:"securityTooling,omitempty"`
-	SourceSinks []RepocontextSourceSink `json:"sourceSinks,omitempty"`
-	Submodules []RepocontextRepoContextSubmodulesElem `json:"submodules,omitempty"`
-	TechnologyStack []RepocontextRepoContextTechnologyStackElem `json:"technologyStack,omitempty"`
-	ToxicCombinations []RepocontextToxicCombination `json:"toxicCombinations,omitempty"`
-	TrustedServices []RepocontextTrustedService `json:"trustedServices,omitempty"`
+	SecurityTooling []RepocontextRepoContextSecurityToolingElem `json:"securityTooling,omitzero"`
+	SourceSinks []RepocontextSourceSink `json:"sourceSinks,omitzero"`
+	Submodules []RepocontextRepoContextSubmodulesElem `json:"submodules,omitzero"`
+	TechnologyStack []RepocontextRepoContextTechnologyStackElem `json:"technologyStack,omitzero"`
+	ToxicCombinations []RepocontextToxicCombination `json:"toxicCombinations,omitzero"`
+	TrustedServices []RepocontextTrustedService `json:"trustedServices,omitzero"`
 }
 
 type RepocontextRepoContextCicdPipelineSummary struct {
 	PrWorkflowCount *int `json:"prWorkflowCount,omitempty"`
 	Summary *string `json:"summary,omitempty"`
-	Workflows []RepocontextRepoContextCicdPipelineSummaryWorkflowsElem `json:"workflows,omitempty"`
+	Workflows []RepocontextRepoContextCicdPipelineSummaryWorkflowsElem `json:"workflows,omitzero"`
 }
 
 type RepocontextRepoContextCicdPipelineSummaryWorkflowsElem struct {
-	Jobs []RepocontextRepoContextCicdPipelineSummaryWorkflowsElemJobsElem `json:"jobs,omitempty"`
+	Jobs []RepocontextRepoContextCicdPipelineSummaryWorkflowsElemJobsElem `json:"jobs,omitzero"`
 	Name *string `json:"name,omitempty"`
 	Path *string `json:"path,omitempty"`
 	Platform *string `json:"platform,omitempty"`
@@ -8058,7 +8058,7 @@ type RepocontextRepoContextCicdPipelineSummaryWorkflowsElem struct {
 
 type RepocontextRepoContextCicdPipelineSummaryWorkflowsElemJobsElem struct {
 	Name *string `json:"name,omitempty"`
-	Steps []RepocontextRepoContextCicdPipelineSummaryWorkflowsElemJobsElemStepsElem `json:"steps,omitempty"`
+	Steps []RepocontextRepoContextCicdPipelineSummaryWorkflowsElemJobsElemStepsElem `json:"steps,omitzero"`
 }
 
 type RepocontextRepoContextCicdPipelineSummaryWorkflowsElemJobsElemStepsElem struct {
@@ -8068,11 +8068,11 @@ type RepocontextRepoContextCicdPipelineSummaryWorkflowsElemJobsElemStepsElem str
 }
 
 type RepocontextRepoContextCommitPatterns struct {
-	ExampleMessages []string `json:"exampleMessages,omitempty"`
+	ExampleMessages []string `json:"exampleMessages,omitzero"`
 	LastUpdated *string `json:"lastUpdated,omitempty"`
 	LearnedFromCommits *int `json:"learnedFromCommits,omitempty"`
 	MessageFormat *RepocontextRepoContextCommitPatternsMessageFormat `json:"messageFormat,omitempty"`
-	PrefixPatterns []string `json:"prefixPatterns,omitempty"`
+	PrefixPatterns []string `json:"prefixPatterns,omitzero"`
 }
 
 type RepocontextRepoContextCommitPatternsMessageFormat string
@@ -8085,19 +8085,19 @@ const (
 )
 
 type RepocontextRepoContextContextSummary struct {
-	ComplianceDrivers []string `json:"complianceDrivers,omitempty"`
+	ComplianceDrivers []string `json:"complianceDrivers,omitzero"`
 	Confidence *RepocontextConfidence `json:"confidence,omitempty"`
 	ExecutiveSummary *string `json:"executiveSummary,omitempty"`
 	Reasoning *string `json:"reasoning,omitempty"`
-	RecommendedFollowups []string `json:"recommendedFollowups,omitempty"`
+	RecommendedFollowups []string `json:"recommendedFollowups,omitzero"`
 	TechnicalSummary *string `json:"technicalSummary,omitempty"`
-	TopRisks []string `json:"topRisks,omitempty"`
+	TopRisks []string `json:"topRisks,omitzero"`
 }
 
 type RepocontextRepoContextDatabasesElem struct {
 	Confidence *RepocontextConfidence `json:"confidence,omitempty"`
 	DatabaseType *RepocontextRepoContextDatabasesElemDatabaseType `json:"databaseType,omitempty"`
-	Evidence []RepocontextRepoContextEvidence `json:"evidence,omitempty"`
+	Evidence []RepocontextRepoContextEvidence `json:"evidence,omitzero"`
 	Name *string `json:"name,omitempty"`
 	Reasoning *string `json:"reasoning,omitempty"`
 }
@@ -8119,7 +8119,7 @@ const (
 
 type RepocontextRepoContextDevelopmentGuidelines struct {
 	Summary *string `json:"summary,omitempty"`
-	Tools []RepocontextRepoContextDevelopmentGuidelinesToolsElem `json:"tools,omitempty"`
+	Tools []RepocontextRepoContextDevelopmentGuidelinesToolsElem `json:"tools,omitzero"`
 }
 
 type RepocontextRepoContextDevelopmentGuidelinesToolsElem struct {
@@ -8138,12 +8138,12 @@ const (
 )
 
 type RepocontextRepoContextDirectorySummary struct {
-	ChildPaths []string `json:"childPaths,omitempty"`
-	KeyFiles []string `json:"keyFiles,omitempty"`
+	ChildPaths []string `json:"childPaths,omitzero"`
+	KeyFiles []string `json:"keyFiles,omitzero"`
 	Kind *RepocontextRepoContextDirectorySummaryKind `json:"kind,omitempty"`
 	Path *string `json:"path,omitempty"`
-	PublicInterfaces []string `json:"publicInterfaces,omitempty"`
-	Responsibilities []string `json:"responsibilities,omitempty"`
+	PublicInterfaces []string `json:"publicInterfaces,omitzero"`
+	Responsibilities []string `json:"responsibilities,omitzero"`
 	Summary *string `json:"summary,omitempty"`
 }
 
@@ -8176,7 +8176,7 @@ type RepocontextRepoContextIacCloudLinkCoverage struct {
 	IndexFailed *bool `json:"indexFailed,omitempty"`
 	InventoryUnread *bool `json:"inventoryUnread,omitempty"`
 	Reason *string `json:"reason,omitempty"`
-	UnreadAccounts []string `json:"unreadAccounts,omitempty"`
+	UnreadAccounts []string `json:"unreadAccounts,omitzero"`
 }
 
 type RepocontextRepoContextNetworkExposure string
@@ -8189,9 +8189,9 @@ const (
 
 type RepocontextRepoContextNonSecurityImportantPathsElem struct {
 	Confidence *RepocontextRepoContextNonSecurityImportantPathsElemConfidence `json:"confidence,omitempty"`
-	Evidence []string `json:"evidence,omitempty"`
+	Evidence []string `json:"evidence,omitzero"`
 	Path *string `json:"path,omitempty"`
-	ProjectIds []string `json:"projectIds,omitempty"`
+	ProjectIds []string `json:"projectIds,omitzero"`
 	Reason *RepocontextRepoContextNonSecurityImportantPathsElemReason `json:"reason,omitempty"`
 }
 
@@ -8278,8 +8278,8 @@ type RepocontextRepoContextSecurityPosture struct {
 	HasInputValidation *bool `json:"hasInputValidation,omitempty"`
 	HasSecretScanning *bool `json:"hasSecretScanning,omitempty"`
 	HasStaticAnalysis *bool `json:"hasStaticAnalysis,omitempty"`
-	MitigatingFactors []string `json:"mitigatingFactors,omitempty"`
-	RiskFactors []string `json:"riskFactors,omitempty"`
+	MitigatingFactors []string `json:"mitigatingFactors,omitzero"`
+	RiskFactors []string `json:"riskFactors,omitzero"`
 }
 
 type RepocontextRepoContextSecurityPostureAuthCoverage string
@@ -8361,12 +8361,12 @@ const (
 type RepocontextSecretUsage struct {
 	CloudNodeID *string `json:"cloudNodeId,omitempty"`
 	Confidence *RepocontextConfidence `json:"confidence,omitempty"`
-	ConsumerQualifiedNames []string `json:"consumerQualifiedNames,omitempty"`
+	ConsumerQualifiedNames []string `json:"consumerQualifiedNames,omitzero"`
 	ID *string `json:"id,omitempty"`
 	Name *string `json:"name,omitempty"`
 	ProjectID *string `json:"projectId,omitempty"`
 	Purpose *string `json:"purpose,omitempty"`
-	ReadEvidence []RepocontextSecretUsageReadEvidenceElem `json:"readEvidence,omitempty"`
+	ReadEvidence []RepocontextSecretUsageReadEvidenceElem `json:"readEvidence,omitzero"`
 	RotationEvidence *RepocontextSecretUsageRotationEvidence `json:"rotationEvidence,omitempty"`
 	Sensitivity *RepocontextDataClassification `json:"sensitivity,omitempty"`
 	Source *RepocontextSecretUsageSource `json:"source,omitempty"`
@@ -8408,17 +8408,17 @@ type RepocontextSecurityBoundary struct {
 	CloudReconBoundaryID *string `json:"cloudReconBoundaryId,omitempty"`
 	Confidence *RepocontextConfidence `json:"confidence,omitempty"`
 	Description *string `json:"description,omitempty"`
-	EvidencePaths []string `json:"evidencePaths,omitempty"`
+	EvidencePaths []string `json:"evidencePaths,omitzero"`
 	Exposure *RepocontextExposureLevel `json:"exposure,omitempty"`
 	ID *string `json:"id,omitempty"`
-	MechanismTypes []RepocontextSecurityBoundaryMechanismTypesElem `json:"mechanismTypes,omitempty"`
+	MechanismTypes []RepocontextSecurityBoundaryMechanismTypesElem `json:"mechanismTypes,omitzero"`
 	Name *string `json:"name,omitempty"`
-	NodeIds []string `json:"nodeIds,omitempty"`
+	NodeIds []string `json:"nodeIds,omitzero"`
 	Reasoning *string `json:"reasoning,omitempty"`
-	RelatedDataDomainIds []string `json:"relatedDataDomainIds,omitempty"`
-	RelatedEntrypointIds []string `json:"relatedEntrypointIds,omitempty"`
-	RelatedProjectIds []string `json:"relatedProjectIds,omitempty"`
-	TrustedServiceIds []string `json:"trustedServiceIds,omitempty"`
+	RelatedDataDomainIds []string `json:"relatedDataDomainIds,omitzero"`
+	RelatedEntrypointIds []string `json:"relatedEntrypointIds,omitzero"`
+	RelatedProjectIds []string `json:"relatedProjectIds,omitzero"`
+	TrustedServiceIds []string `json:"trustedServiceIds,omitzero"`
 	Type *RepocontextSecurityBoundaryType `json:"type,omitempty"`
 }
 
@@ -8496,7 +8496,7 @@ type RepocontextSourceSink struct {
 	Language *LanguageCodeLanguage `json:"language,omitempty"`
 	ProjectID *string `json:"projectId,omitempty"`
 	QualifiedName *string `json:"qualifiedName,omitempty"`
-	ResolvedUrls []RepocontextSourceSinkResolvedUrlsElem `json:"resolvedUrls,omitempty"`
+	ResolvedUrls []RepocontextSourceSinkResolvedUrlsElem `json:"resolvedUrls,omitzero"`
 	StartLine *int `json:"startLine,omitempty"`
 	Symbol *string `json:"symbol,omitempty"`
 	SymbolID *string `json:"symbolId,omitempty"`
@@ -8556,7 +8556,7 @@ type RepocontextToxicCombination struct {
 	ComponentFindings *RepocontextToxicCombinationComponentFindings `json:"componentFindings,omitempty"`
 	Confidence *RepocontextConfidence `json:"confidence,omitempty"`
 	Description *string `json:"description,omitempty"`
-	EvidencePaths []string `json:"evidencePaths,omitempty"`
+	EvidencePaths []string `json:"evidencePaths,omitzero"`
 	ID *string `json:"id,omitempty"`
 	Name *string `json:"name,omitempty"`
 	Pattern *RepocontextToxicCombinationPattern `json:"pattern,omitempty"`
@@ -8565,14 +8565,14 @@ type RepocontextToxicCombination struct {
 }
 
 type RepocontextToxicCombinationComponentFindings struct {
-	ArtifactLinkIds []string `json:"artifactLinkIds,omitempty"`
-	DataFlowIds []string `json:"dataFlowIds,omitempty"`
-	EntrypointIds []string `json:"entrypointIds,omitempty"`
-	ReachabilityPathIds []string `json:"reachabilityPathIds,omitempty"`
-	RouteReferences []RepocontextToxicCombinationComponentFindingsRouteReferencesElem `json:"routeReferences,omitempty"`
-	SecretUsageIds []string `json:"secretUsageIds,omitempty"`
-	SecurityBoundaryIds []string `json:"securityBoundaryIds,omitempty"`
-	TrustedServiceIds []string `json:"trustedServiceIds,omitempty"`
+	ArtifactLinkIds []string `json:"artifactLinkIds,omitzero"`
+	DataFlowIds []string `json:"dataFlowIds,omitzero"`
+	EntrypointIds []string `json:"entrypointIds,omitzero"`
+	ReachabilityPathIds []string `json:"reachabilityPathIds,omitzero"`
+	RouteReferences []RepocontextToxicCombinationComponentFindingsRouteReferencesElem `json:"routeReferences,omitzero"`
+	SecretUsageIds []string `json:"secretUsageIds,omitzero"`
+	SecurityBoundaryIds []string `json:"securityBoundaryIds,omitzero"`
+	TrustedServiceIds []string `json:"trustedServiceIds,omitzero"`
 }
 
 type RepocontextToxicCombinationComponentFindingsRouteReferencesElem struct {
@@ -8607,20 +8607,20 @@ const (
 )
 
 type RepocontextTrustedService struct {
-	AccessPatterns []RepocontextTrustedServiceAccessPatternsElem `json:"accessPatterns,omitempty"`
-	BoundaryIds []string `json:"boundaryIds,omitempty"`
+	AccessPatterns []RepocontextTrustedServiceAccessPatternsElem `json:"accessPatterns,omitzero"`
+	BoundaryIds []string `json:"boundaryIds,omitzero"`
 	Category *RepocontextServiceCategory `json:"category,omitempty"`
 	CloudReconServiceID *string `json:"cloudReconServiceId,omitempty"`
 	Confidence *RepocontextConfidence `json:"confidence,omitempty"`
 	Description *string `json:"description,omitempty"`
-	EvidencePaths []string `json:"evidencePaths,omitempty"`
+	EvidencePaths []string `json:"evidencePaths,omitzero"`
 	ID *string `json:"id,omitempty"`
 	Name *string `json:"name,omitempty"`
-	NodeIds []string `json:"nodeIds,omitempty"`
+	NodeIds []string `json:"nodeIds,omitzero"`
 	Reasoning *string `json:"reasoning,omitempty"`
-	RelatedDataDomainIds []string `json:"relatedDataDomainIds,omitempty"`
-	RelatedEntrypointIds []string `json:"relatedEntrypointIds,omitempty"`
-	RelatedProjectIds []string `json:"relatedProjectIds,omitempty"`
+	RelatedDataDomainIds []string `json:"relatedDataDomainIds,omitzero"`
+	RelatedEntrypointIds []string `json:"relatedEntrypointIds,omitzero"`
+	RelatedProjectIds []string `json:"relatedProjectIds,omitzero"`
 	SecretsAccessPattern *RepocontextTrustedServiceSecretsAccessPattern `json:"secretsAccessPattern,omitempty"`
 	ServiceType *RepocontextTrustedServiceType `json:"serviceType,omitempty"`
 }
@@ -8692,8 +8692,8 @@ type SchemautilsOperationTrust struct {
 	AuthenticationUnknown *bool `json:"authenticationUnknown,omitempty"`
 	Citation *string `json:"citation,omitempty"`
 	MountedPath *string `json:"mountedPath,omitempty"`
-	OtherBases []string `json:"otherBases,omitempty"`
-	SeenLive []SchemautilsSeenLive `json:"seenLive,omitempty"`
+	OtherBases []string `json:"otherBases,omitzero"`
+	SeenLive []SchemautilsSeenLive `json:"seenLive,omitzero"`
 	Source *string `json:"source,omitempty"`
 }
 
@@ -8710,7 +8710,7 @@ type SchemautilsSpecProvenance struct {
 	ArtifactID *string `json:"artifactId,omitempty"`
 	Basis *string `json:"basis,omitempty"`
 	Digest *string `json:"digest,omitempty"`
-	Operations map[string]SchemautilsOperationTrust `json:"operations,omitempty"`
+	Operations map[string]SchemautilsOperationTrust `json:"operations,omitzero"`
 	Origin *string `json:"origin,omitempty"`
 	Pipeline *string `json:"pipeline,omitempty"`
 	Refresh *string `json:"refresh,omitempty"`

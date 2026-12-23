@@ -2,6 +2,7 @@ package operator
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -50,6 +51,10 @@ const albIngressClass = "alb"
 // postgres, the usual master user: the rds_iam grant stops the password
 // sign-in of a role, and the bootstrap Job signs in as the master user.
 const postgresIAMOwner = "nullify_owner"
+
+// dexPasswordKey is the key of the password of the role nullify_dex, the
+// chart default of advanced.postgresql.roles.dex.
+const dexPasswordKey = "nullify_dex-password"
 
 // temporalPasswordKey is the key of the password of the Temporal role.
 const temporalPasswordKey = "temporal-password"
@@ -136,6 +141,9 @@ type answers struct {
 	force         bool
 	keysSecret    string
 	createSecrets bool
+	// kept names the Secrets and ConfigMaps of the answers that an earlier setup
+	// made and that the cluster has: setup asks nothing for them.
+	kept map[string]bool
 
 	platform     string
 	webhooks     string
@@ -254,8 +262,8 @@ type answers struct {
 	sbomImageMirror     string
 	vulndbBundleVersion string
 
-	// secretInputs are the customer's secret values by flag name: a literal,
-	// file:<path> or env:<variable>.
+	// secretInputs are the customer's secret values by flag name: file:<path>,
+	// env:<variable>, or the text that the operator typed on the terminal.
 	secretInputs map[string]*string
 	// valuesAnswered holds the flags of the questions that the -f values
 	// files of setup answer. Setup does not ask them.
@@ -289,6 +297,9 @@ type answers struct {
 	githubCreate bool
 	// githubOrg is the owner of the App that setup creates (--github-org).
 	githubOrg string
+	// githubCode is the address of the browser after a person confirmed the
+	// App on another machine (--github-code).
+	githubCode string
 	// githubAppHook runs once when collect comes to the GitHub App
 	// questions: setup reads, creates or completes the App there. Nil asks
 	// the questions.
@@ -298,6 +309,8 @@ type answers struct {
 	// of the GitHub App that it created, or of the GitHub App Secret in the
 	// cluster.
 	knownSecrets map[string]string
+	// existingSecrets are the Secrets that are in the cluster already, by name.
+	existingSecrets map[string]bool
 
 	aiModel map[string]any
 }
@@ -486,7 +499,7 @@ func (a *answers) questions() []question {
 		qs = append(qs,
 			question{field: &a.gatewayParent, flag: "gateway-parent", prompt: "Gateway as namespace/name[/section]"},
 			question{field: &a.ingressPeerCIDRs, flag: "ingress-peer-cidrs", optional: true,
-				prompt: "Address ranges of the Gateway load balancer, comma-separated, only when it runs outside the cluster, such as a GKE Gateway (empty: the Gateway has proxy Pods)"})
+				prompt: "Address ranges of the Gateway load balancer, comma-separated, only when it runs outside the cluster, such as a GKE Gateway (empty: the Gateway has proxy Pods)", usage: ingressPeerCIDRsUsage})
 		if a.ingressPeerCIDRs == "" {
 			qs = append(qs, question{field: &a.ingressPeerNamespace, flag: "ingress-peer-namespace", prompt: "Namespace of the Gateway proxy Pods, which the NetworkPolicy admits",
 				fallback: gatewayNamespace, usage: "namespace of the ingress controller or Gateway proxy Pods, which the NetworkPolicy admits"})
@@ -508,7 +521,8 @@ func (a *answers) questions() []question {
 		case a.chartAdmitsIngressClass():
 		case slices.Contains(cloudIngressClasses, a.ingressClass):
 			qs = append(qs, question{field: &a.ingressPeerCIDRs, flag: "ingress-peer-cidrs",
-				prompt: "Address ranges of the cloud load balancers that send traffic to the Pods, comma-separated, which the NetworkPolicy admits"})
+				prompt: "Address ranges of the cloud load balancers that send traffic to the Pods, comma-separated, which the NetworkPolicy admits" + a.loadBalancerSubnets(),
+				usage:  ingressPeerCIDRsUsage})
 		default:
 			qs = append(qs, question{field: &a.ingressPeerNamespace, flag: "ingress-peer-namespace", prompt: "Namespace of the ingress controller Pods, which the NetworkPolicy admits",
 				fallback: ingressNamespaceDefault(a.platform),
@@ -711,7 +725,7 @@ func (a *answers) questions() []question {
 	)
 	if a.imageRegistry != "" {
 		qs = append(qs, question{field: &a.imagePullSecret, flag: "image-pull-secret", prompt: "Image pull Secret of your registry (empty: the nodes sign in to it)", optional: true,
-			usage: "name of a Secret of type kubernetes.io/dockerconfigjson for --image-registry; make it in the release namespace and in the Job namespace before the install"})
+			usage: "name of a Secret of type kubernetes.io/dockerconfigjson for --image-registry; make it in the release namespace before the install, and in the Job namespace after the install made that namespace"})
 	}
 	if a.profile != "minimal" {
 		qs = append(qs, question{field: &a.temporalAddress, flag: "temporal-address", prompt: "Temporal frontend host:port (empty: Temporal in the release)", optional: true})
@@ -897,6 +911,7 @@ var secretFlags = []struct{ flag, usage string }{
 	{"postgres-readonly-password", "password of the readonly role (postgres-provision false)"},
 	{"postgres-vulndb-app-password", "password of the vulnerability database app role (postgres-provision false)"},
 	{"postgres-vulndb-readonly-password", "password of the vulnerability database readonly role (postgres-provision false)"},
+	{"postgres-dex-password", "password of the role nullify_dex, which owns the sign-in sessions of Dex (postgres-provision false)"},
 	{"postgres-temporal-password", "password of the role of the bundled Temporal (with IAM sign-in and no --postgres-master-password, or postgres-provision false)"},
 	{"object-store-access-key-id", "object store access key id"},
 	{"object-store-secret-access-key", "object store secret access key"},
@@ -970,6 +985,9 @@ func (a *answers) secrets() []secretSpec {
 			role("vulndb-app-password", "postgres-vulndb-app-password", "password of the vulnerability database app role"),
 			role("vulndb-readonly-password", "postgres-vulndb-readonly-password", "password of the vulnerability database readonly role"),
 		}
+		if a.identityMode != "oidc" {
+			keys = append(keys, role(dexPasswordKey, "postgres-dex-password", "password of the role nullify_dex, which owns the sign-in sessions of Dex"))
+		}
 		if a.bundledTemporal() {
 			keys = append(keys, role(temporalPasswordKey, "postgres-temporal-password", "password of the role of the bundled Temporal"))
 		}
@@ -994,7 +1012,40 @@ func (a *answers) secrets() []secretSpec {
 	if a.referenced != nil {
 		specs = slices.DeleteFunc(specs, func(spec secretSpec) bool { return !a.referenced[spec.name] })
 	}
-	return specs
+	return slices.DeleteFunc(specs, func(spec secretSpec) bool { return a.kept[spec.name] })
+}
+
+// findSecrets records the keys of the Secrets that exist already. Setup keeps
+// such a Secret, so it does not ask for its keys. It stops when an existing
+// Secret has no value for a key that the install needs.
+func (a *answers) findSecrets(ctx context.Context, k *kube) error {
+	for _, spec := range a.secrets() {
+		if spec.configMap {
+			continue
+		}
+		_, secret, found, err := readSecret(ctx, k, spec.name)
+		if err != nil {
+			return err
+		}
+		if !found {
+			continue
+		}
+		var missing []string
+		for _, key := range spec.keys {
+			if len(secret[key.key]) == 0 {
+				missing = append(missing, key.key)
+			}
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("%w: Secret %s exists without the keys %s, and setup does not change a Secret that it did not make. Add the keys to it, or delete it so that setup makes it: %s",
+				ErrSecretIncomplete, spec.name, strings.Join(missing, ", "), k.kubectlHint("delete secret "+spec.name))
+		}
+		if a.existingSecrets == nil {
+			a.existingSecrets = map[string]bool{}
+		}
+		a.existingSecrets[spec.name] = true
+	}
+	return nil
 }
 
 // secretQuestions asks for each secret input the Secrets need once.
@@ -1002,6 +1053,9 @@ func (a *answers) secretQuestions() []question {
 	var qs []question
 	asked := map[string]bool{}
 	for _, spec := range a.secrets() {
+		if a.existingSecrets[spec.name] {
+			continue
+		}
 		for _, key := range spec.keys {
 			if key.flag == "" || key.generate || asked[key.flag] || a.secretKnown(key.flag) {
 				continue
@@ -1057,6 +1111,8 @@ type prompter struct {
 	reader *bufio.Reader
 	out    io.Writer
 	fd     int
+	// interrupted ends the wait for an answer. A nil channel never does.
+	interrupted <-chan struct{}
 }
 
 func newPrompter(in io.Reader, out io.Writer) *prompter {
@@ -1077,14 +1133,17 @@ func (p *prompter) ask(q question) (string, error) {
 	}
 	_, _ = fmt.Fprintf(p.out, "%s: ", prompt)
 	if q.secret {
-		line, err := term.ReadPassword(p.fd)
+		line, err := p.read(func() (string, error) {
+			password, err := term.ReadPassword(p.fd)
+			return string(password), err
+		})
 		_, _ = fmt.Fprintln(p.out)
 		if err != nil {
 			return "", fmt.Errorf("read answer: %w", err)
 		}
-		return strings.TrimSpace(string(line)), nil
+		return strings.TrimSpace(line), nil
 	}
-	line, err := p.reader.ReadString('\n')
+	line, err := p.read(func() (string, error) { return p.reader.ReadString('\n') })
 	if errors.Is(err, io.EOF) && line == "" {
 		return "", fmt.Errorf("read answer of --%s: %w: the input ended", q.flag, ErrInvalidOption)
 	}
@@ -1092,6 +1151,25 @@ func (p *prompter) ask(q question) (string, error) {
 		return "", fmt.Errorf("read answer: %w", err)
 	}
 	return strings.TrimSpace(line), nil
+}
+
+// read returns the line of next, or ErrInterrupted when the command stops
+// before somebody types it. It then gives the terminal its echo again.
+func (p *prompter) read(next func() (string, error)) (string, error) {
+	state, stateErr := term.GetState(p.fd)
+	line := make(chan string, 1)
+	err := untilDone(p.interrupted, func() error {
+		typed, err := next()
+		line <- typed
+		return err
+	})
+	if errors.Is(err, ErrInterrupted) {
+		if stateErr == nil {
+			_ = term.Restore(p.fd, state)
+		}
+		return "", err
+	}
+	return <-line, err
 }
 
 // askValid asks q until the answer is valid: a required question without a
@@ -1104,12 +1182,37 @@ func (p *prompter) askValid(q question) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		answer = q.choice(answer)
 		problem := answerProblem(q, answer)
 		if problem == "" {
 			return answer, nil
 		}
 		_, _ = fmt.Fprintf(p.out, "  %s. Type the answer again (Ctrl-C stops).\n", problem)
 	}
+}
+
+// choice returns the choice that a typed answer names, in any case. y and n
+// are yes and no.
+func (q question) choice(answer string) string {
+	i := slices.IndexFunc(q.choices, func(choice string) bool {
+		return strings.EqualFold(choice, answer) || (strings.EqualFold(answer, "y") && choice == "yes") || (strings.EqualFold(answer, "n") && choice == "no")
+	})
+	if i < 0 {
+		return answer
+	}
+	return q.choices[i]
+}
+
+const ingressPeerCIDRsUsage = "address ranges (CIDRs, comma-separated) of the load balancers that send traffic to the Pods from outside the cluster, which the NetworkPolicy admits: " +
+	"the subnets of a cloud load balancer (alb, gce-internal, OKE), or the ranges of a Gateway such as a GKE Gateway. Leave it out when the controller or the Gateway has proxy Pods in the cluster"
+
+// loadBalancerSubnets says how to find the subnets of the load balancers.
+func (a *answers) loadBalancerSubnets() string {
+	if !a.usesALB() {
+		return ""
+	}
+	return ". Private load balancers use the subnets with the tag kubernetes.io/role/internal-elb: " +
+		"aws ec2 describe-subnets --filters Name=tag-key,Values=kubernetes.io/role/internal-elb --query 'Subnets[].[VpcId,CidrBlock]' --output text"
 }
 
 // answerProblem returns why answer does not answer q, or "". An empty answer
@@ -1155,16 +1258,20 @@ func (a *answers) githubAppSteps() string {
 		webhook += " (or the host that you give as --webhook-host)"
 	}
 	if a.webhooks == "relay" {
-		webhook = "no webhook URL"
+		webhook = relayWebhookSetting(app + githubWebhookPath)
 	}
 	callback := ""
 	if a.identityMode != "oidc" {
-		callback = " and callback URL https://dex." + a.domain + "/dex/callback"
+		callback = ", callback URL https://dex." + a.domain + "/dex/callback"
 	}
 	return "Run nullify selfhosted github create --apply to create the private GitHub App and its Secret, " +
 		"or create the GitHub App and install it on the organization before you continue: Nullify does not have to run for that. " +
-		"Give the App the " + webhook + callback + ", and the permissions and events of the source control guide"
+		"Give the App: " + webhook + callback + ", and the permissions and events of the source control guide"
 }
+
+// readFromGitHubApp are the flags whose answers GitHub gives for an App id
+// and its private key.
+var readFromGitHubApp = []string{"--github-app-slug", "--github-client-id", "--github-owner-id", "--github-owner-type", "--github-installation-id"}
 
 // collect asks for every answer that no flag gave when p is a terminal,
 // fills defaults and checks the answers.
@@ -1217,8 +1324,15 @@ func (a *answers) collect(p *prompter) error {
 	}
 	if len(missing) > 0 {
 		hint := ""
+		if slices.Contains(missing, "--github-app-id") {
+			found := slices.DeleteFunc(slices.Clone(missing), func(flag string) bool { return !slices.Contains(readFromGitHubApp, flag) })
+			missing = slices.DeleteFunc(missing, func(flag string) bool { return slices.Contains(found, flag) })
+			if len(found) > 0 {
+				hint = ". Setup reads " + strings.Join(found, ", ") + " from GitHub when it has --github-app-id and --github-private-key"
+			}
+		}
 		if slices.ContainsFunc(missing, func(flag string) bool { return strings.HasPrefix(flag, "--github-") || flag == "--dex-github-org" }) {
-			hint = ". The questions write a GitHub.com install by default. For GitLab, pass --scm gitlab; for GitHub Enterprise Server, --scm github-enterprise; " +
+			hint += ". The questions write a GitHub.com install by default. For GitLab, pass --scm gitlab; for GitHub Enterprise Server, --scm github-enterprise; " +
 				"for Bitbucket Data Center, --scm bitbucket-datacenter. For Bitbucket Cloud or Azure DevOps, write the values by hand " +
 				"(the chart README and the source control guide), create their Secrets and run nullify selfhosted doctor -f and nullify selfhosted install -f <values> --apply"
 		}
@@ -2113,7 +2227,7 @@ func (a *answers) writeValues() error {
 
 // valuesInit asks for the answers that no flag gave when p is a terminal,
 // then writes the values file and prints the Secrets to create.
-func valuesInit(p *prompter, out io.Writer, a *answers) error {
+func valuesInit(k *kube, p *prompter, out io.Writer, a *answers) error {
 	if !a.force {
 		if _, err := os.Stat(a.output); err == nil {
 			return fmt.Errorf("%w: %s (--force overwrites it)", ErrOutputExists, a.output)
@@ -2130,18 +2244,18 @@ func valuesInit(p *prompter, out io.Writer, a *answers) error {
 	if err := a.writeValues(); err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(out, "wrote %s\n\n%s", a.output, a.nextSteps())
+	_, _ = fmt.Fprintf(out, "wrote %s\n\n%s", a.output, a.nextSteps(k))
 	return nil
 }
 
 // nextSteps prints the commands that create the namespace and the Secrets of
 // the values file; nullify selfhosted install --create-secrets runs the same steps.
-func (a *answers) nextSteps() string {
+func (a *answers) nextSteps(k *kube) string {
 	lines := []string{
 		"Create the namespace and these Secrets (or run nullify selfhosted install --create-secrets --apply), then nullify selfhosted secrets init -f " + a.output +
 			" --apply (the install keys; nullify selfhosted install runs it too) and nullify selfhosted doctor -f " + a.output + ":",
-		"  kubectl create namespace nullify",
-		"  kubectl label namespace nullify pod-security.kubernetes.io/enforce=restricted",
+		"  kubectl" + k.clusterFlags("--context") + " create namespace " + k.namespace,
+		"  kubectl" + k.clusterFlags("--context") + " label namespace " + k.namespace + " pod-security.kubernetes.io/enforce=restricted",
 	}
 	for _, spec := range a.secrets() {
 		var sources []string
@@ -2168,10 +2282,10 @@ func (a *answers) nextSteps() string {
 		case spec.tls:
 			kind = "secret tls"
 		}
-		lines = append(lines, "  kubectl -n nullify create "+kind+" "+spec.name+" "+strings.Join(sources, " "))
+		lines = append(lines, "  "+k.kubectlHint("create "+kind+" "+spec.name+" "+strings.Join(sources, " ")))
 	}
 	if a.keysSecret != "" {
-		lines = append(lines, "  kubectl -n nullify apply -f "+a.keysSecret+"   # the wrapping key; keep a copy offline")
+		lines = append(lines, "  "+k.kubectlHint("apply -f "+a.keysSecret)+"   # the wrapping key; keep a copy offline")
 	}
 	if a.storeWorkloadIdentity() {
 		lines = append(lines, "Amazon S3: the release makes no buckets and no IAM role. Before the install, make them; the preview of nullify selfhosted setup -f "+a.output+" lists the bucket names.")
@@ -2182,13 +2296,13 @@ func (a *answers) nextSteps() string {
 	app := "https://" + a.domain
 	switch a.scm {
 	case scmGitLab:
-		return strings.Join(append(lines, a.gitlabSteps(app)...), "\n") + "\n"
+		return strings.Join(append(lines, a.gitlabSteps(k, app)...), "\n") + "\n"
 	case scmBitbucketDataCenter:
 		return strings.Join(append(lines, a.bitbucketDataCenterSteps(app)...), "\n") + "\n"
 	}
 	webhook := "webhook URL " + a.webhookOrigin(app) + githubWebhookPath
 	if a.webhooks == "relay" {
-		webhook = "no webhook URL (webhooks relay reads the deliveries from the GitHub API)"
+		webhook = relayWebhookSetting(app + githubWebhookPath)
 	}
 	if a.identityMode == "oidc" {
 		lines = append(lines, "GitHub App: "+webhook+".",
@@ -2218,7 +2332,7 @@ func (a *answers) bitbucketDataCenterSteps(app string) []string {
 
 // gitlabSteps are the steps in GitLab and the notes on trust and egress that
 // follow the Secrets of a GitLab install.
-func (a *answers) gitlabSteps(app string) []string {
+func (a *answers) gitlabSteps(k *kube, app string) []string {
 	steps := []string{
 		"The commands read the values from the shell variables GITLAB_TOKEN and the other names shown, not from the command line; run them in bash.",
 	}
@@ -2232,7 +2346,7 @@ func (a *answers) gitlabSteps(app string) []string {
 			"After the install, an Owner of group "+a.gitlabGroupName+" opens Settings, Connectors, GitLab in the web app and authorizes it.")
 	}
 	hook := "GitLab webhook (token path) on each project of group " + a.gitlabGroupName + ", or on the group with GitLab Premium or Ultimate: URL " + a.webhookOrigin(app) + "/api/core/gitlab/webhook, secret token = the value of key webhook-secret: " +
-		"kubectl -n nullify get secret " + gitlabSCMSecret + " -o jsonpath='{.data.webhook-secret}' | base64 -d"
+		k.kubectlHint("get secret "+gitlabSCMSecret+" -o jsonpath='{.data.webhook-secret}' | base64 -d")
 	if a.webhooks == "relay" {
 		hook = "Webhooks relay reads only the connections of the connect flow: the token path gets no webhook in relay mode."
 	}
@@ -2241,7 +2355,7 @@ func (a *answers) gitlabSteps(app string) []string {
 		"sign in as "+a.adminEmail+" and finish onboarding.")
 	if host := a.gitlabHost(); host != "gitlab.com" {
 		steps = append(steps, "GitLab at "+host+": if its certificate comes from a private CA, put the CA in a ConfigMap with the key ca.crt "+
-			"(kubectl -n nullify create configmap gitlab-ca --from-file=ca.crt=<ca.pem>) and set advanced.trust.caConfigMap: gitlab-ca. "+
+			"("+k.kubectlHint("create configmap gitlab-ca --from-file=ca.crt=<ca.pem>")+") and set advanced.trust.caConfigMap: gitlab-ca. "+
 			"If it is on a private address, list it in advanced.networkPolicy.allowedEgressCIDRs and advanced.jobs.sandboxAllowedEgressCIDRs. "+
 			"GitLab must trust the CA of "+app+" to deliver webhooks. Source control guide: Trust, in both directions.")
 	}
@@ -2450,7 +2564,7 @@ func (a *answers) allQuestions() []question {
 	all = append(all, a.questions()...)
 	a.ingressClass = "haproxy"
 	all = append(all, a.questions()...)
-	a.platform, a.profile = "onprem", "minimal"
+	a.platform, a.profile, a.observabilityMode = "onprem", "minimal", "bundled"
 	all = append(all, a.questions()...)
 	for _, scm := range []string{scmGitLab, scmGitHubEnterprise, scmBitbucketDataCenter} {
 		a.scm = scm
@@ -2465,7 +2579,7 @@ func (a *answers) allQuestions() []question {
 // secretInputFlags adds a flag for every secret input of the install wizard.
 func secretInputFlags(f *pflag.FlagSet, a *answers) {
 	for _, input := range secretFlags {
-		f.StringVar(a.secretInput(input.flag), input.flag, "", input.usage+" (a value, file:<path> or env:<variable>)")
+		secretFlag(f, a.secretInput(input.flag), input.flag, input.usage)
 	}
 }
 

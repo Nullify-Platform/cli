@@ -110,7 +110,7 @@ type CreateSecretsCredentialsFindingsAllowlistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	AllowlistReason string `json:"allowlistReason"`
 	AllowlistType string `json:"allowlistType"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	models.RequestScope
 }
 
@@ -136,7 +136,7 @@ func (c *Client) CreateSecretsCredentialsFindingsAllowlist(ctx context.Context, 
 	bodyBytes, err := json.Marshal(struct {
 		AllowlistReason string `json:"allowlistReason"`
 		AllowlistType string `json:"allowlistType"`
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 	}{
 		AllowlistReason: in.AllowlistReason,
 		AllowlistType: in.AllowlistType,
@@ -161,7 +161,7 @@ type CreateSecretsCredentialsFindingsAllowlistBatchInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	AllowlistReason string `json:"allowlistReason"`
 	AllowlistType models.ModelsAllowlistType `json:"allowlistType"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	models.RequestScope
 }
 
@@ -187,7 +187,7 @@ func (c *Client) CreateSecretsCredentialsFindingsAllowlistBatch(ctx context.Cont
 	bodyBytes, err := json.Marshal(struct {
 		AllowlistReason string `json:"allowlistReason"`
 		AllowlistType models.ModelsAllowlistType `json:"allowlistType"`
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 	}{
 		AllowlistReason: in.AllowlistReason,
 		AllowlistType: in.AllowlistType,
@@ -291,7 +291,7 @@ func (c *Client) ListSecretsCredentialsFindingsDetailed(ctx context.Context, in 
 // CreateSecretsCredentialsFindingsUnallowlistInput is the input for CreateSecretsCredentialsFindingsUnallowlist — Unallowlist Credential Findings.
 type CreateSecretsCredentialsFindingsUnallowlistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 	models.RequestScope
 }
@@ -316,7 +316,7 @@ func (c *Client) CreateSecretsCredentialsFindingsUnallowlist(ctx context.Context
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 		UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 	}{
 		FindingIds: in.FindingIds,
@@ -569,7 +569,7 @@ func (c *Client) DeleteSecretsCredentialsFindingsFindingIdTicket(ctx context.Con
 type CreateSecretsCredentialsFindingsFindingIdTicketInput struct {
 	FindingID string `path:"findingId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Assignees []models.ModelsUser `json:"assignees,omitempty"`
+	Assignees []models.ModelsUser `json:"assignees,omitzero"`
 	CampaignID *string `json:"campaignId,omitempty"`
 	CampaignTitle *string `json:"campaignTitle,omitempty"`
 	Message *string `json:"message,omitempty"`
@@ -601,7 +601,7 @@ func (c *Client) CreateSecretsCredentialsFindingsFindingIdTicket(ctx context.Con
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Assignees []models.ModelsUser `json:"assignees,omitempty"`
+		Assignees []models.ModelsUser `json:"assignees,omitzero"`
 		CampaignID *string `json:"campaignId,omitempty"`
 		CampaignTitle *string `json:"campaignTitle,omitempty"`
 		Message *string `json:"message,omitempty"`
@@ -916,7 +916,7 @@ type CreateSecretsFindingsAllowlistBatchInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	AllowlistReason string `json:"allowlistReason"`
 	AllowlistType models.ModelsAllowlistType `json:"allowlistType"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	models.RequestScope
 }
 
@@ -942,7 +942,7 @@ func (c *Client) CreateSecretsFindingsAllowlistBatch(ctx context.Context, in Cre
 	bodyBytes, err := json.Marshal(struct {
 		AllowlistReason string `json:"allowlistReason"`
 		AllowlistType models.ModelsAllowlistType `json:"allowlistType"`
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 	}{
 		AllowlistReason: in.AllowlistReason,
 		AllowlistType: in.AllowlistType,
@@ -1360,7 +1360,7 @@ func (c *Client) DeleteSecretsFindingsFindingIdTicket(ctx context.Context, in De
 type CreateSecretsFindingsFindingIdTicketInput struct {
 	FindingID string `path:"findingId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Assignees []models.ModelsUser `json:"assignees,omitempty"`
+	Assignees []models.ModelsUser `json:"assignees,omitzero"`
 	CampaignID *string `json:"campaignId,omitempty"`
 	CampaignTitle *string `json:"campaignTitle,omitempty"`
 	Message *string `json:"message,omitempty"`
@@ -1392,7 +1392,7 @@ func (c *Client) CreateSecretsFindingsFindingIdTicket(ctx context.Context, in Cr
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Assignees []models.ModelsUser `json:"assignees,omitempty"`
+		Assignees []models.ModelsUser `json:"assignees,omitzero"`
 		CampaignID *string `json:"campaignId,omitempty"`
 		CampaignTitle *string `json:"campaignTitle,omitempty"`
 		Message *string `json:"message,omitempty"`
@@ -1691,7 +1691,7 @@ type CreateSecretsSensitivedataFindingsAllowlistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	AllowlistReason string `json:"allowlistReason"`
 	AllowlistType string `json:"allowlistType"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	models.RequestScope
 }
 
@@ -1717,7 +1717,7 @@ func (c *Client) CreateSecretsSensitivedataFindingsAllowlist(ctx context.Context
 	bodyBytes, err := json.Marshal(struct {
 		AllowlistReason string `json:"allowlistReason"`
 		AllowlistType string `json:"allowlistType"`
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 	}{
 		AllowlistReason: in.AllowlistReason,
 		AllowlistType: in.AllowlistType,
@@ -1742,7 +1742,7 @@ type CreateSecretsSensitivedataFindingsAllowlistBatchInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	AllowlistReason string `json:"allowlistReason"`
 	AllowlistType models.ModelsAllowlistType `json:"allowlistType"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	models.RequestScope
 }
 
@@ -1768,7 +1768,7 @@ func (c *Client) CreateSecretsSensitivedataFindingsAllowlistBatch(ctx context.Co
 	bodyBytes, err := json.Marshal(struct {
 		AllowlistReason string `json:"allowlistReason"`
 		AllowlistType models.ModelsAllowlistType `json:"allowlistType"`
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 	}{
 		AllowlistReason: in.AllowlistReason,
 		AllowlistType: in.AllowlistType,
@@ -1784,7 +1784,7 @@ func (c *Client) CreateSecretsSensitivedataFindingsAllowlistBatch(ctx context.Co
 // CreateSecretsSensitivedataFindingsUnallowlistInput is the input for CreateSecretsSensitivedataFindingsUnallowlist — Unallowlist Sensitive Data Findings.
 type CreateSecretsSensitivedataFindingsUnallowlistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 	models.RequestScope
 }
@@ -1809,7 +1809,7 @@ func (c *Client) CreateSecretsSensitivedataFindingsUnallowlist(ctx context.Conte
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 		UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 	}{
 		FindingIds: in.FindingIds,
@@ -2014,7 +2014,7 @@ func (c *Client) DeleteSecretsSensitivedataFindingsFindingIdTicket(ctx context.C
 type CreateSecretsSensitivedataFindingsFindingIdTicketInput struct {
 	FindingID string `path:"findingId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Assignees []models.ModelsUser `json:"assignees,omitempty"`
+	Assignees []models.ModelsUser `json:"assignees,omitzero"`
 	CampaignID *string `json:"campaignId,omitempty"`
 	CampaignTitle *string `json:"campaignTitle,omitempty"`
 	Message *string `json:"message,omitempty"`
@@ -2046,7 +2046,7 @@ func (c *Client) CreateSecretsSensitivedataFindingsFindingIdTicket(ctx context.C
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Assignees []models.ModelsUser `json:"assignees,omitempty"`
+		Assignees []models.ModelsUser `json:"assignees,omitzero"`
 		CampaignID *string `json:"campaignId,omitempty"`
 		CampaignTitle *string `json:"campaignTitle,omitempty"`
 		Message *string `json:"message,omitempty"`

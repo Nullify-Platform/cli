@@ -56,7 +56,7 @@ func writeProfile(t *testing.T, profile string) string {
 	t.Helper()
 	a := profileAnswers[profile]
 	a.output = filepath.Join(t.TempDir(), profile+".yaml")
-	require.NoError(t, valuesInit(nil, &bytes.Buffer{}, &a))
+	require.NoError(t, valuesInit(testKube(), nil, &bytes.Buffer{}, &a))
 	return a.output
 }
 
@@ -224,7 +224,7 @@ func TestValuesInitRender(t *testing.T) {
 			a := profileAnswers[tt.profile]
 			a.output = filepath.Join(t.TempDir(), "values.yaml")
 			tt.change(&a)
-			require.NoError(t, valuesInit(nil, &bytes.Buffer{}, &a))
+			require.NoError(t, valuesInit(testKube(), nil, &bytes.Buffer{}, &a))
 
 			out, err := exec.CommandContext(t.Context(), helm, "template", "nullify", chart, "--namespace", "nullify",
 				"--values", overlay, "--values", a.output).CombinedOutput()
@@ -334,7 +334,7 @@ func TestValuesInitRefuses(t *testing.T) {
 			a.output = filepath.Join(t.TempDir(), "values.yaml")
 			tt.change(&a)
 
-			require.ErrorIs(t, valuesInit(nil, &bytes.Buffer{}, &a), tt.wantErr)
+			require.ErrorIs(t, valuesInit(testKube(), nil, &bytes.Buffer{}, &a), tt.wantErr)
 		})
 	}
 }
@@ -371,6 +371,27 @@ func TestSecretsOfAnswers(t *testing.T) {
 			{"nullify-postgres", "readonly-password", "postgres-readonly-password", true},
 			{"nullify-postgres", "vulndb-app-password", "postgres-vulndb-app-password", true},
 			{"nullify-postgres", "vulndb-readonly-password", "postgres-vulndb-readonly-password", true},
+			{"nullify-postgres", "temporal-password", "postgres-temporal-password", true},
+			{"nullify-postgres-ca", "ca.crt", "", false},
+			{"nullify-object-store", "access-key-id", "object-store-access-key-id", false},
+			{"nullify-object-store", "secret-access-key", "object-store-secret-access-key", false},
+		}},
+		{profile: "production", change: func(a *answers) {
+			a.identityMode, a.oidcIssuer, a.dexGitHubOrg = "dex", "", "acme"
+			a.postgresProvision, a.tlsMode, a.tlsIssuer = "true", "certManager", "letsencrypt"
+		}, want: []key{
+			{"nullify-github-app", "private-key", "github-private-key", false},
+			{"nullify-github-app", "webhook-secret", "github-webhook-secret", false},
+			{"nullify-github-app", "client-secret", "github-client-secret", false},
+			{"nullify-dex-connectors", "GITHUB_CLIENT_SECRET", "github-client-secret", false},
+			{"nullify-ai", "anthropic-api-key", "anthropic-api-key", false},
+			{"nullify-ai", "fireworks-api-key", "fireworks-api-key", false},
+			{"nullify-postgres", "owner-password", "postgres-owner-password", false},
+			{"nullify-postgres", "app-password", "postgres-app-password", true},
+			{"nullify-postgres", "readonly-password", "postgres-readonly-password", true},
+			{"nullify-postgres", "vulndb-app-password", "postgres-vulndb-app-password", true},
+			{"nullify-postgres", "vulndb-readonly-password", "postgres-vulndb-readonly-password", true},
+			{"nullify-postgres", "nullify_dex-password", "postgres-dex-password", true},
 			{"nullify-postgres", "temporal-password", "postgres-temporal-password", true},
 			{"nullify-postgres-ca", "ca.crt", "", false},
 			{"nullify-object-store", "access-key-id", "object-store-access-key-id", false},
@@ -472,10 +493,10 @@ func TestValuesInitWithoutGitHubPointsToTheSourceControlExamples(t *testing.T) {
 	a.output = filepath.Join(t.TempDir(), "values.yaml")
 	a.githubAppID, a.githubClientID, a.githubOwnerID, a.dexGitHubOrg = "", "", "", ""
 
-	err := valuesInit(nil, &bytes.Buffer{}, &a)
+	err := valuesInit(testKube(), nil, &bytes.Buffer{}, &a)
 
 	require.ErrorIs(t, err, ErrInvalidOption)
-	require.ErrorContains(t, err, "--dex-github-org, --github-app-id, --github-client-id, --github-owner-id")
+	require.ErrorContains(t, err, "set --dex-github-org, --github-app-id. Setup reads --github-client-id, --github-owner-id from GitHub")
 	require.ErrorContains(t, err, "pass --scm gitlab")
 	require.NoFileExists(t, a.output)
 }
@@ -496,9 +517,9 @@ func TestGitLabValuesCommand(t *testing.T) {
 	}{
 		{name: "connect flow", args: flags("--gitlab-oauth-client-id", "connect-app"),
 			wantOut: []string{
-				"kubectl -n nullify create secret generic nullify-gitlab-scm --from-file=token=<(printf %s \"$GITLAB_TOKEN\") --from-file=webhook-secret=<(openssl rand -hex 32 | tr -d '\\n')",
-				"kubectl -n nullify create secret generic nullify-gitlab-integration --from-file=client-secret=<(printf %s \"$GITLAB_CLIENT_SECRET\")",
-				"kubectl -n nullify create secret generic nullify-dex-connectors --from-file=GITLAB_CLIENT_SECRET=<(printf %s \"$GITLAB_SIGNIN_CLIENT_SECRET\")",
+				"kubectl --namespace nullify create secret generic nullify-gitlab-scm --from-file=token=<(printf %s \"$GITLAB_TOKEN\") --from-file=webhook-secret=<(openssl rand -hex 32 | tr -d '\\n')",
+				"kubectl --namespace nullify create secret generic nullify-gitlab-integration --from-file=client-secret=<(printf %s \"$GITLAB_CLIENT_SECRET\")",
+				"kubectl --namespace nullify create secret generic nullify-dex-connectors --from-file=GITLAB_CLIENT_SECRET=<(printf %s \"$GITLAB_SIGNIN_CLIENT_SECRET\")",
 				"redirect URI https://nullify.acme.example/api/admin/integrations/gitlab/connect/callback, scopes api, read_repository and write_repository, confidential",
 				"redirect URI https://dex.nullify.acme.example/dex/callback, scopes read_user and openid, confidential",
 				"URL https://nullify.acme.example/api/core/gitlab/webhook, secret token = the value of key webhook-secret",
@@ -669,7 +690,7 @@ func TestPrivateSourceControlWritesTheChartExamples(t *testing.T) {
 				"advanced.networkPolicy.kubeAPICIDRs":       []any{"10.96.0.1/32", "10.0.0.10/32"},
 			},
 			wantAbsent: []string{"advanced.tenant", "advanced.scm"},
-			wantOut:    []string{"webhook URL https://nullify.example.com/api/core/github/webhook", "kubectl -n nullify create configmap ghes-ca --from-file=ca.crt=/etc/example/ghes-ca.pem"},
+			wantOut:    []string{"webhook URL https://nullify.example.com/api/core/github/webhook", "kubectl --context prod --namespace nullify create configmap ghes-ca --from-file=ca.crt=/etc/example/ghes-ca.pem"},
 			wantSecret: []string{"nullify-github-app", "nullify-dex-connectors/GHES_CLIENT_SECRET", "ghes-ca"},
 		},
 		{profile: "bitbucket-datacenter",
@@ -684,7 +705,7 @@ func TestPrivateSourceControlWritesTheChartExamples(t *testing.T) {
 			wantAbsent: []string{"github.baseURL", "advanced.networkPolicy.allowedEgressCIDRs", "advanced.scm.bitbucket"},
 			wantOut: []string{"connect the server in the web app (Settings, Connectors, Source control connections)",
 				"direct webhooks go to https://nullify.example.com/api/core/bitbucket-datacenter/webhook",
-				"kubectl -n nullify create configmap bitbucket-ca --from-file=ca.crt=/etc/example/bitbucket-ca.pem"},
+				"kubectl --context prod --namespace nullify create configmap bitbucket-ca --from-file=ca.crt=/etc/example/bitbucket-ca.pem"},
 			wantSecret: []string{"nullify-oidc/client-secret", "bitbucket-ca"},
 		},
 	}
@@ -694,7 +715,7 @@ func TestPrivateSourceControlWritesTheChartExamples(t *testing.T) {
 			a.output = filepath.Join(t.TempDir(), "values.yaml")
 			var out bytes.Buffer
 
-			require.NoError(t, valuesInit(nil, &out, &a))
+			require.NoError(t, valuesInit(testKube(), nil, &out, &a))
 
 			data, err := os.ReadFile(a.output)
 			require.NoError(t, err)
@@ -752,7 +773,7 @@ func TestPrivateSourceControlRefuses(t *testing.T) {
 			a.output = filepath.Join(t.TempDir(), "values.yaml")
 			tt.change(&a)
 
-			err := valuesInit(nil, &bytes.Buffer{}, &a)
+			err := valuesInit(testKube(), nil, &bytes.Buffer{}, &a)
 
 			require.ErrorIs(t, err, ErrInvalidOption)
 			require.ErrorContains(t, err, tt.wantErr)
@@ -800,7 +821,7 @@ func TestAirgappedRefusesSaaSSourceControl(t *testing.T) {
 			a.output = filepath.Join(t.TempDir(), "values.yaml")
 			tt.change(&a)
 
-			err := valuesInit(nil, &bytes.Buffer{}, &a)
+			err := valuesInit(testKube(), nil, &bytes.Buffer{}, &a)
 
 			if tt.wantErr == "" {
 				require.NoError(t, err)
@@ -850,7 +871,7 @@ func TestNextStepsKeepSecretValuesOutOfTheCommandLine(t *testing.T) {
 		{scm: scmGitHub, identityMode: "oidc", aiProviders: "openaiCompatible", tlsMode: "certManager", postgresMode: "internal", storeMode: "internal",
 			domain: "nullify.acme.example", output: "values.yaml"},
 	} {
-		steps := a.nextSteps()
+		steps := a.nextSteps(testKube())
 
 		require.Contains(t, steps, "create secret")
 		require.NotContains(t, steps, "--from-literal")
@@ -859,7 +880,7 @@ func TestNextStepsKeepSecretValuesOutOfTheCommandLine(t *testing.T) {
 
 func TestMissingSecretFixKeepsValuesOutOfTheCommandLine(t *testing.T) {
 	for _, option := range []string{"github.existingSecret", "identity.dex.connectorSecret", "advanced.integrations.gitlab.existingSecret", "advanced.scm.gitlab.existingSecret"} {
-		fix := missingObjectFix(option, "secret", "nullify-x", "nullify")
+		fix := missingObjectFix(testKube(), option, "secret", "nullify-x")
 
 		require.Contains(t, fix, "--from-file=")
 		require.NotContains(t, fix, "--from-literal")

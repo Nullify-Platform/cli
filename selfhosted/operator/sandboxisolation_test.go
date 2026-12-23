@@ -223,9 +223,9 @@ func TestSetupTestsTheSandboxes(t *testing.T) {
 		want  string
 	}{
 		{name: "sandboxes that do not start", probe: "reached kubernetes-api-service 172.20.0.1:443\nprobe-done\n",
-			want: `sandbox isolation +FAIL +a Pod with the labels of a sandbox reaches kubernetes-api-service 172\.20\.0\.1:443`},
+			want: `FAIL +sandbox isolation\n +a Pod with the labels of a sandbox reaches kubernetes-api-service 172\.20\.0\.1:443`},
 		{name: "an exposure is a warning", probe: "reached kubelet-node-a 10.0.36.236:10250\nprobe-done\n",
-			want: `sandbox exposure +WARN +a Pod with the labels of a sandbox reaches kubelet-node-a 10\.0\.36\.236:10250`},
+			want: `WARN +sandbox exposure\n +a Pod with the labels of a sandbox reaches kubelet-node-a 10\.0\.36\.236:10250`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

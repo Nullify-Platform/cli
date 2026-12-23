@@ -1,0 +1,86 @@
+package operator
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+const awsNodes = `{"items":[{"metadata":{"name":"n1","labels":{"topology.kubernetes.io/region":"eu-west-1"}}}]}`
+
+func TestCheckTerraformModuleReadsTheSandboxSecurityGroup(t *testing.T) {
+	rule := func(protocol, port string) string {
+		return `{"IsEgress":true,"IpProtocol":"` + protocol + `","FromPort":` + port + `,"ToPort":` + port + `,"ReferencedGroupInfo":{"GroupId":"sg-nodes"}}`
+	}
+	dns, api := rule("udp", "53")+","+rule("tcp", "53"), rule("tcp", "8084")
+	for _, tt := range []struct {
+		name, rules string
+		exit        int
+		wantStatus  string
+		wantDetail  string
+	}{
+		{name: "every port is open", rules: dns + "," + api, wantStatus: statusPass,
+			wantDetail: "security group sg-1 of the sandbox Pods opens udp 53, tcp 53 and tcp 8084 to sg-nodes (read from AWS). Not proved: that this is where the nodes of the cluster are"},
+		{name: "DNS is closed", rules: api, wantStatus: statusFail,
+			wantDetail: "security group sg-1 of the sandbox Pods does not open udp 53, tcp 53 to the cluster (read from AWS), so the sandboxes resolve no name or do not reach the API"},
+		{name: "only a public range is open", rules: `{"IsEgress":true,"IpProtocol":"-1","FromPort":-1,"ToPort":-1,"CidrIpv4":"8.0.0.0/7"}`, wantStatus: statusWarn,
+			wantDetail: "security group sg-1 of the sandbox Pods opens udp 53, tcp 53, tcp 8084 only to 8.0.0.0/7 (read from AWS). It is not known if the nodes of the cluster have addresses there"},
+		{name: "a public range opens only some ports", rules: `{"IsEgress":true,"IpProtocol":"tcp","FromPort":0,"ToPort":65535,"CidrIpv4":"8.0.0.0/7"}`, wantStatus: statusFail,
+			wantDetail: "does not open udp 53, tcp 53, tcp 8084 to the cluster"},
+		{name: "the shared range of Pods and nodes", rules: `{"IsEgress":true,"IpProtocol":"-1","FromPort":-1,"ToPort":-1,"CidrIpv4":"100.64.0.0/16"}`, wantStatus: statusPass, wantDetail: "to 100.64.0.0/16"},
+		{name: "a private IPv6 range", rules: `{"IsEgress":true,"IpProtocol":"-1","FromPort":-1,"ToPort":-1,"CidrIpv6":"fd00::/8"}`, wantStatus: statusPass, wantDetail: "to fd00::/8"},
+		{name: "a prefix list", rules: `{"IsEgress":true,"IpProtocol":"-1","FromPort":-1,"ToPort":-1,"PrefixListId":"pl-1"}`, wantStatus: statusWarn, wantDetail: "only to pl-1"},
+		{name: "each IPv6 address", rules: `{"IsEgress":true,"IpProtocol":"-1","FromPort":-1,"ToPort":-1,"CidrIpv6":"::/0"}`, wantStatus: statusWarn, wantDetail: "only to ::/0"},
+		{name: "no such group", wantStatus: statusFail, wantDetail: "AWS returns no rule for security group sg-1 in region eu-west-1"},
+		{name: "no access to AWS", exit: 254, wantStatus: statusWarn, wantDetail: "not known: the values do not say which Terraform module made security group sg-1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{
+				{match: "kubectl*get nodes*", out: awsNodes},
+				{match: "aws ec2 describe-security-group-rules --region eu-west-1 --filters Name=group-id,Values=sg-1*", out: `{"SecurityGroupRules":[` + tt.rules + `]}`, exit: tt.exit, stderr: ""},
+			})
+			values := &chartValues{}
+			values.Advanced.Jobs.Sandbox.SecurityGroupIDs = []string{"sg-1"}
+			values.facts.TerraformModuleNeeded.Module, values.facts.TerraformModuleNeeded.Reason = "eks", "the security group of the sandbox Pods does not open port 53"
+			r := &report{table: true}
+
+			checkTerraformModule(t.Context(), testKube(), values, r)
+
+			require.Len(t, r.results, 1)
+			require.Equal(t, tt.wantStatus, r.results[0].status)
+			require.Contains(t, r.results[0].detail, tt.wantDetail)
+		})
+	}
+}
+
+func TestALBCertificateResult(t *testing.T) {
+	hosts := []string{"nullify.acme.example", "dex.nullify.acme.example", "blob.nullify.acme.example"}
+	for _, tt := range []struct {
+		name, annotation, list, certificate string
+		exit                                int
+		wantStatus, wantDetail              string
+	}{
+		{name: "a wildcard and the domain", list: `{"CertificateSummaryList":[{"DomainName":"nullify.acme.example","SubjectAlternativeNameSummaries":["*.nullify.acme.example"]}]}`,
+			wantStatus: statusPass, wantDetail: "issued ACM certificates of region eu-west-1 cover nullify.acme.example, dex.nullify.acme.example, blob.nullify.acme.example"},
+		{name: "a wildcard covers one label", list: `{"CertificateSummaryList":[{"DomainName":"*.acme.example"}]}`, wantStatus: statusFail,
+			wantDetail: "no issued ACM certificate of region eu-west-1 covers dex.nullify.acme.example, blob.nullify.acme.example"},
+		{name: "the certificate of the annotation", annotation: "arn:aws:acm:eu-west-1:000000000000:certificate/a", certificate: `{"Certificate":{"Status":"ISSUED","DomainName":"nullify.acme.example"}}`,
+			wantStatus: statusFail, wantDetail: "no issued ACM certificate of the annotation " + albCertificateAnnotation + " covers dex.nullify.acme.example"},
+		{name: "a certificate that is not issued", annotation: "arn:aws:acm:eu-west-1:000000000000:certificate/a", certificate: `{"Certificate":{"Status":"PENDING_VALIDATION","DomainName":"*.nullify.acme.example"}}`,
+			wantStatus: statusFail, wantDetail: "covers nullify.acme.example, dex.nullify.acme.example"},
+		{name: "no access to AWS", exit: 254, wantStatus: statusWarn, wantDetail: "not checked: "},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{
+				{match: "kubectl*get nodes*", out: awsNodes},
+				{match: "aws acm list-certificates --region eu-west-1*", out: tt.list, exit: tt.exit},
+				{match: "aws acm describe-certificate --region eu-west-1*", out: tt.certificate},
+			})
+
+			got := albCertificateResult(t.Context(), testKube(), hosts, tt.annotation)
+
+			require.Equal(t, tt.wantStatus, got.status)
+			require.Contains(t, got.detail, tt.wantDetail)
+		})
+	}
+}

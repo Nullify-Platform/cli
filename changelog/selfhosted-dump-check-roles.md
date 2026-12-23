@@ -1,0 +1,3 @@
+### Fixed
+
+- `nullify selfhosted upgrade` and `backup verify` accept a dump of an Aurora PostgreSQL database that the owner role can restore. Before, they said `role pg_database_owner owns objects of the dump, and <owner> cannot act as it` for a dump that restores, so `upgrade` stopped after its backup. The check now asks the database for the rights that a restore uses, and it no longer counts who gave a grant, so a database that another role owns passes too. It also refuses a dump that only seemed to fit: one with tables of a role that the owner has `WITH SET FALSE` or `WITH INHERIT FALSE`, or one whose tables or schemas the owner role has no `CREATE` right to make.

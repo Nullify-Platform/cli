@@ -71,8 +71,8 @@ type CreateDastApplicationsInput struct {
 	ContextApplicationID *string `json:"contextApplicationId,omitempty"`
 	Description *string `json:"description,omitempty"`
 	Name *string `json:"name,omitempty"`
-	ScopeExcludePatterns []string `json:"scopeExcludePatterns,omitempty"`
-	WebServiceIds []string `json:"webServiceIds,omitempty"`
+	ScopeExcludePatterns []string `json:"scopeExcludePatterns,omitzero"`
+	WebServiceIds []string `json:"webServiceIds,omitzero"`
 	models.RequestScope
 }
 
@@ -99,8 +99,8 @@ func (c *Client) CreateDastApplications(ctx context.Context, in CreateDastApplic
 		ContextApplicationID *string `json:"contextApplicationId,omitempty"`
 		Description *string `json:"description,omitempty"`
 		Name *string `json:"name,omitempty"`
-		ScopeExcludePatterns []string `json:"scopeExcludePatterns,omitempty"`
-		WebServiceIds []string `json:"webServiceIds,omitempty"`
+		ScopeExcludePatterns []string `json:"scopeExcludePatterns,omitzero"`
+		WebServiceIds []string `json:"webServiceIds,omitzero"`
 	}{
 		ContextApplicationID: in.ContextApplicationID,
 		Description: in.Description,
@@ -127,7 +127,7 @@ type CreateDastApplicationsFromContextInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	ContextApplicationID string `json:"contextApplicationId"`
 	Name *string `json:"name,omitempty"`
-	WebServices []models.EndpointsDASTAssessmentWebService `json:"webServices,omitempty"`
+	WebServices []models.EndpointsDASTAssessmentWebService `json:"webServices,omitzero"`
 	models.RequestScope
 }
 
@@ -153,7 +153,7 @@ func (c *Client) CreateDastApplicationsFromContext(ctx context.Context, in Creat
 	bodyBytes, err := json.Marshal(struct {
 		ContextApplicationID string `json:"contextApplicationId"`
 		Name *string `json:"name,omitempty"`
-		WebServices []models.EndpointsDASTAssessmentWebService `json:"webServices,omitempty"`
+		WebServices []models.EndpointsDASTAssessmentWebService `json:"webServices,omitzero"`
 	}{
 		ContextApplicationID: in.ContextApplicationID,
 		Name: in.Name,
@@ -176,7 +176,7 @@ func (c *Client) CreateDastApplicationsFromContext(ctx context.Context, in Creat
 // CreateDastApplicationsReadinessInput is the input for CreateDastApplicationsReadiness — Get Application Assessment Readiness.
 type CreateDastApplicationsReadinessInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	ApplicationIds []string `json:"applicationIds,omitempty"`
+	ApplicationIds []string `json:"applicationIds,omitzero"`
 	models.RequestScope
 }
 
@@ -200,7 +200,7 @@ func (c *Client) CreateDastApplicationsReadiness(ctx context.Context, in CreateD
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		ApplicationIds []string `json:"applicationIds,omitempty"`
+		ApplicationIds []string `json:"applicationIds,omitzero"`
 	}{
 		ApplicationIds: in.ApplicationIds,
 	})
@@ -301,8 +301,8 @@ type UpdateDastApplicationsApplicationIdInput struct {
 	Description *string `json:"description,omitempty"`
 	ExpectedMembershipRevision *string `json:"expectedMembershipRevision,omitempty"`
 	Name *string `json:"name,omitempty"`
-	ScopeExcludePatterns []string `json:"scopeExcludePatterns,omitempty"`
-	WebServiceIds []string `json:"webServiceIds,omitempty"`
+	ScopeExcludePatterns []string `json:"scopeExcludePatterns,omitzero"`
+	WebServiceIds []string `json:"webServiceIds,omitzero"`
 	models.RequestScope
 }
 
@@ -330,8 +330,8 @@ func (c *Client) UpdateDastApplicationsApplicationId(ctx context.Context, in Upd
 		Description *string `json:"description,omitempty"`
 		ExpectedMembershipRevision *string `json:"expectedMembershipRevision,omitempty"`
 		Name *string `json:"name,omitempty"`
-		ScopeExcludePatterns []string `json:"scopeExcludePatterns,omitempty"`
-		WebServiceIds []string `json:"webServiceIds,omitempty"`
+		ScopeExcludePatterns []string `json:"scopeExcludePatterns,omitzero"`
+		WebServiceIds []string `json:"webServiceIds,omitzero"`
 	}{
 		Description: in.Description,
 		ExpectedMembershipRevision: in.ExpectedMembershipRevision,
@@ -520,7 +520,7 @@ type CreateDastBughuntFindingsAllowlistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	AllowlistReason string `json:"allowlistReason"`
 	AllowlistType string `json:"allowlistType"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	models.RequestScope
 }
 
@@ -546,7 +546,7 @@ func (c *Client) CreateDastBughuntFindingsAllowlist(ctx context.Context, in Crea
 	bodyBytes, err := json.Marshal(struct {
 		AllowlistReason string `json:"allowlistReason"`
 		AllowlistType string `json:"allowlistType"`
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 	}{
 		AllowlistReason: in.AllowlistReason,
 		AllowlistType: in.AllowlistType,
@@ -569,7 +569,7 @@ func (c *Client) CreateDastBughuntFindingsAllowlist(ctx context.Context, in Crea
 // CreateDastBughuntFindingsUnallowlistInput is the input for CreateDastBughuntFindingsUnallowlist — Unallowlist Batch of BugHunt Findings.
 type CreateDastBughuntFindingsUnallowlistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 	models.RequestScope
 }
@@ -594,7 +594,7 @@ func (c *Client) CreateDastBughuntFindingsUnallowlist(ctx context.Context, in Cr
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 		UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 	}{
 		FindingIds: in.FindingIds,
@@ -843,7 +843,7 @@ func (c *Client) DeleteDastBughuntFindingsFindingIdTicket(ctx context.Context, i
 type CreateDastBughuntFindingsFindingIdTicketInput struct {
 	FindingID string `path:"findingId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Assignees []models.ModelsUser `json:"assignees,omitempty"`
+	Assignees []models.ModelsUser `json:"assignees,omitzero"`
 	Message *string `json:"message,omitempty"`
 	Project *string `json:"project,omitempty"`
 	models.RequestScope
@@ -873,7 +873,7 @@ func (c *Client) CreateDastBughuntFindingsFindingIdTicket(ctx context.Context, i
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Assignees []models.ModelsUser `json:"assignees,omitempty"`
+		Assignees []models.ModelsUser `json:"assignees,omitzero"`
 		Message *string `json:"message,omitempty"`
 		Project *string `json:"project,omitempty"`
 	}{
@@ -1652,7 +1652,7 @@ func (c *Client) CreateDastCredentialsLoginDefinition(ctx context.Context, in Cr
 // CreateDastCredentialsValidateInput is the input for CreateDastCredentialsValidate — Validate Credentials.
 type CreateDastCredentialsValidateInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	CredentialIds []string `json:"credentialIds,omitempty"`
+	CredentialIds []string `json:"credentialIds,omitzero"`
 	TestURL *string `json:"testUrl,omitempty"`
 	models.RequestScope
 }
@@ -1677,7 +1677,7 @@ func (c *Client) CreateDastCredentialsValidate(ctx context.Context, in CreateDas
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		CredentialIds []string `json:"credentialIds,omitempty"`
+		CredentialIds []string `json:"credentialIds,omitzero"`
 		TestURL *string `json:"testUrl,omitempty"`
 	}{
 		CredentialIds: in.CredentialIds,
@@ -2697,17 +2697,17 @@ func (c *Client) ListDastExploitValidationPolicies(ctx context.Context, in ListD
 // CreateDastExploitValidationPoliciesInput is the input for CreateDastExploitValidationPolicies — Create Exploit Validation Policy.
 type CreateDastExploitValidationPoliciesInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	DaysOfWeek []int `json:"daysOfWeek,omitempty"`
+	DaysOfWeek []int `json:"daysOfWeek,omitzero"`
 	Enabled bool `json:"enabled"`
 	EndTime string `json:"endTime"`
-	FindingTypes []models.ModelsDASTExploitValidationFindingType `json:"findingTypes,omitempty"`
+	FindingTypes []models.ModelsDASTExploitValidationFindingType `json:"findingTypes,omitzero"`
 	MinimumExploitability string `json:"minimumExploitability"`
 	MinimumSeverity string `json:"minimumSeverity"`
 	Name string `json:"name"`
 	RevalidationCooldownDays int `json:"revalidationCooldownDays"`
 	StartTime string `json:"startTime"`
 	Timezone string `json:"timezone"`
-	WebServiceIds []string `json:"webServiceIds,omitempty"`
+	WebServiceIds []string `json:"webServiceIds,omitzero"`
 	models.RequestScope
 }
 
@@ -2731,17 +2731,17 @@ func (c *Client) CreateDastExploitValidationPolicies(ctx context.Context, in Cre
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		DaysOfWeek []int `json:"daysOfWeek,omitempty"`
+		DaysOfWeek []int `json:"daysOfWeek,omitzero"`
 		Enabled bool `json:"enabled"`
 		EndTime string `json:"endTime"`
-		FindingTypes []models.ModelsDASTExploitValidationFindingType `json:"findingTypes,omitempty"`
+		FindingTypes []models.ModelsDASTExploitValidationFindingType `json:"findingTypes,omitzero"`
 		MinimumExploitability string `json:"minimumExploitability"`
 		MinimumSeverity string `json:"minimumSeverity"`
 		Name string `json:"name"`
 		RevalidationCooldownDays int `json:"revalidationCooldownDays"`
 		StartTime string `json:"startTime"`
 		Timezone string `json:"timezone"`
-		WebServiceIds []string `json:"webServiceIds,omitempty"`
+		WebServiceIds []string `json:"webServiceIds,omitzero"`
 	}{
 		DaysOfWeek: in.DaysOfWeek,
 		Enabled: in.Enabled,
@@ -2811,17 +2811,17 @@ func (c *Client) DeleteDastExploitValidationPoliciesPolicyId(ctx context.Context
 type UpdateDastExploitValidationPoliciesPolicyIdInput struct {
 	PolicyID string `path:"policyId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	DaysOfWeek []int `json:"daysOfWeek,omitempty"`
+	DaysOfWeek []int `json:"daysOfWeek,omitzero"`
 	Enabled bool `json:"enabled"`
 	EndTime string `json:"endTime"`
-	FindingTypes []models.ModelsDASTExploitValidationFindingType `json:"findingTypes,omitempty"`
+	FindingTypes []models.ModelsDASTExploitValidationFindingType `json:"findingTypes,omitzero"`
 	MinimumExploitability string `json:"minimumExploitability"`
 	MinimumSeverity string `json:"minimumSeverity"`
 	Name string `json:"name"`
 	RevalidationCooldownDays int `json:"revalidationCooldownDays"`
 	StartTime string `json:"startTime"`
 	Timezone string `json:"timezone"`
-	WebServiceIds []string `json:"webServiceIds,omitempty"`
+	WebServiceIds []string `json:"webServiceIds,omitzero"`
 	models.RequestScope
 }
 
@@ -2846,17 +2846,17 @@ func (c *Client) UpdateDastExploitValidationPoliciesPolicyId(ctx context.Context
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		DaysOfWeek []int `json:"daysOfWeek,omitempty"`
+		DaysOfWeek []int `json:"daysOfWeek,omitzero"`
 		Enabled bool `json:"enabled"`
 		EndTime string `json:"endTime"`
-		FindingTypes []models.ModelsDASTExploitValidationFindingType `json:"findingTypes,omitempty"`
+		FindingTypes []models.ModelsDASTExploitValidationFindingType `json:"findingTypes,omitzero"`
 		MinimumExploitability string `json:"minimumExploitability"`
 		MinimumSeverity string `json:"minimumSeverity"`
 		Name string `json:"name"`
 		RevalidationCooldownDays int `json:"revalidationCooldownDays"`
 		StartTime string `json:"startTime"`
 		Timezone string `json:"timezone"`
-		WebServiceIds []string `json:"webServiceIds,omitempty"`
+		WebServiceIds []string `json:"webServiceIds,omitzero"`
 	}{
 		DaysOfWeek: in.DaysOfWeek,
 		Enabled: in.Enabled,
@@ -2888,7 +2888,7 @@ func (c *Client) UpdateDastExploitValidationPoliciesPolicyId(ctx context.Context
 type CreateDastExploitValidationPoliciesPolicyIdArmInput struct {
 	PolicyID string `path:"policyId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Capabilities []models.ModelsDASTExploitValidationCapability `json:"capabilities,omitempty"`
+	Capabilities []models.ModelsDASTExploitValidationCapability `json:"capabilities,omitzero"`
 	ExpectedUpdatedAt string `json:"expectedUpdatedAt"`
 	SafetyContractVersion int `json:"safetyContractVersion"`
 	models.RequestScope
@@ -2915,7 +2915,7 @@ func (c *Client) CreateDastExploitValidationPoliciesPolicyIdArm(ctx context.Cont
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Capabilities []models.ModelsDASTExploitValidationCapability `json:"capabilities,omitempty"`
+		Capabilities []models.ModelsDASTExploitValidationCapability `json:"capabilities,omitzero"`
 		ExpectedUpdatedAt string `json:"expectedUpdatedAt"`
 		SafetyContractVersion int `json:"safetyContractVersion"`
 	}{
@@ -3100,9 +3100,9 @@ func (c *Client) ListDastPentestApplications(ctx context.Context, in ListDastPen
 // CreateDastPentestApplicationsInput is the input for CreateDastPentestApplications — Create Application.
 type CreateDastPentestApplicationsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	CredentialIds []string `json:"credentialIds,omitempty"`
+	CredentialIds []string `json:"credentialIds,omitzero"`
 	ID *string `json:"id,omitempty"`
-	Targets []models.ModelsApplicationPentestTarget `json:"targets,omitempty"`
+	Targets []models.ModelsApplicationPentestTarget `json:"targets,omitzero"`
 	models.RequestScope
 }
 
@@ -3126,9 +3126,9 @@ func (c *Client) CreateDastPentestApplications(ctx context.Context, in CreateDas
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		CredentialIds []string `json:"credentialIds,omitempty"`
+		CredentialIds []string `json:"credentialIds,omitzero"`
 		ID *string `json:"id,omitempty"`
-		Targets []models.ModelsApplicationPentestTarget `json:"targets,omitempty"`
+		Targets []models.ModelsApplicationPentestTarget `json:"targets,omitzero"`
 	}{
 		CredentialIds: in.CredentialIds,
 		ID: in.ID,
@@ -3228,8 +3228,8 @@ func (c *Client) GetDastPentestApplicationsApplicationId(ctx context.Context, in
 type PatchDastPentestApplicationsApplicationIdInput struct {
 	ApplicationID string `path:"applicationId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	CredentialIds []string `json:"credentialIds,omitempty"`
-	Targets []models.ModelsApplicationPentestTarget `json:"targets,omitempty"`
+	CredentialIds []string `json:"credentialIds,omitzero"`
+	Targets []models.ModelsApplicationPentestTarget `json:"targets,omitzero"`
 	models.RequestScope
 }
 
@@ -3254,8 +3254,8 @@ func (c *Client) PatchDastPentestApplicationsApplicationId(ctx context.Context, 
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		CredentialIds []string `json:"credentialIds,omitempty"`
-		Targets []models.ModelsApplicationPentestTarget `json:"targets,omitempty"`
+		CredentialIds []string `json:"credentialIds,omitzero"`
+		Targets []models.ModelsApplicationPentestTarget `json:"targets,omitzero"`
 	}{
 		CredentialIds: in.CredentialIds,
 		Targets: in.Targets,
@@ -3278,8 +3278,8 @@ func (c *Client) PatchDastPentestApplicationsApplicationId(ctx context.Context, 
 type UpdateDastPentestApplicationsApplicationIdInput struct {
 	ApplicationID string `path:"applicationId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	CredentialIds []string `json:"credentialIds,omitempty"`
-	Targets []models.ModelsApplicationPentestTarget `json:"targets,omitempty"`
+	CredentialIds []string `json:"credentialIds,omitzero"`
+	Targets []models.ModelsApplicationPentestTarget `json:"targets,omitzero"`
 	models.RequestScope
 }
 
@@ -3304,8 +3304,8 @@ func (c *Client) UpdateDastPentestApplicationsApplicationId(ctx context.Context,
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		CredentialIds []string `json:"credentialIds,omitempty"`
-		Targets []models.ModelsApplicationPentestTarget `json:"targets,omitempty"`
+		CredentialIds []string `json:"credentialIds,omitzero"`
+		Targets []models.ModelsApplicationPentestTarget `json:"targets,omitzero"`
 	}{
 		CredentialIds: in.CredentialIds,
 		Targets: in.Targets,
@@ -3799,11 +3799,11 @@ type UpdateDastPentestApplicationsApplicationIdScheduleInput struct {
 	ApplicationID string `path:"applicationId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	Cadence models.ModelsCadence `json:"cadence"`
-	Companions []models.ModelsPentestDeployment `json:"companions,omitempty"`
-	CredentialIds []string `json:"credentialIds,omitempty"`
+	Companions []models.ModelsPentestDeployment `json:"companions,omitzero"`
+	CredentialIds []string `json:"credentialIds,omitzero"`
 	Deployment models.ModelsPentestDeployment `json:"deployment"`
 	FirstDueAt string `json:"firstDueAt"`
-	Stages []string `json:"stages,omitempty"`
+	Stages []string `json:"stages,omitzero"`
 	models.RequestScope
 }
 
@@ -3829,11 +3829,11 @@ func (c *Client) UpdateDastPentestApplicationsApplicationIdSchedule(ctx context.
 
 	bodyBytes, err := json.Marshal(struct {
 		Cadence models.ModelsCadence `json:"cadence"`
-		Companions []models.ModelsPentestDeployment `json:"companions,omitempty"`
-		CredentialIds []string `json:"credentialIds,omitempty"`
+		Companions []models.ModelsPentestDeployment `json:"companions,omitzero"`
+		CredentialIds []string `json:"credentialIds,omitzero"`
 		Deployment models.ModelsPentestDeployment `json:"deployment"`
 		FirstDueAt string `json:"firstDueAt"`
-		Stages []string `json:"stages,omitempty"`
+		Stages []string `json:"stages,omitzero"`
 	}{
 		Cadence: in.Cadence,
 		Companions: in.Companions,
@@ -3973,7 +3973,7 @@ type CreateDastPentestFindingsAllowlistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	AllowlistReason string `json:"allowlistReason"`
 	AllowlistType string `json:"allowlistType"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	models.RequestScope
 }
 
@@ -3999,7 +3999,7 @@ func (c *Client) CreateDastPentestFindingsAllowlist(ctx context.Context, in Crea
 	bodyBytes, err := json.Marshal(struct {
 		AllowlistReason string `json:"allowlistReason"`
 		AllowlistType string `json:"allowlistType"`
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 	}{
 		AllowlistReason: in.AllowlistReason,
 		AllowlistType: in.AllowlistType,
@@ -4022,7 +4022,7 @@ func (c *Client) CreateDastPentestFindingsAllowlist(ctx context.Context, in Crea
 // CreateDastPentestFindingsUnallowlistInput is the input for CreateDastPentestFindingsUnallowlist — Unallowlist Batch of Pentest Findings.
 type CreateDastPentestFindingsUnallowlistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 	models.RequestScope
 }
@@ -4047,7 +4047,7 @@ func (c *Client) CreateDastPentestFindingsUnallowlist(ctx context.Context, in Cr
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 		UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 	}{
 		FindingIds: in.FindingIds,
@@ -4207,7 +4207,7 @@ func (c *Client) ListDastPentestFindingsFindingIdAutofixActivity(ctx context.Con
 type CreateDastPentestFindingsFindingIdAutofixFixInput struct {
 	FindingID string `path:"findingId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Assignees []models.ModelsUser `json:"assignees,omitempty"`
+	Assignees []models.ModelsUser `json:"assignees,omitzero"`
 	Force *bool `json:"force,omitempty"`
 	Message *string `json:"message,omitempty"`
 	OriginCampaignID *string `json:"originCampaignId,omitempty"`
@@ -4238,7 +4238,7 @@ func (c *Client) CreateDastPentestFindingsFindingIdAutofixFix(ctx context.Contex
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Assignees []models.ModelsUser `json:"assignees,omitempty"`
+		Assignees []models.ModelsUser `json:"assignees,omitzero"`
 		Force *bool `json:"force,omitempty"`
 		Message *string `json:"message,omitempty"`
 		OriginCampaignID *string `json:"originCampaignId,omitempty"`
@@ -4471,7 +4471,7 @@ func (c *Client) DeleteDastPentestFindingsFindingIdTicket(ctx context.Context, i
 type CreateDastPentestFindingsFindingIdTicketInput struct {
 	FindingID string `path:"findingId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Assignees []models.ModelsUser `json:"assignees,omitempty"`
+	Assignees []models.ModelsUser `json:"assignees,omitzero"`
 	CampaignID *string `json:"campaignId,omitempty"`
 	CampaignTitle *string `json:"campaignTitle,omitempty"`
 	Message *string `json:"message,omitempty"`
@@ -4503,7 +4503,7 @@ func (c *Client) CreateDastPentestFindingsFindingIdTicket(ctx context.Context, i
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Assignees []models.ModelsUser `json:"assignees,omitempty"`
+		Assignees []models.ModelsUser `json:"assignees,omitzero"`
 		CampaignID *string `json:"campaignId,omitempty"`
 		CampaignTitle *string `json:"campaignTitle,omitempty"`
 		Message *string `json:"message,omitempty"`
@@ -5415,44 +5415,6 @@ func (c *Client) ListDastPentestScansScanIdReport(ctx context.Context, in ListDa
 	return &out, nil
 }
 
-// ListDastPentestScansScanIdReportDownloadInput is the input for ListDastPentestScansScanIdReportDownload — Get Pentest Scan Report Download URL.
-type ListDastPentestScansScanIdReportDownloadInput struct {
-	ScanID string `path:"scanId" json:"-"`
-	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	models.RequestScope
-}
-
-// ListDastPentestScansScanIdReportDownload - Get Pentest Scan Report Download URL
-// GET /dast/pentest/scans/{scanId}/report/download
-func (c *Client) ListDastPentestScansScanIdReportDownload(ctx context.Context, in ListDastPentestScansScanIdReportDownloadInput) (*models.EndpointsGetPentestScanReportDownloadURLOutput, error) {
-	path := "/dast/pentest/scans/{scanId}/report/download"
-	path = strings.Replace(path, "{scanId}", url.PathEscape(in.ScanID), 1)
-
-	query := url.Values{}
-	for k, v := range c.DefaultParams {
-		query.Set(k, v)
-	}
-	if in.GithubInstallationID != nil {
-		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
-	}
-	in.RequestScope.AddTo(query)
-
-	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
-	if len(query) > 0 {
-		fullURL += "?" + query.Encode()
-	}
-
-	data, err := c.do(ctx, "GET", fullURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	var out models.EndpointsGetPentestScanReportDownloadURLOutput
-	if err := json.Unmarshal(data, &out); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
-	}
-	return &out, nil
-}
-
 // ListDastPentestScansScanIdReportExternalPdfInput is the input for ListDastPentestScansScanIdReportExternalPdf — Get Pentest Scan External Report PDF.
 type ListDastPentestScansScanIdReportExternalPdfInput struct {
 	ScanID string `path:"scanId" json:"-"`
@@ -5609,7 +5571,7 @@ func (c *Client) CreateDastPentestScansScanIdStop(ctx context.Context, in Create
 type CreateDastPentestStartInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	ApplicationID string `json:"applicationId"`
-	Companions []models.ModelsPentestDeployment `json:"companions,omitempty"`
+	Companions []models.ModelsPentestDeployment `json:"companions,omitzero"`
 	ConfigOverrides *models.ModelsApplicationPentestConfigOverrides `json:"configOverrides,omitempty"`
 	Deployment *models.ModelsPentestDeployment `json:"deployment,omitempty"`
 	OnboardingDispatch *bool `json:"onboardingDispatch,omitempty"`
@@ -5637,7 +5599,7 @@ func (c *Client) CreateDastPentestStart(ctx context.Context, in CreateDastPentes
 
 	bodyBytes, err := json.Marshal(struct {
 		ApplicationID string `json:"applicationId"`
-		Companions []models.ModelsPentestDeployment `json:"companions,omitempty"`
+		Companions []models.ModelsPentestDeployment `json:"companions,omitzero"`
 		ConfigOverrides *models.ModelsApplicationPentestConfigOverrides `json:"configOverrides,omitempty"`
 		Deployment *models.ModelsPentestDeployment `json:"deployment,omitempty"`
 		OnboardingDispatch *bool `json:"onboardingDispatch,omitempty"`
@@ -5841,7 +5803,7 @@ func (c *Client) CreateDastTargets(ctx context.Context, in CreateDastTargetsInpu
 // CreateDastTargetsValidateInput is the input for CreateDastTargetsValidate — Validate Targets.
 type CreateDastTargetsValidateInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	TargetIds []string `json:"targetIds,omitempty"`
+	TargetIds []string `json:"targetIds,omitzero"`
 	models.RequestScope
 }
 
@@ -5865,7 +5827,7 @@ func (c *Client) CreateDastTargetsValidate(ctx context.Context, in CreateDastTar
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		TargetIds []string `json:"targetIds,omitempty"`
+		TargetIds []string `json:"targetIds,omitzero"`
 	}{
 		TargetIds: in.TargetIds,
 	})
@@ -6332,13 +6294,13 @@ func (c *Client) ListDastWebServices(ctx context.Context, in ListDastWebServices
 type CreateDastWebServicesInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	ApiType *models.ModelsAPIType `json:"apiType,omitempty"`
-	CredentialIds []string `json:"credentialIds,omitempty"`
+	CredentialIds []string `json:"credentialIds,omitzero"`
 	Description *string `json:"description,omitempty"`
 	Name *string `json:"name,omitempty"`
 	ProjectID *string `json:"projectId,omitempty"`
 	RepoPath *string `json:"repoPath,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
-	Targets []models.ModelsDASTWebServiceTarget `json:"targets,omitempty"`
+	Targets []models.ModelsDASTWebServiceTarget `json:"targets,omitzero"`
 	models.RequestScope
 }
 
@@ -6363,13 +6325,13 @@ func (c *Client) CreateDastWebServices(ctx context.Context, in CreateDastWebServ
 
 	bodyBytes, err := json.Marshal(struct {
 		ApiType *models.ModelsAPIType `json:"apiType,omitempty"`
-		CredentialIds []string `json:"credentialIds,omitempty"`
+		CredentialIds []string `json:"credentialIds,omitzero"`
 		Description *string `json:"description,omitempty"`
 		Name *string `json:"name,omitempty"`
 		ProjectID *string `json:"projectId,omitempty"`
 		RepoPath *string `json:"repoPath,omitempty"`
 		RepositoryID *string `json:"repositoryId,omitempty"`
-		Targets []models.ModelsDASTWebServiceTarget `json:"targets,omitempty"`
+		Targets []models.ModelsDASTWebServiceTarget `json:"targets,omitzero"`
 	}{
 		ApiType: in.ApiType,
 		CredentialIds: in.CredentialIds,
@@ -6475,13 +6437,13 @@ type UpdateDastWebServicesWebServiceIdInput struct {
 	WebServiceID string `path:"webServiceId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	ApiType *models.ModelsAPIType `json:"apiType,omitempty"`
-	CredentialIds []string `json:"credentialIds,omitempty"`
+	CredentialIds []string `json:"credentialIds,omitzero"`
 	Description *string `json:"description,omitempty"`
 	Name *string `json:"name,omitempty"`
 	ProjectID *string `json:"projectId,omitempty"`
 	RepoPath *string `json:"repoPath,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
-	Targets []models.ModelsDASTWebServiceTarget `json:"targets,omitempty"`
+	Targets []models.ModelsDASTWebServiceTarget `json:"targets,omitzero"`
 	models.RequestScope
 }
 
@@ -6507,13 +6469,13 @@ func (c *Client) UpdateDastWebServicesWebServiceId(ctx context.Context, in Updat
 
 	bodyBytes, err := json.Marshal(struct {
 		ApiType *models.ModelsAPIType `json:"apiType,omitempty"`
-		CredentialIds []string `json:"credentialIds,omitempty"`
+		CredentialIds []string `json:"credentialIds,omitzero"`
 		Description *string `json:"description,omitempty"`
 		Name *string `json:"name,omitempty"`
 		ProjectID *string `json:"projectId,omitempty"`
 		RepoPath *string `json:"repoPath,omitempty"`
 		RepositoryID *string `json:"repositoryId,omitempty"`
-		Targets []models.ModelsDASTWebServiceTarget `json:"targets,omitempty"`
+		Targets []models.ModelsDASTWebServiceTarget `json:"targets,omitzero"`
 	}{
 		ApiType: in.ApiType,
 		CredentialIds: in.CredentialIds,

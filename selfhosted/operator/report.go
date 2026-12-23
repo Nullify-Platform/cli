@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"text/tabwriter"
 )
 
 // Check statuses.
@@ -33,8 +32,8 @@ type checkResult struct {
 }
 
 // report prints one PASS, WARN, FAIL, SKIP, NOT CHECKED or PLAN line per check and counts
-// failures. Every report keeps the results. A table report prints them as
-// one table with a fix column at flush.
+// failures. Every report keeps the results. A table report prints them at
+// flush, with the detail and the fix of each check on their own lines.
 type report struct {
 	out   io.Writer
 	table bool
@@ -47,6 +46,9 @@ type report struct {
 	revise  func(checkResult) checkResult
 	failed  int
 	results []checkResult
+	// unpulled are the pullKeys of the image pulls that failed: a check with the
+	// same image and login starts no Pod.
+	unpulled []string
 }
 
 // progressTo returns the writer of the progress lines of a report that
@@ -133,15 +135,18 @@ func (r *report) flush() {
 	if _, ok := r.out.(*jsonSink); ok || !r.table {
 		return
 	}
-	writer := tabwriter.NewWriter(r.out, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(writer, "CHECK\tSTATUS\tDETAIL\tFIX")
 	for _, result := range r.results {
-		_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\n", cell(result.check), result.status, cell(result.detail), cell(result.fix))
+		_, _ = fmt.Fprintf(r.out, "%-11s  %s\n", result.status, cell(result.check))
+		if result.detail != "" {
+			_, _ = fmt.Fprintf(r.out, "             %s\n", cell(result.detail))
+		}
+		if result.fix != "" {
+			_, _ = fmt.Fprintf(r.out, "             fix: %s\n", cell(result.fix))
+		}
 	}
-	_ = writer.Flush()
 }
 
-// cell keeps a value on one table row.
+// cell keeps a value on one line.
 func cell(value string) string {
 	return strings.Join(strings.Fields(value), " ")
 }

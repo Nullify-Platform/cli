@@ -72,8 +72,7 @@ type Action struct {
 	// which must say that the release is not installed.
 	NewRelease bool
 	// ConfirmRelease is set for a write that cannot be undone. Its apply
-	// passes --confirm-release with the value that the preview of the
-	// approved plan printed.
+	// must give the value that the preview printed.
 	ConfirmRelease bool
 }
 
@@ -140,7 +139,7 @@ var actions = []Action{
 	{Name: "restore", Command: []string{"restore"}, Write: true, ConfirmRelease: true, Description: "Restore the installation from a backup. Replaces the databases: the data written since the backup is lost. Its plan preview names the install and the cluster in confirmRelease: show that value to the user before the apply.",
 		Params: []Param{
 			{Name: "from", Flag: "--from", Kind: KindString, Required: true, Path: LocalPath, Description: "Backup folder to restore from."},
-			{Name: "secrets_key", Flag: "--secrets-key", Kind: KindString, Required: true, Path: LocalPath, Description: "Private key (PEM) of the certificate that the backup was encrypted to."},
+			{Name: "secrets_key", Flag: "--secrets-key", Kind: KindString, Path: LocalPath, Description: "Private key (PEM) of the certificate that the backup was encrypted to. Default: the key that setup saved on this computer."},
 		}},
 	{Name: "rollback", Command: []string{"rollback"}, Write: true, Journaled: true, ConfirmRelease: true, Description: "Return the installation to the version and data of a backup taken before an upgrade. The data written since the backup is lost. Its plan preview names the install and the cluster in confirmRelease: show that value to the user before the apply.",
 		Params: []Param{{Name: "backup", Flag: "--backup", Kind: KindString, Required: true, Path: LocalPath, Description: "Backup folder of the upgrade to undo."}}},

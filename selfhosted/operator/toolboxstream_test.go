@@ -87,6 +87,7 @@ func TestBackupVerifyEndsOnAFailedConnection(t *testing.T) {
 			setForTest(t, &tocLimit, 2*time.Second)
 			setForTest(t, &tocExitDelay, 100*time.Millisecond)
 			setForTest(t, &dumpRetryDelay, 0)
+			testHome(t)
 			dir := rollbackBackup(t)
 			fake := fakeExec(t, tt.script,
 				response{match: "helm*get values*", out: "{}"},
@@ -107,6 +108,7 @@ func TestBackupVerifyEndsOnAFailedConnection(t *testing.T) {
 }
 
 func TestASignalStopsBackupVerifyAndDeletesItsToolboxPod(t *testing.T) {
+	testHome(t)
 	signals := make(chan os.Signal, 1)
 	replaceSignals(t, signals)
 	fake := fakeExec(t, `exec sleep 60`,
@@ -135,6 +137,7 @@ func TestASignalStopsBackupVerifyAndDeletesItsToolboxPod(t *testing.T) {
 }
 
 func TestAnUpgradeBackupThatCannotBeCheckedStopsTheUpgrade(t *testing.T) {
+	testHome(t)
 	setForTest(t, &tocLimit, 500*time.Millisecond)
 	setForTest(t, &dumpRetryDelay, 0)
 	fakeExec(t, `exec sleep 60`,
@@ -329,4 +332,36 @@ func TestDumpHeadTOCFallsBackToSPDYOnRetry(t *testing.T) {
 		require.ErrorIs(t, err, ErrConnectionLost)
 		require.Equal(t, []string{"true", "true", "true"}, strings.Split(strings.TrimSpace(string(mustRead(t, filepath.Join(fakePinned, "ws.log")))), "\n"))
 	})
+}
+
+// TestTheFirstConnectionOfABackupIsShort loses the answer to the first queries
+// of a new Pod, as a NetworkPolicy that applies late does.
+func TestTheFirstConnectionOfABackupIsShort(t *testing.T) {
+	setForTest(t, &dumpRetryDelay, 0)
+	for _, tt := range []struct {
+		name, script string
+		limit        time.Duration
+		wantErr      error
+		wantCalls    int
+		want         string
+	}{
+		{name: "an answer", script: "exit 0", limit: time.Minute, wantCalls: 1},
+		{name: "the first connection hangs", script: "if (( n < 2 )); then exec sleep 60; fi; exit 0", limit: 3 * time.Second, wantCalls: 2, want: "no answer in 3s; trying again (attempt 2 of 5)"},
+		{name: "a refused connection", script: "if (( n < 3 )); then echo 'connection refused' >&2; exit 2; fi; exit 0", limit: time.Minute, wantCalls: 3, want: "connection refused"},
+		{name: "no answer at all", script: "echo 'no route' >&2; exit 2", limit: time.Minute, wantErr: ErrCommand, wantCalls: firstQueryAttempts, want: "no route"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			setForTest(t, &firstQueryLimit, tt.limit)
+			dir := fakeExec(t, tt.script)
+			var stderr bytes.Buffer
+			k := testKube()
+			k.stderr = &stderr
+
+			err := (&toolbox{k: k, pod: "box"}).waitDatabase(t.Context(), &chartValues{}, "nullify")
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantCalls, execCalls(t, dir))
+			require.Contains(t, stderr.String(), tt.want)
+		})
+	}
 }

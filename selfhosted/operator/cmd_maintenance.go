@@ -174,12 +174,15 @@ func upgradeCommand(s *settings) *cobra.Command {
 			"resume. The backup goes to --backup-dir, else to a new directory under ~/.nullify/selfhosted/installs,\n" +
 			"encrypted to --backup-recipient, else to the backup certificate that setup made. The upgrade does not start\n" +
 			"when the backup cannot be verified.\n" +
+			"While the first vulnerability data import runs, upgrade refuses, because maintenance mode stops the import and\n" +
+			"its unfinished sources start again: wait for it, or accept that with --stop-vulnerability-import.\n" +
 			"A failure before helm upgrade starts the workloads again. When helm upgrade or the checks fail, upgrade rolls\n" +
 			"back by itself: with a backup of the databases it restores the databases and rolls helm back to the revision\n" +
 			"before the upgrade (nullify selfhosted rollback); without one it rolls helm back only when the target chart\n" +
 			"has the migration key of the installed chart, so no migration ran. In other cases, and with --no-rollback,\n" +
 			"the release stays in maintenance mode: fix the cause and run upgrade --resume --apply, or rollback --backup\n" +
-			"<dir> --apply. --chart instead of --to upgrades to a chart that the CLI does not verify.",
+			"<dir> --apply. --resume keeps the --no-rollback of the first run, and does not restore the databases by itself\n" +
+			"when an earlier run already started the new release: it prints the rollback command. --chart instead of --to upgrades to a chart that the CLI does not verify.",
 		Example: "  nullify selfhosted upgrade --check\n" +
 			"  nullify selfhosted upgrade\n" +
 			"  nullify selfhosted upgrade --apply\n" +
@@ -254,6 +257,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 	f.BoolVar(&o.noBackup, "no-backup", false, "with --apply, upgrade without a backup (take provider snapshots first; needs --confirm-release with --yes)")
 	f.BoolVar(&o.noRollback, "no-rollback", false, "with --apply, keep a failed upgrade in maintenance mode instead of the automatic rollback")
 	f.BoolVar(&o.noMaintenance, "no-maintenance", false, "with --apply, upgrade while the workloads run, without the maintenance lock, journal and automatic rollback")
+	f.BoolVar(&o.stopImport, stopImportFlag, false, stopImportUsage)
 	f.BoolVar(&o.skipVerify, "skip-verify", false, "with --apply, do not run the health checks, the smoke test and the version check after the upgrade")
 	f.StringVar(&o.release.backupDir, "backup-dir", "", "empty backup directory on encrypted storage (default a new directory under ~/.nullify/selfhosted/installs)")
 	f.BoolVar(&o.release.allowDowngrade, "allow-downgrade", false, "with --chart, upgrade to a chart older than the installed one (migrations are forward only)")
@@ -568,13 +572,13 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 		if _, err := acquireLease(ctx, k, holder, operationMigrate, time.Now(), ""); err != nil {
 			return err
 		}
-		sig := catchSignals(ctx, k.stderr)
+		sig := catchSignals(ctx, k.stderr, operationMigrate)
 		defer sig.stop()
 		runErr := runHeld(sig, k, holder, operationMigrate, func(ctx context.Context) error { return migrateApply(ctx, k, o, k.stdout) })
 		if errors.Is(runErr, ErrLeaseLost) {
 			return runErr
 		}
-		return errors.Join(runErr, releaseLease(sig.cleanup, k, holder))
+		return errors.Join(runErr, freeLock(sig.cleanup, k, holder, operationMigrate))
 	}
 
 	j, err := resumableJournal(ctx, k, operationUpgrade)
@@ -584,19 +588,19 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 	if _, err := acquireLease(ctx, k, holder, operationUpgrade, time.Now(), j.endedHolder()); err != nil {
 		return err
 	}
-	previous := j.State
+	prior := *j
 	j.Holder, j.State = holder, journalRunning
-	if err := j.save(ctx, k, time.Now()); err != nil {
+	if err := j.open(ctx, k, &prior, time.Now()); err != nil {
 		return err
 	}
-	sig := catchSignals(ctx, k.stderr)
+	sig := catchSignals(ctx, k.stderr, operationUpgrade)
 	defer sig.stop()
 	cleanup := sig.cleanup
 	runErr := runHeld(sig, k, holder, operationUpgrade, func(ctx context.Context) error { return migrateApply(ctx, k, o, k.stdout) })
 	if errors.Is(runErr, ErrLeaseLost) {
 		return runErr
 	}
-	j.State = previous
+	j.State = prior.State
 	state, detail := stepDone, ""
 	if runErr != nil {
 		state, detail = stepFailed, runErr.Error()
@@ -605,10 +609,14 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 		}
 	}
 	j.record(stepMigrate, state, detail, time.Now())
-	if err := errors.Join(runErr, j.save(cleanup, k, time.Now())); err != nil {
-		return err
+	const next = "continue the upgrade with nullify selfhosted upgrade --resume --apply"
+	if err := j.save(cleanup, k, time.Now()); err != nil {
+		return errors.Join(runErr, j.unrecorded(err, next))
 	}
-	_, _ = fmt.Fprintln(k.stdout, "continue the upgrade with nullify selfhosted upgrade --resume --apply")
+	if runErr != nil {
+		return runErr
+	}
+	_, _ = fmt.Fprintln(k.stdout, next)
 	return nil
 }
 
@@ -664,7 +672,7 @@ func maintenanceCommand(s *settings) *cobra.Command {
 			"lock and the journal of the last upgrade, rollback or maintenance window. unlock --force removes the lock of an\n" +
 			"operation that no longer runs.",
 	}
-	switchCommand := func(use, short, preview string, run func(context.Context, *kube, string) error) *cobra.Command {
+	switchCommand := func(use, short, preview string, check func(context.Context, *kube) error, run func(context.Context, *kube, string) error) *cobra.Command {
 		var apply bool
 		c := &cobra.Command{
 			Use:   use,
@@ -677,6 +685,9 @@ func maintenanceCommand(s *settings) *cobra.Command {
 				}
 				return withResult(cmd, k, func() (any, error) {
 					if !apply {
+						if err := check(cmd.Context(), k); err != nil {
+							return nil, err
+						}
 						_, _ = fmt.Fprintf(k.stdout, "dry run: would %s of release %s. Add --apply\n", preview, k.release)
 					} else if err := run(cmd.Context(), k, s.timeoutValue()); err != nil {
 						return nil, err
@@ -689,16 +700,27 @@ func maintenanceCommand(s *settings) *cobra.Command {
 		c.Flags().BoolVar(&apply, "apply", false, "make the change (default: preview only)")
 		return c
 	}
-	var stopTemporal bool
+	var stopTemporal, stopImport bool
 	on := switchCommand("on", "Stop the workloads of the release and take the maintenance lock",
 		"take the maintenance lock, stop the Deployments, suspend the CronJobs and delete the unfinished Jobs",
+		func(ctx context.Context, k *kube) error {
+			if stopImport {
+				return nil
+			}
+			return refuseRunningImport(ctx, k)
+		},
 		func(ctx context.Context, k *kube, timeout string) error {
-			return maintenanceOn(ctx, k, timeout, stopTemporal)
+			return maintenanceOn(ctx, k, timeout, stopTemporal, stopImport)
 		})
 	on.Flags().BoolVar(&stopTemporal, "stop-temporal", false, "also stop the Temporal server of the release: needed before you restore a snapshot of its databases")
+	on.Flags().BoolVar(&stopImport, stopImportFlag, false, stopImportUsage)
 	var offForce bool
 	off := switchCommand("off", "Start the workloads of the release and free the maintenance lock",
 		"start the stopped Deployments, resume the CronJobs and free the maintenance lock",
+		func(ctx context.Context, k *kube) error {
+			_, err := checkMaintenanceOff(ctx, k, offForce)
+			return err
+		},
 		func(ctx context.Context, k *kube, timeout string) error {
 			return maintenanceOff(ctx, k, timeout, offForce)
 		})
@@ -717,6 +739,9 @@ func maintenanceCommand(s *settings) *cobra.Command {
 				state, err := readMaintenanceState(cmd.Context(), k)
 				if err == nil && !jsonMode(cmd) {
 					state.print(k.stdout)
+					if result := state.judge(cmd.Context(), k); result.status != statusPass {
+						_, _ = fmt.Fprintf(k.stdout, "next: %s\n", result.fix)
+					}
 				}
 				return state, err
 			})
@@ -762,9 +787,10 @@ func backupCommand(s *settings) *cobra.Command {
 	var apply bool
 	flags := func(f *pflag.FlagSet) {
 		f.StringVar(&o.output, "dir", "", "backup directory (must be empty or absent)")
-		f.StringVar(&o.recipient, "recipient", "", "certificate (PEM) the key Secrets are encrypted to (the chart's export-secrets.sh)")
+		f.StringVar(&o.recipient, "recipient", "", "certificate (PEM) the key Secrets are encrypted to (default the certificate that setup made)")
 		f.BoolVar(&o.skipDatabases, "skip-databases", false, "save values and Secrets only")
 		f.BoolVar(&o.inCluster, "in-cluster", false, "run the scheduled backups of the release once and wait for them: the chart's backup CronJob and the CloudNativePG base backup")
+		f.BoolVar(&o.stopImport, stopImportFlag, false, "with --quiesce, "+stopImportUsage)
 		f.BoolVar(&o.quiesce, "quiesce", false, "stop the workloads under the maintenance lock for the time of the backup, so that the database dumps agree with each other (the service is down meanwhile)")
 	}
 	run := func(cmd *cobra.Command, preview bool) error {
@@ -775,6 +801,11 @@ func backupCommand(s *settings) *cobra.Command {
 		o.timeout = s.timeoutValue()
 		if o.quiesce && (o.inCluster || o.skipDatabases) {
 			return fmt.Errorf("%w: --quiesce makes the database dumps of a local backup agree; it does not go with --in-cluster or --skip-databases", ErrInvalidOption)
+		}
+		if !o.inCluster && o.recipient == "" {
+			if o.recipient, err = setupRecipient(cmd.Context(), k); err != nil {
+				return err
+			}
 		}
 		if !preview && !o.inCluster {
 			chart, cleanup, err := s.scriptChart(cmd, k)
@@ -886,7 +917,7 @@ func backupCommand(s *settings) *cobra.Command {
 		},
 	}
 	verify.Flags().BoolVar(&offline, "offline", false, "check the files and checksums only, without a cluster")
-	verify.Flags().StringVar(&secretsKey, "secrets-key", "", "private key of the backup's --recipient: check that it decrypts "+secretsFile)
+	verify.Flags().StringVar(&secretsKey, "secrets-key", "", "private key of the backup's --recipient: check that it decrypts "+secretsFile+" (default: the key that setup saved on this machine)")
 
 	cmd.AddCommand(create, list, verify)
 	return cmd

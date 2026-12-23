@@ -227,6 +227,46 @@ func TestCheckGitHubApp_FullPassWithCustomCAAndDexSync(t *testing.T) {
 	require.NotContains(t, out.String(), "PRIVATE KEY")
 }
 
+// TestWarnGitHubWebhook changes the webhook values of a release to direct.
+func TestWarnGitHubWebhook(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	tests := []struct {
+		name string
+		mode string
+		hook string
+		want string
+	}{
+		{name: "the App of another address", mode: "direct", hook: "https://other.example/api/core/github/webhook",
+			want: "Warning: github webhook: the App sends webhooks to https://other.example/api/core/github/webhook, not to https://hooks.acme.example/api/core/github/webhook. " +
+				"With direct webhooks the release gets events only from a GitHub App that sends them to https://hooks.acme.example/api/core/github/webhook. " +
+				"Fix: set the Webhook URL of the App to https://hooks.acme.example/api/core/github/webhook (App settings, General, Webhook).\n"},
+		{name: "the App of this release", mode: "direct", hook: "https://hooks.acme.example/api/core/github/webhook"},
+		{name: "the relay", mode: "relay", hook: "https://other.example/api/core/github/webhook"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(&fakeGitHubDoctorServer{key: key, appID: "12345",
+				app:  githubApp{Slug: "nullify-acme", Permissions: requiredGitHubPermissions(false), Events: githubAppEvents},
+				hook: githubHookConfig{URL: tt.hook, ContentType: "json", Secret: "********"}})
+			defer srv.Close()
+			_, ca := writeServerCAPEM(t, srv)
+			fakeTools(t, []response{secretGetResponse(githubAppSecret, map[string]string{"private-key": encodeRSAKeyPEM(t, key), "webhook-secret": "hook", "client-secret": "client"})})
+			plan := &helmPlan{Manifest: "kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n", Config: map[string]any{
+				"webhooks": tt.mode,
+				"exposure": map[string]any{"webhooks": map[string]any{"host": "hooks.acme.example"}},
+				"github":   map[string]any{"enabled": true, "appId": "12345", "baseURL": srv.URL, "existingSecret": githubAppSecret},
+				"advanced": map[string]any{"trust": map[string]any{"caBundle": ca}},
+			}}
+			var out bytes.Buffer
+
+			warnGitHubWebhook(t.Context(), testKube(), plan, &out)
+
+			require.Equal(t, tt.want, out.String())
+		})
+	}
+}
+
 func TestCheckGitHubApp_WebhookSecretMismatch401And403(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)

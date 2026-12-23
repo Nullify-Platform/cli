@@ -52,6 +52,10 @@ type githubApp struct {
 	ClientID    string            `json:"client_id"`
 	Permissions map[string]string `json:"permissions"`
 	Events      []string          `json:"events"`
+	Owner       struct {
+		Login string `json:"login"`
+		Type  string `json:"type"`
+	} `json:"owner"`
 }
 
 type githubInstallation struct {
@@ -137,27 +141,25 @@ func (c *setupCheck) checkGitHubAppCredentials(ctx context.Context, r *report) {
 		fixes = append(fixes, "subscribe to them in the App settings (Permissions and events)")
 	}
 
-	if c.values != nil && c.values.Webhooks != "relay" && c.a.webhooks != "relay" {
+	var warnings []webhookFault
+	if c.values != nil {
 		want := c.values.githubWebhookURL(c.values.appURL())
-		var hook struct {
-			URL    string `json:"url"`
-			Secret string `json:"secret"`
-		}
+		relay := c.values.Webhooks == "relay" || c.a.webhooks == "relay"
+		var hook githubHookConfig
 		status, err := githubGet(ctx, client, api+"/app/hook/config", token, &hook)
 		switch {
 		case err != nil:
 			problems = append(problems, "read the webhook of the App: "+err.Error())
-		case status == http.StatusNotFound || (status == http.StatusOK && hook.URL == ""):
-			problems = append(problems, "the App has no webhook")
-			fixes = append(fixes, "turn on the webhook of the App with the URL "+want+" (App settings, General, Webhook)")
-		case status == http.StatusOK:
-			if !strings.EqualFold(strings.TrimRight(hook.URL, "/"), want) {
-				problems = append(problems, fmt.Sprintf("the App sends webhooks to %s, not to %s", hook.URL, want))
-				fixes = append(fixes, "set the Webhook URL of the App to "+want+" (App settings, General, Webhook)")
+		case status == http.StatusOK || status == http.StatusNotFound:
+			for _, fault := range webhookFaults(hook, status, want, firstNonEmpty(c.values.GitHub.ExistingSecret, githubAppSecret), relay, c.values.facts.GitHubRelayForwardsDelivered) {
+				if fault.status == statusWarn {
+					warnings = append(warnings, fault)
+					continue
+				}
+				problems, fixes = append(problems, fault.detail), append(fixes, fault.fix)
 			}
-			if strings.TrimSpace(hook.Secret) == "" {
-				problems = append(problems, "the App webhook has no secret")
-				fixes = append(fixes, "set the Webhook secret of the App to match key webhook-secret of the GitHub App Secret (App settings, General, Webhook)")
+			if relay {
+				warnings = append(warnings, webhookFault{statusWarn, githubActiveNote, "check that Active is on (" + githubWebhookPlace + "): relay gets no event without it"})
 			}
 		}
 	}
@@ -196,6 +198,9 @@ func (c *setupCheck) checkGitHubAppCredentials(ctx context.Context, r *report) {
 		return
 	}
 	r.pass(githubAppCheck, fmt.Sprintf("GitHub accepts the key of App %s (%s)", c.a.githubAppID, app.Slug))
+	if len(warnings) > 0 {
+		r.add(webhookResult(githubWebhookCheck, warnings))
+	}
 }
 
 // githubClient returns an HTTP client that trusts --scm-ca-file on GitHub

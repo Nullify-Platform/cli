@@ -2,11 +2,13 @@ package operator
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"slices"
@@ -313,6 +315,34 @@ func (b *bundle) writeFailures() error {
 	return b.writeErr
 }
 
+// logWriter masks the credentials in the log lines that it writes.
+type logWriter struct {
+	out  io.Writer
+	line []byte
+}
+
+func (w *logWriter) Write(p []byte) (int, error) {
+	w.line = append(w.line, p...)
+	end := bytes.LastIndexByte(w.line, '\n') + 1
+	if end == 0 {
+		return len(p), nil
+	}
+	text := redactBundleOutput(w.line[:end])
+	w.line = append([]byte(nil), w.line[end:]...)
+	if _, err := w.out.Write(text); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// flush writes the last line when it has no line end.
+func (w *logWriter) flush() {
+	if len(w.line) > 0 {
+		_, _ = w.out.Write(redactBundleOutput(w.line))
+		w.line = nil
+	}
+}
+
 func redactBundleOutput(data []byte) []byte {
 	return []byte(redactEmbeddedCredentials(string(redactLogLines(data))))
 }
@@ -401,6 +431,15 @@ func redactValues(data []byte) []byte {
 	if err := json.Unmarshal(data, &values); err != nil {
 		return []byte("values could not be decoded and are left out\n")
 	}
+	out, err := yaml.Marshal(maskValues(values))
+	if err != nil {
+		return []byte("values could not be encoded and are left out\n")
+	}
+	return out
+}
+
+// maskValues masks the credentials in the values of a release, in place.
+func maskValues(values map[string]any) map[string]any {
 	advanced, _ := values["advanced"].(map[string]any)
 	for _, key := range inlineSecretValues {
 		if section, ok := advanced[key].(map[string]any); ok {
@@ -411,11 +450,56 @@ func redactValues(data []byte) []byte {
 			}
 		}
 	}
-	out, err := yaml.Marshal(redactValue(values, ""))
-	if err != nil {
-		return []byte("values could not be encoded and are left out\n")
+	redactValue(values, "")
+	return values
+}
+
+// maskSecretObjects masks the data of the Secrets and the credentials in
+// container variables of a rendered manifest. It returns the manifest as it is
+// when it has neither.
+func maskSecretObjects(manifest []byte) ([]byte, bool, error) {
+	var out bytes.Buffer
+	encoder := yaml.NewEncoder(&out)
+	decoder := yaml.NewDecoder(bytes.NewReader(manifest))
+	masked := false
+	for {
+		var object map[string]any
+		err := decoder.Decode(&object)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("decode the manifest: %w", err)
+		}
+		if len(object) == 0 {
+			continue
+		}
+		masked = maskSecretData(object) || masked
+		masked = maskVariables(object) || masked
+		if err := encoder.Encode(object); err != nil {
+			return nil, false, fmt.Errorf("encode the manifest: %w", err)
+		}
 	}
-	return out
+	if !masked {
+		return manifest, false, nil
+	}
+	return out.Bytes(), true, nil
+}
+
+// maskSecretData masks the values of object when it is a Secret, and reports
+// whether it had one.
+func maskSecretData(object map[string]any) bool {
+	if object["kind"] != "Secret" {
+		return false
+	}
+	masked := false
+	for _, field := range []string{"data", "stringData"} {
+		data, _ := object[field].(map[string]any)
+		for key := range data {
+			data[key], masked = redacted, true
+		}
+	}
+	return masked
 }
 
 func redactValue(value any, key string) any {
@@ -435,7 +519,7 @@ func redactValue(value any, key string) any {
 			return redacted
 		}
 		return redact.Text(typed)
-	case float64:
+	case int, float64:
 		if credentialKey(key) {
 			return redacted
 		}

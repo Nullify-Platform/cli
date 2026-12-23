@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,9 +50,20 @@ type Envelope struct {
 	// OK is false when the command failed. Error then tells why.
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
+	// ErrorCode is a stable name of the kind of error, such as locked or
+	// cluster-unreachable. It is set when Error is set.
+	ErrorCode string `json:"errorCode,omitempty"`
+	// RetrySafe is true when the same command, repeated without a change, can
+	// succeed later and does no harm. It is set when Error is set.
+	RetrySafe *bool `json:"retrySafe,omitempty"`
+	// NextCommand is the command to run next, when one is known.
+	NextCommand string `json:"nextCommand,omitempty"`
 	// Checks are the PASS, WARN, FAIL, SKIP and NOT CHECKED rows of doctor, health and
 	// the other checks.
 	Checks []Check `json:"checks,omitempty"`
+	// Pods are the Pods that were not ready when the wait for the workloads
+	// failed, as in the data of diagnose. A rollback removes these Pods.
+	Pods []PodProblem `json:"pods,omitempty"`
 	// Data is the result of the command. Each command documents its shape.
 	Data any `json:"data,omitempty"`
 	// Output is the text that the command printed and that is not in Data,
@@ -148,6 +160,7 @@ func registerSurface(cmd *cobra.Command, s *settings) {
 }
 
 func wrapCommands(cmd *cobra.Command, s *settings) {
+	cmd.SetFlagErrorFunc(s.flagError)
 	if run := cmd.RunE; run != nil {
 		cmd.RunE = func(cmd *cobra.Command, args []string) error {
 			return s.run(cmd, args, run)
@@ -156,6 +169,14 @@ func wrapCommands(cmd *cobra.Command, s *settings) {
 		cmd.Args = cobra.NoArgs
 		cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
+		}
+	}
+	if check := cmd.Args; check != nil {
+		cmd.Args = func(cmd *cobra.Command, args []string) error {
+			if err := check(cmd, args); err != nil {
+				return s.argsError(cmd, args, err)
+			}
+			return nil
 		}
 	}
 	for _, child := range cmd.Commands() {
@@ -170,27 +191,43 @@ func (s *settings) run(cmd *cobra.Command, args []string, run func(*cobra.Comman
 	switch s.g.output {
 	case OutputText, OutputJSON:
 	default:
-		return fmt.Errorf("%w: --output %q: use text or json", ErrInvalidOption, s.g.output)
+		return s.usageFailure(cmd, fmt.Errorf("%w: --output %q: use text or json", ErrInvalidOption, s.g.output))
 	}
 	cmd.SilenceUsage = true
+	s.targetGiven = settingFromEnv(s.kubeContext, "K8S_CONTEXT", "")+s.kubeconfig+settingFromEnv(s.namespace, "K8S_NAMESPACE", "")+settingFromEnv(s.release, "K8S_RELEASE", "") != ""
+	stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
+	defer func() {
+		cmd.SetOut(nil)
+		cmd.SetErr(nil)
+	}()
+	cmd.SetErr(targetWriter{out: sharedWriter(stderr), s: s})
+	if s.g.output == OutputJSON {
+		stdout = targetWriter{out: stdout, s: s, json: true, keepData: slices.Contains(dataCommands, s.commandName(cmd))}
+	} else if !slices.Contains(dataCommands, s.commandName(cmd)) {
+		cmd.SetOut(targetWriter{out: stdout, s: s})
+	}
 	s.errOut = cmd.ErrOrStderr()
 	s.printedContext = ""
 	s.warnedReleaseKeyFile = ""
 	s.warnedServedReleaseKey = ""
-	if cmd.Annotations[annotationProfile] != profileSkip {
-		if err := s.applyProfile(); err != nil {
+	start := func() error {
+		if err := checkSecretReferences(cmd); err != nil {
 			return err
 		}
-	}
-	if s.g.output != OutputJSON {
+		if cmd.Annotations[annotationProfile] != profileSkip {
+			if err := s.applyProfile(); err != nil {
+				return err
+			}
+		}
 		return run(cmd, args)
 	}
+	if s.g.output != OutputJSON {
+		return s.failed(cmd, args, start())
+	}
 
-	stdout := cmd.OutOrStdout()
 	sink := &jsonSink{stdout: stdout}
 	cmd.SetOut(sink)
-	err := run(cmd, args)
-	cmd.SetOut(nil)
+	err := s.failed(cmd, args, start())
 	if sink.streamed {
 		return err
 	}
@@ -256,6 +293,14 @@ func (j *jsonSink) envelope(command string, err error) Envelope {
 	e := Envelope{Schema: EnvelopeSchema, Command: command, OK: err == nil || isOutcome(err), Checks: j.checks, Truncated: j.truncated}
 	if err != nil {
 		e.Error = err.Error()
+	}
+	var failed *failure
+	if errors.As(err, &failed) {
+		e.Error, e.ErrorCode, e.RetrySafe, e.NextCommand = failed.err.Error(), failed.code, new(failed.retrySafe), failed.next
+	}
+	var unready *failedPodsError
+	if errors.As(err, &unready) {
+		e.Pods = unready.pods
 	}
 	text := bytes.TrimSpace(j.text.Bytes())
 	switch {

@@ -21,6 +21,9 @@ var (
 	ErrStalePlan = errors.New("the installation changed after the plan; make a new plan")
 	// ErrNotConfirmed is returned when an apply has no confirmation.
 	ErrNotConfirmed = errors.New("apply needs confirm set to true")
+	// ErrReleaseNotConfirmed is returned when the apply of a change that
+	// cannot be undone does not give the value of the preview.
+	ErrReleaseNotConfirmed = errors.New("this change cannot be undone: show the user the preview, ask for its confirmRelease value, make a new plan and give the value in confirm_release")
 	// ErrNoFacts is returned when the status output has none of the facts
 	// that identify the installed release, or when the dry run of a new
 	// release does not say that the release is absent.

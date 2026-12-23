@@ -236,7 +236,7 @@ func TestSetupAnswersRender(t *testing.T) {
 					a.objectStoreCIDRs = []string{"10.20.0.0/24"}
 				}
 				answerAll(t, a, choices)
-				require.NoError(t, valuesInit(nil, &bytes.Buffer{}, a))
+				require.NoError(t, valuesInit(testKube(), nil, &bytes.Buffer{}, a))
 
 				var stderr bytes.Buffer
 				cmd := exec.CommandContext(t.Context(), helm, "template", "nullify", chart, "--namespace", "nullify",

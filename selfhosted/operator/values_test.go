@@ -104,6 +104,11 @@ func TestDependencyTargetsUseConfiguredProviders(t *testing.T) {
 				{"ai provider vertex", "https://europe-west4-aiplatform.googleapis.com"}, {"ai provider vertex-gemini", "https://aiplatform.googleapis.com"}},
 		},
 		{
+			name:   "vertex in the multi-regions",
+			values: `{"ai":{"enabled":true,"providers":[{"type":"vertex","region":"eu"},{"type":"vertex-gemini","region":"us"}]}}`,
+			want:   []dependencyTarget{{"ai provider vertex", "https://aiplatform.eu.rep.googleapis.com"}, {"ai provider vertex-gemini", "https://aiplatform.us.rep.googleapis.com"}},
+		},
+		{
 			name:   "a provider with no fixed endpoint and no baseURL",
 			values: `{"ai":{"enabled":true,"providers":[{"type":"azure-openai"}]}}`,
 		},
@@ -586,35 +591,6 @@ func TestPostgresModeHelpers(t *testing.T) {
 				bundledTLS: tt.values.bundledPostgresTLS(),
 			}
 			require.Equal(t, tt.want, got)
-		})
-	}
-}
-
-func TestNeedsPersistentVolumes(t *testing.T) {
-	makeValues := func(pgMode, storeMode, obsMode string) *chartValues {
-		v := &chartValues{}
-		v.PostgreSQL.Mode = pgMode
-		v.ObjectStore.Mode = storeMode
-		v.Observability.Mode = obsMode
-		return v
-	}
-	tests := []struct {
-		name   string
-		values *chartValues
-		want   bool
-	}{
-		{name: "nil values", values: nil, want: false},
-		{name: "all external", values: makeValues("external", "external", "otlp"), want: false},
-		{name: "internal postgres", values: makeValues("internal", "external", "otlp"), want: true},
-		{name: "cloudnativepg", values: makeValues("cloudnativepg", "external", "otlp"), want: true},
-		{name: "empty postgres mode requires a volume", values: makeValues("", "external", "otlp"), want: true},
-		{name: "unknown postgres mode requires a volume", values: makeValues("custom", "external", "otlp"), want: true},
-		{name: "external postgres with internal object store", values: makeValues("external", "internal", "otlp"), want: true},
-		{name: "external postgres with bundled observability", values: makeValues("external", "external", "bundled"), want: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, tt.values.NeedsPersistentVolumes())
 		})
 	}
 }

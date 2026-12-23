@@ -3,6 +3,7 @@ package operator
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"testing"
 
@@ -23,6 +24,7 @@ func TestDistributionFixNamesTheActionOfEachRefusal(t *testing.T) {
 		{name: "quota", err: fmt.Errorf("%w: /v1/registry/token: the daily request limit of the licence is reached", release.ErrQuotaExceeded), want: "00:00 UTC"},
 		{name: "token service refusal", err: fmt.Errorf("%w: 403 the licence has no access to releases", registrycred.ErrRefused), want: "refused the licence"},
 		{name: "no route", err: fmt.Errorf("call /v1/registry/token: %w", &url.Error{Op: "Post", URL: "https://distribution.example", Err: errors.New("dial tcp: i/o timeout")}), want: "HTTPS egress"},
+		{name: "no such host", err: fmt.Errorf("get a registry login: %w", &url.Error{Op: "Post", URL: "https://distribution.example", Err: &net.DNSError{Err: "no such host", Name: "distribution.example", IsNotFound: true}}), want: "the name distribution.example has no address: give the address of your distribution service with --dist-url https://<host>"},
 		{name: "no licence", err: fmt.Errorf("%w: pass --license", ErrInvalidOption)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

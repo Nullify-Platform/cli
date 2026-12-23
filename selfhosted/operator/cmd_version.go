@@ -67,11 +67,11 @@ func versionCommand(s *settings) *cobra.Command {
 		Long: "version prints the CLI version, the release version of the install (from GET /admin/install of --host, else\n" +
 			"the facts of the chart in the cluster), the newest release that the cached release index names, and a verdict:\n" +
 			"ok, update-available, cli-update-required (the release needs a newer CLI: run nullify update),\n" +
-			"unsupported-facts (the chart is newer than this CLI understands), no-release-keys (this CLI has no release signing key) or unknown. It makes no call to Nullify.",
+			"unsupported-facts (the chart is newer than this CLI understands), no-release-keys (this CLI has no release signing key) or unknown. It makes no call to Nullify. It fails when the cluster does not answer.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			report := s.versionReport(cmd)
-			return emit(cmd, report, func(w io.Writer) error {
+			report, reportErr := s.versionReport(cmd)
+			err := emit(cmd, report, func(w io.Writer) error {
 				_, _ = fmt.Fprintf(w, "CLI:       %s\n", firstNonEmpty(report.CLI, "development build"))
 				installed := firstNonEmpty(report.Installed, "unknown")
 				if report.Source != "" {
@@ -89,19 +89,25 @@ func versionCommand(s *settings) *cobra.Command {
 				}
 				return nil
 			})
+			return errors.Join(reportErr, err)
 		},
 	}
 }
 
 // versionReport reads the versions and the skew verdict. A source that
-// cannot be read adds a problem; it never fails the command.
-func (s *settings) versionReport(cmd *cobra.Command) VersionReport {
+// cannot be read adds a problem. The error is that of a cluster that does not
+// answer: its release is not known, which is not the same as no release.
+func (s *settings) versionReport(cmd *cobra.Command) (VersionReport, error) {
 	report := VersionReport{CLI: s.opts.CLIVersion, ReleaseKeys: []string{}, Verdict: VerdictUnknown}
 	ctx := cmd.Context()
 
 	facts, source, latest, err := s.installedVersion(ctx, cmd)
+	var clusterErr error
 	if err != nil {
 		report.Problems = append(report.Problems, err.Error())
+	}
+	if noAnswer(err) {
+		clusterErr = err
 	}
 	report.Installed, report.Source, report.Latest = facts.Version, source, latest
 	report.FactsSchema, report.ReleaseManifestSHA256 = facts.FactsSchema, facts.ReleaseManifestSHA256
@@ -111,7 +117,7 @@ func (s *settings) versionReport(cmd *cobra.Command) VersionReport {
 	if err != nil {
 		keyProblemRecorded = true
 		if errors.Is(err, trust.ErrNoReleaseKeys) {
-			report.Problems = append(report.Problems, "this CLI has no Nullify release signing key, so it accepts no self-hosted release")
+			report.Problems = append(report.Problems, noReleaseKeyError(err, "").Error())
 		} else {
 			report.Problems = append(report.Problems, err.Error())
 		}
@@ -129,7 +135,7 @@ func (s *settings) versionReport(cmd *cobra.Command) VersionReport {
 					if err := m.CheckCLI(s.opts.CLIVersion); err != nil {
 						report.Verdict = VerdictCLIUpdateRequired
 						report.Problems = append(report.Problems, err.Error())
-						return report
+						return report, clusterErr
 					}
 				}
 			}
@@ -146,12 +152,12 @@ func (s *settings) versionReport(cmd *cobra.Command) VersionReport {
 	case len(report.ReleaseKeys) == 0:
 		report.Verdict = VerdictNoReleaseKeys
 		if !keyProblemRecorded {
-			report.Problems = append(report.Problems, "this CLI has no Nullify release signing key, so it accepts no self-hosted release")
+			report.Problems = append(report.Problems, noReleaseKeyError(err, "").Error())
 		}
 	default:
 		report.Verdict = VerdictOK
 	}
-	return report
+	return report, clusterErr
 }
 
 // installedVersion reads the release version of the install from the API of

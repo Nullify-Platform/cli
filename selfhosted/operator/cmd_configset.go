@@ -20,9 +20,12 @@ import (
 type ConfigShow struct {
 	// Source is setup (the values that setup keeps in the cluster) or
 	// release (the values of the release, which setup did not make).
-	Source string         `json:"source"`
-	Key    string         `json:"key,omitempty"`
-	Values map[string]any `json:"values"`
+	Source string `json:"source"`
+	Key    string `json:"key,omitempty"`
+	// Value is the setting of Key. Values are all the settings, without a
+	// key.
+	Value  any            `json:"value,omitempty"`
+	Values map[string]any `json:"values,omitempty"`
 }
 
 // ConfigChange is the data of config set and config unset.
@@ -36,13 +39,13 @@ type ConfigChange struct {
 }
 
 func configShowCommand(s *settings) *cobra.Command {
-	var all bool
+	var all, reveal bool
 	cmd := &cobra.Command{
 		Use:   "show [key]",
 		Short: "Print the settings of the release from the cluster (no local values file needed)",
 		Long: "show prints the values that you set on the release: those that setup keeps in the Secret <release>-setup,\n" +
 			"else those of the release. A key such as ingress.className prints only that setting. --all adds the\n" +
-			"defaults of the chart.",
+			"defaults of the chart. Credentials in the values are masked; --reveal prints them.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			k, err := s.kube(cmd)
@@ -59,6 +62,9 @@ func configShowCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if !reveal {
+				show.Values = maskValues(show.Values)
+			}
 			var selected any = show.Values
 			if len(args) == 1 {
 				show.Key = args[0]
@@ -66,7 +72,7 @@ func configShowCommand(s *settings) *cobra.Command {
 				if !ok {
 					return fmt.Errorf("%w: %s is not set (nullify selfhosted config show --all lists the defaults of the chart too)", ErrInvalidOption, args[0])
 				}
-				selected = value
+				selected, show.Value, show.Values = value, value, nil
 			}
 			return emit(cmd, show, func(w io.Writer) error {
 				raw, err := yaml.Marshal(selected)
@@ -79,6 +85,7 @@ func configShowCommand(s *settings) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "also print the defaults of the chart")
+	cmd.Flags().BoolVar(&reveal, "reveal", false, "print the credentials that the values hold; keep them out of logs and AI transcripts")
 	return cmd
 }
 
@@ -89,11 +96,13 @@ type configChangeOptions struct {
 	testTimeout string
 	ai          aiChange
 	// secrets are the Secrets that the change writes before the upgrade,
-	// such as the keys of an integration.
+	// such as the keys of an integration or of an AI provider.
 	secrets []secretWrite
 	// checkOnly stops after the render: the chart accepts the values, and
 	// nothing is printed or changed.
 	checkOnly bool
+	// brief prints no change before the upgrade: the caller prints the result.
+	brief bool
 }
 
 // dropUnchangedSecrets reads each Secret that the change writes, and leaves
@@ -101,12 +110,8 @@ type configChangeOptions struct {
 // the same answers writes nothing and restarts nothing. It returns the names
 // of the Secrets that stay as they are.
 func dropUnchangedSecrets(ctx context.Context, k *kube, o *configChangeOptions) ([]string, error) {
-	writes := slices.Clone(o.secrets)
-	if len(o.ai.keys) > 0 {
-		writes = append(writes, secretWrite{name: aiSecret, data: o.ai.keys})
-	}
 	current := map[string]map[string][]byte{}
-	for _, write := range writes {
+	for _, write := range o.secrets {
 		_, data, _, err := readSecret(ctx, k, write.name)
 		if err != nil {
 			return nil, err
@@ -115,10 +120,6 @@ func dropUnchangedSecrets(ctx context.Context, k *kube, o *configChangeOptions) 
 	}
 	changed, unchanged := changedSecretWrites(o.secrets, current)
 	o.secrets = changed
-	if len(o.ai.keys) > 0 && secretHas(current[aiSecret], o.ai.keys) {
-		o.ai.keys = nil
-		unchanged = append(unchanged, aiSecret)
-	}
 	return unchanged, nil
 }
 
@@ -256,7 +257,7 @@ type secretWrite struct {
 // writesSecrets reports a change that writes keys to a Secret, which the
 // Deployments read only after a restart.
 func (o *configChangeOptions) writesSecrets() bool {
-	return len(o.ai.keys) > 0 || len(o.secrets) > 0
+	return len(o.secrets) > 0
 }
 
 func configSetCommand(s *settings) *cobra.Command {
@@ -270,7 +271,8 @@ func configSetCommand(s *settings) *cobra.Command {
 			"the settings and the Kubernetes objects that change. With --apply it runs the upgrade pipeline on the\n" +
 			"installed chart (preflight, secrets init, helm upgrade, health and smoke checks) and keeps the new values in\n" +
 			"the cluster. When the upgrade or the checks fail, it rolls helm back to the revision before the change: the\n" +
-			"chart version stays the same, so no migration runs and the rollback is safe.\n" +
+			"chart version stays the same, so no migration runs and the rollback is safe. Before it changes anything, it\n" +
+			"tests from a short-lived Pod that the release reaches the address of a new AI provider.\n" +
 			"A key with a dot in it, such as a node selector or an annotation, takes a backslash before that dot; quote\n" +
 			"it with single quotes so that the shell keeps the backslash.",
 		Example: "  nullify selfhosted config set observability.mode=otlp observability.otlp.endpoint=https://otlp.example.com\n" +
@@ -517,6 +519,11 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			return fmt.Errorf("%w: the AI providers read %s from the Secret %s, which does not have them. Give %s. Nothing changed",
 				ErrInvalidOption, strings.Join(missing, ", "), aiSecret, strings.Join(flags, " and "))
 		}
+		writes, err := o.ai.secretWrites(computed)
+		if err != nil {
+			return err
+		}
+		o.secrets = append(slices.Clone(o.secrets), writes...)
 	}
 
 	dir, err := os.MkdirTemp("", "nullify-config-")
@@ -558,24 +565,28 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	if err != nil {
 		return fmt.Errorf("read the manifest of release %s: %w", k.release, unreachable(err))
 	}
-	before, err := manifestObjects(manifest)
+	before, err := manifestObjects(manifest, k.namespace)
 	if err != nil {
 		return err
 	}
-	after, err := manifestObjects([]byte(plan.Manifest))
+	after, err := manifestObjects([]byte(plan.Manifest), k.namespace)
 	if err != nil {
 		return err
 	}
 	result := ConfigChange{Apply: o.apply, Changes: keys, Diff: diffObjects(before, after)}
 	result.Diff.Values = diffValues("", current, next)
 	out := cmd.OutOrStdout()
-	if !jsonMode(cmd) {
+	quiet := o.brief || jsonMode(cmd)
+	if !quiet {
 		if err := printConfigDiff(out, result.Diff, before, after, o.show); err != nil {
 			return err
 		}
 	}
-	if slices.ContainsFunc(keys, func(key string) bool { return key == "ai" || strings.HasPrefix(key, "ai.") }) {
+	if aiChanges(keys) {
 		warnPentestModel(ctx, k, plan, cmd.ErrOrStderr())
+	}
+	if slices.ContainsFunc(keys, func(key string) bool { return key == "webhooks" || strings.HasPrefix(key, "exposure.webhooks") }) {
+		warnGitHubWebhook(ctx, k, plan, cmd.ErrOrStderr())
 	}
 	valuesChange := len(result.Diff.Values) > 0 || len(result.Diff.Added)+len(result.Diff.Removed)+len(result.Diff.Changed) > 0
 	unchanged, err := dropUnchangedSecrets(ctx, k, &o)
@@ -583,15 +594,12 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		return err
 	}
 	for _, name := range unchanged {
-		if !jsonMode(cmd) {
+		if !quiet {
 			_, _ = fmt.Fprintf(out, "Secret %s: unchanged.\n", name)
 		}
 	}
-	if len(o.ai.keys) > 0 && !jsonMode(cmd) {
-		_, _ = fmt.Fprintf(out, "Secret %s: sets %s (values not shown), then the Deployments of the release restart to read them.\n", aiSecret, strings.Join(sortedKeys(o.ai.keys), ", "))
-	}
 	for _, secret := range o.secrets {
-		if !jsonMode(cmd) {
+		if !quiet {
 			_, _ = fmt.Fprintf(out, "Secret %s: sets %s (values not shown), then the Deployments of the release restart to read them.\n", secret.name, strings.Join(sortedKeys(secret.data), ", "))
 		}
 	}
@@ -602,7 +610,9 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			}
 		}
 		setData(out, result)
-		_, _ = fmt.Fprintln(out, "No setting changes: the release already has these values.")
+		if !o.brief {
+			_, _ = fmt.Fprintln(out, "No setting changes: the release already has these values.")
+		}
 		return nil
 	}
 	if !o.apply {
@@ -611,8 +621,8 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		return nil
 	}
 
-	if len(o.ai.keys) > 0 {
-		if err := o.ai.writeKeys(ctx, k); err != nil {
+	if aiChanges(keys) {
+		if err := checkNewAIAddresses(ctx, k, plan, result.Diff, cmd.ErrOrStderr()); err != nil {
 			return err
 		}
 	}
@@ -622,7 +632,8 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	}
 	if !valuesChange {
 		if err := restartDeployments(ctx, k, out, options.timeout); err != nil {
-			return err
+			err = restoreAfter(ctx, k, snapshots, err)
+			return errors.Join(err, restartDeployments(context.WithoutCancel(ctx), k, out, options.timeout))
 		}
 		setData(out, result)
 		_, _ = fmt.Fprintf(out, "Release %s reads the new keys.\n", k.release)
@@ -636,8 +647,8 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	upgrade := upgradeOptions{release: options, apply: true, allowRemovedValues: true, noBackup: true, noMaintenance: true, noteless: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion, license: s.g.license}
 	runErr := runUpgrade(ctx, k, cmd.InOrStdin(), upgrade, nil)
 	if runErr != nil && !needsAction(runErr) {
-		result.RolledBack, err = rollbackConfig(context.WithoutCancel(ctx), k, before0, options.timeout)
 		restored, restoreErr := restoreSecretKeys(context.WithoutCancel(ctx), k, snapshots)
+		result.RolledBack, err = rollbackConfig(context.WithoutCancel(ctx), k, before0, options.timeout)
 		var reapplyErr error
 		if result.RolledBack && err == nil {
 			reapplyErr = s.reapplyLicenseValues(cmd, k)
@@ -682,6 +693,11 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	setData(out, result)
 	_, _ = fmt.Fprintf(out, "Release %s has the new values (revision %d).\n", k.release, result.Revision)
 	return runErr
+}
+
+// aiChanges reports a change of the AI settings.
+func aiChanges(keys []string) bool {
+	return slices.ContainsFunc(keys, func(key string) bool { return key == "ai" || strings.HasPrefix(key, "ai.") })
 }
 
 // refuseChartChange refuses a configuration change whose chart has another

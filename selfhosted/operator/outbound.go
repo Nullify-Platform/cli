@@ -70,8 +70,8 @@ func (c *setupCheck) outboundAddresses(downloads string) []SetupOutbound {
 	}
 
 	if c.s.installProfileFor(c.lic.claims).CanCallDistribution() {
-		if dist, err := c.s.distributionURL(c.lic.claims); err == nil {
-			add(dist, fromMachine, outboundUse["distribution"])
+		if dist, err := c.s.distributionFor(c.lic.claims, c.values); err == nil {
+			add(dist.url, fromMachine, outboundUse["distribution"])
 		}
 	}
 	if downloads != "" {

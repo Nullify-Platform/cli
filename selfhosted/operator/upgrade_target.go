@@ -288,28 +288,42 @@ func defaultBackup(ctx context.Context, k *kube, o *upgradeOptions, from, to str
 			"Pass --backup-recipient %s to later upgrades\n", keyPath, o.backup.recipient, o.backup.recipient)
 	}
 	if o.backup.recipient == "" {
-		state, err := readSetupState(ctx, k)
-		if err != nil {
+		if o.backup.recipient, err = setupRecipient(ctx, k); err != nil {
 			return err
 		}
-		if state == nil || len(state.recipient) == 0 {
-			return fmt.Errorf("%w: upgrade --apply takes a backup first and needs the certificate to encrypt it to, and setup on this cluster saved none. "+
-				"Pass --backup-recipient <cert.pem> of a key pair that you keep (the restore needs its private key), "+
-				"or --backup-recipient-new <dir> to make one: the CLI writes the private key backup-key.pem (mode 0600) and the certificate backup-recipient.pem there, and you keep the private key. "+
-				"With provider snapshots, pass --no-backup instead; the preview prints how to confirm it", ErrInvalidOption)
-		}
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("create %s: %w", dir, err)
-		}
-		path := filepath.Join(dir, "backup-recipient.pem")
-		if err := writePrivate(path, state.recipient); err != nil {
-			return err
-		}
-		o.backup.recipient = path
+	}
+	if o.backup.recipient == "" {
+		return fmt.Errorf("%w: upgrade --apply takes a backup first and needs the certificate to encrypt it to, and setup on this cluster saved none. "+
+			"Pass --backup-recipient <cert.pem> of a key pair that you keep (the restore needs its private key), "+
+			"or --backup-recipient-new <dir> to make one: the CLI writes the private key backup-key.pem (mode 0600) and the certificate backup-recipient.pem there, and you keep the private key. "+
+			"With provider snapshots, pass --no-backup instead; the preview prints how to confirm it", ErrInvalidOption)
 	}
 	if o.release.backupDir == "" {
 		o.release.backupDir = filepath.Join(dir, "backups", fmt.Sprintf("%s-to-%s-%s", firstNonEmpty(from, "installed"), firstNonEmpty(to, "chart"), time.Now().UTC().Format("20060102T150405Z")))
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the backup before the upgrade goes to %s\n", o.release.backupDir)
 	}
 	return nil
+}
+
+// setupRecipient writes the backup certificate that setup keeps in the
+// cluster to the directory of the install on this machine and returns its
+// path, or "" when setup saved none.
+func setupRecipient(ctx context.Context, k *kube) (string, error) {
+	state, err := readSetupState(ctx, k)
+	if err != nil || state == nil || len(state.recipient) == 0 {
+		return "", err
+	}
+	id, err := clusterID(ctx, k)
+	if err != nil {
+		return "", err
+	}
+	dir, err := installDir(k, id)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("create %s: %w", dir, err)
+	}
+	path := filepath.Join(dir, "backup-recipient.pem")
+	return path, writePrivate(path, state.recipient)
 }

@@ -24,8 +24,8 @@ const databaseCheck = "database"
 // run. Each of its checks has its own row.
 const plannedCheck = "chart preflight"
 
-// checkInstalledDatabase runs the PostgreSQL checks of k8s-preflight in a
-// toolbox Pod of the installed release.
+// checkInstalledDatabase runs the PostgreSQL checks of k8s-preflight and the
+// sign-ins of the database roles in a toolbox Pod of the installed release.
 func checkInstalledDatabase(ctx context.Context, k *kube, values *chartValues, r *report) {
 	box, err := startToolboxMode(ctx, k, values, toolboxWorkload)
 	if err != nil {
@@ -35,6 +35,7 @@ func checkInstalledDatabase(ctx context.Context, k *kube, values *chartValues, r
 	}
 	defer box.stop(ctx)
 	runPostgresPreflight(ctx, box, "health", r)
+	checkRoleSignIns(ctx, k, box, values, r)
 }
 
 // checkPlannedPreflight runs the checks of the preflight hook of the chart
@@ -115,6 +116,7 @@ func checkPlannedPreflight(ctx context.Context, k *kube, values *chartValues, up
 		return
 	}
 	box, err := startPod(ctx, k, pod)
+	r.noteImagePull(err, pullKey(k.namespace, spec))
 	if refusedByRBAC(err) {
 		notChecked(err.Error(), podRightsFix+k.namespace)
 		return
@@ -309,7 +311,7 @@ func plannedPreflight(hooks, release string) (map[string]any, []string, map[stri
 	container["name"] = toolboxContainer
 	container["command"] = []any{"sleep", "900"}
 	delete(container, "args")
-	spec["activeDeadlineSeconds"] = 900
+	spec["activeDeadlineSeconds"] = checkPodDeadline
 	spec["terminationGracePeriodSeconds"] = 5
 
 	suffix := make([]byte, 3)

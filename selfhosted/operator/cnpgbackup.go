@@ -251,8 +251,8 @@ func runCNPGBackup(ctx context.Context, k *kube, limit time.Duration) error {
 				ErrCommand, backupName, strings.TrimSpace(firstNonEmpty(b.Status.CommandError, b.Status.Error, "no error recorded")))
 		}
 		if !time.Now().Before(deadline) {
-			return fmt.Errorf("%w: base backup %s did not end in %s (phase %q). It can still complete: kubectl -n %s get backups.postgresql.cnpg.io %s shows its state",
-				ErrTimeout, backupName, limit, b.Status.Phase, k.namespace, backupName)
+			return fmt.Errorf("%w: base backup %s did not end in %s (phase %q). It can still complete: %s shows its state",
+				ErrTimeout, backupName, limit, b.Status.Phase, k.kubectlHint("get backups.postgresql.cnpg.io "+backupName))
 		}
 		if err := sleep(ctx, pollInterval); err != nil {
 			return err

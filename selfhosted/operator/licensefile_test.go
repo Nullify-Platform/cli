@@ -3,6 +3,7 @@ package operator
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -323,6 +324,50 @@ func TestCheckLicenseReadsTheInstallID(t *testing.T) {
 			checkLicense(t.Context(), k, &chartValues{}, r)
 
 			require.Equal(t, []checkResult{tt.want}, r.results)
+		})
+	}
+}
+
+// TestCheckLicenseWithoutAnAnswer checks the state that a failed first install
+// leaves: helm has the release, and no api Deployment can check the licence. The
+// options of the release are judged only after the check answered.
+func TestCheckLicenseWithoutAnAnswer(t *testing.T) {
+	doc := licenseDocument(t, LicenseClaims{ID: "lic-1", InstallID: "install-a"})
+	bundle, err := LicenseBundle{License: doc, Credential: "token"}.encode()
+	require.NoError(t, err)
+	secret, err := json.Marshal(map[string]any{"data": encodeData(map[string][]byte{licenseSecretKey: bundle})})
+	require.NoError(t, err)
+	tests := []struct {
+		name      string
+		authority *fakeAuthority
+		want      map[string]string
+	}{
+		{name: "no api Deployment after a failed first install", authority: &fakeAuthority{err: fmt.Errorf("%w: no api Deployment nullify-api", ErrReleaseMissing)},
+			want: map[string]string{"license": statusWarn}},
+		{name: "a licence with a signature that does not verify", authority: &fakeAuthority{err: fmt.Errorf("%w: the signature does not verify", ErrLicenseUntrusted)},
+			want: map[string]string{"license": statusFail}},
+		{name: "a licence that is refused", authority: &fakeAuthority{err: fmt.Errorf("%w: revoked", ErrLicenseRefused)},
+			want: map[string]string{"license": statusFail}},
+		{name: "a licence without the install key and the product", authority: &fakeAuthority{summary: LicenseSummary{ID: "lic-1", InstallID: "install-a", ExpiresAt: farFuture, GraceEndsAt: farFuture}},
+			want: map[string]string{"license": statusPass, "license signing": statusFail, "license products": statusWarn}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{
+				{match: "kubectl * get secret nullify-license *", out: string(secret)},
+				{match: "kubectl * get secret nullify-generated *", out: `{"data":{"install-id":"aW5zdGFsbC1h"}}`},
+			})
+			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, opts: Options{License: tt.authority}}
+			values := &chartValues{facts: chartFacts{Products: []string{"sast"}, BillingMode: "remote", AIMode: "byo"}}
+			r := &report{table: true}
+
+			checkLicense(t.Context(), k, values, r)
+
+			got := map[string]string{}
+			for _, result := range r.results {
+				got[result.check] = result.status
+			}
+			require.Equal(t, tt.want, got)
 		})
 	}
 }

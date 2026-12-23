@@ -9,6 +9,8 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -18,7 +20,71 @@ const terraformUpgradeDocs = "https://docs.nullify.ai/self-hosted/operations#app
 const (
 	identityCheck            = "cloud identity"
 	olderIdentityImageDetail = "the schema-runner image of this release is older than the check"
+	notPulledDetail          = "not tried, because the nodes cannot pull the image that this check uses"
+	// identityPods is how many identity Pods run at the same time.
+	identityPods = 4
 )
+
+var (
+	// errOlderIdentityImage is returned when the image lacks the identity check.
+	errOlderIdentityImage = errors.New(olderIdentityImageDetail)
+	// errNoIdentityPod is returned when no identity Pod ran.
+	errNoIdentityPod = errors.New("no identity Pod ran")
+	// errPodChecksLimit ends the checks that run in Pods.
+	errPodChecksLimit = errors.New("the checks in Pods took too long")
+)
+
+// podChecksLimit is the time for all the checks of a planned release that run
+// in Pods. The slow first pull of an image fits in it.
+var podChecksLimit = 20 * time.Minute
+
+// checkPodDeadline is the activeDeadlineSeconds of the Pod of a check: the
+// longest image pull (toolboxStartLimit and toolboxPullLimit) and the check.
+const checkPodDeadline = 1500
+
+// checkPlannedPods runs the checks of a planned release that need Pods: the
+// preflight of the chart and the cloud identities.
+func checkPlannedPods(ctx context.Context, k *kube, values *chartValues, upgrade bool, r *report) {
+	limitPodChecks(ctx, r, func(ctx context.Context) {
+		checkPlannedPreflight(ctx, k, values, upgrade, r)
+		checkCloudIdentities(ctx, k, values, r)
+	})
+}
+
+// limitPodChecks runs check for podChecksLimit at most. When the time ends, the
+// checks did not finish, so it adds a FAIL.
+func limitPodChecks(ctx context.Context, r *report, check func(context.Context)) {
+	limited, cancel := context.WithTimeoutCause(ctx, podChecksLimit, errPodChecksLimit)
+	defer cancel()
+	check(limited)
+	if errors.Is(context.Cause(limited), errPodChecksLimit) {
+		r.add(checkResult{check: "checks in Pods", status: statusFail, detail: fmt.Sprintf("they did not finish in %s", podChecksLimit),
+			fix: "kubectl get events in the namespaces of the release shows why their Pods start slowly; then run the command again"})
+	}
+}
+
+// pullKey names the image pulls that use the same login. everyPull is the key of
+// a failure that no login changes.
+func pullKey(namespace string, spec map[string]any) string {
+	return fmt.Sprint(namespace, spec["imagePullSecrets"])
+}
+
+const everyPull = "*"
+
+// noteImagePull keeps the failure of an image pull, so that no other Pod with
+// the same image and login starts.
+func (r *report) noteImagePull(err error, key string) {
+	switch {
+	case errors.Is(err, errPullLogin):
+		r.unpulled = append(r.unpulled, key)
+	case errors.Is(err, ErrImagePull):
+		r.unpulled = append(r.unpulled, everyPull)
+	}
+}
+
+func (r *report) cannotPull(key string) bool {
+	return slices.Contains(r.unpulled, everyPull) || slices.Contains(r.unpulled, key)
+}
 
 // identityAnnotations maps the ServiceAccount annotation of each cloud to the
 // name that k8s-preflight uses for that cloud.
@@ -45,6 +111,11 @@ type cloudAccount struct {
 	template podTemplate
 }
 
+func (a cloudAccount) notChecked(why, fix string) checkResult {
+	return checkResult{check: identityCheck + " " + a.name, status: statusNotChecked,
+		detail: firstNonEmpty(a.role, "its EKS Pod Identity association") + ": " + why, fix: fix}
+}
+
 // checkCloudIdentities proves that the cloud accepts each ServiceAccount of
 // the planned release that has a cloud identity. A new ServiceAccount that the
 // role does not trust would start, and then fail at its first cloud call.
@@ -54,22 +125,41 @@ func checkCloudIdentities(ctx context.Context, k *kube, values *chartValues, r *
 		r.fail(identityCheck, err.Error())
 		return
 	}
-	unsupportedImage := false
-	for _, account := range accounts {
-		if unsupportedImage {
-			role := firstNonEmpty(account.role, "its EKS Pod Identity association")
-			r.add(checkResult{
-				check:  identityCheck + " " + account.name,
-				status: statusNotChecked,
-				detail: role + ": " + olderIdentityImageDetail,
+	shared := *k
+	shared.stderr = sharedWriter(k.stderr)
+	results := make([]checkResult, len(accounts))
+	// Every Pod has the same image, so the first one that starts proves it, and
+	// the others then run at the same time.
+	started, older := false, false
+	slots := make(chan struct{}, identityPods)
+	var group sync.WaitGroup
+	for i, account := range accounts {
+		probe := func() error {
+			var err error
+			results[i], err = checkCloudAccount(ctx, shared.in(account.namespace), values, account)
+			return err
+		}
+		login := pullKey(account.namespace, account.template.Spec)
+		switch {
+		case older:
+			results[i] = account.notChecked(olderIdentityImageDetail, "")
+		case r.cannotPull(login):
+			results[i] = account.notChecked(notPulledDetail, "")
+		case started:
+			group.Go(func() {
+				slots <- struct{}{}
+				defer func() { <-slots }()
+				_ = probe()
 			})
-			continue
+		default:
+			err := probe()
+			started, older = err == nil, errors.Is(err, errOlderIdentityImage)
+			r.noteImagePull(err, login)
 		}
-		result, unsupported := checkCloudAccount(ctx, k.in(account.namespace), values, account)
+	}
+	group.Wait()
+	for _, result := range results {
 		r.add(result)
-		if unsupported {
-			unsupportedImage = true
-		}
 	}
 }
 
@@ -78,11 +168,15 @@ func checkCloudIdentities(ctx context.Context, k *kube, values *chartValues, r *
 // warns when they come from another revision of the module. The modules of
 // older releases wrote no revision: then a cloud identity in the values is the
 // sign that a module can have made them.
-func checkTerraformModule(values *chartValues, r *report) {
+func checkTerraformModule(ctx context.Context, k *kube, values *chartValues, r *report) {
 	const check = "terraform module"
 	used := values.Advanced.Install.TerraformModule
 	module, _, _ := strings.Cut(used, "-")
 	needed := values.facts.TerraformModuleNeeded
+	if groups := values.Advanced.Jobs.Sandbox.SecurityGroupIDs; used == "" && len(groups) > 0 {
+		r.add(sandboxGroupResult(ctx, k, groups, check))
+		return
+	}
 	if used == "" {
 		module = firstNonEmpty(needed.Module, cloudModule(values))
 	}
@@ -135,14 +229,14 @@ func checkInstalledIdentities(ctx context.Context, k *kube, values *chartValues,
 	}
 	installed := *values
 	installed.manifest = string(manifest)
-	checkCloudIdentities(ctx, k, &installed, r)
+	limitPodChecks(ctx, r, func(ctx context.Context) { checkCloudIdentities(ctx, k, &installed, r) })
 }
 
-func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, account cloudAccount) (checkResult, bool) {
-	check := identityCheck + " " + account.name
-	role := firstNonEmpty(account.role, "its EKS Pod Identity association")
-	notChecked := func(why, fix string) checkResult {
-		return checkResult{check: check, status: statusNotChecked, detail: role + ": " + why, fix: fix}
+// checkCloudAccount returns the row of one account. The error says that no Pod
+// tested it, and nil that the image runs.
+func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, account cloudAccount) (checkResult, error) {
+	notChecked := func(why, fix string) (checkResult, error) {
+		return account.notChecked(why, fix), errNoIdentityPod
 	}
 
 	var live struct {
@@ -151,19 +245,19 @@ func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, accoun
 		} `json:"items"`
 	}
 	if err := k.getJSON(ctx, &live, "serviceaccounts", "--field-selector", "metadata.name="+account.name); err != nil {
-		return notChecked(err.Error(), "check that the namespace exists and that your kubeconfig user can read it"), false
+		return notChecked(err.Error(), "check that the namespace exists and that your kubeconfig user can read it")
 	}
 	if len(live.Items) == 0 && account.object == nil {
-		return notChecked("the ServiceAccount does not exist yet", "run doctor after the install"), false
+		return notChecked("the ServiceAccount does not exist yet", "run doctor after the install")
 	}
 	if len(live.Items) > 0 && account.annotation != "" && live.Items[0].Metadata.Annotations[account.annotation] != account.role {
 		return notChecked("the installed ServiceAccount names "+firstNonEmpty(live.Items[0].Metadata.Annotations[account.annotation], "no role")+", and the upgrade changes it",
-			"run doctor after the upgrade"), false
+			"run doctor after the upgrade")
 	}
 
 	manifest, err := identityProbeManifest(k.release, account, values)
 	if err != nil {
-		return notChecked(err.Error(), ""), false
+		return notChecked(err.Error(), "")
 	}
 	objects := map[string]map[string]any{}
 	if account.object != nil {
@@ -172,11 +266,15 @@ func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, accoun
 	remove, err := createHookObjects(ctx, k, objects)
 	defer remove()
 	if err != nil {
-		return notChecked(err.Error(), "check that your kubeconfig user can create ServiceAccounts in namespace "+k.namespace), false
+		return notChecked(err.Error(), "check that your kubeconfig user can create ServiceAccounts in namespace "+k.namespace)
 	}
 	box, err := startPod(ctx, k, manifest)
 	if err != nil {
-		return notChecked(err.Error(), "kubectl --namespace "+k.namespace+" get events shows why"), false
+		result := account.notChecked(err.Error(), "kubectl --namespace "+k.namespace+" get events shows why")
+		if errors.Is(err, ErrImagePull) {
+			result.status = statusFail
+		}
+		return result, err
 	}
 	defer box.stop(ctx)
 
@@ -184,13 +282,14 @@ func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, accoun
 	results := preflightResults(out, err)
 	if results[0].check != identityCheck {
 		if isUnsupportedIdentityCheck(results) {
-			return notChecked(olderIdentityImageDetail, ""), true
+			return account.notChecked(olderIdentityImageDetail, ""), errOlderIdentityImage
 		}
-		return notChecked(results[0].detail, results[0].fix), false
+		return account.notChecked(results[0].detail, results[0].fix), nil
 	}
 	result := results[0]
-	result.check, result.detail = check, role+": "+result.detail
-	return result, false
+	checked := account.notChecked(result.detail, result.fix)
+	checked.status = result.status
+	return checked, nil
 }
 
 // isUnsupportedIdentityCheck reports whether k8s-preflight rejected -checks
@@ -336,7 +435,7 @@ func identityProbeManifest(release string, account cloudAccount, values *chartVa
 		"serviceAccountName":            account.name,
 		"automountServiceAccountToken":  false,
 		"restartPolicy":                 "Never",
-		"activeDeadlineSeconds":         600,
+		"activeDeadlineSeconds":         checkPodDeadline,
 		"enableServiceLinks":            false,
 		"terminationGracePeriodSeconds": 1,
 		"containers": []any{map[string]any{

@@ -78,7 +78,7 @@ func TestBackupRefusesTokenDatabaseDumpsBeforeWriting(t *testing.T) {
 	}{
 		{name: "local database dumps", want: "use a local backup with --skip-databases"},
 		{name: "cronjob database dumps", options: backupOptions{inCluster: true}, want: "use a local backup with --skip-databases"},
-		{name: "local values and Secrets proceed to validate the recipient", options: backupOptions{skipDatabases: true}, want: "--recipient are required"},
+		{name: "local values and Secrets proceed to validate the recipient", options: backupOptions{skipDatabases: true}, want: "--recipient too when setup kept no backup certificate"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -275,8 +275,11 @@ func TestLocalBackupAndRestoreUseTargetServers(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{
+		"sh -c " + firstQueryScript + " sh appdb",
 		"sh -c " + dumpScript + " sh appdb",
+		"env PGHOST=vuln.test sh -c " + firstQueryScript + " sh findings",
 		"env PGHOST=vuln.test sh -c " + dumpScript + " sh findings",
+		"env PGHOST=workflow.test sh -c " + firstQueryScript + " sh work",
 		"env PGHOST=workflow.test sh -c " + dumpScript + " sh work",
 		"env PGHOST=workflow.test sh -c " + dumpScript + " sh visibility",
 		"psql -XAtq -v ON_ERROR_STOP=1 -v database=work --dbname=work --host=workflow.test",

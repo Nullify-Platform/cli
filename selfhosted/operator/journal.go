@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"slices"
 	"time"
 )
@@ -40,12 +42,14 @@ const (
 	operationRollback    = "rollback"
 	operationMaintenance = "maintenance"
 	operationRestore     = "restore"
+	operationBackup      = "backup"
 )
 
 // Operations that hold the Lease without a journal.
 const (
 	operationMigrate   = "migrate"
 	operationUninstall = "uninstall"
+	operationUnlock    = "unlock"
 )
 
 // journal records the inputs and the steps of an upgrade, a rollback or a
@@ -98,8 +102,8 @@ type journal struct {
 	// SavedSecrets maps each Secret that a restore replaced to the Secret
 	// with its data from before the restore.
 	SavedSecrets map[string]string `json:"savedSecrets,omitempty"`
-	// LoadStarted is true when a restore that replaced Secrets started to
-	// load the databases, so they can need the keys of the backup.
+	// LoadStarted is true when a restore or a rollback started to load the
+	// databases, so they can hold the backup in part and need its keys.
 	LoadStarted bool `json:"loadStarted,omitempty"`
 	// RolledBack tells how a failed upgrade was undone: backup (databases
 	// and chart) or helm (chart only).
@@ -110,9 +114,12 @@ type journal struct {
 	AfterUpgrade bool `json:"afterUpgrade,omitempty"`
 	// Earlier holds the restore and rollback steps that earlier runs of a
 	// rollback finished, also when this run restores the databases again.
-	Earlier   []journalStep `json:"earlier,omitempty"`
-	State     string        `json:"state"`
-	Error     string        `json:"error,omitempty"`
+	Earlier []journalStep `json:"earlier,omitempty"`
+	State   string        `json:"state"`
+	Error   string        `json:"error,omitempty"`
+	// Killed is true when the run ended without a record of its end, so what it
+	// changed is not known.
+	Killed    bool          `json:"killed,omitempty"`
 	Steps     []journalStep `json:"steps"`
 	StartedAt time.Time     `json:"startedAt"`
 	UpdatedAt time.Time     `json:"updatedAt"`
@@ -197,17 +204,92 @@ func refuseUnfinished(ctx context.Context, k *kube) error {
 func (j *journal) nextStep(k *kube) string {
 	switch {
 	case j.State == journalRunning:
-		return "wait until it ends (nullify selfhosted maintenance status shows it)"
-	case j.State == journalHeld:
+		return "wait until it ends. " + deadRunHint(j.Operation)
+	case j.State == journalHeld && j.Operation == operationMaintenance:
 		return "end the maintenance window with nullify selfhosted maintenance off --apply first"
+	case j.Operation == operationBackup || j.Operation == operationMaintenance:
+		return "start the workloads and free the lock with " + startAndUnlock
 	case j.Operation == operationUpgrade:
-		return "continue it with nullify selfhosted upgrade --resume --apply" + j.revertHint(k) + ", or end it with nullify selfhosted maintenance off --apply --force"
+		return "continue it with nullify selfhosted upgrade --resume --apply" + j.revertHint(k) + j.giveUpHint()
 	case j.Operation == operationRestore || j.Operation == operationRollback:
-		return fmt.Sprintf("run nullify selfhosted %s again (databases that it did not restore yet: it %s), "+
-			"or keep the data as it is and end it with nullify selfhosted maintenance off --apply --force", j.Operation, replacesData)
+		return fmt.Sprintf("run nullify selfhosted %s again (databases that it did not restore yet: it %s)%s", j.Operation, replacesData, j.giveUpHint())
 	default:
 		return fmt.Sprintf("run nullify selfhosted %s again, or end it with nullify selfhosted maintenance off --apply --force", j.Operation)
 	}
+}
+
+// giveUpHint tells how to end an upgrade, a rollback or a restore that failed,
+// without a new run. It is empty after a run that was killed: the workloads
+// could start on a release or on databases that are half changed. It is also
+// empty when maintenance off refuses to start the workloads.
+func (j *journal) giveUpHint() string {
+	switch {
+	case j.Killed || j.checkKeysFitData() != nil:
+		return ""
+	case j.Operation == operationUpgrade:
+		return ", or end it with " + startAndUnlock
+	}
+	return ", or keep the data as it is and end it with " + startAndUnlock + j.halfRestoredNote()
+}
+
+// continueCommand returns the command that continues an upgrade, a rollback or a
+// restore that failed, or the one that starts the workloads. A rollback and a
+// restore print there how to confirm them.
+func (j *journal) continueCommand() string {
+	switch {
+	case j.continues(operationUpgrade):
+		return "nullify selfhosted upgrade --resume --apply"
+	case j.continues(operationRollback):
+		return "nullify selfhosted rollback --backup " + shellWord(j.BackupDir)
+	case j.continues(operationRestore) && filepath.IsAbs(j.BackupDir):
+		return "nullify selfhosted restore --from " + shellWord(j.BackupDir) + " --secrets-key <key>"
+	case j.continues(operationRestore):
+		return "nullify selfhosted restore --stamp " + shellWord(j.BackupDir)
+	}
+	return startAndUnlock
+}
+
+// startAndUnlock is the command that starts the workloads and frees the lock,
+// whoever holds it and whatever the journal says.
+const startAndUnlock = "nullify selfhosted maintenance off --apply --force"
+
+// endDeadRun returns the command that ends an operation whose run was killed.
+// A backup and a maintenance window change no data, so the workloads can start.
+// The others can leave the databases or the release half changed: their lock is
+// removed, and the workloads stay as they are.
+func endDeadRun(operation string) string {
+	if operation == operationBackup || operation == operationMaintenance {
+		return startAndUnlock
+	}
+	return "nullify selfhosted maintenance unlock --force"
+}
+
+// deadRunHint tells how to end an operation whose run was killed. The CLI
+// cannot see whether a run on another machine still lives.
+func deadRunHint(operation string) string {
+	hint := "When that run no longer runs, for example because it was killed, run " + endDeadRun(operation)
+	switch operation {
+	case operationBackup, operationMaintenance:
+		return hint + ": it starts the workloads, which can be stopped, and frees the lock"
+	case operationRestore, operationRollback:
+		return hint + " (its preview prints how to confirm it): it frees the lock and prints the next command. Do not start the workloads before that: the databases can be half restored"
+	}
+	return hint + " (its preview prints how to confirm it): it frees the lock and prints the next command, and the workloads stay as they are"
+}
+
+// halfRestored reports a restore or a rollback that started to load the
+// databases and did not finish it.
+func (j *journal) halfRestored() bool {
+	return j.LoadStarted && !j.stepDone(stepRestore)
+}
+
+// halfRestoredNote warns about the start of the workloads after a run that
+// started to load the databases and did not finish it, or returns "".
+func (j *journal) halfRestoredNote() string {
+	if !j.halfRestored() {
+		return ""
+	}
+	return ". That is not safe here: this " + j.Operation + " stopped while it loaded the databases, so some can hold the backup and others the data from before"
 }
 
 // replacesData warns about the rollback and restore commands in a message.
@@ -237,10 +319,70 @@ func (j *journal) snapshotRevert(k *kube) string {
 // save checks that the run of the journal still holds the maintenance Lease,
 // then writes the journal.
 func (j *journal) save(ctx context.Context, k *kube, now time.Time) error {
-	if err := checkHolder(ctx, k, j.Holder); err != nil {
+	return j.saveAs(ctx, k, j.Holder, now)
+}
+
+// saveAs is save for a run that writes the journal of an earlier run. Each try
+// checks the Lease again, so a late try does not replace the journal of the run
+// that has the Lease by then.
+func (j *journal) saveAs(ctx context.Context, k *kube, holder string, now time.Time) error {
+	_, err := reconnect(ctx, func(ctx context.Context) ([]byte, error) {
+		if err := checkHolder(ctx, k, holder); err != nil {
+			return nil, err
+		}
+		return nil, j.write(ctx, k, now)
+	})
+	return err
+}
+
+// open writes the first journal of a run that has the Lease and changed nothing
+// yet. When that fails, it puts prior back, the journal from before the run,
+// and frees the Lease.
+func (j *journal) open(ctx context.Context, k *kube, prior *journal, now time.Time) error {
+	err := j.save(ctx, k, now)
+	if err == nil || errors.Is(err, ErrLeaseLost) {
 		return err
 	}
-	return j.write(ctx, k, now)
+	if prior == nil {
+		closed := *j
+		closed.State, closed.Error = journalAborted, err.Error()
+		prior = &closed
+	}
+	if undoErr := errors.Join(prior.saveAs(ctx, k, j.Holder, now), releaseLease(ctx, k, j.Holder)); undoErr != nil {
+		return errors.Join(err, lockKept{fmt.Errorf("%w. This run changed nothing, but the maintenance lock can say that it runs: when the cluster answers again, run %s", undoErr, endDeadRun(j.Operation))})
+	}
+	return fmt.Errorf("%w. This run changed nothing", err)
+}
+
+// fail records the end of a run that keeps the lock, and tells how to continue
+// with next. When the record fails, the lock still says that the run is in
+// progress, so the command that ends a dead run comes first.
+//
+// giveUp is the other way out, which only a recorded failure has.
+func (j *journal) fail(ctx context.Context, k *kube, now time.Time, runErr error, keeps, next, giveUp string) error {
+	if err := j.save(ctx, k, now); err != nil {
+		return errors.Join(runErr, j.unrecorded(err, next))
+	}
+	return lockKept{fmt.Errorf("%w; %s: %s%s", runErr, keeps, next, giveUp)}
+}
+
+// unrecorded is the error of a run whose end could not be recorded because of
+// err.
+func (j *journal) unrecorded(err error, next string) error {
+	if errors.Is(err, ErrLeaseLost) {
+		return err
+	}
+	return lockKept{fmt.Errorf("record the end of this %s: %w. So the maintenance lock still says that it runs. When the cluster answers again, run %s first (its preview prints how to confirm it), then %s",
+		j.Operation, err, endDeadRun(j.Operation), next)}
+}
+
+// complete records a run that finished, and frees its Lease.
+func (j *journal) complete(ctx context.Context, k *kube, now time.Time) error {
+	j.State = journalDone
+	if err := j.save(ctx, k, now); err != nil {
+		return j.unrecorded(err, "run the command that it prints as next, if it prints one. Every step of this "+j.Operation+" finished")
+	}
+	return freeLock(ctx, k, j.Holder, j.Operation)
 }
 
 // write writes the journal without a check of the Lease.

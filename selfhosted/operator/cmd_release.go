@@ -365,6 +365,8 @@ type ImageRow struct {
 	Tag    string `json:"tag"`
 	// Signatures counts the signatures and attestations that a mirror copied.
 	Signatures int `json:"signatures,omitempty"`
+	// Unchecked is true when the registry did not show the copy to the mirror.
+	Unchecked bool `json:"unchecked,omitempty"`
 }
 
 // ImageList is the data of images list and images mirror.
@@ -467,13 +469,9 @@ func imagesMirrorCommand(s *settings) *cobra.Command {
 				if chErr != nil {
 					return fmt.Errorf("the cache has no offline bundle images for %s and the release registry is not reachable: %w", m.Version, chErr)
 				}
-				token, tokenErr := ch.Client.RegistryToken(cmd.Context())
-				if tokenErr != nil {
-					return tokenErr
-				}
-				from := release.RegistryFromToken(token)
-				if ch.Registry != nil {
-					from = ch.Registry(token)
+				from, loginErr := ch.SourceRegistry(cmd.Context())
+				if loginErr != nil {
+					return loginErr
 				}
 				mirrored, err = offline.MirrorRelease(cmd.Context(), m, from, target)
 			}
@@ -481,6 +479,15 @@ func imagesMirrorCommand(s *settings) *cobra.Command {
 			list.Images = mirroredRows(list.Images, mirrored)
 			if err != nil {
 				return err
+			}
+			var unread []string
+			for _, m := range mirrored {
+				if m.Unread {
+					unread = append(unread, m.Path+"@"+m.Digest)
+				}
+			}
+			if len(unread) > 0 {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "WARNING: %s refused to show these images after the copy (403), so nothing checked that it has them: %s. Check them with a login that can read\n", host, strings.Join(unread, ", "))
 			}
 			if list.Architecture, err = offline.Architecture(dir); err != nil {
 				return err
@@ -531,11 +538,11 @@ func imageRows(refs []release.ImageRef) []ImageRow {
 func mirroredRows(rows []ImageRow, mirrored []offline.Mirrored) []ImageRow {
 	copies := map[string]offline.Mirrored{}
 	for _, m := range mirrored {
-		copies[m.Path+":"+m.Tag] = m
+		copies[m.Path+":"+m.ReleaseTag+"@"+m.Pinned] = m
 	}
 	for i := range rows {
-		if m, ok := copies[rows[i].Path+":"+rows[i].Tag]; ok {
-			rows[i].Digest, rows[i].Signatures = m.Digest, m.Signatures
+		if m, ok := copies[rows[i].Path+":"+rows[i].Tag+"@"+rows[i].Digest]; ok {
+			rows[i].Digest, rows[i].Tag, rows[i].Signatures, rows[i].Unchecked = m.Digest, m.Tag, m.Signatures, m.Unread
 		}
 	}
 	return rows

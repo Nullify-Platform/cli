@@ -159,10 +159,11 @@ func setupCommand(s *settings) *cobra.Command {
 	f.StringVar(&a.githubOrg, "github-org", "", "GitHub organization that owns the App that --github-create makes (default --dex-github-org); "+githubPersonal+" makes it on your personal account")
 	f.BoolVar(&a.githubCreate, "github-create", false, "create the private GitHub App through the manifest flow of github create (setup offers it on a terminal when no --github-app-id is given): "+
 		"with --apply, setup opens GitHub in your browser, keeps the keys in Secret "+githubAppSecret+" and waits for the installation")
+	secretFlag(f, &a.githubCode, "github-code", "the address that the browser shows after a person confirmed the App of --github-create on another machine")
 	f.BoolVar(&databasesExist, "postgres-databases-exist", false, "with IAM sign-in (rdsIam): you created the databases, roles, IAM grants and extensions yourself, so setup needs no master user")
 	f.StringVar(&masterUser, "postgres-master-user", "", "master user of an external RDS or Aurora PostgreSQL with IAM sign-in, for --postgres-master-password (default postgres)")
-	f.StringVar(&masterPassword, "postgres-master-password", "",
-		"master password of an external RDS or Aurora PostgreSQL with IAM sign-in (rdsIam): a Job of the chart then makes the databases, roles, IAM grants and extensions once, and setup deletes the Secret with the password after the install (a value, file:<path> or env:<variable>)")
+	secretFlag(f, &masterPassword, "postgres-master-password",
+		"master password of an external RDS or Aurora PostgreSQL with IAM sign-in (rdsIam): a Job of the chart then makes the databases, roles, IAM grants and extensions once, and setup deletes the Secret with the password after the install")
 	return cmd
 }
 
@@ -243,10 +244,16 @@ func (r *setupRun) run(ctx context.Context) error {
 	if err := r.prepare(ctx); err != nil {
 		return err
 	}
-	if err := r.check(ctx); err != nil {
+	checked := r.check(ctx)
+	if checked != nil && r.apply {
+		return checked
+	}
+	if err := r.summary(); err != nil {
 		return err
 	}
-	r.summary()
+	if checked != nil {
+		return checked
+	}
 	if !r.apply {
 		r.say("\nPreview only: nothing changed. Run the same command with --apply to set up release %s.", r.k.release)
 		return nil
@@ -645,8 +652,21 @@ func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, 
 		r.detectSandboxNetwork(ctx)
 	}
 	a.createSecrets = createSecrets
+	if createSecrets {
+		if err := a.findSecrets(ctx, r.k); err != nil {
+			return nil, err
+		}
+	}
 	if err := a.collect(r.p); err != nil {
 		return nil, fmt.Errorf("%w. %s", err, hint)
+	}
+	if !createSecrets {
+		if err := r.repeatSecrets(ctx); err != nil {
+			return nil, err
+		}
+		if err := a.collect(r.p); err != nil {
+			return nil, fmt.Errorf("%w. %s", err, hint)
+		}
 	}
 	if a.identityMode == "oidc" && a.oidcIssuer != "" {
 		if document, err := (&setupCheck{a: a, values: planned}).discoverIssuer(ctx); err == nil {
@@ -688,6 +708,26 @@ func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, 
 		valuesFiles = append(valuesFiles, path)
 	}
 	return valuesFiles, nil
+}
+
+// repeatSecrets makes setup run the step secrets again when the cluster lacks a
+// Secret or a ConfigMap of the answers: an answer can have changed since the
+// earlier run that finished the step. The ones that the cluster has stay.
+func (r *setupRun) repeatSecrets(ctx context.Context) error {
+	kept := map[string]bool{}
+	missing := false
+	for _, spec := range r.a.secrets() {
+		found, err := spec.exists(ctx, r.k)
+		if err != nil {
+			return err
+		}
+		kept[spec.name], missing = found, missing || !found
+	}
+	if missing {
+		r.a.kept, r.a.createSecrets = kept, true
+		delete(r.state.Steps, setupStepSecrets)
+	}
+	return nil
 }
 
 // deepCopyValues copies values, so that a merge into another map does not
@@ -732,14 +772,14 @@ func (r *setupRun) check(ctx context.Context) error {
 	}
 	all := &report{out: io.Discard, table: true, progress: rep.progress}
 	preflight(ctx, r.k, r.values, all)
+	if r.releaseExists {
+		checkVolumeTemplates(ctx, r.k, r.values, all)
+	}
 	progress := rep.progress
 	rep.progress = nil
 	for _, result := range all.results {
 		if result.check == checkPentests {
 			continue
-		}
-		if result.check == "license" {
-			result = checkResult{check: "license", status: statusSkip, detail: "setup writes the licence of --license to Secret " + r.lic.secret + "; the rows licence and licence install check that file"}
 		}
 		switch {
 		case plannedResult(result, pending):
@@ -764,7 +804,7 @@ func (r *setupRun) check(ctx context.Context) error {
 	}
 	rep.flush()
 	if err := rep.result(); err != nil {
-		return fmt.Errorf("%w. Setup stopped before it changed anything: fix each FAIL row (its FIX column says how), then run the same command again", err)
+		return fmt.Errorf("%w. Setup stopped before it changed anything: fix each FAIL row (its fix line says how), then run the same command again", err)
 	}
 	return nil
 }
@@ -813,6 +853,9 @@ func endpoints(values *chartValues, a *answers) []SetupEndpoint {
 	if public, ok := values.Exposure.Webhooks.Public.(bool); ok && !public {
 		webhookHost = ""
 	}
+	if values.Webhooks == "relay" {
+		webhookHost = ""
+	}
 	for _, role := range sortedKeys(values.facts.PublicURL) {
 		url := values.facts.PublicURL[role]
 		if url == "" {
@@ -835,7 +878,7 @@ func endpoints(values *chartValues, a *answers) []SetupEndpoint {
 }
 
 // summary prints what setup --apply creates and who can reach each address.
-func (r *setupRun) summary() {
+func (r *setupRun) summary() error {
 	k, values := r.k, r.values
 	creates := []string{"namespace " + k.namespace}
 	if r.a.githubCreatePlanned() {
@@ -857,6 +900,13 @@ func (r *setupRun) summary() {
 		creates = append(creates, fmt.Sprintf("Secret %s with the PostgreSQL master user %s, for the bootstrap Job of the install only (setup deletes it after the install)", postgresBootstrapSecret(k.release), r.bootstrap.user))
 	}
 	creates = append(creates, "the install keys (secrets init)", fmt.Sprintf("Helm release %s, chart %s", k.release, firstNonEmpty(values.chartVersion, "unknown")))
+	objects, err := clusterObjects(values.manifest + "\n---\n" + values.hooks)
+	if err != nil {
+		return err
+	}
+	for _, line := range clusterObjectsText(objects) {
+		creates = append(creates, "outside the namespace: "+line)
+	}
 	r.result.Creates = creates
 	if r.a.createSecrets {
 		r.result.Before = temporalDatabaseSteps(k, r.a, values)
@@ -914,6 +964,7 @@ func (r *setupRun) summary() {
 	if !values.Advanced.Backup.Enabled {
 		r.say("Backup: the release makes no database backups (advanced.backup.enabled is false). %s", backupAdvice(values.PostgresMode()))
 	}
+	return nil
 }
 
 // sayOutbound prints the addresses that a firewall must allow.
@@ -1104,10 +1155,10 @@ func (r *setupRun) preflight(ctx context.Context) error {
 	c.probeClusterEgress(ctx, rep)
 	if r.bootstrap != nil {
 		rep.notChecked(databaseCheck, "the bootstrap Job of the install creates the databases and the extensions with --postgres-master-password, and no check can run before it", "nullify selfhosted health checks the database after the install")
+		limitPodChecks(ctx, rep, func(ctx context.Context) { checkCloudIdentities(ctx, r.k, r.values, rep) })
 	} else {
-		checkPlannedPreflight(ctx, r.k, r.values, r.releaseExists, rep)
+		checkPlannedPods(ctx, r.k, r.values, r.releaseExists, rep)
 	}
-	checkCloudIdentities(ctx, r.k, r.values, rep)
 	c.probePlannedIssuer(ctx, rep)
 	if err := interruption(ctx); err != nil {
 		return err
@@ -1150,21 +1201,11 @@ func (r *setupRun) install(ctx context.Context) error {
 	}
 	r.say("  installing release %s (chart %s); the CLI waits up to %s for every workload, and for vuln-database only until the first vulnerability data import starts", k.release, firstNonEmpty(r.values.chartVersion, o.chart.ref), o.timeout)
 
-	watchCtx, stopWatch := context.WithCancel(ctx)
-	done := make(chan struct{})
-	if !jsonMode(r.cmd) {
-		go func() {
-			defer close(done)
-			watchRollout(watchCtx, k, r.cmd.ErrOrStderr(), rolloutInterval)
-		}()
-	} else {
-		close(done)
-	}
+	hooks := followHookLogs(ctx, k)
 	err := k.helmWait(ctx, o.timeout, args...)
-	stopWatch()
-	<-done
+	hooks.stop()
 	if err != nil {
-		printHookLogs(ctx, k)
+		hooks.print(ctx)
 		return fmt.Errorf("install release %s: %w. nullify selfhosted diagnose shows the Pods with problems", k.release, err)
 	}
 	return nil
@@ -1195,8 +1236,8 @@ func busyReleaseError(ctx context.Context, k *kube, timeout string, now time.Tim
 	return fmt.Errorf("%w: another setup, upgrade or helm command is changing release %s now. It ends within the helm wait (%s); then run setup again. Nothing changed", ErrHelmPending, k.release, wait)
 }
 
-// rolloutInterval is how often setup shows the rollout during the install.
-var rolloutInterval = 15 * time.Second
+// rolloutInterval is how often the CLI shows the rollout while helm runs.
+const rolloutInterval = 15 * time.Second
 
 // watchRollout prints how many workloads of the release are ready, at each
 // interval, until ctx ends.
@@ -1205,11 +1246,21 @@ func watchRollout(ctx context.Context, k *kube, out io.Writer, interval time.Dur
 	defer ticker.Stop()
 	last := ""
 	shown := map[string]bool{}
+	watch := newStartWatch(k, out, blockLimit)
+	started, said := time.Now(), time.Now()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		}
+		now := time.Now()
+		if err := watch.look(hookBlocks(ctx, k), now); err != nil {
+			_, _ = fmt.Fprintf(out, "  %v. helm waits for this Pod until its limit: fix the cause now, or press Ctrl-C\n", err)
+		}
+		if now.Sub(said) >= progressInterval {
+			said = now
+			_, _ = fmt.Fprintf(out, "  helm still runs after %s\n", now.Sub(started).Round(time.Second))
 		}
 		var list rolloutList
 		if err := k.getJSON(ctx, &list, "deployment,statefulset", "--selector", releaseSelector(k.release)); err != nil || len(list.Items) == 0 {
@@ -1263,6 +1314,7 @@ func (r *setupRun) doctorInstalled(ctx context.Context) error {
 	}
 	rep := &report{out: r.out(), table: true}
 	preflight(ctx, k, values, rep)
+	checkLicense(ctx, k, values, rep)
 	health(ctx, k, values, rep)
 	if err := testInstalledSandboxes(ctx, k, values, rep); err != nil {
 		return fmt.Errorf("release %s is installed, but %w", k.release, err)
@@ -1327,20 +1379,30 @@ func (r *setupRun) finish(ctx context.Context) error {
 	return nil
 }
 
-func (r *setupRun) nextSteps() []string {
-	var steps []string
-	addresses := ingressAddresses(r.cmd.Context(), r.k)
+// dnsSteps names the load balancer address of each host, one step for each
+// address. A host with no known address has no step. when tells which names
+// need the change.
+func dnsSteps(addresses hostAddresses, hosts []string, when string) []string {
 	hostsAt := map[string][]string{}
-	for _, e := range r.result.Endpoints {
-		host := hostOf(e.URL)
+	for _, host := range hosts {
 		if address := addresses.of(host); address != "" && !slices.Contains(hostsAt[address], host) {
 			hostsAt[address] = append(hostsAt[address], host)
 		}
 	}
+	var steps []string
 	for _, address := range sortedKeys(hostsAt) {
 		slices.Sort(hostsAt[address])
-		steps = append(steps, fmt.Sprintf("Point the DNS names %s at %s (the ingress load balancer), if they do not resolve yet.", strings.Join(hostsAt[address], ", "), address))
+		steps = append(steps, fmt.Sprintf("Point the DNS names %s at %s (the ingress load balancer), %s.", strings.Join(hostsAt[address], ", "), address, when))
 	}
+	return steps
+}
+
+func (r *setupRun) nextSteps() []string {
+	hosts := make([]string, len(r.result.Endpoints))
+	for i, e := range r.result.Endpoints {
+		hosts[i] = hostOf(e.URL)
+	}
+	steps := dnsSteps(ingressAddresses(r.cmd.Context(), r.k), hosts, "if they do not resolve yet")
 	if r.a.adminEmail != "" {
 		steps = append(steps, fmt.Sprintf("Open %s and sign in as %s.", firstNonEmpty(r.result.URL, "the app"), r.a.adminEmail))
 	} else {
@@ -1367,7 +1429,8 @@ func (r *setupRun) nextSteps() []string {
 }
 
 // hostAddresses is the load balancer address of each host name of the
-// Ingress objects of a release. A rule without a host is under "".
+// Ingress objects of a release, empty when the load balancer has none yet. A
+// rule without a host is under "".
 type hostAddresses map[string]string
 
 // of returns the address that the DNS name host must point at, or empty when
@@ -1404,12 +1467,12 @@ func ingressAddresses(ctx context.Context, k *kube) hostAddresses {
 
 	addresses := hostAddresses{}
 	for _, item := range list.Items {
-		if len(item.Status.LoadBalancer.Ingress) == 0 {
-			continue
+		address := ""
+		if len(item.Status.LoadBalancer.Ingress) > 0 {
+			first := item.Status.LoadBalancer.Ingress[0]
+			address = firstNonEmpty(first.IP, first.Hostname)
 		}
-		first := item.Status.LoadBalancer.Ingress[0]
-		address := firstNonEmpty(first.IP, first.Hostname)
-		if len(item.Spec.Rules) == 0 {
+		if len(item.Spec.Rules) == 0 && address != "" {
 			addresses[""] = address
 		}
 		for _, rule := range item.Spec.Rules {

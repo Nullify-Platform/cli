@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -219,10 +220,10 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 	if !o.skipPreflight {
 		r := &report{out: k.stdout}
 		preflight(ctx, k, values, r)
+		checkLicense(ctx, k, values, r)
 		podCtx, stop := interruptible(ctx)
 		defer stop()
-		checkPlannedPreflight(podCtx, k, values, false, r)
-		checkCloudIdentities(podCtx, k, values, r)
+		checkPlannedPods(podCtx, k, values, false, r)
 		if err := interruption(podCtx); err != nil {
 			return fmt.Errorf("preflight: %w%s", err, retryHint)
 		}
@@ -233,8 +234,11 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 	}
 
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: installing release %s from %s\n", k.release, o.chart.ref)
-	if err := k.helmWait(ctx, o.timeout, args...); err != nil {
-		printHookLogs(ctx, k)
+	hooks := followHookLogs(ctx, k)
+	err = k.helmWait(ctx, o.timeout, args...)
+	hooks.stop()
+	if err != nil {
+		hooks.print(ctx)
 		return fmt.Errorf("install release %s: %w (nullify selfhosted status shows what is not ready)", k.release, err)
 	}
 	if err := status(ctx, k); err != nil {
@@ -314,6 +318,7 @@ func previewInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions,
 	} else {
 		r := &report{out: k.stdout}
 		preflight(ctx, k, run.values, r)
+		checkLicense(ctx, k, run.values, r)
 		if run.values.UsesExternalPostgres() {
 			r.notChecked(plannedCheck, "its Pod needs the namespace and the Secrets of the install; a preview writes nothing", "install --apply runs the check after it makes them and before helm")
 		}
@@ -382,15 +387,12 @@ func plannedRelease(ctx context.Context, k *kube, o releaseOptions, installed bo
 // not exist yet. An existing one is kept as it is.
 func createSecrets(ctx context.Context, k *kube, a *answers) error {
 	for _, spec := range a.secrets() {
-		kind := "secret"
-		if spec.configMap {
-			kind = "configmap"
-		}
-		out, err := k.kubectlIn(ctx, "get", kind, spec.name, "--ignore-not-found", "--output=name")
+		kind := spec.kind()
+		found, err := spec.exists(ctx, k)
 		if err != nil {
-			return fmt.Errorf("read %s %s: %w", kind, spec.name, err)
+			return err
 		}
-		if strings.TrimSpace(string(out)) != "" {
+		if found {
 			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s %s exists; kept as it is\n", kind, spec.name)
 			continue
 		}
@@ -408,6 +410,23 @@ func createSecrets(ctx context.Context, k *kube, a *answers) error {
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: created %s %s\n", kind, spec.name)
 	}
 	return nil
+}
+
+// kind is the kubectl name of the kind of the object.
+func (s secretSpec) kind() string {
+	if s.configMap {
+		return "configmap"
+	}
+	return "secret"
+}
+
+// exists reports whether the cluster has the Secret or the ConfigMap.
+func (s secretSpec) exists(ctx context.Context, k *kube) (bool, error) {
+	out, err := k.kubectlIn(ctx, "get", s.kind(), s.name, "--ignore-not-found", "--output=name")
+	if err != nil {
+		return false, fmt.Errorf("read %s %s: %w", s.kind(), s.name, err)
+	}
+	return strings.TrimSpace(string(out)) != "", nil
 }
 
 func secretManifest(spec secretSpec, data map[string]string, release string) map[string]any {
@@ -474,6 +493,7 @@ func upgradePlan(ctx context.Context, k *kube, o releaseOptions, values *chartVa
 
 	r := &report{out: k.stdout, revise: reviseUpgrade(ctx, k)}
 	preflight(ctx, k, values, r)
+	checkLicense(ctx, k, values, r)
 	checkPlannedPreflight(ctx, k, values, true, r)
 	if err := interruption(ctx); err != nil {
 		return err
@@ -655,7 +675,7 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 		}
 	}
 
-	sig := catchSignals(ctx, k.stderr)
+	sig := catchSignals(ctx, k.stderr, operationUninstall)
 	defer sig.stop()
 	release, err := lockUninstall(sig.cleanup, k, installed)
 	if err != nil {
@@ -663,7 +683,7 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 	}
 	if err := removeRelease(sig.run, k, o, values, installed); err != nil {
 		if releaseErr := release(); releaseErr != nil {
-			return errors.Join(err, fmt.Errorf("%w. Then run nullify selfhosted maintenance unlock --force; its preview prints how to confirm it", releaseErr))
+			return errors.Join(err, fmt.Errorf("%w. Then run the same uninstall command again", releaseErr))
 		}
 		return fmt.Errorf("%w. Run the same uninstall command again", err)
 	}
@@ -673,8 +693,8 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 
 	if !o.purge {
 		_, _ = fmt.Fprintf(k.stdout, "release %s removed. Kept: the generated Secrets, the PersistentVolumeClaims and their PersistentVolumes "+
-			"(cloud disks that still cost money), namespace %s-recipe-sandbox, and namespace %s. "+
-			"uninstall --purge --apply deletes them\n", k.release, k.namespace, jobsNamespace)
+			"(cloud disks that still cost money)%s. "+
+			"uninstall --purge deletes them\n", k.release, keptNamespaces(ctx, k, k.namespace+"-recipe-sandbox", jobsNamespace))
 		noteClusters(k, keptClusters, deletedClusters)
 		return nil
 	}
@@ -685,6 +705,22 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 		}
 	}
 	return nil
+}
+
+// keptNamespaces lists the namespaces that exist. It names one that it cannot
+// read too, and says so.
+func keptNamespaces(ctx context.Context, k *kube, namespaces ...string) string {
+	var list string
+	for _, namespace := range namespaces {
+		exists, err := namespaceExists(ctx, k, namespace)
+		switch {
+		case err != nil:
+			list += ", namespace " + namespace + " (not checked: " + err.Error() + ")"
+		case exists:
+			list += ", namespace " + namespace
+		}
+	}
+	return list
 }
 
 // deleteTaskJobs deletes the unfinished task Jobs of the release in its Job
@@ -729,12 +765,25 @@ func (s *settings) chartOfPurge(cmd *cobra.Command, k *kube) (chartSource, func(
 // on uninstall with worker versioning and which hold no data. With purge it
 // then runs the purge script of the chart.
 func removeRelease(ctx context.Context, k *kube, o uninstallOptions, values *chartValues, installed bool) error {
+	var scripts string
+	if o.purge {
+		dir, cleanup, err := chartScripts(ctx, k, o.chart)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		if err := checkPurgeHelm(ctx, dir); err != nil {
+			return err
+		}
+		scripts = dir
+	}
 	if installed {
 		if err := quiesce(ctx, k, values, o.timeout); err != nil {
 			return fmt.Errorf("stop the workloads of release %s, which start the task Jobs, before the uninstall: %w. The uninstall stopped before helm uninstall and the purge, and the workloads that stopped stay stopped: "+
 				"nullify selfhosted maintenance off --apply starts them again", k.release, err)
 		}
 	}
+	deleteEndedToolboxes(ctx, k, "")
 	if err := deleteTaskJobs(ctx, k, cmp.Or(o.jobsNamespace, values.jobsNamespace(k.namespace))); err != nil {
 		return err
 	}
@@ -751,20 +800,84 @@ func removeRelease(ctx context.Context, k *kube, o uninstallOptions, values *cha
 		return nil
 	}
 
-	dir, cleanup, err := chartScripts(ctx, k, o.chart)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
 	args := []string{k.release, k.namespace, "--yes-delete-all-data"}
 	if o.jobsNamespace != "" {
 		args = append(args, o.jobsNamespace)
 	}
-	if err := runChartScript(ctx, k, dir, "uninstall-purge.sh", args...); err != nil {
+	stop := notePodsOfPurge(ctx, k, cmp.Or(o.jobsNamespace, values.jobsNamespace(k.namespace)))
+	err := runChartScript(ctx, k, scripts, purgeScriptName, args...)
+	stop()
+	if err != nil {
 		return fmt.Errorf("purge release %s: %w", k.release, err)
 	}
 	noteSavedSecrets(ctx, k)
 	return nil
+}
+
+const purgeScriptName = "uninstall-purge.sh"
+
+// checkPurgeHelm refuses, before anything stops, a purge script that needs
+// Helm 3 when helm is a later version: Helm 4 has no list --all.
+func checkPurgeHelm(ctx context.Context, chartDir string) error {
+	script, err := os.ReadFile(filepath.Join(chartDir, "scripts", purgeScriptName))
+	if err != nil {
+		return fmt.Errorf("read the purge script of the chart: %w", err)
+	}
+	if !strings.Contains(string(script), "helm list --all") {
+		return nil
+	}
+	version, err := capture(ctx, nil, "helm version", "helm", "version", "--short")
+	if err != nil {
+		return err
+	}
+	if match := helmVersionPattern.FindStringSubmatch(string(version)); match != nil && match[1] != "3" {
+		return fmt.Errorf("%w: the purge script of this chart needs Helm 3, and this machine has %s. Nothing changed. Put Helm 3 first in PATH, then run the same command again",
+			ErrInvalidOption, strings.TrimSpace(string(version)))
+	}
+	return nil
+}
+
+// purgeNoteInterval is the time between two notes of notePodsOfPurge. Tests
+// replace it.
+var purgeNoteInterval = 30 * time.Second
+
+// notePodsOfPurge names, until the returned function runs, the Pods of the
+// release that still run. The purge deletes no key and no volume before they
+// end, and its script waits for them without a word.
+func notePodsOfPurge(ctx context.Context, k *kube, jobsNamespace string) func() {
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for sleep(ctx, purgeNoteInterval) == nil {
+			notePurgePods(ctx, k, "app.kubernetes.io/instance="+k.release+",app.kubernetes.io/name in (nullify,nullify-ai-gateway),!cnpg.io/cluster")
+			notePurgePods(ctx, k.in(jobsNamespace), jobOwnerLabel+"="+k.release)
+			notePurgePods(ctx, k.in(k.namespace+"-recipe-sandbox"), jobOwnerLabel+"="+k.release)
+		}
+	}()
+	return func() {
+		cancel()
+		wg.Wait()
+	}
+}
+
+// notePurgePods names the running Pods of selector in the namespace of k.
+func notePurgePods(ctx context.Context, k *kube, selector string) {
+	out, err := k.kubectlIn(ctx, "get", "pods", "--selector", selector, "--field-selector", "status.phase!=Succeeded,status.phase!=Failed", "--output=name")
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the purge still runs; read the Pods that it waits for: %v\n", err)
+		return
+	}
+	pods := strings.Fields(string(out))
+	if len(pods) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the purge waits until these Pods in namespace %s end: %s. A toolbox Pod belongs to another nullify selfhosted command, such as a backup, and stays for up to 6 hours when that command was killed. When it no longer runs, delete its Pod with %s\n",
+		k.namespace, strings.Join(pods, ", "), k.kubectlHint("delete pod <name>"))
 }
 
 // checkNamespaceHoldsOnlyRelease refuses to delete the release namespace when
@@ -927,16 +1040,21 @@ func lockUninstall(ctx context.Context, k *kube, installed bool) (func() error, 
 		return nil, err
 	}
 	if j.unfinished() {
+		prior := *j
 		j.Holder, j.State, j.Error = holder, journalDone, "ended by nullify selfhosted uninstall"
-		if err := j.save(ctx, k, time.Now()); err != nil {
+		if err := j.open(ctx, k, &prior, time.Now()); err != nil {
 			return nil, err
 		}
 	}
-	return func() error { return releaseLease(ctx, k, holder) }, nil
+	return func() error { return freeLock(ctx, k, holder, operationUninstall) }, nil
 }
 
-// confirm reads one line and accepts only the expected word.
+// confirm reads one line and accepts only the expected word. It does not read
+// a standard input that is not a terminal, which can stay open for ever.
 func confirm(in io.Reader, want string) error {
+	if noTerminal(in) {
+		return ErrNotConfirmed
+	}
 	line, err := bufio.NewReader(in).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("read confirmation: %w", err)
@@ -1060,5 +1178,5 @@ func noteSavedSecrets(ctx context.Context, k *kube) {
 	if len(saved) == 0 {
 		return
 	}
-	_, _ = fmt.Fprintf(k.stdout, "a restore saved old keys and passwords in Secrets that the purge keeps. To delete them: kubectl delete secret --namespace %s %s\n", k.namespace, strings.Join(saved, " "))
+	_, _ = fmt.Fprintf(k.stdout, "a restore saved old keys and passwords in Secrets that the purge keeps. To delete them: %s\n", k.kubectlHint("delete secret "+strings.Join(saved, " ")))
 }

@@ -246,11 +246,10 @@ func runMigrationJob(ctx context.Context, k *kube, j *migrationJob, out io.Write
 	if err := k.create(ctx, j.manifest); err != nil {
 		return fmt.Errorf("start migration Job %s: %w", j.name, err)
 	}
-	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for migration Job %s\n", j.name)
 	err := waitJob(ctx, k, j.name, migrationJobLimit)
 	logsErr := k.kubectlStream(ctx, nil, out, "logs", "job/"+j.name, "--all-containers", "--prefix", "--tail=200")
 	if err != nil {
-		return errors.Join(err, logsErr)
+		return errors.Join(deleteBlockedJob(ctx, k, j.name, err), logsErr)
 	}
 	return nil
 }
@@ -303,8 +302,10 @@ func migrateApply(ctx context.Context, k *kube, o releaseOptions, out io.Writer)
 }
 
 // printHookLogs prints the last logs of the preflight and the migration Jobs
-// of the release, for an install or upgrade whose hook failed.
+// of the release, for an install or upgrade whose hook failed. It does not wait
+// for a cluster that cannot be reached.
 func printHookLogs(ctx context.Context, k *kube) {
+	ctx = context.WithValue(ctx, reconnectKey{}, nil)
 	printJobLogs(ctx, k, "preflight", "preflight Job logs")
 	printJobLogs(ctx, k, "migrate", "migration Job logs")
 }

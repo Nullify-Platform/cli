@@ -9,8 +9,11 @@ import (
 	"io"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/nullify-platform/cli/selfhosted/internal/redact"
 )
 
 // kube runs kubectl and helm against one kubeconfig context, namespace and
@@ -26,6 +29,9 @@ type kube struct {
 	// nodeAutoscaler is set when the operator says that the cluster adds
 	// nodes for Pending Pods (--node-autoscaler).
 	nodeAutoscaler bool
+	// blockLimit is how long a wait goes on with a Pod that can still start.
+	// Zero is the usual limit.
+	blockLimit time.Duration
 	// command is the command line of the running command, without its flags.
 	command string
 	// commandLine is command with the flags of the operator, except
@@ -136,7 +142,54 @@ func (k *kube) kubectl(ctx context.Context, args ...string) ([]byte, error) {
 
 // kubectlIn runs kubectl in the release namespace and returns its stdout.
 func (k *kube) kubectlIn(ctx context.Context, args ...string) ([]byte, error) {
-	return capture(ctx, nil, label("kubectl", args), "kubectl", k.kubectlArgs(append([]string{"--namespace", k.namespace}, args...))...)
+	run := func(ctx context.Context) ([]byte, error) {
+		return capture(ctx, nil, label("kubectl", args), "kubectl", k.kubectlArgs(append([]string{"--namespace", k.namespace}, args...))...)
+	}
+	if !slices.Contains(repeatableCalls, args[0]) {
+		return run(ctx)
+	}
+	return reconnect(ctx, run)
+}
+
+// repeatableCalls are the kubectl calls of kubectlIn that have the same result
+// when they run twice: reads, waits and merge patches.
+var repeatableCalls = []string{"get", "rollout", "patch"}
+
+// reconnectLimit is how long an operation that holds the maintenance lock
+// tries again when it cannot reach the cluster, and reconnectDelay the time
+// between two tries. Tests replace them.
+var (
+	reconnectLimit = 3 * time.Minute
+	reconnectDelay = 5 * time.Second
+)
+
+// reconnectKey marks the context of an operation that holds the maintenance
+// lock.
+type reconnectKey struct{}
+
+// reconnect runs a repeatable call. In an operation that holds the maintenance
+// lock, it runs the call again while the cluster cannot be reached, so a short
+// loss of the connection does not end the operation. The calls that call makes
+// with its context are not tried again on their own.
+func reconnect(ctx context.Context, call func(context.Context) ([]byte, error)) ([]byte, error) {
+	once := context.WithValue(ctx, reconnectKey{}, nil)
+	out, err := call(once)
+	for deadline := time.Now().Add(reconnectLimit); err != nil && ctx.Value(reconnectKey{}) != nil && connectionLost(err) && time.Now().Before(deadline); {
+		if sleep(ctx, reconnectDelay) != nil {
+			break
+		}
+		out, err = call(once)
+	}
+	return out, err
+}
+
+// lostConnections are the texts of kubectl and helm for a cluster that did not
+// answer at all.
+var lostConnections = []string{"cluster unreachable", "failed to download openapi", "Unable to connect to the server", "The connection to the server", "no such host", "i/o timeout"}
+
+// connectionLost reports the error of a call that did not reach the cluster.
+func connectionLost(err error) bool {
+	return slices.ContainsFunc(lostConnections, func(sign string) bool { return strings.Contains(err.Error(), sign) })
 }
 
 // kubectlStream runs kubectl in the release namespace with the given streams.
@@ -147,6 +200,11 @@ func (k *kube) kubectlStream(ctx context.Context, stdin io.Reader, stdout io.Wri
 // kubectlStreamEnv runs kubectl in the release namespace with extra environment
 // overrides and the given streams.
 func (k *kube) kubectlStreamEnv(ctx context.Context, env map[string]string, stdin io.Reader, stdout io.Writer, args ...string) error {
+	if args[0] == "logs" {
+		masked := &logWriter{out: stdout}
+		defer masked.flush()
+		stdout = masked
+	}
 	return streamEnv(ctx, stdin, stdout, k.stderr, mergeEnvironment(nil, env), label("kubectl", args), "kubectl", k.kubectlArgs(append([]string{"--namespace", k.namespace}, args...))...)
 }
 
@@ -268,23 +326,34 @@ func (k *kube) releaseInstalled(ctx context.Context) (bool, error) {
 	return len(releases) > 0, nil
 }
 
-// unreachable adds the way out to the error of a call that could not reach
-// the cluster. Other errors pass unchanged.
 // missingContext matches the kubectl and helm error for a context that the
 // kubeconfig does not have.
 var missingContext = regexp.MustCompile(`context "[^"]*" does not exist`)
 
+// unreachable adds the way out to the error of a call that could not reach
+// the cluster. Other errors pass unchanged.
 func unreachable(err error) error {
+	if errors.Is(err, ErrContextNotFound) || errors.Is(err, ErrClusterUnreachable) || errors.Is(err, ErrSignInExpired) {
+		return err
+	}
 	text := err.Error()
 	if strings.Contains(text, "context was not found") || missingContext.MatchString(text) {
 		return fmt.Errorf("%w (%w)", err, ErrContextNotFound)
 	}
-	for _, sign := range []string{"cluster unreachable", "Unable to connect to the server", "no such host", "i/o timeout", "context deadline exceeded", "Client.Timeout"} {
-		if strings.Contains(text, sign) {
-			return fmt.Errorf("%w (%w)", err, ErrClusterUnreachable)
-		}
+	if connectionLost(err) || strings.Contains(text, "context deadline exceeded") || strings.Contains(text, "Client.Timeout") {
+		return fmt.Errorf("%w (%w)", err, ErrClusterUnreachable)
 	}
 	return err
+}
+
+// noAnswer reports an error of a cluster that cannot be reached or refuses
+// the sign-in, so that nothing is known about the release.
+func noAnswer(err error) bool {
+	if err == nil {
+		return false
+	}
+	err = unreachable(err)
+	return errors.Is(err, ErrClusterUnreachable) || errors.Is(err, ErrSignInExpired)
 }
 
 // requireTools checks that helm and kubectl are on PATH.
@@ -300,9 +369,65 @@ func requireTools(names ...string) error {
 func capture(ctx context.Context, stdin io.Reader, what, name string, args ...string) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
 	if err := stream(ctx, stdin, &stdout, &stderr, what, name, args...); err != nil {
-		return stdout.Bytes(), fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+		return stdout.Bytes(), clusterError(fmt.Errorf("%w: %s", err, toolError(stderr.String())))
 	}
 	return stdout.Bytes(), nil
+}
+
+// clientNoise matches the lines that kubectl logs before its error, one for
+// each attempt.
+var clientNoise = regexp.MustCompile(`(?m)^[EWI][0-9]{4} .*(?:memcache|request)\.go:[0-9]+\].*\n?`)
+
+// toolError is the error text of helm or kubectl without its log lines and
+// without credentials: an error of the API server can repeat the object that
+// it refuses.
+func toolError(stderr string) string {
+	text := strings.TrimSpace(clientNoise.ReplaceAllString(stderr, ""))
+	return redact.Text(firstNonEmpty(text, strings.TrimSpace(stderr)))
+}
+
+// clusterSigns are the errors of helm and kubectl for a cluster that they
+// cannot use. No program in a Pod prints them.
+var clusterSigns = []struct {
+	text string
+	err  error
+}{
+	{"getting credentials: exec", ErrSignInExpired},
+	{"You must be logged in to the server", ErrSignInExpired},
+	{"the server has asked for the client to provide credentials", ErrSignInExpired},
+	{`cluster unreachable: context "`, ErrContextNotFound},
+	{`error: context "`, ErrContextNotFound},
+	{"context was not found for specified context", ErrContextNotFound},
+	{"Unable to connect to the server", ErrClusterUnreachable},
+	{"cluster unreachable", ErrClusterUnreachable},
+	{"The connection to the server", ErrClusterUnreachable},
+}
+
+// clusterError adds the way out to the error of any call that says itself
+// that the cluster or its sign-in is the cause.
+func clusterError(err error) error {
+	text := err.Error()
+	for _, sign := range clusterSigns {
+		if strings.Contains(text, sign.text) {
+			return fmt.Errorf("%w (%w)", err, sign.err)
+		}
+	}
+	return err
+}
+
+// signInCommand is the command that renews the sign-in of the cloud that the
+// error text names, or "".
+func signInCommand(text string) string {
+	for _, cloud := range []struct{ sign, command string }{
+		{"aws", "aws sso login"},
+		{"gcloud", "gcloud auth login"},
+		{"kubelogin", "az login"},
+	} {
+		if strings.Contains(text, cloud.sign) {
+			return cloud.command
+		}
+	}
+	return ""
 }
 
 func stream(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, what, name string, args ...string) error {
