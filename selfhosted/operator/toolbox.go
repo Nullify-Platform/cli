@@ -172,7 +172,7 @@ func startPod(ctx context.Context, k *kube, manifest map[string]any) (*toolbox, 
 var toolboxStartLimit = 5 * time.Minute
 
 // toolboxPullLimit is how much longer the Pod may take while a node pulls its
-// image and no pull failed: the first pull of a large image can be slow.
+// image: the first pull of a large image can be slow.
 var toolboxPullLimit = 10 * time.Minute
 
 // waitReady waits until the Pod is ready. It prints the reason when the Pod

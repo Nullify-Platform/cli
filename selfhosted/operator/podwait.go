@@ -50,7 +50,7 @@ type podBlock struct {
 	// pull is what waits and the full pull error, when a node could not pull an
 	// image of the Pod.
 	pull *pullError
-	// pulling is true when a node pulls an image and no pull failed.
+	// pulling is true when a node pulls an image now.
 	pulling bool
 }
 
@@ -75,7 +75,7 @@ var (
 	pullNetworkLimit = 2 * time.Minute
 	// pullRetryLimit is how long a wait whose time is over goes on after a failed
 	// pull, so that the kubelet can try again.
-	pullRetryLimit = 45 * time.Second
+	pullRetryLimit = 2 * time.Minute
 )
 
 // pullRefusal is a text of a pull error that another attempt does not change,
@@ -165,6 +165,8 @@ func lastPull(ctx context.Context, k *kube, pod string) (failure string, pulling
 			if at >= failed {
 				failure, failed = event.Message, at
 			}
+		case event.Reason == "BackOff", event.Reason == "Failed":
+			ended = max(ended, at)
 		}
 	}
 	return failure, started > ended

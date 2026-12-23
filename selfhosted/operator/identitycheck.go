@@ -156,7 +156,10 @@ func checkCloudIdentities(ctx context.Context, k *kube, values *chartValues, r *
 		default:
 			err := probe()
 			started, older = started || err == nil, errors.Is(err, errOlderIdentityImage)
-			tried[login] = true
+			tried[login] = tried[login] || !errors.Is(err, errNoIdentityPod)
+			if started && errors.Is(err, ErrImagePull) {
+				err = errPullLogin
+			}
 			r.noteImagePull(err, login)
 		}
 	}

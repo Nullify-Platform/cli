@@ -145,7 +145,7 @@ sha256sum --ignore-missing -c checksums.txt
 gh attestation verify nullify_linux_amd64.deb --repo Nullify-Platform/cli
 ```
 
-Check the platform signatures, only for a file that the Signing table marks as signed (these commands refuse an unsigned file):
+Check the platform signatures, only for a file that the Signing table marks as signed (they say nothing useful about an unsigned file):
 
 ```sh
 # macOS
