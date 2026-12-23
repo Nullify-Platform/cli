@@ -78,6 +78,25 @@ func TestBuildGitHubAppManifest_PrivateAndModes(t *testing.T) {
 	require.Equal(t, "https://nullify.acme.example/api/core/github/webhook", oidcManifest.HookAttributes.URL)
 }
 
+func TestGitHubAppNameIsNotTheSameForEverybody(t *testing.T) {
+	for _, tt := range []struct{ name, flag, org, domain, want string }{
+		{name: "the organization", org: "acme", domain: "nullify.acme.example", want: "Nullify acme"},
+		{name: "the domain of a personal account", domain: "nullify.acme.example", want: "Nullify acme-example"},
+		{name: "another host", domain: "security.acme.example", want: "Nullify security-acme-example"},
+		{name: "a long organization", org: "acme-international-holdings-of-the-north", domain: "nullify.acme.example", want: "Nullify acme-international-holdings"[:maxGitHubAppNameLength]},
+		{name: "no hyphen at the cut", org: "acme-international-group-a-of-north", domain: "nullify.acme.example", want: "Nullify acme-international-group-a"},
+		{name: "the flag", flag: "Acme Security", org: "acme", domain: "nullify.acme.example", want: "Acme Security"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := resolveGitHubCreateConfig(&githubCreateOptions{name: tt.flag, org: tt.org, domain: tt.domain, webhooks: "relay"}, nil)
+
+			require.NoError(t, err)
+			require.Equal(t, tt.want, cfg.name)
+			require.LessOrEqual(t, len(cfg.name), maxGitHubAppNameLength)
+		})
+	}
+}
+
 func TestResolveGitHubCreateConfig_Validation(t *testing.T) {
 	tests := []struct {
 		name    string

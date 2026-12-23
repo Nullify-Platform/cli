@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -298,4 +299,32 @@ func TestCreateGitHubAppWithoutAnOwnerStops(t *testing.T) {
 
 	require.ErrorIs(t, err, ErrInvalidOption)
 	require.ErrorContains(t, err, "--github-org")
+}
+
+// TestSetupNamesTheGitHubApp runs setup without a browser and reads the page
+// that a person opens.
+func TestSetupNamesTheGitHubApp(t *testing.T) {
+	for _, tt := range []struct{ name, flag, want string }{
+		{name: "the organization", want: "Nullify acme"},
+		{name: "--github-app-name", flag: "Acme Security", want: "Acme Security"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			cmd := &cobra.Command{}
+			cmd.SetIn(&bytes.Buffer{})
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+			r := &setupRun{cmd: cmd, s: &settings{}, apply: true,
+				a: &answers{scm: scmGitHub, githubCreate: true, githubOrg: "acme", githubAppName: tt.flag, domain: "nullify.acme.example", webhooks: "relay"}}
+
+			err := r.createGitHubApp(t.Context())
+
+			require.ErrorIs(t, err, ErrPersonNeeded)
+			require.ErrorContains(t, err, "--github-app-name <another name>")
+			page, readErr := os.ReadFile("nullify-github-app.html")
+			require.NoError(t, readErr)
+			require.Contains(t, string(page), "<code>"+tt.want+"</code>")
+			require.Contains(t, string(page), html.EscapeString(`"name":"`+tt.want+`"`))
+		})
+	}
 }

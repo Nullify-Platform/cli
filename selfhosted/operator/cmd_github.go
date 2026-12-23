@@ -147,9 +147,10 @@ func githubCommand(s *settings) *cobra.Command {
 	return cmd
 }
 
+const githubAppNameUsage = "name of the GitHub App, which must be free on all of GitHub (at most 34 characters; default Nullify and the organization, else Nullify and the domain)"
+
 func githubCreateCommand(s *settings) *cobra.Command {
 	o := githubCreateOptions{
-		name:        "Nullify",
 		listen:      "127.0.0.1:0",
 		waitInstall: true,
 		pageFile:    "nullify-github-app.html",
@@ -180,7 +181,7 @@ func githubCreateCommand(s *settings) *cobra.Command {
 
 	f := cmd.Flags()
 	f.StringVar(&o.org, "org", "", "GitHub organization login that will own the private App (omit to create under your personal account)")
-	f.StringVar(&o.name, "name", o.name, "GitHub App name (at most 34 characters)")
+	f.StringVar(&o.name, "name", "", githubAppNameUsage)
 	f.StringVar(&o.githubBaseURL, "github-base-url", "", "GitHub origin URL (default from values, else https://github.com)")
 	f.StringVar(&o.domain, "domain", "", "DNS domain of the Nullify install (default from values)")
 	f.StringVar(&o.webhookHost, "webhook-host", "", "public DNS host for direct webhooks (default from values; required for github.com with --webhooks direct)")
@@ -406,7 +407,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 		return err
 	}
 
-	handoff := githubHandoff{codeFlag: "--code", waitFlag: "--wait-browser", listen: o.listen, noBrowser: o.noBrowser, code: o.code, pageFile: o.pageFile, wait: browserWait(o.waitBrowser, cmd.InOrStdin())}
+	handoff := githubHandoff{codeFlag: "--code", waitFlag: "--wait-browser", nameFlag: "--name", listen: o.listen, noBrowser: o.noBrowser, code: o.code, pageFile: o.pageFile, wait: browserWait(o.waitBrowser, cmd.InOrStdin())}
 	conv := existing
 	if conv == nil || o.replace {
 		if conv, err = registerGitHubApp(ctx, cmd, client, resolved, handoff); err != nil {
@@ -493,8 +494,10 @@ type githubHandoff struct {
 	// codeFlag is the flag of the command that takes the address of the
 	// browser, and waitFlag the one that waits for a browser, or "".
 	codeFlag, waitFlag string
-	listen             string
-	noBrowser          bool
+	// nameFlag is the flag of the command that names the App.
+	nameFlag  string
+	listen    string
+	noBrowser bool
 	// code is the conversion code, or the callback URL, of an App that a
 	// person confirmed already.
 	code string
@@ -502,6 +505,12 @@ type githubHandoff struct {
 	pageFile string
 	// wait is how long to wait for the person. Zero does not wait.
 	wait time.Duration
+}
+
+// nameTaken says what to do when GitHub refuses the name. GitHub says so on
+// its own page, and the command does not learn of it.
+func (h githubHandoff) nameTaken() string {
+	return "When GitHub says that the name is already taken, change it in the name field of that page, or run the same command again with " + h.nameFlag + " <another name>"
 }
 
 // browserWait returns how long to wait for a person: given, else ten minutes
@@ -675,6 +684,18 @@ func (r resolvedGitHubCreate) webhookOrigin() string {
 	return "https://" + r.domain
 }
 
+// defaultGitHubAppName names the App after its organization, else after the
+// domain of the install: an App name is unique on all of GitHub, so the product
+// name alone is taken.
+func defaultGitHubAppName(org, domain string) string {
+	owner := firstNonEmpty(org, strings.ReplaceAll(strings.TrimPrefix(strings.ToLower(domain), "nullify."), ".", "-"))
+	full := "Nullify " + owner
+	if len(full) > maxGitHubAppNameLength {
+		full = full[:maxGitHubAppNameLength]
+	}
+	return strings.TrimRight(full, "-")
+}
+
 func resolveGitHubCreateConfig(o *githubCreateOptions, values *chartValues) (resolvedGitHubCreate, error) {
 	var v chartValues
 	if values != nil {
@@ -694,14 +715,6 @@ func resolveGitHubCreateConfig(o *githubCreateOptions, values *chartValues) (res
 		return resolvedGitHubCreate{}, err
 	}
 
-	name := strings.TrimSpace(firstNonEmpty(o.name, "Nullify"))
-	if name == "" {
-		return resolvedGitHubCreate{}, fmt.Errorf("%w: --name must not be empty", ErrInvalidOption)
-	}
-	if len(name) > maxGitHubAppNameLength {
-		return resolvedGitHubCreate{}, fmt.Errorf("%w: --name %q is %d characters (GitHub allows at most %d)", ErrInvalidOption, name, len(name), maxGitHubAppNameLength)
-	}
-
 	org := strings.TrimSpace(o.org)
 	if org != "" && (strings.ContainsAny(org, "/?#@ \t\r\n") || org == "." || org == "..") {
 		return resolvedGitHubCreate{}, fmt.Errorf("%w: --org %q is not a valid GitHub organization login", ErrInvalidOption, org)
@@ -713,6 +726,11 @@ func resolveGitHubCreateConfig(o *githubCreateOptions, values *chartValues) (res
 	}
 	if err := validateDomainFlag(domain); err != nil {
 		return resolvedGitHubCreate{}, err
+	}
+
+	name := firstNonEmpty(strings.TrimSpace(o.name), defaultGitHubAppName(org, domain))
+	if len(name) > maxGitHubAppNameLength {
+		return resolvedGitHubCreate{}, fmt.Errorf("%w: the GitHub App name %q is %d characters (GitHub allows at most %d)", ErrInvalidOption, name, len(name), maxGitHubAppNameLength)
 	}
 
 	webhooks := strings.TrimSpace(firstNonEmpty(o.webhooks, v.Webhooks, "direct"))
@@ -860,7 +878,7 @@ code { background: #f3f4f6; padding: 0.15rem 0.35rem; border-radius: 4px; }
 </head>
 <body>
 <h1>Create Private GitHub App</h1>
-<p>App name: <code>{{.AppName}}</code> (private)</p>
+<p>App name: <code>{{.AppName}}</code> (private). The name must be free on all of GitHub: when GitHub says that it is taken, change it in the name field of the next page.</p>
 <p>Target: <code>{{.Target}}</code></p>
 <form method="post" action="{{.ActionURL}}">
 <input type="hidden" name="manifest" value="{{.ManifestJSON}}">
@@ -1019,6 +1037,7 @@ func runManifestHandoff(ctx context.Context, cmd *cobra.Command, cfg resolvedGit
 	}()
 
 	errOut := cmd.ErrOrStderr()
+	_, _ = fmt.Fprintf(errOut, "The name of the App is %s. %s.\n", cfg.name, handoff.nameTaken())
 	_, port, _ := net.SplitHostPort(boundAddr)
 	remote := fmt.Sprintf("On another machine: open the file %s there, or run ssh -L %s:%s <this machine> and open the URL.", handoff.pageFile, port, boundAddr)
 	if handoff.noBrowser {
@@ -1059,8 +1078,8 @@ func writeHandoffPage(handoff githubHandoff, cfg resolvedGitHubCreate, state, re
 		full = handoff.pageFile
 	}
 	text := fmt.Sprintf("nobody confirmed the GitHub App yet, and nothing changed. (1) Copy %s to a machine with a browser that is signed in to GitHub, and open it there. "+
-		"(2) Confirm the App; GitHub can ask for a passkey or a password. (3) The browser then goes to %s?code=..., which does not load: this is expected. "+
-		"Save that address from the address bar in a file. (4) Within one hour, run the same command again with %s file:<that file>", full, redirectURL, handoff.codeFlag)
+		"(2) Confirm the App; GitHub can ask for a passkey or a password. %s. (3) The browser then goes to %s?code=..., which does not load: this is expected. "+
+		"Save that address from the address bar in a file. (4) Within one hour, run the same command again with %s file:<that file>", full, handoff.nameTaken(), redirectURL, handoff.codeFlag)
 	if handoff.waitFlag != "" {
 		text += ". When this machine has a browser, run it with " + handoff.waitFlag + " 10m instead: nothing is copied then"
 	}

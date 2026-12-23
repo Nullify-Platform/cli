@@ -62,7 +62,7 @@ var printedFlags = []string{
 	"admin-email", "admin-group", "ai-model", "ai-providers", "app-dir", "arch", "aws-role-arn", "backup", "backup-dir", "backup-recipient",
 	"backup-recipient-new", "bedrock-models", "bedrock-region", "bitbucket-workspace-id", "bitbucket-workspace-name", "bucket-prefix", "ca-bundle",
 	"chart", "connectivity", "customer", "dex-github-org", "dex-secret-name", "dir", "dist-url", "domain", "features", "file", "from", "gateway-parent",
-	"generated-secret", "github-app-id", "github-app-slug", "github-client-id", "github-installation-id", "github-org", "github-owner-id",
+	"generated-secret", "github-app-id", "github-app-name", "github-app-slug", "github-client-id", "github-installation-id", "github-org", "github-owner-id",
 	"github-owner-type", "gitlab-group-id", "gitlab-group-name", "gitlab-oauth-client-id", "gitlab-signin-client-id", "host", "identity-mode",
 	"image-pull-secret", "image-registry", "ingress-class", "ingress-mode", "ingress-peer-cidrs", "ingress-peer-namespace", "install",
 	"install-key-file", "jobs-namespace", "keys-secret", "kube-api-cidrs", "kube-context", "kubeconfig", "license", "license-file", "license-secret",

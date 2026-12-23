@@ -122,6 +122,7 @@ func TestGitHubCreateFromAnotherMachine(t *testing.T) {
 		wantErr    error
 	}{
 		{name: "nobody at a browser: the command ends and names the next step", wantText: "--code file:", wantErr: ErrPersonNeeded},
+		{name: "the stop says how to change a name that is taken", wantText: "run the same command again with --name <another name>", wantErr: ErrPersonNeeded},
 		{name: "the address of the browser gives the App", code: address + githubPageState, installed: true, wantAppID: "999",
 			wantWrites: []string{"POST /app-manifests/good/conversions", "PATCH /app/hook/config"}},
 		{name: "an App that nobody installed keeps its keys", code: address + githubPageState, wantAppID: "999", wantText: "/apps/nullify-acme/installations/new",

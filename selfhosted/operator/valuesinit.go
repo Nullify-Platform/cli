@@ -297,6 +297,8 @@ type answers struct {
 	githubCreate bool
 	// githubOrg is the owner of the App that setup creates (--github-org).
 	githubOrg string
+	// githubAppName is the name of that App (--github-app-name).
+	githubAppName string
 	// githubCode is the address of the browser after a person confirmed the
 	// App on another machine (--github-code).
 	githubCode string

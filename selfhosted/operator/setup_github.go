@@ -177,7 +177,7 @@ func (r *setupRun) createGitHubApp(ctx context.Context) error {
 		webhookHost = a.webhookHost
 	}
 	cfg, err := resolveGitHubCreateConfig(&githubCreateOptions{
-		org: org, name: "Nullify", githubBaseURL: a.githubBaseURL, domain: a.domain, webhookHost: webhookHost,
+		org: org, name: a.githubAppName, githubBaseURL: a.githubBaseURL, domain: a.domain, webhookHost: webhookHost,
 		webhooks: firstNonEmpty(a.webhooks, "direct"), identityMode: firstNonEmpty(a.identityMode, "dex"), secretName: githubAppSecret,
 	}, nil)
 	if err != nil {
@@ -188,7 +188,7 @@ func (r *setupRun) createGitHubApp(ctx context.Context) error {
 		return err
 	}
 
-	handoff := githubHandoff{codeFlag: "--github-code", listen: "127.0.0.1:0", code: a.githubCode, pageFile: "nullify-github-app.html", wait: browserWait(0, r.cmd.InOrStdin())}
+	handoff := githubHandoff{codeFlag: "--github-code", nameFlag: "--github-app-name", listen: "127.0.0.1:0", code: a.githubCode, pageFile: "nullify-github-app.html", wait: browserWait(0, r.cmd.InOrStdin())}
 	conv, err := registerGitHubApp(ctx, r.cmd, client, cfg, handoff)
 	if errors.Is(err, ErrPersonNeeded) {
 		return err
