@@ -126,14 +126,21 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	if err != nil {
 		return fmt.Errorf("read %s: %w", checksumsFile, err)
 	}
+	if prior.unfinished() && !prior.continues(operationUpgrade, operationRollback) {
+		return refuseUnfinished(ctx, k)
+	}
 	pending, err := readPendingRevision(ctx, k)
 	if err != nil {
 		return err
 	}
-	if pending != nil && (prior == nil || prior.State != journalRunning) {
+	if pending != nil {
 		if err := pending.checkStale(k, prior, o.timeout, time.Now()); err != nil {
 			return err
 		}
+	}
+	added, err := readNewObjects(ctx, k, revision.Revision)
+	if err != nil {
+		return err
 	}
 	keepData, err := keepsRestoredData(prior, operationRollback, backupIdentity{dir: o.backupDir, sha256: sum}, o.restoreAgain)
 	if err != nil {
@@ -146,6 +153,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	}
 	_, _ = fmt.Fprintf(k.stdout, "rollback of release %s: stop the workloads, %s, roll helm back to revision %d (chart %s), start the workloads\n",
 		k.release, data, revision.Revision, revision.Chart)
+	added.print(k.stdout)
 	_, _ = fmt.Fprintln(k.stdout, databaseTarget(k, values))
 	if server := values.runtimeServer(); server != "" {
 		_, _ = fmt.Fprintf(k.stdout, "note: %s\n", runtimeServerNote(server))
@@ -170,9 +178,6 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		}
 	}
 
-	if prior.unfinished() && !prior.continues(operationUpgrade, operationRollback) {
-		return refuseUnfinished(ctx, k)
-	}
 	holder := newHolder()
 	if _, err := acquireLease(ctx, k, holder, operationRollback, time.Now(), prior.endedHolder()); err != nil {
 		return err
@@ -182,7 +187,12 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		AfterUpgrade: prior.continues(operationUpgrade) || (prior.continues(operationRollback) && prior.AfterUpgrade),
 		State:        journalRunning, StartedAt: time.Now().UTC()}
 	if prior.continues(operationRollback) {
-		j.Earlier, j.LoadStarted = prior.changedSteps(), prior.halfRestored()
+		j.Earlier, j.LoadStarted, j.Removed = prior.changedSteps(), prior.halfRestored(), prior.Removed
+	}
+	for _, name := range added.removed() {
+		if !slices.Contains(j.Removed, name) {
+			j.Removed = append(j.Removed, name)
+		}
 	}
 	if keepData {
 		for _, step := range prior.Steps {
@@ -199,7 +209,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	defer sig.stop()
 	cleanup := sig.cleanup
 	err = runHeld(sig, k, holder, operationRollback, func(ctx context.Context) error {
-		return rollbackSteps(ctx, cleanup, k, j, values, manifest, revision, o)
+		return rollbackSteps(ctx, cleanup, k, j, values, manifest, revision, added, o)
 	})
 	switch {
 	case errors.Is(err, ErrLeaseLost):
@@ -284,7 +294,7 @@ func (j *journal) changedSteps() []journalStep {
 // does not replace the data that they wrote since. When the upgrade ran the
 // migrations and helm made no revision, their Job is not of a revision, so helm
 // would keep it and the next upgrade would not migrate the restored databases.
-func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *chartValues, manifest backupManifest, revision helmRevision, o rollbackOptions) error {
+func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *chartValues, manifest backupManifest, revision helmRevision, added newObjects, o rollbackOptions) error {
 	steps := []struct {
 		name string
 		run  func() error
@@ -318,6 +328,9 @@ func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *ch
 				return err
 			}
 			if err := joinLicenseSecretFor(ctx, k, revision.Revision); err != nil {
+				return err
+			}
+			if err := added.delete(ctx, k, o.timeout); err != nil {
 				return err
 			}
 			return helmRollback(ctx, k, o.timeout, revision.Revision)

@@ -102,6 +102,7 @@ func TestRestoreOfADroppedDatabase(t *testing.T) {
 			dir, key := backupFixture(t)
 			calls := fakeToolsWithInput(t, []response{
 				{match: "helm*list*", out: installed},
+				{match: "helm*status nullify*", out: helmDeployed},
 				{match: "helm*get metadata*", out: deployed},
 				{match: "helm*show chart*", out: "version: 1.2.0\n"},
 				{match: "helm*get values*", out: `{"advanced":{"postgresql":{"databases":{"app":"nullify"}}}}`},

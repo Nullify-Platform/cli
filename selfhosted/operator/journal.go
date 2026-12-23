@@ -86,11 +86,14 @@ type journal struct {
 	AllowDowngrade       bool `json:"allowDowngrade,omitempty"`
 	AllowDataStoreChange bool `json:"allowDataStoreChange,omitempty"`
 	// TargetRevision is the helm revision that a rollback goes back to.
-	TargetRevision int    `json:"targetRevision,omitempty"`
-	Recipient      string `json:"recipient,omitempty"`
-	SkipDatabases  bool   `json:"skipDatabases,omitempty"`
-	NoBackup       bool   `json:"noBackup,omitempty"`
-	SkipVerify     bool   `json:"skipVerify,omitempty"`
+	TargetRevision int `json:"targetRevision,omitempty"`
+	// Removed names the objects of the interrupted upgrade that a rollback
+	// deletes.
+	Removed       []string `json:"removed,omitempty"`
+	Recipient     string   `json:"recipient,omitempty"`
+	SkipDatabases bool     `json:"skipDatabases,omitempty"`
+	NoBackup      bool     `json:"noBackup,omitempty"`
+	SkipVerify    bool     `json:"skipVerify,omitempty"`
 	// NoRollback is true when a failed upgrade must stay in maintenance mode.
 	NoRollback bool `json:"noRollback,omitempty"`
 	// IncludeVulnDatabase is true when the backup holds the vulnerability
@@ -368,7 +371,7 @@ func (j *journal) revertHint(k *kube) string {
 	}
 	if j.FromRevision > 0 {
 		return fmt.Sprintf(", or revert it: stop the workloads with nullify selfhosted maintenance on --apply, restore the provider snapshot of the databases taken before the upgrade, run nullify selfhosted migrate reset-runtime --apply, "+
-			"then %s. The databases must be back first: the earlier release cannot use the new schema", j.snapshotRevert(k))
+			"and only when the databases are back, because the earlier release cannot use the new schema, %s", j.snapshotRevert(k))
 	}
 	return ""
 }
@@ -376,7 +379,7 @@ func (j *journal) revertHint(k *kube) string {
 // snapshotRevert names the commands that take a failed upgrade back when the
 // databases hold the provider snapshot again.
 func (j *journal) snapshotRevert(k *kube) string {
-	return k.helmHint(fmt.Sprintf("rollback %s %d", k.release, j.FromRevision)) + ", then nullify selfhosted maintenance off --apply --force"
+	return k.helmHint(fmt.Sprintf("rollback %s %d", k.release, j.FromRevision)) + " (when helm answers that it did not find an object with the name of an old one, run it a second time), then nullify selfhosted maintenance off --apply --force"
 }
 
 // save checks that the run of the journal still holds the maintenance Lease,
@@ -526,6 +529,9 @@ func (j *journal) print(w io.Writer) {
 	}
 	if j.BackupDir != "" {
 		_, _ = fmt.Fprintf(w, "  backup %s\n", j.BackupDir)
+	}
+	if len(j.Removed) > 0 {
+		_, _ = fmt.Fprintf(w, "  deletes the objects of the interrupted upgrade: %s\n", strings.Join(j.Removed, ", "))
 	}
 	for _, s := range j.Steps {
 		line := fmt.Sprintf("  %-8s %-10s %s", s.State, s.Name, s.At.Format(time.RFC3339))

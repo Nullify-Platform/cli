@@ -169,13 +169,18 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 	if err := confirmRestore(ctx, k, in, o, question); err != nil {
 		return err
 	}
+	if prior.unfinished() && !prior.continues(operationRestore) {
+		return refuseUnfinished(ctx, k)
+	}
+	if installed {
+		if err := freeStaleRevision(ctx, k, prior, o.timeout, time.Now()); err != nil {
+			return err
+		}
+	}
 	existing := values.withoutDatabases(o.missing)
 	present, load, err := planRestore(ctx, k, values, o, manifest.Databases, secrets)
 	if err != nil {
 		return err
-	}
-	if prior.unfinished() && !prior.continues(operationRestore) {
-		return refuseUnfinished(ctx, k)
 	}
 	checkCtx, stopCheck := interruptible(ctx)
 	err = checkRestoreDatabases(checkCtx, k, existing, o, installed, installArgs, secrets)

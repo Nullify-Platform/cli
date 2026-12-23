@@ -26,6 +26,8 @@ const helmBusy = "another operation (install/upgrade/rollback) is in progress"
 // helmGrace is the time after the helm wait in which a helm command ends.
 const helmGrace = 5 * time.Minute
 
+const defaultHelmWait = 45 * time.Minute
+
 const (
 	pendingInstall = "pending-install"
 	pendingUpgrade = "pending-upgrade"
@@ -41,20 +43,35 @@ type pendingRevision struct {
 	} `json:"info"`
 }
 
+// helmState is the last revision of a release.
+type helmState struct {
+	Version int `json:"version"`
+	Info    struct {
+		Status      string `json:"status"`
+		Description string `json:"description"`
+	} `json:"info"`
+}
+
+// readHelmState returns the last revision of the release, and the whole answer
+// of helm.
+func readHelmState(ctx context.Context, k *kube) (helmState, []byte, error) {
+	out, err := k.helm(ctx, "status", k.release, "--output", "json")
+	if err != nil {
+		return helmState{}, nil, fmt.Errorf("read the helm status of release %s: %w", k.release, unreachable(err))
+	}
+	var state helmState
+	if err := json.Unmarshal(out, &state); err != nil {
+		return helmState{}, nil, fmt.Errorf("decode helm status: %w", err)
+	}
+	return state, out, nil
+}
+
 // readPendingRevision returns the last revision of the release when it is
 // pending, or nil.
 func readPendingRevision(ctx context.Context, k *kube) (*pendingRevision, error) {
-	out, err := k.helm(ctx, "status", k.release, "--output", "json")
+	state, out, err := readHelmState(ctx, k)
 	if err != nil {
-		return nil, fmt.Errorf("read the helm status of release %s: %w", k.release, unreachable(err))
-	}
-	var state struct {
-		Info struct {
-			Status string `json:"status"`
-		} `json:"info"`
-	}
-	if err := json.Unmarshal(out, &state); err != nil {
-		return nil, fmt.Errorf("decode helm status: %w", err)
+		return nil, err
 	}
 	if !strings.HasPrefix(state.Info.Status, "pending-") {
 		return nil, nil
@@ -75,13 +92,13 @@ func (p *pendingRevision) describe(k *kube) string {
 }
 
 // ends returns the time at which a helm command that made the revision has
-// ended, whatever happened to it.
+// ended, whatever happened to it. helm gives its timeout to the hooks before
+// the change, to the wait and to the hooks after it. The command that made the
+// revision can have had a longer timeout than this one, so the default is the
+// least.
 func (p *pendingRevision) ends(timeout string) time.Time {
-	wait, err := time.ParseDuration(timeout)
-	if err != nil {
-		wait = 45 * time.Minute
-	}
-	return p.Info.LastDeployed.Add(wait + helmGrace)
+	wait, _ := time.ParseDuration(timeout)
+	return p.Info.LastDeployed.Add(3*max(wait, defaultHelmWait) + helmGrace)
 }
 
 // checkStale fails while the helm command that made the revision can still
@@ -89,7 +106,10 @@ func (p *pendingRevision) ends(timeout string) time.Time {
 // operator marked that run as ended with maintenance unlock --force, or when
 // the revision is older than the helm wait.
 func (p *pendingRevision) checkStale(k *kube, j *journal, timeout string, now time.Time) error {
-	if j.continues(operationUpgrade, operationRollback) && !p.Info.LastDeployed.After(j.UpdatedAt) {
+	if p.Info.LastDeployed.IsZero() {
+		return fmt.Errorf("%w: %s, and helm records no time for it, so the CLI cannot tell whether a helm command still runs. Nothing changed", ErrHelmPending, p.describe(k))
+	}
+	if j.continues(operationUpgrade, operationRollback, operationRestore) && !p.Info.LastDeployed.After(j.UpdatedAt) {
 		return nil
 	}
 	ends := p.ends(timeout)
@@ -170,21 +190,19 @@ func (p *pendingRevision) refuseResume(k *kube, j *journal, reason string) error
 		ErrHelmPending, p.describe(k), reason, firstNonEmpty(strings.TrimPrefix(j.revertHint(k), ", or "), j.wayOut(k)))
 }
 
-// freeStaleRevision marks the pending revision of a release without an
-// unfinished operation failed, when no helm command can still run.
-func freeStaleRevision(ctx context.Context, k *kube, timeout string, now time.Time) error {
-	if err := refuseUnfinished(ctx, k); err != nil {
-		return err
-	}
+// freeStaleRevision marks the pending revision of the release failed, when no
+// helm command can still run. j is the journal of an unfinished restore, which
+// the caller continues, or nil. helm needs no change for a pending install.
+func freeStaleRevision(ctx context.Context, k *kube, j *journal, timeout string, now time.Time) error {
 	p, err := readPendingRevision(ctx, k)
-	if err != nil || p == nil {
+	if err != nil || p == nil || p.Info.Status == pendingInstall {
 		return err
 	}
 	record, err := readHelmRecord(ctx, k, p.Version)
 	if err != nil {
 		return err
 	}
-	if err := p.checkAbandoned(ctx, k, nil, timeout, now); err != nil {
+	if err := p.checkAbandoned(ctx, k, j, timeout, now); err != nil {
 		return err
 	}
 	return p.markFailed(ctx, k, record)
@@ -204,8 +222,8 @@ func (p *pendingRevision) checkAbandoned(ctx context.Context, k *kube, j *journa
 		return fmt.Errorf("list the hook Jobs of helm: %w", err)
 	}
 	for _, job := range jobs.Items {
-		if job.Metadata.Annotations["helm.sh/hook"] != "" && job.Status.Active > 0 && !job.finished() {
-			return fmt.Errorf("%w: %s, and its hook Job %s still works. Run this command again when that Job ended (nullify selfhosted logs migrate shows the progress of a migration). Nothing changed",
+		if job.Metadata.Annotations["helm.sh/hook"] != "" && !job.finished() {
+			return fmt.Errorf("%w: %s, and its hook Job %s did not finish. Run this command again when that Job ended (nullify selfhosted logs migrate shows the progress of a migration). Nothing changed",
 				ErrHelmPending, p.describe(k), job.Metadata.Name)
 		}
 	}
@@ -215,6 +233,9 @@ func (p *pendingRevision) checkAbandoned(ctx context.Context, k *kube, j *journa
 // markFailed saves the record of the revision on this computer and then marks
 // it failed in the cluster.
 func (p *pendingRevision) markFailed(ctx context.Context, k *kube, record *helmRecord) error {
+	if record.status != p.Info.Status {
+		return fmt.Errorf("%w: helm changed revision %d of release %s to %s in this moment. Run this command again. Nothing changed", ErrHelmPending, p.Version, k.release, record.status)
+	}
 	id, err := clusterID(ctx, k)
 	if err != nil {
 		return err
@@ -248,6 +269,7 @@ type helmRecord struct {
 	secret       map[string]any
 	release      map[string]json.RawMessage
 	chartVersion string
+	status       string
 }
 
 func helmRecordName(k *kube, revision int) string {
@@ -267,6 +289,9 @@ func readHelmRecord(ctx context.Context, k *kube, revision int) (*helmRecord, er
 		return nil, fmt.Errorf("%w: Secret %s: %w", errHelmRecord, name, err)
 	}
 	var release struct {
+		Info struct {
+			Status string `json:"status"`
+		} `json:"info"`
 		Chart struct {
 			Metadata struct {
 				Version string `json:"version"`
@@ -276,7 +301,7 @@ func readHelmRecord(ctx context.Context, k *kube, revision int) (*helmRecord, er
 	if err := errors.Join(json.Unmarshal(raw, &release), json.Unmarshal(raw, &r.release)); err != nil {
 		return nil, fmt.Errorf("%w: Secret %s: %w", errHelmRecord, name, err)
 	}
-	r.chartVersion = release.Chart.Metadata.Version
+	r.chartVersion, r.status = release.Chart.Metadata.Version, release.Info.Status
 	return r, nil
 }
 

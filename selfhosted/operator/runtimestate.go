@@ -66,6 +66,9 @@ func allowsRuntimeReset(j *journal) (allowed, failedUpgrade bool) {
 // maintenance window or after a failed upgrade, whose workloads it stops. It is for a database that the tools of the provider
 // restored.
 func resetRuntimeAfterProviderRestore(ctx context.Context, k *kube, o releaseOptions, apply bool) (string, error) {
+	if stop, err := freeForRuntimeReset(ctx, k, o.timeout, apply); err != nil || stop {
+		return "", err
+	}
 	job, err := renderMigrationJob(ctx, k, o, migrateResetRuntime)
 	if err != nil {
 		return "", err
@@ -111,6 +114,28 @@ func resetRuntimeAfterProviderRestore(ctx context.Context, k *kube, o releaseOpt
 	}
 	_, _ = fmt.Fprintln(k.stdout, "the runtime state is reset. "+next)
 	return job.name, nil
+}
+
+// freeForRuntimeReset marks the helm revision of a killed upgrade failed: helm
+// renders no chart, which the reset needs, while the revision is pending. The
+// preview cannot go on then, and it reports that.
+func freeForRuntimeReset(ctx context.Context, k *kube, timeout string, apply bool) (bool, error) {
+	j, err := readJournal(ctx, k)
+	if err != nil {
+		return false, err
+	}
+	if _, failedUpgrade := allowsRuntimeReset(j); !failedUpgrade {
+		return false, nil
+	}
+	if apply {
+		return false, freeStaleRevision(ctx, k, j, timeout, time.Now())
+	}
+	p, err := readPendingRevision(ctx, k)
+	if err != nil || p == nil {
+		return false, err
+	}
+	_, _ = fmt.Fprintf(k.stdout, "dry run: %s. With --apply, the CLI marks it failed in the record of helm when no helm command can still run, stops the workloads and empties the runtime state. Nothing changed\n", p.describe(k))
+	return true, nil
 }
 
 // resetRuntimeSteps changes the status steps of a rendered Job into steps

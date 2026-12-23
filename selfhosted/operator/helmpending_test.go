@@ -1,7 +1,9 @@
 package operator
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -46,7 +48,7 @@ func TestAKilledHelmUpgradeCanBeRepaired(t *testing.T) {
 			if event == "revision failed" || event == "helm rollback" {
 				name = event
 			}
-			if slices.Contains([]string{"revision failed", "helm", "restore", "helm rollback", "start"}, name) {
+			if event != "helm rollback refused" && slices.Contains([]string{"revision failed", "helm", "restore", "helm rollback", "start"}, name) {
 				got = append(got, name)
 			}
 		}
@@ -106,8 +108,8 @@ func TestPendingRevisionIsStale(t *testing.T) {
 		age     time.Duration
 		wantErr error
 	}{
-		{name: "no journal, in the helm wait", age: 49 * time.Minute, wantErr: ErrHelmPending},
-		{name: "no journal, after the helm wait", age: 51 * time.Minute},
+		{name: "no journal, in the helm wait", age: 139 * time.Minute, wantErr: ErrHelmPending},
+		{name: "no journal, after the helm wait", age: 141 * time.Minute},
 		{name: "the run of an upgrade runs", journal: &journal{Operation: operationUpgrade, State: journalRunning, UpdatedAt: made.Add(time.Minute)}, age: 2 * time.Minute, wantErr: ErrHelmPending},
 		{name: "the operator removed the lock of the upgrade", journal: &journal{Operation: operationUpgrade, State: journalFailed, Killed: true, UpdatedAt: made.Add(time.Minute)}, age: 2 * time.Minute},
 		{name: "the rollback recorded its end", journal: &journal{Operation: operationRollback, State: journalInterrupted, UpdatedAt: made.Add(time.Minute)}, age: 2 * time.Minute},
@@ -128,7 +130,7 @@ func TestPendingRevisionIsStale(t *testing.T) {
 func TestFreeForResume(t *testing.T) {
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 	const own = `{"version":4,"info":{"status":"pending-upgrade","last_deployed":"2026-12-23T11:50:00Z"}}`
-	const hook = `{"items":[{"metadata":{"name":"nullify-migrate","annotations":{"helm.sh/hook":"pre-upgrade"}},"status":{"active":1}}]}`
+	const hook = `{"items":[{"metadata":{"name":"nullify-migrate","annotations":{"helm.sh/hook":"pre-upgrade"}},"status":{}}]}`
 	started := []journalStep{{Name: stepBackup, State: stepDone}, {Name: stepUpgrade, State: stepStarted}}
 	tests := []struct {
 		name    string
@@ -150,7 +152,7 @@ func TestFreeForResume(t *testing.T) {
 		{name: "a revision from before the upgrade", status: strings.Replace(own, "11:50", "10:50", 1), secret: helmSecret(t, "1.3.0"), steps: started, pending: true, wantErr: ErrHelmPending, want: "nullify selfhosted rollback --backup /b"},
 		{name: "a journal without helm upgrade", status: own, secret: helmSecret(t, "1.3.0"), steps: append([]journalStep{{Name: stepMigrate, State: stepDone}}, started[:1]...), pending: true, wantErr: ErrHelmPending, want: "nullify selfhosted rollback --backup /b"},
 		{name: "a record that cannot be read", status: own, secret: `{"data":{"release":"eA=="}}`, steps: started, pending: true, wantErr: ErrHelmPending, want: "nullify selfhosted rollback --backup /b"},
-		{name: "a hook Job that works", status: own, secret: helmSecret(t, "1.3.0"), steps: started, jobs: hook, pending: true, wantErr: ErrHelmPending, want: "hook Job nullify-migrate still works"},
+		{name: "a hook Job that works", status: own, secret: helmSecret(t, "1.3.0"), steps: started, jobs: hook, pending: true, wantErr: ErrHelmPending, want: "hook Job nullify-migrate did not finish"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -254,6 +256,143 @@ func TestDoctorFixOfAPendingRelease(t *testing.T) {
 			require.NotContains(t, fixes[0].Detail, "helm rollback")
 			tt.want.Name, tt.want.Detail = fixes[0].Name, fixes[0].Detail
 			require.Equal(t, tt.want, fixes[0])
+		})
+	}
+}
+
+// TestHelmRollbackOverOldObjects checks when helm rollback runs a second time.
+func TestHelmRollbackOverOldObjects(t *testing.T) {
+	state := func(version int, status, description string) string {
+		return fmt.Sprintf(`{"version":%d,"info":{"status":%q,"description":%q,"last_deployed":"2026-12-02T00:00:00Z"}}`, version, status, description)
+	}
+	const missed = `Rollback "nullify" failed: no CronJob with the name "backfill-1" found`
+	tests := []struct {
+		name          string
+		before, after string
+		exit          int
+		wantRollbacks int
+		wantErr       error
+	}{
+		{name: "helm 3 refuses the old object", before: state(4, pendingUpgrade, ""), after: state(5, "failed", missed), exit: 1, wantRollbacks: 2, wantErr: ErrCommand},
+		{name: "helm 4 refuses the old object", before: state(4, "failed", ""), after: state(5, "failed", `Rollback "nullify" failed: original object CronJob with the name "backfill-1" not found`), exit: 1, wantRollbacks: 2, wantErr: ErrCommand},
+		{name: "another failure", before: state(4, pendingUpgrade, ""), after: state(5, "failed", `Rollback "nullify" failed: timed out`), exit: 1, wantRollbacks: 1, wantErr: ErrCommand},
+		{name: "helm made no revision", before: state(4, "failed", missed), after: state(4, "failed", missed), exit: 1, wantRollbacks: 1, wantErr: ErrCommand},
+		{name: "helm accepts", before: state(4, pendingUpgrade, ""), after: state(5, "deployed", ""), wantRollbacks: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeTools(t, []response{
+				{match: "helm*status nullify*", out: tt.before, next: tt.after},
+				{match: "helm*rollback nullify 3*", exit: tt.exit},
+				{match: "kubectl*get *", out: `{"items":[]}`},
+			})
+
+			require.ErrorIs(t, helmRollback(t.Context(), testKube(), "1m", 3), tt.wantErr)
+			require.Equal(t, tt.wantRollbacks, strings.Count(strings.Join(loggedCalls(t, calls), "\n"), " rollback nullify 3"))
+		})
+	}
+}
+
+// TestNewObjects checks which objects of an interrupted upgrade a rollback
+// deletes.
+func TestNewObjects(t *testing.T) {
+	const old = "apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: backfill-1\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: api\n  namespace: nullify\n"
+	const own = `"labels":{"app.kubernetes.io/managed-by":"Helm"},"annotations":{"meta.helm.sh/release-name":"nullify","meta.helm.sh/release-namespace":"nullify"}`
+	kind := func(apiVersion, kind, metadata string) (made, live string) {
+		return "---\napiVersion: " + apiVersion + "\nkind: " + kind + "\nmetadata:\n  name: added\n",
+			`{"apiVersion":"` + apiVersion + `","kind":"` + kind + `","metadata":{"name":"added",` + metadata + `}}`
+	}
+	tests := []struct {
+		name       string
+		status     string
+		apiVersion string
+		kind       string
+		metadata   string
+		absent     bool
+		wantRemove []string
+		wantLeft   string
+		wantHelm   string
+	}{
+		{name: "a CronJob", apiVersion: "batch/v1", kind: "CronJob", metadata: `"namespace":"nullify",` + own, wantRemove: []string{"CronJob nullify/added"}},
+		{name: "a ClusterRole", apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", metadata: own, wantRemove: []string{"ClusterRole added"}},
+		{name: "a Deployment that helm did not make yet", apiVersion: "apps/v1", kind: "Deployment", metadata: own, absent: true},
+		{name: "a PersistentVolumeClaim", apiVersion: "v1", kind: "PersistentVolumeClaim", metadata: own, wantLeft: "never deletes this kind", wantHelm: "PersistentVolumeClaim added. WARNING: it holds data"},
+		{name: "a Secret", apiVersion: "v1", kind: "Secret", metadata: own, wantLeft: "never deletes this kind", wantHelm: "Secret added. WARNING: it holds data"},
+		{name: "a Namespace", apiVersion: "v1", kind: "Namespace", metadata: own, wantLeft: "never deletes this kind", wantHelm: "Namespace added\n"},
+		{name: "a CustomResourceDefinition", apiVersion: "apiextensions.k8s.io/v1", kind: "CustomResourceDefinition", metadata: own, wantLeft: "never deletes this kind", wantHelm: "CustomResourceDefinition added\n"},
+		{name: "a StatefulSet", apiVersion: "apps/v1", kind: "StatefulSet", metadata: own, wantLeft: "never deletes this kind", wantHelm: "StatefulSet added\n"},
+		{name: "a database of an operator", apiVersion: "postgresql.cnpg.io/v1", kind: "Cluster", metadata: own, wantLeft: "never deletes this kind", wantHelm: "Cluster added. WARNING: it holds data"},
+		{name: "a kind of another API group", apiVersion: "example.com/v1", kind: "Deployment", metadata: own, wantLeft: "never deletes this kind", wantHelm: "Deployment added\n"},
+		{name: "an object that the chart keeps", apiVersion: "v1", kind: "ConfigMap", metadata: strings.Replace(own, `"annotations":{`, `"annotations":{"helm.sh/resource-policy":"keep",`, 1), wantLeft: "the chart keeps it"},
+		{name: "an object of nobody", apiVersion: "v1", kind: "ConfigMap", metadata: `"labels":{}`, wantLeft: "not marked as an object of this helm release", wantHelm: "ConfigMap added\n"},
+		{name: "an object of another release", apiVersion: "v1", kind: "ConfigMap", metadata: strings.Replace(own, `release-name":"nullify"`, `release-name":"other"`, 1), wantLeft: "not marked as an object of this helm release", wantHelm: "ConfigMap added\n"},
+		{name: "an object of another namespace", apiVersion: "v1", kind: "ConfigMap", metadata: strings.Replace(own, `release-namespace":"nullify"`, `release-namespace":"other"`, 1), wantLeft: "not marked as an object of this helm release", wantHelm: "ConfigMap added\n"},
+		{name: "an upgrade that finished", status: "deployed", apiVersion: "batch/v1", kind: "CronJob", metadata: own, wantHelm: "CronJob added\n"},
+		{name: "a Secret after an upgrade that finished", status: "deployed", apiVersion: "v1", kind: "Secret", metadata: own, wantHelm: "Secret added. WARNING: it holds data"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			made, live := kind(tt.apiVersion, tt.kind, tt.metadata)
+			answers := map[bool]string{true: "", false: live}
+			calls := fakeToolsWithInput(t, []response{
+				{match: "helm*status nullify*", out: `{"version":4,"info":{"status":"` + firstNonEmpty(tt.status, pendingUpgrade) + `"}}`},
+				{match: "helm*get manifest nullify --revision 3", out: old},
+				{match: "helm*get manifest nullify --revision 4", out: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: api\n" + made},
+				{match: "kubectl*get -f -*", out: answers[tt.absent]},
+				{match: "kubectl*delete -f -*"},
+			})
+			var preview bytes.Buffer
+
+			found, err := readNewObjects(t.Context(), testKube(), 3)
+			require.NoError(t, err)
+			found.print(&preview)
+			require.NoError(t, found.delete(t.Context(), testKube(), "1m"))
+
+			require.Equal(t, tt.wantRemove, found.removed())
+			require.Equal(t, len(tt.wantRemove), strings.Count(strings.Join(loggedCalls(t, calls), "\n"), "delete -f -"))
+			for _, name := range tt.wantRemove {
+				require.Contains(t, preview.String(), "delete, because only the interrupted upgrade has it: "+name+"\n")
+			}
+			require.Contains(t, preview.String(), tt.wantLeft)
+			require.Equal(t, tt.wantLeft != "", len(found.left) == 1)
+			require.Contains(t, preview.String(), tt.wantHelm)
+			require.Equal(t, tt.wantHelm != "", strings.Contains(preview.String(), "helm itself can delete"))
+		})
+	}
+}
+
+func TestRuntimeResetFreesAKilledUpgrade(t *testing.T) {
+	failed := journal{Operation: operationUpgrade, Holder: "me@host/run-1", State: journalFailed, Killed: true, UpdatedAt: time.Now()}
+	window := journal{Operation: operationMaintenance, Holder: "me@host/run-1", State: journalHeld, UpdatedAt: time.Now()}
+	tests := []struct {
+		name     string
+		journal  journal
+		apply    bool
+		wantStop bool
+		marks    int
+	}{
+		{name: "a killed upgrade", journal: failed, apply: true, marks: 1},
+		{name: "the preview", journal: failed, wantStop: true},
+		{name: "a maintenance window", journal: window, apply: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			calls := fakeToolsWithInput(t, []response{
+				{match: "helm*status nullify*", out: `{"version":4,"info":{"status":"pending-upgrade","last_deployed":"2026-12-02T00:00:00Z"}}`},
+				{match: "kubectl*get secret sh.helm.release.v1.nullify.v4*", out: helmSecret(t, "1.3.0")},
+				{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, tt.journal)},
+				{match: "kubectl*get lease*"},
+				{match: "kubectl*get jobs*", out: `{"items":[]}`},
+				{match: "kubectl*get namespace kube-system*", out: "3f2a9c1b-0000"},
+				{match: "kubectl*replace -f -*"},
+			})
+
+			stop, err := freeForRuntimeReset(t.Context(), testKube(), "45m", tt.apply)
+
+			require.NoError(t, err)
+			require.Equal(t, tt.wantStop, stop)
+			require.Equal(t, tt.marks, strings.Count(strings.Join(loggedCalls(t, calls), "\n"), "replace -f -"))
 		})
 	}
 }

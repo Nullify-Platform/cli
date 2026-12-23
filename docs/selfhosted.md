@@ -392,9 +392,13 @@ do.
 The error is `ErrRolledBack` when the rollback worked: the release runs the
 earlier version again. `--no-rollback` keeps a failed upgrade in maintenance
 mode instead, as does a signal. With the release in maintenance mode, the
-release keeps the lock. When helm reports the release as `pending-upgrade` after an interrupted
-`helm upgrade`, `upgrade --resume` stops and tells you how to roll helm back to
-the last deployed revision first. A resume before `helm upgrade` stops the
+release keeps the lock. When a killed run leaves the release as `pending-upgrade` in helm,
+`upgrade --resume` finishes the upgrade: it marks that helm revision failed, when
+the revision is of this upgrade and no helm command can still run, and saves the
+earlier record in `~/.nullify/selfhosted/installs/` first. When it is not sure, it
+changes nothing and prints the rollback command. `rollback --backup` works from
+`pending-upgrade`, `pending-rollback` and `failed`. Do not run `helm rollback` by
+hand: it starts the earlier version on the migrated databases. A resume before `helm upgrade` stops the
 workloads again and makes its own backup, because the release can have run since
 the earlier one. The new backup goes to `resume-<time>` in the backup folder, the
 earlier backup stays, and the output names both. This needs the backup
@@ -600,8 +604,10 @@ each Service of type LoadBalancer of the release is internal (`load balancer
 --apply` makes the safe fixes, which change no workload and lose no data: new
 image pull Secrets, the licence Secret from a newer `--license` file, the
 Secrets that `secrets init` makes, the missing users of the bundled object store
-(it runs the bucket Job again), and the missing or changed admission policies. It prints the other fixes (a pending helm
-revision, a stale maintenance lock) for you to run after you check them.
+(it runs the bucket Job again), the missing or changed admission policies, and a helm revision that a killed
+command left pending when no operation of the CLI is open. It prints the other
+fixes (an unfinished operation, a stale maintenance lock) for you to run after you
+check them.
 
 | Command | What it does |
 | --- | --- |

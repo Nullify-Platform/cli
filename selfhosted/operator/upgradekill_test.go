@@ -20,7 +20,8 @@ import (
 
 // clusterTool stands in for helm and kubectl of a cluster that keeps its state:
 // the journal, the Lease, one Deployment, the helm revision, which stays pending
-// when helm is killed, and the database. It
+// when helm is killed, and the database. A rollback from an upgrade that was
+// killed first fails over an object that only the old chart has. It
 // logs each change to the file events. After event number $(<kill), the run
 // that uses the cluster is dead: each later call fails with the text of the file
 // death and changes nothing. With an empty death, only the call of that event
@@ -83,17 +84,20 @@ case "$call" in
     value pending
     if [[ -n "$REPLY" ]]; then
       status="$REPLY"; value made
-      printf '{"version":%s,"info":{"status":"%s","last_deployed":"%s"}}' "$revision" "$status" "$REPLY"; exit
+      printf '{"version":%s,"info":{"status":"%s","last_deployed":"%s","description":"Rollback \\"nullify\\" failed: no CronJob with the name \\"nullify-backfill-1\\" found"}}' "$revision" "$status" "$REPLY"; exit
     fi
     printf '{"version":%s,"info":{"status":"deployed","last_deployed":"%s"}}' "$revision" "$revision"; exit ;;
   *" get secret sh.helm.release.v1."*) show record; exit ;;
   *" replace -f -"*)
     if [[ "$input" == *'"name":"sh.helm.release.v1.'* && "$input" == *'"status":"failed"'* ]]; then : >pending; event 'revision failed'; exit; fi ;;
   "helm "*" history "*) printf '[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":%s,"status":"failed","chart":"nullify-1.3.0"}]' "$revision"; exit ;;
-  "helm "*" rollback "*) begin pending-rollback; event 'helm rollback'; : >pending; exit ;;
+  "helm "*" rollback "*)
+    value pending
+    if [[ "$REPLY" == pending-upgrade ]]; then begin failed; event 'helm rollback refused'; refuse 'no CronJob with the name "nullify-backfill-1" found'; fi
+    begin pending-rollback; event 'helm rollback'; : >pending; exit ;;
   "helm "*" upgrade nullify "*)
     value pending
-    if [[ -n "$REPLY" ]]; then refuse 'UPGRADE FAILED: another operation (install/upgrade/rollback) is in progress'; fi
+    if [[ "$REPLY" == pending-* ]]; then refuse 'UPGRADE FAILED: another operation (install/upgrade/rollback) is in progress'; fi
     if [[ "$call" != *" --dry-run"* ]]; then
       value result; result="$REPLY"
       if [[ "$result" == 'changes nothing' ]]; then event helm; refuse 'the chart does not fit the cluster'; fi

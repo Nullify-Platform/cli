@@ -93,7 +93,12 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 	}
 	state, stateErr := readMaintenanceState(ctx, k)
 	if p, err := readPendingRevision(ctx, k); err == nil && p != nil {
-		fix, run := DoctorFix{Name: "helm-pending", Detail: p.explain(ctx, k).Error()}, func(ctx context.Context) error { return freeStaleRevision(ctx, k, s.timeoutValue(), time.Now()) }
+		fix, run := DoctorFix{Name: "helm-pending", Detail: p.explain(ctx, k).Error()}, func(ctx context.Context) error {
+			if err := refuseUnfinished(ctx, k); err != nil {
+				return err
+			}
+			return freeStaleRevision(ctx, k, nil, s.timeoutValue(), time.Now())
+		}
 		switch {
 		case stateErr != nil:
 			fix.Command, run = "nullify selfhosted maintenance status", nil
@@ -103,6 +108,10 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 			fix.Command, run = k.helmHint("uninstall "+k.release), nil
 		default:
 			fix.Command, fix.Safe = "nullify selfhosted doctor --fix --apply", true
+			_, recordErr := readHelmRecord(ctx, k, p.Version)
+			if err := errors.Join(recordErr, detectReleaseOwner(ctx, k).checkMutation(k)); err != nil {
+				fix.Detail, fix.Command, fix.Safe, run = fmt.Sprintf("%v: %s, and the CLI cannot free the release: %v", ErrHelmPending, p.describe(k), err), k.helmHint("history "+k.release), false, nil
+			}
 		}
 		add(fix, run)
 	}
