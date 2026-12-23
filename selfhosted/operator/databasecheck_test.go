@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -254,6 +255,29 @@ func TestCheckPlannedPreflightWithAMissingPostgresCertificate(t *testing.T) {
 			require.Equal(t, tt.want, r.results[0].status)
 		})
 	}
+}
+
+// TestCheckPlannedPreflightFailsWhenTheTimeEndsAfterAMissingCertificate has a
+// Pod that prints only the row that the upgrade repairs, and then hangs.
+func TestCheckPlannedPreflightFailsWhenTheTimeEndsAfterAMissingCertificate(t *testing.T) {
+	setForTest(t, &execLimit, 2*time.Second)
+	calls := fakeToolsWithInput(t, []response{
+		{match: "kubectl*get secret nullify-postgresql-tls*"},
+		{match: "kubectl*get secret*", out: "secret/found"},
+		{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
+	})
+	hangs := strings.Replace(fakeToolWithInput, "i=0\n", `if [[ "$call" == *" exec "*k8s-preflight* ]]; then echo '{"check":"datastore.postgresTLS","status":"fail"}'; exec sleep 60; fi
+i=0
+`, 1)
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(calls), "kubectl"), []byte(hangs), 0o700))
+	values := externalDatabase()
+	values.PostgreSQL.Mode, values.PostgreSQL.Internal.TLS.Enabled = "internal", true
+	values.Advanced.Migrations.Mode = "auto"
+	r := &report{out: new(strings.Builder)}
+
+	checkPlannedPreflight(t.Context(), testKube(), values, true, r)
+
+	require.ErrorIs(t, r.result(), ErrChecksFailed)
 }
 
 const (
