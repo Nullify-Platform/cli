@@ -1121,9 +1121,12 @@ func addKeysFix(k *kube, secret string) string {
 func dexPasswordFix(k *kube, values *chartValues, secret string) string {
 	role := values.Advanced.PostgreSQL.Roles.Dex
 	patch := fmt.Sprintf(`patch secret %s --type merge --patch-file <(printf '{"data":{"%s-password":"%%s"}}' "$(printf %%s "$(cat <file with the password>)" | base64 | tr -d '\n')")`, secret, role)
-	return "put the password of the role " + role + " in a file (a new password when the migrations make the role), run " + k.kubectlHint(patch) +
-		" (in bash or zsh), and delete the file. Do it before the upgrade. After an upgrade, also run the upgrade again and then " +
-		k.kubectlHint("rollout restart deployment/"+name(k.release, "dex"))
+	command := k.kubectlHint(patch) + " (in bash or zsh), and delete the file. Do it before the upgrade. After an upgrade, also run "
+	restart := k.kubectlHint("rollout restart deployment/" + name(k.release, "dex"))
+	if values.UsesExternalPostgres() && !values.PostgreSQL.External.Provision {
+		return "create the role " + role + " and its database first (postgresql.external.provision is false), put the password of the role in a file, run " + command + restart
+	}
+	return "put a new password for the role " + role + " in a file, run " + command + "nullify selfhosted migrate up --apply, which makes the role, and then " + restart
 }
 
 // secretsFix returns the fix of an owned Secret that has only data: secrets

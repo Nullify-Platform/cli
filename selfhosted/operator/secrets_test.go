@@ -494,17 +494,20 @@ func TestDexPasswordIsOptionalInASecretOfTheOperator(t *testing.T) {
 	delete(withoutDex, "nullify_dex-password")
 	withoutOwner := maps.Clone(complete)
 	delete(withoutOwner, "owner-password")
-	external := `{"postgresql":{"mode":"external","external":{"existingSecret":"corp-pg"}},` + roles + `}`
+	external := `{"postgresql":{"mode":"external","external":{"existingSecret":"corp-pg","provision":true}},` + roles + `}`
+	unprovisioned := `{"postgresql":{"mode":"external","external":{"existingSecret":"corp-pg"}},` + roles + `}`
 	internal := `{"postgresql":{"mode":"internal","internal":{"existingSecret":"corp-pg"}},` + roles + `}`
 	for _, tt := range []struct {
 		name, values, status string
 		data                 map[string][]byte
 		incomplete           int
 		warned               bool
+		fix                  string
 	}{
-		{name: "external PostgreSQL", values: external, data: withoutDex, status: statusWarn, warned: true},
+		{name: "external PostgreSQL", values: external, data: withoutDex, status: statusWarn, warned: true, fix: "migrate up --apply"},
+		{name: "external PostgreSQL that the operator provisions", values: unprovisioned, data: withoutDex, status: statusWarn, warned: true, fix: "create the role nullify_dex and its database first"},
 		{name: "external PostgreSQL with the key", values: external, data: complete, status: statusPass},
-		{name: "bundled PostgreSQL", values: internal, data: withoutDex, status: statusWarn, warned: true},
+		{name: "bundled PostgreSQL", values: internal, data: withoutDex, status: statusWarn, warned: true, fix: "migrate up --apply"},
 		{name: "a key that the release needs", values: internal, data: withoutOwner, status: statusFail, incomplete: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -528,6 +531,7 @@ func TestDexPasswordIsOptionalInASecretOfTheOperator(t *testing.T) {
 			require.Equal(t, tt.status, r.results[i].status)
 			require.Equal(t, tt.warned, strings.Contains(stderr.String(), "Dex keeps its sessions in memory"))
 			require.Equal(t, tt.warned, strings.Contains(r.results[i].fix, `patch secret corp-pg --type merge --patch-file <(printf '{"data":{"nullify_dex-password":"%s"}}'`))
+			require.Contains(t, r.results[i].fix, tt.fix)
 		})
 	}
 }

@@ -170,6 +170,7 @@ type chartValues struct {
 			ClientCertSecret string `json:"clientCertSecret"`
 			ExistingSecret   string `json:"existingSecret"`
 			OwnerUser        string `json:"ownerUser"`
+			Provision        bool   `json:"provision"`
 			Bootstrap        struct {
 				MasterSecret            string `json:"masterSecret"`
 				MasterUser              string `json:"masterUser"`
