@@ -537,6 +537,8 @@ func TestLinkReportsWhatEachSessionOffers(t *testing.T) {
 	noProcesses.Processes = false
 	noPause.Pausable = false
 	ended.Status = agentwire.StatusCompleted
+	live := running
+	live.LocalID, live.RemoteID = "work-2", "remote-2"
 	tests := []struct {
 		name    string
 		session Session
@@ -559,13 +561,14 @@ func TestLinkReportsWhatEachSessionOffers(t *testing.T) {
 			f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
 				return agentwire.HelloOK{HostID: "host-1", Sessions: acceptAll(h), Limits: agentwire.LinkLimits{SyncLevel: tc.sync}}
 			}
-			startLinkWith(t, f, newFakeLocal([]Session{tc.session}, nil), testEnrolment(KindServer, ""), Config{SyncLevel: agentwire.SyncFull}, tc.browser)
+			startLinkWith(t, f, newFakeLocal([]Session{tc.session, live}, nil), testEnrolment(KindServer, ""), Config{SyncLevel: agentwire.SyncFull}, tc.browser)
 
 			sent := f.waitFor(agentwire.TypeHeartbeat, 1)
 
 			var got agentwire.Heartbeat
 			require.NoError(t, json.Unmarshal(sent[0].Body, &got))
-			require.Equal(t, []agentwire.HeartbeatSession{{SessionID: "remote-1", Status: tc.session.Status, Capabilities: tc.want}}, got.Sessions)
+			require.Len(t, got.Sessions, 2)
+			require.Equal(t, agentwire.HeartbeatSession{SessionID: "remote-1", Status: tc.session.Status, Capabilities: tc.want}, got.Sessions[0])
 		})
 	}
 }
