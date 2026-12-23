@@ -264,17 +264,22 @@ func gitlabPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error
 	return plan, nil
 }
 
+// teamsBotCommands make the bot of an Entra application that exists, and turn on
+// its Teams channel.
+const teamsBotCommands = "az bot create --resource-group <resource group> --name nullify-teams-bot --app-type SingleTenant --appid <client id> --tenant-id <tenant id>, " +
+	"then az bot msteams create --resource-group <resource group> --name nullify-teams-bot"
+
 func teamsPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) {
 	plan := integrationPlan{
 		steps: []string{
 			"In the Microsoft Entra admin center, register a single-tenant application for the Teams bot, and add a client secret.",
 			"Give this command the tenant id, the application (client) id and the client secret.",
 			"Give the application the Microsoft Graph application permissions " + strings.Join(teamsPermissions, ", ") + ", and grant admin consent.",
-			"Register a bot for the application in the Teams Developer Portal, with no messaging endpoint: the bot only sends messages, and nothing of the install becomes public.",
+			"Make an Azure Bot resource for the application, with no messaging endpoint: " + teamsBotCommands + ". The bot only sends messages, and nothing of the install becomes public.",
 			"Or run this command with " + o.flag("use-teams-cli") + ", which does these steps.",
 		},
 		open: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
-		next: []string{"an administrator connects Microsoft Teams on " + e.connectorsPage() + ", if nobody did that yet."},
+		next: []string{"an owner of each team that gets messages adds the Teams app of the bot to the team.", "set the central channel of Microsoft Teams, which the web app cannot set yet: https://docs.nullify.ai/self-hosted/operations#set-the-microsoft-teams-central-channel"},
 	}
 	if e.values.Advanced.SCM.AzureDevOps.Enabled {
 		return teamsWithAzureDevOps(e, o, plan)
@@ -313,7 +318,7 @@ func teamsWithAzureDevOps(e integrationEnv, o *integrationOptions, plan integrat
 	plan.steps = []string{
 		"Azure DevOps of this release has its Entra application, and " + rule + ": the bot uses its tenant id and client id.",
 		"The bot only sends messages: Teams needs no messaging endpoint, and nothing of the install becomes public.",
-		"Give that application the Microsoft Graph application permissions " + strings.Join(teamsPermissions, ", ") + ", grant admin consent, and register a bot for it in the Teams Developer Portal.",
+		"Give that application the Microsoft Graph application permissions " + strings.Join(teamsPermissions, ", ") + ", grant admin consent, and make an Azure Bot resource for it: " + teamsBotCommands + ".",
 	}
 	if secret := e.values.Advanced.SCM.AzureDevOps.ExistingSecret; secret != "" {
 		plan.sharedSecret = secret
