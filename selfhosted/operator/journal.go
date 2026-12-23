@@ -9,6 +9,7 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -220,15 +221,19 @@ func (j *journal) nextStep(k *kube) string {
 }
 
 // giveUpHint tells how to end an upgrade, a rollback or a restore that failed,
-// without a new run. It is empty after a run that was killed: the workloads
-// could start on a release or on databases that are half changed. It is also
-// empty when maintenance off refuses to start the workloads.
+// without a new run. It is empty after a run that was killed, except before helm
+// upgrade: the workloads could start on a release or on databases that are half
+// changed. It is also empty when maintenance off refuses to start the workloads.
 func (j *journal) giveUpHint() string {
 	switch {
-	case j.Killed || j.checkKeysFitData() != nil:
+	case j.checkKeysFitData() != nil:
+		return ""
+	case j.beforeHelm():
+		return ", or end it with " + startAndUnlock + ": it did not change the release yet"
+	case j.Killed:
 		return ""
 	case j.Operation == operationUpgrade:
-		return ", or end it with " + startAndUnlock
+		return ", or end it with " + startAndUnlock + j.halfMigratedNote()
 	}
 	return ", or keep the data as it is and end it with " + startAndUnlock + j.halfRestoredNote()
 }
@@ -293,15 +298,45 @@ func (j *journal) halfRestoredNote() string {
 	return ". That is not safe here: this " + j.Operation + " stopped while it loaded the databases, so some can hold the backup and others the data from before"
 }
 
+// halfMigratedNote warns about the start of the workloads after an upgrade
+// whose last run of the migrations or of helm upgrade did not finish, or
+// returns "".
+func (j *journal) halfMigratedNote() string {
+	for _, step := range slices.Backward(j.Steps) {
+		if step.Name != stepMigrate && step.Name != stepUpgrade {
+			continue
+		}
+		if step.State != stepDone {
+			return ". That is not safe here: it starts the workloads, and the databases can be half migrated"
+		}
+		return ""
+	}
+	return ""
+}
+
 // replacesData warns about the rollback and restore commands in a message.
 const replacesData = "replaces the databases with the backup, and the data written since the backup is lost"
 
+// beforeHelm reports an upgrade that stopped before helm upgrade and before
+// the migrations, so there is nothing to take back.
+func (j *journal) beforeHelm() bool {
+	return j.Operation == operationUpgrade && j.FromDeployed != "" && j.step(stepUpgrade).State == "" && j.step(stepMigrate).State == ""
+}
+
+// wayOut returns the commands that end a failed upgrade without --resume.
+func (j *journal) wayOut(k *kube) string {
+	return firstNonEmpty(strings.TrimPrefix(j.revertHint(k)+j.giveUpHint(), ", or "), "see nullify selfhosted maintenance status")
+}
+
 // revertHint tells how to take a failed upgrade back to the release before
-// it. rollback needs a backup with the databases. Without one, the operator
-// restores the provider snapshot, rolls helm back to the revision before the
-// upgrade and ends the journal.
+// it. rollback needs a complete backup with the databases. Without one, the
+// operator restores the provider snapshot, rolls helm back to the revision
+// before the upgrade and ends the journal. It is empty before helm upgrade.
 func (j *journal) revertHint(k *kube) string {
-	if j.BackupDir != "" && !j.SkipDatabases && !j.NoBackup {
+	if j.beforeHelm() {
+		return ""
+	}
+	if j.BackupDir != "" && !j.SkipDatabases && j.stepDone(stepBackup) {
 		return fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s (the preview prints how to confirm it; it %s)", j.BackupDir, replacesData)
 	}
 	if j.FromRevision > 0 {

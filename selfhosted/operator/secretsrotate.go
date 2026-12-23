@@ -39,7 +39,7 @@ func rotations() []rotation {
 		{name: "task-token-key", key: "task-token-key", secret: generated, group: randomKey("task-token-key", 48, alphanumeric),
 			interruption: "Tasks that run now cannot report their result, and their steps fail or time out."},
 		{name: "job-token-key", key: "job-token-key", secret: generated, group: randomKey("job-token-key", 48, alphanumeric),
-			interruption: "Everyone who is signed in must sign in again, at the latest after 15 minutes. The API refuses the calls of the Jobs that run now, so they fail. A Job that starts before all workloads have the new key can fail too."},
+			interruption: "Open web sessions end when the browser renews them, and people sign in again. With the default settings, this takes at most 1 hour. The settings accessTokenTTL, outageLimit and uncheckedTTL of advanced.identity.session change this time. The API refuses the calls of the Jobs that run now, so they fail. A Job that starts before all workloads have the new key can fail too."},
 		{name: "gitmirror-signing-key", key: "gitmirror-signing-key", secret: generated, group: randomKey("gitmirror-signing-key", 64, alphanumeric),
 			interruption: "Clones through the git mirror fail until all of these workloads have the new key. Jobs that run now cannot clone through it until they end."},
 		{name: "oidc-client-secret", key: "oidc-client-secret", group: randomKey("oidc-client-secret", 40, alphanumeric),

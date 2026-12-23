@@ -127,8 +127,8 @@ func replaceData(ctx context.Context, k *kube, values *chartValues, o restoreOpt
 // migrateRestored upgrades the release, so that its migrations run on the
 // restored databases.
 func migrateRestored(ctx context.Context, k *kube, values *chartValues, o restoreOptions) error {
-	if _, err := k.kubectlIn(ctx, "delete", "jobs", "--selector", releaseSelector(k.release)+","+migrationKeyLabel, "--cascade=foreground", "--timeout="+o.timeout); err != nil {
-		return fmt.Errorf("delete the migration Job, so the migrations run on the restored databases: %w", err)
+	if err := deleteMigrations(ctx, k, o.timeout); err != nil {
+		return err
 	}
 	if err := reopenBackfill(ctx, k); err != nil {
 		return err
@@ -413,6 +413,21 @@ func stopDeployments(ctx context.Context, k *kube, temporal []string) (time.Dura
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: stopped %s\n", item.Metadata.Name)
 	}
 	return grace, nil
+}
+
+// hasStoppedDeployments reports whether a stop of the workloads left a
+// Deployment of the release without replicas.
+func hasStoppedDeployments(ctx context.Context, k *kube) (bool, error) {
+	var list deploymentList
+	if err := k.getJSON(ctx, &list, "deployments", "--selector", ownedSelector(k.release)); err != nil {
+		return false, fmt.Errorf("list the Deployments of release %s: %w", k.release, err)
+	}
+	for _, item := range list.Items {
+		if item.Spec.Replicas == 0 && item.Metadata.Annotations[replicasAnnotation] != "" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // startDeployments gives each stopped Deployment of only, or each stopped

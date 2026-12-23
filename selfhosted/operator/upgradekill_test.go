@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -366,6 +367,149 @@ func TestResumeOfAnUpgradeThatClosedItsJournal(t *testing.T) {
 			require.ErrorIs(t, err, ErrNoJournal)
 			require.ErrorContains(t, err, "Its workloads can still be stopped: run nullify selfhosted maintenance off --apply, which starts them, then run the upgrade again without --resume")
 			require.Equal(t, tt.wantWorkloads, strings.TrimSpace(string(mustRead(t, filepath.Join(c.dir, "workloads")))))
+		})
+	}
+}
+
+// edit changes the journal that the cluster holds.
+func (c *upgradeCluster) edit(t *testing.T, change func(*journal)) {
+	t.Helper()
+	j := c.journal(t)
+	change(j)
+	c.set(t, "journal", journalConfigMap(t, *j))
+}
+
+// migrationDeletes counts the calls that delete the migration Jobs.
+func (c *upgradeCluster) migrationDeletes(t *testing.T) int {
+	t.Helper()
+	return strings.Count(string(mustRead(t, filepath.Join(c.dir, "calls.log"))), "delete jobs --selector "+releaseSelector("nullify")+","+migrationKeyLabel+" ")
+}
+
+// TestResumeAfterMaintenanceOnRunsHelmAgain stops the workloads of an upgrade
+// that failed after helm upgrade, as maintenance on tells the operator to do
+// before a resume. Without another helm upgrade, the checks find no workloads.
+// The checks of the earlier run are done, and a run that repeats them skips
+// them, because the cluster has no health checks.
+func TestResumeAfterMaintenanceOnRunsHelmAgain(t *testing.T) {
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	stop := func(t *testing.T) {
+		require.NoError(t, maintenanceOn(t.Context(), testKube(), "45m", false, false))
+	}
+	tests := []struct {
+		name           string
+		set            []string
+		stop           func(*testing.T)
+		wantErr        error
+		want           []string
+		wantCheck      string
+		wantMigrations int
+		wantWorkloads  string
+		wantState      string
+	}{
+		{name: "the workloads run", stop: func(*testing.T) {}, wantCheck: stepDone, wantWorkloads: "running", wantState: journalDone},
+		{name: "maintenance on stopped them", stop: stop, want: []string{"helm", "start"}, wantCheck: stepSkipped, wantMigrations: 1, wantWorkloads: "running", wantState: journalDone},
+		{name: "maintenance on stopped them, and the values hold the mask", set: []string{"a.password=" + redacted}, stop: stop,
+			wantErr: ErrInvalidOption, wantCheck: stepDone, wantWorkloads: "stopped", wantState: journalInterrupted},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+			_, err := c.upgrade(t, helmWorks, stepResume, false)
+			require.ErrorIs(t, err, ErrInterrupted)
+			c.edit(t, func(j *journal) {
+				j.Set = tt.set
+				j.record(stepCheck, stepDone, "", time.Now())
+			})
+			tt.stop(t)
+			before := len(c.events(t))
+
+			_, err = c.upgrade(t, helmWorks, "", true)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			changes := slices.DeleteFunc(c.events(t)[before:], func(event string) bool { return event != "helm" && event != "start" })
+			require.Equal(t, tt.want, append([]string(nil), changes...))
+			require.Equal(t, tt.wantCheck, c.journal(t).step(stepCheck).State)
+			require.Equal(t, tt.wantMigrations, c.migrationDeletes(t))
+			require.Equal(t, tt.wantWorkloads, strings.TrimSpace(string(mustRead(t, filepath.Join(c.dir, "workloads")))))
+			require.Equal(t, tt.wantState, c.journal(t).State)
+		})
+	}
+}
+
+// TestRollbackWithoutANewRevision runs the rollback that the journal names after
+// a run that was killed before helm made a revision.
+func TestRollbackWithoutANewRevision(t *testing.T) {
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	tests := []struct {
+		name           string
+		killAfter      string
+		change         func(*journal)
+		wantNamed      bool
+		wantErr        error
+		want           []string
+		wantMigrations int
+	}{
+		{name: "nothing changed", killAfter: "journal backup done", change: func(*journal) {}, wantErr: ErrInvalidOption},
+		{name: "migrate up ran", killAfter: "journal backup done", change: func(j *journal) { j.record(stepMigrate, stepDone, "", time.Now()) },
+			wantNamed: true, want: []string{"restore", "helm rollback", "start"}, wantMigrations: 1},
+		{name: "helm upgrade started", killAfter: "journal upgrade started", change: func(*journal) {},
+			wantNamed: true, want: []string{"restore", "helm rollback", "start"}, wantMigrations: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+			_, err := c.upgrade(t, helmWorks, "", false)
+			require.NoError(t, err)
+			kill := slices.Index(c.events(t), tt.killAfter) + 1
+			require.Positive(t, kill)
+			c = newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+			c.set(t, "kill", strconv.Itoa(kill))
+			_, err = c.upgrade(t, helmWorks, "", false)
+			require.Error(t, err)
+			c.revive(t)
+			c.unlock(t)
+			c.edit(t, tt.change)
+			require.Equal(t, tt.wantNamed, strings.Contains(c.journal(t).nextStep(testKube()), "nullify selfhosted rollback --backup "+c.backups))
+			before := len(c.events(t))
+
+			err = rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: c.backups, timeout: "45m", apply: true, yes: true, confirmed: true})
+
+			require.ErrorIs(t, err, tt.wantErr)
+			changes := regexp.MustCompile(`(?m)^(restore|helm rollback|start)\b`).FindAllString(strings.Join(c.events(t)[before:], "\n"), -1)
+			require.Equal(t, tt.want, changes)
+			require.Equal(t, tt.wantMigrations, c.migrationDeletes(t))
+		})
+	}
+}
+
+// TestUnlockBeforeHelmNamesOnlyCommandsThatWork kills an upgrade before helm
+// upgrade and runs the command that maintenance unlock names to end it.
+func TestUnlockBeforeHelmNamesOnlyCommandsThatWork(t *testing.T) {
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	for _, last := range []string{"stop", "backup stopped", "journal backup done"} {
+		t.Run(last, func(t *testing.T) {
+			c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+			_, err := c.upgrade(t, helmWorks, "", false)
+			require.NoError(t, err)
+			kill := slices.Index(c.events(t), last) + 1
+			require.Positive(t, kill)
+			c = newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+			c.set(t, "kill", strconv.Itoa(kill))
+			_, err = c.upgrade(t, helmWorks, "", false)
+			require.Error(t, err)
+			c.revive(t)
+			var out strings.Builder
+			k := testKube()
+			k.stdout = &out
+
+			require.NoError(t, maintenanceUnlock(t.Context(), k, strings.NewReader(""), true, true, testConfirmation))
+
+			require.Contains(t, out.String(), "next: continue it with nullify selfhosted upgrade --resume --apply, or end it with "+startAndUnlock+": it did not change the release yet\n")
+			require.NoError(t, maintenanceOff(t.Context(), testKube(), "45m", true))
+			require.Equal(t, "running", strings.TrimSpace(string(mustRead(t, filepath.Join(c.dir, "workloads")))))
 		})
 	}
 }

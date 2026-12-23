@@ -39,6 +39,31 @@ func TestResetRuntimeSteps(t *testing.T) {
 	}, jobPodSpec(object)["containers"])
 }
 
+// TestResetRuntimeAfterAFailedUpgradeDeletesTheMigrationJob resets the state of
+// a database that a provider snapshot restored. After a failed upgrade, the helm
+// command that follows must run the migrations again.
+func TestResetRuntimeAfterAFailedUpgradeDeletesTheMigrationJob(t *testing.T) {
+	chart := chartArchive(t, nil)
+	for _, tt := range []struct {
+		name string
+		j    journal
+		want int
+	}{
+		{name: "an open maintenance window", j: journal{Operation: operationMaintenance, State: journalHeld}},
+		{name: "a failed upgrade", j: journal{Operation: operationUpgrade, State: journalFailed}, want: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newUpgradeCluster(t, chart, "", response{match: "helm*--set advanced.migrations.command=status --dry-run=client*", out: chartMigrationPlan(t)})
+			c.set(t, "journal", journalConfigMap(t, tt.j))
+
+			_, err := resetRuntimeAfterProviderRestore(t.Context(), testKube(), releaseOptions{chart: chartSource{ref: chart}}, true)
+
+			require.NoError(t, err)
+			require.Equal(t, tt.want, c.migrationDeletes(t))
+		})
+	}
+}
+
 func TestAllowsRuntimeReset(t *testing.T) {
 	for _, tt := range []struct {
 		name                   string

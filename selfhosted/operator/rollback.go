@@ -31,11 +31,14 @@ type helmRevision struct {
 	Status     string `json:"status"`
 	Chart      string `json:"chart"`
 	AppVersion string `json:"app_version"`
+	// current is true when no later revision exists.
+	current bool
 }
 
 // rollbackRevision returns the helm revision of the backup, after it checks
-// that the revision runs the chart of the backup.
-func rollbackRevision(ctx context.Context, k *kube, manifest backupManifest) (helmRevision, error) {
+// that the revision runs the chart of the backup. It can be the current
+// revision only when prior changed the databases before helm made a revision.
+func rollbackRevision(ctx context.Context, k *kube, manifest backupManifest, prior *journal) (helmRevision, error) {
 	if manifest.Revision == 0 {
 		return helmRevision{}, fmt.Errorf("%w: release.json of the backup records no helm revision", ErrInvalidBackup)
 	}
@@ -55,7 +58,8 @@ func rollbackRevision(ctx context.Context, k *kube, manifest backupManifest) (he
 	if manifest.ChartVersion != "" && !strings.HasSuffix(revision.Chart, "-"+manifest.ChartVersion) {
 		return helmRevision{}, fmt.Errorf("%w: helm revision %d runs chart %s, the backup was taken on chart %s", ErrInvalidBackup, revision.Revision, revision.Chart, manifest.ChartVersion)
 	}
-	if latest := history[len(history)-1]; latest.Revision <= revision.Revision {
+	revision.current = history[len(history)-1].Revision <= revision.Revision
+	if changed := prior.continues(operationUpgrade, operationRollback) && !prior.beforeHelm(); revision.current && !changed {
 		return helmRevision{}, fmt.Errorf("%w: revision %d of the backup is the current revision of release %s; nothing to roll back", ErrInvalidOption, revision.Revision, k.release)
 	}
 	return revision, nil
@@ -95,7 +99,11 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	if !installed {
 		return fmt.Errorf("%w: %s in namespace %s; use nullify selfhosted restore --from", ErrReleaseMissing, k.release, k.namespace)
 	}
-	revision, err := rollbackRevision(ctx, k, manifest)
+	prior, err := readJournal(ctx, k)
+	if err != nil {
+		return err
+	}
+	revision, err := rollbackRevision(ctx, k, manifest, prior)
 	if err != nil {
 		return err
 	}
@@ -117,10 +125,6 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	sum, err := fileSHA256(filepath.Join(o.backupDir, checksumsFile))
 	if err != nil {
 		return fmt.Errorf("read %s: %w", checksumsFile, err)
-	}
-	prior, err := readJournal(ctx, k)
-	if err != nil {
-		return err
 	}
 	keepData, err := keepsRestoredData(prior, operationRollback, backupIdentity{dir: o.backupDir, sha256: sum}, o.restoreAgain)
 	if err != nil {
@@ -189,7 +193,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	defer sig.stop()
 	cleanup := sig.cleanup
 	err = runHeld(sig, k, holder, operationRollback, func(ctx context.Context) error {
-		return rollbackSteps(ctx, cleanup, k, j, values, manifest, revision.Revision, o)
+		return rollbackSteps(ctx, cleanup, k, j, values, manifest, revision, o)
 	})
 	switch {
 	case errors.Is(err, ErrLeaseLost):
@@ -271,8 +275,10 @@ func (j *journal) changedSteps() []journalStep {
 // on cleanup, which a signal does not cancel. A rollback that runs again
 // after a failure skips the restore and the helm rollback that an earlier
 // run of the same backup finished: it stops the workloads again, but it
-// does not replace the data that they wrote since.
-func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *chartValues, manifest backupManifest, revision int, o rollbackOptions) error {
+// does not replace the data that they wrote since. When the upgrade ran the
+// migrations and helm made no revision, their Job is not of a revision, so helm
+// would keep it and the next upgrade would not migrate the restored databases.
+func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *chartValues, manifest backupManifest, revision helmRevision, o rollbackOptions) error {
 	steps := []struct {
 		name string
 		run  func() error
@@ -294,16 +300,21 @@ func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *ch
 			return resetRuntimeState(ctx, k, values)
 		}},
 		{stepRollback, func() error {
+			if revision.current {
+				if err := deleteMigrations(ctx, k, o.timeout); err != nil {
+					return err
+				}
+			}
 			if err := reopenBackfill(ctx, k); err != nil {
 				return err
 			}
 			if err := waitTemporalStarted(ctx, k, values, o.timeout); err != nil {
 				return err
 			}
-			if err := joinLicenseSecretFor(ctx, k, revision); err != nil {
+			if err := joinLicenseSecretFor(ctx, k, revision.Revision); err != nil {
 				return err
 			}
-			return helmRollback(ctx, k, o.timeout, revision)
+			return helmRollback(ctx, k, o.timeout, revision.Revision)
 		}},
 		{stepResume, func() error { return resumeWorkloads(ctx, k, o.timeout) }},
 	}

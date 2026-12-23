@@ -735,6 +735,7 @@ func TestUpgradeResumeRefusesAChartItCannotVerify(t *testing.T) {
 		chart   string
 		src     releaseSource
 		wantErr error
+		want    string
 	}{
 		{name: "a verified journal whose chart and sha256 someone blanked",
 			journal: journal{To: "1.3.0", Chart: "oci://registry.example.com/other", ChartVerified: true},
@@ -744,7 +745,10 @@ func TestUpgradeResumeRefusesAChartItCannotVerify(t *testing.T) {
 			src:     changedSrc, wantErr: release.ErrDigestMismatch},
 		{name: "a verified release that the source now pins with another sha256",
 			journal: journal{To: "1.3.0", Chart: chart, ChartSHA256: sha256Hex([]byte("verified before")), ChartVerified: true},
-			src:     src, wantErr: release.ErrDigestMismatch},
+			src:     src, wantErr: release.ErrDigestMismatch, want: "do not continue it: end it with " + startAndUnlock},
+		{name: "a verified release that the source does not have any more",
+			journal: journal{To: "1.9.0", Chart: chart, ChartSHA256: verified, ChartVerified: true},
+			src:     src, wantErr: release.ErrNotEntitled, want: "do not continue the upgrade: end it with " + startAndUnlock},
 		{name: "an unverified chart that the operator does not give again",
 			journal: journal{Chart: "oci://registry.example.com/other"}, wantErr: ErrUnverifiedChart},
 		{name: "an unverified chart that is not the chart the operator gives",
@@ -767,6 +771,7 @@ func TestUpgradeResumeRefusesAChartItCannotVerify(t *testing.T) {
 			err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, tt.src)
 
 			require.ErrorIs(t, err, tt.wantErr)
+			require.ErrorContains(t, err, tt.want)
 			for _, call := range loggedCalls(t, calls) {
 				require.NotRegexp(t, ` (patch|delete|create|apply|replace|upgrade) `, call)
 			}

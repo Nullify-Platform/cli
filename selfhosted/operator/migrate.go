@@ -254,6 +254,16 @@ func runMigrationJob(ctx context.Context, k *kube, j *migrationJob, out io.Write
 	return nil
 }
 
+// deleteMigrations deletes the migration Jobs of the release, so that the next
+// helm upgrade runs the migrations. With a database in the cluster, helm keeps a
+// Job that completed, also when the databases are restored after it.
+func deleteMigrations(ctx context.Context, k *kube, timeout string) error {
+	if _, err := k.kubectlIn(ctx, "delete", "jobs", "--selector", releaseSelector(k.release)+","+migrationKeyLabel, "--cascade=foreground", "--timeout="+timeout); err != nil {
+		return fmt.Errorf("delete the migration Job, so that the migrations run again: %w", err)
+	}
+	return nil
+}
+
 // deleteFailedMigrations deletes the migration Jobs of the release that
 // failed. With a database in the cluster, the Job is part of the release and
 // its name has the migration key: helm would keep the failed Job and not run the
