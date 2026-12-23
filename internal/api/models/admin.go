@@ -474,18 +474,6 @@ type EndpointsAdminDiscoverGitHubPackagesCredentialOutput struct {
 	Username string `json:"username"`
 }
 
-type EndpointsAdminElevateSupportAccessInput struct {
-	Agent *string `json:"agent,omitempty"`
-	Reason string `json:"reason"`
-	TtlSeconds *int64 `json:"ttlSeconds,omitempty"`
-}
-
-type EndpointsAdminElevateSupportAccessOutput struct {
-	Extended *bool `json:"extended,omitempty"`
-	Grant EndpointsAdminSupportAccessGrant `json:"grant"`
-	Version *string `json:"version,omitempty"`
-}
-
 type EndpointsAdminFileContentsOutput struct {
 	Data string `json:"data"`
 }
@@ -816,12 +804,6 @@ type EndpointsAdminGetRepositoriesOutput struct {
 	Version *string `json:"version,omitempty"`
 }
 
-type EndpointsAdminGetSupportAccessOutput struct {
-	Active *EndpointsAdminSupportAccessGrant `json:"active,omitempty"`
-	Grants []EndpointsAdminSupportAccessGrant `json:"grants,omitzero"`
-	Version *string `json:"version,omitempty"`
-}
-
 type EndpointsAdminGetThreatNotificationDestinationsOutput struct {
 	Destinations EndpointsThreatNotificationDestinations `json:"destinations"`
 }
@@ -1141,11 +1123,6 @@ type EndpointsAdminListUserRolesOutput struct {
 	Total *int `json:"total,omitempty"`
 	Users []EndpointsAdminUserRole `json:"users,omitzero"`
 	Version *string `json:"version,omitempty"`
-}
-
-type EndpointsAdminMintGCPAccessTokenOutput struct {
-	AccessToken string `json:"accessToken"`
-	ExpiresAt string `json:"expiresAt"`
 }
 
 type EndpointsAdminNewRoleUser struct {
@@ -1473,11 +1450,6 @@ type EndpointsAdminRefreshPullRequestsCIOutput struct {
 	Version *string `json:"version,omitempty"`
 }
 
-type EndpointsAdminRevokeSupportAccessOutput struct {
-	Revoked *EndpointsAdminSupportAccessGrant `json:"revoked,omitempty"`
-	Version *string `json:"version,omitempty"`
-}
-
 type EndpointsAdminRotateIntegrationConnectionInput struct {
 	ExpectedAuthorityRevision *int `json:"expectedAuthorityRevision,omitempty"`
 	Fields map[string]string `json:"fields,omitzero"`
@@ -1571,19 +1543,6 @@ type EndpointsAdminSecurityOwnerOutput struct {
 type EndpointsAdminSetUserRoleTarget struct {
 	NewUser *EndpointsAdminNewRoleUser `json:"newUser,omitempty"`
 	UserID *string `json:"userId,omitempty"`
-}
-
-type EndpointsAdminSupportAccessGrant struct {
-	Actor string `json:"actor"`
-	Agent *string `json:"agent,omitempty"`
-	CreatedAt string `json:"createdAt"`
-	ExpiresAt string `json:"expiresAt"`
-	ID string `json:"id"`
-	Reason string `json:"reason"`
-	RevokedAt *string `json:"revokedAt,omitempty"`
-	RevokedBy *string `json:"revokedBy,omitempty"`
-	Role string `json:"role"`
-	Username string `json:"username"`
 }
 
 type EndpointsAdminSuspendAzureInstallationInput struct {

@@ -17,7 +17,6 @@ nullify agent sync	<metadata|full>			active
 nullify agent unenroll				active
 nullify api				active
 nullify api admin				active
-nullify api admin create-access-token		POST /admin/integrations/cloud/gcp/access-token	github-installation-id	active
 nullify api admin create-acknowledgment		POST /admin/privacy/acknowledgment	data,data-file,github-installation-id	active
 nullify api admin create-activate		POST /admin/users/activate	data,data-file,github-installation-id	active
 nullify api admin create-app-manifest		POST /admin/integrations/github/app-manifest	data,data-file,github-installation-id	active
@@ -118,7 +117,6 @@ nullify api admin create-sign-in		POST /admin/identity/entra/sign-in	github-inst
 nullify api admin create-sla		POST /admin/sla	data,data-file,github-installation-id	active
 nullify api admin create-sla-breakdown		POST /admin/teams/sla-breakdown	data,data-file,github-installation-id	active
 nullify api admin create-sources		POST /admin/autofix/base-images/sources	data,data-file,github-installation-id	active
-nullify api admin create-support-access		POST /admin/support-access	data,data-file,github-installation-id	active
 nullify api admin create-suspend		POST /admin/integrations/azure/installations/suspend	data,data-file,github-installation-id	active
 nullify api admin create-sync		POST /admin/teams/findings/sync	data,data-file,github-installation-id	active
 nullify api admin create-sync-by-id	<provider>	POST /admin/scanners/{provider}/sync	data,data-file,github-installation-id	active
@@ -163,7 +161,6 @@ nullify api admin delete-service_accounts		DELETE /admin/service_accounts	github
 nullify api admin delete-settings		DELETE /admin/integrations/cloud/k8s/settings	github-installation-id	active
 nullify api admin delete-settings-ai-limits-users	<userId>	DELETE /admin/settings/ai-limits/users/{userId}	github-installation-id	active
 nullify api admin delete-sources	<id>	DELETE /admin/autofix/base-images/sources/{id}	github-installation-id	active
-nullify api admin delete-support-access		DELETE /admin/support-access	github-installation-id	active
 nullify api admin delete-teams	<teamID>	DELETE /admin/teams/{teamID}	github-installation-id	active
 nullify api admin delete-tokens		DELETE /admin/service_accounts/tokens	github-installation-id,service-account-id,token-id	active
 nullify api admin get-bulk-operations	<operationId>	GET /admin/ticketing/bulk-operations/{operationId}	github-installation-id	active
@@ -290,7 +287,6 @@ nullify api admin list-slack		GET /admin/integrations/slack	github-installation-
 nullify api admin list-sources		GET /admin/autofix/base-images/sources	github-installation-id	active
 nullify api admin list-status		GET /admin/integrations/gitlab/connect/status	github-installation-id,handle	active
 nullify api admin list-suggestions		GET /admin/user/mapping/suggestions	github-installation-id	active
-nullify api admin list-support-access		GET /admin/support-access	github-installation-id,limit	active
 nullify api admin list-team-channels		GET /admin/integrations/slack/team-channels	channel-id,cursor,github-installation-id	active
 nullify api admin list-team-source-preferences		GET /admin/team-source-preferences	github-installation-id	active
 nullify api admin list-team-sync-runs		GET /admin/team-sync-runs	github-installation-id,limit,source	active
@@ -679,7 +675,6 @@ nullify api dast get-credentials-login-runs	<credentialId>	GET /dast/credentials
 nullify api dast get-credentials-login-runs-2	<credentialId> <runId>	GET /dast/credentials/{credentialId}/login-runs/{runId}	github-installation-id	active
 nullify api dast get-credentials-validations	<credentialId>	GET /dast/credentials/{credentialId}/validations	github-installation-id,limit,next-token	active
 nullify api dast get-credentials-validations-status	<credentialId>	GET /dast/credentials/{credentialId}/validations/status	github-installation-id	active
-nullify api dast get-download	<scanId>	GET /dast/pentest/scans/{scanId}/report/download	github-installation-id	active
 nullify api dast get-estimate	<applicationId>	GET /dast/pentest/applications/{applicationId}/estimate	github-installation-id	active
 nullify api dast get-events	<scanId>	GET /dast/pentest/scans/{scanId}/events	after-seq,github-installation-id,limit	active
 nullify api dast get-executions	<scanId>	GET /dast/pentest/scans/{scanId}/executions	github-installation-id,limit,offset	active
@@ -1280,7 +1275,6 @@ nullify pentest get-credentials-login-runs	<credentialId>	GET /dast/credentials/
 nullify pentest get-credentials-login-runs-2	<credentialId> <runId>	GET /dast/credentials/{credentialId}/login-runs/{runId}	github-installation-id	active
 nullify pentest get-credentials-validations	<credentialId>	GET /dast/credentials/{credentialId}/validations	github-installation-id,limit,next-token	active
 nullify pentest get-credentials-validations-status	<credentialId>	GET /dast/credentials/{credentialId}/validations/status	github-installation-id	active
-nullify pentest get-download	<scanId>	GET /dast/pentest/scans/{scanId}/report/download	github-installation-id	active
 nullify pentest get-estimate	<applicationId>	GET /dast/pentest/applications/{applicationId}/estimate	github-installation-id	active
 nullify pentest get-events	<scanId>	GET /dast/pentest/scans/{scanId}/events	after-seq,github-installation-id,limit	active
 nullify pentest get-executions	<scanId>	GET /dast/pentest/scans/{scanId}/executions	github-installation-id,limit,offset	active
