@@ -1,13 +1,22 @@
 package operator
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // pullCredentialsEnabledPath is the values key that turns on the pull
 // credentials of the Nullify registry.
 const pullCredentialsEnabledPath = "advanced.images.pullCredentials.enabled"
+
+const managedPullNote = "Images: the release pulls from the Nullify registry, so this command turns on the pull credentials of the licence (" +
+	pullCredentialsEnabledPath + "). To pull another way, set " + pullCredentialsEnabledPath + ": false in a values file"
 
 // managedPullValues returns the values that turn on the pull credentials of
 // the Nullify registry, or nil when the release needs none. A released chart
@@ -48,4 +57,62 @@ func (s *settings) managedPullValues(claims LicenseClaims, values *chartValues, 
 func registryHost(registry string) string {
 	host, _, _ := strings.Cut(registry, "/")
 	return host
+}
+
+// writeExtraValues writes values to a private file. It returns the path and a
+// function that removes the file.
+func writeExtraValues(file string, values map[string]any) (string, func(), error) {
+	data, err := yaml.Marshal(values)
+	if err != nil {
+		return "", nil, fmt.Errorf("encode %s: %w", file, err)
+	}
+	dir, err := os.MkdirTemp("", "nullify-extra-values-")
+	if err != nil {
+		return "", nil, fmt.Errorf("create %s: %w", file, err)
+	}
+	remove := func() { _ = os.RemoveAll(dir) }
+	path := filepath.Join(dir, file)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		remove()
+		return "", nil, fmt.Errorf("write %s: %w", path, err)
+	}
+	return path, remove, nil
+}
+
+// managedPull turns on the pull credentials of the Nullify registry when the
+// release needs them (settings.managedPullValues), and renders the chart again.
+func (r *installRun) managedPull(ctx context.Context) error {
+	if r.o.managedPullValues == nil {
+		return nil
+	}
+	files, err := readValuesFiles(r.o.values)
+	if err != nil {
+		return err
+	}
+	pull, err := r.o.managedPullValues(r.values, files)
+	if err != nil || pull == nil {
+		return err
+	}
+	path, remove, err := writeExtraValues("pull-credentials.yaml", pull)
+	if err != nil {
+		return err
+	}
+	removeValues := r.cleanup
+	r.cleanup = func() { remove(); removeValues() }
+
+	r.o.values = append(slices.Clone(r.o.values), path)
+	if r.values, err = plannedRelease(ctx, r.k, r.o, false); err != nil {
+		return err
+	}
+	if r.writesPullSecret() {
+		_, _ = fmt.Fprintf(r.k.stderr, "nullify selfhosted: %s\n", managedPullNote)
+	}
+	return nil
+}
+
+// writesPullSecret reports whether install writes the image pull Secret of the
+// pull credentials. The Pods of the preflight and of the release need it before
+// the release can refresh it.
+func (r *installRun) writesPullSecret() bool {
+	return r.o.writePullSecrets != nil && r.values.Advanced.Images.PullCredentials.Enabled
 }

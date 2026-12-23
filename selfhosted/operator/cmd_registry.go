@@ -240,9 +240,14 @@ func (s *settings) refreshPullSecrets(ctx context.Context, k *kube, values *char
 	if jobs := values.jobsNamespace(k.namespace); jobs != k.namespace {
 		namespaces = append(namespaces, jobs)
 	}
-	secretName := firstNonEmpty(values.Advanced.Images.PullCredentials.SecretName, name(k.release, "registry"))
-	_, err := s.writePullSecrets(ctx, k, values, secretName, namespaces)
+	_, err := s.writePullSecrets(ctx, k, values, managedPullSecret(k, values), namespaces)
 	return err
+}
+
+// managedPullSecret returns the name of the image pull Secret of the pull
+// credentials.
+func managedPullSecret(k *kube, values *chartValues) string {
+	return firstNonEmpty(values.Advanced.Images.PullCredentials.SecretName, name(k.release, "registry"))
 }
 
 // writePullSecrets gets a registry login with the licence credential, checks
