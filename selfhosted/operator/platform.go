@@ -7,38 +7,37 @@ import (
 	"strings"
 )
 
+// recipeSandboxDocs is the guide section on recipe sandboxes.
+const recipeSandboxDocs = "https://docs.nullify.ai/self-hosted/security#recipe-sandboxes"
+
 // platformPreset is what the chart takes for a platform when a value is
 // empty (nullify.platformPresets in the chart helpers): the ingress class,
 // the storage class, the sandbox RuntimeClass and the annotations of an
 // internal and a public Service of type LoadBalancer. identity is true when
-// the chart renders the workload identity of the platform. vmRuntime is true
-// when the platform offers a VM RuntimeClass for recipe sandboxes. setup
+// the chart renders the workload identity of the platform. sandboxSetup
 // tells the operator how to make the sandbox RuntimeClass.
 type platformPreset struct {
-	name           string
-	ingressClass   string
-	storageClass   string
-	sandboxClass   string
-	internalLB     map[string]string
-	publicLB       map[string]string
-	identity       bool
-	vmRuntime      bool
-	sandboxSetup   string
-	storageSetup   string
-	recipeRuntimes string
+	name         string
+	ingressClass string
+	storageClass string
+	sandboxClass string
+	internalLB   map[string]string
+	publicLB     map[string]string
+	identity     bool
+	sandboxSetup string
+	storageSetup string
 }
 
 // platformPresets are the presets of each value of platform, in the order
 // that values init offers them.
 var platformPresets = []platformPreset{
 	{
-		name: "eks", ingressClass: "alb", storageClass: "gp3", sandboxClass: "gvisor", identity: true, vmRuntime: true,
+		name: "eks", ingressClass: "alb", storageClass: "gp3", sandboxClass: "gvisor", identity: true,
 		internalLB:   awsLoadBalancer("internal"),
 		publicLB:     awsLoadBalancer("internet-facing"),
 		sandboxSetup: "add the gVisor node group and runtimeclass-gvisor.yaml of the Terraform module infra/eks, which nullify selfhosted release download unpacks",
 		storageSetup: "EKS makes no gp3 class: apply the one of the Terraform module infra/eks, which nullify selfhosted release download unpacks (terraform output -raw storage_class_manifest | kubectl apply -f -), " +
 			"or set advanced.storageClassName to a class of your cluster",
-		recipeRuntimes: "Kata Containers on a metal node group (enable_kata_metal of the Terraform module infra/eks)",
 	},
 	{
 		name: "gke", ingressClass: "gce-internal", storageClass: "standard-rwo", sandboxClass: "gvisor", identity: true,
@@ -48,11 +47,10 @@ var platformPresets = []platformPreset{
 	},
 	{
 		name: "aks", ingressClass: "nginx-internal", storageClass: "managed-csi", sandboxClass: "kata-vm-isolation",
-		identity: true, vmRuntime: true,
-		internalLB:     map[string]string{"service.beta.kubernetes.io/azure-load-balancer-internal": "true"},
-		publicLB:       map[string]string{},
-		sandboxSetup:   "add a node pool with --workload-runtime KataVmIsolation (Pod Sandboxing)",
-		recipeRuntimes: "kata-vm-isolation (Pod Sandboxing)",
+		identity:     true,
+		internalLB:   map[string]string{"service.beta.kubernetes.io/azure-load-balancer-internal": "true"},
+		publicLB:     map[string]string{},
+		sandboxSetup: "add a node pool with --workload-runtime KataVmIsolation (Pod Sandboxing)",
 	},
 	{
 		name: "oke", ingressClass: "native-ic-ingress-class", storageClass: "oci-bv", sandboxClass: "gvisor",
@@ -70,25 +68,22 @@ var platformPresets = []platformPreset{
 		sandboxSetup: "apply gvisor-installer.yaml and runtimeclass-gvisor.yaml to the sandbox worker pool: they are in the Terraform module infra/iks, which nullify selfhosted release download unpacks",
 	},
 	{
-		name: "ack", ingressClass: "nginx", storageClass: "alicloud-disk-topology-alltype", sandboxClass: "runv", vmRuntime: true,
-		internalLB:     map[string]string{"service.beta.kubernetes.io/alibaba-cloud-loadbalancer-address-type": "intranet"},
-		publicLB:       map[string]string{"service.beta.kubernetes.io/alibaba-cloud-loadbalancer-address-type": "internet"},
-		sandboxSetup:   "add a node pool with the Sandboxed-Container runtime: the Terraform module infra/ack, which nullify selfhosted release download unpacks, makes it",
-		recipeRuntimes: "runv (the Sandboxed-Container node pool)",
+		name: "ack", ingressClass: "nginx", storageClass: "alicloud-disk-topology-alltype", sandboxClass: "runv",
+		internalLB:   map[string]string{"service.beta.kubernetes.io/alibaba-cloud-loadbalancer-address-type": "intranet"},
+		publicLB:     map[string]string{"service.beta.kubernetes.io/alibaba-cloud-loadbalancer-address-type": "internet"},
+		sandboxSetup: "add a node pool with the Sandboxed-Container runtime: the Terraform module infra/ack, which nullify selfhosted release download unpacks, makes it",
 	},
 	{
-		name: "openshift", ingressClass: "openshift-default", sandboxClass: "kata", vmRuntime: true,
-		internalLB:     map[string]string{},
-		publicLB:       map[string]string{},
-		sandboxSetup:   "install the OpenShift sandboxed containers operator and create a KataConfig: the Terraform module infra/openshift, which nullify selfhosted release download unpacks, does both",
-		recipeRuntimes: "kata (OpenShift sandboxed containers)",
+		name: "openshift", ingressClass: "openshift-default", sandboxClass: "kata",
+		internalLB:   map[string]string{},
+		publicLB:     map[string]string{},
+		sandboxSetup: "install the OpenShift sandboxed containers operator and create a KataConfig: the Terraform module infra/openshift, which nullify selfhosted release download unpacks, does both",
 	},
 	{
-		name: "onprem", ingressClass: "nginx", sandboxClass: "gvisor", vmRuntime: true,
-		internalLB:     map[string]string{},
-		publicLB:       map[string]string{},
-		sandboxSetup:   "install gVisor (runsc) on the sandbox nodes and create RuntimeClass gvisor",
-		recipeRuntimes: "Kata Containers with Firecracker or Cloud Hypervisor (kata-fc or kata-clh)",
+		name: "onprem", ingressClass: "nginx", sandboxClass: "gvisor",
+		internalLB:   map[string]string{},
+		publicLB:     map[string]string{},
+		sandboxSetup: "install gVisor (runsc) on the sandbox nodes and create RuntimeClass gvisor",
 	},
 }
 
@@ -196,20 +191,15 @@ func runtimeClassHandlerResult(option, class, kind, handler string) checkResult 
 	return checkResult{check: option, status: statusPass, detail: fmt.Sprintf("RuntimeClass %s exists (handler %s)", class, handler)}
 }
 
-// recipeRuntimeResult says what an empty recipe sandbox class means on the
-// platform.
-func recipeRuntimeResult(platform string) checkResult {
-	const option = "advanced.sandbox.recipe.runtimeClassName"
-	preset, ok := presetOf(platform)
-	if ok && !preset.vmRuntime {
-		return checkResult{check: option, status: statusWarn,
-			detail: fmt.Sprintf("empty: recipe sandboxes are not available on %s, which offers no VM runtime class", platform)}
+// recipeSandboxResults warns when the values turn on recipe sandboxes, which a
+// self-hosted installation does not support.
+func recipeSandboxResults(values *chartValues) []checkResult {
+	if values.Advanced.Sandbox.Recipe.RuntimeClassName == "" {
+		return nil
 	}
-	if ok && preset.recipeRuntimes != "" {
-		return checkResult{check: option, status: statusWarn,
-			detail: "empty: recipe sandboxes are off; on " + platform + " use " + preset.recipeRuntimes}
-	}
-	return checkResult{check: option, status: statusWarn, detail: "empty: recipe sandboxes are off (needs a VM runtime class such as kata-fc)"}
+	return []checkResult{{check: "advanced.sandbox.recipe.runtimeClassName", status: statusWarn,
+		detail: "recipe sandboxes are not supported on a self-hosted installation (" + recipeSandboxDocs + ")",
+		fix:    "leave advanced.sandbox.recipe.runtimeClassName empty"}}
 }
 
 // identityResults checks the cloud identity values against the platform: the

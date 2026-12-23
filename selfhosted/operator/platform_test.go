@@ -72,21 +72,24 @@ func TestRuntimeClassHandlerResult(t *testing.T) {
 	}
 }
 
-func TestRecipeRuntimeResultNamesThePlatform(t *testing.T) {
+func TestRecipeSandboxResults(t *testing.T) {
 	tests := []struct {
-		platform, want string
+		name, class string
+		want        []checkResult
 	}{
-		{platform: "gke", want: "empty: recipe sandboxes are not available on gke, which offers no VM runtime class"},
-		{platform: "oke", want: "empty: recipe sandboxes are not available on oke, which offers no VM runtime class"},
-		{platform: "iks", want: "empty: recipe sandboxes are not available on iks, which offers no VM runtime class"},
-		{platform: "openshift", want: "empty: recipe sandboxes are off; on openshift use kata (OpenShift sandboxed containers)"},
-		{platform: "ack", want: "empty: recipe sandboxes are off; on ack use runv (the Sandboxed-Container node pool)"},
+		{name: "empty value"},
+		{name: "class set", class: "kata-fc", want: []checkResult{{
+			check: "advanced.sandbox.recipe.runtimeClassName", status: statusWarn,
+			detail: "recipe sandboxes are not supported on a self-hosted installation (https://docs.nullify.ai/self-hosted/security#recipe-sandboxes)",
+			fix:    "leave advanced.sandbox.recipe.runtimeClassName empty",
+		}}},
 	}
 	for _, tt := range tests {
-		t.Run(tt.platform, func(t *testing.T) {
-			got := recipeRuntimeResult(tt.platform)
-			require.Equal(t, statusWarn, got.status)
-			require.Equal(t, tt.want, got.detail)
+		t.Run(tt.name, func(t *testing.T) {
+			values := &chartValues{Platform: "eks"}
+			values.Advanced.Sandbox.Recipe.RuntimeClassName = tt.class
+
+			require.Equal(t, tt.want, recipeSandboxResults(values))
 		})
 	}
 }
