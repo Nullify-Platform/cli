@@ -580,6 +580,9 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	if slices.ContainsFunc(keys, func(key string) bool { return key == "ai" || strings.HasPrefix(key, "ai.") }) {
 		warnPentestModel(ctx, k, plan, cmd.ErrOrStderr())
 	}
+	if slices.ContainsFunc(keys, func(key string) bool { return key == "webhooks" || strings.HasPrefix(key, "exposure.webhooks") }) {
+		warnGitHubWebhook(ctx, k, plan, cmd.ErrOrStderr())
+	}
 	valuesChange := len(result.Diff.Values) > 0 || len(result.Diff.Added)+len(result.Diff.Removed)+len(result.Diff.Changed) > 0
 	unchanged, err := dropUnchangedSecrets(ctx, k, &o)
 	if err != nil {

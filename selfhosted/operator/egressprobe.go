@@ -92,7 +92,9 @@ func (c *setupCheck) clusterEgressTargets() []clusterEgressTarget {
 				targets = append(targets, clusterEgressTarget{name: "ai gateway", url: endpoints.GatewayURL, source: "the licence (AI from the Nullify gateway)"})
 			}
 		}
-		if dist, err := c.s.distributionURL(c.lic.claims); err == nil && c.values.Advanced.Images.PullCredentials.Enabled {
+		if address := c.values.Advanced.Images.PullCredentials.TokenServiceURL; address != "" && c.values.Advanced.Images.PullCredentials.Enabled {
+			targets = append(targets, clusterEgressTarget{name: "distribution", url: address, source: tokenServiceValue})
+		} else if dist, err := c.s.distributionURL(c.lic.claims); err == nil && c.values.Advanced.Images.PullCredentials.Enabled {
 			targets = append(targets, clusterEgressTarget{name: "distribution", url: dist, source: "the licence (the pull credential refresh)"})
 		}
 	}

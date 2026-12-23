@@ -234,8 +234,11 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 	}
 
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: installing release %s from %s\n", k.release, o.chart.ref)
-	if err := k.helmWait(ctx, o.timeout, args...); err != nil {
-		printHookLogs(ctx, k)
+	hooks := followHookLogs(ctx, k)
+	err = k.helmWait(ctx, o.timeout, args...)
+	hooks.stop()
+	if err != nil {
+		hooks.print(ctx)
 		return fmt.Errorf("install release %s: %w (nullify selfhosted status shows what is not ready)", k.release, err)
 	}
 	if err := status(ctx, k); err != nil {
@@ -383,15 +386,12 @@ func plannedRelease(ctx context.Context, k *kube, o releaseOptions, installed bo
 // not exist yet. An existing one is kept as it is.
 func createSecrets(ctx context.Context, k *kube, a *answers) error {
 	for _, spec := range a.secrets() {
-		kind := "secret"
-		if spec.configMap {
-			kind = "configmap"
-		}
-		out, err := k.kubectlIn(ctx, "get", kind, spec.name, "--ignore-not-found", "--output=name")
+		kind := spec.kind()
+		found, err := spec.exists(ctx, k)
 		if err != nil {
-			return fmt.Errorf("read %s %s: %w", kind, spec.name, err)
+			return err
 		}
-		if strings.TrimSpace(string(out)) != "" {
+		if found {
 			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s %s exists; kept as it is\n", kind, spec.name)
 			continue
 		}
@@ -409,6 +409,23 @@ func createSecrets(ctx context.Context, k *kube, a *answers) error {
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: created %s %s\n", kind, spec.name)
 	}
 	return nil
+}
+
+// kind is the kubectl name of the kind of the object.
+func (s secretSpec) kind() string {
+	if s.configMap {
+		return "configmap"
+	}
+	return "secret"
+}
+
+// exists reports whether the cluster has the Secret or the ConfigMap.
+func (s secretSpec) exists(ctx context.Context, k *kube) (bool, error) {
+	out, err := k.kubectlIn(ctx, "get", s.kind(), s.name, "--ignore-not-found", "--output=name")
+	if err != nil {
+		return false, fmt.Errorf("read %s %s: %w", s.kind(), s.name, err)
+	}
+	return strings.TrimSpace(string(out)) != "", nil
 }
 
 func secretManifest(spec secretSpec, data map[string]string, release string) map[string]any {

@@ -649,6 +649,14 @@ func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, 
 	if err := a.collect(r.p); err != nil {
 		return nil, fmt.Errorf("%w. %s", err, hint)
 	}
+	if !createSecrets {
+		if err := r.repeatSecrets(ctx); err != nil {
+			return nil, err
+		}
+		if err := a.collect(r.p); err != nil {
+			return nil, fmt.Errorf("%w. %s", err, hint)
+		}
+	}
 	if a.identityMode == "oidc" && a.oidcIssuer != "" {
 		if document, err := (&setupCheck{a: a, values: planned}).discoverIssuer(ctx); err == nil {
 			r.oidcScopes = supportedScopes(document)
@@ -689,6 +697,26 @@ func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, 
 		valuesFiles = append(valuesFiles, path)
 	}
 	return valuesFiles, nil
+}
+
+// repeatSecrets makes setup run the step secrets again when the cluster lacks a
+// Secret or a ConfigMap of the answers: an answer can have changed since the
+// earlier run that finished the step. The ones that the cluster has stay.
+func (r *setupRun) repeatSecrets(ctx context.Context) error {
+	kept := map[string]bool{}
+	missing := false
+	for _, spec := range r.a.secrets() {
+		found, err := spec.exists(ctx, r.k)
+		if err != nil {
+			return err
+		}
+		kept[spec.name], missing = found, missing || !found
+	}
+	if missing {
+		r.a.kept, r.a.createSecrets = kept, true
+		delete(r.state.Steps, setupStepSecrets)
+	}
+	return nil
 }
 
 // deepCopyValues copies values, so that a merge into another map does not
@@ -812,6 +840,9 @@ func endpoints(values *chartValues, a *answers) []SetupEndpoint {
 	var list []SetupEndpoint
 	webhookHost := values.Exposure.Webhooks.Host
 	if public, ok := values.Exposure.Webhooks.Public.(bool); ok && !public {
+		webhookHost = ""
+	}
+	if values.Webhooks == "relay" {
 		webhookHost = ""
 	}
 	for _, role := range sortedKeys(values.facts.PublicURL) {
@@ -1161,11 +1192,13 @@ func (r *setupRun) install(ctx context.Context) error {
 	} else {
 		close(done)
 	}
+	hooks := followHookLogs(ctx, k)
 	err := k.helmWait(ctx, o.timeout, args...)
+	hooks.stop()
 	stopWatch()
 	<-done
 	if err != nil {
-		printHookLogs(ctx, k)
+		hooks.print(ctx)
 		return fmt.Errorf("install release %s: %w. nullify selfhosted diagnose shows the Pods with problems", k.release, err)
 	}
 	return nil

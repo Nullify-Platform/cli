@@ -167,7 +167,7 @@ func (c *setupCheck) checkRegistry(ctx context.Context, r *report) {
 			fix: "run nullify selfhosted release download " + c.values.chartVersion})
 		return
 	}
-	token, err := c.s.registryToken(ctx, nil)
+	token, _, err := c.s.registryToken(ctx, nil, c.values)
 	if err != nil {
 		r.add(checkResult{check: "registry pull", status: statusFail, detail: "get a registry login with the licence credential: " + err.Error(),
 			fix: distributionFix(err)})
@@ -210,9 +210,13 @@ func (c *setupCheck) checkEgress(ctx context.Context, r *report) {
 	}
 	targets := []string{endpoints.BillingURL}
 	machine := map[string]bool{}
-	if dist, err := c.s.distributionURL(c.lic.claims); err == nil {
-		targets = append(targets, dist)
-		machine[dist] = true
+	given := map[string]string{}
+	if dist, err := c.s.distributionFor(c.lic.claims, c.values); err == nil {
+		targets = append(targets, dist.url)
+		machine[dist.url] = true
+		if !dist.region {
+			given[dist.url] = dist.source
+		}
 	}
 	if p.UsesNullifyGateway() && endpoints.GatewayURL != "" {
 		targets = append(targets, endpoints.GatewayURL)
@@ -222,7 +226,15 @@ func (c *setupCheck) checkEgress(ctx context.Context, r *report) {
 			continue
 		}
 		if _, err := c.net.Get(ctx, target); err != nil {
-			if dnsErr := (*net.DNSError)(nil); errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+			dnsErr := (*net.DNSError)(nil)
+			unresolved := errors.As(err, &dnsErr) && dnsErr.IsNotFound
+			if source := given[target]; unresolved && source != "" {
+				r.add(checkResult{check: "egress " + hostOf(target), status: statusFail,
+					detail: fmt.Sprintf("%s gives %s, and the name %s does not resolve", source, target, hostOf(target)),
+					fix:    "correct the address in " + source + ", or check the DNS of this machine and of the cluster"})
+				continue
+			}
+			if unresolved {
 				r.add(checkResult{check: "egress " + hostOf(target), status: statusFail,
 					detail: fmt.Sprintf("the licence sends this install to %s, and the name %s does not resolve", target, hostOf(target)),
 					fix: "check the DNS of this machine and of the cluster. If the name resolves nowhere, the Nullify service of the licence region is not open yet: " +
