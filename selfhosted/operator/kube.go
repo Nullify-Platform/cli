@@ -26,6 +26,13 @@ type kube struct {
 	// nodeAutoscaler is set when the operator says that the cluster adds
 	// nodes for Pending Pods (--node-autoscaler).
 	nodeAutoscaler bool
+	// command is the command line of the running command, without its flags.
+	command string
+	// commandLine is command with the flags of the operator, except
+	// --confirm-release. It never has the value of a --set.
+	commandLine string
+	// confirmValue keeps the result of confirmation.
+	confirmValue string
 	// jobsNamespace is the Job namespace of the release, which also runs
 	// workloads of the chart. Empty when it is the release namespace or not
 	// known.

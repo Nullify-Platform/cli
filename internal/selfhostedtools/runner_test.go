@@ -24,8 +24,10 @@ type fakeCluster struct {
 	status   string // status output; empty: the default
 	// installed makes the dry run of install fail as on an installed release.
 	installed bool
-	failWith  error
-	logLines  int
+	// noConfirmation leaves the confirmation value out of the previews.
+	noConfirmation bool
+	failWith       error
+	logLines       int
 	// block, when set, holds each apply until it is closed.
 	block chan struct{}
 	// applyCtxErr is the error of the command context when an apply ended.
@@ -124,6 +126,8 @@ func (f *fakeCluster) handler(a Action) func(cmd *cobra.Command, args []string) 
 			f.applyCtxErr = cmd.Context().Err()
 			f.revision++
 			data = fmt.Sprintf(`{"applied":%q}`, a.Name)
+		case a.ConfirmRelease && !f.noConfirmation:
+			data = `{"confirmRelease":"nullify/nullify@3f2a9c1b"}`
 		case a.Write:
 			data = fmt.Sprintf(`{"dryRun":true,"action":%q,"steps":["backup","helm upgrade"]}`, a.Name)
 		default:
@@ -232,6 +236,29 @@ func TestArgv(t *testing.T) {
 			got, err := a.argv(tt.args)
 			require.ErrorIs(t, err, nil)
 			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestPlanTakesTheConfirmationOfThePreview(t *testing.T) {
+	dir := t.TempDir()
+	tests := []struct {
+		name           string
+		noConfirmation bool
+		wantErr        error
+		wantApply      string
+	}{
+		{name: "the value that names the install", wantApply: "nullify selfhosted rollback --kube-context=prod --backup=" + dir + " --apply --yes --confirm-release=nullify/nullify@3f2a9c1b"},
+		{name: "a preview without the value", noConfirmation: true, wantErr: ErrNoConfirmation},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeCluster{revision: 3, noConfirmation: tt.noConfirmation}
+
+			plan, err := newTestRunner(f.newCommand).Plan(t.Context(), "rollback", Args{"kube_context": "prod", "backup": dir})
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantApply, plan.Apply)
 		})
 	}
 }

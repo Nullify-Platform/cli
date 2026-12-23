@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -138,7 +139,7 @@ func TestNewOperationsRefuseAnUnfinishedJournal(t *testing.T) {
 
 	t.Run("upgrade", func(t *testing.T) {
 		calls := fakeToolsWithInput(t, upgradeResponses(t, "me@host/run-1", response{match: "kubectl*get configmap nullify-maintenance*", out: failedUpgrade}))
-		o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chartArchive(t, nil)}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: "nullify", cliVersion: "0.44.0"}
+		o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chartArchive(t, nil)}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: testConfirmation, cliVersion: "0.44.0"}
 
 		err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
 
@@ -169,7 +170,7 @@ func TestNewOperationsRefuseAnUnfinishedJournal(t *testing.T) {
 			{match: "kubectl*get configmap nullify-maintenance*", out: window},
 		})
 
-		err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "45m", apply: true, yes: true, confirmRelease: "nullify"})
+		err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "45m", apply: true, yes: true, confirmRelease: testConfirmation})
 
 		require.ErrorIs(t, err, ErrUnfinishedJournal)
 		requireNoWrites(t, calls)
@@ -183,7 +184,7 @@ func TestUpgradePartialStopRestoresTheWorkloads(t *testing.T) {
 		response{match: "kubectl*get deployments*", out: `{"items":[{"metadata":{"name":"nullify-api"},"spec":{"replicas":2,"template":{"metadata":{"labels":{"nullify.io/workload":"true"}}}}}]}`, next: stopped},
 		response{match: "kubectl*get pods*", out: `{"items":[{"metadata":{"name":"nullify-api-7d9"}}]}`},
 	))
-	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chartArchive(t, nil)}, timeout: "1ms", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: "nullify", cliVersion: "0.44.0"}
+	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chartArchive(t, nil)}, timeout: "1ms", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: testConfirmation, cliVersion: "0.44.0"}
 
 	err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
 
@@ -262,7 +263,7 @@ func TestRollbackThatCannotStopTheWorkloads(t *testing.T) {
 				{match: "kubectl*get jobs*", out: `{"items":[]}`},
 			})
 
-			err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "1ms", apply: true, yes: true, restoreAgain: tt.restoreAgain, confirmRelease: "nullify"})
+			err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "1ms", apply: true, yes: true, restoreAgain: tt.restoreAgain, confirmRelease: testConfirmation})
 
 			require.ErrorIs(t, err, ErrWritersRunning)
 			require.ErrorContains(t, err, tt.wantMessage)
@@ -322,16 +323,16 @@ func TestResumeBackupDir(t *testing.T) {
 // a complete backup of the earlier run again before it keeps it.
 func TestUpgradeResumeVerifiesTheKeptBackup(t *testing.T) {
 	tests := []struct {
-		name    string
-		resume  bool
-		wantErr error
+		name         string
+		servedBefore bool
+		wantErr      error
 	}{
-		{name: "a resume keeps the backup only after the check", resume: true, wantErr: ErrBackupUnverified},
+		{name: "a resume keeps the backup only after the check", servedBefore: true, wantErr: ErrBackupUnverified},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, []response{{match: "helm*list*", exit: 1, stderr: "cluster unreachable"}})
-			u := &upgradeRun{k: testKube(), o: upgradeOptions{resume: tt.resume, backup: backupOptions{output: rollbackBackup(t)}}}
+			u := &upgradeRun{k: testKube(), servedBefore: tt.servedBefore, o: upgradeOptions{resume: true, backup: backupOptions{output: rollbackBackup(t)}}}
 
 			err := u.backup(t.Context())
 
@@ -394,7 +395,7 @@ func TestUpgradeInterrupted(t *testing.T) {
 		holder := runHolder(t, "me@host/run-1")
 		interruptNow(t)
 		calls := fakeToolsWithInput(t, upgradeResponses(t, holder))
-		o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: "nullify", cliVersion: "0.44.0"}
+		o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: testConfirmation, cliVersion: "0.44.0"}
 
 		err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
 
@@ -446,7 +447,7 @@ func TestRollbackRequiresChecksums(t *testing.T) {
 	require.NoError(t, os.Remove(filepath.Join(dir, checksumsFile)))
 	calls := fakeToolsWithInput(t, nil)
 
-	err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "45m", apply: true, yes: true, confirmRelease: "nullify"})
+	err := rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: dir, timeout: "45m", apply: true, yes: true, confirmRelease: testConfirmation})
 
 	require.ErrorIs(t, err, ErrNoChecksums)
 	require.Empty(t, loggedCalls(t, calls))
@@ -508,10 +509,10 @@ func TestCommandsRespectTheMaintenanceLock(t *testing.T) {
 			responses: []response{{match: "helm*list*", out: "[]"}, {match: "helm*--dry-run=client*", out: plannedExternal}}},
 		{name: "secrets init", args: []string{"secrets", "init", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml"},
 			responses: []response{{match: "helm*list*", out: "[]"}, {match: "helm*--dry-run=client*", out: plannedExternal}}},
-		{name: "uninstall", args: []string{"uninstall", "--apply", "--confirm-release", "nullify"},
+		{name: "uninstall", args: []string{"uninstall", "--apply", "--confirm-release", testConfirmation},
 			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: "{}"}}},
 		{name: "a restore of the key Secrets", args: []string{"restore", "--apply", "--yes", "--secrets-only", "--from", "{backup}", "--secrets-key", "{backup-key}"}},
-		{name: "a restore of the data", args: []string{"restore", "--apply", "--yes", "--confirm-release", "nullify", "--from", "{backup}", "--secrets-key", "{backup-key}", "--chart", "/chart"},
+		{name: "a restore of the data", args: []string{"restore", "--apply", "--yes", "--confirm-release", testConfirmation, "--from", "{backup}", "--secrets-key", "{backup-key}", "--chart", "/chart"},
 			responses: []response{{match: "helm*list*", out: "[]"}, {match: "helm*show chart*", out: "version: 1.2.0\n"}, {match: "helm*--dry-run=client*", out: plannedRestore}}},
 	}
 	for _, tt := range tests {
@@ -620,7 +621,7 @@ func TestUpgradeResumeFinishesAStoppedBackup(t *testing.T) {
 	got := loggedCalls(t, calls)
 	require.Contains(t, k.stderr.(*bytes.Buffer).String(), "step quiesce finished in an earlier run")
 	require.Contains(t, k.stderr.(*bytes.Buffer).String(), "removing the staging directory of the backup that stopped")
-	require.Less(t, indexOf(t, got, "export-secrets.sh"), indexOf(t, got, "get secret nullify-generated"))
+	require.Positive(t, indexOf(t, got[indexOf(t, got, "export-secrets.sh"):], "get secret nullify-generated"), "the secrets step runs after the backup")
 	require.NoError(t, verifyChecksums(output))
 	manifest, err := readBackup(output, true)
 	require.NoError(t, err)
@@ -628,6 +629,162 @@ func TestUpgradeResumeFinishesAStoppedBackup(t *testing.T) {
 	j, _ := lastJournal(t, calls)
 	require.Equal(t, journalDone, j.State)
 	require.Equal(t, []string{"preflight=skipped", "quiesce=done", "backup=done", "secrets=done", "upgrade=done", "check=skipped", "resume=done"}, stepStates(j))
+}
+
+// TestResumeAfterHelmUpgradeNeverRestoresTheDatabases resumes an upgrade
+// whose new release already ran. The check fails again, and the backup is
+// older than what the release wrote since then.
+func TestResumeAfterHelmUpgradeNeverRestoresTheDatabases(t *testing.T) {
+	const (
+		backupDir  = "/backups/upgrade-1.2.0"
+		before     = `{"version":2,"info":{"status":"deployed","last_deployed":"2026-12-01T00:00:00Z"}}`
+		upgraded   = `{"version":3,"info":{"status":"deployed","last_deployed":"2026-12-02T00:00:00Z"}}`
+		keepsLock  = "keeps the maintenance lock"
+		deployedAt = "2026-12-01T00:00:00Z"
+	)
+	chart := chartArchive(t, nil)
+	tests := []struct {
+		name         string
+		steps        []journalStep
+		fromDeployed string
+		noRollback   bool
+		// status and next are the first and the later answers of helm status.
+		status, next string
+		wantRefuse   bool
+		want         string
+	}{
+		{name: "the first run was interrupted after helm upgrade", steps: []journalStep{{Name: stepUpgrade, State: stepDone}, {Name: stepCheck, State: stepFailed}},
+			fromDeployed: deployedAt, status: upgraded, wantRefuse: true, want: keepsLock},
+		{name: "the first run was killed while helm ran", steps: []journalStep{{Name: stepUpgrade, State: stepStarted}},
+			fromDeployed: deployedAt, status: before, next: upgraded, wantRefuse: true, want: keepsLock},
+		{name: "the first run stopped before the journal had the helm upgrade", fromDeployed: deployedAt, status: upgraded, wantRefuse: true, want: keepsLock},
+		{name: "a journal that does not record the start of helm", status: before, next: upgraded, wantRefuse: true, want: keepsLock},
+		{name: "a pending helm revision", fromDeployed: deployedAt, status: `{"version":3,"info":{"status":"pending-upgrade","last_deployed":"2026-12-02T00:00:00Z"}}`,
+			wantRefuse: true, want: "stays in maintenance mode"},
+		{name: "a release that was installed again up to the same revision", fromDeployed: deployedAt,
+			status: `{"version":2,"info":{"status":"deployed","last_deployed":"2026-12-09T00:00:00Z"}}`, next: upgraded, wantRefuse: true, want: keepsLock},
+		{name: "a release that was installed again and has a lower revision", fromDeployed: deployedAt,
+			status: `{"version":1,"info":{"status":"deployed","last_deployed":"2026-12-09T00:00:00Z"}}`, wantRefuse: true, want: keepsLock},
+		{name: "the first run gave --no-rollback", steps: []journalStep{{Name: stepUpgrade, State: stepDone}, {Name: stepCheck, State: stepFailed}},
+			fromDeployed: deployedAt, noRollback: true, status: upgraded, want: keepsLock},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			holder := runHolder(t, "me@host/run-2")
+			earlier := journal{Operation: operationUpgrade, Holder: "me@host/run-1", State: journalInterrupted, Chart: chart, ChartSHA256: sha256Hex(mustRead(t, chart)),
+				BackupDir: backupDir, FromRevision: 2, FromDeployed: tt.fromDeployed, NoRollback: tt.noRollback,
+				Steps: append([]journalStep{{Name: stepPreflight, State: stepDone}, {Name: stepQuiesce, State: stepDone}, {Name: stepBackup, State: stepDone},
+					{Name: stepSecrets, State: stepDone}}, tt.steps...)}
+			calls := fakeToolsWithInput(t, upgradeResponses(t, holder,
+				response{match: "helm*status nullify*", out: tt.status, next: tt.next},
+				response{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, earlier)},
+				response{match: "kubectl*get lease*", out: leaseJSON(t, "me@host/run-1", time.Now()), next: leaseJSON(t, holder, time.Now())},
+			))
+			o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m"}, apply: true, resume: true, yes: true, cliVersion: "0.44.0"}
+
+			err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
+
+			require.Error(t, err)
+			require.Equal(t, tt.wantRefuse, errors.Is(err, ErrNoAutoRollback), "%v", err)
+			require.ErrorContains(t, err, "nullify selfhosted rollback --backup "+backupDir)
+			require.ErrorContains(t, err, tt.want)
+			got := strings.Join(loggedCalls(t, calls), "\n")
+			require.NotContains(t, got, "delete lease")
+			require.NotContains(t, got, "pg_restore")
+			require.NotRegexp(t, `helm .* rollback `, got)
+			j, _ := lastJournal(t, calls)
+			require.Equal(t, operationUpgrade, j.Operation)
+			require.Equal(t, tt.noRollback, j.NoRollback)
+		})
+	}
+}
+
+// TestUpgradeRecordsHelmBeforeItStarts proves that a run that is killed while
+// helm runs leaves a journal that says so.
+func TestUpgradeRecordsHelmBeforeItStarts(t *testing.T) {
+	holder := runHolder(t, "me@host/run-1")
+	calls := fakeToolsWithInput(t, upgradeResponses(t, holder,
+		response{match: "helm*upgrade nullify *--timeout*", exit: 1, stderr: "hooks failed"},
+		response{match: "helm*status nullify*", out: `{"version":3,"info":{"status":"deployed","last_deployed":"2026-12-01T00:00:00Z"}}`}))
+	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chartArchive(t, nil)}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: testConfirmation, cliVersion: "0.44.0"}
+
+	require.ErrorIs(t, runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil), ErrCommand)
+
+	got := loggedCalls(t, calls)
+	helm := slices.IndexFunc(got, func(call string) bool {
+		return strings.Contains(call, "upgrade nullify ") && !strings.Contains(call, "--dry-run")
+	})
+	require.Positive(t, helm)
+	before := 0
+	for i, call := range got[:helm] {
+		if strings.Contains(call, journalWrite) {
+			before = i + 1
+		}
+	}
+	require.Contains(t, string(callInput(t, calls, before)), `\"name\":\"upgrade\",\"state\":\"started\"`)
+	j, _ := lastJournal(t, calls)
+	require.Equal(t, "2026-12-01T00:00:00Z", j.FromDeployed)
+}
+
+func TestHelmStarted(t *testing.T) {
+	const deployedAt = "2026-12-01T00:00:00Z"
+	found := response{match: "helm*status nullify*", out: `{"version":3,"info":{"last_deployed":"` + deployedAt + `"}}`}
+	tests := []struct {
+		name    string
+		journal journal
+		status  response
+		want    bool
+	}{
+		{name: "the journal has the end of the step", journal: journal{FromRevision: 3, FromDeployed: deployedAt, Steps: []journalStep{{Name: stepUpgrade, State: stepFailed}}}, status: found, want: true},
+		{name: "the journal has the start of the step", journal: journal{FromRevision: 3, FromDeployed: deployedAt, Steps: []journalStep{{Name: stepUpgrade, State: stepStarted}}}, status: found, want: true},
+		{name: "a newer revision", journal: journal{FromRevision: 2, FromDeployed: deployedAt}, status: found, want: true},
+		{name: "a lower revision", journal: journal{FromRevision: 4, FromDeployed: deployedAt}, status: found, want: true},
+		{name: "the same revision of another installation", journal: journal{FromRevision: 3, FromDeployed: "2026-11-01T00:00:00Z"}, status: found, want: true},
+		{name: "the release that the run found", journal: journal{FromRevision: 3, FromDeployed: deployedAt}, status: found},
+		{name: "a journal that does not record the start of helm", journal: journal{FromRevision: 3}, status: found, want: true},
+		{name: "a journal without the revision", journal: journal{FromDeployed: deployedAt}, status: found, want: true},
+		{name: "a revision that cannot be read", journal: journal{FromRevision: 3, FromDeployed: deployedAt}, status: response{match: "helm*status nullify*", exit: 1, stderr: "i/o timeout"}, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{tt.status})
+
+			require.Equal(t, tt.want, helmStarted(t.Context(), testKube(), &tt.journal))
+		})
+	}
+}
+
+// TestLostKeysStopNoPod proves that no command stops the Pods that hold the
+// last copy of the encryption keys.
+func TestLostKeysStopNoPod(t *testing.T) {
+	fixture, _ := backupFixture(t)
+	chart := chartArchive(t, nil)
+	tests := []struct {
+		name string
+		run  func(context.Context, *kube) error
+	}{
+		{name: "upgrade --skip-preflight", run: func(ctx context.Context, k *kube) error {
+			return runUpgrade(ctx, k, strings.NewReader(""), upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m", skipPreflight: true},
+				apply: true, yes: true, noBackup: true, confirmRelease: testConfirmation, cliVersion: "0.44.0"}, nil)
+		}},
+		{name: "maintenance on", run: func(ctx context.Context, k *kube) error { return maintenanceOn(ctx, k, "45m", false) }},
+		{name: "backup --quiesce", run: func(ctx context.Context, k *kube) error {
+			return quiescedBackup(ctx, k, backupOptions{output: filepath.Join(t.TempDir(), "backup"), recipient: filepath.Join(fixture, "cert.pem"), skipDatabases: true, timeout: "45m"})
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeToolsWithInput(t, upgradeResponses(t, runHolder(t, "me@host/run-1"),
+				response{match: "kubectl*get secret nullify-generated*"},
+				response{match: "helm*get manifest*", out: "key: wrapping-key-k1\n"}))
+
+			err := tt.run(t.Context(), testKube())
+
+			require.ErrorIs(t, err, ErrKeysLost)
+			require.ErrorContains(t, err, "No Pod was stopped")
+			requireNoWrites(t, calls)
+		})
+	}
 }
 
 func TestInstallAndSecretsInitPreviewWriteNothing(t *testing.T) {
@@ -685,7 +842,7 @@ func TestMaintenanceCheckNamesTheNextStep(t *testing.T) {
 		{name: "an open window", state: maintenanceState{Lock: "held", Lease: lease(me), Journal: &journal{Operation: operationMaintenance, Holder: me, State: journalHeld}}, want: statusWarn, fix: "maintenance off --apply"},
 		{name: "a failed rollback that keeps the lock", state: maintenanceState{Lock: "held", Lease: lease(me), Journal: &journal{Operation: operationRollback, Holder: me, State: journalFailed}}, want: statusFail, fix: "run nullify selfhosted rollback again"},
 		{name: "a failed upgrade whose lock expired", state: maintenanceState{Lock: "expired", Lease: lease(me), Journal: &journal{Operation: operationUpgrade, Holder: me, State: journalFailed}}, want: statusFail, fix: "upgrade --resume --apply"},
-		{name: "a run that died", state: maintenanceState{Lock: "expired", Lease: lease(me), Journal: &journal{Operation: operationUpgrade, Holder: me, State: journalRunning}}, want: statusFail, fix: "maintenance unlock --force --apply --confirm-release nullify, then continue it with nullify selfhosted upgrade --resume --apply"},
+		{name: "a run that died", state: maintenanceState{Lock: "expired", Lease: lease(me), Journal: &journal{Operation: operationUpgrade, Holder: me, State: journalRunning}}, want: statusFail, fix: "maintenance unlock --force (the preview prints how to confirm it), then continue it with nullify selfhosted upgrade --resume --apply"},
 		{name: "a lock without a run", state: maintenanceState{Lock: "expired", Lease: lease(me)}, want: statusWarn, fix: "maintenance off --apply --force"},
 	}
 	for _, tt := range tests {
@@ -752,11 +909,15 @@ func TestAutoRollbackKeepsEveryError(t *testing.T) {
 	tests := []struct {
 		name           string
 		responses      []response
+		backup         string
+		servedBefore   bool
 		wantHandled    bool
 		wantErr        error
 		wantText       string
 		wantRolledBack string
 	}{
+		{name: "a resume after the new release started keeps the data it wrote", backup: "/backup-1.0.0", servedBefore: true,
+			wantErr: ErrNoAutoRollback, wantText: "a rollback deletes what it wrote since the backup /backup-1.0.0"},
 		{name: "a failed helm rollback is in the error",
 			responses: []response{{match: "helm*rollback nullify 3*", exit: 1, stderr: "rollback refused"}},
 			wantErr:   ErrCommand, wantText: "the automatic helm rollback to revision 3 failed"},
@@ -776,8 +937,8 @@ func TestAutoRollbackKeepsEveryError(t *testing.T) {
 				response{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
 				response{match: "kubectl*get deployment/nullify-api*", out: `{"metadata":{"generation":1},"spec":{"replicas":2},"status":{"observedGeneration":1,"replicas":2,"updatedReplicas":2,"readyReplicas":2,"availableReplicas":2}}`},
 			))
-			j := &journal{Operation: operationUpgrade, State: journalRunning, Holder: holder, From: "1.0.0", FromRevision: 3, MigrationKey: "m1", TargetMigrationKey: "m1"}
-			u := &upgradeRun{k: testKube(), journal: j, now: time.Now, o: upgradeOptions{release: releaseOptions{timeout: "1m"}}}
+			j := &journal{Operation: operationUpgrade, State: journalRunning, Holder: holder, From: "1.0.0", FromRevision: 3, MigrationKey: "m1", TargetMigrationKey: "m1", BackupDir: tt.backup}
+			u := &upgradeRun{k: testKube(), journal: j, servedBefore: tt.servedBefore, now: time.Now, o: upgradeOptions{release: releaseOptions{timeout: "1m"}}}
 
 			handled, err := u.autoRollback(t.Context(), holder, upgradeFailed)
 
@@ -787,4 +948,33 @@ func TestAutoRollbackKeepsEveryError(t *testing.T) {
 			require.Equal(t, tt.wantRolledBack, j.RolledBack)
 		})
 	}
+}
+
+func TestResumedUpgradeKeepsNoRollback(t *testing.T) {
+	tests := []struct {
+		name    string
+		options upgradeOptions
+		journal journal
+		want    bool
+	}{
+		{name: "the first run gave --no-rollback", journal: journal{NoRollback: true}, want: true},
+		{name: "the resume gives --no-rollback", options: upgradeOptions{noRollback: true}, want: true},
+		{name: "no run gave it", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, tt.options.fromJournal(&tt.journal).noRollback)
+		})
+	}
+}
+
+func TestUpgradeRecordsNoRollbackInTheJournal(t *testing.T) {
+	runHolder(t, "me@host/run-1")
+	calls := fakeToolsWithInput(t, upgradeResponses(t, "me@host/run-1", response{match: "helm*upgrade nullify *--timeout*", exit: 1, stderr: "hooks failed"}))
+	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chartArchive(t, nil)}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, noRollback: true, confirmRelease: testConfirmation, cliVersion: "0.44.0"}
+
+	require.ErrorIs(t, runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil), ErrCommand)
+
+	j, _ := lastJournal(t, calls)
+	require.True(t, j.NoRollback)
 }

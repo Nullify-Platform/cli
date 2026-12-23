@@ -48,8 +48,8 @@ current context when you give none.
 Every command that changes the cluster previews the change and writes
 nothing, unless you add `--apply`. This includes `install`, `secrets init` and
 `license pull-secret`. With `--yes` no command asks a question: a command
-that needs the release name ([Guardrails](#guardrails)) stops instead, unless
-`--confirm-release` names the release.
+that needs a confirmation ([Guardrails](#guardrails)) stops instead, unless
+`--confirm-release` has the value that the preview printed.
 
 To install, preview first, then apply:
 
@@ -150,12 +150,38 @@ workload.
 
 - **Cluster identity.** An install profile records the cluster (the uid of
   namespace `kube-system`). A command stops with `ErrClusterMismatch` when the
-  context of the profile now points at another cluster.
-- **Release name for changes that cannot be undone.** `uninstall` (with or
+  context of the profile now points at another cluster. `uninstall`, `restore`,
+  `rollback` and `maintenance unlock` also stop when the saved profile and the
+  current context of the kubeconfig name different contexts: name the cluster
+  with `--kube-context`.
+- **Confirmation of changes that cannot be undone.** `uninstall` (with or
   without `--purge`), `restore` of the databases or `--force`, `rollback`,
-  `maintenance unlock` and `upgrade --no-backup` need the release name: type it
-  on the terminal, or pass `--confirm-release <release>`. `--yes` alone does not
-  confirm them.
+  `maintenance unlock` and `upgrade --no-backup` need a value that names one
+  install: `<namespace>/<release>@<start of the uid of the namespace>`, for example
+  `nullify/nullify@3f2a9c1b`. The preview (without `--apply`) prints it with the
+  cluster context, and gives it as `data.confirmRelease` with `--output json`.
+  Type it on the terminal, or pass it with `--confirm-release`. The release name
+  alone and `--yes` do not confirm them. The refusal of the
+  release name prints the new command; every other refusal names the preview. Your account needs `get` on the release namespace. To restore
+  into a new cluster, make the namespace before the preview:
+  `kubectl create namespace <namespace>`.
+- **Encryption keys.** No command makes new encryption keys for an installed
+  release that lost the keys it uses, because new keys cannot read the stored
+  credentials. The command stops with `ErrKeysLost`. Put the keys back with
+  `restore --from <backup> --secrets-key <key> --secrets-only --only-missing --apply`,
+  which adds the lost keys and changes no other value, and do not restart Pods
+  before that: the running Pods still have the old keys. The command compares the
+  install id and the encryption keys of the backup with the cluster, or the
+  install id with the installed licence, and refuses the backup of another
+  install. When the cluster has nothing to compare, it stops and names the
+  release, the cluster context and the date of the backup: check them, then add
+  the `--confirm-release` value of the preview. When only the install id changed,
+  for example with a new licence request, and the databases hold the data of the
+  backup, leave out `--only-missing`: `--secrets-only` adds the Secrets that the
+  cluster lacks and stops when one differs, and `--secrets-only --force` overwrites
+  those that differ and keeps each old one as `<name>-before-restore`. `upgrade`,
+  `maintenance on` and `backup --quiesce` stop with the same error before they
+  stop a Pod.
 - **Releases that Git manages.** When Argo CD or Flux manages the release,
   `config set --apply` and `upgrade --apply` stop, because the tool would undo
   the change: change the values or the chart version in Git. `rollback --apply`
@@ -187,7 +213,7 @@ workload.
 | `status [--plane auto\|api\|cluster]` | The install state from `GET /admin/install`: release, licence, limits, modes, usage reports, updates, vulnerability data, migrations and maintenance. Falls back to the cluster. |
 | `version` | The CLI version, the installed version, the facts schema, the fingerprints of the release signing keys that the CLI trusts, and a verdict (see below). Without a key, the CLI accepts no self-hosted release. |
 | `info` | The products, API address and modes. Stops when `--host` names another install than the cluster. |
-| `uninstall [--keep-data] [--purge] [--delete-database] [--confirm-release <release>] --apply` | Without `--apply`, prints what it would delete and keep. Every uninstall needs the release name, typed or with `--confirm-release`. `--purge` also deletes the data. Without `--purge`, it stops before any change when the installed chart version deletes the CloudNativePG database at an uninstall, or when that cannot be read: take a backup and add `--delete-database`, or upgrade first to a chart version that keeps it. Before `helm uninstall`, it stops the workloads of the release and deletes the task Jobs that still run in the Job and recipe sandbox namespaces. `--purge` runs the purge script of a verified chart: `--chart`, the cached signed chart of the installed version, or the chart of the licence. `--delete-namespace` refuses a namespace that holds objects of another application. |
+| `uninstall [--keep-data] [--purge] [--delete-database] [--confirm-release <value>] --apply` | Without `--apply`, prints what it would delete and keep. Every uninstall needs the [confirmation](#guardrails) that the preview prints, typed or with `--confirm-release`. `--purge` also deletes the data. Without `--purge`, it stops before any change when the installed chart version deletes the CloudNativePG database at an uninstall, or when that cannot be read: take a backup and add `--delete-database`, or upgrade first to a chart version that keeps it. Before `helm uninstall`, it stops the workloads of the release and deletes the task Jobs that still run in the Job and recipe sandbox namespaces. `--purge` runs the purge script of a verified chart: `--chart`, the cached signed chart of the installed version, or the chart of the licence. `--delete-namespace` refuses a namespace that holds objects of another application. |
 
 `version` verdicts:
 
@@ -204,19 +230,19 @@ workload.
 
 | Command | What it does |
 | --- | --- |
-| `upgrade [--to <version>] [--apply]` | Without `--to`, picks the newest release that the licence and the upgrade rules (`minUpgradeFrom`) allow from the installed one, and prints the path when the newest release needs more than one upgrade. Finds the release in the signed release index, verifies `release.json`, the chart digest and the chart archive SHA-256, and refuses a release that needs a newer CLI, an unknown facts schema, a skipped `minUpgradeFrom` or a downgrade below `rollbackSafeTo`. Prints the notes and required actions of each release in between. Without `--apply` it also prints the changes of `secrets init` and the preflight verdict. The preflight runs each check of the preflight hook of the target chart, with the values of the upgrade, before the workloads stop. For this, also the preview starts a short-lived Pod in the release namespace and removes it; `--skip-preflight` leaves it out. When an upgrade fails, the CLI prints the logs of the preflight and migration Jobs. The preflight renders the chart with the values of the upgrade and asks the registry of each image that the release pulls for its manifest, with the image pull Secrets of the release. It refuses the upgrade with the list of missing images before anything stops, and warns about an image that it cannot check from this machine. With `--apply` it takes the maintenance lock (Lease `<release>-maintenance`), records each step in ConfigMap `<release>-maintenance`, and runs the preflight, maintenance mode, the backup, the backup verification, `secrets init`, `helm upgrade` of the verified chart, the checks and resume. The backup goes to `--backup-dir`, else to a new folder under `~/.nullify/selfhosted/installs/`, encrypted to `--backup-recipient`, else to the certificate that `setup` made. The upgrade does not start when the backup cannot be verified. `--no-backup` needs the release name. `--chart` instead of `--to` upgrades to a chart that the CLI does not verify; its backup includes the vulnerability database unless you add `--backup-skip-vuln-database`. Without `-f`, the release keeps its values; with `-f`, the values files replace them. It refuses values files that leave out a setting of the release, and lists the settings; `--allow-removed-values` removes them. To change some settings from a file, run `config show > nullify-values.yaml` and give `-f nullify-values.yaml -f <your file>`. In both cases the upgrade applies the settings that the licence decides (billing mode, region or billing URL, AI mode, `license.existingSecret`) after the values files, and refuses a values file or `--set` that sets one of them to another value. `config set`, `config diff`, `migrate` and the automatic rollback do the same; after a helm rollback to a revision without these settings, the CLI upgrades the release on the same chart to apply them. After an upgrade with `-f` or `--set`, the Secret `<release>-setup` keeps the new values. When the new chart would change the StorageClass of the volumes of a StatefulSet (for example the eks preset moved from gp2 to gp3) and the values do not set `advanced.storageClassName`, it keeps the installed class with `--set advanced.storageClassName=<class>` and says why: Kubernetes does not change the volume claim templates of a StatefulSet. |
+| `upgrade [--to <version>] [--apply]` | Without `--to`, picks the newest release that the licence and the upgrade rules (`minUpgradeFrom`) allow from the installed one, and prints the path when the newest release needs more than one upgrade. Finds the release in the signed release index, verifies `release.json`, the chart digest and the chart archive SHA-256, and refuses a release that needs a newer CLI, an unknown facts schema, a skipped `minUpgradeFrom` or a downgrade below `rollbackSafeTo`. Prints the notes and required actions of each release in between. Without `--apply` it also prints the changes of `secrets init` and the preflight verdict. The preflight runs each check of the preflight hook of the target chart, with the values of the upgrade, before the workloads stop. For this, also the preview starts a short-lived Pod in the release namespace and removes it; `--skip-preflight` leaves it out. When an upgrade fails, the CLI prints the logs of the preflight and migration Jobs. The preflight renders the chart with the values of the upgrade and asks the registry of each image that the release pulls for its manifest, with the image pull Secrets of the release. It refuses the upgrade with the list of missing images before anything stops, and warns about an image that it cannot check from this machine. With `--apply` it takes the maintenance lock (Lease `<release>-maintenance`), records each step in ConfigMap `<release>-maintenance`, and runs the preflight, maintenance mode, the backup, the backup verification, `secrets init`, `helm upgrade` of the verified chart, the checks and resume. The backup goes to `--backup-dir`, else to a new folder under `~/.nullify/selfhosted/installs/`, encrypted to `--backup-recipient`, else to the certificate that `setup` made. The upgrade does not start when the backup cannot be verified. `--no-backup` needs the [confirmation](#guardrails) that the preview prints. `--chart` instead of `--to` upgrades to a chart that the CLI does not verify; its backup includes the vulnerability database unless you add `--backup-skip-vuln-database`. Without `-f`, the release keeps its values; with `-f`, the values files replace them. It refuses values files that leave out a setting of the release, and lists the settings; `--allow-removed-values` removes them. To change some settings from a file, run `config show > nullify-values.yaml` and give `-f nullify-values.yaml -f <your file>`. In both cases the upgrade applies the settings that the licence decides (billing mode, region or billing URL, AI mode, `license.existingSecret`) after the values files, and refuses a values file or `--set` that sets one of them to another value. `config set`, `config diff`, `migrate` and the automatic rollback do the same; after a helm rollback to a revision without these settings, the CLI upgrades the release on the same chart to apply them. After an upgrade with `-f` or `--set`, the Secret `<release>-setup` keeps the new values. When the new chart would change the StorageClass of the volumes of a StatefulSet (for example the eks preset moved from gp2 to gp3) and the values do not set `advanced.storageClassName`, it keeps the installed class with `--set advanced.storageClassName=<class>` and says why: Kubernetes does not change the volume claim templates of a StatefulSet. |
 | `upgrade --check` | Compares the installed release with the release index of the licence and renders the verified chart of the next release with the values of the install, for CI and cron. It changes nothing. Exit code 0: up to date; 10: an upgrade is available; 11: an upgrade is available, but its chart refuses the values of the install. For 10 and 11 the JSON envelope has `ok: true` and `data.next`, `data.latest`, `data.securityFix`, `data.path`, `data.values` (`accepted`, `refused` or `notRendered`) and `data.valuesDetail` (why). With `notRendered` the exit code is 10: run `upgrade` without `--apply` before the maintenance window. |
-| `upgrade --resume --apply [--chart <chart>]` | Continues an upgrade that failed or was interrupted. It never uses the chart path of the journal: for `--to`, it finds and verifies the release again and checks that its archive has the SHA-256 of the journal; for `--chart`, give the same `--chart` again (an archive must have the SHA-256 of the journal). A downgrade follows the same rules as a new upgrade. |
+| `upgrade --resume --apply [--chart <chart>]` | Continues an upgrade that failed or was interrupted. It never uses the chart path of the journal: for `--to`, it finds and verifies the release again and checks that its archive has the SHA-256 of the journal; for `--chart`, give the same `--chart` again (an archive must have the SHA-256 of the journal). A downgrade follows the same rules as a new upgrade. It keeps the `--no-rollback` of the first run. When an earlier run already started `helm upgrade`, a failure never restores the databases by itself, because the new release can have written data since the backup: the lock stays, and the message gives the rollback command. |
 | `migrate plan [--to <version>]`, `migrate status` | Runs the migration Job of the target or the installed chart as a status check. |
 | `migrate reset-runtime [--apply]` | After a snapshot or point-in-time restore with the tools of your provider: removes the old locks, cached answers and pending sign-ins from the app and runtime databases. It needs an open maintenance window (`maintenance on --stop-temporal --apply`) or a failed upgrade, whose workloads it stops. `restore` and `rollback` do this step themselves. |
 | `migrate backfill [--apply]` | Starts a run of the data backfill of the installed release now, for example after the cause of a failed run is fixed. It does nothing while a run is active. |
 | `migrate up [--to <version>] [--resume] [--apply]` | Runs the migrations of a chart under the maintenance lock. Without `--resume`, it takes a free lock and frees it after, or runs in an open maintenance window and keeps that lock. |
-| `rollback --backup <dir> [--restore-again] [--confirm-release <release>] [--apply]` | Restores the databases of a backup that an upgrade took and rolls Helm back to the revision of the backup. A rollback that failed after the restore continues when you run it again: it keeps the databases and the data written since. To restore them a second time, add `--restore-again`. |
+| `rollback --backup <dir> [--restore-again] [--confirm-release <value>] [--apply]` | Restores the databases of a backup that an upgrade took and rolls Helm back to the revision of the backup. A rollback that failed after the restore continues when you run it again: it keeps the databases and the data written since. To restore them a second time, add `--restore-again`. |
 | `maintenance on [--stop-temporal] [--apply]`, `maintenance off [--apply]`, `maintenance status` | Stops or starts the workloads under the maintenance lock, and shows the lock and the journal. Use `on --stop-temporal` before you restore a snapshot of the databases: the Temporal server of the release writes to them too. After a failed upgrade, `on --apply` stops everything, Temporal included, and the upgrade stays open. `off` refuses a run in progress and an unfinished upgrade, rollback or restore unless you add `--force`. |
-| `maintenance unlock --force [--confirm-release <release>] [--apply]` | Removes the lock of an operation that no longer runs. |
+| `maintenance unlock --force [--confirm-release <value>] [--apply]` | Removes the lock of an operation that no longer runs. |
 | `backup [create] --dir <dir> --recipient <pem> [--quiesce] [--apply]` | Saves the values, the key Secrets (encrypted to the certificate), the bucket list, a dump of each database and `checksums.sha256`. `--in-cluster` runs the scheduled backups of the release once: the backup CronJob, and the base backup of `postgresql.mode: cloudnativepg`. `doctor`, `health` and the preflight of `upgrade` warn when the last of these backups failed or is missing. With `--backup-skip-databases`, the preflight refuses the upgrade of a CloudNativePG install without a good base backup and WAL archive. The dumps of a running release can disagree with each other, and `backup` warns about it: `--quiesce` stops the workloads under the maintenance lock while it dumps the databases, and starts them again after. |
 | `backup list <dir>`, `backup verify <dir> [--offline]` | Lists the backups in a folder, and checks the checksums and each dump with `pg_restore --list` in a toolbox Pod. It also asks each database whether a restore would fail: a role that the restore cannot act as, an extension that the server lacks, or an older server. `upgrade` makes the same checks on its backup and stops before the migrations when one fails. |
-| `restore --from <dir> --secrets-key <pem> [--secrets-only] [--restore-again] [--rehearsal -f <file>] [--replace-installation <id>] [--apply]` | Restores the key Secrets and the databases of a backup. A restore that failed after it loaded the databases continues when you run it again: it keeps the databases and the data written since. To load them a second time, add `--restore-again`. `--stamp` restores an in-cluster backup. |
+| `restore --from <dir> --secrets-key <pem> [--secrets-only [--only-missing]] [--restore-again] [--rehearsal -f <file>] [--replace-installation <id>] [--apply]` | Restores the key Secrets and the databases of a backup. A restore that failed after it loaded the databases continues when you run it again: it keeps the databases and the data written since. To load them a second time, add `--restore-again`. `--stamp` restores an in-cluster backup. |
 
 Each run takes the lock with its own holder id (`user@host/<run id>`) and
 records it in the journal. Another run, also of the same person on the same
@@ -228,10 +254,11 @@ next `--resume`, `rollback`, `maintenance off` or `restore` takes it over. A
 new `upgrade`, `maintenance on`, `rollback` or `restore` refuses to replace an
 unfinished journal and names the command that continues or ends it.
 
-A failure or a signal (Ctrl-C, SIGTERM) before `helm upgrade` starts the
-workloads again with the replicas and CronJob states from before the stop,
-closes the journal as `aborted` (it cannot resume; run the upgrade again) and
-frees the lock. This cleanup prints each Deployment that it waits for, and
+A failure or a signal (Ctrl-C, SIGTERM) before `helm upgrade` closes the
+journal as `aborted` (it cannot resume; run the upgrade again), starts the
+workloads again with the replicas and CronJob states from before the stop, and
+frees the lock. When the CLI cannot write the journal, it leaves the workloads
+stopped and prints the command that starts them. This cleanup prints each Deployment that it waits for, and
 waits at most 10 minutes (or `--timeout`, when it is shorter) for all of them
 together. A second Ctrl-C stops the cleanup at once: the release can then be
 partly stopped and keep the lock, and `maintenance status`, then
@@ -311,8 +338,14 @@ earlier version again. `--no-rollback` keeps a failed upgrade in maintenance
 mode instead, as does a signal. With the release in maintenance mode, the
 release keeps the lock. When helm reports the release as `pending-upgrade` after an interrupted
 `helm upgrade`, `upgrade --resume` stops and tells you how to roll helm back to
-the last deployed revision first. A resumed backup step keeps a complete backup
-of the earlier run and removes the staging folder of a backup that stopped.
+the last deployed revision first. A resume before `helm upgrade` stops the
+workloads again and makes its own backup, because the release can have run since
+the earlier one. The new backup goes to `resume-<time>` in the backup folder, the
+earlier backup stays, and the output names both. This needs the backup
+certificate of the first run and space for one more backup. When the new backup
+fails, the upgrade does not start and the workloads start again. A resume after an
+earlier run can have started `helm upgrade` makes no new backup: it keeps the one
+from before the upgrade, and never restores it by itself.
 `rollback` needs `checksums.sha256` in the backup. `backup`, `install`,
 `secrets init`, `restore` and `uninstall` respect the lock; `backup` runs in an
 open maintenance window.
@@ -339,8 +372,10 @@ A backup holds the addresses of the installation that it is from. To rehearse a
 restore on another cluster, give other addresses in a values file:
 
 ```bash
-nullify selfhosted restore --from ./backup --secrets-key ./key.pem --rehearsal -f copy.yaml --kube-context test --confirm-release nullify --apply
+nullify selfhosted restore --from ./backup --secrets-key ./key.pem --rehearsal -f copy.yaml --kube-context test
 ```
+
+The preview prints the `--confirm-release` value for `--apply`.
 
 `--rehearsal` refuses a database server, a bucket or the PostgreSQL archive
 (`postgresql.cloudnativepg.backup.destinationPath`) of the backup, and a
@@ -429,7 +464,7 @@ To turn AI on after setup: `nullify selfhosted config set --ai-providers firewor
 | `config set --ai-providers <providers> --<provider>-api-key <key> [--apply]` | Turns AI on after setup, or changes the providers, as setup does: `--ai-providers` takes `anthropic`, `bedrock` (on `eks` only, with `--bedrock-region` and `--bedrock-models`) and `fireworks`, comma-separated with the primary first; `openaiCompatible` alone (with `--ai-base-url`, which it needs, and `--ai-model`); `nullify` alone (a licence with the Nullify AI gateway); or `off`. `--anthropic-api-key`, `--fireworks-api-key` and `--ai-gateway-api-key` take a value, `file:<path>` or `env:<variable>`; with `--apply` they are written to the Secret `nullify-ai`, which keeps its other keys, and the Deployments of the release restart to read them. A key flag alone rotates that key. `config set` refuses AI providers whose key is not in `nullify-ai` and not given. |
 | `config unset <key>... [--apply]` | Returns settings to the defaults of the chart, the same way. |
 | `config init [--values-output <file>] [--object-store-cidr <cidr>]...` | Writes a values file from the install questions. On the airgapped profile with an external object store (no public egress), it asks for the CIDRs of the object store and writes them to `advanced.jobs.sandboxAllowedEgressCIDRs`, so the sandbox guests can reach it; `--object-store-cidr` gives them without a terminal: repeat the flag or separate the CIDRs with commas; each must be a CIDR with a nonzero prefix. With no CIDR it stops with the message of the chart. The install wizard asks the same question. `--scm` is `github` (GitHub.com), `github-enterprise` (GitHub Enterprise Server: `--github-base-url`, the server CIDRs `--scm-cidrs` and the CA file `--scm-ca-file`), `gitlab` or `bitbucket-datacenter` (`--bitbucket-workspace-id`, `--bitbucket-workspace-name`, the private ranges `--scm-cidrs` and `--scm-ca-file`; OIDC sign-in; an admin connects the server in the web app after the install). These two write the values of the chart examples `values-github-enterprise.example.yaml` and `values-bitbucket-datacenter.example.yaml`. An airgapped profile, an air-gapped install profile or an air-gapped licence (`--license`) refuses GitHub.com, GitLab.com and Bitbucket Cloud. |
-| `secrets init [-f] [--apply]` | Makes the install keys and the Secrets of the bundled services; never changes a key that exists. Without `--apply` it prints the Secrets it would make or change. |
+| `secrets init [-f] [--apply]` | Makes the install keys and the Secrets of the bundled services; never changes a key that exists. Without `--apply` it prints the Secrets it would make or change. It makes no new encryption keys when an external PostgreSQL holds the data of another installation, or when the installed release lost the keys that it uses. `--replace-installation` accepts the loss of the stored credentials. It asks an external PostgreSQL from a Pod in the release namespace, so make the database Secret and the image pull Secret (`license pull-secret --apply`) before the first run; the error names a missing one. |
 | `config validate [-f] [--set]` | Checks the values against the licence and renders the chart. |
 | `config render [-f] [--set]` | Prints the rendered manifests. |
 | `config diff [-f] [--set] [--show]` | Compares the objects and values of an upgrade with the installed release. |
@@ -623,8 +658,8 @@ The `setup` action works the same way: it takes `license` and `values`, asks
 no question, and its dry run runs every check of `setup` before anything
 changes. A setup that stopped can be planned and applied again; it continues
 from the failed step. `config_set` takes one `setting` (`key=value`) and is
-bound to the `status` facts. `restore` and `rollback` pass `--confirm-release` with the release of
-the approved plan.
+bound to the `status` facts. `restore` and `rollback` pass `--confirm-release` with the
+value that the preview of the approved plan printed.
 
 A plan needs `kube_context`, `K8S_CONTEXT` or an install profile with a kube
 context, and puts that context in its `args`, so the apply changes the same

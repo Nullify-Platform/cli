@@ -121,6 +121,11 @@ type journalResult struct {
 	To      string   `json:"to,omitempty"`
 	Steps   []string `json:"steps,omitempty"`
 	Journal *journal `json:"journal,omitempty"`
+	// Context is the cluster that a preview read.
+	Context string `json:"context,omitempty"`
+	// ConfirmRelease is the value of --confirm-release that confirms the
+	// change that a preview shows.
+	ConfirmRelease string `json:"confirmRelease,omitempty"`
 }
 
 // withJournal returns the journal of the release after a write with apply.
@@ -129,6 +134,15 @@ func withJournal(ctx context.Context, k *kube, result journalResult) journalResu
 		result.Journal, _ = readJournal(ctx, k)
 	}
 	return result
+}
+
+// previewOf adds what a preview says about the install. A run with apply that
+// was refused does not give the value that confirms it.
+func (r journalResult) previewOf(k *kube, apply bool) journalResult {
+	if !apply {
+		r.Context, r.ConfirmRelease = k.context, k.confirmValue
+	}
+	return r
 }
 
 func upgradeCommand(s *settings) *cobra.Command {
@@ -227,7 +241,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 				case o.apply && (err == nil || needsAction(err)):
 					err = errors.Join(err, recordReleaseValues(ctx, k))
 				}
-				return withJournal(ctx, k, journalResult{Apply: o.apply && !o.noMaintenance, To: o.to, Steps: o.steps()}), err
+				return withJournal(ctx, k, journalResult{Apply: o.apply && !o.noMaintenance, To: o.to, Steps: o.steps()}).previewOf(k, o.apply), err
 			})
 		},
 	}
@@ -608,13 +622,14 @@ func rollbackCommand(s *settings) *cobra.Command {
 			"one way back to an older chart, because the data goes back too: the data written since the backup is lost.\n" +
 			"Restore the object store buckets of buckets.json with the store's own tooling if they changed.\n" +
 			"A rollback that failed continues when you run it again: it never restores the databases twice without --restore-again.",
-		Example: "  nullify selfhosted rollback --backup ./backup-1.3.2 --confirm-release nullify --apply",
-		Args:    cobra.NoArgs,
+		Example: "  nullify selfhosted rollback --backup ./backup-1.3.2\n" +
+			"  nullify selfhosted rollback --backup ./backup-1.3.2 --confirm-release nullify/nullify@3f2a9c1b --apply",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if o.backupDir == "" {
 				return fmt.Errorf("%w: --backup is required", ErrInvalidOption)
 			}
-			k, err := s.kube(cmd)
+			k, err := s.destructiveKube(cmd)
 			if err != nil {
 				return err
 			}
@@ -627,7 +642,7 @@ func rollbackCommand(s *settings) *cobra.Command {
 						err = &outcomeError{code: ExitNeedsAction, err: fmt.Errorf("the rollback is complete, do not run it again. The licence settings need your action: %w", reapplyErr)}
 					}
 				}
-				return withJournal(cmd.Context(), k, journalResult{Apply: o.apply}), err
+				return withJournal(cmd.Context(), k, journalResult{Apply: o.apply}).previewOf(k, o.apply), err
 			})
 		},
 	}
@@ -718,12 +733,13 @@ func maintenanceCommand(s *settings) *cobra.Command {
 			if !unlockForce {
 				return fmt.Errorf("%w: unlock needs --force; check with nullify selfhosted maintenance status that the holder no longer runs", ErrInvalidOption)
 			}
-			k, err := s.kube(cmd)
+			k, err := s.destructiveKube(cmd)
 			if err != nil {
 				return err
 			}
 			return withResult(cmd, k, func() (any, error) {
-				return nil, maintenanceUnlock(cmd.Context(), k, cmd.InOrStdin(), unlockApply, s.g.yes, unlockConfirm)
+				err := maintenanceUnlock(cmd.Context(), k, cmd.InOrStdin(), unlockApply, s.g.yes, unlockConfirm)
+				return withJournal(cmd.Context(), k, journalResult{Apply: unlockApply}).previewOf(k, unlockApply), err
 			})
 		},
 	}

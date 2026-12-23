@@ -203,7 +203,7 @@ func TestChangesOfAnInstallWithOpenSandboxes(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "values.yaml")
 	require.NoError(t, os.WriteFile(file, []byte("domain: a.example\n"), 0o600))
 	preview := []string{"upgrade", "--chart", "/chart", "-f", file, "--allow-removed-values"}
-	upgrade := append(slices.Clone(preview), "--apply", "--yes", "--confirm-release", "nullify", "--no-backup", "--no-maintenance", "--skip-verify")
+	upgrade := append(slices.Clone(preview), "--apply", "--yes", "--confirm-release", testConfirmation, "--no-backup", "--no-maintenance", "--skip-verify")
 	configSet := []string{"config", "set", "domain=b.example", "--chart", "/chart", "--apply", "--yes"}
 	tests := []struct {
 		name      string

@@ -110,7 +110,7 @@ type storedPlan struct {
 	argv    []string
 	expires time.Time
 	// confirm are the flags that confirm a change that cannot be undone:
-	// the approval of the plan stands in for the typed release name.
+	// the approval of the plan stands in for the typed value.
 	confirm []string
 }
 
@@ -186,16 +186,19 @@ func (r *Runner) Plan(ctx context.Context, name string, args Args) (Plan, error)
 		return Plan{}, err
 	}
 	preview := dryRun
+	var confirm []string
 	if preview == nil {
-		out, err := r.exec(ctx, a, argv)
+		out, e, err := r.run(ctx, a, argv, &capture{})
 		if err != nil {
+			return Plan{}, err
+		}
+		if confirm, err = confirmArgs(a, e.Data); err != nil {
 			return Plan{}, err
 		}
 		preview = &out
 	}
 
 	expires := r.now().Add(planTTL)
-	confirm := confirmArgs(a, args, facts)
 	r.store(id, storedPlan{action: a, args: args, argv: argv, expires: expires, confirm: confirm})
 	apply := display(applyArgv(argv, confirm...))
 	return Plan{ID: id, Action: a.Name, Args: args, Summary: summary(apply, facts), Apply: apply, ExpiresAt: expires, Preview: *preview}, nil
@@ -514,22 +517,20 @@ func applyArgv(argv []string, extra ...string) []string {
 	return append(append(append([]string(nil), argv...), "--apply", "--yes"), extra...)
 }
 
-// confirmArgs returns --confirm-release with the release of the plan for an
-// action that cannot be undone. The user approves the plan, which names the
-// release, so the apply does not ask for the name again.
-func confirmArgs(a Action, args Args, facts map[string]json.RawMessage) []string {
+// confirmArgs returns --confirm-release with the value that the preview of an
+// action that cannot be undone printed. The user approves the plan with its
+// preview, so the apply does not ask again.
+func confirmArgs(a Action, preview json.RawMessage) ([]string, error) {
 	if !a.ConfirmRelease {
-		return nil
+		return nil, nil
 	}
-	release := "nullify"
-	if name, _ := args["release"].(string); name != "" {
-		release = name
+	var data struct {
+		ConfirmRelease string `json:"confirmRelease"`
 	}
-	var fact string
-	if json.Unmarshal(facts["release"], &fact) == nil && fact != "" {
-		release = fact
+	if err := json.Unmarshal(preview, &data); err != nil || data.ConfirmRelease == "" {
+		return nil, fmt.Errorf("%s: %w", a.Name, ErrNoConfirmation)
 	}
-	return []string{"--confirm-release=" + release}
+	return []string{"--confirm-release=" + data.ConfirmRelease}, nil
 }
 
 // clean masks credentials: first the fields and labels that the selfhosted
