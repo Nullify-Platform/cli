@@ -1379,20 +1379,30 @@ func (r *setupRun) finish(ctx context.Context) error {
 	return nil
 }
 
-func (r *setupRun) nextSteps() []string {
-	var steps []string
-	addresses := ingressAddresses(r.cmd.Context(), r.k)
+// dnsSteps names the load balancer address of each host, one step for each
+// address. A host with no known address has no step. when tells which names
+// need the change.
+func dnsSteps(addresses hostAddresses, hosts []string, when string) []string {
 	hostsAt := map[string][]string{}
-	for _, e := range r.result.Endpoints {
-		host := hostOf(e.URL)
+	for _, host := range hosts {
 		if address := addresses.of(host); address != "" && !slices.Contains(hostsAt[address], host) {
 			hostsAt[address] = append(hostsAt[address], host)
 		}
 	}
+	var steps []string
 	for _, address := range sortedKeys(hostsAt) {
 		slices.Sort(hostsAt[address])
-		steps = append(steps, fmt.Sprintf("Point the DNS names %s at %s (the ingress load balancer), if they do not resolve yet.", strings.Join(hostsAt[address], ", "), address))
+		steps = append(steps, fmt.Sprintf("Point the DNS names %s at %s (the ingress load balancer), %s.", strings.Join(hostsAt[address], ", "), address, when))
 	}
+	return steps
+}
+
+func (r *setupRun) nextSteps() []string {
+	hosts := make([]string, len(r.result.Endpoints))
+	for i, e := range r.result.Endpoints {
+		hosts[i] = hostOf(e.URL)
+	}
+	steps := dnsSteps(ingressAddresses(r.cmd.Context(), r.k), hosts, "if they do not resolve yet")
 	if r.a.adminEmail != "" {
 		steps = append(steps, fmt.Sprintf("Open %s and sign in as %s.", firstNonEmpty(r.result.URL, "the app"), r.a.adminEmail))
 	} else {

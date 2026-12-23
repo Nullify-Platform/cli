@@ -57,6 +57,9 @@ type backupManifest struct {
 // encrypted by the chart's export-secrets.sh to the operator's certificate.
 const secretsFile = "secrets.cms"
 
+// bucketsFile names the buckets whose files the backup does not hold.
+const bucketsFile = "buckets.json"
+
 // backupBuckets is buckets.json: the object store content the operator backs
 // up with the store's own tooling.
 type backupBuckets struct {
@@ -140,7 +143,7 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 	if values.Advanced.Backup.Enabled {
 		buckets.BackupBucket = values.Advanced.Backup.Bucket
 	}
-	if err := writeJSON(filepath.Join(staging, "buckets.json"), buckets); err != nil {
+	if err := writeJSON(filepath.Join(staging, bucketsFile), buckets); err != nil {
 		return err
 	}
 	if !o.skipDatabases {
@@ -467,7 +470,7 @@ func publishBackup(output, staging string) error {
 		return fmt.Errorf("%w: %s changed during backup", ErrOutputExists, output)
 	}
 
-	planned := []string{"values.yaml", secretsFile, "buckets.json"}
+	planned := []string{"values.yaml", secretsFile, bucketsFile}
 	dumps, err := os.ReadDir(filepath.Join(staging, "databases"))
 	if err != nil {
 		return fmt.Errorf("read staged database dumps: %w", err)
@@ -671,7 +674,7 @@ const checksumsFile = "checksums.sha256"
 // backupFiles returns the files of a backup directory that the checksums
 // cover, relative to the directory, in a stable order.
 func backupFiles(dir string) ([]string, error) {
-	files := []string{"values.yaml", secretsFile, "buckets.json", "release.json"}
+	files := []string{"values.yaml", secretsFile, bucketsFile, "release.json"}
 	dumps, err := os.ReadDir(filepath.Join(dir, "databases"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("read database dumps: %w", err)
@@ -778,12 +781,13 @@ func verifyBackupReport(ctx context.Context, k *kube, dir, secretsKey string, ou
 	default:
 		r.pass("checksums", "every file matches "+checksumsFile)
 	}
-	if secretsKey == "" {
-		r.warn("key Secrets", secretsFile+" was not decrypted: pass --secrets-key to check that your private key opens it")
-	} else if secrets, err := decryptSecrets(ctx, filepath.Join(dir, secretsFile), secretsKey); err != nil {
+	switch secrets, key, err := openSecrets(ctx, dir, secretsKey); {
+	case errors.Is(err, errNoSavedKey):
+		r.warn("key Secrets", secretsFile+" was not decrypted: "+err.Error())
+	case err != nil:
 		r.fail("key Secrets", err.Error()+": the restore needs the private key of the backup's recipient")
-	} else {
-		r.pass("key Secrets", fmt.Sprintf("--secrets-key opens %s, which holds %d Secrets", secretsFile, len(secrets)))
+	default:
+		r.pass("key Secrets", fmt.Sprintf("the private key %s opens %s, which holds %d Secrets", key, secretsFile, len(secrets)))
 	}
 	if k == nil || len(manifest.Databases) == 0 || r.failed > 0 {
 		return r.results, r.result()

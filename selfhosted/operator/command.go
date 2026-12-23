@@ -689,6 +689,7 @@ func restoreCommand(s *settings) *cobra.Command {
 		Short: "Restore a release from a nullify selfhosted backup directory (with --apply)",
 		Long: "restore --from decrypts and applies the saved key Secrets, installs the release with the saved values\n" +
 			"when it is absent, then restores the database dumps. Restore the object store buckets first.\n" +
+			"Without --secrets-key it looks for the private key that setup saved on this machine and names the file it uses.\n" +
 			"restore --stamp restores an in-cluster backup with the chart's restore Job.\n" +
 			"Use --from with --secrets-only to apply only the key Secrets before a provider snapshot recovery.\n" +
 			"Both suspend the CronJobs, stop the Deployments, Jobs and an in-cluster Temporal that keeps its data in\n" +
@@ -703,7 +704,7 @@ func restoreCommand(s *settings) *cobra.Command {
 			"With an external PostgreSQL, restore first asks the databases whether another installation uses them. It always\n" +
 			"refuses while that installation is connected. Data that is not of this release needs --replace-installation.\n" +
 			"For a test on another cluster, use --rehearsal with -f and the address of another database server.",
-		Example: "  nullify selfhosted restore --from ./backup-1.3.2 --secrets-key ./key.pem\n" +
+		Example: "  nullify selfhosted restore --from ./backup-1.3.2\n" +
 			"  nullify selfhosted restore --from ./backup-1.3.2 --secrets-key ./key.pem --confirm-release nullify/nullify@3f2a9c1b --apply",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -722,9 +723,6 @@ func restoreCommand(s *settings) *cobra.Command {
 			}
 			if o.onlyMissing && (!o.secretsOnly || o.force) {
 				return fmt.Errorf("%w: --only-missing goes with --secrets-only and without --force", ErrInvalidOption)
-			}
-			if o.onlyMissing && o.secretsKey == "" {
-				return fmt.Errorf("%w: --only-missing needs --secrets-key, to compare the backup with the cluster", ErrInvalidOption)
 			}
 			o.values = s.values
 			if o.secretsOnly {
@@ -757,7 +755,7 @@ func restoreCommand(s *settings) *cobra.Command {
 	f := cmd.Flags()
 	f.BoolVar(&apply, "apply", false, "restore (default: print what would be restored)")
 	f.StringVar(&o.from, "from", "", "directory that nullify selfhosted backup wrote")
-	f.StringVar(&o.secretsKey, "secrets-key", "", "with --from, the private key (PEM) of the backup's --recipient certificate")
+	f.StringVar(&o.secretsKey, "secrets-key", "", "with --from, the private key (PEM) of the backup's --recipient certificate (default: the key that setup saved on this machine)")
 	f.BoolVar(&o.secretsOnly, "secrets-only", false, "with --from, restore only the key Secrets without installing, upgrading or stopping workloads")
 	f.BoolVar(&o.onlyMissing, "only-missing", false, "with --secrets-only, add only the Secrets and keys that the cluster lacks, and keep every value that it has")
 	f.StringVar(&o.stamp, "stamp", "", "restore the in-cluster backup of this CronJob run (a folder of <backup.bucket>/snapshots/) with the chart's restore Job")
@@ -790,8 +788,10 @@ type restorePreview struct {
 	// with the installation of the backup, or tells why nothing shows that the
 	// backup of a restore with --only-missing is of this install.
 	Warning string `json:"warning,omitempty"`
-	// SecretsKeyChecked is true when --secrets-key decrypted the Secrets.
-	SecretsKeyChecked bool `json:"secretsKeyChecked,omitempty"`
+	// SecretsKeyChecked is true when a private key decrypted the Secrets, and
+	// SecretsKey is the file of that key.
+	SecretsKeyChecked bool   `json:"secretsKeyChecked,omitempty"`
+	SecretsKey        string `json:"secretsKey,omitempty"`
 	// ConfirmRelease is the value of --confirm-release that confirms the
 	// restore of this install.
 	// It is empty when the restore replaces nothing and needs no value.
@@ -814,18 +814,18 @@ func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
 	text := fmt.Sprintf("dry run: would restore release %s in namespace %s from the in-cluster backup %s\n", k.release, k.namespace, o.stamp)
 	unproved := ""
 	if o.from != "" {
-		var secrets []savedSecret
 		manifest, err := checkBackupFiles(k, o)
 		if err != nil {
 			return err
 		}
 		preview.Backup = &manifest
-		if o.secretsKey == "" {
-			_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: the private key is not checked: add --secrets-key")
-		} else if secrets, err = decryptSecrets(cmd.Context(), filepath.Join(o.from, secretsFile), o.secretsKey); err != nil {
+		secrets, key, err := openRestoreSecrets(cmd.Context(), k, o)
+		if errors.Is(err, errNoSavedKey) && !o.onlyMissing {
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the private key is not checked: %v\n", err)
+		} else if err != nil {
 			return err
 		}
-		preview.SecretsKeyChecked = o.secretsKey != ""
+		preview.SecretsKeyChecked, preview.SecretsKey = key != "", key
 		what := "the key Secrets and the databases " + strings.Join(manifest.Databases, ", ")
 		if o.secretsOnly {
 			what = "the key Secrets"

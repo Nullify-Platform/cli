@@ -1,12 +1,14 @@
 package operator
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"os"
@@ -35,6 +37,46 @@ func savedBackupRecipient(dir string) ([]byte, string) {
 		return nil, ""
 	}
 	return cert, keyPath
+}
+
+// errNoSavedKey is a backup that no private key of setup on this machine opens.
+var errNoSavedKey = errors.New("no saved private key opens the key Secrets of the backup")
+
+// openSecrets decrypts the key Secrets of the backup in dir with the private
+// key file key. Without key it tries each private key that setup saved on this
+// machine. It returns the file of the key that it used, and only reads it.
+func openSecrets(ctx context.Context, dir, key string) ([]savedSecret, string, error) {
+	path := filepath.Join(dir, secretsFile)
+	if key != "" {
+		secrets, err := decryptSecrets(ctx, path, key)
+		return secrets, key, err
+	}
+
+	home, err := selfhostedHome()
+	if err != nil {
+		return nil, "", err
+	}
+	installs := filepath.Join(home, "installs")
+	entries, err := os.ReadDir(installs)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, "", fmt.Errorf("look for the backup key: %w", err)
+	}
+	tried := ""
+	for _, entry := range entries {
+		file := filepath.Join(installs, entry.Name(), "backup-key.pem")
+		if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		secrets, err := decryptSecrets(ctx, path, file)
+		if err == nil {
+			return secrets, file, nil
+		}
+		if ctx.Err() != nil {
+			return nil, "", context.Cause(ctx)
+		}
+		tried += fmt.Sprintf("; %s does not: %v", file, err)
+	}
+	return nil, "", fmt.Errorf("%w. Give the private key of the --recipient of the backup with --secrets-key. Looked for backup-key.pem in the folders of %s%s", errNoSavedKey, installs, tried)
 }
 
 // newBackupRecipient makes the key pair that backups encrypt the key Secrets

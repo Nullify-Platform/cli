@@ -224,7 +224,7 @@ func TestBackupVerifyOfflineSecretsKey(t *testing.T) {
 
 	out, _, err := runSelfhosted(t, Options{}, "backup", "verify", dir, "--offline", "--secrets-key", key)
 	require.NoError(t, err)
-	require.Contains(t, out, "PASS  key Secrets: --secrets-key opens "+secretsFile)
+	require.Contains(t, out, "PASS  key Secrets: the private key "+key+" opens "+secretsFile)
 
 	out, _, err = runSelfhosted(t, Options{}, "backup", "verify", dir, "--offline", "--secrets-key", wrongKey)
 	require.ErrorIs(t, err, ErrChecksFailed)
@@ -916,9 +916,8 @@ func TestCommand(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := fakeTools(t, append(slices.Clone(tt.responses), response{match: "kubectl*get cronjobs*component=backfill*", out: noItems}, response{match: "kubectl*get configmap nullify-operator -o json", out: operator}))
 			t.Chdir(tt.dir(t))
-			for _, key := range []string{"K8S_CONTEXT", "K8S_NAMESPACE", "K8S_RELEASE", "K8S_TIMEOUT"} {
-				t.Setenv(key, "")
-			}
+			testHome(t)
+			t.Setenv("K8S_TIMEOUT", "")
 
 			var out, stderr bytes.Buffer
 			root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
