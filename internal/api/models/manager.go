@@ -290,6 +290,29 @@ type EndpointsClassifyIdentityOutput struct {
 	Version string `json:"version"`
 }
 
+type EndpointsControlSandboxInput struct {
+	Action string `json:"action"`
+	Reason *string `json:"reason,omitempty"`
+}
+
+type EndpointsCreateSandboxInput struct {
+	AgentBackend string `json:"agentBackend"`
+	Branch *string `json:"branch,omitempty"`
+	BudgetLimitCents *int64 `json:"budgetLimitCents,omitempty"`
+	Mode string `json:"mode"`
+	Model *string `json:"model,omitempty"`
+	Prompt string `json:"prompt"`
+	RepoName *string `json:"repoName,omitempty"`
+	RepositoryID *string `json:"repositoryId,omitempty"`
+	RuntimeKind *string `json:"runtimeKind,omitempty"`
+	TtlSeconds *int32 `json:"ttlSeconds,omitempty"`
+}
+
+type EndpointsDecideSandboxApprovalInput struct {
+	Decision string `json:"decision"`
+	Reason *string `json:"reason,omitempty"`
+}
+
 type EndpointsDeleteActionItemOutput struct {
 	Success bool `json:"success"`
 	Version string `json:"version"`
@@ -631,6 +654,17 @@ type EndpointsGetManagerWorkflowsOutput struct {
 	Workflows []ModelsManagerWorkflow `json:"workflows,omitempty"`
 }
 
+type EndpointsGetMessagingRoutingPreviewOutput struct {
+	Preview *ServiceMessagingRoutingPreview `json:"preview,omitempty"`
+	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsGetNotificationDeliveriesOutput struct {
+	Deliveries []ServiceNotificationDeliveryItem `json:"deliveries,omitempty"`
+	Total *int `json:"total,omitempty"`
+	Version *string `json:"version,omitempty"`
+}
+
 type EndpointsGetPlansOutput struct {
 	NumItems int `json:"numItems"`
 	Plans []ModelsPlan `json:"plans,omitempty"`
@@ -669,6 +703,11 @@ type EndpointsGetThreatCatalogOutput struct {
 	Sort *string `json:"sort,omitempty"`
 	Threats []EndpointsThreatCatalogEntry `json:"threats,omitempty"`
 	Total int `json:"total"`
+	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsGetThreatInvestigationCampaignPlanOutput struct {
+	Plan *ServiceThreatCampaignPlanPreview `json:"plan,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -715,6 +754,16 @@ type EndpointsListChatSessionsOutput struct {
 type EndpointsListIdentityClassificationsOutput struct {
 	Classifications []EndpointsIdentityClassification `json:"classifications,omitempty"`
 	Version string `json:"version"`
+}
+
+type EndpointsListSandboxEventsOutput struct {
+	Events []EndpointsSandboxEvent `json:"events"`
+	HasMore bool `json:"hasMore"`
+	LastSeq int64 `json:"lastSeq"`
+}
+
+type EndpointsListSandboxesOutput struct {
+	Sessions []EndpointsSandboxSession `json:"sessions"`
 }
 
 type EndpointsListStrategyVersionsOutput struct {
@@ -1028,6 +1077,20 @@ type EndpointsPostThreatReportOutput struct {
 	Version *string `json:"version,omitempty"`
 }
 
+type EndpointsPublishSandboxPRInput struct {
+	BaseBranch *string `json:"baseBranch,omitempty"`
+	Body *string `json:"body,omitempty"`
+	Draft *bool `json:"draft,omitempty"`
+	Title string `json:"title"`
+}
+
+type EndpointsPublishSandboxPROutput struct {
+	Branch string `json:"branch"`
+	PrNumber int32 `json:"prNumber"`
+	PrURL string `json:"prUrl"`
+	SessionID string `json:"sessionId"`
+}
+
 type EndpointsPutActionItemChatOutput struct {
 	ChatID *string `json:"chatId,omitempty"`
 }
@@ -1057,9 +1120,141 @@ type EndpointsReopenActionItemOutput struct {
 	Version string `json:"version"`
 }
 
+type EndpointsResendCampaignNotificationsInput struct {
+	EventKind *string `json:"eventKind,omitempty"`
+}
+
+type EndpointsResendCampaignNotificationsOutput struct {
+	CampaignID *string `json:"campaignId,omitempty"`
+	EventKind *string `json:"eventKind,omitempty"`
+	Failed *int `json:"failed,omitempty"`
+	Scheduled *int `json:"scheduled,omitempty"`
+	Sent *int `json:"sent,omitempty"`
+	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsResendThreatInvestigationNotificationsInput struct {
+	ForceRepost *bool `json:"forceRepost,omitempty"`
+	ResetDeadLetter *bool `json:"resetDeadLetter,omitempty"`
+}
+
+type EndpointsResendThreatInvestigationNotificationsOutput struct {
+	ForceRepost *bool `json:"forceRepost,omitempty"`
+	InvestigationVersion *string `json:"investigationVersion,omitempty"`
+	Queued *bool `json:"queued,omitempty"`
+	ResetDeadLetter *bool `json:"resetDeadLetter,omitempty"`
+	ThreatInvestigationID *string `json:"threatInvestigationId,omitempty"`
+	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsRetryCampaignRunOutput struct {
+	CampaignID *string `json:"campaignId,omitempty"`
+	ExecutionArn *string `json:"executionArn,omitempty"`
+	NewRunID *string `json:"newRunId,omitempty"`
+	RetriedRunID *string `json:"retriedRunId,omitempty"`
+	Status *string `json:"status,omitempty"`
+	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsRetryThreatInvestigationInput struct {
+	Stage string `json:"stage"`
+}
+
+type EndpointsRetryThreatInvestigationOutput struct {
+	ReevaluationRunID *string `json:"reevaluationRunId,omitempty"`
+	RunID *string `json:"runId,omitempty"`
+	Stage *string `json:"stage,omitempty"`
+	ThreatInvestigation *ModelsThreatInvestigation `json:"threatInvestigation,omitempty"`
+	Version *string `json:"version,omitempty"`
+}
+
 type EndpointsRevokeIdentityClassificationOutput struct {
 	ReopenedActionItemID *string `json:"reopenedActionItemId,omitempty"`
 	Version string `json:"version"`
+}
+
+type EndpointsSandboxApproval struct {
+	ActionKind string `json:"actionKind"`
+	Command *string `json:"command,omitempty"`
+	CreatedAt string `json:"createdAt"`
+	DecidedAt *string `json:"decidedAt,omitempty"`
+	DecidedBy *string `json:"decidedBy,omitempty"`
+	DecisionReason *string `json:"decisionReason,omitempty"`
+	Description *string `json:"description,omitempty"`
+	ExpiresAt *string `json:"expiresAt,omitempty"`
+	ID string `json:"id"`
+	RiskLevel string `json:"riskLevel"`
+	SessionID string `json:"sessionId"`
+	Status string `json:"status"`
+	Title string `json:"title"`
+}
+
+type EndpointsSandboxDiffOutput struct {
+	BaseBranch *string `json:"baseBranch,omitempty"`
+	Branch *string `json:"branch,omitempty"`
+	FilesChanged int32 `json:"filesChanged"`
+	Patch string `json:"patch"`
+	SessionID string `json:"sessionId"`
+	Summary *string `json:"summary,omitempty"`
+}
+
+type EndpointsSandboxEvent struct {
+	Content *string `json:"content,omitempty"`
+	CostCents *int64 `json:"costCents,omitempty"`
+	CreatedAt string `json:"createdAt"`
+	EventType string `json:"eventType"`
+	ID string `json:"id"`
+	InputTokens *int64 `json:"inputTokens,omitempty"`
+	OutputTokens *int64 `json:"outputTokens,omitempty"`
+	Role *string `json:"role,omitempty"`
+	Seq int64 `json:"seq"`
+	SessionID string `json:"sessionId"`
+	ToolArgsSummary *string `json:"toolArgsSummary,omitempty"`
+	ToolCallID *string `json:"toolCallId,omitempty"`
+	ToolName *string `json:"toolName,omitempty"`
+	ToolOk *bool `json:"toolOk,omitempty"`
+}
+
+type EndpointsSandboxSession struct {
+	AgentBackend string `json:"agentBackend"`
+	Approvals []EndpointsSandboxApproval `json:"approvals,omitempty"`
+	BaseBranch *string `json:"baseBranch,omitempty"`
+	Branch *string `json:"branch,omitempty"`
+	BudgetLimitCents int64 `json:"budgetLimitCents"`
+	CompletedAt *string `json:"completedAt,omitempty"`
+	CreatedAt string `json:"createdAt"`
+	DiffFilesChanged *int32 `json:"diffFilesChanged,omitempty"`
+	DiffSummary *string `json:"diffSummary,omitempty"`
+	ExpiresAt string `json:"expiresAt"`
+	ID string `json:"id"`
+	LastSeq int64 `json:"lastSeq"`
+	Mode string `json:"mode"`
+	Model *string `json:"model,omitempty"`
+	PrBranch *string `json:"prBranch,omitempty"`
+	PrNumber *int32 `json:"prNumber,omitempty"`
+	PrURL *string `json:"prUrl,omitempty"`
+	Prompt string `json:"prompt"`
+	RepoName *string `json:"repoName,omitempty"`
+	RepositoryID *string `json:"repositoryId,omitempty"`
+	RuntimeHandle *string `json:"runtimeHandle,omitempty"`
+	RuntimeKind string `json:"runtimeKind"`
+	SpentCents int64 `json:"spentCents"`
+	StartedAt *string `json:"startedAt,omitempty"`
+	Status string `json:"status"`
+	StatusReason *string `json:"statusReason,omitempty"`
+	TtlSeconds int32 `json:"ttlSeconds"`
+	UpdatedAt string `json:"updatedAt"`
+	UserEmail *string `json:"userEmail,omitempty"`
+	UserID string `json:"userId"`
+}
+
+type EndpointsSendSandboxMessageInput struct {
+	Content string `json:"content"`
+	Steer *bool `json:"steer,omitempty"`
+}
+
+type EndpointsSendSandboxMessageOutput struct {
+	Event EndpointsSandboxEvent `json:"event"`
 }
 
 type EndpointsSnoozeActionItemInput struct {
@@ -1446,6 +1641,7 @@ type ModelsCampaignPreview struct {
 }
 
 type ModelsCampaignPullRequestCounts struct {
+	AwaitingReview int64 `json:"awaitingReview"`
 	ClosedUnmerged int64 `json:"closedUnmerged"`
 	MergeRate MetricdefsRatio `json:"mergeRate"`
 	MergeReady MetricdefsRatio `json:"mergeReady"`
@@ -2350,6 +2546,62 @@ const (
 	ModelsThreatWorkloadOutcomeAffected ModelsThreatWorkloadOutcome = "affected"
 	ModelsThreatWorkloadOutcomePossiblyAffected ModelsThreatWorkloadOutcome = "possibly_affected"
 )
+
+type ServiceExcludedCampaignFinding struct {
+	FindingID *string `json:"findingId,omitempty"`
+	Reason *string `json:"reason,omitempty"`
+	RepositoryID *string `json:"repositoryId,omitempty"`
+	RepositoryName *string `json:"repositoryName,omitempty"`
+}
+
+type ServiceMessagingRoutingPreview struct {
+	CampaignID *string `json:"campaignId,omitempty"`
+	Destinations []ServiceRoutingDestinationPreview `json:"destinations,omitempty"`
+	Resolved *bool `json:"resolved,omitempty"`
+	TeamIds []string `json:"teamIds,omitempty"`
+	ThreatInvestigationID *string `json:"threatInvestigationId,omitempty"`
+	Warning *string `json:"warning,omitempty"`
+}
+
+type ServiceNotificationDeliveryItem struct {
+	Attempts *int32 `json:"attempts,omitempty"`
+	Audience *string `json:"audience,omitempty"`
+	CampaignID *string `json:"campaignId,omitempty"`
+	ChannelID *string `json:"channelId,omitempty"`
+	CreatedAt *string `json:"createdAt,omitempty"`
+	DeadAt *string `json:"deadAt,omitempty"`
+	ID *string `json:"id,omitempty"`
+	LastError *string `json:"lastError,omitempty"`
+	NextAttemptAt *string `json:"nextAttemptAt,omitempty"`
+	Source *string `json:"source,omitempty"`
+	Status *string `json:"status,omitempty"`
+	ThreatInvestigationID *string `json:"threatInvestigationId,omitempty"`
+}
+
+type ServiceRoutingDestinationPreview struct {
+	CanonicalChannelID *string `json:"canonicalChannelId,omitempty"`
+	ChannelID *string `json:"channelId,omitempty"`
+	HasSlackConnectionRef *bool `json:"hasSlackConnectionRef,omitempty"`
+	ProviderID *string `json:"providerId,omitempty"`
+	SlackConnectionID *string `json:"slackConnectionId,omitempty"`
+	SlackWorkspaceID *string `json:"slackWorkspaceId,omitempty"`
+	Source *string `json:"source,omitempty"`
+	TeamID *string `json:"teamId,omitempty"`
+	ThreadTs *string `json:"threadTs,omitempty"`
+}
+
+type ServiceThreatCampaignPlanPreview struct {
+	CveIds []string `json:"cveIds,omitempty"`
+	EligibleFindingIds []string `json:"eligibleFindingIds,omitempty"`
+	ExcludedFindings []ServiceExcludedCampaignFinding `json:"excludedFindings,omitempty"`
+	ExcludedRepositories []string `json:"excludedRepositories,omitempty"`
+	LinkedCampaignID *string `json:"linkedCampaignId,omitempty"`
+	Reason *string `json:"reason,omitempty"`
+	RuntimeTargetRepoIds []string `json:"runtimeTargetRepoIds,omitempty"`
+	Status *string `json:"status,omitempty"`
+	ThreatInvestigationID *string `json:"threatInvestigationId,omitempty"`
+	WouldOpen *bool `json:"wouldOpen,omitempty"`
+}
 
 type SessionsChatSession struct {
 	CreatedAt string `json:"createdAt"`

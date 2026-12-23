@@ -44,22 +44,11 @@ var privateRoutes = map[string]string{
 // unreleasedRoutes are method and path pairs that hand-written code calls only when the server advertises them, and
 // that the vendored spec does not list yet because the server release that adds them is not in it.
 var unreleasedRoutes = map[string]string{
-	" /admin/ai-limits/me":                "nullify usage status & /budget: personal AI spend and limits; ignored gracefully when absent",
-	" /admin/settings/ai-limits/defaults": "nullify usage defaults: org-wide AI spend limit defaults",
-	" /admin/settings/ai-limits/users":    "nullify usage users: per-user AI spend limits and overrides",
-	" /admin/code-ownership":              "nullify hooks session-start, /owners & MCP nullify_who_owns: code ownership lookup",
-	" /admin/git-firewall/events":         "git firewall audit telemetry & /firewall overrides: Git firewall event stream",
-	" /admin/observability/sources":       "/logs, /traces & MCP telemetry discovery: connected observability sources",
-	" /admin/org-chart/search":            "MCP nullify_search_org_chart: organization chart search",
-	" /auth/ai-gateway/token":             "nullify gateway & gateway chat backend: mints short-lived AI Gateway token",
-	" /manager/agent-hosts/enroll":        "nullify agent enroll: enrols this machine as an agent host; reports agent link unsupported when absent",
-	" /manager/agent-hosts/link-token":    "nullify daemon: mints the short-lived agent link token of an enrolled host; reports agent link unsupported when absent",
-	" /manager/agent-hosts/redeem":        "nullify agent enroll --code: redeems a server enrolment code; reports agent link unsupported when absent",
-	" /manager/agent-hosts/renew":         "nullify daemon: renews the agent host token; reports agent link unsupported when absent",
-	" /manager/sandboxes":                 "MCP sandbox tools: list and create cloud agent sandboxes",
-	" /manager/sandboxes/":                "nullify sandbox & MCP sandbox tools: sandbox session status, events, control, diff and PR",
-	"GET /manager/sandboxes":              "nullify sandbox list & Fleet overlay: list cloud agent sandboxes",
-	"POST /manager/sandboxes":             "nullify sandbox create: launch a cloud agent sandbox",
+	" /auth/ai-gateway/token":          "nullify gateway & gateway chat backend: mints short-lived AI Gateway token",
+	" /manager/agent-hosts/enroll":     "nullify agent enroll: enrols this machine as an agent host; reports agent link unsupported when absent",
+	" /manager/agent-hosts/link-token": "nullify daemon: mints the short-lived agent link token of an enrolled host; reports agent link unsupported when absent",
+	" /manager/agent-hosts/redeem":     "nullify agent enroll --code: redeems a server enrolment code; reports agent link unsupported when absent",
+	" /manager/agent-hosts/renew":      "nullify daemon: renews the agent host token; reports agent link unsupported when absent",
 }
 
 // specRoutes maps each spec path, with its parameters written as {}, to the

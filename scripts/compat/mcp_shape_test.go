@@ -132,18 +132,9 @@ func TestAllMCPWriteToolsAgainstPinnedSpec(t *testing.T) {
 	require.NoError(t, c.Start(context.Background()))
 	results, err := checkMCPWrites(context.Background(), c, snapshot, &shapeChecker{spec: spec, capture: capture}, time.Second)
 	require.NoError(t, err)
-	// Unreleased server routes that are not yet in the pinned OpenAPI bundle.
-	unreleasedWriteErrors := map[string]string{
-		"nullify_create_sandbox": "POST /manager/sandboxes: path not in the spec",
-	}
 	covered := map[string]bool{}
 	for _, result := range results {
-		if wantErr, ok := unreleasedWriteErrors[result.Name]; ok {
-			require.Equal(t, statusFail, result.Status, "%+v", result)
-			require.Equal(t, wantErr, result.Error, "%+v", result)
-		} else {
-			require.Equal(t, statusPass, result.Status, "%+v", result)
-		}
+		require.Equal(t, statusPass, result.Status, "%+v", result)
 		covered[strings.Split(result.Name, "/")[0]] = true
 	}
 	for _, entry := range snapshot {

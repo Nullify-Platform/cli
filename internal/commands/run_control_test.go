@@ -24,8 +24,7 @@ func TestRunControlStopRequest(t *testing.T) {
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 		assert.Equal(t, "stop", body["action"])
 		assert.Equal(t, "stop-key-123", body["idempotencyKey"])
-		assert.NotContains(t, body, "approvalId")
-		assert.NotContains(t, body, "message")
+		assert.Len(t, body, 2)
 		w.Header().Set("Content-Type", "application/json")
 		_, err := io.WriteString(w, `{"controlId":"stop-key-123","duplicate":false}`)
 		assert.NoError(t, err)
@@ -35,8 +34,14 @@ func TestRunControlStopRequest(t *testing.T) {
 	root := &cobra.Command{Use: "api"}
 	root.SetOut(io.Discard)
 	RegisterOrchestratorCommands(root, func(context.Context) (*api.Client, error) { return client, nil })
-	root.SetArgs([]string{"orchestrator", "create-control-by-id", "autofix", "run-1", "--data", `{"action":"stop","idempotencyKey":"stop-key-123","approvalId":"retired","message":"retired"}`})
+	root.SetArgs([]string{"orchestrator", "create-control-by-id", "autofix", "run-1", "--data", `{"action":"stop","idempotencyKey":"stop-key-123"}`})
 	require.NoError(t, root.ExecuteContext(t.Context()))
+	require.Equal(t, 1, calls)
+
+	for _, field := range []string{"approvalId", "message"} {
+		root.SetArgs([]string{"orchestrator", "create-control-by-id", "autofix", "run-1", "--data", `{"action":"stop","idempotencyKey":"stop-key-123","` + field + `":"retired"}`})
+		require.ErrorContains(t, root.ExecuteContext(t.Context()), field)
+	}
 	require.Equal(t, 1, calls)
 }
 

@@ -8792,6 +8792,68 @@ func (c *Client) PatchContextRepositoriesRepositoryId(ctx context.Context, in Pa
 	return data, err
 }
 
+// ListContextRepositoriesRepositoryIdExecutionRecipesInput is the input for ListContextRepositoriesRepositoryIdExecutionRecipes — List Repository Execution Recipes.
+type ListContextRepositoriesRepositoryIdExecutionRecipesInput struct {
+	RepositoryID string `path:"repositoryId" json:"-"`
+	AllowEdits *bool `url:"allowEdits,omitempty" json:"-"`
+	Capabilities *string `url:"capabilities,omitempty" json:"-"`
+	CommitSha *string `url:"commitSha,omitempty" json:"-"`
+	Docker *bool `url:"docker,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	InputHash *string `url:"inputHash,omitempty" json:"-"`
+	RecipeCapabilities *string `url:"recipeCapabilities,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListContextRepositoriesRepositoryIdExecutionRecipes - List Repository Execution Recipes
+// GET /context/repositories/{repositoryId}/execution-recipes
+func (c *Client) ListContextRepositoriesRepositoryIdExecutionRecipes(ctx context.Context, in ListContextRepositoriesRepositoryIdExecutionRecipesInput) (*models.EndpointsListRepositoryExecutionRecipesOutput, error) {
+	path := "/context/repositories/{repositoryId}/execution-recipes"
+	path = strings.Replace(path, "{repositoryId}", url.PathEscape(in.RepositoryID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.CommitSha != nil {
+		query.Set("commitSha", string(*in.CommitSha))
+	}
+	if in.InputHash != nil {
+		query.Set("inputHash", string(*in.InputHash))
+	}
+	if in.Docker != nil {
+		query.Set("docker", strconv.FormatBool(*in.Docker))
+	}
+	if in.Capabilities != nil {
+		query.Set("capabilities", string(*in.Capabilities))
+	}
+	if in.AllowEdits != nil {
+		query.Set("allowEdits", strconv.FormatBool(*in.AllowEdits))
+	}
+	if in.RecipeCapabilities != nil {
+		query.Set("recipeCapabilities", string(*in.RecipeCapabilities))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsListRepositoryExecutionRecipesOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // CreateContextRepositoriesRepositoryIdExecutionRecipesDiscoverInput is the input for CreateContextRepositoriesRepositoryIdExecutionRecipesDiscover — Start Repository Execution Recipe Discovery.
 type CreateContextRepositoriesRepositoryIdExecutionRecipesDiscoverInput struct {
 	RepositoryID string `path:"repositoryId" json:"-"`
@@ -10458,6 +10520,44 @@ func (c *Client) GetContextSpecArtifactsArtifactId(ctx context.Context, in GetCo
 		return nil, err
 	}
 	var out models.EndpointsGetSpecArtifactOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// GetContextSpecRequestsRequestIdInput is the input for GetContextSpecRequestsRequestId — Get Spec Request.
+type GetContextSpecRequestsRequestIdInput struct {
+	RequestID string `path:"requestId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// GetContextSpecRequestsRequestId - Get Spec Request
+// GET /context/spec-requests/{requestId}
+func (c *Client) GetContextSpecRequestsRequestId(ctx context.Context, in GetContextSpecRequestsRequestIdInput) (*models.EndpointsGetSpecRequestOutput, error) {
+	path := "/context/spec-requests/{requestId}"
+	path = strings.Replace(path, "{requestId}", url.PathEscape(in.RequestID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetSpecRequestOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
