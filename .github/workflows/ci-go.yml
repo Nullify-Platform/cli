@@ -1,94 +1,87 @@
+# Temporary: shows that the new tests fail without the fixes. Not for merge.
 name: CI Go
-# On main it tests each merge, because pull requests that merge one after the
-# other were not tested together. release.yml calls it and publishes only when
-# it passes.
 on:
-  workflow_call:
-  push:
-    branches:
-      - main
   pull_request:
-    paths:
-      - .github/workflows/ci-go.yml
-      - '**.go'
-      - go.*
-      - selfhosted/**
-      - Makefile
-      - spec/**
-run-name: CI Go by @${{ github.actor }} ${{ github.sha }}
+permissions:
+  contents: read
 jobs:
-  build-test:
+  gate:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: {ref: ci-gate-unmonitored-repository, fetch-depth: 0, persist-credentials: false}
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        with:
-          go-version-file: go.mod
-      - name: build with an unrelated Go workspace active
+        with: {go-version-file: go.mod}
+      - name: the gate without the check of an ID
         run: |
-          workspace_dir=$(mktemp -d)
-          go -C "$workspace_dir" mod init example.com/parent
-          go -C "$workspace_dir" work init .
-          GOWORK="$workspace_dir/go.work" GOFLAGS=-trimpath make
-          test -x bin/cli
-      - name: tidy
+          python3 - <<'P'
+          p='cmd/cli/cmd/ci_monitored.go'; s=open(p).read()
+          a=') (repositoryScope, error) {\n'
+          assert a in s
+          s=s.replace(a, a+'\tif s.id != "" {\n\t\treturn s, nil\n\t}\n', 1); open(p,'w').write(s)
+          P
+          git diff --stat
+          set -- go test ./cmd/cli/cmd -count=1 -run 'TestCICommandsRefuse|TestCIGateChecksOnly|TestCIGateNames'
+          if "$@" > "$RUNNER_TEMP/out" 2>&1; then echo "PASSED WITHOUT THE FIX"; tail -n 30 "$RUNNER_TEMP/out"; exit 1; fi
+          grep -E '^ *--- |^FAIL|^ok|\.go:[0-9]+:[0-9]+:|conflict' "$RUNNER_TEMP/out" | cut -c1-300
+          grep -qE '^ *--- FAIL' "$RUNNER_TEMP/out"
+  resume:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: {ref: selfhosted-resume-repeats-options, fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with: {go-version-file: go.mod}
+      - name: the resume command on the code of main
         run: |
-          go mod tidy
-          go -C selfhosted mod tidy
-          git diff --exit-code
-      - name: Extract golangci-lint version
-        id: extract_version
+          for f in cmd_maintenance confirm journal upgrade_pipeline; do git show "origin/main:selfhosted/operator/$f.go" > "selfhosted/operator/$f.go"; done
+          git diff --stat
+          set -- go -C selfhosted test ./operator -count=1 -v -run 'TestResumeCommand'
+          if "$@" > "$RUNNER_TEMP/out" 2>&1; then echo "PASSED WITHOUT THE FIX"; tail -n 30 "$RUNNER_TEMP/out"; exit 1; fi
+          grep -E '^ *--- |^FAIL|^ok|\.go:[0-9]+:[0-9]+:|conflict' "$RUNNER_TEMP/out" | cut -c1-300
+          grep -qE '^ *--- FAIL' "$RUNNER_TEMP/out"
+  helm-unit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: {ref: selfhosted-helm4-client-side, fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with: {go-version-file: go.mod}
+      - name: the Helm unit tests on the code of main
         run: |
-          version=$(sh scripts/get_golangci_lint_version.sh)
-          echo "golangci_lint_version=$version" >> "$GITHUB_OUTPUT"
-      - name: golangci-lint
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: ${{ steps.extract_version.outputs.golangci_lint_version }}
-          args: ./cmd/... ./internal/...
-      - name: golangci-lint selfhosted
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: ${{ steps.extract_version.outputs.golangci_lint_version }}
-          working-directory: selfhosted
-      - name: generated code matches the spec
+          for f in helmwait kube lifecycle; do git show "origin/main:selfhosted/operator/$f.go" > "selfhosted/operator/$f.go"; done
+          git diff --stat
+          set -- go -C selfhosted test ./operator -count=1 -v -run '^(TestHelmWaitAppliesInTheClient|TestRevertHint|TestHintsNameTheCluster)$'
+          if "$@" > "$RUNNER_TEMP/out" 2>&1; then echo "PASSED WITHOUT THE FIX"; tail -n 30 "$RUNNER_TEMP/out"; exit 1; fi
+          grep -E '^ *--- |^FAIL|^ok|\.go:[0-9]+:[0-9]+:|conflict' "$RUNNER_TEMP/out" | cut -c1-300
+          grep -qE '^ *--- FAIL' "$RUNNER_TEMP/out"
+  helm-rollback:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: {ref: selfhosted-helm4-client-side, fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with: {go-version-file: go.mod}
+      - name: install Helm 3 and Helm 4
         run: |
-          make generate-api
-          git status --porcelain internal/api internal/commands spec
-          test -z "$(git status --porcelain internal/api internal/commands spec)"
-      - name: command surface keeps every command in the base branch
-        if: github.event_name == 'pull_request'
+          fetch() {
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/helm.tar.gz" "https://get.helm.sh/helm-$2-linux-amd64.tar.gz"
+            echo "$3  $RUNNER_TEMP/helm.tar.gz" | sha256sum --check --strict
+            mkdir -p "$RUNNER_TEMP/$1"
+            tar -xzf "$RUNNER_TEMP/helm.tar.gz" -C "$RUNNER_TEMP/$1" --strip-components=1 linux-amd64/helm
+          }
+          fetch helm-3 v3.19.4 759c656fbd9c11e6a47784ecbeac6ad1eb16a9e76d202e51163ab78504848862
+          fetch helm-4 v4.3.3 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
+          kind create cluster --name helm-versions --wait 120s
+      - name: a rollback without the flag
         env:
-          BASE_REF: ${{ github.base_ref }}
+          NULLIFY_TEST_KIND_CONTEXT: kind-helm-versions
+          NULLIFY_TEST_HELM_3: ${{ runner.temp }}/helm-3
+          NULLIFY_TEST_HELM_4: ${{ runner.temp }}/helm-4
         run: |
-          git fetch --depth=1 origin "$BASE_REF"
-          git show FETCH_HEAD:spec/mcp-tools.tsv > "$RUNNER_TEMP/base-tools.tsv" || : > "$RUNNER_TEMP/base-tools.tsv"
-          if git show FETCH_HEAD:spec/command-surface.tsv > "$RUNNER_TEMP/base-surface.tsv"; then
-            go run ./scripts/commandsurface --base "$RUNNER_TEMP/base-surface.tsv" --base-tools "$RUNNER_TEMP/base-tools.tsv"
-          fi
-      - name: test
-        run: make unit
-      - name: Build an offline npm project with Buildx secrets
-        run: go test -count=1 -timeout=3m -run '^TestIntegrationPackageDockerBuild$' ./cmd/cli/cmd
-      - name: test selfhosted
-        run: |
-          go -C selfhosted vet ./...
-          go -C selfhosted test -skip TestIntegration ./...
-      - name: read and restore the licence state on PostgreSQL
-        run: go -C selfhosted test -count=1 -timeout=8m -run '^TestIntegration(LicenseStateMerge|DatabaseContent|DumpTarget)$' ./operator/
-      - name: list the tests that need the chart
-        # The chart is not in this repository. The CI of the chart runs these
-        # tests against this CLI.
-        run: |
-          set -o pipefail
-          skipped="$(go -C selfhosted test -count=1 -v -run 'Render|Chart' ./operator | sed -n 's/^--- SKIP: \([^ ]*\).*/- \1/p')"
-          if [ -n "$skipped" ]; then
-            {
-              echo "### Tests that did not run: they need the Nullify chart"
-              echo
-              echo "$skipped"
-              echo
-              echo "The CI of the chart runs them. To run them here, set NULLIFY_CHART_DIR and NULLIFY_CHART_RELEASE_OVERLAY."
-            } >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning::$(echo "$skipped" | wc -l) tests did not run: they need the Nullify chart (see the job summary)"
-          fi
+          sed -i 's/if major > 3 {/if major > 3 \&\& args[0] != "rollback" {/' selfhosted/operator/helmwait.go
+          git diff --stat; git diff --quiet && exit 1
+          set -- go -C selfhosted test ./operator -count=1 -timeout=15m -v -run '^TestIntegrationHelmVersions$/^helm-4$'
+          if "$@" > "$RUNNER_TEMP/out" 2>&1; then echo "PASSED WITHOUT THE FIX"; tail -n 30 "$RUNNER_TEMP/out"; exit 1; fi
+          grep -E '^ *--- |^FAIL|^ok|\.go:[0-9]+:[0-9]+:|conflict' "$RUNNER_TEMP/out" | cut -c1-300
+          grep -qE '^ *--- FAIL' "$RUNNER_TEMP/out"
