@@ -917,7 +917,7 @@ func backupCommand(s *settings) *cobra.Command {
 		},
 	}
 	verify.Flags().BoolVar(&offline, "offline", false, "check the files and checksums only, without a cluster")
-	verify.Flags().StringVar(&secretsKey, "secrets-key", "", "private key of the backup's --recipient: check that it decrypts "+secretsFile)
+	verify.Flags().StringVar(&secretsKey, "secrets-key", "", "private key of the backup's --recipient: check that it decrypts "+secretsFile+" (default: the key that setup saved on this machine)")
 
 	cmd.AddCommand(create, list, verify)
 	return cmd
