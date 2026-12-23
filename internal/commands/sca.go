@@ -58,21 +58,25 @@ func RegisterScaCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("is-allowlisted"); v != "" {
-					b := v == "true"
-					in.IsAllowlisted = &b
+				if v, err := optionalBoolFlag(cmd, "is-allowlisted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsAllowlisted = v
 				}
-				if v, _ := cmd.Flags().GetString("is-false-positive"); v != "" {
-					b := v == "true"
-					in.IsFalsePositive = &b
+				if v, err := optionalBoolFlag(cmd, "is-false-positive"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFalsePositive = v
 				}
-				if v, _ := cmd.Flags().GetString("is-fixed"); v != "" {
-					b := v == "true"
-					in.IsFixed = &b
+				if v, err := optionalBoolFlag(cmd, "is-fixed"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFixed = v
 				}
-				if v, _ := cmd.Flags().GetString("is-resolved"); v != "" {
-					b := v == "true"
-					in.IsResolved = &b
+				if v, err := optionalBoolFlag(cmd, "is-resolved"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsResolved = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -202,21 +206,25 @@ func RegisterScaCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("is-allowlisted"); v != "" {
-					b := v == "true"
-					in.IsAllowlisted = &b
+				if v, err := optionalBoolFlag(cmd, "is-allowlisted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsAllowlisted = v
 				}
-				if v, _ := cmd.Flags().GetString("is-false-positive"); v != "" {
-					b := v == "true"
-					in.IsFalsePositive = &b
+				if v, err := optionalBoolFlag(cmd, "is-false-positive"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFalsePositive = v
 				}
-				if v, _ := cmd.Flags().GetString("is-fixed"); v != "" {
-					b := v == "true"
-					in.IsFixed = &b
+				if v, err := optionalBoolFlag(cmd, "is-fixed"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFixed = v
 				}
-				if v, _ := cmd.Flags().GetString("is-resolved"); v != "" {
-					b := v == "true"
-					in.IsResolved = &b
+				if v, err := optionalBoolFlag(cmd, "is-resolved"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsResolved = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -312,21 +320,25 @@ func RegisterScaCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("is-allowlisted"); v != "" {
-					b := v == "true"
-					in.IsAllowlisted = &b
+				if v, err := optionalBoolFlag(cmd, "is-allowlisted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsAllowlisted = v
 				}
-				if v, _ := cmd.Flags().GetString("is-false-positive"); v != "" {
-					b := v == "true"
-					in.IsFalsePositive = &b
+				if v, err := optionalBoolFlag(cmd, "is-false-positive"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFalsePositive = v
 				}
-				if v, _ := cmd.Flags().GetString("is-fixed"); v != "" {
-					b := v == "true"
-					in.IsFixed = &b
+				if v, err := optionalBoolFlag(cmd, "is-fixed"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFixed = v
 				}
-				if v, _ := cmd.Flags().GetString("is-resolved"); v != "" {
-					b := v == "true"
-					in.IsResolved = &b
+				if v, err := optionalBoolFlag(cmd, "is-resolved"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsResolved = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -1166,25 +1178,30 @@ func RegisterScaCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("has-multiple-versions"); v != "" {
-					b := v == "true"
-					in.HasMultipleVersions = &b
+				if v, err := optionalBoolFlag(cmd, "has-multiple-versions"); err != nil {
+					return err
+				} else if v != nil {
+					in.HasMultipleVersions = v
 				}
-				if v, _ := cmd.Flags().GetString("is-allowlisted"); v != "" {
-					b := v == "true"
-					in.IsAllowlisted = &b
+				if v, err := optionalBoolFlag(cmd, "is-allowlisted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsAllowlisted = v
 				}
-				if v, _ := cmd.Flags().GetString("is-false-positive"); v != "" {
-					b := v == "true"
-					in.IsFalsePositive = &b
+				if v, err := optionalBoolFlag(cmd, "is-false-positive"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFalsePositive = v
 				}
-				if v, _ := cmd.Flags().GetString("is-fixed"); v != "" {
-					b := v == "true"
-					in.IsFixed = &b
+				if v, err := optionalBoolFlag(cmd, "is-fixed"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFixed = v
 				}
-				if v, _ := cmd.Flags().GetString("is-resolved"); v != "" {
-					b := v == "true"
-					in.IsResolved = &b
+				if v, err := optionalBoolFlag(cmd, "is-resolved"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsResolved = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -1315,25 +1332,30 @@ func RegisterScaCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("has-multiple-versions"); v != "" {
-					b := v == "true"
-					in.HasMultipleVersions = &b
+				if v, err := optionalBoolFlag(cmd, "has-multiple-versions"); err != nil {
+					return err
+				} else if v != nil {
+					in.HasMultipleVersions = v
 				}
-				if v, _ := cmd.Flags().GetString("is-allowlisted"); v != "" {
-					b := v == "true"
-					in.IsAllowlisted = &b
+				if v, err := optionalBoolFlag(cmd, "is-allowlisted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsAllowlisted = v
 				}
-				if v, _ := cmd.Flags().GetString("is-false-positive"); v != "" {
-					b := v == "true"
-					in.IsFalsePositive = &b
+				if v, err := optionalBoolFlag(cmd, "is-false-positive"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFalsePositive = v
 				}
-				if v, _ := cmd.Flags().GetString("is-fixed"); v != "" {
-					b := v == "true"
-					in.IsFixed = &b
+				if v, err := optionalBoolFlag(cmd, "is-fixed"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFixed = v
 				}
-				if v, _ := cmd.Flags().GetString("is-resolved"); v != "" {
-					b := v == "true"
-					in.IsResolved = &b
+				if v, err := optionalBoolFlag(cmd, "is-resolved"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsResolved = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -1430,25 +1452,30 @@ func RegisterScaCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("has-multiple-versions"); v != "" {
-					b := v == "true"
-					in.HasMultipleVersions = &b
+				if v, err := optionalBoolFlag(cmd, "has-multiple-versions"); err != nil {
+					return err
+				} else if v != nil {
+					in.HasMultipleVersions = v
 				}
-				if v, _ := cmd.Flags().GetString("is-allowlisted"); v != "" {
-					b := v == "true"
-					in.IsAllowlisted = &b
+				if v, err := optionalBoolFlag(cmd, "is-allowlisted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsAllowlisted = v
 				}
-				if v, _ := cmd.Flags().GetString("is-false-positive"); v != "" {
-					b := v == "true"
-					in.IsFalsePositive = &b
+				if v, err := optionalBoolFlag(cmd, "is-false-positive"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFalsePositive = v
 				}
-				if v, _ := cmd.Flags().GetString("is-fixed"); v != "" {
-					b := v == "true"
-					in.IsFixed = &b
+				if v, err := optionalBoolFlag(cmd, "is-fixed"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFixed = v
 				}
-				if v, _ := cmd.Flags().GetString("is-resolved"); v != "" {
-					b := v == "true"
-					in.IsResolved = &b
+				if v, err := optionalBoolFlag(cmd, "is-resolved"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsResolved = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -2287,9 +2314,10 @@ func RegisterScaCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("source-owner-only"); v != "" {
-					b := v == "true"
-					in.SourceOwnerOnly = &b
+				if v, err := optionalBoolFlag(cmd, "source-owner-only"); err != nil {
+					return err
+				} else if v != nil {
+					in.SourceOwnerOnly = v
 				}
 				out, err := client.ListScaDependenciesFindingsFindingIdUsers(cmd.Context(), in)
 				if err != nil {
@@ -3127,13 +3155,15 @@ func RegisterScaCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable-only"); v != "" {
-					b := v == "true"
-					in.InternetReachableOnly = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable-only"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachableOnly = v
 				}
-				if v, _ := cmd.Flags().GetString("kev-only"); v != "" {
-					b := v == "true"
-					in.KevOnly = &b
+				if v, err := optionalBoolFlag(cmd, "kev-only"); err != nil {
+					return err
+				} else if v != nil {
+					in.KevOnly = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -3159,9 +3189,10 @@ func RegisterScaCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.Offset = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("open-only"); v != "" {
-					b := v == "true"
-					in.OpenOnly = &b
+				if v, err := optionalBoolFlag(cmd, "open-only"); err != nil {
+					return err
+				} else if v != nil {
+					in.OpenOnly = v
 				}
 				if v, _ := cmd.Flags().GetString("package"); v != "" {
 					x := string(v)
@@ -3274,9 +3305,10 @@ func RegisterScaCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("is-resolved"); v != "" {
-					b := v == "true"
-					in.IsResolved = &b
+				if v, err := optionalBoolFlag(cmd, "is-resolved"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsResolved = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {

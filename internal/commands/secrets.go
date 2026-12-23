@@ -59,17 +59,20 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("is-allowlisted"); v != "" {
-					b := v == "true"
-					in.IsAllowlisted = &b
+				if v, err := optionalBoolFlag(cmd, "is-allowlisted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsAllowlisted = v
 				}
-				if v, _ := cmd.Flags().GetString("is-false-positive"); v != "" {
-					b := v == "true"
-					in.IsFalsePositive = &b
+				if v, err := optionalBoolFlag(cmd, "is-false-positive"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFalsePositive = v
 				}
-				if v, _ := cmd.Flags().GetString("is-resolved"); v != "" {
-					b := v == "true"
-					in.IsResolved = &b
+				if v, err := optionalBoolFlag(cmd, "is-resolved"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsResolved = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -246,17 +249,20 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("is-allowlisted"); v != "" {
-					b := v == "true"
-					in.IsAllowlisted = &b
+				if v, err := optionalBoolFlag(cmd, "is-allowlisted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsAllowlisted = v
 				}
-				if v, _ := cmd.Flags().GetString("is-false-positive"); v != "" {
-					b := v == "true"
-					in.IsFalsePositive = &b
+				if v, err := optionalBoolFlag(cmd, "is-false-positive"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFalsePositive = v
 				}
-				if v, _ := cmd.Flags().GetString("is-resolved"); v != "" {
-					b := v == "true"
-					in.IsResolved = &b
+				if v, err := optionalBoolFlag(cmd, "is-resolved"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsResolved = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -845,17 +851,20 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("is-allowlisted"); v != "" {
-					b := v == "true"
-					in.IsAllowlisted = &b
+				if v, err := optionalBoolFlag(cmd, "is-allowlisted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsAllowlisted = v
 				}
-				if v, _ := cmd.Flags().GetString("is-false-positive"); v != "" {
-					b := v == "true"
-					in.IsFalsePositive = &b
+				if v, err := optionalBoolFlag(cmd, "is-false-positive"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFalsePositive = v
 				}
-				if v, _ := cmd.Flags().GetString("is-resolved"); v != "" {
-					b := v == "true"
-					in.IsResolved = &b
+				if v, err := optionalBoolFlag(cmd, "is-resolved"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsResolved = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -990,17 +999,20 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("is-allowlisted"); v != "" {
-					b := v == "true"
-					in.IsAllowlisted = &b
+				if v, err := optionalBoolFlag(cmd, "is-allowlisted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsAllowlisted = v
 				}
-				if v, _ := cmd.Flags().GetString("is-false-positive"); v != "" {
-					b := v == "true"
-					in.IsFalsePositive = &b
+				if v, err := optionalBoolFlag(cmd, "is-false-positive"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFalsePositive = v
 				}
-				if v, _ := cmd.Flags().GetString("is-resolved"); v != "" {
-					b := v == "true"
-					in.IsResolved = &b
+				if v, err := optionalBoolFlag(cmd, "is-resolved"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsResolved = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -1093,17 +1105,20 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("is-allowlisted"); v != "" {
-					b := v == "true"
-					in.IsAllowlisted = &b
+				if v, err := optionalBoolFlag(cmd, "is-allowlisted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsAllowlisted = v
 				}
-				if v, _ := cmd.Flags().GetString("is-false-positive"); v != "" {
-					b := v == "true"
-					in.IsFalsePositive = &b
+				if v, err := optionalBoolFlag(cmd, "is-false-positive"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFalsePositive = v
 				}
-				if v, _ := cmd.Flags().GetString("is-resolved"); v != "" {
-					b := v == "true"
-					in.IsResolved = &b
+				if v, err := optionalBoolFlag(cmd, "is-resolved"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsResolved = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -1627,17 +1642,20 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("is-allowlisted"); v != "" {
-					b := v == "true"
-					in.IsAllowlisted = &b
+				if v, err := optionalBoolFlag(cmd, "is-allowlisted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsAllowlisted = v
 				}
-				if v, _ := cmd.Flags().GetString("is-false-positive"); v != "" {
-					b := v == "true"
-					in.IsFalsePositive = &b
+				if v, err := optionalBoolFlag(cmd, "is-false-positive"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFalsePositive = v
 				}
-				if v, _ := cmd.Flags().GetString("is-resolved"); v != "" {
-					b := v == "true"
-					in.IsResolved = &b
+				if v, err := optionalBoolFlag(cmd, "is-resolved"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsResolved = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {

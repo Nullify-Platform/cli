@@ -57,17 +57,20 @@ func RegisterCspmCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("is-allowlisted"); v != "" {
-					b := v == "true"
-					in.IsAllowlisted = &b
+				if v, err := optionalBoolFlag(cmd, "is-allowlisted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsAllowlisted = v
 				}
-				if v, _ := cmd.Flags().GetString("is-archived"); v != "" {
-					b := v == "true"
-					in.IsArchived = &b
+				if v, err := optionalBoolFlag(cmd, "is-archived"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsArchived = v
 				}
-				if v, _ := cmd.Flags().GetString("is-false-positive"); v != "" {
-					b := v == "true"
-					in.IsFalsePositive = &b
+				if v, err := optionalBoolFlag(cmd, "is-false-positive"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFalsePositive = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -607,9 +610,10 @@ func RegisterCspmCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("include-left"); v != "" {
-					b := v == "true"
-					in.IncludeLeft = &b
+				if v, err := optionalBoolFlag(cmd, "include-left"); err != nil {
+					return err
+				} else if v != nil {
+					in.IncludeLeft = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -970,9 +974,10 @@ func RegisterCspmCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("is-archived"); v != "" {
-					b := v == "true"
-					in.IsArchived = &b
+				if v, err := optionalBoolFlag(cmd, "is-archived"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsArchived = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {

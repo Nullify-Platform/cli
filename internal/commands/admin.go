@@ -195,9 +195,10 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("is-activated"); v != "" {
-					b := v == "true"
-					in.IsActivated = &b
+				if v, err := optionalBoolFlag(cmd, "is-activated"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsActivated = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -3304,9 +3305,10 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 					return err
 				}
 				in := api.CreateAdminIntegrationsAzureInput{}
-				if v, _ := cmd.Flags().GetString("dry-run"); v != "" {
-					b := v == "true"
-					in.DryRun = &b
+				if v, err := optionalBoolFlag(cmd, "dry-run"); err != nil {
+					return err
+				} else if v != nil {
+					in.DryRun = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -3316,9 +3318,10 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("reconcile"); v != "" {
-					b := v == "true"
-					in.Reconcile = &b
+				if v, err := optionalBoolFlag(cmd, "reconcile"); err != nil {
+					return err
+				} else if v != nil {
+					in.Reconcile = v
 				}
 				out, err := client.CreateAdminIntegrationsAzure(cmd.Context(), in)
 				if err != nil {
@@ -7925,9 +7928,10 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("include-directory"); v != "" {
-					b := v == "true"
-					in.IncludeDirectory = &b
+				if v, err := optionalBoolFlag(cmd, "include-directory"); err != nil {
+					return err
+				} else if v != nil {
+					in.IncludeDirectory = v
 				}
 				out, err := client.ListAdminOrganization(cmd.Context(), in)
 				if err != nil {
@@ -8418,9 +8422,10 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.Ids = append(in.Ids, string(s))
 					}
 				}
-				if v, _ := cmd.Flags().GetString("include-archived"); v != "" {
-					b := v == "true"
-					in.IncludeArchived = &b
+				if v, err := optionalBoolFlag(cmd, "include-archived"); err != nil {
+					return err
+				} else if v != nil {
+					in.IncludeArchived = v
 				}
 				if v, _ := cmd.Flags().GetString("include-archived-enrolled"); v != "" {
 					for _, s := range strings.Split(v, ",") {
@@ -8954,9 +8959,10 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.Comparison = append(in.Comparison, string(s))
 					}
 				}
-				if v, _ := cmd.Flags().GetString("current"); v != "" {
-					b := v == "true"
-					in.Current = &b
+				if v, err := optionalBoolFlag(cmd, "current"); err != nil {
+					return err
+				} else if v != nil {
+					in.Current = v
 				}
 				if v, _ := cmd.Flags().GetString("cve"); v != "" {
 					x := string(v)
@@ -9021,9 +9027,10 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.Comparison = append(in.Comparison, string(s))
 					}
 				}
-				if v, _ := cmd.Flags().GetString("current"); v != "" {
-					b := v == "true"
-					in.Current = &b
+				if v, err := optionalBoolFlag(cmd, "current"); err != nil {
+					return err
+				} else if v != nil {
+					in.Current = v
 				}
 				if v, _ := cmd.Flags().GetString("cve"); v != "" {
 					x := string(v)
@@ -9087,9 +9094,10 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.Comparison = append(in.Comparison, string(s))
 					}
 				}
-				if v, _ := cmd.Flags().GetString("current"); v != "" {
-					b := v == "true"
-					in.Current = &b
+				if v, err := optionalBoolFlag(cmd, "current"); err != nil {
+					return err
+				} else if v != nil {
+					in.Current = v
 				}
 				if v, _ := cmd.Flags().GetString("cursor"); v != "" {
 					x := string(v)
@@ -10505,9 +10513,10 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Search = &x
 				}
-				if v, _ := cmd.Flags().GetString("skip-user-enrichment"); v != "" {
-					b := v == "true"
-					in.SkipUserEnrichment = &b
+				if v, err := optionalBoolFlag(cmd, "skip-user-enrichment"); err != nil {
+					return err
+				} else if v != nil {
+					in.SkipUserEnrichment = v
 				}
 				if v, _ := cmd.Flags().GetString("source"); v != "" {
 					x := string(v)
@@ -12911,9 +12920,10 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("hard"); v != "" {
-					b := v == "true"
-					in.Hard = &b
+				if v, err := optionalBoolFlag(cmd, "hard"); err != nil {
+					return err
+				} else if v != nil {
+					in.Hard = v
 				}
 				out, err := client.DeleteAdminUserMappingUserId(cmd.Context(), in)
 				if err != nil {

@@ -172,29 +172,35 @@ func RegisterScpmCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("has-pull-request"); v != "" {
-					b := v == "true"
-					in.HasPullRequest = &b
+				if v, err := optionalBoolFlag(cmd, "has-pull-request"); err != nil {
+					return err
+				} else if v != nil {
+					in.HasPullRequest = v
 				}
-				if v, _ := cmd.Flags().GetString("is-allowlisted"); v != "" {
-					b := v == "true"
-					in.IsAllowlisted = &b
+				if v, err := optionalBoolFlag(cmd, "is-allowlisted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsAllowlisted = v
 				}
-				if v, _ := cmd.Flags().GetString("is-archived"); v != "" {
-					b := v == "true"
-					in.IsArchived = &b
+				if v, err := optionalBoolFlag(cmd, "is-archived"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsArchived = v
 				}
-				if v, _ := cmd.Flags().GetString("is-false-positive"); v != "" {
-					b := v == "true"
-					in.IsFalsePositive = &b
+				if v, err := optionalBoolFlag(cmd, "is-false-positive"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFalsePositive = v
 				}
-				if v, _ := cmd.Flags().GetString("is-fixed"); v != "" {
-					b := v == "true"
-					in.IsFixed = &b
+				if v, err := optionalBoolFlag(cmd, "is-fixed"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFixed = v
 				}
-				if v, _ := cmd.Flags().GetString("is-resolved"); v != "" {
-					b := v == "true"
-					in.IsResolved = &b
+				if v, err := optionalBoolFlag(cmd, "is-resolved"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsResolved = v
 				}
 				if v, _ := cmd.Flags().GetString("language"); v != "" {
 					for _, s := range strings.Split(v, ",") {
@@ -341,9 +347,10 @@ func RegisterScpmCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.FindingType = append(in.FindingType, string(s))
 					}
 				}
-				if v, _ := cmd.Flags().GetString("gate-base"); v != "" {
-					b := v == "true"
-					in.GateBase = &b
+				if v, err := optionalBoolFlag(cmd, "gate-base"); err != nil {
+					return err
+				} else if v != nil {
+					in.GateBase = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -353,29 +360,35 @@ func RegisterScpmCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("has-pull-request"); v != "" {
-					b := v == "true"
-					in.HasPullRequest = &b
+				if v, err := optionalBoolFlag(cmd, "has-pull-request"); err != nil {
+					return err
+				} else if v != nil {
+					in.HasPullRequest = v
 				}
-				if v, _ := cmd.Flags().GetString("is-allowlisted"); v != "" {
-					b := v == "true"
-					in.IsAllowlisted = &b
+				if v, err := optionalBoolFlag(cmd, "is-allowlisted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsAllowlisted = v
 				}
-				if v, _ := cmd.Flags().GetString("is-archived"); v != "" {
-					b := v == "true"
-					in.IsArchived = &b
+				if v, err := optionalBoolFlag(cmd, "is-archived"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsArchived = v
 				}
-				if v, _ := cmd.Flags().GetString("is-false-positive"); v != "" {
-					b := v == "true"
-					in.IsFalsePositive = &b
+				if v, err := optionalBoolFlag(cmd, "is-false-positive"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFalsePositive = v
 				}
-				if v, _ := cmd.Flags().GetString("is-fixed"); v != "" {
-					b := v == "true"
-					in.IsFixed = &b
+				if v, err := optionalBoolFlag(cmd, "is-fixed"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFixed = v
 				}
-				if v, _ := cmd.Flags().GetString("is-resolved"); v != "" {
-					b := v == "true"
-					in.IsResolved = &b
+				if v, err := optionalBoolFlag(cmd, "is-resolved"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsResolved = v
 				}
 				if v, _ := cmd.Flags().GetString("language"); v != "" {
 					for _, s := range strings.Split(v, ",") {
@@ -492,29 +505,35 @@ func RegisterScpmCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("has-pull-request"); v != "" {
-					b := v == "true"
-					in.HasPullRequest = &b
+				if v, err := optionalBoolFlag(cmd, "has-pull-request"); err != nil {
+					return err
+				} else if v != nil {
+					in.HasPullRequest = v
 				}
-				if v, _ := cmd.Flags().GetString("is-allowlisted"); v != "" {
-					b := v == "true"
-					in.IsAllowlisted = &b
+				if v, err := optionalBoolFlag(cmd, "is-allowlisted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsAllowlisted = v
 				}
-				if v, _ := cmd.Flags().GetString("is-archived"); v != "" {
-					b := v == "true"
-					in.IsArchived = &b
+				if v, err := optionalBoolFlag(cmd, "is-archived"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsArchived = v
 				}
-				if v, _ := cmd.Flags().GetString("is-false-positive"); v != "" {
-					b := v == "true"
-					in.IsFalsePositive = &b
+				if v, err := optionalBoolFlag(cmd, "is-false-positive"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFalsePositive = v
 				}
-				if v, _ := cmd.Flags().GetString("is-fixed"); v != "" {
-					b := v == "true"
-					in.IsFixed = &b
+				if v, err := optionalBoolFlag(cmd, "is-fixed"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFixed = v
 				}
-				if v, _ := cmd.Flags().GetString("is-resolved"); v != "" {
-					b := v == "true"
-					in.IsResolved = &b
+				if v, err := optionalBoolFlag(cmd, "is-resolved"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsResolved = v
 				}
 				if v, _ := cmd.Flags().GetString("language"); v != "" {
 					for _, s := range strings.Split(v, ",") {
