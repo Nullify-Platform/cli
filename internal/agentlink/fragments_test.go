@@ -60,8 +60,8 @@ func (c *recordedConn) frameSizes() []int {
 
 func TestLinkSendsLargeMessagesInFragments(t *testing.T) {
 	f := newFakeNullify(t)
-	f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
-		return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
+	f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
+		return agentwire.HelloOK{HostID: "host-1", Sessions: acceptAll(h), Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
 	}
 	var mu sync.Mutex
 	var conns []*recordedConn

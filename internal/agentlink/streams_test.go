@@ -41,8 +41,8 @@ func TestLinkOpensStreamsWithinTheRules(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeNullify(t)
-			f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
-				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: tc.sync}}
+			f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
+				return agentwire.HelloOK{HostID: "host-1", Sessions: acceptAll(h), Limits: agentwire.LinkLimits{SyncLevel: tc.sync}}
 			}
 			local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
 			startLink(t, f, local, testEnrolment(KindLaptop, "user-owner"), Config{SyncLevel: tc.sync})
@@ -69,8 +69,8 @@ func TestLinkPassesTerminalInputOnlyFromAnInteractiveViewer(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeNullify(t)
-			f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
-				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
+			f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
+				return agentwire.HelloOK{HostID: "host-1", Sessions: acceptAll(h), Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
 			}
 			local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
 			startLink(t, f, local, testEnrolment(KindLaptop, "user-owner"), Config{SyncLevel: agentwire.SyncFull})
@@ -98,8 +98,8 @@ func TestLinkPassesTerminalInputOnlyFromAnInteractiveViewer(t *testing.T) {
 
 func TestLinkRefusesAFifthStreamOfASession(t *testing.T) {
 	f := newFakeNullify(t)
-	f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
-		return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
+	f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
+		return agentwire.HelloOK{HostID: "host-1", Sessions: acceptAll(h), Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
 	}
 	local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
 	local.ports = []int{3000}
@@ -256,8 +256,8 @@ func TestLinkPacesStreamFramesUnderTheCaps(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeNullify(t)
-			f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
-				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
+			f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
+				return agentwire.HelloOK{HostID: "host-1", Sessions: acceptAll(h), Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
 			}
 			local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
 			local.ports = []int{3000}
@@ -288,8 +288,8 @@ func TestLinkStopsAStreamThatNullifyClosesAndRestartsItAtSeqOne(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeNullify(t)
-			f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
-				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
+			f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
+				return agentwire.HelloOK{HostID: "host-1", Sessions: acceptAll(h), Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
 			}
 			local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
 			startLink(t, f, local, testEnrolment(KindServer, ""), Config{SyncLevel: agentwire.SyncFull})
@@ -353,8 +353,8 @@ func TestStreamsBackOffWhenNullifyRateLimitsThem(t *testing.T) {
 
 func TestLinkHoldsStreamFramesAfterARateLimitError(t *testing.T) {
 	f := newFakeNullify(t)
-	f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
-		return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
+	f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
+		return agentwire.HelloOK{HostID: "host-1", Sessions: acceptAll(h), Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
 	}
 	local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
 	startLink(t, f, local, testEnrolment(KindServer, ""), Config{SyncLevel: agentwire.SyncFull})
@@ -376,8 +376,8 @@ func TestLinkHoldsStreamFramesAfterARateLimitError(t *testing.T) {
 func linkWithTerminal(t *testing.T) (*fakeNullify, *fakeLocal) {
 	t.Helper()
 	f := newFakeNullify(t)
-	f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
-		return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
+	f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
+		return agentwire.HelloOK{HostID: "host-1", Sessions: acceptAll(h), Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
 	}
 	local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
 	startLink(t, f, local, testEnrolment(KindLaptop, "user-owner"), Config{SyncLevel: agentwire.SyncFull})
@@ -629,8 +629,8 @@ func TestLinkStopsDuringAStuckWrite(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeNullify(t)
-			f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
-				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
+			f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
+				return agentwire.HelloOK{HostID: "host-1", Sessions: acceptAll(h), Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
 			}
 			hold := holdWrites(f)
 			local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
@@ -707,8 +707,8 @@ func TestStreamThatStopsDuringAWriteKeepsTheLink(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeNullify(t)
-			f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
-				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
+			f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
+				return agentwire.HelloOK{HostID: "host-1", Sessions: acceptAll(h), Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
 			}
 			hold := holdWrites(f)
 			local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
@@ -771,8 +771,8 @@ func TestLinkOpensOnlyTheSessionsOwnBrowserAndPorts(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeNullify(t)
-			f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
-				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
+			f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
+				return agentwire.HelloOK{HostID: "host-1", Sessions: acceptAll(h), Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
 			}
 			local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
 			local.ports = tc.ports
@@ -804,8 +804,8 @@ func TestLinkRunsCommandsWhileABrowserStreamStarts(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeNullify(t)
-			f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
-				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
+			f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
+				return agentwire.HelloOK{HostID: "host-1", Sessions: acceptAll(h), Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
 			}
 			local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
 			local.ports = []int{3000}

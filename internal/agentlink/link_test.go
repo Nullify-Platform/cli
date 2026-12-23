@@ -310,8 +310,8 @@ func TestLinkKeepsTranscriptTextOnTheHostInMetadataSync(t *testing.T) {
 				map[string][]Item{"work-1": its},
 			)
 			f := newFakeNullify(t)
-			f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
-				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: tc.customer}}
+			f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
+				return agentwire.HelloOK{HostID: "host-1", Sessions: acceptAll(h), Limits: agentwire.LinkLimits{SyncLevel: tc.customer}}
 			}
 			link, _ := startLink(t, f, local, testEnrolment(KindServer, ""), Config{SyncLevel: tc.local})
 
@@ -556,8 +556,8 @@ func TestLinkReportsWhatEachSessionOffers(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeNullify(t)
-			f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
-				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: tc.sync}}
+			f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
+				return agentwire.HelloOK{HostID: "host-1", Sessions: acceptAll(h), Limits: agentwire.LinkLimits{SyncLevel: tc.sync}}
 			}
 			startLinkWith(t, f, newFakeLocal([]Session{tc.session}, nil), testEnrolment(KindServer, ""), Config{SyncLevel: agentwire.SyncFull}, tc.browser)
 
@@ -589,8 +589,8 @@ func TestLinkReportsCapabilitiesOnlyWhenTheyChange(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeNullify(t)
-			f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
-				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
+			f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
+				return agentwire.HelloOK{HostID: "host-1", Sessions: acceptAll(h), Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
 			}
 			local := newFakeLocal(tc.first, nil)
 			link, _ := startLink(t, f, local, testEnrolment(KindServer, ""), Config{SyncLevel: agentwire.SyncFull})

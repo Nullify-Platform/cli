@@ -47,8 +47,8 @@ type fakeNullify struct {
 
 func newFakeNullify(t *testing.T) *fakeNullify {
 	f := &fakeNullify{t: t, linkStatus: http.StatusOK, autoAck: true, connCh: make(chan struct{}, 4), received: make(chan agentwire.Envelope, 4096), streams: make(chan agentwire.StreamFrame, 256)}
-	f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
-		return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, ServerTime: time.Unix(0, 0).UTC(), Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncMetadata}}
+	f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
+		return agentwire.HelloOK{HostID: "host-1", Sessions: acceptAll(h), ServerTime: time.Unix(0, 0).UTC(), Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncMetadata}}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /manager/agent-hosts/link-token", func(w http.ResponseWriter, r *http.Request) {
@@ -101,6 +101,16 @@ func (f *fakeNullify) broadcast(w http.ResponseWriter, r *http.Request) {
 		f.received <- env
 		f.answer(ctx, ws, env)
 	}
+}
+
+// acceptAll takes every session that a hello names, as Nullify does for the
+// sessions of the host, and has none of their events yet.
+func acceptAll(h agentwire.Hello) []agentwire.AckedSession {
+	taken := make([]agentwire.AckedSession, 0, len(h.Sessions))
+	for _, s := range h.Sessions {
+		taken = append(taken, agentwire.AckedSession{SessionID: s.SessionID, Epoch: s.Epoch})
+	}
+	return taken
 }
 
 func (f *fakeNullify) answer(ctx context.Context, ws *websocket.Conn, env agentwire.Envelope) {
