@@ -822,6 +822,12 @@ func (v *chartValues) runtimeServer() string {
 	return runtime
 }
 
+// postgresTokenAuth reports whether the workloads sign in to an external
+// PostgreSQL with cloud tokens, so that no backup can hold a database dump.
+func (v *chartValues) postgresTokenAuth() bool {
+	return v.UsesExternalPostgres() && firstNonEmpty(v.PostgreSQL.External.Auth, "password") != "password"
+}
+
 func (v *chartValues) temporalBundled() bool {
 	return v.Advanced.Temporal.Mode == "bundled"
 }

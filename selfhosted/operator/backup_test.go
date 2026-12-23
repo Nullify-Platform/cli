@@ -45,6 +45,8 @@ func TestBackupNamesTheRuntimeServerThatItLeavesOut(t *testing.T) {
 		{name: "no runtime server", values: `{"postgresql":{"mode":"external","external":{"host":"app.test"}}}`},
 		{name: "a backup without databases", values: `{"postgresql":{"mode":"external","external":{"host":"app.test","hosts":{"runtime":"runtime.test"}}}}`,
 			options: backupOptions{skipDatabases: true}},
+		{name: "a backup without databases of a release that signs in with cloud tokens", values: `{"postgresql":{"mode":"external","external":{"host":"app.test","auth":"rdsIam","hosts":{"runtime":"runtime.test"}}}}`,
+			options: backupOptions{skipDatabases: true}, want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -86,7 +88,7 @@ func TestRuntimeCopyAdviceGivesTheWholeCommand(t *testing.T) {
 			want: "(client.crt and client.key are tls.crt and tls.key of Secret pg-client). It asks for the password: pg_dump --format=custom --file=/b/one-runtime.dump --dbname='host=runtime.test port=5432 user=postgres dbname=nullify sslmode=require sslcert=client.crt sslkey=client.key'"},
 		{name: "a cluster backup without a directory", values: `{"postgresql":{"external":{"sslMode":"require","hosts":{"runtime":"runtime.test"}}}}`,
 			want: "server. It asks for the password: pg_dump --format=custom --file=nullify-runtime.dump --dbname='host=runtime.test port=5432 user=postgres dbname=nullify sslmode=require'"},
-		{name: "sign-in with cloud tokens", values: `{"postgresql":{"external":{"auth":"rdsIam","hosts":{"runtime":"runtime.test"}}}}`, dir: "/b/one",
+		{name: "sign-in with cloud tokens", values: `{"postgresql":{"mode":"external","external":{"auth":"rdsIam","hosts":{"runtime":"runtime.test"}}}}`, dir: "/b/one",
 			want: "Take a provider snapshot of that server directly after each backup"},
 	}
 	for _, tt := range tests {

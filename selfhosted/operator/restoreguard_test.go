@@ -173,8 +173,8 @@ func TestRestorePreviewNamesTheRuntimeServerThatTheBackupLeavesOut(t *testing.T)
 	out, _, err := runSelfhosted(t, Options{}, "restore", "--from", dir, "--secrets-key", key, "--kube-context", "new", "--chart", "/chart")
 
 	require.NoError(t, err)
-	require.Contains(t, out, "note: the backup does not hold the runtime database on runtime.test (postgresql.external.hosts.runtime)")
-	require.Contains(t, out, "If that server is new, or is the server of a rehearsal, load the table runtime_params")
+	require.Contains(t, out, "note: the backup does not hold the runtime database of its installation, and this restore uses the one on runtime.test (postgresql.external.hosts.runtime)")
+	require.Contains(t, out, "load the table runtime_params of the dump of the old runtime database into it when the migration Job of this restore is complete")
 }
 
 // TestRestoreRefusesTheDatabasesOfAnotherInstallation runs restore --apply on

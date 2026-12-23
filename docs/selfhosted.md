@@ -456,7 +456,9 @@ print the `pg_dump` command for it: run it directly after each backup and before
 an upgrade, and keep the dump together with the backup. With cloud token
 sign-in, take a provider snapshot. Load the table `runtime_params` of that dump
 only into a new runtime server, after the old one is lost or for a rehearsal,
-never in a normal rollback: older key rings cannot read newer credentials. After a rollback the server keeps the schema of the newest
+never in a normal rollback: older key rings cannot read newer credentials. Do
+it when the migration Job has made the tables, then restart the workloads. The
+backup page of the public documentation has the commands. After a rollback the server keeps the schema of the newest
 migrations, which the earlier release must read.
 
 The global `--license` and `--dist-url` select the release source of

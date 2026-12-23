@@ -87,7 +87,7 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 		}
 	}
 	leftOut := ""
-	if server := values.runtimeServer(); server != "" && !o.skipDatabases {
+	if server := values.runtimeServer(); server != "" && (!o.skipDatabases || values.postgresTokenAuth()) {
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s. %s\n", runtimeServerNote(server), runtimeCopyAdvice(values, o.output))
 		leftOut = ", without the runtime database on " + server
 	}
@@ -345,8 +345,10 @@ func runtimeRestoreNote(server string, installed bool) string {
 	if installed {
 		return runtimeServerNote(server)
 	}
-	return runtimeServerFact(server) + ". If that server is new, or is the server of a rehearsal, load the table runtime_params of the dump of the old runtime database into it after this restore, and restart the workloads. " +
-		"Never load it into a server that still has its key rings"
+	return fmt.Sprintf("the backup does not hold the runtime database of its installation, and this restore uses the one on %s (postgresql.external.hosts.runtime). "+
+		"That database has the key rings of a key rotation (advanced.keys.rings): without them, nobody can read the credentials that they encrypt. "+
+		"If %s is a new server and advanced.keys.rings is not empty, load the table runtime_params of the dump of the old runtime database into it when the migration Job of this restore is complete, and restart the workloads. "+
+		"Never load it into a server that still has its key rings", server, server)
 }
 
 // runtimeCopyAdvice tells how to save what runtimeServerNote names, next to the
@@ -354,7 +356,7 @@ func runtimeRestoreNote(server string, installed bool) string {
 func runtimeCopyAdvice(values *chartValues, dir string) string {
 	const when = "directly after each backup, and before you start an upgrade, and keep it together with the backup"
 	external := values.PostgreSQL.External
-	if auth := firstNonEmpty(external.Auth, "password"); auth != "password" {
+	if values.postgresTokenAuth() {
 		return "Take a provider snapshot of that server " + when
 	}
 
@@ -868,7 +870,7 @@ func verifyBackupReport(ctx context.Context, k *kube, dir, secretsKey string, ou
 	switch saved, err := savedValues(dir); {
 	case err != nil:
 		r.fail("runtime database", err.Error())
-	case saved.runtimeServer() != "" && len(manifest.Databases) > 0:
+	case saved.runtimeServer() != "" && (len(manifest.Databases) > 0 || saved.postgresTokenAuth()):
 		r.warn("runtime database", runtimeServerNote(saved.runtimeServer())+". "+runtimeCopyAdvice(saved, dir))
 	}
 	switch secrets, key, err := openSecrets(ctx, dir, secretsKey); {
