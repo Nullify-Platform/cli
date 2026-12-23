@@ -732,7 +732,7 @@ The `data` of each command:
 | `backup`, `backup create` | `{"apply", "dir", "manifest"}` |
 | `backup list` | `[{"path", "checksums", "manifest"}]` |
 | `backup verify` | `{"dir", "report"}` |
-| `restore` (preview) | `{"apply", "release", "namespace", "from", "stamp", "secretsOnly", "backup", "keepsDatabases", "target", "missingDatabases", "secretsKeyChecked", "secretsKey"}` |
+| `restore` (preview) | `{"apply", "release", "namespace", "from", "stamp", "secretsOnly", "backup", "keepsDatabases", "target", "note", "missingDatabases", "secretsKeyChecked", "secretsKey"}` |
 | `license show` | `{"verified": false, "hasCredential", "state", "connectivity", "daysUntilExpiry", "daysUntilGraceEnd", "graceEndsAt", "warning", "nextStep", "license"}` |
 | `license status` | `{"verified": false, "hasCredential", "id", "customer", "plan", "installId", "connectivity", "region", "state", "notBefore", "expiresAt", "graceEndsAt", "graceDays", "daysUntilExpiry", "daysUntilGraceEnd", "warning", "nextStep"}` |
 | `license install` (preview) | `{"apply", "secretName", "namespace", "hasCredential", "license"}` |
