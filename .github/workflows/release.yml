@@ -628,6 +628,22 @@ jobs:
         run: |
           set -euo pipefail
           if ! git ls-remote --exit-code origin "refs/tags/v${VERSION}" >/dev/null; then
+            # A run of a newer commit of main publishes this change too, with the
+            # same or a higher version. Leave the release to it when it still
+            # waits or runs. Without such a run this one publishes, so that no
+            # change stays out of the releases.
+            NEWEST="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)"
+            if [[ "$NEWEST" != "$GITHUB_SHA" ]]; then
+              NEXT="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --branch main --commit "$NEWEST" \
+                --json status,url --jq 'map(select(.status != "completed")) | .[0].url // ""')"
+              if [[ -n "$NEXT" ]]; then
+                gh release delete "v${VERSION}" --repo "$GITHUB_REPOSITORY" --yes
+                echo "::notice::Release skipped: main has the newer commit ${NEWEST}, and its run publishes this change: ${NEXT}"
+                echo "Release of v${VERSION} skipped: ${NEXT} publishes this change with the newer commit ${NEWEST}." >>"$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+              echo "::warning::main has the newer commit ${NEWEST} with no Release run that waits or runs, so this run publishes v${VERSION}."
+            fi
             git -c credential.helper= -c credential.helper='!gh auth git-credential' push origin "v${VERSION}"
           fi
           # A late rerun of an older version must not replace the newest one as
