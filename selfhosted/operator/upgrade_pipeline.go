@@ -635,7 +635,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		installedFacts, _ := readVersionFacts(ctx, k)
 		*j = journal{Operation: operationUpgrade, From: from, To: j.To, Chart: j.Chart, ChartVersion: values.chartVersion,
 			ChartSHA256: j.ChartSHA256, ChartVerified: j.ChartVerified, Values: o.release.values, ValuesSHA256: valueDigests,
-			Set: o.release.set, BackupDir: o.release.backupDir, Recipient: o.backup.recipient, SkipDatabases: o.backup.skipDatabases,
+			AllowDowngrade: o.release.allowDowngrade, AllowDataStoreChange: o.allowDataStoreChange, Set: o.release.set, BackupDir: o.release.backupDir, Recipient: o.backup.recipient, SkipDatabases: o.backup.skipDatabases,
 			IncludeVulnDatabase: o.backupVulnDatabase, NoBackup: o.noBackup, SkipVerify: o.skipVerify, NoRollback: o.noRollback, FromRevision: revision, FromDeployed: deployed, MigrationKey: installedFacts.MigrationKey,
 			TargetMigrationKey: values.facts.MigrationKey, StartedAt: u.now().UTC()}
 	}
@@ -727,6 +727,7 @@ func (o upgradeOptions) fromJournal(j *journal) upgradeOptions {
 	o.noBackup = j.NoBackup
 	o.skipVerify = j.SkipVerify
 	o.noRollback = o.noRollback || j.NoRollback
+	o.allowDataStoreChange = o.allowDataStoreChange || j.AllowDataStoreChange
 	o.to = j.To
 	return o
 }
@@ -746,7 +747,7 @@ type resumedChart struct {
 // the upgrade and downgrade rules again. For a chart that the CLI did not
 // verify (--chart), the operator must give the same --chart again, and an
 // archive must have the sha256 of the journal. allowDowngrade is the
-// --allow-downgrade flag of the resume.
+// --allow-downgrade flag of the resume; the journal has that of the first run.
 func resumeChart(ctx context.Context, k *kube, j *journal, src releaseSource, cliVersion, chartFlag string, allowDowngrade bool) (*resumedChart, error) {
 	if err := checkJournalValues(j); err != nil {
 		return nil, err
@@ -775,20 +776,20 @@ func resumeChart(ctx context.Context, k *kube, j *journal, src releaseSource, cl
 	if chartFlag == "" {
 		return nil, fmt.Errorf("%w: the operation uses --chart %s, which the CLI does not verify; resume with --resume --chart %s to confirm it", ErrUnverifiedChart, j.Chart, j.Chart)
 	}
-	if chartFlag != j.Chart || strings.HasPrefix(chartFlag, "-") {
+	if fullPath(chartFlag) != fullPath(j.Chart) || strings.HasPrefix(chartFlag, "-") {
 		return nil, fmt.Errorf("%w: --chart %s is not the chart %s of the operation", ErrUnverifiedChart, chartFlag, j.Chart)
 	}
 	if j.ChartSHA256 == "" {
 		if isRegularFile(chartFlag) {
 			return nil, fmt.Errorf("%w: the journal records no sha256 of chart archive %s", ErrUnverifiedChart, chartFlag)
 		}
-		return &resumedChart{ref: chartFlag, downgrade: allowDowngrade, remove: func() {}}, nil
+		return &resumedChart{ref: chartFlag, downgrade: allowDowngrade || j.AllowDowngrade, remove: func() {}}, nil
 	}
 	path, _, remove, err := privateChart(chartFlag, j.ChartSHA256)
 	if err != nil {
 		return nil, err
 	}
-	return &resumedChart{ref: path, downgrade: allowDowngrade, remove: remove}, nil
+	return &resumedChart{ref: path, downgrade: allowDowngrade || j.AllowDowngrade, remove: remove}, nil
 }
 
 // checkJournalValues refuses a values file that changed since the operation

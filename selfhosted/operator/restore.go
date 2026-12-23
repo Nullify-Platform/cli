@@ -48,6 +48,10 @@ type restoreOptions struct {
 	// missing are the databases that the restore makes, because they do not
 	// exist.
 	missing []missingDatabase
+	// repeatFlags are the flags that a repeat of the restore needs again, and
+	// installedFlags those that it needs when the release exists, which takes
+	// no values files.
+	repeatFlags, installedFlags string
 	// refreshPullSecrets writes a fresh registry login to the image pull
 	// Secrets of the release, whose saved copy has expired.
 	refreshPullSecrets func(context.Context, *kube, *chartValues) error
@@ -266,7 +270,7 @@ func startRestore(ctx context.Context, k *kube, o restoreOptions, keepData bool)
 	if _, err := acquireLease(ctx, k, holder, operationRestore, time.Now(), prior.endedHolder()); err != nil {
 		return "", nil, err
 	}
-	j := &journal{Operation: operationRestore, Holder: holder, BackupDir: firstNonEmpty(backup.dir, backup.stamp), BackupSHA256: backup.sha256, Chart: o.chart.ref,
+	j := &journal{Operation: operationRestore, Holder: holder, BackupDir: firstNonEmpty(backup.dir, backup.stamp), BackupSHA256: backup.sha256, Chart: o.chart.ref, RepeatFlags: o.repeatFlags,
 		State: journalRunning, StartedAt: time.Now().UTC()}
 	if keepData {
 		j.Steps = []journalStep{prior.step(stepRestore)}
@@ -295,7 +299,7 @@ func finishRestore(ctx context.Context, k *kube, j *journal, err error) error {
 			err = errors.Join(err, putBackErr)
 		}
 		return j.fail(ctx, k, time.Now(), err, "the release keeps the maintenance lock, and workloads can be stopped",
-			"fix the cause and run "+j.continueCommand()+" ("+j.repeatFlags()+")"+j.repeatNote(), j.giveUpHint())
+			"fix the cause and run "+j.continueCommand()+" ("+repeatAsks+")"+j.repeatNote(), j.giveUpHint())
 	}
 	return j.complete(ctx, k, time.Now())
 }
@@ -327,7 +331,13 @@ func restoreData(ctx context.Context, k *kube, o restoreOptions, j *journal, ins
 			}
 		}
 	} else {
-		if err := step(stepInstall, func() error { return installForRestore(ctx, k, o, installArgs, values) }); err != nil {
+		if err := step(stepInstall, func() error {
+			err := installForRestore(ctx, k, o, installArgs, values)
+			if made, readErr := k.releaseInstalled(ctx); readErr == nil && made {
+				j.RepeatFlags = o.installedFlags
+			}
+			return err
+		}); err != nil {
 			return err
 		}
 	}

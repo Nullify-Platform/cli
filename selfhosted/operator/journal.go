@@ -78,6 +78,13 @@ type journal struct {
 	// BackupSHA256 is the checksum of the checksums file of the backup that a
 	// rollback or a restore reads. It names the backup wherever its folder is.
 	BackupSHA256 string `json:"backupSHA256,omitempty"`
+	// RepeatFlags are the flags of a restore that its repeat needs again beside
+	// the backup, as commandLine prints them.
+	RepeatFlags string `json:"repeatFlags,omitempty"`
+	// AllowDowngrade and AllowDataStoreChange are the flags of the upgrade that
+	// a resume keeps.
+	AllowDowngrade       bool `json:"allowDowngrade,omitempty"`
+	AllowDataStoreChange bool `json:"allowDataStoreChange,omitempty"`
 	// TargetRevision is the helm revision that a rollback goes back to.
 	TargetRevision int    `json:"targetRevision,omitempty"`
 	Recipient      string `json:"recipient,omitempty"`
@@ -214,7 +221,7 @@ func (j *journal) nextStep(k *kube) string {
 	case j.Operation == operationUpgrade:
 		return "continue it with " + j.resumeCommand("upgrade") + resumeAsks + j.revertHint(k) + j.giveUpHint()
 	case j.Operation == operationRestore || j.Operation == operationRollback:
-		return fmt.Sprintf("run %s (%s; databases that it did not restore yet: it %s)%s", j.continueCommand(), j.repeatFlags(), replacesData, j.giveUpHint())
+		return fmt.Sprintf("run %s (%s; databases that it did not restore yet: it %s)%s", j.continueCommand(), repeatAsks, replacesData, j.giveUpHint())
 	default:
 		return fmt.Sprintf("run nullify selfhosted %s again, or end it with nullify selfhosted maintenance off --apply --force", j.Operation)
 	}
@@ -250,7 +257,7 @@ func (j *journal) resumeCommand(command string) string {
 
 // continueCommand returns the command that continues an upgrade, a rollback or a
 // restore that failed, or the one that starts the workloads. A rollback and a
-// restore print there how to confirm them, see repeatFlags.
+// restore print there how to confirm them, see repeatAsks.
 func (j *journal) continueCommand() string {
 	switch {
 	case j.continues(operationUpgrade):
@@ -258,9 +265,9 @@ func (j *journal) continueCommand() string {
 	case j.continues(operationRollback):
 		return "nullify selfhosted rollback --backup " + shellWord(j.BackupDir)
 	case j.continues(operationRestore) && filepath.IsAbs(j.BackupDir):
-		return "nullify selfhosted restore --from " + shellWord(j.BackupDir)
+		return "nullify selfhosted restore --from " + shellWord(j.BackupDir) + j.RepeatFlags
 	case j.continues(operationRestore):
-		return "nullify selfhosted restore --stamp " + shellWord(j.BackupDir)
+		return "nullify selfhosted restore --stamp " + shellWord(j.BackupDir) + j.RepeatFlags
 	}
 	return startAndUnlock
 }
@@ -268,15 +275,8 @@ func (j *journal) continueCommand() string {
 // resumeAsks tells how to confirm resumeCommand("upgrade").
 const resumeAsks = " (it asks for the release name; without a terminal, add --yes)"
 
-// repeatFlags tells which flags continueCommand needs for a rollback or a
-// restore: the journal does not record all of them.
-func (j *journal) repeatFlags() string {
-	const confirm = "the preview prints how to confirm it"
-	if j.Operation == operationRestore {
-		return "add --chart and --secrets-key if you gave them before; " + confirm
-	}
-	return confirm
-}
+// repeatAsks tells how to confirm the continueCommand of a rollback or a restore.
+const repeatAsks = "the preview prints how to confirm it"
 
 // startAndUnlock is the command that starts the workloads and frees the lock,
 // whoever holds it and whatever the journal says.

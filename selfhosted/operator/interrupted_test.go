@@ -118,12 +118,14 @@ func runCommand(t *testing.T, command string) (string, error) {
 	return strings.ReplaceAll(out+printed, targetOfTests, ""), err
 }
 
-// nextCommand returns the command that maintenance status prints, or "".
-func nextCommand(t *testing.T) string {
+// printedNext returns the first next command of maintenance status with all its
+// flags, or "".
+func printedNext(t *testing.T) string {
 	t.Helper()
 	status, err := runCommand(t, "selfhosted maintenance status")
 	require.NoError(t, err)
-	return nextOf(status)
+	_, next, _ := strings.Cut(status, "next: ")
+	return strings.TrimPrefix(printedCommands.FindString(next), "nullify ")
 }
 
 // nextOf returns the command of the next line of a status, or "". The lines
@@ -427,20 +429,20 @@ func TestAnUnfinishedRunNamesTheWayOut(t *testing.T) {
 
 					_, err = runCommand(t, "selfhosted maintenance on --apply")
 					require.Equal(t, want.next, printedStep.FindString(fmt.Sprint(err)), "%v", err)
-					// Each next command that the status prints is run, until nothing
-					// is open.
-					ways := map[string][]string{
-						endWindow:     {endWindow},
-						startAgain:    {startAgain},
-						restoreAgain:  {args},
-						rollbackAgain: {args},
-						removeLock:    {removeLock, removeLock + confirmed},
+					// Each next command is run as the status prints it, with the
+					// confirmation, until nothing is open.
+					confirmations := map[string][]string{
+						endWindow:     {""},
+						startAgain:    {""},
+						restoreAgain:  {confirmed},
+						rollbackAgain: {confirmed},
+						removeLock:    {"", confirmed},
 					}
-					for last, next := "", nextCommand(t); next != ""; last, next = next, nextCommand(t) {
+					for last, next := "", printedNext(t); next != ""; last, next = next, printedNext(t) {
 						require.NotEqual(t, last, next, "the command does not end the state")
-						for _, command := range ways[next] {
-							printed, err := runCommand(t, command)
-							require.NoError(t, err, "%s: %s", command, printed)
+						for _, confirmation := range confirmations[printedStep.FindString(next)] {
+							printed, err := runCommand(t, next+confirmation)
+							require.NoError(t, err, "%s: %s", next, printed)
 						}
 					}
 					c.requireRuns(t)
@@ -545,7 +547,7 @@ func (c *upgradeCluster) key(t *testing.T) string {
 	t.Helper()
 	workloads, locked := c.state(t)
 	j := c.journal(t)
-	return fmt.Sprint(workloads, locked, string(mustRead(t, filepath.Join(c.dir, "revision"))), j.Operation, j.State, j.Killed, j.LoadStarted, j.RolledBack, stepStates(j))
+	return fmt.Sprint(workloads, locked, string(mustRead(t, filepath.Join(c.dir, "revision"))), string(mustRead(t, filepath.Join(c.dir, "cronjobs"))), j.Operation, j.State, j.Killed, j.LoadStarted, j.RolledBack, stepStates(j))
 }
 
 // TestEachPrintedCommandOfAStoppedUpgradeWorks ends an upgrade after each change
@@ -603,9 +605,12 @@ func TestEachPrintedCommandOfAStoppedUpgradeWorks(t *testing.T) {
 					follow(path + " > " + command)
 				}
 				c.load(t, before)
-				if _, err := runCommand(t, "selfhosted maintenance on --apply"); err == nil {
-					follow(path + " > maintenance on")
+				_, err = runCommand(t, "selfhosted maintenance on --apply")
+				if err != nil {
+					require.Regexp(t, printedCommands, err.Error(), path)
+					return
 				}
+				follow(path + " > maintenance on")
 			}
 			follow(first.name)
 		})

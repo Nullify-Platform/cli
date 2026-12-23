@@ -335,16 +335,19 @@ func (s maintenanceState) judge(ctx context.Context, k *kube) checkResult {
 	return result
 }
 
-// closedEarly reports a run that closed its journal because it changed nothing.
-// It starts the workloads after that, so a kill can leave them stopped.
+// closedEarly reports a run that closed its journal, because nothing is left to
+// continue. It starts the workloads after that, so a kill can leave them stopped.
 func (s maintenanceState) closedEarly() bool {
 	return s.Journal != nil && s.Journal.State == journalAborted && (s.Lease == nil || s.Journal.Holder == s.Lease.Spec.HolderIdentity)
 }
 
-// stoppedByEndedRun returns result, or a failure when the workloads that the
-// run of j stopped did not start again.
+// stoppedByEndedRun returns result, or a failure when the workloads or the
+// CronJobs that the run of j stopped did not start again.
 func stoppedByEndedRun(ctx context.Context, k *kube, j *journal, result checkResult) checkResult {
 	stopped, err := hasStoppedDeployments(ctx, k)
+	if err == nil && !stopped {
+		stopped, err = hasSuspendedCronJobs(ctx, k)
+	}
 	if err != nil {
 		return checkResult{check: maintenanceCheck, status: statusFail, detail: err.Error(), fix: "nullify selfhosted maintenance status when the cluster answers again"}
 	}
@@ -352,7 +355,7 @@ func stoppedByEndedRun(ctx context.Context, k *kube, j *journal, result checkRes
 		return result
 	}
 	return checkResult{check: maintenanceCheck, status: statusFail,
-		detail: fmt.Sprintf("the %s of %s changed nothing and ended before it started the workloads again", j.Operation, j.Holder), fix: startAndUnlock}
+		detail: fmt.Sprintf("the %s of %s ended before it started all workloads and CronJobs again", j.Operation, j.Holder), fix: startAndUnlock}
 }
 
 const maintenanceCheck = "maintenance"

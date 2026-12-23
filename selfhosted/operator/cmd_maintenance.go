@@ -196,6 +196,9 @@ func upgradeCommand(s *settings) *cobra.Command {
 			if err := o.validate(s); err != nil {
 				return err
 			}
+			if err := fullPaths(cmd.Flags(), "chart", "values"); err != nil {
+				return err
+			}
 			k, err := s.kube(cmd)
 			if err != nil {
 				return err

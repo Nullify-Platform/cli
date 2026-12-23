@@ -203,7 +203,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		if resumeErr := resumeWorkloads(cleanup, k, cleanupTimeout(o.timeout)); resumeErr != nil {
 			j.State = journalFailed
 			return j.fail(cleanup, k, time.Now(), errors.Join(err, fmt.Errorf("start the workloads again: %w", resumeErr)),
-				fmt.Sprintf("release %s may be partly stopped and keeps the maintenance lock", k.release), "run "+j.continueCommand()+" ("+j.repeatFlags()+")",
+				fmt.Sprintf("release %s may be partly stopped and keeps the maintenance lock", k.release), "run "+j.continueCommand()+" ("+repeatAsks+")",
 				", or start the workloads with "+startAndUnlock)
 		}
 		j.State = journalAborted
@@ -214,13 +214,13 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 			j.State = journalInterrupted
 		}
 		return j.fail(cleanup, k, time.Now(), err, fmt.Sprintf("the rollback of release %s did not finish: %s. The workloads that this rollback stopped stay stopped and the release keeps the maintenance lock", k.release, strings.Join(j.changes(), ", ")),
-			fmt.Sprintf("fix the cause, then continue the rollback with %s (%s)", j.continueCommand(), j.repeatFlags()), "")
+			fmt.Sprintf("fix the cause, then continue the rollback with %s (%s)", j.continueCommand(), repeatAsks), "")
 	case err != nil:
 		j.State, j.Error = journalFailed, err.Error()
 		if errors.Is(err, ErrInterrupted) {
 			j.State = journalInterrupted
 		}
-		return j.fail(cleanup, k, time.Now(), err, "the release keeps the maintenance lock", "fix the cause and run "+j.continueCommand()+" ("+j.repeatFlags()+")"+j.repeatNote(), "")
+		return j.fail(cleanup, k, time.Now(), err, "the release keeps the maintenance lock", "fix the cause and run "+j.continueCommand()+" ("+repeatAsks+")"+j.repeatNote(), "")
 	}
 	if err := j.complete(cleanup, k, time.Now()); err != nil {
 		return err

@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -72,6 +73,79 @@ func TestResumeCommandConfirmsTheChart(t *testing.T) {
 			require.Contains(t, tt.j.nextStep(testKube()), "continue it with "+tt.want)
 		})
 	}
+}
+
+// TestRepeatFlags checks the flags that a stopped restore prints: those of names,
+// with full paths, and no confirmation.
+func TestRepeatFlags(t *testing.T) {
+	t.Chdir(t.TempDir())
+	folder, err := os.Getwd()
+	require.NoError(t, err)
+	for _, file := range []string{"key.pem", "copy.yaml"} {
+		require.NoError(t, os.WriteFile(file, nil, 0o600))
+	}
+	s := &settings{}
+	cmd := restoreCommand(s)
+	cmd.Flags().StringVar(&s.chart, "chart", "", "")
+	cmd.Flags().StringArrayVarP(&s.values, "values", "f", nil, "")
+	require.NoError(t, cmd.ParseFlags([]string{"--from", "b", "--apply", "--rehearsal", "--force", "--secrets-key", "key.pem", "--chart", "oci://registry.example.com/nullify", "-f", "copy.yaml", "--confirm-release", "x"}))
+
+	require.NoError(t, fullPaths(cmd.Flags(), "chart", "secrets-key", "values"))
+
+	installed := " --chart oci://registry.example.com/nullify --force --rehearsal --secrets-key " + folder + "/key.pem"
+	require.Equal(t, installed, repeatFlags(cmd.Flags(), restoreRepeatFlags...))
+	require.Equal(t, installed+" --values "+folder+"/copy.yaml", repeatFlags(cmd.Flags(), append(restoreRepeatFlags, "values")...))
+}
+
+// TestAStoppedInstallOfARestoreDropsTheValuesFiles checks that the repeat has
+// the values files of a rehearsal only while the release does not exist.
+func TestAStoppedInstallOfARestoreDropsTheValuesFiles(t *testing.T) {
+	const first, installed = " --rehearsal --values /copy.yaml", " --rehearsal"
+	for _, tt := range []struct {
+		name string
+		list string
+		want string
+	}{
+		{name: "helm did not make the release", list: "[]", want: first},
+		{name: "helm made the release and then failed", list: `[{"name":"nullify"}]`, want: installed},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "helm*list*", out: tt.list}, {match: "*", exit: 1, stderr: "error: refused"}})
+			j := &journal{Operation: operationRestore, State: journalFailed, BackupDir: "/backup", RepeatFlags: first}
+			run := func(_ string, step func() error) error { return step() }
+
+			err := restoreData(t.Context(), testKube(), restoreOptions{stamp: "x", repeatFlags: first, installedFlags: installed, timeout: "1s"}, j, false, nil, &chartValues{}, nil, nil, nil, run)
+
+			require.Error(t, err)
+			require.Equal(t, "nullify selfhosted restore --from /backup"+tt.want, j.continueCommand())
+		})
+	}
+}
+
+// TestResumeKeepsTheChoicesOfTheOperator checks the flags that the resume command
+// does not name.
+func TestResumeKeepsTheChoicesOfTheOperator(t *testing.T) {
+	j := journal{Operation: operationUpgrade, State: journalFailed, Chart: "/chart", AllowDowngrade: true, AllowDataStoreChange: true}
+	fakeTools(t, []response{{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, j)}})
+	saved, err := resumableJournal(t.Context(), testKube(), operationUpgrade)
+	require.NoError(t, err)
+
+	chart, err := resumeChart(t.Context(), testKube(), saved, nil, "", "/chart", false)
+	require.NoError(t, err)
+
+	require.True(t, chart.downgrade)
+	require.True(t, upgradeOptions{}.fromJournal(saved).allowDataStoreChange)
+}
+
+// TestResumeRefusesARunThatCanStillRun checks that a resume does not start next
+// to a run that did not record its end, also when the lock of that run is gone.
+func TestResumeRefusesARunThatCanStillRun(t *testing.T) {
+	fakeTools(t, []response{{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, journal{Operation: operationUpgrade, Holder: "me@host/run-1", State: journalRunning})}})
+
+	_, err := resumableJournal(t.Context(), testKube(), operationUpgrade)
+
+	require.ErrorIs(t, err, ErrMaintenanceLocked)
+	require.ErrorContains(t, err, "maintenance unlock --force")
 }
 
 // TestHintsNameTheCluster checks that a printed command cannot act on the
