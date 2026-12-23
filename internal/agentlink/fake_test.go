@@ -31,6 +31,8 @@ type fakeNullify struct {
 	cancelAck   bool
 	requestAck  bool
 	silentHello bool
+	// refusal answers hello with an error of this code.
+	refusal string
 	// revoke answers hello.ok with a revoked error.
 	revoke bool
 
@@ -105,6 +107,10 @@ func (f *fakeNullify) answer(ctx context.Context, ws *websocket.Conn, env agentw
 	switch env.Type {
 	case agentwire.TypeHello:
 		if f.silentHello {
+			return
+		}
+		if f.refusal != "" {
+			f.reply(ctx, ws, agentwire.TypeError, "", agentwire.Error{Code: f.refusal, Message: "refused"})
 			return
 		}
 		h, err := decodeBody[agentwire.Hello](env)

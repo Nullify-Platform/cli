@@ -141,6 +141,7 @@ func (h *LinkHost) Sessions() []agentlink.Session {
 			LastSeq:   last,
 			Requests:  requests,
 			Cancels:   info.OutboundCancels,
+			Pausable:  sess.pausable(),
 			Terminal:  sess.hasTerminal(),
 			Processes: procports.Supported(),
 		})
@@ -378,6 +379,12 @@ func (h *LinkHost) SessionPorts(localID string) ([]int, error) {
 		return nil, nil
 	}
 	return ports, nil
+}
+
+func (s *managedSession) pausable() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return pauseSupported && s.pid > 0
 }
 
 func (s *managedSession) hasTerminal() bool {

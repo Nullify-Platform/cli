@@ -10,8 +10,10 @@
         "status": "running",
         "capabilities": [
           "cdp",
+          "pause",
           "port",
-          "pty"
+          "pty",
+          "takeover"
         ]
       }
     ]

@@ -80,7 +80,7 @@ func (e Envelope) validateHeader() error {
 		return invalid("action %q is not %q", e.Action, ActionAgent)
 	}
 	if e.V != Version {
-		return invalid("version %d is not %d", e.V, Version)
+		return fmt.Errorf("%w: version %d is not %d", ErrUnsupportedVersion, e.V, Version)
 	}
 	if _, ok := newBody[e.Type]; !ok {
 		return fmt.Errorf("%w: %q", ErrUnknownType, e.Type)

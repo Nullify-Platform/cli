@@ -1,6 +1,7 @@
 package agentlink
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -213,9 +214,13 @@ func (l *Link) Run(ctx context.Context) error {
 			l.setPhase(PhaseExpired, err)
 			l.logf("agent link stopped: %v", err)
 			return ErrExpired
-		case errors.Is(err, ErrUnsupported) || errors.Is(err, errNoHelloOK):
-			l.setPhase(PhaseUnsupported, ErrUnsupported)
-			l.logf("agent link: %v; local sessions keep running, next check in %s", ErrUnsupported, l.opts.UnsupportedRetry)
+		case errors.Is(err, ErrUnsupported) || errors.Is(err, errNoHelloOK) || errors.Is(err, ErrUnsupportedVersion):
+			reason := ErrUnsupported
+			if errors.Is(err, ErrUnsupportedVersion) {
+				reason = ErrUnsupportedVersion
+			}
+			l.setPhase(PhaseUnsupported, reason)
+			l.logf("agent link: %v; local sessions keep running, next check in %s", reason, l.opts.UnsupportedRetry)
 			if !sleep(ctx, l.opts.UnsupportedRetry) {
 				l.setPhase(PhaseStopped, nil)
 				return nil
@@ -329,7 +334,7 @@ type conn struct {
 	sentRequests  map[string]bool
 	sentCancels   map[string]bool
 	remoteToLocal map[string]string
-	// reported holds the live streams of the last heartbeat (capabilitiesOf).
+	// reported holds the capabilities of the last heartbeat (capabilitiesOf).
 	reported map[string]string
 	streams  *streamMux
 	acked    chan struct{}
@@ -571,7 +576,7 @@ func (c *conn) subscribe(ctx context.Context) error {
 	return c.send(ctx, raw)
 }
 
-// heartbeat reports the status and the live streams of each session.
+// heartbeat reports the status and the capabilities of each session.
 func (c *conn) heartbeat(ctx context.Context) error {
 	return c.sendHeartbeat(ctx, c.liveSessions())
 }
@@ -584,7 +589,7 @@ func (c *conn) sendHeartbeat(ctx context.Context, live []agentwire.HeartbeatSess
 	return nil
 }
 
-// reportCapabilities sends a heartbeat at once when the live streams of a
+// reportCapabilities sends a heartbeat at once when the capabilities of a
 // session are not those of the last heartbeat, so a person does not wait a
 // heartbeat interval for the terminal of a new session.
 func (c *conn) reportCapabilities(ctx context.Context) error {
@@ -605,7 +610,7 @@ func (c *conn) liveSessions() []agentwire.HeartbeatSession {
 	return live
 }
 
-// capabilitiesOf maps each session that offers a live stream to its list.
+// capabilitiesOf maps each session that offers something to its list.
 func capabilitiesOf(sessions []agentwire.HeartbeatSession) map[string]string {
 	out := map[string]string{}
 	for _, s := range sessions {
@@ -616,11 +621,18 @@ func capabilitiesOf(sessions []agentwire.HeartbeatSession) map[string]string {
 	return out
 }
 
-// capabilities returns the kinds of streams that a person can open on s now.
-// A host that sends metadata only refuses every stream.
+// capabilities returns what the host offers for s now: the optional commands
+// and the streams. A host that sends metadata only refuses every stream.
 func (c *conn) capabilities(s Session) []string {
 	out := []string{}
-	if c.metadataOnly() || agentwire.IsTerminalStatus(s.Status) {
+	if agentwire.IsTerminalStatus(s.Status) {
+		return out
+	}
+	if s.Pausable {
+		out = append(out, agentwire.CommandPause)
+	}
+	out = append(out, agentwire.CommandTakeover)
+	if c.metadataOnly() {
 		return out
 	}
 	if s.Terminal {
@@ -942,6 +954,8 @@ func (c *conn) reply(raw []byte) error {
 		switch e.Code {
 		case agentwire.ErrorCodeRevoked:
 			return fmt.Errorf("%w: %s", ErrRevoked, e.Message)
+		case agentwire.ErrorCodeUnsupportedVersion:
+			return fmt.Errorf("%w: %s", ErrUnsupportedVersion, e.Message)
 		case agentwire.ErrorCodeUnauthorized:
 			return fmt.Errorf("nullify refused this host: %s", e.Message)
 		case agentwire.ErrorCodeRateLimited:
@@ -1028,33 +1042,33 @@ func (c *conn) handlePush(ctx context.Context, p pushFrame) {
 	case agentwire.TypeCommand:
 		cmd, err := decodeBody[agentwire.Command](env)
 		if err != nil {
-			c.l.logf("agent link: drop command: %v", err)
+			c.refuse(ctx, env, err)
 			return
 		}
 		c.command(ctx, cmd)
 	case agentwire.TypeAnswer:
 		a, err := decodeBody[agentwire.Answer](env)
 		if err != nil {
-			c.l.logf("agent link: drop answer: %v", err)
+			c.refuse(ctx, env, err)
 			return
 		}
 		c.answer(ctx, a)
 	case agentwire.TypeSessionStart:
 		s, err := decodeBody[agentwire.SessionStart](env)
 		if err != nil {
-			c.refuseStart(ctx, env.Body, err)
+			c.refuse(ctx, env, err)
 			return
 		}
 		c.start(ctx, s)
 	case agentwire.TypeStreamOpen:
 		o, err := decodeBody[agentwire.StreamOpen](env)
 		if err != nil {
-			c.l.logf("agent link: drop stream open: %v", err)
+			c.refuse(ctx, env, err)
 			return
 		}
 		c.streams.open(ctx, o)
 	default:
-		c.l.logf("agent link: ignore host topic frame %q", env.Type)
+		c.refuse(ctx, env, fmt.Errorf("%w: %q", agentwire.ErrUnknownType, env.Type))
 	}
 }
 
@@ -1145,22 +1159,38 @@ func (c *conn) start(ctx context.Context, s agentwire.SessionStart) {
 	c.l.Wake()
 }
 
-// refuseStart acks a session.start that is not valid with the error code
-// invalid and the reason, so Nullify marks the session failed. A start with
-// no session id cannot be acked and is only logged.
-func (c *conn) refuseStart(ctx context.Context, body json.RawMessage, cause error) {
-	var s agentwire.SessionStart
-	_ = json.Unmarshal(body, &s)
-	if s.SessionID == "" {
-		c.l.logf("agent link: drop session start with no session id: %v", cause)
+// refuse acks a message of the host topic that this CLI cannot decode, so
+// Nullify tells the person instead of waiting: with the error code
+// unsupported for a type or a value that a newer Nullify sent, and invalid
+// for a message that breaks the protocol. An answer has no controlId, so its
+// ack names the action item. A message with no session id or nothing to name
+// in the ack is only logged.
+func (c *conn) refuse(ctx context.Context, env agentwire.Envelope, cause error) {
+	var ref struct {
+		SessionID    string `json:"sessionId"`
+		ControlID    string `json:"controlId"`
+		ActionItemID string `json:"actionItemId"`
+	}
+	_ = json.Unmarshal(env.Body, &ref)
+	controlID := cmp.Or(ref.ControlID, ref.ActionItemID)
+	if env.Type == agentwire.TypeSessionStart {
+		controlID = cmp.Or(ref.ControlID, ref.SessionID)
+	}
+	if ref.SessionID == "" || controlID == "" {
+		c.l.logf("agent link: drop %s: %v", env.Type, cause)
 		return
 	}
-	if !c.reserve(ctx, s.AckID()) {
+	if !c.reserve(ctx, controlID) {
 		return
+	}
+
+	code := agentwire.ErrorCodeInvalid
+	if errors.Is(cause, agentwire.ErrUnsupported) {
+		code = agentwire.ErrorCodeUnsupported
 	}
 	reason := strings.TrimPrefix(cause.Error(), agentwire.ErrInvalidMessage.Error()+": ")
-	ack := agentwire.CommandAck{ControlID: s.AckID(), SessionID: s.SessionID, Error: agentwire.ErrorCodeInvalid, Reason: truncateReason(reason)}
-	c.l.logf("agent link: refuse session start %s: %s", s.SessionID, reason)
+	c.l.logf("agent link: refuse %s %s of session %s: %s", env.Type, controlID, ref.SessionID, reason)
+	ack := agentwire.CommandAck{ControlID: controlID, SessionID: ref.SessionID, Error: code, Reason: truncateReason(reason)}
 	c.l.remember(ack)
 	c.sendAck(ctx, ack)
 }

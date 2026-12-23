@@ -115,14 +115,20 @@ func TestDecodeEnvelopeRefusesBrokenMessages(t *testing.T) {
 		wantErr error
 	}{
 		{name: "wrong action", raw: `{"action":"subscribe","v":1,"type":"heartbeat","id":"` + id + `","body":{"sessions":[]}}`, wantErr: ErrInvalidMessage},
-		{name: "wrong version", raw: `{"action":"agent","v":2,"type":"heartbeat","id":"` + id + `","body":{"sessions":[]}}`, wantErr: ErrInvalidMessage},
+		{name: "wrong version", raw: `{"action":"agent","v":2,"type":"heartbeat","id":"` + id + `","body":{"sessions":[]}}`, wantErr: ErrUnsupportedVersion},
 		{name: "unknown type", raw: `{"action":"agent","v":1,"type":"telemetry","id":"` + id + `","body":{}}`, wantErr: ErrUnknownType},
 		{name: "id is not a ULID", raw: `{"action":"agent","v":1,"type":"heartbeat","id":"msg-1","body":{"sessions":[]}}`, wantErr: ErrInvalidMessage},
 		{name: "events without a session", raw: `{"action":"agent","v":1,"type":"events","id":"` + id + `","body":{"epoch":"e","fromSeq":1,"items":[{"seq":1,"ts":"2026-12-20T03:10:00Z","type":"status","payload":{}}]}}`, wantErr: ErrInvalidMessage},
 		{name: "events with a gap", raw: `{"action":"agent","v":1,"type":"events","id":"` + id + `","sessionId":"s","body":{"epoch":"e","fromSeq":1,"items":[{"seq":2,"ts":"2026-12-20T03:10:00Z","type":"status","payload":{}}]}}`, wantErr: ErrInvalidMessage},
-		{name: "events with an unknown item type", raw: `{"action":"agent","v":1,"type":"events","id":"` + id + `","sessionId":"s","body":{"epoch":"e","fromSeq":1,"items":[{"seq":1,"ts":"2026-12-20T03:10:00Z","type":"log","payload":{}}]}}`, wantErr: ErrInvalidMessage},
+		{name: "an event type of a newer host", raw: `{"action":"agent","v":1,"type":"events","id":"` + id + `","sessionId":"s","body":{"epoch":"e","fromSeq":1,"items":[{"seq":1,"ts":"2026-12-20T03:10:00Z","type":"log.line","payload":{}}]}}`, wantErr: nil},
+		{name: "an event type with other characters", raw: `{"action":"agent","v":1,"type":"events","id":"` + id + `","sessionId":"s","body":{"epoch":"e","fromSeq":1,"items":[{"seq":1,"ts":"2026-12-20T03:10:00Z","type":"Log line","payload":{}}]}}`, wantErr: ErrInvalidMessage},
+		{name: "an event type that is too long", raw: `{"action":"agent","v":1,"type":"events","id":"` + id + `","sessionId":"s","body":{"epoch":"e","fromSeq":1,"items":[{"seq":1,"ts":"2026-12-20T03:10:00Z","type":"` + strings.Repeat("a", 65) + `","payload":{}}]}}`, wantErr: ErrInvalidMessage},
+		{name: "option without a kind", raw: `{"action":"agent","v":1,"type":"request","id":"` + id + `","sessionId":"s","body":{"requestId":"r","kind":"question","title":"t","question":"q","answerType":"single_choice","options":[{"id":"a","label":"A"}]}}`, wantErr: ErrUnsupported},
+		{name: "option of an unknown kind", raw: `{"action":"agent","v":1,"type":"request","id":"` + id + `","sessionId":"s","body":{"requestId":"r","kind":"question","title":"t","question":"q","answerType":"single_choice","options":[{"id":"a","label":"A","kind":"defer"}]}}`, wantErr: ErrUnsupported},
+		{name: "option that is a choice", raw: `{"action":"agent","v":1,"type":"request","id":"` + id + `","sessionId":"s","body":{"requestId":"r","kind":"question","title":"t","question":"q","answerType":"single_choice","options":[{"id":"a","label":"A","kind":"choice"}]}}`, wantErr: nil},
+		{name: "a command of a newer Nullify", raw: `{"action":"agent","v":1,"type":"command","id":"` + id + `","body":{"sessionId":"s","controlId":"c","kind":"rewind","actor":{"userId":"u"},"issuedAt":"2026-12-20T03:10:00Z"}}`, wantErr: ErrUnsupported},
 		{name: "empty events batch", raw: `{"action":"agent","v":1,"type":"events","id":"` + id + `","sessionId":"s","body":{"epoch":"e","fromSeq":1,"items":[]}}`, wantErr: ErrInvalidMessage},
-		{name: "hello with another protocol", raw: `{"action":"agent","v":1,"type":"hello","id":"` + id + `","body":{"protocol":"acp/1","host":{"hostname":"h","platform":"p","cliVersion":"1"},"sessions":[]}}`, wantErr: ErrInvalidMessage},
+		{name: "hello with another protocol", raw: `{"action":"agent","v":1,"type":"hello","id":"` + id + `","body":{"protocol":"acp/1","host":{"hostname":"h","platform":"p","cliVersion":"1"},"sessions":[]}}`, wantErr: ErrUnsupportedVersion},
 		{name: "choice request without options", raw: `{"action":"agent","v":1,"type":"request","id":"` + id + `","sessionId":"s","body":{"requestId":"r","kind":"question","title":"t","question":"q","answerType":"single_choice"}}`, wantErr: ErrInvalidMessage},
 		{name: "request owned by a user and a team", raw: `{"action":"agent","v":1,"type":"request","id":"` + id + `","sessionId":"s","body":{"requestId":"r","kind":"question","title":"t","question":"q","answerType":"free_text","owner":{"userId":"u","teamId":"t"}}}`, wantErr: ErrInvalidMessage},
 		{name: "failed ack without an error", raw: `{"action":"agent","v":1,"type":"command.ack","id":"` + id + `","body":{"controlId":"c","sessionId":"s","ok":false}}`, wantErr: ErrInvalidMessage},
@@ -305,11 +311,11 @@ func TestKnownCapabilities(t *testing.T) {
 		listed []string
 		want   []string
 	}{
-		{name: "a session with every stream", listed: []string{"pty", "port", "cdp"}, want: []string{"cdp", "port", "pty"}},
+		{name: "a session with everything", listed: []string{"takeover", "pty", "port", "pause", "cdp"}, want: []string{"cdp", "pause", "port", "pty", "takeover"}},
 		{name: "a session with no terminal", listed: []string{"port", "cdp"}, want: []string{"cdp", "port"}},
 		{name: "a host that lists nothing", listed: nil, want: []string{}},
-		{name: "a kind of a later version", listed: []string{"pty", "vnc"}, want: []string{"pty"}},
-		{name: "a kind named twice", listed: []string{"pty", "pty"}, want: []string{"pty"}},
+		{name: "a capability of a later version", listed: []string{"pty", "vnc"}, want: []string{"pty"}},
+		{name: "a capability named twice", listed: []string{"pty", "pty"}, want: []string{"pty"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -21,6 +21,9 @@ type Session struct {
 	LastSeq  int64
 	Requests []agentwire.Request
 	Cancels  []agentwire.RequestCancel
+	// Pausable is set while the session runs as a process that this
+	// platform can stop and continue.
+	Pausable bool
 	// Terminal is set while the session runs in a terminal that OpenPTY can
 	// stream.
 	Terminal bool

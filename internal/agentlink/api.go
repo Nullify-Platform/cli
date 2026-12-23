@@ -18,6 +18,9 @@ import (
 var (
 	// ErrUnsupported means the Nullify instance has no agent link yet.
 	ErrUnsupported = errors.New("this Nullify instance does not support agent link yet")
+	// ErrUnsupportedVersion means the Nullify instance does not speak the
+	// protocol version of this CLI.
+	ErrUnsupportedVersion = errors.New("this Nullify instance does not speak the agent link version of this CLI; update the nullify CLI on this machine")
 	// ErrRevoked means Nullify refused the host token: the host was revoked
 	// or its token is no longer valid.
 	ErrRevoked = errors.New("the Nullify instance refused this machine's agent host token: the host was revoked or the token expired. Run 'nullify agent enroll' to link it again")

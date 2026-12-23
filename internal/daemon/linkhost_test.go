@@ -194,7 +194,7 @@ func TestLinkHostClosesRequestsByWhoAnswered(t *testing.T) {
 			var mu sync.Mutex
 			answers := []agentlink.AnswerValue{}
 			srv.raiseRequest(sess, agentwire.Request{RequestID: "r1", Kind: agentwire.RequestPermission, Title: "Bash", Question: "Run make test?", AnswerType: agentwire.AnswerSingleChoice,
-				Options: []agentwire.RequestOption{{ID: agentlink.OptionAllowOnce, Label: "Allow"}, {ID: agentlink.OptionRejectOnce, Label: "Deny"}}},
+				Options: []agentwire.RequestOption{agentlink.PermissionOption(agentlink.OptionAllowOnce, "Allow"), agentlink.PermissionOption(agentlink.OptionRejectOnce, "Deny")}},
 				func(_ context.Context, v agentlink.AnswerValue) error {
 					mu.Lock()
 					defer mu.Unlock()
@@ -250,7 +250,7 @@ func TestAnswersRefuseAnAllowThatTheRequestDoesNotOffer(t *testing.T) {
 			var mu sync.Mutex
 			answers := []agentlink.AnswerValue{}
 			srv.raiseRequest(sess, agentwire.Request{RequestID: "r1", Kind: agentwire.RequestPermission, Title: "Write", Question: "The change is too large to show here.", AnswerType: agentwire.AnswerApproveDeny,
-				Options: denyOnly([]agentwire.RequestOption{{ID: agentlink.OptionAllowOnce, Label: "Allow"}, {ID: agentlink.OptionRejectOnce, Label: "Deny"}})},
+				Options: denyOnly([]agentwire.RequestOption{agentlink.PermissionOption(agentlink.OptionAllowOnce, "Allow"), agentlink.PermissionOption(agentlink.OptionRejectOnce, "Deny")})},
 				func(_ context.Context, v agentlink.AnswerValue) error {
 					mu.Lock()
 					defer mu.Unlock()
@@ -412,14 +412,15 @@ func TestLinkHostKeepsSessionsThatAreNotAgentsLocal(t *testing.T) {
 	}
 }
 
-func TestLinkHostReportsATerminalOnlyForASessionThatHasOne(t *testing.T) {
+func TestLinkHostReportsWhatTheBackendOffers(t *testing.T) {
 	tests := []struct {
 		name         string
 		agent        string
 		wantTerminal bool
+		wantPausable bool
 		wantPTYErr   error
 	}{
-		{name: "claude-code runs in a terminal", agent: "claude-code", wantTerminal: true},
+		{name: "claude-code runs in a terminal", agent: "claude-code", wantTerminal: true, wantPausable: true},
 		{name: "cursor-agent runs in print mode", agent: "cursor-agent", wantTerminal: false, wantPTYErr: ErrInvalidAction},
 	}
 	for _, tc := range tests {
@@ -434,6 +435,7 @@ func TestLinkHostReportsATerminalOnlyForASessionThatHasOne(t *testing.T) {
 
 			require.Len(t, listed, 1)
 			require.Equal(t, tc.wantTerminal, listed[0].Terminal)
+			require.Equal(t, tc.wantPausable, listed[0].Pausable)
 			require.ErrorIs(t, ptyErr, tc.wantPTYErr)
 		})
 	}
@@ -528,7 +530,7 @@ func TestAnswerRequestDeliversOnlyTheFirstOfAnswersAtOnce(t *testing.T) {
 			sess := startWaitingSession(t, srv, "work-1")
 			var delivered atomic.Int32
 			srv.raiseRequest(sess, agentwire.Request{RequestID: "r1", Kind: agentwire.RequestPermission, Title: "Bash", Question: "Run make test?", AnswerType: agentwire.AnswerApproveDeny,
-				Options: []agentwire.RequestOption{{ID: agentlink.OptionAllowOnce, Label: "Allow"}, {ID: agentlink.OptionRejectOnce, Label: "Deny"}}},
+				Options: []agentwire.RequestOption{agentlink.PermissionOption(agentlink.OptionAllowOnce, "Allow"), agentlink.PermissionOption(agentlink.OptionRejectOnce, "Deny")}},
 				func(context.Context, agentlink.AnswerValue) error {
 					delivered.Add(1)
 					time.Sleep(50 * time.Millisecond)

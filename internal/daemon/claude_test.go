@@ -361,6 +361,7 @@ func TestClaudeApprovalCarriesTheInputOfItsOwnCall(t *testing.T) {
 			defer rep.mu.Unlock()
 			require.Len(t, rep.requests, 1)
 			req := rep.requests[0]
+			require.ErrorIs(t, req.Validate(), nil)
 			var call claudeApprovalCall
 			require.ErrorIs(t, json.Unmarshal(req.ToolCall, &call), nil)
 			var options []string

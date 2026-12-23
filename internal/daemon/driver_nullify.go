@@ -260,8 +260,8 @@ func (d *nullifyDriver) pendingAction(fr chat.PendingActionFrame) {
 		question = strings.TrimSpace(question + " (severity: " + fr.Severity + ")")
 	}
 	options := []agentwire.RequestOption{
-		{ID: agentlink.OptionAllowOnce, Label: "Approve"},
-		{ID: agentlink.OptionRejectOnce, Label: "Deny"},
+		agentlink.PermissionOption(agentlink.OptionAllowOnce, "Approve"),
+		agentlink.PermissionOption(agentlink.OptionRejectOnce, "Deny"),
 	}
 	if partial, _ := fr.Params["partial"].(bool); partial {
 		options = denyOnly(options)

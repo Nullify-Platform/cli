@@ -133,7 +133,7 @@ func (Hello) MessageType() string { return TypeHello }
 // Validate checks the protocol, the host and each session cursor.
 func (h Hello) Validate() error {
 	if h.Protocol != Protocol {
-		return invalid("protocol %q is not %q", h.Protocol, Protocol)
+		return fmt.Errorf("%w: protocol %q is not %q", ErrUnsupportedVersion, h.Protocol, Protocol)
 	}
 	if err := requireField("host.hostname", h.Host.Hostname); err != nil {
 		return err
@@ -225,8 +225,8 @@ func (e Events) Validate() error {
 		if item.Seq != e.FromSeq+int64(i) {
 			return invalid("item %d has seq %d, want %d", i, item.Seq, e.FromSeq+int64(i))
 		}
-		if err := requireOneOf("item type", item.Type, EventTypes); err != nil {
-			return err
+		if !validEventType(item.Type) {
+			return invalid("item %d type %q is not 1 to %d lower case letters and dots", i, item.Type, maxEventTypeBytes)
 		}
 		if !json.Valid(item.Payload) {
 			return invalid("item %d payload is not JSON", i)
@@ -243,10 +243,13 @@ func (e Events) Last() Cursor {
 	return Cursor{Epoch: e.Epoch, Seq: e.FromSeq + int64(len(e.Items)) - 1}
 }
 
-// RequestOption is one answer a person can choose.
+// RequestOption is one answer a person can choose. Kind is what the choice
+// means (OptionKinds): a client never reads the meaning from the id or the
+// label.
 type RequestOption struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
+	Kind  string `json:"kind"`
 }
 
 // RequestOwner names the user or the team that must answer a request.
@@ -293,6 +296,9 @@ func (r Request) Validate() error {
 	for _, o := range r.Options {
 		if o.ID == "" || o.Label == "" {
 			return invalid("each option needs an id and a label")
+		}
+		if err := requireOneOf("option kind", o.Kind, OptionKinds); err != nil {
+			return err
 		}
 	}
 	if len(r.ToolCall) > 0 && !json.Valid(r.ToolCall) {
@@ -372,28 +378,15 @@ func (a RequestCancelAck) Validate() error {
 	return requireField("requestId", a.RequestID)
 }
 
-// HeartbeatSession is the status of one session in a heartbeat, and the kinds
-// of live streams that the host can open for it now (see StreamKinds). Only
-// the host knows them: a backend with no terminal has no pty stream. A session
-// with no Capabilities has no live streams. A host sends a heartbeat at once
-// when the list of a session changes.
+// HeartbeatSession is the status of one session in a heartbeat, and what the
+// host offers for it now (see Capabilities). Only the host knows it: a
+// backend with no terminal has no pty stream. Nullify assumes nothing for a
+// session with no Capabilities. A host sends a heartbeat at once when the
+// list of a session changes.
 type HeartbeatSession struct {
 	SessionID    string   `json:"sessionId"`
 	Status       string   `json:"status"`
 	Capabilities []string `json:"capabilities"`
-}
-
-// KnownCapabilities returns the stream kinds in listed that this version can
-// carry, sorted and each once.
-func KnownCapabilities(listed []string) []string {
-	known := make([]string, 0, len(StreamKinds))
-	for _, kind := range StreamKinds {
-		if slices.Contains(listed, kind) {
-			known = append(known, kind)
-		}
-	}
-	slices.Sort(known)
-	return known
 }
 
 // Heartbeat keeps the connection open and reports the host's live sessions.

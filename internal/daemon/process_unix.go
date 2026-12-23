@@ -15,6 +15,8 @@ func configureProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
+const pauseSupported = true
+
 func pauseProcessGroup(pid int) error {
 	if pid <= 1 {
 		return ErrInvalidAction

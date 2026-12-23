@@ -213,10 +213,10 @@ func claudePermissionRequest(p claudePermission, input json.RawMessage) agentwir
 		question = "Allow " + p.ToolName + "?"
 	}
 	options := []agentwire.RequestOption{
-		{ID: agentlink.OptionAllowOnce, Label: "Allow once"},
-		{ID: agentlink.OptionAllowAlways, Label: "Always allow"},
-		{ID: agentlink.OptionRejectOnce, Label: "Deny"},
-		{ID: agentlink.OptionRejectAlways, Label: "Always deny"},
+		agentlink.PermissionOption(agentlink.OptionAllowOnce, "Allow once"),
+		agentlink.PermissionOption(agentlink.OptionAllowAlways, "Always allow"),
+		agentlink.PermissionOption(agentlink.OptionRejectOnce, "Deny"),
+		agentlink.PermissionOption(agentlink.OptionRejectAlways, "Always deny"),
 	}
 	call := claudeApprovalCall{claudePermission: p, ToolInput: input}
 	switch {
