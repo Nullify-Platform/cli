@@ -219,6 +219,14 @@ func (s *settings) run(cmd *cobra.Command, args []string, run func(*cobra.Comman
 				return err
 			}
 		}
+		restore, err := s.copyPipes(cmd)
+		defer restore()
+		if err != nil {
+			return err
+		}
+		if err := refuseMaskedInput(s.values, setFlag(cmd)); err != nil {
+			return err
+		}
 		return run(cmd, args)
 	}
 	if s.g.output != OutputJSON {

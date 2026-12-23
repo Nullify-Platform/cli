@@ -15,7 +15,7 @@ on:
     branches:
       - main
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 run-name: Release by @${{ github.actor }} ${{ github.sha }}
 permissions:
@@ -491,6 +491,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
+      actions: read
       contents: write
       pull-requests: read
       id-token: write

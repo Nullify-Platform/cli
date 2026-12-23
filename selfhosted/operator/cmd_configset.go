@@ -24,8 +24,13 @@ type ConfigShow struct {
 	Key    string `json:"key,omitempty"`
 	// Value is the setting of Key. Values are all the settings, without a
 	// key.
-	Value  any            `json:"value,omitempty"`
-	Values map[string]any `json:"values,omitempty"`
+	Value any `json:"value,omitempty"`
+	// Masked are the keys whose credential the output does not have. Values
+	// with a masked key are not a values file.
+	Masked []string `json:"masked,omitempty"`
+	// MaskInRelease are the keys whose value in the release is itself the mask.
+	MaskInRelease []string       `json:"maskInRelease,omitempty"`
+	Values        map[string]any `json:"values,omitempty"`
 }
 
 // ConfigChange is the data of config set and config unset.
@@ -45,7 +50,8 @@ func configShowCommand(s *settings) *cobra.Command {
 		Short: "Print the settings of the release from the cluster (no local values file needed)",
 		Long: "show prints the values that you set on the release: those that setup keeps in the Secret <release>-setup,\n" +
 			"else those of the release. A key such as ingress.className prints only that setting. --all adds the\n" +
-			"defaults of the chart. Credentials in the values are masked; --reveal prints them.",
+			"defaults of the chart. Credentials in the values are masked; --reveal prints them. Masked output is not a\n" +
+			"values file: a command with -f refuses it.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			k, err := s.kube(cmd)
@@ -62,6 +68,8 @@ func configShowCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			show.MaskInRelease = maskedKeys("", show.Values)
+			noteMaskInRelease(k, show.MaskInRelease)
 			if !reveal {
 				show.Values = maskValues(show.Values)
 			}
@@ -73,6 +81,12 @@ func configShowCommand(s *settings) *cobra.Command {
 					return fmt.Errorf("%w: %s is not set (nullify selfhosted config show --all lists the defaults of the chart too)", ErrInvalidOption, args[0])
 				}
 				selected, show.Value, show.Values = value, value, nil
+			}
+			if !reveal {
+				show.Masked = slices.DeleteFunc(maskedKeys(show.Key, selected), func(key string) bool { return slices.Contains(show.MaskInRelease, key) })
+			}
+			if len(show.Masked) > 0 {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: %d masked: %s. This output is not a values file: for one, use --reveal and keep the file private\n", len(show.Masked), strings.Join(show.Masked, ", "))
 			}
 			return emit(cmd, show, func(w io.Writer) error {
 				raw, err := yaml.Marshal(selected)
@@ -502,6 +516,9 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		return err
 	}
 	change(next)
+	if err := refuseMaskedKeys("the new configuration", maskedKeys("", next)); err != nil {
+		return err
+	}
 	if !unset {
 		_, computed, err := installedValues(ctx, k)
 		if err != nil {

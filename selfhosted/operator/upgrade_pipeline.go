@@ -535,6 +535,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	if o.allowRemovedValues && !o.noteless {
 		noteDroppedValues(ctx, k, o.release)
 	}
+	noteMaskInRelease(k, maskedKeys("", values.config))
 	noteUnscheduledPods(ctx, k, values)
 	if err := refuseDowngrade(ctx, k, values.chartVersion, o.release.allowDowngrade); err != nil {
 		return err
@@ -865,6 +866,14 @@ func resumableJournal(ctx context.Context, k *kube, operation string) (*journal,
 			ErrMaintenanceLocked, j.Operation, k.release, j.Holder)
 	case !j.resumable():
 		return nil, fmt.Errorf("%w: the %s of release %s is %s", ErrNoJournal, j.Operation, k.release, j.State)
+	}
+	if err := refuseMaskedInput(j.Values, j.Set); err != nil && !j.finished(stepUpgrade) {
+		wayOut := strings.TrimPrefix(j.giveUpHint()+j.revertHint(k), ", or ")
+		if !helmStarted(ctx, k, j) {
+			wayOut = "end it with " + startAndUnlock
+		}
+		return nil, fmt.Errorf("%w. Do not continue the unfinished %s: %s. Then run it again with the real values",
+			err, j.Operation, firstNonEmpty(wayOut, "see nullify selfhosted maintenance status"))
 	}
 	return j, nil
 }

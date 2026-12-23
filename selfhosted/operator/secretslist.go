@@ -78,7 +78,13 @@ func listSecrets(ctx context.Context, k *kube) ([]SecretUse, error) {
 		return nil, err
 	}
 	users := map[string]map[string]*secretUsers{k.namespace: {}}
+	var wrappingSecrets []string
 	for _, revision := range revisions {
+		values, _, err := revisionValues(ctx, k, "--revision", strconv.Itoa(revision))
+		if err != nil {
+			return nil, err
+		}
+		wrappingSecrets = append(wrappingSecrets, values.Advanced.Keys.ExistingSecret)
 		for _, part := range []string{"manifest", "hooks"} {
 			manifest, err := k.helm(ctx, "get", part, k.release, "--revision", strconv.Itoa(revision))
 			if err != nil {
@@ -90,10 +96,6 @@ func listSecrets(ctx context.Context, k *kube) ([]SecretUse, error) {
 		}
 	}
 
-	values, _, err := installedValues(ctx, k)
-	if err != nil {
-		return nil, err
-	}
 	secrets := []SecretUse{}
 	for _, namespace := range sortedKeys(users) {
 		in := *k
@@ -105,16 +107,16 @@ func listSecrets(ctx context.Context, k *kube) ([]SecretUse, error) {
 		secrets = append(secrets, found...)
 	}
 	for i := range secrets {
-		secrets[i].EncryptionKeys = secrets[i].encryptionKeys(values.Advanced.Keys.ExistingSecret)
+		secrets[i].EncryptionKeys = secrets[i].encryptionKeys(wrappingSecrets)
 	}
 	return secrets, nil
 }
 
-// encryptionKeys returns the keys that encrypt stored data. The Secret of
-// advanced.keys.existingSecret holds only wrapping keys, with names of the
-// operator.
-func (s SecretUse) encryptionKeys(wrappingKeys string) []string {
-	if s.Name == wrappingKeys {
+// encryptionKeys returns the keys that encrypt stored data. The wrappingSecrets,
+// which advanced.keys.existingSecret names, hold only wrapping keys, with names
+// of the operator.
+func (s SecretUse) encryptionKeys(wrappingSecrets []string) []string {
+	if slices.Contains(wrappingSecrets, s.Name) {
 		return s.Keys
 	}
 	var keys []string

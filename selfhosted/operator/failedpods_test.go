@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -27,6 +28,10 @@ func TestAFailedRolloutKeepsItsPods(t *testing.T) {
 	}{
 		{name: "a Pod that crashes", pods: response{out: podsJSON(crashingGatewayPod, otherPod)}, want: []PodProblem{crash},
 			wantText: "Pod nullify-ai-gateway-6c9f-x2x4z: gateway: CrashLoopBackOff; gateway: the run ended with exit code 1 Error", wantLog: "    | model has no price\n"},
+		{name: "a Pod that started again and has no log yet", pods: response{out: podsJSON(strings.Replace(crashingGatewayPod, `"waiting":{"reason":"CrashLoopBackOff"}`, `"running":{}`, 1))},
+			want: []PodProblem{{Namespace: "nullify", Pod: "nullify-ai-gateway-6c9f-x2x4z", Component: "ai-gateway",
+				Reasons: []string{"gateway: the run ended with exit code 1 Error"}, Log: crash.Log}},
+			wantText: "the run ended with exit code 1 Error", wantLog: "    | model has no price\n"},
 		{name: "an image address with a password", pods: response{out: podsJSON(blockedPod)},
 			want:     []PodProblem{{Namespace: "nullify", Pod: "nullify-ai-gateway-6c9f-a", Reasons: []string{redact.Text("gateway: ErrImagePull GET https://user:pw-in-url@registry.corp.example/v2")}}},
 			wantText: "Pod nullify-ai-gateway-6c9f-a: gateway: ErrImagePull"},
@@ -39,6 +44,7 @@ func TestAFailedRolloutKeepsItsPods(t *testing.T) {
 				{match: "kubectl*rollout status*", exit: 1, stderr: "exceeded its progress deadline"},
 				tt.pods,
 				{match: "kubectl*logs nullify-ai-gateway-6c9f-x2x4z -c gateway --tail=10 --limit-bytes=65536 --previous", out: "reading the models\nmodel has no price\n"},
+				{match: "kubectl*logs nullify-ai-gateway-6c9f-x2x4z -c gateway --tail=10 --limit-bytes=65536"},
 			})
 			var stderr bytes.Buffer
 			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &stderr}
@@ -92,7 +98,7 @@ func TestFailingContainer(t *testing.T) {
 
 			got, previous := failingContainer(p)
 
-			require.Equal(t, tt.want, got)
+			require.Equal(t, tt.want, got.Name)
 			require.Equal(t, tt.wantPrevious, previous)
 		})
 	}

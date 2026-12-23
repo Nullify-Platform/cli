@@ -149,36 +149,48 @@ func podProblems(ctx context.Context, k *kube, pods podList, logLines int) []Pod
 		if len(problem.Reasons) == 0 {
 			problem.Reasons = append(problem.Reasons, "phase "+p.Status.Phase)
 		}
-		if failing, previous := failingContainer(p); failing != "" && logLines > 0 {
-			args := []string{"logs", p.Metadata.Name, "-c", failing, fmt.Sprintf("--tail=%d", logLines), "--limit-bytes=65536"}
-			if previous {
-				args = append(args, "--previous")
+		if failing, previous := failingContainer(p); failing.Name != "" && logLines > 0 {
+			log, err := containerLog(ctx, k, p, failing.Name, logLines, previous)
+			if err == nil && len(log) == 0 && !previous && failing.LastState.Terminated != nil {
+				log, err = containerLog(ctx, k, p, failing.Name, logLines, true)
 			}
-			out, err := k.in(p.Metadata.Namespace).kubectlIn(ctx, args...)
 			if err != nil {
-				problem.Reasons = append(problem.Reasons, failing+": read the log: "+redact.Text(err.Error()))
-			} else {
-				problem.Log = lines(bytes.TrimSpace([]byte(redact.Text(string(out)))))
+				problem.Reasons = append(problem.Reasons, failing.Name+": read the log: "+redact.Text(err.Error()))
 			}
+			problem.Log = log
 		}
 		problems = append(problems, problem)
 	}
 	return problems
 }
 
+// containerLog returns the end of the log of a container, with credentials
+// redacted.
+func containerLog(ctx context.Context, k *kube, p pod, container string, logLines int, previous bool) ([]string, error) {
+	args := []string{"logs", p.Metadata.Name, "-c", container, fmt.Sprintf("--tail=%d", logLines), "--limit-bytes=65536"}
+	if previous {
+		args = append(args, "--previous")
+	}
+	out, err := k.in(p.Metadata.Namespace).kubectlIn(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	return lines(bytes.TrimSpace([]byte(redact.Text(string(out))))), nil
+}
+
 // failingContainer returns the container whose log says why the Pod is not
 // ready, and whether that is the log of its previous run: the first one that
 // failed, else the first one that runs and is not ready.
-func failingContainer(p pod) (name string, previous bool) {
-	running := ""
+func failingContainer(p pod) (failing containerStatus, previous bool) {
+	var running containerStatus
 	for _, status := range slices.Concat(p.Status.InitContainerStatuses, p.Status.ContainerStatuses) {
 		switch {
 		case status.State.Waiting != nil && status.LastState.Terminated != nil:
-			return status.Name, true
+			return status, true
 		case status.State.Terminated != nil && status.State.Terminated.ExitCode != 0:
-			return status.Name, false
-		case status.State.Running != nil && !status.Ready && running == "":
-			running = status.Name
+			return status, false
+		case status.State.Running != nil && !status.Ready && running.Name == "":
+			running = status
 		}
 	}
 	return running, false
