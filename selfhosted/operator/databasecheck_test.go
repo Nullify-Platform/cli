@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -308,6 +309,7 @@ func TestCheckPlannedPreflightAndTheNetworkPolicies(t *testing.T) {
 	passed := checkResult{check: "objectstore.sast", status: statusPass, detail: "reachable"}
 	for _, tt := range []struct {
 		name            string
+		installed       string
 		upgrade         bool
 		hooks           string
 		planned, second response
@@ -320,6 +322,11 @@ func TestCheckPlannedPreflightAndTheNetworkPolicies(t *testing.T) {
 			want: []checkResult{passed, {check: plannedCheck, status: statusFail,
 				detail: "the new values pass, but this chart starts its own preflight under the network policies of the installed release, which block it: connectors: no answer from the proxy",
 				fix:    "first open the addresses: nullify selfhosted config set 'advanced.networkPolicy.allowedEgressCIDRs=[10.20.0.7/32]' --apply. Then run this command again"}}},
+		{name: "the installed release has the address already", installed: "10.20.0.7/32", upgrade: true, hooks: releasePodHooks, planned: response{out: pass}, second: response{out: blocked, exit: 1}, wantLabel: 1,
+			want: []checkResult{passed, {check: plannedCheck, status: statusFail, detail: "connectors: no answer from the proxy",
+				fix: "first add the address that does not answer to advanced.networkPolicy.allowedEgressCIDRs, in a command of its own. Then run this command again"}}},
+		{name: "a lost connection in the second run", upgrade: true, hooks: releasePodHooks, planned: response{out: pass}, second: response{exit: 1}, wantLabel: 1,
+			want: []checkResult{passed, {check: plannedCheck, status: statusFail, detail: "did not run"}}},
 		{name: "the chart has a policy for its hooks", upgrade: true, hooks: releasePodHooks + hookPolicy, planned: response{out: pass}, want: []checkResult{passed}},
 		{name: "an install", hooks: releasePodHooks, planned: response{out: pass}, want: []checkResult{passed}},
 		{name: "the new values block an address", upgrade: true, hooks: releasePodHooks, planned: response{out: blocked, exit: 1},
@@ -334,14 +341,14 @@ func TestCheckPlannedPreflightAndTheNetworkPolicies(t *testing.T) {
 			responses := []response{
 				{match: "kubectl*get secret*", out: "secret/found"},
 				{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
-				{match: "kubectl*get networkpolicies --selector*", out: `{"items":[
+				{match: "kubectl*get networkpolicy --selector*", out: `{"items":[
 {"metadata":{"name":"ended","creationTimestamp":"2026-01-01T00:00:00Z"}},{"metadata":{"name":"running","creationTimestamp":"2999-01-01T00:00:00Z"}}]}`},
-				{match: "kubectl*get networkpolicies*", out: installedPolicies},
+				{match: "kubectl*get networkpolicies*", out: strings.Replace(installedPolicies, "0.0.0.0/0", cmp.Or(tt.installed, "0.0.0.0/0"), 1)},
 			}
 			calls := fakeToolsWithInput(t, append(responses, tt.planned))
 			second := filepath.Join(filepath.Dir(calls), "second")
 			tool := filepath.Join(filepath.Dir(calls), "kubectl")
-			script := fmt.Sprintf("\nif [[ \"$*\" == *\" label pod \"* ]]; then touch %[1]q; fi\nif [[ -e %[1]q && \"$*\" == *k8s-preflight* ]]; then echo '%[2]s'; exit %[3]d; fi\nif [[ -n %[4]q && \"$*\" == *\" apply \"* ]]; then echo %[4]q >&2; exit 1; fi\n",
+			script := fmt.Sprintf("\nif [[ \"$*\" == *\" label pod \"* ]]; then touch %[1]q; fi\nif [[ -e %[1]q && \"$*\" == *k8s-preflight* ]]; then printf %%s '%[2]s'; exit %[3]d; fi\nif [[ -n %[4]q && \"$*\" == *\" apply \"* ]]; then echo %[4]q >&2; exit 1; fi\n",
 				second, tt.second.out, tt.second.exit, tt.refuse)
 			require.NoError(t, os.WriteFile(tool, []byte(strings.Replace(string(mustRead(t, tool)), "\n", script, 1)), 0o700))
 			values := externalDatabase()
@@ -361,7 +368,7 @@ func TestCheckPlannedPreflightAndTheNetworkPolicies(t *testing.T) {
 			require.Len(t, callsWith(t, calls, " label pod "), tt.wantLabel)
 			require.Len(t, callsWith(t, calls, "delete networkpolicy ended"), 1)
 			require.Empty(t, callsWith(t, calls, "delete networkpolicy running"))
-			require.NotEmpty(t, callsWith(t, calls, "delete networkpolicy/nullify-preflight-egress-"))
+			require.NotEmpty(t, callsWith(t, calls, "networkpolicy/nullify-preflight-egress-"))
 		})
 	}
 }

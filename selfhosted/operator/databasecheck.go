@@ -107,7 +107,7 @@ func checkPlannedPreflight(ctx context.Context, k *kube, values *chartValues, up
 		return
 	}
 	if len(policies.copies) > 0 {
-		deleteEndedPreflightPolicies(ctx, k, time.Now())
+		policies.deleteEnded(ctx, k, time.Now())
 	}
 	maps.Copy(objects, policies.copies)
 	remove, err := createHookObjects(ctx, k, objects)
@@ -167,12 +167,17 @@ func checkInstalledEgress(ctx context.Context, k *kube, box *toolbox, policies p
 	}
 	_ = sleep(ctx, policyWait)
 	out, err := box.output(ctx, command...)
+	if err != nil && len(out) == 0 && !errors.Is(err, ErrTimeout) {
+		r.fail(plannedCheck, "the checks under the network policies of the installed release did not run: "+err.Error())
+		return
+	}
 	for _, result := range preflightResults(out, err) {
 		if result.status != statusFail || result.check == postgresTLSCheck {
 			continue
 		}
-		first := "change the settings of advanced.networkPolicy first, in a command of their own"
-		if cidrs := values.Advanced.NetworkPolicy.AllowedEgressCIDRs; len(cidrs) > 0 {
+		first := "first add the address that does not answer to advanced.networkPolicy.allowedEgressCIDRs, in a command of its own"
+		cidrs := values.Advanced.NetworkPolicy.AllowedEgressCIDRs
+		if slices.ContainsFunc(cidrs, func(cidr string) bool { return !strings.Contains(policies.installedEgress, `"`+cidr+`"`) }) {
 			first = "first open the addresses: " + "nullify selfhosted config set 'advanced.networkPolicy.allowedEgressCIDRs=[" + strings.Join(cidrs, ",") + "]' --apply"
 		}
 		r.add(checkResult{check: plannedCheck, status: statusFail,

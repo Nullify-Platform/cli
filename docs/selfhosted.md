@@ -379,10 +379,11 @@ network policies of the planned values, and not those of the installed release, 
 an address that the new values close or open is tested before the release changes.
 When the chart starts its own preflight under the installed policies, the checks
 also run under those, and the row prints the command to run first. The account
-needs the right to create NetworkPolicies for it. The command deletes the Pod and
-the copies after the checks and when you interrupt it. Kubernetes stops the Pod after
-15 minutes when the command could not delete it. An account that may not create
-Pods still gets the rest of the preview.
+needs the rights to list, create and delete NetworkPolicies and to patch Pods for
+it. The command deletes the Pod and the copies after the checks and when you
+interrupt it. When it could not, Kubernetes stops the Pod after 15 minutes, and a
+later preflight deletes the copies. An account that may not create Pods still gets
+the rest of the preview.
 
 `NOT CHECKED` is not a pass: the check applies to your install and did not run.
 The preview lists these checks apart, each with the reason and what you can

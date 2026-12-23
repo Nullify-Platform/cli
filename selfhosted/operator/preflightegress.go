@@ -33,6 +33,8 @@ type preflightPolicies struct {
 	// policies than the Pod: helm starts it before it changes the policies of the
 	// installed release.
 	hookDiffers bool
+	// installedEgress is the egress of the installed release for the Pod, as JSON.
+	installedEgress string
 }
 
 // plannedEgress puts the preflight Pod under the network policies of the new
@@ -63,8 +65,10 @@ func plannedEgress(ctx context.Context, k *kube, values *chartValues, pod map[st
 	if _, err := rand.Read(suffix); err != nil {
 		return none, fmt.Errorf("name the network policies of the preflight Pod: %w", err)
 	}
+	before := egressRules(installed)
 	result := preflightPolicies{run: hex.EncodeToString(suffix), copies: map[string]map[string]any{},
-		hookDiffers: upgrade && len(hooks) == 0 && !maps.Equal(egressRules(planned), egressRules(installed))}
+		hookDiffers:     upgrade && len(hooks) == 0 && !maps.Equal(egressRules(planned), before),
+		installedEgress: fmt.Sprint(before)}
 	selected := map[string]any{"matchLabels": map[string]any{preflightRunLabel: result.run}}
 	add := func(policy, spec map[string]any) {
 		object := fmt.Sprintf("nullify-%s-%s-%d", preflightEgress, result.run, len(result.copies))
@@ -101,9 +105,21 @@ func (p preflightPolicies) underInstalledPolicies(ctx context.Context, k *kube, 
 	return err
 }
 
-// deleteEndedPreflightPolicies deletes the copies of runs that a kill ended. A
-// failure is only a warning: the copies select no Pod any more.
-func deleteEndedPreflightPolicies(ctx context.Context, k *kube, now time.Time) {
+// deleteEnded deletes the copies of runs that a kill ended, of
+// the kinds that this run creates. A failure is only a warning: a copy allows
+// connections only for the Pod of its run.
+func (p preflightPolicies) deleteEnded(ctx context.Context, k *kube, now time.Time) {
+	kinds := map[string]bool{}
+	for ref := range p.copies {
+		kind, _, _ := strings.Cut(ref, "/")
+		kinds[kind] = true
+	}
+	for _, kind := range sortedKeys(kinds) {
+		deleteEndedPolicies(ctx, k, kind, now)
+	}
+}
+
+func deleteEndedPolicies(ctx context.Context, k *kube, kind string, now time.Time) {
 	var list struct {
 		Items []struct {
 			Metadata struct {
@@ -113,12 +129,12 @@ func deleteEndedPreflightPolicies(ctx context.Context, k *kube, now time.Time) {
 		} `json:"items"`
 	}
 	selector := ownedSelector(k.release) + ",app.kubernetes.io/component=" + preflightEgress
-	err := k.getJSON(ctx, &list, "networkpolicies", "--selector", selector)
+	err := k.getJSON(ctx, &list, kind, "--selector", selector)
 	for _, policy := range list.Items {
 		if now.Sub(policy.Metadata.CreationTimestamp) < endedPreflight {
 			continue
 		}
-		_, deleteErr := k.kubectlIn(ctx, "delete", "networkpolicy", policy.Metadata.Name, "--ignore-not-found", "--wait=false")
+		_, deleteErr := k.kubectlIn(ctx, "delete", kind, policy.Metadata.Name, "--ignore-not-found", "--wait=false")
 		err = cmp.Or(err, deleteErr)
 	}
 	if err != nil {
@@ -156,7 +172,8 @@ func policySelects(policy, labels map[string]any) bool {
 }
 
 // egressRules returns the egress of each policy as JSON, in which the numbers
-// of a rendered chart and of the cluster are equal.
+// of a rendered chart and of the cluster are equal. A default that the cluster
+// adds, or a Cilium policy, counts as a difference: the checks then run twice.
 func egressRules(policies []map[string]any) map[string]string {
 	rules := map[string]string{}
 	for _, policy := range policies {
