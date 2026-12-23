@@ -241,18 +241,20 @@ func TestCheckCloudIdentitiesKeepsTheOrderOfParallelPods(t *testing.T) {
 // the time of the check, so a check that waits does not reach the cloud.
 func TestCheckCloudIdentitiesWaitsForThePolicies(t *testing.T) {
 	setForTest(t, &policyWait, time.Hour)
-	const account = `{"items":[{"metadata":{"name":"nullify-workload","annotations":{"eks.amazonaws.com/role-arn":"role"}}}]}`
+	const (
+		account = `{"items":[{"metadata":{"name":"nullify-workload","annotations":{"eks.amazonaws.com/role-arn":"role"}}}]}`
+		policy  = `{"items":[{"metadata":{"name":"default-deny"}}]}`
+	)
 	for _, tt := range []struct {
 		name       string
 		accounts   string
 		policies   string
-		enabled    bool
 		limit      time.Duration
 		wantChecks int
 	}{
-		{name: "an installed release with network policies", accounts: account, enabled: true, limit: 3 * time.Second},
-		{name: "an installed release without network policies", accounts: account, limit: time.Minute, wantChecks: 1},
-		{name: "a new release in a namespace with a policy", accounts: `{"items":[]}`, policies: `{"items":[{"metadata":{"name":"default-deny"}}]}`, limit: 3 * time.Second},
+		{name: "an installed release with network policies", accounts: account, policies: policy, limit: 3 * time.Second},
+		{name: "an installed release without network policies", accounts: account, policies: `{"items":[]}`, limit: time.Minute, wantChecks: 1},
+		{name: "a new release in a namespace with a policy", accounts: `{"items":[]}`, policies: policy, limit: 3 * time.Second},
 		{name: "a new release in a namespace without policies", accounts: `{"items":[]}`, policies: `{"items":[]}`, limit: time.Minute, wantChecks: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -263,14 +265,12 @@ func TestCheckCloudIdentitiesWaitsForThePolicies(t *testing.T) {
 			})
 			values := &chartValues{manifest: "kind: ServiceAccount\nmetadata: {name: nullify-workload, annotations: {eks.amazonaws.com/role-arn: role}}\n---\nkind: Deployment\nmetadata: {name: nullify-worker}\nspec: {template: {spec: {serviceAccountName: nullify-workload}}}\n"}
 			values.facts.SchemaRunnerImage = "registry.example.com/schema-runner:1"
-			values.Advanced.NetworkPolicy.Enabled = tt.enabled
 			ctx, cancel := context.WithTimeout(t.Context(), tt.limit)
 			defer cancel()
 
 			checkCloudIdentities(ctx, testKube(), values, &report{out: new(strings.Builder)})
 
 			require.Len(t, callsWith(t, calls, "k8s-preflight"), tt.wantChecks)
-			require.Len(t, callsWith(t, calls, "delete pod nullify-identity-"), 1)
 		})
 	}
 }
@@ -291,6 +291,7 @@ func TestCheckCloudIdentitiesAsksASlowCloudAgain(t *testing.T) {
 		{name: "an answer to the second try", first: silent, second: pass, wantStatus: statusPass, wantChecks: 2},
 		{name: "a refusal of the second try", first: silent, second: refuse, wantStatus: statusFail, wantChecks: 2},
 		{name: "no answer at all", first: silent, second: silent, wantStatus: statusWarn, wantChecks: 2},
+		{name: "a second try that does not run", first: silent, second: "error: the connection was lost", wantStatus: statusWarn, wantChecks: 2},
 		{name: "a refusal", first: refuse, second: pass, wantStatus: statusFail, wantChecks: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

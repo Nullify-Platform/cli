@@ -286,11 +286,13 @@ func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, accoun
 		return result, err
 	}
 	defer box.stop(ctx)
-	waitPolicies(ctx, k, values, len(live.Items) > 0)
+	waitPolicies(ctx, k, values, false)
 
 	results := checkIdentityIn(ctx, box)
 	if results[0].check == identityCheck && results[0].status == statusWarn {
-		results = checkIdentityIn(ctx, box)
+		if again := checkIdentityIn(ctx, box); again[0].check == identityCheck {
+			results = again
+		}
 	}
 	if results[0].check != identityCheck {
 		if isUnsupportedIdentityCheck(results) {
