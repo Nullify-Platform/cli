@@ -593,6 +593,10 @@ Slack, Linear and Jira call the install from the internet. When the release has 
 
 ### Health and diagnosis
 
+`doctor` and `health` read the cluster in their own process, with your
+kubeconfig and its sign-in program, proxy, CA and impersonation. The sign-in
+runs one time for all reads. They use `kubectl` for everything except `kubectl get`.
+
 `doctor` also checks the presets of the platform: the sandbox RuntimeClass and
 its handler (a gVisor class must run `runsc`), the storage class and the
 IngressClass that the chart takes when the values set none, the workload
