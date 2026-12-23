@@ -199,7 +199,7 @@ func githubCreateCommand(s *settings) *cobra.Command {
 	secretFlag(f, &o.code, "code", "the address that the browser shows after a person confirmed the App: it works once, for one hour")
 	f.StringVar(&o.pageFile, "page-file", o.pageFile, "HTML page to write, which a person opens on any machine to confirm the App")
 	f.DurationVar(&o.waitBrowser, "wait-browser", 0, "how long to wait for the person in the browser (default 10m on a terminal; without one the command writes --page-file and ends with the next command)")
-	f.BoolVar(&o.replace, "replace", false, "allow overwriting an existing private-key in --secret-name")
+	f.BoolVar(&o.replace, "replace", false, "allow overwriting an existing private-key in --secret-name; the default --name then also has the day, because the old App still has its name")
 	f.BoolVar(&o.waitInstall, "wait-install", o.waitInstall, "wait for the installation of the GitHub App on the owner account, for as long as --wait-browser")
 	f.BoolVar(&o.apply, "apply", false, "create the GitHub App and write the Kubernetes Secrets")
 	return cmd

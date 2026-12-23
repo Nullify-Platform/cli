@@ -304,11 +304,14 @@ func TestCreateGitHubAppWithoutAnOwnerStops(t *testing.T) {
 
 func TestSetupPreviewNamesTheGitHubApp(t *testing.T) {
 	for _, tt := range []struct {
-		name, flag, want string
-		wantErr          error
+		name, org, flag, want string
+		wantErr               error
 	}{
-		{name: "the organization", want: "the private GitHub App Nullify acme in your browser"},
-		{name: "a name that is too long", flag: strings.Repeat("a", 35), wantErr: ErrInvalidOption},
+		{name: "the organization", org: "acme", want: "the private GitHub App Nullify acme in your browser"},
+		{name: "a personal account", org: githubPersonal, want: "the private GitHub App Nullify acme-example in your browser"},
+		{name: "no owner yet", want: "the private GitHub App (its name comes from the owner) in your browser"},
+		{name: "a name without an owner", flag: "Acme Security", want: "the private GitHub App Acme Security in your browser"},
+		{name: "a name that is too long", org: "acme", flag: strings.Repeat("a", 35), wantErr: ErrInvalidOption},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, []response{{match: "kubectl*get secret *", out: ""}})
@@ -317,7 +320,7 @@ func TestSetupPreviewNamesTheGitHubApp(t *testing.T) {
 			cmd.SetOut(out)
 			cmd.SetErr(out)
 			r := &setupRun{cmd: cmd, s: &settings{}, k: testKube(),
-				a: &answers{scm: scmGitHub, githubCreate: true, githubOrg: "acme", githubAppName: tt.flag, domain: "nullify.acme.example"}}
+				a: &answers{scm: scmGitHub, githubCreate: true, githubOrg: tt.org, githubAppName: tt.flag, domain: "nullify.acme.example"}}
 
 			err := r.githubAppAnswers(t.Context())
 
