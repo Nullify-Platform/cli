@@ -3,9 +3,13 @@ package operator
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/require"
+
+	"github.com/nullify-platform/cli/selfhosted/release"
 )
 
 // TestRevertHint checks that a failed upgrade offers rollback only for a
@@ -112,6 +116,59 @@ func TestResumeCommandRepeatsTheReleaseSource(t *testing.T) {
 			status, err := runCommand(t, "selfhosted maintenance status")
 			require.NoError(t, err)
 			require.Contains(t, status, "upgrade --resume --apply --chart "+chart+tt.want+" (")
+		})
+	}
+}
+
+// TestAStoppedReleaseUpgradePrintsItsSource upgrades to a verified release, which
+// needs its source again on a resume.
+func TestAStoppedReleaseUpgradePrintsItsSource(t *testing.T) {
+	const source = " --dist-url https://releases.example.com"
+	chart := chartArchive(t, nil)
+	src := testSource(chart, release.IndexEntry{Version: "1.2.0"}, release.IndexEntry{Version: "1.3.0", MinUpgradeFrom: "1.2.0"})
+	c := newUpgradeCluster(t, chart, "")
+	c.set(t, "result", helmFails)
+	o := upgradeOptions{release: releaseOptions{timeout: "45m", skipPreflight: true}, to: "1.3.0", apply: true, yes: true, noBackup: true, noRollback: true, skipVerify: true,
+		confirmRelease: testConfirmation, cliVersion: "0.44.0", repeatFlags: source}
+
+	err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, src)
+
+	require.ErrorIs(t, err, ErrCommand)
+	require.ErrorContains(t, err, "upgrade --resume --apply"+source+" (")
+	require.True(t, c.journal(t).ChartVerified)
+}
+
+// TestSourceFlagsToRepeat checks that the printed paths work in another folder,
+// and that a licence that cannot be read again is left out.
+func TestSourceFlagsToRepeat(t *testing.T) {
+	t.Chdir(t.TempDir())
+	folder, err := os.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile("license.json", nil, 0o600))
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "no source"},
+		{name: "a cache that does not exist yet", args: []string{"--release-cache", "cache"}, want: " --release-cache " + folder + "/cache"},
+		{name: "a licence file", args: []string{"--license", folder + "/license.json"}, want: " --license " + folder + "/license.json"},
+		{name: "a licence that is not a file", args: []string{"--license", os.DevNull, "--dist-url", "https://releases.example.com"}, want: " --dist-url https://releases.example.com"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var source sourceFlags
+			var license string
+			flags := pflag.NewFlagSet("upgrade", pflag.ContinueOnError)
+			source.add(flags)
+			flags.StringVar(&license, "license", "", "")
+			flags.String("dist-url", "", "")
+			require.NoError(t, flags.Parse(tt.args))
+
+			got, err := source.repeatFlags(flags, license)
+
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
 		})
 	}
 }

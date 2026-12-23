@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,6 +33,25 @@ type sourceFlags struct {
 // releaseSourceFlags are the flags that tell where a verified release comes from
 // and how to check it. A resume of an upgrade needs them again.
 var releaseSourceFlags = []string{"dist-url", "license", "release-cache", "release-key-file"}
+
+// repeatFlags returns the releaseSourceFlags that the operator gave, as
+// commandLine prints them. The folder of the cache can be made later, so its path
+// is always a full one. A licence that is not a regular file, such as a pipe,
+// cannot be read again: a resume then takes the licence of the cluster.
+func (f *sourceFlags) repeatFlags(flags *pflag.FlagSet, license string) (string, error) {
+	if f.cacheDir != "" {
+		full, err := filepath.Abs(f.cacheDir)
+		if err != nil {
+			return "", fmt.Errorf("find the folder of --release-cache: %w", err)
+		}
+		f.cacheDir = full
+	}
+	names := slices.Clone(releaseSourceFlags)
+	if info, err := os.Stat(license); err != nil || !info.Mode().IsRegular() {
+		names = slices.DeleteFunc(names, func(name string) bool { return name == "license" })
+	}
+	return repeatFlags(flags, names...), nil
+}
 
 func (f *sourceFlags) add(flags *pflag.FlagSet) {
 	flags.StringVar(&f.cacheDir, "release-cache", "", "local release cache (default ~/.nullify/selfhosted/releases)")
@@ -209,7 +230,9 @@ func upgradeCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			o.repeatFlags = repeatFlags(cmd.Flags(), releaseSourceFlags...)
+			if o.repeatFlags, err = source.repeatFlags(cmd.Flags(), s.g.license); err != nil {
+				return err
+			}
 			o.release.chart = chartSource{ref: s.chart, version: s.version}
 			o.release.values = s.values
 			o.release.timeout = s.timeoutValue()
