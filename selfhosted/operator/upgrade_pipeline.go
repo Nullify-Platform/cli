@@ -868,8 +868,12 @@ func resumableJournal(ctx context.Context, k *kube, operation string) (*journal,
 		return nil, fmt.Errorf("%w: the %s of release %s is %s", ErrNoJournal, j.Operation, k.release, j.State)
 	}
 	if err := refuseMaskedInput(j.Values, j.Set); err != nil && !j.finished(stepUpgrade) {
+		wayOut := strings.TrimPrefix(j.giveUpHint()+j.revertHint(k), ", or ")
+		if !helmStarted(ctx, k, j) {
+			wayOut = "end it with " + startAndUnlock
+		}
 		return nil, fmt.Errorf("%w. Do not continue the unfinished %s: %s. Then run it again with the real values",
-			err, j.Operation, strings.TrimPrefix(j.giveUpHint()+j.revertHint(k), ", or "))
+			err, j.Operation, firstNonEmpty(wayOut, "see nullify selfhosted maintenance status"))
 	}
 	return j, nil
 }

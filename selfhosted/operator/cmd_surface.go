@@ -216,7 +216,7 @@ func (s *settings) run(cmd *cobra.Command, args []string, run func(*cobra.Comman
 				return err
 			}
 		}
-		restore, err := s.copyPipes()
+		restore, err := s.copyPipes(cmd)
 		defer restore()
 		if err != nil {
 			return err

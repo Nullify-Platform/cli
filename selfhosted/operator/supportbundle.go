@@ -597,11 +597,12 @@ func refuseMaskedKeys(source string, keys []string) error {
 		"keep that output private. When the release itself has the mask, give the real value of each of these keys; for a key with an index such as [0], give the whole list in a values file", ErrInvalidOption, source, redacted, strings.Join(keys, ", "))
 }
 
-// refuseMaskedInput checks the values files and the --set values of a command.
-// A file that cannot be read is left to the command, which names the problem.
+// refuseMaskedInput checks the merged values files, so that a later file can
+// replace a mask, and the --set values of a command. A file that cannot be read
+// is left to the command, which names the problem.
 func refuseMaskedInput(files, sets []string) error {
-	for _, file := range files {
-		if err := refuseMaskedFile(file, file); err != nil {
+	if values, err := readValuesFiles(files); err == nil {
+		if err := refuseMaskedKeys("the values (-f)", maskedKeys("", values)); err != nil {
 			return err
 		}
 	}
@@ -614,16 +615,6 @@ func refuseMaskedInput(files, sets []string) error {
 		}
 	}
 	return nil
-}
-
-// refuseMaskedFile checks the values file at path, which the operator knows
-// as name.
-func refuseMaskedFile(name, path string) error {
-	values, err := readValuesFiles([]string{path})
-	if err != nil {
-		return nil
-	}
-	return refuseMaskedKeys(name, maskedKeys("", values))
 }
 
 // setItems returns the items of a --set list such as {a,b}, or the value.
@@ -653,21 +644,22 @@ func setFlag(cmd *cobra.Command) []string {
 
 // copyPipes replaces each values file that is a pipe, such as <(sops -d
 // values.yaml), with a private copy: a pipe gives its content only once, and a
-// command reads its values more than once. The caller calls the returned
-// function at the end of the command.
-func (s *settings) copyPipes() (func(), error) {
+// command reads its values more than once. upgrade --apply refuses a pipe, because
+// --resume reads the files again. The caller calls the returned function at the
+// end of the command, which a signal then only cancels.
+func (s *settings) copyPipes(cmd *cobra.Command) (func(), error) {
 	given := s.values
 	dir := ""
-	restore := func() {
-		s.values = given
-		if dir != "" {
-			_ = os.RemoveAll(dir)
-		}
-	}
+	restore := func() {}
+	apply := cmd.Flags().Lookup("apply")
+	journaled := s.commandName(cmd) == "selfhosted upgrade" && apply != nil && apply.Value.String() == "true"
 	for i, file := range given {
 		info, err := os.Stat(file)
 		if err != nil || info.Mode().IsRegular() || info.IsDir() {
 			continue
+		}
+		if journaled {
+			return restore, fmt.Errorf("%w: -f %s is a pipe, and upgrade --resume must be able to read the values again. Nothing changed. Give a file that only you can read, and delete it after the upgrade", ErrInvalidOption, file)
 		}
 		data, err := os.ReadFile(file)
 		if err != nil {
@@ -677,13 +669,19 @@ func (s *settings) copyPipes() (func(), error) {
 			if dir, err = os.MkdirTemp("", "nullify-values-"); err != nil {
 				return restore, fmt.Errorf("make a directory for the values of %s: %w", file, err)
 			}
+			before := cmd.Context()
+			ctx, stop := interruptible(before)
+			cmd.SetContext(ctx)
 			s.values = slices.Clone(given)
+			restore = func() {
+				stop()
+				cmd.SetContext(before)
+				s.values = given
+				_ = os.RemoveAll(dir)
+			}
 		}
 		s.values[i] = filepath.Join(dir, fmt.Sprintf("values-%d.yaml", i))
 		if err := writePrivate(s.values[i], data); err != nil {
-			return restore, err
-		}
-		if err := refuseMaskedFile(file, s.values[i]); err != nil {
 			return restore, err
 		}
 	}
@@ -697,7 +695,7 @@ func noteMaskInRelease(k *kube, keys []string) {
 		return
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: release %s itself has the mask %s instead of the value of %s. An earlier revision can have the value: %s lists the revisions, and %s prints the values of one. "+
-		"Then give the release the real values in a values file (-f) of nullify selfhosted upgrade\n",
+		"Then give the release all of these real values at once: with nullify selfhosted config set, or, for a key in a list, in a second values file after the one of config show --reveal\n",
 		k.release, redacted, strings.Join(keys, ", "), k.helmHint("history "+k.release), k.helmHint("get values "+k.release+" --revision <n>"))
 }
 

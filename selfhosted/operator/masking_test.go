@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
 
@@ -158,6 +159,15 @@ func TestMaskedValuesDoNotReachTheRelease(t *testing.T) {
 	}
 }
 
+// TestALaterFileReplacesTheMask repairs a release that has the mask.
+func TestALaterFileReplacesTheMask(t *testing.T) {
+	shown := writeOverlay(t, "a: {password: "+redacted+", user: b}\n")
+	repair := writeOverlay(t, "a: {password: credential-1}\n")
+
+	require.NoError(t, refuseMaskedInput([]string{shown, repair}, nil))
+	require.ErrorIs(t, refuseMaskedInput([]string{repair, shown}, nil), ErrInvalidOption)
+}
+
 // TestMaskInTheReleaseIsNamed reads a release that already has the mask.
 func TestMaskInTheReleaseIsNamed(t *testing.T) {
 	for _, tt := range []struct {
@@ -194,13 +204,20 @@ func TestResumeRefusesTheMask(t *testing.T) {
 	}{
 		{name: "a values file, before helm upgrade", journal: journal{Values: []string{masked}}, wantErr: ErrInvalidOption, want: "a.password.*Do not continue the unfinished upgrade: end it with " + startAndUnlock},
 		{name: "--set, before helm upgrade", journal: journal{Set: []string{"b=1,a.password=" + redacted}}, wantErr: ErrInvalidOption, want: "a.password.*Do not continue"},
+		{name: "a killed run that did not start helm", journal: journal{Set: []string{"a.password=" + redacted}, Killed: true, BackupDir: "/backup", FromRevision: 3, FromDeployed: "2026-12-01T00:00:00Z"},
+			wantErr: ErrInvalidOption, want: "Do not continue the unfinished upgrade: end it with " + startAndUnlock},
+		{name: "a killed run that started helm", journal: journal{Set: []string{"a.password=" + redacted}, Killed: true, BackupDir: "/backup", Steps: []journalStep{{Name: stepUpgrade, State: stepStarted}}},
+			wantErr: ErrInvalidOption, want: "Do not continue the unfinished upgrade: revert data and chart with nullify selfhosted rollback --backup /backup"},
+		{name: "a killed run without a backup or a revision", journal: journal{Set: []string{"a.password=" + redacted}, Killed: true},
+			wantErr: ErrInvalidOption, want: "Do not continue the unfinished upgrade: see nullify selfhosted maintenance status"},
 		{name: "after helm upgrade", journal: journal{Values: []string{masked}, Steps: []journalStep{{Name: stepUpgrade, State: stepDone}}}},
 		{name: "real values", journal: journal{Set: []string{"a.password=credential-1"}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			testHome(t)
 			tt.journal.Operation, tt.journal.State = operationUpgrade, journalFailed
-			fakeTools(t, []response{{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, tt.journal)}})
+			fakeTools(t, []response{{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, tt.journal)},
+				{match: "helm*status*", out: `{"version":3,"info":{"last_deployed":"2026-12-01T00:00:00Z"}}`}})
 
 			_, err := resumableJournal(t.Context(), testKube(), operationUpgrade)
 
@@ -213,31 +230,45 @@ func TestResumeRefusesTheMask(t *testing.T) {
 // TestValuesFromAPipe gives the values as <(command) does: the content can be
 // read only once.
 func TestValuesFromAPipe(t *testing.T) {
+	const content = "a: {password: credential-1}\n"
 	for _, tt := range []struct {
-		name, content string
-		wantErr       error
+		name    string
+		command []string
+		wantErr error
+		reads   []string
 	}{
-		{name: "real values", content: "a: {password: credential-1}\n"},
-		{name: "the mask", content: "a: {password: " + redacted + "}\n", wantErr: ErrInvalidOption},
+		{name: "config render", command: []string{"config", "render"}, reads: []string{content, content}},
+		{name: "the preview of upgrade", command: []string{"upgrade"}, reads: []string{content, content}},
+		{name: "upgrade --apply", command: []string{"upgrade", "--apply"}, wantErr: ErrInvalidOption},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			reader, writer, err := os.Pipe()
 			require.NoError(t, err)
 			defer func() { _ = reader.Close() }()
-			_, err = writer.WriteString(tt.content)
+			_, err = writer.WriteString(content)
 			require.NoError(t, err)
 			require.NoError(t, writer.Close())
 			pipe := fmt.Sprintf("/dev/fd/%d", reader.Fd())
 			s := &settings{values: []string{pipe}}
+			root := &cobra.Command{Use: "nullify"}
+			root.AddCommand(New(Options{}))
+			cmd, flags, err := root.Find(append([]string{"selfhosted"}, tt.command...))
+			require.NoError(t, err)
+			require.NoError(t, cmd.ParseFlags(flags))
+			cmd.SetContext(t.Context())
 
-			restore, err := s.copyPipes()
+			restore, err := s.copyPipes(cmd)
 
 			require.ErrorIs(t, err, tt.wantErr)
+			var reads []string
+			for range tt.reads {
+				reads = append(reads, string(mustRead(t, s.values[0])))
+			}
+			require.Equal(t, tt.reads, reads)
 			private := s.values[0]
-			require.Equal(t, tt.content, string(mustRead(t, private)))
-			require.Equal(t, tt.content, string(mustRead(t, private)))
 			restore()
-			require.NoFileExists(t, private)
+			require.Equal(t, private == pipe, tt.wantErr != nil)
+			require.NoDirExists(t, filepath.Join(os.TempDir(), filepath.Base(filepath.Dir(private))))
 			require.Equal(t, []string{pipe}, s.values)
 		})
 	}
