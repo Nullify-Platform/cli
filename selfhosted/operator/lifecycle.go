@@ -209,13 +209,11 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 			return fmt.Errorf("%w%s", err, retryHint)
 		}
 	}
-	args := append([]string{"upgrade", "--install", k.release, o.chart.ref}, o.chart.versionArgs()...)
-	args = append(args, chartDescriptionArgs(o.chart)...)
-	args = append(args, o.helmValues()...)
+	args := o.installArgs(k.release)
 	newKeys := func(ctx context.Context) error {
 		return checkInstallDatabases(ctx, k, values, args, nil, o.replaceInstallation)
 	}
-	if err := initSecretsChecked(ctx, k, values, newKeys); err != nil {
+	if err := initSecretsChecked(ctx, k, values, keyGuard{newKeys: newKeys}); err != nil {
 		return fmt.Errorf("%w%s", err, retryHint)
 	}
 	if !o.skipPreflight {
@@ -305,7 +303,7 @@ func previewInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions,
 		}
 	}
 
-	initialized, _, secretsErr := printSecretsPlan(ctx, k, run.values, pending)
+	initialized, _, secretsErr := printSecretsPlan(ctx, k, run.values, pending, "")
 	plan.Secrets = append(plan.Secrets, initialized...)
 	makesFirst := plan.CreateNamespace || len(plan.Secrets) > 0
 
@@ -346,6 +344,13 @@ func previewInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions,
 func wizardRetryHint(output string) string {
 	return fmt.Sprintf(". The wizard wrote %s: to ask again, run the same command with --force (Secrets that exist are kept); "+
 		"to keep the file, edit it, create the Secrets it names and run nullify selfhosted install -f %s --apply", output, output)
+}
+
+// installArgs are the helm arguments that install the release.
+func (o releaseOptions) installArgs(release string) []string {
+	args := append([]string{"upgrade", "--install", release, o.chart.ref}, o.chart.versionArgs()...)
+	args = append(args, chartDescriptionArgs(o.chart)...)
+	return append(args, o.helmValues()...)
 }
 
 // upgradeArgs are the arguments of helm upgrade. Without values files the
@@ -458,7 +463,7 @@ func upgradePlan(ctx context.Context, k *kube, o releaseOptions, values *chartVa
 	_, _ = fmt.Fprintf(k.stdout, "dry run: release %s would upgrade from chart %s to chart %s (%s); the chart renders\n",
 		k.release, firstNonEmpty(installed.Version, "unknown"), firstNonEmpty(values.chartVersion, "unknown"), o.chart.ref)
 
-	_, created, secretsErr := printSecretsPlan(ctx, k, values, nil)
+	_, created, secretsErr := printSecretsPlan(ctx, k, values, nil, "")
 	if o.skipPreflight {
 		_, _ = fmt.Fprintln(k.stdout, "dry run: the preflight was skipped (--skip-preflight)")
 		if secretsErr != nil {
@@ -497,9 +502,12 @@ func upgradePlan(ctx context.Context, k *kube, o releaseOptions, values *chartVa
 // install or upgrade. It returns the names of the Secrets that secrets init
 // would create or change, the number it would create, and the error that
 // would stop the install or upgrade.
-func printSecretsPlan(ctx context.Context, k *kube, values *chartValues, pending []string) ([]string, int, error) {
+func printSecretsPlan(ctx context.Context, k *kube, values *chartValues, pending []string, replaceInstallation string) ([]string, int, error) {
 	changes, incomplete, err := planSecretsInit(ctx, k, values, pending)
-	if errors.Is(err, ErrSecretIncomplete) {
+	if err == nil {
+		_, err = checkLostKeys(ctx, k, changes, replaceInstallation)
+	}
+	if errors.Is(err, ErrSecretIncomplete) || errors.Is(err, ErrKeysLost) {
 		_, _ = fmt.Fprintf(k.stdout, "dry run: secrets init refuses: %v\n", err)
 		return nil, 0, err
 	}
@@ -637,7 +645,7 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 			what += fmt.Sprintf(". It then deletes the release namespace %s with everything in it", k.namespace)
 		}
 	}
-	if err := confirmDestructive(k, in, o.yes, o.confirmRelease, what); err != nil {
+	if err := confirmDestructive(ctx, k, in, o.yes, o.confirmRelease, what); err != nil {
 		return err
 	}
 
@@ -655,7 +663,7 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 	}
 	if err := removeRelease(sig.run, k, o, values, installed); err != nil {
 		if releaseErr := release(); releaseErr != nil {
-			return errors.Join(err, fmt.Errorf("%w. Then run nullify selfhosted maintenance unlock --force --apply --confirm-release %s", releaseErr, k.release))
+			return errors.Join(err, fmt.Errorf("%w. Then run nullify selfhosted maintenance unlock --force; its preview prints how to confirm it", releaseErr))
 		}
 		return fmt.Errorf("%w. Run the same uninstall command again", err)
 	}

@@ -1,38 +1,202 @@
 package operator
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
 
+	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"golang.org/x/term"
 )
 
-// confirmReleaseFlag adds --confirm-release, the release name that confirms
-// a change that cannot be undone without a prompt.
+// confirmReleaseFlag adds --confirm-release, the value that confirms a change
+// that cannot be undone without a prompt.
 func confirmReleaseFlag(flags *pflag.FlagSet, value *string) {
-	flags.StringVar(value, "confirm-release", "", "the release name, to confirm a change that cannot be undone without a prompt (--yes does not confirm it)")
+	flags.StringVar(value, "confirm-release", "", "the value that the preview prints (<namespace>/<release>@<start of the namespace uid>), to confirm a change that cannot be undone without a prompt (--yes does not confirm it)")
 }
 
-// confirmDestructive asks for the release name before a change that cannot
-// be undone. --confirm-release with the release name confirms it; --yes does
-// not, so a script must name the release. Without the flag it reads the name
-// from standard input.
-func confirmDestructive(k *kube, in io.Reader, yes bool, given, what string) error {
-	switch {
-	case given != "" && given != k.release:
-		return fmt.Errorf("%w: --confirm-release %q is not the release %q; nothing changed", ErrInvalidOption, given, k.release)
-	case given == k.release:
-		return nil
-	case yes:
-		return fmt.Errorf("%w. %s. Run the same command with --confirm-release %s; --yes does not confirm it. Nothing changed", ErrNotConfirmable, what, k.release)
+// confirmation returns the value that confirms a change of this install that
+// cannot be undone. Installs share the default names of the release and the
+// namespace, so the value also has the start of the UID of the namespace, which
+// differs between clusters and which a role of the namespace can read.
+func (k *kube) confirmation(ctx context.Context) (string, error) {
+	if k.confirmValue != "" {
+		return k.confirmValue, nil
 	}
-	_, _ = fmt.Fprintf(k.stderr, "%s. Type the release name (%s) to continue: ", what, k.release)
-	if err := confirm(in, k.release); err != nil {
+	out, err := k.kubectl(ctx, "get", "namespace", k.namespace, "--ignore-not-found", "--request-timeout", "30s", "--output", "jsonpath={.metadata.uid}")
+	if err != nil {
+		return "", fmt.Errorf("read the uid of namespace %s in cluster context %s, which confirms a change that cannot be undone (your account needs get on this namespace, as in the role view): %w",
+			k.namespace, k.context, unreachable(err))
+	}
+	id := strings.TrimSpace(string(out))
+	if id == "" {
+		return "", fmt.Errorf("%w: %s in cluster context %s. Nothing changed. Check --namespace and --kube-context. To restore into a new cluster, make the namespace first: kubectl%s create namespace %s. Then run %s without --apply: the preview prints the value for --confirm-release",
+			ErrNamespaceMissing, k.namespace, k.context, k.clusterFlags("--context"), k.namespace, k.command)
+	}
+	k.confirmValue = fmt.Sprintf("%s/%s@%.8s", k.namespace, k.release, id)
+	return k.confirmValue, nil
+}
+
+// printConfirmation tells a preview reader which install the change is for
+// and how to confirm it.
+func (k *kube) printConfirmation(ctx context.Context, w io.Writer) error {
+	value, err := k.confirmation(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(w, "This is release %s in namespace %s of cluster context %s. To make the change, run the same command with --confirm-release %s --apply\n",
+		k.release, k.namespace, k.context, value)
+	return err
+}
+
+// printedFlags are the flags whose value commandLine prints: names, addresses of
+// files and times, never a credential.
+var printedFlags = []string{
+	"backup", "backup-dir", "backup-recipient", "backup-recipient-new", "chart", "dir", "from", "install", "jobs-namespace",
+	"kube-context", "kubeconfig", "license", "namespace", "output", "recipient", "release", "replace-installation", "secrets-key",
+	"stamp", "test-timeout", "timeout", "to", "values", "version",
+}
+
+// urlPattern matches the address of a server in a text.
+var urlPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+`)
+
+// withoutURLSecrets removes the user info, the query and the fragment of each
+// URL in text, which can hold a credential or a signature.
+func withoutURLSecrets(text string) string {
+	return urlPattern.ReplaceAllStringFunc(text, func(address string) string {
+		scheme, rest, _ := strings.Cut(address, "://")
+		rest = rest[:strings.IndexAny(rest+"?", "?#")]
+		host, path, found := strings.Cut(rest, "/")
+		host = host[strings.LastIndex(host, "@")+1:]
+		if found {
+			host += "/"
+		}
+		return scheme + "://" + host + path
+	})
+}
+
+// urlSafeError is an error whose text has no credential of a URL.
+type urlSafeError struct{ err error }
+
+func (e urlSafeError) Error() string { return withoutURLSecrets(e.err.Error()) }
+
+func (e urlSafeError) Unwrap() error { return e.err }
+
+// hiddenValue stands for a value that commandLine does not print.
+const hiddenValue = "<value>"
+
+// commandLine returns command with the flags that the operator gave, quoted for
+// a shell. It leaves out --confirm-release. It prints the values of printedFlags
+// and of switches, and the key of a --set, and hides every other value, which
+// can be a credential.
+func commandLine(command string, flags *pflag.FlagSet) string {
+	words := []string{command}
+	flags.Visit(func(flag *pflag.Flag) {
+		values := []string{flag.Value.String()}
+		if list, ok := flag.Value.(pflag.SliceValue); ok {
+			values = list.GetSlice()
+		}
+		for _, value := range values {
+			switch {
+			case flag.Name == "confirm-release":
+			case flag.Name == "set" && strings.Contains(value, "="):
+				key, _, _ := strings.Cut(value, "=")
+				words = append(words, "--set", shellWord(key+"="+hiddenValue))
+			case flag.Value.Type() == "bool" && value == "true":
+				words = append(words, "--"+flag.Name)
+			case flag.Value.Type() == "bool":
+				words = append(words, "--"+flag.Name+"="+value)
+			case slices.Contains(printedFlags, flag.Name):
+				words = append(words, "--"+flag.Name, shellWord(withoutURLSecrets(value)))
+			default:
+				words = append(words, "--"+flag.Name, shellWord(hiddenValue))
+			}
+		}
+	})
+	return strings.Join(words, " ")
+}
+
+// noTerminal reports a standard input that is not a terminal: nobody can
+// answer a prompt there.
+func noTerminal(in io.Reader) bool {
+	file, ok := in.(*os.File)
+	return ok && !term.IsTerminal(int(file.Fd()))
+}
+
+// refuseUnconfirmed refuses a change that cannot be undone when no person can
+// confirm it and --confirm-release does not name this install. The refusal of
+// the release name, which earlier versions accepted, gives the new command.
+// Every other refusal names the preview, which shows what the change does and
+// to which cluster.
+func refuseUnconfirmed(ctx context.Context, k *kube, in io.Reader, yes bool, given, what string) error {
+	want, err := k.confirmation(ctx)
+	if err != nil {
+		return err
+	}
+	target := fmt.Sprintf("release %s in namespace %s of cluster context %s", k.release, k.namespace, k.context)
+	preview := fmt.Sprintf("Run %s with the same flags and without --apply: the preview shows what changes and prints the value for --confirm-release. Nothing changed", k.command)
+	switch {
+	case given == want:
+		return nil
+	case given == k.release:
+		return fmt.Errorf("%w: --confirm-release %s is no longer enough, because most installs share the release name. The value now names one install, here %s. Nothing changed. "+
+			"If you mean this install, run: %s --confirm-release %s", ErrInvalidOption, given, target, k.commandLine, want)
+	case given != "":
+		return fmt.Errorf("%w: --confirm-release %q does not confirm a change of %s. %s", ErrInvalidOption, given, target, preview)
+	case yes, noTerminal(in):
+		return fmt.Errorf("%w. %s. This is %s, and --yes does not confirm it. %s", ErrNotConfirmable, strings.TrimSuffix(what, "."), target, preview)
+	}
+	return nil
+}
+
+// confirmDestructive asks for the confirmation value of the install before a
+// change that cannot be undone. --confirm-release with that value confirms
+// it; --yes does not. Without the flag it reads the value from the terminal.
+func confirmDestructive(ctx context.Context, k *kube, in io.Reader, yes bool, given, what string) error {
+	if err := refuseUnconfirmed(ctx, k, in, yes, given, what); err != nil || given != "" {
+		return err
+	}
+	want, err := k.confirmation(ctx)
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(k.stderr, "%s. This is release %s in namespace %s of cluster context %s. Type %s to continue: ", strings.TrimSuffix(what, "."), k.release, k.namespace, k.context, want)
+	if err := confirm(in, want); err != nil {
 		if errors.Is(err, ErrNotConfirmed) {
-			return fmt.Errorf("%w: the release name was not typed; nothing changed. --confirm-release %s confirms without a prompt", err, k.release)
+			return fmt.Errorf("%w: the typed text is not the value of the prompt; nothing changed", err)
 		}
 		return err
 	}
 	return nil
+}
+
+// destructiveKube is kube for a command that can delete data. It refuses a
+// cluster that only the saved install profile selects while the kubeconfig
+// points at another context: the operator can be looking at one cluster and
+// change the other.
+func (s *settings) destructiveKube(cmd *cobra.Command) (*kube, error) {
+	k, err := s.kube(cmd)
+	if err != nil || s.profileContext == "" {
+		return k, err
+	}
+	kubeconfig := *k
+	kubeconfig.context = ""
+	current, err := kubeconfig.contextName(cmd.Context())
+	if err != nil {
+		if strings.Contains(err.Error(), "current-context is not set") {
+			return k, nil
+		}
+		return nil, fmt.Errorf("read the current context of the kubeconfig: %w", err)
+	}
+	if current != s.profileContext {
+		return nil, fmt.Errorf("%w: install profile %s is on context %s, but the current context is %s. Nothing changed. Name the cluster of this command with --kube-context",
+			ErrClusterMismatch, s.g.profile.Name, s.profileContext, current)
+	}
+	return k, nil
 }

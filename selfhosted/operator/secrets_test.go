@@ -387,20 +387,32 @@ func TestNeedsPatch(t *testing.T) {
 
 func TestInitSecretsCheckedMakesTheInstallKeysLast(t *testing.T) {
 	refused := fmt.Errorf("%w: data of install-b", ErrOtherInstallation)
-	existingKeys := response{match: "kubectl*get secret nullify-generated*", out: `{"metadata":{"name":"nullify-generated"},"data":{"install-id":"aW5zdGFsbC1h"}}`}
+	onlyID := response{match: "kubectl*get secret nullify-generated*", out: `{"metadata":{"name":"nullify-generated"},"data":{"install-id":"aW5zdGFsbC1h"}}`}
+	minio := response{match: "kubectl*get secret nullify-minio*", out: `{"metadata":{"name":"nullify-minio"},"data":{}}`}
+	absent := response{match: "helm*get manifest*", exit: 1, stderr: "Error: release: not found"}
+	namesKeys := response{match: "helm*get manifest*", out: "secretKeyRef: {name: \"nullify-minio\"}\nkey: integrations-encryption-key\n"}
+	namesNoKeys := response{match: "helm*get manifest*", out: "kind: ConfigMap\n"}
 	tests := []struct {
 		name        string
 		responses   []response
 		check       error
+		replace     string
 		wantErr     error
 		wantCreated []string
 	}{
-		{name: "a refused check makes no install keys", check: refused, wantErr: ErrOtherInstallation,
+		{name: "a refused check makes no install keys", responses: []response{absent}, check: refused, wantErr: ErrOtherInstallation,
 			wantCreated: []string{"created Secret nullify-minio"}},
-		{name: "an accepted check makes the install keys last",
+		{name: "an accepted check makes the install keys last", responses: []response{absent},
 			wantCreated: []string{"created Secret nullify-minio", "created Secret nullify-generated"}},
-		{name: "install keys that exist need no check", responses: []response{existingKeys}, check: refused,
+		{name: "a Secret with only the install id of a license request needs the check", responses: []response{absent, onlyID}, check: refused, wantErr: ErrOtherInstallation,
 			wantCreated: []string{"created Secret nullify-minio"}},
+		{name: "an installed release that lost its keys Secret gets no new keys", responses: []response{namesKeys}, wantErr: ErrKeysLost},
+		{name: "an installed release that lost a key gets no new key", responses: []response{namesKeys, onlyID}, wantErr: ErrKeysLost},
+		{name: "--replace-installation accepts new keys for the installed release", responses: []response{namesKeys}, replace: "nullify",
+			wantCreated: []string{"created Secret nullify-minio", "created Secret nullify-generated"}},
+		{name: "a key that the installed release does not read yet is made without the check", responses: []response{namesNoKeys, onlyID}, check: refused,
+			wantCreated: []string{"created Secret nullify-minio"}},
+		{name: "a cluster that cannot tell gets no new keys", responses: []response{minio, {match: "helm*get manifest*", exit: 1, stderr: "Error: Kubernetes cluster unreachable: dial tcp: i/o timeout"}}, wantErr: ErrClusterUnreachable},
 	}
 	values, err := decodeValues(mustMap(t, `{"postgresql":{"mode":"external"},"objectStore":{"mode":"internal"},"observability":{"mode":"otlp"}}`))
 	require.NoError(t, err)
@@ -409,10 +421,40 @@ func TestInitSecretsCheckedMakesTheInstallKeysLast(t *testing.T) {
 			fakeToolsWithInput(t, tt.responses)
 			k := testKube()
 
-			err := initSecretsChecked(t.Context(), k, values, func(context.Context) error { return tt.check })
+			err := initSecretsChecked(t.Context(), k, values, keyGuard{replaceInstallation: tt.replace, newKeys: func(context.Context) error { return tt.check }})
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.wantCreated, regexp.MustCompile(`created Secret \S+`).FindAllString(k.stderr.(*bytes.Buffer).String(), -1))
+		})
+	}
+}
+
+func TestDoctorFixesOfAnInstallKeysSecret(t *testing.T) {
+	values, err := decodeValues(mustMap(t, `{"postgresql":{"mode":"external"},"objectStore":{"mode":"external"},"observability":{"mode":"otlp"}}`))
+	require.NoError(t, err)
+	tests := []struct {
+		name     string
+		manifest response
+		want     []string
+	}{
+		{name: "the installed release lost its keys", manifest: response{match: "helm*get manifest*", out: "key: wrapping-key-k1\n"}, want: []string{"install-keys"}},
+		{name: "a release that is not installed", manifest: response{match: "helm*get manifest*", exit: 1, stderr: "Error: release: not found"}, want: []string{"secrets-init"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{tt.manifest})
+			k := testKube()
+			r := &report{table: true}
+			checkSecretPlans(t.Context(), k, values, r)
+
+			fixes, err := (&settings{}).doctorFixes(t.Context(), k, values, r, false)
+
+			require.NoError(t, err)
+			var got []string
+			for _, fix := range fixes {
+				got = append(got, fix.Name)
+			}
+			require.Equal(t, tt.want, got)
 		})
 	}
 }

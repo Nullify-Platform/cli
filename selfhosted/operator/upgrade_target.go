@@ -296,7 +296,7 @@ func defaultBackup(ctx context.Context, k *kube, o *upgradeOptions, from, to str
 			return fmt.Errorf("%w: upgrade --apply takes a backup first and needs the certificate to encrypt it to, and setup on this cluster saved none. "+
 				"Pass --backup-recipient <cert.pem> of a key pair that you keep (the restore needs its private key), "+
 				"or --backup-recipient-new <dir> to make one: the CLI writes the private key backup-key.pem (mode 0600) and the certificate backup-recipient.pem there, and you keep the private key. "+
-				"With provider snapshots, pass --no-backup --confirm-release %s instead", ErrInvalidOption, k.release)
+				"With provider snapshots, pass --no-backup instead; the preview prints how to confirm it", ErrInvalidOption)
 		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("create %s: %w", dir, err)
