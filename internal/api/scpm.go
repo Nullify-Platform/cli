@@ -24,7 +24,7 @@ var _ = models.RequestScope{}
 // CreateScpmDependenciesQueryBatchInput is the input for CreateScpmDependenciesQueryBatch — Batch query vulnerabilities + malware verdict for dependencies.
 type CreateScpmDependenciesQueryBatchInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Packages []models.EndpointsBatchQueryDependencyPackage `json:"packages,omitempty"`
+	Packages []models.EndpointsBatchQueryDependencyPackage `json:"packages,omitzero"`
 	models.RequestScope
 }
 
@@ -48,7 +48,7 @@ func (c *Client) CreateScpmDependenciesQueryBatch(ctx context.Context, in Create
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Packages []models.EndpointsBatchQueryDependencyPackage `json:"packages,omitempty"`
+		Packages []models.EndpointsBatchQueryDependencyPackage `json:"packages,omitzero"`
 	}{
 		Packages: in.Packages,
 	})
@@ -243,7 +243,7 @@ type CreateScpmFindingsAllowlistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	AllowlistReason string `json:"allowlistReason"`
 	AllowlistType models.ModelsAllowlistType `json:"allowlistType"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	models.RequestScope
 }
 
@@ -269,7 +269,7 @@ func (c *Client) CreateScpmFindingsAllowlist(ctx context.Context, in CreateScpmF
 	bodyBytes, err := json.Marshal(struct {
 		AllowlistReason string `json:"allowlistReason"`
 		AllowlistType models.ModelsAllowlistType `json:"allowlistType"`
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 	}{
 		AllowlistReason: in.AllowlistReason,
 		AllowlistType: in.AllowlistType,
@@ -513,7 +513,7 @@ func (c *Client) ListScpmFindingsPreview(ctx context.Context, in ListScpmFinding
 // CreateScpmFindingsUnallowlistInput is the input for CreateScpmFindingsUnallowlist — Unallowlist Batch of SCPM Findings.
 type CreateScpmFindingsUnallowlistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 	models.RequestScope
 }
@@ -538,7 +538,7 @@ func (c *Client) CreateScpmFindingsUnallowlist(ctx context.Context, in CreateScp
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 		UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 	}{
 		FindingIds: in.FindingIds,
@@ -809,7 +809,7 @@ func (c *Client) ListScpmFindingsFindingIdAutofixActivity(ctx context.Context, i
 type CreateScpmFindingsFindingIdAutofixFixInput struct {
 	FindingID string `path:"findingId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Assignees []models.ModelsUser `json:"assignees,omitempty"`
+	Assignees []models.ModelsUser `json:"assignees,omitzero"`
 	Force *bool `json:"force,omitempty"`
 	Message *string `json:"message,omitempty"`
 	OriginCampaignID *string `json:"originCampaignId,omitempty"`
@@ -840,7 +840,7 @@ func (c *Client) CreateScpmFindingsFindingIdAutofixFix(ctx context.Context, in C
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Assignees []models.ModelsUser `json:"assignees,omitempty"`
+		Assignees []models.ModelsUser `json:"assignees,omitzero"`
 		Force *bool `json:"force,omitempty"`
 		Message *string `json:"message,omitempty"`
 		OriginCampaignID *string `json:"originCampaignId,omitempty"`
@@ -1036,7 +1036,7 @@ func (c *Client) DeleteScpmFindingsFindingIdTicket(ctx context.Context, in Delet
 type CreateScpmFindingsFindingIdTicketInput struct {
 	FindingID string `path:"findingId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Assignees []models.ModelsUser `json:"assignees,omitempty"`
+	Assignees []models.ModelsUser `json:"assignees,omitzero"`
 	CampaignID *string `json:"campaignId,omitempty"`
 	CampaignTitle *string `json:"campaignTitle,omitempty"`
 	Message *string `json:"message,omitempty"`
@@ -1069,7 +1069,7 @@ func (c *Client) CreateScpmFindingsFindingIdTicket(ctx context.Context, in Creat
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Assignees []models.ModelsUser `json:"assignees,omitempty"`
+		Assignees []models.ModelsUser `json:"assignees,omitzero"`
 		CampaignID *string `json:"campaignId,omitempty"`
 		CampaignTitle *string `json:"campaignTitle,omitempty"`
 		Message *string `json:"message,omitempty"`
@@ -1406,12 +1406,12 @@ func (c *Client) ListScpmSettings(ctx context.Context, in ListScpmSettingsInput)
 // UpdateScpmSettingsInput is the input for UpdateScpmSettings — Put SCPM Settings.
 type UpdateScpmSettingsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	AcceptedLicenses []string `json:"acceptedLicenses,omitempty"`
+	AcceptedLicenses []string `json:"acceptedLicenses,omitzero"`
 	CooldownDays int `json:"cooldownDays"`
 	CooldownEnabled bool `json:"cooldownEnabled"`
-	CooldownOverrides map[string]int `json:"cooldownOverrides,omitempty"`
+	CooldownOverrides map[string]int `json:"cooldownOverrides,omitzero"`
 	CooldownWarnOnly *bool `json:"cooldownWarnOnly,omitempty"`
-	PackageAllowlist []models.ModelsSCPMPackageAllowlistEntry `json:"packageAllowlist,omitempty"`
+	PackageAllowlist []models.ModelsSCPMPackageAllowlistEntry `json:"packageAllowlist,omitzero"`
 	models.RequestScope
 }
 
@@ -1435,12 +1435,12 @@ func (c *Client) UpdateScpmSettings(ctx context.Context, in UpdateScpmSettingsIn
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		AcceptedLicenses []string `json:"acceptedLicenses,omitempty"`
+		AcceptedLicenses []string `json:"acceptedLicenses,omitzero"`
 		CooldownDays int `json:"cooldownDays"`
 		CooldownEnabled bool `json:"cooldownEnabled"`
-		CooldownOverrides map[string]int `json:"cooldownOverrides,omitempty"`
+		CooldownOverrides map[string]int `json:"cooldownOverrides,omitzero"`
 		CooldownWarnOnly *bool `json:"cooldownWarnOnly,omitempty"`
-		PackageAllowlist []models.ModelsSCPMPackageAllowlistEntry `json:"packageAllowlist,omitempty"`
+		PackageAllowlist []models.ModelsSCPMPackageAllowlistEntry `json:"packageAllowlist,omitzero"`
 	}{
 		AcceptedLicenses: in.AcceptedLicenses,
 		CooldownDays: in.CooldownDays,

@@ -47,7 +47,7 @@ func TestGetSBOMRequestsNewestRevisionURL(t *testing.T) {
 		want     string
 	}{
 		{name: "revision URL", response: `{"urls":[{"commitSha":"abc123","url":"https://documents.example/sbom?signature=synthetic"}]}`, want: `{"urls":[{"commitSha":"abc123","url":"https://documents.example/sbom?signature=synthetic"}]}`},
-		{name: "empty results", response: `{"urls":[]}`, want: `{}`},
+		{name: "empty results", response: `{"urls":[]}`, want: `{"urls":[]}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -97,7 +97,7 @@ func TestGetLatestSBOMRequestsURLs(t *testing.T) {
 		want     string
 	}{
 		{name: "project URLs", status: http.StatusOK, response: `{"urls":[{"projectId":"one","commitSha":"abc","url":"https://documents.example/one?signature=synthetic"},{"projectId":"two","commitSha":"def","url":"https://documents.example/two?signature=synthetic"}]}`, want: `{"urls":[{"projectId":"one","commitSha":"abc","url":"https://documents.example/one?signature=synthetic"},{"projectId":"two","commitSha":"def","url":"https://documents.example/two?signature=synthetic"}]}`},
-		{name: "no projects", status: http.StatusOK, response: `{"urls":[]}`, want: `{}`},
+		{name: "no projects", status: http.StatusOK, response: `{"urls":[]}`, want: `{"urls":[]}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

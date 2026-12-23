@@ -61,6 +61,14 @@ func TestBuildThreatInputFields(t *testing.T) {
 	require.InDelta(t, 9.8, *in.Cvss, 0.0001)
 	require.Equal(t, "log4j", *in.Keywords)
 	require.Nil(t, in.Description)
+	require.Nil(t, in.ArticleLinks)
+
+	blank := pflag.NewFlagSet("threat create", pflag.ContinueOnError)
+	addThreatCreateFlags(blank)
+	require.NoError(t, blank.Parse([]string{"--title", "x", "--cve-ids", " , "}))
+	in, err = buildThreatInput(blank)
+	require.NoError(t, err)
+	require.Nil(t, in.CveIds)
 
 	bad := pflag.NewFlagSet("threat create", pflag.ContinueOnError)
 	addThreatCreateFlags(bad)

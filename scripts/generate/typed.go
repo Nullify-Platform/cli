@@ -218,11 +218,10 @@ func (r *modelRegistry) goType(ref SchemaRef, prefix string) string {
 //   - everything else        → *T (so optional fields can be omitted via
 //     omitempty AND nullable can be expressed as nil)
 //
-// Slices and maps express absence natively (empty == omitted under omitempty);
-// they're never wrapped in a pointer.
+// Slices and maps express absence as nil, so they're never wrapped in a pointer.
 func (r *modelRegistry) goFieldType(ref SchemaRef, required bool, prefix string) string {
 	base := r.goType(ref, prefix)
-	if strings.HasPrefix(base, "[]") || strings.HasPrefix(base, "map[") {
+	if isSliceOrMap(base) {
 		return base
 	}
 	if required && !ref.Nullable {
@@ -231,12 +230,21 @@ func (r *modelRegistry) goFieldType(ref SchemaRef, required bool, prefix string)
 	return "*" + base
 }
 
-// jsonTag builds a `json:"name,omitempty"` tag string for a struct field. The
-// omitempty rule mirrors the pointer rule: omit unless the field is
-// required-and-non-nullable.
-func jsonTag(name string, required, nullable bool) string {
+func isSliceOrMap(goType string) bool {
+	return strings.HasPrefix(goType, "[]") || strings.HasPrefix(goType, "map[")
+}
+
+// jsonTag builds the json tag of a struct field of type goType. A field that is
+// required and non-nullable is always sent. An optional slice or map takes
+// omitzero, which omits nil but sends an empty value: an API can store its
+// default for an absent list, so an explicit [] must reach it. Every other
+// optional field takes omitempty.
+func jsonTag(name, goType string, required, nullable bool) string {
 	if required && !nullable {
 		return fmt.Sprintf("`json:%q`", name)
+	}
+	if isSliceOrMap(goType) {
+		return fmt.Sprintf("`json:\"%s,omitzero\"`", name)
 	}
 	return fmt.Sprintf("`json:\"%s,omitempty\"`", name)
 }
@@ -298,7 +306,7 @@ func (r *modelRegistry) emitStruct(sb *strings.Builder, name string, s Schema, p
 		}
 		usedNames[fieldName(p)]++
 		typ := r.goFieldType(ref, required, prefix)
-		tag := jsonTag(p, required, ref.Nullable)
+		tag := jsonTag(p, typ, required, ref.Nullable)
 		fmt.Fprintf(sb, "\t%s %s %s\n", goName, typ, tag)
 	}
 	// Sentinel field forbidding collisions across schemas via empty struct names
@@ -688,7 +696,7 @@ func emitInputStruct(sb *strings.Builder, ep Endpoint, r *modelRegistry) {
 				ref := bs.Properties[p]
 				_, required := reqSet[p]
 				typ := r.goFieldType(ref, required, "models.")
-				tag := jsonTag(p, required, ref.Nullable)
+				tag := jsonTag(p, typ, required, ref.Nullable)
 				fmt.Fprintf(sb, "\t%s %s %s\n", bodyFieldName(ep, p), typ, tag)
 			}
 		}
@@ -897,7 +905,7 @@ func emitBodyMarshal(sb *strings.Builder, ep Endpoint, r *modelRegistry) {
 		ref := bs.Properties[p]
 		_, required := reqSet[p]
 		typ := r.goFieldType(ref, required, "models.")
-		tag := jsonTag(p, required, ref.Nullable)
+		tag := jsonTag(p, typ, required, ref.Nullable)
 		fmt.Fprintf(sb, "\t\t%s %s %s\n", fieldName(p), typ, tag)
 	}
 	sb.WriteString("\t}{\n")

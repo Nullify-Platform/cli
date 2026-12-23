@@ -114,7 +114,7 @@ type CreateScaContainersFindingsAllowlistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	AllowlistReason string `json:"allowlistReason"`
 	AllowlistType string `json:"allowlistType"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	models.RequestScope
 }
 
@@ -140,7 +140,7 @@ func (c *Client) CreateScaContainersFindingsAllowlist(ctx context.Context, in Cr
 	bodyBytes, err := json.Marshal(struct {
 		AllowlistReason string `json:"allowlistReason"`
 		AllowlistType string `json:"allowlistType"`
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 	}{
 		AllowlistReason: in.AllowlistReason,
 		AllowlistType: in.AllowlistType,
@@ -339,7 +339,7 @@ func (c *Client) ListScaContainersFindingsPreview(ctx context.Context, in ListSc
 // CreateScaContainersFindingsUnallowlistInput is the input for CreateScaContainersFindingsUnallowlist — Unallowlist Batch of Container Findings.
 type CreateScaContainersFindingsUnallowlistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 	models.RequestScope
 }
@@ -364,7 +364,7 @@ func (c *Client) CreateScaContainersFindingsUnallowlist(ctx context.Context, in 
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 		UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 	}{
 		FindingIds: in.FindingIds,
@@ -577,7 +577,7 @@ func (c *Client) ListScaContainersFindingsFindingIdAutofixActivity(ctx context.C
 type CreateScaContainersFindingsFindingIdAutofixFixInput struct {
 	FindingID string `path:"findingId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Assignees []models.ModelsUser `json:"assignees,omitempty"`
+	Assignees []models.ModelsUser `json:"assignees,omitzero"`
 	Force *bool `json:"force,omitempty"`
 	Message *string `json:"message,omitempty"`
 	OriginCampaignID *string `json:"originCampaignId,omitempty"`
@@ -608,7 +608,7 @@ func (c *Client) CreateScaContainersFindingsFindingIdAutofixFix(ctx context.Cont
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Assignees []models.ModelsUser `json:"assignees,omitempty"`
+		Assignees []models.ModelsUser `json:"assignees,omitzero"`
 		Force *bool `json:"force,omitempty"`
 		Message *string `json:"message,omitempty"`
 		OriginCampaignID *string `json:"originCampaignId,omitempty"`
@@ -866,7 +866,7 @@ func (c *Client) DeleteScaContainersFindingsFindingIdTicket(ctx context.Context,
 type CreateScaContainersFindingsFindingIdTicketInput struct {
 	FindingID string `path:"findingId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Assignees []models.ModelsUser `json:"assignees,omitempty"`
+	Assignees []models.ModelsUser `json:"assignees,omitzero"`
 	CampaignID *string `json:"campaignId,omitempty"`
 	CampaignTitle *string `json:"campaignTitle,omitempty"`
 	Message *string `json:"message,omitempty"`
@@ -898,7 +898,7 @@ func (c *Client) CreateScaContainersFindingsFindingIdTicket(ctx context.Context,
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Assignees []models.ModelsUser `json:"assignees,omitempty"`
+		Assignees []models.ModelsUser `json:"assignees,omitzero"`
 		CampaignID *string `json:"campaignId,omitempty"`
 		CampaignTitle *string `json:"campaignTitle,omitempty"`
 		Message *string `json:"message,omitempty"`
@@ -1256,7 +1256,7 @@ type CreateScaDependenciesFindingsAllowlistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	AllowlistReason string `json:"allowlistReason"`
 	AllowlistType string `json:"allowlistType"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	models.RequestScope
 }
 
@@ -1282,7 +1282,7 @@ func (c *Client) CreateScaDependenciesFindingsAllowlist(ctx context.Context, in 
 	bodyBytes, err := json.Marshal(struct {
 		AllowlistReason string `json:"allowlistReason"`
 		AllowlistType string `json:"allowlistType"`
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 	}{
 		AllowlistReason: in.AllowlistReason,
 		AllowlistType: in.AllowlistType,
@@ -1489,7 +1489,7 @@ func (c *Client) ListScaDependenciesFindingsPreview(ctx context.Context, in List
 // CreateScaDependenciesFindingsUnallowlistInput is the input for CreateScaDependenciesFindingsUnallowlist — Unallowlist Batch of Dependency Findings.
 type CreateScaDependenciesFindingsUnallowlistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 	models.RequestScope
 }
@@ -1514,7 +1514,7 @@ func (c *Client) CreateScaDependenciesFindingsUnallowlist(ctx context.Context, i
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 		UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 	}{
 		FindingIds: in.FindingIds,
@@ -1772,7 +1772,7 @@ func (c *Client) ListScaDependenciesFindingsFindingIdAutofixCacheDiff(ctx contex
 type CreateScaDependenciesFindingsFindingIdAutofixFixInput struct {
 	FindingID string `path:"findingId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Assignees []models.ModelsUser `json:"assignees,omitempty"`
+	Assignees []models.ModelsUser `json:"assignees,omitzero"`
 	Force *bool `json:"force,omitempty"`
 	Message *string `json:"message,omitempty"`
 	OriginCampaignID *string `json:"originCampaignId,omitempty"`
@@ -1803,7 +1803,7 @@ func (c *Client) CreateScaDependenciesFindingsFindingIdAutofixFix(ctx context.Co
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Assignees []models.ModelsUser `json:"assignees,omitempty"`
+		Assignees []models.ModelsUser `json:"assignees,omitzero"`
 		Force *bool `json:"force,omitempty"`
 		Message *string `json:"message,omitempty"`
 		OriginCampaignID *string `json:"originCampaignId,omitempty"`
@@ -2061,7 +2061,7 @@ func (c *Client) DeleteScaDependenciesFindingsFindingIdTicket(ctx context.Contex
 type CreateScaDependenciesFindingsFindingIdTicketInput struct {
 	FindingID string `path:"findingId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Assignees []models.ModelsUser `json:"assignees,omitempty"`
+	Assignees []models.ModelsUser `json:"assignees,omitzero"`
 	CampaignID *string `json:"campaignId,omitempty"`
 	CampaignTitle *string `json:"campaignTitle,omitempty"`
 	Message *string `json:"message,omitempty"`
@@ -2093,7 +2093,7 @@ func (c *Client) CreateScaDependenciesFindingsFindingIdTicket(ctx context.Contex
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Assignees []models.ModelsUser `json:"assignees,omitempty"`
+		Assignees []models.ModelsUser `json:"assignees,omitzero"`
 		CampaignID *string `json:"campaignId,omitempty"`
 		CampaignTitle *string `json:"campaignTitle,omitempty"`
 		Message *string `json:"message,omitempty"`
@@ -2780,9 +2780,9 @@ func (c *Client) CreateScaExternalSbomsProductsProductIdUploadsUploadIdFinish(ct
 // CreateScaReevaluationsInput is the input for CreateScaReevaluations — Re-evaluate Stored SBOMs.
 type CreateScaReevaluationsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	CveIds []string `json:"cve_ids,omitempty"`
+	CveIds []string `json:"cve_ids,omitzero"`
 	Kind *string `json:"kind,omitempty"`
-	RepositoryIds []string `json:"repository_ids,omitempty"`
+	RepositoryIds []string `json:"repository_ids,omitzero"`
 	ThreatID *string `json:"threat_id,omitempty"`
 	models.RequestScope
 }
@@ -2807,9 +2807,9 @@ func (c *Client) CreateScaReevaluations(ctx context.Context, in CreateScaReevalu
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		CveIds []string `json:"cve_ids,omitempty"`
+		CveIds []string `json:"cve_ids,omitzero"`
 		Kind *string `json:"kind,omitempty"`
-		RepositoryIds []string `json:"repository_ids,omitempty"`
+		RepositoryIds []string `json:"repository_ids,omitzero"`
 		ThreatID *string `json:"threat_id,omitempty"`
 	}{
 		CveIds: in.CveIds,
