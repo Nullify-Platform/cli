@@ -149,6 +149,7 @@ func noReconnect(t *testing.T) {
 // the same command. It works as printed, and in the end the workloads and the
 // CronJobs run and the lock is free.
 func TestAnUnfinishedRunNamesTheWayOut(t *testing.T) {
+	setForTest(t, &dumpRetryDelay, 0)
 	noReconnect(t)
 	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
 	fixture, key := backupFixture(t)

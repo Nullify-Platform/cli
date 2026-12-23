@@ -54,10 +54,11 @@ func chartNames() map[string][]string {
 }
 
 // unknownNames returns what a kubectl call names that neither the chart nor
-// the test has: an object of the release, or a container of a Pod. applied
-// are the manifests that the test sent to kubectl, and answers the output of
-// the fake tools, which holds the objects that a command found in the cluster.
-func unknownNames(call string, names map[string][]string, applied []byte, answers string) []string {
+// the test has: an object of the release, or a container of a Pod. made has the
+// containers of the manifests that the test sent to kubectl, and answers is the
+// output of the fake tools, which holds the objects that a command found in the
+// cluster.
+func unknownNames(call string, names, made map[string][]string, answers string) []string {
 	args := strings.Fields(call)
 	if len(args) == 0 || args[0] != "kubectl" {
 		return nil
@@ -66,7 +67,6 @@ func unknownNames(call string, names map[string][]string, applied []byte, answer
 		args = args[:end]
 	}
 
-	made := appliedContainers(applied)
 	known := func(kind, name string) bool {
 		kind = strings.Replace(kind, "svc", "service", 1)
 		component, ours := strings.CutPrefix(name, "nullify-")
@@ -187,7 +187,7 @@ func requireChartNames(t *testing.T, dir string) {
 	if err != nil {
 		return
 	}
-	applied := allInput(t, dir)
+	made := appliedContainers(allInput(t, dir))
 	var answers strings.Builder
 	files, err := filepath.Glob(filepath.Join(dir, "*.[0-9]*"))
 	if err != nil {
@@ -206,7 +206,7 @@ func requireChartNames(t *testing.T, dir string) {
 			job, _, _ := strings.Cut(created, " ")
 			_, _ = answers.WriteString(`"` + job + `"`)
 		}
-		if unknown := unknownNames(call, names, applied, answers.String()); len(unknown) > 0 {
+		if unknown := unknownNames(call, names, made, answers.String()); len(unknown) > 0 {
 			t.Errorf("%s\nnames %s, which the chart does not have (testdata/chart-names.tsv)", strings.TrimSpace(call), strings.Join(unknown, ", "))
 		}
 	}
@@ -234,6 +234,6 @@ func TestUnknownNames(t *testing.T) {
 		{call: "kubectl logs --selector app.kubernetes.io/instance=nullify,app.kubernetes.io/component=migrate --prefix -c app", want: []string{"container app of Pod nullify-migrate"}},
 		{call: "kubectl --namespace nullify exec nullify-gitmirror-shard-0 -c gitmirror -- wget", want: []string{"container gitmirror of Pod nullify-gitmirror-shard-0"}},
 	} {
-		require.Equal(t, tt.want, unknownNames(tt.call, chartNames(), []byte(pod), tt.answers), tt.call)
+		require.Equal(t, tt.want, unknownNames(tt.call, chartNames(), appliedContainers([]byte(pod)), tt.answers), tt.call)
 	}
 }

@@ -19,14 +19,17 @@ import (
 
 // clusterTool stands in for helm and kubectl of a cluster that keeps its state:
 // the journal, the Lease, one Deployment, the helm revision and the database. It
-// logs each change to the file events. After event number $(cat kill), the run
+// logs each change to the file events. After event number $(<kill), the run
 // that uses the cluster is dead: each later call fails with the text of the file
 // death and changes nothing. With an empty death, only the call of that event
 // fails. A call that the state does not answer goes to the responses of fakeTools.
-const clusterTool = `#!/usr/bin/env bash
+// Tests make tens of thousands of calls, so value reads a file into REPLY without
+// the new process of $(<file).
+const clusterTool = `#!/bin/bash
 cd "$FAKE_DIR" || exit 1
 call="${0##*/} $*"
-if dead="$(cat dead 2>/dev/null)"; then printf '%s\n' "$dead" >&2; exit 1; fi
+value() { IFS= read -r -d '' REPLY <"$1"; while [[ "$REPLY" == *$'\n' ]]; do REPLY="${REPLY%$'\n'}"; done; }
+if [[ -e dead ]]; then value dead; printf '%s\n' "$REPLY" >&2; exit 1; fi
 printf '%s\n' "$call" >>calls.log
 IFS= read -r -d '' input
 if [[ -n "$input" ]]; then printf '%s\n---\n' "$input" >>"stdin.all.$$"; fi
@@ -34,17 +37,18 @@ event() {
   printf '%s\n' "$*" >>events
   events=0
   while read -r _; do events=$((events + 1)); done <events
-  if (( events == $(<kill) )); then if [[ -s death ]]; then cp death dead.new; mv dead.new dead; cat death >&2; else echo 'error: the answer was lost' >&2; fi; exit 1; fi
+  value kill
+  if (( events == REPLY )); then if [[ -s death ]]; then cp death dead.new; mv dead.new dead; cat death >&2; else echo 'error: the answer was lost' >&2; fi; exit 1; fi
 }
-show() { printf '%s' "$(<"$1")"; }
+show() { value "$1"; printf '%s' "$REPLY"; }
 refuse() { echo "error: $1" >&2; exit 1; }
-revision="$(<revision)"
-broken="$(<broken)"
+value revision; revision="$REPLY"
+value broken; broken="$REPLY"
 if [[ -n "$broken" && "$call" == *"$broken"* ]]; then refuse 'no space left on device'; fi
 case "$call" in
   *" get configmap nullify-maintenance "*) show journal; exit ;;
   *" apply --field-manager=nullify-maintenance "*)
-    rejected="$(<rejected)"
+    value rejected; rejected="$REPLY"
     if [[ -n "$rejected" && "$input" == *"$rejected"* ]]; then refuse 'etcdserver: request timed out'; fi
     printf '%s' "$input" >journal
     record=journal
@@ -54,19 +58,19 @@ case "$call" in
   *" get lease "*) show lease; exit ;;
   *" create --field-manager=nullify-maintenance "* | *" replace --field-manager=nullify-maintenance "*) printf '%s' "$input" >lease; event lock; exit ;;
   *" delete lease "*) : >lease; event unlock; exit ;;
-  *" get deployments "*) show "deployments.$(<workloads)"; exit ;;
+  *" get deployments "*) value workloads; show "deployments.$REPLY"; exit ;;
   *" patch deployment/nullify-api "*'"replicas":0'*) echo stopped >workloads; event stop; exit ;;
   *" patch deployment/nullify-api "*) echo running >workloads; event start; exit ;;
   *" rollout status "*) event wait; exit ;;
   *" apply -f -"*)
     if [[ "$input" == *'"kind":"Pod"'* ]]; then printf '%s' "$input" >toolbox; exit; fi ;;
-  *" get pods "*"component=toolbox "*) printf '{"items":[%s]}' "$(<toolbox)"; exit ;;
+  *" get pods "*"component=toolbox "*) value toolbox; printf '{"items":[%s]}' "$REPLY"; exit ;;
   *" delete pod "*) : >toolbox; exit ;;
   *" get cronjobs "*component=* | *" get cronjob "*component=*) echo '{"items":[]}'; exit ;;
-  *" get cronjobs "* | *" get cronjob "*) if [[ -s cronjobs ]]; then show "cronjobs.$(<cronjobs)"; exit; fi ;;
+  *" get cronjobs "* | *" get cronjob "*) if [[ -s cronjobs ]]; then value cronjobs; show "cronjobs.$REPLY"; exit; fi ;;
   *" patch cronjob/nullify-tenant-retention "*'"suspend":true'*) echo suspended >cronjobs; event suspend; exit ;;
   *" patch cronjob/nullify-tenant-retention "*) echo active >cronjobs; event resume; exit ;;
-  *"pg-tool dump"*) event "backup $(<workloads)"; printf 'dump %s' "$events"; exit ;;
+  *"pg-tool dump"*) value workloads; event "backup $REPLY"; printf 'dump %s' "$events"; exit ;;
   *" -v databases="*)
     if [[ "$input" == 'SELECT d, EXISTS '* ]]; then echo 'nullify|t|owner'; elif [[ "$input" != *pg_stat_activity* ]]; then echo 0; fi
     exit ;;
@@ -77,7 +81,8 @@ case "$call" in
   "helm "*" --dry-run"*) ;;
   "helm "*" upgrade nullify "*)
     event helm
-    case "$(<result)" in
+    value result
+    case "$REPLY" in
       'changes nothing') refuse 'the chart does not fit the cluster' ;;
       'fails in the migration') echo "$((revision + 1))" >revision; refuse 'pre-upgrade hooks failed' ;;
     esac
@@ -291,6 +296,7 @@ func killsOf(run upgradeKill, events []string, from int) []upgradeKill {
 // is running, the resume changes nothing. After maintenance unlock the resume
 // goes on: it fails in helm upgrade, which starts an automatic restore.
 func TestNoResumeRestoresOverNewerData(t *testing.T) {
+	setForTest(t, &dumpRetryDelay, 0)
 	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
 	fixture, _ := backupFixture(t)
 	recipient := filepath.Join(fixture, "cert.pem")
