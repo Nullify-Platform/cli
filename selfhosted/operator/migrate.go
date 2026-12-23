@@ -38,14 +38,18 @@ type migrationJob struct {
 	name     string
 	key      string
 	manifest []byte
+	// accounts are the ServiceAccounts of the chart that the Pod needs.
+	accounts map[string]map[string]any
 }
 
 // renderMigrationJob renders the migration Job of the chart and values of o
 // with the schema-runner command. A status Job gets a name of its own, no
 // migration key, no provision step and no record step, so it changes no
-// schema and no workload waits for it. An up Job keeps the name and the
-// migration key of the chart, so it records the key like the Job that helm
-// runs.
+// schema and no workload waits for it. An up Job keeps the migration key of the
+// chart, so it records the key like the Job that helm runs. When that Job is
+// part of the release, the up Job gets a name of its own: helm cannot change
+// the Pod of a Job that exists, and the Pod of the CLI differs from the Pod of
+// the chart (prepareBeforeHelm).
 func renderMigrationJob(ctx context.Context, k *kube, o releaseOptions, command string) (*migrationJob, error) {
 	// The chart has no reset-runtime command: its status Job has the same
 	// databases and credentials.
@@ -64,7 +68,7 @@ func renderMigrationJob(ctx context.Context, k *kube, o releaseOptions, command 
 			return nil, err
 		}
 	}
-	object, err := migrationJobObject(plan.Manifest, rendered)
+	object, err := migrationJobObject(plan.objects(), rendered)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +90,9 @@ func renderMigrationJob(ctx context.Context, k *kube, o releaseOptions, command 
 
 	if command == migrateUp {
 		if !hook {
-			metadata["annotations"] = map[string]any{"meta.helm.sh/release-name": k.release, "meta.helm.sh/release-namespace": k.namespace}
+			metadata["name"] = name(k.release, "migrate-up-"+key)
+			spec, _ := object["spec"].(map[string]any)
+			spec["ttlSecondsAfterFinished"] = 3600
 		}
 	} else {
 		suffix := make([]byte, 3)
@@ -101,12 +107,16 @@ func renderMigrationJob(ctx context.Context, k *kube, o releaseOptions, command 
 		}
 	}
 
+	accounts, err := prepareBeforeHelm(plan, object)
+	if err != nil {
+		return nil, fmt.Errorf("prepare the migration Job: %w", err)
+	}
 	jobName, _ := metadata["name"].(string)
 	manifest, err := json.Marshal(object)
 	if err != nil {
 		return nil, fmt.Errorf("encode migration Job: %w", err)
 	}
-	return &migrationJob{name: jobName, key: key, manifest: manifest}, nil
+	return &migrationJob{name: jobName, key: key, manifest: manifest, accounts: accounts}, nil
 }
 
 // planForInstalledServer renders the plan again without TLS for the bundled
@@ -243,13 +253,21 @@ func runMigrationJob(ctx context.Context, k *kube, j *migrationJob, out io.Write
 	if _, err := k.kubectlIn(ctx, "delete", "job", j.name, "--ignore-not-found", "--cascade=foreground", "--timeout=5m"); err != nil {
 		return fmt.Errorf("delete the migration Job of an earlier run: %w", err)
 	}
+	remove, err := createHookObjects(ctx, k, j.accounts)
+	defer remove()
+	if err != nil {
+		return fmt.Errorf("start migration Job %s: %w", j.name, err)
+	}
 	if err := k.create(ctx, j.manifest); err != nil {
 		return fmt.Errorf("start migration Job %s: %w", j.name, err)
 	}
-	err := waitJob(ctx, k, j.name, migrationJobLimit)
+	err = waitJob(ctx, k, j.name, migrationJobLimit)
+	if errors.Is(err, ErrPodBlocked) {
+		return deleteBlockedJob(ctx, k, j.name, err)
+	}
 	logsErr := k.kubectlStream(ctx, nil, out, "logs", "job/"+j.name, "--all-containers", "--prefix", "--tail=200")
 	if err != nil {
-		return errors.Join(deleteBlockedJob(ctx, k, j.name, err), logsErr)
+		return errors.Join(err, logsErr)
 	}
 	return nil
 }

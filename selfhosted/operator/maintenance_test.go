@@ -1196,7 +1196,7 @@ func TestRenderMigrationJobOfTheChart(t *testing.T) {
 	}{
 		{name: "status runs the status Job of the chart", command: migrateStatus, wantName: `^nullify-migrate-status-[0-9a-f]{6}$`,
 			wantComponent: "migrate-status", wantContainers: []string{"tenant", "vuln-database"}, wantArgs: []any{"--set", "tenant", "status"}},
-		{name: "up runs the Job with the migration key", command: migrateUp, wantName: `^nullify-migrate-c1859acf6226feb1$`, wantKey: "c1859acf6226feb1",
+		{name: "up runs the Job with the migration key", command: migrateUp, wantName: `^nullify-migrate-up-c1859acf6226feb1$`, wantKey: "c1859acf6226feb1",
 			wantComponent: "migrate", wantContainers: []string{"provision", "tenant", "vuln-database", "record"}, wantArgs: []any{"--set", "tenant", "up"}},
 	}
 	for _, tt := range tests {

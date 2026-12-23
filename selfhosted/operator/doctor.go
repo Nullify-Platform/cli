@@ -1045,7 +1045,7 @@ func health(ctx context.Context, k *kube, values *chartValues, r *report) {
 		return
 	}
 	k = k.withJobs(values)
-	checkMaintenance(ctx, k, r)
+	checkLastUpgrade(ctx, k, r)
 	checkWorkloads(ctx, k, values.managedPullRegistry(), r)
 	checkCronJobs(ctx, k, time.Now(), r)
 	checkPullCredentials(ctx, k, values, time.Now(), r)

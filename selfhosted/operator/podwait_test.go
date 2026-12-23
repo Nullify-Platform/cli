@@ -3,7 +3,10 @@ package operator
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -137,4 +140,67 @@ func TestABlockedJobDoesNotStartLater(t *testing.T) {
 			require.Regexp(t, ` delete job \S+ --ignore-not-found --cascade=foreground$`, strings.Join(logged, "\n"))
 		})
 	}
+}
+
+// TestARefusedPodEndsTheWait starts the status Job of an upgrade whose Pod the
+// cluster refuses.
+func TestARefusedPodEndsTheWait(t *testing.T) {
+	const (
+		running  = `{"status":{"active":0}}`
+		deadline = `{"status":{"conditions":[{"type":"Failed","status":"True","reason":"DeadlineExceeded"}]}}`
+		class    = `pods "nullify-migrate-" is forbidden: no PriorityClass with name nullify.nullify.platform was found`
+		quota    = `pods "nullify-migrate-" is forbidden: exceeded quota: pods`
+	)
+	for _, tt := range []struct {
+		name, message string
+		before        time.Duration
+		after         time.Duration
+		want          error
+	}{
+		{name: "a missing PriorityClass", message: class, before: 10 * time.Second, want: ErrPodRefused},
+		{name: "a policy", message: `admission webhook "policy.example" denied the request: no`, before: 10 * time.Second, want: ErrPodRefused},
+		{name: "a quota can get free", message: quota, after: 9 * time.Minute, before: 11 * time.Minute, want: ErrPodBlocked},
+		{name: "a webhook can start", message: `failed calling webhook "policy.example": connection refused`, after: 9 * time.Minute, before: 11 * time.Minute, want: ErrPodBlocked},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			events, err := json.Marshal(map[string]any{"items": []any{map[string]any{"message": "Error creating: " + tt.message}}})
+			require.NoError(t, err)
+			calls := fakeTools(t, []response{
+				{match: "kubectl*get jobs *", out: `{"items":[]}`},
+				{match: "kubectl*get job *", out: running},
+				{match: "kubectl*get pods*", out: `{"items":[]}`},
+				{match: "kubectl*get events*", out: string(events)},
+			})
+			synctest.Test(t, func(t *testing.T) {
+				started := time.Now()
+
+				err := runMigrationJob(t.Context(), testKube(), &migrationJob{name: "nullify-migrate", manifest: []byte("{}")}, io.Discard)
+
+				require.ErrorIs(t, err, tt.want)
+				require.ErrorContains(t, err, tt.message)
+				require.Greater(t, time.Since(started), tt.after)
+				require.Less(t, time.Since(started), tt.before)
+			})
+			require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), " logs ", "a Pod that does not exist has no log")
+		})
+	}
+
+	t.Run("the Job ends at its own deadline first", func(t *testing.T) {
+		calls := fakeTools(t, []response{
+			{match: "kubectl*get job *", out: running},
+			{match: "kubectl*get pods*", out: `{"items":[]}`},
+			{match: "kubectl*get events*", out: `{"items":[{"message":"exceeded quota: pods"}]}`},
+		})
+		synctest.Test(t, func(t *testing.T) {
+			go func() {
+				time.Sleep(time.Minute)
+				_ = os.WriteFile(filepath.Join(filepath.Dir(calls), "out.0"), []byte(deadline), 0o600)
+			}()
+
+			err := waitJob(t.Context(), testKube(), "nullify-migrate", time.Hour)
+
+			require.ErrorIs(t, err, ErrPodBlocked)
+			require.ErrorContains(t, err, "exceeded quota: pods")
+		})
+	})
 }

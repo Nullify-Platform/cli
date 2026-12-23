@@ -587,11 +587,13 @@ func waitPodsGone(ctx context.Context, k *kube, selector string, limit time.Dura
 }
 
 // waitJob waits until the Job completes or fails, up to limit. It prints what
-// it waits for, and ends early when the Pod of the Job cannot start.
+// it waits for, and ends early when the Pod of the Job cannot start. A Job can
+// also fail at its own deadline before that: the error then has the reason too.
 func waitJob(ctx context.Context, k *kube, jobName string, limit time.Duration) error {
 	started := time.Now()
-	said, looked := started, started
+	said, looked := started, started.Add(firstLook-blockLook)
 	watch := newStartWatch(k, k.stderr, lastingLimit)
+	blocked := ""
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for Job %s (up to %s)\n", jobName, limit.Round(time.Second))
 	for {
 		var j job
@@ -601,6 +603,9 @@ func waitJob(ctx context.Context, k *kube, jobName string, limit time.Duration) 
 		for _, condition := range j.Status.Conditions {
 			if condition.Status == "True" && condition.Type == "Complete" {
 				return nil
+			}
+			if condition.Status == "True" && condition.Type == "Failed" && blocked != "" {
+				return fmt.Errorf("%w: Job %s failed: %w: %s", ErrCommand, jobName, ErrPodBlocked, blocked)
 			}
 			if condition.Status == "True" && condition.Type == "Failed" {
 				return fmt.Errorf("%w: Job %s failed", ErrCommand, jobName)
@@ -615,8 +620,9 @@ func waitJob(ctx context.Context, k *kube, jobName string, limit time.Duration) 
 			if err := watch.look(blocks, now); err != nil {
 				return fmt.Errorf("job %s: %w", jobName, err)
 			}
-			if block := blockText(blocks); late && block != "" {
-				return fmt.Errorf("%w: Job %s did not end in %s: %w: %s", ErrTimeout, jobName, limit, ErrPodBlocked, block)
+			blocked = blockText(blocks)
+			if late && blocked != "" {
+				return fmt.Errorf("%w: Job %s did not end in %s: %w: %s", ErrTimeout, jobName, limit, ErrPodBlocked, blocked)
 			}
 			if late {
 				return fmt.Errorf("%w: Job %s did not end in %s. The Job can still run: %s shows it", ErrTimeout, jobName, limit, k.kubectlHint("get job "+jobName))
@@ -679,8 +685,19 @@ func jobBlocks(ctx context.Context, k *kube, jobName string) map[string]podBlock
 	if err := k.getJSON(ctx, &events, "events", "--field-selector", "involvedObject.kind=Job,involvedObject.name="+jobName+",reason=FailedCreate"); err != nil || len(events.Items) == 0 {
 		return nil
 	}
-	blocks["of Job "+jobName] = podBlock{reason: "the cluster refuses it: " + truncate(cell(events.Items[len(events.Items)-1].Message), 240)}
+	message := events.Items[len(events.Items)-1].Message
+	blocks["of Job "+jobName] = podBlock{reason: "the cluster refuses it: " + truncate(cell(message), 240), refused: refusesForGood(message)}
 	return blocks
+}
+
+// refusesForGood reports a refusal of a Pod that another attempt does not
+// change. A quota is free again when other Pods end, and a webhook that does not
+// answer can start.
+func refusesForGood(message string) bool {
+	if strings.Contains(message, "exceeded quota") || strings.Contains(message, "failed calling webhook") {
+		return false
+	}
+	return strings.Contains(message, "is forbidden") || strings.Contains(message, "denied the request")
 }
 
 func sleep(ctx context.Context, d time.Duration) error {

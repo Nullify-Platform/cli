@@ -699,8 +699,23 @@ func planStamp(ctx context.Context, k *kube, o restoreOptions) (string, []byte, 
 		return "", nil, err
 	}
 	job := name(k.release, "restore-"+strings.ToLower(o.stamp))
-	manifest, err := plan.document("Job", job)
-	return job, manifest, err
+	document, err := plan.document("Job", job)
+	if err != nil {
+		return "", nil, err
+	}
+
+	var object map[string]any
+	if err := yaml.Unmarshal(document, &object); err != nil {
+		return "", nil, fmt.Errorf("decode restore Job %s: %w", job, err)
+	}
+	if _, err := prepareBeforeHelm(plan, object); err != nil {
+		return "", nil, fmt.Errorf("prepare restore Job %s: %w", job, err)
+	}
+	manifest, err := json.Marshal(object)
+	if err != nil {
+		return "", nil, fmt.Errorf("encode restore Job %s: %w", job, err)
+	}
+	return job, manifest, nil
 }
 
 // restoreJobLimit is above the activeDeadlineSeconds of the restore Job
@@ -716,9 +731,12 @@ func restoreStamp(ctx context.Context, k *kube, job string, manifest []byte, tim
 		return fmt.Errorf("start restore Job %s: %w", job, err)
 	}
 	err := waitJob(ctx, k, job, restoreJobLimit)
+	if errors.Is(err, ErrPodBlocked) {
+		return deleteBlockedJob(ctx, k, job, err)
+	}
 	logsErr := k.kubectlStream(ctx, nil, k.stdout, "logs", "job/"+job, "--all-containers", "--prefix", "--tail=100")
 	if err != nil {
-		return errors.Join(deleteBlockedJob(ctx, k, job, err), logsErr)
+		return errors.Join(err, logsErr)
 	}
 	return nil
 }

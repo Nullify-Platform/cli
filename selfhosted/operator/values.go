@@ -727,13 +727,24 @@ func (p *helmPlan) values(release string) (*chartValues, error) {
 	}
 	values.facts, err = configMap.facts()
 	values.manifest = p.Manifest
-	for _, hook := range p.Hooks {
-		values.hooks += "---\n" + hook.Manifest + "\n"
-	}
+	values.hooks = p.hooks()
 	values.chartVersion = p.Chart.Metadata.Version
 	values.config, values.merged = p.Config, merged
 	return values, err
 }
+
+// hooks returns the rendered hook objects, which helm keeps apart from the
+// manifest.
+func (p *helmPlan) hooks() string {
+	var hooks strings.Builder
+	for _, hook := range p.Hooks {
+		hooks.WriteString("---\n" + hook.Manifest + "\n")
+	}
+	return hooks.String()
+}
+
+// objects returns all rendered objects of the chart.
+func (p *helmPlan) objects() string { return p.Manifest + "\n" + p.hooks() }
 
 // document returns the rendered object with the kind and name.
 func (p *helmPlan) document(kind, objectName string) ([]byte, error) {
