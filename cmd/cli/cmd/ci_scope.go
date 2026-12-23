@@ -168,13 +168,20 @@ func (s repositoryScope) includes(ep scannerEndpoint, finding json.RawMessage) b
 	if s.all || !ep.hasRepository {
 		return true
 	}
+	id := findingRepositoryID(finding)
+	return id == "" || strings.EqualFold(id, s.id)
+}
+
+// findingRepositoryID returns the repository ID of a finding, or nothing when
+// it names none.
+func findingRepositoryID(finding json.RawMessage) string {
 	var fields struct {
-		RepositoryID *string `json:"repositoryId"`
+		RepositoryID string `json:"repositoryId"`
 	}
-	if err := json.Unmarshal(finding, &fields); err != nil || fields.RepositoryID == nil || *fields.RepositoryID == "" {
-		return true
+	if err := json.Unmarshal(finding, &fields); err != nil {
+		return ""
 	}
-	return strings.EqualFold(normalizeRepositoryID(*fields.RepositoryID), s.id)
+	return normalizeRepositoryID(fields.RepositoryID)
 }
 
 // describe names the scope for the command's log.

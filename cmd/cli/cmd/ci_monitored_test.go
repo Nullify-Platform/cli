@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -198,6 +199,47 @@ func TestCIGateNamesTheScannersThatDidNotRun(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Contains(t, out, "Not scanned, so not covered: sast, sca_dependencies, sca_containers")
+}
+
+// TestCICommandsForAHiddenRepositoryWithFindings gives a token whose teams do not own the repository findings of its
+// teams. The report lists them, and the gate still fails, because it cannot see the rest.
+func TestCICommandsForAHiddenRepositoryWithFindings(t *testing.T) {
+	const own, unplaced = `{"id":"s1","repositoryId":"42","severity":"HIGH"}`, `{"id":"s1","severity":"HIGH"}`
+	tests := []struct {
+		name       string
+		cmd        *cobra.Command
+		repository string
+		finding    string
+		exit       int
+		wantErr    error
+		out        string
+		warning    string
+	}{
+		{name: "the report lists them", cmd: ciReportCmd, repository: "42", finding: own, out: "| sast | high | 1 |", warning: "only the findings that belong to its teams. Use a token with full access"},
+		{name: "the gate fails", cmd: ciGateCmd, repository: "42", finding: own, exit: ExitUsageError, wantErr: errRepositoryHidden},
+		{name: "a report by name", cmd: ciReportCmd, repository: "acme/app", finding: own, exit: ExitUsageError, wantErr: errRepositoryHidden},
+		{name: "a report with findings of another repository", cmd: ciReportCmd, repository: "7", finding: own, exit: ExitUsageError, wantErr: errRepositoryHidden},
+		{name: "a report with findings that name no repository", cmd: ciReportCmd, repository: "42", finding: unplaced, exit: ExitUsageError, wantErr: errRepositoryHidden},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			useCIEnv(t)
+			serveAPI(t, repositoryList(""), func(r *http.Request) (int, string) {
+				bodies := map[string]string{"/admin/access/me": `{"teamScopeEnabled":true}`}
+				return http.StatusOK, cmp.Or(bodies[r.URL.Path], `{"findings":[`+tt.finding+`],"numItems":1}`)
+			})
+
+			var out string
+			var err error
+			warnings := captureStderr(t, func() { out, err = runCI(t, tt.cmd, map[string]string{"repository-id": tt.repository}) })
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.exit, ExitCodeForError(err))
+			require.Equal(t, tt.exit != ExitSuccess, out == "", "a refused repository prints no result: %q", out)
+			require.Contains(t, out, tt.out)
+			require.Contains(t, warnings, tt.warning)
+		})
+	}
 }
 
 func TestCIGateChecksOnlyTheScannersItReads(t *testing.T) {

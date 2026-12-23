@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -79,7 +80,10 @@ Exit codes:
   2 - Authentication error: every scanner refused access (401 or 403)
   3 - Network/API error: no scanner could be read
   4 - Invalid flags or flag values, or a repository that Nullify does not
-      monitor or that the token cannot see`,
+      monitor or that the token cannot see. A token that is limited to teams
+      gets a report of a repository that no team of it owns when
+      --repository-id or the CI platform gives the provider's ID and its
+      teams have findings there`,
 	Example: `  nullify ci report
   nullify ci report --repository-id 123456789
   nullify ci report --all-repositories
@@ -192,9 +196,12 @@ func runCIReport(cmd *cobra.Command) error {
 		return err
 	}
 	endpoints := allScannerEndpoints()
-	scope, err = scope.resolveMonitored(ctx, authCtx.APIClient(), endpoints, os.Stderr)
-	if err != nil {
-		return err
+	resolved, hiddenErr := scope.resolveMonitored(ctx, authCtx.APIClient(), endpoints, os.Stderr)
+	switch {
+	case hiddenErr == nil:
+		scope = resolved
+	case scope.id == "" || !errors.Is(hiddenErr, errRepositoryHidden):
+		return hiddenErr
 	}
 
 	fmt.Fprintf(os.Stderr, "Scope: %s\n", scope.describe())
@@ -204,6 +211,12 @@ func runCIReport(cmd *cobra.Command) error {
 	)
 	if err := checkReportReads(reports); err != nil {
 		return err
+	}
+	if hiddenErr != nil {
+		if !anyFindingOf(reports, scope) {
+			return hiddenErr
+		}
+		fmt.Fprintf(os.Stderr, "Warning: the token is limited to its teams, and none of them owns %s, so the report has only the findings that belong to its teams. Use a token with full access for a complete result\n", scope.describe())
 	}
 
 	if format == "sarif" {
