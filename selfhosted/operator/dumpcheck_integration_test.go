@@ -56,6 +56,9 @@ func TestIntegrationDumpTarget(t *testing.T) {
 		{name: "a database of another owner", target: "postgres", want: []string{}},
 		{name: "a database of another owner without the CREATE right", target: "postgres", grants: "REVOKE CREATE ON SCHEMA public FROM full_member, no_set;",
 			want: []string{"role owner_role makes or owns tables of the dump, and it has no CREATE right on schema public"}, wantErr: ErrCommand, wantText: "permission denied for schema public"},
+		{name: "a schema of the dump", source: "CREATE SCHEMA extra AUTHORIZATION owner_role;", target: "owner_role", want: []string{}},
+		{name: "a schema of the dump in a database of another owner", source: "CREATE SCHEMA extra AUTHORIZATION owner_role;", target: "postgres",
+			want: []string{"the dump has schema extra, and owner_role has no CREATE right on database nullify"}, wantErr: ErrCommand, wantText: "permission denied for database nullify"},
 	}
 
 	docker, err := exec.LookPath("docker")
