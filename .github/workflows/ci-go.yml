@@ -30,6 +30,7 @@ jobs:
           NULLIFY_TEST_HELM_4: ${{ runner.temp }}/helm-4
         run: |
           sed -i 's/if major > 3 {/if major > 3 \&\& args[0] != "rollback" {/' selfhosted/operator/helmwait.go
+          sed -i 's/stdout: io.Discard, stderr: io.Discard/stdout: io.Discard, stderr: os.Stderr/' selfhosted/operator/helmversions_integration_test.go
           git diff --stat; git diff --quiet && exit 1
           set -- go -C selfhosted test ./operator -count=1 -timeout=15m -v -run '^TestIntegrationHelmVersions$/^helm-4$'
           cp selfhosted/operator/helmwait.go "$RUNNER_TEMP/without.go"
@@ -37,15 +38,3 @@ jobs:
           grep -vE '^=== ' "$RUNNER_TEMP/out" | tail -n 80 | cut -c1-600
           grep -q -- '--- FAIL' "$RUNNER_TEMP/out"
           grep -qi 'conflict' "$RUNNER_TEMP/out"
-      - name: control, the same rollback with the flag
-        env:
-          NULLIFY_TEST_KIND_CONTEXT: kind-helm-versions
-          NULLIFY_TEST_HELM_3: ${{ runner.temp }}/helm-3
-          NULLIFY_TEST_HELM_4: ${{ runner.temp }}/helm-4
-        if: always()
-        run: |
-          git show HEAD:selfhosted/operator/helmwait.go > selfhosted/operator/helmwait.go
-          git diff --quiet
-          kind delete cluster --name helm-versions
-          kind create cluster --name helm-versions --wait 120s
-          go -C selfhosted test ./operator -count=1 -timeout=15m -v -run '^TestIntegrationHelmVersions$/^helm-4$'
