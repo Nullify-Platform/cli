@@ -507,8 +507,7 @@ func installCommand(s *settings) *cobra.Command {
 			"signed chart of the release (--version, default the newest release the licence allows) by digest and checks\n" +
 			"it against the signed release.json. When that chart pulls from the Nullify registry, install turns on\n" +
 			"advanced.images.pullCredentials and writes the image pull Secret, as setup does, unless a values file sets\n" +
-			"another way to pull. With the pull credentials on, also with --chart, install writes a new registry login each\n" +
-			"time and stops when it gets none. After the install, the release verifies the licence.\n" +
+			"another way to pull. After the install, the release verifies the licence.\n" +
 			"Without --apply, install renders the chart and prints the namespace and Secrets it would write and the\n" +
 			"preflight verdict; it writes nothing.\n" +
 			"The subcommands use, add, list and remove keep the install profiles of ~/.nullify/selfhosted/installs.yaml.",
