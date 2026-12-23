@@ -125,7 +125,7 @@ func TestRestoreOfADroppedDatabase(t *testing.T) {
 			log := strings.Join(loggedCalls(t, calls), "\n")
 			require.Equal(t, tt.wantLease, strings.Contains(log, "--field-manager=nullify-maintenance"), "%s", log)
 			require.NotContains(t, log, licenseTrackingSQL)
-			require.Equal(t, tt.wantCreate, strings.Count(string(mustRead(t, filepath.Join(filepath.Dir(calls), "stdin.all"))), create))
+			require.Equal(t, tt.wantCreate, strings.Count(string(allInput(t, filepath.Dir(calls))), create))
 		})
 	}
 }

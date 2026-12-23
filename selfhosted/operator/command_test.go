@@ -27,7 +27,7 @@ call="$(basename "$0") $*"
 printf '%s\n' "$call" >>"$FAKE_DIR/calls.log"
 input="$(cat)"
 if [[ -n "$input" ]]; then printf '%s' "$input" >"$FAKE_DIR/stdin.last"; fi
-if [[ -n "$input" ]]; then printf '%s\n---\n' "$input" >>"$FAKE_DIR/stdin.all"; fi
+if [[ -n "$input" ]]; then printf '%s\n---\n' "$input" >>"$FAKE_DIR/stdin.all.$$"; fi
 i=0
 while IFS=$'\t' read -r pattern code; do
   if [[ "$call" == $pattern ]]; then
@@ -80,6 +80,20 @@ func fakeTools(t *testing.T, responses []response) string {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Cleanup(func() { requireChartNames(t, dir) })
 	return filepath.Join(dir, "calls.log")
+}
+
+// allInput returns the stdin of all calls of the fake tools. Bash writes one
+// line at a time, so each process has its own file: in one file, the manifests
+// of parallel calls would mix.
+func allInput(t *testing.T, dir string) []byte {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(dir, "stdin.all.*"))
+	require.NoError(t, err)
+	var input []byte
+	for _, file := range files {
+		input = append(input, mustRead(t, file)...)
+	}
+	return input
 }
 
 func TestRunHelmTestFailure(t *testing.T) {
