@@ -72,7 +72,8 @@ func TestCICommandsRefuseARepositoryWithoutResults(t *testing.T) {
 		{name: "a token limited to teams", env: github, repositories: repositoryList(""), api: limited, exit: ExitUsageError, wantErr: errRepositoryHidden, text: "reads only the repositories of its teams"},
 		{name: "a name and a token limited to teams", flags: map[string]string{"repository-id": "acme/app"}, repositories: repositoryList(""), api: limited, exit: ExitUsageError, wantErr: errRepositoryHidden},
 		{name: "unknown and the token's access cannot be read", env: github, repositories: repositoryList(""), api: cleanTenant(http.StatusForbidden, `{}`), exit: ExitUsageError, wantErr: errRepositoryNotMonitored, text: "or this token cannot read it"},
-		{name: "the repository list is refused", env: github, repositories: answer(http.StatusForbidden, `{}`), api: unlimited, exit: ExitAuthError, wantErr: errRepositoryCheck, text: "config:read"},
+		{name: "the repository list is refused", env: github, repositories: answer(http.StatusForbidden, `{}`), api: unlimited, exit: ExitAuthError, wantErr: errRepositoryCheck, text: "does not have the config:read permission"},
+		{name: "the token is not accepted", env: github, repositories: answer(http.StatusUnauthorized, `{}`), api: unlimited, exit: ExitAuthError, wantErr: errRepositoryCheck, text: "not expired"},
 		{name: "the repository list fails", env: github, repositories: answer(http.StatusBadRequest, `{}`), api: unlimited, exit: ExitNetworkError, wantErr: errRepositoryCheck},
 		{name: "a name and the repository list is refused", flags: map[string]string{"repository-id": "acme/app"}, repositories: answer(http.StatusForbidden, `{}`), api: unlimited, exit: ExitAuthError, wantErr: errRepositoryCheck},
 

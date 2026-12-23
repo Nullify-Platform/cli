@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/api/models"
+	"github.com/nullify-platform/cli/internal/apierror"
 )
 
 // Errors for a repository whose empty findings list says nothing about its
@@ -153,8 +155,13 @@ func unmonitoredError(ctx context.Context, c *api.Client, repository string) err
 // repositoryReadError gives a failed repository lookup the exit code of a
 // failed findings request.
 func repositoryReadError(err error) error {
-	if isAccessDenied(err) {
-		return authError("%w: the server refused the repository list, which needs the config:read permission: %w", errRepositoryCheck, err)
+	var apiErr *apierror.APIError
+	switch {
+	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden:
+		return authError("%w: the token does not have the config:read permission, which reads the repository list. Add config:read to the permissions of the service account that the token belongs to, or use a token whose role is viewer, editor or admin: %w", errRepositoryCheck, err)
+	case isAccessDenied(err):
+		return authError("%w: the server did not accept the token. Check that it is valid and not expired: %w", errRepositoryCheck, err)
+	default:
+		return networkError("%w: %w", errRepositoryCheck, err)
 	}
-	return networkError("%w: %w", errRepositoryCheck, err)
 }
