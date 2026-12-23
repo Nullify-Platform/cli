@@ -116,7 +116,7 @@ func stopFailedUpgrade(ctx context.Context, k *kube, values *chartValues, j *jou
 		return fmt.Errorf("stop the workloads of the failed upgrade: %w. Some can still run: run nullify selfhosted maintenance on --apply again before you restore a snapshot", err)
 	}
 
-	_, _ = fmt.Fprintf(k.stdout, "the workloads of the failed upgrade of release %s are stopped. Now continue the upgrade with nullify selfhosted upgrade --resume --apply%s\n", k.release, j.revertHint(k)+j.giveUpHint())
+	_, _ = fmt.Fprintf(k.stdout, "the workloads of the failed upgrade of release %s are stopped. Now continue the upgrade with %s%s\n", k.release, j.resumeCommand("upgrade")+resumeAsks, j.revertHint(k)+j.giveUpHint())
 	if !values.temporalBundled() {
 		_, _ = fmt.Fprintln(k.stdout, "Your own Temporal server still runs: stop it before you restore a snapshot that holds its databases")
 	}
@@ -305,6 +305,9 @@ func checkMaintenance(ctx context.Context, k *kube, r *report) {
 // status that the run itself prints does not fail for this.
 func (s maintenanceState) judge(ctx context.Context, k *kube) checkResult {
 	result := s.result(k)
+	if s.Lease == nil && s.closedEarly() {
+		return stoppedByEndedRun(ctx, k, s.Journal, result)
+	}
 	if !s.running() || ctx.Value(runKey{}) == s.Lease.Spec.HolderIdentity {
 		return result
 	}
@@ -332,6 +335,26 @@ func (s maintenanceState) judge(ctx context.Context, k *kube) checkResult {
 	return result
 }
 
+// closedEarly reports a run that closed its journal because it changed nothing.
+// It starts the workloads after that, so a kill can leave them stopped.
+func (s maintenanceState) closedEarly() bool {
+	return s.Journal != nil && s.Journal.State == journalAborted && (s.Lease == nil || s.Journal.Holder == s.Lease.Spec.HolderIdentity)
+}
+
+// stoppedByEndedRun returns result, or a failure when the workloads that the
+// run of j stopped did not start again.
+func stoppedByEndedRun(ctx context.Context, k *kube, j *journal, result checkResult) checkResult {
+	stopped, err := hasStoppedDeployments(ctx, k)
+	if err != nil {
+		return checkResult{check: maintenanceCheck, status: statusFail, detail: err.Error(), fix: "nullify selfhosted maintenance status when the cluster answers again"}
+	}
+	if !stopped {
+		return result
+	}
+	return checkResult{check: maintenanceCheck, status: statusFail,
+		detail: fmt.Sprintf("the %s of %s changed nothing and ended before it started the workloads again", j.Operation, j.Holder), fix: startAndUnlock}
+}
+
 const maintenanceCheck = "maintenance"
 
 // running reports a run that renews its Lease.
@@ -346,6 +369,9 @@ func (s maintenanceState) running() bool {
 func (s maintenanceState) endCommand() string {
 	if s.running() && !s.Lease.silent(time.Now()) {
 		return "nullify selfhosted maintenance status"
+	}
+	if s.closedEarly() {
+		return startAndUnlock
 	}
 	if s.Lease != nil && (s.running() || !s.Journal.unfinished()) {
 		return endDeadRun(s.Lease.operation())
@@ -388,7 +414,7 @@ func (s maintenanceState) result(k *kube) checkResult {
 		return checkResult{check: maintenanceCheck, status: statusFail, detail: detail, fix: fix}
 	case s.Lease != nil:
 		warn.detail = "the maintenance lock belongs to a run that ended: " + s.Lease.describe()
-		warn.fix = endDeadRun(s.Lease.operation())
+		warn.fix = s.endCommand()
 		return warn
 	}
 	return checkResult{check: maintenanceCheck, status: statusPass, detail: "no maintenance operation is open"}
@@ -410,6 +436,8 @@ func (s maintenanceState) afterUnlock(ctx context.Context, k *kube) (string, err
 			return "the release is not installed any more. If the uninstall was with --purge, run the same command again to delete what is left", nil
 		}
 		return "run the same nullify selfhosted uninstall command again. Or, to keep the release, start its workloads with nullify selfhosted maintenance off --apply", nil
+	case s.closedEarly():
+		return "start the workloads, which can still be stopped, with " + startAndUnlock, nil
 	case s.Lease == nil || s.Journal != nil && s.Journal.Holder == s.Lease.Spec.HolderIdentity:
 		return "", nil
 	}

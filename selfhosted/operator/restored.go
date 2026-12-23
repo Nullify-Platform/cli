@@ -79,7 +79,7 @@ func (j *journal) repeatNote() string {
 	if !j.stepDone(stepRestore) {
 		return ""
 	}
-	return fmt.Sprintf(" with the same backup. The databases were restored at %s. To repeat the %s is safe: it does not restore them again, so the data written since then stays",
+	return fmt.Sprintf(". The databases were restored at %s. To repeat the %s is safe: it does not restore them again, so the data written since then stays",
 		j.step(stepRestore).At.Format(time.RFC3339), j.Operation)
 }
 

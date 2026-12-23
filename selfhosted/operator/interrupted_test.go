@@ -21,13 +21,11 @@ import (
 )
 
 const (
-	startAgain   = "selfhosted maintenance off --apply --force"
-	endWindow    = "selfhosted maintenance off --apply"
-	removeLock   = "selfhosted maintenance unlock --force"
-	restoreAgain = "selfhosted restore again"
-	// The rollback names its backup in its own error, and the journal does not.
-	rollbackFrom  = "selfhosted rollback --backup"
-	rollbackAgain = "selfhosted rollback again"
+	startAgain    = "selfhosted maintenance off --apply --force"
+	endWindow     = "selfhosted maintenance off --apply"
+	removeLock    = "selfhosted maintenance unlock --force"
+	restoreAgain  = "selfhosted restore --from"
+	rollbackAgain = "selfhosted rollback --backup"
 )
 
 // outcome is the state of a release after a run that did not finish: said is the
@@ -68,7 +66,7 @@ const noConnection = "Unable to connect to the server: dial tcp: lookup api.test
 
 // printedStep finds a command that continues or ends an operation in the text
 // of the CLI.
-var printedStep = regexp.MustCompile(`selfhosted (?:maintenance (?:off|unlock)(?: --[a-z]+)+|(?:restore|rollback) again|rollback --backup|upgrade --resume --apply)`)
+var printedStep = regexp.MustCompile(`selfhosted (?:maintenance (?:off|unlock)(?: --[a-z]+)+|restore --from|rollback --backup|upgrade --resume --apply)`)
 
 // state returns whether the workloads run or are stopped, and whether a Lease
 // holds the release.
@@ -517,6 +515,107 @@ func TestAnUpgradeOrRollbackThatEndsEarlyNamesTheWayOut(t *testing.T) {
 	}
 }
 
+// printedCommands finds each command with its flags in the text of the CLI.
+var printedCommands = regexp.MustCompile(`nullify (selfhosted(?: [a-z]+)+(?: --[a-z-]+(?: /[^\s,;:()]+)?)+)`)
+
+// printedConfirmation finds the flags that a preview prints to make the change.
+var printedConfirmation = regexp.MustCompile(`--confirm-release \S+ --apply`)
+
+// clusterState is what a command can change in the cluster of clusterTool.
+type clusterState map[string]string
+
+func (c *upgradeCluster) save(t *testing.T) clusterState {
+	t.Helper()
+	state := clusterState{}
+	for _, name := range []string{"journal", "lease", "workloads", "revision", "cronjobs", "toolbox"} {
+		state[name] = string(mustRead(t, filepath.Join(c.dir, name)))
+	}
+	return state
+}
+
+func (c *upgradeCluster) load(t *testing.T, state clusterState) {
+	t.Helper()
+	for name, data := range state {
+		c.set(t, name, data)
+	}
+}
+
+// key names the state of the release without the times and the holder of a run.
+func (c *upgradeCluster) key(t *testing.T) string {
+	t.Helper()
+	workloads, locked := c.state(t)
+	j := c.journal(t)
+	return fmt.Sprint(workloads, locked, string(mustRead(t, filepath.Join(c.dir, "revision"))), j.Operation, j.State, j.Killed, j.LoadStarted, j.RolledBack, stepStates(j))
+}
+
+// TestEachPrintedCommandOfAStoppedUpgradeWorks ends an upgrade after each change
+// that it makes to the cluster, and runs each command that maintenance status
+// prints then, as it is printed, with the confirmation that the CLI tells to
+// give. The preflight is left out: the cluster has no answers for it. It goes on
+// with the commands of the new state, also after maintenance on, until the
+// release runs and nothing is open.
+func TestEachPrintedCommandOfAStoppedUpgradeWorks(t *testing.T) {
+	setForTest(t, &dumpRetryDelay, 0)
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	recipient := filepath.Join(fixture, "cert.pem")
+	seen := map[string]bool{}
+	ran := map[string]int{}
+	for _, first := range upgradeKills(t, chart, recipient) {
+		t.Run(strings.ReplaceAll(first.name, ",", ""), func(t *testing.T) {
+			testHome(t)
+			t.Setenv("K8S_CONTEXT", "prod")
+			c := newUpgradeCluster(t, chart, recipient)
+			c.set(t, "cronjobs", "active")
+			c.set(t, "kill", strconv.Itoa(first.kill))
+			_, _ = c.upgrade(t, first.helm, first.stopAt, false)
+			c.revive(t)
+			c.set(t, "result", helmWorks)
+
+			var follow func(path string)
+			follow = func(path string) {
+				if len(mustRead(t, filepath.Join(c.dir, "journal"))) == 0 || seen[c.key(t)] {
+					return
+				}
+				seen[c.key(t)] = true
+				status, err := runCommand(t, "selfhosted maintenance status")
+				require.NoError(t, err, path)
+				_, next, open := strings.Cut(status, "next: ")
+				if !open {
+					c.requireRuns(t)
+					return
+				}
+				commands := printedCommands.FindAllStringSubmatch(next, -1)
+				require.NotEmpty(t, commands, "%s: %s", path, status)
+				before := c.save(t)
+				for _, printed := range commands {
+					c.load(t, before)
+					command := printed[1]
+					yes := strings.Contains(next, "without a terminal, add --yes")
+					out, err := runCommand(t, strings.Replace(command, "upgrade ", fmt.Sprintf("upgrade --yes=%t --skip-preflight ", yes), 1))
+					require.NoError(t, err, "%s > %s\n%s\n%s", path, command, status, out)
+					if !strings.Contains(command, " --apply") {
+						require.Contains(t, status, "preview prints how to confirm it")
+						out, err = runCommand(t, command+" "+printedConfirmation.FindString(out))
+						require.NoError(t, err, "%s > %s\n%s\n%s", path, command, status, out)
+					}
+					ran[strings.Join(strings.Fields(command)[1:3], " ")]++
+					follow(path + " > " + command)
+				}
+				c.load(t, before)
+				if _, err := runCommand(t, "selfhosted maintenance on --apply"); err == nil {
+					follow(path + " > maintenance on")
+				}
+			}
+			follow(first.name)
+		})
+	}
+	for _, command := range []string{"upgrade --resume", "rollback --backup", "maintenance off", "maintenance unlock"} {
+		require.Positive(t, ran[command], "%s: %v", command, ran)
+	}
+	t.Logf("%d states, commands %v", len(seen), ran)
+}
+
 // TestAKilledRunIsNotEndedByAStart checks that no message after the kill of a run
 // that can leave the databases or the release half changed names the command that
 // starts the workloads.
@@ -529,7 +628,7 @@ func TestAKilledRunIsNotEndedByAStart(t *testing.T) {
 	}{
 		{operation: operationUpgrade, backup: "/backup", fix: "nullify selfhosted upgrade --resume --apply"},
 		{operation: operationRollback, backup: "/my backup", fix: "nullify selfhosted rollback --backup '/my backup'"},
-		{operation: operationRestore, backup: "/backup", fix: "nullify selfhosted restore --from /backup --secrets-key <key>"},
+		{operation: operationRestore, backup: "/backup", fix: "nullify selfhosted restore --from /backup"},
 		{operation: operationRestore, backup: "20261201T000000Z", fix: "nullify selfhosted restore --stamp 20261201T000000Z"},
 	}
 	for _, tt := range tests {

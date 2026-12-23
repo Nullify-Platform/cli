@@ -1401,16 +1401,16 @@ func (u *upgradeRun) saveAborted(ctx context.Context) error {
 func (u *upgradeRun) keepLock(ctx context.Context, failed string, interrupted bool, runErr error) error {
 	k, j := u.k, u.journal
 	if failed == stepUpgrade {
-		hint := "fix the cause, run nullify selfhosted migrate up --resume --apply when the migrations failed, then nullify selfhosted upgrade --resume --apply"
+		hint := "fix the cause, run " + j.resumeCommand("migrate up") + " when the migrations failed, then " + j.resumeCommand("upgrade") + resumeAsks
 		if interrupted {
-			hint = "helm may report the release as pending-upgrade; nullify selfhosted upgrade --resume --apply checks that first and tells how to clear it"
+			hint = "helm may report the release as pending-upgrade; " + j.resumeCommand("upgrade") + " checks that first and tells how to clear it" + resumeAsks
 		}
 		hint += j.revertHint(k)
 		return j.fail(ctx, k, u.now(), runErr, "the release stays in maintenance mode", hint, "")
 	}
-	hint := "fix the cause and run nullify selfhosted upgrade --resume --apply"
+	hint := "fix the cause and run " + j.resumeCommand("upgrade") + resumeAsks
 	if interrupted {
-		hint = "run nullify selfhosted upgrade --resume --apply to continue"
+		hint = "run " + j.resumeCommand("upgrade") + " to continue" + resumeAsks
 	}
 	if failed == stepCheck {
 		hint += j.revertHint(k)
@@ -1466,7 +1466,7 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade failed: %v\nnullify selfhosted: rolling back to the backup %s (databases and chart). "+
 			"The workloads of the new release ran after helm upgrade; what they wrote since the backup is lost\n", runErr, j.BackupDir)
 		if err := rollback(ctx, k, u.in, rollbackOptions{backupDir: j.BackupDir, timeout: u.o.release.timeout, apply: true, yes: true, confirmed: true}); err != nil {
-			return true, errors.Join(runErr, fmt.Errorf("the automatic rollback also failed: %w. nullify selfhosted maintenance status shows the state; run nullify selfhosted rollback --backup %s again when the cause is fixed (the preview prints how to confirm it); it %s", err, j.BackupDir, replacesData))
+			return true, errors.Join(runErr, fmt.Errorf("the automatic rollback also failed: %w. nullify selfhosted maintenance status shows the state; run nullify selfhosted rollback --backup %s again when the cause is fixed (the preview prints how to confirm it); it %s", err, shellWord(j.BackupDir), replacesData))
 		}
 		return true, fmt.Errorf("%w to the backup %s: %w. Release %s runs %s again with the data of the backup. Fix the cause, then run the upgrade again",
 			ErrRolledBack, j.BackupDir, runErr, k.release, firstNonEmpty(j.From, "the earlier release"))

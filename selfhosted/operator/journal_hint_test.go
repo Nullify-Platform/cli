@@ -14,8 +14,8 @@ func TestRevertHint(t *testing.T) {
 		j    journal
 		want string
 	}{
-		{name: "a backup with databases", j: journal{BackupDir: "/b", FromRevision: 3, Steps: []journalStep{{Name: stepBackup, State: stepDone}}},
-			want: ", or revert data and chart with nullify selfhosted rollback --backup /b (the preview prints how to confirm it; it replaces the databases with the backup, and the data written since the backup is lost)"},
+		{name: "a backup with databases", j: journal{BackupDir: "/my b", FromRevision: 3, Steps: []journalStep{{Name: stepBackup, State: stepDone}}},
+			want: ", or revert data and chart with nullify selfhosted rollback --backup '/my b' (the preview prints how to confirm it; it replaces the databases with the backup, and the data written since the backup is lost)"},
 		{name: "a backup without databases", j: journal{BackupDir: "/b", SkipDatabases: true, FromRevision: 3},
 			want: ", or revert it: stop the workloads with nullify selfhosted maintenance on --apply, restore the provider snapshot of the databases taken before the upgrade, run nullify selfhosted migrate reset-runtime --apply, " +
 				"then helm rollback nullify 3 --namespace nullify --kube-context prod, then nullify selfhosted maintenance off --apply --force"},
@@ -49,6 +49,27 @@ func TestHalfMigratedNote(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, (&journal{Steps: tt.steps}).halfMigratedNote())
+		})
+	}
+}
+
+// TestResumeCommandConfirmsTheChart checks that the printed command gives the
+// chart again when the CLI did not verify it, because the resume refuses without.
+func TestResumeCommandConfirmsTheChart(t *testing.T) {
+	const resume = "nullify selfhosted upgrade --resume --apply"
+	for _, tt := range []struct {
+		name string
+		j    journal
+		want string
+	}{
+		{name: "a verified release", j: journal{Chart: "/cache/nullify-1.3.0.tgz", ChartVerified: true}, want: resume},
+		{name: "a chart that the CLI did not verify", j: journal{Chart: "/my charts/nullify"}, want: resume + " --chart '/my charts/nullify'"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.j.Operation, tt.j.State = operationUpgrade, journalFailed
+
+			require.Equal(t, tt.want, tt.j.continueCommand())
+			require.Contains(t, tt.j.nextStep(testKube()), "continue it with "+tt.want)
 		})
 	}
 }

@@ -212,9 +212,9 @@ func (j *journal) nextStep(k *kube) string {
 	case j.Operation == operationBackup || j.Operation == operationMaintenance:
 		return "start the workloads and free the lock with " + startAndUnlock
 	case j.Operation == operationUpgrade:
-		return "continue it with nullify selfhosted upgrade --resume --apply" + j.revertHint(k) + j.giveUpHint()
+		return "continue it with " + j.resumeCommand("upgrade") + resumeAsks + j.revertHint(k) + j.giveUpHint()
 	case j.Operation == operationRestore || j.Operation == operationRollback:
-		return fmt.Sprintf("run nullify selfhosted %s again (databases that it did not restore yet: it %s)%s", j.Operation, replacesData, j.giveUpHint())
+		return fmt.Sprintf("run %s (%s; databases that it did not restore yet: it %s)%s", j.continueCommand(), j.repeatFlags(), replacesData, j.giveUpHint())
 	default:
 		return fmt.Sprintf("run nullify selfhosted %s again, or end it with nullify selfhosted maintenance off --apply --force", j.Operation)
 	}
@@ -238,21 +238,44 @@ func (j *journal) giveUpHint() string {
 	return ", or keep the data as it is and end it with " + startAndUnlock + j.halfRestoredNote()
 }
 
+// resumeCommand returns upgrade or migrate up with --resume for the journal. A
+// chart that the CLI did not verify must be given again.
+func (j *journal) resumeCommand(command string) string {
+	resume := "nullify selfhosted " + command + " --resume --apply"
+	if j.ChartVerified || j.Chart == "" {
+		return resume
+	}
+	return resume + " --chart " + shellWord(j.Chart)
+}
+
 // continueCommand returns the command that continues an upgrade, a rollback or a
 // restore that failed, or the one that starts the workloads. A rollback and a
-// restore print there how to confirm them.
+// restore print there how to confirm them, see repeatFlags.
 func (j *journal) continueCommand() string {
 	switch {
 	case j.continues(operationUpgrade):
-		return "nullify selfhosted upgrade --resume --apply"
+		return j.resumeCommand("upgrade")
 	case j.continues(operationRollback):
 		return "nullify selfhosted rollback --backup " + shellWord(j.BackupDir)
 	case j.continues(operationRestore) && filepath.IsAbs(j.BackupDir):
-		return "nullify selfhosted restore --from " + shellWord(j.BackupDir) + " --secrets-key <key>"
+		return "nullify selfhosted restore --from " + shellWord(j.BackupDir)
 	case j.continues(operationRestore):
 		return "nullify selfhosted restore --stamp " + shellWord(j.BackupDir)
 	}
 	return startAndUnlock
+}
+
+// resumeAsks tells how to confirm resumeCommand("upgrade").
+const resumeAsks = " (it asks for the release name; without a terminal, add --yes)"
+
+// repeatFlags tells which flags continueCommand needs for a rollback or a
+// restore: the journal does not record all of them.
+func (j *journal) repeatFlags() string {
+	const confirm = "the preview prints how to confirm it"
+	if j.Operation == operationRestore {
+		return "add --chart and --secrets-key if you gave them before; " + confirm
+	}
+	return confirm
 }
 
 // startAndUnlock is the command that starts the workloads and frees the lock,
@@ -337,7 +360,7 @@ func (j *journal) revertHint(k *kube) string {
 		return ""
 	}
 	if j.BackupDir != "" && !j.SkipDatabases && j.stepDone(stepBackup) {
-		return fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s (the preview prints how to confirm it; it %s)", j.BackupDir, replacesData)
+		return fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s (the preview prints how to confirm it; it %s)", shellWord(j.BackupDir), replacesData)
 	}
 	if j.FromRevision > 0 {
 		return fmt.Sprintf(", or revert it: stop the workloads with nullify selfhosted maintenance on --apply, restore the provider snapshot of the databases taken before the upgrade, run nullify selfhosted migrate reset-runtime --apply, "+
