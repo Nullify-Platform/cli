@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,6 +19,8 @@ import (
 
 	"github.com/nullify-platform/cli/selfhosted/internal/redact"
 
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"gopkg.in/yaml.v3"
 )
 
@@ -28,7 +32,15 @@ var (
 	secretKey    = regexp.MustCompile(`(?i)(password|passwd|token|apikey|api-key|privatekey|private-key|credential|secret|bindpw|^hash$)`)
 	passKey      = regexp.MustCompile(`(?i)pass$`)
 	passWord     = regexp.MustCompile(`(?i)(by|com|encom|sur|tres|over|under)pass$`)
-	secretRefKey = regexp.MustCompile(`(?i)(existingSecret|existingSecrets|envSecrets|SecretSecret|passwordSecret|tlsSecret|headersSecret|connectorSecret|tokenSecret|adminSecret|secretName|apiKeySecret|signingKeySecret|generatedSecret|webhookSecret|pagerdutySecret)$`)
+	secretRefKey = regexp.MustCompile(`(?i)(existingSecret|existingSecrets|envSecrets|SecretSecret|passwordSecret|tlsSecret|headersSecret|connectorSecret|tokenSecret|adminSecret|secretName|apiKeySecret|signingKeySecret|generatedSecret|webhookSecret|pagerdutySecret|credentialsSecret|clientCertSecret|masterSecret|registryAuthSecret|azureAppSecret)$`)
+
+	// settingKey matches the keys that have the word of a credential in them and
+	// hold a time, a name, a limit or the address of the token service.
+	settingKey = regexp.MustCompile(`((?i:TTL|Lifetime)|_NAME|_FILE)$|^(maxTokens|tokenServiceURL)$`)
+	// secretARN matches the name of a secret in AWS Secrets Manager.
+	secretARN = regexp.MustCompile(`^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$`)
+	// dexVariable matches the reference to a key of identity.dex.connectorSecret.
+	dexVariable = regexp.MustCompile(`^\$([A-Z][A-Z0-9_]*|\{[A-Z][A-Z0-9_]*\})$`)
 )
 
 // jsonStringPair matches a JSON string member anywhere in a line, such as a
@@ -52,6 +64,10 @@ var (
 var inlineSecretValues = []string{"secretParams", "secrets"}
 
 const redacted = "REDACTED"
+
+// credentialModes are the ways to sign in that a credentials option of the
+// chart names.
+var credentialModes = []string{"workloadIdentity", "webIdentity", "podIdentity", "profile", "secret"}
 
 func supportBundle(ctx context.Context, k *kube, output, since string, summaryOnly bool) error {
 	if _, err := os.Stat(output); err == nil {
@@ -450,7 +466,7 @@ func maskValues(values map[string]any) map[string]any {
 			}
 		}
 	}
-	redactValue(values, "")
+	redactValue(values, "", "")
 	return values
 }
 
@@ -502,20 +518,25 @@ func maskSecretData(object map[string]any) bool {
 	return masked
 }
 
-func redactValue(value any, key string) any {
+// redactValue masks the credentials in value, which is at path in the values.
+// key is the last part of path; a list has the key of its parent.
+func redactValue(value any, path, key string) any {
 	switch typed := value.(type) {
 	case map[string]any:
 		for name, item := range typed {
-			typed[name] = redactValue(item, name)
+			typed[name] = redactValue(item, joinKey(path, name), name)
 		}
 		return typed
 	case []any:
 		for i, item := range typed {
-			typed[i] = redactValue(item, key)
+			typed[i] = redactValue(item, path, key)
 		}
 		return typed
 	case string:
-		if typed != "" && credentialKey(key) {
+		if secretARN.MatchString(typed) {
+			return typed
+		}
+		if typed != "" && credentialKey(key) && !plainValue(path, key, typed) {
 			return redacted
 		}
 		return redact.Text(typed)
@@ -527,10 +548,161 @@ func redactValue(value any, key string) any {
 	return value
 }
 
+// plainValue reports whether value, whose key looks like the one of a
+// credential, only names a Secret, a kind of sign-in or, in a connector of Dex,
+// a variable that Dex reads from its Secret.
+func plainValue(path, key, value string) bool {
+	if path == "observability.otlp.tls.clientSecret" {
+		return true
+	}
+	if strings.HasPrefix(path, "identity.dex.connectors.") {
+		return dexVariable.MatchString(value)
+	}
+	return key == "credentials" && slices.Contains(credentialModes, value)
+}
+
+// joinKey returns the path of key below path in the form that config set takes.
+func joinKey(path, key string) string {
+	return strings.TrimPrefix(path+"."+escapeKey(key), ".")
+}
+
+// maskedKeys returns the keys below path whose value has the mask of a
+// credential instead of the credential.
+func maskedKeys(path string, value any) []string {
+	var keys []string
+	switch typed := value.(type) {
+	case map[string]any:
+		for _, name := range sortedKeys(typed) {
+			keys = append(keys, maskedKeys(joinKey(path, name), typed[name])...)
+		}
+	case []any:
+		for i, item := range typed {
+			keys = append(keys, maskedKeys(fmt.Sprintf("%s[%d]", path, i), item)...)
+		}
+	case string:
+		if typed == redacted || strings.Contains(typed, "["+redacted+"]") || strings.Contains(typed, "%5B"+redacted+"%5D") {
+			keys = append(keys, path)
+		}
+	}
+	return keys
+}
+
+// refuseMaskedKeys refuses values that still have the mask of config show or
+// of a support bundle: the release would get the mask as its credential.
+func refuseMaskedKeys(source string, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: %s has the mask %s instead of the value of %s. Nothing changed. nullify selfhosted config show --reveal prints the values of the release: "+
+		"keep that output private. When the release itself has the mask, give the real value of each of these keys; for a key with an index such as [0], give the whole list in a values file", ErrInvalidOption, source, redacted, strings.Join(keys, ", "))
+}
+
+// refuseMaskedInput checks the merged values files, so that a later file can
+// replace a mask, and the --set values of a command. A file that cannot be read
+// is left to the command, which names the problem.
+func refuseMaskedInput(files, sets []string) error {
+	if values, err := readValuesFiles(files); err == nil {
+		if err := refuseMaskedKeys("the values (-f)", maskedKeys("", values)); err != nil {
+			return err
+		}
+	}
+	for _, set := range sets {
+		values := setValues(set)
+		for _, key := range slices.Sorted(maps.Keys(values)) {
+			if err := refuseMaskedKeys("--set", maskedKeys(key, setItems(values[key]))); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// setItems returns the items of a --set list such as {a,b}, or the value.
+func setItems(value string) any {
+	if !strings.HasPrefix(value, "{") || !strings.HasSuffix(value, "}") {
+		return value
+	}
+	var items []any
+	for item := range strings.SplitSeq(value[1:len(value)-1], ",") {
+		items = append(items, item)
+	}
+	return items
+}
+
+// setFlag returns the --set values of a command that has the flag.
+func setFlag(cmd *cobra.Command) []string {
+	flag := cmd.Flags().Lookup("set")
+	if flag == nil {
+		return nil
+	}
+	list, ok := flag.Value.(pflag.SliceValue)
+	if !ok {
+		return nil
+	}
+	return list.GetSlice()
+}
+
+// copyPipes replaces each values file that is a pipe, such as <(sops -d
+// values.yaml), with a private copy: a pipe gives its content only once, and a
+// command reads its values more than once. upgrade --apply refuses a pipe, because
+// --resume reads the files again. The caller calls the returned function at the
+// end of the command, which a signal then only cancels.
+func (s *settings) copyPipes(cmd *cobra.Command) (func(), error) {
+	given := s.values
+	dir := ""
+	restore := func() {}
+	apply := cmd.Flags().Lookup("apply")
+	journaled := s.commandName(cmd) == "selfhosted upgrade" && apply != nil && apply.Value.String() == "true"
+	for i, file := range given {
+		info, err := os.Stat(file)
+		if err != nil || info.Mode().IsRegular() || info.IsDir() {
+			continue
+		}
+		if journaled {
+			return restore, fmt.Errorf("%w: -f %s is a pipe, and upgrade --resume must be able to read the values again. Nothing changed. Give a file that only you can read, and delete it after the upgrade", ErrInvalidOption, file)
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return restore, fmt.Errorf("read %s: %w", file, err)
+		}
+		if dir == "" {
+			if dir, err = os.MkdirTemp("", "nullify-values-"); err != nil {
+				return restore, fmt.Errorf("make a directory for the values of %s: %w", file, err)
+			}
+			before := cmd.Context()
+			ctx, stop := interruptible(before)
+			cmd.SetContext(ctx)
+			s.values = slices.Clone(given)
+			restore = func() {
+				stop()
+				cmd.SetContext(before)
+				s.values = given
+				_ = os.RemoveAll(dir)
+			}
+		}
+		s.values[i] = filepath.Join(dir, fmt.Sprintf("values-%d.yaml", i))
+		if err := writePrivate(s.values[i], data); err != nil {
+			return restore, err
+		}
+	}
+	return restore, nil
+}
+
+// noteMaskInRelease warns that the release itself has the mask as a value,
+// which an upgrade with the masked output of config show gave it.
+func noteMaskInRelease(k *kube, keys []string) {
+	if len(keys) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: release %s itself has the mask %s instead of the value of %s. An earlier revision can have the value: %s lists the revisions, and %s prints the values of one. "+
+		"Then give the release all of these real values at once: with nullify selfhosted config set, or, for a key in a list, in a second values file after the one of config show --reveal\n",
+		k.release, redacted, strings.Join(keys, ", "), k.helmHint("history "+k.release), k.helmHint("get values "+k.release+" --revision <n>"))
+}
+
 // credentialKey reports whether a values key holds a credential. It also
 // matches environment variable names such as OPENAI_API_KEY or SIGNING_KEY in
 // the env maps of the values.
 func credentialKey(key string) bool {
 	credential := secretKey.MatchString(key) || passKey.MatchString(key) && !passWord.MatchString(key) || redact.SensitiveKey(key)
-	return credential && !secretRefKey.MatchString(key)
+	return credential && !secretRefKey.MatchString(key) && !settingKey.MatchString(key)
 }

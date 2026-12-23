@@ -30,7 +30,7 @@ func refuseRemovedValues(ctx context.Context, k *kube, planned *chartValues) err
 		return nil
 	}
 	return fmt.Errorf("%w: the values files leave out settings that release %s has: %s. With -f, the files replace all values of the release. "+
-		"To keep the settings, run nullify selfhosted config show > nullify-values.yaml, and give that file first: -f nullify-values.yaml -f <your file>. "+
+		"To keep the settings, run (umask 077; nullify selfhosted config show --reveal > current-values.yaml), and give that file first: -f current-values.yaml -f <your file>. The file can hold credentials: delete it afterwards. "+
 		"To remove them, add --allow-removed-values", ErrInvalidOption, k.release, strings.Join(removed, ", "))
 }
 
