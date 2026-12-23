@@ -288,8 +288,10 @@ func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, accoun
 	defer box.stop(ctx)
 	waitPolicies(ctx, k, values, len(live.Items) > 0)
 
-	out, err := box.output(ctx, "/usr/local/bin/k8s-preflight", "-phase", "health", "-format", "json", "-checks", "identity")
-	results := preflightResults(out, err)
+	results := checkIdentityIn(ctx, box)
+	if results[0].check == identityCheck && results[0].status == statusWarn {
+		results = checkIdentityIn(ctx, box)
+	}
 	if results[0].check != identityCheck {
 		if isUnsupportedIdentityCheck(results) {
 			return account.notChecked(olderIdentityImageDetail, ""), errOlderIdentityImage
@@ -300,6 +302,14 @@ func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, accoun
 	checked := account.notChecked(result.detail, result.fix)
 	checked.status = result.status
 	return checked, nil
+}
+
+// checkIdentityIn signs in to the cloud from the Pod box. It gives a warning
+// when the cloud does not answer within the time limit of the image, and a
+// failure when the cloud refuses the identity.
+func checkIdentityIn(ctx context.Context, box *toolbox) []checkResult {
+	out, err := box.output(ctx, "/usr/local/bin/k8s-preflight", "-phase", "health", "-format", "json", "-checks", "identity")
+	return preflightResults(out, err)
 }
 
 // isUnsupportedIdentityCheck reports whether k8s-preflight rejected -checks

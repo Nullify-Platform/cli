@@ -275,6 +275,42 @@ func TestCheckCloudIdentitiesWaitsForThePolicies(t *testing.T) {
 	}
 }
 
+func TestCheckCloudIdentitiesAsksASlowCloudAgain(t *testing.T) {
+	setForTest(t, &policyWait, 0)
+	const (
+		pass   = `{"check":"cloud identity","status":"pass","detail":"accepted"}`
+		silent = `{"check":"cloud identity","status":"warn","detail":"no answer from the cloud"}`
+		refuse = `{"check":"cloud identity","status":"fail","detail":"the cloud refuses it"}`
+	)
+	for _, tt := range []struct {
+		name, first, second string
+		wantStatus          string
+		wantChecks          int
+	}{
+		{name: "an answer", first: pass, second: refuse, wantStatus: statusPass, wantChecks: 1},
+		{name: "an answer to the second try", first: silent, second: pass, wantStatus: statusPass, wantChecks: 2},
+		{name: "a refusal of the second try", first: silent, second: refuse, wantStatus: statusFail, wantChecks: 2},
+		{name: "no answer at all", first: silent, second: silent, wantStatus: statusWarn, wantChecks: 2},
+		{name: "a refusal", first: refuse, second: pass, wantStatus: statusFail, wantChecks: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeToolsWithInput(t, []response{
+				{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
+				{match: "kubectl*exec*k8s-preflight*", out: tt.first, next: tt.second},
+			})
+			values := &chartValues{manifest: "kind: ServiceAccount\nmetadata: {name: nullify-workload, annotations: {eks.amazonaws.com/role-arn: role}}\n---\nkind: Deployment\nmetadata: {name: nullify-worker}\nspec: {template: {spec: {serviceAccountName: nullify-workload}}}\n"}
+			values.facts.SchemaRunnerImage = "registry.example.com/schema-runner:1"
+			r := &report{out: new(strings.Builder)}
+
+			checkCloudIdentities(t.Context(), testKube(), values, r)
+
+			require.Len(t, r.results, 1)
+			require.Equal(t, tt.wantStatus, r.results[0].status)
+			require.Len(t, callsWith(t, calls, "k8s-preflight"), tt.wantChecks)
+		})
+	}
+}
+
 func TestLimitPodChecksFailsWhenTheTimeEnds(t *testing.T) {
 	setForTest(t, &podChecksLimit, time.Millisecond)
 	r := &report{out: new(strings.Builder)}
