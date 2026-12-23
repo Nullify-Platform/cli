@@ -606,6 +606,11 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 			return err
 		}
 	}
+	if stopped {
+		if err := j.refuseMasked(k); err != nil {
+			return err
+		}
+	}
 	if _, err := acquireLease(ctx, k, holder, operationUpgrade, u.now(), j.endedHolder()); err != nil {
 		return err
 	}
@@ -758,11 +763,11 @@ func resumeChart(ctx context.Context, k *kube, j *journal, src releaseSource, cl
 		}
 		target, err := resumeTarget(ctx, k, src, j.To, cliVersion)
 		if err != nil {
-			return nil, fmt.Errorf("verify release %s again for the resume: %w", j.To, err)
+			return nil, fmt.Errorf("verify release %s again for the resume: %w. When you cannot get this release any more, do not continue the upgrade: %s", j.To, err, j.wayOut(k))
 		}
 		path, _, remove, err := privateChart(target.chart, j.ChartSHA256)
 		if err != nil {
-			return nil, fmt.Errorf("%w; run nullify selfhosted maintenance status, and when the release cache no longer has the chart of the operation, do not continue it: %s", err, j.wayOut(k))
+			return nil, fmt.Errorf("%w. When you cannot get the chart of the upgrade any more, do not continue it: %s", err, j.wayOut(k))
 		}
 		return &resumedChart{ref: path, downgrade: release.Compare(j.To, target.from) < 0, remove: remove}, nil
 	}
@@ -878,10 +883,21 @@ func resumableJournal(ctx context.Context, k *kube, operation string) (*journal,
 	case !j.resumable():
 		return nil, fmt.Errorf("%w: the %s of release %s is %s", ErrNoJournal, j.Operation, k.release, j.State)
 	}
-	if err := refuseMaskedInput(j.Values, j.Set); err != nil && !j.finished(stepUpgrade) {
-		return nil, fmt.Errorf("%w. Do not continue the unfinished %s: %s. Then run it again with the real values", err, j.Operation, j.wayOut(k))
+	if !j.finished(stepUpgrade) {
+		if err := j.refuseMasked(k); err != nil {
+			return nil, err
+		}
 	}
 	return j, nil
+}
+
+// refuseMasked refuses to continue an operation whose values hold the mask of
+// config show: helm upgrade would write it to the release.
+func (j *journal) refuseMasked(k *kube) error {
+	if err := refuseMaskedInput(j.Values, j.Set); err != nil {
+		return fmt.Errorf("%w. Do not continue the unfinished %s: %s. Then run it again with the real values", err, j.Operation, j.wayOut(k))
+	}
+	return nil
 }
 
 // run runs the steps that did not finish in an earlier run.
@@ -1152,7 +1168,9 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 // the release runs: helm deletes the hook Job of an earlier run before it
 // makes the new one, and that stops a migration that is not complete. Then it starts the Deployments that the
 // maintenance stop left at zero replicas and helm did not start, such as an
-// autoscaled API, so the checks test the release that serves.
+// autoscaled API, so the checks test the release that serves. After an earlier
+// run that started helm upgrade, the migrations run again: somebody can have
+// restored the databases since then.
 func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 	k, o := u.k, u.o.release
 	if err := checkHelmNotPending(ctx, k); err != nil {
@@ -1164,6 +1182,11 @@ func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 	args := append(o.upgradeArgs(k.release), chartDescriptionArgs(o.chart)...)
 	if err := u.record(stepUpgrade, stepStarted, ""); err != nil {
 		return fmt.Errorf("record the start of helm upgrade, which did not run: %w", err)
+	}
+	if u.servedBefore {
+		if err := deleteMigrations(ctx, k, o.timeout); err != nil {
+			return err
+		}
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: upgrading release %s from %s\n", k.release, o.chart.ref)
 	hooks := followHookLogs(ctx, k)

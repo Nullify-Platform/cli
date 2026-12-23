@@ -108,7 +108,7 @@ func TestSecretsRotate(t *testing.T) {
 		wantOld []bool
 	}{
 		{name: "the preview changes nothing", args: []string{"job-token-key"}, values: dex,
-			wantText: []string{"key job-token-key of Secret nullify-generated", "deployment/nullify-api, deployment/nullify-pipelineworker", "the person signs in again", "Preview only: nothing changed"}},
+			wantText: []string{"key job-token-key of Secret nullify-generated", "deployment/nullify-api, deployment/nullify-pipelineworker", "people sign in again", "Preview only: nothing changed"}},
 		{name: "a new value and the restart of its readers", args: []string{"job-token-key", "--apply"}, values: dex, wantText: []string{"has a new value"}, wantOld: []bool{false},
 			wantOrder: []string{patch, "rollout restart deployment/nullify-api deployment/nullify-pipelineworker", "rollout status deployment/nullify-api", status}},
 		{name: "a reader that does not start gets the earlier value", args: []string{"sandbox-guest-key", "--apply"}, values: dex, wantErr: ErrCommand, wantOld: []bool{false, true},

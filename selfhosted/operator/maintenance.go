@@ -116,7 +116,7 @@ func stopFailedUpgrade(ctx context.Context, k *kube, values *chartValues, j *jou
 		return fmt.Errorf("stop the workloads of the failed upgrade: %w. Some can still run: run nullify selfhosted maintenance on --apply again before you restore a snapshot", err)
 	}
 
-	_, _ = fmt.Fprintf(k.stdout, "the workloads of the failed upgrade of release %s are stopped. Now continue the upgrade with nullify selfhosted upgrade --resume --apply%s\n", k.release, j.revertHint(k))
+	_, _ = fmt.Fprintf(k.stdout, "the workloads of the failed upgrade of release %s are stopped. Now continue the upgrade with nullify selfhosted upgrade --resume --apply%s\n", k.release, j.revertHint(k)+j.giveUpHint())
 	if !values.temporalBundled() {
 		_, _ = fmt.Fprintln(k.stdout, "Your own Temporal server still runs: stop it before you restore a snapshot that holds its databases")
 	}

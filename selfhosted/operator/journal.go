@@ -233,7 +233,7 @@ func (j *journal) giveUpHint() string {
 	case j.Killed:
 		return ""
 	case j.Operation == operationUpgrade:
-		return ", or end it with " + startAndUnlock
+		return ", or end it with " + startAndUnlock + j.halfMigratedNote()
 	}
 	return ", or keep the data as it is and end it with " + startAndUnlock + j.halfRestoredNote()
 }
@@ -298,6 +298,17 @@ func (j *journal) halfRestoredNote() string {
 	return ". That is not safe here: this " + j.Operation + " stopped while it loaded the databases, so some can hold the backup and others the data from before"
 }
 
+// halfMigratedNote warns about the start of the workloads after an upgrade
+// whose migrations or helm upgrade started and did not finish, or returns "".
+func (j *journal) halfMigratedNote() string {
+	for _, name := range []string{stepMigrate, stepUpgrade} {
+		if state := j.step(name).State; state != "" && state != stepDone {
+			return ". That is not safe here: it starts the workloads, and the databases can be half migrated"
+		}
+	}
+	return ""
+}
+
 // replacesData warns about the rollback and restore commands in a message.
 const replacesData = "replaces the databases with the backup, and the data written since the backup is lost"
 
@@ -309,7 +320,7 @@ func (j *journal) beforeHelm() bool {
 
 // wayOut returns the commands that end a failed upgrade without --resume.
 func (j *journal) wayOut(k *kube) string {
-	return firstNonEmpty(strings.TrimPrefix(j.giveUpHint()+j.revertHint(k), ", or "), "see nullify selfhosted maintenance status")
+	return firstNonEmpty(strings.TrimPrefix(j.revertHint(k)+j.giveUpHint(), ", or "), "see nullify selfhosted maintenance status")
 }
 
 // revertHint tells how to take a failed upgrade back to the release before

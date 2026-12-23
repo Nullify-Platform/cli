@@ -208,6 +208,8 @@ func TestResumeRefusesTheMask(t *testing.T) {
 			wantErr: ErrInvalidOption, want: "Do not continue the unfinished upgrade: end it with " + startAndUnlock},
 		{name: "a killed run that started helm", journal: journal{Set: []string{"a.password=" + redacted}, Killed: true, BackupDir: "/backup", Steps: []journalStep{{Name: stepBackup, State: stepDone}, {Name: stepUpgrade, State: stepStarted}}},
 			wantErr: ErrInvalidOption, want: "Do not continue the unfinished upgrade: revert data and chart with nullify selfhosted rollback --backup /backup"},
+		{name: "a run that failed in helm upgrade", journal: journal{Set: []string{"a.password=" + redacted}, BackupDir: "/backup", Steps: []journalStep{{Name: stepBackup, State: stepDone}, {Name: stepUpgrade, State: stepFailed}}},
+			wantErr: ErrInvalidOption, want: "Do not continue the unfinished upgrade: revert data and chart with nullify selfhosted rollback --backup /backup .*, or end it with " + startAndUnlock + ". That is not safe here: it starts the workloads, and the databases can be half migrated"},
 		{name: "a killed run without a backup or a revision", journal: journal{Set: []string{"a.password=" + redacted}, Killed: true},
 			wantErr: ErrInvalidOption, want: "Do not continue the unfinished upgrade: see nullify selfhosted maintenance status"},
 		{name: "after helm upgrade", journal: journal{Values: []string{masked}, Steps: []journalStep{{Name: stepUpgrade, State: stepDone}}}},

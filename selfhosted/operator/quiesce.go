@@ -127,8 +127,8 @@ func replaceData(ctx context.Context, k *kube, values *chartValues, o restoreOpt
 // migrateRestored upgrades the release, so that its migrations run on the
 // restored databases.
 func migrateRestored(ctx context.Context, k *kube, values *chartValues, o restoreOptions) error {
-	if _, err := k.kubectlIn(ctx, "delete", "jobs", "--selector", releaseSelector(k.release)+","+migrationKeyLabel, "--cascade=foreground", "--timeout="+o.timeout); err != nil {
-		return fmt.Errorf("delete the migration Job, so the migrations run on the restored databases: %w", err)
+	if err := deleteMigrations(ctx, k, o.timeout); err != nil {
+		return err
 	}
 	if err := reopenBackfill(ctx, k); err != nil {
 		return err
