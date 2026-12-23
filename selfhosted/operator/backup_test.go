@@ -275,8 +275,11 @@ func TestLocalBackupAndRestoreUseTargetServers(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{
+		"sh -c " + firstQueryScript + " sh appdb",
 		"sh -c " + dumpScript + " sh appdb",
+		"env PGHOST=vuln.test sh -c " + firstQueryScript + " sh findings",
 		"env PGHOST=vuln.test sh -c " + dumpScript + " sh findings",
+		"env PGHOST=workflow.test sh -c " + firstQueryScript + " sh work",
 		"env PGHOST=workflow.test sh -c " + dumpScript + " sh work",
 		"env PGHOST=workflow.test sh -c " + dumpScript + " sh visibility",
 		"psql -XAtq -v ON_ERROR_STOP=1 -v database=work --dbname=work --host=workflow.test",
