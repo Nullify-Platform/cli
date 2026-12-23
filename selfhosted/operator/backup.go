@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 type backupOptions struct {
@@ -84,8 +86,10 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 			return err
 		}
 	}
-	if server := values.runtimeServer(); server != "" && !o.skipDatabases {
-		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s\n", runtimeServerNote(server))
+	leftOut := ""
+	if server := values.runtimeServer(); server != "" && (!o.skipDatabases || values.postgresTokenAuth()) {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s. %s\n", runtimeServerNote(server), runtimeCopyAdvice(values, o.output))
+		leftOut = ", without the runtime database on " + server
 	}
 	if o.inCluster {
 		return backupInCluster(ctx, k, values, o.timeout)
@@ -167,8 +171,8 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 		return err
 	}
 
-	_, _ = fmt.Fprintf(k.stdout, "backup of release %s revision %d written to %s: key Secrets encrypted to %s, %d databases\n",
-		k.release, manifest.Revision, o.output, o.recipient, len(manifest.Databases))
+	_, _ = fmt.Fprintf(k.stdout, "backup of release %s revision %d written to %s: key Secrets encrypted to %s, %d databases%s\n",
+		k.release, manifest.Revision, o.output, o.recipient, len(manifest.Databases), leftOut)
 	_, _ = fmt.Fprintln(k.stdout, "The database dumps are not encrypted: store the directory encrypted. Back up the buckets in "+
 		"buckets.json with the object store's own tooling, and keep the Secrets you supplied (AI key, SCM, OIDC) yourself.")
 	return nil
@@ -321,11 +325,88 @@ func checkDatabaseLayout(values *chartValues) error {
 
 // runtimeServerNote tells what a backup, restore or rollback does not do for
 // the database of the runtime tables on server. The dumps leave it out, so a
-// restore does not replay its queues, locks and sessions.
+// restore does not replay its queues and sessions, and never puts older key
+// rings over the live ones.
 func runtimeServerNote(server string) string {
 	return fmt.Sprintf("the backup does not hold the runtime database on %s (postgresql.external.hosts.runtime). "+
-		"A restore or rollback keeps its queues, locks and sessions and the schema of the newest migrations, which the earlier release must read. "+
-		"To take that server back too, restore a provider snapshot of it", server)
+		"That database has the key rings of a key rotation (advanced.keys.rings): without them, nobody can read the credentials that they encrypt. "+
+		"A restore or rollback keeps its key rings, queues and sessions and the schema of the newest migrations, which the earlier release must read. "+
+		"Load a copy of that database only when that server is lost, never in a normal rollback: older key rings cannot read newer credentials", server)
+}
+
+// runtimeRestoreNote is runtimeServerNote for a restore. A release that is not
+// installed can get a new runtime server, which has no key rings.
+func runtimeRestoreNote(server string, installed bool) string {
+	if installed {
+		return runtimeServerNote(server)
+	}
+	return fmt.Sprintf("the backup does not hold the runtime database of its installation, and this restore uses the one on %s (postgresql.external.hosts.runtime). "+
+		"That database has the key rings of a key rotation (advanced.keys.rings): without them, nobody can read the credentials that they encrypt. "+
+		"If %s is a new server and advanced.keys.rings is not empty, load the table runtime_params of the dump of the old runtime database into it when the migration Job of this restore is complete, and restart the workloads. "+
+		"Never load it into a server that still has its key rings", server, server)
+}
+
+// runtimeCopyAdvice tells how to save what runtimeServerNote names, next to the
+// backup in dir.
+func runtimeCopyAdvice(values *chartValues, dir string) string {
+	const when = "directly after each backup, and before you start an upgrade, and keep it together with the backup"
+	external := values.PostgreSQL.External
+	if values.postgresTokenAuth() {
+		return "Take a provider snapshot of that server " + when
+	}
+
+	mode := firstNonEmpty(external.SSLMode, "verify-full")
+	connection := "host=" + conninfoValue(external.Hosts.Runtime) + " port=" + conninfoValue(firstNonEmpty(string(external.Port), "5432")) +
+		" user=" + conninfoValue(firstNonEmpty(external.OwnerUser, "postgres")) + " dbname=" + conninfoValue(firstNonEmpty(values.Advanced.PostgreSQL.Databases.App, "nullify")) +
+		" sslmode=" + conninfoValue(mode)
+	var files []string
+	if strings.HasPrefix(mode, "verify-") {
+		connection += " sslrootcert=server-ca.pem"
+		files = append(files, "server-ca.pem is the CA certificate of the server")
+	}
+	if external.ClientCertSecret != "" {
+		connection += " sslcert=client.crt sslkey=client.key"
+		files = append(files, "client.crt and client.key are tls.crt and tls.key of Secret "+external.ClientCertSecret)
+	}
+
+	advice := "Make a dump of that database " + when + ". Run this on a machine that reaches the server, with the pg_dump of the PostgreSQL major version of the server"
+	if len(files) > 0 {
+		advice += " (" + strings.Join(files, "; ") + ")"
+	}
+	return fmt.Sprintf("%s. It asks for the password: pg_dump --format=custom --file=%s --dbname=%s", advice, shellWord(runtimeDumpFile(dir)), shellWord(connection))
+}
+
+// runtimeDumpFile is the file next to the backup in dir for the dump of the
+// runtime database.
+func runtimeDumpFile(dir string) string {
+	if dir == "" {
+		return "nullify-runtime.dump"
+	}
+	if absolute, err := filepath.Abs(dir); err == nil {
+		dir = absolute
+	}
+	return filepath.Clean(dir) + "-runtime.dump"
+}
+
+// conninfoValue quotes value for a libpq connection string.
+func conninfoValue(value string) string {
+	if !strings.ContainsAny(value, ` '\`) {
+		return value
+	}
+	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(value) + "'"
+}
+
+// savedValues returns the values that the backup in dir holds.
+func savedValues(dir string) (*chartValues, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "values.yaml"))
+	if err != nil {
+		return nil, fmt.Errorf("read the values of the backup: %w", err)
+	}
+	var raw map[string]any
+	if err := yaml.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("decode the values of the backup: %w", err)
+	}
+	return decodeValues(raw)
 }
 
 func databaseArgs(values *chartValues, database string) []string {
@@ -780,6 +861,12 @@ func verifyBackupReport(ctx context.Context, k *kube, dir, secretsKey string, ou
 		r.fail("checksums", err.Error())
 	default:
 		r.pass("checksums", "every file matches "+checksumsFile)
+	}
+	switch saved, err := savedValues(dir); {
+	case err != nil:
+		r.fail("runtime database", err.Error())
+	case saved.runtimeServer() != "" && (len(manifest.Databases) > 0 || saved.postgresTokenAuth()):
+		r.warn("runtime database", runtimeServerNote(saved.runtimeServer())+". "+runtimeCopyAdvice(saved, dir))
 	}
 	switch secrets, key, err := openSecrets(ctx, dir, secretsKey); {
 	case errors.Is(err, errNoSavedKey):

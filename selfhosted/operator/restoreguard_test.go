@@ -164,6 +164,19 @@ func TestRestorePreviewWarnsAboutSharedBackupStores(t *testing.T) {
 	require.Contains(t, out, "bucket nullify-backups")
 }
 
+func TestRestorePreviewNamesTheRuntimeServerThatTheBackupLeavesOut(t *testing.T) {
+	testHome(t)
+	dir, key := backupFixture(t)
+	split := strings.Replace(plannedRestore, `"postgresql":{"mode":"external"}`, `"postgresql":{"mode":"external","external":{"host":"db.test","hosts":{"runtime":"runtime.test"}}}`, 1)
+	fakeTools(t, []response{{match: "helm*list*", out: "[]"}, {match: "helm*show chart*", out: "version: 1.2.0\n"}, {match: "helm*--dry-run=client*", out: split}})
+
+	out, _, err := runSelfhosted(t, Options{}, "restore", "--from", dir, "--secrets-key", key, "--kube-context", "new", "--chart", "/chart")
+
+	require.NoError(t, err)
+	require.Contains(t, out, "note: the backup does not hold the runtime database of its installation, and this restore uses the one on runtime.test (postgresql.external.hosts.runtime)")
+	require.Contains(t, out, "load the table runtime_params of the dump of the old runtime database into it when the migration Job of this restore is complete")
+}
+
 // TestRestoreRefusesTheDatabasesOfAnotherInstallation runs restore --apply on
 // a new cluster with the production address in the backup.
 func TestRestoreRefusesTheDatabasesOfAnotherInstallation(t *testing.T) {

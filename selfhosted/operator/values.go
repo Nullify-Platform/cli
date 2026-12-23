@@ -158,6 +158,7 @@ type chartValues struct {
 				Runtime      string `json:"runtime"`
 			} `json:"hosts"`
 			Auth             string `json:"auth"`
+			SSLMode          string `json:"sslMode"`
 			CAConfigMap      string `json:"caConfigMap"`
 			ClientCertSecret string `json:"clientCertSecret"`
 			ExistingSecret   string `json:"existingSecret"`
@@ -819,6 +820,12 @@ func (v *chartValues) runtimeServer() string {
 		return ""
 	}
 	return runtime
+}
+
+// postgresTokenAuth reports whether the workloads sign in to an external
+// PostgreSQL with cloud tokens, so that no backup can hold a database dump.
+func (v *chartValues) postgresTokenAuth() bool {
+	return v.UsesExternalPostgres() && firstNonEmpty(v.PostgreSQL.External.Auth, "password") != "password"
 }
 
 func (v *chartValues) temporalBundled() bool {

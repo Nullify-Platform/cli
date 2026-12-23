@@ -449,10 +449,17 @@ puts the Secrets back.
 
 The backup leaves out a separate runtime server
 (`postgresql.external.hosts.runtime`), so a restore does not replay its
-queues, locks and sessions. `backup` and the `rollback` plan say so. After a
-rollback that server keeps the schema of the newest migrations, which the
-earlier release must read. To take it back too, restore a provider snapshot of
-it.
+queues, locks and sessions. That server also has the key rings of a key
+rotation (`advanced.keys.rings`): without them, nobody can read the
+credentials that they encrypt. `backup` and `backup verify` name the server and
+print the `pg_dump` command for it: run it directly after each backup and before
+an upgrade, and keep the dump together with the backup. With cloud token
+sign-in, take a provider snapshot. Load the table `runtime_params` of that dump
+only into a new runtime server, after the old one is lost or for a rehearsal,
+never in a normal rollback: older key rings cannot read newer credentials. Do
+it when the migration Job has made the tables, then restart the workloads. The
+backup page of the public documentation has the commands. After a rollback the server keeps the schema of the newest
+migrations, which the earlier release must read.
 
 The global `--license` and `--dist-url` select the release source of
 `upgrade --to` and `migrate --to`. Without `--license`, the licence Secret of
@@ -728,7 +735,7 @@ The `data` of each command:
 | `backup`, `backup create` | `{"apply", "dir", "manifest"}` |
 | `backup list` | `[{"path", "checksums", "manifest"}]` |
 | `backup verify` | `{"dir", "report"}` |
-| `restore` (preview) | `{"apply", "release", "namespace", "from", "stamp", "secretsOnly", "backup", "keepsDatabases", "target", "missingDatabases", "secretsKeyChecked", "secretsKey"}` |
+| `restore` (preview) | `{"apply", "release", "namespace", "from", "stamp", "secretsOnly", "backup", "keepsDatabases", "target", "note", "missingDatabases", "secretsKeyChecked", "secretsKey"}` |
 | `license show` | `{"verified": false, "hasCredential", "state", "connectivity", "daysUntilExpiry", "daysUntilGraceEnd", "graceEndsAt", "warning", "nextStep", "license"}` |
 | `license status` | `{"verified": false, "hasCredential", "id", "customer", "plan", "installId", "connectivity", "region", "state", "notBefore", "expiresAt", "graceEndsAt", "graceDays", "daysUntilExpiry", "daysUntilGraceEnd", "warning", "nextStep"}` |
 | `license install` (preview) | `{"apply", "secretName", "namespace", "hasCredential", "license"}` |

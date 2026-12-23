@@ -143,6 +143,9 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		}
 	}
 	_, _ = fmt.Fprintln(k.stderr, databaseTarget(k, values))
+	if server := values.runtimeServer(); server != "" {
+		_, _ = fmt.Fprintf(k.stderr, "note: %s\n", runtimeRestoreNote(server, installed))
+	}
 	if !installed && !o.rehearsal {
 		if warning := sharedBackupWarning(k, values); warning != "" {
 			_, _ = fmt.Fprintln(k.stderr, warning)
