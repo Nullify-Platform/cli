@@ -776,6 +776,8 @@ func TestUninstallPreviewAndConfirmation(t *testing.T) {
 	var plan UninstallPlan
 	dataOf(t, decodeEnvelope(t, out), &plan)
 	require.True(t, plan.Purge)
+	require.Equal(t, "c", plan.Context)
+	require.Equal(t, testConfirmation, plan.ConfirmRelease)
 	require.Contains(t, plan.Deletes[len(plan.Deletes)-1], "recipe-sandbox")
 	for _, call := range loggedCalls(t, calls) {
 		require.NotContains(t, call, " uninstall ")
@@ -846,7 +848,7 @@ func TestUninstallSaysWhatHappensToACloudNativePGDatabase(t *testing.T) {
 			require.False(t, strings.Contains(preview, "database nullify-pg and its volumes, which this chart version does not keep"))
 			require.False(t, slices.ContainsFunc(loggedCalls(t, calls), writeCall.MatchString))
 
-			out, stderr, err := runSelfhosted(t, Options{}, append([]string{"uninstall", "--kube-context", "c", "--confirm-release", "nullify", "--apply"}, tt.args...)...)
+			out, stderr, err := runSelfhosted(t, Options{}, append([]string{"uninstall", "--kube-context", "c", "--confirm-release", testConfirmation, "--apply"}, tt.args...)...)
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Contains(t, out+stderr+fmt.Sprint(err), tt.wantStderr)
 			require.Contains(t, out, tt.wantOut)

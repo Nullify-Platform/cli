@@ -859,17 +859,27 @@ func (s *settings) chartWithoutRelease(cmd *cobra.Command, k *kube, version stri
 
 // currentRevision returns the helm revision of the release.
 func currentRevision(ctx context.Context, k *kube) (int, error) {
+	revision, _, err := deployedRevision(ctx, k)
+	return revision, err
+}
+
+// deployedRevision returns the helm revision of the release and the time at
+// which helm made it.
+func deployedRevision(ctx context.Context, k *kube) (revision int, deployed string, err error) {
 	out, err := k.helm(ctx, "status", k.release, "--output", "json")
 	if err != nil {
-		return 0, fmt.Errorf("read the helm status of release %s: %w", k.release, unreachable(err))
+		return 0, "", fmt.Errorf("read the helm status of release %s: %w", k.release, unreachable(err))
 	}
 	var state struct {
 		Version int `json:"version"`
+		Info    struct {
+			LastDeployed string `json:"last_deployed"`
+		} `json:"info"`
 	}
 	if err := json.Unmarshal(out, &state); err != nil {
-		return 0, fmt.Errorf("decode helm status: %w", err)
+		return 0, "", fmt.Errorf("decode helm status: %w", err)
 	}
-	return state.Version, nil
+	return state.Version, state.Info.LastDeployed, nil
 }
 
 // needsAction reports an upgrade whose release serves, with failed checks

@@ -2842,6 +2842,21 @@ type EndpointsGetSpecArtifactOutput struct {
 	WebServiceID *string `json:"webServiceId,omitempty"`
 }
 
+type EndpointsGetSpecRequestOutput struct {
+	Actor *string `json:"actor,omitempty"`
+	Attempt *EndpointsSpecRequestAttempt `json:"attempt,omitempty"`
+	CreatedAt string `json:"createdAt"`
+	Decision string `json:"decision"`
+	DecisionReason *string `json:"decisionReason,omitempty"`
+	ID string `json:"id"`
+	ProjectID string `json:"projectId"`
+	RepositoryID string `json:"repositoryId"`
+	RequireSchema *bool `json:"requireSchema,omitempty"`
+	Trigger string `json:"trigger"`
+	TriggerRef *string `json:"triggerRef,omitempty"`
+	Version *string `json:"version,omitempty"`
+}
+
 type EndpointsGetStorageAndBackupAssetOutput struct {
 	Asset EndpointsStorageAndBackupAssetView `json:"asset"`
 	Details EndpointsStorageAndBackupAssetDetailsView `json:"details"`
@@ -3470,6 +3485,10 @@ type EndpointsListReposAssetsOutput struct {
 	NextToken *string `json:"nextToken,omitempty"`
 	Total int `json:"total"`
 	Version string `json:"version"`
+}
+
+type EndpointsListRepositoryExecutionRecipesOutput struct {
+	Recipes []EndpointsRepositoryExecutionRecipe `json:"recipes,omitempty"`
 }
 
 type EndpointsListRepositoryProjectsOutput struct {
@@ -4254,6 +4273,19 @@ type EndpointsRepositoryCloudInputStateProof struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
+type EndpointsRepositoryExecutionRecipe struct {
+	BuildCommand *string `json:"buildCommand,omitempty"`
+	Name *string `json:"name,omitempty"`
+	ProjectID string `json:"projectId"`
+	ProjectPath *string `json:"projectPath,omitempty"`
+	Resolution ModelsExecutionRecipeResolution `json:"resolution"`
+	RunCommand *string `json:"runCommand,omitempty"`
+	SetupCommand *string `json:"setupCommand,omitempty"`
+	Status string `json:"status"`
+	TestCommand *string `json:"testCommand,omitempty"`
+	Verified *bool `json:"verified,omitempty"`
+}
+
 type EndpointsRepositoryWithoutLockfile struct {
 	DepCount *int64 `json:"depCount,omitempty"`
 	Ecosystems []string `json:"ecosystems,omitempty"`
@@ -4543,6 +4575,7 @@ type EndpointsSetupRecommendationEvidence struct {
 type EndpointsSpecAttemptSummary struct {
 	ArtifactIds []string `json:"artifactIds,omitempty"`
 	Disposition *string `json:"disposition,omitempty"`
+	EngineRevision *string `json:"engineRevision,omitempty"`
 	ExecutionName *string `json:"executionName,omitempty"`
 	ID string `json:"id"`
 	Mode string `json:"mode"`
@@ -4556,9 +4589,21 @@ type EndpointsSpecAttemptSummary struct {
 	Status string `json:"status"`
 }
 
+type EndpointsSpecRequestAttempt struct {
+	Disposition *string `json:"disposition,omitempty"`
+	EngineRevision *string `json:"engineRevision,omitempty"`
+	ID string `json:"id"`
+	Reason *string `json:"reason,omitempty"`
+	ReasonCode *string `json:"reasonCode,omitempty"`
+	RequestedCommit *string `json:"requestedCommit,omitempty"`
+	ScanID *string `json:"scanId,omitempty"`
+	Status string `json:"status"`
+}
+
 type EndpointsSpecRequestSummary struct {
 	Actor *string `json:"actor,omitempty"`
 	Decision string `json:"decision"`
+	DecisionReason *string `json:"decisionReason,omitempty"`
 	ID string `json:"id"`
 	RequireSchema *bool `json:"requireSchema,omitempty"`
 	Trigger string `json:"trigger"`

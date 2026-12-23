@@ -296,6 +296,22 @@ type EndpointsPostCreateTicketDependencyFindingOutput struct {
 	Version *string `json:"version,omitempty"`
 }
 
+type EndpointsPostSCAAutofixRetryOutput struct {
+	AutoFixState ModelsAutoFixState `json:"auto_fix_state"`
+	ClearedCooldown *bool `json:"cleared_cooldown,omitempty"`
+	FindingID string `json:"finding_id"`
+	RescuedStaleRequested *bool `json:"rescued_stale_requested,omitempty"`
+	RunID *string `json:"run_id,omitempty"`
+}
+
+type EndpointsPostSCAContainerFindingAutofixRetryInput struct {
+	BypassAllCooldowns *bool `json:"bypass_all_cooldowns,omitempty"`
+	Force *bool `json:"force,omitempty"`
+	Message *string `json:"message,omitempty"`
+	OriginCampaignID *string `json:"origin_campaign_id,omitempty"`
+	Username *string `json:"username,omitempty"`
+}
+
 type EndpointsPostSCAContainerFindingFixInput struct {
 	Assignees []ModelsUser `json:"assignees,omitempty"`
 	Force *bool `json:"force,omitempty"`
@@ -308,6 +324,14 @@ type EndpointsPostSCAContainerFindingFixOutput struct {
 	Error *string `json:"error,omitempty"`
 	RunID *string `json:"runId,omitempty"`
 	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsPostSCADependencyFindingAutofixRetryInput struct {
+	BypassAllCooldowns *bool `json:"bypass_all_cooldowns,omitempty"`
+	Force *bool `json:"force,omitempty"`
+	Message *string `json:"message,omitempty"`
+	OriginCampaignID *string `json:"origin_campaign_id,omitempty"`
+	Username *string `json:"username,omitempty"`
 }
 
 type EndpointsPostSCADependencyFindingFixInput struct {
@@ -349,6 +373,13 @@ type EndpointsPostSCAExternalSBOMUploadOutput struct {
 	SizeBytes int64 `json:"sizeBytes"`
 	UploadID string `json:"uploadId"`
 	URL string `json:"url"`
+}
+
+type EndpointsPostSCAReevaluationsInput struct {
+	CveIds []string `json:"cve_ids,omitempty"`
+	Kind *string `json:"kind,omitempty"`
+	RepositoryIds []string `json:"repository_ids,omitempty"`
+	ThreatID *string `json:"threat_id,omitempty"`
 }
 
 type EndpointsPostUnallowListSCAContainerFindingBatchInput struct {
@@ -408,6 +439,7 @@ type EndpointsSCAExternalSBOMUpload struct {
 	FileName string `json:"fileName"`
 	Format *string `json:"format,omitempty"`
 	ID string `json:"id"`
+	LastCheckedAt *string `json:"lastCheckedAt,omitempty"`
 	ProductID string `json:"productId"`
 	ProductVersion *string `json:"productVersion,omitempty"`
 	Sha256 *string `json:"sha256,omitempty"`
@@ -418,6 +450,20 @@ type EndpointsSCAExternalSBOMUpload struct {
 	UnidentifiedComponentCount *int `json:"unidentifiedComponentCount,omitempty"`
 	UpdatedAt string `json:"updatedAt"`
 	UploadedBy string `json:"uploadedBy"`
+}
+
+type EndpointsSCAReevaluationRunOutput struct {
+	CompletedAt *string `json:"completed_at,omitempty"`
+	CveIds []string `json:"cve_ids,omitempty"`
+	Errors []string `json:"errors,omitempty"`
+	FindingsCreated *int `json:"findings_created,omitempty"`
+	FindingsUpdated *int `json:"findings_updated,omitempty"`
+	Kind *string `json:"kind,omitempty"`
+	RepositoriesEvaluated *int `json:"repositories_evaluated,omitempty"`
+	RunID *string `json:"run_id,omitempty"`
+	StartedAt *string `json:"started_at,omitempty"`
+	Status *string `json:"status,omitempty"`
+	ThreatID *string `json:"threat_id,omitempty"`
 }
 
 type EndpointsSCAThreatFeedAffectedPackage struct {

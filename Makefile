@@ -1,4 +1,4 @@
-.PHONY: build clean lint lint-go lint-docker fetch-agentwire fetch-spec git-firewall-spec generate-api command-surface compat unit cov
+.PHONY: build clean lint lint-go lint-docker fetch-agentwire fetch-spec generate-api command-surface compat unit cov
 
 # set the version as the latest commit sha if it's not already defined
 ifndef VERSION
@@ -38,7 +38,7 @@ lint-docker:
 # reproducible and offline. To update: bump SPEC_REF, run `make fetch-spec`,
 # `make generate-api` and `make command-surface`, and commit spec/ and the
 # regenerated code. The spec-drift workflow does this on a schedule.
-SPEC_REF ?= 624dc62e5aec7a4765aff0314fdf0287bbf55585
+SPEC_REF ?= 763053d825bb97bf65491fd5f65209ea386274b8
 SPEC_REPO ?= nullify-platform/nullify
 SPEC_PATH_IN_REPO ?= public-docs/.gitbook/assets/api/nullify-openapi-bundle.yaml
 SPEC_LOCAL ?= spec/nullify-openapi-bundle.yaml
@@ -47,14 +47,6 @@ SPEC_LOCAL ?= spec/nullify-openapi-bundle.yaml
 # vendored from the same SPEC_REF and merged in; routes the bundle carries win.
 PKGFIREWALL_SPEC_PATH_IN_REPO ?= pkgfirewall/api/openapi-public.yml
 PKGFIREWALL_SPEC_LOCAL ?= spec/pkgfirewall-openapi-public.yaml
-
-# The Git firewall routes postdate SPEC_REF. Refresh only these routes from
-# the public Admin API until the published bundle contains them.
-# make git-firewall-spec ADMIN_SPEC=../nullify/admin/api/openapi-public.yml
-GITFIREWALL_SPEC_LOCAL ?= spec/gitfirewall-openapi-public.yaml
-
-git-firewall-spec:
-	GOWORK=off go run ./scripts/gitfirewallspec "$(ADMIN_SPEC)" "$(GITFIREWALL_SPEC_LOCAL)"
 
 # fetch-agentwire copies the agent link wire types shared with the Nullify
 # service into internal/agentwire, with the same golden fixtures. The copy is
@@ -107,7 +99,7 @@ fetch-spec:
 
 generate-api:
 	go run ./scripts/generate --spec $(SPEC_LOCAL) --extra-spec $(PKGFIREWALL_SPEC_LOCAL) \
-		--extra-spec $(GITFIREWALL_SPEC_LOCAL) --output internal/api --cmd-output internal/commands
+		--output internal/api --cmd-output internal/commands
 
 # command-surface checks the command tree against spec/command-surface.tsv and the
 # MCP tools against spec/mcp-tools.tsv, and rewrites both snapshots. It fails on a

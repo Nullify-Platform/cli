@@ -21,7 +21,7 @@ func TestUpgradeWithoutABackupRecipientSaysHowToMakeOne(t *testing.T) {
 	require.ErrorContains(t, err, "--backup-recipient <cert.pem>")
 	require.ErrorContains(t, err, "--backup-recipient-new <dir>")
 	require.ErrorContains(t, err, "backup-key.pem")
-	require.ErrorContains(t, err, "--no-backup --confirm-release acme")
+	require.ErrorContains(t, err, "pass --no-backup instead")
 }
 
 func TestUpgradeBackupRecipientNewWritesAKeyPair(t *testing.T) {

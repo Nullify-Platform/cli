@@ -27,6 +27,9 @@ var (
 	ErrNoFacts = errors.New("the status or dry run output does not identify the release")
 	// ErrCommandFailed is returned when the command returns an error.
 	ErrCommandFailed = errors.New("selfhosted command failed")
+	// ErrNoConfirmation is returned when the preview of an action that cannot
+	// be undone gives no value to confirm it.
+	ErrNoConfirmation = errors.New("the preview gives no confirmRelease value")
 	// ErrPlanMismatch is returned when the action or the arguments of an
 	// apply are not those of the plan. The plan is dropped.
 	ErrPlanMismatch = errors.New("the action and args of the apply are not those of the plan; make a new plan")

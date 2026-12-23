@@ -94,7 +94,7 @@ func TestRecoveryCommandsNeedNoOptionalFlag(t *testing.T) {
 	for _, args := range [][]string{
 		{"restore", "--stamp", "20261217T030000Z"},
 		{"restore", "--from", backup, "--secrets-key", key},
-		{"restore", "--from", backup, "--secrets-key", key, "--confirm-release", "nullify", "--apply"},
+		{"restore", "--from", backup, "--secrets-key", key, "--confirm-release", testConfirmation, "--apply"},
 		{"migrate", "status"},
 	} {
 		t.Run(strings.Join(args[:2], " "), func(t *testing.T) {
@@ -126,7 +126,7 @@ func TestOperatorScriptsNeverComeFromTheCluster(t *testing.T) {
 		name string
 		args []string
 	}{
-		{name: "uninstall purge", args: []string{"uninstall", "--purge", "--confirm-release", "nullify", "--apply"}},
+		{name: "uninstall purge", args: []string{"uninstall", "--purge", "--confirm-release", testConfirmation, "--apply"}},
 		{name: "backup", args: []string{"backup", "create", "--dir", filepath.Join(t.TempDir(), "b"), "--recipient", "cert.pem", "--apply"}},
 	}
 	for _, tt := range tests {

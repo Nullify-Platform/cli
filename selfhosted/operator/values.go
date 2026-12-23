@@ -288,6 +288,9 @@ type advancedValues struct {
 		PullCredentials struct {
 			Enabled    bool   `json:"enabled"`
 			SecretName string `json:"secretName"`
+			// TokenServiceURL is the URL of the service that gives the image
+			// pull credential.
+			TokenServiceURL string `json:"tokenServiceURL"`
 		} `json:"pullCredentials"`
 		VerifySignatures struct {
 			Mode string `json:"mode"`

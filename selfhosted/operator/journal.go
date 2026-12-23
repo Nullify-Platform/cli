@@ -17,8 +17,8 @@ const journalKey = "journal.json"
 // In every other state, that run ended. held, failed and interrupted are
 // unfinished: the lock stays and a later run continues or ends them.
 // aborted, forced and done are finished: aborted stopped before it changed
-// the release, started the workloads again and freed the lock, so it cannot
-// resume. forced is an operation that maintenance off --force ended before
+// the release, or helm took the change back, and the workloads start again, so
+// it cannot resume. It frees the lock when the workloads are ready. forced is an operation that maintenance off --force ended before
 // it finished: the workloads run on the current helm revision.
 const (
 	journalRunning     = "running"
@@ -31,6 +31,7 @@ const (
 	stepDone           = "done"
 	stepSkipped        = "skipped"
 	stepFailed         = "failed"
+	stepStarted        = "started"
 )
 
 // Operations that write a journal.
@@ -77,11 +78,18 @@ type journal struct {
 	SkipDatabases  bool   `json:"skipDatabases,omitempty"`
 	NoBackup       bool   `json:"noBackup,omitempty"`
 	SkipVerify     bool   `json:"skipVerify,omitempty"`
+	// NoRollback is true when a failed upgrade must stay in maintenance mode.
+	NoRollback bool `json:"noRollback,omitempty"`
 	// IncludeVulnDatabase is true when the backup holds the vulnerability
 	// database.
 	IncludeVulnDatabase bool `json:"includeVulnDatabase,omitempty"`
 	// FromRevision is the helm revision of the release before the upgrade.
 	FromRevision int `json:"fromRevision,omitempty"`
+	// FromDeployed is the time at which helm made FromRevision. A release that
+	// somebody installed again can have the same revision, but not this time. A
+	// journal has it only when its run also records stepUpgrade before helm
+	// starts.
+	FromDeployed string `json:"fromDeployed,omitempty"`
 	// MigrationKey and TargetMigrationKey are the migration keys of the
 	// installed and the target chart. When they are equal, the upgrade runs
 	// no migration and a helm rollback is safe.
@@ -211,7 +219,7 @@ const replacesData = "replaces the databases with the backup, and the data writt
 // upgrade and ends the journal.
 func (j *journal) revertHint(k *kube) string {
 	if j.BackupDir != "" && !j.SkipDatabases && !j.NoBackup {
-		return fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s --confirm-release %s --apply (it %s)", j.BackupDir, k.release, replacesData)
+		return fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s (the preview prints how to confirm it; it %s)", j.BackupDir, replacesData)
 	}
 	if j.FromRevision > 0 {
 		return fmt.Sprintf(", or revert it: stop the workloads with nullify selfhosted maintenance on --apply, restore the provider snapshot of the databases taken before the upgrade, run nullify selfhosted migrate reset-runtime --apply, "+
@@ -269,6 +277,11 @@ func (j *journal) finished(step string) bool {
 func (j *journal) record(step, state, detail string, now time.Time) {
 	j.Steps = slices.DeleteFunc(j.Steps, func(s journalStep) bool { return s.Name == step })
 	j.Steps = append(j.Steps, journalStep{Name: step, State: state, At: now.UTC(), Detail: detail})
+}
+
+// forget removes the records of the steps, so that the run does them again.
+func (j *journal) forget(steps ...string) {
+	j.Steps = slices.DeleteFunc(j.Steps, func(s journalStep) bool { return slices.Contains(steps, s.Name) })
 }
 
 // step returns the record of a step, or an empty one.

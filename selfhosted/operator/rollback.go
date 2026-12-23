@@ -20,6 +20,9 @@ type rollbackOptions struct {
 	yes            bool
 	restoreAgain   bool
 	confirmRelease string
+	// confirmed is true for the automatic rollback of a failed upgrade, which
+	// asks nobody.
+	confirmed bool
 }
 
 // helmRevision is one revision of helm history.
@@ -135,8 +138,8 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		_, _ = fmt.Fprintf(k.stdout, "note: %s\n", runtimeServerNote(server))
 	}
 	if !o.apply {
-		_, _ = fmt.Fprintln(k.stdout, "dry run: nothing changed. Run the same command with --apply to roll back")
-		return nil
+		_, _ = fmt.Fprintln(k.stdout, "dry run: nothing changed")
+		return k.printConfirmation(ctx, k.stdout)
 	}
 	if err := checkHelmNotPending(ctx, k); err != nil {
 		return fmt.Errorf("%w. Nothing changed", err)
@@ -151,8 +154,10 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	if keepData {
 		warning = fmt.Sprintf("Rollback stops release %s, rolls its chart back and starts it again. It keeps the data", k.release)
 	}
-	if err := confirmDestructive(k, in, o.yes, o.confirmRelease, warning); err != nil {
-		return err
+	if !o.confirmed {
+		if err := confirmDestructive(ctx, k, in, o.yes, o.confirmRelease, warning); err != nil {
+			return err
+		}
 	}
 
 	if prior.unfinished() && !prior.continues(operationUpgrade, operationRollback) {
@@ -204,7 +209,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 			j.State = journalInterrupted
 		}
 		return errors.Join(fmt.Errorf("%w; the rollback of release %s did not finish: %s. The workloads that this rollback stopped stay stopped and the release keeps the maintenance lock. "+
-			"Fix the cause, then continue the rollback with nullify selfhosted rollback --backup %s --confirm-release %s --apply", err, k.release, strings.Join(j.changes(), ", "), o.backupDir, k.release), j.save(cleanup, k, time.Now()))
+			"Fix the cause, then continue the rollback with nullify selfhosted rollback --backup %s (the preview prints how to confirm it)", err, k.release, strings.Join(j.changes(), ", "), o.backupDir), j.save(cleanup, k, time.Now()))
 	case err != nil:
 		j.State, j.Error = journalFailed, err.Error()
 		if errors.Is(err, ErrInterrupted) {

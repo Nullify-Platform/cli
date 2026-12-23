@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -472,6 +475,213 @@ func TestLinkStopsAStreamThatNullifyCloses(t *testing.T) {
 			defer local.pty.mu.Unlock()
 			require.Equal(t, tc.wantClosed, local.pty.closed)
 			require.Equal(t, tc.wantFrames, got)
+		})
+	}
+}
+
+// heldConn is the network of the host. While hold is set, a write waits for
+// its release or for the close of the connection, as on a link that is slow to
+// take a frame.
+type heldConn struct {
+	net.Conn
+	hold      *atomic.Pointer[heldWrite]
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+type heldWrite struct {
+	started chan struct{}
+	once    sync.Once
+	release chan struct{}
+}
+
+func (c *heldConn) Write(p []byte) (int, error) {
+	if h := c.hold.Load(); h != nil {
+		h.once.Do(func() { close(h.started) })
+		select {
+		case <-h.release:
+		case <-c.closed:
+		}
+	}
+	return c.Conn.Write(p)
+}
+
+func (c *heldConn) Close() error {
+	c.closeOnce.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+// holdWrites makes the host of f dial through a heldConn. The host's writes
+// wait while the returned pointer is set.
+func holdWrites(f *fakeNullify) *atomic.Pointer[heldWrite] {
+	hold := &atomic.Pointer[heldWrite]{}
+	f.srv.Client().Transport.(*http.Transport).DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return &heldConn{Conn: c, hold: hold, closed: make(chan struct{})}, nil
+	}
+	return hold
+}
+
+// stickWrite sends terminal output to the last stream that opened and returns
+// once the write of its frame waits.
+func stickWrite(hold *atomic.Pointer[heldWrite], local *fakeLocal) *heldWrite {
+	write := &heldWrite{started: make(chan struct{}), release: make(chan struct{})}
+	hold.Store(write)
+	local.pty.mu.Lock()
+	emit := local.pty.emit
+	local.pty.mu.Unlock()
+	emit([]byte("more output\r\n"))
+	<-write.started
+	return write
+}
+
+func (s *fakeSource) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
+// The supervisor of the links waits for a link to stop, so a write that a slow
+// network holds must not keep a stopped link running for the write timeout.
+func TestLinkStopsDuringAStuckWrite(t *testing.T) {
+	tests := []struct {
+		name    string
+		streams []string
+		stop    func(*testing.T, *fakeNullify, *fakeLocal, context.CancelFunc)
+		wantErr error
+	}{
+		{
+			name:    "the host stops the link after a viewer closed one of two streams",
+			streams: []string{"s1", "s2"},
+			stop: func(t *testing.T, f *fakeNullify, local *fakeLocal, cancel context.CancelFunc) {
+				f.viewer(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: "s2", Epoch: 1})
+				require.Eventually(t, local.pty.isClosed, writeTimeout/2, time.Millisecond)
+				cancel()
+			},
+		},
+		{
+			name:    "Nullify revokes the host",
+			streams: []string{"s1"},
+			stop: func(_ *testing.T, f *fakeNullify, _ *fakeLocal, _ context.CancelFunc) {
+				f.refuse(agentwire.ErrorCodeRevoked)
+			},
+			wantErr: ErrRevoked,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeNullify(t)
+			f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
+				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
+			}
+			hold := holdWrites(f)
+			local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
+			link := newTestLink(t, f, local, testEnrolment(KindLaptop, "user-owner"), Config{SyncLevel: agentwire.SyncFull}, nil)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- link.Run(ctx) }()
+			f.waitFor(agentwire.TypeHello, 1)
+			for _, id := range tc.streams {
+				open := ptyOpen(1)
+				open.StreamID, open.ControlID = id, agentwire.StreamOpenControlID(id, 1)
+				f.push(agentwire.TypeStreamOpen, "row-"+id, open)
+				f.nextStream()
+			}
+
+			write := stickWrite(hold, local)
+			defer func() {
+				hold.Store(nil)
+				close(write.release)
+			}()
+			tc.stop(t, f, local, cancel)
+
+			select {
+			case err := <-done:
+				require.ErrorIs(t, err, tc.wantErr)
+			case <-time.After(writeTimeout / 2):
+				t.Fatal("the link still waits for the stuck write")
+			}
+		})
+	}
+}
+
+// A revoked host whose network takes frames still closes its streams.
+func TestRevokedLinkClosesItsStreams(t *testing.T) {
+	f, _ := linkWithTerminal(t)
+	f.push(agentwire.TypeStreamOpen, "row-1", ptyOpen(1))
+	f.nextStream()
+	f.refuse(agentwire.ErrorCodeRevoked)
+
+	got := f.nextStream()
+	require.Equal(t, agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: "s1", Epoch: 1, Seq: 1, Reason: closeEnded}, got)
+}
+
+// Every session of a host shares one connection, so a stream that stops while
+// its frame is on the way must not drop the connection.
+func TestStreamThatStopsDuringAWriteKeepsTheLink(t *testing.T) {
+	closeWith := func(reason string) func(*fakeNullify) {
+		return func(f *fakeNullify) {
+			f.viewer(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameClose, StreamID: "s1", Epoch: 1, Reason: reason})
+		}
+	}
+	tests := []struct {
+		name string
+		stop func(*fakeNullify)
+		want []agentwire.StreamFrame
+	}{
+		{
+			name: "the viewer closes the stream",
+			stop: closeWith(agentwire.StreamCloseByViewer),
+			want: []agentwire.StreamFrame{{Type: agentwire.StreamFrameData, Epoch: 1, Seq: 2}, {Type: agentwire.StreamFrameClose, Epoch: 1, Seq: 2, Reason: closeByViewer}},
+		},
+		{
+			name: "Nullify refuses the stream over a rate limit",
+			stop: closeWith(agentwire.StreamCloseRateLimited),
+			want: []agentwire.StreamFrame{{Type: agentwire.StreamFrameData, Epoch: 1, Seq: 2}},
+		},
+		{
+			name: "a later run replaces the stream",
+			stop: func(f *fakeNullify) { f.push(agentwire.TypeStreamOpen, "row-2", ptyOpen(2)) },
+			want: []agentwire.StreamFrame{{Type: agentwire.StreamFrameData, Epoch: 1, Seq: 2}, {Type: agentwire.StreamFrameData, Epoch: 2, Seq: 1}},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeNullify(t)
+			f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
+				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
+			}
+			hold := holdWrites(f)
+			local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
+			startLink(t, f, local, testEnrolment(KindLaptop, "user-owner"), Config{SyncLevel: agentwire.SyncFull})
+			f.waitFor(agentwire.TypeHello, 1)
+			<-f.connCh
+			f.push(agentwire.TypeStreamOpen, "row-1", ptyOpen(1))
+			f.nextStream()
+
+			write := stickWrite(hold, local)
+			tc.stop(f)
+			require.Eventually(t, local.pty.isClosed, 5*time.Second, time.Millisecond)
+			require.Never(t, func() bool { return len(f.connCh) > 0 }, 100*time.Millisecond, 5*time.Millisecond)
+			hold.Store(nil)
+			close(write.release)
+
+			got := make([]agentwire.StreamFrame, len(tc.want))
+			for i := range got {
+				sf := f.nextStream()
+				got[i] = agentwire.StreamFrame{Type: sf.Type, Epoch: sf.Epoch, Seq: sf.Seq, Reason: sf.Reason}
+			}
+			require.Equal(t, tc.want, got)
+
+			other := ptyOpen(1)
+			other.StreamID, other.ControlID = "s2", agentwire.StreamOpenControlID("s2", 1)
+			f.push(agentwire.TypeStreamOpen, "row-3", other)
+			require.Equal(t, "s2", f.nextStream().StreamID)
+			require.Empty(t, f.connCh, "the link must not reconnect")
 		})
 	}
 }

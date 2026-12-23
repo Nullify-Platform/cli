@@ -517,6 +517,8 @@ A finding blocks when its severity is at or above `--fail-on` (default `high`) a
 
 Enrol a laptop or server so its coding agent sessions show in every Nullify client and take messages, approvals and commands from the web, desktop, mobile, Slack and Teams. The daemon links over one outbound connection; nothing listens on the machine.
 
+Agent hosts need a Nullify server that supports them, and this support is not generally available yet. On a server without it, `nullify agent enroll` stops with `this Nullify instance does not support agent link yet` and does not enrol the machine; local sessions work as before.
+
 ```sh
 nullify agent enroll                  # laptop: uses your login; only you may drive its sessions remotely
 nullify agent enroll --code K7QX-4M2P # server: code from Settings > Agent hosts; server operators drive it
@@ -1011,6 +1013,7 @@ The CLI stores configuration in `~/.nullify/`. Limits apply to each encoded file
 | `config.json` | The active instance, interactive backend and optional adapter argv | 4 MiB |
 | `credentials.json` | Login tokens shared by instances that use the same login host | 4 MiB |
 | `hosts.json` | Each instance's login host and selected organization | 4 MiB |
+| `remote-hosts.json` | Your remote machines, registered with `nullify hosts add` | 1 MiB |
 | `workflows.json` | Personal subagent roles and ordered workflows | 64 KiB |
 | `tui.json` | Theme and status line preferences | 1 MiB |
 | `settings.json` | Permission rules and user hooks | 1 MiB |

@@ -390,12 +390,16 @@ func (k *kube) releaseNamespace(ctx context.Context, ns string) (int, error) {
 
 // UninstallPlan is the data of uninstall without --apply.
 type UninstallPlan struct {
+	Context   string   `json:"context"`
 	Release   string   `json:"release"`
 	Namespace string   `json:"namespace"`
 	Installed bool     `json:"installed"`
 	Purge     bool     `json:"purge"`
 	Deletes   []string `json:"deletes"`
 	Keeps     []string `json:"keeps"`
+	// ConfirmRelease is the value of --confirm-release that confirms the
+	// uninstall of this install.
+	ConfirmRelease string `json:"confirmRelease"`
 }
 
 // previewUninstall prints what uninstall --apply would delete and keep.
@@ -415,7 +419,11 @@ func previewUninstall(cmd *cobra.Command, k *kube, purge, deleteNamespace, delet
 			data = append(data, "the Jobs of release "+k.release+" in namespace "+ns+" (the release did not create the namespace, so the namespace and its other objects stay)")
 		}
 	}
-	plan := UninstallPlan{Release: k.release, Namespace: k.namespace, Installed: installed, Purge: purge, Deletes: []string{}, Keeps: []string{}}
+	confirmation, err := k.confirmation(cmd.Context())
+	if err != nil {
+		return err
+	}
+	plan := UninstallPlan{Context: k.context, ConfirmRelease: confirmation, Release: k.release, Namespace: k.namespace, Installed: installed, Purge: purge, Deletes: []string{}, Keeps: []string{}}
 	if installed {
 		plan.Deletes = append(plan.Deletes, "Helm release "+k.release+" and its workloads")
 	}
@@ -460,7 +468,7 @@ func previewUninstall(cmd *cobra.Command, k *kube, purge, deleteNamespace, delet
 				_, _ = fmt.Fprintf(w, "  - %s\n", item)
 			}
 		}
-		_, err := fmt.Fprintln(w, "Preview only: nothing changed.")
-		return err
+		_, _ = fmt.Fprintln(w, "Preview only: nothing changed.")
+		return k.printConfirmation(cmd.Context(), w)
 	})
 }

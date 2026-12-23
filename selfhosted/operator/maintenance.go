@@ -20,6 +20,9 @@ func maintenanceOn(ctx context.Context, k *kube, timeout string, temporal bool) 
 	if err != nil {
 		return err
 	}
+	if err := refuseLostKeys(ctx, k, values); err != nil {
+		return err
+	}
 	failed, err := readJournal(ctx, k)
 	if err != nil {
 		return err
@@ -142,7 +145,7 @@ func maintenanceOff(ctx context.Context, k *kube, timeout string, force bool) er
 	if _, err := acquireLease(ctx, k, holder, j.Operation, time.Now(), ended); err != nil {
 		return err
 	}
-	if j.Operation == operationUpgrade && j.step(stepUpgrade).State == stepFailed {
+	if state := j.step(stepUpgrade).State; j.Operation == operationUpgrade && (state == stepFailed || state == stepStarted) {
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade to %s stopped in helm upgrade; the workloads start on the chart of the current revision\n", firstNonEmpty(j.To, j.ChartVersion, "the target"))
 	}
 	previous := j.State
@@ -265,7 +268,7 @@ func (s maintenanceState) running() bool {
 // starts the workloads, or marks a run that stopped without a record failed.
 func (s maintenanceState) endCommand(k *kube) string {
 	if s.Journal != nil && s.Journal.State == journalRunning {
-		return "nullify selfhosted maintenance unlock --force --apply --confirm-release " + k.release
+		return "nullify selfhosted maintenance unlock --force"
 	}
 	return "nullify selfhosted maintenance off --apply --force"
 }
@@ -293,7 +296,7 @@ func (s maintenanceState) result(k *kube) checkResult {
 		if j.State == journalRunning {
 			stopped := *j
 			stopped.State = journalFailed
-			fix = "that run ended without a word: mark it failed with nullify selfhosted maintenance unlock --force --apply --confirm-release " + k.release + ", then " + stopped.nextStep(k)
+			fix = "that run ended without a word: mark it failed with nullify selfhosted maintenance unlock --force (the preview prints how to confirm it), then " + stopped.nextStep(k)
 		}
 		return checkResult{check: maintenanceCheck, status: statusFail, detail: detail, fix: fix}
 	case s.Lease != nil:
@@ -326,10 +329,10 @@ func maintenanceUnlock(ctx context.Context, k *kube, in io.Reader, apply, yes bo
 		held = lease.describe()
 	}
 	if !apply {
-		_, _ = fmt.Fprintf(k.stdout, "dry run: would remove the maintenance lock of release %s: %s. Add --apply\n", k.release, held)
-		return nil
+		_, _ = fmt.Fprintf(k.stdout, "dry run: would remove the maintenance lock of release %s: %s\n", k.release, held)
+		return k.printConfirmation(ctx, k.stdout)
 	}
-	if err := confirmDestructive(k, in, yes, confirmRelease, fmt.Sprintf("Remove the maintenance lock of release %s: %s. Do this only when that operation no longer runs",
+	if err := confirmDestructive(ctx, k, in, yes, confirmRelease, fmt.Sprintf("Remove the maintenance lock of release %s: %s. Do this only when that operation no longer runs",
 		k.release, held)); err != nil {
 		return err
 	}

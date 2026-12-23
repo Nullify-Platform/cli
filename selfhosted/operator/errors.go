@@ -78,6 +78,14 @@ var ErrTimeout = errors.New("timed out")
 // that exists, or when a Secret that the values name lacks a key.
 var ErrSecretIncomplete = errors.New("secret is incomplete")
 
+// ErrNamespaceMissing is returned when a change that cannot be undone names a
+// release namespace that the cluster does not have.
+var ErrNamespaceMissing = errors.New("the release namespace does not exist")
+
+// ErrKeysLost is returned when the installed release uses encryption keys
+// that its Secret no longer has.
+var ErrKeysLost = errors.New("the encryption keys of the release are missing")
+
 // ErrTestInstall is returned by bootstrap and test on a test-profile release
 // when the build has no TestInstallRunner.
 var ErrTestInstall = errors.New("this release is a test install (install.testInstall): use the developer tooling that installed it")
@@ -158,6 +166,10 @@ var ErrClusterMismatch = errors.New("the context points to another cluster than 
 // and the CLI put the release back to the state from before it.
 var ErrRolledBack = errors.New("the change failed and the release was rolled back")
 
+// ErrNoAutoRollback is returned when a failed upgrade keeps the data of the
+// release, because a rollback would delete data that the backup does not have.
+var ErrNoAutoRollback = errors.New("no automatic rollback")
+
 // ErrConnectionLost is returned when the connection to a Pod stops before the
 // result of a command is known.
 var ErrConnectionLost = errors.New("the connection to the cluster was lost")
@@ -172,7 +184,7 @@ var ErrSetupIncomplete = errors.New("setup did not finish")
 
 // ErrNotConfirmable is returned when a destructive command runs without a
 // terminal and without --confirm-release: --yes does not confirm it.
-var ErrNotConfirmable = errors.New("this change needs the release name as confirmation")
+var ErrNotConfirmable = errors.New("this change needs a confirmation that names the install")
 
 // ErrDiagnosisIncomplete reports that diagnose could not read the pods or the
 // events of the release.
