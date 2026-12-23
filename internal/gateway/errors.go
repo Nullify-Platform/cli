@@ -31,6 +31,8 @@ var (
 	ErrSessionClosed = errors.New("gateway session is closed")
 	// ErrTurnInProgress indicates that another turn is currently running.
 	ErrTurnInProgress = errors.New("a gateway turn is already running")
+	// ErrApprovalPartial is returned for an approval of a request that is too long to show in full.
+	ErrApprovalPartial = errors.New("the request is too long to show in full, so you can only deny it")
 	// ErrNonLoopbackListen indicates a proxy listen address outside loopback.
 	ErrNonLoopbackListen = errors.New("gateway proxy must listen on loopback only")
 )

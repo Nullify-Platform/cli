@@ -582,6 +582,9 @@ func (m model) footerView() string {
 	if n := len(m.serverQueue); n > 0 {
 		left += m.theme.Muted.Render(fmt.Sprintf(" · %d more %s waiting for approval", n, plural(n, "action")))
 	}
+	if n := len(m.deferred); n > 0 {
+		left += m.theme.Muted.Render(fmt.Sprintf(" · /approvals (%d waiting)", n))
+	}
 	if badge := m.fleetFooterBadge(); badge != "" && m.localOn && fleetApprovals == 0 {
 		left += m.theme.Muted.Render(" · ") + badge
 	}

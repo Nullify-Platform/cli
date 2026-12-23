@@ -205,6 +205,13 @@ type AgentSession interface {
 	RunsOwnTools()
 }
 
+// TurnEnder is a ChatSession that ends each reply itself, when the agent ends, stops or sends nothing for too long. The
+// chat lets such a reply run longer than TurnLimit.
+type TurnEnder interface {
+	ChatSession
+	EndsTurns()
+}
+
 func isAgent(s ChatSession) bool {
 	_, ok := s.(AgentSession)
 	return ok

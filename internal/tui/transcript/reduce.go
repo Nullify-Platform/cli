@@ -25,6 +25,8 @@ type State struct {
 	// Agent is set for the turns of an agent that runs its own tools: each server approval opens when it comes,
 	// because the turn waits for it, and a turn has no TurnLimit, because an agent can work for longer.
 	Agent bool
+	// EndsTurns is set when the session ends each turn itself, so a turn has no TurnLimit here.
+	EndsTurns bool
 	// ActionNames maps server action ids to their display names.
 	ActionNames map[string]string
 	// ActionResults maps server action ids to the status of the result last shown. Nullify may send the same result
@@ -314,6 +316,8 @@ func Reduce(s State, ev Event) (State, []Effect) {
 	}
 }
 
+func (s State) limitsTurns() bool { return !s.Agent && !s.EndsTurns }
+
 func isNoopTick(s State, ev Tick) bool {
 	if s.Turn == nil {
 		return true
@@ -321,7 +325,7 @@ func isNoopTick(s State, ev Tick) bool {
 	if s.Turn.Cancelling {
 		return ev.At.Sub(s.Turn.CancelAt) < chat.CancelWait
 	}
-	if !s.Agent && ev.At.Sub(s.Turn.Started) >= chat.TurnLimit {
+	if s.limitsTurns() && ev.At.Sub(s.Turn.Started) >= chat.TurnLimit {
 		return false
 	}
 	if ev.LocalBusy {
@@ -352,7 +356,7 @@ func tick(s State, ev Tick) (State, []Effect) {
 		effects := []Effect{StopLocal{}, Print{Item: NoticeItem{Kind: NoticeDim, Text: InterruptedText + " " + StopUnconfirmedText}}}
 		return s, append(effects, pendingNotice(&s)...)
 	}
-	if !s.Agent && ev.At.Sub(s.Turn.Started) >= chat.TurnLimit {
+	if s.limitsTurns() && ev.At.Sub(s.Turn.Started) >= chat.TurnLimit {
 		requestID := s.Turn.RequestID
 		s.Turn = nil
 		effects := []Effect{
@@ -652,6 +656,8 @@ func actionResultItem(s State, f chat.ActionResultFrame) Item {
 		return NoticeItem{Kind: NoticeSuccess, Text: joinNonEmpty("Approved · "+name, result)}
 	case "denied":
 		return NoticeItem{Kind: NoticeDim, Text: "Denied · " + name}
+	case chat.ActionCancelled:
+		return NoticeItem{Kind: NoticeDim, Text: joinNonEmpty("Cancelled · "+name, result)}
 	default:
 		return NoticeItem{Kind: NoticeError, Text: joinNonEmpty("Failed · "+name, result)}
 	}

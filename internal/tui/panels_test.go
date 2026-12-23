@@ -426,6 +426,103 @@ func TestServerApprovalKeys(t *testing.T) {
 	}
 }
 
+func TestServerApprovalOffersWhatTheRequestShows(t *testing.T) {
+	whole := map[string]any{"subject": "create_ticket {}"}
+	cut := map[string]any{"subject": "create_ticket {}", "more": "The request is too long to show, so it offers only Deny.", "partial": true}
+	tests := []struct {
+		name        string
+		params      map[string]any
+		key         tea.KeyPressMsg
+		wantOptions []string
+		wantAnswers []string
+		wantHint    string
+	}{
+		{name: "1 approves a whole request", params: whole, key: tea.KeyPressMsg{Code: '1', Text: "1"},
+			wantOptions: []string{"Approve", "Deny", "Decide later"}, wantAnswers: []string{"approve a1"}},
+		{name: "2 denies a whole request", params: whole, key: tea.KeyPressMsg{Code: '2', Text: "2"},
+			wantOptions: []string{"Approve", "Deny", "Decide later"}, wantAnswers: []string{"deny a1"}},
+		{name: "1 denies a cut request", params: cut, key: tea.KeyPressMsg{Code: '1', Text: "1"},
+			wantOptions: []string{"Deny", "Decide later"}, wantAnswers: []string{"deny a1"}},
+		{name: "enter leaves a cut request for later", params: cut, key: tea.KeyPressMsg{Code: tea.KeyEnter},
+			wantOptions: []string{"Deny", "Decide later"}, wantHint: decideLaterHint},
+		{name: "esc leaves a cut request for later", params: cut, key: tea.KeyPressMsg{Code: tea.KeyEscape},
+			wantOptions: []string{"Deny", "Decide later"}, wantHint: decideLaterHint},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			session := quietSession("c1")
+			opts := chatOnly(t)
+			opts.Session = agentSession(session)
+			m, c := newTestModel(t, opts)
+			m, _ = send(m, "open a ticket")
+			action := chat.PendingActionFrame{RequestID: m.(model).state.Turn.RequestID, Status: chat.StatusInProgress, ActionID: "a1", DisplayName: "create_ticket()", Params: tt.params}
+			m, _ = m.Update(sessionEventMsg{session: opts.Session, event: chat.FrameEvent{Frame: action}})
+			options := m.(model).serverPanel.options
+			c.now = c.now.Add(time.Minute)
+
+			m, cmd := m.Update(tt.key)
+			drain(cmd)
+
+			require.Equal(t, tt.wantOptions, options)
+			require.Nil(t, m.(model).serverPanel)
+			require.Equal(t, tt.wantAnswers, session.answers)
+			require.Equal(t, tt.wantHint, m.(model).hint)
+		})
+	}
+}
+
+func TestAgentTurnOutlastsAQuietToolAndADeferredApproval(t *testing.T) {
+	start := chat.ToolStartFrame{RequestID: "r1", Status: chat.StatusInProgress, TaskID: "t1", ToolName: "shell", DisplayName: "shell"}
+	end := chat.ToolResultFrame{RequestID: "r1", Status: chat.StatusInProgress, TaskID: "t1", ToolName: "shell", DisplayName: "shell", Success: true}
+	action := chat.PendingActionFrame{RequestID: "r1", Status: chat.StatusInProgress, ActionID: "a1", DisplayName: "create_ticket()"}
+	settled := chat.ActionResultFrame{Status: chat.StatusInProgress, ActionID: "a1", ActionStatus: chat.ActionCancelled}
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	tests := []struct {
+		name        string
+		frames      []chat.Frame
+		keys        []tea.KeyPressMsg
+		after       []chat.Frame
+		wantRunning bool
+		wantPanel   bool
+		wantHint    string
+	}{
+		{name: "a tool runs without output", frames: []chat.Frame{start}, wantRunning: true, wantHint: "No actions wait for your approval."},
+		{name: "the model is quiet after its tool", frames: []chat.Frame{start, end}, wantHint: "No actions wait for your approval."},
+		{name: "an approval left for later opens again", frames: []chat.Frame{action}, keys: []tea.KeyPressMsg{enter}, wantRunning: true, wantPanel: true},
+		{name: "an approval left for later was settled", frames: []chat.Frame{action}, keys: []tea.KeyPressMsg{enter}, after: []chat.Frame{settled},
+			wantHint: "No actions wait for your approval."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := chatOnly(t)
+			opts.Session = agentSession(quietSession("c1"))
+			m, c := newTestModel(t, opts)
+			m, _ = send(m, "open a ticket")
+			m.(model).state.Turn.RequestID = "r1"
+			receive := func(frames []chat.Frame) {
+				for _, frame := range frames {
+					m, _ = m.Update(sessionEventMsg{session: opts.Session, event: chat.FrameEvent{Frame: frame}})
+				}
+			}
+			receive(tt.frames)
+			c.now = c.now.Add(time.Minute)
+			for _, key := range tt.keys {
+				m, _ = m.Update(key)
+			}
+			receive(tt.after)
+
+			c.now = c.now.Add(chat.StallLimit)
+			m, _ = m.Update(tickMsg{})
+			running := m.(model).state.Turn != nil
+			m, _ = send(m, "/approvals")
+
+			require.Equal(t, tt.wantRunning, running)
+			require.Equal(t, tt.wantPanel, m.(model).serverPanel != nil)
+			require.Equal(t, tt.wantHint, m.(model).hint)
+		})
+	}
+}
+
 func TestViewIsNeverWiderThanTheWindow(t *testing.T) {
 	tests := []struct {
 		name   string

@@ -37,6 +37,8 @@ const (
 	exitArmWindow   = 2 * time.Second
 	userOutputBytes = 8 * 1024
 	spinnerInterval = 100 * time.Millisecond
+	// userResultsBytes is how much output of all "!" commands together the next prompt sends.
+	userResultsBytes = 4 * userOutputBytes
 	// userCommandTimeout is the longest time a command typed after "!" runs.
 	userCommandTimeout = 10 * time.Minute
 	// reopeningHint is shown when the user asks for another chat while one opens.
@@ -88,6 +90,9 @@ type model struct {
 	askQueue    []askMsg
 	serverQueue []chat.PendingActionFrame
 	serverPanel *choicePanel
+	// deferred are the approvals that the user left for later while an agent's turn waits for them. /approvals opens
+	// them again.
+	deferred []chat.PendingActionFrame
 
 	overlay         overlay
 	home            homeState
@@ -109,7 +114,8 @@ type model struct {
 	progress     string
 	spinner      int
 	ticking      bool
-	userCommand  string
+	// userCommands are the results of "!" commands that the next prompt sends, oldest first.
+	userCommands []string
 	userRun      *userRun
 
 	hint      string
@@ -568,7 +574,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.spinner++
-		next, cmd := m.reduce(transcript.Tick{At: m.now(), LocalBusy: m.hasRunningCalls() || m.waitsForApproval()})
+		next, cmd := m.reduce(transcript.Tick{At: m.now(), LocalBusy: m.hasRunningCalls() || m.agentBusy()})
 		return next, tea.Batch(cmd, tea.Tick(spinnerInterval, func(time.Time) tea.Msg { return tickMsg{} }))
 	case printLineMsg:
 		return m, m.println(msg.text)
@@ -810,7 +816,9 @@ func (m model) apply(effect transcript.Effect) (model, tea.Cmd) {
 		m.openNextServerPanel()
 		return m, nil
 	case transcript.Settled:
-		m.serverQueue = slices.DeleteFunc(m.serverQueue, func(a chat.PendingActionFrame) bool { return a.ActionID == e.ActionID })
+		settled := func(a chat.PendingActionFrame) bool { return a.ActionID == e.ActionID }
+		m.serverQueue = slices.DeleteFunc(m.serverQueue, settled)
+		m.deferred = slices.DeleteFunc(m.deferred, settled)
 		if m.serverPanel != nil && m.serverPanel.action.ActionID == e.ActionID {
 			m.serverPanel = nil
 			m.openNextServerPanel()
@@ -928,11 +936,15 @@ func (m model) deliver(display, text, hookContext string) (model, tea.Cmd) {
 	if hookContext != "" {
 		message.Text += HookContextBlock(hookContext)
 	}
-	if m.userCommand != "" {
-		message.Text = m.userCommand + "\n\n" + message.Text
-		m.userCommand = ""
-	}
 	var notices []tea.Cmd
+	if len(m.userCommands) > 0 {
+		results := resultsThatFit(m.userCommands, chat.MaxMessageBytes-len(message.Text))
+		if len(results) < len(m.userCommands) {
+			notices = append(notices, m.notice(transcript.NoticeError, "Some command results did not fit in this message, so it does not hold them."))
+		}
+		message.Text = strings.Join(append(slices.Clone(results), message.Text), "\n\n")
+		m.userCommands = nil
+	}
 	if m.localOn && !m.memorySent && (!isAgent(m.session) || m.isGateway()) {
 		m.memorySent = true
 		memory, err := chat.LoadProjectMemory(m.memoryRoot(), m.opts.Cwd)
@@ -951,6 +963,16 @@ func (m model) deliver(display, text, hookContext string) (model, tea.Cmd) {
 
 	next, cmd := m.startTurn(display, message, false, nil)
 	return next, tea.Sequence(append(notices, cmd)...)
+}
+
+// resultsThatFit returns the newest of results that fit in limit bytes, each with the blank line that follows it.
+func resultsThatFit(results []string, limit int) []string {
+	for i, result := range slices.Backward(results) {
+		if limit -= len(result) + len("\n\n"); limit < 0 {
+			return results[i+1:]
+		}
+	}
+	return results
 }
 
 // memoryRoot is the folder where the project instructions start: the repository root, or the working folder.
@@ -1136,6 +1158,9 @@ func (m model) runCall(call chat.LocalToolCallFrame, budget time.Duration) (mode
 }
 
 func (m model) localDone(msg localDoneMsg) (tea.Model, tea.Cmd) {
+	if !slices.ContainsFunc(m.runningCalls, func(rc *runningCall) bool { return rc.call.CallID == msg.call.CallID }) {
+		return m, nil
+	}
 	m.runningCalls = slices.DeleteFunc(m.runningCalls, func(rc *runningCall) bool {
 		return rc.call.CallID == msg.call.CallID
 	})
@@ -1213,8 +1238,21 @@ func (m model) userCommandDone(msg userCommandMsg) (tea.Model, tea.Cmd) {
 		kept = "…" + kept[cut:]
 	}
 	command := escapeLocalCommand(strings.ReplaceAll(msg.command, `"`, "'"))
-	m.userCommand = "<local-command cmd=\"" + command + "\">\n" + escapeLocalCommand(kept) + "\n</local-command>"
+	m.keepUserCommand("<local-command cmd=\"" + command + "\">\n" + escapeLocalCommand(kept) + "\n</local-command>")
 	return m, m.println(echo + "\n" + m.render.Render(item, m.mainWidth()))
+}
+
+// keepUserCommand keeps block for the next prompt. It drops the oldest results over the limit.
+func (m *model) keepUserCommand(block string) {
+	m.userCommands = append(slices.Clone(m.userCommands), block)
+	size := 0
+	for i, kept := range slices.Backward(m.userCommands) {
+		if size += len(kept); size > userResultsBytes && i < len(m.userCommands)-1 {
+			m.userCommands = m.userCommands[i+1:]
+			m.setHint("The next prompt sends only the newest command results.")
+			return
+		}
+	}
 }
 
 // localCommandTag finds the start of a local-command or hook-context tag in any case, with spaces after the "<" or
@@ -1290,30 +1328,46 @@ func (m model) shutdown() {
 	for _, task := range m.tasks {
 		task.cancel()
 	}
-	if m.opts.IDE != nil {
-		if err := m.opts.IDE.Close(); err != nil {
-			m.log.Warn("editor connection not closed", logger.Err(err))
-		}
-	}
-	if m.session == nil {
+	m.closeIDE()
+	closeSession(m.session, m.state.Turn)
+}
+
+func (m model) closeIDE() {
+	if m.opts.IDE == nil {
 		return
 	}
-	if m.state.Turn != nil && !isAgent(m.session) {
+	if err := m.opts.IDE.Close(); err != nil {
+		m.log.Warn("editor connection not closed", logger.Err(err))
+	}
+}
+
+// closeSession stops turn, unless an agent runs it, and closes session.
+func closeSession(session ChatSession, turn *transcript.Turn) {
+	if session == nil {
+		return
+	}
+	if turn != nil && !isAgent(session) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = m.session.CancelTurn(ctx, m.state.Turn.RequestID)
+		_ = session.CancelTurn(ctx, turn.RequestID)
 		cancel()
 	}
-	m.session.Close()
+	session.Close()
 }
 
 // newState returns the transcript state of a new chat on session.
 func newState(session ChatSession) transcript.State {
-	return transcript.State{ActionNames: map[string]string{}, Agent: isAgent(session)}
+	_, endsTurns := session.(TurnEnder)
+	return transcript.State{ActionNames: map[string]string{}, Agent: isAgent(session), EndsTurns: endsTurns}
 }
 
-// waitsForApproval reports whether an agent's turn waits for an approval that the chat shows or holds.
-func (m model) waitsForApproval() bool {
-	return m.state.Agent && (m.serverPanel != nil || len(m.serverQueue) > 0)
+// agentBusy reports whether an agent's turn runs a tool, which can be quiet for longer than chat.StallLimit, or waits
+// for an approval that the chat shows or holds.
+func (m model) agentBusy() bool {
+	if !m.state.Agent {
+		return false
+	}
+	runsTool := m.state.Turn != nil && len(m.state.Turn.Tools) > 0
+	return runsTool || m.serverPanel != nil || len(m.serverQueue) > 0 || len(m.deferred) > 0
 }
 
 // HookContextBlock returns the text that a prompt gets for the context that a UserPromptSubmit hook added.

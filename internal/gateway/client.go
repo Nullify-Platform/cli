@@ -3,6 +3,7 @@ package gateway
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -597,6 +598,9 @@ func buildGatewayEndpoint(gatewayURL, targetPath string) (string, error) {
 	return u.String(), nil
 }
 
+// ErrStreamIncomplete means that the connection ended before the model ended its reply. No tool of the reply runs.
+var ErrStreamIncomplete = errors.New("the connection ended before the reply was complete; send the message again")
+
 type sseFrame struct {
 	Event string
 	Data  string
@@ -685,6 +689,7 @@ func parseAnthropicSSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEven
 	var text strings.Builder
 	activeTools := make(map[int]*activeTool)
 	toolOrder := make([]int, 0)
+	complete := false
 	activeThink := make(map[int]*activeThinking)
 	thinkOrder := make([]int, 0)
 
@@ -833,6 +838,7 @@ func parseAnthropicSSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEven
 		case "message_delta":
 			if env.Delta.StopReason != "" {
 				result.StopReason = env.Delta.StopReason
+				complete = true
 			}
 			if env.Usage.InputTokens > 0 {
 				result.Usage.InputTokens = env.Usage.InputTokens
@@ -848,6 +854,7 @@ func parseAnthropicSSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEven
 			}
 
 		case "message_stop":
+			complete = true
 			emit(StreamEvent{
 				Type:       EventDone,
 				StopReason: result.StopReason,
@@ -864,6 +871,10 @@ func parseAnthropicSSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEven
 	})
 	if err != nil {
 		return TurnResult{}, err
+	}
+
+	if !complete {
+		return TurnResult{}, ErrStreamIncomplete
 	}
 
 	for _, idx := range thinkOrder {
@@ -903,6 +914,7 @@ func parseOpenAISSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEvent))
 	callsByItemID := make(map[string]*activeCall)
 	callsByIndex := make(map[int]*activeCall)
 	callOrder := make([]*activeCall, 0)
+	complete := false
 
 	emit := func(ev StreamEvent) {
 		if onEvent != nil {
@@ -957,6 +969,9 @@ func parseOpenAISSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEvent))
 						CachedTokens int `json:"cached_tokens"`
 					} `json:"input_tokens_details"`
 				} `json:"usage"`
+				IncompleteDetails struct {
+					Reason string `json:"reason"`
+				} `json:"incomplete_details"`
 				Error *struct {
 					Code    string `json:"code"`
 					Message string `json:"message"`
@@ -1051,9 +1066,10 @@ func parseOpenAISSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEvent))
 				finalizeCall(ac, env.Item.Arguments)
 			}
 
-		case "response.completed":
+		case "response.completed", "response.incomplete":
+			complete = true
 			result.ResponseID = env.Response.ID
-			result.StopReason = env.Response.Status
+			result.StopReason = cmp.Or(env.Response.IncompleteDetails.Reason, env.Response.Status)
 			result.Usage.InputTokens = env.Response.Usage.InputTokens
 			result.Usage.OutputTokens = env.Response.Usage.OutputTokens
 			result.Usage.CacheReadInputTokens = env.Response.Usage.InputTokensDetails.CachedTokens
@@ -1084,8 +1100,8 @@ func parseOpenAISSE(r io.Reader, budget BudgetStatus, onEvent func(StreamEvent))
 		return TurnResult{}, err
 	}
 
-	for _, ac := range callOrder {
-		finalizeCall(ac, "")
+	if !complete {
+		return TurnResult{}, ErrStreamIncomplete
 	}
 	result.Text = text.String()
 	return result, nil

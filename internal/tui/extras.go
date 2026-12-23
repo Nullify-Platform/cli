@@ -137,54 +137,94 @@ func (m model) externalDone(msg externalDoneMsg) (tea.Model, tea.Cmd) {
 		m.status.posture = chat.SafeLine(msg.result.Posture)
 		m.status.postureDone = true
 	}
+	var switchCmd tea.Cmd
+	if opts := msg.result.SwitchOptions; opts != nil && opts.Session != nil && (m.reopening || m.startingChat) {
+		return m, tea.Batch(m.rt.track(func() tea.Msg {
+			opts.Session.Close()
+			return nil
+		}), m.notice(transcript.NoticeError, "The new backend is saved for your next start, but this chat did not change, because another chat was opening. Run the same /"+msg.name+" command again to switch now."))
+	}
+	if msg.result.SwitchOptions != nil {
+		m, switchCmd = m.switchSession(*msg.result.SwitchOptions)
+	}
 	if text := strings.TrimRight(chat.SafeText(msg.result.Text), "\n"); text != "" {
 		cmds = append(cmds, m.println("\n"+text))
 	}
-	if msg.result.SwitchOptions != nil {
-		var switchCmd tea.Cmd
-		m, switchCmd = m.switchSession(*msg.result.SwitchOptions)
-		if switchCmd != nil {
-			cmds = append(cmds, switchCmd)
-		}
-	}
+	cmds = append(cmds, switchCmd)
 	if p := msg.result.Proposal; p != nil {
 		m = m.showInfo(m.proposalPanel(p))
 	}
 	return m, tea.Sequence(cmds...)
 }
 
-func (m model) switchSession(nextOpts Options) (model, tea.Cmd) {
-	if nextOpts.Session == nil {
+// switchSession ends the current chat and opens the chat of opts through the constructor of the opening screen, so no
+// state of the old backend stays. It keeps what belongs to the user and not to the backend: the screen, the text that
+// was not sent, and the work that runs in the background.
+func (m model) switchSession(opts Options) (model, tea.Cmd) {
+	if opts.Session == nil {
 		return m, nil
 	}
-	oldSession := m.session
-	if oldSession != nil {
-		go oldSession.Close()
+
+	if opts.Now == nil {
+		opts.Now = m.opts.Now
 	}
-	if m.opts.IDE != nil {
-		m.opts.IDE.Close()
+	if opts.StateDir == "" {
+		opts.StateDir = m.opts.StateDir
 	}
-	if nextOpts.Now == nil {
-		nextOpts.Now = m.opts.Now
+	if opts.PersonaMode == "" {
+		opts.PersonaMode = m.personaMode
 	}
-	if nextOpts.StateDir == "" {
-		nextOpts.StateDir = m.opts.StateDir
+	end := m.endChat()
+	m = m.restoreQueue()
+
+	next := newModel(m.ctx, opts, m.rt)
+	next.width, next.height = m.width, m.height
+	m.input.SetStyles(next.input.Styles())
+	m.input.Placeholder = next.input.Placeholder
+	next.input, next.edit = m.input, m.edit
+	next.hint, next.hintUntil = m.hint, m.hintUntil
+	next.history, next.historyPos = m.history, len(m.history)
+	next.scrollback, next.nativeSelection, next.showChecklist = m.scrollback, m.nativeSelection, m.showChecklist
+	next.exported, next.exportBytes, next.exportTrimmed = m.exported, m.exportBytes, m.exportTrimmed
+	next.generation, next.submission, next.historyRequest = m.generation+1, m.submission, m.historyRequest+1
+	next.ideWatch = m.ideWatch + 1
+	next.external, next.externalID = m.external, m.externalID
+	next.userCommands, next.userRun, next.hookPending = m.userCommands, m.userRun, m.hookPending
+	next.tasks, next.nextTaskID = m.tasks, m.nextTaskID
+	next.agentJobs, next.fleet, next.status = m.agentJobs, m.fleet, m.status
+	next.fleet.version++
+	next.ticking, next.spinner = m.ticking, m.spinner
+	next.resizeInput()
+
+	cmds := []tea.Cmd{end, next.waitEvent(), next.refreshFleet()}
+	if next.trust != nil {
+		return next, tea.Batch(cmds...)
 	}
-	if nextOpts.PersonaMode == "" {
-		nextOpts.PersonaMode = m.personaMode
+	started, startCmd := next.start()
+	return started.(model), tea.Batch(append(cmds, startCmd)...)
+}
+
+// endChat stops the local tool calls and the editor connection of the current chat, and returns the command that stops
+// its reply and closes its session.
+func (m *model) endChat() tea.Cmd {
+	for _, rc := range m.runningCalls {
+		rc.cancel()
 	}
-	m.opts = nextOpts
-	m.session = nextOpts.Session
-	m.chatID = nextOpts.Session.ChatID()
-	m.memorySent = nextOpts.Resumed
-	m.generation++
-	m.fleet.version++
-	m = m.loadState()
-	cmds := []tea.Cmd{m.waitEvent()}
-	if m.opts.Fleet != nil {
-		cmds = append(cmds, m.refreshFleet())
+	if m.localPanel != nil && m.localPanel.cancelReview != nil {
+		m.localPanel.cancelReview()
 	}
-	return m, tea.Batch(cmds...)
+	if m.overlay == overlayPicker {
+		*m = m.closePicker()
+	}
+	if m.info != nil {
+		*m = m.closeInfo()
+	}
+	m.closeIDE()
+	session, turn := m.session, m.state.Turn
+	return m.rt.track(func() tea.Msg {
+		closeSession(session, turn)
+		return nil
+	})
 }
 
 // proposalPanel returns the approval panel of p. Apply runs only when the user answers Yes.

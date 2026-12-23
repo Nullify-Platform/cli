@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,8 +42,9 @@ type SessionConfig struct {
 	LocalTools        []localtools.Definition
 	PlatformTools     PlatformToolExecutor
 	// LocalAsker optionally bridges local and mutating platform tool approvals directly to the TUI's native approval panel.
-	LocalAsker  localtools.Asker
-	Asker       localtools.Asker
+	LocalAsker localtools.Asker
+	Asker      localtools.Asker
+	// ToolTimeout is the longest run of a platform tool, after its approval. A local tool has its own limits.
 	ToolTimeout time.Duration
 }
 
@@ -63,6 +65,7 @@ type toolResultEntry struct {
 
 type pendingApproval struct {
 	requestID string
+	partial   bool // the request does not show all of the action
 	ch        chan bool
 }
 
@@ -251,7 +254,8 @@ func (s *Session) CancelTurn(_ context.Context, requestID string) error {
 	return nil
 }
 
-// Approve grants a pending in-process local tool approval request.
+// Approve grants a pending approval request. It returns ErrApprovalPartial for a request that does not show all of the
+// action, and that request stays open.
 func (s *Session) Approve(_ context.Context, actionID string) error {
 	return s.resolveApproval(actionID, true)
 }
@@ -264,6 +268,10 @@ func (s *Session) Deny(_ context.Context, actionID string) error {
 func (s *Session) resolveApproval(actionID string, allow bool) error {
 	s.mu.Lock()
 	p, ok := s.approvals[actionID]
+	if ok && allow && p.partial {
+		s.mu.Unlock()
+		return ErrApprovalPartial
+	}
 	if ok {
 		delete(s.approvals, actionID)
 	}
@@ -404,6 +412,7 @@ func (s *Session) runTurn(ctx context.Context, model string, history []historyEn
 
 		if len(res.ToolCalls) == 0 {
 			committedLen = len(turnHistory)
+			appendNote(&fullText, stopNote(res.StopReason))
 			break
 		}
 
@@ -501,6 +510,9 @@ func (s *Session) runSubagentTurn(ctx context.Context, model, task string) (stri
 			}
 			fullText.WriteString(res.Text)
 		}
+		if len(res.ToolCalls) == 0 {
+			appendNote(&fullText, stopNote(res.StopReason))
+		}
 
 		turnHistory = append(turnHistory, historyEntry{
 			Role:      "assistant",
@@ -532,6 +544,43 @@ func (s *Session) runSubagentTurn(ctx context.Context, model, task string) (stri
 	return fullText.String(), nil
 }
 
+// stopNote tells the user why a reply ended early, or is empty for a reply that the model ended itself.
+func stopNote(reason string) string {
+	switch reason {
+	case "max_tokens", "max_output_tokens":
+		return "The reply reached its length limit and is not complete. Send another message to continue."
+	case "model_context_window_exceeded":
+		return "The conversation is too long for the model, so the reply is not complete. Start a new chat to continue."
+	case "incomplete":
+		return "The reply ended early and is not complete. Send another message to continue."
+	case "refusal", "content_filter":
+		return "The model declined to answer this request."
+	}
+	return ""
+}
+
+func appendNote(text *strings.Builder, note string) {
+	if note != "" && text.Len() > 0 {
+		text.WriteString("\n\n")
+	}
+	text.WriteString(note)
+}
+
+// stopCutCalls keeps the incomplete tool calls of a reply that ended early from running. Their arguments can be cut and
+// still be valid JSON. The length limit cuts only the last call, and the model can send that call again. After any other
+// early end the model cannot continue, so the reply ends there: it keeps its text and loses its calls and its thinking.
+func stopCutCalls(res *TurnResult) {
+	switch {
+	case stopNote(res.StopReason) == "":
+	case res.StopReason == "max_tokens" || res.StopReason == "max_output_tokens":
+		if last := len(res.ToolCalls) - 1; last >= 0 && res.ToolCalls[last].InputError == "" {
+			res.ToolCalls[last].InputError = fmt.Sprintf("the reply reached its length limit in the arguments for %q", res.ToolCalls[last].Name)
+		}
+	default:
+		res.ToolCalls, res.ThinkingBlocks = nil, nil
+	}
+}
+
 func (s *Session) streamProviderTurn(
 	ctx context.Context,
 	provider Provider,
@@ -540,10 +589,10 @@ func (s *Session) streamProviderTurn(
 	turnHistory []historyEntry,
 	tools []ToolDefinition,
 	onEvent func(StreamEvent),
-) (TurnResult, error) {
+) (res TurnResult, err error) {
 	switch provider {
 	case ProviderOpenAI:
-		return s.cfg.Client.StreamOpenAI(ctx, OpenAIRequest{
+		res, err = s.cfg.Client.StreamOpenAI(ctx, OpenAIRequest{
 			Model:           model,
 			Instructions:    systemPrompt,
 			Input:           toOpenAIInput(turnHistory),
@@ -553,7 +602,7 @@ func (s *Session) streamProviderTurn(
 	case ProviderGemini:
 		return TurnResult{}, fmt.Errorf("%w: gemini streaming is not yet supported for model %q", ErrInvalidProvider, model)
 	default:
-		return s.cfg.Client.StreamAnthropic(ctx, AnthropicRequest{
+		res, err = s.cfg.Client.StreamAnthropic(ctx, AnthropicRequest{
 			Model:     model,
 			MaxTokens: s.cfg.MaxTokens,
 			System:    systemPrompt,
@@ -561,6 +610,8 @@ func (s *Session) streamProviderTurn(
 			Tools:     tools,
 		}, onEvent)
 	}
+	stopCutCalls(&res)
+	return res, err
 }
 
 func (s *Session) isReadOnlyCall(call ToolCall, localNames map[string]bool, platformTools map[string]PlatformTool) bool {
@@ -699,9 +750,6 @@ func (s *Session) executeTool(
 		}})
 	}
 
-	toolCtx, cancel := context.WithTimeout(ctx, s.cfg.ToolTimeout)
-	defer cancel()
-
 	var (
 		output  string
 		summary string
@@ -711,7 +759,7 @@ func (s *Session) executeTool(
 	switch {
 	case localNames[call.Name] && s.cfg.LocalRunner != nil:
 		asker := s.effectiveAsker(requestID, call.Name, askerOverride)
-		res := s.cfg.LocalRunner.Handle(toolCtx, localtools.Call{
+		res := s.cfg.LocalRunner.Handle(ctx, localtools.Call{
 			ID:    call.ID,
 			Name:  call.Name,
 			Input: call.Input,
@@ -738,7 +786,7 @@ func (s *Session) executeTool(
 				title = "Run destructive platform tool"
 				reason = fmt.Sprintf("Platform tool %q is destructive and requires your approval.", call.Name)
 			}
-			ans, askErr := asker.Ask(toolCtx, localtools.Prompt{
+			ans, askErr := asker.Ask(ctx, localtools.Prompt{
 				Preview: localtools.Preview{
 					Kind:        localtools.PreviewShell,
 					Title:       title,
@@ -764,10 +812,10 @@ func (s *Session) executeTool(
 				summary = "Declined"
 				ok = false
 			default:
-				output, summary, ok = s.runPlatformTool(toolCtx, call)
+				output, summary, ok = s.runPlatformTool(ctx, call)
 			}
 		} else {
-			output, summary, ok = s.runPlatformTool(toolCtx, call)
+			output, summary, ok = s.runPlatformTool(ctx, call)
 		}
 
 	default:
@@ -798,6 +846,9 @@ func (s *Session) executeTool(
 }
 
 func (s *Session) runPlatformTool(ctx context.Context, call ToolCall) (output, summary string, ok bool) {
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.ToolTimeout)
+	defer cancel()
+
 	out, err := s.cfg.PlatformTools.Execute(ctx, call.Name, call.Input)
 	if err != nil {
 		output = err.Error()
@@ -810,15 +861,13 @@ func (s *Session) runPlatformTool(ctx context.Context, call ToolCall) (output, s
 	return out, "Completed", true
 }
 
+// formatPlatformToolSubject returns the call with its whole input, so that the user approves what runs.
 func formatPlatformToolSubject(name string, input json.RawMessage) string {
-	trimmed := strings.TrimSpace(string(input))
-	if trimmed == "" || trimmed == "{}" {
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, input); err != nil || compact.String() == "{}" {
 		return name
 	}
-	if len(trimmed) > 200 {
-		trimmed = trimmed[:200] + "…"
-	}
-	return name + " " + chat.SafeLine(trimmed)
+	return name + " " + chat.SafeText(compact.String())
 }
 
 func bytesTrimSpace(raw json.RawMessage) []byte {
@@ -915,7 +964,9 @@ type sessionAsker struct {
 
 func (a *sessionAsker) Ask(ctx context.Context, p localtools.Prompt) (localtools.Answer, error) {
 	actionID := "gw-" + ulid.Make().String()
-	pending := &pendingApproval{requestID: a.requestID, ch: make(chan bool, 1)}
+	params := approvalParams(p.Preview)
+	partial, _ := params["partial"].(bool)
+	pending := &pendingApproval{requestID: a.requestID, partial: partial, ch: make(chan bool, 1)}
 
 	a.session.mu.Lock()
 	if a.session.closed {
@@ -939,20 +990,28 @@ func (a *sessionAsker) Ask(ctx context.Context, p localtools.Prompt) (localtools
 		ActionID:    actionID,
 		ToolName:    a.toolName,
 		DisplayName: display,
-		Description: p.Preview.Subject,
-		Params:      approvalParams(p.Preview),
+		Description: cutText(p.Preview.Subject, approvalSummaryBytes),
+		Params:      params,
 	}})
 
 	var allow bool
 	select {
 	case allow = <-pending.ch:
 	case <-ctx.Done():
+	case <-a.session.quit:
+		return localtools.Answer{Allow: false}, ErrSessionClosed
+	}
+	if err := ctx.Err(); err != nil {
 		a.session.mu.Lock()
 		delete(a.session.approvals, actionID)
 		a.session.mu.Unlock()
-		return localtools.Answer{Allow: false}, ctx.Err()
-	case <-a.session.quit:
-		return localtools.Answer{Allow: false}, ErrSessionClosed
+		a.session.emit(chat.FrameEvent{Frame: chat.ActionResultFrame{
+			Status:       chat.StatusInProgress,
+			ActionID:     actionID,
+			ActionStatus: chat.ActionCancelled,
+			Message:      "The reply stopped before an answer.",
+		}})
+		return localtools.Answer{Allow: false}, err
 	}
 
 	actionStatus := "denied"
@@ -965,18 +1024,42 @@ func (a *sessionAsker) Ask(ctx context.Context, p localtools.Prompt) (localtools
 		ActionStatus: actionStatus,
 	}})
 
-	return localtools.Answer{Allow: allow}, nil
+	answer := localtools.Answer{Allow: allow}
+	if !allow && partial {
+		answer.Feedback = partialDenied
+	}
+	return answer, nil
 }
 
-// approvalMaxBytes bounds the change that an approval shows.
-const approvalMaxBytes = 1 << 20
+// partialDenied tells the model why a request that was too long to show was denied.
+const partialDenied = "The request was too long to show in full, so it could only be declined. " +
+	"Split it into smaller requests, so that the user can see all of each one."
 
-// approvalParams returns what an approval shows: the subject, and for an
+const (
+	// approvalMaxBytes bounds the change or the tool input that an approval shows.
+	approvalMaxBytes = 1 << 20
+	// approvalSummaryBytes bounds the one-line question of an approval. The longest shell command fits.
+	approvalSummaryBytes = 2000
+)
+
+// cutText returns at most limit bytes of s, and marks a cut.
+func cutText(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	return strings.ToValidUTF8(s[:limit], "") + "…"
+}
+
+// approvalParams returns what an approval shows: the whole subject, and for an
 // edit or a new file the change itself, as a unified diff or as the new
 // content. A long change is cut: "more" says how many lines are not shown,
-// and "partial" is true so that a remote approval offers only Deny.
+// and "partial" is true so that no client offers to approve it.
 func approvalParams(p localtools.Preview) map[string]any {
-	params := map[string]any{"subject": p.Subject}
+	params := map[string]any{"subject": cutText(p.Subject, approvalMaxBytes)}
+	if len(p.Subject) > approvalMaxBytes {
+		params["more"] = "The request is too long to show, so it offers only Deny."
+		params["partial"] = true
+	}
 	var lines []string
 	key := ""
 	switch {

@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -285,7 +286,7 @@ func (m model) escape() (tea.Model, tea.Cmd) {
 		m.openNextAskPanel()
 		return m, nil
 	case m.serverPanel != nil:
-		return m.serverPanelKey("3", true)
+		return m.serverPanelKey(strconv.Itoa(m.serverPanel.safe+1), true)
 	case m.info != nil:
 		return m.closeInfo(), nil
 	case m.search != nil:

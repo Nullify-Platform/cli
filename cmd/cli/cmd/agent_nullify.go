@@ -83,35 +83,17 @@ func openGatewayNullifyAgent(ctx context.Context, g gatewayNullify, start daemon
 	if err != nil {
 		return daemon.NullifySetup{}, err
 	}
-	model := start.Model
-	if model == "" && len(tok.AllowedModels) > 0 {
-		model = tok.AllowedModels[0]
-	}
 
 	sessionID := ulid.Make().String()
 	local := prepareScopedLocalTools(ctx, chat.General{LocalTools: true}, g.setup.auth.DataHost, start.WorkDir, start.Scope, permissions.ModeDefault, false)
 	w := wireChatWithPersona(ctx, g.setup, local, start.WorkDir, sessionID, func() auth.PersonaMode { return auth.ModeDev })
 	notices = append(notices, w.notices...)
-	var defs []localtools.Definition
 	if local.executor != nil {
 		local.executor.SetProcessHost(start.Host)
-		for _, d := range local.declarations {
-			defs = append(defs, localtools.Definition{Name: d.Name, Description: d.Description, InputSchema: d.InputSchema})
-		}
-	}
-	platform, err := gateway.NewMCPPlatformExecutor(ctx, nullifymcp.NewGatewayServer(g.api, gatewayToolSetForPersona(auth.ModeDev), nullifymcp.Defaults{WorkspaceDir: start.WorkDir}))
-	if err != nil {
-		return daemon.NullifySetup{}, fmt.Errorf("initialize in-process platform tools: %w", err)
 	}
 
-	session, err := gateway.NewSession(gateway.SessionConfig{
-		Client:        client,
-		Model:         model,
-		SystemPrompt:  chat.PersonaSystemPrompt(string(auth.ModeDev)),
-		LocalRunner:   localRunner(local.executor),
-		LocalTools:    defs,
-		PlatformTools: platform,
-	})
+	conn := gatewayConnection{api: g.api, client: client, models: tok.AllowedModels}
+	session, err := conn.newSession(ctx, local, start.Model, auth.ModeDev, nullifymcp.Defaults{WorkspaceDir: start.WorkDir}, nil)
 	if err != nil {
 		return daemon.NullifySetup{}, err
 	}

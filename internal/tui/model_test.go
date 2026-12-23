@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -33,6 +34,7 @@ type stubSession struct {
 	mu      sync.Mutex
 	sent    []chat.Message
 	cancels []string
+	answers []string
 }
 
 // agentStub is a stubSession whose agent runs its own tools.
@@ -58,12 +60,18 @@ func (s *stubSession) CancelTurn(_ context.Context, requestID string) error {
 	s.cancels = append(s.cancels, requestID)
 	return nil
 }
-func (s *stubSession) Approve(context.Context, string) error { return nil }
-func (s *stubSession) Deny(context.Context, string) error    { return nil }
-func (s *stubSession) Reconnect()                            { s.reconnects++ }
-func (s *stubSession) ClockOffset() time.Duration            { return s.offset }
-func (s *stubSession) ClockMeasured() bool                   { return true }
-func (s *stubSession) Close()                                {}
+func (s *stubSession) Approve(_ context.Context, actionID string) error {
+	s.answers = append(s.answers, "approve "+actionID)
+	return nil
+}
+func (s *stubSession) Deny(_ context.Context, actionID string) error {
+	s.answers = append(s.answers, "deny "+actionID)
+	return nil
+}
+func (s *stubSession) Reconnect()                 { s.reconnects++ }
+func (s *stubSession) ClockOffset() time.Duration { return s.offset }
+func (s *stubSession) ClockMeasured() bool        { return true }
+func (s *stubSession) Close()                     {}
 
 func TestModelWritesToTheChatLog(t *testing.T) {
 	tests := []struct {
@@ -143,12 +151,12 @@ func TestUserCommandOutputIsKeptForTheNextMessage(t *testing.T) {
 			opts.Session = newStubSession("c1")
 			var m tea.Model = newModel(context.Background(), opts, &backgroundWork{})
 			m, _ = m.Update(userCommandMsg{command: "cat words.txt", result: localtools.Result{Output: output, Outcome: localtools.OutcomeOK}})
-			kept := m.(model).userCommand
+			kept := strings.Join(m.(model).userCommands, "")
 
 			m, _ = m.Update(tt.then)
 
 			require.True(t, utf8.ValidString(kept))
-			require.Equal(t, tt.want, m.(model).userCommand != "")
+			require.Equal(t, tt.want, len(m.(model).userCommands) > 0)
 		})
 	}
 }
@@ -263,9 +271,52 @@ func TestUserCommandOutputCannotCloseItsBlock(t *testing.T) {
 
 			m, _ = m.Update(userCommandMsg{command: tt.command, result: localtools.Result{Output: tt.output, Outcome: localtools.OutcomeOK}})
 
-			block := m.(model).userCommand
+			block := strings.Join(m.(model).userCommands, "")
 			require.Len(t, tag.FindAllString(block, -1), 2)
 			require.True(t, strings.HasSuffix(block, "\n</local-command>"))
+		})
+	}
+}
+
+func TestTheNextPromptSendsTheCommandResults(t *testing.T) {
+	const question = "what failed?"
+	big := strings.Repeat("a", userOutputBytes)
+	tests := []struct {
+		name       string
+		outputs    []string
+		prompt     string
+		want       []string
+		wantNotice bool
+	}{
+		{name: "one command", outputs: []string{"clean"}, prompt: question, want: []string{"0"}},
+		{name: "each command, oldest first", outputs: []string{"clean", "ok"}, prompt: question, want: []string{"0", "1"}},
+		{name: "the newest commands within the limit", outputs: []string{big, big, big, big, "ok"}, prompt: question, want: []string{"1", "2", "3", "4"}},
+		{name: "a long prompt leaves room for the newest result only", outputs: []string{big, big}, prompt: strings.Repeat("p", chat.MaxMessageBytes-2*userOutputBytes),
+			want: []string{"1"}, wantNotice: true},
+		{name: "a prompt of the largest size goes alone", outputs: []string{"ok"}, prompt: strings.Repeat("p", chat.MaxMessageBytes), wantNotice: true},
+	}
+	command := regexp.MustCompile(`<local-command cmd="(\d)">`)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			session := quietSession("c1")
+			opts := chatOnly(t)
+			opts.Session = session
+			m, _ := newTestModel(t, opts)
+			for i, output := range tt.outputs {
+				m, _ = m.Update(userCommandMsg{command: strconv.Itoa(i), result: localtools.Result{Output: output, Outcome: localtools.OutcomeOK}})
+			}
+
+			m, out := send(m, tt.prompt)
+
+			var got []string
+			for _, match := range command.FindAllStringSubmatch(session.sent[0].Text, -1) {
+				got = append(got, match[1])
+			}
+			require.Equal(t, tt.want, got)
+			require.True(t, strings.HasSuffix(session.sent[0].Text, tt.prompt))
+			require.LessOrEqual(t, len(session.sent[0].Text), chat.MaxMessageBytes)
+			require.Equal(t, tt.wantNotice, strings.Contains(fmt.Sprint(out), "Some command results did not fit"))
+			require.Empty(t, m.(model).userCommands)
 		})
 	}
 }
