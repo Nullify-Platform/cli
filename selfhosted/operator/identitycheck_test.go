@@ -174,6 +174,35 @@ func TestCheckCloudIdentitiesStopsAtAnImageThatTheNodesCannotPull(t *testing.T) 
 	}
 }
 
+// TestCheckCloudIdentitiesTriesEachLoginOnce has a namespace whose login works
+// and one whose login the registry refuses.
+func TestCheckCloudIdentitiesTriesEachLoginOnce(t *testing.T) {
+	setForTest(t, &pullRefusedLimit, 0)
+	var manifest strings.Builder
+	for _, account := range []string{"nullify/a", "nullify/b", "nullify-jobs/c", "nullify-jobs/d", "nullify-jobs/e"} {
+		namespace, name, _ := strings.Cut(account, "/")
+		_, _ = fmt.Fprintf(&manifest, "---\nkind: ServiceAccount\nmetadata: {name: %s, namespace: %s, annotations: {eks.amazonaws.com/role-arn: role}}\n---\nkind: Deployment\nmetadata: {name: %s, namespace: %s}\nspec: {template: {spec: {serviceAccountName: %s}}}\n", name, namespace, name, namespace, name)
+	}
+	calls := fakeToolsWithInput(t, []response{
+		{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
+		{match: "kubectl*--namespace nullify-jobs*wait*", exit: 1, stderr: "error: timed out waiting for the condition on pods/box"},
+		{match: "kubectl*--namespace nullify-jobs*get pods*", out: `{"items":[{"metadata":{"name":"box"},"status":{"phase":"Pending","containerStatuses":[{"name":"toolbox","image":"registry.example.com/schema-runner:1","state":{"waiting":{"reason":"ErrImagePull","message":"401 Unauthorized"}}}]}}]}`},
+		{match: "kubectl*exec*k8s-preflight*", out: `{"check":"cloud identity","status":"pass","detail":"accepted"}`},
+	})
+	values := &chartValues{manifest: manifest.String()}
+	values.facts.SchemaRunnerImage = "registry.example.com/schema-runner:1"
+	r := &report{out: new(strings.Builder)}
+
+	checkCloudIdentities(t.Context(), testKube(), values, r)
+
+	statuses := map[string]int{}
+	for _, result := range r.results {
+		statuses[result.status]++
+	}
+	require.Equal(t, map[string]int{statusPass: 2, statusFail: 1, statusNotChecked: 2}, statuses)
+	require.Len(t, callsWith(t, calls, "delete pod nullify-identity-"), 3)
+}
+
 func TestCheckCloudIdentitiesKeepsTheOrderOfParallelPods(t *testing.T) {
 	var manifest strings.Builder
 	var want []checkResult

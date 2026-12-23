@@ -502,7 +502,13 @@ type scmProvider struct {
 
 // installedValues reads the computed values of the installed release.
 func installedValues(ctx context.Context, k *kube) (*chartValues, map[string]any, error) {
-	out, err := k.helm(ctx, "get", "values", k.release, "--all", "--output", "json")
+	return releaseValues(ctx, k)
+}
+
+// releaseValues returns the values with the defaults of the chart, of the
+// revision that flags name, or of the newest one.
+func releaseValues(ctx context.Context, k *kube, flags ...string) (*chartValues, map[string]any, error) {
+	out, err := k.helm(ctx, append([]string{"get", "values", k.release, "--all", "--output", "json"}, flags...)...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read values of release %s: %w", k.release, err)
 	}

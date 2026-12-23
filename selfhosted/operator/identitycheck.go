@@ -129,8 +129,10 @@ func checkCloudIdentities(ctx context.Context, k *kube, values *chartValues, r *
 	shared.stderr = sharedWriter(k.stderr)
 	results := make([]checkResult, len(accounts))
 	// Every Pod has the same image, so the first one that starts proves it, and
-	// the others then run at the same time.
+	// the others then run at the same time. The first Pod of each login runs
+	// alone, so that a refused login stops the others with it.
 	started, older := false, false
+	tried := map[string]bool{}
 	slots := make(chan struct{}, identityPods)
 	var group sync.WaitGroup
 	for i, account := range accounts {
@@ -145,7 +147,7 @@ func checkCloudIdentities(ctx context.Context, k *kube, values *chartValues, r *
 			results[i] = account.notChecked(olderIdentityImageDetail, "")
 		case r.cannotPull(login):
 			results[i] = account.notChecked(notPulledDetail, "")
-		case started:
+		case started && tried[login]:
 			group.Go(func() {
 				slots <- struct{}{}
 				defer func() { <-slots }()
@@ -153,7 +155,8 @@ func checkCloudIdentities(ctx context.Context, k *kube, values *chartValues, r *
 			})
 		default:
 			err := probe()
-			started, older = err == nil, errors.Is(err, errOlderIdentityImage)
+			started, older = started || err == nil, errors.Is(err, errOlderIdentityImage)
+			tried[login] = true
 			r.noteImagePull(err, login)
 		}
 	}

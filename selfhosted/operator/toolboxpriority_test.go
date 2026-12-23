@@ -78,6 +78,15 @@ func TestStartPodNamesWhatBlocksThePod(t *testing.T) {
 			{match: "kubectl *get pods *", out: strings.Replace(waiting, `"reason":"ContainerCreating"`, `"reason":"ImagePullBackOff","message":"Back-off pulling image"`, 1)},
 			{match: "kubectl *get events *", out: `{"items":[{"reason":"Failed","message":"Failed to pull image: ` + pullMessage + `401 Unauthorized","lastTimestamp":"2026-12-23T03:00:09Z"},{"reason":"Failed","message":"Failed to pull image: i/o timeout","lastTimestamp":"2026-12-23T03:00:01Z"},{"reason":"Failed","message":"Error: ErrImagePull","lastTimestamp":"2026-12-23T03:00:09Z"}]}`},
 		}},
+		{name: "a node pulls the image again after a refusal", pullLimit: time.Hour, waits: 2, want: "no such host", responses: []response{
+			{match: "kubectl *get pods *", out: strings.Replace(waiting, `"reason":"ContainerCreating"`, `"reason":"ErrImagePull","message":"no such host"`, 1)},
+			{match: "kubectl *get events *", out: `{"items":[{"reason":"Failed","message":"Failed to pull image: no such host","lastTimestamp":"2026-12-23T03:00:01Z"},{"reason":"Pulling","message":"Pulling image","lastTimestamp":"2026-12-23T03:00:12Z"}]}`,
+				next: `{"items":[{"reason":"Pulling","message":"Pulling image","lastTimestamp":"2026-12-23T03:00:12Z"},{"reason":"Failed","message":"Failed to pull image: no such host","lastTimestamp":"2026-12-23T03:00:12Z"}]}`},
+		}},
+		{name: "a pull that fails at the end of the time gets another attempt", pullLimit: time.Hour, waits: 2, want: "CreateContainerConfigError: couldn't find key url", responses: []response{
+			{match: "kubectl *get pods *", out: strings.Replace(waiting, `"reason":"ContainerCreating"`, `"reason":"ErrImagePull","message":"connection reset by peer"`, 1),
+				next: strings.Replace(waiting, `"reason":"ContainerCreating"`, `"reason":"CreateContainerConfigError","message":"couldn't find key url"`, 1)},
+		}},
 		{name: "an image pull that still fails at the end of the time", waits: 1, want: "ImagePullBackOff: 503", responses: []response{
 			{match: "kubectl *get pods *", out: strings.Replace(waiting, `"reason":"ContainerCreating"`, `"reason":"ImagePullBackOff","message":"503"`, 1)},
 		}},

@@ -73,6 +73,9 @@ var errPullLogin = fmt.Errorf("%w with the login of this namespace", ErrImagePul
 var (
 	pullRefusedLimit = 45 * time.Second
 	pullNetworkLimit = 2 * time.Minute
+	// pullRetryLimit is how long a wait whose time is over goes on after a failed
+	// pull, so that the kubelet can try again.
+	pullRetryLimit = 45 * time.Second
 )
 
 // pullRefusal is a text of a pull error that another attempt does not change,
@@ -133,9 +136,12 @@ func ending(text string, limit int) string {
 	return "..." + text[start:]
 }
 
-// pullFailure returns the newest pull error in the events of the Pod. The
-// status of the container has only "Back-off pulling image" between attempts.
-func pullFailure(ctx context.Context, k *kube, pod string) string {
+// lastPull returns the newest pull error in the events of the Pod, and whether a
+// node pulls an image again since then. The status of the container has only
+// "Back-off pulling image" between attempts, and keeps the old error while the
+// next attempt runs. The time of an event has whole seconds: an attempt that
+// started in the second of the error is the one that failed.
+func lastPull(ctx context.Context, k *kube, pod string) (failure string, pulling bool) {
 	var events struct {
 		Items []struct {
 			Reason        string `json:"reason"`
@@ -144,15 +150,24 @@ func pullFailure(ctx context.Context, k *kube, pod string) string {
 		} `json:"items"`
 	}
 	if err := k.getJSON(ctx, &events, "events", "--field-selector", "involvedObject.name="+pod); err != nil {
-		return ""
+		return "", false
 	}
-	var newest, at string
+	var started, ended, failed string
 	for _, event := range events.Items {
-		if event.Reason == "Failed" && strings.HasPrefix(event.Message, "Failed to pull image") && event.LastTimestamp >= at {
-			newest, at = event.Message, event.LastTimestamp
+		at := event.LastTimestamp
+		switch {
+		case event.Reason == "Pulling":
+			started = max(started, at)
+		case event.Reason == "Pulled":
+			ended = max(ended, at)
+		case event.Reason == "Failed" && strings.HasPrefix(event.Message, "Failed to pull image"):
+			ended = max(ended, at)
+			if at >= failed {
+				failure, failed = event.Message, at
+			}
 		}
 	}
-	return newest
+	return failure, started > ended
 }
 
 // blockOf returns why the Pod does not start. The reason is empty when it

@@ -180,7 +180,7 @@ var toolboxPullLimit = 10 * time.Minute
 // lasting one.
 func (t *toolbox) waitReady(ctx context.Context, deadline time.Time) error {
 	var previous podBlock
-	var refused time.Time
+	var failed time.Time
 	told := false
 	for {
 		_, err := t.k.kubectlIn(ctx, "wait", "--for=condition=Ready", "pod/"+t.pod, "--timeout=15s")
@@ -194,16 +194,14 @@ func (t *toolbox) waitReady(ctx context.Context, deadline time.Time) error {
 		block := t.startBlock(ctx)
 		now := time.Now()
 		late := now.After(deadline)
-		if block.pulling {
+		if block.pull != nil && (previous.pull == nil || previous.pull.refusal != block.pull.refusal) {
+			failed = now
+		}
+		if block.pulling || block.pull != nil && now.Sub(failed) < pullRetryLimit {
 			late = now.After(deadline.Add(toolboxPullLimit))
 		}
-		if block.pull == nil || block.pull.refusal == nil {
-			refused = time.Time{}
-		} else if refused.IsZero() {
-			refused = now
-		}
 		switch {
-		case !refused.IsZero() && (late || now.Sub(refused) >= block.pull.refusal.limit()):
+		case block.pull != nil && block.pull.refusal != nil && (late || now.Sub(failed) >= block.pull.refusal.limit()):
 			cause := ErrImagePull
 			if block.pull.refusal.login {
 				cause = errPullLogin
@@ -239,13 +237,15 @@ func (t *toolbox) startBlock(ctx context.Context) podBlock {
 	if block.pull == nil {
 		return block
 	}
+	failure, pulling := lastPull(ctx, t.k, t.pod)
+	if pulling {
+		return podBlock{pulling: true}
+	}
 	pull := block.pull
 	pull.refusal = refusalOf(pull.message)
-	if pull.refusal == nil {
-		if failure := pullFailure(ctx, t.k, t.pod); failure != "" {
-			pull.message, pull.refusal = cell(failure), refusalOf(failure)
-			block.reason += ": " + ending(pull.message, 200)
-		}
+	if pull.refusal == nil && failure != "" {
+		pull.message, pull.refusal = cell(failure), refusalOf(failure)
+		block.reason += ": " + ending(pull.message, 200)
 	}
 	if pull.refusal != nil {
 		block.reason = pull.what + ": " + ending(pull.message, 200) + ". Check " + pull.refusal.check

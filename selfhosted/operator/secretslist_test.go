@@ -61,7 +61,8 @@ spec: {template: {spec: {containers: [{env: [{name: KEY, valueFrom: {secretKeyRe
 func TestSecretsList(t *testing.T) {
 	calls := fakeTools(t, []response{
 		{match: "helm*list*", out: installed},
-		{match: "helm*get values*", out: `{"advanced":{"keys":{"existingSecret":"nullify-before"}}}`},
+		{match: "helm*get values*--revision 3*", out: `{"advanced":{"keys":{"existingSecret":"nullify-registry"}}}`},
+		{match: "helm*get values*--revision 2*", out: `{"advanced":{"keys":{"existingSecret":"nullify-before"}}}`},
 		{match: "helm*history*", out: `[{"revision":1,"status":"superseded"},{"revision":2,"status":"deployed"},{"revision":3,"status":"failed"}]`},
 		{match: "helm*get manifest*--revision 3*", out: listedManifest},
 		{match: "helm*get manifest*--revision 2*", out: "kind: Deployment\nmetadata: {name: nullify-api}\nspec: {template: {spec: {imagePullSecrets: [{name: nullify-before}]}}}\n"},
@@ -85,7 +86,7 @@ func TestSecretsList(t *testing.T) {
 			EncryptionKeys: []string{"integrations-encryption-key", "wrapping-key-k1"}, Created: &created, Changed: &created, UsedBy: api},
 		{Namespace: "nullify", Name: "nullify-mail", Missing: true, Optional: true, UsedBy: api},
 		{Namespace: "nullify", Name: "nullify-pg-server", Keys: []string{"tls.crt"}, Created: &created, Changed: &created, UsedBy: pg},
-		{Namespace: "nullify", Name: "nullify-registry", Keys: []string{".dockerconfigjson"}, Created: &created, Changed: &created, UsedBy: api},
+		{Namespace: "nullify", Name: "nullify-registry", Keys: []string{".dockerconfigjson"}, EncryptionKeys: []string{".dockerconfigjson"}, Created: &created, Changed: &created, UsedBy: api},
 		{Namespace: "nullify", Name: "nullify-superuser", Missing: true, UsedBy: pg},
 		{Namespace: "nullify", Name: "nullify-tls", Keys: []string{"tls.crt", "tls.key"}, Created: &created, Changed: &created, UsedBy: []string{"Ingress/nullify"}},
 		{Namespace: "nullify-jobs", Name: "other-registry", Missing: true, UsedBy: []string{"Deployment/nullify-runner"}},
