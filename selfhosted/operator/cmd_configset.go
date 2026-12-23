@@ -271,7 +271,8 @@ func configSetCommand(s *settings) *cobra.Command {
 			"the settings and the Kubernetes objects that change. With --apply it runs the upgrade pipeline on the\n" +
 			"installed chart (preflight, secrets init, helm upgrade, health and smoke checks) and keeps the new values in\n" +
 			"the cluster. When the upgrade or the checks fail, it rolls helm back to the revision before the change: the\n" +
-			"chart version stays the same, so no migration runs and the rollback is safe.\n" +
+			"chart version stays the same, so no migration runs and the rollback is safe. Before it changes anything, it\n" +
+			"tests from a short-lived Pod that the release reaches the address of a new AI provider.\n" +
 			"A key with a dot in it, such as a node selector or an annotation, takes a backslash before that dot; quote\n" +
 			"it with single quotes so that the shell keeps the backslash.",
 		Example: "  nullify selfhosted config set observability.mode=otlp observability.otlp.endpoint=https://otlp.example.com\n" +
@@ -581,7 +582,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			return err
 		}
 	}
-	if slices.ContainsFunc(keys, func(key string) bool { return key == "ai" || strings.HasPrefix(key, "ai.") }) {
+	if aiChanges(keys) {
 		warnPentestModel(ctx, k, plan, cmd.ErrOrStderr())
 	}
 	if slices.ContainsFunc(keys, func(key string) bool { return key == "webhooks" || strings.HasPrefix(key, "exposure.webhooks") }) {
@@ -620,6 +621,11 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		return nil
 	}
 
+	if aiChanges(keys) {
+		if err := checkNewAIAddresses(ctx, k, plan, keys, cmd.ErrOrStderr()); err != nil {
+			return err
+		}
+	}
 	snapshots, err := writeSecretKeys(ctx, k, o.secrets)
 	if err != nil {
 		return err
@@ -687,6 +693,11 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	setData(out, result)
 	_, _ = fmt.Fprintf(out, "Release %s has the new values (revision %d).\n", k.release, result.Revision)
 	return runErr
+}
+
+// aiChanges reports a change of the AI settings.
+func aiChanges(keys []string) bool {
+	return slices.ContainsFunc(keys, func(key string) bool { return key == "ai" || strings.HasPrefix(key, "ai.") })
 }
 
 // refuseChartChange refuses a configuration change whose chart has another

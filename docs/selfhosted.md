@@ -197,6 +197,10 @@ workload.
   recovered release in Git. With Argo CD, turn off the automatic sync, restore the databases with
   the tools of your database provider, and set the chart version of the backup
   in Git.
+- **AI address.** `config set --apply` tests a new AI provider address from a
+  Pod of the release before the change, for up to 4 minutes, and stops when it
+  does not answer. The test sends no key. When the same command changes the
+  proxy or the NetworkPolicies, there is no test before the change.
 - **Data stores.** `upgrade` and `config set --apply` stop when the values
   change `postgresql.mode` or `objectStore.mode`, because they do not move the
   data. To move the database, ask Nullify support first. To move the object
@@ -659,6 +663,7 @@ added; the CLI does not remove or rename fields while the schema stays
 | `retrySafe` | `true` when the same command, repeated without a change, can succeed later and does no harm. Set with `error`. |
 | `nextCommand` | The command to run next, when one is known. It names the install that this command used. |
 | `checks` | The rows of check commands (`doctor`, `health`, `registry status`, `config validate`, `vulndata status`, `rollout status`, `certs status`). `status` is `PASS`, `WARN`, `FAIL`, `SKIP` (the check does not apply), `PLAN` (the object is missing and the command makes it, in the checks of `setup`) or `NOT CHECKED` (the check applies and did not run; `detail` says why and `fix` what you can do). |
+| `pods` | The Pods that were not ready when the wait for the workloads failed: `namespace`, `pod`, `component`, `reasons` and `log` (the last lines, credentials redacted). A rollback removes these Pods. |
 | `data` | The result of the command (see below). |
 | `output` | The text lines of a command that has no structured result. |
 | `truncated` | `true` when the CLI cut `output` at 1 MiB. |
