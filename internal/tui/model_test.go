@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -143,12 +144,12 @@ func TestUserCommandOutputIsKeptForTheNextMessage(t *testing.T) {
 			opts.Session = newStubSession("c1")
 			var m tea.Model = newModel(context.Background(), opts, &backgroundWork{})
 			m, _ = m.Update(userCommandMsg{command: "cat words.txt", result: localtools.Result{Output: output, Outcome: localtools.OutcomeOK}})
-			kept := m.(model).userCommand
+			kept := strings.Join(m.(model).userCommands, "")
 
 			m, _ = m.Update(tt.then)
 
 			require.True(t, utf8.ValidString(kept))
-			require.Equal(t, tt.want, m.(model).userCommand != "")
+			require.Equal(t, tt.want, len(m.(model).userCommands) > 0)
 		})
 	}
 }
@@ -263,9 +264,44 @@ func TestUserCommandOutputCannotCloseItsBlock(t *testing.T) {
 
 			m, _ = m.Update(userCommandMsg{command: tt.command, result: localtools.Result{Output: tt.output, Outcome: localtools.OutcomeOK}})
 
-			block := m.(model).userCommand
+			block := strings.Join(m.(model).userCommands, "")
 			require.Len(t, tag.FindAllString(block, -1), 2)
 			require.True(t, strings.HasSuffix(block, "\n</local-command>"))
+		})
+	}
+}
+
+func TestTheNextPromptSendsTheCommandResults(t *testing.T) {
+	big := strings.Repeat("a", userOutputBytes)
+	tests := []struct {
+		name    string
+		outputs []string
+		want    []string
+	}{
+		{name: "one command", outputs: []string{"clean"}, want: []string{"0"}},
+		{name: "each command, oldest first", outputs: []string{"clean", "ok"}, want: []string{"0", "1"}},
+		{name: "the newest commands within the limit", outputs: []string{big, big, big, big, "ok"}, want: []string{"2", "3", "4"}},
+	}
+	command := regexp.MustCompile(`<local-command cmd="(\d)">`)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			session := quietSession("c1")
+			opts := chatOnly(t)
+			opts.Session = session
+			m, _ := newTestModel(t, opts)
+			for i, output := range tt.outputs {
+				m, _ = m.Update(userCommandMsg{command: strconv.Itoa(i), result: localtools.Result{Output: output, Outcome: localtools.OutcomeOK}})
+			}
+
+			m, _ = send(m, "what failed?")
+
+			var got []string
+			for _, match := range command.FindAllStringSubmatch(session.sent[0].Text, -1) {
+				got = append(got, match[1])
+			}
+			require.Equal(t, tt.want, got)
+			require.True(t, strings.HasSuffix(session.sent[0].Text, "\n\nwhat failed?"))
+			require.Empty(t, m.(model).userCommands)
 		})
 	}
 }

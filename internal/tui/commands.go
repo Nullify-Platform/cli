@@ -205,7 +205,7 @@ func (m *model) resetTranscript() {
 	m.scrollback = transcriptBuffer{}
 	m.historyRequest++
 	m.resetExport()
-	m.userCommand = ""
+	m.userCommands = nil
 	m.pointer = pointerState{}
 	m.edit = editState{}
 	m.checklist = nil
@@ -557,7 +557,7 @@ func (m model) reopened(msg reopenedMsg) (tea.Model, tea.Cmd) {
 		m.resetTranscript()
 		m.opts.Resumed = !msg.clear
 		m.memorySent = !msg.clear
-		m.userCommand = ""
+		m.userCommands = nil
 		m = m.restoreQueue()
 	}
 

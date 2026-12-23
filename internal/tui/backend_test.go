@@ -6,8 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/require"
 
+	"github.com/nullify-platform/cli/internal/auth"
+	"github.com/nullify-platform/cli/internal/permissions"
 	"github.com/nullify-platform/cli/internal/tui/transcript"
 )
 
@@ -73,6 +76,70 @@ func TestExternalContextAndClear(t *testing.T) {
 			require.Empty(t, m.queue)
 			require.Equal(t, "unsent\ndraft", m.input.Value())
 			require.Same(t, session, m.session)
+		})
+	}
+}
+
+func TestBackendSwitchStartsAChatWithoutTheStateOfTheOldBackend(t *testing.T) {
+	gateway := func(t *testing.T) Options {
+		opts := trusted(permissions.ModeDefault)(t)
+		opts.Backend = auth.BackendGateway
+		return opts
+	}
+	external := func(t *testing.T) Options {
+		opts := chatOnly(t)
+		opts.Backend = auth.BackendClaudeCode
+		opts.Local = LocalTools{OffReason: "External backend"}
+		return opts
+	}
+	untrustedGateway := func(t *testing.T) Options {
+		opts := untrusted(t)
+		opts.Backend = auth.BackendGateway
+		return opts
+	}
+	tests := []struct {
+		name        string
+		from, to    func(*testing.T) Options
+		typed       []string
+		then        []tea.Msg
+		wantCancels int
+		wantInput   string
+		wantHint    string
+		wantTrust   bool
+		wantLocalOn bool
+	}{
+		{name: "a command after a switch to a backend without local tools does not run", from: gateway, to: external, then: typeLine("!ls"),
+			wantHint: "Commands with ! need local tools, which are off: External backend"},
+		{name: "a switch during a reply stops it and gives the queued prompt back", from: gateway, to: external,
+			typed: []string{"first", "second"}, wantCancels: 1, wantInput: "second", wantHint: "Your queued messages are back in the input. Press enter to send them."},
+		{name: "a switch to a backend with local tools asks for folder trust", from: external, to: untrustedGateway, wantTrust: true},
+		{name: "a switch to a backend with local tools in a trusted folder turns them on", from: external, to: gateway, wantLocalOn: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			old := quietSession("old")
+			from, to := tt.from(t), tt.to(t)
+			from.Session, to.Session = old, quietSession("new")
+			m, _ := newTestModel(t, from)
+			for _, line := range tt.typed {
+				m, _ = send(m, line)
+			}
+
+			m, cmd := m.Update(externalDoneMsg{name: "backend", result: CommandResult{Text: "Switched.", SwitchOptions: &to}})
+			for _, msg := range append(drain(cmd), tt.then...) {
+				m, _ = m.Update(msg)
+			}
+
+			got := m.(model)
+			require.Equal(t, "new", got.chatID)
+			require.Contains(t, strings.Join(got.scrollback.lines, "\n"), "Switched.")
+			require.Nil(t, got.state.Turn)
+			require.Empty(t, got.queue)
+			require.Len(t, old.cancels, tt.wantCancels)
+			require.Equal(t, tt.wantInput, got.input.Value())
+			require.Equal(t, tt.wantHint, got.hint)
+			require.Equal(t, tt.wantTrust, got.trust != nil)
+			require.Equal(t, tt.wantLocalOn, got.localOn)
 		})
 	}
 }

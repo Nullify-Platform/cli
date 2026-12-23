@@ -68,37 +68,41 @@ func backendCommandWithSwitch(active string, onSwitch func(context.Context, Back
 						return tui.CommandResult{}, managedSettings.Locked("requiredGuardrails.packagePolicy")
 					}
 				}
-				if err := auth.SelectBackendWithOptions(name, viaGateway, codingMode); err != nil {
-					return tui.CommandResult{}, err
-				}
-				cfg, opts, err := auth.ResolveBackendWithOptions("", "")
+				cfg, opts, err := auth.ResolveBackendWithOptions(name, "")
 				if err != nil {
 					return tui.CommandResult{}, err
 				}
-				target := cfg.Backend
-				if name != "" {
-					target = name
+				if viaGateway != nil {
+					opts.ViaGateway = *viaGateway
 				}
+				if codingMode != nil {
+					opts.CodingMode = *codingMode
+				}
+				target := cfg.Backend
 
-				if onSwitch != nil {
-					req := BackendSwitchRequest{
-						Backend:    target,
-						ViaGateway: opts.ViaGateway,
-						CodingMode: opts.CodingMode,
-					}
-					nextOpts, err := onSwitch(ctx, req)
-					if err != nil {
+				if onSwitch == nil {
+					if err := auth.SelectBackendWithOptions(name, viaGateway, codingMode); err != nil {
 						return tui.CommandResult{}, err
 					}
 					return tui.CommandResult{
-						Text:          fmt.Sprintf("Switched active backend to %s (%s).", target, formatBackendFlags(opts)),
-						SwitchOptions: nextOpts,
+						Text: fmt.Sprintf("Saved backend: %s (%s). Takes effect when you exit and start a new interactive chat. Active: %s. Print mode (-p) uses websocket or gateway.",
+							target, formatBackendFlags(opts), active),
 					}, nil
 				}
 
+				nextOpts, err := onSwitch(ctx, BackendSwitchRequest{Backend: target, ViaGateway: opts.ViaGateway, CodingMode: opts.CodingMode})
+				if err != nil {
+					return tui.CommandResult{}, err
+				}
+				if err := auth.SelectBackendWithOptions(name, viaGateway, codingMode); err != nil {
+					if nextOpts.Session != nil {
+						nextOpts.Session.Close()
+					}
+					return tui.CommandResult{}, fmt.Errorf("save the backend: %w", err)
+				}
 				return tui.CommandResult{
-					Text: fmt.Sprintf("Saved backend: %s (%s). Takes effect when you exit and start a new interactive chat. Active: %s. Print mode (-p) uses websocket or gateway.",
-						target, formatBackendFlags(opts), active),
+					Text:          fmt.Sprintf("Switched active backend to %s (%s).", target, formatBackendFlags(opts)),
+					SwitchOptions: nextOpts,
 				}, nil
 			}
 
@@ -189,7 +193,10 @@ func gatewayToolSetForPersona(persona auth.PersonaMode) nullifymcp.ToolSet {
 	}
 }
 
+// liveBackendSwitcher returns the function that connects a chat to another backend. The chat that it opens is a new
+// one, so it does not use the start flags that pick an earlier chat or an editor.
 func liveBackendSwitcher(opts chatOptions, mode permissions.Mode, personaMode *personaTracker, cwd string, repo chat.Repo, logPath string) func(context.Context, BackendSwitchRequest) (*tui.Options, error) {
+	opts.resume, opts.continueChat, opts.ide = "", false, false
 	return func(ctx context.Context, req BackendSwitchRequest) (*tui.Options, error) {
 		currentPersona := auth.ModeDev
 		if personaMode != nil {
@@ -209,16 +216,19 @@ func liveBackendSwitcher(opts chatOptions, mode permissions.Mode, personaMode *p
 			if cfgErr != nil {
 				return nil, cfgErr
 			}
-			next, err = connectExternalChat(ctx, cfg, "", opts, cwd, repo, logPath)
+			next, err = connectExternalChat(ctx, cfg, auth.BackendOptions{ViaGateway: req.ViaGateway, CodingMode: req.CodingMode}, "", opts, cwd, repo, logPath)
 		}
 		if err != nil {
+			return nil, err
+		}
+		if next, err = embeddedChat(ctx, next); err != nil {
 			return nil, err
 		}
 		return &next, nil
 	}
 }
 
-func connectExternalChat(ctx context.Context, cfg *auth.Config, prompt string, opts chatOptions, cwd string, repo chat.Repo, logPath string) (tui.Options, error) {
+func connectExternalChat(ctx context.Context, cfg *auth.Config, backendOpts auth.BackendOptions, prompt string, opts chatOptions, cwd string, repo chat.Repo, logPath string) (tui.Options, error) {
 	if managedSettings.Present() && managedSettings.RequiredGuardrails.PackagePolicy && cfg.Backend != auth.BackendGateway {
 		return tui.Options{}, usageError("your organization requires local package checks. Select the websocket or gateway backend")
 	}
@@ -246,11 +256,6 @@ func connectExternalChat(ctx context.Context, cfg *auth.Config, prompt string, o
 		return tui.Options{}, err
 	}
 	client, err := orgAPIClient(ctx, setup.auth, setup.rest.Query)
-	if err != nil {
-		return tui.Options{}, err
-	}
-
-	backendOpts, err := auth.LoadBackendOptions()
 	if err != nil {
 		return tui.Options{}, err
 	}
@@ -330,6 +335,63 @@ func connectExternalChat(ctx context.Context, cfg *auth.Config, prompt string, o
 	}, nil
 }
 
+// gatewayConnection is a login that the AI gateway accepted.
+type gatewayConnection struct {
+	api    *api.Client
+	client *gateway.Client
+	// models are the models that the organisation allows, the default first.
+	models []string
+}
+
+func connectGateway(ctx context.Context, setup chatSetup) (gatewayConnection, error) {
+	apiClient, err := orgAPIClient(ctx, setup.auth, setup.rest.Query)
+	if err != nil {
+		return gatewayConnection{}, err
+	}
+	tokens, err := tokenManagerForAuth(ctx, setup.auth, setup.rest.Query)
+	if err != nil {
+		return gatewayConnection{}, err
+	}
+	tok, err := tokens.Token(ctx)
+	if err != nil {
+		return gatewayConnection{}, chatExitError(fmt.Errorf("connect to ai gateway: %w", err))
+	}
+	gwClient, err := gateway.NewClient(gateway.ClientConfig{Tokens: tokens, UserAgent: "Nullify-CLI/" + logger.Version})
+	if err != nil {
+		return gatewayConnection{}, err
+	}
+	return gatewayConnection{api: apiClient, client: gwClient, models: tok.AllowedModels}, nil
+}
+
+// newSession opens a chat on the gateway. The chat has local tools only when local has an executor. A nil asker asks
+// the user in the chat.
+func (g gatewayConnection) newSession(ctx context.Context, local localSetup, model string, persona auth.PersonaMode, defaults nullifymcp.Defaults, asker localtools.Asker) (*gateway.Session, error) {
+	platform, err := gateway.NewMCPPlatformExecutor(ctx, nullifymcp.NewGatewayServer(g.api, gatewayToolSetForPersona(persona), defaults))
+	if err != nil {
+		return nil, fmt.Errorf("initialize in-process platform tools: %w", err)
+	}
+
+	if (model == "" || model == "auto") && len(g.models) > 0 {
+		model = g.models[0]
+	}
+	var defs []localtools.Definition
+	if local.executor != nil {
+		for _, d := range local.declarations {
+			defs = append(defs, localtools.Definition{Name: d.Name, Description: d.Description, InputSchema: d.InputSchema})
+		}
+	}
+
+	return gateway.NewSession(gateway.SessionConfig{
+		Client:        g.client,
+		Model:         model,
+		SystemPrompt:  chat.PersonaSystemPrompt(string(persona)),
+		LocalRunner:   localRunner(local.executor),
+		LocalTools:    defs,
+		PlatformTools: platform,
+		LocalAsker:    asker,
+	})
+}
+
 func connectGatewayChat(ctx context.Context, prompt string, opts chatOptions, mode permissions.Mode, personaMode auth.PersonaMode, cwd string, repo chat.Repo, logPath string) (tui.Options, error) {
 	if opts.resume != "" || opts.continueChat || opts.ide {
 		return tui.Options{}, usageError("gateway backend does not support --resume, --continue or --ide; select websocket to use these options")
@@ -339,23 +401,7 @@ func connectGatewayChat(ctx context.Context, prompt string, opts chatOptions, mo
 	if err != nil {
 		return tui.Options{}, err
 	}
-	apiClient, err := orgAPIClient(ctx, setup.auth, setup.rest.Query)
-	if err != nil {
-		return tui.Options{}, err
-	}
-
-	mgr, err := tokenManagerForAuth(ctx, setup.auth, setup.rest.Query)
-	if err != nil {
-		return tui.Options{}, err
-	}
-	tok, err := mgr.Token(ctx)
-	if err != nil {
-		return tui.Options{}, fmt.Errorf("connect to ai gateway: %w", err)
-	}
-	gwClient, err := gateway.NewClient(gateway.ClientConfig{
-		Tokens:    mgr,
-		UserAgent: "Nullify-CLI/" + logger.Version,
-	})
+	conn, err := connectGateway(ctx, setup)
 	if err != nil {
 		return tui.Options{}, err
 	}
@@ -363,43 +409,13 @@ func connectGatewayChat(ctx context.Context, prompt string, opts chatOptions, mo
 	tracker := newPersonaTracker(personaMode)
 	local := prepareLocalTools(ctx, chat.General{LocalTools: true}, setup.auth.DataHost, cwd, mode, true)
 	wiring := wireChatWithPersona(ctx, setup, local, cwd, ulid.Make().String(), tracker.Get)
-	mcpDefaults := nullifymcp.Defaults{Repository: repoFullName(repo), WorkspaceDir: cwd}
-	mcpSrv := nullifymcp.NewGatewayServer(apiClient, gatewayToolSetForPersona(personaMode), mcpDefaults)
-	platExec, err := gateway.NewMCPPlatformExecutor(ctx, mcpSrv)
-	if err != nil {
-		return tui.Options{}, fmt.Errorf("initialize in-process platform tools: %w", err)
-	}
-
-	models := make([]chat.ModelOption, 0, len(tok.AllowedModels))
-	for _, m := range tok.AllowedModels {
-		models = append(models, chat.ModelOption{ID: m, Name: m})
-	}
-	selectedModel := opts.modelID
-	if (selectedModel == "" || selectedModel == "auto") && len(tok.AllowedModels) > 0 {
-		selectedModel = tok.AllowedModels[0]
-	}
-
-	var localDefs []localtools.Definition
-	if local.executor != nil {
-		for _, d := range local.declarations {
-			localDefs = append(localDefs, localtools.Definition{
-				Name:        d.Name,
-				Description: d.Description,
-				InputSchema: d.InputSchema,
-			})
-		}
-	}
-
-	session, err := gateway.NewSession(gateway.SessionConfig{
-		Client:        gwClient,
-		Model:         selectedModel,
-		SystemPrompt:  chat.PersonaSystemPrompt(string(personaMode)),
-		LocalRunner:   local.executor,
-		LocalTools:    localDefs,
-		PlatformTools: platExec,
-	})
+	session, err := conn.newSession(ctx, local, opts.modelID, personaMode, nullifymcp.Defaults{Repository: repoFullName(repo), WorkspaceDir: cwd}, nil)
 	if err != nil {
 		return tui.Options{}, err
+	}
+	models := make([]chat.ModelOption, 0, len(conn.models))
+	for _, m := range conn.models {
+		models = append(models, chat.ModelOption{ID: m, Name: m})
 	}
 
 	fleet := chatFleetProvider(defaultLocalDaemonClient, sandboxClientForSetup(setup))

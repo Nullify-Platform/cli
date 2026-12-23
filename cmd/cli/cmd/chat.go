@@ -586,7 +586,11 @@ func runChatTUI(cmd *cobra.Command, prompt string, opts chatOptions) error {
 		if cfg.Backend == auth.BackendWebSocket || cfg.Backend == auth.BackendGateway {
 			connected, err = connectChat(ctx, cfg.Backend, prompt, opts, mode, personaMode, cwd, repo, logPath)
 		} else {
-			connected, err = connectExternalChat(ctx, cfg, prompt, opts, cwd, repo, logPath)
+			backendOpts, optsErr := auth.LoadBackendOptions()
+			if optsErr != nil {
+				return tui.Options{}, optsErr
+			}
+			connected, err = connectExternalChat(ctx, cfg, backendOpts, prompt, opts, cwd, repo, logPath)
 		}
 		if err != nil {
 			return connected, err
@@ -855,22 +859,7 @@ func runGatewayPrint(ctx context.Context, cmd *cobra.Command, prompt string, opt
 	if err != nil {
 		return fmt.Errorf("find the current folder: %w", err)
 	}
-	apiClient, err := orgAPIClient(ctx, setup.auth, setup.rest.Query)
-	if err != nil {
-		return err
-	}
-	mgr, err := tokenManagerForAuth(ctx, setup.auth, setup.rest.Query)
-	if err != nil {
-		return err
-	}
-	tok, err := mgr.Token(ctx)
-	if err != nil {
-		return chatExitError(fmt.Errorf("connect to ai gateway: %w", err))
-	}
-	gwClient, err := gateway.NewClient(gateway.ClientConfig{
-		Tokens:    mgr,
-		UserAgent: "Nullify-CLI/" + logger.Version,
-	})
+	conn, err := connectGateway(ctx, setup)
 	if err != nil {
 		return err
 	}
@@ -892,38 +881,7 @@ func runGatewayPrint(ctx context.Context, cmd *cobra.Command, prompt string, opt
 		notice(chat.SafeLine(line))
 	}
 
-	mcpDefaults := nullifymcp.Defaults{Repository: repoFullName(repo), WorkspaceDir: cwd}
-	mcpSrv := nullifymcp.NewGatewayServer(apiClient, gatewayToolSetForPersona(personaMode), mcpDefaults)
-	platExec, err := gateway.NewMCPPlatformExecutor(ctx, mcpSrv)
-	if err != nil {
-		return fmt.Errorf("initialize in-process platform tools: %w", err)
-	}
-
-	selectedModel := opts.modelID
-	if (selectedModel == "" || selectedModel == "auto") && len(tok.AllowedModels) > 0 {
-		selectedModel = tok.AllowedModels[0]
-	}
-
-	var localDefs []localtools.Definition
-	if local.executor != nil {
-		for _, d := range local.declarations {
-			localDefs = append(localDefs, localtools.Definition{
-				Name:        d.Name,
-				Description: d.Description,
-				InputSchema: d.InputSchema,
-			})
-		}
-	}
-
-	session, err := gateway.NewSession(gateway.SessionConfig{
-		Client:        gwClient,
-		Model:         selectedModel,
-		SystemPrompt:  chat.PersonaSystemPrompt(string(personaMode)),
-		LocalRunner:   local.executor,
-		LocalTools:    localDefs,
-		PlatformTools: platExec,
-		LocalAsker:    printAsker{},
-	})
+	session, err := conn.newSession(ctx, local, opts.modelID, personaMode, nullifymcp.Defaults{Repository: repoFullName(repo), WorkspaceDir: cwd}, printAsker{})
 	if err != nil {
 		return err
 	}
@@ -939,7 +897,7 @@ func runGatewayPrint(ctx context.Context, cmd *cobra.Command, prompt string, opt
 	}
 
 	message := printMessage(chat.General{LocalTools: true}, local, repo, cwd, prompt, memory)
-	message.ModelID = selectedModel
+	message.ModelID = session.Model()
 	if personaMode != "" {
 		message.ExtraSystemPrompt = chat.ExtraSystemPrompt(chat.PromptContext{
 			Cwd: cwd, Repo: repo, OS: runtime.GOOS, Mode: string(local.mode()),

@@ -732,7 +732,7 @@ func TestCtrlBMovesTheCommandToTheBackground(t *testing.T) {
 			c.now = c.now.Add(time.Second)
 
 			require.Len(t, m.(model).tasks, tt.wantTasks)
-			require.Equal(t, tt.wantKept, m.(model).userCommand != "")
+			require.Equal(t, tt.wantKept, len(m.(model).userCommands) > 0)
 			require.Contains(t, printed, tt.wantPrinted)
 			require.Contains(t, m.(model).screen(), tt.wantInfoText)
 		})

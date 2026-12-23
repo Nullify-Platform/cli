@@ -37,6 +37,8 @@ const (
 	exitArmWindow   = 2 * time.Second
 	userOutputBytes = 8 * 1024
 	spinnerInterval = 100 * time.Millisecond
+	// userResultsBytes is how much output of all "!" commands together the next prompt sends.
+	userResultsBytes = 4 * userOutputBytes
 	// userCommandTimeout is the longest time a command typed after "!" runs.
 	userCommandTimeout = 10 * time.Minute
 	// reopeningHint is shown when the user asks for another chat while one opens.
@@ -109,7 +111,8 @@ type model struct {
 	progress     string
 	spinner      int
 	ticking      bool
-	userCommand  string
+	// userCommands are the results of "!" commands that the next prompt sends, oldest first.
+	userCommands []string
 	userRun      *userRun
 
 	hint      string
@@ -928,9 +931,9 @@ func (m model) deliver(display, text, hookContext string) (model, tea.Cmd) {
 	if hookContext != "" {
 		message.Text += HookContextBlock(hookContext)
 	}
-	if m.userCommand != "" {
-		message.Text = m.userCommand + "\n\n" + message.Text
-		m.userCommand = ""
+	if len(m.userCommands) > 0 {
+		message.Text = strings.Join(m.userCommands, "\n\n") + "\n\n" + message.Text
+		m.userCommands = nil
 	}
 	var notices []tea.Cmd
 	if m.localOn && !m.memorySent && (!isAgent(m.session) || m.isGateway()) {
@@ -1136,6 +1139,9 @@ func (m model) runCall(call chat.LocalToolCallFrame, budget time.Duration) (mode
 }
 
 func (m model) localDone(msg localDoneMsg) (tea.Model, tea.Cmd) {
+	if !slices.ContainsFunc(m.runningCalls, func(rc *runningCall) bool { return rc.call.CallID == msg.call.CallID }) {
+		return m, nil
+	}
 	m.runningCalls = slices.DeleteFunc(m.runningCalls, func(rc *runningCall) bool {
 		return rc.call.CallID == msg.call.CallID
 	})
@@ -1213,8 +1219,21 @@ func (m model) userCommandDone(msg userCommandMsg) (tea.Model, tea.Cmd) {
 		kept = "…" + kept[cut:]
 	}
 	command := escapeLocalCommand(strings.ReplaceAll(msg.command, `"`, "'"))
-	m.userCommand = "<local-command cmd=\"" + command + "\">\n" + escapeLocalCommand(kept) + "\n</local-command>"
+	m.keepUserCommand("<local-command cmd=\"" + command + "\">\n" + escapeLocalCommand(kept) + "\n</local-command>")
 	return m, m.println(echo + "\n" + m.render.Render(item, m.mainWidth()))
+}
+
+// keepUserCommand keeps block for the next prompt. It drops the oldest results over the limit.
+func (m *model) keepUserCommand(block string) {
+	m.userCommands = append(slices.Clone(m.userCommands), block)
+	size := 0
+	for i, kept := range slices.Backward(m.userCommands) {
+		if size += len(kept); size > userResultsBytes && i < len(m.userCommands)-1 {
+			m.userCommands = m.userCommands[i+1:]
+			m.setHint("The next prompt sends only the newest command results.")
+			return
+		}
+	}
 }
 
 // localCommandTag finds the start of a local-command or hook-context tag in any case, with spaces after the "<" or
@@ -1290,20 +1309,30 @@ func (m model) shutdown() {
 	for _, task := range m.tasks {
 		task.cancel()
 	}
-	if m.opts.IDE != nil {
-		if err := m.opts.IDE.Close(); err != nil {
-			m.log.Warn("editor connection not closed", logger.Err(err))
-		}
-	}
-	if m.session == nil {
+	m.closeIDE()
+	closeSession(m.session, m.state.Turn)
+}
+
+func (m model) closeIDE() {
+	if m.opts.IDE == nil {
 		return
 	}
-	if m.state.Turn != nil && !isAgent(m.session) {
+	if err := m.opts.IDE.Close(); err != nil {
+		m.log.Warn("editor connection not closed", logger.Err(err))
+	}
+}
+
+// closeSession stops turn, unless an agent runs it, and closes session.
+func closeSession(session ChatSession, turn *transcript.Turn) {
+	if session == nil {
+		return
+	}
+	if turn != nil && !isAgent(session) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = m.session.CancelTurn(ctx, m.state.Turn.RequestID)
+		_ = session.CancelTurn(ctx, turn.RequestID)
 		cancel()
 	}
-	m.session.Close()
+	session.Close()
 }
 
 // newState returns the transcript state of a new chat on session.
