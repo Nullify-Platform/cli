@@ -46,11 +46,9 @@ type Target struct {
 type Mirrored struct {
 	Path   string
 	Digest string
-	// Pinned is the digest in release.json. It is not Digest when the bundle has one architecture of a
-	// multi-architecture image.
-	Pinned string
-	// Tag is the tag of the copy. It is not the tag of the release when that tag names another image.
-	Tag string
+	// Tag is the tag of the copy. It is not ReleaseTag when that tag names another image in the target.
+	Tag        string
+	ReleaseTag string
 	// Signatures counts the signature and attestation manifests copied with it.
 	Signatures int
 }
@@ -183,7 +181,6 @@ func mirrorShared(ctx context.Context, dir string, m *release.Manifest, architec
 		case !ok || skip[ref.Path]:
 			continue
 		}
-		pinned := ref.Digest
 		if ref.Kind != release.KindChart {
 			ref.Digest = digests[ref.Digest]
 		}
@@ -191,7 +188,6 @@ func mirrorShared(ctx context.Context, dir string, m *release.Manifest, architec
 		if err != nil {
 			return out, fmt.Errorf("mirror %s: %w", ref.Path, err)
 		}
-		mirrored.Pinned = pinned
 		out = append(out, mirrored)
 	}
 	if len(missing) > 0 {
@@ -232,7 +228,10 @@ func mirrorRemote(ctx context.Context, ref release.ImageRef, from release.Regist
 	if err != nil {
 		return Mirrored{}, err
 	}
-	tag := freeTag(ctx, target, ref.Kind, ref.Tag, desc.Digest, to.Registry)
+	tag, err := freeTag(ctx, target, ref.Kind, ref.Tag, desc.Digest, to.Registry)
+	if err != nil {
+		return Mirrored{}, err
+	}
 	children, err := writeDescriptor(ctx, desc, target, tag, to.Registry)
 	if err != nil {
 		return Mirrored{}, err
@@ -255,23 +254,28 @@ func mirrorRemote(ctx context.Context, ref release.ImageRef, from release.Regist
 			copied++
 		}
 	}
-	return Mirrored{Path: ref.Path, Digest: desc.Digest.String(), Pinned: ref.Digest, Tag: tag, Signatures: copied}, nil
+	return Mirrored{Path: ref.Path, Digest: desc.Digest.String(), Tag: tag, ReleaseTag: ref.Tag, Signatures: copied}, nil
 }
 
 // freeTag returns the tag for an image of target. The project of a third-party image can rebuild it under the
 // same tag, so an earlier mirror can have given that tag to an older image, which a rollback still needs. The
 // older image keeps the tag, and the image gets pinned-<the first 12 hex digits of its digest>, as in the release
-// registry. The chart reads every image by digest. When the target does not answer for the tag, the write that
-// follows reports the fault.
-func freeTag(ctx context.Context, target name.Repository, kind release.ImageKind, tag string, digest v1.Hash, registry release.Registry) string {
+// registry. The chart reads every image by digest. A login that can write but not read gets a 403, which does not
+// say that the tag is free, so the image gets the pinned tag then too.
+func freeTag(ctx context.Context, target name.Repository, kind release.ImageKind, tag string, digest v1.Hash, registry release.Registry) (string, error) {
 	if kind != release.KindThirdParty {
-		return tag
+		return tag, nil
 	}
+
 	published, err := remote.Head(target.Tag(tag), registry.RemoteOptions(ctx)...)
-	if err != nil || published.Digest == digest {
-		return tag
+	var refused *transport.Error
+	switch {
+	case isNotFound(err) || (err == nil && published.Digest == digest):
+		return tag, nil
+	case err == nil || (errors.As(err, &refused) && refused.StatusCode == http.StatusForbidden):
+		return "pinned-" + digest.Hex[:12], nil
 	}
-	return "pinned-" + digest.Hex[:12]
+	return "", fmt.Errorf("read the tag %s of the target: %w", tag, err)
 }
 
 // writeDescriptor writes an image or an image index to target under tag and returns the digests of the
@@ -348,7 +352,11 @@ func mirrorEntries(ctx context.Context, index v1.ImageIndex, entries []v1.Descri
 	if tag == "" {
 		tag = version
 	}
-	tag = freeTag(ctx, target, pin.Kind, tag, main.Digest, to.Registry)
+	releaseTag := tag
+	tag, err = freeTag(ctx, target, pin.Kind, tag, main.Digest, to.Registry)
+	if err != nil {
+		return Mirrored{}, err
+	}
 	if main.Annotations[cosignKindAnnotation] == cosignImageIndex {
 		child, err := index.ImageIndex(main.Digest)
 		if err != nil {
@@ -380,7 +388,7 @@ func mirrorEntries(ctx context.Context, index v1.ImageIndex, entries []v1.Descri
 			return Mirrored{}, err
 		}
 	}
-	return Mirrored{Path: repoPath, Digest: main.Digest.String(), Pinned: pin.Digest, Tag: tag, Signatures: len(signatures)}, nil
+	return Mirrored{Path: repoPath, Digest: main.Digest.String(), Tag: tag, ReleaseTag: releaseTag, Signatures: len(signatures)}, nil
 }
 
 func (t Target) repository(repoPath string) (name.Repository, error) {

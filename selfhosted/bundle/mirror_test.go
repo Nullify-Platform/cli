@@ -2,6 +2,7 @@ package bundle
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -89,9 +90,9 @@ func TestMirrorRelease(t *testing.T) {
 	mirrored, err := MirrorRelease(context.Background(), m, source, Target{Registry: target, Prefix: "mirror"})
 	require.NoError(t, err)
 	require.Equal(t, []Mirrored{
-		{Path: "nullify/api", Digest: apiDigest, Pinned: apiDigest, Tag: "1.3.0", Signatures: 1},
-		{Path: "nullify/third-party/org/tool", Digest: toolDigest, Pinned: toolDigest, Tag: "2"},
-		{Path: "nullify/charts/nullify", Digest: chartDigest, Pinned: chartDigest, Tag: "1.3.0"},
+		{Path: "nullify/api", Digest: apiDigest, Tag: "1.3.0", ReleaseTag: "1.3.0", Signatures: 1},
+		{Path: "nullify/third-party/org/tool", Digest: toolDigest, Tag: "2", ReleaseTag: "2"},
+		{Path: "nullify/charts/nullify", Digest: chartDigest, Tag: "1.3.0", ReleaseTag: "1.3.0"},
 	}, mirrored)
 
 	tests := []struct {
@@ -166,12 +167,47 @@ func TestMirrorOfARebuiltThirdPartyImage(t *testing.T) {
 			mirrored, err := tt.mirror(t, Target{Registry: target, Prefix: "corp"})
 
 			require.NoError(t, err)
-			require.Equal(t, Mirrored{Path: repository, Digest: digestOf(t, newer), Pinned: digestOf(t, newer), Tag: tt.wantTag}, mirrored[0])
+			require.Equal(t, Mirrored{Path: repository, Digest: digestOf(t, newer), Tag: tt.wantTag, ReleaseTag: "2"}, mirrored[0])
 			for tag, want := range tt.wantHeld {
 				got, err := remoteDigest(t, target, "corp/"+repository+":"+tag)
 				require.NoError(t, err)
 				require.Equal(t, want, got)
 			}
+		})
+	}
+}
+
+// TestMirrorWhenTheTargetDoesNotShowATag checks that a tag that cannot be read never counts as free.
+func TestMirrorWhenTheTargetDoesNotShowATag(t *testing.T) {
+	const repository = "nullify/third-party/org/tool"
+	image, err := random.Image(64, 1)
+	require.NoError(t, err)
+	digest, err := image.Digest()
+	require.NoError(t, err)
+	tests := []struct {
+		name    string
+		status  int
+		wantTag string
+		wantErr require.ErrorAssertionFunc
+	}{
+		{name: "login that cannot read", status: http.StatusForbidden, wantTag: "pinned-" + digest.Hex[:12], wantErr: require.NoError},
+		{name: "registry fault", status: http.StatusBadRequest, wantErr: require.Error},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				status := map[bool]int{true: tt.status, false: http.StatusOK}[strings.HasSuffix(r.URL.Path, "/manifests/2")]
+				w.WriteHeader(status)
+			}))
+			t.Cleanup(server.Close)
+			target := release.Registry{Host: strings.TrimPrefix(server.URL, "http://"), Insecure: true}
+			to, err := target.Repository(repository)
+			require.NoError(t, err)
+
+			tag, err := freeTag(t.Context(), to, release.KindThirdParty, "2", digest, target)
+
+			tt.wantErr(t, err)
+			require.Equal(t, tt.wantTag, tag)
 		})
 	}
 }
@@ -200,7 +236,7 @@ func TestMirrorBundle(t *testing.T) {
 	mirrored, err := MirrorBundle(context.Background(), imported.Dir, imported.Manifest, Target{Registry: target, Prefix: "corp/nullify"})
 	require.NoError(t, err)
 	imageDigest := digestOf(t, f.image)
-	require.Equal(t, []Mirrored{{Path: "nullify/api", Digest: imageDigest, Pinned: imageDigest, Tag: "1.3.0", Signatures: 1}}, mirrored)
+	require.Equal(t, []Mirrored{{Path: "nullify/api", Digest: imageDigest, Tag: "1.3.0", ReleaseTag: "1.3.0", Signatures: 1}}, mirrored)
 
 	got, err := remoteDigest(t, target, "corp/nullify/nullify/api:1.3.0")
 	require.NoError(t, err)
