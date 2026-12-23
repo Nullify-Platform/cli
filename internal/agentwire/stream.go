@@ -73,11 +73,10 @@ var StreamFrameTypes = []string{StreamFrameData, StreamFrameInput, StreamFrameRe
 // viewer with no reply.
 //
 // A viewer renews its grant every StreamGrantRenewal, and the renewal is
-// also how it finds a new epoch. On Kubernetes a no-viewer close on one
-// replica can cross a join on another replica at the end of the no-viewer
-// grace: the viewer then holds a grant on the closed epoch and gets no
-// frames until its next renewal, at most StreamGrantRenewal later, which
-// opens the next epoch.
+// also how it finds a new epoch. A no-viewer close can cross a join at the
+// end of the no-viewer grace: the viewer then holds a grant on the closed
+// epoch and gets no frames until its next renewal, at most
+// StreamGrantRenewal later, which opens the next epoch.
 //
 // A receiver applies the frames of each sender (the host for data, each
 // sender id for input and resize) in the order they arrive. It applies a

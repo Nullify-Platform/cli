@@ -445,10 +445,29 @@ func (c *conn) send(ctx context.Context, raw []byte) error {
 		cancel()
 	})
 	defer stop()
-	if err := c.ws.Write(wctx, websocket.MessageText, raw); err != nil {
+	if err := writeMessage(wctx, c.ws, raw); err != nil {
 		return fmt.Errorf("write agent link: %w", err)
 	}
 	return nil
+}
+
+// writeMessage writes raw as one message. Nullify refuses a WebSocket frame
+// over MaxFrameBytes, so a longer message goes out in fragments.
+func writeMessage(ctx context.Context, ws *websocket.Conn, raw []byte) error {
+	if len(raw) <= agentwire.MaxFrameBytes {
+		return ws.Write(ctx, websocket.MessageText, raw)
+	}
+
+	w, err := ws.Writer(ctx, websocket.MessageText)
+	if err != nil {
+		return err
+	}
+	for part := range slices.Chunk(raw, agentwire.MaxFrameBytes) {
+		if _, err := w.Write(part); err != nil {
+			return err
+		}
+	}
+	return w.Close()
 }
 
 func (c *conn) sendEnvelope(ctx context.Context, sessionID string, body agentwire.Body) (int, error) {

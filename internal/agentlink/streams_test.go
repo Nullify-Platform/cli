@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/internal/agentwire"
@@ -115,8 +116,8 @@ func TestLinkRefusesAFifthStreamOfASession(t *testing.T) {
 }
 
 func TestScreencastKeepsFramesWithinTheCaps(t *testing.T) {
-	small := bytes.Repeat([]byte{0xff}, 20<<10)
-	large := bytes.Repeat([]byte{0xff}, MaxCDPFrameBytes+1)
+	small := bytes.Repeat([]byte{0xff}, agentwire.MaxCDPFrameBytes)
+	large := bytes.Repeat([]byte{0xff}, agentwire.MaxCDPFrameBytes+1)
 	start := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
 	tests := []struct {
 		name        string
@@ -127,7 +128,7 @@ func TestScreencastKeepsFramesWithinTheCaps(t *testing.T) {
 	}{
 		{name: "frames 200 ms apart all pass", frames: [][]byte{small, small, small}, gaps: []time.Duration{0, 200 * time.Millisecond, 400 * time.Millisecond}, wantSent: 3, wantQuality: CDPJPEGQuality},
 		{name: "frames faster than five a second are dropped", frames: [][]byte{small, small, small}, gaps: []time.Duration{0, 50 * time.Millisecond, 100 * time.Millisecond}, wantSent: 1, wantQuality: CDPJPEGQuality},
-		{name: "a frame over 48 KB is dropped and lowers the quality", frames: [][]byte{large, small}, gaps: []time.Duration{0, 300 * time.Millisecond}, wantSent: 1, wantQuality: CDPJPEGQuality - 10},
+		{name: "a frame over the size cap is dropped and lowers the quality", frames: [][]byte{large, small}, gaps: []time.Duration{0, 300 * time.Millisecond}, wantSent: 1, wantQuality: CDPJPEGQuality - 10},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -144,6 +145,60 @@ func TestScreencastKeepsFramesWithinTheCaps(t *testing.T) {
 			}
 			require.Len(t, sent, tc.wantSent)
 			require.Equal(t, tc.wantQuality, sc.quality)
+		})
+	}
+}
+
+func TestLinkSplitsLargeTerminalOutputIntoFrames(t *testing.T) {
+	line := func(n int) string { return strings.Repeat("0123456789abcdef", n/16) }
+	tests := []struct {
+		name   string
+		chunks []string
+	}{
+		{name: "one write of exactly one frame", chunks: []string{line(agentwire.MaxStreamDataBytes)}},
+		{name: "one write larger than one frame", chunks: []string{line(60<<10) + "end"}},
+		{name: "several writes that pass the limit together", chunks: []string{line(20<<10) + "a", line(20<<10) + "b", line(20<<10) + "c"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f, local := linkWithTerminal(t)
+			f.push(agentwire.TypeStreamOpen, "row-1", ptyOpen(1))
+			require.Equal(t, "$ ", string(f.nextStream().Data))
+			local.pty.mu.Lock()
+			emit := local.pty.emit
+			local.pty.mu.Unlock()
+
+			want := strings.Join(tc.chunks, "")
+			for _, chunk := range tc.chunks {
+				emit([]byte(chunk))
+			}
+
+			var got []byte
+			for seq := int64(2); len(got) < len(want); seq++ {
+				sf := f.nextStream()
+				require.Equal(t, agentwire.StreamFrameData, sf.Type)
+				require.Equal(t, seq, sf.Seq)
+				require.LessOrEqual(t, len(sf.Data), agentwire.MaxStreamDataBytes)
+				got = append(got, sf.Data...)
+			}
+			require.True(t, want == string(got), "the output changed on the way")
+		})
+	}
+}
+
+func TestEncodeFrameRefusesAStreamMessageOverTheFrameLimit(t *testing.T) {
+	tests := []struct {
+		name    string
+		id      string
+		wantErr error
+	}{
+		{name: "largest data with a normal stream id", id: ulid.Make().String()},
+		{name: "a message over the frame limit", id: strings.Repeat("s", agentwire.MaxFrameBytes), wantErr: agentwire.ErrTooLarge},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := encodeFrame(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameData, StreamID: tc.id, Epoch: 1, Seq: 1, Data: bytes.Repeat([]byte{0xff}, agentwire.MaxStreamDataBytes)})
+			require.ErrorIs(t, err, tc.wantErr)
 		})
 	}
 }

@@ -50,7 +50,7 @@ const (
 	minJPEGQuality    = 20
 	minScreencastSide = 320
 	cdpCallTimeout    = 15 * time.Second
-	frameInterval     = time.Second / MaxCDPFramesPerSec
+	frameInterval     = time.Second / agentwire.MaxCDPFramesPerSec
 	devToolsProbe     = 2 * time.Second
 	devToolsReadLimit = 32 << 20
 )
@@ -294,7 +294,8 @@ type cdpMessage struct {
 }
 
 // screencast drives one page over the DevTools protocol and keeps its frames
-// within the stream caps: at most 5 frames a second and 48 KB a frame.
+// within the stream caps: at most agentwire.MaxCDPFramesPerSec frames a second
+// and agentwire.MaxCDPFrameBytes a frame.
 type screencast struct {
 	w           io.Writer
 	emit        func([]byte)
@@ -464,7 +465,7 @@ func (sc *screencast) ack(m cdpMessage) {
 }
 
 // frame acknowledges a frame and passes it on when it fits the caps. A frame
-// over 48 KB lowers the JPEG quality, then the size, and restarts the cast.
+// over agentwire.MaxCDPFrameBytes lowers the JPEG quality, then the size, and restarts the cast.
 func (sc *screencast) frame(m cdpMessage) {
 	sc.ack(m)
 	var p struct {
@@ -483,7 +484,7 @@ func (sc *screencast) frame(m cdpMessage) {
 	now := sc.now()
 	sc.mu.Lock()
 	tooSoon := !sc.last.IsZero() && now.Sub(sc.last) < frameInterval
-	tooBig := len(jpeg) > MaxCDPFrameBytes
+	tooBig := len(jpeg) > agentwire.MaxCDPFrameBytes
 	if tooBig {
 		switch {
 		case sc.quality-10 >= minJPEGQuality:

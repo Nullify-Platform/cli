@@ -280,3 +280,21 @@ func TestSessionStartAckID(t *testing.T) {
 		})
 	}
 }
+
+// hello.ok tells the host the stream caps that Nullify applies, so a host
+// can size its frames before Nullify refuses one.
+func TestDefaultLinkLimitsCarryTheStreamCaps(t *testing.T) {
+	tests := []struct {
+		name string
+		got  func(LinkLimits) int
+		want int
+	}{
+		{name: "the largest stream message", got: func(l LinkLimits) int { return l.MaxFrameBytes }, want: MaxFrameBytes},
+		{name: "the largest stream data", got: func(l LinkLimits) int { return l.MaxStreamDataBytes }, want: MaxStreamDataBytes},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, tt.got(DefaultLinkLimits(SyncMetadata)))
+		})
+	}
+}

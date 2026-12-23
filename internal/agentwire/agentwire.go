@@ -2,13 +2,13 @@
 
 // Package agentwire holds the wire types of the Nullify agent link: the
 // messages a host (a CLI daemon on a laptop or server, or a sandbox relay)
-// and Nullify send over the broadcast WebSocket, the ACP session updates the
+// and Nullify send over the Nullify WebSocket, the ACP session updates the
 // events carry, and the stream frames of the terminal and browser viewers.
 //
 // The package uses only the standard library. The public CLI repository keeps
 // a verbatim copy in internal/agentwire (make fetch-agentwire), and both
 // repositories test the same golden fixtures in testdata. The ACP types in
-// acp.go are a copy of cmd/cli/internal/remoteagent/wire/acp.go.
+// acp.go are the ACP wire types that the CLI uses.
 package agentwire
 
 import (
@@ -25,27 +25,34 @@ const Protocol = "nullify-agentlink/1"
 // Version is the envelope version this package writes and reads.
 const Version = 1
 
-// Envelope actions on the broadcast socket.
+// Envelope actions on the WebSocket.
 const (
 	ActionAgent  = "agent"
 	ActionStream = "stream"
 )
 
-// Limits of the agent link. API Gateway refuses WebSocket frames over 128 KB,
-// so every message stays under MaxMessageBytes. A host joins the pty output
-// of each 100 ms into one data frame, so a pty stream sends at most
-// MaxPTYFramesPerSec frames: each frame costs one API Gateway message in,
-// one out per viewer and one stream Lambda invocation.
+// Limits of the agent link. The WebSocket refuses messages over 128 KB, and
+// a client sends a message of more than MaxFrameBytes only in fragments.
+// Every message stays under MaxMessageBytes. A stream message is one frame of
+// at most MaxFrameBytes, which hosts and browsers send and receive whole:
+// MaxStreamDataBytes and MaxCDPFrameBytes keep its base64 data and its other
+// fields under that size. A host keeps each cdp screencast frame within
+// MaxCDPFrameBytes: it caps the viewport or lowers the JPEG quality. A
+// host joins the pty output of each 100 ms into one data frame, so a pty
+// stream sends at most MaxPTYFramesPerSec frames: each frame costs one
+// message in, one message out per viewer and one call of the Nullify
+// service.
 const (
 	MaxMessageBytes        = 96 * 1024
+	MaxFrameBytes          = 32 * 1024
 	MaxBatchItems          = 64
 	MaxUnackedItems        = 256
 	MaxUnackedBytes        = 1 << 20
 	MaxUpdateBytes         = 32 * 1024
-	MaxStreamDataBytes     = 64 * 1024
+	MaxStreamDataBytes     = 22 * 1024
 	MaxStreamsPerSession   = 4
 	MaxStreamBytesPerSec   = 256 * 1024
-	MaxCDPFrameBytes       = 48 * 1024
+	MaxCDPFrameBytes       = MaxStreamDataBytes
 	MaxCDPFramesPerSec     = 5
 	MaxPTYFramesPerSec     = 10
 	CDPJPEGQuality         = 60
@@ -62,8 +69,8 @@ const (
 	StreamGrantRenewal = 30 * time.Second
 )
 
-// Host kinds. A sandbox is a Nullify microVM or Kubernetes sandbox, nullify is
-// a run that Nullify hosts (such as a job), and cloud is a third-party cloud
+// Host kinds. A sandbox is a sandbox that Nullify runs, nullify is a run
+// that Nullify hosts (such as a job), and cloud is a third-party cloud
 // agent.
 const (
 	HostSandbox = "sandbox"
@@ -246,13 +253,16 @@ const (
 	// ErrorCodeConflict refuses an action that the current state does not
 	// allow.
 	ErrorCodeConflict = "conflict"
-	// ErrorCodeRateLimited refuses a frame over a stream rate cap, and a
-	// join over the join rate or a quota.
+	// ErrorCodeRateLimited refuses a frame over a stream rate cap, a join
+	// over the join rate or a quota, and a hello or heartbeat over the cap
+	// of live links of one host or of linked hosts of one tenant. A hello or
+	// heartbeat that is refused also closes its link.
 	ErrorCodeRateLimited = "rate_limited"
 	// ErrorCodeTooManyViewers refuses a stream.join over a viewer cap: the
-	// viewers of the stream, the viewer grants of the tenant, or the viewer
-	// connections of the person. The message says which. The viewer can
-	// join again when a view closes.
+	// viewers of the stream, the viewer grants of the tenant, the open
+	// streams of the tenant, the viewer connections of the person, or the
+	// streams the person views. The message says which. The viewer can join
+	// again when a view closes.
 	ErrorCodeTooManyViewers = "too_many_viewers"
 	// ErrorCodeHostGone tells a viewer that the host of the stream is
 	// offline.
