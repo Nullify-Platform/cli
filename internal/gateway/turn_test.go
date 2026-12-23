@@ -204,16 +204,18 @@ func TestPlatformApprovalShowsTheWholeInput(t *testing.T) {
 		wantParams  map[string]any
 		wantErr     error
 		wantAction  string
+		wantOutput  string
 	}{
 		{name: "a short input", input: `{ "title": "Rotate" }`, wantSummary: `create_ticket {"title":"Rotate"}`,
-			wantParams: map[string]any{"subject": `create_ticket {"title":"Rotate"}`}, wantAction: "approved"},
+			wantParams: map[string]any{"subject": `create_ticket {"title":"Rotate"}`}, wantAction: "approved", wantOutput: "created"},
 		{name: "a long input is whole in the request and cut in its question", input: long,
 			wantSummary: `create_ticket {"title":"` + strings.Repeat("é", (approvalSummaryBytes-len(`create_ticket {"title":"`))/2) + "…",
-			wantParams:  map[string]any{"subject": "create_ticket " + long}, wantAction: "approved"},
+			wantParams:  map[string]any{"subject": "create_ticket " + long}, wantAction: "approved", wantOutput: "created"},
 		{name: "an input over the limit can only be denied", input: `{"a":"` + strings.Repeat("x", approvalMaxBytes) + `"}`,
 			wantSummary: `create_ticket {"a":"` + strings.Repeat("x", approvalSummaryBytes-len(`create_ticket {"a":"`)) + "…",
 			wantParams: map[string]any{"subject": `create_ticket {"a":"` + strings.Repeat("x", approvalMaxBytes-len(`create_ticket {"a":"`)) + "…",
-				"more": "The request is too long to show, so it offers only Deny.", "partial": true}, wantErr: ErrApprovalPartial, wantAction: "denied"},
+				"more": "The request is too long to show, so it offers only Deny.", "partial": true}, wantErr: ErrApprovalPartial, wantAction: "denied",
+			wantOutput: "The user declined this action.\nUser's instructions: " + partialDenied},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -221,8 +223,10 @@ func TestPlatformApprovalShowsTheWholeInput(t *testing.T) {
 			require.NoError(t, err)
 			call := `data: {"type":"response.output_item.done","item":{"id":"fc1","type":"function_call","call_id":"t1","name":"create_ticket","arguments":` + string(arguments) + `}}` + "\n\n"
 
+			var sess *Session
 			var approveErr error
 			approveThenDeny := func(s *Session, f chat.PendingActionFrame) {
+				sess = s
 				approveErr = s.Approve(t.Context(), f.ActionID)
 				_ = s.Deny(t.Context(), f.ActionID)
 			}
@@ -230,6 +234,7 @@ func TestPlatformApprovalShowsTheWholeInput(t *testing.T) {
 			frames, _ := runTurn(t, SessionConfig{Client: relayClient(t, call+openAIStop, openAIText+openAIStop), Model: "gpt-5", PlatformTools: &ticketTool{}}, approveThenDeny)
 
 			require.ErrorIs(t, approveErr, tt.wantErr)
+			require.Equal(t, tt.wantOutput, sess.history[2].ToolResults[0].Output)
 			require.Equal(t, []string{tt.wantAction}, collect(frames, func(f chat.ActionResultFrame) string { return f.ActionStatus }))
 			require.Equal(t, []string{tt.wantSummary}, collect(frames, func(f chat.PendingActionFrame) string { return f.Description }))
 			require.Equal(t, []map[string]any{tt.wantParams}, collect(frames, func(f chat.PendingActionFrame) map[string]any { return f.Params }))

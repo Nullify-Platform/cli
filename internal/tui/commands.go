@@ -210,7 +210,7 @@ func (m *model) resetTranscript() {
 	m.edit = editState{}
 	m.checklist = nil
 	m.stats = sessionStats{started: m.now()}
-	m.serverQueue, m.serverPanel = nil, nil
+	m.serverQueue, m.serverPanel, m.deferred = nil, nil, nil
 	m.external = nil
 	m.state = newState(m.session)
 }
@@ -566,7 +566,7 @@ func (m model) reopened(msg reopenedMsg) (tea.Model, tea.Cmd) {
 	m.chatID = msg.session.ChatID()
 	m.conn = connConnected
 	m.state = newState(m.session)
-	m.serverQueue, m.serverPanel = nil, nil
+	m.serverQueue, m.serverPanel, m.deferred = nil, nil, nil
 
 	var cmds []tea.Cmd
 	m.loadHistory(msg.history)
@@ -674,8 +674,13 @@ func runMemory(m model, _ string) (model, tea.Cmd) {
 }
 
 func runApprovals(m model, _ string) (model, tea.Cmd) {
+	if len(m.deferred) > 0 {
+		m.serverQueue, m.deferred = append(m.serverQueue, m.deferred...), nil
+		m.openNextServerPanel()
+		return m, nil
+	}
 	if m.opts.API == nil {
-		m.setHint("No server approvals available on this backend.")
+		m.setHint("No actions wait for your approval.")
 		return m, nil
 	}
 	return m, m.loadApprovals(false)

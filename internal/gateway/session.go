@@ -1024,8 +1024,16 @@ func (a *sessionAsker) Ask(ctx context.Context, p localtools.Prompt) (localtools
 		ActionStatus: actionStatus,
 	}})
 
-	return localtools.Answer{Allow: allow}, nil
+	answer := localtools.Answer{Allow: allow}
+	if !allow && partial {
+		answer.Feedback = partialDenied
+	}
+	return answer, nil
 }
+
+// partialDenied tells the model why a request that was too long to show was denied.
+const partialDenied = "The request was too long to show in full, so it could only be declined. " +
+	"Split it into smaller requests, so that the user can see all of each one."
 
 const (
 	// approvalMaxBytes bounds the change or the tool input that an approval shows.

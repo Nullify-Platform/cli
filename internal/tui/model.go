@@ -90,6 +90,9 @@ type model struct {
 	askQueue    []askMsg
 	serverQueue []chat.PendingActionFrame
 	serverPanel *choicePanel
+	// deferred are the approvals that the user left for later while an agent's turn waits for them. /approvals opens
+	// them again.
+	deferred []chat.PendingActionFrame
 
 	overlay         overlay
 	home            homeState
@@ -571,7 +574,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.spinner++
-		next, cmd := m.reduce(transcript.Tick{At: m.now(), LocalBusy: m.hasRunningCalls() || m.waitsForApproval()})
+		next, cmd := m.reduce(transcript.Tick{At: m.now(), LocalBusy: m.hasRunningCalls() || m.agentBusy()})
 		return next, tea.Batch(cmd, tea.Tick(spinnerInterval, func(time.Time) tea.Msg { return tickMsg{} }))
 	case printLineMsg:
 		return m, m.println(msg.text)
@@ -813,7 +816,9 @@ func (m model) apply(effect transcript.Effect) (model, tea.Cmd) {
 		m.openNextServerPanel()
 		return m, nil
 	case transcript.Settled:
-		m.serverQueue = slices.DeleteFunc(m.serverQueue, func(a chat.PendingActionFrame) bool { return a.ActionID == e.ActionID })
+		settled := func(a chat.PendingActionFrame) bool { return a.ActionID == e.ActionID }
+		m.serverQueue = slices.DeleteFunc(m.serverQueue, settled)
+		m.deferred = slices.DeleteFunc(m.deferred, settled)
 		if m.serverPanel != nil && m.serverPanel.action.ActionID == e.ActionID {
 			m.serverPanel = nil
 			m.openNextServerPanel()
@@ -1355,9 +1360,14 @@ func newState(session ChatSession) transcript.State {
 	return transcript.State{ActionNames: map[string]string{}, Agent: isAgent(session), EndsTurns: endsTurns}
 }
 
-// waitsForApproval reports whether an agent's turn waits for an approval that the chat shows or holds.
-func (m model) waitsForApproval() bool {
-	return m.state.Agent && (m.serverPanel != nil || len(m.serverQueue) > 0)
+// agentBusy reports whether an agent's turn runs a tool, which can be quiet for longer than chat.StallLimit, or waits
+// for an approval that the chat shows or holds.
+func (m model) agentBusy() bool {
+	if !m.state.Agent {
+		return false
+	}
+	runsTool := m.state.Turn != nil && len(m.state.Turn.Tools) > 0
+	return runsTool || m.serverPanel != nil || len(m.serverQueue) > 0 || len(m.deferred) > 0
 }
 
 // HookContextBlock returns the text that a prompt gets for the context that a UserPromptSubmit hook added.

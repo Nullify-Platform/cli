@@ -373,6 +373,9 @@ func (m model) serverPanelKey(key string, quiet bool) (tea.Model, tea.Cmd) {
 			return actionDoneMsg{label: "Could not deny", err: session.Deny(ctx, actionID)}
 		}
 	default:
+		if m.state.Agent {
+			m.deferred = append(m.deferred, *p.action)
+		}
 		m.setHint(decideLaterHint)
 		return m, nil
 	}
