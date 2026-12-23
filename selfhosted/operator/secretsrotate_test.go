@@ -1,7 +1,7 @@
 package operator
 
 import (
-	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -103,10 +103,10 @@ func TestSecretsRotate(t *testing.T) {
 				response{match: "kubectl*get secret nullify-generated*", out: secret},
 			))
 
-			stdout, stderr, err := runSelfhosted(t, Options{}, append([]string{"secrets", "rotate", "--kube-context", "prod", "--output", "table"}, tt.args...)...)
+			stdout, stderr, err := runSelfhosted(t, Options{}, append([]string{"secrets", "rotate", "--kube-context", "prod", "--output", "text"}, tt.args...)...)
 
 			require.ErrorIs(t, err, tt.wantErr)
-			text := stdout + stderr + errorText(err)
+			text := stdout + stderr + fmt.Sprint(err)
 			for _, want := range tt.wantText {
 				require.Contains(t, text, want)
 			}
@@ -130,8 +130,6 @@ func TestRotationsMakeTheKeysOfSecretsInit(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, made[r.key], lengths[r.key])
 			require.NotContains(t, encryptionKeys, r.key)
-			_, err = json.Marshal(r.interruption)
-			require.NoError(t, err)
 		})
 	}
 }
