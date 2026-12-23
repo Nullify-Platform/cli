@@ -102,9 +102,9 @@ The Signing table in each release's notes gives the state of every file. When it
 
 A file that the table marks unsigned can cause a warning at the first start. That depends on how you download it:
 
-- **Install script:** no warning. `curl` does not mark the file as a download from the internet, and the script checks its SHA-256. Use it on a Mac when you can.
-- **macOS, file from a browser:** macOS blocks it. [Verify the download](#verify-a-download), then install the pkg with the `sudo installer` command below. For the archive, use the install script instead.
-- **Windows, file from a browser:** SmartScreen can show "Windows protected your PC". Verify the download, then run `Unblock-File <file>` in PowerShell before you unpack the zip or start the MSI.
+- **Install script on macOS or Linux:** no warning. `curl` does not mark the file as a download from the internet, and the script checks its SHA-256. Use it on a Mac when you can.
+- **macOS, file from a browser:** macOS blocks it. Check the checksum and its Sigstore signature ([Verify a download](#verify-a-download)), then install the pkg with the `sudo installer` command below. For the archive, use the install script instead.
+- **Windows, file from a browser:** SmartScreen can show "Windows protected your PC". Check the checksum and its Sigstore signature, then run `Unblock-File <file>` in PowerShell before you unpack the zip or start the MSI. On Windows 11, Smart App Control can block an unsigned file, also one from the install script; `Unblock-File` does not change that.
 - **MDM:** a tool or a policy that accepts only signed packages refuses it. Test it on one device first.
 
 Install silently:
@@ -145,7 +145,7 @@ sha256sum --ignore-missing -c checksums.txt
 gh attestation verify nullify_linux_amd64.deb --repo Nullify-Platform/cli
 ```
 
-Check the platform signatures:
+Check the platform signatures, only for a file that the Signing table marks as signed (they say nothing useful about an unsigned file):
 
 ```sh
 # macOS
