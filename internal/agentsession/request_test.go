@@ -70,7 +70,7 @@ func TestAnswer(t *testing.T) {
 		want     models.ActionitemanswerAnswer
 		wantErr  error
 	}{
-		{name: "approve allows once", request: call, decision: Decision{Approve: true}, want: models.ActionitemanswerAnswer{OptionID: optional("a")}},
+		{name: "approve allows once", request: call, decision: Decision{Approve: true, Reason: "fine"}, want: models.ActionitemanswerAnswer{OptionID: optional("a"), Reason: optional("fine")}},
 		{name: "deny rejects once", request: call, decision: Decision{Deny: true, Reason: "no"}, want: models.ActionitemanswerAnswer{OptionID: optional("c"), Reason: optional("no")}},
 		{name: "a named option", request: call, decision: Decision{Options: []string{"b"}}, want: models.ActionitemanswerAnswer{OptionID: optional("b")}},
 		{name: "an option that is not offered", request: call, decision: Decision{Options: []string{"z"}}, wantErr: ErrDecision},
@@ -79,7 +79,7 @@ func TestAnswer(t *testing.T) {
 		{name: "approve does not guess from a label", request: unknown, decision: Decision{Approve: true}, wantErr: ErrDecision},
 		{name: "text for a choice", request: call, decision: Decision{Text: "hi"}, wantErr: ErrDecision},
 		{name: "other text", request: other, decision: Decision{Text: "hi"}, want: models.ActionitemanswerAnswer{Other: optional("hi")}},
-		{name: "text", request: text, decision: Decision{Text: "hi"}, want: models.ActionitemanswerAnswer{Text: optional("hi")}},
+		{name: "text", request: text, decision: Decision{Text: "hi", Reason: "why"}, want: models.ActionitemanswerAnswer{Text: optional("hi"), Reason: optional("why")}},
 		{name: "approve for text", request: text, decision: Decision{Approve: true}, wantErr: ErrDecision},
 		{name: "approve of a request that can be cut", request: cut, decision: Decision{Approve: true}, wantErr: ErrPartialRequest},
 		{name: "always allow of a request that can be cut", request: cut, decision: Decision{Options: []string{"b"}}, wantErr: ErrPartialRequest},
@@ -91,12 +91,7 @@ func TestAnswer(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := Answer(tt.request, tt.decision)
 			require.ErrorIs(t, err, tt.wantErr)
-			got.Reason = optional(tt.decision.Reason)
-			tt.want.Reason = optional(tt.decision.Reason)
-			require.Equal(t, tt.want.OptionID, got.OptionID)
-			require.Equal(t, tt.want.OptionIds, got.OptionIds)
-			require.Equal(t, tt.want.Text, got.Text)
-			require.Equal(t, tt.want.Other, got.Other)
+			require.Equal(t, tt.want, got)
 		})
 	}
 }

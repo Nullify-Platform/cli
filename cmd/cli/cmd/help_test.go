@@ -111,9 +111,7 @@ func TestCompletePriorityStatusAndOrg(t *testing.T) {
 	rootCmd.SetOut(&agentStart)
 	rootCmd.SetArgs([]string{"__complete", "agent", "start", "--mode", ""})
 	require.NoError(t, rootCmd.Execute())
-	require.Contains(t, agentStart.String(), "coding")
-	require.Contains(t, agentStart.String(), "security")
-	require.NotContains(t, agentStart.String(), "\ndev\n")
+	require.Equal(t, "coding\nsecurity\n:4\n", agentStart.String())
 }
 
 func TestGeneratedAPIHelpFillsEmptyFilterUsage(t *testing.T) {

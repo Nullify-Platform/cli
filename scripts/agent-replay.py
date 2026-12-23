@@ -39,7 +39,7 @@ class AgentFixture(Fixture):
         self.inputs = b""
         self.events = [
             self.update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "I found the cause: the retry reuses a closed response body.\x1b]0;evil\x07"}}),
-            self.update({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "login/retry.go", "status": "completed", "rawOutput": "1 file changed, 6 insertions(+), 2 deletions(-)", "_meta": {"nullify": {"toolName": "Edit"}}}),
+            self.update({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "login/retry.go", "status": "completed", "rawOutput": "1 file changed, 6 insertions(+), 2 deletions(-)", "_meta": {"nullify": {"tool_name": "Edit"}}}),
         ]
 
     def update(self, data, kind="session.update"):

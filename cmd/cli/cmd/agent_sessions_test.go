@@ -115,7 +115,7 @@ func TestAgentSessionCommands(t *testing.T) {
 
 		{name: "stop needs yes in a script", args: []string{"stop", "s1"}, wantExit: ExitUsageError, wantErr: "--yes"},
 		{name: "delete needs yes in a script", args: []string{"delete", "s1"}, wantExit: ExitUsageError, wantErr: "--yes"},
-		{name: "delete", args: []string{"delete", "s1", "--yes"}, routes: map[string]string{"DELETE " + one: `{}`}},
+		{name: "delete", args: []string{"delete", "s1", "--yes"}, routes: map[string]string{"DELETE " + one: `{}`}, wantBody: map[string]string{"DELETE " + one: ""}},
 		{name: "attach needs a terminal", args: []string{"attach", "s1"}, wantExit: ExitUsageError, wantErr: "needs a terminal"},
 		{name: "diff", args: []string{"diff", "s1"}, routes: map[string]string{"GET " + one + "/diff": `{"patch":"+a\u001b[2K"}`}, wantOut: []string{"+a\x1b[2K\n"}},
 		{name: "diff as a table is the patch", args: []string{"diff", "s1", "-o", "table"}, routes: map[string]string{"GET " + one + "/diff": `{"patch":"+a"}`}, wantOut: []string{"+a\n"}},
@@ -151,6 +151,7 @@ func TestAgentSessionCommands(t *testing.T) {
 				require.Contains(t, note.String(), text)
 			}
 			for route, text := range tt.wantBody {
+				require.Contains(t, srv.bodies, route)
 				require.Contains(t, srv.bodies[route], text)
 			}
 		})
