@@ -4918,8 +4918,7 @@ type ModelsContainerImageMetadata struct {
 	Variant *string `json:"variant,omitempty"`
 }
 
-type ModelsDataMap struct {
-}
+type ModelsDataMap = map[string]string
 
 type ModelsDependencyAssessment string
 
@@ -6480,8 +6479,7 @@ type ModelsUnifiedFindingPreview struct {
 	Workflow *string `json:"workflow,omitempty"`
 }
 
-type ModelsUnifiedFindingsMetricsQuery struct {
-}
+type ModelsUnifiedFindingsMetricsQuery = map[string]ModelsUnifiedFindingsQuery
 
 type ModelsUnifiedFindingsQuery struct {
 	AccountID []string `json:"accountId,omitempty"`

@@ -4,6 +4,7 @@
 
 ### Breaking
 
+- `nullify api` commands that take a JSON body (`--data`, `--data-file` or stdin) refuse a field that this version of the CLI does not know, at any level of the body, and send nothing. Before, they dropped the field without a message, and the API could then store its default for that setting. A body copied from a response can hold fields that the request does not accept: remove them.
 - `nullify api scpm create-containers-analyze` and `nullify api scpm create-dependencies-analyze` are removed. Their routes now admit only Nullify staff, so a customer call gets 403. To read the vulnerability and malware verdict of dependencies, use `nullify api scpm create-batch`.
 - `nullify deps analyze` reads verdicts from the dependency index (`POST /scpm/dependencies/query/batch`, up to 1000 dependencies a request) instead of starting an analysis job for each dependency through `POST /scpm/dependencies/analyze`, which the API now reserves for Nullify staff and refuses for customer logins and API tokens. A version the index has not analysed has no verdict and fails the gate (exit 1) as before; `--wait` waits only for versions the index is still analysing. A benign version with a known vulnerability now counts as `vulnerable`. `--idempotency-seed` and `NULLIFY_IDEMPOTENCY_SEED` are ignored, and `--format json` results no longer carry `jobId` or `cacheHit`.
 
@@ -71,6 +72,7 @@
 
 ### Fixed
 
+- `nullify api admin create-raw` sends the metric queries in its body. Before, it dropped them and sent an empty `query`. Commands that read pentest findings and reports now also print the request headers, response headers, query parameters and scan coverage that the API returns, instead of an empty object.
 - The scheduled API spec sync works again: `make generate-api` no longer merges a separate copy of the Git firewall routes, which the published spec already contains.
 - `nullify hosts add` no longer overwrites the saved login in `~/.nullify/hosts.json`. Remote machines now have their own file, `~/.nullify/remote-hosts.json`. Add your remote machines again after you upgrade. If `nullify hosts add` already broke your sign-in, also remove `~/.nullify/hosts.json` and run `nullify auth login`.
 - The connection of a Nullify agent host no longer drops when a viewer closes a terminal, browser or port view, or a new view replaces it, while a frame of that view is being sent. Before, the host reconnected after a short wait, and every other open view of its sessions stopped.

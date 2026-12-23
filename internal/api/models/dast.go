@@ -3640,14 +3640,11 @@ type ModelsPentestFindingProofExchange struct {
 	Truncated *bool `json:"truncated,omitempty"`
 }
 
-type ModelsPentestFindingRESTQueryParameters struct {
-}
+type ModelsPentestFindingRESTQueryParameters = map[string]string
 
-type ModelsPentestFindingRESTRequestHeader struct {
-}
+type ModelsPentestFindingRESTRequestHeader = map[string]string
 
-type ModelsPentestFindingRESTResponseHeader struct {
-}
+type ModelsPentestFindingRESTResponseHeader = map[string]string
 
 type ModelsPentestFindingRetest struct {
 	LastVerdict *ModelsPentestFindingRetestLastVerdict `json:"lastVerdict,omitempty"`
@@ -3670,8 +3667,7 @@ const (
 	ModelsPentestFindingRetestVerdictCouldNotDetermine ModelsPentestFindingRetestVerdict = "could_not_determine"
 )
 
-type ModelsPentestFindingScanCoverage struct {
-}
+type ModelsPentestFindingScanCoverage = map[string]string
 
 type ModelsPentestFindingScanInfo struct {
 	AppID string `json:"appId"`
