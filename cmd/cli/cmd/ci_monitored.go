@@ -143,7 +143,11 @@ func (s repositoryScope) find(ctx context.Context, c *api.Client) (repositorySco
 	case len(found) == 0:
 		return repositoryScope{}, none, unmonitoredError(ctx, c, s)
 	case len(found) > 1:
-		return repositoryScope{}, none, usageError("%s (from %s) is %w: give --repository-id <owner>/<name>, or the repository's ID at the git provider", s.lookup, s.source, errRepositoryAmbiguous)
+		var ids []string
+		for _, repo := range found {
+			ids = append(ids, fmt.Sprintf("%s (%s/%s)", repo.RepositoryID, repo.Owner, repo.Repository))
+		}
+		return repositoryScope{}, none, usageError("%s (from %s) is %w: give one of these with --repository-id: %s", s.lookup, s.source, errRepositoryAmbiguous, strings.Join(ids, ", "))
 	case s.lookup == "":
 		return s, found[0], nil
 	}

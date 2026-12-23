@@ -22,10 +22,14 @@ func repositoryList(rows string) func(*http.Request) (int, string) {
 	return answer(http.StatusOK, `{"repositories":[`+rows+`]}`)
 }
 
-// cleanTenant answers the caller's access with access and every findings list with an empty page.
+// cleanTenant answers the caller's access with access, the repository listing with one repository, and every
+// findings list with an empty page.
 func cleanTenant(status int, access string) func(*http.Request) (int, string) {
-	bodies := map[string]string{"/admin/access/me": access}
-	statuses := map[string]int{"/admin/access/me": status}
+	bodies := map[string]string{
+		"/admin/access/me":      access,
+		"/context/repositories": `{"repositories":[],"repositoryIds":{"01HK153X00YBBXKH0A9551AJWF":"42"}}`,
+	}
+	statuses := map[string]int{"/admin/access/me": status, "/context/repositories": http.StatusOK}
 	return func(r *http.Request) (int, string) {
 		if body, ok := bodies[r.URL.Path]; ok {
 			return statuses[r.URL.Path], body
@@ -70,7 +74,7 @@ func TestCICommandsRefuseARepositoryWithoutResults(t *testing.T) {
 		{name: "a numeric flag, unknown", flags: map[string]string{"repository-id": "42"}, repositories: repositoryList(""), api: unlimited, exit: ExitUsageError, wantErr: errRepositoryNotMonitored, text: "42 (from --repository-id)"},
 		{name: "a uuid flag, unknown", flags: map[string]string{"repository-id": testRepositoryUUID}, repositories: repositoryList(""), api: unlimited, exit: ExitUsageError, wantErr: errRepositoryNotMonitored},
 		{name: "a name, unknown", flags: byName, repositories: repositoryList(""), api: unlimited, exit: ExitUsageError, wantErr: errRepositoryNotMonitored, text: "acme/app (from --repository-id)"},
-		{name: "a nullify id, unknown", flags: map[string]string{"repository-id": "01HK153X00YBBXKH0A9551AJWF"}, repositories: repositoryList(""), api: unlimited, exit: ExitUsageError, wantErr: errRepositoryNotMonitored},
+		{name: "a nullify id, unknown", flags: map[string]string{"repository-id": "01HK153X00ZZZZZZZZZZZZZZZZ"}, repositories: repositoryList(""), api: unlimited, exit: ExitUsageError, wantErr: errRepositoryNotMonitored},
 		{name: "a server that ignores the filter returns other repositories", env: github, repositories: repositoryList(repo("7", scanned)), api: unlimited, exit: ExitUsageError, wantErr: errRepositoryNotMonitored},
 		{name: "known but not scanned", env: github, repositories: repositoryList(repo("42", notScanned)), api: unlimited, exit: ExitUsageError, wantErr: errRepositoryNotScanned, text: "acme/app"},
 		{name: "not enrolled on a server without the scan scope", env: github, repositories: repositoryList(repo("42", `"isEnrolled":false`)), api: unlimited, exit: ExitUsageError, wantErr: errRepositoryNotScanned},
@@ -87,11 +91,12 @@ func TestCICommandsRefuseARepositoryWithoutResults(t *testing.T) {
 		{name: "bitbucket pipelines, stored with braces", env: bitbucket, repositories: repositoryList(repo("{"+testRepositoryUUID+"}", scanned)), api: unlimited},
 		{name: "azure pipelines, monitored without findings", env: azure, repositories: repositoryList(repo(testRepositoryUUID, scanned)), api: unlimited},
 		{name: "a name, monitored without findings", flags: byName, repositories: repositoryList(repo("42", scanned)), api: unlimited},
+		{name: "a nullify id, monitored without findings", flags: map[string]string{"repository-id": "01HK153X00YBBXKH0A9551AJWF"}, repositories: repositoryList(repo("42", scanned)), api: unlimited, warning: "Scope: repository 42 (from --repository-id 01HK153X00YBBXKH0A9551AJWF)"},
 		{name: "scanned without a selection", env: github, repositories: repositoryList(repo("42", everyRepo)), api: unlimited},
 		{name: "scanned without a selection, by name", flags: byName, repositories: repositoryList(repo("42", everyRepo)), api: unlimited},
 		{name: "scanned only for secrets, by name", flags: byName, repositories: repositoryList(repo("42", secretsOnly)), api: unlimited, warning: "does not scan acme/app for sast"},
 		{name: "two repositories with the name, one scanned", flags: map[string]string{"repository-id": "app"}, repositories: repositoryList(repo("7", notScanned) + "," + repo("42", scanned)), api: unlimited},
-		{name: "two repositories with the name, both scanned", flags: map[string]string{"repository-id": "app"}, repositories: repositoryList(repo("7", scanned) + "," + repo("42", scanned)), api: unlimited, exit: ExitUsageError, wantErr: errRepositoryAmbiguous},
+		{name: "two repositories with the name, both scanned", flags: map[string]string{"repository-id": "app"}, repositories: repositoryList(repo("7", scanned) + "," + repo("42", scanned)), api: unlimited, exit: ExitUsageError, wantErr: errRepositoryAmbiguous, text: "--repository-id: 7 (acme/app), 42 (acme/app)"},
 		{name: "a stored ID that no list route takes", flags: byName, repositories: repositoryList(repo("acme/app", scanned)), api: unlimited, exit: ExitUsageError, wantErr: errInvalidRepositoryID},
 		{name: "a team token that sees the repository", env: github, repositories: repositoryList(repo("42", scanned)), api: limited, warning: "findings of acme/app that belong to other teams are not counted. Use a token with full access"},
 		{name: "the token's access cannot be read", env: github, repositories: repositoryList(repo("42", scanned)), api: cleanTenant(http.StatusForbidden, `{}`), warning: "could not read whether the token is limited to teams"},
