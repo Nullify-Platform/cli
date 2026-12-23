@@ -63,9 +63,43 @@ func TestBackupNamesTheRuntimeServerThatItLeavesOut(t *testing.T) {
 			require.ErrorIs(t, err, ErrInvalidOption)
 			if tt.want {
 				require.Contains(t, stderr.String(), "the backup does not hold the runtime database on runtime.test (postgresql.external.hosts.runtime)")
+				require.Contains(t, stderr.String(), "key rings of a key rotation")
 				return
 			}
 			require.NotContains(t, stderr.String(), "runtime database")
+		})
+	}
+}
+
+func TestBackupVerifyNamesTheRuntimeServerThatTheBackupLeavesOut(t *testing.T) {
+	const left = "WARN  runtime database: the backup does not hold the runtime database on runtime.test (postgresql.external.hosts.runtime)"
+	tests := []struct {
+		name    string
+		values  string
+		wantErr error
+		want    []string
+		notWant string
+	}{
+		{name: "a separate runtime server", values: "postgresql: {mode: external, external: {host: app.test, hosts: {runtime: runtime.test}}}\n",
+			want: []string{left, "key rings of a key rotation", "provider snapshot or a pg_dump"}, notWant: "FAIL"},
+		{name: "the runtime tables on the app server", values: "postgresql: {mode: external, external: {host: app.test, hosts: {runtime: app.test}}}\n", notWant: "runtime database"},
+		{name: "a PostgreSQL in the cluster", values: "{}\n", notWant: "runtime database"},
+		{name: "values that are not YAML", values: "postgresql: {\n", wantErr: ErrChecksFailed, want: []string{"FAIL  runtime database: decode the values of the backup"}, notWant: "PASS  runtime database"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := rollbackBackup(t)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "values.yaml"), []byte(tt.values), 0o600))
+			require.NoError(t, writeChecksums(dir))
+			fakeTools(t, nil)
+
+			out, _, err := runSelfhosted(t, Options{}, "backup", "verify", dir, "--offline")
+
+			require.ErrorIs(t, err, tt.wantErr)
+			for _, text := range tt.want {
+				require.Contains(t, out, text)
+			}
+			require.NotContains(t, out, tt.notWant)
 		})
 	}
 }
@@ -810,7 +844,7 @@ func TestQuiescedBackupDumpsWhileTheWorkloadsAreStopped(t *testing.T) {
 		response{match: "kubectl*get deployments*", out: running, next: stopped},
 		response{match: "kubectl*get deployment/nullify-api*", out: `{"metadata":{"generation":1},"spec":{"replicas":2},"status":{"observedGeneration":1,"replicas":2,"updatedReplicas":2,"readyReplicas":2,"availableReplicas":2}}`},
 		response{match: "kubectl*get configmap nullify-operator*", out: facts},
-		response{match: "helm*get values*", out: `{"advanced":{"postgresql":{"databases":{"app":"nullify"}}}}`},
+		response{match: "helm*get values*", out: `{"postgresql":{"mode":"external","external":{"host":"app.test","hosts":{"runtime":"runtime.test"}}},"advanced":{"postgresql":{"databases":{"app":"nullify"}}}}`},
 		response{match: "kubectl*get deployment nullify-api*", out: apiTemplate},
 		response{match: "kubectl*exec * pg-tool dump *", out: "dump"},
 	))
@@ -822,6 +856,7 @@ func TestQuiescedBackupDumpsWhileTheWorkloadsAreStopped(t *testing.T) {
 	err := quiescedBackup(t.Context(), k, o)
 
 	require.ErrorIs(t, err, nil, "%s", k.stderr.(*bytes.Buffer).String())
+	require.Contains(t, k.stdout.(*bytes.Buffer).String(), "2 databases, without the runtime database on runtime.test\n")
 	phases := slices.DeleteFunc(loggedCalls(t, calls), func(call string) bool {
 		return !strings.Contains(call, "patch deployment/nullify-api") && !strings.Contains(call, "pg-tool dump")
 	})

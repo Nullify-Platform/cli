@@ -449,10 +449,14 @@ puts the Secrets back.
 
 The backup leaves out a separate runtime server
 (`postgresql.external.hosts.runtime`), so a restore does not replay its
-queues, locks and sessions. `backup` and the `rollback` plan say so. After a
-rollback that server keeps the schema of the newest migrations, which the
-earlier release must read. To take it back too, restore a provider snapshot of
-it.
+queues, locks and sessions. That server also has the key rings of a key
+rotation (`advanced.keys.rings`): without them, nobody can read the
+credentials that they encrypt. Directly after each backup, take a provider
+snapshot or a `pg_dump` of that database, and keep it together with the backup.
+`backup`, `backup verify` and the `restore` and `rollback` plans name the
+server. After a rollback that server keeps the schema of the newest migrations,
+which the earlier release must read. If the server is lost, or to take it back
+too, restore the snapshot or the dump.
 
 The global `--license` and `--dist-url` select the release source of
 `upgrade --to` and `migrate --to`. Without `--license`, the licence Secret of

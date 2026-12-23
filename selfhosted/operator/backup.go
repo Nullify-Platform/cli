@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 type backupOptions struct {
@@ -84,8 +86,10 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 			return err
 		}
 	}
+	leftOut := ""
 	if server := values.runtimeServer(); server != "" && !o.skipDatabases {
-		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s\n", runtimeServerNote(server))
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s. %s\n", runtimeServerNote(server), runtimeCopyAdvice)
+		leftOut = ", without the runtime database on " + server
 	}
 	if o.inCluster {
 		return backupInCluster(ctx, k, values, o.timeout)
@@ -167,8 +171,8 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 		return err
 	}
 
-	_, _ = fmt.Fprintf(k.stdout, "backup of release %s revision %d written to %s: key Secrets encrypted to %s, %d databases\n",
-		k.release, manifest.Revision, o.output, o.recipient, len(manifest.Databases))
+	_, _ = fmt.Fprintf(k.stdout, "backup of release %s revision %d written to %s: key Secrets encrypted to %s, %d databases%s\n",
+		k.release, manifest.Revision, o.output, o.recipient, len(manifest.Databases), leftOut)
 	_, _ = fmt.Fprintln(k.stdout, "The database dumps are not encrypted: store the directory encrypted. Back up the buckets in "+
 		"buckets.json with the object store's own tooling, and keep the Secrets you supplied (AI key, SCM, OIDC) yourself.")
 	return nil
@@ -321,11 +325,35 @@ func checkDatabaseLayout(values *chartValues) error {
 
 // runtimeServerNote tells what a backup, restore or rollback does not do for
 // the database of the runtime tables on server. The dumps leave it out, so a
-// restore does not replay its queues, locks and sessions.
+// restore does not replay its queues, locks and sessions, and a rollback keeps
+// the newest key rings.
 func runtimeServerNote(server string) string {
 	return fmt.Sprintf("the backup does not hold the runtime database on %s (postgresql.external.hosts.runtime). "+
-		"A restore or rollback keeps its queues, locks and sessions and the schema of the newest migrations, which the earlier release must read. "+
-		"To take that server back too, restore a provider snapshot of it", server)
+		"That database has the key rings of a key rotation (advanced.keys.rings): without them, nobody can read the credentials that they encrypt. "+
+		"A restore or rollback keeps its key rings, queues, locks and sessions and the schema of the newest migrations, which the earlier release must read. "+
+		"If that server is lost, or to take it back too, restore a provider snapshot or a dump of it", server)
+}
+
+// runtimeCopyAdvice tells how to save what runtimeServerNote names.
+const runtimeCopyAdvice = "Directly after each backup, take a provider snapshot or a pg_dump of that database, and keep it together with the backup"
+
+// savedRuntimeServer returns the separate server of the runtime tables that
+// the saved values of the backup in dir name, or "".
+func savedRuntimeServer(dir string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "values.yaml"))
+	if err != nil {
+		return "", fmt.Errorf("read the values of the backup: %w", err)
+	}
+	var raw map[string]any
+	if err := yaml.Unmarshal(data, &raw); err != nil {
+		return "", fmt.Errorf("decode the values of the backup: %w", err)
+	}
+
+	values, err := decodeValues(raw)
+	if err != nil {
+		return "", err
+	}
+	return values.runtimeServer(), nil
 }
 
 func databaseArgs(values *chartValues, database string) []string {
@@ -780,6 +808,12 @@ func verifyBackupReport(ctx context.Context, k *kube, dir, secretsKey string, ou
 		r.fail("checksums", err.Error())
 	default:
 		r.pass("checksums", "every file matches "+checksumsFile)
+	}
+	switch server, err := savedRuntimeServer(dir); {
+	case err != nil:
+		r.fail("runtime database", err.Error())
+	case server != "":
+		r.warn("runtime database", runtimeServerNote(server)+". "+runtimeCopyAdvice)
 	}
 	switch secrets, key, err := openSecrets(ctx, dir, secretsKey); {
 	case errors.Is(err, errNoSavedKey):
