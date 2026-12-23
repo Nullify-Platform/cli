@@ -471,9 +471,9 @@ func waitRollouts(ctx context.Context, k *kube, workloads []waitTarget, timeout 
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for %s to be ready (%d of %d, up to %s)\n", w.ref, i+1, len(workloads), wait)
 		if _, err := in.kubectlIn(watched, "rollout", "status", w.ref, "--timeout="+wait); err != nil {
 			if cause := context.Cause(watched); errors.Is(cause, ErrPodBlocked) {
-				return fmt.Errorf("start %s of namespace %s: %w", w.ref, in.namespace, cause)
+				return withFailedPods(ctx, k, workloads, fmt.Errorf("start %s of namespace %s: %w", w.ref, in.namespace, cause))
 			}
-			return fmt.Errorf("start %s of namespace %s: %w", w.ref, in.namespace, err)
+			return withFailedPods(ctx, k, []waitTarget{w}, fmt.Errorf("start %s of namespace %s: %w", w.ref, in.namespace, err))
 		}
 	}
 	return nil

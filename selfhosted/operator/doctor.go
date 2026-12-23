@@ -1356,12 +1356,15 @@ func providerEndpoint(provider aiProvider, catalog *Catalog) string {
 			return "https://bedrock-runtime." + provider.Region + ".amazonaws.com"
 		}
 	case "vertex", "vertex-gemini":
-		if provider.Region == "global" {
+		switch provider.Region {
+		case "":
+			return ""
+		case "global":
 			return "https://aiplatform.googleapis.com"
+		case "eu", "us":
+			return "https://aiplatform." + provider.Region + ".rep.googleapis.com"
 		}
-		if provider.Region != "" {
-			return "https://" + provider.Region + "-aiplatform.googleapis.com"
-		}
+		return "https://" + provider.Region + "-aiplatform.googleapis.com"
 	}
 	return ""
 }

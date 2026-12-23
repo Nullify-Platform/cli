@@ -211,10 +211,12 @@ func TestAFailedConfigSetGivesTheAIKeysTheirEarlierValue(t *testing.T) {
 		args      []string
 		responses []response
 		wantOrder []string
+		wantText  string
 	}{
 		{name: "a new key that the Deployments refuse", args: []string{"--fireworks-api-key", "env:TEST_FIREWORKS_KEY"},
 			responses: []response{{match: "kubectl*rollout status*", exit: 1, stderr: "timed out"}},
-			wantOrder: []string{"patch secret nullify-ai", "rollout restart", "rollout status", "patch secret nullify-ai", "rollout restart", "rollout status"}},
+			wantOrder: []string{"patch secret nullify-ai", "rollout restart", "rollout status", "patch secret nullify-ai", "rollout restart", "rollout status"},
+			wantText:  "Pod nullify-api-6c9f-x: api: CrashLoopBackOff"},
 		{name: "new values whose upgrade fails", args: []string{"domain=b.example", "--fireworks-api-key", "env:TEST_FIREWORKS_KEY"},
 			responses: []response{
 				{match: "helm*upgrade nullify *--timeout*", exit: 1, stderr: "timed out"},
@@ -238,7 +240,7 @@ func TestAFailedConfigSetGivesTheAIKeysTheirEarlierValue(t *testing.T) {
 				response{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)},
 				response{match: "kubectl*get secret nullify-ai*", out: `{"metadata":{"name":"nullify-ai"},"data":{"fireworks-api-key":"b2xk"}}`},
 				response{match: "kubectl*get deployment --selector*", out: deployment},
-				response{match: "kubectl*get pods*", out: `{"items":[]}`},
+				response{match: "kubectl*get pods*", out: podsJSON(`{"metadata":{"name":"nullify-api-6c9f-x"},"status":{"containerStatuses":[{"name":"api","state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}`)},
 				response{match: "kubectl*get jobs*", out: `{"items":[]}`},
 			))
 			root, out := commandRoot(t, append([]string{"--kube-context", "prod", "config", "set", "--chart", "/chart", "--apply", "--yes"}, tt.args...)...)
@@ -247,6 +249,7 @@ func TestAFailedConfigSetGivesTheAIKeysTheirEarlierValue(t *testing.T) {
 
 			require.ErrorIs(t, err, ErrCommand)
 			require.ErrorContains(t, err, "Secret nullify-ai has its earlier keys again")
+			require.ErrorContains(t, err, tt.wantText)
 			got := regexp.MustCompile(`patch secret nullify-ai|rollout restart|rollout status|rollback nullify 3`).FindAllString(strings.Join(loggedCalls(t, calls), "\n"), -1)
 			require.Equal(t, tt.wantOrder, got)
 			require.NotContains(t, out.String()+err.Error(), "fw-new-key")
