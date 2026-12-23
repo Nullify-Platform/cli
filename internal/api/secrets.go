@@ -23,6 +23,7 @@ var _ = models.RequestScope{}
 
 // ListSecretsCredentialsFindingsInput is the input for ListSecretsCredentialsFindings — Get Secrets Credential Findings.
 type ListSecretsCredentialsFindingsInput struct {
+	Author []string `url:"author,omitempty" json:"-"`
 	Branch *string `url:"branch,omitempty" json:"-"`
 	FileOwnerName []string `url:"fileOwnerName,omitempty" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
@@ -61,6 +62,9 @@ func (c *Client) ListSecretsCredentialsFindings(ctx context.Context, in ListSecr
 	}
 	for _, v := range in.FileOwnerName {
 		query.Add("fileOwnerName", string(v))
+	}
+	for _, v := range in.Author {
+		query.Add("author", string(v))
 	}
 	if in.IsResolved != nil {
 		query.Set("isResolved", strconv.FormatBool(*in.IsResolved))
@@ -198,6 +202,7 @@ func (c *Client) CreateSecretsCredentialsFindingsAllowlistBatch(ctx context.Cont
 
 // ListSecretsCredentialsFindingsDetailedInput is the input for ListSecretsCredentialsFindingsDetailed — Get Secrets Credential Findings Detailed.
 type ListSecretsCredentialsFindingsDetailedInput struct {
+	Author []string `url:"author,omitempty" json:"-"`
 	Branch *string `url:"branch,omitempty" json:"-"`
 	FileOwnerName []string `url:"fileOwnerName,omitempty" json:"-"`
 	FilePath []string `url:"filePath,omitempty" json:"-"`
@@ -237,6 +242,9 @@ func (c *Client) ListSecretsCredentialsFindingsDetailed(ctx context.Context, in 
 	}
 	for _, v := range in.FileOwnerName {
 		query.Add("fileOwnerName", string(v))
+	}
+	for _, v := range in.Author {
+		query.Add("author", string(v))
 	}
 	if in.IsResolved != nil {
 		query.Set("isResolved", strconv.FormatBool(*in.IsResolved))
@@ -821,6 +829,7 @@ func (c *Client) ListSecretsEvents(ctx context.Context, in ListSecretsEventsInpu
 
 // ListSecretsFindingsInput is the input for ListSecretsFindings — Get Secrets Credential Findings.
 type ListSecretsFindingsInput struct {
+	Author []string `url:"author,omitempty" json:"-"`
 	Branch *string `url:"branch,omitempty" json:"-"`
 	FileOwnerName []string `url:"fileOwnerName,omitempty" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
@@ -859,6 +868,9 @@ func (c *Client) ListSecretsFindings(ctx context.Context, in ListSecretsFindings
 	}
 	for _, v := range in.FileOwnerName {
 		query.Add("fileOwnerName", string(v))
+	}
+	for _, v := range in.Author {
+		query.Add("author", string(v))
 	}
 	if in.IsResolved != nil {
 		query.Set("isResolved", strconv.FormatBool(*in.IsResolved))
@@ -945,6 +957,7 @@ func (c *Client) CreateSecretsFindingsAllowlistBatch(ctx context.Context, in Cre
 
 // ListSecretsFindingsDetailedInput is the input for ListSecretsFindingsDetailed — Get Secrets Credential Findings Detailed - [DEPRECATED - TO BE REMOVED BY 2025].
 type ListSecretsFindingsDetailedInput struct {
+	Author []string `url:"author,omitempty" json:"-"`
 	Branch *string `url:"branch,omitempty" json:"-"`
 	FileOwnerName []string `url:"fileOwnerName,omitempty" json:"-"`
 	FilePath []string `url:"filePath,omitempty" json:"-"`
@@ -984,6 +997,9 @@ func (c *Client) ListSecretsFindingsDetailed(ctx context.Context, in ListSecrets
 	}
 	for _, v := range in.FileOwnerName {
 		query.Add("fileOwnerName", string(v))
+	}
+	for _, v := range in.Author {
+		query.Add("author", string(v))
 	}
 	if in.IsResolved != nil {
 		query.Set("isResolved", strconv.FormatBool(*in.IsResolved))
@@ -1029,6 +1045,7 @@ func (c *Client) ListSecretsFindingsDetailed(ctx context.Context, in ListSecrets
 
 // ListSecretsFindingsPreviewInput is the input for ListSecretsFindingsPreview — Get Secrets Credential Findings.
 type ListSecretsFindingsPreviewInput struct {
+	Author []string `url:"author,omitempty" json:"-"`
 	Branch *string `url:"branch,omitempty" json:"-"`
 	FileOwnerName []string `url:"fileOwnerName,omitempty" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
@@ -1067,6 +1084,9 @@ func (c *Client) ListSecretsFindingsPreview(ctx context.Context, in ListSecretsF
 	}
 	for _, v := range in.FileOwnerName {
 		query.Add("fileOwnerName", string(v))
+	}
+	for _, v := range in.Author {
+		query.Add("author", string(v))
 	}
 	if in.IsResolved != nil {
 		query.Set("isResolved", strconv.FormatBool(*in.IsResolved))
@@ -1596,6 +1616,7 @@ type ListSecretsSensitivedataFindingsInput struct {
 	IsResolved *bool `url:"isResolved,omitempty" json:"-"`
 	Limit *int `url:"limit,omitempty" json:"-"`
 	NextToken *string `url:"nextToken,omitempty" json:"-"`
+	RepositoryID *string `url:"repositoryId,omitempty" json:"-"`
 	SecretType *string `url:"secretType,omitempty" json:"-"`
 	Sort *string `url:"sort,omitempty" json:"-"`
 	SortBy *string `url:"sortBy,omitempty" json:"-"`
@@ -1634,6 +1655,9 @@ func (c *Client) ListSecretsSensitivedataFindings(ctx context.Context, in ListSe
 	}
 	if in.IsFalsePositive != nil {
 		query.Set("isFalsePositive", strconv.FormatBool(*in.IsFalsePositive))
+	}
+	if in.RepositoryID != nil {
+		query.Set("repositoryId", string(*in.RepositoryID))
 	}
 	if in.SortBy != nil {
 		query.Set("sortBy", string(*in.SortBy))
