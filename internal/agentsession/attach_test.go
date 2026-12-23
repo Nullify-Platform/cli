@@ -189,6 +189,7 @@ func TestAttachGivesBackControlItMayHave(t *testing.T) {
 	}{
 		{name: "the answer to the take-over is lost", commands: []reply{lost, accepted}, events: []reply{applied}, after: "502", want: []string{"takeover", "release"}},
 		{name: "the server says that another person has control by then", commands: []reply{accepted, {status: http.StatusConflict, body: `{"code":"conflict","message":"You do not have control."}`}}, events: []reply{applied}, after: "You have control", want: []string{"takeover", "release"}},
+		{name: "the host acts on the take-over after the person left", commands: []reply{lost, {status: http.StatusConflict, body: `{"code":"conflict","message":"You do not have control."}`}, accepted}, events: []reply{applied}, after: "502", want: []string{"takeover", "release", "release"}},
 		{name: "a poll fails", commands: []reply{accepted}, events: []reply{lost, applied}, after: "You have control", want: []string{"takeover", "release"}},
 		{name: "the host refuses", commands: []reply{accepted}, events: []reply{refused}, after: "another person has control", want: []string{"takeover"}},
 	}
@@ -220,6 +221,24 @@ func TestAttachGivesBackControlItMayHave(t *testing.T) {
 	}
 }
 
+func TestAttachSaysThatControlCanStillCome(t *testing.T) {
+	srv := newServer(t, map[string][]reply{
+		getRoute: {ok(t, detail("running"))}, streamsRoute: {ok(t, map[string]any{"streamId": "s1"})},
+		commandsRoute: {{status: http.StatusBadGateway, body: `{}`}, {status: http.StatusConflict, body: `{"code":"conflict","message":"You do not have control."}`}},
+	}, (&host{}).serve(func() bool { return false }, nil, nil))
+	session := srv.session()
+	session.timing.releaseWait = 50 * time.Millisecond
+	screen, keys := &screenBuffer{}, make(chan []byte, 1)
+	go func() {
+		for try := 0; try < 10_000 && !strings.Contains(screen.String(), "502"); try++ {
+			time.Sleep(time.Millisecond)
+		}
+		keys <- []byte("\x1dd")
+	}()
+
+	require.ErrorIs(t, session.Attach(t.Context(), Terminal{Out: screen, Keys: keys, Size: Size{Cols: 80, Rows: 24}}, true), ErrMayGetControl)
+}
+
 func TestAttachLeavesTheControlOfAnotherPersonAlone(t *testing.T) {
 	who := func(user, since string) reply {
 		session := detail("running")
@@ -234,10 +253,11 @@ func TestAttachLeavesTheControlOfAnotherPersonAlone(t *testing.T) {
 		commands []reply
 		after    string
 		want     int
+		wantErr  error
 	}{
 		{name: "the person still has control", get: []reply{free, free, who("me", "2")}, commands: []reply{accepted}, after: "You have control", want: 2},
 		{name: "another person took over since", get: []reply{free, free, who("me", "2"), who("other", "3")}, commands: []reply{accepted}, after: "You have control", want: 1},
-		{name: "the take-over never reached the host", get: []reply{who("other", "1")}, commands: []reply{lost, accepted}, after: "502", want: 1},
+		{name: "the answer to the take-over is lost and another person has control", get: []reply{who("other", "1")}, commands: []reply{lost, accepted}, after: "502", want: 1, wantErr: ErrMayGetControl},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -252,7 +272,9 @@ func TestAttachLeavesTheControlOfAnotherPersonAlone(t *testing.T) {
 				keys <- []byte("\x1dd")
 			}()
 
-			require.NoError(t, srv.session().Attach(t.Context(), Terminal{Out: screen, Keys: keys, Size: Size{Cols: 80, Rows: 24}}, true))
+			session := srv.session()
+			session.timing.releaseWait = 100 * time.Millisecond
+			require.ErrorIs(t, session.Attach(t.Context(), Terminal{Out: screen, Keys: keys, Size: Size{Cols: 80, Rows: 24}}, true), tt.wantErr)
 			require.Len(t, srv.sent(commandsRoute), tt.want)
 		})
 	}
