@@ -372,10 +372,7 @@ func doctorCommand(s *settings) *cobra.Command {
 				}
 				if !noPods {
 					checkInstalledDatabase(ctx, k, values, r)
-					if len(s.values) == 0 {
-						checkInstalledIdentities(ctx, k, values, r)
-					}
-					probeSandboxIsolation(ctx, k, values, r)
+					checkInstalledPods(ctx, k, values, len(s.values) == 0, r)
 				}
 				if inCluster && !noPods {
 					probeDependencies(ctx, k, values, r)

@@ -23,12 +23,10 @@ const (
 	olderIdentityImageDetail = "the schema-runner image of this release is older than the check"
 	notPulledDetail          = "not tried, because the nodes cannot pull the image that this check uses"
 	// identityPods is how many identity Pods run at the same time.
-	identityPods = 4
+	identityPods = 6
 )
 
 var (
-	// errOlderIdentityImage is returned when the image lacks the identity check.
-	errOlderIdentityImage = errors.New(olderIdentityImageDetail)
 	// errNoIdentityPod is returned when no identity Pod ran.
 	errNoIdentityPod = errors.New("no identity Pod ran")
 	// errPodChecksLimit ends the checks that run in Pods.
@@ -128,43 +126,45 @@ func checkCloudIdentities(ctx context.Context, k *kube, values *chartValues, r *
 		r.fail(identityCheck, err.Error())
 		return
 	}
+	if len(accounts) > 0 {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: checking %d cloud identities, each in its own Pod (about a minute)\n", len(accounts))
+	}
 	shared := *k
 	shared.stderr = sharedWriter(k.stderr)
 	results := make([]checkResult, len(accounts))
 	// Every Pod has the same image, so the first one that starts proves it, and
-	// the others then run at the same time. The first Pod of each login runs
+	// the others then start at the same time. The first Pod of each login starts
 	// alone, so that a refused login stops the others with it.
-	started, older := false, false
+	started := false
 	tried := map[string]bool{}
 	slots := make(chan struct{}, identityPods)
 	var group sync.WaitGroup
 	for i, account := range accounts {
-		probe := func() error {
-			var err error
-			results[i], err = checkCloudAccount(ctx, shared.in(account.namespace), values, account)
-			return err
-		}
 		login := pullKey(account.namespace, account.template.Spec)
-		switch {
-		case older:
-			results[i] = account.notChecked(olderIdentityImageDetail, "")
-		case r.cannotPull(login):
+		if r.cannotPull(login) {
 			results[i] = account.notChecked(notPulledDetail, "")
-		case started && tried[login]:
-			group.Go(func() {
-				slots <- struct{}{}
-				defer func() { <-slots }()
-				_ = probe()
-			})
-		default:
-			err := probe()
-			started, older = started || err == nil, errors.Is(err, errOlderIdentityImage)
-			tried[login] = tried[login] || !errors.Is(err, errNoIdentityPod)
-			if started && errors.Is(err, ErrImagePull) {
-				err = errPullLogin
-			}
-			r.noteImagePull(err, login)
+			continue
 		}
+
+		// begun gets nil when the Pod runs, and else the error of the check.
+		begun := make(chan error, 2)
+		slots <- struct{}{}
+		group.Go(func() {
+			defer func() { <-slots }()
+			var err error
+			results[i], err = checkCloudAccount(ctx, shared.in(account.namespace), values, account, func() { begun <- nil })
+			begun <- err
+		})
+		if started && tried[login] {
+			continue
+		}
+		err := <-begun
+		started = started || err == nil
+		tried[login] = tried[login] || !errors.Is(err, errNoIdentityPod)
+		if started && errors.Is(err, ErrImagePull) {
+			err = errPullLogin
+		}
+		r.noteImagePull(err, login)
 	}
 	group.Wait()
 	for _, result := range results {
@@ -229,6 +229,24 @@ func cloudModule(values *chartValues) string {
 	return ""
 }
 
+// checkInstalledPods runs the checks of the installed release that wait for Pods
+// at the same time: the cloud identities, when identities is true, and the
+// isolation of the sandboxes. It adds their rows in this order.
+func checkInstalledPods(ctx context.Context, k *kube, values *chartValues, identities bool, r *report) {
+	shared := *k
+	shared.stderr = sharedWriter(k.stderr)
+	sandboxes := &report{out: io.Discard, table: true}
+	var group sync.WaitGroup
+	group.Go(func() { probeSandboxIsolation(ctx, &shared, values, sandboxes) })
+	if identities {
+		checkInstalledIdentities(ctx, &shared, values, r)
+	}
+	group.Wait()
+	for _, result := range sandboxes.results {
+		r.add(result)
+	}
+}
+
 // checkInstalledIdentities is checkCloudIdentities for the installed release.
 func checkInstalledIdentities(ctx context.Context, k *kube, values *chartValues, r *report) {
 	manifest, err := k.helm(ctx, "get", "manifest", k.release)
@@ -241,9 +259,9 @@ func checkInstalledIdentities(ctx context.Context, k *kube, values *chartValues,
 	limitPodChecks(ctx, r, func(ctx context.Context) { checkCloudIdentities(ctx, k, &installed, r) })
 }
 
-// checkCloudAccount returns the row of one account. The error says that no Pod
-// tested it, and nil that the image runs.
-func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, account cloudAccount) (checkResult, error) {
+// checkCloudAccount returns the row of one account. It calls started when the
+// Pod runs. The error says that no Pod tested the account.
+func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, account cloudAccount, started func()) (checkResult, error) {
 	notChecked := func(why, fix string) (checkResult, error) {
 		return account.notChecked(why, fix), errNoIdentityPod
 	}
@@ -286,6 +304,7 @@ func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, accoun
 		return result, err
 	}
 	defer box.stop(ctx)
+	started()
 	waitPolicies(ctx, k, values, false)
 
 	results := checkIdentityIn(ctx, box)
@@ -296,7 +315,7 @@ func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, accoun
 	}
 	if results[0].check != identityCheck {
 		if isUnsupportedIdentityCheck(results) {
-			return account.notChecked(olderIdentityImageDetail, ""), errOlderIdentityImage
+			return account.notChecked(olderIdentityImageDetail, ""), nil
 		}
 		return account.notChecked(results[0].detail, results[0].fix), nil
 	}

@@ -84,7 +84,7 @@ func TestCheckCloudIdentitiesStopsOnARefusal(t *testing.T) {
 
 func TestCheckCloudIdentitiesWithAnOlderImage(t *testing.T) {
 	setForTest(t, &policyWait, 0)
-	calls := fakeToolsWithInput(t, []response{
+	fakeToolsWithInput(t, []response{
 		{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
 		{match: "kubectl*exec*k8s-preflight*", exit: 1, out: `{"check":"config","status":"fail","detail":"-checks \"identity\": \"identity\" is not postgres or objectstore"}`},
 	})
@@ -100,13 +100,6 @@ func TestCheckCloudIdentitiesWithAnOlderImage(t *testing.T) {
 	}
 	require.Contains(t, r.results[1].detail, olderIdentityImageDetail)
 	require.Contains(t, r.results[2].detail, olderIdentityImageDetail)
-	execCount := 0
-	for _, call := range loggedCalls(t, calls) {
-		if strings.Contains(call, "k8s-preflight") {
-			execCount++
-		}
-	}
-	require.Equal(t, 1, execCount, "remaining accounts short-circuit once the first probe proves the image does not support -checks identity")
 }
 
 func TestCheckCloudIdentitiesSurfacesRealProbeErrors(t *testing.T) {
@@ -211,6 +204,53 @@ func TestCheckCloudIdentitiesTriesEachLoginOnce(t *testing.T) {
 			require.Equal(t, map[string]int{statusPass: 3, statusFail: 1, statusNotChecked: 2}, statuses)
 			require.Len(t, callsWith(t, calls, "delete pod nullify-identity-"), 4)
 		})
+	}
+}
+
+// TestCheckCloudIdentitiesWaitsOnlyOnceForThePolicies has a wait that is longer
+// than the time of the check, so the Pods run together or only the first starts.
+func TestCheckCloudIdentitiesWaitsOnlyOnceForThePolicies(t *testing.T) {
+	setForTest(t, &policyWait, time.Hour)
+	var manifest strings.Builder
+	for i := range identityPods {
+		_, _ = fmt.Fprintf(&manifest, "---\nkind: ServiceAccount\nmetadata: {name: a%d, annotations: {eks.amazonaws.com/role-arn: role}}\n---\nkind: Deployment\nmetadata: {name: a%d}\nspec: {template: {spec: {serviceAccountName: a%d}}}\n", i, i, i)
+	}
+	calls := fakeToolsWithInput(t, []response{
+		{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
+		{match: "kubectl*get networkpolicies*", out: `{"items":[{"metadata":{"name":"default-deny"}}]}`},
+	})
+	values := &chartValues{manifest: manifest.String()}
+	values.facts.SchemaRunnerImage = "registry.example.com/schema-runner:1"
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	checkCloudIdentities(ctx, testKube(), values, &report{out: new(strings.Builder)})
+
+	require.Len(t, callsWith(t, calls, "get networkpolicies"), identityPods)
+}
+
+func TestCheckInstalledPodsKeepsTheOrderOfItsRows(t *testing.T) {
+	setForTest(t, &policyWait, 0)
+	fakeToolsWithInput(t, []response{
+		{match: "helm*get manifest*", out: "kind: ServiceAccount\nmetadata: {name: nullify-workload, annotations: {eks.amazonaws.com/role-arn: role}}\n---\nkind: Deployment\nmetadata: {name: nullify-worker}\nspec: {template: {spec: {serviceAccountName: nullify-workload}}}\n"},
+		{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
+		{match: "kubectl*exec*k8s-preflight*", out: `{"check":"cloud identity","status":"pass","detail":"accepted"}`},
+	})
+	values := &chartValues{}
+	values.facts.SchemaRunnerImage = "registry.example.com/schema-runner:1"
+	for identities, want := range map[bool][]string{
+		true:  {identityCheck + " nullify-workload", sandboxIsolationCheck},
+		false: {sandboxIsolationCheck},
+	} {
+		r := &report{out: new(strings.Builder)}
+
+		checkInstalledPods(t.Context(), testKube(), values, identities, r)
+
+		var checks []string
+		for _, result := range r.results {
+			checks = append(checks, result.check)
+		}
+		require.Equal(t, want, checks)
 	}
 }
 
