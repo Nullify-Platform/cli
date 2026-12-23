@@ -685,6 +685,14 @@ func namespaceExists(ctx context.Context, k *kube, namespace string) (bool, erro
 	return strings.TrimSpace(string(out)) != "", nil
 }
 
+func secretExists(ctx context.Context, k *kube, namespace, secretName string) (bool, error) {
+	out, err := k.kubectl(ctx, "--namespace", namespace, "get", "secret", secretName, "--ignore-not-found", "-o", "name")
+	if err != nil {
+		return false, fmt.Errorf("read Secret %s/%s: %w", namespace, secretName, err)
+	}
+	return strings.TrimSpace(string(out)) != "", nil
+}
+
 // writeSecret creates the Secret, or replaces it when it exists, from
 // standard input, so no value reaches a command line or a last-applied
 // annotation.
@@ -716,12 +724,12 @@ func writeSecretVersion(ctx context.Context, k *kube, namespace, secretName, sec
 		return fmt.Errorf("encode Secret %s: %w", secretName, err)
 	}
 
-	out, err := k.kubectl(ctx, "--namespace", namespace, "get", "secret", secretName, "--ignore-not-found", "-o", "name")
+	exists, err := secretExists(ctx, k, namespace, secretName)
 	if err != nil {
-		return fmt.Errorf("read Secret %s/%s: %w", namespace, secretName, err)
+		return err
 	}
 	verb := "create"
-	if strings.TrimSpace(string(out)) != "" {
+	if exists {
 		verb = "replace"
 	}
 	if _, err := capture(ctx, bytes.NewReader(manifest), "kubectl "+verb, "kubectl", k.kubectlArgs([]string{"--namespace", namespace, verb, "-f", "-"})...); err != nil {

@@ -320,15 +320,18 @@ func previewInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions,
 			_, _ = fmt.Fprintf(k.stdout, "dry run: Secret %s keeps licence %s, no write\n", lic.secret, lic.claims.ID)
 		}
 	}
-	if run.writesPullSecret() {
-		secret := managedPullSecret(k, run.values)
-		plan.Secrets = append(plan.Secrets, secret)
-		_, _ = fmt.Fprintf(k.stdout, "dry run: would write a registry login of the licence to the image pull Secret %s\n", secret)
-	}
 
 	initialized, _, secretsErr := printSecretsPlan(ctx, k, run.values, pending, "")
 	plan.Secrets = append(plan.Secrets, initialized...)
 	makesFirst := plan.CreateNamespace || len(plan.Secrets) > 0
+	if run.writesPullSecret() {
+		written, isNew, err := run.previewPullSecret(ctx)
+		if err != nil {
+			return InstallPlan{}, err
+		}
+		plan.Secrets = append(plan.Secrets, written...)
+		makesFirst = makesFirst || isNew
+	}
 
 	plan.Preflight = "skipped"
 	var preflightErr error
