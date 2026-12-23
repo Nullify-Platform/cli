@@ -91,6 +91,9 @@ func diagnoseCommand(s *settings) *cobra.Command {
 			}
 
 			diagnosis := diagnose(ctx, k, s.now().Add(-since), logLines)
+			if err := checksInterrupted(ctx); err != nil {
+				return err
+			}
 			if err := emit(cmd, diagnosis, func(w io.Writer) error { return printDiagnosis(w, diagnosis) }); err != nil {
 				return err
 			}

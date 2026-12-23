@@ -194,6 +194,9 @@ func drainWorkers(ctx context.Context, k *kube, values *chartValues, r *report) 
 	}
 
 	for _, build := range builds {
+		if interruption(ctx) != nil {
+			return
+		}
 		args := append([]string{"worker", "deployment", "describe-version",
 			"--address", address, "--namespace", values.Advanced.Temporal.Namespace,
 			"--deployment-name", build.deploymentName, "--build-id", build.buildID, "--output", "json"}, tlsArgs...)
