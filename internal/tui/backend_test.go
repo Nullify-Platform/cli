@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/internal/auth"
+	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/permissions"
 	"github.com/nullify-platform/cli/internal/tui/transcript"
 )
@@ -140,6 +141,37 @@ func TestBackendSwitchStartsAChatWithoutTheStateOfTheOldBackend(t *testing.T) {
 			require.Equal(t, tt.wantHint, got.hint)
 			require.Equal(t, tt.wantTrust, got.trust != nil)
 			require.Equal(t, tt.wantLocalOn, got.localOn)
+		})
+	}
+}
+
+// turnEnderStub is a stubSession that ends its own turns.
+type turnEnderStub struct{ *stubSession }
+
+func (turnEnderStub) EndsTurns() {}
+
+func TestLongTurnOfABackend(t *testing.T) {
+	tests := []struct {
+		name        string
+		session     func(*stubSession) ChatSession
+		wantRunning bool
+	}{
+		{name: "a coding agent works for longer than the turn limit", session: func(s *stubSession) ChatSession { return turnEnderStub{s} }, wantRunning: true},
+		{name: "a hosted reply ends at the turn limit", session: func(s *stubSession) ChatSession { return s }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := chatOnly(t)
+			opts.Session = tt.session(quietSession("c1"))
+			m, c := newTestModel(t, opts)
+			m, _ = send(m, "run the tests")
+			status := chat.StatusMessageFrame{RequestID: m.(model).state.Turn.RequestID, Status: chat.StatusInProgress, Message: "Running go test"}
+			c.now = c.now.Add(chat.TurnLimit)
+
+			m, _ = m.Update(sessionEventMsg{session: opts.Session, event: chat.FrameEvent{Frame: status}})
+			m, _ = m.Update(tickMsg{})
+
+			require.Equal(t, tt.wantRunning, m.(model).state.Turn != nil)
 		})
 	}
 }

@@ -23,6 +23,8 @@ import (
 	"github.com/nullify-platform/cli/internal/tui"
 )
 
+var _ tui.TurnEnder = (*agentbackend.Session)(nil)
+
 // BackendSwitchRequest describes a live /backend switch request from the chat TUI.
 type BackendSwitchRequest struct {
 	Backend    string

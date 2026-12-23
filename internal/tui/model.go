@@ -1337,7 +1337,8 @@ func closeSession(session ChatSession, turn *transcript.Turn) {
 
 // newState returns the transcript state of a new chat on session.
 func newState(session ChatSession) transcript.State {
-	return transcript.State{ActionNames: map[string]string{}, Agent: isAgent(session)}
+	_, endsTurns := session.(TurnEnder)
+	return transcript.State{ActionNames: map[string]string{}, Agent: isAgent(session), EndsTurns: endsTurns}
 }
 
 // waitsForApproval reports whether an agent's turn waits for an approval that the chat shows or holds.

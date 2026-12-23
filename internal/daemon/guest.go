@@ -9,12 +9,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
+	"github.com/nullify-platform/cli/internal/childenv"
 )
 
 // Environment of the daemon in a sandbox guest. The guest server sets it
@@ -48,12 +50,11 @@ const guestLinkInstance = "sandbox-guest"
 // other variable is removed, so no credential in the guest reaches a
 // backend. The proxy and certificate variables let git, npm and the model
 // clients reach the network through the sandbox egress.
-var guestEnvNames = []string{
-	"PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "TZ", "USER", "SHELL",
+var guestEnvNames = childenv.New(runtime.GOOS,
 	"NO_PROXY", "no_proxy",
 	"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
 	GuestLinkURLEnv, GuestSessionFileEnv, GuestWorkspaceEnv,
-}
+)
 
 // guestProxyNames are the proxy URL variables a guest daemon keeps, with
 // any user name and password removed.
@@ -67,7 +68,7 @@ func GuestEnv(environ []string) []string {
 	for _, entry := range environ {
 		name, value, _ := strings.Cut(entry, "=")
 		switch {
-		case slices.Contains(guestEnvNames, name), strings.HasPrefix(name, GuestModelURLPrefix) && name != GuestModelURLPrefix:
+		case guestEnvNames.Has(name), strings.HasPrefix(name, GuestModelURLPrefix) && name != GuestModelURLPrefix:
 			out = append(out, entry)
 		case slices.Contains(guestProxyNames, name):
 			out = append(out, name+"="+withoutUserinfo(value))

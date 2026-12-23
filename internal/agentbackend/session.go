@@ -52,6 +52,9 @@ func (s *Session) ChatID() string             { return s.id }
 func (s *Session) ClockOffset() time.Duration { return 0 }
 func (s *Session) ClockMeasured() bool        { return false }
 
+// EndsTurns marks Session as a tui.TurnEnder: a turn ends when the provider ends, the user stops it or it is idle.
+func (s *Session) EndsTurns() {}
+
 // ClearContext removes the conversation from memory and resets provider session continuity.
 func (s *Session) ClearContext() error {
 	s.mu.Lock()

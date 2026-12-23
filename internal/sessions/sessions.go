@@ -12,11 +12,13 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/childenv"
 	"github.com/nullify-platform/cli/internal/daemon"
 	"github.com/nullify-platform/cli/internal/providerhome"
 	"github.com/nullify-platform/cli/internal/remotehosts"
@@ -120,12 +122,7 @@ func (c Client) command(ctx context.Context, program string, args ...string) err
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.In, c.Out, c.Err
 	if program == "tmux" {
-		cmd.Env = []string{}
-		for _, key := range []string{"HOME", "PATH", "USER", "LOGNAME", "SHELL", "TERM", "COLORTERM", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "XDG_RUNTIME_DIR", "TMUX_TMPDIR"} {
-			if value, ok := os.LookupEnv(key); ok {
-				cmd.Env = append(cmd.Env, key+"="+value)
-			}
-		}
+		cmd.Env = childenv.New(runtime.GOOS, "COLORTERM", "XDG_RUNTIME_DIR", "TMUX_TMPDIR").Filter(os.Environ())
 	}
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("run %s: %w", program, err)

@@ -2,7 +2,7 @@ package agentbackend
 
 import (
 	"bufio"
-	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,15 +12,37 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/nullify-platform/cli/internal/agentbackend/streamparse"
+	"github.com/nullify-platform/cli/internal/childenv"
 	"github.com/nullify-platform/cli/internal/gateway"
 	"github.com/nullify-platform/cli/internal/providerhome"
 )
 
-const maxOutput = 4 << 20
+const (
+	// maxOutput is the largest answer of a turn, and the largest output of an adapter.
+	maxOutput = 4 << 20
+	// maxLine is the largest stream line of a provider. A tool result with a file or an image is one line.
+	maxLine = 16 << 20
+	// maxDiagnostics is how much of the newest stderr output of a provider the CLI keeps.
+	maxDiagnostics = 64 << 10
+	// defaultIdleLimit is how long a provider can run without any output. A build or test run of the agent can be
+	// quiet for a long time.
+	defaultIdleLimit = 30 * time.Minute
+	// adapterTurnLimit is the longest turn of an adapter, which prints only its answer.
+	adapterTurnLimit = 5 * time.Minute
+)
+
+// ErrIdle means that a provider ran for too long without any output, so the CLI stopped it.
+var ErrIdle = errors.New("no output from the provider")
+
+// ErrOutputTooLarge means that an answer or one line of a provider was over its limit, so the CLI stopped it.
+var ErrOutputTooLarge = errors.New("the provider sent too much output")
+
+var errAnswerTooLarge = fmt.Errorf("%w: the answer exceeds 4 MiB", ErrOutputTooLarge)
 
 // Config selects the provider executable. Adapter uses the documented stdin /
 // stdout contract, with literal argv and no shell interpolation.
@@ -46,6 +68,8 @@ type Config struct {
 	OnUpdate func(StreamUpdate)
 	// LookPath overrides exec.LookPath for binary detection in tests.
 	LookPath func(string) (string, error)
+	// IdleLimit is how long a streaming provider can run without any output. Zero means 30 minutes.
+	IdleLimit time.Duration
 }
 
 // Run invokes one provider turn. It never passes tenant credentials, inherited
@@ -81,8 +105,10 @@ func runStream(ctx context.Context, cfg Config, prompt string, env []string) (Ru
 		return RunResult{}, err
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	watch := watchTurn(cfg, stop)
+	defer watch.end()
 
 	provider := cfg.ToolProvider
 	if provider == nil {
@@ -130,7 +156,7 @@ func runStream(ctx context.Context, cfg Config, prompt string, env []string) (Ru
 	if err != nil {
 		return RunResult{}, fmt.Errorf("open %s stdout: %w", cfg.Name, err)
 	}
-	stderr := &limitedOutput{cancel: cancel}
+	stderr := &diagnostics{watch: watch}
 	cmd.Stderr = stderr
 	cmd.WaitDelay = 2 * time.Second
 	containProcess(cmd)
@@ -139,65 +165,22 @@ func runStream(ctx context.Context, cfg Config, prompt string, env []string) (Ru
 		return RunResult{}, fmt.Errorf("%s failed: %w; check its installation and provider login", cfg.Name, err)
 	}
 
-	parser := newStreamParser(cfg.Name, cfg.OnUpdate)
-	var (
-		rawAdapterBuf bytes.Buffer
-		stdoutOver    bool
-		parseErr      error
-	)
-
+	parser := newLimitedParser(cfg)
+	stdout := watchedReader{Reader: stdoutPipe, watch: watch}
+	var adapterAnswer string
+	var readErr error
 	if cfg.Name == "adapter" {
-		buf := make([]byte, 32*1024)
-		for {
-			n, rerr := stdoutPipe.Read(buf)
-			if n > 0 {
-				if rawAdapterBuf.Len()+n > maxOutput {
-					stdoutOver = true
-					cancel()
-					break
-				}
-				rawAdapterBuf.Write(buf[:n])
-			}
-			if errors.Is(rerr, io.EOF) {
-				break
-			}
-			if rerr != nil {
-				break
-			}
-		}
+		adapterAnswer, readErr = readAdapter(stdout)
 	} else {
-		br := bufio.NewReaderSize(stdoutPipe, 64*1024)
-		totalBytes := 0
-		for {
-			line, rerr := br.ReadString('\n')
-			if len(line) > 0 {
-				totalBytes += len(line)
-				if totalBytes > maxOutput {
-					stdoutOver = true
-					cancel()
-					break
-				}
-				if parseErr == nil {
-					if ferr := parser.FeedLine(strings.TrimRight(line, "\r\n")); ferr != nil {
-						parseErr = ferr
-					}
-				}
-			}
-			if errors.Is(rerr, io.EOF) {
-				break
-			}
-			if rerr != nil {
-				break
-			}
-		}
+		readErr = readStream(stdout, parser)
+	}
+	if errors.Is(readErr, ErrOutputTooLarge) {
+		stop(readErr)
 	}
 
 	waitErr := cmd.Wait()
-	if stdoutOver || stderr.overflow {
-		return RunResult{}, fmt.Errorf("%s output exceeds 4 MiB", cfg.Name)
-	}
 	if ctx.Err() != nil {
-		return RunResult{}, ctx.Err()
+		return RunResult{}, context.Cause(ctx)
 	}
 
 	apiStatus := parser.APIErrorStatus()
@@ -212,18 +195,120 @@ func runStream(ctx context.Context, cfg Config, prompt string, env []string) (Ru
 		return RunResult{}, fmt.Errorf("%s failed: %w; check its installation and provider login", cfg.Name, waitErr)
 	}
 
+	if readErr != nil {
+		return RunResult{}, readErr
+	}
 	if cfg.Name == "adapter" {
-		answer := rawAdapterBuf.String()
-		if strings.TrimSpace(answer) == "" {
+		if strings.TrimSpace(adapterAnswer) == "" {
 			return RunResult{}, fmt.Errorf("%s returned no answer", cfg.Name)
 		}
-		return RunResult{Answer: answer}, nil
-	}
-
-	if parseErr != nil {
-		return RunResult{}, parseErr
+		return RunResult{Answer: adapterAnswer}, nil
 	}
 	return parser.Finalize()
+}
+
+// turnWatch stops a turn that runs for too long: an adapter after a fixed time, and a streaming provider when it
+// sends no output.
+type turnWatch struct {
+	timer *time.Timer
+	idle  time.Duration
+}
+
+func watchTurn(cfg Config, stop context.CancelCauseFunc) *turnWatch {
+	if cfg.Name == "adapter" {
+		return &turnWatch{timer: time.AfterFunc(adapterTurnLimit, func() { stop(context.DeadlineExceeded) })}
+	}
+	idle := cmp.Or(cfg.IdleLimit, defaultIdleLimit)
+	return &turnWatch{idle: idle, timer: time.AfterFunc(idle, func() {
+		stop(fmt.Errorf("%w: %s was quiet for %s, so the turn stopped", ErrIdle, cfg.Name, idle))
+	})}
+}
+
+// active records that the provider sent output.
+func (w *turnWatch) active() {
+	if w.idle > 0 {
+		w.timer.Reset(w.idle)
+	}
+}
+
+func (w *turnWatch) end() { w.timer.Stop() }
+
+// watchedReader records each read of output from the provider.
+type watchedReader struct {
+	io.Reader
+	watch *turnWatch
+}
+
+func (r watchedReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n > 0 {
+		r.watch.active()
+	}
+	return n, err
+}
+
+// limitedParser is a stream parser that refuses an answer over maxOutput.
+type limitedParser struct {
+	streamParser
+	answer int
+}
+
+func newLimitedParser(cfg Config) *limitedParser {
+	p := &limitedParser{}
+	p.streamParser = newStreamParser(cfg.Name, func(u StreamUpdate) {
+		p.answer = max(p.answer, len(u.FullText))
+		if cfg.OnUpdate != nil && p.answer <= maxOutput {
+			cfg.OnUpdate(u)
+		}
+	})
+	return p
+}
+
+// FeedLine reads one line of the stream.
+func (p *limitedParser) FeedLine(line string) error {
+	err := p.streamParser.FeedLine(line)
+	if p.answer > maxOutput {
+		return errAnswerTooLarge
+	}
+	return err
+}
+
+// Finalize returns the answer of the turn.
+func (p *limitedParser) Finalize() (RunResult, error) {
+	res, err := p.streamParser.Finalize()
+	if len(res.Answer) > maxOutput {
+		return RunResult{}, errAnswerTooLarge
+	}
+	return res, err
+}
+
+// readAdapter returns the whole output of an adapter.
+func readAdapter(stdout io.Reader) (string, error) {
+	data, err := io.ReadAll(io.LimitReader(stdout, maxOutput+1))
+	if len(data) > maxOutput {
+		return "", fmt.Errorf("%w: the output exceeds 4 MiB", ErrOutputTooLarge)
+	}
+	return string(data), err
+}
+
+// readStream feeds each line of a provider to parser. It reads to the end after the first line that parser refuses,
+// so that the provider can exit.
+func readStream(stdout io.Reader, parser *limitedParser) error {
+	lines := bufio.NewScanner(stdout)
+	lines.Buffer(make([]byte, 64<<10), maxLine)
+	var parseErr error
+	for lines.Scan() {
+		if parseErr == nil {
+			parseErr = parser.FeedLine(lines.Text())
+		}
+		if errors.Is(parseErr, ErrOutputTooLarge) {
+			return parseErr
+		}
+	}
+	if errors.Is(lines.Err(), bufio.ErrTooLong) {
+		return fmt.Errorf("%w: a line exceeds 16 MiB", ErrOutputTooLarge)
+	}
+	return parseErr
 }
 
 func validateBackendConfig(cfg Config) error {
@@ -470,7 +555,7 @@ func launchEnvironment(name string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	env := providerEnvironment(name, os.Environ())
+	env := providerEnvironment(runtime.GOOS, name, os.Environ())
 	if home.Dir == "" {
 		return env, nil
 	}
@@ -485,54 +570,33 @@ func launchEnvironment(name string) ([]string, error) {
 	return append(out, home.Key+"="+home.Dir), nil
 }
 
+// providerLogin are the variables that hold the login and the settings of each provider.
+var providerLogin = map[string][]string{
+	"claude-code":  {"CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"},
+	"codex":        {"CODEX_HOME", "OPENAI_API_KEY"},
+	"cursor-agent": {"CURSOR_API_KEY", "CURSOR_CONFIG_DIR", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"},
+	"antigravity":  {"ANTIGRAVITY_API_KEY", "ANTIGRAVITY_CONFIG_DIR", "GEMINI_API_KEY", "GOOGLE_API_KEY"},
+}
+
 // Only provider login and basic process settings are inherited. In particular,
 // no NULLIFY_*, cloud, GitHub, proxy, or dynamic-loader credentials are passed.
-func providerEnvironment(name string, env []string) []string {
-	allowed := map[string]bool{"PATH": true, "HOME": true, "USERPROFILE": true,
-		"USER": true, "LOGNAME": true,
-		"SystemRoot": true, "TMPDIR": true, "TEMP": true, "LANG": true}
-	switch name {
-	case "claude-code":
-		allowed["CLAUDE_CONFIG_DIR"] = true
-		allowed["ANTHROPIC_API_KEY"] = true
-		allowed["CLAUDE_CODE_OAUTH_TOKEN"] = true
-	case "codex":
-		allowed["CODEX_HOME"] = true
-		allowed["OPENAI_API_KEY"] = true
-	case "cursor-agent":
-		allowed["CURSOR_API_KEY"] = true
-		allowed["CURSOR_CONFIG_DIR"] = true
-		allowed["ANTHROPIC_API_KEY"] = true
-		allowed["OPENAI_API_KEY"] = true
-	case "antigravity":
-		allowed["ANTIGRAVITY_API_KEY"] = true
-		allowed["ANTIGRAVITY_CONFIG_DIR"] = true
-		allowed["GEMINI_API_KEY"] = true
-		allowed["GOOGLE_API_KEY"] = true
-	}
-	var out []string
-	for _, entry := range env {
-		key, _, _ := strings.Cut(entry, "=")
-		if allowed[key] {
-			out = append(out, entry)
-		}
-	}
-	return out
+func providerEnvironment(goos, name string, env []string) []string {
+	return childenv.New(goos, providerLogin[name]...).Filter(env)
 }
 
-type limitedOutput struct {
-	buffer   bytes.Buffer
-	cancel   context.CancelFunc
-	overflow bool
+// diagnostics keeps the newest stderr output of a provider.
+type diagnostics struct {
+	buffer []byte
+	watch  *turnWatch
 }
 
-func (b *limitedOutput) Bytes() []byte { return b.buffer.Bytes() }
+func (d *diagnostics) Bytes() []byte { return d.buffer }
 
-func (b *limitedOutput) Write(p []byte) (int, error) {
-	if b.buffer.Len()+len(p) > maxOutput {
-		b.overflow = true
-		b.cancel()
-		return 0, fmt.Errorf("provider output exceeds limit")
+func (d *diagnostics) Write(p []byte) (int, error) {
+	d.watch.active()
+	d.buffer = append(d.buffer, p[max(0, len(p)-maxDiagnostics):]...)
+	if over := len(d.buffer) - maxDiagnostics; over > 0 {
+		d.buffer = append(d.buffer[:0], d.buffer[over:]...)
 	}
-	return b.buffer.Write(p)
+	return len(p), nil
 }

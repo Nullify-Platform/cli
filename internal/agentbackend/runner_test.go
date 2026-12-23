@@ -42,6 +42,10 @@ func providerFixture(name string) {
 	if err != nil || os.Getenv("NULLIFY_TOKEN") != "" {
 		os.Exit(97)
 	}
+	if turn, ok := longTurns[string(prompt)]; ok {
+		turn()
+		os.Exit(0)
+	}
 	if strings.Contains(string(prompt), "stream-fixture") {
 		streamProviderFixture(name, string(prompt))
 		return
@@ -82,6 +86,66 @@ func providerFixture(name string) {
 		fmt.Println(`{"type":"turn.completed"}`)
 	}
 	os.Exit(0)
+}
+
+// longTurns are the outputs of a provider that works for a long time, by prompt.
+var longTurns = map[string]func(){
+	"busy": func() {
+		toolResult := `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"` + strings.Repeat("x", 1<<20) + `"}]}}`
+		for range 10 {
+			fmt.Println(toolResult)
+			time.Sleep(400 * time.Millisecond)
+		}
+		fmt.Println(`{"type":"result","result":"The tests pass."}`)
+	},
+	"noisy": func() {
+		fmt.Fprint(os.Stderr, strings.Repeat("debug line\n", 1<<19))
+		fmt.Println(`{"type":"result","result":"The tests pass."}`)
+	},
+	"quiet": func() { time.Sleep(time.Minute) },
+	"long line": func() {
+		fmt.Print(strings.Repeat("x", maxLine+1))
+		time.Sleep(time.Minute)
+	},
+	"long answer": func() {
+		delta := `{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"` + strings.Repeat("x", 1<<20) + `"}}}`
+		for range 5 {
+			fmt.Println(delta)
+		}
+		time.Sleep(time.Minute)
+	},
+}
+
+func TestStreamingTurnEndsWhenTheProviderEndsOrIsIdle(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("executable symlink fixture uses Unix command names")
+	}
+	dir := t.TempDir()
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	require.NoError(t, os.Symlink(executable, filepath.Join(dir, "claude")))
+	t.Setenv("PATH", dir)
+	t.Setenv("HOME", t.TempDir())
+	tests := []struct {
+		prompt string
+		idle   time.Duration
+		want   string
+		err    error
+	}{
+		{prompt: "busy", idle: 3 * time.Second, want: "The tests pass."},
+		{prompt: "noisy", idle: time.Minute, want: "The tests pass."},
+		{prompt: "quiet", idle: 300 * time.Millisecond, err: ErrIdle},
+		{prompt: "long line", idle: time.Minute, err: ErrOutputTooLarge},
+		{prompt: "long answer", idle: time.Minute, err: ErrOutputTooLarge},
+	}
+	for _, tt := range tests {
+		t.Run(tt.prompt, func(t *testing.T) {
+			answer, err := Run(t.Context(), Config{Name: "claude-code", Handler: http.NotFoundHandler(), IdleLimit: tt.idle}, tt.prompt)
+
+			require.ErrorIs(t, err, tt.err)
+			require.Equal(t, tt.want, answer)
+		})
+	}
 }
 
 func TestProviderSubprocessContracts(t *testing.T) {
@@ -246,9 +310,23 @@ func TestAdapterDefensiveBridgeThroughRealEntryPoint(t *testing.T) {
 	require.Equal(t, int32(1), calls.Load(), "denials never reach the API")
 }
 
-func TestAdapterGetsNoProviderLogin(t *testing.T) {
-	env := []string{"PATH=/bin", "CODEX_HOME=/fixture", "OPENAI_API_KEY=fixture", "ANTHROPIC_API_KEY=fixture"}
-	require.Equal(t, []string{"PATH=/bin"}, providerEnvironment("adapter", env))
+func TestProviderEnvironment(t *testing.T) {
+	tests := []struct {
+		name, goos, provider string
+		env, want            []string
+	}{
+		{name: "an adapter gets no provider login", goos: "linux", provider: "adapter",
+			env:  []string{"PATH=/bin", "CODEX_HOME=/fixture", "OPENAI_API_KEY=fixture", "ANTHROPIC_API_KEY=fixture"},
+			want: []string{"PATH=/bin"}},
+		{name: "a provider on Windows gets the path and its own login", goos: "windows", provider: "codex",
+			env:  []string{`Path=C:\nodejs`, `AppData=C:\Roaming`, "Codex_Home=C:\\codex", "Anthropic_Api_Key=fixture", "Nullify_Token=fixture"},
+			want: []string{`PATH=C:\nodejs`, `APPDATA=C:\Roaming`, "CODEX_HOME=C:\\codex"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, providerEnvironment(tt.goos, tt.provider, tt.env))
+		})
+	}
 }
 
 func TestExternalInvocationAndErrors(t *testing.T) {

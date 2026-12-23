@@ -69,8 +69,11 @@ this mode is for defensive questions about existing data.
 
 Esc cancels the current turn. Exit cancels outstanding work and revokes its
 bridge. On Unix, cancellation kills the process group; on Windows, it kills
-the direct process only. Each turn has a five-minute deadline, a 1 MiB combined
-prompt/context limit and a 4 MiB limit per output stream. Errors never silently
+the direct process only. A Claude Code, Codex, Cursor or Antigravity turn has no
+fixed deadline: it ends when the agent ends, when you stop it, or after 30
+minutes without any output. An adapter turn has a five-minute deadline. The
+prompt and context together have a 1 MiB limit, an answer has a 4 MiB limit and
+one line of a provider stream has a 16 MiB limit. Errors never silently
 switch backends. Raw provider diagnostics are withheld because they can echo
 credentials or private prompts; check the provider login directly when an
 invocation fails.
