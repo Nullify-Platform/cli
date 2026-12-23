@@ -43,9 +43,13 @@ type report struct {
 	progress io.Writer
 	// revise changes a result before the report counts and prints it. Nil
 	// keeps every result.
-	revise  func(checkResult) checkResult
-	failed  int
-	results []checkResult
+	revise func(checkResult) checkResult
+	// interrupted returns the error of the signal that stopped the checks. A check
+	// that ends after it failed because of the signal, so its result is left out.
+	// Nil never stops.
+	interrupted func() error
+	failed      int
+	results     []checkResult
 	// unpulled are the pullKeys of the image pulls that failed: a check with the
 	// same image and login starts no Pod.
 	unpulled []string
@@ -103,6 +107,9 @@ func (r *report) printNotChecked(operation string) int {
 }
 
 func (r *report) add(result checkResult) {
+	if r.interrupted != nil && r.interrupted() != nil {
+		return
+	}
 	if r.revise != nil {
 		result = r.revise(result)
 	}

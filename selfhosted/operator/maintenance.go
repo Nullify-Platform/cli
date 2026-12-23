@@ -294,31 +294,38 @@ func checkMaintenance(ctx context.Context, k *kube, r *report) {
 	reportMaintenance(ctx, k, r)
 }
 
-func reportMaintenance(ctx context.Context, k *kube, r *report) maintenanceState {
+func reportMaintenance(ctx context.Context, k *kube, r *report) (maintenanceState, checkResult) {
 	state, err := readMaintenanceState(ctx, k)
+	result := checkResult{check: maintenanceCheck, status: statusFail}
 	if err != nil {
-		r.fail(maintenanceCheck, err.Error())
-		return state
+		result.detail = err.Error()
+	} else {
+		result = state.judge(ctx, k)
 	}
-	r.add(state.judge(ctx, k))
-	return state
+	r.add(result)
+	return state, result
 }
 
 // checkLastUpgrade is checkMaintenance, and it warns when the last upgrade
-// stopped before it changed the release. The release is healthy then, so no
+// stopped before it changed the release. The release is usually healthy then, so no
 // other check tells why it still has the earlier version. An interrupted
 // upgrade, or one that helm made since then, needs no warning.
 func checkLastUpgrade(ctx context.Context, k *kube, r *report) {
-	j := reportMaintenance(ctx, k, r).Journal
+	state, maintenance := reportMaintenance(ctx, k, r)
+	j := state.Journal
 	if j == nil || j.Operation != operationUpgrade || j.State != journalAborted || j.Error == "" || strings.Contains(j.Error, ErrInterrupted.Error()) {
 		return
 	}
 	if revision, err := currentRevision(ctx, k); err == nil && j.FromRevision != 0 && revision != j.FromRevision {
 		return
 	}
+	unchanged := ""
+	if maintenance.status == statusPass {
+		unchanged = ", and the release runs as before"
+	}
 	target := firstNonEmpty(j.To, j.ChartVersion, "the new chart")
 	r.add(checkResult{check: "last upgrade", status: statusWarn,
-		detail: fmt.Sprintf("the upgrade to %s of %s stopped at step %s, and the release runs as before: %s", target, j.UpdatedAt.Format(time.RFC3339), firstNonEmpty(j.failedStep(), "unknown"), truncate(cell(j.Error), 600)),
+		detail: fmt.Sprintf("the upgrade to %s of %s stopped at step %s%s: %s", target, j.UpdatedAt.Format(time.RFC3339), firstNonEmpty(j.failedStep(), "unknown"), unchanged, truncate(cell(j.Error), 600)),
 		fix:    "remove the cause, then run the upgrade again, without --resume"})
 }
 

@@ -2,11 +2,14 @@ package operator
 
 import (
 	"cmp"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -476,4 +479,34 @@ func TestDoctorAIProviders(t *testing.T) {
 			require.Equal(t, tt.failure, r.results[0].check)
 		})
 	}
+}
+
+// TestDoctorSaysThatItWasInterrupted sends a signal after the first rows.
+func TestDoctorSaysThatItWasInterrupted(t *testing.T) {
+	signals := make(chan os.Signal)
+	saved := notifySignals
+	received := make(chan struct{})
+	var once sync.Once
+	notifySignals = func() (<-chan os.Signal, func()) { return signals, func() { once.Do(func() { close(received) }) } }
+	t.Cleanup(func() { notifySignals = saved })
+	fakeTools(t, []response{{match: "helm*list*", out: "[]"}, {match: "kubectl*version*", out: `{"serverVersion":{"major":"1","minor":"33","gitVersion":"v1.33.1"}}`}})
+	out := &stopWriter{text: "kubernetes version", cancel: func() {
+		signals <- os.Interrupt
+		<-received
+		time.Sleep(100 * time.Millisecond)
+	}}
+	cmd := New(Options{})
+	cmd.SetOut(struct{ io.Writer }{out})
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"doctor", "--kube-context", "prod"})
+
+	err := cmd.ExecuteContext(t.Context())
+
+	require.ErrorIs(t, err, ErrInterrupted)
+	require.NotErrorIs(t, err, ErrChecksFailed)
+	var got *failure
+	require.ErrorAs(t, err, &got)
+	require.Equal(t, "nullify selfhosted doctor --kube-context prod", got.next)
+	rows := strings.Split(strings.TrimSpace(out.String()), "\n")
+	require.Contains(t, rows[len(rows)-1], "kubernetes version", "no row after the signal")
 }

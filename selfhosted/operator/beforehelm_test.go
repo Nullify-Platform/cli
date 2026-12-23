@@ -175,6 +175,7 @@ func TestDoctorNamesTheUpgradeThatStoppedEarly(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, []response{{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, tt.journal)},
+				{match: "kubectl*get deployment*", out: `{"items":[]}`}, {match: "kubectl*get cronjob*", out: `{"items":[]}`},
 				{match: "helm*status nullify*", out: `{"version":3,"info":{"status":"deployed"}}`}})
 			r := &report{out: io.Discard}
 
