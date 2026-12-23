@@ -43,8 +43,8 @@ func checkInstalledDatabase(ctx context.Context, k *kube, values *chartValues, r
 // operation before the workloads stop. It uses the Pod and the command of the
 // rendered hook: the images, the settings and the list of checks are those of
 // the target chart with the values of this operation. It also takes the CA
-// bundle and the cloud identity of the target, because helm replaces those of
-// the installed release before the hook runs.
+// bundle, the cloud identity and the network policies of the target, so that
+// the installed release changes only after the checks passed.
 func checkPlannedPreflight(ctx context.Context, k *kube, values *chartValues, upgrade bool, r *report) {
 	notChecked := func(why, fix string) {
 		r.notChecked(plannedCheck, why, fix)
@@ -101,18 +101,16 @@ func checkPlannedPreflight(ctx context.Context, k *kube, values *chartValues, up
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the preflight of the chart runs in a short-lived Pod %s in namespace %s, which is deleted after the checks\n",
 		stringAt(pod, "metadata", "name"), k.namespace)
 	objects := maps.Clone(accounts)
-	if upgrade {
-		policies, err := hookEgress(values.hooks, k.release)
-		if err != nil {
-			r.fail(plannedCheck, err.Error())
-			return
-		}
-		maps.Copy(objects, policies)
+	policies, err := plannedEgress(ctx, k, values.manifest, pod)
+	if err != nil {
+		notChecked(err.Error(), "check that your kubeconfig user can read the NetworkPolicies of namespace "+k.namespace)
+		return
 	}
+	maps.Copy(objects, policies)
 	remove, err := createHookObjects(ctx, k, objects)
 	defer remove()
 	if err != nil {
-		notChecked(err.Error(), "check that your kubeconfig user can create Pods and ServiceAccounts in namespace "+k.namespace)
+		notChecked(err.Error(), "check that your kubeconfig user can create Pods, ServiceAccounts and NetworkPolicies in namespace "+k.namespace)
 		return
 	}
 	box, err := startPod(ctx, k, pod)
@@ -127,6 +125,9 @@ func checkPlannedPreflight(ctx context.Context, k *kube, values *chartValues, up
 		return
 	}
 	defer box.stop(ctx)
+	if len(policies) > 0 {
+		_ = sleep(ctx, policyWait)
+	}
 	out, err := box.output(ctx, command...)
 	if refusedByRBAC(err) {
 		notChecked(err.Error(), podRightsFix+k.namespace)
@@ -244,10 +245,10 @@ func databaseResults(results []checkResult) []checkResult {
 	return results
 }
 
-// renderedHooks returns the hook objects of a rendered chart by kind/name.
-func renderedHooks(hooks string) (map[string]map[string]any, error) {
+// renderedObjects returns the objects of a rendered chart by kind/name.
+func renderedObjects(manifest string) (map[string]map[string]any, error) {
 	rendered := map[string]map[string]any{}
-	decoder := yaml.NewDecoder(strings.NewReader(hooks))
+	decoder := yaml.NewDecoder(strings.NewReader(manifest))
 	for {
 		var object map[string]any
 		err := decoder.Decode(&object)
@@ -255,7 +256,7 @@ func renderedHooks(hooks string) (map[string]map[string]any, error) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("decode the hooks of the chart: %w", err)
+			return nil, fmt.Errorf("decode the objects of the chart: %w", err)
 		}
 		metadata, _ := object["metadata"].(map[string]any)
 		rendered[strings.ToLower(fmt.Sprintf("%v/%v", object["kind"], metadata["name"]))] = object
@@ -263,31 +264,12 @@ func renderedHooks(hooks string) (map[string]map[string]any, error) {
 	return rendered, nil
 }
 
-// hookEgress returns the network policies that the chart makes for its hooks
-// of an upgrade. The installed release has the policies of its own values,
-// which can block a server that only the new values name.
-func hookEgress(hooks, release string) (map[string]map[string]any, error) {
-	rendered, err := renderedHooks(hooks)
-	if err != nil {
-		return nil, err
-	}
-	maps.DeleteFunc(rendered, func(ref string, _ map[string]any) bool {
-		kind, object, _ := strings.Cut(ref, "/")
-		return !isNetworkPolicy(kind) || object != name(release, "hook-egress")
-	})
-	return rendered, nil
-}
-
-func isNetworkPolicy(kind string) bool {
-	return kind == "networkpolicy" || kind == "ciliumnetworkpolicy"
-}
-
 // plannedPreflight returns a Pod of the preflight hook Job of the rendered
 // hooks that waits for commands, the command of the Job, and the hook objects
 // by kind/name that the Pod refers to. The Pod is nil when the chart renders no
 // preflight.
 func plannedPreflight(hooks, release string) (map[string]any, []string, map[string]map[string]any, error) {
-	rendered, err := renderedHooks(hooks)
+	rendered, err := renderedObjects(hooks)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -470,8 +452,7 @@ func anyList(value any) []any {
 	return list
 }
 
-// createHookObjects creates the hook objects that do not exist, and replaces a
-// network policy that a failed upgrade left with other rules. The returned
+// createHookObjects creates the hook objects that do not exist. The returned
 // function removes what it created, so helm finds nothing of this check.
 func createHookObjects(ctx context.Context, k *kube, objects map[string]map[string]any) (func(), error) {
 	var created []string
@@ -490,7 +471,7 @@ func createHookObjects(ctx context.Context, k *kube, objects map[string]map[stri
 		if err != nil {
 			return remove, err
 		}
-		if strings.TrimSpace(string(out)) != "" && !isNetworkPolicy(kind) {
+		if strings.TrimSpace(string(out)) != "" {
 			continue
 		}
 		data, err := json.Marshal(objects[ref])

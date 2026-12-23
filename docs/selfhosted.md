@@ -374,8 +374,11 @@ external database. They use short-lived Pods of the schema-runner image.
 `doctor --no-pods` leaves them out and shows `NOT CHECKED`.
 
 The preview of `upgrade` (without `--apply`) also starts such a Pod: it runs
-the preflight of the new chart with the planned values. The command deletes the
-Pod after the checks and when you interrupt it. Kubernetes stops the Pod after
+the preflight of the new chart with the planned values. The Pod has copies of the
+network policies of the planned values, and not those of the installed release, so
+an address that the new values close or open is tested before the release changes.
+The account needs the right to create NetworkPolicies for it. The command deletes
+the Pod and the copies after the checks and when you interrupt it. Kubernetes stops the Pod after
 15 minutes when the command could not delete it. An account that may not create
 Pods still gets the rest of the preview.
 
