@@ -102,6 +102,19 @@ func interruptible(ctx context.Context) (context.Context, func()) {
 	}
 }
 
+// untilDone runs step, which waits for a person, and returns ErrInterrupted
+// when done closes first. A step that then still waits changes nothing.
+func untilDone(done <-chan struct{}, step func() error) error {
+	finished := make(chan error, 1)
+	go func() { finished <- step() }()
+	select {
+	case err := <-finished:
+		return err
+	case <-done:
+		return ErrInterrupted
+	}
+}
+
 // interruption returns the error of the signal that cancelled ctx, or nil.
 func interruption(ctx context.Context) error {
 	if cause := context.Cause(ctx); errors.Is(cause, ErrInterrupted) {
