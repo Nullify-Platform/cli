@@ -76,11 +76,11 @@ func (c *Client) ListOrchestratorAutofixBatch(ctx context.Context, in ListOrches
 // CreateOrchestratorAutofixBatchInput is the input for CreateOrchestratorAutofixBatch — Start Batch Autofix.
 type CreateOrchestratorAutofixBatchInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	DastBugHuntFindingIDs []string `json:"dastBugHuntFindingIDs,omitempty"`
-	DastPentestFindingIDs []string `json:"dastPentestFindingIDs,omitempty"`
-	SastFindingIDs []string `json:"sastFindingIDs,omitempty"`
-	ScaContainerFindingIDs []string `json:"scaContainerFindingIDs,omitempty"`
-	ScaDependencyFindingIDs []string `json:"scaDependencyFindingIDs,omitempty"`
+	DastBugHuntFindingIDs []string `json:"dastBugHuntFindingIDs,omitzero"`
+	DastPentestFindingIDs []string `json:"dastPentestFindingIDs,omitzero"`
+	SastFindingIDs []string `json:"sastFindingIDs,omitzero"`
+	ScaContainerFindingIDs []string `json:"scaContainerFindingIDs,omitzero"`
+	ScaDependencyFindingIDs []string `json:"scaDependencyFindingIDs,omitzero"`
 	models.RequestScope
 }
 
@@ -104,11 +104,11 @@ func (c *Client) CreateOrchestratorAutofixBatch(ctx context.Context, in CreateOr
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		DastBugHuntFindingIDs []string `json:"dastBugHuntFindingIDs,omitempty"`
-		DastPentestFindingIDs []string `json:"dastPentestFindingIDs,omitempty"`
-		SastFindingIDs []string `json:"sastFindingIDs,omitempty"`
-		ScaContainerFindingIDs []string `json:"scaContainerFindingIDs,omitempty"`
-		ScaDependencyFindingIDs []string `json:"scaDependencyFindingIDs,omitempty"`
+		DastBugHuntFindingIDs []string `json:"dastBugHuntFindingIDs,omitzero"`
+		DastPentestFindingIDs []string `json:"dastPentestFindingIDs,omitzero"`
+		SastFindingIDs []string `json:"sastFindingIDs,omitzero"`
+		ScaContainerFindingIDs []string `json:"scaContainerFindingIDs,omitzero"`
+		ScaDependencyFindingIDs []string `json:"scaDependencyFindingIDs,omitzero"`
 	}{
 		DastBugHuntFindingIDs: in.DastBugHuntFindingIDs,
 		DastPentestFindingIDs: in.DastPentestFindingIDs,
@@ -1028,7 +1028,7 @@ type CreateOrchestratorOnboardingStartInput struct {
 	BypassRequirements *bool `json:"bypassRequirements,omitempty"`
 	Force *bool `json:"force,omitempty"`
 	GitOwnerProvider *json.RawMessage `json:"gitOwnerProvider,omitempty"`
-	RepositoryIds []string `json:"repositoryIds,omitempty"`
+	RepositoryIds []string `json:"repositoryIds,omitzero"`
 	models.RequestScope
 }
 
@@ -1056,7 +1056,7 @@ func (c *Client) CreateOrchestratorOnboardingStart(ctx context.Context, in Creat
 		BypassRequirements *bool `json:"bypassRequirements,omitempty"`
 		Force *bool `json:"force,omitempty"`
 		GitOwnerProvider *json.RawMessage `json:"gitOwnerProvider,omitempty"`
-		RepositoryIds []string `json:"repositoryIds,omitempty"`
+		RepositoryIds []string `json:"repositoryIds,omitzero"`
 	}{
 		AllRepositories: in.AllRepositories,
 		BypassRequirements: in.BypassRequirements,
@@ -1117,7 +1117,7 @@ func (c *Client) ListOrchestratorOnboardingStatus(ctx context.Context, in ListOr
 // CreateOrchestratorOnboardingTeamCoverageInput is the input for CreateOrchestratorOnboardingTeamCoverage — Get Selected Onboarding Team Coverage.
 type CreateOrchestratorOnboardingTeamCoverageInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	RepositoryIds []string `json:"repositoryIds,omitempty"`
+	RepositoryIds []string `json:"repositoryIds,omitzero"`
 	models.RequestScope
 }
 
@@ -1141,7 +1141,7 @@ func (c *Client) CreateOrchestratorOnboardingTeamCoverage(ctx context.Context, i
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		RepositoryIds []string `json:"repositoryIds,omitempty"`
+		RepositoryIds []string `json:"repositoryIds,omitzero"`
 	}{
 		RepositoryIds: in.RepositoryIds,
 	})
@@ -1353,7 +1353,7 @@ type CreateOrchestratorRepositoriesRepositoryIdScansInput struct {
 	OutageRescanActionID *string `json:"outageRescanActionId,omitempty"`
 	RegenerateContext *bool `json:"regenerateContext,omitempty"`
 	ScopeBackfill *bool `json:"scopeBackfill,omitempty"`
-	Services []models.EndpointsRepositoryScanService `json:"services,omitempty"`
+	Services []models.EndpointsRepositoryScanService `json:"services,omitzero"`
 	Triage *models.EndpointsRepositoryScanTriage `json:"triage,omitempty"`
 	models.RequestScope
 }
@@ -1385,7 +1385,7 @@ func (c *Client) CreateOrchestratorRepositoriesRepositoryIdScans(ctx context.Con
 		OutageRescanActionID *string `json:"outageRescanActionId,omitempty"`
 		RegenerateContext *bool `json:"regenerateContext,omitempty"`
 		ScopeBackfill *bool `json:"scopeBackfill,omitempty"`
-		Services []models.EndpointsRepositoryScanService `json:"services,omitempty"`
+		Services []models.EndpointsRepositoryScanService `json:"services,omitzero"`
 		Triage *models.EndpointsRepositoryScanTriage `json:"triage,omitempty"`
 	}{
 		Branch: in.Branch,
@@ -1552,8 +1552,8 @@ type CreateOrchestratorScansRescanFailedInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	DryRun *bool `json:"dry_run,omitempty"`
 	Limit *int `json:"limit,omitempty"`
-	RepositoryIds []string `json:"repository_ids,omitempty"`
-	Services []models.EndpointsRepositoryScanService `json:"services,omitempty"`
+	RepositoryIds []string `json:"repository_ids,omitzero"`
+	Services []models.EndpointsRepositoryScanService `json:"services,omitzero"`
 	models.RequestScope
 }
 
@@ -1579,8 +1579,8 @@ func (c *Client) CreateOrchestratorScansRescanFailed(ctx context.Context, in Cre
 	bodyBytes, err := json.Marshal(struct {
 		DryRun *bool `json:"dry_run,omitempty"`
 		Limit *int `json:"limit,omitempty"`
-		RepositoryIds []string `json:"repository_ids,omitempty"`
-		Services []models.EndpointsRepositoryScanService `json:"services,omitempty"`
+		RepositoryIds []string `json:"repository_ids,omitzero"`
+		Services []models.EndpointsRepositoryScanService `json:"services,omitzero"`
 	}{
 		DryRun: in.DryRun,
 		Limit: in.Limit,

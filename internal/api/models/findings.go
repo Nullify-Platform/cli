@@ -30,12 +30,12 @@ const (
 )
 
 type EndpointsGetFindingFeedbackOutput struct {
-	Feedback []EndpointsFindingFeedbackEntry `json:"feedback,omitempty"`
+	Feedback []EndpointsFindingFeedbackEntry `json:"feedback,omitzero"`
 }
 
 type EndpointsGetFindingTriageVersionsOutput struct {
 	Truncated bool `json:"truncated"`
-	Versions []ModelsFindingTriageVersion `json:"versions,omitempty"`
+	Versions []ModelsFindingTriageVersion `json:"versions,omitzero"`
 }
 
 type EndpointsPostFindingFeedbackInput struct {

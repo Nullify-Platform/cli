@@ -431,7 +431,7 @@ func (c *Client) ListPkgfirewallDevices(ctx context.Context, in ListPkgfirewallD
 // CreatePkgfirewallDevicesBulkApproveInput is the input for CreatePkgfirewallDevicesBulkApprove — Bulk approve package firewall devices.
 type CreatePkgfirewallDevicesBulkApproveInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	DeviceIds []string `json:"deviceIds,omitempty"`
+	DeviceIds []string `json:"deviceIds,omitzero"`
 	models.RequestScope
 }
 
@@ -455,7 +455,7 @@ func (c *Client) CreatePkgfirewallDevicesBulkApprove(ctx context.Context, in Cre
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		DeviceIds []string `json:"deviceIds,omitempty"`
+		DeviceIds []string `json:"deviceIds,omitzero"`
 	}{
 		DeviceIds: in.DeviceIds,
 	})
@@ -1203,7 +1203,7 @@ type CreatePkgfirewallExceptionRequestsRequestIdApproveInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	Days *int `json:"days,omitempty"`
 	Note *string `json:"note,omitempty"`
-	Overrides []string `json:"overrides,omitempty"`
+	Overrides []string `json:"overrides,omitzero"`
 	ScopeKind *string `json:"scopeKind,omitempty"`
 	ScopeValue *string `json:"scopeValue,omitempty"`
 	models.RequestScope
@@ -1232,7 +1232,7 @@ func (c *Client) CreatePkgfirewallExceptionRequestsRequestIdApprove(ctx context.
 	bodyBytes, err := json.Marshal(struct {
 		Days *int `json:"days,omitempty"`
 		Note *string `json:"note,omitempty"`
-		Overrides []string `json:"overrides,omitempty"`
+		Overrides []string `json:"overrides,omitzero"`
 		ScopeKind *string `json:"scopeKind,omitempty"`
 		ScopeValue *string `json:"scopeValue,omitempty"`
 	}{
@@ -1396,7 +1396,7 @@ type CreatePkgfirewallExceptionsInput struct {
 	Ecosystem string `json:"ecosystem"`
 	Kind string `json:"kind"`
 	Name string `json:"name"`
-	Overrides []string `json:"overrides,omitempty"`
+	Overrides []string `json:"overrides,omitzero"`
 	Reason string `json:"reason"`
 	ScopeKind *string `json:"scopeKind,omitempty"`
 	ScopeValue *string `json:"scopeValue,omitempty"`
@@ -1428,7 +1428,7 @@ func (c *Client) CreatePkgfirewallExceptions(ctx context.Context, in CreatePkgfi
 		Ecosystem string `json:"ecosystem"`
 		Kind string `json:"kind"`
 		Name string `json:"name"`
-		Overrides []string `json:"overrides,omitempty"`
+		Overrides []string `json:"overrides,omitzero"`
 		Reason string `json:"reason"`
 		ScopeKind *string `json:"scopeKind,omitempty"`
 		ScopeValue *string `json:"scopeValue,omitempty"`
@@ -1539,7 +1539,7 @@ type UpdatePkgfirewallExceptionsExceptionIdInput struct {
 	ExceptionID string `path:"exceptionId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	Days *int `json:"days,omitempty"`
-	Overrides []string `json:"overrides,omitempty"`
+	Overrides []string `json:"overrides,omitzero"`
 	Reason *string `json:"reason,omitempty"`
 	ScopeKind *string `json:"scopeKind,omitempty"`
 	ScopeValue *string `json:"scopeValue,omitempty"`
@@ -1569,7 +1569,7 @@ func (c *Client) UpdatePkgfirewallExceptionsExceptionId(ctx context.Context, in 
 
 	bodyBytes, err := json.Marshal(struct {
 		Days *int `json:"days,omitempty"`
-		Overrides []string `json:"overrides,omitempty"`
+		Overrides []string `json:"overrides,omitzero"`
 		Reason *string `json:"reason,omitempty"`
 		ScopeKind *string `json:"scopeKind,omitempty"`
 		ScopeValue *string `json:"scopeValue,omitempty"`

@@ -1116,7 +1116,7 @@ func (c *Client) ListContextAssetGraphReachability(ctx context.Context, in ListC
 // CreateContextAssetGraphResourceExposureInput is the input for CreateContextAssetGraphResourceExposure — List Asset Graph Resource Exposure.
 type CreateContextAssetGraphResourceExposureInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Resources []models.EndpointsAssetGraphResourceRef `json:"resources,omitempty"`
+	Resources []models.EndpointsAssetGraphResourceRef `json:"resources,omitzero"`
 	models.RequestScope
 }
 
@@ -1140,7 +1140,7 @@ func (c *Client) CreateContextAssetGraphResourceExposure(ctx context.Context, in
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Resources []models.EndpointsAssetGraphResourceRef `json:"resources,omitempty"`
+		Resources []models.EndpointsAssetGraphResourceRef `json:"resources,omitzero"`
 	}{
 		Resources: in.Resources,
 	})
@@ -4541,7 +4541,7 @@ type PatchContextAssetInventoryCategoryIdTagsInput struct {
 	Category string `path:"category" json:"-"`
 	ID string `path:"id" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Tags map[string]string `json:"tags,omitempty"`
+	Tags map[string]string `json:"tags,omitzero"`
 	models.RequestScope
 }
 
@@ -4567,7 +4567,7 @@ func (c *Client) PatchContextAssetInventoryCategoryIdTags(ctx context.Context, i
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Tags map[string]string `json:"tags,omitempty"`
+		Tags map[string]string `json:"tags,omitzero"`
 	}{
 		Tags: in.Tags,
 	})
@@ -7399,13 +7399,13 @@ func (c *Client) ListContextMemories(ctx context.Context, in ListContextMemories
 // CreateContextMemoriesInput is the input for CreateContextMemories — Create Memory.
 type CreateContextMemoriesInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Anchors []string `json:"anchors,omitempty"`
-	Citations []models.ModelsMemoryCitationsElem `json:"citations,omitempty"`
-	CommentIds []string `json:"commentIds,omitempty"`
+	Anchors []string `json:"anchors,omitzero"`
+	Citations []models.ModelsMemoryCitationsElem `json:"citations,omitzero"`
+	CommentIds []string `json:"commentIds,omitzero"`
 	Confidence *float64 `json:"confidence,omitempty"`
 	Content string `json:"content"`
 	CreatedBy *string `json:"createdBy,omitempty"`
-	CrossReferences []models.ModelsMemoryCrossReferencesElem `json:"crossReferences,omitempty"`
+	CrossReferences []models.ModelsMemoryCrossReferencesElem `json:"crossReferences,omitzero"`
 	EventTime *string `json:"eventTime,omitempty"`
 	IsUserCreated *bool `json:"isUserCreated,omitempty"`
 	MemoryClass *models.ModelsMemoryMemoryClass `json:"memoryClass,omitempty"`
@@ -7420,7 +7420,7 @@ type CreateContextMemoriesInput struct {
 	Scope *models.ModelsMemoryScope `json:"scope,omitempty"`
 	SourceEvent *string `json:"sourceEvent,omitempty"`
 	SupersedesMemoryID *string `json:"supersedesMemoryId,omitempty"`
-	Tags []string `json:"tags,omitempty"`
+	Tags []string `json:"tags,omitzero"`
 	Title *string `json:"title,omitempty"`
 	TrustTier *int `json:"trustTier,omitempty"`
 	models.RequestScope
@@ -7446,13 +7446,13 @@ func (c *Client) CreateContextMemories(ctx context.Context, in CreateContextMemo
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Anchors []string `json:"anchors,omitempty"`
-		Citations []models.ModelsMemoryCitationsElem `json:"citations,omitempty"`
-		CommentIds []string `json:"commentIds,omitempty"`
+		Anchors []string `json:"anchors,omitzero"`
+		Citations []models.ModelsMemoryCitationsElem `json:"citations,omitzero"`
+		CommentIds []string `json:"commentIds,omitzero"`
 		Confidence *float64 `json:"confidence,omitempty"`
 		Content string `json:"content"`
 		CreatedBy *string `json:"createdBy,omitempty"`
-		CrossReferences []models.ModelsMemoryCrossReferencesElem `json:"crossReferences,omitempty"`
+		CrossReferences []models.ModelsMemoryCrossReferencesElem `json:"crossReferences,omitzero"`
 		EventTime *string `json:"eventTime,omitempty"`
 		IsUserCreated *bool `json:"isUserCreated,omitempty"`
 		MemoryClass *models.ModelsMemoryMemoryClass `json:"memoryClass,omitempty"`
@@ -7467,7 +7467,7 @@ func (c *Client) CreateContextMemories(ctx context.Context, in CreateContextMemo
 		Scope *models.ModelsMemoryScope `json:"scope,omitempty"`
 		SourceEvent *string `json:"sourceEvent,omitempty"`
 		SupersedesMemoryID *string `json:"supersedesMemoryId,omitempty"`
-		Tags []string `json:"tags,omitempty"`
+		Tags []string `json:"tags,omitzero"`
 		Title *string `json:"title,omitempty"`
 		TrustTier *int `json:"trustTier,omitempty"`
 	}{
@@ -7611,7 +7611,7 @@ type CreateContextMemoriesGrepInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	Limit *int `json:"limit,omitempty"`
 	MemoryClass *models.ModelsMemoryMemoryClass `json:"memoryClass,omitempty"`
-	MemoryTypes []models.ModelsMemoryMemoryType `json:"memoryTypes,omitempty"`
+	MemoryTypes []models.ModelsMemoryMemoryType `json:"memoryTypes,omitzero"`
 	MinTrustTier *int `json:"minTrustTier,omitempty"`
 	Pattern string `json:"pattern"`
 	ResourceType *models.ModelsMemoryResourceType `json:"resourceType,omitempty"`
@@ -7641,7 +7641,7 @@ func (c *Client) CreateContextMemoriesGrep(ctx context.Context, in CreateContext
 	bodyBytes, err := json.Marshal(struct {
 		Limit *int `json:"limit,omitempty"`
 		MemoryClass *models.ModelsMemoryMemoryClass `json:"memoryClass,omitempty"`
-		MemoryTypes []models.ModelsMemoryMemoryType `json:"memoryTypes,omitempty"`
+		MemoryTypes []models.ModelsMemoryMemoryType `json:"memoryTypes,omitzero"`
 		MinTrustTier *int `json:"minTrustTier,omitempty"`
 		Pattern string `json:"pattern"`
 		ResourceType *models.ModelsMemoryResourceType `json:"resourceType,omitempty"`
@@ -7672,11 +7672,11 @@ func (c *Client) CreateContextMemoriesGrep(ctx context.Context, in CreateContext
 // CreateContextMemoriesSearchInput is the input for CreateContextMemoriesSearch — Search Memories.
 type CreateContextMemoriesSearchInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Anchors []string `json:"anchors,omitempty"`
+	Anchors []string `json:"anchors,omitzero"`
 	IncludeOrgWide *bool `json:"includeOrgWide,omitempty"`
 	Limit *int `json:"limit,omitempty"`
 	MemoryClass *models.ModelsMemoryMemoryClass `json:"memoryClass,omitempty"`
-	MemoryTypes []models.ModelsMemoryMemoryType `json:"memoryTypes,omitempty"`
+	MemoryTypes []models.ModelsMemoryMemoryType `json:"memoryTypes,omitzero"`
 	MinTrustTier *int `json:"minTrustTier,omitempty"`
 	Query string `json:"query"`
 	ResourceType *models.ModelsMemoryResourceType `json:"resourceType,omitempty"`
@@ -7704,11 +7704,11 @@ func (c *Client) CreateContextMemoriesSearch(ctx context.Context, in CreateConte
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Anchors []string `json:"anchors,omitempty"`
+		Anchors []string `json:"anchors,omitzero"`
 		IncludeOrgWide *bool `json:"includeOrgWide,omitempty"`
 		Limit *int `json:"limit,omitempty"`
 		MemoryClass *models.ModelsMemoryMemoryClass `json:"memoryClass,omitempty"`
-		MemoryTypes []models.ModelsMemoryMemoryType `json:"memoryTypes,omitempty"`
+		MemoryTypes []models.ModelsMemoryMemoryType `json:"memoryTypes,omitzero"`
 		MinTrustTier *int `json:"minTrustTier,omitempty"`
 		Query string `json:"query"`
 		ResourceType *models.ModelsMemoryResourceType `json:"resourceType,omitempty"`
@@ -7890,15 +7890,15 @@ func (c *Client) GetContextMemoriesMemoryId(ctx context.Context, in GetContextMe
 type PatchContextMemoriesMemoryIdInput struct {
 	MemoryID string `path:"memoryId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Citations []models.ModelsMemoryCitationsElem `json:"citations,omitempty"`
+	Citations []models.ModelsMemoryCitationsElem `json:"citations,omitzero"`
 	Confidence *float64 `json:"confidence,omitempty"`
 	Content *string `json:"content,omitempty"`
-	CrossReferences []models.ModelsMemoryCrossReferencesElem `json:"crossReferences,omitempty"`
+	CrossReferences []models.ModelsMemoryCrossReferencesElem `json:"crossReferences,omitzero"`
 	Metadata *models.ModelsMemoryMetadata `json:"metadata,omitempty"`
 	ParentNoteID *string `json:"parentNoteId,omitempty"`
 	Priority *models.ModelsMemoryPriority `json:"priority,omitempty"`
 	SupersedesMemoryID *string `json:"supersedesMemoryId,omitempty"`
-	Tags []string `json:"tags,omitempty"`
+	Tags []string `json:"tags,omitzero"`
 	Title *string `json:"title,omitempty"`
 	models.RequestScope
 }
@@ -7924,15 +7924,15 @@ func (c *Client) PatchContextMemoriesMemoryId(ctx context.Context, in PatchConte
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Citations []models.ModelsMemoryCitationsElem `json:"citations,omitempty"`
+		Citations []models.ModelsMemoryCitationsElem `json:"citations,omitzero"`
 		Confidence *float64 `json:"confidence,omitempty"`
 		Content *string `json:"content,omitempty"`
-		CrossReferences []models.ModelsMemoryCrossReferencesElem `json:"crossReferences,omitempty"`
+		CrossReferences []models.ModelsMemoryCrossReferencesElem `json:"crossReferences,omitzero"`
 		Metadata *models.ModelsMemoryMetadata `json:"metadata,omitempty"`
 		ParentNoteID *string `json:"parentNoteId,omitempty"`
 		Priority *models.ModelsMemoryPriority `json:"priority,omitempty"`
 		SupersedesMemoryID *string `json:"supersedesMemoryId,omitempty"`
-		Tags []string `json:"tags,omitempty"`
+		Tags []string `json:"tags,omitzero"`
 		Title *string `json:"title,omitempty"`
 	}{
 		Citations: in.Citations,
@@ -8371,11 +8371,11 @@ type CreateContextRepoScansInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	Branch *string `json:"branch,omitempty"`
 	CommitSha string `json:"commitSha"`
-	ProjectsTouched []models.EndpointsRepoScanProjectTouched `json:"projectsTouched,omitempty"`
+	ProjectsTouched []models.EndpointsRepoScanProjectTouched `json:"projectsTouched,omitzero"`
 	RepositoryID string `json:"repositoryId"`
-	SbomsGenerated []models.EndpointsRepoScanSBOMGenerated `json:"sbomsGenerated,omitempty"`
+	SbomsGenerated []models.EndpointsRepoScanSBOMGenerated `json:"sbomsGenerated,omitzero"`
 	Status *string `json:"status,omitempty"`
-	SubagentsRun map[string]models.EndpointsRepoScanSubagent `json:"subagentsRun,omitempty"`
+	SubagentsRun map[string]models.EndpointsRepoScanSubagent `json:"subagentsRun,omitzero"`
 	models.RequestScope
 }
 
@@ -8401,11 +8401,11 @@ func (c *Client) CreateContextRepoScans(ctx context.Context, in CreateContextRep
 	bodyBytes, err := json.Marshal(struct {
 		Branch *string `json:"branch,omitempty"`
 		CommitSha string `json:"commitSha"`
-		ProjectsTouched []models.EndpointsRepoScanProjectTouched `json:"projectsTouched,omitempty"`
+		ProjectsTouched []models.EndpointsRepoScanProjectTouched `json:"projectsTouched,omitzero"`
 		RepositoryID string `json:"repositoryId"`
-		SbomsGenerated []models.EndpointsRepoScanSBOMGenerated `json:"sbomsGenerated,omitempty"`
+		SbomsGenerated []models.EndpointsRepoScanSBOMGenerated `json:"sbomsGenerated,omitzero"`
 		Status *string `json:"status,omitempty"`
-		SubagentsRun map[string]models.EndpointsRepoScanSubagent `json:"subagentsRun,omitempty"`
+		SubagentsRun map[string]models.EndpointsRepoScanSubagent `json:"subagentsRun,omitzero"`
 	}{
 		Branch: in.Branch,
 		CommitSha: in.CommitSha,
@@ -8473,10 +8473,10 @@ type PatchContextRepoScansScanIdInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	CompletedAt *string `json:"completedAt,omitempty"`
 	ErrorMessage *string `json:"errorMessage,omitempty"`
-	ProjectsTouched []models.EndpointsRepoScanProjectTouched `json:"projectsTouched,omitempty"`
-	SbomsGenerated []models.EndpointsRepoScanSBOMGenerated `json:"sbomsGenerated,omitempty"`
+	ProjectsTouched []models.EndpointsRepoScanProjectTouched `json:"projectsTouched,omitzero"`
+	SbomsGenerated []models.EndpointsRepoScanSBOMGenerated `json:"sbomsGenerated,omitzero"`
 	Status *string `json:"status,omitempty"`
-	SubagentsRun map[string]models.EndpointsRepoScanSubagent `json:"subagentsRun,omitempty"`
+	SubagentsRun map[string]models.EndpointsRepoScanSubagent `json:"subagentsRun,omitzero"`
 	models.RequestScope
 }
 
@@ -8503,10 +8503,10 @@ func (c *Client) PatchContextRepoScansScanId(ctx context.Context, in PatchContex
 	bodyBytes, err := json.Marshal(struct {
 		CompletedAt *string `json:"completedAt,omitempty"`
 		ErrorMessage *string `json:"errorMessage,omitempty"`
-		ProjectsTouched []models.EndpointsRepoScanProjectTouched `json:"projectsTouched,omitempty"`
-		SbomsGenerated []models.EndpointsRepoScanSBOMGenerated `json:"sbomsGenerated,omitempty"`
+		ProjectsTouched []models.EndpointsRepoScanProjectTouched `json:"projectsTouched,omitzero"`
+		SbomsGenerated []models.EndpointsRepoScanSBOMGenerated `json:"sbomsGenerated,omitzero"`
 		Status *string `json:"status,omitempty"`
-		SubagentsRun map[string]models.EndpointsRepoScanSubagent `json:"subagentsRun,omitempty"`
+		SubagentsRun map[string]models.EndpointsRepoScanSubagent `json:"subagentsRun,omitzero"`
 	}{
 		CompletedAt: in.CompletedAt,
 		ErrorMessage: in.ErrorMessage,
@@ -8859,7 +8859,7 @@ type CreateContextRepositoriesRepositoryIdExecutionRecipesDiscoverInput struct {
 	RepositoryID string `path:"repositoryId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	Branch *string `json:"branch,omitempty"`
-	ProjectIds []string `json:"projectIds,omitempty"`
+	ProjectIds []string `json:"projectIds,omitzero"`
 	models.RequestScope
 }
 
@@ -8885,7 +8885,7 @@ func (c *Client) CreateContextRepositoriesRepositoryIdExecutionRecipesDiscover(c
 
 	bodyBytes, err := json.Marshal(struct {
 		Branch *string `json:"branch,omitempty"`
-		ProjectIds []string `json:"projectIds,omitempty"`
+		ProjectIds []string `json:"projectIds,omitzero"`
 	}{
 		Branch: in.Branch,
 		ProjectIds: in.ProjectIds,
@@ -9080,8 +9080,8 @@ type PatchContextRepositoriesRepositoryIdProjectsProjectIdInput struct {
 	DeletedAt *string `json:"deletedAt,omitempty"`
 	Description *string `json:"description,omitempty"`
 	IsDeleted *bool `json:"isDeleted,omitempty"`
-	Metadata map[string]json.RawMessage `json:"metadata,omitempty"`
-	Tags []string `json:"tags,omitempty"`
+	Metadata map[string]json.RawMessage `json:"metadata,omitzero"`
+	Tags []string `json:"tags,omitzero"`
 	models.RequestScope
 }
 
@@ -9110,8 +9110,8 @@ func (c *Client) PatchContextRepositoriesRepositoryIdProjectsProjectId(ctx conte
 		DeletedAt *string `json:"deletedAt,omitempty"`
 		Description *string `json:"description,omitempty"`
 		IsDeleted *bool `json:"isDeleted,omitempty"`
-		Metadata map[string]json.RawMessage `json:"metadata,omitempty"`
-		Tags []string `json:"tags,omitempty"`
+		Metadata map[string]json.RawMessage `json:"metadata,omitzero"`
+		Tags []string `json:"tags,omitzero"`
 	}{
 		DeletedAt: in.DeletedAt,
 		Description: in.Description,
@@ -9550,8 +9550,8 @@ type CreateContextRepositoriesRepositoryIdRepoContextTriggerInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	Branch *string `json:"branch,omitempty"`
 	Force *bool `json:"force,omitempty"`
-	PathPrefixes []string `json:"pathPrefixes,omitempty"`
-	Subagents []string `json:"subagents,omitempty"`
+	PathPrefixes []string `json:"pathPrefixes,omitzero"`
+	Subagents []string `json:"subagents,omitzero"`
 	models.RequestScope
 }
 
@@ -9578,8 +9578,8 @@ func (c *Client) CreateContextRepositoriesRepositoryIdRepoContextTrigger(ctx con
 	bodyBytes, err := json.Marshal(struct {
 		Branch *string `json:"branch,omitempty"`
 		Force *bool `json:"force,omitempty"`
-		PathPrefixes []string `json:"pathPrefixes,omitempty"`
-		Subagents []string `json:"subagents,omitempty"`
+		PathPrefixes []string `json:"pathPrefixes,omitzero"`
+		Subagents []string `json:"subagents,omitzero"`
 	}{
 		Branch: in.Branch,
 		Force: in.Force,
@@ -10743,7 +10743,7 @@ type PatchContextVaultFileFileNameInput struct {
 	FileName string `path:"fileName" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	DocumentID *string `json:"documentId,omitempty"`
-	Metadata map[string]json.RawMessage `json:"metadata,omitempty"`
+	Metadata map[string]json.RawMessage `json:"metadata,omitzero"`
 	ProcessedAt *string `json:"processedAt,omitempty"`
 	models.RequestScope
 }
@@ -10770,7 +10770,7 @@ func (c *Client) PatchContextVaultFileFileName(ctx context.Context, in PatchCont
 
 	bodyBytes, err := json.Marshal(struct {
 		DocumentID *string `json:"documentId,omitempty"`
-		Metadata map[string]json.RawMessage `json:"metadata,omitempty"`
+		Metadata map[string]json.RawMessage `json:"metadata,omitzero"`
 		ProcessedAt *string `json:"processedAt,omitempty"`
 	}{
 		DocumentID: in.DocumentID,
@@ -10878,7 +10878,7 @@ func (c *Client) ListContextVaultFilesList(ctx context.Context, in ListContextVa
 // CreateContextVaultIndexInput is the input for CreateContextVaultIndex — Index Vault Files.
 type CreateContextVaultIndexInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	FileIDs []string `json:"fileIDs,omitempty"`
+	FileIDs []string `json:"fileIDs,omitzero"`
 	models.RequestScope
 }
 
@@ -10902,7 +10902,7 @@ func (c *Client) CreateContextVaultIndex(ctx context.Context, in CreateContextVa
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		FileIDs []string `json:"fileIDs,omitempty"`
+		FileIDs []string `json:"fileIDs,omitzero"`
 	}{
 		FileIDs: in.FileIDs,
 	})
@@ -10923,7 +10923,7 @@ func (c *Client) CreateContextVaultIndex(ctx context.Context, in CreateContextVa
 // CreateContextVaultOnboardInput is the input for CreateContextVaultOnboard — Trigger Vault Onboarding.
 type CreateContextVaultOnboardInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	FileIDs []string `json:"fileIDs,omitempty"`
+	FileIDs []string `json:"fileIDs,omitzero"`
 	RunID *string `json:"runId,omitempty"`
 	models.RequestScope
 }
@@ -10948,7 +10948,7 @@ func (c *Client) CreateContextVaultOnboard(ctx context.Context, in CreateContext
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		FileIDs []string `json:"fileIDs,omitempty"`
+		FileIDs []string `json:"fileIDs,omitzero"`
 		RunID *string `json:"runId,omitempty"`
 	}{
 		FileIDs: in.FileIDs,
@@ -10971,8 +10971,8 @@ func (c *Client) CreateContextVaultOnboard(ctx context.Context, in CreateContext
 // CreateContextVaultSearchInput is the input for CreateContextVaultSearch — Search Vault Documents.
 type CreateContextVaultSearchInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	DocTypes []string `json:"docTypes,omitempty"`
-	DocumentIds []string `json:"documentIds,omitempty"`
+	DocTypes []string `json:"docTypes,omitzero"`
+	DocumentIds []string `json:"documentIds,omitzero"`
 	Limit *int `json:"limit,omitempty"`
 	Query string `json:"query"`
 	models.RequestScope
@@ -10998,8 +10998,8 @@ func (c *Client) CreateContextVaultSearch(ctx context.Context, in CreateContextV
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		DocTypes []string `json:"docTypes,omitempty"`
-		DocumentIds []string `json:"documentIds,omitempty"`
+		DocTypes []string `json:"docTypes,omitzero"`
+		DocumentIds []string `json:"documentIds,omitzero"`
 		Limit *int `json:"limit,omitempty"`
 		Query string `json:"query"`
 	}{

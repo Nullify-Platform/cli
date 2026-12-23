@@ -27,7 +27,7 @@ const (
 )
 
 type EndpointsAutofixCoordination struct {
-	Entries []EndpointsAutofixPRCoordination `json:"entries,omitempty"`
+	Entries []EndpointsAutofixPRCoordination `json:"entries,omitzero"`
 	Unavailable bool `json:"unavailable"`
 }
 
@@ -70,7 +70,7 @@ const (
 )
 
 type EndpointsAvailableAction struct {
-	Body map[string]json.RawMessage `json:"body,omitempty"`
+	Body map[string]json.RawMessage `json:"body,omitzero"`
 	Confirm *string `json:"confirm,omitempty"`
 	Href *string `json:"href,omitempty"`
 	ID string `json:"id"`
@@ -101,7 +101,7 @@ type EndpointsGetCSPMFindingAutofixStatusOutput struct {
 }
 
 type EndpointsGetCSPMFindingInstancesOutput struct {
-	Instances []ModelsCSPMFindingInstance `json:"instances,omitempty"`
+	Instances []ModelsCSPMFindingInstance `json:"instances,omitzero"`
 	OpenCount int `json:"openCount"`
 	TotalCount int `json:"totalCount"`
 	Version string `json:"version"`
@@ -119,7 +119,7 @@ type EndpointsGetCSPMFindingTriageOutput struct {
 }
 
 type EndpointsGetCSPMFindingsOutput struct {
-	Findings []ModelsCSPMFindingPreview `json:"findings,omitempty"`
+	Findings []ModelsCSPMFindingPreview `json:"findings,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	NumItems int `json:"numItems"`
 	TotalCount int `json:"totalCount"`
@@ -135,7 +135,7 @@ type EndpointsGetCSPMScansOutput struct {
 	NextToken *string `json:"nextToken,omitempty"`
 	NumItems int `json:"numItems"`
 	OpenFindings int `json:"openFindings"`
-	Scans []ModelsCSPMScanPreview `json:"scans,omitempty"`
+	Scans []ModelsCSPMScanPreview `json:"scans,omitzero"`
 	TotalCount int `json:"totalCount"`
 	Version string `json:"version"`
 }
@@ -164,12 +164,12 @@ type EndpointsPatchCSPMFindingOutput struct {
 type EndpointsPostAllowListCSPMFindingBatchInput struct {
 	AllowlistReason string `json:"allowlistReason"`
 	AllowlistType string `json:"allowlistType"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 }
 
 type EndpointsPostAllowListCSPMFindingBatchOutput struct {
-	Allowlisted []string `json:"allowlisted,omitempty"`
-	Failures []ModelsFindingBatchFailure `json:"failures,omitempty"`
+	Allowlisted []string `json:"allowlisted,omitzero"`
+	Failures []ModelsFindingBatchFailure `json:"failures,omitzero"`
 }
 
 type EndpointsPostAllowlistCSPMFindingInput struct {
@@ -206,7 +206,7 @@ type EndpointsPostCSPMFindingAutofixOutput struct {
 }
 
 type EndpointsPostCreateTicketCSPMFindingInput struct {
-	Assignees []ModelsUser `json:"assignees,omitempty"`
+	Assignees []ModelsUser `json:"assignees,omitzero"`
 	CampaignID *string `json:"campaignId,omitempty"`
 	CampaignTitle *string `json:"campaignTitle,omitempty"`
 	Message *string `json:"message,omitempty"`
@@ -229,13 +229,13 @@ type EndpointsPostMarkFalsePositiveCSPMFindingOutput struct {
 }
 
 type EndpointsPostUnallowListCSPMFindingBatchInput struct {
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 }
 
 type EndpointsPostUnallowListCSPMFindingBatchOutput struct {
-	Failures []ModelsFindingBatchFailure `json:"failures,omitempty"`
-	Unallowlisted []string `json:"unallowlisted,omitempty"`
+	Failures []ModelsFindingBatchFailure `json:"failures,omitzero"`
+	Unallowlisted []string `json:"unallowlisted,omitzero"`
 }
 
 type EndpointsPostUnallowlistCSPMFindingInput struct {
@@ -317,10 +317,10 @@ const (
 )
 
 type FrameworksResult struct {
-	Controls []FrameworksControlRef `json:"controls,omitempty"`
+	Controls []FrameworksControlRef `json:"controls,omitzero"`
 	Framework *FrameworksFrameworkID `json:"framework,omitempty"`
 	MappingConfidence *FrameworksConfidence `json:"mappingConfidence,omitempty"`
-	Notes []string `json:"notes,omitempty"`
+	Notes []string `json:"notes,omitzero"`
 	Rank *string `json:"rank,omitempty"`
 	Score *FrameworksScore `json:"score,omitempty"`
 	Version *string `json:"version,omitempty"`
@@ -361,13 +361,13 @@ type ModelsCSPMFinding struct {
 	BudgetUsed *float64 `json:"budgetUsed,omitempty"`
 	Category *string `json:"category,omitempty"`
 	CloudProvider *string `json:"cloudProvider,omitempty"`
-	ComplianceFrames []ModelsComplianceFrame `json:"complianceFrames,omitempty"`
+	ComplianceFrames []ModelsComplianceFrame `json:"complianceFrames,omitzero"`
 	ConcurrencyLimit *int `json:"concurrencyLimit,omitempty"`
 	CreatedAt *string `json:"createdAt,omitempty"`
-	CurrentConfig map[string]json.RawMessage `json:"currentConfig,omitempty"`
+	CurrentConfig map[string]json.RawMessage `json:"currentConfig,omitzero"`
 	DeletedAt *string `json:"deletedAt,omitempty"`
 	Description *string `json:"description,omitempty"`
-	ExpectedConfig map[string]json.RawMessage `json:"expectedConfig,omitempty"`
+	ExpectedConfig map[string]json.RawMessage `json:"expectedConfig,omitzero"`
 	ExploitabilityConfidence *string `json:"exploitabilityConfidence,omitempty"`
 	ExploitabilityLabel *string `json:"exploitabilityLabel,omitempty"`
 	FailedTriage *bool `json:"failedTriage,omitempty"`
@@ -396,13 +396,13 @@ type ModelsCSPMFinding struct {
 	PriorityLabelReason *string `json:"priorityLabelReason,omitempty"`
 	PriorityOverride *ModelsPriorityLabel `json:"priorityOverride,omitempty"`
 	PriorityScore *int `json:"priorityScore,omitempty"`
-	PullRequestsAutofix []ModelsPullRequestInfo `json:"pullRequestsAutofix,omitempty"`
+	PullRequestsAutofix []ModelsPullRequestInfo `json:"pullRequestsAutofix,omitzero"`
 	Region *string `json:"region,omitempty"`
 	ResolvedAt string `json:"resolvedAt"`
 	ResourceArn *string `json:"resourceArn,omitempty"`
 	ResourceID *string `json:"resourceId,omitempty"`
 	ResourceName *string `json:"resourceName,omitempty"`
-	ResourceTags map[string]string `json:"resourceTags,omitempty"`
+	ResourceTags map[string]string `json:"resourceTags,omitzero"`
 	ResourceType *string `json:"resourceType,omitempty"`
 	RuleID *string `json:"ruleId,omitempty"`
 	RuleURL *string `json:"ruleUrl,omitempty"`
@@ -445,7 +445,7 @@ type ModelsCSPMFindingInstance struct {
 	ResourceArn string `json:"resourceArn"`
 	ResourceID *string `json:"resourceId,omitempty"`
 	ResourceName *string `json:"resourceName,omitempty"`
-	ResourceTags map[string]string `json:"resourceTags,omitempty"`
+	ResourceTags map[string]string `json:"resourceTags,omitzero"`
 }
 
 type ModelsCSPMFindingPreview struct {
@@ -456,7 +456,7 @@ type ModelsCSPMFindingPreview struct {
 	AllowlistType *ModelsAllowlistType `json:"allowlistType,omitempty"`
 	Category *string `json:"category,omitempty"`
 	CloudProvider *string `json:"cloudProvider,omitempty"`
-	ComplianceFrames []ModelsComplianceFrame `json:"complianceFrames,omitempty"`
+	ComplianceFrames []ModelsComplianceFrame `json:"complianceFrames,omitzero"`
 	CreatedAt string `json:"createdAt"`
 	FalsePositiveReason *string `json:"falsePositiveReason,omitempty"`
 	ID string `json:"id"`
@@ -517,11 +517,11 @@ type ModelsCSPMScan struct {
 	Platform string `json:"platform"`
 	Progress *int `json:"progress,omitempty"`
 	Region *string `json:"region,omitempty"`
-	RegionsToScan []string `json:"regionsToScan,omitempty"`
-	ResourceCoverage map[string]json.RawMessage `json:"resourceCoverage,omitempty"`
-	ResourceTypes []string `json:"resourceTypes,omitempty"`
-	RulesToScan []string `json:"rulesToScan,omitempty"`
-	ScanConfig map[string]json.RawMessage `json:"scanConfig,omitempty"`
+	RegionsToScan []string `json:"regionsToScan,omitzero"`
+	ResourceCoverage map[string]json.RawMessage `json:"resourceCoverage,omitzero"`
+	ResourceTypes []string `json:"resourceTypes,omitzero"`
+	RulesToScan []string `json:"rulesToScan,omitzero"`
+	ScanConfig map[string]json.RawMessage `json:"scanConfig,omitzero"`
 	ScanType *ModelsCSPMScanType `json:"scanType,omitempty"`
 	ScannerConfig *string `json:"scannerConfig,omitempty"`
 	ScannerVersion *string `json:"scannerVersion,omitempty"`
@@ -546,7 +546,7 @@ type ModelsCSPMScanPreview struct {
 	IsArchived *bool `json:"isArchived,omitempty"`
 	Progress *int `json:"progress,omitempty"`
 	Region *string `json:"region,omitempty"`
-	RegionsToScan []string `json:"regionsToScan,omitempty"`
+	RegionsToScan []string `json:"regionsToScan,omitzero"`
 	ScanType *ModelsCSPMScanType `json:"scanType,omitempty"`
 	ScannerVersion *string `json:"scannerVersion,omitempty"`
 	StartedAt string `json:"startedAt"`
@@ -561,8 +561,8 @@ type ModelsCSPMScanPreview struct {
 type ModelsCSPMScanScope struct {
 	AccountID string `json:"accountId"`
 	CloudProvider ModelsCloudProvider `json:"cloudProvider"`
-	ResourceArns []string `json:"resourceArns,omitempty"`
-	RuleIds []string `json:"ruleIds,omitempty"`
+	ResourceArns []string `json:"resourceArns,omitzero"`
+	RuleIds []string `json:"ruleIds,omitzero"`
 }
 
 type ModelsCSPMScanSummary struct {
@@ -599,16 +599,16 @@ type ModelsCustomerQuestion struct {
 	AnsweredAt *string `json:"answeredAt,omitempty"`
 	CustomMessage *string `json:"customMessage,omitempty"`
 	Expiry *ModelsCustomerQuestionExpiry `json:"expiry,omitempty"`
-	FindingIds []string `json:"findingIds,omitempty"`
-	GapCategories []string `json:"gapCategories,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
+	GapCategories []string `json:"gapCategories,omitzero"`
 	ID *string `json:"id,omitempty"`
-	Options []ModelsCustomerQuestionOptionsElem `json:"options,omitempty"`
+	Options []ModelsCustomerQuestionOptionsElem `json:"options,omitzero"`
 	QuestionText *string `json:"questionText,omitempty"`
 	QuestionType *ModelsCustomerQuestionQuestionType `json:"questionType,omitempty"`
-	RelatedMemoryIds []string `json:"relatedMemoryIds,omitempty"`
+	RelatedMemoryIds []string `json:"relatedMemoryIds,omitzero"`
 	Scope *ModelsCustomerQuestionScope `json:"scope,omitempty"`
 	ScopeResourceID *string `json:"scopeResourceId,omitempty"`
-	UnknownIds []string `json:"unknownIds,omitempty"`
+	UnknownIds []string `json:"unknownIds,omitzero"`
 }
 
 type ModelsCustomerQuestionExpiry struct {
@@ -659,9 +659,9 @@ const (
 
 type ModelsCustomerQuestionSet struct {
 	CustomMessage *string `json:"customMessage,omitempty"`
-	GeneratedMemoryIds []string `json:"generatedMemoryIds,omitempty"`
+	GeneratedMemoryIds []string `json:"generatedMemoryIds,omitzero"`
 	ID *string `json:"id,omitempty"`
-	Questions []ModelsCustomerQuestion `json:"questions,omitempty"`
+	Questions []ModelsCustomerQuestion `json:"questions,omitzero"`
 }
 
 type ModelsFindingBatchFailureCode string
@@ -689,7 +689,7 @@ type ModelsTriageCloudContext struct {
 	Confidence *float64 `json:"confidence,omitempty"`
 	Mode *ModelsTriageCloudContextMode `json:"mode,omitempty"`
 	OwnershipBasis *ModelsTriageCloudContextOwnershipBasis `json:"ownershipBasis,omitempty"`
-	Repos []string `json:"repos,omitempty"`
+	Repos []string `json:"repos,omitzero"`
 	Thoughts *string `json:"thoughts,omitempty"`
 }
 
@@ -730,9 +730,9 @@ const (
 )
 
 type ModelsTriageComplianceImpact struct {
-	Citations []ModelsTriageReference `json:"citations,omitempty"`
+	Citations []ModelsTriageReference `json:"citations,omitzero"`
 	Confidence *ModelsTriageComplianceImpactConfidence `json:"confidence,omitempty"`
-	Frameworks []ModelsTriageComplianceFramework `json:"frameworks,omitempty"`
+	Frameworks []ModelsTriageComplianceFramework `json:"frameworks,omitzero"`
 	Rationale *string `json:"rationale,omitempty"`
 }
 
@@ -746,18 +746,18 @@ const (
 
 type ModelsTriageContainerAssessment struct {
 	AssessedCVEs *int `json:"assessedCVEs,omitempty"`
-	Batches []ModelsTriageContainerAssessmentBatchesElem `json:"batches,omitempty"`
-	FailureReasons []string `json:"failureReasons,omitempty"`
+	Batches []ModelsTriageContainerAssessmentBatchesElem `json:"batches,omitzero"`
+	FailureReasons []string `json:"failureReasons,omitzero"`
 	InputHash *string `json:"inputHash,omitempty"`
 	Status *ModelsTriageContainerAssessmentStatus `json:"status,omitempty"`
 	TotalCVEs *int `json:"totalCVEs,omitempty"`
-	UnassessedCVEs []string `json:"unassessedCVEs,omitempty"`
+	UnassessedCVEs []string `json:"unassessedCVEs,omitzero"`
 	UnassessedCount *int `json:"unassessedCount,omitempty"`
 }
 
 type ModelsTriageContainerAssessmentBatchesElem struct {
-	CompletedCVEs []string `json:"completedCVEs,omitempty"`
-	Cves []string `json:"cves,omitempty"`
+	CompletedCVEs []string `json:"completedCVEs,omitzero"`
+	Cves []string `json:"cves,omitzero"`
 	Reason *string `json:"reason,omitempty"`
 	Result *string `json:"result,omitempty"`
 	Status *ModelsTriageContainerAssessmentBatchesElemStatus `json:"status,omitempty"`
@@ -788,7 +788,7 @@ type ModelsTriageExploitability struct {
 	Label *ModelsTriageExploitabilityLabel `json:"label,omitempty"`
 	PrivilegesRequired *ModelsTriageExploitabilityPrivilegesRequired `json:"privilegesRequired,omitempty"`
 	Title *string `json:"title,omitempty"`
-	Unknowns []string `json:"unknowns,omitempty"`
+	Unknowns []string `json:"unknowns,omitzero"`
 	UserInteraction *ModelsTriageExploitabilityUserInteraction `json:"userInteraction,omitempty"`
 }
 
@@ -910,7 +910,7 @@ const (
 type ModelsTriageExploitabilityAttackVector struct {
 	Description *string `json:"description,omitempty"`
 	Label *ModelsTriageExploitabilityAttackVectorLabel `json:"label,omitempty"`
-	SubVectors []ModelsTriageExploitabilityAttackVectorSubVectorsElem `json:"subVectors,omitempty"`
+	SubVectors []ModelsTriageExploitabilityAttackVectorSubVectorsElem `json:"subVectors,omitzero"`
 }
 
 type ModelsTriageExploitabilityAttackVectorLabel string
@@ -1029,7 +1029,7 @@ type ModelsTriageExploitabilityPrivilegesRequired struct {
 	Description *string `json:"description,omitempty"`
 	Label *ModelsTriageExploitabilityPrivilegesRequiredLabel `json:"label,omitempty"`
 	Title *string `json:"title,omitempty"`
-	Types []ModelsTriageExploitabilityPrivilegesRequiredTypesElem `json:"types,omitempty"`
+	Types []ModelsTriageExploitabilityPrivilegesRequiredTypesElem `json:"types,omitzero"`
 }
 
 type ModelsTriageExploitabilityPrivilegesRequiredLabel string
@@ -1052,9 +1052,9 @@ const (
 type ModelsTriageExploitabilityUserInteraction struct {
 	Description *string `json:"description,omitempty"`
 	Label *ModelsTriageExploitabilityUserInteractionLabel `json:"label,omitempty"`
-	OtherTypes []string `json:"otherTypes,omitempty"`
+	OtherTypes []string `json:"otherTypes,omitzero"`
 	Title *string `json:"title,omitempty"`
-	Types []ModelsTriageExploitabilityUserInteractionTypesElem `json:"types,omitempty"`
+	Types []ModelsTriageExploitabilityUserInteractionTypesElem `json:"types,omitzero"`
 }
 
 type ModelsTriageExploitabilityUserInteractionLabel string
@@ -1080,7 +1080,7 @@ type ModelsTriageFixEffort struct {
 	Description *string `json:"description,omitempty"`
 	Label *ModelsTriageFixEffortLabel `json:"label,omitempty"`
 	Title *string `json:"title,omitempty"`
-	Unknowns []string `json:"unknowns,omitempty"`
+	Unknowns []string `json:"unknowns,omitzero"`
 }
 
 type ModelsTriageFixEffortConfidence string
@@ -1108,15 +1108,15 @@ type ModelsTriageImpact struct {
 	Integrity *ModelsTriageImpactIntegrity `json:"integrity,omitempty"`
 	Label *ModelsTriageImpactLabel `json:"label,omitempty"`
 	Title *string `json:"title,omitempty"`
-	Unknowns []string `json:"unknowns,omitempty"`
+	Unknowns []string `json:"unknowns,omitzero"`
 }
 
 type ModelsTriageImpactAvailability struct {
-	Cause []ModelsTriageImpactAvailabilityCauseElem `json:"cause,omitempty"`
+	Cause []ModelsTriageImpactAvailabilityCauseElem `json:"cause,omitzero"`
 	Description *string `json:"description,omitempty"`
 	Label *ModelsTriageImpactAvailabilityLabel `json:"label,omitempty"`
 	Title *string `json:"title,omitempty"`
-	Type []ModelsTriageImpactAvailabilityTypeElem `json:"type,omitempty"`
+	Type []ModelsTriageImpactAvailabilityTypeElem `json:"type,omitzero"`
 }
 
 type ModelsTriageImpactAvailabilityCauseElem string
@@ -1168,7 +1168,7 @@ const (
 )
 
 type ModelsTriageImpactConfidentiality struct {
-	DataLeaked []ModelsTriageImpactConfidentialityDataLeakedElem `json:"dataLeaked,omitempty"`
+	DataLeaked []ModelsTriageImpactConfidentialityDataLeakedElem `json:"dataLeaked,omitzero"`
 	Label *ModelsTriageImpactConfidentialityLabel `json:"label,omitempty"`
 }
 
@@ -1236,7 +1236,7 @@ type ModelsTriageImpactIntegrity struct {
 	Description *string `json:"description,omitempty"`
 	Label *ModelsTriageImpactIntegrityLabel `json:"label,omitempty"`
 	Title *string `json:"title,omitempty"`
-	Type []ModelsTriageImpactIntegrityTypeElem `json:"type,omitempty"`
+	Type []ModelsTriageImpactIntegrityTypeElem `json:"type,omitzero"`
 }
 
 type ModelsTriageImpactIntegrityLabel string
@@ -1273,7 +1273,7 @@ const (
 )
 
 type ModelsTriagePentest struct {
-	AttemptedCVEs []string `json:"attemptedCVEs,omitempty"`
+	AttemptedCVEs []string `json:"attemptedCVEs,omitzero"`
 	BrowserEvidence *ModelsTriagePentestBrowserEvidence `json:"browserEvidence,omitempty"`
 	Confidence *float64 `json:"confidence,omitempty"`
 	Cost *float64 `json:"cost,omitempty"`
@@ -1286,7 +1286,7 @@ type ModelsTriagePentest struct {
 	Report *string `json:"report,omitempty"`
 	ReproductionScript *string `json:"reproductionScript,omitempty"`
 	SourceAvailability *ModelsTriagePentestSourceAvailability `json:"sourceAvailability,omitempty"`
-	TestedEndpoints []ModelsTriagePentestTestedEndpointsElem `json:"testedEndpoints,omitempty"`
+	TestedEndpoints []ModelsTriagePentestTestedEndpointsElem `json:"testedEndpoints,omitzero"`
 	ValidatedBy *ModelsTriagePentestValidatedBy `json:"validatedBy,omitempty"`
 }
 
@@ -1294,12 +1294,12 @@ type ModelsTriagePentestBrowserEvidence struct {
 	Citation *string `json:"citation,omitempty"`
 	Family *string `json:"family,omitempty"`
 	Reason *string `json:"reason,omitempty"`
-	ScreenshotRefs []string `json:"screenshotRefs,omitempty"`
+	ScreenshotRefs []string `json:"screenshotRefs,omitzero"`
 	Verdict *string `json:"verdict,omitempty"`
 }
 
 type ModelsTriagePentestMutationDisclosure struct {
-	Writes []ModelsTriagePentestMutationDisclosureWritesElem `json:"writes,omitempty"`
+	Writes []ModelsTriagePentestMutationDisclosureWritesElem `json:"writes,omitzero"`
 	WritesAttempted *bool `json:"writesAttempted,omitempty"`
 }
 
@@ -1382,14 +1382,14 @@ type ModelsTriageRetriageComparison struct {
 	Narrative *string `json:"narrative,omitempty"`
 	NewInformation *ModelsTriageRetriageComparisonNewInformation `json:"newInformation,omitempty"`
 	QualityAssessment *ModelsTriageRetriageComparisonQualityAssessment `json:"qualityAssessment,omitempty"`
-	VerdictChanges []ModelsTriageRetriageComparisonVerdictChangesElem `json:"verdictChanges,omitempty"`
+	VerdictChanges []ModelsTriageRetriageComparisonVerdictChangesElem `json:"verdictChanges,omitzero"`
 }
 
 type ModelsTriageRetriageComparisonNewInformation struct {
 	CloudContextUpdated *bool `json:"cloudContextUpdated,omitempty"`
-	MemoryChanges []ModelsTriageRetriageComparisonNewInformationMemoryChangesElem `json:"memoryChanges,omitempty"`
+	MemoryChanges []ModelsTriageRetriageComparisonNewInformationMemoryChangesElem `json:"memoryChanges,omitzero"`
 	PentestResultAdded *bool `json:"pentestResultAdded,omitempty"`
-	UserComments []ModelsTriageRetriageComparisonNewInformationUserCommentsElem `json:"userComments,omitempty"`
+	UserComments []ModelsTriageRetriageComparisonNewInformationUserCommentsElem `json:"userComments,omitzero"`
 }
 
 type ModelsTriageRetriageComparisonNewInformationMemoryChangesElem struct {
@@ -1421,7 +1421,7 @@ const (
 )
 
 type ModelsTriageRetriageComparisonQualityAssessment struct {
-	RemainingUncertainties []string `json:"remainingUncertainties,omitempty"`
+	RemainingUncertainties []string `json:"remainingUncertainties,omitzero"`
 	SufficientEvidence *bool `json:"sufficientEvidence,omitempty"`
 }
 
@@ -1433,7 +1433,7 @@ type ModelsTriageRetriageComparisonVerdictChangesElem struct {
 }
 
 type ModelsTriageRetriageMetadata struct {
-	MemoryChanges []ModelsTriageRetriageMetadataMemoryChangesElem `json:"memoryChanges,omitempty"`
+	MemoryChanges []ModelsTriageRetriageMetadataMemoryChangesElem `json:"memoryChanges,omitzero"`
 	TriggeredAt *string `json:"triggeredAt,omitempty"`
 }
 
@@ -1465,7 +1465,7 @@ type ModelsTriageSeverity struct {
 	Confidence *ModelsTriageSeverityConfidence `json:"confidence,omitempty"`
 	Label *ModelsSeverityEnum `json:"label,omitempty"`
 	Score *int `json:"score,omitempty"`
-	Unknowns []string `json:"unknowns,omitempty"`
+	Unknowns []string `json:"unknowns,omitzero"`
 }
 
 type ModelsTriageStopReason string
@@ -1488,10 +1488,10 @@ const (
 )
 
 type ModelsTriageValidationFeedback struct {
-	Acknowledged []ModelsTriageValidationFeedbackAcknowledgedElem `json:"acknowledged,omitempty"`
+	Acknowledged []ModelsTriageValidationFeedbackAcknowledgedElem `json:"acknowledged,omitzero"`
 	RedactedAcknowledgedCount *int `json:"redactedAcknowledgedCount,omitempty"`
 	RedactedUnresolvedCount *int `json:"redactedUnresolvedCount,omitempty"`
-	UnresolvedIds []string `json:"unresolvedIds,omitempty"`
+	UnresolvedIds []string `json:"unresolvedIds,omitzero"`
 }
 
 type ModelsTriageValidationFeedbackAcknowledgedElem struct {
@@ -1500,9 +1500,9 @@ type ModelsTriageValidationFeedbackAcknowledgedElem struct {
 }
 
 type ModelsTriagedCSPMFinding struct {
-	AssessmentFactors []ModelsAssessmentFactor `json:"assessmentFactors,omitempty"`
+	AssessmentFactors []ModelsAssessmentFactor `json:"assessmentFactors,omitzero"`
 	Finding *ModelsCSPMFinding `json:"finding,omitempty"`
-	InvestigationSteps []ModelsInvestigationStep `json:"investigationSteps,omitempty"`
+	InvestigationSteps []ModelsInvestigationStep `json:"investigationSteps,omitzero"`
 	IsFalsePositive bool `json:"isFalsePositive"`
 	SourceAgentVersion *string `json:"sourceAgentVersion,omitempty"`
 	SourceInputHash *string `json:"sourceInputHash,omitempty"`

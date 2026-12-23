@@ -202,7 +202,7 @@ type CreateSastFindingsAllowlistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	AllowlistReason string `json:"allowlistReason"`
 	AllowlistType models.ModelsAllowlistType `json:"allowlistType"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	models.RequestScope
 }
 
@@ -228,7 +228,7 @@ func (c *Client) CreateSastFindingsAllowlist(ctx context.Context, in CreateSastF
 	bodyBytes, err := json.Marshal(struct {
 		AllowlistReason string `json:"allowlistReason"`
 		AllowlistType models.ModelsAllowlistType `json:"allowlistType"`
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 	}{
 		AllowlistReason: in.AllowlistReason,
 		AllowlistType: in.AllowlistType,
@@ -468,7 +468,7 @@ func (c *Client) ListSastFindingsPreview(ctx context.Context, in ListSastFinding
 // CreateSastFindingsUnallowlistInput is the input for CreateSastFindingsUnallowlist — Unallowlist Batch of SAST Findings.
 type CreateSastFindingsUnallowlistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 	models.RequestScope
 }
@@ -493,7 +493,7 @@ func (c *Client) CreateSastFindingsUnallowlist(ctx context.Context, in CreateSas
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 		UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 	}{
 		FindingIds: in.FindingIds,
@@ -751,7 +751,7 @@ func (c *Client) ListSastFindingsFindingIdAutofixCacheDiff(ctx context.Context, 
 type CreateSastFindingsFindingIdAutofixFixInput struct {
 	FindingID string `path:"findingId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Assignees []models.ModelsUser `json:"assignees,omitempty"`
+	Assignees []models.ModelsUser `json:"assignees,omitzero"`
 	Force *bool `json:"force,omitempty"`
 	Message *string `json:"message,omitempty"`
 	OriginCampaignID *string `json:"originCampaignId,omitempty"`
@@ -782,7 +782,7 @@ func (c *Client) CreateSastFindingsFindingIdAutofixFix(ctx context.Context, in C
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Assignees []models.ModelsUser `json:"assignees,omitempty"`
+		Assignees []models.ModelsUser `json:"assignees,omitzero"`
 		Force *bool `json:"force,omitempty"`
 		Message *string `json:"message,omitempty"`
 		OriginCampaignID *string `json:"originCampaignId,omitempty"`
@@ -978,7 +978,7 @@ func (c *Client) DeleteSastFindingsFindingIdTicket(ctx context.Context, in Delet
 type CreateSastFindingsFindingIdTicketInput struct {
 	FindingID string `path:"findingId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Assignees []models.ModelsUser `json:"assignees,omitempty"`
+	Assignees []models.ModelsUser `json:"assignees,omitzero"`
 	CampaignID *string `json:"campaignId,omitempty"`
 	CampaignTitle *string `json:"campaignTitle,omitempty"`
 	Message *string `json:"message,omitempty"`
@@ -1010,7 +1010,7 @@ func (c *Client) CreateSastFindingsFindingIdTicket(ctx context.Context, in Creat
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Assignees []models.ModelsUser `json:"assignees,omitempty"`
+		Assignees []models.ModelsUser `json:"assignees,omitzero"`
 		CampaignID *string `json:"campaignId,omitempty"`
 		CampaignTitle *string `json:"campaignTitle,omitempty"`
 		Message *string `json:"message,omitempty"`

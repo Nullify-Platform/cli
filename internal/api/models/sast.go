@@ -8,7 +8,7 @@ type EndpointsDeleteTicketSASTFindingOutput struct {
 }
 
 type EndpointsGetSASTEventsOutput struct {
-	Events []ModelsSASTEventInterface `json:"events,omitempty"`
+	Events []ModelsSASTEventInterface `json:"events,omitzero"`
 	NextToken string `json:"nextToken"`
 	NumItems int `json:"numItems"`
 	Version *string `json:"version,omitempty"`
@@ -25,7 +25,7 @@ type EndpointsGetSASTFindingAutofixStatusOutput struct {
 }
 
 type EndpointsGetSASTFindingEventsOutput struct {
-	Events []ModelsSASTEventInterface `json:"events,omitempty"`
+	Events []ModelsSASTEventInterface `json:"events,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	NumItems int `json:"numItems"`
 	Version *string `json:"version,omitempty"`
@@ -33,7 +33,7 @@ type EndpointsGetSASTFindingEventsOutput struct {
 
 type EndpointsGetSASTFindingFixOutput struct {
 	Commit string `json:"commit"`
-	Diffs []ModelsDiffFile `json:"diffs,omitempty"`
+	Diffs []ModelsDiffFile `json:"diffs,omitzero"`
 	Explanation string `json:"explanation"`
 	PullRequestBody string `json:"pullRequestBody"`
 	PullRequestTitle string `json:"pullRequestTitle"`
@@ -58,19 +58,19 @@ type EndpointsGetSASTFindingTriageOutput struct {
 }
 
 type EndpointsGetSASTFindingUsersOutput struct {
-	Users []ModelsCandidate `json:"users,omitempty"`
+	Users []ModelsCandidate `json:"users,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetSASTFindingsDetailedOutput struct {
-	Findings []ModelsSASTFinding `json:"findings,omitempty"`
+	Findings []ModelsSASTFinding `json:"findings,omitzero"`
 	NextToken string `json:"nextToken"`
 	NumItems int `json:"numItems"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetSASTFindingsOutput struct {
-	Findings []ModelsSASTFindingPreview `json:"findings,omitempty"`
+	Findings []ModelsSASTFindingPreview `json:"findings,omitzero"`
 	NextToken string `json:"nextToken"`
 	NumItems int `json:"numItems"`
 	Version *string `json:"version,omitempty"`
@@ -79,7 +79,7 @@ type EndpointsGetSASTFindingsOutput struct {
 type EndpointsGetSASTRepositoriesOutput struct {
 	NextToken string `json:"nextToken"`
 	NumItems int `json:"numItems"`
-	Repositories map[string]ModelsRepositoryPublic `json:"repositories,omitempty"`
+	Repositories map[string]ModelsRepositoryPublic `json:"repositories,omitzero"`
 	Version string `json:"version"`
 }
 
@@ -100,7 +100,7 @@ type EndpointsPatchSASTFindingOutput struct {
 type EndpointsPostAllowListSASTFindingBatchInput struct {
 	AllowlistReason string `json:"allowlistReason"`
 	AllowlistType ModelsAllowlistType `json:"allowlistType"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 }
 
 type EndpointsPostAllowlistSASTFindingInput struct {
@@ -115,7 +115,7 @@ type EndpointsPostAllowlistSASTFindingOutput struct {
 }
 
 type EndpointsPostAutofixSASTFindingInput struct {
-	Assignees []ModelsUser `json:"assignees,omitempty"`
+	Assignees []ModelsUser `json:"assignees,omitzero"`
 	Force *bool `json:"force,omitempty"`
 	Message *string `json:"message,omitempty"`
 	OriginCampaignID *string `json:"originCampaignId,omitempty"`
@@ -129,7 +129,7 @@ type EndpointsPostAutofixSASTFindingOutput struct {
 }
 
 type EndpointsPostCreateTicketSASTFindingInput struct {
-	Assignees []ModelsUser `json:"assignees,omitempty"`
+	Assignees []ModelsUser `json:"assignees,omitzero"`
 	CampaignID *string `json:"campaignId,omitempty"`
 	CampaignTitle *string `json:"campaignTitle,omitempty"`
 	Message *string `json:"message,omitempty"`
@@ -142,13 +142,13 @@ type EndpointsPostCreateTicketSASTFindingOutput struct {
 }
 
 type EndpointsPostUnallowListSASTFindingBatchInput struct {
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 }
 
 type EndpointsPostUnallowListSASTFindingBatchOutput struct {
-	Failures []ModelsFindingBatchFailure `json:"failures,omitempty"`
-	Unallowlisted []string `json:"unallowlisted,omitempty"`
+	Failures []ModelsFindingBatchFailure `json:"failures,omitzero"`
+	Unallowlisted []string `json:"unallowlisted,omitzero"`
 }
 
 type EndpointsPostUnallowlistSASTFindingInput struct {
@@ -156,7 +156,7 @@ type EndpointsPostUnallowlistSASTFindingInput struct {
 }
 
 type EndpointsSCAScanRunOutcome struct {
-	CoverageGaps []ModelsSCAScanCoverageGap `json:"coverageGaps,omitempty"`
+	CoverageGaps []ModelsSCAScanCoverageGap `json:"coverageGaps,omitzero"`
 	Degraded *bool `json:"degraded,omitempty"`
 	FailureStage *string `json:"failureStage,omitempty"`
 	KeptLiveCoverage *int `json:"keptLiveCoverage,omitempty"`
@@ -251,16 +251,16 @@ type ModelsSASTFinding struct {
 	ConcurrencyLimit *int `json:"concurrencyLimit,omitempty"`
 	CreatedAt *string `json:"createdAt,omitempty"`
 	Cwe *int `json:"cwe,omitempty"`
-	CweIds []int `json:"cweIds,omitempty"`
+	CweIds []int `json:"cweIds,omitzero"`
 	DeletedAt *string `json:"deletedAt,omitempty"`
 	Description *string `json:"description,omitempty"`
 	EndLine *int `json:"endLine,omitempty"`
-	EndLines []int `json:"endLines,omitempty"`
+	EndLines []int `json:"endLines,omitzero"`
 	Entrypoint *string `json:"entrypoint,omitempty"`
 	ExploitabilityConfidence *string `json:"exploitabilityConfidence,omitempty"`
 	ExploitabilityLabel *string `json:"exploitabilityLabel,omitempty"`
 	FailedTriage *bool `json:"failedTriage,omitempty"`
-	FileOwners []ModelsFileOwner `json:"fileOwners,omitempty"`
+	FileOwners []ModelsFileOwner `json:"fileOwners,omitzero"`
 	FilePath *string `json:"filePath,omitempty"`
 	FirstSeenCommit *string `json:"firstSeenCommit,omitempty"`
 	FixCommit *string `json:"fixCommit,omitempty"`
@@ -292,8 +292,8 @@ type ModelsSASTFinding struct {
 	PriorityScore *int `json:"priorityScore,omitempty"`
 	ProjectID *string `json:"projectId,omitempty"`
 	ProjectName *string `json:"projectName,omitempty"`
-	PullRequestsAllowlist []ModelsPullRequestInfo `json:"pullRequestsAllowlist,omitempty"`
-	PullRequestsAutofix []ModelsPullRequestInfo `json:"pullRequestsAutofix,omitempty"`
+	PullRequestsAllowlist []ModelsPullRequestInfo `json:"pullRequestsAllowlist,omitzero"`
+	PullRequestsAutofix []ModelsPullRequestInfo `json:"pullRequestsAutofix,omitzero"`
 	PureInsertion *bool `json:"pureInsertion,omitempty"`
 	Repository *string `json:"repository,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
@@ -302,7 +302,7 @@ type ModelsSASTFinding struct {
 	RuleConfidenceLabel *string `json:"ruleConfidenceLabel,omitempty"`
 	RuleHash *string `json:"ruleHash,omitempty"`
 	RuleID *string `json:"ruleId,omitempty"`
-	RuleIds []string `json:"ruleIds,omitempty"`
+	RuleIds []string `json:"ruleIds,omitzero"`
 	RuleImpact *float64 `json:"ruleImpact,omitempty"`
 	RuleImpactLabel *string `json:"ruleImpactLabel,omitempty"`
 	RuleLikelihood *float64 `json:"ruleLikelihood,omitempty"`
@@ -310,14 +310,14 @@ type ModelsSASTFinding struct {
 	RuleSeverity *float64 `json:"ruleSeverity,omitempty"`
 	RuleSeverityLabel *string `json:"ruleSeverityLabel,omitempty"`
 	RuleURL *string `json:"ruleUrl,omitempty"`
-	RuleUrls []string `json:"ruleUrls,omitempty"`
+	RuleUrls []string `json:"ruleUrls,omitzero"`
 	Severity *ModelsSeverity `json:"severity,omitempty"`
 	SeverityConfidence *string `json:"severityConfidence,omitempty"`
 	SeverityLabel *ModelsSeverity `json:"severityLabel,omitempty"`
 	SeverityOverride *ModelsSeverity `json:"severityOverride,omitempty"`
 	SeverityScore *int `json:"severityScore,omitempty"`
 	StartLine *int `json:"startLine,omitempty"`
-	StartLines []int `json:"startLines,omitempty"`
+	StartLines []int `json:"startLines,omitzero"`
 	TenantID *string `json:"tenantId,omitempty"`
 	Ticket *ModelsTicketProvider `json:"ticket,omitempty"`
 	TicketState *string `json:"ticketState,omitempty"`
@@ -350,11 +350,11 @@ type ModelsSASTFindingPreview struct {
 	CommitHash string `json:"commitHash"`
 	CreatedAt string `json:"createdAt"`
 	Cwe int `json:"cwe"`
-	CweIds []int `json:"cweIds,omitempty"`
+	CweIds []int `json:"cweIds,omitzero"`
 	EndLine int `json:"endLine"`
-	EndLines []int `json:"endLines,omitempty"`
+	EndLines []int `json:"endLines,omitzero"`
 	Entrypoint string `json:"entrypoint"`
-	FileOwners []ModelsFileOwner `json:"fileOwners,omitempty"`
+	FileOwners []ModelsFileOwner `json:"fileOwners,omitzero"`
 	FilePath string `json:"filePath"`
 	FirstSeenCommit string `json:"firstSeenCommit"`
 	GraphExists bool `json:"graphExists"`
@@ -373,19 +373,19 @@ type ModelsSASTFindingPreview struct {
 	PriorityScore int `json:"priorityScore"`
 	ProjectID string `json:"projectId"`
 	ProjectName string `json:"projectName"`
-	PullRequestsAllowlist []ModelsPullRequestInfo `json:"pullRequestsAllowlist,omitempty"`
-	PullRequestsAutofix []ModelsPullRequestInfo `json:"pullRequestsAutofix,omitempty"`
+	PullRequestsAllowlist []ModelsPullRequestInfo `json:"pullRequestsAllowlist,omitzero"`
+	PullRequestsAutofix []ModelsPullRequestInfo `json:"pullRequestsAutofix,omitzero"`
 	Repository string `json:"repository"`
 	RepositoryID string `json:"repositoryId"`
 	RuleID string `json:"ruleId"`
-	RuleIds []string `json:"ruleIds,omitempty"`
+	RuleIds []string `json:"ruleIds,omitzero"`
 	RuleURL string `json:"ruleUrl"`
-	RuleUrls []string `json:"ruleUrls,omitempty"`
+	RuleUrls []string `json:"ruleUrls,omitzero"`
 	Severity ModelsSeverity `json:"severity"`
 	SeverityLabel *ModelsSeverity `json:"severityLabel,omitempty"`
 	SeverityOverride *ModelsSeverity `json:"severityOverride,omitempty"`
 	StartLine int `json:"startLine"`
-	StartLines []int `json:"startLines,omitempty"`
+	StartLines []int `json:"startLines,omitzero"`
 	TenantID string `json:"tenantId"`
 	Ticket *ModelsTicketProvider `json:"ticket,omitempty"`
 	Title string `json:"title"`
@@ -397,8 +397,8 @@ type ModelsSASTFindingPreview struct {
 
 type ModelsSCAScanCoverageGap struct {
 	Cause *string `json:"cause,omitempty"`
-	Ecosystems []string `json:"ecosystems,omitempty"`
-	PackageAuth []ModelsSBOMPackageAuth `json:"packageAuth,omitempty"`
+	Ecosystems []string `json:"ecosystems,omitzero"`
+	PackageAuth []ModelsSBOMPackageAuth `json:"packageAuth,omitzero"`
 	Reason *string `json:"reason,omitempty"`
 	Scope *string `json:"scope,omitempty"`
 	Side *string `json:"side,omitempty"`
@@ -418,13 +418,13 @@ type ModelsSCASuspectSBOM struct {
 
 type ModelsTriagedSASTFinding struct {
 	AgentVersion string `json:"agentVersion"`
-	AssessmentFactors []ModelsAssessmentFactor `json:"assessmentFactors,omitempty"`
+	AssessmentFactors []ModelsAssessmentFactor `json:"assessmentFactors,omitzero"`
 	CodeContext *ModelsCodeContext `json:"codeContext,omitempty"`
-	ExploitEvidence []ModelsExploitEvidenceAttachment `json:"exploitEvidence,omitempty"`
+	ExploitEvidence []ModelsExploitEvidenceAttachment `json:"exploitEvidence,omitzero"`
 	FalsePositiveReason *string `json:"falsePositiveReason,omitempty"`
 	Finding *ModelsSASTFinding `json:"finding,omitempty"`
 	FixStoryPointEstimate *int `json:"fixStoryPointEstimate,omitempty"`
-	InvestigationSteps []ModelsInvestigationStep `json:"investigationSteps,omitempty"`
+	InvestigationSteps []ModelsInvestigationStep `json:"investigationSteps,omitzero"`
 	IsFalsePositive bool `json:"isFalsePositive"`
 	OrgContextVersion string `json:"orgContextVersion"`
 	Priority *ModelsCodeFindingPriority `json:"priority,omitempty"`

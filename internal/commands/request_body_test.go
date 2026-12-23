@@ -260,3 +260,74 @@ func TestEveryWriteCommandRefusesUnknownField(t *testing.T) {
 	}
 	require.Positive(t, checked)
 }
+
+func TestWriteCommandKeepsEmptyListsAndMaps(t *testing.T) {
+	const policy = `"author":"off","automation":"off","committer":"off","dependencies":"off","destination":"off","domains":"off","incomplete":"off","integrity":"off","kind":"off","owners":"off","packages":"off","protectedRefs":"off","secrets":"block","signatures":"off","version":1`
+	tests := []struct {
+		name     string
+		register func(*cobra.Command, ClientFactory)
+		args     []string
+		body     string
+	}{
+		{
+			name:     "nested list is empty",
+			register: RegisterAdminCommands,
+			args:     []string{"admin", "update-git-firewall-policy"},
+			body:     `{"expectedRevision":3,"policy":{` + policy + `,"protectedRefPatterns":[]}}`,
+		},
+		{
+			name:     "nested list is absent",
+			register: RegisterAdminCommands,
+			args:     []string{"admin", "update-git-firewall-policy"},
+			body:     `{"expectedRevision":3,"policy":{` + policy + `}}`,
+		},
+		{
+			name:     "nested list has values",
+			register: RegisterAdminCommands,
+			args:     []string{"admin", "update-git-firewall-policy"},
+			body:     `{"expectedRevision":3,"policy":{` + policy + `,"protectedRefPatterns":["refs/heads/main"]}}`,
+		},
+		{
+			name:     "top-level list is empty",
+			register: RegisterContextCommands,
+			args:     []string{"context", "create-memories"},
+			body:     `{"content":"a","memoryType":"knowledge","tags":[]}`,
+		},
+		{
+			name:     "top-level map is empty",
+			register: RegisterContextCommands,
+			args:     []string{"context", "patch-tags", "service", "x"},
+			body:     `{"tags":{}}`,
+		},
+		{
+			name:     "top-level map is absent",
+			register: RegisterContextCommands,
+			args:     []string{"context", "patch-tags", "service", "x"},
+			body:     `{}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				assert.JSONEq(t, tt.body, string(body))
+				_, err = io.WriteString(w, `{}`)
+				assert.NoError(t, err)
+			}))
+			defer server.Close()
+
+			client := &api.Client{BaseURL: server.URL, HTTPClient: server.Client()}
+			root := &cobra.Command{Use: "api", SilenceErrors: true, SilenceUsage: true}
+			root.SetOut(io.Discard)
+			tt.register(root, func(context.Context) (*api.Client, error) { return client, nil })
+			root.SetArgs(append(tt.args, "--data", tt.body))
+
+			require.NoError(t, root.ExecuteContext(t.Context()))
+			require.Equal(t, 1, calls)
+		})
+	}
+}

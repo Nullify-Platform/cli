@@ -4,12 +4,12 @@ package models
 import "encoding/json"
 
 type EndpointsBatchQueryDependenciesInput struct {
-	Packages []EndpointsBatchQueryDependencyPackage `json:"packages,omitempty"`
+	Packages []EndpointsBatchQueryDependencyPackage `json:"packages,omitzero"`
 }
 
 type EndpointsBatchQueryDependenciesOutput struct {
 	IntegrityBudgetExhausted *bool `json:"integrityBudgetExhausted,omitempty"`
-	Results []EndpointsBatchQueryDependencyResult `json:"results,omitempty"`
+	Results []EndpointsBatchQueryDependencyResult `json:"results,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -42,12 +42,12 @@ type EndpointsBatchQueryDependencyResult struct {
 	ProvenanceMissing *bool `json:"provenanceMissing,omitempty"`
 	ProvenanceVerified *bool `json:"provenanceVerified,omitempty"`
 	Version *string `json:"version,omitempty"`
-	Vulnerabilities []EndpointsBatchQueryVulnInfo `json:"vulnerabilities,omitempty"`
+	Vulnerabilities []EndpointsBatchQueryVulnInfo `json:"vulnerabilities,omitzero"`
 }
 
 type EndpointsBatchQueryVulnInfo struct {
 	AdvisoryID *string `json:"advisoryId,omitempty"`
-	Aliases []string `json:"aliases,omitempty"`
+	Aliases []string `json:"aliases,omitzero"`
 	CvssScore *float64 `json:"cvssScore,omitempty"`
 	FixedVersion *string `json:"fixedVersion,omitempty"`
 	IsKev *bool `json:"isKev,omitempty"`
@@ -61,7 +61,7 @@ type EndpointsDeleteTicketSCPMFindingOutput struct {
 }
 
 type EndpointsGetSCPMEventsOutput struct {
-	Events []ModelsSCPMEventInterface `json:"events,omitempty"`
+	Events []ModelsSCPMEventInterface `json:"events,omitzero"`
 	NextToken string `json:"nextToken"`
 	NumItems int `json:"numItems"`
 	Version *string `json:"version,omitempty"`
@@ -78,7 +78,7 @@ type EndpointsGetSCPMFindingAutofixStatusOutput struct {
 }
 
 type EndpointsGetSCPMFindingEventsOutput struct {
-	Events []ModelsSCPMEventInterface `json:"events,omitempty"`
+	Events []ModelsSCPMEventInterface `json:"events,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	NumItems int `json:"numItems"`
 	Version *string `json:"version,omitempty"`
@@ -86,7 +86,7 @@ type EndpointsGetSCPMFindingEventsOutput struct {
 
 type EndpointsGetSCPMFindingOutput struct {
 	Finding ModelsSCPMFinding `json:"finding"`
-	Movements []ModelsSCPMFindingMovement `json:"movements,omitempty"`
+	Movements []ModelsSCPMFindingMovement `json:"movements,omitzero"`
 	PresignedURL string `json:"presignedUrl"`
 	Version *string `json:"version,omitempty"`
 }
@@ -99,13 +99,13 @@ type EndpointsGetSCPMFindingTriageOutput struct {
 }
 
 type EndpointsGetSCPMFindingUsersOutput struct {
-	Users []ModelsCandidate `json:"users,omitempty"`
+	Users []ModelsCandidate `json:"users,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetSCPMFindingsDetailedOutput struct {
 	CooldownWarnOnly *bool `json:"cooldownWarnOnly,omitempty"`
-	Findings []ModelsSCPMFinding `json:"findings,omitempty"`
+	Findings []ModelsSCPMFinding `json:"findings,omitzero"`
 	NextToken string `json:"nextToken"`
 	NumItems int `json:"numItems"`
 	ScannedBaseline *bool `json:"scannedBaseline,omitempty"`
@@ -113,7 +113,7 @@ type EndpointsGetSCPMFindingsDetailedOutput struct {
 }
 
 type EndpointsGetSCPMFindingsOutput struct {
-	Findings []ModelsSCPMFindingPreview `json:"findings,omitempty"`
+	Findings []ModelsSCPMFindingPreview `json:"findings,omitzero"`
 	NextToken string `json:"nextToken"`
 	NumItems int `json:"numItems"`
 	Version *string `json:"version,omitempty"`
@@ -122,17 +122,17 @@ type EndpointsGetSCPMFindingsOutput struct {
 type EndpointsGetSCPMRepositoriesOutput struct {
 	NextToken string `json:"nextToken"`
 	NumItems int `json:"numItems"`
-	Repositories map[string]ModelsRepositoryPublic `json:"repositories,omitempty"`
+	Repositories map[string]ModelsRepositoryPublic `json:"repositories,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetSCPMSettingsOutput struct {
-	AcceptedLicenses []string `json:"acceptedLicenses,omitempty"`
+	AcceptedLicenses []string `json:"acceptedLicenses,omitzero"`
 	CooldownDays int `json:"cooldownDays"`
 	CooldownEnabled bool `json:"cooldownEnabled"`
-	CooldownOverrides map[string]int `json:"cooldownOverrides,omitempty"`
+	CooldownOverrides map[string]int `json:"cooldownOverrides,omitzero"`
 	CooldownWarnOnly bool `json:"cooldownWarnOnly"`
-	PackageAllowlist []ModelsSCPMPackageAllowlistEntry `json:"packageAllowlist,omitempty"`
+	PackageAllowlist []ModelsSCPMPackageAllowlistEntry `json:"packageAllowlist,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -151,7 +151,7 @@ type EndpointsPatchSCPMFindingOutput struct {
 type EndpointsPostAllowListSCPMFindingBatchInput struct {
 	AllowlistReason string `json:"allowlistReason"`
 	AllowlistType ModelsAllowlistType `json:"allowlistType"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 }
 
 type EndpointsPostAllowlistSCPMFindingInput struct {
@@ -166,7 +166,7 @@ type EndpointsPostAllowlistSCPMFindingOutput struct {
 }
 
 type EndpointsPostAutofixSCPMFindingInput struct {
-	Assignees []ModelsUser `json:"assignees,omitempty"`
+	Assignees []ModelsUser `json:"assignees,omitzero"`
 	Force *bool `json:"force,omitempty"`
 	Message *string `json:"message,omitempty"`
 	OriginCampaignID *string `json:"originCampaignId,omitempty"`
@@ -180,7 +180,7 @@ type EndpointsPostAutofixSCPMFindingOutput struct {
 }
 
 type EndpointsPostCreateTicketSCPMFindingInput struct {
-	Assignees []ModelsUser `json:"assignees,omitempty"`
+	Assignees []ModelsUser `json:"assignees,omitzero"`
 	CampaignID *string `json:"campaignId,omitempty"`
 	CampaignTitle *string `json:"campaignTitle,omitempty"`
 	Message *string `json:"message,omitempty"`
@@ -203,13 +203,13 @@ type EndpointsPostGetUploadSCPMFindingsURLOutput struct {
 }
 
 type EndpointsPostUnallowListSCPMFindingBatchInput struct {
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 }
 
 type EndpointsPostUnallowListSCPMFindingBatchOutput struct {
-	Failures []ModelsFindingBatchFailure `json:"failures,omitempty"`
-	Unallowlisted []string `json:"unallowlisted,omitempty"`
+	Failures []ModelsFindingBatchFailure `json:"failures,omitzero"`
+	Unallowlisted []string `json:"unallowlisted,omitzero"`
 }
 
 type EndpointsPostUnallowlistSCPMFindingInput struct {
@@ -221,21 +221,21 @@ type EndpointsPostUnmarkFalsePositiveSCPMFindingOutput struct {
 }
 
 type EndpointsPutSCPMSettingsInput struct {
-	AcceptedLicenses []string `json:"acceptedLicenses,omitempty"`
+	AcceptedLicenses []string `json:"acceptedLicenses,omitzero"`
 	CooldownDays int `json:"cooldownDays"`
 	CooldownEnabled bool `json:"cooldownEnabled"`
-	CooldownOverrides map[string]int `json:"cooldownOverrides,omitempty"`
+	CooldownOverrides map[string]int `json:"cooldownOverrides,omitzero"`
 	CooldownWarnOnly *bool `json:"cooldownWarnOnly,omitempty"`
-	PackageAllowlist []ModelsSCPMPackageAllowlistEntry `json:"packageAllowlist,omitempty"`
+	PackageAllowlist []ModelsSCPMPackageAllowlistEntry `json:"packageAllowlist,omitzero"`
 }
 
 type EndpointsPutSCPMSettingsOutput struct {
-	AcceptedLicenses []string `json:"acceptedLicenses,omitempty"`
+	AcceptedLicenses []string `json:"acceptedLicenses,omitzero"`
 	CooldownDays int `json:"cooldownDays"`
 	CooldownEnabled bool `json:"cooldownEnabled"`
-	CooldownOverrides map[string]int `json:"cooldownOverrides,omitempty"`
+	CooldownOverrides map[string]int `json:"cooldownOverrides,omitzero"`
 	CooldownWarnOnly bool `json:"cooldownWarnOnly"`
-	PackageAllowlist []ModelsSCPMPackageAllowlistEntry `json:"packageAllowlist,omitempty"`
+	PackageAllowlist []ModelsSCPMPackageAllowlistEntry `json:"packageAllowlist,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -278,7 +278,7 @@ type ModelsSCPMFinding struct {
 	ExploitabilityLabel *string `json:"exploitabilityLabel,omitempty"`
 	FailedTriage *bool `json:"failedTriage,omitempty"`
 	FalsePositiveReason *string `json:"falsePositiveReason,omitempty"`
-	FileOwners []ModelsFileOwner `json:"fileOwners,omitempty"`
+	FileOwners []ModelsFileOwner `json:"fileOwners,omitzero"`
 	FilePath *string `json:"filePath,omitempty"`
 	FindingType *ModelsSCPMFindingType `json:"findingType,omitempty"`
 	FirstSeenCommit *string `json:"firstSeenCommit,omitempty"`
@@ -294,7 +294,7 @@ type ModelsSCPMFinding struct {
 	IsLatest bool `json:"isLatest"`
 	IsResolved bool `json:"isResolved"`
 	Language *string `json:"language,omitempty"`
-	Locations []string `json:"locations,omitempty"`
+	Locations []string `json:"locations,omitzero"`
 	LockfilePath *string `json:"lockfilePath,omitempty"`
 	ManifestPath *string `json:"manifestPath,omitempty"`
 	Message *string `json:"message,omitempty"`
@@ -311,7 +311,7 @@ type ModelsSCPMFinding struct {
 	ProjectName *string `json:"projectName,omitempty"`
 	PullRequestID *string `json:"pullRequestId,omitempty"`
 	PullRequestURL *string `json:"pullRequestUrl,omitempty"`
-	PullRequestsAutofix []ModelsPullRequestInfo `json:"pullRequestsAutofix,omitempty"`
+	PullRequestsAutofix []ModelsPullRequestInfo `json:"pullRequestsAutofix,omitzero"`
 	PureInsertion *bool `json:"pureInsertion,omitempty"`
 	Repository *string `json:"repository,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
@@ -362,7 +362,7 @@ type ModelsSCPMFindingPreview struct {
 	LockfilePath string `json:"lockfilePath"`
 	ManifestPath string `json:"manifestPath"`
 	Message string `json:"message"`
-	Owasp []string `json:"owasp,omitempty"`
+	Owasp []string `json:"owasp,omitzero"`
 	Owner string `json:"owner"`
 	PackageManager string `json:"packageManager"`
 	PackageName string `json:"packageName"`
@@ -376,7 +376,7 @@ type ModelsSCPMFindingPreview struct {
 	ProjectName string `json:"projectName"`
 	PullRequestID string `json:"pullRequestId"`
 	PullRequestURL string `json:"pullRequestUrl"`
-	References []string `json:"references,omitempty"`
+	References []string `json:"references,omitzero"`
 	Repository string `json:"repository"`
 	RepositoryID string `json:"repositoryId"`
 	RuleID string `json:"ruleId"`
@@ -384,7 +384,7 @@ type ModelsSCPMFindingPreview struct {
 	RuleSourceID string `json:"ruleSourceId"`
 	Severity ModelsSeverity `json:"severity"`
 	SeverityOverride *ModelsSeverity `json:"severityOverride,omitempty"`
-	Tags []string `json:"tags,omitempty"`
+	Tags []string `json:"tags,omitzero"`
 	TenantID string `json:"tenantId"`
 	Title string `json:"title"`
 	TriageEnd *string `json:"triageEnd,omitempty"`
