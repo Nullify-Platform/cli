@@ -696,7 +696,7 @@ The `data` of each command:
 | `update notes` | `{"from", "to", "releases": [{"version", "securityFix", "minUpgradeFrom", "requiredActions", "newValues", "removedValues", "notes"}]}` |
 | `release download`, `release verify` | `{"version", "dir", "chart", "bundle", "infra", "infraNote", "keyFingerprint"}` |
 | `bundle import` | `{"version", "dir", "indexStored", "indexNote", "infra", "infraNote"}` |
-| `images list`, `images mirror` | `{"version", "target", "applied", "images": [{"kind", "name", "path", "digest", "tag", "signatures"}]}` |
+| `images list`, `images mirror` | `{"version", "target", "applied", "images": [{"kind", "name", "path", "digest", "tag", "signatures", "unchecked"}]}`. `unchecked` is `true` for a copy that the registry did not show |
 | `registry login` | `{"registry", "expiresAt", "tool"}` |
 | `registry pull-secret refresh` | `{"registry", "expiresAt", "secrets", "applied", "service", "serviceSource"}` |
 | `license request` | `{"token", "installId", "installPublicKey", "customer", "createdAt"}`; without `--apply` on a cluster that has no install id or install key: `{"apply": false, "namespace", "secretName", "wouldMake"}` |
