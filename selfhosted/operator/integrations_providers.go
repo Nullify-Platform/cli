@@ -271,9 +271,9 @@ const teamsPackageStep = "when the release has the values, get the Teams app pac
 // teamsBotStep tells how to make the bot of an Entra application that exists, and
 // how to turn on its Teams channel.
 func teamsBotStep(tenant, client string) string {
-	const bot = " --resource-group <resource group> --name <name that is unique in Azure>"
+	const bot = " --resource-group <resource group> --name <bot name>"
 	return "az bot create" + bot + " --app-type SingleTenant --tenant-id " + firstNonEmpty(tenant, "<tenant id>") + " --appid " + firstNonEmpty(client, "<client id>") +
-		", then az bot msteams create" + bot + " with the same name. The Azure CLI needs a sign-in to the tenant with a subscription, and the resource group must exist. " +
+		", then az bot msteams create" + bot + " with the same name. The name must be unique in Azure: 4 to 42 letters, numbers, - and _, with no period, because az removes it. The Azure CLI needs a sign-in to the tenant with a subscription, and the resource group must exist. " +
 		"Give the bot no messaging endpoint: it only sends messages, and nothing of the install becomes public"
 }
 
