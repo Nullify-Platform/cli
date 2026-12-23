@@ -150,6 +150,10 @@ var ErrNoKubeContext = errors.New("a command that changes the cluster needs an e
 // vulnerability data bundle.
 var ErrVulnDataUnconfirmed = errors.New("the cluster did not confirm the content of the vulnerability data bundle")
 
+// ErrPersonNeeded is returned when a step that only a person can do did not
+// happen in time. The same command continues it.
+var ErrPersonNeeded = errors.New("a person must finish this step")
+
 // ErrChartRefuses is returned when the values break a rule that the chart
 // refuses. The message is the message of the chart.
 var ErrChartRefuses = errors.New("the chart refuses these values")

@@ -101,6 +101,8 @@ type configChangeOptions struct {
 	// checkOnly stops after the render: the chart accepts the values, and
 	// nothing is printed or changed.
 	checkOnly bool
+	// brief prints no change before the upgrade: the caller prints the result.
+	brief bool
 }
 
 // dropUnchangedSecrets reads each Secret that the change writes, and leaves
@@ -562,18 +564,19 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	if err != nil {
 		return fmt.Errorf("read the manifest of release %s: %w", k.release, unreachable(err))
 	}
-	before, err := manifestObjects(manifest)
+	before, err := manifestObjects(manifest, k.namespace)
 	if err != nil {
 		return err
 	}
-	after, err := manifestObjects([]byte(plan.Manifest))
+	after, err := manifestObjects([]byte(plan.Manifest), k.namespace)
 	if err != nil {
 		return err
 	}
 	result := ConfigChange{Apply: o.apply, Changes: keys, Diff: diffObjects(before, after)}
 	result.Diff.Values = diffValues("", current, next)
 	out := cmd.OutOrStdout()
-	if !jsonMode(cmd) {
+	quiet := o.brief || jsonMode(cmd)
+	if !quiet {
 		if err := printConfigDiff(out, result.Diff, before, after, o.show); err != nil {
 			return err
 		}
@@ -587,12 +590,12 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		return err
 	}
 	for _, name := range unchanged {
-		if !jsonMode(cmd) {
+		if !quiet {
 			_, _ = fmt.Fprintf(out, "Secret %s: unchanged.\n", name)
 		}
 	}
 	for _, secret := range o.secrets {
-		if !jsonMode(cmd) {
+		if !quiet {
 			_, _ = fmt.Fprintf(out, "Secret %s: sets %s (values not shown), then the Deployments of the release restart to read them.\n", secret.name, strings.Join(sortedKeys(secret.data), ", "))
 		}
 	}
@@ -603,7 +606,9 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			}
 		}
 		setData(out, result)
-		_, _ = fmt.Fprintln(out, "No setting changes: the release already has these values.")
+		if !o.brief {
+			_, _ = fmt.Fprintln(out, "No setting changes: the release already has these values.")
+		}
 		return nil
 	}
 	if !o.apply {

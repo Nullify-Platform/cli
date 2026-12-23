@@ -2,6 +2,7 @@ package operator
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -232,11 +233,11 @@ func configDiffCommand(s *settings) *cobra.Command {
 				return fmt.Errorf("decode helm get values: %w", err)
 			}
 
-			before, err := manifestObjects(installed)
+			before, err := manifestObjects(installed, k.namespace)
 			if err != nil {
 				return err
 			}
-			after, err := manifestObjects([]byte(plan.Manifest))
+			after, err := manifestObjects([]byte(plan.Manifest), k.namespace)
 			if err != nil {
 				return err
 			}
@@ -292,8 +293,8 @@ func (s *settings) renderChart(cmd *cobra.Command, set []string, licence []licen
 }
 
 // manifestObjects splits a rendered manifest into its objects, keyed by
-// kind, namespace when the object has one, and name.
-func manifestObjects(manifest []byte) (map[string]string, error) {
+// kind, namespace and name.
+func manifestObjects(manifest []byte, namespace string) (map[string]string, error) {
 	objects := map[string]string{}
 	decoder := yaml.NewDecoder(bytes.NewReader(manifest))
 	for {
@@ -309,9 +310,10 @@ func manifestObjects(manifest []byte) (map[string]string, error) {
 			continue
 		}
 		metadata, _ := object["metadata"].(map[string]any)
-		key := fmt.Sprintf("%v/%v", object["kind"], metadata["name"])
-		if namespace, _ := metadata["namespace"].(string); namespace != "" {
-			key = fmt.Sprintf("%v/%s/%v", object["kind"], namespace, metadata["name"])
+		kind := fmt.Sprint(object["kind"])
+		key := fmt.Sprintf("%s/%v", kind, metadata["name"])
+		if !clusterKinds[kind] {
+			key = fmt.Sprintf("%s/%v/%v", kind, cmp.Or[any](metadata["namespace"], namespace), metadata["name"])
 		}
 		encoded, err := yaml.Marshal(object)
 		if err != nil {
@@ -449,6 +451,13 @@ func maskVariables(node any) bool {
 		}
 	}
 	return masked
+}
+
+// clusterKinds are the kinds of a chart whose objects have no namespace.
+var clusterKinds = map[string]bool{
+	"APIService": true, "ClusterIssuer": true, "ClusterRole": true, "ClusterRoleBinding": true, "CustomResourceDefinition": true,
+	"IngressClass": true, "MutatingWebhookConfiguration": true, "Namespace": true, "PersistentVolume": true, "PriorityClass": true,
+	"RuntimeClass": true, "StorageClass": true, "ValidatingAdmissionPolicy": true, "ValidatingAdmissionPolicyBinding": true, "ValidatingWebhookConfiguration": true,
 }
 
 // lineDiff returns the removed (-) and added (+) lines between a and b, in

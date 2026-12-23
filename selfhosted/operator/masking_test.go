@@ -80,11 +80,11 @@ func TestMaskSecretObjects(t *testing.T) {
 // value are on two lines.
 func TestConfigDiffMasksContainerVariables(t *testing.T) {
 	const object = "kind: Pod\nmetadata: {name: api}\nspec: {containers: [{env: [{name: DB_PASSWORD, value: %s}, {name: MODE, value: %s}]}]}\n"
-	before, err := manifestObjects(fmt.Appendf(nil, object, "private-canary-1", "slow"))
+	before, err := manifestObjects(fmt.Appendf(nil, object, "private-canary-1", "slow"), "nullify")
 	require.NoError(t, err)
-	after, err := manifestObjects(fmt.Appendf(nil, object, "private-canary-2", "fast"))
+	after, err := manifestObjects(fmt.Appendf(nil, object, "private-canary-2", "fast"), "nullify")
 	require.NoError(t, err)
-	rotated, err := manifestObjects(fmt.Appendf(nil, object, "private-canary-2", "slow"))
+	rotated, err := manifestObjects(fmt.Appendf(nil, object, "private-canary-2", "slow"), "nullify")
 	require.NoError(t, err)
 
 	var out, masked bytes.Buffer
@@ -93,5 +93,5 @@ func TestConfigDiffMasksContainerVariables(t *testing.T) {
 
 	require.NotContains(t, out.String(), "private-canary")
 	require.Contains(t, out.String(), "value: fast")
-	require.Equal(t, "change  Pod/api\n        (only masked values change)\n", masked.String())
+	require.Equal(t, "change  Pod/nullify/api\n        (only masked values change)\n", masked.String())
 }

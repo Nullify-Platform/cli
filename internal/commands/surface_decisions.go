@@ -93,6 +93,7 @@ var Decisions = SurfaceDecisions{
 		{Command: "nullify pentest", Flag: "use-host-network", Evidence: "the command no longer runs a scanner in Docker on this machine; request a hosted pentest with nullify pentest --app-name"},
 		{Command: "nullify pentest", Flag: "auth-config", Evidence: "an assessment takes credentials from the application's configuration in Nullify"},
 		{Command: "nullify pentest", Flag: "github-repo", Evidence: "the command requests an assessment of an application configured in Nullify, which holds the API schema, credentials and repository"},
+		{Command: "nullify selfhosted integrations create teams", Flag: "use-az", Evidence: "--use-teams-cli replaces it: the Teams CLI also makes the bot and the Teams app, which az does not"},
 		{Command: "nullify selfhosted support-bundle", Flag: "summary-only", Evidence: "the summary is the default; --full writes the full bundle"},
 		{Command: "nullify k8s update", Flag: "apply", Evidence: "k8s is an alias of selfhosted; update with no subcommand was the earlier name of nullify selfhosted upgrade; use upgrade with the same flags (update check and update notes stay)"},
 		{Command: "nullify k8s update", Flag: "backup-dir", Evidence: "k8s is an alias of selfhosted; update with no subcommand was the earlier name of nullify selfhosted upgrade; use upgrade with the same flags (update check and update notes stay)"},

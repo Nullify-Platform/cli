@@ -52,6 +52,10 @@ type githubApp struct {
 	ClientID    string            `json:"client_id"`
 	Permissions map[string]string `json:"permissions"`
 	Events      []string          `json:"events"`
+	Owner       struct {
+		Login string `json:"login"`
+		Type  string `json:"type"`
+	} `json:"owner"`
 }
 
 type githubInstallation struct {

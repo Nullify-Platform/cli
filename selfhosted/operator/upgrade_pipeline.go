@@ -586,7 +586,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	} else if !o.yes {
 		_, _ = fmt.Fprintf(k.stdout, "Upgrade release %s in namespace %s to chart %s (%s): %s. Type the release name (%s) to continue: ",
 			k.release, k.namespace, firstNonEmpty(values.chartVersion, "unknown"), firstNonEmpty(j.Chart, o.release.chart.ref), strings.Join(o.steps(), ", "), k.release)
-		if err := confirm(in, k.release); err != nil {
+		if err := untilDone(ctx.Done(), func() error { return confirm(in, k.release) }); err != nil {
 			return err
 		}
 	}

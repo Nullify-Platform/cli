@@ -75,6 +75,7 @@ var failureClasses = []failureClass{
 	{err: ErrFirstImportRuns, code: "first-import-running", exit: ExitBusy, retrySafe: true, next: "vulndata status"},
 	{err: ErrNotConfirmable, code: "confirmation-needed", exit: ExitNeedsPerson},
 	{err: ErrNotConfirmed, code: "confirmation-needed", exit: ExitNeedsPerson},
+	{err: ErrPersonNeeded, code: "person-needed", exit: ExitNeedsPerson, retrySafe: true},
 	{err: ErrSignInExpired, code: "cluster-sign-in", exit: ExitSignIn},
 	{err: ErrContextNotFound, code: "context-not-found", exit: ExitUsage, next: "install list"},
 	{err: ErrNoKubeContext, code: "context-needed", exit: ExitUsage, next: "install list"},
@@ -223,7 +224,7 @@ func (s *settings) sameCommand(cmd *cobra.Command, args []string, without ...str
 		}
 		command += " " + shellWord(arg)
 	}
-	return commandLine(command, cmd.Flags(), append(without, "code")...)
+	return commandLine(command, cmd.Flags(), append(without, "code", "github-code")...)
 }
 
 // usageFailure prints the envelope of a command line that did not parse when
@@ -258,7 +259,7 @@ func (s *settings) flagError(cmd *cobra.Command, err error) error {
 	if strings.HasPrefix(text, "unknown flag: --json") {
 		text += ": use --output json"
 	} else if name, ok := strings.CutPrefix(text, "unknown flag: --"); ok {
-		text += didYouMean(name, flagNames(cmd), "--")
+		text += didYouMean(name, namesOfFlags(cmd), "--")
 	}
 	return s.usageFailure(cmd, fmt.Errorf("%w: %s", ErrInvalidOption, text))
 }
@@ -277,7 +278,7 @@ func (s *settings) argsError(cmd *cobra.Command, args []string, err error) error
 	return s.usageFailure(cmd, fmt.Errorf("%w %q for %q%s", ErrUnknownCommand, args[0], cmd.CommandPath(), didYouMean(args[0], names, "")))
 }
 
-func flagNames(cmd *cobra.Command) []string {
+func namesOfFlags(cmd *cobra.Command) []string {
 	var names []string
 	cmd.Flags().VisitAll(func(f *pflag.Flag) {
 		if !f.Hidden {

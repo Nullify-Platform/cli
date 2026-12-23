@@ -204,7 +204,7 @@ func releaseVulnDataHold(ctx context.Context, k *kube) (string, bool) {
 // releaseWorkloads returns the Deployments, StatefulSets and DaemonSets of a
 // manifest without the vuln-database Deployment, and that Deployment.
 func releaseWorkloads(manifest []byte) ([]waitTarget, waitTarget, error) {
-	objects, err := manifestObjects(manifest)
+	objects, err := manifestObjects(manifest, "")
 	if err != nil {
 		return nil, waitTarget{}, err
 	}
@@ -257,7 +257,7 @@ func decodeManifestObject(encoded string) (labeledObject, error) {
 // releaseJobs returns the Jobs of a manifest, without the vulnerability data
 // imports.
 func releaseJobs(manifest []byte) ([]waitTarget, error) {
-	objects, err := manifestObjects(manifest)
+	objects, err := manifestObjects(manifest, "")
 	if err != nil {
 		return nil, err
 	}
