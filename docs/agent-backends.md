@@ -19,12 +19,12 @@ Start `nullify` or `nullify chat`, then enter:
 ```text
 /backend
 /backend claude-code
-/exit
 ```
 
-Start a new interactive chat to activate the saved choice. The current session
-keeps its backend, even if a reply is running when you select another. `/backend`
-shows both the active and saved values. The footer and `/status` identify the
+`/backend` connects to the new backend first, then saves the choice and opens a
+new chat on it in the same window. A backend that does not connect is not saved,
+and the current chat continues. A switch stops a running reply and puts queued
+prompts back in the input. `/backend` shows both the active and saved values. The footer and `/status` identify the
 provider that receives your next message. It appears in slash completion, the
 command help and the welcome shortcuts. Valid names are `websocket`,
 `claude-code`, `codex` and `adapter`. Unknown names and an unconfigured adapter
