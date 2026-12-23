@@ -410,6 +410,12 @@ type EndpointsManualOnboardingCompletion struct {
 	Source string `json:"source"`
 }
 
+type EndpointsOnboardingDependencyScans struct {
+	Cause *string `json:"cause,omitempty"`
+	Repositories int64 `json:"repositories"`
+	State string `json:"state"`
+}
+
 type EndpointsOnboardingRequirementsOutput struct {
 	Customized bool `json:"customized"`
 	Required []string `json:"required,omitzero"`
@@ -432,6 +438,7 @@ type EndpointsOnboardingStatusResponse struct {
 	CurrentPhase *string `json:"currentPhase,omitempty"`
 	CurrentStage *string `json:"currentStage,omitempty"`
 	CurrentStep *int `json:"currentStep,omitempty"`
+	DependencyScans *EndpointsOnboardingDependencyScans `json:"dependencyScans,omitempty"`
 	ErrorMessage *string `json:"errorMessage,omitempty"`
 	ExecutionArn *string `json:"executionArn,omitempty"`
 	ExecutionStarted *bool `json:"executionStarted,omitempty"`
@@ -789,6 +796,7 @@ type EndpointsStartRepositoryScanOutput struct {
 	AlreadyRunning *bool `json:"alreadyRunning,omitempty"`
 	Branch string `json:"branch"`
 	CommitSha string `json:"commitSha"`
+	DependencyScanWaits *bool `json:"dependencyScanWaits,omitempty"`
 	Queued *bool `json:"queued,omitempty"`
 	RepositoryID string `json:"repositoryId"`
 	RunID string `json:"runId"`

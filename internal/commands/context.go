@@ -10173,6 +10173,168 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 
 	{
 		cmd := &cobra.Command{
+			Use:   "get-sboms-repository-images <repositoryId>",
+			Short: "List Container Image SBOMs",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.ListContextSbomsRepositoryRepositoryIdImagesInput{}
+				in.RepositoryID = args[0]
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				if v, _ := cmd.Flags().GetString("page"); v != "" {
+					if n, err := strconv.Atoi(v); err != nil {
+						return fmt.Errorf("page"+": %w", err)
+					} else {
+						x := int(n)
+						in.Page = &x
+					}
+				}
+				if v, _ := cmd.Flags().GetString("page-size"); v != "" {
+					if n, err := strconv.Atoi(v); err != nil {
+						return fmt.Errorf("pageSize"+": %w", err)
+					} else {
+						x := int(n)
+						in.PageSize = &x
+					}
+				}
+				out, err := client.ListContextSbomsRepositoryRepositoryIdImages(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /context/sboms/repository/{repositoryId}/images")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("page", "", "Page of images, from 1. Defaults to 1.")
+		cmd.Flags().String("page-size", "", "Images on a page, from 1 to 500. Defaults to 100.")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "get-sboms-repository-image <repositoryId> <imageId>",
+			Short: "Get Container Image SBOM",
+			Args:  cobra.ExactArgs(2),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.GetContextSbomsRepositoryRepositoryIdImagesImageIdInput{}
+				in.RepositoryID = args[0]
+				in.ImageID = args[1]
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				if v, _ := cmd.Flags().GetString("page"); v != "" {
+					if n, err := strconv.Atoi(v); err != nil {
+						return fmt.Errorf("page"+": %w", err)
+					} else {
+						x := int(n)
+						in.Page = &x
+					}
+				}
+				if v, _ := cmd.Flags().GetString("page-size"); v != "" {
+					if n, err := strconv.Atoi(v); err != nil {
+						return fmt.Errorf("pageSize"+": %w", err)
+					} else {
+						x := int(n)
+						in.PageSize = &x
+					}
+				}
+				out, err := client.GetContextSbomsRepositoryRepositoryIdImagesImageId(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /context/sboms/repository/{repositoryId}/images/{imageId}")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("page", "", "Page of packages, from 1. Defaults to 1.")
+		cmd.Flags().String("page-size", "", "Packages on a page, from 1 to 500. Defaults to 100.")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "get-sboms-repository-images-export <repositoryId> <imageId>",
+			Short: "Export Container Image SBOM",
+			Args:  cobra.ExactArgs(2),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.ListContextSbomsRepositoryRepositoryIdImagesImageIdExportInput{}
+				in.RepositoryID = args[0]
+				in.ImageID = args[1]
+				if v, _ := cmd.Flags().GetString("format"); v != "" {
+					x := string(v)
+					in.Format = &x
+				}
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				if v, _ := cmd.Flags().GetString("prefer-url"); v != "" {
+					b := v == "true"
+					in.PreferURL = &b
+				}
+				out, err := client.ListContextSbomsRepositoryRepositoryIdImagesImageIdExport(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /context/sboms/repository/{repositoryId}/images/{imageId}/export")
+		cmd.Flags().String("format", "", "Document format. Defaults to cyclonedx.")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("prefer-url", "", "Return a presigned URL for the document instead of the document inline")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
 			Use:   "get-sboms-repository-latest <repositoryId>",
 			Short: "Get Latest SBOMs for Repository",
 			Args:  cobra.ExactArgs(1),

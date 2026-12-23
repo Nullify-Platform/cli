@@ -374,6 +374,9 @@ GET /context/repositories/{}/projects/{}/schema	context	get-repositories-project
 GET /context/repositories/{}/projects/{}/schema/metadata	context	get-metadata
 GET /context/repositories/{}/projects/{}/schema/raw	context	get-raw
 GET /context/sboms/repository/{}/export	context	get-export
+GET /context/sboms/repository/{}/images	context	get-sboms-repository-images
+GET /context/sboms/repository/{}/images/{}	context	get-sboms-repository-image
+GET /context/sboms/repository/{}/images/{}/export	context	get-sboms-repository-images-export
 GET /context/sboms/repository/{}/latest	context	get-sboms-repository-latest
 GET /context/sboms/repository/{}/project/{}	context	get-project
 GET /context/sboms/tree	context	list-tree
@@ -453,6 +456,7 @@ GET /dast/pentest/scans/{}	dast	get-pentest-scans
 GET /dast/pentest/scans/{}/activity	dast	get-pentest-scans-activity
 GET /dast/pentest/scans/{}/auth-matrix/cases	dast	get-cases
 GET /dast/pentest/scans/{}/auth-matrix/evidence	dast	get-pentest-scans-auth-matrix-evidence
+GET /dast/pentest/scans/{}/changes	dast	get-pentest-scans-changes
 GET /dast/pentest/scans/{}/events	dast	get-events
 GET /dast/pentest/scans/{}/executions	dast	get-executions
 GET /dast/pentest/scans/{}/findings	dast	get-pentest-scans-findings
@@ -513,6 +517,8 @@ GET /manager/config	manager	list-config
 GET /manager/credits	manager	list-credits
 GET /manager/customer-questions	manager	list-customer-questions
 GET /manager/customer-questions/{}	manager	get-customer-questions
+GET /manager/engagement/developers	manager	list-engagement-developers
+GET /manager/engagement/repositories	manager	list-engagement-repositories
 GET /manager/engagement/users	manager	list-users
 GET /manager/escalation-recipients	manager	list-escalation-recipients
 GET /manager/escalations	manager	list-escalations
@@ -526,6 +532,7 @@ GET /manager/messaging/health	manager	list-health
 GET /manager/messaging/routing-preview	manager	list-routing-preview
 GET /manager/metrics	manager	list-metrics
 GET /manager/notifications/deliveries	manager	list-notifications-deliveries
+GET /manager/package-firewall	manager	list-package-firewall
 GET /manager/plans	manager	list-plans
 GET /manager/program	manager	list-program
 GET /manager/proposals	manager	list-proposals
@@ -934,6 +941,7 @@ POST /dast/pentest/findings/{}/autofix/fix	dast	create-fix-by-id
 POST /dast/pentest/findings/{}/ticket	dast	create-ticket-by-id
 POST /dast/pentest/findings/{}/unallowlist	dast	create-unallowlist-by-id
 POST /dast/pentest/scans/{}/archive	dast	create-pentest-scans-archive-by-id
+POST /dast/pentest/scans/{}/changes/restore-requests	dast	create-pentest-scans-changes-restore-requests
 POST /dast/pentest/scans/{}/stop	dast	create-pentest-scans-stop-by-id
 POST /dast/pentest/start	dast	create-start
 POST /dast/runs/{}/{}/changes/restore	dast	create-restore-by-id

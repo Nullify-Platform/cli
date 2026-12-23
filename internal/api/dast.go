@@ -5055,6 +5055,97 @@ func (c *Client) ListDastPentestScansScanIdAuthMatrixEvidence(ctx context.Contex
 	return &out, nil
 }
 
+// ListDastPentestScansScanIdChangesInput is the input for ListDastPentestScansScanIdChanges — List a Pentest's Writes.
+type ListDastPentestScansScanIdChangesInput struct {
+	ScanID string `path:"scanId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListDastPentestScansScanIdChanges - List a Pentest's Writes
+// GET /dast/pentest/scans/{scanId}/changes
+func (c *Client) ListDastPentestScansScanIdChanges(ctx context.Context, in ListDastPentestScansScanIdChangesInput) (*models.EndpointsListCustomerRunChangesOutput, error) {
+	path := "/dast/pentest/scans/{scanId}/changes"
+	path = strings.Replace(path, "{scanId}", url.PathEscape(in.ScanID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsListCustomerRunChangesOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateDastPentestScansScanIdChangesRestoreRequestsInput is the input for CreateDastPentestScansScanIdChangesRestoreRequests — Ask Nullify to Restore a Pentest's Writes.
+type CreateDastPentestScansScanIdChangesRestoreRequestsInput struct {
+	ScanID string `path:"scanId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	IdempotencyKey string `json:"idempotencyKey"`
+	Reason *string `json:"reason,omitempty"`
+	WriteIds []string `json:"writeIds,omitzero"`
+	models.RequestScope
+}
+
+// CreateDastPentestScansScanIdChangesRestoreRequests - Ask Nullify to Restore a Pentest's Writes
+// POST /dast/pentest/scans/{scanId}/changes/restore-requests
+func (c *Client) CreateDastPentestScansScanIdChangesRestoreRequests(ctx context.Context, in CreateDastPentestScansScanIdChangesRestoreRequestsInput) (*models.EndpointsCreateRestoreRequestOutput, error) {
+	path := "/dast/pentest/scans/{scanId}/changes/restore-requests"
+	path = strings.Replace(path, "{scanId}", url.PathEscape(in.ScanID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		IdempotencyKey string `json:"idempotencyKey"`
+		Reason *string `json:"reason,omitempty"`
+		WriteIds []string `json:"writeIds,omitzero"`
+	}{
+		IdempotencyKey: in.IdempotencyKey,
+		Reason: in.Reason,
+		WriteIds: in.WriteIds,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsCreateRestoreRequestOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListDastPentestScansScanIdEventsInput is the input for ListDastPentestScansScanIdEvents — Get Pentest Scan Events.
 type ListDastPentestScansScanIdEventsInput struct {
 	ScanID string `path:"scanId" json:"-"`
@@ -6300,6 +6391,7 @@ type CreateDastWebServicesInput struct {
 	ProjectID *string `json:"projectId,omitempty"`
 	RepoPath *string `json:"repoPath,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
+	ScopeAllowedOperations []models.ModelsPentestAllowedOperation `json:"scopeAllowedOperations,omitzero"`
 	Targets []models.ModelsDASTWebServiceTarget `json:"targets,omitzero"`
 	models.RequestScope
 }
@@ -6331,6 +6423,7 @@ func (c *Client) CreateDastWebServices(ctx context.Context, in CreateDastWebServ
 		ProjectID *string `json:"projectId,omitempty"`
 		RepoPath *string `json:"repoPath,omitempty"`
 		RepositoryID *string `json:"repositoryId,omitempty"`
+		ScopeAllowedOperations []models.ModelsPentestAllowedOperation `json:"scopeAllowedOperations,omitzero"`
 		Targets []models.ModelsDASTWebServiceTarget `json:"targets,omitzero"`
 	}{
 		ApiType: in.ApiType,
@@ -6340,6 +6433,7 @@ func (c *Client) CreateDastWebServices(ctx context.Context, in CreateDastWebServ
 		ProjectID: in.ProjectID,
 		RepoPath: in.RepoPath,
 		RepositoryID: in.RepositoryID,
+		ScopeAllowedOperations: in.ScopeAllowedOperations,
 		Targets: in.Targets,
 	})
 	if err != nil {
@@ -6443,6 +6537,7 @@ type UpdateDastWebServicesWebServiceIdInput struct {
 	ProjectID *string `json:"projectId,omitempty"`
 	RepoPath *string `json:"repoPath,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
+	ScopeAllowedOperations []models.ModelsPentestAllowedOperation `json:"scopeAllowedOperations,omitzero"`
 	Targets []models.ModelsDASTWebServiceTarget `json:"targets,omitzero"`
 	models.RequestScope
 }
@@ -6475,6 +6570,7 @@ func (c *Client) UpdateDastWebServicesWebServiceId(ctx context.Context, in Updat
 		ProjectID *string `json:"projectId,omitempty"`
 		RepoPath *string `json:"repoPath,omitempty"`
 		RepositoryID *string `json:"repositoryId,omitempty"`
+		ScopeAllowedOperations []models.ModelsPentestAllowedOperation `json:"scopeAllowedOperations,omitzero"`
 		Targets []models.ModelsDASTWebServiceTarget `json:"targets,omitzero"`
 	}{
 		ApiType: in.ApiType,
@@ -6484,6 +6580,7 @@ func (c *Client) UpdateDastWebServicesWebServiceId(ctx context.Context, in Updat
 		ProjectID: in.ProjectID,
 		RepoPath: in.RepoPath,
 		RepositoryID: in.RepositoryID,
+		ScopeAllowedOperations: in.ScopeAllowedOperations,
 		Targets: in.Targets,
 	})
 	if err != nil {

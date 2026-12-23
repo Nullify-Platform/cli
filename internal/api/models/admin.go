@@ -572,6 +572,8 @@ type EndpointsAdminGetAzureSettingsOutput struct {
 	AksClusterOidcIssuerUrls []string `json:"aksClusterOidcIssuerUrls,omitzero"`
 	AuthMode string `json:"authMode"`
 	ClientID *string `json:"clientId,omitempty"`
+	ConnectorPermissionGaps []ModelsAzureConnectorPermissionGap `json:"connectorPermissionGaps,omitzero"`
+	ConnectorPermissionProbe *EndpointsConnectorPermissionProbeStatus `json:"connectorPermissionProbe,omitempty"`
 	CreatedAt string `json:"createdAt"`
 	DiscoveryScope *ModelsAzureDiscoveryScope `json:"discoveryScope,omitempty"`
 	DisplayName *string `json:"displayName,omitempty"`
@@ -599,6 +601,7 @@ type EndpointsAdminGetAzureSetupOutput struct {
 }
 
 type EndpointsAdminGetCallerAccessOutput struct {
+	CanReadDeveloperMetrics *bool `json:"canReadDeveloperMetrics,omitempty"`
 	LifecycleState *string `json:"lifecycleState,omitempty"`
 	ManagedBy *string `json:"managedBy,omitempty"`
 	Permissions []string `json:"permissions,omitzero"`
@@ -1817,6 +1820,7 @@ type EndpointsAdminUserRole struct {
 	IsBot *bool `json:"isBot,omitempty"`
 	IsCaller *bool `json:"isCaller,omitempty"`
 	LifecycleState *string `json:"lifecycleState,omitempty"`
+	LinkedIdentityProviders []string `json:"linkedIdentityProviders,omitzero"`
 	Name *string `json:"name,omitempty"`
 	OperatorGranted *bool `json:"operatorGranted,omitempty"`
 	Role string `json:"role"`
@@ -1889,6 +1893,7 @@ type EndpointsAdminValidateAzureInput struct {
 }
 
 type EndpointsAdminValidateAzureOutput struct {
+	ConnectorPermissionGaps []ModelsAzureConnectorPermissionGap `json:"connectorPermissionGaps,omitzero"`
 	ConnectorPermissionProbe *EndpointsConnectorPermissionProbeStatus `json:"connectorPermissionProbe,omitempty"`
 	LastValidatedAt *string `json:"lastValidatedAt,omitempty"`
 	LastValidationStatus *EndpointsCloudValidationStatus `json:"lastValidationStatus,omitempty"`
@@ -1945,6 +1950,7 @@ type EndpointsAutofixBaseImageSourceOutput struct {
 	Kind ModelsHardenedSourceKind `json:"kind"`
 	LastVerifiedAt *string `json:"lastVerifiedAt,omitempty"`
 	LastVerifyError *string `json:"lastVerifyError,omitempty"`
+	LastVerifyErrorKind *ModelsHardenedSourceErrorKind `json:"lastVerifyErrorKind,omitempty"`
 	Mappings []ModelsAutofixBaseImageMapping `json:"mappings,omitzero"`
 	Namespace string `json:"namespace"`
 	Priority int `json:"priority"`
@@ -2659,6 +2665,7 @@ type EndpointsGetSlackChannelsOutput struct {
 type EndpointsGetSlackConfigOutput struct {
 	Enabled bool `json:"enabled"`
 	Healthy bool `json:"healthy"`
+	InstallAvailable *bool `json:"installAvailable,omitempty"`
 	Message *string `json:"message,omitempty"`
 }
 
@@ -3755,6 +3762,7 @@ type EndpointsPutEditUserMappingInput struct {
 	Bitbucket *ModelsBitbucketUserProvider `json:"bitbucket,omitempty"`
 	ClearSlack *bool `json:"clearSlack,omitempty"`
 	ClearTeams *bool `json:"clearTeams,omitempty"`
+	ConfirmChat *bool `json:"confirmChat,omitempty"`
 	Github *ModelsGitHubUserProvider `json:"github,omitempty"`
 	Gitlab *ModelsGitLabUserProvider `json:"gitlab,omitempty"`
 	Jira *ModelsJiraUserProvider `json:"jira,omitempty"`
@@ -3875,7 +3883,9 @@ type EndpointsQueryMetricsOverTimeInput struct {
 }
 
 type EndpointsQueryMetricsOverTimeOutput struct {
+	Dismissed []EndpointsCount `json:"dismissed,omitzero"`
 	Introduced []EndpointsCount `json:"introduced,omitzero"`
+	NoLongerDetected []EndpointsCount `json:"noLongerDetected,omitzero"`
 	Resolved []EndpointsCount `json:"resolved,omitzero"`
 	VerifiedFixed []EndpointsCount `json:"verifiedFixed,omitzero"`
 	Version *string `json:"version,omitempty"`
@@ -4753,6 +4763,11 @@ type ModelsAutofixBaseImageMapping struct {
 	TagTemplate string `json:"tagTemplate"`
 }
 
+type ModelsAzureConnectorPermissionGap struct {
+	Permission string `json:"permission"`
+	SubscriptionID string `json:"subscriptionId"`
+}
+
 type ModelsAzureDiscoveryScope string
 
 const (
@@ -4798,6 +4813,8 @@ type ModelsAzureSubscriptionInput struct {
 type ModelsAzureSubscriptionWithStatus struct {
 	AccountType *string `json:"accountType,omitempty"`
 	AutoDiscovered bool `json:"autoDiscovered"`
+	ConnectorPermissionProbe *string `json:"connectorPermissionProbe,omitempty"`
+	ConnectorPermissionsProbedAt *string `json:"connectorPermissionsProbedAt,omitempty"`
 	IsDefault bool `json:"isDefault"`
 	IsEnabled bool `json:"isEnabled"`
 	LastDiscoveredAt *string `json:"lastDiscoveredAt,omitempty"`
@@ -5047,6 +5064,7 @@ type ModelsFindingsRepositoryMetrics struct {
 	FindingsNoLongerDetectedCount *int `json:"findingsNoLongerDetectedCount,omitempty"`
 	FindingsOtherResolvedCount *int `json:"findingsOtherResolvedCount,omitempty"`
 	FindingsResolvedCount int `json:"findingsResolvedCount"`
+	FixedTimeToResolve *ModelsDurationStats `json:"fixedTimeToResolve,omitempty"`
 	MeanTimeToResolve *int `json:"meanTimeToResolve,omitempty"`
 	MedianTimeToResolve *int `json:"medianTimeToResolve,omitempty"`
 	Platform *string `json:"platform,omitempty"`
@@ -5223,6 +5241,18 @@ const (
 	ModelsHardenedSourceAuthTypeNone ModelsHardenedSourceAuthType = "none"
 	ModelsHardenedSourceAuthTypeBasic ModelsHardenedSourceAuthType = "basic"
 	ModelsHardenedSourceAuthTypeToken ModelsHardenedSourceAuthType = "token"
+)
+
+type ModelsHardenedSourceErrorKind string
+
+const (
+	ModelsHardenedSourceErrorKindAccessDenied ModelsHardenedSourceErrorKind = "access_denied"
+	ModelsHardenedSourceErrorKindNotFound ModelsHardenedSourceErrorKind = "not_found"
+	ModelsHardenedSourceErrorKindUnreachable ModelsHardenedSourceErrorKind = "unreachable"
+	ModelsHardenedSourceErrorKindSecretUnreadable ModelsHardenedSourceErrorKind = "secret_unreadable"
+	ModelsHardenedSourceErrorKindInternalAddress ModelsHardenedSourceErrorKind = "internal_address"
+	ModelsHardenedSourceErrorKindUntrustedCertificate ModelsHardenedSourceErrorKind = "untrusted_certificate"
+	ModelsHardenedSourceErrorKindOther ModelsHardenedSourceErrorKind = "other"
 )
 
 type ModelsHardenedSourceKind string
@@ -5476,6 +5506,24 @@ type ModelsLinearTicketProvider struct {
 type ModelsLinearUserProvider struct {
 	ID string `json:"id"`
 }
+
+type ModelsMappingFlag struct {
+	AccountID string `json:"accountId"`
+	EvidenceAccountID *string `json:"evidenceAccountId,omitempty"`
+	Platform ModelsProviderID `json:"platform"`
+	Reason ModelsMappingFlagReason `json:"reason"`
+}
+
+type ModelsMappingFlagReason string
+
+const (
+	ModelsMappingFlagReasonSharedAccount ModelsMappingFlagReason = "shared_account"
+	ModelsMappingFlagReasonInactiveTarget ModelsMappingFlagReason = "inactive_target"
+	ModelsMappingFlagReasonGuestTarget ModelsMappingFlagReason = "guest_target"
+	ModelsMappingFlagReasonOffDomainTarget ModelsMappingFlagReason = "off_domain_target"
+	ModelsMappingFlagReasonNoNameOverlap ModelsMappingFlagReason = "no_name_overlap"
+	ModelsMappingFlagReasonEvidenceConflict ModelsMappingFlagReason = "evidence_conflict"
+)
 
 type ModelsMessageChannel struct {
 	ChannelProvider ModelsMessageChannelProvider `json:"channelProvider"`
@@ -6554,6 +6602,7 @@ type ModelsUserMapping struct {
 	Bitbucket *ModelsBitbucketUserProvider `json:"bitbucket,omitempty"`
 	CreatedAt string `json:"createdAt"`
 	CreatedBy string `json:"createdBy"`
+	Flags []ModelsMappingFlag `json:"flags,omitzero"`
 	Github *ModelsGitHubUserProvider `json:"github,omitempty"`
 	Gitlab *ModelsGitLabUserProvider `json:"gitlab,omitempty"`
 	GoogleWorkspace *ModelsGoogleWorkspaceUserProvider `json:"googleWorkspace,omitempty"`

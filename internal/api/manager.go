@@ -2328,6 +2328,142 @@ func (c *Client) CreateManagerDailySummaryTrigger(ctx context.Context, in Create
 	return &out, nil
 }
 
+// ListManagerEngagementDevelopersInput is the input for ListManagerEngagementDevelopers — Get Developer Metrics.
+type ListManagerEngagementDevelopersInput struct {
+	Cursor *string `url:"cursor,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Limit *int `url:"limit,omitempty" json:"-"`
+	Order *string `url:"order,omitempty" json:"-"`
+	RepositoryID []string `url:"repositoryId,omitempty" json:"-"`
+	Since *string `url:"since,omitempty" json:"-"`
+	Sort *string `url:"sort,omitempty" json:"-"`
+	TeamID []string `url:"teamId,omitempty" json:"-"`
+	Until *string `url:"until,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListManagerEngagementDevelopers - Get Developer Metrics
+// GET /manager/engagement/developers
+func (c *Client) ListManagerEngagementDevelopers(ctx context.Context, in ListManagerEngagementDevelopersInput) (*models.EndpointsGetEngagementDevelopersOutput, error) {
+	path := "/manager/engagement/developers"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.Since != nil {
+		query.Set("since", string(*in.Since))
+	}
+	if in.Until != nil {
+		query.Set("until", string(*in.Until))
+	}
+	for _, v := range in.TeamID {
+		query.Add("teamId", string(v))
+	}
+	for _, v := range in.RepositoryID {
+		query.Add("repositoryId", string(v))
+	}
+	if in.Sort != nil {
+		query.Set("sort", string(*in.Sort))
+	}
+	if in.Order != nil {
+		query.Set("order", string(*in.Order))
+	}
+	if in.Limit != nil {
+		query.Set("limit", strconv.Itoa(int(*in.Limit)))
+	}
+	if in.Cursor != nil {
+		query.Set("cursor", string(*in.Cursor))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetEngagementDevelopersOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListManagerEngagementRepositoriesInput is the input for ListManagerEngagementRepositories — Get Repository Engagement Metrics.
+type ListManagerEngagementRepositoriesInput struct {
+	Cursor *string `url:"cursor,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Limit *int `url:"limit,omitempty" json:"-"`
+	Order *string `url:"order,omitempty" json:"-"`
+	RepositoryID []string `url:"repositoryId,omitempty" json:"-"`
+	Since *string `url:"since,omitempty" json:"-"`
+	Sort *string `url:"sort,omitempty" json:"-"`
+	TeamID []string `url:"teamId,omitempty" json:"-"`
+	Until *string `url:"until,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListManagerEngagementRepositories - Get Repository Engagement Metrics
+// GET /manager/engagement/repositories
+func (c *Client) ListManagerEngagementRepositories(ctx context.Context, in ListManagerEngagementRepositoriesInput) (*models.EndpointsGetEngagementRepositoriesOutput, error) {
+	path := "/manager/engagement/repositories"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.Since != nil {
+		query.Set("since", string(*in.Since))
+	}
+	if in.Until != nil {
+		query.Set("until", string(*in.Until))
+	}
+	for _, v := range in.TeamID {
+		query.Add("teamId", string(v))
+	}
+	for _, v := range in.RepositoryID {
+		query.Add("repositoryId", string(v))
+	}
+	if in.Sort != nil {
+		query.Set("sort", string(*in.Sort))
+	}
+	if in.Order != nil {
+		query.Set("order", string(*in.Order))
+	}
+	if in.Limit != nil {
+		query.Set("limit", strconv.Itoa(int(*in.Limit)))
+	}
+	if in.Cursor != nil {
+		query.Set("cursor", string(*in.Cursor))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetEngagementRepositoriesOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListManagerEngagementUsersInput is the input for ListManagerEngagementUsers — Get Developer Engagement.
 type ListManagerEngagementUsersInput struct {
 	CampaignID *string `url:"campaignId,omitempty" json:"-"`
@@ -3226,6 +3362,42 @@ func (c *Client) ListManagerNotificationsDeliveries(ctx context.Context, in List
 		return nil, err
 	}
 	var out models.EndpointsGetNotificationDeliveriesOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListManagerPackageFirewallInput is the input for ListManagerPackageFirewall — Get Package Firewall Availability.
+type ListManagerPackageFirewallInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListManagerPackageFirewall - Get Package Firewall Availability
+// GET /manager/package-firewall
+func (c *Client) ListManagerPackageFirewall(ctx context.Context, in ListManagerPackageFirewallInput) (*models.EndpointsGetPackageFirewallAvailabilityOutput, error) {
+	path := "/manager/package-firewall"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetPackageFirewallAvailabilityOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}

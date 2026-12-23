@@ -2209,6 +2209,170 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 
 	{
 		cmd := &cobra.Command{
+			Use:   "list-engagement-developers",
+			Short: "Get Developer Metrics",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.ListManagerEngagementDevelopersInput{}
+				if v, _ := cmd.Flags().GetString("cursor"); v != "" {
+					x := string(v)
+					in.Cursor = &x
+				}
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				if v, _ := cmd.Flags().GetString("limit"); v != "" {
+					if n, err := strconv.Atoi(v); err != nil {
+						return fmt.Errorf("limit"+": %w", err)
+					} else {
+						x := int(n)
+						in.Limit = &x
+					}
+				}
+				if v, _ := cmd.Flags().GetString("order"); v != "" {
+					x := string(v)
+					in.Order = &x
+				}
+				if v, _ := cmd.Flags().GetString("repository-id"); v != "" {
+					for _, s := range strings.Split(v, ",") {
+						in.RepositoryID = append(in.RepositoryID, string(s))
+					}
+				}
+				if v, _ := cmd.Flags().GetString("since"); v != "" {
+					x := string(v)
+					in.Since = &x
+				}
+				if v, _ := cmd.Flags().GetString("sort"); v != "" {
+					x := string(v)
+					in.Sort = &x
+				}
+				if v, _ := cmd.Flags().GetString("team-id"); v != "" {
+					for _, s := range strings.Split(v, ",") {
+						in.TeamID = append(in.TeamID, string(s))
+					}
+				}
+				if v, _ := cmd.Flags().GetString("until"); v != "" {
+					x := string(v)
+					in.Until = &x
+				}
+				out, err := client.ListManagerEngagementDevelopers(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /manager/engagement/developers")
+		cmd.Flags().String("cursor", "", "The nextCursor of the previous page")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("limit", "", "Rows per page; default 100, at most 500")
+		cmd.Flags().String("order", "", "Sort order; default desc")
+		cmd.Flags().String("repository-id", "", "Keep only these repositories")
+		cmd.Flags().String("since", "", "Window start, RFC3339; default 30 days before until; at most 90 days ago")
+		cmd.Flags().String("sort", "", "A field of the row to sort by")
+		cmd.Flags().String("team-id", "", "Keep only these teams")
+		cmd.Flags().String("until", "", "Window end, RFC3339; default now")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "list-engagement-repositories",
+			Short: "Get Repository Engagement Metrics",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.ListManagerEngagementRepositoriesInput{}
+				if v, _ := cmd.Flags().GetString("cursor"); v != "" {
+					x := string(v)
+					in.Cursor = &x
+				}
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				if v, _ := cmd.Flags().GetString("limit"); v != "" {
+					if n, err := strconv.Atoi(v); err != nil {
+						return fmt.Errorf("limit"+": %w", err)
+					} else {
+						x := int(n)
+						in.Limit = &x
+					}
+				}
+				if v, _ := cmd.Flags().GetString("order"); v != "" {
+					x := string(v)
+					in.Order = &x
+				}
+				if v, _ := cmd.Flags().GetString("repository-id"); v != "" {
+					for _, s := range strings.Split(v, ",") {
+						in.RepositoryID = append(in.RepositoryID, string(s))
+					}
+				}
+				if v, _ := cmd.Flags().GetString("since"); v != "" {
+					x := string(v)
+					in.Since = &x
+				}
+				if v, _ := cmd.Flags().GetString("sort"); v != "" {
+					x := string(v)
+					in.Sort = &x
+				}
+				if v, _ := cmd.Flags().GetString("team-id"); v != "" {
+					for _, s := range strings.Split(v, ",") {
+						in.TeamID = append(in.TeamID, string(s))
+					}
+				}
+				if v, _ := cmd.Flags().GetString("until"); v != "" {
+					x := string(v)
+					in.Until = &x
+				}
+				out, err := client.ListManagerEngagementRepositories(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /manager/engagement/repositories")
+		cmd.Flags().String("cursor", "", "The nextCursor of the previous page")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("limit", "", "Rows per page; default 100, at most 500")
+		cmd.Flags().String("order", "", "Sort order; default desc")
+		cmd.Flags().String("repository-id", "", "Keep only these repositories")
+		cmd.Flags().String("since", "", "Window start, RFC3339; default 30 days before until; at most 90 days ago")
+		cmd.Flags().String("sort", "", "A field of the row to sort by")
+		cmd.Flags().String("team-id", "", "Keep only these teams")
+		cmd.Flags().String("until", "", "Window end, RFC3339; default now")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
 			Use:   "list-users",
 			Short: "Get Developer Engagement",
 			RunE: func(cmd *cobra.Command, args []string) error {
@@ -3099,6 +3263,42 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd.Flags().String("limit", "", "")
 		cmd.Flags().String("status", "", "")
 		cmd.Flags().String("threat-investigation-id", "", "")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "list-package-firewall",
+			Short: "Get Package Firewall Availability",
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.ListManagerPackageFirewallInput{}
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				out, err := client.ListManagerPackageFirewall(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "GET /manager/package-firewall")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		serviceCmd.AddCommand(cmd)
 	}
 
