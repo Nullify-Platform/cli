@@ -1196,7 +1196,7 @@ func upsertSecret(ctx context.Context, k *kube, secretName string, data map[stri
 
 // githubInstallNote says what surprises a person on the installation page.
 const githubInstallNote = `GitHub preselects "All repositories": choose "Only select repositories" to give Nullify fewer. ` +
-	"After Install, the browser opens the address of this install; an error there is normal until the install runs and its DNS name works."
+	"After you click Install, the browser opens the address of Nullify. An error there is normal until Nullify runs and its DNS name works: the App is installed."
 
 func waitForGitHubInstallation(ctx context.Context, client *http.Client, baseURL string, conv *githubManifestConversion, wait time.Duration) (int64, error) {
 	key, err := parseGitHubAppKey([]byte(conv.PEM))
