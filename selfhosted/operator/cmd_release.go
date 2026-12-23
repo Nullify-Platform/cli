@@ -531,11 +531,11 @@ func imageRows(refs []release.ImageRef) []ImageRow {
 func mirroredRows(rows []ImageRow, mirrored []offline.Mirrored) []ImageRow {
 	copies := map[string]offline.Mirrored{}
 	for _, m := range mirrored {
-		copies[m.Path+":"+m.Tag] = m
+		copies[m.Path+":"+m.ReleaseTag] = m
 	}
 	for i := range rows {
 		if m, ok := copies[rows[i].Path+":"+rows[i].Tag]; ok {
-			rows[i].Digest, rows[i].Signatures = m.Digest, m.Signatures
+			rows[i].Digest, rows[i].Tag, rows[i].Signatures = m.Digest, m.Tag, m.Signatures
 		}
 	}
 	return rows
