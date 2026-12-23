@@ -1087,8 +1087,16 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 	r := &report{out: io.Discard, table: true}
 	preflight(ctx, u.k, u.values, r)
 	checkLicense(ctx, u.k, u.values, r)
-	checkPlannedPreflight(ctx, u.k, u.values, true, r)
-	checkCloudIdentities(ctx, u.k, u.values, r)
+	podCtx, stop := ctx, func() {}
+	if u.o.noMaintenance {
+		podCtx, stop = interruptible(ctx)
+	}
+	checkPlannedPods(podCtx, u.k, u.values, true, r)
+	interrupted := interruption(podCtx)
+	stop()
+	if interrupted != nil {
+		return fmt.Errorf("preflight: %w", interrupted)
+	}
 	checked := &report{out: u.k.stdout, table: true, revise: reviseUpgrade(ctx, u.k)}
 	for _, result := range r.results {
 		checked.add(result)

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // lockedWriter lets a wait and its watch print to one writer.
@@ -46,6 +47,112 @@ type podBlock struct {
 	lasting bool
 	// unschedulable is true when no node accepts the Pod yet.
 	unschedulable bool
+	// pull is what waits and the full pull error, when a node could not pull an
+	// image of the Pod.
+	pull *pullError
+	// pulling is true when a node pulls an image and no pull failed.
+	pulling bool
+}
+
+type pullError struct {
+	what    string
+	message string
+	refusal *pullRefusal
+}
+
+// ErrImagePull is returned when the nodes cannot pull the image of a check.
+var ErrImagePull = errors.New("the nodes cannot pull the image")
+
+// errPullLogin is the ErrImagePull of a login that the registry refuses.
+// Another namespace can have a login that works.
+var errPullLogin = fmt.Errorf("%w with the login of this namespace", ErrImagePull)
+
+// A clear refusal of an image pull ends the wait for a Pod after this time, so
+// that the kubelet tried more than once. The network of a new node can need
+// longer.
+var (
+	pullRefusedLimit = 45 * time.Second
+	pullNetworkLimit = 2 * time.Minute
+)
+
+// pullRefusal is a text of a pull error that another attempt does not change,
+// and what to check. A timeout, a 429 or a 5xx can end by itself.
+type pullRefusal struct {
+	text    string
+	check   string
+	network bool
+	login   bool
+}
+
+func (r pullRefusal) limit() time.Duration {
+	if r.network {
+		return pullNetworkLimit
+	}
+	return pullRefusedLimit
+}
+
+const (
+	checkPullRoute = "that the network and the firewall let the nodes open HTTPS (443) to the registry"
+	checkPullLogin = "the login in the image pull Secrets of the namespace, and its right to read this image"
+	checkPullImage = "that the registry has this image and digest"
+)
+
+var pullRefusals = []pullRefusal{
+	{text: "no such host", check: "the host in advanced.images.registry, and that the DNS of the nodes resolves it", network: true},
+	{text: "no route to host", check: checkPullRoute, network: true},
+	{text: "network is unreachable", check: checkPullRoute, network: true},
+	{text: "x509:", check: "that the container runtime of the nodes trusts the certificate of the registry"},
+	{text: "unauthorized", check: checkPullLogin, login: true},
+	{text: "403 forbidden", check: checkPullLogin, login: true},
+	{text: "denied", check: checkPullLogin, login: true},
+	{text: "manifest unknown", check: checkPullImage},
+	{text: "name unknown", check: checkPullImage},
+	{text: "not found", check: checkPullImage},
+}
+
+// refusalOf returns the refusal in the full text of a pull error, or nil.
+func refusalOf(message string) *pullRefusal {
+	message = strings.ToLower(message)
+	for i := range pullRefusals {
+		if strings.Contains(message, pullRefusals[i].text) {
+			return &pullRefusals[i]
+		}
+	}
+	return nil
+}
+
+// ending returns the end of text, which has the cause of a pull error.
+func ending(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	start := len(text) - limit
+	for start < len(text) && !utf8.RuneStart(text[start]) {
+		start++
+	}
+	return "..." + text[start:]
+}
+
+// pullFailure returns the newest pull error in the events of the Pod. The
+// status of the container has only "Back-off pulling image" between attempts.
+func pullFailure(ctx context.Context, k *kube, pod string) string {
+	var events struct {
+		Items []struct {
+			Reason        string `json:"reason"`
+			Message       string `json:"message"`
+			LastTimestamp string `json:"lastTimestamp"`
+		} `json:"items"`
+	}
+	if err := k.getJSON(ctx, &events, "events", "--field-selector", "involvedObject.name="+pod); err != nil {
+		return ""
+	}
+	var newest, at string
+	for _, event := range events.Items {
+		if event.Reason == "Failed" && strings.HasPrefix(event.Message, "Failed to pull image") && event.LastTimestamp >= at {
+			newest, at = event.Message, event.LastTimestamp
+		}
+	}
+	return newest
 }
 
 // blockOf returns why the Pod does not start. The reason is empty when it
@@ -55,11 +162,15 @@ func blockOf(ctx context.Context, k *kube, p pod) podBlock {
 	stuck = slices.DeleteFunc(stuck, func(s stuckPod) bool { return s.reason == "OOMKilled" })
 	if len(stuck) > 0 {
 		first := stuck[0]
-		return podBlock{
+		block := podBlock{
 			reason:        fmt.Sprintf("%s %s: %s (%s)", first.what, first.reason, truncate(cell(first.message), 240), first.fix),
 			lasting:       !slices.Contains([]string{"Unschedulable", "ErrImagePull", "ImagePullBackOff"}, first.reason),
 			unschedulable: first.reason == "Unschedulable",
 		}
+		if slices.Contains([]string{"ErrImagePull", "ImagePullBackOff", "InvalidImageName", "ErrImageNeverPull"}, first.reason) {
+			block.pull = &pullError{what: first.what + " " + first.reason, message: cell(first.message)}
+		}
+		return block
 	}
 	if p.Status.Phase != "Pending" {
 		return podBlock{}
@@ -82,15 +193,21 @@ func mountBlock(ctx context.Context, k *kube, pod string) podBlock {
 	}
 
 	var block podBlock
+	pulling := false
 	for _, event := range events.Items {
 		switch event.Reason {
-		case "Pulling", "Pulled", "Created", "Started":
+		case "Pulling":
+			pulling = true
+		case "Pulled", "Created", "Started":
 			return podBlock{}
 		case "FailedMount":
 			if strings.Contains(event.Message, "not found") || strings.Contains(event.Message, "references non-existent") {
 				block = podBlock{reason: truncate(cell(event.Message), 240) + " (nullify selfhosted doctor lists every Secret and ConfigMap that the values name)", lasting: true}
 			}
 		}
+	}
+	if pulling {
+		return podBlock{pulling: true}
 	}
 	return block
 }

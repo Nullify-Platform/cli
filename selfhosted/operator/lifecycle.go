@@ -223,8 +223,7 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 		checkLicense(ctx, k, values, r)
 		podCtx, stop := interruptible(ctx)
 		defer stop()
-		checkPlannedPreflight(podCtx, k, values, false, r)
-		checkCloudIdentities(podCtx, k, values, r)
+		checkPlannedPods(podCtx, k, values, false, r)
 		if err := interruption(podCtx); err != nil {
 			return fmt.Errorf("preflight: %w%s", err, retryHint)
 		}

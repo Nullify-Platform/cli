@@ -357,8 +357,7 @@ func doctorCommand(s *settings) *cobra.Command {
 				r.notChecked(plannedCheck, "--no-pods", "run doctor without --no-pods")
 				r.notChecked(identityCheck, "--no-pods", "run doctor without --no-pods")
 			} else if !installed || len(s.values) > 0 {
-				checkPlannedPreflight(ctx, k, values, installed, r)
-				checkCloudIdentities(ctx, k, values, r)
+				checkPlannedPods(ctx, k, values, installed, r)
 			}
 			checkSessionScopes(ctx, values, r)
 			if installed {
