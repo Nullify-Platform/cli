@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -69,6 +70,8 @@ func TestIntegrationHelmVersions(t *testing.T) {
 		"1.3.0": writeHelmVersionsChart(t, "1.3.0", "registry.invalid/none:1"),
 	}
 	path := os.Getenv("PATH")
+	// The image of the chart has no program that reports a failed upgrade.
+	setForTest(t, &upgradeReportTimeout, 5*time.Second)
 
 	for _, tt := range []struct {
 		namespace string
@@ -107,7 +110,7 @@ func TestIntegrationHelmVersions(t *testing.T) {
 				{chart: "1.2.0", want: "1.2.0"},
 			} {
 				_, output, err := runSelfhosted(t, Options{}, "upgrade", "--kube-context", kubeContext, "--namespace", tt.namespace, "--chart", charts[step.chart],
-					"--no-backup", "--skip-preflight", "--skip-verify", "--timeout", "60s", "--apply", "--yes", "--confirm-release", confirmation)
+					"--no-backup", "--skip-preflight", "--skip-verify", "--timeout", "30s", "--apply", "--yes", "--confirm-release", confirmation)
 
 				require.ErrorIs(t, err, step.wantErr, output)
 				var deployment struct {
