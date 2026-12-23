@@ -308,8 +308,9 @@ func doctorCommand(s *settings) *cobra.Command {
 			ctx, stop := interruptible(cmd.Context())
 			defer stop()
 			interrupted := func() error { return interruption(ctx) }
+			checked := false
 			defer func() {
-				if cause := interrupted(); cause != nil {
+				if cause := interrupted(); cause != nil && !checked {
 					err = fmt.Errorf("%w. The checks did not end, so this result is not complete", cause)
 				}
 			}()
@@ -385,8 +386,11 @@ func doctorCommand(s *settings) *cobra.Command {
 					checkBlobStore(ctx, k, values, r)
 					checkObjectStorePaths(ctx, k, values, r)
 				}
-				if drain {
+				if drain && interrupted() == nil {
+					// A row can name a Deployment that is deleted: no signal hides it.
+					r.interrupted = nil
 					drainWorkers(ctx, k, values, r)
+					r.interrupted = interrupted
 				}
 			}
 			if noPods || !installed {
@@ -399,7 +403,8 @@ func doctorCommand(s *settings) *cobra.Command {
 					r.notChecked("in-cluster dependencies", why, next+", with --in-cluster")
 				}
 			}
-			if !fix || interrupted() != nil {
+			checked = interrupted() == nil
+			if !fix || !checked {
 				return r.result()
 			}
 			r.flush()
@@ -407,7 +412,7 @@ func doctorCommand(s *settings) *cobra.Command {
 			if err := emit(cmd, fixes, func(w io.Writer) error { printFixes(w, fixes, apply); return nil }); err != nil {
 				return err
 			}
-			return errors.Join(fixErr, r.result())
+			return errors.Join(interrupted(), fixErr, r.result())
 		},
 	}
 	cmd.Flags().BoolVar(&fix, "fix", false, "also list the fixes of the problems found: each with its command")

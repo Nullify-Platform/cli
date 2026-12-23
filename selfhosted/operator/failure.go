@@ -168,7 +168,7 @@ func (s *settings) failed(cmd *cobra.Command, args []string, err error) error {
 	case ErrSetupIncomplete:
 		f.next = s.sameCommand(cmd, args)
 	case ErrInterrupted:
-		if s.changesCluster(cmd) {
+		if s.changesCluster(cmd) && s.commandName(cmd) != "selfhosted doctor" {
 			f.next = "nullify selfhosted " + class.next + s.targetFlags()
 			break
 		}

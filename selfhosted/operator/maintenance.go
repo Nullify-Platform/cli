@@ -294,14 +294,16 @@ func checkMaintenance(ctx context.Context, k *kube, r *report) {
 	reportMaintenance(ctx, k, r)
 }
 
-func reportMaintenance(ctx context.Context, k *kube, r *report) maintenanceState {
+func reportMaintenance(ctx context.Context, k *kube, r *report) (maintenanceState, checkResult) {
 	state, err := readMaintenanceState(ctx, k)
+	result := checkResult{check: maintenanceCheck, status: statusFail}
 	if err != nil {
-		r.fail(maintenanceCheck, err.Error())
-		return state
+		result.detail = err.Error()
+	} else {
+		result = state.judge(ctx, k)
 	}
-	r.add(state.judge(ctx, k))
-	return state
+	r.add(result)
+	return state, result
 }
 
 // checkLastUpgrade is checkMaintenance, and it warns when the last upgrade
@@ -309,8 +311,8 @@ func reportMaintenance(ctx context.Context, k *kube, r *report) maintenanceState
 // other check tells why it still has the earlier version. An interrupted
 // upgrade, or one that helm made since then, needs no warning.
 func checkLastUpgrade(ctx context.Context, k *kube, r *report) {
-	failed := r.failed
-	j := reportMaintenance(ctx, k, r).Journal
+	state, maintenance := reportMaintenance(ctx, k, r)
+	j := state.Journal
 	if j == nil || j.Operation != operationUpgrade || j.State != journalAborted || j.Error == "" || strings.Contains(j.Error, ErrInterrupted.Error()) {
 		return
 	}
@@ -318,7 +320,7 @@ func checkLastUpgrade(ctx context.Context, k *kube, r *report) {
 		return
 	}
 	unchanged := ""
-	if r.failed == failed {
+	if maintenance.status == statusPass {
 		unchanged = ", and the release runs as before"
 	}
 	target := firstNonEmpty(j.To, j.ChartVersion, "the new chart")
