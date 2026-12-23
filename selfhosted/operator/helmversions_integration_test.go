@@ -78,6 +78,7 @@ func TestIntegrationHelmVersions(t *testing.T) {
 		{namespace: "helm-3", installer: helm3, upgrader: helm3},
 		{namespace: "helm-4", installer: helm4, upgrader: helm4},
 		{namespace: "helm-3-then-4", installer: helm3, upgrader: helm4},
+		{namespace: "helm-4-then-3", installer: helm4, upgrader: helm3},
 	} {
 		t.Run(tt.namespace, func(t *testing.T) {
 			testHome(t)

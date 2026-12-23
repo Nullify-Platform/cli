@@ -343,7 +343,7 @@ func TestHelmWaitAppliesInTheClient(t *testing.T) {
 		{name: "helm 3 does not know the flag", version: "v3.19.4+g7cfb6e4", want: []string{"helm --namespace nullify rollback nullify 3 --timeout 1m"}},
 		{name: "helm 4", version: "v4.0.0+g99cd196", want: []string{"helm --namespace nullify rollback nullify 3 --server-side=false --timeout 1m"}},
 		{name: "a later helm", version: "v10.1.0", want: []string{"helm --namespace nullify rollback nullify 3 --server-side=false --timeout 1m"}},
-		{name: "helm does not tell its version", exit: 1, wantErr: ErrCommand},
+		{name: "helm does not tell its version", exit: 1, want: []string{}, wantErr: ErrCommand},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := fakeTools(t, []response{{match: "helm version --short", out: tt.version, exit: tt.exit}, {match: "kubectl*get *", out: `{"items":[]}`}})

@@ -102,6 +102,7 @@ func TestReplaceData(t *testing.T) {
 			}, jobCalls, []string{
 				kctl + "delete jobs " + selector + ",nullify.io/migration-key --cascade=foreground --timeout=10m",
 				listBackfill,
+				"helm version --short",
 				kctl + "get jobs " + selector + ",nullify.io/migration-key -o json",
 				"helm --namespace nullify upgrade nullify /chart --reset-then-reuse-values --timeout 10m",
 				"helm --namespace nullify get manifest nullify",
