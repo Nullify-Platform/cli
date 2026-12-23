@@ -628,7 +628,27 @@ jobs:
         run: |
           set -euo pipefail
           if ! git ls-remote --exit-code origin "refs/tags/v${VERSION}" >/dev/null; then
-            git -c credential.helper= -c credential.helper='!gh auth git-credential' push origin "v${VERSION}"
+            if ! git -c credential.helper= -c credential.helper='!gh auth git-credential' push origin "v${VERSION}" 2>&1 | tee "$RUNNER_TEMP/push.txt"; then
+              # GitHub refuses the tag when a newer commit of main changed a
+              # workflow file. The run of that commit publishes this change
+              # too, with the same or a higher version. Without a run that
+              # waits or runs, this one fails, so that somebody sees it.
+              grep -q 'without `workflows` permission' "$RUNNER_TEMP/push.txt" || exit 1
+              NEWEST="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)"
+              NEXT=""
+              if [[ "$NEWEST" != "$GITHUB_SHA" ]]; then
+                NEXT="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --branch main --commit "$NEWEST" \
+                  --json status,url --jq 'map(select(.status != "completed")) | .[0].url // ""')"
+              fi
+              if [[ -z "$NEXT" ]]; then
+                echo "::error::GitHub refused the tag v${VERSION}, and no Release run of a newer commit waits or runs. Start the Release workflow on main."
+                exit 1
+              fi
+              gh release delete "v${VERSION}" --repo "$GITHUB_REPOSITORY" --yes
+              echo "::notice::Release skipped: main has the newer commit ${NEWEST}, and its run publishes this change: ${NEXT}"
+              echo "Release of v${VERSION} skipped: ${NEXT} publishes this change with the newer commit ${NEWEST}." >>"$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
           fi
           # A late rerun of an older version must not replace the newest one as
           # "Latest", which the installer and the next version number read.
