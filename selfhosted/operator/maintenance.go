@@ -417,6 +417,8 @@ func (s maintenanceState) afterUnlock(ctx context.Context, k *kube) (string, err
 	switch operation := s.Lease.operation(); operation {
 	case operationMigrate:
 		return "run nullify selfhosted migrate up --apply again with the same options", nil
+	case operationRotate:
+		return "run the same nullify selfhosted secrets rotate command again: until then, the workloads can have different values", nil
 	case operationUnlock, "":
 		return "", nil
 	default:

@@ -699,6 +699,10 @@ type clusterSecret struct {
 		Labels          map[string]string `json:"labels"`
 		Annotations     map[string]string `json:"annotations"`
 		ResourceVersion string            `json:"resourceVersion"`
+		OwnerReferences []struct {
+			Kind string `json:"kind"`
+			Name string `json:"name"`
+		} `json:"ownerReferences"`
 	} `json:"metadata"`
 	Data map[string]string `json:"data"`
 }
@@ -1114,7 +1118,7 @@ func releaseValues(ctx context.Context, k *kube, s *settings, cmd *cobra.Command
 }
 
 func secretsCommand(s *settings) *cobra.Command {
-	cmd := &cobra.Command{Use: "secrets", Short: "Make and list the Secrets that the release reads"}
+	cmd := &cobra.Command{Use: "secrets", Short: "Make, list and rotate the Secrets that the release reads"}
 	var apply bool
 	var installKeyFile, replaceInstallation string
 	initCmd := &cobra.Command{
@@ -1192,7 +1196,7 @@ func secretsCommand(s *settings) *cobra.Command {
 	initCmd.Flags().StringVar(&replaceInstallation, "replace-installation", "", replaceInstallationUsage+"; the release name accepts new keys for an installed release that never had them")
 	initCmd.Flags().BoolVar(&apply, "apply", false, "make the Secrets (default: preview only)")
 	initCmd.Flags().StringVar(&installKeyFile, "install-key-file", "", "PKCS #8 PEM install key that Nullify made for an air-gapped licence; needs --license")
-	cmd.AddCommand(initCmd, secretsListCommand(s))
+	cmd.AddCommand(initCmd, secretsListCommand(s), secretsRotateCommand(s))
 	return cmd
 }
 

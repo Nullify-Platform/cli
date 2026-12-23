@@ -50,6 +50,7 @@ const (
 	operationMigrate   = "migrate"
 	operationUninstall = "uninstall"
 	operationUnlock    = "unlock"
+	operationRotate    = "secrets rotate"
 )
 
 // journal records the inputs and the steps of an upgrade, a rollback or a
