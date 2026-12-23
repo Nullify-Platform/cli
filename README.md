@@ -1058,6 +1058,8 @@ Full documentation is available at **[docs.nullify.ai](https://docs.nullify.ai)*
 
 Contributions are welcome. Please open an issue or submit a pull request.
 
+A change that customers notice needs a changelog entry: add a new file in [changelog/](changelog/README.md), and do not edit `CHANGELOG.md`.
+
 ## License
 
 [MIT](LICENSE)
