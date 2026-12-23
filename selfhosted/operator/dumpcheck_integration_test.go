@@ -1,7 +1,9 @@
 package operator
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +29,7 @@ func TestIntegrationDumpTarget(t *testing.T) {
 		"GRANT full_member TO owner_role; GRANT no_set TO owner_role WITH INHERIT TRUE, SET FALSE; GRANT no_inherit TO owner_role WITH INHERIT FALSE, SET TRUE;\n"
 	const tables = "CREATE TABLE public.findings (id int PRIMARY KEY); INSERT INTO public.findings VALUES (1); ALTER TABLE public.findings OWNER TO owner_role;\n" +
 		"GRANT USAGE ON SCHEMA public TO app; GRANT SELECT ON public.findings TO app;\n"
+	const create = "GRANT CREATE ON SCHEMA public TO full_member, no_set, no_inherit, stranger;"
 	tests := []struct {
 		name string
 		// source changes the database that is dumped.
@@ -34,20 +37,25 @@ func TestIntegrationDumpTarget(t *testing.T) {
 		// after runs when the dump is made and its database is gone.
 		after   string
 		target  string
+		grants  string
 		want    []string
 		wantErr error
+		// wantText is what PostgreSQL says to the restore.
+		wantText string
 	}{
 		{name: "a normal database", target: "owner_role", want: []string{}},
 		{name: "tables of a role that the owner is a full member of", source: "ALTER TABLE public.findings OWNER TO full_member;", target: "owner_role", want: []string{}},
 		{name: "a role that is missing", source: "CREATE ROLE gone; ALTER TABLE public.findings OWNER TO gone;", after: "DROP ROLE gone;", target: "owner_role",
-			want: []string{"role gone (missing) owns objects of the dump, and owner_role cannot act as it"}, wantErr: ErrCommand},
+			want: []string{"role gone (missing) owns objects of the dump, and owner_role cannot act as it"}, wantErr: ErrCommand, wantText: `role "gone" does not exist`},
 		{name: "a role without membership", source: "ALTER TABLE public.findings OWNER TO stranger;", target: "owner_role",
-			want: []string{"role stranger owns objects of the dump, and owner_role cannot act as it"}, wantErr: ErrCommand},
+			want: []string{"role stranger owns objects of the dump, and owner_role cannot act as it"}, wantErr: ErrCommand, wantText: `must be able to SET ROLE "stranger"`},
 		{name: "a membership without SET", source: "ALTER TABLE public.findings OWNER TO no_set;", target: "owner_role",
-			want: []string{"role no_set owns objects of the dump, and owner_role cannot act as it"}, wantErr: ErrCommand},
+			want: []string{"role no_set owns objects of the dump, and owner_role cannot act as it"}, wantErr: ErrCommand, wantText: `must be able to SET ROLE "no_set"`},
 		{name: "a membership without INHERIT", source: "ALTER TABLE public.findings OWNER TO no_inherit;", target: "owner_role",
-			want: []string{"role no_inherit owns objects of the dump, and owner_role cannot act as it"}, wantErr: ErrCommand},
+			want: []string{"role no_inherit owns objects of the dump, and owner_role cannot act as it"}, wantErr: ErrCommand, wantText: "permission denied for table findings"},
 		{name: "a database of another owner", target: "postgres", want: []string{}},
+		{name: "a database of another owner without the CREATE right", target: "postgres", grants: "REVOKE CREATE ON SCHEMA public FROM full_member;",
+			want: []string{"role owner_role makes or owns tables of the dump, and it has no CREATE right on schema public"}, wantErr: ErrCommand, wantText: "permission denied for schema public"},
 	}
 
 	docker, err := exec.LookPath("docker")
@@ -87,9 +95,11 @@ func TestIntegrationDumpTarget(t *testing.T) {
 					require.NoError(t, os.WriteFile(path, dump, 0o600))
 					printed, err = admin("postgres", "DROP DATABASE nullify; CREATE DATABASE nullify OWNER "+tt.target+";"+tt.after)
 					require.NoError(t, err, printed)
-					printed, err = admin("nullify", "GRANT CREATE ON SCHEMA public TO full_member, no_set, no_inherit, stranger;")
+					printed, err = admin("nullify", create+tt.grants)
 					require.NoError(t, err, printed)
 					k := testKube()
+					var stderr bytes.Buffer
+					k.stderr = &stderr
 					box, values := &toolbox{k: k, pod: "box"}, &chartValues{}
 
 					toc, err := box.dumpTOC(t.Context(), path)
@@ -100,6 +110,7 @@ func TestIntegrationDumpTarget(t *testing.T) {
 
 					require.Equal(t, tt.want, got)
 					require.ErrorIs(t, restoreErr, tt.wantErr)
+					require.Contains(t, stderr.String()+fmt.Sprint(restoreErr), tt.wantText)
 				})
 			}
 		})
