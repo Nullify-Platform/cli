@@ -16,7 +16,8 @@ import (
 const pullCredentialsEnabledPath = "advanced.images.pullCredentials.enabled"
 
 const managedPullNote = "Images: the release pulls from the Nullify registry, so this command turns on the pull credentials of the licence (" +
-	pullCredentialsEnabledPath + "). To pull another way, set " + pullCredentialsEnabledPath + ": false in a values file"
+	pullCredentialsEnabledPath + "). To pull another way, set " + pullCredentialsEnabledPath + ": false in a values file. " +
+	"The release keeps this setting, but your values file does not have it: upgrade without -f, or give the file of nullify selfhosted config show --reveal first"
 
 // managedPullValues returns the values that turn on the pull credentials of
 // the Nullify registry, or nil when the release needs none. A released chart
@@ -115,4 +116,31 @@ func (r *installRun) managedPull(ctx context.Context) error {
 // the release can refresh it.
 func (r *installRun) writesPullSecret() bool {
 	return r.o.writePullSecrets != nil && r.values.Advanced.Images.PullCredentials.Enabled
+}
+
+// previewPullSecret prints the image pull Secrets that install writes. It
+// returns their names, and whether the release namespace has none yet. install
+// skips a Job namespace that does not exist, and the release writes the Secret
+// there later.
+func (r *installRun) previewPullSecret(ctx context.Context) ([]string, bool, error) {
+	secret, jobs := managedPullSecret(r.k, r.values), r.values.jobsNamespace(r.k.namespace)
+	exists, err := secretExists(ctx, r.k, r.k.namespace, secret)
+	if err != nil {
+		return nil, false, err
+	}
+	names := []string{secret}
+
+	if jobs != r.k.namespace {
+		jobsExist, err := namespaceExists(ctx, r.k, jobs)
+		if err != nil {
+			return nil, false, err
+		}
+		if jobsExist {
+			names = append(names, jobs+"/"+secret)
+		}
+	}
+	for _, secretName := range names {
+		_, _ = fmt.Fprintf(r.k.stdout, "dry run: would write a registry login of the licence to the image pull Secret %s\n", secretName)
+	}
+	return names, !exists, nil
 }
