@@ -151,8 +151,8 @@ func TestMirrorBundleOfOneArchitecture(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, []Mirrored{
-		{Path: "nullify/api", Digest: digestOf(t, f.api), Tag: "1.3.0", Signatures: 1},
-		{Path: "nullify/worker", Digest: digestOf(t, f.worker), Tag: "1.3.0"},
+		{Path: "nullify/api", Digest: digestOf(t, f.api), Pinned: f.manifest.Images[0].Digest, Tag: "1.3.0", Signatures: 1},
+		{Path: "nullify/worker", Digest: digestOf(t, f.worker), Pinned: f.manifest.Images[1].Digest, Tag: "1.3.0"},
 	}, mirrored)
 	got, err := remoteDigest(t, target, "corp/nullify/api:"+signatureRef(digestOf(t, f.api), ".sig"))
 	require.NoError(t, err)
