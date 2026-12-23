@@ -59,6 +59,9 @@ type Screen struct {
 	state screenState
 	seq   []byte
 	rune  []byte
+	// home says that the cursor is in the first cell and nothing was drawn since.
+	home   bool
+	erased bool
 }
 
 // NewScreen returns a Screen that writes to w.
@@ -69,6 +72,14 @@ func NewScreen(w io.Writer) *Screen {
 // Reset forgets an unfinished sequence, for output that starts again.
 func (s *Screen) Reset() {
 	s.state, s.seq, s.rune = screenGround, nil, nil
+}
+
+// Erased reports whether the output erased the whole screen since the last
+// call.
+func (s *Screen) Erased() bool {
+	erased := s.erased
+	s.erased = false
+	return erased
 }
 
 // Write filters p and writes what is left in one call.
@@ -124,6 +135,7 @@ func (s *Screen) ground(c byte, out *bytes.Buffer) {
 	case c == esc:
 		s.begin()
 	case c >= 0x20 && c != del, c >= bel && c <= 0x0f:
+		s.home = false
 		out.WriteByte(c)
 	}
 }
@@ -159,7 +171,7 @@ func (s *Screen) putRune(r rune, out *bytes.Buffer) {
 		s.state = screenString
 		return
 	}
-	s.state = screenGround
+	s.state, s.home = screenGround, false
 
 	switch {
 	case r == 0x9b:
@@ -189,7 +201,7 @@ func (s *Screen) escape(c byte, out *bytes.Buffer) {
 	case c >= 0x20 && c <= 0x2f:
 	case strings.IndexByte("78DEM=>", c) >= 0:
 		out.Write(s.seq)
-		s.state = screenGround
+		s.state, s.home = screenGround, false
 	default:
 		s.state = screenGround
 		s.control(c, out)
@@ -231,7 +243,20 @@ func (s *Screen) csi(c byte, out *bytes.Buffer) {
 		body := strings.TrimPrefix(string(s.seq), "\x1b[")
 		if len(s.seq) < maxSequence {
 			out.WriteString(screenCSISequence(body, c))
+			s.track(body, c)
 		}
+	}
+}
+
+// track notes a sequence that erases the whole screen: it erases everything,
+// or it erases what follows the first cell.
+func (s *Screen) track(body string, final byte) {
+	switch final {
+	case 'J':
+		s.erased = s.erased || body == "2" || s.home && (body == "" || body == "0")
+	case 'm':
+	default:
+		s.home = final == 'H' && (body == "" || body == "1;1")
 	}
 }
 

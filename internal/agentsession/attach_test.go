@@ -176,24 +176,43 @@ func TestAttach(t *testing.T) {
 	}
 }
 
-func TestAttachKeepsItsHelpWhenTheProgramClearsTheScreen(t *testing.T) {
-	const help = "\x1b7\x1b[24;1H\x1b[0;7m View only."
-	h := &host{}
-	srv := newServer(t, map[string][]reply{getRoute: {ok(t, detail("running"))}, streamsRoute: {ok(t, map[string]any{"streamId": "s1"})}},
-		h.serve(func() bool { return false }, []agentwire.StreamFrame{{Type: agentwire.StreamFrameData, Seq: 1, Data: []byte("\x1b[2J\x1b[HREADY")}}, nil))
-	session := srv.session()
-	session.timing.noteTime = time.Minute
-	screen, keys := &screenBuffer{}, make(chan []byte, 1)
-	go func() {
-		for try := 0; try < 10_000 && !strings.Contains(screen.String(), "READY"+help); try++ {
-			time.Sleep(time.Millisecond)
-		}
-		keys <- []byte("\x1dd")
-	}()
+func TestAttachDrawsItsHelpAgainOnlyOnAnErasedScreen(t *testing.T) {
+	const help = "\x1b7\x1b(B\x0f\x1b[24;1H\x1b[0;7m View only."
+	tests := []struct {
+		name      string
+		frames    []string
+		after     string
+		wantHelps int
+	}{
+		{name: "the program clears the screen", frames: []string{"\x1b[2J\x1b[HREADY"}, after: "READY" + help, wantHelps: 2},
+		{name: "the program erases from the first cell", frames: []string{"\x1b[H\x1b[JREADY"}, after: "READY" + help, wantHelps: 2},
+		{name: "the output scrolls", frames: []string{"line A", "\r\nline B", "\r\nline C"}, after: "line A\r\nline B\r\nline C", wantHelps: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			frames := []agentwire.StreamFrame{}
+			for i, text := range tt.frames {
+				frames = append(frames, agentwire.StreamFrame{Type: agentwire.StreamFrameData, Seq: int64(i + 1), Data: []byte(text)})
+			}
+			h := &host{}
+			srv := newServer(t, map[string][]reply{getRoute: {ok(t, detail("running"))}, streamsRoute: {ok(t, map[string]any{"streamId": "s1"})}},
+				h.serve(func() bool { return false }, frames, nil))
+			session := srv.session()
+			session.timing.noteTime = time.Minute
+			screen, keys := &screenBuffer{}, make(chan []byte, 1)
+			go func() {
+				for try := 0; try < 10_000 && !strings.Contains(screen.String(), tt.after); try++ {
+					time.Sleep(time.Millisecond)
+				}
+				keys <- []byte("\x1dd")
+			}()
 
-	require.ErrorIs(t, session.Attach(t.Context(), Terminal{Out: screen, Keys: keys, Size: Size{Cols: 80, Rows: 24}}, false), nil)
+			require.ErrorIs(t, session.Attach(t.Context(), Terminal{Out: screen, Keys: keys, Size: Size{Cols: 80, Rows: 24}}, false), nil)
 
-	require.Contains(t, screen.String(), "READY"+help)
+			require.Contains(t, screen.String(), tt.after)
+			require.Equal(t, tt.wantHelps, strings.Count(screen.String(), help))
+		})
+	}
 }
 
 func TestAttachGivesBackControlItMayHave(t *testing.T) {

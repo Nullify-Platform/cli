@@ -142,8 +142,8 @@ type viewer struct {
 	pending []byte
 	resize  bool
 
-	// note is the text of the CLI on the last line. It stays there until
-	// noteUntil, also when the program of the session draws over it.
+	// note is the text of the CLI on the last line. It comes back until
+	// noteUntil when the program of the session erases the screen.
 	note      string
 	noteUntil time.Time
 }
@@ -482,6 +482,7 @@ func (v *viewer) joined(ctx context.Context, grant *agentwire.StreamJoined) erro
 		v.sendInput(ctx)
 	case first && v.driving:
 		v.resize = true
+		v.status(helpKeys)
 	case first && v.claim == nil:
 		v.status(helpView)
 	}
@@ -525,8 +526,8 @@ func (v *viewer) frame(ctx context.Context, raw []byte) error {
 		if _, err := v.screen.Write(frame.Data); err != nil {
 			return fmt.Errorf("write to the terminal: %w", err)
 		}
-		if time.Now().Before(v.noteUntil) {
-			v.drawNote()
+		if v.screen.Erased() {
+			v.noteAgain()
 		}
 	}
 	return nil
@@ -540,6 +541,7 @@ func (v *viewer) follow(epoch int64) {
 	if v.epoch > 0 {
 		v.screen.Reset()
 		_, _ = io.WriteString(v.terminal.Out, termsafe.ScreenClear)
+		v.noteAgain()
 	}
 	v.epoch, v.last = epoch, 0
 }
@@ -752,11 +754,17 @@ func (v *viewer) sendFrame(ctx context.Context, frame agentwire.StreamFrame) {
 	v.send(ctx, payload)
 }
 
-// status shows text on the last line of the screen. It stays for noteTime,
-// and then until the program of the session draws there.
+// status shows text on the last line of the screen, until the program of the
+// session draws there. For noteTime it comes back when the screen is erased.
 func (v *viewer) status(text string) {
 	v.note, v.noteUntil = text, time.Now().Add(v.session.timing.noteTime)
 	v.drawNote()
+}
+
+func (v *viewer) noteAgain() {
+	if time.Now().Before(v.noteUntil) {
+		v.drawNote()
+	}
 }
 
 func (v *viewer) drawNote() {
@@ -764,5 +772,5 @@ func (v *viewer) drawNote() {
 	if cols := v.terminal.Size.Cols; cols > 0 && len(runes) > cols {
 		runes = runes[:cols]
 	}
-	_, _ = fmt.Fprintf(v.terminal.Out, "\x1b7\x1b[%d;1H\x1b[0;7m%s\x1b[0m\x1b[K\x1b8", max(v.terminal.Size.Rows, 1), string(runes))
+	_, _ = fmt.Fprintf(v.terminal.Out, "\x1b7\x1b(B\x0f\x1b[%d;1H\x1b[0;7m%s\x1b[0m\x1b[K\x1b8", max(v.terminal.Size.Rows, 1), string(runes))
 }

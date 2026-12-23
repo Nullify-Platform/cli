@@ -107,6 +107,33 @@ func FuzzScreen(f *testing.F) {
 	})
 }
 
+func TestScreenErased(t *testing.T) {
+	tests := []struct {
+		name string
+		in   []string
+		want bool
+	}{
+		{name: "erase all", in: []string{"a\x1b[2Jb"}, want: true},
+		{name: "erase all in parts", in: []string{"a\x1b[", "2J"}, want: true},
+		{name: "erase from the first cell", in: []string{"\x1b[1;1H\x1b[0m", "\x1b[J"}, want: true},
+		{name: "erase below text", in: []string{"\x1b[Hhello\x1b[J"}},
+		{name: "erase from another line", in: []string{"\x1b[H\x1b[2B\x1b[J"}},
+		{name: "erase above", in: []string{"\x1b[1J"}},
+		{name: "erase in a title", in: []string{"\x1b]0;[2J\x07"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			screen := NewScreen(&bytes.Buffer{})
+			for _, part := range tt.in {
+				_, err := screen.Write([]byte(part))
+				require.ErrorIs(t, err, nil)
+			}
+			require.Equal(t, tt.want, screen.Erased())
+			require.False(t, screen.Erased())
+		})
+	}
+}
+
 func TestVisible(t *testing.T) {
 	tests := []struct {
 		name string
