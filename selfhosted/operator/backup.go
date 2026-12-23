@@ -554,7 +554,14 @@ func dumpDatabases(ctx context.Context, k *kube, values *chartValues, databases 
 	}
 	defer box.stop(ctx)
 
+	asked := map[string]bool{}
 	for _, database := range databases {
+		if host := databaseHost(values, database); !asked[host] {
+			if err := box.waitDatabase(ctx, values, database); err != nil {
+				return nil, fmt.Errorf("%w. To take the backup without the database dumps, pass %s and take a provider snapshot of the databases first", err, skipFlag)
+			}
+			asked[host] = true
+		}
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: dumping database %s\n", database)
 		if err := dumpDatabase(ctx, box, values, database, filepath.Join(dir, database+".dump")); err != nil {
 			return nil, fmt.Errorf("dump database %s: %w. To take the backup without the database dumps, pass %s and take a provider snapshot of the databases first", database, err, skipFlag)

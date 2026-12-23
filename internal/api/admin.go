@@ -133,7 +133,7 @@ func (c *Client) ListAdminAccessPreferences(ctx context.Context, in ListAdminAcc
 type UpdateAdminAccessPreferencesInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	DefaultInviteeRole string `json:"defaultInviteeRole"`
-	TeamScopedRoles []string `json:"teamScopedRoles,omitempty"`
+	TeamScopedRoles []string `json:"teamScopedRoles,omitzero"`
 	models.RequestScope
 }
 
@@ -158,7 +158,7 @@ func (c *Client) UpdateAdminAccessPreferences(ctx context.Context, in UpdateAdmi
 
 	bodyBytes, err := json.Marshal(struct {
 		DefaultInviteeRole string `json:"defaultInviteeRole"`
-		TeamScopedRoles []string `json:"teamScopedRoles,omitempty"`
+		TeamScopedRoles []string `json:"teamScopedRoles,omitzero"`
 	}{
 		DefaultInviteeRole: in.DefaultInviteeRole,
 		TeamScopedRoles: in.TeamScopedRoles,
@@ -269,7 +269,7 @@ func (c *Client) ListAdminAccessUsersOrgOwners(ctx context.Context, in ListAdmin
 type UpdateAdminAccessUsersRolesInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	Role string `json:"role"`
-	Users []models.EndpointsAdminSetUserRoleTarget `json:"users,omitempty"`
+	Users []models.EndpointsAdminSetUserRoleTarget `json:"users,omitzero"`
 	models.RequestScope
 }
 
@@ -294,7 +294,7 @@ func (c *Client) UpdateAdminAccessUsersRoles(ctx context.Context, in UpdateAdmin
 
 	bodyBytes, err := json.Marshal(struct {
 		Role string `json:"role"`
-		Users []models.EndpointsAdminSetUserRoleTarget `json:"users,omitempty"`
+		Users []models.EndpointsAdminSetUserRoleTarget `json:"users,omitzero"`
 	}{
 		Role: in.Role,
 		Users: in.Users,
@@ -626,7 +626,7 @@ func (c *Client) UpdateAdminAutofixBaseImagesSettings(ctx context.Context, in Up
 // UpdateAdminAutofixBaseImagesSourceOrderInput is the input for UpdateAdminAutofixBaseImagesSourceOrder — Reorder Hardened Base Image Sources.
 type UpdateAdminAutofixBaseImagesSourceOrderInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	SourceIds []string `json:"sourceIds,omitempty"`
+	SourceIds []string `json:"sourceIds,omitzero"`
 	models.RequestScope
 }
 
@@ -650,7 +650,7 @@ func (c *Client) UpdateAdminAutofixBaseImagesSourceOrder(ctx context.Context, in
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		SourceIds []string `json:"sourceIds,omitempty"`
+		SourceIds []string `json:"sourceIds,omitzero"`
 	}{
 		SourceIds: in.SourceIds,
 	})
@@ -711,7 +711,7 @@ type CreateAdminAutofixBaseImagesSourcesInput struct {
 	DisplayName string `json:"displayName"`
 	Enabled bool `json:"enabled"`
 	Kind string `json:"kind"`
-	Mappings []models.ModelsAutofixBaseImageMapping `json:"mappings,omitempty"`
+	Mappings []models.ModelsAutofixBaseImageMapping `json:"mappings,omitzero"`
 	Namespace *string `json:"namespace,omitempty"`
 	RegistryHost string `json:"registryHost"`
 	Secret *string `json:"secret,omitempty"`
@@ -746,7 +746,7 @@ func (c *Client) CreateAdminAutofixBaseImagesSources(ctx context.Context, in Cre
 		DisplayName string `json:"displayName"`
 		Enabled bool `json:"enabled"`
 		Kind string `json:"kind"`
-		Mappings []models.ModelsAutofixBaseImageMapping `json:"mappings,omitempty"`
+		Mappings []models.ModelsAutofixBaseImageMapping `json:"mappings,omitzero"`
 		Namespace *string `json:"namespace,omitempty"`
 		RegistryHost string `json:"registryHost"`
 		Secret *string `json:"secret,omitempty"`
@@ -821,7 +821,7 @@ type UpdateAdminAutofixBaseImagesSourcesIdInput struct {
 	DisplayName string `json:"displayName"`
 	Enabled bool `json:"enabled"`
 	Kind string `json:"kind"`
-	Mappings []models.ModelsAutofixBaseImageMapping `json:"mappings,omitempty"`
+	Mappings []models.ModelsAutofixBaseImageMapping `json:"mappings,omitzero"`
 	Namespace *string `json:"namespace,omitempty"`
 	RegistryHost string `json:"registryHost"`
 	Secret *string `json:"secret,omitempty"`
@@ -857,7 +857,7 @@ func (c *Client) UpdateAdminAutofixBaseImagesSourcesId(ctx context.Context, in U
 		DisplayName string `json:"displayName"`
 		Enabled bool `json:"enabled"`
 		Kind string `json:"kind"`
-		Mappings []models.ModelsAutofixBaseImageMapping `json:"mappings,omitempty"`
+		Mappings []models.ModelsAutofixBaseImageMapping `json:"mappings,omitzero"`
 		Namespace *string `json:"namespace,omitempty"`
 		RegistryHost string `json:"registryHost"`
 		Secret *string `json:"secret,omitempty"`
@@ -1050,7 +1050,7 @@ func (c *Client) ListAdminConfigRoutingExclusions(ctx context.Context, in ListAd
 // UpdateAdminConfigRoutingExclusionsInput is the input for UpdateAdminConfigRoutingExclusions — Set Routing Exclusions.
 type UpdateAdminConfigRoutingExclusionsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Users []models.EndpointsAdminRoutingExclusionUser `json:"users,omitempty"`
+	Users []models.EndpointsAdminRoutingExclusionUser `json:"users,omitzero"`
 	models.RequestScope
 }
 
@@ -1074,7 +1074,7 @@ func (c *Client) UpdateAdminConfigRoutingExclusions(ctx context.Context, in Upda
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Users []models.EndpointsAdminRoutingExclusionUser `json:"users,omitempty"`
+		Users []models.EndpointsAdminRoutingExclusionUser `json:"users,omitzero"`
 	}{
 		Users: in.Users,
 	})
@@ -1183,7 +1183,7 @@ type CreateAdminContextIngestInput struct {
 	CommitSha *string `json:"commitSha,omitempty"`
 	ContextType string `json:"contextType"`
 	Environment *models.EndpointsContextEnvironment `json:"environment,omitempty"`
-	Files []string `json:"files,omitempty"`
+	Files []string `json:"files,omitzero"`
 	FromPR *int `json:"fromPR,omitempty"`
 	Name string `json:"name"`
 	PrNumber *int `json:"prNumber,omitempty"`
@@ -1215,7 +1215,7 @@ func (c *Client) CreateAdminContextIngest(ctx context.Context, in CreateAdminCon
 		CommitSha *string `json:"commitSha,omitempty"`
 		ContextType string `json:"contextType"`
 		Environment *models.EndpointsContextEnvironment `json:"environment,omitempty"`
-		Files []string `json:"files,omitempty"`
+		Files []string `json:"files,omitzero"`
 		FromPR *int `json:"fromPR,omitempty"`
 		Name string `json:"name"`
 		PrNumber *int `json:"prNumber,omitempty"`
@@ -1253,17 +1253,17 @@ type CreateAdminEventsInput struct {
 	AutofixID *string `json:"autofixId,omitempty"`
 	BeforeTimeUnix *int `json:"beforeTimeUnix,omitempty"`
 	CampaignID *string `json:"campaignId,omitempty"`
-	EventTypes []string `json:"eventTypes,omitempty"`
-	ExcludeEventTypes []string `json:"excludeEventTypes,omitempty"`
-	ExcludeServices []string `json:"excludeServices,omitempty"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	EventTypes []string `json:"eventTypes,omitzero"`
+	ExcludeEventTypes []string `json:"excludeEventTypes,omitzero"`
+	ExcludeServices []string `json:"excludeServices,omitzero"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	HideNoise *bool `json:"hideNoise,omitempty"`
 	Limit *int `json:"limit,omitempty"`
 	PrCanonicalID *string `json:"prCanonicalId,omitempty"`
 	Query *string `json:"query,omitempty"`
-	QueryEventTypes []string `json:"queryEventTypes,omitempty"`
+	QueryEventTypes []string `json:"queryEventTypes,omitzero"`
 	RunID *string `json:"runId,omitempty"`
-	Services []string `json:"services,omitempty"`
+	Services []string `json:"services,omitzero"`
 	models.RequestScope
 }
 
@@ -1292,17 +1292,17 @@ func (c *Client) CreateAdminEvents(ctx context.Context, in CreateAdminEventsInpu
 		AutofixID *string `json:"autofixId,omitempty"`
 		BeforeTimeUnix *int `json:"beforeTimeUnix,omitempty"`
 		CampaignID *string `json:"campaignId,omitempty"`
-		EventTypes []string `json:"eventTypes,omitempty"`
-		ExcludeEventTypes []string `json:"excludeEventTypes,omitempty"`
-		ExcludeServices []string `json:"excludeServices,omitempty"`
-		FindingIds []string `json:"findingIds,omitempty"`
+		EventTypes []string `json:"eventTypes,omitzero"`
+		ExcludeEventTypes []string `json:"excludeEventTypes,omitzero"`
+		ExcludeServices []string `json:"excludeServices,omitzero"`
+		FindingIds []string `json:"findingIds,omitzero"`
 		HideNoise *bool `json:"hideNoise,omitempty"`
 		Limit *int `json:"limit,omitempty"`
 		PrCanonicalID *string `json:"prCanonicalId,omitempty"`
 		Query *string `json:"query,omitempty"`
-		QueryEventTypes []string `json:"queryEventTypes,omitempty"`
+		QueryEventTypes []string `json:"queryEventTypes,omitzero"`
 		RunID *string `json:"runId,omitempty"`
-		Services []string `json:"services,omitempty"`
+		Services []string `json:"services,omitzero"`
 	}{
 		AfterID: in.AfterID,
 		AfterTimeUnix: in.AfterTimeUnix,
@@ -1806,7 +1806,7 @@ func (c *Client) ListAdminGetFileContents(ctx context.Context, in ListAdminGetFi
 // CreateAdminGetFileOwnersInput is the input for CreateAdminGetFileOwners — Get File Owners.
 type CreateAdminGetFileOwnersInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Files []models.EndpointsFileOwnersRequest `json:"files,omitempty"`
+	Files []models.EndpointsFileOwnersRequest `json:"files,omitzero"`
 	models.RequestScope
 }
 
@@ -1830,7 +1830,7 @@ func (c *Client) CreateAdminGetFileOwners(ctx context.Context, in CreateAdminGet
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Files []models.EndpointsFileOwnersRequest `json:"files,omitempty"`
+		Files []models.EndpointsFileOwnersRequest `json:"files,omitzero"`
 	}{
 		Files: in.Files,
 	})
@@ -3740,7 +3740,7 @@ func (c *Client) ListAdminIntegrationsAzureConnectHandle(ctx context.Context, in
 type CreateAdminIntegrationsAzureConnectHandleConfirmInput struct {
 	Handle string `path:"handle" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	OrganizationIds []string `json:"organizationIds,omitempty"`
+	OrganizationIds []string `json:"organizationIds,omitzero"`
 	Projects string `json:"projects"`
 	models.RequestScope
 }
@@ -3766,7 +3766,7 @@ func (c *Client) CreateAdminIntegrationsAzureConnectHandleConfirm(ctx context.Co
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		OrganizationIds []string `json:"organizationIds,omitempty"`
+		OrganizationIds []string `json:"organizationIds,omitzero"`
 		Projects string `json:"projects"`
 	}{
 		OrganizationIds: in.OrganizationIds,
@@ -4156,7 +4156,7 @@ func (c *Client) CreateAdminIntegrationsAzureInstallationsTest(ctx context.Conte
 type CreateAdminIntegrationsAzureServerConnectionsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	CollectionURL string `json:"collectionUrl"`
-	Projects []string `json:"projects,omitempty"`
+	Projects []string `json:"projects,omitzero"`
 	Token string `json:"token"`
 	WebhookMode *string `json:"webhookMode,omitempty"`
 	models.RequestScope
@@ -4183,7 +4183,7 @@ func (c *Client) CreateAdminIntegrationsAzureServerConnections(ctx context.Conte
 
 	bodyBytes, err := json.Marshal(struct {
 		CollectionURL string `json:"collectionUrl"`
-		Projects []string `json:"projects,omitempty"`
+		Projects []string `json:"projects,omitzero"`
 		Token string `json:"token"`
 		WebhookMode *string `json:"webhookMode,omitempty"`
 	}{
@@ -4241,7 +4241,7 @@ func (c *Client) DeleteAdminIntegrationsAzureServerConnectionsId(ctx context.Con
 type CreateAdminIntegrationsBitbucketDatacenterConnectionsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	BaseURL string `json:"baseUrl"`
-	ProjectKeys []string `json:"projectKeys,omitempty"`
+	ProjectKeys []string `json:"projectKeys,omitzero"`
 	Token string `json:"token"`
 	Username *string `json:"username,omitempty"`
 	WebhookMode string `json:"webhookMode"`
@@ -4269,7 +4269,7 @@ func (c *Client) CreateAdminIntegrationsBitbucketDatacenterConnections(ctx conte
 
 	bodyBytes, err := json.Marshal(struct {
 		BaseURL string `json:"baseUrl"`
-		ProjectKeys []string `json:"projectKeys,omitempty"`
+		ProjectKeys []string `json:"projectKeys,omitzero"`
 		Token string `json:"token"`
 		Username *string `json:"username,omitempty"`
 		WebhookMode string `json:"webhookMode"`
@@ -4718,7 +4718,7 @@ func (c *Client) ListAdminIntegrationsCloudAwsSettings(ctx context.Context, in L
 // CreateAdminIntegrationsCloudAwsSettingsInput is the input for CreateAdminIntegrationsCloudAwsSettings — Upsert Cloud AWS Settings.
 type CreateAdminIntegrationsCloudAwsSettingsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	AwsAccounts []models.ModelsAWSAccount `json:"awsAccounts,omitempty"`
+	AwsAccounts []models.ModelsAWSAccount `json:"awsAccounts,omitzero"`
 	ExternalID *string `json:"externalId,omitempty"`
 	IamRoleName string `json:"iamRoleName"`
 	PreferredDeployment string `json:"preferredDeployment"`
@@ -4745,7 +4745,7 @@ func (c *Client) CreateAdminIntegrationsCloudAwsSettings(ctx context.Context, in
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		AwsAccounts []models.ModelsAWSAccount `json:"awsAccounts,omitempty"`
+		AwsAccounts []models.ModelsAWSAccount `json:"awsAccounts,omitzero"`
 		ExternalID *string `json:"externalId,omitempty"`
 		IamRoleName string `json:"iamRoleName"`
 		PreferredDeployment string `json:"preferredDeployment"`
@@ -4772,7 +4772,7 @@ func (c *Client) CreateAdminIntegrationsCloudAwsSettings(ctx context.Context, in
 // CreateAdminIntegrationsCloudAwsValidateRoleInput is the input for CreateAdminIntegrationsCloudAwsValidateRole — Validate AWS Role.
 type CreateAdminIntegrationsCloudAwsValidateRoleInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	AccountIds []string `json:"accountIds,omitempty"`
+	AccountIds []string `json:"accountIds,omitzero"`
 	Onboarding *bool `json:"onboarding,omitempty"`
 	RequireCollectorPermissions *bool `json:"requireCollectorPermissions,omitempty"`
 	RoleNameToAssume *string `json:"roleNameToAssume,omitempty"`
@@ -4799,7 +4799,7 @@ func (c *Client) CreateAdminIntegrationsCloudAwsValidateRole(ctx context.Context
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		AccountIds []string `json:"accountIds,omitempty"`
+		AccountIds []string `json:"accountIds,omitzero"`
 		Onboarding *bool `json:"onboarding,omitempty"`
 		RequireCollectorPermissions *bool `json:"requireCollectorPermissions,omitempty"`
 		RoleNameToAssume *string `json:"roleNameToAssume,omitempty"`
@@ -4898,14 +4898,14 @@ func (c *Client) ListAdminIntegrationsCloudAzureSettings(ctx context.Context, in
 // CreateAdminIntegrationsCloudAzureSettingsInput is the input for CreateAdminIntegrationsCloudAzureSettings — Upsert Cloud Azure Settings.
 type CreateAdminIntegrationsCloudAzureSettingsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	AksClusterOidcIssuerUrls []string `json:"aksClusterOidcIssuerUrls,omitempty"`
+	AksClusterOidcIssuerUrls []string `json:"aksClusterOidcIssuerUrls,omitzero"`
 	AuthMode string `json:"authMode"`
 	ClientID *string `json:"clientId,omitempty"`
 	ClientSecret *string `json:"clientSecret,omitempty"`
 	DiscoveryScope *string `json:"discoveryScope,omitempty"`
 	DisplayName *string `json:"displayName,omitempty"`
 	ManagementGroupID *string `json:"managementGroupId,omitempty"`
-	Subscriptions []models.ModelsAzureSubscriptionInput `json:"subscriptions,omitempty"`
+	Subscriptions []models.ModelsAzureSubscriptionInput `json:"subscriptions,omitzero"`
 	TenantID string `json:"tenantId"`
 	models.RequestScope
 }
@@ -4930,14 +4930,14 @@ func (c *Client) CreateAdminIntegrationsCloudAzureSettings(ctx context.Context, 
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		AksClusterOidcIssuerUrls []string `json:"aksClusterOidcIssuerUrls,omitempty"`
+		AksClusterOidcIssuerUrls []string `json:"aksClusterOidcIssuerUrls,omitzero"`
 		AuthMode string `json:"authMode"`
 		ClientID *string `json:"clientId,omitempty"`
 		ClientSecret *string `json:"clientSecret,omitempty"`
 		DiscoveryScope *string `json:"discoveryScope,omitempty"`
 		DisplayName *string `json:"displayName,omitempty"`
 		ManagementGroupID *string `json:"managementGroupId,omitempty"`
-		Subscriptions []models.ModelsAzureSubscriptionInput `json:"subscriptions,omitempty"`
+		Subscriptions []models.ModelsAzureSubscriptionInput `json:"subscriptions,omitzero"`
 		TenantID string `json:"tenantId"`
 	}{
 		AksClusterOidcIssuerUrls: in.AksClusterOidcIssuerUrls,
@@ -5003,7 +5003,7 @@ func (c *Client) ListAdminIntegrationsCloudAzureSetup(ctx context.Context, in Li
 // CreateAdminIntegrationsCloudAzureValidateInput is the input for CreateAdminIntegrationsCloudAzureValidate — Validate Azure Credentials.
 type CreateAdminIntegrationsCloudAzureValidateInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	SubscriptionIds []string `json:"subscriptionIds,omitempty"`
+	SubscriptionIds []string `json:"subscriptionIds,omitzero"`
 	models.RequestScope
 }
 
@@ -5027,7 +5027,7 @@ func (c *Client) CreateAdminIntegrationsCloudAzureValidate(ctx context.Context, 
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		SubscriptionIds []string `json:"subscriptionIds,omitempty"`
+		SubscriptionIds []string `json:"subscriptionIds,omitzero"`
 	}{
 		SubscriptionIds: in.SubscriptionIds,
 	})
@@ -5159,10 +5159,10 @@ type CreateAdminIntegrationsCloudGcpSettingsInput struct {
 	DiscoveryScope *string `json:"discoveryScope,omitempty"`
 	DisplayName *string `json:"displayName,omitempty"`
 	FolderID *string `json:"folderId,omitempty"`
-	GkeClusterOidcIssuerUrls []string `json:"gkeClusterOidcIssuerUrls,omitempty"`
+	GkeClusterOidcIssuerUrls []string `json:"gkeClusterOidcIssuerUrls,omitzero"`
 	GkeServiceAccountUniqueID *string `json:"gkeServiceAccountUniqueId,omitempty"`
 	OrganizationID *string `json:"organizationId,omitempty"`
-	Projects []models.ModelsGCPProjectInput `json:"projects,omitempty"`
+	Projects []models.ModelsGCPProjectInput `json:"projects,omitzero"`
 	WorkloadIdentityProvider string `json:"workloadIdentityProvider"`
 	WorkloadIdentityServiceAccountEmail string `json:"workloadIdentityServiceAccountEmail"`
 	models.RequestScope
@@ -5191,10 +5191,10 @@ func (c *Client) CreateAdminIntegrationsCloudGcpSettings(ctx context.Context, in
 		DiscoveryScope *string `json:"discoveryScope,omitempty"`
 		DisplayName *string `json:"displayName,omitempty"`
 		FolderID *string `json:"folderId,omitempty"`
-		GkeClusterOidcIssuerUrls []string `json:"gkeClusterOidcIssuerUrls,omitempty"`
+		GkeClusterOidcIssuerUrls []string `json:"gkeClusterOidcIssuerUrls,omitzero"`
 		GkeServiceAccountUniqueID *string `json:"gkeServiceAccountUniqueId,omitempty"`
 		OrganizationID *string `json:"organizationId,omitempty"`
-		Projects []models.ModelsGCPProjectInput `json:"projects,omitempty"`
+		Projects []models.ModelsGCPProjectInput `json:"projects,omitzero"`
 		WorkloadIdentityProvider string `json:"workloadIdentityProvider"`
 		WorkloadIdentityServiceAccountEmail string `json:"workloadIdentityServiceAccountEmail"`
 	}{
@@ -5261,7 +5261,7 @@ func (c *Client) ListAdminIntegrationsCloudGcpSetup(ctx context.Context, in List
 // CreateAdminIntegrationsCloudGcpValidateInput is the input for CreateAdminIntegrationsCloudGcpValidate — Validate GCP Credentials.
 type CreateAdminIntegrationsCloudGcpValidateInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	ProjectIds []string `json:"projectIds,omitempty"`
+	ProjectIds []string `json:"projectIds,omitzero"`
 	models.RequestScope
 }
 
@@ -5285,7 +5285,7 @@ func (c *Client) CreateAdminIntegrationsCloudGcpValidate(ctx context.Context, in
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		ProjectIds []string `json:"projectIds,omitempty"`
+		ProjectIds []string `json:"projectIds,omitzero"`
 	}{
 		ProjectIds: in.ProjectIds,
 	})
@@ -5527,7 +5527,7 @@ func (c *Client) ListAdminIntegrationsCloudK8sSettings(ctx context.Context, in L
 // CreateAdminIntegrationsCloudK8sSettingsInput is the input for CreateAdminIntegrationsCloudK8sSettings — Upsert Cloud K8s Settings.
 type CreateAdminIntegrationsCloudK8sSettingsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Clusters []models.ModelsK8SClusterInput `json:"clusters,omitempty"`
+	Clusters []models.ModelsK8SClusterInput `json:"clusters,omitzero"`
 	NullifyRoleArn *string `json:"nullifyRoleArn,omitempty"`
 	models.RequestScope
 }
@@ -5552,7 +5552,7 @@ func (c *Client) CreateAdminIntegrationsCloudK8sSettings(ctx context.Context, in
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Clusters []models.ModelsK8SClusterInput `json:"clusters,omitempty"`
+		Clusters []models.ModelsK8SClusterInput `json:"clusters,omitzero"`
 		NullifyRoleArn *string `json:"nullifyRoleArn,omitempty"`
 	}{
 		Clusters: in.Clusters,
@@ -5647,7 +5647,7 @@ func (c *Client) ListAdminIntegrationsCloudK8sWhitelist(ctx context.Context, in 
 // CreateAdminIntegrationsCloudK8sWhitelistInput is the input for CreateAdminIntegrationsCloudK8sWhitelist — Whitelist K8s Connector Accounts.
 type CreateAdminIntegrationsCloudK8sWhitelistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	AccountIds []string `json:"accountIds,omitempty"`
+	AccountIds []string `json:"accountIds,omitzero"`
 	ExpectedRevision *int `json:"expectedRevision,omitempty"`
 	ExpectedStateID *string `json:"expectedStateId,omitempty"`
 	models.RequestScope
@@ -5673,7 +5673,7 @@ func (c *Client) CreateAdminIntegrationsCloudK8sWhitelist(ctx context.Context, i
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		AccountIds []string `json:"accountIds,omitempty"`
+		AccountIds []string `json:"accountIds,omitzero"`
 		ExpectedRevision *int `json:"expectedRevision,omitempty"`
 		ExpectedStateID *string `json:"expectedStateId,omitempty"`
 	}{
@@ -5834,7 +5834,7 @@ type UpdateAdminIntegrationsConnectionsConnectionIdRotateInput struct {
 	ConnectionID string `path:"connectionId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	ExpectedAuthorityRevision *int `json:"expectedAuthorityRevision,omitempty"`
-	Fields map[string]string `json:"fields,omitempty"`
+	Fields map[string]string `json:"fields,omitzero"`
 	models.RequestScope
 }
 
@@ -5860,7 +5860,7 @@ func (c *Client) UpdateAdminIntegrationsConnectionsConnectionIdRotate(ctx contex
 
 	bodyBytes, err := json.Marshal(struct {
 		ExpectedAuthorityRevision *int `json:"expectedAuthorityRevision,omitempty"`
-		Fields map[string]string `json:"fields,omitempty"`
+		Fields map[string]string `json:"fields,omitzero"`
 	}{
 		ExpectedAuthorityRevision: in.ExpectedAuthorityRevision,
 		Fields: in.Fields,
@@ -6373,7 +6373,7 @@ type CreateAdminIntegrationsJiraInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	AutoCreate bool `json:"autoCreate"`
 	DefaultAssigneeID *string `json:"defaultAssigneeId,omitempty"`
-	EnabledFindingTypes []string `json:"enabledFindingTypes,omitempty"`
+	EnabledFindingTypes []string `json:"enabledFindingTypes,omitzero"`
 	IssueType string `json:"issueType"`
 	PriorityThreshold string `json:"priorityThreshold"`
 	ProjectKey string `json:"projectKey"`
@@ -6402,7 +6402,7 @@ func (c *Client) CreateAdminIntegrationsJira(ctx context.Context, in CreateAdmin
 	bodyBytes, err := json.Marshal(struct {
 		AutoCreate bool `json:"autoCreate"`
 		DefaultAssigneeID *string `json:"defaultAssigneeId,omitempty"`
-		EnabledFindingTypes []string `json:"enabledFindingTypes,omitempty"`
+		EnabledFindingTypes []string `json:"enabledFindingTypes,omitzero"`
 		IssueType string `json:"issueType"`
 		PriorityThreshold string `json:"priorityThreshold"`
 		ProjectKey string `json:"projectKey"`
@@ -6697,7 +6697,7 @@ type CreateAdminIntegrationsLinearTicketConfigInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	AutoCreate *bool `json:"autoCreate,omitempty"`
 	DefaultAssigneeID *string `json:"defaultAssigneeId,omitempty"`
-	EnabledFindingTypes []string `json:"enabledFindingTypes,omitempty"`
+	EnabledFindingTypes []string `json:"enabledFindingTypes,omitzero"`
 	PriorityThreshold *string `json:"priorityThreshold,omitempty"`
 	TeamID string `json:"teamId"`
 	models.RequestScope
@@ -6725,7 +6725,7 @@ func (c *Client) CreateAdminIntegrationsLinearTicketConfig(ctx context.Context, 
 	bodyBytes, err := json.Marshal(struct {
 		AutoCreate *bool `json:"autoCreate,omitempty"`
 		DefaultAssigneeID *string `json:"defaultAssigneeId,omitempty"`
-		EnabledFindingTypes []string `json:"enabledFindingTypes,omitempty"`
+		EnabledFindingTypes []string `json:"enabledFindingTypes,omitzero"`
 		PriorityThreshold *string `json:"priorityThreshold,omitempty"`
 		TeamID string `json:"teamId"`
 	}{
@@ -6790,7 +6790,7 @@ type UpdateAdminIntegrationsNotificationsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	CentralSecurityChannel *models.ModelsMessageChannelProvider `json:"centralSecurityChannel,omitempty"`
 	ExpectedRulesFingerprint *string `json:"expectedRulesFingerprint,omitempty"`
-	Notifications []models.ModelsNotification `json:"notifications,omitempty"`
+	Notifications []models.ModelsNotification `json:"notifications,omitzero"`
 	models.RequestScope
 }
 
@@ -6816,7 +6816,7 @@ func (c *Client) UpdateAdminIntegrationsNotifications(ctx context.Context, in Up
 	bodyBytes, err := json.Marshal(struct {
 		CentralSecurityChannel *models.ModelsMessageChannelProvider `json:"centralSecurityChannel,omitempty"`
 		ExpectedRulesFingerprint *string `json:"expectedRulesFingerprint,omitempty"`
-		Notifications []models.ModelsNotification `json:"notifications,omitempty"`
+		Notifications []models.ModelsNotification `json:"notifications,omitzero"`
 	}{
 		CentralSecurityChannel: in.CentralSecurityChannel,
 		ExpectedRulesFingerprint: in.ExpectedRulesFingerprint,
@@ -7342,7 +7342,7 @@ type UpdateAdminIntegrationsProviderIdCapabilityConfigureInput struct {
 	ProviderID string `path:"providerId" json:"-"`
 	Capability string `path:"capability" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Fields map[string]string `json:"fields,omitempty"`
+	Fields map[string]string `json:"fields,omitzero"`
 	models.RequestScope
 }
 
@@ -7368,7 +7368,7 @@ func (c *Client) UpdateAdminIntegrationsProviderIdCapabilityConfigure(ctx contex
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Fields map[string]string `json:"fields,omitempty"`
+		Fields map[string]string `json:"fields,omitzero"`
 	}{
 		Fields: in.Fields,
 	})
@@ -7391,7 +7391,7 @@ type CreateAdminIntegrationsProviderIdCapabilityConnectInput struct {
 	ProviderID string `path:"providerId" json:"-"`
 	Capability string `path:"capability" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Fields map[string]string `json:"fields,omitempty"`
+	Fields map[string]string `json:"fields,omitzero"`
 	models.RequestScope
 }
 
@@ -7417,7 +7417,7 @@ func (c *Client) CreateAdminIntegrationsProviderIdCapabilityConnect(ctx context.
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Fields map[string]string `json:"fields,omitempty"`
+		Fields map[string]string `json:"fields,omitzero"`
 	}{
 		Fields: in.Fields,
 	})
@@ -7441,7 +7441,7 @@ type CreateAdminIntegrationsProviderIdCapabilityConnectionsInput struct {
 	Capability string `path:"capability" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	DisplayName *string `json:"displayName,omitempty"`
-	Fields map[string]string `json:"fields,omitempty"`
+	Fields map[string]string `json:"fields,omitzero"`
 	models.RequestScope
 }
 
@@ -7468,7 +7468,7 @@ func (c *Client) CreateAdminIntegrationsProviderIdCapabilityConnections(ctx cont
 
 	bodyBytes, err := json.Marshal(struct {
 		DisplayName *string `json:"displayName,omitempty"`
-		Fields map[string]string `json:"fields,omitempty"`
+		Fields map[string]string `json:"fields,omitzero"`
 	}{
 		DisplayName: in.DisplayName,
 		Fields: in.Fields,
@@ -7649,7 +7649,7 @@ type UpdateAdminManagerSettingsInput struct {
 	ActionItemsInAppOnly *bool `json:"actionItemsInAppOnly,omitempty"`
 	AppSecTeamID *string `json:"appSecTeamId,omitempty"`
 	AutomatedThreatInvestigations *bool `json:"automatedThreatInvestigations,omitempty"`
-	BlockedActionTypes []string `json:"blockedActionTypes,omitempty"`
+	BlockedActionTypes []string `json:"blockedActionTypes,omitzero"`
 	ChatRetentionDays *int `json:"chatRetentionDays,omitempty"`
 	DailyUpdatesEnabled *bool `json:"dailyUpdatesEnabled,omitempty"`
 	ExpectedUpdatedAt *string `json:"expectedUpdatedAt,omitempty"`
@@ -7684,7 +7684,7 @@ func (c *Client) UpdateAdminManagerSettings(ctx context.Context, in UpdateAdminM
 		ActionItemsInAppOnly *bool `json:"actionItemsInAppOnly,omitempty"`
 		AppSecTeamID *string `json:"appSecTeamId,omitempty"`
 		AutomatedThreatInvestigations *bool `json:"automatedThreatInvestigations,omitempty"`
-		BlockedActionTypes []string `json:"blockedActionTypes,omitempty"`
+		BlockedActionTypes []string `json:"blockedActionTypes,omitzero"`
 		ChatRetentionDays *int `json:"chatRetentionDays,omitempty"`
 		DailyUpdatesEnabled *bool `json:"dailyUpdatesEnabled,omitempty"`
 		ExpectedUpdatedAt *string `json:"expectedUpdatedAt,omitempty"`
@@ -8354,8 +8354,8 @@ func (c *Client) ListAdminNetworkIpAllowlist(ctx context.Context, in ListAdminNe
 // UpdateAdminNetworkIpAllowlistInput is the input for UpdateAdminNetworkIpAllowlist — Replace IP Allowlist.
 type UpdateAdminNetworkIpAllowlistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Entries []models.EndpointsIPAllowlistEntryInput `json:"entries,omitempty"`
-	ExpectedCidrs []string `json:"expectedCidrs,omitempty"`
+	Entries []models.EndpointsIPAllowlistEntryInput `json:"entries,omitzero"`
+	ExpectedCidrs []string `json:"expectedCidrs,omitzero"`
 	models.RequestScope
 }
 
@@ -8379,8 +8379,8 @@ func (c *Client) UpdateAdminNetworkIpAllowlist(ctx context.Context, in UpdateAdm
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Entries []models.EndpointsIPAllowlistEntryInput `json:"entries,omitempty"`
-		ExpectedCidrs []string `json:"expectedCidrs,omitempty"`
+		Entries []models.EndpointsIPAllowlistEntryInput `json:"entries,omitzero"`
+		ExpectedCidrs []string `json:"expectedCidrs,omitzero"`
 	}{
 		Entries: in.Entries,
 		ExpectedCidrs: in.ExpectedCidrs,
@@ -8402,7 +8402,7 @@ func (c *Client) UpdateAdminNetworkIpAllowlist(ctx context.Context, in UpdateAdm
 // CreateAdminNetworkIpAllowlistPreviewInput is the input for CreateAdminNetworkIpAllowlistPreview — Preview IP Allowlist.
 type CreateAdminNetworkIpAllowlistPreviewInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Entries []models.EndpointsIPAllowlistEntryInput `json:"entries,omitempty"`
+	Entries []models.EndpointsIPAllowlistEntryInput `json:"entries,omitzero"`
 	models.RequestScope
 }
 
@@ -8426,7 +8426,7 @@ func (c *Client) CreateAdminNetworkIpAllowlistPreview(ctx context.Context, in Cr
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Entries []models.EndpointsIPAllowlistEntryInput `json:"entries,omitempty"`
+		Entries []models.EndpointsIPAllowlistEntryInput `json:"entries,omitzero"`
 	}{
 		Entries: in.Entries,
 	})
@@ -8647,7 +8647,7 @@ type CreateAdminPersonalTokensInput struct {
 	ExpiresInDays *int `json:"expiresInDays,omitempty"`
 	Name string `json:"name"`
 	Role *string `json:"role,omitempty"`
-	Scopes []string `json:"scopes,omitempty"`
+	Scopes []string `json:"scopes,omitzero"`
 	models.RequestScope
 }
 
@@ -8675,7 +8675,7 @@ func (c *Client) CreateAdminPersonalTokens(ctx context.Context, in CreateAdminPe
 		ExpiresInDays *int `json:"expiresInDays,omitempty"`
 		Name string `json:"name"`
 		Role *string `json:"role,omitempty"`
-		Scopes []string `json:"scopes,omitempty"`
+		Scopes []string `json:"scopes,omitzero"`
 	}{
 		ExpiresAt: in.ExpiresAt,
 		ExpiresInDays: in.ExpiresInDays,
@@ -8738,7 +8738,7 @@ type UpdateAdminPrGateSettingsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	AllowRequestChangesReviews *bool `json:"allowRequestChangesReviews,omitempty"`
 	CvssEnforcement *bool `json:"cvssEnforcement,omitempty"`
-	DependencyExclusions []models.DependencyexclusionRule `json:"dependencyExclusions,omitempty"`
+	DependencyExclusions []models.DependencyexclusionRule `json:"dependencyExclusions,omitzero"`
 	Enabled bool `json:"enabled"`
 	ExpectedMergeApprovedFixPullRequests *bool `json:"expectedMergeApprovedFixPullRequests,omitempty"`
 	ExpectedMergeUnreviewedCodeFixPullRequests *bool `json:"expectedMergeUnreviewedCodeFixPullRequests,omitempty"`
@@ -8788,7 +8788,7 @@ func (c *Client) UpdateAdminPrGateSettings(ctx context.Context, in UpdateAdminPr
 	bodyBytes, err := json.Marshal(struct {
 		AllowRequestChangesReviews *bool `json:"allowRequestChangesReviews,omitempty"`
 		CvssEnforcement *bool `json:"cvssEnforcement,omitempty"`
-		DependencyExclusions []models.DependencyexclusionRule `json:"dependencyExclusions,omitempty"`
+		DependencyExclusions []models.DependencyexclusionRule `json:"dependencyExclusions,omitzero"`
 		Enabled bool `json:"enabled"`
 		ExpectedMergeApprovedFixPullRequests *bool `json:"expectedMergeApprovedFixPullRequests,omitempty"`
 		ExpectedMergeUnreviewedCodeFixPullRequests *bool `json:"expectedMergeUnreviewedCodeFixPullRequests,omitempty"`
@@ -8859,7 +8859,7 @@ func (c *Client) UpdateAdminPrGateSettings(ctx context.Context, in UpdateAdminPr
 // UpdateAdminPrGateSettingsDependencyExclusionsInput is the input for UpdateAdminPrGateSettingsDependencyExclusions — Put Dependency Exclusions.
 type UpdateAdminPrGateSettingsDependencyExclusionsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	DependencyExclusions []models.DependencyexclusionRule `json:"dependencyExclusions,omitempty"`
+	DependencyExclusions []models.DependencyexclusionRule `json:"dependencyExclusions,omitzero"`
 	HoldUnprovenReachability *bool `json:"holdUnprovenReachability,omitempty"`
 	models.RequestScope
 }
@@ -8884,7 +8884,7 @@ func (c *Client) UpdateAdminPrGateSettingsDependencyExclusions(ctx context.Conte
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		DependencyExclusions []models.DependencyexclusionRule `json:"dependencyExclusions,omitempty"`
+		DependencyExclusions []models.DependencyexclusionRule `json:"dependencyExclusions,omitzero"`
 		HoldUnprovenReachability *bool `json:"holdUnprovenReachability,omitempty"`
 	}{
 		DependencyExclusions: in.DependencyExclusions,
@@ -9077,7 +9077,7 @@ func (c *Client) CreateAdminPullrequests(ctx context.Context, in CreateAdminPull
 // CreateAdminPullrequestsRefreshCiInput is the input for CreateAdminPullrequestsRefreshCi — Refresh Pull Request CI.
 type CreateAdminPullrequestsRefreshCiInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Ids []string `json:"ids,omitempty"`
+	Ids []string `json:"ids,omitzero"`
 	models.RequestScope
 }
 
@@ -9101,7 +9101,7 @@ func (c *Client) CreateAdminPullrequestsRefreshCi(ctx context.Context, in Create
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Ids []string `json:"ids,omitempty"`
+		Ids []string `json:"ids,omitzero"`
 	}{
 		Ids: in.Ids,
 	})
@@ -9226,7 +9226,7 @@ func (c *Client) ListAdminRepositoriesRecommendations(ctx context.Context, in Li
 // UpdateAdminRepositoriesScanScopeInput is the input for UpdateAdminRepositoriesScanScope — Update Repository Scan Scopes.
 type UpdateAdminRepositoriesScanScopeInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Repositories []models.EndpointsRepositoryScanScopeChange `json:"repositories,omitempty"`
+	Repositories []models.EndpointsRepositoryScanScopeChange `json:"repositories,omitzero"`
 	models.RequestScope
 }
 
@@ -9250,7 +9250,7 @@ func (c *Client) UpdateAdminRepositoriesScanScope(ctx context.Context, in Update
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Repositories []models.EndpointsRepositoryScanScopeChange `json:"repositories,omitempty"`
+		Repositories []models.EndpointsRepositoryScanScopeChange `json:"repositories,omitzero"`
 	}{
 		Repositories: in.Repositories,
 	})
@@ -10114,8 +10114,8 @@ type CreateAdminServiceAccountsInput struct {
 	Name string `json:"name"`
 	Platform models.ModelsProviderID `json:"platform"`
 	Role string `json:"role"`
-	Scopes []string `json:"scopes,omitempty"`
-	TeamIds []string `json:"teamIds,omitempty"`
+	Scopes []string `json:"scopes,omitzero"`
+	TeamIds []string `json:"teamIds,omitzero"`
 	models.RequestScope
 }
 
@@ -10144,8 +10144,8 @@ func (c *Client) CreateAdminServiceAccounts(ctx context.Context, in CreateAdminS
 		Name string `json:"name"`
 		Platform models.ModelsProviderID `json:"platform"`
 		Role string `json:"role"`
-		Scopes []string `json:"scopes,omitempty"`
-		TeamIds []string `json:"teamIds,omitempty"`
+		Scopes []string `json:"scopes,omitzero"`
+		TeamIds []string `json:"teamIds,omitzero"`
 	}{
 		ExpiresAt: in.ExpiresAt,
 		ExpiresInDays: in.ExpiresInDays,
@@ -10469,7 +10469,7 @@ func (c *Client) ListAdminSettingsAiLimitsDefaults(ctx context.Context, in ListA
 // UpdateAdminSettingsAiLimitsDefaultsInput is the input for UpdateAdminSettingsAiLimitsDefaults — Set Per-User AI Limit Defaults.
 type UpdateAdminSettingsAiLimitsDefaultsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	AllowedModels []string `json:"allowedModels,omitempty"`
+	AllowedModels []string `json:"allowedModels,omitzero"`
 	DailyLimitCents *int `json:"dailyLimitCents,omitempty"`
 	Enabled *bool `json:"enabled,omitempty"`
 	EnforcementMode string `json:"enforcementMode"`
@@ -10499,7 +10499,7 @@ func (c *Client) UpdateAdminSettingsAiLimitsDefaults(ctx context.Context, in Upd
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		AllowedModels []string `json:"allowedModels,omitempty"`
+		AllowedModels []string `json:"allowedModels,omitzero"`
 		DailyLimitCents *int `json:"dailyLimitCents,omitempty"`
 		Enabled *bool `json:"enabled,omitempty"`
 		EnforcementMode string `json:"enforcementMode"`
@@ -10619,7 +10619,7 @@ func (c *Client) DeleteAdminSettingsAiLimitsUsersUserId(ctx context.Context, in 
 type UpdateAdminSettingsAiLimitsUsersUserIdInput struct {
 	UserID string `path:"userId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	AllowedModels []string `json:"allowedModels,omitempty"`
+	AllowedModels []string `json:"allowedModels,omitzero"`
 	DailyLimitCents *int `json:"dailyLimitCents,omitempty"`
 	EnforcementMode *string `json:"enforcementMode,omitempty"`
 	IsBlocked *bool `json:"isBlocked,omitempty"`
@@ -10651,7 +10651,7 @@ func (c *Client) UpdateAdminSettingsAiLimitsUsersUserId(ctx context.Context, in 
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		AllowedModels []string `json:"allowedModels,omitempty"`
+		AllowedModels []string `json:"allowedModels,omitzero"`
 		DailyLimitCents *int `json:"dailyLimitCents,omitempty"`
 		EnforcementMode *string `json:"enforcementMode,omitempty"`
 		IsBlocked *bool `json:"isBlocked,omitempty"`
@@ -10938,7 +10938,7 @@ func (c *Client) CreateAdminSla(ctx context.Context, in CreateAdminSlaInput) (*m
 // UpdateAdminSlaBulkInput is the input for UpdateAdminSlaBulk — Put Bulk SLA.
 type UpdateAdminSlaBulkInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Slas []models.ModelsSLA `json:"slas,omitempty"`
+	Slas []models.ModelsSLA `json:"slas,omitzero"`
 	models.RequestScope
 }
 
@@ -10962,7 +10962,7 @@ func (c *Client) UpdateAdminSlaBulk(ctx context.Context, in UpdateAdminSlaBulkIn
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Slas []models.ModelsSLA `json:"slas,omitempty"`
+		Slas []models.ModelsSLA `json:"slas,omitzero"`
 	}{
 		Slas: in.Slas,
 	})
@@ -11445,13 +11445,13 @@ func (c *Client) ListAdminTeams(ctx context.Context, in ListAdminTeamsInput) (*m
 // CreateAdminTeamsInput is the input for CreateAdminTeams — Post Team.
 type CreateAdminTeamsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	CodeOwnerships []models.ModelsTeamCodeOwnership `json:"codeOwnerships,omitempty"`
+	CodeOwnerships []models.ModelsTeamCodeOwnership `json:"codeOwnerships,omitzero"`
 	Github *models.ModelsTeamProviderGitHub `json:"github,omitempty"`
 	Gitlab *models.ModelsTeamProviderGitLab `json:"gitlab,omitempty"`
-	GroundRules []models.ModelsGroundRule `json:"groundRules,omitempty"`
+	GroundRules []models.ModelsGroundRule `json:"groundRules,omitzero"`
 	Jira *models.ModelsTeamProviderJira `json:"jira,omitempty"`
 	LeadID *string `json:"leadId,omitempty"`
-	MemberIds []string `json:"memberIds,omitempty"`
+	MemberIds []string `json:"memberIds,omitzero"`
 	MessageChannelProvider models.ModelsMessageChannelProvider `json:"messageChannelProvider"`
 	Name string `json:"name"`
 	Privacy models.ModelsTeamPrivacy `json:"privacy"`
@@ -11481,13 +11481,13 @@ func (c *Client) CreateAdminTeams(ctx context.Context, in CreateAdminTeamsInput)
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		CodeOwnerships []models.ModelsTeamCodeOwnership `json:"codeOwnerships,omitempty"`
+		CodeOwnerships []models.ModelsTeamCodeOwnership `json:"codeOwnerships,omitzero"`
 		Github *models.ModelsTeamProviderGitHub `json:"github,omitempty"`
 		Gitlab *models.ModelsTeamProviderGitLab `json:"gitlab,omitempty"`
-		GroundRules []models.ModelsGroundRule `json:"groundRules,omitempty"`
+		GroundRules []models.ModelsGroundRule `json:"groundRules,omitzero"`
 		Jira *models.ModelsTeamProviderJira `json:"jira,omitempty"`
 		LeadID *string `json:"leadId,omitempty"`
-		MemberIds []string `json:"memberIds,omitempty"`
+		MemberIds []string `json:"memberIds,omitzero"`
 		MessageChannelProvider models.ModelsMessageChannelProvider `json:"messageChannelProvider"`
 		Name string `json:"name"`
 		Privacy models.ModelsTeamPrivacy `json:"privacy"`
@@ -11564,9 +11564,9 @@ type CreateAdminTeamsCompassInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	DisplayName string `json:"displayName"`
 	Lead string `json:"lead"`
-	Members []string `json:"members,omitempty"`
+	Members []string `json:"members,omitzero"`
 	ProviderID *models.ModelsProviderID `json:"providerId,omitempty"`
-	Repositories []string `json:"repositories,omitempty"`
+	Repositories []string `json:"repositories,omitzero"`
 	TeamKey *string `json:"teamKey,omitempty"`
 	models.RequestScope
 }
@@ -11593,9 +11593,9 @@ func (c *Client) CreateAdminTeamsCompass(ctx context.Context, in CreateAdminTeam
 	bodyBytes, err := json.Marshal(struct {
 		DisplayName string `json:"displayName"`
 		Lead string `json:"lead"`
-		Members []string `json:"members,omitempty"`
+		Members []string `json:"members,omitzero"`
 		ProviderID *models.ModelsProviderID `json:"providerId,omitempty"`
-		Repositories []string `json:"repositories,omitempty"`
+		Repositories []string `json:"repositories,omitzero"`
 		TeamKey *string `json:"teamKey,omitempty"`
 	}{
 		DisplayName: in.DisplayName,
@@ -11659,7 +11659,7 @@ func (c *Client) ListAdminTeamsFindings(ctx context.Context, in ListAdminTeamsFi
 type CreateAdminTeamsFindingsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	Actor *string `json:"actor,omitempty"`
-	Mappings []models.EndpointsPostTeamFindingsMapping `json:"mappings,omitempty"`
+	Mappings []models.EndpointsPostTeamFindingsMapping `json:"mappings,omitzero"`
 	models.RequestScope
 }
 
@@ -11684,7 +11684,7 @@ func (c *Client) CreateAdminTeamsFindings(ctx context.Context, in CreateAdminTea
 
 	bodyBytes, err := json.Marshal(struct {
 		Actor *string `json:"actor,omitempty"`
-		Mappings []models.EndpointsPostTeamFindingsMapping `json:"mappings,omitempty"`
+		Mappings []models.EndpointsPostTeamFindingsMapping `json:"mappings,omitzero"`
 	}{
 		Actor: in.Actor,
 		Mappings: in.Mappings,
@@ -11707,10 +11707,10 @@ func (c *Client) CreateAdminTeamsFindings(ctx context.Context, in CreateAdminTea
 type CreateAdminTeamsFindingsSyncInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	Async *bool `json:"async,omitempty"`
-	FindingIds []string `json:"findingIds,omitempty"`
-	FindingTypes []string `json:"findingTypes,omitempty"`
-	RepositoryIds []string `json:"repositoryIds,omitempty"`
-	RepositoryNames []string `json:"repositoryNames,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
+	FindingTypes []string `json:"findingTypes,omitzero"`
+	RepositoryIds []string `json:"repositoryIds,omitzero"`
+	RepositoryNames []string `json:"repositoryNames,omitzero"`
 	models.RequestScope
 }
 
@@ -11735,10 +11735,10 @@ func (c *Client) CreateAdminTeamsFindingsSync(ctx context.Context, in CreateAdmi
 
 	bodyBytes, err := json.Marshal(struct {
 		Async *bool `json:"async,omitempty"`
-		FindingIds []string `json:"findingIds,omitempty"`
-		FindingTypes []string `json:"findingTypes,omitempty"`
-		RepositoryIds []string `json:"repositoryIds,omitempty"`
-		RepositoryNames []string `json:"repositoryNames,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
+		FindingTypes []string `json:"findingTypes,omitzero"`
+		RepositoryIds []string `json:"repositoryIds,omitzero"`
+		RepositoryNames []string `json:"repositoryNames,omitzero"`
 	}{
 		Async: in.Async,
 		FindingIds: in.FindingIds,
@@ -11763,7 +11763,7 @@ func (c *Client) CreateAdminTeamsFindingsSync(ctx context.Context, in CreateAdmi
 // CreateAdminTeamsMergeInput is the input for CreateAdminTeamsMerge — Merge Teams.
 type CreateAdminTeamsMergeInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Sources []models.EndpointsTeamMergeSource `json:"sources,omitempty"`
+	Sources []models.EndpointsTeamMergeSource `json:"sources,omitzero"`
 	TargetTeamID *string `json:"targetTeamId,omitempty"`
 	models.RequestScope
 }
@@ -11788,7 +11788,7 @@ func (c *Client) CreateAdminTeamsMerge(ctx context.Context, in CreateAdminTeamsM
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Sources []models.EndpointsTeamMergeSource `json:"sources,omitempty"`
+		Sources []models.EndpointsTeamMergeSource `json:"sources,omitzero"`
 		TargetTeamID *string `json:"targetTeamId,omitempty"`
 	}{
 		Sources: in.Sources,
@@ -11811,7 +11811,7 @@ func (c *Client) CreateAdminTeamsMerge(ctx context.Context, in CreateAdminTeamsM
 // CreateAdminTeamsSlaBreakdownInput is the input for CreateAdminTeamsSlaBreakdown — Get Team SLA Breakdown.
 type CreateAdminTeamsSlaBreakdownInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	FindingIDs []string `json:"findingIDs,omitempty"`
+	FindingIDs []string `json:"findingIDs,omitzero"`
 	models.RequestScope
 }
 
@@ -11835,7 +11835,7 @@ func (c *Client) CreateAdminTeamsSlaBreakdown(ctx context.Context, in CreateAdmi
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		FindingIDs []string `json:"findingIDs,omitempty"`
+		FindingIDs []string `json:"findingIDs,omitzero"`
 	}{
 		FindingIDs: in.FindingIDs,
 	})
@@ -11896,19 +11896,19 @@ type PatchAdminTeamsTeamIDInput struct {
 	TeamID string `path:"teamID" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	Actor *string `json:"actor,omitempty"`
-	AddMemberIds []string `json:"addMemberIds,omitempty"`
+	AddMemberIds []string `json:"addMemberIds,omitzero"`
 	ClearLead *bool `json:"clearLead,omitempty"`
-	CodeOwnerships []models.ModelsTeamCodeOwnership `json:"codeOwnerships,omitempty"`
+	CodeOwnerships []models.ModelsTeamCodeOwnership `json:"codeOwnerships,omitzero"`
 	Github *models.ModelsTeamProviderGitHub `json:"github,omitempty"`
 	Gitlab *models.ModelsTeamProviderGitLab `json:"gitlab,omitempty"`
-	GroundRules []models.ModelsGroundRule `json:"groundRules,omitempty"`
+	GroundRules []models.ModelsGroundRule `json:"groundRules,omitzero"`
 	Jira *models.ModelsTeamProviderJira `json:"jira,omitempty"`
 	LeadID *string `json:"leadId,omitempty"`
-	MemberIds []string `json:"memberIds,omitempty"`
+	MemberIds []string `json:"memberIds,omitzero"`
 	MessageChannelProvider *models.ModelsMessageChannelProvider `json:"messageChannelProvider,omitempty"`
 	Name *string `json:"name,omitempty"`
 	Privacy *models.ModelsTeamPrivacy `json:"privacy,omitempty"`
-	RemoveMemberIds []string `json:"removeMemberIds,omitempty"`
+	RemoveMemberIds []string `json:"removeMemberIds,omitzero"`
 	Slug *string `json:"slug,omitempty"`
 	TicketBoardID *string `json:"ticketBoardId,omitempty"`
 	TicketProjectProvider *models.ModelsTicketProjectProvider `json:"ticketProjectProvider,omitempty"`
@@ -11937,19 +11937,19 @@ func (c *Client) PatchAdminTeamsTeamID(ctx context.Context, in PatchAdminTeamsTe
 
 	bodyBytes, err := json.Marshal(struct {
 		Actor *string `json:"actor,omitempty"`
-		AddMemberIds []string `json:"addMemberIds,omitempty"`
+		AddMemberIds []string `json:"addMemberIds,omitzero"`
 		ClearLead *bool `json:"clearLead,omitempty"`
-		CodeOwnerships []models.ModelsTeamCodeOwnership `json:"codeOwnerships,omitempty"`
+		CodeOwnerships []models.ModelsTeamCodeOwnership `json:"codeOwnerships,omitzero"`
 		Github *models.ModelsTeamProviderGitHub `json:"github,omitempty"`
 		Gitlab *models.ModelsTeamProviderGitLab `json:"gitlab,omitempty"`
-		GroundRules []models.ModelsGroundRule `json:"groundRules,omitempty"`
+		GroundRules []models.ModelsGroundRule `json:"groundRules,omitzero"`
 		Jira *models.ModelsTeamProviderJira `json:"jira,omitempty"`
 		LeadID *string `json:"leadId,omitempty"`
-		MemberIds []string `json:"memberIds,omitempty"`
+		MemberIds []string `json:"memberIds,omitzero"`
 		MessageChannelProvider *models.ModelsMessageChannelProvider `json:"messageChannelProvider,omitempty"`
 		Name *string `json:"name,omitempty"`
 		Privacy *models.ModelsTeamPrivacy `json:"privacy,omitempty"`
-		RemoveMemberIds []string `json:"removeMemberIds,omitempty"`
+		RemoveMemberIds []string `json:"removeMemberIds,omitzero"`
 		Slug *string `json:"slug,omitempty"`
 		TicketBoardID *string `json:"ticketBoardId,omitempty"`
 		TicketProjectProvider *models.ModelsTicketProjectProvider `json:"ticketProjectProvider,omitempty"`
@@ -12040,8 +12040,8 @@ func (c *Client) CreateAdminTeamsTeamIDCodeOwnership(ctx context.Context, in Cre
 type CreateAdminTeamsTeamIDCodeOwnershipChangesInput struct {
 	TeamID string `path:"teamID" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Add []models.EndpointsTeamCodeOwnershipAdd `json:"add,omitempty"`
-	Remove []string `json:"remove,omitempty"`
+	Add []models.EndpointsTeamCodeOwnershipAdd `json:"add,omitzero"`
+	Remove []string `json:"remove,omitzero"`
 	models.RequestScope
 }
 
@@ -12066,8 +12066,8 @@ func (c *Client) CreateAdminTeamsTeamIDCodeOwnershipChanges(ctx context.Context,
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Add []models.EndpointsTeamCodeOwnershipAdd `json:"add,omitempty"`
-		Remove []string `json:"remove,omitempty"`
+		Add []models.EndpointsTeamCodeOwnershipAdd `json:"add,omitzero"`
+		Remove []string `json:"remove,omitzero"`
 	}{
 		Add: in.Add,
 		Remove: in.Remove,
@@ -12095,17 +12095,17 @@ type CreateAdminTeamsTeamIDEventsInput struct {
 	AutofixID *string `json:"autofixId,omitempty"`
 	BeforeTimeUnix *int `json:"beforeTimeUnix,omitempty"`
 	CampaignID *string `json:"campaignId,omitempty"`
-	EventTypes []string `json:"eventTypes,omitempty"`
-	ExcludeEventTypes []string `json:"excludeEventTypes,omitempty"`
-	ExcludeServices []string `json:"excludeServices,omitempty"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	EventTypes []string `json:"eventTypes,omitzero"`
+	ExcludeEventTypes []string `json:"excludeEventTypes,omitzero"`
+	ExcludeServices []string `json:"excludeServices,omitzero"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	HideNoise *bool `json:"hideNoise,omitempty"`
 	Limit *int `json:"limit,omitempty"`
 	PrCanonicalID *string `json:"prCanonicalId,omitempty"`
 	Query *string `json:"query,omitempty"`
-	QueryEventTypes []string `json:"queryEventTypes,omitempty"`
+	QueryEventTypes []string `json:"queryEventTypes,omitzero"`
 	RunID *string `json:"runId,omitempty"`
-	Services []string `json:"services,omitempty"`
+	Services []string `json:"services,omitzero"`
 	models.RequestScope
 }
 
@@ -12135,17 +12135,17 @@ func (c *Client) CreateAdminTeamsTeamIDEvents(ctx context.Context, in CreateAdmi
 		AutofixID *string `json:"autofixId,omitempty"`
 		BeforeTimeUnix *int `json:"beforeTimeUnix,omitempty"`
 		CampaignID *string `json:"campaignId,omitempty"`
-		EventTypes []string `json:"eventTypes,omitempty"`
-		ExcludeEventTypes []string `json:"excludeEventTypes,omitempty"`
-		ExcludeServices []string `json:"excludeServices,omitempty"`
-		FindingIds []string `json:"findingIds,omitempty"`
+		EventTypes []string `json:"eventTypes,omitzero"`
+		ExcludeEventTypes []string `json:"excludeEventTypes,omitzero"`
+		ExcludeServices []string `json:"excludeServices,omitzero"`
+		FindingIds []string `json:"findingIds,omitzero"`
 		HideNoise *bool `json:"hideNoise,omitempty"`
 		Limit *int `json:"limit,omitempty"`
 		PrCanonicalID *string `json:"prCanonicalId,omitempty"`
 		Query *string `json:"query,omitempty"`
-		QueryEventTypes []string `json:"queryEventTypes,omitempty"`
+		QueryEventTypes []string `json:"queryEventTypes,omitzero"`
 		RunID *string `json:"runId,omitempty"`
-		Services []string `json:"services,omitempty"`
+		Services []string `json:"services,omitzero"`
 	}{
 		AfterID: in.AfterID,
 		AfterTimeUnix: in.AfterTimeUnix,
@@ -13573,7 +13573,7 @@ func (c *Client) GetAdminTicketingTicketsTicketId(ctx context.Context, in GetAdm
 // CreateAdminTriageContextCensusInput is the input for CreateAdminTriageContextCensus — Post Triage Context Census.
 type CreateAdminTriageContextCensusInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	models.RequestScope
 }
 
@@ -13597,7 +13597,7 @@ func (c *Client) CreateAdminTriageContextCensus(ctx context.Context, in CreateAd
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 	}{
 		FindingIds: in.FindingIds,
 	})
@@ -13690,7 +13690,7 @@ func (c *Client) ListAdminUiPreferences(ctx context.Context, in ListAdminUiPrefe
 // UpdateAdminUiPreferencesInput is the input for UpdateAdminUiPreferences — Put UI Preferences.
 type UpdateAdminUiPreferencesInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Preferences map[string]json.RawMessage `json:"preferences,omitempty"`
+	Preferences map[string]json.RawMessage `json:"preferences,omitzero"`
 	models.RequestScope
 }
 
@@ -13714,7 +13714,7 @@ func (c *Client) UpdateAdminUiPreferences(ctx context.Context, in UpdateAdminUiP
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Preferences map[string]json.RawMessage `json:"preferences,omitempty"`
+		Preferences map[string]json.RawMessage `json:"preferences,omitzero"`
 	}{
 		Preferences: in.Preferences,
 	})
@@ -13982,7 +13982,7 @@ func (c *Client) ListAdminUserMapping(ctx context.Context, in ListAdminUserMappi
 type CreateAdminUserMappingInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	UseSuggestions bool `json:"useSuggestions"`
-	UserMappings []models.EndpointsUserMappingInput `json:"userMappings,omitempty"`
+	UserMappings []models.EndpointsUserMappingInput `json:"userMappings,omitzero"`
 	models.RequestScope
 }
 
@@ -14007,7 +14007,7 @@ func (c *Client) CreateAdminUserMapping(ctx context.Context, in CreateAdminUserM
 
 	bodyBytes, err := json.Marshal(struct {
 		UseSuggestions bool `json:"useSuggestions"`
-		UserMappings []models.EndpointsUserMappingInput `json:"userMappings,omitempty"`
+		UserMappings []models.EndpointsUserMappingInput `json:"userMappings,omitzero"`
 	}{
 		UseSuggestions: in.UseSuggestions,
 		UserMappings: in.UserMappings,
@@ -14030,7 +14030,7 @@ func (c *Client) CreateAdminUserMapping(ctx context.Context, in CreateAdminUserM
 type CreateAdminUserMappingImportInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	DryRun *bool `json:"dryRun,omitempty"`
-	Rows []models.EndpointsUserMappingImportRow `json:"rows,omitempty"`
+	Rows []models.EndpointsUserMappingImportRow `json:"rows,omitzero"`
 	models.RequestScope
 }
 
@@ -14055,7 +14055,7 @@ func (c *Client) CreateAdminUserMappingImport(ctx context.Context, in CreateAdmi
 
 	bodyBytes, err := json.Marshal(struct {
 		DryRun *bool `json:"dryRun,omitempty"`
-		Rows []models.EndpointsUserMappingImportRow `json:"rows,omitempty"`
+		Rows []models.EndpointsUserMappingImportRow `json:"rows,omitzero"`
 	}{
 		DryRun: in.DryRun,
 		Rows: in.Rows,
@@ -14387,7 +14387,7 @@ func (c *Client) CreateAdminUsers(ctx context.Context, in CreateAdminUsersInput)
 // CreateAdminUsersActivateInput is the input for CreateAdminUsersActivate — Activate Users.
 type CreateAdminUsersActivateInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Users []models.EndpointsAdminActivateUserTarget `json:"users,omitempty"`
+	Users []models.EndpointsAdminActivateUserTarget `json:"users,omitzero"`
 	models.RequestScope
 }
 
@@ -14411,7 +14411,7 @@ func (c *Client) CreateAdminUsersActivate(ctx context.Context, in CreateAdminUse
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Users []models.EndpointsAdminActivateUserTarget `json:"users,omitempty"`
+		Users []models.EndpointsAdminActivateUserTarget `json:"users,omitzero"`
 	}{
 		Users: in.Users,
 	})
@@ -14432,8 +14432,8 @@ func (c *Client) CreateAdminUsersActivate(ctx context.Context, in CreateAdminUse
 // CreateAdminUsersBulkSearchMappingsInput is the input for CreateAdminUsersBulkSearchMappings — Post Bulk Get User Mappings.
 type CreateAdminUsersBulkSearchMappingsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	GitCanonicalUserIds []string `json:"gitCanonicalUserIds,omitempty"`
-	GithubCanonicalUserIds []string `json:"githubCanonicalUserIds,omitempty"`
+	GitCanonicalUserIds []string `json:"gitCanonicalUserIds,omitzero"`
+	GithubCanonicalUserIds []string `json:"githubCanonicalUserIds,omitzero"`
 	models.RequestScope
 }
 
@@ -14457,8 +14457,8 @@ func (c *Client) CreateAdminUsersBulkSearchMappings(ctx context.Context, in Crea
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		GitCanonicalUserIds []string `json:"gitCanonicalUserIds,omitempty"`
-		GithubCanonicalUserIds []string `json:"githubCanonicalUserIds,omitempty"`
+		GitCanonicalUserIds []string `json:"gitCanonicalUserIds,omitzero"`
+		GithubCanonicalUserIds []string `json:"githubCanonicalUserIds,omitzero"`
 	}{
 		GitCanonicalUserIds: in.GitCanonicalUserIds,
 		GithubCanonicalUserIds: in.GithubCanonicalUserIds,

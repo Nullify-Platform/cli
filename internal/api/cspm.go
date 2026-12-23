@@ -134,7 +134,7 @@ type CreateCspmFindingsAllowlistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	AllowlistReason string `json:"allowlistReason"`
 	AllowlistType string `json:"allowlistType"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	models.RequestScope
 }
 
@@ -160,7 +160,7 @@ func (c *Client) CreateCspmFindingsAllowlist(ctx context.Context, in CreateCspmF
 	bodyBytes, err := json.Marshal(struct {
 		AllowlistReason string `json:"allowlistReason"`
 		AllowlistType string `json:"allowlistType"`
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 	}{
 		AllowlistReason: in.AllowlistReason,
 		AllowlistType: in.AllowlistType,
@@ -183,7 +183,7 @@ func (c *Client) CreateCspmFindingsAllowlist(ctx context.Context, in CreateCspmF
 // CreateCspmFindingsUnallowlistInput is the input for CreateCspmFindingsUnallowlist — Unallowlist Batch of CSPM Findings.
 type CreateCspmFindingsUnallowlistInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 	models.RequestScope
 }
@@ -208,7 +208,7 @@ func (c *Client) CreateCspmFindingsUnallowlist(ctx context.Context, in CreateCsp
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 		UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 	}{
 		FindingIds: in.FindingIds,
@@ -781,7 +781,7 @@ func (c *Client) DeleteCspmFindingsFindingIdTicket(ctx context.Context, in Delet
 type CreateCspmFindingsFindingIdTicketInput struct {
 	FindingID string `path:"findingId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Assignees []models.ModelsUser `json:"assignees,omitempty"`
+	Assignees []models.ModelsUser `json:"assignees,omitzero"`
 	CampaignID *string `json:"campaignId,omitempty"`
 	CampaignTitle *string `json:"campaignTitle,omitempty"`
 	Message *string `json:"message,omitempty"`
@@ -814,7 +814,7 @@ func (c *Client) CreateCspmFindingsFindingIdTicket(ctx context.Context, in Creat
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Assignees []models.ModelsUser `json:"assignees,omitempty"`
+		Assignees []models.ModelsUser `json:"assignees,omitzero"`
 		CampaignID *string `json:"campaignId,omitempty"`
 		CampaignTitle *string `json:"campaignTitle,omitempty"`
 		Message *string `json:"message,omitempty"`

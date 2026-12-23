@@ -433,6 +433,43 @@ func (t *toolbox) output(ctx context.Context, command ...string) ([]byte, error)
 	return t.k.execOutput(ctx, t.pod, toolboxContainer, command...)
 }
 
+// firstQueryScript asks the database $1 for an answer after 3 seconds. A
+// NetworkPolicy can apply shortly after the Pod starts, and the answer to a
+// connection from before that can get lost. The connection stays open for this
+// time, so that a policy of the first seconds hits it and not the dump.
+const firstQueryScript = `exec psql -XAtq -v ON_ERROR_STOP=1 --command='SET statement_timeout = 0' --command='SELECT pg_sleep(3)' --dbname="$1"`
+
+// firstQueryAttempts is how often waitDatabase asks.
+const firstQueryAttempts = 5
+
+// firstQueryLimit bounds one attempt of waitDatabase. A serverless database can
+// need some seconds to start.
+var firstQueryLimit = 30 * time.Second
+
+// waitDatabase returns when database answers a query from the toolbox Pod.
+func (t *toolbox) waitDatabase(ctx context.Context, values *chartValues, database string) error {
+	command := append([]string{"exec", t.pod, "-c", toolboxContainer, "--"}, databaseScript(firstQueryScript, values, database)...)
+	for attempt := 1; ; attempt++ {
+		limited, cancel := context.WithTimeout(ctx, firstQueryLimit)
+		_, err := t.k.kubectlIn(limited, command...)
+		if err != nil && limited.Err() != nil && ctx.Err() == nil {
+			err = fmt.Errorf("%w: %w: no answer in %s", ErrConnectionLost, ErrTimeout, firstQueryLimit)
+		}
+		cancel()
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		if attempt == firstQueryAttempts {
+			return fmt.Errorf("database %s does not answer toolbox Pod %s, %d attempts failed, the last with: %w", database, t.pod, firstQueryAttempts, err)
+		}
+
+		_, _ = fmt.Fprintf(t.k.stderr, "nullify selfhosted: database %s does not answer toolbox Pod %s yet: %v; trying again (attempt %d of %d)\n", database, t.pod, err, attempt+1, firstQueryAttempts)
+		if err := sleep(ctx, dumpRetryDelay); err != nil {
+			return err
+		}
+	}
+}
+
 // dialAttempts is how often dial tries one address: a NetworkPolicy can apply
 // a few seconds after the Pod starts, and the Kubernetes API can drop a call.
 const dialAttempts = 2

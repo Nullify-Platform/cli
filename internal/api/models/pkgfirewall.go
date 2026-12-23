@@ -4,18 +4,18 @@ package models
 type EndpointsApprovePkgFirewallExceptionRequestInput struct {
 	Days *int `json:"days,omitempty"`
 	Note *string `json:"note,omitempty"`
-	Overrides []string `json:"overrides,omitempty"`
+	Overrides []string `json:"overrides,omitzero"`
 	ScopeKind *string `json:"scopeKind,omitempty"`
 	ScopeValue *string `json:"scopeValue,omitempty"`
 }
 
 type EndpointsBulkApprovePkgFirewallDevicesInput struct {
-	DeviceIds []string `json:"deviceIds,omitempty"`
+	DeviceIds []string `json:"deviceIds,omitzero"`
 }
 
 type EndpointsBulkApprovePkgFirewallDevicesOutput struct {
-	Approved []EndpointsPkgFirewallDevice `json:"approved,omitempty"`
-	Skipped []string `json:"skipped,omitempty"`
+	Approved []EndpointsPkgFirewallDevice `json:"approved,omitzero"`
+	Skipped []string `json:"skipped,omitzero"`
 }
 
 type EndpointsCreatePkgFirewallCITokenInput struct {
@@ -35,7 +35,7 @@ type EndpointsCreatePkgFirewallExceptionInput struct {
 	Ecosystem string `json:"ecosystem"`
 	Kind string `json:"kind"`
 	Name string `json:"name"`
-	Overrides []string `json:"overrides,omitempty"`
+	Overrides []string `json:"overrides,omitzero"`
 	Reason string `json:"reason"`
 	ScopeKind *string `json:"scopeKind,omitempty"`
 	ScopeValue *string `json:"scopeValue,omitempty"`
@@ -106,15 +106,15 @@ type EndpointsExplainPkgFirewallRequestOutput struct {
 }
 
 type EndpointsGetPkgFirewallCoverageOutput struct {
-	Counts map[string]int64 `json:"counts,omitempty"`
-	Devices []EndpointsPkgFirewallCoverageDevice `json:"devices,omitempty"`
-	IntegrationCounts map[string]int64 `json:"integrationCounts,omitempty"`
+	Counts map[string]int64 `json:"counts,omitzero"`
+	Devices []EndpointsPkgFirewallCoverageDevice `json:"devices,omitzero"`
+	IntegrationCounts map[string]int64 `json:"integrationCounts,omitzero"`
 	MinimumHelperVersion *string `json:"minimumHelperVersion,omitempty"`
 	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
 type EndpointsGetPkgFirewallExposureOutput struct {
-	Devices []EndpointsPkgFirewallExposureDevice `json:"devices,omitempty"`
+	Devices []EndpointsPkgFirewallExposureDevice `json:"devices,omitzero"`
 	Ecosystem string `json:"ecosystem"`
 	Name string `json:"name"`
 	PackageVersion *string `json:"packageVersion,omitempty"`
@@ -138,51 +138,51 @@ type EndpointsImportPkgFirewallInventoryInput struct {
 }
 
 type EndpointsImportPkgFirewallInventoryOutput struct {
-	Ambiguous []EndpointsPkgFirewallInventoryDevice `json:"ambiguous,omitempty"`
+	Ambiguous []EndpointsPkgFirewallInventoryDevice `json:"ambiguous,omitzero"`
 	Approved int32 `json:"approved"`
 	HostnameOnly int32 `json:"hostnameOnly"`
-	InvalidRows []string `json:"invalidRows,omitempty"`
+	InvalidRows []string `json:"invalidRows,omitzero"`
 	Matched int32 `json:"matched"`
-	NeverEnrolled []EndpointsPkgFirewallInventoryDevice `json:"neverEnrolled,omitempty"`
+	NeverEnrolled []EndpointsPkgFirewallInventoryDevice `json:"neverEnrolled,omitzero"`
 	NeverEnrolledTotal int32 `json:"neverEnrolledTotal"`
 	Rows int32 `json:"rows"`
 }
 
 type EndpointsListPkgFirewallCoverageHistoryOutput struct {
-	Changes []EndpointsPkgFirewallStateChange `json:"changes,omitempty"`
+	Changes []EndpointsPkgFirewallStateChange `json:"changes,omitzero"`
 	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
 type EndpointsListPkgFirewallDevicesOutput struct {
-	Devices []EndpointsPkgFirewallDevice `json:"devices,omitempty"`
+	Devices []EndpointsPkgFirewallDevice `json:"devices,omitzero"`
 	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
 type EndpointsListPkgFirewallDownloadsOutput struct {
-	Downloads []EndpointsPkgFirewallDownload `json:"downloads,omitempty"`
+	Downloads []EndpointsPkgFirewallDownload `json:"downloads,omitzero"`
 	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
 type EndpointsListPkgFirewallEnrollmentKeysOutput struct {
-	Keys []EndpointsPkgFirewallEnrollmentKey `json:"keys,omitempty"`
+	Keys []EndpointsPkgFirewallEnrollmentKey `json:"keys,omitzero"`
 	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
 type EndpointsListPkgFirewallExceptionRequestsOutput struct {
 	NextCursor *string `json:"nextCursor,omitempty"`
 	PendingTotal int64 `json:"pendingTotal"`
-	Requests []EndpointsPkgFirewallExceptionRequest `json:"requests,omitempty"`
+	Requests []EndpointsPkgFirewallExceptionRequest `json:"requests,omitzero"`
 }
 
 type EndpointsListPkgFirewallExceptionsOutput struct {
-	Exceptions []EndpointsPkgFirewallException `json:"exceptions,omitempty"`
+	Exceptions []EndpointsPkgFirewallException `json:"exceptions,omitzero"`
 	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
 type EndpointsListPkgFirewallIntegrationReportsOutput struct {
-	Counts map[string]int64 `json:"counts,omitempty"`
+	Counts map[string]int64 `json:"counts,omitzero"`
 	NextCursor *string `json:"nextCursor,omitempty"`
-	Reports []EndpointsPkgFirewallIntegrationsReport `json:"reports,omitempty"`
+	Reports []EndpointsPkgFirewallIntegrationsReport `json:"reports,omitzero"`
 }
 
 type EndpointsListPkgFirewallOverridesOutput struct {
@@ -190,17 +190,17 @@ type EndpointsListPkgFirewallOverridesOutput struct {
 }
 
 type EndpointsListPkgFirewallSharedTokensOutput struct {
-	Tokens []EndpointsPkgFirewallSharedToken `json:"tokens,omitempty"`
+	Tokens []EndpointsPkgFirewallSharedToken `json:"tokens,omitzero"`
 }
 
 type EndpointsPkgFirewallCoverageDevice struct {
 	CanaryBlocked *bool `json:"canaryBlocked,omitempty"`
 	CoverageState string `json:"coverageState"`
 	Device EndpointsPkgFirewallDevice `json:"device"`
-	Integrations []EndpointsPkgFirewallIntegrationsReport `json:"integrations,omitempty"`
+	Integrations []EndpointsPkgFirewallIntegrationsReport `json:"integrations,omitzero"`
 	LastCheckAt *string `json:"lastCheckAt,omitempty"`
 	NpmDirectReachable *bool `json:"npmDirectReachable,omitempty"`
-	Overrides []string `json:"overrides,omitempty"`
+	Overrides []string `json:"overrides,omitzero"`
 	PypiDirectReachable *bool `json:"pypiDirectReachable,omitempty"`
 }
 
@@ -236,8 +236,8 @@ type EndpointsPkgFirewallDeviceIntegrations struct {
 	CliVersion string `json:"cliVersion"`
 	Codex EndpointsPkgFirewallIntegrationState `json:"codex"`
 	Cursor EndpointsPkgFirewallIntegrationState `json:"cursor"`
-	Failures []string `json:"failures,omitempty"`
-	ManagedSources []string `json:"managedSources,omitempty"`
+	Failures []string `json:"failures,omitzero"`
+	ManagedSources []string `json:"managedSources,omitzero"`
 	VscodeExtension EndpointsPkgFirewallIntegrationState `json:"vscodeExtension"`
 }
 
@@ -304,7 +304,7 @@ type EndpointsPkgFirewallException struct {
 	ID string `json:"id"`
 	Kind string `json:"kind"`
 	Name string `json:"name"`
-	Overrides []string `json:"overrides,omitempty"`
+	Overrides []string `json:"overrides,omitzero"`
 	Reason *string `json:"reason,omitempty"`
 	RequestID *string `json:"requestId,omitempty"`
 	RevokedAt *string `json:"revokedAt,omitempty"`
@@ -356,7 +356,7 @@ type EndpointsPkgFirewallExposureDevice struct {
 	Kind string `json:"kind"`
 	LastAt string `json:"lastAt"`
 	LastUser *string `json:"lastUser,omitempty"`
-	Versions []string `json:"versions,omitempty"`
+	Versions []string `json:"versions,omitzero"`
 }
 
 type EndpointsPkgFirewallIntegrationState struct {
@@ -380,10 +380,10 @@ type EndpointsPkgFirewallIntegrationsReport struct {
 	ComplianceState string `json:"complianceState"`
 	Cursor EndpointsPkgFirewallIntegrationState `json:"cursor"`
 	DeviceID *string `json:"deviceId,omitempty"`
-	Failures []string `json:"failures,omitempty"`
+	Failures []string `json:"failures,omitzero"`
 	FirstReportedAt string `json:"firstReportedAt"`
 	Hostname string `json:"hostname"`
-	ManagedSources []string `json:"managedSources,omitempty"`
+	ManagedSources []string `json:"managedSources,omitzero"`
 	Platform string `json:"platform"`
 	ReportID string `json:"reportId"`
 	ReportedAt string `json:"reportedAt"`
@@ -446,7 +446,7 @@ type EndpointsPkgFirewallSimulationGroup struct {
 	Ecosystem string `json:"ecosystem"`
 	Name string `json:"name"`
 	Rule string `json:"rule"`
-	Versions []string `json:"versions,omitempty"`
+	Versions []string `json:"versions,omitzero"`
 }
 
 type EndpointsPkgFirewallStateChange struct {
@@ -515,7 +515,7 @@ type EndpointsSimulatePkgFirewallPolicyInput struct {
 type EndpointsSimulatePkgFirewallPolicyOutput struct {
 	DownloadsEvaluated int64 `json:"downloadsEvaluated"`
 	From string `json:"from"`
-	Groups []EndpointsPkgFirewallSimulationGroup `json:"groups,omitempty"`
+	Groups []EndpointsPkgFirewallSimulationGroup `json:"groups,omitzero"`
 	NewlyAllowed int64 `json:"newlyAllowed"`
 	NewlyBlocked int64 `json:"newlyBlocked"`
 	NewlyHidden int64 `json:"newlyHidden"`
@@ -525,7 +525,7 @@ type EndpointsSimulatePkgFirewallPolicyOutput struct {
 
 type EndpointsUpdatePkgFirewallExceptionInput struct {
 	Days *int `json:"days,omitempty"`
-	Overrides []string `json:"overrides,omitempty"`
+	Overrides []string `json:"overrides,omitzero"`
 	Reason *string `json:"reason,omitempty"`
 	ScopeKind *string `json:"scopeKind,omitempty"`
 	ScopeValue *string `json:"scopeValue,omitempty"`
@@ -541,21 +541,21 @@ type PkgverdictPolicy struct {
 	AllowLicenseOverride *bool `json:"allowLicenseOverride,omitempty"`
 	AllowlistOnly *bool `json:"allowlistOnly,omitempty"`
 	AnacondaLicensed *bool `json:"anacondaLicensed,omitempty"`
-	CooldownExempt []string `json:"cooldownExempt,omitempty"`
-	Ecosystems map[string]PkgverdictEcosystemPolicy `json:"ecosystems,omitempty"`
+	CooldownExempt []string `json:"cooldownExempt,omitzero"`
+	Ecosystems map[string]PkgverdictEcosystemPolicy `json:"ecosystems,omitzero"`
 	EnforcementTier string `json:"enforcementTier"`
 	NameRiskWindowDays int `json:"nameRiskWindowDays"`
 	OverrideNotifySecurity *bool `json:"overrideNotifySecurity,omitempty"`
-	PrivateNamespaces []string `json:"privateNamespaces,omitempty"`
-	PytorchVariants []string `json:"pytorchVariants,omitempty"`
+	PrivateNamespaces []string `json:"privateNamespaces,omitzero"`
+	PytorchVariants []string `json:"pytorchVariants,omitzero"`
 	Requests PkgverdictRequestPolicy `json:"requests"`
-	ReservedNames []string `json:"reservedNames,omitempty"`
+	ReservedNames []string `json:"reservedNames,omitzero"`
 	Suspicious string `json:"suspicious"`
 	VulnBlockSeverity *string `json:"vulnBlockSeverity,omitempty"`
 }
 
 type PkgverdictRequestPolicy struct {
-	AutoApprove []string `json:"autoApprove,omitempty"`
+	AutoApprove []string `json:"autoApprove,omitzero"`
 	AutoApproveDays *int `json:"autoApproveDays,omitempty"`
 	DefaultDays *int `json:"defaultDays,omitempty"`
 	Enabled *bool `json:"enabled,omitempty"`

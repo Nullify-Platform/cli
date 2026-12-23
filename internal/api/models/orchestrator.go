@@ -17,7 +17,7 @@ type EndpointsAutofixGroupPublicationSummary struct {
 	CommitSha *string `json:"commit_sha,omitempty"`
 	CreatedAt *string `json:"created_at,omitempty"`
 	ExcludedCount *int `json:"excluded_count,omitempty"`
-	IncludedIds []string `json:"included_ids,omitempty"`
+	IncludedIds []string `json:"included_ids,omitzero"`
 	PendingOverdue *bool `json:"pending_overdue,omitempty"`
 	Phase string `json:"phase"`
 }
@@ -38,8 +38,8 @@ type EndpointsBatchAutofixPR struct {
 }
 
 type EndpointsBatchAutofixResults struct {
-	FailedAutofixes []EndpointsBatchAutofixFailure `json:"failedAutofixes,omitempty"`
-	PullRequestIDs []EndpointsBatchAutofixPR `json:"pullRequestIDs,omitempty"`
+	FailedAutofixes []EndpointsBatchAutofixFailure `json:"failedAutofixes,omitzero"`
+	PullRequestIDs []EndpointsBatchAutofixPR `json:"pullRequestIDs,omitzero"`
 	Stats *EndpointsBatchAutofixStats `json:"stats,omitempty"`
 }
 
@@ -124,9 +124,9 @@ type EndpointsCodeReviewCheckBlockingFinding struct {
 }
 
 type EndpointsCodeReviewCheckBlockingGroup struct {
-	Advisories []EndpointsCodeReviewCheckBlockingAdvisory `json:"advisories,omitempty"`
+	Advisories []EndpointsCodeReviewCheckBlockingAdvisory `json:"advisories,omitzero"`
 	AdvisoryNote *string `json:"advisoryNote,omitempty"`
-	Findings []EndpointsCodeReviewCheckBlockingFinding `json:"findings,omitempty"`
+	Findings []EndpointsCodeReviewCheckBlockingFinding `json:"findings,omitzero"`
 	MoreAdvisories *int `json:"moreAdvisories,omitempty"`
 	MoreFindings *int `json:"moreFindings,omitempty"`
 	Reason string `json:"reason"`
@@ -135,7 +135,7 @@ type EndpointsCodeReviewCheckBlockingGroup struct {
 
 type EndpointsCodeReviewCheckNotice struct {
 	Body *string `json:"body,omitempty"`
-	Items []EndpointsCodeReviewCheckNoticeItem `json:"items,omitempty"`
+	Items []EndpointsCodeReviewCheckNoticeItem `json:"items,omitzero"`
 	Kind string `json:"kind"`
 	MoreItems *int `json:"moreItems,omitempty"`
 	Note *string `json:"note,omitempty"`
@@ -148,21 +148,21 @@ type EndpointsCodeReviewCheckNoticeFact struct {
 }
 
 type EndpointsCodeReviewCheckNoticeItem struct {
-	Facts []EndpointsCodeReviewCheckNoticeFact `json:"facts,omitempty"`
+	Facts []EndpointsCodeReviewCheckNoticeFact `json:"facts,omitzero"`
 	Label *string `json:"label,omitempty"`
 	MoreNames *int `json:"moreNames,omitempty"`
-	Names []string `json:"names,omitempty"`
+	Names []string `json:"names,omitzero"`
 	Text *string `json:"text,omitempty"`
 }
 
 type EndpointsCodeReviewCheckReport struct {
-	Blocking []EndpointsCodeReviewCheckBlockingGroup `json:"blocking,omitempty"`
+	Blocking []EndpointsCodeReviewCheckBlockingGroup `json:"blocking,omitzero"`
 	Confidence *string `json:"confidence,omitempty"`
-	Coverage []EndpointsCodeReviewCheckNotice `json:"coverage,omitempty"`
+	Coverage []EndpointsCodeReviewCheckNotice `json:"coverage,omitzero"`
 	FindingsNote *string `json:"findingsNote,omitempty"`
-	Notices []EndpointsCodeReviewCheckNotice `json:"notices,omitempty"`
+	Notices []EndpointsCodeReviewCheckNotice `json:"notices,omitzero"`
 	ScannedBranch *string `json:"scannedBranch,omitempty"`
-	Scanners []EndpointsCodeReviewCheckScanner `json:"scanners,omitempty"`
+	Scanners []EndpointsCodeReviewCheckScanner `json:"scanners,omitzero"`
 	Verdict string `json:"verdict"`
 }
 
@@ -191,7 +191,7 @@ type EndpointsCodeReviewStage struct {
 	CoverageNote *string `json:"coverageNote,omitempty"`
 	FinishedAt *string `json:"finishedAt,omitempty"`
 	LiveFindingsCount *int `json:"liveFindingsCount,omitempty"`
-	ScanRunIds []string `json:"scanRunIds,omitempty"`
+	ScanRunIds []string `json:"scanRunIds,omitzero"`
 	Stage *string `json:"stage,omitempty"`
 	StartedAt *string `json:"startedAt,omitempty"`
 	State *string `json:"state,omitempty"`
@@ -205,7 +205,7 @@ type EndpointsCodeReviewsResponse struct {
 	CheckOverriddenAt *string `json:"checkOverriddenAt,omitempty"`
 	CheckOverriddenBy *string `json:"checkOverriddenBy,omitempty"`
 	CheckReport *EndpointsCodeReviewCheckReport `json:"checkReport,omitempty"`
-	Checks []EndpointsCodeReviewCheck `json:"checks,omitempty"`
+	Checks []EndpointsCodeReviewCheck `json:"checks,omitzero"`
 	CommitSha string `json:"commitSha"`
 	CompletedAt *string `json:"completedAt,omitempty"`
 	DispatchedAt *string `json:"dispatchedAt,omitempty"`
@@ -217,7 +217,7 @@ type EndpointsCodeReviewsResponse struct {
 	GatePolicy *string `json:"gatePolicy,omitempty"`
 	GateResult *string `json:"gateResult,omitempty"`
 	ID string `json:"id"`
-	IncompleteScanners []string `json:"incompleteScanners,omitempty"`
+	IncompleteScanners []string `json:"incompleteScanners,omitzero"`
 	IsDefaultBranch bool `json:"isDefaultBranch"`
 	Phase *string `json:"phase,omitempty"`
 	ProcessedFindings *int `json:"processedFindings,omitempty"`
@@ -227,9 +227,9 @@ type EndpointsCodeReviewsResponse struct {
 	ReusedRunID *string `json:"reusedRunId,omitempty"`
 	ScanConclusion *string `json:"scanConclusion,omitempty"`
 	ScanIdentityVersion *int `json:"scanIdentityVersion,omitempty"`
-	Scans []EndpointsCodeReviewScan `json:"scans,omitempty"`
-	SkippedScanners []string `json:"skippedScanners,omitempty"`
-	Stages []EndpointsCodeReviewStage `json:"stages,omitempty"`
+	Scans []EndpointsCodeReviewScan `json:"scans,omitzero"`
+	SkippedScanners []string `json:"skippedScanners,omitzero"`
+	Stages []EndpointsCodeReviewStage `json:"stages,omitzero"`
 	StartedAt string `json:"startedAt"`
 	Status string `json:"status"`
 	TargetBranch *string `json:"targetBranch,omitempty"`
@@ -247,14 +247,14 @@ type EndpointsExemptPullRequestOutput struct {
 	Exemption *EndpointsPullRequestExemption `json:"exemption,omitempty"`
 	HeadSha string `json:"headSha"`
 	Message *string `json:"message,omitempty"`
-	NotOverridden []string `json:"notOverridden,omitempty"`
-	Overridden []EndpointsCheckRunResponse `json:"overridden,omitempty"`
+	NotOverridden []string `json:"notOverridden,omitzero"`
+	Overridden []EndpointsCheckRunResponse `json:"overridden,omitzero"`
 	Partial bool `json:"partial"`
-	PartlyOverridden []string `json:"partlyOverridden,omitempty"`
+	PartlyOverridden []string `json:"partlyOverridden,omitzero"`
 	PullRequestNumber int `json:"pullRequestNumber"`
 	RepositoryID string `json:"repositoryId"`
 	Reviews *EndpointsPostCodeReviewOverrideOutput `json:"reviews,omitempty"`
-	Unchanged []string `json:"unchanged,omitempty"`
+	Unchanged []string `json:"unchanged,omitzero"`
 }
 
 type EndpointsFindingTypeQuery string
@@ -281,8 +281,8 @@ type EndpointsGetAutofixGroupOutput struct {
 	CreatedAt *string `json:"created_at,omitempty"`
 	GroupID string `json:"group_id"`
 	LastError *string `json:"last_error,omitempty"`
-	MemberFindingIds []string `json:"member_finding_ids,omitempty"`
-	Members []EndpointsAutofixGroupMemberSummary `json:"members,omitempty"`
+	MemberFindingIds []string `json:"member_finding_ids,omitzero"`
+	Members []EndpointsAutofixGroupMemberSummary `json:"members,omitzero"`
 	PublicationIntent *EndpointsAutofixGroupPublicationSummary `json:"publication_intent,omitempty"`
 	ReleasedCount *int `json:"released_count,omitempty"`
 	RepositoryID string `json:"repository_id"`
@@ -293,28 +293,28 @@ type EndpointsGetAutofixGroupOutput struct {
 
 type EndpointsGetBatchAutofixStatusOutput struct {
 	CompletedAt *string `json:"completedAt,omitempty"`
-	DastBugHuntFindingIDs []string `json:"dastBugHuntFindingIDs,omitempty"`
-	DastPentestFindingIDs []string `json:"dastPentestFindingIDs,omitempty"`
+	DastBugHuntFindingIDs []string `json:"dastBugHuntFindingIDs,omitzero"`
+	DastPentestFindingIDs []string `json:"dastPentestFindingIDs,omitzero"`
 	ErrorMessage *string `json:"errorMessage,omitempty"`
 	ExecutionID string `json:"executionId"`
 	Results *EndpointsBatchAutofixResults `json:"results,omitempty"`
-	SastFindingIDs []string `json:"sastFindingIDs,omitempty"`
-	ScaContainerFindingIDs []string `json:"scaContainerFindingIDs,omitempty"`
-	ScaDependencyFindingIDs []string `json:"scaDependencyFindingIDs,omitempty"`
+	SastFindingIDs []string `json:"sastFindingIDs,omitzero"`
+	ScaContainerFindingIDs []string `json:"scaContainerFindingIDs,omitzero"`
+	ScaDependencyFindingIDs []string `json:"scaDependencyFindingIDs,omitzero"`
 	StartedAt *string `json:"startedAt,omitempty"`
 	Status string `json:"status"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetCheckRunsOutput struct {
-	CheckRuns []EndpointsCheckRunResponse `json:"checkRuns,omitempty"`
+	CheckRuns []EndpointsCheckRunResponse `json:"checkRuns,omitzero"`
 	NextAzurePullRequestOffset *int `json:"nextAzurePullRequestOffset,omitempty"`
 	Partial bool `json:"partial"`
 	RepositoriesRead int `json:"repositoriesRead"`
 	ScopeTruncated bool `json:"scopeTruncated"`
-	UnreadableReasons map[string]string `json:"unreadableReasons,omitempty"`
-	UnreadableRepositories []string `json:"unreadableRepositories,omitempty"`
-	UnreadableRepositoryIds []string `json:"unreadableRepositoryIds,omitempty"`
+	UnreadableReasons map[string]string `json:"unreadableReasons,omitzero"`
+	UnreadableRepositories []string `json:"unreadableRepositories,omitzero"`
+	UnreadableRepositoryIds []string `json:"unreadableRepositoryIds,omitzero"`
 }
 
 type EndpointsGetCodeReviewControlsOutput struct {
@@ -341,12 +341,12 @@ type EndpointsGetCodeReviewsOutput struct {
 	FiltersApplied *bool `json:"filtersApplied,omitempty"`
 	NextToken *string `json:"nextToken,omitempty"`
 	NumItems int `json:"numItems"`
-	Reviews []EndpointsCodeReviewsResponse `json:"reviews,omitempty"`
+	Reviews []EndpointsCodeReviewsResponse `json:"reviews,omitzero"`
 	TotalCount int `json:"totalCount"`
 }
 
 type EndpointsGetFindingAutofixIterationsOutput struct {
-	Iterations []ModelsAutofixIteration `json:"iterations,omitempty"`
+	Iterations []ModelsAutofixIteration `json:"iterations,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -356,7 +356,7 @@ type EndpointsGetOnboardingStatusOutput struct {
 }
 
 type EndpointsGetOnboardingTeamCoverageInput struct {
-	RepositoryIds []string `json:"repositoryIds,omitempty"`
+	RepositoryIds []string `json:"repositoryIds,omitzero"`
 }
 
 type EndpointsGetRepositoryScanOutput struct {
@@ -364,14 +364,14 @@ type EndpointsGetRepositoryScanOutput struct {
 	CommitSha string `json:"commitSha"`
 	CompletedAt *string `json:"completedAt,omitempty"`
 	Error *string `json:"error,omitempty"`
-	IncompleteScanners []string `json:"incompleteScanners,omitempty"`
+	IncompleteScanners []string `json:"incompleteScanners,omitzero"`
 	PullRequestNumber *int `json:"pullRequestNumber,omitempty"`
 	RepositoryID string `json:"repositoryId"`
 	RunID string `json:"runId"`
 	ScanConclusion *string `json:"scanConclusion,omitempty"`
-	ScanRuns []EndpointsRepositoryScanRun `json:"scanRuns,omitempty"`
-	Services []EndpointsRepositoryScanService `json:"services,omitempty"`
-	SkippedScanners []string `json:"skippedScanners,omitempty"`
+	ScanRuns []EndpointsRepositoryScanRun `json:"scanRuns,omitzero"`
+	Services []EndpointsRepositoryScanService `json:"services,omitzero"`
+	SkippedScanners []string `json:"skippedScanners,omitzero"`
 	StartedAt *string `json:"startedAt,omitempty"`
 	State string `json:"state"`
 	Terminal *bool `json:"terminal,omitempty"`
@@ -379,7 +379,7 @@ type EndpointsGetRepositoryScanOutput struct {
 
 type EndpointsGetRetriageActivityOutput struct {
 	ActivityID string `json:"activityId"`
-	Findings []EndpointsRetriageActivityFinding `json:"findings,omitempty"`
+	Findings []EndpointsRetriageActivityFinding `json:"findings,omitzero"`
 	RetryOfActivityID *string `json:"retryOfActivityId,omitempty"`
 	Status EndpointsRunState `json:"status"`
 	Terminal *bool `json:"terminal,omitempty"`
@@ -392,13 +392,13 @@ type EndpointsGetRunControlCapabilitiesOutput struct {
 }
 
 type EndpointsListBatchAutofixOutput struct {
-	Executions []EndpointsBatchAutofixSummary `json:"executions,omitempty"`
+	Executions []EndpointsBatchAutofixSummary `json:"executions,omitzero"`
 	HasMore *bool `json:"has_more,omitempty"`
 	NextCursor *string `json:"next_cursor,omitempty"`
 }
 
 type EndpointsListPullRequestExemptionsOutput struct {
-	Exemptions []EndpointsPullRequestExemption `json:"exemptions,omitempty"`
+	Exemptions []EndpointsPullRequestExemption `json:"exemptions,omitzero"`
 }
 
 type EndpointsManualOnboardingCompletion struct {
@@ -412,13 +412,13 @@ type EndpointsManualOnboardingCompletion struct {
 
 type EndpointsOnboardingRequirementsOutput struct {
 	Customized bool `json:"customized"`
-	Required []string `json:"required,omitempty"`
-	Unmet []string `json:"unmet,omitempty"`
+	Required []string `json:"required,omitzero"`
+	Unmet []string `json:"unmet,omitzero"`
 }
 
 type EndpointsOnboardingStageOutcome struct {
 	At string `json:"at"`
-	Counts map[string]int64 `json:"counts,omitempty"`
+	Counts map[string]int64 `json:"counts,omitzero"`
 	Detail *string `json:"detail,omitempty"`
 	Reason *string `json:"reason,omitempty"`
 	Stage string `json:"stage"`
@@ -427,7 +427,7 @@ type EndpointsOnboardingStageOutcome struct {
 
 type EndpointsOnboardingStatusResponse struct {
 	CompletedAt *string `json:"completedAt,omitempty"`
-	CompletedSteps []string `json:"completedSteps,omitempty"`
+	CompletedSteps []string `json:"completedSteps,omitzero"`
 	CompletionType *string `json:"completionType,omitempty"`
 	CurrentPhase *string `json:"currentPhase,omitempty"`
 	CurrentStage *string `json:"currentStage,omitempty"`
@@ -442,9 +442,9 @@ type EndpointsOnboardingStatusResponse struct {
 	OnboardingApprovalSet bool `json:"onboardingApprovalSet"`
 	ProgressPct *int `json:"progressPct,omitempty"`
 	RecordMissing bool `json:"recordMissing"`
-	Repositories []string `json:"repositories,omitempty"`
+	Repositories []string `json:"repositories,omitzero"`
 	RepositoriesProcessed *int `json:"repositoriesProcessed,omitempty"`
-	StageOutcomes []EndpointsOnboardingStageOutcome `json:"stageOutcomes,omitempty"`
+	StageOutcomes []EndpointsOnboardingStageOutcome `json:"stageOutcomes,omitzero"`
 	StartedAt string `json:"startedAt"`
 	Status *string `json:"status,omitempty"`
 	StatusMessage *string `json:"statusMessage,omitempty"`
@@ -456,10 +456,10 @@ type EndpointsOnboardingStatusResponse struct {
 
 type EndpointsOnboardingTeamCoverageOutput struct {
 	Complete bool `json:"complete"`
-	LeaderlessTeamIds []string `json:"leaderlessTeamIds,omitempty"`
-	People []EndpointsOnboardingTeamPerson `json:"people,omitempty"`
-	UnmappedTeamIds []string `json:"unmappedTeamIds,omitempty"`
-	UnownedRepositoryIds []string `json:"unownedRepositoryIds,omitempty"`
+	LeaderlessTeamIds []string `json:"leaderlessTeamIds,omitzero"`
+	People []EndpointsOnboardingTeamPerson `json:"people,omitzero"`
+	UnmappedTeamIds []string `json:"unmappedTeamIds,omitzero"`
+	UnownedRepositoryIds []string `json:"unownedRepositoryIds,omitzero"`
 }
 
 type EndpointsOnboardingTeamPerson struct {
@@ -471,11 +471,11 @@ type EndpointsOnboardingTeamPerson struct {
 }
 
 type EndpointsPostBatchAutofixInput struct {
-	DastBugHuntFindingIDs []string `json:"dastBugHuntFindingIDs,omitempty"`
-	DastPentestFindingIDs []string `json:"dastPentestFindingIDs,omitempty"`
-	SastFindingIDs []string `json:"sastFindingIDs,omitempty"`
-	ScaContainerFindingIDs []string `json:"scaContainerFindingIDs,omitempty"`
-	ScaDependencyFindingIDs []string `json:"scaDependencyFindingIDs,omitempty"`
+	DastBugHuntFindingIDs []string `json:"dastBugHuntFindingIDs,omitzero"`
+	DastPentestFindingIDs []string `json:"dastPentestFindingIDs,omitzero"`
+	SastFindingIDs []string `json:"sastFindingIDs,omitzero"`
+	ScaContainerFindingIDs []string `json:"scaContainerFindingIDs,omitzero"`
+	ScaDependencyFindingIDs []string `json:"scaDependencyFindingIDs,omitzero"`
 }
 
 type EndpointsPostBatchAutofixOutput struct {
@@ -562,7 +562,7 @@ type EndpointsPostReleaseAutofixGroupOutput struct {
 	BatchExecutionID string `json:"batch_execution_id"`
 	BatchStopped *bool `json:"batch_stopped,omitempty"`
 	GroupID string `json:"group_id"`
-	MemberFindingIds []string `json:"member_finding_ids,omitempty"`
+	MemberFindingIds []string `json:"member_finding_ids,omitzero"`
 	Message string `json:"message"`
 	ReleasedCount *int `json:"released_count,omitempty"`
 	State string `json:"state"`
@@ -571,13 +571,13 @@ type EndpointsPostReleaseAutofixGroupOutput struct {
 type EndpointsPostRescanFailedScansInput struct {
 	DryRun *bool `json:"dry_run,omitempty"`
 	Limit *int `json:"limit,omitempty"`
-	RepositoryIds []string `json:"repository_ids,omitempty"`
-	Services []EndpointsRepositoryScanService `json:"services,omitempty"`
+	RepositoryIds []string `json:"repository_ids,omitzero"`
+	Services []EndpointsRepositoryScanService `json:"services,omitzero"`
 }
 
 type EndpointsPostRescanFailedScansOutput struct {
 	AlreadyRunningCount *int `json:"already_running_count,omitempty"`
-	Candidates []EndpointsRescanFailedCandidateOutput `json:"candidates,omitempty"`
+	Candidates []EndpointsRescanFailedCandidateOutput `json:"candidates,omitzero"`
 	DispatchedCount *int `json:"dispatched_count,omitempty"`
 	DryRun *bool `json:"dry_run,omitempty"`
 	ErrorCount *int `json:"error_count,omitempty"`
@@ -600,8 +600,8 @@ type EndpointsPostRetriageFindingsInput struct {
 
 type EndpointsPostRetriageFindingsOutput struct {
 	ActivityID *string `json:"activityId,omitempty"`
-	FailedFindingIds []string `json:"failedFindingIds,omitempty"`
-	FindingActivityIds map[string]string `json:"findingActivityIds,omitempty"`
+	FailedFindingIds []string `json:"failedFindingIds,omitzero"`
+	FindingActivityIds map[string]string `json:"findingActivityIds,omitzero"`
 	Message string `json:"message"`
 	MessageID string `json:"messageId"`
 	Version *string `json:"version,omitempty"`
@@ -652,7 +652,7 @@ type EndpointsPullRequestExemption struct {
 	GrantedBy string `json:"grantedBy"`
 	HeadSha string `json:"headSha"`
 	ID string `json:"id"`
-	OverriddenChecks []string `json:"overriddenChecks,omitempty"`
+	OverriddenChecks []string `json:"overriddenChecks,omitzero"`
 	PullRequestNumber int `json:"pullRequestNumber"`
 	Reason string `json:"reason"`
 	RemovedAt *string `json:"removedAt,omitempty"`
@@ -671,10 +671,10 @@ type EndpointsRemovePullRequestExemptionOutput struct {
 	CommentPosted bool `json:"commentPosted"`
 	Exemption EndpointsPullRequestExemption `json:"exemption"`
 	Message *string `json:"message,omitempty"`
-	NotReverted []string `json:"notReverted,omitempty"`
+	NotReverted []string `json:"notReverted,omitzero"`
 	Partial bool `json:"partial"`
 	Removed bool `json:"removed"`
-	Reverted []string `json:"reverted,omitempty"`
+	Reverted []string `json:"reverted,omitzero"`
 }
 
 type EndpointsRepositoryScanRun struct {
@@ -713,10 +713,10 @@ type EndpointsRescanFailedCandidateOutput struct {
 	Branch *string `json:"branch,omitempty"`
 	Dispatched *bool `json:"dispatched,omitempty"`
 	Error *string `json:"error,omitempty"`
-	Reasons []string `json:"reasons,omitempty"`
+	Reasons []string `json:"reasons,omitzero"`
 	RepositoryID string `json:"repository_id"`
 	RunID *string `json:"run_id,omitempty"`
-	Services []EndpointsRepositoryScanService `json:"services,omitempty"`
+	Services []EndpointsRepositoryScanService `json:"services,omitzero"`
 	Skipped *bool `json:"skipped,omitempty"`
 }
 
@@ -754,7 +754,7 @@ type EndpointsStartOnboardingInput struct {
 	BypassRequirements *bool `json:"bypassRequirements,omitempty"`
 	Force *bool `json:"force,omitempty"`
 	GitOwnerProvider *json.RawMessage `json:"gitOwnerProvider,omitempty"`
-	RepositoryIds []string `json:"repositoryIds,omitempty"`
+	RepositoryIds []string `json:"repositoryIds,omitzero"`
 }
 
 type EndpointsStartOnboardingOutput struct {
@@ -781,7 +781,7 @@ type EndpointsStartRepositoryScanInput struct {
 	OutageRescanActionID *string `json:"outageRescanActionId,omitempty"`
 	RegenerateContext *bool `json:"regenerateContext,omitempty"`
 	ScopeBackfill *bool `json:"scopeBackfill,omitempty"`
-	Services []EndpointsRepositoryScanService `json:"services,omitempty"`
+	Services []EndpointsRepositoryScanService `json:"services,omitzero"`
 	Triage *EndpointsRepositoryScanTriage `json:"triage,omitempty"`
 }
 
@@ -792,8 +792,8 @@ type EndpointsStartRepositoryScanOutput struct {
 	Queued *bool `json:"queued,omitempty"`
 	RepositoryID string `json:"repositoryId"`
 	RunID string `json:"runId"`
-	Services []EndpointsRepositoryScanService `json:"services,omitempty"`
-	SideEffects []string `json:"sideEffects,omitempty"`
+	Services []EndpointsRepositoryScanService `json:"services,omitzero"`
+	SideEffects []string `json:"sideEffects,omitzero"`
 }
 
 type ModelsAutofixIteration struct {
@@ -915,16 +915,16 @@ type ModelsGitLabGitBuildProvider struct {
 type ModelsPullRequest struct {
 	Additions *int `json:"additions,omitempty"`
 	BranchName string `json:"branchName"`
-	Builds []ModelsGitBuild `json:"builds,omitempty"`
+	Builds []ModelsGitBuild `json:"builds,omitzero"`
 	ChangedFiles *int `json:"changed_files,omitempty"`
 	ClosedAt *string `json:"closed_at,omitempty"`
-	Commits []ModelsCommit `json:"commits,omitempty"`
+	Commits []ModelsCommit `json:"commits,omitzero"`
 	CreationTime string `json:"creationTime"`
 	Deletions *int `json:"deletions,omitempty"`
 	Description string `json:"description"`
 	Diff *string `json:"diff,omitempty"`
-	DiffThreads []ModelsPullRequestReviewDiffThread `json:"diffThreads,omitempty"`
-	DiscussionComments []ModelsComment `json:"discussionComments,omitempty"`
+	DiffThreads []ModelsPullRequestReviewDiffThread `json:"diffThreads,omitzero"`
+	DiscussionComments []ModelsComment `json:"discussionComments,omitzero"`
 	GitPullRequestProvider ModelsGitPullRequestProvider `json:"gitPullRequestProvider"`
 	GitRepositoryProvider ModelsGitRepositoryProvider `json:"gitRepositoryProvider"`
 	ID int `json:"id"`
@@ -941,8 +941,8 @@ type ModelsPullRequest struct {
 	NumCommits int `json:"numCommits"`
 	OwnerProvider ModelsOwnerProvider `json:"ownerProvider"`
 	Rebaseable *bool `json:"rebaseable,omitempty"`
-	Reviewers []ModelsUser `json:"reviewers,omitempty"`
-	Reviews []ModelsPullRequestReview `json:"reviews,omitempty"`
+	Reviewers []ModelsUser `json:"reviewers,omitzero"`
+	Reviews []ModelsPullRequestReview `json:"reviews,omitzero"`
 	ReviewsIncomplete *bool `json:"reviewsIncomplete,omitempty"`
 	ReviewsUnavailable *bool `json:"reviewsUnavailable,omitempty"`
 	ReviewsUnsupported *bool `json:"reviewsUnsupported,omitempty"`
@@ -969,7 +969,7 @@ type ModelsPullRequestReview struct {
 }
 
 type ModelsPullRequestReviewDiffThread struct {
-	CommentHistory []ModelsComment `json:"commentHistory,omitempty"`
+	CommentHistory []ModelsComment `json:"commentHistory,omitzero"`
 	DiffHunk string `json:"diffHunk"`
 	EndLine int `json:"endLine"`
 	FilePath string `json:"filePath"`
@@ -996,40 +996,40 @@ const (
 type ModelsPush struct {
 	After string `json:"after"`
 	Before string `json:"before"`
-	Commits []ModelsCommit `json:"commits,omitempty"`
+	Commits []ModelsCommit `json:"commits,omitzero"`
 	Ref string `json:"ref"`
 	Repository string `json:"repository"`
 }
 
 type ModelsRetriageAggregationInfo struct {
-	Comments []ModelsChatCommentReference `json:"comments,omitempty"`
-	MessageIds []string `json:"messageIds,omitempty"`
+	Comments []ModelsChatCommentReference `json:"comments,omitzero"`
+	MessageIds []string `json:"messageIds,omitzero"`
 	RequestCount int `json:"requestCount"`
-	TriggerSources []ModelsRetriageTriggerSource `json:"triggerSources,omitempty"`
+	TriggerSources []ModelsRetriageTriggerSource `json:"triggerSources,omitzero"`
 }
 
 type ModelsRetriageFilters struct {
 	Branch *string `json:"branch,omitempty"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	FindingType *ModelsFindingType `json:"findingType,omitempty"`
 	ForceRetriage *bool `json:"forceRetriage,omitempty"`
 	OwnerID *string `json:"ownerId,omitempty"`
 	PriorityMinimum *ModelsPriorityLabel `json:"priorityMinimum,omitempty"`
-	RepositoryIds []string `json:"repositoryIds,omitempty"`
+	RepositoryIds []string `json:"repositoryIds,omitzero"`
 	ReprocessFailedTriages *bool `json:"reprocessFailedTriages,omitempty"`
 	ReprocessFalsePositives *bool `json:"reprocessFalsePositives,omitempty"`
 	Silent *bool `json:"silent,omitempty"`
 }
 
 type ModelsRetriageMessage struct {
-	ActivityIds []string `json:"activityIds,omitempty"`
+	ActivityIds []string `json:"activityIds,omitzero"`
 	Aggregation *ModelsRetriageAggregationInfo `json:"aggregation,omitempty"`
 	Author *ModelsUser `json:"author,omitempty"`
 	CloneURL *string `json:"cloneUrl,omitempty"`
 	Comment *ModelsChatCommentReference `json:"comment,omitempty"`
-	ContextMemoryIds []string `json:"contextMemoryIds,omitempty"`
+	ContextMemoryIds []string `json:"contextMemoryIds,omitzero"`
 	ContextPresignedURL *string `json:"contextPresignedURL,omitempty"`
-	Entrypoints map[string][]string `json:"entrypoints,omitempty"`
+	Entrypoints map[string][]string `json:"entrypoints,omitzero"`
 	GitBuildProvider *ModelsGitBuildProvider `json:"gitBuildProvider,omitempty"`
 	GitRepositoryProvider *ModelsGitRepositoryProvider `json:"gitRepositoryProvider,omitempty"`
 	HeadCommit *ModelsCommit `json:"headCommit,omitempty"`
@@ -1044,7 +1044,7 @@ type ModelsRetriageMessage struct {
 	Timestamp *string `json:"timestamp,omitempty"`
 	Tool *string `json:"tool,omitempty"`
 	ToolGroup *ModelsFindingType `json:"toolGroup,omitempty"`
-	TraceAttributes map[string]string `json:"traceAttributes,omitempty"`
+	TraceAttributes map[string]string `json:"traceAttributes,omitzero"`
 }
 
 type ModelsRetriageRequester string

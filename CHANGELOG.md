@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+The newest changes are in [changelog/](changelog/), one file for each pull request. The entries below are from before that folder.
+
+## Released before the changelog folder
 
 ### Breaking
 

@@ -500,14 +500,14 @@ func (c *Client) CreateManagerActionItemsActionItemIdDismiss(ctx context.Context
 type CreateManagerActionItemsActionItemIdEditInput struct {
 	ActionItemID string `path:"actionItemId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	AddFindings []models.EndpointsActionItemFindingRef `json:"addFindings,omitempty"`
-	AddLinks []models.EndpointsActionItemLinkRef `json:"addLinks,omitempty"`
+	AddFindings []models.EndpointsActionItemFindingRef `json:"addFindings,omitzero"`
+	AddLinks []models.EndpointsActionItemLinkRef `json:"addLinks,omitzero"`
 	ClearTeam *bool `json:"clearTeam,omitempty"`
 	DeliveryMode *string `json:"deliveryMode,omitempty"`
 	DetailedQuestion *string `json:"detailedQuestion,omitempty"`
 	Expiry *models.EndpointsActionItemExpiryEdit `json:"expiry,omitempty"`
-	RemoveFindings []models.EndpointsActionItemFindingRef `json:"removeFindings,omitempty"`
-	RemoveLinks []models.EndpointsActionItemLinkRef `json:"removeLinks,omitempty"`
+	RemoveFindings []models.EndpointsActionItemFindingRef `json:"removeFindings,omitzero"`
+	RemoveLinks []models.EndpointsActionItemLinkRef `json:"removeLinks,omitzero"`
 	Revision string `json:"revision"`
 	TeamID *string `json:"teamId,omitempty"`
 	Title *string `json:"title,omitempty"`
@@ -535,14 +535,14 @@ func (c *Client) CreateManagerActionItemsActionItemIdEdit(ctx context.Context, i
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		AddFindings []models.EndpointsActionItemFindingRef `json:"addFindings,omitempty"`
-		AddLinks []models.EndpointsActionItemLinkRef `json:"addLinks,omitempty"`
+		AddFindings []models.EndpointsActionItemFindingRef `json:"addFindings,omitzero"`
+		AddLinks []models.EndpointsActionItemLinkRef `json:"addLinks,omitzero"`
 		ClearTeam *bool `json:"clearTeam,omitempty"`
 		DeliveryMode *string `json:"deliveryMode,omitempty"`
 		DetailedQuestion *string `json:"detailedQuestion,omitempty"`
 		Expiry *models.EndpointsActionItemExpiryEdit `json:"expiry,omitempty"`
-		RemoveFindings []models.EndpointsActionItemFindingRef `json:"removeFindings,omitempty"`
-		RemoveLinks []models.EndpointsActionItemLinkRef `json:"removeLinks,omitempty"`
+		RemoveFindings []models.EndpointsActionItemFindingRef `json:"removeFindings,omitzero"`
+		RemoveLinks []models.EndpointsActionItemLinkRef `json:"removeLinks,omitzero"`
 		Revision string `json:"revision"`
 		TeamID *string `json:"teamId,omitempty"`
 		Title *string `json:"title,omitempty"`
@@ -913,7 +913,7 @@ type CreateManagerCampaignsInput struct {
 	Description *string `json:"description,omitempty"`
 	EndDate *string `json:"endDate,omitempty"`
 	ExploitValidated *bool `json:"exploitValidated,omitempty"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	GeneratedReasoning *string `json:"generatedReasoning,omitempty"`
 	IsActive *bool `json:"isActive,omitempty"`
 	LimitPerType *int `json:"limitPerType,omitempty"`
@@ -922,19 +922,19 @@ type CreateManagerCampaignsInput struct {
 	NoEndDate *bool `json:"noEndDate,omitempty"`
 	Owner *string `json:"owner,omitempty"`
 	PrBudgetPerWeek *int `json:"prBudgetPerWeek,omitempty"`
-	PriorityLabels []string `json:"priorityLabels,omitempty"`
-	RepositoryIds []string `json:"repositoryIds,omitempty"`
-	SeverityConfidence []string `json:"severityConfidence,omitempty"`
+	PriorityLabels []string `json:"priorityLabels,omitzero"`
+	RepositoryIds []string `json:"repositoryIds,omitzero"`
+	SeverityConfidence []string `json:"severityConfidence,omitzero"`
 	SortByColumns *string `json:"sortByColumns,omitempty"`
 	SortByDirection *string `json:"sortByDirection,omitempty"`
 	StartDate *string `json:"startDate,omitempty"`
 	Summary *string `json:"summary,omitempty"`
-	TeamIDs []string `json:"teamIDs,omitempty"`
+	TeamIDs []string `json:"teamIDs,omitzero"`
 	Title *string `json:"title,omitempty"`
-	Types []string `json:"types,omitempty"`
-	UserNames []string `json:"userNames,omitempty"`
-	VulnerabilityCVEIds []string `json:"vulnerabilityCVEIds,omitempty"`
-	VulnerabilityCWEIds []string `json:"vulnerabilityCWEIds,omitempty"`
+	Types []string `json:"types,omitzero"`
+	UserNames []string `json:"userNames,omitzero"`
+	VulnerabilityCVEIds []string `json:"vulnerabilityCVEIds,omitzero"`
+	VulnerabilityCWEIds []string `json:"vulnerabilityCWEIds,omitzero"`
 	models.RequestScope
 }
 
@@ -963,7 +963,7 @@ func (c *Client) CreateManagerCampaigns(ctx context.Context, in CreateManagerCam
 		Description *string `json:"description,omitempty"`
 		EndDate *string `json:"endDate,omitempty"`
 		ExploitValidated *bool `json:"exploitValidated,omitempty"`
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 		GeneratedReasoning *string `json:"generatedReasoning,omitempty"`
 		IsActive *bool `json:"isActive,omitempty"`
 		LimitPerType *int `json:"limitPerType,omitempty"`
@@ -972,19 +972,19 @@ func (c *Client) CreateManagerCampaigns(ctx context.Context, in CreateManagerCam
 		NoEndDate *bool `json:"noEndDate,omitempty"`
 		Owner *string `json:"owner,omitempty"`
 		PrBudgetPerWeek *int `json:"prBudgetPerWeek,omitempty"`
-		PriorityLabels []string `json:"priorityLabels,omitempty"`
-		RepositoryIds []string `json:"repositoryIds,omitempty"`
-		SeverityConfidence []string `json:"severityConfidence,omitempty"`
+		PriorityLabels []string `json:"priorityLabels,omitzero"`
+		RepositoryIds []string `json:"repositoryIds,omitzero"`
+		SeverityConfidence []string `json:"severityConfidence,omitzero"`
 		SortByColumns *string `json:"sortByColumns,omitempty"`
 		SortByDirection *string `json:"sortByDirection,omitempty"`
 		StartDate *string `json:"startDate,omitempty"`
 		Summary *string `json:"summary,omitempty"`
-		TeamIDs []string `json:"teamIDs,omitempty"`
+		TeamIDs []string `json:"teamIDs,omitzero"`
 		Title *string `json:"title,omitempty"`
-		Types []string `json:"types,omitempty"`
-		UserNames []string `json:"userNames,omitempty"`
-		VulnerabilityCVEIds []string `json:"vulnerabilityCVEIds,omitempty"`
-		VulnerabilityCWEIds []string `json:"vulnerabilityCWEIds,omitempty"`
+		Types []string `json:"types,omitzero"`
+		UserNames []string `json:"userNames,omitzero"`
+		VulnerabilityCVEIds []string `json:"vulnerabilityCVEIds,omitzero"`
+		VulnerabilityCWEIds []string `json:"vulnerabilityCWEIds,omitzero"`
 	}{
 		CreatedAfter: in.CreatedAfter,
 		CreatedBefore: in.CreatedBefore,
@@ -1364,7 +1364,7 @@ type PatchManagerCampaignsCampaignIdInput struct {
 	Description *string `json:"description,omitempty"`
 	EndDate *string `json:"endDate,omitempty"`
 	ExploitValidated *bool `json:"exploitValidated,omitempty"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	GeneratedReasoning *string `json:"generatedReasoning,omitempty"`
 	IsActive *bool `json:"isActive,omitempty"`
 	LimitPerType *int `json:"limitPerType,omitempty"`
@@ -1373,19 +1373,19 @@ type PatchManagerCampaignsCampaignIdInput struct {
 	NoEndDate *bool `json:"noEndDate,omitempty"`
 	Owner *string `json:"owner,omitempty"`
 	PrBudgetPerWeek *int `json:"prBudgetPerWeek,omitempty"`
-	PriorityLabels []string `json:"priorityLabels,omitempty"`
-	RepositoryIds []string `json:"repositoryIds,omitempty"`
-	SeverityConfidence []string `json:"severityConfidence,omitempty"`
+	PriorityLabels []string `json:"priorityLabels,omitzero"`
+	RepositoryIds []string `json:"repositoryIds,omitzero"`
+	SeverityConfidence []string `json:"severityConfidence,omitzero"`
 	SortByColumns *string `json:"sortByColumns,omitempty"`
 	SortByDirection *string `json:"sortByDirection,omitempty"`
 	StartDate *string `json:"startDate,omitempty"`
 	Summary *string `json:"summary,omitempty"`
-	TeamIDs []string `json:"teamIDs,omitempty"`
+	TeamIDs []string `json:"teamIDs,omitzero"`
 	Title *string `json:"title,omitempty"`
-	Types []string `json:"types,omitempty"`
-	UserNames []string `json:"userNames,omitempty"`
-	VulnerabilityCVEIds []string `json:"vulnerabilityCVEIds,omitempty"`
-	VulnerabilityCWEIds []string `json:"vulnerabilityCWEIds,omitempty"`
+	Types []string `json:"types,omitzero"`
+	UserNames []string `json:"userNames,omitzero"`
+	VulnerabilityCVEIds []string `json:"vulnerabilityCVEIds,omitzero"`
+	VulnerabilityCWEIds []string `json:"vulnerabilityCWEIds,omitzero"`
 	models.RequestScope
 }
 
@@ -1417,7 +1417,7 @@ func (c *Client) PatchManagerCampaignsCampaignId(ctx context.Context, in PatchMa
 		Description *string `json:"description,omitempty"`
 		EndDate *string `json:"endDate,omitempty"`
 		ExploitValidated *bool `json:"exploitValidated,omitempty"`
-		FindingIds []string `json:"findingIds,omitempty"`
+		FindingIds []string `json:"findingIds,omitzero"`
 		GeneratedReasoning *string `json:"generatedReasoning,omitempty"`
 		IsActive *bool `json:"isActive,omitempty"`
 		LimitPerType *int `json:"limitPerType,omitempty"`
@@ -1426,19 +1426,19 @@ func (c *Client) PatchManagerCampaignsCampaignId(ctx context.Context, in PatchMa
 		NoEndDate *bool `json:"noEndDate,omitempty"`
 		Owner *string `json:"owner,omitempty"`
 		PrBudgetPerWeek *int `json:"prBudgetPerWeek,omitempty"`
-		PriorityLabels []string `json:"priorityLabels,omitempty"`
-		RepositoryIds []string `json:"repositoryIds,omitempty"`
-		SeverityConfidence []string `json:"severityConfidence,omitempty"`
+		PriorityLabels []string `json:"priorityLabels,omitzero"`
+		RepositoryIds []string `json:"repositoryIds,omitzero"`
+		SeverityConfidence []string `json:"severityConfidence,omitzero"`
 		SortByColumns *string `json:"sortByColumns,omitempty"`
 		SortByDirection *string `json:"sortByDirection,omitempty"`
 		StartDate *string `json:"startDate,omitempty"`
 		Summary *string `json:"summary,omitempty"`
-		TeamIDs []string `json:"teamIDs,omitempty"`
+		TeamIDs []string `json:"teamIDs,omitzero"`
 		Title *string `json:"title,omitempty"`
-		Types []string `json:"types,omitempty"`
-		UserNames []string `json:"userNames,omitempty"`
-		VulnerabilityCVEIds []string `json:"vulnerabilityCVEIds,omitempty"`
-		VulnerabilityCWEIds []string `json:"vulnerabilityCWEIds,omitempty"`
+		Types []string `json:"types,omitzero"`
+		UserNames []string `json:"userNames,omitzero"`
+		VulnerabilityCVEIds []string `json:"vulnerabilityCVEIds,omitzero"`
+		VulnerabilityCWEIds []string `json:"vulnerabilityCWEIds,omitzero"`
 	}{
 		ClearExploitValidated: in.ClearExploitValidated,
 		ConfirmWholeBacklog: in.ConfirmWholeBacklog,
@@ -2543,7 +2543,7 @@ type CreateManagerEventsDeduplicateInput struct {
 	DryRun *bool `json:"dryRun,omitempty"`
 	From *string `json:"from,omitempty"`
 	Keep *string `json:"keep,omitempty"`
-	Statuses []string `json:"statuses,omitempty"`
+	Statuses []string `json:"statuses,omitzero"`
 	TimeoutSeconds *int `json:"timeoutSeconds,omitempty"`
 	To *string `json:"to,omitempty"`
 	models.RequestScope
@@ -2572,7 +2572,7 @@ func (c *Client) CreateManagerEventsDeduplicate(ctx context.Context, in CreateMa
 		DryRun *bool `json:"dryRun,omitempty"`
 		From *string `json:"from,omitempty"`
 		Keep *string `json:"keep,omitempty"`
-		Statuses []string `json:"statuses,omitempty"`
+		Statuses []string `json:"statuses,omitzero"`
 		TimeoutSeconds *int `json:"timeoutSeconds,omitempty"`
 		To *string `json:"to,omitempty"`
 	}{
@@ -2734,7 +2734,7 @@ func (c *Client) ListManagerFixPrsRecordIdNudge(ctx context.Context, in ListMana
 type CreateManagerFixPrsRecordIdNudgeInput struct {
 	RecordID string `path:"recordId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	RecipientUserIds []string `json:"recipientUserIds,omitempty"`
+	RecipientUserIds []string `json:"recipientUserIds,omitzero"`
 	models.RequestScope
 }
 
@@ -2759,7 +2759,7 @@ func (c *Client) CreateManagerFixPrsRecordIdNudge(ctx context.Context, in Create
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		RecipientUserIds []string `json:"recipientUserIds,omitempty"`
+		RecipientUserIds []string `json:"recipientUserIds,omitzero"`
 	}{
 		RecipientUserIds: in.RecipientUserIds,
 	})
@@ -4121,7 +4121,7 @@ func (c *Client) ListManagerStrategy(ctx context.Context, in ListManagerStrategy
 // PatchManagerStrategyInput is the input for PatchManagerStrategy — Patch Active Strategy.
 type PatchManagerStrategyInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	Quarters []models.ModelsStrategyQuarterGoal `json:"quarters,omitempty"`
+	Quarters []models.ModelsStrategyQuarterGoal `json:"quarters,omitzero"`
 	models.RequestScope
 }
 
@@ -4145,7 +4145,7 @@ func (c *Client) PatchManagerStrategy(ctx context.Context, in PatchManagerStrate
 	}
 
 	bodyBytes, err := json.Marshal(struct {
-		Quarters []models.ModelsStrategyQuarterGoal `json:"quarters,omitempty"`
+		Quarters []models.ModelsStrategyQuarterGoal `json:"quarters,omitzero"`
 	}{
 		Quarters: in.Quarters,
 	})
@@ -4447,9 +4447,9 @@ func (c *Client) ListManagerThreatInvestigations(ctx context.Context, in ListMan
 type CreateManagerThreatInvestigationsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	Advice *string `json:"advice,omitempty"`
-	AffectedPackages []models.ModelsThreatInvestigationAffectedPackage `json:"affectedPackages,omitempty"`
-	ArticleLinks []string `json:"articleLinks,omitempty"`
-	CveIds []string `json:"cveIds,omitempty"`
+	AffectedPackages []models.ModelsThreatInvestigationAffectedPackage `json:"affectedPackages,omitzero"`
+	ArticleLinks []string `json:"articleLinks,omitzero"`
+	CveIds []string `json:"cveIds,omitzero"`
 	Cvss *float64 `json:"cvss,omitempty"`
 	Description *string `json:"description,omitempty"`
 	Ecosystem *string `json:"ecosystem,omitempty"`
@@ -4480,9 +4480,9 @@ func (c *Client) CreateManagerThreatInvestigations(ctx context.Context, in Creat
 
 	bodyBytes, err := json.Marshal(struct {
 		Advice *string `json:"advice,omitempty"`
-		AffectedPackages []models.ModelsThreatInvestigationAffectedPackage `json:"affectedPackages,omitempty"`
-		ArticleLinks []string `json:"articleLinks,omitempty"`
-		CveIds []string `json:"cveIds,omitempty"`
+		AffectedPackages []models.ModelsThreatInvestigationAffectedPackage `json:"affectedPackages,omitzero"`
+		ArticleLinks []string `json:"articleLinks,omitzero"`
+		CveIds []string `json:"cveIds,omitzero"`
 		Cvss *float64 `json:"cvss,omitempty"`
 		Description *string `json:"description,omitempty"`
 		Ecosystem *string `json:"ecosystem,omitempty"`

@@ -18,7 +18,7 @@ type EndpointsGetSCAContainerFindingAutofixStatusOutput struct {
 }
 
 type EndpointsGetSCAContainerFindingEventsOutput struct {
-	Events []ModelsSCAEventInterface `json:"events,omitempty"`
+	Events []ModelsSCAEventInterface `json:"events,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	NumItems int `json:"numItems"`
 	Version *string `json:"version,omitempty"`
@@ -47,19 +47,19 @@ type EndpointsGetSCAContainerFindingTriageOutput struct {
 }
 
 type EndpointsGetSCAContainerFindingUsersOutput struct {
-	Users []ModelsCandidate `json:"users,omitempty"`
+	Users []ModelsCandidate `json:"users,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetSCAContainerFindingsDetailedOutput struct {
-	Findings []ModelsSCAContainerfileFinding `json:"findings,omitempty"`
+	Findings []ModelsSCAContainerfileFinding `json:"findings,omitzero"`
 	NextToken string `json:"nextToken"`
 	NumItems int `json:"numItems"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetSCAContainerFindingsOutput struct {
-	Findings []ModelsSCAContainerfileFindingPreview `json:"findings,omitempty"`
+	Findings []ModelsSCAContainerfileFindingPreview `json:"findings,omitzero"`
 	NextToken string `json:"nextToken"`
 	NumItems int `json:"numItems"`
 	Version *string `json:"version,omitempty"`
@@ -76,7 +76,7 @@ type EndpointsGetSCADependencyFindingAutofixStatusOutput struct {
 }
 
 type EndpointsGetSCADependencyFindingEventsOutput struct {
-	Events []ModelsSCAEventInterface `json:"events,omitempty"`
+	Events []ModelsSCAEventInterface `json:"events,omitzero"`
 	NextToken *string `json:"nextToken,omitempty"`
 	NumItems int `json:"numItems"`
 	Version *string `json:"version,omitempty"`
@@ -84,7 +84,7 @@ type EndpointsGetSCADependencyFindingEventsOutput struct {
 
 type EndpointsGetSCADependencyFindingFixOutput struct {
 	Commit *string `json:"commit,omitempty"`
-	Diffs []ModelsDiffFile `json:"diffs,omitempty"`
+	Diffs []ModelsDiffFile `json:"diffs,omitzero"`
 	Explanation *string `json:"explanation,omitempty"`
 	PullRequestBody *string `json:"pullRequestBody,omitempty"`
 	PullRequestTitle *string `json:"pullRequestTitle,omitempty"`
@@ -119,33 +119,33 @@ type EndpointsGetSCADependencyFindingUsersOutput struct {
 	SourceOwner *ModelsCandidate `json:"sourceOwner,omitempty"`
 	SourceOwnerCommitSha *string `json:"sourceOwnerCommitSha,omitempty"`
 	SourceOwnerStatus *string `json:"sourceOwnerStatus,omitempty"`
-	Users []ModelsCandidate `json:"users,omitempty"`
+	Users []ModelsCandidate `json:"users,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetSCADependencyFindingsDetailedOutput struct {
-	Findings []ModelsSCADependencyFinding `json:"findings,omitempty"`
+	Findings []ModelsSCADependencyFinding `json:"findings,omitzero"`
 	NextToken string `json:"nextToken"`
 	NumItems int `json:"numItems"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetSCADependencyFindingsOutput struct {
-	Findings []ModelsSCADependencyFindingPreview `json:"findings,omitempty"`
+	Findings []ModelsSCADependencyFindingPreview `json:"findings,omitzero"`
 	NextToken string `json:"nextToken"`
 	NumItems int `json:"numItems"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetSCAEventsOutput struct {
-	Events []ModelsSCAEventInterface `json:"events,omitempty"`
+	Events []ModelsSCAEventInterface `json:"events,omitzero"`
 	NextToken string `json:"nextToken"`
 	NumItems int `json:"numItems"`
 	Version *string `json:"version,omitempty"`
 }
 
 type EndpointsGetSCAExternalSBOMComponentsOutput struct {
-	Components []EndpointsSCAExternalSBOMComponent `json:"components,omitempty"`
+	Components []EndpointsSCAExternalSBOMComponent `json:"components,omitzero"`
 	NextOffset *int `json:"nextOffset,omitempty"`
 	TotalCount int `json:"totalCount"`
 	Upload *EndpointsSCAExternalSBOMUpload `json:"upload,omitempty"`
@@ -156,7 +156,7 @@ type EndpointsGetSCAExternalSBOMProductOutput struct {
 }
 
 type EndpointsGetSCAExternalSBOMProductsOutput struct {
-	Products []EndpointsSCAExternalSBOMProduct `json:"products,omitempty"`
+	Products []EndpointsSCAExternalSBOMProduct `json:"products,omitzero"`
 	TotalCount int `json:"totalCount"`
 }
 
@@ -172,7 +172,7 @@ type EndpointsGetSCAExternalSBOMUploadsOutput struct {
 type EndpointsGetSCARepositoriesOutput struct {
 	NextToken string `json:"nextToken"`
 	NumItems int `json:"numItems"`
-	Repositories map[string]ModelsSCARepositoryPublic `json:"repositories,omitempty"`
+	Repositories map[string]ModelsSCARepositoryPublic `json:"repositories,omitzero"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -183,7 +183,7 @@ type EndpointsGetSCARepositoryOutput struct {
 
 type EndpointsGetSCAThreatFeedOutput struct {
 	NextOffset *int `json:"nextOffset,omitempty"`
-	Threats []EndpointsSCAThreatFeedEntry `json:"threats,omitempty"`
+	Threats []EndpointsSCAThreatFeedEntry `json:"threats,omitzero"`
 }
 
 type EndpointsGetSCAThreatFeedThreatOutput struct {
@@ -199,12 +199,12 @@ type EndpointsGetSCAVulnerabilitiesOutput struct {
 	ReviewedRepositoryCount int `json:"reviewedRepositoryCount"`
 	RiskFiltersApplied bool `json:"riskFiltersApplied"`
 	TotalCount int `json:"totalCount"`
-	Vulnerabilities []EndpointsSCAVulnerabilityFleetEntry `json:"vulnerabilities,omitempty"`
+	Vulnerabilities []EndpointsSCAVulnerabilityFleetEntry `json:"vulnerabilities,omitzero"`
 }
 
 type EndpointsGetSCAVulnerabilityFindingsOutput struct {
-	ContainerFindings []ModelsSCAContainerfileFindingPreview `json:"containerFindings,omitempty"`
-	DependencyFindings []ModelsSCADependencyFindingPreview `json:"dependencyFindings,omitempty"`
+	ContainerFindings []ModelsSCAContainerfileFindingPreview `json:"containerFindings,omitzero"`
+	DependencyFindings []ModelsSCADependencyFindingPreview `json:"dependencyFindings,omitzero"`
 	NextOffset *int `json:"nextOffset,omitempty"`
 }
 
@@ -215,11 +215,11 @@ type EndpointsGetSCAVulnerabilityOutput struct {
 }
 
 type EndpointsGetSCAVulnerabilityPackagesOutput struct {
-	Packages []EndpointsSCAVulnerabilityPackage `json:"packages,omitempty"`
+	Packages []EndpointsSCAVulnerabilityPackage `json:"packages,omitzero"`
 }
 
 type EndpointsGetTriageActivityLogOutput struct {
-	Entries []EndpointsTriageActivityLogEntry `json:"entries,omitempty"`
+	Entries []EndpointsTriageActivityLogEntry `json:"entries,omitzero"`
 	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
@@ -246,23 +246,23 @@ type EndpointsPatchSCADependencyFindingOutput struct {
 type EndpointsPostAllowListSCAContainerFindingBatchInput struct {
 	AllowlistReason string `json:"allowlistReason"`
 	AllowlistType string `json:"allowlistType"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 }
 
 type EndpointsPostAllowListSCAContainerFindingBatchOutput struct {
-	Allowlisted []string `json:"allowlisted,omitempty"`
-	Failures []ModelsFindingBatchFailure `json:"failures,omitempty"`
+	Allowlisted []string `json:"allowlisted,omitzero"`
+	Failures []ModelsFindingBatchFailure `json:"failures,omitzero"`
 }
 
 type EndpointsPostAllowListSCADependencyFindingBatchInput struct {
 	AllowlistReason string `json:"allowlistReason"`
 	AllowlistType string `json:"allowlistType"`
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 }
 
 type EndpointsPostAllowListSCADependencyFindingBatchOutput struct {
-	Allowlisted []string `json:"allowlisted,omitempty"`
-	Failures []ModelsFindingBatchFailure `json:"failures,omitempty"`
+	Allowlisted []string `json:"allowlisted,omitzero"`
+	Failures []ModelsFindingBatchFailure `json:"failures,omitzero"`
 }
 
 type EndpointsPostAllowlistSCAContainerFindingInput struct {
@@ -276,7 +276,7 @@ type EndpointsPostAllowlistSCADependencyFindingInput struct {
 }
 
 type EndpointsPostCreateTicketContainerFindingInput struct {
-	Assignees []ModelsUser `json:"assignees,omitempty"`
+	Assignees []ModelsUser `json:"assignees,omitzero"`
 	CampaignID *string `json:"campaignId,omitempty"`
 	CampaignTitle *string `json:"campaignTitle,omitempty"`
 	Message *string `json:"message,omitempty"`
@@ -284,7 +284,7 @@ type EndpointsPostCreateTicketContainerFindingInput struct {
 }
 
 type EndpointsPostCreateTicketDependencyFindingInput struct {
-	Assignees []ModelsUser `json:"assignees,omitempty"`
+	Assignees []ModelsUser `json:"assignees,omitzero"`
 	CampaignID *string `json:"campaignId,omitempty"`
 	CampaignTitle *string `json:"campaignTitle,omitempty"`
 	Message *string `json:"message,omitempty"`
@@ -313,7 +313,7 @@ type EndpointsPostSCAContainerFindingAutofixRetryInput struct {
 }
 
 type EndpointsPostSCAContainerFindingFixInput struct {
-	Assignees []ModelsUser `json:"assignees,omitempty"`
+	Assignees []ModelsUser `json:"assignees,omitzero"`
 	Force *bool `json:"force,omitempty"`
 	Message *string `json:"message,omitempty"`
 	OriginCampaignID *string `json:"originCampaignId,omitempty"`
@@ -335,7 +335,7 @@ type EndpointsPostSCADependencyFindingAutofixRetryInput struct {
 }
 
 type EndpointsPostSCADependencyFindingFixInput struct {
-	Assignees []ModelsUser `json:"assignees,omitempty"`
+	Assignees []ModelsUser `json:"assignees,omitzero"`
 	Force *bool `json:"force,omitempty"`
 	Message *string `json:"message,omitempty"`
 	OriginCampaignID *string `json:"originCampaignId,omitempty"`
@@ -369,37 +369,37 @@ type EndpointsPostSCAExternalSBOMUploadInput struct {
 
 type EndpointsPostSCAExternalSBOMUploadOutput struct {
 	ExpiresInSeconds int `json:"expiresInSeconds"`
-	Headers map[string]string `json:"headers,omitempty"`
+	Headers map[string]string `json:"headers,omitzero"`
 	SizeBytes int64 `json:"sizeBytes"`
 	UploadID string `json:"uploadId"`
 	URL string `json:"url"`
 }
 
 type EndpointsPostSCAReevaluationsInput struct {
-	CveIds []string `json:"cve_ids,omitempty"`
+	CveIds []string `json:"cve_ids,omitzero"`
 	Kind *string `json:"kind,omitempty"`
-	RepositoryIds []string `json:"repository_ids,omitempty"`
+	RepositoryIds []string `json:"repository_ids,omitzero"`
 	ThreatID *string `json:"threat_id,omitempty"`
 }
 
 type EndpointsPostUnallowListSCAContainerFindingBatchInput struct {
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 }
 
 type EndpointsPostUnallowListSCAContainerFindingBatchOutput struct {
-	Failures []ModelsFindingBatchFailure `json:"failures,omitempty"`
-	Unallowlisted []string `json:"unallowlisted,omitempty"`
+	Failures []ModelsFindingBatchFailure `json:"failures,omitzero"`
+	Unallowlisted []string `json:"unallowlisted,omitzero"`
 }
 
 type EndpointsPostUnallowListSCADependencyFindingBatchInput struct {
-	FindingIds []string `json:"findingIds,omitempty"`
+	FindingIds []string `json:"findingIds,omitzero"`
 	UnallowlistReason *string `json:"unallowlistReason,omitempty"`
 }
 
 type EndpointsPostUnallowListSCADependencyFindingBatchOutput struct {
-	Failures []ModelsFindingBatchFailure `json:"failures,omitempty"`
-	Unallowlisted []string `json:"unallowlisted,omitempty"`
+	Failures []ModelsFindingBatchFailure `json:"failures,omitzero"`
+	Unallowlisted []string `json:"unallowlisted,omitzero"`
 }
 
 type EndpointsPostUnallowlistSCAContainerFindingInput struct {
@@ -414,7 +414,7 @@ type EndpointsSCAExternalSBOMComponent struct {
 	Cpe *string `json:"cpe,omitempty"`
 	ID string `json:"id"`
 	IdentityGap *string `json:"identityGap,omitempty"`
-	Licenses []string `json:"licenses,omitempty"`
+	Licenses []string `json:"licenses,omitzero"`
 	Name string `json:"name"`
 	Purl *string `json:"purl,omitempty"`
 	Type *string `json:"type,omitempty"`
@@ -454,8 +454,8 @@ type EndpointsSCAExternalSBOMUpload struct {
 
 type EndpointsSCAReevaluationRunOutput struct {
 	CompletedAt *string `json:"completed_at,omitempty"`
-	CveIds []string `json:"cve_ids,omitempty"`
-	Errors []string `json:"errors,omitempty"`
+	CveIds []string `json:"cve_ids,omitzero"`
+	Errors []string `json:"errors,omitzero"`
 	FindingsCreated *int `json:"findings_created,omitempty"`
 	FindingsUpdated *int `json:"findings_updated,omitempty"`
 	Kind *string `json:"kind,omitempty"`
@@ -474,7 +474,7 @@ type EndpointsSCAThreatFeedAffectedPackage struct {
 
 type EndpointsSCAThreatFeedEntry struct {
 	CreatedAt string `json:"createdAt"`
-	CveIds []string `json:"cveIds,omitempty"`
+	CveIds []string `json:"cveIds,omitzero"`
 	Cvss *float64 `json:"cvss,omitempty"`
 	DiscoveredAt *string `json:"discoveredAt,omitempty"`
 	Ecosystem *string `json:"ecosystem,omitempty"`
@@ -484,10 +484,10 @@ type EndpointsSCAThreatFeedEntry struct {
 }
 
 type EndpointsSCAThreatFeedThreat struct {
-	AffectedPackages []EndpointsSCAThreatFeedAffectedPackage `json:"affectedPackages,omitempty"`
-	ArticleLinks []string `json:"articleLinks,omitempty"`
+	AffectedPackages []EndpointsSCAThreatFeedAffectedPackage `json:"affectedPackages,omitzero"`
+	ArticleLinks []string `json:"articleLinks,omitzero"`
 	CreatedAt string `json:"createdAt"`
-	CveIds []string `json:"cveIds,omitempty"`
+	CveIds []string `json:"cveIds,omitzero"`
 	Cvss *float64 `json:"cvss,omitempty"`
 	Description *string `json:"description,omitempty"`
 	DiscoveredAt *string `json:"discoveredAt,omitempty"`
@@ -563,14 +563,14 @@ type EndpointsSCAVulnerabilityFleetEntry struct {
 }
 
 type EndpointsSCAVulnerabilityIntel struct {
-	Cvss []EndpointsSCAVulnerabilityCVSS `json:"cvss,omitempty"`
-	Cwes []string `json:"cwes,omitempty"`
+	Cvss []EndpointsSCAVulnerabilityCVSS `json:"cvss,omitzero"`
+	Cwes []string `json:"cwes,omitzero"`
 	Description *string `json:"description,omitempty"`
 	Epss *EndpointsSCAVulnerabilityEPSS `json:"epss,omitempty"`
 	Kev *EndpointsSCAVulnerabilityKEV `json:"kev,omitempty"`
 	ModifiedAt *string `json:"modifiedAt,omitempty"`
 	PublishedAt *string `json:"publishedAt,omitempty"`
-	References []EndpointsSCAVulnerabilityReference `json:"references,omitempty"`
+	References []EndpointsSCAVulnerabilityReference `json:"references,omitzero"`
 	Source EndpointsSCAVulnerabilityDataSource `json:"source"`
 	Title *string `json:"title,omitempty"`
 }
@@ -588,11 +588,11 @@ type EndpointsSCAVulnerabilityKEV struct {
 type EndpointsSCAVulnerabilityPackage struct {
 	Ecosystem *string `json:"ecosystem,omitempty"`
 	FindingCount int `json:"findingCount"`
-	FixedVersions []string `json:"fixedVersions,omitempty"`
+	FixedVersions []string `json:"fixedVersions,omitzero"`
 	Name string `json:"name"`
 	RepositoryCount int `json:"repositoryCount"`
 	Type EndpointsSCAVulnerabilityPackageType `json:"type"`
-	Versions []string `json:"versions,omitempty"`
+	Versions []string `json:"versions,omitzero"`
 }
 
 type EndpointsSCAVulnerabilityPackageType string
@@ -603,7 +603,7 @@ const (
 )
 
 type EndpointsSCAVulnerabilityReference struct {
-	Tags []string `json:"tags,omitempty"`
+	Tags []string `json:"tags,omitzero"`
 	URL string `json:"url"`
 }
 
@@ -644,8 +644,8 @@ type ModelsAssessment struct {
 	Complete *bool `json:"complete,omitempty"`
 	ExecutionFailed *bool `json:"executionFailed,omitempty"`
 	Recovery *string `json:"recovery,omitempty"`
-	ReportedUnknowns []string `json:"reportedUnknowns,omitempty"`
-	RequiredEvidence []string `json:"requiredEvidence,omitempty"`
+	ReportedUnknowns []string `json:"reportedUnknowns,omitzero"`
+	RequiredEvidence []string `json:"requiredEvidence,omitzero"`
 }
 
 type ModelsAssessmentExecution struct {
@@ -681,11 +681,11 @@ type ModelsCVE struct {
 }
 
 type ModelsCVEDigest struct {
-	Aliases []string `json:"aliases,omitempty"`
+	Aliases []string `json:"aliases,omitzero"`
 	Cvss *float64 `json:"cvss,omitempty"`
 	Details *string `json:"details,omitempty"`
 	EpssPct *float64 `json:"epss_pct,omitempty"`
-	FixVersions []string `json:"fix_versions,omitempty"`
+	FixVersions []string `json:"fix_versions,omitzero"`
 	HasFix *bool `json:"has_fix,omitempty"`
 	ID *string `json:"id,omitempty"`
 	Kev *bool `json:"kev,omitempty"`
@@ -696,7 +696,7 @@ type ModelsCVEDigest struct {
 	PublishedAt *string `json:"published_at,omitempty"`
 	Severity *ModelsSeverity `json:"severity,omitempty"`
 	Title *string `json:"title,omitempty"`
-	VulnerableImports []ModelsVulnerableImport `json:"vulnerable_imports,omitempty"`
+	VulnerableImports []ModelsVulnerableImport `json:"vulnerable_imports,omitzero"`
 }
 
 type ModelsCVEReachConfidence string
@@ -756,7 +756,7 @@ type ModelsDepTreeFacts struct {
 	BundledBy *string `json:"bundled_by,omitempty"`
 	Depth *int `json:"depth,omitempty"`
 	Direct *bool `json:"direct,omitempty"`
-	ImportPath []string `json:"import_path,omitempty"`
+	ImportPath []string `json:"import_path,omitzero"`
 	Origin *ModelsDepOrigin `json:"origin,omitempty"`
 	OriginRef *string `json:"origin_ref,omitempty"`
 	Scope *ModelsDepScope `json:"scope,omitempty"`
@@ -780,17 +780,17 @@ type ModelsDistro struct {
 }
 
 type ModelsDossier struct {
-	ContainerInputKinds []string `json:"container_input_kinds,omitempty"`
+	ContainerInputKinds []string `json:"container_input_kinds,omitzero"`
 	Coverage *ModelsDossierCoverage `json:"coverage,omitempty"`
-	Cves []ModelsCVEDigest `json:"cves,omitempty"`
+	Cves []ModelsCVEDigest `json:"cves,omitzero"`
 	Deptree *ModelsDepTreeFacts `json:"deptree,omitempty"`
 	EmittedAt *string `json:"emitted_at,omitempty"`
-	FrameworkProvided []string `json:"framework_provided,omitempty"`
+	FrameworkProvided []string `json:"framework_provided,omitzero"`
 	InputHash *string `json:"input_hash,omitempty"`
 	Package *string `json:"package,omitempty"`
 	PackageGroupID *string `json:"package_group_id,omitempty"`
 	Path *ModelsPathFacts `json:"path,omitempty"`
-	PerCveReach map[string]ModelsPackageReach `json:"per_cve_reach,omitempty"`
+	PerCveReach map[string]ModelsPackageReach `json:"per_cve_reach,omitzero"`
 	Prior *ModelsPriorDecision `json:"prior,omitempty"`
 	Reachability *ModelsPackageReach `json:"reachability,omitempty"`
 	ScannerVersion *string `json:"scanner_version,omitempty"`
@@ -809,7 +809,7 @@ const (
 
 type ModelsDossierCoverage struct {
 	Degraded *bool `json:"degraded,omitempty"`
-	Gaps []string `json:"gaps,omitempty"`
+	Gaps []string `json:"gaps,omitzero"`
 }
 
 type ModelsDossierTier string
@@ -831,7 +831,7 @@ type ModelsEffectiveAssessment struct {
 
 type ModelsHardenedRecovery struct {
 	Digest *string `json:"digest,omitempty"`
-	Digests []string `json:"digests,omitempty"`
+	Digests []string `json:"digests,omitzero"`
 	Epoch *int `json:"epoch,omitempty"`
 	ReadAt *string `json:"readAt,omitempty"`
 	Sequence *int `json:"sequence,omitempty"`
@@ -840,12 +840,12 @@ type ModelsHardenedRecovery struct {
 
 type ModelsHardenedVerification struct {
 	CatalogStatus *string `json:"catalogStatus,omitempty"`
-	CompatibilityNotes []string `json:"compatibilityNotes,omitempty"`
+	CompatibilityNotes []string `json:"compatibilityNotes,omitzero"`
 	DhiPackageDigest *string `json:"dhiPackageDigest,omitempty"`
-	Entrypoint []string `json:"entrypoint,omitempty"`
+	Entrypoint []string `json:"entrypoint,omitzero"`
 	Libc *string `json:"libc,omitempty"`
 	PackageManager *string `json:"packageManager,omitempty"`
-	Platforms []string `json:"platforms,omitempty"`
+	Platforms []string `json:"platforms,omitzero"`
 	PublisherVerified *bool `json:"publisherVerified,omitempty"`
 	Recovery *ModelsHardenedRecovery `json:"recovery,omitempty"`
 	RuntimeMajor *string `json:"runtimeMajor,omitempty"`
@@ -889,10 +889,10 @@ type ModelsOSVReachability struct {
 }
 
 type ModelsPackageReach struct {
-	CallSites []ModelsCallSite `json:"call_sites,omitempty"`
+	CallSites []ModelsCallSite `json:"call_sites,omitzero"`
 	Called *bool `json:"called,omitempty"`
 	Confidence *ModelsDossierConfidence `json:"confidence,omitempty"`
-	Limits []string `json:"limits,omitempty"`
+	Limits []string `json:"limits,omitzero"`
 	Method *ModelsReachMethod `json:"method,omitempty"`
 }
 
@@ -933,7 +933,7 @@ const (
 )
 
 type ModelsSCAContainerfileArtifact struct {
-	Locations []string `json:"locations,omitempty"`
+	Locations []string `json:"locations,omitzero"`
 	Name string `json:"name"`
 	Purl string `json:"purl"`
 	Type string `json:"type"`
@@ -963,7 +963,7 @@ type ModelsSCAContainerfileFinding struct {
 	ExploitabilityConfidence string `json:"exploitabilityConfidence"`
 	ExploitabilityLabel string `json:"exploitabilityLabel"`
 	FailedTriage *bool `json:"failedTriage,omitempty"`
-	FileOwners []ModelsFileOwner `json:"fileOwners,omitempty"`
+	FileOwners []ModelsFileOwner `json:"fileOwners,omitzero"`
 	FilePath string `json:"filePath"`
 	FirstSeenCommit *string `json:"firstSeenCommit,omitempty"`
 	ID string `json:"id"`
@@ -992,7 +992,7 @@ type ModelsSCAContainerfileFinding struct {
 	PrioritySource *ModelsPrioritySource `json:"prioritySource,omitempty"`
 	ProjectID string `json:"projectId"`
 	ProjectName string `json:"projectName"`
-	PullRequestsAutofix []ModelsPullRequestInfo `json:"pullRequestsAutofix,omitempty"`
+	PullRequestsAutofix []ModelsPullRequestInfo `json:"pullRequestsAutofix,omitzero"`
 	Repository string `json:"repository"`
 	RepositoryID string `json:"repositoryId"`
 	ResolvedAt *string `json:"resolvedAt,omitempty"`
@@ -1000,8 +1000,8 @@ type ModelsSCAContainerfileFinding struct {
 	SeverityLabel json.RawMessage `json:"severityLabel"`
 	SeverityOverride json.RawMessage `json:"severityOverride"`
 	SeverityScore int `json:"severityScore"`
-	SuggestedImages []ModelsImageMetadata `json:"suggestedImages,omitempty"`
-	Suggestions []ModelsSCAContainerfileSuggestion `json:"suggestions,omitempty"`
+	SuggestedImages []ModelsImageMetadata `json:"suggestedImages,omitzero"`
+	Suggestions []ModelsSCAContainerfileSuggestion `json:"suggestions,omitzero"`
 	TenantID string `json:"tenantId"`
 	Ticket *ModelsTicketProvider `json:"ticket,omitempty"`
 	TicketState *string `json:"ticketState,omitempty"`
@@ -1011,13 +1011,13 @@ type ModelsSCAContainerfileFinding struct {
 	TriageLLMCostUSD float64 `json:"triageLLMCostUSD"`
 	TriageStart *string `json:"triageStart,omitempty"`
 	TriageStopReason *string `json:"triageStopReason,omitempty"`
-	TriageTraceIds []string `json:"triageTraceIds,omitempty"`
+	TriageTraceIds []string `json:"triageTraceIds,omitzero"`
 	UpdatedAt string `json:"updatedAt"`
 	UserNotes string `json:"userNotes"`
-	Vulnerabilities []ModelsSCAContainerfileVulnerability `json:"vulnerabilities,omitempty"`
-	VulnerabilitiesCVEIds []string `json:"vulnerabilitiesCVEIds,omitempty"`
+	Vulnerabilities []ModelsSCAContainerfileVulnerability `json:"vulnerabilities,omitzero"`
+	VulnerabilitiesCVEIds []string `json:"vulnerabilitiesCVEIds,omitzero"`
 	VulnerabilitiesMaxSeverity json.RawMessage `json:"vulnerabilitiesMaxSeverity"`
-	VulnerablePackages []ModelsSCAVulnerableContainerPackage `json:"vulnerablePackages,omitempty"`
+	VulnerablePackages []ModelsSCAVulnerableContainerPackage `json:"vulnerablePackages,omitzero"`
 	Workflow *string `json:"workflow,omitempty"`
 }
 
@@ -1032,7 +1032,7 @@ type ModelsSCAContainerfileFindingPreview struct {
 	CommitHash string `json:"commitHash"`
 	CreatedAt string `json:"createdAt"`
 	FailedTriage *bool `json:"failedTriage,omitempty"`
-	FileOwners []ModelsFileOwner `json:"fileOwners,omitempty"`
+	FileOwners []ModelsFileOwner `json:"fileOwners,omitzero"`
 	FilePath string `json:"filePath"`
 	ID string `json:"id"`
 	ImageMetadata ModelsImageMetadata `json:"imageMetadata"`
@@ -1055,17 +1055,17 @@ type ModelsSCAContainerfileFindingPreview struct {
 	PrioritySource *ModelsPrioritySource `json:"prioritySource,omitempty"`
 	ProjectID string `json:"projectId"`
 	ProjectName string `json:"projectName"`
-	PullRequestsAutofix []ModelsPullRequestInfo `json:"pullRequestsAutofix,omitempty"`
+	PullRequestsAutofix []ModelsPullRequestInfo `json:"pullRequestsAutofix,omitzero"`
 	Repository string `json:"repository"`
 	RepositoryID string `json:"repositoryId"`
-	SuggestedImages []ModelsImageMetadata `json:"suggestedImages,omitempty"`
+	SuggestedImages []ModelsImageMetadata `json:"suggestedImages,omitzero"`
 	TenantID string `json:"tenantId"`
 	Ticket *ModelsTicketProvider `json:"ticket,omitempty"`
 	TicketState string `json:"ticketState"`
 	TriageEnd *string `json:"triageEnd,omitempty"`
 	TriageStart *string `json:"triageStart,omitempty"`
 	UpdatedAt string `json:"updatedAt"`
-	VulnerabilitiesCVEIds []string `json:"vulnerabilitiesCVEIds,omitempty"`
+	VulnerabilitiesCVEIds []string `json:"vulnerabilitiesCVEIds,omitzero"`
 	VulnerabilitiesMaxSeverity ModelsSeverity `json:"vulnerabilitiesMaxSeverity"`
 	Workflow string `json:"workflow"`
 }
@@ -1090,13 +1090,13 @@ type ModelsSCAContainerfileSuggestion struct {
 	Variant *string `json:"variant,omitempty"`
 	Verification *ModelsHardenedVerification `json:"verification,omitempty"`
 	VerifiedAt *string `json:"verifiedAt,omitempty"`
-	Vulnerabilities []ModelsSCAContainerfileVulnerability `json:"vulnerabilities,omitempty"`
-	VulnerablePackages []ModelsSCAVulnerableContainerPackage `json:"vulnerablePackages,omitempty"`
+	Vulnerabilities []ModelsSCAContainerfileVulnerability `json:"vulnerabilities,omitzero"`
+	VulnerablePackages []ModelsSCAVulnerableContainerPackage `json:"vulnerablePackages,omitzero"`
 }
 
 type ModelsSCAContainerfileVulnerability struct {
 	Artifact ModelsSCAContainerfileArtifact `json:"artifact"`
-	CanonicalAliases []string `json:"canonicalAliases,omitempty"`
+	CanonicalAliases []string `json:"canonicalAliases,omitzero"`
 	Cves ModelsCVE `json:"cves"`
 	Fixed string `json:"fixed"`
 	HasFix bool `json:"hasFix"`
@@ -1128,7 +1128,7 @@ type ModelsSCADependencyFinding struct {
 	ExploitabilityConfidence string `json:"exploitabilityConfidence"`
 	ExploitabilityLabel string `json:"exploitabilityLabel"`
 	FailedTriage *bool `json:"failedTriage,omitempty"`
-	FileOwners []ModelsFileOwner `json:"fileOwners,omitempty"`
+	FileOwners []ModelsFileOwner `json:"fileOwners,omitzero"`
 	FilePath string `json:"filePath"`
 	FirstSeenCommit *string `json:"firstSeenCommit,omitempty"`
 	GraphExists *bool `json:"graphExists,omitempty"`
@@ -1137,9 +1137,9 @@ type ModelsSCADependencyFinding struct {
 	ImpactConfidence string `json:"impactConfidence"`
 	ImpactLabel string `json:"impactLabel"`
 	InstallationID string `json:"installationId"`
-	InstanceAssessments []ModelsSCADependencyInstanceAssessment `json:"instanceAssessments,omitempty"`
+	InstanceAssessments []ModelsSCADependencyInstanceAssessment `json:"instanceAssessments,omitzero"`
 	InstanceScope *ModelsSCADependencyInstanceScope `json:"instanceScope,omitempty"`
-	Instances []ModelsSCADependencyInstance `json:"instances,omitempty"`
+	Instances []ModelsSCADependencyInstance `json:"instances,omitzero"`
 	IsAllowlisted bool `json:"isAllowlisted"`
 	IsArchived bool `json:"isArchived"`
 	IsAutoFixableAgentVerdict *bool `json:"isAutoFixableAgentVerdict,omitempty"`
@@ -1160,7 +1160,7 @@ type ModelsSCADependencyFinding struct {
 	Owner string `json:"owner"`
 	Package string `json:"package"`
 	PackageFilePath string `json:"packageFilePath"`
-	PerVersionCVEStatus map[string]map[string]ModelsVersionCVEStatus `json:"perVersionCVEStatus,omitempty"`
+	PerVersionCVEStatus map[string]map[string]ModelsVersionCVEStatus `json:"perVersionCVEStatus,omitzero"`
 	PriorityLabel json.RawMessage `json:"priorityLabel"`
 	PriorityLabelReason string `json:"priorityLabelReason"`
 	PriorityOverride json.RawMessage `json:"priorityOverride"`
@@ -1169,7 +1169,7 @@ type ModelsSCADependencyFinding struct {
 	ProjectID string `json:"projectId"`
 	ProjectKey *string `json:"projectKey,omitempty"`
 	ProjectName string `json:"projectName"`
-	PullRequestsAutofix []ModelsPullRequestInfo `json:"pullRequestsAutofix,omitempty"`
+	PullRequestsAutofix []ModelsPullRequestInfo `json:"pullRequestsAutofix,omitzero"`
 	ReachableSuggestedVersion *string `json:"reachableSuggestedVersion,omitempty"`
 	Repository string `json:"repository"`
 	RepositoryID string `json:"repositoryId"`
@@ -1180,7 +1180,7 @@ type ModelsSCADependencyFinding struct {
 	SeverityLabel json.RawMessage `json:"severityLabel"`
 	SeverityOverride json.RawMessage `json:"severityOverride"`
 	SeverityScore int `json:"severityScore"`
-	SourceFilePaths []string `json:"sourceFilePaths,omitempty"`
+	SourceFilePaths []string `json:"sourceFilePaths,omitzero"`
 	SuggestedVersion string `json:"suggestedVersion"`
 	TenantID string `json:"tenantId"`
 	Ticket *ModelsTicketProvider `json:"ticket,omitempty"`
@@ -1191,14 +1191,14 @@ type ModelsSCADependencyFinding struct {
 	TriageLLMCostUSD float64 `json:"triageLLMCostUSD"`
 	TriageStart *string `json:"triageStart,omitempty"`
 	TriageStopReason *string `json:"triageStopReason,omitempty"`
-	TriageTraceIds []string `json:"triageTraceIds,omitempty"`
+	TriageTraceIds []string `json:"triageTraceIds,omitzero"`
 	UpdatedAt string `json:"updatedAt"`
 	UserNotes string `json:"userNotes"`
 	Version string `json:"version"`
-	Versions []string `json:"versions,omitempty"`
-	Vulnerabilities []ModelsSCADependencyVulnerability `json:"vulnerabilities,omitempty"`
-	VulnerabilitiesCVEIds []string `json:"vulnerabilitiesCVEIds,omitempty"`
-	VulnerabilitiesCWEIds []string `json:"vulnerabilitiesCWEIds,omitempty"`
+	Versions []string `json:"versions,omitzero"`
+	Vulnerabilities []ModelsSCADependencyVulnerability `json:"vulnerabilities,omitzero"`
+	VulnerabilitiesCVEIds []string `json:"vulnerabilitiesCVEIds,omitzero"`
+	VulnerabilitiesCWEIds []string `json:"vulnerabilitiesCWEIds,omitzero"`
 	VulnerabilitiesMaxPriority json.RawMessage `json:"vulnerabilitiesMaxPriority"`
 	VulnerabilitiesMaxSeverity json.RawMessage `json:"vulnerabilitiesMaxSeverity"`
 	Workflow string `json:"workflow"`
@@ -1216,7 +1216,7 @@ type ModelsSCADependencyFindingPreview struct {
 	CommitHash string `json:"commitHash"`
 	CreatedAt string `json:"createdAt"`
 	FailedTriage *bool `json:"failedTriage,omitempty"`
-	FileOwners []ModelsFileOwner `json:"fileOwners,omitempty"`
+	FileOwners []ModelsFileOwner `json:"fileOwners,omitzero"`
 	FilePath string `json:"filePath"`
 	FirstSeenCommit *string `json:"firstSeenCommit,omitempty"`
 	GraphExists bool `json:"graphExists"`
@@ -1249,7 +1249,7 @@ type ModelsSCADependencyFindingPreview struct {
 	PrioritySource *ModelsPrioritySource `json:"prioritySource,omitempty"`
 	ProjectID string `json:"projectId"`
 	ProjectName string `json:"projectName"`
-	PullRequestsAutofix []ModelsPullRequestInfo `json:"pullRequestsAutofix,omitempty"`
+	PullRequestsAutofix []ModelsPullRequestInfo `json:"pullRequestsAutofix,omitzero"`
 	ReachableSuggestedVersion *string `json:"reachableSuggestedVersion,omitempty"`
 	Repository string `json:"repository"`
 	RepositoryID string `json:"repositoryId"`
@@ -1261,9 +1261,9 @@ type ModelsSCADependencyFindingPreview struct {
 	TriageStart *string `json:"triageStart,omitempty"`
 	UpdatedAt string `json:"updatedAt"`
 	Version string `json:"version"`
-	Versions []string `json:"versions,omitempty"`
-	VulnerabilitiesCVEIds []string `json:"vulnerabilitiesCVEIds,omitempty"`
-	VulnerabilitiesCWEIds []string `json:"vulnerabilitiesCWEIds,omitempty"`
+	Versions []string `json:"versions,omitzero"`
+	VulnerabilitiesCVEIds []string `json:"vulnerabilitiesCVEIds,omitzero"`
+	VulnerabilitiesCWEIds []string `json:"vulnerabilitiesCWEIds,omitzero"`
 	VulnerabilitiesMaxPriority ModelsPriorityLabel `json:"vulnerabilitiesMaxPriority"`
 	VulnerabilitiesMaxSeverity ModelsSeverity `json:"vulnerabilitiesMaxSeverity"`
 }
@@ -1282,8 +1282,8 @@ type ModelsSCADependencyInstance struct {
 type ModelsSCADependencyInstanceAssessment struct {
 	AdvisoryPriority *ModelsPriorityLabel `json:"advisoryPriority,omitempty"`
 	Affected bool `json:"affected"`
-	AffectedAdvisoryIds []string `json:"affectedAdvisoryIds,omitempty"`
-	AffectedCveIds []string `json:"affectedCveIds,omitempty"`
+	AffectedAdvisoryIds []string `json:"affectedAdvisoryIds,omitzero"`
+	AffectedCveIds []string `json:"affectedCveIds,omitzero"`
 	FilePath string `json:"filePath"`
 	FixVersion *string `json:"fixVersion,omitempty"`
 	HasReachableCVEs bool `json:"hasReachableCVEs"`
@@ -1310,17 +1310,17 @@ type ModelsSCADependencyInstanceScope struct {
 
 type ModelsSCADependencyRemediationCoverage struct {
 	Complete bool `json:"complete"`
-	Covered []ModelsSCADependencyInstanceAssessment `json:"covered,omitempty"`
+	Covered []ModelsSCADependencyInstanceAssessment `json:"covered,omitzero"`
 	FixVersion *string `json:"fixVersion,omitempty"`
 	Unaffected int `json:"unaffected"`
-	Uncovered []ModelsSCADependencyRemediationGap `json:"uncovered,omitempty"`
+	Uncovered []ModelsSCADependencyRemediationGap `json:"uncovered,omitzero"`
 }
 
 type ModelsSCADependencyRemediationGap struct {
 	AdvisoryPriority *string `json:"advisoryPriority,omitempty"`
 	Affected bool `json:"affected"`
-	AffectedAdvisoryIds []string `json:"affectedAdvisoryIds,omitempty"`
-	AffectedCveIds []string `json:"affectedCveIds,omitempty"`
+	AffectedAdvisoryIds []string `json:"affectedAdvisoryIds,omitzero"`
+	AffectedCveIds []string `json:"affectedCveIds,omitzero"`
 	FilePath string `json:"filePath"`
 	FixVersion *string `json:"fixVersion,omitempty"`
 	HasReachableCVEs bool `json:"hasReachableCVEs"`
@@ -1346,18 +1346,18 @@ const (
 )
 
 type ModelsSCADependencyVulnerability struct {
-	Cves []ModelsCVE `json:"cves,omitempty"`
-	Cwes []string `json:"cwes,omitempty"`
+	Cves []ModelsCVE `json:"cves,omitzero"`
+	Cwes []string `json:"cwes,omitzero"`
 	Details string `json:"details"`
 	Fixed string `json:"fixed"`
 	HasFix bool `json:"hasFix"`
 	ID string `json:"id"`
 	Introduced string `json:"introduced"`
-	References []string `json:"references,omitempty"`
+	References []string `json:"references,omitzero"`
 	Severity ModelsSeverity `json:"severity"`
 	Title string `json:"title"`
 	Version string `json:"version"`
-	VulnerableImports []ModelsVulnerableImport `json:"vulnerableImports,omitempty"`
+	VulnerableImports []ModelsVulnerableImport `json:"vulnerableImports,omitzero"`
 }
 
 type ModelsSCAEventInterface struct {
@@ -1375,8 +1375,8 @@ type ModelsSCARepositoryPublic struct {
 
 type ModelsSCAVulnerableContainerPackage struct {
 	ArtifactType *string `json:"artifactType,omitempty"`
-	Cves []ModelsDisplayCVE `json:"cves,omitempty"`
-	Locations []string `json:"locations,omitempty"`
+	Cves []ModelsDisplayCVE `json:"cves,omitzero"`
+	Locations []string `json:"locations,omitzero"`
 	Name string `json:"name"`
 	Namespace string `json:"namespace"`
 	Purl string `json:"purl"`
@@ -1405,7 +1405,7 @@ type ModelsTriagedContainerFinding struct {
 	DeploymentExposure *string `json:"deploymentExposure,omitempty"`
 	Finding *ModelsSCAContainerfileFinding `json:"finding,omitempty"`
 	FixStoryPointEstimate *int `json:"fixStoryPointEstimate,omitempty"`
-	InvestigationSteps []ModelsInvestigationStep `json:"investigationSteps,omitempty"`
+	InvestigationSteps []ModelsInvestigationStep `json:"investigationSteps,omitzero"`
 	OrgContextVersion string `json:"orgContextVersion"`
 	RepoContextVersion string `json:"repoContextVersion"`
 	Triage *ModelsTriage `json:"triage,omitempty"`
@@ -1415,13 +1415,13 @@ type ModelsTriagedContainerFinding struct {
 
 type ModelsTriagedDependencyFinding struct {
 	AgentVersion string `json:"agentVersion"`
-	AssessmentFactors []ModelsAssessmentFactor `json:"assessmentFactors,omitempty"`
+	AssessmentFactors []ModelsAssessmentFactor `json:"assessmentFactors,omitzero"`
 	CodeContext *ModelsCodeContext `json:"codeContext,omitempty"`
 	DeploymentExposure *string `json:"deploymentExposure,omitempty"`
-	ExploitEvidence []ModelsExploitEvidenceAttachment `json:"exploitEvidence,omitempty"`
+	ExploitEvidence []ModelsExploitEvidenceAttachment `json:"exploitEvidence,omitzero"`
 	Finding *ModelsSCADependencyFinding `json:"finding,omitempty"`
 	FixStoryPointEstimate *int `json:"fixStoryPointEstimate,omitempty"`
-	InvestigationSteps []ModelsInvestigationStep `json:"investigationSteps,omitempty"`
+	InvestigationSteps []ModelsInvestigationStep `json:"investigationSteps,omitzero"`
 	OrgContextVersion string `json:"orgContextVersion"`
 	RepoContextVersion string `json:"repoContextVersion"`
 	Triage *ModelsTriage `json:"triage,omitempty"`
@@ -1436,5 +1436,5 @@ type ModelsVersionCVEStatus struct {
 
 type ModelsVulnerableImport struct {
 	Path *string `json:"path,omitempty"`
-	Symbols []string `json:"symbols,omitempty"`
+	Symbols []string `json:"symbols,omitzero"`
 }
