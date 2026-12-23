@@ -29,7 +29,7 @@ call="${0##*/} $*"
 if dead="$(cat dead 2>/dev/null)"; then printf '%s\n' "$dead" >&2; exit 1; fi
 printf '%s\n' "$call" >>calls.log
 IFS= read -r -d '' input
-if [[ -n "$input" ]]; then printf '%s\n---\n' "$input" >>stdin.all; fi
+if [[ -n "$input" ]]; then printf '%s\n---\n' "$input" >>"stdin.all.$$"; fi
 event() {
   printf '%s\n' "$*" >>events
   events=0

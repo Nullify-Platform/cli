@@ -187,7 +187,7 @@ func requireChartNames(t *testing.T, dir string) {
 	if err != nil {
 		return
 	}
-	applied, _ := os.ReadFile(filepath.Join(dir, "stdin.all"))
+	applied := allInput(t, dir)
 	var answers strings.Builder
 	files, err := filepath.Glob(filepath.Join(dir, "*.[0-9]*"))
 	if err != nil {

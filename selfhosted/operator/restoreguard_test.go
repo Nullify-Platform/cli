@@ -430,7 +430,7 @@ func TestNewKeysRefuseTheDatabasesOfAnotherInstallation(t *testing.T) {
 			err := root.Execute()
 
 			require.ErrorIs(t, err, tt.wantErr)
-			input, _ := os.ReadFile(filepath.Join(filepath.Dir(calls), "stdin.all"))
+			input := allInput(t, filepath.Dir(calls))
 			written := string(input) + strings.Join(loggedCalls(t, calls), "\n")
 			require.Equal(t, tt.writes, regexp.MustCompile("integrations-encryption-key|patch secret nullify-generated").MatchString(written))
 		})
@@ -471,7 +471,7 @@ func TestDoctorFixChecksTheDatabasesBeforeNewKeys(t *testing.T) {
 			_, err = s.doctorFixes(t.Context(), k, values, r, true)
 
 			require.ErrorIs(t, err, tt.wantErr)
-			input, _ := os.ReadFile(filepath.Join(filepath.Dir(calls), "stdin.all"))
+			input := allInput(t, filepath.Dir(calls))
 			require.Equal(t, tt.writes, strings.Contains(string(input), "integrations-encryption-key"))
 		})
 	}
