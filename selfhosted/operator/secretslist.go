@@ -80,7 +80,7 @@ func listSecrets(ctx context.Context, k *kube) ([]SecretUse, error) {
 	users := map[string]map[string]*secretUsers{k.namespace: {}}
 	var wrappingSecrets []string
 	for _, revision := range revisions {
-		values, _, err := releaseValues(ctx, k, "--revision", strconv.Itoa(revision))
+		values, _, err := revisionValues(ctx, k, "--revision", strconv.Itoa(revision))
 		if err != nil {
 			return nil, err
 		}
