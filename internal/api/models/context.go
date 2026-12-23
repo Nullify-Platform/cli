@@ -2781,6 +2781,44 @@ type EndpointsGetRepositoriesOutput struct {
 	Version *string `json:"version,omitempty"`
 }
 
+type EndpointsGetRepositoryImageSBOMExportOutput struct {
+	Coverage string `json:"coverage"`
+	Digest string `json:"digest"`
+	Filename string `json:"filename"`
+	Format string `json:"format"`
+	ImageID string `json:"imageId"`
+	RepositoryID string `json:"repositoryId"`
+	Sbom *json.RawMessage `json:"sbom,omitempty"`
+	URL *string `json:"url,omitempty"`
+	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsGetRepositoryImageSBOMOutput struct {
+	Digest string `json:"digest"`
+	Distribution *string `json:"distribution,omitempty"`
+	GeneratedAt *string `json:"generatedAt,omitempty"`
+	ImageID string `json:"imageId"`
+	PackageCount *int `json:"packageCount,omitempty"`
+	Packages []EndpointsImageSBOMPackage `json:"packages,omitzero"`
+	Page int `json:"page"`
+	PageSize int `json:"pageSize"`
+	Platform *string `json:"platform,omitempty"`
+	Reason *string `json:"reason,omitempty"`
+	References []EndpointsImageSBOMReference `json:"references,omitzero"`
+	RepositoryID string `json:"repositoryId"`
+	Status string `json:"status"`
+	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsGetRepositoryImageSBOMsOutput struct {
+	Images []EndpointsImageSBOMRecord `json:"images,omitzero"`
+	Page int `json:"page"`
+	PageSize int `json:"pageSize"`
+	RepositoryID string `json:"repositoryId"`
+	Total int `json:"total"`
+	Version *string `json:"version,omitempty"`
+}
+
 type EndpointsGetRepositoryOutput struct {
 	CloudInputState *EndpointsRepositoryCloudInputStateProof `json:"cloudInputState,omitempty"`
 	Repository RepocontextRepoContext `json:"repository"`
@@ -2984,6 +3022,35 @@ type EndpointsIdentityAssetView struct {
 	State *string `json:"state,omitempty"`
 	SubType ModelsIdentitySubType `json:"subType"`
 	Tags map[string]string `json:"tags,omitzero"`
+}
+
+type EndpointsImageSBOMPackage struct {
+	Name string `json:"name"`
+	Purl *string `json:"purl,omitempty"`
+	Type *string `json:"type,omitempty"`
+	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsImageSBOMRecord struct {
+	Digest *string `json:"digest,omitempty"`
+	FilePath string `json:"filePath"`
+	GeneratedAt *string `json:"generatedAt,omitempty"`
+	ImageID *string `json:"imageId,omitempty"`
+	ImageReference string `json:"imageReference"`
+	Instruction string `json:"instruction"`
+	LastSeenAt *string `json:"lastSeenAt,omitempty"`
+	Line *int `json:"line,omitempty"`
+	PackageCount *int `json:"packageCount,omitempty"`
+	Platform *string `json:"platform,omitempty"`
+	Reason *string `json:"reason,omitempty"`
+	Status string `json:"status"`
+}
+
+type EndpointsImageSBOMReference struct {
+	FilePath string `json:"filePath"`
+	ImageReference string `json:"imageReference"`
+	Instruction string `json:"instruction"`
+	Line *int `json:"line,omitempty"`
 }
 
 type EndpointsInfrastructureAccountInfo struct {
@@ -5380,6 +5447,7 @@ type ModelsCDXLicenseEntry struct {
 
 type ModelsCDXLicenseInfo struct {
 	ID *string `json:"id,omitempty"`
+	Name *string `json:"name,omitempty"`
 	URL *string `json:"url,omitempty"`
 }
 

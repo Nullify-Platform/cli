@@ -195,6 +195,10 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
+				if v, _ := cmd.Flags().GetString("is-activated"); v != "" {
+					b := v == "true"
+					in.IsActivated = &b
+				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
 						return fmt.Errorf("limit"+": %w", err)
@@ -233,6 +237,7 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /admin/access/users")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("is-activated", "", "Return only users with (true) or without (false) activated platform access; omit for every user. Activation changes the filtered set, so read every page before you activate users")
 		cmd.Flags().String("limit", "", "Max users to return (default 100, max 500)")
 		cmd.Flags().String("offset", "", "Row offset into the filtered set; overrides startKey when set")
 		cmd.Flags().String("search", "", "Case-insensitive filter across name, username and email")
@@ -12932,7 +12937,7 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "update-mapping <userId>",
 			Short: "Edit User Mapping",
-			Long: "Request body (JSON) fields: actor (string), azure (object), bitbucket (object), clearSlack (boolean), clearTeams (boolean), github (object), gitlab (object), jira (object), linear (object), slack (object), teams (object).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Long: "Request body (JSON) fields: actor (string), azure (object), bitbucket (object), clearSlack (boolean), clearTeams (boolean), confirmChat (boolean), github (object), gitlab (object), jira (object), linear (object), slack (object), teams (object).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
 			Args:  cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())

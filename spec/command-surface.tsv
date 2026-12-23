@@ -185,7 +185,7 @@ nullify api admin get-users	<providerID>	GET /admin/users/{providerID}	github-in
 nullify api admin get-users-2	<providerID> <userID>	GET /admin/users/{providerID}/{userID}	github-installation-id	active
 nullify api admin list-access		GET /admin/identity/google-workspace/access	github-installation-id	active
 nullify api admin list-access-preferences		GET /admin/access/preferences	github-installation-id	active
-nullify api admin list-access-users		GET /admin/access/users	github-installation-id,limit,offset,search,start-key	active
+nullify api admin list-access-users		GET /admin/access/users	github-installation-id,is-activated,limit,offset,search,start-key	active
 nullify api admin list-acknowledgment		GET /admin/privacy/acknowledgment	github-installation-id,policy-version	active
 nullify api admin list-activity		GET /admin/ticketing/activity	actor,event-type,from-time,github-installation-id,limit,offset,to-time	active
 nullify api admin list-admins		GET /admin/access/admins	github-installation-id	active
@@ -471,6 +471,9 @@ nullify api context get-repositories-projects-2	<repositoryId> <projectId>	GET /
 nullify api context get-repositories-projects-execution-recipe	<repositoryId> <projectId>	GET /context/repositories/{repositoryId}/projects/{projectId}/execution-recipe	allow-edits,capabilities,commit-sha,docker,github-installation-id,input-hash,recipe-capabilities	active
 nullify api context get-repositories-projects-execution-recipe-versions	<repositoryId> <projectId>	GET /context/repositories/{repositoryId}/projects/{projectId}/execution-recipe/versions	github-installation-id,limit,offset	active
 nullify api context get-repositories-projects-schema	<repositoryId> <projectId>	GET /context/repositories/{repositoryId}/projects/{projectId}/schema	api-name,github-installation-id,origin	active
+nullify api context get-sboms-repository-image	<repositoryId> <imageId>	GET /context/sboms/repository/{repositoryId}/images/{imageId}	github-installation-id,page,page-size	active
+nullify api context get-sboms-repository-images	<repositoryId>	GET /context/sboms/repository/{repositoryId}/images	github-installation-id,page,page-size	active
+nullify api context get-sboms-repository-images-export	<repositoryId> <imageId>	GET /context/sboms/repository/{repositoryId}/images/{imageId}/export	format,github-installation-id,prefer-url	active
 nullify api context get-sboms-repository-latest	<repositoryId>	GET /context/sboms/repository/{repositoryId}/latest	github-installation-id,prefer-url	active
 nullify api context get-scans	<scanId>	GET /context/repo-scope/scans/{scanId}	execution-arn,github-installation-id	active
 nullify api context get-schema	<webServiceId>	GET /context/web-services/{webServiceId}/schema	github-installation-id	active
@@ -624,6 +627,7 @@ nullify api dast create-move-by-id	<applicationId>	POST /dast/pentest/applicatio
 nullify api dast create-pentest-findings-allowlist		POST /dast/pentest/findings/allowlist	data,data-file,github-installation-id	active
 nullify api dast create-pentest-findings-unallowlist		POST /dast/pentest/findings/unallowlist	data,data-file,github-installation-id	active
 nullify api dast create-pentest-scans-archive-by-id	<scanId>	POST /dast/pentest/scans/{scanId}/archive	github-installation-id	active
+nullify api dast create-pentest-scans-changes-restore-requests	<scanId>	POST /dast/pentest/scans/{scanId}/changes/restore-requests	data,data-file,github-installation-id	active
 nullify api dast create-pentest-scans-stop-by-id	<scanId>	POST /dast/pentest/scans/{scanId}/stop	github-installation-id	active
 nullify api dast create-policies		POST /dast/exploit-validation/policies	data,data-file,github-installation-id	active
 nullify api dast create-preflight-by-id	<applicationId>	POST /dast/pentest/applications/{applicationId}/preflight	data,data-file,github-installation-id	active
@@ -692,6 +696,7 @@ nullify api dast get-pentest-preflights-events	<preflightId>	GET /dast/pentest/p
 nullify api dast get-pentest-scans	<scanId>	GET /dast/pentest/scans/{scanId}	github-installation-id	active
 nullify api dast get-pentest-scans-activity	<scanId>	GET /dast/pentest/scans/{scanId}/activity	github-installation-id,limit,since-id	active
 nullify api dast get-pentest-scans-auth-matrix-evidence	<scanId>	GET /dast/pentest/scans/{scanId}/auth-matrix/evidence	attempt-id,cursor,evidence-ref,github-installation-id,identity-id,method,path,since,stage,until	active
+nullify api dast get-pentest-scans-changes	<scanId>	GET /dast/pentest/scans/{scanId}/changes	github-installation-id	active
 nullify api dast get-pentest-scans-findings	<scanId>	GET /dast/pentest/scans/{scanId}/findings	github-installation-id	active
 nullify api dast get-pentest-scans-logs	<scanId>	GET /dast/pentest/scans/{scanId}/logs	github-installation-id	active
 nullify api dast get-pentest-scans-report-external-pdf	<scanId>	GET /dast/pentest/scans/{scanId}/report/external/pdf	github-installation-id	active
@@ -829,6 +834,8 @@ nullify api manager list-action-items		GET /manager/action-items	answer-type,fin
 nullify api manager list-campaigns		GET /manager/campaigns	github-installation-id,page,page-size	active
 nullify api manager list-config		GET /manager/config	github-installation-id	active
 nullify api manager list-default		GET /manager/campaigns/default	github-installation-id	active
+nullify api manager list-engagement-developers		GET /manager/engagement/developers	cursor,github-installation-id,limit,order,repository-id,since,sort,team-id,until	active
+nullify api manager list-engagement-repositories		GET /manager/engagement/repositories	cursor,github-installation-id,limit,order,repository-id,since,sort,team-id,until	active
 nullify api manager list-escalation-recipients		GET /manager/escalation-recipients	github-installation-id	active
 nullify api manager list-escalations-config		GET /manager/escalations/config	github-installation-id	active
 nullify api manager list-events		GET /manager/events	github-installation-id,page,page-size	active
@@ -839,6 +846,7 @@ nullify api manager list-identity-classifications		GET /manager/identity-classif
 nullify api manager list-latest		GET /manager/state/latest	github-installation-id	active
 nullify api manager list-metrics		GET /manager/metrics	as-of,github-installation-id	active
 nullify api manager list-notifications-deliveries		GET /manager/notifications/deliveries	campaign-id,github-installation-id,limit,status,threat-investigation-id	active
+nullify api manager list-package-firewall		GET /manager/package-firewall	github-installation-id	active
 nullify api manager list-plans		GET /manager/plans	campaign-id,github-installation-id,page,page-size	active
 nullify api manager list-previews		GET /manager/campaigns/previews	github-installation-id,limit,mapped-findings-only,offset,page,page-size	active
 nullify api manager list-program		GET /manager/program	github-installation-id	active
@@ -1249,6 +1257,7 @@ nullify pentest create-move-by-id	<applicationId>	POST /dast/pentest/application
 nullify pentest create-pentest-findings-allowlist		POST /dast/pentest/findings/allowlist	data,data-file,github-installation-id	active
 nullify pentest create-pentest-findings-unallowlist		POST /dast/pentest/findings/unallowlist	data,data-file,github-installation-id	active
 nullify pentest create-pentest-scans-archive-by-id	<scanId>	POST /dast/pentest/scans/{scanId}/archive	github-installation-id	active
+nullify pentest create-pentest-scans-changes-restore-requests	<scanId>	POST /dast/pentest/scans/{scanId}/changes/restore-requests	data,data-file,github-installation-id	active
 nullify pentest create-pentest-scans-stop-by-id	<scanId>	POST /dast/pentest/scans/{scanId}/stop	github-installation-id	active
 nullify pentest create-preflight-by-id	<applicationId>	POST /dast/pentest/applications/{applicationId}/preflight	data,data-file,github-installation-id	active
 nullify pentest create-readiness		POST /dast/applications/readiness	data,data-file,github-installation-id	active
@@ -1289,6 +1298,7 @@ nullify pentest get-pentest-preflights-events	<preflightId>	GET /dast/pentest/pr
 nullify pentest get-pentest-scans	<scanId>	GET /dast/pentest/scans/{scanId}	github-installation-id	active
 nullify pentest get-pentest-scans-activity	<scanId>	GET /dast/pentest/scans/{scanId}/activity	github-installation-id,limit,since-id	active
 nullify pentest get-pentest-scans-auth-matrix-evidence	<scanId>	GET /dast/pentest/scans/{scanId}/auth-matrix/evidence	attempt-id,cursor,evidence-ref,github-installation-id,identity-id,method,path,since,stage,until	active
+nullify pentest get-pentest-scans-changes	<scanId>	GET /dast/pentest/scans/{scanId}/changes	github-installation-id	active
 nullify pentest get-pentest-scans-findings	<scanId>	GET /dast/pentest/scans/{scanId}/findings	github-installation-id	active
 nullify pentest get-pentest-scans-report-external-pdf	<scanId>	GET /dast/pentest/scans/{scanId}/report/external/pdf	github-installation-id	active
 nullify pentest get-pentest-scans-report-pdf	<scanId>	GET /dast/pentest/scans/{scanId}/report/pdf	github-installation-id	active

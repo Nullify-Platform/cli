@@ -532,6 +532,25 @@ type EndpointsGetDefaultCampaignsOutput struct {
 	Version string `json:"version"`
 }
 
+type EndpointsGetEngagementDevelopersOutput struct {
+	IgnoredAfterDays int `json:"ignoredAfterDays"`
+	NextCursor *string `json:"nextCursor,omitempty"`
+	People []ModelsDeveloperMetrics `json:"people,omitzero"`
+	Teams []ModelsTeamEngagementMetrics `json:"teams,omitzero"`
+	Total int `json:"total"`
+	WindowEnd string `json:"windowEnd"`
+	WindowStart string `json:"windowStart"`
+}
+
+type EndpointsGetEngagementRepositoriesOutput struct {
+	IgnoredAfterDays int `json:"ignoredAfterDays"`
+	NextCursor *string `json:"nextCursor,omitempty"`
+	Repositories []ModelsRepositoryMetrics `json:"repositories,omitzero"`
+	Total int `json:"total"`
+	WindowEnd string `json:"windowEnd"`
+	WindowStart string `json:"windowStart"`
+}
+
 type EndpointsGetEngagementUsersOutput struct {
 	NextCursor *string `json:"nextCursor,omitempty"`
 	Users []ModelsDeveloperEngagement `json:"users,omitzero"`
@@ -663,6 +682,10 @@ type EndpointsGetNotificationDeliveriesOutput struct {
 	Deliveries []ServiceNotificationDeliveryItem `json:"deliveries,omitzero"`
 	Total *int `json:"total,omitempty"`
 	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsGetPackageFirewallAvailabilityOutput struct {
+	Available bool `json:"available"`
 }
 
 type EndpointsGetPlansOutput struct {
@@ -1687,6 +1710,32 @@ type ModelsDeveloperEngagement struct {
 	Username string `json:"username"`
 }
 
+type ModelsDeveloperMetrics struct {
+	ActedOn int `json:"actedOn"`
+	ActionItemsResolved int `json:"actionItemsResolved"`
+	Awaiting int `json:"awaiting"`
+	Declined int `json:"declined"`
+	DisplayName string `json:"displayName"`
+	DmsReceived int `json:"dmsReceived"`
+	Email *string `json:"email,omitempty"`
+	FixesMergedAfterAsk int `json:"fixesMergedAfterAsk"`
+	IgnoreRate *float64 `json:"ignoreRate,omitempty"`
+	Ignored int `json:"ignored"`
+	LastInteractionAt *string `json:"lastInteractionAt,omitempty"`
+	Matched bool `json:"matched"`
+	MedianHoursToMerge *float64 `json:"medianHoursToMerge,omitempty"`
+	MedianHoursToResponse *float64 `json:"medianHoursToResponse,omitempty"`
+	NudgesReceived int `json:"nudgesReceived"`
+	PersonID string `json:"personId"`
+	Replied int `json:"replied"`
+	TeamIds []string `json:"teamIds,omitzero"`
+	TicketsAssigned int `json:"ticketsAssigned"`
+	TicketsClosed int `json:"ticketsClosed"`
+	TicketsOpen int `json:"ticketsOpen"`
+	TimedFixes int `json:"timedFixes"`
+	UserID *string `json:"userId,omitempty"`
+}
+
 type ModelsEscalationMode string
 
 const (
@@ -2156,6 +2205,22 @@ type ModelsProposalView struct {
 	Proposal *ModelsProposal `json:"proposal,omitempty"`
 }
 
+type ModelsRepositoryMetrics struct {
+	Asks int `json:"asks"`
+	FindingsAsked int `json:"findingsAsked"`
+	FixPrsMerged int `json:"fixPrsMerged"`
+	FixPrsOpened int `json:"fixPrsOpened"`
+	IgnoredAsks int `json:"ignoredAsks"`
+	LastMergeAt *string `json:"lastMergeAt,omitempty"`
+	MedianHoursFirstAskToMerge *float64 `json:"medianHoursFirstAskToMerge,omitempty"`
+	Name string `json:"name"`
+	NoFixes bool `json:"noFixes"`
+	OpenActionItems int `json:"openActionItems"`
+	RepositoryID string `json:"repositoryId"`
+	TicketsClosed int `json:"ticketsClosed"`
+	TicketsOpened int `json:"ticketsOpened"`
+}
+
 type ModelsSecurityProgram struct {
 	AcceptedStrategyID *string `json:"acceptedStrategyId,omitempty"`
 	ActorKind *ModelsActorKind `json:"actorKind,omitempty"`
@@ -2221,6 +2286,21 @@ type ModelsStrategy struct {
 type ModelsStrategyQuarterGoal struct {
 	Goals *string `json:"goals,omitempty"`
 	Label *string `json:"label,omitempty"`
+}
+
+type ModelsTeamEngagementMetrics struct {
+	ActedOn int `json:"actedOn"`
+	Asks int `json:"asks"`
+	Awaiting int `json:"awaiting"`
+	ChannelPosts int `json:"channelPosts"`
+	Declined int `json:"declined"`
+	FixesMergedAfterAsk int `json:"fixesMergedAfterAsk"`
+	IgnoreRate *float64 `json:"ignoreRate,omitempty"`
+	Ignored int `json:"ignored"`
+	MedianHoursToResponse *float64 `json:"medianHoursToResponse,omitempty"`
+	Name string `json:"name"`
+	Replied int `json:"replied"`
+	TeamID string `json:"teamId"`
 }
 
 type ModelsTeamsCommentProvider struct {

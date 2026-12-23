@@ -69,6 +69,33 @@ type EndpointsCreateDASTApplicationFromContextOutput struct {
 	Targets []ModelsDASTTarget `json:"targets,omitzero"`
 }
 
+type EndpointsCreateRestoreRequestInput struct {
+	IdempotencyKey string `json:"idempotencyKey"`
+	Reason *string `json:"reason,omitempty"`
+	WriteIds []string `json:"writeIds,omitzero"`
+}
+
+type EndpointsCreateRestoreRequestOutput struct {
+	CreatedAt string `json:"createdAt"`
+	ID string `json:"id"`
+	Items []EndpointsRestoreRequestItem `json:"items,omitzero"`
+	Reason *string `json:"reason,omitempty"`
+	RequestedBy string `json:"requestedBy"`
+	ScanID string `json:"scanId"`
+}
+
+type EndpointsCustomerRunChange struct {
+	Account *string `json:"account,omitempty"`
+	Action string `json:"action"`
+	Host *string `json:"host,omitempty"`
+	ID *string `json:"id,omitempty"`
+	Outcome string `json:"outcome"`
+	Reason *string `json:"reason,omitempty"`
+	RestoreStatus string `json:"restoreStatus"`
+	SignIns *int `json:"signIns,omitempty"`
+	Time *string `json:"time,omitempty"`
+}
+
 type EndpointsDASTApplicationReadiness struct {
 	ApplicationID string `json:"applicationId"`
 	Blockers []EndpointsDASTReadinessIssue `json:"blockers,omitzero"`
@@ -707,6 +734,12 @@ type EndpointsLastScanStatus struct {
 	Status string `json:"status"`
 }
 
+type EndpointsListCustomerRunChangesOutput struct {
+	CanRequestRestore *bool `json:"canRequestRestore,omitempty"`
+	Changes []EndpointsCustomerRunChange `json:"changes,omitzero"`
+	OlderWrites *int `json:"olderWrites,omitempty"`
+}
+
 type EndpointsListExploitValidationAttemptsOutput struct {
 	Attempts []EndpointsExploitValidationAttempt `json:"attempts,omitzero"`
 	NextToken string `json:"nextToken"`
@@ -1078,6 +1111,7 @@ type EndpointsPostDASTWebServiceInput struct {
 	ProjectID *string `json:"projectId,omitempty"`
 	RepoPath *string `json:"repoPath,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
+	ScopeAllowedOperations []ModelsPentestAllowedOperation `json:"scopeAllowedOperations,omitzero"`
 	Targets []ModelsDASTWebServiceTarget `json:"targets,omitzero"`
 }
 
@@ -1231,6 +1265,7 @@ type EndpointsPutDASTWebServiceInput struct {
 	ProjectID *string `json:"projectId,omitempty"`
 	RepoPath *string `json:"repoPath,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
+	ScopeAllowedOperations []ModelsPentestAllowedOperation `json:"scopeAllowedOperations,omitzero"`
 	Targets []ModelsDASTWebServiceTarget `json:"targets,omitzero"`
 }
 
@@ -1278,6 +1313,17 @@ type EndpointsPutPentestScheduleOutput struct {
 
 type EndpointsPutTargetClassificationInput struct {
 	Classification ModelsDASTTargetClassification `json:"classification"`
+}
+
+type EndpointsRestoreRequestItem struct {
+	CreatedAt string `json:"createdAt"`
+	Disposition string `json:"disposition"`
+	ID string `json:"id"`
+	Outcome *string `json:"outcome,omitempty"`
+	RequestID string `json:"requestId"`
+	SettledAt *string `json:"settledAt,omitempty"`
+	TargetOrigin string `json:"targetOrigin"`
+	WriteID string `json:"writeId"`
 }
 
 type EndpointsStartExploitValidationOutput struct {
@@ -2728,6 +2774,7 @@ type ModelsDASTWebService struct {
 	ProjectID *string `json:"projectId,omitempty"`
 	RepoPath *string `json:"repoPath,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
+	ScopeAllowedOperations []ModelsPentestAllowedOperation `json:"scopeAllowedOperations,omitzero"`
 	Targets []ModelsDASTWebServiceTarget `json:"targets,omitzero"`
 	UpdatedAt string `json:"updatedAt"`
 }
@@ -3275,6 +3322,12 @@ type ModelsPentestAbortReason struct {
 	Timestamp string `json:"timestamp"`
 }
 
+type ModelsPentestAllowedOperation struct {
+	Method *string `json:"method,omitempty"`
+	Path *string `json:"path,omitempty"`
+	Purpose *string `json:"purpose,omitempty"`
+}
+
 type ModelsPentestAssessmentPhase struct {
 	Degraded *bool `json:"degraded,omitempty"`
 	DurationSeconds *float64 `json:"durationSeconds,omitempty"`
@@ -3806,7 +3859,9 @@ type ModelsPentestOutageRequest struct {
 	Answer string `json:"answer"`
 	Method string `json:"method"`
 	Path string `json:"path"`
+	RouteQuarantined *bool `json:"routeQuarantined,omitempty"`
 	SentAt string `json:"sentAt"`
+	SignIn *bool `json:"signIn,omitempty"`
 	Stage *string `json:"stage,omitempty"`
 	Suspect *bool `json:"suspect,omitempty"`
 }
@@ -3957,6 +4012,17 @@ type ModelsPentestPreflightTokenEstimate struct {
 	Output *int64 `json:"output,omitempty"`
 }
 
+type ModelsPentestQuarantinedRoute struct {
+	At string `json:"at"`
+	Cause string `json:"cause"`
+	Host string `json:"host"`
+	Method string `json:"method"`
+	Operation *string `json:"operation,omitempty"`
+	RootFields *string `json:"rootFields,omitempty"`
+	Route string `json:"route"`
+	RouteKey *string `json:"routeKey,omitempty"`
+}
+
 type ModelsPentestRateLimit struct {
 	BurstSize *int `json:"burstSize,omitempty"`
 	RequestsPerSecond int `json:"requestsPerSecond"`
@@ -3996,6 +4062,7 @@ type ModelsPentestReport struct {
 type ModelsPentestRequestMetrics struct {
 	Error int `json:"error"`
 	Fail map[string]int `json:"fail,omitzero"`
+	QuarantinedRoutes []ModelsPentestQuarantinedRoute `json:"quarantinedRoutes,omitzero"`
 	RefusedByReason map[string]int `json:"refusedByReason,omitzero"`
 	RefusedHosts []string `json:"refusedHosts,omitzero"`
 	ScopeRefused *int `json:"scopeRefused,omitempty"`
@@ -4164,6 +4231,7 @@ const (
 )
 
 type ModelsPentestScopeMember struct {
+	AllowedOperations []ModelsPentestAllowedOperation `json:"allowedOperations,omitzero"`
 	ApiType *ModelsAPIType `json:"apiType,omitempty"`
 	Authority *string `json:"authority,omitempty"`
 	CredentialIds []string `json:"credentialIds,omitzero"`
@@ -4192,6 +4260,7 @@ const (
 )
 
 type ModelsPentestScopePolicy struct {
+	AllowedOperations []ModelsPentestAllowedOperation `json:"allowedOperations,omitzero"`
 	Authority *string `json:"authority,omitempty"`
 	BasePath *string `json:"basePath,omitempty"`
 	ExcludePatterns []string `json:"excludePatterns,omitzero"`
@@ -4283,9 +4352,12 @@ type ModelsPentestTargetOutage struct {
 	Host string `json:"host"`
 	RecoveredAt *string `json:"recoveredAt,omitempty"`
 	ResendsRefused *int `json:"resendsRefused,omitempty"`
+	ResumedAfterStop *bool `json:"resumedAfterStop,omitempty"`
+	RouteResendsRefused *int `json:"routeResendsRefused,omitempty"`
 	Signals []string `json:"signals,omitzero"`
 	StartedAt string `json:"startedAt"`
 	StoppedTesting *bool `json:"stoppedTesting,omitempty"`
+	WatchedForResume *bool `json:"watchedForResume,omitempty"`
 }
 
 type ModelsPentestToolsResult struct {

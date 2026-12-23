@@ -180,6 +180,7 @@ func (c *Client) UpdateAdminAccessPreferences(ctx context.Context, in UpdateAdmi
 // ListAdminAccessUsersInput is the input for ListAdminAccessUsers — List User Roles.
 type ListAdminAccessUsersInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	IsActivated *bool `url:"isActivated,omitempty" json:"-"`
 	Limit *int32 `url:"limit,omitempty" json:"-"`
 	Offset *int32 `url:"offset,omitempty" json:"-"`
 	Search *string `url:"search,omitempty" json:"-"`
@@ -207,6 +208,9 @@ func (c *Client) ListAdminAccessUsers(ctx context.Context, in ListAdminAccessUse
 	}
 	if in.Search != nil {
 		query.Set("search", string(*in.Search))
+	}
+	if in.IsActivated != nil {
+		query.Set("isActivated", strconv.FormatBool(*in.IsActivated))
 	}
 	if in.GithubInstallationID != nil {
 		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
@@ -13998,6 +14002,7 @@ type UpdateAdminUserMappingUserIdInput struct {
 	Bitbucket *models.ModelsBitbucketUserProvider `json:"bitbucket,omitempty"`
 	ClearSlack *bool `json:"clearSlack,omitempty"`
 	ClearTeams *bool `json:"clearTeams,omitempty"`
+	ConfirmChat *bool `json:"confirmChat,omitempty"`
 	Github *models.ModelsGitHubUserProvider `json:"github,omitempty"`
 	Gitlab *models.ModelsGitLabUserProvider `json:"gitlab,omitempty"`
 	Jira *models.ModelsJiraUserProvider `json:"jira,omitempty"`
@@ -14033,6 +14038,7 @@ func (c *Client) UpdateAdminUserMappingUserId(ctx context.Context, in UpdateAdmi
 		Bitbucket *models.ModelsBitbucketUserProvider `json:"bitbucket,omitempty"`
 		ClearSlack *bool `json:"clearSlack,omitempty"`
 		ClearTeams *bool `json:"clearTeams,omitempty"`
+		ConfirmChat *bool `json:"confirmChat,omitempty"`
 		Github *models.ModelsGitHubUserProvider `json:"github,omitempty"`
 		Gitlab *models.ModelsGitLabUserProvider `json:"gitlab,omitempty"`
 		Jira *models.ModelsJiraUserProvider `json:"jira,omitempty"`
@@ -14045,6 +14051,7 @@ func (c *Client) UpdateAdminUserMappingUserId(ctx context.Context, in UpdateAdmi
 		Bitbucket: in.Bitbucket,
 		ClearSlack: in.ClearSlack,
 		ClearTeams: in.ClearTeams,
+		ConfirmChat: in.ConfirmChat,
 		Github: in.Github,
 		Gitlab: in.Gitlab,
 		Jira: in.Jira,

@@ -9799,6 +9799,148 @@ func (c *Client) ListContextSbomsRepositoryRepositoryIdExport(ctx context.Contex
 	return &out, nil
 }
 
+// ListContextSbomsRepositoryRepositoryIdImagesInput is the input for ListContextSbomsRepositoryRepositoryIdImages — List Container Image SBOMs.
+type ListContextSbomsRepositoryRepositoryIdImagesInput struct {
+	RepositoryID string `path:"repositoryId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Page *int `url:"page,omitempty" json:"-"`
+	PageSize *int `url:"pageSize,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListContextSbomsRepositoryRepositoryIdImages - List Container Image SBOMs
+// GET /context/sboms/repository/{repositoryId}/images
+func (c *Client) ListContextSbomsRepositoryRepositoryIdImages(ctx context.Context, in ListContextSbomsRepositoryRepositoryIdImagesInput) (*models.EndpointsGetRepositoryImageSBOMsOutput, error) {
+	path := "/context/sboms/repository/{repositoryId}/images"
+	path = strings.Replace(path, "{repositoryId}", url.PathEscape(in.RepositoryID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	if in.Page != nil {
+		query.Set("page", strconv.Itoa(int(*in.Page)))
+	}
+	if in.PageSize != nil {
+		query.Set("pageSize", strconv.Itoa(int(*in.PageSize)))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetRepositoryImageSBOMsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// GetContextSbomsRepositoryRepositoryIdImagesImageIdInput is the input for GetContextSbomsRepositoryRepositoryIdImagesImageId — Get Container Image SBOM.
+type GetContextSbomsRepositoryRepositoryIdImagesImageIdInput struct {
+	RepositoryID string `path:"repositoryId" json:"-"`
+	ImageID string `path:"imageId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Page *int `url:"page,omitempty" json:"-"`
+	PageSize *int `url:"pageSize,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// GetContextSbomsRepositoryRepositoryIdImagesImageId - Get Container Image SBOM
+// GET /context/sboms/repository/{repositoryId}/images/{imageId}
+func (c *Client) GetContextSbomsRepositoryRepositoryIdImagesImageId(ctx context.Context, in GetContextSbomsRepositoryRepositoryIdImagesImageIdInput) (*models.EndpointsGetRepositoryImageSBOMOutput, error) {
+	path := "/context/sboms/repository/{repositoryId}/images/{imageId}"
+	path = strings.Replace(path, "{repositoryId}", url.PathEscape(in.RepositoryID), 1)
+	path = strings.Replace(path, "{imageId}", url.PathEscape(in.ImageID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	if in.Page != nil {
+		query.Set("page", strconv.Itoa(int(*in.Page)))
+	}
+	if in.PageSize != nil {
+		query.Set("pageSize", strconv.Itoa(int(*in.PageSize)))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetRepositoryImageSBOMOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListContextSbomsRepositoryRepositoryIdImagesImageIdExportInput is the input for ListContextSbomsRepositoryRepositoryIdImagesImageIdExport — Export Container Image SBOM.
+type ListContextSbomsRepositoryRepositoryIdImagesImageIdExportInput struct {
+	RepositoryID string `path:"repositoryId" json:"-"`
+	ImageID string `path:"imageId" json:"-"`
+	Format *string `url:"format,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	PreferURL *bool `url:"preferUrl,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListContextSbomsRepositoryRepositoryIdImagesImageIdExport - Export Container Image SBOM
+// GET /context/sboms/repository/{repositoryId}/images/{imageId}/export
+func (c *Client) ListContextSbomsRepositoryRepositoryIdImagesImageIdExport(ctx context.Context, in ListContextSbomsRepositoryRepositoryIdImagesImageIdExportInput) (*models.EndpointsGetRepositoryImageSBOMExportOutput, error) {
+	path := "/context/sboms/repository/{repositoryId}/images/{imageId}/export"
+	path = strings.Replace(path, "{repositoryId}", url.PathEscape(in.RepositoryID), 1)
+	path = strings.Replace(path, "{imageId}", url.PathEscape(in.ImageID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	if in.Format != nil {
+		query.Set("format", string(*in.Format))
+	}
+	if in.PreferURL != nil {
+		query.Set("preferUrl", strconv.FormatBool(*in.PreferURL))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetRepositoryImageSBOMExportOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListContextSbomsRepositoryRepositoryIdLatestInput is the input for ListContextSbomsRepositoryRepositoryIdLatest — Get Latest SBOMs for Repository.
 type ListContextSbomsRepositoryRepositoryIdLatestInput struct {
 	RepositoryID string `path:"repositoryId" json:"-"`
