@@ -37,7 +37,7 @@ var (
 
 	// ErrPartialRequest refuses an approval of a request that may not show all
 	// of what it asks for.
-	ErrPartialRequest = errors.New("Nullify may have cut the text of this request, so the CLI does not approve it: read it on the machine that runs the session, or deny it")
+	ErrPartialRequest = errors.New("the text of this request may be cut, so the CLI does not approve it: read it on the machine that runs the session, or deny it")
 
 	// ErrRequestChanged refuses an answer to a request that is not the one the
 	// person read.

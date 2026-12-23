@@ -1035,7 +1035,7 @@ func TestFleetApprovalNeedsTheWholeRequestOnScreen(t *testing.T) {
 				require.Contains(t, view, text)
 			}
 			require.LessOrEqual(t, strings.Count(view, "\n")+1, m.height)
-			next, cmd = next.(model).fleetOverlayKey("y")
+			_, cmd = next.(model).fleetOverlayKey("y")
 			runCommand(cmd)
 			require.Equal(t, tt.wantApproved, approved)
 		})
