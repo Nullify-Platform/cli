@@ -45,7 +45,9 @@ type dumpNeeds struct {
 
 // parseDumpNeeds reads the table of contents of a dump, whose lines are
 // "id; catalog oid KIND schema name owner". An entry without an owner, such as
-// an extension, ends with a space.
+// an extension, ends with a space. The owner of an ACL entry does not count: a
+// GRANT that the restoring role may not give is a warning, and the grants of
+// schema public always name pg_database_owner.
 func parseDumpNeeds(toc string) dumpNeeds {
 	var needs dumpNeeds
 	if version := dumpServerVersion.FindStringSubmatch(toc); version != nil {
@@ -61,7 +63,7 @@ func parseDumpNeeds(toc string) dumpNeeds {
 		switch {
 		case fields[2] == "EXTENSION" && fields[4] != "pg_stat_statements":
 			needs.extensions = append(needs.extensions, fields[4])
-		case !strings.HasSuffix(line, " ") && fields[2] != "EXTENSION":
+		case !strings.HasSuffix(line, " ") && fields[2] != "EXTENSION" && fields[2] != "ACL":
 			owner := fields[len(fields)-1]
 			needs.owners = append(needs.owners, owner)
 			if fields[3] == "public" {

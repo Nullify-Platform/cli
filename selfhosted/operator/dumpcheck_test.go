@@ -8,7 +8,7 @@ import (
 
 const dumpTOCFixture = ";\n; Archive created at 2026-12-17\n;     Dumped from database version: 17.12 (Debian)\n;     Dumped by pg_dump version: 17.12\n;\n" +
 	"2; 3079 16391 EXTENSION - vector \n3580; 0 0 COMMENT - EXTENSION vector \n5; 3079 16400 EXTENSION - pg_stat_statements \n" +
-	"4; 2615 2200 SCHEMA - public pg_database_owner\n218; 1259 16800 TABLE public findings owner\n219; 1259 16810 TABLE public jobs owner\n3590; 0 16800 TABLE DATA public findings owner\n"
+	"4; 2615 2200 SCHEMA - public pg_database_owner\n218; 1259 16800 TABLE public findings owner\n219; 1259 16810 TABLE public jobs owner\n3590; 0 16800 TABLE DATA public findings owner\n3601; 0 0 ACL - SCHEMA public grantor\n"
 
 func TestParseDumpNeeds(t *testing.T) {
 	require.Equal(t, dumpNeeds{major: 17, owners: []string{"owner", "pg_database_owner"}, creators: []string{"owner"}, extensions: []string{"vector"}}, parseDumpNeeds(dumpTOCFixture))

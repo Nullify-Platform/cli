@@ -47,8 +47,7 @@ func TestIntegrationDumpTarget(t *testing.T) {
 			want: []string{"role no_set owns objects of the dump, and owner_role cannot act as it"}, wantErr: ErrCommand},
 		{name: "a membership without INHERIT", source: "ALTER TABLE public.findings OWNER TO no_inherit;", target: "owner_role",
 			want: []string{"role no_inherit owns objects of the dump, and owner_role cannot act as it"}, wantErr: ErrCommand},
-		{name: "a database of another owner", target: "postgres",
-			want: []string{"role pg_database_owner owns objects of the dump, and owner_role cannot act as it"}, wantErr: ErrCommand},
+		{name: "a database of another owner", target: "postgres", want: []string{}},
 	}
 
 	docker, err := exec.LookPath("docker")
