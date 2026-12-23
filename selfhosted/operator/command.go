@@ -304,9 +304,15 @@ func doctorCommand(s *settings) *cobra.Command {
 			"  nullify selfhosted doctor --fix\n" +
 			"  nullify selfhosted doctor --fix --apply --license " + LicenseFileName,
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) (err error) {
 			ctx, stop := interruptible(cmd.Context())
 			defer stop()
+			interrupted := func() error { return interruption(ctx) }
+			defer func() {
+				if cause := interrupted(); cause != nil {
+					err = fmt.Errorf("%w. The checks did not end, so this result is not complete", cause)
+				}
+			}()
 			if apply && !fix {
 				return fmt.Errorf("%w: --apply needs --fix", ErrInvalidOption)
 			}
@@ -316,7 +322,7 @@ func doctorCommand(s *settings) *cobra.Command {
 			}
 			installed, err := k.releaseInstalled(ctx)
 			if err != nil {
-				r := &report{out: k.stdout}
+				r := &report{out: k.stdout, interrupted: interrupted}
 				if checkCluster(ctx, k, r) {
 					r.fail("release", err.Error())
 				}
@@ -338,7 +344,7 @@ func doctorCommand(s *settings) *cobra.Command {
 			if s.removeChart != nil {
 				defer s.removeChart()
 			}
-			r := &report{out: k.stdout}
+			r := &report{out: k.stdout, interrupted: interrupted}
 			if err != nil {
 				checkCluster(ctx, k, r)
 				r.fail("chart values", err.Error())
@@ -393,7 +399,7 @@ func doctorCommand(s *settings) *cobra.Command {
 					r.notChecked("in-cluster dependencies", why, next+", with --in-cluster")
 				}
 			}
-			if !fix {
+			if !fix || interrupted() != nil {
 				return r.result()
 			}
 			r.flush()

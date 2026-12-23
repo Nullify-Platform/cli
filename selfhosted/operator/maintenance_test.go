@@ -1486,3 +1486,31 @@ func TestUnlockEndsARunningJournalWithoutALease(t *testing.T) {
 	_, locked := c.state(t)
 	require.False(t, locked)
 }
+
+// TestDoctorDoesNotCallAStoppedReleaseUnchanged reads the journal of an upgrade
+// that was killed before it started the workloads again.
+func TestDoctorDoesNotCallAStoppedReleaseUnchanged(t *testing.T) {
+	stopped := journal{Operation: operationUpgrade, Holder: "me@host/run-1", State: journalAborted, To: "1.3.0", Error: "boom", UpdatedAt: time.Now()}
+	for _, tt := range []struct {
+		name, replicas string
+		want           []string
+		unchanged      bool
+	}{
+		{name: "the workloads run", replicas: "1", want: []string{statusPass, statusWarn}, unchanged: true},
+		{name: "a workload is stopped", replicas: "0", want: []string{statusFail, statusWarn}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, stopped)},
+				{match: "kubectl*get deployment*", out: `{"items":[{"metadata":{"name":"nullify-api","annotations":{"` + replicasAnnotation + `":"1"}},"spec":{"replicas":` + tt.replicas + `}}]}`},
+				{match: "kubectl*get cronjob*", out: `{"items":[]}`}})
+			var out bytes.Buffer
+			r := &report{out: &out}
+
+			checkLastUpgrade(t.Context(), testKube(), r)
+
+			require.Len(t, r.results, 2)
+			require.Equal(t, tt.want, []string{r.results[0].status, r.results[1].status})
+			require.Equal(t, tt.unchanged, strings.Contains(out.String(), "the release runs as before"))
+		})
+	}
+}

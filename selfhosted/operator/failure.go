@@ -167,6 +167,12 @@ func (s *settings) failed(cmd *cobra.Command, args []string, err error) error {
 		f.next = s.sameCommand(cmd, args, "apply", "yes")
 	case ErrSetupIncomplete:
 		f.next = s.sameCommand(cmd, args)
+	case ErrInterrupted:
+		if s.changesCluster(cmd) {
+			f.next = "nullify selfhosted " + class.next + s.targetFlags()
+			break
+		}
+		f.next, f.retrySafe = s.sameCommand(cmd, args), true
 	case ErrClusterUnreachable:
 		f.next = "kubectl" + s.kubeFlags("--context") + " cluster-info"
 	case ErrSignInExpired:

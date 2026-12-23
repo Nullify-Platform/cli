@@ -15,6 +15,8 @@ const hintPods = `{"items":[
   "containerStatuses":[{"name":"api","restartCount":4,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}},
  {"metadata":{"name":"nullify-worker-1","labels":{"app.kubernetes.io/component":"worker"}},"status":{"phase":"Running",
   "containerStatuses":[{"name":"worker","restartCount":1,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}},
+ {"metadata":{"name":"nullify-dex-1","labels":{"app.kubernetes.io/component":"dex"}},"status":{"phase":"Running",
+  "containerStatuses":[{"name":"dex","state":{"running":{"startedAt":"2026-12-14T10:00:00Z"}}}]}},
  {"metadata":{"name":"nullify-vulndb-refresh-1","labels":{"app.kubernetes.io/component":"vulndb-refresh","job-name":"nullify-vulndb-refresh-4d135be506"}},"status":{"phase":"Pending",
   "initContainerStatuses":[
    {"name":"ca-bundle","state":{"terminated":{"reason":"Completed"}}},

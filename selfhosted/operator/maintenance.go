@@ -305,10 +305,11 @@ func reportMaintenance(ctx context.Context, k *kube, r *report) maintenanceState
 }
 
 // checkLastUpgrade is checkMaintenance, and it warns when the last upgrade
-// stopped before it changed the release. The release is healthy then, so no
+// stopped before it changed the release. The release is usually healthy then, so no
 // other check tells why it still has the earlier version. An interrupted
 // upgrade, or one that helm made since then, needs no warning.
 func checkLastUpgrade(ctx context.Context, k *kube, r *report) {
+	failed := r.failed
 	j := reportMaintenance(ctx, k, r).Journal
 	if j == nil || j.Operation != operationUpgrade || j.State != journalAborted || j.Error == "" || strings.Contains(j.Error, ErrInterrupted.Error()) {
 		return
@@ -316,9 +317,13 @@ func checkLastUpgrade(ctx context.Context, k *kube, r *report) {
 	if revision, err := currentRevision(ctx, k); err == nil && j.FromRevision != 0 && revision != j.FromRevision {
 		return
 	}
+	unchanged := ""
+	if r.failed == failed {
+		unchanged = ", and the release runs as before"
+	}
 	target := firstNonEmpty(j.To, j.ChartVersion, "the new chart")
 	r.add(checkResult{check: "last upgrade", status: statusWarn,
-		detail: fmt.Sprintf("the upgrade to %s of %s stopped at step %s, and the release runs as before: %s", target, j.UpdatedAt.Format(time.RFC3339), firstNonEmpty(j.failedStep(), "unknown"), truncate(cell(j.Error), 600)),
+		detail: fmt.Sprintf("the upgrade to %s of %s stopped at step %s%s: %s", target, j.UpdatedAt.Format(time.RFC3339), firstNonEmpty(j.failedStep(), "unknown"), unchanged, truncate(cell(j.Error), 600)),
 		fix:    "remove the cause, then run the upgrade again, without --resume"})
 }
 
