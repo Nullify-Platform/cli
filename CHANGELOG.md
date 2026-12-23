@@ -72,6 +72,7 @@
 
 ### Fixed
 
+- `nullify selfhosted images mirror` no longer fails on immutable tags, or moves the tag of an older image, when the project of a third-party image rebuilt it under the same tag. The older image keeps the tag and the new one gets `pinned-<the first 12 hex digits of its digest>`.
 - `nullify api admin create-raw` sends the metric queries in its body. Before, it dropped them and sent an empty `query`. Commands that read pentest findings and reports now also print the request headers, response headers, query parameters and scan coverage that the API returns, instead of an empty object.
 - The scheduled API spec sync works again: `make generate-api` no longer merges a separate copy of the Git firewall routes, which the published spec already contains.
 - `nullify hosts add` no longer overwrites the saved login in `~/.nullify/hosts.json`. Remote machines now have their own file, `~/.nullify/remote-hosts.json`. Add your remote machines again after you upgrade. If `nullify hosts add` already broke your sign-in, also remove `~/.nullify/hosts.json` and run `nullify auth login`.
