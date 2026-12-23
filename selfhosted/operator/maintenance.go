@@ -291,12 +291,35 @@ func (s maintenanceState) print(out io.Writer) {
 // checkMaintenance reports an operation that stopped partway, an open
 // maintenance window and a lock that no run holds.
 func checkMaintenance(ctx context.Context, k *kube, r *report) {
+	reportMaintenance(ctx, k, r)
+}
+
+func reportMaintenance(ctx context.Context, k *kube, r *report) maintenanceState {
 	state, err := readMaintenanceState(ctx, k)
 	if err != nil {
 		r.fail(maintenanceCheck, err.Error())
-		return
+		return state
 	}
 	r.add(state.judge(ctx, k))
+	return state
+}
+
+// checkLastUpgrade is checkMaintenance, and it warns when the last upgrade
+// stopped before it changed the release. The release is healthy then, so no
+// other check tells why it still has the earlier version. An interrupted
+// upgrade, or one that helm made since then, needs no warning.
+func checkLastUpgrade(ctx context.Context, k *kube, r *report) {
+	j := reportMaintenance(ctx, k, r).Journal
+	if j == nil || j.Operation != operationUpgrade || j.State != journalAborted || j.Error == "" || strings.Contains(j.Error, ErrInterrupted.Error()) {
+		return
+	}
+	if revision, err := currentRevision(ctx, k); err == nil && j.FromRevision != 0 && revision != j.FromRevision {
+		return
+	}
+	target := firstNonEmpty(j.To, j.ChartVersion, "the new chart")
+	r.add(checkResult{check: "last upgrade", status: statusWarn,
+		detail: fmt.Sprintf("the upgrade to %s of %s stopped at step %s, and the release runs as before: %s", target, j.UpdatedAt.Format(time.RFC3339), firstNonEmpty(j.failedStep(), "unknown"), truncate(cell(j.Error), 600)),
+		fix:    "remove the cause, then run the upgrade again, without --resume"})
 }
 
 // judge is result, but a run that holds the lock is a failure while CronJobs of

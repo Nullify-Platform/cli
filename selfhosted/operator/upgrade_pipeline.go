@@ -1359,7 +1359,7 @@ func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) er
 		if !u.o.noMaintenance && j.finished(stepQuiesce) {
 			started = " (its workloads started again)"
 		}
-		return errors.Join(fmt.Errorf("%w; release %s was not upgraded and runs as before%s. The journal is closed: run the upgrade again, without --resume", runErr, k.release, started), freeLock(ctx, k, holder, j.Operation))
+		return errors.Join(fmt.Errorf("%w; release %s was not upgraded and runs as before%s. The journal is closed: %s", runErr, k.release, started, upgradeAgain(runErr)), freeLock(ctx, k, holder, j.Operation))
 	case stepUpgrade, stepCheck:
 		if !interrupted && !u.o.noRollback && !u.o.noMaintenance {
 			handled, err := u.autoRollback(ctx, holder, runErr)
@@ -1377,6 +1377,16 @@ func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) er
 		report()
 		return u.keepLock(ctx, failed, interrupted, runErr)
 	}
+}
+
+// upgradeAgain tells what to do after an upgrade that ended with runErr before
+// it changed the release.
+func upgradeAgain(runErr error) string {
+	const again = "run the upgrade again, without --resume"
+	if errors.Is(runErr, ErrPodBlocked) {
+		return "first remove the cause above, because the same upgrade stops here again until then. Then " + again
+	}
+	return again
 }
 
 // saveAborted closes the journal before the cleanup starts the workloads. A

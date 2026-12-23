@@ -39,12 +39,19 @@ func (w *lockedWriter) Write(p []byte) (int, error) {
 // start.
 var ErrPodBlocked = errors.New("the Pod cannot start")
 
+// ErrPodRefused is the ErrPodBlocked of a Pod that the cluster does not make.
+// The same command gets the same answer until somebody changes the cause.
+var ErrPodRefused = fmt.Errorf("%w", ErrPodBlocked)
+
 // podBlock is why a Pod does not start yet.
 type podBlock struct {
 	reason string
 	// lasting is true when only a person can end the block. A registry can
 	// answer again, and a node autoscaler can add a node.
 	lasting bool
+	// refused is true when the cluster does not make the Pod and another attempt
+	// gives the same answer: the wait ends at once.
+	refused bool
 	// unschedulable is true when no node accepts the Pod yet.
 	unschedulable bool
 	// pull is what waits and the full pull error, when a node could not pull an
@@ -232,6 +239,9 @@ func mountBlock(ctx context.Context, k *kube, pod string) podBlock {
 const (
 	// blockLook is the time between two looks at why Pods do not start.
 	blockLook = 15 * time.Second
+	// firstLook is the time to the first look at the Pod of a Job, so that the
+	// wait ends soon when the cluster refuses the Pod.
+	firstLook = 3 * time.Second
 	// progressInterval is the time between two lines of a wait that goes on.
 	progressInterval = time.Minute
 	// lastingLimit is how long a Job that the CLI makes waits for a block that
@@ -279,8 +289,15 @@ func (w *startWatch) look(blocks map[string]podBlock, now time.Time) error {
 		if block.lasting {
 			limit = w.lasting
 		}
+		if block.refused {
+			limit = 0
+		}
 		if now.Sub(w.since[name]) >= limit {
-			return fmt.Errorf("%w: Pod %s: %s", ErrPodBlocked, name, block.reason)
+			cause := ErrPodBlocked
+			if block.refused {
+				cause = ErrPodRefused
+			}
+			return fmt.Errorf("%w: Pod %s: %s", cause, name, block.reason)
 		}
 		if w.said[name] != block.reason {
 			w.said[name] = block.reason

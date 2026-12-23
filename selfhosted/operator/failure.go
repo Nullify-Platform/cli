@@ -92,6 +92,7 @@ var failureClasses = []failureClass{
 	{err: ErrKeysLost, code: "keys-lost", exit: ExitFailed, next: "doctor --fix"},
 	{err: ErrSetupIncomplete, code: "setup-incomplete", exit: ExitFailed, retrySafe: true},
 	{err: ErrChecksFailed, code: "checks-failed", exit: ExitFailed, retrySafe: true, next: "doctor --fix"},
+	{err: ErrPodRefused, code: "pod-refused", exit: ExitFailed, next: "doctor"},
 	{err: ErrPodBlocked, code: "pod-blocked", exit: ExitFailed, retrySafe: true, next: "doctor"},
 	{err: ErrTimeout, code: "timed-out", exit: ExitFailed, retrySafe: true, next: "health"},
 	{err: ErrToolMissing, code: "tool-missing", exit: ExitUsage},

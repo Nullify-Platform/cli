@@ -1,0 +1,457 @@
+# Objects of a rendered chart, cut to what the Jobs of the migrations and the restore use.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nullify-trust
+  labels:
+    app.kubernetes.io/instance: nullify
+    app.kubernetes.io/component: trust
+data:
+  ca-bundle.pem: '-----BEGIN CERTIFICATE-----
+
+    dGVzdA==
+
+    -----END CERTIFICATE-----
+
+    '
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nullify-migrate-status
+  labels:
+    app.kubernetes.io/instance: nullify
+    app.kubernetes.io/component: migrate-status
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: migrate-status
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/os: linux
+      priorityClassName: nullify.nullify.platform
+      containers:
+      - name: tenant
+        image: registry.example/schema-runner
+        args:
+        - --set
+        - tenant
+        - status
+        volumeMounts:
+        - name: trust
+          mountPath: /etc/nullify/ca
+          readOnly: true
+        - name: postgres-passwords
+          mountPath: /etc/nullify/postgres-passwords
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+      - name: vuln-database
+        image: registry.example/schema-runner
+        args:
+        - --set
+        - vuln-database
+        - status
+        volumeMounts:
+        - name: trust
+          mountPath: /etc/nullify/ca
+          readOnly: true
+        - name: postgres-passwords
+          mountPath: /etc/nullify/postgres-passwords
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: trust
+        projected:
+          sources:
+          - configMap:
+              name: nullify-trust
+      - name: postgres-passwords
+        secret:
+          secretName: nullify-postgresql
+          defaultMode: 288
+          items:
+          - key: app-password
+            path: nullify_app
+          - key: owner-password
+            path: postgres
+          - key: readonly-password
+            path: nullify_readonly
+          - key: vulndb-app-password
+            path: vulndb_app
+          - key: vulndb-readonly-password
+            path: vulndb_readonly
+      - name: tmp
+        emptyDir: {}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nullify-migrate-6e883f3e998f3250
+  labels:
+    app.kubernetes.io/instance: nullify
+    app.kubernetes.io/component: migrate
+    nullify.io/migration-key: 6e883f3e998f3250
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: migrate
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/os: linux
+      priorityClassName: nullify.nullify.platform
+      initContainers:
+      - name: provision
+        image: registry.example/schema-runner
+        args:
+        - the script of the chart
+        env:
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nullify-postgresql
+              key: owner-password
+        - name: TEMPORAL_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nullify-postgresql
+              key: temporal-password
+        - name: VULNDB_SHARED_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nullify-postgresql
+              key: vulndb-app-password
+        - name: VULNDB_READONLY_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nullify-postgresql
+              key: vulndb-readonly-password
+        volumeMounts:
+        - name: trust
+          mountPath: /etc/nullify/ca
+          readOnly: true
+        - name: postgres-passwords
+          mountPath: /etc/nullify/postgres-passwords
+          readOnly: true
+        - name: dex-password
+          mountPath: /etc/nullify/dex-password
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+      - name: tenant
+        image: registry.example/schema-runner
+        args:
+        - --set
+        - tenant
+        - up
+        env:
+        - name: DB_SHARED_PASS
+          valueFrom:
+            secretKeyRef:
+              key: app-password
+              name: nullify-postgresql
+        - name: DB_READONLY_PASS
+          valueFrom:
+            secretKeyRef:
+              key: readonly-password
+              name: nullify-postgresql
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        volumeMounts:
+        - name: trust
+          mountPath: /etc/nullify/ca
+          readOnly: true
+        - name: postgres-passwords
+          mountPath: /etc/nullify/postgres-passwords
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+      - name: vuln-database
+        image: registry.example/schema-runner
+        args:
+        - --set
+        - vuln-database
+        - up
+        env:
+        - name: DB_SHARED_PASS
+          valueFrom:
+            secretKeyRef:
+              key: vulndb-app-password
+              name: nullify-postgresql
+        - name: DB_READONLY_PASS
+          valueFrom:
+            secretKeyRef:
+              key: vulndb-readonly-password
+              name: nullify-postgresql
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        volumeMounts:
+        - name: trust
+          mountPath: /etc/nullify/ca
+          readOnly: true
+        - name: postgres-passwords
+          mountPath: /etc/nullify/postgres-passwords
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+      containers:
+      - name: record
+        image: registry.example/schema-runner
+        args:
+        - the script of the chart
+        env:
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nullify-postgresql
+              key: owner-password
+        - name: MIGRATION_KEY
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.labels['nullify.io/migration-key']
+        volumeMounts:
+        - name: trust
+          mountPath: /etc/nullify/ca
+          readOnly: true
+        - name: postgres-passwords
+          mountPath: /etc/nullify/postgres-passwords
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: trust
+        projected:
+          sources:
+          - configMap:
+              name: nullify-trust
+      - name: dex-password
+        secret:
+          secretName: nullify-postgresql
+          defaultMode: 288
+          optional: true
+          items:
+          - key: nullify_dex-password
+            path: password
+      - name: postgres-passwords
+        secret:
+          secretName: nullify-postgresql
+          defaultMode: 288
+          items:
+          - key: app-password
+            path: nullify_app
+          - key: owner-password
+            path: postgres
+          - key: readonly-password
+            path: nullify_readonly
+          - key: vulndb-app-password
+            path: vulndb_app
+          - key: vulndb-readonly-password
+            path: vulndb_readonly
+      - name: tmp
+        emptyDir: {}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nullify-restore-20261223t023000z
+  labels:
+    app.kubernetes.io/instance: nullify
+    app.kubernetes.io/component: restore
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: restore
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/os: linux
+      priorityClassName: nullify.nullify.platform
+      initContainers:
+      - name: download
+        image: registry.example/minio-client
+        args:
+        - the script of the chart
+        volumeMounts:
+        - name: backup
+          mountPath: /backup
+        - name: backup-credentials
+          mountPath: /etc/nullify/backup
+          readOnly: true
+        - name: trust
+          mountPath: /etc/nullify/ca
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+      - name: restore
+        image: registry.example/schema-runner
+        args:
+        - the script of the chart
+        env:
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: nullify-postgresql
+              key: owner-password
+        volumeMounts:
+        - name: backup
+          mountPath: /backup
+        - name: trust
+          mountPath: /etc/nullify/ca
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+      containers:
+      - name: finish
+        image: registry.example/minio-client
+        args:
+        - the script of the chart
+      volumes:
+      - name: backup
+        emptyDir:
+          sizeLimit: 20Gi
+      - name: backup-credentials
+        secret:
+          secretName: nullify-minio
+      - name: trust
+        projected:
+          sources:
+          - configMap:
+              name: nullify-trust
+          - secret:
+              name: nullify-minio-tls
+              items:
+              - key: ca.crt
+                path: minio-ca.crt
+      - name: tmp
+        emptyDir:
+          sizeLimit: 1Gi
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: nullify.nullify.platform
+  labels:
+    app.kubernetes.io/instance: nullify
+    app.kubernetes.io/component: priority
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+value: 100000
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: nullify.nullify.observability
+  labels:
+    app.kubernetes.io/instance: nullify
+    app.kubernetes.io/component: priority
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+value: 50000
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: nullify.nullify.jobs-pr
+  labels:
+    app.kubernetes.io/instance: nullify
+    app.kubernetes.io/component: priority
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+value: 10000
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: nullify.nullify.jobs-autofix
+  labels:
+    app.kubernetes.io/instance: nullify
+    app.kubernetes.io/component: priority
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+value: 9000
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: nullify.nullify.jobs-scan
+  labels:
+    app.kubernetes.io/instance: nullify
+    app.kubernetes.io/component: priority
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+value: 8000
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: nullify.nullify.jobs-pentest
+  labels:
+    app.kubernetes.io/instance: nullify
+    app.kubernetes.io/component: priority
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+value: 7000
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: nullify.nullify.jobs-background
+  labels:
+    app.kubernetes.io/instance: nullify
+    app.kubernetes.io/component: priority
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+value: 5000
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nullify-hook-trust
+  labels:
+    app.kubernetes.io/instance: nullify
+    app.kubernetes.io/component: hook-trust
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+data:
+  ca-bundle.pem: '-----BEGIN CERTIFICATE-----
+
+    dGVzdA==
+
+    -----END CERTIFICATE-----
+
+    '

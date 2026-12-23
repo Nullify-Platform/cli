@@ -36,6 +36,7 @@ ORDER BY pid;
 
 type objectMeta struct {
 	Name              string            `json:"name"`
+	UID               string            `json:"uid"`
 	Labels            map[string]string `json:"labels"`
 	Annotations       map[string]string `json:"annotations"`
 	CreationTimestamp string            `json:"creationTimestamp,omitempty"`
@@ -59,6 +60,7 @@ type job struct {
 		Conditions []struct {
 			Type   string `json:"type"`
 			Status string `json:"status"`
+			Reason string `json:"reason"`
 		} `json:"conditions"`
 	} `json:"status"`
 }
@@ -587,11 +589,13 @@ func waitPodsGone(ctx context.Context, k *kube, selector string, limit time.Dura
 }
 
 // waitJob waits until the Job completes or fails, up to limit. It prints what
-// it waits for, and ends early when the Pod of the Job cannot start.
+// it waits for, and ends early when the Pod of the Job cannot start. A Job can
+// also fail at its own deadline before that: the error then has the reason too.
 func waitJob(ctx context.Context, k *kube, jobName string, limit time.Duration) error {
 	started := time.Now()
-	said, looked := started, started
+	said, looked := started, started.Add(firstLook-blockLook)
 	watch := newStartWatch(k, k.stderr, lastingLimit)
+	blocked := ""
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for Job %s (up to %s)\n", jobName, limit.Round(time.Second))
 	for {
 		var j job
@@ -602,6 +606,9 @@ func waitJob(ctx context.Context, k *kube, jobName string, limit time.Duration) 
 			if condition.Status == "True" && condition.Type == "Complete" {
 				return nil
 			}
+			if condition.Status == "True" && condition.Type == "Failed" && condition.Reason == "DeadlineExceeded" && blocked != "" {
+				return fmt.Errorf("%w: Job %s failed: %w: %s", ErrCommand, jobName, ErrPodBlocked, blocked)
+			}
 			if condition.Status == "True" && condition.Type == "Failed" {
 				return fmt.Errorf("%w: Job %s failed", ErrCommand, jobName)
 			}
@@ -611,12 +618,13 @@ func waitJob(ctx context.Context, k *kube, jobName string, limit time.Duration) 
 		late := now.Sub(started) >= limit
 		if late || now.Sub(looked) >= blockLook {
 			looked = now
-			blocks := jobBlocks(ctx, k, jobName)
+			blocks := jobBlocks(ctx, k, jobName, j.Metadata.UID)
 			if err := watch.look(blocks, now); err != nil {
 				return fmt.Errorf("job %s: %w", jobName, err)
 			}
-			if block := blockText(blocks); late && block != "" {
-				return fmt.Errorf("%w: Job %s did not end in %s: %w: %s", ErrTimeout, jobName, limit, ErrPodBlocked, block)
+			blocked = blockText(blocks)
+			if late && blocked != "" {
+				return fmt.Errorf("%w: Job %s did not end in %s: %w: %s", ErrTimeout, jobName, limit, ErrPodBlocked, blocked)
 			}
 			if late {
 				return fmt.Errorf("%w: Job %s did not end in %s. The Job can still run: %s shows it", ErrTimeout, jobName, limit, k.kubectlHint("get job "+jobName))
@@ -657,8 +665,9 @@ func blockText(blocks map[string]podBlock) string {
 }
 
 // jobBlocks returns why the Pods of a Job do not start: the cluster refuses
-// the Pod, no node accepts it, or an image or a Secret of it is missing.
-func jobBlocks(ctx context.Context, k *kube, jobName string) map[string]podBlock {
+// the Pod, no node accepts it, or an image or a Secret of it is missing. An
+// earlier Job of the same name can have left events: the uid tells them apart.
+func jobBlocks(ctx context.Context, k *kube, jobName, uid string) map[string]podBlock {
 	var pods podList
 	if err := k.getJSON(ctx, &pods, "pods", "--selector", "batch.kubernetes.io/job-name="+jobName); err != nil {
 		return nil
@@ -676,11 +685,27 @@ func jobBlocks(ctx context.Context, k *kube, jobName string) map[string]podBlock
 			Message string `json:"message"`
 		} `json:"items"`
 	}
-	if err := k.getJSON(ctx, &events, "events", "--field-selector", "involvedObject.kind=Job,involvedObject.name="+jobName+",reason=FailedCreate"); err != nil || len(events.Items) == 0 {
+	if err := k.getJSON(ctx, &events, "events", "--field-selector", "involvedObject.kind=Job,involvedObject.uid="+uid+",reason=FailedCreate"); err != nil || len(events.Items) == 0 {
 		return nil
 	}
-	blocks["of Job "+jobName] = podBlock{reason: "the cluster refuses it: " + truncate(cell(events.Items[len(events.Items)-1].Message), 240)}
+	message := events.Items[len(events.Items)-1].Message
+	blocks["of Job "+jobName] = podBlock{reason: "the cluster refuses it: " + truncate(cell(message), 240), refused: refusesForGood(message)}
 	return blocks
+}
+
+// passingRefusals are in the text of a refusal that can end by itself: a quota is
+// free again when other Pods end, and an API server, a webhook or a registry that
+// does not answer can start.
+var passingRefusals = []string{"exceeded quota", "status unknown for quota", "failed calling webhook", "not yet ready to handle request",
+	"timeout", "timed out", "deadline exceeded", "connection refused"}
+
+// refusesForGood reports a refusal of a Pod that another attempt does not
+// change.
+func refusesForGood(message string) bool {
+	if slices.ContainsFunc(passingRefusals, func(text string) bool { return strings.Contains(strings.ToLower(message), text) }) {
+		return false
+	}
+	return strings.Contains(message, "is forbidden") || strings.Contains(message, "denied the request")
 }
 
 func sleep(ctx context.Context, d time.Duration) error {
