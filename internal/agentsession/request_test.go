@@ -58,6 +58,9 @@ func TestAnswer(t *testing.T) {
 	unknown := permission(`{"tool_name":"Bash"}`, "Run?")
 	unknown.AnswerSpec = &models.ActionitemanswerSpec{Options: []models.ActionitemanswerOption{{ID: "allow", Label: "Allow"}, {ID: "deny", Label: "Deny"}}}
 	cutPlain := models.EndpointsActionItem{ID: "q1", AnswerType: agentwire.AnswerYesNo, DetailedQuestion: strings.Repeat("y", maxQuestionBytes)}
+	cutNamed := cutPlain
+	choice := kindChoice
+	cutNamed.AnswerSpec = &models.ActionitemanswerSpec{Options: []models.ActionitemanswerOption{{ID: "yes", Label: "Yes", Kind: &choice}, {ID: "no", Label: "No", Kind: &choice}}}
 	many, text, other := call, call, call
 	many.AnswerType, text.AnswerType = agentwire.AnswerMultiChoice, agentwire.AnswerFreeText
 	yes := true
@@ -85,6 +88,8 @@ func TestAnswer(t *testing.T) {
 		{name: "always allow of a request that can be cut", request: cut, decision: Decision{Options: []string{"b"}}, wantErr: ErrPartialRequest},
 		{name: "yes to a question that can be cut", request: cutPlain, decision: Decision{Options: []string{"yes"}}, wantErr: ErrPartialRequest},
 		{name: "no to a question that can be cut", request: cutPlain, decision: Decision{Options: []string{"no"}}, want: models.ActionitemanswerAnswer{OptionID: optional("no")}},
+		{name: "no as a choice to a question that can be cut", request: cutNamed, decision: Decision{Options: []string{"no"}}, want: models.ActionitemanswerAnswer{OptionID: optional("no")}},
+		{name: "yes as a choice to a question that can be cut", request: cutNamed, decision: Decision{Options: []string{"yes"}}, wantErr: ErrPartialRequest},
 		{name: "deny of a request that can be cut", request: cut, decision: Decision{Deny: true}, want: models.ActionitemanswerAnswer{OptionID: optional("c")}},
 	}
 	for _, tt := range tests {

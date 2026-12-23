@@ -23,6 +23,10 @@ import (
 // and does not say so.
 const maxQuestionBytes = 8000
 
+// kindChoice is the kind of an option that neither allows nor rejects a tool
+// call.
+const kindChoice = "choice"
+
 var (
 	// ErrNoRequest reports a session with no open request, or none with the
 	// id that was asked for.
@@ -215,7 +219,7 @@ func chooseOptions(request models.EndpointsActionItem, decision Decision) ([]mod
 func allReject(request models.EndpointsActionItem, chosen []models.ActionitemanswerOption) bool {
 	for _, option := range chosen {
 		kind := deref(option.Kind)
-		plainNo := request.AnswerType == agentwire.AnswerYesNo && kind == "" && option.ID == "no"
+		plainNo := request.AnswerType == agentwire.AnswerYesNo && kind == kindChoice && option.ID == "no"
 		if kind != agentlink.OptionRejectOnce && kind != agentlink.OptionRejectAlways && !plainNo {
 			return false
 		}
@@ -229,8 +233,9 @@ func requestOptions(request models.EndpointsActionItem) []models.Actionitemanswe
 	if request.AnswerSpec != nil && len(request.AnswerSpec.Options) > 0 {
 		return request.AnswerSpec.Options
 	}
+	kind := kindChoice
 	return map[string][]models.ActionitemanswerOption{
-		agentwire.AnswerYesNo: {{ID: "yes", Label: "Yes"}, {ID: "no", Label: "No"}},
+		agentwire.AnswerYesNo: {{ID: "yes", Label: "Yes", Kind: &kind}, {ID: "no", Label: "No", Kind: &kind}},
 	}[request.AnswerType]
 }
 

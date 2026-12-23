@@ -47,7 +47,7 @@ func (t *Timeline) Add(events []models.EndpointsAgentSessionEvent) error {
 	for _, event := range events {
 		switch event.Type {
 		case eventSteer:
-			t.steer(deref(event.Actor).Name, event.Data)
+			t.steer(event.Actor, event.Data)
 		case agentwire.EventSessionUpdate:
 			t.update(event.Data)
 		case agentwire.EventError:
@@ -87,7 +87,7 @@ func StatusLine(display models.EndpointsAgentSessionDisplay) string {
 	return status
 }
 
-func (t *Timeline) steer(actor string, body json.RawMessage) {
+func (t *Timeline) steer(actor *models.EndpointsAgentSessionEventActor, body json.RawMessage) {
 	var steer struct {
 		ControlID string `json:"controlId"`
 		Message   string `json:"message"`
@@ -106,11 +106,11 @@ func (t *Timeline) steer(actor string, body json.RawMessage) {
 	if text == "" {
 		return
 	}
-	if name := chat.SafeLine(actor); name != "" {
-		t.block(name, text)
-		return
+	name := chat.SafeLine(deref(actor).Name)
+	if name == "" {
+		name = "a person"
 	}
-	t.block(messageLabels[agentwire.UpdateUserMessage], text)
+	t.block(name, text)
 }
 
 func (t *Timeline) update(body json.RawMessage) {

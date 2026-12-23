@@ -17,6 +17,8 @@ func TestTimeline(t *testing.T) {
 	}
 	steer := event("e", eventSteer, `{"controlId":"c1","message":"also add a test"}`)
 	steer.Actor = &models.EndpointsAgentSessionEventActor{Name: "Ada"}
+	unnamed := steer
+	unnamed.Actor = &models.EndpointsAgentSessionEventActor{UserID: "u2"}
 	lines := strings.TrimSuffix(strings.Repeat("row\\n", maxToolLines+5), "\\n")
 
 	tests := []struct {
@@ -30,6 +32,7 @@ func TestTimeline(t *testing.T) {
 		{name: "a message of a person is shown once", events: []models.EndpointsAgentSessionEvent{
 			steer, update(`{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"also add a test"},"_meta":{"nullify":{"input_id":"c1"}}}`),
 		}, want: "Ada> also add a test\n"},
+		{name: "a message of a person with no name is not called yours", events: []models.EndpointsAgentSessionEvent{unnamed}, want: "a person> also add a test\n"},
 		{name: "a tool call", events: []models.EndpointsAgentSessionEvent{
 			update(`{"sessionUpdate":"tool_call","toolCallId":"t","title":"go test","status":"in_progress","_meta":{"nullify":{"tool_name":"Bash"}}}`),
 			update(`{"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed","rawOutput":"ok"}`),

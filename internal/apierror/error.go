@@ -1,6 +1,7 @@
 package apierror
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,13 +25,27 @@ type errorBody struct {
 		Path    string `json:"path"`
 		Message string `json:"message"`
 	} `json:"fields"`
+	// Answered is the answer that won, on a request that another client answered first.
+	Answered struct {
+		Via string `json:"via"`
+		By  struct {
+			Name  string `json:"name"`
+			Email string `json:"email"`
+		} `json:"by"`
+	} `json:"answered"`
 }
 
-// message returns the message, then each wrong field of the request.
+// message returns the message, then each wrong field of the request and who answered it first.
 func (b errorBody) message() string {
 	text := b.Message
 	for _, field := range b.Fields {
 		text += fmt.Sprintf(" %s: %s", field.Path, field.Message)
+	}
+	if by := cmp.Or(b.Answered.By.Name, b.Answered.By.Email); by != "" {
+		text += fmt.Sprintf(" Answered by %s.", by)
+	}
+	if b.Answered.Via != "" {
+		text += fmt.Sprintf(" Answered from: %s.", b.Answered.Via)
 	}
 	return text
 }

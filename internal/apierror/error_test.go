@@ -55,6 +55,9 @@ func TestHandleErrorReadsTheCode(t *testing.T) {
 		{name: "no time", body: `{"code":"not_found","message":"No such session."}`, wantCode: "not_found", wantMessage: "No such session."},
 		{name: "an error with no code", body: `{"error":"bad"}`, wantMessage: "bad"},
 		{name: "wrong fields", body: `{"code":"invalid","message":"The request is not valid.","fields":[{"path":"prompt","code":"required","message":"Say what to do."}]}`, wantCode: "invalid", wantMessage: "The request is not valid. prompt: Say what to do."},
+		{name: "answered by another person", body: `{"code":"already_resolved","message":"This was already answered.","answered":{"actionItemId":"q1","status":"RESOLVED","via":"slack","by":{"id":"u1","name":"Ada","email":"ada@example.com"},"answer":{"optionId":"no"}}}`, wantCode: "already_resolved", wantMessage: "This was already answered. Answered by Ada. Answered from: slack."},
+		{name: "answered by a person with no name", body: `{"code":"already_resolved","message":"This was already answered.","answered":{"actionItemId":"q1","status":"RESOLVED","by":{"id":"u1","email":"ada@example.com"}}}`, wantCode: "already_resolved", wantMessage: "This was already answered. Answered by ada@example.com."},
+		{name: "closed by no person", body: `{"code":"already_resolved","message":"This was already answered.","answered":{"actionItemId":"q1","status":"EXPIRED"}}`, wantCode: "already_resolved", wantMessage: "This was already answered."},
 		{name: "a number as the code", body: `{"code":1,"error":"bad","context":{"reason":"why"}}`, wantMessage: "bad", wantReason: "why"},
 		{name: "a code with no message", body: `{"code":"x"}`, wantMessage: `{"code":"x"}`},
 	}
