@@ -17,6 +17,8 @@ import (
 
 	"github.com/nullify-platform/cli/selfhosted/internal/redact"
 
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"gopkg.in/yaml.v3"
 )
 
@@ -28,7 +30,13 @@ var (
 	secretKey    = regexp.MustCompile(`(?i)(password|passwd|token|apikey|api-key|privatekey|private-key|credential|secret|bindpw|^hash$)`)
 	passKey      = regexp.MustCompile(`(?i)pass$`)
 	passWord     = regexp.MustCompile(`(?i)(by|com|encom|sur|tres|over|under)pass$`)
-	secretRefKey = regexp.MustCompile(`(?i)(existingSecret|existingSecrets|envSecrets|SecretSecret|passwordSecret|tlsSecret|headersSecret|connectorSecret|tokenSecret|adminSecret|secretName|apiKeySecret|signingKeySecret|generatedSecret|webhookSecret|pagerdutySecret)$`)
+	secretRefKey = regexp.MustCompile(`(?i)(existingSecret|existingSecrets|envSecrets|SecretSecret|passwordSecret|tlsSecret|headersSecret|connectorSecret|tokenSecret|adminSecret|secretName|apiKeySecret|signingKeySecret|generatedSecret|webhookSecret|pagerdutySecret|credentialsSecret|clientCertSecret|masterSecret|registryAuthSecret|azureAppSecret)$`)
+
+	// settingKey matches the keys that have the word of a credential in them and
+	// hold an address, a time, a limit or a name.
+	settingKey = regexp.MustCompile(`((?i:URL|TTL|Lifetime|SecretArn)|_NAME|_FILE)$|^maxTokens$`)
+	// dexVariable matches the reference to a key of identity.dex.connectorSecret.
+	dexVariable = regexp.MustCompile(`^\$([A-Z][A-Z0-9_]*|\{[A-Z][A-Z0-9_]*\})$`)
 )
 
 // jsonStringPair matches a JSON string member anywhere in a line, such as a
@@ -52,6 +60,10 @@ var (
 var inlineSecretValues = []string{"secretParams", "secrets"}
 
 const redacted = "REDACTED"
+
+// credentialModes are the ways to sign in that a credentials option of the
+// chart names.
+var credentialModes = []string{"workloadIdentity", "webIdentity", "podIdentity", "profile", "secret"}
 
 func supportBundle(ctx context.Context, k *kube, output, since string, summaryOnly bool) error {
 	if _, err := os.Stat(output); err == nil {
@@ -450,7 +462,7 @@ func maskValues(values map[string]any) map[string]any {
 			}
 		}
 	}
-	redactValue(values, "")
+	redactValue(values, "", "")
 	return values
 }
 
@@ -502,20 +514,22 @@ func maskSecretData(object map[string]any) bool {
 	return masked
 }
 
-func redactValue(value any, key string) any {
+// redactValue masks the credentials in value, which is at path in the values.
+// key is the last part of path; a list has the key of its parent.
+func redactValue(value any, path, key string) any {
 	switch typed := value.(type) {
 	case map[string]any:
 		for name, item := range typed {
-			typed[name] = redactValue(item, name)
+			typed[name] = redactValue(item, joinKey(path, name), name)
 		}
 		return typed
 	case []any:
 		for i, item := range typed {
-			typed[i] = redactValue(item, key)
+			typed[i] = redactValue(item, path, key)
 		}
 		return typed
 	case string:
-		if typed != "" && credentialKey(key) {
+		if typed != "" && credentialKey(key) && !plainValue(path, key, typed) {
 			return redacted
 		}
 		return redact.Text(typed)
@@ -527,10 +541,91 @@ func redactValue(value any, key string) any {
 	return value
 }
 
+// plainValue reports whether value, whose key looks like the one of a
+// credential, only names a Secret, a kind of sign-in or, in a connector of Dex,
+// a variable that Dex reads from its Secret.
+func plainValue(path, key, value string) bool {
+	if path == "observability.otlp.tls.clientSecret" {
+		return true
+	}
+	if strings.HasPrefix(path, "identity.dex.connectors.") {
+		return dexVariable.MatchString(value)
+	}
+	return key == "credentials" && slices.Contains(credentialModes, value)
+}
+
+func joinKey(path, key string) string {
+	if path == "" {
+		return key
+	}
+	return path + "." + key
+}
+
+// maskedKeys returns the keys below path whose value has the mask of a
+// credential instead of the credential.
+func maskedKeys(path string, value any) []string {
+	var keys []string
+	switch typed := value.(type) {
+	case map[string]any:
+		for _, name := range sortedKeys(typed) {
+			keys = append(keys, maskedKeys(joinKey(path, name), typed[name])...)
+		}
+	case []any:
+		for i, item := range typed {
+			keys = append(keys, maskedKeys(fmt.Sprintf("%s[%d]", path, i), item)...)
+		}
+	case string:
+		if typed == redacted || strings.Contains(typed, "["+redacted+"]") || strings.Contains(typed, "%5B"+redacted+"%5D") {
+			keys = append(keys, path)
+		}
+	}
+	return keys
+}
+
+// refuseMaskedKeys refuses values that still have the mask of config show or
+// of a support bundle: the release would get the mask as its credential.
+func refuseMaskedKeys(source string, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: %s has the mask %s instead of the value of %s. Nothing changed. nullify selfhosted config show --reveal prints the values of the release: "+
+		"keep that output private. When the release itself has the mask, give the real value of each of these keys", ErrInvalidOption, source, redacted, strings.Join(keys, ", "))
+}
+
+// refuseMaskedInput checks the values files and the --set values of a command.
+// A file that cannot be read is left to the command, which names the problem.
+func refuseMaskedInput(cmd *cobra.Command, files []string) error {
+	for _, file := range files {
+		values, err := readValuesFiles([]string{file})
+		if err != nil {
+			continue
+		}
+		if err := refuseMaskedKeys(file, maskedKeys("", values)); err != nil {
+			return err
+		}
+	}
+
+	flag := cmd.Flags().Lookup("set")
+	if flag == nil {
+		return nil
+	}
+	list, ok := flag.Value.(pflag.SliceValue)
+	if !ok {
+		return nil
+	}
+	for _, set := range list.GetSlice() {
+		key, value, _ := strings.Cut(set, "=")
+		if err := refuseMaskedKeys("--set", maskedKeys(key, value)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // credentialKey reports whether a values key holds a credential. It also
 // matches environment variable names such as OPENAI_API_KEY or SIGNING_KEY in
 // the env maps of the values.
 func credentialKey(key string) bool {
 	credential := secretKey.MatchString(key) || passKey.MatchString(key) && !passWord.MatchString(key) || redact.SensitiveKey(key)
-	return credential && !secretRefKey.MatchString(key)
+	return credential && !secretRefKey.MatchString(key) && !settingKey.MatchString(key)
 }
