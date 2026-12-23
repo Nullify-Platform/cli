@@ -41,9 +41,10 @@ type preflightPolicies struct {
 // values, and not under those of the installed release: policies only add
 // connections, so with both, a connection that the new values close would pass.
 // The Pod loses the release label, which the policies of the release select. It
-// gets a copy of each policy that would select it, also of the hooks, for this Pod only. In an
-// upgrade, one more policy lets it reach the Pods that accept the Pods of the
-// release. Without a policy in the new values, the Pod stays as it is.
+// gets a copy, for this Pod only, of each policy of the chart and of its hooks
+// that would select it. In an upgrade, one more policy lets it reach the Pods
+// that accept the Pods of the release. Without a policy in the new values, the
+// Pod stays as it is.
 func plannedEgress(ctx context.Context, k *kube, values *chartValues, pod map[string]any, upgrade bool) (preflightPolicies, error) {
 	var none preflightPolicies
 	metadata, _ := pod["metadata"].(map[string]any)
