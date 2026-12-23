@@ -445,7 +445,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 	summary.SecretExists = &existsNow
 
 	if o.waitInstall {
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Install the private GitHub App on %s: %s\nWaiting for the installation (up to %s)...\n", conv.Owner.Login, installURL, handoff.wait)
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Install the private GitHub App on %s: %s\n%s\nWaiting for the installation (up to %s)...\n", conv.Owner.Login, installURL, githubInstallNote, handoff.wait)
 		instID, err := waitForGitHubInstallation(ctx, client, resolved.baseURL, conv, handoff.wait)
 		if err != nil {
 			if sink, ok := jsonOutput(cmd); ok {
@@ -1194,6 +1194,10 @@ func upsertSecret(ctx context.Context, k *kube, secretName string, data map[stri
 	return patchSecret(ctx, k, secretName, data)
 }
 
+// githubInstallNote says what surprises a person on the installation page.
+const githubInstallNote = `GitHub preselects "All repositories": choose "Only select repositories" to give Nullify fewer. ` +
+	"After Install, the browser opens the address of this install; an error there is normal until the install runs and its DNS name works."
+
 func waitForGitHubInstallation(ctx context.Context, client *http.Client, baseURL string, conv *githubManifestConversion, wait time.Duration) (int64, error) {
 	key, err := parseGitHubAppKey([]byte(conv.PEM))
 	if err != nil {
@@ -1249,7 +1253,7 @@ func waitForGitHubInstallation(ctx context.Context, client *http.Client, baseURL
 				return 0, fmt.Errorf("read the installations of GitHub App %s: %w", conv.Slug, last)
 			}
 			return 0, &personNeeded{text: fmt.Sprintf("GitHub App %s exists and its keys are saved, but nobody installed it on %s yet. A person with rights on %s must open %s/apps/%s/installations/new, "+
-				"choose the repositories and confirm. Then run the same command again: it continues with this App", conv.Slug, conv.Owner.Login, conv.Owner.Login, baseURL, url.PathEscape(conv.Slug))}
+				"choose the repositories and confirm. %s Then run the same command again: it continues with this App", conv.Slug, conv.Owner.Login, conv.Owner.Login, baseURL, url.PathEscape(conv.Slug), githubInstallNote)}
 		case <-ticker.C:
 			if id, ok, err := checkOnce(); err != nil || ok {
 				return id, err

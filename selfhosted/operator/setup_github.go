@@ -184,7 +184,7 @@ func (r *setupRun) createGitHubApp(ctx context.Context) error {
 	githubAnswersFromSecret(a, githubAppSecretData(conv))
 
 	installURL := cfg.baseURL + "/apps/" + url.PathEscape(conv.Slug) + "/installations/new"
-	_, _ = fmt.Fprintf(r.cmd.ErrOrStderr(), "Install the GitHub App on %s and choose its repositories: %s\nWaiting for the installation (up to %s)...\n", conv.Owner.Login, installURL, handoff.wait)
+	_, _ = fmt.Fprintf(r.cmd.ErrOrStderr(), "Install the GitHub App on %s and choose its repositories: %s\n%s\nWaiting for the installation (up to %s)...\n", conv.Owner.Login, installURL, githubInstallNote, handoff.wait)
 	id, err := waitForGitHubInstallation(ctx, client, cfg.baseURL, conv, handoff.wait)
 	if err != nil {
 		return err
