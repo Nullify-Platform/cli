@@ -126,16 +126,13 @@ func checkCloudIdentities(ctx context.Context, k *kube, values *chartValues, r *
 		r.fail(identityCheck, err.Error())
 		return
 	}
-	if len(accounts) > 0 {
-		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: checking %d cloud identities, each in its own Pod (about a minute)\n", len(accounts))
-	}
 	shared := *k
 	shared.stderr = sharedWriter(k.stderr)
 	results := make([]checkResult, len(accounts))
 	// Every Pod has the same image, so the first one that starts proves it, and
 	// the others then start at the same time. The first Pod of each login starts
 	// alone, so that a refused login stops the others with it.
-	started := false
+	told, started := false, false
 	tried := map[string]bool{}
 	slots := make(chan struct{}, identityPods)
 	var group sync.WaitGroup
@@ -146,6 +143,10 @@ func checkCloudIdentities(ctx context.Context, k *kube, values *chartValues, r *
 			continue
 		}
 
+		if !told {
+			_, _ = fmt.Fprintf(shared.stderr, "nullify selfhosted: checking %d cloud identities, each in its own Pod (about a minute)\n", len(accounts))
+			told = true
+		}
 		// begun gets nil when the Pod runs, and else the error of the check.
 		begun := make(chan error, 2)
 		slots <- struct{}{}

@@ -229,6 +229,27 @@ func TestCheckCloudIdentitiesWaitsOnlyOnceForThePolicies(t *testing.T) {
 	require.Len(t, callsWith(t, calls, "get networkpolicies"), identityPods)
 }
 
+// TestCheckInstalledPodsProbesTheSandboxesAtTheSameTime has a wait that is longer
+// than the time of the checks, so the identity checks use all of it.
+func TestCheckInstalledPodsProbesTheSandboxesAtTheSameTime(t *testing.T) {
+	setForTest(t, &policyWait, time.Hour)
+	calls := fakeToolsWithInput(t, []response{
+		{match: "helm*get manifest*", out: "kind: ServiceAccount\nmetadata: {name: nullify-workload, annotations: {eks.amazonaws.com/role-arn: role}}\n---\nkind: Deployment\nmetadata: {name: nullify-worker}\nspec: {template: {spec: {serviceAccountName: nullify-workload}}}\n"},
+		{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
+		{match: "kubectl*get networkpolicies*", out: `{"items":[{"metadata":{"name":"default-deny"}}]}`},
+	})
+	values := &chartValues{}
+	values.facts.SchemaRunnerImage = "registry.example.com/schema-runner:1"
+	values.Advanced.NetworkPolicy.Enabled = true
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	checkInstalledPods(ctx, testKube(), values, true, &report{out: new(strings.Builder)})
+
+	require.Len(t, callsWith(t, calls, "get networkpolicies"), 1)
+	require.Len(t, callsWith(t, calls, "get service kubernetes"), 1)
+}
+
 func TestCheckInstalledPodsKeepsTheOrderOfItsRows(t *testing.T) {
 	setForTest(t, &policyWait, 0)
 	fakeToolsWithInput(t, []response{
