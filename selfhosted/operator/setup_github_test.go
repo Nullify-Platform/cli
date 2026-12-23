@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -299,6 +300,31 @@ func TestCreateGitHubAppWithoutAnOwnerStops(t *testing.T) {
 
 	require.ErrorIs(t, err, ErrInvalidOption)
 	require.ErrorContains(t, err, "--github-org")
+}
+
+func TestSetupPreviewNamesTheGitHubApp(t *testing.T) {
+	for _, tt := range []struct {
+		name, flag, want string
+		wantErr          error
+	}{
+		{name: "the organization", want: "the private GitHub App Nullify acme in your browser"},
+		{name: "a name that is too long", flag: strings.Repeat("a", 35), wantErr: ErrInvalidOption},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "kubectl*get secret *", out: ""}})
+			out := &bytes.Buffer{}
+			cmd := &cobra.Command{}
+			cmd.SetOut(out)
+			cmd.SetErr(out)
+			r := &setupRun{cmd: cmd, s: &settings{}, k: testKube(),
+				a: &answers{scm: scmGitHub, githubCreate: true, githubOrg: "acme", githubAppName: tt.flag, domain: "nullify.acme.example"}}
+
+			err := r.githubAppAnswers(t.Context())
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, out.String(), tt.want)
+		})
+	}
 }
 
 // TestSetupNamesTheGitHubApp runs setup without a browser and reads the page

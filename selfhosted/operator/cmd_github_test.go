@@ -79,20 +79,21 @@ func TestBuildGitHubAppManifest_PrivateAndModes(t *testing.T) {
 }
 
 func TestGitHubAppNameIsNotTheSameForEverybody(t *testing.T) {
-	for _, tt := range []struct{ name, flag, org, domain, want string }{
+	for _, tt := range []struct{ name, flag, org, domain, day, want string }{
 		{name: "the organization", org: "acme", domain: "nullify.acme.example", want: "Nullify acme"},
 		{name: "the domain of a personal account", domain: "nullify.acme.example", want: "Nullify acme-example"},
 		{name: "another host", domain: "security.acme.example", want: "Nullify security-acme-example"},
 		{name: "a long organization", org: "acme-international-holdings-of-the-north", domain: "nullify.acme.example", want: "Nullify acme-international-holdings"[:maxGitHubAppNameLength]},
 		{name: "no hyphen at the cut", org: "acme-international-groups-of-north", domain: "nullify.acme.example", want: "Nullify acme-international-groups"},
 		{name: "the flag", flag: "Acme Security", org: "acme", domain: "nullify.acme.example", want: "Acme Security"},
+		{name: "34 characters in more bytes", flag: strings.Repeat("ö", 34), org: "acme", domain: "nullify.acme.example", want: strings.Repeat("ö", 34)},
+		{name: "an App that replaces another", org: "acme-international", domain: "nullify.acme.example", day: "2026-12-23", want: "Nullify acme-internatio 2026-12-23"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := resolveGitHubCreateConfig(&githubCreateOptions{name: tt.flag, org: tt.org, domain: tt.domain, webhooks: "relay"}, nil)
+			cfg, err := resolveGitHubCreateConfig(&githubCreateOptions{name: tt.flag, org: tt.org, domain: tt.domain, replaceDay: tt.day, webhooks: "relay"}, nil)
 
 			require.NoError(t, err)
 			require.Equal(t, tt.want, cfg.name)
-			require.LessOrEqual(t, len(cfg.name), maxGitHubAppNameLength)
 		})
 	}
 }
@@ -369,6 +370,7 @@ func TestGitHubCreate_FullLoopbackFlow_SecretsDexValuesAndNoLeak(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rawData, &summary))
 	require.Equal(t, "123456", summary.AppID)
 	require.Equal(t, "nullify-acme", summary.AppSlug)
+	require.Equal(t, "Nullify", summary.AppName, "the name on GitHub, not the proposed one")
 	require.Equal(t, "Iv1.acme123", summary.ClientID)
 	require.Equal(t, "42", summary.OwnerID)
 	require.Equal(t, "8888", summary.InstallationID)

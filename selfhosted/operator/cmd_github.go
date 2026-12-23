@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
@@ -134,8 +135,10 @@ type githubCreateOptions struct {
 	pageFile      string
 	waitBrowser   time.Duration
 	replace       bool
-	waitInstall   bool
-	apply         bool
+	// replaceDay is the day of a run with replace.
+	replaceDay  string
+	waitInstall bool
+	apply       bool
 }
 
 func githubCommand(s *settings) *cobra.Command {
@@ -348,6 +351,9 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 		return err
 	}
 
+	if o.replace {
+		o.replaceDay = s.now().Format(time.DateOnly)
+	}
 	resolved, err := resolveGitHubCreateConfig(o, values)
 	if err != nil {
 		return err
@@ -437,6 +443,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 	installURL := resolved.baseURL + "/apps/" + url.PathEscape(conv.Slug) + "/installations/new"
 	summary.AppID = strconv.FormatInt(conv.ID, 10)
 	summary.AppSlug = conv.Slug
+	summary.AppName = firstNonEmpty(conv.Name, conv.Slug)
 	summary.ClientID = conv.ClientID
 	summary.OwnerID = strconv.FormatInt(conv.Owner.ID, 10)
 	summary.OwnerLogin = conv.Owner.Login
@@ -684,16 +691,28 @@ func (r resolvedGitHubCreate) webhookOrigin() string {
 	return "https://" + r.domain
 }
 
-// defaultGitHubAppName names the App after its organization, else after the
-// domain of the install: an App name is unique on all of GitHub, so the product
-// name alone is taken.
-func defaultGitHubAppName(org, domain string) string {
-	owner := firstNonEmpty(org, strings.ReplaceAll(strings.TrimPrefix(strings.ToLower(domain), "nullify."), ".", "-"))
-	full := "Nullify " + owner
-	if len(full) > maxGitHubAppNameLength {
-		full = full[:maxGitHubAppNameLength]
+// githubAppName returns the name of the App: given, else "Nullify" and the
+// organization, else "Nullify" and the domain of the install. An App name is
+// unique on all of GitHub, so the product name alone is taken. The App that a new
+// one replaces still has its name, so the new one adds the day.
+func githubAppName(given, org, domain, replaceDay string) (string, error) {
+	if given = strings.TrimSpace(given); given != "" {
+		if count := utf8.RuneCountInString(given); count > maxGitHubAppNameLength {
+			return "", fmt.Errorf("%w: the GitHub App name %q has %d characters (GitHub allows at most %d)", ErrInvalidOption, given, count, maxGitHubAppNameLength)
+		}
+		return given, nil
 	}
-	return strings.TrimRight(full, "-")
+
+	owner := firstNonEmpty(org, strings.ReplaceAll(strings.TrimPrefix(strings.ToLower(domain), "nullify."), ".", "-"))
+	day := ""
+	if replaceDay != "" {
+		day = " " + replaceDay
+	}
+	name := "Nullify " + owner
+	if limit := maxGitHubAppNameLength - len(day); len(name) > limit {
+		name = name[:limit]
+	}
+	return strings.TrimRight(name, " -") + day, nil
 }
 
 func resolveGitHubCreateConfig(o *githubCreateOptions, values *chartValues) (resolvedGitHubCreate, error) {
@@ -728,9 +747,9 @@ func resolveGitHubCreateConfig(o *githubCreateOptions, values *chartValues) (res
 		return resolvedGitHubCreate{}, err
 	}
 
-	name := firstNonEmpty(strings.TrimSpace(o.name), defaultGitHubAppName(org, domain))
-	if len(name) > maxGitHubAppNameLength {
-		return resolvedGitHubCreate{}, fmt.Errorf("%w: the GitHub App name %q is %d characters (GitHub allows at most %d)", ErrInvalidOption, name, len(name), maxGitHubAppNameLength)
+	name, err := githubAppName(o.name, org, domain, o.replaceDay)
+	if err != nil {
+		return resolvedGitHubCreate{}, err
 	}
 
 	webhooks := strings.TrimSpace(firstNonEmpty(o.webhooks, v.Webhooks, "direct"))

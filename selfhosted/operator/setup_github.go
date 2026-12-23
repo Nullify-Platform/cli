@@ -40,11 +40,16 @@ func (r *setupRun) githubAppAnswers(ctx context.Context) error {
 		}
 	}
 	if a.githubCreatePlanned() {
-		if _, named := githubAppOwner(a.githubOrg, a.dexGitHubOrg); !named && r.p == nil {
+		org, named := githubAppOwner(a.githubOrg, a.dexGitHubOrg)
+		if !named && r.p == nil {
 			r.say("NOTE: %v", errGitHubOwner)
 		}
+		appName, err := githubAppName(a.githubAppName, org, a.domain, "")
+		if err != nil {
+			return err
+		}
 		if !r.apply {
-			r.say("GitHub App: setup --apply creates the private GitHub App in your browser (the manifest flow of nullify selfhosted github create) and keeps its keys in Secret %s.", githubAppSecret)
+			r.say("GitHub App: setup --apply creates the private GitHub App %s in your browser (the manifest flow of nullify selfhosted github create) and keeps its keys in Secret %s. --github-app-name gives it another name.", appName, githubAppSecret)
 			return nil
 		}
 		if err := r.createGitHubApp(ctx); err != nil {
