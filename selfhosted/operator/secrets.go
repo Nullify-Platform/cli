@@ -43,6 +43,9 @@ type keyGroup struct {
 	// optional is true for keys that the release works without: their absence
 	// is no problem, and secrets init adds them to an owned Secret.
 	optional bool
+	// without tells what the release does without an optional key. The checks
+	// warn about the key when it is set.
+	without string
 }
 
 // secretPlan is a Secret that the chart reads and that the release must have.
@@ -65,6 +68,20 @@ func (p secretPlan) keys() []string {
 		keys = append(keys, group.keys...)
 	}
 	return keys
+}
+
+// warnings lists the optional keys that data lacks and what the release does
+// without them.
+func (p secretPlan) warnings(data map[string][]byte) []string {
+	var warnings []string
+	for _, group := range p.groups {
+		for _, key := range group.keys {
+			if group.optional && group.without != "" && len(data[key]) == 0 {
+				warnings = append(warnings, "no key "+key+". "+group.without)
+			}
+		}
+	}
+	return warnings
 }
 
 // missing returns the keys of the plan that existing lacks, with new values.
@@ -177,12 +194,17 @@ func secretPlans(values *chartValues, release, namespace string) []secretPlan {
 		}
 		if custom != "" {
 			postgres.name, postgres.option, postgres.owned = custom, option, false
+			for i, group := range postgres.groups {
+				if values.dexHasDatabase() && slices.Contains(group.keys, values.Advanced.PostgreSQL.Roles.Dex+"-password") {
+					postgres.groups[i] = dexPassword(values)
+				}
+			}
 		}
 		plans = append(plans, postgres)
 	}
 	if custom := values.PostgreSQL.External.ExistingSecret; values.UsesExternalPostgres() && custom != "" && values.dexHasDatabase() {
 		plans = append(plans, secretPlan{name: custom, option: "postgresql.external.existingSecret",
-			groups: []keyGroup{randomKey(values.Advanced.PostgreSQL.Roles.Dex+"-password", 32, alphanumeric)}})
+			groups: []keyGroup{dexPassword(values)}})
 	}
 	if values.bundledPostgresTLS() {
 		tls := secretPlan{name: name(release, "postgresql-tls"), owned: true, secretType: "kubernetes.io/tls",
@@ -232,6 +254,15 @@ func secretPlans(values *chartValues, release, namespace string) []secretPlan {
 		plans = append(plans, grafana)
 	}
 	return plans
+}
+
+// dexPassword is the password of the role of Dex in a Secret of the operator.
+// Without it, the chart starts Dex with sessions in memory.
+func dexPassword(values *chartValues) keyGroup {
+	group := randomKey(values.Advanced.PostgreSQL.Roles.Dex+"-password", 32, alphanumeric)
+	group.optional = true
+	group.without = "Dex keeps its sessions in memory, so people sign in again after each restart of Dex"
+	return group
 }
 
 // alertStatusToken is the token that the bundled Grafana sends to the API with
@@ -845,12 +876,14 @@ func planSecretsInit(ctx context.Context, k *kube, values *chartValues, pending 
 		}
 
 		if !plan.owned {
-			switch problems := plan.problems(data); {
+			switch problems, warnings := plan.problems(data), plan.warnings(data); {
 			case !found && slices.Contains(pending, plan.name):
 			case !found:
 				incomplete = append(incomplete, fmt.Sprintf("%s names Secret %s, which does not exist (keys %s)", plan.option, plan.name, strings.Join(plan.keys(), ", ")))
 			case len(problems) > 0:
 				incomplete = append(incomplete, fmt.Sprintf("Secret %s of %s: %s. Fix: %s", plan.name, plan.option, strings.Join(problems, "; "), addKeysFix(k, plan.name)))
+			case len(warnings) > 0:
+				_, _ = fmt.Fprintf(k.stderr, "WARNING: Secret %s of %s: %s. To change it: %s\n", plan.name, plan.option, strings.Join(warnings, "; "), dexPasswordFix(k, values, plan.name))
 			default:
 				_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Secret %s (%s) has every key\n", plan.name, plan.option)
 			}
@@ -1068,6 +1101,8 @@ func checkSecretPlans(ctx context.Context, k *kube, values *chartValues, r *repo
 				fix = secretsFix(ctx, k, plan, data)
 			}
 			r.add(checkResult{check: check, status: statusFail, detail: "Secret " + plan.name + ": " + strings.Join(plan.problems(data), "; "), fix: fix})
+		case len(plan.warnings(data)) > 0:
+			r.add(checkResult{check: check, status: statusWarn, detail: "Secret " + plan.name + ": " + strings.Join(plan.warnings(data), "; "), fix: dexPasswordFix(k, values, plan.name)})
 		default:
 			r.pass(check, fmt.Sprintf("Secret %s has the keys that the release needs", plan.name))
 		}
@@ -1079,6 +1114,16 @@ func checkSecretPlans(ctx context.Context, k *kube, values *chartValues, r *repo
 func addKeysFix(k *kube, secret string) string {
 	return "write the missing keys to a file as stringData: {<key>: <value>}, run " +
 		k.kubectlHint("patch secret "+secret+" --type merge --patch-file <file>") + ", and delete the file"
+}
+
+// dexPasswordFix returns the commands that add the password of the role of Dex
+// to a Secret of the operator.
+func dexPasswordFix(k *kube, values *chartValues, secret string) string {
+	role := values.Advanced.PostgreSQL.Roles.Dex
+	patch := fmt.Sprintf(`patch secret %s --type merge --patch-file <(printf '{"data":{"%s-password":"%%s"}}' "$(printf %%s "$(cat <file with the password>)" | base64 | tr -d '\n')")`, secret, role)
+	return "put the password of the role " + role + " in a file (a new password when the migrations make the role), run " + k.kubectlHint(patch) +
+		" (in bash or zsh), and delete the file. Do it before the upgrade. After an upgrade, also run the upgrade again and then " +
+		k.kubectlHint("rollout restart deployment/"+name(k.release, "dex"))
 }
 
 // secretsFix returns the fix of an owned Secret that has only data: secrets
