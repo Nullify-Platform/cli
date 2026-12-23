@@ -528,7 +528,8 @@ func (r *setupRun) managedPull() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	r.say("%s", managedPullNote)
+	r.say("Images: the release pulls from the Nullify registry, so setup turns on the pull credentials of the licence (%s). "+
+		"To pull another way, set %s in a values file", pullCredentialsEnabledPath, pullCredentialsEnabledPath+": false")
 	return path, nil
 }
 
@@ -580,11 +581,19 @@ func (r *setupRun) olderChartScopes() (string, error) {
 // extraValues writes values to a private file that setup removes at its end,
 // and returns its path.
 func (r *setupRun) extraValues(file string, values map[string]any) (string, error) {
-	path, remove, err := writeExtraValues(file, values)
+	data, err := yaml.Marshal(values)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("encode %s: %w", file, err)
 	}
-	r.cleanup = append(r.cleanup, remove)
+	dir, err := os.MkdirTemp("", "nullify-setup-extra-")
+	if err != nil {
+		return "", fmt.Errorf("create %s: %w", file, err)
+	}
+	r.cleanup = append(r.cleanup, func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, file)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return "", fmt.Errorf("write %s: %w", path, err)
+	}
 	return path, nil
 }
 
@@ -1128,7 +1137,13 @@ func (r *setupRun) pullSecret(ctx context.Context) error {
 	if !r.s.installProfileFor(r.lic.claims).CanCallDistribution() || !r.values.Advanced.Images.PullCredentials.Enabled {
 		return nil
 	}
-	return r.s.refreshPullSecrets(ctx, r.k, r.values)
+	secret := firstNonEmpty(r.values.Advanced.Images.PullCredentials.SecretName, name(r.k.release, "registry"))
+	namespaces := []string{r.k.namespace}
+	if jobs := r.values.jobsNamespace(r.k.namespace); jobs != r.k.namespace {
+		namespaces = append(namespaces, jobs)
+	}
+	_, err := r.s.writePullSecrets(ctx, r.k, r.values, secret, namespaces)
+	return err
 }
 
 func (r *setupRun) preflight(ctx context.Context) error {

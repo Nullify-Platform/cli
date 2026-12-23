@@ -45,11 +45,6 @@ type releaseOptions struct {
 	// replaceInstallation is --replace-installation of install: the
 	// installation whose data a new install may take with new install keys.
 	replaceInstallation string
-	// managedPullValues and writePullSecrets turn on the pull credentials of the
-	// Nullify registry and write their Secret. They are nil without a licence
-	// that can get a registry login.
-	managedPullValues func(values *chartValues, files map[string]any) (map[string]any, error)
-	writePullSecrets  func(context.Context, *kube, *chartValues) error
 }
 
 func (o releaseOptions) helmValues() []string {
@@ -139,10 +134,6 @@ func prepareInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions,
 		run.cleanup()
 		return nil, fmt.Errorf("%w%s", err, run.retryHint)
 	}
-	if err := run.managedPull(ctx); err != nil {
-		run.cleanup()
-		return nil, fmt.Errorf("%w%s", err, run.retryHint)
-	}
 	if err := checkReleaseFree(ctx, k, time.Now()); err != nil {
 		run.cleanup()
 		return nil, err
@@ -217,11 +208,6 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 	if o.license != nil {
 		if err := writeInstallLicense(ctx, k, values, o.license); err != nil {
 			return fmt.Errorf("%w%s", err, retryHint)
-		}
-	}
-	if run.writesPullSecret() {
-		if err := o.writePullSecrets(ctx, k, values); err != nil {
-			return fmt.Errorf("write the image pull Secret: %w%s", err, retryHint)
 		}
 	}
 	args := o.installArgs(k.release)
@@ -319,11 +305,6 @@ func previewInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions,
 		} else {
 			_, _ = fmt.Fprintf(k.stdout, "dry run: Secret %s keeps licence %s, no write\n", lic.secret, lic.claims.ID)
 		}
-	}
-	if run.writesPullSecret() {
-		secret := managedPullSecret(k, run.values)
-		plan.Secrets = append(plan.Secrets, secret)
-		_, _ = fmt.Fprintf(k.stdout, "dry run: would write a registry login of the licence to the image pull Secret %s\n", secret)
 	}
 
 	initialized, _, secretsErr := printSecretsPlan(ctx, k, run.values, pending, "")
