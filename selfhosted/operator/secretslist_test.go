@@ -31,6 +31,10 @@ kind: Deployment
 metadata: {name: nullify-runner, namespace: nullify-jobs}
 spec: {template: {spec: {imagePullSecrets: [{name: other-registry}]}}}
 ---
+kind: Secret
+metadata: {name: nullify-rendered, namespace: nullify}
+stringData: {secretName: a-secret-value}
+---
 kind: Ingress
 metadata: {name: nullify}
 spec: {tls: [{secretName: nullify-tls, hosts: [nullify.example.com]}]}
@@ -45,19 +49,23 @@ spec:
 metadata: {name: nullify-migrate}
 spec: {template: {spec: {containers: [{env: [{name: KEY, valueFrom: {secretKeyRef: {name: nullify-ai, key: fireworks-api-key}}}]}]}}}
 `
-	listedSecrets = "nullify-ai\tnullify\t2026-12-01T10:00:00Z\t2026-12-01T10:00:00Z 2026-12-20T10:00:00Z \tanthropic-api-key fireworks-api-key \n" +
-		"nullify-before\tnullify\t2026-12-02T10:00:00Z\t\tkey \n" +
-		"nullify-generated\t<no value>\t2026-12-01T10:00:00Z\t<no value> \ta b c d \n" +
-		"nullify-registry\t\t2026-12-01T10:00:00Z\t\t.dockerconfigjson \n" +
-		"nullify-tls\t\t2026-12-01T10:00:00Z\t\ttls.crt tls.key \n" +
-		"someone-else\tother\t2026-12-01T10:00:00Z\t\tpassword \n"
+	listedSecrets = "nullify-ai\tnullify\t2026-12-01T10:00:00Z\t2026-12-01T10:00:00Z 2026-12-20T10:00:00Z \tanthropic-api-key fireworks-api-key \t\n" +
+		"nullify-before\tnullify\t2026-12-02T10:00:00Z\t\tkey \t\n" +
+		"nullify-generated\t<no value>\t2026-12-01T10:00:00Z\t<no value> \tinstall-id integrations-encryption-key job-token-key wrapping-key-k1 \t\n" +
+		"nullify-pg-server\tnullify\t2026-12-01T10:00:00Z\t\ttls.crt \tCluster/nullify-pg \n" +
+		"nullify-registry\t\t2026-12-01T10:00:00Z\t\t.dockerconfigjson \t\n" +
+		"nullify-tls\t\t2026-12-01T10:00:00Z\t\ttls.crt tls.key \t\n" +
+		"someone-else\tother\t2026-12-01T10:00:00Z\t\tpassword \t\n"
 )
 
 func TestSecretsList(t *testing.T) {
 	calls := fakeTools(t, []response{
 		{match: "helm*list*", out: installed},
-		{match: "helm*get manifest*", out: listedManifest},
+		{match: "helm*history*", out: `[{"revision":1,"status":"superseded"},{"revision":2,"status":"deployed"},{"revision":3,"status":"failed"}]`},
+		{match: "helm*get manifest*--revision 3*", out: listedManifest},
+		{match: "helm*get manifest*--revision 2*", out: "kind: Deployment\nmetadata: {name: nullify-api}\nspec: {template: {spec: {imagePullSecrets: [{name: nullify-before}]}}}\n"},
 		{match: "helm*get hooks*", out: listedHooks},
+		{match: "kubectl*--namespace nullify-jobs get secrets*"},
 		{match: "kubectl*get secrets*", out: listedSecrets},
 	})
 	k := &kube{context: "prod", namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
@@ -66,30 +74,45 @@ func TestSecretsList(t *testing.T) {
 	require.NoError(t, err)
 
 	created, before, rotated := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC), time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC), time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
-	api := []string{"Deployment/nullify-api"}
+	api, pg := []string{"Deployment/nullify-api"}, []string{"Cluster/nullify-pg"}
 	require.Equal(t, []SecretUse{
-		{Name: "nullify-ai", Keys: []string{"anthropic-api-key", "fireworks-api-key"}, Created: &created, Changed: &rotated, UsedBy: []string{"Deployment/nullify-api", "Job/nullify-migrate"}},
-		{Name: "nullify-backup", Missing: true, UsedBy: []string{"Cluster/nullify-pg"}},
-		{Name: "nullify-before", Keys: []string{"key"}, Created: &before, Changed: &before, UsedBy: []string{}},
-		{Name: "nullify-ca", Missing: true, UsedBy: api},
-		{Name: "nullify-generated", Keys: []string{"a", "b", "c", "d"}, Created: &created, Changed: &created, UsedBy: api},
-		{Name: "nullify-registry", Keys: []string{".dockerconfigjson"}, Created: &created, Changed: &created, UsedBy: api},
-		{Name: "nullify-superuser", Missing: true, UsedBy: []string{"Cluster/nullify-pg"}},
-		{Name: "nullify-tls", Keys: []string{"tls.crt", "tls.key"}, Created: &created, Changed: &created, UsedBy: []string{"Ingress/nullify"}},
+		{Namespace: "nullify", Name: "nullify-ai", Keys: []string{"anthropic-api-key", "fireworks-api-key"}, Created: &created, Changed: &rotated, UsedBy: []string{"Deployment/nullify-api", "Job/nullify-migrate"}},
+		{Namespace: "nullify", Name: "nullify-backup", Missing: true, UsedBy: pg},
+		{Namespace: "nullify", Name: "nullify-before", Keys: []string{"key"}, Created: &before, Changed: &before, UsedBy: api},
+		{Namespace: "nullify", Name: "nullify-ca", Missing: true, UsedBy: api},
+		{Namespace: "nullify", Name: "nullify-generated", Keys: []string{"install-id", "integrations-encryption-key", "job-token-key", "wrapping-key-k1"},
+			EncryptionKeys: []string{"integrations-encryption-key", "wrapping-key-k1"}, Created: &created, Changed: &created, UsedBy: api},
+		{Namespace: "nullify", Name: "nullify-mail", Missing: true, Optional: true, UsedBy: api},
+		{Namespace: "nullify", Name: "nullify-pg-server", Keys: []string{"tls.crt"}, Created: &created, Changed: &created, UsedBy: pg},
+		{Namespace: "nullify", Name: "nullify-registry", Keys: []string{".dockerconfigjson"}, Created: &created, Changed: &created, UsedBy: api},
+		{Namespace: "nullify", Name: "nullify-superuser", Missing: true, UsedBy: pg},
+		{Namespace: "nullify", Name: "nullify-tls", Keys: []string{"tls.crt", "tls.key"}, Created: &created, Changed: &created, UsedBy: []string{"Ingress/nullify"}},
+		{Namespace: "nullify-jobs", Name: "other-registry", Missing: true, UsedBy: []string{"Deployment/nullify-runner"}},
 	}, secrets)
-	require.Len(t, callsWith(t, calls, "--field-selector type!=helm.sh/release.v1"), 1)
+	require.Len(t, callsWith(t, calls, "--field-selector type!=helm.sh/release.v1"), 2)
 
 	var out bytes.Buffer
 	require.NoError(t, printSecrets(&out, secrets, rotated.Add(72*time.Hour)))
 	require.Regexp(t, `nullify-ai +2026-12-20 \(3 days\) +anthropic-api-key, fireworks-api-key +Deployment/nullify-api, Job/nullify-migrate\n`, out.String())
-	require.Regexp(t, `nullify-before +2026-12-02 \(21 days\) +key +no object of the release\n`, out.String())
+	require.Regexp(t, `nullify-mail +not in the namespace \(optional\) `, out.String())
+	require.Contains(t, out.String(), "Encryption keys in nullify-generated: integrations-encryption-key, wrapping-key-k1. "+encryptionKeysNote)
+	require.NotContains(t, out.String(), "a-secret-value")
 	require.Regexp(t, `nullify-ca +not in the namespace +- +Deployment/nullify-api\n`, out.String())
-	require.Regexp(t, `nullify-generated .* a, b, c and 1 more `, out.String())
+	require.Regexp(t, `nullify-generated .* install-id, integrations-encryption-key, job-token-key and 1 more `, out.String())
 }
 
 func TestSecretsListOfAnAbsentRelease(t *testing.T) {
 	testHome(t)
 	fakeTools(t, []response{{match: "helm*list*", out: "[]"}})
+
+	_, _, err := runSelfhosted(t, Options{}, "secrets", "list", "--kube-context", "prod")
+
+	require.ErrorIs(t, err, ErrReleaseMissing)
+}
+
+func TestSecretsListOfAnUninstalledReleaseWithItsHistory(t *testing.T) {
+	testHome(t)
+	fakeTools(t, []response{{match: "helm*list*", out: installed}, {match: "helm*history*", out: `[{"revision":3,"status":"uninstalled"}]`}})
 
 	_, _, err := runSelfhosted(t, Options{}, "secrets", "list", "--kube-context", "prod")
 
@@ -102,7 +125,8 @@ func TestSecretsTemplatePrintsNoValue(t *testing.T) {
 	list := map[string]any{"items": []any{
 		map[string]any{
 			"metadata": map[string]any{"name": "nullify-ai", "labels": map[string]any{"app.kubernetes.io/instance": "nullify"}, "creationTimestamp": "2026-12-01T10:00:00Z",
-				"managedFields": []any{map[string]any{"manager": "helm", "time": "2026-12-01T10:00:00Z"}, map[string]any{"manager": "nullify", "time": "2026-12-20T10:00:00Z"}}},
+				"managedFields":   []any{map[string]any{"manager": "helm", "time": "2026-12-01T10:00:00Z"}, map[string]any{"manager": "nullify", "time": "2026-12-20T10:00:00Z"}},
+				"ownerReferences": []any{map[string]any{"kind": "Cluster", "name": "nullify-pg"}}},
 			"data": map[string]any{"fireworks-api-key": "c2VjcmV0LXZhbHVl", "anthropic-api-key": "c2VjcmV0LXZhbHVl"},
 		},
 		map[string]any{"metadata": map[string]any{"name": "empty", "creationTimestamp": "2026-12-01T10:00:00Z"}},
@@ -111,6 +135,6 @@ func TestSecretsTemplatePrintsNoValue(t *testing.T) {
 
 	require.NoError(t, template.Must(template.New("secrets").Parse(secretsTemplate)).Execute(&out, list))
 
-	require.Equal(t, "nullify-ai\tnullify\t2026-12-01T10:00:00Z\t2026-12-01T10:00:00Z 2026-12-20T10:00:00Z \tanthropic-api-key fireworks-api-key \n"+
-		"empty\t\t2026-12-01T10:00:00Z\t\t\n", out.String())
+	require.Equal(t, "nullify-ai\tnullify\t2026-12-01T10:00:00Z\t2026-12-01T10:00:00Z 2026-12-20T10:00:00Z \tanthropic-api-key fireworks-api-key \tCluster/nullify-pg \n"+
+		"empty\t\t2026-12-01T10:00:00Z\t\t\t\n", out.String())
 }
