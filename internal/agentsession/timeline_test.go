@@ -28,10 +28,10 @@ func TestTimeline(t *testing.T) {
 			update(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hel"}}`), update(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"lo"}}`),
 		}, want: "agent> Hello\n"},
 		{name: "a message of a person is shown once", events: []models.EndpointsAgentSessionEvent{
-			steer, update(`{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"also add a test"},"_meta":{"nullify":{"inputId":"c1"}}}`),
+			steer, update(`{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"also add a test"},"_meta":{"nullify":{"input_id":"c1"}}}`),
 		}, want: "Ada> also add a test\n"},
 		{name: "a tool call", events: []models.EndpointsAgentSessionEvent{
-			update(`{"sessionUpdate":"tool_call","toolCallId":"t","title":"go test","status":"in_progress","_meta":{"nullify":{"toolName":"Bash"}}}`),
+			update(`{"sessionUpdate":"tool_call","toolCallId":"t","title":"go test","status":"in_progress","_meta":{"nullify":{"tool_name":"Bash"}}}`),
 			update(`{"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed","rawOutput":"ok"}`),
 		}, want: "tool> Bash  go test\ntool> Bash  go test: done\n    ok\n"},
 		{name: "long output is cut and says so", events: []models.EndpointsAgentSessionEvent{
