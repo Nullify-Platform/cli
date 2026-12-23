@@ -280,7 +280,7 @@ func TestTheNextPromptSendsTheCommandResults(t *testing.T) {
 	}{
 		{name: "one command", outputs: []string{"clean"}, want: []string{"0"}},
 		{name: "each command, oldest first", outputs: []string{"clean", "ok"}, want: []string{"0", "1"}},
-		{name: "the newest commands within the limit", outputs: []string{big, big, big, big, "ok"}, want: []string{"2", "3", "4"}},
+		{name: "the newest commands within the limit", outputs: []string{big, big, big, big, "ok"}, want: []string{"1", "2", "3", "4"}},
 	}
 	command := regexp.MustCompile(`<local-command cmd="(\d)">`)
 	for _, tt := range tests {

@@ -26,7 +26,6 @@ import (
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/checkpoint"
 	"github.com/nullify-platform/cli/internal/client"
-	"github.com/nullify-platform/cli/internal/gateway"
 	"github.com/nullify-platform/cli/internal/hooks"
 	"github.com/nullify-platform/cli/internal/instance"
 	"github.com/nullify-platform/cli/internal/lib"
