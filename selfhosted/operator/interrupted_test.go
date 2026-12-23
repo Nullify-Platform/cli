@@ -808,6 +808,7 @@ func TestTheCommandsOfASecondSignalWork(t *testing.T) {
 		{operation: operationRestore, want: []string{status, removeLock}, confirm: removeLock + value},
 		{operation: operationMigrate, want: []string{status, removeLock}, confirm: removeLock + value},
 		{operation: operationUninstall, want: []string{status, removeLock}, confirm: removeLock + value},
+		{operation: operationRotate, want: []string{status, removeLock}, confirm: removeLock + value},
 	}
 	for _, tt := range tests {
 		t.Run(tt.operation, func(t *testing.T) {

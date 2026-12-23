@@ -62,13 +62,15 @@ func TestSecretWriter(t *testing.T) {
 		{name: "External Secrets without an owner", metadata: `{"annotations":{"reconcile.external-secrets.io/data-hash":"a"}}`, want: "External Secrets Operator"},
 		{name: "the CSI driver", metadata: `{"labels":{"secrets-store.csi.k8s.io/managed":"true"}}`, want: "the Secrets Store CSI driver"},
 		{name: "Argo CD", metadata: `{"labels":{"argocd.argoproj.io/instance":"apps"}}`, want: "Argo CD (application apps)"},
+		{name: "the chart of this release", metadata: `{"labels":{"app.kubernetes.io/managed-by":"Helm"},"annotations":{"meta.helm.sh/release-name":"nullify"}}`},
+		{name: "another chart", metadata: `{"labels":{"app.kubernetes.io/managed-by":"Helm"},"annotations":{"meta.helm.sh/release-name":"keys"}}`, want: "Helm release keys"},
 		{name: "another manager", metadata: `{"labels":{"app.kubernetes.io/managed-by":"vault"}}`, want: "vault"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var secret clusterSecret
 			require.NoError(t, json.Unmarshal([]byte(`{"metadata":`+tt.metadata+`}`), &secret))
 
-			require.Equal(t, tt.want, secret.writer())
+			require.Equal(t, tt.want, secret.writer("nullify"))
 		})
 	}
 }
@@ -132,6 +134,7 @@ func TestSecretsRotate(t *testing.T) {
 				response{match: "helm*list*", out: installed},
 				response{match: "helm*history*", out: `[{"revision":1,"status":"deployed"}]`},
 				response{match: "helm*get values*", out: tt.values},
+				response{match: "helm*status*", out: `{"version":1,"info":{"status":"deployed"}}`},
 				response{match: "kubectl*get deployments,statefulsets*", out: rotatedWorkloads},
 				response{match: "kubectl*get secret nullify-generated*", out: secret},
 				response{match: "kubectl*get lease*", next: leaseJSON(t, holder, time.Now())},
@@ -159,6 +162,49 @@ func TestSecretsRotate(t *testing.T) {
 			require.Equal(t, tt.wantOld, old)
 		})
 	}
+}
+
+// TestInterruptedRotationWritesTheEarlierValue sends a signal while the command
+// waits for a workload.
+func TestInterruptedRotationWritesTheEarlierValue(t *testing.T) {
+	testHome(t)
+	holder := runHolder(t, "me@laptop/run-1")
+	calls := fakeToolsWithInput(t, []response{
+		{match: "helm*list*", out: installed},
+		{match: "helm*history*", out: `[{"revision":1,"status":"deployed"}]`},
+		{match: "helm*get values*", out: "{}"},
+		{match: "helm*status*", out: `{"version":1,"info":{"status":"deployed"}}`},
+		{match: "kubectl*get deployments,statefulsets*", out: rotatedWorkloads},
+		{match: "kubectl*get secret nullify-generated*", out: `{"metadata":{"name":"nullify-generated"},"data":{"sandbox-guest-key":"b2xkLXZhbHVl"}}`},
+		{match: "kubectl*get lease*", next: leaseJSON(t, holder, time.Now())},
+	})
+	patches := recordPatches(t, calls)
+	tool, waiting := filepath.Join(filepath.Dir(calls), "kubectl"), filepath.Join(filepath.Dir(calls), "waiting")
+	wait := "\nif [[ \"$*\" == *\"rollout status\"* && ! -e \"" + waiting + "\" ]]; then touch \"" + waiting + "\"; exec sleep 60; fi\n"
+	require.NoError(t, os.WriteFile(tool, []byte(strings.Replace(string(mustRead(t, tool)), "\n", wait, 1)), 0o700))
+	signals := make(chan os.Signal, 1)
+	replaceSignals(t, signals)
+	go func() {
+		for {
+			if _, err := os.Stat(waiting); err == nil {
+				signals <- os.Interrupt
+				return
+			}
+			select {
+			case <-t.Context().Done():
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}()
+
+	_, stderr, err := runSelfhosted(t, Options{}, "secrets", "rotate", "sandbox-guest-key", "--apply", "--kube-context", "prod")
+
+	require.ErrorIs(t, err, ErrInterrupted)
+	require.ErrorContains(t, err, "has its earlier keys again. The workloads run with it")
+	require.Contains(t, stderr, "maintenance unlock --force")
+	require.Contains(t, string(mustRead(t, patches)), `{"data":{"sandbox-guest-key":"b2xkLXZhbHVl"}}`)
+	require.Len(t, callsWith(t, calls, "delete lease nullify-maintenance"), 1)
 }
 
 // TestUndoRotationThatCannotWrite keeps the new value and says what to do.

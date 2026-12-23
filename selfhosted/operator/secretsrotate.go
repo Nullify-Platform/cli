@@ -144,7 +144,7 @@ func rotateSecret(ctx context.Context, cmd *cobra.Command, k *kube, name string,
 	if err != nil {
 		return err
 	}
-	if writer := current.writer(); writer != "" {
+	if writer := current.writer(k.release); writer != "" {
 		return fmt.Errorf("%w: %s manages Secret %s and would write the old value again. Change key %s there, then restart the workloads that nullify selfhosted secrets list names", ErrInvalidOption, writer, secret, r.key)
 	}
 	if len(data[r.key]) == 0 {
@@ -176,10 +176,13 @@ func rotateSecret(ctx context.Context, cmd *cobra.Command, k *kube, name string,
 }
 
 // applyRotation writes the new value and restarts the readers while it holds
-// the maintenance Lease, so that no upgrade, backup or other rotation runs at
-// the same time.
+// the maintenance Lease, so that no upgrade, restore or other rotation starts
+// at the same time.
 func applyRotation(ctx context.Context, k *kube, r rotation, secret string, readers []string, timeout string) error {
 	if err := refuseUnfinished(ctx, k); err != nil {
+		return err
+	}
+	if err := checkHelmNotPending(ctx, k); err != nil {
 		return err
 	}
 	holder := newHolder()
@@ -214,7 +217,7 @@ func applyRotation(ctx context.Context, k *kube, r rotation, secret string, read
 // restarts the readers.
 func undoRotation(ctx context.Context, k *kube, r rotation, snapshots []secretSnapshot, readers []string, cause error) error {
 	again := fmt.Errorf("the workloads can have different values: run nullify selfhosted secrets rotate %s --apply again", r.name)
-	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: writing the earlier value again and restarting %s. Wait for the end. If you stop it, run nullify selfhosted secrets rotate %s --apply again\n",
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: writing the earlier value again and restarting %s. Wait for the end. If you stop it, free the lock with nullify selfhosted maintenance unlock --force, then run nullify selfhosted secrets rotate %s --apply again\n",
 		strings.Join(readers, ", "), r.name)
 
 	restored, err := restoreSecretKeys(ctx, k, snapshots)
@@ -235,7 +238,7 @@ func restartReaders(ctx context.Context, k *kube, readers []string, timeout stri
 	}
 	for _, reader := range readers {
 		if _, err := k.kubectlIn(ctx, "rollout", "status", reader, "--timeout="+timeout); err != nil {
-			return fmt.Errorf("%s did not become ready: %w. nullify selfhosted diagnose shows why", reader, err)
+			return fmt.Errorf("%s did not become ready: %w. nullify selfhosted diagnose shows why. For a worker of an old build that no run needs, see nullify selfhosted doctor --drain-workers", reader, err)
 		}
 	}
 	return nil
@@ -271,8 +274,8 @@ func keyReaders(ctx context.Context, k *kube, secret, key string) ([]string, err
 }
 
 // writer names what writes the Secret from another place, and would write the
-// old value again, or is empty.
-func (s clusterSecret) writer() string {
+// old value again, or is empty for a Secret of release.
+func (s clusterSecret) writer(release string) string {
 	if owners := s.Metadata.OwnerReferences; len(owners) > 0 {
 		return owners[0].Kind + " " + owners[0].Name
 	}
@@ -286,7 +289,11 @@ func (s clusterSecret) writer() string {
 	case s.Metadata.Labels["secrets-store.csi.k8s.io/managed"] == "true":
 		return "the Secrets Store CSI driver"
 	}
-	if manager := s.Metadata.Labels["app.kubernetes.io/managed-by"]; manager != cliManager && manager != "Helm" {
+	owner := s.Metadata.Annotations["meta.helm.sh/release-name"]
+	switch manager := s.Metadata.Labels["app.kubernetes.io/managed-by"]; {
+	case owner != "" && owner != release:
+		return "Helm release " + owner
+	case manager != cliManager && manager != "Helm":
 		return manager
 	}
 	return ""
