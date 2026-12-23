@@ -14,10 +14,15 @@ import (
 // database: an owner that the restoring role cannot hand objects to, an owner
 // that PostgreSQL refuses as the new owner of a table, and an extension that
 // the server does not have. The first line is the version.
+//
+// A restore needs SET to give an object to its owner, and USAGE to fill and
+// grant it after that. MEMBER says neither: a role can be granted WITH SET
+// FALSE, and Aurora answers false for pg_database_owner, whose member is the
+// owner of the database.
 const dumpTargetSQL = `SELECT current_setting('server_version_num')::int / 10000;
 SELECT format('role %s owns objects of the dump, and %s cannot act as it', coalesce(r.rolname, o || ' (missing)'), current_user)
 FROM unnest(string_to_array(:'owners', ',')) o LEFT JOIN pg_roles r ON r.rolname = o
-WHERE r.oid IS NULL OR NOT pg_has_role(current_user, r.oid, 'MEMBER') ORDER BY 1;
+WHERE r.oid IS NULL OR NOT pg_has_role(current_user, r.oid, 'SET') OR NOT pg_has_role(current_user, r.oid, 'USAGE') ORDER BY 1;
 SELECT format('role %s owns tables of the dump, and it has no CREATE right on schema public', r.rolname)
 FROM unnest(string_to_array(:'creators', ',')) o JOIN pg_roles r ON r.rolname = o
 WHERE r.rolname <> current_user AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)

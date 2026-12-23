@@ -75,7 +75,7 @@ jobs:
           go -C selfhosted vet ./...
           go -C selfhosted test -skip TestIntegration ./...
       - name: read and restore the licence state on PostgreSQL
-        run: go -C selfhosted test -count=1 -timeout=5m -run '^TestIntegration(LicenseStateMerge|DatabaseContent)$' ./operator/
+        run: go -C selfhosted test -count=1 -timeout=8m -run '^TestIntegration(LicenseStateMerge|DatabaseContent|DumpTarget)$' ./operator/
       - name: list the tests that need the chart
         # The chart is not in this repository. The CI of the chart runs these
         # tests against this CLI.
