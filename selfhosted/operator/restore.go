@@ -333,7 +333,7 @@ func restoreData(ctx context.Context, k *kube, o restoreOptions, j *journal, ins
 	} else {
 		if err := step(stepInstall, func() error {
 			err := installForRestore(ctx, k, o, installArgs, values)
-			if made, readErr := k.releaseInstalled(ctx); readErr == nil && made {
+			if made, readErr := k.releaseInstalled(context.WithoutCancel(ctx)); readErr == nil && made {
 				j.RepeatFlags = o.installedFlags
 			}
 			return err

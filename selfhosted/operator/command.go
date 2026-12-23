@@ -679,7 +679,7 @@ func testCommand(s *settings) *cobra.Command {
 }
 
 // restoreRepeatFlags are the flags that a repeat of a restore needs again.
-var restoreRepeatFlags = []string{"chart", "version", "secrets-key", "rehearsal", "force", "replace-installation", "license", "dist-url"}
+var restoreRepeatFlags = []string{"chart", "version", "secrets-key", "rehearsal", "force", "replace-installation", "license", "release-key-file", "dist-url"}
 
 func restoreCommand(s *settings) *cobra.Command {
 	o := restoreOptions{}
@@ -725,7 +725,7 @@ func restoreCommand(s *settings) *cobra.Command {
 			if o.onlyMissing && (!o.secretsOnly || o.force) {
 				return fmt.Errorf("%w: --only-missing goes with --secrets-only and without --force", ErrInvalidOption)
 			}
-			if err := fullPaths(cmd.Flags(), "chart", "secrets-key", "values"); err != nil {
+			if err := fullPaths(cmd.Flags(), "chart", "secrets-key", "values", "license", "release-key-file"); err != nil {
 				return err
 			}
 			o.values = s.values

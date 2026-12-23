@@ -635,7 +635,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		installedFacts, _ := readVersionFacts(ctx, k)
 		*j = journal{Operation: operationUpgrade, From: from, To: j.To, Chart: j.Chart, ChartVersion: values.chartVersion,
 			ChartSHA256: j.ChartSHA256, ChartVerified: j.ChartVerified, Values: o.release.values, ValuesSHA256: valueDigests,
-			AllowDowngrade: o.release.allowDowngrade, AllowDataStoreChange: o.allowDataStoreChange, Set: o.release.set, BackupDir: o.release.backupDir, Recipient: o.backup.recipient, SkipDatabases: o.backup.skipDatabases,
+			AllowDowngrade: o.release.allowDowngrade, AllowDataStoreChange: o.allowDataStoreChange, Set: o.release.set, BackupDir: o.release.backupDir, Recipient: fullPath(o.backup.recipient), SkipDatabases: o.backup.skipDatabases,
 			IncludeVulnDatabase: o.backupVulnDatabase, NoBackup: o.noBackup, SkipVerify: o.skipVerify, NoRollback: o.noRollback, FromRevision: revision, FromDeployed: deployed, MigrationKey: installedFacts.MigrationKey,
 			TargetMigrationKey: values.facts.MigrationKey, StartedAt: u.now().UTC()}
 	}

@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"context"
 	"os"
 	"testing"
 
@@ -98,7 +99,8 @@ func TestRepeatFlags(t *testing.T) {
 }
 
 // TestAStoppedInstallOfARestoreDropsTheValuesFiles checks that the repeat has
-// the values files of a rehearsal only while the release does not exist.
+// the values files of a rehearsal only while the release does not exist, also
+// after an interruption.
 func TestAStoppedInstallOfARestoreDropsTheValuesFiles(t *testing.T) {
 	const first, installed = " --rehearsal --values /copy.yaml", " --rehearsal"
 	for _, tt := range []struct {
@@ -112,9 +114,13 @@ func TestAStoppedInstallOfARestoreDropsTheValuesFiles(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, []response{{match: "helm*list*", out: tt.list}, {match: "*", exit: 1, stderr: "error: refused"}})
 			j := &journal{Operation: operationRestore, State: journalFailed, BackupDir: "/backup", RepeatFlags: first}
-			run := func(_ string, step func() error) error { return step() }
+			ctx, interrupt := context.WithCancel(t.Context())
+			run := func(_ string, step func() error) error {
+				interrupt()
+				return step()
+			}
 
-			err := restoreData(t.Context(), testKube(), restoreOptions{stamp: "x", repeatFlags: first, installedFlags: installed, timeout: "1s"}, j, false, nil, &chartValues{}, nil, nil, nil, run)
+			err := restoreData(ctx, testKube(), restoreOptions{stamp: "x", repeatFlags: first, installedFlags: installed, timeout: "1s"}, j, false, nil, &chartValues{}, nil, nil, nil, run)
 
 			require.Error(t, err)
 			require.Equal(t, "nullify selfhosted restore --from /backup"+tt.want, j.continueCommand())
