@@ -44,23 +44,44 @@ func useCIEnv(t *testing.T) {
 	})
 }
 
-// fakeScannerAPI records every request a CI command sends and answers each
-// one with the status and body that respond returns.
+// fakeScannerAPI records every request a CI command sends, except the
+// repository check, and answers each one with a status and a body.
 type fakeScannerAPI struct {
 	mu       sync.Mutex
 	received []string
 }
 
+// monitoredRepositories answers GET /admin/repositories with a scanned repository for each ID the request names.
+func monitoredRepositories(r *http.Request) (int, string) {
+	var rows []string
+	for _, id := range r.URL.Query()["ids"] {
+		rows = append(rows, `{"owner":"acme","repository":"app","repositoryId":"`+id+`","isEnrolled":true,"timestamp":"2026-01-02T03:04:05Z",`+
+			`"scanScope":{"code":{"inScope":true},"secrets":{"inScope":true}}}`)
+	}
+	return http.StatusOK, `{"repositories":[` + strings.Join(rows, ",") + `]}`
+}
+
+// serveScannerAPI answers the finding routes with respond and reports every repository as monitored.
 func serveScannerAPI(t *testing.T, respond func(*http.Request) (int, string)) *fakeScannerAPI {
+	t.Helper()
+	return serveAPI(t, monitoredRepositories, respond)
+}
+
+// serveAPI answers GET /admin/repositories with repositories and every other route with respond.
+func serveAPI(t *testing.T, repositories, respond func(*http.Request) (int, string)) *fakeScannerAPI {
 	t.Helper()
 	api := &fakeScannerAPI{}
 	transport := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = transport })
 	http.DefaultTransport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-		api.mu.Lock()
-		api.received = append(api.received, r.URL.RequestURI())
-		api.mu.Unlock()
-		status, body := respond(r)
+		answer := repositories
+		if r.URL.Path != "/admin/repositories" {
+			answer = respond
+			api.mu.Lock()
+			api.received = append(api.received, r.URL.RequestURI())
+			api.mu.Unlock()
+		}
+		status, body := answer(r)
 		return &http.Response{
 			StatusCode: status,
 			Header:     http.Header{"Content-Type": []string{"application/json"}},
