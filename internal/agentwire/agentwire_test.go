@@ -151,6 +151,8 @@ func TestDecodeEnvelopeRefusesBrokenMessages(t *testing.T) {
 		{name: "stream joined without an expiry", raw: `{"action":"agent","v":1,"type":"stream.joined","id":"` + id + `","body":{"streamId":"x","epoch":1,"mayInput":false}}`, wantErr: ErrInvalidMessage},
 		{name: "session open with an unknown origin", raw: `{"action":"agent","v":1,"type":"session.open","id":"` + id + `","body":{"localId":"l","backend":"codex","mode":"coding","tokenSource":"customer","origin":{"kind":"email"}}}`, wantErr: ErrInvalidMessage},
 		{name: "message over the size limit", raw: `{"action":"agent","v":1,"type":"error","id":"` + id + `","body":{"code":"x","message":"` + strings.Repeat("a", MaxMessageBytes) + `"}}`, wantErr: ErrTooLarge},
+		{name: "a heartbeat with the session status of a newer host", raw: `{"action":"agent","v":1,"type":"heartbeat","id":"` + id + `","body":{"sessions":[{"sessionId":"s","status":"hibernating"}]}}`, wantErr: nil},
+		{name: "a heartbeat with no session status", raw: `{"action":"agent","v":1,"type":"heartbeat","id":"` + id + `","body":{"sessions":[{"sessionId":"s"}]}}`, wantErr: ErrInvalidMessage},
 		{name: "valid heartbeat", raw: `{"action":"agent","v":1,"type":"heartbeat","id":"` + id + `","body":{"sessions":[{"sessionId":"s","status":"running"}]}}`, wantErr: nil},
 	}
 

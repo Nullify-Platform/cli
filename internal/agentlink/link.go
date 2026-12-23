@@ -334,6 +334,9 @@ type conn struct {
 	sentRequests  map[string]bool
 	sentCancels   map[string]bool
 	remoteToLocal map[string]string
+	// refused holds the sessions that hello named and Nullify did not take:
+	// deleted in Nullify, or on another enrolment of this machine.
+	refused map[string]bool
 	// reported holds the capabilities of the last heartbeat (capabilitiesOf).
 	reported map[string]string
 	streams  *streamMux
@@ -353,6 +356,7 @@ func newConn(l *Link, ws *websocket.Conn, e Enrolment) *conn {
 		sentRequests:  map[string]bool{},
 		sentCancels:   map[string]bool{},
 		remoteToLocal: map[string]string{},
+		refused:       map[string]bool{},
 		acked:         make(chan struct{}, 1),
 		helloOK:       make(chan agentwire.HelloOK, 1),
 		commands:      make(chan pushFrame, 64),
@@ -506,6 +510,7 @@ func (c *conn) hello(ctx context.Context) error {
 		if cur.Epoch == "" {
 			continue
 		}
+		c.refused[s.RemoteID] = true
 		h.Sessions = append(h.Sessions, agentwire.HelloSession{SessionID: s.RemoteID, Epoch: cur.Epoch, LastSeq: cur.Seq})
 	}
 	_, err := c.sendEnvelope(ctx, "", h)
@@ -553,6 +558,7 @@ func (c *conn) applyHelloOK(ok agentwire.HelloOK) error {
 		}
 	}
 	for _, a := range ok.Sessions {
+		delete(c.refused, a.SessionID)
 		s, found := local[a.SessionID]
 		if !found {
 			continue
@@ -600,10 +606,12 @@ func (c *conn) reportCapabilities(ctx context.Context) error {
 	return c.sendHeartbeat(ctx, live)
 }
 
+// liveSessions leaves out the sessions that Nullify refused at hello: a
+// server refuses the whole heartbeat, and drops the link, for one of them.
 func (c *conn) liveSessions() []agentwire.HeartbeatSession {
 	live := []agentwire.HeartbeatSession{}
 	for _, s := range c.l.opts.Local.Sessions() {
-		if s.RemoteID != "" && s.Status != "" {
+		if s.RemoteID != "" && s.Status != "" && !c.refused[s.RemoteID] {
 			live = append(live, agentwire.HeartbeatSession{SessionID: s.RemoteID, Status: s.Status, Capabilities: c.capabilities(s)})
 		}
 	}
@@ -1154,6 +1162,9 @@ func (c *conn) start(ctx context.Context, s agentwire.SessionStart) {
 		}
 	}
 	ack := agentwire.CommandAck{ControlID: controlID, SessionID: s.SessionID, OK: code == "", Error: code}
+	if code == AckUnsupported {
+		ack.Reason = fmt.Sprintf("the agent %q is not installed on this host", s.Backend)
+	}
 	c.l.remember(ack)
 	c.sendAck(ctx, ack)
 	c.l.Wake()
@@ -1184,11 +1195,11 @@ func (c *conn) refuse(ctx context.Context, env agentwire.Envelope, cause error) 
 		return
 	}
 
-	code := agentwire.ErrorCodeInvalid
+	code, reason := agentwire.ErrorCodeInvalid, strings.TrimPrefix(cause.Error(), agentwire.ErrInvalidMessage.Error()+": ")
 	if errors.Is(cause, agentwire.ErrUnsupported) {
 		code = agentwire.ErrorCodeUnsupported
+		reason = "update the nullify CLI on this host: " + strings.TrimPrefix(cause.Error(), agentwire.ErrUnsupported.Error()+": ")
 	}
-	reason := strings.TrimPrefix(cause.Error(), agentwire.ErrInvalidMessage.Error()+": ")
 	c.l.logf("agent link: refuse %s %s of session %s: %s", env.Type, controlID, ref.SessionID, reason)
 	ack := agentwire.CommandAck{ControlID: controlID, SessionID: ref.SessionID, Error: code, Reason: truncateReason(reason)}
 	c.l.remember(ack)

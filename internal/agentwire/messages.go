@@ -382,7 +382,8 @@ func (a RequestCancelAck) Validate() error {
 // host offers for it now (see Capabilities). Only the host knows it: a
 // backend with no terminal has no pty stream. Nullify assumes nothing for a
 // session with no Capabilities. A host sends a heartbeat at once when the
-// list of a session changes.
+// list of a session changes. A Status that this version does not know does not
+// refuse the heartbeat, which speaks for every session of the host.
 type HeartbeatSession struct {
 	SessionID    string   `json:"sessionId"`
 	Status       string   `json:"status"`
@@ -403,7 +404,7 @@ func (h Heartbeat) Validate() error {
 		if err := requireField("sessionId", s.SessionID); err != nil {
 			return err
 		}
-		if err := requireOneOf("status", s.Status, Statuses); err != nil {
+		if err := requireField("status", s.Status); err != nil {
 			return err
 		}
 	}

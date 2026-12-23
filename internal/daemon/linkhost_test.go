@@ -40,6 +40,20 @@ func fakeClaude(t *testing.T) {
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
 }
 
+// fakeCodex makes a codex that replays a recorded app-server the codex on
+// PATH.
+func fakeCodex(t *testing.T) {
+	t.Helper()
+	self, err := os.Executable()
+	require.NoError(t, err)
+	recorded, err := filepath.Abs("testdata/codex/turn-0.179.0.jsonl")
+	require.NoError(t, err)
+	bin := t.TempDir()
+	script := "#!/bin/sh\n" + codexReplayEnv + "='" + recorded + "' exec '" + self + "' -test.run='^TestCodexReplayProcess$'\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0o700))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+}
+
 func startAgentSession(t *testing.T, srv *Server, id string) {
 	t.Helper()
 	_, err := srv.CreateSession(CreateSessionRequest{ID: id, Name: id, Agent: "claude-code", WorkDir: t.TempDir()})
@@ -421,11 +435,14 @@ func TestLinkHostReportsWhatTheBackendOffers(t *testing.T) {
 		wantPTYErr   error
 	}{
 		{name: "claude-code runs in a terminal", agent: "claude-code", wantTerminal: true, wantPausable: true},
-		{name: "cursor-agent runs in print mode", agent: "cursor-agent", wantTerminal: false, wantPTYErr: ErrInvalidAction},
+		{name: "codex runs as an app-server with no terminal", agent: "codex", wantPausable: true, wantPTYErr: ErrInvalidAction},
+		{name: "cursor-agent runs in print mode", agent: "cursor-agent", wantPTYErr: ErrInvalidAction},
+		{name: "antigravity runs in print mode", agent: "antigravity", wantPTYErr: ErrInvalidAction},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeClaude(t)
+			fakeCodex(t)
 			srv, host, _ := newLinkTestServer(t)
 			_, err := srv.CreateSession(CreateSessionRequest{ID: "work-1", Agent: tc.agent, WorkDir: t.TempDir()})
 			require.NoError(t, err)

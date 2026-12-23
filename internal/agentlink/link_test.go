@@ -454,7 +454,7 @@ func TestLinkAcksASessionStartThatIsNotValidWithAnError(t *testing.T) {
 			name: "unknown origin kind",
 			row: map[string]any{"sessionId": "01JGXK6T7Z0000000000000S01", "controlId": "01JGXK6T7Z00000000000CTL01", "backend": "claude-code", "mode": "coding",
 				"tokenSource": "customer", "origin": map[string]string{"kind": "web", "id": "user-ops"}, "actor": map[string]string{"userId": "user-ops"}},
-			wantAck: []agentwire.CommandAck{{ControlID: "01JGXK6T7Z00000000000CTL01", SessionID: "01JGXK6T7Z0000000000000S01", Error: agentwire.ErrorCodeUnsupported, Reason: `not supported: origin.kind "web" is not one of [operator_chat api cli desktop daemon slack teams job parent_session plugin]`}},
+			wantAck: []agentwire.CommandAck{{ControlID: "01JGXK6T7Z00000000000CTL01", SessionID: "01JGXK6T7Z0000000000000S01", Error: agentwire.ErrorCodeUnsupported, Reason: `update the nullify CLI on this host: origin.kind "web" is not one of [operator_chat api cli desktop daemon slack teams job parent_session plugin]`}},
 		},
 		{
 			name: "no actor and no controlId",
@@ -572,7 +572,8 @@ func TestLinkReportsWhatEachSessionOffers(t *testing.T) {
 
 func TestLinkReportsCapabilitiesOnlyWhenTheyChange(t *testing.T) {
 	running := Session{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning, Terminal: true}
-	noTerminal, waiting := running, running
+	noTerminal, waiting, other := running, running, running
+	other.LocalID, other.RemoteID = "work-2", "remote-2"
 	noTerminal.Terminal = false
 	waiting.Status = agentwire.StatusPaused
 	tests := []struct {
@@ -581,7 +582,7 @@ func TestLinkReportsCapabilitiesOnlyWhenTheyChange(t *testing.T) {
 		next  []Session
 		want  int
 	}{
-		{name: "a new session", first: nil, next: []Session{running}, want: 1},
+		{name: "a new session", first: []Session{other}, next: []Session{running, other}, want: 1},
 		{name: "a session that lost its terminal", first: []Session{running}, next: []Session{noTerminal}, want: 1},
 		{name: "a session that only changed status", first: []Session{running}, next: []Session{waiting}, want: 0},
 	}
@@ -616,7 +617,7 @@ func TestLinkAcksWhatItCannotDecode(t *testing.T) {
 		{
 			name: "a command of a newer Nullify", typ: agentwire.TypeCommand,
 			row:     map[string]any{"sessionId": "remote-1", "controlId": "ctl-1", "kind": "rewind", "actor": actor, "issuedAt": time.Now()},
-			wantAck: []agentwire.CommandAck{{ControlID: "ctl-1", SessionID: "remote-1", Error: agentwire.ErrorCodeUnsupported, Reason: `not supported: kind "rewind" is not one of [message answer pause resume cancel takeover release]`}},
+			wantAck: []agentwire.CommandAck{{ControlID: "ctl-1", SessionID: "remote-1", Error: agentwire.ErrorCodeUnsupported, Reason: `update the nullify CLI on this host: kind "rewind" is not one of [message answer pause resume cancel takeover release]`}},
 		},
 		{
 			name: "a command with no actor", typ: agentwire.TypeCommand,
@@ -626,17 +627,17 @@ func TestLinkAcksWhatItCannotDecode(t *testing.T) {
 		{
 			name: "an answer from a client this CLI does not know", typ: agentwire.TypeAnswer,
 			row:     map[string]any{"sessionId": "remote-1", "requestId": "r1", "actionItemId": "item-1", "answer": map[string]string{"optionId": "allow_once"}, "by": "user-ops", "via": "watch"},
-			wantAck: []agentwire.CommandAck{{ControlID: "item-1", SessionID: "remote-1", Error: agentwire.ErrorCodeUnsupported, Reason: `not supported: via "watch" is not one of [web desktop mobile cli slack teams email host]`}},
+			wantAck: []agentwire.CommandAck{{ControlID: "item-1", SessionID: "remote-1", Error: agentwire.ErrorCodeUnsupported, Reason: `update the nullify CLI on this host: via "watch" is not one of [web desktop mobile cli slack teams email host]`}},
 		},
 		{
 			name: "a stream of a kind this CLI does not know", typ: agentwire.TypeStreamOpen,
 			row:     map[string]any{"sessionId": "remote-1", "streamId": "s1", "epoch": 1, "controlId": "s1:1", "kind": "vnc", "actor": actor},
-			wantAck: []agentwire.CommandAck{{ControlID: "s1:1", SessionID: "remote-1", Error: agentwire.ErrorCodeUnsupported, Reason: `not supported: kind "vnc" is not one of [pty port cdp]`}},
+			wantAck: []agentwire.CommandAck{{ControlID: "s1:1", SessionID: "remote-1", Error: agentwire.ErrorCodeUnsupported, Reason: `update the nullify CLI on this host: kind "vnc" is not one of [pty port cdp]`}},
 		},
 		{
 			name: "a message type this CLI does not know", typ: "session.fork",
 			row:     map[string]any{"sessionId": "remote-1", "controlId": "ctl-1"},
-			wantAck: []agentwire.CommandAck{{ControlID: "ctl-1", SessionID: "remote-1", Error: agentwire.ErrorCodeUnsupported, Reason: `not supported: unknown type: "session.fork"`}},
+			wantAck: []agentwire.CommandAck{{ControlID: "ctl-1", SessionID: "remote-1", Error: agentwire.ErrorCodeUnsupported, Reason: `update the nullify CLI on this host: unknown type: "session.fork"`}},
 		},
 		{
 			name: "a command that names no controlId", typ: agentwire.TypeCommand,
@@ -662,6 +663,41 @@ func TestLinkAcksWhatItCannotDecode(t *testing.T) {
 			}
 			require.Equal(t, tc.wantAck, got)
 			require.Empty(t, local.executed())
+		})
+	}
+}
+
+func TestLinkLeavesARefusedSessionOutOfItsHeartbeats(t *testing.T) {
+	tests := []struct {
+		name  string
+		taken []agentwire.AckedSession
+		want  []string
+	}{
+		{name: "Nullify takes both", taken: []agentwire.AckedSession{{SessionID: "remote-1", Epoch: epochA, AckedSeq: 1}, {SessionID: "remote-2", Epoch: epochA, AckedSeq: 1}}, want: []string{"remote-1", "remote-2"}},
+		{name: "one was deleted in Nullify", taken: []agentwire.AckedSession{{SessionID: "remote-2", Epoch: epochA, AckedSeq: 1}}, want: []string{"remote-2"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeNullify(t)
+			f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
+				return agentwire.HelloOK{HostID: "host-1", Sessions: tc.taken, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
+			}
+			acked := agentwire.Cursor{Epoch: epochA, Seq: 1}
+			local := newFakeLocal([]Session{
+				{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning, LastSeq: 1, Acked: acked},
+				{LocalID: "work-2", RemoteID: "remote-2", Status: agentwire.StatusRunning, LastSeq: 1, Acked: acked},
+			}, map[string][]Item{"work-1": items(epochA, 1, 1), "work-2": items(epochA, 1, 1)})
+			startLink(t, f, local, testEnrolment(KindServer, ""), Config{SyncLevel: agentwire.SyncFull})
+
+			sent := f.waitFor(agentwire.TypeHeartbeat, 1)
+
+			hb, err := decodeBody[agentwire.Heartbeat](sent[0])
+			require.NoError(t, err)
+			got := []string{}
+			for _, s := range hb.Sessions {
+				got = append(got, s.SessionID)
+			}
+			require.Equal(t, tc.want, got)
 		})
 	}
 }
