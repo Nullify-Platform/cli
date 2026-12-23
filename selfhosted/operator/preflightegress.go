@@ -41,7 +41,7 @@ type preflightPolicies struct {
 // values, and not under those of the installed release: policies only add
 // connections, so with both, a connection that the new values close would pass.
 // The Pod loses the release label, which the policies of the release select. It
-// gets a copy of each policy that would select it, for this Pod only. In an
+// gets a copy of each policy that would select it, also of the hooks, for this Pod only. In an
 // upgrade, one more policy lets it reach the Pods that accept the Pods of the
 // release. Without a policy in the new values, the Pod stays as it is.
 func plannedEgress(ctx context.Context, k *kube, values *chartValues, pod map[string]any, upgrade bool) (preflightPolicies, error) {
@@ -49,12 +49,16 @@ func plannedEgress(ctx context.Context, k *kube, values *chartValues, pod map[st
 	metadata, _ := pod["metadata"].(map[string]any)
 	podLabels, _ := metadata["labels"].(map[string]any)
 	planned, err := selectingPolicies(values.manifest, k.namespace, podLabels)
-	if err != nil || len(planned) == 0 {
+	if err != nil {
 		return none, err
 	}
 	hooks, err := selectingPolicies(values.hooks, k.namespace, podLabels)
 	if err != nil {
 		return none, err
+	}
+	planned = append(planned, hooks...)
+	if len(planned) == 0 {
+		return none, nil
 	}
 	installed, others, err := namespacePolicies(ctx, k, podLabels)
 	if err != nil {
@@ -196,8 +200,9 @@ func isPolicyOf(object map[string]any, namespace string) bool {
 }
 
 // namespacePolicies returns the NetworkPolicies of the namespace that select a
-// Pod with labels: those of the release, and those of others, such as one that
-// opens a connection for the Pods of the release.
+// Pod with labels: those of the release, also of a hook of its last upgrade, and
+// those of others, such as one that opens a connection for the Pods of the
+// release.
 func namespacePolicies(ctx context.Context, k *kube, labels map[string]any) (installed, others []map[string]any, err error) {
 	var list struct {
 		Items []map[string]any `json:"items"`
@@ -212,7 +217,9 @@ func namespacePolicies(ctx context.Context, k *kube, labels map[string]any) (ins
 		}
 		metadata, _ := policy["metadata"].(map[string]any)
 		annotations, _ := metadata["annotations"].(map[string]any)
-		if annotations["meta.helm.sh/release-name"] == k.release {
+		ofRelease, _ := metadata["labels"].(map[string]any)
+		leftHook := annotations["helm.sh/hook"] != nil && ofRelease[instanceLabel] == k.release
+		if annotations["meta.helm.sh/release-name"] == k.release || leftHook {
 			installed = append(installed, policy)
 		} else {
 			others = append(others, policy)

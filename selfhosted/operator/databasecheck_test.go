@@ -286,6 +286,7 @@ spec: {endpointSelector: {matchLabels: {nullify.io/workload: "true"}}, egress: [
 `
 	installedPolicies = `{"items":[
 {"metadata":{"name":"nullify-internal","annotations":{"meta.helm.sh/release-name":"nullify"}},"spec":{"podSelector":{"matchLabels":{"app.kubernetes.io/instance":"nullify"}},"egress":[{"to":[{"ipBlock":{"cidr":"0.0.0.0/0"}}]}]}},
+{"metadata":{"name":"nullify-hook-egress","labels":{"app.kubernetes.io/instance":"nullify"},"annotations":{"helm.sh/hook":"pre-upgrade"}},"spec":{"podSelector":{"matchLabels":{"app.kubernetes.io/component":"preflight"}},"egress":[{"to":[{"ipBlock":{"cidr":"10.9.9.9/32"}}]}]}},
 {"metadata":{"name":"ours","labels":{"app.kubernetes.io/instance":"nullify"}},"spec":{"podSelector":{"matchLabels":{"app.kubernetes.io/instance":"nullify"}},"egress":[{"to":[{"ipBlock":{"cidr":"10.30.0.9/32"}}]}]}}]}`
 	hookPolicy = `
 ---
@@ -401,6 +402,26 @@ func TestPlannedEgress(t *testing.T) {
 			"matchExpressions": []any{map[string]any{"key": "app.kubernetes.io/component", "operator": "NotIn", "values": []any{"keys"}}}},
 		"policyTypes": []any{"Ingress"}, "ingress": []any{map[string]any{"from": []any{map[string]any{"podSelector": only}}}},
 	}, specs["networkpolicy/nullify-preflight-egress-run-3"])
+}
+
+// TestPlannedEgressOfTheHooks takes the policy of the preflight from the hooks
+// of the new values, and not the one that the last upgrade left.
+func TestPlannedEgressOfTheHooks(t *testing.T) {
+	for _, manifest := range []string{plannedPolicies, ""} {
+		fakeTools(t, []response{{match: "kubectl*get networkpolicies*", out: installedPolicies}})
+		pod, _, _, err := selfContainedPreflight(releasePodHooks, "nullify")
+		require.NoError(t, err)
+		planned := strings.Replace(hookPolicy, "10.20.0.7/32", "10.40.0.1/32", 1)
+
+		policies, err := plannedEgress(t.Context(), testKube(), &chartValues{manifest: manifest, hooks: releasePodHooks + planned}, pod, true)
+
+		require.NoError(t, err)
+		require.False(t, policies.hookDiffers)
+		copies := fmt.Sprint(policies.copies)
+		require.Contains(t, copies, "10.40.0.1/32")
+		require.Contains(t, copies, "10.30.0.9/32")
+		require.NotContains(t, copies, "10.9.9.9/32")
+	}
 }
 
 // TestStartPodKeepsTheAnnotationsUnderTheLock starts a Pod that carries the CA
