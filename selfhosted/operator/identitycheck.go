@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -109,6 +110,8 @@ type cloudAccount struct {
 	object map[string]any
 	// template is the Pod template of a workload that uses the account.
 	template podTemplate
+	// configs are the rendered ConfigMaps by namespace/name.
+	configs map[string]map[string]any
 }
 
 func (a cloudAccount) notChecked(why, fix string) checkResult {
@@ -261,7 +264,7 @@ func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, accoun
 			"run doctor after the upgrade")
 	}
 
-	manifest, err := identityProbeManifest(k.release, account, values)
+	manifest, err := identityProbeManifest(k.release, account, values, len(live.Items) > 0)
 	if err != nil {
 		return notChecked(err.Error(), "")
 	}
@@ -283,9 +286,14 @@ func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, accoun
 		return result, err
 	}
 	defer box.stop(ctx)
+	waitPolicies(ctx, k, values, false)
 
-	out, err := box.output(ctx, "/usr/local/bin/k8s-preflight", "-phase", "health", "-format", "json", "-checks", "identity")
-	results := preflightResults(out, err)
+	results := checkIdentityIn(ctx, box)
+	if results[0].check == identityCheck && results[0].status == statusWarn {
+		if again := checkIdentityIn(ctx, box); again[0].check == identityCheck {
+			results = again
+		}
+	}
 	if results[0].check != identityCheck {
 		if isUnsupportedIdentityCheck(results) {
 			return account.notChecked(olderIdentityImageDetail, ""), errOlderIdentityImage
@@ -296,6 +304,14 @@ func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, accoun
 	checked := account.notChecked(result.detail, result.fix)
 	checked.status = result.status
 	return checked, nil
+}
+
+// checkIdentityIn signs in to the cloud from the Pod box. It gives a warning
+// when the cloud does not answer within the time limit of the image, and a
+// failure when the cloud refuses the identity.
+func checkIdentityIn(ctx context.Context, box *toolbox) []checkResult {
+	out, err := box.output(ctx, "/usr/local/bin/k8s-preflight", "-phase", "health", "-format", "json", "-checks", "identity")
+	return preflightResults(out, err)
 }
 
 // isUnsupportedIdentityCheck reports whether k8s-preflight rejected -checks
@@ -314,7 +330,7 @@ func isUnsupportedIdentityCheck(results []checkResult) bool {
 // cloudAccounts lists the ServiceAccounts of the rendered chart that have a
 // cloud identity and that a workload uses.
 func cloudAccounts(manifest, namespace string) ([]cloudAccount, error) {
-	objects := map[string]map[string]any{}
+	objects, configs := map[string]map[string]any{}, map[string]map[string]any{}
 	var accounts []cloudAccount
 	var templates []cloudAccount
 	decoder := yaml.NewDecoder(strings.NewReader(manifest))
@@ -350,6 +366,8 @@ func cloudAccounts(manifest, namespace string) ([]cloudAccount, error) {
 		switch stringAt(object, "kind") {
 		case "ServiceAccount":
 			objects[in+"/"+stringAt(object, "metadata", "name")] = object
+		case "ConfigMap":
+			configs[in+"/"+stringAt(object, "metadata", "name")], _ = object["data"].(map[string]any)
 		case "Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob":
 			if err := document.Decode(&parsed); err != nil {
 				return nil, fmt.Errorf("decode %s %s of the chart: %w", parsed.Kind, parsed.Metadata.Name, err)
@@ -370,7 +388,7 @@ func cloudAccounts(manifest, namespace string) ([]cloudAccount, error) {
 		if seen[key] {
 			continue
 		}
-		account.object = objects[key]
+		account.object, account.configs = objects[key], configs
 		metadata, _ := account.object["metadata"].(map[string]any)
 		annotations, _ := metadata["annotations"].(map[string]any)
 		for _, annotation := range sortedKeys(identityAnnotations) {
@@ -414,9 +432,97 @@ func stringAt(object map[string]any, keys ...string) string {
 	return value
 }
 
-// identityProbeManifest is a Pod with the ServiceAccount, the network labels and the
-// scheduling of a workload of the account, and nothing else of it.
-func identityProbeManifest(release string, account cloudAccount, values *chartValues) (map[string]any, error) {
+// egressEnv returns the outbound proxy and the folder of the private CAs of the
+// workload, from where the workload has them: its env or its ConfigMap. When the
+// ServiceAccount is live, the Pod refers to the ConfigMap and does not get its
+// planned values, because it runs under the network policies of the installed
+// release. The clouds sign in with HTTPS. HTTP_PROXY is not among them, because it
+// would send a call to the agent of EKS Pod Identity on the node to the proxy.
+func (a cloudAccount) egressEnv(installed bool) []any {
+	var env []any
+	containers, _ := a.template.Spec["containers"].([]any)
+	for _, key := range []string{"HTTPS_PROXY", "NO_PROXY", "SSL_CERT_DIR"} {
+		for _, container := range containers {
+			if entry := a.containerEnv(container, key, installed); entry != nil {
+				env = append(env, entry)
+				break
+			}
+		}
+	}
+	return env
+}
+
+func (a cloudAccount) containerEnv(container any, key string, installed bool) map[string]any {
+	fields, _ := container.(map[string]any)
+	entries, _ := fields["env"].([]any)
+	for _, item := range entries {
+		if entry, _ := item.(map[string]any); entry["name"] == key {
+			return entry
+		}
+	}
+	sources, _ := fields["envFrom"].([]any)
+	for _, item := range sources {
+		source, _ := item.(map[string]any)
+		config := stringAt(source, "configMapRef", "name")
+		switch value, found := a.configs[a.namespace+"/"+config][key]; {
+		case config == "":
+		case installed:
+			return map[string]any{"name": key, "valueFrom": map[string]any{"configMapKeyRef": map[string]any{"name": config, "key": key, "optional": true}}}
+		case found:
+			return map[string]any{"name": key, "value": value}
+		}
+	}
+	return nil
+}
+
+// trustVolume returns the volume with the private CAs of the workload and its
+// mount, or nothing. Its sources are optional: before the first install, the
+// ConfigMap of the chart does not exist.
+func (a cloudAccount) trustVolume() (volumes, mounts []any) {
+	const trust = "trust"
+	rendered, _ := a.template.Spec["volumes"].([]any)
+	for _, item := range rendered {
+		volume, _ := item.(map[string]any)
+		projected, _ := volume["projected"].(map[string]any)
+		planned, _ := projected["sources"].([]any)
+		if volume["name"] != trust || len(planned) == 0 {
+			continue
+		}
+		var sources []any
+		for _, item := range planned {
+			source := map[string]any{}
+			kinds, _ := item.(map[string]any)
+			for kind, fields := range kinds {
+				from := map[string]any{"optional": true}
+				rendered, _ := fields.(map[string]any)
+				maps.Copy(from, rendered)
+				source[kind] = from
+			}
+			sources = append(sources, source)
+		}
+		volumes = []any{map[string]any{"name": trust, "projected": map[string]any{"sources": sources}}}
+	}
+	if volumes == nil {
+		return nil, nil
+	}
+
+	containers, _ := a.template.Spec["containers"].([]any)
+	for _, container := range containers {
+		fields, _ := container.(map[string]any)
+		rendered, _ := fields["volumeMounts"].([]any)
+		for _, item := range rendered {
+			if mount, _ := item.(map[string]any); mount["name"] == trust {
+				return volumes, []any{mount}
+			}
+		}
+	}
+	return nil, nil
+}
+
+// identityProbeManifest is a Pod with the ServiceAccount, the network labels, the
+// outbound proxy, the private CAs and the scheduling of a workload of the account,
+// and nothing else of it. The component stays toolbox, so that no Service sends requests to the Pod.
+func identityProbeManifest(release string, account cloudAccount, values *chartValues, installed bool) (map[string]any, error) {
 	if values.facts.SchemaRunnerImage == "" {
 		return nil, fmt.Errorf("%w: the chart names no schema-runner image", ErrReleaseMissing)
 	}
@@ -437,6 +543,7 @@ func identityProbeManifest(release string, account cloudAccount, values *chartVa
 	if region := values.facts.Blob.Region; account.cloud == "aws" && region != "" {
 		env = append(env, map[string]any{"name": "AWS_REGION", "value": region})
 	}
+	env = append(env, account.egressEnv(installed)...)
 	spec := map[string]any{
 		"serviceAccountName":            account.name,
 		"automountServiceAccountToken":  false,
@@ -460,6 +567,10 @@ func identityProbeManifest(release string, account cloudAccount, values *chartVa
 				"limits":   map[string]any{"memory": "128Mi"},
 			},
 		}},
+	}
+	if volumes, mounts := account.trustVolume(); volumes != nil {
+		spec["volumes"] = volumes
+		spec["containers"].([]any)[0].(map[string]any)["volumeMounts"] = mounts
 	}
 	for _, key := range []string{"securityContext", "imagePullSecrets", "nodeSelector", "tolerations", "affinity", "priorityClassName"} {
 		if value, ok := account.template.Spec[key]; ok {

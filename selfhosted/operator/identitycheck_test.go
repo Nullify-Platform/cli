@@ -59,6 +59,7 @@ func TestCloudAccounts(t *testing.T) {
 }
 
 func TestCheckCloudIdentitiesStopsOnARefusal(t *testing.T) {
+	setForTest(t, &policyWait, 0)
 	const installed = `{"items":[{"metadata":{"name":"nullify-workload","annotations":{"eks.amazonaws.com/role-arn":"arn:aws:iam::123456789012:role/nullify"}}}]}`
 	calls := fakeToolsWithInput(t, []response{
 		{match: "kubectl*get serviceaccounts*metadata.name=nullify-workload*", out: installed},
@@ -82,6 +83,7 @@ func TestCheckCloudIdentitiesStopsOnARefusal(t *testing.T) {
 }
 
 func TestCheckCloudIdentitiesWithAnOlderImage(t *testing.T) {
+	setForTest(t, &policyWait, 0)
 	calls := fakeToolsWithInput(t, []response{
 		{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
 		{match: "kubectl*exec*k8s-preflight*", exit: 1, out: `{"check":"config","status":"fail","detail":"-checks \"identity\": \"identity\" is not postgres or objectstore"}`},
@@ -108,6 +110,7 @@ func TestCheckCloudIdentitiesWithAnOlderImage(t *testing.T) {
 }
 
 func TestCheckCloudIdentitiesSurfacesRealProbeErrors(t *testing.T) {
+	setForTest(t, &policyWait, 0)
 	calls := fakeToolsWithInput(t, []response{
 		{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
 		{match: "kubectl*exec*k8s-preflight*", exit: 1, stderr: "error: unable to upgrade connection: pod not found"},
@@ -134,6 +137,7 @@ func TestCheckCloudIdentitiesSurfacesRealProbeErrors(t *testing.T) {
 }
 
 func TestCheckCloudIdentitiesStopsAtAnImageThatTheNodesCannotPull(t *testing.T) {
+	setForTest(t, &policyWait, 0)
 	setForTest(t, &pullRefusedLimit, 0)
 	setForTest(t, &pullNetworkLimit, 0)
 	for _, tt := range []struct {
@@ -177,6 +181,7 @@ func TestCheckCloudIdentitiesStopsAtAnImageThatTheNodesCannotPull(t *testing.T) 
 // TestCheckCloudIdentitiesTriesEachLoginOnce has a namespace whose login works
 // and one whose login the registry refuses.
 func TestCheckCloudIdentitiesTriesEachLoginOnce(t *testing.T) {
+	setForTest(t, &policyWait, 0)
 	setForTest(t, &pullRefusedLimit, 0)
 	setForTest(t, &toolboxStartLimit, 0)
 	setForTest(t, &toolboxPullLimit, 0)
@@ -210,6 +215,7 @@ func TestCheckCloudIdentitiesTriesEachLoginOnce(t *testing.T) {
 }
 
 func TestCheckCloudIdentitiesKeepsTheOrderOfParallelPods(t *testing.T) {
+	setForTest(t, &policyWait, 0)
 	var manifest strings.Builder
 	var want []checkResult
 	for i := range 9 {
@@ -229,6 +235,81 @@ func TestCheckCloudIdentitiesKeepsTheOrderOfParallelPods(t *testing.T) {
 
 	require.Equal(t, want, r.results)
 	require.Len(t, callsWith(t, calls, "delete pod nullify-identity-"), 9)
+}
+
+// TestCheckCloudIdentitiesWaitsForThePolicies has a wait that is longer than
+// the time of the check, so a check that waits does not reach the cloud.
+func TestCheckCloudIdentitiesWaitsForThePolicies(t *testing.T) {
+	setForTest(t, &policyWait, time.Hour)
+	const (
+		account = `{"items":[{"metadata":{"name":"nullify-workload","annotations":{"eks.amazonaws.com/role-arn":"role"}}}]}`
+		policy  = `{"items":[{"metadata":{"name":"default-deny"}}]}`
+	)
+	for _, tt := range []struct {
+		name       string
+		accounts   string
+		policies   string
+		limit      time.Duration
+		wantChecks int
+	}{
+		{name: "an installed release with network policies", accounts: account, policies: policy, limit: 3 * time.Second},
+		{name: "an installed release without network policies", accounts: account, policies: `{"items":[]}`, limit: time.Minute, wantChecks: 1},
+		{name: "a new release in a namespace with a policy", accounts: `{"items":[]}`, policies: policy, limit: 3 * time.Second},
+		{name: "a new release in a namespace without policies", accounts: `{"items":[]}`, policies: `{"items":[]}`, limit: time.Minute, wantChecks: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeToolsWithInput(t, []response{
+				{match: "kubectl*get serviceaccounts*", out: tt.accounts},
+				{match: "kubectl*get networkpolicies*", out: tt.policies},
+				{match: "kubectl*exec*k8s-preflight*", out: `{"check":"cloud identity","status":"pass","detail":"accepted"}`},
+			})
+			values := &chartValues{manifest: "kind: ServiceAccount\nmetadata: {name: nullify-workload, annotations: {eks.amazonaws.com/role-arn: role}}\n---\nkind: Deployment\nmetadata: {name: nullify-worker}\nspec: {template: {spec: {serviceAccountName: nullify-workload}}}\n"}
+			values.facts.SchemaRunnerImage = "registry.example.com/schema-runner:1"
+			ctx, cancel := context.WithTimeout(t.Context(), tt.limit)
+			defer cancel()
+
+			checkCloudIdentities(ctx, testKube(), values, &report{out: new(strings.Builder)})
+
+			require.Len(t, callsWith(t, calls, "k8s-preflight"), tt.wantChecks)
+		})
+	}
+}
+
+func TestCheckCloudIdentitiesAsksASlowCloudAgain(t *testing.T) {
+	setForTest(t, &policyWait, 0)
+	const (
+		pass   = `{"check":"cloud identity","status":"pass","detail":"accepted"}`
+		silent = `{"check":"cloud identity","status":"warn","detail":"no answer from the cloud"}`
+		refuse = `{"check":"cloud identity","status":"fail","detail":"the cloud refuses it"}`
+	)
+	for _, tt := range []struct {
+		name, first, second string
+		wantStatus          string
+		wantChecks          int
+	}{
+		{name: "an answer", first: pass, second: refuse, wantStatus: statusPass, wantChecks: 1},
+		{name: "an answer to the second try", first: silent, second: pass, wantStatus: statusPass, wantChecks: 2},
+		{name: "a refusal of the second try", first: silent, second: refuse, wantStatus: statusFail, wantChecks: 2},
+		{name: "no answer at all", first: silent, second: silent, wantStatus: statusWarn, wantChecks: 2},
+		{name: "a second try that does not run", first: silent, second: "error: the connection was lost", wantStatus: statusWarn, wantChecks: 2},
+		{name: "a refusal", first: refuse, second: pass, wantStatus: statusFail, wantChecks: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeToolsWithInput(t, []response{
+				{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
+				{match: "kubectl*exec*k8s-preflight*", out: tt.first, next: tt.second},
+			})
+			values := &chartValues{manifest: "kind: ServiceAccount\nmetadata: {name: nullify-workload, annotations: {eks.amazonaws.com/role-arn: role}}\n---\nkind: Deployment\nmetadata: {name: nullify-worker}\nspec: {template: {spec: {serviceAccountName: nullify-workload}}}\n"}
+			values.facts.SchemaRunnerImage = "registry.example.com/schema-runner:1"
+			r := &report{out: new(strings.Builder)}
+
+			checkCloudIdentities(t.Context(), testKube(), values, r)
+
+			require.Len(t, r.results, 1)
+			require.Equal(t, tt.wantStatus, r.results[0].status)
+			require.Len(t, callsWith(t, calls, "k8s-preflight"), tt.wantChecks)
+		})
+	}
 }
 
 func TestLimitPodChecksFailsWhenTheTimeEnds(t *testing.T) {
@@ -332,7 +413,7 @@ func TestIdentityProbeManifestNetworkLabels(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			manifest, err := identityProbeManifest("nullify", tt.account, values)
+			manifest, err := identityProbeManifest("nullify", tt.account, values, true)
 			require.NoError(t, err)
 
 			meta := manifest["metadata"].(map[string]any)
@@ -350,6 +431,64 @@ func TestIdentityProbeManifestNetworkLabels(t *testing.T) {
 				}
 				require.Equal(t, v, labels[k])
 			}
+		})
+	}
+}
+
+// TestIdentityProbeReachesTheCloudLikeItsWorkload reads the proxy and the
+// private CAs from where the workload has them: its own env, or the ConfigMap of
+// the release.
+func TestIdentityProbeReachesTheCloudLikeItsWorkload(t *testing.T) {
+	const manifest = `---
+kind: ServiceAccount
+metadata: {name: nullify-api, annotations: {eks.amazonaws.com/role-arn: role}}
+---
+kind: ConfigMap
+metadata: {name: nullify-config}
+data: {HTTP_PROXY: "http://proxy:3128", HTTPS_PROXY: "http://proxy:3128", NO_PROXY: .svc, OTHER: x}
+---
+kind: Deployment
+metadata: {name: nullify-api}
+spec: {template: {spec: {serviceAccountName: nullify-api, containers: [%s], volumes: [%s]}}}
+`
+	cloud := map[string]any{"name": "PREFLIGHT_CLOUD", "value": "aws"}
+	ref := func(key string) any {
+		return map[string]any{"name": key, "valueFrom": map[string]any{"configMapKeyRef": map[string]any{"name": "nullify-config", "key": key, "optional": true}}}
+	}
+	for _, tt := range []struct {
+		name, container, volumes string
+		installed                bool
+		want                     []any
+		wantVolumes, wantMounts  any
+	}{
+		{name: "the ConfigMap of an installed release", container: "{envFrom: [{configMapRef: {name: nullify-config}}]}", installed: true,
+			want: []any{cloud, ref("HTTPS_PROXY"), ref("NO_PROXY"), ref("SSL_CERT_DIR")}},
+		{name: "the ConfigMap of a release that is not installed", container: "{envFrom: [{secretRef: {name: s}}, {configMapRef: {name: nullify-config}}]}",
+			want: []any{cloud, map[string]any{"name": "HTTPS_PROXY", "value": "http://proxy:3128"}, map[string]any{"name": "NO_PROXY", "value": ".svc"}}},
+		{name: "its own env", container: `{env: [{name: A, value: b}, {name: HTTPS_PROXY, value: "http://own:1"}]}`, installed: true,
+			want: []any{cloud, map[string]any{"name": "HTTPS_PROXY", "value": "http://own:1"}}},
+		{name: "private CAs", container: "{env: [{name: SSL_CERT_DIR, value: /ca}], volumeMounts: [{name: tmp, mountPath: /tmp}, {name: trust, mountPath: /ca, readOnly: true}]}",
+			volumes: "{name: tmp, emptyDir: {}}, {name: trust, projected: {sources: [{configMap: {name: nullify-trust}}]}}", installed: true,
+			want:        []any{cloud, map[string]any{"name": "SSL_CERT_DIR", "value": "/ca"}},
+			wantVolumes: []any{map[string]any{"name": "trust", "projected": map[string]any{"sources": []any{map[string]any{"configMap": map[string]any{"name": "nullify-trust", "optional": true}}}}}},
+			wantMounts:  []any{map[string]any{"name": "trust", "mountPath": "/ca", "readOnly": true}}},
+		{name: "a direct connection", container: "{name: broker}", installed: true, want: []any{cloud}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			accounts, err := cloudAccounts(fmt.Sprintf(manifest, tt.container, tt.volumes), "nullify")
+			require.NoError(t, err)
+			require.Len(t, accounts, 1)
+			values := &chartValues{}
+			values.facts.SchemaRunnerImage = "schema-runner"
+
+			pod, err := identityProbeManifest("nullify", accounts[0], values, tt.installed)
+
+			require.NoError(t, err)
+			spec := pod["spec"].(map[string]any)
+			container := spec["containers"].([]any)[0].(map[string]any)
+			require.Equal(t, tt.want, container["env"])
+			require.Equal(t, tt.wantVolumes, spec["volumes"])
+			require.Equal(t, tt.wantMounts, container["volumeMounts"])
 		})
 	}
 }

@@ -34,7 +34,8 @@ var egressProbePullGrace = 30 * time.Second
 
 // policyWait is the time that the network plugin gets to apply the
 // NetworkPolicies to a new Pod. Before that, the Pod can reach addresses that
-// the policies block.
+// the policies block, and a connection that is open when they apply can lose
+// its answer.
 var policyWait = 10 * time.Second
 
 // waitPolicies waits for the NetworkPolicies that apply to a new Pod: those of
