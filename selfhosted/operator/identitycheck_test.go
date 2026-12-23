@@ -181,7 +181,7 @@ func TestCheckCloudIdentitiesTriesEachLoginOnce(t *testing.T) {
 	setForTest(t, &toolboxStartLimit, 0)
 	setForTest(t, &toolboxPullLimit, 0)
 	var manifest strings.Builder
-	for _, account := range []string{"nullify/a", "nullify/b", "nullify-jobs/c", "nullify-jobs/d", "nullify-jobs/e", "nullify-z/f"} {
+	for _, account := range []string{"nullify/a", "nullify/b", "refused/c", "refused/d", "refused/e", "third/f"} {
 		namespace, name, _ := strings.Cut(account, "/")
 		_, _ = fmt.Fprintf(&manifest, "---\nkind: ServiceAccount\nmetadata: {name: %s, namespace: %s, annotations: {eks.amazonaws.com/role-arn: role}}\n---\nkind: Deployment\nmetadata: {name: %s, namespace: %s}\nspec: {template: {spec: {serviceAccountName: %s}}}\n", name, namespace, name, namespace, name)
 	}
@@ -189,8 +189,8 @@ func TestCheckCloudIdentitiesTriesEachLoginOnce(t *testing.T) {
 		t.Run(message, func(t *testing.T) {
 			calls := fakeToolsWithInput(t, []response{
 				{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
-				{match: "kubectl*--namespace nullify-jobs*wait*", exit: 1, stderr: "error: timed out waiting for the condition on pods/box"},
-				{match: "kubectl*--namespace nullify-jobs*get pods*", out: `{"items":[{"metadata":{"name":"box"},"status":{"phase":"Pending","containerStatuses":[{"name":"toolbox","image":"registry.example.com/schema-runner:1","state":{"waiting":{"reason":"ErrImagePull","message":"` + message + `"}}}]}}]}`},
+				{match: "kubectl*--namespace refused*wait*", exit: 1, stderr: "error: timed out waiting for the condition on pods/box"},
+				{match: "kubectl*--namespace refused*get pods*", out: `{"items":[{"metadata":{"name":"box"},"status":{"phase":"Pending","containerStatuses":[{"name":"toolbox","image":"registry.example.com/schema-runner:1","state":{"waiting":{"reason":"ErrImagePull","message":"` + message + `"}}}]}}]}`},
 				{match: "kubectl*exec*k8s-preflight*", out: `{"check":"cloud identity","status":"pass","detail":"accepted"}`},
 			})
 			values := &chartValues{manifest: manifest.String()}
