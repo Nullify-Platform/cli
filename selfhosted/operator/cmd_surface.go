@@ -61,6 +61,9 @@ type Envelope struct {
 	// Checks are the PASS, WARN, FAIL, SKIP and NOT CHECKED rows of doctor, health and
 	// the other checks.
 	Checks []Check `json:"checks,omitempty"`
+	// Pods are the Pods that were not ready when the wait for the workloads
+	// failed, as in the data of diagnose. A rollback removes these Pods.
+	Pods []PodProblem `json:"pods,omitempty"`
 	// Data is the result of the command. Each command documents its shape.
 	Data any `json:"data,omitempty"`
 	// Output is the text that the command printed and that is not in Data,
@@ -294,6 +297,10 @@ func (j *jsonSink) envelope(command string, err error) Envelope {
 	var failed *failure
 	if errors.As(err, &failed) {
 		e.Error, e.ErrorCode, e.RetrySafe, e.NextCommand = failed.err.Error(), failed.code, new(failed.retrySafe), failed.next
+	}
+	var unready *failedPodsError
+	if errors.As(err, &unready) {
+		e.Pods = unready.pods
 	}
 	text := bytes.TrimSpace(j.text.Bytes())
 	switch {

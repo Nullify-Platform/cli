@@ -1155,10 +1155,10 @@ func (r *setupRun) preflight(ctx context.Context) error {
 	c.probeClusterEgress(ctx, rep)
 	if r.bootstrap != nil {
 		rep.notChecked(databaseCheck, "the bootstrap Job of the install creates the databases and the extensions with --postgres-master-password, and no check can run before it", "nullify selfhosted health checks the database after the install")
+		limitPodChecks(ctx, rep, func(ctx context.Context) { checkCloudIdentities(ctx, r.k, r.values, rep) })
 	} else {
-		checkPlannedPreflight(ctx, r.k, r.values, r.releaseExists, rep)
+		checkPlannedPods(ctx, r.k, r.values, r.releaseExists, rep)
 	}
-	checkCloudIdentities(ctx, r.k, r.values, rep)
 	c.probePlannedIssuer(ctx, rep)
 	if err := interruption(ctx); err != nil {
 		return err
@@ -1379,20 +1379,30 @@ func (r *setupRun) finish(ctx context.Context) error {
 	return nil
 }
 
-func (r *setupRun) nextSteps() []string {
-	var steps []string
-	addresses := ingressAddresses(r.cmd.Context(), r.k)
+// dnsSteps names the load balancer address of each host, one step for each
+// address. A host with no known address has no step. when tells which names
+// need the change.
+func dnsSteps(addresses hostAddresses, hosts []string, when string) []string {
 	hostsAt := map[string][]string{}
-	for _, e := range r.result.Endpoints {
-		host := hostOf(e.URL)
+	for _, host := range hosts {
 		if address := addresses.of(host); address != "" && !slices.Contains(hostsAt[address], host) {
 			hostsAt[address] = append(hostsAt[address], host)
 		}
 	}
+	var steps []string
 	for _, address := range sortedKeys(hostsAt) {
 		slices.Sort(hostsAt[address])
-		steps = append(steps, fmt.Sprintf("Point the DNS names %s at %s (the ingress load balancer), if they do not resolve yet.", strings.Join(hostsAt[address], ", "), address))
+		steps = append(steps, fmt.Sprintf("Point the DNS names %s at %s (the ingress load balancer), %s.", strings.Join(hostsAt[address], ", "), address, when))
 	}
+	return steps
+}
+
+func (r *setupRun) nextSteps() []string {
+	hosts := make([]string, len(r.result.Endpoints))
+	for i, e := range r.result.Endpoints {
+		hosts[i] = hostOf(e.URL)
+	}
+	steps := dnsSteps(ingressAddresses(r.cmd.Context(), r.k), hosts, "if they do not resolve yet")
 	if r.a.adminEmail != "" {
 		steps = append(steps, fmt.Sprintf("Open %s and sign in as %s.", firstNonEmpty(r.result.URL, "the app"), r.a.adminEmail))
 	} else {
@@ -1419,7 +1429,8 @@ func (r *setupRun) nextSteps() []string {
 }
 
 // hostAddresses is the load balancer address of each host name of the
-// Ingress objects of a release. A rule without a host is under "".
+// Ingress objects of a release, empty when the load balancer has none yet. A
+// rule without a host is under "".
 type hostAddresses map[string]string
 
 // of returns the address that the DNS name host must point at, or empty when
@@ -1456,12 +1467,12 @@ func ingressAddresses(ctx context.Context, k *kube) hostAddresses {
 
 	addresses := hostAddresses{}
 	for _, item := range list.Items {
-		if len(item.Status.LoadBalancer.Ingress) == 0 {
-			continue
+		address := ""
+		if len(item.Status.LoadBalancer.Ingress) > 0 {
+			first := item.Status.LoadBalancer.Ingress[0]
+			address = firstNonEmpty(first.IP, first.Hostname)
 		}
-		first := item.Status.LoadBalancer.Ingress[0]
-		address := firstNonEmpty(first.IP, first.Hostname)
-		if len(item.Spec.Rules) == 0 {
+		if len(item.Spec.Rules) == 0 && address != "" {
 			addresses[""] = address
 		}
 		for _, rule := range item.Spec.Rules {

@@ -157,7 +157,8 @@ func waitVulnDatabase(ctx context.Context, k *kube, deployment string, deadline 
 			return nil
 		}
 		if !time.Now().Before(deadline) {
-			return fmt.Errorf("%w: deployment/%s was not ready and no first vulnerability data import ran; nullify selfhosted health shows why", ErrTimeout, deployment)
+			return withFailedPods(ctx, k, []waitTarget{{ref: "deployment/" + deployment}},
+				fmt.Errorf("%w: deployment/%s was not ready and no first vulnerability data import ran; nullify selfhosted health shows why", ErrTimeout, deployment))
 		}
 		if err := sleep(ctx, pollInterval); err != nil {
 			return err

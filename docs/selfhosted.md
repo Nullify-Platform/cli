@@ -136,7 +136,9 @@ certificate in the Secret `<release>-setup`. Later commands (`config show`,
 `config set`, `upgrade`) read them from there and never need a local values
 file. It writes the private backup key to
 `~/.nullify/selfhosted/installs/<release>.<namespace>.<cluster>/backup-key.pem`
-(mode 0600). Copy it to safe storage: a restore needs it. It saves an install
+(mode 0600). Copy it to safe storage: a restore needs it. On this machine,
+`restore` and `backup verify` find it there without `--secrets-key`, and name
+the file that they use. They only read it. It saves an install
 profile with the context and the identity of the cluster.
 
 `setup` is safe to run again. When a step fails, it records the step and
@@ -197,6 +199,11 @@ workload.
   recovered release in Git. With Argo CD, turn off the automatic sync, restore the databases with
   the tools of your database provider, and set the chart version of the backup
   in Git.
+- **AI address.** `config set --apply` tests a new AI provider address from a
+  Pod of the release before the change, for up to 4 minutes, and stops when it
+  does not answer. The test opens a connection and sends no key. Behind a proxy
+  it tests the connection to the proxy only. When the change also changes the
+  proxy or a network policy, an address that does not answer is a warning.
 - **Data stores.** `upgrade` and `config set --apply` stop when the values
   change `postgresql.mode` or `objectStore.mode`, because they do not move the
   data. To move the database, ask Nullify support first. To move the object
@@ -248,7 +255,7 @@ workload.
 | `maintenance unlock --force [--confirm-release <value>] [--apply]` | Removes the lock of an operation that no longer runs. |
 | `backup [create] --dir <dir> --recipient <pem> [--quiesce] [--apply]` | Saves the values, the key Secrets (encrypted to the certificate), the bucket list, a dump of each database and `checksums.sha256`. `--in-cluster` runs the scheduled backups of the release once: the backup CronJob, and the base backup of `postgresql.mode: cloudnativepg`. `doctor`, `health` and the preflight of `upgrade` warn when the last of these backups failed or is missing. With `--backup-skip-databases`, the preflight refuses the upgrade of a CloudNativePG install without a good base backup and WAL archive. The dumps of a running release can disagree with each other, and `backup` warns about it: `--quiesce` stops the workloads under the maintenance lock while it dumps the databases, and starts them again after. |
 | `backup list <dir>`, `backup verify <dir> [--offline]` | Lists the backups in a folder, and checks the checksums and each dump with `pg_restore --list` in a toolbox Pod. It also asks each database whether a restore would fail: a role that the login of the restore cannot act as (it needs the role with `SET` and `INHERIT`), a login without the `CREATE` right on schema `public`, an extension that the server lacks, or an older server. `upgrade` makes the same checks on its backup and stops before the migrations when one fails. |
-| `restore --from <dir> --secrets-key <pem> [--secrets-only [--only-missing]] [--restore-again] [--rehearsal -f <file>] [--replace-installation <id>] [--apply]` | Restores the key Secrets and the databases of a backup. A restore that failed after it loaded the databases continues when you run it again: it keeps the databases and the data written since. To load them a second time, add `--restore-again`. `--stamp` restores an in-cluster backup. |
+| `restore --from <dir> [--secrets-key <pem>] [--secrets-only [--only-missing]] [--restore-again] [--rehearsal -f <file>] [--replace-installation <id>] [--apply]` | Restores the key Secrets and the databases of a backup. A restore that failed after it loaded the databases continues when you run it again: it keeps the databases and the data written since. To load them a second time, add `--restore-again`. Without `--secrets-key` it uses the private key that `setup` saved on this machine, when that key opens the backup. A restore of the databases ends with the next steps: the DNS names with the address of the load balancer (not with `--rehearsal`), and the buckets whose files the backup does not hold (not with `--stamp`). `--stamp` restores an in-cluster backup. |
 
 Each run takes the lock with its own holder id (`user@host/<run id>`) and
 records it in the journal. Another run, also of the same person on the same
@@ -514,6 +521,7 @@ To turn AI on after setup: `nullify selfhosted config set --ai-providers firewor
 | `config unset <key>... [--apply]` | Returns settings to the defaults of the chart, the same way. |
 | `config init [--values-output <file>] [--object-store-cidr <cidr>]...` | Writes a values file from the install questions. On the airgapped profile with an external object store (no public egress), it asks for the CIDRs of the object store and writes them to `advanced.jobs.sandboxAllowedEgressCIDRs`, so the sandbox guests can reach it; `--object-store-cidr` gives them without a terminal: repeat the flag or separate the CIDRs with commas; each must be a CIDR with a nonzero prefix. With no CIDR it stops with the message of the chart. The install wizard asks the same question. `--scm` is `github` (GitHub.com), `github-enterprise` (GitHub Enterprise Server: `--github-base-url`, the server CIDRs `--scm-cidrs` and the CA file `--scm-ca-file`), `gitlab` or `bitbucket-datacenter` (`--bitbucket-workspace-id`, `--bitbucket-workspace-name`, the private ranges `--scm-cidrs` and `--scm-ca-file`; OIDC sign-in; an admin connects the server in the web app after the install). These two write the values of the chart examples `values-github-enterprise.example.yaml` and `values-bitbucket-datacenter.example.yaml`. An airgapped profile, an air-gapped install profile or an air-gapped licence (`--license`) refuses GitHub.com, GitLab.com and Bitbucket Cloud. |
 | `secrets init [-f] [--apply]` | Makes the install keys and the Secrets of the bundled services; never changes a key that exists. Without `--apply` it prints the Secrets it would make or change. It makes no new encryption keys when an external PostgreSQL holds the data of another installation, or when the installed release lost the keys that it uses. `--replace-installation` accepts the loss of the stored credentials. It asks an external PostgreSQL from a Pod in the release namespace, so make the database Secret and the image pull Secret (`license pull-secret --apply`) before the first run; the error names a missing one. |
+| `secrets list` | Lists the Secrets of the release: the names of their keys, the last change and the objects that use them, in the namespaces of the release. It never prints a value. It names the keys that encrypt stored data: do not replace them. |
 | `config validate [-f] [--set]` | Checks the values against the licence and renders the chart. |
 | `config render [-f] [--set]` | Prints the rendered manifests. |
 | `config diff [-f] [--set] [--show]` | Compares the objects and values of an upgrade with the installed release. |
@@ -583,7 +591,7 @@ revision, a stale maintenance lock) for you to run after you check them.
 | --- | --- |
 | `doctor [--in-cluster]` | Checks the cluster and dependencies. On an installed release it starts a Pod with the labels of a sandbox, and fails in the row `sandbox isolation` when that Pod reaches the Service of the Kubernetes API: the release then refuses to start a sandbox, and no dependency scan finishes. It fails in the row `sandbox exposure` when that Pod reaches an API endpoint, a kubelet, SSH of a node or the metadata service: scans run, but the code of a scanned repository can connect to these addresses. When this test cannot run to its end, the row is `NOT CHECKED`. `setup` and `install` run the same test after the install; there, `sandbox exposure` is a warning, and the install finishes. On Amazon EKS with the VPC CNI, `doctor`, `setup` and `install` fail before that when `advanced.jobs.sandbox.securityGroupIds` is empty or when `ENABLE_POD_ENI` of the `vpc-cni` add-on is not `true`, because the VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane. `upgrade` and `config set` fail on a change that introduces this fault, and only warn when the installed release has it already. `--in-cluster` also tests the OIDC issuer from the node of each api Pod. It also downloads a signed object store URL from a workload Pod, a Pod with the labels of a task Job and one with the labels of a sandbox, and the row `object store paths` fails for each kind that cannot: on Amazon EKS with the object store of the release, apply the current `infra/eks` module. A release whose images cannot make this URL gets a warning that the check did not run. `doctor`, `health` and `status` also report an upgrade, rollback, restore or maintenance window that did not end, with the command that continues or ends it. The node capacity row places each Pod of the release, with the release Jobs such as the first vulnerability data import, on the free room of the nodes it may use. When a Pod has no room it fails and names the nodes to add, because helm and the vulnerability matcher would wait for that Pod. With `--in-cluster` it names the Nullify API tokens that expire within 7 days, also when the application sent an email about them. With `identity.mode: oidc`, `doctor` and `health` ask the token endpoint of the provider about a code that does not exist, and fail when the provider refuses the client secret. They also compare the admission policies and bindings of the cluster with those of the release; `doctor --fix --apply` writes a missing or changed one again. With a node autoscaler (cluster-autoscaler, Karpenter, EKS Auto Mode, AKS node autoprovisioning or EKS Fargate) it warns. `--node-autoscaler` says that the cluster has an autoscaler that the CLI does not detect. A Bitbucket tenant without `advanced.scm.bitbucket.enabled` is on Bitbucket Data Center, and doctor never probes `bitbucket.org`. |
 | `health [--watch <interval>]` | Checks migrations and services, and the licence: the `license` row runs the licence check of the release in a Job, the same check as `doctor`. It is FAIL when the install refuses the licence, for example after Nullify revoked it, and WARN `licence not checked: <reason>` when the check cannot run. The check needs get on Secrets and on the api Deployment, create, get and delete on Jobs, and get on Pods and their logs, in the namespace of the release; `status` on the cluster plane runs the same row. The row `crash loops` names each container in CrashLoopBackOff, and each init container that a Pod waits for and whose last run failed, with its exit code and its termination message. `--watch` runs the checks again at each interval, and prints one JSON line for each run with `--output json`. |
-| `diagnose [--since] [--log-lines]` | Pods with problems, the end of their previous log (with secrets removed) and warning events. |
+| `diagnose [--since] [--log-lines]` | Pods with problems, the end of the log of the container that failed or is not ready (with secrets removed) and warning events. |
 | `test --smoke` | Runs the Helm smoke test. |
 | `logs <component> [--tail <1..2000>] [--since <duration>]` | The logs of one component. |
 | `events [--since] [--warnings]` | The events of the release and jobs namespaces. |
@@ -659,6 +667,7 @@ added; the CLI does not remove or rename fields while the schema stays
 | `retrySafe` | `true` when the same command, repeated without a change, can succeed later and does no harm. Set with `error`. |
 | `nextCommand` | The command to run next, when one is known. It names the install that this command used. |
 | `checks` | The rows of check commands (`doctor`, `health`, `registry status`, `config validate`, `vulndata status`, `rollout status`, `certs status`). `status` is `PASS`, `WARN`, `FAIL`, `SKIP` (the check does not apply), `PLAN` (the object is missing and the command makes it, in the checks of `setup`) or `NOT CHECKED` (the check applies and did not run; `detail` says why and `fix` what you can do). |
+| `pods` | The Pods that were not ready when the wait for the workloads failed: `namespace`, `pod`, `component`, `reasons` and `log` (the last lines, credentials redacted). A rollback removes these Pods. |
 | `data` | The result of the command (see below). |
 | `output` | The text lines of a command that has no structured result. |
 | `truncated` | `true` when the CLI cut `output` at 1 MiB. |
@@ -718,12 +727,13 @@ The `data` of each command:
 | `backup`, `backup create` | `{"apply", "dir", "manifest"}` |
 | `backup list` | `[{"path", "checksums", "manifest"}]` |
 | `backup verify` | `{"dir", "report"}` |
-| `restore` (preview) | `{"apply", "release", "namespace", "from", "stamp", "secretsOnly", "backup", "keepsDatabases", "target", "missingDatabases", "secretsKeyChecked"}` |
+| `restore` (preview) | `{"apply", "release", "namespace", "from", "stamp", "secretsOnly", "backup", "keepsDatabases", "target", "missingDatabases", "secretsKeyChecked", "secretsKey"}` |
 | `license show` | `{"verified": false, "hasCredential", "state", "connectivity", "daysUntilExpiry", "daysUntilGraceEnd", "graceEndsAt", "warning", "nextStep", "license"}` |
 | `license status` | `{"verified": false, "hasCredential", "id", "customer", "plan", "installId", "connectivity", "region", "state", "notBefore", "expiresAt", "graceEndsAt", "graceDays", "daysUntilExpiry", "daysUntilGraceEnd", "warning", "nextStep"}` |
 | `license install` (preview) | `{"apply", "secretName", "namespace", "hasCredential", "license"}` |
 | `install` (preview) | `{"apply", "installed": false, "release", "namespace", "chart", "chartVersion", "licenseId", "valuesFile", "createNamespace", "secrets", "preflight": "pass"\|"not complete"\|"fail"\|"skipped"}` |
 | `secrets init` (preview) | `{"apply", "namespace", "createNamespace", "secrets"}` |
+| `secrets list` | `[{"namespace", "name", "missing", "optional", "keys", "encryptionKeys", "created", "changed", "usedBy"}]` |
 | `license pull-secret` (preview) | `{"apply", "licenseId", "createNamespace", "secrets", "skipped"}` |
 
 A command that prints JSON in text mode (for example `info`) puts that JSON

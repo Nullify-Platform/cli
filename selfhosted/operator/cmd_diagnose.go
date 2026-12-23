@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -52,8 +53,8 @@ type PodProblem struct {
 	Pod       string   `json:"pod"`
 	Component string   `json:"component,omitempty"`
 	Reasons   []string `json:"reasons"`
-	// Log is the end of the log of the last failed run of the container,
-	// with credentials redacted.
+	// Log is the end of the log of the container that is not ready, of its
+	// last run that ended when it restarts, with credentials redacted.
 	Log []string `json:"log,omitempty"`
 }
 
@@ -74,7 +75,7 @@ func diagnoseCommand(s *settings) *cobra.Command {
 		Use:   "diagnose",
 		Short: "Run the health checks and explain each pod that is not ready, with recent warnings",
 		Long: "diagnose runs the checks of nullify selfhosted health, then lists each pod of the release that is not ready\n" +
-			"with its reasons and the end of the log of its last failed container run (credentials redacted), and the\n" +
+			"with its reasons and the end of the log of its container that is not ready (credentials redacted), and the\n" +
 			"warning events of the release namespaces in --since. It changes nothing and exits 1 when a check fails.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -119,7 +120,7 @@ func diagnose(ctx context.Context, k *kube, since time.Time, logLines int) Diagn
 }
 
 // podProblems returns the pods that are not ready, with their reasons and the
-// end of the previous log of a restarting container.
+// end of the log of the container that is not ready.
 func podProblems(ctx context.Context, k *kube, pods podList, logLines int) []PodProblem {
 	problems := []PodProblem{}
 	for _, p := range pods.Items {
@@ -127,12 +128,13 @@ func podProblems(ctx context.Context, k *kube, pods podList, logLines int) []Pod
 			continue
 		}
 		problem := PodProblem{Namespace: p.Metadata.Namespace, Pod: p.Metadata.Name, Component: p.Metadata.Labels["app.kubernetes.io/component"], Reasons: []string{}}
-		failing := ""
 		for _, status := range append(append([]containerStatus{}, p.Status.InitContainerStatuses...), p.Status.ContainerStatuses...) {
 			if status.State.Waiting != nil {
 				problem.Reasons = append(problem.Reasons, status.Name+": "+strings.TrimSpace(status.State.Waiting.Reason+" "+status.State.Waiting.Message))
-				if status.LastState.Terminated != nil && failing == "" {
-					failing = status.Name
+			}
+			for _, ended := range []*endedRun{status.State.Terminated, status.LastState.Terminated} {
+				if !status.Ready && ended != nil && ended.ExitCode != 0 {
+					problem.Reasons = append(problem.Reasons, fmt.Sprintf("%s: the run ended with exit code %d %s", status.Name, ended.ExitCode, ended.Reason))
 				}
 			}
 		}
@@ -141,20 +143,45 @@ func podProblems(ctx context.Context, k *kube, pods podList, logLines int) []Pod
 				problem.Reasons = append(problem.Reasons, condition.Type+": "+condition.Message)
 			}
 		}
+		for i, reason := range problem.Reasons {
+			problem.Reasons[i] = redact.Text(reason)
+		}
 		if len(problem.Reasons) == 0 {
 			problem.Reasons = append(problem.Reasons, "phase "+p.Status.Phase)
 		}
-		if failing != "" && logLines > 0 {
-			out, err := k.in(p.Metadata.Namespace).kubectlIn(ctx, "logs", p.Metadata.Name, "-c", failing, "--previous", fmt.Sprintf("--tail=%d", logLines), "--limit-bytes=65536")
+		if failing, previous := failingContainer(p); failing != "" && logLines > 0 {
+			args := []string{"logs", p.Metadata.Name, "-c", failing, fmt.Sprintf("--tail=%d", logLines), "--limit-bytes=65536"}
+			if previous {
+				args = append(args, "--previous")
+			}
+			out, err := k.in(p.Metadata.Namespace).kubectlIn(ctx, args...)
 			if err != nil {
-				problem.Reasons = append(problem.Reasons, failing+": read the previous log: "+redact.Text(err.Error()))
+				problem.Reasons = append(problem.Reasons, failing+": read the log: "+redact.Text(err.Error()))
 			} else {
-				problem.Log = strings.Split(strings.TrimSpace(redact.Text(string(out))), "\n")
+				problem.Log = lines(bytes.TrimSpace([]byte(redact.Text(string(out)))))
 			}
 		}
 		problems = append(problems, problem)
 	}
 	return problems
+}
+
+// failingContainer returns the container whose log says why the Pod is not
+// ready, and whether that is the log of its previous run: the first one that
+// failed, else the first one that runs and is not ready.
+func failingContainer(p pod) (name string, previous bool) {
+	running := ""
+	for _, status := range slices.Concat(p.Status.InitContainerStatuses, p.Status.ContainerStatuses) {
+		switch {
+		case status.State.Waiting != nil && status.LastState.Terminated != nil:
+			return status.Name, true
+		case status.State.Terminated != nil && status.State.Terminated.ExitCode != 0:
+			return status.Name, false
+		case status.State.Running != nil && !status.Ready && running == "":
+			running = status.Name
+		}
+	}
+	return running, false
 }
 
 func podReady(p pod) bool {
@@ -175,19 +202,23 @@ func printDiagnosis(w io.Writer, d Diagnosis) error {
 		_, _ = fmt.Fprintln(w, "Every pod of the release is ready.")
 	}
 	for _, p := range d.Pods {
-		_, _ = fmt.Fprintf(w, "Pod %s/%s (%s) is not ready:\n", p.Namespace, p.Pod, firstNonEmpty(p.Component, "no component"))
-		for _, reason := range p.Reasons {
-			_, _ = fmt.Fprintf(w, "  - %s\n", reason)
-		}
-		for _, line := range p.Log {
-			_, _ = fmt.Fprintf(w, "    | %s\n", line)
-		}
+		printPodProblem(w, p)
 	}
 	if len(d.Events) > 0 {
 		_, _ = fmt.Fprintln(w, "\nWarning events:")
 		return printEvents(w, d.Events)
 	}
 	return nil
+}
+
+func printPodProblem(w io.Writer, p PodProblem) {
+	_, _ = fmt.Fprintf(w, "Pod %s/%s (%s) is not ready:\n", p.Namespace, p.Pod, firstNonEmpty(p.Component, "no component"))
+	for _, reason := range p.Reasons {
+		_, _ = fmt.Fprintf(w, "  - %s\n", reason)
+	}
+	for _, line := range p.Log {
+		_, _ = fmt.Fprintf(w, "    | %s\n", line)
+	}
 }
 
 func eventsCommand(s *settings) *cobra.Command {

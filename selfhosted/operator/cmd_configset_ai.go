@@ -243,7 +243,7 @@ func restartDeployments(ctx context.Context, k *kube, out io.Writer, timeout str
 	_, _ = fmt.Fprintf(out, "Restarted %d Deployments to read the new keys; waiting for them\n", len(deployments))
 	for _, d := range deployments {
 		if _, err := k.kubectlIn(ctx, "rollout", "status", d, "--timeout="+timeout); err != nil {
-			return fmt.Errorf("%s did not become ready with the new keys: %w. nullify selfhosted diagnose shows why", d, err)
+			return withFailedPods(ctx, k, []waitTarget{{ref: d}}, fmt.Errorf("%s did not become ready with the new keys: %w", d, err))
 		}
 	}
 	return nil

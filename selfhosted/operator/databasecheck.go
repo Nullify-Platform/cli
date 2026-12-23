@@ -116,6 +116,7 @@ func checkPlannedPreflight(ctx context.Context, k *kube, values *chartValues, up
 		return
 	}
 	box, err := startPod(ctx, k, pod)
+	r.noteImagePull(err, pullKey(k.namespace, spec))
 	if refusedByRBAC(err) {
 		notChecked(err.Error(), podRightsFix+k.namespace)
 		return
@@ -310,7 +311,7 @@ func plannedPreflight(hooks, release string) (map[string]any, []string, map[stri
 	container["name"] = toolboxContainer
 	container["command"] = []any{"sleep", "900"}
 	delete(container, "args")
-	spec["activeDeadlineSeconds"] = 900
+	spec["activeDeadlineSeconds"] = checkPodDeadline
 	spec["terminationGracePeriodSeconds"] = 5
 
 	suffix := make([]byte, 3)

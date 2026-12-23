@@ -87,6 +87,7 @@ func TestBackupVerifyEndsOnAFailedConnection(t *testing.T) {
 			setForTest(t, &tocLimit, 2*time.Second)
 			setForTest(t, &tocExitDelay, 100*time.Millisecond)
 			setForTest(t, &dumpRetryDelay, 0)
+			testHome(t)
 			dir := rollbackBackup(t)
 			fake := fakeExec(t, tt.script,
 				response{match: "helm*get values*", out: "{}"},
@@ -107,6 +108,7 @@ func TestBackupVerifyEndsOnAFailedConnection(t *testing.T) {
 }
 
 func TestASignalStopsBackupVerifyAndDeletesItsToolboxPod(t *testing.T) {
+	testHome(t)
 	signals := make(chan os.Signal, 1)
 	replaceSignals(t, signals)
 	fake := fakeExec(t, `exec sleep 60`,
@@ -135,6 +137,7 @@ func TestASignalStopsBackupVerifyAndDeletesItsToolboxPod(t *testing.T) {
 }
 
 func TestAnUpgradeBackupThatCannotBeCheckedStopsTheUpgrade(t *testing.T) {
+	testHome(t)
 	setForTest(t, &tocLimit, 500*time.Millisecond)
 	setForTest(t, &dumpRetryDelay, 0)
 	fakeExec(t, `exec sleep 60`,
