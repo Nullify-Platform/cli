@@ -199,7 +199,7 @@ func recipeSandboxResults(values *chartValues) []checkResult {
 	}
 	return []checkResult{{check: "advanced.sandbox.recipe.runtimeClassName", status: statusWarn,
 		detail: "recipe sandboxes are not supported on a self-hosted installation (" + recipeSandboxDocs + ")",
-		fix:    "leave advanced.sandbox.recipe.runtimeClassName empty"}}
+		fix:    "clear advanced.sandbox.recipe.runtimeClassName"}}
 }
 
 // identityResults checks the cloud identity values against the platform: the
