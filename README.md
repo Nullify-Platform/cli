@@ -517,6 +517,8 @@ A finding blocks when its severity is at or above `--fail-on` (default `high`) a
 
 Enrol a laptop or server so its coding agent sessions show in every Nullify client and take messages, approvals and commands from the web, desktop, mobile, Slack and Teams. The daemon links over one outbound connection; nothing listens on the machine.
 
+Agent hosts need a Nullify server that supports them, and this support is not generally available yet. On a server without it, `nullify agent enroll` stops with `this Nullify instance does not support agent link yet` and does not enrol the machine; local sessions work as before.
+
 ```sh
 nullify agent enroll                  # laptop: uses your login; only you may drive its sessions remotely
 nullify agent enroll --code K7QX-4M2P # server: code from Settings > Agent hosts; server operators drive it

@@ -665,6 +665,7 @@ type EndpointsGetPentestScanReportOutput struct {
 	Partial *bool `json:"partial,omitempty"`
 	Report ModelsPentestReport `json:"report"`
 	Superseded *EndpointsPentestReportSupersession `json:"superseded,omitempty"`
+	SupersessionUnchecked *bool `json:"supersessionUnchecked,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
 
@@ -3381,6 +3382,7 @@ type ModelsPentestConcurrency struct {
 	BrowserSlots *int `json:"browserSlots,omitempty"`
 	ExploitWorkers *int `json:"exploitWorkers,omitempty"`
 	HostConcurrency *int `json:"hostConcurrency,omitempty"`
+	MaxSignups *int `json:"maxSignups,omitempty"`
 }
 
 type ModelsPentestCoverageStop string
@@ -3638,14 +3640,11 @@ type ModelsPentestFindingProofExchange struct {
 	Truncated *bool `json:"truncated,omitempty"`
 }
 
-type ModelsPentestFindingRESTQueryParameters struct {
-}
+type ModelsPentestFindingRESTQueryParameters = map[string]string
 
-type ModelsPentestFindingRESTRequestHeader struct {
-}
+type ModelsPentestFindingRESTRequestHeader = map[string]string
 
-type ModelsPentestFindingRESTResponseHeader struct {
-}
+type ModelsPentestFindingRESTResponseHeader = map[string]string
 
 type ModelsPentestFindingRetest struct {
 	LastVerdict *ModelsPentestFindingRetestLastVerdict `json:"lastVerdict,omitempty"`
@@ -3668,8 +3667,7 @@ const (
 	ModelsPentestFindingRetestVerdictCouldNotDetermine ModelsPentestFindingRetestVerdict = "could_not_determine"
 )
 
-type ModelsPentestFindingScanCoverage struct {
-}
+type ModelsPentestFindingScanCoverage = map[string]string
 
 type ModelsPentestFindingScanInfo struct {
 	AppID string `json:"appId"`
@@ -4060,6 +4058,7 @@ type ModelsPentestScan struct {
 	ID string `json:"id"`
 	IsExternal bool `json:"isExternal"`
 	NetworkLogs []ModelsNetworkLog `json:"networkLogs,omitempty"`
+	Partial bool `json:"partial"`
 	Progress int `json:"progress"`
 	RefusedHosts []string `json:"refusedHosts,omitempty"`
 	ReportFindingsCount *int `json:"reportFindingsCount,omitempty"`
@@ -4282,6 +4281,7 @@ const (
 	ModelsPentestStageNotRunReasonFailed ModelsPentestStageNotRunReason = "failed"
 	ModelsPentestStageNotRunReasonNotReached ModelsPentestStageNotRunReason = "not_reached"
 	ModelsPentestStageNotRunReasonConfigChanged ModelsPentestStageNotRunReason = "config_changed"
+	ModelsPentestStageNotRunReasonRunDeadline ModelsPentestStageNotRunReason = "run_deadline"
 )
 
 type ModelsPentestTargetOutage struct {
@@ -4393,10 +4393,17 @@ type ModelsReportUnreachedCodeTasks struct {
 
 type ModelsRulesOfEngagement struct {
 	EligibleForBounty *bool `json:"eligibleForBounty,omitempty"`
+	Limits *ModelsRulesOfEngagementLimits `json:"limits,omitempty"`
 	PolicyText *string `json:"policyText,omitempty"`
 	ProgramURL *string `json:"programUrl,omitempty"`
 	ProhibitedActivities []string `json:"prohibitedActivities,omitempty"`
 	TestingAllowed *bool `json:"testingAllowed,omitempty"`
+}
+
+type ModelsRulesOfEngagementLimits struct {
+	MaxAuthAttempts *int `json:"maxAuthAttempts,omitempty"`
+	MaxRequestBodyBytes *int `json:"maxRequestBodyBytes,omitempty"`
+	MaxRequestsPerInvestigation *int `json:"maxRequestsPerInvestigation,omitempty"`
 }
 
 type ModelsSPACheckOverride struct {
@@ -4496,6 +4503,7 @@ type ModelsSessionHeaderSource string
 const (
 	ModelsSessionHeaderSourceObserved ModelsSessionHeaderSource = "observed"
 	ModelsSessionHeaderSourceDeclared ModelsSessionHeaderSource = "declared"
+	ModelsSessionHeaderSourceExchanged ModelsSessionHeaderSource = "exchanged"
 )
 
 type ModelsSessionPart struct {

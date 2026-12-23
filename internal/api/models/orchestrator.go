@@ -3,6 +3,25 @@ package models
 
 import "encoding/json"
 
+type EndpointsAutofixGroupMemberSummary struct {
+	AutofixID *string `json:"autofix_id,omitempty"`
+	Claimed *bool `json:"claimed,omitempty"`
+	FindingID string `json:"finding_id"`
+	Ordinal *int32 `json:"ordinal,omitempty"`
+	ReleasedAt *string `json:"released_at,omitempty"`
+}
+
+type EndpointsAutofixGroupPublicationSummary struct {
+	Branch *string `json:"branch,omitempty"`
+	CandidateDigest *string `json:"candidate_digest,omitempty"`
+	CommitSha *string `json:"commit_sha,omitempty"`
+	CreatedAt *string `json:"created_at,omitempty"`
+	ExcludedCount *int `json:"excluded_count,omitempty"`
+	IncludedIds []string `json:"included_ids,omitempty"`
+	PendingOverdue *bool `json:"pending_overdue,omitempty"`
+	Phase string `json:"phase"`
+}
+
 type EndpointsBatchAutofixFailure struct {
 	ErrorCode *string `json:"errorCode,omitempty"`
 	FindingID *string `json:"findingID,omitempty"`
@@ -28,6 +47,20 @@ type EndpointsBatchAutofixStats struct {
 	TotalAttempted *int `json:"totalAttempted,omitempty"`
 	TotalFailed *int `json:"totalFailed,omitempty"`
 	TotalSucceeded *int `json:"totalSucceeded,omitempty"`
+}
+
+type EndpointsBatchAutofixSummary struct {
+	CompletedAt *string `json:"completed_at,omitempty"`
+	CreatedAt *string `json:"created_at,omitempty"`
+	ErrorMessage *string `json:"error_message,omitempty"`
+	ExecutionID string `json:"execution_id"`
+	FailedCount *int `json:"failed_count,omitempty"`
+	InProgressCount *int `json:"in_progress_count,omitempty"`
+	IsGrouped *bool `json:"is_grouped,omitempty"`
+	Status string `json:"status"`
+	SucceededCount *int `json:"succeeded_count,omitempty"`
+	TotalCount *int `json:"total_count,omitempty"`
+	UpdatedAt *string `json:"updated_at,omitempty"`
 }
 
 type EndpointsCheckRunResponse struct {
@@ -238,6 +271,26 @@ const (
 	EndpointsFindingTypeQueryDastPentest EndpointsFindingTypeQuery = "dast_pentest"
 )
 
+type EndpointsGetAutofixGroupOutput struct {
+	ActiveClaimCount *int `json:"active_claim_count,omitempty"`
+	AttemptID *string `json:"attempt_id,omitempty"`
+	BaseSha *string `json:"base_sha,omitempty"`
+	BatchExecutionID string `json:"batch_execution_id"`
+	BatchStatus string `json:"batch_status"`
+	ClaimStatus string `json:"claim_status"`
+	CreatedAt *string `json:"created_at,omitempty"`
+	GroupID string `json:"group_id"`
+	LastError *string `json:"last_error,omitempty"`
+	MemberFindingIds []string `json:"member_finding_ids,omitempty"`
+	Members []EndpointsAutofixGroupMemberSummary `json:"members,omitempty"`
+	PublicationIntent *EndpointsAutofixGroupPublicationSummary `json:"publication_intent,omitempty"`
+	ReleasedCount *int `json:"released_count,omitempty"`
+	RepositoryID string `json:"repository_id"`
+	State string `json:"state"`
+	TargetBranch string `json:"target_branch"`
+	UpdatedAt *string `json:"updated_at,omitempty"`
+}
+
 type EndpointsGetBatchAutofixStatusOutput struct {
 	CompletedAt *string `json:"completedAt,omitempty"`
 	DastBugHuntFindingIDs []string `json:"dastBugHuntFindingIDs,omitempty"`
@@ -336,6 +389,12 @@ type EndpointsGetRetriageActivityOutput struct {
 type EndpointsGetRunControlCapabilitiesOutput struct {
 	Stop bool `json:"stop"`
 	StopVia string `json:"stopVia"`
+}
+
+type EndpointsListBatchAutofixOutput struct {
+	Executions []EndpointsBatchAutofixSummary `json:"executions,omitempty"`
+	HasMore *bool `json:"has_more,omitempty"`
+	NextCursor *string `json:"next_cursor,omitempty"`
 }
 
 type EndpointsListPullRequestExemptionsOutput struct {
@@ -483,6 +542,50 @@ type EndpointsPostIterateAutofixPROutput struct {
 	Version *string `json:"version,omitempty"`
 }
 
+type EndpointsPostRecoverAutofixGroupOutput struct {
+	Action string `json:"action"`
+	BatchExecutionID string `json:"batch_execution_id"`
+	GroupID string `json:"group_id"`
+	Message string `json:"message"`
+	PreviousState string `json:"previous_state"`
+	ReleasedClaims *int `json:"released_claims,omitempty"`
+	Settled *bool `json:"settled,omitempty"`
+	State string `json:"state"`
+}
+
+type EndpointsPostReleaseAutofixGroupInput struct {
+	Force *bool `json:"force,omitempty"`
+	Reason *string `json:"reason,omitempty"`
+}
+
+type EndpointsPostReleaseAutofixGroupOutput struct {
+	BatchExecutionID string `json:"batch_execution_id"`
+	BatchStopped *bool `json:"batch_stopped,omitempty"`
+	GroupID string `json:"group_id"`
+	MemberFindingIds []string `json:"member_finding_ids,omitempty"`
+	Message string `json:"message"`
+	ReleasedCount *int `json:"released_count,omitempty"`
+	State string `json:"state"`
+}
+
+type EndpointsPostRescanFailedScansInput struct {
+	DryRun *bool `json:"dry_run,omitempty"`
+	Limit *int `json:"limit,omitempty"`
+	RepositoryIds []string `json:"repository_ids,omitempty"`
+	Services []EndpointsRepositoryScanService `json:"services,omitempty"`
+}
+
+type EndpointsPostRescanFailedScansOutput struct {
+	AlreadyRunningCount *int `json:"already_running_count,omitempty"`
+	Candidates []EndpointsRescanFailedCandidateOutput `json:"candidates,omitempty"`
+	DispatchedCount *int `json:"dispatched_count,omitempty"`
+	DryRun *bool `json:"dry_run,omitempty"`
+	ErrorCount *int `json:"error_count,omitempty"`
+	SelectedCount *int `json:"selected_count,omitempty"`
+	SkippedCount *int `json:"skipped_count,omitempty"`
+	TotalCandidates *int `json:"total_candidates,omitempty"`
+}
+
 type EndpointsPostRetriageFindingsInput struct {
 	AnswerID *string `json:"answerId,omitempty"`
 	ContinueOnError *bool `json:"continueOnError,omitempty"`
@@ -504,6 +607,23 @@ type EndpointsPostRetriageFindingsOutput struct {
 	Version *string `json:"version,omitempty"`
 }
 
+type EndpointsPostRetryBatchAutofixInput struct {
+	BypassCooldown *bool `json:"bypass_cooldown,omitempty"`
+	Mode *string `json:"mode,omitempty"`
+	SplitGroup *bool `json:"split_group,omitempty"`
+}
+
+type EndpointsPostRetryBatchAutofixOutput struct {
+	BypassedCooldownCount *int `json:"bypassed_cooldown_count,omitempty"`
+	ExecutionArn *string `json:"execution_arn,omitempty"`
+	ExecutionID string `json:"execution_id"`
+	FindingCount *int `json:"finding_count,omitempty"`
+	Message string `json:"message"`
+	Mode string `json:"mode"`
+	ParentExecutionID string `json:"parent_execution_id"`
+	SplitGroup *bool `json:"split_group,omitempty"`
+}
+
 type EndpointsPostRunControlInput struct {
 	Action string `json:"action"`
 	IdempotencyKey string `json:"idempotencyKey"`
@@ -512,6 +632,19 @@ type EndpointsPostRunControlInput struct {
 type EndpointsPostRunControlOutput struct {
 	ControlID string `json:"controlId"`
 	Duplicate bool `json:"duplicate"`
+}
+
+type EndpointsPostStopBatchAutofixInput struct {
+	Reason *string `json:"reason,omitempty"`
+}
+
+type EndpointsPostStopBatchAutofixOutput struct {
+	ErrorMessage *string `json:"error_message,omitempty"`
+	ExecutionID string `json:"execution_id"`
+	Message string `json:"message"`
+	PreviousStatus string `json:"previous_status"`
+	Status string `json:"status"`
+	Stopped *bool `json:"stopped,omitempty"`
 }
 
 type EndpointsPullRequestExemption struct {
@@ -574,6 +707,18 @@ const (
 	EndpointsRepositoryScanTriageOn EndpointsRepositoryScanTriage = "on"
 	EndpointsRepositoryScanTriageOff EndpointsRepositoryScanTriage = "off"
 )
+
+type EndpointsRescanFailedCandidateOutput struct {
+	AlreadyRunning *bool `json:"already_running,omitempty"`
+	Branch *string `json:"branch,omitempty"`
+	Dispatched *bool `json:"dispatched,omitempty"`
+	Error *string `json:"error,omitempty"`
+	Reasons []string `json:"reasons,omitempty"`
+	RepositoryID string `json:"repository_id"`
+	RunID *string `json:"run_id,omitempty"`
+	Services []EndpointsRepositoryScanService `json:"services,omitempty"`
+	Skipped *bool `json:"skipped,omitempty"`
+}
 
 type EndpointsRetriageActivityFinding struct {
 	ExecutionArn *string `json:"executionArn,omitempty"`

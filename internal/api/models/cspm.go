@@ -23,6 +23,7 @@ type EndpointsAutofixBlockReason string
 const (
 	// (skipped value "" — no representable Go identifier)
 	EndpointsAutofixBlockReasonNotPushWorkflow EndpointsAutofixBlockReason = "not_push_workflow"
+	EndpointsAutofixBlockReasonNotTriaged EndpointsAutofixBlockReason = "not_triaged"
 )
 
 type EndpointsAutofixCoordination struct {

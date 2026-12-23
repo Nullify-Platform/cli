@@ -1614,6 +1614,53 @@ func (c *Client) ListManagerCampaignsCampaignIdFindings(ctx context.Context, in 
 	return &out, nil
 }
 
+// CreateManagerCampaignsCampaignIdNotificationsResendInput is the input for CreateManagerCampaignsCampaignIdNotificationsResend — Resend campaign Slack notification card.
+type CreateManagerCampaignsCampaignIdNotificationsResendInput struct {
+	CampaignID string `path:"campaignId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	EventKind *string `json:"eventKind,omitempty"`
+	models.RequestScope
+}
+
+// CreateManagerCampaignsCampaignIdNotificationsResend - Resend campaign Slack notification card
+// POST /manager/campaigns/{campaignId}/notifications/resend
+func (c *Client) CreateManagerCampaignsCampaignIdNotificationsResend(ctx context.Context, in CreateManagerCampaignsCampaignIdNotificationsResendInput) (*models.EndpointsResendCampaignNotificationsOutput, error) {
+	path := "/manager/campaigns/{campaignId}/notifications/resend"
+	path = strings.Replace(path, "{campaignId}", url.PathEscape(in.CampaignID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		EventKind *string `json:"eventKind,omitempty"`
+	}{
+		EventKind: in.EventKind,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsResendCampaignNotificationsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListManagerCampaignsCampaignIdPreviewInput is the input for ListManagerCampaignsCampaignIdPreview — Get Campaign Preview Details.
 type ListManagerCampaignsCampaignIdPreviewInput struct {
 	CampaignID string `path:"campaignId" json:"-"`
@@ -1736,6 +1783,46 @@ func (c *Client) GetManagerCampaignsCampaignIdRunsRunId(ctx context.Context, in 
 		return nil, err
 	}
 	var out models.EndpointsGetCampaignRunOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateManagerCampaignsCampaignIdRunsRunIdRetryInput is the input for CreateManagerCampaignsCampaignIdRunsRunIdRetry — Retry a failed campaign run.
+type CreateManagerCampaignsCampaignIdRunsRunIdRetryInput struct {
+	CampaignID string `path:"campaignId" json:"-"`
+	RunID string `path:"runId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// CreateManagerCampaignsCampaignIdRunsRunIdRetry - Retry a failed campaign run
+// POST /manager/campaigns/{campaignId}/runs/{runId}/retry
+func (c *Client) CreateManagerCampaignsCampaignIdRunsRunIdRetry(ctx context.Context, in CreateManagerCampaignsCampaignIdRunsRunIdRetryInput) (*models.EndpointsRetryCampaignRunOutput, error) {
+	path := "/manager/campaigns/{campaignId}/runs/{runId}/retry"
+	path = strings.Replace(path, "{campaignId}", url.PathEscape(in.CampaignID), 1)
+	path = strings.Replace(path, "{runId}", url.PathEscape(in.RunID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "POST", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsRetryCampaignRunOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
@@ -2993,6 +3080,66 @@ func (c *Client) ListManagerMessagingHealth(ctx context.Context, in ListManagerM
 	return &out, nil
 }
 
+// ListManagerMessagingRoutingPreviewInput is the input for ListManagerMessagingRoutingPreview — Preview Slack channel and thread routing.
+type ListManagerMessagingRoutingPreviewInput struct {
+	AllowLegacyEscalation *bool `url:"allowLegacyEscalation,omitempty" json:"-"`
+	CampaignID *string `url:"campaignId,omitempty" json:"-"`
+	ExplicitChannel *string `url:"explicitChannel,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	PreferThreatThread *bool `url:"preferThreatThread,omitempty" json:"-"`
+	TeamIds *string `url:"teamIds,omitempty" json:"-"`
+	ThreatInvestigationID *string `url:"threatInvestigationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListManagerMessagingRoutingPreview - Preview Slack channel and thread routing
+// GET /manager/messaging/routing-preview
+func (c *Client) ListManagerMessagingRoutingPreview(ctx context.Context, in ListManagerMessagingRoutingPreviewInput) (*models.EndpointsGetMessagingRoutingPreviewOutput, error) {
+	path := "/manager/messaging/routing-preview"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.ThreatInvestigationID != nil {
+		query.Set("threatInvestigationId", string(*in.ThreatInvestigationID))
+	}
+	if in.CampaignID != nil {
+		query.Set("campaignId", string(*in.CampaignID))
+	}
+	if in.TeamIds != nil {
+		query.Set("teamIds", string(*in.TeamIds))
+	}
+	if in.ExplicitChannel != nil {
+		query.Set("explicitChannel", string(*in.ExplicitChannel))
+	}
+	if in.AllowLegacyEscalation != nil {
+		query.Set("allowLegacyEscalation", strconv.FormatBool(*in.AllowLegacyEscalation))
+	}
+	if in.PreferThreatThread != nil {
+		query.Set("preferThreatThread", strconv.FormatBool(*in.PreferThreatThread))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetMessagingRoutingPreviewOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListManagerMetricsInput is the input for ListManagerMetrics — Get Metrics.
 type ListManagerMetricsInput struct {
 	AsOf *string `url:"asOf,omitempty" json:"-"`
@@ -3027,6 +3174,58 @@ func (c *Client) ListManagerMetrics(ctx context.Context, in ListManagerMetricsIn
 		return nil, err
 	}
 	var out models.EndpointsGetManagerMetricsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListManagerNotificationsDeliveriesInput is the input for ListManagerNotificationsDeliveries — List notification deliveries and scheduled retries.
+type ListManagerNotificationsDeliveriesInput struct {
+	CampaignID *string `url:"campaignId,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Limit *int32 `url:"limit,omitempty" json:"-"`
+	Status *string `url:"status,omitempty" json:"-"`
+	ThreatInvestigationID *string `url:"threatInvestigationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListManagerNotificationsDeliveries - List notification deliveries and scheduled retries
+// GET /manager/notifications/deliveries
+func (c *Client) ListManagerNotificationsDeliveries(ctx context.Context, in ListManagerNotificationsDeliveriesInput) (*models.EndpointsGetNotificationDeliveriesOutput, error) {
+	path := "/manager/notifications/deliveries"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.ThreatInvestigationID != nil {
+		query.Set("threatInvestigationId", string(*in.ThreatInvestigationID))
+	}
+	if in.CampaignID != nil {
+		query.Set("campaignId", string(*in.CampaignID))
+	}
+	if in.Status != nil {
+		query.Set("status", string(*in.Status))
+	}
+	if in.Limit != nil {
+		query.Set("limit", strconv.Itoa(int(*in.Limit)))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetNotificationDeliveriesOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
@@ -3299,6 +3498,468 @@ func (c *Client) GetManagerRunsRunId(ctx context.Context, in GetManagerRunsRunId
 		return nil, err
 	}
 	var out models.EndpointsGetManagerRunOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListManagerSandboxesInput is the input for ListManagerSandboxes — List cloud agent sandbox sessions.
+type ListManagerSandboxesInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Limit *int32 `url:"limit,omitempty" json:"-"`
+	Mode *string `url:"mode,omitempty" json:"-"`
+	Offset *int32 `url:"offset,omitempty" json:"-"`
+	RepositoryID *string `url:"repositoryId,omitempty" json:"-"`
+	Status *string `url:"status,omitempty" json:"-"`
+	UserID *string `url:"userId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListManagerSandboxes - List cloud agent sandbox sessions
+// GET /manager/sandboxes
+func (c *Client) ListManagerSandboxes(ctx context.Context, in ListManagerSandboxesInput) (*models.EndpointsListSandboxesOutput, error) {
+	path := "/manager/sandboxes"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.UserID != nil {
+		query.Set("userId", string(*in.UserID))
+	}
+	if in.Status != nil {
+		query.Set("status", string(*in.Status))
+	}
+	if in.Mode != nil {
+		query.Set("mode", string(*in.Mode))
+	}
+	if in.RepositoryID != nil {
+		query.Set("repositoryId", string(*in.RepositoryID))
+	}
+	if in.Limit != nil {
+		query.Set("limit", strconv.Itoa(int(*in.Limit)))
+	}
+	if in.Offset != nil {
+		query.Set("offset", strconv.Itoa(int(*in.Offset)))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsListSandboxesOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateManagerSandboxesInput is the input for CreateManagerSandboxes — Create a cloud agent sandbox session.
+type CreateManagerSandboxesInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	AgentBackend string `json:"agentBackend"`
+	Branch *string `json:"branch,omitempty"`
+	BudgetLimitCents *int64 `json:"budgetLimitCents,omitempty"`
+	Mode string `json:"mode"`
+	Model *string `json:"model,omitempty"`
+	Prompt string `json:"prompt"`
+	RepoName *string `json:"repoName,omitempty"`
+	RepositoryID *string `json:"repositoryId,omitempty"`
+	RuntimeKind *string `json:"runtimeKind,omitempty"`
+	TtlSeconds *int32 `json:"ttlSeconds,omitempty"`
+	models.RequestScope
+}
+
+// CreateManagerSandboxes - Create a cloud agent sandbox session
+// POST /manager/sandboxes
+func (c *Client) CreateManagerSandboxes(ctx context.Context, in CreateManagerSandboxesInput) (*models.EndpointsSandboxSession, error) {
+	path := "/manager/sandboxes"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		AgentBackend string `json:"agentBackend"`
+		Branch *string `json:"branch,omitempty"`
+		BudgetLimitCents *int64 `json:"budgetLimitCents,omitempty"`
+		Mode string `json:"mode"`
+		Model *string `json:"model,omitempty"`
+		Prompt string `json:"prompt"`
+		RepoName *string `json:"repoName,omitempty"`
+		RepositoryID *string `json:"repositoryId,omitempty"`
+		RuntimeKind *string `json:"runtimeKind,omitempty"`
+		TtlSeconds *int32 `json:"ttlSeconds,omitempty"`
+	}{
+		AgentBackend: in.AgentBackend,
+		Branch: in.Branch,
+		BudgetLimitCents: in.BudgetLimitCents,
+		Mode: in.Mode,
+		Model: in.Model,
+		Prompt: in.Prompt,
+		RepoName: in.RepoName,
+		RepositoryID: in.RepositoryID,
+		RuntimeKind: in.RuntimeKind,
+		TtlSeconds: in.TtlSeconds,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsSandboxSession
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// GetManagerSandboxesSessionIdInput is the input for GetManagerSandboxesSessionId — Get a cloud agent sandbox session.
+type GetManagerSandboxesSessionIdInput struct {
+	SessionID string `path:"sessionId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// GetManagerSandboxesSessionId - Get a cloud agent sandbox session
+// GET /manager/sandboxes/{sessionId}
+func (c *Client) GetManagerSandboxesSessionId(ctx context.Context, in GetManagerSandboxesSessionIdInput) (*models.EndpointsSandboxSession, error) {
+	path := "/manager/sandboxes/{sessionId}"
+	path = strings.Replace(path, "{sessionId}", url.PathEscape(in.SessionID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsSandboxSession
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateManagerSandboxesSessionIdApprovalsApprovalIdInput is the input for CreateManagerSandboxesSessionIdApprovalsApprovalId — Decide a cloud agent sandbox approval.
+type CreateManagerSandboxesSessionIdApprovalsApprovalIdInput struct {
+	SessionID string `path:"sessionId" json:"-"`
+	ApprovalID string `path:"approvalId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Decision string `json:"decision"`
+	Reason *string `json:"reason,omitempty"`
+	models.RequestScope
+}
+
+// CreateManagerSandboxesSessionIdApprovalsApprovalId - Decide a cloud agent sandbox approval
+// POST /manager/sandboxes/{sessionId}/approvals/{approvalId}
+func (c *Client) CreateManagerSandboxesSessionIdApprovalsApprovalId(ctx context.Context, in CreateManagerSandboxesSessionIdApprovalsApprovalIdInput) (*models.EndpointsSandboxApproval, error) {
+	path := "/manager/sandboxes/{sessionId}/approvals/{approvalId}"
+	path = strings.Replace(path, "{sessionId}", url.PathEscape(in.SessionID), 1)
+	path = strings.Replace(path, "{approvalId}", url.PathEscape(in.ApprovalID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Decision string `json:"decision"`
+		Reason *string `json:"reason,omitempty"`
+	}{
+		Decision: in.Decision,
+		Reason: in.Reason,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsSandboxApproval
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateManagerSandboxesSessionIdControlInput is the input for CreateManagerSandboxesSessionIdControl — Control a cloud agent sandbox session.
+type CreateManagerSandboxesSessionIdControlInput struct {
+	SessionID string `path:"sessionId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Action string `json:"action"`
+	Reason *string `json:"reason,omitempty"`
+	models.RequestScope
+}
+
+// CreateManagerSandboxesSessionIdControl - Control a cloud agent sandbox session
+// POST /manager/sandboxes/{sessionId}/control
+func (c *Client) CreateManagerSandboxesSessionIdControl(ctx context.Context, in CreateManagerSandboxesSessionIdControlInput) (*models.EndpointsSandboxSession, error) {
+	path := "/manager/sandboxes/{sessionId}/control"
+	path = strings.Replace(path, "{sessionId}", url.PathEscape(in.SessionID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Action string `json:"action"`
+		Reason *string `json:"reason,omitempty"`
+	}{
+		Action: in.Action,
+		Reason: in.Reason,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsSandboxSession
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListManagerSandboxesSessionIdDiffInput is the input for ListManagerSandboxesSessionIdDiff — Get cloud agent sandbox diff.
+type ListManagerSandboxesSessionIdDiffInput struct {
+	SessionID string `path:"sessionId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListManagerSandboxesSessionIdDiff - Get cloud agent sandbox diff
+// GET /manager/sandboxes/{sessionId}/diff
+func (c *Client) ListManagerSandboxesSessionIdDiff(ctx context.Context, in ListManagerSandboxesSessionIdDiffInput) (*models.EndpointsSandboxDiffOutput, error) {
+	path := "/manager/sandboxes/{sessionId}/diff"
+	path = strings.Replace(path, "{sessionId}", url.PathEscape(in.SessionID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsSandboxDiffOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListManagerSandboxesSessionIdEventsInput is the input for ListManagerSandboxesSessionIdEvents — List cloud agent sandbox events.
+type ListManagerSandboxesSessionIdEventsInput struct {
+	SessionID string `path:"sessionId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Limit *int32 `url:"limit,omitempty" json:"-"`
+	SinceSeq *int64 `url:"sinceSeq,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListManagerSandboxesSessionIdEvents - List cloud agent sandbox events
+// GET /manager/sandboxes/{sessionId}/events
+func (c *Client) ListManagerSandboxesSessionIdEvents(ctx context.Context, in ListManagerSandboxesSessionIdEventsInput) (*models.EndpointsListSandboxEventsOutput, error) {
+	path := "/manager/sandboxes/{sessionId}/events"
+	path = strings.Replace(path, "{sessionId}", url.PathEscape(in.SessionID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.SinceSeq != nil {
+		query.Set("sinceSeq", strconv.FormatInt(*in.SinceSeq, 10))
+	}
+	if in.Limit != nil {
+		query.Set("limit", strconv.Itoa(int(*in.Limit)))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsListSandboxEventsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateManagerSandboxesSessionIdMessagesInput is the input for CreateManagerSandboxesSessionIdMessages — Send a message to a cloud agent sandbox.
+type CreateManagerSandboxesSessionIdMessagesInput struct {
+	SessionID string `path:"sessionId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Content string `json:"content"`
+	Steer *bool `json:"steer,omitempty"`
+	models.RequestScope
+}
+
+// CreateManagerSandboxesSessionIdMessages - Send a message to a cloud agent sandbox
+// POST /manager/sandboxes/{sessionId}/messages
+func (c *Client) CreateManagerSandboxesSessionIdMessages(ctx context.Context, in CreateManagerSandboxesSessionIdMessagesInput) (*models.EndpointsSendSandboxMessageOutput, error) {
+	path := "/manager/sandboxes/{sessionId}/messages"
+	path = strings.Replace(path, "{sessionId}", url.PathEscape(in.SessionID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Content string `json:"content"`
+		Steer *bool `json:"steer,omitempty"`
+	}{
+		Content: in.Content,
+		Steer: in.Steer,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsSendSandboxMessageOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateManagerSandboxesSessionIdPublishPrInput is the input for CreateManagerSandboxesSessionIdPublishPr — Publish a pull request from a cloud agent sandbox.
+type CreateManagerSandboxesSessionIdPublishPrInput struct {
+	SessionID string `path:"sessionId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	BaseBranch *string `json:"baseBranch,omitempty"`
+	Body *string `json:"body,omitempty"`
+	Draft *bool `json:"draft,omitempty"`
+	Title string `json:"title"`
+	models.RequestScope
+}
+
+// CreateManagerSandboxesSessionIdPublishPr - Publish a pull request from a cloud agent sandbox
+// POST /manager/sandboxes/{sessionId}/publish-pr
+func (c *Client) CreateManagerSandboxesSessionIdPublishPr(ctx context.Context, in CreateManagerSandboxesSessionIdPublishPrInput) (*models.EndpointsPublishSandboxPROutput, error) {
+	path := "/manager/sandboxes/{sessionId}/publish-pr"
+	path = strings.Replace(path, "{sessionId}", url.PathEscape(in.SessionID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		BaseBranch *string `json:"baseBranch,omitempty"`
+		Body *string `json:"body,omitempty"`
+		Draft *bool `json:"draft,omitempty"`
+		Title string `json:"title"`
+	}{
+		BaseBranch: in.BaseBranch,
+		Body: in.Body,
+		Draft: in.Draft,
+		Title: in.Title,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsPublishSandboxPROutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
@@ -3951,6 +4612,94 @@ func (c *Client) PatchManagerThreatInvestigationsThreatInvestigationId(ctx conte
 	return &out, nil
 }
 
+// ListManagerThreatInvestigationsThreatInvestigationIdCampaignPlanInput is the input for ListManagerThreatInvestigationsThreatInvestigationIdCampaignPlan — Preview threat investigation campaign plan.
+type ListManagerThreatInvestigationsThreatInvestigationIdCampaignPlanInput struct {
+	ThreatInvestigationID string `path:"threatInvestigationId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListManagerThreatInvestigationsThreatInvestigationIdCampaignPlan - Preview threat investigation campaign plan
+// GET /manager/threat-investigations/{threatInvestigationId}/campaign/plan
+func (c *Client) ListManagerThreatInvestigationsThreatInvestigationIdCampaignPlan(ctx context.Context, in ListManagerThreatInvestigationsThreatInvestigationIdCampaignPlanInput) (*models.EndpointsGetThreatInvestigationCampaignPlanOutput, error) {
+	path := "/manager/threat-investigations/{threatInvestigationId}/campaign/plan"
+	path = strings.Replace(path, "{threatInvestigationId}", url.PathEscape(in.ThreatInvestigationID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetThreatInvestigationCampaignPlanOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateManagerThreatInvestigationsThreatInvestigationIdNotificationsResendInput is the input for CreateManagerThreatInvestigationsThreatInvestigationIdNotificationsResend — Resend threat investigation notifications.
+type CreateManagerThreatInvestigationsThreatInvestigationIdNotificationsResendInput struct {
+	ThreatInvestigationID string `path:"threatInvestigationId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	ForceRepost *bool `json:"forceRepost,omitempty"`
+	ResetDeadLetter *bool `json:"resetDeadLetter,omitempty"`
+	models.RequestScope
+}
+
+// CreateManagerThreatInvestigationsThreatInvestigationIdNotificationsResend - Resend threat investigation notifications
+// POST /manager/threat-investigations/{threatInvestigationId}/notifications/resend
+func (c *Client) CreateManagerThreatInvestigationsThreatInvestigationIdNotificationsResend(ctx context.Context, in CreateManagerThreatInvestigationsThreatInvestigationIdNotificationsResendInput) (*models.EndpointsResendThreatInvestigationNotificationsOutput, error) {
+	path := "/manager/threat-investigations/{threatInvestigationId}/notifications/resend"
+	path = strings.Replace(path, "{threatInvestigationId}", url.PathEscape(in.ThreatInvestigationID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		ForceRepost *bool `json:"forceRepost,omitempty"`
+		ResetDeadLetter *bool `json:"resetDeadLetter,omitempty"`
+	}{
+		ForceRepost: in.ForceRepost,
+		ResetDeadLetter: in.ResetDeadLetter,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsResendThreatInvestigationNotificationsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListManagerThreatInvestigationsThreatInvestigationIdProgressInput is the input for ListManagerThreatInvestigationsThreatInvestigationIdProgress — Get Threat Investigation Progress.
 type ListManagerThreatInvestigationsThreatInvestigationIdProgressInput struct {
 	ThreatInvestigationID string `path:"threatInvestigationId" json:"-"`
@@ -3983,6 +4732,53 @@ func (c *Client) ListManagerThreatInvestigationsThreatInvestigationIdProgress(ct
 		return nil, err
 	}
 	var out models.EndpointsGetThreatInvestigationProgressOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateManagerThreatInvestigationsThreatInvestigationIdRetryInput is the input for CreateManagerThreatInvestigationsThreatInvestigationIdRetry — Retry a threat investigation stage.
+type CreateManagerThreatInvestigationsThreatInvestigationIdRetryInput struct {
+	ThreatInvestigationID string `path:"threatInvestigationId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Stage string `json:"stage"`
+	models.RequestScope
+}
+
+// CreateManagerThreatInvestigationsThreatInvestigationIdRetry - Retry a threat investigation stage
+// POST /manager/threat-investigations/{threatInvestigationId}/retry
+func (c *Client) CreateManagerThreatInvestigationsThreatInvestigationIdRetry(ctx context.Context, in CreateManagerThreatInvestigationsThreatInvestigationIdRetryInput) (*models.EndpointsRetryThreatInvestigationOutput, error) {
+	path := "/manager/threat-investigations/{threatInvestigationId}/retry"
+	path = strings.Replace(path, "{threatInvestigationId}", url.PathEscape(in.ThreatInvestigationID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Stage string `json:"stage"`
+	}{
+		Stage: in.Stage,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsRetryThreatInvestigationOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
