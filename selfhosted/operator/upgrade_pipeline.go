@@ -614,7 +614,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		}
 		valueDigests, err := fileDigests(o.release.values)
 		if err != nil {
-			return errors.Join(err, releaseLease(u.cleanup, k, holder))
+			return errors.Join(err, freeLock(u.cleanup, k, holder, operationUpgrade))
 		}
 		revision, deployed, err := deployedRevision(ctx, k)
 		if err != nil {

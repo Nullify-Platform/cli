@@ -229,7 +229,7 @@ func TestUsageErrorsNameTheRightWord(t *testing.T) {
 func TestSecretFlagsTakeReferences(t *testing.T) {
 	const canary = "private-canary"
 	secretName := regexp.MustCompile(`password$|token$|api-key$|client-secret$|private-key$|webhook-secret$|secret-access-key$|tls-key$|-signing-secret$`)
-	names := map[string]bool{"signing-secret": true}
+	names := map[string]bool{"signing-secret": true, "rotate-webhook-secret": true}
 	checked := 0
 
 	for _, leaf := range leafCommands(New(Options{})) {

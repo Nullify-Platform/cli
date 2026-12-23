@@ -299,8 +299,8 @@ func TestAFailedRestoreNamesOnlyCommandsThatWork(t *testing.T) {
 			err := finishRestore(t.Context(), testKube(), j, ErrCommand)
 
 			require.ErrorIs(t, err, ErrCommand)
-			require.Equal(t, tt.want, printedCommand.FindAllString(err.Error(), -1))
-			require.Equal(t, tt.want, printedCommand.FindAllString(j.nextStep(testKube()), -1))
+			require.Equal(t, tt.want, printedStep.FindAllString(err.Error(), -1))
+			require.Equal(t, tt.want, printedStep.FindAllString(j.nextStep(testKube()), -1))
 		})
 	}
 }
