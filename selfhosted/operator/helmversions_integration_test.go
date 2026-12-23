@@ -105,9 +105,9 @@ func TestIntegrationHelmVersions(t *testing.T) {
 				chart, want string
 				wantErr     error
 			}{
+				{chart: "1.3.0", want: "1.1.0", wantErr: ErrRolledBack},
 				{chart: "1.2.0", want: "1.2.0"},
 				{chart: "1.3.0", want: "1.2.0", wantErr: ErrRolledBack},
-				{chart: "1.2.0", want: "1.2.0"},
 			} {
 				_, output, err := runSelfhosted(t, Options{}, "upgrade", "--kube-context", kubeContext, "--namespace", tt.namespace, "--chart", charts[step.chart],
 					"--no-backup", "--skip-preflight", "--skip-verify", "--timeout", "30s", "--apply", "--yes", "--confirm-release", confirmation)
