@@ -43,8 +43,8 @@ func (e *failedPodsError) Error() string {
 
 func (e *failedPodsError) Unwrap() error { return e.err }
 
-// withFailedPods adds the Pods of the workloads that are not ready to err, and
-// prints each one with the end of its log.
+// withFailedPods adds the Pods of the workloads that are not ready to err, the
+// ones that err names first, and prints each one with the end of its log.
 func withFailedPods(ctx context.Context, k *kube, workloads []waitTarget, err error) error {
 	if ctx.Err() != nil {
 		return err
@@ -61,6 +61,8 @@ func withFailedPods(ctx context.Context, k *kube, workloads []waitTarget, err er
 		return p.Metadata.DeletionTimestamp != nil || p.ofJob() || p.Status.Phase == "Succeeded" || podReady(p) ||
 			!slices.ContainsFunc(workloads, func(w waitTarget) bool { return podOf(p, w) })
 	})
+	named := func(p pod) int { return strings.Index(err.Error(), "Pod "+p.Metadata.Name+":") }
+	slices.SortStableFunc(pods.Items, func(a, b pod) int { return named(b) - named(a) })
 	pods.Items = pods.Items[:min(len(pods.Items), failedPodsLimit)]
 	if len(pods.Items) == 0 {
 		return err

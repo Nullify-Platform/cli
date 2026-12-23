@@ -622,7 +622,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	}
 
 	if aiChanges(keys) {
-		if err := checkNewAIAddresses(ctx, k, plan, keys, cmd.ErrOrStderr()); err != nil {
+		if err := checkNewAIAddresses(ctx, k, plan, result.Diff, cmd.ErrOrStderr()); err != nil {
 			return err
 		}
 	}

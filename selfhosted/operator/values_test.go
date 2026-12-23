@@ -104,6 +104,11 @@ func TestDependencyTargetsUseConfiguredProviders(t *testing.T) {
 				{"ai provider vertex", "https://europe-west4-aiplatform.googleapis.com"}, {"ai provider vertex-gemini", "https://aiplatform.googleapis.com"}},
 		},
 		{
+			name:   "vertex in the multi-regions",
+			values: `{"ai":{"enabled":true,"providers":[{"type":"vertex","region":"eu"},{"type":"vertex-gemini","region":"us"}]}}`,
+			want:   []dependencyTarget{{"ai provider vertex", "https://aiplatform.eu.rep.googleapis.com"}, {"ai provider vertex-gemini", "https://aiplatform.us.rep.googleapis.com"}},
+		},
+		{
 			name:   "a provider with no fixed endpoint and no baseURL",
 			values: `{"ai":{"enabled":true,"providers":[{"type":"azure-openai"}]}}`,
 		},

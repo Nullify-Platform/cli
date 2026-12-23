@@ -143,6 +143,9 @@ func podProblems(ctx context.Context, k *kube, pods podList, logLines int) []Pod
 				problem.Reasons = append(problem.Reasons, condition.Type+": "+condition.Message)
 			}
 		}
+		for i, reason := range problem.Reasons {
+			problem.Reasons[i] = redact.Text(reason)
+		}
 		if len(problem.Reasons) == 0 {
 			problem.Reasons = append(problem.Reasons, "phase "+p.Status.Phase)
 		}
@@ -163,20 +166,22 @@ func podProblems(ctx context.Context, k *kube, pods podList, logLines int) []Pod
 	return problems
 }
 
-// failingContainer returns the first container that is not ready and has a log,
-// and whether the log to read is the one of its previous run.
+// failingContainer returns the container whose log says why the Pod is not
+// ready, and whether that is the log of its previous run: the first one that
+// failed, else the first one that runs and is not ready.
 func failingContainer(p pod) (name string, previous bool) {
+	running := ""
 	for _, status := range slices.Concat(p.Status.InitContainerStatuses, p.Status.ContainerStatuses) {
-		ended := status.State.Terminated
 		switch {
-		case status.Ready, ended != nil && ended.ExitCode == 0:
-		case ended == nil && status.LastState.Terminated != nil:
+		case status.State.Waiting != nil && status.LastState.Terminated != nil:
 			return status.Name, true
-		case ended != nil, status.State.Running != nil:
+		case status.State.Terminated != nil && status.State.Terminated.ExitCode != 0:
 			return status.Name, false
+		case status.State.Running != nil && !status.Ready && running == "":
+			running = status.Name
 		}
 	}
-	return "", false
+	return running, false
 }
 
 func podReady(p pod) bool {

@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nullify-platform/cli/selfhosted/internal/redact"
 )
 
 // aiAddressTimeout bounds the whole test of the new AI addresses, with the
@@ -44,18 +46,22 @@ func newAIAddresses(current, next *chartValues, catalog *Catalog) []clusterEgres
 	return targets
 }
 
-// changesEgress reports a change of the proxy or of the NetworkPolicies. The
-// cluster has them only after the change, so a test before it proves nothing.
-func changesEgress(keys []string) bool {
-	return slices.ContainsFunc(keys, func(key string) bool {
-		return key == "advanced" || strings.HasPrefix(key, "advanced.networkPolicy") || strings.HasPrefix(key, "advanced.proxy")
-	})
+// changesEgress reports a change of the proxy or of a network policy, which the
+// chart can also make from the AI providers. The cluster has it only after the
+// change, so an address that does not answer before it can answer then.
+func changesEgress(current, next *chartValues, diff ConfigDiff) bool {
+	return current.Advanced.Proxy != next.Advanced.Proxy ||
+		slices.ContainsFunc(slices.Concat(diff.Added, diff.Removed, diff.Changed), func(object string) bool { return strings.Contains(object, "NetworkPolicy") })
 }
 
 // checkNewAIAddresses opens a connection from a short-lived Pod of the release
 // to each new AI address, and refuses the change when one does not answer. It
-// sends no key and no request. A test that cannot run is a warning.
-func checkNewAIAddresses(ctx context.Context, k *kube, plan *helmPlan, keys []string, out io.Writer) error {
+// sends no key and no request. A test that cannot run is a warning, and so is
+// an address that does not answer when the change also changes the egress.
+func checkNewAIAddresses(ctx context.Context, k *kube, plan *helmPlan, diff ConfigDiff, out io.Writer) error {
+	ctx, stop := interruptible(ctx)
+	defer stop()
+
 	current, _, err := installedValues(ctx, k)
 	if err != nil {
 		return err
@@ -73,28 +79,27 @@ func checkNewAIAddresses(ctx context.Context, k *kube, plan *helmPlan, keys []st
 	for i, target := range targets {
 		names[i] = hostOf(target.url)
 	}
-	hosts := strings.Join(names, ", ")
-	if changesEgress(keys) {
-		_, _ = fmt.Fprintf(out, "Warning: %s is not tested before the change, because the same command changes the proxy or the NetworkPolicies.\n", hosts)
-		return nil
-	}
-	_, _ = fmt.Fprintf(out, "nullify selfhosted: testing from a Pod of the release that it reaches %s (up to %s)\n", hosts, aiAddressTimeout)
+	_, _ = fmt.Fprintf(out, "nullify selfhosted: testing from a Pod of the release that it reaches %s (up to %s)\n", strings.Join(names, ", "), aiAddressTimeout)
 
 	limited, cancel := context.WithTimeout(ctx, aiAddressTimeout)
 	defer cancel()
 	results := dialFromRelease(limited, k, next, targets)
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return context.Cause(ctx)
 	}
+	later := changesEgress(current, next, diff)
 	var failures []string
 	for _, result := range results {
-		switch result.status {
-		case statusPass:
-			_, _ = fmt.Fprintf(out, "nullify selfhosted: %s\n", result.detail)
-		case statusFail:
-			failures = append(failures, result.detail+". Fix: "+result.fix)
+		detail := redact.Text(result.detail)
+		switch {
+		case result.status == statusPass:
+			_, _ = fmt.Fprintf(out, "nullify selfhosted: %s\n", detail)
+		case result.status != statusFail:
+			_, _ = fmt.Fprintf(out, "Warning: the new AI address is not tested: %s\n", detail)
+		case later:
+			_, _ = fmt.Fprintf(out, "Warning: %s. This change also changes the network policies or the proxy, so it goes on\n", detail)
 		default:
-			_, _ = fmt.Fprintf(out, "Warning: the new AI address is not tested: %s\n", result.detail)
+			failures = append(failures, detail+". Fix: "+redact.Text(result.fix))
 		}
 	}
 	if len(failures) > 0 {
