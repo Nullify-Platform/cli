@@ -127,7 +127,7 @@ func (s *wsServer) actions() []string {
 	return append([]string(nil), s.received...)
 }
 
-func (s *wsServer) config(tokens TokenSource) Config {
+func (s *wsServer) config(tokens broadcast.TokenSource) Config {
 	cfg := DefaultConfig()
 	cfg.URL = "ws" + strings.TrimPrefix(s.URL, "http") + "/broadcast?tenantId=GitHub-42"
 	cfg.UserAgent = "Nullify-CLI/test"

@@ -26,9 +26,6 @@ import (
 	"github.com/nullify-platform/cli/internal/termsafe"
 )
 
-// maxTaskBytes is the most that 'nullify agent start' reads from standard input.
-const maxTaskBytes = 64 << 10
-
 // attachSizePoll is how often attach reads the size of the terminal.
 const attachSizePoll = 500 * time.Millisecond
 
@@ -72,12 +69,12 @@ func newAgentStartCmd() *cobra.Command {
 			}
 			template, _ := agentsession.LookupTemplate(in.Template)
 			if in.Prompt == "" && !template.SelfContained && !stdinIsTTY() {
-				prompt, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maxTaskBytes+1))
+				prompt, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maxPromptBytes+1))
 				if err != nil {
 					return fmt.Errorf("read the prompt from standard input: %w", err)
 				}
-				if len(prompt) > maxTaskBytes {
-					return usageError("the prompt on standard input is over %d KiB", maxTaskBytes>>10)
+				if len(prompt) > maxPromptBytes {
+					return usageError("the prompt on standard input is over %d KiB", maxPromptBytes>>10)
 				}
 				in.Prompt = string(prompt)
 			}
