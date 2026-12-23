@@ -84,7 +84,7 @@ func TestGitHubAppNameIsNotTheSameForEverybody(t *testing.T) {
 		{name: "the domain of a personal account", domain: "nullify.acme.example", want: "Nullify acme-example"},
 		{name: "another host", domain: "security.acme.example", want: "Nullify security-acme-example"},
 		{name: "a long organization", org: "acme-international-holdings-of-the-north", domain: "nullify.acme.example", want: "Nullify acme-international-holdings"[:maxGitHubAppNameLength]},
-		{name: "no hyphen at the cut", org: "acme-international-group-a-of-north", domain: "nullify.acme.example", want: "Nullify acme-international-group-a"},
+		{name: "no hyphen at the cut", org: "acme-international-groups-of-north", domain: "nullify.acme.example", want: "Nullify acme-international-groups"},
 		{name: "the flag", flag: "Acme Security", org: "acme", domain: "nullify.acme.example", want: "Acme Security"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
