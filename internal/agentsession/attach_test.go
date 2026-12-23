@@ -176,6 +176,26 @@ func TestAttach(t *testing.T) {
 	}
 }
 
+func TestAttachKeepsItsHelpWhenTheProgramClearsTheScreen(t *testing.T) {
+	const help = "\x1b7\x1b[24;1H\x1b[0;7m View only."
+	h := &host{}
+	srv := newServer(t, map[string][]reply{getRoute: {ok(t, detail("running"))}, streamsRoute: {ok(t, map[string]any{"streamId": "s1"})}},
+		h.serve(func() bool { return false }, []agentwire.StreamFrame{{Type: agentwire.StreamFrameData, Seq: 1, Data: []byte("\x1b[2J\x1b[HREADY")}}, nil))
+	session := srv.session()
+	session.timing.noteTime = time.Minute
+	screen, keys := &screenBuffer{}, make(chan []byte, 1)
+	go func() {
+		for try := 0; try < 10_000 && !strings.Contains(screen.String(), "READY"+help); try++ {
+			time.Sleep(time.Millisecond)
+		}
+		keys <- []byte("\x1dd")
+	}()
+
+	require.ErrorIs(t, session.Attach(t.Context(), Terminal{Out: screen, Keys: keys, Size: Size{Cols: 80, Rows: 24}}, false), nil)
+
+	require.Contains(t, screen.String(), "READY"+help)
+}
+
 func TestAttachGivesBackControlItMayHave(t *testing.T) {
 	applied := ok(t, events("", event("e9", eventAck, `{"controlId":"CONTROL-ID","status":"applied"}`)))
 	refused := ok(t, events("", event("e9", eventAck, `{"controlId":"CONTROL-ID","status":"error","detail":"taken_over"}`)))

@@ -26,6 +26,7 @@ from terminal import XTERM, Terminal
 SESSION = "01JFQ3Y0A1B2C3D4E5F6G7H8J9"
 REQUEST = "01JFQ3ZK5M6N7P8Q9R0S1T2V3W"
 NOW = "2026-12-24T08:00:00Z"
+EVENT_TIME = "01MAKH0T00"
 COMMAND = "go test ./internal/login/... && git push origin fix/login-retry"
 ATTACK = b"\x1b]0;evil title\x07\x1b]52;c;ZXZpbA==\x07\x1b[6n\x1b[c"
 
@@ -44,7 +45,7 @@ class AgentFixture(Fixture):
 
     def update(self, data, kind="session.update"):
         self.count = getattr(self, "count", 0) + 1
-        return {"id": f"01JFQ4{self.count:020d}", "type": kind, "createdAt": NOW, "source": {"epoch": "1", "seq": self.count}, "data": data}
+        return {"id": f"{EVENT_TIME}{self.count:016d}", "type": kind, "createdAt": NOW, "source": {"epoch": "1", "seq": self.count}, "data": data}
 
     def session(self):
         waiting = bool(self.starts) and not self.answers

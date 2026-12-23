@@ -141,6 +141,11 @@ type viewer struct {
 	sent    int64
 	pending []byte
 	resize  bool
+
+	// note is the text of the CLI on the last line. It stays there until
+	// noteUntil, also when the program of the session draws over it.
+	note      string
+	noteUntil time.Time
 }
 
 // Attach shows the terminal of the session on terminal until the person
@@ -520,6 +525,9 @@ func (v *viewer) frame(ctx context.Context, raw []byte) error {
 		if _, err := v.screen.Write(frame.Data); err != nil {
 			return fmt.Errorf("write to the terminal: %w", err)
 		}
+		if time.Now().Before(v.noteUntil) {
+			v.drawNote()
+		}
 	}
 	return nil
 }
@@ -744,10 +752,15 @@ func (v *viewer) sendFrame(ctx context.Context, frame agentwire.StreamFrame) {
 	v.send(ctx, payload)
 }
 
-// status shows text on the last line of the screen, until the program of the
-// session draws there.
+// status shows text on the last line of the screen. It stays for noteTime,
+// and then until the program of the session draws there.
 func (v *viewer) status(text string) {
-	runes := []rune(" " + text + " ")
+	v.note, v.noteUntil = text, time.Now().Add(v.session.timing.noteTime)
+	v.drawNote()
+}
+
+func (v *viewer) drawNote() {
+	runes := []rune(" " + v.note + " ")
 	if cols := v.terminal.Size.Cols; cols > 0 && len(runes) > cols {
 		runes = runes[:cols]
 	}

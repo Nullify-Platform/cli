@@ -42,6 +42,7 @@ type timing struct {
 	rejoinWindow  time.Duration
 	releaseWait   time.Duration
 	keepAlive     time.Duration
+	noteTime      time.Duration
 	maxReconnects int
 }
 
@@ -50,7 +51,7 @@ func defaultTiming() timing {
 		poll: 5 * time.Second, gather: 250 * time.Millisecond, ackWait: 30 * time.Second, ackPoll: time.Second,
 		retry: time.Second, retryMax: 30 * time.Second, inputBatch: 100 * time.Millisecond, renew: agentwire.StreamGrantRenewal,
 		claimRetry: 2 * time.Second, claimWait: 20 * time.Second, rejoinWindow: 30 * time.Second, releaseWait: 5 * time.Second,
-		keepAlive: 4 * time.Minute, maxReconnects: 6,
+		keepAlive: 4 * time.Minute, noteTime: 5 * time.Second, maxReconnects: 6,
 	}
 }
 
