@@ -121,6 +121,7 @@ func executeWithFirewall(ctx context.Context) error {
 
 func execute(ctx context.Context) error {
 	wrapRuntimeCommands.Do(func() {
+		refuseUnknownSubcommands(rootCmd)
 		commandOutputDefaults = captureCommandOutput(rootCmd)
 		setRuntimeErrorBehavior(rootCmd)
 	})

@@ -95,7 +95,7 @@ func printHelp(cmd *cobra.Command) {
 	}
 
 	fmt.Fprintln(out, "Usage:")
-	if cmd.Runnable() {
+	if cmd.Runnable() && !isCommandGroup(cmd) {
 		fmt.Fprintf(out, "  %s\n", cmd.UseLine())
 	}
 	if cmd.HasAvailableSubCommands() {
