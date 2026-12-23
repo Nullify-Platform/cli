@@ -1,84 +1,171 @@
 package operator
 
 import (
+	"cmp"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 )
 
-const instanceLabel = "app.kubernetes.io/instance"
+const (
+	instanceLabel = "app.kubernetes.io/instance"
+	// preflightRunLabel is the label of the preflight Pod that the copies of the
+	// network policies select.
+	preflightRunLabel = "nullify.io/preflight-run"
+	// preflightEgress is the component label of the copies.
+	preflightEgress = "preflight-egress"
+	// endedPreflight is older than each preflight Pod can be.
+	endedPreflight = time.Hour
+)
 
-// preflightRunLabel is the only label that the copied network policies of a
-// preflight Pod select.
-const preflightRunLabel = "nullify.io/preflight-run"
+// preflightPolicies are the network policies of a preflight Pod.
+type preflightPolicies struct {
+	run string
+	// copies are the objects to create, by kind/name.
+	copies map[string]map[string]any
+	// hookDiffers is true when the preflight Job of the chart runs under other
+	// policies than the Pod: helm starts it before it changes the policies of the
+	// installed release.
+	hookDiffers bool
+}
 
 // plannedEgress puts the preflight Pod under the network policies of the new
 // values, and not under those of the installed release: policies only add
 // connections, so with both, a connection that the new values close would pass.
-// The Pod loses the release label, which the policies of the release select.
-// It returns a copy of each policy that would select the Pod, for this Pod only,
-// and one that lets the Pod reach the Pods of the release, as the label does.
-// Without a policy in the new values, the Pod stays as it is.
-func plannedEgress(ctx context.Context, k *kube, manifest string, pod map[string]any) (map[string]map[string]any, error) {
+// The Pod loses the release label, which the policies of the release select. It
+// gets a copy of each policy that would select it, for this Pod only. In an
+// upgrade, one more policy lets it reach the Pods that accept the Pods of the
+// release. Without a policy in the new values, the Pod stays as it is.
+func plannedEgress(ctx context.Context, k *kube, values *chartValues, pod map[string]any, upgrade bool) (preflightPolicies, error) {
+	var none preflightPolicies
+	metadata, _ := pod["metadata"].(map[string]any)
+	podLabels, _ := metadata["labels"].(map[string]any)
+	planned, err := selectingPolicies(values.manifest, k.namespace, podLabels)
+	if err != nil || len(planned) == 0 {
+		return none, err
+	}
+	hooks, err := selectingPolicies(values.hooks, k.namespace, podLabels)
+	if err != nil {
+		return none, err
+	}
+	installed, others, err := namespacePolicies(ctx, k, podLabels)
+	if err != nil {
+		return none, err
+	}
+
+	suffix := make([]byte, 4)
+	if _, err := rand.Read(suffix); err != nil {
+		return none, fmt.Errorf("name the network policies of the preflight Pod: %w", err)
+	}
+	result := preflightPolicies{run: hex.EncodeToString(suffix), copies: map[string]map[string]any{},
+		hookDiffers: upgrade && len(hooks) == 0 && !maps.Equal(egressRules(planned), egressRules(installed))}
+	selected := map[string]any{"matchLabels": map[string]any{preflightRunLabel: result.run}}
+	add := func(policy, spec map[string]any) {
+		object := fmt.Sprintf("nullify-%s-%s-%d", preflightEgress, result.run, len(result.copies))
+		labels := secretLabels(k.release)
+		labels["app.kubernetes.io/component"] = preflightEgress
+		result.copies[strings.ToLower(fmt.Sprint(policy["kind"]))+"/"+object] = map[string]any{"apiVersion": policy["apiVersion"], "kind": policy["kind"],
+			"metadata": map[string]any{"name": object, "labels": labels}, "spec": spec}
+	}
+	for _, policy := range slices.Concat(planned, others) {
+		spec, _ := policy["spec"].(map[string]any)
+		spec = maps.Clone(spec)
+		spec[selectorField(spec)] = selected
+		add(policy, spec)
+	}
+	for _, policy := range planned {
+		spec, _ := policy["spec"].(map[string]any)
+		if upgrade && spec["ingress"] != nil && policy["kind"] == "NetworkPolicy" {
+			add(policy, map[string]any{"podSelector": spec["podSelector"], "policyTypes": []any{"Ingress"},
+				"ingress": []any{map[string]any{"from": []any{map[string]any{"podSelector": selected}}}}})
+		}
+	}
+
+	podLabels = maps.Clone(podLabels)
+	delete(podLabels, instanceLabel)
+	podLabels[preflightRunLabel] = result.run
+	metadata["labels"] = podLabels
+	return result, nil
+}
+
+// underInstalledPolicies moves the preflight Pod from its copies to the policies
+// of the installed release.
+func (p preflightPolicies) underInstalledPolicies(ctx context.Context, k *kube, pod string) error {
+	_, err := k.kubectlIn(ctx, "label", "pod", pod, "--overwrite", instanceLabel+"="+k.release, preflightRunLabel+"-")
+	return err
+}
+
+// deleteEndedPreflightPolicies deletes the copies of runs that a kill ended. A
+// failure is only a warning: the copies select no Pod any more.
+func deleteEndedPreflightPolicies(ctx context.Context, k *kube, now time.Time) {
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Name              string    `json:"name"`
+				CreationTimestamp time.Time `json:"creationTimestamp"`
+			} `json:"metadata"`
+		} `json:"items"`
+	}
+	selector := ownedSelector(k.release) + ",app.kubernetes.io/component=" + preflightEgress
+	err := k.getJSON(ctx, &list, "networkpolicies", "--selector", selector)
+	for _, policy := range list.Items {
+		if now.Sub(policy.Metadata.CreationTimestamp) < endedPreflight {
+			continue
+		}
+		_, deleteErr := k.kubectlIn(ctx, "delete", "networkpolicy", policy.Metadata.Name, "--ignore-not-found", "--wait=false")
+		err = cmp.Or(err, deleteErr)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(k.stderr, "WARNING: the network policies of ended preflight runs are not deleted: %v\n", err)
+	}
+}
+
+// selectingPolicies returns the network policies of a rendered chart that
+// select a Pod of namespace with labels.
+func selectingPolicies(manifest, namespace string, labels map[string]any) ([]map[string]any, error) {
 	rendered, err := renderedObjects(manifest)
 	if err != nil {
 		return nil, err
 	}
 	var policies []map[string]any
 	for _, ref := range sortedKeys(rendered) {
-		if object := rendered[ref]; isPolicyOf(object, k.namespace) {
+		if object := rendered[ref]; isPolicyOf(object, namespace) && policySelects(object, labels) {
 			policies = append(policies, object)
 		}
 	}
-	if len(policies) == 0 {
-		return nil, nil
-	}
-	others, err := policiesOfOthers(ctx, k)
-	if err != nil {
-		return nil, err
-	}
+	return policies, nil
+}
 
-	metadata, _ := pod["metadata"].(map[string]any)
-	podLabels, _ := metadata["labels"].(map[string]any)
-	run := fmt.Sprint(metadata["name"])
-	selected := map[string]any{"matchLabels": map[string]any{preflightRunLabel: run}}
-
-	copies := map[string]map[string]any{}
-	add := func(apiVersion, kind any, spec map[string]any) {
-		object := fmt.Sprintf("%s-%d", run, len(copies))
-		copies[strings.ToLower(fmt.Sprint(kind))+"/"+object] = map[string]any{"apiVersion": apiVersion, "kind": kind, "spec": spec,
-			"metadata": map[string]any{"name": object, "labels": secretLabels(k.release)}}
+func selectorField(spec map[string]any) string {
+	if spec["endpointSelector"] != nil {
+		return "endpointSelector"
 	}
-	for _, policy := range append(policies, others...) {
+	return "podSelector"
+}
+
+func policySelects(policy, labels map[string]any) bool {
+	spec, _ := policy["spec"].(map[string]any)
+	selector, _ := spec[selectorField(spec)].(map[string]any)
+	return selects(selector, labels)
+}
+
+// egressRules returns the egress of each policy as JSON, in which the numbers
+// of a rendered chart and of the cluster are equal.
+func egressRules(policies []map[string]any) map[string]string {
+	rules := map[string]string{}
+	for _, policy := range policies {
+		metadata, _ := policy["metadata"].(map[string]any)
 		spec, _ := policy["spec"].(map[string]any)
-		field := "podSelector"
-		if spec[field] == nil {
-			field = "endpointSelector"
-		}
-		selector, _ := spec[field].(map[string]any)
-		if !selects(selector, podLabels) {
-			continue
-		}
-		spec = maps.Clone(spec)
-		spec[field] = selected
-		add(policy["apiVersion"], policy["kind"], spec)
+		egress, _ := json.Marshal(spec["egress"])
+		rules[fmt.Sprint(policy["kind"], metadata["name"])] = string(egress)
 	}
-	if len(copies) == 0 {
-		return nil, nil
-	}
-	add("networking.k8s.io/v1", "NetworkPolicy", map[string]any{
-		"podSelector": map[string]any{"matchLabels": map[string]any{instanceLabel: k.release, "app.kubernetes.io/name": "nullify"}},
-		"policyTypes": []any{"Ingress"},
-		"ingress":     []any{map[string]any{"from": []any{map[string]any{"podSelector": selected}}}},
-	})
-
-	podLabels = maps.Clone(podLabels)
-	delete(podLabels, instanceLabel)
-	podLabels[preflightRunLabel] = run
-	metadata["labels"] = podLabels
-	return copies, nil
+	return rules
 }
 
 // isPolicyOf reports whether object is a network policy of namespace.
@@ -91,21 +178,30 @@ func isPolicyOf(object map[string]any, namespace string) bool {
 	return in == "" || in == namespace
 }
 
-// policiesOfOthers returns the NetworkPolicies of the namespace that the
-// release does not own, such as one that opens a connection to its Pods.
-func policiesOfOthers(ctx context.Context, k *kube) ([]map[string]any, error) {
+// namespacePolicies returns the NetworkPolicies of the namespace that select a
+// Pod with labels: those of the release, and those of others, such as one that
+// opens a connection for the Pods of the release.
+func namespacePolicies(ctx context.Context, k *kube, labels map[string]any) (installed, others []map[string]any, err error) {
 	var list struct {
 		Items []map[string]any `json:"items"`
 	}
 	if err := k.getJSON(ctx, &list, "networkpolicies"); err != nil {
-		return nil, fmt.Errorf("read the NetworkPolicies of namespace %s: %w", k.namespace, err)
+		return nil, nil, fmt.Errorf("read the NetworkPolicies of namespace %s: %w", k.namespace, err)
 	}
-	return slices.DeleteFunc(list.Items, func(policy map[string]any) bool {
+	for _, policy := range list.Items {
 		policy["apiVersion"], policy["kind"] = "networking.k8s.io/v1", "NetworkPolicy"
+		if !policySelects(policy, labels) {
+			continue
+		}
 		metadata, _ := policy["metadata"].(map[string]any)
-		labels, _ := metadata["labels"].(map[string]any)
-		return labels[instanceLabel] == k.release
-	}), nil
+		annotations, _ := metadata["annotations"].(map[string]any)
+		if annotations["meta.helm.sh/release-name"] == k.release {
+			installed = append(installed, policy)
+		} else {
+			others = append(others, policy)
+		}
+	}
+	return installed, others, nil
 }
 
 // selects reports whether a label selector selects a Pod with labels.

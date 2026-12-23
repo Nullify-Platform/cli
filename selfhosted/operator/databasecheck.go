@@ -101,14 +101,21 @@ func checkPlannedPreflight(ctx context.Context, k *kube, values *chartValues, up
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the preflight of the chart runs in a short-lived Pod %s in namespace %s, which is deleted after the checks\n",
 		stringAt(pod, "metadata", "name"), k.namespace)
 	objects := maps.Clone(accounts)
-	policies, err := plannedEgress(ctx, k, values.manifest, pod)
+	policies, err := plannedEgress(ctx, k, values, pod, upgrade)
 	if err != nil {
 		notChecked(err.Error(), "check that your kubeconfig user can read the NetworkPolicies of namespace "+k.namespace)
 		return
 	}
-	maps.Copy(objects, policies)
+	if len(policies.copies) > 0 {
+		deleteEndedPreflightPolicies(ctx, k, time.Now())
+	}
+	maps.Copy(objects, policies.copies)
 	remove, err := createHookObjects(ctx, k, objects)
 	defer remove()
+	if err != nil && !refusedByRBAC(err) {
+		r.fail(plannedCheck, err.Error())
+		return
+	}
 	if err != nil {
 		notChecked(err.Error(), "check that your kubeconfig user can create Pods, ServiceAccounts and NetworkPolicies in namespace "+k.namespace)
 		return
@@ -125,7 +132,7 @@ func checkPlannedPreflight(ctx context.Context, k *kube, values *chartValues, up
 		return
 	}
 	defer box.stop(ctx)
-	if len(policies) > 0 {
+	if len(policies.copies) > 0 {
 		_ = sleep(ctx, policyWait)
 	}
 	out, err := box.output(ctx, command...)
@@ -133,11 +140,45 @@ func checkPlannedPreflight(ctx context.Context, k *kube, values *chartValues, up
 		notChecked(err.Error(), podRightsFix+k.namespace)
 		return
 	}
+	failed := false
 	for _, result := range databaseResults(preflightResults(out, err)) {
 		if result.check == postgresTLSCheck && result.status == statusFail && postgresTLSIsMadeLater(ctx, k, values) {
 			result = checkResult{check: postgresTLSCheck, status: statusPass, detail: "secrets init makes the certificate of the bundled PostgreSQL before the release changes"}
 		}
+		failed = failed || result.status == statusFail
 		r.add(result)
+	}
+	switch {
+	case failed && upgrade && len(policies.copies) > 0:
+		r.warn(plannedCheck, "the Pod of the checks has no label "+instanceLabel+": if a rule outside this namespace, a Cilium or Calico policy of yours or a security group admits the Pods of the release by that label, it does not admit this Pod")
+	case !failed && policies.hookDiffers:
+		checkInstalledEgress(ctx, k, box, policies, command, values, r)
+	}
+}
+
+// checkInstalledEgress runs the checks again under the network policies of the
+// installed release. The preflight Job of the chart runs under them in the
+// upgrade, after the workloads stopped, so what fails here must stop the
+// operation now.
+func checkInstalledEgress(ctx context.Context, k *kube, box *toolbox, policies preflightPolicies, command []string, values *chartValues, r *report) {
+	if err := policies.underInstalledPolicies(ctx, k, box.pod); err != nil {
+		r.notChecked(plannedCheck, "the network policies of the installed release: "+err.Error(), "check that your kubeconfig user can change Pods in namespace "+k.namespace)
+		return
+	}
+	_ = sleep(ctx, policyWait)
+	out, err := box.output(ctx, command...)
+	for _, result := range preflightResults(out, err) {
+		if result.status != statusFail || result.check == postgresTLSCheck {
+			continue
+		}
+		first := "change the settings of advanced.networkPolicy first, in a command of their own"
+		if cidrs := values.Advanced.NetworkPolicy.AllowedEgressCIDRs; len(cidrs) > 0 {
+			first = "first open the addresses: " + "nullify selfhosted config set 'advanced.networkPolicy.allowedEgressCIDRs=[" + strings.Join(cidrs, ",") + "]' --apply"
+		}
+		r.add(checkResult{check: plannedCheck, status: statusFail,
+			detail: "the new values pass, but this chart starts its own preflight under the network policies of the installed release, which block it: " + result.check + ": " + result.detail,
+			fix:    first + ". Then run this command again"})
+		return
 	}
 }
 

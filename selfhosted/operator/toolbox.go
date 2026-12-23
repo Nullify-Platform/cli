@@ -133,12 +133,15 @@ func startPod(ctx context.Context, k *kube, manifest map[string]any) (*toolbox, 
 	metadata := manifest["metadata"].(map[string]any)
 	pod := metadata["name"].(string)
 	if run, ok := ctx.Value(runKey{}).(string); ok {
-		annotations, _ := metadata["annotations"].(map[string]string)
-		annotations = maps.Clone(annotations)
-		if annotations == nil {
-			annotations = map[string]string{}
+		annotations := map[string]any{runAnnotation: run}
+		switch earlier := metadata["annotations"].(type) {
+		case map[string]any:
+			maps.Copy(annotations, earlier)
+		case map[string]string:
+			for key, value := range earlier {
+				annotations[key] = value
+			}
 		}
-		annotations[runAnnotation] = run
 		metadata["annotations"] = annotations
 	}
 	data, err := json.Marshal(manifest)
