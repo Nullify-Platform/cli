@@ -12,4 +12,4 @@
 ### Fixed
 
 - `nullify ci gate` and `nullify ci report` accept an `owner/name` or git remote of each repository that Nullify scans, also when it is archived or scanned only for secrets, as they do for its ID.
-- `nullify ci gate` and `nullify ci report` warn when the result does not cover everything: some types of findings are not scanned, the token is limited to its teams, or the server shows no finished scan of the default branch. A gate that passes names the scanners that do not run on the repository.
+- `nullify ci gate` and `nullify ci report` warn when the result does not cover everything: some types of findings are not scanned, the token is limited to its teams (findings that belong to other teams are not counted, so use a token with full access for a complete gate), or the server shows no finished scan of the default branch. A gate that passes names the scanners that do not run on the repository.

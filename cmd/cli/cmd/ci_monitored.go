@@ -108,9 +108,9 @@ func (s repositoryScope) resolveMonitored(
 	}
 	switch limited, err := teamLimited(ctx, c); {
 	case err != nil:
-		warn("could not read whether the token is limited to teams: %v. If it is, the result does not cover the findings of other teams in %s", err, name)
+		warn("could not read whether the token is limited to teams: %v. If it is, findings of %s that belong to other teams are not counted", err, name)
 	case limited:
-		warn("the token is limited to its teams, so the result does not cover the findings of other teams in %s", name)
+		warn("the token is limited to its teams, so findings of %s that belong to other teams are not counted. Use a token with full access for a complete result", name)
 	}
 	return resolved, nil
 }
