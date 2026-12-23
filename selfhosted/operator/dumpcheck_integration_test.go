@@ -54,7 +54,7 @@ func TestIntegrationDumpTarget(t *testing.T) {
 		{name: "a membership without INHERIT", source: "ALTER TABLE public.findings OWNER TO no_inherit;", target: "owner_role",
 			want: []string{"role no_inherit owns objects of the dump, and owner_role cannot act as it"}, wantErr: ErrCommand, wantText: "permission denied for table findings"},
 		{name: "a database of another owner", target: "postgres", want: []string{}},
-		{name: "a database of another owner without the CREATE right", target: "postgres", grants: "REVOKE CREATE ON SCHEMA public FROM full_member;",
+		{name: "a database of another owner without the CREATE right", target: "postgres", grants: "REVOKE CREATE ON SCHEMA public FROM full_member, no_set;",
 			want: []string{"role owner_role makes or owns tables of the dump, and it has no CREATE right on schema public"}, wantErr: ErrCommand, wantText: "permission denied for schema public"},
 	}
 
