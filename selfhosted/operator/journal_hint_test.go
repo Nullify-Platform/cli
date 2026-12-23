@@ -66,12 +66,52 @@ func TestResumeCommandConfirmsTheChart(t *testing.T) {
 	}{
 		{name: "a verified release", j: journal{Chart: "/cache/nullify-1.3.0.tgz", ChartVerified: true}, want: resume},
 		{name: "a chart that the CLI did not verify", j: journal{Chart: "/my charts/nullify"}, want: resume + " --chart '/my charts/nullify'"},
+		{name: "a verified release of another distribution service", j: journal{Chart: "/cache/nullify-1.3.0.tgz", ChartVerified: true, RepeatFlags: " --dist-url https://releases.example.com"},
+			want: resume + " --dist-url https://releases.example.com"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.j.Operation, tt.j.State = operationUpgrade, journalFailed
 
 			require.Equal(t, tt.want, tt.j.continueCommand())
 			require.Contains(t, tt.j.nextStep(testKube()), "continue it with "+tt.want)
+		})
+	}
+}
+
+// TestResumeCommandRepeatsTheReleaseSource checks that maintenance status prints
+// the source of the release that the upgrade was started with, also when a resume
+// fails. A resume that names another source replaces it.
+func TestResumeCommandRepeatsTheReleaseSource(t *testing.T) {
+	const first, second = " --dist-url https://releases.example.com --release-cache /my-cache", " --dist-url https://mirror.example.com"
+	chart := chartArchive(t, nil)
+	tests := []struct {
+		name          string
+		start, resume string
+		want          string
+	}{
+		{name: "the default source", want: ""},
+		{name: "the resume names no source", start: first, want: first},
+		{name: "the resume names another source", start: first, resume: second, want: second},
+		{name: "only the resume names a source", resume: second, want: second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			t.Setenv("K8S_CONTEXT", "prod")
+			c := newUpgradeCluster(t, chart, "")
+			c.set(t, "result", helmFails)
+			options := " --apply --yes --skip-preflight --skip-verify --no-rollback --chart " + chart
+
+			_, err := runCommand(t, "selfhosted upgrade --no-backup --confirm-release "+testConfirmation+options+tt.start)
+			require.ErrorIs(t, err, ErrCommand)
+			require.ErrorContains(t, err, "upgrade --resume --apply --chart "+chart+tt.start+" (")
+
+			_, err = runCommand(t, "selfhosted upgrade --resume"+options+tt.resume)
+			require.ErrorIs(t, err, ErrCommand)
+
+			status, err := runCommand(t, "selfhosted maintenance status")
+			require.NoError(t, err)
+			require.Contains(t, status, "upgrade --resume --apply --chart "+chart+tt.want+" (")
 		})
 	}
 }

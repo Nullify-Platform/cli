@@ -28,6 +28,10 @@ type sourceFlags struct {
 	cacheDir string
 }
 
+// releaseSourceFlags are the flags that tell where a verified release comes from
+// and how to check it. A resume of an upgrade needs them again.
+var releaseSourceFlags = []string{"dist-url", "license", "release-cache", "release-key-file"}
+
 func (f *sourceFlags) add(flags *pflag.FlagSet) {
 	flags.StringVar(&f.cacheDir, "release-cache", "", "local release cache (default ~/.nullify/selfhosted/releases)")
 }
@@ -198,13 +202,14 @@ func upgradeCommand(s *settings) *cobra.Command {
 			if err := o.validate(s); err != nil {
 				return err
 			}
-			if err := fullPaths(cmd.Flags(), "chart", "values"); err != nil {
+			if err := fullPaths(cmd.Flags(), append(releaseSourceFlags, "chart", "values")...); err != nil {
 				return err
 			}
 			k, err := s.kube(cmd)
 			if err != nil {
 				return err
 			}
+			o.repeatFlags = repeatFlags(cmd.Flags(), releaseSourceFlags...)
 			o.release.chart = chartSource{ref: s.chart, version: s.version}
 			o.release.values = s.values
 			o.release.timeout = s.timeoutValue()

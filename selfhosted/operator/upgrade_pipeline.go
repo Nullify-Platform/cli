@@ -78,6 +78,9 @@ type upgradeOptions struct {
 	// backupRecipientNew is the directory of a new backup key pair that the
 	// backup before the upgrade is encrypted to.
 	backupRecipientNew string
+	// repeatFlags are the flags that a resume needs again, as commandLine prints
+	// them.
+	repeatFlags string
 }
 
 // releaseSource gives releases whose signatures and digests are checked.
@@ -623,6 +626,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		earlier := *j
 		earlier.Steps = slices.Clone(j.Steps)
 		prior = &earlier
+		j.RepeatFlags = firstNonEmpty(o.repeatFlags, j.RepeatFlags)
 	} else {
 		from := j.From
 		if from == "" {
@@ -640,7 +644,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		*j = journal{Operation: operationUpgrade, From: from, To: j.To, Chart: j.Chart, ChartVersion: values.chartVersion,
 			ChartSHA256: j.ChartSHA256, ChartVerified: j.ChartVerified, Values: o.release.values, ValuesSHA256: valueDigests,
 			AllowDowngrade: o.release.allowDowngrade, AllowDataStoreChange: o.allowDataStoreChange, Set: o.release.set, BackupDir: o.release.backupDir, Recipient: fullPath(o.backup.recipient), SkipDatabases: o.backup.skipDatabases,
-			IncludeVulnDatabase: o.backupVulnDatabase, NoBackup: o.noBackup, SkipVerify: o.skipVerify, NoRollback: o.noRollback, FromRevision: revision, FromDeployed: deployed, MigrationKey: installedFacts.MigrationKey,
+			IncludeVulnDatabase: o.backupVulnDatabase, NoBackup: o.noBackup, SkipVerify: o.skipVerify, NoRollback: o.noRollback, RepeatFlags: o.repeatFlags, FromRevision: revision, FromDeployed: deployed, MigrationKey: installedFacts.MigrationKey,
 			TargetMigrationKey: values.facts.MigrationKey, StartedAt: u.now().UTC()}
 	}
 	u.servedBefore = o.resume && helmStarted(ctx, k, j)
