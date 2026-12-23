@@ -642,6 +642,7 @@ func TestUpgradeResumeKeepsTheVulnDatabaseChoiceOfTheJournal(t *testing.T) {
 				BackupDir: output, Recipient: filepath.Join(fixture, "cert.pem"), IncludeVulnDatabase: tt.include, SkipVerify: true,
 				Steps: []journalStep{{Name: stepPreflight, State: stepSkipped}, {Name: stepQuiesce, State: stepDone}, {Name: stepBackup, State: stepFailed}}}
 			calls := fakeToolsWithInput(t, upgradeResponses(t, holder,
+				response{match: "helm*status nullify*", out: `{"version":3,"info":{"status":"deployed","last_deployed":"2026-12-02T00:00:00Z"}}`},
 				response{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, stopped)},
 				response{match: "kubectl*get lease*", out: leaseJSON(t, "me@host/run-1", time.Now()), next: leaseJSON(t, holder, time.Now())},
 				response{match: "kubectl*get configmap nullify-operator*", out: facts},

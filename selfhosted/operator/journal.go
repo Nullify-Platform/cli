@@ -303,7 +303,11 @@ func deadRunHint(operation string) string {
 	case operationRestore, operationRollback:
 		return hint + " (its preview prints how to confirm it): it frees the lock and prints the next command. Do not start the workloads before that: the databases can be half restored"
 	}
-	return hint + " (its preview prints how to confirm it): it frees the lock and prints the next command, and the workloads stay as they are"
+	hint += " (its preview prints how to confirm it): it frees the lock and prints the next command, and the workloads stay as they are"
+	if operation == operationUpgrade {
+		hint += ". helm can outlive that run. " + findHelm
+	}
+	return hint
 }
 
 // halfRestored reports a restore or a rollback that started to load the
@@ -364,7 +368,7 @@ func (j *journal) revertHint(k *kube) string {
 	}
 	if j.FromRevision > 0 {
 		return fmt.Sprintf(", or revert it: stop the workloads with nullify selfhosted maintenance on --apply, restore the provider snapshot of the databases taken before the upgrade, run nullify selfhosted migrate reset-runtime --apply, "+
-			"then %s", j.snapshotRevert(k))
+			"then %s. The databases must be back first: the earlier release cannot use the new schema", j.snapshotRevert(k))
 	}
 	return ""
 }

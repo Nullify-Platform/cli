@@ -1,0 +1,4 @@
+### Fixed
+
+- An upgrade that was killed while Helm ran, for example by a closed laptop, no longer needs Helm commands by hand. `nullify selfhosted rollback --backup <dir>` now works when Helm reports the release as `pending-upgrade`, `pending-rollback` or `failed`: it restores the databases first and only then takes the chart back. `nullify selfhosted upgrade --resume --apply` finishes the upgrade: it marks the interrupted Helm revision as failed, after it checked that the revision is of this upgrade and that no Helm command can still run, and it saves the earlier record on your computer first. If it cannot be sure, it changes nothing and prints the rollback command.
+- The messages about a pending Helm release, and `nullify selfhosted doctor --fix`, no longer tell you to run `helm rollback`, which could start the old version on a migrated database. When no operation of the CLI is open, `nullify selfhosted doctor --fix --apply` frees the release.

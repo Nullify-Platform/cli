@@ -112,7 +112,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		return err
 	}
 	if values.facts.ReadonlyPostgres.TokenAuth {
-		return fmt.Errorf("%w: restoring database dumps requires PostgreSQL password authentication; restore the provider snapshot, run nullify selfhosted migrate reset-runtime --apply, then %s", ErrInvalidOption, k.helmHint(fmt.Sprintf("rollback %s %d", k.release, revision.Revision)))
+		return fmt.Errorf("%w: restoring database dumps requires PostgreSQL password authentication; restore the provider snapshot, run nullify selfhosted migrate reset-runtime --apply, then %s", ErrInvalidOption, k.helmHint(fmt.Sprintf("rollback %s %d", k.release, revision.Revision))+". The databases must be back first: the earlier release cannot use the new schema")
 	}
 	if err := checkDatabaseLayout(values); err != nil {
 		return err
@@ -125,6 +125,15 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	sum, err := fileSHA256(filepath.Join(o.backupDir, checksumsFile))
 	if err != nil {
 		return fmt.Errorf("read %s: %w", checksumsFile, err)
+	}
+	pending, err := readPendingRevision(ctx, k)
+	if err != nil {
+		return err
+	}
+	if pending != nil && (prior == nil || prior.State != journalRunning) {
+		if err := pending.checkStale(k, prior, o.timeout, time.Now()); err != nil {
+			return err
+		}
 	}
 	keepData, err := keepsRestoredData(prior, operationRollback, backupIdentity{dir: o.backupDir, sha256: sum}, o.restoreAgain)
 	if err != nil {
@@ -144,9 +153,6 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	if !o.apply {
 		_, _ = fmt.Fprintln(k.stdout, "dry run: nothing changed")
 		return k.printConfirmation(ctx, k.stdout)
-	}
-	if err := checkHelmNotPending(ctx, k); err != nil {
-		return fmt.Errorf("%w. Nothing changed", err)
 	}
 	if !keepData {
 		if err := checkBackupTracksLicense(ctx, k, values, o.backupDir, manifest.Databases); err != nil {

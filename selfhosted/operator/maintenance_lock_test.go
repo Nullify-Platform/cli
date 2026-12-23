@@ -542,8 +542,9 @@ func TestHelmPendingStopsTheUpgrade(t *testing.T) {
 	err := checkHelmNotPending(t.Context(), testKube())
 
 	require.ErrorIs(t, err, ErrHelmPending)
-	require.ErrorContains(t, err, "helm rollback nullify <revision> --namespace nullify")
 	require.ErrorContains(t, err, "revision 5")
+	require.ErrorContains(t, err, "nullify selfhosted doctor --fix --apply")
+	require.NotContains(t, err.Error(), "helm rollback")
 }
 
 func TestRollbackRequiresChecksums(t *testing.T) {

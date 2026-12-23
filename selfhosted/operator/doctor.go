@@ -1101,7 +1101,7 @@ func releaseFix(status string, k *kube) string {
 	case "failed":
 		action = "Review the Helm history and migration Job logs"
 	case "pending-install", "pending-upgrade", "pending-rollback":
-		action = "Wait for any active Helm operation to finish. If interrupted, run nullify selfhosted maintenance status: it names the command that continues or ends the operation. Review the Helm history and migration Job logs"
+		action = "Wait for any active Helm operation to finish. If interrupted, run nullify selfhosted doctor --fix: it names the command that continues the operation or frees the release. Review the Helm history and migration Job logs"
 	default:
 		return ""
 	}

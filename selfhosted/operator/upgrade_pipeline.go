@@ -434,6 +434,10 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		o.release.chart = chartSource{ref: chart.ref}
 		o.release.allowDowngrade = chart.downgrade
 		want = j.To
+		pending, err := freeForResume(ctx, k, j, o.release.timeout, o.apply, time.Now())
+		if err != nil || pending && !o.apply {
+			return err
+		}
 	case o.to != "":
 		target, err := resolveTarget(ctx, k, src, o.to, o.cliVersion)
 		if err != nil {
@@ -1279,33 +1283,6 @@ func checkVersion(ctx context.Context, k *kube, want string) error {
 	return nil
 }
 
-// checkHelmNotPending fails when helm reports the release in a pending
-// state, which an interrupted helm command leaves. helm refuses a new
-// upgrade of such a release.
-func checkHelmNotPending(ctx context.Context, k *kube) error {
-	out, err := k.helm(ctx, "status", k.release, "--output", "json")
-	if err != nil {
-		return nil
-	}
-	var state struct {
-		Version int `json:"version"`
-		Info    struct {
-			Status string `json:"status"`
-		} `json:"info"`
-	}
-	if json.Unmarshal(out, &state) != nil || !strings.HasPrefix(state.Info.Status, "pending-") {
-		return nil
-	}
-	if state.Info.Status == "pending-install" {
-		return fmt.Errorf("%w: the first install of release %s was interrupted, so there is no earlier revision to go back to. Make sure that no other helm command runs on the release, "+
-			"run %s, then run the same command again. The generated Secrets and the volumes stay",
-			ErrHelmPending, k.release, k.helmHint("uninstall "+k.release))
-	}
-	return fmt.Errorf("%w: revision %d of release %s is %s, which an interrupted helm command leaves. Make sure that no other helm command runs on the release, "+
-		"find the last deployed revision with %s, run %s, then run the same command again",
-		ErrHelmPending, state.Version, k.release, state.Info.Status, k.helmHint("history "+k.release), k.helmHint("rollback "+k.release+" <revision>"))
-}
-
 // finish records the result of an upgrade that holds the Lease. Before helm
 // upgrade, a failure closes the journal as aborted, starts the workloads again
 // and frees the Lease: the release runs the chart it ran before. A partial stop
@@ -1414,7 +1391,7 @@ func (u *upgradeRun) keepLock(ctx context.Context, failed string, interrupted bo
 	if failed == stepUpgrade {
 		hint := "fix the cause, run " + j.resumeCommand("migrate up") + " when the migrations failed, then " + j.resumeCommand("upgrade") + resumeAsks
 		if interrupted {
-			hint = "helm may report the release as pending-upgrade; " + j.resumeCommand("upgrade") + " checks that first and tells how to clear it" + resumeAsks
+			hint = "run " + j.resumeCommand("upgrade") + " to finish it, also when helm reports the release as pending-upgrade" + resumeAsks
 		}
 		hint += j.revertHint(k)
 		return j.fail(ctx, k, u.now(), runErr, "the release stays in maintenance mode", hint, "")

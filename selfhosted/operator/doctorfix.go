@@ -91,10 +91,22 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 		add(DoctorFix{Name: "admission-policies", Safe: true, Detail: "write the missing and changed admission policies of the installed release again",
 			Command: "nullify selfhosted doctor --fix --apply"}, func(ctx context.Context) error { return restorePolicies(ctx, k) })
 	}
-	if err := checkHelmNotPending(ctx, k); err != nil {
-		add(DoctorFix{Name: "helm-pending", Detail: err.Error(), Command: k.helmHint("history " + k.release)}, nil)
+	state, stateErr := readMaintenanceState(ctx, k)
+	if p, err := readPendingRevision(ctx, k); err == nil && p != nil {
+		fix, run := DoctorFix{Name: "helm-pending", Detail: p.explain(ctx, k).Error()}, func(ctx context.Context) error { return freeStaleRevision(ctx, k, s.timeoutValue(), time.Now()) }
+		switch {
+		case stateErr != nil:
+			fix.Command, run = "nullify selfhosted maintenance status", nil
+		case state.Journal.unfinished() || state.Lease != nil:
+			fix.Command, run = state.endCommand(), nil
+		case p.Info.Status == pendingInstall:
+			fix.Command, run = k.helmHint("uninstall "+k.release), nil
+		default:
+			fix.Command, fix.Safe = "nullify selfhosted doctor --fix --apply", true
+		}
+		add(fix, run)
 	}
-	if state, err := readMaintenanceState(ctx, k); err == nil {
+	if stateErr == nil {
 		if result := state.judge(ctx, k); result.status == statusFail || result.status == statusWarn && !state.running() {
 			add(DoctorFix{Name: "lock", Detail: result.detail + ". " + result.fix, Command: state.endCommand()}, nil)
 		}
