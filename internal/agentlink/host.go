@@ -21,6 +21,12 @@ type Session struct {
 	LastSeq  int64
 	Requests []agentwire.Request
 	Cancels  []agentwire.RequestCancel
+	// Terminal is set while the session runs in a terminal that OpenPTY can
+	// stream.
+	Terminal bool
+	// Processes is set while the session can run processes whose ports
+	// SessionPorts finds.
+	Processes bool
 }
 
 // Item is one journaled ACP event with its epoch.

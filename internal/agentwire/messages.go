@@ -372,10 +372,28 @@ func (a RequestCancelAck) Validate() error {
 	return requireField("requestId", a.RequestID)
 }
 
-// HeartbeatSession is the status of one session in a heartbeat.
+// HeartbeatSession is the status of one session in a heartbeat, and the kinds
+// of live streams that the host can open for it now (see StreamKinds). Only
+// the host knows them: a backend with no terminal has no pty stream. A session
+// with no Capabilities has no live streams. A host sends a heartbeat at once
+// when the list of a session changes.
 type HeartbeatSession struct {
-	SessionID string `json:"sessionId"`
-	Status    string `json:"status"`
+	SessionID    string   `json:"sessionId"`
+	Status       string   `json:"status"`
+	Capabilities []string `json:"capabilities"`
+}
+
+// KnownCapabilities returns the stream kinds in listed that this version can
+// carry, sorted and each once.
+func KnownCapabilities(listed []string) []string {
+	known := make([]string, 0, len(StreamKinds))
+	for _, kind := range StreamKinds {
+		if slices.Contains(listed, kind) {
+			known = append(known, kind)
+		}
+	}
+	slices.Sort(known)
+	return known
 }
 
 // Heartbeat keeps the connection open and reports the host's live sessions.

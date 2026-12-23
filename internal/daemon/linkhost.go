@@ -132,15 +132,17 @@ func (h *LinkHost) Sessions() []agentlink.Session {
 			}
 		}
 		out = append(out, agentlink.Session{
-			LocalID:  info.ID,
-			RemoteID: info.RemoteID,
-			Denied:   info.LinkDenied != "",
-			Open:     openOf(info),
-			Status:   linkStatus(info.Status),
-			Acked:    acked,
-			LastSeq:  last,
-			Requests: requests,
-			Cancels:  info.OutboundCancels,
+			LocalID:   info.ID,
+			RemoteID:  info.RemoteID,
+			Denied:    info.LinkDenied != "",
+			Open:      openOf(info),
+			Status:    linkStatus(info.Status),
+			Acked:     acked,
+			LastSeq:   last,
+			Requests:  requests,
+			Cancels:   info.OutboundCancels,
+			Terminal:  sess.hasTerminal(),
+			Processes: procports.Supported(),
 		})
 	}
 	slices.SortFunc(out, func(a, b agentlink.Session) int { return strings.Compare(a.LocalID, b.LocalID) })
@@ -378,6 +380,12 @@ func (h *LinkHost) SessionPorts(localID string) ([]int, error) {
 	return ports, nil
 }
 
+func (s *managedSession) hasTerminal() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ptyMaster != nil
+}
+
 // livePID returns the pid of the running process of a session, or 0.
 func livePID(sess *managedSession) int {
 	sess.mu.Lock()
@@ -396,10 +404,7 @@ func (h *LinkHost) OpenPTY(_ context.Context, localID string, emit func([]byte))
 	if err != nil {
 		return nil, err
 	}
-	sess.mu.Lock()
-	hasPTY := sess.ptyMaster != nil
-	sess.mu.Unlock()
-	if !hasPTY {
+	if !sess.hasTerminal() {
 		return nil, fmt.Errorf("%w: session %s has no terminal", ErrInvalidAction, localID)
 	}
 	emit(h.snapshot(sess))

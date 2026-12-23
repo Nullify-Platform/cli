@@ -296,6 +296,8 @@ type fakeSource struct {
 	opens  int
 	// targets records what each browser stream opened.
 	targets []string
+	// noBrowser is a machine with no Chromium.
+	noBrowser bool
 	// hold, when set, keeps a browser stream starting until it is closed.
 	hold chan struct{}
 }
@@ -330,6 +332,8 @@ func (s *fakeSource) open(emit func([]byte), target string) (StreamSource, error
 	emit([]byte("$ "))
 	return s, nil
 }
+
+func (s *fakeSource) CanOpenPort() bool { return !s.noBrowser }
 
 func (s *fakeSource) OpenPort(_ context.Context, port int, emit func([]byte)) (StreamSource, error) {
 	return s.open(emit, "port "+strconv.Itoa(port))

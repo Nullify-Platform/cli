@@ -412,6 +412,33 @@ func TestLinkHostKeepsSessionsThatAreNotAgentsLocal(t *testing.T) {
 	}
 }
 
+func TestLinkHostReportsATerminalOnlyForASessionThatHasOne(t *testing.T) {
+	tests := []struct {
+		name         string
+		agent        string
+		wantTerminal bool
+		wantPTYErr   error
+	}{
+		{name: "claude-code runs in a terminal", agent: "claude-code", wantTerminal: true},
+		{name: "cursor-agent runs in print mode", agent: "cursor-agent", wantTerminal: false, wantPTYErr: ErrInvalidAction},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeClaude(t)
+			srv, host, _ := newLinkTestServer(t)
+			_, err := srv.CreateSession(CreateSessionRequest{ID: "work-1", Agent: tc.agent, WorkDir: t.TempDir()})
+			require.NoError(t, err)
+
+			listed := host.Sessions()
+			_, ptyErr := host.OpenPTY(context.Background(), "work-1", func([]byte) {})
+
+			require.Len(t, listed, 1)
+			require.Equal(t, tc.wantTerminal, listed[0].Terminal)
+			require.ErrorIs(t, ptyErr, tc.wantPTYErr)
+		})
+	}
+}
+
 func TestLinkHostReportsASessionOnlyToItsInstance(t *testing.T) {
 	const other = "other.nullify.ai"
 	tests := []struct {

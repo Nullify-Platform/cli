@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -328,10 +329,12 @@ type conn struct {
 	sentRequests  map[string]bool
 	sentCancels   map[string]bool
 	remoteToLocal map[string]string
-	streams       *streamMux
-	acked         chan struct{}
-	helloOK       chan agentwire.HelloOK
-	commands      chan pushFrame
+	// reported holds the live streams of the last heartbeat (capabilitiesOf).
+	reported map[string]string
+	streams  *streamMux
+	acked    chan struct{}
+	helloOK  chan agentwire.HelloOK
+	commands chan pushFrame
 }
 
 func newConn(l *Link, ws *websocket.Conn, e Enrolment) *conn {
@@ -406,6 +409,9 @@ func (c *conn) run(ctx context.Context) (bool, error) {
 	if err := c.pump(ctx); err != nil {
 		return true, err
 	}
+	if err := c.reportCapabilities(ctx); err != nil {
+		return true, err
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -421,6 +427,9 @@ func (c *conn) run(ctx context.Context) (bool, error) {
 		case <-pump.C:
 		}
 		if err := c.pump(ctx); err != nil {
+			return true, err
+		}
+		if err := c.reportCapabilities(ctx); err != nil {
 			return true, err
 		}
 	}
@@ -562,15 +571,68 @@ func (c *conn) subscribe(ctx context.Context) error {
 	return c.send(ctx, raw)
 }
 
+// heartbeat reports the status and the live streams of each session.
 func (c *conn) heartbeat(ctx context.Context) error {
-	hb := agentwire.Heartbeat{Sessions: []agentwire.HeartbeatSession{}}
+	return c.sendHeartbeat(ctx, c.liveSessions())
+}
+
+func (c *conn) sendHeartbeat(ctx context.Context, live []agentwire.HeartbeatSession) error {
+	if _, err := c.sendEnvelope(ctx, "", agentwire.Heartbeat{Sessions: live}); err != nil {
+		return err
+	}
+	c.reported = capabilitiesOf(live)
+	return nil
+}
+
+// reportCapabilities sends a heartbeat at once when the live streams of a
+// session are not those of the last heartbeat, so a person does not wait a
+// heartbeat interval for the terminal of a new session.
+func (c *conn) reportCapabilities(ctx context.Context) error {
+	live := c.liveSessions()
+	if maps.Equal(capabilitiesOf(live), c.reported) {
+		return nil
+	}
+	return c.sendHeartbeat(ctx, live)
+}
+
+func (c *conn) liveSessions() []agentwire.HeartbeatSession {
+	live := []agentwire.HeartbeatSession{}
 	for _, s := range c.l.opts.Local.Sessions() {
 		if s.RemoteID != "" && s.Status != "" {
-			hb.Sessions = append(hb.Sessions, agentwire.HeartbeatSession{SessionID: s.RemoteID, Status: s.Status})
+			live = append(live, agentwire.HeartbeatSession{SessionID: s.RemoteID, Status: s.Status, Capabilities: c.capabilities(s)})
 		}
 	}
-	_, err := c.sendEnvelope(ctx, "", hb)
-	return err
+	return live
+}
+
+// capabilitiesOf maps each session that offers a live stream to its list.
+func capabilitiesOf(sessions []agentwire.HeartbeatSession) map[string]string {
+	out := map[string]string{}
+	for _, s := range sessions {
+		if len(s.Capabilities) > 0 {
+			out[s.SessionID] = strings.Join(s.Capabilities, ",")
+		}
+	}
+	return out
+}
+
+// capabilities returns the kinds of streams that a person can open on s now.
+// A host that sends metadata only refuses every stream.
+func (c *conn) capabilities(s Session) []string {
+	out := []string{}
+	if c.metadataOnly() || agentwire.IsTerminalStatus(s.Status) {
+		return out
+	}
+	if s.Terminal {
+		out = append(out, agentwire.StreamPTY)
+	}
+	if browsers := c.l.opts.CDP; s.Processes && browsers != nil {
+		out = append(out, agentwire.StreamCDP)
+		if browsers.CanOpenPort() {
+			out = append(out, agentwire.StreamPort)
+		}
+	}
+	return out
 }
 
 func (c *conn) maxUnacked() (int, int) {

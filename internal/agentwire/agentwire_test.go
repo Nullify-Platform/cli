@@ -298,3 +298,22 @@ func TestDefaultLinkLimitsCarryTheStreamCaps(t *testing.T) {
 		})
 	}
 }
+
+func TestKnownCapabilities(t *testing.T) {
+	tests := []struct {
+		name   string
+		listed []string
+		want   []string
+	}{
+		{name: "a session with every stream", listed: []string{"pty", "port", "cdp"}, want: []string{"cdp", "port", "pty"}},
+		{name: "a session with no terminal", listed: []string{"port", "cdp"}, want: []string{"cdp", "port"}},
+		{name: "a host that lists nothing", listed: nil, want: []string{}},
+		{name: "a kind of a later version", listed: []string{"pty", "vnc"}, want: []string{"pty"}},
+		{name: "a kind named twice", listed: []string{"pty", "pty"}, want: []string{"pty"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, KnownCapabilities(tt.listed))
+		})
+	}
+}

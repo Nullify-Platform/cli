@@ -526,3 +526,76 @@ func TestLinkRemembersCommandsForTheirLifetime(t *testing.T) {
 		})
 	}
 }
+
+func TestLinkReportsTheLiveStreamsOfEachSession(t *testing.T) {
+	running := Session{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning, Terminal: true, Processes: true}
+	noTerminal, noProcesses, ended := running, running, running
+	noTerminal.Terminal = false
+	noProcesses.Processes = false
+	ended.Status = agentwire.StatusCompleted
+	tests := []struct {
+		name    string
+		session Session
+		browser CDPLauncher
+		sync    string
+		want    []string
+	}{
+		{name: "a terminal session on a host with a browser", session: running, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"pty", "cdp", "port"}},
+		{name: "a session with no terminal", session: noTerminal, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"cdp", "port"}},
+		{name: "a host with no Chromium for port previews", session: running, browser: &fakeSource{noBrowser: true}, sync: agentwire.SyncFull, want: []string{"pty", "cdp"}},
+		{name: "a platform that cannot find the ports of a session", session: noProcesses, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"pty"}},
+		{name: "a host with no browser streams", session: running, sync: agentwire.SyncFull, want: []string{"pty"}},
+		{name: "metadata sync refuses every stream", session: running, browser: &fakeSource{}, sync: agentwire.SyncMetadata, want: []string{}},
+		{name: "a session that ended", session: ended, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeNullify(t)
+			f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
+				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: tc.sync}}
+			}
+			startLinkWith(t, f, newFakeLocal([]Session{tc.session}, nil), testEnrolment(KindServer, ""), Config{SyncLevel: agentwire.SyncFull}, tc.browser)
+
+			sent := f.waitFor(agentwire.TypeHeartbeat, 1)
+
+			var got agentwire.Heartbeat
+			require.NoError(t, json.Unmarshal(sent[0].Body, &got))
+			require.Equal(t, []agentwire.HeartbeatSession{{SessionID: "remote-1", Status: tc.session.Status, Capabilities: tc.want}}, got.Sessions)
+		})
+	}
+}
+
+func TestLinkReportsLiveStreamsOnlyWhenTheyChange(t *testing.T) {
+	running := Session{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning, Terminal: true}
+	noTerminal, waiting := running, running
+	noTerminal.Terminal = false
+	waiting.Status = agentwire.StatusPaused
+	tests := []struct {
+		name  string
+		first []Session
+		next  []Session
+		want  int
+	}{
+		{name: "a new session", first: nil, next: []Session{running}, want: 1},
+		{name: "a session that lost its terminal", first: []Session{running}, next: []Session{noTerminal}, want: 1},
+		{name: "a session that only changed status", first: []Session{running}, next: []Session{waiting}, want: 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeNullify(t)
+			f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
+				return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
+			}
+			local := newFakeLocal(tc.first, nil)
+			link, _ := startLink(t, f, local, testEnrolment(KindServer, ""), Config{SyncLevel: agentwire.SyncFull})
+			f.waitFor(agentwire.TypeHeartbeat, 1)
+
+			local.mu.Lock()
+			local.sessions = tc.next
+			local.mu.Unlock()
+			link.Wake()
+
+			require.Len(t, f.quiet(agentwire.TypeHeartbeat, 500*time.Millisecond), tc.want)
+		})
+	}
+}

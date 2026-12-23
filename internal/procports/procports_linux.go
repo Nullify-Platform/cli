@@ -12,6 +12,8 @@ import (
 	"strings"
 )
 
+const supported = true
+
 const tcpListen = "0A"
 
 func tree(root int) ([]int, error) {

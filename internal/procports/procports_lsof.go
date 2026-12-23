@@ -13,6 +13,8 @@ import (
 	"strings"
 )
 
+const supported = true
+
 // tree returns root and every process under it. The ps process that lists
 // them is not one of them.
 func tree(root int) ([]int, error) {
