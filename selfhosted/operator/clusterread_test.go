@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -53,7 +55,7 @@ func TestSignInProgram(*testing.T) {
 	os.Exit(0)
 }
 
-// testAPIServer is an API server that accepts test-token and has a namespace, a
+// testAPIServer is an API server that accepts a token that ends with test-token and has a namespace, a
 // Secret and two Pods.
 type testAPIServer struct {
 	*httptest.Server
@@ -81,7 +83,7 @@ func newTestAPIServer(t *testing.T) *testAPIServer {
 		w.Header().Set("Warning", `299 - "a warning of the API server"`)
 		answer, found := answers[r.URL.Path]
 		switch {
-		case r.Header.Get("Authorization") != "Bearer test-token":
+		case !strings.HasSuffix(r.Header.Get("Authorization"), "test-token"):
 			w.WriteHeader(http.StatusUnauthorized)
 			answer = `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"Unauthorized","reason":"Unauthorized","code":401}`
 		case strings.HasSuffix(r.URL.Path, "/slow"):
@@ -217,6 +219,7 @@ func TestKubectlGetHonoursTheKubeconfig(t *testing.T) {
 		go func() { _, _ = io.Copy(client, upstream); _ = client.Close() }()
 	}))
 	t.Cleanup(proxy.Close)
+	idToken := "e30." + base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"exp":%d}`, time.Now().Add(time.Hour).Unix())) + ".test-token"
 	token := func() map[string]any { return map[string]any{"token": "test-token"} }
 	for _, tt := range []struct {
 		name          string
@@ -228,6 +231,8 @@ func TestKubectlGetHonoursTheKubeconfig(t *testing.T) {
 	}{
 		{name: "own CA", cluster: map[string]any{"certificate-authority-data": s.ca()}, user: token()},
 		{name: "a CA that is not known", cluster: map[string]any{}, user: token(), wantErr: ErrClusterUnreachable},
+		{name: "an OIDC user", cluster: map[string]any{"certificate-authority-data": s.ca()}, user: map[string]any{"auth-provider": map[string]any{"name": "oidc",
+			"config": map[string]any{"idp-issuer-url": "https://idp.example.com", "client-id": "c", "id-token": idToken}}}},
 		{name: "impersonation in the kubeconfig", cluster: map[string]any{"certificate-authority-data": s.ca()},
 			user: map[string]any{"token": "test-token", "as": "jane"}, wantUser: "jane"},
 		{name: "proxy-url", cluster: map[string]any{"certificate-authority-data": s.ca(), "proxy-url": proxy.URL}, user: token(), wantProxied: true},
@@ -246,6 +251,50 @@ func TestKubectlGetHonoursTheKubeconfig(t *testing.T) {
 			require.Equal(t, tt.wantProxied, proxied.Load() > before)
 		})
 	}
+}
+
+// TestKubectlGetSignsInOnceForReadsAtTheSameTime starts reads that all need the
+// resource list of the server and a credential.
+func TestKubectlGetSignsInOnceForReadsAtTheSameTime(t *testing.T) {
+	s := newTestAPIServer(t)
+	log := filepath.Join(t.TempDir(), "sign-ins")
+	config := s.writeKubeconfig(t, map[string]any{"certificate-authority-data": s.ca()}, signIn(log, time.Now().Add(time.Hour).UTC().Format(time.RFC3339), ""))
+	errs := make([]error, 8)
+	var reads sync.WaitGroup
+
+	for i := range errs {
+		reads.Go(func() {
+			_, errs[i] = kubectlGet(t.Context(), []string{"--context", "test", "--kubeconfig", config, "--namespace", "n", "get", "pods", "-o", "json"})
+		})
+	}
+	reads.Wait()
+
+	require.NoError(t, errors.Join(errs...))
+	runs, err := os.ReadFile(log)
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(string(runs), "\n"))
+}
+
+// TestKubectlGetWritesNoLog checks that the errors that the Kubernetes packages
+// log do not reach the terminal.
+func TestKubectlGetWritesNoLog(t *testing.T) {
+	s := newTestAPIServer(t)
+	config := s.writeKubeconfig(t, map[string]any{"certificate-authority-data": s.ca()}, map[string]any{"token": "old"})
+	terminal, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	require.NoError(t, err)
+	saved := os.Stderr
+	t.Cleanup(func() {
+		os.Stderr = saved
+		_ = terminal.Close()
+	})
+	os.Stderr = terminal
+
+	_, err = kubectlGet(t.Context(), []string{"--context", "test", "--kubeconfig", config, "get", "pods"})
+
+	require.ErrorIs(t, err, ErrSignInExpired)
+	written, err := os.ReadFile(terminal.Name())
+	require.NoError(t, err)
+	require.Empty(t, string(written))
 }
 
 func TestKubectlGetEndsWithItsContext(t *testing.T) {

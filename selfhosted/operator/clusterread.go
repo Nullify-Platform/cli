@@ -3,6 +3,7 @@ package operator
 import (
 	"bytes"
 	"context"
+	"flag"
 	"fmt"
 	"io"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/cli-runtime/pkg/genericiooptions"
+	_ "k8s.io/client-go/plugin/pkg/client/auth" // the sign-in methods that kubectl has
 	"k8s.io/client-go/rest"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/klog/v2"
@@ -39,7 +41,13 @@ type readFailure struct {
 // error returns to kubectlGet, and nothing writes a log to the terminal.
 var embedKubectl = sync.OnceFunc(func() {
 	cmdutil.BehaviorOnFatal(func(text string, code int) { panic(readFailure{text: text, code: code}) })
-	klog.LogToStderr(false)
+	logs := flag.NewFlagSet("klog", flag.ContinueOnError)
+	klog.InitFlags(logs)
+	for name, value := range map[string]string{"logtostderr": "false", "stderrthreshold": "FATAL"} {
+		if err := logs.Set(name, value); err != nil {
+			panic(fmt.Sprintf("set the klog flag %s: %v", name, err))
+		}
+	}
 	klog.SetOutput(io.Discard)
 })
 
@@ -75,11 +83,10 @@ func runKubectlGet(ctx context.Context, args []string) (out []byte, err error) {
 	flags := genericclioptions.NewConfigFlags(true).WithDiscoveryBurst(300).WithDiscoveryQPS(50).WithWrapConfigFn(signInConfig)
 	root := &cobra.Command{Use: "kubectl", SilenceUsage: true, SilenceErrors: true}
 	flags.AddFlags(root.PersistentFlags())
-	root.AddCommand(get.NewCmdGet("kubectl", cmdutil.NewFactory(cmdutil.NewMatchVersionFlags(flags)),
-		genericiooptions.IOStreams{In: new(bytes.Buffer), Out: &stdout, ErrOut: &stderr}))
-	root.SetOut(&stdout)
-	root.SetErr(&stderr)
-	root.SetArgs(args)
+	command := get.NewCmdGet("kubectl", cmdutil.NewFactory(cmdutil.NewMatchVersionFlags(flags)),
+		genericiooptions.IOStreams{In: new(bytes.Buffer), Out: &stdout, ErrOut: &stderr})
+	root.AddCommand(command)
+	command.SetContext(ctx)
 
 	failed := func(code int, text string) error {
 		return clusterError(fmt.Errorf("%w: %s: exit %d: %s", ErrCommand, label("kubectl", verbArgs(args)), code, toolError(stderr.String()+text)))
@@ -93,20 +100,25 @@ func runKubectlGet(ctx context.Context, args []string) (out []byte, err error) {
 			panic(fatal)
 		}
 	}()
-	if err := root.ExecuteContext(ctx); err != nil {
+	// Execute would run the initializers of the whole CLI again for each read.
+	verb := len(args) - len(verbArgs(args))
+	if err := command.ParseFlags(slices.Delete(slices.Clone(args), verb, verb+1)); err != nil {
 		return stdout.Bytes(), failed(1, "error: "+err.Error())
 	}
+	command.Run(command, command.Flags().Args())
 	return stdout.Bytes(), nil
 }
 
 // signInConfig keeps the credentials of Nullify and GitHub from the sign-in
-// program of the kubeconfig, and drops the warnings of the API server.
+// program of the kubeconfig, gives it no terminal input, and drops the warnings
+// of the API server.
 func signInConfig(config *rest.Config) *rest.Config {
 	config.WarningHandler = rest.NoWarnings{}
 	if config.ExecProvider == nil {
 		return config
 	}
 	program := config.ExecProvider.DeepCopy()
+	program.StdinUnavailable = true
 	for _, name := range credentialVariables {
 		if !slices.ContainsFunc(program.Env, func(v clientcmdapi.ExecEnvVar) bool { return v.Name == name }) {
 			program.Env = append(program.Env, clientcmdapi.ExecEnvVar{Name: name})
