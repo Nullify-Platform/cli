@@ -452,10 +452,11 @@ The backup leaves out a separate runtime server
 queues, locks and sessions. That server also has the key rings of a key
 rotation (`advanced.keys.rings`): without them, nobody can read the
 credentials that they encrypt. `backup` and `backup verify` name the server and
-print the `pg_dump` command for it: run it directly after each backup, and keep
-the dump together with the backup. Load that dump only when the runtime server
-is lost, never in a normal rollback: older key rings cannot read newer
-credentials. After a rollback the server keeps the schema of the newest
+print the `pg_dump` command for it: run it directly after each backup and before
+an upgrade, and keep the dump together with the backup. With cloud token
+sign-in, take a provider snapshot. Load the table `runtime_params` of that dump
+only into a new runtime server, after the old one is lost or for a rehearsal,
+never in a normal rollback: older key rings cannot read newer credentials. After a rollback the server keeps the schema of the newest
 migrations, which the earlier release must read.
 
 The global `--license` and `--dist-url` select the release source of

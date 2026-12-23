@@ -174,7 +174,7 @@ func TestRestorePreviewNamesTheRuntimeServerThatTheBackupLeavesOut(t *testing.T)
 
 	require.NoError(t, err)
 	require.Contains(t, out, "note: the backup does not hold the runtime database on runtime.test (postgresql.external.hosts.runtime)")
-	require.Contains(t, out, "key rings of a key rotation")
+	require.Contains(t, out, "If that server is new, or is the server of a rehearsal, load the table runtime_params")
 }
 
 // TestRestoreRefusesTheDatabasesOfAnotherInstallation runs restore --apply on

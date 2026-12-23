@@ -323,34 +323,80 @@ func checkDatabaseLayout(values *chartValues) error {
 	return nil
 }
 
-// runtimeServerNote tells what a backup, restore or rollback does not do for
-// the database of the runtime tables on server. The dumps leave it out, so a
-// restore does not replay its queues, locks and sessions, and never puts older
-// key rings over the live ones.
-func runtimeServerNote(server string) string {
+// runtimeServerFact tells what a backup of a release with a separate server of
+// the runtime tables does not hold.
+func runtimeServerFact(server string) string {
 	return fmt.Sprintf("the backup does not hold the runtime database on %s (postgresql.external.hosts.runtime). "+
-		"That database has the key rings of a key rotation (advanced.keys.rings): without them, nobody can read the credentials that they encrypt. "+
-		"A restore or rollback keeps its key rings, queues, locks and sessions and the schema of the newest migrations, which the earlier release must read. "+
-		"Load a copy of that database only when that server is lost, never in a normal rollback: older key rings cannot read newer credentials", server)
+		"That database has the key rings of a key rotation (advanced.keys.rings): without them, nobody can read the credentials that they encrypt", server)
 }
 
-// runtimeCopyAdvice gives the command that saves what runtimeServerNote names,
-// next to the backup in dir.
-func runtimeCopyAdvice(values *chartValues, dir string) string {
-	advice := "Directly after each backup, dump that database on a machine that reaches the server, and keep the dump together with this backup"
-	external := values.PostgreSQL.External
-	mode := firstNonEmpty(external.SSLMode, "verify-full")
-	connection := fmt.Sprintf("host=%s port=%s user=%s dbname=%s sslmode=%s", external.Hosts.Runtime, firstNonEmpty(string(external.Port), "5432"),
-		firstNonEmpty(external.OwnerUser, "postgres"), firstNonEmpty(values.Advanced.PostgreSQL.Databases.App, "nullify"), mode)
-	switch {
-	case mode == "verify-full" && external.CAConfigMap == "" && firstNonEmpty(external.Provider, "generic") == "generic":
-		connection += " sslrootcert=system"
-	case mode == "verify-full" || mode == "verify-ca":
-		connection += " sslrootcert=server-ca.pem"
-		advice += " (server-ca.pem is the CA certificate of the server)"
+// runtimeServerNote tells what a backup, restore or rollback does not do for
+// the database of the runtime tables on server. The dumps leave it out, so a
+// restore does not replay its queues and sessions, and never puts older key
+// rings over the live ones.
+func runtimeServerNote(server string) string {
+	return runtimeServerFact(server) + ". A restore or rollback keeps its key rings, queues and sessions and the schema of the newest migrations, which the earlier release must read. " +
+		"Load a copy of that database only when that server is lost, never in a normal rollback: older key rings cannot read newer credentials"
+}
+
+// runtimeRestoreNote is runtimeServerNote for a restore. A release that is not
+// installed can get a new runtime server, which has no key rings.
+func runtimeRestoreNote(server string, installed bool) string {
+	if installed {
+		return runtimeServerNote(server)
 	}
-	return fmt.Sprintf("%s. Use the pg_dump of the PostgreSQL major version of the server; it asks for the password: pg_dump --format=custom --file=%s --dbname=%s", advice,
-		shellWord(filepath.Clean(firstNonEmpty(dir, "nullify"))+"-runtime.dump"), shellWord(connection))
+	return runtimeServerFact(server) + ". If that server is new, or is the server of a rehearsal, load the table runtime_params of the dump of the old runtime database into it after this restore, and restart the workloads. " +
+		"Never load it into a server that still has its key rings"
+}
+
+// runtimeCopyAdvice tells how to save what runtimeServerNote names, next to the
+// backup in dir.
+func runtimeCopyAdvice(values *chartValues, dir string) string {
+	const when = "directly after each backup, and before you start an upgrade, and keep it together with the backup"
+	external := values.PostgreSQL.External
+	if auth := firstNonEmpty(external.Auth, "password"); auth != "password" {
+		return "Take a provider snapshot of that server " + when
+	}
+
+	mode := firstNonEmpty(external.SSLMode, "verify-full")
+	connection := "host=" + conninfoValue(external.Hosts.Runtime) + " port=" + conninfoValue(firstNonEmpty(string(external.Port), "5432")) +
+		" user=" + conninfoValue(firstNonEmpty(external.OwnerUser, "postgres")) + " dbname=" + conninfoValue(firstNonEmpty(values.Advanced.PostgreSQL.Databases.App, "nullify")) +
+		" sslmode=" + conninfoValue(mode)
+	var files []string
+	if strings.HasPrefix(mode, "verify-") {
+		connection += " sslrootcert=server-ca.pem"
+		files = append(files, "server-ca.pem is the CA certificate of the server")
+	}
+	if external.ClientCertSecret != "" {
+		connection += " sslcert=client.crt sslkey=client.key"
+		files = append(files, "client.crt and client.key are tls.crt and tls.key of Secret "+external.ClientCertSecret)
+	}
+
+	advice := "Make a dump of that database " + when + ". Run this on a machine that reaches the server, with the pg_dump of the PostgreSQL major version of the server"
+	if len(files) > 0 {
+		advice += " (" + strings.Join(files, "; ") + ")"
+	}
+	return fmt.Sprintf("%s. It asks for the password: pg_dump --format=custom --file=%s --dbname=%s", advice, shellWord(runtimeDumpFile(dir)), shellWord(connection))
+}
+
+// runtimeDumpFile is the file next to the backup in dir for the dump of the
+// runtime database.
+func runtimeDumpFile(dir string) string {
+	if dir == "" {
+		return "nullify-runtime.dump"
+	}
+	if absolute, err := filepath.Abs(dir); err == nil {
+		dir = absolute
+	}
+	return filepath.Clean(dir) + "-runtime.dump"
+}
+
+// conninfoValue quotes value for a libpq connection string.
+func conninfoValue(value string) string {
+	if !strings.ContainsAny(value, ` '\`) {
+		return value
+	}
+	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(value) + "'"
 }
 
 // savedValues returns the values that the backup in dir holds.
@@ -822,7 +868,7 @@ func verifyBackupReport(ctx context.Context, k *kube, dir, secretsKey string, ou
 	switch saved, err := savedValues(dir); {
 	case err != nil:
 		r.fail("runtime database", err.Error())
-	case saved.runtimeServer() != "":
+	case saved.runtimeServer() != "" && len(manifest.Databases) > 0:
 		r.warn("runtime database", runtimeServerNote(saved.runtimeServer())+". "+runtimeCopyAdvice(saved, dir))
 	}
 	switch secrets, key, err := openSecrets(ctx, dir, secretsKey); {

@@ -79,11 +79,15 @@ func TestRuntimeCopyAdviceGivesTheWholeCommand(t *testing.T) {
 		want   string
 	}{
 		{name: "the defaults of the chart", values: `{"postgresql":{"external":{"hosts":{"runtime":"runtime.test"}}}}`, dir: "/b/one/",
-			want: "pg_dump --format=custom --file=/b/one-runtime.dump --dbname='host=runtime.test port=5432 user=postgres dbname=nullify sslmode=verify-full sslrootcert=system'"},
-		{name: "a provider with its own CA", values: `{"postgresql":{"external":{"provider":"aurora","port":6432,"ownerUser":"owner","hosts":{"runtime":"runtime.test"}}},"advanced":{"postgresql":{"databases":{"app":"appdb"}}}}`, dir: "my backup",
-			want: "(server-ca.pem is the CA certificate of the server). Use the pg_dump of the PostgreSQL major version of the server; it asks for the password: pg_dump --format=custom --file='my backup-runtime.dump' --dbname='host=runtime.test port=6432 user=owner dbname=appdb sslmode=verify-full sslrootcert=server-ca.pem'"},
-		{name: "a server without a certificate that names its host, in a cluster backup", values: `{"postgresql":{"external":{"sslMode":"require","hosts":{"runtime":"runtime.test"}}}}`,
-			want: "--file=nullify-runtime.dump --dbname='host=runtime.test port=5432 user=postgres dbname=nullify sslmode=require'"},
+			want: "(server-ca.pem is the CA certificate of the server). It asks for the password: pg_dump --format=custom --file=/b/one-runtime.dump --dbname='host=runtime.test port=5432 user=postgres dbname=nullify sslmode=verify-full sslrootcert=server-ca.pem'"},
+		{name: "another port, role and database", values: `{"postgresql":{"external":{"port":6432,"ownerUser":"the owner","hosts":{"runtime":"runtime.test"}}},"advanced":{"postgresql":{"databases":{"app":"appdb"}}}}`, dir: "/b/my backup",
+			want: `--file='/b/my backup-runtime.dump' --dbname='host=runtime.test port=6432 user='\''the owner'\'' dbname=appdb sslmode=verify-full sslrootcert=server-ca.pem'`},
+		{name: "a client certificate", values: `{"postgresql":{"external":{"sslMode":"require","clientCertSecret":"pg-client","hosts":{"runtime":"runtime.test"}}}}`, dir: "/b/one",
+			want: "(client.crt and client.key are tls.crt and tls.key of Secret pg-client). It asks for the password: pg_dump --format=custom --file=/b/one-runtime.dump --dbname='host=runtime.test port=5432 user=postgres dbname=nullify sslmode=require sslcert=client.crt sslkey=client.key'"},
+		{name: "a cluster backup without a directory", values: `{"postgresql":{"external":{"sslMode":"require","hosts":{"runtime":"runtime.test"}}}}`,
+			want: "server. It asks for the password: pg_dump --format=custom --file=nullify-runtime.dump --dbname='host=runtime.test port=5432 user=postgres dbname=nullify sslmode=require'"},
+		{name: "sign-in with cloud tokens", values: `{"postgresql":{"external":{"auth":"rdsIam","hosts":{"runtime":"runtime.test"}}}}`, dir: "/b/one",
+			want: "Take a provider snapshot of that server directly after each backup"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -108,7 +112,7 @@ func TestBackupVerifyNamesTheRuntimeServerThatTheBackupLeavesOut(t *testing.T) {
 			want: []string{left, "key rings of a key rotation", "only when that server is lost, never in a normal rollback"}, notWant: "FAIL"},
 		{name: "the runtime tables on the app server", values: "postgresql: {mode: external, external: {host: app.test, hosts: {runtime: app.test}}}\n", notWant: "runtime database"},
 		{name: "a PostgreSQL in the cluster", values: "{}\n", notWant: "runtime database"},
-		{name: "values that are not YAML", values: "postgresql: {\n", wantErr: ErrChecksFailed, want: []string{"FAIL  runtime database: decode the values of the backup"}, notWant: "PASS  runtime database"},
+		{name: "values that are not YAML", values: "postgresql: {\n", wantErr: ErrChecksFailed, want: []string{"FAIL  runtime database: decode the values of the backup"}, notWant: "WARN  runtime database"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

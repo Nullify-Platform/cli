@@ -780,6 +780,8 @@ type restorePreview struct {
 	KeepsDatabases bool `json:"keepsDatabases,omitempty"`
 	// Target names the cluster and the database servers.
 	Target string `json:"target,omitempty"`
+	// Note tells that the backup does not hold a separate runtime database.
+	Note string `json:"note,omitempty"`
 	// MissingDatabases do not exist: the restore makes them.
 	MissingDatabases []string `json:"missingDatabases,omitempty"`
 	// Warning names the backup stores that the restored release would share
@@ -859,6 +861,9 @@ func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
 			return err
 		}
 		text += preview.Target + "\n"
+		if preview.Note != "" {
+			text += "note: " + preview.Note + "\n"
+		}
 		if preview.Warning != "" {
 			text += preview.Warning + "\n"
 		}
@@ -918,6 +923,9 @@ func previewRestoreTarget(ctx context.Context, k *kube, o restoreOptions, previe
 
 	if !installed && !o.rehearsal {
 		preview.Warning = sharedBackupWarning(k, values)
+	}
+	if server := values.runtimeServer(); server != "" {
+		preview.Note = runtimeRestoreNote(server, installed)
 	}
 	preview.Target = databaseTarget(k, values)
 	if values.UsesExternalPostgres() {
