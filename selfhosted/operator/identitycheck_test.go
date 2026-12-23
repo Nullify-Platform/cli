@@ -59,6 +59,7 @@ func TestCloudAccounts(t *testing.T) {
 }
 
 func TestCheckCloudIdentitiesStopsOnARefusal(t *testing.T) {
+	setForTest(t, &policyWait, 0)
 	const installed = `{"items":[{"metadata":{"name":"nullify-workload","annotations":{"eks.amazonaws.com/role-arn":"arn:aws:iam::123456789012:role/nullify"}}}]}`
 	calls := fakeToolsWithInput(t, []response{
 		{match: "kubectl*get serviceaccounts*metadata.name=nullify-workload*", out: installed},
@@ -82,6 +83,7 @@ func TestCheckCloudIdentitiesStopsOnARefusal(t *testing.T) {
 }
 
 func TestCheckCloudIdentitiesWithAnOlderImage(t *testing.T) {
+	setForTest(t, &policyWait, 0)
 	calls := fakeToolsWithInput(t, []response{
 		{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
 		{match: "kubectl*exec*k8s-preflight*", exit: 1, out: `{"check":"config","status":"fail","detail":"-checks \"identity\": \"identity\" is not postgres or objectstore"}`},
@@ -108,6 +110,7 @@ func TestCheckCloudIdentitiesWithAnOlderImage(t *testing.T) {
 }
 
 func TestCheckCloudIdentitiesSurfacesRealProbeErrors(t *testing.T) {
+	setForTest(t, &policyWait, 0)
 	calls := fakeToolsWithInput(t, []response{
 		{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
 		{match: "kubectl*exec*k8s-preflight*", exit: 1, stderr: "error: unable to upgrade connection: pod not found"},
@@ -134,6 +137,7 @@ func TestCheckCloudIdentitiesSurfacesRealProbeErrors(t *testing.T) {
 }
 
 func TestCheckCloudIdentitiesStopsAtAnImageThatTheNodesCannotPull(t *testing.T) {
+	setForTest(t, &policyWait, 0)
 	setForTest(t, &pullRefusedLimit, 0)
 	setForTest(t, &pullNetworkLimit, 0)
 	for _, tt := range []struct {
@@ -177,6 +181,7 @@ func TestCheckCloudIdentitiesStopsAtAnImageThatTheNodesCannotPull(t *testing.T) 
 // TestCheckCloudIdentitiesTriesEachLoginOnce has a namespace whose login works
 // and one whose login the registry refuses.
 func TestCheckCloudIdentitiesTriesEachLoginOnce(t *testing.T) {
+	setForTest(t, &policyWait, 0)
 	setForTest(t, &pullRefusedLimit, 0)
 	setForTest(t, &toolboxStartLimit, 0)
 	setForTest(t, &toolboxPullLimit, 0)
@@ -210,6 +215,7 @@ func TestCheckCloudIdentitiesTriesEachLoginOnce(t *testing.T) {
 }
 
 func TestCheckCloudIdentitiesKeepsTheOrderOfParallelPods(t *testing.T) {
+	setForTest(t, &policyWait, 0)
 	var manifest strings.Builder
 	var want []checkResult
 	for i := range 9 {
@@ -229,6 +235,44 @@ func TestCheckCloudIdentitiesKeepsTheOrderOfParallelPods(t *testing.T) {
 
 	require.Equal(t, want, r.results)
 	require.Len(t, callsWith(t, calls, "delete pod nullify-identity-"), 9)
+}
+
+// TestCheckCloudIdentitiesWaitsForThePolicies has a wait that is longer than
+// the time of the check, so a check that waits does not reach the cloud.
+func TestCheckCloudIdentitiesWaitsForThePolicies(t *testing.T) {
+	setForTest(t, &policyWait, time.Hour)
+	const account = `{"items":[{"metadata":{"name":"nullify-workload","annotations":{"eks.amazonaws.com/role-arn":"role"}}}]}`
+	for _, tt := range []struct {
+		name       string
+		accounts   string
+		policies   string
+		enabled    bool
+		limit      time.Duration
+		wantChecks int
+	}{
+		{name: "an installed release with network policies", accounts: account, enabled: true, limit: 3 * time.Second},
+		{name: "an installed release without network policies", accounts: account, limit: time.Minute, wantChecks: 1},
+		{name: "a new release in a namespace with a policy", accounts: `{"items":[]}`, policies: `{"items":[{"metadata":{"name":"default-deny"}}]}`, limit: 3 * time.Second},
+		{name: "a new release in a namespace without policies", accounts: `{"items":[]}`, policies: `{"items":[]}`, limit: time.Minute, wantChecks: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeToolsWithInput(t, []response{
+				{match: "kubectl*get serviceaccounts*", out: tt.accounts},
+				{match: "kubectl*get networkpolicies*", out: tt.policies},
+				{match: "kubectl*exec*k8s-preflight*", out: `{"check":"cloud identity","status":"pass","detail":"accepted"}`},
+			})
+			values := &chartValues{manifest: "kind: ServiceAccount\nmetadata: {name: nullify-workload, annotations: {eks.amazonaws.com/role-arn: role}}\n---\nkind: Deployment\nmetadata: {name: nullify-worker}\nspec: {template: {spec: {serviceAccountName: nullify-workload}}}\n"}
+			values.facts.SchemaRunnerImage = "registry.example.com/schema-runner:1"
+			values.Advanced.NetworkPolicy.Enabled = tt.enabled
+			ctx, cancel := context.WithTimeout(t.Context(), tt.limit)
+			defer cancel()
+
+			checkCloudIdentities(ctx, testKube(), values, &report{out: new(strings.Builder)})
+
+			require.Len(t, callsWith(t, calls, "k8s-preflight"), tt.wantChecks)
+			require.Len(t, callsWith(t, calls, "delete pod nullify-identity-"), 1)
+		})
+	}
 }
 
 func TestLimitPodChecksFailsWhenTheTimeEnds(t *testing.T) {

@@ -286,6 +286,7 @@ func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, accoun
 		return result, err
 	}
 	defer box.stop(ctx)
+	waitPolicies(ctx, k, values, len(live.Items) > 0)
 
 	out, err := box.output(ctx, "/usr/local/bin/k8s-preflight", "-phase", "health", "-format", "json", "-checks", "identity")
 	results := preflightResults(out, err)
