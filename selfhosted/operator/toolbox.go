@@ -481,9 +481,9 @@ func (t *toolbox) output(ctx context.Context, command ...string) ([]byte, error)
 
 // firstQueryScript asks the database $1 for an answer after 3 seconds. A
 // NetworkPolicy can apply shortly after the Pod starts, and the answer to a
-// connection from before that can get lost. The connection stays open so long
-// that this happens to it, and not to the dump.
-const firstQueryScript = `exec psql -XAtq -v ON_ERROR_STOP=1 --command='SELECT pg_sleep(3)' --dbname="$1"`
+// connection from before that can get lost. The connection stays open for this
+// time, so that a policy of the first seconds hits it and not the dump.
+const firstQueryScript = `exec psql -XAtq -v ON_ERROR_STOP=1 --command='SET statement_timeout = 0' --command='SELECT pg_sleep(3)' --dbname="$1"`
 
 // firstQueryAttempts is how often waitDatabase asks.
 const firstQueryAttempts = 5
