@@ -35,8 +35,9 @@ const (
 // healthCheck runs every health check of an installed release and the more
 // checks, and prints them as one table.
 func healthCheck(ctx context.Context, k *kube, more ...func(context.Context, *kube, *report)) error {
-	r := runHealthChecks(ctx, k, append([]func(context.Context, *kube, *report){checkMaintenance, checkReleaseLicence}, more...)...)
-	return r.result()
+	r := &report{out: k.stdout, table: true, interrupted: func() error { return interruption(ctx) }}
+	addHealthChecks(ctx, k, r, append([]func(context.Context, *kube, *report){checkMaintenance, checkReleaseLicence}, more...)...)
+	return cmp.Or(checksInterrupted(ctx), r.result())
 }
 
 // servingChecks are the health checks whose failure means that the release
@@ -62,18 +63,23 @@ func checkReleaseLicence(ctx context.Context, k *kube, r *report) {
 // their table.
 func runHealthChecks(ctx context.Context, k *kube, more ...func(context.Context, *kube, *report)) *report {
 	r := &report{out: k.stdout, table: true}
+	addHealthChecks(ctx, k, r, more...)
+	return r
+}
+
+func addHealthChecks(ctx context.Context, k *kube, r *report, more ...func(context.Context, *kube, *report)) {
 	defer r.flush()
 	for _, check := range more {
 		check(ctx, k, r)
 	}
 
 	if !checkRelease(ctx, k, r) {
-		return r
+		return
 	}
 	values, err := installedRelease(ctx, k)
 	if err != nil {
 		r.fail("values", err.Error())
-		return r
+		return
 	}
 	k = k.withJobs(values)
 	now := time.Now()
@@ -115,7 +121,6 @@ func runHealthChecks(ctx context.Context, k *kube, more ...func(context.Context,
 		checkVolumes(ctx, k, pods, r)
 	}
 	checkGitMirror(ctx, k, r)
-	return r
 }
 
 type rolloutList struct {

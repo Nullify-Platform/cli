@@ -821,6 +821,13 @@ func backupCommand(s *settings) *cobra.Command {
 		return withResult(cmd, k, func() (any, error) {
 			result := backupResult{Apply: !preview, Dir: o.output}
 			if preview {
+				values, err := installedRelease(cmd.Context(), k)
+				if err != nil {
+					return result, err
+				}
+				if err := checkBackupMode(values, o, o.skipDatabasesFlag()); err != nil {
+					return result, err
+				}
 				if !o.inCluster {
 					if err := checkBackupTarget(cmd.Context(), o); err != nil {
 						return result, err
@@ -855,9 +862,10 @@ func backupCommand(s *settings) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "backup",
 		Short: "Save the release values, Secrets and database dumps to a local directory (with --apply)",
-		Long:  long + "\nWithout --apply, backup and backup create only check the target and print what they would save.",
-		Args:  cobra.NoArgs,
-		RunE:  func(cmd *cobra.Command, _ []string) error { return run(cmd, !apply) },
+		Long: long + "\nWithout --apply, backup and backup create only read the values of the installed release,\n" +
+			"check the options and the target, and print what they would save.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error { return run(cmd, !apply) },
 	}
 	flags(cmd.Flags())
 	cmd.Flags().BoolVar(&apply, "apply", false, "write the backup (default: preview only)")

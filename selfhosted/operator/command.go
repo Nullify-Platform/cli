@@ -310,8 +310,8 @@ func doctorCommand(s *settings) *cobra.Command {
 			interrupted := func() error { return interruption(ctx) }
 			checked := false
 			defer func() {
-				if cause := interrupted(); cause != nil && !checked {
-					err = fmt.Errorf("%w. The checks did not end, so this result is not complete", cause)
+				if cause := checksInterrupted(ctx); cause != nil && !checked {
+					err = cause
 				}
 			}()
 			if apply && !fix {

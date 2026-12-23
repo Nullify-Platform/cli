@@ -163,6 +163,24 @@ func TestBackupRefusesTokenDatabaseDumpsBeforeWriting(t *testing.T) {
 	}
 }
 
+// TestBackupInClusterPreviewRefusesAsTheBackup runs the command with and
+// without --apply on a release that has no scheduled backup.
+func TestBackupInClusterPreviewRefusesAsTheBackup(t *testing.T) {
+	for _, args := range [][]string{{"--in-cluster"}, {"--in-cluster", "--apply", "--yes"}} {
+		testHome(t)
+		fakeTools(t, []response{
+			{match: "helm * get values *", out: "{}"},
+			{match: "kubectl * get configmap *", out: `{"data":{"facts.json":"{}"}}`},
+		})
+
+		out, _, err := runSelfhosted(t, Options{}, append([]string{"backup", "--kube-context", "c"}, args...)...)
+
+		require.ErrorIs(t, err, ErrInvalidOption, args)
+		require.ErrorContains(t, err, "--in-cluster needs advanced.backup.enabled", args)
+		require.NotContains(t, out, "would back up", args)
+	}
+}
+
 func TestBackupStagingExcludesConcurrentWriter(t *testing.T) {
 	output := filepath.Join(t.TempDir(), "backup")
 	staging, _, err := stageBackup(output)

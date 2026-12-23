@@ -86,8 +86,14 @@ func diagnoseCommand(s *settings) *cobra.Command {
 			ctx, stop := interruptible(cmd.Context())
 			defer stop()
 			checksErr := healthCheck(ctx, k)
+			if interruption(ctx) != nil {
+				return checksErr
+			}
 
 			diagnosis := diagnose(ctx, k, s.now().Add(-since), logLines)
+			if err := checksInterrupted(ctx); err != nil {
+				return err
+			}
 			if err := emit(cmd, diagnosis, func(w io.Writer) error { return printDiagnosis(w, diagnosis) }); err != nil {
 				return err
 			}
@@ -390,6 +396,9 @@ func (s *settings) watchHealth(ctx context.Context, cmd *cobra.Command, k *kube,
 			run := &jsonSink{}
 			k.stdout = run
 			err := healthCheck(ctx, k, checkGitHubRelay)
+			if interruption(ctx) != nil {
+				return nil
+			}
 			envelope := run.envelope(s.commandName(cmd), err)
 			envelope.Data = map[string]string{"checkedAt": s.now().UTC().Format(time.RFC3339)}
 			if err := writeEnvelope(sink.stdout, envelope); err != nil {
@@ -397,7 +406,10 @@ func (s *settings) watchHealth(ctx context.Context, cmd *cobra.Command, k *kube,
 			}
 		} else {
 			_, _ = fmt.Fprintf(k.stdout, "\n%s\n", s.now().UTC().Format(time.RFC3339))
-			_ = healthCheck(ctx, k, checkGitHubRelay)
+			if err := healthCheck(ctx, k, checkGitHubRelay); errors.Is(err, ErrInterrupted) {
+				_, _ = fmt.Fprintln(k.stderr, err)
+				return nil
+			}
 		}
 		select {
 		case <-ctx.Done():

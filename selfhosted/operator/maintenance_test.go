@@ -1449,7 +1449,9 @@ func TestMaintenanceCommandsPrintOneJSONDocument(t *testing.T) {
 }
 
 func TestBackupCreateWithoutApplyWritesNothing(t *testing.T) {
-	calls := fakeToolsWithInput(t, []response{{match: "helm*list*", out: installed}})
+	calls := fakeToolsWithInput(t, []response{{match: "helm*list*", out: installed},
+		{match: "helm * get values *", out: "{}"},
+		{match: "kubectl * get configmap *", out: `{"data":{"facts.json":"{}"}}`}})
 	fixture, _ := backupFixture(t)
 	dir := filepath.Join(t.TempDir(), "backup")
 	var out bytes.Buffer
