@@ -316,18 +316,6 @@ type Message struct {
 	Mode string
 }
 
-type subscribeAction struct {
-	Action        string `json:"action"`
-	RunKind       string `json:"runKind"`
-	RunID         string `json:"runId"`
-	SinceID       string `json:"sinceId,omitempty"`
-	StartAtLatest bool   `json:"startAtLatest,omitempty"`
-}
-
-type pingAction struct {
-	Action string `json:"action"`
-}
-
 type sendMessageAction struct {
 	ModelID           string                 `json:"modelId,omitempty"`
 	Action            string                 `json:"action"`

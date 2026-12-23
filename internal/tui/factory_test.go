@@ -246,12 +246,12 @@ func TestMultiAgentFleetRailOverlayAndActions(t *testing.T) {
 	provider := FleetCallbacks{
 		ListFn:   func(context.Context) ([]FleetAgent, error) { return remote, nil },
 		AttachFn: func(_ context.Context, id string) (FleetAgent, error) { return remote[0], nil },
-		ApproveFn: func(_ context.Context, id, approvalID string) error {
-			approved = append(approved, id+":"+approvalID)
+		ApproveFn: func(_ context.Context, id string, approval FleetApproval) error {
+			approved = append(approved, id+":"+approval.ID)
 			return nil
 		},
-		DenyFn: func(_ context.Context, id, approvalID string) error {
-			denied = append(denied, id+":"+approvalID)
+		DenyFn: func(_ context.Context, id string, approval FleetApproval) error {
+			denied = append(denied, id+":"+approval.ID)
 			return nil
 		},
 		PauseFn:  func(_ context.Context, id string) error { paused = append(paused, id); return nil },
@@ -994,4 +994,56 @@ func TestGatewayBackendKeepsInteractiveCommandsAndSupportsLiveSwitch(t *testing.
 	require.NotNil(t, cmd)
 	require.Equal(t, "switched-session", m.chatID)
 	require.Empty(t, m.opts.Backend)
+}
+
+func TestFleetApprovalNeedsTheWholeRequestOnScreen(t *testing.T) {
+	const answer = "nullify agent answer 01JFQ3Y0A1B2C3D4E5F6G7H8J9 01JFQ3ZK5M6N7P8Q9R0S1T2V3W"
+	short := "Tool:     Bash\n  rm \"a  b\"  \nmake deploy --to " + strings.Repeat("x", 200) + " END"
+	tests := []struct {
+		name         string
+		request      string
+		width        int
+		wantScreen   []string
+		wantApproved []string
+	}{
+		{name: "a request that fits shows in full", request: short, width: 100, wantScreen: []string{"Tool:     Bash", `  rm "a  b"··`, "↪ ", "END"}, wantApproved: []string{"q1"}},
+		{name: "a request that does not fit cannot be approved here", request: strings.Repeat("line\n", 200), width: 80, wantScreen: []string{"cannot approve it here", "H8J9", "2V3W"}},
+		{name: "a window that is too narrow", request: "ok", width: 30, wantScreen: []string{"cannot"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var approved []string
+			agent := FleetAgent{ID: "sandbox:s1", Name: "fix", Target: FleetTargetSandbox, Status: FleetStatusNeedsApproval,
+				PendingApproval: &FleetApproval{ID: "q1", Summary: "Run a command", Request: tt.request, AnswerCommand: answer}}
+			opts := chatOnly(t)
+			opts.Fleet = FleetCallbacks{
+				ListFn: func(context.Context) ([]FleetAgent, error) { return []FleetAgent{agent}, nil },
+				ApproveFn: func(_ context.Context, _ string, a FleetApproval) error {
+					approved = append(approved, a.ID)
+					return nil
+				},
+			}
+			m := newModel(t.Context(), opts, &backgroundWork{})
+			m.width, m.height = tt.width, 30
+			next, cmd := m.handleKey(tea.KeyPressMsg{Code: tea.KeyF5})
+			next, _ = next.(model).Update(cmd())
+			m, _ = next.(model).runSlash("/agents")
+
+			next, _ = m.fleetOverlayKey("a")
+			view := ansi.Strip(next.(model).fleetOverlayView())
+			for _, text := range tt.wantScreen {
+				require.Contains(t, view, text)
+			}
+			require.LessOrEqual(t, strings.Count(view, "\n")+1, m.height)
+			next, cmd = next.(model).fleetOverlayKey("y")
+			runCommand(cmd)
+			require.Equal(t, tt.wantApproved, approved)
+		})
+	}
+}
+
+func runCommand(cmd tea.Cmd) {
+	if cmd != nil {
+		cmd()
+	}
 }

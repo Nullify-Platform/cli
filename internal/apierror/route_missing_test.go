@@ -19,10 +19,12 @@ func TestRouteMissingUnavailableMessage(t *testing.T) {
 		body   string
 		want   string
 	}{
-		{"gateway missing route", "/manager/sandboxes", 404, `{"message":"Not Found"}`, "operation is unavailable on this server, which may run an older Nullify version than this CLI (API error 404 on /manager/sandboxes)"},
+		{"gateway missing route", "/admin/teams", 404, `{"message":"Not Found"}`, "operation is unavailable on this server, which may run an older Nullify version than this CLI (API error 404 on /admin/teams)"},
 		{"service router missing route", "/admin/observability/sources", 404, "404 page not found\n", "operation is unavailable on this server, which may run an older Nullify version than this CLI (API error 404 on /admin/observability/sources)"},
 		{"missing route with query", "/admin/audit-logs?limit=5", 404, "404 page not found", "operation is unavailable on this server, which may run an older Nullify version than this CLI (API error 404 on /admin/audit-logs)"},
-		{"handler not found", "/manager/sandboxes/sbx-1", 404, `{"error":"sandbox not found"}`, "API error 404 on /manager/sandboxes/sbx-1: sandbox not found"},
+		{"cloud agents on an older server", "/manager/agent-sessions?limit=5", 404, `{"message":"Not Found"}`, "this Nullify server does not support cloud agents yet; it needs an update"},
+		{"a cloud agent session that is gone", "/manager/agent-sessions/s1", 404, `{"code":"not_found","message":"No such session."}`, "API error 404 on /manager/agent-sessions/s1: No such session."},
+		{"handler not found", "/manager/action-items/a1", 404, `{"error":"action item not found"}`, "API error 404 on /manager/action-items/a1: action item not found"},
 		{"gateway message with extra fields", "/admin/install", 404, `{"message":"Not Found","code":"x"}`, `API error 404 on /admin/install: {"message":"Not Found","code":"x"}`},
 		{"router body on 405", "/admin/install", 405, "404 page not found", "API error 405 on /admin/install: 404 page not found"},
 		{"package firewall keeps its message", "/pkgfirewall/devices", 404, `{"message":"Not Found"}`, "package firewall operation is unavailable on this server (API error 404 on /pkgfirewall/devices)"},

@@ -38,7 +38,7 @@ lint-docker:
 # reproducible and offline. To update: bump SPEC_REF, run `make fetch-spec`,
 # `make generate-api` and `make command-surface`, and commit spec/ and the
 # regenerated code. The spec-drift workflow does this on a schedule.
-SPEC_REF ?= aa66b935558823b1034f76859b144375bda921ce
+SPEC_REF ?= 3512ec9b179408dd17d28fe9c8b2ac49147a803c
 SPEC_REPO ?= nullify-platform/nullify
 SPEC_PATH_IN_REPO ?= public-docs/.gitbook/assets/api/nullify-openapi-bundle.yaml
 SPEC_LOCAL ?= spec/nullify-openapi-bundle.yaml
@@ -47,6 +47,10 @@ SPEC_LOCAL ?= spec/nullify-openapi-bundle.yaml
 # vendored from the same SPEC_REF and merged in; routes the bundle carries win.
 PKGFIREWALL_SPEC_PATH_IN_REPO ?= pkgfirewall/api/openapi-public.yml
 PKGFIREWALL_SPEC_LOCAL ?= spec/pkgfirewall-openapi-public.yaml
+# The agent session routes are not in the published bundle yet either. Only
+# those routes and their schemas are vendored from their service's public spec.
+AGENT_SESSIONS_SPEC_PATH_IN_REPO ?= manager/api/openapi-public.yml
+AGENT_SESSIONS_SPEC_LOCAL ?= spec/agent-sessions-openapi-public.yaml
 
 # fetch-agentwire copies the agent link wire types shared with the Nullify
 # service into internal/agentwire, with the same golden fixtures. The copy is
@@ -96,9 +100,13 @@ fetch-spec:
 	gh api "repos/$(SPEC_REPO)/contents/$(PKGFIREWALL_SPEC_PATH_IN_REPO)?ref=$(SPEC_REF)" \
 		-H "Accept: application/vnd.github.raw" > $(PKGFIREWALL_SPEC_LOCAL)
 	@echo "fetched $(PKGFIREWALL_SPEC_LOCAL) from $(SPEC_REPO)@$(SPEC_REF)"
+	gh api "repos/$(SPEC_REPO)/contents/$(AGENT_SESSIONS_SPEC_PATH_IN_REPO)?ref=$(SPEC_REF)" \
+		-H "Accept: application/vnd.github.raw" | env -u GH_TOKEN -u GITHUB_TOKEN go run ./scripts/specsubset --prefix /manager/agent-sessions > $(AGENT_SESSIONS_SPEC_LOCAL)
+	@echo "fetched $(AGENT_SESSIONS_SPEC_LOCAL) from $(SPEC_REPO)@$(SPEC_REF)"
 
 generate-api:
 	go run ./scripts/generate --spec $(SPEC_LOCAL) --extra-spec $(PKGFIREWALL_SPEC_LOCAL) \
+		--extra-spec $(AGENT_SESSIONS_SPEC_LOCAL) \
 		--output internal/api --cmd-output internal/commands
 
 # command-surface checks the command tree against spec/command-surface.tsv and the

@@ -56,6 +56,7 @@ DELETE /dast/targets/{}/exploit-validation-consent	dast	delete-exploit-validatio
 DELETE /dast/web-services/{}	dast	delete-web-services
 DELETE /dast/web-services/{}/credentials/{}	dast	delete-web-services-credentials
 DELETE /manager/action-items/{}	manager	delete-action-items
+DELETE /manager/agent-sessions/{}	manager	delete-agent-sessions
 DELETE /manager/campaigns/{}	manager	delete-campaigns
 DELETE /manager/chat/sessions/{}	manager	delete-sessions
 DELETE /manager/customer-questions	manager	delete-customer-questions
@@ -495,6 +496,10 @@ GET /manager/action-items/summary	manager	list-summary
 GET /manager/action-items/{}	manager	get-action-items
 GET /manager/action-items/{}/links	manager	get-links
 GET /manager/action-items/{}/messages	manager	get-messages
+GET /manager/agent-sessions	manager	list-agent-sessions
+GET /manager/agent-sessions/{}	manager	get-agent-sessions
+GET /manager/agent-sessions/{}/diff	manager	get-diff
+GET /manager/agent-sessions/{}/events	manager	get-events
 GET /manager/campaigns	manager	list-campaigns
 GET /manager/campaigns/default	manager	list-default
 GET /manager/campaigns/findings	manager	list-findings
@@ -963,6 +968,10 @@ POST /manager/action-items/{}/map-user	manager	create-map-user-by-id
 POST /manager/action-items/{}/nudge	manager	create-action-items-nudge-by-id
 POST /manager/action-items/{}/reopen	manager	create-reopen-by-id
 POST /manager/action-items/{}/snooze	manager	create-snooze-by-id
+POST /manager/agent-sessions	manager	create-agent-sessions
+POST /manager/agent-sessions/{}/commands	manager	create-commands-by-id
+POST /manager/agent-sessions/{}/publish-pr	manager	create-publish-pr-by-id
+POST /manager/agent-sessions/{}/streams	manager	create-streams-by-id
 POST /manager/campaigns	manager	create-campaigns
 POST /manager/campaigns/default/generate	manager	create-generate
 POST /manager/campaigns/{}/notifications/resend	manager	create-campaigns-notifications-resend-by-id

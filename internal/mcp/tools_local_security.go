@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -115,7 +113,7 @@ func confineWorkspaceDir(root, candidate string) (string, error) {
 	return absTarget, nil
 }
 
-func registerLocalSecurityAndSandboxReadTools(s *server.MCPServer, c *api.Client, d Defaults) {
+func registerLocalSecurityTools(s *server.MCPServer, c *api.Client, d Defaults) {
 	registerCheckPackageTool(s, c)
 
 	s.AddTool(
@@ -140,127 +138,6 @@ func registerLocalSecurityAndSandboxReadTools(s *server.MCPServer, c *api.Client
 				return toolError(err), nil
 			}
 			return redactToolResult(toolResult(string(b)), nil)
-		},
-	)
-
-	s.AddTool(
-		readOnlyTool("nullify_list_sandboxes",
-			mcp.WithDescription("List cloud agent sandboxes for the organization."),
-			mcp.WithString("user_id", mcp.Description("Filter by user ID")),
-			mcp.WithString("status", mcp.Description("Filter by sandbox status")),
-			mcp.WithString("mode", mcp.Description("Filter by sandbox mode"), mcp.Enum("coding", "security")),
-			mcp.WithString("repository_id", mcp.Description("Filter by repository ID")),
-			mcp.WithNumber("limit", mcp.Description("Max sandboxes to return")),
-			mcp.WithNumber("offset", mcp.Description("Pagination offset")),
-		),
-		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			args := req.GetArguments()
-			params := url.Values{}
-			if v := strings.TrimSpace(getStringArg(args, "user_id")); v != "" {
-				params.Set("userId", v)
-			}
-			if v := strings.TrimSpace(getStringArg(args, "status")); v != "" {
-				params.Set("status", v)
-			}
-			if v := strings.TrimSpace(getStringArg(args, "mode")); v != "" {
-				params.Set("mode", v)
-			}
-			if v := strings.TrimSpace(getStringArg(args, "repository_id")); v != "" {
-				params.Set("repositoryId", v)
-			}
-			if n := getIntArg(args, "limit", 0); n > 0 {
-				params.Set("limit", strconv.Itoa(n))
-			}
-			if n := getIntArg(args, "offset", 0); n > 0 {
-				params.Set("offset", strconv.Itoa(n))
-			}
-			data, err := doAPIGet(ctx, c, "/manager/sandboxes", params)
-			return redactToolResult(wrapRaw(data, err))
-		},
-	)
-
-	s.AddTool(
-		readOnlyTool("nullify_get_sandbox_diff",
-			mcp.WithDescription("Get the git diff produced inside a cloud agent sandbox."),
-			mcp.WithString("sandbox_id", mcp.Required(), mcp.Description("Cloud sandbox session ID")),
-		),
-		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			id := strings.TrimSpace(getStringArg(req.GetArguments(), "sandbox_id"))
-			if id == "" {
-				return toolError(errors.New("sandbox_id is required")), nil
-			}
-			data, err := doAPIGet(ctx, c, "/manager/sandboxes/"+url.PathEscape(id)+"/diff", nil)
-			return redactToolResult(wrapRaw(data, err))
-		},
-	)
-}
-
-func registerSandboxWriteTools(s *server.MCPServer, c *api.Client, d Defaults) {
-	s.AddTool(
-		writeTool("nullify_create_sandbox",
-			mcp.WithDescription("Launch a new cloud agent sandbox for coding or security work."),
-			mcp.WithString("prompt", mcp.Required(), mcp.Description("Task instructions for the sandbox agent")),
-			mcp.WithString("mode", mcp.Description("Sandbox mode (default coding)"), mcp.Enum("coding", "security")),
-			mcp.WithString("agent_backend", mcp.Description("Agent backend name (default nullify)"), mcp.Enum("nullify", "claude-code", "codex", "cursor-agent", "antigravity")),
-			mcp.WithString("model", mcp.Description("Model identifier")),
-			mcp.WithString("repository_id", mcp.Description("Internal repository ID")),
-			mcp.WithString("repo_name", mcp.Description("Repository owner/name (defaults to server repository)")),
-			mcp.WithString("branch", mcp.Description("Git branch name")),
-			mcp.WithString("runtime_kind", mcp.Description("Sandbox runtime kind")),
-			mcp.WithNumber("budget_limit_cents", mcp.Description("Optional AI spend limit in cents")),
-			mcp.WithNumber("ttl_seconds", mcp.Description("Optional sandbox lifetime in seconds")),
-		),
-		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			args := req.GetArguments()
-			prompt := strings.TrimSpace(getStringArg(args, "prompt"))
-			if prompt == "" {
-				return toolError(errors.New("prompt is required")), nil
-			}
-			if err := checkSecretInput("prompt", prompt); err != nil {
-				return toolError(err), nil
-			}
-			mode := strings.TrimSpace(getStringArg(args, "mode"))
-			if mode == "" {
-				mode = "coding"
-			}
-			agentBackend := strings.TrimSpace(getStringArg(args, "agent_backend"))
-			if agentBackend == "" {
-				agentBackend = "nullify"
-			}
-			repoName := strings.TrimSpace(getStringArg(args, "repo_name"))
-			if repoName == "" {
-				repoName = d.Repository
-			}
-
-			body := map[string]any{
-				"mode":         mode,
-				"prompt":       prompt,
-				"agentBackend": agentBackend,
-			}
-			if v := strings.TrimSpace(getStringArg(args, "model")); v != "" {
-				body["model"] = v
-			}
-			if v := strings.TrimSpace(getStringArg(args, "repository_id")); v != "" {
-				body["repositoryId"] = v
-			}
-			if repoName != "" {
-				body["repoName"] = repoName
-			}
-			if v := strings.TrimSpace(getStringArg(args, "branch")); v != "" {
-				body["branch"] = v
-			}
-			if v := strings.TrimSpace(getStringArg(args, "runtime_kind")); v != "" {
-				body["runtimeKind"] = v
-			}
-			if n := getIntArg(args, "budget_limit_cents", 0); n > 0 {
-				body["budgetLimitCents"] = n
-			}
-			if n := getIntArg(args, "ttl_seconds", 0); n > 0 {
-				body["ttlSeconds"] = n
-			}
-
-			data, err := doAPIPost(ctx, c, "/manager/sandboxes", nil, body)
-			return redactToolResult(wrapRaw(data, err))
 		},
 	)
 }

@@ -31,9 +31,34 @@ STREAM_CHUNKS = [
     ("c04", "2. **JWT verification** enforces `RS256` algorithm pinning "),
     ("c05", "and rejects unsigned tokens (`alg: none`).\n"),
     ("c06", "3. **Rate limiting** guards `/login` at 20 req/min per IP.\n\n"),
-    ("c07", "Cloud sandbox `sbx-code-01` patch is ready; "),
+    ("c07", "Cloud sandbox `ses-code-01` patch is ready; "),
     ("c08", "all unit checks green across `checkout-api`."),
 ]
+
+
+def agent_session(session_id, title, repo, backend, display, requests):
+    return {
+        "id": session_id,
+        "status": "running",
+        "mode": "coding",
+        "agentBackend": backend,
+        "hostKind": "sandbox",
+        "hostLabel": "Nullify sandbox",
+        "repoName": repo,
+        "needsMe": bool(requests),
+        "capabilities": ["pty"],
+        "viewerCan": ["view", "watch", "message", "input", "answer", "cancel"],
+        "owner": {"kind": "user", "id": "usr-dev-01", "name": "Dev"},
+        "origin": {"kind": "cli"},
+        "display": {"title": title, **display},
+        "openRequests": requests,
+        "budgetLimitCents": 1000,
+        "ttlSeconds": 3600,
+        "tokenSource": "nullify",
+        "tenantId": "ten-demo-01",
+        "createdAt": "2026-12-19T00:45:00Z",
+        "updatedAt": "2026-12-19T00:58:00Z",
+    }
 
 
 class FactoryFixture(Fixture):
@@ -50,41 +75,39 @@ class FactoryFixture(Fixture):
         self.chunk_sent_at = {}
         self.finish_stream = asyncio.Event()
         self.stream_paused = asyncio.Event()
-        self.sandboxes = {
-            "sbx-code-01": {
-                "sessionId": "sbx-code-01",
-                "mode": "coding",
-                "agentBackend": "claude-code",
-                "model": "claude-sonnet-4-5",
-                "status": "waiting_approval",
-                "repoName": "demo/checkout-api",
-                "branch": "nullify/fix-sqli-auth",
-                "runtimeKind": "microvm",
-                "budgetLimitCents": 1000,
-                "spentCents": 240,
-                "summary": "Patched SQL injection in auth middleware; awaiting git push approval.",
-                "pendingApproval": {
-                    "id": "apr-push-42",
-                    "summary": "git push origin nullify/fix-sqli-auth",
-                },
-                "createdAt": "2026-12-19T00:45:00Z",
-                "updatedAt": "2026-12-19T00:58:00Z",
-            },
-            "sbx-sec-02": {
-                "sessionId": "sbx-sec-02",
-                "mode": "security",
-                "agentBackend": "codex",
-                "model": "gpt-5",
-                "status": "running",
-                "repoName": "demo/payments-worker",
-                "branch": "main",
-                "runtimeKind": "kubejob",
-                "budgetLimitCents": 1500,
-                "spentCents": 115,
-                "summary": "Validating SSRF remediation across webhook handlers (4/6 checks)",
-                "createdAt": "2026-12-19T00:50:00Z",
-                "updatedAt": "2026-12-19T00:57:00Z",
-            },
+        self.sessions = {
+            "ses-code-01": agent_session(
+                "ses-code-01",
+                "Fix SQL injection in checkout-api",
+                "demo/checkout-api",
+                "claude-code",
+                {"status": "Waiting for you", "reason": "a request is open"},
+                [
+                    {
+                        "id": "apr-push-42",
+                        "title": "git push origin nullify/fix-sqli-auth",
+                        "detailedQuestion": "Push the branch?",
+                        "answerType": "single_choice",
+                        "toolCall": json.dumps(
+                            {"tool_name": "Bash", "input": {"command": "git push origin nullify/fix-sqli-auth"}}
+                        ),
+                        "answerSpec": {
+                            "options": [
+                                {"id": "once", "label": "Allow once", "kind": "allow_once"},
+                                {"id": "reject", "label": "Reject", "kind": "reject_once"},
+                            ]
+                        },
+                    }
+                ],
+            ),
+            "ses-sec-02": agent_session(
+                "ses-sec-02",
+                "Check SSRF fixes in payments-worker",
+                "demo/payments-worker",
+                "codex",
+                {"status": "Running"},
+                [],
+            ),
         }
 
     async def handle(self, req):
@@ -198,27 +221,20 @@ class FactoryFixture(Fixture):
                 }
             )
 
-        if path.endswith("/manager/sandboxes") and req.method == "GET":
-            return web.json_response(
-                {
-                    "sandboxes": list(self.sandboxes.values()),
-                    "total": len(self.sandboxes),
-                }
-            )
+        if path.endswith("/manager/agent-sessions") and req.method == "GET":
+            return web.json_response({"sessions": list(self.sessions.values())})
 
-        if "/manager/sandboxes/" in path:
-            tail = path.split("/manager/sandboxes/", 1)[1]
-            parts = [p for p in tail.split("/") if p]
-            if len(parts) == 1 and req.method == "GET":
-                sb = self.sandboxes.get(parts[0])
-                if not sb:
-                    raise web.HTTPNotFound()
-                return web.json_response(sb)
-            if len(parts) == 2 and parts[1] == "diff" and req.method == "GET":
-                self.diff_reads.append(parts[0])
+        if "/manager/agent-sessions/" in path and req.method == "GET":
+            session_id, _, rest = path.split("/manager/agent-sessions/", 1)[1].partition("/")
+            if session_id not in self.sessions:
+                raise web.HTTPNotFound()
+            if rest == "events":
+                return web.json_response({"events": []})
+            if rest == "diff":
+                self.diff_reads.append(session_id)
                 return web.json_response(
                     {
-                        "diff": (
+                        "patch": (
                             "diff --git a/internal/auth/query.go b/internal/auth/query.go\n"
                             "--- a/internal/auth/query.go\n"
                             "+++ b/internal/auth/query.go\n"
@@ -229,21 +245,17 @@ class FactoryFixture(Fixture):
                             " \treturn scanUser(row)\n"
                             "}\n"
                         ),
-                        "baseBranch": "main",
-                        "headBranch": "nullify/fix-sqli-auth",
                     }
                 )
-            if len(parts) == 3 and parts[1] == "approvals" and req.method == "POST":
-                sb_id, apr_id = parts[0], parts[2]
-                body = await req.json()
-                self.approvals.append((sb_id, apr_id, body))
-                sb = self.sandboxes.get(sb_id)
-                if sb and body.get("decision") == "approved":
-                    sb["status"] = "running"
-                    sb.pop("pendingApproval", None)
-                    sb["summary"] = "Approved · pushing branch and running CI checks"
-                    sb["updatedAt"] = "2026-12-19T00:59:30Z"
-                return web.json_response({"ok": True})
+            return web.json_response(self.sessions[session_id])
+
+        if path.endswith("/answer") and "/manager/action-items/" in path:
+            request_id = path.split("/manager/action-items/", 1)[1].split("/")[0]
+            self.approvals.append((request_id, (await req.json())["answer"]))
+            session = self.sessions["ses-code-01"]
+            session.update(needsMe=False, openRequests=[])
+            session["display"] = {"title": session["display"]["title"], "status": "Pushing the branch"}
+            return web.json_response({"actionItem": {}})
 
         if path.endswith("/admin/code-ownership") and req.method == "GET":
             return web.json_response(
@@ -477,9 +489,9 @@ async def exercise(browser, binary: Path, output: Path):
             resize_samples.append(resize_wide_ms)
             await t.key("F5")
             await t.expect("Fleet (2) !1 ●1")
-            await t.expect("demo/checkout-api")
+            await t.expect("Fix SQL injection in checkout-api")
             await t.expect("APPROVE: git push")
-            await t.expect("demo/payments-worker")
+            await t.expect("Check SSRF fixes in payments-worker")
             await t.expect("F5 hide · click open")
             await capture(t, "04-fleet-rail-wide")
             await t.key("F5")
@@ -494,35 +506,32 @@ async def exercise(browser, binary: Path, output: Path):
             # Filter to Sandbox tab ('4')
             await t.key("4")
             await t.expect("[4:Sandbox]")
-            await t.expect("demo/checkout-api")
-            await t.expect("demo/payments-worker")
+            await t.expect("Fix SQL injection in checkout-api")
+            await t.expect("Check SSRF fixes in payments-worker")
 
             # Inspect diff ('v') for waiting_approval sandbox
             await t.key("v")
-            await t.expect("Diff · demo/checkout-api")
+            await t.expect("Diff · Fix SQL injection")
             await t.expect("SELECT id, role FROM users")
-            assert fixture.diff_reads == ["sbx-code-01"], fixture.diff_reads
+            assert fixture.diff_reads == ["ses-code-01"], fixture.diff_reads
 
             # Close diff pager -> verify back-stack returns directly to /agents, then confirm approve ('a' -> 'y')
             await t.key("Escape")
-            await t.expect("Diff · demo/checkout-api", absent=True)
+            await t.expect("Diff · Fix SQL injection", absent=True)
             await t.expect("Agent Fleet · 2 total · 1 needs approval · 1 running")
             await t.key("4")
             await t.expect("[4:Sandbox]")
             await t.key("a")
+            await t.expect("Tool:     Bash")
             await t.expect("Press y confirm")
             await asyncio.sleep(0.45)
             await t.key("y")
-            await t.expect("Approved demo/checkout-api")
+            await t.expect("Approved Fix SQL injection")
             await t.expect("Agent Fleet · 2 total · 2 running")
-            await t.expect("Approved · pushing branch")
+            await t.expect("Pushing the branch")
             assert len(fixture.approvals) == 1, fixture.approvals
-            sb_id, apr_id, apr_body = fixture.approvals[0]
-            assert (sb_id, apr_id, apr_body.get("decision")) == (
-                "sbx-code-01",
-                "apr-push-42",
-                "approved",
-            ), fixture.approvals
+            request_id, answer = fixture.approvals[0]
+            assert (request_id, answer.get("optionId")) == ("apr-push-42", "once"), fixture.approvals
             await capture(t, "05-fleet-overlay-approve")
 
             await t.key("Escape")
@@ -549,7 +558,7 @@ async def exercise(browser, binary: Path, output: Path):
                 ("c04", "RS256"),
                 ("c05", "unsigned"),
                 ("c06", "20 req/min"),
-                ("c07", "sbx-code-01"),
+                ("c07", "ses-code-01"),
                 ("c08", "checkout-api"),
             ]
             ttft_ms = None

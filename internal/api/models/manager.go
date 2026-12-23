@@ -41,6 +41,7 @@ type ActionitemanswerOption struct {
 	Effect *ActionitemanswerEffect `json:"effect,omitempty"`
 	Exclusive *bool `json:"exclusive,omitempty"`
 	ID string `json:"id"`
+	Kind *string `json:"kind,omitempty"`
 	Label string `json:"label"`
 	Recommended *bool `json:"recommended,omitempty"`
 	RequiresReason *bool `json:"requiresReason,omitempty"`
@@ -110,6 +111,7 @@ type EndpointsActionItem struct {
 	MessageChannelID *string `json:"messageChannelId,omitempty"`
 	MessageProvider *ModelsProviderID `json:"messageProvider,omitempty"`
 	MessageThreadRootID *string `json:"messageThreadRootId,omitempty"`
+	OwnerUserID *string `json:"ownerUserId,omitempty"`
 	PullRequests []EndpointsActionItemPullRequest `json:"pullRequests,omitzero"`
 	RegistryAccess *bool `json:"registryAccess,omitempty"`
 	RegistryTestPackage *string `json:"registryTestPackage,omitempty"`
@@ -119,6 +121,7 @@ type EndpointsActionItem struct {
 	ResolvedByUserID *string `json:"resolvedByUserId,omitempty"`
 	Response *string `json:"response,omitempty"`
 	Revision *string `json:"revision,omitempty"`
+	SessionID *string `json:"sessionId,omitempty"`
 	Severity *string `json:"severity,omitempty"`
 	SnoozedUntil *string `json:"snoozedUntil,omitempty"`
 	State string `json:"state"`
@@ -127,7 +130,9 @@ type EndpointsActionItem struct {
 	TeamPinned *bool `json:"teamPinned,omitempty"`
 	TenantID string `json:"tenantId"`
 	Title string `json:"title"`
+	ToolCall *string `json:"toolCall,omitempty"`
 	UpdatedAt string `json:"updatedAt"`
+	ViewerCan []string `json:"viewerCan,omitzero"`
 	WaitingSince string `json:"waitingSince"`
 }
 
@@ -191,6 +196,136 @@ type EndpointsActionItemPullRequest struct {
 	Status *string `json:"status,omitempty"`
 	Title *string `json:"title,omitempty"`
 	URL string `json:"url"`
+}
+
+type EndpointsAgentDeleteOutput struct {
+	Success bool `json:"success"`
+}
+
+type EndpointsAgentSession struct {
+	AgentBackend string `json:"agentBackend"`
+	BaseBranch *string `json:"baseBranch,omitempty"`
+	Branch *string `json:"branch,omitempty"`
+	BudgetLimitCents int64 `json:"budgetLimitCents"`
+	Capabilities []string `json:"capabilities"`
+	CompletedAt *string `json:"completedAt,omitempty"`
+	Controller *EndpointsAgentSessionController `json:"controller,omitempty"`
+	CreatedAt string `json:"createdAt"`
+	DiffFilesChanged *int32 `json:"diffFilesChanged,omitempty"`
+	DiffSummary *string `json:"diffSummary,omitempty"`
+	Display EndpointsAgentSessionDisplay `json:"display"`
+	ExpiresAt *string `json:"expiresAt,omitempty"`
+	HostID *string `json:"hostId,omitempty"`
+	HostKind string `json:"hostKind"`
+	HostLabel *string `json:"hostLabel,omitempty"`
+	ID string `json:"id"`
+	Mode string `json:"mode"`
+	Model *string `json:"model,omitempty"`
+	NeedsMe bool `json:"needsMe"`
+	Origin EndpointsAgentSessionOrigin `json:"origin"`
+	Owner EndpointsAgentSessionOwner `json:"owner"`
+	PrBranch *string `json:"prBranch,omitempty"`
+	PrNumber *int32 `json:"prNumber,omitempty"`
+	PrURL *string `json:"prUrl,omitempty"`
+	Prompt *string `json:"prompt,omitempty"`
+	RepoName *string `json:"repoName,omitempty"`
+	RepositoryID *string `json:"repositoryId,omitempty"`
+	StartedAt *string `json:"startedAt,omitempty"`
+	Status string `json:"status"`
+	StatusReason *string `json:"statusReason,omitempty"`
+	TenantID string `json:"tenantId"`
+	Title *string `json:"title,omitempty"`
+	TokenSource string `json:"tokenSource"`
+	TtlSeconds int32 `json:"ttlSeconds"`
+	UpdatedAt string `json:"updatedAt"`
+	ViewerCan []string `json:"viewerCan"`
+}
+
+type EndpointsAgentSessionController struct {
+	Since string `json:"since"`
+	UserID string `json:"userId"`
+}
+
+type EndpointsAgentSessionDetail struct {
+	AgentBackend string `json:"agentBackend"`
+	BaseBranch *string `json:"baseBranch,omitempty"`
+	Branch *string `json:"branch,omitempty"`
+	BudgetLimitCents int64 `json:"budgetLimitCents"`
+	Capabilities []string `json:"capabilities"`
+	CompletedAt *string `json:"completedAt,omitempty"`
+	Controller *EndpointsAgentSessionController `json:"controller,omitempty"`
+	CreatedAt string `json:"createdAt"`
+	DiffFilesChanged *int32 `json:"diffFilesChanged,omitempty"`
+	DiffSummary *string `json:"diffSummary,omitempty"`
+	Display EndpointsAgentSessionDisplay `json:"display"`
+	ExpiresAt *string `json:"expiresAt,omitempty"`
+	HostID *string `json:"hostId,omitempty"`
+	HostKind string `json:"hostKind"`
+	HostLabel *string `json:"hostLabel,omitempty"`
+	ID string `json:"id"`
+	Mode string `json:"mode"`
+	Model *string `json:"model,omitempty"`
+	NeedsMe bool `json:"needsMe"`
+	OpenRequests []EndpointsActionItem `json:"openRequests"`
+	Origin EndpointsAgentSessionOrigin `json:"origin"`
+	Owner EndpointsAgentSessionOwner `json:"owner"`
+	PrBranch *string `json:"prBranch,omitempty"`
+	PrNumber *int32 `json:"prNumber,omitempty"`
+	PrURL *string `json:"prUrl,omitempty"`
+	Prompt *string `json:"prompt,omitempty"`
+	RepoName *string `json:"repoName,omitempty"`
+	RepositoryID *string `json:"repositoryId,omitempty"`
+	Spend *EndpointsAgentSessionSpend `json:"spend,omitempty"`
+	StartedAt *string `json:"startedAt,omitempty"`
+	Status string `json:"status"`
+	StatusReason *string `json:"statusReason,omitempty"`
+	TenantID string `json:"tenantId"`
+	Title *string `json:"title,omitempty"`
+	TokenSource string `json:"tokenSource"`
+	TtlSeconds int32 `json:"ttlSeconds"`
+	UpdatedAt string `json:"updatedAt"`
+	ViewerCan []string `json:"viewerCan"`
+}
+
+type EndpointsAgentSessionDisplay struct {
+	Reason *string `json:"reason,omitempty"`
+	Status string `json:"status"`
+	Title string `json:"title"`
+}
+
+type EndpointsAgentSessionEvent struct {
+	Actor *EndpointsAgentSessionEventActor `json:"actor,omitempty"`
+	CreatedAt string `json:"createdAt"`
+	Data json.RawMessage `json:"data"`
+	ID string `json:"id"`
+	Source *EndpointsAgentSessionEventSource `json:"source,omitempty"`
+	Type string `json:"type"`
+}
+
+type EndpointsAgentSessionEventActor struct {
+	Name string `json:"name"`
+	UserID string `json:"userId"`
+}
+
+type EndpointsAgentSessionEventSource struct {
+	Epoch string `json:"epoch"`
+	Seq int64 `json:"seq"`
+}
+
+type EndpointsAgentSessionOrigin struct {
+	ID *string `json:"id,omitempty"`
+	Kind string `json:"kind"`
+}
+
+type EndpointsAgentSessionOwner struct {
+	ID string `json:"id"`
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
+type EndpointsAgentSessionSpend struct {
+	Settled bool `json:"settled"`
+	UsdMicros int64 `json:"usdMicros"`
 }
 
 type EndpointsAnswerActionItemInput struct {
@@ -293,6 +428,25 @@ type EndpointsClassifyIdentityOutput struct {
 type EndpointsControlSandboxInput struct {
 	Action string `json:"action"`
 	Reason *string `json:"reason,omitempty"`
+}
+
+type EndpointsCreateAgentSessionInput struct {
+	AgentBackend string `json:"agentBackend"`
+	Branch *string `json:"branch,omitempty"`
+	BudgetLimitCents *int64 `json:"budgetLimitCents,omitempty"`
+	ControlID string `json:"controlId"`
+	Cwd *string `json:"cwd,omitempty"`
+	HostID *string `json:"hostId,omitempty"`
+	HostKind string `json:"hostKind"`
+	Mode string `json:"mode"`
+	Model *string `json:"model,omitempty"`
+	Origin *EndpointsAgentSessionOrigin `json:"origin,omitempty"`
+	Prompt string `json:"prompt"`
+	RepoName *string `json:"repoName,omitempty"`
+	RepositoryID *string `json:"repositoryId,omitempty"`
+	Title *string `json:"title,omitempty"`
+	TokenSource *string `json:"tokenSource,omitempty"`
+	TtlSeconds *int32 `json:"ttlSeconds,omitempty"`
 }
 
 type EndpointsCreateSandboxInput struct {
@@ -769,6 +923,16 @@ type EndpointsIdentityClassification struct {
 	Username *string `json:"username,omitempty"`
 }
 
+type EndpointsListAgentSessionEventsOutput struct {
+	Events []EndpointsAgentSessionEvent `json:"events"`
+	NextCursor *string `json:"nextCursor,omitempty"`
+}
+
+type EndpointsListAgentSessionsOutput struct {
+	NextCursor *string `json:"nextCursor,omitempty"`
+	Sessions []EndpointsAgentSession `json:"sessions"`
+}
+
 type EndpointsListChatSessionsOutput struct {
 	NextToken *string `json:"nextToken,omitempty"`
 	Sessions []SessionsChatSession `json:"sessions,omitzero"`
@@ -835,6 +999,16 @@ type EndpointsNudgeFixPRInput struct {
 type EndpointsNudgeFixPROutput struct {
 	Results []EndpointsFixPRNudgeResult `json:"results,omitzero"`
 	Version string `json:"version"`
+}
+
+type EndpointsOpenAgentSessionStreamInput struct {
+	Interactive *bool `json:"interactive,omitempty"`
+	Kind string `json:"kind"`
+	Target *string `json:"target,omitempty"`
+}
+
+type EndpointsOpenAgentSessionStreamOutput struct {
+	StreamID string `json:"streamId"`
 }
 
 type EndpointsPatchActionItemInput struct {
@@ -1271,6 +1445,18 @@ type EndpointsSandboxSession struct {
 	UserID string `json:"userId"`
 }
 
+type EndpointsSendAgentSessionCommandInput struct {
+	ControlID string `json:"controlId"`
+	Kind string `json:"kind"`
+	Reason *string `json:"reason,omitempty"`
+	Text *string `json:"text,omitempty"`
+}
+
+type EndpointsSendAgentSessionCommandOutput struct {
+	Accepted bool `json:"accepted"`
+	ControlID string `json:"controlId"`
+}
+
 type EndpointsSendSandboxMessageInput struct {
 	Content string `json:"content"`
 	Steer *bool `json:"steer,omitempty"`
@@ -1435,6 +1621,7 @@ const (
 	ModelsActionItemKindContextClarification ModelsActionItemKind = "CONTEXT_CLARIFICATION"
 	ModelsActionItemKindStrategyProposal ModelsActionItemKind = "STRATEGY_PROPOSAL"
 	ModelsActionItemKindCampaignProposal ModelsActionItemKind = "CAMPAIGN_PROPOSAL"
+	ModelsActionItemKindAgentRequest ModelsActionItemKind = "AGENT_REQUEST"
 )
 
 type ModelsActionItemLinkType string

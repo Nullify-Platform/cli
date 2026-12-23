@@ -24,6 +24,7 @@ env:
   SPEC_REPO: nullify-platform/nullify
   SPEC_PATH: public-docs/.gitbook/assets/api/nullify-openapi-bundle.yaml
   PKGFIREWALL_SPEC_PATH: pkgfirewall/api/openapi-public.yml
+  AGENT_SESSIONS_SPEC_PATH: manager/api/openapi-public.yml
   BRANCH: automation/spec-sync
 jobs:
   open-sync-pr:
@@ -60,7 +61,7 @@ jobs:
           GH_TOKEN: ${{ steps.read-token.outputs.token }}
           OWN_TOKEN: ${{ github.token }}
         run: |
-          latest=$(for path in "$SPEC_PATH" "$PKGFIREWALL_SPEC_PATH"; do
+          latest=$(for path in "$SPEC_PATH" "$PKGFIREWALL_SPEC_PATH" "$AGENT_SESSIONS_SPEC_PATH"; do
             gh api "repos/$SPEC_REPO/commits?path=$path&sha=main&per_page=1" --jq '.[0] | "\(.commit.committer.date) \(.sha)"'
           done | sort | tail -n 1 | cut -d' ' -f2)
           pinned=$(sed -n 's/^SPEC_REF ?= //p' Makefile)
@@ -111,7 +112,7 @@ jobs:
           SURFACE_OK: ${{ steps.regen.outputs.surface_ok }}
         run: |
           {
-            echo "The published OpenAPI specs (bundle and package firewall) moved from \`$PINNED\` to \`$LATEST\`."
+            echo "The published OpenAPI specs (bundle, package firewall and agent sessions) moved from \`$PINNED\` to \`$LATEST\`."
             echo
             if [ "$SURFACE_OK" = "true" ]; then
               echo "No command or MCP tool disappeared. New commands and any spec changes are in the diff."

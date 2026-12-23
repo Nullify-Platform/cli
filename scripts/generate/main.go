@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -950,10 +951,12 @@ func mergeExtraSpec(spec *OpenAPISpec, extra OpenAPISpec) (skipped []string, err
 	for _, name := range names {
 		schema := extra.Components.Schemas[name]
 		existing, ok := spec.Components.Schemas[name]
-		if ok && !reflect.DeepEqual(existing, schema) {
+		switch {
+		case !ok || extends(schema, existing):
+			spec.Components.Schemas[name] = schema
+		case !extends(existing, schema):
 			return nil, fmt.Errorf("%w: schema %s has another definition in the bundle", ErrSpecConflict, name)
 		}
-		spec.Components.Schemas[name] = schema
 	}
 
 	paths := make([]string, 0, len(extra.Paths))
@@ -969,4 +972,25 @@ func mergeExtraSpec(spec *OpenAPISpec, extra OpenAPISpec) (skipped []string, err
 		spec.Paths[path] = extra.Paths[path]
 	}
 	return skipped, nil
+}
+
+// extends reports whether wide is narrow, or narrow with more optional
+// properties or more enum values.
+func extends(wide, narrow Schema) bool {
+	for name, property := range narrow.Properties {
+		if !reflect.DeepEqual(wide.Properties[name], property) {
+			return false
+		}
+	}
+	for _, value := range narrow.Enum {
+		if !slices.Contains(wide.Enum, value) {
+			return false
+		}
+	}
+	if (len(narrow.Enum) == 0) != (len(wide.Enum) == 0) {
+		return false
+	}
+
+	wide.Properties, wide.Enum = narrow.Properties, narrow.Enum
+	return reflect.DeepEqual(wide, narrow)
 }

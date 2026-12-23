@@ -195,13 +195,6 @@ func TestAssetGraphVaultRecipeAndSandboxTools(t *testing.T) {
 			return 200, `{"recipes":[{"buildCommand":"go build ./...","testCommand":"go test ./..."}]}`
 		case "/pkgfirewall/exception-requests/explain":
 			return 200, `{"decision":"allow","ecosystem":"npm","name":"lodash"}`
-		case "/manager/sandboxes":
-			if req.method == http.MethodPost {
-				return 200, `{"sessionId":"sbx-99","status":"starting"}`
-			}
-			return 200, `{"sandboxes":[{"sessionId":"sbx-1","status":"running"}]}`
-		case "/manager/sandboxes/sbx-1/diff":
-			return 200, `{"diff":"--- a/main.go\n+++ b/main.go"}`
 		}
 		return 404, `{}`
 	}}
@@ -234,18 +227,6 @@ func TestAssetGraphVaultRecipeAndSandboxTools(t *testing.T) {
 	res = callFindingTool(t, s, "nullify_check_package", map[string]any{"ecosystem": "npm", "name": "lodash", "version": "4.17.21"})
 	require.False(t, res.IsError, res.Content)
 	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "lodash")
-
-	res = callFindingTool(t, s, "nullify_list_sandboxes", map[string]any{"mode": "coding"})
-	require.False(t, res.IsError, res.Content)
-	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "sbx-1")
-
-	res = callFindingTool(t, s, "nullify_create_sandbox", map[string]any{"prompt": "fix failing tests", "mode": "coding"})
-	require.False(t, res.IsError, res.Content)
-	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "sbx-99")
-
-	res = callFindingTool(t, s, "nullify_get_sandbox_diff", map[string]any{"sandbox_id": "sbx-1"})
-	require.False(t, res.IsError, res.Content)
-	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "main.go")
 }
 
 func TestScanDiffSecurityTool(t *testing.T) {
@@ -436,17 +417,13 @@ func TestMCPContractAndSecurityFixes(t *testing.T) {
 		require.NotContains(t, res.Content[0].(mcp.TextContent).Text, "ghp_1234567890abcdefghijklmnopqrstuvwxyz")
 	})
 
-	t.Run("check package without version uses explain route and sandbox defaults to nullify", func(t *testing.T) {
+	t.Run("check package without version uses explain route", func(t *testing.T) {
 		var pkgPath string
-		var sandboxBody string
 		ft := &fakeTransport{respond: func(req capturedReq) (int, string) {
 			switch req.path {
 			case "/pkgfirewall/exception-requests/explain":
 				pkgPath = req.path
 				return 200, `{"action":"allow","ecosystem":"go","name":"github.com/pkg/errors"}`
-			case "/manager/sandboxes":
-				sandboxBody = string(req.body)
-				return 200, `{"sessionId":"sbx-2","status":"starting"}`
 			}
 			return 404, `{}`
 		}}
@@ -458,10 +435,6 @@ func TestMCPContractAndSecurityFixes(t *testing.T) {
 
 		badEco := callFindingTool(t, s, "nullify_check_package", map[string]any{"ecosystem": "maven", "name": "com.example:foo"})
 		require.True(t, badEco.IsError)
-
-		res = callFindingTool(t, s, "nullify_create_sandbox", map[string]any{"prompt": "run tests"})
-		require.False(t, res.IsError, res.Content)
-		require.Contains(t, sandboxBody, `"agentBackend":"nullify"`)
 	})
 
 	t.Run("execution recipe falls back to per-project resolution", func(t *testing.T) {

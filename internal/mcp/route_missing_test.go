@@ -28,7 +28,7 @@ func TestToolsReportMissingRouteAsUnavailable(t *testing.T) {
 		path string
 		body string
 	}{
-		{"nullify_list_sandboxes", "/manager/sandboxes", "404 page not found\n"},
+		{"nullify_list_telemetry_sources", "/admin/observability/sources", "404 page not found\n"},
 		{"nullify_list_telemetry_sources", "/admin/observability/sources", `{"message":"Not Found"}`},
 	}
 	for _, tt := range tests {

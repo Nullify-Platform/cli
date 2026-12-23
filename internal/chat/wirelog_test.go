@@ -24,7 +24,7 @@ func TestDebugLogShowsTheWireWithoutSecrets(t *testing.T) {
 			name:  "debug",
 			level: "debug",
 			wantLines: []string{
-				"chat wire: dial", "/broadcast?tenantId=GitHub-42",
+				"broadcast: dial", "/broadcast?tenantId=GitHub-42",
 				"chat wire: subscribe", `"chatId": "01JCHAT"`,
 				"chat wire: send", `"action": "sendMessage"`, `"requestId": "r1"`, `"messageBytes": 20`, `"localRepository": "github.com/acme/api"`,
 				"chat wire: frame", `"type": "subscription.cursor"`, `"type": "chat.error"`, `"topic": "chat#01JCHAT"`, `"status": "Errored"`,
