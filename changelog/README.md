@@ -10,4 +10,4 @@ Name the file after the change, for example `changelog/selfhosted-setup-retry.md
 - `nullify example` keeps its output when the connection ends. Before, it printed nothing.
 ```
 
-Say what the command does now and, for a fix, what it did before. A breaking entry also says what to change. Do not edit the file of another pull request.
+Say what the command does now and, for a fix, what it did before. A breaking entry also says what to change. Do not edit the file of another pull request. An entry describes the version that it came with: when a later change makes it wrong, the entry stays, and the new file says what is different now.
