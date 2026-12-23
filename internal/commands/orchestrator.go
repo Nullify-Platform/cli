@@ -447,9 +447,10 @@ func RegisterOrchestratorCommands(parent *cobra.Command, getClient ClientFactory
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("include-default-branch"); v != "" {
-					b := v == "true"
-					in.IncludeDefaultBranch = &b
+				if v, err := optionalBoolFlag(cmd, "include-default-branch"); err != nil {
+					return err
+				} else if v != nil {
+					in.IncludeDefaultBranch = v
 				}
 				if v, _ := cmd.Flags().GetString("max-repositories"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -549,9 +550,10 @@ func RegisterOrchestratorCommands(parent *cobra.Command, getClient ClientFactory
 					return err
 				}
 				in := api.ListOrchestratorCodereviewsInput{}
-				if v, _ := cmd.Flags().GetString("blocked"); v != "" {
-					b := v == "true"
-					in.Blocked = &b
+				if v, err := optionalBoolFlag(cmd, "blocked"); err != nil {
+					return err
+				} else if v != nil {
+					in.Blocked = v
 				}
 				if v, _ := cmd.Flags().GetString("branch"); v != "" {
 					x := string(v)
@@ -569,13 +571,15 @@ func RegisterOrchestratorCommands(parent *cobra.Command, getClient ClientFactory
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("include-skipped"); v != "" {
-					b := v == "true"
-					in.IncludeSkipped = &b
+				if v, err := optionalBoolFlag(cmd, "include-skipped"); err != nil {
+					return err
+				} else if v != nil {
+					in.IncludeSkipped = v
 				}
-				if v, _ := cmd.Flags().GetString("include-unverified"); v != "" {
-					b := v == "true"
-					in.IncludeUnverified = &b
+				if v, err := optionalBoolFlag(cmd, "include-unverified"); err != nil {
+					return err
+				} else if v != nil {
+					in.IncludeUnverified = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {

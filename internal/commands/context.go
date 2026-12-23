@@ -340,9 +340,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 				}
 				in := api.ListContextApplicationsApplicationIdExecutionRecipeInput{}
 				in.ApplicationID = args[0]
-				if v, _ := cmd.Flags().GetString("allow-edits"); v != "" {
-					b := v == "true"
-					in.AllowEdits = &b
+				if v, err := optionalBoolFlag(cmd, "allow-edits"); err != nil {
+					return err
+				} else if v != nil {
+					in.AllowEdits = v
 				}
 				if v, _ := cmd.Flags().GetString("capabilities"); v != "" {
 					x := string(v)
@@ -352,9 +353,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.CommitSha = &x
 				}
-				if v, _ := cmd.Flags().GetString("docker"); v != "" {
-					b := v == "true"
-					in.Docker = &b
+				if v, err := optionalBoolFlag(cmd, "docker"); err != nil {
+					return err
+				} else if v != nil {
+					in.Docker = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -666,9 +668,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("include-deleted"); v != "" {
-					b := v == "true"
-					in.IncludeDeleted = &b
+				if v, err := optionalBoolFlag(cmd, "include-deleted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IncludeDeleted = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -767,9 +770,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("include-deleted"); v != "" {
-					b := v == "true"
-					in.IncludeDeleted = &b
+				if v, err := optionalBoolFlag(cmd, "include-deleted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IncludeDeleted = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -927,9 +931,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("has-critical-finding"); v != "" {
-					b := v == "true"
-					in.HasCriticalFinding = &b
+				if v, err := optionalBoolFlag(cmd, "has-critical-finding"); err != nil {
+					return err
+				} else if v != nil {
+					in.HasCriticalFinding = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -1074,9 +1079,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					return err
 				}
 				in := api.ListContextAssetGraphNodesInput{}
-				if v, _ := cmd.Flags().GetString("child-counts"); v != "" {
-					b := v == "true"
-					in.ChildCounts = &b
+				if v, err := optionalBoolFlag(cmd, "child-counts"); err != nil {
+					return err
+				} else if v != nil {
+					in.ChildCounts = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -1290,9 +1296,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("exact"); v != "" {
-					b := v == "true"
-					in.Exact = &b
+				if v, err := optionalBoolFlag(cmd, "exact"); err != nil {
+					return err
+				} else if v != nil {
+					in.Exact = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -1468,9 +1475,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("category"); v != "" {
 					x := string(v)
@@ -1484,9 +1492,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -1504,9 +1513,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("q"); v != "" {
 					x := string(v)
@@ -1568,9 +1578,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -1580,9 +1591,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -1600,9 +1612,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -1691,9 +1704,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -1703,9 +1717,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -1723,9 +1738,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -1814,9 +1830,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -1826,9 +1843,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -1850,9 +1868,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -1942,9 +1961,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -1954,9 +1974,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -1974,9 +1995,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -2065,9 +2087,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -2077,9 +2100,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -2097,9 +2121,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -2188,9 +2213,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -2200,9 +2226,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("kubernetes-version"); v != "" {
 					x := string(v)
@@ -2224,9 +2251,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -2278,9 +2306,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -2294,9 +2323,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := models.EndpointsClusterFactGroupBy(v)
 					in.GroupBy = &x
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("kubernetes-version"); v != "" {
 					x := string(v)
@@ -2306,9 +2336,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -2397,9 +2428,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("architecture"); v != "" {
 					x := models.ModelsWorkloadArchitecture(v)
@@ -2421,9 +2453,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -2449,9 +2482,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -2507,9 +2541,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("architecture"); v != "" {
 					x := models.ModelsWorkloadArchitecture(v)
@@ -2535,9 +2570,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := models.EndpointsComputeFactGroupBy(v)
 					in.GroupBy = &x
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("os-family"); v != "" {
 					x := models.ModelsWorkloadOSFamily(v)
@@ -2551,9 +2587,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -2646,9 +2683,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -2658,9 +2696,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -2678,9 +2717,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -2769,9 +2809,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("architecture"); v != "" {
 					x := models.ModelsWorkloadArchitecture(v)
@@ -2785,9 +2826,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -2809,9 +2851,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -2864,9 +2907,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("architecture"); v != "" {
 					x := models.ModelsWorkloadArchitecture(v)
@@ -2884,9 +2928,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := models.EndpointsContainerFactGroupBy(v)
 					in.GroupBy = &x
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("os-family"); v != "" {
 					x := models.ModelsWorkloadOSFamily(v)
@@ -2896,9 +2941,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -2988,9 +3034,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -3000,9 +3047,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -3020,9 +3068,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -3111,9 +3160,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -3123,9 +3173,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -3143,9 +3194,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -3230,9 +3282,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					return err
 				}
 				in := api.ListContextAssetInventoryEndpointsInput{}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("aws-service"); v != "" {
 					x := string(v)
@@ -3352,9 +3405,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -3364,9 +3418,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -3384,9 +3439,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -3475,9 +3531,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -3487,9 +3544,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -3507,9 +3565,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -3598,9 +3657,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -3610,9 +3670,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -3630,9 +3691,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -3721,9 +3783,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -3733,9 +3796,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -3753,9 +3817,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -3844,9 +3909,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -3856,9 +3922,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -3876,9 +3943,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -3967,9 +4035,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -3979,9 +4048,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -4003,9 +4073,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -4100,9 +4171,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -4112,9 +4184,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -4132,9 +4205,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -4298,9 +4372,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -4310,9 +4385,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -4330,9 +4406,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -4421,9 +4498,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -4433,9 +4511,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -4453,9 +4532,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -4544,9 +4624,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("architecture"); v != "" {
 					x := models.ModelsWorkloadArchitecture(v)
@@ -4560,9 +4641,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -4580,9 +4662,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -4644,9 +4727,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("architecture"); v != "" {
 					x := models.ModelsWorkloadArchitecture(v)
@@ -4664,17 +4748,19 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := models.EndpointsServerlessFactGroupBy(v)
 					in.GroupBy = &x
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("provider"); v != "" {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -4821,9 +4907,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.AccountID = &x
 				}
-				if v, _ := cmd.Flags().GetString("active"); v != "" {
-					b := v == "true"
-					in.Active = &b
+				if v, err := optionalBoolFlag(cmd, "active"); err != nil {
+					return err
+				} else if v != nil {
+					in.Active = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -4833,9 +4920,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("internet-reachable"); v != "" {
-					b := v == "true"
-					in.InternetReachable = &b
+				if v, err := optionalBoolFlag(cmd, "internet-reachable"); err != nil {
+					return err
+				} else if v != nil {
+					in.InternetReachable = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -4853,9 +4941,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("public-facing"); v != "" {
-					b := v == "true"
-					in.PublicFacing = &b
+				if v, err := optionalBoolFlag(cmd, "public-facing"); err != nil {
+					return err
+				} else if v != nil {
+					in.PublicFacing = v
 				}
 				if v, _ := cmd.Flags().GetString("region"); v != "" {
 					x := string(v)
@@ -5275,9 +5364,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("include-deleted"); v != "" {
-					b := v == "true"
-					in.IncludeDeleted = &b
+				if v, err := optionalBoolFlag(cmd, "include-deleted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IncludeDeleted = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -6343,9 +6433,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Provider = &x
 				}
-				if v, _ := cmd.Flags().GetString("rebuild-infra-graph"); v != "" {
-					b := v == "true"
-					in.RebuildInfraGraph = &b
+				if v, err := optionalBoolFlag(cmd, "rebuild-infra-graph"); err != nil {
+					return err
+				} else if v != nil {
+					in.RebuildInfraGraph = v
 				}
 				out, err := client.CreateContextCloudScanStart(cmd.Context(), in)
 				if err != nil {
@@ -6429,9 +6520,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("global"); v != "" {
-					b := v == "true"
-					in.Global = &b
+				if v, err := optionalBoolFlag(cmd, "global"); err != nil {
+					return err
+				} else if v != nil {
+					in.Global = v
 				}
 				if v, _ := cmd.Flags().GetString("introduced-at"); v != "" {
 					x := string(v)
@@ -6542,9 +6634,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Cursor = &x
 				}
-				if v, _ := cmd.Flags().GetString("direct"); v != "" {
-					b := v == "true"
-					in.Direct = &b
+				if v, err := optionalBoolFlag(cmd, "direct"); err != nil {
+					return err
+				} else if v != nil {
+					in.Direct = v
 				}
 				if v, _ := cmd.Flags().GetString("ecosystem"); v != "" {
 					x := string(v)
@@ -6629,9 +6722,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					return err
 				}
 				in := api.ListContextDepsActiveSummaryInput{}
-				if v, _ := cmd.Flags().GetString("direct"); v != "" {
-					b := v == "true"
-					in.Direct = &b
+				if v, err := optionalBoolFlag(cmd, "direct"); err != nil {
+					return err
+				} else if v != nil {
+					in.Direct = v
 				}
 				if v, _ := cmd.Flags().GetString("ecosystem"); v != "" {
 					x := string(v)
@@ -6874,9 +6968,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 				in := api.ListContextDepsRepositoryRepositoryIdProjectProjectIdActiveInput{}
 				in.RepositoryID = args[0]
 				in.ProjectID = args[1]
-				if v, _ := cmd.Flags().GetString("direct"); v != "" {
-					b := v == "true"
-					in.Direct = &b
+				if v, err := optionalBoolFlag(cmd, "direct"); err != nil {
+					return err
+				} else if v != nil {
+					in.Direct = v
 				}
 				if v, _ := cmd.Flags().GetString("ecosystem"); v != "" {
 					x := string(v)
@@ -7166,9 +7261,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("include-deleted"); v != "" {
-					b := v == "true"
-					in.IncludeDeleted = &b
+				if v, err := optionalBoolFlag(cmd, "include-deleted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IncludeDeleted = v
 				}
 				if v, _ := cmd.Flags().GetString("kind"); v != "" {
 					x := string(v)
@@ -7502,13 +7598,15 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					return err
 				}
 				in := api.ListContextInfrastructureGraphsInput{}
-				if v, _ := cmd.Flags().GetString("accounts-only"); v != "" {
-					b := v == "true"
-					in.AccountsOnly = &b
+				if v, err := optionalBoolFlag(cmd, "accounts-only"); err != nil {
+					return err
+				} else if v != nil {
+					in.AccountsOnly = v
 				}
-				if v, _ := cmd.Flags().GetString("gcp-admission"); v != "" {
-					b := v == "true"
-					in.GcpAdmission = &b
+				if v, err := optionalBoolFlag(cmd, "gcp-admission"); err != nil {
+					return err
+				} else if v != nil {
+					in.GcpAdmission = v
 				}
 				if v, _ := cmd.Flags().GetString("gcp-discovery-key"); v != "" {
 					x := string(v)
@@ -7589,9 +7687,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					return err
 				}
 				in := api.ListContextInfrastructureGraphsSummaryInput{}
-				if v, _ := cmd.Flags().GetString("accepts-partial-graphs"); v != "" {
-					b := v == "true"
-					in.AcceptsPartialGraphs = &b
+				if v, err := optionalBoolFlag(cmd, "accepts-partial-graphs"); err != nil {
+					return err
+				} else if v != nil {
+					in.AcceptsPartialGraphs = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -7872,9 +7971,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("is-latest"); v != "" {
-					b := v == "true"
-					in.IsLatest = &b
+				if v, err := optionalBoolFlag(cmd, "is-latest"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsLatest = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -8215,9 +8315,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("is-latest"); v != "" {
-					b := v == "true"
-					in.IsLatest = &b
+				if v, err := optionalBoolFlag(cmd, "is-latest"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsLatest = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -8676,9 +8777,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("include-result"); v != "" {
-					b := v == "true"
-					in.IncludeResult = &b
+				if v, err := optionalBoolFlag(cmd, "include-result"); err != nil {
+					return err
+				} else if v != nil {
+					in.IncludeResult = v
 				}
 				out, err := client.GetContextOrganizationRunsRunId(cmd.Context(), in)
 				if err != nil {
@@ -8787,9 +8889,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.Status = &x
 				}
-				if v, _ := cmd.Flags().GetString("versions-only"); v != "" {
-					b := v == "true"
-					in.VersionsOnly = &b
+				if v, err := optionalBoolFlag(cmd, "versions-only"); err != nil {
+					return err
+				} else if v != nil {
+					in.VersionsOnly = v
 				}
 				out, err := client.ListContextRepoScans(cmd.Context(), in)
 				if err != nil {
@@ -8961,9 +9064,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("include-archived"); v != "" {
-					b := v == "true"
-					in.IncludeArchived = &b
+				if v, err := optionalBoolFlag(cmd, "include-archived"); err != nil {
+					return err
+				} else if v != nil {
+					in.IncludeArchived = v
 				}
 				out, err := client.CreateContextRepoScopeScans(cmd.Context(), in)
 				if err != nil {
@@ -9147,9 +9251,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("prefer-url"); v != "" {
-					b := v == "true"
-					in.PreferURL = &b
+				if v, err := optionalBoolFlag(cmd, "prefer-url"); err != nil {
+					return err
+				} else if v != nil {
+					in.PreferURL = v
 				}
 				out, err := client.GetContextRepositoriesRepositoryId(cmd.Context(), in)
 				if err != nil {
@@ -9222,9 +9327,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 				}
 				in := api.ListContextRepositoriesRepositoryIdExecutionRecipesInput{}
 				in.RepositoryID = args[0]
-				if v, _ := cmd.Flags().GetString("allow-edits"); v != "" {
-					b := v == "true"
-					in.AllowEdits = &b
+				if v, err := optionalBoolFlag(cmd, "allow-edits"); err != nil {
+					return err
+				} else if v != nil {
+					in.AllowEdits = v
 				}
 				if v, _ := cmd.Flags().GetString("capabilities"); v != "" {
 					x := string(v)
@@ -9234,9 +9340,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.CommitSha = &x
 				}
-				if v, _ := cmd.Flags().GetString("docker"); v != "" {
-					b := v == "true"
-					in.Docker = &b
+				if v, err := optionalBoolFlag(cmd, "docker"); err != nil {
+					return err
+				} else if v != nil {
+					in.Docker = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -9380,9 +9487,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("include-deleted"); v != "" {
-					b := v == "true"
-					in.IncludeDeleted = &b
+				if v, err := optionalBoolFlag(cmd, "include-deleted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IncludeDeleted = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -9553,9 +9661,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 				in := api.ListContextRepositoriesRepositoryIdProjectsProjectIdExecutionRecipeInput{}
 				in.RepositoryID = args[0]
 				in.ProjectID = args[1]
-				if v, _ := cmd.Flags().GetString("allow-edits"); v != "" {
-					b := v == "true"
-					in.AllowEdits = &b
+				if v, err := optionalBoolFlag(cmd, "allow-edits"); err != nil {
+					return err
+				} else if v != nil {
+					in.AllowEdits = v
 				}
 				if v, _ := cmd.Flags().GetString("capabilities"); v != "" {
 					x := string(v)
@@ -9565,9 +9674,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.CommitSha = &x
 				}
-				if v, _ := cmd.Flags().GetString("docker"); v != "" {
-					b := v == "true"
-					in.Docker = &b
+				if v, err := optionalBoolFlag(cmd, "docker"); err != nil {
+					return err
+				} else if v != nil {
+					in.Docker = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -10041,9 +10151,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 					return err
 				}
 				in := api.DeleteContextSbomsInput{}
-				if v, _ := cmd.Flags().GetString("dry-run"); v != "" {
-					b := v == "true"
-					in.DryRun = &b
+				if v, err := optionalBoolFlag(cmd, "dry-run"); err != nil {
+					return err
+				} else if v != nil {
+					in.DryRun = v
 				}
 				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
 					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
@@ -10053,9 +10164,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("invalid-only"); v != "" {
-					b := v == "true"
-					in.InvalidOnly = &b
+				if v, err := optionalBoolFlag(cmd, "invalid-only"); err != nil {
+					return err
+				} else if v != nil {
+					in.InvalidOnly = v
 				}
 				if v, _ := cmd.Flags().GetString("project-id"); v != "" {
 					x := string(v)
@@ -10310,9 +10422,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("prefer-url"); v != "" {
-					b := v == "true"
-					in.PreferURL = &b
+				if v, err := optionalBoolFlag(cmd, "prefer-url"); err != nil {
+					return err
+				} else if v != nil {
+					in.PreferURL = v
 				}
 				out, err := client.ListContextSbomsRepositoryRepositoryIdImagesImageIdExport(cmd.Context(), in)
 				if err != nil {
@@ -10354,9 +10467,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("prefer-url"); v != "" {
-					b := v == "true"
-					in.PreferURL = &b
+				if v, err := optionalBoolFlag(cmd, "prefer-url"); err != nil {
+					return err
+				} else if v != nil {
+					in.PreferURL = v
 				}
 				out, err := client.ListContextSbomsRepositoryRepositoryIdLatest(cmd.Context(), in)
 				if err != nil {
@@ -10422,9 +10536,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.PageSize = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("prefer-url"); v != "" {
-					b := v == "true"
-					in.PreferURL = &b
+				if v, err := optionalBoolFlag(cmd, "prefer-url"); err != nil {
+					return err
+				} else if v != nil {
+					in.PreferURL = v
 				}
 				if v, _ := cmd.Flags().GetString("until-commit"); v != "" {
 					x := string(v)
@@ -10603,9 +10718,10 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("verbose"); v != "" {
-					b := v == "true"
-					in.Verbose = &b
+				if v, err := optionalBoolFlag(cmd, "verbose"); err != nil {
+					return err
+				} else if v != nil {
+					in.Verbose = v
 				}
 				out, err := client.ListContextSbomsTree(cmd.Context(), in)
 				if err != nil {

@@ -114,9 +114,10 @@ func RegisterSastCommands(parent *cobra.Command, getClient ClientFactory) {
 					return err
 				}
 				in := api.ListSastFindingsInput{}
-				if v, _ := cmd.Flags().GetString("ai-generated"); v != "" {
-					b := v == "true"
-					in.AiGenerated = &b
+				if v, err := optionalBoolFlag(cmd, "ai-generated"); err != nil {
+					return err
+				} else if v != nil {
+					in.AiGenerated = v
 				}
 				if v, _ := cmd.Flags().GetString("auto-fix-state"); v != "" {
 					x := models.ModelsAutoFixState(v)
@@ -139,33 +140,40 @@ func RegisterSastCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("has-pull-request"); v != "" {
-					b := v == "true"
-					in.HasPullRequest = &b
+				if v, err := optionalBoolFlag(cmd, "has-pull-request"); err != nil {
+					return err
+				} else if v != nil {
+					in.HasPullRequest = v
 				}
-				if v, _ := cmd.Flags().GetString("is-allowlisted"); v != "" {
-					b := v == "true"
-					in.IsAllowlisted = &b
+				if v, err := optionalBoolFlag(cmd, "is-allowlisted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsAllowlisted = v
 				}
-				if v, _ := cmd.Flags().GetString("is-archived"); v != "" {
-					b := v == "true"
-					in.IsArchived = &b
+				if v, err := optionalBoolFlag(cmd, "is-archived"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsArchived = v
 				}
-				if v, _ := cmd.Flags().GetString("is-false-positive"); v != "" {
-					b := v == "true"
-					in.IsFalsePositive = &b
+				if v, err := optionalBoolFlag(cmd, "is-false-positive"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFalsePositive = v
 				}
-				if v, _ := cmd.Flags().GetString("is-fixed"); v != "" {
-					b := v == "true"
-					in.IsFixed = &b
+				if v, err := optionalBoolFlag(cmd, "is-fixed"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFixed = v
 				}
-				if v, _ := cmd.Flags().GetString("is-latest"); v != "" {
-					b := v == "true"
-					in.IsLatest = &b
+				if v, err := optionalBoolFlag(cmd, "is-latest"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsLatest = v
 				}
-				if v, _ := cmd.Flags().GetString("is-resolved"); v != "" {
-					b := v == "true"
-					in.IsResolved = &b
+				if v, err := optionalBoolFlag(cmd, "is-resolved"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsResolved = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -289,9 +297,10 @@ func RegisterSastCommands(parent *cobra.Command, getClient ClientFactory) {
 					return err
 				}
 				in := api.ListSastFindingsDetailedInput{}
-				if v, _ := cmd.Flags().GetString("ai-generated"); v != "" {
-					b := v == "true"
-					in.AiGenerated = &b
+				if v, err := optionalBoolFlag(cmd, "ai-generated"); err != nil {
+					return err
+				} else if v != nil {
+					in.AiGenerated = v
 				}
 				if v, _ := cmd.Flags().GetString("branch"); v != "" {
 					x := string(v)
@@ -315,29 +324,35 @@ func RegisterSastCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("has-pull-request"); v != "" {
-					b := v == "true"
-					in.HasPullRequest = &b
+				if v, err := optionalBoolFlag(cmd, "has-pull-request"); err != nil {
+					return err
+				} else if v != nil {
+					in.HasPullRequest = v
 				}
-				if v, _ := cmd.Flags().GetString("is-allowlisted"); v != "" {
-					b := v == "true"
-					in.IsAllowlisted = &b
+				if v, err := optionalBoolFlag(cmd, "is-allowlisted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsAllowlisted = v
 				}
-				if v, _ := cmd.Flags().GetString("is-archived"); v != "" {
-					b := v == "true"
-					in.IsArchived = &b
+				if v, err := optionalBoolFlag(cmd, "is-archived"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsArchived = v
 				}
-				if v, _ := cmd.Flags().GetString("is-false-positive"); v != "" {
-					b := v == "true"
-					in.IsFalsePositive = &b
+				if v, err := optionalBoolFlag(cmd, "is-false-positive"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFalsePositive = v
 				}
-				if v, _ := cmd.Flags().GetString("is-fixed"); v != "" {
-					b := v == "true"
-					in.IsFixed = &b
+				if v, err := optionalBoolFlag(cmd, "is-fixed"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFixed = v
 				}
-				if v, _ := cmd.Flags().GetString("is-resolved"); v != "" {
-					b := v == "true"
-					in.IsResolved = &b
+				if v, err := optionalBoolFlag(cmd, "is-resolved"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsResolved = v
 				}
 				if v, _ := cmd.Flags().GetString("language"); v != "" {
 					x := string(v)
@@ -426,9 +441,10 @@ func RegisterSastCommands(parent *cobra.Command, getClient ClientFactory) {
 					return err
 				}
 				in := api.ListSastFindingsPreviewInput{}
-				if v, _ := cmd.Flags().GetString("ai-generated"); v != "" {
-					b := v == "true"
-					in.AiGenerated = &b
+				if v, err := optionalBoolFlag(cmd, "ai-generated"); err != nil {
+					return err
+				} else if v != nil {
+					in.AiGenerated = v
 				}
 				if v, _ := cmd.Flags().GetString("auto-fix-state"); v != "" {
 					x := models.ModelsAutoFixState(v)
@@ -451,33 +467,40 @@ func RegisterSastCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("has-pull-request"); v != "" {
-					b := v == "true"
-					in.HasPullRequest = &b
+				if v, err := optionalBoolFlag(cmd, "has-pull-request"); err != nil {
+					return err
+				} else if v != nil {
+					in.HasPullRequest = v
 				}
-				if v, _ := cmd.Flags().GetString("is-allowlisted"); v != "" {
-					b := v == "true"
-					in.IsAllowlisted = &b
+				if v, err := optionalBoolFlag(cmd, "is-allowlisted"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsAllowlisted = v
 				}
-				if v, _ := cmd.Flags().GetString("is-archived"); v != "" {
-					b := v == "true"
-					in.IsArchived = &b
+				if v, err := optionalBoolFlag(cmd, "is-archived"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsArchived = v
 				}
-				if v, _ := cmd.Flags().GetString("is-false-positive"); v != "" {
-					b := v == "true"
-					in.IsFalsePositive = &b
+				if v, err := optionalBoolFlag(cmd, "is-false-positive"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFalsePositive = v
 				}
-				if v, _ := cmd.Flags().GetString("is-fixed"); v != "" {
-					b := v == "true"
-					in.IsFixed = &b
+				if v, err := optionalBoolFlag(cmd, "is-fixed"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsFixed = v
 				}
-				if v, _ := cmd.Flags().GetString("is-latest"); v != "" {
-					b := v == "true"
-					in.IsLatest = &b
+				if v, err := optionalBoolFlag(cmd, "is-latest"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsLatest = v
 				}
-				if v, _ := cmd.Flags().GetString("is-resolved"); v != "" {
-					b := v == "true"
-					in.IsResolved = &b
+				if v, err := optionalBoolFlag(cmd, "is-resolved"); err != nil {
+					return err
+				} else if v != nil {
+					in.IsResolved = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {

@@ -97,9 +97,10 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 					x := string(v)
 					in.TeamID = &x
 				}
-				if v, _ := cmd.Flags().GetString("unassigned-only"); v != "" {
-					b := v == "true"
-					in.UnassignedOnly = &b
+				if v, err := optionalBoolFlag(cmd, "unassigned-only"); err != nil {
+					return err
+				} else if v != nil {
+					in.UnassignedOnly = v
 				}
 				out, err := client.ListManagerActionItems(cmd.Context(), in)
 				if err != nil {
@@ -647,9 +648,10 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("include-replay"); v != "" {
-					b := v == "true"
-					in.IncludeReplay = &b
+				if v, err := optionalBoolFlag(cmd, "include-replay"); err != nil {
+					return err
+				} else if v != nil {
+					in.IncludeReplay = v
 				}
 				if v, _ := cmd.Flags().GetString("page"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -1060,9 +1062,10 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("include-expired"); v != "" {
-					b := v == "true"
-					in.IncludeExpired = &b
+				if v, err := optionalBoolFlag(cmd, "include-expired"); err != nil {
+					return err
+				} else if v != nil {
+					in.IncludeExpired = v
 				}
 				out, err := client.ListManagerCampaignsMetricsRefresh(cmd.Context(), in)
 				if err != nil {
@@ -1109,9 +1112,10 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.Limit = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("mapped-findings-only"); v != "" {
-					b := v == "true"
-					in.MappedFindingsOnly = &b
+				if v, err := optionalBoolFlag(cmd, "mapped-findings-only"); err != nil {
+					return err
+				} else if v != nil {
+					in.MappedFindingsOnly = v
 				}
 				if v, _ := cmd.Flags().GetString("offset"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -2047,9 +2051,10 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("include-replay"); v != "" {
-					b := v == "true"
-					in.IncludeReplay = &b
+				if v, err := optionalBoolFlag(cmd, "include-replay"); err != nil {
+					return err
+				} else if v != nil {
+					in.IncludeReplay = v
 				}
 				if v, _ := cmd.Flags().GetString("page"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -3110,9 +3115,10 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 					return err
 				}
 				in := api.ListManagerMessagingRoutingPreviewInput{}
-				if v, _ := cmd.Flags().GetString("allow-legacy-escalation"); v != "" {
-					b := v == "true"
-					in.AllowLegacyEscalation = &b
+				if v, err := optionalBoolFlag(cmd, "allow-legacy-escalation"); err != nil {
+					return err
+				} else if v != nil {
+					in.AllowLegacyEscalation = v
 				}
 				if v, _ := cmd.Flags().GetString("campaign-id"); v != "" {
 					x := string(v)
@@ -3130,9 +3136,10 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("prefer-threat-thread"); v != "" {
-					b := v == "true"
-					in.PreferThreatThread = &b
+				if v, err := optionalBoolFlag(cmd, "prefer-threat-thread"); err != nil {
+					return err
+				} else if v != nil {
+					in.PreferThreatThread = v
 				}
 				if v, _ := cmd.Flags().GetString("team-ids"); v != "" {
 					x := string(v)
@@ -4399,9 +4406,10 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 					return err
 				}
 				in := api.ListManagerThreatInvestigationsInput{}
-				if v, _ := cmd.Flags().GetString("affected-only"); v != "" {
-					b := v == "true"
-					in.AffectedOnly = &b
+				if v, err := optionalBoolFlag(cmd, "affected-only"); err != nil {
+					return err
+				} else if v != nil {
+					in.AffectedOnly = v
 				}
 				if v, _ := cmd.Flags().GetString("ecosystem"); v != "" {
 					x := string(v)
@@ -4415,9 +4423,10 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("has-limits"); v != "" {
-					b := v == "true"
-					in.HasLimits = &b
+				if v, err := optionalBoolFlag(cmd, "has-limits"); err != nil {
+					return err
+				} else if v != nil {
+					in.HasLimits = v
 				}
 				if v, _ := cmd.Flags().GetString("limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {
@@ -4558,9 +4567,10 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 						in.GithubInstallationID = &x
 					}
 				}
-				if v, _ := cmd.Flags().GetString("include-versions"); v != "" {
-					b := v == "true"
-					in.IncludeVersions = &b
+				if v, err := optionalBoolFlag(cmd, "include-versions"); err != nil {
+					return err
+				} else if v != nil {
+					in.IncludeVersions = v
 				}
 				if v, _ := cmd.Flags().GetString("version-limit"); v != "" {
 					if n, err := strconv.Atoi(v); err != nil {

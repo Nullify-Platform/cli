@@ -805,7 +805,7 @@ func emitFlagToInput(sb *strings.Builder, p Parameter, r *modelRegistry) {
 	case typ == "int" || typ == "int32":
 		fmt.Fprintf(sb, "\t\t\t\tif v, _ := cmd.Flags().GetString(%q); v != \"\" {\n\t\t\t\t\tif n, err := strconv.Atoi(v); err != nil {\n\t\t\t\t\t\treturn fmt.Errorf(%q+\": %%w\", err)\n\t\t\t\t\t} else {\n\t\t\t\t\t\tx := %s(n)\n\t\t\t\t\t\tin.%s = &x\n\t\t\t\t\t}\n\t\t\t\t}\n", flagName, p.Name, typ, f)
 	case typ == "bool":
-		fmt.Fprintf(sb, "\t\t\t\tif v, _ := cmd.Flags().GetString(%q); v != \"\" {\n\t\t\t\t\tb := v == \"true\"\n\t\t\t\t\tin.%s = &b\n\t\t\t\t}\n", flagName, f)
+		fmt.Fprintf(sb, "\t\t\t\tif v, err := optionalBoolFlag(cmd, %q); err != nil {\n\t\t\t\t\treturn err\n\t\t\t\t} else if v != nil {\n\t\t\t\t\tin.%s = v\n\t\t\t\t}\n", flagName, f)
 	case typ == "float64":
 		fmt.Fprintf(sb, "\t\t\t\tif v, _ := cmd.Flags().GetString(%q); v != \"\" {\n\t\t\t\t\tif n, err := strconv.ParseFloat(v, 64); err != nil {\n\t\t\t\t\t\treturn fmt.Errorf(%q+\": %%w\", err)\n\t\t\t\t\t} else {\n\t\t\t\t\t\tx := n\n\t\t\t\t\t\tin.%s = &x\n\t\t\t\t\t}\n\t\t\t\t}\n", flagName, p.Name, f)
 	default:
