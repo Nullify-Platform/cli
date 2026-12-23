@@ -132,6 +132,13 @@ type chartValues struct {
 		Email   string `json:"email"`
 		Subject string `json:"subject"`
 	} `json:"admin"`
+	Billing struct {
+		Telemetry struct {
+			ErrorReports struct {
+				Enabled bool `json:"enabled"`
+			} `json:"errorReports"`
+		} `json:"telemetry"`
+	} `json:"billing"`
 	PostgreSQL struct {
 		Mode     string `json:"mode"`
 		Internal struct {
