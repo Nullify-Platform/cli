@@ -4,6 +4,7 @@ package agentwire
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strconv"
 	"time"
