@@ -44,8 +44,8 @@ func useCIEnv(t *testing.T) {
 	})
 }
 
-// fakeScannerAPI records every request a CI command sends, except the
-// repository check, and answers each one with a status and a body.
+// fakeScannerAPI records every request for findings that a CI command sends,
+// and answers each request with a status and a body.
 type fakeScannerAPI struct {
 	mu       sync.Mutex
 	received []string
@@ -74,9 +74,11 @@ func serveAPI(t *testing.T, repositories, respond func(*http.Request) (int, stri
 	transport := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = transport })
 	http.DefaultTransport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-		answer := repositories
-		if r.URL.Path != "/admin/repositories" {
-			answer = respond
+		answer := respond
+		if r.URL.Path == "/admin/repositories" {
+			answer = repositories
+		}
+		if !strings.HasPrefix(r.URL.Path, "/admin/") {
 			api.mu.Lock()
 			api.received = append(api.received, r.URL.RequestURI())
 			api.mu.Unlock()

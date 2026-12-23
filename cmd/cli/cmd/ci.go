@@ -168,6 +168,9 @@ func runCIGate(cmd *cobra.Command) error {
 	}
 
 	fmt.Println("Gate passed: no findings above threshold")
+	if len(scope.notScanned) > 0 {
+		fmt.Printf("Not scanned, so not covered: %s\n", strings.Join(scope.notScanned, ", "))
+	}
 	return nil
 }
 

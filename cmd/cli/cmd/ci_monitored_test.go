@@ -1,9 +1,13 @@
 package cmd
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 	"testing"
 
+	"github.com/nullify-platform/cli/internal/api/models"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
@@ -44,6 +48,7 @@ func TestCICommandsRefuseARepositoryWithoutResults(t *testing.T) {
 	gitlab := map[string]string{"GITLAB_CI": "true", "CI_PROJECT_ID": "42"}
 	bitbucket := map[string]string{"BITBUCKET_BUILD_NUMBER": "3", "BITBUCKET_REPO_UUID": "{" + testRepositoryUUID + "}"}
 	azure := map[string]string{"TF_BUILD": "True", "BUILD_REPOSITORY_PROVIDER": "TfsGit", "BUILD_REPOSITORY_ID": testRepositoryUUID}
+	byName := map[string]string{"repository-id": "acme/app"}
 	unlimited := cleanTenant(http.StatusOK, `{"teamScopeEnabled":false}`)
 	limited := cleanTenant(http.StatusOK, `{"teamScopeEnabled":true}`)
 
@@ -64,25 +69,34 @@ func TestCICommandsRefuseARepositoryWithoutResults(t *testing.T) {
 		{name: "azure pipelines, unknown", env: azure, repositories: repositoryList(""), api: unlimited, exit: ExitUsageError, wantErr: errRepositoryNotMonitored, text: "(from BUILD_REPOSITORY_ID)"},
 		{name: "a numeric flag, unknown", flags: map[string]string{"repository-id": "42"}, repositories: repositoryList(""), api: unlimited, exit: ExitUsageError, wantErr: errRepositoryNotMonitored, text: "42 (from --repository-id)"},
 		{name: "a uuid flag, unknown", flags: map[string]string{"repository-id": testRepositoryUUID}, repositories: repositoryList(""), api: unlimited, exit: ExitUsageError, wantErr: errRepositoryNotMonitored},
-		{name: "a name, unknown", flags: map[string]string{"repository-id": "acme/app"}, repositories: repositoryList(""), api: unlimited, exit: ExitUsageError, wantErr: errRepositoryNotMonitored, text: "acme/app (from --repository-id)"},
+		{name: "a name, unknown", flags: byName, repositories: repositoryList(""), api: unlimited, exit: ExitUsageError, wantErr: errRepositoryNotMonitored, text: "acme/app (from --repository-id)"},
 		{name: "a nullify id, unknown", flags: map[string]string{"repository-id": "01HK153X00YBBXKH0A9551AJWF"}, repositories: repositoryList(""), api: unlimited, exit: ExitUsageError, wantErr: errRepositoryNotMonitored},
 		{name: "a server that ignores the filter returns other repositories", env: github, repositories: repositoryList(repo("7", scanned)), api: unlimited, exit: ExitUsageError, wantErr: errRepositoryNotMonitored},
 		{name: "known but not scanned", env: github, repositories: repositoryList(repo("42", notScanned)), api: unlimited, exit: ExitUsageError, wantErr: errRepositoryNotScanned, text: "acme/app"},
 		{name: "not enrolled on a server without the scan scope", env: github, repositories: repositoryList(repo("42", `"isEnrolled":false`)), api: unlimited, exit: ExitUsageError, wantErr: errRepositoryNotScanned},
 		{name: "a token limited to teams", env: github, repositories: repositoryList(""), api: limited, exit: ExitUsageError, wantErr: errRepositoryHidden, text: "reads only the repositories of its teams"},
-		{name: "a name and a token limited to teams", flags: map[string]string{"repository-id": "acme/app"}, repositories: repositoryList(""), api: limited, exit: ExitUsageError, wantErr: errRepositoryHidden},
+		{name: "a name and a token limited to teams", flags: byName, repositories: repositoryList(""), api: limited, exit: ExitUsageError, wantErr: errRepositoryHidden},
 		{name: "unknown and the token's access cannot be read", env: github, repositories: repositoryList(""), api: cleanTenant(http.StatusForbidden, `{}`), exit: ExitUsageError, wantErr: errRepositoryNotMonitored, text: "or this token cannot read it"},
-		{name: "the repository list is refused", env: github, repositories: answer(http.StatusForbidden, `{}`), api: unlimited, exit: ExitAuthError, wantErr: errRepositoryCheck, text: "does not have the config:read permission"},
+		{name: "the repository list is refused", env: github, repositories: answer(http.StatusForbidden, `{}`), api: unlimited, exit: ExitAuthError, wantErr: errRepositoryCheck, text: "does not have the config:read permission: add config:read to the permissions of the service account"},
 		{name: "the token is not accepted", env: github, repositories: answer(http.StatusUnauthorized, `{}`), api: unlimited, exit: ExitAuthError, wantErr: errRepositoryCheck, text: "not expired"},
 		{name: "the repository list fails", env: github, repositories: answer(http.StatusBadRequest, `{}`), api: unlimited, exit: ExitNetworkError, wantErr: errRepositoryCheck},
-		{name: "a name and the repository list is refused", flags: map[string]string{"repository-id": "acme/app"}, repositories: answer(http.StatusForbidden, `{}`), api: unlimited, exit: ExitAuthError, wantErr: errRepositoryCheck},
+		{name: "a name and the repository list is refused", flags: byName, repositories: answer(http.StatusForbidden, `{}`), api: unlimited, exit: ExitAuthError, wantErr: errRepositoryCheck},
 
 		{name: "github actions, monitored without findings", env: github, repositories: repositoryList(repo("42", scanned)), api: unlimited},
 		{name: "gitlab ci, monitored without findings", env: gitlab, repositories: repositoryList(repo("42", scanned)), api: unlimited},
 		{name: "bitbucket pipelines, stored with braces", env: bitbucket, repositories: repositoryList(repo("{"+testRepositoryUUID+"}", scanned)), api: unlimited},
 		{name: "azure pipelines, monitored without findings", env: azure, repositories: repositoryList(repo(testRepositoryUUID, scanned)), api: unlimited},
-		{name: "a name, monitored without findings", flags: map[string]string{"repository-id": "acme/app"}, repositories: repositoryList(repo("42", scanned)), api: unlimited},
+		{name: "a name, monitored without findings", flags: byName, repositories: repositoryList(repo("42", scanned)), api: unlimited},
 		{name: "scanned without a selection", env: github, repositories: repositoryList(repo("42", everyRepo)), api: unlimited},
+		{name: "scanned without a selection, by name", flags: byName, repositories: repositoryList(repo("42", everyRepo)), api: unlimited},
+		{name: "scanned only for secrets, by name", flags: byName, repositories: repositoryList(repo("42", secretsOnly)), api: unlimited, warning: "does not scan acme/app for sast"},
+		{name: "two repositories with the name, one scanned", flags: map[string]string{"repository-id": "app"}, repositories: repositoryList(repo("7", notScanned) + "," + repo("42", scanned)), api: unlimited},
+		{name: "two repositories with the name, both scanned", flags: map[string]string{"repository-id": "app"}, repositories: repositoryList(repo("7", scanned) + "," + repo("42", scanned)), api: unlimited, exit: ExitUsageError, wantErr: errRepositoryAmbiguous},
+		{name: "a stored ID that no list route takes", flags: byName, repositories: repositoryList(repo("acme/app", scanned)), api: unlimited, exit: ExitUsageError, wantErr: errInvalidRepositoryID},
+		{name: "a team token that sees the repository", env: github, repositories: repositoryList(repo("42", scanned)), api: limited, warning: "does not cover the findings of other teams in acme/app"},
+		{name: "the token's access cannot be read", env: github, repositories: repositoryList(repo("42", scanned)), api: cleanTenant(http.StatusForbidden, `{}`), warning: "could not read whether the token is limited to teams"},
+		{name: "an admin is never limited to teams", env: github, repositories: repositoryList(""), api: cleanTenant(http.StatusOK, `{"role":"builtin:admin","teamScopeEnabled":true}`), exit: ExitUsageError, wantErr: errRepositoryNotMonitored},
+		{name: "the server did not send the scan scope", env: github, repositories: repositoryList(repo("42", `"isEnrolled":true,"timestamp":"2026-01-02T03:04:05Z"`)), api: unlimited, warning: "did not say which scans are on for acme/app"},
 		{name: "every repository needs no check", flags: map[string]string{"all-repositories": "true"}, repositories: answer(http.StatusForbidden, `{}`), api: unlimited},
 		{name: "scanned only for secrets", env: github, repositories: repositoryList(repo("42", secretsOnly)), api: unlimited, warning: "does not scan acme/app for sast, sca_dependencies, sca_containers"},
 		{name: "no finished scan", env: github, repositories: repositoryList(repo("42", `"isEnrolled":true,"timestamp":""`)), api: unlimited, warning: "no finished scan of the default branch of acme/app"},
@@ -117,25 +131,91 @@ func errorText(err error) string {
 	return err.Error()
 }
 
+func TestCoverageOf(t *testing.T) {
+	yes, no := true, false
+	scope := func(code, secrets bool) *models.ModelsScanScopeExplanation {
+		return &models.ModelsScanScopeExplanation{Code: models.ModelsScanScopeFamilyExplanation{InScope: code}, Secrets: models.ModelsScanScopeFamilyExplanation{InScope: secrets}}
+	}
+	tests := []struct {
+		name string
+		repo models.ModelsRepositoryPublic
+		want repositoryCoverage
+	}{
+		{name: "the scan scope wins over the enrolment", repo: models.ModelsRepositoryPublic{IsEnrolled: true, SecretsEnrolled: &yes, ScanScope: scope(false, false)}, want: repositoryCoverage{confirmed: true}},
+		{name: "in scope without an enrolment", repo: models.ModelsRepositoryPublic{ScanScope: scope(true, true)}, want: repositoryCoverage{code: true, secrets: true, confirmed: true}},
+		{name: "enrolled", repo: models.ModelsRepositoryPublic{IsEnrolled: true, SecretsEnrolled: &no}, want: repositoryCoverage{code: true, secrets: true}},
+		{name: "enrolled for secrets only", repo: models.ModelsRepositoryPublic{SecretsEnrolled: &yes}, want: repositoryCoverage{secrets: true}},
+		{name: "enrolled and excluded", repo: models.ModelsRepositoryPublic{IsEnrolled: true, SecretsEnrolled: &yes, Excluded: &yes}},
+		{name: "not enrolled"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, coverageOf(tt.repo))
+		})
+	}
+}
+
+// TestRepositoryQueries checks that the lookup finds an ID in each form that the server can store, and an archived
+// repository.
+func TestRepositoryQueries(t *testing.T) {
+	const upper = "0F1E2D3C-AAAA-BBBB-CCCC-0123456789AB"
+	lower := strings.ToLower(upper)
+	tests := []struct {
+		name  string
+		scope repositoryScope
+		want  url.Values
+	}{
+		{name: "a number", scope: repositoryScope{id: "42"}, want: url.Values{"ids": {"42"}, "includeArchived": {"true"}}},
+		{name: "a uuid", scope: repositoryScope{id: upper}, want: url.Values{"ids": {upper, lower, "{" + upper + "}", "{" + lower + "}"}, "includeArchived": {"true"}}},
+		{name: "a name", scope: repositoryScope{lookup: "acme/app"}, want: url.Values{"search": {"app"}, "includeArchived": {"true"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := map[string]url.Values{}
+			c := testAPIClient(t, func(w http.ResponseWriter, r *http.Request) {
+				got[r.URL.Path] = r.URL.Query()
+				_, _ = fmt.Fprint(w, `{"repositories":[]}`)
+			})
+
+			_, _, err := tt.scope.find(t.Context(), c)
+
+			require.ErrorIs(t, err, errRepositoryNotMonitored)
+			require.Equal(t, tt.want, got["/admin/repositories"])
+		})
+	}
+}
+
+func TestCIGateNamesTheScannersThatDidNotRun(t *testing.T) {
+	useCIEnv(t)
+	serveAPI(t, repositoryList(`{"owner":"acme","repository":"app","repositoryId":"42","scanScope":{"code":{"inScope":false},"secrets":{"inScope":true}}}`), emptyFindings)
+
+	out, err := runCI(t, ciGateCmd, map[string]string{"repository-id": "42"})
+
+	require.NoError(t, err)
+	require.Contains(t, out, "Not scanned, so not covered: sast, sca_dependencies, sca_containers")
+}
+
 func TestCIGateChecksOnlyTheScannersItReads(t *testing.T) {
 	const secretsOnly = `{"owner":"acme","repository":"app","repositoryId":"42","isEnrolled":false,"timestamp":"2026-01-02T03:04:05Z",` +
 		`"scanScope":{"code":{"inScope":false},"secrets":{"inScope":true}}}`
 	tests := []struct {
 		name         string
 		findingType  string
+		id           string
 		repositories func(*http.Request) (int, string)
 		exit         int
 	}{
-		{name: "secrets are scanned", findingType: "secrets", repositories: repositoryList(secretsOnly)},
-		{name: "code is not scanned", findingType: "sast", repositories: repositoryList(secretsOnly), exit: ExitUsageError},
-		{name: "cloud findings have no repository", findingType: "cspm", repositories: answer(http.StatusForbidden, `{}`)},
+		{name: "secrets are scanned", findingType: "secrets", id: "42", repositories: repositoryList(secretsOnly)},
+		{name: "code is not scanned", findingType: "sast", id: "42", repositories: repositoryList(secretsOnly), exit: ExitUsageError},
+		{name: "cloud findings have no repository", findingType: "cspm", id: "42", repositories: answer(http.StatusForbidden, `{}`)},
+		{name: "cloud findings and a name", findingType: "cspm", id: "acme/app", repositories: answer(http.StatusForbidden, `{}`)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			useCIEnv(t)
 			serveAPI(t, tt.repositories, emptyFindings)
 
-			_, err := runCI(t, ciGateCmd, map[string]string{"type": tt.findingType, "repository-id": "42"})
+			_, err := runCI(t, ciGateCmd, map[string]string{"type": tt.findingType, "repository-id": tt.id})
 
 			require.Equal(t, tt.exit, ExitCodeForError(err))
 		})

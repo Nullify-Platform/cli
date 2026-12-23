@@ -1,7 +1,7 @@
 package cmd
 
 import (
-	"context"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/ci"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/spf13/cobra"
@@ -33,7 +32,8 @@ type repositoryScope struct {
 	all bool
 	// id is the repository's ID at its git provider.
 	id string
-	// source names where the ID came from: the flag or a CI variable.
+	// source names where the ID came from: the flag, a CI variable or the git
+	// remote.
 	source string
 	// providerParams are the query parameters that narrow a list route to
 	// the repository on the server.
@@ -41,6 +41,8 @@ type repositoryScope struct {
 	// lookup is a Nullify ID or a repository name that the API must resolve
 	// to the git provider's ID before the scope can be used.
 	lookup string
+	// notScanned are the scanners that Nullify does not run on the repository.
+	notScanned []string
 }
 
 // providerParamNames maps a git provider to the request parameter that names
@@ -58,24 +60,6 @@ func scopeFromFlags(cmd *cobra.Command) (repositoryScope, error) {
 	all, _ := cmd.Flags().GetBool("all-repositories")
 	detect := func() (ci.RepositoryID, bool) { return ci.DetectRepositoryID(ci.Default()) }
 	return resolveRepositoryScope(id, cmd.Flags().Changed("repository-id"), all, detect, lib.DetectRepoFullNameFromGit)
-}
-
-// resolveLookup returns the scope with its lookup resolved to the git
-// provider's repository ID. A scope without a lookup is returned as it is.
-func (s repositoryScope) resolveLookup(ctx context.Context, c *api.Client) (repositoryScope, error) {
-	if s.lookup == "" {
-		return s, nil
-	}
-	id, err := resolveRepositoryID(ctx, c, repositoryRef{value: s.lookup, source: s.source})
-	if err != nil {
-		return repositoryScope{}, err
-	}
-	resolved, err := explicitRepositoryScope(id)
-	if err != nil {
-		return repositoryScope{}, err
-	}
-	resolved.source = fmt.Sprintf("%s %s", s.source, s.lookup)
-	return resolved, nil
 }
 
 // resolveRepositoryScope picks the scope: --all-repositories, then
@@ -198,7 +182,13 @@ func (s repositoryScope) describe() string {
 	if s.all {
 		return "every repository (--all-repositories)"
 	}
-	return fmt.Sprintf("repository %s (from %s)", s.id, s.source)
+	return fmt.Sprintf("repository %s (from %s)", s.name(), s.source)
+}
+
+// name is the ID at the git provider, or what the operator gave when the
+// command did not have to look it up.
+func (s repositoryScope) name() string {
+	return cmp.Or(s.id, s.lookup)
 }
 
 // normalizeRepositoryID trims spaces and the braces Bitbucket puts around
