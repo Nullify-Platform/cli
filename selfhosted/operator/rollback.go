@@ -138,7 +138,11 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 			return err
 		}
 	}
-	added, err := readNewObjects(ctx, k, revision.Revision)
+	last, _, err := readHelmState(ctx, k)
+	if err != nil {
+		return err
+	}
+	added, err := readNewObjects(ctx, k, last, revision.Revision)
 	if err != nil {
 		return err
 	}
@@ -187,13 +191,10 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		AfterUpgrade: prior.continues(operationUpgrade) || (prior.continues(operationRollback) && prior.AfterUpgrade),
 		State:        journalRunning, StartedAt: time.Now().UTC()}
 	if prior.continues(operationRollback) {
-		j.Earlier, j.LoadStarted, j.Removed = prior.changedSteps(), prior.halfRestored(), prior.Removed
+		j.Earlier, j.LoadStarted, j.Removed, j.Left = prior.changedSteps(), prior.halfRestored(), prior.Removed, prior.Left
 	}
-	for _, name := range added.removed() {
-		if !slices.Contains(j.Removed, name) {
-			j.Removed = append(j.Removed, name)
-		}
-	}
+	j.Removed = union(j.Removed, added.removed())
+	j.Left = union(j.Left, added.kept())
 	if keepData {
 		for _, step := range prior.Steps {
 			if step.State == stepDone && (step.Name == stepRestore || step.Name == stepRollback) {
@@ -242,6 +243,9 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		return err
 	}
 	_, _ = fmt.Fprintf(k.stdout, "release %s rolled back to revision %d with the data of %s\n", k.release, revision.Revision, o.backupDir)
+	if len(j.Left) > 0 {
+		_, _ = fmt.Fprintf(k.stdout, "note: the interrupted upgrade made these objects, and the CLI did not delete them: %s. Look which of them still exist, and delete those that you do not need\n", strings.Join(j.Left, ", "))
+	}
 	return nil
 }
 
@@ -343,4 +347,15 @@ func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *ch
 		}
 	}
 	return nil
+}
+
+// union returns the names of a, then those of b that a does not have.
+func union(a, b []string) []string {
+	names := slices.Clone(a)
+	for _, name := range b {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names
 }

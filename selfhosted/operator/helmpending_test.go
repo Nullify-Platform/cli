@@ -74,6 +74,7 @@ func TestAKilledHelmUpgradeCanBeRepaired(t *testing.T) {
 		require.NoError(t, tt.repair(t, c), tt.name)
 		repaired := c.events(t)[before:]
 		require.Equal(t, tt.order, changes(repaired), tt.name)
+		require.NotContains(t, repaired, "delete objects", tt.name)
 
 		for i, event := range repaired {
 			t.Run(tt.name+", the repair killed after "+strconv.Itoa(i+1)+" "+event, func(t *testing.T) {
@@ -265,16 +266,20 @@ func TestHelmRollbackOverOldObjects(t *testing.T) {
 	state := func(version int, status, description string) string {
 		return fmt.Sprintf(`{"version":%d,"info":{"status":%q,"description":%q,"last_deployed":"2026-12-02T00:00:00Z"}}`, version, status, description)
 	}
+	objects := map[string]string{"worker-2": `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"worker-2","namespace":"nullify",
+"labels":{"app.kubernetes.io/managed-by":"Helm"},"annotations":{"meta.helm.sh/release-name":"nullify","meta.helm.sh/release-namespace":"nullify"}}}`}
 	const missed = `Rollback "nullify" failed: no CronJob with the name "backfill-1" found`
 	tests := []struct {
 		name          string
 		before, after string
 		exit          int
+		made          string
 		wantRollbacks int
 		wantErr       error
 	}{
 		{name: "helm 3 refuses the old object", before: state(4, pendingUpgrade, ""), after: state(5, "failed", missed), exit: 1, wantRollbacks: 2, wantErr: ErrCommand},
-		{name: "helm 4 refuses the old object", before: state(4, "failed", ""), after: state(5, "failed", `Rollback "nullify" failed: original object CronJob with the name "backfill-1" not found`), exit: 1, wantRollbacks: 2, wantErr: ErrCommand},
+		{name: "helm 4 refuses the old object", before: state(4, "failed", ""), after: state(5, "failed", `Rollback "nullify" failed: original object Role with the name "vulndb-first-import" not found`), exit: 1, wantRollbacks: 2, wantErr: ErrCommand},
+		{name: "objects of the new chart would stay", before: state(4, "failed", ""), after: state(5, "failed", missed), exit: 1, made: "worker-2", wantRollbacks: 1, wantErr: ErrCommand},
 		{name: "another failure", before: state(4, pendingUpgrade, ""), after: state(5, "failed", `Rollback "nullify" failed: timed out`), exit: 1, wantRollbacks: 1, wantErr: ErrCommand},
 		{name: "helm made no revision", before: state(4, "failed", missed), after: state(4, "failed", missed), exit: 1, wantRollbacks: 1, wantErr: ErrCommand},
 		{name: "helm accepts", before: state(4, pendingUpgrade, ""), after: state(5, "deployed", ""), wantRollbacks: 1},
@@ -284,10 +289,17 @@ func TestHelmRollbackOverOldObjects(t *testing.T) {
 			calls := fakeTools(t, []response{
 				{match: "helm*status nullify*", out: tt.before, next: tt.after},
 				{match: "helm*rollback nullify 3*", exit: tt.exit},
+				{match: "helm*get manifest nullify --revision 3", out: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: worker-1\n"},
+				{match: "helm*get manifest nullify --revision 4", out: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: worker-2\n"},
+				{match: "kubectl*get -f -*", out: objects[tt.made]},
 				{match: "kubectl*get *", out: `{"items":[]}`},
 			})
 
-			require.ErrorIs(t, helmRollback(t.Context(), testKube(), "1m", 3), tt.wantErr)
+			err := helmRollback(t.Context(), testKube(), "1m", 3)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.made != "", strings.Contains(fmt.Sprint(err), "does not delete them in a second rollback: Deployment nullify/"+tt.made))
+			require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), " delete ")
 			require.Equal(t, tt.wantRollbacks, strings.Count(strings.Join(loggedCalls(t, calls), "\n"), " rollback nullify 3"))
 		})
 	}
@@ -316,6 +328,7 @@ func TestNewObjects(t *testing.T) {
 		{name: "a CronJob", apiVersion: "batch/v1", kind: "CronJob", metadata: `"namespace":"nullify",` + own, wantRemove: []string{"CronJob nullify/added"}},
 		{name: "a ClusterRole", apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", metadata: own, wantRemove: []string{"ClusterRole added"}},
 		{name: "a Deployment that helm did not make yet", apiVersion: "apps/v1", kind: "Deployment", metadata: own, absent: true},
+		{name: "an admission policy", apiVersion: "admissionregistration.k8s.io/v1", kind: "ValidatingAdmissionPolicy", metadata: own, wantRemove: []string{"ValidatingAdmissionPolicy added"}},
 		{name: "a PersistentVolumeClaim", apiVersion: "v1", kind: "PersistentVolumeClaim", metadata: own, wantLeft: "never deletes this kind", wantHelm: "PersistentVolumeClaim added. WARNING: it holds data"},
 		{name: "a Secret", apiVersion: "v1", kind: "Secret", metadata: own, wantLeft: "never deletes this kind", wantHelm: "Secret added. WARNING: it holds data"},
 		{name: "a Namespace", apiVersion: "v1", kind: "Namespace", metadata: own, wantLeft: "never deletes this kind", wantHelm: "Namespace added\n"},
@@ -343,7 +356,9 @@ func TestNewObjects(t *testing.T) {
 			})
 			var preview bytes.Buffer
 
-			found, err := readNewObjects(t.Context(), testKube(), 3)
+			last, _, err := readHelmState(t.Context(), testKube())
+			require.NoError(t, err)
+			found, err := readNewObjects(t.Context(), testKube(), last, 3)
 			require.NoError(t, err)
 			found.print(&preview)
 			require.NoError(t, found.delete(t.Context(), testKube(), "1m"))

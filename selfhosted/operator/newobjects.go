@@ -23,6 +23,7 @@ var deletableKinds = []string{
 	"autoscaling/HorizontalPodAutoscaler", "policy/PodDisruptionBudget",
 	"rbac.authorization.k8s.io/Role", "rbac.authorization.k8s.io/RoleBinding",
 	"rbac.authorization.k8s.io/ClusterRole", "rbac.authorization.k8s.io/ClusterRoleBinding",
+	"admissionregistration.k8s.io/ValidatingAdmissionPolicy", "admissionregistration.k8s.io/ValidatingAdmissionPolicyBinding",
 }
 
 // chartObject identifies an object of a chart.
@@ -96,14 +97,13 @@ type newObjects struct {
 	byHelm []chartObject
 }
 
-// readNewObjects finds the objects that the last revision has, that revision to
+// readNewObjects finds the objects that revision last has, that revision to
 // does not have and that exist. After an upgrade that finished, only helm
 // deletes them.
-func readNewObjects(ctx context.Context, k *kube, to int) (newObjects, error) {
+func readNewObjects(ctx context.Context, k *kube, last helmState, to int) (newObjects, error) {
 	var found newObjects
-	last, _, err := readHelmState(ctx, k)
-	if err != nil || last.Version == to {
-		return found, err
+	if last.Version == to {
+		return found, nil
 	}
 	target, err := revisionObjects(ctx, k, to)
 	if err != nil || len(target) == 0 {
@@ -167,6 +167,15 @@ func (n newObjects) removed() []string {
 	var names []string
 	for _, object := range n.remove {
 		names = append(names, object.String())
+	}
+	return names
+}
+
+// kept returns the names of the objects that the CLI leaves.
+func (n newObjects) kept() []string {
+	var names []string
+	for _, left := range n.left {
+		names = append(names, left.object.String())
 	}
 	return names
 }

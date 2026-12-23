@@ -107,7 +107,7 @@ func TestBusyReleaseError(t *testing.T) {
 		deployed string
 		want     string
 	}{
-		{name: "a helm command runs now", deployed: "2026-12-16T11:40:00Z", want: "another setup, upgrade or helm command is changing release nullify now. It ends within the helm wait (45m)"},
+		{name: "a helm command runs now", deployed: "2026-12-16T11:40:00Z", want: "another setup, upgrade or helm command is changing release nullify now. It has normally ended by 2026-12-16T14:00:00Z"},
 		{name: "a stopped helm command", deployed: "2026-12-16T09:00:00Z", want: "revision 7 of release nullify is pending-upgrade since 2026-12-16T09:00:00Z, which a helm command that still runs or was killed leaves"},
 	}
 	for _, tt := range tests {

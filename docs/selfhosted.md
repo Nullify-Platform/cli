@@ -327,8 +327,8 @@ by itself:
 | Case | What the automatic rollback does |
 | --- | --- |
 | helm made no new revision | Nothing changed: it starts the workloads again and closes the journal. |
-| The backup has the databases | It runs `rollback --backup <dir>`: it restores every database from the backup and rolls helm back to the revision of the backup. The data written after the backup is lost; the release was in maintenance mode, so no scan wrote data. |
-| No backup of the databases (`--no-backup` or `--backup-skip-databases`), and the target chart has the migration key of the installed chart | No migration ran, so it rolls helm back to the revision before the upgrade and starts the workloads. |
+| The backup has the databases | It runs `rollback --backup <dir>`: it restores every database from the backup and rolls helm back to the revision of the backup. The data written after the backup is lost; the release was in maintenance mode, so no scan wrote data. It also deletes the objects of the release without data that only the failed upgrade made, without a preview; the output and `maintenance status` list them. |
+| No backup of the databases (`--no-backup` or `--backup-skip-databases`), and the target chart has the migration key of the installed chart | No migration ran, so it rolls helm back to the revision before the upgrade and starts the workloads. When helm refuses and objects that only the failed upgrade made still exist, it stops, names them and keeps the lock. |
 | No backup of the databases, and the migrations changed | It does not roll back: migrations are forward only, and only a backup or your provider snapshot returns the data. The release stays in maintenance mode with the lock. To go back, stop the workloads with `maintenance on --apply`, restore the snapshot to the same endpoint, then run `migrate reset-runtime --apply`, `helm rollback` and `maintenance off --apply --force`: the error prints the commands. |
 
 Only a release that cannot serve rolls back: the API or another workload is

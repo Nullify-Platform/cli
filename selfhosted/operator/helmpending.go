@@ -92,10 +92,9 @@ func (p *pendingRevision) describe(k *kube) string {
 }
 
 // ends returns the time at which a helm command that made the revision has
-// ended, whatever happened to it. helm gives its timeout to the hooks before
-// the change, to the wait and to the hooks after it. The command that made the
-// revision can have had a longer timeout than this one, so the default is the
-// least.
+// normally ended. It is an estimate: helm gives its timeout to each hook and to
+// the wait, and that command can have had a longer timeout than this one, so
+// the default is the least.
 func (p *pendingRevision) ends(timeout string) time.Time {
 	wait, _ := time.ParseDuration(timeout)
 	return p.Info.LastDeployed.Add(3*max(wait, defaultHelmWait) + helmGrace)
@@ -104,7 +103,7 @@ func (p *pendingRevision) ends(timeout string) time.Time {
 // checkStale fails while the helm command that made the revision can still
 // run. It cannot when the run of j that started it recorded its end, when the
 // operator marked that run as ended with maintenance unlock --force, or when
-// the revision is older than the helm wait.
+// the time of ends has passed.
 func (p *pendingRevision) checkStale(k *kube, j *journal, timeout string, now time.Time) error {
 	if p.Info.LastDeployed.IsZero() {
 		return fmt.Errorf("%w: %s, and helm records no time for it, so the CLI cannot tell whether a helm command still runs. Nothing changed", ErrHelmPending, p.describe(k))
@@ -116,7 +115,7 @@ func (p *pendingRevision) checkStale(k *kube, j *journal, timeout string, now ti
 	if now.After(ends) {
 		return nil
 	}
-	return fmt.Errorf("%w: %s, and the helm command that made it can still run. %s It ends by %s at the latest: run this command again when it ended, or after that time. Nothing changed",
+	return fmt.Errorf("%w: %s, and the helm command that made it can still run. %s It has normally ended by %s: run this command again after that time, when you see no helm process. When the run of this CLI that started it was killed and no helm process runs, you need not wait: nullify selfhosted maintenance unlock --force records its end. Nothing changed",
 		ErrHelmPending, p.describe(k), findHelm, ends.UTC().Format(time.RFC3339))
 }
 
@@ -258,7 +257,7 @@ func (p *pendingRevision) markFailed(ctx context.Context, k *kube, record *helmR
 	if err := record.markFailed(ctx, k, p.Version); err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s, and no helm command can still end it: no run holds the maintenance lock and no hook Job works. "+
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s, and no helm command works on it: the run that started it ended or its time has passed, no run holds the maintenance lock and no hook Job works. "+
 		"Marked the revision failed in Secret %s: only its status and description changed. The earlier record, which can hold secret values, is in %s\n",
 		p.describe(k), helmRecordName(k, p.Version), path)
 	return nil

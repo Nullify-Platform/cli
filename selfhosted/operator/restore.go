@@ -173,6 +173,9 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		return refuseUnfinished(ctx, k)
 	}
 	if installed {
+		if err := checkRestorable(values, o, manifest.Databases); err != nil {
+			return err
+		}
 		if err := freeStaleRevision(ctx, k, prior, o.timeout, time.Now()); err != nil {
 			return err
 		}
@@ -610,12 +613,32 @@ func restoreTarget(ctx context.Context, k *kube, installed bool, installArgs []s
 	return plan.values(k.release)
 }
 
+// checkRestorable fails when the release cannot take the databases of the
+// backup.
+func checkRestorable(values *chartValues, o restoreOptions, databases []string) error {
+	if values.facts.ReadonlyPostgres.TokenAuth {
+		return fmt.Errorf("%w: restoring database dumps requires PostgreSQL password authentication; use the provider's snapshot restore with cloud token authentication", ErrInvalidOption)
+	}
+	if o.stamp != "" {
+		return nil
+	}
+	if err := checkDatabaseLayout(values); err != nil {
+		return err
+	}
+	for _, database := range databases {
+		if !slices.Contains(values.facts.Databases, database) {
+			return fmt.Errorf("%w: the release has no database %s, only %s", ErrInvalidBackup, database, strings.Join(values.facts.Databases, ", "))
+		}
+	}
+	return nil
+}
+
 // planRestore makes the checks that can refuse the restore and changes
 // nothing. It returns the saved Secrets that exist and the step that loads the
 // data.
 func planRestore(ctx context.Context, k *kube, values *chartValues, o restoreOptions, databases []string, secrets []savedSecret) (map[string]bool, func(context.Context) error, error) {
-	if values.facts.ReadonlyPostgres.TokenAuth {
-		return nil, nil, fmt.Errorf("%w: restoring database dumps requires PostgreSQL password authentication; use the provider's snapshot restore with cloud token authentication", ErrInvalidOption)
+	if err := checkRestorable(values, o, databases); err != nil {
+		return nil, nil, err
 	}
 	if o.stamp != "" {
 		job, err := planStamp(ctx, k, o)
@@ -623,14 +646,6 @@ func planRestore(ctx context.Context, k *kube, values *chartValues, o restoreOpt
 			return nil, nil, err
 		}
 		return nil, func(ctx context.Context) error { return restoreStamp(ctx, k, job, o.timeout) }, nil
-	}
-	if err := checkDatabaseLayout(values); err != nil {
-		return nil, nil, err
-	}
-	for _, database := range databases {
-		if !slices.Contains(values.facts.Databases, database) {
-			return nil, nil, fmt.Errorf("%w: the release has no database %s, only %s", ErrInvalidBackup, database, strings.Join(values.facts.Databases, ", "))
-		}
 	}
 	present, err := presentSecrets(ctx, k, secrets, o.force)
 	if err != nil {

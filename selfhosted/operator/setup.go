@@ -1218,10 +1218,13 @@ func (r *setupRun) install(ctx context.Context) error {
 // killed process).
 func busyReleaseError(ctx context.Context, k *kube, timeout string, now time.Time) error {
 	p, err := readPendingRevision(ctx, k)
-	if err == nil && p != nil && !p.Info.LastDeployed.IsZero() && now.After(p.ends(timeout)) {
+	if err != nil || p == nil || p.Info.LastDeployed.IsZero() {
+		return fmt.Errorf("%w: another setup, upgrade or helm command is changing release %s now. Run setup again when it ended. Nothing changed", ErrHelmPending, k.release)
+	}
+	if now.After(p.ends(timeout)) {
 		return p.explain(ctx, k)
 	}
-	return fmt.Errorf("%w: another setup, upgrade or helm command is changing release %s now. It ends within the helm wait (%s); then run setup again. Nothing changed", ErrHelmPending, k.release, timeout)
+	return fmt.Errorf("%w: another setup, upgrade or helm command is changing release %s now. It has normally ended by %s; then run setup again. Nothing changed", ErrHelmPending, k.release, p.ends(timeout).UTC().Format(time.RFC3339))
 }
 
 // rolloutInterval is how often the CLI shows the rollout while helm runs.

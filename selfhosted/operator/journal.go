@@ -89,7 +89,10 @@ type journal struct {
 	TargetRevision int `json:"targetRevision,omitempty"`
 	// Removed names the objects of the interrupted upgrade that a rollback
 	// deletes.
-	Removed       []string `json:"removed,omitempty"`
+	Removed []string `json:"removed,omitempty"`
+	// Left names the objects of the interrupted upgrade that a rollback does not
+	// delete.
+	Left          []string `json:"left,omitempty"`
 	Recipient     string   `json:"recipient,omitempty"`
 	SkipDatabases bool     `json:"skipDatabases,omitempty"`
 	NoBackup      bool     `json:"noBackup,omitempty"`
@@ -532,6 +535,9 @@ func (j *journal) print(w io.Writer) {
 	}
 	if len(j.Removed) > 0 {
 		_, _ = fmt.Fprintf(w, "  deletes the objects of the interrupted upgrade: %s\n", strings.Join(j.Removed, ", "))
+	}
+	if len(j.Left) > 0 {
+		_, _ = fmt.Fprintf(w, "  does not delete these objects of the interrupted upgrade: %s\n", strings.Join(j.Left, ", "))
 	}
 	for _, s := range j.Steps {
 		line := fmt.Sprintf("  %-8s %-10s %s", s.State, s.Name, s.At.Format(time.RFC3339))

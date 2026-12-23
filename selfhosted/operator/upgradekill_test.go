@@ -21,7 +21,8 @@ import (
 // clusterTool stands in for helm and kubectl of a cluster that keeps its state:
 // the journal, the Lease, one Deployment, the helm revision, which stays pending
 // when helm is killed, and the database. A rollback from an upgrade that was
-// killed first fails over an object that only the old chart has. It
+// killed first fails over an object that only the old chart has: that object
+// exists, and the one of the new chart does not. It
 // logs each change to the file events. After event number $(<kill), the run
 // that uses the cluster is dead: each later call fails with the text of the file
 // death and changes nothing. With an empty death, only the call of that event
@@ -90,6 +91,10 @@ case "$call" in
   *" get secret sh.helm.release.v1."*) show record; exit ;;
   *" replace -f -"*)
     if [[ "$input" == *'"name":"sh.helm.release.v1.'* && "$input" == *'"status":"failed"'* ]]; then : >pending; event 'revision failed'; exit; fi ;;
+  "helm "*" get manifest "*" --revision 3") printf 'apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: nullify-backfill-1\n'; exit ;;
+  "helm "*" get manifest "*) printf 'apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: nullify-backfill-2\n'; exit ;;
+  *" get -f - "*) exit ;;
+  *" delete -f - "*) event 'delete objects'; exit ;;
   "helm "*" history "*) printf '[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":%s,"status":"failed","chart":"nullify-1.3.0"}]' "$revision"; exit ;;
   "helm "*" rollback "*)
     value pending
