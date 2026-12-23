@@ -391,13 +391,15 @@ func TestTeamsOnAReleaseWithAzureDevOps(t *testing.T) {
 		wantShared string
 		wantTenant string
 		wantClient string
+		wantNext   string
 		wantErr    error
 	}{
-		{name: "the bot takes the application and the Secret of Azure DevOps", env: ado("nullify-azure-devops"), wantShared: "nullify-azure-devops", wantTenant: "tid", wantClient: "ado-client"},
-		{name: "Azure DevOps without a Secret", env: ado(""), wantTenant: "tid", wantClient: "ado-client"},
+		{name: "the bot takes the application and the Secret of Azure DevOps", env: ado("nullify-azure-devops"), wantShared: "nullify-azure-devops", wantTenant: "tid", wantClient: "ado-client", wantNext: "--tenant-id tid --appid ado-client"},
+		{name: "Azure DevOps without a Secret", env: ado(""), wantTenant: "tid", wantClient: "ado-client", wantNext: "--tenant-id tid --appid ado-client"},
 		{name: "another client id", env: ado("nullify-azure-devops"), clientID: "other", wantTenant: "tid", wantClient: "other", wantErr: ErrInvalidOption},
 		{name: "the Teams CLI would register a second application", env: ado("nullify-azure-devops"), teamsCLI: true, wantErr: ErrInvalidOption},
-		{name: "no Azure DevOps", env: testIntegrationEnv("oidc")},
+		{name: "no Azure DevOps", env: testIntegrationEnv("oidc"), wantNext: "app package"},
+		{name: "the Teams CLI makes the app", env: testIntegrationEnv("oidc"), teamsCLI: true, wantNext: "central channel"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -410,6 +412,7 @@ func TestTeamsOnAReleaseWithAzureDevOps(t *testing.T) {
 			require.Equal(t, tt.wantShared, plan.sharedSecret)
 			require.Equal(t, tt.wantTenant, *o.answer("tenant-id"))
 			require.Equal(t, tt.wantClient, *o.answer("client-id"))
+			require.Contains(t, strings.Join(plan.next, "\n"), tt.wantNext)
 		})
 	}
 }

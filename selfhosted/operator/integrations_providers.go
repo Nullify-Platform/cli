@@ -264,22 +264,31 @@ func gitlabPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error
 	return plan, nil
 }
 
-// teamsBotCommands make the bot of an Entra application that exists, and turn on
-// its Teams channel.
-const teamsBotCommands = "az bot create --resource-group <resource group> --name nullify-teams-bot --app-type SingleTenant --appid <client id> --tenant-id <tenant id>, " +
-	"then az bot msteams create --resource-group <resource group> --name nullify-teams-bot"
+// teamsPackageStep tells how to get the Teams app that --use-teams-cli makes by
+// itself.
+const teamsPackageStep = "when the release has the values, get the Teams app package from it, and a Teams administrator uploads it: steps 5 and 6 of https://docs.nullify.ai/self-hosted/integrations#set-up-by-hand"
+
+// teamsBotStep tells how to make the bot of an Entra application that exists, and
+// how to turn on its Teams channel.
+func teamsBotStep(tenant, client string) string {
+	const bot = " --resource-group <resource group> --name <name that is unique in Azure>"
+	return "az bot create" + bot + " --app-type SingleTenant --tenant-id " + firstNonEmpty(tenant, "<tenant id>") + " --appid " + firstNonEmpty(client, "<client id>") +
+		", then az bot msteams create" + bot + " with the same name. The Azure CLI needs a sign-in to the tenant with a subscription, and the resource group must exist. " +
+		"Give the bot no messaging endpoint: it only sends messages, and nothing of the install becomes public"
+}
 
 func teamsPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) {
+	const central = "set the central channel of Microsoft Teams, which the web app cannot set yet: https://docs.nullify.ai/self-hosted/operations#set-the-microsoft-teams-central-channel"
 	plan := integrationPlan{
 		steps: []string{
 			"In the Microsoft Entra admin center, register a single-tenant application for the Teams bot, and add a client secret.",
-			"Give this command the tenant id, the application (client) id and the client secret.",
 			"Give the application the Microsoft Graph application permissions " + strings.Join(teamsPermissions, ", ") + ", and grant admin consent.",
-			"Make an Azure Bot resource for the application, with no messaging endpoint: " + teamsBotCommands + ". The bot only sends messages, and nothing of the install becomes public.",
+			"Make an Azure Bot for the application: " + teamsBotStep(*o.answer("tenant-id"), *o.answer("client-id")) + ".",
+			"Give this command the tenant id, the application (client) id and the client secret.",
 			"Or run this command with " + o.flag("use-teams-cli") + ", which does these steps.",
 		},
 		open: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
-		next: []string{"an owner of each team that gets messages adds the Teams app of the bot to the team.", "set the central channel of Microsoft Teams, which the web app cannot set yet: https://docs.nullify.ai/self-hosted/operations#set-the-microsoft-teams-central-channel"},
+		next: []string{teamsPackageStep + ".", "an owner of each team that gets messages adds the app to the team.", central},
 	}
 	if e.values.Advanced.SCM.AzureDevOps.Enabled {
 		return teamsWithAzureDevOps(e, o, plan)
@@ -289,7 +298,7 @@ func teamsPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error)
 			"With --apply, this command creates the bot, its Entra application and its Teams app with the Teams CLI, or reuses those that exist. The bot has no messaging endpoint: it only sends messages, and nothing of the install becomes public.",
 			"It gives the application the Microsoft Graph application permissions " + strings.Join(teamsPermissions, ", ") + " with the Azure CLI. An administrator grants the consent.",
 		}
-		plan.open = ""
+		plan.open, plan.next = "", []string{central}
 		plan.prepare = teamsTenantAnswer
 		plan.create = teamsEnsureApp
 	}
@@ -315,11 +324,17 @@ func teamsWithAzureDevOps(e integrationEnv, o *integrationOptions, plan integrat
 			return integrationPlan{}, fmt.Errorf("%w: --%s %s is not %s of %s, and %s: leave out --%s. Nothing changed", ErrInvalidOption, flag, given, want, path, rule, flag)
 		}
 	}
+	graph := strings.Join(teamsPermissions, ", ") + ", and grant admin consent"
+	bot := teamsBotStep(*o.answer("tenant-id"), *o.answer("client-id"))
 	plan.steps = []string{
 		"Azure DevOps of this release has its Entra application, and " + rule + ": the bot uses its tenant id and client id.",
-		"The bot only sends messages: Teams needs no messaging endpoint, and nothing of the install becomes public.",
-		"Give that application the Microsoft Graph application permissions " + strings.Join(teamsPermissions, ", ") + ", grant admin consent, and make an Azure Bot resource for it: " + teamsBotCommands + ".",
+		"Give that application the Microsoft Graph application permissions " + graph + ".",
+		"Make an Azure Bot for it: " + bot + ".",
 	}
+	plan.next = append([]string{
+		"give the Entra application of Azure DevOps the Microsoft Graph application permissions " + graph + ", if nobody did that yet.",
+		"make an Azure Bot for it, if nobody did that yet: " + bot + ".",
+	}, plan.next...)
 	if secret := e.values.Advanced.SCM.AzureDevOps.ExistingSecret; secret != "" {
 		plan.sharedSecret = secret
 		plan.steps[0] += " Its client secret is in Secret " + secret + ", so the command asks for none."
