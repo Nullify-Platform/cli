@@ -32,6 +32,7 @@ func TestUninstallPreviewNamesOnlyTheNamespacesThatAPurgeDeletes(t *testing.T) {
 				{match: "helm*get values*", out: `{"advanced":{"jobs":{"namespace":"scan-jobs"}}}`},
 				{match: "kubectl*get namespace scan-jobs*", out: tt.jobsOwner},
 				{match: "kubectl*get namespace nullify-recipe-sandbox*", out: ""},
+				{match: "kubectl*get priorityclasses*", out: `{"items":[]}`},
 			})
 			k := testKube()
 			cmd := &cobra.Command{}
@@ -143,7 +144,7 @@ func TestUninstallStopsWhenTheWorkloadsDoNotStop(t *testing.T) {
 
 			require.ErrorIs(t, err, ErrTimeout)
 			require.ErrorContains(t, err, tt.want)
-			require.ErrorContains(t, err, "nullify selfhosted maintenance off --apply starts them again")
+			require.ErrorContains(t, err, "nullify selfhosted --kube-context c maintenance off --apply starts them again")
 			require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), " uninstall nullify")
 		})
 	}

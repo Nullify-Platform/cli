@@ -64,16 +64,16 @@ func preflight(ctx context.Context, k *kube, values *chartValues, r *report) {
 		checkKubeAPIEgress(ctx, k, values, r)
 	}
 	checkStorage(ctx, k, values, r)
+	checkClusterObjects(ctx, k, values, r)
 	checkRuntimeClasses(ctx, k, values, r)
 	checkIngress(ctx, k, values, r)
 	checkReferences(ctx, k, values, r)
 	checkSecretPlans(ctx, k, values, r)
 	checkIdentity(values, r)
 	checkPlatformIdentity(values, r)
-	checkTerraformModule(values, r)
+	checkTerraformModule(ctx, k, values, r)
 	checkLoadBalancers(ctx, k, values, r)
 	checkSourceControl(ctx, values, r)
-	checkLicense(ctx, k, values, r)
 	checkCapacity(ctx, k, values, r)
 	checkJobRoom(ctx, k, values, r)
 	checkAI(values, r)
@@ -244,7 +244,7 @@ func checkWebhooks(values *chartValues, r *report) {
 		}
 		r.pass("webhooks", "direct: the git servers send events to "+origin+githubWebhookPath)
 	case "relay":
-		r.pass("webhooks", "relay: the install reads the GitHub deliveries and the changes of each relay connection")
+		r.pass("webhooks", "relay: the install reads the GitHub deliveries and the changes of each relay connection; the rows "+githubWebhookCheck+" and "+githubDeliveriesCheck+" check the App")
 	default:
 		r.add(checkResult{check: "webhooks", status: statusFail, detail: fmt.Sprintf("%q is not direct or relay", values.Webhooks), fix: "set webhooks in the values file"})
 	}
@@ -767,32 +767,6 @@ func uncoveredKubeAPICIDRs(cidrs, addresses []string) []string {
 	return missing
 }
 
-func checkStorage(ctx context.Context, k *kube, values *chartValues, r *report) {
-	if !values.NeedsPersistentVolumes() {
-		return
-	}
-	if class := values.storageClass(); class != "" {
-		if exists(ctx, k, r, "advanced.storageClassName", "storageclass", class, false) {
-			r.pass("storage class", class+" exists")
-		} else if preset, ok := presetOf(values.Platform); ok && values.Advanced.StorageClassName == "" && preset.storageSetup != "" {
-			r.results[len(r.results)-1].fix = preset.storageSetup
-		}
-		return
-	}
-	out, err := k.kubectl(ctx, "get", "storageclass", "--output=jsonpath={range .items[*]}{.metadata.name}={.metadata.annotations.storageclass\\.kubernetes\\.io/is-default-class}{\"\\n\"}{end}")
-	if err != nil {
-		r.fail("storage class", err.Error())
-		return
-	}
-	for _, line := range strings.Fields(string(out)) {
-		if className, isDefault := strings.CutSuffix(line, "=true"); isDefault {
-			r.pass("storage class", "default "+className)
-			return
-		}
-	}
-	r.warn("storage class", "no default StorageClass; set the storageClassName of each internal dependency")
-}
-
 func checkRuntimeClasses(ctx context.Context, k *kube, values *chartValues, r *report) {
 	sandboxClass, sandboxOption := values.sandboxRuntimeClass()
 	classes := []struct{ option, name, kind string }{
@@ -809,7 +783,7 @@ func checkRuntimeClasses(ctx context.Context, k *kube, values *chartValues, r *r
 		case err != nil:
 			r.fail(class.option, err.Error())
 		case len(handler) == 0:
-			fix := missingObjectFix(class.option, "runtimeclass", class.name, "")
+			fix := missingObjectFix(k, class.option, "runtimeclass", class.name)
 			if preset, ok := presetOf(values.Platform); ok && class.name == sandboxClass {
 				fix = preset.sandboxSetup
 			}
@@ -1024,13 +998,13 @@ func exists(ctx context.Context, k *kube, r *report, option, kind, objectName st
 		result := checkResult{check: option, status: statusFail, detail: err.Error()}
 		if strings.Contains(err.Error(), "doesn't have a resource type") {
 			result.detail = fmt.Sprintf("the cluster does not know the kind %s", kind)
-			result.fix = missingObjectFix(option, kind, objectName, k.namespace)
+			result.fix = missingObjectFix(k, option, kind, objectName)
 		}
 		r.add(result)
 		return false
 	}
 	if len(strings.TrimSpace(string(out))) == 0 {
-		r.add(checkResult{check: option, status: statusFail, detail: fmt.Sprintf("%s %s does not exist", kind, objectName), fix: missingObjectFix(option, kind, objectName, k.namespace)})
+		r.add(checkResult{check: option, status: statusFail, detail: fmt.Sprintf("%s %s does not exist", kind, objectName), fix: missingObjectFix(k, option, kind, objectName)})
 		return false
 	}
 	return true
@@ -1046,16 +1020,16 @@ var secretKeyHints = map[string]string{
 }
 
 // missingObjectFix names the command or value that makes a missing object.
-func missingObjectFix(option, kind, objectName, namespace string) string {
+func missingObjectFix(k *kube, option, kind, objectName string) string {
 	switch kind {
 	case "secret":
 		if option == "license.existingSecret" {
 			return "nullify selfhosted license install <license.json> --apply makes it from the licence file of this install"
 		}
 		keys := firstNonEmpty(secretKeyHints[option], "<key>=<file with the value> (the keys: README, Secrets)")
-		return fmt.Sprintf("kubectl --namespace %s create secret generic %s --from-file=%s (a file keeps the value out of the shell history; remove it after); nullify selfhosted secrets init makes only the Secrets that Nullify owns", namespace, objectName, keys)
+		return fmt.Sprintf("%s --from-file=%s (a file keeps the value out of the shell history; remove it after); nullify selfhosted secrets init makes only the Secrets that Nullify owns", k.kubectlHint("create secret generic "+objectName), keys)
 	case "configmap":
-		return fmt.Sprintf("kubectl --namespace %s create configmap %s --from-file=ca.crt=<ca.pem> for a CA bundle", namespace, objectName)
+		return k.kubectlHint("create configmap "+objectName+" --from-file=ca.crt=<ca.pem>") + " for a CA bundle"
 	case "clusterissuer.cert-manager.io":
 		return "install cert-manager and create the ClusterIssuer, or set tls.mode to secret or upstream"
 	case "ingressclass":

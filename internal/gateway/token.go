@@ -291,6 +291,11 @@ func classifyGatewayHTTPError(statusCode int, hdr http.Header, body []byte) erro
 			return fmt.Errorf("%w (HTTP %d): %s", ErrForbidden, statusCode, msg)
 		}
 		return fmt.Errorf("%w (HTTP %d)", ErrForbidden, statusCode)
+	case http.StatusNotImplemented:
+		if msg != "" {
+			return fmt.Errorf("%w (HTTP %d): %s", ErrUnavailable, statusCode, msg)
+		}
+		return fmt.Errorf("%w (HTTP %d)", ErrUnavailable, statusCode)
 	case http.StatusPaymentRequired, http.StatusTooManyRequests:
 		retryAfter := parseRetryAfter(hdr.Get("Retry-After"))
 		return &BudgetError{

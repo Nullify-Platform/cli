@@ -45,6 +45,9 @@ type restoreOptions struct {
 	replaceInstallation string
 	// confirmRelease is --confirm-release.
 	confirmRelease string
+	// missing are the databases that the restore makes, because they do not
+	// exist.
+	missing []missingDatabase
 	// refreshPullSecrets writes a fresh registry login to the image pull
 	// Secrets of the release, whose saved copy has expired.
 	refreshPullSecrets func(context.Context, *kube, *chartValues) error
@@ -145,9 +148,21 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 			_, _ = fmt.Fprintln(k.stderr, warning)
 		}
 	}
+	if installed && o.stamp == "" && !keepData && !values.facts.ReadonlyPostgres.TokenAuth {
+		checkCtx, stop := interruptible(ctx)
+		o.missing, err = missingDatabases(checkCtx, k, values, o.from)
+		stop()
+		if err != nil {
+			return err
+		}
+		if len(o.missing) > 0 {
+			question += fmt.Sprintf(" These databases do not exist, and the restore makes them: %s.", databaseNames(o.missing))
+		}
+	}
 	if err := confirmRestore(ctx, k, in, o, question); err != nil {
 		return err
 	}
+	existing := values.withoutDatabases(o.missing)
 	present, load, err := planRestore(ctx, k, values, o, manifest.Databases, secrets)
 	if err != nil {
 		return err
@@ -156,8 +171,8 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		return refuseUnfinished(ctx, k)
 	}
 	checkCtx, stopCheck := interruptible(ctx)
-	err = checkRestoreDatabases(checkCtx, k, values, o, installed, installArgs, secrets)
-	if err == nil && installed && o.stamp == "" && !keepData {
+	err = checkRestoreDatabases(checkCtx, k, existing, o, installed, installArgs, secrets)
+	if err == nil && installed && o.stamp == "" && !keepData && slices.Contains(existing.facts.Databases, values.Advanced.PostgreSQL.Databases.App) {
 		err = checkBackupTracksLicense(checkCtx, k, values, o.from, manifest.Databases)
 	}
 	stopCheck()
@@ -166,7 +181,7 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 	}
 	if installed && !values.temporalBundled() {
 		checkCtx, stop := interruptible(ctx)
-		err := checkTemporalStopped(checkCtx, k, values)
+		err := checkTemporalStopped(checkCtx, k, existing)
 		stop()
 		if err != nil {
 			return err
@@ -318,6 +333,9 @@ func restoreData(ctx context.Context, k *kube, o restoreOptions, j *journal, ins
 	load = func(ctx context.Context) error {
 		j.LoadStarted = true
 		if err := j.save(ctx, k, time.Now()); err != nil {
+			return err
+		}
+		if err := createDatabases(ctx, k, values, o.missing); err != nil {
 			return err
 		}
 		return loadData(ctx)
@@ -650,11 +668,10 @@ func restoreStamp(ctx context.Context, k *kube, job string, manifest []byte, tim
 	if err := k.apply(ctx, manifest); err != nil {
 		return fmt.Errorf("start restore Job %s: %w", job, err)
 	}
-	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for restore Job %s\n", job)
 	err := waitJob(ctx, k, job, restoreJobLimit)
 	logsErr := k.kubectlStream(ctx, nil, k.stdout, "logs", "job/"+job, "--all-containers", "--prefix", "--tail=100")
 	if err != nil {
-		return errors.Join(err, logsErr)
+		return errors.Join(deleteBlockedJob(ctx, k, job, err), logsErr)
 	}
 	return nil
 }

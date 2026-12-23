@@ -262,7 +262,7 @@ func (f *flagNames) boolean(target *bool, name, usage string) {
 }
 
 func (f *flagNames) secret(target *string, name, usage string) {
-	f.str(target, name, "", usage+" (file:<path> or env:<variable>)")
+	secretFlag(f.FlagSet, target, integrationFlag(f.app, name, f.prefixed), usage)
 }
 
 func (o *integrationOptions) answer(flag string) *string {
@@ -476,11 +476,11 @@ func integrationCreateCommand(s *settings, spec integrationSpec) *cobra.Command 
 func (spec integrationSpec) addFlags(set *pflag.FlagSet, o *integrationOptions, prefixed bool) {
 	f := &flagNames{FlagSet: set, app: spec.name, prefixed: prefixed}
 	for _, in := range spec.inputs {
-		usage := in.usage
 		if in.secretKey != "" {
-			usage += " (file:<path> or env:<variable>; without it, the command asks on the terminal without echo)"
+			f.secret(o.answer(in.flag), in.flag, in.usage+"; without it, the command asks on a terminal without echo")
+			continue
 		}
-		f.str(o.answer(in.flag), in.flag, "", usage)
+		f.str(o.answer(in.flag), in.flag, "", in.usage)
 	}
 	if spec.flags != nil {
 		spec.flags(f, o)
@@ -560,40 +560,13 @@ func (spec integrationSpec) clientIDPath() string {
 	return ""
 }
 
-// secretFormsHint names the forms of a secret flag.
-const secretFormsHint = "file:<path> or env:<variable>, or leave the flag out to type the value on the terminal without echo: a value on the command line shows in the shell history and the process list"
-
-// secretFlagValue reads a secret flag, which takes file:<path> or
-// env:<variable> only.
+// secretFlagValue reads the value that a secret flag refers to.
 func secretFlagValue(flag, input string) (string, error) {
-	if !strings.HasPrefix(input, "file:") && !strings.HasPrefix(input, "env:") {
-		return "", fmt.Errorf("%w: --%s takes %s. Nothing changed", ErrInvalidOption, flag, secretFormsHint)
-	}
 	value, err := resolveSecret(input, false)
 	if err != nil {
 		return "", fmt.Errorf("--%s: %w", flag, err)
 	}
 	return value, nil
-}
-
-// checkSecretFlags refuses a secret flag with a plain value before the
-// command reads the cluster.
-func checkSecretFlags(spec integrationSpec, o *integrationOptions) error {
-	flags := map[string]string{}
-	for flag, input := range o.tokens {
-		flags[flag] = *input
-	}
-	for _, in := range spec.inputs {
-		if in.secretKey != "" {
-			flags[in.flag] = *o.answer(in.flag)
-		}
-	}
-	for _, flag := range sortedKeys(flags) {
-		if input := flags[flag]; input != "" && !strings.HasPrefix(input, "file:") && !strings.HasPrefix(input, "env:") {
-			return fmt.Errorf("%w: %s takes %s. Nothing changed", ErrInvalidOption, o.flag(flag), secretFormsHint)
-		}
-	}
-	return nil
 }
 
 // addPlanValues adds the values of the plan, of the answers that are

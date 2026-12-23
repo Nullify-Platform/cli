@@ -15,8 +15,9 @@ import (
 // maintenanceOff. A stop that fails partway puts the workloads back. With
 // temporal, it stops the bundled Temporal too, for work that replaces the
 // databases. After a failed upgrade, it stops everything and keeps the journal
-// of the upgrade.
-func maintenanceOn(ctx context.Context, k *kube, timeout string, temporal bool) error {
+// of the upgrade. It refuses while the first vulnerability data import runs,
+// unless stopImport is true.
+func maintenanceOn(ctx context.Context, k *kube, timeout string, temporal, stopImport bool) error {
 	values, err := installedRelease(ctx, k)
 	if err != nil {
 		return err
@@ -33,6 +34,11 @@ func maintenanceOn(ctx context.Context, k *kube, timeout string, temporal bool) 
 	}
 	if err := refuseUnfinished(ctx, k); err != nil {
 		return err
+	}
+	if !stopImport {
+		if err := refuseRunningImport(ctx, k); err != nil {
+			return err
+		}
 	}
 
 	sig := catchSignals(ctx, k.stderr, operationMaintenance)
@@ -57,7 +63,7 @@ func maintenanceOn(ctx context.Context, k *kube, timeout string, temporal bool) 
 		j.Error = err.Error()
 		if resumeErr := resumeWorkloads(cleanup, k, cleanupTimeout(timeout)); resumeErr != nil {
 			j.State = journalHeld
-			return errors.Join(err, fmt.Errorf("start the workloads again: %w. Release %s may be partly stopped and keeps the maintenance lock: run %s", resumeErr, k.release, startAndUnlock),
+			return errors.Join(err, lockKept{fmt.Errorf("start the workloads again: %w. Release %s may be partly stopped and keeps the maintenance lock: run %s", resumeErr, k.release, startAndUnlock)},
 				j.save(cleanup, k, time.Now()))
 		}
 		j.State = journalAborted
@@ -66,7 +72,7 @@ func maintenanceOn(ctx context.Context, k *kube, timeout string, temporal bool) 
 	j.record(stepQuiesce, stepDone, "", time.Now())
 	j.State = journalHeld
 	if err := j.save(cleanup, k, time.Now()); err != nil {
-		return fmt.Errorf("%w. The workloads of release %s are stopped: %s starts them", err, k.release, startAndUnlock)
+		return lockKept{fmt.Errorf("%w. The workloads of release %s are stopped: %s starts them", err, k.release, startAndUnlock)}
 	}
 	_, _ = fmt.Fprintf(k.stdout, "release %s is in maintenance mode: the workloads are stopped and the CronJobs suspended. nullify selfhosted maintenance off --apply starts them\n", k.release)
 	return nil
@@ -206,7 +212,7 @@ func maintenanceOff(ctx context.Context, k *kube, timeout string, force bool) er
 		if previous == journalAborted || previous == "" {
 			j.State = journalHeld
 		}
-		return errors.Join(fmt.Errorf("%w; the release keeps the maintenance lock: run %s", err, startAndUnlock), j.save(cleanup, k, time.Now()))
+		return errors.Join(lockKept{fmt.Errorf("%w; the release keeps the maintenance lock: run %s", err, startAndUnlock)}, j.save(cleanup, k, time.Now()))
 	}
 	j.State = endedByMaintenanceOff(j.Operation, previous)
 	if j.State == journalForced {
@@ -214,7 +220,7 @@ func maintenanceOff(ctx context.Context, k *kube, timeout string, force bool) er
 	}
 	j.record(stepResume, stepDone, "", time.Now())
 	if err := j.save(cleanup, k, time.Now()); err != nil {
-		return fmt.Errorf("%w. The workloads of release %s run, but it keeps the maintenance lock: run %s", err, k.release, startAndUnlock)
+		return lockKept{fmt.Errorf("%w. The workloads of release %s run, but it keeps the maintenance lock: run %s", err, k.release, startAndUnlock)}
 	}
 	if err := freeLock(cleanup, k, holder, j.Operation); err != nil {
 		return err

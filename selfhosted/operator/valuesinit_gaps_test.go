@@ -15,7 +15,7 @@ import (
 func initValues(t *testing.T, a answers) (map[string]any, error) {
 	t.Helper()
 	a.output = filepath.Join(t.TempDir(), "values.yaml")
-	if err := valuesInit(nil, &bytes.Buffer{}, &a); err != nil {
+	if err := valuesInit(testKube(), nil, &bytes.Buffer{}, &a); err != nil {
 		return nil, err
 	}
 	written, err := os.ReadFile(a.output)
@@ -457,7 +457,7 @@ func TestSetupTellsHowToCreateTheGitHubAppBeforeItsIDs(t *testing.T) {
 
 	a.webhooks = "relay"
 
-	require.Contains(t, a.githubAppSteps(), "no webhook URL")
+	require.Contains(t, a.githubAppSteps(), "webhook active, URL https://nullify.acme.example"+githubWebhookPath)
 }
 
 func TestGatewayWithoutANamespaceIsInTheReleaseNamespace(t *testing.T) {

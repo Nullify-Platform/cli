@@ -78,7 +78,7 @@ func TestBackupRefusesTokenDatabaseDumpsBeforeWriting(t *testing.T) {
 	}{
 		{name: "local database dumps", want: "use a local backup with --skip-databases"},
 		{name: "cronjob database dumps", options: backupOptions{inCluster: true}, want: "use a local backup with --skip-databases"},
-		{name: "local values and Secrets proceed to validate the recipient", options: backupOptions{skipDatabases: true}, want: "--recipient are required"},
+		{name: "local values and Secrets proceed to validate the recipient", options: backupOptions{skipDatabases: true}, want: "--recipient too when setup kept no backup certificate"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

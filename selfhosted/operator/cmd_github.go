@@ -192,7 +192,7 @@ func githubCreateCommand(s *settings) *cobra.Command {
 	f.StringVar(&o.valuesOutput, "values-output", "", "YAML values file to update with non-secret github: settings")
 	f.StringVar(&o.listen, "listen", o.listen, "local loopback listen address for the manifest callback server")
 	f.BoolVar(&o.noBrowser, "no-browser", false, "print the local start URL instead of opening a browser; also accepts a pasted callback URL on stdin")
-	f.StringVar(&o.code, "code", "", "the address that the browser shows after a person confirmed the App, as file:<path> or env:<variable>: it works once, for one hour")
+	secretFlag(f, &o.code, "code", "the address that the browser shows after a person confirmed the App: it works once, for one hour")
 	f.StringVar(&o.pageFile, "page-file", o.pageFile, "HTML page to write, which a person opens on any machine to confirm the App")
 	f.DurationVar(&o.waitBrowser, "wait-browser", 0, "how long to wait for the person in the browser (default 10m on a terminal; without one the command writes --page-file and ends with the next command)")
 	f.BoolVar(&o.replace, "replace", false, "allow overwriting an existing private-key in --secret-name")

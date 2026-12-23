@@ -152,7 +152,7 @@ func TestCheckTerraformModule(t *testing.T) {
 			values.facts.TerraformModules = map[string]string{"eks": "eks-0123456789ab"}
 			r := &report{out: new(strings.Builder)}
 
-			checkTerraformModule(values, r)
+			checkTerraformModule(t.Context(), testKube(), values, r)
 
 			var got []string
 			for _, result := range r.results {

@@ -63,7 +63,7 @@ func TestValuesInitEKSKeepsTheInfraOverlayIdentity(t *testing.T) {
 			a.output = filepath.Join(t.TempDir(), "values.yaml")
 			var out bytes.Buffer
 
-			require.NoError(t, valuesInit(nil, &out, &a))
+			require.NoError(t, valuesInit(testKube(), nil, &out, &a))
 
 			written, err := os.ReadFile(a.output)
 			require.NoError(t, err)
@@ -92,7 +92,7 @@ func TestValuesInitRDSIAMNeedsTheRegion(t *testing.T) {
 	a.platform, a.tlsMode, a.postgresProvider, a.output = "eks", "upstream", "aurora", filepath.Join(t.TempDir(), "values.yaml")
 	a.ingressPeerCIDRs = "10.0.0.0/19"
 
-	err := valuesInit(nil, &bytes.Buffer{}, &a)
+	err := valuesInit(testKube(), nil, &bytes.Buffer{}, &a)
 
 	require.ErrorContains(t, err, "--postgres-aws-region")
 }

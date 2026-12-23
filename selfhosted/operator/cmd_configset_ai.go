@@ -2,8 +2,6 @@ package operator
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
@@ -12,16 +10,17 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// aiKeyFlags maps each provider key flag of config set to its key in the
-// Secret nullify-ai, the same keys that setup writes.
-var aiKeyFlags = []struct{ flag, key, usage string }{
-	{"anthropic-api-key", "anthropic-api-key", "Anthropic API key (a value, file:<path> or env:<variable>)"},
-	{"fireworks-api-key", "fireworks-api-key", "Fireworks API key (a value, file:<path> or env:<variable>)"},
-	{"ai-gateway-api-key", "gateway-api-key", "API key of the OpenAI-compatible gateway (a value, file:<path> or env:<variable>)"},
+// aiKeyFlags maps each provider key flag of config set to the type of its
+// provider and to its key in the Secret nullify-ai, which setup writes.
+var aiKeyFlags = []struct{ flag, provider, key, usage string }{
+	{"anthropic-api-key", "anthropic", "anthropic-api-key", "Anthropic API key"},
+	{"fireworks-api-key", "fireworks", "fireworks-api-key", "Fireworks API key"},
+	{"ai-gateway-api-key", "openai-compatible", "gateway-api-key", "API key of the OpenAI-compatible gateway"},
 }
 
 // aiChange is the AI change of config set: the providers to set, as setup
-// sets them, and the provider keys to write to the Secret nullify-ai.
+// sets them, and the provider keys to write, by their key in the Secret
+// nullify-ai.
 type aiChange struct {
 	answers answers
 	inputs  map[string]*string
@@ -37,7 +36,8 @@ func (c *aiChange) flags(cmd *cobra.Command) {
 	f.StringVar(&c.answers.aiModelSpec, "ai-model", "", "gateway model as id:inputUSD:outputUSD per million tokens (with --ai-providers openaiCompatible)")
 	c.inputs = map[string]*string{}
 	for _, k := range aiKeyFlags {
-		c.inputs[k.key] = f.String(k.flag, "", k.usage+"; config set writes it to the Secret "+aiSecret+" and restarts the Deployments of the release")
+		c.inputs[k.key] = new(string)
+		secretFlag(f, c.inputs[k.key], k.flag, k.usage+"; config set writes it to the Secret that ai.providers names and restarts the Deployments of the release")
 	}
 }
 
@@ -137,6 +137,58 @@ func (c *aiChange) change(values map[string]any) {
 	}
 }
 
+// secretWrites returns the Secrets and keys that ai.providers of the values
+// names for the given provider keys. It refuses a key that no provider reads,
+// because the release would keep its old key, and a key that providers of one
+// type read from different places.
+func (c *aiChange) secretWrites(values map[string]any) ([]secretWrite, error) {
+	ai, _ := values["ai"].(map[string]any)
+	providers, _ := ai["providers"].([]any)
+	var writes []secretWrite
+	for _, k := range aiKeyFlags {
+		if c.keys[k.key] == nil {
+			continue
+		}
+		var refs []secretRef
+		for _, p := range providers {
+			provider, _ := p.(map[string]any)
+			if provider["type"] != k.provider {
+				continue
+			}
+			auth, _ := provider["auth"].(map[string]any)
+			source, _ := auth["apiKeySecret"].(map[string]any)
+			name, _ := source["name"].(string)
+			key, _ := source["key"].(string)
+			if ref := (secretRef{Name: name, Key: key}); name != "" && key != "" && !slices.Contains(refs, ref) {
+				refs = append(refs, ref)
+			}
+		}
+		switch len(refs) {
+		case 0:
+			return nil, fmt.Errorf("%w: --%s: no provider of ai.providers with type %s reads an API key from a Secret, so the release would not use this key. "+
+				"Nothing changed. Turn the provider on with --ai-providers, or see nullify selfhosted config show ai.providers", ErrInvalidOption, k.flag, k.provider)
+		case 1:
+		default:
+			var places []string
+			for _, ref := range refs {
+				places = append(places, "key "+ref.Key+" of Secret "+ref.Name)
+			}
+			return nil, fmt.Errorf("%w: --%s: the providers of ai.providers with type %s read their keys from different places (%s). Nothing changed. Write the key to the right Secret, then restart the Deployments of the release",
+				ErrInvalidOption, k.flag, k.provider, strings.Join(places, ", "))
+		}
+		i := slices.IndexFunc(writes, func(w secretWrite) bool { return w.name == refs[0].Name })
+		if i < 0 {
+			writes = append(writes, secretWrite{name: refs[0].Name, data: map[string][]byte{}})
+			i = len(writes) - 1
+		}
+		if _, taken := writes[i].data[refs[0].Key]; taken {
+			return nil, fmt.Errorf("%w: --%s: another provider reads key %s of Secret %s too, and the two flags give it two values. Nothing changed", ErrInvalidOption, k.flag, refs[0].Key, refs[0].Name)
+		}
+		writes[i].data[refs[0].Key] = c.keys[k.key]
+	}
+	return writes, nil
+}
+
 // missingAIKeys returns the keys of the Secret nullify-ai that the AI
 // providers of the values read and that neither the Secret nor a key flag
 // has.
@@ -172,33 +224,6 @@ func keyFlag(key string) string {
 		}
 	}
 	return key
-}
-
-// writeKeys adds the provider keys to the Secret nullify-ai and keeps its
-// other keys.
-func (c *aiChange) writeKeys(ctx context.Context, k *kube) error {
-	var object struct {
-		Data map[string]string `json:"data"`
-	}
-	data := map[string][]byte{}
-	if out, err := k.kubectlIn(ctx, "get", "secret", aiSecret, "--ignore-not-found", "-o", "json"); err != nil {
-		return fmt.Errorf("read Secret %s: %w", aiSecret, err)
-	} else if strings.TrimSpace(string(out)) != "" {
-		if err := json.Unmarshal(out, &object); err != nil {
-			return fmt.Errorf("decode Secret %s: %w", aiSecret, err)
-		}
-		for key, encoded := range object.Data {
-			value, err := base64.StdEncoding.DecodeString(encoded)
-			if err != nil {
-				return fmt.Errorf("decode %s of Secret %s: %w", key, aiSecret, err)
-			}
-			data[key] = value
-		}
-	}
-	for key, value := range c.keys {
-		data[key] = value
-	}
-	return writeSecret(ctx, k, k.namespace, aiSecret, "Opaque", data, nil)
 }
 
 // restartDeployments restarts the Deployments of the release, so they read

@@ -349,7 +349,7 @@ func (j *journal) open(ctx context.Context, k *kube, prior *journal, now time.Ti
 		prior = &closed
 	}
 	if undoErr := errors.Join(prior.saveAs(ctx, k, j.Holder, now), releaseLease(ctx, k, j.Holder)); undoErr != nil {
-		return errors.Join(err, fmt.Errorf("%w. This run changed nothing, but the maintenance lock can say that it runs: when the cluster answers again, run %s", undoErr, endDeadRun(j.Operation)))
+		return errors.Join(err, lockKept{fmt.Errorf("%w. This run changed nothing, but the maintenance lock can say that it runs: when the cluster answers again, run %s", undoErr, endDeadRun(j.Operation))})
 	}
 	return fmt.Errorf("%w. This run changed nothing", err)
 }
@@ -363,7 +363,7 @@ func (j *journal) fail(ctx context.Context, k *kube, now time.Time, runErr error
 	if err := j.save(ctx, k, now); err != nil {
 		return errors.Join(runErr, j.unrecorded(err, next))
 	}
-	return fmt.Errorf("%w; %s: %s%s", runErr, keeps, next, giveUp)
+	return lockKept{fmt.Errorf("%w; %s: %s%s", runErr, keeps, next, giveUp)}
 }
 
 // unrecorded is the error of a run whose end could not be recorded because of
@@ -372,8 +372,8 @@ func (j *journal) unrecorded(err error, next string) error {
 	if errors.Is(err, ErrLeaseLost) {
 		return err
 	}
-	return fmt.Errorf("record the end of this %s: %w. So the maintenance lock still says that it runs. When the cluster answers again, run %s first (its preview prints how to confirm it), then %s",
-		j.Operation, err, endDeadRun(j.Operation), next)
+	return lockKept{fmt.Errorf("record the end of this %s: %w. So the maintenance lock still says that it runs. When the cluster answers again, run %s first (its preview prints how to confirm it), then %s",
+		j.Operation, err, endDeadRun(j.Operation), next)}
 }
 
 // complete records a run that finished, and frees its Lease.

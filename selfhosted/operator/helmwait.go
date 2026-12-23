@@ -39,6 +39,16 @@ func (k *kube) helmWait(ctx context.Context, timeout string, args ...string) err
 	if err := deleteFailedMigrations(ctx, k); err != nil {
 		return err
 	}
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		watchRollout(watchCtx, k, k.stderr, rolloutInterval)
+	}()
+	defer func() {
+		stopWatch()
+		<-done
+	}()
 	if err := k.helmStream(ctx, append(args, "--timeout", timeout)...); err != nil {
 		return err
 	}

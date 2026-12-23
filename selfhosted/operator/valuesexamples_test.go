@@ -1,6 +1,8 @@
 package operator
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -181,7 +183,8 @@ func TestIngressPeerQuestions(t *testing.T) {
 
 // TestChartExamplesRenderAfterSetup renders each example values file after
 // the values that setup writes, as helm merges them, with the image pins of
-// a release. The examples alone render too, so a refusal comes from setup.
+// a release. The examples alone render too, so a refusal comes from setup. The
+// flags give each id of the GitHub App, so that setup asks GitHub nothing.
 func TestChartExamplesRenderAfterSetup(t *testing.T) {
 	helm, err := exec.LookPath("helm")
 	if err != nil {
@@ -195,13 +198,18 @@ func TestChartExamplesRenderAfterSetup(t *testing.T) {
 
 	files := exampleFiles(t, chart)
 	secrets := exampleSecretFlags()
+	appKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	keyFiles := map[string]string{"--github-private-key": writeRSAKey(t, appKey)}
+	ids := map[string][]string{"--github-private-key": {"--github-app-slug", "nullify", "--github-owner-type", "Organization", "--github-client-id", "Iv1.example"}}
 	for _, file := range files {
 		t.Run(filepath.Base(file), func(t *testing.T) {
 			secretFile := filepath.Join(t.TempDir(), "secret")
 			require.NoError(t, os.WriteFile(secretFile, []byte("example"), 0o600))
 			var flags []string
 			for _, flag := range secrets[filepath.Base(file)] {
-				flags = append(flags, flag, secretFile)
+				flags = append(flags, flag, firstNonEmpty(keyFiles[flag], secretFile))
+				flags = append(flags, ids[flag]...)
 			}
 			r := setupWithFlags(t, kubeAPIResponses, flags...)
 			r.a.platform, r.a.networkCoversNodes = "eks", "true"

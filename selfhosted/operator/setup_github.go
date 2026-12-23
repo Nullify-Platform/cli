@@ -33,6 +33,11 @@ func (r *setupRun) githubAppAnswers(ctx context.Context) error {
 			return err
 		}
 		a.githubCreate = answer == "yes"
+		if !a.githubCreate {
+			if err := r.askGitHubApp(); err != nil {
+				return err
+			}
+		}
 	}
 	if a.githubCreatePlanned() {
 		if _, named := githubAppOwner(a.githubOrg, a.dexGitHubOrg); !named && r.p == nil {
@@ -47,6 +52,26 @@ func (r *setupRun) githubAppAnswers(ctx context.Context) error {
 		}
 	}
 	return r.completeGitHubApp(ctx)
+}
+
+// askGitHubApp asks for the id and the private key of an App that exists.
+// Setup reads its other ids from GitHub with them.
+func (r *setupRun) askGitHubApp() error {
+	_, _ = fmt.Fprintf(r.p.out, "%s.\n", r.a.githubAppSteps())
+	for _, q := range []question{
+		{field: &r.a.githubAppID, flag: "github-app-id", prompt: "GitHub App id"},
+		{field: r.a.secretInput("github-private-key"), flag: "github-private-key", prompt: "GitHub App private key PEM file"},
+	} {
+		if *q.field != "" || r.a.knownSecrets[q.flag] != "" {
+			continue
+		}
+		answer, err := r.p.askValid(q)
+		if err != nil {
+			return err
+		}
+		*q.field = answer
+	}
+	return nil
 }
 
 // githubPersonal is the value of --github-org that makes the App on the

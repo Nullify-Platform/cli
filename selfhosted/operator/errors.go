@@ -50,13 +50,17 @@ var ErrNotConfirmed = errors.New("not confirmed")
 // or directory.
 var ErrOutputExists = errors.New("output already exists")
 
+// ErrDatabaseMissing is returned by restore for a database that does not exist
+// and that the roles of the release cannot make.
+var ErrDatabaseMissing = errors.New("a database of the release does not exist")
+
 // ErrSecretConflict is returned by restore when a Secret in the cluster has
 // other data than the saved one.
 var ErrSecretConflict = errors.New("secret in the cluster differs from the backup")
 
 // ErrInvalidBackup is returned by restore when the backup directory is not
 // complete.
-var ErrInvalidBackup = errors.New("backup directory is not a nullify selfhosted backup")
+var ErrInvalidBackup = errors.New("the directory is not a backup of nullify selfhosted")
 
 // ErrInvalidOption is returned for a flag value the command does not accept.
 var ErrInvalidOption = errors.New("invalid option")
@@ -150,9 +154,6 @@ var ErrVulnDataUnconfirmed = errors.New("the cluster did not confirm the content
 // happen in time. The same command continues it.
 var ErrPersonNeeded = errors.New("a person must finish this step")
 
-// ExitNeedsPerson is the exit code of ErrPersonNeeded.
-const ExitNeedsPerson = 5
-
 // ErrChartRefuses is returned when the values break a rule that the chart
 // refuses. The message is the message of the chart.
 var ErrChartRefuses = errors.New("the chart refuses these values")
@@ -169,6 +170,10 @@ var ErrRolledBack = errors.New("the change failed and the release was rolled bac
 // ErrNoAutoRollback is returned when a failed upgrade keeps the data of the
 // release, because a rollback would delete data that the backup does not have.
 var ErrNoAutoRollback = errors.New("no automatic rollback")
+
+// ErrFirstImportRuns is returned when an operation would stop the first
+// vulnerability data import, which loses the work of its unfinished sources.
+var ErrFirstImportRuns = errors.New("the first vulnerability data import is running")
 
 // ErrConnectionLost is returned when the connection to a Pod stops before the
 // result of a command is known.
@@ -189,3 +194,21 @@ var ErrNotConfirmable = errors.New("this change needs a confirmation that names 
 // ErrDiagnosisIncomplete reports that diagnose could not read the pods or the
 // events of the release.
 var ErrDiagnosisIncomplete = errors.New("the diagnosis is not complete")
+
+// ErrSignInExpired is returned when the cluster or its cloud refuses the
+// sign-in of the kubeconfig.
+var ErrSignInExpired = errors.New("the sign-in to the cluster expired or is refused: sign in again, then run the same command")
+
+// ErrMaintenanceKept is returned when a command fails and keeps the maintenance
+// lock of the release. The same command does not run again before the operation
+// ends.
+var ErrMaintenanceKept = errors.New("the release keeps the maintenance lock")
+
+// lockKept makes an error an ErrMaintenanceKept without a change of its text,
+// which says already that the lock stays.
+type lockKept struct{ error }
+
+func (e lockKept) Unwrap() []error { return []error{e.error, ErrMaintenanceKept} }
+
+// ErrUnknownCommand is returned for a subcommand that does not exist.
+var ErrUnknownCommand = errors.New("unknown command")

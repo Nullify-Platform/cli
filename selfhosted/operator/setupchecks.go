@@ -117,7 +117,7 @@ func (c *setupCheck) checkInstallIdentity(ctx context.Context, r *report) {
 		return
 	}
 	installID := strings.TrimSpace(string(data["install-id"]))
-	keyFix := fmt.Sprintf("if Nullify made the install key of this licence, give it: nullify selfhosted secrets init --kube-context %s --license <licence file> --install-key-file <key file> --apply, and run setup again", c.k.context)
+	keyFix := fmt.Sprintf("if Nullify made the install key of this licence, give it: nullify selfhosted secrets init --kube-context %s --namespace %s --release %s --license <licence file> --install-key-file <key file> --apply, and run setup again", shellWord(c.k.context), c.k.namespace, c.k.release)
 	if !found || installID == "" {
 		fix := fmt.Sprintf("run %s, send Nullify the token, and run setup again with the licence file that Nullify sends for it", request)
 		if claims.InstallPublicKey != "" {
@@ -413,8 +413,27 @@ func (c *setupCheck) checkCertificate(ctx context.Context, r *report) {
 		r.add(checkResult{check: "tls issuer", status: statusFail, detail: "ClusterIssuer " + issuer + " is not ready",
 			fix: "kubectl describe clusterissuer " + issuer + " shows why"})
 	default:
+		if hosts := c.albHosts(); len(hosts) > 0 {
+			r.add(albCertificateResult(ctx, c.k, hosts, c.values.Ingress.Annotations[albCertificateAnnotation]))
+			return
+		}
 		r.skip("tls certificate", "tls.mode "+c.values.TLS.Mode+": the load balancer or Gateway holds the certificate")
 	}
+}
+
+// albHosts returns the host names of the release that an AWS load balancer
+// serves.
+func (c *setupCheck) albHosts() []string {
+	hosts, public := c.publicHosts()
+	private := c.values.Ingress.ClassName == albIngressClass
+	webhook := firstNonEmpty(c.values.Exposure.Webhooks.ClassName, platformPublicClasses[c.values.Platform]) == albIngressClass
+	var served []string
+	for _, role := range sortedKeys(hosts) {
+		if host := hosts[role]; (private && !public[role] || webhook && public[role]) && !slices.Contains(served, host) {
+			served = append(served, host)
+		}
+	}
+	return served
 }
 
 func mapValues(m map[string]string) []string {

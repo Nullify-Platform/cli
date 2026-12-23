@@ -33,6 +33,9 @@ type settings struct {
 	g           globalOptions
 	// nodeAutoscaler is --node-autoscaler.
 	nodeAutoscaler bool
+	// targetGiven is true when a flag or the environment, and not only the
+	// current profile, selects the cluster, the namespace or the release.
+	targetGiven bool
 	// profileContext is the kube context of the install profile when no flag
 	// and no environment variable names one.
 	profileContext string
@@ -72,12 +75,13 @@ func (s *settings) kube(cmd *cobra.Command) (*kube, error) {
 		namespace:   settingFromEnv(s.namespace, "K8S_NAMESPACE", "nullify"),
 		release:     settingFromEnv(s.release, "K8S_RELEASE", "nullify"),
 		stdout:      cmd.OutOrStdout(),
-		stderr:      cmd.ErrOrStderr(),
+		stderr:      sharedWriter(cmd.ErrOrStderr()),
 		opts:        s.opts,
 		command:     "nullify " + s.commandName(cmd),
 		commandLine: commandLine("nullify "+s.commandName(cmd), cmd.Flags()),
 
 		nodeAutoscaler: s.nodeAutoscaler,
+		blockLimit:     s.blockLimit(),
 	}
 	name, err := k.contextName(cmd.Context())
 	if err != nil {
@@ -154,6 +158,16 @@ func (s *settings) changesCluster(cmd *cobra.Command) bool {
 	return false
 }
 
+// blockLimit is how long a wait goes on with a Pod that can still start: longer
+// than usual when --timeout or K8S_TIMEOUT asks for a longer wait.
+func (s *settings) blockLimit() time.Duration {
+	given, err := time.ParseDuration(settingFromEnv(s.timeout, "K8S_TIMEOUT", ""))
+	if err != nil {
+		return blockLimit
+	}
+	return max(blockLimit, given)
+}
+
 func (s *settings) timeoutValue() string {
 	return settingFromEnv(s.timeout, "K8S_TIMEOUT", "45m")
 }
@@ -217,6 +231,12 @@ apps. Every command that changes the cluster prints a preview and writes
 nothing without --apply. The chart is --chart, else the recorded chart source
 of the installed release.
 
+A script or an AI tool gives --output json: one JSON document on standard
+output, with errorCode, retrySafe and nextCommand on a failure, and the
+progress on standard error. Nothing asks a question without a terminal.
+
+` + exitCodeHelp + `
+
 Guide: https://docs.nullify.ai/self-hosted`,
 	}
 	flags := cmd.PersistentFlags()
@@ -243,6 +263,7 @@ Guide: https://docs.nullify.ai/self-hosted`,
 		upgradeCommand(s),
 		statusCommand(s),
 		infoCommand(s),
+		guideCommand(),
 		logsCommand(s),
 		bootstrapCommand(s),
 		testCommand(s),
@@ -273,7 +294,7 @@ func doctorCommand(s *settings) *cobra.Command {
 			"vector, the rights of the owner role, the connections, and long or blocked transactions. Before an install it checks an external\n" +
 			"database. It also proves that the cloud accepts each ServiceAccount with a cloud identity, and tests\n" +
 			"that a Pod with the labels of a sandbox cannot reach the Kubernetes API, the nodes or the metadata service. --no-pods leaves them out.\n" +
-			"--in-cluster also probes the other dependencies from a Pod.\n" +
+			"--in-cluster also probes the other dependencies from a Pod, and downloads a signed object store URL from a Pod of each kind.\n" +
 			"--drain-workers deletes the pipeline worker Deployments of old builds whose Temporal Worker Deployment\n" +
 			"version is drained (it runs the local temporal CLI) and reports the builds that still have pinned runs.\n" +
 			"--fix lists the fix of each problem with its command. With --fix --apply it makes the safe fixes, which change\n" +
@@ -329,6 +350,7 @@ func doctorCommand(s *settings) *cobra.Command {
 				s.checkWithdrawn(ctx, k, r)
 			}
 			preflight(ctx, k, values, r)
+			checkLicense(ctx, k, values, r)
 			checkAIKeys(ctx, k, values, r)
 			checkGitHubApp(ctx, k, values, r)
 			checkSignatureNamespaces(ctx, k, values, installed, r)
@@ -360,6 +382,7 @@ func doctorCommand(s *settings) *cobra.Command {
 				if inCluster && !noPods {
 					probeDependencies(ctx, k, values, r)
 					checkBlobStore(ctx, k, values, r)
+					checkObjectStorePaths(ctx, k, values, r)
 				}
 				if drain {
 					drainWorkers(ctx, k, values, r)
@@ -390,7 +413,7 @@ func doctorCommand(s *settings) *cobra.Command {
 	cmd.Flags().BoolVar(&apply, "apply", false, "with --fix, make the safe fixes: new image pull Secrets, the licence Secret from a newer --license file, the Secrets of secrets init")
 	cmd.Flags().BoolVar(&drain, "drain-workers", false, "also delete the pipeline worker Deployments of old builds that Temporal reports drained")
 	cmd.Flags().BoolVar(&noPods, "no-pods", false, "create no Pod in the cluster: the database, the cloud identities, the isolation of the sandboxes and the probes of --in-cluster are then not checked")
-	cmd.Flags().BoolVar(&inCluster, "in-cluster", false, "also probe PostgreSQL, the object store, Temporal, the issuer, SMTP and the AI provider from a toolbox Pod, and check object store conditional writes and presigned URLs from this machine")
+	cmd.Flags().BoolVar(&inCluster, "in-cluster", false, "also probe PostgreSQL, the object store, Temporal, the issuer, SMTP and the AI provider from a toolbox Pod, and check object store conditional writes and presigned URLs, and the way to the object store from a workload Pod, a task Job Pod and a sandbox Pod")
 	return cmd
 }
 
@@ -416,7 +439,8 @@ func healthCommand(s *settings) *cobra.Command {
 			"pgvector and the other extensions, privileges, connections), the migrations and every bucket with\n" +
 			"k8s-preflight in a toolbox Pod, the AI providers, Temporal and its namespace, the freshness of the\n" +
 			"vulnerability data, the AI gateway, certificate expiry, Jobs pending over 10 minutes, volume usage\n" +
-			"and the gitmirror volumes. --watch runs the checks again at that interval until interrupted; with\n" +
+			"and the gitmirror volumes. In relay mode it also reads the webhook and the recorded deliveries of the\n" +
+			"GitHub App from GitHub. --watch runs the checks again at that interval until interrupted; with\n" +
 			"--output json it prints one envelope per run.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -429,7 +453,7 @@ func healthCommand(s *settings) *cobra.Command {
 			if watch > 0 {
 				return s.watchHealth(ctx, cmd, k, watch)
 			}
-			return healthCheck(ctx, k)
+			return healthCheck(ctx, k, checkGitHubRelay)
 		},
 	}
 	cmd.Flags().DurationVar(&watch, "watch", 0, "run the checks again at this interval, for example 1m")
@@ -469,8 +493,8 @@ func installCommand(s *settings) *cobra.Command {
 			"the values file (--values-output) and, with --create-secrets, creates the Secrets it names: random values for\n" +
 			"what Nullify owns, your input for the rest (GitHub App, AI keys, OIDC client, database and object store\n" +
 			"credentials). With -f it uses those files. Then it renders the chart, runs nullify selfhosted secrets init and\n" +
-			"the doctor preflight, installs the release, waits for it and runs helm test. A secret flag takes a value,\n" +
-			"file:<path> or env:<variable>.\n" +
+			"the doctor preflight, installs the release, waits for it and runs helm test. A secret flag takes\n" +
+			"file:<path> or env:<variable>, not the value itself.\n" +
 			"--license " + LicenseFileName + " writes the licence bundle to the Secret <release>-license and sets the\n" +
 			"values that the licence decides (billing mode, region and origin, AI mode). Values that conflict with the\n" +
 			"licence stop the install. Without --chart it logs in to the registry with the licence credential, pulls the\n" +
@@ -732,7 +756,7 @@ func restoreCommand(s *settings) *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.BoolVar(&apply, "apply", false, "restore (default: print what would be restored)")
-	f.StringVar(&o.from, "from", "", "backup directory of nullify selfhosted backup")
+	f.StringVar(&o.from, "from", "", "directory that nullify selfhosted backup wrote")
 	f.StringVar(&o.secretsKey, "secrets-key", "", "with --from, the private key (PEM) of the backup's --recipient certificate")
 	f.BoolVar(&o.secretsOnly, "secrets-only", false, "with --from, restore only the key Secrets without installing, upgrading or stopping workloads")
 	f.BoolVar(&o.onlyMissing, "only-missing", false, "with --secrets-only, add only the Secrets and keys that the cluster lacks, and keep every value that it has")
@@ -760,6 +784,8 @@ type restorePreview struct {
 	KeepsDatabases bool `json:"keepsDatabases,omitempty"`
 	// Target names the cluster and the database servers.
 	Target string `json:"target,omitempty"`
+	// MissingDatabases do not exist: the restore makes them.
+	MissingDatabases []string `json:"missingDatabases,omitempty"`
 	// Warning names the backup stores that the restored release would share
 	// with the installation of the backup, or tells why nothing shows that the
 	// backup of a restore with --only-missing is of this install.
@@ -831,7 +857,7 @@ func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
 			k.release, k.namespace, prior.step(stepRestore).At.Format(time.RFC3339))
 	}
 	if !o.secretsOnly {
-		if preview.Target, preview.Warning, err = previewRestoreTarget(cmd.Context(), k, o, preview.Backup); err != nil {
+		if err := previewRestoreTarget(cmd.Context(), k, o, &preview); err != nil {
 			return err
 		}
 		text += preview.Target + "\n"
@@ -862,43 +888,62 @@ func previewMissingSecrets(ctx context.Context, k *kube, manifest backupManifest
 	return plan.unproved, err
 }
 
-// previewRestoreTarget names the databases that a restore would replace, and
-// checks the values of a rehearsal. Its second result is the warning about
-// shared backup stores. It asks no database, because that needs a Pod.
-func previewRestoreTarget(ctx context.Context, k *kube, o restoreOptions, backup *backupManifest) (target, warning string, err error) {
+// previewRestoreTarget names in preview the databases that a restore would
+// replace or make, and the shared backup stores. It checks the values of a
+// rehearsal. For an installed release a short-lived Pod asks the servers which
+// databases exist.
+func previewRestoreTarget(ctx context.Context, k *kube, o restoreOptions, preview *restorePreview) error {
 	installed, err := k.releaseInstalled(ctx)
 	if err != nil {
-		return "", "", err
+		return err
 	}
 	if installed && len(o.values) > 0 {
-		return "", "", errRehearsalInstalled(k)
+		return errRehearsalInstalled(k)
 	}
 	if !installed && o.stamp != "" {
-		return "", "", fmt.Errorf("%w: %s in namespace %s", ErrReleaseMissing, k.release, k.namespace)
+		return fmt.Errorf("%w: %s in namespace %s", ErrReleaseMissing, k.release, k.namespace)
 	}
-	if backup != nil {
+	if backup := preview.Backup; backup != nil {
 		if o.chart, err = restoreChart(ctx, k, o.chart, backup.ChartVersion, installed); err != nil {
-			return "", "", err
+			return err
 		}
 	}
 	values, err := restoreTarget(ctx, k, installed, restoreInstallArgs(k, o, o.values))
 	if err != nil {
-		return "", "", err
+		return err
 	}
 	if o.rehearsal {
 		if err := planRehearsal(ctx, k, o, values); err != nil {
-			return "", "", err
+			return err
 		}
 	}
 
 	if !installed && !o.rehearsal {
-		warning = sharedBackupWarning(k, values)
+		preview.Warning = sharedBackupWarning(k, values)
 	}
-	target = databaseTarget(k, values)
+	preview.Target = databaseTarget(k, values)
 	if values.UsesExternalPostgres() {
-		target += ". With --apply, the restore first asks these databases whether another installation uses them"
+		preview.Target += ". With --apply, the restore first asks these databases whether another installation uses them"
 	}
-	return target, warning, nil
+
+	if !installed || o.stamp != "" || preview.KeepsDatabases || values.facts.ReadonlyPostgres.TokenAuth {
+		return nil
+	}
+	missing, err := missingDatabases(ctx, k, values, o.from)
+	if refusedByRBAC(err) {
+		preview.Target += ". This account cannot start a Pod, so nothing checked whether the databases exist"
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, database := range missing {
+		preview.MissingDatabases = append(preview.MissingDatabases, database.name)
+	}
+	if len(missing) > 0 {
+		preview.Target += ". These databases do not exist, and the restore makes them: " + strings.Join(preview.MissingDatabases, ", ")
+	}
+	return nil
 }
 
 func uninstallCommand(s *settings) *cobra.Command {

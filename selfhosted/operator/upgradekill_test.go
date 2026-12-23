@@ -67,7 +67,9 @@ case "$call" in
   *" patch cronjob/nullify-tenant-retention "*'"suspend":true'*) echo suspended >cronjobs; event suspend; exit ;;
   *" patch cronjob/nullify-tenant-retention "*) echo active >cronjobs; event resume; exit ;;
   *"pg-tool dump"*) event "backup $(<workloads)"; printf 'dump %s' "$events"; exit ;;
-  *" -v databases="*) if [[ "$input" != *pg_stat_activity* ]]; then echo 0; fi; exit ;;
+  *" -v databases="*)
+    if [[ "$input" == 'SELECT d, EXISTS '* ]]; then echo 'nullify|t|owner'; elif [[ "$input" != *pg_stat_activity* ]]; then echo 0; fi
+    exit ;;
   *"--single-transaction"*) if [[ "$input" == 'dump '* ]]; then event "restore ${input#dump }"; exit; fi ;;
   "helm "*" status "*) printf '{"version":%s,"info":{"status":"deployed","last_deployed":"%s"}}' "$revision" "$revision"; exit ;;
   "helm "*" history "*) printf '[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":%s,"status":"failed","chart":"nullify-1.3.0"}]' "$revision"; exit ;;
@@ -421,11 +423,12 @@ func TestUpgradeStopsWhenTheJournalCannotBeWritten(t *testing.T) {
 		helm     string
 		stopAt   string
 		notWant  string
+		wantErr  error
 		wantText string
 	}{
-		{name: "the start of helm", rejected: `\"state\":\"started\"`, helm: helmWorks, notWant: "helm", wantText: "record the start of helm upgrade, which did not run"},
-		{name: "the end of a run before helm", rejected: `\"state\":\"aborted\"`, helm: helmWorks, stopAt: stepSecrets, notWant: "start", wantText: stays},
-		{name: "the end of a run in which helm changed nothing", rejected: `\"state\":\"aborted\"`, helm: helmChangesNothing, notWant: "start", wantText: stays},
+		{name: "the start of helm", rejected: `\"state\":\"started\"`, helm: helmWorks, notWant: "helm", wantErr: ErrCommand, wantText: "record the start of helm upgrade, which did not run"},
+		{name: "the end of a run before helm", rejected: `\"state\":\"aborted\"`, helm: helmWorks, stopAt: stepSecrets, notWant: "start", wantErr: ErrMaintenanceKept, wantText: stays},
+		{name: "the end of a run in which helm changed nothing", rejected: `\"state\":\"aborted\"`, helm: helmChangesNothing, notWant: "start", wantErr: ErrMaintenanceKept, wantText: stays},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -435,6 +438,7 @@ func TestUpgradeStopsWhenTheJournalCannotBeWritten(t *testing.T) {
 			_, err := c.upgrade(t, tt.helm, tt.stopAt, false)
 
 			require.ErrorIs(t, err, ErrCommand)
+			require.ErrorIs(t, err, tt.wantErr)
 			require.ErrorContains(t, err, tt.wantText)
 			require.NotContains(t, c.events(t), tt.notWant)
 		})

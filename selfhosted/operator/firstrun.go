@@ -146,7 +146,7 @@ func connectionSettings(values *chartValues) []string {
 	if values.GitHub.Enabled {
 		webhook := "GitHub App webhook URL: " + values.githubWebhookURL(app) + " (its secret is key webhook-secret of Secret " + values.GitHub.ExistingSecret + ")"
 		if values.Webhooks == "relay" {
-			webhook = "GitHub App webhook: none needed; webhooks relay reads the deliveries from the GitHub API"
+			webhook = "GitHub App: " + relayWebhookSetting(values.githubWebhookURL(app)) + ", secret: key webhook-secret of Secret " + values.GitHub.ExistingSecret
 		}
 		lines = append(lines, webhook)
 	}
@@ -166,7 +166,7 @@ func printNextSteps(k *kube, values *chartValues) {
 	}
 	webhook := "  2. GitHub App: set the webhook URL to " + values.githubWebhookURL(app) + " with the webhook-secret of " + values.GitHub.ExistingSecret + ","
 	if values.Webhooks == "relay" {
-		webhook = "  2. GitHub App: webhooks relay reads its deliveries from the GitHub API, so GitHub needs no route to the install;"
+		webhook = "  2. GitHub App: " + relayWebhookSetting(values.githubWebhookURL(app)) + ", with the webhook-secret of " + values.GitHub.ExistingSecret + ";"
 	}
 	if values.GitHub.Enabled {
 		lines = append(lines,
@@ -211,20 +211,14 @@ func optionalSteps(values *chartValues) []string {
 }
 
 // githubAppStep says what the GitHub App needs from the install: the webhook
-// URL with webhooks direct, and the Dex callback URL when people sign in
+// URL, and the Dex callback URL when people sign in
 // with GitHub through Dex. It returns "" when the App needs neither.
 func githubAppStep(values *chartValues) string {
-	var needs []string
-	if values.Webhooks != "relay" {
-		needs = append(needs, "the webhook URL")
-	}
+	needs := "the webhook URL"
 	if values.Identity.Mode == "dex" {
-		needs = append(needs, "the callback URL of Dex")
+		needs += " and the callback URL of Dex"
 	}
-	if len(needs) == 0 {
-		return ""
-	}
-	return "Make sure that the GitHub App has " + strings.Join(needs, " and ") + " of this install: nullify selfhosted bootstrap prints them."
+	return "Make sure that the GitHub App has " + needs + " of this install: nullify selfhosted bootstrap prints them."
 }
 
 // redirectStep names the redirect URIs to register at the identity provider.

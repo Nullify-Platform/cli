@@ -1,7 +1,6 @@
 package operator
 
 import (
-	"bytes"
 	"cmp"
 	"os"
 	"path/filepath"
@@ -93,7 +92,7 @@ func TestCheckWebhooks(t *testing.T) {
 		want     checkResult
 	}{
 		{webhooks: "direct", want: checkResult{check: "webhooks", status: statusPass, detail: "direct: the git servers send events to https://acme.example/api/core/github/webhook"}},
-		{webhooks: "relay", want: checkResult{check: "webhooks", status: statusPass, detail: "relay: the install reads the GitHub deliveries and the changes of each relay connection"}},
+		{webhooks: "relay", want: checkResult{check: "webhooks", status: statusPass, detail: "relay: the install reads the GitHub deliveries and the changes of each relay connection; the rows github webhook and github webhook deliveries check the App"}},
 		{webhooks: "poll", want: checkResult{check: "webhooks", status: statusFail, detail: `"poll" is not direct or relay`, fix: "set webhooks in the values file"}},
 	}
 	for _, tt := range tests {
@@ -215,11 +214,11 @@ func TestChangesOfAnInstallWithOpenSandboxes(t *testing.T) {
 	}{
 		{name: "preview of an upgrade with the fault of the release", args: preview, installed: open, planned: open, podENI: "true", want: "WARN +network policy enforcement: " + openText + ".*" + known},
 		{name: "preview of an upgrade that introduces the fault", args: preview, installed: grouped, planned: open, podENI: "true", want: "FAIL +network policy enforcement: " + openText},
-		{name: "upgrade with the fault of the release", args: upgrade, installed: open, planned: open, podENI: "true", want: "network policy enforcement +WARN +" + openText + ".*" + known},
-		{name: "upgrade that introduces the fault", args: upgrade, installed: grouped, planned: open, podENI: "true", want: "network policy enforcement +FAIL +" + openText},
-		{name: "upgrade with security groups that the plugin ignores, as before", args: upgrade, installed: grouped, planned: grouped, podENI: "false", want: "network policy enforcement +WARN +" + noENI + ".*" + known},
-		{name: "config set with the fault of the release", args: configSet, installed: open, planned: open, podENI: "true", want: "network policy enforcement +WARN +" + openText + ".*" + known},
-		{name: "config set that introduces the fault", args: configSet, installed: grouped, planned: open, podENI: "true", want: "network policy enforcement +FAIL +" + openText},
+		{name: "upgrade with the fault of the release", args: upgrade, installed: open, planned: open, podENI: "true", want: "WARN +network policy enforcement\\n +" + openText + ".*" + known},
+		{name: "upgrade that introduces the fault", args: upgrade, installed: grouped, planned: open, podENI: "true", want: "FAIL +network policy enforcement\\n +" + openText},
+		{name: "upgrade with security groups that the plugin ignores, as before", args: upgrade, installed: grouped, planned: grouped, podENI: "false", want: "WARN +network policy enforcement\\n +" + noENI + ".*" + known},
+		{name: "config set with the fault of the release", args: configSet, installed: open, planned: open, podENI: "true", want: "WARN +network policy enforcement\\n +" + openText + ".*" + known},
+		{name: "config set that introduces the fault", args: configSet, installed: grouped, planned: open, podENI: "true", want: "FAIL +network policy enforcement\\n +" + openText},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -477,18 +476,4 @@ func TestDoctorAIProviders(t *testing.T) {
 			require.Equal(t, tt.failure, r.results[0].check)
 		})
 	}
-}
-
-func TestCheckStorageNamesTheEKSClassOfTheModule(t *testing.T) {
-	fakeTools(t, []response{{match: "kubectl * get storageclass gp3 --ignore-not-found --output=name"}})
-	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
-	values := decodeJSON[chartValues](t, `{"platform":"eks","postgresql":{"mode":"internal"}}`)
-	r := &report{table: true}
-
-	checkStorage(t.Context(), k, &values, r)
-
-	require.Len(t, r.results, 1)
-	require.Equal(t, statusFail, r.results[0].status)
-	require.Equal(t, "storageclass gp3 does not exist", r.results[0].detail)
-	require.Contains(t, r.results[0].fix, "terraform output -raw storage_class_manifest | kubectl apply -f -")
 }

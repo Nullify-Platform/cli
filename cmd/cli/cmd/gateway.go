@@ -254,7 +254,7 @@ func mapGatewayCLIError(err error) error {
 		return authError("%w", err)
 	}
 	var budgetErr *gateway.BudgetError
-	if errors.As(err, &budgetErr) {
+	if errors.As(err, &budgetErr) || errors.Is(err, gateway.ErrUnavailable) {
 		return err
 	}
 	var urlErr *url.Error

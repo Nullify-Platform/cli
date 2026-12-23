@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
+	"github.com/nullify-platform/cli/selfhosted/internal/redact"
 	"github.com/nullify-platform/cli/selfhosted/release"
 )
 
@@ -37,6 +38,20 @@ func configCommand(s *settings) *cobra.Command {
 	cmd.AddCommand(configShowCommand(s), configSetCommand(s), configUnsetCommand(s),
 		configInitCommand(s), configValidateCommand(s), configRenderCommand(s), configDiffCommand(s))
 	return cmd
+}
+
+// printedTarget is the target of the commands that config init prints: the
+// cluster that it read, else the settings with the current context.
+func (s *settings) printedTarget(cmd *cobra.Command, cluster *kube) *kube {
+	if cluster != nil {
+		return cluster
+	}
+	k := &kube{context: settingFromEnv(s.kubeContext, "K8S_CONTEXT", ""), kubeconfig: s.kubeconfig,
+		namespace: settingFromEnv(s.namespace, "K8S_NAMESPACE", "nullify"), release: settingFromEnv(s.release, "K8S_RELEASE", "nullify")}
+	if name, err := k.contextName(cmd.Context()); err == nil {
+		k.context = name
+	}
+	return k
 }
 
 func configInitCommand(s *settings) *cobra.Command {
@@ -69,7 +84,7 @@ func configInitCommand(s *settings) *cobra.Command {
 				}
 			}
 			a.sizePostgres(cmd.Context(), cluster)
-			if err := valuesInit(newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr()), cmd.OutOrStdout(), a); err != nil {
+			if err := valuesInit(s.printedTarget(cmd, cluster), newPrompter(cmd.InOrStdin(), cmd.ErrOrStderr()), cmd.OutOrStdout(), a); err != nil {
 				return err
 			}
 			if a.usesInternalPostgres() && a.postgresStorageGuess {
@@ -129,10 +144,13 @@ func configValidateCommand(s *settings) *cobra.Command {
 
 func configRenderCommand(s *settings) *cobra.Command {
 	var set []string
+	var reveal bool
 	cmd := &cobra.Command{
 		Use:   "render",
 		Short: "Print the Kubernetes objects that the chart renders with the values, without a cluster",
-		Args:  cobra.NoArgs,
+		Long: "render prints the objects of the chart with the values (-f and --set). The data of rendered Secrets is masked.\n" +
+			"Do not apply a masked manifest: --reveal prints the data.",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var settings []licenseSetting
 			if s.g.license != "" {
@@ -152,12 +170,22 @@ func configRenderCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if !reveal {
+				masked := false
+				if manifest, masked, err = maskSecretObjects(manifest); err != nil {
+					return err
+				}
+				if masked {
+					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "nullify selfhosted: the data of Secrets and the credentials in container variables are masked, so do not apply this manifest. --reveal prints them")
+				}
+			}
 			return emit(cmd, map[string]string{"manifest": string(manifest)}, func(w io.Writer) error {
 				_, err := w.Write(manifest)
 				return err
 			})
 		},
 	}
+	cmd.Flags().BoolVar(&reveal, "reveal", false, "print the data of the Secrets; keep it out of logs and AI transcripts")
 	cmd.Flags().StringArrayVar(&set, "set", nil, "value override key=value, repeatable")
 	return cmd
 }
@@ -369,20 +397,60 @@ func printConfigDiff(w io.Writer, diff ConfigDiff, before, after map[string]stri
 	}
 	for _, key := range diff.Changed {
 		_, _ = fmt.Fprintf(w, "change  %s\n", key)
-		if show {
-			for _, line := range lineDiff(before[key], after[key]) {
-				_, _ = fmt.Fprintf(w, "        %s\n", line)
+		if show && strings.HasPrefix(key, "Secret/") {
+			_, _ = fmt.Fprintln(w, "        (the data of a Secret is masked)")
+		} else if show {
+			lines := lineDiff(maskedObject(before[key]), maskedObject(after[key]))
+			if len(lines) == 0 {
+				_, _ = fmt.Fprintln(w, "        (only masked values change)")
+			}
+			for _, line := range lines {
+				_, _ = fmt.Fprintf(w, "        %s\n", redactBundleOutput([]byte(line)))
 			}
 		}
 	}
 	return nil
 }
 
-// clusterKinds are the kinds of a chart whose objects have no namespace.
-var clusterKinds = map[string]bool{
-	"APIService": true, "ClusterIssuer": true, "ClusterRole": true, "ClusterRoleBinding": true, "CustomResourceDefinition": true,
-	"IngressClass": true, "MutatingWebhookConfiguration": true, "Namespace": true, "PersistentVolume": true, "PriorityClass": true,
-	"RuntimeClass": true, "StorageClass": true, "ValidatingAdmissionPolicy": true, "ValidatingAdmissionPolicyBinding": true, "ValidatingWebhookConfiguration": true,
+// maskedObject returns the YAML of an object with the value of each container
+// variable masked whose name names a credential. The name and the value are on
+// two lines, so no check of one line finds them.
+func maskedObject(object string) string {
+	var node any
+	if err := yaml.Unmarshal([]byte(object), &node); err != nil {
+		return "(not shown: the object does not decode)"
+	}
+	maskVariables(node)
+	masked, err := yaml.Marshal(node)
+	if err != nil {
+		return "(not shown: the object does not encode)"
+	}
+	return string(masked)
+}
+
+// referenceVariables are variables of the chart whose names look like those of
+// credentials, but which hold a mode or the name of a Secret.
+var referenceVariables = []string{"MASTER_SECRET", "NULLIFY_BLOB_CREDENTIALS", "NULLIFY_BLOB_USERS_SECRET", "NULLIFY_CLOUD_AWS_CREDENTIALS", "NULLIFY_LICENSE_SYNC_SECRET"}
+
+// maskVariables masks the container variables of node whose name names a
+// credential, and reports whether it had one.
+func maskVariables(node any) bool {
+	masked := false
+	switch node := node.(type) {
+	case []any:
+		for _, item := range node {
+			masked = maskVariables(item) || masked
+		}
+	case map[string]any:
+		name, _ := node["name"].(string)
+		if _, hasValue := node["value"].(string); hasValue && redact.SensitiveKey(name) && !slices.Contains(referenceVariables, name) {
+			node["value"], masked = redacted, true
+		}
+		for _, item := range node {
+			masked = maskVariables(item) || masked
+		}
+	}
+	return masked
 }
 
 // lineDiff returns the removed (-) and added (+) lines between a and b, in

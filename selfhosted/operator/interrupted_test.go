@@ -60,15 +60,15 @@ var endings = []struct {
 	want  func(boundary) outcome
 }{
 	{name: "killed", death: "error: the run was killed\n", said: regexp.MustCompile("^$"), want: func(b boundary) outcome { return b.killed }},
-	{name: "failed", said: printedCommand, want: func(b boundary) outcome { return b.failed }},
-	{name: "offline", death: noConnection, said: printedCommand, want: func(b boundary) outcome { return b.offline }},
+	{name: "failed", said: printedStep, want: func(b boundary) outcome { return b.failed }},
+	{name: "offline", death: noConnection, said: printedStep, want: func(b boundary) outcome { return b.offline }},
 }
 
 const noConnection = "Unable to connect to the server: dial tcp: lookup api.test: no such host\n"
 
-// printedCommand finds a command that continues or ends an operation in the text
+// printedStep finds a command that continues or ends an operation in the text
 // of the CLI.
-var printedCommand = regexp.MustCompile(`selfhosted (?:maintenance (?:off|unlock)(?: --[a-z]+)+|(?:restore|rollback) again|rollback --backup|upgrade --resume --apply)`)
+var printedStep = regexp.MustCompile(`selfhosted (?:maintenance (?:off|unlock)(?: --[a-z]+)+|(?:restore|rollback) again|rollback --backup|upgrade --resume --apply)`)
 
 // state returns whether the workloads run or are stopped, and whether a Lease
 // holds the release.
@@ -96,13 +96,28 @@ func maintenanceHealth(t *testing.T) string {
 	return r.results[0].status
 }
 
+// targetOfTests are the flags that the CLI adds to each command that it prints
+// when K8S_CONTEXT is prod.
+const targetOfTests = " --kube-context prod"
+
+// withoutTarget is an error without targetOfTests in its text.
+type withoutTarget struct{ error }
+
+func (e withoutTarget) Error() string { return strings.ReplaceAll(e.error.Error(), targetOfTests, "") }
+
+func (e withoutTarget) Unwrap() error { return e.error }
+
 // runCommand runs a command of the CLI as an operator types it. DIR stands for a
-// new folder.
+// new folder. The result has no targetOfTests, so that the tests compare only the
+// commands.
 func runCommand(t *testing.T, command string) (string, error) {
 	t.Helper()
 	args := strings.Fields(strings.ReplaceAll(command, "DIR", filepath.Join(t.TempDir(), "backup")))
 	out, printed, err := runSelfhosted(t, Options{}, args[1:]...)
-	return out + printed, err
+	if err != nil {
+		err = withoutTarget{err}
+	}
+	return strings.ReplaceAll(out+printed, targetOfTests, ""), err
 }
 
 // nextCommand returns the command that maintenance status prints, or "".
@@ -117,7 +132,7 @@ func nextCommand(t *testing.T) string {
 // above it can name the commands of the past.
 func nextOf(status string) string {
 	_, next, _ := strings.Cut(status, "next: ")
-	return printedCommand.FindString(next)
+	return printedStep.FindString(next)
 }
 
 // noReconnect ends an operation at the first call that does not reach the
@@ -412,7 +427,7 @@ func TestAnUnfinishedRunNamesTheWayOut(t *testing.T) {
 					require.Equal(t, want, got, "%v\n%s", runErr, status)
 
 					_, err = runCommand(t, "selfhosted maintenance on --apply")
-					require.Equal(t, want.next, printedCommand.FindString(fmt.Sprint(err)), "%v", err)
+					require.Equal(t, want.next, printedStep.FindString(fmt.Sprint(err)), "%v", err)
 					// Each next command that the status prints is run, until nothing
 					// is open.
 					ways := map[string][]string{
@@ -490,7 +505,7 @@ func TestAnUpgradeOrRollbackThatEndsEarlyNamesTheWayOut(t *testing.T) {
 			workloads, locked := c.state(t)
 			status, err := runCommand(t, "selfhosted maintenance status")
 			require.NoError(t, err)
-			require.Equal(t, tt.want, outcome{workloads: workloads, locked: locked, said: printedCommand.FindString(fmt.Sprint(runErr)), next: nextOf(status), health: maintenanceHealth(t)}, "%v\n%s", runErr, status)
+			require.Equal(t, tt.want, outcome{workloads: workloads, locked: locked, said: printedStep.FindString(fmt.Sprint(runErr)), next: nextOf(status), health: maintenanceHealth(t)}, "%v\n%s", runErr, status)
 			for _, command := range tt.commands {
 				printed, err := runCommand(t, command)
 				require.NoError(t, err, printed)
@@ -539,6 +554,20 @@ func TestAKilledRunIsNotEndedByAStart(t *testing.T) {
 			require.Equal(t, tt.fix, state.endCommand())
 		})
 	}
+}
+
+// TestAnEndedRunThatCannotFreeItsLock checks that a script learns that the lock
+// stays, whatever stopped the delete.
+func TestAnEndedRunThatCannotFreeItsLock(t *testing.T) {
+	const holder = "me@host/run-1"
+	c := newUpgradeCluster(t, "", "")
+	c.set(t, "lease", leaseJSON(t, holder, time.Now()))
+	c.set(t, "broken", "delete lease")
+
+	err := freeLock(t.Context(), testKube(), holder, operationBackup)
+
+	require.ErrorIs(t, err, ErrCommand)
+	require.ErrorIs(t, err, ErrMaintenanceKept)
 }
 
 // TestHealthOfARunThatHoldsTheLock tells a run that renews its lock from one that
@@ -660,7 +689,7 @@ func TestAShortLossOfTheConnection(t *testing.T) {
 				}
 			}()
 
-			require.NoError(t, maintenanceOn(t.Context(), k, "45m", false))
+			require.NoError(t, maintenanceOn(t.Context(), k, "45m", false, false))
 
 			require.Equal(t, journalHeld, c.journal(t).State)
 		})

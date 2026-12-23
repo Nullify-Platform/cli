@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -59,6 +60,9 @@ func rerunBucketJob(ctx context.Context, k *kube, values *chartValues) error {
 
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for bucket Job %s, which makes the object store users\n", jobName)
 	if err := waitJob(ctx, k, jobName, bucketJobLimit); err != nil {
+		if errors.Is(err, ErrPodBlocked) {
+			return fmt.Errorf("make the object store users: %w", deleteBlockedJob(ctx, k, jobName, err))
+		}
 		return fmt.Errorf("make the object store users: %w. nullify selfhosted logs %s shows why", err, bucketsComponent)
 	}
 	return nil

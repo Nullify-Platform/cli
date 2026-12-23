@@ -862,7 +862,7 @@ The API schema, credentials and repository come from the application's configura
 
 Check the request with `nullify pentest get-pentest-scans <scan-id>`.
 
-Migrating from an earlier version: `--auth-config` and `--github-repo` are removed, and passing one fails with an unknown-flag error. Configure the API schema and credentials on the application in Nullify.
+Migrating from an earlier version: `--auth-config`, `--github-repo` and `--local` are removed, and passing one fails with an unknown-flag error. Configure the API schema and credentials on the application in Nullify.
 
 ## CI/CD Integration
 

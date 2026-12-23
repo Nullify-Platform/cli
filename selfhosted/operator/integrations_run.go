@@ -130,9 +130,6 @@ func runIntegrations(cmd *cobra.Command, s *settings, run *integrationRun, items
 	cmd.SetContext(ctx)
 	for _, item := range items {
 		item.o.integrationRun = *run
-		if err := checkSecretFlags(item.spec, item.o); err != nil {
-			return err
-		}
 	}
 	k, err := s.installedRelease(cmd)
 	if err != nil {

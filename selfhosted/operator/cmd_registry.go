@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -127,12 +128,13 @@ func registryStatusCommand(s *settings) *cobra.Command {
 				}
 			}
 
-			if kubeErr != nil {
-				r.skip("image pull credentials", kubeErr.Error())
-				return r.result()
+			err := cmp.Or(kubeErr, valuesErr)
+			if noAnswer(err) {
+				r.fail("image pull credentials", err.Error())
+				return errors.Join(err, r.result())
 			}
-			if valuesErr != nil {
-				r.skip("image pull credentials", valuesErr.Error())
+			if err != nil {
+				r.skip("image pull credentials", err.Error())
 				return r.result()
 			}
 			if !values.Advanced.Images.PullCredentials.Enabled {

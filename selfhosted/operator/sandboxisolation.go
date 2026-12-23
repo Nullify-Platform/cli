@@ -162,7 +162,7 @@ func probeSandboxIsolation(ctx context.Context, k *kube, values *chartValues, r 
 		notChecked(err)
 		return
 	}
-	output, err := runSandboxProbe(ctx, k.in(values.jobsNamespace(k.namespace)), manifest)
+	output, err := runNetworkProbe(ctx, k.in(values.jobsNamespace(k.namespace)), manifest)
 	if err != nil {
 		notChecked(err)
 		return
@@ -345,22 +345,43 @@ func sandboxResolver(ctx context.Context, k *kube, service string) (string, erro
 	return net.JoinHostPort(resolver.Spec.ClusterIP, "53"), nil
 }
 
-// sandboxProbePod is the probe Pod: the labels, runtime class, nodes and
-// ServiceAccount of a sandbox guest, without a ServiceAccount token, and the
-// schema-runner image (nc) of the api Deployment with its pull secrets and
-// security contexts.
+// sandboxProbePod is the Pod that tests the isolation of a sandbox guest.
 func sandboxProbePod(release string, template podTemplate, scheduling sandboxScheduling, control string, targets []sandboxProbeTarget) (map[string]any, error) {
+	addresses := make([]string, 0, len(targets))
+	for _, target := range targets {
+		addresses = append(addresses, target.String())
+	}
+
+	return networkProbePod(release, template, scheduling, networkProbe{
+		name: "sandbox-probe", class: sandboxProbeClass, script: sandboxProbeScript,
+		env: map[string]string{"CONTROL": control, "TARGETS": strings.Join(addresses, " ")},
+	})
+}
+
+// networkProbe is a script that runs in a Pod with the network of a job class.
+type networkProbe struct {
+	name   string
+	class  string
+	script string
+	env    map[string]string
+}
+
+// networkProbePod is the Pod of probe: the labels of its job class, the runtime
+// class, nodes and ServiceAccount of scheduling, without a ServiceAccount token,
+// and the schema-runner image (nc, wget) of the api Deployment with its pull
+// secrets and security contexts.
+func networkProbePod(release string, template podTemplate, scheduling sandboxScheduling, probe networkProbe) (map[string]any, error) {
 	schemaWait := namedContainer(template.Spec, "initContainers", "wait-for-schema")
 	if schemaWait == nil {
 		return nil, fmt.Errorf("%w: the api Deployment has no wait-for-schema init container", ErrReleaseMissing)
 	}
 	suffix := make([]byte, 3)
 	if _, err := rand.Read(suffix); err != nil {
-		return nil, fmt.Errorf("name the sandbox probe Pod: %w", err)
+		return nil, fmt.Errorf("name the probe Pod: %w", err)
 	}
-	addresses := make([]string, 0, len(targets))
-	for _, target := range targets {
-		addresses = append(addresses, target.String())
+	env := make([]any, 0, len(probe.env))
+	for _, key := range sortedKeys(probe.env) {
+		env = append(env, map[string]any{"name": key, "value": probe.env[key]})
 	}
 
 	spec := map[string]any{
@@ -373,11 +394,8 @@ func sandboxProbePod(release string, template podTemplate, scheduling sandboxSch
 			"name":            "probe",
 			"image":           schemaWait["image"],
 			"imagePullPolicy": schemaWait["imagePullPolicy"],
-			"command":         []any{"sh", "-c", sandboxProbeScript},
-			"env": []any{
-				map[string]any{"name": "CONTROL", "value": control},
-				map[string]any{"name": "TARGETS", "value": strings.Join(addresses, " ")},
-			},
+			"command":         []any{"sh", "-c", probe.script},
+			"env":             env,
 			"securityContext": schemaWait["securityContext"],
 			"resources": map[string]any{
 				"requests": map[string]any{"cpu": "50m", "memory": "64Mi"},
@@ -407,22 +425,23 @@ func sandboxProbePod(release string, template podTemplate, scheduling sandboxSch
 		"apiVersion": "v1",
 		"kind":       "Pod",
 		"metadata": map[string]any{
-			"name":   name(release, "sandbox-probe-"+hex.EncodeToString(suffix)),
-			"labels": map[string]any{"nullify.io/job-class": sandboxProbeClass, "nullify.io/job-owner": release},
+			"name":   name(release, probe.name+"-"+hex.EncodeToString(suffix)),
+			"labels": map[string]any{"nullify.io/job-class": probe.class, "nullify.io/job-owner": release},
 		},
 		"spec": spec,
 	}, nil
 }
 
-// runSandboxProbe says what it does, creates the probe Pod in the namespace of
+// runNetworkProbe says what it does, creates the probe Pod in the namespace of
 // k, waits until it ends and returns its log. It deletes the Pod in every case.
-func runSandboxProbe(ctx context.Context, k *kube, manifest map[string]any) (string, error) {
-	pod := manifest["metadata"].(map[string]any)["name"].(string)
+func runNetworkProbe(ctx context.Context, k *kube, manifest map[string]any) (string, error) {
+	metadata := manifest["metadata"].(map[string]any)
+	pod := metadata["name"].(string)
 	data, err := json.Marshal(manifest)
 	if err != nil {
 		return "", fmt.Errorf("encode the probe Pod: %w", err)
 	}
-	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: starting Pod %s, with the labels of a sandbox, to test its network: about 1 minute, and 7 at most when the Pod waits for a node\n", pod)
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: starting Pod %s, with the labels of the job class %s, to test its network: about 1 minute, and 7 at most when the Pod waits for a node\n", pod, metadata["labels"].(map[string]any)["nullify.io/job-class"])
 	box := &toolbox{k: k, pod: pod}
 	defer box.stop(ctx)
 	if err := k.apply(ctx, data); err != nil {
@@ -463,7 +482,7 @@ func waitSandboxProbe(ctx context.Context, box *toolbox, deadline time.Time) err
 		again := previous.reason != "" && !previous.unschedulable
 		switch {
 		case block.reason != "" && (late || again && !block.unschedulable):
-			return fmt.Errorf("%w: %s", errPodBlocked, block.reason)
+			return fmt.Errorf("%w: %s", ErrPodBlocked, block.reason)
 		case late:
 			return waitErr
 		case block.reason != "" && previous.reason == "":

@@ -345,6 +345,8 @@ func writeTokenError(w http.ResponseWriter, err error) {
 		status = http.StatusUnauthorized
 	case errors.Is(err, ErrForbidden):
 		status = http.StatusForbidden
+	case errors.Is(err, ErrUnavailable):
+		status = http.StatusNotImplemented
 	case errors.Is(err, ErrBudgetExceeded):
 		status = http.StatusPaymentRequired
 	case errors.Is(err, ErrRateLimited):

@@ -35,6 +35,9 @@ type backupOptions struct {
 	underLease bool
 	// quiesce stops the workloads for the time of the backup.
 	quiesce bool
+	// stopImport accepts that quiesce stops the first vulnerability data
+	// import.
+	stopImport bool
 }
 
 // backupManifest is release.json of a backup directory.
@@ -196,6 +199,11 @@ func quiescedBackup(ctx context.Context, k *kube, o backupOptions) error {
 	if err := refuseUnfinished(ctx, k); err != nil {
 		return err
 	}
+	if !o.stopImport {
+		if err := refuseRunningImport(ctx, k); err != nil {
+			return err
+		}
+	}
 
 	sig := catchSignals(ctx, k.stderr, operationBackup)
 	defer sig.stop()
@@ -234,7 +242,7 @@ func endQuiescedBackup(ctx context.Context, k *kube, j *journal, o backupOptions
 		if err != nil && !errors.Is(err, ErrLeaseLost) {
 			j.State = journalHeld
 			j.record(stepResume, stepFailed, err.Error(), time.Now())
-			return errors.Join(backupErr, fmt.Errorf("start the workloads again: %w. Release %s can be stopped and keeps the maintenance lock: run %s", err, k.release, startAndUnlock),
+			return errors.Join(backupErr, lockKept{fmt.Errorf("start the workloads again: %w. Release %s can be stopped and keeps the maintenance lock: run %s", err, k.release, startAndUnlock)},
 				j.save(ctx, k, time.Now()))
 		}
 		backupErr = errors.Join(backupErr, err)
@@ -250,7 +258,7 @@ func endQuiescedBackup(ctx context.Context, k *kube, j *journal, o backupOptions
 	}
 	j.record(stepResume, stepDone, "", time.Now())
 	if err := errors.Join(j.save(ctx, k, time.Now()), releaseLease(ctx, k, j.Holder)); err != nil {
-		return errors.Join(backupErr, fmt.Errorf("%w. The workloads of release %s run, but the maintenance lock can still say that the backup runs: run %s", err, k.release, startAndUnlock))
+		return errors.Join(backupErr, lockKept{fmt.Errorf("%w. The workloads of release %s run, but the maintenance lock can still say that the backup runs: run %s", err, k.release, startAndUnlock)})
 	}
 	return backupErr
 }
@@ -403,7 +411,7 @@ func (v *chartValues) temporalLogin() (user, secret string) {
 // change.
 func checkBackupTarget(ctx context.Context, o backupOptions) error {
 	if o.output == "" || o.recipient == "" {
-		return fmt.Errorf("%w: --dir and --recipient are required (or --in-cluster)", ErrInvalidOption)
+		return fmt.Errorf("%w: --dir is required (or --in-cluster), and --recipient too when setup kept no backup certificate in the cluster", ErrInvalidOption)
 	}
 	if entries, err := os.ReadDir(o.output); err == nil && len(entries) > 0 {
 		return fmt.Errorf("%w: %s is not empty", ErrOutputExists, o.output)
@@ -625,9 +633,9 @@ func runBackupCronJob(ctx context.Context, k *kube, values *chartValues, limit t
 	if _, err := k.kubectlIn(ctx, "create", "job", job, "--from=cronjob/"+name(k.release, "backup")); err != nil {
 		return fmt.Errorf("start backup Job: %w", err)
 	}
-	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for backup Job %s\n", job)
 	if err := waitJob(ctx, k, job, limit); err != nil {
 		_ = k.kubectlStream(ctx, nil, k.stdout, "logs", "job/"+job, "--all-containers", "--prefix", "--tail=100")
+		err = deleteBlockedJob(ctx, k, job, err)
 		return fmt.Errorf("backup Job %s: %w. The log above shows the cause; fix it and run the same command again", job, err)
 	}
 	_, _ = fmt.Fprintf(k.stdout, "backup Job %s complete; the dumps are in bucket %s under postgres/\n", job, values.Advanced.Backup.Bucket)

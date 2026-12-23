@@ -71,6 +71,29 @@ func coreVulnDataReady(r *report) bool {
 	return false
 }
 
+// stopImportFlag accepts that an operation stops the first import.
+const stopImportFlag = "stop-vulnerability-import"
+
+const stopImportUsage = "also stop a running first vulnerability data import: its unfinished sources start again from the beginning afterwards, which can take hours"
+
+// refuseRunningImport refuses an operation that stops the workloads while the
+// first import runs, because the unfinished sources of the import lose their
+// work and start again.
+func refuseRunningImport(ctx context.Context, k *kube) error {
+	pods, err := releasePods(ctx, k)
+	if err != nil {
+		return fmt.Errorf("find out whether the first vulnerability data import runs: %w", err)
+	}
+	now := time.Now()
+	state := firstImportState(jobList{}, pods, k.release, now)
+	if len(state.sources) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: %s. Stopping the workloads now loses the work of these sources, and they start again from the beginning. "+
+		"Nothing changed. Wait until nullify selfhosted health reports that no import runs, and run the same command again; or add --%s to stop the import",
+		ErrFirstImportRuns, state.unfinished(now), stopImportFlag)
+}
+
 func firstImportState(jobs jobList, pods podList, release string, now time.Time) firstImport {
 	imports := podList{Items: slices.DeleteFunc(slices.Clone(pods.Items), func(p pod) bool {
 		return !isFirstImportJob(p.jobName(), release)
@@ -133,13 +156,32 @@ func failedContainer(pods podList, jobName string) string {
 			}
 			newest = p.Metadata.CreationTimestamp
 			cause = fmt.Sprintf("%s ended with exit code %d", status.Name, terminated.ExitCode)
-			if message := strings.TrimSpace(terminated.Message); message != "" {
-				cause += ": " + truncate(cell(lastError(message)), 240)
+			if meaning := exitMeaning(terminated.Reason, terminated.ExitCode); meaning != "" {
+				cause += " (" + meaning + ")"
+			}
+			if message := reportedError(terminated.Message); message != "" {
+				cause += ": " + truncate(cell(message), 240)
+			} else {
+				cause += "; its log ends without an error"
 			}
 			break
 		}
 	}
 	return cause
+}
+
+// exitMeaning says what ended a container that did not end by itself, or
+// nothing when the container ended with its own error.
+func exitMeaning(reason string, code int) string {
+	switch {
+	case reason == "OOMKilled":
+		return "out of memory: it went over its memory limit"
+	case code == 137:
+		return "killed from outside: the node, an eviction or a deleted Pod stopped it"
+	case code == 143:
+		return "stopped from outside: its Job or Pod was deleted, or its node drained"
+	}
+	return ""
 }
 
 // unfinished describes an import that runs, failed or does not start. It is

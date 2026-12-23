@@ -154,7 +154,7 @@ func TestNewOperationsRefuseAnUnfinishedJournal(t *testing.T) {
 			{match: "kubectl*get configmap nullify-maintenance*", out: window},
 		})
 
-		err := maintenanceOn(t.Context(), testKube(), "45m", false)
+		err := maintenanceOn(t.Context(), testKube(), "45m", false, false)
 
 		require.ErrorIs(t, err, ErrUnfinishedJournal)
 		require.ErrorContains(t, err, "maintenance off --apply")
@@ -688,6 +688,7 @@ func TestWritesNeedAnExplicitKubeContext(t *testing.T) {
 				{match: "kubectl*config current-context*", out: "prod\n"},
 				{match: "kubectl*get configmap nullify-operator*", out: facts},
 				{match: "helm*get values*", out: "{}"},
+				{match: "kubectl*get pods*", out: `{"items":[]}`},
 				{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, journal{Operation: operationMaintenance, State: journalHeld})},
 			})
 			root, _ := commandRoot(t, tt.args...)
@@ -871,7 +872,7 @@ func TestLostKeysStopNoPod(t *testing.T) {
 			return runUpgrade(ctx, k, strings.NewReader(""), upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m", skipPreflight: true},
 				apply: true, yes: true, noBackup: true, confirmRelease: testConfirmation, cliVersion: "0.44.0"}, nil)
 		}},
-		{name: "maintenance on", run: func(ctx context.Context, k *kube) error { return maintenanceOn(ctx, k, "45m", false) }},
+		{name: "maintenance on", run: func(ctx context.Context, k *kube) error { return maintenanceOn(ctx, k, "45m", false, false) }},
 		{name: "backup --quiesce", run: func(ctx context.Context, k *kube) error {
 			return quiescedBackup(ctx, k, backupOptions{output: filepath.Join(t.TempDir(), "backup"), recipient: filepath.Join(fixture, "cert.pem"), skipDatabases: true, timeout: "45m"})
 		}},
@@ -995,7 +996,7 @@ func TestMaintenanceOnStopsAFailedUpgrade(t *testing.T) {
 	var out strings.Builder
 	k.stdout = &out
 
-	require.NoError(t, maintenanceOn(t.Context(), k, "45m", false))
+	require.NoError(t, maintenanceOn(t.Context(), k, "45m", false, false))
 
 	require.Contains(t, strings.Join(loggedCalls(t, calls), "\n"), replicasAnnotation)
 	j, _ := lastJournal(t, calls)

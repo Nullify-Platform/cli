@@ -814,7 +814,7 @@ func TestConfigDiffHelpers(t *testing.T) {
 
 func TestUninstallPreviewAndConfirmation(t *testing.T) {
 	testHome(t)
-	calls := fakeTools(t, []response{{match: "helm * list *", out: `[{"name":"nullify"}]`},
+	calls := fakeTools(t, []response{{match: "helm * list *", out: `[{"name":"nullify"}]`}, {match: "kubectl*get priorityclasses*", out: `{"items":[]}`},
 		{match: "kubectl * get namespace nullify-recipe-sandbox *", out: "nullify/nullify/nullify"}})
 
 	out, _, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c", "--purge", "--output", "json")
@@ -884,7 +884,7 @@ func TestUninstallSaysWhatHappensToACloudNativePGDatabase(t *testing.T) {
 			testHome(t)
 			tt.manifest.match = "helm*get manifest nullify"
 			calls := fakeTools(t, append([]response{{match: "helm*list*", out: `[{"name":"nullify"}]`}, {match: "helm*get values*", out: `{"postgresql":{"mode":"cloudnativepg"}}`},
-				{match: "kubectl*get clusters.postgresql.cnpg.io*", out: liveKept}, tt.manifest}, stoppedRelease...))
+				{match: "kubectl*get priorityclasses*", out: `{"items":[]}`}, {match: "kubectl*get clusters.postgresql.cnpg.io*", out: liveKept}, tt.manifest}, stoppedRelease...))
 
 			preview, previewStderr, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c")
 			require.NoError(t, err)
@@ -907,7 +907,7 @@ func TestUninstallSaysWhatHappensToACloudNativePGDatabase(t *testing.T) {
 // --delete-database lists the database that the uninstall deletes.
 func TestUninstallPreviewWithDeleteDatabase(t *testing.T) {
 	testHome(t)
-	fakeTools(t, []response{{match: "helm*list*", out: `[{"name":"nullify"}]`},
+	fakeTools(t, []response{{match: "helm*list*", out: `[{"name":"nullify"}]`}, {match: "kubectl*get priorityclasses*", out: `{"items":[]}`},
 		{match: "helm*get manifest nullify", out: "apiVersion: postgresql.cnpg.io/v1\nkind: Cluster\nmetadata:\n  name: nullify-pg\n"}})
 
 	preview, _, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c", "--delete-database")

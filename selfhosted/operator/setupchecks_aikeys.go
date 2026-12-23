@@ -33,7 +33,7 @@ func (c *setupCheck) checkAIKeyInputs(ctx context.Context, r *report) {
 		check := "ai provider " + provider.Type + " key"
 		key, err := resolveSecret(*input, false)
 		if err != nil {
-			r.add(checkResult{check: check, status: statusFail, detail: "--" + flag + ": " + err.Error(), fix: "give --" + flag + " the key, file:<path> or env:<variable>"})
+			r.add(checkResult{check: check, status: statusFail, detail: "--" + flag + ": " + err.Error(), fix: "give --" + flag + " " + secretFormReference})
 			continue
 		}
 		endpoint := strings.TrimRight(providerEndpoint(provider, catalog), "/")

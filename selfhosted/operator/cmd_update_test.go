@@ -156,7 +156,7 @@ func TestUpdateCommandsMissingLicenseSources(t *testing.T) {
 			_, _, err := runSelfhosted(t, f.options(), args...)
 			require.ErrorIs(t, err, ErrInvalidOption)
 			require.Contains(t, err.Error(), "--license "+LicenseFileName)
-			require.Contains(t, err.Error(), "nullify selfhosted install add")
+			require.Contains(t, err.Error(), "nullify selfhosted --kube-context fixture install add")
 			require.Contains(t, err.Error(), "licence Secret")
 		})
 	}

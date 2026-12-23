@@ -235,8 +235,6 @@ func TestAskIntegrationInputsWithoutATerminal(t *testing.T) {
 	}{
 		{name: "file: and env: references", answers: map[string]string{"client-id": "123.456", "client-secret": "file:" + secretFile, "signing-secret": "env:TEST_SLACK_SIGNING"},
 			want: map[string][]byte{"client-secret": []byte("file-secret"), "signing-secret": []byte("signing-value")}},
-		{name: "a plain secret on the command line", answers: map[string]string{"client-id": "123.456", "client-secret": "secret-value", "signing-secret": "env:TEST_SLACK_SIGNING"},
-			want: map[string][]byte{}, wantErr: ErrInvalidOption},
 		{name: "a secret that the command got itself", answers: map[string]string{"client-id": "123.456", "signing-secret": "env:TEST_SLACK_SIGNING"},
 			known: map[string]string{"client-secret": "made"}, want: map[string][]byte{"client-secret": []byte("made"), "signing-secret": []byte("signing-value")}},
 		{name: "missing answers keep the ones that are given", answers: map[string]string{"client-id": "123.456", "signing-secret": "env:TEST_SLACK_SIGNING"},
@@ -255,31 +253,6 @@ func TestAskIntegrationInputsWithoutATerminal(t *testing.T) {
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.want, data)
-		})
-	}
-}
-
-func TestCheckSecretFlags(t *testing.T) {
-	tests := []struct {
-		name    string
-		spec    integrationSpec
-		answers map[string]string
-		token   string
-		wantErr error
-	}{
-		{name: "file: and env:", spec: specNamed(integrationSpecs, "linear"), answers: map[string]string{"client-id": "plain-id", "client-secret": "file:secret.txt", "webhook-signing-secret": "env:SIGNING"}},
-		{name: "a plain client secret", spec: specNamed(integrationSpecs, "linear"), answers: map[string]string{"client-secret": "abc"}, wantErr: ErrInvalidOption},
-		{name: "a plain Okta API token", spec: specNamed(ssoSpecs, "okta"), token: "abc", wantErr: ErrInvalidOption},
-		{name: "an Okta API token from the environment", spec: specNamed(ssoSpecs, "okta"), token: "env:OKTA_API_TOKEN"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			o := &integrationOptions{tokens: oktaToken(tt.token)}
-			for flag, value := range tt.answers {
-				*o.answer(flag) = value
-			}
-
-			require.ErrorIs(t, checkSecretFlags(tt.spec, o), tt.wantErr)
 		})
 	}
 }
@@ -344,7 +317,6 @@ func TestOktaEnsureApp(t *testing.T) {
 			clientID: "0oaother", existing: map[string][]byte{"client-secret": []byte("other-secret")}, wantErr: ErrInvalidOption},
 		{name: "two applications of the name", listed: "[" + nullifyApp + "," + strings.Replace(nullifyApp, "0oa1", "0oa2", 1) + "]", token: "env:TEST_OKTA_TOKEN", wantErr: ErrInvalidOption},
 		{name: "Okta refuses the token", refuse: true, token: "env:TEST_OKTA_TOKEN", wantErr: ErrInvalidOption},
-		{name: "a plain API token", listed: "[]", token: "okta-token", wantErr: ErrInvalidOption},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -670,9 +642,10 @@ func TestOptionalSteps(t *testing.T) {
 		wantSSO    bool
 		wantGitLab bool
 	}{
-		{name: "relay with oidc sign-in needs nothing of the App", webhooks: "relay", mode: "oidc"},
-		{name: "relay with Dex needs the callback", webhooks: "relay", mode: "dex", wantSSO: true,
-			wantGitHub: "Make sure that the GitHub App has the callback URL of Dex of this install: nullify selfhosted bootstrap prints them."},
+		{name: "relay needs the webhook URL too", webhooks: "relay", mode: "oidc",
+			wantGitHub: "Make sure that the GitHub App has the webhook URL of this install: nullify selfhosted bootstrap prints them."},
+		{name: "relay with Dex needs the callback too", webhooks: "relay", mode: "dex", wantSSO: true,
+			wantGitHub: "Make sure that the GitHub App has the webhook URL and the callback URL of Dex of this install: nullify selfhosted bootstrap prints them."},
 		{name: "direct webhooks with oidc need the webhook URL", webhooks: "direct", mode: "oidc", gitlab: true, wantGitLab: true,
 			wantGitHub: "Make sure that the GitHub App has the webhook URL of this install: nullify selfhosted bootstrap prints them."},
 	}

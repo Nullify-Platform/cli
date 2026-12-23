@@ -220,6 +220,7 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 	if !o.skipPreflight {
 		r := &report{out: k.stdout}
 		preflight(ctx, k, values, r)
+		checkLicense(ctx, k, values, r)
 		podCtx, stop := interruptible(ctx)
 		defer stop()
 		checkPlannedPreflight(podCtx, k, values, false, r)
@@ -318,6 +319,7 @@ func previewInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions,
 	} else {
 		r := &report{out: k.stdout}
 		preflight(ctx, k, run.values, r)
+		checkLicense(ctx, k, run.values, r)
 		if run.values.UsesExternalPostgres() {
 			r.notChecked(plannedCheck, "its Pod needs the namespace and the Secrets of the install; a preview writes nothing", "install --apply runs the check after it makes them and before helm")
 		}
@@ -492,6 +494,7 @@ func upgradePlan(ctx context.Context, k *kube, o releaseOptions, values *chartVa
 
 	r := &report{out: k.stdout, revise: reviseUpgrade(ctx, k)}
 	preflight(ctx, k, values, r)
+	checkLicense(ctx, k, values, r)
 	checkPlannedPreflight(ctx, k, values, true, r)
 	if err := interruption(ctx); err != nil {
 		return err
@@ -691,8 +694,8 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 
 	if !o.purge {
 		_, _ = fmt.Fprintf(k.stdout, "release %s removed. Kept: the generated Secrets, the PersistentVolumeClaims and their PersistentVolumes "+
-			"(cloud disks that still cost money), namespace %s-recipe-sandbox, and namespace %s. "+
-			"uninstall --purge --apply deletes them\n", k.release, k.namespace, jobsNamespace)
+			"(cloud disks that still cost money)%s. "+
+			"uninstall --purge deletes them\n", k.release, keptNamespaces(ctx, k, k.namespace+"-recipe-sandbox", jobsNamespace))
 		noteClusters(k, keptClusters, deletedClusters)
 		return nil
 	}
@@ -703,6 +706,22 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 		}
 	}
 	return nil
+}
+
+// keptNamespaces lists the namespaces that exist. It names one that it cannot
+// read too, and says so.
+func keptNamespaces(ctx context.Context, k *kube, namespaces ...string) string {
+	var list string
+	for _, namespace := range namespaces {
+		exists, err := namespaceExists(ctx, k, namespace)
+		switch {
+		case err != nil:
+			list += ", namespace " + namespace + " (not checked: " + err.Error() + ")"
+		case exists:
+			list += ", namespace " + namespace
+		}
+	}
+	return list
 }
 
 // deleteTaskJobs deletes the unfinished task Jobs of the release in its Job
@@ -747,6 +766,18 @@ func (s *settings) chartOfPurge(cmd *cobra.Command, k *kube) (chartSource, func(
 // on uninstall with worker versioning and which hold no data. With purge it
 // then runs the purge script of the chart.
 func removeRelease(ctx context.Context, k *kube, o uninstallOptions, values *chartValues, installed bool) error {
+	var scripts string
+	if o.purge {
+		dir, cleanup, err := chartScripts(ctx, k, o.chart)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		if err := checkPurgeHelm(ctx, dir); err != nil {
+			return err
+		}
+		scripts = dir
+	}
 	if installed {
 		if err := quiesce(ctx, k, values, o.timeout); err != nil {
 			return fmt.Errorf("stop the workloads of release %s, which start the task Jobs, before the uninstall: %w. The uninstall stopped before helm uninstall and the purge, and the workloads that stopped stay stopped: "+
@@ -770,22 +801,40 @@ func removeRelease(ctx context.Context, k *kube, o uninstallOptions, values *cha
 		return nil
 	}
 
-	dir, cleanup, err := chartScripts(ctx, k, o.chart)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
 	args := []string{k.release, k.namespace, "--yes-delete-all-data"}
 	if o.jobsNamespace != "" {
 		args = append(args, o.jobsNamespace)
 	}
 	stop := notePodsOfPurge(ctx, k, cmp.Or(o.jobsNamespace, values.jobsNamespace(k.namespace)))
-	err = runChartScript(ctx, k, dir, "uninstall-purge.sh", args...)
+	err := runChartScript(ctx, k, scripts, purgeScriptName, args...)
 	stop()
 	if err != nil {
 		return fmt.Errorf("purge release %s: %w", k.release, err)
 	}
 	noteSavedSecrets(ctx, k)
+	return nil
+}
+
+const purgeScriptName = "uninstall-purge.sh"
+
+// checkPurgeHelm refuses, before anything stops, a purge script that needs
+// Helm 3 when helm is a later version: Helm 4 has no list --all.
+func checkPurgeHelm(ctx context.Context, chartDir string) error {
+	script, err := os.ReadFile(filepath.Join(chartDir, "scripts", purgeScriptName))
+	if err != nil {
+		return fmt.Errorf("read the purge script of the chart: %w", err)
+	}
+	if !strings.Contains(string(script), "helm list --all") {
+		return nil
+	}
+	version, err := capture(ctx, nil, "helm version", "helm", "version", "--short")
+	if err != nil {
+		return err
+	}
+	if match := helmVersionPattern.FindStringSubmatch(string(version)); match != nil && match[1] != "3" {
+		return fmt.Errorf("%w: the purge script of this chart needs Helm 3, and this machine has %s. Nothing changed. Put Helm 3 first in PATH, then run the same command again",
+			ErrInvalidOption, strings.TrimSpace(string(version)))
+	}
 	return nil
 }
 
@@ -1001,8 +1050,12 @@ func lockUninstall(ctx context.Context, k *kube, installed bool) (func() error, 
 	return func() error { return freeLock(ctx, k, holder, operationUninstall) }, nil
 }
 
-// confirm reads one line and accepts only the expected word.
+// confirm reads one line and accepts only the expected word. It does not read
+// a standard input that is not a terminal, which can stay open for ever.
 func confirm(in io.Reader, want string) error {
+	if noTerminal(in) {
+		return ErrNotConfirmed
+	}
 	line, err := bufio.NewReader(in).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return fmt.Errorf("read confirmation: %w", err)
@@ -1126,5 +1179,5 @@ func noteSavedSecrets(ctx context.Context, k *kube) {
 	if len(saved) == 0 {
 		return
 	}
-	_, _ = fmt.Fprintf(k.stdout, "a restore saved old keys and passwords in Secrets that the purge keeps. To delete them: kubectl delete secret --namespace %s %s\n", k.namespace, strings.Join(saved, " "))
+	_, _ = fmt.Fprintf(k.stdout, "a restore saved old keys and passwords in Secrets that the purge keeps. To delete them: %s\n", k.kubectlHint("delete secret "+strings.Join(saved, " ")))
 }
