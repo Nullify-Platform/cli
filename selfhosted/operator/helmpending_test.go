@@ -274,12 +274,14 @@ func TestHelmRollbackOverOldObjects(t *testing.T) {
 		before, after string
 		exit          int
 		made          string
+		unread        int
 		wantRollbacks int
 		wantErr       error
 	}{
 		{name: "helm 3 refuses the old object", before: state(4, pendingUpgrade, ""), after: state(5, "failed", missed), exit: 1, wantRollbacks: 2, wantErr: ErrCommand},
 		{name: "helm 4 refuses the old object", before: state(4, "failed", ""), after: state(5, "failed", `Rollback "nullify" failed: original object Role with the name "vulndb-first-import" not found`), exit: 1, wantRollbacks: 2, wantErr: ErrCommand},
 		{name: "objects of the new chart would stay", before: state(4, "failed", ""), after: state(5, "failed", missed), exit: 1, made: "worker-2", wantRollbacks: 1, wantErr: ErrCommand},
+		{name: "the objects cannot be read", before: state(4, "failed", ""), after: state(5, "failed", missed), exit: 1, unread: 1, wantRollbacks: 1, wantErr: ErrCommand},
 		{name: "another failure", before: state(4, pendingUpgrade, ""), after: state(5, "failed", `Rollback "nullify" failed: timed out`), exit: 1, wantRollbacks: 1, wantErr: ErrCommand},
 		{name: "helm made no revision", before: state(4, "failed", missed), after: state(4, "failed", missed), exit: 1, wantRollbacks: 1, wantErr: ErrCommand},
 		{name: "helm accepts", before: state(4, pendingUpgrade, ""), after: state(5, "deployed", ""), wantRollbacks: 1},
@@ -291,7 +293,7 @@ func TestHelmRollbackOverOldObjects(t *testing.T) {
 				{match: "helm*rollback nullify 3*", exit: tt.exit},
 				{match: "helm*get manifest nullify --revision 3", out: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: worker-1\n"},
 				{match: "helm*get manifest nullify --revision 4", out: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: worker-2\n"},
-				{match: "kubectl*get -f -*", out: objects[tt.made]},
+				{match: "kubectl*get -f -*", out: objects[tt.made], exit: tt.unread},
 				{match: "kubectl*get *", out: `{"items":[]}`},
 			})
 

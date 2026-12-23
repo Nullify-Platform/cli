@@ -115,7 +115,7 @@ func (p *pendingRevision) checkStale(k *kube, j *journal, timeout string, now ti
 	if now.After(ends) {
 		return nil
 	}
-	return fmt.Errorf("%w: %s, and the helm command that made it can still run. %s It has normally ended by %s: run this command again after that time, when you see no helm process. When the run of this CLI that started it was killed and no helm process runs, you need not wait: nullify selfhosted maintenance unlock --force records its end. Nothing changed",
+	return fmt.Errorf("%w: %s, and the helm command that made it can still run. %s It has normally ended by %s: run this command again after that time, when you see no helm process. When nullify selfhosted maintenance status shows that a killed run holds the lock and no helm process runs, you need not wait: nullify selfhosted maintenance unlock --force records its end. Nothing changed",
 		ErrHelmPending, p.describe(k), findHelm, ends.UTC().Format(time.RFC3339))
 }
 
