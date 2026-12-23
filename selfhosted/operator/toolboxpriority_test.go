@@ -37,6 +37,10 @@ func TestStartPodBeforeTheChartMadeThePriorityClass(t *testing.T) {
 	require.Equal(t, "x\nx\nx\n", string(mustRead(t, filepath.Join(dir, "calls"))), "two creates and one wait")
 }
 
+// pullMessage is the start of a pull error of containerd for the image
+// reference of a chart, in JSON.
+const pullMessage = `failed to pull and unpack image \"registry.example.com/nullify/schema-runner:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\": failed to resolve reference \"registry.example.com/nullify/schema-runner:1.2.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\": failed to do request: Head \"https://registry.example.com/v2/nullify/schema-runner/manifests/sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\": `
+
 func TestStartPodNamesWhatBlocksThePod(t *testing.T) {
 	const timedOut = "error: timed out waiting for the condition on pods/box"
 	const waiting = `{"items":[{"metadata":{"name":"box"},"status":{"phase":"Pending","containerStatuses":[{"name":"toolbox","image":"schema-runner","state":{"waiting":{"reason":"ContainerCreating"}}}]}}]}`
@@ -67,12 +71,12 @@ func TestStartPodNamesWhatBlocksThePod(t *testing.T) {
 			{match: "kubectl *get pods *", out: waiting},
 			{match: "kubectl *get events *", out: `{"items":[{"reason":"Pulling","message":"Pulling image"}]}`, next: `{"items":[{"reason":"Pulling","message":"Pulling image"},{"reason":"Pulled","message":"Pulled image"}]}`},
 		}},
-		{name: "the DNS does not know the registry", limit: time.Hour, waits: 2, want: "the nodes cannot pull the image: container toolbox (image schema-runner) ErrImagePull: dial tcp: lookup registry.example.com: no such host", responses: []response{
-			{match: "kubectl *get pods *", out: strings.Replace(waiting, `"reason":"ContainerCreating"`, `"reason":"ErrImagePull","message":"dial tcp: lookup registry.example.com: no such host"`, 1)},
+		{name: "the DNS does not know the registry", limit: time.Hour, waits: 1, want: "the nodes cannot pull the image: container toolbox (image schema-runner) ErrImagePull: ...", responses: []response{
+			{match: "kubectl *get pods *", out: strings.Replace(waiting, `"reason":"ContainerCreating"`, `"reason":"ErrImagePull","message":"`+pullMessage+`dial tcp: lookup registry.example.com on 10.0.0.10:53: no such host"`, 1)},
 		}},
-		{name: "only the events have the refusal of the registry", limit: time.Hour, waits: 2, want: "Check the login in the image pull Secrets", responses: []response{
+		{name: "only the events have the refusal of the registry", limit: time.Hour, waits: 1, want: "401 Unauthorized. Check the login in the image pull Secrets", responses: []response{
 			{match: "kubectl *get pods *", out: strings.Replace(waiting, `"reason":"ContainerCreating"`, `"reason":"ImagePullBackOff","message":"Back-off pulling image"`, 1)},
-			{match: "kubectl *get events *", out: `{"items":[{"reason":"Failed","message":"Failed to pull image \"schema-runner\": 401 Unauthorized","lastTimestamp":"2026-12-23T03:00:09Z"},{"reason":"Failed","message":"Failed to pull image \"schema-runner\": i/o timeout","lastTimestamp":"2026-12-23T03:00:01Z"},{"reason":"Failed","message":"Error: ErrImagePull","lastTimestamp":"2026-12-23T03:00:09Z"}]}`},
+			{match: "kubectl *get events *", out: `{"items":[{"reason":"Failed","message":"Failed to pull image: ` + pullMessage + `401 Unauthorized","lastTimestamp":"2026-12-23T03:00:09Z"},{"reason":"Failed","message":"Failed to pull image: i/o timeout","lastTimestamp":"2026-12-23T03:00:01Z"},{"reason":"Failed","message":"Error: ErrImagePull","lastTimestamp":"2026-12-23T03:00:09Z"}]}`},
 		}},
 		{name: "an image pull that still fails at the end of the time", waits: 1, want: "ImagePullBackOff: 503", responses: []response{
 			{match: "kubectl *get pods *", out: strings.Replace(waiting, `"reason":"ContainerCreating"`, `"reason":"ImagePullBackOff","message":"503"`, 1)},
@@ -86,6 +90,8 @@ func TestStartPodNamesWhatBlocksThePod(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			setForTest(t, &toolboxStartLimit, tt.limit)
 			setForTest(t, &toolboxPullLimit, tt.pullLimit)
+			setForTest(t, &pullRefusedLimit, 0)
+			setForTest(t, &pullNetworkLimit, 0)
 			calls := fakeTools(t, append(tt.responses,
 				response{match: "kubectl *apply *"}, response{match: "kubectl *delete pod *"},
 				response{match: "kubectl *wait *", exit: 1, stderr: timedOut}))

@@ -180,6 +180,7 @@ var toolboxPullLimit = 10 * time.Minute
 // lasting one.
 func (t *toolbox) waitReady(ctx context.Context, deadline time.Time) error {
 	var previous podBlock
+	var refused time.Time
 	told := false
 	for {
 		_, err := t.k.kubectlIn(ctx, "wait", "--for=condition=Ready", "pod/"+t.pod, "--timeout=15s")
@@ -191,12 +192,24 @@ func (t *toolbox) waitReady(ctx context.Context, deadline time.Time) error {
 		}
 
 		block := t.startBlock(ctx)
-		late := time.Now().After(deadline)
+		now := time.Now()
+		late := now.After(deadline)
 		if block.pulling {
-			late = time.Now().After(deadline.Add(toolboxPullLimit))
+			late = now.After(deadline.Add(toolboxPullLimit))
+		}
+		if block.pull == nil || block.pull.refusal == nil {
+			refused = time.Time{}
+		} else if refused.IsZero() {
+			refused = now
 		}
 		switch {
-		case block.pull && (late || block.lasting && previous.lasting):
+		case !refused.IsZero() && (late || now.Sub(refused) >= block.pull.refusal.limit()):
+			cause := ErrImagePull
+			if block.pull.refusal.login {
+				cause = errPullLogin
+			}
+			return fmt.Errorf("%w: %w: %s", ErrPodBlocked, cause, block.reason)
+		case block.pull != nil && (late || block.lasting && previous.lasting):
 			return fmt.Errorf("%w: %w: %s", ErrPodBlocked, ErrImagePull, block.reason)
 		case block.reason != "" && (late || block.lasting && previous.lasting):
 			return fmt.Errorf("%w: %s", ErrPodBlocked, block.reason)
@@ -204,7 +217,7 @@ func (t *toolbox) waitReady(ctx context.Context, deadline time.Time) error {
 			return fmt.Errorf("%w: a node still pulls the image. Try again: a node keeps the parts that it has", ErrPodBlocked)
 		case late:
 			return err
-		case block.pulling && time.Now().After(deadline) && !told:
+		case block.pulling && now.After(deadline) && !told:
 			told = true
 			_, _ = fmt.Fprintf(t.k.stderr, "nullify selfhosted: toolbox Pod %s does not start yet: a node still pulls the image\n", t.pod)
 		case block.reason != "" && !told:
@@ -223,17 +236,19 @@ func (t *toolbox) startBlock(ctx context.Context) podBlock {
 		return podBlock{}
 	}
 	block := blockOf(ctx, t.k, pods.Items[0])
-	if !block.pull || block.lasting {
+	if block.pull == nil {
 		return block
 	}
-	if pullRefused(block.reason) == "" {
+	pull := block.pull
+	pull.refusal = refusalOf(pull.message)
+	if pull.refusal == nil {
 		if failure := pullFailure(ctx, t.k, t.pod); failure != "" {
-			block.reason += ": " + truncate(cell(failure), 400)
+			pull.message, pull.refusal = cell(failure), refusalOf(failure)
+			block.reason += ": " + ending(pull.message, 200)
 		}
 	}
-	if check := pullRefused(block.reason); check != "" {
-		block.lasting = true
-		block.reason += ". Check " + check
+	if pull.refusal != nil {
+		block.reason = pull.what + ": " + ending(pull.message, 200) + ". Check " + pull.refusal.check
 	}
 	return block
 }

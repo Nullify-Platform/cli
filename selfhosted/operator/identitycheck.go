@@ -31,20 +31,59 @@ var (
 	// errNoIdentityPod is returned when no identity Pod ran.
 	errNoIdentityPod = errors.New("no identity Pod ran")
 	// errPodChecksLimit ends the checks that run in Pods.
-	errPodChecksLimit = errors.New("the checks in short-lived Pods took too long; the events of the namespace show why")
+	errPodChecksLimit = errors.New("the checks in Pods took too long")
 )
 
 // podChecksLimit is the time for all the checks of a planned release that run
 // in Pods. The slow first pull of an image fits in it.
 var podChecksLimit = 20 * time.Minute
 
+// checkPodDeadline is the activeDeadlineSeconds of the Pod of a check: the
+// longest image pull (toolboxStartLimit and toolboxPullLimit) and the check.
+const checkPodDeadline = 1500
+
 // checkPlannedPods runs the checks of a planned release that need Pods: the
 // preflight of the chart and the cloud identities.
 func checkPlannedPods(ctx context.Context, k *kube, values *chartValues, upgrade bool, r *report) {
+	limitPodChecks(ctx, r, func(ctx context.Context) {
+		checkPlannedPreflight(ctx, k, values, upgrade, r)
+		checkCloudIdentities(ctx, k, values, r)
+	})
+}
+
+// limitPodChecks runs check for podChecksLimit at most. When the time ends, the
+// checks did not finish, so it adds a FAIL.
+func limitPodChecks(ctx context.Context, r *report, check func(context.Context)) {
 	limited, cancel := context.WithTimeoutCause(ctx, podChecksLimit, errPodChecksLimit)
 	defer cancel()
-	checkPlannedPreflight(limited, k, values, upgrade, r)
-	checkCloudIdentities(limited, k, values, r)
+	check(limited)
+	if errors.Is(context.Cause(limited), errPodChecksLimit) {
+		r.add(checkResult{check: "checks in Pods", status: statusFail, detail: fmt.Sprintf("they did not finish in %s", podChecksLimit),
+			fix: "kubectl get events in the namespaces of the release shows why their Pods start slowly; then run the command again"})
+	}
+}
+
+// pullKey names the image pulls that use the same login. everyPull is the key of
+// a failure that no login changes.
+func pullKey(namespace string, spec map[string]any) string {
+	return fmt.Sprint(namespace, spec["imagePullSecrets"])
+}
+
+const everyPull = "*"
+
+// noteImagePull keeps the failure of an image pull, so that no other Pod with
+// the same image and login starts.
+func (r *report) noteImagePull(err error, key string) {
+	switch {
+	case errors.Is(err, errPullLogin):
+		r.unpulled = append(r.unpulled, key)
+	case errors.Is(err, ErrImagePull):
+		r.unpulled = append(r.unpulled, everyPull)
+	}
+}
+
+func (r *report) cannotPull(key string) bool {
+	return slices.Contains(r.unpulled, everyPull) || slices.Contains(r.unpulled, key)
 }
 
 // identityAnnotations maps the ServiceAccount annotation of each cloud to the
@@ -91,7 +130,7 @@ func checkCloudIdentities(ctx context.Context, k *kube, values *chartValues, r *
 	results := make([]checkResult, len(accounts))
 	// Every Pod has the same image, so the first one that starts proves it, and
 	// the others then run at the same time.
-	started, skipped := false, r.unpulled
+	started, older := false, false
 	slots := make(chan struct{}, identityPods)
 	var group sync.WaitGroup
 	for i, account := range accounts {
@@ -100,9 +139,12 @@ func checkCloudIdentities(ctx context.Context, k *kube, values *chartValues, r *
 			results[i], err = checkCloudAccount(ctx, shared.in(account.namespace), values, account)
 			return err
 		}
+		login := pullKey(account.namespace, account.template.Spec)
 		switch {
-		case skipped != "":
-			results[i] = account.notChecked(skipped, "")
+		case older:
+			results[i] = account.notChecked(olderIdentityImageDetail, "")
+		case r.cannotPull(login):
+			results[i] = account.notChecked(notPulledDetail, "")
 		case started:
 			group.Go(func() {
 				slots <- struct{}{}
@@ -111,13 +153,8 @@ func checkCloudIdentities(ctx context.Context, k *kube, values *chartValues, r *
 			})
 		default:
 			err := probe()
-			started = err == nil
-			if errors.Is(err, errOlderIdentityImage) {
-				skipped = olderIdentityImageDetail
-			}
-			if errors.Is(err, ErrImagePull) {
-				skipped = notPulledDetail
-			}
+			started, older = err == nil, errors.Is(err, errOlderIdentityImage)
+			r.noteImagePull(err, login)
 		}
 	}
 	group.Wait()
@@ -192,7 +229,7 @@ func checkInstalledIdentities(ctx context.Context, k *kube, values *chartValues,
 	}
 	installed := *values
 	installed.manifest = string(manifest)
-	checkCloudIdentities(ctx, k, &installed, r)
+	limitPodChecks(ctx, r, func(ctx context.Context) { checkCloudIdentities(ctx, k, &installed, r) })
 }
 
 // checkCloudAccount returns the row of one account. The error says that no Pod
@@ -233,7 +270,11 @@ func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, accoun
 	}
 	box, err := startPod(ctx, k, manifest)
 	if err != nil {
-		return account.notChecked(err.Error(), "kubectl --namespace "+k.namespace+" get events shows why"), err
+		result := account.notChecked(err.Error(), "kubectl --namespace "+k.namespace+" get events shows why")
+		if errors.Is(err, ErrImagePull) {
+			result.status = statusFail
+		}
+		return result, err
 	}
 	defer box.stop(ctx)
 
@@ -394,7 +435,7 @@ func identityProbeManifest(release string, account cloudAccount, values *chartVa
 		"serviceAccountName":            account.name,
 		"automountServiceAccountToken":  false,
 		"restartPolicy":                 "Never",
-		"activeDeadlineSeconds":         600,
+		"activeDeadlineSeconds":         checkPodDeadline,
 		"enableServiceLinks":            false,
 		"terminationGracePeriodSeconds": 1,
 		"containers": []any{map[string]any{

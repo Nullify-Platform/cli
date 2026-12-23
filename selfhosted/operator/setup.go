@@ -1155,7 +1155,7 @@ func (r *setupRun) preflight(ctx context.Context) error {
 	c.probeClusterEgress(ctx, rep)
 	if r.bootstrap != nil {
 		rep.notChecked(databaseCheck, "the bootstrap Job of the install creates the databases and the extensions with --postgres-master-password, and no check can run before it", "nullify selfhosted health checks the database after the install")
-		checkCloudIdentities(ctx, r.k, r.values, rep)
+		limitPodChecks(ctx, rep, func(ctx context.Context) { checkCloudIdentities(ctx, r.k, r.values, rep) })
 	} else {
 		checkPlannedPods(ctx, r.k, r.values, r.releaseExists, rep)
 	}
