@@ -332,7 +332,7 @@ func TestIdentityProbeManifestNetworkLabels(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			manifest, err := identityProbeManifest("nullify", tt.account, values)
+			manifest, err := identityProbeManifest("nullify", tt.account, values, true)
 			require.NoError(t, err)
 
 			meta := manifest["metadata"].(map[string]any)
@@ -350,6 +350,53 @@ func TestIdentityProbeManifestNetworkLabels(t *testing.T) {
 				}
 				require.Equal(t, v, labels[k])
 			}
+		})
+	}
+}
+
+// TestIdentityProbeHasTheProxyOfItsWorkload reads the proxy from where the
+// workload has it: its own env, or the ConfigMap of the release.
+func TestIdentityProbeHasTheProxyOfItsWorkload(t *testing.T) {
+	const manifest = `---
+kind: ServiceAccount
+metadata: {name: nullify-api, annotations: {eks.amazonaws.com/role-arn: role}}
+---
+kind: ConfigMap
+metadata: {name: nullify-config}
+data: {HTTPS_PROXY: "http://proxy:3128", NO_PROXY: .svc, OTHER: x}
+---
+kind: Deployment
+metadata: {name: nullify-api}
+spec: {template: {spec: {serviceAccountName: nullify-api, containers: [%s]}}}
+`
+	cloud := map[string]any{"name": "PREFLIGHT_CLOUD", "value": "aws"}
+	ref := func(key string) any {
+		return map[string]any{"name": key, "valueFrom": map[string]any{"configMapKeyRef": map[string]any{"name": "nullify-config", "key": key, "optional": true}}}
+	}
+	for _, tt := range []struct {
+		name, container string
+		installed       bool
+		want            []any
+	}{
+		{name: "the ConfigMap of an installed release", container: "{envFrom: [{configMapRef: {name: nullify-config}}]}", installed: true,
+			want: []any{cloud, ref("HTTP_PROXY"), ref("HTTPS_PROXY"), ref("NO_PROXY")}},
+		{name: "the ConfigMap of a release that is not installed", container: "{envFrom: [{secretRef: {name: s}}, {configMapRef: {name: nullify-config}}]}",
+			want: []any{cloud, map[string]any{"name": "HTTPS_PROXY", "value": "http://proxy:3128"}, map[string]any{"name": "NO_PROXY", "value": ".svc"}}},
+		{name: "its own env", container: `{env: [{name: A, value: b}, {name: HTTPS_PROXY, value: "http://own:1"}]}`, installed: true,
+			want: []any{cloud, map[string]any{"name": "HTTPS_PROXY", "value": "http://own:1"}}},
+		{name: "no proxy", container: "{name: broker}", installed: true, want: []any{cloud}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			accounts, err := cloudAccounts(fmt.Sprintf(manifest, tt.container), "nullify")
+			require.NoError(t, err)
+			require.Len(t, accounts, 1)
+			values := &chartValues{}
+			values.facts.SchemaRunnerImage = "schema-runner"
+
+			pod, err := identityProbeManifest("nullify", accounts[0], values, tt.installed)
+
+			require.NoError(t, err)
+			require.Equal(t, tt.want, pod["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)["env"])
 		})
 	}
 }

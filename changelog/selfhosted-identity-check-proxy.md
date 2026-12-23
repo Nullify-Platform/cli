@@ -1,0 +1,3 @@
+### Fixed
+
+- The `cloud identity` checks of `nullify selfhosted doctor`, `setup` and `upgrade` use the outbound proxy of the release. Before, they went to the cloud directly, so an installation whose only way out is a proxy got the warning `no answer from the cloud` for identities that work.

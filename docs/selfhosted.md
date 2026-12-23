@@ -358,7 +358,7 @@ Before an upgrade changes anything, its preflight also runs these checks:
 | Row | What it proves |
 | --- | --- |
 | `postgres.*` | The external PostgreSQL has a supported version, TLS, the extensions (pgvector, pg_trgm, btree_gin, btree_gist), a query with vector that works, the rights of the owner role, free connections and no long or blocked transaction. The fix has the SQL and the role that runs it. |
-| `cloud identity <ServiceAccount>` | The cloud accepts each ServiceAccount of the new chart that has a cloud identity. Only a refusal fails; no answer is a warning. |
+| `cloud identity <ServiceAccount>` | The cloud accepts each ServiceAccount of the new chart that has a cloud identity. The check uses the outbound proxy of the release. Only a refusal fails; no answer is a warning. |
 | `terraform module` | The values come from the Terraform module of this release. A difference is a warning. It fails, and stops `upgrade` before the first change, when the release does not work until the module is applied: the row gives the reason and the commands. Set `advanced.install.terraformModule: none` when you made the cloud resources without the module. |
 
 `backup`, `restore`, `migrate`, `config set` and `uninstall --purge` take the

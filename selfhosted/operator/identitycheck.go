@@ -109,6 +109,8 @@ type cloudAccount struct {
 	object map[string]any
 	// template is the Pod template of a workload that uses the account.
 	template podTemplate
+	// configs are the rendered ConfigMaps by namespace/name.
+	configs map[string]map[string]any
 }
 
 func (a cloudAccount) notChecked(why, fix string) checkResult {
@@ -261,7 +263,7 @@ func checkCloudAccount(ctx context.Context, k *kube, values *chartValues, accoun
 			"run doctor after the upgrade")
 	}
 
-	manifest, err := identityProbeManifest(k.release, account, values)
+	manifest, err := identityProbeManifest(k.release, account, values, len(live.Items) > 0)
 	if err != nil {
 		return notChecked(err.Error(), "")
 	}
@@ -314,7 +316,7 @@ func isUnsupportedIdentityCheck(results []checkResult) bool {
 // cloudAccounts lists the ServiceAccounts of the rendered chart that have a
 // cloud identity and that a workload uses.
 func cloudAccounts(manifest, namespace string) ([]cloudAccount, error) {
-	objects := map[string]map[string]any{}
+	objects, configs := map[string]map[string]any{}, map[string]map[string]any{}
 	var accounts []cloudAccount
 	var templates []cloudAccount
 	decoder := yaml.NewDecoder(strings.NewReader(manifest))
@@ -350,6 +352,8 @@ func cloudAccounts(manifest, namespace string) ([]cloudAccount, error) {
 		switch stringAt(object, "kind") {
 		case "ServiceAccount":
 			objects[in+"/"+stringAt(object, "metadata", "name")] = object
+		case "ConfigMap":
+			configs[in+"/"+stringAt(object, "metadata", "name")], _ = object["data"].(map[string]any)
 		case "Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob":
 			if err := document.Decode(&parsed); err != nil {
 				return nil, fmt.Errorf("decode %s %s of the chart: %w", parsed.Kind, parsed.Metadata.Name, err)
@@ -370,7 +374,7 @@ func cloudAccounts(manifest, namespace string) ([]cloudAccount, error) {
 		if seen[key] {
 			continue
 		}
-		account.object = objects[key]
+		account.object, account.configs = objects[key], configs
 		metadata, _ := account.object["metadata"].(map[string]any)
 		annotations, _ := metadata["annotations"].(map[string]any)
 		for _, annotation := range sortedKeys(identityAnnotations) {
@@ -414,9 +418,51 @@ func stringAt(object map[string]any, keys ...string) string {
 	return value
 }
 
-// identityProbeManifest is a Pod with the ServiceAccount, the network labels and the
-// scheduling of a workload of the account, and nothing else of it.
-func identityProbeManifest(release string, account cloudAccount, values *chartValues) (map[string]any, error) {
+// proxyEnv returns the outbound proxy of the workload, from where the workload
+// has it: its env or its ConfigMap. An installed release gives the reference to
+// the ConfigMap and not the planned values, because the Pod runs under the
+// network policies of the installed release.
+func (a cloudAccount) proxyEnv(installed bool) []any {
+	var env []any
+	containers, _ := a.template.Spec["containers"].([]any)
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"} {
+		for _, container := range containers {
+			if entry := a.containerEnv(container, key, installed); entry != nil {
+				env = append(env, entry)
+				break
+			}
+		}
+	}
+	return env
+}
+
+func (a cloudAccount) containerEnv(container any, key string, installed bool) map[string]any {
+	fields, _ := container.(map[string]any)
+	entries, _ := fields["env"].([]any)
+	for _, item := range entries {
+		if entry, _ := item.(map[string]any); entry["name"] == key {
+			return entry
+		}
+	}
+	sources, _ := fields["envFrom"].([]any)
+	for _, item := range sources {
+		source, _ := item.(map[string]any)
+		config := stringAt(source, "configMapRef", "name")
+		switch value, found := a.configs[a.namespace+"/"+config][key]; {
+		case config == "":
+		case installed:
+			return map[string]any{"name": key, "valueFrom": map[string]any{"configMapKeyRef": map[string]any{"name": config, "key": key, "optional": true}}}
+		case found:
+			return map[string]any{"name": key, "value": value}
+		}
+	}
+	return nil
+}
+
+// identityProbeManifest is a Pod with the ServiceAccount, the network labels, the
+// outbound proxy and the scheduling of a workload of the account, and nothing else
+// of it. The component stays toolbox, so that no Service sends requests to the Pod.
+func identityProbeManifest(release string, account cloudAccount, values *chartValues, installed bool) (map[string]any, error) {
 	if values.facts.SchemaRunnerImage == "" {
 		return nil, fmt.Errorf("%w: the chart names no schema-runner image", ErrReleaseMissing)
 	}
@@ -437,6 +483,7 @@ func identityProbeManifest(release string, account cloudAccount, values *chartVa
 	if region := values.facts.Blob.Region; account.cloud == "aws" && region != "" {
 		env = append(env, map[string]any{"name": "AWS_REGION", "value": region})
 	}
+	env = append(env, account.proxyEnv(installed)...)
 	spec := map[string]any{
 		"serviceAccountName":            account.name,
 		"automountServiceAccountToken":  false,
