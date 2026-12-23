@@ -3,6 +3,7 @@ package operator
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -124,7 +125,7 @@ func TestMaskedValuesDoNotReachTheRelease(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, revealed, "ldap-credential-1")
 	require.NotContains(t, notes, "masked")
-	require.NoError(t, refuseMaskedInput(New(Options{}), []string{writeOverlay(t, revealed)}))
+	require.NoError(t, refuseMaskedInput([]string{writeOverlay(t, revealed)}, nil))
 
 	for _, tt := range []struct {
 		name string
@@ -140,6 +141,8 @@ func TestMaskedValuesDoNotReachTheRelease(t *testing.T) {
 		{name: "config validate", args: []string{"config", "validate", "-f", file}, want: masked},
 		{name: "config diff", args: []string{"config", "diff", "-f", file}, want: masked},
 		{name: "--set", args: []string{"upgrade", "--set", "a.password=" + redacted}, want: []string{"a.password"}},
+		{name: "--set with two keys", args: []string{"upgrade", "--set", "domain=x,a.password=" + redacted + ",b=1"}, want: []string{"a.password"}},
+		{name: "--set with a list", args: []string{"upgrade", "--set", "a.tokens={one," + redacted + "}"}, want: []string{"a.tokens[1]"}},
 		{name: "config set", args: []string{"config", "set", "a.password=" + redacted, "--apply", "--yes"}, want: []string{"a.password"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -151,6 +154,91 @@ func TestMaskedValuesDoNotReachTheRelease(t *testing.T) {
 			}
 			require.ErrorContains(t, err, "config show --reveal")
 			require.NotRegexp(t, `helm .*(upgrade|install) |kubectl .*(apply|create|patch|replace) `, strings.Join(loggedCalls(t, calls), "\n"))
+		})
+	}
+}
+
+// TestMaskInTheReleaseIsNamed reads a release that already has the mask.
+func TestMaskInTheReleaseIsNamed(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		args       []string
+		wantMasked string
+	}{
+		{name: "config show", args: []string{"config", "show"}, wantMasked: "1 masked: b.token"},
+		{name: "config show --reveal", args: []string{"config", "show", "--reveal"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			fakeTools(t, []response{{match: "helm*get values*", out: `{"a.b":{"password":"` + redacted + `"},"b":{"token":"credential-1"}}`}})
+
+			_, notes, err := runSelfhosted(t, Options{}, append(tt.args, "--kube-context", "prod")...)
+
+			require.NoError(t, err)
+			require.Contains(t, notes, `itself has the mask REDACTED instead of the value of a\.b.password.`)
+			require.Contains(t, notes, "helm get values nullify --revision <n> --namespace nullify --kube-context prod")
+			require.Contains(t, notes, tt.wantMasked)
+		})
+	}
+}
+
+// TestResumeRefusesTheMask continues an upgrade that a CLI without the check
+// started.
+func TestResumeRefusesTheMask(t *testing.T) {
+	masked := writeOverlay(t, "a: {password: "+redacted+"}\n")
+	for _, tt := range []struct {
+		name    string
+		journal journal
+		wantErr error
+		want    string
+	}{
+		{name: "a values file, before helm upgrade", journal: journal{Values: []string{masked}}, wantErr: ErrInvalidOption, want: "a.password.*Do not continue the unfinished upgrade: end it with " + startAndUnlock},
+		{name: "--set, before helm upgrade", journal: journal{Set: []string{"b=1,a.password=" + redacted}}, wantErr: ErrInvalidOption, want: "a.password.*Do not continue"},
+		{name: "after helm upgrade", journal: journal{Values: []string{masked}, Steps: []journalStep{{Name: stepUpgrade, State: stepDone}}}},
+		{name: "real values", journal: journal{Set: []string{"a.password=credential-1"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			tt.journal.Operation, tt.journal.State = operationUpgrade, journalFailed
+			fakeTools(t, []response{{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, tt.journal)}})
+
+			_, err := resumableJournal(t.Context(), testKube(), operationUpgrade)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Regexp(t, tt.want, fmt.Sprint(err))
+		})
+	}
+}
+
+// TestValuesFromAPipe gives the values as <(command) does: the content can be
+// read only once.
+func TestValuesFromAPipe(t *testing.T) {
+	for _, tt := range []struct {
+		name, content string
+		wantErr       error
+	}{
+		{name: "real values", content: "a: {password: credential-1}\n"},
+		{name: "the mask", content: "a: {password: " + redacted + "}\n", wantErr: ErrInvalidOption},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			reader, writer, err := os.Pipe()
+			require.NoError(t, err)
+			defer func() { _ = reader.Close() }()
+			_, err = writer.WriteString(tt.content)
+			require.NoError(t, err)
+			require.NoError(t, writer.Close())
+			pipe := fmt.Sprintf("/dev/fd/%d", reader.Fd())
+			s := &settings{values: []string{pipe}}
+
+			restore, err := s.copyPipes()
+
+			require.ErrorIs(t, err, tt.wantErr)
+			private := s.values[0]
+			require.Equal(t, tt.content, string(mustRead(t, private)))
+			require.Equal(t, tt.content, string(mustRead(t, private)))
+			restore()
+			require.NoFileExists(t, private)
+			require.Equal(t, []string{pipe}, s.values)
 		})
 	}
 }
@@ -183,7 +271,7 @@ func TestMaskValuesKeepsWhatIsNoCredential(t *testing.T) {
 		{name: "an address", plain: `{"advanced":{"images":{"pullCredentials":{"tokenServiceURL":"https://dist.acme.example"}}}}`,
 			credential: `{"advanced":{"images":{"pullCredentials":{"tokenServiceURL":"https://user:canary@dist.acme.example"}}}}`},
 		{name: "times and limits", plain: `{"advanced":{"aiGateway":{"maxTokens":32000,"tokenTTL":"20m"},"gitmirror":{"tokenLifetime":"24h"},"identity":{"session":{"accessTokenTTL":"1h"}}}}`,
-			credential: `{"advanced":{"aiGateway":{"token":"canary"}}}`},
+			credential: `{"advanced":{"aiGateway":{"token":"canary"},"api":{"env":{"WEBHOOK_TOKEN_URL":"https://hooks.acme.example/canary"}}}}`},
 		{name: "names of Secrets", plain: `{"advanced":{"sbom":{"registryAuthSecret":"a","imageMirror":{"credentialsSecret":"b"}},"sandbox":{"firecracker":{"clientCertSecret":"c"}},"tenants":[{"azureAppSecret":"d"}]},` +
 			`"observability":{"otlp":{"tls":{"clientSecret":"e"}}},"postgresql":{"external":{"bootstrap":{"masterSecret":"f","masterPasswordSecretArn":"arn:aws:secretsmanager:us-east-1:111122223333:secret:g"}}}}`,
 			credential: `{"observability":{"clientSecret":"canary"}}`},

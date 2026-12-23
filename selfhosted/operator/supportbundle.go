@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -33,8 +35,10 @@ var (
 	secretRefKey = regexp.MustCompile(`(?i)(existingSecret|existingSecrets|envSecrets|SecretSecret|passwordSecret|tlsSecret|headersSecret|connectorSecret|tokenSecret|adminSecret|secretName|apiKeySecret|signingKeySecret|generatedSecret|webhookSecret|pagerdutySecret|credentialsSecret|clientCertSecret|masterSecret|registryAuthSecret|azureAppSecret)$`)
 
 	// settingKey matches the keys that have the word of a credential in them and
-	// hold an address, a time, a limit or a name.
-	settingKey = regexp.MustCompile(`((?i:URL|TTL|Lifetime|SecretArn)|_NAME|_FILE)$|^maxTokens$`)
+	// hold a time, a name, a limit or the address of the token service.
+	settingKey = regexp.MustCompile(`((?i:TTL|Lifetime)|_NAME|_FILE)$|^(maxTokens|tokenServiceURL)$`)
+	// secretARN matches the name of a secret in AWS Secrets Manager.
+	secretARN = regexp.MustCompile(`^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$`)
 	// dexVariable matches the reference to a key of identity.dex.connectorSecret.
 	dexVariable = regexp.MustCompile(`^\$([A-Z][A-Z0-9_]*|\{[A-Z][A-Z0-9_]*\})$`)
 )
@@ -529,6 +533,9 @@ func redactValue(value any, path, key string) any {
 		}
 		return typed
 	case string:
+		if secretARN.MatchString(typed) {
+			return typed
+		}
 		if typed != "" && credentialKey(key) && !plainValue(path, key, typed) {
 			return redacted
 		}
@@ -554,11 +561,9 @@ func plainValue(path, key, value string) bool {
 	return key == "credentials" && slices.Contains(credentialModes, value)
 }
 
+// joinKey returns the path of key below path in the form that config set takes.
 func joinKey(path, key string) string {
-	if path == "" {
-		return key
-	}
-	return path + "." + key
+	return strings.TrimPrefix(path+"."+escapeKey(key), ".")
 }
 
 // maskedKeys returns the keys below path whose value has the mask of a
@@ -589,22 +594,52 @@ func refuseMaskedKeys(source string, keys []string) error {
 		return nil
 	}
 	return fmt.Errorf("%w: %s has the mask %s instead of the value of %s. Nothing changed. nullify selfhosted config show --reveal prints the values of the release: "+
-		"keep that output private. When the release itself has the mask, give the real value of each of these keys", ErrInvalidOption, source, redacted, strings.Join(keys, ", "))
+		"keep that output private. When the release itself has the mask, give the real value of each of these keys; for a key with an index such as [0], give the whole list in a values file", ErrInvalidOption, source, redacted, strings.Join(keys, ", "))
 }
 
 // refuseMaskedInput checks the values files and the --set values of a command.
 // A file that cannot be read is left to the command, which names the problem.
-func refuseMaskedInput(cmd *cobra.Command, files []string) error {
+func refuseMaskedInput(files, sets []string) error {
 	for _, file := range files {
-		values, err := readValuesFiles([]string{file})
-		if err != nil {
-			continue
-		}
-		if err := refuseMaskedKeys(file, maskedKeys("", values)); err != nil {
+		if err := refuseMaskedFile(file, file); err != nil {
 			return err
 		}
 	}
+	for _, set := range sets {
+		values := setValues(set)
+		for _, key := range slices.Sorted(maps.Keys(values)) {
+			if err := refuseMaskedKeys("--set", maskedKeys(key, setItems(values[key]))); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
 
+// refuseMaskedFile checks the values file at path, which the operator knows
+// as name.
+func refuseMaskedFile(name, path string) error {
+	values, err := readValuesFiles([]string{path})
+	if err != nil {
+		return nil
+	}
+	return refuseMaskedKeys(name, maskedKeys("", values))
+}
+
+// setItems returns the items of a --set list such as {a,b}, or the value.
+func setItems(value string) any {
+	if !strings.HasPrefix(value, "{") || !strings.HasSuffix(value, "}") {
+		return value
+	}
+	var items []any
+	for item := range strings.SplitSeq(value[1:len(value)-1], ",") {
+		items = append(items, item)
+	}
+	return items
+}
+
+// setFlag returns the --set values of a command that has the flag.
+func setFlag(cmd *cobra.Command) []string {
 	flag := cmd.Flags().Lookup("set")
 	if flag == nil {
 		return nil
@@ -613,13 +648,57 @@ func refuseMaskedInput(cmd *cobra.Command, files []string) error {
 	if !ok {
 		return nil
 	}
-	for _, set := range list.GetSlice() {
-		key, value, _ := strings.Cut(set, "=")
-		if err := refuseMaskedKeys("--set", maskedKeys(key, value)); err != nil {
-			return err
+	return list.GetSlice()
+}
+
+// copyPipes replaces each values file that is a pipe, such as <(sops -d
+// values.yaml), with a private copy: a pipe gives its content only once, and a
+// command reads its values more than once. The caller calls the returned
+// function at the end of the command.
+func (s *settings) copyPipes() (func(), error) {
+	given := s.values
+	dir := ""
+	restore := func() {
+		s.values = given
+		if dir != "" {
+			_ = os.RemoveAll(dir)
 		}
 	}
-	return nil
+	for i, file := range given {
+		info, err := os.Stat(file)
+		if err != nil || info.Mode().IsRegular() || info.IsDir() {
+			continue
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return restore, fmt.Errorf("read %s: %w", file, err)
+		}
+		if dir == "" {
+			if dir, err = os.MkdirTemp("", "nullify-values-"); err != nil {
+				return restore, fmt.Errorf("make a directory for the values of %s: %w", file, err)
+			}
+			s.values = slices.Clone(given)
+		}
+		s.values[i] = filepath.Join(dir, fmt.Sprintf("values-%d.yaml", i))
+		if err := writePrivate(s.values[i], data); err != nil {
+			return restore, err
+		}
+		if err := refuseMaskedFile(file, s.values[i]); err != nil {
+			return restore, err
+		}
+	}
+	return restore, nil
+}
+
+// noteMaskInRelease warns that the release itself has the mask as a value,
+// which an upgrade with the masked output of config show gave it.
+func noteMaskInRelease(k *kube, keys []string) {
+	if len(keys) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: release %s itself has the mask %s instead of the value of %s. An earlier revision can have the value: %s lists the revisions, and %s prints the values of one. "+
+		"Then give the release the real values in a values file (-f) of nullify selfhosted upgrade\n",
+		k.release, redacted, strings.Join(keys, ", "), k.helmHint("history "+k.release), k.helmHint("get values "+k.release+" --revision <n>"))
 }
 
 // credentialKey reports whether a values key holds a credential. It also

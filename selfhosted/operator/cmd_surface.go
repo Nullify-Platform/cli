@@ -216,7 +216,12 @@ func (s *settings) run(cmd *cobra.Command, args []string, run func(*cobra.Comman
 				return err
 			}
 		}
-		if err := refuseMaskedInput(cmd, s.values); err != nil {
+		restore, err := s.copyPipes()
+		defer restore()
+		if err != nil {
+			return err
+		}
+		if err := refuseMaskedInput(s.values, setFlag(cmd)); err != nil {
 			return err
 		}
 		return run(cmd, args)

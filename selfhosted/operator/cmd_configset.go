@@ -27,8 +27,10 @@ type ConfigShow struct {
 	Value any `json:"value,omitempty"`
 	// Masked are the keys whose credential the output does not have. Values
 	// with a masked key are not a values file.
-	Masked []string       `json:"masked,omitempty"`
-	Values map[string]any `json:"values,omitempty"`
+	Masked []string `json:"masked,omitempty"`
+	// MaskInRelease are the keys whose value in the release is itself the mask.
+	MaskInRelease []string       `json:"maskInRelease,omitempty"`
+	Values        map[string]any `json:"values,omitempty"`
 }
 
 // ConfigChange is the data of config set and config unset.
@@ -66,6 +68,8 @@ func configShowCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			show.MaskInRelease = maskedKeys("", show.Values)
+			noteMaskInRelease(k, show.MaskInRelease)
 			if !reveal {
 				show.Values = maskValues(show.Values)
 			}
@@ -79,7 +83,7 @@ func configShowCommand(s *settings) *cobra.Command {
 				selected, show.Value, show.Values = value, value, nil
 			}
 			if !reveal {
-				show.Masked = maskedKeys(show.Key, selected)
+				show.Masked = slices.DeleteFunc(maskedKeys(show.Key, selected), func(key string) bool { return slices.Contains(show.MaskInRelease, key) })
 			}
 			if len(show.Masked) > 0 {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: %d masked: %s. This output is not a values file: for one, use --reveal and keep the file private\n", len(show.Masked), strings.Join(show.Masked, ", "))
