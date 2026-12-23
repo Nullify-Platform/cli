@@ -186,8 +186,8 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	if _, err := acquireLease(ctx, k, holder, operationRollback, time.Now(), prior.endedHolder()); err != nil {
 		return err
 	}
-	from, _ := installedVersion(ctx, k)
-	j := &journal{Operation: operationRollback, Holder: holder, From: from, To: manifest.ChartVersion, BackupDir: o.backupDir, BackupSHA256: sum, TargetRevision: revision.Revision,
+	installedNow, _ := installedVersion(ctx, k)
+	j := &journal{Operation: operationRollback, Holder: holder, From: prior.leaves(installedNow), To: manifest.ChartVersion, BackupDir: o.backupDir, BackupSHA256: sum, TargetRevision: revision.Revision,
 		AfterUpgrade: prior.continues(operationUpgrade) || (prior.continues(operationRollback) && prior.AfterUpgrade),
 		State:        journalRunning, StartedAt: time.Now().UTC()}
 	if prior.continues(operationRollback) {
@@ -247,6 +247,19 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		_, _ = fmt.Fprintf(k.stdout, "note: the interrupted upgrade made these objects, and the CLI did not delete them: %s. Look which of them still exist, and delete those that you do not need\n", strings.Join(j.Left, ", "))
 	}
 	return nil
+}
+
+// leaves returns the version that a rollback after j takes the release away
+// from. The facts of the cluster, which give installedNow, can still name the
+// version before the upgrade when that upgrade stopped early.
+func (j *journal) leaves(installedNow string) string {
+	switch {
+	case j.continues(operationUpgrade):
+		return firstNonEmpty(j.To, j.ChartVersion, installedNow)
+	case j.continues(operationRollback):
+		return firstNonEmpty(j.From, installedNow)
+	}
+	return installedNow
 }
 
 // changes tells what changed the release before this run of a rollback

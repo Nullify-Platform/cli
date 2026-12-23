@@ -1167,6 +1167,8 @@ func restoreDatabases(ctx context.Context, k *kube, values *chartValues, dir str
 	defer box.stop(ctx)
 
 	for i, database := range databases {
+		started := time.Now()
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: restoring database %s (%d of %d)\n", database, i+1, len(databases))
 		if err := restoreDatabase(ctx, k, box, values, dir, database); err != nil {
 			if i == 0 {
 				return fmt.Errorf("%w. Check database %s before you retry. No other database was touched", err, database)
@@ -1174,6 +1176,7 @@ func restoreDatabases(ctx context.Context, k *kube, values *chartValues, dir str
 			return fmt.Errorf("%w. Restored databases %s. Check database %s before you retry. No later database was touched", err,
 				strings.Join(databases[:i], ", "), database)
 		}
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: restored database %s in %s\n", database, time.Since(started).Round(time.Second))
 	}
 	return nil
 }
@@ -1190,12 +1193,15 @@ func restoreDatabase(ctx context.Context, k *kube, box *toolbox, values *chartVa
 	if err != nil {
 		return fmt.Errorf("open dump of %s: %w", database, err)
 	}
+	info, err := file.Stat()
+	if err != nil {
+		return errors.Join(fmt.Errorf("read the size of the dump of %s: %w", database, err), file.Close())
+	}
 	before, after := clearSchemasSQL(schemas), ""
 	if database == values.Advanced.PostgreSQL.Databases.App {
 		before, after = keepLicenseStateSQL+before, mergeLicenseStateSQL
 	}
-	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: restoring database %s\n", database)
-	restoreErr := box.execStream(ctx, file, k.stdout, "restore of database "+database, box.restoreStalled(), databaseScript(restoreScript, values, database, before, after)...)
+	restoreErr := box.execStream(ctx, file, info.Size(), k.stdout, "restore of database "+database, box.restoreStalled(), databaseScript(restoreScript, values, database, before, after)...)
 	if err := errors.Join(restoreErr, file.Close()); err != nil {
 		return fmt.Errorf("restore database %s: %w", database, err)
 	}
@@ -1218,11 +1224,13 @@ const (
 // whose script sets transaction_timeout, which a version 16 server refuses, and
 // changes extensions, which only their owner can do. Both come before the data.
 // When the dump cannot be read, it ends a COPY that may be open and gives psql
-// an unknown command, so psql stops and the transaction does not commit.
+// an unknown command, so psql stops and the transaction does not commit. The
+// first line turns off the notices of PostgreSQL, one for each object that the
+// clearing drops.
 const restoreScript = `set -o pipefail; ` +
 	`script() { if command -v pg-tool >/dev/null; then pg-tool sql "$1" - --clean --if-exists; ` +
 	`else pg_restore --clean --if-exists --file=- | sed -E '1,/^COPY .* FROM stdin;$/{/^SET transaction_timeout = 0;$/d;/^(DROP|COMMENT ON) EXTENSION /d;}'; fi; }; ` +
-	`{ printf '%s\n' "$2"; script "$1" || printf '\n\\.\n\\restore_failed\n'; [ -z "$3" ] || printf '%s\n' "$3"; } | ` +
+	`{ printf 'SET client_min_messages = warning;\n%s\n' "$2"; script "$1" || printf '\n\\.\n\\restore_failed\n'; [ -z "$3" ] || printf '%s\n' "$3"; } | ` +
 	`psql -X -q -v ON_ERROR_STOP=1 --single-transaction --output=/dev/null --file=- --dbname="$1"`
 
 // keepLicenseStateSQL copies the licence state of the app database into a

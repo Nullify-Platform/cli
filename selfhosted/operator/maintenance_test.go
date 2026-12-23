@@ -863,10 +863,21 @@ func TestRollback(t *testing.T) {
 	tests := []struct {
 		name    string
 		history string
-		wantErr error
+		// prior is the journal before the rollback, and facts the version that
+		// the ConfigMap of the release names.
+		prior    journal
+		facts    string
+		wantFrom string
+		wantErr  error
 	}{
 		{name: "restores the databases, then rolls helm back to the revision of the backup",
-			history: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`},
+			history: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`, facts: "1.3.0", wantFrom: "1.3.0"},
+		{name: "names the target of an upgrade that stopped before the cluster had the facts of that release",
+			history: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"failed","chart":"nullify-1.3.0"}]`, facts: "1.2.0", wantFrom: "1.3.0",
+			prior: journal{Operation: operationUpgrade, State: journalFailed, From: "1.2.0", To: "1.3.0", Steps: []journalStep{{Name: stepUpgrade, State: stepFailed}}}},
+		{name: "keeps the version of an earlier run of the rollback",
+			history: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"failed","chart":"nullify-1.3.0"}]`, facts: "1.2.0", wantFrom: "1.3.0",
+			prior: journal{Operation: operationRollback, State: journalFailed, From: "1.3.0", To: "1.2.0", Steps: []journalStep{{Name: stepQuiesce, State: stepFailed}}}},
 		{name: "refuses a revision that runs another chart than the backup before it changes anything",
 			history: `[{"revision":3,"status":"superseded","chart":"nullify-1.1.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`,
 			wantErr: ErrInvalidBackup},
@@ -879,7 +890,8 @@ func TestRollback(t *testing.T) {
 				{match: "helm*status nullify*", out: helmDeployed},
 				{match: "helm*history*", out: tt.history},
 				{match: "helm*get values*", out: `{"postgresql":{"mode":"external"}}`},
-				{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"databases\":[\"nullify\"]}"}}`},
+				{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"` + tt.facts + `\",\"databases\":[\"nullify\"]}"}}`},
+				{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, tt.prior)},
 				{match: "kubectl*get lease*", out: "", next: leaseJSON(t, holder, time.Now())},
 				{match: "kubectl*get deployment nullify-api*", out: apiTemplate},
 				{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
@@ -914,6 +926,8 @@ func TestRollback(t *testing.T) {
 			require.Less(t, rolledBack, indexOf(t, got, kubectlProd+"delete lease nullify-maintenance --ignore-not-found"))
 			j, _ := lastJournal(t, calls)
 			require.Equal(t, journalDone, j.State)
+			require.Equal(t, tt.wantFrom, j.From)
+			require.Equal(t, "1.2.0", j.To)
 			require.Equal(t, []string{"quiesce=done", "restore=done", "rollback=done", "resume=done"}, stepStates(j))
 		})
 	}
