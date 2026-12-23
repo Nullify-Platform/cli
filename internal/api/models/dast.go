@@ -649,12 +649,6 @@ type EndpointsGetPentestScanProgressStatusOutput struct {
 	Terminal bool `json:"terminal"`
 }
 
-type EndpointsGetPentestScanReportDownloadURLOutput struct {
-	DownloadURL string `json:"downloadUrl"`
-	Partial *bool `json:"partial,omitempty"`
-	Version *string `json:"version,omitempty"`
-}
-
 type EndpointsGetPentestScanReportExternalPDFOutput struct {
 	DownloadURL string `json:"downloadUrl"`
 	Partial *bool `json:"partial,omitempty"`

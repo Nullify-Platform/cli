@@ -5415,44 +5415,6 @@ func (c *Client) ListDastPentestScansScanIdReport(ctx context.Context, in ListDa
 	return &out, nil
 }
 
-// ListDastPentestScansScanIdReportDownloadInput is the input for ListDastPentestScansScanIdReportDownload — Get Pentest Scan Report Download URL.
-type ListDastPentestScansScanIdReportDownloadInput struct {
-	ScanID string `path:"scanId" json:"-"`
-	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
-	models.RequestScope
-}
-
-// ListDastPentestScansScanIdReportDownload - Get Pentest Scan Report Download URL
-// GET /dast/pentest/scans/{scanId}/report/download
-func (c *Client) ListDastPentestScansScanIdReportDownload(ctx context.Context, in ListDastPentestScansScanIdReportDownloadInput) (*models.EndpointsGetPentestScanReportDownloadURLOutput, error) {
-	path := "/dast/pentest/scans/{scanId}/report/download"
-	path = strings.Replace(path, "{scanId}", url.PathEscape(in.ScanID), 1)
-
-	query := url.Values{}
-	for k, v := range c.DefaultParams {
-		query.Set(k, v)
-	}
-	if in.GithubInstallationID != nil {
-		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
-	}
-	in.RequestScope.AddTo(query)
-
-	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
-	if len(query) > 0 {
-		fullURL += "?" + query.Encode()
-	}
-
-	data, err := c.do(ctx, "GET", fullURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	var out models.EndpointsGetPentestScanReportDownloadURLOutput
-	if err := json.Unmarshal(data, &out); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
-	}
-	return &out, nil
-}
-
 // ListDastPentestScansScanIdReportExternalPdfInput is the input for ListDastPentestScansScanIdReportExternalPdf — Get Pentest Scan External Report PDF.
 type ListDastPentestScansScanIdReportExternalPdfInput struct {
 	ScanID string `path:"scanId" json:"-"`
