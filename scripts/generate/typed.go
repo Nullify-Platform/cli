@@ -489,6 +489,8 @@ func writeModelsFile(modelsDir, bucketName string, names []string, r *modelRegis
 		switch {
 		case s.Type == "string" && len(s.Enum) > 0:
 			emitEnum(&sb, n, s)
+		case len(s.Properties) == 0 && s.AdditionalProperties != nil:
+			r.emitAlias(&sb, n, s)
 		case s.Type == "object" || s.Type == "":
 			r.emitStruct(&sb, n, s, "")
 		default:
