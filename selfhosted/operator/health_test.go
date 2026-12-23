@@ -261,6 +261,10 @@ func TestPreflightResults(t *testing.T) {
 			}},
 		{name: "no binary", runErr: errors.New("exec: k8s-preflight: not found"),
 			want: []checkResult{{check: missing.check, status: missing.status, detail: "exec: k8s-preflight: not found", fix: missing.fix}}},
+		{name: "no answer in time", runErr: fmt.Errorf("%w: %w: no answer", ErrConnectionLost, ErrTimeout),
+			want: []checkResult{{check: "k8s-preflight", status: statusFail,
+				detail: "the checks in the Pod did not end in 5m0s: an address that they need does not answer, for example the outbound proxy, the database or the object store",
+				fix:    "check that the firewall and the network policies let the Pods reach the database, the object store and the proxy: advanced.networkPolicy.allowedEgressCIDRs has their private addresses"}}},
 		{name: "no output", want: []checkResult{{check: missing.check, status: missing.status, detail: "printed no check", fix: missing.fix}}},
 	}
 	for _, tt := range tests {

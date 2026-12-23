@@ -1,7 +1,12 @@
 package operator
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -251,33 +256,209 @@ func TestCheckPlannedPreflightWithAMissingPostgresCertificate(t *testing.T) {
 	}
 }
 
-func TestCheckPlannedPreflightOpensThePlannedEgressOfAnUpgrade(t *testing.T) {
-	const policies = preflightHooks + `
+const (
+	plannedPolicies = `---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: nullify-internal}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/instance: nullify}
+    matchExpressions: [{key: app.kubernetes.io/component, operator: NotIn, values: [keys]}]
+  policyTypes: [Ingress, Egress]
+  ingress: [{from: [{podSelector: {matchLabels: {app.kubernetes.io/instance: nullify}}}]}]
+  egress: [{to: [{ipBlock: {cidr: 10.20.0.7/32}}], ports: [{protocol: TCP, port: 3128}]}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: nullify-api}
+spec: {podSelector: {matchLabels: {app.kubernetes.io/component: api}}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: nullify-jobs, namespace: nullify-jobs}
+spec: {podSelector: {}}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata: {name: nullify-fqdn}
+spec: {endpointSelector: {matchLabels: {nullify.io/workload: "true"}}, egress: [{toFQDNs: [{matchName: proxy.example.com}]}]}
+`
+	installedPolicies = `{"items":[
+{"metadata":{"name":"nullify-internal","annotations":{"meta.helm.sh/release-name":"nullify"}},"spec":{"podSelector":{"matchLabels":{"app.kubernetes.io/instance":"nullify"}},"egress":[{"to":[{"ipBlock":{"cidr":"0.0.0.0/0"}}]}]}},
+{"metadata":{"name":"nullify-hook-egress","labels":{"app.kubernetes.io/instance":"nullify"},"annotations":{"helm.sh/hook":"pre-upgrade"}},"spec":{"podSelector":{"matchLabels":{"app.kubernetes.io/component":"preflight"}},"egress":[{"to":[{"ipBlock":{"cidr":"10.9.9.9/32"}}]}]}},
+{"metadata":{"name":"ours","labels":{"app.kubernetes.io/instance":"nullify"}},"spec":{"podSelector":{"matchLabels":{"app.kubernetes.io/instance":"nullify"}},"egress":[{"to":[{"ipBlock":{"cidr":"10.30.0.9/32"}}]}]}}]}`
+	hookPolicy = `
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: nullify-hook-egress}
-spec: {egress: [{to: [{ipBlock: {cidr: 10.20.0.0/16}}]}]}
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata: {name: nullify-other}
+spec: {podSelector: {matchLabels: {app.kubernetes.io/component: preflight}}, egress: [{to: [{ipBlock: {cidr: 10.20.0.7/32}}]}]}
 `
-	for _, upgrade := range []bool{true, false} {
-		calls := fakeToolsWithInput(t, []response{
-			{match: "kubectl*get secret*", out: "secret/found"},
-			{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
-			{match: "kubectl*exec*k8s-preflight*", out: `{"check":"postgres.version","status":"pass","detail":"17.11"}`},
+)
+
+var releasePodHooks = strings.Replace(preflightHooks, "labels: {", `labels: {app.kubernetes.io/instance: nullify, nullify.io/workload: "true", `, 1)
+
+// TestCheckPlannedPreflightAndTheNetworkPolicies runs the checks with new values
+// that change the egress. The label command moves the Pod to the installed
+// policies, so the answer of the checks before it is that of the new values.
+func TestCheckPlannedPreflightAndTheNetworkPolicies(t *testing.T) {
+	const (
+		pass    = `{"check":"objectstore.sast","status":"pass","detail":"reachable"}`
+		blocked = `{"check":"connectors","status":"fail","detail":"no answer from the proxy"}`
+	)
+	passed := checkResult{check: "objectstore.sast", status: statusPass, detail: "reachable"}
+	for _, tt := range []struct {
+		name            string
+		installed       string
+		upgrade         bool
+		hooks           string
+		planned, second response
+		refuse          string
+		want            []checkResult
+		wantLabel       int
+	}{
+		{name: "both pass", upgrade: true, hooks: releasePodHooks, planned: response{out: pass}, second: response{out: pass}, want: []checkResult{passed}, wantLabel: 1},
+		{name: "the preflight Job of the chart would fail", upgrade: true, hooks: releasePodHooks, planned: response{out: pass}, second: response{out: blocked, exit: 1}, wantLabel: 1,
+			want: []checkResult{passed, {check: plannedCheck, status: statusFail,
+				detail: "the new values pass, but this chart starts its own preflight under the network policies of the installed release, which block it: connectors: no answer from the proxy",
+				fix:    "first open the addresses: nullify selfhosted config set 'advanced.networkPolicy.allowedEgressCIDRs=[10.20.0.7/32]' --apply. Then run this command again"}}},
+		{name: "the installed release has the address already", installed: "10.20.0.7/32", upgrade: true, hooks: releasePodHooks, planned: response{out: pass}, second: response{out: blocked, exit: 1}, wantLabel: 1,
+			want: []checkResult{passed, {check: plannedCheck, status: statusFail, detail: "connectors: no answer from the proxy",
+				fix: "first add the address that does not answer to advanced.networkPolicy.allowedEgressCIDRs, in a command of its own. Then run this command again"}}},
+		{name: "a lost connection in the second run", upgrade: true, hooks: releasePodHooks, planned: response{out: pass}, second: response{exit: 1}, wantLabel: 1,
+			want: []checkResult{passed, {check: plannedCheck, status: statusFail, detail: "did not run"}}},
+		{name: "the chart has a policy for its hooks", upgrade: true, hooks: releasePodHooks + hookPolicy, planned: response{out: pass}, want: []checkResult{passed}},
+		{name: "an install", hooks: releasePodHooks, planned: response{out: pass}, want: []checkResult{passed}},
+		{name: "the new values block an address", upgrade: true, hooks: releasePodHooks, planned: response{out: blocked, exit: 1},
+			want: []checkResult{{check: "connectors", status: statusFail, detail: "no answer from the proxy"}, {check: plannedCheck, status: statusWarn,
+				detail: "the Pod of the checks has no label app.kubernetes.io/instance: if a rule outside this namespace, a Cilium or Calico policy of yours or a security group admits the Pods of the release by that label, it does not admit this Pod"}}},
+		{name: "a refused policy", upgrade: true, hooks: releasePodHooks, refuse: "admission webhook denied the request",
+			want: []checkResult{{check: plannedCheck, status: statusFail}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			setForTest(t, &policyWait, 0)
+			tt.planned.match = "kubectl*exec*k8s-preflight*"
+			responses := []response{
+				{match: "kubectl*get secret*", out: "secret/found"},
+				{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
+				{match: "kubectl*get networkpolicy --selector*", out: `{"items":[
+{"metadata":{"name":"ended","creationTimestamp":"2026-01-01T00:00:00Z"}},{"metadata":{"name":"running","creationTimestamp":"2999-01-01T00:00:00Z"}}]}`},
+				{match: "kubectl*get networkpolicies*", out: strings.Replace(installedPolicies, "0.0.0.0/0", cmp.Or(tt.installed, "0.0.0.0/0"), 1)},
+			}
+			calls := fakeToolsWithInput(t, append(responses, tt.planned))
+			second := filepath.Join(filepath.Dir(calls), "second")
+			tool := filepath.Join(filepath.Dir(calls), "kubectl")
+			script := fmt.Sprintf("\nif [[ \"$*\" == *\" label pod \"* ]]; then touch %[1]q; fi\nif [[ -e %[1]q && \"$*\" == *k8s-preflight* ]]; then printf %%s '%[2]s'; exit %[3]d; fi\nif [[ -n %[4]q && \"$*\" == *\" apply \"* ]]; then echo %[4]q >&2; exit 1; fi\n",
+				second, tt.second.out, tt.second.exit, tt.refuse)
+			require.NoError(t, os.WriteFile(tool, []byte(strings.Replace(string(mustRead(t, tool)), "\n", script, 1)), 0o700))
+			values := externalDatabase()
+			values.hooks, values.manifest = tt.hooks, plannedPolicies
+			values.Advanced.NetworkPolicy.AllowedEgressCIDRs = []string{"10.20.0.7/32"}
+			r := &report{out: new(strings.Builder)}
+
+			checkPlannedPreflight(t.Context(), testKube(), values, tt.upgrade, r)
+
+			require.Len(t, r.results, len(tt.want))
+			for i, want := range tt.want {
+				got := r.results[i]
+				require.Equal(t, want.status, got.status, got.detail)
+				require.Contains(t, got.detail, want.detail)
+				require.Equal(t, want.fix, got.fix)
+			}
+			require.Len(t, callsWith(t, calls, " label pod "), tt.wantLabel)
+			require.Len(t, callsWith(t, calls, "delete networkpolicy ended"), 1)
+			require.Empty(t, callsWith(t, calls, "delete networkpolicy running"))
+			require.NotEmpty(t, callsWith(t, calls, "networkpolicy/nullify-preflight-egress-"))
 		})
-		values := externalDatabase()
-		values.hooks = policies
-		r := &report{out: new(strings.Builder)}
+	}
+}
 
-		checkPlannedPreflight(t.Context(), testKube(), values, upgrade, r)
+func TestPlannedEgress(t *testing.T) {
+	fakeTools(t, []response{{match: "kubectl*get networkpolicies*", out: installedPolicies}})
+	pod, _, _, err := selfContainedPreflight(releasePodHooks, "nullify")
+	require.NoError(t, err)
 
-		got := strings.Join(loggedCalls(t, calls), "\n")
-		require.Equal(t, statusPass, r.results[0].status)
-		require.Equal(t, upgrade, strings.Contains(got, "delete networkpolicy/nullify-hook-egress"))
-		require.NotContains(t, got, "nullify-other")
+	policies, err := plannedEgress(t.Context(), testKube(), &chartValues{manifest: plannedPolicies, hooks: releasePodHooks}, pod, true)
+
+	require.NoError(t, err)
+	require.True(t, policies.hookDiffers)
+	only := map[string]any{"matchLabels": map[string]any{preflightRunLabel: policies.run}}
+	require.Equal(t, map[string]any{"app.kubernetes.io/component": "preflight", "nullify.io/workload": "true", preflightRunLabel: policies.run},
+		pod["metadata"].(map[string]any)["labels"])
+	specs := map[string]map[string]any{}
+	for ref, policy := range policies.copies {
+		specs[strings.Replace(ref, policies.run, "run", 1)] = policy["spec"].(map[string]any)
+	}
+	require.ElementsMatch(t, []string{"ciliumnetworkpolicy/nullify-preflight-egress-run-0", "networkpolicy/nullify-preflight-egress-run-1",
+		"networkpolicy/nullify-preflight-egress-run-2", "networkpolicy/nullify-preflight-egress-run-3"}, sortedKeys(specs))
+	require.Equal(t, only, specs["ciliumnetworkpolicy/nullify-preflight-egress-run-0"]["endpointSelector"])
+	require.Equal(t, only, specs["networkpolicy/nullify-preflight-egress-run-1"]["podSelector"])
+	require.Contains(t, fmt.Sprint(specs["networkpolicy/nullify-preflight-egress-run-1"]["egress"]), "10.20.0.7/32")
+	require.Equal(t, only, specs["networkpolicy/nullify-preflight-egress-run-2"]["podSelector"])
+	require.Contains(t, fmt.Sprint(specs["networkpolicy/nullify-preflight-egress-run-2"]["egress"]), "10.30.0.9/32")
+	require.Equal(t, map[string]any{
+		"podSelector": map[string]any{"matchLabels": map[string]any{instanceLabel: "nullify"},
+			"matchExpressions": []any{map[string]any{"key": "app.kubernetes.io/component", "operator": "NotIn", "values": []any{"keys"}}}},
+		"policyTypes": []any{"Ingress"}, "ingress": []any{map[string]any{"from": []any{map[string]any{"podSelector": only}}}},
+	}, specs["networkpolicy/nullify-preflight-egress-run-3"])
+}
+
+// TestPlannedEgressOfTheHooks takes the policy of the preflight from the hooks
+// of the new values, and not the one that the last upgrade left.
+func TestPlannedEgressOfTheHooks(t *testing.T) {
+	for _, manifest := range []string{plannedPolicies, ""} {
+		fakeTools(t, []response{{match: "kubectl*get networkpolicies*", out: installedPolicies}})
+		pod, _, _, err := selfContainedPreflight(releasePodHooks, "nullify")
+		require.NoError(t, err)
+		planned := strings.Replace(hookPolicy, "10.20.0.7/32", "10.40.0.1/32", 1)
+
+		policies, err := plannedEgress(t.Context(), testKube(), &chartValues{manifest: manifest, hooks: releasePodHooks + planned}, pod, true)
+
+		require.NoError(t, err)
+		require.False(t, policies.hookDiffers)
+		copies := fmt.Sprint(policies.copies)
+		require.Contains(t, copies, "10.40.0.1/32")
+		require.Contains(t, copies, "10.30.0.9/32")
+		require.NotContains(t, copies, "10.9.9.9/32")
+	}
+}
+
+// TestStartPodKeepsTheAnnotationsUnderTheLock starts a Pod that carries the CA
+// bundle in its annotations, in a run that holds the maintenance Lease.
+func TestStartPodKeepsTheAnnotationsUnderTheLock(t *testing.T) {
+	fakeTools(t, nil)
+	metadata := map[string]any{"name": "box", "annotations": map[string]any{"nullify.io/hook-file-0": "planned-ca"}}
+
+	_, err := startPod(context.WithValue(t.Context(), runKey{}, "me@laptop/run-1"), testKube(), map[string]any{"metadata": metadata})
+
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"nullify.io/hook-file-0": "planned-ca", runAnnotation: "me@laptop/run-1"}, metadata["annotations"])
+}
+
+func TestSelects(t *testing.T) {
+	labels := map[string]any{"app": "nullify", "component": "preflight"}
+	expression := func(key, operator string, values ...any) map[string]any {
+		return map[string]any{"matchExpressions": []any{map[string]any{"key": key, "operator": operator, "values": values}}}
+	}
+	for _, tt := range []struct {
+		name     string
+		selector map[string]any
+		want     bool
+	}{
+		{name: "empty", want: true},
+		{name: "a label", selector: map[string]any{"matchLabels": map[string]any{"app": "nullify"}}, want: true},
+		{name: "another value", selector: map[string]any{"matchLabels": map[string]any{"app": "other"}}},
+		{name: "In", selector: expression("component", "In", "api", "preflight"), want: true},
+		{name: "In, not listed", selector: expression("component", "In", "api")},
+		{name: "NotIn", selector: expression("component", "NotIn", "api"), want: true},
+		{name: "NotIn, no such label", selector: expression("zone", "NotIn", "a"), want: true},
+		{name: "NotIn, listed", selector: expression("component", "NotIn", "preflight")},
+		{name: "Exists", selector: expression("component", "Exists"), want: true},
+		{name: "DoesNotExist", selector: expression("component", "DoesNotExist")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, selects(tt.selector, labels))
+		})
 	}
 }

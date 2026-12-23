@@ -696,6 +696,11 @@ func preflightResults(out []byte, runErr error) []checkResult {
 		return append(results, checkResult{check: "k8s-preflight", status: statusFail,
 			detail: "read check output: " + err.Error(), fix: retryPreflight})
 	}
+	if len(results) == 0 && errors.Is(runErr, ErrTimeout) {
+		return []checkResult{{check: "k8s-preflight", status: statusFail,
+			detail: "the checks in the Pod did not end in " + execLimit.String() + ": an address that they need does not answer, for example the outbound proxy, the database or the object store",
+			fix:    "check that the firewall and the network policies let the Pods reach the database, the object store and the proxy: advanced.networkPolicy.allowedEgressCIDRs has their private addresses"}}
+	}
 	if len(results) == 0 {
 		detail := "printed no check"
 		if runErr != nil {
