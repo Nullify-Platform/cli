@@ -60,15 +60,15 @@ var endings = []struct {
 	want  func(boundary) outcome
 }{
 	{name: "killed", death: "error: the run was killed\n", said: regexp.MustCompile("^$"), want: func(b boundary) outcome { return b.killed }},
-	{name: "failed", said: printedCommand, want: func(b boundary) outcome { return b.failed }},
-	{name: "offline", death: noConnection, said: printedCommand, want: func(b boundary) outcome { return b.offline }},
+	{name: "failed", said: printedStep, want: func(b boundary) outcome { return b.failed }},
+	{name: "offline", death: noConnection, said: printedStep, want: func(b boundary) outcome { return b.offline }},
 }
 
 const noConnection = "Unable to connect to the server: dial tcp: lookup api.test: no such host\n"
 
-// printedCommand finds a command that continues or ends an operation in the text
+// printedStep finds a command that continues or ends an operation in the text
 // of the CLI.
-var printedCommand = regexp.MustCompile(`selfhosted (?:maintenance (?:off|unlock)(?: --[a-z]+)+|(?:restore|rollback) again|rollback --backup|upgrade --resume --apply)`)
+var printedStep = regexp.MustCompile(`selfhosted (?:maintenance (?:off|unlock)(?: --[a-z]+)+|(?:restore|rollback) again|rollback --backup|upgrade --resume --apply)`)
 
 // state returns whether the workloads run or are stopped, and whether a Lease
 // holds the release.
@@ -117,7 +117,7 @@ func nextCommand(t *testing.T) string {
 // above it can name the commands of the past.
 func nextOf(status string) string {
 	_, next, _ := strings.Cut(status, "next: ")
-	return printedCommand.FindString(next)
+	return printedStep.FindString(next)
 }
 
 // noReconnect ends an operation at the first call that does not reach the
@@ -412,7 +412,7 @@ func TestAnUnfinishedRunNamesTheWayOut(t *testing.T) {
 					require.Equal(t, want, got, "%v\n%s", runErr, status)
 
 					_, err = runCommand(t, "selfhosted maintenance on --apply")
-					require.Equal(t, want.next, printedCommand.FindString(fmt.Sprint(err)), "%v", err)
+					require.Equal(t, want.next, printedStep.FindString(fmt.Sprint(err)), "%v", err)
 					// Each next command that the status prints is run, until nothing
 					// is open.
 					ways := map[string][]string{
@@ -490,7 +490,7 @@ func TestAnUpgradeOrRollbackThatEndsEarlyNamesTheWayOut(t *testing.T) {
 			workloads, locked := c.state(t)
 			status, err := runCommand(t, "selfhosted maintenance status")
 			require.NoError(t, err)
-			require.Equal(t, tt.want, outcome{workloads: workloads, locked: locked, said: printedCommand.FindString(fmt.Sprint(runErr)), next: nextOf(status), health: maintenanceHealth(t)}, "%v\n%s", runErr, status)
+			require.Equal(t, tt.want, outcome{workloads: workloads, locked: locked, said: printedStep.FindString(fmt.Sprint(runErr)), next: nextOf(status), health: maintenanceHealth(t)}, "%v\n%s", runErr, status)
 			for _, command := range tt.commands {
 				printed, err := runCommand(t, command)
 				require.NoError(t, err, printed)
