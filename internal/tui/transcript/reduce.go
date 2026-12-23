@@ -656,6 +656,8 @@ func actionResultItem(s State, f chat.ActionResultFrame) Item {
 		return NoticeItem{Kind: NoticeSuccess, Text: joinNonEmpty("Approved · "+name, result)}
 	case "denied":
 		return NoticeItem{Kind: NoticeDim, Text: "Denied · " + name}
+	case chat.ActionCancelled:
+		return NoticeItem{Kind: NoticeDim, Text: joinNonEmpty("Cancelled · "+name, result)}
 	default:
 		return NoticeItem{Kind: NoticeError, Text: joinNonEmpty("Failed · "+name, result)}
 	}

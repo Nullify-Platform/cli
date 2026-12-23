@@ -162,6 +162,9 @@ type PendingActionFrame struct {
 // FrameType returns the frame type.
 func (PendingActionFrame) FrameType() string { return "chat.pendingAction" }
 
+// ActionCancelled is the status of an action whose reply stopped before the user answered.
+const ActionCancelled = "cancelled"
+
 // ActionResultFrame reports the result of an approved or denied action.
 type ActionResultFrame struct {
 	Status       string `json:"status"`
