@@ -188,6 +188,7 @@ func TestAttachGivesBackControlItMayHave(t *testing.T) {
 		want     []string
 	}{
 		{name: "the answer to the take-over is lost", commands: []reply{lost, accepted}, events: []reply{applied}, after: "502", want: []string{"takeover", "release"}},
+		{name: "the server says that another person has control by then", commands: []reply{accepted, {status: http.StatusConflict, body: `{"code":"conflict","message":"You do not have control."}`}}, events: []reply{applied}, after: "You have control", want: []string{"takeover", "release"}},
 		{name: "a poll fails", commands: []reply{accepted}, events: []reply{lost, applied}, after: "You have control", want: []string{"takeover", "release"}},
 		{name: "the host refuses", commands: []reply{accepted}, events: []reply{refused}, after: "another person has control", want: []string{"takeover"}},
 	}

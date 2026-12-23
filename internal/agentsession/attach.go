@@ -30,6 +30,10 @@ const (
 
 	canInput = "input"
 
+	// codeConflict is the code of a request that does not fit the state of the
+	// session.
+	codeConflict = "conflict"
+
 	helpKeys   = "Ctrl-] then t: take over, r: give back, d: leave, Ctrl-]: send Ctrl-]"
 	helpView   = "View only. " + helpKeys
 	helpPaused = "The terminal paused. Press any key to continue, or Ctrl-] d to leave"
@@ -198,6 +202,13 @@ func discardKeys(keys <-chan []byte, done <-chan error) error {
 	}
 }
 
+// notInControl reports a release that the server refused because the person
+// here does not have control, so there is nothing to give back.
+func notInControl(err error) bool {
+	var apiErr *apierror.APIError
+	return errors.As(err, &apiErr) && apiErr.Code == codeConflict
+}
+
 // others reports whether controller is another person than the one here.
 func (v *viewer) others(controller *models.EndpointsAgentSessionController) bool {
 	switch {
@@ -218,7 +229,7 @@ func (s *Session) giveBack(ctx context.Context, others func(*models.EndpointsAge
 	if err == nil && (agentwire.IsTerminalStatus(session.Status) || others(session.Controller)) {
 		return nil
 	}
-	if _, err := s.Send(ctx, agentwire.CommandRelease, "", ""); err != nil {
+	if _, err := s.Send(ctx, agentwire.CommandRelease, "", ""); err != nil && !notInControl(err) {
 		return fmt.Errorf("give back the control of the session: %w", err)
 	}
 	return nil
@@ -614,6 +625,9 @@ func (v *viewer) runCommand(ctx context.Context, kind string) commandDone {
 	}
 
 	command, err := v.session.Send(ctx, kind, "", "")
+	if err != nil && kind == agentwire.CommandRelease && notInControl(err) {
+		return commandDone{kind: kind}
+	}
 	if err != nil {
 		var apiErr *apierror.APIError
 		return commandDone{kind: kind, err: err, refused: errors.As(err, &apiErr) && apiErr.StatusCode < http.StatusInternalServerError}
