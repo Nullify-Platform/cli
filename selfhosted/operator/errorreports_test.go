@@ -19,10 +19,10 @@ func TestErrorReportStateResult(t *testing.T) {
 		wantStatus string
 		wantDetail string
 	}{
-		{name: "nothing sent", state: errorReportState{Now: now}, wantStatus: statusPass, wantDetail: "nothing sent to Nullify yet"},
+		{name: "nothing sent", state: errorReportState{Now: now}, wantStatus: statusPass, wantDetail: "no error report to Nullify in the kept history"},
 		{name: "acknowledged", state: errorReportState{Now: now, Newest: &sentErrorReport{SentAt: recent, Acked: true}}, wantStatus: statusPass, wantDetail: "last sent to Nullify at 2026-12-23T11:55:00Z"},
-		{name: "the whole report fails", state: errorReportState{Now: now, Newest: &sentErrorReport{SentAt: recent, Error: "nullify answered\nhttp 400"}, FailingSince: &first},
-			wantStatus: statusWarn, wantDetail: "Nullify acknowledged no error report since 2026-12-23T11:10:00Z: nullify answered http 400"},
+		{name: "the whole report fails", state: errorReportState{Now: now, Newest: &sentErrorReport{SentAt: recent, Error: "nullify answered\n\x1bhttp 400"}, FailingSince: &first},
+			wantStatus: statusWarn, wantDetail: "Nullify did not acknowledge every error report, at least since 2026-12-23T11:10:00Z: nullify answered http 400"},
 		{name: "some lines refused", state: errorReportState{Now: now, Newest: &sentErrorReport{SentAt: recent, Acked: true, Error: "nullify refused 2 error lines; the first: too long"}},
 			wantStatus: statusWarn, wantDetail: "Nullify did not take all of the report of 2026-12-23T11:55:00Z: nullify refused 2 error lines; the first: too long"},
 		{name: "refused long ago", state: errorReportState{Now: now, Newest: &sentErrorReport{SentAt: old, Acked: true, Error: "nullify refused 1 error lines"}},
@@ -49,7 +49,7 @@ func TestCheckErrorReportsReadsTheDatabaseOnlyWhenTheReleaseSendsThem(t *testing
 		wantOut   string
 		wantCalls int
 	}{
-		{name: "a report that Nullify refuses", mode: "remote", values: `{"billing":{` + enabled + `}}`, answer: response{out: failing}, wantOut: "WARN  error reports: Nullify acknowledged no error report since 2026-12-23T11:10:00Z: nullify answered http 400", wantCalls: 1},
+		{name: "a report that Nullify refuses", mode: "remote", values: `{"billing":{` + enabled + `}}`, answer: response{out: failing}, wantOut: "WARN  error reports: Nullify did not acknowledge every error report, at least since 2026-12-23T11:10:00Z: nullify answered http 400", wantCalls: 1},
 		{name: "a database that does not answer", mode: "local", values: `{"billing":{` + enabled + `}}`, answer: response{exit: 1}, wantOut: "WARN  error reports: read the error reports to Nullify", wantCalls: 1},
 		{name: "billing offline", mode: "offline", values: `{"billing":{` + enabled + `}}`},
 		{name: "error reports off", mode: "remote", values: `{"billing":{"telemetry":{"errorReports":{"enabled":false}}}}`},

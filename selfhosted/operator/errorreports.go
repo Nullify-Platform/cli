@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -16,13 +17,18 @@ const (
 	errorReportsRecent = 7 * 24 * time.Hour
 )
 
-// errorReportsSQL reads the newest error report to Nullify, and since when no
-// report was acknowledged.
-const errorReportsSQL = `WITH sent AS (SELECT sent_at, acked, last_error FROM billing_telemetry_sent WHERE kind = 'errors')
+// errorReportsSQL reads the newest error reports to Nullify, and since when each
+// run had a report that was not acknowledged. One run of the usage-report Job
+// can send more than one report, all with the same time. The table keeps only
+// the newest rows.
+const errorReportsSQL = `WITH run AS (
+  SELECT sent_at, bool_and(acked) AS acked,
+    coalesce((array_agg(last_error ORDER BY acked, id) FILTER (WHERE last_error <> ''))[1], '') AS error
+  FROM billing_telemetry_sent WHERE kind = 'errors' GROUP BY sent_at)
 SELECT json_build_object(
   'now', now(),
-  'newest', (SELECT json_build_object('sentAt', sent_at, 'acked', acked, 'error', last_error) FROM sent ORDER BY sent_at DESC LIMIT 1),
-  'failingSince', (SELECT min(sent_at) FROM sent WHERE sent_at > coalesce((SELECT max(sent_at) FROM sent WHERE acked), '-infinity')))`
+  'newest', (SELECT json_build_object('sentAt', sent_at, 'acked', acked, 'error', error) FROM run ORDER BY sent_at DESC LIMIT 1),
+  'failingSince', (SELECT min(sent_at) FROM run WHERE sent_at > coalesce((SELECT max(sent_at) FROM run WHERE acked), '-infinity')))`
 
 // errorReportState is what the database knows about the error reports to
 // Nullify. Now is the time of the database server.
@@ -75,9 +81,9 @@ func checkErrorReports(ctx context.Context, box *toolbox, values *chartValues, r
 
 func (s errorReportState) result() checkResult {
 	if s.Newest == nil {
-		return checkResult{check: errorReportsCheck, status: statusPass, detail: "nothing sent to Nullify yet"}
+		return checkResult{check: errorReportsCheck, status: statusPass, detail: "no error report to Nullify in the kept history"}
 	}
-	sentAt, reason := s.Newest.SentAt.UTC().Format(time.RFC3339), strings.Join(strings.Fields(s.Newest.Error), " ")
+	sentAt, reason := s.Newest.SentAt.UTC().Format(time.RFC3339), printableLine(s.Newest.Error)
 	if s.Newest.Acked && reason == "" || s.Now.Sub(s.Newest.SentAt) > errorReportsRecent {
 		return checkResult{check: errorReportsCheck, status: statusPass, detail: "last sent to Nullify at " + sentAt}
 	}
@@ -92,6 +98,12 @@ func (s errorReportState) result() checkResult {
 		since = *s.FailingSince
 	}
 	return checkResult{check: errorReportsCheck, status: statusWarn,
-		detail: "Nullify acknowledged no error report since " + since.UTC().Format(time.RFC3339) + ": " + firstNonEmpty(reason, "no reason recorded"),
+		detail: "Nullify did not acknowledge every error report, at least since " + since.UTC().Format(time.RFC3339) + ": " + firstNonEmpty(reason, "no reason recorded"),
 		fix:    "the release works, and the next usage-report Job sends the lines again. If this stays, check the outbound access to Nullify; " + support}
+}
+
+// printableLine returns text on one line without control characters. The text
+// can come from a proxy.
+func printableLine(text string) string {
+	return strings.Join(strings.FieldsFunc(text, func(c rune) bool { return unicode.IsSpace(c) || unicode.IsControl(c) }), " ")
 }
