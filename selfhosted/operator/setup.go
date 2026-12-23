@@ -157,6 +157,7 @@ func setupCommand(s *settings) *cobra.Command {
 	secretInputFlags(f, a)
 	f.StringVar(&replaceInstallation, "replace-installation", "", replaceInstallationUsage)
 	f.StringVar(&a.githubOrg, "github-org", "", "GitHub organization that owns the App that --github-create makes (default --dex-github-org); "+githubPersonal+" makes it on your personal account")
+	f.StringVar(&a.githubAppName, "github-app-name", "", githubAppNameUsage+", for --github-create")
 	f.BoolVar(&a.githubCreate, "github-create", false, "create the private GitHub App through the manifest flow of github create (setup offers it on a terminal when no --github-app-id is given): "+
 		"with --apply, setup opens GitHub in your browser, keeps the keys in Secret "+githubAppSecret+" and waits for the installation")
 	secretFlag(f, &a.githubCode, "github-code", "the address that the browser shows after a person confirmed the App of --github-create on another machine")

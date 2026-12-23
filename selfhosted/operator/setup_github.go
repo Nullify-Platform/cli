@@ -40,11 +40,19 @@ func (r *setupRun) githubAppAnswers(ctx context.Context) error {
 		}
 	}
 	if a.githubCreatePlanned() {
-		if _, named := githubAppOwner(a.githubOrg, a.dexGitHubOrg); !named && r.p == nil {
+		org, named := githubAppOwner(a.githubOrg, a.dexGitHubOrg)
+		if !named && r.p == nil {
 			r.say("NOTE: %v", errGitHubOwner)
 		}
+		appName, err := githubAppName(a.githubAppName, org, a.domain, "")
+		if err != nil {
+			return err
+		}
 		if !r.apply {
-			r.say("GitHub App: setup --apply creates the private GitHub App in your browser (the manifest flow of nullify selfhosted github create) and keeps its keys in Secret %s.", githubAppSecret)
+			if a.githubAppName == "" && (!named || org == "" && a.domain == "") {
+				appName = "(its name comes from the owner)"
+			}
+			r.say("GitHub App: setup --apply creates the private GitHub App %s in your browser (the manifest flow of nullify selfhosted github create) and keeps its keys in Secret %s. --github-app-name gives it another name.", appName, githubAppSecret)
 			return nil
 		}
 		if err := r.createGitHubApp(ctx); err != nil {
@@ -177,7 +185,7 @@ func (r *setupRun) createGitHubApp(ctx context.Context) error {
 		webhookHost = a.webhookHost
 	}
 	cfg, err := resolveGitHubCreateConfig(&githubCreateOptions{
-		org: org, name: "Nullify", githubBaseURL: a.githubBaseURL, domain: a.domain, webhookHost: webhookHost,
+		org: org, name: a.githubAppName, githubBaseURL: a.githubBaseURL, domain: a.domain, webhookHost: webhookHost,
 		webhooks: firstNonEmpty(a.webhooks, "direct"), identityMode: firstNonEmpty(a.identityMode, "dex"), secretName: githubAppSecret,
 	}, nil)
 	if err != nil {
@@ -188,7 +196,7 @@ func (r *setupRun) createGitHubApp(ctx context.Context) error {
 		return err
 	}
 
-	handoff := githubHandoff{codeFlag: "--github-code", listen: "127.0.0.1:0", code: a.githubCode, pageFile: "nullify-github-app.html", wait: browserWait(0, r.cmd.InOrStdin())}
+	handoff := githubHandoff{codeFlag: "--github-code", nameFlag: "--github-app-name", listen: "127.0.0.1:0", code: a.githubCode, pageFile: "nullify-github-app.html", wait: browserWait(0, r.cmd.InOrStdin())}
 	conv, err := registerGitHubApp(ctx, r.cmd, client, cfg, handoff)
 	if errors.Is(err, ErrPersonNeeded) {
 		return err

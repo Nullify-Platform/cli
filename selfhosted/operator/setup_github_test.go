@@ -7,11 +7,13 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -298,4 +300,63 @@ func TestCreateGitHubAppWithoutAnOwnerStops(t *testing.T) {
 
 	require.ErrorIs(t, err, ErrInvalidOption)
 	require.ErrorContains(t, err, "--github-org")
+}
+
+func TestSetupPreviewNamesTheGitHubApp(t *testing.T) {
+	for _, tt := range []struct {
+		name, org, flag, want string
+		wantErr               error
+	}{
+		{name: "the organization", org: "acme", want: "the private GitHub App Nullify acme in your browser"},
+		{name: "a personal account", org: githubPersonal, want: "the private GitHub App Nullify acme-example in your browser"},
+		{name: "no owner yet", want: "the private GitHub App (its name comes from the owner) in your browser"},
+		{name: "a name without an owner", flag: "Acme Security", want: "the private GitHub App Acme Security in your browser"},
+		{name: "a name that is too long", org: "acme", flag: strings.Repeat("a", 35), wantErr: ErrInvalidOption},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "kubectl*get secret *", out: ""}})
+			out := &bytes.Buffer{}
+			cmd := &cobra.Command{}
+			cmd.SetOut(out)
+			cmd.SetErr(out)
+			r := &setupRun{cmd: cmd, s: &settings{}, k: testKube(),
+				a: &answers{scm: scmGitHub, githubCreate: true, githubOrg: tt.org, githubAppName: tt.flag, domain: "nullify.acme.example"}}
+
+			err := r.githubAppAnswers(t.Context())
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, out.String(), tt.want)
+		})
+	}
+}
+
+// TestSetupNamesTheGitHubApp runs setup without a browser and reads the page
+// that a person opens.
+func TestSetupNamesTheGitHubApp(t *testing.T) {
+	for _, tt := range []struct{ name, flag, want string }{
+		{name: "the organization", want: "Nullify acme"},
+		{name: "--github-app-name", flag: "Acme Security", want: "Acme Security"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			nobody, err := os.Open(os.DevNull)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = nobody.Close() })
+			cmd := &cobra.Command{}
+			cmd.SetIn(nobody)
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+			r := &setupRun{cmd: cmd, s: &settings{}, apply: true,
+				a: &answers{scm: scmGitHub, githubCreate: true, githubOrg: "acme", githubAppName: tt.flag, domain: "nullify.acme.example", webhooks: "relay"}}
+
+			err = r.createGitHubApp(t.Context())
+
+			require.ErrorIs(t, err, ErrPersonNeeded)
+			require.ErrorContains(t, err, "--github-app-name <another name>")
+			page, err := os.ReadFile("nullify-github-app.html")
+			require.NoError(t, err)
+			require.Contains(t, string(page), "<code>"+tt.want+"</code>")
+			require.Contains(t, string(page), html.EscapeString(`"name":"`+tt.want+`"`))
+		})
+	}
 }
