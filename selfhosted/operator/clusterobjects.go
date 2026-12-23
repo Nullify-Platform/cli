@@ -14,9 +14,13 @@ import (
 
 const clusterObjectsCheck = "cluster objects"
 
-// clusterKinds are the kinds of the chart that have no namespace, so that two
-// releases of one cluster can ask for the same object.
-var clusterKinds = []string{"ClusterRole", "ClusterRoleBinding", "Namespace", "PriorityClass", "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"}
+// clusterKinds are the kinds of a chart whose objects have no namespace, so that
+// two releases of one cluster can ask for the same object.
+var clusterKinds = map[string]bool{
+	"APIService": true, "ClusterIssuer": true, "ClusterRole": true, "ClusterRoleBinding": true, "CustomResourceDefinition": true,
+	"IngressClass": true, "MutatingWebhookConfiguration": true, "Namespace": true, "PersistentVolume": true, "PriorityClass": true,
+	"RuntimeClass": true, "StorageClass": true, "ValidatingAdmissionPolicy": true, "ValidatingAdmissionPolicyBinding": true, "ValidatingWebhookConfiguration": true,
+}
 
 // clusterObject is an object without a namespace.
 type clusterObject struct {
@@ -71,7 +75,7 @@ func clusterObjects(manifest string) ([]clusterObject, error) {
 			return nil, fmt.Errorf("decode rendered manifest: %w", err)
 		}
 		key := object.Kind + "/" + object.Metadata.Name
-		if slices.Contains(clusterKinds, object.Kind) && !seen[key] {
+		if clusterKinds[object.Kind] && !seen[key] {
 			seen[key] = true
 			objects = append(objects, object)
 		}

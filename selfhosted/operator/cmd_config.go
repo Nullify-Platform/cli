@@ -453,13 +453,6 @@ func maskVariables(node any) bool {
 	return masked
 }
 
-// clusterKinds are the kinds of a chart whose objects have no namespace.
-var clusterKinds = map[string]bool{
-	"APIService": true, "ClusterIssuer": true, "ClusterRole": true, "ClusterRoleBinding": true, "CustomResourceDefinition": true,
-	"IngressClass": true, "MutatingWebhookConfiguration": true, "Namespace": true, "PersistentVolume": true, "PriorityClass": true,
-	"RuntimeClass": true, "StorageClass": true, "ValidatingAdmissionPolicy": true, "ValidatingAdmissionPolicyBinding": true, "ValidatingWebhookConfiguration": true,
-}
-
 // lineDiff returns the removed (-) and added (+) lines between a and b, in
 // the order of a longest common subsequence.
 func lineDiff(a, b string) []string {
