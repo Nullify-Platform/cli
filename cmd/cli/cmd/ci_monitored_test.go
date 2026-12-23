@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"cmp"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -209,13 +208,18 @@ func TestCICommandsForAHiddenRepositoryWithFindings(t *testing.T) {
 		name       string
 		cmd        *cobra.Command
 		repository string
+		format     string
 		finding    string
+		refused    bool
 		exit       int
 		wantErr    error
 		out        string
 		warning    string
 	}{
-		{name: "the report lists them", cmd: ciReportCmd, repository: "42", finding: own, out: "| sast | high | 1 |", warning: "only the findings that belong to its teams. Use a token with full access"},
+		{name: "the report lists them", cmd: ciReportCmd, repository: "42", finding: own, out: "| sast | high | 1 |", warning: "Use a token with full access"},
+		{name: "the report says that it is not complete", cmd: ciReportCmd, repository: "42", finding: own, out: "**Not complete.** The report has only the findings that belong to the teams of the token"},
+		{name: "a sarif report", cmd: ciReportCmd, repository: "42", format: "sarif", finding: own, out: "2.1.0", warning: "Use a token with full access"},
+		{name: "a report that no scanner answers", cmd: ciReportCmd, repository: "42", finding: own, refused: true, exit: ExitUsageError, wantErr: errRepositoryHidden},
 		{name: "the gate fails", cmd: ciGateCmd, repository: "42", finding: own, exit: ExitUsageError, wantErr: errRepositoryHidden},
 		{name: "a report by name", cmd: ciReportCmd, repository: "acme/app", finding: own, exit: ExitUsageError, wantErr: errRepositoryHidden},
 		{name: "a report with findings of another repository", cmd: ciReportCmd, repository: "7", finding: own, exit: ExitUsageError, wantErr: errRepositoryHidden},
@@ -225,13 +229,19 @@ func TestCICommandsForAHiddenRepositoryWithFindings(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			useCIEnv(t)
 			serveAPI(t, repositoryList(""), func(r *http.Request) (int, string) {
-				bodies := map[string]string{"/admin/access/me": `{"teamScopeEnabled":true}`}
-				return http.StatusOK, cmp.Or(bodies[r.URL.Path], `{"findings":[`+tt.finding+`],"numItems":1}`)
+				if r.URL.Path == "/admin/access/me" {
+					return http.StatusOK, `{"teamScopeEnabled":true}`
+				}
+				return map[bool]int{false: http.StatusOK, true: http.StatusForbidden}[tt.refused], `{"findings":[`+tt.finding+`],"numItems":1}`
 			})
 
+			flags := map[string]string{"repository-id": tt.repository}
+			if tt.format != "" {
+				flags["format"] = tt.format
+			}
 			var out string
 			var err error
-			warnings := captureStderr(t, func() { out, err = runCI(t, tt.cmd, map[string]string{"repository-id": tt.repository}) })
+			warnings := captureStderr(t, func() { out, err = runCI(t, tt.cmd, flags) })
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.exit, ExitCodeForError(err))

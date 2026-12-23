@@ -81,7 +81,7 @@ Exit codes:
   3 - Network/API error: no scanner could be read
   4 - Invalid flags or flag values, or a repository that Nullify does not
       monitor or that the token cannot see. A token that is limited to teams
-      gets a report of a repository that no team of it owns when
+      gets a report of a repository that it cannot see when
       --repository-id or the CI platform gives the provider's ID and its
       teams have findings there`,
 	Example: `  nullify ci report
@@ -178,6 +178,10 @@ func runCIGate(cmd *cobra.Command) error {
 	return nil
 }
 
+// partialReport explains a report of a repository that the server hides from
+// the token.
+const partialReport = "The report has only the findings that belong to the teams of the token, and Nullify may not scan the repository any more. Use a token with full access for a complete report."
+
 func runCIReport(cmd *cobra.Command) error {
 	format, _ := cmd.Flags().GetString("format")
 	switch format {
@@ -209,20 +213,24 @@ func runCIReport(cmd *cobra.Command) error {
 		ctx, clientGetter(authCtx.Client()), authCtx.QueryParams,
 		endpoints, scope,
 	)
-	if err := checkReportReads(reports); err != nil {
-		return err
-	}
+	readErr := checkReportReads(reports)
 	if hiddenErr != nil {
 		if !anyFindingOf(reports, scope) {
-			return hiddenErr
+			return withExitCode(ExitUsageError, errors.Join(hiddenErr, readErr))
 		}
-		fmt.Fprintf(os.Stderr, "Warning: the token is limited to its teams, and none of them owns %s, so the report has only the findings that belong to its teams. Use a token with full access for a complete result\n", scope.describe())
+		fmt.Fprintf(os.Stderr, "Warning: Nullify does not show %s to this token, which is limited to its teams. %s\n", scope.describe(), partialReport)
+	}
+	if readErr != nil {
+		return readErr
 	}
 
 	if format == "sarif" {
 		return printSARIFReport(reports)
 	}
 	printMarkdownReport(reportRows(reports))
+	if hiddenErr != nil {
+		fmt.Printf("\n**Not complete.** %s\n", partialReport)
+	}
 	return nil
 }
 
