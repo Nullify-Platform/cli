@@ -48,7 +48,7 @@ var (
 
 	// ErrMayGetControl reports a take-over that the host can still act on after
 	// the person left.
-	ErrMayGetControl = errors.New("the host of the session has not answered your take-over yet, so you can still get control; to give it back, run 'nullify agent attach --take-over' and leave")
+	ErrMayGetControl = errors.New("the host of the session has not answered your take-over yet, so you can still get control; to give it back, run 'nullify agent attach <session-id> --take-over' and leave")
 
 	// ErrConnectionLost reports a live connection that did not come back.
 	ErrConnectionLost = errors.New("lost the connection to Nullify")

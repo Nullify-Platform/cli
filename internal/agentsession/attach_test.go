@@ -227,7 +227,7 @@ func TestAttachSaysThatControlCanStillCome(t *testing.T) {
 		commandsRoute: {{status: http.StatusBadGateway, body: `{}`}, {status: http.StatusConflict, body: `{"code":"conflict","message":"You do not have control."}`}},
 	}, (&host{}).serve(func() bool { return false }, nil, nil))
 	session := srv.session()
-	session.timing.releaseWait = 50 * time.Millisecond
+	session.timing.releaseWait = time.Second
 	screen, keys := &screenBuffer{}, make(chan []byte, 1)
 	go func() {
 		for try := 0; try < 10_000 && !strings.Contains(screen.String(), "502"); try++ {
@@ -273,7 +273,7 @@ func TestAttachLeavesTheControlOfAnotherPersonAlone(t *testing.T) {
 			}()
 
 			session := srv.session()
-			session.timing.releaseWait = 100 * time.Millisecond
+			session.timing.releaseWait = time.Second
 			require.ErrorIs(t, session.Attach(t.Context(), Terminal{Out: screen, Keys: keys, Size: Size{Cols: 80, Rows: 24}}, true), tt.wantErr)
 			require.Len(t, srv.sent(commandsRoute), tt.want)
 		})
