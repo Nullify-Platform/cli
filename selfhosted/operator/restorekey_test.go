@@ -3,7 +3,9 @@ package operator
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -74,11 +76,18 @@ func TestRestoreStepsNameTheNewAddressAndTheBuckets(t *testing.T) {
 		o       restoreOptions
 		ingress string
 		want    string
+		// wantWarning is on the standard error.
+		wantWarning string
 	}{
 		{name: "a backup directory", buckets: `{"buckets":{"artifacts":"nullify-artifacts","sbom":"nullify-sbom","reports":"nullify-artifacts"}}`, ingress: wantIngress,
 			want: "\nNext steps:\n  1. " + blob + "\n  2. " + web + "\n  3. The files of 2 buckets were not restored (nullify-artifacts, nullify-sbom)" + files + "\n"},
 		{name: "a rehearsal keeps the DNS names", buckets: `{}`, o: restoreOptions{rehearsal: true}, ingress: wantIngress,
 			want: "\nNext steps:\n  1. The files of the object store were not restored" + files + "\n"},
+		{name: "a bucket list that cannot be read", buckets: `{`, o: restoreOptions{rehearsal: true}, ingress: wantIngress,
+			want: "\nNext steps:\n  1. The files of the object store were not restored" + files + "\n", wantWarning: bucketsFile + " of the backup cannot be read"},
+		{name: "one load balancer has no address yet", buckets: `{}`, ingress: strings.Replace(wantIngress, `"ip":"10.0.4.10"`, "", 1),
+			want: "\nNext steps:\n  1. " + web + "\n  2. Point the DNS names blob.nullify.example.com at their load balancer when it has an address: kubectl --namespace nullify get ingress shows it.\n" +
+				"  3. The files of the object store were not restored" + files + "\n"},
 		{name: "no address is known", buckets: `{}`, ingress: `{"items":[]}`,
 			want: "\nNext steps:\n  1. Check that the DNS names of the release point at the load balancer of this cluster.\n  2. The files of the object store were not restored" + files + "\n"},
 	} {
@@ -86,11 +95,12 @@ func TestRestoreStepsNameTheNewAddressAndTheBuckets(t *testing.T) {
 			fakeTools(t, []response{{match: "kubectl*get ingress*", out: tt.ingress}})
 			tt.o.from = t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(tt.o.from, bucketsFile), []byte(tt.buckets), 0o600))
-			var stdout bytes.Buffer
+			var stdout, stderr bytes.Buffer
 
-			require.NoError(t, printRestoreSteps(t.Context(), &kube{release: "nullify", namespace: "nullify", stdout: &stdout, stderr: &bytes.Buffer{}}, tt.o))
+			printRestoreSteps(t.Context(), &kube{release: "nullify", namespace: "nullify", stdout: &stdout, stderr: &stderr}, tt.o)
 
 			require.Equal(t, tt.want, stdout.String())
+			require.Contains(t, stderr.String(), tt.wantWarning)
 		})
 	}
 }
@@ -99,8 +109,38 @@ func TestAnInClusterRestoreNamesOnlyTheAddress(t *testing.T) {
 	fakeTools(t, []response{{match: "kubectl*get ingress*", out: wantIngress}})
 	var stdout bytes.Buffer
 
-	require.NoError(t, printRestoreSteps(t.Context(), &kube{release: "nullify", namespace: "nullify", stdout: &stdout, stderr: &bytes.Buffer{}}, restoreOptions{stamp: "20261130T023000Z"}))
+	printRestoreSteps(t.Context(), &kube{release: "nullify", namespace: "nullify", stdout: &stdout, stderr: &bytes.Buffer{}}, restoreOptions{stamp: "20261130T023000Z"})
 
 	require.Contains(t, stdout.String(), "lb-new.example.com")
 	require.NotContains(t, stdout.String(), "bucket")
+}
+
+// TestTheRightKeyDoesNotHideABadBackup has a key that opens the backup, whose
+// content no restore accepts.
+func TestTheRightKeyDoesNotHideABadBackup(t *testing.T) {
+	home := testHome(t)
+	dir, key := backupFixture(t)
+	saved := saveBackupKey(t, home, "nullify.nullify.3f2a9c1b", key)
+	encrypt := exec.CommandContext(t.Context(), "openssl", "cms", "-encrypt", "-binary", "-aes-256-cbc", "-outform", "DER", "-out", filepath.Join(dir, secretsFile), filepath.Join(dir, "cert.pem"))
+	encrypt.Stdin = strings.NewReader(`{"items":[{"apiVersion":"v1","kind":"Secret","type":"kubernetes.io/service-account-token","metadata":{"name":"token"},"data":{"k":"eA=="}}]}`)
+	output, err := encrypt.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+
+	_, used, err := openSecrets(t.Context(), dir, "")
+
+	require.ErrorIs(t, err, ErrInvalidBackup)
+	require.NotErrorIs(t, err, errNoSavedKey)
+	require.Equal(t, saved, used)
+}
+
+func TestVerifyWarnsWhenItCannotLookForAKey(t *testing.T) {
+	home := testHome(t)
+	dir, _ := backupFixture(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".nullify", "selfhosted"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".nullify", "selfhosted", "installs"), nil, 0o600))
+
+	out, _, err := runSelfhosted(t, Options{}, "backup", "verify", dir, "--offline")
+
+	require.NoError(t, err)
+	require.Contains(t, out, "WARN  key Secrets")
 }

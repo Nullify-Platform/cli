@@ -1007,11 +1007,13 @@ func TestRestoreAgainKeepsTheDatabasesThatAnEarlierRunRestored(t *testing.T) {
 	})
 	root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
 	root.AddCommand(New(Options{}))
-	root.SetOut(new(bytes.Buffer))
+	var stdout bytes.Buffer
+	root.SetOut(&stdout)
 	root.SetErr(new(bytes.Buffer))
 	root.SetArgs([]string{"selfhosted", "restore", "--from", dir, "--secrets-key", key, "--apply", "--yes", "--confirm-release", testConfirmation, "--kube-context", "prod", "--chart", "/chart"})
 
 	require.NoError(t, root.Execute())
+	require.Contains(t, stdout.String(), "Next steps:\n  1. Check that the DNS names")
 
 	got := loggedCalls(t, calls)
 	for _, call := range got {
@@ -1314,6 +1316,7 @@ func TestBackupVerifyReadsEachDump(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
 			dir := rollbackBackup(t)
 			fakeToolsWithInput(t, []response{
 				{match: "helm*get values*", out: "{}"},

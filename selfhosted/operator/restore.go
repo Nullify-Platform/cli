@@ -347,18 +347,23 @@ func restoreData(ctx context.Context, k *kube, o restoreOptions, j *journal, ins
 	if err := status(ctx, k); err != nil {
 		return err
 	}
-	return printRestoreSteps(ctx, k, o)
+	printRestoreSteps(ctx, k, o)
+	return nil
 }
 
 // printRestoreSteps prints what a restore leaves to the operator: the DNS
 // names, because a new install has a new load balancer, and the files of the
 // object store, which a backup directory does not hold.
-func printRestoreSteps(ctx context.Context, k *kube, o restoreOptions) error {
+func printRestoreSteps(ctx context.Context, k *kube, o restoreOptions) {
 	var steps []string
 	if !o.rehearsal {
 		addresses := ingressAddresses(ctx, k)
 		hosts := slices.DeleteFunc(sortedKeys(addresses), func(host string) bool { return host == "" })
 		steps = dnsSteps(addresses, hosts, "if they point at another address")
+		waiting := slices.DeleteFunc(hosts, func(host string) bool { return addresses.of(host) != "" })
+		if len(waiting) > 0 {
+			steps = append(steps, fmt.Sprintf("Point the DNS names %s at their load balancer when it has an address: kubectl --namespace %s get ingress shows it.", strings.Join(waiting, ", "), k.namespace))
+		}
 		if len(steps) == 0 {
 			steps = append(steps, "Check that the DNS names of the release point at the load balancer of this cluster.")
 		}
@@ -370,7 +375,7 @@ func printRestoreSteps(ctx context.Context, k *kube, o restoreOptions) error {
 			err = json.Unmarshal(raw, &saved)
 		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("the databases are restored, but %s of the backup cannot be read: %w", bucketsFile, err)
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the names of the buckets are not known, because %s of the backup cannot be read: %v\n", bucketsFile, err)
 		}
 		buckets := slices.Compact(slices.Sorted(maps.Values(saved.Buckets)))
 		what := "The files of the object store were not restored"
@@ -379,15 +384,11 @@ func printRestoreSteps(ctx context.Context, k *kube, o restoreOptions) error {
 		}
 		steps = append(steps, what+", because the backup does not hold them. If the object store of this release is new or empty, copy them there from your copy of the buckets with the tools of the object store.")
 	}
-	if len(steps) == 0 {
-		return nil
-	}
 
 	_, _ = fmt.Fprintln(k.stdout, "\nNext steps:")
 	for i, step := range steps {
 		_, _ = fmt.Fprintf(k.stdout, "  %d. %s\n", i+1, step)
 	}
-	return nil
 }
 
 // installForRestore installs the release of the backup with its saved values,
@@ -765,14 +766,14 @@ func openRestoreSecrets(ctx context.Context, k *kube, o restoreOptions) ([]saved
 func decryptSecrets(ctx context.Context, path, key string) ([]savedSecret, error) {
 	plain, err := capture(ctx, nil, "openssl cms -decrypt", "openssl", "cms", "-decrypt", "-binary", "-inform", "DER", "-inkey", key, "-in", path)
 	if err != nil {
-		return nil, fmt.Errorf("decrypt %s: %w", path, err)
+		return nil, fmt.Errorf("decrypt %s: %w: %w", path, errNotDecrypted, err)
 	}
 	var list struct {
 		Kind  string        `yaml:"kind"`
 		Items []savedSecret `yaml:"items"`
 	}
 	if err := yaml.Unmarshal(plain, &list); err != nil {
-		return nil, fmt.Errorf("%w: decode %s: %w", ErrInvalidBackup, path, err)
+		return nil, fmt.Errorf("%w: decode %s: %w: %w", ErrInvalidBackup, path, errNotDecrypted, err)
 	}
 	if list.Kind == "Secret" {
 		var secret savedSecret

@@ -42,6 +42,9 @@ func savedBackupRecipient(dir string) ([]byte, string) {
 // errNoSavedKey is a backup that no private key of setup on this machine opens.
 var errNoSavedKey = errors.New("no saved private key opens the key Secrets of the backup")
 
+// errNotDecrypted is a private key that does not open the key Secrets.
+var errNotDecrypted = errors.New("the private key does not open the key Secrets")
+
 // openSecrets decrypts the key Secrets of the backup in dir with the private
 // key file key. Without key it tries each private key that setup saved on this
 // machine. It returns the file of the key that it used, and only reads it.
@@ -52,14 +55,15 @@ func openSecrets(ctx context.Context, dir, key string) ([]savedSecret, string, e
 		return secrets, key, err
 	}
 
+	const give = "Give the private key of the --recipient of the backup with --secrets-key"
 	home, err := selfhostedHome()
 	if err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("%w. %s: %w", errNoSavedKey, give, err)
 	}
 	installs := filepath.Join(home, "installs")
 	entries, err := os.ReadDir(installs)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, "", fmt.Errorf("look for the backup key: %w", err)
+		return nil, "", fmt.Errorf("%w. %s: %w", errNoSavedKey, give, err)
 	}
 	tried := ""
 	for _, entry := range entries {
@@ -67,16 +71,19 @@ func openSecrets(ctx context.Context, dir, key string) ([]savedSecret, string, e
 		if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
+		if err := requireTools("openssl"); err != nil {
+			return nil, "", fmt.Errorf("%w: %w", errNoSavedKey, err)
+		}
 		secrets, err := decryptSecrets(ctx, path, file)
-		if err == nil {
-			return secrets, file, nil
+		if !errors.Is(err, errNotDecrypted) {
+			return secrets, file, err
 		}
 		if ctx.Err() != nil {
 			return nil, "", context.Cause(ctx)
 		}
 		tried += fmt.Sprintf("; %s does not: %v", file, err)
 	}
-	return nil, "", fmt.Errorf("%w. Give the private key of the --recipient of the backup with --secrets-key. Looked for backup-key.pem in the folders of %s%s", errNoSavedKey, installs, tried)
+	return nil, "", fmt.Errorf("%w. %s. Looked for backup-key.pem in the folders of %s%s", errNoSavedKey, give, installs, tried)
 }
 
 // newBackupRecipient makes the key pair that backups encrypt the key Secrets

@@ -1429,7 +1429,8 @@ func (r *setupRun) nextSteps() []string {
 }
 
 // hostAddresses is the load balancer address of each host name of the
-// Ingress objects of a release. A rule without a host is under "".
+// Ingress objects of a release, empty when the load balancer has none yet. A
+// rule without a host is under "".
 type hostAddresses map[string]string
 
 // of returns the address that the DNS name host must point at, or empty when
@@ -1466,12 +1467,12 @@ func ingressAddresses(ctx context.Context, k *kube) hostAddresses {
 
 	addresses := hostAddresses{}
 	for _, item := range list.Items {
-		if len(item.Status.LoadBalancer.Ingress) == 0 {
-			continue
+		address := ""
+		if len(item.Status.LoadBalancer.Ingress) > 0 {
+			first := item.Status.LoadBalancer.Ingress[0]
+			address = firstNonEmpty(first.IP, first.Hostname)
 		}
-		first := item.Status.LoadBalancer.Ingress[0]
-		address := firstNonEmpty(first.IP, first.Hostname)
-		if len(item.Spec.Rules) == 0 {
+		if len(item.Spec.Rules) == 0 && address != "" {
 			addresses[""] = address
 		}
 		for _, rule := range item.Spec.Rules {
