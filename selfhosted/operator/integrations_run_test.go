@@ -454,6 +454,9 @@ func TestGivenFlags(t *testing.T) {
 			want: []string{"--apply", "--kube-context=prod", "--slack-config-token=env:TOKEN"}},
 		{name: "a flag that the next command leaves out", args: []string{"--apply", "--rotate"}, want: []string{"--apply"}},
 		{name: "the API token of every command", args: []string{"--nullify-token", "example-password"}, want: []string{"--nullify-token='<value>'"}},
+		{name: "an installation link with its signature", args: []string{"--jira-install-url", "https://developer.example.com/install/1?signature=abc"},
+			want: []string{"--jira-install-url='https://developer.example.com/install/1?signature=abc'"}},
+		{name: "the address of the API", args: []string{"--host", "https://nullify.example.com/api"}, want: []string{"--host=https://nullify.example.com/api"}},
 		{name: "a chart address with a login and a signature", args: []string{"--chart", "https://user:example-password@charts.example.com/nullify.tgz?sig=example-password"},
 			want: []string{"--chart=https://charts.example.com/nullify.tgz"}},
 	}
@@ -461,12 +464,13 @@ func TestGivenFlags(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			root, cmd := &cobra.Command{Use: "nullify"}, &cobra.Command{Use: "setup"}
 			root.AddCommand(cmd)
-			for _, name := range []string{"kube-context", "chart", "nullify-token"} {
+			for _, name := range []string{"kube-context", "chart", "host", "nullify-token"} {
 				root.PersistentFlags().String(name, "", "")
 			}
 			cmd.Flags().Bool("apply", false, "")
 			cmd.Flags().Bool("rotate", false, "")
 			cmd.Flags().String("slack-config-token", "", "")
+			cmd.Flags().String("jira-install-url", "", "")
 			require.NoError(t, cmd.ParseFlags(tt.args))
 
 			require.Equal(t, tt.want, givenFlags(cmd, map[string]bool{"rotate": true}))

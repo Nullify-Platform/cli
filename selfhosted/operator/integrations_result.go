@@ -176,8 +176,9 @@ func (run *integrationRun) nextCommand(cmd *cobra.Command, finished, unfinished 
 }
 
 // givenFlags are the flags that this run has, without those of leave, as
-// words of a shell command. Like commandLine, it hides the value of a flag of
-// every command that is not one of printedFlags, and the credentials of a URL.
+// words of a shell command. For the flags of every command it hides what
+// commandLine hides. The flags of the integrations stay whole: a secret one has
+// only a reference, and an installation link needs its signature.
 func givenFlags(cmd *cobra.Command, leave map[string]bool) []string {
 	var words []string
 	inherited := cmd.InheritedFlags()
@@ -191,10 +192,12 @@ func givenFlags(cmd *cobra.Command, leave map[string]bool) []string {
 			case leave[f.Name]:
 			case value == "true" && f.Value.Type() == "bool":
 				words = append(words, "--"+f.Name)
-			case f.Value.Type() != "bool" && inherited.Lookup(f.Name) != nil && !slices.Contains(printedFlags, f.Name):
-				words = append(words, "--"+f.Name+"="+shellWord(hiddenValue))
-			default:
+			case f.Value.Type() == "bool" || inherited.Lookup(f.Name) == nil:
+				words = append(words, "--"+f.Name+"="+shellWord(value))
+			case slices.Contains(printedFlags, f.Name):
 				words = append(words, "--"+f.Name+"="+shellWord(withoutURLSecrets(value)))
+			default:
+				words = append(words, "--"+f.Name+"="+shellWord(hiddenValue))
 			}
 		}
 	})
