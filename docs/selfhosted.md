@@ -26,7 +26,7 @@ All commands of the group take these flags:
 | `--kube-context`, `--kubeconfig`, `--namespace`, `--release` | The cluster, the namespace (default `nullify`) and the Helm release (default `nullify`). |
 | `--host <url>` | The API address of the install, for example `https://nullify.example.com/api`. |
 | `--license <file>` | The licence file. |
-| `--dist-url <url>` | The HTTPS address of the distribution service. Default: the address of the licence region. |
+| `--dist-url <url>` | The HTTPS address of the distribution service. Default: the address in the install profile. `registry pull-secret refresh`, `registry status` and `doctor --fix` then use the address of the release (`advanced.images.pullCredentials.tokenServiceURL`). Else the address of the licence region. |
 | `--output text\|json` | `json` prints one envelope (see [JSON output](#json-output)). |
 | `--yes` | Do not ask for confirmation. |
 | `--chart <chart>`, `--version <version>` | The chart directory, archive or OCI reference, and the chart version of an OCI chart. Default: the recorded chart source of the release. |
@@ -267,8 +267,42 @@ frees the lock. When the CLI cannot write the journal, it leaves the workloads
 stopped and prints the command that starts them. This cleanup prints each Deployment that it waits for, and
 waits at most 10 minutes (or `--timeout`, when it is shorter) for all of them
 together. A second Ctrl-C stops the cleanup at once: the release can then be
-partly stopped and keep the lock, and `maintenance status`, then
-`maintenance off --apply --force`, end it.
+partly stopped and keep the lock, and `maintenance status` prints the command
+that ends it. A terminal or a connection that closes (SIGHUP) counts as a signal. It never
+counts as the second one, and the cleanup goes on when the reader of its output, such as `tee`, is gone.
+
+`backup --quiesce` holds the lock from the stop to the start of the workloads.
+A failure or a signal starts them again and frees the lock. When they do not
+start, the error prints `maintenance off --apply --force`.
+
+A run that was killed, or whose machine is gone, cannot clean up: its lock
+stays for up to 2 hours, and the workloads can be stopped. `maintenance status`,
+`status`, `health`, `doctor` and each command that the lock refuses then name the
+operation, the last renewal of the lock and one command. Run it only when that
+run no longer runs:
+
+| Killed operation | Command | Result |
+|---|---|---|
+| `backup --quiesce`, `maintenance on` | `maintenance off --apply --force` | Starts the workloads and frees the lock. These operations change no data. |
+| `restore`, `rollback` | `maintenance unlock --force` | Its preview prints how to confirm it. It frees the lock and prints the next command, which is the same `restore` or `rollback` again. The workloads stay as they are, because the databases can be half restored: some hold the backup and others the data from before. |
+| `upgrade`, `migrate up`, `uninstall` | `maintenance unlock --force` | Frees the lock and prints the next command: `upgrade --resume --apply` for an upgrade, the same command again for the others. When the uninstall removed the release already, it says so. The workloads stay as they are. |
+
+`health` and `status` fail while CronJobs of the release are suspended by a run
+that holds the lock, or when that run missed three renewals (after about 18
+minutes). A live run gives the same result until it ends: wait for it.
+
+The command that ends a killed run also deletes the toolbox Pod that the run
+left. `uninstall --purge` names every 30 seconds the Pods that it waits for.
+
+A plain `backup` takes no lock and stops nothing, so there is no lock to end. When
+it was killed, its toolbox Pod stays for up to 6 hours: delete it with `kubectl`.
+The previews of `maintenance off` and `maintenance unlock` refuse and warn as
+`--apply` does.
+
+An operation that holds the lock tries again for up to 3 minutes when it cannot
+reach the cluster while it reads, waits, starts or stops workloads, or records
+its state. When the connection stays lost, its error names the command that ends
+its lock, then the one that continues it.
 
 `upgrade` and `config set` compare the size of each volume of PostgreSQL,
 MinIO, the git mirror, Loki, Prometheus and Tempo with the installed one,
@@ -428,7 +462,7 @@ release cache that `bundle import` fills is used.
 | `release verify [<version>] [--file <release.json>] [--signature <sig>] [--chart <tgz>]` | Verifies the signature of `release.json` and the SHA-256 of the chart. |
 | `bundle import <tar> [--sha256 <file>] [--signature <sig>] [--dir <dir>] [--no-infra]` | Verifies an offline bundle and puts it in the release cache. Unpacks the Terraform modules as `release download` does. |
 | `images list [--release <v>]` | The images and the chart of a release, by digest. |
-| `images mirror --release <v> --to <registry> [-f <values>] [--apply]` | Copies the images of a release, with their signatures, to your registry. It renews the login of the release registry during a long copy, and then checks that your registry has each digest. With `-f`, it leaves out the images that `advanced.images.overrides` of those values replaces. An offline bundle with the images of one architecture gives a registry with only those images: `setup` and `upgrade` read the architecture from the bundle, compare it with the nodes and set `advanced.images.platform`. They stop when no node has that architecture. |
+| `images mirror --release <v> --to <registry> [-f <values>] [--apply]` | Copies the images of a release, with their signatures, to your registry. It renews the login of the release registry during a long copy, and then checks that your registry has each digest. With `-f`, it leaves out the images that `advanced.images.overrides` of those values replaces. When your registry has another image under the tag of a third-party image, for example because its project rebuilt it, that image keeps the tag and the new one gets `pinned-<the first 12 hex digits of its digest>`; the result shows this tag, the preview does not. The chart reads every image by digest. An offline bundle with the images of one architecture gives a registry with only those images: `setup` and `upgrade` read the architecture from the bundle, compare it with the nodes and set `advanced.images.platform`. They stop when no node has that architecture. |
 
 ### Registry
 
@@ -475,7 +509,7 @@ To turn AI on after setup: `nullify selfhosted config set --ai-providers firewor
 | Command | What it does |
 | --- | --- |
 | `config show [<key>] [--all]` | Prints the values that you set on the release, from the Secret `<release>-setup`, else from the release. A key prints one setting; `--all` adds the defaults of the chart. |
-| `config set <key>=<value>... [--apply]` | Changes settings of the installed release. A value is YAML. A key with a dot in it takes a backslash before that dot, in single quotes: `config set 'advanced.jobs.nodeSelector.nullify\.io/pool=jobs'`. It refuses a setting that the licence decides and the combinations that the chart refuses, renders the installed chart with the new values (the schema check) and prints the settings and objects that change. With `--apply` it runs the upgrade pipeline on the same chart (preflight, `secrets init`, `helm upgrade`, health and smoke checks) and keeps the new values in the cluster. When the upgrade or the checks fail, it rolls helm back to the revision before the change; the chart version does not change, so no migration runs. |
+| `config set <key>=<value>... [--apply]` | Changes settings of the installed release. A value is YAML. A key with a dot in it takes a backslash before that dot, in single quotes: `config set 'advanced.jobs.nodeSelector.nullify\.io/pool=jobs'`. It refuses a setting that the licence decides and the combinations that the chart refuses, renders the installed chart with the new values (the schema check) and prints the settings and objects that change. For a change of `webhooks` or `exposure.webhooks` it warns when the GitHub App does not send its webhooks to the release. With `--apply` it runs the upgrade pipeline on the same chart (preflight, `secrets init`, `helm upgrade`, health and smoke checks) and keeps the new values in the cluster. When the upgrade or the checks fail, it rolls helm back to the revision before the change; the chart version does not change, so no migration runs. |
 | `config set --ai-providers <providers> --<provider>-api-key <key> [--apply]` | Turns AI on after setup, or changes the providers, as setup does: `--ai-providers` takes `anthropic`, `bedrock` (on `eks` only, with `--bedrock-region` and `--bedrock-models`) and `fireworks`, comma-separated with the primary first; `openaiCompatible` alone (with `--ai-base-url`, which it needs, and `--ai-model`); `nullify` alone (a licence with the Nullify AI gateway); or `off`. `--anthropic-api-key`, `--fireworks-api-key` and `--ai-gateway-api-key` take a value, `file:<path>` or `env:<variable>`; with `--apply` they are written to the Secret `nullify-ai`, which keeps its other keys, and the Deployments of the release restart to read them. A key flag alone rotates that key. `config set` refuses AI providers whose key is not in `nullify-ai` and not given. |
 | `config unset <key>... [--apply]` | Returns settings to the defaults of the chart, the same way. |
 | `config init [--values-output <file>] [--object-store-cidr <cidr>]...` | Writes a values file from the install questions. On the airgapped profile with an external object store (no public egress), it asks for the CIDRs of the object store and writes them to `advanced.jobs.sandboxAllowedEgressCIDRs`, so the sandbox guests can reach it; `--object-store-cidr` gives them without a terminal: repeat the flag or separate the CIDRs with commas; each must be a CIDR with a nonzero prefix. With no CIDR it stops with the message of the chart. The install wizard asks the same question. `--scm` is `github` (GitHub.com), `github-enterprise` (GitHub Enterprise Server: `--github-base-url`, the server CIDRs `--scm-cidrs` and the CA file `--scm-ca-file`), `gitlab` or `bitbucket-datacenter` (`--bitbucket-workspace-id`, `--bitbucket-workspace-name`, the private ranges `--scm-cidrs` and `--scm-ca-file`; OIDC sign-in; an admin connects the server in the web app after the install). These two write the values of the chart examples `values-github-enterprise.example.yaml` and `values-bitbucket-datacenter.example.yaml`. An airgapped profile, an air-gapped install profile or an air-gapped licence (`--license`) refuses GitHub.com, GitLab.com and Bitbucket Cloud. |
@@ -548,7 +582,7 @@ revision, a stale maintenance lock) for you to run after you check them.
 | Command | What it does |
 | --- | --- |
 | `doctor [--in-cluster]` | Checks the cluster and dependencies. On an installed release it starts a Pod with the labels of a sandbox, and fails in the row `sandbox isolation` when that Pod reaches the Service of the Kubernetes API: the release then refuses to start a sandbox, and no dependency scan finishes. It fails in the row `sandbox exposure` when that Pod reaches an API endpoint, a kubelet, SSH of a node or the metadata service: scans run, but the code of a scanned repository can connect to these addresses. When this test cannot run to its end, the row is `NOT CHECKED`. `setup` and `install` run the same test after the install; there, `sandbox exposure` is a warning, and the install finishes. On Amazon EKS with the VPC CNI, `doctor`, `setup` and `install` fail before that when `advanced.jobs.sandbox.securityGroupIds` is empty or when `ENABLE_POD_ENI` of the `vpc-cni` add-on is not `true`, because the VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane. `upgrade` and `config set` fail on a change that introduces this fault, and only warn when the installed release has it already. `--in-cluster` also tests the OIDC issuer from the node of each api Pod. It also downloads a signed object store URL from a workload Pod, a Pod with the labels of a task Job and one with the labels of a sandbox, and the row `object store paths` fails for each kind that cannot: on Amazon EKS with the object store of the release, apply the current `infra/eks` module. A release whose images cannot make this URL gets a warning that the check did not run. `doctor`, `health` and `status` also report an upgrade, rollback, restore or maintenance window that did not end, with the command that continues or ends it. The node capacity row places each Pod of the release, with the release Jobs such as the first vulnerability data import, on the free room of the nodes it may use. When a Pod has no room it fails and names the nodes to add, because helm and the vulnerability matcher would wait for that Pod. With `--in-cluster` it names the Nullify API tokens that expire within 7 days, also when the application sent an email about them. With `identity.mode: oidc`, `doctor` and `health` ask the token endpoint of the provider about a code that does not exist, and fail when the provider refuses the client secret. They also compare the admission policies and bindings of the cluster with those of the release; `doctor --fix --apply` writes a missing or changed one again. With a node autoscaler (cluster-autoscaler, Karpenter, EKS Auto Mode, AKS node autoprovisioning or EKS Fargate) it warns. `--node-autoscaler` says that the cluster has an autoscaler that the CLI does not detect. A Bitbucket tenant without `advanced.scm.bitbucket.enabled` is on Bitbucket Data Center, and doctor never probes `bitbucket.org`. |
-| `health [--watch <interval>]` | Checks migrations and services, and the licence: the `license` row runs the licence check of the release in a Job, the same check as `doctor`. It is FAIL when the install refuses the licence, for example after Nullify revoked it, and WARN `licence not checked: <reason>` when the check cannot run. The check needs get on Secrets and on the api Deployment, create, get and delete on Jobs, and get on Pods and their logs, in the namespace of the release; `status` on the cluster plane runs the same row. `--watch` runs the checks again at each interval, and prints one JSON line for each run with `--output json`. |
+| `health [--watch <interval>]` | Checks migrations and services, and the licence: the `license` row runs the licence check of the release in a Job, the same check as `doctor`. It is FAIL when the install refuses the licence, for example after Nullify revoked it, and WARN `licence not checked: <reason>` when the check cannot run. The check needs get on Secrets and on the api Deployment, create, get and delete on Jobs, and get on Pods and their logs, in the namespace of the release; `status` on the cluster plane runs the same row. The row `crash loops` names each container in CrashLoopBackOff, and each init container that a Pod waits for and whose last run failed, with its exit code and its termination message. `--watch` runs the checks again at each interval, and prints one JSON line for each run with `--output json`. |
 | `diagnose [--since] [--log-lines]` | Pods with problems, the end of their previous log (with secrets removed) and warning events. |
 | `test --smoke` | Runs the Helm smoke test. |
 | `logs <component> [--tail <1..2000>] [--since <duration>]` | The logs of one component. |
@@ -664,7 +698,7 @@ The `data` of each command:
 | `bundle import` | `{"version", "dir", "indexStored", "indexNote", "infra", "infraNote"}` |
 | `images list`, `images mirror` | `{"version", "target", "applied", "images": [{"kind", "name", "path", "digest", "tag", "signatures"}]}` |
 | `registry login` | `{"registry", "expiresAt", "tool"}` |
-| `registry pull-secret refresh` | `{"registry", "expiresAt", "secrets", "applied"}` |
+| `registry pull-secret refresh` | `{"registry", "expiresAt", "secrets", "applied", "service", "serviceSource"}` |
 | `license request` | `{"token", "installId", "installPublicKey", "customer", "createdAt"}`; without `--apply` on a cluster that has no install id or install key: `{"apply": false, "namespace", "secretName", "wouldMake"}` |
 | `config show` | `{"source", "values"}`, or `{"source", "key", "value"}` with a key. Credentials are masked without `--reveal`. |
 | `config render` | `{"manifest"}`. The data of Secrets and the credentials in container variables are masked without `--reveal`. |

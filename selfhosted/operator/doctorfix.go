@@ -94,9 +94,9 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 	if err := checkHelmNotPending(ctx, k); err != nil {
 		add(DoctorFix{Name: "helm-pending", Detail: err.Error(), Command: k.helmHint("history " + k.release)}, nil)
 	}
-	if state, err := readMaintenanceState(ctx, k); err == nil && !state.running() {
-		if result := state.result(k); result.status != statusPass {
-			add(DoctorFix{Name: "lock", Detail: result.detail + ". " + result.fix, Command: state.endCommand(k)}, nil)
+	if state, err := readMaintenanceState(ctx, k); err == nil {
+		if result := state.judge(ctx, k); result.status == statusFail || result.status == statusWarn && !state.running() {
+			add(DoctorFix{Name: "lock", Detail: result.detail + ". " + result.fix, Command: state.endCommand()}, nil)
 		}
 	}
 

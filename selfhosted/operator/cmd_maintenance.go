@@ -572,13 +572,13 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 		if _, err := acquireLease(ctx, k, holder, operationMigrate, time.Now(), ""); err != nil {
 			return err
 		}
-		sig := catchSignals(ctx, k.stderr)
+		sig := catchSignals(ctx, k.stderr, operationMigrate)
 		defer sig.stop()
 		runErr := runHeld(sig, k, holder, operationMigrate, func(ctx context.Context) error { return migrateApply(ctx, k, o, k.stdout) })
 		if errors.Is(runErr, ErrLeaseLost) {
 			return runErr
 		}
-		return errors.Join(runErr, releaseLease(sig.cleanup, k, holder))
+		return errors.Join(runErr, freeLock(sig.cleanup, k, holder, operationMigrate))
 	}
 
 	j, err := resumableJournal(ctx, k, operationUpgrade)
@@ -588,19 +588,19 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 	if _, err := acquireLease(ctx, k, holder, operationUpgrade, time.Now(), j.endedHolder()); err != nil {
 		return err
 	}
-	previous := j.State
+	prior := *j
 	j.Holder, j.State = holder, journalRunning
-	if err := j.save(ctx, k, time.Now()); err != nil {
+	if err := j.open(ctx, k, &prior, time.Now()); err != nil {
 		return err
 	}
-	sig := catchSignals(ctx, k.stderr)
+	sig := catchSignals(ctx, k.stderr, operationUpgrade)
 	defer sig.stop()
 	cleanup := sig.cleanup
 	runErr := runHeld(sig, k, holder, operationUpgrade, func(ctx context.Context) error { return migrateApply(ctx, k, o, k.stdout) })
 	if errors.Is(runErr, ErrLeaseLost) {
 		return runErr
 	}
-	j.State = previous
+	j.State = prior.State
 	state, detail := stepDone, ""
 	if runErr != nil {
 		state, detail = stepFailed, runErr.Error()
@@ -609,10 +609,14 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 		}
 	}
 	j.record(stepMigrate, state, detail, time.Now())
-	if err := errors.Join(runErr, j.save(cleanup, k, time.Now())); err != nil {
-		return err
+	const next = "continue the upgrade with nullify selfhosted upgrade --resume --apply"
+	if err := j.save(cleanup, k, time.Now()); err != nil {
+		return errors.Join(runErr, j.unrecorded(err, next))
 	}
-	_, _ = fmt.Fprintln(k.stdout, "continue the upgrade with nullify selfhosted upgrade --resume --apply")
+	if runErr != nil {
+		return runErr
+	}
+	_, _ = fmt.Fprintln(k.stdout, next)
 	return nil
 }
 
@@ -681,10 +685,10 @@ func maintenanceCommand(s *settings) *cobra.Command {
 				}
 				return withResult(cmd, k, func() (any, error) {
 					if !apply {
-						_, _ = fmt.Fprintf(k.stdout, "dry run: would %s of release %s. Add --apply\n", preview, k.release)
 						if err := check(cmd.Context(), k); err != nil {
 							return nil, err
 						}
+						_, _ = fmt.Fprintf(k.stdout, "dry run: would %s of release %s. Add --apply\n", preview, k.release)
 					} else if err := run(cmd.Context(), k, s.timeoutValue()); err != nil {
 						return nil, err
 					}
@@ -713,7 +717,10 @@ func maintenanceCommand(s *settings) *cobra.Command {
 	var offForce bool
 	off := switchCommand("off", "Start the workloads of the release and free the maintenance lock",
 		"start the stopped Deployments, resume the CronJobs and free the maintenance lock",
-		func(context.Context, *kube) error { return nil },
+		func(ctx context.Context, k *kube) error {
+			_, err := checkMaintenanceOff(ctx, k, offForce)
+			return err
+		},
 		func(ctx context.Context, k *kube, timeout string) error {
 			return maintenanceOff(ctx, k, timeout, offForce)
 		})
@@ -732,6 +739,9 @@ func maintenanceCommand(s *settings) *cobra.Command {
 				state, err := readMaintenanceState(cmd.Context(), k)
 				if err == nil && !jsonMode(cmd) {
 					state.print(k.stdout)
+					if result := state.judge(cmd.Context(), k); result.status != statusPass {
+						_, _ = fmt.Fprintf(k.stdout, "next: %s\n", result.fix)
+					}
 				}
 				return state, err
 			})

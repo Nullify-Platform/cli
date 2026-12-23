@@ -539,8 +539,11 @@ type chartFacts struct {
 	SchemaRunnerImage      string            `json:"schemaRunnerImage"`
 	SchemaRunnerPullPolicy string            `json:"schemaRunnerPullPolicy"`
 	Databases              []string          `json:"databases"`
-	PostgresPasswords      struct {
-		Items map[string]string `json:"items"`
+	// PostgresPasswords names the Secret with the password of each role that
+	// signs in with one, and maps its keys to the roles.
+	PostgresPasswords struct {
+		Secret string            `json:"secret"`
+		Items  map[string]string `json:"items"`
 	} `json:"postgresPasswords"`
 	Blob struct {
 		Endpoint  string            `json:"endpoint"`

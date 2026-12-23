@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,13 +59,13 @@ func slowRollouts(t *testing.T, seconds int) string {
 
 func rolloutCalls(t *testing.T, calls string) []string {
 	t.Helper()
-	var rollouts []string
-	for _, call := range loggedCalls(t, calls) {
-		if strings.Contains(call, "rollout status") {
-			rollouts = append(rollouts, call)
-		}
-	}
-	return rollouts
+	return callsWith(t, calls, "rollout status")
+}
+
+// callsWith returns the logged calls that contain text.
+func callsWith(t *testing.T, calls, text string) []string {
+	t.Helper()
+	return slices.DeleteFunc(loggedCalls(t, calls), func(call string) bool { return !strings.Contains(call, text) })
 }
 
 func TestResumeWorkloadsWaitsOnceForAllDeployments(t *testing.T) {
@@ -85,7 +86,7 @@ func TestASecondSignalStopsTheCleanup(t *testing.T) {
 	stderr := &lockedBuffer{}
 	k := testKube()
 	k.stderr = stderr
-	sig := catchSignals(t.Context(), stderr)
+	sig := catchSignals(t.Context(), stderr, operationUpgrade)
 	defer sig.stop()
 
 	signals <- os.Interrupt

@@ -481,6 +481,13 @@ type pod struct {
 	} `json:"status"`
 }
 
+// startedContainers reports a Pod that no init container holds back: each one
+// succeeded, or runs beside the other containers, or the Pod ended.
+func (p pod) startedContainers() bool {
+	return p.Status.Phase == "Succeeded" || p.Status.Phase == "Failed" ||
+		slices.ContainsFunc(p.Status.Conditions, func(c podCondition) bool { return c.Type == "Initialized" && c.Status == "True" })
+}
+
 // background reports a Pod of a Job that no workload waits for. The
 // workloads wait for the migrations.
 func (p pod) background() bool {
@@ -516,18 +523,45 @@ type containerStatus struct {
 		Running *struct {
 			StartedAt time.Time `json:"startedAt"`
 		} `json:"running"`
-		Terminated *struct {
-			ExitCode int    `json:"exitCode"`
-			Reason   string `json:"reason"`
-			Message  string `json:"message"`
-		} `json:"terminated"`
+		Terminated *endedRun `json:"terminated"`
 	} `json:"state"`
 	LastState struct {
-		Terminated *struct {
-			Reason     string    `json:"reason"`
-			FinishedAt time.Time `json:"finishedAt"`
-		} `json:"terminated"`
+		Terminated *endedRun `json:"terminated"`
 	} `json:"lastState"`
+}
+
+// endedRun is a run of a container that ended.
+type endedRun struct {
+	ExitCode   int       `json:"exitCode"`
+	Reason     string    `json:"reason"`
+	Message    string    `json:"message"`
+	FinishedAt time.Time `json:"finishedAt"`
+}
+
+// describe gives the exit code and the cause, without credentials: the
+// termination message, else the reason that Kubernetes gives.
+func (e endedRun) describe() string {
+	text := fmt.Sprintf("exit code %d", e.ExitCode)
+	cause := cmp.Or(lastError(string(redactBundleOutput([]byte(e.Message)))), e.Reason)
+	if cause != "" {
+		text += ": " + truncate(cell(cause), 240)
+	}
+	return text
+}
+
+// crashLoop reports a container in CrashLoopBackOff.
+func (c containerStatus) crashLoop() bool {
+	return c.State.Waiting != nil && c.State.Waiting.Reason == "CrashLoopBackOff"
+}
+
+// failure returns the last run of the container that ended when it failed, or
+// nil.
+func (c containerStatus) failure() *endedRun {
+	last := cmp.Or(c.State.Terminated, c.LastState.Terminated)
+	if last == nil || last.ExitCode == 0 {
+		return nil
+	}
+	return last
 }
 
 func releasePods(ctx context.Context, k *kube) (podList, error) {
@@ -537,24 +571,48 @@ func releasePods(ctx context.Context, k *kube) (podList, error) {
 }
 
 // crashLoopResult fails when a container of the release is in
-// CrashLoopBackOff.
+// CrashLoopBackOff, or when the last run of an init container failed and the Pod
+// waits for it.
 func crashLoopResult(pods podList) checkResult {
-	var looping, fixes []string
+	var failing, fixes []string
 	status := statusWarn
+	add := func(p pod, container containerStatus, detail string) {
+		if !p.background() {
+			status = statusFail
+		}
+		previous := "--previous "
+		if container.State.Terminated != nil {
+			previous = ""
+		}
+		failing = append(failing, detail)
+		fixes = append(fixes, fmt.Sprintf("nullify selfhosted logs %s -- %s-c %s",
+			cmp.Or(p.Metadata.Labels["app.kubernetes.io/component"], p.Metadata.Name), previous, container.Name))
+	}
 	for _, p := range pods.Items {
-		for _, container := range append(append([]containerStatus{}, p.Status.InitContainerStatuses...), p.Status.ContainerStatuses...) {
-			if container.State.Waiting != nil && container.State.Waiting.Reason == "CrashLoopBackOff" {
-				if !p.background() {
-					status = statusFail
-				}
-				looping = append(looping, p.Metadata.Name+"/"+container.Name)
-				fixes = append(fixes, fmt.Sprintf("nullify selfhosted logs %s -- --previous -c %s",
-					cmp.Or(p.Metadata.Labels["app.kubernetes.io/component"], p.Metadata.Name), container.Name))
+		for _, container := range p.Status.InitContainerStatuses {
+			last := container.failure()
+			if !container.crashLoop() && (last == nil || p.startedContainers()) {
+				continue
+			}
+
+			detail := p.Metadata.Name + " init container " + container.Name + " failed"
+			if container.crashLoop() {
+				detail = p.Metadata.Name + " init container " + container.Name + " in CrashLoopBackOff"
+			}
+			if last != nil {
+				detail += " (" + last.describe() + ")"
+			}
+			add(p, container, detail)
+		}
+		for _, container := range p.Status.ContainerStatuses {
+			if container.crashLoop() {
+				add(p, container, p.Metadata.Name+"/"+container.Name+" in CrashLoopBackOff")
 			}
 		}
 	}
-	if len(looping) > 0 {
-		return checkResult{check: "crash loops", status: status, detail: strings.Join(looping, ", ") + " in CrashLoopBackOff",
+
+	if len(failing) > 0 {
+		return checkResult{check: "crash loops", status: status, detail: strings.Join(failing, ", "),
 			fix: strings.Join(slices.Compact(fixes), "; ") + " shows the last crash"}
 	}
 	return checkResult{check: "crash loops", status: statusPass, detail: "no container in CrashLoopBackOff"}
@@ -577,6 +635,7 @@ func checkToolboxHealth(ctx context.Context, k *kube, values *chartValues, r *re
 	for _, result := range databaseResults(preflightResults(out, err)) {
 		r.add(result)
 	}
+	checkRoleSignIns(ctx, k, box, values, r)
 	checkAlerts(ctx, box, values, r)
 
 	if values.AI.Enabled {

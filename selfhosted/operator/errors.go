@@ -204,5 +204,11 @@ var ErrSignInExpired = errors.New("the sign-in to the cluster expired or is refu
 // ends.
 var ErrMaintenanceKept = errors.New("the release keeps the maintenance lock")
 
+// lockKept makes an error an ErrMaintenanceKept without a change of its text,
+// which says already that the lock stays.
+type lockKept struct{ error }
+
+func (e lockKept) Unwrap() []error { return []error{e.error, ErrMaintenanceKept} }
+
 // ErrUnknownCommand is returned for a subcommand that does not exist.
 var ErrUnknownCommand = errors.New("unknown command")

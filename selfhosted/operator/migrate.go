@@ -302,8 +302,10 @@ func migrateApply(ctx context.Context, k *kube, o releaseOptions, out io.Writer)
 }
 
 // printHookLogs prints the last logs of the preflight and the migration Jobs
-// of the release, for an install or upgrade whose hook failed.
+// of the release, for an install or upgrade whose hook failed. It does not wait
+// for a cluster that cannot be reached.
 func printHookLogs(ctx context.Context, k *kube) {
+	ctx = context.WithValue(ctx, reconnectKey{}, nil)
 	printJobLogs(ctx, k, "preflight", "preflight Job logs")
 	printJobLogs(ctx, k, "migrate", "migration Job logs")
 }

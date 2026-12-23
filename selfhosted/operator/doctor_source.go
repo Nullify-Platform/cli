@@ -297,8 +297,8 @@ func checkLicense(ctx context.Context, k *kube, values *chartValues, r *report) 
 // this install accepts now: signed by a trusted key, naming the install id of
 // the release, not past its grace period, and not refused by the licence state
 // that the install stored, for example after Nullify revoked it. The Secret
-// itself is checked as a reference. ok is true when the licence was read and
-// accepted.
+// itself is checked as a reference. ok is true when the check ran and accepted
+// the licence: only then does the summary say what the licence allows.
 func checkInstalledLicense(ctx context.Context, k *kube, values *chartValues, r *report) (summary LicenseSummary, ok bool) {
 	if values.Advanced.Install.TestInstall {
 		return LicenseSummary{}, false
@@ -371,7 +371,7 @@ func checkInstalledLicense(ctx context.Context, k *kube, values *chartValues, r 
 	}
 	result := licenseResultFor(summary, err, installID, time.Now(), profile)
 	r.add(result)
-	return summary, result.status != statusFail
+	return summary, err == nil && result.status != statusFail
 }
 
 // licenceCheckAccess is the access in the release namespace that the licence

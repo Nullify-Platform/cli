@@ -9,6 +9,7 @@ import (
 	"io"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -141,7 +142,54 @@ func (k *kube) kubectl(ctx context.Context, args ...string) ([]byte, error) {
 
 // kubectlIn runs kubectl in the release namespace and returns its stdout.
 func (k *kube) kubectlIn(ctx context.Context, args ...string) ([]byte, error) {
-	return capture(ctx, nil, label("kubectl", args), "kubectl", k.kubectlArgs(append([]string{"--namespace", k.namespace}, args...))...)
+	run := func(ctx context.Context) ([]byte, error) {
+		return capture(ctx, nil, label("kubectl", args), "kubectl", k.kubectlArgs(append([]string{"--namespace", k.namespace}, args...))...)
+	}
+	if !slices.Contains(repeatableCalls, args[0]) {
+		return run(ctx)
+	}
+	return reconnect(ctx, run)
+}
+
+// repeatableCalls are the kubectl calls of kubectlIn that have the same result
+// when they run twice: reads, waits and merge patches.
+var repeatableCalls = []string{"get", "rollout", "patch"}
+
+// reconnectLimit is how long an operation that holds the maintenance lock
+// tries again when it cannot reach the cluster, and reconnectDelay the time
+// between two tries. Tests replace them.
+var (
+	reconnectLimit = 3 * time.Minute
+	reconnectDelay = 5 * time.Second
+)
+
+// reconnectKey marks the context of an operation that holds the maintenance
+// lock.
+type reconnectKey struct{}
+
+// reconnect runs a repeatable call. In an operation that holds the maintenance
+// lock, it runs the call again while the cluster cannot be reached, so a short
+// loss of the connection does not end the operation. The calls that call makes
+// with its context are not tried again on their own.
+func reconnect(ctx context.Context, call func(context.Context) ([]byte, error)) ([]byte, error) {
+	once := context.WithValue(ctx, reconnectKey{}, nil)
+	out, err := call(once)
+	for deadline := time.Now().Add(reconnectLimit); err != nil && ctx.Value(reconnectKey{}) != nil && connectionLost(err) && time.Now().Before(deadline); {
+		if sleep(ctx, reconnectDelay) != nil {
+			break
+		}
+		out, err = call(once)
+	}
+	return out, err
+}
+
+// lostConnections are the texts of kubectl and helm for a cluster that did not
+// answer at all.
+var lostConnections = []string{"cluster unreachable", "failed to download openapi", "Unable to connect to the server", "The connection to the server", "no such host", "i/o timeout"}
+
+// connectionLost reports the error of a call that did not reach the cluster.
+func connectionLost(err error) bool {
+	return slices.ContainsFunc(lostConnections, func(sign string) bool { return strings.Contains(err.Error(), sign) })
 }
 
 // kubectlStream runs kubectl in the release namespace with the given streams.
@@ -292,10 +340,8 @@ func unreachable(err error) error {
 	if strings.Contains(text, "context was not found") || missingContext.MatchString(text) {
 		return fmt.Errorf("%w (%w)", err, ErrContextNotFound)
 	}
-	for _, sign := range []string{"cluster unreachable", "Unable to connect to the server", "no such host", "i/o timeout", "context deadline exceeded", "Client.Timeout"} {
-		if strings.Contains(text, sign) {
-			return fmt.Errorf("%w (%w)", err, ErrClusterUnreachable)
-		}
+	if connectionLost(err) || strings.Contains(text, "context deadline exceeded") || strings.Contains(text, "Client.Timeout") {
+		return fmt.Errorf("%w (%w)", err, ErrClusterUnreachable)
 	}
 	return err
 }
