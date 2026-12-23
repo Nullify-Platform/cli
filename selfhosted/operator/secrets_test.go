@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -476,6 +478,60 @@ func TestDoctorFixesOfAnInstallKeysSecret(t *testing.T) {
 				got = append(got, fix.Name)
 			}
 			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// TestDexPasswordIsOptionalInASecretOfTheOperator checks a Secret that has no
+// password of Dex. The chart then starts Dex with sessions in memory.
+func TestDexPasswordIsOptionalInASecretOfTheOperator(t *testing.T) {
+	const roles = `"identity":{"mode":"dex"},"advanced":{"postgresql":{"roles":{"dex":"nullify_dex"}}}`
+	complete := map[string][]byte{}
+	for _, key := range append(slices.Clone(postgresRoleKeys), "nullify_dex-password") {
+		complete[key] = []byte("value")
+	}
+	withoutDex := maps.Clone(complete)
+	delete(withoutDex, "nullify_dex-password")
+	withoutOwner := maps.Clone(complete)
+	delete(withoutOwner, "owner-password")
+	external := `{"postgresql":{"mode":"external","external":{"existingSecret":"corp-pg","provision":true}},` + roles + `}`
+	unprovisioned := `{"postgresql":{"mode":"external","external":{"existingSecret":"corp-pg"}},` + roles + `}`
+	internal := `{"postgresql":{"mode":"internal","internal":{"existingSecret":"corp-pg"}},` + roles + `}`
+	for _, tt := range []struct {
+		name, values, status string
+		data                 map[string][]byte
+		incomplete           int
+		warned               bool
+		fix                  string
+	}{
+		{name: "external PostgreSQL", values: external, data: withoutDex, status: statusWarn, warned: true, fix: "migrate up --apply"},
+		{name: "external PostgreSQL that the operator provisions", values: unprovisioned, data: withoutDex, status: statusWarn, warned: true, fix: "create the role nullify_dex and its database first"},
+		{name: "external PostgreSQL with the key", values: external, data: complete, status: statusPass},
+		{name: "bundled PostgreSQL", values: internal, data: withoutDex, status: statusWarn, warned: true, fix: "migrate up --apply"},
+		{name: "a key that the release needs", values: internal, data: withoutOwner, status: statusFail, incomplete: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			secret, err := json.Marshal(map[string]any{"metadata": map[string]any{"name": "corp-pg"}, "data": tt.data})
+			require.NoError(t, err)
+			fakeTools(t, []response{{match: "kubectl*get secret corp-pg*", out: string(secret)}})
+			values, err := decodeValues(mustMap(t, tt.values))
+			require.NoError(t, err)
+			k := testKube()
+			var stderr strings.Builder
+			k.stderr = &stderr
+			r := &report{table: true}
+
+			_, incomplete, err := planSecretsInit(t.Context(), k, values, nil)
+			checkSecretPlans(t.Context(), k, values, r)
+
+			require.NoError(t, err)
+			require.Len(t, incomplete, tt.incomplete)
+			i := slices.IndexFunc(r.results, func(result checkResult) bool { return strings.HasSuffix(result.check, ".existingSecret") })
+			require.GreaterOrEqual(t, i, 0)
+			require.Equal(t, tt.status, r.results[i].status)
+			require.Equal(t, tt.warned, strings.Contains(stderr.String(), "Dex keeps its sessions in memory"))
+			require.Equal(t, tt.warned, strings.Contains(r.results[i].fix, `patch secret corp-pg --type merge --patch-file <(printf '{"data":{"nullify_dex-password":"%s"}}'`))
+			require.Contains(t, r.results[i].fix, tt.fix)
 		})
 	}
 }
