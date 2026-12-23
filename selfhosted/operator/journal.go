@@ -299,12 +299,17 @@ func (j *journal) halfRestoredNote() string {
 }
 
 // halfMigratedNote warns about the start of the workloads after an upgrade
-// whose migrations or helm upgrade started and did not finish, or returns "".
+// whose last run of the migrations or of helm upgrade did not finish, or
+// returns "".
 func (j *journal) halfMigratedNote() string {
-	for _, name := range []string{stepMigrate, stepUpgrade} {
-		if state := j.step(name).State; state != "" && state != stepDone {
+	for _, step := range slices.Backward(j.Steps) {
+		if step.Name != stepMigrate && step.Name != stepUpgrade {
+			continue
+		}
+		if step.State != stepDone {
 			return ". That is not safe here: it starts the workloads, and the databases can be half migrated"
 		}
+		return ""
 	}
 	return ""
 }

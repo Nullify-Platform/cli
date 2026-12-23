@@ -95,6 +95,9 @@ func resetRuntimeAfterProviderRestore(ctx context.Context, k *kube, o releaseOpt
 		if err := quiesce(ctx, k, values, cleanupRolloutLimit.String()); err != nil {
 			return "", fmt.Errorf("stop the workloads of the failed upgrade: %w", err)
 		}
+		if err := deleteMigrations(ctx, k, cleanupRolloutLimit.String()); err != nil {
+			return "", err
+		}
 	}
 	if err := runMigrationJob(ctx, k, job, k.stdout); err != nil {
 		return job.name, err

@@ -1168,9 +1168,9 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 // the release runs: helm deletes the hook Job of an earlier run before it
 // makes the new one, and that stops a migration that is not complete. Then it starts the Deployments that the
 // maintenance stop left at zero replicas and helm did not start, such as an
-// autoscaled API, so the checks test the release that serves. After an earlier
-// run that started helm upgrade, the migrations run again: somebody can have
-// restored the databases since then.
+// autoscaled API, so the checks test the release that serves. In a resume,
+// the migrations run again: somebody can have restored the databases since the
+// earlier run.
 func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 	k, o := u.k, u.o.release
 	if err := checkHelmNotPending(ctx, k); err != nil {
@@ -1183,7 +1183,7 @@ func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 	if err := u.record(stepUpgrade, stepStarted, ""); err != nil {
 		return fmt.Errorf("record the start of helm upgrade, which did not run: %w", err)
 	}
-	if u.servedBefore {
+	if u.o.resume {
 		if err := deleteMigrations(ctx, k, o.timeout); err != nil {
 			return err
 		}

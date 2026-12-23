@@ -32,6 +32,27 @@ func TestRevertHint(t *testing.T) {
 	}
 }
 
+// TestHalfMigratedNote warns only when the last change of the databases did not
+// finish.
+func TestHalfMigratedNote(t *testing.T) {
+	const note = ". That is not safe here: it starts the workloads, and the databases can be half migrated"
+	for _, tt := range []struct {
+		name  string
+		steps []journalStep
+		want  string
+	}{
+		{name: "no change"},
+		{name: "migrate up failed", steps: []journalStep{{Name: stepMigrate, State: stepFailed}}, want: note},
+		{name: "helm upgrade failed after migrate up", steps: []journalStep{{Name: stepMigrate, State: stepDone}, {Name: stepUpgrade, State: stepFailed}}, want: note},
+		{name: "helm upgrade finished after migrate up failed", steps: []journalStep{{Name: stepMigrate, State: stepFailed}, {Name: stepUpgrade, State: stepDone}, {Name: stepCheck, State: stepFailed}}},
+		{name: "migrate up finished after helm upgrade failed", steps: []journalStep{{Name: stepUpgrade, State: stepFailed}, {Name: stepMigrate, State: stepDone}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, (&journal{Steps: tt.steps}).halfMigratedNote())
+		})
+	}
+}
+
 // TestHintsNameTheCluster checks that a printed command cannot act on the
 // current context of the operator, and that it can be pasted in a shell.
 func TestHintsNameTheCluster(t *testing.T) {
