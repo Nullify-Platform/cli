@@ -157,7 +157,9 @@ type chartValues struct {
 				Temporal     string `json:"temporal"`
 				Runtime      string `json:"runtime"`
 			} `json:"hosts"`
+			Provider         string `json:"provider"`
 			Auth             string `json:"auth"`
+			SSLMode          string `json:"sslMode"`
 			CAConfigMap      string `json:"caConfigMap"`
 			ClientCertSecret string `json:"clientCertSecret"`
 			ExistingSecret   string `json:"existingSecret"`

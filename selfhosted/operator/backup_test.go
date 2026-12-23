@@ -71,6 +71,30 @@ func TestBackupNamesTheRuntimeServerThatItLeavesOut(t *testing.T) {
 	}
 }
 
+func TestRuntimeCopyAdviceGivesTheWholeCommand(t *testing.T) {
+	tests := []struct {
+		name   string
+		values string
+		dir    string
+		want   string
+	}{
+		{name: "the defaults of the chart", values: `{"postgresql":{"external":{"hosts":{"runtime":"runtime.test"}}}}`, dir: "/b/one/",
+			want: "pg_dump --format=custom --file=/b/one-runtime.dump --dbname='host=runtime.test port=5432 user=postgres dbname=nullify sslmode=verify-full sslrootcert=system'"},
+		{name: "a provider with its own CA", values: `{"postgresql":{"external":{"provider":"aurora","port":6432,"ownerUser":"owner","hosts":{"runtime":"runtime.test"}}},"advanced":{"postgresql":{"databases":{"app":"appdb"}}}}`, dir: "my backup",
+			want: "(server-ca.pem is the CA certificate of the server). pg_dump asks for the password: pg_dump --format=custom --file='my backup-runtime.dump' --dbname='host=runtime.test port=6432 user=owner dbname=appdb sslmode=verify-full sslrootcert=server-ca.pem'"},
+		{name: "a server without a certificate that names its host, in a cluster backup", values: `{"postgresql":{"external":{"sslMode":"require","hosts":{"runtime":"runtime.test"}}}}`,
+			want: "--file=nullify-runtime.dump --dbname='host=runtime.test port=5432 user=postgres dbname=nullify sslmode=require'"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			values := &chartValues{}
+			require.NoError(t, json.Unmarshal([]byte(tt.values), values))
+
+			require.Contains(t, runtimeCopyAdvice(values, tt.dir), tt.want)
+		})
+	}
+}
+
 func TestBackupVerifyNamesTheRuntimeServerThatTheBackupLeavesOut(t *testing.T) {
 	const left = "WARN  runtime database: the backup does not hold the runtime database on runtime.test (postgresql.external.hosts.runtime)"
 	tests := []struct {
@@ -81,7 +105,7 @@ func TestBackupVerifyNamesTheRuntimeServerThatTheBackupLeavesOut(t *testing.T) {
 		notWant string
 	}{
 		{name: "a separate runtime server", values: "postgresql: {mode: external, external: {host: app.test, hosts: {runtime: runtime.test}}}\n",
-			want: []string{left, "key rings of a key rotation", "provider snapshot or a pg_dump"}, notWant: "FAIL"},
+			want: []string{left, "key rings of a key rotation", "only when that server is lost, never in a normal rollback"}, notWant: "FAIL"},
 		{name: "the runtime tables on the app server", values: "postgresql: {mode: external, external: {host: app.test, hosts: {runtime: app.test}}}\n", notWant: "runtime database"},
 		{name: "a PostgreSQL in the cluster", values: "{}\n", notWant: "runtime database"},
 		{name: "values that are not YAML", values: "postgresql: {\n", wantErr: ErrChecksFailed, want: []string{"FAIL  runtime database: decode the values of the backup"}, notWant: "PASS  runtime database"},

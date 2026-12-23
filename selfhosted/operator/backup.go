@@ -88,7 +88,7 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 	}
 	leftOut := ""
 	if server := values.runtimeServer(); server != "" && !o.skipDatabases {
-		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s. %s\n", runtimeServerNote(server), runtimeCopyAdvice)
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s. %s\n", runtimeServerNote(server), runtimeCopyAdvice(values, o.output))
 		leftOut = ", without the runtime database on " + server
 	}
 	if o.inCluster {
@@ -325,35 +325,45 @@ func checkDatabaseLayout(values *chartValues) error {
 
 // runtimeServerNote tells what a backup, restore or rollback does not do for
 // the database of the runtime tables on server. The dumps leave it out, so a
-// restore does not replay its queues, locks and sessions, and a rollback keeps
-// the newest key rings.
+// restore does not replay its queues, locks and sessions, and never puts older
+// key rings over the live ones.
 func runtimeServerNote(server string) string {
 	return fmt.Sprintf("the backup does not hold the runtime database on %s (postgresql.external.hosts.runtime). "+
 		"That database has the key rings of a key rotation (advanced.keys.rings): without them, nobody can read the credentials that they encrypt. "+
 		"A restore or rollback keeps its key rings, queues, locks and sessions and the schema of the newest migrations, which the earlier release must read. "+
-		"If that server is lost, or to take it back too, restore a provider snapshot or a dump of it", server)
+		"Load a copy of that database only when that server is lost, never in a normal rollback: older key rings cannot read newer credentials", server)
 }
 
-// runtimeCopyAdvice tells how to save what runtimeServerNote names.
-const runtimeCopyAdvice = "Directly after each backup, take a provider snapshot or a pg_dump of that database, and keep it together with the backup"
+// runtimeCopyAdvice gives the command that saves what runtimeServerNote names,
+// next to the backup in dir.
+func runtimeCopyAdvice(values *chartValues, dir string) string {
+	advice := "Directly after each backup, dump that database on a machine that reaches the server, and keep the dump together with this backup"
+	external := values.PostgreSQL.External
+	mode := firstNonEmpty(external.SSLMode, "verify-full")
+	connection := fmt.Sprintf("host=%s port=%s user=%s dbname=%s sslmode=%s", external.Hosts.Runtime, firstNonEmpty(string(external.Port), "5432"),
+		firstNonEmpty(external.OwnerUser, "postgres"), firstNonEmpty(values.Advanced.PostgreSQL.Databases.App, "nullify"), mode)
+	switch {
+	case mode == "verify-full" && external.CAConfigMap == "" && firstNonEmpty(external.Provider, "generic") == "generic":
+		connection += " sslrootcert=system"
+	case mode == "verify-full" || mode == "verify-ca":
+		connection += " sslrootcert=server-ca.pem"
+		advice += " (server-ca.pem is the CA certificate of the server)"
+	}
+	return fmt.Sprintf("%s. pg_dump asks for the password: pg_dump --format=custom --file=%s --dbname=%s", advice,
+		shellWord(filepath.Clean(firstNonEmpty(dir, "nullify"))+"-runtime.dump"), shellWord(connection))
+}
 
-// savedRuntimeServer returns the separate server of the runtime tables that
-// the saved values of the backup in dir name, or "".
-func savedRuntimeServer(dir string) (string, error) {
+// savedValues returns the values that the backup in dir holds.
+func savedValues(dir string) (*chartValues, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "values.yaml"))
 	if err != nil {
-		return "", fmt.Errorf("read the values of the backup: %w", err)
+		return nil, fmt.Errorf("read the values of the backup: %w", err)
 	}
 	var raw map[string]any
 	if err := yaml.Unmarshal(data, &raw); err != nil {
-		return "", fmt.Errorf("decode the values of the backup: %w", err)
+		return nil, fmt.Errorf("decode the values of the backup: %w", err)
 	}
-
-	values, err := decodeValues(raw)
-	if err != nil {
-		return "", err
-	}
-	return values.runtimeServer(), nil
+	return decodeValues(raw)
 }
 
 func databaseArgs(values *chartValues, database string) []string {
@@ -809,11 +819,11 @@ func verifyBackupReport(ctx context.Context, k *kube, dir, secretsKey string, ou
 	default:
 		r.pass("checksums", "every file matches "+checksumsFile)
 	}
-	switch server, err := savedRuntimeServer(dir); {
+	switch saved, err := savedValues(dir); {
 	case err != nil:
 		r.fail("runtime database", err.Error())
-	case server != "":
-		r.warn("runtime database", runtimeServerNote(server)+". "+runtimeCopyAdvice)
+	case saved.runtimeServer() != "":
+		r.warn("runtime database", runtimeServerNote(saved.runtimeServer())+". "+runtimeCopyAdvice(saved, dir))
 	}
 	switch secrets, key, err := openSecrets(ctx, dir, secretsKey); {
 	case errors.Is(err, errNoSavedKey):
