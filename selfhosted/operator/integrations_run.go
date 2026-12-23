@@ -165,6 +165,9 @@ func runIntegrations(cmd *cobra.Command, s *settings, run *integrationRun, items
 	if registers && p == nil && !s.g.yes {
 		return fmt.Errorf("%w: without a terminal, give --yes with --apply. Nothing changed, and the command registered nothing at a vendor", ErrNotConfirmed)
 	}
+	if err := refuseLostKeys(ctx, k, e.values); err != nil {
+		return err
+	}
 
 	checks, err := applyIntegrations(ctx, cmd, s, run, k, e, p, route, items)
 	result := run.result(cmd, items, checks)
@@ -366,6 +369,10 @@ func (item *integrationItem) prepare(ctx context.Context, k *kube, e integration
 // so that a sign-in provider does not take the answers of another one.
 const integrationKey = "integration"
 
+// unusedKeyPrefix starts the name of the key that holds the unused keys of an
+// integration.
+const unusedKeyPrefix = "next-"
+
 // rotatedKey marks the unused keys that a run with --rotate made, and
 // replacedKey those whose earlier secret the vendor refuses.
 const (
@@ -383,7 +390,7 @@ type storedKeys struct {
 // run got for the integration until the release uses it. The keys of one app
 // stay together there, and the keys that the release uses do not change
 // before the upgrade.
-func (spec integrationSpec) unusedKey() string { return "next-" + spec.name }
+func (spec integrationSpec) unusedKey() string { return unusedKeyPrefix + spec.name }
 
 // unusedKeys returns the keys that an earlier run left for the release, else
 // the keys that the release uses. A run without --rotate does not take a

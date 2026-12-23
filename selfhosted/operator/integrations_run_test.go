@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
 
@@ -244,16 +246,23 @@ func healthyRelease(t *testing.T, values string) []response {
 	}
 }
 
+// lostKeysRelease answers for a release whose Pods use an encryption key that
+// its Secret lost.
+var lostKeysRelease = []response{
+	{match: "kubectl*get secret nullify-generated*", out: `{"metadata":{"name":"nullify-generated"},"data":{"install-id":"YQ=="}}`},
+	{match: "helm*get manifest*", out: "key: integrations-encryption-key\n"},
+}
+
 // fakeIntegrationRelease fakes a release with values, whose upgrade gives it
-// the values after, and its Secrets. It returns the folder of the Secrets and
+// the values after, and its Secrets. The answers of first win. It returns the folder of the Secrets and
 // the log of the calls.
-func fakeIntegrationRelease(t *testing.T, values, after string, stored map[string]string, upgradeExit int) (string, string) {
+func fakeIntegrationRelease(t *testing.T, values, after string, stored map[string]string, upgradeExit int, first ...response) (string, string) {
 	t.Helper()
 	stateDir := t.TempDir()
 	seedStoredSecret(t, stateDir, "nullify-slack", stored)
 	seedStoredSecret(t, stateDir, "nullify-linear", map[string]string{"client-id": "lin-1", "client-secret": "linear-secret", "webhook-signing-secret": "linear-signing"})
 	t.Setenv("SECRETS_KUBECTL", filepath.Join(filepath.Dir(fakeToolsStatefulSecrets(t, stateDir)), "kubectl"))
-	calls := fakeTools(t, append(healthyRelease(t, values), response{match: "helm*upgrade nullify*--timeout*", exit: upgradeExit}))
+	calls := fakeTools(t, append(slices.Concat(first, healthyRelease(t, values)), response{match: "helm*upgrade nullify*--timeout*", exit: upgradeExit}))
 	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(calls), "after.json"), []byte(after), 0o600))
 	addFakeTool(t, calls, "helm", strings.Replace(fakeTool, "i=0\n", `[[ "$call" == *" upgrade "*" --timeout "* ]] && cp "$FAKE_DIR/after.json" "$FAKE_DIR/out.1"`+"\ni=0\n", 1))
 	addFakeTool(t, calls, "kubectl", secretsKubectl+fakeTool)
@@ -281,6 +290,7 @@ func TestSetUpIntegrations(t *testing.T) {
 		stored       map[string]string
 		upgradeExit  int
 		dropExit     string
+		cluster      []response
 		after        string
 		wantPlans    int
 		wantUpgrades int
@@ -319,13 +329,14 @@ func TestSetUpIntegrations(t *testing.T) {
 			stored: map[string]string{"integration": "slack", "app-id": "A1", "client-id": "1.2", "client-secret": "made-secret", "signing-secret": "made-signing"},
 			after:  before + `,"integrations":{` + slack + `}}}`, wantUpgrades: 1, wantVendor: vendorCalls[1:4],
 			wantSlack: map[string]string{"integration": "slack", "app-id": "A1", "client-id": "1.2", "client-secret": "made-secret", "signing-secret": "made-signing"}},
+		{name: "a release that lost its encryption keys registers nothing", args: append(append([]string{"--apply"}, slackArgs...), "--yes"), cluster: lostKeysRelease, wantSlack: map[string]string{}, wantErr: ErrKeysLost},
 		{name: "no name and no terminal", wantSlack: map[string]string{}, wantErr: ErrInvalidOption},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			testHome(t)
 			t.Setenv("FAKE_DROP_EXIT", tt.dropExit)
-			stateDir, calls := fakeIntegrationRelease(t, before+"}}", tt.after, tt.stored, tt.upgradeExit)
+			stateDir, calls := fakeIntegrationRelease(t, before+"}}", tt.after, tt.stored, tt.upgradeExit, tt.cluster...)
 			fake := &fakeVendor{answers: map[string][]vendorAnswer{
 				vendorCalls[0]: answer(`{"ok":true,"app_id":"A1","credentials":{"client_id":"1.2","client_secret":"made-secret","signing_secret":"made-signing"}}`),
 				vendorCalls[1]: answer(`{"ok":true}`),
@@ -429,6 +440,36 @@ func TestResultOfARun(t *testing.T) {
 			(&integrationRun{prefixed: true}).result(cmd, tt.items, tt.checks).print(out, tt.failed)
 
 			require.Equal(t, tt.wantText, out.String())
+		})
+	}
+}
+
+func TestGivenFlags(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{name: "names, switches and a reference to a secret", args: []string{"--apply", "--kube-context", "prod", "--slack-config-token", "env:TOKEN"},
+			want: []string{"--apply", "--kube-context=prod", "--slack-config-token=env:TOKEN"}},
+		{name: "a flag that the next command leaves out", args: []string{"--apply", "--rotate"}, want: []string{"--apply"}},
+		{name: "the API token of every command", args: []string{"--nullify-token", "example-password"}, want: []string{"--nullify-token='<value>'"}},
+		{name: "a chart address with a login and a signature", args: []string{"--chart", "https://user:example-password@charts.example.com/nullify.tgz?sig=example-password"},
+			want: []string{"--chart=https://charts.example.com/nullify.tgz"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root, cmd := &cobra.Command{Use: "nullify"}, &cobra.Command{Use: "setup"}
+			root.AddCommand(cmd)
+			for _, name := range []string{"kube-context", "chart", "nullify-token"} {
+				root.PersistentFlags().String(name, "", "")
+			}
+			cmd.Flags().Bool("apply", false, "")
+			cmd.Flags().Bool("rotate", false, "")
+			cmd.Flags().String("slack-config-token", "", "")
+			require.NoError(t, cmd.ParseFlags(tt.args))
+
+			require.Equal(t, tt.want, givenFlags(cmd, map[string]bool{"rotate": true}))
 		})
 	}
 }

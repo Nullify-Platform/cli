@@ -106,6 +106,9 @@ func runGitHubRepair(ctx context.Context, cmd *cobra.Command, s *settings, apply
 
 	if apply && len(summary.Changes) > 0 {
 		if rotate {
+			if err := refuseLostKeys(ctx, k, e.values); err != nil {
+				return err
+			}
 			if webhookSecret, err = newWebhookSecret(); err != nil {
 				return err
 			}

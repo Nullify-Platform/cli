@@ -193,6 +193,7 @@ func TestGitHubRepair(t *testing.T) {
 		args       []string
 		url        string
 		refuse     bool
+		cluster    []response
 		wantWrites []string
 		wantURL    string
 		wantKept   bool
@@ -204,6 +205,7 @@ func TestGitHubRepair(t *testing.T) {
 		{name: "a right webhook stays", args: []string{"--apply"}, url: right, wantURL: right, wantKept: true, wantText: "The webhook is right"},
 		{name: "a new webhook secret", args: []string{"--apply", "--rotate-webhook-secret"}, url: right, wantWrites: patch, wantURL: right, wantText: "a new one (not shown)"},
 		{name: "a rotation that GitHub refuses keeps the earlier secret", args: []string{"--apply", "--rotate-webhook-secret"}, url: right, refuse: true, wantWrites: patch, wantURL: right, wantKept: true, wantErr: ErrCommand},
+		{name: "a release that lost its encryption keys keeps its Pods and the secret", args: []string{"--apply", "--rotate-webhook-secret"}, url: right, cluster: lostKeysRelease, wantURL: right, wantKept: true, wantErr: ErrKeysLost},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -214,12 +216,12 @@ func TestGitHubRepair(t *testing.T) {
 			stateDir := t.TempDir()
 			seedStoredSecret(t, stateDir, githubAppSecret, map[string]string{"private-key": encodeRSAKeyPEM(t, key), "webhook-secret": "earlier-secret", "app-id": "999"})
 			t.Setenv("SECRETS_KUBECTL", filepath.Join(filepath.Dir(fakeToolsStatefulSecrets(t, stateDir)), "kubectl"))
-			calls := fakeTools(t, []response{
+			calls := fakeTools(t, append(slices.Clone(tt.cluster), []response{
 				{match: "helm*list*", out: installed},
 				{match: "helm*get values*", out: `{"domain":"nullify.acme.example","identity":{"mode":"oidc"},"exposure":{"webhooks":{"host":"hooks.acme.example"}},"github":{"enabled":true,"appId":"999","existingSecret":"nullify-github-app","baseURL":"` + server.URL + `"}}`},
 				{match: "helm*get metadata*", out: deployed},
 				{match: "kubectl*get deployment*", out: "deployment.apps/nullify-api"},
-			})
+			}...))
 			addFakeTool(t, calls, "kubectl", secretsKubectl+fakeTool)
 
 			stdout, stderr, err := runSelfhosted(t, Options{}, append([]string{"--kube-context", "prod", "github", "repair", "--scm-ca-file", caFile}, tt.args...)...)

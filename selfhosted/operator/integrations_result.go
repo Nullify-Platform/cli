@@ -132,7 +132,7 @@ func (run *integrationRun) result(cmd *cobra.Command, items []*integrationItem, 
 	case slices.ContainsFunc(checks, func(check checkResult) bool { return check.status == statusFail }):
 		leave := map[string]bool{"yes": true}
 		cmd.LocalFlags().VisitAll(func(f *pflag.Flag) { leave[f.Name] = true })
-		result.Next = strings.Join(append([]string{"nullify selfhosted integrations check"}, givenFlags(cmd.Flags(), leave)...), " ")
+		result.Next = strings.Join(append([]string{"nullify selfhosted integrations check"}, givenFlags(cmd, leave)...), " ")
 	}
 	return result
 }
@@ -168,7 +168,7 @@ func (run *integrationRun) nextCommand(cmd *cobra.Command, finished, unfinished 
 			added = append(added, item.person.flags)
 		}
 	}
-	words = append(words, givenFlags(cmd.Flags(), leave)...)
+	words = append(words, givenFlags(cmd, leave)...)
 	if run.webhookHost != "" && !cmd.Flags().Changed("webhook-host") {
 		words = append(words, "--webhook-host="+shellWord(run.webhookHost))
 	}
@@ -176,10 +176,12 @@ func (run *integrationRun) nextCommand(cmd *cobra.Command, finished, unfinished 
 }
 
 // givenFlags are the flags that this run has, without those of leave, as
-// words of a shell command.
-func givenFlags(flags *pflag.FlagSet, leave map[string]bool) []string {
+// words of a shell command. Like commandLine, it hides the value of a flag of
+// every command that is not one of printedFlags, and the credentials of a URL.
+func givenFlags(cmd *cobra.Command, leave map[string]bool) []string {
 	var words []string
-	flags.Visit(func(f *pflag.Flag) {
+	inherited := cmd.InheritedFlags()
+	cmd.Flags().Visit(func(f *pflag.Flag) {
 		values := []string{f.Value.String()}
 		if list, ok := f.Value.(pflag.SliceValue); ok {
 			values = list.GetSlice()
@@ -189,8 +191,10 @@ func givenFlags(flags *pflag.FlagSet, leave map[string]bool) []string {
 			case leave[f.Name]:
 			case value == "true" && f.Value.Type() == "bool":
 				words = append(words, "--"+f.Name)
+			case f.Value.Type() != "bool" && inherited.Lookup(f.Name) != nil && !slices.Contains(printedFlags, f.Name):
+				words = append(words, "--"+f.Name+"="+shellWord(hiddenValue))
 			default:
-				words = append(words, "--"+f.Name+"="+shellWord(value))
+				words = append(words, "--"+f.Name+"="+shellWord(withoutURLSecrets(value)))
 			}
 		}
 	})
