@@ -1233,7 +1233,7 @@ func TestRenderMigrationJobOfTheChart(t *testing.T) {
 func TestMigrateRefusesWhileAMigrationRuns(t *testing.T) {
 	calls := fakeToolsWithInput(t, []response{{match: "kubectl*get jobs*", out: `{"items":[{"metadata":{"name":"nullify-migrate"},"status":{"active":1}}]}`}})
 
-	err := runMigrationJob(t.Context(), testKube(), &migrationJob{name: "nullify-migrate-status-abc"}, new(bytes.Buffer))
+	err := runMigrationJob(t.Context(), testKube(), &chartJob{name: "nullify-migrate-status-abc"}, new(bytes.Buffer))
 
 	require.ErrorIs(t, err, ErrMigrationRunning)
 	require.Len(t, loggedCalls(t, calls), 1)

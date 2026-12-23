@@ -1209,13 +1209,14 @@ func checkMigrations(ctx context.Context, k *kube, key string, r *report) {
 		r.warn("migrations", "no migration Job of key "+key+" (advanced.migrations.enabled false, or the Job expired)")
 		return
 	}
-	for _, job := range jobs.Items {
-		if job.Status.Succeeded == 0 {
-			r.fail("migrations", fmt.Sprintf("Job %s has not completed (%d failed pods). Check its logs for %s", job.Metadata.Name, job.Status.Failed, recoveryTarget(k)))
-			return
-		}
-		r.pass("migrations", "Job "+job.Metadata.Name+" complete")
+	// The release has a Job of the key, and migrate up another one. One that
+	// completed is enough: all of them run the same migrations.
+	if i := slices.IndexFunc(jobs.Items, func(j job) bool { return j.Status.Succeeded > 0 }); i >= 0 {
+		r.pass("migrations", "Job "+jobs.Items[i].Metadata.Name+" complete")
+		return
 	}
+	first := jobs.Items[0]
+	r.fail("migrations", fmt.Sprintf("Job %s has not completed (%d failed pods). Check its logs for %s", first.Metadata.Name, first.Status.Failed, recoveryTarget(k)))
 }
 
 // probeDependencies checks from a toolbox Pod that the release reaches its

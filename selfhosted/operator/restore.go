@@ -600,11 +600,11 @@ func planRestore(ctx context.Context, k *kube, values *chartValues, o restoreOpt
 		return nil, nil, fmt.Errorf("%w: restoring database dumps requires PostgreSQL password authentication; use the provider's snapshot restore with cloud token authentication", ErrInvalidOption)
 	}
 	if o.stamp != "" {
-		job, manifest, err := planStamp(ctx, k, o)
+		job, err := planStamp(ctx, k, o)
 		if err != nil {
 			return nil, nil, err
 		}
-		return nil, func(ctx context.Context) error { return restoreStamp(ctx, k, job, manifest, o.timeout) }, nil
+		return nil, func(ctx context.Context) error { return restoreStamp(ctx, k, job, o.timeout) }, nil
 	}
 	if err := checkDatabaseLayout(values); err != nil {
 		return nil, nil, err
@@ -692,30 +692,26 @@ func restoreChart(ctx context.Context, k *kube, chart chartSource, backupVersion
 
 // planStamp renders the chart's restore Job for the in-cluster backup of one
 // CronJob run (a folder of <backup.bucket>/snapshots/).
-func planStamp(ctx context.Context, k *kube, o restoreOptions) (string, []byte, error) {
+func planStamp(ctx context.Context, k *kube, o restoreOptions) (*chartJob, error) {
 	args := append([]string{"upgrade", k.release, o.chart.ref}, o.chart.versionArgs()...)
 	plan, err := dryRun(ctx, k, append(args, "--reset-then-reuse-values", "--set", "advanced.backup.restore.stamp="+o.stamp)...)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	job := name(k.release, "restore-"+strings.ToLower(o.stamp))
-	document, err := plan.document("Job", job)
+	document, err := plan.document("Job", name(k.release, "restore-"+strings.ToLower(o.stamp)))
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 
 	var object map[string]any
 	if err := yaml.Unmarshal(document, &object); err != nil {
-		return "", nil, fmt.Errorf("decode restore Job %s: %w", job, err)
+		return nil, fmt.Errorf("decode the restore Job: %w", err)
 	}
-	if _, err := prepareBeforeHelm(plan, object); err != nil {
-		return "", nil, fmt.Errorf("prepare restore Job %s: %w", job, err)
-	}
-	manifest, err := json.Marshal(object)
+	job, err := newChartJob(ctx, k, plan, "", object)
 	if err != nil {
-		return "", nil, fmt.Errorf("encode restore Job %s: %w", job, err)
+		return nil, fmt.Errorf("prepare the restore Job: %w", err)
 	}
-	return job, manifest, nil
+	return job, nil
 }
 
 // restoreJobLimit is above the activeDeadlineSeconds of the restore Job
@@ -723,22 +719,19 @@ func planStamp(ctx context.Context, k *kube, o restoreOptions) (string, []byte, 
 const restoreJobLimit = 4*time.Hour + 15*time.Minute
 
 // restoreStamp runs the restore Job.
-func restoreStamp(ctx context.Context, k *kube, job string, manifest []byte, timeout string) error {
-	if _, err := k.kubectlIn(ctx, "delete", "job", job, "--ignore-not-found", "--cascade=foreground", "--timeout="+timeout); err != nil {
+func restoreStamp(ctx context.Context, k *kube, job *chartJob, timeout string) error {
+	if _, err := k.kubectlIn(ctx, "delete", "job", job.name, "--ignore-not-found", "--cascade=foreground", "--timeout="+timeout); err != nil {
 		return fmt.Errorf("delete the restore Job of an earlier run: %w", err)
 	}
-	if err := k.apply(ctx, manifest); err != nil {
-		return fmt.Errorf("start restore Job %s: %w", job, err)
-	}
-	err := waitJob(ctx, k, job, restoreJobLimit)
-	if errors.Is(err, ErrPodBlocked) {
-		return deleteBlockedJob(ctx, k, job, err)
-	}
-	logsErr := k.kubectlStream(ctx, nil, k.stdout, "logs", "job/"+job, "--all-containers", "--prefix", "--tail=100")
+	remove, err := job.createObjects(ctx, k)
+	defer remove()
 	if err != nil {
-		return errors.Join(err, logsErr)
+		return fmt.Errorf("start restore Job %s: %w", job.name, err)
 	}
-	return nil
+	if err := k.apply(ctx, job.manifest); err != nil {
+		return fmt.Errorf("start restore Job %s: %w", job.name, err)
+	}
+	return job.wait(ctx, k, k.stdout, restoreJobLimit)
 }
 
 func readBackup(dir string, secretsOnly bool) (backupManifest, error) {

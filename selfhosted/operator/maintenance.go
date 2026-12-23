@@ -306,10 +306,14 @@ func reportMaintenance(ctx context.Context, k *kube, r *report) maintenanceState
 
 // checkLastUpgrade is checkMaintenance, and it warns when the last upgrade
 // stopped before it changed the release. The release is healthy then, so no
-// other check tells why it still has the earlier version.
+// other check tells why it still has the earlier version. An interrupted
+// upgrade, or one that helm made since then, needs no warning.
 func checkLastUpgrade(ctx context.Context, k *kube, r *report) {
 	j := reportMaintenance(ctx, k, r).Journal
-	if j == nil || j.Operation != operationUpgrade || j.State != journalAborted || j.Error == "" {
+	if j == nil || j.Operation != operationUpgrade || j.State != journalAborted || j.Error == "" || strings.Contains(j.Error, ErrInterrupted.Error()) {
+		return
+	}
+	if revision, err := currentRevision(ctx, k); err == nil && j.FromRevision != 0 && revision != j.FromRevision {
 		return
 	}
 	target := firstNonEmpty(j.To, j.ChartVersion, "the new chart")

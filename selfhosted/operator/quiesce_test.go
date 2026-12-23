@@ -296,7 +296,7 @@ func TestJobBlocks(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, []response{{match: "kubectl * get pods *", out: tt.pods}, {match: "kubectl * get events *", out: tt.events}})
 
-			got := blockText(jobBlocks(t.Context(), testKube(), "migrate"))
+			got := blockText(jobBlocks(t.Context(), testKube(), "migrate", "uid-1"))
 
 			require.Truef(t, strings.HasPrefix(got, tt.want) && (got == "") == (tt.want == ""), "got %q", got)
 		})
