@@ -29,7 +29,7 @@ func status(ctx context.Context, k *kube) error {
 	}
 	if state, err := readMaintenanceState(ctx, k); err != nil {
 		r.fail(maintenanceCheck, err.Error())
-	} else if result := state.result(k); result.status != statusPass {
+	} else if result := state.judge(ctx, k); result.status != statusPass {
 		r.add(result)
 	}
 	warnBackfill(ctx, k, r)

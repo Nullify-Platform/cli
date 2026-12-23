@@ -261,8 +261,42 @@ frees the lock. When the CLI cannot write the journal, it leaves the workloads
 stopped and prints the command that starts them. This cleanup prints each Deployment that it waits for, and
 waits at most 10 minutes (or `--timeout`, when it is shorter) for all of them
 together. A second Ctrl-C stops the cleanup at once: the release can then be
-partly stopped and keep the lock, and `maintenance status`, then
-`maintenance off --apply --force`, end it.
+partly stopped and keep the lock, and `maintenance status` prints the command
+that ends it. A terminal or a connection that closes (SIGHUP) counts as a signal. It never
+counts as the second one, and the cleanup goes on when the reader of its output, such as `tee`, is gone.
+
+`backup --quiesce` holds the lock from the stop to the start of the workloads.
+A failure or a signal starts them again and frees the lock. When they do not
+start, the error prints `maintenance off --apply --force`.
+
+A run that was killed, or whose machine is gone, cannot clean up: its lock
+stays for up to 2 hours, and the workloads can be stopped. `maintenance status`,
+`status`, `health`, `doctor` and each command that the lock refuses then name the
+operation, the last renewal of the lock and one command. Run it only when that
+run no longer runs:
+
+| Killed operation | Command | Result |
+|---|---|---|
+| `backup --quiesce`, `maintenance on` | `maintenance off --apply --force` | Starts the workloads and frees the lock. These operations change no data. |
+| `restore`, `rollback` | `maintenance unlock --force` | Its preview prints how to confirm it. It frees the lock and prints the next command, which is the same `restore` or `rollback` again. The workloads stay as they are, because the databases can be half restored: some hold the backup and others the data from before. |
+| `upgrade`, `migrate up`, `uninstall` | `maintenance unlock --force` | Frees the lock and prints the next command: `upgrade --resume --apply` for an upgrade, the same command again for the others. When the uninstall removed the release already, it says so. The workloads stay as they are. |
+
+`health` and `status` fail while CronJobs of the release are suspended by a run
+that holds the lock, or when that run missed three renewals (after about 18
+minutes). A live run gives the same result until it ends: wait for it.
+
+The command that ends a killed run also deletes the toolbox Pod that the run
+left. `uninstall --purge` names every 30 seconds the Pods that it waits for.
+
+A plain `backup` takes no lock and stops nothing, so there is no lock to end. When
+it was killed, its toolbox Pod stays for up to 6 hours: delete it with `kubectl`.
+The previews of `maintenance off` and `maintenance unlock` refuse and warn as
+`--apply` does.
+
+An operation that holds the lock tries again for up to 3 minutes when it cannot
+reach the cluster while it reads, waits, starts or stops workloads, or records
+its state. When the connection stays lost, its error names the command that ends
+its lock, then the one that continues it.
 
 `upgrade` and `config set` compare the size of each volume of PostgreSQL,
 MinIO, the git mirror, Loki, Prometheus and Tempo with the installed one,

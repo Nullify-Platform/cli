@@ -177,14 +177,14 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 	if err != nil {
 		return err
 	}
-	sig := catchSignals(ctx, k.stderr)
+	sig := catchSignals(ctx, k.stderr, operationRestore)
 	defer sig.stop()
 	cleanup := sig.cleanup
 	err = runHeld(sig, k, holder, operationRestore, func(ctx context.Context) error {
 		step := func(name string, run func() error) error { return runStep(cleanup, k, j, name, run) }
 		return restoreData(ctx, k, o, j, installed, installArgs, values, secrets, present, load, step)
 	})
-	return finishRestore(cleanup, k, holder, j, err)
+	return finishRestore(cleanup, k, j, err)
 }
 
 // planRepeat reports whether this restore continues an earlier run that
@@ -256,7 +256,7 @@ func startRestore(ctx context.Context, k *kube, o restoreOptions, keepData bool)
 	if prior.unfinished() {
 		j.SavedSecrets, j.LoadStarted = prior.SavedSecrets, prior.LoadStarted
 	}
-	if err := j.save(ctx, k, time.Now()); err != nil {
+	if err := j.open(ctx, k, prior, time.Now()); err != nil {
 		return "", nil, err
 	}
 	return holder, j, nil
@@ -264,7 +264,7 @@ func startRestore(ctx context.Context, k *kube, o restoreOptions, keepData bool)
 
 // finishRestore closes the journal of a restore. A restore that failed keeps
 // the Lease, so only a new restore or maintenance off --force continues.
-func finishRestore(ctx context.Context, k *kube, holder string, j *journal, err error) error {
+func finishRestore(ctx context.Context, k *kube, j *journal, err error) error {
 	switch {
 	case errors.Is(err, ErrLeaseLost):
 		return fmt.Errorf("%w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock", err)
@@ -276,12 +276,10 @@ func finishRestore(ctx context.Context, k *kube, holder string, j *journal, err 
 		if putBackErr := putBackSecrets(ctx, k, j); putBackErr != nil {
 			err = errors.Join(err, putBackErr)
 		}
-		return errors.Join(fmt.Errorf("%w; the release keeps the maintenance lock, and workloads can be stopped. Fix the cause and run the restore again%s. "+
-			"Or, to give up the restore and start the workloads on the data they now hold, run nullify selfhosted maintenance off --apply --force", err, j.repeatNote()),
-			j.save(ctx, k, time.Now()))
+		return j.fail(ctx, k, time.Now(), err, "the release keeps the maintenance lock, and workloads can be stopped",
+			"fix the cause and run nullify selfhosted restore again"+j.repeatNote(), j.giveUpHint())
 	}
-	j.State = journalDone
-	return errors.Join(j.save(ctx, k, time.Now()), releaseLease(ctx, k, holder))
+	return j.complete(ctx, k, time.Now())
 }
 
 // restoreData restores the Secrets, installs an absent release and replaces
@@ -318,11 +316,9 @@ func restoreData(ctx context.Context, k *kube, o restoreOptions, j *journal, ins
 
 	loadData := load
 	load = func(ctx context.Context) error {
-		if len(j.SavedSecrets) > 0 {
-			j.LoadStarted = true
-			if err := j.save(ctx, k, time.Now()); err != nil {
-				return err
-			}
+		j.LoadStarted = true
+		if err := j.save(ctx, k, time.Now()); err != nil {
+			return err
 		}
 		return loadData(ctx)
 	}
@@ -983,7 +979,7 @@ func putBackSecrets(ctx context.Context, k *kube, j *journal) error {
 // Secrets and stopped while it loaded the databases: nobody knows then which
 // keys the data needs.
 func (j *journal) checkKeysFitData() error {
-	if j == nil || len(j.SavedSecrets) == 0 || !j.LoadStarted || j.stepDone(stepRestore) || !j.unfinished() {
+	if j == nil || len(j.SavedSecrets) == 0 || !j.halfRestored() || !j.unfinished() {
 		return nil
 	}
 	return fmt.Errorf("%w: the restore replaced key Secrets and stopped while it loaded the databases, so the workloads could fail to read the stored credentials. "+

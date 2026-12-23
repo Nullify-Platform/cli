@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"os/user"
-	"strings"
 	"sync"
 	"time"
 )
@@ -23,6 +22,10 @@ const leaseDuration = 2 * time.Hour
 // leaseHeartbeat is the interval at which a running operation renews its
 // Lease.
 var leaseHeartbeat = 5 * time.Minute
+
+// renewalLimit is how long a running operation goes on without a renewal of its
+// Lease. Tests replace it.
+var renewalLimit = leaseDuration / 2
 
 // maintenanceFieldManager is the field manager of every write to the Lease and
 // the journal, so the calls are easy to find in audit logs.
@@ -74,10 +77,21 @@ func (l *maintenanceLease) expired(now time.Time) bool {
 	return now.After(l.renewed().Add(duration))
 }
 
+// silent reports a Lease whose holder missed three renewals. The run probably
+// no longer runs, but the Lease does not expire yet.
+func (l *maintenanceLease) silent(now time.Time) bool {
+	return now.After(l.renewed().Add(3*leaseHeartbeat + leaseHeartbeat/2))
+}
+
+// operation returns the operation that holds the Lease, or "".
+func (l *maintenanceLease) operation() string {
+	return l.Metadata.Annotations[operationAnnotation]
+}
+
 // describe names the holder, the operation and the renewal of the Lease.
 func (l *maintenanceLease) describe() string {
 	return fmt.Sprintf("%s holds it for %s since %s", firstNonEmpty(l.Spec.HolderIdentity, "an unknown holder"),
-		firstNonEmpty(l.Metadata.Annotations[operationAnnotation], "an operation"), firstNonEmpty(l.Spec.AcquireTime, "an unknown time"))
+		firstNonEmpty(l.operation(), "an operation"), firstNonEmpty(l.Spec.AcquireTime, "an unknown time"))
 }
 
 // operatorName names the operator as user@host, for people who read the
@@ -148,7 +162,7 @@ func acquireLease(ctx context.Context, k *kube, holder, operation string, now ti
 	l.Spec.RenewTime = l.Spec.AcquireTime
 
 	if current == nil {
-		if err := writeLease(ctx, k, "create", l); err != nil {
+		if err := writeLease(ctx, k, "create", l); err != nil && !leaseWritten(ctx, k, l) {
 			return nil, fmt.Errorf("%w: %w", ErrMaintenanceLocked, err)
 		}
 		return l, nil
@@ -162,14 +176,24 @@ func acquireLease(ctx context.Context, k *kube, holder, operation string, now ti
 	case current.expired(now):
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the maintenance lock of %s expired (%s); taking it over\n", k.release, current.describe())
 	default:
-		return nil, fmt.Errorf("%w: %s. nullify selfhosted maintenance status shows its journal; when that run no longer runs, nullify selfhosted maintenance unlock --force removes the lock (its preview prints how to confirm it)",
-			ErrMaintenanceLocked, current.describe())
+		return nil, lockedError(ctx, k, current)
 	}
 	l.Metadata.ResourceVersion = current.Metadata.ResourceVersion
-	if err := writeLease(ctx, k, "replace", l); err != nil {
+	if err := writeLease(ctx, k, "replace", l); err != nil && !leaseWritten(ctx, k, l) {
 		return nil, fmt.Errorf("%w: %w", ErrMaintenanceLocked, err)
 	}
+	if current.Spec.HolderIdentity != holder {
+		deleteEndedToolboxes(ctx, k, holder)
+	}
 	return l, nil
+}
+
+// leaseWritten reports whether the cluster has the Lease as l has it, after a
+// write whose answer was an error. The holder alone does not prove the write: a
+// run that renews its Lease was the holder before it too.
+func leaseWritten(ctx context.Context, k *kube, l *maintenanceLease) bool {
+	current, err := readLease(ctx, k)
+	return err == nil && current != nil && current.Spec.HolderIdentity == l.Spec.HolderIdentity && current.renewed().Equal(l.renewed())
 }
 
 // writeLease creates the Lease, or replaces it at its resourceVersion, so a
@@ -186,23 +210,57 @@ func writeLease(ctx context.Context, k *kube, verb string, l *maintenanceLease) 
 	return nil
 }
 
-// releaseLease deletes the maintenance Lease when holder has it.
+// releaseLease deletes the maintenance Lease when holder has it. A delete whose
+// answer was lost can have worked, so each new try reads the Lease again: the
+// Lease of another holder is then the one of a later run, and stays.
 func releaseLease(ctx context.Context, k *kube, holder string) error {
-	current, err := readLease(ctx, k)
-	if err != nil || current == nil {
-		return err
-	}
-	if current.Spec.HolderIdentity != holder {
-		return fmt.Errorf("%w: %s", ErrMaintenanceLocked, current.describe())
-	}
-	return deleteLease(ctx, k)
+	asked := false
+	_, err := reconnect(ctx, func(ctx context.Context) ([]byte, error) {
+		current, err := readLease(ctx, k)
+		switch {
+		case err != nil || current == nil:
+			return nil, err
+		case current.Spec.HolderIdentity != holder && asked:
+			return nil, nil
+		case current.Spec.HolderIdentity != holder:
+			return nil, fmt.Errorf("%w: %s", ErrMaintenanceLocked, current.describe())
+		}
+
+		asked = true
+		if _, err := k.kubectlIn(ctx, "delete", "lease", maintenanceName(k.release), "--ignore-not-found"); err != nil {
+			return nil, fmt.Errorf("delete Lease %s: %w", maintenanceName(k.release), err)
+		}
+		return nil, nil
+	})
+	return err
 }
 
-func deleteLease(ctx context.Context, k *kube) error {
-	if _, err := k.kubectlIn(ctx, "delete", "lease", maintenanceName(k.release), "--ignore-not-found"); err != nil {
-		return fmt.Errorf("delete Lease %s: %w", maintenanceName(k.release), err)
+// freeLock deletes the Lease of a run of operation that recorded its end in the
+// journal.
+func freeLock(ctx context.Context, k *kube, holder, operation string) error {
+	if err := releaseLease(ctx, k, holder); err != nil {
+		return fmt.Errorf("%w. This run ended, but the maintenance lock stays: free it with %s", err, endDeadRun(operation))
 	}
 	return nil
+}
+
+// lockedError refuses a change because of the valid Lease l, and names the
+// command that ends what holds it: a run, or the state that an ended run left.
+func lockedError(ctx context.Context, k *kube, l *maintenanceLease) error {
+	j, err := readJournal(ctx, k)
+	if err != nil {
+		return fmt.Errorf("%w: %s; %w", ErrMaintenanceLocked, l.describe(), err)
+	}
+	next := fmt.Sprintf("The lock was renewed at %s; a run renews it every %s. Wait until it ends. %s",
+		l.renewed().Format(time.RFC3339), leaseHeartbeat, deadRunHint(l.operation()))
+	switch {
+	case !j.ended() || j.Holder != l.Spec.HolderIdentity:
+	case j.unfinished():
+		next = fmt.Sprintf("That run ended, and its %s is %s: %s", j.Operation, j.State, j.nextStep(k))
+	default:
+		next = "That run ended: free the lock with " + endDeadRun(l.operation())
+	}
+	return fmt.Errorf("%w: %s. %s", ErrMaintenanceLocked, l.describe(), next)
 }
 
 // checkLeaseFree fails when a valid maintenance Lease exists. An operation
@@ -212,7 +270,7 @@ func checkLeaseFree(ctx context.Context, k *kube, now time.Time) error {
 	if err != nil || current == nil || current.expired(now) {
 		return err
 	}
-	return fmt.Errorf("%w: %s; wait until it ends, or end it (nullify selfhosted maintenance status shows it)", ErrMaintenanceLocked, strings.TrimSpace(current.describe()))
+	return lockedError(ctx, k, current)
 }
 
 // checkReleaseFree fails when a valid Lease is held or the release has an
@@ -241,7 +299,7 @@ func checkNoActiveRun(ctx context.Context, k *kube, now time.Time) (*maintenance
 	if j.ended() && j.Holder == current.Spec.HolderIdentity {
 		return current, nil
 	}
-	return nil, fmt.Errorf("%w: %s; wait until it ends", ErrMaintenanceLocked, strings.TrimSpace(current.describe()))
+	return nil, lockedError(ctx, k, current)
 }
 
 // checkHolder fails when holder no longer holds the maintenance Lease.
@@ -259,12 +317,16 @@ func checkHolder(ctx context.Context, k *kube, holder string) error {
 	return nil
 }
 
+// runKey is the context key of the holder of the maintenance Lease that the
+// context runs for.
+type runKey struct{}
+
 // holdLease renews the Lease of holder every leaseHeartbeat until the
 // returned stop function runs. When another holder takes the Lease, or no
-// renewal succeeds for half the Lease duration, it cancels the returned
+// renewal succeeds for renewalLimit, it cancels the returned
 // context, so the step that runs stops. stop returns that error.
 func holdLease(ctx context.Context, k *kube, holder, operation string) (context.Context, func() error) {
-	ctx, cancel := context.WithCancelCause(ctx)
+	ctx, cancel := context.WithCancelCause(context.WithValue(ctx, runKey{}, holder))
 	done := make(chan struct{})
 	var lost error
 	var wg sync.WaitGroup
@@ -287,7 +349,7 @@ func holdLease(ctx context.Context, k *kube, holder, operation string) (context.
 				renewed = time.Now()
 				continue
 			}
-			if errors.Is(checkHolder(ctx, k, holder), ErrLeaseLost) || time.Since(renewed) > leaseDuration/2 {
+			if errors.Is(checkHolder(ctx, k, holder), ErrLeaseLost) || time.Since(renewed) > renewalLimit {
 				lost = fmt.Errorf("%w: %w", ErrLeaseLost, err)
 				cancel(lost)
 				return
