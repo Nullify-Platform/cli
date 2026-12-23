@@ -58,8 +58,9 @@ func (k *kube) printConfirmation(ctx context.Context, w io.Writer) error {
 // printedFlags are the flags whose value commandLine prints: names, addresses of
 // files and times, never a credential.
 var printedFlags = []string{
-	"backup", "backup-dir", "backup-recipient", "backup-recipient-new", "chart", "dir", "from", "install", "jobs-namespace",
-	"kube-context", "kubeconfig", "license", "namespace", "output", "recipient", "release", "replace-installation", "secrets-key",
+	"backup", "backup-dir", "backup-recipient", "backup-recipient-new", "ca-bundle", "chart", "dir", "dist-url", "from", "host", "install",
+	"jobs-namespace", "kube-context", "kubeconfig", "license", "namespace", "output", "recipient", "release", "release-key-file",
+	"replace-installation", "secrets-key",
 	"stamp", "test-timeout", "timeout", "to", "values", "version",
 }
 

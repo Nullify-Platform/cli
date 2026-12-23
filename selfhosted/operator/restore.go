@@ -392,7 +392,8 @@ const otherInstallSteps = "Use a backup of this installation. If the databases h
 // changes nothing. It refuses a backup with another install id or another
 // encryption key: the keys of another installation cannot read the stored data.
 // The install id of the installed licence stands in for the one of the cluster
-// when the cluster lost it with its keys.
+// when the cluster lost it with its keys. In the Secret of an integration, an
+// empty key belongs to another app and unused keys were used, so both stay.
 func planMissingSecrets(ctx context.Context, k *kube, manifest backupManifest, secrets []savedSecret) (missingSecrets, error) {
 	plan := missingSecrets{added: map[string]map[string]string{}}
 	var other []string
@@ -411,8 +412,10 @@ func planMissingSecrets(ctx context.Context, k *kube, manifest backupManifest, s
 				backupID = value
 			}
 			identity := key == "install-id" || slices.Contains(encryptionKeys, key)
-			switch kept := current.Data[key]; {
+			kept, present := current.Data[key]
+			switch {
 			case !found || value == "":
+			case current.Data[integrationKey] != "" && (present || strings.HasPrefix(key, unusedKeyPrefix)):
 			case kept == "":
 				if plan.added[secret.Metadata.Name] == nil {
 					plan.added[secret.Metadata.Name] = map[string]string{}

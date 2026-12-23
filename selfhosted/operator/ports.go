@@ -50,6 +50,10 @@ type Options struct {
 	// Network makes the network checks of setup from this machine. Nil uses
 	// the resolver and the network of this machine.
 	Network NetworkProber
+	// VendorClient calls Slack, Microsoft, Atlassian, GitLab, Linear and the
+	// identity providers for the integrations. Nil uses a client with a 1
+	// minute timeout.
+	VendorClient *http.Client
 }
 
 // LicenseAuthority checks a signed licence against the trusted licence keys.
