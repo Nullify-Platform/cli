@@ -100,10 +100,17 @@ The latest release is always at `https://github.com/Nullify-Platform/cli/release
 
 The Signing table in each release's notes gives the state of every file. When it says so, the macOS binaries and pkg are signed with an Apple Developer ID and notarized, and the pkg is stapled; the Windows `nullify.exe` and MSIs are Authenticode-signed, so AppLocker and WDAC publisher rules can allow them. A file the table marks unsigned was built without its signing key: check the table before you write a publisher rule.
 
+A file that the table marks unsigned can cause a warning at the first start. That depends on how you download it:
+
+- **Install script:** no warning. `curl` does not mark the file as a download from the internet, and the script checks its SHA-256. Use it on a Mac when you can.
+- **macOS, file from a browser:** macOS blocks it. [Verify the download](#verify-a-download), then install the pkg with the `sudo installer` command below. For the archive, use the install script instead.
+- **Windows, file from a browser:** SmartScreen can show "Windows protected your PC". Verify the download, then run `Unblock-File <file>` in PowerShell before you unpack the zip or start the MSI.
+- **MDM:** a tool or a policy that accepts only signed packages refuses it. Test it on one device first.
+
 Install silently:
 
 ```sh
-# macOS (Jamf, Kandji, Intune and Workspace ONE deploy the pkg as is)
+# macOS (Jamf, Kandji, Intune and Workspace ONE deploy a signed pkg as is)
 sudo installer -pkg nullify_darwin_universal.pkg -target /
 
 # Debian, Ubuntu
