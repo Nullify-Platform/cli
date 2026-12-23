@@ -279,15 +279,21 @@ func TestUserCommandOutputCannotCloseItsBlock(t *testing.T) {
 }
 
 func TestTheNextPromptSendsTheCommandResults(t *testing.T) {
+	const question = "what failed?"
 	big := strings.Repeat("a", userOutputBytes)
 	tests := []struct {
-		name    string
-		outputs []string
-		want    []string
+		name       string
+		outputs    []string
+		prompt     string
+		want       []string
+		wantNotice bool
 	}{
-		{name: "one command", outputs: []string{"clean"}, want: []string{"0"}},
-		{name: "each command, oldest first", outputs: []string{"clean", "ok"}, want: []string{"0", "1"}},
-		{name: "the newest commands within the limit", outputs: []string{big, big, big, big, "ok"}, want: []string{"1", "2", "3", "4"}},
+		{name: "one command", outputs: []string{"clean"}, prompt: question, want: []string{"0"}},
+		{name: "each command, oldest first", outputs: []string{"clean", "ok"}, prompt: question, want: []string{"0", "1"}},
+		{name: "the newest commands within the limit", outputs: []string{big, big, big, big, "ok"}, prompt: question, want: []string{"1", "2", "3", "4"}},
+		{name: "a long prompt leaves room for the newest result only", outputs: []string{big, big}, prompt: strings.Repeat("p", chat.MaxMessageBytes-2*userOutputBytes),
+			want: []string{"1"}, wantNotice: true},
+		{name: "a prompt of the largest size goes alone", outputs: []string{"ok"}, prompt: strings.Repeat("p", chat.MaxMessageBytes), wantNotice: true},
 	}
 	command := regexp.MustCompile(`<local-command cmd="(\d)">`)
 	for _, tt := range tests {
@@ -300,14 +306,16 @@ func TestTheNextPromptSendsTheCommandResults(t *testing.T) {
 				m, _ = m.Update(userCommandMsg{command: strconv.Itoa(i), result: localtools.Result{Output: output, Outcome: localtools.OutcomeOK}})
 			}
 
-			m, _ = send(m, "what failed?")
+			m, out := send(m, tt.prompt)
 
 			var got []string
 			for _, match := range command.FindAllStringSubmatch(session.sent[0].Text, -1) {
 				got = append(got, match[1])
 			}
 			require.Equal(t, tt.want, got)
-			require.True(t, strings.HasSuffix(session.sent[0].Text, "\n\nwhat failed?"))
+			require.True(t, strings.HasSuffix(session.sent[0].Text, tt.prompt))
+			require.LessOrEqual(t, len(session.sent[0].Text), chat.MaxMessageBytes)
+			require.Equal(t, tt.wantNotice, strings.Contains(fmt.Sprint(out), "Some command results did not fit"))
 			require.Empty(t, m.(model).userCommands)
 		})
 	}

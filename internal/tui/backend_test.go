@@ -145,6 +145,32 @@ func TestBackendSwitchStartsAChatWithoutTheStateOfTheOldBackend(t *testing.T) {
 	}
 }
 
+func TestBackendSwitchWhileAnotherChatOpensSaysWhatIsSaved(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(*model)
+	}{
+		{name: "a new chat starts", setup: func(m *model) { m.startingChat = true }},
+		{name: "a chat opens", setup: func(m *model) { m.reopening = true }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			from, to := chatOnly(t), chatOnly(t)
+			from.Session, to.Session = quietSession("old"), quietSession("new")
+			base, _ := newTestModel(t, from)
+			opening := base.(model)
+			tt.setup(&opening)
+
+			m, cmd := opening.Update(externalDoneMsg{name: "backend", result: CommandResult{Text: "Switched.", SwitchOptions: &to}})
+
+			printed := fmt.Sprint(drain(cmd))
+			require.Equal(t, "old", m.(model).chatID)
+			require.Contains(t, printed, "The new backend is saved for your next start")
+			require.NotContains(t, printed, "Switched.")
+		})
+	}
+}
+
 // turnEnderStub is a stubSession that ends its own turns.
 type turnEnderStub struct{ *stubSession }
 

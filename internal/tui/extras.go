@@ -142,7 +142,7 @@ func (m model) externalDone(msg externalDoneMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.rt.track(func() tea.Msg {
 			opts.Session.Close()
 			return nil
-		}), m.notice(transcript.NoticeError, "Another chat was opening, so this chat did not change. Run /"+msg.name+" again."))
+		}), m.notice(transcript.NoticeError, "The new backend is saved for your next start, but this chat did not change, because another chat was opening. Run the same /"+msg.name+" command again to switch now."))
 	}
 	if msg.result.SwitchOptions != nil {
 		m, switchCmd = m.switchSession(*msg.result.SwitchOptions)

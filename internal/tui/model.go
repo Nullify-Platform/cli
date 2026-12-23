@@ -931,11 +931,15 @@ func (m model) deliver(display, text, hookContext string) (model, tea.Cmd) {
 	if hookContext != "" {
 		message.Text += HookContextBlock(hookContext)
 	}
+	var notices []tea.Cmd
 	if len(m.userCommands) > 0 {
-		message.Text = strings.Join(m.userCommands, "\n\n") + "\n\n" + message.Text
+		results := resultsThatFit(m.userCommands, chat.MaxMessageBytes-len(message.Text))
+		if len(results) < len(m.userCommands) {
+			notices = append(notices, m.notice(transcript.NoticeError, "Some command results did not fit in this message, so it does not hold them."))
+		}
+		message.Text = strings.Join(append(slices.Clone(results), message.Text), "\n\n")
 		m.userCommands = nil
 	}
-	var notices []tea.Cmd
 	if m.localOn && !m.memorySent && (!isAgent(m.session) || m.isGateway()) {
 		m.memorySent = true
 		memory, err := chat.LoadProjectMemory(m.memoryRoot(), m.opts.Cwd)
@@ -954,6 +958,16 @@ func (m model) deliver(display, text, hookContext string) (model, tea.Cmd) {
 
 	next, cmd := m.startTurn(display, message, false, nil)
 	return next, tea.Sequence(append(notices, cmd)...)
+}
+
+// resultsThatFit returns the newest of results that fit in limit bytes, each with the blank line that follows it.
+func resultsThatFit(results []string, limit int) []string {
+	for i, result := range slices.Backward(results) {
+		if limit -= len(result) + len("\n\n"); limit < 0 {
+			return results[i+1:]
+		}
+	}
+	return results
 }
 
 // memoryRoot is the folder where the project instructions start: the repository root, or the working folder.

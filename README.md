@@ -212,8 +212,9 @@ Run `nullify` with no arguments in a terminal, or `nullify chat`, to open a chat
 
 The default agent backend is Nullify's hosted WebSocket service. Use **`/backend`**
 to list backends, or `/backend claude-code`, `/backend codex`, or `/backend adapter`
-to save a choice in `~/.nullify/config.json`. Exit and start a new interactive
-chat to activate it. `/backend websocket` restores the default. Older configs
+to switch. The chat connects to the new backend, saves the choice in
+`~/.nullify/config.json` and opens a new chat on it in the same window. A backend
+that does not connect is not saved. `/backend websocket` restores the default. Older configs
 use WebSocket unless [managed policy](docs/managed-settings.md) selects a backend. **`-p` always uses WebSocket**, regardless of this setting.
 
 External backends use your separately installed and authenticated provider CLI

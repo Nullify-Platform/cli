@@ -1,7 +1,7 @@
 ### Changed
 
 - A chat turn on the `claude-code`, `codex`, `cursor-agent` or `antigravity` backend no longer stops after 5 minutes or 4 MiB of stream output. It ends when the agent ends, when you stop it, or after 30 minutes without any output.
-- The next prompt sends the results of all `!` commands since the last one, up to 32 KiB. Before, it sent only the last result.
+- The next prompt sends the results of all `!` commands since the last one, up to 32 KiB. Before, it sent only the last result. When the prompt is too long to hold all of them, it sends the newest ones that fit and says so.
 
 ### Fixed
 
