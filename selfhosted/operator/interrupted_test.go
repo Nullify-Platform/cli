@@ -529,7 +529,7 @@ type clusterState map[string]string
 func (c *upgradeCluster) save(t *testing.T) clusterState {
 	t.Helper()
 	state := clusterState{}
-	for _, name := range []string{"journal", "lease", "workloads", "revision", "cronjobs", "toolbox"} {
+	for _, name := range []string{"journal", "lease", "workloads", "revision", "cronjobs", "toolbox", "pending", "made"} {
 		state[name] = string(mustRead(t, filepath.Join(c.dir, name)))
 	}
 	return state
@@ -547,7 +547,7 @@ func (c *upgradeCluster) key(t *testing.T) string {
 	t.Helper()
 	workloads, locked := c.state(t)
 	j := c.journal(t)
-	return fmt.Sprint(workloads, locked, string(mustRead(t, filepath.Join(c.dir, "revision"))), string(mustRead(t, filepath.Join(c.dir, "cronjobs"))), j.Operation, j.State, j.Killed, j.LoadStarted, j.RolledBack, stepStates(j))
+	return fmt.Sprint(workloads, locked, string(mustRead(t, filepath.Join(c.dir, "revision"))), string(mustRead(t, filepath.Join(c.dir, "pending"))), string(mustRead(t, filepath.Join(c.dir, "cronjobs"))), j.Operation, j.State, j.Killed, j.LoadStarted, j.RolledBack, stepStates(j))
 }
 
 // TestEachPrintedCommandOfAStoppedUpgradeWorks ends an upgrade after each change

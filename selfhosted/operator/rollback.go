@@ -112,7 +112,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		return err
 	}
 	if values.facts.ReadonlyPostgres.TokenAuth {
-		return fmt.Errorf("%w: restoring database dumps requires PostgreSQL password authentication; restore the provider snapshot, run nullify selfhosted migrate reset-runtime --apply, then %s", ErrInvalidOption, k.helmHint(fmt.Sprintf("rollback %s %d", k.release, revision.Revision)))
+		return fmt.Errorf("%w: restoring database dumps requires PostgreSQL password authentication; restore the provider snapshot, run nullify selfhosted migrate reset-runtime --apply, then %s", ErrInvalidOption, k.helmHint(fmt.Sprintf("rollback %s %d", k.release, revision.Revision))+". The databases must be back first: the earlier release cannot use the new schema")
 	}
 	if err := checkDatabaseLayout(values); err != nil {
 		return err
@@ -126,6 +126,26 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	if err != nil {
 		return fmt.Errorf("read %s: %w", checksumsFile, err)
 	}
+	if prior.unfinished() && !prior.continues(operationUpgrade, operationRollback) {
+		return refuseUnfinished(ctx, k)
+	}
+	pending, err := readPendingRevision(ctx, k)
+	if err != nil {
+		return err
+	}
+	if pending != nil {
+		if err := pending.checkStale(k, prior, o.timeout, time.Now()); err != nil {
+			return err
+		}
+	}
+	last, _, err := readHelmState(ctx, k)
+	if err != nil {
+		return err
+	}
+	added, err := readNewObjects(ctx, k, last, revision.Revision)
+	if err != nil {
+		return err
+	}
 	keepData, err := keepsRestoredData(prior, operationRollback, backupIdentity{dir: o.backupDir, sha256: sum}, o.restoreAgain)
 	if err != nil {
 		return err
@@ -137,6 +157,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	}
 	_, _ = fmt.Fprintf(k.stdout, "rollback of release %s: stop the workloads, %s, roll helm back to revision %d (chart %s), start the workloads\n",
 		k.release, data, revision.Revision, revision.Chart)
+	added.print(k.stdout)
 	_, _ = fmt.Fprintln(k.stdout, databaseTarget(k, values))
 	if server := values.runtimeServer(); server != "" {
 		_, _ = fmt.Fprintf(k.stdout, "note: %s\n", runtimeServerNote(server))
@@ -144,9 +165,6 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	if !o.apply {
 		_, _ = fmt.Fprintln(k.stdout, "dry run: nothing changed")
 		return k.printConfirmation(ctx, k.stdout)
-	}
-	if err := checkHelmNotPending(ctx, k); err != nil {
-		return fmt.Errorf("%w. Nothing changed", err)
 	}
 	if !keepData {
 		if err := checkBackupTracksLicense(ctx, k, values, o.backupDir, manifest.Databases); err != nil {
@@ -164,9 +182,6 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		}
 	}
 
-	if prior.unfinished() && !prior.continues(operationUpgrade, operationRollback) {
-		return refuseUnfinished(ctx, k)
-	}
 	holder := newHolder()
 	if _, err := acquireLease(ctx, k, holder, operationRollback, time.Now(), prior.endedHolder()); err != nil {
 		return err
@@ -176,8 +191,10 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		AfterUpgrade: prior.continues(operationUpgrade) || (prior.continues(operationRollback) && prior.AfterUpgrade),
 		State:        journalRunning, StartedAt: time.Now().UTC()}
 	if prior.continues(operationRollback) {
-		j.Earlier, j.LoadStarted = prior.changedSteps(), prior.halfRestored()
+		j.Earlier, j.LoadStarted, j.Removed, j.Left = prior.changedSteps(), prior.halfRestored(), prior.Removed, prior.Left
 	}
+	j.Removed = union(j.Removed, added.removed())
+	j.Left = union(j.Left, added.kept())
 	if keepData {
 		for _, step := range prior.Steps {
 			if step.State == stepDone && (step.Name == stepRestore || step.Name == stepRollback) {
@@ -193,7 +210,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	defer sig.stop()
 	cleanup := sig.cleanup
 	err = runHeld(sig, k, holder, operationRollback, func(ctx context.Context) error {
-		return rollbackSteps(ctx, cleanup, k, j, values, manifest, revision, o)
+		return rollbackSteps(ctx, cleanup, k, j, values, manifest, revision, added, o)
 	})
 	switch {
 	case errors.Is(err, ErrLeaseLost):
@@ -226,6 +243,9 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		return err
 	}
 	_, _ = fmt.Fprintf(k.stdout, "release %s rolled back to revision %d with the data of %s\n", k.release, revision.Revision, o.backupDir)
+	if len(j.Left) > 0 {
+		_, _ = fmt.Fprintf(k.stdout, "note: the interrupted upgrade made these objects, and the CLI did not delete them: %s. Look which of them still exist, and delete those that you do not need\n", strings.Join(j.Left, ", "))
+	}
 	return nil
 }
 
@@ -278,7 +298,7 @@ func (j *journal) changedSteps() []journalStep {
 // does not replace the data that they wrote since. When the upgrade ran the
 // migrations and helm made no revision, their Job is not of a revision, so helm
 // would keep it and the next upgrade would not migrate the restored databases.
-func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *chartValues, manifest backupManifest, revision helmRevision, o rollbackOptions) error {
+func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *chartValues, manifest backupManifest, revision helmRevision, added newObjects, o rollbackOptions) error {
 	steps := []struct {
 		name string
 		run  func() error
@@ -314,6 +334,9 @@ func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *ch
 			if err := joinLicenseSecretFor(ctx, k, revision.Revision); err != nil {
 				return err
 			}
+			if err := added.delete(ctx, k, o.timeout); err != nil {
+				return err
+			}
 			return helmRollback(ctx, k, o.timeout, revision.Revision)
 		}},
 		{stepResume, func() error { return resumeWorkloads(ctx, k, o.timeout) }},
@@ -324,4 +347,15 @@ func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *ch
 		}
 	}
 	return nil
+}
+
+// union returns the names of a, then those of b that a does not have.
+func union(a, b []string) []string {
+	names := slices.Clone(a)
+	for _, name := range b {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names
 }

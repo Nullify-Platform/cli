@@ -452,12 +452,16 @@ func TestRetryOnceRetriesOnlyASignatureOrPinMismatch(t *testing.T) {
 	}
 }
 
+// helmDeployed is the helm status of a release that no helm command changes.
+const helmDeployed = `{"version":3,"info":{"status":"deployed","last_deployed":"2026-12-02T00:00:00Z"}}`
+
 // upgradeResponses are the answers of an installed release 1.2.0 with no
 // workloads, for an upgrade to 1.3.0.
 func upgradeResponses(t *testing.T, holder string, extra ...response) []response {
 	t.Helper()
 	planned := strings.Replace(plannedExternal, `"chart":{`, `"chart":{"metadata":{"version":"1.3.0"},`, 1)
 	return append(extra,
+		response{match: "helm*status nullify*", out: helmDeployed},
 		response{match: "helm*list*", out: installed},
 		response{match: "kubectl*get configmap nullify-operator*", out: factsVersion("1.2.0")},
 		response{match: "helm*get values*", out: "{}"},
@@ -621,7 +625,9 @@ func TestUpgradeResumesAfterAnInterruptedMigration(t *testing.T) {
 
 	// The migration hook fails: the release stays in maintenance mode.
 	first := runHolder(t, "me@host/run-1")
-	calls := fakeToolsWithInput(t, upgradeResponses(t, first, response{match: "helm*upgrade nullify " + upgradeCall, exit: 1, stderr: "pre-upgrade hooks failed"}))
+	calls := fakeToolsWithInput(t, upgradeResponses(t, first,
+		response{match: "helm*status nullify*", out: helmDeployed, next: `{"version":4,"info":{"status":"failed","last_deployed":"2026-12-03T00:00:00Z"}}`},
+		response{match: "helm*upgrade nullify " + upgradeCall, exit: 1, stderr: "pre-upgrade hooks failed"}))
 	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: chart}, timeout: "45m", skipPreflight: true}, apply: true, yes: true, noBackup: true, confirmRelease: testConfirmation, skipVerify: true, cliVersion: "0.44.0"}
 	err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
 	require.ErrorIs(t, err, ErrCommand)
@@ -833,6 +839,7 @@ func TestRollbackPlanNamesTheRuntimeServerThatItLeavesOut(t *testing.T) {
 	dir := rollbackBackup(t)
 	fakeToolsWithInput(t, []response{
 		{match: "helm*list*", out: installed},
+		{match: "helm*status nullify*", out: helmDeployed},
 		{match: "helm*history*", out: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`},
 		{match: "helm*get values*", out: `{"postgresql":{"mode":"external","external":{"host":"app.test","hosts":{"runtime":"runtime.test"}}}}`},
 		{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"databases\":[\"nullify\"]}"}}`},
@@ -869,6 +876,7 @@ func TestRollback(t *testing.T) {
 			dir := rollbackBackup(t)
 			calls := fakeToolsWithInput(t, []response{
 				{match: "helm*list*", out: installed},
+				{match: "helm*status nullify*", out: helmDeployed},
 				{match: "helm*history*", out: tt.history},
 				{match: "helm*get values*", out: `{"postgresql":{"mode":"external"}}`},
 				{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"databases\":[\"nullify\"]}"}}`},
@@ -917,6 +925,7 @@ func TestRollbackRefusesABackupThatPredatesLicenceTracking(t *testing.T) {
 	dir := rollbackBackup(t)
 	calls := fakeToolsWithInput(t, []response{
 		{match: "helm*list*", out: installed},
+		{match: "helm*status nullify*", out: helmDeployed},
 		{match: "helm*history*", out: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`},
 		{match: "helm*get values*", out: `{"postgresql":{"mode":"external"},"advanced":{"postgresql":{"databases":{"app":"nullify"}}}}`},
 		{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"databases\":[\"nullify\"]}"}}`},
@@ -954,6 +963,7 @@ func TestRollbackAgainSkipsTheRestoreThatAnEarlierRunFinished(t *testing.T) {
 		Steps: []journalStep{{Name: stepQuiesce, State: stepDone}, {Name: stepRestore, State: stepDone}, {Name: stepRollback, State: stepFailed}}}
 	calls := fakeToolsWithInput(t, []response{
 		{match: "helm*list*", out: installed},
+		{match: "helm*status nullify*", out: helmDeployed},
 		{match: "helm*history*", out: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`},
 		{match: "helm*get values*", out: `{"postgresql":{"mode":"external"}}`},
 		{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"databases\":[\"nullify\"]}"}}`},
@@ -998,6 +1008,7 @@ func TestRestoreAgainKeepsTheDatabasesThatAnEarlierRunRestored(t *testing.T) {
 		Steps: []journalStep{{Name: stepQuiesce, State: stepDone}, {Name: stepRestore, State: stepDone}, {Name: stepUpgrade, State: stepFailed}}}
 	calls := fakeToolsWithInput(t, []response{
 		{match: "helm*list*", out: installed},
+		{match: "helm*status nullify*", out: helmDeployed},
 		{match: "helm*get metadata*", out: deployed},
 		{match: "helm*show chart*", out: "version: 1.2.0\n"},
 		{match: "helm*get values*", out: `{"postgresql":{"mode":"external"}}`},

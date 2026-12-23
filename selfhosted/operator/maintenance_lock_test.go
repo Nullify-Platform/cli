@@ -164,6 +164,7 @@ func TestNewOperationsRefuseAnUnfinishedJournal(t *testing.T) {
 		dir := rollbackBackup(t)
 		calls := fakeToolsWithInput(t, []response{
 			{match: "helm*list*", out: installed},
+			{match: "helm*status nullify*", out: helmDeployed},
 			{match: "helm*history*", out: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`},
 			{match: "helm*get values*", out: `{"postgresql":{"mode":"external"}}`},
 			{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"databases\":[\"nullify\"]}"}}`},
@@ -257,6 +258,7 @@ func TestRollbackThatCannotStopTheWorkloads(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := fakeToolsWithInput(t, []response{
 				{match: "helm*list*", out: installed},
+				{match: "helm*status nullify*", out: helmDeployed},
 				{match: "helm*history*", out: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`},
 				{match: "helm*get values*", out: `{"postgresql":{"mode":"external"}}`},
 				{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"databases\":[\"nullify\"]}"}}`},
@@ -542,8 +544,9 @@ func TestHelmPendingStopsTheUpgrade(t *testing.T) {
 	err := checkHelmNotPending(t.Context(), testKube())
 
 	require.ErrorIs(t, err, ErrHelmPending)
-	require.ErrorContains(t, err, "helm rollback nullify <revision> --namespace nullify")
 	require.ErrorContains(t, err, "revision 5")
+	require.ErrorContains(t, err, "nullify selfhosted doctor --fix --apply")
+	require.NotContains(t, err.Error(), "helm rollback")
 }
 
 func TestRollbackRequiresChecksums(t *testing.T) {
@@ -764,8 +767,6 @@ func TestResumeAfterHelmUpgradeNeverRestoresTheDatabases(t *testing.T) {
 			fromDeployed: deployedAt, status: before, next: upgraded, wantRefuse: true, want: keepsLock},
 		{name: "the first run stopped before the journal had the helm upgrade", fromDeployed: deployedAt, status: upgraded, wantRefuse: true, want: keepsLock},
 		{name: "a journal that does not record the start of helm", status: before, next: upgraded, wantRefuse: true, want: keepsLock},
-		{name: "a pending helm revision", fromDeployed: deployedAt, status: `{"version":3,"info":{"status":"pending-upgrade","last_deployed":"2026-12-02T00:00:00Z"}}`,
-			wantRefuse: true, want: "stays in maintenance mode"},
 		{name: "a release that was installed again up to the same revision", fromDeployed: deployedAt,
 			status: `{"version":2,"info":{"status":"deployed","last_deployed":"2026-12-09T00:00:00Z"}}`, next: upgraded, wantRefuse: true, want: keepsLock},
 		{name: "a release that was installed again and has a lower revision", fromDeployed: deployedAt,
@@ -1004,7 +1005,7 @@ func TestMaintenanceOnStopsAFailedUpgrade(t *testing.T) {
 	require.Equal(t, journalFailed, j.State)
 	require.Equal(t, holder, j.Holder)
 	require.Contains(t, out.String(), "restore the provider snapshot")
-	require.Contains(t, out.String(), "then helm rollback nullify 3")
+	require.Contains(t, out.String(), "helm rollback nullify 3")
 }
 
 func TestAutoRollbackKeepsEveryError(t *testing.T) {

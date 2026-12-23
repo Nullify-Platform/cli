@@ -19,7 +19,10 @@ import (
 )
 
 // clusterTool stands in for helm and kubectl of a cluster that keeps its state:
-// the journal, the Lease, one Deployment, the helm revision and the database. It
+// the journal, the Lease, one Deployment, the helm revision, which stays pending
+// when helm is killed, and the database. A rollback from an upgrade that was
+// killed first fails over an object that only the old chart has: that object
+// exists, and the one of the new chart does not. It
 // logs each change to the file events. After event number $(<kill), the run
 // that uses the cluster is dead: each later call fails with the text of the file
 // death and changes nothing. With an empty death, only the call of that event
@@ -42,6 +45,7 @@ event() {
   value kill
   if (( events == REPLY )); then if [[ -s death ]]; then cp death dead.new; mv dead.new dead; cat death >&2; else echo 'error: the answer was lost' >&2; fi; exit 1; fi
 }
+begin() { echo "$((revision + 1))" >revision; date -u +%Y-%m-%dT%H:%M:%SZ >made; echo "$1" >pending; }
 show() { value "$1"; printf '%s' "$REPLY"; }
 refuse() { echo "error: $1" >&2; exit 1; }
 value revision; revision="$REPLY"
@@ -77,19 +81,37 @@ case "$call" in
     if [[ "$input" == 'SELECT d, EXISTS '* ]]; then echo 'nullify|t|owner'; elif [[ "$input" != *pg_stat_activity* ]]; then echo 0; fi
     exit ;;
   *"--single-transaction"*) if [[ "$input" == 'dump '* ]]; then event "restore ${input#dump }"; exit; fi ;;
-  "helm "*" status "*) printf '{"version":%s,"info":{"status":"deployed","last_deployed":"%s"}}' "$revision" "$revision"; exit ;;
+  "helm "*" status "*)
+    value pending
+    if [[ -n "$REPLY" ]]; then
+      status="$REPLY"; value made
+      printf '{"version":%s,"info":{"status":"%s","last_deployed":"%s","description":"Rollback \\"nullify\\" failed: no CronJob with the name \\"nullify-backfill-1\\" found"}}' "$revision" "$status" "$REPLY"; exit
+    fi
+    printf '{"version":%s,"info":{"status":"deployed","last_deployed":"%s"}}' "$revision" "$revision"; exit ;;
+  *" get secret sh.helm.release.v1."*) show record; exit ;;
+  *" replace -f -"*)
+    if [[ "$input" == *'"name":"sh.helm.release.v1.'* && "$input" == *'"status":"failed"'* ]]; then : >pending; event 'revision failed'; exit; fi ;;
+  "helm "*" get manifest "*" --revision 3") printf 'apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: nullify-backfill-1\n'; exit ;;
+  "helm "*" get manifest "*) printf 'apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: nullify-backfill-2\n'; exit ;;
+  *" get -f - "*) exit ;;
+  *" delete -f - "*) event 'delete objects'; exit ;;
   "helm "*" history "*) printf '[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":%s,"status":"failed","chart":"nullify-1.3.0"}]' "$revision"; exit ;;
-  "helm "*" rollback "*) echo "$((revision + 1))" >revision; event 'helm rollback'; exit ;;
-  "helm "*" --dry-run"*) ;;
+  "helm "*" rollback "*)
+    value pending
+    if [[ "$REPLY" == pending-upgrade ]]; then begin failed; event 'helm rollback refused'; refuse 'no CronJob with the name "nullify-backfill-1" found'; fi
+    begin pending-rollback; event 'helm rollback'; : >pending; exit ;;
   "helm "*" upgrade nullify "*)
-    event helm
-    value result
-    case "$REPLY" in
-      'changes nothing') refuse 'the chart does not fit the cluster' ;;
-      'fails in the migration') echo "$((revision + 1))" >revision; refuse 'pre-upgrade hooks failed' ;;
-    esac
-    echo "$((revision + 1))" >revision; echo running >workloads
-    event start; exit ;;
+    value pending
+    if [[ "$REPLY" == pending-* ]]; then refuse 'UPGRADE FAILED: another operation (install/upgrade/rollback) is in progress'; fi
+    if [[ "$call" != *" --dry-run"* ]]; then
+      value result; result="$REPLY"
+      if [[ "$result" == 'changes nothing' ]]; then event helm; refuse 'the chart does not fit the cluster'; fi
+      begin pending-upgrade
+      event helm
+      if [[ "$result" == 'fails in the migration' ]]; then : >pending; refuse 'pre-upgrade hooks failed'; fi
+      echo running >workloads
+      event start; : >pending; exit
+    fi ;;
 esac
 i=0
 while IFS=$'\t' read -r pattern code; do
@@ -137,9 +159,10 @@ func newUpgradeCluster(t *testing.T, chart, recipient string, extra ...response)
 	c.set(t, "cronjobs.suspended", `{"items":[{"metadata":{"name":"nullify-tenant-retention","annotations":{"`+suspendAnnotation+`":"false"}},"spec":{"suspend":true}}]}`)
 	c.set(t, "kill", "0")
 	c.set(t, "death", "error: the run was killed\n")
-	for _, name := range []string{"journal", "lease", "events", "broken", "rejected", "result", "cronjobs", "toolbox"} {
+	for _, name := range []string{"journal", "lease", "events", "broken", "rejected", "result", "cronjobs", "toolbox", "pending", "made"} {
 		c.set(t, name, "")
 	}
+	c.set(t, "record", helmSecret(t, "1.3.0"))
 	for _, tool := range []string{"helm", "kubectl"} {
 		require.NoError(t, os.WriteFile(filepath.Join(c.dir, tool), []byte(clusterTool), 0o700))
 	}
@@ -147,6 +170,14 @@ func newUpgradeCluster(t *testing.T, chart, recipient string, extra ...response)
 	newHolder = func() string { runs++; return fmt.Sprintf("me@host/run-%d", runs) }
 	t.Cleanup(func() { newHolder = saved })
 	return c
+}
+
+// helmSecret is the Secret of a pending helm revision of chart version.
+func helmSecret(t *testing.T, version string) string {
+	t.Helper()
+	release, err := encodeHelmRelease([]byte(`{"name":"nullify","version":4,"info":{"status":"pending-upgrade","description":"Preparing upgrade","notes":"a <b>"},"chart":{"metadata":{"name":"nullify","version":"` + version + `"}}}`))
+	require.NoError(t, err)
+	return `{"apiVersion":"v1","kind":"Secret","type":"helm.sh/release.v1","metadata":{"name":"sh.helm.release.v1.nullify.v4","resourceVersion":"77","labels":{"owner":"helm","name":"nullify","status":"pending-upgrade","version":"4"}},"data":{"release":"` + release + `"}}`
 }
 
 func (c *upgradeCluster) set(t *testing.T, name, value string) {

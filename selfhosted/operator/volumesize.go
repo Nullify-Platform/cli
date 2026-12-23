@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -209,12 +210,56 @@ func claimGrowth(claim volumeClaim, planned string) (int64, error) {
 // volume size of a StatefulSet, so a rollback past a change of it would fail:
 // helmRollback first deletes such a StatefulSet and leaves its Pods and
 // volumes. helm makes it again, and the volumes keep their size.
+//
+// After an upgrade that did not finish, objects of revision can exist that the
+// last revision does not have. Some helm versions refuse to roll back over
+// them, but record a failed revision with the objects of the target, and a
+// second rollback then works. helm does not delete the objects that only the
+// upgrade has in that second one, so helmRollback stops before it while some of
+// those that rollback deletes exist.
 func helmRollback(ctx context.Context, k *kube, timeout string, revision int) error {
 	if err := orphanResizedSets(ctx, k, revision); err != nil {
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: warning: cannot compare the volume sizes with revision %d: %v\n", revision, err)
 	}
-	return k.helmWait(ctx, timeout, "rollback", k.release, strconv.Itoa(revision))
+	before, _, err := readHelmState(ctx, k)
+	if err != nil {
+		return err
+	}
+	var added newObjects
+	var addedErr error
+	if before.Info.Status != "deployed" {
+		added, addedErr = readNewObjects(ctx, k, before, revision)
+		_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: helm can refuse the first try with an error such as \"no Role with the name ... found\", because the last upgrade did not finish. Do not stop this command then: it runs the helm rollback again, or prints what to do first")
+	}
+	args := []string{"rollback", k.release, strconv.Itoa(revision)}
+	err = k.helmWait(ctx, timeout, args...)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	after, _, stateErr := readHelmState(ctx, k)
+	if stateErr != nil || after.Version <= before.Version || after.Info.Status != "failed" || !helmMissedObject.MatchString(after.Info.Description) {
+		return err
+	}
+	if addedErr != nil {
+		return fmt.Errorf("%w. The CLI did not run helm rollback again, because it cannot tell which objects of the interrupted upgrade would stay: %w", err, addedErr)
+	}
+	if names := added.removed(); len(names) > 0 {
+		return fmt.Errorf("%w. The upgrade that did not finish made these objects, and helm does not delete them in a second rollback: %s. "+
+			"Delete them with kubectl before you run helm rollback again", err, strings.Join(names, ", "))
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: helm refused an object that the interrupted upgrade left (%s); rolling back again\n", after.Info.Description)
+	if err := k.helmWait(ctx, timeout, args...); err != nil {
+		return err
+	}
+	if names := added.kept(); len(names) > 0 {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: note: the interrupted upgrade made these objects, and neither helm nor the CLI deleted them: %s\n", strings.Join(names, ", "))
+	}
+	return nil
 }
+
+// helmMissedObject finds the error of a helm rollback over an object that
+// exists and that the last revision does not have.
+var helmMissedObject = regexp.MustCompile(`with the name "[^"]+" (not )?found`)
 
 func orphanResizedSets(ctx context.Context, k *kube, revision int) error {
 	manifest, err := k.helm(ctx, "get", "manifest", k.release, "--revision", strconv.Itoa(revision))

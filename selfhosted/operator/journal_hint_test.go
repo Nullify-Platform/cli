@@ -20,7 +20,7 @@ func TestRevertHint(t *testing.T) {
 			want: ", or revert data and chart with nullify selfhosted rollback --backup '/my b' (the preview prints how to confirm it; it replaces the databases with the backup, and the data written since the backup is lost)"},
 		{name: "a backup without databases", j: journal{BackupDir: "/b", SkipDatabases: true, FromRevision: 3},
 			want: ", or revert it: stop the workloads with nullify selfhosted maintenance on --apply, restore the provider snapshot of the databases taken before the upgrade, run nullify selfhosted migrate reset-runtime --apply, " +
-				"then helm rollback nullify 3 --namespace nullify --kube-context prod, then nullify selfhosted maintenance off --apply --force"},
+				"and only when the databases are back, because the earlier release cannot use the new schema, helm rollback nullify 3 --namespace nullify --kube-context prod (when helm answers that it did not find an object with the name of an old one, run it a second time), then nullify selfhosted maintenance off --apply --force"},
 		{name: "no backup and no revision", j: journal{NoBackup: true}, want: ""},
 		{name: "an incomplete backup, before helm upgrade", want: "",
 			j: journal{Operation: operationUpgrade, BackupDir: "/b", FromRevision: 3, FromDeployed: "2026-12-01T00:00:00Z", Steps: []journalStep{{Name: stepBackup, State: stepFailed}}}},

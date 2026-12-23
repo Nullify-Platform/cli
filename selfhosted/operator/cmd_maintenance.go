@@ -179,7 +179,9 @@ func upgradeCommand(s *settings) *cobra.Command {
 			"A failure before helm upgrade starts the workloads again. When helm upgrade or the checks fail, upgrade rolls\n" +
 			"back by itself: with a backup of the databases it restores the databases and rolls helm back to the revision\n" +
 			"before the upgrade (nullify selfhosted rollback); without one it rolls helm back only when the target chart\n" +
-			"has the migration key of the installed chart, so no migration ran. In other cases, and with --no-rollback,\n" +
+			"has the migration key of the installed chart, so no migration ran. The rollback to\n" +
+			"the backup also deletes the objects without data that only the failed upgrade made, and lists them.\n" +
+			"In other cases, and with --no-rollback,\n" +
 			"the release stays in maintenance mode: fix the cause and run upgrade --resume --apply, or rollback --backup\n" +
 			"<dir> --apply. --resume keeps the --no-rollback of the first run, and does not restore the databases by itself\n" +
 			"when an earlier run already started the new release: it prints the rollback command. --chart instead of --to upgrades to a chart that the CLI does not verify.",

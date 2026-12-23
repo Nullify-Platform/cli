@@ -30,7 +30,7 @@ func storedChart(ctx context.Context, k *kube) (chartSource, func(), error) {
 	if err != nil {
 		return chartSource{}, nil, err
 	}
-	secret := fmt.Sprintf("sh.helm.release.v1.%s.v%d", k.release, metadata.Revision)
+	secret := helmRecordName(k, metadata.Revision)
 	_, data, found, err := readSecret(ctx, k, secret)
 	if err != nil {
 		return chartSource{}, nil, err

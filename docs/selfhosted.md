@@ -327,8 +327,8 @@ by itself:
 | Case | What the automatic rollback does |
 | --- | --- |
 | helm made no new revision | Nothing changed: it starts the workloads again and closes the journal. |
-| The backup has the databases | It runs `rollback --backup <dir>`: it restores every database from the backup and rolls helm back to the revision of the backup. The data written after the backup is lost; the release was in maintenance mode, so no scan wrote data. |
-| No backup of the databases (`--no-backup` or `--backup-skip-databases`), and the target chart has the migration key of the installed chart | No migration ran, so it rolls helm back to the revision before the upgrade and starts the workloads. |
+| The backup has the databases | It runs `rollback --backup <dir>`: it restores every database from the backup and rolls helm back to the revision of the backup. The data written after the backup is lost; the release was in maintenance mode, so no scan wrote data. It also deletes the objects of the release without data that only the failed upgrade made, without a preview; the output and `maintenance status` list them. |
+| No backup of the databases (`--no-backup` or `--backup-skip-databases`), and the target chart has the migration key of the installed chart | No migration ran, so it rolls helm back to the revision before the upgrade and starts the workloads. When helm refuses and objects that only the failed upgrade made still exist, it stops, names them and keeps the lock. |
 | No backup of the databases, and the migrations changed | It does not roll back: migrations are forward only, and only a backup or your provider snapshot returns the data. The release stays in maintenance mode with the lock. To go back, stop the workloads with `maintenance on --apply`, restore the snapshot to the same endpoint, then run `migrate reset-runtime --apply`, `helm rollback` and `maintenance off --apply --force`: the error prints the commands. |
 
 Only a release that cannot serve rolls back: the API or another workload is
@@ -392,9 +392,13 @@ do.
 The error is `ErrRolledBack` when the rollback worked: the release runs the
 earlier version again. `--no-rollback` keeps a failed upgrade in maintenance
 mode instead, as does a signal. With the release in maintenance mode, the
-release keeps the lock. When helm reports the release as `pending-upgrade` after an interrupted
-`helm upgrade`, `upgrade --resume` stops and tells you how to roll helm back to
-the last deployed revision first. A resume before `helm upgrade` stops the
+release keeps the lock. When a killed run leaves the release as `pending-upgrade` in helm,
+`upgrade --resume` finishes the upgrade: it marks that helm revision failed, when
+the revision is of this upgrade and no helm command can still run, and saves the
+earlier record in `~/.nullify/selfhosted/installs/` first. When it is not sure, it
+changes nothing and prints the rollback command. `rollback --backup` works from
+`pending-upgrade`, `pending-rollback` and `failed`. Do not run `helm rollback` by
+hand: it starts the earlier version on the migrated databases. A resume before `helm upgrade` stops the
 workloads again and makes its own backup, because the release can have run since
 the earlier one. The new backup goes to `resume-<time>` in the backup folder, the
 earlier backup stays, and the output names both. This needs the backup
@@ -600,8 +604,10 @@ each Service of type LoadBalancer of the release is internal (`load balancer
 --apply` makes the safe fixes, which change no workload and lose no data: new
 image pull Secrets, the licence Secret from a newer `--license` file, the
 Secrets that `secrets init` makes, the missing users of the bundled object store
-(it runs the bucket Job again), and the missing or changed admission policies. It prints the other fixes (a pending helm
-revision, a stale maintenance lock) for you to run after you check them.
+(it runs the bucket Job again), the missing or changed admission policies, and a helm revision that a killed
+command left pending when no operation of the CLI is open. It prints the other
+fixes (an unfinished operation, a stale maintenance lock) for you to run after you
+check them.
 
 | Command | What it does |
 | --- | --- |

@@ -692,6 +692,11 @@ type helmPlan struct {
 // dry run reads no Secrets of the cluster, which the wizard may create later.
 func dryRun(ctx context.Context, k *kube, args ...string) (*helmPlan, error) {
 	out, err := k.helm(ctx, append(args, "--dry-run=client", "--output", "json")...)
+	if err != nil && strings.Contains(err.Error(), helmBusy) {
+		if pending := checkHelmNotPending(ctx, k); pending != nil {
+			return nil, pending
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("render the chart with the values: %w", err)
 	}

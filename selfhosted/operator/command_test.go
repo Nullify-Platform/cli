@@ -762,7 +762,7 @@ func TestCommand(t *testing.T) {
 		{name: "a restore checks Temporal before it stops or changes anything of the release", dir: noCheckout,
 			args: []string{"restore", "--apply", "--stamp", "20261130T023000Z", "--yes", "--confirm-release", testConfirmation, "--kube-context", "prod", "--chart", "/chart"},
 			responses: []response{
-				{match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed}, {match: "helm*show chart*", out: "version: 1.2.0\n"},
+				{match: "helm*status nullify*", out: helmDeployed}, {match: "helm*list*", out: installed}, {match: "helm*get metadata*", out: deployed}, {match: "helm*show chart*", out: "version: 1.2.0\n"},
 				{match: "helm*get values*", out: `{"advanced":{"temporal":{"mode":"external"},"postgresql":{"databases":{"temporal":"temporal"}}}}`},
 				{match: "kubectl*get configmap*", out: `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"databases\":[\"nullify\",\"temporal\"]}"}}`},
 				{match: "helm*--dry-run=client*", out: `{"manifest":"kind: Job\nmetadata: {name: nullify-restore-20261130t023000z}\n"}`},
@@ -777,6 +777,7 @@ func TestCommand(t *testing.T) {
 				"helm --kube-context prod --namespace nullify show chart /chart",
 				"helm --kube-context prod --namespace nullify get values nullify --all --output json",
 				"kubectl --context prod --namespace nullify get configmap nullify-operator -o json",
+				"helm --kube-context prod --namespace nullify status nullify --output json",
 				"helm --kube-context prod --namespace nullify upgrade nullify /chart --reset-then-reuse-values --set advanced.backup.restore.stamp=20261130T023000Z --dry-run=client --output json",
 				"kubectl --context prod --namespace nullify get deployment nullify-api -o json",
 				"kubectl --context prod --namespace nullify apply -f -",
