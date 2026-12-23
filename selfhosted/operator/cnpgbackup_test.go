@@ -108,8 +108,6 @@ func TestBackupInClusterTakesACNPGBaseBackup(t *testing.T) {
 			require.Contains(t, string(manifest), `"cluster":{"name":"nullify-pg"}`)
 		})
 	}
-
-	require.ErrorIs(t, backupInCluster(t.Context(), testKube(), &chartValues{}, "1m"), ErrInvalidOption)
 }
 
 func TestNameBlockedArchive(t *testing.T) {

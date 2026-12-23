@@ -2,6 +2,7 @@ package operator
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"maps"
 	"os"
@@ -137,17 +138,19 @@ func TestBackupVerifyNamesTheRuntimeServerThatTheBackupLeavesOut(t *testing.T) {
 func TestBackupRefusesTokenDatabaseDumpsBeforeWriting(t *testing.T) {
 	tests := []struct {
 		name    string
+		values  string
 		options backupOptions
 		want    string
 	}{
 		{name: "local database dumps", want: "use a local backup with --skip-databases"},
-		{name: "cronjob database dumps", options: backupOptions{inCluster: true}, want: "use a local backup with --skip-databases"},
+		{name: "in-cluster backups that the release does not have", options: backupOptions{inCluster: true}, want: "--in-cluster needs advanced.backup.enabled"},
+		{name: "cronjob database dumps", values: `{"advanced":{"backup":{"enabled":true}}}`, options: backupOptions{inCluster: true}, want: "use a local backup with --skip-databases"},
 		{name: "local values and Secrets proceed to validate the recipient", options: backupOptions{skipDatabases: true}, want: "--recipient too when setup kept no backup certificate"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, []response{
-				{match: "helm * get values *", out: "{}"},
+				{match: "helm * get values *", out: cmp.Or(tt.values, "{}")},
 				{match: "kubectl * get configmap *", out: `{"data":{"facts.json":"{\"readonlyPostgres\":{\"tokenAuth\":true}}"}}`},
 			})
 			options := tt.options
@@ -160,6 +163,24 @@ func TestBackupRefusesTokenDatabaseDumpsBeforeWriting(t *testing.T) {
 			require.ErrorContains(t, err, tt.want)
 			require.NoDirExists(t, options.output)
 		})
+	}
+}
+
+// TestBackupInClusterPreviewRefusesAsTheBackup runs the command with and
+// without --apply on a release that has no scheduled backup.
+func TestBackupInClusterPreviewRefusesAsTheBackup(t *testing.T) {
+	for _, args := range [][]string{{"--in-cluster"}, {"--in-cluster", "--apply", "--yes"}} {
+		testHome(t)
+		fakeTools(t, []response{
+			{match: "helm * get values *", out: "{}"},
+			{match: "kubectl * get configmap *", out: `{"data":{"facts.json":"{}"}}`},
+		})
+
+		out, _, err := runSelfhosted(t, Options{}, append([]string{"backup", "--kube-context", "c"}, args...)...)
+
+		require.ErrorIs(t, err, ErrInvalidOption, args)
+		require.ErrorContains(t, err, "--in-cluster needs advanced.backup.enabled", args)
+		require.NotContains(t, out, "would back up", args)
 	}
 }
 

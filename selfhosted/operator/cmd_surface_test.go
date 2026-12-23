@@ -1100,6 +1100,39 @@ func TestHealthWatchPrintsOneEnvelopePerRun(t *testing.T) {
 	require.NotEmpty(t, e.Checks)
 }
 
+// TestHealthHidesTheChecksThatASignalStopped runs the checks in a context that
+// a signal cancelled.
+func TestHealthHidesTheChecksThatASignalStopped(t *testing.T) {
+	for _, tt := range []struct {
+		args    []string
+		wantErr error
+	}{
+		{args: []string{"health"}, wantErr: ErrInterrupted},
+		{args: []string{"diagnose"}, wantErr: ErrInterrupted},
+		{args: []string{"health", "--watch", "1m"}},
+		{args: []string{"health", "--watch", "1m", "--output", "json"}},
+	} {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			testHome(t)
+			fakeTools(t, nil)
+			ctx, cancel := context.WithCancelCause(t.Context())
+			cancel(ErrInterrupted)
+			cmd := New(Options{})
+			var stdout strings.Builder
+			cmd.SetOut(&stdout)
+			cmd.SetErr(new(strings.Builder))
+			cmd.SetArgs(append(slices.Clone(tt.args), "--kube-context", "c"))
+
+			err := cmd.ExecuteContext(ctx)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.NotErrorIs(t, err, ErrChecksFailed)
+			require.NotContains(t, stdout.String(), "FAIL")
+			require.NotContains(t, stdout.String(), "canceled")
+		})
+	}
+}
+
 func TestLogsFlags(t *testing.T) {
 	testHome(t)
 	calls := fakeTools(t, []response{{match: "kubectl * get pods *", out: "pod/acme-api-1\n"}})

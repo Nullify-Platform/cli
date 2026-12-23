@@ -123,6 +123,16 @@ func interruption(ctx context.Context) error {
 	return nil
 }
 
+// checksInterrupted returns the error of a run of checks that the signal of ctx
+// stopped, or nil.
+func checksInterrupted(ctx context.Context) error {
+	cause := interruption(ctx)
+	if cause == nil {
+		return nil
+	}
+	return fmt.Errorf("%w. The checks did not end, so this result is not complete", cause)
+}
+
 // outliveTerminal lets a run clean up after its terminal or the reader of its
 // output is gone. Until stop, a write to a closed pipe returns an error and does
 // not end the process. ignoreHangup ignores SIGHUP from then on, also in the

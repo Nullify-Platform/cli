@@ -821,6 +821,13 @@ func backupCommand(s *settings) *cobra.Command {
 		return withResult(cmd, k, func() (any, error) {
 			result := backupResult{Apply: !preview, Dir: o.output}
 			if preview {
+				values, err := installedRelease(cmd.Context(), k)
+				if err != nil {
+					return result, err
+				}
+				if err := checkBackupMode(values, o, o.skipDatabasesFlag()); err != nil {
+					return result, err
+				}
 				if !o.inCluster {
 					if err := checkBackupTarget(cmd.Context(), o); err != nil {
 						return result, err
