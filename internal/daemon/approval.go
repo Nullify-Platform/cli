@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
 )
 
