@@ -206,7 +206,7 @@ func TestResumeRefusesTheMask(t *testing.T) {
 		{name: "--set, before helm upgrade", journal: journal{Set: []string{"b=1,a.password=" + redacted}}, wantErr: ErrInvalidOption, want: "a.password.*Do not continue"},
 		{name: "a killed run that did not start helm", journal: journal{Set: []string{"a.password=" + redacted}, Killed: true, BackupDir: "/backup", FromRevision: 3, FromDeployed: "2026-12-01T00:00:00Z"},
 			wantErr: ErrInvalidOption, want: "Do not continue the unfinished upgrade: end it with " + startAndUnlock},
-		{name: "a killed run that started helm", journal: journal{Set: []string{"a.password=" + redacted}, Killed: true, BackupDir: "/backup", Steps: []journalStep{{Name: stepUpgrade, State: stepStarted}}},
+		{name: "a killed run that started helm", journal: journal{Set: []string{"a.password=" + redacted}, Killed: true, BackupDir: "/backup", Steps: []journalStep{{Name: stepBackup, State: stepDone}, {Name: stepUpgrade, State: stepStarted}}},
 			wantErr: ErrInvalidOption, want: "Do not continue the unfinished upgrade: revert data and chart with nullify selfhosted rollback --backup /backup"},
 		{name: "a killed run without a backup or a revision", journal: journal{Set: []string{"a.password=" + redacted}, Killed: true},
 			wantErr: ErrInvalidOption, want: "Do not continue the unfinished upgrade: see nullify selfhosted maintenance status"},

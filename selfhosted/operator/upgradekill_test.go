@@ -363,6 +363,71 @@ func TestResumeOfAnUpgradeThatClosedItsJournal(t *testing.T) {
 	}
 }
 
+// TestResumeAfterMaintenanceOnRunsHelmAgain stops the workloads of an upgrade
+// that failed after helm upgrade, as maintenance on tells the operator to do
+// before a resume. Without another helm upgrade, the checks find no workloads.
+func TestResumeAfterMaintenanceOnRunsHelmAgain(t *testing.T) {
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	tests := []struct {
+		name string
+		stop func(*testing.T)
+		want []string
+	}{
+		{name: "the workloads run", stop: func(*testing.T) {}},
+		{name: "maintenance on stopped them", stop: func(t *testing.T) {
+			require.NoError(t, maintenanceOn(t.Context(), testKube(), "45m", false, false))
+		}, want: []string{"helm", "start"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+			_, err := c.upgrade(t, helmWorks, stepResume, false)
+			require.ErrorIs(t, err, ErrInterrupted)
+			tt.stop(t)
+			before := len(c.events(t))
+
+			_, err = c.upgrade(t, helmWorks, "", true)
+
+			require.NoError(t, err)
+			changes := slices.DeleteFunc(c.events(t)[before:], func(event string) bool { return event != "helm" && event != "start" })
+			require.Equal(t, tt.want, append([]string(nil), changes...))
+			require.Equal(t, "running", strings.TrimSpace(string(mustRead(t, filepath.Join(c.dir, "workloads")))))
+			require.Equal(t, journalDone, c.journal(t).State)
+		})
+	}
+}
+
+// TestUnlockBeforeHelmNamesOnlyCommandsThatWork kills an upgrade before helm
+// upgrade and runs the command that maintenance unlock names to end it.
+func TestUnlockBeforeHelmNamesOnlyCommandsThatWork(t *testing.T) {
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	for _, last := range []string{"stop", "backup stopped", "journal backup done"} {
+		t.Run(last, func(t *testing.T) {
+			c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+			_, err := c.upgrade(t, helmWorks, "", false)
+			require.NoError(t, err)
+			kill := slices.Index(c.events(t), last) + 1
+			require.Positive(t, kill)
+			c = newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+			c.set(t, "kill", strconv.Itoa(kill))
+			_, err = c.upgrade(t, helmWorks, "", false)
+			require.Error(t, err)
+			c.revive(t)
+			var out strings.Builder
+			k := testKube()
+			k.stdout = &out
+
+			require.NoError(t, maintenanceUnlock(t.Context(), k, strings.NewReader(""), true, true, testConfirmation))
+
+			require.Contains(t, out.String(), "next: continue it with nullify selfhosted upgrade --resume --apply, or end it with "+startAndUnlock+": it did not change the release yet\n")
+			require.NoError(t, maintenanceOff(t.Context(), testKube(), "45m", true))
+			require.Equal(t, "running", strings.TrimSpace(string(mustRead(t, filepath.Join(c.dir, "workloads")))))
+		})
+	}
+}
+
 // TestResumeBeforeHelmTakesItsOwnBackup resumes an upgrade that was killed after
 // its backup, before helm upgrade.
 func TestResumeBeforeHelmTakesItsOwnBackup(t *testing.T) {

@@ -14,12 +14,16 @@ func TestRevertHint(t *testing.T) {
 		j    journal
 		want string
 	}{
-		{name: "a backup with databases", j: journal{BackupDir: "/b", FromRevision: 3},
+		{name: "a backup with databases", j: journal{BackupDir: "/b", FromRevision: 3, Steps: []journalStep{{Name: stepBackup, State: stepDone}}},
 			want: ", or revert data and chart with nullify selfhosted rollback --backup /b (the preview prints how to confirm it; it replaces the databases with the backup, and the data written since the backup is lost)"},
 		{name: "a backup without databases", j: journal{BackupDir: "/b", SkipDatabases: true, FromRevision: 3},
 			want: ", or revert it: stop the workloads with nullify selfhosted maintenance on --apply, restore the provider snapshot of the databases taken before the upgrade, run nullify selfhosted migrate reset-runtime --apply, " +
 				"then helm rollback nullify 3 --namespace nullify --kube-context prod, then nullify selfhosted maintenance off --apply --force"},
 		{name: "no backup and no revision", j: journal{NoBackup: true}, want: ""},
+		{name: "an incomplete backup, before helm upgrade", want: "",
+			j: journal{Operation: operationUpgrade, BackupDir: "/b", FromRevision: 3, FromDeployed: "2026-12-01T00:00:00Z", Steps: []journalStep{{Name: stepBackup, State: stepFailed}}}},
+		{name: "a complete backup, before helm upgrade", want: "",
+			j: journal{Operation: operationUpgrade, BackupDir: "/b", FromRevision: 3, FromDeployed: "2026-12-01T00:00:00Z", Steps: []journalStep{{Name: stepBackup, State: stepDone}}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

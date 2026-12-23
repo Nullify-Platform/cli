@@ -600,6 +600,12 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		return u.run(ctx)
 	}
 
+	stopped := false
+	if o.resume && j.finished(stepUpgrade) {
+		if stopped, err = hasStoppedDeployments(ctx, k); err != nil {
+			return err
+		}
+	}
 	if _, err := acquireLease(ctx, k, holder, operationUpgrade, u.now(), j.endedHolder()); err != nil {
 		return err
 	}
@@ -632,6 +638,12 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	if o.resume && !u.servedBefore {
 		_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: helm upgrade did not start in the earlier run, so this run stops the workloads again and makes its own backup")
 		j.forget(stepQuiesce, stepBackup)
+	}
+	if stopped {
+		const again = "the workloads were stopped after helm upgrade, so this run does helm upgrade and the checks again"
+		_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: "+again)
+		j.record(stepUpgrade, stepStarted, again, u.now())
+		j.forget(stepCheck, stepResume)
 	}
 	j.Holder, j.State, j.Error, j.Killed = holder, journalRunning, "", false
 	u.journal = j
@@ -750,8 +762,7 @@ func resumeChart(ctx context.Context, k *kube, j *journal, src releaseSource, cl
 		}
 		path, _, remove, err := privateChart(target.chart, j.ChartSHA256)
 		if err != nil {
-			return nil, fmt.Errorf("%w; run nullify selfhosted maintenance status, and when the release cache no longer has the chart of the operation, revert with nullify selfhosted rollback --backup %s (the preview prints how to confirm it; it %s)",
-				err, firstNonEmpty(j.BackupDir, "<dir>"), replacesData)
+			return nil, fmt.Errorf("%w; run nullify selfhosted maintenance status, and when the release cache no longer has the chart of the operation, do not continue it: %s", err, j.wayOut(k))
 		}
 		return &resumedChart{ref: path, downgrade: release.Compare(j.To, target.from) < 0, remove: remove}, nil
 	}
@@ -868,12 +879,7 @@ func resumableJournal(ctx context.Context, k *kube, operation string) (*journal,
 		return nil, fmt.Errorf("%w: the %s of release %s is %s", ErrNoJournal, j.Operation, k.release, j.State)
 	}
 	if err := refuseMaskedInput(j.Values, j.Set); err != nil && !j.finished(stepUpgrade) {
-		wayOut := strings.TrimPrefix(j.giveUpHint()+j.revertHint(k), ", or ")
-		if !helmStarted(ctx, k, j) {
-			wayOut = "end it with " + startAndUnlock
-		}
-		return nil, fmt.Errorf("%w. Do not continue the unfinished %s: %s. Then run it again with the real values",
-			err, j.Operation, firstNonEmpty(wayOut, "see nullify selfhosted maintenance status"))
+		return nil, fmt.Errorf("%w. Do not continue the unfinished %s: %s. Then run it again with the real values", err, j.Operation, j.wayOut(k))
 	}
 	return j, nil
 }

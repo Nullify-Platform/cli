@@ -415,6 +415,21 @@ func stopDeployments(ctx context.Context, k *kube, temporal []string) (time.Dura
 	return grace, nil
 }
 
+// hasStoppedDeployments reports whether a stop of the workloads left a
+// Deployment of the release without replicas.
+func hasStoppedDeployments(ctx context.Context, k *kube) (bool, error) {
+	var list deploymentList
+	if err := k.getJSON(ctx, &list, "deployments", "--selector", ownedSelector(k.release)); err != nil {
+		return false, fmt.Errorf("list the Deployments of release %s: %w", k.release, err)
+	}
+	for _, item := range list.Items {
+		if item.Spec.Replicas == 0 && item.Metadata.Annotations[replicasAnnotation] != "" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // startDeployments gives each stopped Deployment of only, or each stopped
 // Deployment when only is nil, its replicas back. Helm does so only where the
 // chart sets replicas, so not with an autoscaler.
