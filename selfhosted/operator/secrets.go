@@ -699,6 +699,10 @@ type clusterSecret struct {
 		Labels          map[string]string `json:"labels"`
 		Annotations     map[string]string `json:"annotations"`
 		ResourceVersion string            `json:"resourceVersion"`
+		OwnerReferences []struct {
+			Kind string `json:"kind"`
+			Name string `json:"name"`
+		} `json:"ownerReferences"`
 	} `json:"metadata"`
 	Data map[string]string `json:"data"`
 }

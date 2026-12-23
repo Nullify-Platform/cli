@@ -1,7 +1,6 @@
 package operator
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,11 +10,11 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 )
 
 // rotation is a secret that secrets rotate changes. Its new value needs only a
-// restart of the workloads that read it, and no stored data depends on it.
+// restart of the workloads that read it. No stored data is lost: at most,
+// people sign in again.
 type rotation struct {
 	name string
 	key  string
@@ -40,9 +39,9 @@ func rotations() []rotation {
 		{name: "task-token-key", key: "task-token-key", secret: generated, group: randomKey("task-token-key", 48, alphanumeric),
 			interruption: "Tasks that run now cannot report their result, and their steps fail or time out."},
 		{name: "job-token-key", key: "job-token-key", secret: generated, group: randomKey("job-token-key", 48, alphanumeric),
-			interruption: "The API refuses the calls of the Jobs that run now, so they fail. A Job that starts before both workloads have the new key can fail too."},
+			interruption: "Everyone who is signed in must sign in again, at the latest after 15 minutes. The API refuses the calls of the Jobs that run now, so they fail. A Job that starts before all workloads have the new key can fail too."},
 		{name: "gitmirror-signing-key", key: "gitmirror-signing-key", secret: generated, group: randomKey("gitmirror-signing-key", 64, alphanumeric),
-			interruption: "Clones through the git mirror fail until all of these workloads have the new key."},
+			interruption: "Clones through the git mirror fail until all of these workloads have the new key. Jobs that run now cannot clone through it until they end."},
 		{name: "oidc-client-secret", key: "oidc-client-secret", group: randomKey("oidc-client-secret", 40, alphanumeric),
 			secret: func(k *kube, values *chartValues) (string, error) {
 				if custom := values.Identity.ClientSecretSecret; custom != "" || values.Identity.Mode != "dex" {
@@ -50,7 +49,7 @@ func rotations() []rotation {
 				}
 				return generated(k, values)
 			},
-			interruption: "Nobody can sign in, and a sign-in session can fail to renew, until both the API and Dex have the new secret."},
+			interruption: "Nobody can sign in, and a sign-in session can fail to renew, until both the API and Dex have the new secret. The other workloads in the list only mount this Secret, and restart too: tasks and scans that run can start again."},
 		{name: "grafana-admin-password", key: "admin-password", group: randomKey("admin-password", 32, alphanumeric),
 			secret: func(k *kube, values *chartValues) (string, error) {
 				if values.Observability.Mode != "bundled" {
@@ -61,7 +60,7 @@ func rotations() []rotation {
 				}
 				return name(k.release, "grafana"), nil
 			},
-			interruption: "Grafana does not answer while it restarts."},
+			interruption: "Grafana does not answer while it restarts. It loses the users, silences and dashboards that people made in its own pages."},
 	}
 }
 
@@ -102,9 +101,7 @@ func secretsRotateCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			ctx, stop := interruptible(cmd.Context())
-			defer stop()
-			return rotateSecret(ctx, cmd, k, args[0], apply, s.timeoutValue())
+			return rotateSecret(cmd.Context(), cmd, k, args[0], apply, s.timeoutValue())
 		},
 	}
 	cmd.Flags().BoolVar(&apply, "apply", false, "write the new value and restart the workloads (default: preview only)")
@@ -126,7 +123,7 @@ func findRotation(name string) (rotation, error) {
 }
 
 // rotateSecret writes a new value and restarts its readers. When a reader does
-// not start, or a signal cancels ctx, the earlier value comes back.
+// not start, or a signal stops the run, the earlier value comes back.
 func rotateSecret(ctx context.Context, cmd *cobra.Command, k *kube, name string, apply bool, timeout string) error {
 	r, err := findRotation(name)
 	if err != nil {
@@ -143,18 +140,17 @@ func rotateSecret(ctx context.Context, cmd *cobra.Command, k *kube, name string,
 	if err != nil {
 		return err
 	}
-	_, data, _, err := readSecret(ctx, k, secret)
+	current, data, _, err := readSecret(ctx, k, secret)
 	if err != nil {
 		return err
+	}
+	if writer := current.writer(); writer != "" {
+		return fmt.Errorf("%w: %s manages Secret %s and would write the old value again. Change key %s there, then restart the workloads that nullify selfhosted secrets list names", ErrInvalidOption, writer, secret, r.key)
 	}
 	if len(data[r.key]) == 0 {
 		return fmt.Errorf("%w: Secret %s has no key %s. nullify selfhosted secrets init --apply makes it", ErrSecretIncomplete, secret, r.key)
 	}
-	manifest, err := k.helm(ctx, "get", "manifest", k.release)
-	if err != nil {
-		return fmt.Errorf("read the manifest of release %s: %w", k.release, err)
-	}
-	readers, err := keyReaders(manifest, secret, r.key)
+	readers, err := keyReaders(ctx, k, secret, r.key)
 	if err != nil {
 		return err
 	}
@@ -170,36 +166,65 @@ func rotateSecret(ctx context.Context, cmd *cobra.Command, k *kube, name string,
 		})
 	}
 
-	if err := checkReleaseFree(ctx, k, time.Now()); err != nil {
+	if err := applyRotation(ctx, k, r, secret, readers, timeout); err != nil {
 		return err
-	}
-	added, err := r.group.make(nil)
-	if err != nil {
-		return err
-	}
-	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s\n", r.interruption)
-	snapshots, err := writeSecretKeys(ctx, k, []secretWrite{{name: secret, data: added}})
-	if err != nil {
-		return err
-	}
-	if err := restartReaders(ctx, k, readers, timeout); err != nil {
-		if ctx.Err() != nil {
-			err = context.Cause(ctx)
-		}
-		cleanup := context.WithoutCancel(ctx)
-		restored, restoreErr := restoreSecretKeys(cleanup, k, snapshots)
-		if restoreErr != nil {
-			return errors.Join(err, restoreErr, fmt.Errorf("run nullify selfhosted secrets rotate %s --apply again", r.name))
-		}
-		if back := restartReaders(cleanup, k, readers, timeout); back != nil {
-			return errors.Join(fmt.Errorf("%w.%s", err, restored), fmt.Errorf("the restart with the earlier value failed too: %w", back))
-		}
-		return fmt.Errorf("%w.%s The workloads run with it", err, restored)
 	}
 	return emit(cmd, result, func(w io.Writer) error {
 		_, err := fmt.Fprintf(w, "Key %s of Secret %s has a new value, and %s read it. Make a new backup: nullify selfhosted backup\n", r.key, secret, strings.Join(readers, ", "))
 		return err
 	})
+}
+
+// applyRotation writes the new value and restarts the readers while it holds
+// the maintenance Lease, so that no upgrade, backup or other rotation runs at
+// the same time.
+func applyRotation(ctx context.Context, k *kube, r rotation, secret string, readers []string, timeout string) error {
+	if err := refuseUnfinished(ctx, k); err != nil {
+		return err
+	}
+	holder := newHolder()
+	if _, err := acquireLease(ctx, k, holder, operationRotate, time.Now(), ""); err != nil {
+		return err
+	}
+	sig := catchSignals(ctx, k.stderr, operationRotate)
+	defer sig.stop()
+
+	var snapshots []secretSnapshot
+	err := runHeld(sig, k, holder, operationRotate, func(ctx context.Context) error {
+		added, err := r.group.make(nil)
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s\n", r.interruption)
+		if snapshots, err = writeSecretKeys(ctx, k, []secretWrite{{name: secret, data: added}}); err != nil {
+			return err
+		}
+		return restartReaders(ctx, k, readers, timeout)
+	})
+	if errors.Is(err, ErrLeaseLost) {
+		return fmt.Errorf("%w. Run nullify selfhosted secrets rotate %s --apply again when the other run ended: the workloads can have different values", err, r.name)
+	}
+	if err != nil && len(snapshots) > 0 {
+		err = undoRotation(sig.cleanup, k, r, snapshots, readers, err)
+	}
+	return errors.Join(err, freeLock(sig.cleanup, k, holder, operationRotate))
+}
+
+// undoRotation writes the earlier value again after the failure cause, and
+// restarts the readers.
+func undoRotation(ctx context.Context, k *kube, r rotation, snapshots []secretSnapshot, readers []string, cause error) error {
+	again := fmt.Errorf("the workloads can have different values: run nullify selfhosted secrets rotate %s --apply again", r.name)
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: writing the earlier value again and restarting %s. Wait for the end. If you stop it, run nullify selfhosted secrets rotate %s --apply again\n",
+		strings.Join(readers, ", "), r.name)
+
+	restored, err := restoreSecretKeys(ctx, k, snapshots)
+	if err != nil {
+		return errors.Join(cause, err, again)
+	}
+	if err := restartReaders(ctx, k, readers, cleanupRolloutLimit.String()); err != nil {
+		return errors.Join(fmt.Errorf("%w.%s", cause, restored), fmt.Errorf("the restart with the earlier value failed too: %w", err), again)
+	}
+	return fmt.Errorf("%w.%s The workloads run with it", cause, restored)
 }
 
 // restartReaders restarts the workloads together, so that the time in which
@@ -216,34 +241,55 @@ func restartReaders(ctx context.Context, k *kube, readers []string, timeout stri
 	return nil
 }
 
-// keyReaders returns the Deployments and StatefulSets of the manifest that read
+// keyReaders returns the Deployments and StatefulSets of the release that read
 // key of secret, as kind/name: one that names the key, and one that takes the
-// whole Secret.
-func keyReaders(manifest []byte, secret, key string) ([]string, error) {
-	var readers []string
-	decoder := yaml.NewDecoder(bytes.NewReader(manifest))
-	for {
-		var object struct {
-			Kind     string `yaml:"kind"`
+// whole Secret. It reads the cluster, because the manifest of the release does
+// not have the workers of older builds that still run.
+func keyReaders(ctx context.Context, k *kube, secret, key string) ([]string, error) {
+	var workloads struct {
+		Items []struct {
+			Kind     string `json:"kind"`
 			Metadata struct {
-				Name string `yaml:"name"`
-			} `yaml:"metadata"`
+				Name string `json:"name"`
+			} `json:"metadata"`
 			Spec struct {
-				Template any `yaml:"template"`
-			} `yaml:"spec"`
-		}
-		err := decoder.Decode(&object)
-		if errors.Is(err, io.EOF) {
-			slices.Sort(readers)
-			return readers, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("decode the manifest of the release: %w", err)
-		}
-		if (object.Kind == "Deployment" || object.Kind == "StatefulSet") && readsKey(object.Spec.Template, secret, key) {
-			readers = append(readers, strings.ToLower(object.Kind)+"/"+object.Metadata.Name)
+				Template any `json:"template"`
+			} `json:"spec"`
+		} `json:"items"`
+	}
+	if err := k.getJSON(ctx, &workloads, "deployments,statefulsets", "--selector", releaseSelector(k.release)); err != nil {
+		return nil, fmt.Errorf("read the workloads of release %s: %w", k.release, err)
+	}
+	var readers []string
+	for _, workload := range workloads.Items {
+		if readsKey(workload.Spec.Template, secret, key) {
+			readers = append(readers, strings.ToLower(workload.Kind)+"/"+workload.Metadata.Name)
 		}
 	}
+	slices.Sort(readers)
+	return readers, nil
+}
+
+// writer names what writes the Secret from another place, and would write the
+// old value again, or is empty.
+func (s clusterSecret) writer() string {
+	if owners := s.Metadata.OwnerReferences; len(owners) > 0 {
+		return owners[0].Kind + " " + owners[0].Name
+	}
+	if owner := releaseOwnerFromMetadata(s.Metadata.Labels, s.Metadata.Annotations); owner.IsGitOps() {
+		return owner.String()
+	}
+	_, synced := s.Metadata.Annotations["reconcile.external-secrets.io/data-hash"]
+	switch {
+	case synced || s.Metadata.Labels["reconcile.external-secrets.io/managed"] == "true":
+		return "External Secrets Operator"
+	case s.Metadata.Labels["secrets-store.csi.k8s.io/managed"] == "true":
+		return "the Secrets Store CSI driver"
+	}
+	if manager := s.Metadata.Labels["app.kubernetes.io/managed-by"]; manager != cliManager && manager != "Helm" {
+		return manager
+	}
+	return ""
 }
 
 func readsKey(value any, secret, key string) bool {
