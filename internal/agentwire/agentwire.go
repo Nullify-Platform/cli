@@ -222,6 +222,10 @@ const (
 	EventDiffChanged   = "diff.changed"
 )
 
+// EventTypes lists every event item type that this version knows. Nullify
+// stores other types too.
+var EventTypes = []string{EventSessionUpdate, EventStatus, EventUsage, EventError, EventDiffChanged}
+
 // maxEventTypeBytes is the longest event item type.
 const maxEventTypeBytes = 64
 

@@ -246,12 +246,15 @@ func (e Events) Last() Cursor {
 
 // RequestOption is one answer a person can choose. Kind is what the choice
 // means (OptionKinds): a client never reads the meaning from the id or the
-// label.
+// label. An option with no Kind is an OptionChoice.
 type RequestOption struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
-	Kind  string `json:"kind"`
+	Kind  string `json:"kind,omitempty"`
 }
+
+// maxRequestIDBytes is the longest request id of a host.
+const maxRequestIDBytes = 256
 
 // RequestOwner names the user or the team that must answer a request.
 type RequestOwner struct {
@@ -282,6 +285,9 @@ func (r Request) Validate() error {
 	if err := requireField("requestId", r.RequestID); err != nil {
 		return err
 	}
+	if len(r.RequestID) > maxRequestIDBytes {
+		return invalid("a requestId has at most %d bytes", maxRequestIDBytes)
+	}
 	if err := requireOneOf("kind", r.Kind, RequestKinds); err != nil {
 		return err
 	}
@@ -297,6 +303,9 @@ func (r Request) Validate() error {
 	for _, o := range r.Options {
 		if o.ID == "" || o.Label == "" {
 			return invalid("each option needs an id and a label")
+		}
+		if o.Kind == "" {
+			continue
 		}
 		if err := requireOneOf("option kind", o.Kind, OptionKinds); err != nil {
 			return err
