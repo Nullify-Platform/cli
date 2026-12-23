@@ -232,7 +232,7 @@ func TestCICommandsForAHiddenRepositoryWithFindings(t *testing.T) {
 				if r.URL.Path == "/admin/access/me" {
 					return http.StatusOK, `{"teamScopeEnabled":true}`
 				}
-				return map[bool]int{false: http.StatusOK, true: http.StatusForbidden}[tt.refused], `{"findings":[`+tt.finding+`],"numItems":1}`
+				return map[bool]int{false: http.StatusOK, true: http.StatusForbidden}[tt.refused], `{"findings":[` + tt.finding + `],"numItems":1}`
 			})
 
 			flags := map[string]string{"repository-id": tt.repository}
