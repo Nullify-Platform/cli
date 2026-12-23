@@ -82,9 +82,7 @@ func testClientSecret(ctx context.Context, client *http.Client, endpoint tokenEn
 	if err != nil || address.Scheme != "https" {
 		return fmt.Errorf("%w: the discovery document names no https token endpoint", ErrInvalidOption)
 	}
-	// The secret must not go to the target of a redirect.
-	direct := *client
-	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	direct := withoutRedirects(client)
 	direct.Timeout = probeTimeout
 
 	var refused, unclear error
@@ -92,7 +90,7 @@ func testClientSecret(ctx context.Context, client *http.Client, endpoint tokenEn
 		if len(endpoint.Methods) > 0 && !slices.Contains(endpoint.Methods, method) {
 			continue
 		}
-		answer, err := tryClient(ctx, &direct, address.String(), method, clientID, secret, redirectURI)
+		answer, err := tryClient(ctx, direct, address.String(), method, clientID, secret, redirectURI)
 		if err != nil {
 			return err
 		}

@@ -157,3 +157,32 @@ func TestReadChartErrorHidesTheLoginOfItsAddress(t *testing.T) {
 	require.ErrorContains(t, err, "failed to fetch https://charts.example.com/nullify-1.3.0.tgz : 403 Forbidden")
 	require.NotContains(t, err.Error(), "example-")
 }
+
+func TestPlanMissingSecretsOfAnIntegration(t *testing.T) {
+	saved := []savedSecret{
+		savedSecretOf("nullify-generated", "Opaque", map[string]string{"install-id": "YQ=="}),
+		savedSecretOf("nullify-slack", "Opaque", map[string]string{"app-id": "b2xk", "client-secret": "b2xk", "next-slack": "b2xk"}),
+	}
+	tests := []struct {
+		name  string
+		slack string
+		want  map[string]map[string]string
+	}{
+		{name: "an emptied id and used keys stay as they are", slack: `{"metadata":{"name":"nullify-slack"},"data":{"integration":"c2xhY2s=","app-id":"","client-secret":"bmV3"}}`, want: map[string]map[string]string{}},
+		{name: "a lost key comes back", slack: `{"metadata":{"name":"nullify-slack"},"data":{"integration":"c2xhY2s=","app-id":"bmV3"}}`, want: map[string]map[string]string{"nullify-slack": {"client-secret": "b2xk"}}},
+		{name: "an empty key of another Secret comes back", slack: `{"metadata":{"name":"nullify-slack"},"data":{"app-id":"","client-secret":"bmV3","next-slack":"bmV3"}}`, want: map[string]map[string]string{"nullify-slack": {"app-id": "b2xk"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{
+				{match: "kubectl*get secret nullify-generated *", out: `{"data":{"install-id":"YQ=="}}`},
+				{match: "kubectl*get secret nullify-slack *", out: tt.slack},
+			})
+
+			plan, err := planMissingSecrets(t.Context(), testKube(), backupManifest{}, saved)
+
+			require.NoError(t, err)
+			require.Equal(t, tt.want, plan.added)
+		})
+	}
+}

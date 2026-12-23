@@ -754,12 +754,12 @@ func TestLicenseValuesFile(t *testing.T) {
 }
 
 func TestConfigDiffHelpers(t *testing.T) {
-	before, err := manifestObjects([]byte("kind: ConfigMap\nmetadata: {name: a}\ndata: {x: '1'}\n---\nkind: Service\nmetadata: {name: gone}\n"))
+	before, err := manifestObjects([]byte("kind: ConfigMap\nmetadata: {name: a}\ndata: {x: '1'}\n---\nkind: Service\nmetadata: {name: gone}\n"), "nullify")
 	require.NoError(t, err)
-	after, err := manifestObjects([]byte("kind: ConfigMap\nmetadata: {name: a}\ndata: {x: '2'}\n---\nkind: Secret\nmetadata: {name: new}\n---\n"))
+	after, err := manifestObjects([]byte("kind: ConfigMap\nmetadata: {name: a}\ndata: {x: '2'}\n---\nkind: Secret\nmetadata: {name: new}\n---\nkind: ClusterRole\nmetadata: {name: reader}\n"), "nullify")
 	require.NoError(t, err)
 	diff := diffObjects(before, after)
-	require.Equal(t, ConfigDiff{Added: []string{"Secret/<nil>/new"}, Removed: []string{"Service/<nil>/gone"}, Changed: []string{"ConfigMap/<nil>/a"}}, diff)
+	require.Equal(t, ConfigDiff{Added: []string{"ClusterRole/reader", "Secret/nullify/new"}, Removed: []string{"Service/nullify/gone"}, Changed: []string{"ConfigMap/nullify/a"}}, diff)
 	require.Equal(t, []string{"- x: \"1\"", "+ x: \"2\""}, lineDiff("x: \"1\"", "x: \"2\""))
 
 	require.Equal(t, []string{"a.b", "c"}, diffValues("", map[string]any{"a": map[string]any{"b": 1, "same": "x"}, "c": true}, map[string]any{"a": map[string]any{"b": 2.0, "same": "x"}}))

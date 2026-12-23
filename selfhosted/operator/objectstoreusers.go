@@ -24,7 +24,7 @@ func bucketJob(ctx context.Context, k *kube) (string, []byte, error) {
 	if err != nil {
 		return "", nil, fmt.Errorf("read the manifest of release %s: %w", k.release, unreachable(err))
 	}
-	objects, err := manifestObjects(manifest)
+	objects, err := manifestObjects(manifest, k.namespace)
 	if err != nil {
 		return "", nil, err
 	}
