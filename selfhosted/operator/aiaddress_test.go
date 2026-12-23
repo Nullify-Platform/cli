@@ -117,7 +117,9 @@ func TestConfigSetChangesNothingWhenTheNewAIAddressDoesNotAnswer(t *testing.T) {
 	setProbeWaits(t, 0)
 	testHome(t)
 	t.Setenv("TEST_GATEWAY_KEY", "gw-new-key")
-	plan, err := json.Marshal(plannedAI(t, gatewayValues))
+	planned := plannedAI(t, gatewayValues)
+	planned.Chart.Metadata.Version = "1.2.0"
+	plan, err := json.Marshal(planned)
 	require.NoError(t, err)
 	calls := fakeTools(t, []response{
 		{match: "helm*list*", out: installed},
