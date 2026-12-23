@@ -81,6 +81,9 @@ type upgradeOptions struct {
 	// repeatFlags are the flags that a resume needs again, as commandLine prints
 	// them.
 	repeatFlags string
+	// sourceGiven tells that the operator gave a flag of releaseSourceFlags, also
+	// one that repeatFlags leaves out.
+	sourceGiven bool
 }
 
 // releaseSource gives releases whose signatures and digests are checked.
@@ -626,7 +629,9 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		earlier := *j
 		earlier.Steps = slices.Clone(j.Steps)
 		prior = &earlier
-		j.RepeatFlags = firstNonEmpty(o.repeatFlags, j.RepeatFlags)
+		if o.sourceGiven {
+			j.RepeatFlags = o.repeatFlags
+		}
 	} else {
 		from := j.From
 		if from == "" {

@@ -146,14 +146,16 @@ func TestSourceFlagsToRepeat(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile("license.json", nil, 0o600))
 	tests := []struct {
-		name string
-		args []string
-		want string
+		name  string
+		args  []string
+		want  string
+		given bool
 	}{
 		{name: "no source"},
-		{name: "a cache that does not exist yet", args: []string{"--release-cache", "cache"}, want: " --release-cache " + folder + "/cache"},
-		{name: "a licence file", args: []string{"--license", folder + "/license.json"}, want: " --license " + folder + "/license.json"},
-		{name: "a licence that is not a file", args: []string{"--license", os.DevNull, "--dist-url", "https://releases.example.com"}, want: " --dist-url https://releases.example.com"},
+		{name: "a cache that does not exist yet", args: []string{"--release-cache", "cache"}, want: " --release-cache " + folder + "/cache", given: true},
+		{name: "a licence file", args: []string{"--license", folder + "/license.json"}, want: " --license " + folder + "/license.json", given: true},
+		{name: "a licence that is not a file", args: []string{"--license", os.DevNull, "--dist-url", "https://releases.example.com"}, want: " --dist-url https://releases.example.com", given: true},
+		{name: "only a licence that is not a file", args: []string{"--license", os.DevNull}, given: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -169,6 +171,7 @@ func TestSourceFlagsToRepeat(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Equal(t, tt.want, got)
+			require.Equal(t, tt.given, source.given)
 		})
 	}
 }

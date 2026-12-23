@@ -28,6 +28,8 @@ func maintenanceCommands(s *settings) []*cobra.Command {
 // --license flags.
 type sourceFlags struct {
 	cacheDir string
+	// given tells that the operator gave one of releaseSourceFlags.
+	given bool
 }
 
 // releaseSourceFlags are the flags that tell where a verified release comes from
@@ -46,6 +48,7 @@ func (f *sourceFlags) repeatFlags(flags *pflag.FlagSet, license string) (string,
 		}
 		f.cacheDir = full
 	}
+	f.given = slices.ContainsFunc(releaseSourceFlags, flags.Changed)
 	names := slices.Clone(releaseSourceFlags)
 	if info, err := os.Stat(license); err != nil || !info.Mode().IsRegular() {
 		names = slices.DeleteFunc(names, func(name string) bool { return name == "license" })
@@ -232,6 +235,10 @@ func upgradeCommand(s *settings) *cobra.Command {
 			}
 			if o.repeatFlags, err = source.repeatFlags(cmd.Flags(), s.g.license); err != nil {
 				return err
+			}
+			o.sourceGiven = source.given
+			if s.g.license != "" && !strings.Contains(o.repeatFlags, " --license ") {
+				_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: warning: --license is not a regular file, so a resume command that this upgrade prints leaves it out: give --license again on a resume, or the licence in the cluster is used")
 			}
 			o.release.chart = chartSource{ref: s.chart, version: s.version}
 			o.release.values = s.values
