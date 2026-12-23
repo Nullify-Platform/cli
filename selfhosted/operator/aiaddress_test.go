@@ -22,7 +22,7 @@ const (
 
 func plannedAI(t *testing.T, config string) *helmPlan {
 	t.Helper()
-	plan := &helmPlan{Manifest: plannedAPI + "---\nkind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n"}
+	plan := &helmPlan{Manifest: "kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n---\n" + plannedAPI}
 	require.NoError(t, json.Unmarshal([]byte(config), &plan.Config))
 	return plan
 }
@@ -121,7 +121,7 @@ func TestConfigSetChangesNothingWhenTheNewAIAddressDoesNotAnswer(t *testing.T) {
 	require.NoError(t, err)
 	calls := fakeTools(t, []response{
 		{match: "helm*list*", out: installed},
-		{match: "helm*get values*", out: fireworksValues},
+		{match: "helm*get values*", out: `{"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"},"ai":{"enabled":true,"providers":[{"type":"fireworks"}]}}`},
 		{match: "helm*get metadata*", out: deployed},
 		{match: "helm*--dry-run=client*", out: string(plan)},
 		{match: "helm*get manifest*", out: "kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n"},
