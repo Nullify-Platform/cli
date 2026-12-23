@@ -219,7 +219,7 @@ func chooseOptions(request models.EndpointsActionItem, decision Decision) ([]mod
 func allReject(request models.EndpointsActionItem, chosen []models.ActionitemanswerOption) bool {
 	for _, option := range chosen {
 		kind := deref(option.Kind)
-		plainNo := request.AnswerType == agentwire.AnswerYesNo && kind == kindChoice && option.ID == "no"
+		plainNo := request.AnswerType == agentwire.AnswerYesNo && (kind == "" || kind == kindChoice) && option.ID == "no"
 		if kind != agentlink.OptionRejectOnce && kind != agentlink.OptionRejectAlways && !plainNo {
 			return false
 		}
@@ -233,9 +233,8 @@ func requestOptions(request models.EndpointsActionItem) []models.Actionitemanswe
 	if request.AnswerSpec != nil && len(request.AnswerSpec.Options) > 0 {
 		return request.AnswerSpec.Options
 	}
-	kind := kindChoice
 	return map[string][]models.ActionitemanswerOption{
-		agentwire.AnswerYesNo: {{ID: "yes", Label: "Yes", Kind: &kind}, {ID: "no", Label: "No", Kind: &kind}},
+		agentwire.AnswerYesNo: {{ID: "yes", Label: "Yes"}, {ID: "no", Label: "No"}},
 	}[request.AnswerType]
 }
 

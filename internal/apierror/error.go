@@ -43,9 +43,9 @@ func (b errorBody) message() string {
 	}
 	if by := cmp.Or(b.Answered.By.Name, b.Answered.By.Email); by != "" {
 		text += fmt.Sprintf(" Answered by %s.", by)
-	}
-	if b.Answered.Via != "" {
-		text += fmt.Sprintf(" Answered from: %s.", b.Answered.Via)
+		if b.Answered.Via != "" {
+			text += fmt.Sprintf(" Answered from: %s.", b.Answered.Via)
+		}
 	}
 	return text
 }
