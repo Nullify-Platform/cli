@@ -310,19 +310,22 @@ func TestSetupNamesTheGitHubApp(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
+			nobody, err := os.Open(os.DevNull)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = nobody.Close() })
 			cmd := &cobra.Command{}
-			cmd.SetIn(&bytes.Buffer{})
+			cmd.SetIn(nobody)
 			cmd.SetOut(&bytes.Buffer{})
 			cmd.SetErr(&bytes.Buffer{})
 			r := &setupRun{cmd: cmd, s: &settings{}, apply: true,
 				a: &answers{scm: scmGitHub, githubCreate: true, githubOrg: "acme", githubAppName: tt.flag, domain: "nullify.acme.example", webhooks: "relay"}}
 
-			err := r.createGitHubApp(t.Context())
+			err = r.createGitHubApp(t.Context())
 
 			require.ErrorIs(t, err, ErrPersonNeeded)
 			require.ErrorContains(t, err, "--github-app-name <another name>")
-			page, readErr := os.ReadFile("nullify-github-app.html")
-			require.NoError(t, readErr)
+			page, err := os.ReadFile("nullify-github-app.html")
+			require.NoError(t, err)
 			require.Contains(t, string(page), "<code>"+tt.want+"</code>")
 			require.Contains(t, string(page), html.EscapeString(`"name":"`+tt.want+`"`))
 		})
