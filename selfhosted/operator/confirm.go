@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -132,6 +133,56 @@ func commandLine(command string, flags *pflag.FlagSet, without ...string) string
 		}
 	})
 	return strings.Join(words, " ")
+}
+
+// repeatFlags returns the flags of names that the operator gave, as commandLine
+// prints them.
+func repeatFlags(flags *pflag.FlagSet, names ...string) string {
+	var without []string
+	flags.Visit(func(flag *pflag.Flag) {
+		if !slices.Contains(names, flag.Name) {
+			without = append(without, flag.Name)
+		}
+	})
+	return commandLine("", flags, without...)
+}
+
+// fullPaths gives the flags of names the full path of the file or folder that
+// they name, so that a command which prints them works in every folder.
+func fullPaths(flags *pflag.FlagSet, names ...string) error {
+	for _, name := range names {
+		flag := flags.Lookup(name)
+		if flag == nil || !flag.Changed {
+			continue
+		}
+		if list, ok := flag.Value.(pflag.SliceValue); ok {
+			paths := list.GetSlice()
+			for i, path := range paths {
+				paths[i] = fullPath(path)
+			}
+			if err := list.Replace(paths); err != nil {
+				return fmt.Errorf("set --%s: %w", name, err)
+			}
+			continue
+		}
+		if err := flag.Value.Set(fullPath(flag.Value.String())); err != nil {
+			return fmt.Errorf("set --%s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// fullPath returns the full path of a file or folder that exists, and every
+// other text as it is, for example an OCI reference.
+func fullPath(path string) string {
+	if _, err := os.Stat(path); err != nil {
+		return path
+	}
+	full, err := filepath.Abs(path)
+	if err != nil {
+		return path
+	}
+	return full
 }
 
 // noTerminal reports a standard input that is not a terminal: nobody can

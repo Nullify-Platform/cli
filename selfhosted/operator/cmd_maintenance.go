@@ -196,6 +196,9 @@ func upgradeCommand(s *settings) *cobra.Command {
 			if err := o.validate(s); err != nil {
 				return err
 			}
+			if err := fullPaths(cmd.Flags(), "chart", "values"); err != nil {
+				return err
+			}
 			k, err := s.kube(cmd)
 			if err != nil {
 				return err
@@ -609,7 +612,7 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 		}
 	}
 	j.record(stepMigrate, state, detail, time.Now())
-	const next = "continue the upgrade with nullify selfhosted upgrade --resume --apply"
+	next := "continue the upgrade with " + j.resumeCommand("upgrade") + resumeAsks
 	if err := j.save(cleanup, k, time.Now()); err != nil {
 		return errors.Join(runErr, j.unrecorded(err, next))
 	}

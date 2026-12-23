@@ -432,6 +432,21 @@ func hasStoppedDeployments(ctx context.Context, k *kube) (bool, error) {
 	return false, nil
 }
 
+// hasSuspendedCronJobs reports whether a CronJob of the release waits for
+// resumeCronJobs.
+func hasSuspendedCronJobs(ctx context.Context, k *kube) (bool, error) {
+	var list cronJobList
+	if err := k.getJSON(ctx, &list, "cronjobs", "--selector", ownedSelector(k.release)); err != nil {
+		return false, fmt.Errorf("list the CronJobs of release %s: %w", k.release, err)
+	}
+	for _, item := range list.Items {
+		if item.Metadata.Annotations[suspendAnnotation] != "" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // startDeployments gives each stopped Deployment of only, or each stopped
 // Deployment when only is nil, its replicas back. Helm does so only where the
 // chart sets replicas, so not with an autoscaler.

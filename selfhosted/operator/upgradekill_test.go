@@ -507,7 +507,7 @@ func TestUnlockBeforeHelmNamesOnlyCommandsThatWork(t *testing.T) {
 
 			require.NoError(t, maintenanceUnlock(t.Context(), k, strings.NewReader(""), true, true, testConfirmation))
 
-			require.Contains(t, out.String(), "next: continue it with nullify selfhosted upgrade --resume --apply, or end it with "+startAndUnlock+": it did not change the release yet\n")
+			require.Contains(t, out.String(), "next: continue it with nullify selfhosted upgrade --resume --apply --chart "+chart+" (it asks for the release name; without a terminal, add --yes), or end it with "+startAndUnlock+": it did not change the release yet\n")
 			require.NoError(t, maintenanceOff(t.Context(), testKube(), "45m", true))
 			require.Equal(t, "running", strings.TrimSpace(string(mustRead(t, filepath.Join(c.dir, "workloads")))))
 		})

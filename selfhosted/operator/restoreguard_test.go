@@ -307,7 +307,7 @@ func TestAFailedRestoreNamesOnlyCommandsThatWork(t *testing.T) {
 			t.Setenv("K8S_CONTEXT", "prod")
 			c := newUpgradeCluster(t, "", "")
 			c.set(t, "lease", leaseJSON(t, holder, time.Now()))
-			j := &journal{Operation: operationRestore, Holder: holder, State: journalRunning, LoadStarted: true, SavedSecrets: tt.saved}
+			j := &journal{Operation: operationRestore, Holder: holder, BackupDir: "/backup", State: journalRunning, LoadStarted: true, SavedSecrets: tt.saved}
 
 			err := finishRestore(t.Context(), testKube(), j, ErrCommand)
 
