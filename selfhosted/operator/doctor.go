@@ -772,7 +772,6 @@ func checkRuntimeClasses(ctx context.Context, k *kube, values *chartValues, r *r
 	classes := []struct{ option, name, kind string }{
 		{sandboxOption, sandboxClass, values.Advanced.Jobs.Sandbox.RuntimeClassKind},
 		{"advanced.jobs.runtimeClassName", values.Advanced.Jobs.RuntimeClassName, ""},
-		{"advanced.sandbox.recipe.runtimeClassName", values.Advanced.Sandbox.Recipe.RuntimeClassName, ""},
 	}
 	for _, class := range classes {
 		if class.name == "" {
@@ -792,8 +791,8 @@ func checkRuntimeClasses(ctx context.Context, k *kube, values *chartValues, r *r
 			r.add(runtimeClassHandlerResult(class.option, class.name, class.kind, string(handler)))
 		}
 	}
-	if values.Advanced.Sandbox.Recipe.RuntimeClassName == "" {
-		r.add(recipeRuntimeResult(values.Platform))
+	for _, result := range recipeSandboxResults(values) {
+		r.add(result)
 	}
 }
 
