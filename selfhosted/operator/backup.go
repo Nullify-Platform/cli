@@ -349,7 +349,7 @@ func runtimeCopyAdvice(values *chartValues, dir string) string {
 		connection += " sslrootcert=server-ca.pem"
 		advice += " (server-ca.pem is the CA certificate of the server)"
 	}
-	return fmt.Sprintf("%s. pg_dump asks for the password: pg_dump --format=custom --file=%s --dbname=%s", advice,
+	return fmt.Sprintf("%s. Use the pg_dump of the PostgreSQL major version of the server; it asks for the password: pg_dump --format=custom --file=%s --dbname=%s", advice,
 		shellWord(filepath.Clean(firstNonEmpty(dir, "nullify"))+"-runtime.dump"), shellWord(connection))
 }
 

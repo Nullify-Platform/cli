@@ -81,7 +81,7 @@ func TestRuntimeCopyAdviceGivesTheWholeCommand(t *testing.T) {
 		{name: "the defaults of the chart", values: `{"postgresql":{"external":{"hosts":{"runtime":"runtime.test"}}}}`, dir: "/b/one/",
 			want: "pg_dump --format=custom --file=/b/one-runtime.dump --dbname='host=runtime.test port=5432 user=postgres dbname=nullify sslmode=verify-full sslrootcert=system'"},
 		{name: "a provider with its own CA", values: `{"postgresql":{"external":{"provider":"aurora","port":6432,"ownerUser":"owner","hosts":{"runtime":"runtime.test"}}},"advanced":{"postgresql":{"databases":{"app":"appdb"}}}}`, dir: "my backup",
-			want: "(server-ca.pem is the CA certificate of the server). pg_dump asks for the password: pg_dump --format=custom --file='my backup-runtime.dump' --dbname='host=runtime.test port=6432 user=owner dbname=appdb sslmode=verify-full sslrootcert=server-ca.pem'"},
+			want: "(server-ca.pem is the CA certificate of the server). Use the pg_dump of the PostgreSQL major version of the server; it asks for the password: pg_dump --format=custom --file='my backup-runtime.dump' --dbname='host=runtime.test port=6432 user=owner dbname=appdb sslmode=verify-full sslrootcert=server-ca.pem'"},
 		{name: "a server without a certificate that names its host, in a cluster backup", values: `{"postgresql":{"external":{"sslMode":"require","hosts":{"runtime":"runtime.test"}}}}`,
 			want: "--file=nullify-runtime.dump --dbname='host=runtime.test port=5432 user=postgres dbname=nullify sslmode=require'"},
 	}
