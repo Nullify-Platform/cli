@@ -29,7 +29,8 @@ const clusterTool = `#!/bin/bash
 cd "$FAKE_DIR" || exit 1
 call="${0##*/} $*"
 value() { IFS= read -r -d '' REPLY <"$1"; while [[ "$REPLY" == *$'\n' ]]; do REPLY="${REPLY%$'\n'}"; done; }
-if [[ -e dead ]]; then value dead; printf '%s\n' "$REPLY" >&2; exit 1; fi
+REPLY=; if [[ -e dead ]]; then value dead 2>/dev/null; fi
+if [[ -n "$REPLY" ]]; then printf '%s\n' "$REPLY" >&2; exit 1; fi
 printf '%s\n' "$call" >>calls.log
 IFS= read -r -d '' input
 if [[ -n "$input" ]]; then printf '%s\n---\n' "$input" >>"stdin.all.$$"; fi
