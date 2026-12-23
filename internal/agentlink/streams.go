@@ -32,7 +32,6 @@ const (
 	// terminal output in batches at least 100 ms apart, so no second of
 	// Nullify's counter sees more.
 	ptyFramesPerSec   = 10
-	ptyFrameRawBytes  = 48 << 10
 	idleCheckInterval = 15 * time.Second
 	skippedNotice     = "\r\n[output skipped: the viewer fell behind]\r\n"
 
@@ -390,19 +389,22 @@ func framesPerSec(kind string) int {
 func (st *stream) pump(ctx context.Context) {
 	bytes := newBucket(agentwire.MaxStreamBytesPerSec-streamByteBurst, streamByteBurst, time.Now)
 	frames := newBucket(framesPerSec(st.kind), 1, time.Now)
+	var rest []byte
 	for {
 		var frame []byte
-		select {
-		case <-ctx.Done():
-			return
-		case frame = <-st.chunks:
+		if len(rest) == 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case frame = <-st.chunks:
+			}
 		}
 		if !sleep(ctx, frames.take(1)) || !sleep(ctx, st.mux.pause(time.Now())) {
 			return
 		}
 		if st.kind == agentwire.StreamPTY {
-			frame = st.coalesce(frame)
-		} else if len(frame) > MaxCDPFrameBytes {
+			frame, rest = st.coalesce(rest, frame)
+		} else if len(frame) > agentwire.MaxCDPFrameBytes {
 			continue
 		}
 		if !sleep(ctx, bytes.take(len(frame))) {
@@ -431,23 +433,26 @@ func (st *stream) sendData(ctx context.Context, raw []byte) error {
 	return nil
 }
 
-// coalesce joins queued terminal output up to one frame and puts the
-// skipped notice first when output was dropped.
-func (st *stream) coalesce(first []byte) []byte {
-	var out []byte
+// coalesce joins queued terminal output after rest, the output that the last
+// frame had no room for, and splits it into one frame and the new rest. When
+// output was dropped, the skipped notice goes before next.
+func (st *stream) coalesce(rest, next []byte) (frame, remaining []byte) {
+	out := slices.Clone(rest)
 	if st.skipped.Swap(false) {
 		out = append(out, skippedNotice...)
 	}
-	out = append(out, first...)
-	for len(out) < ptyFrameRawBytes {
+	out = append(out, next...)
+fill:
+	for len(out) < agentwire.MaxStreamDataBytes {
 		select {
 		case more := <-st.chunks:
 			out = append(out, more...)
 		default:
-			return out
+			break fill
 		}
 	}
-	return out
+	n := min(len(out), agentwire.MaxStreamDataBytes)
+	return out[:n], out[n:]
 }
 
 func (st *stream) watchIdle(ctx context.Context) {

@@ -30,12 +30,8 @@ const (
 	OptionRejectAlways = "reject_always"
 )
 
-// Caps of a cdp or port screencast frame on this host.
-const (
-	MaxCDPFrameBytes   = 48 << 10
-	MaxCDPFramesPerSec = 5
-	CDPJPEGQuality     = 60
-)
+// CDPJPEGQuality is the first JPEG quality of a cdp or port screencast.
+const CDPJPEGQuality = 60
 
 // RunKindAgentHost is the broadcast run kind of a host topic.
 const RunKindAgentHost = "agent_host"
@@ -106,7 +102,7 @@ func decodeBody[T any, P interface {
 }
 
 // encodeFrame encodes a stream frame and refuses one that breaks the
-// protocol or MaxMessageBytes.
+// protocol or MaxFrameBytes.
 func encodeFrame(f agentwire.StreamFrame) ([]byte, error) {
 	if err := f.Validate(); err != nil {
 		return nil, err
@@ -115,7 +111,7 @@ func encodeFrame(f agentwire.StreamFrame) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) > agentwire.MaxMessageBytes {
+	if len(raw) > agentwire.MaxFrameBytes {
 		return nil, fmt.Errorf("%w: stream frame of %d bytes", agentwire.ErrTooLarge, len(raw))
 	}
 	return raw, nil

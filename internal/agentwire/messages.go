@@ -28,7 +28,7 @@ const (
 
 // Message types Nullify sends to a host. hello.ok, session.opened,
 // session.denied, ack, request.ack, request.cancel.ack and error are replies on the
-// calling connection; the others are rows on the host's agent_host topic.
+// calling connection; the others arrive on the host's agent_host topic.
 const (
 	TypeHelloOK          = "hello.ok"
 	TypeSessionOpened    = "session.opened"
@@ -149,7 +149,9 @@ func (h Hello) Validate() error {
 	return nil
 }
 
-// SessionOpen asks Nullify to record a session the host started.
+// SessionOpen asks Nullify to record a session the host started. LocalID is
+// unique on the host: an open with the LocalID of a live session returns that
+// session.
 type SessionOpen struct {
 	LocalID         string   `json:"localId"`
 	Backend         string   `json:"backend"`
@@ -446,14 +448,22 @@ type AckedSession struct {
 	AckedSeq  int64  `json:"ackedSeq"`
 }
 
-// LinkLimits are the limits Nullify applies to a host connection.
+// LinkLimits are the limits Nullify applies to a host connection. A host
+// reads a missing or zero numeric limit as the default of its protocol
+// version. SyncLevel is required.
 type LinkLimits struct {
-	MaxMessageBytes   int `json:"maxMessageBytes"`
-	MaxBatchItems     int `json:"maxBatchItems"`
-	MaxUnackedItems   int `json:"maxUnackedItems"`
-	MaxUnackedBytes   int `json:"maxUnackedBytes"`
-	HeartbeatSeconds  int `json:"heartbeatSeconds"`
-	MaxStreamsSession int `json:"maxStreamsPerSession"`
+	MaxMessageBytes int `json:"maxMessageBytes"`
+	// MaxFrameBytes is the largest stream message, sent as one frame.
+	MaxFrameBytes int `json:"maxFrameBytes"`
+	// MaxStreamDataBytes is the largest data of one stream data or input
+	// frame, before base64. A cdp screencast frame is a JPEG of at most this
+	// size: lower the viewport or the JPEG quality until it fits.
+	MaxStreamDataBytes int `json:"maxStreamDataBytes"`
+	MaxBatchItems      int `json:"maxBatchItems"`
+	MaxUnackedItems    int `json:"maxUnackedItems"`
+	MaxUnackedBytes    int `json:"maxUnackedBytes"`
+	HeartbeatSeconds   int `json:"heartbeatSeconds"`
+	MaxStreamsSession  int `json:"maxStreamsPerSession"`
 	// SyncLevel is the customer's transcript sync setting.
 	SyncLevel string `json:"syncLevel"`
 }
@@ -462,13 +472,15 @@ type LinkLimits struct {
 // customer's sync level.
 func DefaultLinkLimits(syncLevel string) LinkLimits {
 	return LinkLimits{
-		MaxMessageBytes:   MaxMessageBytes,
-		MaxBatchItems:     MaxBatchItems,
-		MaxUnackedItems:   MaxUnackedItems,
-		MaxUnackedBytes:   MaxUnackedBytes,
-		HeartbeatSeconds:  int(HeartbeatInterval / time.Second),
-		MaxStreamsSession: MaxStreamsPerSession,
-		SyncLevel:         syncLevel,
+		MaxMessageBytes:    MaxMessageBytes,
+		MaxFrameBytes:      MaxFrameBytes,
+		MaxStreamDataBytes: MaxStreamDataBytes,
+		MaxBatchItems:      MaxBatchItems,
+		MaxUnackedItems:    MaxUnackedItems,
+		MaxUnackedBytes:    MaxUnackedBytes,
+		HeartbeatSeconds:   int(HeartbeatInterval / time.Second),
+		MaxStreamsSession:  MaxStreamsPerSession,
+		SyncLevel:          syncLevel,
 	}
 }
 
@@ -766,7 +778,9 @@ func (j StreamJoin) Validate() error {
 
 // StreamJoined grants a viewer the stream until ExpiresAt. Epoch is the
 // current run of the stream. MayInput reports whether the viewer may send
-// input and resize frames.
+// input and resize frames. It is decided at each join and renewal, so a
+// change of the person in control of the session reaches a viewer at its
+// next renewal.
 type StreamJoined struct {
 	StreamID  string    `json:"streamId"`
 	Epoch     int64     `json:"epoch"`
