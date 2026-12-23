@@ -686,7 +686,7 @@ func (c *conn) pump(ctx context.Context) error {
 }
 
 func (c *conn) pumpSession(ctx context.Context, s Session) error {
-	if s.Denied {
+	if s.Denied || c.refused[s.RemoteID] {
 		return nil
 	}
 	if s.RemoteID == "" {
@@ -1198,7 +1198,11 @@ func (c *conn) refuse(ctx context.Context, env agentwire.Envelope, cause error) 
 	code, reason := agentwire.ErrorCodeInvalid, strings.TrimPrefix(cause.Error(), agentwire.ErrInvalidMessage.Error()+": ")
 	if errors.Is(cause, agentwire.ErrUnsupported) {
 		code = agentwire.ErrorCodeUnsupported
-		reason = "update the nullify CLI on this host: " + strings.TrimPrefix(cause.Error(), agentwire.ErrUnsupported.Error()+": ")
+		advice := "update the nullify CLI on this host: "
+		if c.e.Kind == KindSandbox {
+			advice = "the nullify CLI in this sandbox does not support it: "
+		}
+		reason = advice + strings.TrimPrefix(cause.Error(), agentwire.ErrUnsupported.Error()+": ")
 	}
 	c.l.logf("agent link: refuse %s %s of session %s: %s", env.Type, controlID, ref.SessionID, reason)
 	ack := agentwire.CommandAck{ControlID: controlID, SessionID: ref.SessionID, Error: code, Reason: truncateReason(reason)}

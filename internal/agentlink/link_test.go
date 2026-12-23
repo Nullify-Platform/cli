@@ -672,8 +672,10 @@ func TestLinkLeavesARefusedSessionOutOfItsHeartbeats(t *testing.T) {
 		name  string
 		taken []agentwire.AckedSession
 		want  []string
+		// wantEvents is how many event batches of remote-1 go out.
+		wantEvents int
 	}{
-		{name: "Nullify takes both", taken: []agentwire.AckedSession{{SessionID: "remote-1", Epoch: epochA, AckedSeq: 1}, {SessionID: "remote-2", Epoch: epochA, AckedSeq: 1}}, want: []string{"remote-1", "remote-2"}},
+		{name: "Nullify takes both", taken: []agentwire.AckedSession{{SessionID: "remote-1", Epoch: epochA, AckedSeq: 1}, {SessionID: "remote-2", Epoch: epochA, AckedSeq: 1}}, want: []string{"remote-1", "remote-2"}, wantEvents: 1},
 		{name: "one was deleted in Nullify", taken: []agentwire.AckedSession{{SessionID: "remote-2", Epoch: epochA, AckedSeq: 1}}, want: []string{"remote-2"}},
 	}
 	for _, tc := range tests {
@@ -684,9 +686,9 @@ func TestLinkLeavesARefusedSessionOutOfItsHeartbeats(t *testing.T) {
 			}
 			acked := agentwire.Cursor{Epoch: epochA, Seq: 1}
 			local := newFakeLocal([]Session{
-				{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning, LastSeq: 1, Acked: acked},
+				{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning, LastSeq: 3, Acked: acked},
 				{LocalID: "work-2", RemoteID: "remote-2", Status: agentwire.StatusRunning, LastSeq: 1, Acked: acked},
-			}, map[string][]Item{"work-1": items(epochA, 1, 1), "work-2": items(epochA, 1, 1)})
+			}, map[string][]Item{"work-1": items(epochA, 1, 3), "work-2": items(epochA, 1, 1)})
 			startLink(t, f, local, testEnrolment(KindServer, ""), Config{SyncLevel: agentwire.SyncFull})
 
 			sent := f.waitFor(agentwire.TypeHeartbeat, 1)
@@ -698,6 +700,8 @@ func TestLinkLeavesARefusedSessionOutOfItsHeartbeats(t *testing.T) {
 				got = append(got, s.SessionID)
 			}
 			require.Equal(t, tc.want, got)
+			f.quiet(agentwire.TypeEvents, 200*time.Millisecond)
+			require.Equal(t, tc.wantEvents, strings.Count(f.allFrames(), `"type":"events"`))
 		})
 	}
 }
