@@ -90,7 +90,15 @@ func newTrustPanel(root string, repository bool) *choicePanel {
 	}
 }
 
+// The options of a server approval panel.
+const (
+	serverApprove = "Approve"
+	serverDeny    = "Deny"
+	serverLater   = "Decide later"
+)
+
 // newServerPanel returns the approval panel of a server action. "Decide later" is selected, so enter does not approve.
+// An action that is too long to show in full has no "Approve".
 func newServerPanel(action chat.PendingActionFrame) *choicePanel {
 	body := []string{}
 	if description := chat.SafeText(action.Description); description != "" {
@@ -110,12 +118,17 @@ func newServerPanel(action chat.PendingActionFrame) *choicePanel {
 	if action.Severity != "" {
 		title += " [" + chat.SafeLine(action.Severity) + " impact]"
 	}
+	options := []string{serverApprove, serverDeny, serverLater}
+	if partial, _ := action.Params["partial"].(bool); partial {
+		options = []string{serverDeny, serverLater}
+	}
+	later := len(options) - 1
 	return &choicePanel{
 		title:    title,
 		body:     body,
-		options:  []string{"Approve", "Deny", "Decide later"},
-		selected: 2,
-		safe:     2,
+		options:  options,
+		selected: later,
+		safe:     later,
 		action:   &action,
 	}
 }
@@ -336,7 +349,7 @@ func (m model) serverPanelKey(key string, quiet bool) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if key == "esc" {
-		key = "3"
+		key = strconv.Itoa(p.safe + 1)
 	}
 	choice := p.choose(key, quiet)
 	if choice < 0 {
@@ -346,14 +359,14 @@ func (m model) serverPanelKey(key string, quiet bool) (tea.Model, tea.Cmd) {
 	m.openNextServerPanel()
 
 	session, actionID, parent := m.session, p.action.ActionID, m.baseCtx()
-	switch choice {
-	case 0:
+	switch p.options[choice] {
+	case serverApprove:
 		return m, func() tea.Msg {
 			ctx, cancel := context.WithTimeout(parent, actionTimeout)
 			defer cancel()
 			return actionDoneMsg{label: "Could not approve", err: session.Approve(ctx, actionID)}
 		}
-	case 1:
+	case serverDeny:
 		return m, func() tea.Msg {
 			ctx, cancel := context.WithTimeout(parent, actionTimeout)
 			defer cancel()

@@ -426,6 +426,51 @@ func TestServerApprovalKeys(t *testing.T) {
 	}
 }
 
+func TestServerApprovalOffersWhatTheRequestShows(t *testing.T) {
+	whole := map[string]any{"subject": "create_ticket {}"}
+	cut := map[string]any{"subject": "create_ticket {}", "more": "The request is too long to show, so it offers only Deny.", "partial": true}
+	tests := []struct {
+		name        string
+		params      map[string]any
+		key         tea.KeyPressMsg
+		wantOptions []string
+		wantAnswers []string
+		wantHint    string
+	}{
+		{name: "1 approves a whole request", params: whole, key: tea.KeyPressMsg{Code: '1', Text: "1"},
+			wantOptions: []string{"Approve", "Deny", "Decide later"}, wantAnswers: []string{"approve a1"}},
+		{name: "2 denies a whole request", params: whole, key: tea.KeyPressMsg{Code: '2', Text: "2"},
+			wantOptions: []string{"Approve", "Deny", "Decide later"}, wantAnswers: []string{"deny a1"}},
+		{name: "1 denies a cut request", params: cut, key: tea.KeyPressMsg{Code: '1', Text: "1"},
+			wantOptions: []string{"Deny", "Decide later"}, wantAnswers: []string{"deny a1"}},
+		{name: "enter leaves a cut request for later", params: cut, key: tea.KeyPressMsg{Code: tea.KeyEnter},
+			wantOptions: []string{"Deny", "Decide later"}, wantHint: decideLaterHint},
+		{name: "esc leaves a cut request for later", params: cut, key: tea.KeyPressMsg{Code: tea.KeyEscape},
+			wantOptions: []string{"Deny", "Decide later"}, wantHint: decideLaterHint},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			session := quietSession("c1")
+			opts := chatOnly(t)
+			opts.Session = agentSession(session)
+			m, c := newTestModel(t, opts)
+			m, _ = send(m, "open a ticket")
+			action := chat.PendingActionFrame{RequestID: m.(model).state.Turn.RequestID, Status: chat.StatusInProgress, ActionID: "a1", DisplayName: "create_ticket()", Params: tt.params}
+			m, _ = m.Update(sessionEventMsg{session: opts.Session, event: chat.FrameEvent{Frame: action}})
+			options := m.(model).serverPanel.options
+			c.now = c.now.Add(time.Minute)
+
+			m, cmd := m.Update(tt.key)
+			drain(cmd)
+
+			require.Equal(t, tt.wantOptions, options)
+			require.Nil(t, m.(model).serverPanel)
+			require.Equal(t, tt.wantAnswers, session.answers)
+			require.Equal(t, tt.wantHint, m.(model).hint)
+		})
+	}
+}
+
 func TestViewIsNeverWiderThanTheWindow(t *testing.T) {
 	tests := []struct {
 		name   string

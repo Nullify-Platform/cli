@@ -116,6 +116,10 @@ func TestTurnRunsOnlyTheToolsOfACompleteReply(t *testing.T) {
 			wantStatus: chat.StatusFinished, want: "Done.\n\n" + lengthNote},
 		{name: "claude refuses", model: "claude-sonnet-4-5", replies: []string{anthropicEnd("refusal")},
 			wantStatus: chat.StatusFinished, want: "The model declined to answer this request."},
+		{name: "claude refuses after a tool call", model: "claude-sonnet-4-5", replies: []string{anthropicTool + anthropicEnd("refusal")},
+			wantStatus: chat.StatusFinished, want: "The model declined to answer this request."},
+		{name: "the context window ends in a tool call of claude", model: "claude-sonnet-4-5", replies: []string{anthropicText + anthropicTool + anthropicEnd("model_context_window_exceeded")},
+			wantStatus: chat.StatusFinished, want: "Done.\n\nThe conversation is too long for the model, so the reply is not complete. Start a new chat to continue."},
 		{name: "openai ends its reply", model: "gpt-5", replies: []string{openAITool + openAIStop, openAIText + openAIStop},
 			wantRan: []string{ticket}, wantStatus: chat.StatusFinished, want: "Done."},
 		{name: "the connection of openai ends after a tool call", model: "gpt-5", replies: []string{openAITool},
@@ -124,6 +128,10 @@ func TestTurnRunsOnlyTheToolsOfACompleteReply(t *testing.T) {
 			wantStatus: chat.StatusFinished, want: "Done."},
 		{name: "the length limit cuts the text of openai", model: "gpt-5", replies: []string{openAIText + openAIIncomplete("max_output_tokens")},
 			wantStatus: chat.StatusFinished, want: "Done.\n\n" + lengthNote},
+		{name: "the content filter stops openai after a tool call", model: "gpt-5", replies: []string{openAITool + openAIIncomplete("content_filter")},
+			wantStatus: chat.StatusFinished, want: "The model declined to answer this request."},
+		{name: "openai ends early after a tool call and gives no reason", model: "gpt-5", replies: []string{openAITool + openAIIncomplete("")},
+			wantStatus: chat.StatusFinished, want: "The reply ended early and is not complete. Send another message to continue."},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -194,16 +202,18 @@ func TestPlatformApprovalShowsTheWholeInput(t *testing.T) {
 		input       string
 		wantSummary string
 		wantParams  map[string]any
+		wantErr     error
+		wantAction  string
 	}{
 		{name: "a short input", input: `{ "title": "Rotate" }`, wantSummary: `create_ticket {"title":"Rotate"}`,
-			wantParams: map[string]any{"subject": `create_ticket {"title":"Rotate"}`}},
+			wantParams: map[string]any{"subject": `create_ticket {"title":"Rotate"}`}, wantAction: "approved"},
 		{name: "a long input is whole in the request and cut in its question", input: long,
 			wantSummary: `create_ticket {"title":"` + strings.Repeat("é", (approvalSummaryBytes-len(`create_ticket {"title":"`))/2) + "…",
-			wantParams:  map[string]any{"subject": "create_ticket " + long}},
-		{name: "an input over the limit offers only Deny", input: `{"a":"` + strings.Repeat("x", approvalMaxBytes) + `"}`,
+			wantParams:  map[string]any{"subject": "create_ticket " + long}, wantAction: "approved"},
+		{name: "an input over the limit can only be denied", input: `{"a":"` + strings.Repeat("x", approvalMaxBytes) + `"}`,
 			wantSummary: `create_ticket {"a":"` + strings.Repeat("x", approvalSummaryBytes-len(`create_ticket {"a":"`)) + "…",
 			wantParams: map[string]any{"subject": `create_ticket {"a":"` + strings.Repeat("x", approvalMaxBytes-len(`create_ticket {"a":"`)) + "…",
-				"more": "The request is too long to show, so it offers only Deny.", "partial": true}},
+				"more": "The request is too long to show, so it offers only Deny.", "partial": true}, wantErr: ErrApprovalPartial, wantAction: "denied"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -211,8 +221,16 @@ func TestPlatformApprovalShowsTheWholeInput(t *testing.T) {
 			require.NoError(t, err)
 			call := `data: {"type":"response.output_item.done","item":{"id":"fc1","type":"function_call","call_id":"t1","name":"create_ticket","arguments":` + string(arguments) + `}}` + "\n\n"
 
-			frames, _ := runTurn(t, SessionConfig{Client: relayClient(t, call+openAIStop, openAIText+openAIStop), Model: "gpt-5", PlatformTools: &ticketTool{}}, approve)
+			var approveErr error
+			approveThenDeny := func(s *Session, f chat.PendingActionFrame) {
+				approveErr = s.Approve(t.Context(), f.ActionID)
+				_ = s.Deny(t.Context(), f.ActionID)
+			}
 
+			frames, _ := runTurn(t, SessionConfig{Client: relayClient(t, call+openAIStop, openAIText+openAIStop), Model: "gpt-5", PlatformTools: &ticketTool{}}, approveThenDeny)
+
+			require.ErrorIs(t, approveErr, tt.wantErr)
+			require.Equal(t, []string{tt.wantAction}, collect(frames, func(f chat.ActionResultFrame) string { return f.ActionStatus }))
 			require.Equal(t, []string{tt.wantSummary}, collect(frames, func(f chat.PendingActionFrame) string { return f.Description }))
 			require.Equal(t, []map[string]any{tt.wantParams}, collect(frames, func(f chat.PendingActionFrame) map[string]any { return f.Params }))
 		})

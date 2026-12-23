@@ -65,6 +65,7 @@ type toolResultEntry struct {
 
 type pendingApproval struct {
 	requestID string
+	partial   bool // the request does not show all of the action
 	ch        chan bool
 }
 
@@ -253,7 +254,8 @@ func (s *Session) CancelTurn(_ context.Context, requestID string) error {
 	return nil
 }
 
-// Approve grants a pending in-process local tool approval request.
+// Approve grants a pending approval request. It returns ErrApprovalPartial for a request that does not show all of the
+// action, and that request stays open.
 func (s *Session) Approve(_ context.Context, actionID string) error {
 	return s.resolveApproval(actionID, true)
 }
@@ -266,6 +268,10 @@ func (s *Session) Deny(_ context.Context, actionID string) error {
 func (s *Session) resolveApproval(actionID string, allow bool) error {
 	s.mu.Lock()
 	p, ok := s.approvals[actionID]
+	if ok && allow && p.partial {
+		s.mu.Unlock()
+		return ErrApprovalPartial
+	}
 	if ok {
 		delete(s.approvals, actionID)
 	}
@@ -545,6 +551,8 @@ func stopNote(reason string) string {
 		return "The reply reached its length limit and is not complete. Send another message to continue."
 	case "model_context_window_exceeded":
 		return "The conversation is too long for the model, so the reply is not complete. Start a new chat to continue."
+	case "incomplete":
+		return "The reply ended early and is not complete. Send another message to continue."
 	case "refusal", "content_filter":
 		return "The model declined to answer this request."
 	}
@@ -558,12 +566,18 @@ func appendNote(text *strings.Builder, note string) {
 	text.WriteString(note)
 }
 
-// markCutCall refuses the last tool call of a reply that the length limit cut, because its arguments can be incomplete
-// and still be valid JSON.
-func markCutCall(res *TurnResult) {
-	cut := res.StopReason == "max_tokens" || res.StopReason == "max_output_tokens"
-	if last := len(res.ToolCalls) - 1; cut && last >= 0 && res.ToolCalls[last].InputError == "" {
-		res.ToolCalls[last].InputError = fmt.Sprintf("the reply reached its length limit in the arguments for %q", res.ToolCalls[last].Name)
+// stopCutCalls keeps the incomplete tool calls of a reply that ended early from running. Their arguments can be cut and
+// still be valid JSON. The length limit cuts only the last call, and the model can send that call again. After any other
+// early end the model cannot continue, so the reply ends there: it keeps its text and loses its calls and its thinking.
+func stopCutCalls(res *TurnResult) {
+	switch {
+	case stopNote(res.StopReason) == "":
+	case res.StopReason == "max_tokens" || res.StopReason == "max_output_tokens":
+		if last := len(res.ToolCalls) - 1; last >= 0 && res.ToolCalls[last].InputError == "" {
+			res.ToolCalls[last].InputError = fmt.Sprintf("the reply reached its length limit in the arguments for %q", res.ToolCalls[last].Name)
+		}
+	default:
+		res.ToolCalls, res.ThinkingBlocks = nil, nil
 	}
 }
 
@@ -596,7 +610,7 @@ func (s *Session) streamProviderTurn(
 			Tools:     tools,
 		}, onEvent)
 	}
-	markCutCall(&res)
+	stopCutCalls(&res)
 	return res, err
 }
 
@@ -950,7 +964,9 @@ type sessionAsker struct {
 
 func (a *sessionAsker) Ask(ctx context.Context, p localtools.Prompt) (localtools.Answer, error) {
 	actionID := "gw-" + ulid.Make().String()
-	pending := &pendingApproval{requestID: a.requestID, ch: make(chan bool, 1)}
+	params := approvalParams(p.Preview)
+	partial, _ := params["partial"].(bool)
+	pending := &pendingApproval{requestID: a.requestID, partial: partial, ch: make(chan bool, 1)}
 
 	a.session.mu.Lock()
 	if a.session.closed {
@@ -975,7 +991,7 @@ func (a *sessionAsker) Ask(ctx context.Context, p localtools.Prompt) (localtools
 		ToolName:    a.toolName,
 		DisplayName: display,
 		Description: cutText(p.Preview.Subject, approvalSummaryBytes),
-		Params:      approvalParams(p.Preview),
+		Params:      params,
 	}})
 
 	var allow bool
@@ -1029,7 +1045,7 @@ func cutText(s string, limit int) string {
 // approvalParams returns what an approval shows: the whole subject, and for an
 // edit or a new file the change itself, as a unified diff or as the new
 // content. A long change is cut: "more" says how many lines are not shown,
-// and "partial" is true so that a remote approval offers only Deny.
+// and "partial" is true so that no client offers to approve it.
 func approvalParams(p localtools.Preview) map[string]any {
 	params := map[string]any{"subject": cutText(p.Subject, approvalMaxBytes)}
 	if len(p.Subject) > approvalMaxBytes {

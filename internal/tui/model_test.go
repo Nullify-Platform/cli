@@ -34,6 +34,7 @@ type stubSession struct {
 	mu      sync.Mutex
 	sent    []chat.Message
 	cancels []string
+	answers []string
 }
 
 // agentStub is a stubSession whose agent runs its own tools.
@@ -59,12 +60,18 @@ func (s *stubSession) CancelTurn(_ context.Context, requestID string) error {
 	s.cancels = append(s.cancels, requestID)
 	return nil
 }
-func (s *stubSession) Approve(context.Context, string) error { return nil }
-func (s *stubSession) Deny(context.Context, string) error    { return nil }
-func (s *stubSession) Reconnect()                            { s.reconnects++ }
-func (s *stubSession) ClockOffset() time.Duration            { return s.offset }
-func (s *stubSession) ClockMeasured() bool                   { return true }
-func (s *stubSession) Close()                                {}
+func (s *stubSession) Approve(_ context.Context, actionID string) error {
+	s.answers = append(s.answers, "approve "+actionID)
+	return nil
+}
+func (s *stubSession) Deny(_ context.Context, actionID string) error {
+	s.answers = append(s.answers, "deny "+actionID)
+	return nil
+}
+func (s *stubSession) Reconnect()                 { s.reconnects++ }
+func (s *stubSession) ClockOffset() time.Duration { return s.offset }
+func (s *stubSession) ClockMeasured() bool        { return true }
+func (s *stubSession) Close()                     {}
 
 func TestModelWritesToTheChatLog(t *testing.T) {
 	tests := []struct {
