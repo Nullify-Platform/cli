@@ -3,6 +3,7 @@ package operator
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -97,9 +98,25 @@ func TestIntegrationHelmVersions(t *testing.T) {
 				_ = exec.Command("kubectl", "--context", kubeContext, "delete", "namespace", tt.namespace, "--wait=false").Run()
 			})
 			run(filepath.Join(tt.installer, "helm"), "--kube-context", kubeContext, "--namespace", tt.namespace, "install", "nullify", charts["1.1.0"], "--wait")
-			k := &kube{context: kubeContext, namespace: tt.namespace, release: "nullify"}
+			k := &kube{context: kubeContext, namespace: tt.namespace, release: "nullify", stdout: io.Discard, stderr: io.Discard}
 			confirmation, err := k.confirmation(t.Context())
 			require.NoError(t, err)
+
+			requireServes := func(chart string) {
+				t.Helper()
+				var deployment struct {
+					Spec struct {
+						Replicas int `json:"replicas"`
+						Template struct {
+							Metadata objectMeta `json:"metadata"`
+						} `json:"template"`
+					} `json:"spec"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(run("kubectl", "--context", kubeContext, "--namespace", tt.namespace, "get", "deployment", "nullify-api", "-o", "json")), &deployment))
+				require.Equal(t, 1, deployment.Spec.Replicas)
+				require.Equal(t, chart, deployment.Spec.Template.Metadata.Annotations["chart"])
+				require.Equal(t, "false", run("kubectl", "--context", kubeContext, "--namespace", tt.namespace, "get", "cronjob", "nullify-cleanup", "-o", "jsonpath={.spec.suspend}"))
+			}
 
 			for _, step := range []struct {
 				chart, want string
@@ -113,19 +130,13 @@ func TestIntegrationHelmVersions(t *testing.T) {
 					"--no-backup", "--skip-preflight", "--skip-verify", "--timeout", "30s", "--apply", "--yes", "--confirm-release", confirmation)
 
 				require.ErrorIs(t, err, step.wantErr, output)
-				var deployment struct {
-					Spec struct {
-						Replicas int `json:"replicas"`
-						Template struct {
-							Metadata objectMeta `json:"metadata"`
-						} `json:"template"`
-					} `json:"spec"`
-				}
-				require.NoError(t, json.Unmarshal([]byte(run("kubectl", "--context", kubeContext, "--namespace", tt.namespace, "get", "deployment", "nullify-api", "-o", "json")), &deployment))
-				require.Equal(t, 1, deployment.Spec.Replicas)
-				require.Equal(t, step.want, deployment.Spec.Template.Metadata.Annotations["chart"])
-				require.Equal(t, "false", run("kubectl", "--context", kubeContext, "--namespace", tt.namespace, "get", "cronjob", "nullify-cleanup", "-o", "jsonpath={.spec.suspend}"))
+				requireServes(step.want)
 			}
+
+			// rollback --backup stops the workloads before it runs helm rollback.
+			require.NoError(t, quiesce(t.Context(), k, &chartValues{}, "1m"))
+			require.NoError(t, helmRollback(t.Context(), k, "1m", 1))
+			requireServes("1.1.0")
 		})
 	}
 }
