@@ -130,6 +130,37 @@ func TestCheckCloudIdentitiesSurfacesRealProbeErrors(t *testing.T) {
 	require.Equal(t, 2, execCount, "transient exec errors do not short-circuit remaining accounts")
 }
 
+func TestCheckCloudIdentitiesStopsAtAnImageThatTheNodesCannotPull(t *testing.T) {
+	refused := []response{
+		{match: "kubectl*get serviceaccounts*", out: `{"items":[]}`},
+		{match: "kubectl*wait*", exit: 1, stderr: "error: timed out waiting for the condition on pods/box"},
+		{match: "kubectl*get pods*", out: `{"items":[{"metadata":{"name":"box"},"status":{"phase":"Pending","containerStatuses":[{"name":"toolbox","image":"registry.example.com/schema-runner:1","state":{"waiting":{"reason":"ErrImagePull","message":"lookup registry.example.com: no such host"}}}]}}]}`},
+	}
+	for _, tt := range []struct {
+		name     string
+		unpulled string
+		wantPods int
+		want     string
+	}{
+		{name: "the first identity Pod cannot pull it", wantPods: 1, want: "no such host"},
+		{name: "the preflight Pod could not pull it", unpulled: notPulledDetail, want: notPulledDetail},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeToolsWithInput(t, refused)
+			values := &chartValues{manifest: identityManifest}
+			values.facts.SchemaRunnerImage = "registry.example.com/schema-runner:1"
+			r := &report{out: new(strings.Builder), unpulled: tt.unpulled}
+
+			checkCloudIdentities(t.Context(), testKube(), values, r)
+
+			require.Len(t, r.results, 3)
+			require.Contains(t, r.results[1].detail, tt.want)
+			require.Contains(t, r.results[2].detail, notPulledDetail)
+			require.Len(t, callsWith(t, calls, "delete pod nullify-identity-"), tt.wantPods)
+		})
+	}
+}
+
 func TestCheckTerraformModule(t *testing.T) {
 	for _, tt := range []struct {
 		name, used, role, needed string

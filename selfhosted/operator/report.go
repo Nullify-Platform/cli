@@ -46,6 +46,9 @@ type report struct {
 	revise  func(checkResult) checkResult
 	failed  int
 	results []checkResult
+	// unpulled says why the other checks with the same image do not start a
+	// Pod, after one could not pull it.
+	unpulled string
 }
 
 // progressTo returns the writer of the progress lines of a report that

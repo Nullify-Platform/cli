@@ -116,6 +116,9 @@ func checkPlannedPreflight(ctx context.Context, k *kube, values *chartValues, up
 		return
 	}
 	box, err := startPod(ctx, k, pod)
+	if errors.Is(err, ErrImagePull) {
+		r.unpulled = notPulledDetail
+	}
 	if refusedByRBAC(err) {
 		notChecked(err.Error(), podRightsFix+k.namespace)
 		return

@@ -46,6 +46,62 @@ type podBlock struct {
 	lasting bool
 	// unschedulable is true when no node accepts the Pod yet.
 	unschedulable bool
+	// pull is true when a node could not pull an image of the Pod.
+	pull bool
+	// pulling is true when a node pulls an image and no pull failed.
+	pulling bool
+}
+
+// ErrImagePull is returned when the nodes cannot pull the image of a check.
+var ErrImagePull = errors.New("the nodes cannot pull the image")
+
+// pullRefusals are the texts of a pull error that another attempt does not
+// change, each with what to check. A timeout, a 429 or a 5xx can end by itself.
+var pullRefusals = []struct{ text, check string }{
+	{"no such host", "the host in advanced.images.registry, and that the DNS of the nodes resolves it"},
+	{"no route to host", "that the network and the firewall let the nodes open HTTPS (443) to the registry"},
+	{"network is unreachable", "that the network and the firewall let the nodes open HTTPS (443) to the registry"},
+	{"x509:", "that the container runtime of the nodes trusts the certificate of the registry"},
+	{"unauthorized", "the login in the image pull Secrets of the namespace"},
+	{"403 forbidden", "the login in the image pull Secrets of the namespace, and its right to read this image"},
+	{"denied", "the login in the image pull Secrets of the namespace, and its right to read this image"},
+	{"manifest unknown", "that the registry has this image and digest"},
+	{"name unknown", "that the registry has this image and digest"},
+	{"not found", "that the registry has this image and digest"},
+}
+
+// pullRefused returns what to check when the pull error is a clear refusal, and
+// an empty text when it is not.
+func pullRefused(message string) string {
+	message = strings.ToLower(message)
+	for _, refusal := range pullRefusals {
+		if strings.Contains(message, refusal.text) {
+			return refusal.check
+		}
+	}
+	return ""
+}
+
+// pullFailure returns the newest pull error in the events of the Pod. The
+// status of the container has only "Back-off pulling image" between attempts.
+func pullFailure(ctx context.Context, k *kube, pod string) string {
+	var events struct {
+		Items []struct {
+			Reason        string `json:"reason"`
+			Message       string `json:"message"`
+			LastTimestamp string `json:"lastTimestamp"`
+		} `json:"items"`
+	}
+	if err := k.getJSON(ctx, &events, "events", "--field-selector", "involvedObject.name="+pod); err != nil {
+		return ""
+	}
+	var newest, at string
+	for _, event := range events.Items {
+		if event.Reason == "Failed" && strings.HasPrefix(event.Message, "Failed to pull image") && event.LastTimestamp >= at {
+			newest, at = event.Message, event.LastTimestamp
+		}
+	}
+	return newest
 }
 
 // blockOf returns why the Pod does not start. The reason is empty when it
@@ -59,6 +115,7 @@ func blockOf(ctx context.Context, k *kube, p pod) podBlock {
 			reason:        fmt.Sprintf("%s %s: %s (%s)", first.what, first.reason, truncate(cell(first.message), 240), first.fix),
 			lasting:       !slices.Contains([]string{"Unschedulable", "ErrImagePull", "ImagePullBackOff"}, first.reason),
 			unschedulable: first.reason == "Unschedulable",
+			pull:          slices.Contains([]string{"ErrImagePull", "ImagePullBackOff", "InvalidImageName", "ErrImageNeverPull"}, first.reason),
 		}
 	}
 	if p.Status.Phase != "Pending" {
@@ -82,15 +139,21 @@ func mountBlock(ctx context.Context, k *kube, pod string) podBlock {
 	}
 
 	var block podBlock
+	pulling := false
 	for _, event := range events.Items {
 		switch event.Reason {
-		case "Pulling", "Pulled", "Created", "Started":
+		case "Pulling":
+			pulling = true
+		case "Pulled", "Created", "Started":
 			return podBlock{}
 		case "FailedMount":
 			if strings.Contains(event.Message, "not found") || strings.Contains(event.Message, "references non-existent") {
 				block = podBlock{reason: truncate(cell(event.Message), 240) + " (nullify selfhosted doctor lists every Secret and ConfigMap that the values name)", lasting: true}
 			}
 		}
+	}
+	if pulling {
+		return podBlock{pulling: true}
 	}
 	return block
 }

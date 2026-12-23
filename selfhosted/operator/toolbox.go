@@ -171,6 +171,10 @@ func startPod(ctx context.Context, k *kube, manifest map[string]any) (*toolbox, 
 // while a node autoscaler adds a node.
 var toolboxStartLimit = 5 * time.Minute
 
+// toolboxPullLimit is how much longer the Pod may take while a node pulls its
+// image and no pull failed: the first pull of a large image can be slow.
+var toolboxPullLimit = 10 * time.Minute
+
 // waitReady waits until the Pod is ready. It prints the reason when the Pod
 // does not start, and stops early when two reads, 15 seconds apart, find a
 // lasting one.
@@ -179,17 +183,30 @@ func (t *toolbox) waitReady(ctx context.Context, deadline time.Time) error {
 	told := false
 	for {
 		_, err := t.k.kubectlIn(ctx, "wait", "--for=condition=Ready", "pod/"+t.pod, "--timeout=15s")
-		if err == nil || ctx.Err() != nil || !strings.Contains(err.Error(), "timed out waiting for the condition") {
+		if err != nil && ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		if err == nil || !strings.Contains(err.Error(), "timed out waiting for the condition") {
 			return err
 		}
 
 		block := t.startBlock(ctx)
 		late := time.Now().After(deadline)
+		if block.pulling {
+			late = time.Now().After(deadline.Add(toolboxPullLimit))
+		}
 		switch {
+		case block.pull && (late || block.lasting && previous.lasting):
+			return fmt.Errorf("%w: %w: %s", ErrPodBlocked, ErrImagePull, block.reason)
 		case block.reason != "" && (late || block.lasting && previous.lasting):
 			return fmt.Errorf("%w: %s", ErrPodBlocked, block.reason)
+		case late && block.pulling:
+			return fmt.Errorf("%w: a node still pulls the image. Try again: a node keeps the parts that it has", ErrPodBlocked)
 		case late:
 			return err
+		case block.pulling && time.Now().After(deadline) && !told:
+			told = true
+			_, _ = fmt.Fprintf(t.k.stderr, "nullify selfhosted: toolbox Pod %s does not start yet: a node still pulls the image\n", t.pod)
 		case block.reason != "" && !told:
 			told = true
 			_, _ = fmt.Fprintf(t.k.stderr, "nullify selfhosted: toolbox Pod %s does not start yet: %s\n", t.pod, block.reason)
@@ -205,7 +222,20 @@ func (t *toolbox) startBlock(ctx context.Context) podBlock {
 	if err := t.k.getJSON(ctx, &pods, "pods", "--field-selector", "metadata.name="+t.pod); err != nil || len(pods.Items) == 0 {
 		return podBlock{}
 	}
-	return blockOf(ctx, t.k, pods.Items[0])
+	block := blockOf(ctx, t.k, pods.Items[0])
+	if !block.pull || block.lasting {
+		return block
+	}
+	if pullRefused(block.reason) == "" {
+		if failure := pullFailure(ctx, t.k, t.pod); failure != "" {
+			block.reason += ": " + truncate(cell(failure), 400)
+		}
+	}
+	if check := pullRefused(block.reason); check != "" {
+		block.lasting = true
+		block.reason += ". Check " + check
+	}
+	return block
 }
 
 func toolboxManifest(release string, template podTemplate, values *chartValues, mode toolboxMode) (map[string]any, error) {
