@@ -877,7 +877,7 @@ func TestRollback(t *testing.T) {
 			prior: journal{Operation: operationUpgrade, State: journalFailed, From: "1.2.0", To: "1.3.0", Steps: []journalStep{{Name: stepUpgrade, State: stepFailed}}}},
 		{name: "keeps the version of an earlier run of the rollback",
 			history: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"failed","chart":"nullify-1.3.0"}]`, facts: "1.2.0", wantFrom: "1.3.0",
-			prior: journal{Operation: operationRollback, State: journalFailed, From: "1.3.0", To: "1.2.0", Steps: []journalStep{{Name: stepQuiesce, State: stepFailed}}}},
+			prior: journal{Operation: operationRollback, State: journalFailed, From: "1.3.0", To: "1.2.0", TargetRevision: 3, Steps: []journalStep{{Name: stepQuiesce, State: stepFailed}}}},
 		{name: "refuses a revision that runs another chart than the backup before it changes anything",
 			history: `[{"revision":3,"status":"superseded","chart":"nullify-1.1.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`,
 			wantErr: ErrInvalidBackup},
@@ -929,6 +929,37 @@ func TestRollback(t *testing.T) {
 			require.Equal(t, tt.wantFrom, j.From)
 			require.Equal(t, "1.2.0", j.To)
 			require.Equal(t, []string{"quiesce=done", "restore=done", "rollback=done", "resume=done"}, stepStates(j))
+		})
+	}
+}
+
+func TestRollbackFrom(t *testing.T) {
+	upgrade := func(state string) *journal {
+		return &journal{Operation: operationUpgrade, State: state, From: "1.2.0", To: "1.3.0"}
+	}
+	earlier := func(from string, target int) *journal {
+		return &journal{Operation: operationRollback, State: journalFailed, From: from, To: "1.2.0", TargetRevision: target}
+	}
+	for _, tt := range []struct {
+		name      string
+		prior     *journal
+		lastChart string
+		current   bool
+		want      string
+	}{
+		{name: "after an upgrade that finished", lastChart: "nullify-1.3.0", want: "1.3.0"},
+		{name: "after an upgrade that failed", prior: upgrade(journalFailed), lastChart: "nullify-1.3.0", want: "1.3.0"},
+		{name: "after a failed upgrade that maintenance off ended", prior: upgrade(journalForced), lastChart: "nullify-1.3.0", want: "1.3.0"},
+		{name: "to an older backup, after an upgrade that stopped before helm", prior: upgrade(journalFailed), lastChart: "nullify-1.2.5", want: "1.2.5"},
+		{name: "after the migrations of an upgrade that helm did not start", prior: upgrade(journalFailed), lastChart: "nullify-1.2.0", current: true, want: "1.3.0"},
+		{name: "again, when helm already rolled back", prior: earlier("1.3.0", 3), lastChart: "nullify-1.2.0", want: "1.3.0"},
+		{name: "again, after an earlier CLI recorded the target two times", prior: earlier("1.2.0", 3), lastChart: "nullify-1.3.0", want: "1.3.0"},
+		{name: "to another backup than the earlier rollback", prior: earlier("1.3.0", 4), lastChart: "nullify-1.2.5", want: "1.2.5"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			revision := helmRevision{Revision: 3, Chart: "nullify-1.2.0", lastChart: tt.lastChart, current: tt.current}
+
+			require.Equal(t, tt.want, rollbackFrom(tt.prior, backupManifest{ChartVersion: "1.2.0"}, revision, "1.2.0"))
 		})
 	}
 }

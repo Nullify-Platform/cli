@@ -211,6 +211,25 @@ func TestARestoreWaitsForPsqlAndStopsWhenItIsGone(t *testing.T) {
 	require.Len(t, mustRead(t, filepath.Join(fake, "checks")), restoreStrikes*len("x\n"))
 }
 
+func TestARestoreTellsHowFarItIs(t *testing.T) {
+	setForTest(t, &streamProgress, 100*time.Millisecond)
+	fakeExec(t, `if [[ "$*" == *"pg_restore --list"* ]]; then printf ';\n\nnullify-status:0\n'; exit 0; fi; cat >/dev/null; sleep 1; exit 0`,
+		response{match: "kubectl*get deployment *", out: `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`})
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "databases"), 0o700))
+	for _, database := range []string{"app", "work"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "databases", database+".dump"), make([]byte, 3<<20), 0o600))
+	}
+	var stderr lockedBuffer
+	k := testKube()
+	k.stderr = &stderr
+
+	require.NoError(t, restoreDatabases(t.Context(), k, &chartValues{}, dir, []string{"app", "work"}))
+
+	require.Regexp(t, `(?s)restoring database app \(1 of 2\)\n.*restore of database app: all 3 MiB sent after .*restored database app in \d+s\n`+
+		`.*restoring database work \(2 of 2\)\n.*restore of database work: all 3 MiB sent after .*restored database work in \d+s\n`, stderr.String())
+}
+
 func TestStreamStatus(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
