@@ -53,6 +53,8 @@ type Mirrored struct {
 	// Tag is the tag of the copy. It is not ReleaseTag when that tag names another image in the target.
 	Tag        string
 	ReleaseTag string
+	// Unread is true when the login can write the copy but not read it, so nothing checked that the target has it.
+	Unread bool
 	// Signatures counts the signature and attestation manifests copied with it.
 	Signatures int
 }
@@ -72,10 +74,11 @@ func MirrorRelease(ctx context.Context, m *release.Manifest, from release.Regist
 }
 
 // checkMirrored asks the target for each copied digest. Two images of one repository path can have one tag, and
-// a registry can delete a manifest that lost its tag.
+// a registry can delete a manifest that lost its tag. A login that can only write gets a 403, which marks the copy
+// as Unread.
 func checkMirrored(ctx context.Context, mirrored []Mirrored, to Target) error {
 	var missing []string
-	for _, m := range mirrored {
+	for i, m := range mirrored {
 		target, err := to.repository(m.Path)
 		if err != nil {
 			return err
@@ -84,6 +87,8 @@ func checkMirrored(ctx context.Context, mirrored []Mirrored, to Target) error {
 		switch {
 		case isNotFound(err):
 			missing = append(missing, m.Path+"@"+m.Digest)
+		case isForbidden(err):
+			mirrored[i].Unread = true
 		case err != nil:
 			return fmt.Errorf("check %s@%s in the target registry: %w", m.Path, m.Digest, err)
 		}
@@ -314,14 +319,19 @@ func freeTag(ctx context.Context, target name.Repository, kind release.ImageKind
 	}
 
 	published, err := remote.Head(target.Tag(tag), registry.RemoteOptions(ctx)...)
-	var refused *transport.Error
 	switch {
 	case isNotFound(err) || (err == nil && published.Digest == digest):
 		return tag, nil
-	case err == nil || (errors.As(err, &refused) && refused.StatusCode == http.StatusForbidden):
+	case err == nil || isForbidden(err):
 		return "pinned-" + digest.Hex[:12], nil
 	}
 	return "", fmt.Errorf("read the tag %s of the target: %w", tag, err)
+}
+
+// isForbidden reports a login that has no right to read.
+func isForbidden(err error) bool {
+	var refused *transport.Error
+	return errors.As(err, &refused) && refused.StatusCode == http.StatusForbidden
 }
 
 // writeDescriptor writes an image or an image index to target under tag and returns the digests of the

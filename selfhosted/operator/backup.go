@@ -258,7 +258,7 @@ func endQuiescedBackup(ctx context.Context, k *kube, j *journal, o backupOptions
 	}
 	j.record(stepResume, stepDone, "", time.Now())
 	if err := errors.Join(j.save(ctx, k, time.Now()), releaseLease(ctx, k, j.Holder)); err != nil {
-		return errors.Join(backupErr, fmt.Errorf("%w. The workloads of release %s run, but the maintenance lock can still say that the backup runs: run %s", err, k.release, startAndUnlock))
+		return errors.Join(backupErr, lockKept{fmt.Errorf("%w. The workloads of release %s run, but the maintenance lock can still say that the backup runs: run %s", err, k.release, startAndUnlock)})
 	}
 	return backupErr
 }

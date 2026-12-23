@@ -96,13 +96,28 @@ func maintenanceHealth(t *testing.T) string {
 	return r.results[0].status
 }
 
+// targetOfTests are the flags that the CLI adds to each command that it prints
+// when K8S_CONTEXT is prod.
+const targetOfTests = " --kube-context prod"
+
+// withoutTarget is an error without targetOfTests in its text.
+type withoutTarget struct{ error }
+
+func (e withoutTarget) Error() string { return strings.ReplaceAll(e.error.Error(), targetOfTests, "") }
+
+func (e withoutTarget) Unwrap() error { return e.error }
+
 // runCommand runs a command of the CLI as an operator types it. DIR stands for a
-// new folder.
+// new folder. The result has no targetOfTests, so that the tests compare only the
+// commands.
 func runCommand(t *testing.T, command string) (string, error) {
 	t.Helper()
 	args := strings.Fields(strings.ReplaceAll(command, "DIR", filepath.Join(t.TempDir(), "backup")))
 	out, printed, err := runSelfhosted(t, Options{}, args[1:]...)
-	return out + printed, err
+	if err != nil {
+		err = withoutTarget{err}
+	}
+	return strings.ReplaceAll(out+printed, targetOfTests, ""), err
 }
 
 // nextCommand returns the command that maintenance status prints, or "".
@@ -539,6 +554,20 @@ func TestAKilledRunIsNotEndedByAStart(t *testing.T) {
 			require.Equal(t, tt.fix, state.endCommand())
 		})
 	}
+}
+
+// TestAnEndedRunThatCannotFreeItsLock checks that a script learns that the lock
+// stays, whatever stopped the delete.
+func TestAnEndedRunThatCannotFreeItsLock(t *testing.T) {
+	const holder = "me@host/run-1"
+	c := newUpgradeCluster(t, "", "")
+	c.set(t, "lease", leaseJSON(t, holder, time.Now()))
+	c.set(t, "broken", "delete lease")
+
+	err := freeLock(t.Context(), testKube(), holder, operationBackup)
+
+	require.ErrorIs(t, err, ErrCommand)
+	require.ErrorIs(t, err, ErrMaintenanceKept)
 }
 
 // TestHealthOfARunThatHoldsTheLock tells a run that renews its lock from one that

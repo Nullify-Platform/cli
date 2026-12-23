@@ -239,7 +239,7 @@ func releaseLease(ctx context.Context, k *kube, holder string) error {
 // journal.
 func freeLock(ctx context.Context, k *kube, holder, operation string) error {
 	if err := releaseLease(ctx, k, holder); err != nil {
-		return fmt.Errorf("%w. This run ended, but the maintenance lock stays: free it with %s", err, endDeadRun(operation))
+		return lockKept{fmt.Errorf("%w. This run ended, but the maintenance lock stays: free it with %s", err, endDeadRun(operation))}
 	}
 	return nil
 }

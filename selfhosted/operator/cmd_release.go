@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -477,6 +478,9 @@ func imagesMirrorCommand(s *settings) *cobra.Command {
 			list.Images = mirroredRows(list.Images, mirrored)
 			if err != nil {
 				return err
+			}
+			if slices.ContainsFunc(mirrored, func(m offline.Mirrored) bool { return m.Unread }) {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "WARNING: the login of %s can write but not read, so nothing checked that the registry has each digest\n", host)
 			}
 			if list.Architecture, err = offline.Architecture(dir); err != nil {
 				return err

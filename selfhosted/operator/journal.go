@@ -349,7 +349,7 @@ func (j *journal) open(ctx context.Context, k *kube, prior *journal, now time.Ti
 		prior = &closed
 	}
 	if undoErr := errors.Join(prior.saveAs(ctx, k, j.Holder, now), releaseLease(ctx, k, j.Holder)); undoErr != nil {
-		return errors.Join(err, fmt.Errorf("%w. This run changed nothing, but the maintenance lock can say that it runs: when the cluster answers again, run %s", undoErr, endDeadRun(j.Operation)))
+		return errors.Join(err, lockKept{fmt.Errorf("%w. This run changed nothing, but the maintenance lock can say that it runs: when the cluster answers again, run %s", undoErr, endDeadRun(j.Operation))})
 	}
 	return fmt.Errorf("%w. This run changed nothing", err)
 }

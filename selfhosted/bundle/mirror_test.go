@@ -123,11 +123,14 @@ func TestMirrorChecksTheTargetForEachDigest(t *testing.T) {
 	m := &release.Manifest{Version: "1.3.0", Chart: release.Chart{Reference: "oci://registry.example.com/nullify/charts/nullify", Digest: digest}}
 	tests := []struct {
 		name    string
-		lost    string
+		refused string
+		status  int
+		want    bool
 		wantErr error
 	}{
-		{name: "the registry has the image", lost: "none"},
-		{name: "the registry lost the image", lost: digest, wantErr: ErrNotMirrored},
+		{name: "the registry has the image", refused: "none"},
+		{name: "the registry lost the image", refused: digest, status: http.StatusNotFound, wantErr: ErrNotMirrored},
+		{name: "the login can only write", refused: digest, status: http.StatusForbidden, want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -135,17 +138,18 @@ func TestMirrorChecksTheTargetForEachDigest(t *testing.T) {
 			push(t, source, "nullify/charts/nullify:1.3.0", image)
 			backend := registry.New()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.HasSuffix(r.URL.Path, "/manifests/"+tt.lost) {
-					w.WriteHeader(http.StatusNotFound)
+				if strings.HasSuffix(r.URL.Path, "/manifests/"+tt.refused) {
+					w.WriteHeader(tt.status)
 					return
 				}
 				backend.ServeHTTP(w, r)
 			}))
 			t.Cleanup(server.Close)
 
-			_, err := MirrorRelease(context.Background(), m, source, Target{Registry: release.Registry{Host: strings.TrimPrefix(server.URL, "http://"), Insecure: true}})
+			mirrored, err := MirrorRelease(context.Background(), m, source, Target{Registry: release.Registry{Host: strings.TrimPrefix(server.URL, "http://"), Insecure: true}})
 
 			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.want, mirrored[0].Unread)
 		})
 	}
 }

@@ -72,7 +72,7 @@ func maintenanceOn(ctx context.Context, k *kube, timeout string, temporal, stopI
 	j.record(stepQuiesce, stepDone, "", time.Now())
 	j.State = journalHeld
 	if err := j.save(cleanup, k, time.Now()); err != nil {
-		return fmt.Errorf("%w. The workloads of release %s are stopped: %s starts them", err, k.release, startAndUnlock)
+		return lockKept{fmt.Errorf("%w. The workloads of release %s are stopped: %s starts them", err, k.release, startAndUnlock)}
 	}
 	_, _ = fmt.Fprintf(k.stdout, "release %s is in maintenance mode: the workloads are stopped and the CronJobs suspended. nullify selfhosted maintenance off --apply starts them\n", k.release)
 	return nil
