@@ -463,12 +463,12 @@ type pod struct {
 	Metadata struct {
 		Name              string            `json:"name"`
 		Namespace         string            `json:"namespace"`
+		UID               string            `json:"uid"`
+		ResourceVersion   string            `json:"resourceVersion"`
 		Labels            map[string]string `json:"labels"`
 		CreationTimestamp time.Time         `json:"creationTimestamp"`
 		DeletionTimestamp *time.Time        `json:"deletionTimestamp"`
-		OwnerReferences   []struct {
-			Kind string `json:"kind"`
-		} `json:"ownerReferences"`
+		OwnerReferences   []podOwner        `json:"ownerReferences"`
 	} `json:"metadata"`
 	Spec struct {
 		NodeName string `json:"nodeName"`
@@ -480,6 +480,7 @@ type pod struct {
 	} `json:"spec"`
 	Status struct {
 		Phase                 string            `json:"phase"`
+		StartTime             *time.Time        `json:"startTime"`
 		Conditions            []podCondition    `json:"conditions"`
 		InitContainerStatuses []containerStatus `json:"initContainerStatuses"`
 		ContainerStatuses     []containerStatus `json:"containerStatuses"`
@@ -508,11 +509,18 @@ func (p pod) ofJob() bool {
 	return false
 }
 
+type podOwner struct {
+	Kind       string `json:"kind"`
+	UID        string `json:"uid"`
+	Controller bool   `json:"controller"`
+}
+
 type podCondition struct {
-	Type    string `json:"type"`
-	Status  string `json:"status"`
-	Reason  string `json:"reason"`
-	Message string `json:"message"`
+	Type               string    `json:"type"`
+	Status             string    `json:"status"`
+	Reason             string    `json:"reason"`
+	Message            string    `json:"message"`
+	LastTransitionTime time.Time `json:"lastTransitionTime"`
 }
 
 type containerStatus struct {

@@ -61,7 +61,16 @@ func (o chartObject) String() string {
 	return o.Kind + " " + o.Metadata.Namespace + "/" + o.Metadata.Name
 }
 
-const keptByChart = "the chart keeps it"
+const (
+	keptByChart  = "the chart keeps it"
+	notOfRelease = "it is not marked as an object of this helm release"
+)
+
+// marks reports the marks that helm gives to the objects of the release.
+func (k *kube) marks(labels, annotations map[string]string) bool {
+	return labels["app.kubernetes.io/managed-by"] == "Helm" && annotations["meta.helm.sh/release-name"] == k.release &&
+		annotations["meta.helm.sh/release-namespace"] == k.namespace
+}
 
 // holdsData reports an object whose delete loses data or a credential.
 func (o chartObject) holdsData() bool {
@@ -73,9 +82,8 @@ func (o chartObject) kept(k *kube) string {
 	switch {
 	case o.Metadata.Annotations["helm.sh/resource-policy"] == "keep":
 		return keptByChart
-	case o.Metadata.Labels["app.kubernetes.io/managed-by"] != "Helm" || o.Metadata.Annotations["meta.helm.sh/release-name"] != k.release ||
-		o.Metadata.Annotations["meta.helm.sh/release-namespace"] != k.namespace:
-		return "it is not marked as an object of this helm release"
+	case !k.marks(o.Metadata.Labels, o.Metadata.Annotations):
+		return notOfRelease
 	case !slices.Contains(deletableKinds, o.groupKind()):
 		return "the CLI never deletes this kind"
 	}
