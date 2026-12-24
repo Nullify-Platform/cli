@@ -220,6 +220,7 @@ func TestAFailedConfigSetGivesTheAIKeysTheirEarlierValue(t *testing.T) {
 			wantText:  "Pod nullify-api-6c9f-x: api: CrashLoopBackOff"},
 		{name: "new values whose upgrade fails", args: []string{"domain=b.example", "--fireworks-api-key", "env:TEST_FIREWORKS_KEY"},
 			responses: []response{
+				{match: "kubectl*get deployments --selector *", out: `{"items":[]}`},
 				{match: "helm*upgrade nullify *--timeout*", exit: 1, stderr: "timed out"},
 				{match: "helm*status nullify --output json", out: `{"version":3,"info":{"status":"deployed"}}`, next: `{"version":4,"info":{"status":"failed"}}`},
 			},
