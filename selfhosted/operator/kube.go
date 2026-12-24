@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,6 +44,8 @@ type kube struct {
 	// workloads of the chart. Empty when it is the release namespace or not
 	// known.
 	jobsNamespace string
+	// directReads reads the cluster in this process (readCluster).
+	directReads bool
 }
 
 // withJobs returns k with the Job namespace of the release values.
@@ -102,11 +105,35 @@ func (k *kube) helmArgs(args []string) []string {
 	return append(append(global, "--namespace", k.namespace), args...)
 }
 
+// clientSideApply is the flag of Helm 4 for changes that the client computes.
+// Helm 3 does not know it.
+const clientSideApply = "--server-side=false"
+
+// helmMajor returns the major version of helm and its version text. The major
+// version is 0 when the text holds no version.
+func helmMajor(ctx context.Context) (int, string, error) {
+	out, err := capture(ctx, nil, "helm version", "helm", "version", "--short")
+	if err != nil {
+		return 0, "", err
+	}
+	version := strings.TrimSpace(string(out))
+	match := helmVersionPattern.FindStringSubmatch(version)
+	if match == nil {
+		return 0, version, nil
+	}
+	major, err := strconv.Atoi(match[1])
+	return major, version, err
+}
+
 // helmHint is a helm command for the operator to run. It names the cluster
 // and the namespace of the release, because the current context of the
 // operator can be another cluster.
 func (k *kube) helmHint(command string) string {
-	return "helm " + command + " --namespace " + k.namespace + k.clusterFlags("--kube-context")
+	hint := "helm " + command + " --namespace " + k.namespace + k.clusterFlags("--kube-context")
+	if strings.HasPrefix(command, "rollback ") {
+		hint += " (with Helm 4, add " + clientSideApply + ")"
+	}
+	return hint
 }
 
 // kubectlHint is a kubectl command for the operator to run, as helmHint.
@@ -137,13 +164,16 @@ func shellWord(word string) string {
 
 // kubectl runs kubectl and returns its stdout.
 func (k *kube) kubectl(ctx context.Context, args ...string) ([]byte, error) {
-	return capture(ctx, nil, label("kubectl", args), "kubectl", k.kubectlArgs(args)...)
+	if k.directReads && slices.Contains(verbArgs(args)[:1], "get") {
+		return readCluster(ctx, k.kubectlArgs(args))
+	}
+	return capture(ctx, nil, label("kubectl", verbArgs(args)), "kubectl", k.kubectlArgs(args)...)
 }
 
 // kubectlIn runs kubectl in the release namespace and returns its stdout.
 func (k *kube) kubectlIn(ctx context.Context, args ...string) ([]byte, error) {
 	run := func(ctx context.Context) ([]byte, error) {
-		return capture(ctx, nil, label("kubectl", args), "kubectl", k.kubectlArgs(append([]string{"--namespace", k.namespace}, args...))...)
+		return k.kubectl(ctx, append([]string{"--namespace", k.namespace}, args...)...)
 	}
 	if !slices.Contains(repeatableCalls, args[0]) {
 		return run(ctx)

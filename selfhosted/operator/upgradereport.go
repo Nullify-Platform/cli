@@ -26,7 +26,7 @@ type UpgradeFailureResult struct {
 
 // upgradeReportTimeout bounds the report of a failed upgrade, so that the
 // report does not delay the rollback or the instructions after a failure.
-const upgradeReportTimeout = 3 * time.Minute
+var upgradeReportTimeout = 3 * time.Minute
 
 // maxUpgradeReportMessage is the most bytes of the error that the report
 // sends to the Job.

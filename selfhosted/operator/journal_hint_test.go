@@ -3,9 +3,13 @@ package operator
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/require"
+
+	"github.com/nullify-platform/cli/selfhosted/release"
 )
 
 // TestRevertHint checks that a failed upgrade offers rollback only for a
@@ -20,7 +24,7 @@ func TestRevertHint(t *testing.T) {
 			want: ", or revert data and chart with nullify selfhosted rollback --backup '/my b' (the preview prints how to confirm it; it replaces the databases with the backup, and the data written since the backup is lost)"},
 		{name: "a backup without databases", j: journal{BackupDir: "/b", SkipDatabases: true, FromRevision: 3},
 			want: ", or revert it: stop the workloads with nullify selfhosted maintenance on --apply, restore the provider snapshot of the databases taken before the upgrade, run nullify selfhosted migrate reset-runtime --apply, " +
-				"and only when the databases are back, because the earlier release cannot use the new schema, helm rollback nullify 3 --namespace nullify --kube-context prod (when helm answers that it did not find an object with the name of an old one, run it a second time), then nullify selfhosted maintenance off --apply --force"},
+				"and only when the databases are back, because the earlier release cannot use the new schema, helm rollback nullify 3 --namespace nullify --kube-context prod (with Helm 4, add --server-side=false) (when helm answers that it did not find an object with the name of an old one, run it a second time), then nullify selfhosted maintenance off --apply --force"},
 		{name: "no backup and no revision", j: journal{NoBackup: true}, want: ""},
 		{name: "an incomplete backup, before helm upgrade", want: "",
 			j: journal{Operation: operationUpgrade, BackupDir: "/b", FromRevision: 3, FromDeployed: "2026-12-01T00:00:00Z", Steps: []journalStep{{Name: stepBackup, State: stepFailed}}}},
@@ -66,12 +70,108 @@ func TestResumeCommandConfirmsTheChart(t *testing.T) {
 	}{
 		{name: "a verified release", j: journal{Chart: "/cache/nullify-1.3.0.tgz", ChartVerified: true}, want: resume},
 		{name: "a chart that the CLI did not verify", j: journal{Chart: "/my charts/nullify"}, want: resume + " --chart '/my charts/nullify'"},
+		{name: "a verified release of another distribution service", j: journal{Chart: "/cache/nullify-1.3.0.tgz", ChartVerified: true, RepeatFlags: " --dist-url https://releases.example.com"},
+			want: resume + " --dist-url https://releases.example.com"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.j.Operation, tt.j.State = operationUpgrade, journalFailed
 
 			require.Equal(t, tt.want, tt.j.continueCommand())
 			require.Contains(t, tt.j.nextStep(testKube()), "continue it with "+tt.want)
+		})
+	}
+}
+
+// TestResumeCommandRepeatsTheReleaseSource checks that maintenance status prints
+// the source of the release that the upgrade was started with, also when a resume
+// fails. A resume that names another source replaces it.
+func TestResumeCommandRepeatsTheReleaseSource(t *testing.T) {
+	const first, second = " --dist-url https://releases.example.com --release-cache /my-cache", " --dist-url https://mirror.example.com"
+	chart := chartArchive(t, nil)
+	tests := []struct {
+		name          string
+		start, resume string
+		want          string
+	}{
+		{name: "the default source", want: ""},
+		{name: "the resume names no source", start: first, want: first},
+		{name: "the resume names another source", start: first, resume: second, want: second},
+		{name: "only the resume names a source", resume: second, want: second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			t.Setenv("K8S_CONTEXT", "prod")
+			c := newUpgradeCluster(t, chart, "")
+			c.set(t, "result", helmFails)
+			options := " --apply --yes --skip-preflight --skip-verify --no-rollback --chart " + chart
+
+			_, err := runCommand(t, "selfhosted upgrade --no-backup --confirm-release "+testConfirmation+options+tt.start)
+			require.ErrorIs(t, err, ErrCommand)
+			require.ErrorContains(t, err, "upgrade --resume --apply --chart "+chart+tt.start+" (")
+
+			_, err = runCommand(t, "selfhosted upgrade --resume"+options+tt.resume)
+			require.ErrorIs(t, err, ErrCommand)
+
+			status, err := runCommand(t, "selfhosted maintenance status")
+			require.NoError(t, err)
+			require.Contains(t, status, "upgrade --resume --apply --chart "+chart+tt.want+" (")
+		})
+	}
+}
+
+// TestAStoppedReleaseUpgradePrintsItsSource upgrades to a verified release, which
+// needs its source again on a resume.
+func TestAStoppedReleaseUpgradePrintsItsSource(t *testing.T) {
+	const source = " --dist-url https://releases.example.com"
+	chart := chartArchive(t, nil)
+	src := testSource(chart, release.IndexEntry{Version: "1.2.0"}, release.IndexEntry{Version: "1.3.0", MinUpgradeFrom: "1.2.0"})
+	c := newUpgradeCluster(t, chart, "")
+	c.set(t, "result", helmFails)
+	o := upgradeOptions{release: releaseOptions{timeout: "45m", skipPreflight: true}, to: "1.3.0", apply: true, yes: true, noBackup: true, noRollback: true, skipVerify: true,
+		confirmRelease: testConfirmation, cliVersion: "0.44.0", repeatFlags: source}
+
+	err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, src)
+
+	require.ErrorIs(t, err, ErrCommand)
+	require.ErrorContains(t, err, "upgrade --resume --apply"+source+" (")
+	require.True(t, c.journal(t).ChartVerified)
+}
+
+// TestSourceFlagsToRepeat checks that the printed paths work in another folder,
+// and that a licence that cannot be read again is left out.
+func TestSourceFlagsToRepeat(t *testing.T) {
+	t.Chdir(t.TempDir())
+	folder, err := os.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile("license.json", nil, 0o600))
+	tests := []struct {
+		name  string
+		args  []string
+		want  string
+		given bool
+	}{
+		{name: "no source"},
+		{name: "a cache that does not exist yet", args: []string{"--release-cache", "cache"}, want: " --release-cache " + folder + "/cache", given: true},
+		{name: "a licence file", args: []string{"--license", folder + "/license.json"}, want: " --license " + folder + "/license.json", given: true},
+		{name: "a licence that is not a file", args: []string{"--license", os.DevNull, "--dist-url", "https://releases.example.com"}, want: " --dist-url https://releases.example.com", given: true},
+		{name: "only a licence that is not a file", args: []string{"--license", os.DevNull}, given: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var source sourceFlags
+			var license string
+			flags := pflag.NewFlagSet("upgrade", pflag.ContinueOnError)
+			source.add(flags)
+			flags.StringVar(&license, "license", "", "")
+			flags.String("dist-url", "", "")
+			require.NoError(t, flags.Parse(tt.args))
+
+			got, err := source.repeatFlags(flags, license)
+
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+			require.Equal(t, tt.given, source.given)
 		})
 	}
 }
@@ -159,7 +259,7 @@ func TestResumeRefusesARunThatCanStillRun(t *testing.T) {
 func TestHintsNameTheCluster(t *testing.T) {
 	k := &kube{context: "arn:aws:eks:eu-west-1:1:cluster/a", kubeconfig: "/home/o'neil/kube config", namespace: "security", release: "scanner"}
 
-	require.Equal(t, `helm rollback scanner 3 --namespace security --kube-context arn:aws:eks:eu-west-1:1:cluster/a --kubeconfig '/home/o'\''neil/kube config'`,
+	require.Equal(t, `helm rollback scanner 3 --namespace security --kube-context arn:aws:eks:eu-west-1:1:cluster/a --kubeconfig '/home/o'\''neil/kube config' (with Helm 4, add --server-side=false)`,
 		k.helmHint("rollback scanner 3"))
 	require.Equal(t, `kubectl --context arn:aws:eks:eu-west-1:1:cluster/a --kubeconfig '/home/o'\''neil/kube config' --namespace security delete secret x`,
 		k.kubectlHint("delete secret x"))

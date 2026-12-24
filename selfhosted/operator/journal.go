@@ -78,8 +78,9 @@ type journal struct {
 	// BackupSHA256 is the checksum of the checksums file of the backup that a
 	// rollback or a restore reads. It names the backup wherever its folder is.
 	BackupSHA256 string `json:"backupSHA256,omitempty"`
-	// RepeatFlags are the flags of a restore that its repeat needs again beside
-	// the backup, as commandLine prints them.
+	// RepeatFlags are the flags that a repeat of a restore needs again beside
+	// the backup, or that a resume of an upgrade needs to find the release again,
+	// as commandLine prints them.
 	RepeatFlags string `json:"repeatFlags,omitempty"`
 	// AllowDowngrade and AllowDataStoreChange are the flags of the upgrade that
 	// a resume keeps.
@@ -252,13 +253,14 @@ func (j *journal) giveUpHint() string {
 }
 
 // resumeCommand returns upgrade or migrate up with --resume for the journal. A
-// chart that the CLI did not verify must be given again.
+// chart that the CLI did not verify must be given again, and so must the flags
+// that tell where the release comes from.
 func (j *journal) resumeCommand(command string) string {
 	resume := "nullify selfhosted " + command + " --resume --apply"
-	if j.ChartVerified || j.Chart == "" {
-		return resume
+	if !j.ChartVerified && j.Chart != "" {
+		resume += " --chart " + shellWord(j.Chart)
 	}
-	return resume + " --chart " + shellWord(j.Chart)
+	return resume + j.RepeatFlags
 }
 
 // continueCommand returns the command that continues an upgrade, a rollback or a

@@ -826,13 +826,13 @@ func checkPurgeHelm(ctx context.Context, chartDir string) error {
 	if !strings.Contains(string(script), "helm list --all") {
 		return nil
 	}
-	version, err := capture(ctx, nil, "helm version", "helm", "version", "--short")
+	major, version, err := helmMajor(ctx)
 	if err != nil {
 		return err
 	}
-	if match := helmVersionPattern.FindStringSubmatch(string(version)); match != nil && match[1] != "3" {
+	if major > 3 {
 		return fmt.Errorf("%w: the purge script of this chart needs Helm 3, and this machine has %s. Nothing changed. Put Helm 3 first in PATH, then run the same command again",
-			ErrInvalidOption, strings.TrimSpace(string(version)))
+			ErrInvalidOption, version)
 	}
 	return nil
 }
