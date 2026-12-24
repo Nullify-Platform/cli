@@ -504,6 +504,7 @@ func upgradePlan(ctx context.Context, k *kube, o releaseOptions, values *chartVa
 	_, _ = fmt.Fprintf(k.stdout, "dry run: release %s would upgrade from chart %s to chart %s (%s); the chart renders\n",
 		k.release, firstNonEmpty(installed.Version, "unknown"), firstNonEmpty(values.chartVersion, "unknown"), o.chart.ref)
 
+	previewStuckPods(ctx, k, k.stdout)
 	_, created, secretsErr := printSecretsPlan(ctx, k, values, nil, "")
 	if o.skipPreflight {
 		_, _ = fmt.Fprintln(k.stdout, "dry run: the preflight was skipped (--skip-preflight)")

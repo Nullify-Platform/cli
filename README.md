@@ -796,7 +796,7 @@ nullify auth switch
 | `nullify auth token` | Print raw access token to stdout (pipe-friendly) |
 | `nullify auth switch` | Switch active instance or list configured instances |
 | `nullify auth config` | Print the effective host, auth host, data host, and organization as JSON |
-| `nullify whoami` | Show the host, the auth source (a login, an API token or a GitHub Actions token), and the organization commands run as |
+| `nullify whoami` | Show the host, the auth source (a login, an API token or a GitHub Actions token), and the organization commands run as. It checks an API token or a GitHub Actions token with the server |
 | `nullify org list` | List the organizations you can use, and which one commands run as and why |
 | `nullify org use <name\|id>` | Remember the organization commands run as (and, through the Nullify router, its instance) |
 

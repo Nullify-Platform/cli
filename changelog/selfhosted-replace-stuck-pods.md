@@ -1,0 +1,3 @@
+### Fixed
+
+- After `nullify selfhosted config set` or `upgrade` repairs a setting that kept a Pod of MinIO, PostgreSQL or Prometheus from starting, for example a missing pull credential, the Pod now gets the new settings. Kubernetes does not replace a StatefulSet Pod that was never ready, so the command waited until its time limit. Now it deletes such a Pod and says so, and the StatefulSet makes it again. The preview names the Pods that can be deleted. Volume claims stay. A Pod that was ready before, or a PostgreSQL Pod in which a container has started, is never deleted: the command prints the `kubectl delete pod` command instead.

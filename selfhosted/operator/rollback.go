@@ -161,6 +161,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	_, _ = fmt.Fprintf(k.stdout, "rollback of release %s: stop the workloads, %s, roll helm back to revision %d (chart %s), start the workloads\n",
 		k.release, data, revision.Revision, revision.Chart)
 	added.print(k.stdout)
+	previewStuckPods(ctx, k, k.stdout)
 	_, _ = fmt.Fprintln(k.stdout, databaseTarget(k, values))
 	if server := values.runtimeServer(); server != "" {
 		_, _ = fmt.Fprintf(k.stdout, "note: %s\n", runtimeServerNote(server))

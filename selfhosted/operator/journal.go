@@ -223,7 +223,7 @@ func (j *journal) nextStep(k *kube) string {
 		return "wait until it ends. " + deadRunHint(j.Operation)
 	case j.State == journalHeld && j.Operation == operationMaintenance:
 		return "end the maintenance window with nullify selfhosted maintenance off --apply first"
-	case j.Operation == operationBackup || j.Operation == operationMaintenance:
+	case j.State == journalHeld || j.Operation == operationBackup || j.Operation == operationMaintenance:
 		return "start the workloads and free the lock with " + startAndUnlock
 	case j.Operation == operationUpgrade:
 		return "continue it with " + j.resumeCommand("upgrade") + resumeAsks + j.revertHint(k) + j.giveUpHint()

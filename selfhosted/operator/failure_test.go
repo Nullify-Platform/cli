@@ -150,6 +150,7 @@ func TestFailuresOfACommand(t *testing.T) {
 		{name: "a hook Job that works stops a confirmed command, whose preview prints the confirmation", flags: []string{"--confirm-release", "team/acme@3f2a9c1b"},
 			err: fmt.Errorf("%w: %w", ErrHelmPending, errHookJobRuns), code: "helm-pending", exit: 6, retrySafe: true, next: "nullify selfhosted upgrade" + target + " --to 1.2.3"},
 		{name: "a migration Job that runs", err: wrap(ErrMigrationRunning), code: "migration-running", exit: 6, retrySafe: true, next: "nullify selfhosted logs migrate" + target},
+		{name: "nothing to resume", err: wrap(ErrNoJournal), code: "nothing-to-resume", exit: 1, next: "nullify selfhosted maintenance status" + target},
 		{name: "a rolled back upgrade that a check failed", err: errors.Join(ErrRolledBack, ErrChecksFailed), code: "rolled-back", exit: 1, next: "nullify selfhosted health" + target},
 		{name: "a backup of another install", err: fmt.Errorf("%w: the backup is of install a", ErrSecretConflict), code: "secret-conflict", exit: ExitFailed},
 		{name: "a rollback that was not made", err: errors.Join(ErrNoAutoRollback, ErrTimeout), code: "not-rolled-back", exit: 1, next: "nullify selfhosted maintenance status" + target},

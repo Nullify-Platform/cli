@@ -358,7 +358,7 @@ func TestNoResumeRestoresOverNewerData(t *testing.T) {
 				events := c.events(t)
 				resumed := events[len(before):]
 				require.Empty(t, oldRestores(events), "%v: %v", events, err)
-				refused := errors.Is(err, ErrMaintenanceLocked) || errors.Is(err, ErrNoJournal)
+				refused := errors.Is(err, ErrMaintenanceLocked) || errors.Is(err, ErrNoJournal) || errors.Is(err, ErrUnfinishedJournal)
 				require.True(t, refused || !running, "a resume of a run that the journal shows as running: %v: %v", resumed, err)
 				require.True(t, !refused || len(resumed) == 0, "a refused resume changes nothing: %v: %v", resumed, err)
 				restores[next.name] += strings.Count(strings.Join(resumed, "\n"), "restore ")

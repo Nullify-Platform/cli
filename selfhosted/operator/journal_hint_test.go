@@ -254,6 +254,43 @@ func TestResumeRefusesARunThatCanStillRun(t *testing.T) {
 	require.ErrorContains(t, err, "maintenance unlock --force")
 }
 
+// TestResumeNamesTheCommandOfAnotherOperation checks that upgrade --resume on
+// the unfinished run of another operation prints the command that continues it.
+func TestResumeNamesTheCommandOfAnotherOperation(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		j       journal
+		wantErr error
+		want    string
+	}{
+		{name: "a failed rollback", j: journal{Operation: operationRollback, State: journalFailed, BackupDir: "/my backup"},
+			wantErr: ErrUnfinishedJournal, want: "is rollback, not upgrade; run nullify selfhosted rollback --backup '/my backup' (the preview prints how to confirm it"},
+		{name: "an interrupted rollback", j: journal{Operation: operationRollback, State: journalInterrupted, BackupDir: "/backup"},
+			wantErr: ErrUnfinishedJournal, want: "is rollback, not upgrade; run nullify selfhosted rollback --backup /backup (the preview prints how to confirm it"},
+		{name: "a failed restore keeps its options", j: journal{Operation: operationRestore, State: journalFailed, BackupDir: "/backup", RepeatFlags: " --rehearsal"},
+			wantErr: ErrUnfinishedJournal, want: "is restore, not upgrade; run nullify selfhosted restore --from /backup --rehearsal (the preview prints how to confirm it"},
+		{name: "a rollback that can still run", j: journal{Operation: operationRollback, State: journalRunning, Holder: "me@host/run-1", BackupDir: "/backup"},
+			wantErr: ErrMaintenanceLocked, want: "is rollback, not upgrade; wait until it ends. When that run no longer runs, for example because it was killed, run nullify selfhosted maintenance unlock --force"},
+		{name: "a rollback that changed nothing and whose workloads did not start", j: journal{Operation: operationRollback, State: journalHeld, BackupDir: "/backup"},
+			wantErr: ErrUnfinishedJournal, want: "is rollback, not upgrade; start the workloads and free the lock with nullify selfhosted maintenance off --apply --force"},
+		{name: "a failed backup", j: journal{Operation: operationBackup, State: journalFailed},
+			wantErr: ErrUnfinishedJournal, want: "is backup, not upgrade; start the workloads and free the lock with nullify selfhosted maintenance off --apply --force"},
+		{name: "a maintenance window", j: journal{Operation: operationMaintenance, State: journalHeld},
+			wantErr: ErrUnfinishedJournal, want: "is maintenance, not upgrade; end the maintenance window with nullify selfhosted maintenance off --apply first"},
+		{name: "an upgrade that changed nothing and whose workloads did not start", j: journal{Operation: operationUpgrade, State: journalHeld},
+			wantErr: ErrUnfinishedJournal, want: "the upgrade of release nullify is held; start the workloads and free the lock with nullify selfhosted maintenance off --apply --force"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, tt.j)}})
+
+			_, err := resumableJournal(t.Context(), testKube(), operationUpgrade)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.ErrorContains(t, err, tt.want)
+		})
+	}
+}
+
 // TestHintsNameTheCluster checks that a printed command cannot act on the
 // current context of the operator, and that it can be pasted in a shell.
 func TestHintsNameTheCluster(t *testing.T) {
