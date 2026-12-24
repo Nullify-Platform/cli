@@ -278,7 +278,7 @@ func TestResumeNamesTheCommandOfAnotherOperation(t *testing.T) {
 		{name: "a maintenance window", j: journal{Operation: operationMaintenance, State: journalHeld},
 			wantErr: ErrUnfinishedJournal, want: "is maintenance, not upgrade; end the maintenance window with nullify selfhosted maintenance off --apply first"},
 		{name: "an upgrade that changed nothing and whose workloads did not start", j: journal{Operation: operationUpgrade, State: journalHeld},
-			wantErr: ErrNoJournal, want: "the upgrade of release nullify is held; start the workloads and free the lock with nullify selfhosted maintenance off --apply --force"},
+			wantErr: ErrUnfinishedJournal, want: "the upgrade of release nullify is held; start the workloads and free the lock with nullify selfhosted maintenance off --apply --force"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, []response{{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, tt.j)}})

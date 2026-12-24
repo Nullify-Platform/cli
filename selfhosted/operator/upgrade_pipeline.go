@@ -899,7 +899,7 @@ func resumableJournal(ctx context.Context, k *kube, operation string) (*journal,
 		return nil, fmt.Errorf("%w: the %s of release %s is running in %s; wait until it ends. When that run no longer runs, nullify selfhosted maintenance unlock --force marks it failed (its preview prints how to confirm it)",
 			ErrMaintenanceLocked, j.Operation, k.release, j.Holder)
 	case !j.resumable():
-		return nil, fmt.Errorf("%w: the %s of release %s is %s; %s", ErrNoJournal, j.Operation, k.release, j.State, j.nextStep(k))
+		return nil, fmt.Errorf("%w: the %s of release %s is %s; %s", ErrUnfinishedJournal, j.Operation, k.release, j.State, j.nextStep(k))
 	}
 	if !j.finished(stepUpgrade) {
 		if err := j.refuseMasked(k); err != nil {
