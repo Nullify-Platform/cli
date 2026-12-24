@@ -18,14 +18,16 @@ type configRun struct {
 	o       *configChangeOptions
 	options releaseOptions
 	result  ConfigChange
-	// seen is the helm state from before the command read the values.
-	seen     helmState
+	// seen is the helm revision from before the command read the values.
+	seen     int
 	manifest []byte
 	// values are the new values of the release.
 	values       []byte
 	postgres     *postgresChange
 	valuesChange bool
 
+	// last is the helm state before the change.
+	last      helmState
 	proof     revisionProof
 	snapshots []secretSnapshot
 	// started is true after the first change to the cluster.
@@ -73,8 +75,9 @@ func (r *configRun) apply(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if last.Version != r.seen.Version {
-		return fmt.Errorf("%w: release %s went from revision %d to %d while this command read it. Run the same command again", ErrReleaseChanged, k.release, r.seen.Version, last.Version)
+	r.last = last
+	if last.Version != r.seen {
+		return fmt.Errorf("%w: release %s went from revision %d to %d while this command read it. Run the same command again", ErrReleaseChanged, k.release, r.seen, last.Version)
 	}
 	if r.valuesChange {
 		r.proof = proveRevision(ctx, k, last, r.manifest)
@@ -148,7 +151,7 @@ func (r *configRun) record(runCtx context.Context, runErr error) error {
 // runErr. It waits the full timeout only for a revision whose workloads were
 // ready before the change: another one can never become ready.
 func (r *configRun) undo(ctx context.Context, runErr error) error {
-	k, out, last := r.k, r.cmd.OutOrStdout(), r.seen
+	k, out, last := r.k, r.cmd.OutOrStdout(), r.last
 	restored, restoreErr := restoreSecretKeys(context.WithoutCancel(ctx), k, r.snapshots)
 	if !r.valuesChange {
 		if len(r.snapshots) == 0 {

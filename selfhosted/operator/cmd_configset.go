@@ -507,11 +507,9 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		return err
 	}
 
-	var seen helmState
-	if o.apply {
-		if seen, _, err = readHelmState(ctx, k); err != nil {
-			return err
-		}
+	seen, err := readReleaseMetadata(ctx, k)
+	if err != nil {
+		return fmt.Errorf("read the revision of release %s: %w", k.release, err)
 	}
 	current, _, err := currentValues(ctx, k)
 	if err != nil {
@@ -665,7 +663,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			return err
 		}
 	}
-	run := &configRun{s: s, cmd: cmd, k: k, o: &o, options: options, result: result, seen: seen, manifest: manifest, values: raw, postgres: postgres, valuesChange: valuesChange}
+	run := &configRun{s: s, cmd: cmd, k: k, o: &o, options: options, result: result, seen: seen.Revision, manifest: manifest, values: raw, postgres: postgres, valuesChange: valuesChange}
 	return run.hold(ctx)
 }
 
