@@ -6,12 +6,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
+
+// exampleAnswers are the flags for the settings that an example values file
+// leaves to the operator: onprem has no default public ingress class.
+var exampleAnswers = map[string][]string{
+	"values-minimal.yaml": {"--webhook-ingress-class", "nginx-public"},
+}
 
 // exampleSecretFlags returns the Secret flags that setup needs for each
 // example values file of the chart.
@@ -56,14 +63,14 @@ func exampleFiles(t *testing.T, chart string) []string {
 }
 
 // TestSetupTakesTheChartExamples checks that setup -f accepts each example
-// values file of the chart, and asks only for secrets.
+// values file of the chart, and with exampleAnswers asks only for secrets.
 func TestSetupTakesTheChartExamples(t *testing.T) {
 	secrets := exampleSecretFlags()
 	files := exampleFiles(t, chartDir(t))
 	require.Len(t, files, len(secrets), "add the new example to exampleSecretFlags")
 	for _, file := range files {
 		t.Run(filepath.Base(file), func(t *testing.T) {
-			r := setupWithFlags(t, kubeAPIResponses)
+			r := setupWithFlags(t, kubeAPIResponses, exampleAnswers[filepath.Base(file)]...)
 			r.a.platform, r.a.networkCoversNodes = "eks", "true"
 			if values, err := readValuesFiles([]string{file}); err == nil && values["platform"] != nil {
 				r.a.platform, r.a.networkCoversNodes = values["platform"].(string), ""
@@ -206,7 +213,7 @@ func TestChartExamplesRenderAfterSetup(t *testing.T) {
 		t.Run(filepath.Base(file), func(t *testing.T) {
 			secretFile := filepath.Join(t.TempDir(), "secret")
 			require.NoError(t, os.WriteFile(secretFile, []byte("example"), 0o600))
-			var flags []string
+			flags := slices.Clone(exampleAnswers[filepath.Base(file)])
 			for _, flag := range secrets[filepath.Base(file)] {
 				flags = append(flags, flag, firstNonEmpty(keyFiles[flag], secretFile))
 				flags = append(flags, ids[flag]...)

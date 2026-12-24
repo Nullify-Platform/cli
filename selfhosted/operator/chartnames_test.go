@@ -22,12 +22,14 @@ import (
 var chartNamesFile string
 
 // cliNames are the objects of a release that the CLI makes, and the Secrets
-// that cert-manager or the install questions make.
+// that cert-manager, the install questions or the operator make. The example
+// values files of the chart name those of the operator.
 var cliNames = []string{
 	"configmap/maintenance",
 	"secret/generated", "secret/license", "secret/license-candidate", "secret/registry", "secret/setup",
 	"secret/postgres-bootstrap", "secret/postgres-readonly", "secret/minio-tls", "secret/postgresql", "secret/postgresql-tls", "secret/minio-users",
 	"secret/temporal-tls", "secret/temporal-client-tls", "secret/ai", "secret/oidc", "secret/github", "secret/github-app", "secret/dex-connectors", "secret/gitlab-scm", "secret/temporal-postgres",
+	"secret/postgres", "secret/object-store", "secret/tls",
 }
 
 var (
