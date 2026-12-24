@@ -1,0 +1,3 @@
+### Fixed
+
+- `nullify selfhosted upgrade`, `rollback`, `restore`, `config set` and the other commands that change the release work with Helm 4 when Helm 4 also installed the release. Before, Helm 4 stopped with `conflict occurred while applying object ... .spec.replicas`, the automatic rollback failed in the same way, and the release stayed in maintenance mode. If an earlier CLI left your release in that state, run `nullify selfhosted maintenance status` with this version, then the command that it prints first. That is mostly `rollback --backup <dir>` when the upgrade had made a backup of the databases, and `upgrade --resume --apply` when it had not. When you run `helm upgrade` or `helm rollback` by hand with Helm 4, add `--server-side=false`.
