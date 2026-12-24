@@ -518,10 +518,10 @@ func TestWhoamiChecksAnAPIToken(t *testing.T) {
 			want: map[string]any{"authenticated": true, "org": "the API token's own (the server derives it)"}},
 		{name: "a deleted token", listErr: fmt.Errorf("%w: status 401", auth.ErrTokenRejected),
 			want: map[string]any{"authenticated": false, "error": "acme.nullify.ai does not accept the token: it was deleted or expired, it is for another Nullify instance, or this address is not on the IP allowlist"}},
-		{name: "a deleted token on a server that lists nothing for it",
-			want: map[string]any{"authenticated": false, "error": "acme.nullify.ai does not accept the token: it was deleted or expired, it is for another Nullify instance, or this address is not on the IP allowlist"}},
+		{name: "a server that lists nothing for it",
+			want: map[string]any{"error": "cannot check the token: acme.nullify.ai lists no organization for it. The token can be deleted or expired, or no Git provider is connected"}},
 		{name: "a server that does not answer", listErr: errors.New("connection refused"),
-			want: map[string]any{"authenticated": false, "error": "cannot check the token: connection refused"}},
+			want: map[string]any{"error": "cannot check the token: connection refused"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())

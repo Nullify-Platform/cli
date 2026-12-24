@@ -45,8 +45,12 @@ var whoamiCmd = &cobra.Command{
 			// An API token or a GitHub Actions exchange overrides any stored
 			// login, as it does for every other command.
 			info["auth"] = machineTokenSource()
-			if err := checkMachineToken(ctx, hosts); err != nil {
-				info["authenticated"] = false
+			refused, err := checkMachineToken(ctx, hosts)
+			if err != nil {
+				// Without an answer about the token, whoami claims neither.
+				if refused {
+					info["authenticated"] = false
+				}
 				info["error"] = err.Error()
 				break
 			}
@@ -90,22 +94,25 @@ func expiryFields(unix int64) map[string]any {
 
 // checkMachineToken asks the server to accept the token, because a command with
 // no organization named leaves both to the server, and it answers a deleted
-// token with an unrelated error. A server that does not refuse an unknown token
-// here lists no organization for it, and a valid token always has one.
-func checkMachineToken(ctx context.Context, hosts *commandAuthContext) error {
+// token with an unrelated error. refused is false when the server did not tell. An
+// older self-hosted server lists no organization for an unknown token, and also
+// for a valid one while its GitHub App is not installed.
+func checkMachineToken(ctx context.Context, hosts *commandAuthContext) (refused bool, err error) {
 	token, err := lib.GetNullifyToken(ctx, hosts.AuthHost, nullifyToken, githubToken)
 	if err != nil {
-		return err
+		return true, err
 	}
 
 	list, _, err := listOrgsFresh(ctx, hosts.DataHost, hosts.DataHost, token)
 	switch {
-	case errors.Is(err, auth.ErrTokenRejected), err == nil && len(list.Orgs)+len(list.Pending)+len(list.Elsewhere) == 0:
-		return fmt.Errorf("%s does not accept the token: it was deleted or expired, it is for another Nullify instance, or this address is not on the IP allowlist", hosts.DataHost)
+	case errors.Is(err, auth.ErrTokenRejected):
+		return true, fmt.Errorf("%s does not accept the token: it was deleted or expired, it is for another Nullify instance, or this address is not on the IP allowlist", hosts.DataHost)
 	case err != nil:
-		return fmt.Errorf("cannot check the token: %w", err)
+		return false, fmt.Errorf("cannot check the token: %w", err)
+	case len(list.Orgs)+len(list.Pending)+len(list.Elsewhere) == 0:
+		return false, fmt.Errorf("cannot check the token: %s lists no organization for it. The token can be deleted or expired, or no Git provider is connected", hosts.DataHost)
 	}
-	return nil
+	return false, nil
 }
 
 // machineTokenSource names the token source usesMachineToken found, in the
