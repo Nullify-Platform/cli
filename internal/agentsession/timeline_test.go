@@ -16,9 +16,10 @@ func TestTimeline(t *testing.T) {
 		return event("e", agentwire.EventSessionUpdate, body)
 	}
 	steer := event("e", eventSteer, `{"controlId":"c1","message":"also add a test"}`)
-	steer.Actor = &models.EndpointsAgentSessionEventActor{Name: "Ada"}
+	ada := "Ada"
+	steer.Actor = &models.RuneventsEventActor{Name: &ada}
 	unnamed := steer
-	unnamed.Actor = &models.EndpointsAgentSessionEventActor{UserID: "u2"}
+	unnamed.Actor = &models.RuneventsEventActor{UserID: "u2"}
 	lines := strings.TrimSuffix(strings.Repeat("row\\n", maxToolLines+5), "\\n")
 
 	tests := []struct {

@@ -15,7 +15,6 @@ import (
 
 	"github.com/nullify-platform/cli/internal/agentwire"
 	"github.com/nullify-platform/cli/internal/api"
-	"github.com/nullify-platform/cli/internal/api/models"
 	"github.com/nullify-platform/cli/internal/apierror"
 	"github.com/nullify-platform/cli/internal/broadcast"
 	"github.com/nullify-platform/cli/internal/chat"
@@ -36,6 +35,7 @@ const (
 
 	helpKeys   = "Ctrl-] then t: take over, r: give back, d: leave, Ctrl-]: send Ctrl-]"
 	helpView   = "View only. " + helpKeys
+	helpHeld   = "You still have control. " + helpKeys
 	helpPaused = "The terminal paused. Press any key to continue, or Ctrl-] d to leave"
 )
 
@@ -97,8 +97,6 @@ type commandDone struct {
 	confirmed bool
 	// notMine says that a release found no control of this person.
 	notMine bool
-	// controller is who had control after a take-over.
-	controller *models.EndpointsAgentSessionController
 }
 
 // viewer shows one terminal stream. One goroutine owns its fields.
@@ -130,17 +128,16 @@ type viewer struct {
 	claimUntil  time.Time
 	driving     bool
 	tookControl bool
+	// controlled says that the person had control before Attach. It stays when
+	// the person leaves, but the person can give it back with a key.
+	controlled bool
 	// confirmed says that the host acted on the last take-over.
 	confirmed  bool
 	commanding bool
-	// before had control when Attach began, and mine is the control of the
-	// person here, when the server names it.
-	before  *models.EndpointsAgentSessionController
-	mine    *models.EndpointsAgentSessionController
-	prefix  bool
-	sent    int64
-	pending []byte
-	resize  bool
+	prefix     bool
+	sent       int64
+	pending    []byte
+	resize     bool
 
 	// note is the text of the CLI on the last line. It comes back until
 	// noteUntil when the program of the session erases the screen.
@@ -173,7 +170,7 @@ func (s *Session) Attach(ctx context.Context, terminal Terminal, takeOver bool) 
 
 	runCtx, stop := context.WithCancel(ctx)
 	v := &viewer{
-		session: s, terminal: terminal, screen: termsafe.NewScreen(terminal.Out), streamID: stream.StreamID, before: session.Controller,
+		session: s, terminal: terminal, screen: termsafe.NewScreen(terminal.Out), streamID: stream.StreamID, controlled: session.ControlledByMe,
 		dials: make(chan dialed), messages: make(chan received), commands: make(chan commandDone), stopKeep: func() {},
 	}
 	err = v.watch(runCtx, takeOver)
@@ -224,38 +221,23 @@ func notInControl(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.Code == codeConflict
 }
 
-// others reports whether controller is another person than the one here.
-func (v *viewer) others(controller *models.EndpointsAgentSessionController) bool {
-	switch {
-	case controller == nil:
-		return false
-	case v.mine != nil:
-		return controller.UserID != v.mine.UserID
-	}
-	return v.before != nil && *controller == *v.before
-}
-
 // giveBack releases the control of the session after the person left, also
-// when ctx has ended. It leaves the control of another person alone. A host
-// that has not confirmed the take-over can still act on it, so giveBack tries
-// again until the release works or its time ends.
+// when ctx has ended. The server refuses the release while another person has
+// control. A host that has not confirmed the take-over can still act on it, so
+// giveBack tries again until the release works or its time ends.
 func (v *viewer) giveBack(ctx context.Context) error {
 	s := v.session
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.timing.releaseWait)
 	defer cancel()
 	waiting := false
 	for {
-		session, err := s.Get(ctx)
-		if err == nil && agentwire.IsTerminalStatus(session.Status) {
+		if session, err := s.Get(ctx); err == nil && agentwire.IsTerminalStatus(string(session.Status)) {
 			return nil
 		}
-		notMine := err == nil && v.others(session.Controller)
-		if !notMine {
-			_, err = s.Send(ctx, agentwire.CommandRelease, "", "")
-			notMine = notInControl(err)
-		}
+		_, err := s.Send(ctx, agentwire.CommandRelease, "", "")
+		notMine := notInControl(err)
 		switch {
-		case err == nil && !notMine, notMine && v.confirmed:
+		case err == nil, notMine && v.confirmed:
 			return nil
 		case !notMine && !waiting:
 			return fmt.Errorf("give back the control of the session: %w", err)
@@ -474,7 +456,7 @@ func (v *viewer) joined(ctx context.Context, grant *agentwire.StreamJoined) erro
 	v.mayInput = grant.MayInput
 	switch {
 	case lost:
-		v.driving, v.tookControl = false, false
+		v.driving, v.tookControl, v.controlled = false, false, false
 		v.status("Another person took control. " + helpView)
 	case v.claim != nil && grant.MayInput:
 		v.claim, v.driving, v.resize = nil, true, true
@@ -483,6 +465,8 @@ func (v *viewer) joined(ctx context.Context, grant *agentwire.StreamJoined) erro
 	case first && v.driving:
 		v.resize = true
 		v.status(helpKeys)
+	case first && v.claim == nil && v.controlled && grant.MayInput:
+		v.status(helpHeld)
 	case first && v.claim == nil:
 		v.status(helpView)
 	}
@@ -597,7 +581,7 @@ func (v *viewer) typed(ctx context.Context, keys []byte) bool {
 		case 't':
 			v.command(ctx, agentwire.CommandTakeover)
 		case 'r':
-			if !v.tookControl {
+			if !v.tookControl && !v.controlled {
 				v.status("You do not have control. " + helpKeys)
 				break
 			}
@@ -642,7 +626,7 @@ func (v *viewer) command(ctx context.Context, kind string) {
 		v.status("Asking the host for control")
 	}
 	go func() {
-		done := v.runCommand(ctx, kind, confirmed)
+		done := v.runCommand(ctx, kind)
 		done.held, done.confirmed = held, confirmed
 		select {
 		case v.commands <- done:
@@ -652,40 +636,22 @@ func (v *viewer) command(ctx context.Context, kind string) {
 }
 
 // runCommand sends a command and waits for it. The result is not refused when
-// the command can still have acted, for example after a lost answer. A release
-// leaves the control of another person alone.
-func (v *viewer) runCommand(ctx context.Context, kind string, confirmed bool) commandDone {
-	notReleased := commandDone{kind: kind, notMine: true}
-	if !confirmed {
-		notReleased = commandDone{kind: kind, err: errNoAnswer}
-	}
-	if kind == agentwire.CommandRelease {
-		if session, err := v.session.Get(ctx); err == nil && v.others(session.Controller) {
-			return notReleased
-		}
-	}
-
+// the command can still have acted, for example after a lost answer.
+func (v *viewer) runCommand(ctx context.Context, kind string) commandDone {
 	command, err := v.session.Send(ctx, kind, "", "")
-	if kind == agentwire.CommandRelease && notInControl(err) {
-		return notReleased
-	}
 	if err != nil {
 		var apiErr *apierror.APIError
-		return commandDone{kind: kind, err: err, refused: errors.As(err, &apiErr) && apiErr.StatusCode < http.StatusInternalServerError}
+		return commandDone{
+			kind: kind, err: err,
+			refused: errors.As(err, &apiErr) && apiErr.StatusCode < http.StatusInternalServerError,
+			notMine: kind == agentwire.CommandRelease && notInControl(err),
+		}
 	}
 	acted, err := command.Wait(ctx)
 	if err == nil && !acted {
 		err = errNoAnswer
 	}
-	if err != nil || kind != agentwire.CommandTakeover {
-		return commandDone{kind: kind, err: err, refused: errors.Is(err, ErrCommandRefused)}
-	}
-
-	done := commandDone{kind: kind}
-	if session, err := v.session.Get(ctx); err == nil {
-		done.controller = session.Controller
-	}
-	return done
+	return commandDone{kind: kind, err: err, refused: errors.Is(err, ErrCommandRefused)}
 }
 
 // commandDone goes on after a command. The server decides who may type when a
@@ -696,21 +662,21 @@ func (v *viewer) commandDone(ctx context.Context, done commandDone) {
 		v.tookControl, v.confirmed = done.held, done.confirmed
 	}
 	switch {
-	case done.err != nil:
-		v.status(chat.SafeLine(done.err.Error()))
+	case done.notMine && done.held && !done.confirmed:
+		v.controlled = false
+		v.status(errNoAnswer.Error())
 	case done.notMine:
-		v.tookControl = false
+		v.tookControl, v.controlled = false, false
 		v.status("You do not have control. " + helpView)
 		v.join(ctx)
+	case done.err != nil:
+		v.status(chat.SafeLine(done.err.Error()))
 	case done.kind == agentwire.CommandRelease:
-		v.tookControl = false
+		v.tookControl, v.controlled = false, false
 		v.status("You gave back control. " + helpView)
 		v.join(ctx)
 	default:
 		v.tookControl, v.confirmed = true, true
-		if !v.others(done.controller) {
-			v.mine = done.controller
-		}
 		v.claimUntil = time.Now().Add(v.session.timing.claimWait)
 		v.claimAgain(ctx)
 	}

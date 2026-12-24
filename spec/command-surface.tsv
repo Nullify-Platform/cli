@@ -854,7 +854,7 @@ nullify api manager get-threat-investigations-campaign-plan	<threatInvestigation
 nullify api manager get-threat-reports	<requestId>	GET /manager/threat-reports/{requestId}	github-installation-id	active
 nullify api manager get-workflows-runs	<workflowId>	GET /manager/workflows/{workflowId}/runs	github-installation-id,limit	active
 nullify api manager list-action-items		GET /manager/action-items	answer-type,finding-id,finding-type,github-installation-id,group-key,kind,page,page-size,sort,state,status,team-id,unassigned-only	active
-nullify api manager list-agent-sessions		GET /manager/agent-sessions	cursor,github-installation-id,group,host-id,host-kind,limit,origin-id,origin-kind,owner,repository-id,status	active
+nullify api manager list-agent-sessions		GET /manager/agent-sessions	cursor,github-installation-id,group,host-id,host-kind,limit,origin-id,origin-kind,owner,repository-id,status,waiting	active
 nullify api manager list-campaigns		GET /manager/campaigns	github-installation-id,page,page-size	active
 nullify api manager list-config		GET /manager/config	github-installation-id	active
 nullify api manager list-default		GET /manager/campaigns/default	github-installation-id	active
@@ -1353,6 +1353,7 @@ nullify posture			all	active
 nullify repos				active
 nullify repos context	[owner/name]			active
 nullify review			base,fail-on,head,no-context,paths,staged	active
+nullify sandbox				active
 nullify sbom				active
 nullify sbom get			project-id,repository-id	active
 nullify scan				active

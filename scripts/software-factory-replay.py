@@ -227,7 +227,7 @@ class FactoryFixture(Fixture):
         if "/manager/agent-sessions/" in path and req.method == "GET":
             session_id, _, rest = path.split("/manager/agent-sessions/", 1)[1].partition("/")
             if session_id not in self.sessions:
-                raise web.HTTPNotFound()
+                return web.json_response({"code": "not_found", "message": "The session does not exist."}, status=404)
             if rest == "events":
                 return web.json_response({"events": []})
             if rest == "diff":
@@ -489,9 +489,9 @@ async def exercise(browser, binary: Path, output: Path):
             resize_samples.append(resize_wide_ms)
             await t.key("F5")
             await t.expect("Fleet (2) !1 ●1")
-            await t.expect("Fix SQL injection in checkout-api")
+            await t.expect("Fix SQL injection in ch…")
             await t.expect("APPROVE: git push")
-            await t.expect("Check SSRF fixes in payments-worker")
+            await t.expect("Check SSRF fixes in pay…")
             await t.expect("F5 hide · click open")
             await capture(t, "04-fleet-rail-wide")
             await t.key("F5")
@@ -524,6 +524,7 @@ async def exercise(browser, binary: Path, output: Path):
             await t.key("a")
             await t.expect("Tool:     Bash")
             await t.expect("Press y confirm")
+            await capture(t, "05-fleet-overlay-request")
             await asyncio.sleep(0.45)
             await t.key("y")
             await t.expect("Approved Fix SQL injection")

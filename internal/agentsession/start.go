@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/oklog/ulid/v2"
@@ -11,18 +14,33 @@ import (
 	"github.com/nullify-platform/cli/internal/agentwire"
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/api/models"
+	"github.com/nullify-platform/cli/internal/apierror"
 )
 
 // DefaultBackend is the agent of a session that names none.
 const DefaultBackend = "nullify"
 
-// startTries is how many times Start sends one start. Each has the same
-// control id, so the server starts one session.
+// startTries is how many times Start tries to reach the server.
 const startTries = 3
 
 // ErrStart reports a start that misses something or names a repository that
 // Nullify does not have.
 var ErrStart = errors.New("cannot start the session")
+
+// ErrStartKeyReused reports a control id that the server knows from a start
+// with other input.
+var ErrStartKeyReused = errors.New("the server has another start with the same id, so it did not start this session; check 'nullify agent list', then start it again")
+
+// ErrMayRun reports a start whose answer was lost. The server can have acted
+// on it, so the CLI does not send it again.
+var ErrMayRun = errors.New("the answer to the start was lost, so the session may be running; check 'nullify agent list' before you start it again")
+
+// codeStartKeyReused is the code of a start whose control id belongs to a
+// start with other input.
+const codeStartKeyReused = "start_key_reused"
+
+// codeInternal is the code of a failure of the server.
+const codeInternal = "internal"
 
 // StartInput is a session to start in the Nullify sandbox.
 type StartInput struct {
@@ -38,8 +56,8 @@ type StartInput struct {
 	TTLSeconds  int32
 }
 
-// Start starts a session in the Nullify sandbox. It sends the start again
-// when the network or the server fails, which never starts a second session.
+// Start starts a session in the Nullify sandbox. It tries again only when it
+// did not reach the server, so it never starts a second session.
 func Start(ctx context.Context, client *api.Client, in StartInput) (*models.EndpointsAgentSession, error) {
 	in, err := in.withTemplate()
 	if err != nil {
@@ -53,21 +71,49 @@ func Start(ctx context.Context, client *api.Client, in StartInput) (*models.Endp
 		return nil, err
 	}
 
+	controlID := ulid.Make().String()
 	request := api.CreateManagerAgentSessionsInput{
-		ControlID: ulid.Make().String(), HostKind: agentwire.HostSandbox, Mode: in.Mode, AgentBackend: in.Backend, Prompt: in.Prompt,
+		ControlID: &controlID, HostKind: agentwire.HostSandbox, Mode: in.Mode, AgentBackend: in.Backend, Prompt: in.Prompt,
 		RepositoryID: &repository, Branch: optional(in.Branch), Model: optional(in.Model), Title: optional(in.Title),
 		BudgetLimitCents: optional(in.BudgetCents), TtlSeconds: optional(in.TTLSeconds),
 		Origin: &models.EndpointsAgentSessionOrigin{Kind: agentwire.OriginCLI},
 	}
 	for try := 1; ; try++ {
 		session, err := client.CreateManagerAgentSessions(ctx, request)
-		if err == nil || !Transient(err) || try == startTries {
-			return session, err
+		if err == nil {
+			return session, nil
+		}
+		if !notSent(err) || try == startTries {
+			return nil, startError(err)
 		}
 		if err := sleep(ctx, defaultTiming().retry<<try); err != nil {
 			return nil, err
 		}
 	}
+}
+
+// notSent reports a connection that was not made, so the request did not
+// leave this computer. A redirect turns the request into a Get, so a dial
+// error after one does not count.
+func notSent(err error) bool {
+	var opErr *net.OpError
+	var urlErr *url.Error
+	return errors.As(err, &opErr) && opErr.Op == "dial" && errors.As(err, &urlErr) && urlErr.Op == "Post"
+}
+
+// startError says what the person must know about a start that gave err.
+func startError(err error) error {
+	var apiErr *apierror.APIError
+	refused := errors.As(err, &apiErr) && (apiErr.StatusCode < http.StatusInternalServerError || apiErr.Code != "" && apiErr.Code != codeInternal)
+	switch {
+	case refused && apiErr.Code == codeStartKeyReused:
+		return fmt.Errorf("%w: %w", ErrStartKeyReused, err)
+	case errors.Is(readable(err), ErrServerVersion):
+		return fmt.Errorf("the session started and the web app shows it, but %w", readable(err))
+	case refused || notSent(err):
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrMayRun, err)
 }
 
 func (in StartInput) withTemplate() (StartInput, error) {

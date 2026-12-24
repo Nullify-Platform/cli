@@ -113,6 +113,9 @@ func listTools(ctx context.Context, c *client.Client) ([]mcpgo.Tool, error) {
 	}
 }
 
+// replacedTools are the tools that only name the command that replaced them.
+var replacedTools = []string{"nullify_create_sandbox", "nullify_get_sandbox_diff", "nullify_list_sandboxes"}
+
 // toolSkipReason returns why a tool is not called, "" when it is called. A
 // tool is called only when the server marks it read-only and the snapshot, if
 // it lists the tool, agrees.
@@ -122,6 +125,8 @@ func toolSkipReason(t mcpgo.Tool, annotations map[string]string) string {
 		readOnly = false
 	}
 	switch {
+	case slices.Contains(replacedTools, t.Name):
+		return "replaced by a command: always gives an error"
 	case !readOnly:
 		return "not read-only: never called"
 	case len(t.InputSchema.Required) > 0:

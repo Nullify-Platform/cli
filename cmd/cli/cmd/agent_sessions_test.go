@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"maps"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,9 +29,16 @@ const (
 	cloudRepos    = `{"repositories":[{"id":"r1","owner":"acme","repository":"api"}]}`
 	cloudEvents   = `{"events":[{"id":"e1","type":"session.update","createdAt":"2026-12-24T08:01:00Z","source":{"epoch":"1","seq":1},"data":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi\u001b]52;c;ZQ==\u0007"}}}]}`
 	sessionsRoute = "/manager/agent-sessions"
+	// checkRoute is the read of a session that does not exist.
+	checkRoute     = "GET " + sessionsRoute + "/{new}"
+	noSuchSession  = `404 {"code":"not_found","message":"The session does not exist."}`
+	olderNoSession = `404 {"code":404,"status":"NotFound","error":"agent session not found"}`
 )
 
-// cloudServer answers each route, written as method and path, with one body, and records the bodies it gets.
+var newSession = regexp.MustCompile(`/[0-9A-HJKMNP-TV-Z]{26}$`)
+
+// cloudServer answers each route, written as method and path, with one body, and records the bodies it gets. It
+// supports this CLI when no route says how it answers the check of the CLI.
 type cloudServer struct {
 	mu     sync.Mutex
 	bodies map[string]string
@@ -38,8 +47,10 @@ type cloudServer struct {
 func serveCloud(t *testing.T, routes map[string]string) *cloudServer {
 	t.Helper()
 	s := &cloudServer{bodies: map[string]string{}}
+	answers := map[string]string{checkRoute: noSuchSession}
+	maps.Copy(answers, routes)
 	serveScannerAPI(t, func(r *http.Request) (int, string) {
-		route := r.Method + " " + r.URL.Path
+		route := r.Method + " " + newSession.ReplaceAllString(r.URL.Path, "/{new}")
 		var body []byte
 		if r.Body != nil {
 			body, _ = io.ReadAll(r.Body)
@@ -47,7 +58,7 @@ func serveCloud(t *testing.T, routes map[string]string) *cloudServer {
 		s.mu.Lock()
 		s.bodies[route] = string(body)
 		s.mu.Unlock()
-		answer, ok := routes[route]
+		answer, ok := answers[route]
 		if !ok {
 			return http.StatusNotFound, "404 page not found\n"
 		}
@@ -76,8 +87,6 @@ func TestAgentSessionCommands(t *testing.T) {
 	}{
 		{name: "list", args: []string{"list", "--needs-me", "--mine", "--json"}, routes: map[string]string{"GET " + sessionsRoute: `{"sessions":[` + cloudSession + `}]}`}, wantOut: []string{`"sessions"`, `"id": "s1"`}},
 		{name: "list with a wrong state", args: []string{"list", "--state", "x"}, wantExit: ExitUsageError, wantErr: "needs-me, running or finished"},
-		{name: "an old server has no cloud agents", args: []string{"list"}, wantExit: ExitFindings, wantErr: "this Nullify server does not support cloud agents yet; it needs an update"},
-		{name: "an old server refuses a start", args: []string{"start", "--repo", "acme/api", "--prompt", "p"}, routes: map[string]string{"GET /admin/repositories": cloudRepos}, wantExit: ExitFindings, wantErr: "does not support cloud agents yet"},
 		{name: "templates", args: []string{"templates"}, wantOut: []string{"dep-upgrade"}},
 		{name: "list with two states", args: []string{"list", "--needs-me", "--state", "running"}, wantExit: ExitUsageError, wantErr: "not both"},
 		{name: "show with no session", args: []string{"show"}, wantExit: ExitUsageError, wantErr: "accepts 1 arg"},
@@ -95,6 +104,9 @@ func TestAgentSessionCommands(t *testing.T) {
 		{name: "start with a wrong mode", args: []string{"start", "--mode", "x"}, wantExit: ExitUsageError, wantErr: "coding or security"},
 		{name: "start over a limit gives the reason of the server", args: []string{"start", "--repo", "acme/api", "--prompt", "p"}, routes: map[string]string{"GET /admin/repositories": cloudRepos, "POST " + sessionsRoute: `429 {"code":"user_limit","message":"Your limit is used.","retryAt":"2026-12-25T00:00:00Z"}`},
 			wantExit: ExitFindings, wantErr: "Your limit is used. Try again after 2026-12-25T00:00:00Z."},
+		{name: "start with a lost answer", args: []string{"start", "--repo", "acme/api", "--prompt", "p"}, routes: map[string]string{"GET /admin/repositories": cloudRepos, "POST " + sessionsRoute: `502 {}`}, wantExit: ExitNetworkError, wantErr: "the session may be running"},
+		{name: "start with an answer that is cut", args: []string{"start", "--repo", "acme/api", "--prompt", "p"}, routes: map[string]string{"GET /admin/repositories": cloudRepos, "POST " + sessionsRoute: `{"id":"s1"`}, wantExit: ExitNetworkError, wantErr: "the session may be running"},
+		{name: "start on a server from before this contract", args: []string{"start", "--repo", "acme/api", "--prompt", "p"}, routes: map[string]string{"GET /admin/repositories": cloudRepos, "POST " + sessionsRoute: `{"id":"s1","viewerCan":{"drive":true}}`}, wantExit: ExitNetworkError, wantErr: "the session started"},
 		{name: "start and wait", args: []string{"start", "--repo", "acme/api", "--prompt", "p", "--wait"}, routes: map[string]string{"GET /admin/repositories": cloudRepos, "POST " + sessionsRoute: cloudSession + "}", "GET " + one: cloudEnded, "GET " + one + "/events": cloudEvents},
 			wantOut: []string{`"status": "completed"`}},
 		{name: "start and wait for a session that fails", args: []string{"start", "--repo", "acme/api", "--prompt", "p", "--wait"}, routes: map[string]string{"GET /admin/repositories": cloudRepos, "POST " + sessionsRoute: cloudSession + "}", "GET " + one: cloudFailed, "GET " + one + "/events": cloudEvents},
@@ -154,6 +166,65 @@ func TestAgentSessionCommands(t *testing.T) {
 				require.Contains(t, srv.bodies, route)
 				require.Contains(t, srv.bodies[route], text)
 			}
+		})
+	}
+}
+
+func TestAgentCommandsChangeNothingOnAnOlderServer(t *testing.T) {
+	const one = sessionsRoute + "/s1"
+	older := `{"id":"s1","sessions":[{"id":"s1","viewerCan":{"drive":true}}],"status":"running","viewerCan":{"drive":true}}`
+	servers := map[string]map[string]string{
+		"without agent sessions": {checkRoute: "404 404 page not found\n"},
+		"with the first agent sessions": {
+			checkRoute: olderNoSession, "GET /admin/repositories": cloudRepos, "GET " + sessionsRoute: older, "GET " + one: older, "GET " + one + "/diff": `{"patch":"+a"}`,
+			"POST " + sessionsRoute: older, "POST " + one + "/commands": `{}`, "POST " + one + "/publish-pr": `{}`, "DELETE " + one: `{}`,
+		},
+	}
+	commands := [][]string{
+		{"list"}, {"list", "--json"}, {"start", "--repo", "acme/api", "--prompt", "p"}, {"start", "--repo", "acme/api", "--prompt", "p", "--wait"},
+		{"show", "s1"}, {"follow", "s1"}, {"send", "s1", "go"}, {"answer", "s1", "q1", "--approve"}, {"pause", "s1"}, {"resume", "s1"},
+		{"stop", "s1", "--yes"}, {"diff", "s1"}, {"publish", "s1"}, {"open", "s1", "--url"}, {"delete", "s1", "--yes"},
+	}
+	for name, routes := range servers {
+		for _, args := range commands {
+			t.Run(name+"/"+strings.Join(args, " "), func(t *testing.T) {
+				useCIEnv(t)
+				srv := serveCloud(t, routes)
+				var out bytes.Buffer
+				root := newAgentCmd()
+				attachOutputFlag(root)
+				root.SilenceUsage, root.SilenceErrors = true, true
+				root.SetArgs(args)
+				root.SetIn(strings.NewReader(""))
+				root.SetOut(&out)
+				root.SetErr(io.Discard)
+
+				err := root.ExecuteContext(t.Context())
+
+				require.EqualError(t, err, "this Nullify server does not support cloud agents yet; it needs an update")
+				require.Equal(t, ExitFindings, ExitCodeForError(err))
+				require.Empty(t, out.String())
+				require.Contains(t, srv.bodies, checkRoute)
+				require.NotContains(t, srv.bodies, "POST "+sessionsRoute)
+				require.NotContains(t, srv.bodies, "POST "+one+"/commands")
+				require.NotContains(t, srv.bodies, "POST "+one+"/publish-pr")
+				require.NotContains(t, srv.bodies, "DELETE "+one)
+			})
+		}
+	}
+}
+
+func TestSandboxNamesItsReplacement(t *testing.T) {
+	for _, args := range [][]string{{}, {"list"}, {"create", "--repo", "acme/api", "--prompt", "p"}, {"--json"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			cmd := newSandboxCmd()
+			cmd.SilenceUsage, cmd.SilenceErrors = true, true
+			cmd.SetArgs(args)
+
+			err := cmd.ExecuteContext(t.Context())
+
+			require.ErrorContains(t, err, "'nullify sandbox' is now 'nullify agent'")
+			require.Equal(t, ExitUsageError, ExitCodeForError(err))
 		})
 	}
 }
@@ -233,7 +304,8 @@ func TestChatSandboxCommand(t *testing.T) {
 		wantErr  string
 	}{
 		{name: "list", routes: routes, want: "s1  Waiting for you  claude-code  acme/api"},
-		{name: "list on an old server", args: "list", wantErr: "does not support cloud agents yet"},
+		{name: "list on an old server", args: "list", routes: map[string]string{checkRoute: olderNoSession}, wantErr: "does not support cloud agents yet"},
+		{name: "new on an old server", args: "new --repo acme/api fix it", routes: map[string]string{checkRoute: olderNoSession}, wantErr: "does not support cloud agents yet"},
 		{name: "new", args: "new --repo acme/api --agent codex fix it", persona: auth.ModeDev, routes: routes, want: "Started session s1 on acme/api", wantBody: `"mode":"coding"`},
 		{name: "new for a security person", args: "new --repo=acme/api audit it", persona: auth.ModeSec, routes: routes, want: "Started session s1", wantBody: `"mode":"security"`},
 		{name: "a template sets the mode", args: "new -r acme/api -t security-audit", persona: auth.ModeDev, routes: routes, want: "Started session s1", wantBody: `"mode":"security"`},

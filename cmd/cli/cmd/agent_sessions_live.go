@@ -41,7 +41,8 @@ func newAgentStartCmd() *cobra.Command {
 			"With --repo it takes the default branch, unless you pass --branch. " +
 			"Without --prompt, the task comes from standard input, except for a template that needs no task.\n\n" +
 			"With --wait the command ends when the session ends: exit code 0 when it completed, 1 when it did not. " +
-			"The session goes on when you stop waiting.\n\n" + agentSessionExitCodes,
+			"The session goes on when you stop waiting.\n\n" +
+			"When the answer to the start is lost, the command says that the session may be running and does not try again. Check 'nullify agent list' before you start it again.\n\n" + agentSessionExitCodes,
 		Example: "  nullify agent start --repo acme/api --prompt \"fix the flaky login test\" --budget-usd 5\n" +
 			"  nullify agent start --template dep-upgrade --wait --json\n" +
 			"  nullify agent start --repo acme/api < task.md",
@@ -91,7 +92,7 @@ func newAgentStartCmd() *cobra.Command {
 
 			ctx, stop := withStopSignals(cmd.Context())
 			defer stop()
-			client, _, err := agentAPI(ctx)
+			client, authCtx, err := agentAPI(ctx)
 			if err != nil {
 				return err
 			}
@@ -109,7 +110,8 @@ func newAgentStartCmd() *cobra.Command {
 			}
 
 			output.Msg(cmd, "Started session %s. Waiting for it to end; the session goes on if you stop this command.", chat.SafeLine(started.ID))
-			session, err := waitForSession(ctx, cmd, started.ID, timeout)
+			running, _ := liveAgentSession(ctx, client, authCtx, started.ID)
+			session, err := waitForSession(ctx, cmd, running, started.ID, timeout)
 			if err != nil {
 				return err
 			}
@@ -147,11 +149,7 @@ func startedOn(in agentsession.StartInput) string {
 }
 
 // waitForSession waits until the session ends. It says on standard error when a request waits for an answer.
-func waitForSession(ctx context.Context, cmd *cobra.Command, id string, timeout time.Duration) (*models.EndpointsAgentSessionDetail, error) {
-	session, _, err := openAgentSession(ctx, id)
-	if err != nil {
-		return nil, err
-	}
+func waitForSession(ctx context.Context, cmd *cobra.Command, session *agentsession.Session, id string, timeout time.Duration) (*models.EndpointsAgentSessionDetail, error) {
 	ctx, cancel := untilDone(ctx, timeout)
 	defer cancel()
 	told := map[string]bool{}

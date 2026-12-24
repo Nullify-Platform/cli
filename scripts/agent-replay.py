@@ -54,7 +54,7 @@ class AgentFixture(Fixture):
         return {
             "id": SESSION, "tenantId": "t", "status": "completed" if ended else "running", "mode": "coding",
             "agentBackend": "nullify", "hostKind": "sandbox", "hostLabel": "Nullify sandbox", "repoName": "demo/project",
-            "needsMe": waiting, "capabilities": [] if ended else ["pty"],
+            "needsMe": waiting, "waiting": waiting, "controlledByMe": False, "capabilities": [] if ended else ["pty", "pause", "takeover"],
             "viewerCan": ["view", "watch", "message", "input", "answer", "cancel"] + (["publish"] if ended else []),
             "owner": {"kind": "user", "id": "u1", "name": "Ada"}, "origin": {"kind": "cli"}, "display": {"title": "Fix the flaky login test", "status": status},
             "budgetLimitCents": 500, "ttlSeconds": 3600, "tokenSource": "nullify", "createdAt": NOW, "updatedAt": NOW,
@@ -105,6 +105,8 @@ class AgentFixture(Fixture):
             return web.json_response({"patch": "diff --git a/login/retry.go b/login/retry.go\n--- a/login/retry.go\n+++ b/login/retry.go\n@@ -10,2 +10,3 @@\n-\tresp.Body.Close()\n+\tdefer resp.Body.Close()\n+\tbody = bytes.NewReader(raw)\n"})
         if path == f"/manager/agent-sessions/{SESSION}/publish-pr":
             return web.json_response({"sessionId": SESSION, "branch": "fix/login-retry", "prNumber": 42, "prUrl": "https://github.com/demo/project/pull/42"})
+        if path.startswith("/manager/agent-sessions/"):
+            return web.json_response({"code": "not_found", "message": "The session does not exist."}, status=404)
         return await super().handle(req)
 
     async def live(self, req):
