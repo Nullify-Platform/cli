@@ -647,12 +647,12 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		}
 	}
 	var last helmState
-	var before revisionProof
+	var proof revisionProof
 	if valuesChange {
 		if last, _, err = readHelmState(ctx, k); err != nil {
 			return err
 		}
-		before = proveRevision(ctx, k, last, manifest)
+		proof = proveRevision(ctx, k, last, manifest)
 	}
 	snapshots, err := writeSecretKeys(ctx, k, o.secrets)
 	if err != nil {
@@ -682,7 +682,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			return errors.Join(runErr, restoreErr)
 		}
 		if err != nil {
-			return errors.Join(runErr, fmt.Errorf("the rollback to revision %d also failed: %w. %s", last.Version, err, wayBack(k, last, before, restoreErr)), restoreErr)
+			return errors.Join(runErr, fmt.Errorf("the rollback to revision %d also failed: %w. %s", last.Version, err, wayBack(k, last, proof, restoreErr)), restoreErr)
 		}
 		if result.RolledBack {
 			return errors.Join(fmt.Errorf("%w: %w. Release %s runs revision %d with the earlier values again; the stored values did not change.%s Fix the cause and run the same command again",
