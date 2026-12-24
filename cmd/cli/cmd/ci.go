@@ -39,8 +39,9 @@ Exit codes:
   1 - Findings above threshold found
   2 - Authentication error, including a scanner that refuses access (401 or 403)
   3 - Network/API error, or a response that could not be read
-  4 - Invalid flags or flag values, or a repository that Nullify does not
-      monitor or that the token cannot see`,
+  4 - Invalid flags or flag values, a repository that Nullify does not
+      monitor or that the token cannot see, or no finished scan of the
+      repository by the --type scanner or, without --type, by any scanner`,
 	Example: `  # In GitHub Actions, GitLab CI, Bitbucket Pipelines or Azure Pipelines,
   # block on critical or high findings of the repository being built
   nullify ci gate
@@ -79,8 +80,9 @@ Exit codes:
   0 - Report written
   2 - Authentication error: every scanner refused access (401 or 403)
   3 - Network/API error: no scanner could be read
-  4 - Invalid flags or flag values, or a repository that Nullify does not
-      monitor or that the token cannot see. A token that is limited to teams
+  4 - Invalid flags or flag values, a repository that Nullify does not
+      monitor or that the token cannot see, or no finished scan of the
+      repository by any scanner. A token that is limited to teams
       gets a report of a repository that it cannot see when
       --repository-id or the CI platform gives the provider's ID and its
       teams have findings there`,
@@ -122,7 +124,9 @@ takes the Nullify ID that 'nullify repos' shows, or owner/name. Pass
 repository, the command exits 4 rather than count other repositories'
 findings. It also exits 4 for a repository that Nullify does not monitor,
 because an empty findings list then does not mean that the code is clean.
-To check this, the token needs the config:read permission. Pentest,
+The same is true when no scanner that it reads has finished a scan of the
+repository. When only some have, the result names the others as not
+covered. To check this, the token needs the config:read permission. Pentest,
 bughunt and CSPM findings belong to applications, hosts and cloud accounts
 rather than repositories, so they are counted for the whole tenant.`
 
@@ -172,8 +176,8 @@ func runCIGate(cmd *cobra.Command) error {
 	}
 
 	fmt.Println("Gate passed: no findings above threshold")
-	if len(scope.notScanned) > 0 {
-		fmt.Printf("Not scanned, so not covered: %s\n", strings.Join(scope.notScanned, ", "))
+	for _, line := range scope.uncovered() {
+		fmt.Println(line)
 	}
 	return nil
 }
@@ -228,6 +232,9 @@ func runCIReport(cmd *cobra.Command) error {
 		return printSARIFReport(reports)
 	}
 	printMarkdownReport(reportRows(reports))
+	for _, line := range scope.uncovered() {
+		fmt.Printf("\n**%s**\n", line)
+	}
 	if hiddenErr != nil {
 		fmt.Printf("\n**Not complete.** %s\n", partialReport)
 	}
