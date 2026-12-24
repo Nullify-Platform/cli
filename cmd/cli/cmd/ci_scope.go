@@ -43,6 +43,8 @@ type repositoryScope struct {
 	lookup string
 	// notScanned are the scanners that Nullify does not run on the repository.
 	notScanned []string
+	// scans tells which of the scanners that do run have finished a scan.
+	scans scanStates
 }
 
 // providerParamNames maps a git provider to the request parameter that names
@@ -182,6 +184,23 @@ func findingRepositoryID(finding json.RawMessage) string {
 		return ""
 	}
 	return normalizeRepositoryID(fields.RepositoryID)
+}
+
+// uncovered returns the lines that name the scanners whose empty findings
+// list says nothing about the repository.
+func (s repositoryScope) uncovered() []string {
+	var lines []string
+	missing := slices.Clone(s.notScanned)
+	for _, scanner := range s.scans.unfinished {
+		missing = append(missing, scanner+" (no finished scan)")
+	}
+	if len(missing) > 0 {
+		lines = append(lines, "Not scanned, so not covered: "+strings.Join(missing, ", "))
+	}
+	if len(s.scans.unknown) > 0 {
+		lines = append(lines, "No scan state for this token, so maybe not covered: "+strings.Join(s.scans.unknown, ", "))
+	}
+	return lines
 }
 
 // describe names the scope for the command's log.

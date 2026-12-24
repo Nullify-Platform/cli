@@ -49,6 +49,20 @@ func useCIEnv(t *testing.T) {
 type fakeScannerAPI struct {
 	mu       sync.Mutex
 	received []string
+	// scans answers GET /admin/assessments/scan-coverage. When it is nil, each scanner finished a scan of each
+	// repository of the last repository list.
+	scans        func(*http.Request) (int, string)
+	repositories string
+}
+
+// scanCoverage answers a request for the scan coverage.
+func (a *fakeScannerAPI) scanCoverage(r *http.Request) (int, string) {
+	if a.scans != nil {
+		return a.scans(r)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return http.StatusOK, strings.ReplaceAll(a.repositories, `"repositoryId":`, `"lastScanAt":"2026-01-02T03:04:05Z","repositoryId":`)
 }
 
 // monitoredRepositories answers GET /admin/repositories with a scanned repository for each ID the request names.
@@ -78,12 +92,20 @@ func serveAPI(t *testing.T, repositories, respond func(*http.Request) (int, stri
 		if r.URL.Path == "/admin/repositories" {
 			answer = repositories
 		}
+		if r.URL.Path == "/admin/assessments/scan-coverage" {
+			answer = api.scanCoverage
+		}
 		if !strings.HasPrefix(r.URL.Path, "/admin/") {
 			api.mu.Lock()
 			api.received = append(api.received, r.URL.RequestURI())
 			api.mu.Unlock()
 		}
 		status, body := answer(r)
+		if r.URL.Path == "/admin/repositories" {
+			api.mu.Lock()
+			api.repositories = body
+			api.mu.Unlock()
+		}
 		return &http.Response{
 			StatusCode: status,
 			Header:     http.Header{"Content-Type": []string{"application/json"}},

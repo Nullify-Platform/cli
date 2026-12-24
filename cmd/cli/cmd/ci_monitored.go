@@ -84,8 +84,11 @@ func (s repositoryScope) resolveMonitored(
 
 	name := repo.Owner + "/" + repo.Repository
 	coverage := coverageOf(repo)
+	var running []string
 	for _, ep := range scoped {
-		if !coverage.covers(ep) {
+		if coverage.covers(ep) {
+			running = append(running, ep.name)
+		} else {
 			resolved.notScanned = append(resolved.notScanned, ep.name)
 		}
 	}
@@ -96,9 +99,26 @@ func (s repositoryScope) resolveMonitored(
 			name, errRepositoryNotScanned, missing)
 	}
 
+	resolved.scans, err = readScanStates(ctx, c, repo, running)
+	if err != nil {
+		return repositoryScope{}, err
+	}
+	unfinished := strings.Join(resolved.scans.unfinished, ", ")
+	if len(resolved.scans.unfinished) == len(running) {
+		return repositoryScope{}, usageError(
+			"repository %s has %w for %s, so an empty result would not mean that it is clean. If the first scan still runs, wait for it and run this command again. If not, this shows the last scans and why one did not finish: nullify scan runs --type %s --repository-id %s",
+			name, errNoFinishedScan, unfinished, resolved.scans.unfinished[0], resolved.id)
+	}
+
 	warn := func(format string, args ...any) { _, _ = fmt.Fprintf(warnings, "Warning: "+format+"\n", args...) }
 	if missing != "" {
 		warn("Nullify does not scan %s for %s, so the result does not cover them", name, missing)
+	}
+	if unfinished != "" {
+		warn("Nullify has not finished a scan of %s for %s, so the result does not cover them", name, unfinished)
+	}
+	if len(resolved.scans.unknown) > 0 {
+		warn("the server does not show this token whether a scan of %s for %s finished, so the result may not cover them", name, strings.Join(resolved.scans.unknown, ", "))
 	}
 	if !coverage.confirmed {
 		warn("the server did not say which scans are on for %s, so the result can miss a type of finding", name)
