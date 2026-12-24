@@ -194,7 +194,7 @@ func TestAFailedRepairOfTheDatabaseKeepsTheNewValues(t *testing.T) {
 	const (
 		keeps    = "Release nullify keeps the new values"
 		noPlan   = "migrate plan skipped: PostgreSQL is not ready"
-		facts    = `{\"schemaRunnerImage\":\"r/schema-runner:1\",\"version\":\"1.2.0\"}`
+		facts    = `{\"schemaRunnerImage\":\"r/schema-runner:1\",\"version\":\"1.2.0\",\"publicURL\":{\"ui\":\"https://a.example\"}}`
 		manifest = `kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '` + facts + `'}\n---\nkind: StatefulSet\nmetadata: {name: nullify-postgresql}\nspec: {memory: LIMIT}\n`
 		revision = `{"version":3,"info":{"status":"deployed"}}`
 	)
@@ -219,16 +219,17 @@ func TestAFailedRepairOfTheDatabaseKeepsTheNewValues(t *testing.T) {
 				{match: "helm*status nullify --output json", out: revision, next: tt.after},
 				{match: "kubectl*get statefulset nullify-postgresql *", out: tt.database},
 				{match: "helm*list*", out: installed},
-				{match: "kubectl*version --output=json*", out: `{"serverVersion":{"gitVersion":"v1.32.2"}}`},
+				{match: "kubectl*version --output=json*", out: `{"serverVersion":{"major":"1","minor":"32","gitVersion":"v1.32.2"}}`},
 				{match: "helm*get values*", out: `{"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"}}`},
 				{match: "helm*get metadata*", out: deployed},
-				{match: "helm*--dry-run=client*", out: `{"manifest":"` + strings.Replace(manifest, "LIMIT", "2Gi", 1) + `","chart":{"metadata":{"version":"1.2.0"},"values":{"platform":"eks","domain":"a.example","advanced":{"install":{"testInstall":true}},"admin":{"email":"admin@example.com"}}}}`},
+				{match: "helm*--dry-run=client*", out: `{"manifest":"` + strings.Replace(manifest, "LIMIT", "2Gi", 1) + `","chart":{"metadata":{"version":"1.2.0"},"values":{"platform":"eks","domain":"a.example","webhooks":"direct","advanced":{"install":{"testInstall":true}},"admin":{"email":"admin@example.com"}}}}`},
 				{match: "helm*get manifest*", out: strings.NewReplacer("LIMIT", "12Mi", `\n`, "\n", `\"`, `"`).Replace(manifest)},
 				{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"` + facts + `"}}`},
 				{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))},
 				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)},
-				{match: "kubectl*get pods*", out: `{"items":[]}`},
-				{match: "kubectl*get jobs*", out: `{"items":[]}`},
+				{match: "kubectl*get runtimeclass*", out: "runsc"},
+				{match: "kubectl*get secret*"},
+				{match: "kubectl*get *", out: `{"items":[]}`},
 			})
 			_, warnings, err := runSelfhosted(t, Options{}, "--kube-context", "prod", "config", "set", "postgresql.internal.resources.limits.memory=2Gi", "--chart", "/chart", "--apply", "--yes")
 
@@ -236,7 +237,7 @@ func TestAFailedRepairOfTheDatabaseKeepsTheNewValues(t *testing.T) {
 			require.Equal(t, tt.wantKept, strings.Count(err.Error(), keeps))
 			require.Equal(t, tt.wantNoPlan, strings.Count(warnings, noPlan))
 			require.Len(t, callsWith(t, calls, "helm --kube-context prod --namespace nullify rollback nullify 3"), tt.wantRollbacks)
-			require.Len(t, callsWith(t, calls, "--timeout 45m"), 1+tt.wantRollbacks)
+			require.Len(t, callsWith(t, calls, "--timeout 45m"), 1+2*tt.wantRollbacks, "the change, then the rollback and the licence values after it")
 		})
 	}
 }
