@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"strings"
@@ -504,21 +506,78 @@ func TestWhoamiReportsHostsAndOrg(t *testing.T) {
 }
 
 // whoami with an API token and no stored login reports the token, which is
-// what every other command signs in with, instead of "no credentials".
-func TestWhoamiReportsAnAPIToken(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	resetCommandFlags(t)
-	t.Setenv("NULLIFY_HOST", "acme.nullify.ai")
-	t.Setenv("NULLIFY_TOKEN", "machine-token")
-	t.Setenv("NULLIFY_GITHUB_OWNER_ID", "")
+// what every other command signs in with, and whether the server accepts it.
+func TestWhoamiChecksAnAPIToken(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		list    auth.OrgList
+		listErr error
+		want    map[string]any
+	}{
+		{name: "a valid token", list: auth.OrgList{Orgs: []auth.Org{testOrgA}},
+			want: map[string]any{"authenticated": true, "org": "the API token's own (the server derives it)"}},
+		{name: "a deleted token", listErr: fmt.Errorf("%w: status 401", auth.ErrTokenRejected),
+			want: map[string]any{"authenticated": false, "error": "acme.nullify.ai does not accept the token: it was deleted or expired, it is for another Nullify instance, or this address is not on the IP allowlist"}},
+		{name: "a server that lists nothing for it",
+			want: map[string]any{"error": "cannot check the token: acme.nullify.ai lists no organization for it. The token can be deleted or expired, or no Git provider is connected"}},
+		{name: "a server that does not answer", listErr: errors.New("connection refused"),
+			want: map[string]any{"error": "cannot check the token: connection refused"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			resetCommandFlags(t)
+			t.Setenv("NULLIFY_HOST", "acme.nullify.ai")
+			t.Setenv("NULLIFY_TOKEN", "machine-token")
+			t.Setenv("NULLIFY_GITHUB_OWNER_ID", "")
+			stubOrgList(t, func(string) (auth.OrgList, error) { return tt.list, tt.listErr })
+			maps.Copy(tt.want, map[string]any{"host": "acme.nullify.ai", "auth_host": "acme.nullify.ai", "data_host": "acme.nullify.ai", "auth": "api_token"})
 
-	whoamiCmd.SetContext(context.Background())
-	out := captureStdout(t, func() { require.NoError(t, whoamiCmd.RunE(whoamiCmd, nil)) })
-	var info map[string]any
-	require.NoError(t, json.Unmarshal([]byte(out), &info), out)
-	require.Equal(t, true, info["authenticated"], out)
-	require.Equal(t, "api_token", info["auth"])
-	require.NotContains(t, info, "error")
+			whoamiCmd.SetContext(context.Background())
+			out := captureStdout(t, func() { require.NoError(t, whoamiCmd.RunE(whoamiCmd, nil)) })
+
+			var info map[string]any
+			require.NoError(t, json.Unmarshal([]byte(out), &info), out)
+			require.Equal(t, tt.want, info)
+		})
+	}
+}
+
+// whoami in GitHub Actions says that it is not signed in only when the server
+// refused to exchange the token.
+func TestWhoamiChecksTheGitHubActionsToken(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		status int
+		want   any
+	}{
+		{name: "the server refuses the token", status: http.StatusBadRequest, want: false},
+		{name: "the server is not available", status: http.StatusServiceUnavailable},
+		{name: "too many requests", status: http.StatusTooManyRequests},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			resetCommandFlags(t)
+			t.Setenv("NULLIFY_HOST", "acme.nullify.ai")
+			t.Setenv("NULLIFY_TOKEN", "")
+			t.Setenv("GITHUB_ACTIONS", "true")
+			t.Setenv("GITHUB_REPOSITORY", "acme/web")
+			githubToken = "gh-token"
+			oldTransport := http.DefaultTransport
+			t.Cleanup(func() { http.DefaultTransport = oldTransport })
+			http.DefaultTransport = roundTripperFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: tt.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":"no"}`))}, nil
+			})
+
+			whoamiCmd.SetContext(context.Background())
+			out := captureStdout(t, func() { require.NoError(t, whoamiCmd.RunE(whoamiCmd, nil)) })
+
+			var info map[string]any
+			require.NoError(t, json.Unmarshal([]byte(out), &info), out)
+			require.Equal(t, "github_actions", info["auth"])
+			require.Equal(t, tt.want, info["authenticated"])
+			require.Contains(t, info["error"], "cannot exchange the GitHub token")
+		})
+	}
 }
 
 // auth status and auth config report an invalid NULLIFY_HOST or config host

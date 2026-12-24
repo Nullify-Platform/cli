@@ -1,13 +1,19 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
+	"slices"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/apierror"
 	"github.com/nullify-platform/cli/internal/auth"
+	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/output"
 	"github.com/spf13/cobra"
 )
@@ -41,8 +47,17 @@ var whoamiCmd = &cobra.Command{
 		case usesMachineToken():
 			// An API token or a GitHub Actions exchange overrides any stored
 			// login, as it does for every other command.
-			info["authenticated"] = true
 			info["auth"] = machineTokenSource()
+			refused, err := checkMachineToken(ctx, hosts)
+			if err != nil {
+				// Without an answer about the token, whoami claims neither.
+				if refused {
+					info["authenticated"] = false
+				}
+				info["error"] = err.Error()
+				break
+			}
+			info["authenticated"] = true
 			info["org"] = describeOrg(ctx, whoamiHost)
 		case err != nil:
 			info["authenticated"] = false
@@ -78,6 +93,31 @@ var whoamiCmd = &cobra.Command{
 // as 'nullify auth status' shows it.
 func expiryFields(unix int64) map[string]any {
 	return map[string]any{"expires_at": unix, "expires": time.Unix(unix, 0).Format(time.RFC3339)}
+}
+
+// checkMachineToken asks the server to accept the token, because a command with
+// no organization named leaves both to the server, and it answers a deleted
+// token with an unrelated error. refused is false when the server did not tell. An
+// older self-hosted server lists no organization for an unknown token, and also
+// for a valid one while its GitHub App is not installed.
+func checkMachineToken(ctx context.Context, hosts *commandAuthContext) (refused bool, err error) {
+	token, err := lib.GetNullifyToken(ctx, hosts.AuthHost, nullifyToken, githubToken)
+	if err != nil {
+		var refusal *apierror.APIError
+		refused = errors.As(err, &refusal) && slices.Contains([]int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden}, refusal.StatusCode)
+		return refused, fmt.Errorf("cannot exchange the GitHub token: %w", err)
+	}
+
+	list, _, err := listOrgsFresh(ctx, hosts.DataHost, hosts.DataHost, token)
+	switch {
+	case errors.Is(err, auth.ErrTokenRejected):
+		return true, fmt.Errorf("%s does not accept the token: it was deleted or expired, it is for another Nullify instance, or this address is not on the IP allowlist", hosts.DataHost)
+	case err != nil:
+		return false, fmt.Errorf("cannot check the token: %w", err)
+	case len(list.Orgs)+len(list.Pending)+len(list.Elsewhere) == 0:
+		return false, fmt.Errorf("cannot check the token: %s lists no organization for it. The token can be deleted or expired, or no Git provider is connected", hosts.DataHost)
+	}
+	return false, nil
 }
 
 // machineTokenSource names the token source usesMachineToken found, in the
