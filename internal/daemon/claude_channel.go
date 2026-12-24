@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"io"
 	"net"
-	"slices"
 	"sync"
 	"time"
 )
@@ -22,16 +21,15 @@ const (
 const claudeConfigDirEnv = "CLAUDE_CONFIG_DIR"
 
 // Messages on the hook socket. A hook call sends hook.event and gets ok. The
-// channel relay sends channel.hello, then channel.ready and
-// channel.permission_request; the daemon sends channel.verdict,
-// channel.forget and channel.message.
+// call of a permission question then waits: the daemon sends hook.decision when
+// a client answers, and closes the connection when nobody needs the answer. The
+// channel relay sends channel.hello and channel.ready, and the daemon sends
+// channel.message.
 const (
 	typeHookEvent       = "hook.event"
+	typeHookDecision    = "hook.decision"
 	typeChannelHello    = "channel.hello"
 	typeChannelReady    = "channel.ready"
-	typeChannelPermReq  = "channel.permission_request"
-	typeChannelVerdict  = "channel.verdict"
-	typeChannelForget   = "channel.forget"
 	typeChannelMessage  = "channel.message"
 	hookSendTimeout     = 500 * time.Millisecond
 	maxHookPayload      = 512 << 10
@@ -51,21 +49,24 @@ type claudeHookBody struct {
 }
 
 type claudeChannelHello struct {
-	Ready bool               `json:"ready"`
-	Open  []claudePermission `json:"open,omitempty"`
+	Ready bool `json:"ready"`
 }
 
-type claudePermReqBody struct {
-	Request claudePermission `json:"request"`
-}
+// claudePermissionEvent is the hook that Claude calls when it asks the person
+// for permission.
+const claudePermissionEvent = "PermissionRequest"
 
-type claudeVerdictBody struct {
-	RequestID string `json:"request_id"`
-	Behavior  string `json:"behavior"`
-}
+// The answers that Claude takes from its permission hook.
+const (
+	claudeAllow = "allow"
+	claudeDeny  = "deny"
+)
 
-type claudeForgetBody struct {
-	RequestID string `json:"request_id"`
+// claudeDecision is the answer to a permission question of Claude. Message is
+// what the model gets with a refusal.
+type claudeDecision struct {
+	Behavior string `json:"behavior"`
+	Message  string `json:"message,omitempty"`
 }
 
 type claudeMessageBody struct {
@@ -76,7 +77,11 @@ type claudeMessageBody struct {
 // It sends the payload on stdin to the daemon hook socket and waits a short
 // time for the reply. It writes nothing to stdout, so Claude continues as if
 // no hook ran, and it always returns exit status 0.
-func RunClaudeHook(ctx context.Context, event string, stdin io.Reader, getenv func(string) string) int {
+//
+// The call of a permission question waits until a client answers it, and writes
+// that answer for Claude. Any other end writes nothing: the question then stays
+// open in the terminal, and is never allowed.
+func RunClaudeHook(ctx context.Context, event string, stdin io.Reader, stdout io.Writer, getenv func(string) string) int {
 	payload, err := io.ReadAll(io.LimitReader(stdin, 64<<20))
 	if err != nil || !json.Valid(payload) {
 		return 0
@@ -85,31 +90,49 @@ func RunClaudeHook(ctx context.Context, event string, stdin io.Reader, getenv fu
 	if sock == "" || sid == "" {
 		return 0
 	}
-	_ = sendClaudeHook(ctx, sock, sid, event, trimHookPayload(payload))
+	decision, err := sendClaudeHook(ctx, sock, sid, event, trimHookPayload(payload))
+	if err != nil || event != claudePermissionEvent || decision.Behavior != claudeAllow && decision.Behavior != claudeDeny {
+		return 0
+	}
+	_, _ = stdout.Write(mustJSON(map[string]any{"hookSpecificOutput": map[string]any{
+		"hookEventName": claudePermissionEvent, "decision": decision,
+	}}))
 	return 0
 }
 
-func sendClaudeHook(ctx context.Context, sock, sid, event string, payload []byte) error {
-	ctx, cancel := context.WithTimeout(ctx, hookSendTimeout)
-	defer cancel()
-	var d net.Dialer
+func sendClaudeHook(ctx context.Context, sock, sid, event string, payload []byte) (claudeDecision, error) {
+	d := net.Dialer{Timeout: hookSendTimeout}
 	conn, err := d.DialContext(ctx, "unix", sock)
 	if err != nil {
-		return err
+		return claudeDecision{}, err
 	}
 	defer func() { _ = conn.Close() }()
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	waits := event == claudePermissionEvent
+	if !waits {
+		_ = conn.SetDeadline(time.Now().Add(hookSendTimeout))
 	}
 	env, err := NewRequest("h1", typeHookEvent, sid, claudeHookBody{Event: event, Payload: payload})
 	if err != nil {
-		return err
+		return claudeDecision{}, err
 	}
 	if err := NewWriter(conn).Write(env); err != nil {
-		return err
+		return claudeDecision{}, err
 	}
-	_, err = NewReader(conn, MaxLine).Next()
-	return err
+	reader := NewReader(conn, MaxLine)
+	reply, err := reader.Next()
+	if err != nil || !waits || reply.Type != TypeOK {
+		return claudeDecision{}, err
+	}
+
+	reply, err = reader.Next()
+	if err != nil || reply.Type != typeHookDecision {
+		return claudeDecision{}, err
+	}
+	var decision claudeDecision
+	err = reply.DecodePayload(&decision)
+	return decision, err
 }
 
 // trimHookPayload drops the large fields of a hook payload so that one hook
@@ -157,13 +180,11 @@ type rpcError struct {
 
 // RunClaudeChannel runs the channel relay for `nullify agent channel`.
 // Claude starts it as a stdio MCP server. The relay connects to the daemon
-// hook socket, sends Claude's permission requests to the daemon and gives
-// Claude the daemon's verdicts and messages. It keeps each open request until
-// the daemon forgets it and sends it again after a reconnect. It returns when
-// stdin closes or ctx ends.
+// hook socket and gives Claude the daemon's messages. It returns when stdin
+// closes or ctx ends.
 func RunClaudeChannel(ctx context.Context, sock, sid string, stdin io.Reader, stdout io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
-	r := &channelRelay{sock: sock, sid: sid, out: stdout, events: make(chan any), open: map[string]claudePermission{}}
+	r := &channelRelay{sock: sock, sid: sid, out: stdout, events: make(chan any)}
 
 	lines := make(chan []byte)
 	go readRelayLines(ctx, stdin, lines)
@@ -213,8 +234,6 @@ type channelRelay struct {
 	events chan any
 
 	ready bool
-	open  map[string]claudePermission
-	order []string
 	host  *Writer
 }
 
@@ -274,12 +293,9 @@ func (r *channelRelay) mcp(line []byte) {
 			}
 			r.write(rpcMessage{ID: m.ID, Result: map[string]any{
 				"protocolVersion": params.ProtocolVersion,
-				"capabilities": map[string]any{"experimental": map[string]any{
-					"claude/channel":            map[string]any{},
-					"claude/channel/permission": map[string]any{},
-				}},
-				"serverInfo":   map[string]string{"name": claudeChannelName, "version": "1"},
-				"instructions": channelInstructions,
+				"capabilities":    map[string]any{"experimental": map[string]any{"claude/channel": map[string]any{}}},
+				"serverInfo":      map[string]string{"name": claudeChannelName, "version": "1"},
+				"instructions":    channelInstructions,
 			}})
 		case "ping":
 			r.write(rpcMessage{ID: m.ID, Result: map[string]any{}})
@@ -289,42 +305,18 @@ func (r *channelRelay) mcp(line []byte) {
 		return
 	}
 
-	switch m.Method {
-	case "notifications/initialized":
+	if m.Method == "notifications/initialized" {
 		r.ready = true
 		r.toHost(typeChannelReady, struct{}{})
-	case "notifications/claude/channel/permission_request":
-		var p claudePermission
-		if json.Unmarshal(m.Params, &p) != nil || p.RequestID == "" {
-			return
-		}
-		if _, ok := r.open[p.RequestID]; !ok {
-			r.order = append(r.order, p.RequestID)
-		}
-		r.open[p.RequestID] = p
-		r.toHost(typeChannelPermReq, claudePermReqBody{Request: p})
 	}
-}
-
-func (r *channelRelay) snapshot() claudeChannelHello {
-	hello := claudeChannelHello{Ready: r.ready}
-	for _, id := range r.order {
-		hello.Open = append(hello.Open, r.open[id])
-	}
-	return hello
 }
 
 func (r *channelRelay) hostEvent(ev any) {
 	switch ev := ev.(type) {
 	case relaySnapshot:
-		ev.reply <- r.snapshot()
+		ev.reply <- claudeChannelHello{Ready: r.ready}
 	case relayUp:
 		r.host = ev.w
-		for _, id := range r.order {
-			if !slices.ContainsFunc(ev.sent.Open, func(p claudePermission) bool { return p.RequestID == id }) {
-				r.toHost(typeChannelPermReq, claudePermReqBody{Request: r.open[id]})
-			}
-		}
 		if r.ready && !ev.sent.Ready {
 			r.toHost(typeChannelReady, struct{}{})
 		}
@@ -338,23 +330,9 @@ func (r *channelRelay) hostEvent(ev any) {
 }
 
 func (r *channelRelay) fromHost(env Envelope) {
-	switch env.Type {
-	case typeChannelVerdict:
-		var body claudeVerdictBody
-		if env.DecodePayload(&body) == nil {
-			r.write(rpcMessage{Method: "notifications/claude/channel/permission", Params: mustJSON(body)})
-		}
-	case typeChannelForget:
-		var body claudeForgetBody
-		if env.DecodePayload(&body) == nil {
-			delete(r.open, body.RequestID)
-			r.order = slices.DeleteFunc(r.order, func(id string) bool { return id == body.RequestID })
-		}
-	case typeChannelMessage:
-		var body claudeMessageBody
-		if env.DecodePayload(&body) == nil && r.ready {
-			r.write(rpcMessage{Method: "notifications/claude/channel", Params: mustJSON(map[string]any{"content": body.Content})})
-		}
+	var body claudeMessageBody
+	if env.Type == typeChannelMessage && env.DecodePayload(&body) == nil && r.ready {
+		r.write(rpcMessage{Method: "notifications/claude/channel", Params: mustJSON(map[string]any{"content": body.Content})})
 	}
 }
 

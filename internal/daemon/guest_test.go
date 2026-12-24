@@ -212,7 +212,12 @@ func TestGuestDaemonReadsAndSendsNoCredential(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the guest daemon sent no hello")
 	}
-	require.Eventually(t, func() bool { _, err := os.Stat(envOut); return err == nil }, 10*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool {
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		_, err := os.Stat(envOut)
+		return err == nil && relay.subscribe != nil
+	}, 30*time.Second, 20*time.Millisecond)
 	time.Sleep(200 * time.Millisecond)
 	cancel()
 	require.NoError(t, <-done)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
+	"github.com/oklog/ulid/v2"
 )
 
 // claudeChannelName is the MCP server name of the channel relay. Claude shows
@@ -27,6 +28,8 @@ type claudeHookPayload struct {
 	ToolName     string          `json:"tool_name"`
 	ToolInput    json.RawMessage `json:"tool_input"`
 	ToolUseID    string          `json:"tool_use_id"`
+	AgentID      string          `json:"agent_id"`
+	Mode         string          `json:"permission_mode"`
 	ToolResponse json.RawMessage `json:"tool_response"`
 	Error        string          `json:"error"`
 	Source       string          `json:"source"`
@@ -34,17 +37,6 @@ type claudeHookPayload struct {
 	LastMessage  string          `json:"last_assistant_message"`
 	// BackgroundTasks are the tasks that go on after the turn ends.
 	BackgroundTasks []json.RawMessage `json:"background_tasks"`
-}
-
-// claudePermission is a permission request that Claude sends to the channel
-// relay.
-type claudePermission struct {
-	RequestID    string `json:"request_id"`
-	ToolName     string `json:"tool_name"`
-	Description  string `json:"description"`
-	InputPreview string `json:"input_preview"`
-	// ToolUseID names the call when Claude Code sends it.
-	ToolUseID string `json:"tool_use_id,omitempty"`
 }
 
 var channelWrapper = regexp.MustCompile(`(?s)^\s*<channel\b([^>]*)>\s*(.*?)\s*</channel>\s*$`)
@@ -192,66 +184,104 @@ func claudeToolLocations(raw json.RawMessage) []agentwire.ToolLocation {
 	return []agentwire.ToolLocation{{Path: in.FilePath}}
 }
 
-// claudeApprovalCall is the tool call of a Claude Code approval: the
-// channel request and the complete tool input of the same call. When the
-// input is not known for certain, or is too large, the request carries the
-// preview only and says so.
+// claudeApprovalCall is the tool call of a Claude Code approval, with the
+// complete tool input.
 type claudeApprovalCall struct {
-	claudePermission
+	ToolName  string          `json:"tool_name"`
+	ToolUseID string          `json:"tool_use_id,omitempty"`
 	ToolInput json.RawMessage `json:"tool_input,omitempty"`
-	// PreviewOnly is set when the request shows input_preview and not the
-	// complete tool input.
-	PreviewOnly bool `json:"preview_only,omitempty"`
+	// Partial is set when the request leaves the tool input out.
+	Partial bool `json:"partial,omitempty"`
 	// RealPath is where a write through a symbolic link lands.
 	RealPath string `json:"real_path,omitempty"`
 }
 
-// claudePermissionRequest maps a channel permission request to a request
-// that carries input, the complete tool input of the same call. A request
-// without input, or with an input over approvalMaxBytes, shows the preview
-// only and offers only Deny.
-func claudePermissionRequest(p claudePermission, input json.RawMessage) agentwire.Request {
-	question := strings.TrimSpace(p.Description)
-	if preview := strings.TrimSpace(p.InputPreview); preview != "" {
-		question = strings.TrimSpace(question + "\n" + preview)
+// claudeTerminalTools are the tools whose question has its own answers. An
+// "allow" is no answer to them, so the person answers in the terminal.
+var claudeTerminalTools = []string{"AskUserQuestion", "ExitPlanMode"}
+
+const claudeAnswersInTerminal = "Answer in Claude Code's own prompt at the terminal of the session"
+
+// maxClaudeQuestion is how much of a command the question shows. The tool call
+// of the request always has all of it.
+const maxClaudeQuestion = 2000
+
+// claudePermissionRequest returns the request for ask, and keeps in ask where
+// the request says that a write lands. It carries the complete tool
+// input. When the input is missing, or is over approvalMaxBytes, the request
+// says so and offers only Deny.
+func claudePermissionRequest(ask *claudeAsk) agentwire.Request {
+	if ask.inTerminal {
+		return agentwire.Request{
+			RequestID: ask.id, Kind: agentwire.RequestQuestion, Title: claudeWaitsTitle,
+			Question:   withNote(claudeQuestions(ask.tool, ask.input), claudeAnswersInTerminal+"."),
+			AnswerType: agentwire.AnswerSingleChoice, Options: startAnsweredOptions(),
+		}
 	}
+
+	var in claudeToolInput
+	_ = json.Unmarshal(ask.input, &in)
+	question := withNote(strings.TrimSpace(in.Description), cutUTF8(cmp.Or(in.Command, ask.path, in.URL, in.Query, in.Pattern), maxClaudeQuestion))
 	if question == "" {
-		question = "Allow " + p.ToolName + "?"
+		question = "Allow " + ask.tool + "?"
 	}
 	options := []agentwire.RequestOption{
 		agentlink.PermissionOption(agentlink.OptionAllowOnce, "Allow once"),
-		agentlink.PermissionOption(agentlink.OptionAllowAlways, "Always allow"),
 		agentlink.PermissionOption(agentlink.OptionRejectOnce, "Deny"),
-		agentlink.PermissionOption(agentlink.OptionRejectAlways, "Always deny"),
 	}
-	call := claudeApprovalCall{claudePermission: p, ToolInput: input}
+	call := claudeApprovalCall{ToolName: ask.tool, ToolUseID: ask.useID, ToolInput: ask.input}
 	switch {
-	case len(input) == 0:
-		call.PreviewOnly = true
+	case len(ask.input) == 0:
+		call.Partial = true
 		options = denyOnly(options)
-		question = withNote(question, "This request shows a preview of the tool input only, so it offers only Deny. Answer in Claude Code's own prompt at the terminal of the session to allow it.")
-	case len(input) > approvalMaxBytes:
-		call.ToolInput, call.PreviewOnly = nil, true
+		question = withNote(question, "The tool input is not here because it is too large, so this request offers only Deny. "+claudeAnswersInTerminal+" to allow it.")
+	case len(ask.input) > approvalMaxBytes:
+		call.ToolInput, call.Partial = nil, true
 		options = denyOnly(options)
-		question = withNote(question, approvalTooLarge("The tool input", len(input))+" Answer in Claude Code's own prompt at the terminal of the session to allow it.")
+		question = withNote(question, approvalTooLarge("The tool input", len(ask.input))+" "+claudeAnswersInTerminal+" to allow it.")
 	}
-	if path := claudeInputPath(input); path != "" {
-		real, note, known := linkNote(path)
-		call.RealPath = real
+	if ask.path != "" {
+		real, note, known := linkNote(ask.path)
+		ask.realPath, call.RealPath = real, real
 		question = withNote(question, note)
 		if !known {
 			options = denyOnly(options)
 		}
 	}
 	return agentwire.Request{
-		RequestID:  "ch_" + p.RequestID,
+		RequestID:  ask.id,
 		Kind:       agentwire.RequestPermission,
-		Title:      "Claude Code wants to use " + p.ToolName,
+		Title:      "Claude Code wants to use " + ask.tool,
 		Question:   question,
 		AnswerType: agentwire.AnswerApproveDeny,
 		Options:    options,
 		ToolCall:   mustJSON(call),
 	}
+}
+
+// claudeQuestions returns what a tool of claudeTerminalTools asks.
+func claudeQuestions(tool string, input json.RawMessage) string {
+	var in struct {
+		Plan      string `json:"plan"`
+		Questions []struct {
+			Question string `json:"question"`
+			Options  []struct {
+				Label string `json:"label"`
+			} `json:"options"`
+		} `json:"questions"`
+	}
+	_ = json.Unmarshal(input, &in)
+	var lines []string
+	for _, q := range in.Questions {
+		lines = append(lines, q.Question)
+		for _, option := range q.Options {
+			lines = append(lines, "- "+option.Label)
+		}
+	}
+	if in.Plan != "" {
+		lines = append(lines, "Claude Code asks you to approve its plan:", in.Plan)
+	}
+	return cutUTF8(cmp.Or(strings.Join(lines, "\n"), "Claude Code uses "+tool+"."), approvalMaxBytes/4)
 }
 
 // claudeInputPath returns the file_path, or the notebook_path, of a tool
@@ -265,46 +295,15 @@ func claudeInputPath(input json.RawMessage) string {
 	return cmp.Or(in.FilePath, in.NotebookPath)
 }
 
-// claudeInputMatches reports whether input is the call that preview
-// describes: the compact JSON of input, or one of its string values, is
-// preview. Claude Code may cut a long preview and end it with an ellipsis:
-// then the value is longer than what is left and starts with it.
-func claudeInputMatches(input json.RawMessage, preview string) bool {
-	preview = strings.TrimSpace(preview)
-	cut := strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(preview, "…"), "..."))
-	if cut == "" {
-		return false
-	}
-	matches := func(value string) bool {
-		value = strings.TrimSpace(value)
-		if cut == preview {
-			return value == preview
-		}
-		return len(value) > len(cut) && strings.HasPrefix(value, cut)
-	}
-	var compact bytes.Buffer
-	if json.Compact(&compact, input) == nil && matches(compact.String()) {
-		return true
-	}
-	var fields map[string]any
-	_ = json.Unmarshal(input, &fields)
-	for _, v := range fields {
-		if text, ok := v.(string); ok && matches(text) {
-			return true
-		}
-	}
-	return false
-}
-
-// channelBehavior maps an answer to the channel verdict behaviour.
-func channelBehavior(v agentlink.AnswerValue) (string, error) {
+// claudeBehavior maps an answer to the decision that Claude takes.
+func claudeBehavior(v agentlink.AnswerValue) (claudeDecision, error) {
 	switch v.OptionID {
-	case agentlink.OptionAllowOnce, agentlink.OptionAllowAlways:
-		return "allow", nil
-	case agentlink.OptionRejectOnce, agentlink.OptionRejectAlways:
-		return "deny", nil
+	case agentlink.OptionAllowOnce:
+		return claudeDecision{Behavior: claudeAllow}, nil
+	case agentlink.OptionRejectOnce:
+		return claudeDecision{Behavior: claudeDeny, Message: withNote("The user refused this tool call.", strings.TrimSpace(v.Text))}, nil
 	default:
-		return "", fmt.Errorf("%w: claude-code permission needs an allow or reject option, not %q", ErrInvalidAction, v.OptionID)
+		return claudeDecision{}, fmt.Errorf("%w: claude-code permission needs an allow or reject option, not %q", ErrInvalidAction, v.OptionID)
 	}
 }
 
@@ -313,9 +312,27 @@ type claudeRelay interface {
 	send(typ string, body any) error
 }
 
-type claudeOpenRequest struct {
-	toolName    string
-	verdictSent bool
+// claudeCall is a hook call that waits for a decision. When it ends without
+// one, the question stays open in the terminal.
+type claudeCall interface {
+	claudeRelay
+	end()
+}
+
+// claudeAsk is a question of Claude for a tool call that nobody answered yet.
+// It is open in the terminal and as a request.
+type claudeAsk struct {
+	id    string
+	tool  string
+	input json.RawMessage
+	// useID names the tool call, or is "" when two calls are the same.
+	useID string
+	// inTerminal is set when only the terminal takes the answer.
+	inTerminal bool
+	// call takes the decision. It is nil when Claude ended the call.
+	call claudeCall
+	// shown is set when the terminal showed the question.
+	shown bool
 	// path is the file that the call changes, and realPath where the
 	// request showed that it lands, "" for path itself.
 	path, realPath string
@@ -326,12 +343,13 @@ type claudeOpenRequest struct {
 type claudeToolUse struct {
 	id    string
 	tool  string
+	agent string
 	input json.RawMessage
-	// asked is set when a permission request took this input.
+	// asked is set when a question named this call.
 	asked bool
 }
 
-// claudeObserver turns the hook calls, channel requests and terminal output
+// claudeObserver turns the hook calls and the terminal output
 // of one claude-code session into reports.
 type claudeObserver struct {
 	s  *Server
@@ -341,8 +359,6 @@ type claudeObserver struct {
 	r      Report
 	relay  claudeRelay
 	ready  bool
-	open   map[string]*claudeOpenRequest
-	order  []string
 	uses   []claudeToolUse
 	screen strings.Builder
 	acked  bool
@@ -363,8 +379,12 @@ type claudeObserver struct {
 	queue []*claudeMessage
 	// flushing is set while a flush runs.
 	flushing bool
-	// asking holds the tool calls that wait for an answer in the terminal.
-	asking []claudeToolUse
+	// asking holds the open questions about tool calls, the oldest first.
+	asking []*claudeAsk
+	// settling runs checkAnswers. It is nil when no question ended.
+	settling *time.Timer
+	// mode is the permission mode that the last hook named.
+	mode string
 	// draft is set when a person left text in the terminal, and draftNoted
 	// when the session says that a message waits for it.
 	draft, draftNoted bool
@@ -379,8 +399,9 @@ type claudeObserver struct {
 	// screen, with no hook.
 	shown    claudeScreen
 	prompted bool
-	// startSeen is set while the screen shows a question before prompted.
-	startSeen bool
+	// waitSeen is set while the screen shows a question that no hook call
+	// carries.
+	waitSeen bool
 	// readyAt is when Claude called its first hook, or later when its question
 	// left the screen. changedAt is when the terminal last changed.
 	readyAt, changedAt time.Time
@@ -393,13 +414,15 @@ type claudeObserver struct {
 	// toolAfter is the count of typed messages when Claude last used a tool.
 	toolAfter int
 
-	// startMu keeps the calls that open and close a start request in order.
-	startMu sync.Mutex
-	// startRequest is the open request that tells that Claude waits at its
-	// start, and startRequests counts them.
-	startRequest  string
-	startRequests int
+	// waitMu keeps the calls that open and close waitRequest in order.
+	waitMu sync.Mutex
+	// waitRequest is the open request that tells that Claude waits at its
+	// terminal.
+	waitRequest string
 
+	// newID returns the id of a new request. A session that starts again on
+	// another machine must not use an id twice.
+	newID func(kind string) string
 	write func(p []byte) error
 	note  func(text string)
 	// async runs a write to the terminal apart from the reader of the
@@ -409,7 +432,8 @@ type claudeObserver struct {
 
 func newClaudeObserver(s *Server, id string, withPrompt bool) *claudeObserver {
 	return &claudeObserver{
-		s: s, id: id, open: map[string]*claudeOpenRequest{}, first: withPrompt,
+		s: s, id: id, first: withPrompt,
+		newID: func(kind string) string { return kind + "_" + ulid.Make().String() },
 		write: func(p []byte) error { return s.WriteTerminal(id, p) },
 		note:  func(text string) { s.noteSession(id, text) },
 		async: func(f func()) { go f() },
@@ -431,7 +455,7 @@ func (o *claudeObserver) report() Report {
 
 func (o *claudeObserver) hook(event string, raw json.RawMessage) {
 	o.follow(event, raw)
-	o.closeStart()
+	o.closeWait()
 	defer o.flush()
 	r := o.report()
 	if r == nil {
@@ -444,65 +468,73 @@ func (o *claudeObserver) hook(event string, raw json.RawMessage) {
 	var p claudeHookPayload
 	_ = json.Unmarshal(raw, &p)
 	switch event {
-	case "UserPromptSubmit":
-		o.mu.Lock()
-		o.uses = nil
-		o.mu.Unlock()
 	case "PreToolUse":
 		o.mu.Lock()
-		o.uses = append(o.uses, claudeToolUse{id: p.ToolUseID, tool: p.ToolName, input: p.ToolInput})
+		o.uses = append(o.uses, claudeToolUse{id: p.ToolUseID, tool: p.ToolName, agent: p.AgentID, input: p.ToolInput})
 		o.mu.Unlock()
-	case "PostToolUse":
-		o.endUse(p.ToolUseID)
-		o.answeredAtHost(r, p.ToolName, agentlink.OptionAllowOnce)
-	case "PostToolUseFailure":
-		o.endUse(p.ToolUseID)
-		o.answeredAtHost(r, p.ToolName, agentlink.OptionRejectOnce)
-	case "Stop", "StopFailure", "SessionEnd":
+	case "PostToolUse", "PostToolUseFailure":
+		o.mu.Lock()
+		o.uses = slices.DeleteFunc(o.uses, func(u claudeToolUse) bool { return u.id == p.ToolUseID })
+		o.mu.Unlock()
+		o.closeAsks(answeredYes, func(a *claudeAsk) bool { return a.useID != "" && a.useID == p.ToolUseID })
+	case "UserPromptSubmit", "Stop", "StopFailure", "SessionEnd":
 		o.mu.Lock()
 		o.uses = nil
+		background := o.background && event != "SessionEnd"
 		o.mu.Unlock()
-		o.withdrawAll(r)
+		o.closeAsks(notNeeded, func(*claudeAsk) bool { return !background })
 	}
 }
 
-// endUse forgets the tool call id.
-func (o *claudeObserver) endUse(id string) {
+// ask opens a request for a permission question of Claude and returns the
+// question. call takes the answer of a client. The same question is open in the
+// terminal, and the first answer counts.
+func (o *claudeObserver) ask(raw json.RawMessage, call claudeCall) *claudeAsk {
+	o.follow(claudePermissionEvent, raw)
+	var p claudeHookPayload
+	_ = json.Unmarshal(raw, &p)
+	ask := &claudeAsk{
+		id: o.newID("claude_ask"), tool: p.ToolName, input: p.ToolInput, call: call, path: claudeInputPath(p.ToolInput),
+		inTerminal: slices.Contains(claudeTerminalTools, p.ToolName),
+	}
+	r := o.report()
+	if r == nil {
+		call.end()
+		return ask
+	}
+
 	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.uses = slices.DeleteFunc(o.uses, func(u claudeToolUse) bool { return u.id == id })
+	ask.useID = o.useOfLocked(p)
+	o.mu.Unlock()
+	req := claudePermissionRequest(ask)
+	o.mu.Lock()
+	o.asking = append(o.asking, ask)
+	o.mu.Unlock()
+	r.Ask(req, func(_ context.Context, v agentlink.AnswerValue) error { return o.answer(ask, v) })
+
+	o.watchQuestions()
+	return ask
 }
 
-// takeInput returns the tool input of the open call that p asks about, or
-// nil when it is not known for certain. A request with a tool use id takes
-// that call. Else the calls of the tool that no request took yet must match
-// the preview, and all that match must have the same input.
-func (o *claudeObserver) takeInput(p claudePermission) json.RawMessage {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	var match []int
+// useOfLocked returns the id of the tool call that p asks about: the hook does
+// not name it. It returns "" when two open calls are the same, so that the end
+// of one call never closes the question of the other.
+func (o *claudeObserver) useOfLocked(p claudeHookPayload) string {
+	match := -1
 	for i, u := range o.uses {
-		switch {
-		case u.asked || u.tool != p.ToolName:
-		case p.ToolUseID != "":
-			if u.id == p.ToolUseID {
-				match = append(match, i)
-			}
-		case claudeInputMatches(u.input, p.InputPreview):
-			match = append(match, i)
+		if u.asked || u.tool != p.ToolName || u.agent != p.AgentID || !jsonEqual(u.input, p.ToolInput) {
+			continue
 		}
-	}
-	if len(match) == 0 {
-		return nil
-	}
-	first := o.uses[match[0]].input
-	for _, i := range match[1:] {
-		if !jsonEqual(o.uses[i].input, first) {
-			return nil
+		if match >= 0 {
+			return ""
 		}
+		match = i
 	}
-	o.uses[match[0]].asked = true
-	return first
+	if match < 0 {
+		return ""
+	}
+	o.uses[match].asked = true
+	return o.uses[match].id
 }
 
 // jsonEqual reports whether a and b are the same JSON text without spaces.
@@ -511,52 +543,118 @@ func jsonEqual(a, b json.RawMessage) bool {
 	return json.Compact(&ca, a) == nil && json.Compact(&cb, b) == nil && bytes.Equal(ca.Bytes(), cb.Bytes())
 }
 
-// answeredAtHost closes the oldest open request for tool that got no verdict
-// from a client: the user answered it in the Claude terminal.
-func (o *claudeObserver) answeredAtHost(r Report, tool, option string) {
+// How a question of Claude ended, when no client answered it.
+const (
+	answeredYes = iota
+	answeredNo
+	notNeeded
+)
+
+// closeAsks closes the requests of the questions that match and ends their hook
+// calls without a decision.
+func (o *claudeObserver) closeAsks(how int, match func(*claudeAsk) bool) {
 	o.mu.Lock()
-	var id string
-	for _, rid := range o.order {
-		if req := o.open[rid]; req.toolName == tool {
-			id = rid
-			break
+	r := o.r
+	var closed []*claudeAsk
+	var calls []claudeCall
+	o.asking = slices.DeleteFunc(o.asking, func(a *claudeAsk) bool {
+		ends := match(a)
+		if ends {
+			closed = append(closed, a)
+		}
+		if ends && a.call != nil {
+			calls = append(calls, a.call)
+		}
+		return ends
+	})
+	o.mu.Unlock()
+
+	for _, call := range calls {
+		call.end()
+	}
+	for _, a := range closed {
+		switch {
+		case how == notNeeded:
+			r.Withdraw(a.id)
+		case a.inTerminal:
+			r.AnsweredAtHost(a.id, agentlink.AnswerValue{OptionID: startAnswered})
+		case how == answeredYes:
+			r.AnsweredAtHost(a.id, agentlink.AnswerValue{OptionID: agentlink.OptionAllowOnce})
+		default:
+			r.AnsweredAtHost(a.id, agentlink.AnswerValue{OptionID: agentlink.OptionRejectOnce})
 		}
 	}
-	if id == "" {
-		o.mu.Unlock()
+}
+
+// callEnded records that the hook call of ask takes no answer any more: a person
+// refused the tool in the terminal, or the call failed and the question is still
+// open there.
+func (o *claudeObserver) callEnded(ask *claudeAsk) {
+	o.mu.Lock()
+	ask.call = nil
+	o.mu.Unlock()
+	o.watchQuestions()
+}
+
+// claudeAnswers is how long the terminal has to show that a question is
+// answered. Claude draws its screen in parts.
+const claudeAnswers = time.Second
+
+// watchQuestions follows which questions the screen shows.
+func (o *claudeObserver) watchQuestions() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.watchQuestionsLocked()
+}
+
+func (o *claudeObserver) watchQuestionsLocked() {
+	asks, ended := o.asksLocked(), false
+	for _, a := range o.asking {
+		a.shown = a.shown || asks
+		ended = ended || a.call == nil || a.shown && !asks
+	}
+	switch {
+	case ended && o.settling == nil:
+		o.settling = time.AfterFunc(claudeAnswers, o.checkAnswers)
+	case !ended && o.settling != nil:
+		o.settling.Stop()
+		o.settling = nil
+	}
+
+	seen := o.waitSeen
+	o.waitSeen = o.waitsLocked()
+	if o.waitSeen && !seen {
+		time.AfterFunc(claudeShows, func() {
+			o.askWait("Claude Code asks a question in its terminal, and messages wait for the answer. Open the terminal of the session and answer it.", o.waitsLocked)
+		})
+	}
+}
+
+// checkAnswers closes the requests of the questions that the terminal answered.
+// Claude ends the hook call when a person refuses the tool, and not when the
+// person allows it. When all calls ended and the screen still shows a question,
+// that question stays open, but only the terminal can answer it. When the screen
+// does not tell what the person chose, the request closes without an answer.
+func (o *claudeObserver) checkAnswers() {
+	o.mu.Lock()
+	o.settling = nil
+	asks, box := o.asksLocked(), o.shown.atInputBox()
+	ended := func(a *claudeAsk) bool { return a.call == nil }
+	lost := asks && len(o.asking) > 0 && !slices.ContainsFunc(o.asking, func(a *claudeAsk) bool { return !ended(a) })
+	o.mu.Unlock()
+	if lost {
+		o.askWait("Nullify lost the connection to a question of Claude Code, so only the terminal takes the answer. Open the terminal of the session and answer it.",
+			o.asksLocked)
+		o.closeAsks(notNeeded, ended)
+		o.watchQuestions()
 		return
 	}
-	verdictSent := o.open[id].verdictSent
-	o.forgetLocked(id)
-	o.mu.Unlock()
-	if !verdictSent {
-		r.AnsweredAtHost(id, agentlink.AnswerValue{OptionID: option})
-	}
-}
 
-func (o *claudeObserver) withdrawAll(r Report) {
-	o.mu.Lock()
-	var pending []string
-	for _, id := range o.order {
-		if !o.open[id].verdictSent {
-			pending = append(pending, id)
-		}
-	}
-	for _, id := range slices.Clone(o.order) {
-		o.forgetLocked(id)
-	}
-	o.mu.Unlock()
-	for _, id := range pending {
-		r.Withdraw(id)
-	}
-}
-
-func (o *claudeObserver) forgetLocked(id string) {
-	delete(o.open, id)
-	o.order = slices.DeleteFunc(o.order, func(v string) bool { return v == id })
-	if o.relay != nil {
-		_ = o.relay.send(typeChannelForget, claudeForgetBody{RequestID: strings.TrimPrefix(id, "ch_")})
-	}
+	gone := func(a *claudeAsk) bool { return a.shown && !asks }
+	o.closeAsks(answeredNo, func(a *claudeAsk) bool { return a.shown && ended(a) && box })
+	o.closeAsks(answeredYes, func(a *claudeAsk) bool { return gone(a) && !ended(a) && !box })
+	o.closeAsks(notNeeded, func(a *claudeAsk) bool { return gone(a) || ended(a) })
+	o.flush()
 }
 
 func (o *claudeObserver) relayUp(relay claudeRelay, hello claudeChannelHello) {
@@ -564,9 +662,6 @@ func (o *claudeObserver) relayUp(relay claudeRelay, hello claudeChannelHello) {
 	o.relay = relay
 	o.ready = hello.Ready
 	o.mu.Unlock()
-	for _, p := range hello.Open {
-		o.permission(p)
-	}
 	o.flush()
 }
 
@@ -586,63 +681,41 @@ func (o *claudeObserver) relayReady() {
 	o.flush()
 }
 
-func (o *claudeObserver) permission(p claudePermission) {
-	r := o.report()
-	if r == nil || p.RequestID == "" {
-		return
+// answer gives Claude the answer of a client to ask.
+func (o *claudeObserver) answer(ask *claudeAsk, v agentlink.AnswerValue) error {
+	if ask.inTerminal {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		if ask.call != nil {
+			ask.call.end()
+		}
+		o.asking = slices.DeleteFunc(o.asking, func(a *claudeAsk) bool { return a == ask })
+		o.watchQuestionsLocked()
+		return nil
 	}
-	o.mu.Lock()
-	_, exists := o.open["ch_"+p.RequestID]
-	o.mu.Unlock()
-	if exists {
-		return
-	}
-	input := o.takeInput(p)
-	req := claudePermissionRequest(p, input)
-	var call claudeApprovalCall
-	_ = json.Unmarshal(req.ToolCall, &call)
-	o.mu.Lock()
-	if _, exists := o.open[req.RequestID]; exists {
-		o.mu.Unlock()
-		return
-	}
-	o.open[req.RequestID] = &claudeOpenRequest{toolName: p.ToolName, path: claudeInputPath(input), realPath: call.RealPath}
-	o.order = append(o.order, req.RequestID)
-	o.mu.Unlock()
-
-	r.Ask(req, func(_ context.Context, v agentlink.AnswerValue) error {
-		return o.verdict(req.RequestID, v)
-	})
-}
-
-func (o *claudeObserver) verdict(id string, v agentlink.AnswerValue) error {
-	behavior, err := channelBehavior(v)
+	decision, err := claudeBehavior(v)
 	if err != nil {
 		return err
 	}
-	o.mu.Lock()
-	req := o.open[id]
-	o.mu.Unlock()
-	if req == nil {
-		return fmt.Errorf("%w: claude-code request %s is closed", ErrInvalidAction, id)
-	}
-	if behavior == "allow" && req.path != "" {
-		if err := linkMoved(req.path, req.realPath); err != nil {
+	if decision.Behavior == claudeAllow && ask.path != "" {
+		if err := linkMoved(ask.path, ask.realPath); err != nil {
 			return err
 		}
 	}
+
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.open[id] != req {
-		return fmt.Errorf("%w: claude-code request %s is closed", ErrInvalidAction, id)
+	switch {
+	case !slices.Contains(o.asking, ask):
+		return fmt.Errorf("%w: the question of Claude Code is closed", ErrInvalidAction)
+	case ask.call == nil, ask.shown && !o.asksLocked():
+		return fmt.Errorf("%w: Claude Code takes the answer to this question only in its terminal", ErrInvalidAction)
 	}
-	if o.relay == nil {
-		return fmt.Errorf("%w: the claude-code channel relay is not connected", ErrInvalidAction)
+	if err := ask.call.send(typeHookDecision, decision); err != nil {
+		return fmt.Errorf("send the answer to claude-code: %w", err)
 	}
-	if err := o.relay.send(typeChannelVerdict, claudeVerdictBody{RequestID: strings.TrimPrefix(id, "ch_"), Behavior: behavior}); err != nil {
-		return fmt.Errorf("send claude-code verdict: %w", err)
-	}
-	req.verdictSent = true
+	o.asking = slices.DeleteFunc(o.asking, func(a *claudeAsk) bool { return a == ask })
+	o.watchQuestionsLocked()
 	return nil
 }
 
@@ -671,6 +744,9 @@ func (o *claudeObserver) follow(event string, raw json.RawMessage) {
 	if !o.started {
 		o.started, o.readyAt = true, time.Now()
 	}
+	if note := o.modeLocked(p); note != "" {
+		o.async(func() { o.note(note) })
+	}
 	switch event {
 	case "SessionStart":
 		if p.Source != "compact" {
@@ -678,26 +754,40 @@ func (o *claudeObserver) follow(event string, raw json.RawMessage) {
 		}
 	case "UserPromptSubmit":
 		o.prompted = true
-		o.idle, o.first, o.draft, o.draftNoted, o.asking, o.taken = false, false, false, false, nil, o.typed
+		o.idle, o.first, o.draft, o.draftNoted, o.taken = false, false, false, false, o.typed
 		if _, meta := unwrapChannelPrompt(p.Prompt); meta != nil {
 			o.channels, o.sent = true, nil
 		}
 	case "PreToolUse":
 		o.idle, o.worked, o.toolAfter = false, true, o.typed
-	case "PermissionRequest":
-		o.asking = append(o.asking, claudeToolUse{tool: p.ToolName, input: p.ToolInput})
-	case "PostToolUse", "PostToolUseFailure":
-		o.asking = slices.DeleteFunc(o.asking, func(u claudeToolUse) bool {
-			return u.tool == p.ToolName && jsonEqual(u.input, p.ToolInput)
-		})
 	case "Stop", "StopFailure":
 		o.worked, o.background = true, len(p.BackgroundTasks) > 0
-		if !o.background {
-			o.idle, o.asking = true, nil
-		}
+		o.idle = o.idle || !o.background
 	case "Notification":
 		o.idle = o.idle || p.Notification == "idle_prompt" && len(o.asking) == 0 && len(o.uses) == 0
 	}
+}
+
+// claudeSelfModes are the permission modes in which Claude runs tools without a
+// question.
+var claudeSelfModes = []string{"acceptEdits", "auto", "bypassPermissions", "dontAsk"}
+
+// modeLocked keeps the permission mode and returns what the session says about
+// a change: a person can change it in a question of Claude. A subagent can have
+// a mode of its own.
+func (o *claudeObserver) modeLocked(p claudeHookPayload) string {
+	before := o.mode
+	if p.Mode == "" || p.AgentID != "" || p.Mode == before {
+		return ""
+	}
+	o.mode = p.Mode
+	switch {
+	case before == "":
+		return ""
+	case slices.Contains(claudeSelfModes, p.Mode):
+		return "The permission mode of Claude Code is now " + p.Mode + ": it runs the tools that this mode allows without a request in Nullify."
+	}
+	return "The permission mode of Claude Code is now " + p.Mode + "."
 }
 
 // terminalReport is what a terminal sends by itself: its focus, the mouse and
@@ -713,7 +803,7 @@ func (o *claudeObserver) keys(p []byte, write func() error) error {
 	switch {
 	case o.startAsksLocked():
 		o.draft = o.draft || cleanTyped(ansiSequence.ReplaceAllString(text, "")) != "" && !o.answersStartLocked(text)
-	case text == "", text == "\x03", o.questionLocked():
+	case text == "", text == "\x03", o.asksLocked(), o.questionLocked() && !o.shown.atInputBox():
 	case text == "\r" && !o.draft:
 	default:
 		o.draft = true
@@ -734,7 +824,7 @@ func (o *claudeObserver) channelLocked() bool {
 	return o.relay != nil && o.ready && !o.noChannels
 }
 
-func (o *claudeObserver) questionLocked() bool { return len(o.open)+len(o.asking) > 0 }
+func (o *claudeObserver) questionLocked() bool { return len(o.asking) > 0 }
 
 // isClaudeCommand reports whether Claude Code reads text at its input box as
 // a command: "!" runs a shell command with no question.
@@ -763,7 +853,7 @@ func (o *claudeObserver) answers(text string) bool {
 	if o.startAsksLocked() {
 		return o.answersStartLocked(text)
 	}
-	return claudeChoice.MatchString(text) && (!o.started || len(o.asking) > 0)
+	return claudeChoice.MatchString(text) && (!o.started || o.questionLocked() || o.waitsLocked())
 }
 
 // deliver gives Claude a message through the channel relay. Without the relay
@@ -995,57 +1085,62 @@ func (o *claudeObserver) checkWaits(msg *claudeMessage) {
 // channel warning at once.
 const claudeShows = 2 * time.Second
 
-// startAnswered is the only option of a start request.
+// startAnswered is the only option of a request that only the terminal answers.
 const startAnswered = "answered"
 
 // checkStarted opens a start request when Claude still waits at a question of
 // its own, or does not call the hooks.
 func (o *claudeObserver) checkStarted() {
-	o.askStart("Claude Code did not start its work. Open the terminal of the session: it can wait for an answer. "+supportedClaude(),
+	o.askWait("Claude Code did not start its work. Open the terminal of the session: it can wait for an answer. "+supportedClaude(),
 		func() bool { return !o.started })
 }
 
-// askStart opens a request that says that Claude waits for a person at its
+const claudeWaitsTitle = "Claude Code waits for an answer in its terminal"
+
+func startAnsweredOptions() []agentwire.RequestOption {
+	return []agentwire.RequestOption{{ID: startAnswered, Label: "I answered it in the terminal"}}
+}
+
+// askWait opens a request that says that Claude waits for a person at its
 // terminal, when waits reports so with the lock held. The answer to it only
 // closes the request: it presses no key.
-func (o *claudeObserver) askStart(question string, waits func() bool) {
-	o.startMu.Lock()
-	defer o.startMu.Unlock()
+func (o *claudeObserver) askWait(question string, waits func() bool) {
+	o.waitMu.Lock()
+	defer o.waitMu.Unlock()
 	o.mu.Lock()
 	r := o.r
-	if r == nil || o.done || o.startRequest != "" || !waits() {
+	if r == nil || o.done || o.waitRequest != "" || !waits() {
 		o.mu.Unlock()
 		return
 	}
-	o.startRequests++
-	id := fmt.Sprintf("claude_start_%d", o.startRequests)
-	o.startRequest = id
+	id := o.newID("claude_wait")
+	o.waitRequest = id
 	o.mu.Unlock()
 
 	r.Ask(agentwire.Request{
-		RequestID: id, Kind: agentwire.RequestQuestion, Title: "Claude Code waits for an answer in its terminal", Question: question,
-		AnswerType: agentwire.AnswerSingleChoice, Options: []agentwire.RequestOption{{ID: startAnswered, Label: "I answered it in the terminal"}},
+		RequestID: id, Kind: agentwire.RequestQuestion, Title: claudeWaitsTitle, Question: question,
+		AnswerType: agentwire.AnswerSingleChoice, Options: startAnsweredOptions(),
 	}, func(context.Context, agentlink.AnswerValue) error {
 		o.mu.Lock()
 		defer o.mu.Unlock()
-		if o.startRequest == id {
-			o.startRequest = ""
+		if o.waitRequest == id {
+			o.waitRequest = ""
 		}
 		return nil
 	})
 }
 
-// closeStart withdraws the start request when Claude no longer waits.
-func (o *claudeObserver) closeStart() {
-	o.startMu.Lock()
-	defer o.startMu.Unlock()
+// closeWait withdraws the request of askWait when Claude no longer waits.
+func (o *claudeObserver) closeWait() {
+	o.waitMu.Lock()
+	defer o.waitMu.Unlock()
 	o.mu.Lock()
-	r, id := o.r, o.startRequest
-	if id == "" || !o.done && (!o.started || o.startAsksLocked()) {
+	r, id := o.r, o.waitRequest
+	if id == "" || !o.done && (!o.started || o.waitsLocked()) {
 		o.mu.Unlock()
 		return
 	}
-	o.startRequest = ""
+	o.waitRequest = ""
 	o.mu.Unlock()
 	r.Withdraw(id)
 }
@@ -1056,7 +1151,8 @@ func (o *claudeObserver) ended() {
 	waiting := len(o.queue) + len(o.sent)
 	o.queue, o.sent, o.done = nil, nil, true
 	o.mu.Unlock()
-	o.closeStart()
+	o.closeAsks(notNeeded, func(*claudeAsk) bool { return true })
+	o.closeWait()
 	if waiting > 0 {
 		o.note(fmt.Sprintf("The session ended before Claude Code took %d waiting message(s).", waiting))
 	}
@@ -1083,25 +1179,20 @@ const maxClaudeScreen = 16 << 10
 // channels, until the agent can write to the terminal.
 func (o *claudeObserver) output(p []byte) {
 	o.mu.Lock()
-	asked := o.startSeen
+	waited, asked := o.waitSeen, o.startAsksLocked()
 	o.shown.write(p)
 	o.changedAt = time.Now()
-	o.startSeen = o.startAsksLocked()
+	o.watchQuestionsLocked()
 	o.watchRestLocked(claudeRests)
 	if len(o.queue) > 0 && o.idle && o.prompted {
 		o.flushAfterLocked(claudeSettles)
 	}
-	if o.startSeen && !asked {
-		time.AfterFunc(claudeShows, func() {
-			o.askStart("Claude Code asks a question at its start, and messages wait for the answer. Open the terminal of the session and answer it.", o.startAsksLocked)
-		})
+	answered := waited && !o.waitSeen
+	if asked && !o.startAsksLocked() {
+		o.readyAt = o.changedAt
 	}
 	warns := !o.started && !o.acked && !o.noChannels
 	says := !o.worked && !o.channels && !o.noChannels
-	answered := asked && !o.startSeen
-	if answered {
-		o.readyAt = o.changedAt
-	}
 	if !warns && !says {
 		o.mu.Unlock()
 		o.closeAnswered(answered)
@@ -1137,10 +1228,10 @@ func (o *claudeObserver) answersStartLocked(text string) bool {
 	return claudeChoice.MatchString(text) && claudeNumbers.MatchString(o.shown.text())
 }
 
-// closeAnswered withdraws the start request when the question left the screen.
+// closeAnswered withdraws the request of askWait when the question left the screen.
 func (o *claudeObserver) closeAnswered(answered bool) {
 	if answered {
-		o.closeStart()
+		o.closeWait()
 	}
 }
 
@@ -1164,15 +1255,27 @@ var claudeAsks = regexp.MustCompile(`(?i)entertoconfirm|esctodecline|esctocancel
 // claudeAsksLines leaves out the input box, which can hold the same words.
 const claudeAsksLines = 2
 
+// claudeOption matches an option of a question. The question about a plan ends
+// with its options and shows no keys.
+var claudeOption = regexp.MustCompile(`^[ │❯>]*\d\. \S`)
+
 // asksLocked reports whether the screen shows a question of Claude.
 func (o *claudeObserver) asksLocked() bool {
-	return claudeAsks.MatchString(strings.Join(strings.Fields(strings.Join(o.shown.end(claudeAsksLines), "")), ""))
+	end := o.shown.end(claudeAsksLines)
+	return claudeAsks.MatchString(strings.Join(strings.Fields(strings.Join(end, "")), "")) ||
+		len(end) > 0 && claudeOption.MatchString(end[len(end)-1])
 }
 
 // startAsksLocked reports whether Claude shows a question of its own before it
 // takes its first message, for example about a new permission mode. Claude
 // calls no hook for it, and an Enter would answer it.
 func (o *claudeObserver) startAsksLocked() bool { return !o.prompted && o.asksLocked() }
+
+// waitsLocked reports whether Claude waits at a question that no hook call
+// carries: at its start, or after the hook call of the question failed.
+func (o *claudeObserver) waitsLocked() bool {
+	return !o.questionLocked() && (!o.prompted || !o.idle) && o.asksLocked()
+}
 
 // claudeRests is how long the terminal is quiet before the screen tells that
 // Claude waits at its input box. The screen of a running tool changes each
@@ -1206,16 +1309,13 @@ func (o *claudeObserver) checkRests() {
 	}
 	rests := o.restsLocked()
 	if rests {
-		o.idle, o.asking, o.uses = true, nil, nil
+		o.idle, o.uses = true, nil
 	}
-	r := o.r
 	o.mu.Unlock()
 	if !rests {
 		return
 	}
-	if r != nil {
-		o.withdrawAll(r)
-	}
+	o.closeAsks(answeredNo, func(*claudeAsk) bool { return true })
 	o.flush()
 }
 

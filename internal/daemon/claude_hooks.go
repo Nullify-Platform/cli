@@ -18,7 +18,7 @@ var claudeHookEvents = []string{
 	"SessionEnd",
 	"UserPromptSubmit",
 	"PreToolUse",
-	"PermissionRequest",
+	claudePermissionEvent,
 	"PostToolUse",
 	"PostToolUseFailure",
 	"Stop",
@@ -26,7 +26,11 @@ var claudeHookEvents = []string{
 	"Notification",
 }
 
-const claudeHookTimeoutSeconds = 30
+// The call of a permission question waits for a person, so it can take a week.
+const (
+	claudeHookTimeoutSeconds       = 30
+	claudePermissionTimeoutSeconds = 7 * 24 * 60 * 60
+)
 
 type claudeHookCommand struct {
 	Type    string `json:"type"`
@@ -170,8 +174,19 @@ func (hs *hookSocket) serve(s *Server, conn net.Conn) {
 			_ = writer.Write(NewError(first.ID, "bad_request", err.Error()))
 			return
 		}
-		obs.hook(body.Event, body.Payload)
-		_ = writer.Write(ok)
+		if body.Event != claudePermissionEvent {
+			obs.hook(body.Event, body.Payload)
+			_ = writer.Write(ok)
+			return
+		}
+		if writer.Write(ok) != nil {
+			return
+		}
+		ask := obs.ask(body.Payload, relayWriter{conn: conn, w: writer, sid: first.SessionID})
+		for err == nil {
+			_, err = reader.Next()
+		}
+		obs.callEnded(ask)
 
 	case typeChannelHello:
 		var hello claudeChannelHello
@@ -190,14 +205,8 @@ func (hs *hookSocket) serve(s *Server, conn net.Conn) {
 			if err != nil {
 				return
 			}
-			switch env.Type {
-			case typeChannelReady:
+			if env.Type == typeChannelReady {
 				obs.relayReady()
-			case typeChannelPermReq:
-				var body claudePermReqBody
-				if env.DecodePayload(&body) == nil {
-					obs.permission(body.Request)
-				}
 			}
 		}
 
@@ -206,9 +215,10 @@ func (hs *hookSocket) serve(s *Server, conn net.Conn) {
 	}
 }
 
-// relayWriteTimeout is how long the relay has to read a message.
+// relayWriteTimeout is how long the relay or a hook call has to read a message.
 const relayWriteTimeout = 10 * time.Second
 
+// relayWriter writes to the channel relay or to a hook call that waits.
 type relayWriter struct {
 	conn net.Conn
 	w    *Writer
@@ -221,7 +231,7 @@ func (r relayWriter) send(typ string, body any) error {
 		return err
 	}
 	if err := r.conn.SetWriteDeadline(time.Now().Add(relayWriteTimeout)); err != nil {
-		return fmt.Errorf("limit the write to the channel relay: %w", err)
+		return fmt.Errorf("limit the write to Claude Code: %w", err)
 	}
 	if err := r.w.Write(env); err != nil {
 		_ = r.conn.Close()
@@ -229,6 +239,8 @@ func (r relayWriter) send(typ string, body any) error {
 	}
 	return nil
 }
+
+func (r relayWriter) end() { _ = r.conn.Close() }
 
 // claudeHooks writes the hook settings and channel MCP configuration of a
 // claude-code session and returns the hooks that report it. In a sandbox guest
@@ -463,12 +475,16 @@ func texts(entries []any) []string {
 func claudeHookSettings(exe string) map[string]any {
 	hooks := make(map[string][]claudeHookMatcher, len(claudeHookEvents))
 	for _, event := range claudeHookEvents {
+		timeout := claudeHookTimeoutSeconds
+		if event == claudePermissionEvent {
+			timeout = claudePermissionTimeoutSeconds
+		}
 		m := claudeHookMatcher{Hooks: []claudeHookCommand{{
 			Type:    "command",
 			Command: shellQuote(exe) + " agent hook " + event,
-			Timeout: claudeHookTimeoutSeconds,
+			Timeout: timeout,
 		}}}
-		if strings.Contains(event, "ToolUse") || event == "PermissionRequest" {
+		if strings.Contains(event, "ToolUse") || event == claudePermissionEvent {
 			m.Matcher = "*"
 		}
 		hooks[event] = []claudeHookMatcher{m}

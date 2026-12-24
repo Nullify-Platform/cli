@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/internal/agentlink"
+	"github.com/nullify-platform/cli/internal/agentwire"
+	"github.com/nullify-platform/cli/internal/scanfile"
 )
 
 // linkTree makes a folder with a real folder, links to it and to a folder
@@ -108,13 +110,11 @@ func TestClaudeAllowChecksTheLinkAgain(t *testing.T) {
 			rep := &fakeReport{answerers: map[string]Answerer{}}
 			o := testObserver(t, false)
 			o.attach(rep)
-			o.relayUp(&fakeRelay{}, claudeChannelHello{Ready: true})
-			o.hook("PreToolUse", json.RawMessage(`{"tool_name":"Write","tool_use_id":"toolu_w","tool_input":`+string(input)+`}`))
-			o.permission(claudePermission{RequestID: "r1", ToolName: "Write", Description: "write a file", InputPreview: string(input)})
+			o.ask(json.RawMessage(`{"tool_name":"Write","tool_input":`+string(input)+`}`), &fakeCall{})
 
 			require.ErrorIs(t, os.Remove(target), nil)
 			require.ErrorIs(t, os.Symlink(filepath.Join(dir, "real", "notes.txt"), target), nil)
-			require.ErrorIs(t, rep.answerers["ch_r1"](t.Context(), agentlink.AnswerValue{OptionID: tt.option}), tt.wantErr)
+			require.ErrorIs(t, rep.answerers["claude_ask_1"](t.Context(), agentlink.AnswerValue{OptionID: tt.option}), tt.wantErr)
 		})
 	}
 }
@@ -172,6 +172,31 @@ func TestCodexFileApprovalCarriesTheFullChange(t *testing.T) {
 			require.Equal(t, `"exec-8511ec50-fc53-4a14-a4f9-31a384652656"`, string(got["itemId"]))
 			require.Equal(t, tt.wantNote, note)
 			require.Equal(t, tt.wantPartial, partial)
+		})
+	}
+}
+
+func TestRequestHidesSecretsAndNothingElse(t *testing.T) {
+	secret := "ghp_1234567890abcdef1234567890abcdef1234"
+	withheld, _ := scanfile.Redact(secret)
+	tests := []struct {
+		name         string
+		question     string
+		call         string
+		wantQuestion string
+		wantCall     string
+	}{
+		{name: "a secret in a command", question: "use " + secret, call: `{"tool_input":{"command":"use ` + secret + `"}}`,
+			wantQuestion: "use " + withheld, wantCall: `{"tool_input":{"command":"use ` + withheld + `"}}`},
+		{name: "a large number stays exact", question: "Allow?", call: `{"tool_input":{"id":12345678901234567890}}`,
+			wantQuestion: "Allow?", wantCall: `{"tool_input":{"id":12345678901234567890}}`},
+		{name: "no tool call", question: "Allow?", wantQuestion: "Allow?"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := redactRequest(agentwire.Request{Question: tt.question, ToolCall: json.RawMessage(tt.call)})
+			require.Equal(t, tt.wantQuestion, got.Question)
+			require.Equal(t, tt.wantCall, string(got.ToolCall))
 		})
 	}
 }
