@@ -857,6 +857,41 @@ func TestRollbackPlanNamesTheRuntimeServerThatItLeavesOut(t *testing.T) {
 	require.Contains(t, out.String(), "dry run: nothing changed")
 }
 
+func TestRollbackPlanNamesTheJobsThatItStops(t *testing.T) {
+	const labels = `"labels":{"app.kubernetes.io/instance":"nullify","app.kubernetes.io/name":"nullify"}`
+	const note = "note: these Jobs of the release did not finish, and the rollback stops and deletes them first: "
+	tests := []struct {
+		name      string
+		jobs      string
+		wantNotes int
+		want      string
+	}{
+		{name: "a migration that runs", jobs: `{"metadata":{"name":"nullify-migrate",` + labels + `},"status":{"active":1}}`, wantNotes: 1, want: note + "nullify-migrate\n"},
+		{name: "a migration that ended", jobs: `{"metadata":{"name":"nullify-migrate",` + labels + `},"status":{"succeeded":1,"conditions":[{"type":"Complete","status":"True"}]}}`, want: "dry run: nothing changed"},
+		{name: "a Job of another release", jobs: `{"metadata":{"name":"other-migrate","labels":{"app.kubernetes.io/instance":"other","app.kubernetes.io/name":"nullify"}},"status":{"active":1}}`, want: "dry run: nothing changed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := rollbackBackup(t)
+			calls := fakeToolsWithInput(t, []response{
+				{match: "helm*list*", out: installed},
+				{match: "helm*status nullify*", out: helmDeployed},
+				{match: "helm*history*", out: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`},
+				{match: "helm*get values*", out: `{"postgresql":{"mode":"external"}}`},
+				{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"databases\":[\"nullify\"]}"}}`},
+				{match: "kubectl*get jobs*", out: `{"items":[` + tt.jobs + `]}`},
+			})
+
+			out, _, err := runSelfhosted(t, Options{}, "rollback", "--backup", dir, "--kube-context", "prod")
+
+			require.NoError(t, err)
+			require.Contains(t, out, tt.want)
+			require.Equal(t, tt.wantNotes, strings.Count(out, note))
+			require.Empty(t, callsWith(t, calls, "delete"))
+		})
+	}
+}
+
 func TestRollback(t *testing.T) {
 	holder := runHolder(t, "me@host/run-1")
 	const apiTemplate = `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`

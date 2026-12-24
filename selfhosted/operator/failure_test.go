@@ -144,6 +144,9 @@ func TestFailuresOfACommand(t *testing.T) {
 	}{
 		{name: "another run holds the lock", err: wrap(ErrMaintenanceLocked), code: "locked", exit: 6, retrySafe: true, next: "nullify selfhosted maintenance status" + target},
 		{name: "an unfinished run", err: wrap(ErrUnfinishedJournal), code: "unfinished-operation", exit: 6, next: "nullify selfhosted maintenance status" + target},
+		{name: "a helm command that was killed", err: wrap(ErrHelmPending), code: "helm-pending", exit: 6, next: "nullify selfhosted doctor --fix" + target},
+		{name: "a helm command that was killed while its hook Job works", err: fmt.Errorf("%w: %w", ErrHelmPending, errHookJobRuns), code: "helm-pending", exit: 6, retrySafe: true, next: "nullify selfhosted upgrade --apply" + target + " --to 1.2.3"},
+		{name: "a migration Job that runs", err: wrap(ErrMigrationRunning), code: "migration-running", exit: 6, retrySafe: true, next: "nullify selfhosted logs migrate" + target},
 		{name: "a rolled back upgrade that a check failed", err: errors.Join(ErrRolledBack, ErrChecksFailed), code: "rolled-back", exit: 1, next: "nullify selfhosted health" + target},
 		{name: "a backup of another install", err: fmt.Errorf("%w: the backup is of install a", ErrSecretConflict), code: "secret-conflict", exit: ExitFailed},
 		{name: "a rollback that was not made", err: errors.Join(ErrNoAutoRollback, ErrTimeout), code: "not-rolled-back", exit: 1, next: "nullify selfhosted maintenance status" + target},

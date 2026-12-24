@@ -70,8 +70,9 @@ var failureClasses = []failureClass{
 	{err: ErrMaintenanceKept, code: "maintenance-kept", exit: ExitFailed, next: "maintenance status"},
 	{err: ErrMaintenanceLocked, code: "locked", exit: ExitBusy, retrySafe: true, next: "maintenance status"},
 	{err: ErrUnfinishedJournal, code: "unfinished-operation", exit: ExitBusy, next: "maintenance status"},
+	{err: errHookJobRuns, code: "helm-pending", exit: ExitBusy, retrySafe: true},
 	{err: ErrHelmPending, code: "helm-pending", exit: ExitBusy, next: "doctor --fix"},
-	{err: ErrMigrationRunning, code: "migration-running", exit: ExitBusy, retrySafe: true, next: "migrate status"},
+	{err: ErrMigrationRunning, code: "migration-running", exit: ExitBusy, retrySafe: true, next: "logs migrate"},
 	{err: ErrFirstImportRuns, code: "first-import-running", exit: ExitBusy, retrySafe: true, next: "vulndata status"},
 	{err: ErrNotConfirmable, code: "confirmation-needed", exit: ExitNeedsPerson},
 	{err: ErrNotConfirmed, code: "confirmation-needed", exit: ExitNeedsPerson},
@@ -165,7 +166,7 @@ func (s *settings) failed(cmd *cobra.Command, args []string, err error) error {
 	switch class.err {
 	case ErrNotConfirmable, ErrNotConfirmed:
 		f.next = s.sameCommand(cmd, args, "apply", "yes")
-	case ErrSetupIncomplete:
+	case ErrSetupIncomplete, errHookJobRuns:
 		f.next = s.sameCommand(cmd, args)
 	case ErrInterrupted:
 		if s.changesCluster(cmd) && s.commandName(cmd) != "selfhosted doctor" {
