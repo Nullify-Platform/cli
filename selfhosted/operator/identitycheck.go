@@ -353,16 +353,12 @@ func cloudAccounts(manifest, namespace string) ([]cloudAccount, error) {
 	objects, configs := map[string]map[string]any{}, map[string]map[string]any{}
 	var accounts []cloudAccount
 	var templates []cloudAccount
-	decoder := yaml.NewDecoder(strings.NewReader(manifest))
-	for {
-		var document yaml.Node
-		err := decoder.Decode(&document)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("decode the manifest of the chart: %w", err)
-		}
+	documents, err := decodeManifest[yaml.Node](manifest)
+	if err != nil {
+		return nil, err
+	}
+	for i := range documents {
+		document := &documents[i]
 		var object map[string]any
 		var parsed struct {
 			Kind     string `yaml:"kind"`

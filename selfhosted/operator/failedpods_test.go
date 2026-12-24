@@ -9,7 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/nullify-platform/cli/selfhosted/internal/redact"
+	"github.com/nullify-platform/cli/selfhosted/redact"
 )
 
 const crashingGatewayPod = `{"metadata":{"name":"nullify-ai-gateway-6c9f-x2x4z","namespace":"nullify","labels":{"app.kubernetes.io/component":"ai-gateway"}},"status":{"phase":"Running","containerStatuses":[{"name":"gateway","state":{"waiting":{"reason":"CrashLoopBackOff"}},"lastState":{"terminated":{"exitCode":1,"reason":"Error"}}}]}}`

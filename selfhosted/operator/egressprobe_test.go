@@ -192,7 +192,7 @@ func TestEgressProbeReportsAPullThatKeepsFailing(t *testing.T) {
 func TestClusterEgressTargetsHoldTheDatabase(t *testing.T) {
 	values := &chartValues{}
 	values.PostgreSQL.Mode, values.PostgreSQL.External.Host = "external", "db.corp.example"
-	c := &setupCheck{s: &settings{}, values: values, lic: &installLicenseFile{claims: LicenseClaims{Connectivity: "airgapped"}}}
+	c := &setupCheck{s: &settings{}, values: values, lic: &installLicenseFile{parsedLicense: parsedLicense{claims: LicenseClaims{Connectivity: "airgapped"}}}}
 
 	targets := c.clusterEgressTargets()
 

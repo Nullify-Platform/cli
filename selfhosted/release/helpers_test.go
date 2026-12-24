@@ -10,15 +10,18 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 type signer struct {
 	private *ecdsa.PrivateKey
-	key     Key
+	key     trust.Key
 	pem     string
 }
 
@@ -29,8 +32,7 @@ func newSigner(t *testing.T) signer {
 	der, err := x509.MarshalPKIXPublicKey(&private.PublicKey)
 	require.NoError(t, err)
 	text := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
-	key, err := ParseKey([]byte(text), time.Time{}, time.Time{})
-	require.NoError(t, err)
+	key := trust.Key{PublicKey: &private.PublicKey, Fingerprint: fmt.Sprintf("%x", sha256.Sum256(der))}
 	return signer{private: private, key: key, pem: text}
 }
 
@@ -48,7 +50,7 @@ func testManifest(s signer, version string, archive []byte) *Manifest {
 	return &Manifest{
 		SchemaVersion: SchemaV2,
 		Version:       version,
-		Source:        Source{Commit: "abc", Tag: "k8s-v" + version},
+		Source:        Source{Tag: "k8s-v" + version},
 		Registries:    Registries{Distribution: "registry.example.com"},
 		Chart: Chart{
 			Reference: "oci://registry.example.com/nullify/charts/nullify", Version: version,

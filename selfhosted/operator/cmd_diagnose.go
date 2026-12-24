@@ -14,7 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/nullify-platform/cli/selfhosted/internal/redact"
+	"github.com/nullify-platform/cli/selfhosted/redact"
 )
 
 // Event is one Kubernetes event of the release namespaces.
@@ -117,11 +117,11 @@ func diagnose(ctx context.Context, k *kube, since time.Time, logLines int) Diagn
 	} else {
 		diagnosis.Pods = podProblems(ctx, k, pods, logLines)
 	}
-	if events, err := releaseEvents(ctx, k, since, true); err != nil {
+	events, err := releaseEvents(ctx, k, since, true)
+	if err != nil {
 		diagnosis.Errors = append(diagnosis.Errors, "read the events: "+err.Error())
-	} else {
-		diagnosis.Events = events
 	}
+	diagnosis.Events = events
 	return diagnosis
 }
 
@@ -251,11 +251,11 @@ func eventsCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			events, err := releaseEvents(cmd.Context(), k, s.now().Add(-since), warnings)
-			if err != nil {
-				return err
+			events, readErr := releaseEvents(cmd.Context(), k, s.now().Add(-since), warnings)
+			if readErr != nil && len(events) == 0 {
+				return readErr
 			}
-			return emit(cmd, events, func(w io.Writer) error { return printEvents(w, events) })
+			return errors.Join(readErr, emit(cmd, events, func(w io.Writer) error { return printEvents(w, events) }))
 		},
 	}
 	cmd.Flags().DurationVar(&since, "since", since, "only events seen in this window")
@@ -264,24 +264,24 @@ func eventsCommand(s *settings) *cobra.Command {
 }
 
 // releaseEvents reads the events of the release namespace and of its Job
-// namespace that were seen after since, newest last.
+// namespace that were seen after since, newest last. With an error it returns
+// the events of the namespaces that it could read.
 func releaseEvents(ctx context.Context, k *kube, since time.Time, warningsOnly bool) ([]Event, error) {
 	namespaces := []string{k.namespace}
 	if jobs := jobsNamespaceOf(ctx, k); jobs != k.namespace {
 		namespaces = append(namespaces, jobs)
 	}
 	events := []Event{}
-	for i, namespace := range namespaces {
+	var failed []error
+	for _, namespace := range namespaces {
 		args := []string{"events"}
 		if warningsOnly {
 			args = append(args, "--field-selector", "type=Warning")
 		}
 		var list eventList
 		if err := k.in(namespace).getJSON(ctx, &list, args...); err != nil {
-			if i > 0 {
-				continue
-			}
-			return nil, err
+			failed = append(failed, fmt.Errorf("namespace %s: %w", namespace, err))
+			continue
 		}
 		for _, item := range list.Items {
 			seen, _ := time.Parse(time.RFC3339, firstNonEmpty(item.LastTimestamp, item.EventTime))
@@ -300,7 +300,7 @@ func releaseEvents(ctx context.Context, k *kube, since time.Time, warningsOnly b
 		}
 	}
 	sort.SliceStable(events, func(i, j int) bool { return events[i].LastSeen.Before(events[j].LastSeen) })
-	return events, nil
+	return events, errors.Join(failed...)
 }
 
 func printEvents(w io.Writer, events []Event) error {

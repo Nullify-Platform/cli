@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -59,6 +60,8 @@ type secretPlan struct {
 	groups     []keyGroup
 	// equal lists pairs of keys that must hold the same value.
 	equal [][2]string
+	// annotations are added to those of every Secret of the release.
+	annotations map[string]string
 }
 
 // keys lists every key of the plan.
@@ -464,72 +467,49 @@ func rsaKey(key string) keyGroup {
 		if err != nil {
 			return nil, fmt.Errorf("generate %s: %w", key, err)
 		}
-		encoded := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(private)})
-		return map[string][]byte{key: encoded}, nil
+		encoded, err := encodeRSAPrivateKeyPEM(private)
+		return map[string][]byte{key: encoded}, err
 	}}
 }
 
 // rsaPair is an RSA 4096 key in PKCS #1 PEM and its public key (PKIX PEM),
 // for a signer that holds the private key and a verifier that holds only
-// the public key. An existing private key gets its public half back.
+// the public key.
 func rsaPair(privateKey, publicKey string) keyGroup {
-	return keyGroup{keys: []string{privateKey, publicKey}, make: func(existing map[string][]byte) (map[string][]byte, error) {
-		var private *rsa.PrivateKey
-		switch {
-		case len(existing[privateKey]) > 0:
-			block, _ := pem.Decode(existing[privateKey])
-			if block == nil || block.Type != "RSA PRIVATE KEY" {
-				return nil, fmt.Errorf("read %s: no RSA PRIVATE KEY block", privateKey)
-			}
-			parsed, err := x509.ParsePKCS1PrivateKey(block.Bytes)
-			if err != nil {
-				return nil, fmt.Errorf("read %s: %w", privateKey, err)
-			}
-			private = parsed
-		case len(existing[publicKey]) > 0:
-			return nil, fmt.Errorf("%w: %s exists without %s; delete %s to make a new pair", ErrSecretIncomplete, publicKey, privateKey, publicKey)
-		default:
-			generated, err := rsa.GenerateKey(rand.Reader, 4096)
-			if err != nil {
-				return nil, fmt.Errorf("generate %s: %w", privateKey, err)
-			}
-			private = generated
-		}
-
-		der, err := x509.MarshalPKIXPublicKey(&private.PublicKey)
-		if err != nil {
-			return nil, fmt.Errorf("encode %s: %w", publicKey, err)
-		}
-		return map[string][]byte{
-			privateKey: pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(private)}),
-			publicKey:  pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}),
-		}, nil
-	}}
+	generate := func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 4096) }
+	return keyPair(privateKey, publicKey, generate, parseRSAKeyPEM, encodeRSAPrivateKeyPEM)
 }
 
 // ed25519Pair is an Ed25519 private key (PKCS #8 PEM) and its public key
-// (PKIX PEM). An existing private key gets its public half back.
+// (PKIX PEM).
 func ed25519Pair(privateKey, publicKey string) keyGroup {
+	generate := func() (ed25519.PrivateKey, error) {
+		_, private, err := ed25519.GenerateKey(rand.Reader)
+		return private, err
+	}
+	return keyPair(privateKey, publicKey, generate, parsePrivateKeyPEM, encodePrivateKeyPEM)
+}
+
+// keyPair is a private key and its public key. An existing private key gets
+// its public half back.
+func keyPair[K crypto.Signer](privateKey, publicKey string, generate func() (K, error), parse func([]byte) (K, error), encode func(K) ([]byte, error)) keyGroup {
 	return keyGroup{keys: []string{privateKey, publicKey}, make: func(existing map[string][]byte) (map[string][]byte, error) {
-		var private ed25519.PrivateKey
+		var private K
+		var err error
 		switch {
 		case len(existing[privateKey]) > 0:
-			parsed, err := parsePrivateKeyPEM(existing[privateKey])
-			if err != nil {
+			if private, err = parse(existing[privateKey]); err != nil {
 				return nil, fmt.Errorf("read %s: %w", privateKey, err)
 			}
-			private = parsed
 		case len(existing[publicKey]) > 0:
 			return nil, fmt.Errorf("%w: %s exists without %s; delete %s to make a new pair", ErrSecretIncomplete, publicKey, privateKey, publicKey)
 		default:
-			_, generated, err := ed25519.GenerateKey(rand.Reader)
-			if err != nil {
+			if private, err = generate(); err != nil {
 				return nil, fmt.Errorf("generate %s: %w", privateKey, err)
 			}
-			private = generated
 		}
 
-		encodedPrivate, err := encodePrivateKeyPEM(private)
+		encoded, err := encode(private)
 		if err != nil {
 			return nil, err
 		}
@@ -537,83 +517,41 @@ func ed25519Pair(privateKey, publicKey string) keyGroup {
 		if err != nil {
 			return nil, fmt.Errorf("encode %s: %w", publicKey, err)
 		}
-		return map[string][]byte{
-			privateKey: encodedPrivate,
-			publicKey:  pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}),
-		}, nil
+		return map[string][]byte{privateKey: encoded, publicKey: pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})}, nil
 	}}
 }
 
-// serverCertificate is a self-signed CA and a certificate of server for names,
-// both ECDSA P-256. A partial set cannot be completed without a rotation.
+// serverCertificate is a self-signed CA (ca.crt) and a certificate of server
+// for names (tls.crt, tls.key).
 func serverCertificate(server string, names []string) keyGroup {
-	keys := []string{"tls.crt", "tls.key", "ca.crt"}
-	return keyGroup{keys: keys, make: func(existing map[string][]byte) (map[string][]byte, error) {
-		for _, key := range keys {
-			if len(existing[key]) > 0 {
-				return nil, fmt.Errorf("%w: it has %s but not every one of %s; delete the Secret to make a new certificate", ErrSecretIncomplete, key, strings.Join(keys, ", "))
-			}
-		}
-
-		now := time.Now()
-		caSerial, leafSerial, err := serialNumbers()
-		if err != nil {
-			return nil, err
-		}
-		caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			return nil, fmt.Errorf("generate the %s CA key: %w", server, err)
-		}
-		ca := &x509.Certificate{
-			SerialNumber:          caSerial,
-			Subject:               pkix.Name{CommonName: "nullify-" + server + "-ca"},
-			NotBefore:             now.Add(-time.Hour),
-			NotAfter:              now.Add(certificateLife),
-			KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-			BasicConstraintsValid: true,
-			IsCA:                  true,
-		}
-		caDER, err := x509.CreateCertificate(rand.Reader, ca, ca, caKey.Public(), caKey)
-		if err != nil {
-			return nil, fmt.Errorf("sign the %s CA: %w", server, err)
-		}
-
-		leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			return nil, fmt.Errorf("generate the %s key: %w", server, err)
-		}
-		leaf := &x509.Certificate{
-			SerialNumber: leafSerial,
-			Subject:      pkix.Name{CommonName: names[0]},
-			DNSNames:     names,
-			NotBefore:    now.Add(-time.Hour),
-			NotAfter:     now.Add(certificateLife),
-			KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		}
-		leafDER, err := x509.CreateCertificate(rand.Reader, leaf, ca, leafKey.Public(), caKey)
-		if err != nil {
-			return nil, fmt.Errorf("sign the %s certificate: %w", server, err)
-		}
-		keyDER, err := x509.MarshalPKCS8PrivateKey(leafKey)
-		if err != nil {
-			return nil, fmt.Errorf("encode the %s key: %w", server, err)
-		}
-		return map[string][]byte{
-			"tls.crt": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER}),
-			"tls.key": pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}),
-			"ca.crt":  pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}),
-		}, nil
-	}}
+	return certificateSet("nullify-"+server+"-ca", []string{"tls.crt", "tls.key", "ca.crt"},
+		certificateLeaf{file: "tls", commonName: names[0], dnsNames: names, usage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})
 }
 
 // temporalCertificates is the mTLS of the bundled Temporal: a CA (ca.crt,
 // ca.key), the certificate of the services for names (tls.crt, tls.key; server
 // and client use, as the services call each other) and the certificate of
-// every client (client.crt, client.key), all ECDSA P-256. A partial set
-// cannot be completed without a rotation.
+// every client (client.crt, client.key).
 func temporalCertificates(names []string, client string) keyGroup {
-	keys := []string{"tls.crt", "tls.key", "ca.crt", "ca.key", "client.crt", "client.key"}
+	return certificateSet("nullify-temporal-ca", []string{"tls.crt", "tls.key", "ca.crt", "ca.key", "client.crt", "client.key"},
+		certificateLeaf{file: "tls", commonName: names[0], dnsNames: names, usage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}},
+		certificateLeaf{file: "client", commonName: client, usage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
+}
+
+// certificateLeaf is one certificate of a certificateSet, which holds it as
+// <file>.crt and <file>.key.
+type certificateLeaf struct {
+	file       string
+	commonName string
+	dnsNames   []string
+	usage      []x509.ExtKeyUsage
+}
+
+// certificateSet is a self-signed CA and the certificates that it signs, all
+// ECDSA P-256. keys are the keys of the Secret in the order that messages name
+// them. The set holds the key of the CA only when keys has ca.key. A partial set
+// cannot be completed without a rotation.
+func certificateSet(caName string, keys []string, leaves ...certificateLeaf) keyGroup {
 	return keyGroup{keys: keys, make: func(existing map[string][]byte) (map[string][]byte, error) {
 		for _, key := range keys {
 			if len(existing[key]) > 0 {
@@ -621,95 +559,59 @@ func temporalCertificates(names []string, client string) keyGroup {
 			}
 		}
 
-		now := time.Now()
-		caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			return nil, fmt.Errorf("generate the Temporal CA key: %w", err)
-		}
+		start := time.Now().Add(-time.Hour)
+		end := start.Add(time.Hour + certificateLife)
 		ca := &x509.Certificate{
-			Subject:               pkix.Name{CommonName: "nullify-temporal-ca"},
-			NotBefore:             now.Add(-time.Hour),
-			NotAfter:              now.Add(certificateLife),
+			Subject:   pkix.Name{CommonName: caName},
+			NotBefore: start, NotAfter: end,
 			KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 			BasicConstraintsValid: true,
 			IsCA:                  true,
 		}
-		caCert, caKeyPEM, err := issueCertificate(ca, nil, caKey, caKey)
+		caKey, caCert, caKeyPEM, err := issueCertificate(ca, ca, nil)
 		if err != nil {
-			return nil, fmt.Errorf("sign the Temporal CA: %w", err)
+			return nil, fmt.Errorf("make %s: %w", caName, err)
 		}
-		block, _ := pem.Decode(caCert)
-		parent, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			return nil, fmt.Errorf("read the Temporal CA: %w", err)
+		made := map[string][]byte{"ca.crt": caCert}
+		if slices.Contains(keys, "ca.key") {
+			made["ca.key"] = caKeyPEM
 		}
-
-		usage := x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment
-		server := &x509.Certificate{
-			Subject: pkix.Name{CommonName: names[0]}, DNSNames: names,
-			NotBefore: now.Add(-time.Hour), NotAfter: now.Add(certificateLife), KeyUsage: usage,
-			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		for _, leaf := range leaves {
+			template := &x509.Certificate{
+				Subject: pkix.Name{CommonName: leaf.commonName}, DNSNames: leaf.dnsNames,
+				NotBefore: start, NotAfter: end,
+				KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment, ExtKeyUsage: leaf.usage,
+			}
+			if _, made[leaf.file+".crt"], made[leaf.file+".key"], err = issueCertificate(template, ca, caKey); err != nil {
+				return nil, fmt.Errorf("make the certificate %s: %w", leaf.commonName, err)
+			}
 		}
-		serverCert, serverKey, err := issueCertificate(server, parent, nil, caKey)
-		if err != nil {
-			return nil, fmt.Errorf("sign the Temporal service certificate: %w", err)
-		}
-		clientTemplate := &x509.Certificate{
-			Subject:   pkix.Name{CommonName: client},
-			NotBefore: now.Add(-time.Hour), NotAfter: now.Add(certificateLife), KeyUsage: usage,
-			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-		}
-		clientCert, clientKey, err := issueCertificate(clientTemplate, parent, nil, caKey)
-		if err != nil {
-			return nil, fmt.Errorf("sign the Temporal client certificate: %w", err)
-		}
-		return map[string][]byte{
-			"tls.crt": serverCert, "tls.key": serverKey,
-			"ca.crt": caCert, "ca.key": caKeyPEM,
-			"client.crt": clientCert, "client.key": clientKey,
-		}, nil
+		return made, nil
 	}}
 }
 
-// issueCertificate signs template with signerKey and returns the certificate
-// and the private key of the certificate as PEM. A nil parent self-signs, and
-// a nil key makes a new ECDSA P-256 key.
-func issueCertificate(template, parent *x509.Certificate, key *ecdsa.PrivateKey, signerKey *ecdsa.PrivateKey) ([]byte, []byte, error) {
-	serial, _, err := serialNumbers()
+// issueCertificate makes an ECDSA P-256 key and signs template for it with
+// signer, the key of parent. A nil signer signs template with the new key. It
+// returns the key, and the certificate and the key as PEM.
+func issueCertificate(template, parent *x509.Certificate, signer *ecdsa.PrivateKey) (key *ecdsa.PrivateKey, certPEM, keyPEM []byte, err error) {
+	if template.SerialNumber, err = rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127)); err != nil {
+		return nil, nil, nil, fmt.Errorf("generate a certificate serial number: %w", err)
+	}
+	if key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
+		return nil, nil, nil, fmt.Errorf("generate a key: %w", err)
+	}
+	if signer == nil {
+		signer = key
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, parent, key.Public(), signer)
 	if err != nil {
-		return nil, nil, err
-	}
-	template.SerialNumber = serial
-	if key == nil {
-		if key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
-			return nil, nil, fmt.Errorf("generate a key: %w", err)
-		}
-	}
-	if parent == nil {
-		parent = template
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, parent, key.Public(), signerKey)
-	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, fmt.Errorf("sign a certificate: %w", err)
 	}
 	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
-		return nil, nil, fmt.Errorf("encode a key: %w", err)
+		return nil, nil, nil, fmt.Errorf("encode a key: %w", err)
 	}
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), nil
-}
-
-func serialNumbers() (*big.Int, *big.Int, error) {
-	limit := new(big.Int).Lsh(big.NewInt(1), 127)
-	first, err := rand.Int(rand.Reader, limit)
-	if err != nil {
-		return nil, nil, fmt.Errorf("generate a certificate serial number: %w", err)
-	}
-	second, err := rand.Int(rand.Reader, limit)
-	if err != nil {
-		return nil, nil, fmt.Errorf("generate a certificate serial number: %w", err)
-	}
-	return first, second, nil
+	return key, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), nil
 }
 
 // installID is a random RFC 4122 version 4 UUID.
@@ -989,7 +891,7 @@ const secretsInitFix = "nullify selfhosted secrets init --apply"
 // madeBySecretsInit turns a failed Secret check into a warning when secrets
 // init, a later step of the same upgrade, resolves it.
 func madeBySecretsInit(result checkResult) checkResult {
-	if result.status == statusFail && result.fix == secretsInitFix {
+	if result.status == statusFail && result.remedy == remedySecretsInit {
 		result.status = statusWarn
 		result.detail += " (secrets init adds it after the backup)"
 	}
@@ -1022,10 +924,10 @@ func encodeData(data map[string][]byte) map[string]string {
 	return encoded
 }
 
-// createSecret creates the Secret from standard input, so no key reaches a
-// command line or a last-applied annotation.
-func createSecret(ctx context.Context, k *kube, plan secretPlan, data map[string][]byte) error {
+// secretDataManifest is the JSON manifest of a Secret of plan with data.
+func secretDataManifest(k *kube, plan secretPlan, data map[string][]byte) ([]byte, error) {
 	labels, annotations := secretMetadata(k.release)
+	maps.Copy(annotations, plan.annotations)
 	manifest, err := json.Marshal(map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Secret",
@@ -1034,9 +936,20 @@ func createSecret(ctx context.Context, k *kube, plan secretPlan, data map[string
 		"data":       encodeData(data),
 	})
 	if err != nil {
-		return fmt.Errorf("encode Secret %s: %w", plan.name, err)
+		return nil, fmt.Errorf("encode Secret %s: %w", plan.name, err)
 	}
-	if err := k.create(ctx, manifest); err != nil {
+	return manifest, nil
+}
+
+// createSecret creates the Secret from standard input, so no key reaches a
+// command line or a last-applied annotation. flags are more flags of kubectl
+// create.
+func createSecret(ctx context.Context, k *kube, plan secretPlan, data map[string][]byte, flags ...string) error {
+	manifest, err := secretDataManifest(k, plan, data)
+	if err != nil {
+		return err
+	}
+	if err := k.create(ctx, manifest, flags...); err != nil {
 		return fmt.Errorf("create Secret %s: %w", plan.name, err)
 	}
 	return nil
@@ -1056,8 +969,8 @@ func patchSecret(ctx context.Context, k *kube, secretName string, added map[stri
 
 // mergePatchSecret applies a JSON merge patch to the Secret from a private
 // file, so no key reaches a command line. A key with a null value is
-// removed.
-func mergePatchSecret(ctx context.Context, k *kube, secretName string, patch map[string]any) error {
+// removed. flags are more flags of kubectl patch.
+func mergePatchSecret(ctx context.Context, k *kube, secretName string, patch map[string]any, flags ...string) error {
 	encoded, err := json.Marshal(patch)
 	if err != nil {
 		return fmt.Errorf("encode the patch of Secret %s: %w", secretName, err)
@@ -1076,7 +989,8 @@ func mergePatchSecret(ctx context.Context, k *kube, secretName string, patch map
 		return fmt.Errorf("write the patch of Secret %s: %w", secretName, err)
 	}
 
-	if _, err := k.kubectlIn(ctx, "patch", "secret", secretName, "--type", "merge", "--patch-file", file.Name()); err != nil {
+	args := append([]string{"patch", "secret", secretName, "--type", "merge", "--patch-file", file.Name()}, flags...)
+	if _, err := k.kubectlIn(ctx, args...); err != nil {
 		return fmt.Errorf("patch Secret %s: %w", secretName, err)
 	}
 	return nil
@@ -1093,14 +1007,15 @@ func checkSecretPlans(ctx context.Context, k *kube, values *chartValues, r *repo
 		case err != nil:
 			r.fail(check, err.Error())
 		case !found && plan.owned:
-			r.add(checkResult{check: check, status: statusFail, detail: "Secret " + plan.name + " does not exist", fix: secretsFix(ctx, k, plan, nil)})
+			fix, remedy := secretsFix(ctx, k, plan, nil)
+			r.add(checkResult{check: check, status: statusFail, detail: "Secret " + plan.name + " does not exist", fix: fix, remedy: remedy})
 		case !found:
 		case len(plan.problems(data)) > 0:
-			fix := addKeysFix(k, plan.name)
+			fix, remedy := addKeysFix(k, plan.name), remedyNone
 			if plan.owned {
-				fix = secretsFix(ctx, k, plan, data)
+				fix, remedy = secretsFix(ctx, k, plan, data)
 			}
-			r.add(checkResult{check: check, status: statusFail, detail: "Secret " + plan.name + ": " + strings.Join(plan.problems(data), "; "), fix: fix})
+			r.add(checkResult{check: check, status: statusFail, detail: "Secret " + plan.name + ": " + strings.Join(plan.problems(data), "; "), fix: fix, remedy: remedy})
 		case len(plan.warnings(data)) > 0:
 			r.add(checkResult{check: check, status: statusWarn, detail: "Secret " + plan.name + ": " + strings.Join(plan.warnings(data), "; "), fix: dexPasswordFix(k, values, plan.name)})
 		default:
@@ -1132,24 +1047,24 @@ func dexPasswordFix(k *kube, values *chartValues, secret string) string {
 // secretsFix returns the fix of an owned Secret that has only data: secrets
 // init, or a restore when the installed release already uses an encryption
 // key that the Secret lacks.
-func secretsFix(ctx context.Context, k *kube, plan secretPlan, data map[string][]byte) string {
+func secretsFix(ctx context.Context, k *kube, plan secretPlan, data map[string][]byte) (string, remedy) {
 	missing := plan.encryptionKeysMissing(data)
 	if len(missing) == 0 {
-		return secretsInitFix
+		return secretsInitFix, remedySecretsInit
 	}
 	_, lost, err := lostKeys(ctx, k, missing)
 	switch {
 	case err != nil:
-		return fmt.Sprintf("make no new keys yet: %v. Run the check again when the cluster answers", err)
+		return fmt.Sprintf("make no new keys yet: %v. Run the check again when the cluster answers", err), remedyNone
 	case len(lost) > 0:
-		return lostKeysFix
+		return lostKeysFix, remedyRestoreKeys
 	}
-	return secretsInitFix
+	return secretsInitFix, remedySecretsInit
 }
 
 // releaseValues reads the values of the installed release, or of the install
 // or upgrade that the -f files describe.
-func releaseValues(ctx context.Context, k *kube, s *settings, cmd *cobra.Command) (*chartValues, error) {
+func releaseValues(ctx context.Context, k *kube, s *settings) (*chartValues, error) {
 	installed, err := k.releaseInstalled(ctx)
 	if err != nil {
 		return nil, err
@@ -1158,11 +1073,11 @@ func releaseValues(ctx context.Context, k *kube, s *settings, cmd *cobra.Command
 		values, _, err := installedValues(ctx, k)
 		return values, err
 	}
-	options, err := s.releaseOptions(cmd, releaseOptions{}, nil)
+	chart, err := resolveChart(s.chart, s.version)
 	if err != nil {
 		return nil, err
 	}
-	return plannedRelease(ctx, k, options, installed)
+	return plannedRelease(ctx, k, s.releaseOptions(releaseOptions{}, chart), installed)
 }
 
 func secretsCommand(s *settings) *cobra.Command {
@@ -1202,7 +1117,7 @@ func secretsCommand(s *settings) *cobra.Command {
 				return err
 			}
 			defer cleanup()
-			values, err := releaseValues(ctx, k, s, cmd)
+			values, err := releaseValues(ctx, k, s)
 			if err != nil {
 				return err
 			}
@@ -1212,10 +1127,11 @@ func secretsCommand(s *settings) *cobra.Command {
 			var identity installIdentity
 			generated := firstNonEmpty(values.Advanced.Secrets.GeneratedSecret, name(k.release, "generated"))
 			if installKeyFile != "" {
-				_, claims, err := s.licenseClaims()
+				lic, err := s.localLicense()
 				if err != nil {
 					return err
 				}
+				claims := lic.claims
 				if identity, err = readInstallKeyFile(installKeyFile, claims); err != nil {
 					return err
 				}
@@ -1254,11 +1170,11 @@ func (s *settings) checkNewKeys(ctx context.Context, k *kube, values *chartValue
 	if !values.UsesExternalPostgres() {
 		return nil
 	}
-	options, err := s.releaseOptions(nil, releaseOptions{}, nil)
+	chart, err := resolveChart(s.chart, s.version)
 	if err != nil {
 		return err
 	}
-	return checkInstallDatabases(ctx, k, values, options.installArgs(k.release), nil, replaceInstallation)
+	return checkInstallDatabases(ctx, k, values, s.releaseOptions(releaseOptions{}, chart).installArgs(k.release), nil, replaceInstallation)
 }
 
 // addSecretsInitLicenseValues adds the values that the licence decides to the
@@ -1305,8 +1221,8 @@ func addSecretsInitLicenseValues(ctx context.Context, k *kube, s *settings) (fun
 // Secret of the release when it exists.
 func secretsInitLicense(ctx context.Context, k *kube, s *settings) (LicenseClaims, bool, error) {
 	if s.g.license != "" {
-		_, claims, err := s.licenseClaims()
-		return claims, err == nil, err
+		lic, err := s.localLicense()
+		return lic.claims, err == nil, err
 	}
 	secret := firstNonEmpty(valuesSettingOrEmpty(s.values, []string{"license", "existingSecret"}), name(k.release, "license"))
 	_, data, found, err := readSecret(ctx, k, secret)

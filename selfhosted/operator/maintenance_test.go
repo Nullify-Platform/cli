@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/selfhosted/release"
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 // fakeToolWithInput is fakeTool that keeps the stdin of each call in
@@ -432,7 +433,7 @@ func TestRetryOnceRetriesOnlyASignatureOrPinMismatch(t *testing.T) {
 		wantCalls int
 		wantErr   error
 	}{
-		{name: "an index read with the old signature", first: release.ErrBadSignature, wantCalls: 2},
+		{name: "an index read with the old signature", first: trust.ErrBadSignature, wantCalls: 2},
 		{name: "a release.json that differs from its index pin", first: release.ErrDigestMismatch, wantCalls: 2},
 		{name: "a refusal of the distribution service", first: release.ErrUnauthorized, wantCalls: 1, wantErr: release.ErrUnauthorized},
 	}

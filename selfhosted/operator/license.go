@@ -765,7 +765,7 @@ func usageExport(ctx context.Context, k *kube, o usageExportOptions, now time.Ti
 		}
 	}
 
-	report, summary, err := k.usageExporter().Export(ctx, UsageRequest{
+	report, summary, err := clusterUsageExporter{k: k}.Export(ctx, UsageRequest{
 		From:           from,
 		To:             to,
 		LicenseSecret:  licenseSecret,

@@ -208,7 +208,11 @@ func checkGitHubAppWithOptions(ctx context.Context, k *kube, values *chartValues
 	webhooksMode := firstNonEmpty(values.Webhooks, "direct")
 	checkGitHubWebhookConfig(ctx, client, api, token, values, secretName, webhooksMode, r)
 	appHasInstPerms := len(missingPermissionsFor(app.Permissions, githubAppPermissions)) == 0
-	checkGitHubInstallations(ctx, client, api, baseURL, token, appID, app.Slug, ownerID, string(values.GitHub.InstallationID), githubAppPermissions, appHasInstPerms, opts.skipInstallRequired, r)
+	installURL := baseURL + "/settings/apps"
+	if app.Slug != "" {
+		installURL = githubAppInstallURL(baseURL, app.Slug, app.HTMLURL)
+	}
+	checkGitHubInstallations(ctx, client, api, token, appID, installURL, ownerID, string(values.GitHub.InstallationID), githubAppPermissions, appHasInstPerms, opts.skipInstallRequired, r)
 	checkGitHubWebhookDeliveries(ctx, client, api, token, secretName, webhooksMode, r)
 }
 
@@ -355,12 +359,7 @@ func checkGitHubWebhookConfig(ctx context.Context, client *http.Client, api, tok
 	r.pass(githubWebhookCheck, detail)
 }
 
-func checkGitHubInstallations(ctx context.Context, client *http.Client, api, baseURL, token, appID, appSlug, ownerID, installationID string, reqPerms map[string]string, appHasPerms, skipInstallRequired bool, r *report) {
-	installURL := baseURL + "/apps/" + appSlug + "/installations/new"
-	if appSlug == "" {
-		installURL = baseURL + "/settings/apps"
-	}
-
+func checkGitHubInstallations(ctx context.Context, client *http.Client, api, token, appID, installURL, ownerID, installationID string, reqPerms map[string]string, appHasPerms, skipInstallRequired bool, r *report) {
 	if installationID != "" {
 		var inst githubInstallation
 		status, err := githubGet(ctx, client, api+"/app/installations/"+installationID, token, &inst)

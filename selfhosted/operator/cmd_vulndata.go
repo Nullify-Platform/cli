@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nullify-platform/cli/selfhosted/release"
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 // VulnDataFormat is the format of a vulnerability data descriptor.
@@ -296,11 +297,11 @@ func (s *settings) verifyVulnData(src vulnDataSources) (VulnDataImport, error) {
 	if err != nil {
 		return VulnDataImport{}, fmt.Errorf("read the bundle signature: %w", err)
 	}
-	key, err := release.VerifyDigestUntimed(keys, sum, sig)
+	key, err := keys.Verify(sum, sig)
 	if err != nil {
 		return VulnDataImport{}, fmt.Errorf("verify %s: %w", src.bundle, err)
 	}
-	if err := release.CheckKeyTime(key, signedAt); err != nil {
+	if err := key.CheckTime(signedAt); err != nil {
 		return VulnDataImport{}, fmt.Errorf("verify %s: %w", src.bundle, err)
 	}
 	result.Key, result.ContentSHA256 = key.Fingerprint, contentDigest
@@ -309,7 +310,7 @@ func (s *settings) verifyVulnData(src vulnDataSources) (VulnDataImport, error) {
 
 // vulnDataOfRelease returns the vulnerability data of the cached and verified
 // release.json of version, and the signed publication time of the release.
-func (s *settings) vulnDataOfRelease(keys release.KeySet, version string) (VulnDataImport, time.Time, error) {
+func (s *settings) vulnDataOfRelease(keys trust.KeySet, version string) (VulnDataImport, time.Time, error) {
 	m, cache, err := s.cachedRelease(version)
 	if err != nil {
 		return VulnDataImport{}, time.Time{}, fmt.Errorf("read release.json of %s (nullify selfhosted release download or bundle import): %w", version, err)
@@ -317,13 +318,10 @@ func (s *settings) vulnDataOfRelease(keys release.KeySet, version string) (VulnD
 	if m.VulnData.ID == "" || m.VulnData.SHA256 == "" {
 		return VulnDataImport{}, time.Time{}, fmt.Errorf("%w: release.json of %s has no vulnerability data", ErrInvalidOption, version)
 	}
-	signedAt := m.PublishedAt
-	if signedAt.IsZero() {
-		signedAt = s.now()
-		if index, err := cache.Index(keys, s.now()); err == nil {
-			if entry, ok := index.Entry(version); ok && !entry.PublishedAt.IsZero() {
-				signedAt = entry.PublishedAt
-			}
+	signedAt := s.now()
+	if index, err := cache.Index(keys, s.now()); err == nil {
+		if entry, ok := index.Entry(version); ok && !entry.PublishedAt.IsZero() {
+			signedAt = entry.PublishedAt
 		}
 	}
 	return VulnDataImport{ID: m.VulnData.ID, BuiltAt: m.VulnData.BuiltAt, SHA256: m.VulnData.SHA256, Source: "release.json of " + version}, signedAt, nil
@@ -332,7 +330,7 @@ func (s *settings) vulnDataOfRelease(keys release.KeySet, version string) (VulnD
 // vulnDataOfDescriptor returns the vulnerability data of a descriptor after
 // it checks the release key signature of the descriptor at its signed
 // builtAt, or at now when builtAt is not an RFC 3339 time.
-func vulnDataOfDescriptor(keys release.KeySet, now time.Time, path, signaturePath string) (VulnDataImport, time.Time, error) {
+func vulnDataOfDescriptor(keys trust.KeySet, now time.Time, path, signaturePath string) (VulnDataImport, time.Time, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return VulnDataImport{}, time.Time{}, err
@@ -353,7 +351,7 @@ func vulnDataOfDescriptor(keys release.KeySet, now time.Time, path, signaturePat
 	if err != nil {
 		return VulnDataImport{}, time.Time{}, fmt.Errorf("read the descriptor signature: %w", err)
 	}
-	if _, err := release.VerifyBlob(keys, signedAt, raw, sig); err != nil {
+	if _, err := keys.VerifyBlob(raw, sig, signedAt); err != nil {
 		return VulnDataImport{}, time.Time{}, fmt.Errorf("verify %s: %w", path, err)
 	}
 	return VulnDataImport{ID: descriptor.ID, BuiltAt: descriptor.BuiltAt, SHA256: descriptor.SHA256, Source: "the descriptor"}, signedAt, nil

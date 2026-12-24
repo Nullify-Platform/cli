@@ -461,9 +461,7 @@ func TestDoctorFixChecksTheDatabasesBeforeNewKeys(t *testing.T) {
 			})
 			k := testKube()
 			s := &settings{chart: "/chart", values: []string{"/tmp/values.yaml"}}
-			options, err := s.releaseOptions(nil, releaseOptions{}, nil)
-			require.NoError(t, err)
-			values, err := plannedRelease(t.Context(), k, options, false)
+			values, err := plannedRelease(t.Context(), k, s.releaseOptions(releaseOptions{}, chartSource{ref: s.chart}), false)
 			require.NoError(t, err)
 			r := &report{table: true}
 			checkSecretPlans(t.Context(), k, values, r)

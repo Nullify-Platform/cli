@@ -54,11 +54,6 @@ var (
 	ErrInvalidOrigin = errors.New("not an https URL")
 )
 
-// Regions returns the regions in a fixed order.
-func Regions() []Region {
-	return []Region{AU, EU, US}
-}
-
 // Parse returns the region that s names (au, eu or us, in any case).
 func Parse(s string) (Region, error) {
 	r := Region(strings.ToLower(strings.TrimSpace(s)))
@@ -142,8 +137,8 @@ func SameOrigin(a, b string) bool {
 }
 
 func regionOf(origin string) (Region, bool) {
-	for _, r := range Regions() {
-		if regions[r].BillingURL == origin {
+	for r, endpoints := range regions {
+		if endpoints.BillingURL == origin {
 			return r, true
 		}
 	}

@@ -1,17 +1,24 @@
 package release
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 const (
-	indexFile          = "index.json"
-	indexSignatureFile = "index.json.sig"
+	// signedIndexFile holds the index and its signature, so that one rename replaces both.
+	signedIndexFile = "signed-index.json"
+	// IndexFile is the file name of the signed release index in an offline bundle.
+	IndexFile = "index.json"
+	// IndexSignatureFile is the file name of the signature of index.json.
+	IndexSignatureFile = "index.json.sig"
 	// ManifestFile is the file name of release.json.
 	ManifestFile = "release.json"
 	// ManifestSignatureFile is the file name of the release.json signature.
@@ -50,26 +57,75 @@ func (c *Cache) Dir(version string) (string, error) {
 	return filepath.Join(c.root, version), nil
 }
 
-// Index returns the cached index after it checks its signature again, or ErrNotCached.
-func (c *Cache) Index(set KeySet, at time.Time) (*Index, error) {
-	raw, err := os.ReadFile(filepath.Join(c.root, indexFile))
+// signedIndex is the content of signedIndexFile: the exact bytes of the index and of its signature.
+type signedIndex struct {
+	Index     []byte `json:"index"`
+	Signature []byte `json:"signature"`
+}
+
+// readIndex returns the cached index and its signature without a check, or ErrNotCached.
+func (c *Cache) readIndex() (signedIndex, error) {
+	var cached signedIndex
+	raw, err := os.ReadFile(filepath.Join(c.root, signedIndexFile))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, ErrNotCached
+		return c.joinIndexFiles()
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read cached index: %w", err)
+		return cached, fmt.Errorf("read cached index: %w", err)
 	}
-	sig, err := os.ReadFile(filepath.Join(c.root, indexSignatureFile))
+	if err := json.Unmarshal(raw, &cached); err != nil {
+		return cached, fmt.Errorf("%w: decode the cached index: %w", ErrInvalidManifest, err)
+	}
+	return cached, nil
+}
+
+// joinIndexFiles moves the index.json and index.json.sig of a cache that has two files into signedIndexFile.
+// An air-gapped install has no other copy of its index until the next bundle import.
+func (c *Cache) joinIndexFiles() (signedIndex, error) {
+	var joined signedIndex
+	var err error
+	indexPath, signaturePath := filepath.Join(c.root, IndexFile), filepath.Join(c.root, IndexSignatureFile)
+	if joined.Index, err = os.ReadFile(indexPath); errors.Is(err, fs.ErrNotExist) {
+		return joined, ErrNotCached
+	} else if err != nil {
+		return joined, fmt.Errorf("read cached index: %w", err)
+	}
+	if joined.Signature, err = os.ReadFile(signaturePath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return joined, fmt.Errorf("read cached index signature: %w", err)
+	}
+	if err := c.writeIndex(joined); err != nil {
+		return joined, err
+	}
+	if err := os.Remove(indexPath); err != nil {
+		return joined, fmt.Errorf("remove %s, which %s replaces: %w", indexPath, signedIndexFile, err)
+	}
+	if err := os.Remove(signaturePath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return joined, fmt.Errorf("remove %s, which %s replaces: %w", signaturePath, signedIndexFile, err)
+	}
+	return joined, nil
+}
+
+func (c *Cache) writeIndex(index signedIndex) error {
+	raw, err := json.Marshal(index)
 	if err != nil {
-		return nil, fmt.Errorf("read cached index signature: %w", err)
+		return fmt.Errorf("encode the cached index: %w", err)
 	}
-	return VerifyIndex(set, at, raw, sig)
+	return writeAtomic(c.root, signedIndexFile, raw)
+}
+
+// Index returns the cached index after it checks its signature again, or ErrNotCached.
+func (c *Cache) Index(set trust.KeySet, at time.Time) (*Index, error) {
+	cached, err := c.readIndex()
+	if err != nil {
+		return nil, err
+	}
+	return VerifyIndex(set, at, cached.Index, cached.Signature)
 }
 
 // StoreIndex verifies a release index, refuses one that is older than the cached index, and caches it. A
 // cached index that no longer verifies, for example because this CLI no longer trusts its key, still sets the
 // oldest index that the cache accepts: it can only refuse more. A cached index that does not decode sets none.
-func (c *Cache) StoreIndex(set KeySet, at time.Time, raw, sig []byte) (*Index, error) {
+func (c *Cache) StoreIndex(set trust.KeySet, at time.Time, raw, sig []byte) (*Index, error) {
 	fresh, err := VerifyIndex(set, at, raw, sig)
 	if err != nil {
 		return nil, err
@@ -86,10 +142,7 @@ func (c *Cache) StoreIndex(set KeySet, at time.Time, raw, sig []byte) (*Index, e
 		return nil, err
 	}
 
-	if err := writeAtomic(c.root, indexSignatureFile, sig); err != nil {
-		return nil, err
-	}
-	if err := writeAtomic(c.root, indexFile, raw); err != nil {
+	if err := c.writeIndex(signedIndex{Index: raw, Signature: sig}); err != nil {
 		return nil, err
 	}
 	return fresh, nil
@@ -97,11 +150,11 @@ func (c *Cache) StoreIndex(set KeySet, at time.Time, raw, sig []byte) (*Index, e
 
 // unverifiedIndex decodes the cached index without a check of its signature, or returns nil.
 func (c *Cache) unverifiedIndex() *Index {
-	raw, err := os.ReadFile(filepath.Join(c.root, indexFile))
+	cached, err := c.readIndex()
 	if err != nil {
 		return nil
 	}
-	index, err := ParseIndex(raw)
+	index, err := ParseIndex(cached.Index)
 	if err != nil {
 		return nil
 	}
@@ -142,7 +195,7 @@ func (c *Cache) ReadFile(version, name string) ([]byte, error) {
 // Manifest reads the cached release.json of version and checks it again: against the SHA-256 that the cached
 // index pins for version, and its signature at the publication time that the index or release.json signs.
 // When the cached index has no entry for version, the signature is checked at at, the current time.
-func (c *Cache) Manifest(set KeySet, at time.Time, version string) (*Manifest, error) {
+func (c *Cache) Manifest(set trust.KeySet, at time.Time, version string) (*Manifest, error) {
 	raw, err := c.ReadFile(version, ManifestFile)
 	if err != nil {
 		return nil, err

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nullify-platform/cli/selfhosted/release"
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 // Upgrade steps, in order. resolve and verify run before the journal starts.
@@ -105,7 +106,7 @@ type releaseSource interface {
 type channelSource struct {
 	channel *release.Channel
 	cache   *release.Cache
-	keys    release.KeySet
+	keys    trust.KeySet
 	now     func() time.Time
 }
 
@@ -177,7 +178,7 @@ func (c *channelSource) Chart(ctx context.Context, m *release.Manifest) (string,
 // cause for a moment.
 func retryOnce[T any](ctx context.Context, f func() (T, error)) (T, error) {
 	value, err := f()
-	if !errors.Is(err, release.ErrBadSignature) && !errors.Is(err, release.ErrDigestMismatch) {
+	if !errors.Is(err, trust.ErrBadSignature) && !errors.Is(err, release.ErrDigestMismatch) {
 		return value, err
 	}
 	if sleepErr := sleep(ctx, retryDelay); sleepErr != nil {
@@ -518,20 +519,25 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		}
 		return err
 	}
-	if targetManifest != nil {
-		changed, err := selectBundlePlatform(ctx, k, targetManifest, targetDir, &o.release, values)
+	for _, adjust := range []func() (bool, error){
+		func() (bool, error) {
+			if targetManifest == nil {
+				return false, nil
+			}
+			return selectBundlePlatform(ctx, k, targetManifest, targetDir, &o.release, values)
+		},
+		func() (bool, error) {
+			pinned, err := pinStorageClass(ctx, k, &o.release, values)
+			return pinned != "", err
+		},
+	} {
+		changed, err := adjust()
 		if err != nil {
 			return err
 		}
-		if changed {
-			if values, err = plannedRelease(ctx, k, o.release, true); err != nil {
-				return err
-			}
+		if !changed {
+			continue
 		}
-	}
-	if pinned, err := pinStorageClass(ctx, k, &o.release, values); err != nil {
-		return err
-	} else if pinned != "" {
 		if values, err = plannedRelease(ctx, k, o.release, true); err != nil {
 			return err
 		}
@@ -1088,34 +1094,13 @@ func resumeBackupDir(k *kube, dir string) (bool, error) {
 	return false, fmt.Errorf("%w: %s holds files of an incomplete backup. Move them away, then run the resume again", ErrOutputExists, dir)
 }
 
-// step runs one step and records it in the journal.
+// step runs one step of the upgrade (maintenanceOperation.step).
 func (u *upgradeRun) step(ctx context.Context, name string, skip bool, run func(context.Context) error) error {
-	if u.journal != nil && u.journal.finished(name) {
-		_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: step %s finished in an earlier run\n", name)
-		return nil
-	}
-	if skip {
-		return u.record(name, stepSkipped, "")
-	}
-	if err := ctx.Err(); err != nil {
-		return errors.Join(fmt.Errorf("step %s: %w", name, context.Cause(ctx)), u.record(name, stepFailed, "did not start: "+context.Cause(ctx).Error()))
-	}
-	_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: step %s\n", name)
-	if err := run(ctx); err != nil {
-		if cause := context.Cause(ctx); cause != nil && !errors.Is(err, cause) {
-			err = errors.Join(cause, err)
-		}
-		return errors.Join(fmt.Errorf("step %s: %w", name, err), u.record(name, stepFailed, err.Error()))
-	}
-	return u.record(name, stepDone, "")
+	return u.operation().step(ctx, name, skip, run)
 }
 
-func (u *upgradeRun) record(name, state, detail string) error {
-	if u.journal == nil {
-		return nil
-	}
-	u.journal.record(name, state, detail, u.now())
-	return u.journal.save(u.cleanup, u.k, u.now())
+func (u *upgradeRun) operation() maintenanceOperation {
+	return maintenanceOperation{k: u.k, journal: u.journal, cleanup: u.cleanup, now: u.now}
 }
 
 // preflight checks the target before anything changes: what secrets init
@@ -1198,7 +1183,7 @@ func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 		return err
 	}
 	args := append(o.upgradeArgs(k.release), chartDescriptionArgs(o.chart)...)
-	if err := u.record(stepUpgrade, stepStarted, ""); err != nil {
+	if err := u.operation().record(stepUpgrade, stepStarted, ""); err != nil {
 		return fmt.Errorf("record the start of helm upgrade, which did not run: %w", err)
 	}
 	if u.o.resume {
@@ -1324,10 +1309,7 @@ func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) er
 	}
 
 	interrupted := errors.Is(runErr, ErrInterrupted)
-	j.State, j.Error = journalFailed, runErr.Error()
-	if interrupted {
-		j.State = journalInterrupted
-	}
+	j.endedWith(runErr)
 	failed := j.failedStep()
 	report := func() {
 		if !interrupted && failed != "" {

@@ -21,12 +21,34 @@ const (
 	statusPlanned = "PLAN"
 )
 
+// remedy names the repair of a failed check that the CLI acts on.
+type remedy int
+
+const (
+	// remedyNone is a problem that only a person can end.
+	remedyNone remedy = iota
+	// remedyPullSecret is new image pull Secrets.
+	remedyPullSecret
+	// remedySecretsInit is secrets init, which makes the missing Secrets and keys.
+	remedySecretsInit
+	// remedyRestoreKeys is a restore of lost encryption keys from a backup.
+	remedyRestoreKeys
+	// remedyObjectStoreUsers is another run of the bucket Job.
+	remedyObjectStoreUsers
+	// remedyPolicies is the admission policies of the release, written again.
+	remedyPolicies
+	// remedySandboxNetwork is a network that isolates the sandboxes.
+	remedySandboxNetwork
+)
+
 // checkResult is one check of a report.
 type checkResult struct {
 	check  string
 	status string
 	detail string
 	fix    string
+	// remedy is the repair that ends the problem. fix is only text for people.
+	remedy remedy
 	// needsAction marks a warning that does not end without the operator.
 	needsAction bool
 }

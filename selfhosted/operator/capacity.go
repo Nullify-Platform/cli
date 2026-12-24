@@ -2,15 +2,11 @@ package operator
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
-
-	"gopkg.in/yaml.v3"
 )
 
 // resources is an amount of CPU in millicores and memory in bytes.
@@ -39,34 +35,33 @@ func (a resources) String() string {
 	return fmt.Sprintf("%.1f CPU, %.1f GiB memory", float64(a.milliCPU)/1000, float64(a.memory)/(1<<30))
 }
 
+// quantityUnit is a suffix of a Kubernetes quantity: value*multiply/divide is
+// the amount in millicores or bytes.
+type quantityUnit struct {
+	suffix           string
+	multiply, divide float64
+}
+
+var (
+	cpuUnits    = []quantityUnit{{"m", 1, 1}, {"u", 1, 1e3}, {"n", 1, 1e6}, {"", 1e3, 1}}
+	memoryUnits = []quantityUnit{
+		{"Ki", 1 << 10, 1}, {"Mi", 1 << 20, 1}, {"Gi", 1 << 30, 1}, {"Ti", 1 << 40, 1}, {"Pi", 1 << 50, 1}, {"Ei", 1 << 60, 1},
+		{"m", 1, 1e3}, {"k", 1e3, 1}, {"K", 1e3, 1}, {"M", 1e6, 1}, {"G", 1e9, 1}, {"T", 1e12, 1}, {"P", 1e15, 1}, {"E", 1e18, 1}, {"", 1, 1},
+	}
+)
+
 // parseCPU parses a CPU quantity such as 200m, 2 or 0.5 into millicores.
-func parseCPU(quantity string) (int64, error) {
-	if milli, ok := strings.CutSuffix(quantity, "m"); ok {
-		value, err := strconv.ParseInt(milli, 10, 64)
-		return value, err
-	}
-	value, err := strconv.ParseFloat(quantity, 64)
-	return int64(math.Round(value * 1000)), err
-}
+func parseCPU(quantity string) (int64, error) { return parseQuantity(quantity, cpuUnits) }
 
-var memorySuffixes = []struct {
-	suffix string
-	factor float64
-}{
-	{"Ki", 1 << 10}, {"Mi", 1 << 20}, {"Gi", 1 << 30}, {"Ti", 1 << 40},
-	{"k", 1e3}, {"K", 1e3}, {"M", 1e6}, {"G", 1e9}, {"T", 1e12},
-}
+// parseMemory parses a memory quantity such as 512Mi, 4G or 1048576 into
+// bytes. Kubernetes stores 0.1Gi as 107374182400m.
+func parseMemory(quantity string) (int64, error) { return parseQuantity(quantity, memoryUnits) }
 
-// parseMemory parses a memory quantity such as 512Mi, 4G or 1048576 into bytes.
-func parseMemory(quantity string) (int64, error) {
-	for _, unit := range memorySuffixes {
-		if number, ok := strings.CutSuffix(quantity, unit.suffix); ok {
-			value, err := strconv.ParseFloat(number, 64)
-			return int64(value * unit.factor), err
-		}
-	}
-	value, err := strconv.ParseFloat(quantity, 64)
-	return int64(value), err
+// parseQuantity rounds a part of a millicore or byte up, as Kubernetes does.
+func parseQuantity(quantity string, units []quantityUnit) (int64, error) {
+	unit := units[slices.IndexFunc(units, func(u quantityUnit) bool { return strings.HasSuffix(quantity, u.suffix) })]
+	value, err := strconv.ParseFloat(strings.TrimSuffix(quantity, unit.suffix), 64)
+	return int64(math.Ceil(value * unit.multiply / unit.divide)), err
 }
 
 // requestsOf converts the requests map of a container into resources.
@@ -221,35 +216,33 @@ type workloadDemand struct {
 // run before the workloads and end; DaemonSets and task Jobs are not counted,
 // and the CronJobs are apart.
 func manifestDemand(manifest string) (workloadDemand, error) {
+	type manifestWorkload struct {
+		Kind     string `yaml:"kind"`
+		Metadata struct {
+			Name        string            `yaml:"name"`
+			Annotations map[string]string `yaml:"annotations"`
+		} `yaml:"metadata"`
+		Spec struct {
+			Replicas    *int64 `yaml:"replicas"`
+			Parallelism *int64 `yaml:"parallelism"`
+			Template    struct {
+				Spec podSpec `yaml:"spec"`
+			} `yaml:"template"`
+			JobTemplate struct {
+				Spec struct {
+					Template struct {
+						Spec podSpec `yaml:"spec"`
+					} `yaml:"template"`
+				} `yaml:"spec"`
+			} `yaml:"jobTemplate"`
+		} `yaml:"spec"`
+	}
+	objects, err := decodeManifest[manifestWorkload](manifest)
+	if err != nil {
+		return workloadDemand{}, err
+	}
 	var demand workloadDemand
-	decoder := yaml.NewDecoder(strings.NewReader(manifest))
-	for {
-		var object struct {
-			Kind     string `yaml:"kind"`
-			Metadata struct {
-				Name        string            `yaml:"name"`
-				Annotations map[string]string `yaml:"annotations"`
-			} `yaml:"metadata"`
-			Spec struct {
-				Replicas    *int64 `yaml:"replicas"`
-				Parallelism *int64 `yaml:"parallelism"`
-				Template    struct {
-					Spec podSpec `yaml:"spec"`
-				} `yaml:"template"`
-				JobTemplate struct {
-					Spec struct {
-						Template struct {
-							Spec podSpec `yaml:"spec"`
-						} `yaml:"template"`
-					} `yaml:"spec"`
-				} `yaml:"jobTemplate"`
-			} `yaml:"spec"`
-		}
-		if err := decoder.Decode(&object); errors.Is(err, io.EOF) {
-			return demand, nil
-		} else if err != nil {
-			return workloadDemand{}, fmt.Errorf("decode rendered manifest: %w", err)
-		}
+	for _, object := range objects {
 		pods := object.Spec.Replicas
 		switch {
 		case object.Kind == "Deployment" || object.Kind == "StatefulSet":
@@ -277,6 +270,7 @@ func manifestDemand(manifest string) (workloadDemand, error) {
 		demand.total = demand.total.plus(perPod.times(count))
 		demand.workloads = append(demand.workloads, workload{name: object.Metadata.Name, perPod: perPod, pod: object.Spec.Template.Spec, pods: count})
 	}
+	return demand, nil
 }
 
 // node is a node of the cluster.
@@ -368,6 +362,7 @@ type requestedPods struct {
 	Items []struct {
 		Metadata struct {
 			Labels          map[string]string `json:"labels"`
+			Annotations     map[string]string `json:"annotations"`
 			OwnerReferences []ownerReference  `json:"ownerReferences"`
 		} `json:"metadata"`
 		Spec   podSpec `json:"spec"`
@@ -769,4 +764,126 @@ func checkCapacity(ctx context.Context, k *kube, values *chartValues, r *report)
 	if result, blocked := cronJobRoomResult(demand.cronJobs, capacity, plan); blocked {
 		r.add(result)
 	}
+}
+
+// sandboxShape is one size of a sandbox Pod, with requests equal to limits,
+// and the repositories that the release scans in it.
+type sandboxShape struct {
+	tier         string
+	size         resources
+	repositories string
+}
+
+// sandboxShapes are the sandbox sizes from small to large. The small tier
+// has the CPU of the medium tier and less memory, so the medium tier stands
+// for both. No value of the chart caps a tier of a Kubernetes sandbox.
+var sandboxShapes = []sandboxShape{
+	{tier: "medium", size: resources{milliCPU: 4000, memory: 16 << 30}, repositories: "most repositories"},
+	{tier: "large", size: resources{milliCPU: 8000, memory: 32 << 30},
+		repositories: "Maven, Gradle and sbt builds, repositories with more than 50 projects, and inputs of more than 1.5 GiB"},
+	{tier: "xlarge", size: resources{milliCPU: 8000, memory: 36 << 30},
+		repositories: "repositories with more than 200 projects or more than 3 GiB of input"},
+}
+
+const sandboxCapacityCheck = "sandbox capacity"
+
+// resident reports whether a Pod stays on its node: a DaemonSet Pod or a
+// static (mirror) Pod. Job Pods, sandbox Pods among them, come and go.
+func resident(owners []ownerReference, annotations map[string]string) bool {
+	_, mirror := annotations["kubernetes.io/config.mirror"]
+	return mirror || slices.ContainsFunc(owners, func(o ownerReference) bool { return o.Kind == "DaemonSet" || o.Kind == "Node" })
+}
+
+// sandboxFitResult checks the sizes of sandbox Pod that the Ready, uncordoned
+// nodes that accept the sandbox Pods (the nodeSelector and tolerations of
+// advanced.jobs.sandbox) can take, after the requests of the DaemonSet and
+// static Pods on them. The sandbox launcher caps a size to the largest sandbox
+// node, and refuses a node with less than the smallest tier. It fails when no
+// node can take the medium tier: most scans then run with less than they need,
+// or do not start. It warns when autoscaler names what can add a larger node,
+// when no node can take a larger tier, and names the repositories whose scans
+// then run capped, or when no node accepts the sandbox Pods.
+func sandboxFitResult(list nodeList, pods requestedPods, sandbox podSpec, autoscaler string) (checkResult, error) {
+	allocated := map[string]resources{}
+	for _, pod := range pods.Items {
+		if pod.Spec.NodeName == "" || pod.Status.Phase == "Succeeded" || pod.Status.Phase == "Failed" {
+			continue
+		}
+		if !resident(pod.Metadata.OwnerReferences, pod.Metadata.Annotations) {
+			continue
+		}
+		requests, err := pod.Spec.effectiveRequests()
+		if err != nil {
+			return checkResult{}, err
+		}
+		allocated[pod.Spec.NodeName] = allocated[pod.Spec.NodeName].plus(requests)
+	}
+
+	var accepting []string
+	fits := make([]bool, len(sandboxShapes))
+	for _, n := range list.Items {
+		if n.Spec.Unschedulable || !n.ready() || !sandbox.accepts(n) {
+			continue
+		}
+		allocatable, err := requestsOf(n.Status.Allocatable)
+		if err != nil {
+			return checkResult{}, fmt.Errorf("node %s: %w", n.Metadata.Name, err)
+		}
+		free := allocatable.minus(allocated[n.Metadata.Name])
+		accepting = append(accepting, fmt.Sprintf("%s has %s free", n.Metadata.Name, free))
+		for i, shape := range sandboxShapes {
+			fits[i] = fits[i] || shape.size.fitsIn(free)
+		}
+	}
+
+	largest := sandboxShapes[len(sandboxShapes)-1].size
+	fix := fmt.Sprintf("add sandbox nodes with at least %s allocatable after their DaemonSets (for example 16 vCPU and 64 GiB), and select them with advanced.jobs.sandbox.nodeSelector and tolerations (sizing.md)", largest)
+	nodes := strings.Join(accepting, "; ")
+	tooSmall, addedBy, override := statusFail, "", ". If a node autoscaler adds nodes for Pending Pods, pass --node-autoscaler"
+	if autoscaler != "" {
+		tooSmall, addedBy, override = statusWarn, "; "+autoscaler+" must add larger ones", ""
+	}
+	var missing []string
+	for i, shape := range sandboxShapes {
+		if !fits[i] {
+			missing = append(missing, fmt.Sprintf("the %s sandbox (%s) for %s", shape.tier, shape.size, shape.repositories))
+		}
+	}
+	switch {
+	case len(accepting) == 0:
+		return checkResult{check: sandboxCapacityCheck, status: statusWarn,
+			detail: "no Ready node accepts the sandbox Pods now (advanced.jobs.sandbox.nodeSelector and tolerations)",
+			fix:    "when no node autoscaler adds them: " + fix}, nil
+	case !fits[0]:
+		return checkResult{check: sandboxCapacityCheck, status: tooSmall,
+			detail: fmt.Sprintf("no sandbox node can take %s; their scans run with less CPU and memory than they need, or do not start (%s)%s", strings.Join(missing, ", nor "), nodes, addedBy),
+			fix:    fix + override}, nil
+	case len(missing) > 0:
+		return checkResult{check: sandboxCapacityCheck, status: statusWarn,
+			detail: fmt.Sprintf("no sandbox node can take %s; their scans run capped to the largest sandbox node, slower, and can run out of memory (%s)", strings.Join(missing, ", nor "), nodes),
+			fix:    fix}, nil
+	}
+	return checkResult{check: sandboxCapacityCheck, status: statusPass,
+		detail: fmt.Sprintf("a sandbox node takes every sandbox size, up to %s (%s)", largest, nodes)}, nil
+}
+
+// checkSandboxCapacity checks which sizes of sandbox Pod the nodes can take.
+func checkSandboxCapacity(ctx context.Context, k *kube, values *chartValues, r *report) {
+	var nodes nodeList
+	if err := k.getAny(ctx, &nodes, "nodes"); err != nil {
+		r.warn(sandboxCapacityCheck, err.Error())
+		return
+	}
+	var pods requestedPods
+	if err := k.getAny(ctx, &pods, "pods", "--all-namespaces"); err != nil {
+		r.warn(sandboxCapacityCheck, err.Error())
+		return
+	}
+	sandbox := podSpec{NodeSelector: values.Advanced.Jobs.Sandbox.NodeSelector, Tolerations: values.Advanced.Jobs.Sandbox.Tolerations}
+	result, err := sandboxFitResult(nodes, pods, sandbox, nodeAutoscaler(ctx, k, nodes))
+	if err != nil {
+		r.warn(sandboxCapacityCheck, err.Error())
+		return
+	}
+	r.add(result)
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -244,6 +245,40 @@ func TestChooseChat(t *testing.T) {
 			require.Equal(t, tt.wantCode, ExitCodeForError(err))
 			require.Equal(t, tt.want, got)
 			require.Equal(t, tt.wantRequests, requests)
+		})
+	}
+}
+
+func TestPrintInstructions(t *testing.T) {
+	const (
+		notSent = "The project instructions were not sent: the prompt leaves no room for them."
+		rules   = "Run go test ./... before you finish."
+	)
+	tests := []struct {
+		name        string
+		files       map[string]string
+		prompt      string
+		limit       int
+		wantRules   bool
+		wantNotices []string
+	}{
+		{name: "a short prompt takes the instructions", files: map[string]string{"NULLIFY.md": rules}, prompt: "hi", limit: chat.MaxMessageBytes, wantRules: true},
+		{name: "a prompt without room for them gives notice", files: map[string]string{"NULLIFY.md": rules}, prompt: strings.Repeat("p", chat.MaxMessageBytes-10), limit: chat.MaxMessageBytes, wantNotices: []string{notSent}},
+		{name: "a backend without the limit of hosted Nullify takes both", files: map[string]string{"NULLIFY.md": rules}, prompt: strings.Repeat("p", chat.MaxMessageBytes-10), limit: math.MaxInt, wantRules: true},
+		{name: "a long prompt with no instructions gives no notice", prompt: strings.Repeat("p", chat.MaxMessageBytes-10), limit: chat.MaxMessageBytes},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range tt.files {
+				require.ErrorIs(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600), nil)
+			}
+			var notices []string
+
+			block := printInstructions(dir, dir, tt.prompt, tt.limit, func(line string) { notices = append(notices, line) })
+
+			require.Equal(t, tt.wantRules, strings.Contains(block, rules))
+			require.Equal(t, tt.wantNotices, notices)
 		})
 	}
 }

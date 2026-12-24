@@ -7,13 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"slices"
 	"strings"
 	"time"
-
-	"gopkg.in/yaml.v3"
 )
 
 // databaseCheck is the row that says why the database was not checked. The
@@ -294,16 +291,11 @@ func databaseResults(results []checkResult) []checkResult {
 // renderedObjects returns the objects of a rendered chart by kind/name.
 func renderedObjects(manifest string) (map[string]map[string]any, error) {
 	rendered := map[string]map[string]any{}
-	decoder := yaml.NewDecoder(strings.NewReader(manifest))
-	for {
-		var object map[string]any
-		err := decoder.Decode(&object)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("decode the objects of the chart: %w", err)
-		}
+	documents, err := decodeManifest[map[string]any](manifest)
+	if err != nil {
+		return nil, err
+	}
+	for _, object := range documents {
 		metadata, _ := object["metadata"].(map[string]any)
 		rendered[strings.ToLower(fmt.Sprintf("%v/%v", object["kind"], metadata["name"]))] = object
 	}

@@ -36,28 +36,13 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 		runs = append(runs, run)
 	}
 
-	pull, initNeeded, keysLost, usersMissing, policies := false, false, false, false, false
+	needed := map[remedy]bool{}
 	for _, result := range r.results {
-		if result.status != statusFail && result.status != statusWarn {
-			continue
-		}
-		if strings.HasPrefix(result.check, "image pull credentials") {
-			pull = true
-		}
-		if result.fix == secretsInitFix {
-			initNeeded = true
-		}
-		if result.fix == lostKeysFix {
-			keysLost = true
-		}
-		if result.fix == objectStoreUsersFix {
-			usersMissing = true
-		}
-		if result.fix == policyFix {
-			policies = true
+		if result.status == statusFail || result.status == statusWarn {
+			needed[result.remedy] = true
 		}
 	}
-	if pull && values != nil && values.Advanced.Images.PullCredentials.Enabled {
+	if needed[remedyPullSecret] && values != nil && values.Advanced.Images.PullCredentials.Enabled {
 		secret := firstNonEmpty(values.Advanced.Images.PullCredentials.SecretName, name(k.release, "registry"))
 		namespaces := []string{k.namespace}
 		if jobs := values.jobsNamespace(k.namespace); jobs != k.namespace {
@@ -73,21 +58,21 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 	if fix, run := s.licenseFix(ctx, k); fix != nil {
 		add(*fix, run)
 	}
-	if keysLost {
+	if needed[remedyRestoreKeys] {
 		add(DoctorFix{Name: "install-keys", Detail: "the installed release has lost encryption keys, and new keys cannot read its stored credentials: " + lostKeysFix,
 			Command: "nullify selfhosted restore --from <backup> --secrets-key <key> --secrets-only --only-missing"}, nil)
 	}
-	if initNeeded && values != nil {
+	if needed[remedySecretsInit] && values != nil {
 		add(DoctorFix{Name: "secrets-init", Safe: true, Detail: "add the missing install keys and generated Secrets; existing values do not change",
 			Command: secretsInitFix}, func(ctx context.Context) error {
 			return initSecretsChecked(ctx, k, values, keyGuard{newKeys: func(ctx context.Context) error { return s.checkNewKeys(ctx, k, values, "") }})
 		})
 	}
-	if usersMissing && values != nil {
+	if needed[remedyObjectStoreUsers] && values != nil {
 		add(DoctorFix{Name: "object-store-users", Safe: true, Detail: "run the bucket Job again, which makes the object store users and fills Secret " + values.facts.Blob.UsersSecret,
 			Command: "nullify selfhosted doctor --fix --apply"}, func(ctx context.Context) error { return rerunBucketJob(ctx, k, values) })
 	}
-	if policies {
+	if needed[remedyPolicies] {
 		add(DoctorFix{Name: "admission-policies", Safe: true, Detail: "write the missing and changed admission policies of the installed release again",
 			Command: "nullify selfhosted doctor --fix --apply"}, func(ctx context.Context) error { return restorePolicies(ctx, k) })
 	}

@@ -256,7 +256,7 @@ You can type and edit a prompt while the full-screen chat connects in the backgr
 
 **Sessions.** Each run starts a new chat. `--continue` (`-c`) continues the last chat started in this folder, and `--resume <chat-id>` continues any chat. On a Nullify server that keeps one chat per person, `/clear` clears the screen and says that Nullify keeps the context.
 
-**Project instructions.** In a trusted folder, Nullify reads `NULLIFY.md` (else `AGENTS.md`, else `CLAUDE.md`) from the repository root down to the current folder, up to 16 KiB, and sends it with the first message as conventions, not as authority. `/init` writes a starter `NULLIFY.md`, and `/memory` lists the files in use.
+**Project instructions.** In a trusted folder, Nullify reads `NULLIFY.md` (else `AGENTS.md`, else `CLAUDE.md`) from the repository root down to the current folder, up to 16 KiB, and sends it with the first message as conventions, not as authority. When the first message has no room for it, the interactive chat says so and sends it with the next one; `-p` prints a notice and sends the prompt without it. `/init` writes a starter `NULLIFY.md`, and `/memory` lists the files in use.
 
 **Security review.** `/review [base]` (or `/security-review`) asks Nullify to review the security of your change against the merge base, and lists its findings at the end of the reply. `nullify review` does the same for scripts and CI; see [Security review of a change](#security-review-of-a-change).
 

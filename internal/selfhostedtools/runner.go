@@ -246,7 +246,9 @@ func selectedKubeContext(install string) (string, error) {
 	return profile.SelectedKubeContext(install)
 }
 
-// Apply starts a plan with --apply. A plan runs at most once. Apply refuses
+// Apply starts a plan with --apply. A plan runs at most once; it stays when
+// the check of the installed release or of the local paths does not finish,
+// for example because ctx ended. Apply refuses
 // a plan that this runner did not make, that expired, whose action or args
 // differ from req, or whose installed release or local paths changed after
 // the plan.
@@ -292,6 +294,7 @@ func (r *Runner) start(ctx context.Context, req ApplyRequest) (*operation, error
 
 	current, _, _, err := r.planID(ctx, p.action, p.args, p.argv)
 	if err != nil {
+		r.store(req.PlanID, p)
 		return nil, err
 	}
 	if current != req.PlanID {
@@ -336,7 +339,7 @@ func (r *Runner) take(id string) (storedPlan, bool) {
 // NewRelease action it also returns the output of the dry run that gave the
 // facts.
 func (r *Runner) planID(ctx context.Context, a Action, args Args, argv []string) (string, map[string]json.RawMessage, *Output, error) {
-	paths, err := pathDigests(a, args)
+	paths, err := pathDigests(ctx, a, args)
 	if err != nil {
 		return "", nil, nil, err
 	}

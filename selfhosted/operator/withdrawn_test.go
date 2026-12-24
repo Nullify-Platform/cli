@@ -110,17 +110,19 @@ func TestNewInstallRefusesAWithdrawnRelease(t *testing.T) {
 	f.cacheRelease(t, "1.2.0")
 	f.withdraw(t, "1.2.0")
 	f.cacheIndex(t)
-	lic := &installLicenseFile{claims: LicenseClaims{ID: "lic-1", Region: "eu", Deployment: &LicenseDeployment{Connectivity: "airgapped"}}}
+	lic := parsedLicense{claims: LicenseClaims{ID: "lic-1", Region: "eu", Deployment: &LicenseDeployment{Connectivity: "airgapped"}}}
 	cmd := &cobra.Command{}
 	cmd.SetErr(new(bytes.Buffer))
 	cmd.SetContext(t.Context())
 
 	s := &settings{g: globalOptions{}, opts: f.options(), version: "1.2.0"}
-	require.ErrorIs(t, s.newInstallChart(cmd, lic), release.ErrWithdrawn)
+	_, _, err := s.newInstallChart(cmd, lic)
+	require.ErrorIs(t, err, release.ErrWithdrawn)
 
 	installed := &settings{g: globalOptions{}, opts: f.options(), version: "1.2.0"}
-	require.NoError(t, installed.licensedChart(cmd, lic), "an install that runs the release still gets its chart")
-	installed.removeChart()
+	_, cleanup, err := installed.licensedChart(cmd, lic)
+	require.NoError(t, err, "an install that runs the release still gets its chart")
+	cleanup()
 }
 
 func TestDoctorWarnsAboutAWithdrawnInstall(t *testing.T) {

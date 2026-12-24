@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 func TestStoreIndexRefusesReplay(t *testing.T) {
@@ -30,20 +32,16 @@ func TestStoreIndexRefusesReplay(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cache := NewCache(t.TempDir())
 			cachedRaw := mustJSON(t, cachedIndex)
-			_, err := cache.StoreIndex(Keys{s.key}, now, cachedRaw, s.sign(t, cachedRaw))
+			_, err := cache.StoreIndex(trust.KeySet{s.key}, now, cachedRaw, s.sign(t, cachedRaw))
 			require.NoError(t, err)
 
 			raw := mustJSON(t, tt.fresh)
-			_, err = cache.StoreIndex(Keys{s.key}, now, raw, s.sign(t, raw))
+			_, err = cache.StoreIndex(trust.KeySet{s.key}, now, raw, s.sign(t, raw))
 			require.ErrorIs(t, err, tt.wantErr)
 
-			stored, err := os.ReadFile(filepath.Join(cache.Root(), indexFile))
+			stored, err := cache.readIndex()
 			require.NoError(t, err)
-			if tt.wantErr == nil {
-				require.Equal(t, raw, stored)
-			} else {
-				require.Equal(t, cachedRaw, stored)
-			}
+			require.Equal(t, map[bool][]byte{true: raw, false: cachedRaw}[tt.wantErr == nil], stored.Index)
 		})
 	}
 }
@@ -54,10 +52,10 @@ func TestStoreIndexRefusesBadSignature(t *testing.T) {
 	cache := NewCache(t.TempDir())
 	raw := mustJSON(t, testIndex(time.Now(), entry("1.2.0", []byte("a"))))
 
-	_, err := cache.StoreIndex(Keys{s.key}, time.Now(), raw, other.sign(t, raw))
-	require.ErrorIs(t, err, ErrBadSignature)
+	_, err := cache.StoreIndex(trust.KeySet{s.key}, time.Now(), raw, other.sign(t, raw))
+	require.ErrorIs(t, err, trust.ErrBadSignature)
 
-	_, err = cache.Index(Keys{s.key}, time.Now())
+	_, err = cache.Index(trust.KeySet{s.key}, time.Now())
 	require.ErrorIs(t, err, ErrNotCached)
 }
 
@@ -65,14 +63,32 @@ func TestCacheIndexChecksSignatureAgain(t *testing.T) {
 	s := newSigner(t)
 	cache := NewCache(t.TempDir())
 	raw := mustJSON(t, testIndex(time.Now(), entry("1.2.0", []byte("a"))))
-	_, err := cache.StoreIndex(Keys{s.key}, time.Now(), raw, s.sign(t, raw))
-	require.NoError(t, err)
-
 	forged := mustJSON(t, testIndex(time.Now(), entry("9.0.0", []byte("x"))))
-	require.NoError(t, os.WriteFile(filepath.Join(cache.Root(), indexFile), forged, 0o600))
+	require.NoError(t, cache.writeIndex(signedIndex{Index: forged, Signature: s.sign(t, raw)}))
 
-	_, err = cache.Index(Keys{s.key}, time.Now())
-	require.ErrorIs(t, err, ErrBadSignature)
+	_, err := cache.Index(trust.KeySet{s.key}, time.Now())
+	require.ErrorIs(t, err, trust.ErrBadSignature)
+}
+
+func TestCacheMovesTheTwoIndexFilesIntoOne(t *testing.T) {
+	s := newSigner(t)
+	now := time.Now()
+	raw := mustJSON(t, testIndex(now.Add(-time.Hour), entry("1.2.0", []byte("a"))))
+	older := mustJSON(t, testIndex(now.Add(-2*time.Hour), entry("1.2.0", []byte("a"))))
+	cache := NewCache(t.TempDir())
+	require.NoError(t, os.WriteFile(filepath.Join(cache.Root(), "index.json"), raw, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(cache.Root(), "index.json.sig"), s.sign(t, raw), 0o600))
+
+	_, err := cache.StoreIndex(trust.KeySet{s.key}, now, older, s.sign(t, older))
+	require.ErrorIs(t, err, ErrIndexReplayed)
+	index, err := cache.Index(trust.KeySet{s.key}, now)
+	require.NoError(t, err)
+	_, found := index.Entry("1.2.0")
+	require.True(t, found)
+
+	files, err := filepath.Glob(filepath.Join(cache.Root(), "*"))
+	require.NoError(t, err)
+	require.Equal(t, []string{filepath.Join(cache.Root(), signedIndexFile)}, files)
 }
 
 func TestCacheRefusesUnsafeNames(t *testing.T) {

@@ -25,22 +25,12 @@ func (k *kube) postgresStorage(ctx context.Context) (string, error) {
 		return newPostgresStorage, nil
 	}
 
-	var installed struct {
-		Spec struct {
-			VolumeClaimTemplates []struct {
-				Spec struct {
-					Resources struct {
-						Requests map[string]string `json:"requests"`
-					} `json:"resources"`
-				} `json:"spec"`
-			} `json:"volumeClaimTemplates"`
-		} `json:"spec"`
-	}
+	var installed volumeStatefulSet
 	if err := json.Unmarshal(out, &installed); err != nil {
 		return "", fmt.Errorf("decode StatefulSet %s: %w", set, err)
 	}
 	for _, template := range installed.Spec.VolumeClaimTemplates {
-		if size := template.Spec.Resources.Requests["storage"]; size != "" {
+		if size := template.size(); size != "" {
 			return size, nil
 		}
 	}

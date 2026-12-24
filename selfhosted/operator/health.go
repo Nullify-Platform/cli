@@ -427,14 +427,14 @@ func checkPullCredentials(ctx context.Context, k *kube, values *chartValues, now
 		ref := "Secret " + namespace + "/" + secret
 		out, err := k.in(namespace).kubectlIn(ctx, "get", "secret", secret, "--ignore-not-found", projection)
 		if err != nil {
-			r.fail(check, "could not read "+ref+" metadata")
+			r.add(checkResult{check: check, status: statusFail, detail: "could not read " + ref + " metadata", remedy: remedyPullSecret})
 			continue
 		}
 
 		secretType, expiration, _ := strings.Cut(strings.TrimSpace(string(out)), "|")
 		expiresAt, parseErr := time.Parse(time.RFC3339, expiration)
 		result := checkResult{check: check, status: statusFail,
-			fix: pullSecretFix}
+			fix: pullSecretFix, remedy: remedyPullSecret}
 		switch {
 		case secretType == "":
 			result.detail = ref + " is missing"

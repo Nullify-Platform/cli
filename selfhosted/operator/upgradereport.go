@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nullify-platform/cli/selfhosted/internal/redact"
+	"github.com/nullify-platform/cli/selfhosted/redact"
 )
 
 // UpgradeFailureJob records a failed upgrade in the error reports of the

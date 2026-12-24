@@ -16,7 +16,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/require"
 
+	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/chat"
+	"github.com/nullify-platform/cli/internal/localtools"
 	"github.com/nullify-platform/cli/internal/permissions"
 	"github.com/nullify-platform/cli/internal/review"
 )
@@ -161,6 +163,56 @@ func TestMessagesCarryTheRepositoryAndTheProjectInstructions(t *testing.T) {
 			require.Equal(t, "second", session.sent[1].Text)
 			require.NotContains(t, session.sent[0].ExtraSystemPrompt, "NULLIFY.md")
 			require.NotContains(t, session.sent[0].ExtraSystemPrompt, "repo=")
+		})
+	}
+}
+
+func TestProjectInstructionsKeepTheirRoomInTheMessage(t *testing.T) {
+	const (
+		tooLate   = "The project instructions did not fit"
+		cutResult = "Some command results did not fit"
+	)
+	result := strings.Repeat("a", userOutputBytes)
+	tests := []struct {
+		name        string
+		backend     string
+		prompt      string
+		want        []bool
+		wantResults int
+		wantLimit   int
+		wantNotices []bool
+	}{
+		{name: "a short prompt takes everything", prompt: "first", want: []bool{true, false}, wantResults: 3, wantLimit: chat.MaxMessageBytes, wantNotices: []bool{false, false}},
+		{name: "command results give way to the instructions", prompt: strings.Repeat("p", 36<<10), want: []bool{true, false}, wantResults: 1, wantLimit: chat.MaxMessageBytes, wantNotices: []bool{false, true}},
+		{name: "a prompt without room for the instructions leaves them for the next one", prompt: strings.Repeat("p", chat.MaxMessageBytes-10), want: []bool{false, true},
+			wantLimit: chat.MaxMessageBytes, wantNotices: []bool{true, true}},
+		{name: "the gateway takes everything with a prompt of the largest size", backend: auth.BackendGateway, prompt: strings.Repeat("p", chat.MaxMessageBytes-10), want: []bool{true, false}, wantResults: 3,
+			wantLimit: 1 << 20, wantNotices: []bool{false, false}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.ErrorIs(t, os.WriteFile(filepath.Join(dir, "NULLIFY.md"), []byte(strings.Repeat("i", chat.MaxProjectMemoryBytes)), 0o644), nil)
+			session := quietSession("c1")
+			opts := trusted(permissions.ModeDefault)(t)
+			opts.Backend, opts.Session, opts.Folder, opts.Cwd = tt.backend, session, dir, dir
+			m, _ := newTestModel(t, opts)
+			for range 3 {
+				m, _ = m.Update(userCommandMsg{command: "ls", result: localtools.Result{Output: result, Outcome: localtools.OutcomeOK}})
+			}
+
+			m, out := send(m, tt.prompt)
+			requestID := m.(model).state.Turn.RequestID
+			m, _ = m.Update(sessionEventMsg{session: session, event: chat.FrameEvent{Frame: chat.ResponseFrame{RequestID: requestID, Status: chat.StatusFinished}}})
+			_, _ = send(m, "second")
+
+			require.Len(t, session.sent, 2)
+			first, second := session.sent[0].Text, session.sent[1].Text
+			require.Equal(t, tt.want, []bool{strings.Contains(first, "<project-instructions>"), strings.Contains(second, "<project-instructions>")})
+			require.Equal(t, tt.wantResults, strings.Count(first, "<local-command "))
+			require.Equal(t, tt.wantNotices, []bool{strings.Contains(fmt.Sprint(out), tooLate), strings.Contains(fmt.Sprint(out), cutResult)})
+			require.True(t, strings.HasSuffix(first, tt.prompt))
+			require.LessOrEqual(t, len(first), tt.wantLimit)
 		})
 	}
 }
