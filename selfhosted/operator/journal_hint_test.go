@@ -270,6 +270,10 @@ func TestResumeNamesTheCommandOfAnotherOperation(t *testing.T) {
 			want: "is restore, not upgrade; run nullify selfhosted restore --from /backup --rehearsal (the preview prints how to confirm it"},
 		{name: "a rollback that can still run", j: journal{Operation: operationRollback, State: journalRunning, Holder: "me@host/run-1", BackupDir: "/backup"},
 			want: "is rollback, not upgrade; wait until it ends. When that run no longer runs, for example because it was killed, run nullify selfhosted maintenance unlock --force"},
+		{name: "a rollback that changed nothing and whose workloads did not start", j: journal{Operation: operationRollback, State: journalHeld, BackupDir: "/backup"},
+			want: "is rollback, not upgrade; start the workloads and free the lock with nullify selfhosted maintenance off --apply --force"},
+		{name: "a failed backup", j: journal{Operation: operationBackup, State: journalFailed},
+			want: "is backup, not upgrade; start the workloads and free the lock with nullify selfhosted maintenance off --apply --force"},
 		{name: "a maintenance window", j: journal{Operation: operationMaintenance, State: journalHeld},
 			want: "is maintenance, not upgrade; end the maintenance window with nullify selfhosted maintenance off --apply first"},
 	} {

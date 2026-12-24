@@ -70,6 +70,7 @@ var failureClasses = []failureClass{
 	{err: ErrMaintenanceKept, code: "maintenance-kept", exit: ExitFailed, next: "maintenance status"},
 	{err: ErrMaintenanceLocked, code: "locked", exit: ExitBusy, retrySafe: true, next: "maintenance status"},
 	{err: ErrUnfinishedJournal, code: "unfinished-operation", exit: ExitBusy, next: "maintenance status"},
+	{err: ErrNoJournal, code: "nothing-to-resume", exit: ExitFailed, next: "maintenance status"},
 	{err: ErrHelmPending, code: "helm-pending", exit: ExitBusy, next: "doctor --fix"},
 	{err: ErrMigrationRunning, code: "migration-running", exit: ExitBusy, retrySafe: true, next: "migrate status"},
 	{err: ErrFirstImportRuns, code: "first-import-running", exit: ExitBusy, retrySafe: true, next: "vulndata status"},
