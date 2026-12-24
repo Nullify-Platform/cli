@@ -44,6 +44,8 @@ type kube struct {
 	// workloads of the chart. Empty when it is the release namespace or not
 	// known.
 	jobsNamespace string
+	// directReads reads the cluster in this process (readCluster).
+	directReads bool
 }
 
 // withJobs returns k with the Job namespace of the release values.
@@ -162,13 +164,16 @@ func shellWord(word string) string {
 
 // kubectl runs kubectl and returns its stdout.
 func (k *kube) kubectl(ctx context.Context, args ...string) ([]byte, error) {
-	return capture(ctx, nil, label("kubectl", args), "kubectl", k.kubectlArgs(args)...)
+	if k.directReads && slices.Contains(verbArgs(args)[:1], "get") {
+		return readCluster(ctx, k.kubectlArgs(args))
+	}
+	return capture(ctx, nil, label("kubectl", verbArgs(args)), "kubectl", k.kubectlArgs(args)...)
 }
 
 // kubectlIn runs kubectl in the release namespace and returns its stdout.
 func (k *kube) kubectlIn(ctx context.Context, args ...string) ([]byte, error) {
 	run := func(ctx context.Context) ([]byte, error) {
-		return capture(ctx, nil, label("kubectl", args), "kubectl", k.kubectlArgs(append([]string{"--namespace", k.namespace}, args...))...)
+		return k.kubectl(ctx, append([]string{"--namespace", k.namespace}, args...)...)
 	}
 	if !slices.Contains(repeatableCalls, args[0]) {
 		return run(ctx)
