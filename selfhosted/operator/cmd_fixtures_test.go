@@ -111,6 +111,8 @@ type releaseFixture struct {
 	archive  []byte
 	// dockerConfig replaces the docker config of the registry login when set.
 	dockerConfig string
+	// loginRegistry replaces the registry of the registry login when set.
+	loginRegistry string
 }
 
 // newReleaseFixture publishes releases 1.0.0, 1.1.0 (a security fix) and
@@ -161,8 +163,9 @@ func newReleaseFixture(t *testing.T) *releaseFixture {
 		writeTestJSON(w, map[string]any{"downloads": downloads})
 	}))
 	mux.HandleFunc("POST /v1/registry/token", f.authorized("token", func(w http.ResponseWriter, _ *http.Request) {
-		config := firstNonEmpty(f.dockerConfig, `{"auths":{"`+f.registry+`":{"auth":"dXNlcjpwYXNz"}}}`)
-		writeTestJSON(w, release.RegistryToken{Registry: f.registry, Username: "user", Password: "pass", ExpiresAt: testNow.Add(time.Hour), DockerConfigJSON: config})
+		login := firstNonEmpty(f.loginRegistry, f.registry)
+		config := firstNonEmpty(f.dockerConfig, `{"auths":{"`+login+`":{"auth":"dXNlcjpwYXNz"}}}`)
+		writeTestJSON(w, release.RegistryToken{Registry: login, Username: "user", Password: "pass", ExpiresAt: testNow.Add(time.Hour), DockerConfigJSON: config})
 	}))
 	mux.HandleFunc("GET /files/{version}/{name}", func(w http.ResponseWriter, r *http.Request) {
 		data, ok := f.files[r.PathValue("version")+"/"+r.PathValue("name")]
