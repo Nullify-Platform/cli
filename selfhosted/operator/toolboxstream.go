@@ -206,6 +206,9 @@ func (t *toolbox) loadDump(ctx context.Context, dump io.Reader, size int64, what
 func firstPsqlError(log string) string {
 	var other []string
 	for _, line := range strings.Split(log, "\n") {
+		if strings.Contains(line, "Broken pipe") {
+			continue
+		}
 		for _, mark := range []string{"ERROR: ", "FATAL: ", "pg-tool: ", "pg_restore: error: "} {
 			if strings.Contains(line, mark) {
 				return redact.Text(strings.TrimSpace(line))

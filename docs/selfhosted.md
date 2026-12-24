@@ -427,7 +427,8 @@ A failed restore changes nothing.
 The backup of an external PostgreSQL names the roles of that server as the
 owners of the tables. When the login of the restore is a superuser, as on the
 PostgreSQL in the cluster, the restore gives the objects of an owner that the
-server does not have to the owner of the database, and prints a warning. It does
+server does not have to the owner of the database, and prints a warning. That owner and the login get
+the default privileges. It does
 not make a role that only has rights on the tables: make such a role first. On an
 external PostgreSQL of an installed release, the restore checks that each dump
 fits before it changes anything, as `backup verify` does.
