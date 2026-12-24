@@ -34,7 +34,7 @@ func newSandboxCmd() *cobra.Command {
 		Hidden:             true,
 		DisableFlagParsing: true,
 		RunE: func(*cobra.Command, []string) error {
-			return usageError("'nullify sandbox' is now 'nullify agent': create is start, get is show, logs is follow, approve and deny are answer, and pr is publish")
+			return usageError("'nullify sandbox' is now 'nullify agent': create is start, get is show, logs is follow, steer is send, approve and deny are answer, and pr is publish")
 		},
 	}
 }
