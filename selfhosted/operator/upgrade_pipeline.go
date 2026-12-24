@@ -890,12 +890,16 @@ func resumableJournal(ctx context.Context, k *kube, operation string) (*journal,
 	case j.State == journalForced:
 		return nil, fmt.Errorf("%w: nullify selfhosted maintenance off --force ended the %s of release %s, and the workloads run on the current helm revision; run it again without --resume", ErrNoJournal, j.Operation, k.release)
 	case j.Operation != operation:
-		return nil, fmt.Errorf("%w: the unfinished operation of release %s is %s, not %s", ErrNoJournal, k.release, j.Operation, operation)
+		class := ErrUnfinishedJournal
+		if j.State == journalRunning {
+			class = ErrMaintenanceLocked
+		}
+		return nil, fmt.Errorf("%w: the unfinished operation of release %s is %s, not %s; %s", class, k.release, j.Operation, operation, j.nextStep(k))
 	case j.State == journalRunning:
 		return nil, fmt.Errorf("%w: the %s of release %s is running in %s; wait until it ends. When that run no longer runs, nullify selfhosted maintenance unlock --force marks it failed (its preview prints how to confirm it)",
 			ErrMaintenanceLocked, j.Operation, k.release, j.Holder)
 	case !j.resumable():
-		return nil, fmt.Errorf("%w: the %s of release %s is %s", ErrNoJournal, j.Operation, k.release, j.State)
+		return nil, fmt.Errorf("%w: the %s of release %s is %s; %s", ErrUnfinishedJournal, j.Operation, k.release, j.State, j.nextStep(k))
 	}
 	if !j.finished(stepUpgrade) {
 		if err := j.refuseMasked(k); err != nil {
