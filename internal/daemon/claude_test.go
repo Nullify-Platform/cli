@@ -991,18 +991,22 @@ func TestAStartQuestionOfClaudeGetsNoKeys(t *testing.T) {
 }
 
 func TestClaudeObserverKeepsAMessageThatTheRelayLost(t *testing.T) {
-	var typedKeys []string
-	o := testObserver(t, false)
-	o.write = func(p []byte) error { typedKeys = append(typedKeys, string(p)); return nil }
-	o.relayUp(&fakeRelay{err: io.ErrClosedPipe}, claudeChannelHello{Ready: true})
+	synctest.Test(t, func(t *testing.T) {
+		var typedKeys []string
+		o := testObserver(t, false)
+		o.write = func(p []byte) error { typedKeys = append(typedKeys, string(p)); return nil }
+		o.relayUp(&fakeRelay{err: io.ErrClosedPipe}, claudeChannelHello{Ready: true})
 
-	require.NoError(t, o.deliver("add a test"))
-	require.NoError(t, o.deliver("and docs"))
-	o.hook("SessionStart", json.RawMessage(`{"source":"startup"}`))
-	o.hook("UserPromptSubmit", json.RawMessage(`{}`))
-	o.hook("Stop", json.RawMessage(`{}`))
+		require.NoError(t, o.deliver("add a test"))
+		require.NoError(t, o.deliver("and docs"))
+		o.hook("SessionStart", json.RawMessage(`{"source":"startup"}`))
+		time.Sleep(settled)
+		o.hook("UserPromptSubmit", json.RawMessage(`{}`))
+		o.hook("Stop", json.RawMessage(`{}`))
 
-	require.Equal(t, []string{"\x1b[200~add a test\x1b[201~", "\r", "\x1b[200~and docs\x1b[201~", "\r"}, typedKeys)
+		require.Equal(t, []string{"\x1b[200~add a test\x1b[201~", "\r", "\x1b[200~and docs\x1b[201~", "\r"}, typedKeys)
+		endObserver(o)
+	})
 }
 
 func TestOnlyANumberAnswersAQuestionOfClaude(t *testing.T) {
