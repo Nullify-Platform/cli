@@ -2,6 +2,7 @@ package operator
 
 import (
 	"bytes"
+	"cmp"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -260,9 +261,13 @@ func TestAFailedConfigSetGivesTheAIKeysTheirEarlierValue(t *testing.T) {
 // TestAFailedRollbackNamesOnlyAWorkingRevision fails a change and its rollback.
 func TestAFailedRollbackNamesOnlyAWorkingRevision(t *testing.T) {
 	const (
-		facts    = `{"manifest":"kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n","chart":{"metadata":{"version":"1.2.0"},"values":{"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"}}}}`
+		manifest = "kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n---\nkind: Deployment\nmetadata: {name: nullify-api}\n"
+		facts    = `{"manifest":"kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n---\nkind: Deployment\nmetadata: {name: nullify-api}\n","chart":{"metadata":{"version":"1.2.0"},"values":{"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"}}}}`
 		ready    = `{"items":[{"kind":"Deployment","metadata":{"name":"nullify-api","generation":1},"spec":{"replicas":1},"status":{"observedGeneration":1,"replicas":1,"readyReplicas":1,"updatedReplicas":1}}]}`
 		notReady = `{"items":[{"kind":"StatefulSet","metadata":{"name":"nullify-minio","generation":1},"spec":{"replicas":1},"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1}}]}`
+		dns      = `{"items":[{"kind":"Deployment","metadata":{"name":"nullify-sandbox-dns","generation":1},"spec":{"replicas":1},"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1}}]}`
+		stopped  = `{"items":[{"metadata":{"name":"nullify-api","annotations":{"nullify.io/replicas-before-restore":"1"}},"spec":{"replicas":0}}]}`
+		none     = `{"items":[]}`
 		rollback = "helm rollback nullify 3"
 		doctor   = "Run nullify selfhosted --kube-context prod doctor"
 	)
@@ -270,6 +275,8 @@ func TestAFailedRollbackNamesOnlyAWorkingRevision(t *testing.T) {
 		name      string
 		status    string
 		workloads response
+		jobs      string
+		owned     string
 		want      []string
 		notWant   string
 	}{
@@ -277,13 +284,17 @@ func TestAFailedRollbackNamesOnlyAWorkingRevision(t *testing.T) {
 		{name: "a workload was not ready", status: "deployed", workloads: response{out: notReady}, want: []string{doctor, "statefulset/nullify-minio 0/1 ready"}, notWant: rollback},
 		{name: "helm marked the revision as failed", status: "failed", workloads: response{out: ready}, want: []string{doctor, "helm gave it the status failed"}, notWant: rollback},
 		{name: "the workloads cannot be read", status: "deployed", workloads: response{exit: 1, stderr: "forbidden"}, want: []string{doctor, "forbidden"}, notWant: rollback},
-		{name: "no workloads", status: "deployed", workloads: response{out: `{"items":[]}`}, want: []string{doctor, "found no workloads"}, notWant: rollback},
+		{name: "a workload in the Job namespace was not ready", status: "deployed", workloads: response{out: ready}, jobs: dns, want: []string{doctor, "deployment/nullify-sandbox-dns 0/1 ready"}, notWant: rollback},
+		{name: "a maintenance run stopped Deployments", status: "deployed", workloads: response{out: ready}, owned: stopped, want: []string{doctor, "a maintenance run stopped Deployments"}, notWant: rollback},
+		{name: "a workload is missing", status: "deployed", workloads: response{out: none}, want: []string{doctor, "deployment/nullify-api is missing"}, notWant: rollback},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			testHome(t)
 			runHolder(t, "me@host/run-1")
 			tt.workloads.match = "kubectl*get deployment,statefulset,daemonset *"
 			fakeToolsWithInput(t, []response{
+				{match: "kubectl*-jobs get deployment,statefulset,daemonset *", out: cmp.Or(tt.jobs, none)},
+				{match: "kubectl*get deployments --selector *", out: cmp.Or(tt.owned, none)},
 				tt.workloads,
 				{match: "helm*upgrade nullify *--timeout*", exit: 1, stderr: "timed out"},
 				{match: "helm*rollback nullify 3*", exit: 1, stderr: "the rollback timed out"},
@@ -292,7 +303,7 @@ func TestAFailedRollbackNamesOnlyAWorkingRevision(t *testing.T) {
 				{match: "helm*get values*", out: `{"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"}}`},
 				{match: "helm*get metadata*", out: deployed},
 				{match: "helm*--dry-run=client*", out: facts},
-				{match: "helm*get manifest*", out: "kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n"},
+				{match: "helm*get manifest*", out: manifest},
 				{match: "kubectl*get configmap nullify-operator*", out: operator},
 				{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))},
 				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)},
@@ -308,6 +319,24 @@ func TestAFailedRollbackNamesOnlyAWorkingRevision(t *testing.T) {
 				require.ErrorContains(t, err, want)
 			}
 			require.NotContains(t, err.Error(), tt.notWant)
+		})
+	}
+}
+
+func TestWayBackNamesNoRevisionWithOtherSecretKeys(t *testing.T) {
+	last := helmState{Version: 3}
+	for _, tt := range []struct {
+		name       string
+		unproven   string
+		restoreErr error
+		want       string
+	}{
+		{name: "proven", want: "All workloads of revision 3 were ready before the change: run helm"},
+		{name: "unproven", unproven: "deployment/nullify-api is missing", want: "cannot prove that revision 3 does: deployment/nullify-api is missing. Run nullify selfhosted doctor"},
+		{name: "the Secrets keep the new keys", restoreErr: ErrCommand, want: "cannot prove that revision 3 does: it had other keys in the Secrets of the release. Run nullify selfhosted doctor"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Contains(t, wayBack(testKube(), last, tt.unproven, tt.restoreErr), tt.want)
 		})
 	}
 }
