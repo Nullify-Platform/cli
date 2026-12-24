@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,6 +28,32 @@ func maintenanceCommands(s *settings) []*cobra.Command {
 // --license flags.
 type sourceFlags struct {
 	cacheDir string
+	// given tells that the operator gave one of releaseSourceFlags.
+	given bool
+}
+
+// releaseSourceFlags are the flags that tell where a verified release comes from
+// and how to check it. A resume of an upgrade needs them again.
+var releaseSourceFlags = []string{"dist-url", "license", "release-cache", "release-key-file"}
+
+// repeatFlags returns the releaseSourceFlags that the operator gave, as
+// commandLine prints them. The folder of the cache can be made later, so its path
+// is always a full one. A licence that is not a regular file, such as a pipe,
+// cannot be read again: a resume then takes the licence of the cluster.
+func (f *sourceFlags) repeatFlags(flags *pflag.FlagSet, license string) (string, error) {
+	if f.cacheDir != "" {
+		full, err := filepath.Abs(f.cacheDir)
+		if err != nil {
+			return "", fmt.Errorf("find the folder of --release-cache: %w", err)
+		}
+		f.cacheDir = full
+	}
+	f.given = slices.ContainsFunc(releaseSourceFlags, flags.Changed)
+	names := slices.Clone(releaseSourceFlags)
+	if info, err := os.Stat(license); err != nil || !info.Mode().IsRegular() {
+		names = slices.DeleteFunc(names, func(name string) bool { return name == "license" })
+	}
+	return repeatFlags(flags, names...), nil
 }
 
 func (f *sourceFlags) add(flags *pflag.FlagSet) {
@@ -198,12 +226,19 @@ func upgradeCommand(s *settings) *cobra.Command {
 			if err := o.validate(s); err != nil {
 				return err
 			}
-			if err := fullPaths(cmd.Flags(), "chart", "values"); err != nil {
+			if err := fullPaths(cmd.Flags(), append(releaseSourceFlags, "chart", "values")...); err != nil {
 				return err
 			}
 			k, err := s.kube(cmd)
 			if err != nil {
 				return err
+			}
+			if o.repeatFlags, err = source.repeatFlags(cmd.Flags(), s.g.license); err != nil {
+				return err
+			}
+			o.sourceGiven = source.given
+			if s.g.license != "" && !strings.Contains(o.repeatFlags, " --license ") {
+				_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: warning: --license is not a regular file, so a resume command that this upgrade prints leaves it out: give --license again on a resume, or the licence in the cluster is used")
 			}
 			o.release.chart = chartSource{ref: s.chart, version: s.version}
 			o.release.values = s.values
