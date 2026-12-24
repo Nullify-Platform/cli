@@ -15,7 +15,6 @@ import (
 
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/apierror"
-	"github.com/nullify-platform/cli/internal/client"
 	"github.com/nullify-platform/cli/internal/output"
 	"github.com/spf13/cobra"
 )
@@ -543,17 +542,6 @@ func usageProgressBar(spent int64, limit *int64, width int) string {
 	return fmt.Sprintf("[%s%s] %3.0f%%", strings.Repeat("#", filled), strings.Repeat("-", width-filled), ratio*100)
 }
 
-func cmdAPIHostFromBaseURL(baseURL string) string {
-	u, err := url.Parse(baseURL)
-	if err != nil {
-		return strings.TrimPrefix(baseURL, "https://")
-	}
-	if u.Scheme == "https" && u.Path != "" && u.Path != "/" {
-		return baseURL
-	}
-	return u.Host
-}
-
 func doCmdAPIGet(ctx context.Context, c *api.Client, path string, query url.Values) ([]byte, error) {
 	merged := url.Values{}
 	for k, v := range c.DefaultParams {
@@ -578,9 +566,7 @@ func doCmdAPIGet(ctx context.Context, c *api.Client, path string, query url.Valu
 	if err != nil {
 		return nil, err
 	}
-	if c.Token != "" && client.BearerAllowed(cmdAPIHostFromBaseURL(c.BaseURL), req) {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-	}
+	c.SetBearer(req)
 	req.Header.Set("User-Agent", "Nullify-CLI/"+api.Version)
 
 	hc := c.HTTPClient
