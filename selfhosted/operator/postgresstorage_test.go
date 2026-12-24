@@ -308,9 +308,9 @@ func TestConfigSetOfTheSameValuesFinishesAFailedRevision(t *testing.T) {
 			fakeToolsWithInput(t, []response{
 				{match: "helm*status nullify --output json", out: `{"version":4,"info":{"status":"` + tt.status + `"}}`},
 				{match: "helm*list*", out: installed},
-				{match: "helm*get values*", out: `{"platform":"eks","domain":"a.example"}`},
+				{match: "helm*get values*", out: `{"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"}}`},
 				{match: "helm*get metadata*", out: deployed},
-				{match: "helm*--dry-run=client*", out: `{"manifest":"` + manifest + `","chart":{"metadata":{"version":"1.2.0"},"values":{"platform":"eks","domain":"a.example"}}}`},
+				{match: "helm*--dry-run=client*", out: `{"manifest":"` + manifest + `","chart":{"metadata":{"version":"1.2.0"},"values":{"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"}}}}`},
 				{match: "helm*get manifest*", out: strings.ReplaceAll(manifest, `\n`, "\n")},
 				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)},
 			})
