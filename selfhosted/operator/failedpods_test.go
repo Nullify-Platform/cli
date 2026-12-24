@@ -49,7 +49,7 @@ func TestAFailedRolloutKeepsItsPods(t *testing.T) {
 			var stderr bytes.Buffer
 			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &stderr}
 
-			err := waitRollouts(t.Context(), k, []waitTarget{{ref: "deployment/nullify-ai-gateway"}}, "1m")
+			err := waitRollouts(t.Context(), k, []waitTarget{{ref: "deployment/nullify-ai-gateway"}}, time.Now(), "1m")
 
 			require.ErrorIs(t, err, ErrCommand)
 			require.ErrorContains(t, err, tt.wantText)
