@@ -70,3 +70,41 @@ func TestGeneratedClientSendsTheTokenOnlyToItsAPIHost(t *testing.T) {
 		require.Empty(t, auth, url)
 	}
 }
+
+func TestSetBearer(t *testing.T) {
+	const install = "nullify.example.com/api"
+	tests := []struct {
+		name string
+		host string
+		url  string
+		want string
+	}{
+		{name: "self-hosted path below the API path", host: install, url: "https://nullify.example.com/api/admin/x", want: "Bearer secret"},
+		{name: "self-hosted port 443", host: install, url: "https://nullify.example.com:443/api/admin/x", want: "Bearer secret"},
+		{name: "self-hosted configured port", host: "nullify.example.com:8443/api", url: "https://nullify.example.com:8443/api/admin/x", want: "Bearer secret"},
+		{name: "self-hosted proxy prefix", host: "tools.example.com/nullify/api", url: "https://tools.example.com/nullify/api/admin/x", want: "Bearer secret"},
+		{name: "self-hosted API at the root", host: "api.nullify.example.com/", url: "https://api.nullify.example.com/admin/x", want: "Bearer secret"},
+		{name: "hosted instance", host: "acme.nullify.ai", url: "https://api.acme.nullify.ai/admin/x", want: "Bearer secret"},
+		{name: "path outside the API path", host: install, url: "https://nullify.example.com/admin/x"},
+		{name: "path that only starts like the API path", host: install, url: "https://nullify.example.com/apix/admin"},
+		{name: "path outside the proxy prefix", host: "tools.example.com/nullify/api", url: "https://tools.example.com/api/admin/x"},
+		{name: "dot-dot out of the API path", host: install, url: "https://nullify.example.com/api/../admin/x"},
+		{name: "another host", host: install, url: "https://evil.example.com/api/admin/x"},
+		{name: "host that ends like the API host", host: install, url: "https://evil-nullify.example.com/api/admin/x"},
+		{name: "host that starts like the API host", host: install, url: "https://nullify.example.com.evil.example/api/admin/x"},
+		{name: "another port", host: install, url: "https://nullify.example.com:8443/api/admin/x"},
+		{name: "default port for a configured port", host: "nullify.example.com:8443/api", url: "https://nullify.example.com/api/admin/x"},
+		{name: "http", host: install, url: "http://nullify.example.com/api/admin/x"},
+		{name: "userinfo", host: install, url: "https://user@nullify.example.com/api/admin/x"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tt.url, nil)
+			require.ErrorIs(t, err, nil)
+
+			NewClient(tt.host, "secret", nil).SetBearer(req)
+
+			require.Equal(t, tt.want, req.Header.Get("Authorization"))
+		})
+	}
+}

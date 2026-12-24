@@ -42,9 +42,7 @@ func (c *Client) DoRaw(
 		return 0, nil, nil, err
 	}
 
-	if c.Token != "" && client.BearerAllowed(c.effectiveHost(), req) {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-	}
+	c.SetBearer(req)
 	req.Header.Set("User-Agent", "Nullify-CLI/"+Version)
 	req.Header.Set("Accept", "application/json")
 	if contentType != "" {
@@ -100,6 +98,15 @@ func (c *Client) DoJSON(
 		return fmt.Errorf("decode response from %s: %w", path, err)
 	}
 	return nil
+}
+
+// SetBearer adds the client's token to req when req goes to the API that the
+// client was built for: the same https host and port and, for a self-hosted
+// install, a path below its API path. Any other request stays without it.
+func (c *Client) SetBearer(req *http.Request) {
+	if c.Token != "" && client.BearerAllowed(c.effectiveHost(), req) {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
 }
 
 func (c *Client) effectiveHost() string {
