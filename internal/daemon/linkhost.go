@@ -254,7 +254,7 @@ func (h *LinkHost) CancelSent(localID, requestID string) error {
 }
 
 // Command runs a command that the link authorized. A taken-over session
-// refuses messages from anyone but its controller.
+// refuses a message or a release from anyone but its controller.
 func (h *LinkHost) Command(_ context.Context, localID string, cmd agentwire.Command) string {
 	sess, err := h.own(localID)
 	if err != nil {
@@ -276,6 +276,9 @@ func (h *LinkHost) Command(_ context.Context, localID string, cmd agentwire.Comm
 	case agentwire.CommandTakeover:
 		err = h.setController(sess, cmd.Actor.UserID, "taken over by "+cmd.Actor.UserID)
 	case agentwire.CommandRelease:
+		if info.Controller != "" && info.Controller != cmd.Actor.UserID {
+			return agentlink.AckTakenOver
+		}
 		err = h.setController(sess, "", "released to the agent")
 	default:
 		return agentlink.AckUnsupported
