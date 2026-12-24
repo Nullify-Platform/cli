@@ -23,7 +23,7 @@ func scansByType(rest string, rows map[string]string) func(*http.Request) (int, 
 		if !ok {
 			row = rest
 		}
-		return http.StatusOK, `{"repositories":[` + row + `]}`
+		return http.StatusOK, `{"totalCount":1,"repositories":[` + row + `]}`
 	}
 }
 
@@ -35,7 +35,10 @@ func TestCICommandsNeedAFinishedScan(t *testing.T) {
 	fullPage := strings.Repeat(otherRow+",", 499) + otherRow
 	laterPage := func(r *http.Request) (int, string) {
 		rows := map[string]string{"0": fullPage, "500": otherRow, "501": finishedRow}
-		return http.StatusOK, `{"repositories":[` + rows[r.URL.Query().Get("offset")] + `]}`
+		return http.StatusOK, `{"totalCount":502,"repositories":[` + rows[r.URL.Query().Get("offset")] + `]}`
+	}
+	samePage := func(*http.Request) (int, string) {
+		return http.StatusOK, `{"totalCount":3,"repositories":[` + otherRow + `]}`
 	}
 	both := []*cobra.Command{ciGateCmd, ciReportCmd}
 	gate := []*cobra.Command{ciGateCmd}
@@ -68,6 +71,7 @@ func TestCICommandsNeedAFinishedScan(t *testing.T) {
 		{name: "the server has no row at all", commands: both, repository: codeAndSecrets, scans: scansByType("", nil), out: "No scan state for this token, so maybe not covered: sast, sca_dependencies, sca_containers, secrets"},
 		{name: "a uuid in another case", commands: gate, flags: map[string]string{"repository-id": testRepositoryUUID}, repository: strings.Replace(codeAndSecrets, `"42"`, `"{`+testRepositoryUUID+`}"`, 1), scans: scansByType(strings.Replace(finishedRow, `"42"`, `"{`+strings.ToUpper(testRepositoryUUID)+`}"`, 1), nil), out: "Gate passed", notOut: "covered"},
 		{name: "the row is on the third page", commands: both, repository: codeAndSecrets, scans: laterPage, notOut: "not covered"},
+		{name: "the server ignores the offset", commands: both, repository: codeAndSecrets, scans: samePage, out: "No scan state for this token, so maybe not covered: sast, sca_dependencies, sca_containers, secrets"},
 		{name: "every repository", commands: both, flags: map[string]string{"all-repositories": "true"}, repository: codeAndSecrets, scans: scansByType(unfinishedRow, nil), notOut: "not covered"},
 		{name: "the server refuses the scan state", commands: both, repository: codeAndSecrets, scans: answer(http.StatusForbidden, `{}`), exit: ExitAuthError, wantErr: errScanStateRead, text: "finding:read"},
 		{name: "the server does not accept the token", commands: both, repository: codeAndSecrets, scans: answer(http.StatusUnauthorized, `{}`), exit: ExitAuthError, wantErr: errScanStateRead, text: "not expired"},

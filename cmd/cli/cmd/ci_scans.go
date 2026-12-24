@@ -84,9 +84,9 @@ func scanCoverageRow(ctx context.Context, c *api.Client, repo models.ModelsRepos
 		if i >= 0 {
 			return &page.Repositories[i], nil
 		}
-		if len(page.Repositories) == 0 {
+		offset += len(page.Repositories)
+		if len(page.Repositories) == 0 || page.TotalCount == nil || offset >= *page.TotalCount {
 			return nil, nil
 		}
-		offset += len(page.Repositories)
 	}
 }
