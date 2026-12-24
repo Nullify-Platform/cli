@@ -153,7 +153,7 @@ func TestFreeForResume(t *testing.T) {
 		{name: "a revision from before the upgrade", status: strings.Replace(own, "11:50", "10:50", 1), secret: helmSecret(t, "1.3.0"), steps: started, pending: true, wantErr: ErrHelmPending, want: "nullify selfhosted rollback --backup /b"},
 		{name: "a journal without helm upgrade", status: own, secret: helmSecret(t, "1.3.0"), steps: append([]journalStep{{Name: stepMigrate, State: stepDone}}, started[:1]...), pending: true, wantErr: ErrHelmPending, want: "nullify selfhosted rollback --backup /b"},
 		{name: "a record that cannot be read", status: own, secret: `{"data":{"release":"eA=="}}`, steps: started, pending: true, wantErr: ErrHelmPending, want: "nullify selfhosted rollback --backup /b"},
-		{name: "a hook Job that works", status: own, secret: helmSecret(t, "1.3.0"), steps: started, jobs: hook, pending: true, wantErr: ErrHelmPending, want: "hook Job nullify-migrate did not finish"},
+		{name: "a hook Job that works", status: own, secret: helmSecret(t, "1.3.0"), steps: started, jobs: hook, pending: true, wantErr: ErrHelmPending, want: "a hook Job of helm did not finish: Job nullify-migrate. Run this command again when that Job ended"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

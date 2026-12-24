@@ -220,7 +220,7 @@ func stopWorkloads(ctx context.Context, k *kube, values *chartValues, timeout st
 
 	jobs := k.in(values.jobsNamespace(k.namespace))
 	owned := func(j job) bool { return releaseJob(k.release, cronJobs, j) }
-	tasks := func(j job) bool { return j.Metadata.Labels[jobOwnerLabel] == k.release }
+	tasks := func(j job) bool { return taskJob(k.release, j) }
 	if _, err := deleteUnfinishedJobs(ctx, k, owned); err != nil {
 		return err
 	}
@@ -251,6 +251,51 @@ func releaseJob(release string, cronJobs []string, j job) bool {
 		}
 	}
 	return false
+}
+
+// taskJob reports a Job that the running release started for a scan or a task.
+func taskJob(release string, j job) bool { return j.Metadata.Labels[jobOwnerLabel] == release }
+
+// previewStoppedJobs prints the unfinished Jobs that a rollback would stop and
+// delete now. It says so when this account cannot list them all, and changes nothing.
+func previewStoppedJobs(ctx context.Context, k *kube, values *chartValues) error {
+	names, err := stoppedJobs(ctx, k, values)
+	if err != nil && !refusedByRBAC(err) {
+		return err
+	}
+	if len(names) > 0 {
+		_, _ = fmt.Fprintf(k.stdout, "note: these Jobs of the release did not finish, and the rollback stops and deletes them first: %s\n", strings.Join(names, ", "))
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(k.stdout, "note: this account cannot list all Jobs, so the rollback can stop and delete more than this preview names: %v\n", err)
+	}
+	return nil
+}
+
+// stoppedJobs names the unfinished Jobs that stopWorkloads would delete now,
+// and counts those of scans and tasks. With an error, it returns what it found
+// before.
+func stoppedJobs(ctx context.Context, k *kube, values *chartValues) ([]string, error) {
+	cronJobs, err := releaseCronJobs(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	var schedules []string
+	for _, item := range cronJobs.Items {
+		schedules = append(schedules, item.Metadata.Name)
+	}
+	owned := func(j job) bool { return releaseJob(k.release, schedules, j) }
+	names, err := unfinishedJobs(ctx, k, owned)
+	if err != nil {
+		return nil, err
+	}
+
+	jobs := k.in(values.jobsNamespace(k.namespace))
+	tasks, err := unfinishedJobs(ctx, jobs, func(j job) bool { return taskJob(k.release, j) && !owned(j) })
+	if len(tasks) > 0 {
+		names = append(names, fmt.Sprintf("%d of scans and tasks in namespace %s", len(tasks), jobs.namespace))
+	}
+	return names, err
 }
 
 // ownedSelector selects the objects that the chart of the release renders.
@@ -338,16 +383,29 @@ func waitTemporalStarted(ctx context.Context, k *kube, values *chartValues, time
 // pull their images.
 const pullCredentialsComponent = "pull-credentials"
 
-func suspendCronJobs(ctx context.Context, k *kube) ([]string, error) {
+// releaseCronJobs lists the CronJobs that a maintenance window suspends.
+func releaseCronJobs(ctx context.Context, k *kube) (cronJobList, error) {
 	var list cronJobList
 	if err := k.getJSON(ctx, &list, "cronjobs", "--selector", ownedSelector(k.release)); err != nil {
-		return nil, fmt.Errorf("list the CronJobs: %w", err)
+		return list, fmt.Errorf("list the CronJobs: %w", err)
+	}
+	kept := list.Items[:0]
+	for _, item := range list.Items {
+		if item.Metadata.Labels["app.kubernetes.io/component"] != pullCredentialsComponent {
+			kept = append(kept, item)
+		}
+	}
+	list.Items = kept
+	return list, nil
+}
+
+func suspendCronJobs(ctx context.Context, k *kube) ([]string, error) {
+	list, err := releaseCronJobs(ctx, k)
+	if err != nil {
+		return nil, err
 	}
 	var names []string
 	for _, item := range list.Items {
-		if item.Metadata.Labels["app.kubernetes.io/component"] == pullCredentialsComponent {
-			continue
-		}
 		annotations := map[string]any{}
 		if item.Metadata.Annotations[suspendAnnotation] == "" {
 			annotations[suspendAnnotation] = strconv.FormatBool(item.Spec.Suspend)
