@@ -23,6 +23,10 @@ const (
 	// in a sandbox must not reach. The release starts its sandboxes all the same.
 	sandboxExposureCheck = "sandbox exposure"
 
+	// sandboxPortCheck fails when the Pod does not reach a ready resolver Pod
+	// of the sandboxes over TCP, on the port that these Pods listen on.
+	sandboxPortCheck = "sandbox TCP port 5353"
+
 	// sandboxReleaseTarget is the target that the release also tests before it
 	// starts a sandbox.
 	sandboxReleaseTarget = "kubernetes-api-service"
@@ -37,9 +41,19 @@ const (
 
 	sandboxProbeDone      = "probe-done"
 	sandboxProbeNoNetwork = "no-network"
+	sandboxResolverOpen   = "resolver-open "
+	sandboxResolverClosed = "resolver-closed "
+
+	// sandboxResolverPort is the TCP port of the resolver Service of the
+	// sandboxes.
+	sandboxResolverPort = "dns-tcp"
 
 	sandboxIsolationFix = "on EKS give the sandbox Pods a security group of their own (advanced.jobs.sandbox.securityGroupIds, with ENABLE_POD_ENI set to \"true\" in the configuration of the vpc-cni add-on), because the VPC CNI does not apply " +
 		"NetworkPolicy to the addresses of the nodes and the control plane; on other clusters use a network plugin that does (Calico or Cilium)"
+
+	sandboxPortFix = "open TCP port 5353 from the sandbox Pods to the Pods and nodes of the cluster in the security group, the firewall and the cluster-wide network policies, " +
+		"and check that the sandbox-dns Deployment runs; do this before you upgrade. On EKS the security group sandbox_pod_security_group of the infra/eks module has this port open; " +
+		"a security group of your own needs an egress rule for TCP 5353 to the security groups of the cluster and the nodes, and these need the ingress rule from it"
 )
 
 // sandboxProbeLimit is how long the probe Pod may take to start and to end, for
@@ -52,15 +66,23 @@ const sandboxProbeLimit = 7 * time.Minute
 // script proves with it, before and after, that the network of the Pod works.
 // A network plugin can apply its rules some seconds after the Pod starts, so
 // the script waits first, and reports a target only when a second connection
-// opens too.
+// opens too. It prints "resolver-open <host>:<port>" or "resolver-closed
+// <host>:<port>" for each address of RESOLVERS, also when CONTROL does not
+// answer.
 const sandboxProbeScript = `reach() { nc -z -w 5 "${1%:*}" "${1##*:}" 2>/dev/null; }
+resolvers() {
+  for address in $RESOLVERS; do
+    if reach "$address" || { sleep 5; reach "$address"; }; then echo "` + sandboxResolverOpen + `$address"; else echo "` + sandboxResolverClosed + `$address"; fi
+  done
+}
 tries=0
 until reach "$CONTROL"; do
   tries=$((tries + 1))
-  if [ "$tries" -ge 12 ]; then echo ` + sandboxProbeNoNetwork + `; exit 0; fi
+  if [ "$tries" -ge 12 ]; then resolvers; echo ` + sandboxProbeNoNetwork + `; exit 0; fi
   sleep 5
 done
 sleep 15
+resolvers
 for target in $TARGETS; do
   (
     address=${target#*=}
@@ -97,10 +119,14 @@ type kubernetesEndpointSlices struct {
 	Items []struct {
 		AddressType string `json:"addressType"`
 		Endpoints   []struct {
-			Addresses []string `json:"addresses"`
+			Addresses  []string `json:"addresses"`
+			Conditions struct {
+				Ready *bool `json:"ready"`
+			} `json:"conditions"`
 		} `json:"endpoints"`
 		Ports []struct {
-			Port int `json:"port"`
+			Name string `json:"name"`
+			Port int    `json:"port"`
 		} `json:"ports"`
 	} `json:"items"`
 }
@@ -125,10 +151,10 @@ type clusterNodes struct {
 // so its row is NOT CHECKED.
 func probeSandboxIsolation(ctx context.Context, k *kube, values *chartValues, r *report) {
 	notChecked := func(err error) {
-		r.notChecked(sandboxIsolationCheck, err.Error(), "correct the cause and run nullify selfhosted doctor again")
+		sandboxesNotChecked(r, err.Error(), "correct the cause and run nullify selfhosted doctor again")
 	}
 	if !values.Advanced.NetworkPolicy.Enabled {
-		r.notChecked(sandboxIsolationCheck, "advanced.networkPolicy.enabled is false, so the release has no rules for the sandboxes", "set advanced.networkPolicy.enabled to true")
+		sandboxesNotChecked(r, "advanced.networkPolicy.enabled is false, so the release has no rules for the sandboxes", "set advanced.networkPolicy.enabled to true")
 		return
 	}
 
@@ -142,7 +168,17 @@ func probeSandboxIsolation(ctx context.Context, k *kube, values *chartValues, r 
 		notChecked(err)
 		return
 	}
+	if scheduling.resolver == "" {
+		r.notChecked(sandboxIsolationCheck, "the release names no resolver for its sandboxes, and the test needs one", "upgrade the release and run nullify selfhosted doctor again")
+		r.skip(sandboxPortCheck, "the release has no resolver for its sandboxes")
+		return
+	}
 	control, err := sandboxResolver(ctx, k, scheduling.resolver)
+	if err != nil {
+		notChecked(err)
+		return
+	}
+	resolvers, err := readSandboxResolverPods(ctx, k, scheduling.resolver)
 	if err != nil {
 		notChecked(err)
 		return
@@ -157,7 +193,7 @@ func probeSandboxIsolation(ctx context.Context, k *kube, values *chartValues, r 
 		return
 	}
 
-	manifest, err := sandboxProbePod(k.release, deployment.Spec.Template, scheduling, control, targets)
+	manifest, err := sandboxProbePod(k.release, deployment.Spec.Template, scheduling, control, resolvers, targets)
 	if err != nil {
 		notChecked(err)
 		return
@@ -167,15 +203,21 @@ func probeSandboxIsolation(ctx context.Context, k *kube, values *chartValues, r 
 		notChecked(err)
 		return
 	}
-	for _, result := range sandboxIsolationResults(output, control, len(targets)) {
+	for _, result := range append(sandboxIsolationResults(output, control, len(targets)), sandboxPortResult(output, resolvers)) {
 		r.add(result)
 	}
 }
 
+// sandboxesNotChecked adds the rows of the sandbox test when it did not run.
+func sandboxesNotChecked(r *report, why, fix string) {
+	r.notChecked(sandboxIsolationCheck, why, fix)
+	r.notChecked(sandboxPortCheck, why, fix)
+}
+
 // testInstalledSandboxes runs the isolation test once after an install and adds
 // its rows to r. A row fails when the sandboxes of the release do not start. An
-// exposure is a warning, because the release works and the install is done;
-// doctor fails on it. The first Ctrl-C ends the test and deletes its Pod.
+// exposure and a closed resolver port are warnings, because the install is
+// done; doctor fails on them. The first Ctrl-C ends the test and deletes its Pod.
 func testInstalledSandboxes(ctx context.Context, k *kube, values *chartValues, r *report) error {
 	ctx, stop := interruptible(ctx)
 	defer stop()
@@ -187,7 +229,7 @@ func testInstalledSandboxes(ctx context.Context, k *kube, values *chartValues, r
 	}
 
 	for _, result := range found.results {
-		if result.check == sandboxExposureCheck && result.status == statusFail {
+		if result.check != sandboxIsolationCheck && result.status == statusFail {
 			result.status = statusWarn
 		}
 		r.add(result)
@@ -237,6 +279,32 @@ func sandboxIsolationResults(output, control string, targets int) []checkResult 
 	return []checkResult{result, {check: sandboxExposureCheck, status: statusFail, fix: sandboxIsolationFix,
 		detail: "a Pod with the labels of a sandbox reaches " + strings.Join(exposed, ", ") +
 			"; the release does not test these addresses, so it starts sandboxes, and the code of a scanned repository can connect to them"}}
+}
+
+// sandboxPortResult judges the log of the probe Pod: a sandbox must reach every
+// ready resolver Pod over TCP, because the Service can choose each of them.
+func sandboxPortResult(output string, resolvers []string) checkResult {
+	if len(resolvers) == 0 {
+		return checkResult{check: sandboxPortCheck, status: statusSkip, detail: "the release has no ready Pod of the sandbox resolver"}
+	}
+	var open, closed []string
+	for line := range strings.SplitSeq(output, "\n") {
+		line = strings.TrimSpace(line)
+		if address, ok := strings.CutPrefix(line, sandboxResolverOpen); ok {
+			open = append(open, address)
+		}
+		if address, ok := strings.CutPrefix(line, sandboxResolverClosed); ok {
+			closed = append(closed, address)
+		}
+	}
+	switch {
+	case len(closed) > 0:
+		return checkResult{check: sandboxPortCheck, status: statusFail, fix: sandboxPortFix,
+			detail: "a Pod with the labels of a sandbox does not reach the sandbox resolver at " + strings.Join(closed, ", ") + "; the next release requires this port for sandboxes"}
+	case len(open) == len(resolvers):
+		return checkResult{check: sandboxPortCheck, status: statusPass, detail: "a Pod with the labels of a sandbox reaches the sandbox resolver at " + strings.Join(open, ", ")}
+	}
+	return checkResult{check: sandboxPortCheck, status: statusNotChecked, detail: "the probe Pod did not run to its end: " + cell(output), fix: "run nullify selfhosted doctor again"}
 }
 
 func readSandboxProbeTargets(ctx context.Context, k *kube) ([]sandboxProbeTarget, error) {
@@ -345,8 +413,36 @@ func sandboxResolver(ctx context.Context, k *kube, service string) (string, erro
 	return net.JoinHostPort(resolver.Spec.ClusterIP, "53"), nil
 }
 
+// readSandboxResolverPods returns the address of each ready Pod of service, with
+// the port that it listens on for DNS over TCP. It leaves out IPv6 addresses.
+func readSandboxResolverPods(ctx context.Context, k *kube, service string) ([]string, error) {
+	namespace, serviceName, _ := strings.Cut(service, "/")
+	var slices kubernetesEndpointSlices
+	if err := k.in(namespace).getJSON(ctx, &slices, "endpointslices", "--selector", "kubernetes.io/service-name="+serviceName); err != nil {
+		return nil, fmt.Errorf("read the Pods of the sandbox resolver: %w", err)
+	}
+
+	var addresses []string
+	for _, slice := range slices.Items {
+		for _, port := range slice.Ports {
+			if slice.AddressType != "IPv4" || port.Name != sandboxResolverPort {
+				continue
+			}
+			for _, endpoint := range slice.Endpoints {
+				if endpoint.Conditions.Ready != nil && !*endpoint.Conditions.Ready {
+					continue
+				}
+				for _, address := range endpoint.Addresses {
+					addresses = append(addresses, net.JoinHostPort(address, strconv.Itoa(port.Port)))
+				}
+			}
+		}
+	}
+	return addresses, nil
+}
+
 // sandboxProbePod is the Pod that tests the isolation of a sandbox guest.
-func sandboxProbePod(release string, template podTemplate, scheduling sandboxScheduling, control string, targets []sandboxProbeTarget) (map[string]any, error) {
+func sandboxProbePod(release string, template podTemplate, scheduling sandboxScheduling, control string, resolvers []string, targets []sandboxProbeTarget) (map[string]any, error) {
 	addresses := make([]string, 0, len(targets))
 	for _, target := range targets {
 		addresses = append(addresses, target.String())
@@ -354,7 +450,7 @@ func sandboxProbePod(release string, template podTemplate, scheduling sandboxSch
 
 	return networkProbePod(release, template, scheduling, networkProbe{
 		name: "sandbox-probe", class: sandboxProbeClass, script: sandboxProbeScript,
-		env: map[string]string{"CONTROL": control, "TARGETS": strings.Join(addresses, " ")},
+		env: map[string]string{"CONTROL": control, "RESOLVERS": strings.Join(resolvers, " "), "TARGETS": strings.Join(addresses, " ")},
 	})
 }
 

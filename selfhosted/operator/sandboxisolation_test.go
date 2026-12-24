@@ -25,7 +25,12 @@ const (
 	testProbeConfig = `{"data":{"NULLIFY_SANDBOX_RUNTIME_CLASS":"gvisor","NULLIFY_SANDBOX_NODE_SELECTOR":"{\"nullify.io/pool\":\"sandboxes\"}",
 		"NULLIFY_SANDBOX_TOLERATIONS":"[{\"operator\":\"Exists\"}]","NULLIFY_SANDBOX_SERVICE_ACCOUNT":"nullify-sandbox",
 		"NULLIFY_SANDBOX_DNS_SERVICE":"nullify-jobs/nullify-sandbox-dns"}}`
-	testProbeAPI = `{"spec":{"template":{"spec":{
+	testResolverSlices = `{"items":[
+		{"addressType":"IPv4","endpoints":[{"addresses":["10.0.37.53"],"conditions":{"ready":true}},{"addresses":["10.0.38.53"]},{"addresses":["10.0.39.53"],"conditions":{"ready":false}}],
+			"ports":[{"name":"dns","port":5353},{"name":"dns-tcp","port":5353}]},
+		{"addressType":"IPv6","endpoints":[{"addresses":["fd00::53"]}],"ports":[{"name":"dns-tcp","port":5353}]}]}`
+	resolversOpen = "resolver-open 10.0.37.53:5353\nresolver-open 10.0.38.53:5353\n"
+	testProbeAPI  = `{"spec":{"template":{"spec":{
 		"imagePullSecrets":[{"name":"nullify-registry"}],"securityContext":{"runAsNonRoot":true},
 		"initContainers":[{"name":"wait-for-schema","image":"registry.example/schema-runner:1"}]}}}}`
 )
@@ -34,7 +39,8 @@ const (
 // it starts its Pod.
 var sandboxProbeCluster = []response{
 	{match: "kubectl*--namespace default get service kubernetes*", out: testAPIService},
-	{match: "kubectl*get endpointslices*", out: testAPISlices},
+	{match: "kubectl*--namespace default get endpointslices*", out: testAPISlices},
+	{match: "kubectl*--namespace nullify-jobs get endpointslices*service-name=nullify-sandbox-dns*", out: testResolverSlices},
 	{match: "kubectl*get nodes*", out: testProbeNodes},
 	{match: "kubectl*get configmap nullify-config*", out: testProbeConfig},
 	{match: "kubectl*--namespace nullify-jobs get service nullify-sandbox-dns*", out: `{"spec":{"clusterIP":"172.20.0.53"}}`},
@@ -76,6 +82,13 @@ func TestProbeSandboxIsolation(t *testing.T) {
 	setup := sandboxProbeCluster
 	const again = "run nullify selfhosted doctor again"
 	const exposed = "; the release does not test these addresses, so it starts sandboxes, and the code of a scanned repository can connect to them"
+	portOpen := checkResult{check: "sandbox TCP port 5353", status: statusPass, detail: "a Pod with the labels of a sandbox reaches the sandbox resolver at 10.0.37.53:5353, 10.0.38.53:5353"}
+	portNotChecked := func(detail, fix string) checkResult {
+		return checkResult{check: "sandbox TCP port 5353", status: statusNotChecked, detail: detail, fix: fix}
+	}
+	noNetwork := checkResult{check: "sandbox isolation", status: statusNotChecked, detail: "the probe Pod does not reach the resolver of the sandboxes (" + control + "), so its blocked connections prove nothing",
+		fix: "nullify selfhosted status shows whether the sandbox-dns Pods run; then " + again}
+	isolated := checkResult{check: "sandbox isolation", status: statusPass, detail: "a Pod with the labels of a sandbox reaches none of 6 Kubernetes API, kubelet, node SSH and metadata addresses"}
 	waits := response{match: "kubectl*wait*", exit: 1, stderr: "error: timed out waiting for the condition on pods/nullify-sandbox-probe"}
 	tests := []struct {
 		name      string
@@ -84,36 +97,52 @@ func TestProbeSandboxIsolation(t *testing.T) {
 		wantPod   bool
 		wantWaits int
 	}{
-		{name: "isolated", wantPod: true, wantWaits: 1, responses: append([]response{{match: "kubectl*logs*", out: "probe-done\n"}}, setup...),
-			want: []checkResult{{check: "sandbox isolation", status: statusPass, detail: "a Pod with the labels of a sandbox reaches none of 6 Kubernetes API, kubelet, node SSH and metadata addresses"}}},
+		{name: "isolated", wantPod: true, wantWaits: 1, responses: append([]response{{match: "kubectl*logs*", out: resolversOpen + "probe-done\n"}}, setup...),
+			want: []checkResult{isolated, portOpen}},
+		{name: "one resolver Pod is closed on its TCP port", wantPod: true, wantWaits: 1,
+			responses: append([]response{{match: "kubectl*logs*", out: "resolver-open 10.0.37.53:5353\nresolver-closed 10.0.38.53:5353\nprobe-done\n"}}, setup...),
+			want: []checkResult{isolated, {check: "sandbox TCP port 5353", status: statusFail, fix: sandboxPortFix,
+				detail: "a Pod with the labels of a sandbox does not reach the sandbox resolver at 10.0.38.53:5353; the next release requires this port for sandboxes"}}},
+		{name: "no resolver answers over TCP", wantPod: true, wantWaits: 1,
+			responses: append([]response{{match: "kubectl*logs*", out: "resolver-closed 10.0.37.53:5353\nresolver-closed 10.0.38.53:5353\nno-network\n"}}, setup...),
+			want: []checkResult{noNetwork, {check: "sandbox TCP port 5353", status: statusFail, fix: sandboxPortFix,
+				detail: "does not reach the sandbox resolver at 10.0.37.53:5353, 10.0.38.53:5353;"}}},
+		{name: "no resolver Pod is ready", wantPod: true, wantWaits: 1,
+			responses: append([]response{{match: "kubectl*logs*", out: "no-network\n"}, {match: "kubectl*get endpointslices*service-name=nullify-sandbox-dns*", out: `{"items":[]}`}}, setup...),
+			want:      []checkResult{noNetwork, {check: "sandbox TCP port 5353", status: statusSkip, detail: "the release has no ready Pod of the sandbox resolver"}}},
+		{name: "the release has no resolver", responses: append([]response{{match: "kubectl*get configmap nullify-config*", out: `{"data":{}}`}}, setup...),
+			want: []checkResult{{check: "sandbox isolation", status: statusNotChecked, detail: "the release names no resolver for its sandboxes", fix: "upgrade the release and " + again},
+				{check: "sandbox TCP port 5353", status: statusSkip, detail: "the release has no resolver for its sandboxes"}}},
+		{name: "the resolver Pods cannot be read", responses: append([]response{{match: "kubectl*get endpointslices*service-name=nullify-sandbox-dns*", exit: 1, stderr: "Forbidden"}}, setup...),
+			want: []checkResult{{check: "sandbox isolation", status: statusNotChecked, detail: "read the Pods of the sandbox resolver", fix: "correct the cause and " + again},
+				portNotChecked("read the Pods of the sandbox resolver", "correct the cause and "+again)}},
 		{name: "reaches the API and a kubelet", wantPod: true, wantWaits: 1,
-			responses: append([]response{{match: "kubectl*logs*", out: "reached kubernetes-api-service 172.20.0.1:443\nreached kubelet-node-a 10.0.36.236:10250\nprobe-done\n"}}, setup...),
+			responses: append([]response{{match: "kubectl*logs*", out: resolversOpen + "reached kubernetes-api-service 172.20.0.1:443\nreached kubelet-node-a 10.0.36.236:10250\nprobe-done\n"}}, setup...),
 			want: []checkResult{
 				{check: "sandbox isolation", status: statusFail, fix: sandboxIsolationFix,
 					detail: "a Pod with the labels of a sandbox reaches kubernetes-api-service 172.20.0.1:443, so the release refuses to start every sandbox"},
-				{check: "sandbox exposure", status: statusFail, fix: sandboxIsolationFix, detail: "a Pod with the labels of a sandbox reaches kubelet-node-a 10.0.36.236:10250" + exposed}}},
+				{check: "sandbox exposure", status: statusFail, fix: sandboxIsolationFix, detail: "a Pod with the labels of a sandbox reaches kubelet-node-a 10.0.36.236:10250" + exposed}, portOpen}},
 		{name: "reaches only addresses that the release does not test", wantPod: true, wantWaits: 1,
-			responses: append([]response{{match: "kubectl*logs*", out: "reached kubernetes-api-endpoint 10.0.37.9:443\nreached ssh-node-a 10.0.36.236:22\nreached instance-metadata 169.254.169.254:80\nprobe-done\n"}}, setup...),
+			responses: append([]response{{match: "kubectl*logs*", out: resolversOpen + "reached kubernetes-api-endpoint 10.0.37.9:443\nreached ssh-node-a 10.0.36.236:22\nreached instance-metadata 169.254.169.254:80\nprobe-done\n"}}, setup...),
 			want: []checkResult{
 				{check: "sandbox isolation", status: statusPass, detail: "a Pod with the labels of a sandbox does not reach the Kubernetes API Service, which the release tests before it starts a sandbox"},
 				{check: "sandbox exposure", status: statusFail, fix: sandboxIsolationFix,
-					detail: "a Pod with the labels of a sandbox reaches kubernetes-api-endpoint 10.0.37.9:443, ssh-node-a 10.0.36.236:22, instance-metadata 169.254.169.254:80" + exposed}}},
+					detail: "a Pod with the labels of a sandbox reaches kubernetes-api-endpoint 10.0.37.9:443, ssh-node-a 10.0.36.236:22, instance-metadata 169.254.169.254:80" + exposed}, portOpen}},
 		{name: "a Pod without a network proves nothing", wantPod: true, wantWaits: 1, responses: append([]response{{match: "kubectl*logs*", out: "no-network\n"}}, setup...),
-			want: []checkResult{{check: "sandbox isolation", status: statusNotChecked, detail: "the probe Pod does not reach the resolver of the sandboxes (" + control + "), so its blocked connections prove nothing",
-				fix: "nullify selfhosted status shows whether the sandbox-dns Pods run; then " + again}}},
+			want: []checkResult{noNetwork, portNotChecked("the probe Pod did not run to its end: no-network", again)}},
 		{name: "a log that is cut short proves nothing", wantPod: true, wantWaits: 1, responses: append([]response{{match: "kubectl*logs*", out: ""}}, setup...),
-			want: []checkResult{{check: "sandbox isolation", status: statusNotChecked, detail: "the probe Pod did not run to its end: ", fix: again}}},
+			want: []checkResult{{check: "sandbox isolation", status: statusNotChecked, detail: "the probe Pod did not run to its end: ", fix: again}, portNotChecked("the probe Pod did not run to its end: ", again)}},
 		{name: "a failed Pod ends the wait", wantPod: true, wantWaits: 1,
 			responses: append([]response{waits, {match: "kubectl*get pod nullify-sandbox-probe-*", out: "Failed"}, {match: "kubectl*logs*", out: "sh: nc: not found\n"}}, setup...),
-			want:      []checkResult{{check: "sandbox isolation", status: statusNotChecked, detail: "the probe Pod did not run to its end: sh: nc: not found", fix: again}}},
+			want:      []checkResult{{check: "sandbox isolation", status: statusNotChecked, detail: "the probe Pod did not run to its end: sh: nc: not found", fix: again}, portNotChecked("the probe Pod did not run to its end: sh: nc: not found", again)}},
 		{name: "an image that the node cannot pull ends the wait", wantPod: true, wantWaits: 2,
 			responses: append([]response{waits, {match: "kubectl*get pod nullify-sandbox-probe-*", out: "Pending"},
 				{match: "kubectl*get pods --field-selector*", out: `{"items":[{"status":{"phase":"Pending","containerStatuses":[{"name":"probe","image":"registry.example/schema-runner:1","state":{"waiting":{"reason":"ImagePullBackOff","message":"401 Unauthorized"}}}]}}]}`}}, setup...),
-			want: []checkResult{{check: "sandbox isolation", status: statusNotChecked, detail: "ImagePullBackOff: 401 Unauthorized", fix: "correct the cause and " + again}}},
+			want: []checkResult{{check: "sandbox isolation", status: statusNotChecked, detail: "ImagePullBackOff: 401 Unauthorized", fix: "correct the cause and " + again}, portNotChecked("ImagePullBackOff: 401 Unauthorized", "correct the cause and "+again)}},
 		{name: "the nodes cannot be read", responses: append([]response{{match: "kubectl*get nodes*", exit: 1, stderr: "Forbidden"}}, setup...),
-			want: []checkResult{{check: "sandbox isolation", status: statusNotChecked, detail: "Forbidden", fix: "correct the cause and " + again}}},
+			want: []checkResult{{check: "sandbox isolation", status: statusNotChecked, detail: "Forbidden", fix: "correct the cause and " + again}, portNotChecked("Forbidden", "correct the cause and "+again)}},
 		{name: "the cluster refuses the Pod", wantPod: true, responses: append([]response{{match: "kubectl*apply*", exit: 1, stderr: "denied by policy"}}, setup...),
-			want: []checkResult{{check: "sandbox isolation", status: statusNotChecked, detail: "denied by policy", fix: "correct the cause and " + again}}},
+			want: []checkResult{{check: "sandbox isolation", status: statusNotChecked, detail: "denied by policy", fix: "correct the cause and " + again}, portNotChecked("denied by policy", "correct the cause and "+again)}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -163,6 +192,9 @@ func TestCommandsTestTheSandboxes(t *testing.T) {
 		openRow  = "FAIL  sandbox isolation: a Pod with the labels of a sandbox reaches kubernetes-api-service 172.20.0.1:443"
 		exposed  = "reached kubelet-node-a 10.0.36.236:10250\nprobe-done\n"
 		exposure = "  sandbox exposure: a Pod with the labels of a sandbox reaches kubelet-node-a 10.0.36.236:10250"
+		closed   = "resolver-closed 10.0.37.53:5353\nprobe-done\n"
+
+		closedPort = "  sandbox TCP port 5353: a Pod with the labels of a sandbox does not reach the sandbox resolver at 10.0.37.53:5353"
 	)
 	install := []string{"install", "--apply", "--chart", "/chart", "-f", "/tmp/values.yaml", "--skip-preflight"}
 	running := []response{{match: "helm*list*", out: installed}}
@@ -187,6 +219,10 @@ func TestCommandsTestTheSandboxes(t *testing.T) {
 			want:      "NOT CHECKED  sandbox isolation: the release is not installed (fix: run doctor after the install)", wantNot: "FAIL  sandbox", wantErr: ErrChecksFailed},
 		{name: "install with open sandboxes", args: install, responses: fresh, probe: open, want: openRow, wantNot: "sandbox exposure", wantErr: ErrChecksFailed},
 		{name: "install with an exposure", args: install, responses: fresh, probe: exposed, want: "WARN" + exposure, wantNot: "FAIL  "},
+		{name: "doctor fails on a closed resolver port", args: []string{"doctor"}, responses: running, probe: closed, want: "FAIL" + closedPort, wantNot: "FAIL  sandbox isolation", wantErr: ErrChecksFailed},
+		{name: "doctor --no-pods does not test the resolver port", args: []string{"doctor", "--no-pods"}, responses: running, probe: closed,
+			want: "NOT CHECKED  sandbox TCP port 5353: --no-pods (fix: run doctor without --no-pods)", wantNot: "FAIL  sandbox", wantErr: ErrChecksFailed},
+		{name: "install with a closed resolver port", args: install, responses: fresh, probe: closed, want: "WARN" + closedPort, wantNot: "FAIL  "},
 		{name: "install with isolated sandboxes", args: install, responses: fresh, probe: "probe-done\n", want: "PASS  sandbox isolation: ", wantNot: "sandbox exposure"},
 		{name: "install whose test proves nothing", args: install, responses: fresh, probe: "no-network\n", want: "NOT CHECKED  sandbox isolation: ", wantNot: "FAIL  "},
 	}
@@ -305,7 +341,7 @@ func TestSandboxProbePod(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(testProbeAPI), &deployment))
 	template := deployment.Spec.Template
 
-	pod, err := sandboxProbePod("nullify", template, scheduling, "172.20.0.53:53", []sandboxProbeTarget{{"kubelet-a", "10.0.0.1", 10250}})
+	pod, err := sandboxProbePod("nullify", template, scheduling, "172.20.0.53:53", []string{"10.0.37.53:5353", "10.0.38.53:5353"}, []sandboxProbeTarget{{"kubelet-a", "10.0.0.1", 10250}})
 	require.NoError(t, err)
 
 	require.Equal(t, map[string]any{"nullify.io/job-class": "sandbox", "nullify.io/job-owner": "nullify"}, pod["metadata"].(map[string]any)["labels"])
@@ -318,9 +354,13 @@ func TestSandboxProbePod(t *testing.T) {
 	require.Equal(t, template.Spec["imagePullSecrets"], spec["imagePullSecrets"])
 	container := spec["containers"].([]any)[0].(map[string]any)
 	require.Equal(t, "registry.example/schema-runner:1", container["image"])
-	require.Equal(t, "kubelet-a=10.0.0.1:10250", container["env"].([]any)[1].(map[string]any)["value"])
+	require.Equal(t, []any{
+		map[string]any{"name": "CONTROL", "value": "172.20.0.53:53"},
+		map[string]any{"name": "RESOLVERS", "value": "10.0.37.53:5353 10.0.38.53:5353"},
+		map[string]any{"name": "TARGETS", "value": "kubelet-a=10.0.0.1:10250"},
+	}, container["env"])
 
-	_, err = sandboxProbePod("nullify", podTemplate{Spec: map[string]any{}}, scheduling, "", nil)
+	_, err = sandboxProbePod("nullify", podTemplate{Spec: map[string]any{}}, scheduling, "", nil, nil)
 	require.ErrorIs(t, err, ErrReleaseMissing)
 	_, err = sandboxSchedulingFrom(map[string]string{"NULLIFY_SANDBOX_NODE_SELECTOR": "{"})
 	require.ErrorContains(t, err, "NULLIFY_SANDBOX_NODE_SELECTOR")
@@ -337,15 +377,17 @@ func TestSandboxProbeScript(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\n"+body+"\n"), 0o700))
 	}
 	tests := []struct{ name, open, want string }{
-		{name: "isolated", open: "10.0.0.53:53", want: "probe-done\n"},
-		{name: "reaches a kubelet", open: "10.0.0.53:53 10.0.0.1:10250", want: "reached kubelet-a 10.0.0.1:10250\nprobe-done\n"},
-		{name: "no network", open: "", want: "no-network\n"},
+		{name: "isolated", open: "10.0.0.53:53 10.0.0.2:5353", want: "resolver-open 10.0.0.2:5353\nprobe-done\n"},
+		{name: "reaches a kubelet", open: "10.0.0.53:53 10.0.0.2:5353 10.0.0.1:10250", want: "resolver-open 10.0.0.2:5353\nreached kubelet-a 10.0.0.1:10250\nprobe-done\n"},
+		{name: "the resolver Pod is closed", open: "10.0.0.53:53", want: "resolver-closed 10.0.0.2:5353\nprobe-done\n"},
+		{name: "only the resolver Pod answers", open: "10.0.0.2:5353", want: "resolver-open 10.0.0.2:5353\nno-network\n"},
+		{name: "no network", open: "", want: "resolver-closed 10.0.0.2:5353\nno-network\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), "sh", "-c", sandboxProbeScript)
 			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "OPEN="+tt.open,
-				"CONTROL=10.0.0.53:53", "TARGETS=kubelet-a=10.0.0.1:10250 ssh-a=10.0.0.1:22")
+				"CONTROL=10.0.0.53:53", "RESOLVERS=10.0.0.2:5353", "TARGETS=kubelet-a=10.0.0.1:10250 ssh-a=10.0.0.1:22")
 
 			out, err := cmd.CombinedOutput()
 
