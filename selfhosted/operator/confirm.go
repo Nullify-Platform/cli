@@ -69,7 +69,7 @@ var printedFlags = []string{
 	"log-lines", "model-large", "model-small", "model-standard", "name", "namespace", "object-store-auth", "object-store-cidr", "object-store-mode",
 	"object-store-provider", "object-store-region", "observability-mode", "oidc-client-id", "oidc-issuer", "org", "output", "page-file", "plane", "platform",
 	"postgres-auth", "postgres-aws-region", "postgres-ca-file", "postgres-host", "postgres-master-user", "postgres-mode", "postgres-owner-user",
-	"postgres-port", "postgres-provider", "postgres-ssl-mode", "private-ca-file", "private-cidrs", "recipient", "region", "release", "release-key-file",
+	"postgres-port", "postgres-provider", "postgres-ssl-mode", "private-ca-file", "private-cidrs", "recipient", "region", "release", "release-cache", "release-key-file",
 	"replace-installation", "sandbox-dns-ip", "sandbox-runtime-class", "sandbox-security-group-ids", "sbom-image-mirror", "scm", "scm-ca-file",
 	"scm-cidrs", "secret", "secret-name", "secrets-key", "since", "stamp", "tail", "temporal-address", "test-timeout", "timeout", "tls-issuer",
 	"tls-mode", "to", "tool", "values", "values-output", "version", "vulndb-bundle-version", "wait-browser", "wait-install", "watch", "webhook-allow-from",
