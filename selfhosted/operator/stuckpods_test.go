@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -25,6 +26,8 @@ metadata:
 	isReady      = `"phase":"Running","startTime":"2026-12-01T10:00:00Z","conditions":[{"type":"Ready","status":"True","lastTransitionTime":"2026-12-01T10:01:00Z"}]`
 	unscheduled  = `"phase":"Pending","conditions":[{"type":"PodScheduled","status":"False","reason":"Unschedulable"}]`
 	noStatus     = `"phase":"Running"`
+	startsNow    = `"phase":"Running","startTime":"2026-12-01T10:00:00Z","conditions":[{"type":"Ready","status":"False","lastTransitionTime":"2026-12-01T10:00:00Z"}],"containerStatuses":[{"name":"app","state":{"running":{"startedAt":"2026-12-01T10:00:05Z"}}}]`
+	stoppedOnce  = `"phase":"Running","startTime":"2026-12-01T10:00:00Z","conditions":[{"type":"Ready","status":"False","lastTransitionTime":"2026-12-01T10:00:00Z"}],"containerStatuses":[{"name":"app","state":{"waiting":{"reason":"CrashLoopBackOff"}},"lastState":{"terminated":{"exitCode":1}}}]`
 )
 
 // stuckSet is a StatefulSet of the release at revision new. The edits are pairs
@@ -69,6 +72,12 @@ func TestHelmWaitReplacesStuckPods(t *testing.T) {
 			want: []string{"a container of PostgreSQL has started in it", command + "nullify-postgresql-0"}},
 		{name: "PostgreSQL whose init container ran", set: postgresql, sets: stuckSet(postgresql), pods: stuckPod(postgresql, initRan),
 			want: []string{"a container of PostgreSQL has started in it", command + "nullify-postgresql-0"}},
+		{name: "PostgreSQL that runs and is not ready yet", set: postgresql, sets: stuckSet(postgresql), pods: stuckPod(postgresql, startsNow),
+			want: []string{"a container of PostgreSQL has started in it", command + "nullify-postgresql-0"}},
+		{name: "PostgreSQL whose container stopped once", set: postgresql, sets: stuckSet(postgresql), pods: stuckPod(postgresql, stoppedOnce),
+			want: []string{"a container of PostgreSQL has started in it", command + "nullify-postgresql-0"}},
+		{name: "PostgreSQL with another name", set: "nullify-db", sets: stuckSet("nullify-db", `"labels":{`, `"labels":{"app.kubernetes.io/component":"postgresql",`), pods: stuckPod("nullify-db", neverReady),
+			want: []string{"a container of PostgreSQL has started in it", command + "nullify-db-0"}},
 		{name: "it was ready before", set: minio, sets: stuckSet(minio), pods: stuckPod(minio, wasReady),
 			want: []string{"it was ready before, or that cannot be told", command + "nullify-minio-0"}},
 		{name: "it does not report whether it was ready", set: minio, sets: stuckSet(minio), pods: stuckPod(minio, noStatus),
@@ -80,6 +89,10 @@ func TestHelmWaitReplacesStuckPods(t *testing.T) {
 		{name: "a StatefulSet with a partition", set: minio, sets: stuckSet(minio, `"type":"RollingUpdate"`, `"type":"RollingUpdate","rollingUpdate":{"partition":1}`), pods: stuckPod(minio, neverStarted),
 			want: []string{"holds back its updates with a partition", command + "nullify-minio-0"}},
 		{name: "a Pod without a revision", set: minio, sets: stuckSet(minio), pods: stuckPod(minio, neverStarted, `"controller-revision-hash":"old"`, ""),
+			want: []string{"its revision cannot be told", command + "nullify-minio-0"}},
+		{name: "a Pod without a resource version", set: minio, sets: stuckSet(minio), pods: stuckPod(minio, neverStarted, `"resourceVersion":"7",`, ""),
+			want: []string{"its revision cannot be told", command + "nullify-minio-0"}},
+		{name: "a Pod without a UID", set: minio, sets: stuckSet(minio), pods: stuckPod(minio, neverStarted, `"uid":"pod-1",`, ""),
 			want: []string{"its revision cannot be told", command + "nullify-minio-0"}},
 		{name: "Kubernetes refuses the delete", set: minio, sets: stuckSet(minio), pods: stuckPod(minio, neverStarted), refused: "Error from server (Forbidden): pods is forbidden", wantDelete: true,
 			want: []string{"pods is forbidden", command + "nullify-minio-0"}},
@@ -127,12 +140,20 @@ func TestAStuckPodThatChangesIsReadAgain(t *testing.T) {
 		want string
 		// deletes counts the delete calls.
 		deletes int
+		// late is a deadline that leaves no time for a second read.
+		late bool
 	}{
 		{name: "it became ready", sets: response{out: stuckSet(set)}, pods: response{out: stuckPod(set, neverStarted), next: stuckPod(set, isReady)}, deletes: 1},
 		{name: "it was ready between the two reads", sets: response{out: stuckSet(set)}, pods: response{out: stuckPod(set, neverStarted), next: stuckPod(set, wasReady)}, deletes: 1,
 			want: "it was ready before, or that cannot be told"},
 		{name: "Kubernetes did not see the change yet", sets: response{out: stuckSet(set, `"observedGeneration":2`, `"observedGeneration":1`), next: stuckSet(set)}, pods: response{out: stuckPod(set, wasReady)},
 			want: "it was ready before, or that cannot be told"},
+		{name: "Kubernetes does not see the change in time", sets: response{out: stuckSet(set, `"observedGeneration":2`, `"observedGeneration":1`)}, pods: response{out: stuckPod(set, neverStarted)}, late: true,
+			want: "Kubernetes did not report the change of the StatefulSet in time. If it does not become ready, run kubectl --context prod --namespace nullify delete pod nullify-minio-0"},
+		{name: "the first read fails", sets: response{exit: 1, stderr: "Unable to connect to the server", nextOK: true, next: stuckSet(set)}, pods: response{out: stuckPod(set, wasReady)},
+			want: "it was ready before, or that cannot be told"},
+		{name: "no read works in time", sets: response{exit: 1, stderr: "Unable to connect to the server"}, late: true,
+			want: "cannot tell whether a Pod keeps the settings from before this change"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.sets.match, tt.pods.match = "kubectl * get statefulset *", "kubectl * get pods *"
@@ -140,7 +161,7 @@ func TestAStuckPodThatChangesIsReadAgain(t *testing.T) {
 			k, stderr := testKube(), &bytes.Buffer{}
 			k.stderr = stderr
 
-			replaceStuckPods(t.Context(), k)
+			replaceStuckPods(t.Context(), k, time.Now().Add(map[bool]time.Duration{false: time.Minute}[tt.late]))
 
 			logged := loggedCalls(t, calls)
 			require.Equal(t, tt.deletes, strings.Count(strings.Join(logged, "\n"), podDelete))

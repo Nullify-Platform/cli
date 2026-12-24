@@ -11,9 +11,9 @@ import (
 	"time"
 )
 
-// stuckPodTries is how often replaceStuckPods reads the cluster: about 30
-// seconds for Kubernetes to see the change, or for a Pod that changes.
-const stuckPodTries = 15
+// stuckPodTries is how often replaceStuckPods tries again when the cluster cannot
+// be read, or when a Pod changes between the read and the delete.
+const stuckPodTries = 3
 
 const (
 	revisionLabel       = "controller-revision-hash"
@@ -91,7 +91,7 @@ func (p pod) readyCondition() podCondition {
 	return p.Status.Conditions[i]
 }
 
-// neverReady reports a Pod that was certainly not ready at any time. The
+// neverReady reports a Pod whose status shows that it was not ready at any time. The
 // kubelet writes the Ready condition and then the start time in its first
 // report, and changes the time of the condition only with its status. So a Pod
 // whose condition changed after the start time can have been ready.
@@ -135,38 +135,49 @@ func readStatefulSets(ctx context.Context, k *kube) ([]statefulSet, podList, err
 // replaceStuckPods deletes the Pods of the release that keep the settings from
 // before a change for ever: Kubernetes replaces a StatefulSet Pod of an old
 // revision only after it is ready. It deletes only a Pod that was never ready,
-// and prints the command for every other one. The volume claims stay. A
-// cluster that cannot be read does not stop the operation: the wait for the
-// workloads that follows judges it.
-func replaceStuckPods(ctx context.Context, k *kube) {
+// and prints the command for every other one. The volume claims stay. It waits
+// until deadline for Kubernetes to see the change. A cluster that cannot be read
+// does not stop the operation: the wait for the workloads that follows judges it.
+func replaceStuckPods(ctx context.Context, k *kube, deadline time.Time) {
 	settled := map[string]bool{}
-	for try := 1; ; try++ {
+	failures, conflicts := 0, 0
+	for {
+		last := !time.Now().Add(pollInterval).Before(deadline)
 		sets, pods, err := readStatefulSets(ctx, k)
 		if err != nil {
+			failures++
+			if failures < stuckPodTries && !last && sleep(ctx, pollInterval) == nil {
+				continue
+			}
 			if ctx.Err() == nil {
-				_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: warning: cannot tell whether a Pod keeps the settings from before this change: %v\n", err)
+				_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: warning: cannot tell whether a Pod keeps the settings from before this change: %v. If a Pod of a StatefulSet does not become ready, run %s\n", err, k.kubectlHint("delete pod <name>"))
 			}
 			return
 		}
 
 		again := false
 		for _, s := range sets {
-			if s.Status.ObservedGeneration < s.Metadata.Generation || s.Status.UpdateRevision == "" {
+			seen := s.Status.ObservedGeneration >= s.Metadata.Generation && s.Status.UpdateRevision != ""
+			if !seen && !last {
 				again = true
 				continue
 			}
 			for _, p := range s.notReady(pods) {
-				if p.Metadata.Labels[revisionLabel] == s.Status.UpdateRevision || settled[p.Metadata.UID] {
+				if seen && p.Metadata.Labels[revisionLabel] == s.Status.UpdateRevision || settled[p.Metadata.UID] {
 					continue
 				}
 				reason := s.keepsPod(k, p)
+				if !seen {
+					reason = "Kubernetes did not report the change of the StatefulSet in time"
+				}
 				if reason == "" {
 					err := deletePod(ctx, k, p)
 					switch {
 					case err == nil:
 						_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: deleted Pod %s of StatefulSet %s: it was never ready, and Kubernetes does not give the new settings to such a Pod. The StatefulSet makes it again with them, and its volume claims stay\n", p.Metadata.Name, s.Metadata.Name)
 					case strings.Contains(err.Error(), "(NotFound)"):
-					case strings.Contains(err.Error(), "(Conflict)") && try < stuckPodTries:
+					case strings.Contains(err.Error(), "(Conflict)") && conflicts < stuckPodTries && !last:
+						conflicts++
 						again = true
 						continue
 					default:
@@ -175,12 +186,12 @@ func replaceStuckPods(ctx context.Context, k *kube) {
 				}
 				settled[p.Metadata.UID] = true
 				if reason != "" {
-					_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Pod %s of StatefulSet %s is not ready and keeps the settings from before this change. The CLI does not delete it: %s. If it does not become ready, run %s: the StatefulSet makes it again with the new settings, and its volume claims stay\n",
+					_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Pod %s of StatefulSet %s is not ready and can keep the settings from before this change. The CLI does not delete it: %s. If it does not become ready, run %s: the StatefulSet makes it again with the new settings, and its volume claims stay\n",
 						p.Metadata.Name, s.Metadata.Name, reason, k.kubectlHint("delete pod "+p.Metadata.Name))
 				}
 			}
 		}
-		if !again || try >= stuckPodTries || sleep(ctx, pollInterval) != nil {
+		if !again || last || sleep(ctx, pollInterval) != nil {
 			return
 		}
 	}

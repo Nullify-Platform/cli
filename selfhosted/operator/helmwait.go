@@ -77,7 +77,7 @@ func (k *kube) helmWait(ctx context.Context, timeout string, args ...string) err
 		return err
 	}
 	if slices.ContainsFunc(workloads, func(w waitTarget) bool { return strings.HasPrefix(w.ref, "statefulset/") }) {
-		replaceStuckPods(ctx, k)
+		replaceStuckPods(ctx, k, deadline)
 	}
 	if err := waitRolloutsUntil(ctx, k, workloads, deadline); err != nil {
 		return err

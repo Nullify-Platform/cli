@@ -633,7 +633,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		return nil
 	}
 	if !o.apply {
-		if valuesChange && !quiet {
+		if valuesChange {
 			previewStuckPods(ctx, k, out)
 		}
 		setData(out, result)
