@@ -241,6 +241,8 @@ func TestACommandNamesTheStuckPodInItsPreview(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := fakeToolsWithInput(t, []response{
 				{match: "kubectl*get statefulset *", out: stuckSet(set)},
+				{match: "kubectl*get cronjobs *", out: `{"items":[]}`},
+				{match: "kubectl*get jobs *", out: `{"items":[]}`},
 				{match: "kubectl*get pods *", out: oldPod(set, neverStarted)},
 				{match: "helm*list*", out: installed},
 				{match: "helm*status nullify*", out: helmDeployed},

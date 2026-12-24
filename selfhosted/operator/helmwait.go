@@ -43,7 +43,8 @@ func (k *kube) helmWait(ctx context.Context, timeout string, args ...string) err
 	if err != nil {
 		limit = 45 * time.Minute
 	}
-	deadline := time.Now().Add(limit)
+	since := time.Now()
+	deadline := since.Add(limit)
 	major, _, err := helmMajor(ctx)
 	if err != nil {
 		return err
@@ -79,7 +80,7 @@ func (k *kube) helmWait(ctx context.Context, timeout string, args ...string) err
 	if slices.ContainsFunc(workloads, func(w waitTarget) bool { return strings.HasPrefix(w.ref, "statefulset/") }) {
 		replaceStuckPods(ctx, k, deadline)
 	}
-	if err := waitRolloutsUntil(ctx, k, workloads, deadline); err != nil {
+	if err := waitRolloutsUntil(ctx, k, workloads, since, deadline); err != nil {
 		return err
 	}
 	if err := waitReleaseJobs(ctx, k, manifest, deadline); err != nil {
@@ -110,9 +111,8 @@ func (k *kube) inNamespaceOf(w waitTarget) *kube {
 	return k.in(firstNonEmpty(w.namespace, k.namespace))
 }
 
-// waitRolloutsUntil waits for each workload with kubectl rollout status until
-// deadline.
-func waitRolloutsUntil(ctx context.Context, k *kube, workloads []waitTarget, deadline time.Time) error {
+// waitRolloutsUntil waits for each workload with waitRollouts until deadline.
+func waitRolloutsUntil(ctx context.Context, k *kube, workloads []waitTarget, since, deadline time.Time) error {
 	if len(workloads) == 0 {
 		return nil
 	}
@@ -120,7 +120,7 @@ func waitRolloutsUntil(ctx context.Context, k *kube, workloads []waitTarget, dea
 	if left <= 0 {
 		return fmt.Errorf("%w: the wait for the workloads of release %s ended before they were checked; nullify selfhosted health shows them", ErrTimeout, k.release)
 	}
-	return waitRollouts(ctx, k, workloads, left.String())
+	return waitRollouts(ctx, k, workloads, since, left.String())
 }
 
 // waitReleaseJobs waits until deadline for each Job of the release manifest

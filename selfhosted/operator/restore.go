@@ -95,9 +95,6 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		if secrets, err = keepNewerSecrets(ctx, k, secrets); err != nil {
 			return err
 		}
-		if manifest.Release != "" && manifest.Release != k.release {
-			return fmt.Errorf("%w: the backup holds the data and key Secrets of release %s, not %s; choose its release name with --release. Nothing changed", ErrInvalidBackup, manifest.Release, k.release)
-		}
 		if o.secretsOnly {
 			question = fmt.Sprintf("Restore the key Secrets of release %s in namespace %s from revision %d. When replacing keys, the backup must match the data the release uses.",
 				k.release, k.namespace, manifest.Revision)
@@ -1142,12 +1139,16 @@ func (j *journal) checkKeysFitData() error {
 		ErrUnfinishedJournal, strings.Join(slices.Sorted(maps.Values(j.SavedSecrets)), ", "))
 }
 
-// checkBackupFiles reads the description of a backup and checks its files
-// against the checksums.
+// checkBackupFiles reads the description of a backup, checks that the backup
+// is of the release name of k, and checks its files against the checksums.
 func checkBackupFiles(k *kube, o restoreOptions) (backupManifest, error) {
 	manifest, err := readBackup(o.from, o.secretsOnly)
 	if err != nil {
 		return manifest, err
+	}
+	if manifest.Release != "" && manifest.Release != k.release {
+		return manifest, fmt.Errorf("%w: --release: the backup holds the data and key Secrets of release %s, not %s. A restore keeps the release name, also in another namespace or cluster: use --release %s. Nothing changed",
+			ErrInvalidOption, manifest.Release, k.release, shellWord(manifest.Release))
 	}
 	switch err := verifyChecksums(o.from); {
 	case errors.Is(err, ErrNoChecksums):

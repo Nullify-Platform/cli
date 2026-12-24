@@ -222,8 +222,8 @@ func (p *pendingRevision) checkAbandoned(ctx context.Context, k *kube, j *journa
 	}
 	for _, job := range jobs.Items {
 		if job.Metadata.Annotations["helm.sh/hook"] != "" && !job.finished() {
-			return fmt.Errorf("%w: %s, and its hook Job %s did not finish. Run this command again when that Job ended (nullify selfhosted logs migrate shows the progress of a migration). Nothing changed",
-				ErrHelmPending, p.describe(k), job.Metadata.Name)
+			return fmt.Errorf("%w: %s, and %w: Job %s. Run this command again when that Job ended (nullify selfhosted logs migrate shows the progress of a migration). Nothing changed",
+				ErrHelmPending, p.describe(k), errHookJobRuns, job.Metadata.Name)
 		}
 	}
 	return nil

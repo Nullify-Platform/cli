@@ -141,6 +141,10 @@ var ErrInterrupted = errors.New("interrupted by a signal")
 // state, which an interrupted helm command leaves.
 var ErrHelmPending = errors.New("helm reports the release in a pending state")
 
+// errHookJobRuns is returned with ErrHelmPending when a hook Job of the
+// interrupted helm command still works, so the same command can continue later.
+var errHookJobRuns = errors.New("a hook Job of helm did not finish")
+
 // ErrUnverifiedChart is returned when a resume cannot show that the chart
 // of the journal is the chart that the operation started with.
 var ErrUnverifiedChart = errors.New("the chart of the journal is not verified")

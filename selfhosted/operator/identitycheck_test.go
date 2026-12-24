@@ -260,8 +260,8 @@ func TestCheckInstalledPodsKeepsTheOrderOfItsRows(t *testing.T) {
 	values := &chartValues{}
 	values.facts.SchemaRunnerImage = "registry.example.com/schema-runner:1"
 	for identities, want := range map[bool][]string{
-		true:  {identityCheck + " nullify-workload", sandboxIsolationCheck},
-		false: {sandboxIsolationCheck},
+		true:  {identityCheck + " nullify-workload", sandboxIsolationCheck, sandboxPortCheck},
+		false: {sandboxIsolationCheck, sandboxPortCheck},
 	} {
 		r := &report{out: new(strings.Builder)}
 
