@@ -646,6 +646,14 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			return err
 		}
 	}
+	var last helmState
+	var proof revisionProof
+	if valuesChange {
+		if last, _, err = readHelmState(ctx, k); err != nil {
+			return err
+		}
+		proof = proveRevision(ctx, k, last, manifest)
+	}
 	snapshots, err := writeSecretKeys(ctx, k, o.secrets)
 	if err != nil {
 		return err
@@ -660,15 +668,11 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		return nil
 	}
 
-	before0, err := currentRevision(ctx, k)
-	if err != nil {
-		return restoreAfter(ctx, k, snapshots, err)
-	}
 	upgrade := upgradeOptions{release: options, apply: true, allowRemovedValues: true, noBackup: true, noMaintenance: true, noteless: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion, license: s.g.license}
 	runErr := runUpgrade(ctx, k, cmd.InOrStdin(), upgrade, nil)
 	if runErr != nil && !needsAction(runErr) {
 		restored, restoreErr := restoreSecretKeys(context.WithoutCancel(ctx), k, snapshots)
-		result.RolledBack, err = rollbackConfig(context.WithoutCancel(ctx), k, before0, options.timeout)
+		result.RolledBack, err = rollbackConfig(context.WithoutCancel(ctx), k, last.Version, options.timeout)
 		var reapplyErr error
 		if result.RolledBack && err == nil {
 			reapplyErr = s.reapplyLicenseValues(cmd, k)
@@ -678,11 +682,11 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			return errors.Join(runErr, restoreErr)
 		}
 		if err != nil {
-			return errors.Join(runErr, fmt.Errorf("the rollback to revision %d also failed: %w. Run %s, then nullify selfhosted health", before0, err, k.helmHint(fmt.Sprintf("rollback %s %d", k.release, before0))), restoreErr)
+			return errors.Join(runErr, fmt.Errorf("the rollback to revision %d also failed: %w. %s", last.Version, err, wayBack(k, last, proof, restoreErr)), restoreErr)
 		}
 		if result.RolledBack {
 			return errors.Join(fmt.Errorf("%w: %w. Release %s runs revision %d with the earlier values again; the stored values did not change.%s Fix the cause and run the same command again",
-				ErrRolledBack, runErr, k.release, before0, restored), restoreErr, reapplyErr)
+				ErrRolledBack, runErr, k.release, last.Version, restored), restoreErr, reapplyErr)
 		}
 		return errors.Join(runErr, restoreErr)
 	}
@@ -713,6 +717,89 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	setData(out, result)
 	_, _ = fmt.Fprintf(out, "Release %s has the new values (revision %d).\n", k.release, result.Revision)
 	return runErr
+}
+
+// revisionProof is what the CLI read about the last revision before a change.
+// unproven is why it cannot prove that the revision works, or "". importing
+// tells how far the first import is that the vulnerability database waits for.
+type revisionProof struct {
+	unproven  string
+	importing string
+}
+
+// proveRevision proves that the last revision works when helm deployed it and
+// every workload of its manifest is ready. The vulnerability database may
+// still wait for its first import.
+func proveRevision(ctx context.Context, k *kube, last helmState, manifest []byte) revisionProof {
+	if last.Info.Status != "deployed" {
+		return revisionProof{unproven: "helm gave it the status " + last.Info.Status}
+	}
+	problems, importing, err := workloadProblems(ctx, k, manifest)
+	if err != nil {
+		return revisionProof{unproven: "the CLI could not read its workloads before the change: " + err.Error()}
+	}
+	if len(problems) > 0 {
+		return revisionProof{unproven: "workloads were not ready before the change: " + strings.Join(problems, "; ")}
+	}
+	return revisionProof{importing: importing}
+}
+
+// workloadProblems lists the workloads of the release that are not ready, that
+// a maintenance run stopped, or that the manifest has and the cluster has not.
+// importing is the progress of the first import, as openRollouts returns it.
+func workloadProblems(ctx context.Context, k *kube, manifest []byte) (problems []string, importing string, err error) {
+	values, err := installedRelease(ctx, k)
+	if err != nil {
+		return nil, "", err
+	}
+	stopped, err := hasStoppedDeployments(ctx, k)
+	if err != nil {
+		return nil, "", err
+	}
+	wanted, vulnDatabase, err := releaseWorkloads(manifest)
+	if err != nil {
+		return nil, "", err
+	}
+	var list rolloutList
+	if err := k.withJobs(values).getRelease(ctx, &list, "deployment,statefulset,daemonset"); err != nil {
+		return nil, "", err
+	}
+
+	_, problems, importing = openRollouts(ctx, k, list)
+	if stopped {
+		problems = append(problems, "a maintenance run stopped Deployments")
+	}
+	found := map[string]bool{"": true}
+	for _, item := range list.Items {
+		found[strings.ToLower(item.Kind)+"/"+item.Metadata.Name] = true
+	}
+	for _, workload := range append(wanted, vulnDatabase) {
+		if !found[workload.ref] {
+			problems = append(problems, workload.ref+" is missing")
+		}
+	}
+	return problems, importing, nil
+}
+
+// wayBack tells what to do when a change and its rollback to last failed. It
+// names last only as a revision that works, so not when before has a reason
+// against it or when the Secrets did not get their earlier keys again.
+func wayBack(k *kube, last helmState, before revisionProof, restoreErr error) string {
+	var reasons []string
+	if before.unproven != "" {
+		reasons = append(reasons, before.unproven)
+	}
+	if restoreErr != nil {
+		reasons = append(reasons, "it had other keys in the Secrets of the release")
+	}
+	if len(reasons) > 0 {
+		return fmt.Sprintf("The CLI cannot name a revision that works. It cannot prove that revision %d does: %s. Run nullify selfhosted doctor and nullify selfhosted health to see what fails", last.Version, strings.Join(reasons, "; "))
+	}
+	ready := fmt.Sprintf("All workloads of revision %d were ready before the change", last.Version)
+	if before.importing != "" {
+		ready += fmt.Sprintf(", except deployment/%s, which waited for the first vulnerability data import (%s)", name(k.release, vulnDatabaseComponent), before.importing)
+	}
+	return fmt.Sprintf("%s: run %s, then nullify selfhosted health", ready, k.helmHint(fmt.Sprintf("rollback %s %d", k.release, last.Version)))
 }
 
 // aiChanges reports a change of the AI settings.
