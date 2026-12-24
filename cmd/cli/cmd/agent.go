@@ -6,8 +6,8 @@ import (
 
 func init() { rootCmd.AddCommand(newAgentCmd(), newSandboxCmd()) }
 
-const agentHostServerRequirement = "Agent hosts need a Nullify server that supports them, and this support is not generally available yet. " +
-	"On a server without it, 'nullify agent enroll' stops with an error and does not enrol this machine."
+const agentHostServerRequirement = "On an older Nullify server that does not support agent hosts, 'nullify agent enroll' stops with an error " +
+	"and does not enrol this machine."
 
 func newAgentCmd() *cobra.Command {
 	root := &cobra.Command{
