@@ -517,6 +517,8 @@ func waitRollouts(ctx context.Context, k *kube, workloads []waitTarget, since ti
 // that is over its progress deadline.
 const progressDeadlineError = "exceeded its progress deadline"
 
+const clockMargin = time.Minute
+
 // waitRollout runs kubectl rollout status for w, which takes at most wait.
 // kubectl fails at once for a Deployment that Kubernetes marked as over its
 // progress deadline, also when that was before the change that began at since:
@@ -536,7 +538,7 @@ func waitRollout(ctx context.Context, k *kube, w waitTarget, since, deadline tim
 			return err
 		}
 		if !told {
-			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s waited for too long already before this change; the CLI gives it until %s to be ready\n", w.ref, deadline.UTC().Format(time.RFC3339))
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s was over its progress deadline, counted from before this change; the CLI gives it until %s to be ready\n", w.ref, deadline.UTC().Format(time.RFC3339))
 		}
 		if err := sleep(ctx, pollInterval); err != nil {
 			return err
@@ -553,7 +555,8 @@ func waitRollout(ctx context.Context, k *kube, w waitTarget, since, deadline tim
 // deadline because of the change that began at since. Kubernetes counts the
 // deadline from the last progress, and a change of the Pods is progress. So a
 // mark that comes sooner than one whole deadline after the change counted time
-// from before it.
+// from before it. clockMargin allows for a clock of this computer that is ahead
+// of the clock of the cluster.
 func changeMissedDeadline(ctx context.Context, k *kube, w waitTarget, since time.Time) (bool, error) {
 	var deployment struct {
 		Spec struct {
@@ -573,7 +576,7 @@ func changeMissedDeadline(ctx context.Context, k *kube, w waitTarget, since time
 	limit := time.Duration(deployment.Spec.ProgressDeadlineSeconds) * time.Second
 	for _, c := range deployment.Status.Conditions {
 		if c.Type == "Progressing" && c.Reason == "ProgressDeadlineExceeded" {
-			return !c.LastUpdateTime.Before(since.Truncate(time.Second).Add(limit)), nil
+			return !c.LastUpdateTime.Before(since.Truncate(time.Second).Add(limit - min(clockMargin, limit/2))), nil
 		}
 	}
 	return false, nil

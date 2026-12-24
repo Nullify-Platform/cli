@@ -43,6 +43,7 @@ func TestAFailedRolloutKeepsItsPods(t *testing.T) {
 			fakeTools(t, []response{
 				{match: "kubectl*rollout status*", exit: 1, stderr: "exceeded its progress deadline"},
 				tt.pods,
+				{match: "kubectl*get deployment nullify-ai-gateway *", out: `{"status":{"conditions":[{"type":"Progressing","reason":"ProgressDeadlineExceeded","lastUpdateTime":"2099-01-01T00:00:00Z"}]}}`},
 				{match: "kubectl*logs nullify-ai-gateway-6c9f-x2x4z -c gateway --tail=10 --limit-bytes=65536 --previous", out: "reading the models\nmodel has no price\n"},
 				{match: "kubectl*logs nullify-ai-gateway-6c9f-x2x4z -c gateway --tail=10 --limit-bytes=65536"},
 			})

@@ -146,33 +146,35 @@ func TestHelmWaitReadsEachWorkloadInItsOwnNamespace(t *testing.T) {
 // Deployment that kubectl reports as over its progress deadline at first.
 func TestAWaitIgnoresAProgressDeadlineFromBeforeTheChange(t *testing.T) {
 	const missed = `error: deployment "nullify-api" exceeded its progress deadline`
-	marked := func(after time.Duration) string {
-		return fmt.Sprintf(`{"spec":{"progressDeadlineSeconds":600},"status":{"conditions":[{"type":"Available","status":"False"},`+
-			`{"type":"Progressing","status":"False","reason":"ProgressDeadlineExceeded","lastUpdateTime":%q}]}}`, time.Now().Add(after).UTC().Format(time.RFC3339))
-	}
+	const marked = `{"spec":{"progressDeadlineSeconds":600},"status":{"conditions":[{"type":"Available","status":"False"},` +
+		`{"type":"Progressing","status":"False","reason":"ProgressDeadlineExceeded","lastUpdateTime":"MARKED"}]}}`
 	helm := func(k *kube) error { return k.helmWait(t.Context(), "4s", "upgrade", "nullify", "chart.tgz") }
 	start := func(k *kube) error { return resumeWorkloads(t.Context(), k, "4s") }
 	tests := []struct {
-		name       string
-		change     func(*kube) error
+		name   string
+		change func(*kube) error
+		// marked is the time of MARKED in the answer, from the start of the change.
+		marked     time.Duration
 		deployment response
 		// then is what the next kubectl rollout status does.
 		then     string
 		wantErr  error
 		wantText string
 	}{
-		{name: "marked before the change, ready later", change: helm, deployment: response{out: marked(-3 * time.Minute)}, then: "exit 0"},
-		{name: "marked soon after the change, ready later", change: helm, deployment: response{out: marked(5 * time.Minute)}, then: "exit 0"},
+		{name: "marked before the change, ready later", change: helm, marked: -3 * time.Minute, deployment: response{out: marked}, then: "exit 0"},
+		{name: "marked soon after the change, ready later", change: helm, marked: 8 * time.Minute, deployment: response{out: marked}, then: "exit 0"},
 		{name: "the mark is gone again", change: helm, deployment: response{out: `{"spec":{"progressDeadlineSeconds":600},"status":{"conditions":[{"type":"Progressing","status":"True","reason":"ReplicaSetUpdated"}]}}`}, then: "exit 0"},
-		{name: "marked before a stopped Deployment starts, ready later", change: start, deployment: response{out: marked(-3 * time.Minute)}, then: "exit 0"},
-		{name: "marked before the change, never ready", change: helm, deployment: response{out: marked(-3 * time.Minute)}, then: ":", wantErr: ErrTimeout, wantText: missed},
-		{name: "marked one deadline after the change", change: helm, deployment: response{out: marked(601 * time.Second)}, then: "exit 0", wantErr: ErrCommand, wantText: missed},
-		{name: "marked one deadline after the start", change: start, deployment: response{out: marked(601 * time.Second)}, then: "exit 0", wantErr: ErrCommand, wantText: missed},
+		{name: "marked before a stopped Deployment starts, ready later", change: start, marked: -3 * time.Minute, deployment: response{out: marked}, then: "exit 0"},
+		{name: "marked before the change, never ready", change: helm, marked: -3 * time.Minute, deployment: response{out: marked}, then: ":", wantErr: ErrTimeout, wantText: missed},
+		{name: "marked one deadline after the change", change: helm, marked: 601 * time.Second, deployment: response{out: marked}, then: "exit 0", wantErr: ErrCommand, wantText: missed},
+		{name: "marked by the change, with a clock that is 30 seconds ahead", change: helm, marked: 570 * time.Second, deployment: response{out: marked}, then: "exit 0", wantErr: ErrCommand, wantText: missed},
+		{name: "marked one deadline after the start", change: start, marked: 601 * time.Second, deployment: response{out: marked}, then: "exit 0", wantErr: ErrCommand, wantText: missed},
 		{name: "the Deployment cannot be read", change: helm, deployment: response{exit: 1, stderr: "Error from server (Forbidden)"}, then: "exit 0", wantErr: ErrCommand, wantText: "Forbidden"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.deployment.match = "kubectl * get deployment nullify-api -o json"
+			tt.deployment.out = strings.Replace(tt.deployment.out, "MARKED", time.Now().Add(tt.marked).UTC().Format(time.RFC3339), 1)
 			calls := fakeTools(t, []response{
 				{match: "helm * get manifest nullify", out: "kind: Deployment\nmetadata: {name: nullify-api}\n"},
 				{match: "helm *"},
