@@ -221,6 +221,15 @@ func answerStep(id, option string) observerStep {
 }
 
 // testObserver returns the observer of a session that ends with the test.
+// settled is enough time for Claude to be ready at its start.
+const settled = claudeSettles + claudeSettles/5
+
+// endObserver ends the session and lets the timers of o run out.
+func endObserver(o *claudeObserver) {
+	o.ended()
+	time.Sleep(2 * claudeWaits)
+}
+
 func testObserver(t *testing.T, withPrompt bool) *claudeObserver {
 	t.Helper()
 	o := newClaudeObserver(nil, "s1", withPrompt)
@@ -818,53 +827,68 @@ func TestClaudeDeliver(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			relay := &fakeRelay{}
-			var typedKeys []string
-			o := testObserver(t, tt.prompt)
-			o.note = func(string) {}
-			o.async = func(f func()) { f() }
-			o.write = func(p []byte) error { typedKeys = append(typedKeys, string(p)); return nil }
-			o.attach(&fakeReport{answerers: map[string]Answerer{}})
-			for _, step := range tt.steps {
-				step(o, relay)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				relay := &fakeRelay{}
+				var typedKeys []string
+				o := testObserver(t, tt.prompt)
+				o.async = func(f func()) { f() }
+				o.write = func(p []byte) error { typedKeys = append(typedKeys, string(p)); return nil }
+				o.attach(&fakeReport{answerers: map[string]Answerer{}})
+				for _, step := range tt.steps {
+					step(o, relay)
+					time.Sleep(settled)
+				}
 
-			err := o.deliver(tt.last)
+				err := o.deliver(tt.last)
+				time.Sleep(settled)
+				synctest.Wait()
 
-			require.ErrorIs(t, err, tt.wantErr)
-			require.Equal(t, tt.wantRelay, relay.sent)
-			require.Equal(t, tt.wantTyped, typedKeys)
+				require.ErrorIs(t, err, tt.wantErr)
+				require.Equal(t, tt.wantRelay, relay.sent)
+				require.Equal(t, tt.wantTyped, typedKeys)
+				endObserver(o)
+			})
 		})
 	}
 }
 
 func TestClaudeObserverRepeatsEnter(t *testing.T) {
+	event := func(name, payload string) func(*claudeObserver) {
+		return func(o *claudeObserver) { o.hook(name, json.RawMessage(payload)) }
+	}
 	tests := []struct {
-		name  string
-		steps func(o *claudeObserver)
-		want  int
+		name string
+		step func(o *claudeObserver)
+		want int
 	}{
-		{name: "Claude dropped the first Enter", steps: func(*claudeObserver) {}, want: 1},
-		{name: "Claude took the message", steps: func(o *claudeObserver) { o.hook("UserPromptSubmit", json.RawMessage(`{}`)) }},
-		{name: "Claude asks a question", steps: func(o *claudeObserver) {
-			o.hook("PermissionRequest", json.RawMessage(`{"tool_name":"Bash","tool_input":{}}`))
+		{name: "Claude never takes the message", step: func(*claudeObserver) {}, want: claudeEnters - 1},
+		{name: "Claude took the message", step: event("UserPromptSubmit", `{}`)},
+		{name: "Claude asks a question", step: event("PermissionRequest", `{"tool_name":"Bash","tool_input":{}}`)},
+		{name: "Claude runs a tool", step: event("PreToolUse", `{"tool_use_id":"t1","tool_name":"Bash","tool_input":{}}`)},
+		{name: "Claude used a tool since the message", step: func(o *claudeObserver) {
+			o.hook("PreToolUse", json.RawMessage(`{"tool_use_id":"t1","tool_name":"Bash","tool_input":{}}`))
+			o.hook("PostToolUse", json.RawMessage(`{"tool_use_id":"t1","tool_name":"Bash","tool_input":{}}`))
 		}},
-		{name: "a person typed in the terminal", steps: func(o *claudeObserver) { _ = o.keys([]byte("x"), func() error { return nil }) }},
-		{name: "the session ended", steps: func(o *claudeObserver) { o.ended() }},
+		{name: "a person typed in the terminal", step: func(o *claudeObserver) { _ = o.keys([]byte("x"), func() error { return nil }) }},
+		{name: "the session ended", step: func(o *claudeObserver) { o.ended() }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			presses := 0
-			o := testObserver(t, false)
-			o.write = func([]byte) error { return nil }
-			o.hook("SessionStart", json.RawMessage(`{"source":"startup"}`))
-			require.NoError(t, o.deliver("add a test"))
-			tt.steps(o)
-			o.write = func([]byte) error { presses++; return nil }
+			synctest.Test(t, func(t *testing.T) {
+				presses := 0
+				o := testObserver(t, false)
+				o.r = &fakeReport{answerers: map[string]Answerer{}}
+				o.write = func([]byte) error { return nil }
+				o.hook("SessionStart", json.RawMessage(`{"source":"startup"}`))
+				require.NoError(t, o.deliver("add a test"))
+				time.Sleep(settled)
+				tt.step(o)
+				o.write = func([]byte) error { presses++; return nil }
+				time.Sleep(time.Minute)
 
-			o.checkTaken(&claudeTyping{text: "add a test", n: 1, enters: 1, pasted: true})
-
-			require.Equal(t, tt.want, presses)
+				require.Equal(t, tt.want, presses)
+				endObserver(o)
+			})
 		})
 	}
 }
@@ -874,12 +898,15 @@ func TestClaudeObserverRepeatsEnter(t *testing.T) {
 func TestAStartQuestionOfClaudeGetsNoKeys(t *testing.T) {
 	screen, err := os.ReadFile(filepath.Join("testdata", "claude", "screen-start-question-2.1.358.txt"))
 	require.NoError(t, err)
+	answeredScreen, err := os.ReadFile(filepath.Join("testdata", "claude", "screen-start-answered-2.1.358.txt"))
+	require.NoError(t, err)
 	paste := "\x1b[200~add a test\x1b[201~"
 	event := func(name, payload string) func(*claudeObserver) {
 		return func(o *claudeObserver) { o.hook(name, json.RawMessage(payload)) }
 	}
 	started, taken := event("SessionStart", `{"source":"startup"}`), event("UserPromptSubmit", `{}`)
 	asks := func(o *claudeObserver) { o.output(screen) }
+	gone := func(o *claudeObserver) { o.output(answeredScreen) }
 	message := func(o *claudeObserver) { _ = o.deliver("add a test") }
 	keys := func(text string) func(*claudeObserver) {
 		return func(o *claudeObserver) { _ = o.keys([]byte(text), func() error { return nil }) }
@@ -899,15 +926,16 @@ func TestAStartQuestionOfClaudeGetsNoKeys(t *testing.T) {
 		wantCalls []string
 	}{
 		{name: "the question stays open", steps: []func(*claudeObserver){started, asks, message, after(time.Minute)}, wantCalls: []string{ask}},
+		{name: "the question comes a moment after the first hook", steps: []func(*claudeObserver){started, message, after(claudeSettles / 2), asks, after(time.Minute)}, wantCalls: []string{ask}},
 		{name: "the question comes before the first hook", steps: []func(*claudeObserver){asks, after(claudeShows)}, wantCalls: []string{ask}},
-		{name: "the question is gone at once", steps: []func(*claudeObserver){started, asks, keys("\r"), after(claudeShows)}},
+		{name: "the question is gone at once", steps: []func(*claudeObserver){started, asks, keys("\r"), gone, after(claudeShows)}},
+		{name: "a key that does not close the question", steps: []func(*claudeObserver){started, asks, message, keys("\r"), after(time.Minute)}, wantCalls: []string{ask}},
 		{name: "the person moves to another option", steps: []func(*claudeObserver){started, asks, message, keys("\x1b[B"), after(time.Minute)}, wantCalls: []string{ask}},
 		{name: "the person closes the request and not the question", steps: []func(*claudeObserver){started, asks, message, after(claudeShows), acked, asks, after(time.Minute)}, wantCalls: []string{ask}},
-		{name: "the person answers after the message", steps: []func(*claudeObserver){started, asks, message, after(claudeShows), keys("\x1b[B"), keys("\r"), after(claudeTakesMessage), taken}, want: []string{paste, "\r"}, wantCalls: []string{ask, withdraw}},
-		{name: "the person answers before the message", steps: []func(*claudeObserver){started, asks, keys("\x1b"), message, taken}, want: []string{paste, "\r"}},
-		{name: "the question takes the text of the message", steps: []func(*claudeObserver){started, message, asks, after(2 * claudeTakesMessage), keys("\r"), after(2 * claudeTakesMessage), taken},
-			want: []string{paste, "\r", "\r", paste, "\r"}, wantCalls: []string{ask, withdraw}},
-		{name: "the text of the message is still in the input box", steps: []func(*claudeObserver){started, message, asks, after(2 * claudeTakesMessage), keys("\r"), after(claudeTakesMessage), taken},
+		{name: "the person answers after the message", steps: []func(*claudeObserver){started, asks, message, after(time.Minute), keys("\x1b[B\r"), gone, after(2 * claudeSettles), taken}, want: []string{paste, "\r"}, wantCalls: []string{ask, withdraw}},
+		{name: "the person answers before the message", steps: []func(*claudeObserver){started, asks, keys("\x1b"), gone, message, after(settled), taken}, want: []string{paste, "\r"}},
+		{name: "the person types text, which closes the question", steps: []func(*claudeObserver){started, asks, keys("2"), gone, message, after(time.Minute)}},
+		{name: "the question comes late and takes the text of the message", steps: []func(*claudeObserver){started, message, after(settled), asks, after(time.Minute), keys("\x1b"), gone, after(claudeTakesMessage)},
 			want: []string{paste, "\r", "\r"}, wantCalls: []string{ask, withdraw}},
 		{name: "the same words after the first message", steps: []func(*claudeObserver){started, taken, event("Stop", `{}`), asks, message, taken, after(claudeShows)}, want: []string{paste, "\r"}},
 	}
@@ -927,8 +955,7 @@ func TestAStartQuestionOfClaudeGetsNoKeys(t *testing.T) {
 
 				require.Equal(t, tt.want, got)
 				require.Equal(t, tt.wantCalls, calls)
-				o.ended()
-				time.Sleep(2 * claudeWaits)
+				endObserver(o)
 			})
 		})
 	}
@@ -953,6 +980,7 @@ func TestOnlyANumberAnswersAQuestionOfClaude(t *testing.T) {
 	event := func(name, payload string) func(*claudeObserver) {
 		return func(o *claudeObserver) { o.hook(name, json.RawMessage(payload)) }
 	}
+	shows := func(screen string) func(*claudeObserver) { return func(o *claudeObserver) { o.output([]byte(screen)) } }
 	started := event("SessionStart", `{"source":"startup"}`)
 	question := event("PermissionRequest", `{"tool_name":"Bash","tool_input":{}}`)
 	tests := []struct {
@@ -963,7 +991,8 @@ func TestOnlyANumberAnswersAQuestionOfClaude(t *testing.T) {
 	}{
 		{name: "a number before Claude started", text: "1", want: true},
 		{name: "a number for the question of a tool", steps: []func(*claudeObserver){started, question}, text: "2", want: true},
-		{name: "a number for a question of Claude at its start", steps: []func(*claudeObserver){started, func(o *claudeObserver) { o.output([]byte("Enter to confirm")) }}, text: "2", want: true},
+		{name: "a number for a question with numbers at the start", steps: []func(*claudeObserver){started, shows("❯ 1. Yes, I trust this folder\r\n  2. No, exit\r\n\r\nEnter to confirm")}, text: "2", want: true},
+		{name: "a number for a question without numbers at the start", steps: []func(*claudeObserver){shows("❯ Yes\r\n  No\r\n\r\nEnter to confirm")}, text: "2"},
 		{name: "a number with no question", steps: []func(*claudeObserver){started}, text: "1"},
 		{name: "a message before Claude started", text: "fix the login"},
 		{name: "a number and a new line", text: "1\n"},
@@ -971,6 +1000,7 @@ func TestOnlyANumberAnswersAQuestionOfClaude(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			o := testObserver(t, false)
+			o.r = &fakeReport{answerers: map[string]Answerer{}}
 			for _, step := range tt.steps {
 				step(o)
 			}
@@ -1021,10 +1051,10 @@ func TestClaudeObserverSaysWhatClaudeDidNotTake(t *testing.T) {
 	}{
 		{name: "a message that Claude took", steps: func(o *claudeObserver) {
 			o.hook("UserPromptSubmit", json.RawMessage(`{}`))
-			o.checkTaken(&claudeTyping{n: 1, pasted: true})
+			o.checkTaken(1, 0)
 			o.ended()
 		}},
-		{name: "a message that Claude did not take", steps: func(o *claudeObserver) { o.checkTaken(&claudeTyping{n: 1, pasted: true}) }, want: []string{notTaken}},
+		{name: "a message that Claude did not take", steps: func(o *claudeObserver) { o.checkTaken(1, 0) }, want: []string{notTaken}},
 		{name: "a message that waits behind a refused tool", steps: func(o *claudeObserver) {
 			o.hook("UserPromptSubmit", json.RawMessage(`{}`))
 			o.hook("PreToolUse", json.RawMessage(`{"tool_name":"Bash","tool_input":{}}`))
@@ -1048,14 +1078,18 @@ func TestClaudeObserverSaysWhatClaudeDidNotTake(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var notes []string
-			o := testObserver(t, false)
-			o.note = func(text string) { notes = append(notes, text) }
-			o.write = func([]byte) error { return nil }
-			o.hook("SessionStart", json.RawMessage(`{"source":"startup"}`))
-			require.NoError(t, o.deliver("add a test"))
-			tt.steps(o)
-			require.Equal(t, tt.want, notes)
+			synctest.Test(t, func(t *testing.T) {
+				var notes []string
+				o := testObserver(t, false)
+				o.note = func(text string) { notes = append(notes, text) }
+				o.write = func([]byte) error { return nil }
+				o.hook("SessionStart", json.RawMessage(`{"source":"startup"}`))
+				require.NoError(t, o.deliver("add a test"))
+				time.Sleep(settled)
+				tt.steps(o)
+				require.Equal(t, tt.want, notes)
+				endObserver(o)
+			})
 		})
 	}
 }
