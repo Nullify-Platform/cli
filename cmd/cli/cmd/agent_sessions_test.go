@@ -49,7 +49,7 @@ func serveCloud(t *testing.T, routes map[string]string) *cloudServer {
 	s := &cloudServer{bodies: map[string]string{}}
 	answers := map[string]string{checkRoute: noSuchSession}
 	maps.Copy(answers, routes)
-	serveScannerAPI(t, func(r *http.Request) (int, string) {
+	respond := func(r *http.Request) (int, string) {
 		route := r.Method + " " + newSession.ReplaceAllString(r.URL.Path, "/{new}")
 		var body []byte
 		if r.Body != nil {
@@ -67,7 +67,8 @@ func serveCloud(t *testing.T, routes map[string]string) *cloudServer {
 			return status, rest
 		}
 		return http.StatusOK, answer
-	})
+	}
+	serveAPI(t, respond, respond)
 	return s
 }
 
