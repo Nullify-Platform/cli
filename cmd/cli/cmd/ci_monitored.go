@@ -106,8 +106,8 @@ func (s repositoryScope) resolveMonitored(
 	unfinished := strings.Join(resolved.scans.unfinished, ", ")
 	if len(resolved.scans.unfinished) == len(running) {
 		return repositoryScope{}, usageError(
-			"repository %s has %w for %s, so an empty result would not mean that it is clean: wait for the first scan to finish, then run this command again. 'nullify scan runs' shows the scans of the repository and why one failed",
-			name, errNoFinishedScan, unfinished)
+			"repository %s has %w for %s, so an empty result would not mean that it is clean. If the first scan still runs, wait for it and run this command again. If not, this shows the last scans and why one did not finish: nullify scan runs --type %s --repository-id %s",
+			name, errNoFinishedScan, unfinished, resolved.scans.unfinished[0], resolved.id)
 	}
 
 	warn := func(format string, args ...any) { _, _ = fmt.Fprintf(warnings, "Warning: "+format+"\n", args...) }

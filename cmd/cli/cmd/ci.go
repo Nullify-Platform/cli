@@ -126,7 +126,9 @@ findings. It also exits 4 for a repository that Nullify does not monitor,
 because an empty findings list then does not mean that the code is clean.
 The same is true when no scanner that it reads has finished a scan of the
 repository. When only some have, the result names the others as not
-covered. To check this, the token needs the config:read permission. Pentest,
+covered. A token that is limited to teams cannot see the scan state of a
+scanner without findings of its teams: the gate then passes and says so.
+To check this, the token needs the config:read permission. Pentest,
 bughunt and CSPM findings belong to applications, hosts and cloud accounts
 rather than repositories, so they are counted for the whole tenant.`
 

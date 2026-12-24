@@ -3,12 +3,14 @@ package cmd
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/api/models"
+	"github.com/nullify-platform/cli/internal/apierror"
 )
 
 // Errors for a repository whose scans did not finish or cannot be checked.
@@ -40,10 +42,15 @@ func readScanStates(ctx context.Context, c *api.Client, repo models.ModelsReposi
 	wg.Wait()
 
 	if err := errors.Join(errs...); err != nil {
-		if isAccessDenied(err) {
+		var apiErr *apierror.APIError
+		switch {
+		case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden:
 			return scanStates{}, authError("%w: the server refused the scan state. The token needs the finding:read permission: %w", errScanStateRead, err)
+		case isAccessDenied(err):
+			return scanStates{}, authError("%w: the server did not accept the token. Check that it is valid and not expired: %w", errScanStateRead, err)
+		default:
+			return scanStates{}, networkError("%w: %w", errScanStateRead, err)
 		}
-		return scanStates{}, networkError("%w: %w", errScanStateRead, err)
 	}
 
 	var states scanStates
@@ -60,12 +67,13 @@ func readScanStates(ctx context.Context, c *api.Client, repo models.ModelsReposi
 
 // scanCoverageRow returns the row of repo in the coverage of one scanner, or
 // nil when the server has none. The route filters by name only, so the pages
-// are searched for the ID.
+// are searched for the ID. They are sorted by name, because the default order
+// changes with each commit.
 func scanCoverageRow(ctx context.Context, c *api.Client, repo models.ModelsRepositoryPublic, scanner string) (*models.EndpointsScanCoverageRepo, error) {
-	limit := scanCoveragePageSize
-	for offset := 0; ; offset += limit {
+	limit, sortBy, sortOrder := scanCoveragePageSize, "name", "asc"
+	for offset := 0; ; {
 		page, err := c.ListAdminAssessmentsScanCoverage(ctx, api.ListAdminAssessmentsScanCoverageInput{
-			Type: &scanner, Search: &repo.Repository, Limit: &limit, Offset: &offset,
+			Type: &scanner, Search: &repo.Repository, SortBy: &sortBy, SortOrder: &sortOrder, Limit: &limit, Offset: &offset,
 		})
 		if err != nil {
 			return nil, err
@@ -76,8 +84,9 @@ func scanCoverageRow(ctx context.Context, c *api.Client, repo models.ModelsRepos
 		if i >= 0 {
 			return &page.Repositories[i], nil
 		}
-		if len(page.Repositories) < limit {
+		if len(page.Repositories) == 0 {
 			return nil, nil
 		}
+		offset += len(page.Repositories)
 	}
 }
