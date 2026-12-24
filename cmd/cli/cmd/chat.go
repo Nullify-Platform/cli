@@ -23,6 +23,7 @@ import (
 
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/auth"
+	"github.com/nullify-platform/cli/internal/broadcast"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/checkpoint"
 	"github.com/nullify-platform/cli/internal/client"
@@ -301,12 +302,8 @@ type chatSetup struct {
 
 func (s chatSetup) sessionConfig(chatID string) chat.Config {
 	cfg := chat.DefaultConfig()
-	cfg.URL = chat.BroadcastURL(s.auth.DataHost, s.tenant.ID)
-	if instance.IsSelfHosted(s.auth.DataHost) {
-		dashboard := strings.TrimPrefix(instance.DashboardURL(s.auth.DataHost), "https://")
-		authority, _, _ := strings.Cut(dashboard, "/")
-		cfg.Origin = "https://" + authority
-	}
+	cfg.URL = broadcast.URL(s.auth.DataHost, s.tenant.ID)
+	cfg.Origin = broadcast.Origin(s.auth.DataHost)
 	cfg.UserAgent = "Nullify-CLI/" + logger.Version
 	cfg.Tenant = s.tenant
 	cfg.ChatID = chatID
@@ -318,29 +315,38 @@ func prepareChat(ctx context.Context) (chatSetup, error) {
 	return prepareChatForBackend(ctx, true)
 }
 
+// chatTenant returns the organisation that a live connection is for: its query and its tenant.
+func chatTenant(ctx context.Context, authCtx *commandAuthContext) (map[string]string, chat.Tenant, error) {
+	query := authCtx.QueryParams
+	if usesMachineToken() && len(query) == 0 {
+		list, err := auth.ListOrgs(ctx, authCtx.DataHost, authCtx.DataHost, authCtx.Token)
+		if err != nil {
+			return nil, chat.Tenant{}, authError("list organisations: %w", err)
+		}
+		if len(list.Orgs) != 1 {
+			return nil, chat.Tenant{}, usageError("%w", chat.ErrOrgRequired)
+		}
+		query = list.Orgs[0].Query()
+	}
+	tenant, err := chat.TenantFromQuery(query)
+	if err != nil {
+		return nil, chat.Tenant{}, usageError("%w", err)
+	}
+	if usesMachineToken() && tenant.Owner.GitHub == nil {
+		return nil, chat.Tenant{}, usageError("%w", errMachineTokenOrg)
+	}
+	return query, tenant, nil
+}
+
 func prepareChatForBackend(ctx context.Context, hosted bool) (chatSetup, error) {
 	authCtx, err := resolveCommandAuth(ctx)
 	if err != nil {
 		return chatSetup{}, err
 	}
 
-	query := authCtx.QueryParams
-	if usesMachineToken() && len(query) == 0 {
-		list, err := auth.ListOrgs(ctx, authCtx.DataHost, authCtx.DataHost, authCtx.Token)
-		if err != nil {
-			return chatSetup{}, authError("list organisations: %w", err)
-		}
-		if len(list.Orgs) != 1 {
-			return chatSetup{}, usageError("%w", chat.ErrOrgRequired)
-		}
-		query = list.Orgs[0].Query()
-	}
-	tenant, err := chat.TenantFromQuery(query)
+	query, tenant, err := chatTenant(ctx, authCtx)
 	if err != nil {
-		return chatSetup{}, usageError("%w", err)
-	}
-	if usesMachineToken() && tenant.Owner.GitHub == nil {
-		return chatSetup{}, usageError("%w", errMachineTokenOrg)
+		return chatSetup{}, err
 	}
 
 	getToken, refreshToken := mcpTokenProviders(authCtx.AuthHost)
@@ -629,7 +635,7 @@ func connectChat(ctx context.Context, backend, prompt string, opts chatOptions, 
 
 	tracker := newPersonaTracker(personaMode)
 	wiring := wireChatWithPersona(ctx, setup, local, cwd, ulid.Make().String(), tracker.Get)
-	fleet := chatFleetProvider(defaultLocalDaemonClient, sandboxClientForSetup(setup))
+	fleet := chatFleetProvider(defaultLocalDaemonClient, wiring.client)
 	switcher := liveBackendSwitcher(opts, mode, tracker, cwd, repo, logPath)
 
 	tuiOpts := tui.Options{
@@ -1077,6 +1083,8 @@ func chatExitError(err error) error {
 // chatWiring is what the chat adds around the local tools: the security commands, the guards, the checkpoints and
 // the checks of /doctor.
 type chatWiring struct {
+	// client is nil when the chat cannot reach the API.
+	client      *api.Client
 	clientFn    func(context.Context) (*api.Client, error)
 	commands    []tui.ExternalCommand
 	hooks       tui.PromptHooks
@@ -1104,7 +1112,7 @@ func wireChatWithPersona(ctx context.Context, setup chatSetup, local localSetup,
 		w.notices = append(w.notices, "Security commands and package checks cannot reach Nullify: "+chat.SafeLine(clientErr.Error()))
 	}
 	clientFn := func(context.Context) (*api.Client, error) { return c, clientErr }
-	w.clientFn = clientFn
+	w.client, w.clientFn = c, clientFn
 
 	sec := seccmd.New(seccmd.Deps{Client: clientFn, Dir: cwd})
 	checker := pkgpolicy.NewChecker(pkgpolicy.Config{
@@ -1121,7 +1129,7 @@ func wireChatWithPersona(ctx context.Context, setup chatSetup, local localSetup,
 			Description: "Check packages against your organisation's package policy", Run: textCommand(checker.Slash)},
 		tui.ExternalCommand{Name: "secrets",
 			Description: "Scan your uncommitted changes for secrets", Run: textCommand(scanfile.SecretsCommand(cwd))},
-		chatSandboxCommandForPersona(sandboxClientForSetup(setup), cwd, personaFn),
+		chatSandboxCommand(clientFn, cwd, personaFn),
 		chatDaemonCommand(defaultDaemonSlashDeps(cwd)),
 	)
 	w.statusLine, w.usage = sec.StatusLine, sec.Usage

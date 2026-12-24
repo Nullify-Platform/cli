@@ -2,10 +2,12 @@ package client
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"math"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,7 +59,7 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 
-		if !shouldRetry(req.Method, resp.StatusCode) || attempt == t.maxRetries {
+		if !shouldRetry(req.Method, resp.StatusCode) || attempt == t.maxRetries || usedUpLimit(resp) {
 			return resp, nil
 		}
 
@@ -90,6 +92,31 @@ func shouldRetry(method string, statusCode int) bool {
 		return isIdempotent(method)
 	}
 	return false
+}
+
+// limitCodes are the codes of a 429 for a limit that another try in a few seconds does not change.
+var limitCodes = []string{"user_limit", "team_limit", "tenant_limit", "run_limit", "concurrency_limit"}
+
+// usedUpLimit reports whether resp refuses the request because of such a limit. The body of resp can still be read.
+func usedUpLimit(resp *http.Response) bool {
+	if resp.StatusCode != http.StatusTooManyRequests {
+		return false
+	}
+	const maxPeek = 64 << 10
+	head, err := io.ReadAll(io.LimitReader(resp.Body, maxPeek))
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(head), resp.Body), resp.Body}
+
+	var body struct {
+		Code any `json:"code"`
+	}
+	if err != nil || json.Unmarshal(head, &body) != nil {
+		return false
+	}
+	code, _ := body.Code.(string)
+	return slices.Contains(limitCodes, code)
 }
 
 func isIdempotent(method string) bool {

@@ -10,6 +10,7 @@ import (
 	"net/url"
 
 	"github.com/coder/websocket"
+	"github.com/nullify-platform/cli/internal/broadcast"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/gitfirewall"
 )
@@ -43,7 +44,7 @@ func gitSecretCheck(authCtx *commandAuthContext, repo string, policy gitfirewall
 		id := make([]byte, 16)
 		_, _ = rand.Read(id)
 		batch := pushBatch{Action: pushTriageAction, Version: 1, RequestID: hex.EncodeToString(id), TenantID: tenant.ID, Candidates: candidates}
-		return classifyPushBatch(ctx, chat.BroadcastURL(authCtx.DataHost, tenant.ID), authCtx.Token, batch)
+		return classifyPushBatch(ctx, broadcast.URL(authCtx.DataHost, tenant.ID), authCtx.Token, batch)
 	})
 }
 
@@ -53,7 +54,7 @@ func classifyPushBatch(ctx context.Context, endpoint, token string, batch pushBa
 		return nil, errors.New("invalid push triage request")
 	}
 	header := http.Header{}
-	header.Set("Origin", chat.DefaultOrigin)
+	header.Set("Origin", broadcast.DefaultOrigin)
 	header.Set("Cookie", "access_token="+url.QueryEscape(token))
 	connection, resp, err := websocket.Dial(ctx, endpoint, &websocket.DialOptions{
 		HTTPClient: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},

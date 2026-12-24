@@ -116,7 +116,6 @@ func registerTools(s *server.MCPServer, c *api.Client, toolSet ToolSet, d Defaul
 		registerScanWriteTools(s, c)
 		registerThreatWriteTools(s, c)
 		registerMemoryWriteTools(s, c, d)
-		registerSandboxWriteTools(s, c, d)
 
 	case ToolSetAll:
 		registerSecTools(s, c, d)
@@ -125,7 +124,6 @@ func registerTools(s *server.MCPServer, c *api.Client, toolSet ToolSet, d Defaul
 		registerThreatWriteTools(s, c)
 		registerPentestWriteTools(s, c)
 		registerMemoryWriteTools(s, c, d)
-		registerSandboxWriteTools(s, c, d)
 
 	default:
 		registerDefaultTools(s, c, d)
@@ -153,7 +151,7 @@ func registerDevTools(s *server.MCPServer, c *api.Client, d Defaults) {
 	registerObservabilityTools(s, c)
 	registerRepoFindingsTool(s, c, d)
 	registerUnifiedTools(s, c, d)
-	registerLocalSecurityAndSandboxReadTools(s, c, d)
+	registerLocalSecurityTools(s, c, d)
 }
 
 func registerSecTools(s *server.MCPServer, c *api.Client, d Defaults) {
@@ -170,7 +168,7 @@ func registerSecTools(s *server.MCPServer, c *api.Client, d Defaults) {
 	registerOrgContextTools(s, c, d)
 	registerAssetGraphTools(s, c)
 	registerVaultAndRecipeTools(s, c, d)
-	registerLocalSecurityAndSandboxReadTools(s, c, d)
+	registerLocalSecurityTools(s, c, d)
 }
 
 // readOnlyTool builds a tool that changes nothing on the server.

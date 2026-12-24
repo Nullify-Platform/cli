@@ -12,7 +12,7 @@ import (
 )
 
 func TestRoutesMissingOnServerAreUnavailable(t *testing.T) {
-	for _, path := range []string{"/admin/audit-logs", "/admin/install", "/admin/integrations/cloud/azure/setup", "/manager/sandboxes"} {
+	for _, path := range []string{"/admin/audit-logs", "/admin/install", "/admin/integrations/cloud/azure/setup", "/admin/teams"} {
 		t.Run(path, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				require.Equal(t, path, r.URL.Path)

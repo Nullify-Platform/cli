@@ -1,0 +1,129 @@
+// specsubset copies the paths under one prefix of an OpenAPI spec, with every
+// schema they use, from standard input to standard output. It lets the CLI
+// vendor the public routes of one feature without the rest of a service spec.
+//
+// Usage: go run ./scripts/specsubset --prefix /manager/agent-sessions < openapi.yml > subset.yaml
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+const schemaRefPrefix = "#/components/schemas/"
+
+var (
+	errNoPaths       = errors.New("the spec has no path under the prefix")
+	errMissingSchema = errors.New("the spec has no schema of this name")
+	errNotSpec       = errors.New("the input is not an OpenAPI spec")
+)
+
+func main() {
+	prefix := flag.String("prefix", "", "path prefix to keep")
+	flag.Parse()
+
+	if err := run(*prefix, os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run(prefix string, in io.Reader, out io.Writer) error {
+	raw, err := io.ReadAll(in)
+	if err != nil {
+		return err
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return fmt.Errorf("%w: %w", errNotSpec, err)
+	}
+	if len(doc.Content) == 0 {
+		return errNotSpec
+	}
+
+	subset, err := extract(doc.Content[0], prefix)
+	if err != nil {
+		return err
+	}
+	encoder := yaml.NewEncoder(out)
+	encoder.SetIndent(2)
+	if err := encoder.Encode(subset); err != nil {
+		return err
+	}
+	return encoder.Close()
+}
+
+func extract(root *yaml.Node, prefix string) (*yaml.Node, error) {
+	paths := filter(child(root, "paths"), func(path string) bool { return strings.HasPrefix(path, prefix) })
+	if len(paths.Content) == 0 {
+		return nil, fmt.Errorf("%w: %q", errNoPaths, prefix)
+	}
+
+	all := child(child(root, "components"), "schemas")
+	used := map[string]bool{}
+	if err := collect(paths, all, used); err != nil {
+		return nil, err
+	}
+	schemas := filter(all, func(name string) bool { return used[name] })
+
+	return mapping("openapi", child(root, "openapi"), "paths", paths, "components", mapping("schemas", schemas)), nil
+}
+
+func collect(node, schemas *yaml.Node, used map[string]bool) error {
+	if node.Kind == yaml.MappingNode {
+		if ref := child(node, "$ref"); ref.Kind == yaml.ScalarNode {
+			name := strings.TrimPrefix(ref.Value, schemaRefPrefix)
+			if used[name] {
+				return nil
+			}
+			schema := child(schemas, name)
+			if schema.Kind == 0 {
+				return fmt.Errorf("%w: %s", errMissingSchema, name)
+			}
+			used[name] = true
+			return collect(schema, schemas, used)
+		}
+	}
+	for _, c := range node.Content {
+		if err := collect(c, schemas, used); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func child(node *yaml.Node, key string) *yaml.Node {
+	if node.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			if node.Content[i].Value == key {
+				return node.Content[i+1]
+			}
+		}
+	}
+	return &yaml.Node{}
+}
+
+func filter(node *yaml.Node, keep func(key string) bool) *yaml.Node {
+	kept := &yaml.Node{Kind: yaml.MappingNode}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if keep(node.Content[i].Value) {
+			kept.Content = append(kept.Content, node.Content[i], node.Content[i+1])
+		}
+	}
+	return kept
+}
+
+func mapping(pairs ...any) *yaml.Node {
+	node := &yaml.Node{Kind: yaml.MappingNode}
+	for i := 0; i+1 < len(pairs); i += 2 {
+		key := &yaml.Node{Kind: yaml.ScalarNode, Value: pairs[i].(string)}
+		node.Content = append(node.Content, key, pairs[i+1].(*yaml.Node))
+	}
+	return node
+}

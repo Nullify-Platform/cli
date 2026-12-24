@@ -105,10 +105,6 @@ func doAPIGet(ctx context.Context, c *api.Client, path string, query url.Values)
 	return doAPIRequest(ctx, c, http.MethodGet, path, query, nil)
 }
 
-func doAPIPost(ctx context.Context, c *api.Client, path string, query url.Values, body any) ([]byte, error) {
-	return doAPIRequest(ctx, c, http.MethodPost, path, query, body)
-}
-
 func isHTTPStatus(err error, code int) bool {
 	var apiErr *apierror.APIError
 	return errors.As(err, &apiErr) && apiErr.StatusCode == code

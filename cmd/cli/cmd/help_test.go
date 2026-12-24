@@ -107,13 +107,11 @@ func TestCompletePriorityStatusAndOrg(t *testing.T) {
 	require.NotContains(t, persona.String(), "coding")
 
 	resetRootCommand(t)
-	var sandbox bytes.Buffer
-	rootCmd.SetOut(&sandbox)
-	rootCmd.SetArgs([]string{"__complete", "sandbox", "create", "--mode", ""})
+	var agentStart bytes.Buffer
+	rootCmd.SetOut(&agentStart)
+	rootCmd.SetArgs([]string{"__complete", "agent", "start", "--mode", ""})
 	require.NoError(t, rootCmd.Execute())
-	require.Contains(t, sandbox.String(), "coding")
-	require.Contains(t, sandbox.String(), "security")
-	require.NotContains(t, sandbox.String(), "\ndev\n")
+	require.Equal(t, "coding\nsecurity\n:4\n", agentStart.String())
 }
 
 func TestGeneratedAPIHelpFillsEmptyFilterUsage(t *testing.T) {

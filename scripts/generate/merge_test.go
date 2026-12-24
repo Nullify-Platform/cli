@@ -12,19 +12,25 @@ func TestMergeExtraSpec(t *testing.T) {
 	shared := Schema{Type: "object", Properties: map[string]SchemaRef{"error": {Type: "string"}}}
 	changed := Schema{Type: "object", Properties: map[string]SchemaRef{"message": {Type: "string"}}}
 
+	wider := Schema{Type: "object", Properties: map[string]SchemaRef{"error": {Type: "string"}, "toolCall": {Type: "string"}}}
+	required := wider
+	required.Required = []string{"toolCall"}
+
 	tests := []struct {
 		name        string
 		bundle      OpenAPISpec
 		extra       OpenAPISpec
 		wantPaths   map[string]string
 		wantSkipped []string
+		wantSchemas map[string]Schema
 		wantErr     error
 	}{
 		{
-			name:      "adds a path the bundle does not have",
-			bundle:    specWith(map[string]Operation{"/sast/findings": bundleOp}, nil),
-			extra:     specWith(map[string]Operation{"/pkgfirewall/explain": extraOp}, map[string]Schema{"RestErrResponse": shared}),
-			wantPaths: map[string]string{"/sast/findings": "bundle", "/pkgfirewall/explain": "extra"},
+			name:        "adds a path the bundle does not have",
+			bundle:      specWith(map[string]Operation{"/sast/findings": bundleOp}, nil),
+			extra:       specWith(map[string]Operation{"/pkgfirewall/explain": extraOp}, map[string]Schema{"RestErrResponse": shared}),
+			wantPaths:   map[string]string{"/sast/findings": "bundle", "/pkgfirewall/explain": "extra"},
+			wantSchemas: map[string]Schema{"RestErrResponse": shared},
 		},
 		{
 			name:        "keeps the bundle copy of a path both have",
@@ -32,13 +38,52 @@ func TestMergeExtraSpec(t *testing.T) {
 			extra:       specWith(map[string]Operation{"/pkgfirewall/explain": extraOp}, map[string]Schema{"RestErrResponse": shared}),
 			wantPaths:   map[string]string{"/pkgfirewall/explain": "bundle"},
 			wantSkipped: []string{"/pkgfirewall/explain"},
+			wantSchemas: map[string]Schema{"RestErrResponse": shared},
 		},
 		{
-			name:      "refuses a schema with another definition",
-			bundle:    specWith(nil, map[string]Schema{"RestErrResponse": shared}),
-			extra:     specWith(map[string]Operation{"/pkgfirewall/explain": extraOp}, map[string]Schema{"RestErrResponse": changed}),
-			wantPaths: map[string]string{},
-			wantErr:   ErrSpecConflict,
+			name:        "takes the extra copy of a schema that adds an optional property",
+			bundle:      specWith(nil, map[string]Schema{"ActionItem": shared}),
+			extra:       specWith(map[string]Operation{"/pkgfirewall/explain": extraOp}, map[string]Schema{"ActionItem": wider}),
+			wantPaths:   map[string]string{"/pkgfirewall/explain": "extra"},
+			wantSchemas: map[string]Schema{"ActionItem": wider},
+		},
+		{
+			name:        "keeps the bundle copy of a schema that adds an optional property",
+			bundle:      specWith(nil, map[string]Schema{"ActionItem": wider}),
+			extra:       specWith(nil, map[string]Schema{"ActionItem": shared}),
+			wantPaths:   map[string]string{},
+			wantSchemas: map[string]Schema{"ActionItem": wider},
+		},
+		{
+			name:        "takes the extra copy of an enum that adds a value",
+			bundle:      specWith(nil, map[string]Schema{"Kind": {Type: "string", Enum: []string{"A"}}}),
+			extra:       specWith(nil, map[string]Schema{"Kind": {Type: "string", Enum: []string{"A", "B"}}}),
+			wantPaths:   map[string]string{},
+			wantSchemas: map[string]Schema{"Kind": {Type: "string", Enum: []string{"A", "B"}}},
+		},
+		{
+			name:        "refuses a schema that adds a required property",
+			bundle:      specWith(nil, map[string]Schema{"ActionItem": shared}),
+			extra:       specWith(nil, map[string]Schema{"ActionItem": required}),
+			wantPaths:   map[string]string{},
+			wantSchemas: map[string]Schema{"ActionItem": shared},
+			wantErr:     ErrSpecConflict,
+		},
+		{
+			name:        "refuses a string that becomes an enum",
+			bundle:      specWith(nil, map[string]Schema{"Kind": {Type: "string"}}),
+			extra:       specWith(nil, map[string]Schema{"Kind": {Type: "string", Enum: []string{"A"}}}),
+			wantPaths:   map[string]string{},
+			wantSchemas: map[string]Schema{"Kind": {Type: "string"}},
+			wantErr:     ErrSpecConflict,
+		},
+		{
+			name:        "refuses a schema with another definition",
+			bundle:      specWith(nil, map[string]Schema{"RestErrResponse": shared}),
+			extra:       specWith(map[string]Operation{"/pkgfirewall/explain": extraOp}, map[string]Schema{"RestErrResponse": changed}),
+			wantPaths:   map[string]string{},
+			wantSchemas: map[string]Schema{"RestErrResponse": shared},
+			wantErr:     ErrSpecConflict,
 		},
 	}
 	for _, tt := range tests {
@@ -50,6 +95,9 @@ func TestMergeExtraSpec(t *testing.T) {
 			}
 			if !reflect.DeepEqual(skipped, tt.wantSkipped) {
 				t.Errorf("skipped = %v, want %v", skipped, tt.wantSkipped)
+			}
+			if !reflect.DeepEqual(spec.Components.Schemas, tt.wantSchemas) {
+				t.Errorf("schemas = %v, want %v", spec.Components.Schemas, tt.wantSchemas)
 			}
 			if got := summaries(spec); !reflect.DeepEqual(got, tt.wantPaths) {
 				t.Errorf("paths = %v, want %v", got, tt.wantPaths)

@@ -41,3 +41,41 @@ func TestHandleErrorBoundsTheMessage(t *testing.T) {
 		})
 	}
 }
+
+func TestHandleErrorReadsTheCode(t *testing.T) {
+	tests := []struct {
+		name        string
+		body        string
+		wantCode    string
+		wantMessage string
+		wantRetryAt string
+		wantReason  string
+	}{
+		{name: "code, message and time", body: `{"code":"user_limit","message":"Your limit is used.","retryAt":"2026-12-25T00:00:00Z"}`, wantCode: "user_limit", wantMessage: "Your limit is used.", wantRetryAt: "2026-12-25T00:00:00Z"},
+		{name: "no time", body: `{"code":"not_found","message":"No such session."}`, wantCode: "not_found", wantMessage: "No such session."},
+		{name: "an error with no code", body: `{"error":"bad"}`, wantMessage: "bad"},
+		{name: "wrong fields", body: `{"code":"invalid","message":"The request is not valid.","fields":[{"path":"prompt","code":"required","message":"Say what to do."}]}`, wantCode: "invalid", wantMessage: "The request is not valid. prompt: Say what to do."},
+		{name: "answered by another person", body: `{"code":"already_resolved","message":"This was already answered.","answered":{"actionItemId":"q1","status":"RESOLVED","via":"slack","by":{"id":"u1","name":"Ada","email":"ada@example.com"},"answer":{"optionId":"no"}}}`, wantCode: "already_resolved", wantMessage: "This was already answered. Answered by Ada. Answered from: slack."},
+		{name: "answered by a person with no name", body: `{"code":"already_resolved","message":"This was already answered.","answered":{"actionItemId":"q1","status":"RESOLVED","by":{"id":"u1","email":"ada@example.com"}}}`, wantCode: "already_resolved", wantMessage: "This was already answered. Answered by ada@example.com."},
+		{name: "closed by no person", body: `{"code":"already_resolved","message":"This was already answered.","answered":{"actionItemId":"q1","status":"DISMISSED","via":"host"}}`, wantCode: "already_resolved", wantMessage: "This was already answered."},
+		{name: "a number as the code", body: `{"code":1,"error":"bad","context":{"reason":"why"}}`, wantMessage: "bad", wantReason: "why"},
+		{name: "a code with no message", body: `{"code":"x"}`, wantMessage: `{"code":"x"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := &http.Response{
+				StatusCode: http.StatusConflict,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(tt.body)),
+				Request:    &http.Request{URL: &url.URL{Path: "/manager/agent-sessions"}},
+			}
+
+			var apiErr *APIError
+			require.ErrorAs(t, HandleError(resp), &apiErr)
+			require.Equal(t, tt.wantCode, apiErr.Code)
+			require.Equal(t, tt.wantMessage, apiErr.Message)
+			require.Equal(t, tt.wantRetryAt, apiErr.RetryAt)
+			require.Equal(t, tt.wantReason, apiErr.ContextReason())
+		})
+	}
+}

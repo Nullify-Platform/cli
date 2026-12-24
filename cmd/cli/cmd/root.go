@@ -232,7 +232,6 @@ func init() {
 		newGatewayCmd(),
 		newDaemonCmd(),
 		newHostsCmd(),
-		newSandboxCmd(),
 		newUsageCmd(),
 	)
 	commands.ApplySurfaceDecisions(rootCmd, commands.Decisions)

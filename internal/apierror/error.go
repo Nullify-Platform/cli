@@ -1,6 +1,7 @@
 package apierror
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,8 +15,39 @@ import (
 const MaxMessageBytes = 2048
 
 type errorBody struct {
-	Error   string         `json:"error"`
+	Error string `json:"error"`
+	// Code is text on the routes that name a reason, and a number on the others.
+	Code    any            `json:"code"`
+	Message string         `json:"message"`
+	RetryAt string         `json:"retryAt"`
 	Context map[string]any `json:"context,omitempty"`
+	Fields  []struct {
+		Path    string `json:"path"`
+		Message string `json:"message"`
+	} `json:"fields"`
+	// Answered is the answer that won, on a request that another client answered first.
+	Answered struct {
+		Via string `json:"via"`
+		By  struct {
+			Name  string `json:"name"`
+			Email string `json:"email"`
+		} `json:"by"`
+	} `json:"answered"`
+}
+
+// message returns the message, then each wrong field of the request and who answered it first.
+func (b errorBody) message() string {
+	text := b.Message
+	for _, field := range b.Fields {
+		text += fmt.Sprintf(" %s: %s", field.Path, field.Message)
+	}
+	if by := cmp.Or(b.Answered.By.Name, b.Answered.By.Email); by != "" {
+		text += fmt.Sprintf(" Answered by %s.", by)
+		if b.Answered.Via != "" {
+			text += fmt.Sprintf(" Answered from: %s.", b.Answered.Via)
+		}
+	}
+	return text
 }
 
 // APIError represents a structured error response from the Nullify API.
@@ -23,6 +55,10 @@ type APIError struct {
 	StatusCode int
 	Message    string
 	Context    map[string]any
+	// Code is the reason that the server names, such as session_ended. It is empty when the server names none.
+	Code string
+	// RetryAt is the RFC 3339 time after which the request can succeed, or empty.
+	RetryAt string
 	// Method is the HTTP method of the request. It is empty when the response has no request.
 	Method string
 	Path   string
@@ -46,6 +82,9 @@ func (e *APIError) Error() string {
 	}
 	if e.IsRouteMissing() && strings.HasPrefix(e.route, "/admin/git-firewall/") {
 		return fmt.Sprintf("Git firewall operation is unavailable on this server (API error %d on %s)", e.StatusCode, e.Path)
+	}
+	if e.IsRouteMissing() && strings.HasPrefix(e.route, "/manager/agent-sessions") {
+		return "this Nullify server does not support cloud agents yet; it needs an update"
 	}
 	if e.IsRouteMissing() {
 		return fmt.Sprintf("operation is unavailable on this server, which may run an older Nullify version than this CLI (API error %d on %s)", e.StatusCode, e.Path)
@@ -97,7 +136,18 @@ func handleError(resp *http.Response) *APIError {
 
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
 		var errBody errorBody
-		if json.Unmarshal(body, &errBody) == nil && errBody.Error != "" {
+		decoded := json.Unmarshal(body, &errBody) == nil
+		if code, _ := errBody.Code.(string); decoded && code != "" && errBody.Message != "" {
+			return &APIError{
+				StatusCode: resp.StatusCode,
+				Message:    boundMessage(errBody.message()),
+				Code:       code,
+				RetryAt:    errBody.RetryAt,
+				Method:     method,
+				Path:       path,
+			}
+		}
+		if decoded && errBody.Error != "" {
 			return &APIError{
 				StatusCode: resp.StatusCode,
 				Message:    boundMessage(errBody.Error),

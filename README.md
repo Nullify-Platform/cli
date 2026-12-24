@@ -521,6 +521,34 @@ nullify review -o sarif > review.sarif           # also json, markdown, github (
 
 A finding blocks when its severity is at or above `--fail-on` (default `high`) and its confidence is medium or high. A secret found on an added line always blocks, unless `--fail-on none`. Exit codes match `nullify ci gate`: 0 nothing blocks, 1 a finding blocks, 2 sign-in or access, 3 the network, a server error or a review that did not finish, and 4 invalid flags.
 
+## Agent sessions
+
+`nullify agent` starts, watches and controls the agent sessions of your organization, wherever they run: in the Nullify sandbox, or on a [linked laptop or server](#agent-hosts). You never need to say where a session runs. These commands need a Nullify server that supports cloud agents; on an older server they stop with `this Nullify server does not support cloud agents yet; it needs an update`.
+
+```bash
+nullify agent start --repo acme/api --prompt "fix the flaky login test" --budget-usd 5
+nullify agent start --template dep-upgrade --wait --json   # wait for the end; the exit code gives the result
+nullify agent list --needs-me                              # sessions that wait for you
+nullify agent show <session-id>                            # state, spend, changes and open requests
+nullify agent follow <session-id>                          # timeline, live until the session ends
+nullify agent send <session-id> "also add a test"
+nullify agent answer <session-id>                          # read a request in full, then decide
+nullify agent attach <session-id>                          # terminal; Ctrl-] t takes over, r gives back, d leaves
+nullify agent pause <session-id>                           # also resume and stop
+nullify agent diff <session-id> > change.patch
+nullify agent publish <session-id>                         # draft pull request
+nullify agent open <session-id>                            # the session in the web app
+nullify agent delete <session-id>                          # a session that has ended
+```
+
+- **Requests.** `answer` always shows the exact tool name and the whole tool call. Characters that a terminal does not show, such as escape sequences, appear as text like `\x1b`. Nothing is answered for you: in a script you must name the request and pass `--approve`, `--deny`, `--option` or `--text`. `--approve` allows one time; to allow always, choose that answer with `--option`.
+- **Terminal safety.** `follow` removes every escape sequence of the session. `attach` passes on colours, text and cursor movement, and drops what could set your clipboard or title, read from your terminal, make it type or change its settings, and the characters that hide text.
+- **Repository.** Without `--repo`, `start` takes the repository of this folder and the branch that is checked out here, which must be pushed. With `--repo owner/name` it takes the default branch unless you pass `--branch`.
+- **Scripts.** Each command except `attach` and `open` takes `--json`; `follow --json` writes one event on each line. No command asks a question without a terminal: `stop` and `delete` then need `--yes`. Exit codes: 0 success, 1 the server or the session refused it, 2 sign-in or permission, 3 network, server or timeout, 4 wrong use of the command.
+- **In the chat.** `/sandbox` and the agent list (F5 or `/agents`) show the sessions in the Nullify sandbox beside those of this machine.
+
+`nullify session` is different: it holds the native agent sessions of this machine and does not use Nullify.
+
 ## Agent hosts
 
 Enrol a laptop or server so its coding agent sessions show in every Nullify client and take messages, approvals and commands from the web, desktop, mobile, Slack and Teams. The daemon links over one outbound connection; nothing listens on the machine.
@@ -734,6 +762,7 @@ nullify auth switch
 | Command | Description |
 |---------|-------------|
 | `nullify` / `nullify chat [prompt]` | Interactive chat in a terminal (see [Interactive chat](#interactive-chat)); `-p` prints one answer |
+| `nullify agent` | Start, watch and control agent sessions (see [Agent sessions](#agent-sessions)), and link this machine (see [Agent hosts](#agent-hosts)) |
 | `nullify review` | Security review of your local change (see [Security review of a change](#security-review-of-a-change)) |
 | `nullify init` | Interactive setup wizard (instance, auth, MCP config); asks before it writes each MCP config |
 | `nullify selfhosted` (`k8s`) | [Install, check and upgrade a self-hosted Kubernetes release](#operate-a-kubernetes-release) |

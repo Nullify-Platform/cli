@@ -29,7 +29,10 @@ const leftReadOnlySets = "F-30: the default and findings tool sets are read-only
 // Decisions holds the recorded decisions for the MCP tools.
 var Decisions = ToolDecisions{
 	Removed: map[string]string{
-		"list_escalations": "GET /manager/escalations is gone from prod (#5596), so the tool only returned errors. list_action_items returns a different schema, so it is not an alias.",
+		"list_escalations":         "GET /manager/escalations is gone from prod (#5596), so the tool only returned errors. list_action_items returns a different schema, so it is not an alias.",
+		"nullify_list_sandboxes":   "the sandbox routes are going away and agent sessions replace them; use nullify agent list --json",
+		"nullify_get_sandbox_diff": "the sandbox routes are going away and agent sessions replace them; use nullify agent diff",
+		"nullify_create_sandbox":   "the sandbox routes are going away and agent sessions replace them; use nullify agent start",
 	},
 	Changed: map[string]string{
 		"nullify_allowlist_finding":           leftReadOnlySets,

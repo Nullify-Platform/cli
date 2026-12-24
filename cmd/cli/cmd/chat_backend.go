@@ -301,12 +301,11 @@ func connectExternalChat(ctx context.Context, cfg *auth.Config, backendOpts auth
 	}
 
 	clientFn := func(context.Context) (*api.Client, error) { return client, nil }
-	sc := sandboxClientForSetup(setup)
-	fleet := chatFleetProvider(defaultLocalDaemonClient, sc)
+	fleet := chatFleetProvider(defaultLocalDaemonClient, client)
 	switcher := liveBackendSwitcher(opts, permissions.ModeDefault, tracker, cwd, repo, logPath)
 	extCommands := append([]tui.ExternalCommand{
 		backendCommandWithSwitch(cfg.Backend, switcher),
-		chatSandboxCommandForPersona(sc, cwd, tracker.Get),
+		chatSandboxCommand(clientFn, cwd, tracker.Get),
 		chatDaemonCommand(defaultDaemonSlashDeps(cwd)),
 	}, readCommands(clientFn)...)
 
@@ -420,7 +419,7 @@ func connectGatewayChat(ctx context.Context, prompt string, opts chatOptions, mo
 		models = append(models, chat.ModelOption{ID: m, Name: m})
 	}
 
-	fleet := chatFleetProvider(defaultLocalDaemonClient, sandboxClientForSetup(setup))
+	fleet := chatFleetProvider(defaultLocalDaemonClient, wiring.client)
 	switcher := liveBackendSwitcher(opts, mode, tracker, cwd, repo, logPath)
 	info := append([]string{"Backend: gateway (direct Nullify AI Gateway SSE + in-process tools). Replies stream live. Use /clear to reset context."}, wiring.info...)
 

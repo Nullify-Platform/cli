@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/nullify-platform/cli/internal/chat"
+	"github.com/nullify-platform/cli/internal/termsafe"
 	"github.com/nullify-platform/cli/internal/tui/transcript"
 )
 
@@ -63,6 +64,12 @@ const (
 type FleetApproval struct {
 	ID      string
 	Summary string
+	// Request is all of the request. When it is set, the person sees all of it before an approval, or cannot approve.
+	Request string
+	// AnswerCommand is the shell command that answers the request, for a request that does not fit on the screen.
+	AnswerCommand string
+	// Digest identifies what the person sees. The provider refuses an answer when the request is another one by then.
+	Digest string
 }
 
 // FleetAgent is the unified representation of local, remote daemon, cloud sandbox, and workflow agents.
@@ -89,8 +96,8 @@ type FleetAgent struct {
 type FleetProvider interface {
 	List(ctx context.Context) ([]FleetAgent, error)
 	Attach(ctx context.Context, id string) (FleetAgent, error)
-	Approve(ctx context.Context, id, approvalID string) error
-	Deny(ctx context.Context, id, approvalID string) error
+	Approve(ctx context.Context, id string, approval FleetApproval) error
+	Deny(ctx context.Context, id string, approval FleetApproval) error
 	Steer(ctx context.Context, id, message string) error
 	Pause(ctx context.Context, id string) error
 	Resume(ctx context.Context, id string) error
@@ -102,8 +109,8 @@ type FleetProvider interface {
 type FleetCallbacks struct {
 	ListFn    func(ctx context.Context) ([]FleetAgent, error)
 	AttachFn  func(ctx context.Context, id string) (FleetAgent, error)
-	ApproveFn func(ctx context.Context, id, approvalID string) error
-	DenyFn    func(ctx context.Context, id, approvalID string) error
+	ApproveFn func(ctx context.Context, id string, approval FleetApproval) error
+	DenyFn    func(ctx context.Context, id string, approval FleetApproval) error
 	SteerFn   func(ctx context.Context, id, message string) error
 	PauseFn   func(ctx context.Context, id string) error
 	ResumeFn  func(ctx context.Context, id string) error
@@ -125,18 +132,18 @@ func (c FleetCallbacks) Attach(ctx context.Context, id string) (FleetAgent, erro
 	return c.AttachFn(ctx, id)
 }
 
-func (c FleetCallbacks) Approve(ctx context.Context, id, approvalID string) error {
+func (c FleetCallbacks) Approve(ctx context.Context, id string, approval FleetApproval) error {
 	if c.ApproveFn == nil {
 		return ErrFleetActionUnsupported
 	}
-	return c.ApproveFn(ctx, id, approvalID)
+	return c.ApproveFn(ctx, id, approval)
 }
 
-func (c FleetCallbacks) Deny(ctx context.Context, id, approvalID string) error {
+func (c FleetCallbacks) Deny(ctx context.Context, id string, approval FleetApproval) error {
 	if c.DenyFn == nil {
 		return ErrFleetActionUnsupported
 	}
-	return c.DenyFn(ctx, id, approvalID)
+	return c.DenyFn(ctx, id, approval)
 }
 
 func (c FleetCallbacks) Steer(ctx context.Context, id, message string) error {
@@ -229,6 +236,8 @@ type fleetState struct {
 
 	confirmMode  fleetConfirmMode
 	confirmAgent FleetAgent
+	// refusal says why the last approval did not start. The next key clears it.
+	refusal string
 }
 
 func (f *fleetState) clearPrompt() {
@@ -798,7 +807,7 @@ func fleetDisplayRowForAgent(drows []fleetDisplayRow, agentIdx int) int {
 }
 
 func (m model) fleetOverlayHeaderCount() int {
-	n := 3 // title + tabs + blank line
+	n := 3 + len(m.fleetRefusalRows(m.infoWidth()-4)) // title + tabs + blank line
 	if m.fleet.searchQuery != "" {
 		n++
 	}
@@ -837,6 +846,12 @@ func (m model) fleetOverlayView() string {
 	}
 	body := []string{m.theme.Bold.Render(ansi.Truncate(title, inner, "…"))}
 
+	if m.fleet.confirmMode == fleetConfirmApprove && m.fleet.confirmAgent.PendingApproval != nil && m.fleet.confirmAgent.PendingApproval.Request != "" {
+		body = append(body, fleetRequestRows(m.fleet.confirmAgent, inner)...)
+		body = append(body, m.renderFleetConfirmBar(inner))
+		return box(body, width, m.theme)
+	}
+
 	tabs := []struct {
 		key    string
 		label  string
@@ -863,6 +878,9 @@ func (m model) fleetOverlayView() string {
 	}
 	if m.fleet.lastErr != "" {
 		body = append(body, m.theme.Error.Render(ansi.Truncate("Remote refresh failed: "+m.fleet.lastErr, inner, "…")))
+	}
+	for _, row := range m.fleetRefusalRows(inner) {
+		body = append(body, m.theme.Error.Render(row))
 	}
 	body = append(body, "")
 
@@ -911,6 +929,35 @@ func (m model) fleetOverlayView() string {
 	}
 	body = append(body, "", m.theme.Muted.Render(ansi.Truncate(help, inner, "…")))
 	return box(body, width, m.theme)
+}
+
+// fleetRequestRows returns the rows of the request that waits on a. No text is left out, spaces stay, and a mark shows
+// a line that goes on in the next row.
+func fleetRequestRows(a FleetAgent, inner int) []string {
+	if a.PendingApproval == nil || a.PendingApproval.Request == "" {
+		return nil
+	}
+	return commandRows(termsafe.Visible(strings.TrimRight(a.PendingApproval.Request, "\n")), inner)
+}
+
+// fleetRequestFits reports whether the screen shows all of the request that waits on a.
+func (m model) fleetRequestFits(a FleetAgent) bool {
+	const around, narrowest = 7, 40
+	return a.PendingApproval == nil || a.PendingApproval.Request == "" || m.mainWidth() >= narrowest && len(fleetRequestRows(a, m.infoWidth()-4)) <= m.height-around
+}
+
+// fleetRefusalRows returns why the last approval did not start, in full.
+func (m model) fleetRefusalRows(inner int) []string {
+	if m.fleet.refusal == "" {
+		return nil
+	}
+	return transcript.HardWrapCells(m.fleet.refusal, max(inner, 1))
+}
+
+func (m model) refuseLongRequest(a FleetAgent) model {
+	m.fleet.clearConfirm()
+	m.fleet.refusal = "This request does not fit here, so you cannot approve it here. Run: " + chat.SafeLine(a.PendingApproval.AnswerCommand)
+	return m
 }
 
 func (m model) renderFleetConfirmBar(inner int) string {
@@ -1130,6 +1177,9 @@ func (m model) fleetConfirmKey(key string, quiet bool) (tea.Model, tea.Cmd) {
 			}
 			return m.stopRemoteAgent(agent)
 		case fleetConfirmApprove:
+			if !m.fleetRequestFits(agent) {
+				return m.refuseLongRequest(agent), nil
+			}
 			return m.approveFleetAgent(agent)
 		case fleetConfirmDeny:
 			return m.denyFleetAgent(agent)
@@ -1297,6 +1347,7 @@ func (m model) fleetOverlayKeyWithQuiet(key string, quiet bool) (tea.Model, tea.
 	if m.fleet.promptMode != fleetPromptNone {
 		return m.fleetPromptKey(key, "")
 	}
+	m.fleet.refusal = ""
 	agents := m.filteredFleetAgents()
 	selectedIdx := m.fleetSelectedIndex(agents)
 	switch key {
@@ -1463,6 +1514,9 @@ func (m model) fleetOverlayKeyWithQuiet(key string, quiet bool) (tea.Model, tea.
 		}
 		if m.opts.Fleet == nil {
 			return m, nil
+		}
+		if !m.fleetRequestFits(selected) {
+			return m.refuseLongRequest(selected), nil
 		}
 		m.fleet.confirmMode = fleetConfirmApprove
 		m.fleet.confirmAgent = selected
@@ -1646,11 +1700,11 @@ func (m model) approveFleetAgent(a FleetAgent) (model, tea.Cmd) {
 	if m.opts.Fleet == nil {
 		return m, nil
 	}
-	provider, id, approvalID, parent := m.opts.Fleet, a.ID, a.PendingApproval.ID, m.baseCtx()
+	provider, id, approval, parent := m.opts.Fleet, a.ID, *a.PendingApproval, m.baseCtx()
 	return m, m.rt.track(func() tea.Msg {
 		ctx, cancel := context.WithTimeout(parent, fleetActionLimit)
 		defer cancel()
-		return fleetActionMsg{label: "Approved " + chat.SafeLine(a.Name), err: provider.Approve(ctx, id, approvalID)}
+		return fleetActionMsg{label: "Approved " + chat.SafeLine(a.Name), err: provider.Approve(ctx, id, approval)}
 	})
 }
 
@@ -1664,11 +1718,11 @@ func (m model) denyFleetAgent(a FleetAgent) (model, tea.Cmd) {
 	if m.opts.Fleet == nil {
 		return m, nil
 	}
-	provider, id, approvalID, parent := m.opts.Fleet, a.ID, a.PendingApproval.ID, m.baseCtx()
+	provider, id, approval, parent := m.opts.Fleet, a.ID, *a.PendingApproval, m.baseCtx()
 	return m, m.rt.track(func() tea.Msg {
 		ctx, cancel := context.WithTimeout(parent, fleetActionLimit)
 		defer cancel()
-		return fleetActionMsg{label: "Denied " + chat.SafeLine(a.Name), err: provider.Deny(ctx, id, approvalID)}
+		return fleetActionMsg{label: "Denied " + chat.SafeLine(a.Name), err: provider.Deny(ctx, id, approval)}
 	})
 }
 

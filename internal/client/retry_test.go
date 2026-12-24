@@ -4,10 +4,13 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 // rtFunc adapts a function to http.RoundTripper.
@@ -171,5 +174,39 @@ func TestRoundTripStopsOnContextCancel(t *testing.T) {
 	_, err := fastRetryTransport(inner).RoundTrip(req)
 	if err == nil {
 		t.Fatal("expected context error, got nil")
+	}
+}
+
+func TestRoundTripDoesNotRepeatAUsedUpLimit(t *testing.T) {
+	tests := []struct {
+		name  string
+		body  string
+		tries int
+	}{
+		{name: "a limit of the person", body: `{"code":"user_limit","message":"used"}`, tries: 1},
+		{name: "too many requests", body: `{"code":"busy","message":"later"}`, tries: 3},
+		{name: "a number as the code", body: `{"code":8,"error":"later"}`, tries: 3},
+		{name: "no JSON", body: "later", tries: 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tries := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				tries++
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			defer srv.Close()
+			client := &http.Client{Transport: &retryTransport{transport: http.DefaultTransport, maxRetries: 2, initialDelay: time.Millisecond, maxDelay: time.Millisecond}}
+
+			resp, err := client.Post(srv.URL, "application/json", strings.NewReader("{}"))
+			require.NoError(t, err)
+			defer func() { _ = resp.Body.Close() }()
+			body, err := io.ReadAll(resp.Body)
+
+			require.NoError(t, err)
+			require.Equal(t, tt.body, string(body))
+			require.Equal(t, tt.tries, tries)
+		})
 	}
 }

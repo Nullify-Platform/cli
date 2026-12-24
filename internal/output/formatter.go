@@ -57,7 +57,7 @@ func Msg(cmd *cobra.Command, format string, args ...any) {
 	if q {
 		return
 	}
-	fmt.Fprintln(os.Stderr, chat.SafeText(fmt.Sprintf(format, args...)))
+	fmt.Fprintln(cmd.ErrOrStderr(), chat.SafeText(fmt.Sprintf(format, args...)))
 }
 
 // isArray checks if JSON data is an array.

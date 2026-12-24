@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,33 +16,18 @@ import (
 	"github.com/coder/websocket"
 	"go.uber.org/zap/zapcore"
 
-	"github.com/nullify-platform/cli/internal/instance"
+	"github.com/nullify-platform/cli/internal/broadcast"
 	"github.com/nullify-platform/cli/internal/logger"
 )
 
 const (
 	// maxOutboundBytes is the largest action the client sends. The server accepts 128 KB.
 	maxOutboundBytes = 120 * 1000
-	// writeChunkBytes is the largest websocket frame the client writes. API Gateway refuses frames over 32 KB.
-	writeChunkBytes = 16 * 1024
-	// readLimitBytes is the largest message the client reads. Server frames are at most 128 KB.
-	readLimitBytes = 1 << 20
 	// recentIDCount is how many frame ids the client keeps to drop replayed frames.
 	recentIDCount = 4096
 )
 
-// DefaultOrigin is the Origin header of the chat connection. Every Nullify stack accepts it.
-const DefaultOrigin = "https://app.nullify.ai"
-
-// TokenSource gives the token for the chat connection.
-type TokenSource interface {
-	// Token returns a valid token. It may return a stored token.
-	Token(ctx context.Context) (string, error)
-	// Refresh returns a new token, ignoring any stored expiry.
-	Refresh(ctx context.Context) (string, error)
-}
-
-// TokenFuncs adapts two functions to a TokenSource.
+// TokenFuncs adapts two functions to a broadcast.TokenSource.
 type TokenFuncs struct {
 	Get   func(ctx context.Context) (string, error)
 	Fresh func(ctx context.Context) (string, error)
@@ -57,7 +41,7 @@ func (f TokenFuncs) Refresh(ctx context.Context) (string, error) { return f.Fres
 
 // Config configures a Session.
 type Config struct {
-	// URL is the broadcast websocket URL, see BroadcastURL.
+	// URL is the broadcast websocket URL, see broadcast.URL.
 	URL string
 	// Origin is the Origin header.
 	Origin string
@@ -68,7 +52,7 @@ type Config struct {
 	// ChatID is the chat to subscribe to.
 	ChatID string
 	// Tokens gives the token for each dial.
-	Tokens TokenSource
+	Tokens broadcast.TokenSource
 	// HTTPClient makes the handshake request. It must not add a bearer header.
 	HTTPClient *http.Client
 	// PingInterval is the time between keep-alive pings.
@@ -93,7 +77,7 @@ type Config struct {
 // DefaultConfig returns the production settings. The caller sets URL, Tenant, ChatID and Tokens.
 func DefaultConfig() Config {
 	return Config{
-		Origin:       DefaultOrigin,
+		Origin:       broadcast.DefaultOrigin,
 		HTTPClient:   &http.Client{},
 		PingInterval: 20 * time.Second,
 		MaxSocketAge: time.Hour + 45*time.Minute,
@@ -104,12 +88,6 @@ func DefaultConfig() Config {
 		MaxAttempts:  6,
 		Now:          time.Now,
 	}
-}
-
-// BroadcastURL returns the chat websocket URL for a data host, for example acme.nullify.ai.
-func BroadcastURL(dataHost, tenantID string) string {
-	base := strings.TrimPrefix(instance.BaseURL(dataHost), "https://")
-	return "wss://" + base + "/broadcast?tenantId=" + url.QueryEscape(tenantID)
 }
 
 // Event is one event from a Session.
@@ -176,7 +154,7 @@ type Session struct {
 	skewSent      atomic.Bool
 
 	mu          sync.Mutex
-	conn        *websocket.Conn
+	conn        *broadcast.Conn
 	ready       chan struct{}
 	isReady     bool
 	terminalErr error
@@ -312,10 +290,10 @@ func (s *Session) send(ctx context.Context, action any) error {
 	if err != nil {
 		return err
 	}
-	return writeFragmented(ctx, conn, payload)
+	return conn.Send(ctx, payload)
 }
 
-func (s *Session) waitReady(ctx context.Context) (*websocket.Conn, error) {
+func (s *Session) waitReady(ctx context.Context) (*broadcast.Conn, error) {
 	for {
 		s.mu.Lock()
 		if s.closed {
@@ -358,7 +336,7 @@ func (s *Session) reconnectIfOld() {
 
 // markReady makes conn the connection of the session. It returns false when the session is closed, and the caller
 // then closes conn.
-func (s *Session) markReady(conn *websocket.Conn) bool {
+func (s *Session) markReady(conn *broadcast.Conn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -391,7 +369,7 @@ func (s *Session) fail(err error) {
 }
 
 // supervise serves the connection and reconnects after it fails, until the session closes or gives up.
-func (s *Session) supervise(conn *websocket.Conn) {
+func (s *Session) supervise(conn *broadcast.Conn) {
 	defer s.wg.Done()
 
 	lateFailures := 0
@@ -435,7 +413,7 @@ func (s *Session) supervise(conn *websocket.Conn) {
 
 // reconnect dials again until a connection is subscribed, the attempts run out or the session closes. It returns a
 // nil connection and a nil error when the session closes.
-func (s *Session) reconnect(cause error, planned bool, attempt int) (*websocket.Conn, error) {
+func (s *Session) reconnect(cause error, planned bool, attempt int) (*broadcast.Conn, error) {
 	ctx, cancel := s.untilClosed()
 	defer cancel()
 
@@ -504,13 +482,13 @@ func isFatal(err error) bool {
 
 // connect dials, subscribes and reads until the subscription is acknowledged. Chat frames read before the
 // acknowledgement are delivered as events.
-func (s *Session) connect(ctx context.Context, resume bool) (*websocket.Conn, error) {
+func (s *Session) connect(ctx context.Context, resume bool) (*broadcast.Conn, error) {
 	conn, err := s.dial(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	subscribe := subscribeAction{Action: "subscribe", RunKind: "chat", RunID: s.cfg.ChatID, StartAtLatest: true}
+	subscribe := broadcast.Subscription{RunKind: "chat", RunID: s.cfg.ChatID, StartAtLatest: true}
 	s.mu.Lock()
 	if resume && s.cursor != "" {
 		subscribe.SinceID, subscribe.StartAtLatest = s.cursor, false
@@ -521,14 +499,9 @@ func (s *Session) connect(ctx context.Context, resume bool) (*websocket.Conn, er
 	ackCtx, cancel := context.WithTimeout(ctx, s.cfg.AckTimeout)
 	defer cancel()
 
-	payload, err := json.Marshal(subscribe)
-	if err != nil {
+	if err := conn.Subscribe(ackCtx, subscribe); err != nil {
 		_ = conn.CloseNow()
-		return nil, fmt.Errorf("encode subscribe: %w", err)
-	}
-	if err := writeFragmented(ackCtx, conn, payload); err != nil {
-		_ = conn.CloseNow()
-		return nil, fmt.Errorf("subscribe: %w", err)
+		return nil, err
 	}
 
 	for {
@@ -572,59 +545,20 @@ func subscribeError(f SubscriptionErrorFrame) error {
 	return fmt.Errorf("%w: %s: %s", errSubscribeFailed, f.Code, SafeLine(f.Message))
 }
 
-func (s *Session) dial(ctx context.Context) (*websocket.Conn, error) {
-	token, err := s.cfg.Tokens.Token(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("get token: %w", err)
+func (s *Session) dial(ctx context.Context) (*broadcast.Conn, error) {
+	dialer := broadcast.Dialer{
+		URL: s.cfg.URL, Origin: s.cfg.Origin, UserAgent: s.cfg.UserAgent, Tokens: s.cfg.Tokens,
+		HTTPClient: s.cfg.HTTPClient, Timeout: s.cfg.DialTimeout, Log: s.log,
 	}
-
-	conn, status, err := s.dialWith(ctx, token)
-	if status != http.StatusUnauthorized && status != http.StatusForbidden {
-		return conn, err
-	}
-
-	token, refreshErr := s.cfg.Tokens.Refresh(ctx)
-	if refreshErr != nil {
-		return nil, fmt.Errorf("%w (refresh: %w)", ErrHandshakeRefused, refreshErr)
-	}
-	conn, status, err = s.dialWith(ctx, token)
-	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		return nil, fmt.Errorf("%w (HTTP %d)", ErrHandshakeRefused, status)
-	}
-	return conn, err
-}
-
-func (s *Session) dialWith(ctx context.Context, token string) (*websocket.Conn, int, error) {
-	header := http.Header{}
-	header.Set("Cookie", "access_token="+url.QueryEscape(token))
-	header.Set("Origin", s.cfg.Origin)
-	if s.cfg.UserAgent != "" {
-		header.Set("User-Agent", s.cfg.UserAgent)
-	}
-
-	s.log.Debug("chat wire: dial", logger.String("url", s.cfg.URL), logger.String("origin", s.cfg.Origin))
-	dialCtx, cancel := context.WithTimeout(ctx, s.cfg.DialTimeout)
-	defer cancel()
-	conn, resp, err := websocket.Dial(dialCtx, s.cfg.URL, &websocket.DialOptions{
-		HTTPClient:      s.cfg.HTTPClient,
-		HTTPHeader:      header,
-		CompressionMode: websocket.CompressionDisabled,
-	})
-	status := 0
-	if resp != nil {
-		status = resp.StatusCode
-		if resp.Body != nil && err != nil {
-			_ = resp.Body.Close()
-		}
+	conn, err := dialer.Dial(ctx)
+	if errors.Is(err, broadcast.ErrRefused) {
+		return nil, fmt.Errorf("%w (%w)", ErrHandshakeRefused, err)
 	}
 	if err != nil {
-		s.log.Debug("chat wire: dial failed", logger.Int("status", status), logger.Err(err))
-		return nil, status, fmt.Errorf("connect to Nullify: %w", err)
+		return nil, err
 	}
-	s.log.Debug("chat wire: connected", logger.Int("status", status))
-	conn.SetReadLimit(readLimitBytes)
-	s.measureClock(resp.Header.Get("Date"))
-	return conn, status, nil
+	s.measureClock(conn.Header.Get("Date"))
+	return conn, nil
 }
 
 // ClockOffset returns how far the server clock is ahead of the local clock, from the Date header of the last
@@ -663,14 +597,8 @@ func (s *Session) measureClock(date string) {
 }
 
 // serve reads frames until the connection fails or the session closes. It pings the server while it runs.
-func (s *Session) serve(conn *websocket.Conn) error {
-	done := make(chan struct{})
-	var pinger sync.WaitGroup
-	pinger.Go(func() { s.ping(conn, done) })
-	defer func() {
-		close(done)
-		pinger.Wait()
-	}()
+func (s *Session) serve(conn *broadcast.Conn) error {
+	defer conn.KeepAlive(s.cfg.PingInterval)()
 
 	for {
 		_, data, err := conn.Read(context.Background())
@@ -691,32 +619,6 @@ func (s *Session) serve(conn *websocket.Conn) error {
 			continue
 		}
 		s.emit(FrameEvent{Frame: frame})
-	}
-}
-
-func (s *Session) ping(conn *websocket.Conn, done <-chan struct{}) {
-	if s.cfg.PingInterval <= 0 {
-		return
-	}
-	ticker := time.NewTicker(s.cfg.PingInterval)
-	defer ticker.Stop()
-
-	payload, _ := json.Marshal(pingAction{Action: "ping"})
-	for {
-		select {
-		case <-done:
-			return
-		case <-s.quit:
-			return
-		case <-ticker.C:
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			err := writeFragmented(ctx, conn, payload)
-			cancel()
-			if err != nil {
-				_ = conn.CloseNow()
-				return
-			}
-		}
 	}
 }
 
@@ -780,28 +682,6 @@ func (s *Session) emit(ev Event) {
 	case s.events <- ev:
 	case <-s.quit:
 	}
-}
-
-// writeFragmented writes payload as one text message in frames of at most writeChunkBytes.
-func writeFragmented(ctx context.Context, conn *websocket.Conn, payload []byte) error {
-	w, err := conn.Writer(ctx, websocket.MessageText)
-	if err != nil {
-		return fmt.Errorf("write: %w", err)
-	}
-
-	r := bytes.NewReader(payload)
-	chunk := make([]byte, writeChunkBytes)
-	for r.Len() > 0 {
-		n, _ := r.Read(chunk)
-		if _, err := w.Write(chunk[:n]); err != nil {
-			_ = w.Close()
-			return fmt.Errorf("write: %w", err)
-		}
-	}
-	if err := w.Close(); err != nil {
-		return fmt.Errorf("write: %w", err)
-	}
-	return nil
 }
 
 // frameIDs are the fields of a frame body that the debug log shows.

@@ -17,15 +17,12 @@ import (
 	"github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
+
+	"github.com/nullify-platform/cli/internal/broadcast"
 )
 
 func TestMain(m *testing.M) {
 	goleak.VerifyTestMain(m)
-}
-
-func TestBroadcastURLUsesInstanceAPI(t *testing.T) {
-	require.Equal(t, "wss://api.acme.nullify.ai/broadcast?tenantId=GitHub-42", BroadcastURL("acme.nullify.ai", "GitHub-42"))
-	require.Equal(t, "wss://nullify.example.com:8443/nullify/api/broadcast?tenantId=GitLab-42", BroadcastURL("nullify.example.com:8443/nullify/api", "GitLab-42"))
 }
 
 const testChatID = "01JCHAT"
@@ -53,6 +50,7 @@ type wsServer struct {
 	mu       sync.Mutex
 	next     int
 	cookies  []string
+	bearers  []string
 	origins  []string
 	agents   []string
 	received []string
@@ -71,6 +69,7 @@ func (s *wsServer) handle(w http.ResponseWriter, r *http.Request) {
 	attempt := s.attempts[min(s.next, len(s.attempts)-1)]
 	s.next++
 	s.cookies = append(s.cookies, r.Header.Get("Cookie"))
+	s.bearers = append(s.bearers, r.Header.Get("Authorization"))
 	s.origins = append(s.origins, r.Header.Get("Origin"))
 	s.agents = append(s.agents, r.Header.Get("User-Agent"))
 	s.mu.Unlock()
@@ -128,7 +127,7 @@ func (s *wsServer) actions() []string {
 	return append([]string(nil), s.received...)
 }
 
-func (s *wsServer) config(tokens TokenSource) Config {
+func (s *wsServer) config(tokens broadcast.TokenSource) Config {
 	cfg := DefaultConfig()
 	cfg.URL = "ws" + strings.TrimPrefix(s.URL, "http") + "/broadcast?tenantId=GitHub-42"
 	cfg.UserAgent = "Nullify-CLI/test"
@@ -199,7 +198,8 @@ func TestOpenHandshake(t *testing.T) {
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.wantCookies, srv.cookies)
-			require.Equal(t, DefaultOrigin, srv.origins[0])
+			require.Equal(t, make([]string, len(srv.cookies)), srv.bearers)
+			require.Equal(t, broadcast.DefaultOrigin, srv.origins[0])
 			require.Equal(t, "Nullify-CLI/test", srv.agents[0])
 		})
 	}
@@ -562,7 +562,7 @@ func TestLargeMessagesAreFragmented(t *testing.T) {
 	mu.Unlock()
 	require.Len(t, sizes, 7)
 	require.Equal(t, []int{16384, 16384, 16384, 16384, 16384, 16384}, sizes[:6])
-	require.Less(t, sizes[6], writeChunkBytes)
+	require.Less(t, sizes[6], broadcast.MaxFrameBytes)
 }
 
 // dataFrameSizes returns the payload size of every non-empty data frame after the subscribe message in a client

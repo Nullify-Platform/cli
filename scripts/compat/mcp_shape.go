@@ -46,8 +46,6 @@ func writeToolCases(t mcpgo.Tool) ([]toolCase, string) {
 		args = map[string]any{"content": "Compatibility fixture", "title": "Fixture"}
 	case "nullify_retract_memory":
 		args = map[string]any{"memory_id": shapeArg, "reason": "Compatibility fixture"}
-	case "nullify_create_sandbox":
-		args = map[string]any{"prompt": "Compatibility fixture", "mode": "coding"}
 	default:
 		return nil, "no write fixture for this tool"
 	}

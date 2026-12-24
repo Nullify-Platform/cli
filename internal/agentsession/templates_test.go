@@ -1,9 +1,11 @@
-package sandboxcli
+package agentsession
 
 import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/nullify-platform/cli/internal/agentwire"
 )
 
 func TestTemplatesRegistryAndBuildPrompt(t *testing.T) {
@@ -24,15 +26,15 @@ func TestTemplatesRegistryAndBuildPrompt(t *testing.T) {
 			name:          "bugfix requires user prompt",
 			lookup:        "bugfix",
 			userPrompt:    "",
-			wantMode:      ModeCoding,
+			wantMode:      agentwire.ModeCoding,
 			wantMinBudget: 100,
-			wantErr:       ErrInvalidRequest,
+			wantErr:       ErrStart,
 		},
 		{
 			name:          "bugfix combines prefix and user prompt",
 			lookup:        "BUGFIX",
 			userPrompt:    "panic on nil token",
-			wantMode:      ModeCoding,
+			wantMode:      agentwire.ModeCoding,
 			wantMinBudget: 100,
 			wantContains:  "panic on nil token",
 		},
@@ -40,15 +42,15 @@ func TestTemplatesRegistryAndBuildPrompt(t *testing.T) {
 			name:          "feature requires user prompt",
 			lookup:        "feature",
 			userPrompt:    "",
-			wantMode:      ModeCoding,
+			wantMode:      agentwire.ModeCoding,
 			wantMinBudget: 100,
-			wantErr:       ErrInvalidRequest,
+			wantErr:       ErrStart,
 		},
 		{
 			name:          "security-audit allows empty prompt",
 			lookup:        "security-audit",
 			userPrompt:    "",
-			wantMode:      ModeSecurity,
+			wantMode:      agentwire.ModeSecurity,
 			wantMinBudget: 100,
 			wantContains:  "security audit",
 		},
@@ -56,7 +58,7 @@ func TestTemplatesRegistryAndBuildPrompt(t *testing.T) {
 			name:          "pr-review allows empty prompt",
 			lookup:        "pr-review",
 			userPrompt:    "",
-			wantMode:      ModeSecurity,
+			wantMode:      agentwire.ModeSecurity,
 			wantMinBudget: 100,
 			wantContains:  "Review the changes",
 		},
@@ -64,7 +66,7 @@ func TestTemplatesRegistryAndBuildPrompt(t *testing.T) {
 			name:          "dep-upgrade allows empty prompt",
 			lookup:        "dep-upgrade",
 			userPrompt:    "",
-			wantMode:      ModeCoding,
+			wantMode:      agentwire.ModeCoding,
 			wantMinBudget: 100,
 			wantContains:  "vulnerable dependencies",
 		},

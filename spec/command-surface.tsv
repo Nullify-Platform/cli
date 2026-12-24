@@ -5,15 +5,30 @@ nullify actions list			limit,page,state,team	active
 nullify actions reviews			limit,page	active
 nullify activity			limit,page	active
 nullify agent				active
+nullify agent answer	<session-id> [request-id]		approve,deny,json,option,reason,text	active
+nullify agent attach	<session-id>		take-over	active
 nullify agent channel			session	active
+nullify agent delete	<session-id>		json,yes	active
+nullify agent diff	<session-id>		json	active
 nullify agent enroll			code,default,label	active
+nullify agent follow	<session-id>		after,json,once	active
 nullify agent hook	<event>			active
+nullify agent list			json,limit,mine,needs-me,repo,state	active
+nullify agent open	<session-id>		url	active
+nullify agent pause	<session-id>		json,reason	active
+nullify agent publish	<session-id>		base,body,json,ready,title	active
+nullify agent resume	<session-id>		json,reason	active
 nullify agent roots				active
 nullify agent roots add	<dir>			active
 nullify agent roots list				active
 nullify agent roots remove	<dir>			active
+nullify agent send	<session-id> <message>		json	active
+nullify agent show	<session-id>		json	active
+nullify agent start			agent,branch,budget-usd,json,mode,model,prompt,repo,template,timeout,title,ttl,wait	active
 nullify agent status			json	active
+nullify agent stop	<session-id>		json,reason,yes	active
 nullify agent sync	<metadata|full>			active
+nullify agent templates			json	active
 nullify agent unenroll				active
 nullify api				active
 nullify api admin				active
@@ -764,12 +779,14 @@ nullify api infrastructure list-info		GET /context/infrastructure/graphs/info	gi
 nullify api infrastructure list-summary		GET /context/infrastructure/graphs/summary	accepts-partial-graphs,github-installation-id	deprecated
 nullify api manager				active
 nullify api manager create-action-items-nudge-by-id	<actionItemId>	POST /manager/action-items/{actionItemId}/nudge	data,data-file,github-installation-id	active
+nullify api manager create-agent-sessions		POST /manager/agent-sessions	data,data-file,github-installation-id	active
 nullify api manager create-answer-by-id	<actionItemId>	POST /manager/action-items/{actionItemId}/answer	data,data-file,github-installation-id	active
 nullify api manager create-assign-repo-by-id	<actionItemId>	POST /manager/action-items/{actionItemId}/assign-repo	data,data-file,github-installation-id	active
 nullify api manager create-assign-team-by-id	<actionItemId>	POST /manager/action-items/{actionItemId}/assign-team	data,data-file,github-installation-id	active
 nullify api manager create-campaigns		POST /manager/campaigns	data,data-file,github-installation-id	active
 nullify api manager create-campaigns-notifications-resend-by-id	<campaignId>	POST /manager/campaigns/{campaignId}/notifications/resend	data,data-file,github-installation-id	active
 nullify api manager create-campaigns-runs-retry-by-id	<campaignId> <runId>	POST /manager/campaigns/{campaignId}/runs/{runId}/retry	github-installation-id	active
+nullify api manager create-commands-by-id	<sessionId>	POST /manager/agent-sessions/{sessionId}/commands	data,data-file,github-installation-id	active
 nullify api manager create-config		POST /manager/config	data,data-file,github-installation-id	active
 nullify api manager create-daily-summary-trigger		POST /manager/daily-summary/trigger	data,data-file,github-installation-id	active
 nullify api manager create-deduplicate		POST /manager/events/deduplicate	data,data-file,github-installation-id	active
@@ -782,6 +799,7 @@ nullify api manager create-identity-classifications		POST /manager/identity-clas
 nullify api manager create-investigate-by-id	<threatId>	POST /manager/threats/{threatId}/investigate	data,data-file,github-installation-id	active
 nullify api manager create-map-user-by-id	<actionItemId>	POST /manager/action-items/{actionItemId}/map-user	data,data-file,github-installation-id	active
 nullify api manager create-proposals-decision		POST /manager/proposals/decision	data,data-file,github-installation-id	active
+nullify api manager create-publish-pr-by-id	<sessionId>	POST /manager/agent-sessions/{sessionId}/publish-pr	data,data-file,github-installation-id	active
 nullify api manager create-reopen-by-id	<actionItemId>	POST /manager/action-items/{actionItemId}/reopen	data,data-file,github-installation-id	active
 nullify api manager create-resubmit-by-id	<requestId>	POST /manager/threat-reports/{requestId}/resubmit	github-installation-id	active
 nullify api manager create-sandboxes		POST /manager/sandboxes	data,data-file,github-installation-id	active
@@ -793,6 +811,7 @@ nullify api manager create-sessions		POST /manager/chat/sessions	github-installa
 nullify api manager create-snooze-by-id	<actionItemId>	POST /manager/action-items/{actionItemId}/snooze	data,data-file,github-installation-id	active
 nullify api manager create-strategy-proposal-decision		POST /manager/strategy/proposal/decision	data,data-file,github-installation-id	active
 nullify api manager create-strategy-trigger		POST /manager/strategy/trigger	github-installation-id	active
+nullify api manager create-streams-by-id	<sessionId>	POST /manager/agent-sessions/{sessionId}/streams	data,data-file,github-installation-id	active
 nullify api manager create-tacit-knowledge-trigger		POST /manager/tacit-knowledge/trigger	github-installation-id	active
 nullify api manager create-threat-investigations		POST /manager/threat-investigations	data,data-file,github-installation-id	active
 nullify api manager create-threat-investigations-notifications-resend-by-id	<threatInvestigationId>	POST /manager/threat-investigations/{threatInvestigationId}/notifications/resend	data,data-file,github-installation-id	active
@@ -801,18 +820,22 @@ nullify api manager create-threat-reports		POST /manager/threat-reports	data,dat
 nullify api manager create-trigger		POST /manager/trigger	data,data-file,github-installation-id	active
 nullify api manager create-withdraw-by-id	<requestId>	POST /manager/threat-reports/{requestId}/withdraw	github-installation-id	active
 nullify api manager delete-action-items	<actionItemId>	DELETE /manager/action-items/{actionItemId}	github-installation-id	active
+nullify api manager delete-agent-sessions	<sessionId>	DELETE /manager/agent-sessions/{sessionId}	github-installation-id	active
 nullify api manager delete-campaigns	<campaignId>	DELETE /manager/campaigns/{campaignId}	github-installation-id	active
 nullify api manager delete-events	<eventId>	DELETE /manager/events/{eventId}	github-installation-id	active
 nullify api manager delete-identity-classifications	<provider> <providerUserId>	DELETE /manager/identity-classifications/{provider}/{providerUserId}	github-installation-id,reason	active
 nullify api manager delete-sessions	<chatID>	DELETE /manager/chat/sessions/{chatID}	github-installation-id	active
 nullify api manager get-action-items	<actionItemId>	GET /manager/action-items/{actionItemId}	github-installation-id	active
 nullify api manager get-actions	<chatID>	GET /manager/chat/sessions/{chatID}/actions	github-installation-id	active
+nullify api manager get-agent-sessions	<sessionId>	GET /manager/agent-sessions/{sessionId}	github-installation-id	active
 nullify api manager get-audit	<chatID>	GET /manager/chat/sessions/{chatID}/audit	github-installation-id,limit,next-token	active
 nullify api manager get-campaigns	<campaignId>	GET /manager/campaigns/{campaignId}	github-installation-id	active
 nullify api manager get-campaigns-events	<campaignId>	GET /manager/campaigns/{campaignId}/events	action-types,github-installation-id,page,page-size,statuses	active
 nullify api manager get-campaigns-runs	<campaignId>	GET /manager/campaigns/{campaignId}/runs	cursor,github-installation-id,limit,offset	active
 nullify api manager get-campaigns-runs-2	<campaignId> <runId>	GET /manager/campaigns/{campaignId}/runs/{runId}	github-installation-id	active
 nullify api manager get-completed-work	<campaignId>	GET /manager/campaigns/{campaignId}/completed-work	github-installation-id	active
+nullify api manager get-diff	<sessionId>	GET /manager/agent-sessions/{sessionId}/diff	github-installation-id	active
+nullify api manager get-events	<sessionId>	GET /manager/agent-sessions/{sessionId}/events	after,before,github-installation-id,limit	active
 nullify api manager get-findings	<campaignId>	GET /manager/campaigns/{campaignId}/findings	github-installation-id	active
 nullify api manager get-findings-events	<findingId>	GET /manager/findings/{findingId}/events	action-types,cursor,github-installation-id,limit,statuses	active
 nullify api manager get-history	<chatID>	GET /manager/chat/sessions/{chatID}/history	github-installation-id,include-replay,page,page-size	active
@@ -831,6 +854,7 @@ nullify api manager get-threat-investigations-campaign-plan	<threatInvestigation
 nullify api manager get-threat-reports	<requestId>	GET /manager/threat-reports/{requestId}	github-installation-id	active
 nullify api manager get-workflows-runs	<workflowId>	GET /manager/workflows/{workflowId}/runs	github-installation-id,limit	active
 nullify api manager list-action-items		GET /manager/action-items	answer-type,finding-id,finding-type,github-installation-id,group-key,kind,page,page-size,sort,state,status,team-id,unassigned-only	active
+nullify api manager list-agent-sessions		GET /manager/agent-sessions	cursor,github-installation-id,group,host-id,host-kind,limit,origin-id,origin-kind,owner,repository-id,status	active
 nullify api manager list-campaigns		GET /manager/campaigns	github-installation-id,page,page-size	active
 nullify api manager list-config		GET /manager/config	github-installation-id	active
 nullify api manager list-default		GET /manager/campaigns/default	github-installation-id	active
@@ -1329,21 +1353,6 @@ nullify posture			all	active
 nullify repos				active
 nullify repos context	[owner/name]			active
 nullify review			base,fail-on,head,no-context,paths,staged	active
-nullify sandbox				active
-nullify sandbox approve	<id> <approval-id>		reason	active
-nullify sandbox attach	<id>		since-seq	active
-nullify sandbox create			agent,branch,budget-usd,json,mode,model,prompt,repo,repository-id,runtime,template,ttl	active
-nullify sandbox deny	<id> <approval-id>		reason	active
-nullify sandbox diff	<id>		json	active
-nullify sandbox get	<id>		json	active
-nullify sandbox list			json,limit,mine,mode,offset,repository-id,status	active
-nullify sandbox logs	<id>		follow,json,limit,since-seq	active
-nullify sandbox pause	<id>		reason	active
-nullify sandbox pr	<id>		base,body,draft,json,title	active
-nullify sandbox resume	<id>		reason	active
-nullify sandbox steer	<id> <message>			active
-nullify sandbox stop	<id>		kill,reason	active
-nullify sandbox templates			json	active
 nullify sbom				active
 nullify sbom get			project-id,repository-id	active
 nullify scan				active

@@ -861,6 +861,501 @@ func (c *Client) CreateManagerActionItemsActionItemIdSnooze(ctx context.Context,
 	return &out, nil
 }
 
+// ListManagerAgentSessionsInput is the input for ListManagerAgentSessions — List agent sessions.
+type ListManagerAgentSessionsInput struct {
+	Cursor *string `url:"cursor,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Group *string `url:"group,omitempty" json:"-"`
+	HostID *string `url:"hostId,omitempty" json:"-"`
+	HostKind *string `url:"hostKind,omitempty" json:"-"`
+	Limit *int32 `url:"limit,omitempty" json:"-"`
+	OriginID *string `url:"originId,omitempty" json:"-"`
+	OriginKind *string `url:"originKind,omitempty" json:"-"`
+	Owner *string `url:"owner,omitempty" json:"-"`
+	RepositoryID *string `url:"repositoryId,omitempty" json:"-"`
+	Status []string `url:"status,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListManagerAgentSessions - List agent sessions
+// GET /manager/agent-sessions
+func (c *Client) ListManagerAgentSessions(ctx context.Context, in ListManagerAgentSessionsInput) (*models.EndpointsListAgentSessionsOutput, error) {
+	path := "/manager/agent-sessions"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.Group != nil {
+		query.Set("group", string(*in.Group))
+	}
+	if in.OriginID != nil {
+		query.Set("originId", string(*in.OriginID))
+	}
+	if in.Owner != nil {
+		query.Set("owner", string(*in.Owner))
+	}
+	if in.RepositoryID != nil {
+		query.Set("repositoryId", string(*in.RepositoryID))
+	}
+	if in.HostID != nil {
+		query.Set("hostId", string(*in.HostID))
+	}
+	if in.HostKind != nil {
+		query.Set("hostKind", string(*in.HostKind))
+	}
+	for _, v := range in.Status {
+		query.Add("status", string(v))
+	}
+	if in.OriginKind != nil {
+		query.Set("originKind", string(*in.OriginKind))
+	}
+	if in.Cursor != nil {
+		query.Set("cursor", string(*in.Cursor))
+	}
+	if in.Limit != nil {
+		query.Set("limit", strconv.Itoa(int(*in.Limit)))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsListAgentSessionsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateManagerAgentSessionsInput is the input for CreateManagerAgentSessions — Create an agent session.
+type CreateManagerAgentSessionsInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	AgentBackend string `json:"agentBackend"`
+	Branch *string `json:"branch,omitempty"`
+	BudgetLimitCents *int64 `json:"budgetLimitCents,omitempty"`
+	ControlID string `json:"controlId"`
+	Cwd *string `json:"cwd,omitempty"`
+	HostID *string `json:"hostId,omitempty"`
+	HostKind string `json:"hostKind"`
+	Mode string `json:"mode"`
+	Model *string `json:"model,omitempty"`
+	Origin *models.EndpointsAgentSessionOrigin `json:"origin,omitempty"`
+	Prompt string `json:"prompt"`
+	RepoName *string `json:"repoName,omitempty"`
+	RepositoryID *string `json:"repositoryId,omitempty"`
+	Title *string `json:"title,omitempty"`
+	TokenSource *string `json:"tokenSource,omitempty"`
+	TtlSeconds *int32 `json:"ttlSeconds,omitempty"`
+	models.RequestScope
+}
+
+// CreateManagerAgentSessions - Create an agent session
+// POST /manager/agent-sessions
+func (c *Client) CreateManagerAgentSessions(ctx context.Context, in CreateManagerAgentSessionsInput) (*models.EndpointsAgentSession, error) {
+	path := "/manager/agent-sessions"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		AgentBackend string `json:"agentBackend"`
+		Branch *string `json:"branch,omitempty"`
+		BudgetLimitCents *int64 `json:"budgetLimitCents,omitempty"`
+		ControlID string `json:"controlId"`
+		Cwd *string `json:"cwd,omitempty"`
+		HostID *string `json:"hostId,omitempty"`
+		HostKind string `json:"hostKind"`
+		Mode string `json:"mode"`
+		Model *string `json:"model,omitempty"`
+		Origin *models.EndpointsAgentSessionOrigin `json:"origin,omitempty"`
+		Prompt string `json:"prompt"`
+		RepoName *string `json:"repoName,omitempty"`
+		RepositoryID *string `json:"repositoryId,omitempty"`
+		Title *string `json:"title,omitempty"`
+		TokenSource *string `json:"tokenSource,omitempty"`
+		TtlSeconds *int32 `json:"ttlSeconds,omitempty"`
+	}{
+		AgentBackend: in.AgentBackend,
+		Branch: in.Branch,
+		BudgetLimitCents: in.BudgetLimitCents,
+		ControlID: in.ControlID,
+		Cwd: in.Cwd,
+		HostID: in.HostID,
+		HostKind: in.HostKind,
+		Mode: in.Mode,
+		Model: in.Model,
+		Origin: in.Origin,
+		Prompt: in.Prompt,
+		RepoName: in.RepoName,
+		RepositoryID: in.RepositoryID,
+		Title: in.Title,
+		TokenSource: in.TokenSource,
+		TtlSeconds: in.TtlSeconds,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAgentSession
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// DeleteManagerAgentSessionsSessionIdInput is the input for DeleteManagerAgentSessionsSessionId — Delete an agent session.
+type DeleteManagerAgentSessionsSessionIdInput struct {
+	SessionID string `path:"sessionId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// DeleteManagerAgentSessionsSessionId - Delete an agent session
+// DELETE /manager/agent-sessions/{sessionId}
+func (c *Client) DeleteManagerAgentSessionsSessionId(ctx context.Context, in DeleteManagerAgentSessionsSessionIdInput) (*models.EndpointsAgentDeleteOutput, error) {
+	path := "/manager/agent-sessions/{sessionId}"
+	path = strings.Replace(path, "{sessionId}", url.PathEscape(in.SessionID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "DELETE", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAgentDeleteOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// GetManagerAgentSessionsSessionIdInput is the input for GetManagerAgentSessionsSessionId — Get an agent session.
+type GetManagerAgentSessionsSessionIdInput struct {
+	SessionID string `path:"sessionId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// GetManagerAgentSessionsSessionId - Get an agent session
+// GET /manager/agent-sessions/{sessionId}
+func (c *Client) GetManagerAgentSessionsSessionId(ctx context.Context, in GetManagerAgentSessionsSessionIdInput) (*models.EndpointsAgentSessionDetail, error) {
+	path := "/manager/agent-sessions/{sessionId}"
+	path = strings.Replace(path, "{sessionId}", url.PathEscape(in.SessionID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAgentSessionDetail
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateManagerAgentSessionsSessionIdCommandsInput is the input for CreateManagerAgentSessionsSessionIdCommands — Send an agent session command.
+type CreateManagerAgentSessionsSessionIdCommandsInput struct {
+	SessionID string `path:"sessionId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	ControlID string `json:"controlId"`
+	Kind string `json:"kind"`
+	Reason *string `json:"reason,omitempty"`
+	Text *string `json:"text,omitempty"`
+	models.RequestScope
+}
+
+// CreateManagerAgentSessionsSessionIdCommands - Send an agent session command
+// POST /manager/agent-sessions/{sessionId}/commands
+func (c *Client) CreateManagerAgentSessionsSessionIdCommands(ctx context.Context, in CreateManagerAgentSessionsSessionIdCommandsInput) (*models.EndpointsSendAgentSessionCommandOutput, error) {
+	path := "/manager/agent-sessions/{sessionId}/commands"
+	path = strings.Replace(path, "{sessionId}", url.PathEscape(in.SessionID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		ControlID string `json:"controlId"`
+		Kind string `json:"kind"`
+		Reason *string `json:"reason,omitempty"`
+		Text *string `json:"text,omitempty"`
+	}{
+		ControlID: in.ControlID,
+		Kind: in.Kind,
+		Reason: in.Reason,
+		Text: in.Text,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsSendAgentSessionCommandOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListManagerAgentSessionsSessionIdDiffInput is the input for ListManagerAgentSessionsSessionIdDiff — Get an agent session diff.
+type ListManagerAgentSessionsSessionIdDiffInput struct {
+	SessionID string `path:"sessionId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListManagerAgentSessionsSessionIdDiff - Get an agent session diff
+// GET /manager/agent-sessions/{sessionId}/diff
+func (c *Client) ListManagerAgentSessionsSessionIdDiff(ctx context.Context, in ListManagerAgentSessionsSessionIdDiffInput) (*models.EndpointsSandboxDiffOutput, error) {
+	path := "/manager/agent-sessions/{sessionId}/diff"
+	path = strings.Replace(path, "{sessionId}", url.PathEscape(in.SessionID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsSandboxDiffOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListManagerAgentSessionsSessionIdEventsInput is the input for ListManagerAgentSessionsSessionIdEvents — List agent session events.
+type ListManagerAgentSessionsSessionIdEventsInput struct {
+	SessionID string `path:"sessionId" json:"-"`
+	After *string `url:"after,omitempty" json:"-"`
+	Before *string `url:"before,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Limit *int32 `url:"limit,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListManagerAgentSessionsSessionIdEvents - List agent session events
+// GET /manager/agent-sessions/{sessionId}/events
+func (c *Client) ListManagerAgentSessionsSessionIdEvents(ctx context.Context, in ListManagerAgentSessionsSessionIdEventsInput) (*models.EndpointsListAgentSessionEventsOutput, error) {
+	path := "/manager/agent-sessions/{sessionId}/events"
+	path = strings.Replace(path, "{sessionId}", url.PathEscape(in.SessionID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.Before != nil {
+		query.Set("before", string(*in.Before))
+	}
+	if in.After != nil {
+		query.Set("after", string(*in.After))
+	}
+	if in.Limit != nil {
+		query.Set("limit", strconv.Itoa(int(*in.Limit)))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsListAgentSessionEventsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateManagerAgentSessionsSessionIdPublishPrInput is the input for CreateManagerAgentSessionsSessionIdPublishPr — Publish an agent session pull request.
+type CreateManagerAgentSessionsSessionIdPublishPrInput struct {
+	SessionID string `path:"sessionId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	BaseBranch *string `json:"baseBranch,omitempty"`
+	Body *string `json:"body,omitempty"`
+	Draft *bool `json:"draft,omitempty"`
+	Title string `json:"title"`
+	models.RequestScope
+}
+
+// CreateManagerAgentSessionsSessionIdPublishPr - Publish an agent session pull request
+// POST /manager/agent-sessions/{sessionId}/publish-pr
+func (c *Client) CreateManagerAgentSessionsSessionIdPublishPr(ctx context.Context, in CreateManagerAgentSessionsSessionIdPublishPrInput) (*models.EndpointsPublishSandboxPROutput, error) {
+	path := "/manager/agent-sessions/{sessionId}/publish-pr"
+	path = strings.Replace(path, "{sessionId}", url.PathEscape(in.SessionID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		BaseBranch *string `json:"baseBranch,omitempty"`
+		Body *string `json:"body,omitempty"`
+		Draft *bool `json:"draft,omitempty"`
+		Title string `json:"title"`
+	}{
+		BaseBranch: in.BaseBranch,
+		Body: in.Body,
+		Draft: in.Draft,
+		Title: in.Title,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsPublishSandboxPROutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateManagerAgentSessionsSessionIdStreamsInput is the input for CreateManagerAgentSessionsSessionIdStreams — Open an agent session stream.
+type CreateManagerAgentSessionsSessionIdStreamsInput struct {
+	SessionID string `path:"sessionId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Interactive *bool `json:"interactive,omitempty"`
+	Kind string `json:"kind"`
+	Target *string `json:"target,omitempty"`
+	models.RequestScope
+}
+
+// CreateManagerAgentSessionsSessionIdStreams - Open an agent session stream
+// POST /manager/agent-sessions/{sessionId}/streams
+func (c *Client) CreateManagerAgentSessionsSessionIdStreams(ctx context.Context, in CreateManagerAgentSessionsSessionIdStreamsInput) (*models.EndpointsOpenAgentSessionStreamOutput, error) {
+	path := "/manager/agent-sessions/{sessionId}/streams"
+	path = strings.Replace(path, "{sessionId}", url.PathEscape(in.SessionID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Interactive *bool `json:"interactive,omitempty"`
+		Kind string `json:"kind"`
+		Target *string `json:"target,omitempty"`
+	}{
+		Interactive: in.Interactive,
+		Kind: in.Kind,
+		Target: in.Target,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsOpenAgentSessionStreamOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListManagerCampaignsInput is the input for ListManagerCampaigns — List Campaigns.
 type ListManagerCampaignsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
