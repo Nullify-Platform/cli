@@ -818,7 +818,7 @@ func TestDatabaseScriptsTakeTheClientOfTheServer(t *testing.T) {
 			}
 
 			require.Equal(t, tt.wantDump, run(dumpScript))
-			require.Equal(t, tt.wantRestore, run(restoreScript, "CLEAR", tt.after))
+			require.Equal(t, tt.wantRestore+"\n"+tocMarker+"0\n", run(restoreScript, "CLEAR", tt.after))
 		})
 	}
 }

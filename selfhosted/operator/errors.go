@@ -106,6 +106,10 @@ var ErrNoJournal = errors.New("no unfinished operation to resume")
 // migration Job with another schema-runner command.
 var ErrMigrationUnsupported = errors.New("the chart has no advanced.migrations.command value")
 
+// ErrBackupNotFit is returned when a database server cannot take a dump of the
+// backup, for example because it does not have the role that owns the tables.
+var ErrBackupNotFit = errors.New("the database server cannot take the backup")
+
 // ErrMigrationRunning is returned when a migration Job of the release is
 // active.
 var ErrMigrationRunning = errors.New("a migration Job of the release is running")

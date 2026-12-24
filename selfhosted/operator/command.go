@@ -746,7 +746,7 @@ func restoreCommand(s *settings) *cobra.Command {
 			if err := fullPaths(cmd.Flags(), "chart", "secrets-key", "values", "license", "release-key-file"); err != nil {
 				return err
 			}
-			o.values = s.values
+			o.values, o.license = s.values, s.g.license
 			o.installedFlags = repeatFlags(cmd.Flags(), restoreRepeatFlags...)
 			o.repeatFlags = repeatFlags(cmd.Flags(), append(restoreRepeatFlags, "values")...)
 			if o.secretsOnly {
@@ -839,13 +839,15 @@ func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
 	preview := restorePreview{Context: k.context, ConfirmRelease: confirmation, Release: k.release, Namespace: k.namespace, From: o.from, Stamp: o.stamp, SecretsOnly: o.secretsOnly}
 	text := fmt.Sprintf("dry run: would restore release %s in namespace %s from the in-cluster backup %s\n", k.release, k.namespace, o.stamp)
 	unproved := ""
+	var secrets []savedSecret
 	if o.from != "" {
 		manifest, err := checkBackupFiles(k, o)
 		if err != nil {
 			return err
 		}
 		preview.Backup = &manifest
-		secrets, key, err := openRestoreSecrets(cmd.Context(), k, o)
+		var key string
+		secrets, key, err = openRestoreSecrets(cmd.Context(), k, o)
 		if errors.Is(err, errNoSavedKey) && !o.onlyMissing {
 			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the private key is not checked: %v\n", err)
 		} else if err != nil {
@@ -883,7 +885,7 @@ func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
 			k.release, k.namespace, prior.step(stepRestore).At.Format(time.RFC3339))
 	}
 	if !o.secretsOnly {
-		if err := previewRestoreTarget(cmd.Context(), k, o, &preview); err != nil {
+		if err := previewRestoreTarget(cmd.Context(), k, o, secrets, &preview); err != nil {
 			return err
 		}
 		text += preview.Target + "\n"
@@ -921,7 +923,7 @@ func previewMissingSecrets(ctx context.Context, k *kube, manifest backupManifest
 // replace or make, and the shared backup stores. It checks the values of a
 // rehearsal. For an installed release a short-lived Pod asks the servers which
 // databases exist.
-func previewRestoreTarget(ctx context.Context, k *kube, o restoreOptions, preview *restorePreview) error {
+func previewRestoreTarget(ctx context.Context, k *kube, o restoreOptions, secrets []savedSecret, preview *restorePreview) error {
 	installed, err := k.releaseInstalled(ctx)
 	if err != nil {
 		return err
@@ -942,7 +944,7 @@ func previewRestoreTarget(ctx context.Context, k *kube, o restoreOptions, previe
 		return err
 	}
 	if o.rehearsal {
-		if err := planRehearsal(ctx, k, o, values); err != nil {
+		if err := planRehearsal(ctx, k, o, values, secrets); err != nil {
 			return err
 		}
 	}

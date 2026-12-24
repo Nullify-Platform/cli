@@ -211,6 +211,97 @@ func TestARestoreWaitsForPsqlAndStopsWhenItIsGone(t *testing.T) {
 	require.Len(t, mustRead(t, filepath.Join(fake, "checks")), restoreStrikes*len("x\n"))
 }
 
+// TestARestoreEndsWhenPsqlEnded runs restores whose connection stays open after the result, which a kubectl exec
+// does when something of the dump is left to send.
+func TestARestoreEndsWhenPsqlEnded(t *testing.T) {
+	setForTest(t, &tocExitDelay, 100*time.Millisecond)
+	const missing = `psql:<stdin>:3780: ERROR:  role "owner" does not exist`
+	tests := []struct {
+		name    string
+		restore string
+		wantErr error
+		want    string
+	}{
+		{name: "psql stopped with an error", restore: `echo '` + missing + `' >&2; echo 'pg_restore: error: Broken pipe' >&2; printf '\nnullify-status:3\n'; exec sleep 60`, wantErr: ErrCommand, want: "psql stopped with exit 3: " + missing},
+		{name: "psql loaded the dump", restore: `printf '\nnullify-status:0\n'; exec sleep 60`, want: "%!s(<nil>)"},
+		{name: "the connection ended with an error and without a result", restore: `exit 1`, wantErr: ErrCommand, want: "exit 1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeExec(t, `if [[ "$*" == *"pg_restore --list"* ]]; then printf ';\n\nnullify-status:0\n'; exit 0; fi; `+tt.restore)
+			dir := t.TempDir()
+			require.NoError(t, os.Mkdir(filepath.Join(dir, "databases"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "databases", "app.dump"), []byte("dump"), 0o600))
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			k := testKube()
+
+			err := restoreDatabase(ctx, k, &toolbox{k: k, pod: "box"}, &chartValues{}, dir, "app")
+
+			require.NoError(t, ctx.Err(), "the restore waits for the connection")
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, fmt.Sprintf("%s", err), tt.want)
+		})
+	}
+}
+
+// TestARestoreThatSentTheDumpLooksForPsql checks that the CLI does not wait for streamStall when psql is gone.
+func TestARestoreThatSentTheDumpLooksForPsql(t *testing.T) {
+	setForTest(t, &streamProgress, 100*time.Millisecond)
+	tests := []struct {
+		name    string
+		check   string
+		restore string
+		wantErr error
+	}{
+		{name: "psql is gone", check: `echo ended; exit 0`, restore: `exec sleep 60`, wantErr: ErrConnectionLost},
+		{name: "psql builds an index", check: `echo running; exit 0`, restore: `sleep 2; exit 0`},
+		{name: "the Pod does not answer for a moment", check: `exit 1`, restore: `sleep 2; exit 0`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeExec(t, `if [[ "$*" == *"/proc/"* ]]; then `+tt.check+`; fi; cat >/dev/null; `+tt.restore)
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			box := &toolbox{k: testKube(), pod: "box"}
+
+			err := box.execStream(ctx, bytes.NewReader([]byte("dump")), 4, new(bytes.Buffer), "restore", box.restoreStalled(), "psql")
+
+			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+}
+
+// TestRestoreScriptTellsThatPsqlEnded gives psql more of a dump than it reads, and keeps stdin open.
+func TestRestoreScriptTellsThatPsqlEnded(t *testing.T) {
+	bin := t.TempDir()
+	for name, script := range map[string]string{"pg_restore": "#!/bin/sh\nexec cat\n", "psql": "#!/bin/sh\nhead -c 10 >/dev/null\nexit 3\n"} {
+		require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte(script), 0o700))
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", "-c", restoreScript, "sh", "app", "", "")
+	cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin"}
+	stdin, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	ended := make(chan struct{})
+	out := &markerWriter{found: func() { close(ended) }}
+	cmd.Stdout = out
+	require.NoError(t, cmd.Start())
+
+	_, err = stdin.Write(bytes.Repeat([]byte("A"), 2<<20))
+	require.NoError(t, err, "the script reads what psql leaves")
+	select {
+	case <-ended:
+	case <-ctx.Done():
+	}
+	require.NoError(t, stdin.Close())
+	err = cmd.Wait()
+
+	require.Contains(t, out.String(), "\n"+tocMarker+"3\n")
+	require.ErrorContains(t, err, "exit status 3")
+}
+
 func TestARestoreTellsHowFarItIs(t *testing.T) {
 	setForTest(t, &streamProgress, 100*time.Millisecond)
 	fakeExec(t, `if [[ "$*" == *"pg_restore --list"* ]]; then printf ';\n\nnullify-status:0\n'; exit 0; fi; cat >/dev/null; sleep 1; exit 0`,
