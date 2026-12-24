@@ -763,7 +763,7 @@ func (s *Server) handleConn(conn net.Conn) {
 				}
 				continue
 			}
-			if err := s.SendInput(env.SessionID, req.Content); err != nil {
+			if err := s.sendFromMachine(env.SessionID, req.Content); err != nil {
 				if !writeErr(env.ID, errorCodeFor(err), err.Error()) {
 					return
 				}
@@ -1030,15 +1030,11 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 		committed = true
 		s.announceStart(sess, fmt.Sprintf("started %s", agentLabel))
 		go s.superviseDriver(sess)
-		if req.Prompt != "" {
-			if err := s.SendInput(id, req.Prompt); err != nil {
-				s.logf("send first prompt to %s: %v", id, err)
-			}
-		}
+		s.sendFirstPrompt(sess, req.Prompt)
 		return sess.journal.Info(), nil
 	}
 
-	hooks, err := s.hooksFor(agentLabel, id, workDir)
+	hooks, err := s.hooksFor(agentLabel, id, workDir, req.Prompt)
 	if err != nil {
 		closeJournals()
 		return SessionInfo{}, err
@@ -1143,11 +1139,63 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 
 	go s.superviseSession(sess, stdoutPipe, stderrPipe)
 
-	if req.Prompt != "" {
-		_ = s.SendInput(id, req.Prompt)
+	if hooks != nil && hooks.Prompt {
+		_, _ = sess.appendAndBroadcast(JournalEvent{Kind: EventKindInput, Data: req.Prompt})
+	} else {
+		s.sendFirstPrompt(sess, req.Prompt)
 	}
-
+	if hooks != nil && !info.Custom {
+		go s.checkClaudeVersion(id, cmd.Env)
+	}
 	return sess.journal.Info(), nil
+}
+
+// sendFirstPrompt gives a new session its first message. The session shows a
+// message that did not reach the agent.
+func (s *Server) sendFirstPrompt(sess *managedSession, prompt string) {
+	if prompt == "" {
+		return
+	}
+	id := sess.journal.Info().ID
+	if err := s.SendInput(id, prompt); err != nil {
+		s.logf("send first prompt to %s: %v", id, err)
+		s.noteSession(id, "The first message did not reach the agent: "+err.Error())
+	}
+}
+
+// noteSession shows a note in the session id, on this machine and in Nullify.
+func (s *Server) noteSession(id, text string) {
+	sess, err := s.lookupSession(id)
+	if err != nil {
+		s.logf("session %s: %s", id, text)
+		return
+	}
+	if _, err := sess.appendAndBroadcast(JournalEvent{Kind: EventKindStatus, Status: ReasonNotice, Data: text}); err != nil {
+		s.logf("journal a note of %s: %v", id, err)
+	}
+	reporter{s: s, sess: sess}.Update(agentwire.SessionUpdate{
+		SessionUpdate: agentwire.UpdateAgentMessage,
+		Content:       &agentwire.ContentBlock{Type: "text", Text: text},
+		Meta:          &agentwire.UpdateMeta{Nullify: agentwire.UpdateNullify{Reason: ReasonNotice}},
+	})
+}
+
+// sendFromMachine sends content of the person at this machine: the answer to a
+// question in the terminal of Claude, else a message.
+func (s *Server) sendFromMachine(id, content string) error {
+	answered, err := s.answerInTerminal(id, content)
+	if err != nil {
+		return err
+	}
+	if !answered {
+		return s.SendInput(id, content)
+	}
+	sess, err := s.lookupSession(id)
+	if err != nil {
+		return err
+	}
+	_, err = sess.appendAndBroadcast(JournalEvent{Kind: EventKindInput, Data: content})
+	return err
 }
 
 // reserveSession checks the session limit and marks id as being created.
@@ -1560,7 +1608,7 @@ func (s *Server) SteerSession(id, content string) error {
 	if err != nil {
 		return err
 	}
-	if sess.drv != nil {
+	if sess.drv != nil || sess.hooks != nil {
 		return s.SendInput(id, content)
 	}
 	if err := writeSessionStdin(sess, content); err != nil {
