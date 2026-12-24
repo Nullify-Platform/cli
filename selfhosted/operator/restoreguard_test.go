@@ -3,6 +3,7 @@ package operator
 import (
 	"bytes"
 	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -227,6 +228,85 @@ func TestRestoreTakesValuesFilesOnlyForARehearsal(t *testing.T) {
 	_, _, err = runSelfhosted(t, Options{}, append(args, "--rehearsal")...)
 	require.ErrorIs(t, err, ErrOtherInstallation)
 	require.ErrorContains(t, err, "the database server db.test of the backup")
+}
+
+// TestRehearsalPreviewChecksTheValuesAgainstTheLicence gives the preview values
+// files that change what the licence decides.
+func TestRehearsalPreviewChecksTheValuesAgainstTheLicence(t *testing.T) {
+	const (
+		licensed = `"billing":{"mode":"remote","cloud":{"region":"eu","url":""}},"ai":{"mode":"nullifyGateway"}`
+		offline  = `"billing":{"mode":"","cloud":{"region":"eu","url":""}},"ai":{"mode":"nullifyGateway"}`
+	)
+	plan := func(postgres, settings string) string {
+		planned := strings.Replace(plannedRestore, `"postgresql":{"mode":"external"}`, `"postgresql":{"mode":"`+postgres+`"}`, 1)
+		return strings.Replace(planned, `"objectStore":{"mode":"external"}`, `"objectStore":{"mode":"internal"},`+settings, 1)
+	}
+	license := []string{"--license", writeLicenseFile(t, euGatewayLicense)}
+	tests := []struct {
+		name    string
+		backup  string
+		copied  string
+		license []string
+		wantErr error
+		want    string
+	}{
+		{name: "files that change the billing mode", backup: licensed, copied: offline, license: license, wantErr: ErrLicenseConflict, want: `billing.mode (the licence decides "remote")`},
+		{name: "files that change no licence setting", backup: licensed, copied: licensed, license: license, want: "%!s(<nil>)"},
+		{name: "a setting that differs in the backup too", backup: offline, copied: offline, license: license, want: "%!s(<nil>)"},
+		{name: "no licence to compare with", backup: licensed, copied: offline, want: "%!s(<nil>)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			dir, key := backupFixture(t)
+			fakeTools(t, []response{{match: "helm*list*", out: "[]"}, {match: "helm*show chart*", out: "version: 1.2.0\n"},
+				{match: "helm*copy.yaml*--dry-run=client*", out: plan("internal", tt.copied)}, {match: "helm*--dry-run=client*", out: plan("external", tt.backup)}})
+
+			_, _, err := runSelfhosted(t, Options{}, append([]string{"restore", "--from", dir, "--secrets-key", key, "--kube-context", "new", "--chart", "/chart", "--rehearsal", "-f", "copy.yaml"}, tt.license...)...)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, fmt.Sprintf("%s", err), tt.want)
+		})
+	}
+}
+
+// TestRestoreAsksTheInstalledDatabasesWhetherTheDumpsFit checks an external
+// database of an installed release before the restore stops anything.
+func TestRestoreAsksTheInstalledDatabasesWhetherTheDumpsFit(t *testing.T) {
+	const problem = "role owner (missing) owns objects of the dump, and app cannot act as it"
+	tests := []struct {
+		name    string
+		answer  string
+		loaded  []string
+		wantErr error
+		want    string
+	}{
+		{name: "the dump fits", answer: "17\n", loaded: []string{"nullify"}, want: "%!s(<nil>)"},
+		{name: "the server does not have the owner of the tables", answer: "17\n" + problem + "\n", loaded: []string{"nullify"}, wantErr: ErrBackupNotFit, want: problem + ". Nothing changed"},
+		{name: "a restore that keeps the databases", answer: "17\n" + problem + "\n", want: "%!s(<nil>)"},
+		{name: "a database that the restore makes", answer: "17\n" + problem + "\n", loaded: []string{"billing"}, want: "%!s(<nil>)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, _ := backupFixture(t)
+			fakeTools(t, []response{
+				{match: "kubectl*get deployment *", out: `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`},
+				{match: "kubectl*get secret *", out: secretWith("nullify-generated", "install-id", "install-a")},
+				{match: "kubectl*exec*-v owners=*", out: tt.answer},
+				{match: "kubectl*exec*pg_restore --list*", out: tocAnswer(dumpTOCFixture, 0)},
+				{match: "kubectl*exec*--dbname=postgres*", out: "\n", next: "nullify\n"},
+				{match: "kubectl*exec*--dbname=nullify*", out: "300\ninstall-a\n"},
+			})
+			values := &chartValues{facts: chartFacts{PostgresHost: "db.test", Databases: []string{"nullify"}}}
+			values.PostgreSQL.Mode, values.PostgreSQL.External.Host = "external", "db.test"
+			values.Advanced.PostgreSQL.Databases.App = "nullify"
+
+			err := checkRestoreDatabases(t.Context(), testKube(), values, restoreOptions{from: dir}, true, nil, nil, tt.loaded)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, fmt.Sprintf("%s", err), tt.want)
+		})
+	}
 }
 
 func TestRestorePreviewChecksTheKeyAndTheFiles(t *testing.T) {

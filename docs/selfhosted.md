@@ -424,6 +424,18 @@ transaction it drops the schemas, tables, views, sequences, types and routines
 that the backup does not hold (not those of extensions), then loads the dump.
 A failed restore changes nothing.
 
+The backup of an external PostgreSQL names the roles of that server as the
+owners of the tables. When the login of the restore is a superuser, as on the
+PostgreSQL in the cluster, the restore gives the objects of an owner that the
+server does not have to the owner of the database, and prints a warning. That owner and the login get
+the default privileges. It does
+not make a role that only has rights on the tables: make such a role first. On an
+external PostgreSQL of an installed release, the restore checks that each dump
+fits before it changes anything, as `backup verify` does.
+
+A restore leaves out the certificates of the bundled Temporal, PostgreSQL and
+object store when they are of another namespace. The install makes new ones.
+
 When a database of an installed release does not exist, the restore makes it
 before the load, with its owner. When the owner role of the release cannot make
 it, the preview and the restore stop before any change and print the commands

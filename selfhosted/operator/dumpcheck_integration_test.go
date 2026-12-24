@@ -15,7 +15,7 @@ import (
 )
 
 // dockerKubectl runs the command of a kubectl exec in the PostgreSQL container
-// as owner_role, which is no superuser.
+// as owner_role, which is a superuser only in the cases that say so.
 const dockerKubectl = `#!/usr/bin/env bash
 while [ "$1" != -- ]; do shift; done
 shift
@@ -29,24 +29,37 @@ func TestIntegrationDumpTarget(t *testing.T) {
 		"GRANT full_member TO owner_role; GRANT no_set TO owner_role WITH INHERIT TRUE, SET FALSE; GRANT no_inherit TO owner_role WITH INHERIT FALSE, SET TRUE;\n"
 	const tables = "CREATE TABLE public.findings (id int PRIMARY KEY); INSERT INTO public.findings VALUES (1); ALTER TABLE public.findings OWNER TO owner_role;\n" +
 		"GRANT USAGE ON SCHEMA public TO app; GRANT SELECT ON public.findings TO app;\n"
+	const stateSQL = `SELECT format('%s %s %s %s', t.tableowner, (SELECT count(*) FROM pg_default_acl WHERE pg_get_userbyid(defaclrole) = t.tableowner), (SELECT count(*) FROM pg_default_acl WHERE pg_get_userbyid(defaclrole) = 'owner_role'), (SELECT count(*) FROM pg_roles WHERE rolname = 'gone')) FROM pg_tables t WHERE t.tablename = 'findings'`
 	const create = "GRANT CREATE ON SCHEMA public TO full_member, no_set, no_inherit, stranger;"
 	tests := []struct {
 		name string
 		// source changes the database that is dumped.
 		source string
 		// after runs when the dump is made and its database is gone.
-		after   string
-		target  string
-		grants  string
-		want    []string
-		wantErr error
+		after  string
+		target string
+		grants string
+		// attribute is SUPERUSER for a server in the cluster.
+		attribute string
+		want      []string
+		wantErr   error
 		// wantText is what PostgreSQL says to the restore.
 		wantText string
+		// wantState is the owner of the table, the number of default privileges of
+		// that owner and of owner_role, and whether the missing role is left, after
+		// the restore.
+		wantState string
 	}{
 		{name: "a normal database", target: "owner_role", want: []string{}},
 		{name: "tables of a role that the owner is a full member of", source: "ALTER TABLE public.findings OWNER TO full_member;", target: "owner_role", want: []string{}},
 		{name: "a role that is missing", source: "CREATE ROLE gone; ALTER TABLE public.findings OWNER TO gone;", after: "DROP ROLE gone;", target: "owner_role",
 			want: []string{"role gone (missing) owns objects of the dump, and owner_role cannot act as it"}, wantErr: ErrCommand, wantText: `role "gone" does not exist`},
+		{name: "a role that is missing on a server where the owner is a superuser", attribute: "SUPERUSER",
+			source: "CREATE ROLE gone; CREATE SCHEMA extra AUTHORIZATION gone; ALTER TABLE public.findings OWNER TO gone; ALTER DEFAULT PRIVILEGES FOR ROLE gone IN SCHEMA public GRANT SELECT ON TABLES TO app; ALTER DEFAULT PRIVILEGES FOR ROLE gone GRANT USAGE ON SEQUENCES TO app;",
+			after:  "DROP ROLE gone;", target: "owner_role", want: []string{}, wantText: "role gone owns objects of the backup and does not exist on this server: role owner_role owns them now", wantState: "owner_role 2 2 0"},
+		{name: "a missing role in a database of another role", attribute: "SUPERUSER",
+			source: "CREATE ROLE gone; ALTER TABLE public.findings OWNER TO gone; ALTER DEFAULT PRIVILEGES FOR ROLE gone IN SCHEMA public GRANT SELECT ON TABLES TO PUBLIC;",
+			after:  "DROP ROLE gone;", target: "app", want: []string{}, wantText: "role app owns them now", wantState: "app 1 1 0"},
 		{name: "a role without membership", source: "ALTER TABLE public.findings OWNER TO stranger;", target: "owner_role",
 			want: []string{"role stranger owns objects of the dump, and owner_role cannot act as it"}, wantErr: ErrCommand, wantText: `must be able to SET ROLE "stranger"`},
 		{name: "a membership without SET", source: "ALTER TABLE public.findings OWNER TO no_set;", target: "owner_role",
@@ -87,7 +100,7 @@ func TestIntegrationDumpTarget(t *testing.T) {
 
 			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
-					printed, err := admin("postgres", "DROP DATABASE IF EXISTS nullify; CREATE DATABASE nullify OWNER owner_role;")
+					printed, err := admin("postgres", "DROP DATABASE IF EXISTS nullify; CREATE DATABASE nullify OWNER owner_role; ALTER ROLE owner_role "+firstNonEmpty(tt.attribute, "NOSUPERUSER")+";")
 					require.NoError(t, err, printed)
 					printed, err = admin("nullify", tables+tt.source)
 					require.NoError(t, err, printed)
@@ -116,6 +129,9 @@ func TestIntegrationDumpTarget(t *testing.T) {
 					require.ErrorIs(t, restoreErr, tt.wantErr)
 					require.Contains(t, stderr.String()+fmt.Sprint(restoreErr), tt.wantText)
 					require.NotContains(t, stderr.String(), "NOTICE")
+					state, err := admin("nullify", stateSQL)
+					require.NoError(t, err, state)
+					require.Contains(t, state, tt.wantState)
 				})
 			}
 		})

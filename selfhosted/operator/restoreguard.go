@@ -179,8 +179,9 @@ func (s restoreTargetState) checkContent(contents []databaseContent) error {
 
 // checkRestoreDatabases asks the external database servers of a restore,
 // before anything changes, whether another installation uses them. The
-// databases in the cluster belong to the release.
-func checkRestoreDatabases(ctx context.Context, k *kube, values *chartValues, o restoreOptions, installed bool, installArgs []string, secrets []savedSecret) error {
+// databases in the cluster belong to the release. It also asks the servers
+// whether the dumps of loaded, the databases that the restore replaces, fit.
+func checkRestoreDatabases(ctx context.Context, k *kube, values *chartValues, o restoreOptions, installed bool, installArgs []string, secrets []savedSecret, loaded []string) error {
 	if !values.UsesExternalPostgres() {
 		return nil
 	}
@@ -207,7 +208,26 @@ func checkRestoreDatabases(ctx context.Context, k *kube, values *chartValues, o 
 	if err != nil {
 		return err
 	}
-	return state.checkContent(contents)
+	if err := state.checkContent(contents); err != nil {
+		return err
+	}
+	for _, database := range loaded {
+		if !slices.Contains(values.facts.Databases, database) {
+			continue
+		}
+		toc, err := box.dumpTOC(ctx, filepath.Join(o.from, "databases", database+".dump"))
+		if err != nil {
+			return fmt.Errorf("read the table of contents of the dump of %s: %w. Nothing changed", database, err)
+		}
+		problems, err := checkDumpTarget(ctx, box, values, database, toc)
+		if err != nil {
+			return fmt.Errorf("%w. Nothing changed", err)
+		}
+		if len(problems) > 0 {
+			return fmt.Errorf("%w: the dump of database %s does not fit the server: %s. Nothing changed. Correct this on the server, then check it with: nullify selfhosted backup verify %s", ErrBackupNotFit, database, strings.Join(problems, "; "), o.from)
+		}
+	}
+	return nil
 }
 
 // checkInstallDatabases asks the external database servers of a release
@@ -655,8 +675,8 @@ func checkRehearsal(target, backup *chartValues) error {
 }
 
 // planRehearsal checks the target of a rehearsal against the installation of
-// the backup, whose values the chart renders.
-func planRehearsal(ctx context.Context, k *kube, o restoreOptions, target *chartValues) error {
+// the backup, whose values the chart renders, and against the licence.
+func planRehearsal(ctx context.Context, k *kube, o restoreOptions, target *chartValues, secrets []savedSecret) error {
 	plan, err := dryRun(ctx, k, restoreInstallArgs(k, o, nil)...)
 	if err != nil {
 		return fmt.Errorf("read the addresses of the installation of the backup: %w", err)
@@ -665,7 +685,51 @@ func planRehearsal(ctx context.Context, k *kube, o restoreOptions, target *chart
 	if err != nil {
 		return err
 	}
-	return checkRehearsal(target, backup)
+	if err := checkRehearsal(target, backup); err != nil {
+		return err
+	}
+	return checkRehearsalLicense(ctx, k, o, target, backup, secrets)
+}
+
+// checkRehearsalLicense refuses values files that change a setting which the
+// licence decides: the services stop when the two do not agree. The licence is
+// the one of --license, of the cluster or of the backup, and without one
+// nothing is checked. A setting that differs in the backup too is not a change
+// of the files.
+func checkRehearsalLicense(ctx context.Context, k *kube, o restoreOptions, target, backup *chartValues, secrets []savedSecret) error {
+	if len(o.values) == 0 {
+		return nil
+	}
+	secret := firstNonEmpty(target.License.ExistingSecret, name(k.release, "license"))
+	claims, found, err := releaseLicense(ctx, k, o.license, secret)
+	if err != nil {
+		return err
+	}
+	if !found {
+		raw := savedSecretData(secrets, firstNonEmpty(backup.License.ExistingSecret, name(k.release, "license")))[licenseSecretKey]
+		if len(raw) == 0 {
+			return nil
+		}
+		if claims, err = licenseClaims(raw); err != nil {
+			return fmt.Errorf("read the licence of the backup: %w", err)
+		}
+	}
+	settings, err := licenseSettings(claims)
+	if err != nil {
+		return err
+	}
+
+	before := licenseDrift(settings, backup.merged)
+	var changed []string
+	for _, setting := range settings {
+		if option := setting.option(); slices.Contains(licenseDrift([]licenseSetting{setting}, target.merged), option) && !slices.Contains(before, option) {
+			changed = append(changed, fmt.Sprintf("%s (the licence decides %q)", option, setting.value))
+		}
+	}
+	if len(changed) > 0 {
+		return fmt.Errorf("%w: the values files of -f change %s. Remove these settings from the files. Nothing changed", ErrLicenseConflict, strings.Join(changed, ", "))
+	}
+	return nil
 }
 
 // licenseStateTable is the table of the app database that keeps the licence

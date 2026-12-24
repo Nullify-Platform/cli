@@ -80,7 +80,7 @@ case "$call" in
   *" -v databases="*)
     if [[ "$input" == 'SELECT d, EXISTS '* ]]; then echo 'nullify|t|owner'; elif [[ "$input" != *pg_stat_activity* ]]; then echo 0; fi
     exit ;;
-  *"--single-transaction"*) if [[ "$input" == 'dump '* ]]; then event "restore ${input#dump }"; exit; fi ;;
+  *"--single-transaction"*) if [[ "$input" == 'dump '* ]]; then event "restore ${input#dump }"; printf '\nnullify-status:0\n'; exit; fi ;;
   "helm "*" status "*)
     value pending
     if [[ -n "$REPLY" ]]; then
