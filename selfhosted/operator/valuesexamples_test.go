@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,9 +14,14 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// exampleSecretFlags returns the flags that setup needs for each example values
-// file of the chart: those of its secrets, and the public ingress class that
-// values-minimal.yaml leaves to the operator, because onprem has no default.
+// exampleAnswers are the flags for the settings that an example values file
+// leaves to the operator: onprem has no default public ingress class.
+var exampleAnswers = map[string][]string{
+	"values-minimal.yaml": {"--webhook-ingress-class", "nginx-public"},
+}
+
+// exampleSecretFlags returns the Secret flags that setup needs for each
+// example values file of the chart.
 func exampleSecretFlags() map[string][]string {
 	github := []string{"--github-private-key", "--github-webhook-secret", "--github-client-secret"}
 	aiKeys := []string{"--anthropic-api-key", "--fireworks-api-key"}
@@ -36,7 +42,7 @@ func exampleSecretFlags() map[string][]string {
 		"values-bitbucket-datacenter.example.yaml": join(oidc, aiKeys),
 		"values-github-enterprise.example.yaml":    join(github, aiKeys),
 		"values-gitlab.example.yaml":               join([]string{"--gitlab-signin-client-secret"}, aiKeys),
-		"values-minimal.yaml":                      join(github, aiKeys, []string{"--webhook-ingress-class"}),
+		"values-minimal.yaml":                      join(github, aiKeys),
 		"values-production-ack.example.yaml":       join(github, oidc, aiKeys, postgres, temporal, store),
 		"values-production-aks.example.yaml":       join(github, oidc, []string{"--fireworks-api-key"}, postgres),
 		"values-production-eks.example.yaml":       join(github, oidc, []string{"--fireworks-api-key"}),
@@ -57,14 +63,14 @@ func exampleFiles(t *testing.T, chart string) []string {
 }
 
 // TestSetupTakesTheChartExamples checks that setup -f accepts each example
-// values file of the chart, and asks only for what the file leaves out.
+// values file of the chart, and with exampleAnswers asks only for secrets.
 func TestSetupTakesTheChartExamples(t *testing.T) {
 	secrets := exampleSecretFlags()
 	files := exampleFiles(t, chartDir(t))
 	require.Len(t, files, len(secrets), "add the new example to exampleSecretFlags")
 	for _, file := range files {
 		t.Run(filepath.Base(file), func(t *testing.T) {
-			r := setupWithFlags(t, kubeAPIResponses)
+			r := setupWithFlags(t, kubeAPIResponses, exampleAnswers[filepath.Base(file)]...)
 			r.a.platform, r.a.networkCoversNodes = "eks", "true"
 			if values, err := readValuesFiles([]string{file}); err == nil && values["platform"] != nil {
 				r.a.platform, r.a.networkCoversNodes = values["platform"].(string), ""
@@ -201,13 +207,13 @@ func TestChartExamplesRenderAfterSetup(t *testing.T) {
 	secrets := exampleSecretFlags()
 	appKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
-	keyFiles := map[string]string{"--github-private-key": writeRSAKey(t, appKey), "--webhook-ingress-class": "nginx-public"}
+	keyFiles := map[string]string{"--github-private-key": writeRSAKey(t, appKey)}
 	ids := map[string][]string{"--github-private-key": {"--github-app-slug", "nullify", "--github-owner-type", "Organization", "--github-client-id", "Iv1.example"}}
 	for _, file := range files {
 		t.Run(filepath.Base(file), func(t *testing.T) {
 			secretFile := filepath.Join(t.TempDir(), "secret")
 			require.NoError(t, os.WriteFile(secretFile, []byte("example"), 0o600))
-			var flags []string
+			flags := slices.Clone(exampleAnswers[filepath.Base(file)])
 			for _, flag := range secrets[filepath.Base(file)] {
 				flags = append(flags, flag, firstNonEmpty(keyFiles[flag], secretFile))
 				flags = append(flags, ids[flag]...)
