@@ -278,13 +278,19 @@ func (s *Server) claudeHooks(id, workDir, prompt string) (*processHooks, error) 
 		settings["permissions"] = map[string]any{"allow": allowed, "defaultMode": "default"}
 		settings["sandbox"] = map[string]any{"autoAllowBashIfSandboxed": false}
 
-		ask, deny := repositoryLimits(workDir)
+		ask, deny, err := repositoryLimits(workDir)
+		if err != nil {
+			return nil, err
+		}
 		rules, err := json.Marshal(map[string]any{
 			"allowManagedPermissionRulesOnly": true,
 			"permissions":                     map[string]any{"allow": allowed, "ask": ask, "deny": deny},
 		})
 		if err != nil {
 			return nil, fmt.Errorf("encode the permission rules of the guest: %w", err)
+		}
+		if len(rules) > maxPromptArgument {
+			return nil, fmt.Errorf("%w: the ask and deny rules of the repository are longer than %d KiB", ErrGuestConfig, maxPromptArgument>>10)
 		}
 		policy = []string{"--managed-settings", string(rules)}
 	}
@@ -406,30 +412,52 @@ const maxRepositorySettings = 1 << 20
 // repositoryLimits returns the ask and deny permission rules of the repository
 // in workDir. A guest ignores the permission rules of a repository, so that no
 // rule approves a tool call, and these two only add a question or a refusal.
-// Claude Code itself reports a settings file that it cannot read.
-func repositoryLimits(workDir string) (ask, deny []string) {
+// Like Claude Code, it skips an entry that is not text. Claude Code stops at a
+// file that is not valid and asks the person, so such a file is no error here.
+// It returns an error for a file that only Claude Code can read, so that no
+// rule is lost without a sign.
+func repositoryLimits(workDir string) (ask, deny []string, err error) {
 	ask, deny = []string{}, []string{}
 	for _, name := range []string{"settings.json", "settings.local.json"} {
-		file, err := os.Open(filepath.Join(workDir, ".claude", name))
-		if err != nil {
-			continue
-		}
 		var settings struct {
 			Permissions struct {
-				Ask  []string `json:"ask"`
-				Deny []string `json:"deny"`
+				Ask  []any `json:"ask"`
+				Deny []any `json:"deny"`
 			} `json:"permissions"`
 		}
-		err = json.NewDecoder(io.LimitReader(file, maxRepositorySettings)).Decode(&settings)
-		_ = file.Close()
-		if err != nil {
+		err := readRepositorySettings(filepath.Join(workDir, ".claude", name), &settings)
+		var syntax *json.SyntaxError
+		var kind *json.UnmarshalTypeError
+		if errors.Is(err, os.ErrNotExist) || errors.As(err, &syntax) || errors.As(err, &kind) {
 			continue
 		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: read the permission rules in .claude/%s of the repository: %w", ErrGuestConfig, name, err)
+		}
 
-		ask = append(ask, settings.Permissions.Ask...)
-		deny = append(deny, settings.Permissions.Deny...)
+		ask = append(ask, texts(settings.Permissions.Ask)...)
+		deny = append(deny, texts(settings.Permissions.Deny)...)
 	}
-	return ask, deny
+	return ask, deny, nil
+}
+
+func readRepositorySettings(path string, settings any) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	return json.NewDecoder(io.LimitReader(file, maxRepositorySettings)).Decode(settings)
+}
+
+func texts(entries []any) []string {
+	var out []string
+	for _, entry := range entries {
+		if text, ok := entry.(string); ok {
+			out = append(out, text)
+		}
+	}
+	return out
 }
 
 func claudeHookSettings(exe string) map[string]any {

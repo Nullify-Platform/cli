@@ -220,7 +220,6 @@ func answerStep(id, option string) observerStep {
 	}
 }
 
-// testObserver returns the observer of a session that ends with the test.
 // settled is enough time for Claude to be ready at its start.
 const settled = claudeSettles + claudeSettles/5
 
@@ -230,6 +229,7 @@ func endObserver(o *claudeObserver) {
 	time.Sleep(2 * claudeWaits)
 }
 
+// testObserver returns the observer of a session that ends with the test.
 func testObserver(t *testing.T, withPrompt bool) *claudeObserver {
 	t.Helper()
 	o := newClaudeObserver(nil, "s1", withPrompt)
@@ -551,6 +551,35 @@ func TestOnlyAGuestAnswersTheFirstRunQuestionsOfClaude(t *testing.T) {
 			permissions, _ := settings["permissions"].(map[string]any)
 			require.Equal(t, tc.wantMode, permissions["defaultMode"])
 			require.Equal(t, tc.wantArgs, hooks.Args[6:])
+		})
+	}
+}
+
+func TestRepositoryLimits(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings string
+		wantAsk  []string
+		wantDeny []string
+		wantErr  error
+	}{
+		{name: "both lists", settings: `{"permissions":{"allow":["Bash"],"ask":["Bash(git push:*)"],"deny":["Read(./.env)"]}}`, wantAsk: []string{"Bash(git push:*)"}, wantDeny: []string{"Read(./.env)"}},
+		{name: "an entry that is not text", settings: `{"permissions":{"deny":["Read(./.env)",5,null]}}`, wantAsk: []string{}, wantDeny: []string{"Read(./.env)"}},
+		{name: "no permissions", settings: `{"model":"opus"}`, wantAsk: []string{}, wantDeny: []string{}},
+		{name: "a file that Claude Code refuses", settings: `{"permissions":` + "`", wantAsk: []string{}, wantDeny: []string{}},
+		{name: "a file over the size limit", settings: `{"env":{"A":"` + strings.Repeat("a", maxRepositorySettings) + `"},"permissions":{"deny":["Read(./.env)"]}}`, wantErr: ErrGuestConfig},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			require.NoError(t, os.Mkdir(filepath.Join(workspace, ".claude"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(workspace, ".claude", "settings.json"), []byte(tt.settings), 0o600))
+
+			ask, deny, err := repositoryLimits(workspace)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantAsk, ask)
+			require.Equal(t, tt.wantDeny, deny)
 		})
 	}
 }

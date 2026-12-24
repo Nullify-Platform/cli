@@ -127,7 +127,7 @@ func (c *claudeScreen) eraseScreen(mode int) {
 			c.rows[i] = nil
 		}
 		c.eraseLine(1)
-	default:
+	case 2:
 		c.rows = nil
 	}
 }
