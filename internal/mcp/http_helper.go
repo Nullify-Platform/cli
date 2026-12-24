@@ -15,22 +15,10 @@ import (
 
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/apierror"
-	"github.com/nullify-platform/cli/internal/client"
 	"github.com/nullify-platform/cli/internal/scanfile"
 )
 
 const maxRawResponseBytes = 10 << 20
-
-func apiHostFromBaseURL(baseURL string) string {
-	u, err := url.Parse(baseURL)
-	if err != nil {
-		return strings.TrimPrefix(baseURL, "https://")
-	}
-	if u.Scheme == "https" && u.Path != "" && u.Path != "/" {
-		return baseURL
-	}
-	return u.Host
-}
 
 func doAPIRequest(ctx context.Context, c *api.Client, method, path string, query url.Values, body any) ([]byte, error) {
 	if c == nil {
@@ -76,9 +64,7 @@ func doAPIRequest(ctx context.Context, c *api.Client, method, path string, query
 		return nil, err
 	}
 
-	if c.Token != "" && client.BearerAllowed(apiHostFromBaseURL(c.BaseURL), req) {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-	}
+	c.SetBearer(req)
 	req.Header.Set("User-Agent", "Nullify-CLI/"+api.Version)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
