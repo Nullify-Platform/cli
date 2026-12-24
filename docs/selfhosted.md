@@ -600,6 +600,14 @@ Slack, Linear and Jira call the install from the internet. When the release has 
 
 ### Health and diagnosis
 
+`doctor` and `health` read the cluster in their own process, with your
+kubeconfig and its sign-in program, proxy, CA and impersonation. The sign-in
+runs one time for all reads. When it fails, its own message is on the terminal,
+not in the check or in `--output json`. They use `kubectl` for everything except
+`kubectl get`. The credential plugin policy of a `kuberc` file applies only to
+`kubectl`. With a credential that has no expiry, `health --watch` can show one
+failed read when the cluster stops accepting it.
+
 `doctor` also checks the presets of the platform: the sandbox RuntimeClass and
 its handler (a gVisor class must run `runsc`), the storage class and the
 IngressClass that the chart takes when the values set none, the workload

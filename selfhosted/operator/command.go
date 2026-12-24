@@ -81,6 +81,7 @@ func (s *settings) kube(cmd *cobra.Command) (*kube, error) {
 
 		nodeAutoscaler: s.nodeAutoscaler,
 		blockLimit:     s.blockLimit(),
+		directReads:    slices.Contains(directReadCommands, s.commandName(cmd)),
 	}
 	name, err := k.contextName(cmd.Context())
 	if err != nil {
