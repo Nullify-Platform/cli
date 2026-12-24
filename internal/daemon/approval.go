@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
 )
 
@@ -38,7 +37,7 @@ func withNote(question, note string) string {
 // see.
 func denyOnly(options []agentwire.RequestOption) []agentwire.RequestOption {
 	return slices.DeleteFunc(slices.Clone(options), func(o agentwire.RequestOption) bool {
-		return o.ID != agentlink.OptionRejectOnce && o.ID != agentlink.OptionRejectAlways
+		return o.Kind != agentwire.OptionRejectOnce && o.Kind != agentwire.OptionRejectAlways
 	})
 }
 

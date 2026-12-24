@@ -40,6 +40,20 @@ func fakeClaude(t *testing.T) {
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
 }
 
+// fakeCodex makes a codex that replays a recorded app-server the codex on
+// PATH.
+func fakeCodex(t *testing.T) {
+	t.Helper()
+	self, err := os.Executable()
+	require.NoError(t, err)
+	recorded, err := filepath.Abs("testdata/codex/turn-0.179.0.jsonl")
+	require.NoError(t, err)
+	bin := t.TempDir()
+	script := "#!/bin/sh\n" + codexReplayEnv + "='" + recorded + "' exec '" + self + "' -test.run='^TestCodexReplayProcess$'\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0o700))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+}
+
 func startAgentSession(t *testing.T, srv *Server, id string) {
 	t.Helper()
 	_, err := srv.CreateSession(CreateSessionRequest{ID: id, Name: id, Agent: "claude-code", WorkDir: t.TempDir()})
@@ -194,7 +208,7 @@ func TestLinkHostClosesRequestsByWhoAnswered(t *testing.T) {
 			var mu sync.Mutex
 			answers := []agentlink.AnswerValue{}
 			srv.raiseRequest(sess, agentwire.Request{RequestID: "r1", Kind: agentwire.RequestPermission, Title: "Bash", Question: "Run make test?", AnswerType: agentwire.AnswerSingleChoice,
-				Options: []agentwire.RequestOption{{ID: agentlink.OptionAllowOnce, Label: "Allow"}, {ID: agentlink.OptionRejectOnce, Label: "Deny"}}},
+				Options: []agentwire.RequestOption{agentlink.PermissionOption(agentlink.OptionAllowOnce, "Allow"), agentlink.PermissionOption(agentlink.OptionRejectOnce, "Deny")}},
 				func(_ context.Context, v agentlink.AnswerValue) error {
 					mu.Lock()
 					defer mu.Unlock()
@@ -250,7 +264,7 @@ func TestAnswersRefuseAnAllowThatTheRequestDoesNotOffer(t *testing.T) {
 			var mu sync.Mutex
 			answers := []agentlink.AnswerValue{}
 			srv.raiseRequest(sess, agentwire.Request{RequestID: "r1", Kind: agentwire.RequestPermission, Title: "Write", Question: "The change is too large to show here.", AnswerType: agentwire.AnswerApproveDeny,
-				Options: denyOnly([]agentwire.RequestOption{{ID: agentlink.OptionAllowOnce, Label: "Allow"}, {ID: agentlink.OptionRejectOnce, Label: "Deny"}})},
+				Options: denyOnly([]agentwire.RequestOption{agentlink.PermissionOption(agentlink.OptionAllowOnce, "Allow"), agentlink.PermissionOption(agentlink.OptionRejectOnce, "Deny")})},
 				func(_ context.Context, v agentlink.AnswerValue) error {
 					mu.Lock()
 					defer mu.Unlock()
@@ -436,6 +450,38 @@ func TestLinkHostKeepsSessionsThatAreNotAgentsLocal(t *testing.T) {
 	}
 }
 
+func TestLinkHostReportsWhatTheBackendOffers(t *testing.T) {
+	tests := []struct {
+		name         string
+		agent        string
+		wantTerminal bool
+		wantPausable bool
+		wantPTYErr   error
+	}{
+		{name: "claude-code runs in a terminal", agent: "claude-code", wantTerminal: true, wantPausable: true},
+		{name: "codex runs as an app-server with no terminal", agent: "codex", wantPausable: true, wantPTYErr: ErrInvalidAction},
+		{name: "cursor-agent runs in print mode", agent: "cursor-agent", wantPTYErr: ErrInvalidAction},
+		{name: "antigravity runs in print mode", agent: "antigravity", wantPTYErr: ErrInvalidAction},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeClaude(t)
+			fakeCodex(t)
+			srv, host, _ := newLinkTestServer(t)
+			_, err := srv.CreateSession(CreateSessionRequest{ID: "work-1", Agent: tc.agent, WorkDir: t.TempDir()})
+			require.NoError(t, err)
+
+			listed := host.Sessions()
+			_, ptyErr := host.OpenPTY(context.Background(), "work-1", func([]byte) {})
+
+			require.Len(t, listed, 1)
+			require.Equal(t, tc.wantTerminal, listed[0].Terminal)
+			require.Equal(t, tc.wantPausable, listed[0].Pausable)
+			require.ErrorIs(t, ptyErr, tc.wantPTYErr)
+		})
+	}
+}
+
 func TestLinkHostReportsASessionOnlyToItsInstance(t *testing.T) {
 	const other = "other.nullify.ai"
 	tests := []struct {
@@ -525,7 +571,7 @@ func TestAnswerRequestDeliversOnlyTheFirstOfAnswersAtOnce(t *testing.T) {
 			sess := startWaitingSession(t, srv, "work-1")
 			var delivered atomic.Int32
 			srv.raiseRequest(sess, agentwire.Request{RequestID: "r1", Kind: agentwire.RequestPermission, Title: "Bash", Question: "Run make test?", AnswerType: agentwire.AnswerApproveDeny,
-				Options: []agentwire.RequestOption{{ID: agentlink.OptionAllowOnce, Label: "Allow"}, {ID: agentlink.OptionRejectOnce, Label: "Deny"}}},
+				Options: []agentwire.RequestOption{agentlink.PermissionOption(agentlink.OptionAllowOnce, "Allow"), agentlink.PermissionOption(agentlink.OptionRejectOnce, "Deny")}},
 				func(context.Context, agentlink.AnswerValue) error {
 					delivered.Add(1)
 					time.Sleep(50 * time.Millisecond)

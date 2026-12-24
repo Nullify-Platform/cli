@@ -543,7 +543,7 @@ func codexOptions(available []json.RawMessage) ([]agentwire.RequestOption, map[s
 	var options []agentwire.RequestOption
 	decisions := map[string]json.RawMessage{}
 	add := func(id, label string, raw json.RawMessage) {
-		options = append(options, agentwire.RequestOption{ID: id, Label: label})
+		options = append(options, agentlink.PermissionOption(id, label))
 		decisions[id] = raw
 	}
 	if raw, ok := names["accept"]; ok {
@@ -561,6 +561,7 @@ func codexOptions(available []json.RawMessage) ([]agentwire.RequestOption, map[s
 	case hasDecline && hasCancel:
 		add(agentlink.OptionRejectOnce, "No", decline)
 		add(agentlink.OptionRejectAlways, "No, and stop the turn", cancel)
+		options[len(options)-1].Kind = agentwire.OptionRejectOnce
 	case hasDecline:
 		add(agentlink.OptionRejectOnce, "No", decline)
 	case hasCancel:

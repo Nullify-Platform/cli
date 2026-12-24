@@ -31,6 +31,8 @@ type fakeNullify struct {
 	cancelAck   bool
 	requestAck  bool
 	silentHello bool
+	// refusal answers hello with an error of this code.
+	refusal string
 	// revoke answers hello.ok with a revoked error.
 	revoke bool
 
@@ -45,8 +47,8 @@ type fakeNullify struct {
 
 func newFakeNullify(t *testing.T) *fakeNullify {
 	f := &fakeNullify{t: t, linkStatus: http.StatusOK, autoAck: true, connCh: make(chan struct{}, 4), received: make(chan agentwire.Envelope, 4096), streams: make(chan agentwire.StreamFrame, 256)}
-	f.helloOK = func(agentwire.Hello) agentwire.HelloOK {
-		return agentwire.HelloOK{HostID: "host-1", Sessions: []agentwire.AckedSession{}, ServerTime: time.Unix(0, 0).UTC(), Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncMetadata}}
+	f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
+		return agentwire.HelloOK{HostID: "host-1", Sessions: acceptAll(h), ServerTime: time.Unix(0, 0).UTC(), Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncMetadata}}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /manager/agent-hosts/link-token", func(w http.ResponseWriter, r *http.Request) {
@@ -101,10 +103,24 @@ func (f *fakeNullify) broadcast(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// acceptAll takes every session that a hello names, as Nullify does for the
+// sessions of the host, and has none of their events yet.
+func acceptAll(h agentwire.Hello) []agentwire.AckedSession {
+	taken := make([]agentwire.AckedSession, 0, len(h.Sessions))
+	for _, s := range h.Sessions {
+		taken = append(taken, agentwire.AckedSession{SessionID: s.SessionID, Epoch: s.Epoch})
+	}
+	return taken
+}
+
 func (f *fakeNullify) answer(ctx context.Context, ws *websocket.Conn, env agentwire.Envelope) {
 	switch env.Type {
 	case agentwire.TypeHello:
 		if f.silentHello {
+			return
+		}
+		if f.refusal != "" {
+			f.reply(ctx, ws, agentwire.TypeError, "", agentwire.Error{Code: f.refusal, Message: "refused"})
 			return
 		}
 		h, err := decodeBody[agentwire.Hello](env)
@@ -296,6 +312,8 @@ type fakeSource struct {
 	opens  int
 	// targets records what each browser stream opened.
 	targets []string
+	// noBrowser is a machine with no Chromium.
+	noBrowser bool
 	// hold, when set, keeps a browser stream starting until it is closed.
 	hold chan struct{}
 }
@@ -330,6 +348,8 @@ func (s *fakeSource) open(emit func([]byte), target string) (StreamSource, error
 	emit([]byte("$ "))
 	return s, nil
 }
+
+func (s *fakeSource) CanOpenPort() bool { return !s.noBrowser }
 
 func (s *fakeSource) OpenPort(_ context.Context, port int, emit func([]byte)) (StreamSource, error) {
 	return s.open(emit, "port "+strconv.Itoa(port))

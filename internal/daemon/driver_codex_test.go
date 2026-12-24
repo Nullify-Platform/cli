@@ -210,24 +210,28 @@ func TestCodexOptions(t *testing.T) {
 		name          string
 		available     string
 		wantOptions   []string
+		wantKinds     []string
 		wantDecisions map[string]string
 	}{
 		{
 			name:          "recorded command decisions with an exec policy amendment and no decline",
 			available:     `["accept",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["touch","made.txt"]}},"cancel"]`,
 			wantOptions:   []string{agentlink.OptionAllowOnce, agentlink.OptionAllowAlways, agentlink.OptionRejectOnce},
+			wantKinds:     []string{agentwire.OptionAllowOnce, agentwire.OptionAllowAlways, agentwire.OptionRejectOnce},
 			wantDecisions: map[string]string{agentlink.OptionAllowOnce: `"accept"`, agentlink.OptionAllowAlways: `{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["touch","made.txt"]}}`, agentlink.OptionRejectOnce: `"cancel"`},
 		},
 		{
 			name:          "file change with no listed decisions offers the protocol defaults",
 			available:     `[]`,
 			wantOptions:   []string{agentlink.OptionAllowOnce, agentlink.OptionAllowAlways, agentlink.OptionRejectOnce, agentlink.OptionRejectAlways},
+			wantKinds:     []string{agentwire.OptionAllowOnce, agentwire.OptionAllowAlways, agentwire.OptionRejectOnce, agentwire.OptionRejectOnce},
 			wantDecisions: map[string]string{agentlink.OptionAllowOnce: `"accept"`, agentlink.OptionAllowAlways: `"acceptForSession"`, agentlink.OptionRejectOnce: `"decline"`, agentlink.OptionRejectAlways: `"cancel"`},
 		},
 		{
 			name:          "accept and decline only",
 			available:     `["accept","decline"]`,
 			wantOptions:   []string{agentlink.OptionAllowOnce, agentlink.OptionRejectOnce},
+			wantKinds:     []string{agentwire.OptionAllowOnce, agentwire.OptionRejectOnce},
 			wantDecisions: map[string]string{agentlink.OptionAllowOnce: `"accept"`, agentlink.OptionRejectOnce: `"decline"`},
 		},
 	}
@@ -238,15 +242,17 @@ func TestCodexOptions(t *testing.T) {
 
 			options, decisions := codexOptions(available)
 
-			ids := make([]string, 0, len(options))
+			ids, kinds := make([]string, 0, len(options)), make([]string, 0, len(options))
 			for _, o := range options {
 				ids = append(ids, o.ID)
+				kinds = append(kinds, o.Kind)
 			}
 			got := map[string]string{}
 			for id, raw := range decisions {
 				got[id] = string(raw)
 			}
 			require.Equal(t, tt.wantOptions, ids)
+			require.Equal(t, tt.wantKinds, kinds)
 			require.Equal(t, tt.wantDecisions, got)
 		})
 	}

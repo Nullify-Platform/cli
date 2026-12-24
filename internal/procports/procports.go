@@ -10,6 +10,9 @@ import (
 // ErrUnsupported means this platform cannot list the ports of a process.
 var ErrUnsupported = errors.New("listing the ports of a process is not supported on this platform")
 
+// Supported reports whether this platform can list the ports of a process.
+func Supported() bool { return supported }
+
 // Loopback returns the TCP ports in LISTEN state that root or one of its
 // descendants holds and that a client on 127.0.0.1 or ::1 can reach: ports
 // bound to a loopback address or to every address. A root of 0 or less has

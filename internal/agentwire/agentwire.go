@@ -222,8 +222,33 @@ const (
 	EventDiffChanged   = "diff.changed"
 )
 
-// EventTypes lists every event item type.
+// EventTypes lists every event item type that this version knows. Nullify
+// stores other types too.
 var EventTypes = []string{EventSessionUpdate, EventStatus, EventUsage, EventError, EventDiffChanged}
+
+// maxEventTypeBytes is the longest event item type.
+const maxEventTypeBytes = 64
+
+// validEventType reports whether t can name an event item type: lower case
+// letters and dots. Nullify stores a type that it does not know, so an event
+// type of a newer host never holds up the events after it.
+func validEventType(t string) bool {
+	return t != "" && len(t) <= maxEventTypeBytes && strings.Trim(t, "abcdefghijklmnopqrstuvwxyz.") == ""
+}
+
+// Kinds of a request option: what choosing the option means. The first four
+// are the ACP permission option kinds; OptionChoice is an answer that allows
+// or rejects nothing.
+const (
+	OptionAllowOnce    = "allow_once"
+	OptionAllowAlways  = "allow_always"
+	OptionRejectOnce   = "reject_once"
+	OptionRejectAlways = "reject_always"
+	OptionChoice       = "choice"
+)
+
+// OptionKinds lists every request option kind.
+var OptionKinds = []string{OptionAllowOnce, OptionAllowAlways, OptionRejectOnce, OptionRejectAlways, OptionChoice}
 
 // Stream kinds of a viewer stream. A port stream is a view-only preview: a
 // screencast of a host-side headless tab, not proxied HTTP.
@@ -236,6 +261,19 @@ const (
 // StreamKinds lists every stream kind.
 var StreamKinds = []string{StreamPTY, StreamPort, StreamCDP}
 
+// Capabilities lists what a host may offer for a session: each stream kind,
+// and the commands that not every session takes. Every host takes the other
+// commands.
+var Capabilities = append(slices.Clone(StreamKinds), CommandPause, CommandTakeover)
+
+// KnownCapabilities returns the capabilities in listed that this version
+// knows, sorted and each once.
+func KnownCapabilities(listed []string) []string {
+	known := slices.DeleteFunc(slices.Clone(Capabilities), func(c string) bool { return !slices.Contains(listed, c) })
+	slices.Sort(known)
+	return known
+}
+
 // Error codes of an error message.
 const (
 	ErrorCodeTooLarge     = "too_large"
@@ -243,6 +281,13 @@ const (
 	ErrorCodeUnauthorized = "unauthorized"
 	ErrorCodeExpired      = "expired"
 	ErrorCodeInternal     = "internal"
+	// ErrorCodeUnsupported refuses a message, or a value in it, that the
+	// receiver does not know: the sender is newer. The sender does not send
+	// it again.
+	ErrorCodeUnsupported = "unsupported"
+	// ErrorCodeUnsupportedVersion refuses a host whose protocol Nullify does
+	// not speak. The host stops linking until its CLI is updated.
+	ErrorCodeUnsupportedVersion = "unsupported_version"
 	// ErrorCodeRevoked tells a host that Nullify refuses it for good: its
 	// host is revoked, unknown or not enrolled, or its session ended. The
 	// host stops linking.
@@ -275,8 +320,16 @@ var ErrInvalidMessage = errors.New("agentwire: invalid message")
 // ErrTooLarge is the error a message over a size limit wraps.
 var ErrTooLarge = fmt.Errorf("%w: too large", ErrInvalidMessage)
 
+// ErrUnsupported is the error a message wraps that is well formed but names
+// a type or a value this version does not know.
+var ErrUnsupported = fmt.Errorf("%w: not supported", ErrInvalidMessage)
+
 // ErrUnknownType is the error a message of an unknown type wraps.
-var ErrUnknownType = fmt.Errorf("%w: unknown type", ErrInvalidMessage)
+var ErrUnknownType = fmt.Errorf("%w: unknown type", ErrUnsupported)
+
+// ErrUnsupportedVersion is the error a message of another protocol or
+// envelope version wraps.
+var ErrUnsupportedVersion = fmt.Errorf("%w: unsupported version", ErrInvalidMessage)
 
 func invalid(format string, args ...any) error {
 	return fmt.Errorf("%w: "+format, append([]any{ErrInvalidMessage}, args...)...)
@@ -291,7 +344,7 @@ func requireField(name, value string) error {
 
 func requireOneOf(name, value string, allowed []string) error {
 	if !slices.Contains(allowed, value) {
-		return invalid("%s %q is not one of %v", name, value, allowed)
+		return fmt.Errorf("%w: %s %q is not one of %v", ErrUnsupported, name, value, allowed)
 	}
 	return nil
 }

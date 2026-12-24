@@ -36,6 +36,8 @@ var (
 
 // CDPLauncher opens the browser streams of a session.
 type CDPLauncher interface {
+	// CanOpenPort reports whether this machine has a browser for OpenPort.
+	CanOpenPort() bool
 	// OpenPort starts a view-only browser on http://127.0.0.1:<port>.
 	OpenPort(ctx context.Context, port int, emit func([]byte)) (StreamSource, error)
 	// Attach screencasts a page of the browser whose DevTools endpoint
@@ -78,6 +80,9 @@ func FindChrome() *ChromeLauncher {
 	}
 	return &ChromeLauncher{}
 }
+
+// CanOpenPort reports whether the launcher has a browser.
+func (l *ChromeLauncher) CanOpenPort() bool { return l.Path != "" }
 
 // OpenPort starts the browser on a loopback port and streams JPEG frames to
 // emit. The browser and every process it starts end with the stream.

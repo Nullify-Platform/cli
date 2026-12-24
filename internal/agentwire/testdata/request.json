@@ -13,19 +13,23 @@
     "options": [
       {
         "id": "allow_once",
-        "label": "Allow once"
+        "label": "Allow once",
+        "kind": "allow_once"
       },
       {
         "id": "allow_always",
-        "label": "Always allow"
+        "label": "Always allow",
+        "kind": "allow_always"
       },
       {
         "id": "reject_once",
-        "label": "Reject"
+        "label": "Reject",
+        "kind": "reject_once"
       },
       {
         "id": "reject_always",
-        "label": "Always reject"
+        "label": "Always reject",
+        "kind": "reject_always"
       }
     ],
     "toolCall": {

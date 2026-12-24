@@ -146,8 +146,12 @@ func (f *guestRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			continue
 		}
+		taken := make([]agentwire.AckedSession, 0, len(hello.Sessions))
+		for _, s := range hello.Sessions {
+			taken = append(taken, agentwire.AckedSession{SessionID: s.SessionID, Epoch: s.Epoch})
+		}
 		reply, _ := agentwire.NewEnvelope(ulid.Make().String(), "", agentwire.HelloOK{
-			HostID: guestSessionID, Sessions: []agentwire.AckedSession{}, ServerTime: time.Now().UTC(),
+			HostID: guestSessionID, Sessions: taken, ServerTime: time.Now().UTC(),
 			Limits: agentwire.DefaultLinkLimits(agentwire.SyncFull),
 		})
 		encoded, _ := reply.Encode()

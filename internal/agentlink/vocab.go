@@ -12,7 +12,7 @@ import (
 const (
 	AckExpired      = "expired"
 	AckUnauthorized = "unauthorized"
-	AckUnsupported  = "unsupported"
+	AckUnsupported  = agentwire.ErrorCodeUnsupported
 	AckNotFound     = "not_found"
 	AckFailed       = "failed"
 	AckTakenOver    = "taken_over"
@@ -22,13 +22,18 @@ const (
 	AckLoginExpired = "login_expired"
 )
 
-// Option ids of a permission request (contract section 9.2).
+// Option ids of a permission request: each is the kind of its option.
 const (
-	OptionAllowOnce    = "allow_once"
-	OptionAllowAlways  = "allow_always"
-	OptionRejectOnce   = "reject_once"
-	OptionRejectAlways = "reject_always"
+	OptionAllowOnce    = agentwire.OptionAllowOnce
+	OptionAllowAlways  = agentwire.OptionAllowAlways
+	OptionRejectOnce   = agentwire.OptionRejectOnce
+	OptionRejectAlways = agentwire.OptionRejectAlways
 )
+
+// PermissionOption is the option of a permission request that kind names.
+func PermissionOption(kind, label string) agentwire.RequestOption {
+	return agentwire.RequestOption{ID: kind, Label: label, Kind: kind}
+}
 
 // CDPJPEGQuality is the first JPEG quality of a cdp or port screencast.
 const CDPJPEGQuality = 60
