@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -154,7 +155,11 @@ func (c *claudeScreen) put(r rune) {
 	case '\r':
 		c.col = 0
 	case '\n':
-		c.row = min(c.row+1, maxScreenRows-1)
+		c.row++
+		if c.row == maxScreenRows {
+			c.row--
+			c.rows = c.rows[min(len(c.rows), 1):]
+		}
 	case '\b':
 		c.col = max(c.col-1, 0)
 	default:
@@ -186,4 +191,40 @@ func (c *claudeScreen) text() string {
 		lines[i] = strings.TrimRight(strings.ReplaceAll(string(row), "\u00a0", " "), " ")
 	}
 	return strings.Join(lines, "\n")
+}
+
+// lines returns the lines on the screen that hold text.
+func (c *claudeScreen) lines() []string {
+	return slices.DeleteFunc(strings.Split(c.text(), "\n"), func(line string) bool { return strings.TrimSpace(line) == "" })
+}
+
+// end returns the last n lines on the screen that hold text.
+func (c *claudeScreen) end(n int) []string {
+	lines := c.lines()
+	return lines[max(len(lines)-n, 0):]
+}
+
+const (
+	claudeBoxEdge   = "───"
+	claudeBoxPrompt = "❯"
+)
+
+// atInputBox reports whether the screen ends with the input box of Claude and
+// its footer does not offer to interrupt a turn.
+func (c *claudeScreen) atInputBox() bool {
+	lines := c.lines()
+	edge := func(line string) bool { return strings.HasPrefix(line, claudeBoxEdge) }
+	bottom := len(lines) - 1
+	for bottom >= 0 && !edge(lines[bottom]) {
+		bottom--
+	}
+	top := bottom - 1
+	for top >= 0 && !edge(lines[top]) {
+		top--
+	}
+	if top < 0 || top+1 == bottom || !strings.HasPrefix(lines[top+1], claudeBoxPrompt) {
+		return false
+	}
+	footer := strings.Join(strings.Fields(strings.Join(lines[bottom+1:], "")), "")
+	return footer != "" && !strings.Contains(strings.ToLower(footer), "esctointerrupt")
 }

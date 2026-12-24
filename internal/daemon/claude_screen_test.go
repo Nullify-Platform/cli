@@ -56,3 +56,36 @@ func TestClaudeScreenShowsTheQuestionUntilItsAnswer(t *testing.T) {
 	require.NotContains(t, screen.text(), "decline")
 	require.Contains(t, screen.text(), "manual mode on")
 }
+
+func TestClaudeScreenScrollsAtItsLastLine(t *testing.T) {
+	var screen claudeScreen
+	screen.write([]byte(strings.Repeat("old\r\n", 2*maxScreenRows) + "one\r\ntwo\x1b[1A\rten"))
+
+	require.Len(t, screen.rows, maxScreenRows)
+	require.Equal(t, []string{"ten", "two"}, screen.end(2))
+}
+
+func TestAtInputBox(t *testing.T) {
+	const edge = "──────────"
+	tests := []struct {
+		name  string
+		lines []string
+		want  bool
+	}{
+		{name: "the input box", lines: []string{"● Done.", edge, "❯", edge, "  ? for shortcuts"}, want: true},
+		{name: "text in the input box", lines: []string{edge, "❯ one", "  two", edge, "  ? for shortcuts"}, want: true},
+		{name: "a turn runs", lines: []string{edge, "❯", edge, "  manual mode on · esc to interrupt"}},
+		{name: "the footer is not drawn yet", lines: []string{edge, "❯", edge}},
+		{name: "a question", lines: []string{edge, " Do you want to proceed?", " ❯ 1. Yes", "   2. No", edge, " Esc to cancel"}},
+		{name: "one edge", lines: []string{edge, "❯", "  ? for shortcuts"}},
+		{name: "an empty screen"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var screen claudeScreen
+			screen.write([]byte(strings.Join(tt.lines, "\r\n")))
+
+			require.Equal(t, tt.want, screen.atInputBox())
+		})
+	}
+}

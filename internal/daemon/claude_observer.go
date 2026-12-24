@@ -374,19 +374,22 @@ type claudeObserver struct {
 	// started is set when Claude first calls a hook, worked when it used a
 	// tool or ended a turn, and done when the session ended.
 	started, worked, done bool
-	// start is the screen of the terminal until Claude takes its first message,
-	// which sets prompted. Claude can ask a question of its own there, with no
-	// hook.
-	start    claudeScreen
+	// shown is the screen of the terminal. prompted is set when Claude takes its
+	// first message. Before that, Claude can ask a question of its own on the
+	// screen, with no hook.
+	shown    claudeScreen
 	prompted bool
-	// startSeen is set while start shows a question.
+	// startSeen is set while the screen shows a question before prompted.
 	startSeen bool
 	// readyAt is when Claude called its first hook, or later when its question
-	// left the screen. changedAt is when the terminal last changed, until
-	// prompted.
+	// left the screen. changedAt is when the terminal last changed.
 	readyAt, changedAt time.Time
 	// flushLater is set while a flush waits for the start of Claude.
 	flushLater bool
+	// background is set when Claude ended its last turn with background tasks.
+	background bool
+	// resting is set while checkRests waits for a quiet terminal.
+	resting bool
 	// toolAfter is the count of typed messages when Claude last used a tool.
 	toolAfter int
 
@@ -674,7 +677,7 @@ func (o *claudeObserver) follow(event string, raw json.RawMessage) {
 			o.idle, o.draft, o.draftNoted = o.idle || !o.first, false, false
 		}
 	case "UserPromptSubmit":
-		o.prompted, o.start = true, claudeScreen{}
+		o.prompted = true
 		o.idle, o.first, o.draft, o.draftNoted, o.asking, o.taken = false, false, false, false, nil, o.typed
 		if _, meta := unwrapChannelPrompt(p.Prompt); meta != nil {
 			o.channels, o.sent = true, nil
@@ -688,8 +691,8 @@ func (o *claudeObserver) follow(event string, raw json.RawMessage) {
 			return u.tool == p.ToolName && jsonEqual(u.input, p.ToolInput)
 		})
 	case "Stop", "StopFailure":
-		o.worked = true
-		if len(p.BackgroundTasks) == 0 {
+		o.worked, o.background = true, len(p.BackgroundTasks) > 0
+		if !o.background {
 			o.idle, o.asking = true, nil
 		}
 	case "Notification":
@@ -801,7 +804,7 @@ func (o *claudeObserver) flush() {
 			o.flushAfterLocked(wait)
 			return
 		}
-		if !channel && (!o.idle || o.draft || o.questionLocked()) {
+		if !channel && (!o.idle || o.draft || o.questionLocked() || o.asksLocked()) {
 			o.noteDraftLocked()
 			return
 		}
@@ -926,7 +929,8 @@ func (o *claudeObserver) typeMessage(text string) error {
 	}
 
 	o.mu.Lock()
-	asks, startAsks := o.questionLocked(), o.startAsksLocked()
+	startAsks := o.startAsksLocked()
+	asks := o.questionLocked() || !startAsks && o.asksLocked()
 	o.mu.Unlock()
 	switch {
 	case asks:
@@ -943,17 +947,17 @@ const notTaken = "Claude Code did not take the last message. Open the terminal o
 // the terminal got, and says so in the session after the last turn. A turn
 // presses nothing while a person or a question can get the key, or when Claude
 // used a tool since: then its hook for the message is only late. While Claude
-// asks a question at its start, no turn passes.
+// asks a question at its start or uses a tool, no turn passes.
 func (o *claudeObserver) checkTaken(typed, enters int) {
 	o.mu.Lock()
 	lost := o.taken < typed && !o.done
-	asks := o.startAsksLocked()
-	safe := !o.draft && !o.questionLocked() && len(o.uses) == 0 && o.toolAfter < typed
+	waits := o.startAsksLocked() || !o.idle && (len(o.uses) > 0 || o.toolAfter >= typed)
+	safe := !o.draft && !o.questionLocked() && !o.asksLocked() && len(o.uses) == 0 && o.toolAfter < typed
 	o.mu.Unlock()
 	switch {
 	case !lost:
 		return
-	case asks:
+	case waits:
 		enters++
 	case enters <= 0:
 		o.note(notTaken)
@@ -1080,9 +1084,12 @@ const maxClaudeScreen = 16 << 10
 func (o *claudeObserver) output(p []byte) {
 	o.mu.Lock()
 	asked := o.startSeen
-	if !o.prompted {
-		o.start.write(p)
-		o.startSeen, o.changedAt = o.startAsksLocked(), time.Now()
+	o.shown.write(p)
+	o.changedAt = time.Now()
+	o.startSeen = o.startAsksLocked()
+	o.watchRestLocked(claudeRests)
+	if len(o.queue) > 0 && o.idle && o.prompted {
+		o.flushAfterLocked(claudeSettles)
 	}
 	if o.startSeen && !asked {
 		time.AfterFunc(claudeShows, func() {
@@ -1127,7 +1134,7 @@ func (o *claudeObserver) output(p []byte) {
 // question that Claude shows at its start. In a question with no numbers Claude
 // takes a number as text for the input box.
 func (o *claudeObserver) answersStartLocked(text string) bool {
-	return claudeChoice.MatchString(text) && claudeNumbers.MatchString(o.start.text())
+	return claudeChoice.MatchString(text) && claudeNumbers.MatchString(o.shown.text())
 }
 
 // closeAnswered withdraws the start request when the question left the screen.
@@ -1151,14 +1158,65 @@ func addScreen(screen *strings.Builder, output []byte) string {
 }
 
 // claudeAsks matches the keys that a question of Claude Code shows, without
-// the spaces.
+// the spaces, in the last claudeAsksLines lines of the screen.
 var claudeAsks = regexp.MustCompile(`(?i)entertoconfirm|esctodecline|esctocancel`)
+
+// claudeAsksLines leaves out the input box, which can hold the same words.
+const claudeAsksLines = 2
+
+// asksLocked reports whether the screen shows a question of Claude.
+func (o *claudeObserver) asksLocked() bool {
+	return claudeAsks.MatchString(strings.Join(strings.Fields(strings.Join(o.shown.end(claudeAsksLines), "")), ""))
+}
 
 // startAsksLocked reports whether Claude shows a question of its own before it
 // takes its first message, for example about a new permission mode. Claude
 // calls no hook for it, and an Enter would answer it.
-func (o *claudeObserver) startAsksLocked() bool {
-	return !o.prompted && claudeAsks.MatchString(strings.Join(strings.Fields(o.start.text()), ""))
+func (o *claudeObserver) startAsksLocked() bool { return !o.prompted && o.asksLocked() }
+
+// claudeRests is how long the terminal is quiet before the screen tells that
+// Claude waits at its input box. The screen of a running tool changes each
+// second.
+const claudeRests = 2 * time.Second
+
+// restsLocked reports whether the screen shows that Claude ended its turn
+// without a hook: a person refused a tool or interrupted the turn. The screen
+// then shows the input box, no question and no turn to interrupt.
+func (o *claudeObserver) restsLocked() bool {
+	return o.prompted && !o.done && !o.idle && !o.draft && !o.background && o.taken >= o.typed && !o.asksLocked() && o.shown.atInputBox()
+}
+
+func (o *claudeObserver) watchRestLocked(wait time.Duration) {
+	if o.resting || !o.prompted || o.idle || o.done {
+		return
+	}
+	o.resting = true
+	time.AfterFunc(wait, o.checkRests)
+}
+
+// checkRests ends the turn when the terminal is quiet and shows that Claude
+// waits. Else the next output starts a new check.
+func (o *claudeObserver) checkRests() {
+	o.mu.Lock()
+	o.resting = false
+	if wait := claudeRests - time.Since(o.changedAt); wait > 0 {
+		o.watchRestLocked(wait)
+		o.mu.Unlock()
+		return
+	}
+	rests := o.restsLocked()
+	if rests {
+		o.idle, o.asking, o.uses = true, nil, nil
+	}
+	r := o.r
+	o.mu.Unlock()
+	if !rests {
+		return
+	}
+	if r != nil {
+		o.withdrawAll(r)
+	}
+	o.flush()
 }
 
 // claudeNumbers matches the numbered options of a question.

@@ -922,6 +922,60 @@ func TestClaudeObserverRepeatsEnter(t *testing.T) {
 	}
 }
 
+// TestClaudeObserverEndsATurnThatAPersonStopped uses the recorded output of
+// Claude Code, which calls no hook when a person refuses a tool.
+func TestClaudeObserverEndsATurnThatAPersonStopped(t *testing.T) {
+	screen := func(name string) func(*claudeObserver) {
+		raw, err := os.ReadFile(filepath.Join("testdata", "claude", name))
+		require.NoError(t, err)
+		return func(o *claudeObserver) { o.output(raw) }
+	}
+	hook := func(name, payload string) func(*claudeObserver) {
+		return func(o *claudeObserver) { o.hook(name, json.RawMessage(payload)) }
+	}
+	after := func(d time.Duration) func(*claudeObserver) { return func(*claudeObserver) { time.Sleep(d) } }
+	draft := func(o *claudeObserver) { _ = o.keys([]byte("x"), func() error { return nil }) }
+	const tool = `{"tool_use_id":"t1","tool_name":"Bash","tool_input":{"command":"make"}}`
+	typed := []string{"\x1b[200~and docs\x1b[201~", "\r"}
+	tests := []struct {
+		name  string
+		steps []func(*claudeObserver)
+		want  []string
+	}{
+		{name: "No in 2.1.280", steps: []func(*claudeObserver){screen("screen-permission-2.1.280.txt"), after(time.Minute), screen("screen-refused-2.1.280.txt"), after(claudeRests)}, want: typed},
+		{name: "Escape in 2.1.280", steps: []func(*claudeObserver){screen("screen-permission-2.1.280.txt"), screen("screen-escaped-2.1.280.txt"), after(claudeRests)}, want: typed},
+		{name: "No in 2.1.358", steps: []func(*claudeObserver){screen("screen-permission-2.1.358.txt"), after(time.Minute), screen("screen-refused-2.1.358.txt"), after(claudeRests)}, want: typed},
+		{name: "Escape in 2.1.358", steps: []func(*claudeObserver){screen("screen-permission-2.1.358.txt"), screen("screen-escaped-2.1.358.txt"), after(claudeRests)}, want: typed},
+		{name: "the terminal is not quiet yet", steps: []func(*claudeObserver){screen("screen-permission-2.1.358.txt"), screen("screen-refused-2.1.358.txt"), after(claudeRests / 2)}},
+		{name: "the question of 2.1.280 stays open", steps: []func(*claudeObserver){screen("screen-permission-2.1.280.txt"), after(time.Minute)}},
+		{name: "the question of 2.1.358 stays open", steps: []func(*claudeObserver){screen("screen-permission-2.1.358.txt"), after(time.Minute)}},
+		{name: "a tool of 2.1.280 runs with no output", steps: []func(*claudeObserver){screen("screen-permission-2.1.280.txt"), screen("screen-running-2.1.280.txt"), after(time.Minute)}},
+		{name: "a tool of 2.1.358 runs with no output", steps: []func(*claudeObserver){screen("screen-permission-2.1.358.txt"), screen("screen-running-2.1.358.txt"), after(time.Minute)}},
+		{name: "a person left text in the input box", steps: []func(*claudeObserver){screen("screen-permission-2.1.358.txt"), screen("screen-refused-2.1.358.txt"), draft, after(time.Minute)}},
+		{name: "the session ended", steps: []func(*claudeObserver){screen("screen-permission-2.1.358.txt"), screen("screen-refused-2.1.358.txt"), func(o *claudeObserver) { o.ended() }, after(time.Minute)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var got []string
+				o := testObserver(t, false)
+				o.r = &fakeReport{answerers: map[string]Answerer{}}
+				o.write = func(p []byte) error { got = append(got, string(p)); return nil }
+				for _, step := range append([]func(*claudeObserver){
+					hook("SessionStart", `{"source":"startup"}`), hook("UserPromptSubmit", `{}`), hook("PreToolUse", tool), hook("PermissionRequest", tool),
+					func(o *claudeObserver) { _ = o.deliver("and docs") },
+				}, tt.steps...) {
+					step(o)
+					synctest.Wait()
+				}
+
+				require.Equal(t, tt.want, got)
+				endObserver(o)
+			})
+		})
+	}
+}
+
 // TestAStartQuestionOfClaudeGetsNoKeys uses the recorded screen of Claude Code
 // 2.1.358, which asks about its permission mode after it calls SessionStart.
 func TestAStartQuestionOfClaudeGetsNoKeys(t *testing.T) {
@@ -956,6 +1010,10 @@ func TestAStartQuestionOfClaudeGetsNoKeys(t *testing.T) {
 	}{
 		{name: "the question stays open", steps: []func(*claudeObserver){started, asks, message, after(time.Minute)}, wantCalls: []string{ask}},
 		{name: "the question comes a moment after the first hook", steps: []func(*claudeObserver){started, message, after(claudeSettles / 2), asks, after(time.Minute)}, wantCalls: []string{ask}},
+		{name: "old text of a resumed session has the words of a question", steps: []func(*claudeObserver){
+			func(o *claudeObserver) {
+				o.output([]byte("Press Enter to confirm, or esc to cancel.\r\n──────────\r\n❯\r\n──────────\r\n  ? for shortcuts"))
+			}, started, message, after(settled), taken}, want: []string{paste, "\r"}},
 		{name: "the question comes before the first hook", steps: []func(*claudeObserver){asks, after(claudeShows)}, wantCalls: []string{ask}},
 		{name: "the question is gone at once", steps: []func(*claudeObserver){started, asks, keys("\r"), gone, after(claudeShows)}},
 		{name: "a key that does not close the question", steps: []func(*claudeObserver){started, asks, message, keys("\r"), after(time.Minute)}, wantCalls: []string{ask}},
@@ -966,7 +1024,8 @@ func TestAStartQuestionOfClaudeGetsNoKeys(t *testing.T) {
 		{name: "the person types text, which closes the question", steps: []func(*claudeObserver){started, asks, keys("2"), gone, message, after(time.Minute)}},
 		{name: "the question comes late and takes the text of the message", steps: []func(*claudeObserver){started, message, after(settled), asks, after(time.Minute), keys("\x1b"), gone, after(claudeTakesMessage)},
 			want: []string{paste, "\r", "\r"}, wantCalls: []string{ask, withdraw}},
-		{name: "the same words after the first message", steps: []func(*claudeObserver){started, taken, event("Stop", `{}`), asks, message, taken, after(claudeShows)}, want: []string{paste, "\r"}},
+		{name: "a question on the screen after the first message", steps: []func(*claudeObserver){started, taken, event("Stop", `{}`), asks, message, after(claudeWaits / 2)}},
+		{name: "that question is gone", steps: []func(*claudeObserver){started, taken, event("Stop", `{}`), asks, message, gone, after(settled), taken}, want: []string{paste, "\r"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1088,6 +1147,16 @@ func TestClaudeObserverSaysWhatClaudeDidNotTake(t *testing.T) {
 			o.ended()
 		}},
 		{name: "a message that Claude did not take", steps: func(o *claudeObserver) { o.checkTaken(1, 0) }, want: []string{notTaken}},
+		{name: "a message that waits behind a tool", steps: func(o *claudeObserver) {
+			o.hook("PreToolUse", json.RawMessage(`{"tool_use_id":"t1","tool_name":"Bash","tool_input":{}}`))
+			time.Sleep(time.Minute)
+		}},
+		{name: "a message that Claude did not take after a tool", steps: func(o *claudeObserver) {
+			o.hook("PreToolUse", json.RawMessage(`{"tool_use_id":"t1","tool_name":"Bash","tool_input":{}}`))
+			time.Sleep(time.Minute)
+			o.hook("Stop", json.RawMessage(`{}`))
+			time.Sleep(time.Minute)
+		}, want: []string{notTaken}},
 		{name: "a message that waits behind a refused tool", steps: func(o *claudeObserver) {
 			o.hook("UserPromptSubmit", json.RawMessage(`{}`))
 			o.hook("PreToolUse", json.RawMessage(`{"tool_name":"Bash","tool_input":{}}`))
