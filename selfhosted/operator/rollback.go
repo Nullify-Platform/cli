@@ -167,6 +167,9 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		_, _ = fmt.Fprintf(k.stdout, "note: %s\n", runtimeServerNote(server))
 	}
 	if !o.apply {
+		if err := previewStoppedJobs(ctx, k, values); err != nil {
+			return err
+		}
 		_, _ = fmt.Fprintln(k.stdout, "dry run: nothing changed")
 		return k.printConfirmation(ctx, k.stdout)
 	}
