@@ -187,23 +187,34 @@ func storesData(statefulSet string) bool {
 	return strings.HasSuffix(statefulSet, "-postgresql") || strings.HasSuffix(statefulSet, "-minio")
 }
 
+// openRollouts lists the workloads of list that are not ready. When the
+// vulnerability database only waits for its first import, it is left out of the
+// returned list and problems, and importing tells how far the import is.
+func openRollouts(ctx context.Context, k *kube, list rolloutList) (rest rolloutList, problems []string, importing string) {
+	problems = rolloutProblems(list)
+	if len(problems) == 0 {
+		return list, nil, ""
+	}
+	progress, ok := releaseVulnDataHold(ctx, k)
+	if !ok {
+		return list, problems, ""
+	}
+
+	vulnDatabase := name(k.release, vulnDatabaseComponent)
+	rest.Items = slices.DeleteFunc(slices.Clone(list.Items), func(item rolloutItem) bool {
+		return item.Kind == "Deployment" && item.Metadata.Name == vulnDatabase
+	})
+	return rest, rolloutProblems(rest), progress
+}
+
 func checkRollout(ctx context.Context, k *kube, r *report) {
 	var list rolloutList
 	if err := k.getRelease(ctx, &list, "deployment,statefulset,daemonset"); err != nil {
 		r.fail("rollout", err.Error())
 		return
 	}
-	importing := ""
-	if problems := rolloutProblems(list); len(problems) > 0 {
-		if progress, ok := releaseVulnDataHold(ctx, k); ok {
-			importing = progress
-			vulnDatabase := name(k.release, vulnDatabaseComponent)
-			list.Items = slices.DeleteFunc(list.Items, func(item rolloutItem) bool {
-				return item.Kind == "Deployment" && item.Metadata.Name == vulnDatabase
-			})
-		}
-	}
-	if problems := rolloutProblems(list); len(problems) > 0 {
+	list, problems, importing := openRollouts(ctx, k, list)
+	if len(problems) > 0 {
 		r.add(checkResult{check: "rollout", status: statusFail, detail: strings.Join(problems, "; "), fix: "nullify selfhosted status shows why; nullify selfhosted logs <component>"})
 		return
 	}
