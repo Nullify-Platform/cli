@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -38,7 +39,8 @@ Exit codes:
   1 - Findings above threshold found
   2 - Authentication error, including a scanner that refuses access (401 or 403)
   3 - Network/API error, or a response that could not be read
-  4 - Invalid flags or flag values`,
+  4 - Invalid flags or flag values, or a repository that Nullify does not
+      monitor or that the token cannot see`,
 	Example: `  # In GitHub Actions, GitLab CI, Bitbucket Pipelines or Azure Pipelines,
   # block on critical or high findings of the repository being built
   nullify ci gate
@@ -77,7 +79,11 @@ Exit codes:
   0 - Report written
   2 - Authentication error: every scanner refused access (401 or 403)
   3 - Network/API error: no scanner could be read
-  4 - Invalid flags or flag values`,
+  4 - Invalid flags or flag values, or a repository that Nullify does not
+      monitor or that the token cannot see. A token that is limited to teams
+      gets a report of a repository that it cannot see when
+      --repository-id or the CI platform gives the provider's ID and its
+      teams have findings there`,
 	Example: `  nullify ci report
   nullify ci report --repository-id 123456789
   nullify ci report --all-repositories
@@ -114,9 +120,11 @@ the command uses the repository of the git remote. --repository-id also
 takes the Nullify ID that 'nullify repos' shows, or owner/name. Pass
 --all-repositories to count every repository the token can read. With no
 repository, the command exits 4 rather than count other repositories'
-findings. Pentest, bughunt and CSPM findings belong to
-applications, hosts and cloud accounts rather than repositories, so they
-are counted for the whole tenant.`
+findings. It also exits 4 for a repository that Nullify does not monitor,
+because an empty findings list then does not mean that the code is clean.
+To check this, the token needs the config:read permission. Pentest,
+bughunt and CSPM findings belong to applications, hosts and cloud accounts
+rather than repositories, so they are counted for the whole tenant.`
 
 func addRepositoryScopeFlags(cmd *cobra.Command) {
 	cmd.Flags().String("repository-id", "", "Repository: "+repositoryIDKinds+" (detected in GitHub Actions, GitLab CI, Bitbucket Pipelines, Azure Pipelines and from the git remote)")
@@ -144,15 +152,16 @@ func runCIGate(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	scope, err = scope.resolveLookup(ctx, authCtx.APIClient())
+	findingType, _ := cmd.Flags().GetString("type")
+	endpoints := gateEndpoints(findingType)
+	scope, err = scope.resolveMonitored(ctx, authCtx.APIClient(), endpoints, os.Stderr)
 	if err != nil {
 		return err
 	}
 
-	findingType, _ := cmd.Flags().GetString("type")
 	fmt.Fprintf(os.Stderr, "Scope: %s\n", scope.describe())
 
-	checks := gateChecks(gateEndpoints(findingType), severitiesAboveThreshold(threshold.String()))
+	checks := gateChecks(endpoints, severitiesAboveThreshold(threshold.String()))
 	results := runGateChecks(ctx, clientGetter(authCtx.Client()), authCtx.QueryParams, checks, threshold, scope)
 	if err := gateVerdict(results, threshold); err != nil {
 		if ExitCodeForError(err) == ExitFindings {
@@ -163,8 +172,15 @@ func runCIGate(cmd *cobra.Command) error {
 	}
 
 	fmt.Println("Gate passed: no findings above threshold")
+	if len(scope.notScanned) > 0 {
+		fmt.Printf("Not scanned, so not covered: %s\n", strings.Join(scope.notScanned, ", "))
+	}
 	return nil
 }
+
+// partialReport explains a report of a repository that the server hides from
+// the token.
+const partialReport = "The report has only the findings that belong to the teams of the token, and Nullify may not scan the repository any more. Use a token with full access for a complete report."
 
 func runCIReport(cmd *cobra.Command) error {
 	format, _ := cmd.Flags().GetString("format")
@@ -183,24 +199,38 @@ func runCIReport(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	scope, err = scope.resolveLookup(ctx, authCtx.APIClient())
-	if err != nil {
-		return err
+	endpoints := allScannerEndpoints()
+	resolved, hiddenErr := scope.resolveMonitored(ctx, authCtx.APIClient(), endpoints, os.Stderr)
+	switch {
+	case hiddenErr == nil:
+		scope = resolved
+	case scope.id == "" || !errors.Is(hiddenErr, errRepositoryHidden):
+		return hiddenErr
 	}
 
 	fmt.Fprintf(os.Stderr, "Scope: %s\n", scope.describe())
 	reports := collectScannerReports(
 		ctx, clientGetter(authCtx.Client()), authCtx.QueryParams,
-		allScannerEndpoints(), scope,
+		endpoints, scope,
 	)
-	if err := checkReportReads(reports); err != nil {
-		return err
+	readErr := checkReportReads(reports)
+	if hiddenErr != nil {
+		if !anyFindingOf(reports, scope) {
+			return withExitCode(ExitUsageError, errors.Join(hiddenErr, readErr))
+		}
+		fmt.Fprintf(os.Stderr, "Warning: Nullify does not show %s to this token, which is limited to its teams. %s\n", scope.describe(), partialReport)
+	}
+	if readErr != nil {
+		return readErr
 	}
 
 	if format == "sarif" {
 		return printSARIFReport(reports)
 	}
 	printMarkdownReport(reportRows(reports))
+	if hiddenErr != nil {
+		fmt.Printf("\n**Not complete.** %s\n", partialReport)
+	}
 	return nil
 }
 
