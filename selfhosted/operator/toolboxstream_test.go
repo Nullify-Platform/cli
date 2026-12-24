@@ -307,7 +307,7 @@ func TestRestoreScriptTellsThatPsqlEnded(t *testing.T) {
 	cmd.Stdout = out
 	require.NoError(t, cmd.Start())
 
-	_, err = stdin.Write(bytes.Repeat([]byte("A"), 2<<20))
+	_, err = stdin.Write(bytes.Repeat([]byte("line\n"), 1<<19))
 	require.NoError(t, err, "the script reads what psql leaves")
 	select {
 	case <-ended:
