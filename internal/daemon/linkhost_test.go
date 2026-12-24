@@ -291,6 +291,30 @@ func TestLinkHostCommandsRespectTakeover(t *testing.T) {
 			want:  []string{"", "", ""},
 		},
 		{
+			name: "a late release of the person before leaves the next person in control",
+			steps: []agentwire.Command{
+				{Kind: agentwire.CommandTakeover, Actor: owner}, {Kind: agentwire.CommandTakeover, Actor: other},
+				{Kind: agentwire.CommandRelease, Actor: owner},
+				{Kind: agentwire.CommandMessage, Text: "hi", Actor: other}, {Kind: agentwire.CommandMessage, Text: "hi", Actor: owner},
+			},
+			want: []string{"", "", agentlink.AckTakenOver, "", agentlink.AckTakenOver},
+		},
+		{
+			name: "a person whose late release was refused can take over and release",
+			steps: []agentwire.Command{
+				{Kind: agentwire.CommandTakeover, Actor: owner}, {Kind: agentwire.CommandTakeover, Actor: other},
+				{Kind: agentwire.CommandRelease, Actor: owner},
+				{Kind: agentwire.CommandTakeover, Actor: owner}, {Kind: agentwire.CommandRelease, Actor: owner},
+				{Kind: agentwire.CommandMessage, Text: "hi", Actor: other},
+			},
+			want: []string{"", "", agentlink.AckTakenOver, "", "", ""},
+		},
+		{
+			name:  "a second release is accepted",
+			steps: []agentwire.Command{{Kind: agentwire.CommandTakeover, Actor: owner}, {Kind: agentwire.CommandRelease, Actor: owner}, {Kind: agentwire.CommandRelease, Actor: owner}},
+			want:  []string{"", "", ""},
+		},
+		{
 			name:  "pause then resume",
 			steps: []agentwire.Command{{Kind: agentwire.CommandPause, Actor: owner}, {Kind: agentwire.CommandResume, Actor: owner}},
 			want:  []string{"", ""},
