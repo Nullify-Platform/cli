@@ -12,8 +12,12 @@ import (
 const replacement = "[REDACTED]"
 const escapedJSONString = `\\"(?:[^"\\\r\n]|\\\\(?:\\"|\\\\|[^"\\\r\n]))*\\"`
 
+// logSource is the name of the Pod that kubectl logs --prefix writes before a line.
+const logSource = `(?:\[pod/[^\]\r\n]*\] )?`
+
 var (
 	privateKey       = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\z)`)
+	privateKeyTail   = regexp.MustCompile(`(?m)(?:^` + logSource + `[A-Za-z0-9+/=]{16,}\r?\n)+(?:^` + logSource + `[A-Za-z0-9+/=]*\r?\n)?^` + logSource + `-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----`)
 	bearer           = regexp.MustCompile(`(?i)\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+`)
 	authorization    = regexp.MustCompile(`(?i)(\b(?:proxy-)?authorization\s*[=:]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n,;"']+)`)
 	credential       = regexp.MustCompile(`(?i)(\b(?:[A-Za-z0-9_.-]*[_-])?(?:password|passwd|passphrase|secret|client[_-]?secret|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key|encryption[_-]?key|secret[_-]?key|refresh[_-]?token|access[_-]?token|session[_-]?token|auth[_-]?token|api[_-]?token|account[_-]?key|shared[_-]?access[_-]?key|token|authorization|cookie|set-cookie)\b\s*(?:[=:]|\bis\b)\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)`)
@@ -126,6 +130,7 @@ func textString(text string) string {
 
 func plain(text string) string {
 	text = privateKey.ReplaceAllString(text, replacement)
+	text = privateKeyTail.ReplaceAllString(text, replacement)
 	text = jsonStringField.ReplaceAllStringFunc(text, func(field string) string {
 		match := jsonStringField.FindStringSubmatch(field)
 		if sensitiveJSONKey(match[1]) {

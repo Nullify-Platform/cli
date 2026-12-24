@@ -1,0 +1,116 @@
+package operator
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	keyBegin = "-----BEGIN PRIVATE KEY-----"
+	keyEnd   = "-----END PRIVATE KEY-----"
+	keyLine1 = "bWFkZS11cC1rZXktbGluZS1vbmUtZm9yLWEtdGVzdA"
+	keyLine2 = "bWFkZS11cC1rZXktbGluZS10d28="
+)
+
+// TestLogWriterMasksAKeyThatArrivesInParts writes each part on its own, as
+// kubectl does.
+func TestLogWriterMasksAKeyThatArrivesInParts(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		parts []string
+		want  string
+	}{
+		{name: "a line in each part", parts: []string{"start\n", keyBegin + "\n", keyLine1 + "\n", keyLine2 + "\n", keyEnd + "\n", "ready\n"}, want: "start\n[REDACTED]\nready\n"},
+		{name: "parts that end inside a line", parts: []string{"load " + keyBegin[:9], keyBegin[9:] + "\n" + keyLine1[:7], keyLine1[7:] + "\n" + keyEnd, "\nready\n"}, want: "load [REDACTED]\nready\n"},
+		{name: "the lines of two Pods mix", parts: []string{"[pod/a/api] " + keyBegin + "\n", "[pod/b/api] ready\n", "[pod/a/api] " + keyLine1 + "\n", "[pod/a/api] " + keyEnd + "\n", "[pod/a/api] ready\n"}, want: "[pod/a/api] [REDACTED]\n[pod/b/api] ready\n[pod/a/api] ready\n"},
+		{name: "a time before each line", parts: []string{"10:00 " + keyBegin + "\n", "10:00 " + keyLine1 + "\n", "10:00 " + keyEnd + "\n", "10:01 ready now\n"}, want: "10:00 [REDACTED]\n10:01 ready now\n"},
+		{name: "the log starts inside the key", parts: []string{keyLine1 + "\n", keyLine2 + "\n", keyEnd + "\n", "ready\n"}, want: "[REDACTED]\nready\n"},
+		{name: "the log ends inside the key", parts: []string{keyBegin + "\n", keyLine1}, want: "[REDACTED]\n"},
+		{name: "a message that names the first line only", parts: []string{"no " + keyBegin + " found\n", "try the next file\n", "ready\n"}, want: "no [REDACTED]\ntry the next file\nready\n"},
+		{name: "an encoded line that is no key", parts: []string{keyLine1 + "\n", "ready now\n"}, want: keyLine1 + "\nready now\n"},
+		{name: "an encoded line at the end", parts: []string{"id\n", keyLine1 + "\n"}, want: "id\n" + keyLine1 + "\n"},
+		{name: "a key on one line", parts: []string{"a " + keyBegin + keyLine1 + keyEnd + " b\n", "ready\n"}, want: "a [REDACTED] b\nready\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			w := &logWriter{out: &out}
+
+			for _, part := range tt.parts {
+				n, err := w.Write([]byte(part))
+				require.NoError(t, err)
+				require.Equal(t, len(part), n)
+			}
+			w.flush()
+
+			require.Equal(t, tt.want, out.String())
+		})
+	}
+}
+
+// TestCommandsMaskAKeyInALog runs the commands that show the log of a Pod. The
+// log has a whole key, and starts inside another one.
+func TestCommandsMaskAKeyInALog(t *testing.T) {
+	const log = keyLine2 + "00\n" + keyEnd + "\nerror: bad key " + keyBegin + "\n" + keyLine1 + "\n" + keyEnd + "\nconnected\n"
+	const pods = `{"items":[{"metadata":{"name":"nullify-api-1","namespace":"nullify","labels":{"app.kubernetes.io/component":"api"}},"spec":{"containers":[{"name":"api"}]},"status":{"phase":"Running","containerStatuses":[{"name":"api","ready":false,"restartCount":3,"state":{"waiting":{"reason":"CrashLoopBackOff"}},"lastState":{"terminated":{"exitCode":1}}}]}}]}`
+	bundle := filepath.Join(t.TempDir(), "bundle.tar.gz")
+	for _, tt := range []struct {
+		name string
+		args []string
+		pods string
+		read func(t *testing.T, stdout string) string
+	}{
+		{name: "logs", args: []string{"logs", "api"}, pods: "pod/nullify-api-1\n", read: printed},
+		{name: "diagnose", args: []string{"diagnose"}, pods: pods, read: printed},
+		{name: "support-bundle", args: []string{"support-bundle", "--full", "--file", bundle}, pods: pods, read: func(t *testing.T, _ string) string { return bundleText(t, bundle) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			fakeTools(t, []response{
+				{match: "helm*list*", out: installed},
+				{match: "kubectl*logs *", out: log},
+				{match: "kubectl*get pods*", out: tt.pods},
+				{match: "kubectl*get *", out: `{"items":[]}`},
+			})
+
+			stdout, _, _ := runSelfhosted(t, Options{}, append(tt.args, "--kube-context", "east")...)
+
+			text := tt.read(t, stdout)
+			require.Contains(t, text, "connected")
+			require.NotContains(t, text, keyLine1)
+			require.NotContains(t, text, keyLine2)
+		})
+	}
+}
+
+func printed(_ *testing.T, stdout string) string { return stdout }
+
+func bundleText(t *testing.T, path string) string {
+	t.Helper()
+	file, err := os.Open(path)
+	require.NoError(t, err)
+	defer func() { _ = file.Close() }()
+	unzipped, err := gzip.NewReader(file)
+	require.NoError(t, err)
+
+	var text bytes.Buffer
+	archive := tar.NewReader(unzipped)
+	_, err = archive.Next()
+	for ; err == nil; _, err = archive.Next() {
+		_, copyErr := io.Copy(&text, archive)
+		require.NoError(t, copyErr)
+	}
+	require.ErrorIs(t, err, io.EOF)
+	return text.String()
+}
+
+// TestScanLogMasksAKeyBeforeItTakesALine has a key as the last lines of a log.
+func TestScanLogMasksAKeyBeforeItTakesALine(t *testing.T) {
+	require.NotContains(t, lastError("starting\n"+keyBegin+"\n"+keyLine1), keyLine1)
+}

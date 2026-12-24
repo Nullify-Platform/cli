@@ -121,6 +121,8 @@ func TestReviewRoundShapesAreMasked(t *testing.T) {
 		{"auth token flag", "cli --auth-token=" + canary, canary},
 		{"access token flag", "cli --access-token " + canary, canary},
 		{"pgp private key", "-----BEGIN PGP PRIVATE KEY BLOCK-----\n" + canary + "\n-----END PGP PRIVATE KEY BLOCK-----", canary},
+		{"private key without its first line", "0123456789abcdefghij0123456789\nprivatecanary0123456789==\n-----END RSA PRIVATE KEY-----\nmore", "privatecanary"},
+		{"private key of a Pod without its first line", "[pod/a/b] 0123456789abcdefghij\n[pod/a/b] privatecanary0123456789\n[pod/a/b] -----END PRIVATE KEY-----", "privatecanary"},
 		{"unterminated private key", "log line\n-----BEGIN RSA PRIVATE KEY-----\n" + canary + "\nmore", canary},
 		{"sigv4 signature", "Authorization: AWS4-HMAC-SHA256 Credential=AKID/20261027/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=" + strings.Repeat("ab12", 16), strings.Repeat("ab12", 16)},
 		{"stripe key beside a label", "STRIPE=" + "sk_" + "live_" + alnum(24), alnum(24)},

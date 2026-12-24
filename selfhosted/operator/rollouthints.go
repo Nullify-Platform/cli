@@ -120,7 +120,7 @@ func reportedError(log string) string {
 // scanLog returns the last line of a log that reports an error, and the last
 // complete line.
 func scanLog(log string) (reported, last string) {
-	lines := strings.Split(strings.TrimSpace(log), "\n")
+	lines := strings.Split(strings.TrimSpace(redact.Text(log)), "\n")
 	fallback := ""
 	lastNonEmpty := ""
 	for i := len(lines) - 1; i >= 0; i-- {
