@@ -360,6 +360,51 @@ func names(entries []os.DirEntry) []string {
 	return out
 }
 
+// Settings of a repository add environment variables to claude-code, so a
+// guest sets each one that can move its model calls.
+func TestGuestPinsTheRouteOfTheModelCalls(t *testing.T) {
+	const egress = "http://egress.example:3128"
+	tests := []struct {
+		name    string
+		environ map[string]string
+		want    map[string]string
+	}{
+		{
+			name: "a sandbox with no proxy",
+			want: map[string]string{
+				"ANTHROPIC_BASE_URL": "http://127.0.0.1:4101", "ANTHROPIC_AUTH_TOKEN": guestRelayToken, "ANTHROPIC_API_KEY": "", "CLAUDE_CODE_OAUTH_TOKEN": "",
+				"CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST": "1", "CLAUDE_CODE_ENABLE_TELEMETRY": "",
+				"HTTP_PROXY": "", "HTTPS_PROXY": "", "ALL_PROXY": "", "http_proxy": "", "https_proxy": "", "all_proxy": "",
+				"NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost",
+			},
+		},
+		{
+			name:    "a sandbox behind a proxy",
+			environ: map[string]string{"HTTPS_PROXY": egress, "https_proxy": egress, "NO_PROXY": ".svc", "no_proxy": ".svc"},
+			want: map[string]string{
+				"CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST": "1",
+				"HTTP_PROXY":                           "", "HTTPS_PROXY": egress, "ALL_PROXY": "", "http_proxy": "", "https_proxy": egress, "all_proxy": "",
+				"NO_PROXY": ".svc,127.0.0.1,localhost", "no_proxy": ".svc,127.0.0.1,localhost",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, name := range append([]string{"NO_PROXY", "no_proxy"}, guestProxyNames...) {
+				t.Setenv(name, tt.environ[name])
+			}
+
+			g := Guest{Start: GuestStart{SessionID: guestSessionID, Backend: "claude-code"}, ModelURLs: map[string]string{ProviderAnthropic: "http://127.0.0.1:4101"}}
+			env := g.sessionRequest().Env
+
+			for name, want := range tt.want {
+				require.Contains(t, env, name)
+				require.Equal(t, want, env[name], name)
+			}
+		})
+	}
+}
+
 func TestGuestEnvKeepsOnlyAllowedVariables(t *testing.T) {
 	tests := []struct {
 		name    string

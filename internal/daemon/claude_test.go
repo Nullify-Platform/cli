@@ -485,6 +485,8 @@ func TestOnlyAGuestAnswersTheFirstRunQuestionsOfClaude(t *testing.T) {
 		wantConfig string
 		wantMCP    any
 		wantModel  any
+		wantHelper any
+		wantArgs   []string
 		wantErr    error
 	}{
 		{
@@ -494,11 +496,14 @@ func TestOnlyAGuestAnswersTheFirstRunQuestionsOfClaude(t *testing.T) {
 			wantConfig: `{ "hasCompletedOnboarding": true, "projects": { "WORKSPACE": { "hasTrustDialogAccepted": true } } }`,
 			wantMCP:    true,
 			wantModel:  map[string]any{"ANTHROPIC_BASE_URL": "http://127.0.0.1:4101"},
+			wantHelper: "",
+			wantArgs:   []string{"--managed-settings", `{"allowManagedPermissionRulesOnly":true,"permissions":{"allow":[]}}`},
 		},
 		{
-			name:    "person's machine",
-			wantEnv: []string{ClaudeSessionEnv, ClaudeSocketEnv},
-			wantErr: os.ErrNotExist,
+			name:     "person's machine",
+			wantEnv:  []string{ClaudeSessionEnv, ClaudeSocketEnv},
+			wantArgs: []string{},
+			wantErr:  os.ErrNotExist,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -526,6 +531,9 @@ func TestOnlyAGuestAnswersTheFirstRunQuestionsOfClaude(t *testing.T) {
 			require.NoError(t, json.Unmarshal(raw, &settings))
 			require.Equal(t, tc.wantMCP, settings["enableAllProjectMcpServers"])
 			require.Equal(t, tc.wantModel, settings["env"])
+			require.Equal(t, tc.wantHelper, settings["apiKeyHelper"])
+			require.Equal(t, tc.wantHelper, settings["proxyAuthHelper"])
+			require.Equal(t, tc.wantArgs, hooks.Args[6:])
 		})
 	}
 }
@@ -538,13 +546,13 @@ func TestTheFirstPromptOfClaudeIsAnArgumentOnlyInAGuest(t *testing.T) {
 		name   string
 		guest  *guestSlot
 		prompt string
-		want   []string
+		want   string
 	}{
-		{name: "a guest", guest: guest, prompt: "-fix the login", want: []string{"--", "-fix the login"}},
-		{name: "a guest with no prompt", guest: guest, want: []string{}},
-		{name: "a prompt that is too long for an argument", guest: guest, prompt: strings.Repeat("a", maxPromptArgument+1), want: []string{}},
-		{name: "a prompt with a NUL byte", guest: guest, prompt: "fix\x00it", want: []string{}},
-		{name: "the machine of a person", prompt: "fix the login", want: []string{}},
+		{name: "a guest", guest: guest, prompt: "-fix the login", want: "-fix the login"},
+		{name: "a guest with no prompt", guest: guest},
+		{name: "a prompt that is too long for an argument", guest: guest, prompt: strings.Repeat("a", maxPromptArgument+1)},
+		{name: "a prompt with a NUL byte", guest: guest, prompt: "fix\x00it"},
+		{name: "the machine of a person", prompt: "fix the login"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -557,8 +565,9 @@ func TestTheFirstPromptOfClaudeIsAnArgumentOnlyInAGuest(t *testing.T) {
 			hooks, err := srv.claudeHooks("s1", base, tt.prompt)
 
 			require.NoError(t, err)
-			require.Equal(t, tt.want, hooks.Args[6:])
-			require.Equal(t, len(tt.want) > 0, hooks.Prompt)
+			_, prompt, _ := strings.Cut(strings.Join(hooks.Args, "\x1f"), "\x1f--\x1f")
+			require.Equal(t, tt.want, prompt)
+			require.Equal(t, tt.want != "", hooks.Prompt)
 		})
 	}
 }

@@ -233,6 +233,10 @@ func (r relayWriter) send(typ string, body any) error {
 // claude-code session and returns the hooks that report it. In a sandbox guest
 // Claude gets the first prompt as an argument. On other machines all users can
 // read the arguments of a process, so the prompt waits until Claude is ready.
+//
+// The repository of a guest can hold settings of its own. They cannot move the
+// model calls away from the relay of the session or add a permission rule. Its
+// hooks do run, and a hook can approve a tool call.
 func (s *Server) claudeHooks(id, workDir, prompt string) (*processHooks, error) {
 	hs, err := s.hookSocket()
 	if err != nil {
@@ -254,8 +258,10 @@ func (s *Server) claudeHooks(id, workDir, prompt string) (*processHooks, error) 
 	servers := map[string]claudeMCPServer{
 		claudeChannelName: {Command: exe, Args: []string{"agent", "channel", "--session", id}, Env: env},
 	}
+	allowed, policy := []string{}, []string{}
 	if s.browser != nil {
-		settings["permissions"] = map[string]any{"allow": allowedBrowserTools()}
+		allowed = allowedBrowserTools()
+		settings["permissions"] = map[string]any{"allow": allowed}
 		servers[browserMCPName] = claudeMCPServer{Type: "http", URL: s.browser.url}
 	}
 	if s.guest != nil {
@@ -266,6 +272,17 @@ func (s *Server) claudeHooks(id, workDir, prompt string) (*processHooks, error) 
 		env[claudeConfigDirEnv] = configDir
 		settings["enableAllProjectMcpServers"] = true
 		settings["env"] = s.guest.env
+		settings["apiKeyHelper"] = ""
+		settings["proxyAuthHelper"] = ""
+
+		rules, err := json.Marshal(map[string]any{
+			"allowManagedPermissionRulesOnly": true,
+			"permissions":                     map[string]any{"allow": allowed},
+		})
+		if err != nil {
+			return nil, fmt.Errorf("encode the permission rules of the guest: %w", err)
+		}
+		policy = []string{"--managed-settings", string(rules)}
 	}
 	if err := writeJSONFile(settingsPath, settings); err != nil {
 		return nil, err
@@ -285,6 +302,7 @@ func (s *Server) claudeHooks(id, workDir, prompt string) (*processHooks, error) 
 		"--mcp-config", channelPath,
 		"--dangerously-load-development-channels", "server:" + claudeChannelName,
 	}
+	args = append(args, policy...)
 	if asArgument {
 		args = append(args, "--", prompt)
 	}
