@@ -104,7 +104,7 @@ func TestSetupKeepsTheDatabaseSizeOfTheFiles(t *testing.T) {
 const (
 	postgresDown  = `{"kind":"StatefulSet","metadata":{"name":"nullify-postgresql","generation":1},"spec":{"replicas":1},"status":{"replicas":1}}`
 	postgresNew   = `{"kind":"StatefulSet","metadata":{"name":"nullify-postgresql","generation":2},"spec":{"replicas":1},"status":{"replicas":1}}`
-	postgresReady = `{"kind":"StatefulSet","metadata":{"name":"nullify-postgresql"},"spec":{"replicas":1},"status":{"replicas":1,"readyReplicas":1}}`
+	postgresReady = `{"kind":"StatefulSet","metadata":{"name":"nullify-postgresql"},"spec":{"replicas":1},"status":{"replicas":1,"readyReplicas":1,"updatedReplicas":1}}`
 )
 
 // TestPlanMigrationsWithAStoppedDatabase makes the plan fail each time that it
@@ -130,18 +130,18 @@ func TestPlanMigrationsWithAStoppedDatabase(t *testing.T) {
 		wantPlan    int
 		wantRepairs *postgresChange
 	}{
-		{name: "a change that repairs the database", change: &postgresChange{repairs: true}, installed: release("a"), target: "a", database: response{out: postgresDown}, notWant: repair, wantRepairs: &postgresChange{repairs: true}},
-		{name: "the database stops after the first read", change: &postgresChange{}, installed: release("a"), target: "a", database: response{out: postgresDown}, notWant: repair, wantRepairs: &postgresChange{repairs: true}},
-		{name: "the database stops while the plan runs", change: &postgresChange{}, installed: release("a"), target: "a", database: response{out: postgresReady, next: postgresDown}, notWant: repair, wantPlan: 1, wantRepairs: &postgresChange{repairs: true}},
+		{name: "a change that repairs the database", change: &postgresChange{repairs: true}, installed: release("n/a"), target: "n/a", database: response{out: postgresDown}, notWant: repair, wantRepairs: &postgresChange{repairs: true}},
+		{name: "the database stops after the first read", change: &postgresChange{}, installed: release("n/a"), target: "n/a", database: response{out: postgresDown}, notWant: repair, wantRepairs: &postgresChange{repairs: true}},
+		{name: "the database stops while the plan runs", change: &postgresChange{}, installed: release("n/a"), target: "n/a", database: response{out: postgresReady, next: postgresDown}, notWant: repair, wantPlan: 1, wantRepairs: &postgresChange{repairs: true}},
 		{name: "a repair that also moves the image to another registry", change: &postgresChange{repairs: true}, installed: release("old.example/n/schema-runner:1"), target: "new.example/n/schema-runner:1", database: response{out: postgresDown}, notWant: repair, wantRepairs: &postgresChange{repairs: true}},
-		{name: "a repair with other migrations", change: &postgresChange{repairs: true}, installed: release("a"), target: "b", database: response{out: postgresDown}, wantErr: ErrCommand, want: []string{unlike}, notWant: repair, wantPlan: 1, wantRepairs: &postgresChange{repairs: true}},
+		{name: "a repair with other migrations", change: &postgresChange{repairs: true}, installed: release("n/a"), target: "n/b", database: response{out: postgresDown}, wantErr: ErrCommand, want: []string{unlike}, notWant: repair, wantPlan: 1, wantRepairs: &postgresChange{repairs: true}},
 		{name: "a repair of a release without the image", change: &postgresChange{repairs: true}, installed: release(""), database: response{out: postgresDown}, wantErr: ErrCommand, want: []string{unlike}, notWant: repair, wantPlan: 1, wantRepairs: &postgresChange{repairs: true}},
-		{name: "a repair of a release that cannot be read", change: &postgresChange{repairs: true}, target: "a", database: response{out: postgresDown}, wantErr: ErrCommand, want: []string{unlike}, notWant: repair, wantPlan: 1, wantRepairs: &postgresChange{repairs: true}},
-		{name: "another change while the database is stopped", installed: release("a"), target: "a", database: response{out: postgresDown}, wantErr: ErrCommand, want: []string{repair, pod}, notWant: unlike, wantPlan: 1},
-		{name: "a change of a ready database", change: &postgresChange{}, installed: release("a"), target: "a", database: response{out: postgresReady}, wantErr: ErrCommand, notWant: repair, wantPlan: 1, wantRepairs: &postgresChange{}},
-		{name: "the database is ready", installed: release("a"), target: "a", database: response{out: postgresReady}, wantErr: ErrCommand, notWant: repair, wantPlan: 1},
-		{name: "a database outside the release", installed: release("a"), target: "a", wantErr: ErrCommand, notWant: repair, wantPlan: 1},
-		{name: "the database cannot be read", installed: release("a"), target: "a", database: response{exit: 1, stderr: "Forbidden"}, wantErr: ErrCommand, want: []string{"read StatefulSet nullify-postgresql"}, notWant: repair, wantPlan: 1},
+		{name: "a repair of a release that cannot be read", change: &postgresChange{repairs: true}, target: "n/a", database: response{out: postgresDown}, wantErr: ErrCommand, want: []string{unlike}, notWant: repair, wantPlan: 1, wantRepairs: &postgresChange{repairs: true}},
+		{name: "another change while the database is stopped", installed: release("n/a"), target: "n/a", database: response{out: postgresDown}, wantErr: ErrCommand, want: []string{repair, pod}, notWant: unlike, wantPlan: 1},
+		{name: "a change of a ready database", change: &postgresChange{}, installed: release("n/a"), target: "n/a", database: response{out: postgresReady}, wantErr: ErrCommand, notWant: repair, wantPlan: 1, wantRepairs: &postgresChange{}},
+		{name: "the database is ready", installed: release("n/a"), target: "n/a", database: response{out: postgresReady}, wantErr: ErrCommand, notWant: repair, wantPlan: 1},
+		{name: "a database outside the release", installed: release("n/a"), target: "n/a", wantErr: ErrCommand, notWant: repair, wantPlan: 1},
+		{name: "the database cannot be read", installed: release("n/a"), target: "n/a", database: response{exit: 1, stderr: "Forbidden"}, wantErr: ErrCommand, want: []string{"read StatefulSet nullify-postgresql"}, notWant: repair, wantPlan: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.database.match = "kubectl*get statefulset nullify-postgresql *"
@@ -289,6 +289,35 @@ func TestConfigSetWarnsWhenItRepairsTheDatabase(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Equal(t, tt.want, strings.Count(warnings, warning))
+		})
+	}
+}
+
+// TestConfigSetOfTheSameValuesFinishesAFailedRevision previews the values that
+// the release has already.
+func TestConfigSetOfTheSameValuesFinishesAFailedRevision(t *testing.T) {
+	const manifest = `kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n`
+	for _, tt := range []struct {
+		name, status, want string
+	}{
+		{name: "helm completed the revision", status: "deployed", want: "No setting changes: the release already has these values."},
+		{name: "helm did not complete the revision", status: "failed", want: "helm did not complete revision 4: --apply gives them to it again."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			fakeToolsWithInput(t, []response{
+				{match: "helm*status nullify --output json", out: `{"version":4,"info":{"status":"` + tt.status + `"}}`},
+				{match: "helm*list*", out: installed},
+				{match: "helm*get values*", out: `{"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"}}`},
+				{match: "helm*get metadata*", out: deployed},
+				{match: "helm*--dry-run=client*", out: `{"manifest":"` + manifest + `","chart":{"metadata":{"version":"1.2.0"},"values":{"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"}}}}`},
+				{match: "helm*get manifest*", out: strings.ReplaceAll(manifest, `\n`, "\n")},
+				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)},
+			})
+			stdout, _, err := runSelfhosted(t, Options{}, "--kube-context", "prod", "config", "set", "domain=a.example", "--chart", "/chart")
+
+			require.NoError(t, err)
+			require.Contains(t, stdout, tt.want)
 		})
 	}
 }
