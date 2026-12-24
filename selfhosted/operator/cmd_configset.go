@@ -660,15 +660,16 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		return nil
 	}
 
-	before0, err := currentRevision(ctx, k)
+	last, _, err := readHelmState(ctx, k)
 	if err != nil {
 		return restoreAfter(ctx, k, snapshots, err)
 	}
+	unproven := unprovenRevision(ctx, k, last)
 	upgrade := upgradeOptions{release: options, apply: true, allowRemovedValues: true, noBackup: true, noMaintenance: true, noteless: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion, license: s.g.license}
 	runErr := runUpgrade(ctx, k, cmd.InOrStdin(), upgrade, nil)
 	if runErr != nil && !needsAction(runErr) {
 		restored, restoreErr := restoreSecretKeys(context.WithoutCancel(ctx), k, snapshots)
-		result.RolledBack, err = rollbackConfig(context.WithoutCancel(ctx), k, before0, options.timeout)
+		result.RolledBack, err = rollbackConfig(context.WithoutCancel(ctx), k, last.Version, options.timeout)
 		var reapplyErr error
 		if result.RolledBack && err == nil {
 			reapplyErr = s.reapplyLicenseValues(cmd, k)
@@ -678,11 +679,11 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			return errors.Join(runErr, restoreErr)
 		}
 		if err != nil {
-			return errors.Join(runErr, fmt.Errorf("the rollback to revision %d also failed: %w. Run %s, then nullify selfhosted health", before0, err, k.helmHint(fmt.Sprintf("rollback %s %d", k.release, before0))), restoreErr)
+			return errors.Join(runErr, fmt.Errorf("the rollback to revision %d also failed: %w. %s", last.Version, err, wayBack(k, last, unproven)), restoreErr)
 		}
 		if result.RolledBack {
 			return errors.Join(fmt.Errorf("%w: %w. Release %s runs revision %d with the earlier values again; the stored values did not change.%s Fix the cause and run the same command again",
-				ErrRolledBack, runErr, k.release, before0, restored), restoreErr, reapplyErr)
+				ErrRolledBack, runErr, k.release, last.Version, restored), restoreErr, reapplyErr)
 		}
 		return errors.Join(runErr, restoreErr)
 	}
@@ -713,6 +714,34 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	setData(out, result)
 	_, _ = fmt.Fprintf(out, "Release %s has the new values (revision %d).\n", k.release, result.Revision)
 	return runErr
+}
+
+// unprovenRevision returns why the CLI cannot prove that the last revision
+// works, or "" when helm deployed it and all its workloads are ready.
+func unprovenRevision(ctx context.Context, k *kube, last helmState) string {
+	if last.Info.Status != "deployed" {
+		return "helm gave it the status " + last.Info.Status
+	}
+	var list rolloutList
+	if err := k.getRelease(ctx, &list, "deployment,statefulset,daemonset"); err != nil {
+		return "the CLI could not read its workloads before the change: " + err.Error()
+	}
+	if len(list.Items) == 0 {
+		return "the CLI found no workloads of it before the change"
+	}
+	if problems := rolloutProblems(list); len(problems) > 0 {
+		return "workloads were not ready before the change: " + strings.Join(problems, "; ")
+	}
+	return ""
+}
+
+// wayBack tells what to do when a change and its rollback to last failed. It
+// names last only as a revision that works, so not when unproven has a reason.
+func wayBack(k *kube, last helmState, unproven string) string {
+	if unproven != "" {
+		return fmt.Sprintf("The CLI cannot name a revision that works. It cannot prove that revision %d does: %s. Run nullify selfhosted doctor, which shows what to repair", last.Version, unproven)
+	}
+	return fmt.Sprintf("All workloads of revision %d were ready before the change: run %s, then nullify selfhosted health", last.Version, k.helmHint(fmt.Sprintf("rollback %s %d", k.release, last.Version)))
 }
 
 // aiChanges reports a change of the AI settings.

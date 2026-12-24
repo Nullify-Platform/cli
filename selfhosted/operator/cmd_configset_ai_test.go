@@ -256,3 +256,58 @@ func TestAFailedConfigSetGivesTheAIKeysTheirEarlierValue(t *testing.T) {
 		})
 	}
 }
+
+// TestAFailedRollbackNamesOnlyAWorkingRevision fails a change and its rollback.
+func TestAFailedRollbackNamesOnlyAWorkingRevision(t *testing.T) {
+	const (
+		facts    = `{"manifest":"kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n","chart":{"metadata":{"version":"1.2.0"},"values":{"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"}}}}`
+		ready    = `{"items":[{"kind":"Deployment","metadata":{"name":"nullify-api","generation":1},"spec":{"replicas":1},"status":{"observedGeneration":1,"replicas":1,"readyReplicas":1,"updatedReplicas":1}}]}`
+		notReady = `{"items":[{"kind":"StatefulSet","metadata":{"name":"nullify-minio","generation":1},"spec":{"replicas":1},"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1}}]}`
+		rollback = "helm rollback nullify 3"
+		doctor   = "Run nullify selfhosted doctor"
+	)
+	for _, tt := range []struct {
+		name      string
+		status    string
+		workloads response
+		want      []string
+		notWant   string
+	}{
+		{name: "all workloads were ready", status: "deployed", workloads: response{out: ready}, want: []string{"All workloads of revision 3 were ready before the change", rollback}, notWant: doctor},
+		{name: "a workload was not ready", status: "deployed", workloads: response{out: notReady}, want: []string{doctor, "statefulset/nullify-minio 0/1 ready"}, notWant: rollback},
+		{name: "helm marked the revision as failed", status: "failed", workloads: response{out: ready}, want: []string{doctor, "helm gave it the status failed"}, notWant: rollback},
+		{name: "the workloads cannot be read", status: "deployed", workloads: response{exit: 1, stderr: "forbidden"}, want: []string{doctor, "forbidden"}, notWant: rollback},
+		{name: "no workloads", status: "deployed", workloads: response{out: `{"items":[]}`}, want: []string{doctor, "found no workloads"}, notWant: rollback},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			runHolder(t, "me@host/run-1")
+			tt.workloads.match = "kubectl*get deployment,statefulset,daemonset *"
+			fakeToolsWithInput(t, []response{
+				tt.workloads,
+				{match: "helm*upgrade nullify *--timeout*", exit: 1, stderr: "timed out"},
+				{match: "helm*rollback nullify 3*", exit: 1, stderr: "the rollback timed out"},
+				{match: "helm*status nullify --output json", out: `{"version":3,"info":{"status":"` + tt.status + `"}}`, next: `{"version":4,"info":{"status":"failed"}}`},
+				{match: "helm*list*", out: installed},
+				{match: "helm*get values*", out: `{"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"}}`},
+				{match: "helm*get metadata*", out: deployed},
+				{match: "helm*--dry-run=client*", out: facts},
+				{match: "helm*get manifest*", out: "kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n"},
+				{match: "kubectl*get configmap nullify-operator*", out: operator},
+				{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))},
+				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)},
+				{match: "kubectl*get jobs*", out: `{"items":[]}`},
+			})
+			root, _ := commandRoot(t, "--kube-context", "prod", "config", "set", "--chart", "/chart", "--apply", "--yes", "domain=b.example")
+
+			err := root.Execute()
+
+			require.ErrorIs(t, err, ErrCommand)
+			require.ErrorContains(t, err, "the rollback to revision 3 also failed")
+			for _, want := range tt.want {
+				require.ErrorContains(t, err, want)
+			}
+			require.NotContains(t, err.Error(), tt.notWant)
+		})
+	}
+}
