@@ -2213,7 +2213,7 @@ components:
           format: date-time
           type: string
         data:
-          oneOf:
+          anyOf:
             - $ref: '#/components/schemas/EndpointsAgentSessionUpdate'
             - $ref: '#/components/schemas/AgentwireSessionStatus'
             - $ref: '#/components/schemas/RuneventsSessionUsage'
