@@ -1,0 +1,17 @@
+7[r8[?25h[?25l[?2004h[?2031h[?1004h
+──────────────────────────────────────────────────────────────────────────
+[3GWARNING:[12GLoading[20Gdevelopment[32Gchannels
+
+[3G--dangerously-load-development-channels[43Gis[46Gfor[50Glocal[56Gchannel
+[3Gdevelopment[15Gonly.[21GDo[24Gnot[28Guse[32Gthis[37Goption[44Gto[47Grun[51Gchannels[60Gyou[64Ghave
+[3Gdownloaded[14Goff[18Gthe[22Ginternet.
+
+[3GPlease[10Guse[14G--channels[25Gto[28Grun[32Ga[34Glist[39Gof[42Gapproved[51Gchannels.
+
+[3GChannels:[13Gserver:nullify_agent
+
+[3G❯[5G1.[8GI[10Gam[13Gusing[19Gthis[24Gfor[28Glocal[34Gdevelopment
+[5G2.[8GExit
+
+[3Genter[9Gto[12Gconfirm[20G·[22Gesc[26Gto[29Gcancel
+[2C[4A[>0q[?u]7501;?[c(B[?2004h

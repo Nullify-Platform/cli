@@ -148,6 +148,8 @@ func (f *fakeReport) Update(u agentwire.SessionUpdate) {
 	f.updates = append(f.updates, u)
 }
 
+func (f *fakeReport) Delta(text string) { f.Update(codexText(agentwire.UpdateAgentMessage, text)) }
+
 func (f *fakeReport) Output(string) {}
 
 func (f *fakeReport) Ask(req agentwire.Request, answer Answerer) {
@@ -265,7 +267,7 @@ func TestClaudeObserverRequests(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			rep := &fakeReport{answerers: map[string]Answerer{}}
 			relay := &fakeRelay{}
-			o := newClaudeObserver(nil, "s1")
+			o := newClaudeObserver(nil, "s1", false)
 			o.attach(rep)
 			o.relayUp(relay, claudeChannelHello{Ready: true})
 			for _, step := range tt.steps {
@@ -352,7 +354,7 @@ func TestClaudeApprovalCarriesTheInputOfItsOwnCall(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rep := &fakeReport{answerers: map[string]Answerer{}}
-			o := newClaudeObserver(nil, "s1")
+			o := newClaudeObserver(nil, "s1", false)
 			o.attach(rep)
 			o.relayUp(&fakeRelay{}, claudeChannelHello{Ready: true})
 			for _, step := range tt.steps {
@@ -392,7 +394,7 @@ func TestClaudeVerdictErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rep := &fakeReport{answerers: map[string]Answerer{}}
-			o := newClaudeObserver(nil, "s1")
+			o := newClaudeObserver(nil, "s1", false)
 			o.attach(rep)
 			o.relay = tt.relay
 			o.permission(claudePermission{RequestID: "r1", ToolName: "Bash"})
@@ -413,6 +415,7 @@ func TestClaudeChannelAck(t *testing.T) {
 	}{
 		{"recorded warning for another channel", recorded, false},
 		{"warning for the Nullify channel only", ours, true},
+		{"warning of Claude Code 2.1.358, in lower case", strings.Replace(ours, "Enter to confirm · Esc", "enter to confirm · esc", 1), true},
 		{"warning drawn with terminal escapes", strings.ReplaceAll(ours, "  ", "\x1b[1C\x1b[38;5;246m "), true},
 		{"warning that adds a second channel", strings.Replace(ours, "server:"+claudeChannelName, "server:"+claudeChannelName+" server:other", 1), false},
 		{"exit selected", strings.NewReplacer("❯ 1.", "  1.", "    2. Exit", "  ❯ 2. Exit").Replace(ours), false},
@@ -426,18 +429,25 @@ func TestClaudeChannelAck(t *testing.T) {
 }
 
 func TestClaudeObserverPressesEnterOnce(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("testdata", "claude", "screen-channel-ack.txt"))
-	require.NoError(t, err)
-	ours := strings.Replace(string(raw), "server:ph", "server:"+claudeChannelName, 1)
+	for _, tt := range []struct{ name, file string }{
+		{name: "an earlier Claude Code", file: "screen-channel-ack.txt"},
+		{name: "Claude Code 2.1.358", file: "screen-channel-ack-2.1.358.txt"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("testdata", "claude", tt.file))
+			require.NoError(t, err)
+			screen := strings.Replace(string(raw), "server:ph", "server:"+claudeChannelName, 1)
 
-	presses := 0
-	o := newClaudeObserver(nil, "s1")
-	o.press = func() error { presses++; return nil }
-	half := len(ours) / 2
-	o.output([]byte(ours[:half]))
-	o.output([]byte(ours[half:]))
-	o.output([]byte(ours))
-	require.Equal(t, 1, presses)
+			presses := 0
+			o := newClaudeObserver(nil, "s1", false)
+			o.write = func([]byte) error { presses++; return nil }
+			half := len(screen) / 2
+			o.output([]byte(screen[:half]))
+			o.output([]byte(screen[half:]))
+			o.output([]byte(screen))
+			require.Equal(t, 1, presses)
+		})
+	}
 }
 
 // A new sandbox has nobody at its terminal, so claude-code must not wait at a
@@ -477,7 +487,7 @@ func TestOnlyAGuestAnswersTheFirstRunQuestionsOfClaude(t *testing.T) {
 			t.Cleanup(srv.closeHookSocket)
 			srv.guest = tc.guest
 
-			hooks, err := srv.claudeHooks("s1", link)
+			hooks, err := srv.claudeHooks("s1", link, "")
 			require.NoError(t, err)
 			require.Equal(t, tc.wantEnv, slices.Sorted(maps.Keys(hooks.Env)))
 
@@ -503,13 +513,14 @@ func TestClaudeHooksLaunchAndHookSocket(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(srv.closeHookSocket)
 
-	hooks, err := srv.claudeHooks("s1", base)
+	hooks, err := srv.claudeHooks("s1", base, "-fix the login")
 	require.NoError(t, err)
 	sessDir := filepath.Join(base, "sessions", "s1")
 	require.Equal(t, []string{
 		"--settings", filepath.Join(sessDir, "claude-hooks.json"),
 		"--mcp-config", filepath.Join(sessDir, "claude-channel.json"),
 		"--dangerously-load-development-channels", "server:nullify_agent",
+		"--", "-fix the login",
 	}, hooks.Args)
 	require.Equal(t, map[string]string{ClaudeSocketEnv: filepath.Join(base, "agent.sock"), ClaudeSessionEnv: "s1"}, hooks.Env)
 
@@ -654,24 +665,153 @@ func TestClaudeChannelRelay(t *testing.T) {
 }
 
 func TestClaudeDeliver(t *testing.T) {
+	ready := func(o *claudeObserver, relay claudeRelay) { o.relayUp(relay, claudeChannelHello{Ready: true}) }
+	relayReady := func(o *claudeObserver, _ claudeRelay) { o.relayReady() }
+	relayDown := func(o *claudeObserver, relay claudeRelay) { o.relayDown(relay) }
+	keys := func(text string) func(*claudeObserver, claudeRelay) {
+		return func(o *claudeObserver, _ claudeRelay) {
+			_ = o.keys([]byte(text), func() error { return nil })
+		}
+	}
+	event := func(name, payload string) func(*claudeObserver, claudeRelay) {
+		return func(o *claudeObserver, _ claudeRelay) { o.hook(name, json.RawMessage(payload)) }
+	}
+	message := func(text string) func(*claudeObserver, claudeRelay) {
+		return func(o *claudeObserver, _ claudeRelay) { _ = o.deliver(text) }
+	}
+	asks := func(o *claudeObserver, _ claudeRelay) {
+		o.permission(claudePermission{RequestID: "r1", ToolName: "Bash"})
+	}
+	shows := func(screen string) func(*claudeObserver, claudeRelay) {
+		return func(o *claudeObserver, _ claudeRelay) { o.output([]byte(screen)) }
+	}
+	screenOf280, err := os.ReadFile(filepath.Join("testdata", "claude", "screen-no-channels-2.1.280.txt"))
+	require.NoError(t, err)
+	screenOf358, err := os.ReadFile(filepath.Join("testdata", "claude", "screen-no-channels-2.1.358.txt"))
+	require.NoError(t, err)
+	noChannels := shows(string(screenOf358))
+	started, stopped := event("SessionStart", `{"source":"startup"}`), event("Stop", `{}`)
+	question := event("PermissionRequest", `{"tool_name":"Bash","tool_input":{"command":"make"}}`)
+	answered := event("PostToolUse", `{"tool_name":"Bash","tool_input":{"command":"make"}}`)
+	busyStop := event("Stop", `{"background_tasks":[{"id":"t1"}]}`)
+	idlePrompt := event("Notification", `{"notification_type":"idle_prompt"}`)
+	viaRelay := []string{`channel.message {"content":"add a test"}`}
+	typed := []string{"\x1b[200~add a test\x1b[201~", "\r"}
 	tests := []struct {
 		name      string
-		relay     *fakeRelay
-		hello     claudeChannelHello
-		want      bool
+		prompt    bool
+		steps     []func(*claudeObserver, claudeRelay)
+		last      string
+		wantErr   error
 		wantRelay []string
+		wantTyped []string
 	}{
-		{"ready relay takes the message", &fakeRelay{}, claudeChannelHello{Ready: true}, true, []string{`channel.message {"content":"also add a test"}`}},
-		{"relay before Claude initialized it", &fakeRelay{}, claudeChannelHello{}, false, nil},
+		{name: "a ready relay takes the message", steps: []func(*claudeObserver, claudeRelay){ready}, last: "add a test", wantRelay: viaRelay},
+		{name: "a message from before the relay is ready", steps: []func(*claudeObserver, claudeRelay){message("add a test"), ready}, last: "and docs", wantRelay: append(slices.Clone(viaRelay), `channel.message {"content":"and docs"}`)},
+		{name: "the relay gets ready later", steps: []func(*claudeObserver, claudeRelay){func(o *claudeObserver, r claudeRelay) { o.relayUp(r, claudeChannelHello{}) }, relayReady}, last: "add a test", wantRelay: viaRelay},
+		{name: "Claude uses no channels", steps: []func(*claudeObserver, claudeRelay){ready, noChannels, started}, last: "add a test", wantTyped: typed},
+		{name: "Claude 2.1.280 uses no channels", steps: []func(*claudeObserver, claudeRelay){ready, shows(string(screenOf280)), started}, last: "add a test", wantTyped: typed},
+		{name: "the organization has no channels", steps: []func(*claudeObserver, claudeRelay){ready, shows("Channels are not enabled for your org"), started}, last: "add a test", wantTyped: typed},
+		{name: "the model provider has no channels", steps: []func(*claudeObserver, claudeRelay){ready, shows("Channels are not available on third-party providers"), started}, last: "add a test", wantTyped: typed},
+		{name: "Claude says too late that it uses no channels", steps: []func(*claudeObserver, claudeRelay){ready, started, message("add a test"), noChannels}, last: "and docs", wantRelay: viaRelay, wantTyped: typed},
+		{name: "the words in the output of a session with channels", steps: []func(*claudeObserver, claudeRelay){ready, event("UserPromptSubmit", `{"prompt":"<channel source=\"nullify_agent\">hi</channel>"}`), noChannels}, last: "add a test", wantRelay: viaRelay},
+		{name: "no relay and Claude is idle", steps: []func(*claudeObserver, claudeRelay){started}, last: "add a test", wantTyped: typed},
+		{name: "no relay before Claude started", last: "add a test"},
+		{name: "no relay while Claude works on its first prompt", prompt: true, steps: []func(*claudeObserver, claudeRelay){started}, last: "add a test"},
+		{name: "no relay after the first prompt", prompt: true, steps: []func(*claudeObserver, claudeRelay){started, event("UserPromptSubmit", `{}`), message("add a test"), stopped}, last: "and docs", wantTyped: typed},
+		{name: "no relay while a tool runs", steps: []func(*claudeObserver, claudeRelay){started, event("PreToolUse", `{}`)}, last: "add a test"},
+		{name: "no relay after a compaction in a turn", steps: []func(*claudeObserver, claudeRelay){event("SessionStart", `{"source":"compact"}`)}, last: "add a test"},
+		{name: "no relay while Claude asks for permission", steps: []func(*claudeObserver, claudeRelay){started, asks}, last: "add a test"},
+		{name: "a permission notification is not idle", steps: []func(*claudeObserver, claudeRelay){event("Notification", `{"notification_type":"permission_prompt"}`)}, last: "add a test"},
+		{name: "Claude says that it waits", steps: []func(*claudeObserver, claudeRelay){event("Notification", `{"notification_type":"idle_prompt"}`)}, last: "add a test", wantTyped: typed},
+		{name: "keys in a message are removed", steps: []func(*claudeObserver, claudeRelay){started}, last: "\x1b[201~\radd\x03 a test\r", wantTyped: []string{"\x1b[200~[201~\nadd a test\x1b[201~", "\r"}},
+		{name: "a shell command is refused", steps: []func(*claudeObserver, claudeRelay){started}, last: "\x1b !make deploy", wantErr: ErrInvalidAction},
+		{name: "a shell command that the relay lost is not typed", steps: []func(*claudeObserver, claudeRelay){ready, started, message("!make deploy"), noChannels}, last: "add a test", wantRelay: []string{`channel.message {"content":"!make deploy"}`}, wantTyped: typed},
+		{name: "no relay while a background agent asks", steps: []func(*claudeObserver, claudeRelay){started, question, busyStop, idlePrompt}, last: "add a test"},
+		{name: "no relay after the question of a background agent", steps: []func(*claudeObserver, claudeRelay){started, question, busyStop, answered, idlePrompt}, last: "add a test", wantTyped: typed},
+		{name: "a question that the person refused ends with the turn", steps: []func(*claudeObserver, claudeRelay){started, question, stopped}, last: "add a test", wantTyped: typed},
+		{name: "a person left text at the prompt", steps: []func(*claudeObserver, claudeRelay){started, keys("!")}, last: "add a test"},
+		{name: "a person sent the text at the prompt", steps: []func(*claudeObserver, claudeRelay){started, keys("hi\r"), event("UserPromptSubmit", `{}`), stopped}, last: "add a test", wantTyped: typed},
+		{name: "a person cleared the text at the prompt", steps: []func(*claudeObserver, claudeRelay){started, keys("hi"), keys("\x03")}, last: "add a test", wantTyped: typed},
+		{name: "a person answered a question", steps: []func(*claudeObserver, claudeRelay){started, question, keys("1"), stopped}, last: "add a test", wantTyped: typed},
+		{name: "the terminal of a person reports its focus", steps: []func(*claudeObserver, claudeRelay){started, keys("\x1b[I")}, last: "add a test", wantTyped: typed},
+		{name: "the relay ends before Claude is idle", steps: []func(*claudeObserver, claudeRelay){ready, relayDown}, last: "add a test"},
+		{name: "a slash command is refused", steps: []func(*claudeObserver, claudeRelay){started}, last: "/permissions", wantErr: ErrInvalidAction},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			o := newClaudeObserver(nil, "s1")
-			o.relayUp(tt.relay, tt.hello)
-			got, err := o.deliver("also add a test")
-			require.ErrorIs(t, err, nil)
-			require.Equal(t, tt.want, got)
-			require.Equal(t, tt.wantRelay, tt.relay.sent)
+			relay := &fakeRelay{}
+			var typedKeys []string
+			o := newClaudeObserver(nil, "s1", tt.prompt)
+			o.note = func(string) {}
+			o.async = func(f func()) { f() }
+			o.write = func(p []byte) error { typedKeys = append(typedKeys, string(p)); return nil }
+			o.attach(&fakeReport{answerers: map[string]Answerer{}})
+			for _, step := range tt.steps {
+				step(o, relay)
+			}
+
+			err := o.deliver(tt.last)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantRelay, relay.sent)
+			require.Equal(t, tt.wantTyped, typedKeys)
+		})
+	}
+}
+
+func TestClaudeObserverSaysThatClaudeDidNotStart(t *testing.T) {
+	tests := []struct {
+		name  string
+		steps func(o *claudeObserver)
+		want  []string
+	}{
+		{name: "Claude called a hook", steps: func(o *claudeObserver) { o.hook("SessionStart", json.RawMessage(`{"source":"startup"}`)) }},
+		{name: "the session ended before", steps: func(o *claudeObserver) { o.ended() }},
+		{name: "Claude waits at a question of its own", steps: func(*claudeObserver) {},
+			want: []string{"Claude Code did not start its work. It can wait for an answer: open the terminal of the session. Nullify supports Claude Code 2.1.280 and later."}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var notes []string
+			o := newClaudeObserver(nil, "s1", true)
+			o.note = func(text string) { notes = append(notes, text) }
+			tt.steps(o)
+			o.checkStarted()
+			require.Equal(t, tt.want, notes)
+		})
+	}
+}
+
+func TestClaudeObserverSaysWhatClaudeDidNotTake(t *testing.T) {
+	tests := []struct {
+		name  string
+		steps func(o *claudeObserver)
+		want  []string
+	}{
+		{name: "a message that Claude took", steps: func(o *claudeObserver) {
+			o.hook("UserPromptSubmit", json.RawMessage(`{}`))
+			o.checkTaken(1)
+			o.ended()
+		}},
+		{name: "a message that Claude did not take", steps: func(o *claudeObserver) { o.checkTaken(1) },
+			want: []string{"Claude Code did not take the last message. Open the terminal of the session to see why."}},
+		{name: "Claude that called a hook in time", steps: func(o *claudeObserver) { o.checkStarted() }},
+		{name: "a message that still waited at the end", steps: func(o *claudeObserver) {
+			_ = o.deliver("and docs")
+			o.ended()
+		}, want: []string{"The session ended before Claude Code took 1 waiting message(s)."}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var notes []string
+			o := newClaudeObserver(nil, "s1", false)
+			o.note = func(text string) { notes = append(notes, text) }
+			o.write = func([]byte) error { return nil }
+			o.hook("SessionStart", json.RawMessage(`{"source":"startup"}`))
+			require.NoError(t, o.deliver("add a test"))
+			tt.steps(o)
+			require.Equal(t, tt.want, notes)
 		})
 	}
 }

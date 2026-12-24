@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
+	"unicode"
 
 	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
@@ -27,7 +29,11 @@ type claudeHookPayload struct {
 	ToolUseID    string          `json:"tool_use_id"`
 	ToolResponse json.RawMessage `json:"tool_response"`
 	Error        string          `json:"error"`
+	Source       string          `json:"source"`
+	Notification string          `json:"notification_type"`
 	LastMessage  string          `json:"last_assistant_message"`
+	// BackgroundTasks are the tasks that go on after the turn ends.
+	BackgroundTasks []json.RawMessage `json:"background_tasks"`
 }
 
 // claudePermission is a permission request that Claude sends to the channel
@@ -340,18 +346,55 @@ type claudeObserver struct {
 	uses   []claudeToolUse
 	screen strings.Builder
 	acked  bool
-	press  func() error
+
+	// noChannels is set when Claude says that it uses no channels, so the
+	// relay delivers nothing.
+	noChannels bool
+	// channels is set when Claude took a message from the relay.
+	channels bool
+	// sent holds the messages that the relay got and Claude has not taken.
+	// They go to the terminal when Claude says that it uses no channels.
+	sent []*claudeMessage
+	// idle is set while Claude waits for a message at its input box.
+	idle bool
+	// first is set until Claude takes the prompt that it was started with.
+	first bool
+	// queue holds the messages that wait until Claude can take them.
+	queue []*claudeMessage
+	// flushing is set while a flush runs.
+	flushing bool
+	// asking holds the tool calls that wait for an answer in the terminal.
+	asking []claudeToolUse
+	// draft is set when a person left text in the terminal, and draftNoted
+	// when the session says that a message waits for it.
+	draft, draftNoted bool
+	// typed counts the messages that the terminal got, and taken is the
+	// count when Claude last took one.
+	typed, taken int
+	// started is set when Claude first calls a hook, and done when the
+	// session ended.
+	started, done bool
+
+	write func(p []byte) error
+	note  func(text string)
+	// async runs a write to the terminal apart from the reader of the
+	// terminal, because Claude can wait for that reader.
+	async func(func())
 }
 
-func newClaudeObserver(s *Server, id string) *claudeObserver {
-	o := &claudeObserver{s: s, id: id, open: map[string]*claudeOpenRequest{}}
-	o.press = func() error { return s.WriteTerminal(id, []byte("\r")) }
-	return o
+func newClaudeObserver(s *Server, id string, withPrompt bool) *claudeObserver {
+	return &claudeObserver{
+		s: s, id: id, open: map[string]*claudeOpenRequest{}, first: withPrompt,
+		write: func(p []byte) error { return s.WriteTerminal(id, p) },
+		note:  func(text string) { s.noteSession(id, text) },
+		async: func(f func()) { go f() },
+	}
 }
 
 func (o *claudeObserver) attach(r Report) {
 	o.mu.Lock()
 	o.r = r
+	time.AfterFunc(claudeStarts, o.checkStarted)
 	o.mu.Unlock()
 }
 
@@ -362,6 +405,8 @@ func (o *claudeObserver) report() Report {
 }
 
 func (o *claudeObserver) hook(event string, raw json.RawMessage) {
+	o.follow(event, raw)
+	defer o.flush()
 	r := o.report()
 	if r == nil {
 		return
@@ -496,6 +541,7 @@ func (o *claudeObserver) relayUp(relay claudeRelay, hello claudeChannelHello) {
 	for _, p := range hello.Open {
 		o.permission(p)
 	}
+	o.flush()
 }
 
 func (o *claudeObserver) relayDown(relay claudeRelay) {
@@ -511,6 +557,7 @@ func (o *claudeObserver) relayReady() {
 	o.mu.Lock()
 	o.ready = true
 	o.mu.Unlock()
+	o.flush()
 }
 
 func (o *claudeObserver) permission(p claudePermission) {
@@ -573,26 +620,264 @@ func (o *claudeObserver) verdict(id string, v agentlink.AnswerValue) error {
 	return nil
 }
 
-// deliver sends a message to Claude through the channel relay.
-func (o *claudeObserver) deliver(text string) (bool, error) {
+// claudeTakesMessage is how long Claude has to take a message that the
+// terminal got.
+const claudeTakesMessage = 15 * time.Second
+
+// claudeStarts is how long Claude has to call its first hook.
+const claudeStarts = 30 * time.Second
+
+// follow keeps track of whether Claude waits at its input box. At any other
+// time a permission question can be open in the terminal, and the Enter that
+// ends a message would answer it.
+func (o *claudeObserver) follow(event string, raw json.RawMessage) {
+	var p claudeHookPayload
+	_ = json.Unmarshal(raw, &p)
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.relay == nil || !o.ready {
-		return false, nil
+	o.started = true
+	switch event {
+	case "SessionStart":
+		if p.Source != "compact" {
+			o.idle, o.draft = o.idle || !o.first, false
+		}
+	case "UserPromptSubmit":
+		o.idle, o.first, o.draft, o.asking, o.taken = false, false, false, nil, o.typed
+		if _, meta := unwrapChannelPrompt(p.Prompt); meta != nil {
+			o.channels, o.sent = true, nil
+		}
+	case "PreToolUse":
+		o.idle = false
+	case "PermissionRequest":
+		o.asking = append(o.asking, claudeToolUse{tool: p.ToolName, input: p.ToolInput})
+	case "PostToolUse", "PostToolUseFailure":
+		o.asking = slices.DeleteFunc(o.asking, func(u claudeToolUse) bool {
+			return u.tool == p.ToolName && jsonEqual(u.input, p.ToolInput)
+		})
+	case "Stop", "StopFailure":
+		if len(p.BackgroundTasks) == 0 {
+			o.idle, o.asking = true, nil
+		}
+	case "Notification":
+		o.idle = o.idle || p.Notification == "idle_prompt" && len(o.asking) == 0 && len(o.uses) == 0
 	}
-	if err := o.relay.send(typeChannelMessage, claudeMessageBody{Content: text}); err != nil {
-		return false, fmt.Errorf("send channel message: %w", err)
+}
+
+// terminalReport is what a terminal sends by itself: its focus, the mouse and
+// the answers to the questions of a program.
+var terminalReport = regexp.MustCompile(`\x1b\[<[0-9;]*[Mm]|\x1b\[[?>=]?[0-9;$]*[IORcnuy]|\x1b[\]P][^\x07\x1b]*(?:\x07|\x1b\\)`)
+
+// keys follows the keys of a person around write, which sends them to the
+// terminal. A message must not join the text that a person left in the input
+// box, or press Enter in a menu that the person opened.
+func (o *claudeObserver) keys(p []byte, write func() error) error {
+	text := string(terminalReport.ReplaceAll(p, nil))
+	o.mu.Lock()
+	switch {
+	case text == "", text == "\x03", o.questionLocked():
+	case text == "\r" && !o.draft:
+	default:
+		o.draft = true
 	}
-	return true, nil
+	o.mu.Unlock()
+	if err := write(); err != nil || text != "\x03" {
+		return err
+	}
+
+	o.mu.Lock()
+	o.draft, o.draftNoted = false, false
+	o.mu.Unlock()
+	o.async(o.flush)
+	return nil
+}
+
+func (o *claudeObserver) channelLocked() bool {
+	return o.relay != nil && o.ready && !o.noChannels
+}
+
+func (o *claudeObserver) questionLocked() bool { return len(o.open)+len(o.asking) > 0 }
+
+// isClaudeCommand reports whether Claude Code reads text at its input box as
+// a command: "!" runs a shell command with no question.
+func isClaudeCommand(text string) bool {
+	text = cleanTyped(text)
+	return strings.HasPrefix(text, "!") || strings.HasPrefix(text, "/")
+}
+
+var errClaudeCommand = fmt.Errorf("%w: type a message that starts with ! or / in the terminal of the session", ErrInvalidAction)
+
+// claudeMessage is a message for Claude. err is set when it cannot reach
+// Claude.
+type claudeMessage struct {
+	text string
+	err  error
+}
+
+// deliver gives Claude a message through the channel relay. Without the relay
+// the message waits until Claude is idle and then goes to the terminal, where
+// a command of Claude Code is refused.
+func (o *claudeObserver) deliver(text string) error {
+	msg := &claudeMessage{text: text}
+	o.mu.Lock()
+	if !o.channelLocked() && isClaudeCommand(text) {
+		o.mu.Unlock()
+		return errClaudeCommand
+	}
+	o.queue = append(o.queue, msg)
+	o.mu.Unlock()
+	o.flush()
+
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return msg.err
+}
+
+// flush delivers the messages that Claude can take now. Only one flush runs
+// at a time, so that the messages stay in order; it also delivers a message
+// that comes while it runs.
+func (o *claudeObserver) flush() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.flushing {
+		return
+	}
+	o.flushing = true
+	defer func() { o.flushing = false }()
+
+	for len(o.queue) > 0 {
+		channel := o.channelLocked()
+		if !channel && (!o.idle || o.draft || o.questionLocked()) {
+			o.noteDraftLocked()
+			return
+		}
+		msg := o.queue[0]
+		o.queue = o.queue[1:]
+		switch {
+		case channel:
+			o.sendLocked(msg)
+		case isClaudeCommand(msg.text):
+			msg.err = errClaudeCommand
+		default:
+			o.typeLocked(msg)
+		}
+		if msg.err != nil {
+			text := "A message did not reach Claude Code: " + msg.err.Error()
+			o.unlocked(func() { o.note(text) })
+		}
+	}
+}
+
+// unlocked runs f without the lock: the terminal and the relay can wait for a
+// reader that needs it.
+func (o *claudeObserver) unlocked(f func()) {
+	o.mu.Unlock()
+	defer o.mu.Lock()
+	f()
+}
+
+func (o *claudeObserver) sendLocked(msg *claudeMessage) {
+	if !o.channels {
+		o.sent = append(o.sent, msg)
+	}
+	relay := o.relay
+	var err error
+	o.unlocked(func() { err = relay.send(typeChannelMessage, claudeMessageBody{Content: msg.text}) })
+	if err == nil {
+		return
+	}
+	msg.err = fmt.Errorf("send channel message: %w", err)
+	failed := func(m *claudeMessage) bool { return m == msg }
+	o.sent, o.queue = slices.DeleteFunc(o.sent, failed), slices.DeleteFunc(o.queue, failed)
+}
+
+func (o *claudeObserver) typeLocked(msg *claudeMessage) {
+	o.idle = false
+	o.typed++
+	typed := o.typed
+	var err error
+	o.unlocked(func() { err = o.typeMessage(msg.text) })
+	if err != nil {
+		msg.err = err
+		return
+	}
+	time.AfterFunc(claudeTakesMessage, func() { o.checkTaken(typed) })
+}
+
+// noteDraftLocked says once why a message waits for the person at the
+// terminal.
+func (o *claudeObserver) noteDraftLocked() {
+	if !o.idle || !o.draft || o.draftNoted || o.questionLocked() {
+		return
+	}
+	o.draftNoted = true
+	o.unlocked(func() {
+		o.note("A message waits, because someone typed in the terminal of the session. Send that text, or clear it with Ctrl-C.")
+	})
+}
+
+// typeMessage puts text in the input box of Claude as one paste and submits
+// it.
+func (o *claudeObserver) typeMessage(text string) error {
+	if err := o.write([]byte("\x1b[200~" + cleanTyped(text) + "\x1b[201~")); err != nil {
+		return err
+	}
+	return o.write([]byte("\r"))
+}
+
+// checkTaken says in the session when Claude did not take the message that
+// the terminal got.
+func (o *claudeObserver) checkTaken(typed int) {
+	o.mu.Lock()
+	lost := o.taken < typed && !o.done
+	o.mu.Unlock()
+	if lost {
+		o.note("Claude Code did not take the last message. Open the terminal of the session to see why.")
+	}
+}
+
+// checkStarted says in the session when Claude still waits at a question of
+// its own, or does not call the hooks.
+func (o *claudeObserver) checkStarted() {
+	o.mu.Lock()
+	waits := !o.started && !o.done
+	o.mu.Unlock()
+	if waits {
+		o.note("Claude Code did not start its work. It can wait for an answer: open the terminal of the session. " + supportedClaude())
+	}
+}
+
+// ended says in the session how many messages Claude never took.
+func (o *claudeObserver) ended() {
+	o.mu.Lock()
+	waiting := len(o.queue) + len(o.sent)
+	o.queue, o.sent, o.done = nil, nil, true
+	o.mu.Unlock()
+	if waiting > 0 {
+		o.note(fmt.Sprintf("The session ended before Claude Code took %d waiting message(s).", waiting))
+	}
+}
+
+// cleanTyped removes the control characters from text, so that it cannot
+// press a key or end the paste.
+func cleanTyped(text string) string {
+	text = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(text)
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, text))
 }
 
 const maxClaudeScreen = 16 << 10
 
 // output watches the terminal for the development channels warning and
-// presses Enter once when it lists only the Nullify channel.
+// presses Enter once when it lists only the Nullify channel. It also watches
+// for the text that says that Claude uses no channels, until Claude takes a
+// message from the channel.
 func (o *claudeObserver) output(p []byte) {
 	o.mu.Lock()
-	if o.acked {
+	if o.acked && (o.channels || o.noChannels) {
 		o.mu.Unlock()
 		return
 	}
@@ -603,14 +888,22 @@ func (o *claudeObserver) output(p []byte) {
 		o.screen.Reset()
 		o.screen.WriteString(text)
 	}
-	press := claudeChannelAck(text)
+	late := false
+	if !o.channels && !o.noChannels && strings.Contains(text, "hannels") && noClaudeChannels.MatchString(screenText(text)) {
+		o.noChannels, late = true, true
+		o.queue, o.sent = append(o.sent, o.queue...), nil
+	}
+	press := !o.acked && claudeChannelAck(text)
 	if press {
 		o.acked = true
 		o.screen.Reset()
 	}
 	o.mu.Unlock()
+	if late {
+		o.async(o.flush)
+	}
 	if press {
-		if err := o.press(); err != nil {
+		if err := o.write([]byte("\r")); err != nil {
 			o.s.logf("accept claude-code channel warning for %s: %v", o.id, err)
 		}
 	}
@@ -618,12 +911,22 @@ func (o *claudeObserver) output(p []byte) {
 
 var ansiSequence = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[@-Z\\-_]`)
 
+// screenText returns terminal output as words with one space between them.
+func screenText(output string) string {
+	text := ansiSequence.ReplaceAllString(output, " ")
+	return strings.Join(strings.Fields(strings.ReplaceAll(text, "\u00a0", " ")), " ")
+}
+
+// noClaudeChannels matches what Claude Code shows when the account, the
+// provider or the organization has no channels. The words change between
+// versions.
+var noClaudeChannels = regexp.MustCompile(`(?i)channels ignored \(|channels (?:aren't|are not|not) (?:currently )?(?:available|enabled)|channels (?:are )?blocked`)
+
 // claudeChannelAck reports whether terminal output shows the development
 // channels warning with "local development" selected and only the Nullify
 // channel listed.
 func claudeChannelAck(output string) bool {
-	text := ansiSequence.ReplaceAllString(output, " ")
-	text = strings.Join(strings.Fields(strings.ReplaceAll(text, "\u00a0", " ")), " ")
+	text := screenText(output)
 	i := strings.LastIndex(text, "WARNING: Loading development channels")
 	if i < 0 {
 		return false
@@ -631,7 +934,7 @@ func claudeChannelAck(output string) bool {
 	text = text[i:]
 	start := strings.Index(text, "Channels:")
 	end := strings.Index(text, "❯ 1. I am using this for local development")
-	if start < 0 || end < start || !strings.Contains(text[end:], "Enter to confirm") {
+	if start < 0 || end < start || !strings.Contains(strings.ToLower(text[end:]), "enter to confirm") {
 		return false
 	}
 	listed := strings.Fields(strings.TrimPrefix(text[start:end], "Channels:"))

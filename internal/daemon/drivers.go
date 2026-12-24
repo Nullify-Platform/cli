@@ -106,10 +106,10 @@ func (s *Server) driverFor(req CreateSessionRequest, id string) (Driver, error) 
 
 // hooksFor returns the hooks of a terminal backend that reports through
 // hooks, or nil.
-func (s *Server) hooksFor(agent, id, workDir string) (*processHooks, error) {
+func (s *Server) hooksFor(agent, id, workDir, prompt string) (*processHooks, error) {
 	switch agent {
 	case "claude-code":
-		return s.claudeHooks(id, workDir)
+		return s.claudeHooks(id, workDir, prompt)
 	default:
 		return nil, nil
 	}

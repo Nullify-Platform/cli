@@ -533,7 +533,7 @@ func (p *ptySource) Input(actor agentwire.Actor, data []byte) error {
 	if info.Controller == "" || info.Controller != actor.UserID {
 		return fmt.Errorf("%w: take over session %s before typing in its terminal", ErrInvalidAction, p.id)
 	}
-	return p.h.s.WriteTerminal(p.id, data)
+	return p.h.s.typeKeys(p.id, data)
 }
 
 // Resize sets the terminal size.

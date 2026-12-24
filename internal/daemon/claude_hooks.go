@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 var claudeHookEvents = []string{
@@ -16,6 +17,7 @@ var claudeHookEvents = []string{
 	"SessionEnd",
 	"UserPromptSubmit",
 	"PreToolUse",
+	"PermissionRequest",
 	"PostToolUse",
 	"PostToolUseFailure",
 	"Stop",
@@ -139,7 +141,7 @@ func (hs *hookSocket) accept(s *Server) {
 
 func (hs *hookSocket) serve(s *Server, conn net.Conn) {
 	if peerUIDSupported {
-		uid, err := peerUID(conn)
+		uid, _, err := peerIDs(conn)
 		if err != nil || uid != os.Getuid() {
 			return
 		}
@@ -179,7 +181,7 @@ func (hs *hookSocket) serve(s *Server, conn net.Conn) {
 		if writer.Write(ok) != nil {
 			return
 		}
-		relay := relayWriter{w: writer, sid: first.SessionID}
+		relay := relayWriter{conn: conn, w: writer, sid: first.SessionID}
 		obs.relayUp(relay, hello)
 		defer obs.relayDown(relay)
 		for {
@@ -203,9 +205,13 @@ func (hs *hookSocket) serve(s *Server, conn net.Conn) {
 	}
 }
 
+// relayWriteTimeout is how long the relay has to read a message.
+const relayWriteTimeout = 10 * time.Second
+
 type relayWriter struct {
-	w   *Writer
-	sid string
+	conn net.Conn
+	w    *Writer
+	sid  string
 }
 
 func (r relayWriter) send(typ string, body any) error {
@@ -213,12 +219,20 @@ func (r relayWriter) send(typ string, body any) error {
 	if err != nil {
 		return err
 	}
-	return r.w.Write(env)
+	if err := r.conn.SetWriteDeadline(time.Now().Add(relayWriteTimeout)); err != nil {
+		return fmt.Errorf("limit the write to the channel relay: %w", err)
+	}
+	if err := r.w.Write(env); err != nil {
+		_ = r.conn.Close()
+		return err
+	}
+	return nil
 }
 
 // claudeHooks writes the hook settings and channel MCP configuration of a
-// claude-code session and returns the hooks that report it.
-func (s *Server) claudeHooks(id, workDir string) (*processHooks, error) {
+// claude-code session and returns the hooks that report it. Claude gets the
+// first prompt as an argument, because its input box is not ready at the start.
+func (s *Server) claudeHooks(id, workDir, prompt string) (*processHooks, error) {
 	hs, err := s.hookSocket()
 	if err != nil {
 		return nil, err
@@ -259,21 +273,26 @@ func (s *Server) claudeHooks(id, workDir string) (*processHooks, error) {
 		return nil, err
 	}
 
-	obs := newClaudeObserver(s, id)
+	obs := newClaudeObserver(s, id, prompt != "")
 	hs.mu.Lock()
 	hs.observers[id] = obs
 	hs.mu.Unlock()
 
+	args := []string{
+		"--settings", settingsPath,
+		"--mcp-config", channelPath,
+		"--dangerously-load-development-channels", "server:" + claudeChannelName,
+	}
+	if prompt != "" {
+		args = append(args, "--", prompt)
+	}
 	return &processHooks{
-		Args: []string{
-			"--settings", settingsPath,
-			"--mcp-config", channelPath,
-			"--dangerously-load-development-channels", "server:" + claudeChannelName,
-		},
+		Args:   args,
 		Env:    env,
 		Attach: obs.attach,
 		Output: obs.output,
 		Close: func() {
+			obs.ended()
 			hs.mu.Lock()
 			if hs.observers[id] == obs {
 				delete(hs.observers, id)
@@ -295,7 +314,19 @@ func (s *Server) claudeDeliver(id, text string) (bool, error) {
 	if obs == nil {
 		return false, nil
 	}
-	return obs.deliver(text)
+	return true, obs.deliver(text)
+}
+
+// typeKeys writes the keys of a person to the terminal of a session. The
+// observer of a claude-code session follows them.
+func (s *Server) typeKeys(id string, keys []byte) error {
+	write := func() error { return s.WriteTerminal(id, keys) }
+	if v, ok := hookSockets.Load(s); ok {
+		if obs := v.(*hookSocket).observer(id); obs != nil {
+			return obs.keys(keys, write)
+		}
+	}
+	return write()
 }
 
 func (s *Server) claudeHookExe() (string, error) {
@@ -335,7 +366,7 @@ func claudeHookSettings(exe string) map[string]any {
 			Command: shellQuote(exe) + " agent hook " + event,
 			Timeout: claudeHookTimeoutSeconds,
 		}}}
-		if strings.Contains(event, "ToolUse") {
+		if strings.Contains(event, "ToolUse") || event == "PermissionRequest" {
 			m.Matcher = "*"
 		}
 		hooks[event] = []claudeHookMatcher{m}
