@@ -165,17 +165,10 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	if server := values.runtimeServer(); server != "" {
 		_, _ = fmt.Fprintf(k.stdout, "note: %s\n", runtimeServerNote(server))
 	}
-	jobs, err := jobsNote(ctx, k, values)
-	switch {
-	case !o.apply && refusedByRBAC(err):
-		jobs = fmt.Sprintf("this account cannot list the Jobs, so nothing checked which ones the rollback stops and deletes: %v", err)
-	case err != nil:
-		return err
-	}
-	if jobs != "" {
-		_, _ = fmt.Fprintf(k.stdout, "note: %s\n", jobs)
-	}
 	if !o.apply {
+		if err := previewStoppedJobs(ctx, k, values); err != nil {
+			return err
+		}
 		_, _ = fmt.Fprintln(k.stdout, "dry run: nothing changed")
 		return k.printConfirmation(ctx, k.stdout)
 	}

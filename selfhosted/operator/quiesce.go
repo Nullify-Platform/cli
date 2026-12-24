@@ -256,35 +256,46 @@ func releaseJob(release string, cronJobs []string, j job) bool {
 // taskJob reports a Job that the running release started for a scan or a task.
 func taskJob(release string, j job) bool { return j.Metadata.Labels[jobOwnerLabel] == release }
 
-// jobsNote names the unfinished Jobs that stopWorkloads would delete now, or
-// is empty when there is none. It changes nothing.
-func jobsNote(ctx context.Context, k *kube, values *chartValues) (string, error) {
+// previewStoppedJobs prints the unfinished Jobs that a rollback would stop and
+// delete now. It says so when this account cannot list them all, and changes nothing.
+func previewStoppedJobs(ctx context.Context, k *kube, values *chartValues) error {
+	names, err := stoppedJobs(ctx, k, values)
+	if err != nil && !refusedByRBAC(err) {
+		return err
+	}
+	if len(names) > 0 {
+		_, _ = fmt.Fprintf(k.stdout, "note: these Jobs of the release did not finish, and the rollback stops and deletes them first: %s\n", strings.Join(names, ", "))
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(k.stdout, "note: this account cannot list all Jobs, so the rollback can stop and delete more than this preview names: %v\n", err)
+	}
+	return nil
+}
+
+// stoppedJobs names the unfinished Jobs that stopWorkloads would delete now,
+// and counts those of scans and tasks. With an error, it returns what it found
+// before.
+func stoppedJobs(ctx context.Context, k *kube, values *chartValues) ([]string, error) {
 	cronJobs, err := releaseCronJobs(ctx, k)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	var schedules []string
 	for _, item := range cronJobs.Items {
 		schedules = append(schedules, item.Metadata.Name)
 	}
 	owned := func(j job) bool { return releaseJob(k.release, schedules, j) }
-	found, err := unfinishedJobs(ctx, k, owned)
+	names, err := unfinishedJobs(ctx, k, owned)
 	if err != nil {
-		return "", err
-	}
-	jobs := k.in(values.jobsNamespace(k.namespace))
-	tasks, err := unfinishedJobs(ctx, jobs, func(j job) bool { return taskJob(k.release, j) && !owned(j) })
-	if err != nil {
-		return "", err
+		return nil, err
 	}
 
+	jobs := k.in(values.jobsNamespace(k.namespace))
+	tasks, err := unfinishedJobs(ctx, jobs, func(j job) bool { return taskJob(k.release, j) && !owned(j) })
 	if len(tasks) > 0 {
-		found = append(found, fmt.Sprintf("%d of scans and tasks in namespace %s", len(tasks), jobs.namespace))
+		names = append(names, fmt.Sprintf("%d of scans and tasks in namespace %s", len(tasks), jobs.namespace))
 	}
-	if len(found) == 0 {
-		return "", nil
-	}
-	return "these Jobs of the release did not finish, and the rollback stops and deletes them first: " + strings.Join(found, ", "), nil
+	return names, err
 }
 
 // ownedSelector selects the objects that the chart of the release renders.
