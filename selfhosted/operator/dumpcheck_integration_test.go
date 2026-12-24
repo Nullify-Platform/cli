@@ -53,6 +53,7 @@ func TestIntegrationDumpTarget(t *testing.T) {
 			want: []string{"role no_set owns objects of the dump, and owner_role cannot act as it"}, wantErr: ErrCommand, wantText: `must be able to SET ROLE "no_set"`},
 		{name: "a membership without INHERIT", source: "ALTER TABLE public.findings OWNER TO no_inherit;", target: "owner_role",
 			want: []string{"role no_inherit owns objects of the dump, and owner_role cannot act as it"}, wantErr: ErrCommand, wantText: "permission denied for table findings"},
+		{name: "a database with a schema that the dump does not have", target: "owner_role", grants: "SET ROLE owner_role; CREATE SCHEMA later; CREATE TABLE later.a (id int); CREATE TABLE later.b (id int);", want: []string{}},
 		{name: "a database of another owner", target: "postgres", want: []string{}},
 		{name: "a database of another owner without the CREATE right", target: "postgres", grants: "REVOKE CREATE ON SCHEMA public FROM full_member, no_set;",
 			want: []string{"role owner_role makes or owns tables of the dump, and it has no CREATE right on schema public"}, wantErr: ErrCommand, wantText: "permission denied for schema public"},
@@ -114,6 +115,7 @@ func TestIntegrationDumpTarget(t *testing.T) {
 					require.Equal(t, tt.want, got)
 					require.ErrorIs(t, restoreErr, tt.wantErr)
 					require.Contains(t, stderr.String()+fmt.Sprint(restoreErr), tt.wantText)
+					require.NotContains(t, stderr.String(), "NOTICE")
 				})
 			}
 		})

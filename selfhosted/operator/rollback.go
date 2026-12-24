@@ -33,6 +33,8 @@ type helmRevision struct {
 	AppVersion string `json:"app_version"`
 	// current is true when no later revision exists.
 	current bool
+	// lastChart is the chart of the last revision.
+	lastChart string
 }
 
 // rollbackRevision returns the helm revision of the backup, after it checks
@@ -58,7 +60,8 @@ func rollbackRevision(ctx context.Context, k *kube, manifest backupManifest, pri
 	if manifest.ChartVersion != "" && !strings.HasSuffix(revision.Chart, "-"+manifest.ChartVersion) {
 		return helmRevision{}, fmt.Errorf("%w: helm revision %d runs chart %s, the backup was taken on chart %s", ErrInvalidBackup, revision.Revision, revision.Chart, manifest.ChartVersion)
 	}
-	revision.current = history[len(history)-1].Revision <= revision.Revision
+	last := history[len(history)-1]
+	revision.current, revision.lastChart = last.Revision <= revision.Revision, last.Chart
 	if changed := prior.continues(operationUpgrade, operationRollback) && !prior.beforeHelm(); revision.current && !changed {
 		return helmRevision{}, fmt.Errorf("%w: revision %d of the backup is the current revision of release %s; nothing to roll back", ErrInvalidOption, revision.Revision, k.release)
 	}
@@ -186,8 +189,8 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	if _, err := acquireLease(ctx, k, holder, operationRollback, time.Now(), prior.endedHolder()); err != nil {
 		return err
 	}
-	from, _ := installedVersion(ctx, k)
-	j := &journal{Operation: operationRollback, Holder: holder, From: from, To: manifest.ChartVersion, BackupDir: o.backupDir, BackupSHA256: sum, TargetRevision: revision.Revision,
+	installedNow, _ := installedVersion(ctx, k)
+	j := &journal{Operation: operationRollback, Holder: holder, From: rollbackFrom(prior, manifest, revision, installedNow), To: manifest.ChartVersion, BackupDir: o.backupDir, BackupSHA256: sum, TargetRevision: revision.Revision,
 		AfterUpgrade: prior.continues(operationUpgrade) || (prior.continues(operationRollback) && prior.AfterUpgrade),
 		State:        journalRunning, StartedAt: time.Now().UTC()}
 	if prior.continues(operationRollback) {
@@ -247,6 +250,23 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		_, _ = fmt.Fprintf(k.stdout, "note: the interrupted upgrade made these objects, and the CLI did not delete them: %s. Look which of them still exist, and delete those that you do not need\n", strings.Join(j.Left, ", "))
 	}
 	return nil
+}
+
+// rollbackFrom returns the version that a rollback to revision takes the
+// release away from: the chart of the last helm revision. When helm made none
+// after revision, or an earlier run of the same rollback already made it, the
+// journal prior has the version. The facts of the cluster, which give
+// installedNow, can still name the version before an upgrade that stopped early.
+func rollbackFrom(prior *journal, manifest backupManifest, revision helmRevision, installedNow string) string {
+	switch {
+	case prior.continues(operationRollback) && prior.TargetRevision == revision.Revision && prior.From != prior.To:
+		return firstNonEmpty(prior.From, installedNow)
+	case revision.current && prior.continues(operationUpgrade):
+		return firstNonEmpty(prior.To, prior.ChartVersion, installedNow)
+	case revision.current || manifest.ChartVersion == "":
+		return installedNow
+	}
+	return strings.TrimPrefix(revision.lastChart, strings.TrimSuffix(revision.Chart, manifest.ChartVersion))
 }
 
 // changes tells what changed the release before this run of a rollback
