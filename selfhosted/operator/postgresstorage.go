@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -63,3 +64,39 @@ func (a *answers) sizePostgres(ctx context.Context, k *kube) {
 // postgresSizeNote is the line for a values file whose database size was not
 // checked against a cluster.
 const postgresSizeNote = "postgresql.internal.storage is " + newPostgresStorage + ", the size for a new install. On an existing install, set the size that its database volume has: Kubernetes refuses a change."
+
+// bundledPostgresDown reports whether the bundled PostgreSQL of the release has
+// no ready Pod. A release with another database has no such StatefulSet.
+func bundledPostgresDown(ctx context.Context, k *kube) (bool, error) {
+	set := name(k.release, "postgresql")
+	out, err := k.kubectlIn(ctx, "get", "statefulset", set, "--ignore-not-found", "-o", "json")
+	if err != nil {
+		return false, fmt.Errorf("read StatefulSet %s: %w", set, err)
+	}
+	if strings.TrimSpace(string(out)) == "" {
+		return false, nil
+	}
+
+	var installed rolloutItem
+	if err := json.Unmarshal(out, &installed); err != nil {
+		return false, fmt.Errorf("decode StatefulSet %s: %w", set, err)
+	}
+	return installed.Status.ReadyReplicas == 0, nil
+}
+
+// repairsPostgres reports whether diff gives the bundled PostgreSQL new
+// settings while it has no ready Pod, and warns that the change then runs
+// without a backup.
+func repairsPostgres(ctx context.Context, k *kube, diff ConfigDiff) (bool, error) {
+	set := name(k.release, "postgresql")
+	if !slices.Contains(diff.Changed, "StatefulSet/"+k.namespace+"/"+set) {
+		return false, nil
+	}
+	down, err := bundledPostgresDown(ctx, k)
+	if err != nil || !down {
+		return false, err
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: warning: the PostgreSQL of the release (statefulset/%s) is not ready, and this change gives it new settings. "+
+		"The change does not wait for the database first, and no backup of the databases can be made before it. The data stays on the volume of the database\n", set)
+	return true, nil
+}

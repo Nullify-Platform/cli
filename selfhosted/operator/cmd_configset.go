@@ -632,6 +632,10 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		}
 		return nil
 	}
+	repairs, err := repairsPostgres(ctx, k, result.Diff)
+	if err != nil {
+		return err
+	}
 	if !o.apply {
 		if valuesChange {
 			previewStuckPods(ctx, k, out)
@@ -664,7 +668,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	if err != nil {
 		return restoreAfter(ctx, k, snapshots, err)
 	}
-	upgrade := upgradeOptions{release: options, apply: true, allowRemovedValues: true, noBackup: true, noMaintenance: true, noteless: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion, license: s.g.license}
+	upgrade := upgradeOptions{release: options, apply: true, repairsPostgres: repairs, allowRemovedValues: true, noBackup: true, noMaintenance: true, noteless: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion, license: s.g.license}
 	runErr := runUpgrade(ctx, k, cmd.InOrStdin(), upgrade, nil)
 	if runErr != nil && !needsAction(runErr) {
 		restored, restoreErr := restoreSecretKeys(context.WithoutCancel(ctx), k, snapshots)

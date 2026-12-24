@@ -1423,12 +1423,17 @@ func TestUpgradeFlagsRefuseUnsafeCombinations(t *testing.T) {
 	tests := []struct {
 		name string
 		args []string
+		want string
 	}{
 		{name: "resume without apply", args: []string{"upgrade", "--resume"}},
 		{name: "resume with a new target", args: []string{"upgrade", "--resume", "--apply", "--to", "1.3.0"}},
 		{name: "resume without the journal", args: []string{"upgrade", "--resume", "--apply", "--no-maintenance"}},
 		{name: "a release and a chart", args: []string{"upgrade", "--to", "1.3.0", "--chart", "/chart"}},
 		{name: "a backup and no backup", args: []string{"upgrade", "--to", "1.3.0", "--apply", "--backup-dir", "/backup", "--no-backup"}},
+		{name: "a chart version without a chart", args: []string{"upgrade", "--version", "1.3.0"}, want: "give --to 1.3.0"},
+		{name: "a chart version with a chart directory", args: []string{"upgrade", "--version", "1.3.0", "--chart", "/chart"}, want: "give --to 1.3.0"},
+		{name: "a chart version for the check", args: []string{"upgrade", "--check", "--version", "1.3.0"}, want: "give --to 1.3.0"},
+		{name: "a chart version for a resume", args: []string{"upgrade", "--resume", "--apply", "--version", "1.3.0"}, want: "give --to 1.3.0"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1442,6 +1447,7 @@ func TestUpgradeFlagsRefuseUnsafeCombinations(t *testing.T) {
 			err := root.Execute()
 
 			require.ErrorIs(t, err, ErrInvalidOption)
+			require.ErrorContains(t, err, tt.want)
 			require.Empty(t, loggedCalls(t, calls))
 		})
 	}

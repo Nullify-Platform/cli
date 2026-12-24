@@ -60,6 +60,10 @@ type upgradeOptions struct {
 	// allowDataStoreChange lets the values move a data store into or out of
 	// the cluster.
 	allowDataStoreChange bool
+	// repairsPostgres is true for a configuration change that gives a bundled
+	// PostgreSQL that is not ready new settings, so the preflight does not read
+	// the migrations from it.
+	repairsPostgres bool
 	// noteless is true for config set, which prints the change itself.
 	noteless       bool
 	yes            bool
@@ -1150,7 +1154,8 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 	for _, result := range r.results {
 		checked.add(result)
 	}
-	if installed, err := installedRelease(ctx, u.k); err != nil {
+	installed, err := installedRelease(ctx, u.k)
+	if err != nil {
 		checked.warn("backups", "the installed release cannot be read: "+err.Error())
 	} else {
 		checkBackups(ctx, u.k, installed, u.o.backup.skipDatabases && !u.o.noBackup, time.Now(), checked)
@@ -1170,15 +1175,43 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 		_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: secrets init creates %d Secrets after the backup\n", created)
 	}
 
-	err = migratePlan(ctx, u.k, u.o.release, u.k.stdout)
-	if errors.Is(err, ErrMigrationUnsupported) {
-		_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: migrate plan skipped: %v\n", err)
-		return nil
-	}
-	if err != nil {
+	if err := u.planMigrations(ctx, installed); err != nil {
 		return fmt.Errorf("migrate plan: %w", err)
 	}
 	return nil
+}
+
+// planMigrations prints the pending migrations of the target. A change that
+// repairs a stopped bundled PostgreSQL goes on without them when the target has
+// the migration key of the installed release, so that there are none to run.
+// When the plan of another change fails while that PostgreSQL is not ready, the
+// error names the command that can repair it. installed is nil when the release
+// cannot be read.
+func (u *upgradeRun) planMigrations(ctx context.Context, installed *chartValues) error {
+	key := u.values.facts.MigrationKey
+	if u.o.repairsPostgres && installed != nil && key != "" && installed.facts.MigrationKey == key {
+		_, _ = fmt.Fprintln(u.k.stderr, "nullify selfhosted: migrate plan skipped: PostgreSQL is not ready, and this change has the migrations of the installed release")
+		return nil
+	}
+
+	planErr := migratePlan(ctx, u.k, u.o.release, u.k.stdout)
+	if errors.Is(planErr, ErrMigrationUnsupported) {
+		_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: migrate plan skipped: %v\n", planErr)
+		return nil
+	}
+	if planErr == nil {
+		return nil
+	}
+	down, err := bundledPostgresDown(ctx, u.k)
+	if err != nil {
+		return errors.Join(planErr, err)
+	}
+	if !down {
+		return planErr
+	}
+	return fmt.Errorf("%w. The PostgreSQL of the release (statefulset/%s) is not ready, so its migrations cannot be read. nullify selfhosted logs postgresql shows why. "+
+		"When a wrong setting stopped it, correct that setting first: nullify selfhosted config set postgresql.internal.<setting>=<value> --apply. That command does not need the database",
+		planErr, name(u.k.release, "postgresql"))
 }
 
 // helmUpgrade upgrades the release to the chart. The migration hook runs
