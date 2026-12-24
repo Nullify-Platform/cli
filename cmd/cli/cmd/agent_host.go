@@ -28,7 +28,7 @@ func addAgentHostCommands(root *cobra.Command) {
 		Use:   "enroll",
 		Short: "Enrol this machine as an agent host",
 		Long: "Enrol this machine so the Nullify daemon links it to Nullify. On a laptop, enrolment uses your login and only you " +
-			"may drive its sessions remotely. On a server, pass --code with an enrolment code from Settings > Agent hosts; " +
+			"may drive its sessions remotely. On a server, pass --code with a one-time enrolment code from an admin; " +
 			"server operators then drive it. The host token is stored in ~/.nullify/agent/host.json (mode 0600).\n\n" +
 			agentHostServerRequirement,
 		Args: cobra.NoArgs,
@@ -36,7 +36,7 @@ func addAgentHostCommands(root *cobra.Command) {
 			return runAgentEnroll(cmd, code, label, makeDefault)
 		},
 	}
-	enrollCmd.Flags().StringVar(&code, "code", "", "enrolment code for a server host (from Settings > Agent hosts)")
+	enrollCmd.Flags().StringVar(&code, "code", "", "one-time enrolment code for a server host (from an admin)")
 	enrollCmd.Flags().StringVar(&label, "label", "", "name to show for this host (default: the hostname)")
 	enrollCmd.Flags().BoolVar(&makeDefault, "default", false, "send the sessions you start on this machine to this instance (the first enrolment is the default)")
 
@@ -54,7 +54,7 @@ func addAgentHostCommands(root *cobra.Command) {
 	unenrollCmd := &cobra.Command{
 		Use:   "unenroll",
 		Short: "Remove this machine's enrolment for the current instance",
-		Long:  "Delete the local host token. The daemon stops its agent link within 15 seconds. Revoke the host in Settings > Agent hosts to end it on the server too.",
+		Long:  "Delete the local host token. The daemon stops its agent link within 15 seconds. The host stays listed in Nullify until its owner or an admin revokes it.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			host, err := resolveHostE(cmd.Context())
@@ -209,7 +209,7 @@ func enrollError(err error) error {
 	case errors.Is(err, agentlink.ErrUnsupported):
 		return withExitCode(1, err)
 	case errors.Is(err, agentlink.ErrCodeRefused):
-		return withExitCode(1, fmt.Errorf("%w; ask an admin for a new code in Settings > Agent hosts", err))
+		return withExitCode(1, fmt.Errorf("%w; ask an admin for a new code", err))
 	case errors.Is(err, agentlink.ErrLoginRefused):
 		return authError("%w. Run 'nullify auth login' and try again", err)
 	default:

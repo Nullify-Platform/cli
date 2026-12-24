@@ -553,17 +553,19 @@ nullify agent delete <session-id>                          # a session that has 
 
 Enrol a laptop or server so its coding agent sessions show in every Nullify client and take messages, approvals and commands from the web, desktop, mobile, Slack and Teams. The daemon links over one outbound connection; nothing listens on the machine.
 
-Agent hosts need a Nullify server that supports them, and this support is not generally available yet. On a server without it, `nullify agent enroll` stops with `this Nullify instance does not support agent link yet` and does not enrol the machine; local sessions work as before.
+On an older Nullify server that does not support agent hosts, `nullify agent enroll` stops with `this Nullify instance does not support agent link yet` and does not enrol the machine; local sessions work as before.
 
 ```sh
 nullify agent enroll                  # laptop: uses your login; only you may drive its sessions remotely
-nullify agent enroll --code K7QX-4M2P # server: code from Settings > Agent hosts; server operators drive it
+nullify agent enroll --code K7QX-4M2P # server: one-time code from an admin; server operators drive it
 nullify agent roots add ~/work        # allow remote session starts under ~/work (none by default)
 nullify agent sync metadata           # send status, tool names and approvals only, never transcript text
 nullify daemon start                  # links to Nullify by itself while the machine is enrolled
 nullify agent status                  # enrolment, sync setting, roots and link state
 nullify agent unenroll
 ```
+
+An admin creates a server code with `POST /manager/agent-hosts` of the Nullify API. The code works once and expires after 24 hours. `nullify agent unenroll` removes only the token on the machine; to revoke the host in Nullify too, the owner of the laptop or an admin calls `DELETE /manager/agent-hosts/{hostId}`. `nullify agent status` shows the host id while the machine is enrolled.
 
 The host token is stored in `~/.nullify/agent/host.json` (mode 0600) and is renewed at half its life. A revoked host stops its link with a clear message; local sessions keep running. An instance without agent link support is left alone and checked again hourly.
 
