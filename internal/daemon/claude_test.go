@@ -878,36 +878,48 @@ func TestAStartQuestionOfClaudeGetsNoKeys(t *testing.T) {
 		return func(o *claudeObserver) { _ = o.keys([]byte(text), func() error { return nil }) }
 	}
 	after := func(d time.Duration) func(*claudeObserver) { return func(*claudeObserver) { time.Sleep(d) } }
+	acked := func(o *claudeObserver) {
+		_ = o.r.(*fakeReport).answerers["claude_start_1"](context.Background(), agentlink.AnswerValue{OptionID: startAnswered})
+	}
+	const (
+		ask      = "ask claude_start_1 Claude Code waits for an answer in its terminal"
+		withdraw = "withdraw claude_start_1"
+	)
 	tests := []struct {
 		name      string
 		steps     []func(*claudeObserver)
 		want      []string
-		wantNotes []string
+		wantCalls []string
 	}{
-		{name: "the question stays open", steps: []func(*claudeObserver){started, asks, message, after(time.Minute)}, wantNotes: []string{claudeAsksAtStart}},
-		{name: "the person moves to another option", steps: []func(*claudeObserver){started, asks, message, keys("\x1b[B"), after(time.Minute)}, wantNotes: []string{claudeAsksAtStart}},
-		{name: "the person answers after the message", steps: []func(*claudeObserver){started, asks, message, after(time.Second), keys("\x1b[B"), keys("\r"), after(claudeTakesMessage), taken}, want: []string{paste, "\r"}},
+		{name: "the question stays open", steps: []func(*claudeObserver){started, asks, message, after(time.Minute)}, wantCalls: []string{ask}},
+		{name: "the question comes before the first hook", steps: []func(*claudeObserver){asks, after(claudeShows)}, wantCalls: []string{ask}},
+		{name: "the question is gone at once", steps: []func(*claudeObserver){started, asks, keys("\r"), after(claudeShows)}},
+		{name: "the person moves to another option", steps: []func(*claudeObserver){started, asks, message, keys("\x1b[B"), after(time.Minute)}, wantCalls: []string{ask}},
+		{name: "the person closes the request and not the question", steps: []func(*claudeObserver){started, asks, message, after(claudeShows), acked, asks, after(time.Minute)}, wantCalls: []string{ask}},
+		{name: "the person answers after the message", steps: []func(*claudeObserver){started, asks, message, after(claudeShows), keys("\x1b[B"), keys("\r"), after(claudeTakesMessage), taken}, want: []string{paste, "\r"}, wantCalls: []string{ask, withdraw}},
 		{name: "the person answers before the message", steps: []func(*claudeObserver){started, asks, keys("\x1b"), message, taken}, want: []string{paste, "\r"}},
 		{name: "the question takes the text of the message", steps: []func(*claudeObserver){started, message, asks, after(2 * claudeTakesMessage), keys("\r"), after(2 * claudeTakesMessage), taken},
-			want: []string{paste, "\r", "\r", paste, "\r"}, wantNotes: []string{claudeAsksAtStart}},
+			want: []string{paste, "\r", "\r", paste, "\r"}, wantCalls: []string{ask, withdraw}},
 		{name: "the text of the message is still in the input box", steps: []func(*claudeObserver){started, message, asks, after(2 * claudeTakesMessage), keys("\r"), after(claudeTakesMessage), taken},
-			want: []string{paste, "\r", "\r"}, wantNotes: []string{claudeAsksAtStart}},
-		{name: "the same words after the first message", steps: []func(*claudeObserver){started, taken, event("Stop", `{}`), asks, message, taken}, want: []string{paste, "\r"}},
+			want: []string{paste, "\r", "\r"}, wantCalls: []string{ask, withdraw}},
+		{name: "the same words after the first message", steps: []func(*claudeObserver){started, taken, event("Stop", `{}`), asks, message, taken, after(claudeShows)}, want: []string{paste, "\r"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				var got, notes []string
+				var got []string
+				report := &fakeReport{answerers: map[string]Answerer{}}
 				o := testObserver(t, false)
+				o.r = report
 				o.write = func(p []byte) error { got = append(got, string(p)); return nil }
-				o.note = func(text string) { notes = append(notes, text) }
 				for _, step := range tt.steps {
 					step(o)
 					synctest.Wait()
 				}
+				calls, _ := report.snapshot()
 
 				require.Equal(t, tt.want, got)
-				require.Equal(t, tt.wantNotes, notes)
+				require.Equal(t, tt.wantCalls, calls)
 				o.ended()
 				time.Sleep(2 * claudeWaits)
 			})
@@ -960,25 +972,36 @@ func TestOnlyANumberAnswersAQuestionOfClaude(t *testing.T) {
 	}
 }
 
-func TestClaudeObserverSaysThatClaudeDidNotStart(t *testing.T) {
+func TestClaudeObserverAsksWhenClaudeDidNotStart(t *testing.T) {
+	const ask = "ask claude_start_1 Claude Code waits for an answer in its terminal"
+	started := func(o *claudeObserver) { o.hook("SessionStart", json.RawMessage(`{"source":"startup"}`)) }
+	nothing := func(*claudeObserver) {}
 	tests := []struct {
-		name  string
-		steps func(o *claudeObserver)
-		want  []string
+		name   string
+		before func(o *claudeObserver)
+		after  func(o *claudeObserver)
+		want   []string
 	}{
-		{name: "Claude called a hook", steps: func(o *claudeObserver) { o.hook("SessionStart", json.RawMessage(`{"source":"startup"}`)) }},
-		{name: "the session ended before", steps: func(o *claudeObserver) { o.ended() }},
-		{name: "Claude waits at a question of its own", steps: func(*claudeObserver) {},
-			want: []string{"Claude Code did not start its work. It can wait for an answer: open the terminal of the session. Nullify supports Claude Code 2.1.280 and later."}},
+		{name: "Claude called a hook", before: started, after: nothing},
+		{name: "the session ended before", before: func(o *claudeObserver) { o.ended() }, after: nothing},
+		{name: "Claude waits at a question of its own", before: nothing, after: nothing, want: []string{ask}},
+		{name: "Claude starts after the answer", before: nothing, after: started, want: []string{ask, "withdraw claude_start_1"}},
+		{name: "the session ends at the question", before: nothing, after: func(o *claudeObserver) { o.ended() }, want: []string{ask, "withdraw claude_start_1"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var notes []string
+			report := &fakeReport{answerers: map[string]Answerer{}}
 			o := testObserver(t, true)
-			o.note = func(text string) { notes = append(notes, text) }
-			tt.steps(o)
+			o.r = report
+			tt.before(o)
 			o.checkStarted()
-			require.Equal(t, tt.want, notes)
+			tt.after(o)
+			calls, _ := report.snapshot()
+
+			require.Equal(t, tt.want, calls)
+			for _, req := range report.requests {
+				require.ErrorIs(t, req.Validate(), nil)
+			}
 		})
 	}
 }

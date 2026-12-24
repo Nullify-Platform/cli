@@ -379,6 +379,15 @@ type claudeObserver struct {
 	// with no hook.
 	start    strings.Builder
 	prompted bool
+	// startSeen is set when start shows a question.
+	startSeen bool
+
+	// startMu keeps the calls that open and close a start request in order.
+	startMu sync.Mutex
+	// startRequest is the open request that tells that Claude waits at its
+	// start, and startRequests counts them.
+	startRequest  string
+	startRequests int
 
 	write func(p []byte) error
 	note  func(text string)
@@ -411,6 +420,7 @@ func (o *claudeObserver) report() Report {
 
 func (o *claudeObserver) hook(event string, raw json.RawMessage) {
 	o.follow(event, raw)
+	o.closeStart()
 	defer o.flush()
 	r := o.report()
 	if r == nil {
@@ -655,7 +665,7 @@ func (o *claudeObserver) follow(event string, raw json.RawMessage) {
 		}
 	case "UserPromptSubmit":
 		o.prompted = true
-		o.start.Reset()
+		o.resetStartLocked()
 		o.idle, o.first, o.draft, o.draftNoted, o.asking, o.taken = false, false, false, false, nil, o.typed
 		if _, meta := unwrapChannelPrompt(p.Prompt); meta != nil {
 			o.channels, o.sent = true, nil
@@ -691,7 +701,7 @@ func (o *claudeObserver) keys(p []byte, write func() error) error {
 	switch {
 	case o.startAsksLocked():
 		if claudeChoice.MatchString(text) || text == "\r" || text == "\x1b" {
-			o.start.Reset()
+			o.resetStartLocked()
 		}
 	case text == "", text == "\x03", o.questionLocked():
 	case text == "\r" && !o.draft:
@@ -699,6 +709,7 @@ func (o *claudeObserver) keys(p []byte, write func() error) error {
 		o.draft = true
 	}
 	o.mu.Unlock()
+	o.closeStart()
 	if err := write(); err != nil || text != "\x03" {
 		return err
 	}
@@ -834,9 +845,8 @@ type claudeTyping struct {
 	enters int
 	// pasted is set when the terminal got the text.
 	pasted bool
-	// asked is set when Claude showed a question of its own meanwhile, and
-	// noted when the session says so.
-	asked, noted bool
+	// asked is set when Claude showed a question of its own meanwhile.
+	asked bool
 }
 
 func (o *claudeObserver) typeLocked(msg *claudeMessage) {
@@ -896,8 +906,6 @@ func (o *claudeObserver) typeMessage(text string) error {
 
 const notTaken = "Claude Code did not take the last message. Open the terminal of the session to see why."
 
-const claudeAsksAtStart = "Claude Code asks a question in its terminal, and a message waits for the answer. Open the terminal of the session and answer it."
-
 // checkTaken looks whether Claude took the message t. If not, it presses Enter
 // again, and says so in the session after the last Enter. It presses nothing
 // while Claude asks a question of its own. Such a question swallows the text,
@@ -914,10 +922,7 @@ func (o *claudeObserver) checkTaken(t *claudeTyping) {
 	case !lost:
 		return
 	case asks:
-		if !t.noted {
-			o.note(claudeAsksAtStart)
-		}
-		t.asked, t.noted = true, true
+		t.asked = true
 	case blocked, t.enters == 0:
 		o.note(notTaken)
 		return
@@ -955,15 +960,64 @@ func (o *claudeObserver) checkWaits(msg *claudeMessage) {
 	}
 }
 
-// checkStarted says in the session when Claude still waits at a question of
+// claudeShows is how long a question of Claude stays on the screen before it
+// is a request. Claude draws its screen in parts, and the daemon answers the
+// channel warning at once.
+const claudeShows = 2 * time.Second
+
+// startAnswered is the only option of a start request.
+const startAnswered = "answered"
+
+// checkStarted opens a start request when Claude still waits at a question of
 // its own, or does not call the hooks.
 func (o *claudeObserver) checkStarted() {
+	o.askStart("Claude Code did not start its work. Open the terminal of the session: it can wait for an answer. "+supportedClaude(),
+		func() bool { return !o.started })
+}
+
+// askStart opens a request that says that Claude waits for a person at its
+// terminal, when waits reports so with the lock held. The answer to it only
+// closes the request: it presses no key.
+func (o *claudeObserver) askStart(question string, waits func() bool) {
+	o.startMu.Lock()
+	defer o.startMu.Unlock()
 	o.mu.Lock()
-	waits := !o.started && !o.done
-	o.mu.Unlock()
-	if waits {
-		o.note("Claude Code did not start its work. It can wait for an answer: open the terminal of the session. " + supportedClaude())
+	r := o.r
+	if r == nil || o.done || o.startRequest != "" || !waits() {
+		o.mu.Unlock()
+		return
 	}
+	o.startRequests++
+	id := fmt.Sprintf("claude_start_%d", o.startRequests)
+	o.startRequest = id
+	o.mu.Unlock()
+
+	r.Ask(agentwire.Request{
+		RequestID: id, Kind: agentwire.RequestQuestion, Title: "Claude Code waits for an answer in its terminal", Question: question,
+		AnswerType: agentwire.AnswerSingleChoice, Options: []agentwire.RequestOption{{ID: startAnswered, Label: "I answered it in the terminal"}},
+	}, func(context.Context, agentlink.AnswerValue) error {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		if o.startRequest == id {
+			o.startRequest = ""
+		}
+		return nil
+	})
+}
+
+// closeStart withdraws the start request when Claude no longer waits.
+func (o *claudeObserver) closeStart() {
+	o.startMu.Lock()
+	defer o.startMu.Unlock()
+	o.mu.Lock()
+	r, id := o.r, o.startRequest
+	if id == "" || !o.done && (!o.started || o.startAsksLocked()) {
+		o.mu.Unlock()
+		return
+	}
+	o.startRequest = ""
+	o.mu.Unlock()
+	r.Withdraw(id)
 }
 
 // ended says in the session how many messages Claude never took.
@@ -972,6 +1026,7 @@ func (o *claudeObserver) ended() {
 	waiting := len(o.queue) + len(o.sent)
 	o.queue, o.sent, o.done = nil, nil, true
 	o.mu.Unlock()
+	o.closeStart()
 	if waiting > 0 {
 		o.note(fmt.Sprintf("The session ended before Claude Code took %d waiting message(s).", waiting))
 	}
@@ -1001,6 +1056,12 @@ func (o *claudeObserver) output(p []byte) {
 	if !o.prompted {
 		addScreen(&o.start, p)
 	}
+	if !o.startSeen && o.startAsksLocked() {
+		o.startSeen = true
+		time.AfterFunc(claudeShows, func() {
+			o.askStart("Claude Code asks a question at its start, and messages wait for the answer. Open the terminal of the session and answer it.", o.startAsksLocked)
+		})
+	}
 	warns := !o.started && !o.acked && !o.noChannels
 	says := !o.worked && !o.channels && !o.noChannels
 	if !warns && !says {
@@ -1017,7 +1078,7 @@ func (o *claudeObserver) output(p []byte) {
 	if press {
 		o.acked = true
 		o.screen.Reset()
-		o.start.Reset()
+		o.resetStartLocked()
 	}
 	o.mu.Unlock()
 	if late {
@@ -1051,10 +1112,12 @@ var claudeAsks = regexp.MustCompile(`(?i)entertoconfirm|esctodecline|esctocancel
 // takes its first message, for example about a new permission mode. Claude
 // calls no hook for it, and an Enter would answer it.
 func (o *claudeObserver) startAsksLocked() bool {
-	if o.prompted || o.first {
-		return false
-	}
-	return claudeAsks.MatchString(strings.ReplaceAll(screenText(o.start.String()), " ", ""))
+	return !o.prompted && claudeAsks.MatchString(strings.ReplaceAll(screenText(o.start.String()), " ", ""))
+}
+
+func (o *claudeObserver) resetStartLocked() {
+	o.start.Reset()
+	o.startSeen = false
 }
 
 var ansiSequence = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[@-Z\\-_]`)
