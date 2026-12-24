@@ -121,7 +121,7 @@ func TestAttach(t *testing.T) {
 			wantInput: "ls\r\x1d", wantCommands: []string{"takeover", "release"}},
 		{name: "take over and give back with keys", frames: []agentwire.StreamFrame{data(1, "READY")}, typing: []typing{{"READY", "\x1dt"}, {"You have control", "a"}, {"You have control", "\x1dr"}, {"You gave back control", "b"}, {"You gave back control", leave}},
 			wantInput: "a", wantCommands: []string{"takeover", "release"}},
-		{name: "the keys show again after a new connection with control", takeOver: true, later: []agentwire.StreamFrame{closed(agentwire.StreamCloseExpired)}, typing: []typing{{"\x1b[0;7m " + helpKeys, leave}}, wantJoins: 3, wantCommands: []string{"takeover", "release"}},
+		{name: "the keys show again after a new connection with control", frames: []agentwire.StreamFrame{data(1, "READY")}, later: []agentwire.StreamFrame{closed(agentwire.StreamCloseExpired)}, typing: []typing{{"READY", "\x1dt"}, {"\x1b[0;7m " + helpKeys, leave}}, wantJoins: 3, wantCommands: []string{"takeover", "release"}},
 		{name: "a person who only watches cannot release", frames: []agentwire.StreamFrame{data(1, "READY")}, typing: []typing{{"READY", "\x1dr"}, {"You do not have control", leave}}},
 		{name: "a repeated frame is drawn once", frames: []agentwire.StreamFrame{data(1, "one"), data(1, "one"), data(2, "two!")}, typing: []typing{{"two!", leave}}, wantScreen: "onetwo!"},
 		{name: "an attack on the terminal is dropped", frames: []agentwire.StreamFrame{data(1, "a\x1b]52;c;ZXZpbA=="), data(2, "\x07b\x1b[6nc!")}, typing: []typing{{"c!", leave}}, wantScreen: "abc!"},
