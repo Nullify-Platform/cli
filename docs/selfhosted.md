@@ -212,8 +212,10 @@ workload.
 - **A stopped database.** `config set --apply` reads the pending migrations
   from the database first. When the PostgreSQL of the release is not ready and
   the change gives it new settings, `config set` goes on without this step. It
-  warns that no backup can be made. Another change stops, and the error names
-  the `config set postgresql.internal…` command to run first.
+  warns that no backup can be made, and names the command for a Pod that keeps
+  the earlier settings. When a later step of this change fails, the release
+  keeps the new values, because the earlier ones stopped the database. Another
+  change stops, and the error names the commands that can repair the database.
 - **Chart refusals before helm.** `config set` refuses the value combinations
   that the chart refuses, with the message of the chart, before it renders the
   chart.

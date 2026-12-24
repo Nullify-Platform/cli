@@ -1431,9 +1431,10 @@ func TestUpgradeFlagsRefuseUnsafeCombinations(t *testing.T) {
 		{name: "a release and a chart", args: []string{"upgrade", "--to", "1.3.0", "--chart", "/chart"}},
 		{name: "a backup and no backup", args: []string{"upgrade", "--to", "1.3.0", "--apply", "--backup-dir", "/backup", "--no-backup"}},
 		{name: "a chart version without a chart", args: []string{"upgrade", "--version", "1.3.0"}, want: "give --to 1.3.0"},
-		{name: "a chart version with a chart directory", args: []string{"upgrade", "--version", "1.3.0", "--chart", "/chart"}, want: "give --to 1.3.0"},
-		{name: "a chart version for the check", args: []string{"upgrade", "--check", "--version", "1.3.0"}, want: "give --to 1.3.0"},
-		{name: "a chart version for a resume", args: []string{"upgrade", "--resume", "--apply", "--version", "1.3.0"}, want: "give --to 1.3.0"},
+		{name: "a chart version with a v", args: []string{"upgrade", "--version", "v1.3.0"}, want: "give --to 1.3.0"},
+		{name: "a chart version with a chart directory", args: []string{"upgrade", "--version", "1.3.0", "--chart", "/chart"}, want: "Leave it out"},
+		{name: "a chart version for the check", args: []string{"upgrade", "--check", "--version", "1.3.0"}, want: "Leave it out"},
+		{name: "a chart version for a resume", args: []string{"upgrade", "--resume", "--apply", "--version", "1.3.0"}, want: "Leave it out"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

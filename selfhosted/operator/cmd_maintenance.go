@@ -221,7 +221,11 @@ func upgradeCommand(s *settings) *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if s.version != "" && !strings.HasPrefix(s.chart, "oci://") {
-				return fmt.Errorf("%w: upgrade uses --version only as the version of an OCI chart (--chart oci://...). To choose the release, give --to %s. Nothing changed", ErrInvalidOption, s.version)
+				advice := "To choose the release, give --to " + strings.TrimPrefix(s.version, "v")
+				if check || o.resume || s.chart != "" {
+					advice = "Leave it out"
+				}
+				return fmt.Errorf("%w: upgrade uses --version only as the version of an OCI chart (--chart oci://...). %s. Nothing changed", ErrInvalidOption, advice)
 			}
 			if check {
 				return s.upgradeCheck(cmd, &source, o)

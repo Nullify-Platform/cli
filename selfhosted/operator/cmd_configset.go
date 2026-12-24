@@ -632,7 +632,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		}
 		return nil
 	}
-	repairs, err := repairsPostgres(ctx, k, result.Diff)
+	postgres, err := newPostgresChange(ctx, k, result.Diff)
 	if err != nil {
 		return err
 	}
@@ -668,9 +668,21 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	if err != nil {
 		return restoreAfter(ctx, k, snapshots, err)
 	}
-	upgrade := upgradeOptions{release: options, apply: true, repairsPostgres: repairs, allowRemovedValues: true, noBackup: true, noMaintenance: true, noteless: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion, license: s.g.license}
+	upgrade := upgradeOptions{release: options, apply: true, postgresChange: postgres, allowRemovedValues: true, noBackup: true, noMaintenance: true, noteless: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion, license: s.g.license}
 	runErr := runUpgrade(ctx, k, cmd.InOrStdin(), upgrade, nil)
-	if runErr != nil && !needsAction(runErr) {
+	keeps := false
+	if runErr != nil && !needsAction(runErr) && !errors.Is(runErr, ErrNotConfirmed) {
+		var stateErr error
+		if keeps, stateErr = postgres.keepsRevision(context.WithoutCancel(ctx), k, before0); stateErr != nil {
+			runErr = errors.Join(runErr, stateErr)
+		}
+	}
+	if keeps {
+		runErr = fmt.Errorf("%w. Release %s keeps the new values, because PostgreSQL was not ready with the earlier ones. "+
+			"If its Pod still keeps the earlier settings, run %s. Then run nullify selfhosted health", runErr, k.release, k.kubectlHint("delete pod "+name(k.release, "postgresql")+"-0"))
+		ctx = context.WithoutCancel(ctx)
+	}
+	if runErr != nil && !needsAction(runErr) && !keeps {
 		restored, restoreErr := restoreSecretKeys(context.WithoutCancel(ctx), k, snapshots)
 		result.RolledBack, err = rollbackConfig(context.WithoutCancel(ctx), k, before0, options.timeout)
 		var reapplyErr error
@@ -693,12 +705,12 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 
 	state, err := readSetupState(ctx, k)
 	if err != nil {
-		return err
+		return errors.Join(runErr, err)
 	}
 	if state == nil {
 		state = &setupState{OwnValues: true, Context: k.context}
 		if state.ClusterID, err = clusterID(ctx, k); err != nil {
-			return err
+			return errors.Join(runErr, err)
 		}
 	}
 	if len(state.values) > 0 {
@@ -706,12 +718,12 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	}
 	state.values = raw
 	if err := state.save(ctx, k); err != nil {
-		return fmt.Errorf("release %s has the new values, but %w. Run the same command again to record them", k.release, err)
+		return errors.Join(runErr, fmt.Errorf("release %s has the new values, but %w. Run the same command again to record them", k.release, err))
 	}
 	result.Revision, _ = currentRevision(ctx, k)
 	if o.writesSecrets() {
-		if err := restartDeployments(ctx, k, out, options.timeout); err != nil {
-			return err
+		if err := restartDeployments(cmd.Context(), k, out, options.timeout); err != nil {
+			return errors.Join(runErr, err)
 		}
 	}
 	setData(out, result)
