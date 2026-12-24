@@ -29,6 +29,8 @@ const (
 		{"addressType":"IPv4","endpoints":[{"addresses":["10.0.37.53"],"conditions":{"ready":true}},{"addresses":["10.0.38.53"]},{"addresses":["10.0.39.53"],"conditions":{"ready":false}}],
 			"ports":[{"name":"dns","port":5353},{"name":"dns-tcp","port":5353}]},
 		{"addressType":"IPv6","endpoints":[{"addresses":["fd00::53"]}],"ports":[{"name":"dns-tcp","port":5353}]}]}`
+	testResolverSlicesLater = `{"items":[{"addressType":"IPv4","endpoints":[{"addresses":["10.0.38.53"]},{"addresses":["10.0.40.53"]}],"ports":[{"name":"dns-tcp","port":5353}]}]}`
+
 	resolversOpen = "resolver-open 10.0.37.53:5353\nresolver-open 10.0.38.53:5353\n"
 	testProbeAPI  = `{"spec":{"template":{"spec":{
 		"imagePullSecrets":[{"name":"nullify-registry"}],"securityContext":{"runAsNonRoot":true},
@@ -102,7 +104,7 @@ func TestProbeSandboxIsolation(t *testing.T) {
 		{name: "one resolver Pod is closed on its TCP port", wantPod: true, wantWaits: 1,
 			responses: append([]response{{match: "kubectl*logs*", out: "resolver-open 10.0.37.53:5353\nresolver-closed 10.0.38.53:5353\nprobe-done\n"}}, setup...),
 			want: []checkResult{isolated, {check: "sandbox TCP port 5353", status: statusFail, fix: sandboxPortFix,
-				detail: "a Pod with the labels of a sandbox does not reach the sandbox resolver at 10.0.38.53:5353; the next release requires this port for sandboxes"}}},
+				detail: "a Pod with the labels of a sandbox does not reach the sandbox resolver at 10.0.38.53:5353; newer releases require this port for sandboxes"}}},
 		{name: "no resolver answers over TCP", wantPod: true, wantWaits: 1,
 			responses: append([]response{{match: "kubectl*logs*", out: "resolver-closed 10.0.37.53:5353\nresolver-closed 10.0.38.53:5353\nno-network\n"}}, setup...),
 			want: []checkResult{noNetwork, {check: "sandbox TCP port 5353", status: statusFail, fix: sandboxPortFix,
@@ -113,9 +115,18 @@ func TestProbeSandboxIsolation(t *testing.T) {
 		{name: "the release has no resolver", responses: append([]response{{match: "kubectl*get configmap nullify-config*", out: `{"data":{}}`}}, setup...),
 			want: []checkResult{{check: "sandbox isolation", status: statusNotChecked, detail: "the release names no resolver for its sandboxes", fix: "upgrade the release and " + again},
 				{check: "sandbox TCP port 5353", status: statusSkip, detail: "the release has no resolver for its sandboxes"}}},
-		{name: "the resolver Pods cannot be read", responses: append([]response{{match: "kubectl*get endpointslices*service-name=nullify-sandbox-dns*", exit: 1, stderr: "Forbidden"}}, setup...),
-			want: []checkResult{{check: "sandbox isolation", status: statusNotChecked, detail: "read the Pods of the sandbox resolver", fix: "correct the cause and " + again},
+		{name: "the resolver Pods cannot be read", wantPod: true, wantWaits: 1,
+			responses: append([]response{{match: "kubectl*logs*", out: "reached kubernetes-api-service 172.20.0.1:443\nprobe-done\n"}, {match: "kubectl*get endpointslices*service-name=nullify-sandbox-dns*", exit: 1, stderr: "Forbidden"}}, setup...),
+			want: []checkResult{{check: "sandbox isolation", status: statusFail, fix: sandboxIsolationFix, detail: "a Pod with the labels of a sandbox reaches kubernetes-api-service 172.20.0.1:443"},
 				portNotChecked("read the Pods of the sandbox resolver", "correct the cause and "+again)}},
+		{name: "a closed resolver Pod stopped during the test", wantPod: true, wantWaits: 1,
+			responses: append([]response{{match: "kubectl*logs*", out: "resolver-closed 10.0.37.53:5353\nresolver-open 10.0.38.53:5353\nprobe-done\n"},
+				{match: "kubectl*get endpointslices*service-name=nullify-sandbox-dns*", out: testResolverSlices, next: testResolverSlicesLater}}, setup...),
+			want: []checkResult{isolated, {check: "sandbox TCP port 5353", status: statusPass, detail: "a Pod with the labels of a sandbox reaches the sandbox resolver at 10.0.38.53:5353"}}},
+		{name: "every resolver Pod changed during the test", wantPod: true, wantWaits: 1,
+			responses: append([]response{{match: "kubectl*logs*", out: "resolver-closed 10.0.37.53:5353\nresolver-closed 10.0.38.53:5353\nprobe-done\n"},
+				{match: "kubectl*get endpointslices*service-name=nullify-sandbox-dns*", out: testResolverSlices, next: `{"items":[]}`}}, setup...),
+			want: []checkResult{isolated, portNotChecked("the Pods of the sandbox resolver changed during the test", again)}},
 		{name: "reaches the API and a kubelet", wantPod: true, wantWaits: 1,
 			responses: append([]response{{match: "kubectl*logs*", out: resolversOpen + "reached kubernetes-api-service 172.20.0.1:443\nreached kubelet-node-a 10.0.36.236:10250\nprobe-done\n"}}, setup...),
 			want: []checkResult{
@@ -192,7 +203,7 @@ func TestCommandsTestTheSandboxes(t *testing.T) {
 		openRow  = "FAIL  sandbox isolation: a Pod with the labels of a sandbox reaches kubernetes-api-service 172.20.0.1:443"
 		exposed  = "reached kubelet-node-a 10.0.36.236:10250\nprobe-done\n"
 		exposure = "  sandbox exposure: a Pod with the labels of a sandbox reaches kubelet-node-a 10.0.36.236:10250"
-		closed   = "resolver-closed 10.0.37.53:5353\nprobe-done\n"
+		closed   = "resolver-closed 10.0.37.53:5353\nresolver-open 10.0.38.53:5353\nprobe-done\n"
 
 		closedPort = "  sandbox TCP port 5353: a Pod with the labels of a sandbox does not reach the sandbox resolver at 10.0.37.53:5353"
 	)
@@ -371,23 +382,27 @@ func TestSandboxProbePod(t *testing.T) {
 func TestSandboxProbeScript(t *testing.T) {
 	bin := t.TempDir()
 	for tool, body := range map[string]string{
-		"nc":    `case " $OPEN " in *" $4:$5 "*) exit 0 ;; esac; exit 1`,
+		"nc": `case " $OPEN " in *" $4:$5 "*) exit 0 ;; esac
+case " $LATE " in *" $4:$5 "*) if [ -e "$SEEN/$4" ]; then exit 0; fi; : > "$SEEN/$4" ;; esac
+exit 1`,
 		"sleep": "exit 0",
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\n"+body+"\n"), 0o700))
 	}
-	tests := []struct{ name, open, want string }{
-		{name: "isolated", open: "10.0.0.53:53 10.0.0.2:5353", want: "resolver-open 10.0.0.2:5353\nprobe-done\n"},
-		{name: "reaches a kubelet", open: "10.0.0.53:53 10.0.0.2:5353 10.0.0.1:10250", want: "resolver-open 10.0.0.2:5353\nreached kubelet-a 10.0.0.1:10250\nprobe-done\n"},
-		{name: "the resolver Pod is closed", open: "10.0.0.53:53", want: "resolver-closed 10.0.0.2:5353\nprobe-done\n"},
-		{name: "only the resolver Pod answers", open: "10.0.0.2:5353", want: "resolver-open 10.0.0.2:5353\nno-network\n"},
-		{name: "no network", open: "", want: "resolver-closed 10.0.0.2:5353\nno-network\n"},
+	tests := []struct{ name, open, late, want string }{
+		{name: "isolated", open: "10.0.0.53:53 10.0.0.2:5353 10.0.0.3:5353", want: "resolver-open 10.0.0.2:5353\nresolver-open 10.0.0.3:5353\nprobe-done\n"},
+		{name: "reaches a kubelet", open: "10.0.0.53:53 10.0.0.2:5353 10.0.0.3:5353 10.0.0.1:10250",
+			want: "resolver-open 10.0.0.2:5353\nresolver-open 10.0.0.3:5353\nreached kubelet-a 10.0.0.1:10250\nprobe-done\n"},
+		{name: "one resolver Pod is closed", open: "10.0.0.53:53 10.0.0.3:5353", want: "resolver-closed 10.0.0.2:5353\nresolver-open 10.0.0.3:5353\nprobe-done\n"},
+		{name: "a resolver Pod answers the second time", open: "10.0.0.53:53 10.0.0.2:5353", late: "10.0.0.3:5353", want: "resolver-open 10.0.0.2:5353\nresolver-open 10.0.0.3:5353\nprobe-done\n"},
+		{name: "only the resolver Pods answer", open: "10.0.0.2:5353 10.0.0.3:5353", want: "resolver-open 10.0.0.2:5353\nresolver-open 10.0.0.3:5353\nno-network\n"},
+		{name: "no network", want: "resolver-closed 10.0.0.2:5353\nresolver-closed 10.0.0.3:5353\nno-network\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), "sh", "-c", sandboxProbeScript)
-			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "OPEN="+tt.open,
-				"CONTROL=10.0.0.53:53", "RESOLVERS=10.0.0.2:5353", "TARGETS=kubelet-a=10.0.0.1:10250 ssh-a=10.0.0.1:22")
+			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "OPEN="+tt.open, "LATE="+tt.late, "SEEN="+t.TempDir(),
+				"CONTROL=10.0.0.53:53", "RESOLVERS=10.0.0.2:5353 10.0.0.3:5353", "TARGETS=kubelet-a=10.0.0.1:10250 ssh-a=10.0.0.1:22")
 
 			out, err := cmd.CombinedOutput()
 

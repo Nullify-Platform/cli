@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -178,11 +179,7 @@ func probeSandboxIsolation(ctx context.Context, k *kube, values *chartValues, r 
 		notChecked(err)
 		return
 	}
-	resolvers, err := readSandboxResolverPods(ctx, k, scheduling.resolver)
-	if err != nil {
-		notChecked(err)
-		return
-	}
+	resolvers, resolversErr := readSandboxResolverPods(ctx, k, scheduling.resolver)
 	var deployment struct {
 		Spec struct {
 			Template podTemplate `json:"template"`
@@ -203,9 +200,19 @@ func probeSandboxIsolation(ctx context.Context, k *kube, values *chartValues, r 
 		notChecked(err)
 		return
 	}
-	for _, result := range append(sandboxIsolationResults(output, control, len(targets)), sandboxPortResult(output, resolvers)) {
+	for _, result := range sandboxIsolationResults(output, control, len(targets)) {
 		r.add(result)
 	}
+
+	var stillReady []string
+	if resolversErr == nil {
+		stillReady, resolversErr = readSandboxResolverPods(ctx, k, scheduling.resolver)
+	}
+	if resolversErr != nil {
+		r.notChecked(sandboxPortCheck, resolversErr.Error(), "correct the cause and run nullify selfhosted doctor again")
+		return
+	}
+	r.add(sandboxPortResult(output, resolvers, stillReady))
 }
 
 // sandboxesNotChecked adds the rows of the sandbox test when it did not run.
@@ -283,28 +290,36 @@ func sandboxIsolationResults(output, control string, targets int) []checkResult 
 
 // sandboxPortResult judges the log of the probe Pod: a sandbox must reach every
 // ready resolver Pod over TCP, because the Service can choose each of them.
-func sandboxPortResult(output string, resolvers []string) checkResult {
+// resolvers were ready before the probe and stillReady after it. A Pod that is
+// not in both lists proves nothing, because it stopped or started in between.
+func sandboxPortResult(output string, resolvers, stillReady []string) checkResult {
 	if len(resolvers) == 0 {
 		return checkResult{check: sandboxPortCheck, status: statusSkip, detail: "the release has no ready Pod of the sandbox resolver"}
 	}
-	var open, closed []string
-	for line := range strings.SplitSeq(output, "\n") {
-		line = strings.TrimSpace(line)
-		if address, ok := strings.CutPrefix(line, sandboxResolverOpen); ok {
+	lines := strings.Split(strings.ReplaceAll(output, "\r", ""), "\n")
+	var open, closed, unknown []string
+	for _, address := range resolvers {
+		switch {
+		case !slices.Contains(stillReady, address):
+		case slices.Contains(lines, sandboxResolverOpen+address):
 			open = append(open, address)
-		}
-		if address, ok := strings.CutPrefix(line, sandboxResolverClosed); ok {
+		case slices.Contains(lines, sandboxResolverClosed+address):
 			closed = append(closed, address)
+		default:
+			unknown = append(unknown, address)
 		}
 	}
+	again := "run nullify selfhosted doctor again"
 	switch {
 	case len(closed) > 0:
 		return checkResult{check: sandboxPortCheck, status: statusFail, fix: sandboxPortFix,
-			detail: "a Pod with the labels of a sandbox does not reach the sandbox resolver at " + strings.Join(closed, ", ") + "; the next release requires this port for sandboxes"}
-	case len(open) == len(resolvers):
-		return checkResult{check: sandboxPortCheck, status: statusPass, detail: "a Pod with the labels of a sandbox reaches the sandbox resolver at " + strings.Join(open, ", ")}
+			detail: "a Pod with the labels of a sandbox does not reach the sandbox resolver at " + strings.Join(closed, ", ") + "; newer releases require this port for sandboxes"}
+	case len(unknown) > 0:
+		return checkResult{check: sandboxPortCheck, status: statusNotChecked, detail: "the probe Pod did not run to its end: " + cell(output), fix: again}
+	case len(open) == 0:
+		return checkResult{check: sandboxPortCheck, status: statusNotChecked, detail: "the Pods of the sandbox resolver changed during the test", fix: again}
 	}
-	return checkResult{check: sandboxPortCheck, status: statusNotChecked, detail: "the probe Pod did not run to its end: " + cell(output), fix: "run nullify selfhosted doctor again"}
+	return checkResult{check: sandboxPortCheck, status: statusPass, detail: "a Pod with the labels of a sandbox reaches the sandbox resolver at " + strings.Join(open, ", ")}
 }
 
 func readSandboxProbeTargets(ctx context.Context, k *kube) ([]sandboxProbeTarget, error) {
@@ -417,13 +432,13 @@ func sandboxResolver(ctx context.Context, k *kube, service string) (string, erro
 // the port that it listens on for DNS over TCP. It leaves out IPv6 addresses.
 func readSandboxResolverPods(ctx context.Context, k *kube, service string) ([]string, error) {
 	namespace, serviceName, _ := strings.Cut(service, "/")
-	var slices kubernetesEndpointSlices
-	if err := k.in(namespace).getJSON(ctx, &slices, "endpointslices", "--selector", "kubernetes.io/service-name="+serviceName); err != nil {
+	var endpoints kubernetesEndpointSlices
+	if err := k.in(namespace).getJSON(ctx, &endpoints, "endpointslices", "--selector", "kubernetes.io/service-name="+serviceName); err != nil {
 		return nil, fmt.Errorf("read the Pods of the sandbox resolver: %w", err)
 	}
 
 	var addresses []string
-	for _, slice := range slices.Items {
+	for _, slice := range endpoints.Items {
 		for _, port := range slice.Ports {
 			if slice.AddressType != "IPv4" || port.Name != sandboxResolverPort {
 				continue
