@@ -116,6 +116,7 @@ func registerTools(s *server.MCPServer, c *api.Client, toolSet ToolSet, d Defaul
 		registerScanWriteTools(s, c)
 		registerThreatWriteTools(s, c)
 		registerMemoryWriteTools(s, c, d)
+		registerReplacedTool(s, "nullify_create_sandbox", "nullify agent start")
 
 	case ToolSetAll:
 		registerSecTools(s, c, d)
@@ -124,6 +125,7 @@ func registerTools(s *server.MCPServer, c *api.Client, toolSet ToolSet, d Defaul
 		registerThreatWriteTools(s, c)
 		registerPentestWriteTools(s, c)
 		registerMemoryWriteTools(s, c, d)
+		registerReplacedTool(s, "nullify_create_sandbox", "nullify agent start")
 
 	default:
 		registerDefaultTools(s, c, d)
@@ -152,6 +154,8 @@ func registerDevTools(s *server.MCPServer, c *api.Client, d Defaults) {
 	registerRepoFindingsTool(s, c, d)
 	registerUnifiedTools(s, c, d)
 	registerLocalSecurityTools(s, c, d)
+	registerReplacedTool(s, "nullify_list_sandboxes", "nullify agent list --json")
+	registerReplacedTool(s, "nullify_get_sandbox_diff", "nullify agent diff")
 }
 
 func registerSecTools(s *server.MCPServer, c *api.Client, d Defaults) {
@@ -169,6 +173,18 @@ func registerSecTools(s *server.MCPServer, c *api.Client, d Defaults) {
 	registerAssetGraphTools(s, c)
 	registerVaultAndRecipeTools(s, c, d)
 	registerLocalSecurityTools(s, c, d)
+	registerReplacedTool(s, "nullify_list_sandboxes", "nullify agent list --json")
+	registerReplacedTool(s, "nullify_get_sandbox_diff", "nullify agent diff")
+}
+
+// registerReplacedTool adds a tool that does nothing and names the command that replaced it.
+func registerReplacedTool(s *server.MCPServer, name, command string) {
+	s.AddTool(
+		readOnlyTool(name, mcp.WithDescription(fmt.Sprintf("Does nothing now. Run the command '%s' instead.", command))),
+		func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return toolError(fmt.Errorf("%s does nothing now; run the command '%s' instead", name, command)), nil
+		},
+	)
 }
 
 // readOnlyTool builds a tool that changes nothing on the server.

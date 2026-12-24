@@ -72,7 +72,7 @@ func readCloudAgent(ctx context.Context, client *api.Client, id string) (tui.Fle
 	agent := tui.FleetAgent{
 		ID: fleetSandboxPrefix + detail.ID, Name: cmp.Or(detail.Display.Title, detail.ID), Target: tui.FleetTargetSandbox,
 		Host: cmp.Or(value(detail.HostLabel), detail.HostKind), Backend: detail.AgentBackend, Model: value(detail.Model),
-		Status: cloudStatus(detail.Status, detail.NeedsMe), StartedAt: parseTime(detail.CreatedAt), UpdatedAt: parseTime(detail.UpdatedAt),
+		Status: cloudStatus(string(detail.Status), detail.NeedsMe), StartedAt: parseTime(detail.CreatedAt), UpdatedAt: parseTime(detail.UpdatedAt),
 		DiffSummary: value(detail.DiffSummary), PRURL: value(detail.PrURL), PendingApproval: cloudApproval(detail),
 	}
 	if detail.Spend != nil {
@@ -96,7 +96,7 @@ func cloudAgent(session models.EndpointsAgentSession) tui.FleetAgent {
 	return tui.FleetAgent{
 		ID: fleetSandboxPrefix + session.ID, Name: cmp.Or(session.Display.Title, session.ID), Target: tui.FleetTargetSandbox,
 		Host: cmp.Or(value(session.HostLabel), session.HostKind), Backend: session.AgentBackend, Model: value(session.Model),
-		Status: cloudStatus(session.Status, session.NeedsMe), StartedAt: parseTime(session.CreatedAt), UpdatedAt: parseTime(session.UpdatedAt),
+		Status: cloudStatus(string(session.Status), session.NeedsMe), StartedAt: parseTime(session.CreatedAt), UpdatedAt: parseTime(session.UpdatedAt),
 		LiveLine: agentsession.StatusLine(session.Display), DiffSummary: value(session.DiffSummary), PRURL: value(session.PrURL),
 	}
 }
@@ -164,6 +164,9 @@ func chatSandboxCommand(clientFn func(context.Context) (*api.Client, error), cwd
 		Run: func(ctx context.Context, args string) (tui.CommandResult, error) {
 			client, err := clientFn(ctx)
 			if err != nil {
+				return tui.CommandResult{}, err
+			}
+			if err := agentsession.CheckServer(ctx, client); err != nil {
 				return tui.CommandResult{}, err
 			}
 			sub, rest, _ := strings.Cut(strings.TrimSpace(args), " ")

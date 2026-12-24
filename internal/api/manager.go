@@ -873,7 +873,8 @@ type ListManagerAgentSessionsInput struct {
 	OriginKind *string `url:"originKind,omitempty" json:"-"`
 	Owner *string `url:"owner,omitempty" json:"-"`
 	RepositoryID *string `url:"repositoryId,omitempty" json:"-"`
-	Status []string `url:"status,omitempty" json:"-"`
+	Status []models.EndpointsAgentSessionStatus `url:"status,omitempty" json:"-"`
+	Waiting *bool `url:"waiting,omitempty" json:"-"`
 	models.RequestScope
 }
 
@@ -885,12 +886,6 @@ func (c *Client) ListManagerAgentSessions(ctx context.Context, in ListManagerAge
 	query := url.Values{}
 	for k, v := range c.DefaultParams {
 		query.Set(k, v)
-	}
-	if in.Group != nil {
-		query.Set("group", string(*in.Group))
-	}
-	if in.OriginID != nil {
-		query.Set("originId", string(*in.OriginID))
 	}
 	if in.Owner != nil {
 		query.Set("owner", string(*in.Owner))
@@ -907,8 +902,17 @@ func (c *Client) ListManagerAgentSessions(ctx context.Context, in ListManagerAge
 	for _, v := range in.Status {
 		query.Add("status", string(v))
 	}
+	if in.Group != nil {
+		query.Set("group", string(*in.Group))
+	}
 	if in.OriginKind != nil {
 		query.Set("originKind", string(*in.OriginKind))
+	}
+	if in.OriginID != nil {
+		query.Set("originId", string(*in.OriginID))
+	}
+	if in.Waiting != nil {
+		query.Set("waiting", strconv.FormatBool(*in.Waiting))
 	}
 	if in.Cursor != nil {
 		query.Set("cursor", string(*in.Cursor))
@@ -943,7 +947,7 @@ type CreateManagerAgentSessionsInput struct {
 	AgentBackend string `json:"agentBackend"`
 	Branch *string `json:"branch,omitempty"`
 	BudgetLimitCents *int64 `json:"budgetLimitCents,omitempty"`
-	ControlID string `json:"controlId"`
+	ControlID *string `json:"controlId,omitempty"`
 	Cwd *string `json:"cwd,omitempty"`
 	HostID *string `json:"hostId,omitempty"`
 	HostKind string `json:"hostKind"`
@@ -982,7 +986,7 @@ func (c *Client) CreateManagerAgentSessions(ctx context.Context, in CreateManage
 		AgentBackend string `json:"agentBackend"`
 		Branch *string `json:"branch,omitempty"`
 		BudgetLimitCents *int64 `json:"budgetLimitCents,omitempty"`
-		ControlID string `json:"controlId"`
+		ControlID *string `json:"controlId,omitempty"`
 		Cwd *string `json:"cwd,omitempty"`
 		HostID *string `json:"hostId,omitempty"`
 		HostKind string `json:"hostKind"`
@@ -1168,7 +1172,7 @@ type ListManagerAgentSessionsSessionIdDiffInput struct {
 
 // ListManagerAgentSessionsSessionIdDiff - Get an agent session diff
 // GET /manager/agent-sessions/{sessionId}/diff
-func (c *Client) ListManagerAgentSessionsSessionIdDiff(ctx context.Context, in ListManagerAgentSessionsSessionIdDiffInput) (*models.EndpointsSandboxDiffOutput, error) {
+func (c *Client) ListManagerAgentSessionsSessionIdDiff(ctx context.Context, in ListManagerAgentSessionsSessionIdDiffInput) (*models.EndpointsAgentSessionDiffOutput, error) {
 	path := "/manager/agent-sessions/{sessionId}/diff"
 	path = strings.Replace(path, "{sessionId}", url.PathEscape(in.SessionID), 1)
 
@@ -1190,7 +1194,7 @@ func (c *Client) ListManagerAgentSessionsSessionIdDiff(ctx context.Context, in L
 	if err != nil {
 		return nil, err
 	}
-	var out models.EndpointsSandboxDiffOutput
+	var out models.EndpointsAgentSessionDiffOutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
@@ -1217,11 +1221,11 @@ func (c *Client) ListManagerAgentSessionsSessionIdEvents(ctx context.Context, in
 	for k, v := range c.DefaultParams {
 		query.Set(k, v)
 	}
-	if in.Before != nil {
-		query.Set("before", string(*in.Before))
-	}
 	if in.After != nil {
 		query.Set("after", string(*in.After))
+	}
+	if in.Before != nil {
+		query.Set("before", string(*in.Before))
 	}
 	if in.Limit != nil {
 		query.Set("limit", strconv.Itoa(int(*in.Limit)))
@@ -1260,7 +1264,7 @@ type CreateManagerAgentSessionsSessionIdPublishPrInput struct {
 
 // CreateManagerAgentSessionsSessionIdPublishPr - Publish an agent session pull request
 // POST /manager/agent-sessions/{sessionId}/publish-pr
-func (c *Client) CreateManagerAgentSessionsSessionIdPublishPr(ctx context.Context, in CreateManagerAgentSessionsSessionIdPublishPrInput) (*models.EndpointsPublishSandboxPROutput, error) {
+func (c *Client) CreateManagerAgentSessionsSessionIdPublishPr(ctx context.Context, in CreateManagerAgentSessionsSessionIdPublishPrInput) (*models.EndpointsPublishAgentSessionPROutput, error) {
 	path := "/manager/agent-sessions/{sessionId}/publish-pr"
 	path = strings.Replace(path, "{sessionId}", url.PathEscape(in.SessionID), 1)
 
@@ -1296,7 +1300,7 @@ func (c *Client) CreateManagerAgentSessionsSessionIdPublishPr(ctx context.Contex
 	if err != nil {
 		return nil, err
 	}
-	var out models.EndpointsPublishSandboxPROutput
+	var out models.EndpointsPublishAgentSessionPROutput
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}

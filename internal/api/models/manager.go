@@ -132,7 +132,7 @@ type EndpointsActionItem struct {
 	Title string `json:"title"`
 	ToolCall *string `json:"toolCall,omitempty"`
 	UpdatedAt string `json:"updatedAt"`
-	ViewerCan []string `json:"viewerCan,omitzero"`
+	ViewerCan []EndpointsAgentSessionAction `json:"viewerCan,omitzero"`
 	WaitingSince string `json:"waitingSince"`
 }
 
@@ -207,8 +207,9 @@ type EndpointsAgentSession struct {
 	BaseBranch *string `json:"baseBranch,omitempty"`
 	Branch *string `json:"branch,omitempty"`
 	BudgetLimitCents int64 `json:"budgetLimitCents"`
-	Capabilities []string `json:"capabilities"`
+	Capabilities []EndpointsAgentSessionCapability `json:"capabilities"`
 	CompletedAt *string `json:"completedAt,omitempty"`
+	ControlledByMe bool `json:"controlledByMe"`
 	Controller *EndpointsAgentSessionController `json:"controller,omitempty"`
 	CreatedAt string `json:"createdAt"`
 	DiffFilesChanged *int32 `json:"diffFilesChanged,omitempty"`
@@ -231,15 +232,40 @@ type EndpointsAgentSession struct {
 	RepoName *string `json:"repoName,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
 	StartedAt *string `json:"startedAt,omitempty"`
-	Status string `json:"status"`
+	Status EndpointsAgentSessionStatus `json:"status"`
 	StatusReason *string `json:"statusReason,omitempty"`
 	TenantID string `json:"tenantId"`
 	Title *string `json:"title,omitempty"`
 	TokenSource string `json:"tokenSource"`
 	TtlSeconds int32 `json:"ttlSeconds"`
 	UpdatedAt string `json:"updatedAt"`
-	ViewerCan []string `json:"viewerCan"`
+	ViewerCan []EndpointsAgentSessionAction `json:"viewerCan"`
+	Waiting bool `json:"waiting"`
 }
+
+type EndpointsAgentSessionAction string
+
+const (
+	EndpointsAgentSessionActionView EndpointsAgentSessionAction = "view"
+	EndpointsAgentSessionActionWatch EndpointsAgentSessionAction = "watch"
+	EndpointsAgentSessionActionMessage EndpointsAgentSessionAction = "message"
+	EndpointsAgentSessionActionInput EndpointsAgentSessionAction = "input"
+	EndpointsAgentSessionActionAnswer EndpointsAgentSessionAction = "answer"
+	EndpointsAgentSessionActionCancel EndpointsAgentSessionAction = "cancel"
+	EndpointsAgentSessionActionPublish EndpointsAgentSessionAction = "publish"
+	EndpointsAgentSessionActionDelete EndpointsAgentSessionAction = "delete"
+	EndpointsAgentSessionActionShare EndpointsAgentSessionAction = "share"
+)
+
+type EndpointsAgentSessionCapability string
+
+const (
+	EndpointsAgentSessionCapabilityPty EndpointsAgentSessionCapability = "pty"
+	EndpointsAgentSessionCapabilityPort EndpointsAgentSessionCapability = "port"
+	EndpointsAgentSessionCapabilityCdp EndpointsAgentSessionCapability = "cdp"
+	EndpointsAgentSessionCapabilityPause EndpointsAgentSessionCapability = "pause"
+	EndpointsAgentSessionCapabilityTakeover EndpointsAgentSessionCapability = "takeover"
+)
 
 type EndpointsAgentSessionController struct {
 	Since string `json:"since"`
@@ -251,8 +277,9 @@ type EndpointsAgentSessionDetail struct {
 	BaseBranch *string `json:"baseBranch,omitempty"`
 	Branch *string `json:"branch,omitempty"`
 	BudgetLimitCents int64 `json:"budgetLimitCents"`
-	Capabilities []string `json:"capabilities"`
+	Capabilities []EndpointsAgentSessionCapability `json:"capabilities"`
 	CompletedAt *string `json:"completedAt,omitempty"`
+	ControlledByMe bool `json:"controlledByMe"`
 	Controller *EndpointsAgentSessionController `json:"controller,omitempty"`
 	CreatedAt string `json:"createdAt"`
 	DiffFilesChanged *int32 `json:"diffFilesChanged,omitempty"`
@@ -277,14 +304,24 @@ type EndpointsAgentSessionDetail struct {
 	RepositoryID *string `json:"repositoryId,omitempty"`
 	Spend *EndpointsAgentSessionSpend `json:"spend,omitempty"`
 	StartedAt *string `json:"startedAt,omitempty"`
-	Status string `json:"status"`
+	Status EndpointsAgentSessionStatus `json:"status"`
 	StatusReason *string `json:"statusReason,omitempty"`
 	TenantID string `json:"tenantId"`
 	Title *string `json:"title,omitempty"`
 	TokenSource string `json:"tokenSource"`
 	TtlSeconds int32 `json:"ttlSeconds"`
 	UpdatedAt string `json:"updatedAt"`
-	ViewerCan []string `json:"viewerCan"`
+	ViewerCan []EndpointsAgentSessionAction `json:"viewerCan"`
+	Waiting bool `json:"waiting"`
+}
+
+type EndpointsAgentSessionDiffOutput struct {
+	BaseBranch *string `json:"baseBranch,omitempty"`
+	Branch *string `json:"branch,omitempty"`
+	FilesChanged int32 `json:"filesChanged"`
+	Patch string `json:"patch"`
+	SessionID string `json:"sessionId"`
+	Summary *string `json:"summary,omitempty"`
 }
 
 type EndpointsAgentSessionDisplay struct {
@@ -294,22 +331,12 @@ type EndpointsAgentSessionDisplay struct {
 }
 
 type EndpointsAgentSessionEvent struct {
-	Actor *EndpointsAgentSessionEventActor `json:"actor,omitempty"`
+	Actor *RuneventsEventActor `json:"actor,omitempty"`
 	CreatedAt string `json:"createdAt"`
 	Data json.RawMessage `json:"data"`
 	ID string `json:"id"`
-	Source *EndpointsAgentSessionEventSource `json:"source,omitempty"`
+	Source RuneventsEventSource `json:"source"`
 	Type string `json:"type"`
-}
-
-type EndpointsAgentSessionEventActor struct {
-	Name string `json:"name"`
-	UserID string `json:"userId"`
-}
-
-type EndpointsAgentSessionEventSource struct {
-	Epoch string `json:"epoch"`
-	Seq int64 `json:"seq"`
 }
 
 type EndpointsAgentSessionOrigin struct {
@@ -327,6 +354,19 @@ type EndpointsAgentSessionSpend struct {
 	Settled bool `json:"settled"`
 	UsdMicros int64 `json:"usdMicros"`
 }
+
+type EndpointsAgentSessionStatus string
+
+const (
+	EndpointsAgentSessionStatusQueued EndpointsAgentSessionStatus = "queued"
+	EndpointsAgentSessionStatusProvisioning EndpointsAgentSessionStatus = "provisioning"
+	EndpointsAgentSessionStatusRunning EndpointsAgentSessionStatus = "running"
+	EndpointsAgentSessionStatusPaused EndpointsAgentSessionStatus = "paused"
+	EndpointsAgentSessionStatusCompleted EndpointsAgentSessionStatus = "completed"
+	EndpointsAgentSessionStatusFailed EndpointsAgentSessionStatus = "failed"
+	EndpointsAgentSessionStatusStopped EndpointsAgentSessionStatus = "stopped"
+	EndpointsAgentSessionStatusTimedOut EndpointsAgentSessionStatus = "timed_out"
+)
 
 type EndpointsAnswerActionItemInput struct {
 	Answer ActionitemanswerAnswer `json:"answer"`
@@ -434,7 +474,7 @@ type EndpointsCreateAgentSessionInput struct {
 	AgentBackend string `json:"agentBackend"`
 	Branch *string `json:"branch,omitempty"`
 	BudgetLimitCents *int64 `json:"budgetLimitCents,omitempty"`
-	ControlID string `json:"controlId"`
+	ControlID *string `json:"controlId,omitempty"`
 	Cwd *string `json:"cwd,omitempty"`
 	HostID *string `json:"hostId,omitempty"`
 	HostKind string `json:"hostKind"`
@@ -1272,6 +1312,20 @@ type EndpointsPostThreatReportOutput struct {
 	Verification string `json:"verification"`
 	VerificationReason *string `json:"verificationReason,omitempty"`
 	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsPublishAgentSessionPRInput struct {
+	BaseBranch *string `json:"baseBranch,omitempty"`
+	Body *string `json:"body,omitempty"`
+	Draft *bool `json:"draft,omitempty"`
+	Title string `json:"title"`
+}
+
+type EndpointsPublishAgentSessionPROutput struct {
+	Branch string `json:"branch"`
+	PrNumber int32 `json:"prNumber"`
+	PrURL string `json:"prUrl"`
+	SessionID string `json:"sessionId"`
 }
 
 type EndpointsPublishSandboxPRInput struct {
@@ -2813,6 +2867,16 @@ const (
 	ModelsThreatWorkloadOutcomeAffected ModelsThreatWorkloadOutcome = "affected"
 	ModelsThreatWorkloadOutcomePossiblyAffected ModelsThreatWorkloadOutcome = "possibly_affected"
 )
+
+type RuneventsEventActor struct {
+	Name *string `json:"name,omitempty"`
+	UserID string `json:"userId"`
+}
+
+type RuneventsEventSource struct {
+	Epoch string `json:"epoch"`
+	Seq int64 `json:"seq"`
+}
 
 type ServiceExcludedCampaignFinding struct {
 	FindingID *string `json:"findingId,omitempty"`

@@ -78,7 +78,6 @@ var Decisions = SurfaceDecisions{
 		{Command: "nullify api admin list-support-access", Route: "GET /admin/support-access", Evidence: "staff only; a customer token gets 403"},
 		{Command: "nullify api dast get-download", Route: "GET /dast/pentest/scans/{scanId}/report/download", Evidence: "staff only; a customer token gets 403; use get-report"},
 		{Command: "nullify pentest get-download", Route: "GET /dast/pentest/scans/{scanId}/report/download", Evidence: "staff only; a customer token gets 403; use get-report"},
-		{Command: "nullify sandbox", Evidence: "use nullify agent; the sandbox routes are going away and agent sessions replace them"},
 		{Command: "nullify sandbox approve", Evidence: "use nullify agent answer --approve"},
 		{Command: "nullify sandbox attach", Evidence: "use nullify agent attach"},
 		{Command: "nullify sandbox create", Evidence: "use nullify agent start"},

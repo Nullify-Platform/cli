@@ -1,3 +1,1223 @@
+openapi: 3.0.3
+paths:
+  /manager/agent-sessions:
+    get:
+      description: 'Lists the agent sessions the caller may see, newest first, on every host: sandboxes, laptops and servers. group selects the sessions that need the caller, the other running ones, or the finished ones. A personal token acts as its owner; an organization token has no sessions and is refused.'
+      parameters:
+        - description: me, team (the sessions of members of the caller's teams), all (the default), or an admin_users id
+          in: query
+          name: owner
+          schema:
+            description: me, team (the sessions of members of the caller's teams), all (the default), or an admin_users id
+            type: string
+        - in: query
+          name: repositoryId
+          schema:
+            type: string
+        - in: query
+          name: hostId
+          schema:
+            type: string
+        - in: query
+          name: hostKind
+          schema:
+            enum:
+              - sandbox
+              - laptop
+              - server
+              - nullify
+            type: string
+        - in: query
+          name: status
+          schema:
+            items:
+              $ref: '#/components/schemas/EndpointsAgentSessionStatus'
+            type: array
+        - description: 'needs_you: live sessions with an open request that waits on the caller or on a team of the caller; running: every other live session; finished: sessions that ended'
+          in: query
+          name: group
+          schema:
+            description: 'needs_you: live sessions with an open request that waits on the caller or on a team of the caller; running: every other live session; finished: sessions that ended'
+            enum:
+              - needs_you
+              - running
+              - finished
+            type: string
+        - in: query
+          name: originKind
+          schema:
+            enum:
+              - operator_chat
+              - api
+              - cli
+              - desktop
+              - daemon
+              - slack
+              - teams
+              - job
+              - parent_session
+              - plugin
+            type: string
+        - description: the id of what started the session, such as a chat; use it with originKind
+          in: query
+          name: originId
+          schema:
+            description: the id of what started the session, such as a chat; use it with originKind
+            type: string
+        - in: query
+          name: waiting
+          schema:
+            type: boolean
+        - in: query
+          name: cursor
+          schema:
+            type: string
+        - in: query
+          name: limit
+          schema:
+            format: int32
+            maximum: 200
+            minimum: 1
+            type: integer
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
+          in: query
+          name: githubInstallationId
+          schema:
+            description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsListAgentSessionsOutput'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Forbidden
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Service Unavailable
+      summary: List agent sessions
+    post:
+      description: Starts an agent session in a sandbox or on a linked laptop or server. Only the laptop's owner starts a session on a laptop; an operator of a server who has config write starts one on a server. A session that Nullify pays for is admitted against the tenant's AI budget; a budget that cannot be read refuses it.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
+          in: query
+          name: githubInstallationId
+          schema:
+            description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EndpointsCreateAgentSessionInput'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsAgentSession'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Not Found
+        "412":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Precondition Failed
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Too Many Requests
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Service Unavailable
+      summary: Create an agent session
+  /manager/agent-sessions/{sessionId}:
+    delete:
+      description: 'Deletes an agent session that has ended. A live session on a laptop or server is refused as a failed precondition: cancel it first and delete it once it ends. Only a person who may cancel the session may delete it: its user, an operator of its server, or an admin.'
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
+          in: query
+          name: githubInstallationId
+          schema:
+            description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - in: path
+          name: sessionId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsAgentDeleteOutput'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Not Found
+        "412":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Precondition Failed
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Service Unavailable
+      summary: Delete an agent session
+    get:
+      description: Returns one agent session with its open requests and, for a session Nullify pays for, its spend.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
+          in: query
+          name: githubInstallationId
+          schema:
+            description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - in: path
+          name: sessionId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsAgentSessionDetail'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Service Unavailable
+      summary: Get an agent session
+  /manager/agent-sessions/{sessionId}/commands:
+    post:
+      description: 'Sends a message, pause, resume, cancel, takeover or release to an agent session. The session''s host must offer a pause or a takeover: see capabilities of the session. Only the person in control may release it. Only the laptop''s owner drives a laptop session; an operator of a server who has config write drives a server session; an admin may otherwise only cancel. A retry with the same controlId is not sent twice. Answer a request through its action item.'
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
+          in: query
+          name: githubInstallationId
+          schema:
+            description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - in: path
+          name: sessionId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EndpointsSendAgentSessionCommandInput'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsSendAgentSessionCommandOutput'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Conflict
+        "412":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Precondition Failed
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Service Unavailable
+      summary: Send an agent session command
+  /manager/agent-sessions/{sessionId}/diff:
+    get:
+      description: Returns an agent session's diff. A sandbox session returns the full patch; a session on a laptop or server returns the summary its host reported.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
+          in: query
+          name: githubInstallationId
+          schema:
+            description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - in: path
+          name: sessionId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsAgentSessionDiffOutput'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Not Found
+        "412":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Precondition Failed
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Service Unavailable
+      summary: Get an agent session diff
+  /manager/agent-sessions/{sessionId}/events:
+    get:
+      description: 'Lists an agent session''s events in the order of their ids: the first events after the event id in after, or the last events before the event id in before. Send nextCursor as after, or as before when you read back, for the next page. With no nextCursor, continue later with after and the id of the last event. An event has the same fields as a run.event frame of the socket.'
+      parameters:
+        - description: Returns the first events after this event id. Send the id of the last event you hold to continue.
+          in: query
+          name: after
+          schema:
+            description: Returns the first events after this event id. Send the id of the last event you hold to continue.
+            type: string
+        - description: Returns the last events before this event id. Do not send it with after.
+          in: query
+          name: before
+          schema:
+            description: Returns the last events before this event id. Do not send it with after.
+            type: string
+        - in: query
+          name: limit
+          schema:
+            format: int32
+            maximum: 500
+            minimum: 1
+            type: integer
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
+          in: query
+          name: githubInstallationId
+          schema:
+            description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - in: path
+          name: sessionId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsListAgentSessionEventsOutput'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Service Unavailable
+      summary: List agent session events
+  /manager/agent-sessions/{sessionId}/publish-pr:
+    post:
+      description: Opens a pull request from a sandbox session's diff. Only the session's user may.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
+          in: query
+          name: githubInstallationId
+          schema:
+            description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - in: path
+          name: sessionId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EndpointsPublishAgentSessionPRInput'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsPublishAgentSessionPROutput'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Not Found
+        "412":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Precondition Failed
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Service Unavailable
+      summary: Publish an agent session pull request
+  /manager/agent-sessions/{sessionId}/streams:
+    post:
+      description: 'Asks the session''s host to open a terminal, preview or browser stream that it offers: see capabilities of the session. A viewer joins it on the agent link. Only a person who may drive the session gets an interactive stream, and on a laptop only its owner gets any.'
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
+          in: query
+          name: githubInstallationId
+          schema:
+            description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - in: path
+          name: sessionId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EndpointsOpenAgentSessionStreamInput'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsOpenAgentSessionStreamOutput'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Conflict
+        "412":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Precondition Failed
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Too Many Requests
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentwireRefusal'
+          description: Service Unavailable
+      summary: Open an agent session stream
 components:
   schemas:
     ActionitemanswerAnswer:
@@ -52,17 +1272,17 @@ components:
         teamId:
           type: string
       required:
-      - targetId
-      - teamId
+        - targetId
+        - teamId
       type: object
     ActionitemanswerEffect:
       enum:
-      - ''
-      - approve
-      - needs_changes
-      - false_positive
-      - snooze
-      - dismiss
+        - ""
+        - approve
+        - needs_changes
+        - false_positive
+        - snooze
+        - dismiss
       type: string
     ActionitemanswerOption:
       properties:
@@ -78,12 +1298,13 @@ components:
         id:
           type: string
         kind:
+          description: 'what choosing this option of an agent request means: it allows or rejects the action once or always, or it is a choice that does neither. An option of an agent request that has none, from before Nullify stored it, is a choice. Read this, not the id or the label.'
           enum:
-          - allow_once
-          - allow_always
-          - reject_once
-          - reject_always
-          - choice
+            - allow_once
+            - allow_always
+            - reject_once
+            - reject_always
+            - choice
           type: string
         label:
           type: string
@@ -97,8 +1318,8 @@ components:
           description: the text recorded when this option is chosen; defaults to the label
           type: string
       required:
-      - id
-      - label
+        - id
+        - label
       type: object
     ActionitemanswerSpec:
       properties:
@@ -142,8 +1363,8 @@ components:
           type: array
         pickerKind:
           enum:
-          - team
-          - user
+            - team
+            - user
           type: string
         placeholder:
           type: string
@@ -166,10 +1387,10 @@ components:
           type: string
         valueType:
           enum:
-          - date
-          - number
-          - url
-          - text
+            - date
+            - number
+            - url
+            - text
           type: string
         whyItMatters:
           type: string
@@ -181,8 +1402,185 @@ components:
         label:
           type: string
       required:
-      - id
-      - label
+        - id
+        - label
+      type: object
+    AgentwireAvailableCommand:
+      properties:
+        description:
+          type: string
+        name:
+          type: string
+      type: object
+    AgentwireCode:
+      enum:
+        - user_limit
+        - team_limit
+        - tenant_limit
+        - run_limit
+        - concurrency_limit
+        - budget_unavailable
+        - host_offline
+        - session_ended
+        - turned_off
+        - not_offered
+        - busy
+        - diff_pending
+        - repository_unavailable
+        - shared_channel
+        - forbidden
+        - not_found
+        - invalid
+        - conflict
+        - start_key_reused
+        - already_resolved
+        - internal
+      type: string
+    AgentwirePlanEntry:
+      properties:
+        content:
+          type: string
+        priority:
+          type: string
+        status:
+          type: string
+      type: object
+    AgentwireRefusal:
+      properties:
+        answered:
+          $ref: '#/components/schemas/AgentwireRefusalAnswered'
+        code:
+          $ref: '#/components/schemas/AgentwireCode'
+        fields:
+          description: Each wrong input field of an invalid request.
+          items:
+            $ref: '#/components/schemas/AgentwireRefusalField'
+          type: array
+        message:
+          description: A sentence that a client may show to a person.
+          type: string
+        retryAt:
+          description: When the same request can succeed, when Nullify knows it.
+          format: date-time
+          nullable: true
+          type: string
+      required:
+        - code
+        - message
+      type: object
+    AgentwireRefusalAnswered:
+      properties:
+        actionItemId:
+          type: string
+        answer: {}
+        at:
+          format: date-time
+          nullable: true
+          type: string
+        by:
+          $ref: '#/components/schemas/AgentwireRefusalPerson'
+        status:
+          description: The status of the request, such as RESOLVED.
+          type: string
+        via:
+          description: The client the answer came from.
+          type: string
+      required:
+        - actionItemId
+        - status
+      type: object
+    AgentwireRefusalField:
+      properties:
+        code:
+          description: 'What is wrong: required, invalid, or a code of the route.'
+          type: string
+        message:
+          description: A sentence that a client may show to a person.
+          type: string
+        path:
+          description: The name of the field; a dot separates the parts of a nested field.
+          type: string
+      required:
+        - path
+        - code
+        - message
+      type: object
+    AgentwireRefusalPerson:
+      properties:
+        email:
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+      required:
+        - id
+      type: object
+    AgentwireSessionStatus:
+      properties:
+        reason:
+          type: string
+        status:
+          type: string
+      type: object
+    AgentwireSource:
+      properties:
+        item:
+          type: string
+        "off":
+          format: int64
+          type: integer
+        path:
+          type: string
+        thread:
+          type: string
+        uuid:
+          type: string
+      type: object
+    AgentwireToolLocation:
+      properties:
+        line:
+          type: integer
+        path:
+          type: string
+      type: object
+    AgentwireUpdateMeta:
+      properties:
+        nullify:
+          $ref: '#/components/schemas/AgentwireUpdateNullify'
+      type: object
+    AgentwireUpdateNullify:
+      properties:
+        blob_ref:
+          type: string
+        complete:
+          type: boolean
+        device:
+          type: string
+        duration_ms:
+          format: int64
+          type: integer
+        imported:
+          type: boolean
+        input_id:
+          type: string
+        origin:
+          type: string
+        outcome:
+          type: string
+        parent_tool_call_id:
+          type: string
+        reason:
+          type: string
+        src:
+          $ref: '#/components/schemas/AgentwireSource'
+        thinking_tokens:
+          format: int64
+          type: integer
+        tool_name:
+          type: string
+        truncated:
+          type: boolean
       type: object
     EndpointsActionItem:
       properties:
@@ -196,18 +1594,18 @@ components:
         answerType:
           description: 'what a person answers: a yes or no, one choice, several choices, free text, a team, teams for several repositories, a chat account, an approve or deny decision, an accepted risk with a duration, a confirmed fact, a value such as a date, number or URL, or how to reach a team'
           enum:
-          - yes_no
-          - single_choice
-          - multi_choice
-          - free_text
-          - team_picker
-          - batch_team_picker
-          - user_picker
-          - approve_deny
-          - accept_risk
-          - confirm_fact
-          - value
-          - team_routing
+            - yes_no
+            - single_choice
+            - multi_choice
+            - free_text
+            - team_picker
+            - batch_team_picker
+            - user_picker
+            - approve_deny
+            - accept_risk
+            - confirm_fact
+            - value
+            - team_routing
           type: string
         blocked:
           description: true when the item is parked behind unresolved depends_on blockers
@@ -231,8 +1629,8 @@ components:
         deliveryMode:
           description: notify posts and nudges the item on chat; dashboard_only keeps it on the dashboard
           enum:
-          - notify
-          - dashboard_only
+            - notify
+            - dashboard_only
           type: string
         dependsOnIds:
           items:
@@ -271,10 +1669,10 @@ components:
         ifExpired:
           description: 'what happens at expiresAt: expire closes the item, reask_once closes it and lets it be raised once more, escalate reports it to central security first, escalated means that report was already made and the item closes'
           enum:
-          - expire
-          - reask_once
-          - escalate
-          - escalated
+            - expire
+            - reask_once
+            - escalate
+            - escalated
           nullable: true
           type: string
         kind:
@@ -317,15 +1715,15 @@ components:
         resolutionReason:
           description: why Nullify closed the item itself; absent when a person did
           enum:
-          - findings_gone
-          - repository_gone
-          - expired
-          - max_age
-          - merged_duplicate
-          - subject_resolved
-          - no_longer_relevant
-          - superseded
-          - legacy_unknown
+            - findings_gone
+            - repository_gone
+            - expired
+            - max_age
+            - merged_duplicate
+            - subject_resolved
+            - no_longer_relevant
+            - superseded
+            - legacy_unknown
           nullable: true
           type: string
         resolvedByUserId:
@@ -351,13 +1749,13 @@ components:
         state:
           description: waiting on an answer, snoozed until snoozedUntil, blocked behind another item, being resolved, answered or dismissed by a person, or closed by Nullify because the subject is gone
           enum:
-          - waiting
-          - snoozed
-          - blocked
-          - resolving
-          - answered
-          - dismissed
-          - closed_by_nullify
+            - waiting
+            - snoozed
+            - blocked
+            - resolving
+            - answered
+            - dismissed
+            - closed_by_nullify
           type: string
         status:
           $ref: '#/components/schemas/ModelsActionItemStatus'
@@ -379,37 +1777,28 @@ components:
           type: string
         updatedAt:
           type: string
-        viewerCan: &id001
+        viewerCan:
+          description: What the caller may do now with the agent session of this AGENT_REQUEST item and with the item itself; set only on AGENT_REQUEST items in the get and list responses and in an agent session's open requests
           items:
-            enum:
-            - view
-            - watch
-            - message
-            - input
-            - answer
-            - cancel
-            - publish
-            - delete
-            - share
-            type: string
+            $ref: '#/components/schemas/EndpointsAgentSessionAction'
           type: array
         waitingSince:
           description: when the question was first asked (RFC 3339); never moved by automation
           type: string
       required:
-      - id
-      - tenantId
-      - kind
-      - status
-      - detailedQuestion
-      - dedupKey
-      - createdBy
-      - createdAt
-      - updatedAt
-      - title
-      - answerType
-      - state
-      - waitingSince
+        - id
+        - tenantId
+        - kind
+        - status
+        - detailedQuestion
+        - dedupKey
+        - createdBy
+        - createdAt
+        - updatedAt
+        - title
+        - answerType
+        - state
+        - waitingSince
       type: object
     EndpointsActionItemFinding:
       properties:
@@ -422,8 +1811,8 @@ components:
         title:
           type: string
       required:
-      - findingId
-      - findingType
+        - findingId
+        - findingType
       type: object
     EndpointsActionItemFindingRetriage:
       properties:
@@ -435,14 +1824,14 @@ components:
         state:
           $ref: '#/components/schemas/EndpointsActionItemFindingRetriageState'
       required:
-      - state
-      - requestedAt
+        - state
+        - requestedAt
       type: object
     EndpointsActionItemFindingRetriageState:
       enum:
-      - waiting_to_send
-      - sent
-      - send_failed
+        - waiting_to_send
+        - sent
+        - send_failed
       type: string
     EndpointsActionItemGitUser:
       properties:
@@ -457,7 +1846,7 @@ components:
         profileUrl:
           type: string
       required:
-      - login
+        - login
       type: object
     EndpointsActionItemPullRequest:
       properties:
@@ -471,15 +1860,15 @@ components:
         url:
           type: string
       required:
-      - findingId
-      - url
+        - findingId
+        - url
       type: object
     EndpointsAgentDeleteOutput:
       properties:
         success:
           type: boolean
       required:
-      - success
+        - success
       type: object
     EndpointsAgentSession:
       properties:
@@ -493,13 +1882,17 @@ components:
           format: int64
           type: integer
         capabilities:
+          description: 'What the session''s host offers for it now. pty is the agent''s terminal, port is a preview of a port the session listens on, cdp is the browser that the agent runs; pause and takeover are those commands. The host reports them. Empty means nothing: the host has not reported yet, its nullify CLI is too old to report, or the session has ended. For a session that has not ended, a stream, a pause or a takeover that is not listed is refused with 409. The other commands are never listed and every host takes them. Ignore a value you do not know.'
           items:
-            type: string
+            $ref: '#/components/schemas/EndpointsAgentSessionCapability'
           type: array
         completedAt:
           format: date-time
           nullable: true
           type: string
+        controlledByMe:
+          description: The caller took the session over and has not given it back. Only then does a release succeed.
+          type: boolean
         controller:
           $ref: '#/components/schemas/EndpointsAgentSessionController'
         createdAt:
@@ -520,12 +1913,10 @@ components:
           type: string
         hostKind:
           enum:
-          - sandbox
-          - laptop
-          - server
-          - plugin
-          - nullify
-          - cloud
+            - sandbox
+            - laptop
+            - server
+            - nullify
           type: string
         hostLabel:
           type: string
@@ -533,12 +1924,13 @@ components:
           type: string
         mode:
           enum:
-          - coding
-          - security
+            - coding
+            - security
           type: string
         model:
           type: string
         needsMe:
+          description: An open request of the session waits on the caller or on a team of the caller.
           type: boolean
         origin:
           $ref: '#/components/schemas/EndpointsAgentSessionOrigin'
@@ -562,17 +1954,7 @@ components:
           nullable: true
           type: string
         status:
-          enum:
-          - queued
-          - provisioning
-          - running
-          - paused
-          - completed
-          - failed
-          - stopped
-          - killed
-          - timed_out
-          type: string
+          $ref: '#/components/schemas/EndpointsAgentSessionStatus'
         statusReason:
           type: string
         tenantId:
@@ -581,8 +1963,8 @@ components:
           type: string
         tokenSource:
           enum:
-          - nullify
-          - customer
+            - nullify
+            - customer
           type: string
         ttlSeconds:
           format: int32
@@ -590,26 +1972,55 @@ components:
         updatedAt:
           format: date-time
           type: string
-        viewerCan: *id001
+        viewerCan:
+          description: What the caller may do now with the session. The server refuses every other action.
+          items:
+            $ref: '#/components/schemas/EndpointsAgentSessionAction'
+          type: array
+        waiting:
+          description: The session has an open request, for anyone.
+          type: boolean
       required:
-      - agentBackend
-      - budgetLimitCents
-      - capabilities
-      - createdAt
-      - display
-      - hostKind
-      - id
-      - mode
-      - needsMe
-      - origin
-      - owner
-      - status
-      - tenantId
-      - tokenSource
-      - ttlSeconds
-      - updatedAt
-      - viewerCan
+        - id
+        - tenantId
+        - owner
+        - hostKind
+        - mode
+        - agentBackend
+        - status
+        - waiting
+        - needsMe
+        - display
+        - origin
+        - tokenSource
+        - controlledByMe
+        - budgetLimitCents
+        - ttlSeconds
+        - createdAt
+        - updatedAt
+        - capabilities
+        - viewerCan
       type: object
+    EndpointsAgentSessionAction:
+      enum:
+        - view
+        - watch
+        - message
+        - input
+        - answer
+        - cancel
+        - publish
+        - delete
+        - share
+      type: string
+    EndpointsAgentSessionCapability:
+      enum:
+        - pty
+        - port
+        - cdp
+        - pause
+        - takeover
+      type: string
     EndpointsAgentSessionController:
       properties:
         since:
@@ -618,8 +2029,8 @@ components:
         userId:
           type: string
       required:
-      - userId
-      - since
+        - userId
+        - since
       type: object
     EndpointsAgentSessionDetail:
       properties:
@@ -633,13 +2044,17 @@ components:
           format: int64
           type: integer
         capabilities:
+          description: 'What the session''s host offers for it now. pty is the agent''s terminal, port is a preview of a port the session listens on, cdp is the browser that the agent runs; pause and takeover are those commands. The host reports them. Empty means nothing: the host has not reported yet, its nullify CLI is too old to report, or the session has ended. For a session that has not ended, a stream, a pause or a takeover that is not listed is refused with 409. The other commands are never listed and every host takes them. Ignore a value you do not know.'
           items:
-            type: string
+            $ref: '#/components/schemas/EndpointsAgentSessionCapability'
           type: array
         completedAt:
           format: date-time
           nullable: true
           type: string
+        controlledByMe:
+          description: The caller took the session over and has not given it back. Only then does a release succeed.
+          type: boolean
         controller:
           $ref: '#/components/schemas/EndpointsAgentSessionController'
         createdAt:
@@ -660,12 +2075,10 @@ components:
           type: string
         hostKind:
           enum:
-          - sandbox
-          - laptop
-          - server
-          - plugin
-          - nullify
-          - cloud
+            - sandbox
+            - laptop
+            - server
+            - nullify
           type: string
         hostLabel:
           type: string
@@ -673,12 +2086,13 @@ components:
           type: string
         mode:
           enum:
-          - coding
-          - security
+            - coding
+            - security
           type: string
         model:
           type: string
         needsMe:
+          description: An open request of the session waits on the caller or on a team of the caller.
           type: boolean
         openRequests:
           items:
@@ -708,17 +2122,7 @@ components:
           nullable: true
           type: string
         status:
-          enum:
-          - queued
-          - provisioning
-          - running
-          - paused
-          - completed
-          - failed
-          - stopped
-          - killed
-          - timed_out
-          type: string
+          $ref: '#/components/schemas/EndpointsAgentSessionStatus'
         statusReason:
           type: string
         tenantId:
@@ -727,8 +2131,8 @@ components:
           type: string
         tokenSource:
           enum:
-          - nullify
-          - customer
+            - nullify
+            - customer
           type: string
         ttlSeconds:
           format: int32
@@ -736,79 +2140,104 @@ components:
         updatedAt:
           format: date-time
           type: string
-        viewerCan: *id001
+        viewerCan:
+          description: What the caller may do now with the session. The server refuses every other action.
+          items:
+            $ref: '#/components/schemas/EndpointsAgentSessionAction'
+          type: array
+        waiting:
+          description: The session has an open request, for anyone.
+          type: boolean
       required:
-      - agentBackend
-      - budgetLimitCents
-      - capabilities
-      - createdAt
-      - display
-      - hostKind
-      - id
-      - mode
-      - needsMe
-      - openRequests
-      - origin
-      - owner
-      - status
-      - tenantId
-      - tokenSource
-      - ttlSeconds
-      - updatedAt
-      - viewerCan
+        - id
+        - tenantId
+        - owner
+        - hostKind
+        - mode
+        - agentBackend
+        - status
+        - waiting
+        - needsMe
+        - display
+        - origin
+        - tokenSource
+        - controlledByMe
+        - budgetLimitCents
+        - ttlSeconds
+        - createdAt
+        - updatedAt
+        - capabilities
+        - viewerCan
+        - openRequests
+      type: object
+    EndpointsAgentSessionDiffOutput:
+      properties:
+        baseBranch:
+          type: string
+        branch:
+          type: string
+        filesChanged:
+          format: int32
+          type: integer
+        patch:
+          type: string
+        sessionId:
+          type: string
+        summary:
+          type: string
+      required:
+        - sessionId
+        - patch
+        - filesChanged
       type: object
     EndpointsAgentSessionDisplay:
       properties:
         reason:
+          description: Why the session is in its status, when there is a reason to show.
           type: string
         status:
+          description: The status in words for the caller.
           type: string
         title:
+          description: The title of the session, else the first line of its prompt, else its repository.
           type: string
       required:
-      - title
-      - status
+        - title
+        - status
       type: object
     EndpointsAgentSessionEvent:
       properties:
         actor:
-          $ref: '#/components/schemas/EndpointsAgentSessionEventActor'
+          $ref: '#/components/schemas/RuneventsEventActor'
         createdAt:
           format: date-time
           type: string
-        data: {}
+        data:
+          anyOf:
+            - $ref: '#/components/schemas/EndpointsAgentSessionUpdate'
+            - $ref: '#/components/schemas/AgentwireSessionStatus'
+            - $ref: '#/components/schemas/RuneventsSessionUsage'
+            - $ref: '#/components/schemas/RuneventsSessionError'
+            - $ref: '#/components/schemas/RuneventsSessionDiffChanged'
+            - $ref: '#/components/schemas/RuneventsRunLifecycleEvent'
+            - $ref: '#/components/schemas/RuneventsControlAckEvent'
+            - $ref: '#/components/schemas/RuneventsUserSteerEvent'
+            - $ref: '#/components/schemas/RuneventsUserApprovalEvent'
+            - $ref: '#/components/schemas/RuneventsUserCancelEvent'
         id:
+          description: The events of a session are in the order of their ids, on this route and on the socket.
           type: string
         source:
-          $ref: '#/components/schemas/EndpointsAgentSessionEventSource'
+          $ref: '#/components/schemas/RuneventsEventSource'
         type:
+          description: 'Selects the shape of data: session.update, status, usage, error and diff.changed come from the host; run.lifecycle, control.ack, user.steer, user.approval and user.cancel come from Nullify. Ignore a type that you do not know.'
           type: string
       required:
-      - id
-      - type
-      - createdAt
-      - data
-      type: object
-    EndpointsAgentSessionEventActor:
-      properties:
-        name:
-          type: string
-        userId:
-          type: string
-      required:
-      - userId
-      - name
-      type: object
-    EndpointsAgentSessionEventSource:
-      properties:
-        epoch:
-          type: string
-        seq:
-          format: int64
-          type: integer
-      required:
-      - epoch
-      - seq
+        - id
+        - type
+        - createdAt
+        - source
+        - data
       type: object
     EndpointsAgentSessionOrigin:
       properties:
@@ -817,19 +2246,19 @@ components:
           type: string
         kind:
           enum:
-          - operator_chat
-          - api
-          - cli
-          - desktop
-          - daemon
-          - slack
-          - teams
-          - job
-          - parent_session
-          - plugin
+            - operator_chat
+            - api
+            - cli
+            - desktop
+            - daemon
+            - slack
+            - teams
+            - job
+            - parent_session
+            - plugin
           type: string
       required:
-      - kind
+        - kind
       type: object
     EndpointsAgentSessionOwner:
       properties:
@@ -837,15 +2266,16 @@ components:
           type: string
         kind:
           enum:
-          - user
-          - service_account
+            - user
+            - service_account
           type: string
         name:
+          description: The name to show. It is the email address of a person with no name, and the id of a person that Nullify no longer knows.
           type: string
       required:
-      - kind
-      - id
-      - name
+        - kind
+        - id
+        - name
       type: object
     EndpointsAgentSessionSpend:
       properties:
@@ -855,8 +2285,52 @@ components:
           format: int64
           type: integer
       required:
-      - usdMicros
-      - settled
+        - usdMicros
+        - settled
+      type: object
+    EndpointsAgentSessionStatus:
+      enum:
+        - queued
+        - provisioning
+        - running
+        - paused
+        - completed
+        - failed
+        - stopped
+        - timed_out
+      type: string
+    EndpointsAgentSessionUpdate:
+      properties:
+        _meta:
+          $ref: '#/components/schemas/AgentwireUpdateMeta'
+        availableCommands:
+          items:
+            $ref: '#/components/schemas/AgentwireAvailableCommand'
+          type: array
+        content:
+          description: 'On a message or thought chunk: one content block, {type, text?, uri?, name?}. On tool_call and tool_call_update: a list of {type, content?, path?, oldText?, newText?}.'
+        currentModeId:
+          type: string
+        entries:
+          items:
+            $ref: '#/components/schemas/AgentwirePlanEntry'
+          type: array
+        kind:
+          type: string
+        locations:
+          items:
+            $ref: '#/components/schemas/AgentwireToolLocation'
+          type: array
+        rawInput: {}
+        rawOutput: {}
+        sessionUpdate:
+          type: string
+        status:
+          type: string
+        title:
+          type: string
+        toolCallId:
+          type: string
       type: object
     EndpointsCreateAgentSessionInput:
       properties:
@@ -872,7 +2346,7 @@ components:
           minimum: 0
           type: integer
         controlId:
-          description: Client id of the start. A start with the same controlId and input returns the first session.
+          description: 'Client id that a linked host acks the start with. On a laptop or server host it also makes a retry safe: a create with the controlId of an earlier start by the same person returns that session, even when it ended or the input differs, and a controlId that the host received for anything else is refused with 400. A sandbox start ignores it, so a retry starts another sandbox. Empty means the host acks with the session id.'
           maxLength: 128
           type: string
         cwd:
@@ -884,14 +2358,14 @@ components:
           type: string
         hostKind:
           enum:
-          - sandbox
-          - laptop
-          - server
+            - sandbox
+            - laptop
+            - server
           type: string
         mode:
           enum:
-          - coding
-          - security
+            - coding
+            - security
           type: string
         model:
           maxLength: 128
@@ -913,8 +2387,8 @@ components:
           type: string
         tokenSource:
           enum:
-          - nullify
-          - customer
+            - nullify
+            - customer
           type: string
         ttlSeconds:
           format: int32
@@ -922,11 +2396,10 @@ components:
           minimum: 60
           type: integer
       required:
-      - hostKind
-      - mode
-      - agentBackend
-      - prompt
-      - controlId
+        - hostKind
+        - mode
+        - agentBackend
+        - prompt
       type: object
     EndpointsListAgentSessionEventsOutput:
       properties:
@@ -935,9 +2408,10 @@ components:
             $ref: '#/components/schemas/EndpointsAgentSessionEvent'
           type: array
         nextCursor:
+          description: Send it as after, or as before when you read back, to get the next page. Absent means that there are no more events now; continue later with after and the id of the last event.
           type: string
       required:
-      - events
+        - events
       type: object
     EndpointsListAgentSessionsOutput:
       properties:
@@ -948,7 +2422,7 @@ components:
             $ref: '#/components/schemas/EndpointsAgentSession'
           type: array
       required:
-      - sessions
+        - sessions
       type: object
     EndpointsOpenAgentSessionStreamInput:
       properties:
@@ -956,24 +2430,24 @@ components:
           type: boolean
         kind:
           enum:
-          - pty
-          - port
-          - cdp
+            - pty
+            - port
+            - cdp
           type: string
         target:
           maxLength: 2048
           type: string
       required:
-      - kind
+        - kind
       type: object
     EndpointsOpenAgentSessionStreamOutput:
       properties:
         streamId:
           type: string
       required:
-      - streamId
+        - streamId
       type: object
-    EndpointsPublishSandboxPRInput:
+    EndpointsPublishAgentSessionPRInput:
       properties:
         baseBranch:
           maxLength: 256
@@ -988,9 +2462,9 @@ components:
           minLength: 1
           type: string
       required:
-      - title
+        - title
       type: object
-    EndpointsPublishSandboxPROutput:
+    EndpointsPublishAgentSessionPROutput:
       properties:
         branch:
           type: string
@@ -1002,30 +2476,10 @@ components:
         sessionId:
           type: string
       required:
-      - sessionId
-      - prUrl
-      - prNumber
-      - branch
-      type: object
-    EndpointsSandboxDiffOutput:
-      properties:
-        baseBranch:
-          type: string
-        branch:
-          type: string
-        filesChanged:
-          format: int32
-          type: integer
-        patch:
-          type: string
-        sessionId:
-          type: string
-        summary:
-          type: string
-      required:
-      - sessionId
-      - patch
-      - filesChanged
+        - sessionId
+        - prUrl
+        - prNumber
+        - branch
       type: object
     EndpointsSendAgentSessionCommandInput:
       properties:
@@ -1035,13 +2489,12 @@ components:
           type: string
         kind:
           enum:
-          - message
-          - answer
-          - pause
-          - resume
-          - cancel
-          - takeover
-          - release
+            - message
+            - pause
+            - resume
+            - cancel
+            - takeover
+            - release
           type: string
         reason:
           maxLength: 512
@@ -1050,8 +2503,8 @@ components:
           maxLength: 32000
           type: string
       required:
-      - controlId
-      - kind
+        - controlId
+        - kind
       type: object
     EndpointsSendAgentSessionCommandOutput:
       properties:
@@ -1060,1326 +2513,313 @@ components:
         controlId:
           type: string
       required:
-      - controlId
-      - accepted
+        - controlId
+        - accepted
       type: object
     ModelsActionItemKind:
       enum:
-      - ESCALATED_FINDING
-      - TACIT_KNOWLEDGE
-      - UNMAPPED_USER
-      - UNASSIGNED_TEAM
-      - CONTEXT_CLARIFICATION
-      - STRATEGY_PROPOSAL
-      - CAMPAIGN_PROPOSAL
-      - AGENT_REQUEST
+        - ESCALATED_FINDING
+        - TACIT_KNOWLEDGE
+        - UNMAPPED_USER
+        - UNASSIGNED_TEAM
+        - CONTEXT_CLARIFICATION
+        - STRATEGY_PROPOSAL
+        - CAMPAIGN_PROPOSAL
+        - AGENT_REQUEST
       type: string
     ModelsActionItemLinkType:
       enum:
-      - sast
-      - sca_dependency
-      - sca_containerfile
-      - secrets_credentials
-      - secrets_sensitive_data
-      - cspm
-      - dast_bughunt
-      - dast_pentest
-      - scpm
+        - sast
+        - sca_dependency
+        - sca_containerfile
+        - secrets_credentials
+        - secrets_sensitive_data
+        - cspm
+        - dast_bughunt
+        - dast_pentest
+        - scpm
       type: string
     ModelsActionItemResolutionMode:
       enum:
-      - CHAT
-      - WIDGET_TEAM_PICKER
-      - WIDGET_USER_MAPPING
+        - CHAT
+        - WIDGET_TEAM_PICKER
+        - WIDGET_USER_MAPPING
       type: string
     ModelsActionItemStatus:
       enum:
-      - OPEN
-      - RESOLVING
-      - COMPLETED
-      - DISMISSED
+        - OPEN
+        - RESOLVING
+        - COMPLETED
+        - DISMISSED
       type: string
     ModelsProviderID:
       enum:
-      - DX
-      - Nullify
-      - GitHub
-      - Bitbucket
-      - Azure
-      - GitLab
-      - Okta
-      - GoogleWorkspace
-      - AzureEntra
-      - GitHubNullify
-      - OIDC
-      - Jira
-      - Linear
-      - Asana
-      - Slack
-      - Teams
-      - AWS
-      - AzureCloud
-      - GCP
-      - Cloudflare
-      - Databricks
-      - Alibaba
-      - Oracle
-      - IBM
-      - DigitalOcean
-      - Heroku
-      - Datadog
-      - Grafana
-      - NewRelic
-      - Splunk
-      - Elastic
-      - Confluence
-      - Notion
-      - GoogleDrive
-      - SharePoint
-      - Buildkite
-      - Jenkins
-      - CircleCI
-      - CodeBuild
-      - Drone
-      - Semaphore
-      - TeamCity
-      - AzurePipelines
-      - Codefresh
-      - MicrosoftSentinel
-      - GenericSIEM
-      - Vanta
-      - Drata
-      - Secureframe
-      - Scrut
-      - Delve
-      - ServiceNowVR
-      - Tenable
-      - Kenna
-      - ArmorCode
-      - Brinqa
-      - Nucleus
-      - Phoenix
-      - Wiz
-      - Orca
-      - Email
-      - Webhook
-      - PagerDuty
-      - Opsgenie
-      - ECR
-      - ACR
-      - GCR
-      - DockerHub
-      - Artifactory
-      - Harbor
-      - Quay
-      - GHCR
-      - GitLabRegistry
-      - PrivateNpm
-      - PrivateMaven
-      - PrivatePyPI
-      - PrivateGoProxy
-      - ArtifactoryPackages
-      - NexusPackages
-      - AWSCodeArtifact
-      - GitHubPackages
-      - GoogleArtifactRegistry
-      - External
-      - RepositoryProperty
+        - DX
+        - Nullify
+        - GitHub
+        - Bitbucket
+        - Azure
+        - GitLab
+        - Okta
+        - GoogleWorkspace
+        - AzureEntra
+        - GitHubNullify
+        - OIDC
+        - Jira
+        - Linear
+        - Asana
+        - Slack
+        - Teams
+        - AWS
+        - AzureCloud
+        - GCP
+        - Cloudflare
+        - Databricks
+        - Alibaba
+        - Oracle
+        - IBM
+        - DigitalOcean
+        - Heroku
+        - Datadog
+        - Grafana
+        - NewRelic
+        - Splunk
+        - Elastic
+        - Confluence
+        - Notion
+        - GoogleDrive
+        - SharePoint
+        - Buildkite
+        - Jenkins
+        - CircleCI
+        - CodeBuild
+        - Drone
+        - Semaphore
+        - TeamCity
+        - AzurePipelines
+        - Codefresh
+        - MicrosoftSentinel
+        - GenericSIEM
+        - Vanta
+        - Drata
+        - Secureframe
+        - Scrut
+        - Delve
+        - ServiceNowVR
+        - Tenable
+        - Kenna
+        - ArmorCode
+        - Brinqa
+        - Nucleus
+        - Phoenix
+        - Wiz
+        - Orca
+        - Email
+        - Webhook
+        - PagerDuty
+        - Opsgenie
+        - ECR
+        - ACR
+        - GCR
+        - DockerHub
+        - Artifactory
+        - Harbor
+        - Quay
+        - GHCR
+        - GitLabRegistry
+        - PrivateNpm
+        - PrivateMaven
+        - PrivatePyPI
+        - PrivateGoProxy
+        - ArtifactoryPackages
+        - NexusPackages
+        - AWSCodeArtifact
+        - GitHubPackages
+        - GoogleArtifactRegistry
+        - External
+        - RepositoryProperty
       type: string
-    RestErrResponse:
+    RuneventsControlAckEvent:
       properties:
-        code:
-          description: Application-specific error code.
-          type: integer
-        context:
-          additionalProperties: {}
-          description: Application context.
-          type: object
-        error:
-          description: Error message.
+        action:
+          type: string
+        controlId:
+          type: string
+        detail:
           type: string
         status:
-          description: Status text.
+          type: string
+        turn:
+          type: integer
+      type: object
+    RuneventsEngine:
+      enum:
+        - step_functions
+        - temporal
+        - fargate
+        - inline
+      type: string
+    RuneventsEventActor:
+      properties:
+        name:
+          type: string
+        userId:
+          type: string
+      required:
+        - userId
+      type: object
+    RuneventsEventSource:
+      properties:
+        epoch:
+          type: string
+        seq:
+          format: int64
+          type: integer
+      required:
+        - epoch
+        - seq
+      type: object
+    RuneventsLifecyclePhase:
+      enum:
+        - started
+        - stage
+        - finished
+      type: string
+    RuneventsMachineRef:
+      properties:
+        definitionId:
+          type: string
+        definitionVersion:
+          type: string
+        engine:
+          $ref: '#/components/schemas/RuneventsEngine'
+        executionId:
           type: string
       type: object
-openapi: 3.0.3
-paths:
-  /manager/agent-sessions:
-    get:
-      description: 'Lists the agent sessions the caller may see, newest first, on every host: sandboxes, laptops, servers and plugins.'
-      parameters:
-      - in: query
-        name: group
-        schema:
-          enum:
-          - needs_you
-          - running
-          - finished
+    RuneventsRunLifecycleEvent:
+      properties:
+        agent:
           type: string
-      - in: query
-        name: originId
-        schema:
+        agentInstanceId:
           type: string
-      - description: me, team (the sessions of members of the caller's teams), all (the default), or an admin_users id
-        in: query
-        name: owner
-        schema:
-          description: me, team (the sessions of members of the caller's teams), all (the default), or an admin_users id
+        errorMessage:
           type: string
-      - in: query
-        name: repositoryId
-        schema:
+        machine:
+          $ref: '#/components/schemas/RuneventsMachineRef'
+        model:
           type: string
-      - in: query
-        name: hostId
-        schema:
+        phase:
+          $ref: '#/components/schemas/RuneventsLifecyclePhase'
+        reason:
           type: string
-      - in: query
-        name: hostKind
-        schema:
-          enum:
-          - sandbox
-          - laptop
-          - server
-          - plugin
-          - nullify
-          - cloud
+        run:
+          $ref: '#/components/schemas/RuneventsRunRef'
+        stage:
+          $ref: '#/components/schemas/RuneventsStageRef'
+        status:
+          $ref: '#/components/schemas/RuneventsRunStatus'
+        usage:
+          $ref: '#/components/schemas/RuneventsUsageTotals'
+      type: object
+    RuneventsRunRef:
+      properties:
+        causationEventId:
           type: string
-      - in: query
-        name: status
-        schema:
-          items:
-            type: string
-          type: array
-      - in: query
-        name: originKind
-        schema:
+        id:
           type: string
-      - in: query
-        name: cursor
-        schema:
+        kind:
           type: string
-      - in: query
-        name: limit
-        schema:
-          format: int32
-          maximum: 200
-          minimum: 1
+        parentId:
+          type: string
+        parentKind:
+          type: string
+        rootId:
+          type: string
+        rootKind:
+          type: string
+      type: object
+    RuneventsRunStatus:
+      enum:
+        - pending
+        - running
+        - waiting_approval
+        - completed
+        - failed
+        - cancelled
+        - skipped
+      type: string
+    RuneventsSessionDiffChanged:
+      properties:
+        filesChanged:
           type: integer
-      - description: The Azure organization ID
-        in: query
-        name: azureOrganizationId
-        schema:
-          description: The Azure organization ID
+      type: object
+    RuneventsSessionError:
+      properties:
+        code:
           type: string
-      - description: The Bitbucket workspace ID
-        in: query
-        name: bitbucketWorkspaceId
-        schema:
-          description: The Bitbucket workspace ID
+        message:
           type: string
-      - description: The Github owner ID
-        in: query
-        name: githubOwnerId
-        schema:
-          description: The Github owner ID
+      type: object
+    RuneventsSessionUsage:
+      properties:
+        inputTokens:
           format: int64
           type: integer
-      - description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
-        in: query
-        name: githubInstallationId
-        schema:
-          description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
+        outputTokens:
           format: int64
           type: integer
-      - description: The GitLab group ID
-        in: query
-        name: gitlabGroupId
-        schema:
-          description: The GitLab group ID
-          format: int64
+      type: object
+    RuneventsStageRef:
+      properties:
+        index:
           type: integer
-      - description: The Nullify installation ID
-        in: query
-        name: installationId
-        schema:
-          description: The Nullify installation ID
+        name:
           type: string
-      - description: Filter by Azure repository IDs
-        in: query
-        name: azureRepositoryId
-        schema:
-          description: Filter by Azure repository IDs
-          items:
-            type: string
-          type: array
-      - description: Filter by GitHub repository IDs
-        in: query
-        name: githubRepositoryId
-        schema:
-          description: Filter by GitHub repository IDs
-          items:
-            format: int64
-            type: integer
-          type: array
-      - description: Filter by GitHub team ID
-        in: query
-        name: githubTeamId
-        schema:
-          description: Filter by GitHub team ID
+        total:
+          type: integer
+      type: object
+    RuneventsUsageTotals:
+      properties:
+        cacheReadTokens:
           format: int64
           type: integer
-      - description: Filter by Bitbucket repository IDs
-        in: query
-        name: bitbucketRepositoryId
-        schema:
-          description: Filter by Bitbucket repository IDs
-          items:
-            type: string
-          type: array
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/EndpointsListAgentSessionsOutput'
-          description: OK
-        '400':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Bad Request
-        '500':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Internal Server Error
-        '503':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Service Unavailable
-      summary: List agent sessions
-    post:
-      description: Starts an agent session in a sandbox or on a linked laptop or server. Only the laptop's owner starts a session on a laptop; an operator of a server who has config write starts one on a server. A session that Nullify pays for is admitted against the tenant's AI budget; a budget that cannot be read refuses it.
-      parameters:
-      - description: The Azure organization ID
-        in: query
-        name: azureOrganizationId
-        schema:
-          description: The Azure organization ID
-          type: string
-      - description: The Bitbucket workspace ID
-        in: query
-        name: bitbucketWorkspaceId
-        schema:
-          description: The Bitbucket workspace ID
-          type: string
-      - description: The Github owner ID
-        in: query
-        name: githubOwnerId
-        schema:
-          description: The Github owner ID
+        cacheWriteTokens:
           format: int64
           type: integer
-      - description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
-        in: query
-        name: githubInstallationId
-        schema:
-          description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
+        costUsd:
+          format: double
+          type: number
+        inputTokens:
           format: int64
           type: integer
-      - description: The GitLab group ID
-        in: query
-        name: gitlabGroupId
-        schema:
-          description: The GitLab group ID
+        outputTokens:
           format: int64
           type: integer
-      - description: The Nullify installation ID
-        in: query
-        name: installationId
-        schema:
-          description: The Nullify installation ID
+      type: object
+    RuneventsUserApprovalEvent:
+      properties:
+        actor:
           type: string
-      - description: Filter by Azure repository IDs
-        in: query
-        name: azureRepositoryId
-        schema:
-          description: Filter by Azure repository IDs
-          items:
-            type: string
-          type: array
-      - description: Filter by GitHub repository IDs
-        in: query
-        name: githubRepositoryId
-        schema:
-          description: Filter by GitHub repository IDs
-          items:
-            format: int64
-            type: integer
-          type: array
-      - description: Filter by GitHub team ID
-        in: query
-        name: githubTeamId
-        schema:
-          description: Filter by GitHub team ID
-          format: int64
-          type: integer
-      - description: Filter by Bitbucket repository IDs
-        in: query
-        name: bitbucketRepositoryId
-        schema:
-          description: Filter by Bitbucket repository IDs
-          items:
-            type: string
-          type: array
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/EndpointsCreateAgentSessionInput'
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/EndpointsAgentSession'
-          description: OK
-        '400':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Bad Request
-        '403':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Forbidden
-        '404':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Not Found
-        '412':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Precondition Failed
-        '429':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Too Many Requests
-        '500':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Internal Server Error
-        '503':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Service Unavailable
-      summary: Create an agent session
-  /manager/agent-sessions/{sessionId}:
-    delete:
-      description: 'Deletes an agent session that has ended. A live session on a laptop or server is refused as a failed precondition: cancel it first and delete it once it ends. Only a person who may cancel the session may delete it: its user, an operator of its server, or an admin.'
-      parameters:
-      - description: The Azure organization ID
-        in: query
-        name: azureOrganizationId
-        schema:
-          description: The Azure organization ID
+        approvalId:
           type: string
-      - description: The Bitbucket workspace ID
-        in: query
-        name: bitbucketWorkspaceId
-        schema:
-          description: The Bitbucket workspace ID
+        controlId:
           type: string
-      - description: The Github owner ID
-        in: query
-        name: githubOwnerId
-        schema:
-          description: The Github owner ID
-          format: int64
-          type: integer
-      - description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
-        in: query
-        name: githubInstallationId
-        schema:
-          description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
-          format: int64
-          type: integer
-      - description: The GitLab group ID
-        in: query
-        name: gitlabGroupId
-        schema:
-          description: The GitLab group ID
-          format: int64
-          type: integer
-      - description: The Nullify installation ID
-        in: query
-        name: installationId
-        schema:
-          description: The Nullify installation ID
+        decision:
           type: string
-      - description: Filter by Azure repository IDs
-        in: query
-        name: azureRepositoryId
-        schema:
-          description: Filter by Azure repository IDs
-          items:
-            type: string
-          type: array
-      - description: Filter by GitHub repository IDs
-        in: query
-        name: githubRepositoryId
-        schema:
-          description: Filter by GitHub repository IDs
-          items:
-            format: int64
-            type: integer
-          type: array
-      - description: Filter by GitHub team ID
-        in: query
-        name: githubTeamId
-        schema:
-          description: Filter by GitHub team ID
-          format: int64
-          type: integer
-      - description: Filter by Bitbucket repository IDs
-        in: query
-        name: bitbucketRepositoryId
-        schema:
-          description: Filter by Bitbucket repository IDs
-          items:
-            type: string
-          type: array
-      - in: path
-        name: sessionId
-        required: true
-        schema:
+      type: object
+    RuneventsUserCancelEvent:
+      properties:
+        actor:
           type: string
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/EndpointsAgentDeleteOutput'
-          description: OK
-        '400':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Bad Request
-        '403':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Forbidden
-        '404':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Not Found
-        '412':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Precondition Failed
-        '500':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Internal Server Error
-        '503':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Service Unavailable
-      summary: Delete an agent session
-    get:
-      description: Returns one agent session with its open requests and, for a session Nullify pays for, its spend.
-      parameters:
-      - description: The Azure organization ID
-        in: query
-        name: azureOrganizationId
-        schema:
-          description: The Azure organization ID
+        controlId:
           type: string
-      - description: The Bitbucket workspace ID
-        in: query
-        name: bitbucketWorkspaceId
-        schema:
-          description: The Bitbucket workspace ID
+      type: object
+    RuneventsUserSteerEvent:
+      properties:
+        actor:
           type: string
-      - description: The Github owner ID
-        in: query
-        name: githubOwnerId
-        schema:
-          description: The Github owner ID
-          format: int64
-          type: integer
-      - description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
-        in: query
-        name: githubInstallationId
-        schema:
-          description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
-          format: int64
-          type: integer
-      - description: The GitLab group ID
-        in: query
-        name: gitlabGroupId
-        schema:
-          description: The GitLab group ID
-          format: int64
-          type: integer
-      - description: The Nullify installation ID
-        in: query
-        name: installationId
-        schema:
-          description: The Nullify installation ID
+        controlId:
           type: string
-      - description: Filter by Azure repository IDs
-        in: query
-        name: azureRepositoryId
-        schema:
-          description: Filter by Azure repository IDs
-          items:
-            type: string
-          type: array
-      - description: Filter by GitHub repository IDs
-        in: query
-        name: githubRepositoryId
-        schema:
-          description: Filter by GitHub repository IDs
-          items:
-            format: int64
-            type: integer
-          type: array
-      - description: Filter by GitHub team ID
-        in: query
-        name: githubTeamId
-        schema:
-          description: Filter by GitHub team ID
-          format: int64
-          type: integer
-      - description: Filter by Bitbucket repository IDs
-        in: query
-        name: bitbucketRepositoryId
-        schema:
-          description: Filter by Bitbucket repository IDs
-          items:
-            type: string
-          type: array
-      - in: path
-        name: sessionId
-        required: true
-        schema:
+        message:
           type: string
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/EndpointsAgentSessionDetail'
-          description: OK
-        '400':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Bad Request
-        '403':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Forbidden
-        '404':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Not Found
-        '500':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Internal Server Error
-        '503':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Service Unavailable
-      summary: Get an agent session
-  /manager/agent-sessions/{sessionId}/commands:
-    post:
-      description: Sends a message, pause, resume, cancel, takeover or release to an agent session. Only the laptop's owner drives a laptop session; an operator of a server who has config write drives a server session; an admin may otherwise only cancel. A retry with the same controlId is not sent twice. Answer a request through its action item.
-      parameters:
-      - description: The Azure organization ID
-        in: query
-        name: azureOrganizationId
-        schema:
-          description: The Azure organization ID
-          type: string
-      - description: The Bitbucket workspace ID
-        in: query
-        name: bitbucketWorkspaceId
-        schema:
-          description: The Bitbucket workspace ID
-          type: string
-      - description: The Github owner ID
-        in: query
-        name: githubOwnerId
-        schema:
-          description: The Github owner ID
-          format: int64
-          type: integer
-      - description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
-        in: query
-        name: githubInstallationId
-        schema:
-          description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
-          format: int64
-          type: integer
-      - description: The GitLab group ID
-        in: query
-        name: gitlabGroupId
-        schema:
-          description: The GitLab group ID
-          format: int64
-          type: integer
-      - description: The Nullify installation ID
-        in: query
-        name: installationId
-        schema:
-          description: The Nullify installation ID
-          type: string
-      - description: Filter by Azure repository IDs
-        in: query
-        name: azureRepositoryId
-        schema:
-          description: Filter by Azure repository IDs
-          items:
-            type: string
-          type: array
-      - description: Filter by GitHub repository IDs
-        in: query
-        name: githubRepositoryId
-        schema:
-          description: Filter by GitHub repository IDs
-          items:
-            format: int64
-            type: integer
-          type: array
-      - description: Filter by GitHub team ID
-        in: query
-        name: githubTeamId
-        schema:
-          description: Filter by GitHub team ID
-          format: int64
-          type: integer
-      - description: Filter by Bitbucket repository IDs
-        in: query
-        name: bitbucketRepositoryId
-        schema:
-          description: Filter by Bitbucket repository IDs
-          items:
-            type: string
-          type: array
-      - in: path
-        name: sessionId
-        required: true
-        schema:
-          type: string
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/EndpointsSendAgentSessionCommandInput'
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/EndpointsSendAgentSessionCommandOutput'
-          description: OK
-        '400':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Bad Request
-        '403':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Forbidden
-        '404':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Not Found
-        '412':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Precondition Failed
-        '500':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Internal Server Error
-        '503':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Service Unavailable
-      summary: Send an agent session command
-  /manager/agent-sessions/{sessionId}/diff:
-    get:
-      description: Returns an agent session's diff. A sandbox session returns the full patch; a session on a laptop or server returns the summary its host reported.
-      parameters:
-      - description: The Azure organization ID
-        in: query
-        name: azureOrganizationId
-        schema:
-          description: The Azure organization ID
-          type: string
-      - description: The Bitbucket workspace ID
-        in: query
-        name: bitbucketWorkspaceId
-        schema:
-          description: The Bitbucket workspace ID
-          type: string
-      - description: The Github owner ID
-        in: query
-        name: githubOwnerId
-        schema:
-          description: The Github owner ID
-          format: int64
-          type: integer
-      - description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
-        in: query
-        name: githubInstallationId
-        schema:
-          description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
-          format: int64
-          type: integer
-      - description: The GitLab group ID
-        in: query
-        name: gitlabGroupId
-        schema:
-          description: The GitLab group ID
-          format: int64
-          type: integer
-      - description: The Nullify installation ID
-        in: query
-        name: installationId
-        schema:
-          description: The Nullify installation ID
-          type: string
-      - description: Filter by Azure repository IDs
-        in: query
-        name: azureRepositoryId
-        schema:
-          description: Filter by Azure repository IDs
-          items:
-            type: string
-          type: array
-      - description: Filter by GitHub repository IDs
-        in: query
-        name: githubRepositoryId
-        schema:
-          description: Filter by GitHub repository IDs
-          items:
-            format: int64
-            type: integer
-          type: array
-      - description: Filter by GitHub team ID
-        in: query
-        name: githubTeamId
-        schema:
-          description: Filter by GitHub team ID
-          format: int64
-          type: integer
-      - description: Filter by Bitbucket repository IDs
-        in: query
-        name: bitbucketRepositoryId
-        schema:
-          description: Filter by Bitbucket repository IDs
-          items:
-            type: string
-          type: array
-      - in: path
-        name: sessionId
-        required: true
-        schema:
-          type: string
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/EndpointsSandboxDiffOutput'
-          description: OK
-        '400':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Bad Request
-        '403':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Forbidden
-        '404':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Not Found
-        '412':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Precondition Failed
-        '500':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Internal Server Error
-        '503':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Service Unavailable
-      summary: Get an agent session diff
-  /manager/agent-sessions/{sessionId}/events:
-    get:
-      description: Lists an agent session's events after the event id in after, in order.
-      parameters:
-      - in: query
-        name: before
-        schema:
-          type: string
-      - in: query
-        name: after
-        schema:
-          type: string
-      - in: query
-        name: limit
-        schema:
-          format: int32
-          maximum: 500
-          minimum: 1
-          type: integer
-      - description: The Azure organization ID
-        in: query
-        name: azureOrganizationId
-        schema:
-          description: The Azure organization ID
-          type: string
-      - description: The Bitbucket workspace ID
-        in: query
-        name: bitbucketWorkspaceId
-        schema:
-          description: The Bitbucket workspace ID
-          type: string
-      - description: The Github owner ID
-        in: query
-        name: githubOwnerId
-        schema:
-          description: The Github owner ID
-          format: int64
-          type: integer
-      - description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
-        in: query
-        name: githubInstallationId
-        schema:
-          description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
-          format: int64
-          type: integer
-      - description: The GitLab group ID
-        in: query
-        name: gitlabGroupId
-        schema:
-          description: The GitLab group ID
-          format: int64
-          type: integer
-      - description: The Nullify installation ID
-        in: query
-        name: installationId
-        schema:
-          description: The Nullify installation ID
-          type: string
-      - description: Filter by Azure repository IDs
-        in: query
-        name: azureRepositoryId
-        schema:
-          description: Filter by Azure repository IDs
-          items:
-            type: string
-          type: array
-      - description: Filter by GitHub repository IDs
-        in: query
-        name: githubRepositoryId
-        schema:
-          description: Filter by GitHub repository IDs
-          items:
-            format: int64
-            type: integer
-          type: array
-      - description: Filter by GitHub team ID
-        in: query
-        name: githubTeamId
-        schema:
-          description: Filter by GitHub team ID
-          format: int64
-          type: integer
-      - description: Filter by Bitbucket repository IDs
-        in: query
-        name: bitbucketRepositoryId
-        schema:
-          description: Filter by Bitbucket repository IDs
-          items:
-            type: string
-          type: array
-      - in: path
-        name: sessionId
-        required: true
-        schema:
-          type: string
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/EndpointsListAgentSessionEventsOutput'
-          description: OK
-        '400':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Bad Request
-        '403':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Forbidden
-        '404':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Not Found
-        '500':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Internal Server Error
-        '503':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Service Unavailable
-      summary: List agent session events
-  /manager/agent-sessions/{sessionId}/publish-pr:
-    post:
-      description: Opens a pull request from a sandbox session's diff. Only the session's user may.
-      parameters:
-      - description: The Azure organization ID
-        in: query
-        name: azureOrganizationId
-        schema:
-          description: The Azure organization ID
-          type: string
-      - description: The Bitbucket workspace ID
-        in: query
-        name: bitbucketWorkspaceId
-        schema:
-          description: The Bitbucket workspace ID
-          type: string
-      - description: The Github owner ID
-        in: query
-        name: githubOwnerId
-        schema:
-          description: The Github owner ID
-          format: int64
-          type: integer
-      - description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
-        in: query
-        name: githubInstallationId
-        schema:
-          description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
-          format: int64
-          type: integer
-      - description: The GitLab group ID
-        in: query
-        name: gitlabGroupId
-        schema:
-          description: The GitLab group ID
-          format: int64
-          type: integer
-      - description: The Nullify installation ID
-        in: query
-        name: installationId
-        schema:
-          description: The Nullify installation ID
-          type: string
-      - description: Filter by Azure repository IDs
-        in: query
-        name: azureRepositoryId
-        schema:
-          description: Filter by Azure repository IDs
-          items:
-            type: string
-          type: array
-      - description: Filter by GitHub repository IDs
-        in: query
-        name: githubRepositoryId
-        schema:
-          description: Filter by GitHub repository IDs
-          items:
-            format: int64
-            type: integer
-          type: array
-      - description: Filter by GitHub team ID
-        in: query
-        name: githubTeamId
-        schema:
-          description: Filter by GitHub team ID
-          format: int64
-          type: integer
-      - description: Filter by Bitbucket repository IDs
-        in: query
-        name: bitbucketRepositoryId
-        schema:
-          description: Filter by Bitbucket repository IDs
-          items:
-            type: string
-          type: array
-      - in: path
-        name: sessionId
-        required: true
-        schema:
-          type: string
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/EndpointsPublishSandboxPRInput'
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/EndpointsPublishSandboxPROutput'
-          description: OK
-        '400':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Bad Request
-        '403':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Forbidden
-        '404':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Not Found
-        '412':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Precondition Failed
-        '500':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Internal Server Error
-        '503':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Service Unavailable
-      summary: Publish an agent session pull request
-  /manager/agent-sessions/{sessionId}/streams:
-    post:
-      description: Asks the session's host to open a terminal, preview or browser stream. A viewer joins it on the agent link. Only a person who may drive the session gets an interactive stream.
-      parameters:
-      - description: The Azure organization ID
-        in: query
-        name: azureOrganizationId
-        schema:
-          description: The Azure organization ID
-          type: string
-      - description: The Bitbucket workspace ID
-        in: query
-        name: bitbucketWorkspaceId
-        schema:
-          description: The Bitbucket workspace ID
-          type: string
-      - description: The Github owner ID
-        in: query
-        name: githubOwnerId
-        schema:
-          description: The Github owner ID
-          format: int64
-          type: integer
-      - description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
-        in: query
-        name: githubInstallationId
-        schema:
-          description: 'Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant''s stored record has none. Ignored on customer routes.'
-          format: int64
-          type: integer
-      - description: The GitLab group ID
-        in: query
-        name: gitlabGroupId
-        schema:
-          description: The GitLab group ID
-          format: int64
-          type: integer
-      - description: The Nullify installation ID
-        in: query
-        name: installationId
-        schema:
-          description: The Nullify installation ID
-          type: string
-      - description: Filter by Azure repository IDs
-        in: query
-        name: azureRepositoryId
-        schema:
-          description: Filter by Azure repository IDs
-          items:
-            type: string
-          type: array
-      - description: Filter by GitHub repository IDs
-        in: query
-        name: githubRepositoryId
-        schema:
-          description: Filter by GitHub repository IDs
-          items:
-            format: int64
-            type: integer
-          type: array
-      - description: Filter by GitHub team ID
-        in: query
-        name: githubTeamId
-        schema:
-          description: Filter by GitHub team ID
-          format: int64
-          type: integer
-      - description: Filter by Bitbucket repository IDs
-        in: query
-        name: bitbucketRepositoryId
-        schema:
-          description: Filter by Bitbucket repository IDs
-          items:
-            type: string
-          type: array
-      - in: path
-        name: sessionId
-        required: true
-        schema:
-          type: string
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/EndpointsOpenAgentSessionStreamInput'
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/EndpointsOpenAgentSessionStreamOutput'
-          description: OK
-        '400':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Bad Request
-        '403':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Forbidden
-        '404':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Not Found
-        '412':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Precondition Failed
-        '429':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Too Many Requests
-        '500':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Internal Server Error
-        '503':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RestErrResponse'
-          description: Service Unavailable
-      summary: Open an agent session stream
+      type: object

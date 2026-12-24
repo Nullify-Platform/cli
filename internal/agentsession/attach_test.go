@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/internal/agentwire"
-	"github.com/nullify-platform/cli/internal/api/models"
 	"github.com/nullify-platform/cli/internal/broadcast"
 	"github.com/nullify-platform/cli/internal/termsafe"
 )
@@ -73,7 +72,7 @@ func (h *host) serve(mayInput func() bool, frames, later []agentwire.StreamFrame
 			frames = later
 			h.mu.Unlock()
 			for i := range next {
-				next[i].Action, next[i].StreamID, next[i].Epoch = agentwire.ActionStream, "s1", 1
+				next[i].Action, next[i].StreamID, next[i].Epoch = agentwire.ActionStream, "s1", max(next[i].Epoch, 1)
 				sent, _ := json.Marshal(next[i])
 				_ = conn.Write(ctx, websocket.MessageText, sent)
 			}
@@ -122,6 +121,7 @@ func TestAttach(t *testing.T) {
 			wantInput: "ls\r\x1d", wantCommands: []string{"takeover", "release"}},
 		{name: "take over and give back with keys", frames: []agentwire.StreamFrame{data(1, "READY")}, typing: []typing{{"READY", "\x1dt"}, {"You have control", "a"}, {"You have control", "\x1dr"}, {"You gave back control", "b"}, {"You gave back control", leave}},
 			wantInput: "a", wantCommands: []string{"takeover", "release"}},
+		{name: "the keys show again after a new connection with control", frames: []agentwire.StreamFrame{data(1, "READY")}, later: []agentwire.StreamFrame{closed(agentwire.StreamCloseExpired)}, typing: []typing{{"READY", "\x1dt"}, {"\x1b[0;7m " + helpKeys, leave}}, wantJoins: 3, wantCommands: []string{"takeover", "release"}},
 		{name: "a person who only watches cannot release", frames: []agentwire.StreamFrame{data(1, "READY")}, typing: []typing{{"READY", "\x1dr"}, {"You do not have control", leave}}},
 		{name: "a repeated frame is drawn once", frames: []agentwire.StreamFrame{data(1, "one"), data(1, "one"), data(2, "two!")}, typing: []typing{{"two!", leave}}, wantScreen: "onetwo!"},
 		{name: "an attack on the terminal is dropped", frames: []agentwire.StreamFrame{data(1, "a\x1b]52;c;ZXZpbA=="), data(2, "\x07b\x1b[6nc!")}, typing: []typing{{"c!", leave}}, wantScreen: "abc!"},
@@ -180,23 +180,23 @@ func TestAttachDrawsItsHelpAgainOnlyOnAnErasedScreen(t *testing.T) {
 	const help = "\x1b7\x1b(B\x0f\x1b[24;1H\x1b[0;7m View only."
 	tests := []struct {
 		name      string
-		frames    []string
+		frames    []agentwire.StreamFrame
 		after     string
 		wantHelps int
 	}{
-		{name: "the program clears the screen", frames: []string{"\x1b[2J\x1b[HREADY"}, after: "READY" + help, wantHelps: 2},
-		{name: "the program erases from the first cell", frames: []string{"\x1b[H\x1b[JREADY"}, after: "READY" + help, wantHelps: 2},
-		{name: "the output scrolls", frames: []string{"line A", "\r\nline B", "\r\nline C"}, after: "line A\r\nline B\r\nline C", wantHelps: 1},
+		{name: "the program clears the screen", frames: []agentwire.StreamFrame{{Data: []byte("\x1b[2J\x1b[HREADY")}}, after: "READY" + help, wantHelps: 2},
+		{name: "the program erases from the first cell", frames: []agentwire.StreamFrame{{Data: []byte("\x1b[H\x1b[JREADY")}}, after: "READY" + help, wantHelps: 2},
+		{name: "the host starts the terminal again", frames: []agentwire.StreamFrame{{Data: []byte("one")}, {Epoch: 2, Data: []byte("again")}}, after: "again", wantHelps: 2},
+		{name: "the output scrolls", frames: []agentwire.StreamFrame{{Data: []byte("line A")}, {Data: []byte("\r\nline B")}, {Data: []byte("\r\nline C")}}, after: "line A\r\nline B\r\nline C", wantHelps: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			frames := []agentwire.StreamFrame{}
-			for i, text := range tt.frames {
-				frames = append(frames, agentwire.StreamFrame{Type: agentwire.StreamFrameData, Seq: int64(i + 1), Data: []byte(text)})
+			for i := range tt.frames {
+				tt.frames[i].Type, tt.frames[i].Seq = agentwire.StreamFrameData, int64(i+1)
 			}
 			h := &host{}
 			srv := newServer(t, map[string][]reply{getRoute: {ok(t, detail("running"))}, streamsRoute: {ok(t, map[string]any{"streamId": "s1"})}},
-				h.serve(func() bool { return false }, frames, nil))
+				h.serve(func() bool { return false }, tt.frames, nil))
 			session := srv.session()
 			session.timing.noteTime = time.Minute
 			screen, keys := &screenBuffer{}, make(chan []byte, 1)
@@ -215,6 +215,8 @@ func TestAttachDrawsItsHelpAgainOnlyOnAnErasedScreen(t *testing.T) {
 	}
 }
 
+var notReleased = reply{status: http.StatusPreconditionFailed, body: `{"code":"conflict","message":"You are not in control of this session."}`}
+
 func TestAttachGivesBackControlItMayHave(t *testing.T) {
 	applied := ok(t, events("", event("e9", eventAck, `{"controlId":"CONTROL-ID","status":"applied"}`)))
 	refused := ok(t, events("", event("e9", eventAck, `{"controlId":"CONTROL-ID","status":"error","detail":"taken_over"}`)))
@@ -227,8 +229,8 @@ func TestAttachGivesBackControlItMayHave(t *testing.T) {
 		want     []string
 	}{
 		{name: "the answer to the take-over is lost", commands: []reply{lost, accepted}, events: []reply{applied}, after: "502", want: []string{"takeover", "release"}},
-		{name: "the server says that another person has control by then", commands: []reply{accepted, {status: http.StatusConflict, body: `{"code":"conflict","message":"You do not have control."}`}}, events: []reply{applied}, after: "You have control", want: []string{"takeover", "release"}},
-		{name: "the host acts on the take-over after the person left", commands: []reply{lost, {status: http.StatusConflict, body: `{"code":"conflict","message":"You do not have control."}`}, accepted}, events: []reply{applied}, after: "502", want: []string{"takeover", "release", "release"}},
+		{name: "the server says that another person has control by then", commands: []reply{accepted, notReleased}, events: []reply{applied}, after: "You have control", want: []string{"takeover", "release"}},
+		{name: "the host acts on the take-over after the person left", commands: []reply{lost, notReleased, accepted}, events: []reply{applied}, after: "502", want: []string{"takeover", "release", "release"}},
 		{name: "a poll fails", commands: []reply{accepted}, events: []reply{lost, applied}, after: "You have control", want: []string{"takeover", "release"}},
 		{name: "the host refuses", commands: []reply{accepted}, events: []reply{refused}, after: "another person has control", want: []string{"takeover"}},
 	}
@@ -261,49 +263,61 @@ func TestAttachGivesBackControlItMayHave(t *testing.T) {
 }
 
 func TestAttachSaysThatControlCanStillCome(t *testing.T) {
-	srv := newServer(t, map[string][]reply{
-		getRoute: {ok(t, detail("running"))}, streamsRoute: {ok(t, map[string]any{"streamId": "s1"})},
-		commandsRoute: {{status: http.StatusBadGateway, body: `{}`}, {status: http.StatusConflict, body: `{"code":"conflict","message":"You do not have control."}`}},
-	}, (&host{}).serve(func() bool { return false }, nil, nil))
-	session := srv.session()
-	session.timing.releaseWait = time.Second
-	screen, keys := &screenBuffer{}, make(chan []byte, 1)
-	go func() {
-		for try := 0; try < 10_000 && !strings.Contains(screen.String(), "502"); try++ {
-			time.Sleep(time.Millisecond)
-		}
-		keys <- []byte("\x1dd")
-	}()
-
-	require.ErrorIs(t, session.Attach(t.Context(), Terminal{Out: screen, Keys: keys, Size: Size{Cols: 80, Rows: 24}}, true), ErrMayGetControl)
-}
-
-func TestAttachLeavesTheControlOfAnotherPersonAlone(t *testing.T) {
-	who := func(user, since string) reply {
-		session := detail("running")
-		session.Controller = &models.EndpointsAgentSessionController{UserID: user, Since: since}
-		return ok(t, session)
-	}
-	free, accepted, lost := ok(t, detail("running")), ok(t, map[string]any{}), reply{status: http.StatusBadGateway, body: `{}`}
-	applied := ok(t, events("", event("e9", eventAck, `{"controlId":"CONTROL-ID","status":"applied"}`)))
 	tests := []struct {
-		name     string
-		get      []reply
-		commands []reply
-		after    string
-		want     int
-		wantErr  error
+		name   string
+		typing []typing
 	}{
-		{name: "the person still has control", get: []reply{free, free, who("me", "2")}, commands: []reply{accepted}, after: "You have control", want: 2},
-		{name: "another person took over since", get: []reply{free, free, who("me", "2"), who("other", "3")}, commands: []reply{accepted}, after: "You have control", want: 1},
-		{name: "the answer to the take-over is lost and another person has control", get: []reply{who("other", "1")}, commands: []reply{lost, accepted}, after: "502", want: 1, wantErr: ErrMayGetControl},
+		{name: "the person leaves", typing: []typing{{"502", "\x1dd"}}},
+		{name: "the person tries to give it back first", typing: []typing{{"502", "\x1dr"}, {"the host did not answer", "\x1dd"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			h := &host{}
-			srv := newServer(t, map[string][]reply{getRoute: tt.get, streamsRoute: {ok(t, map[string]any{"streamId": "s1"})}, commandsRoute: tt.commands, eventsRoute: {applied}},
-				h.serve(func() bool { return true }, nil, nil))
-			screen, keys := &screenBuffer{}, make(chan []byte, 1)
+			srv := newServer(t, map[string][]reply{
+				getRoute: {ok(t, detail("running"))}, streamsRoute: {ok(t, map[string]any{"streamId": "s1"})},
+				commandsRoute: {{status: http.StatusBadGateway, body: `{}`}, notReleased},
+			}, (&host{}).serve(func() bool { return false }, nil, nil))
+			session := srv.session()
+			session.timing.releaseWait = time.Second
+			screen, keys := &screenBuffer{}, make(chan []byte, len(tt.typing))
+			go func() {
+				for _, step := range tt.typing {
+					for try := 0; try < 10_000 && !strings.Contains(screen.String(), step.after); try++ {
+						time.Sleep(time.Millisecond)
+					}
+					keys <- []byte(step.keys)
+				}
+			}()
+
+			require.ErrorIs(t, session.Attach(t.Context(), Terminal{Out: screen, Keys: keys, Size: Size{Cols: 80, Rows: 24}}, true), ErrMayGetControl)
+		})
+	}
+}
+
+func TestAttachWithControlFromBefore(t *testing.T) {
+	accepted := ok(t, map[string]any{})
+	tests := []struct {
+		name     string
+		commands []reply
+		typing   string
+		after    string
+		mayInput bool
+		want     int
+	}{
+		{name: "the person gives it back with a key", commands: []reply{accepted}, typing: "\x1dr", after: "You gave back control", mayInput: true, want: 1},
+		{name: "another person took over since", commands: []reply{notReleased}, typing: "\x1dr", after: "You do not have control", want: 1},
+		{name: "it stays when the person leaves", typing: "", after: "You still have control", mayInput: true, want: 0},
+		{name: "another person took over before the terminal opened", typing: "", after: "View only", want: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			session := detail("running")
+			session.ControlledByMe = true
+			srv := newServer(t, map[string][]reply{
+				getRoute: {ok(t, session)}, streamsRoute: {ok(t, map[string]any{"streamId": "s1"})}, commandsRoute: tt.commands,
+				eventsRoute: {ok(t, events("", event("e9", eventAck, `{"controlId":"CONTROL-ID","status":"applied"}`)))},
+			}, (&host{}).serve(func() bool { return tt.mayInput }, nil, nil))
+			screen, keys := &screenBuffer{}, make(chan []byte, 2)
+			keys <- []byte(tt.typing)
 			go func() {
 				for try := 0; try < 10_000 && !strings.Contains(screen.String(), tt.after); try++ {
 					time.Sleep(time.Millisecond)
@@ -311,17 +325,20 @@ func TestAttachLeavesTheControlOfAnotherPersonAlone(t *testing.T) {
 				keys <- []byte("\x1dd")
 			}()
 
-			session := srv.session()
-			session.timing.releaseWait = time.Second
-			require.ErrorIs(t, session.Attach(t.Context(), Terminal{Out: screen, Keys: keys, Size: Size{Cols: 80, Rows: 24}}, true), tt.wantErr)
+			require.ErrorIs(t, srv.session().Attach(t.Context(), Terminal{Out: screen, Keys: keys, Size: Size{Cols: 80, Rows: 24}}, false), nil)
+
+			require.Contains(t, screen.String(), tt.after)
 			require.Len(t, srv.sent(commandsRoute), tt.want)
 		})
 	}
 }
 
+// beforeContract is a session of a server that lacks the release check.
+var beforeContract = reply{status: http.StatusOK, body: `{"id":"s1","sessions":[{"id":"s1","viewerCan":{"drive":true,"answer":true,"cancel":true}}],"status":"running","capabilities":["pty"],"viewerCan":{"drive":true,"answer":true,"cancel":true}}`}
+
 func TestAttachRefusals(t *testing.T) {
 	noTerminal := detail("running")
-	noTerminal.Capabilities = []string{}
+	noTerminal.Capabilities = nil
 	tests := []struct {
 		name    string
 		session func(srv *server) *Session
@@ -330,6 +347,7 @@ func TestAttachRefusals(t *testing.T) {
 		wantErr error
 	}{
 		{name: "a session with no terminal opens no stream", session: (*server).session, get: ok(t, noTerminal), wantErr: ErrNoTerminal},
+		{name: "a server from before this contract", session: (*server).session, get: beforeContract, wantErr: ErrServerVersion},
 		{name: "a login with no live connection", session: func(srv *server) *Session { return New(testSession, srv.client(), nil) }, get: ok(t, detail("running")), wantErr: ErrNoLive},
 		{name: "a server that refuses the live connection", session: (*server).session, get: ok(t, detail("running")), streams: 1, wantErr: broadcast.ErrRefused},
 	}
@@ -338,6 +356,7 @@ func TestAttachRefusals(t *testing.T) {
 			srv := newServer(t, map[string][]reply{getRoute: {tt.get}, streamsRoute: {ok(t, map[string]any{"streamId": "s1"})}}, nil)
 			require.ErrorIs(t, tt.session(srv).Attach(t.Context(), Terminal{Out: &screenBuffer{}}, false), tt.wantErr)
 			require.Len(t, srv.sent(streamsRoute), tt.streams)
+			require.Empty(t, srv.sent(commandsRoute))
 		})
 	}
 }

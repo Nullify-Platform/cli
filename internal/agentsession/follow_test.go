@@ -1,10 +1,15 @@
 package agentsession
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"syscall"
 	"testing"
@@ -107,7 +112,7 @@ func TestFollowReadsWhenTheLiveConnectionRings(t *testing.T) {
 	ended, err := session.Follow(t.Context(), "e1", false, func(Step) error { return nil })
 
 	require.NoError(t, err)
-	require.Equal(t, "completed", ended.Status)
+	require.EqualValues(t, "completed", ended.Status)
 	require.JSONEq(t, `{"action":"subscribe","runKind":"agent_session","runId":"`+testSession+`","sinceId":"e1"}`, <-subscribed)
 }
 
@@ -161,6 +166,34 @@ func TestSendAndWait(t *testing.T) {
 	}
 }
 
+func TestCheckServer(t *testing.T) {
+	tests := []struct {
+		name    string
+		answer  reply
+		wantErr string
+	}{
+		{name: "a server with this contract", answer: reply{status: http.StatusNotFound, body: `{"code":"not_found","message":"The session does not exist."}`}},
+		{name: "a server from before this contract", answer: reply{status: http.StatusNotFound, body: `{"code":404,"status":"NotFound","error":"agent session not found"}`}, wantErr: ErrNotSupported.Error()},
+		{name: "a server with no agent sessions", answer: reply{status: http.StatusNotFound, body: "404 page not found\n"}, wantErr: ErrNotSupported.Error()},
+		{name: "a server that refuses the login", answer: reply{status: http.StatusForbidden, body: `{"code":"forbidden","message":"No access."}`}, wantErr: "No access."},
+		{name: "a server that fails", answer: reply{status: http.StatusBadGateway, body: "bad gateway"}, wantErr: "502"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.answer.status)
+				_, _ = io.WriteString(w, tt.answer.body)
+			}))
+			t.Cleanup(srv.Close)
+
+			err := CheckServer(t.Context(), &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()})
+
+			require.Contains(t, fmt.Sprint(err), cmp.Or(tt.wantErr, "<nil>"))
+		})
+	}
+}
+
 func TestList(t *testing.T) {
 	page := func(next string, ids ...string) reply {
 		out := models.EndpointsListAgentSessionsOutput{NextCursor: optional(next)}
@@ -180,6 +213,7 @@ func TestList(t *testing.T) {
 		{name: "every page", pages: []reply{page("n", "a", "b"), page("", "c")}, limit: 9, want: []string{"a", "b", "c"}},
 		{name: "an empty page before the last", pages: []reply{page("n"), page("", "c")}, limit: 9, want: []string{"c"}},
 		{name: "stops at the limit", pages: []reply{page("n", "a", "b"), page("", "c")}, limit: 2, want: []string{"a", "b"}, wantMore: true},
+		{name: "a server from before this contract", pages: []reply{beforeContract}, limit: 9, wantErr: ErrServerVersion},
 		{name: "a server that repeats a page", pages: []reply{page("n", "a")}, limit: 9, wantErr: ErrPaging},
 	}
 	for _, tt := range tests {
@@ -202,7 +236,6 @@ func TestList(t *testing.T) {
 func TestStart(t *testing.T) {
 	repos := ok(t, map[string]any{"repositories": []map[string]any{{"id": "r1", "owner": "acme", "repository": "api"}, {"id": "r2", "owner": "other", "repository": "api"}, {"id": "r3", "owner": "other", "repository": "web"}}})
 	created := ok(t, models.EndpointsAgentSession{ID: testSession})
-	down := reply{status: http.StatusServiceUnavailable, body: `{}`}
 	const base = `"hostKind":"sandbox","origin":{"kind":"cli"},"controlId":"CONTROL-ID",`
 	tests := []struct {
 		name    string
@@ -216,8 +249,6 @@ func TestStart(t *testing.T) {
 			want: `{` + base + `"repositoryId":"r1","mode":"coding","agentBackend":"nullify","prompt":"do it"}`},
 		{name: "everything", in: StartInput{Repository: "other/api", Prompt: "p", Mode: "security", Backend: "codex", Model: "m", Title: "t", Branch: "b", BudgetCents: 150, TTLSeconds: 60}, create: []reply{created}, tries: 1,
 			want: `{` + base + `"repositoryId":"r2","mode":"security","agentBackend":"codex","prompt":"p","model":"m","title":"t","branch":"b","budgetLimitCents":150,"ttlSeconds":60}`},
-		{name: "a retry has the same control id", in: StartInput{Repository: "acme/api", Prompt: "p"}, create: []reply{down, created}, tries: 2,
-			want: `{` + base + `"repositoryId":"r1","mode":"coding","agentBackend":"nullify","prompt":"p"}`},
 		{name: "a name that one owner has", in: StartInput{Repository: "Web", Prompt: "p"}, create: []reply{created}, tries: 1,
 			want: `{` + base + `"repositoryId":"r3","mode":"coding","agentBackend":"nullify","prompt":"p"}`},
 		{name: "a name that two owners have", in: StartInput{Repository: "api", Prompt: "p"}, wantErr: ErrStart},
@@ -245,13 +276,62 @@ func TestStart(t *testing.T) {
 	}
 }
 
+// flaky fails the first starts with errs and sends the others.
+type flaky struct {
+	errs []error
+}
+
+func (f *flaky) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method != http.MethodPost || len(f.errs) == 0 {
+		return http.DefaultTransport.RoundTrip(r)
+	}
+	err := f.errs[0]
+	f.errs = f.errs[1:]
+	return nil, err
+}
+
+func TestStartAfterAFailure(t *testing.T) {
+	started := models.EndpointsAgentSession{ID: testSession, Status: "running"}
+	created := ok(t, started)
+	tests := []struct {
+		name     string
+		errs     []error
+		create   reply
+		want     *models.EndpointsAgentSession
+		wantSent int
+		wantErr  error
+	}{
+		{name: "no connection to the server at first", errs: []error{&net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}}, create: created, want: &started, wantSent: 1},
+		{name: "the connection ends before the answer", errs: []error{&net.OpError{Op: "read", Err: syscall.ECONNRESET}}, create: created, wantErr: ErrMayRun},
+		{name: "a gateway fails", create: reply{status: http.StatusBadGateway, body: `{}`}, wantSent: 1, wantErr: ErrMayRun},
+		{name: "the server fails", create: reply{status: http.StatusInternalServerError, body: `{"code":"internal","message":"failed"}`}, wantSent: 1, wantErr: ErrMayRun},
+		{name: "the person stops the command", errs: []error{context.Canceled}, create: created, wantErr: ErrMayRun},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := newServer(t, map[string][]reply{
+				"GET /admin/repositories":      {ok(t, map[string]any{"repositories": []map[string]any{{"id": "r1", "owner": "acme", "repository": "api"}}})},
+				"POST /manager/agent-sessions": {tt.create},
+			}, nil)
+			client := &api.Client{BaseURL: srv.URL, HTTPClient: &http.Client{Transport: &flaky{errs: tt.errs}}}
+			session, err := Start(t.Context(), client, StartInput{Repository: "acme/api", Prompt: "p"})
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.want, session)
+			require.Len(t, srv.sent("POST /manager/agent-sessions"), tt.wantSent)
+		})
+	}
+}
+
 func TestStartDoesNotRepeatARefusal(t *testing.T) {
 	tests := []struct {
-		name   string
-		refuse reply
+		name    string
+		refuse  reply
+		wantErr string
 	}{
-		{name: "a start key of another start", refuse: reply{status: http.StatusConflict, body: `{"code":"start_key_reused","message":"used"}`}},
-		{name: "a limit", refuse: reply{status: http.StatusTooManyRequests, body: `{"code":"user_limit","message":"used"}`}},
+		{name: "a start key of another start", refuse: reply{status: http.StatusConflict, body: `{"code":"start_key_reused","message":"used"}`}, wantErr: ErrStartKeyReused.Error()},
+		{name: "a server from before this contract", refuse: beforeContract, wantErr: "the session started and the web app shows it, but " + ErrServerVersion.Error()},
+		{name: "a limit", refuse: reply{status: http.StatusTooManyRequests, body: `{"code":"user_limit","message":"no budget"}`}, wantErr: "no budget"},
+		{name: "a server that offers no sandbox", refuse: reply{status: http.StatusServiceUnavailable, body: `{"code":"not_offered","message":"no sandbox here"}`}, wantErr: "no sandbox here"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -260,7 +340,8 @@ func TestStartDoesNotRepeatARefusal(t *testing.T) {
 				"POST /manager/agent-sessions": {tt.refuse},
 			}, nil)
 			_, err := Start(t.Context(), srv.client(), StartInput{Repository: "acme/api", Prompt: "p"})
-			require.ErrorAs(t, err, new(*apierror.APIError))
+			require.ErrorContains(t, err, tt.wantErr)
+			require.NotErrorIs(t, err, ErrMayRun)
 			require.Len(t, srv.sent("POST /manager/agent-sessions"), 1)
 		})
 	}

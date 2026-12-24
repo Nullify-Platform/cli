@@ -72,7 +72,7 @@ func (s *Session) Follow(ctx context.Context, after string, once bool, emit func
 		default:
 			return nil, err
 		}
-		if once || agentwire.IsTerminalStatus(session.Status) {
+		if once || agentwire.IsTerminalStatus(string(session.Status)) {
 			return session, nil
 		}
 

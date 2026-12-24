@@ -117,7 +117,7 @@ func (c *Command) acknowledged(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return agentwire.IsTerminalStatus(session.Status), nil
+	return agentwire.IsTerminalStatus(string(session.Status)), nil
 }
 
 func ackResult(status, detail string) (bool, error) {

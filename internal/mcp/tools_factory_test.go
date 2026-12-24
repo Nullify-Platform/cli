@@ -229,6 +229,19 @@ func TestAssetGraphVaultRecipeAndSandboxTools(t *testing.T) {
 	require.Contains(t, res.Content[0].(mcp.TextContent).Text, "lodash")
 }
 
+func TestReplacedToolsNameTheCommand(t *testing.T) {
+	tests := map[string]string{
+		"nullify_list_sandboxes": "nullify agent list", "nullify_get_sandbox_diff": "nullify agent diff", "nullify_create_sandbox": "nullify agent start",
+	}
+	for name, command := range tests {
+		t.Run(name, func(t *testing.T) {
+			res := callFindingTool(t, newTestMCPServer(nil, ToolSetAll, Defaults{}), name, map[string]any{"prompt": "p"})
+			require.True(t, res.IsError)
+			require.Contains(t, res.Content[0].(mcp.TextContent).Text, command)
+		})
+	}
+}
+
 func TestScanDiffSecurityTool(t *testing.T) {
 	dir := t.TempDir()
 	runGit := func(args ...string) {

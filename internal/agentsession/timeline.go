@@ -87,7 +87,7 @@ func StatusLine(display models.EndpointsAgentSessionDisplay) string {
 	return status
 }
 
-func (t *Timeline) steer(actor *models.EndpointsAgentSessionEventActor, body json.RawMessage) {
+func (t *Timeline) steer(actor *models.RuneventsEventActor, body json.RawMessage) {
 	var steer struct {
 		ControlID string `json:"controlId"`
 		Message   string `json:"message"`
@@ -106,7 +106,7 @@ func (t *Timeline) steer(actor *models.EndpointsAgentSessionEventActor, body jso
 	if text == "" {
 		return
 	}
-	name := chat.SafeLine(deref(actor).Name)
+	name := chat.SafeLine(deref(deref(actor).Name))
 	if name == "" {
 		name = "a person"
 	}

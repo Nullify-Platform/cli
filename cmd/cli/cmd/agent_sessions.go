@@ -41,7 +41,8 @@ var agentSessionColumns = []output.Column{
 	{Header: "TITLE", Fields: []string{"display.title"}, Width: 48},
 }
 
-// agentAPI returns the API client of the organisation that the command runs as, with a token that refreshes.
+// agentAPI returns the API client of the organisation that the command runs as, with a token that refreshes. It stops
+// the command when the server does not support it, before the command changes anything.
 func agentAPI(ctx context.Context) (*api.Client, *commandAuthContext, error) {
 	authCtx, err := resolveCommandAuth(ctx)
 	if err != nil {
@@ -51,25 +52,34 @@ func agentAPI(ctx context.Context) (*api.Client, *commandAuthContext, error) {
 	if err != nil {
 		return nil, nil, authError("%w", err)
 	}
+	if err := agentsession.CheckServer(ctx, client); err != nil {
+		return nil, nil, agentError(err)
+	}
 	return client, authCtx, nil
 }
 
-// openAgentSession returns the session id for the commands that read it live. A login whose organisation gives no
-// live connection still reads it at intervals, and noLive says why.
+// openAgentSession returns the session id for the commands that read it live.
 func openAgentSession(ctx context.Context, id string) (session *agentsession.Session, noLive, err error) {
 	client, authCtx, err := agentAPI(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
+	session, noLive = liveAgentSession(ctx, client, authCtx, id)
+	return session, noLive, nil
+}
+
+// liveAgentSession returns the session id with a live connection. A login whose organisation gives none still reads
+// the session at intervals, and noLive says why.
+func liveAgentSession(ctx context.Context, client *api.Client, authCtx *commandAuthContext, id string) (session *agentsession.Session, noLive error) {
 	_, tenant, noLive := chatTenant(ctx, authCtx)
 	if noLive != nil {
-		return agentsession.New(id, client, nil), noLive, nil
+		return agentsession.New(id, client, nil), noLive
 	}
 	getToken, refreshToken := mcpTokenProviders(authCtx.AuthHost)
 	return agentsession.New(id, client, &broadcast.Dialer{
 		URL: broadcast.URL(authCtx.DataHost, tenant.ID), Origin: broadcast.Origin(authCtx.DataHost), UserAgent: agentUserAgent(),
 		Tokens: chat.TokenFuncs{Get: getToken, Fresh: refreshToken}, HTTPClient: &http.Client{},
-	}), nil, nil
+	}), nil
 }
 
 // agentError gives an error of an agent session its exit code.
@@ -84,6 +94,8 @@ func agentError(err error) error {
 		return authError("%w: your sign-in may have expired (run 'nullify auth login'), or you may have no access to this organization", err)
 	case errors.Is(err, agentsession.ErrChooseRequest), errors.Is(err, agentsession.ErrDecision), errors.Is(err, agentsession.ErrStart):
 		return withExitCode(ExitUsageError, err)
+	case apiErr == nil && (errors.Is(err, agentsession.ErrMayRun) || errors.Is(err, agentsession.ErrServerVersion)):
+		return withExitCode(ExitNetworkError, err)
 	case apiErr == nil && (agentsession.Transient(err) || errors.Is(err, agentsession.ErrConnectionLost) || errors.Is(err, context.DeadlineExceeded)):
 		return withExitCode(ExitNetworkError, err)
 	case apiErr == nil:
@@ -267,7 +279,11 @@ func writeAgentSession(w io.Writer, session *models.EndpointsAgentSessionDetail)
 	}
 	field("Changes", value(session.DiffSummary))
 	field("Pull request", value(session.PrURL))
-	field("You can", strings.Join(session.ViewerCan, ", "))
+	actions := make([]string, len(session.ViewerCan))
+	for i, action := range session.ViewerCan {
+		actions[i] = string(action)
+	}
+	field("You can", strings.Join(actions, ", "))
 	if _, err := io.WriteString(w, b.String()); err != nil {
 		return err
 	}
@@ -395,6 +411,9 @@ func newAgentOpenCmd() *cobra.Command {
 		Example: "  nullify agent open 01JFQ3Y0A1B2C3D4E5F6G7H8J9\n  nullify agent open 01JFQ3Y0A1B2C3D4E5F6G7H8J9 --url",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if _, _, err := agentAPI(cmd.Context()); err != nil {
+				return err
+			}
 			openHost, err := resolveHostE(cmd.Context())
 			if err != nil {
 				return err

@@ -882,8 +882,13 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 				}
 				if v, _ := cmd.Flags().GetString("status"); v != "" {
 					for _, s := range strings.Split(v, ",") {
-						in.Status = append(in.Status, string(s))
+						in.Status = append(in.Status, models.EndpointsAgentSessionStatus(s))
 					}
+				}
+				if v, err := optionalBoolFlag(cmd, "waiting"); err != nil {
+					return err
+				} else if v != nil {
+					in.Waiting = v
 				}
 				out, err := client.ListManagerAgentSessions(cmd.Context(), in)
 				if err != nil {
@@ -900,15 +905,16 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 		setRoute(cmd, "GET /manager/agent-sessions")
 		cmd.Flags().String("cursor", "", "")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
-		cmd.Flags().String("group", "", "")
+		cmd.Flags().String("group", "", "needs_you: live sessions with an open request that waits on the caller or on a team of the caller; running: every other live session; finished: sessions that ended")
 		cmd.Flags().String("host-id", "", "")
 		cmd.Flags().String("host-kind", "", "")
 		cmd.Flags().String("limit", "", "")
-		cmd.Flags().String("origin-id", "", "")
+		cmd.Flags().String("origin-id", "", "the id of what started the session, such as a chat; use it with originKind")
 		cmd.Flags().String("origin-kind", "", "")
 		cmd.Flags().String("owner", "", "me, team (the sessions of members of the caller's teams), all (the default), or an admin_users id")
 		cmd.Flags().String("repository-id", "", "")
 		cmd.Flags().String("status", "", "")
+		cmd.Flags().String("waiting", "", "")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -916,7 +922,7 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "create-agent-sessions",
 			Short: "Create an agent session",
-			Long: "Request body (JSON) fields: agentBackend (string, required), branch (string), budgetLimitCents (integer), controlId (string, required), cwd (string), hostId (string), hostKind (string, required), mode (string, required), model (string), origin (object), prompt (string, required), repoName (string), repositoryId (string), title (string), tokenSource (string), ttlSeconds (integer).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Long: "Request body (JSON) fields: agentBackend (string, required), branch (string), budgetLimitCents (integer), controlId (string), cwd (string), hostId (string), hostKind (string, required), mode (string, required), model (string), origin (object), prompt (string, required), repoName (string), repositoryId (string), title (string), tokenSource (string), ttlSeconds (integer).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1162,8 +1168,8 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 		}
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /manager/agent-sessions/{sessionId}/events")
-		cmd.Flags().String("after", "", "")
-		cmd.Flags().String("before", "", "")
+		cmd.Flags().String("after", "", "Returns the first events after this event id. Send the id of the last event you hold to continue.")
+		cmd.Flags().String("before", "", "Returns the last events before this event id. Do not send it with after.")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		cmd.Flags().String("limit", "", "")
 		serviceCmd.AddCommand(cmd)

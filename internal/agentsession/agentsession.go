@@ -4,13 +4,17 @@ package agentsession
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
 	"slices"
 	"time"
+
+	"github.com/oklog/ulid/v2"
 
 	"github.com/nullify-platform/cli/internal/agentwire"
 	"github.com/nullify-platform/cli/internal/api"
@@ -22,10 +26,21 @@ import (
 // ErrPaging reports a server that repeats a page, so the list has no end.
 var ErrPaging = errors.New("the Nullify server repeated a page of its answer")
 
+// ErrNotSupported reports a server from before the agent sessions that this CLI
+// reads and drives.
+var ErrNotSupported = errors.New("this Nullify server does not support cloud agents yet; it needs an update")
+
+// ErrServerVersion reports a session that this CLI cannot read, because the
+// server describes sessions in another way.
+var ErrServerVersion = errors.New("this Nullify server and this CLI describe agent sessions differently, so the CLI did nothing more; update the older of the two")
+
 // ErrNoLive reports a login that cannot open a live connection.
 var ErrNoLive = errors.New("this login cannot open a live connection to the session")
 
 const listPageSize = 100
+
+// codeNotFound is the code of a session that does not exist.
+const codeNotFound = "not_found"
 
 // timing holds the intervals of the live parts of a session.
 type timing struct {
@@ -71,7 +86,32 @@ func New(id string, client *api.Client, live *broadcast.Dialer) *Session {
 
 // Get reads the session and its open requests.
 func (s *Session) Get(ctx context.Context) (*models.EndpointsAgentSessionDetail, error) {
-	return s.api.GetManagerAgentSessionsSessionId(ctx, api.GetManagerAgentSessionsSessionIdInput{SessionID: s.id})
+	session, err := s.api.GetManagerAgentSessionsSessionId(ctx, api.GetManagerAgentSessionsSessionIdInput{SessionID: s.id})
+	return session, readable(err)
+}
+
+// CheckServer returns ErrNotSupported when the server cannot serve this CLI. It
+// reads a session that does not exist, so it changes nothing. A server that
+// supports the CLI names the reason in its refusal, and an older one does not.
+func CheckServer(ctx context.Context, client *api.Client) error {
+	_, err := New(ulid.Make().String(), client, nil).Get(ctx)
+	var apiErr *apierror.APIError
+	switch {
+	case !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound:
+		return err
+	case apiErr.Code == codeNotFound:
+		return nil
+	}
+	return ErrNotSupported
+}
+
+// readable names the cause of an answer that has another shape.
+func readable(err error) error {
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) {
+		return fmt.Errorf("%w (field %q)", ErrServerVersion, typeErr.Field)
+	}
+	return err
 }
 
 // List returns up to limit sessions that match in, the
@@ -85,7 +125,7 @@ func List(ctx context.Context, client *api.Client, in api.ListManagerAgentSessio
 	for {
 		page, err := client.ListManagerAgentSessions(ctx, in)
 		if err != nil {
-			return nil, false, err
+			return nil, false, readable(err)
 		}
 		for _, session := range page.Sessions {
 			if len(found) == limit {

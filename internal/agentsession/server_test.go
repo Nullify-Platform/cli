@@ -126,8 +126,8 @@ func ok(t *testing.T, v any) reply {
 
 func detail(status string, requests ...models.EndpointsActionItem) models.EndpointsAgentSessionDetail {
 	return models.EndpointsAgentSessionDetail{
-		ID: testSession, Status: status, UpdatedAt: testTime, Capabilities: []string{agentwire.StreamPTY}, OpenRequests: requests,
-		ViewerCan: []string{"view", "watch", "input"}, Display: models.EndpointsAgentSessionDisplay{Title: "Fix it", Status: status},
+		ID: testSession, Status: models.EndpointsAgentSessionStatus(status), UpdatedAt: testTime, Capabilities: []models.EndpointsAgentSessionCapability{agentwire.StreamPTY}, OpenRequests: requests,
+		ViewerCan: []models.EndpointsAgentSessionAction{"view", "watch", "input"}, Display: models.EndpointsAgentSessionDisplay{Title: "Fix it", Status: status},
 	}
 }
 
