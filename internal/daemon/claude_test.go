@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -436,6 +438,58 @@ func TestClaudeObserverPressesEnterOnce(t *testing.T) {
 	o.output([]byte(ours[half:]))
 	o.output([]byte(ours))
 	require.Equal(t, 1, presses)
+}
+
+// A new sandbox has nobody at its terminal, so claude-code must not wait at a
+// first-run question there. On a person's machine it must still ask.
+func TestOnlyAGuestAnswersTheFirstRunQuestionsOfClaude(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		guest      *guestSlot
+		wantEnv    []string
+		wantConfig string
+		wantMCP    any
+		wantErr    error
+	}{
+		{
+			name:       "sandbox guest",
+			guest:      &guestSlot{id: "s1"},
+			wantEnv:    []string{claudeConfigDirEnv, ClaudeSessionEnv, ClaudeSocketEnv},
+			wantConfig: `{ "hasCompletedOnboarding": true, "projects": { "WORKSPACE": { "hasTrustDialogAccepted": true } } }`,
+			wantMCP:    true,
+		},
+		{
+			name:    "person's machine",
+			wantEnv: []string{ClaudeSessionEnv, ClaudeSocketEnv},
+			wantErr: os.ErrNotExist,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := shortTempDir(t)
+			workspace, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			link := filepath.Join(base, "workspace")
+			require.NoError(t, os.Symlink(workspace, link))
+			srv, err := NewServer(ServerOptions{BaseDir: base, NullifyBin: "nullify"})
+			require.NoError(t, err)
+			t.Cleanup(srv.closeHookSocket)
+			srv.guest = tc.guest
+
+			hooks, err := srv.claudeHooks("s1", link)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantEnv, slices.Sorted(maps.Keys(hooks.Env)))
+
+			config, err := os.ReadFile(filepath.Join(base, "sessions", "s1", "claude", ".claude.json"))
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Equal(t, strings.ReplaceAll(tc.wantConfig, "WORKSPACE", workspace), strings.Join(strings.Fields(string(config)), " "))
+
+			raw, err := os.ReadFile(filepath.Join(base, "sessions", "s1", "claude-hooks.json"))
+			require.NoError(t, err)
+			var settings map[string]any
+			require.NoError(t, json.Unmarshal(raw, &settings))
+			require.Equal(t, tc.wantMCP, settings["enableAllProjectMcpServers"])
+		})
+	}
 }
 
 func TestClaudeHooksLaunchAndHookSocket(t *testing.T) {

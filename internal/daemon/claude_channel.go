@@ -18,6 +18,9 @@ const (
 	ClaudeSessionEnv = "NULLIFY_AGENT_SID"
 )
 
+// claudeConfigDirEnv names the configuration folder of claude-code.
+const claudeConfigDirEnv = "CLAUDE_CONFIG_DIR"
+
 // Messages on the hook socket. A hook call sends hook.event and gets ok. The
 // channel relay sends channel.hello, then channel.ready and
 // channel.permission_request; the daemon sends channel.verdict,

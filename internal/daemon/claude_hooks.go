@@ -218,7 +218,7 @@ func (r relayWriter) send(typ string, body any) error {
 
 // claudeHooks writes the hook settings and channel MCP configuration of a
 // claude-code session and returns the hooks that report it.
-func (s *Server) claudeHooks(id, _ string) (*processHooks, error) {
+func (s *Server) claudeHooks(id, workDir string) (*processHooks, error) {
 	hs, err := s.hookSocket()
 	if err != nil {
 		return nil, err
@@ -242,6 +242,14 @@ func (s *Server) claudeHooks(id, _ string) (*processHooks, error) {
 	if s.browser != nil {
 		settings["permissions"] = map[string]any{"allow": allowedBrowserTools()}
 		servers[browserMCPName] = claudeMCPServer{Type: "http", URL: s.browser.url}
+	}
+	if s.guest != nil {
+		configDir := filepath.Join(dir, "claude")
+		if err := writeGuestClaudeConfig(configDir, workDir); err != nil {
+			return nil, err
+		}
+		env[claudeConfigDirEnv] = configDir
+		settings["enableAllProjectMcpServers"] = true
 	}
 	if err := writeJSONFile(settingsPath, settings); err != nil {
 		return nil, err
@@ -298,6 +306,24 @@ func (s *Server) claudeHookExe() (string, error) {
 		return "", fmt.Errorf("resolve nullify executable for claude-code hooks: %w", err)
 	}
 	return exe, nil
+}
+
+// writeGuestClaudeConfig writes the configuration folder of claude-code in a
+// sandbox guest. It answers the first-run questions, because no person is at
+// the terminal of a new sandbox. The sandbox is the trust boundary: the agent
+// can run any command of the repository there.
+func writeGuestClaudeConfig(dir, workDir string) error {
+	root, err := filepath.EvalSymlinks(workDir)
+	if err != nil {
+		return fmt.Errorf("resolve the workspace of the guest: %w", err)
+	}
+	if err := os.MkdirAll(dir, journalDirPerm); err != nil {
+		return fmt.Errorf("create the claude-code configuration folder: %w", err)
+	}
+	return writeJSONFile(filepath.Join(dir, ".claude.json"), map[string]any{
+		"hasCompletedOnboarding": true,
+		"projects":               map[string]any{root: map[string]any{"hasTrustDialogAccepted": true}},
+	})
 }
 
 func claudeHookSettings(exe string) map[string]any {
