@@ -229,13 +229,6 @@ func TestSandboxNamesItsReplacement(t *testing.T) {
 	}
 }
 
-func errorText(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
-}
-
 func TestChatCloudAgents(t *testing.T) {
 	const one = sessionsRoute + "/s1"
 	routes := map[string]string{
