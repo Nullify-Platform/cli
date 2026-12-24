@@ -23,15 +23,11 @@ const (
 	closeUnavailable  = "unavailable"
 	closeIdle         = "idle"
 	closeByViewer     = "closed_by_viewer"
-	closeEnded        = "ended"
+	closeEnded        = agentwire.StreamCloseEnded
 )
 
 const (
-	streamQueue = 64
-	// ptyFramesPerSec is Nullify's cap on terminal frames. The pump sends
-	// terminal output in batches at least 100 ms apart, so no second of
-	// Nullify's counter sees more.
-	ptyFramesPerSec   = 10
+	streamQueue       = 64
 	idleCheckInterval = 15 * time.Second
 	skippedNotice     = "\r\n[output skipped: the viewer fell behind]\r\n"
 
@@ -47,7 +43,15 @@ const (
 	// runsKept is how many streams the mux remembers the last run of, so a
 	// repeated stream.open does not start a run again.
 	runsKept = 1024
+
+	// maxEarlyFrames is how many viewer frames wait for a source that still
+	// starts, such as the size of a terminal.
+	maxEarlyFrames = 64
 )
+
+// closeRepeats are the waits before the close of a run goes out again. Nullify drops a close that comes before the first viewer joined,
+// and that viewer would wait for a run that is over.
+var closeRepeats = []time.Duration{time.Second, 2 * time.Second, 6 * time.Second}
 
 // streamMux runs the open streams of one connection.
 type streamMux struct {
@@ -127,9 +131,17 @@ type stream struct {
 	id          string
 	epoch       int64
 	local       string
-	kind        string
+	spec        agentwire.StreamSpec
+	opener      string
 	interactive bool
-	chunks      chan []byte
+	chunks      chan chunk
+	// drained is closed when the source has no more output, so the pump ends
+	// the run after the output that waits.
+	drained   chan struct{}
+	drainOnce sync.Once
+	// drainReason is the close reason of a drained run. It is set before
+	// drained is closed.
+	drainReason string
 	skipped     atomic.Bool
 	lastActive  atomic.Int64
 	seq         atomic.Int64
@@ -140,10 +152,19 @@ type stream struct {
 	// close of the run names the last data frame that went out.
 	sendMu sync.Mutex
 
-	// mu guards src, which is nil until the source started.
+	// mu guards src, which is nil until the source started, and early, the
+	// viewer frames that wait for it.
 	mu    sync.Mutex
 	src   StreamSource
+	early []agentwire.StreamFrame
 	ended bool
+}
+
+// chunk is output of a source for one viewer, or for every viewer when to is
+// empty.
+type chunk struct {
+	to   string
+	data []byte
 }
 
 // open starts the run of a stream that stream.open names. It starts each
@@ -168,6 +189,11 @@ func (m *streamMux) open(ctx context.Context, o agentwire.StreamOpen) {
 		m.closeFrame(ctx, o.StreamID, o.Epoch, closeNotFound, 0)
 		return
 	}
+	spec, ok := agentwire.SpecOf(o.Kind)
+	if !ok || (spec.SandboxOnly && m.c.e.Kind != KindSandbox) {
+		m.closeFrame(ctx, o.StreamID, o.Epoch, closeUnauthorized, 0)
+		return
+	}
 	action := actStreamView
 	if o.Interactive {
 		action = actStreamInput
@@ -178,20 +204,25 @@ func (m *streamMux) open(ctx context.Context, o agentwire.StreamOpen) {
 	}
 
 	m.mu.Lock()
-	count := 0
+	count, mine := 0, 0
 	for _, st := range m.streams {
-		if st.local == local {
-			count++
+		if st.local != local {
+			continue
+		}
+		count++
+		if st.opener == o.Actor.UserID {
+			mine++
 		}
 	}
 	m.mu.Unlock()
-	if count >= agentwire.MaxStreamsPerSession {
+	if count >= agentwire.MaxStreamsPerSession || mine >= agentwire.MaxStreamsPerPerson {
 		m.closeFrame(ctx, o.StreamID, o.Epoch, closeTooMany, 0)
 		return
 	}
 
 	sctx, cancel := context.WithCancel(ctx)
-	st := &stream{mux: m, id: o.StreamID, epoch: o.Epoch, local: local, kind: o.Kind, interactive: o.Interactive, chunks: make(chan []byte, streamQueue), cancel: cancel}
+	st := &stream{mux: m, id: o.StreamID, epoch: o.Epoch, local: local, spec: spec, opener: o.Actor.UserID, interactive: o.Interactive,
+		chunks: make(chan chunk, streamQueue), drained: make(chan struct{}), cancel: cancel}
 	st.touch()
 	m.mu.Lock()
 	m.streams[o.StreamID] = st
@@ -203,35 +234,72 @@ func (m *streamMux) open(ctx context.Context, o agentwire.StreamOpen) {
 // start opens the source of a stream off the command worker: a browser can
 // take many seconds to start.
 func (st *stream) start(ctx context.Context, o agentwire.StreamOpen) {
-	src, err := st.mux.source(ctx, st.local, o, st.emit)
+	src, err := st.mux.source(ctx, st, o)
 	if err != nil {
 		st.mux.c.l.logf("agent link: open %s stream %s: %v", o.Kind, o.StreamID, err)
 		reason := closeUnavailable
-		if errors.Is(err, errStreamRefused) {
+		switch {
+		case errors.Is(err, errStreamRefused):
 			reason = closeUnauthorized
+		case errors.Is(err, ErrTooManyStreams):
+			reason = closeTooMany
 		}
 		st.stop(reason)
 		return
 	}
-	st.mu.Lock()
-	if st.ended {
-		st.mu.Unlock()
+	if !st.begin(src) {
 		src.Close()
 		return
 	}
-	st.src = src
-	st.mu.Unlock()
-
 	go st.pump(ctx)
 	go st.watchIdle(ctx)
 }
+
+// begin sets the source and gives it the viewer frames that waited, before
+// any later one. It returns false when the run ended meanwhile.
+func (st *stream) begin(src StreamSource) bool {
+	st.mux.mu.Lock()
+	run := st.mux.runs[st.id]
+	st.mux.mu.Unlock()
+	if run != nil {
+		run.mu.Lock()
+		defer run.mu.Unlock()
+	}
+
+	st.mu.Lock()
+	if st.ended {
+		st.mu.Unlock()
+		return false
+	}
+	st.src = src
+	early := st.early
+	st.early = nil
+	st.mu.Unlock()
+
+	for _, f := range early {
+		actor := agentwire.Actor{}
+		if f.Actor != nil {
+			actor = *f.Actor
+		}
+		st.mux.give(src, f, actor)
+	}
+	return true
+}
+
+// ErrTooManyStreams means that a source is over its cap on the host.
+var ErrTooManyStreams = errors.New("too many streams of this kind are open")
 
 // errStreamRefused means the host does not let a stream open the target it
 // names: a URL, or a port the session does not listen on.
 var errStreamRefused = errors.New("the stream target is not the session's own")
 
-func (m *streamMux) source(ctx context.Context, local string, o agentwire.StreamOpen, emit func([]byte)) (StreamSource, error) {
+func (m *streamMux) source(ctx context.Context, st *stream, o agentwire.StreamOpen) (StreamSource, error) {
+	local, emit := st.local, st.emit
 	switch o.Kind {
+	case agentwire.StreamShell:
+		return m.c.l.opts.Local.OpenShell(ctx, local, o.Actor.UserID, o.Target, emit, st.drain)
+	case agentwire.StreamFS:
+		return m.c.l.opts.Local.OpenFiles(ctx, local, func(to string, p []byte) { st.reply(ctx, to, p) }, st.drain)
 	case agentwire.StreamPTY:
 		return m.c.l.opts.Local.OpenPTY(ctx, local, emit)
 	case agentwire.StreamCDP:
@@ -245,7 +313,7 @@ func (m *streamMux) source(ctx context.Context, local string, o agentwire.Stream
 		if err != nil {
 			return nil, err
 		}
-		return m.c.l.opts.CDP.Attach(ctx, ports, o.Target, o.Interactive, emit)
+		return m.c.l.opts.CDP.Attach(ctx, ports, func() string { return o.Target }, o.Interactive, emit, st.sourceGone)
 	case agentwire.StreamPort:
 		port, err := strconv.Atoi(o.Target)
 		if err != nil || port < 1 || port > 65535 {
@@ -261,7 +329,7 @@ func (m *streamMux) source(ctx context.Context, local string, o agentwire.Stream
 		if m.c.l.opts.CDP == nil {
 			return nil, ErrNoBrowser
 		}
-		return m.c.l.opts.CDP.OpenPort(ctx, port, emit)
+		return m.c.l.opts.CDP.OpenPort(ctx, port, emit, st.sourceGone)
 	default:
 		return nil, errBadPort
 	}
@@ -289,6 +357,10 @@ func (m *streamMux) handle(f agentwire.StreamFrame) {
 			st.halt()
 			return
 		}
+		if f.Reason == closeEnded && f.Actor != nil {
+			m.endSource(st, f.Actor.UserID)
+			return
+		}
 		st.stop(closeByViewer)
 	case agentwire.StreamFrameInput, agentwire.StreamFrameResize:
 		run.mu.Lock()
@@ -299,6 +371,35 @@ func (m *streamMux) handle(f agentwire.StreamFrame) {
 		}
 		m.apply(f)
 	}
+}
+
+// endSource ends the source of a stream for the person who opened it. The
+// run closes when the source has no more output.
+func (m *streamMux) endSource(st *stream, userID string) {
+	st.mu.Lock()
+	src := st.src
+	st.mu.Unlock()
+	source, ok := src.(EndableSource)
+	if !ok || !st.spec.Endable || userID == "" || userID != st.opener {
+		m.c.l.logf("agent link: refuse to end stream %s", st.id)
+		return
+	}
+	source.End()
+}
+
+// mayInput reports whether the stream takes input frames of actor. Nullify
+// checked the input rule of the kind; the host checks what it knows itself.
+func (st *stream) mayInput(actor agentwire.Actor) bool {
+	action := actStreamInput
+	switch st.spec.Input {
+	case agentwire.InputDrivers:
+		action = actStreamView
+	case agentwire.InputOpener:
+		if actor.UserID != st.opener {
+			return false
+		}
+	}
+	return (st.interactive || st.spec.Input == agentwire.InputDrivers) && authorize(st.mux.c.e, action, actor) == ""
 }
 
 // apply gives an input or resize frame to the live run of its epoch.
@@ -313,18 +414,24 @@ func (m *streamMux) apply(f agentwire.StreamFrame) {
 	if f.Actor != nil {
 		actor = *f.Actor
 	}
-	if !st.interactive || authorize(m.c.e, actStreamInput, actor) != "" {
-		m.c.l.logf("agent link: refuse %s on view-only stream %s", f.Type, f.StreamID)
-		return
-	}
-	st.mu.Lock()
-	src := st.src
-	st.mu.Unlock()
-	if src == nil {
-		m.c.l.logf("agent link: drop %s on stream %s: the stream is still starting", f.Type, f.StreamID)
+	if !st.mayInput(actor) {
+		m.c.l.logf("agent link: refuse %s from %s on stream %s", f.Type, senderOf(f), f.StreamID)
 		return
 	}
 	st.touch()
+	st.mu.Lock()
+	src := st.src
+	if src == nil && len(st.early) < maxEarlyFrames {
+		st.early = append(st.early, f)
+	}
+	st.mu.Unlock()
+	if src != nil {
+		m.give(src, f, actor)
+	}
+}
+
+// give passes an input or resize frame to a source.
+func (m *streamMux) give(src StreamSource, f agentwire.StreamFrame, actor agentwire.Actor) {
 	var err error
 	if f.Type == agentwire.StreamFrameInput {
 		err = src.Input(actor, f.Data)
@@ -360,6 +467,24 @@ func (m *streamMux) closeFrame(ctx context.Context, id string, epoch int64, reas
 	}
 }
 
+// repeatClose sends the close of a run again until the connection ends or the
+// stream has a later run.
+func (m *streamMux) repeatClose(id string, epoch int64, reason string, seq int64) {
+	for _, wait := range closeRepeats {
+		if !sleep(m.c.life, wait) {
+			return
+		}
+		m.mu.Lock()
+		run := m.runs[id]
+		current := run != nil && run.epoch == epoch
+		m.mu.Unlock()
+		if !current {
+			return
+		}
+		m.closeFrame(m.c.life, id, epoch, reason, seq)
+	}
+}
+
 func (st *stream) touch() {
 	st.lastActive.Store(time.Now().UnixNano())
 }
@@ -367,50 +492,79 @@ func (st *stream) touch() {
 // emit queues source output. A full queue drops the output and marks it, so a
 // slow viewer never blocks the session.
 func (st *stream) emit(p []byte) {
-	cp := append([]byte(nil), p...)
 	select {
-	case st.chunks <- cp:
+	case st.chunks <- chunk{data: slices.Clone(p)}:
 	default:
 		st.skipped.Store(true)
 	}
 }
 
-// framesPerSec is the frame rate of a stream kind. A terminal sends at most
-// ptyFramesPerSec frames, each a batch of the output of the last 100 ms. A
-// browser stream sends one less than Nullify's cap, because a bucket with a
-// burst of one frame can put one extra frame in a one-second window.
-func framesPerSec(kind string) int {
-	if kind == agentwire.StreamPTY {
-		return ptyFramesPerSec
+// reply queues a message for one viewer, or for each when to is empty. It
+// waits for room: a viewer that got no reply would wait for it.
+func (st *stream) reply(ctx context.Context, to string, p []byte) {
+	select {
+	case st.chunks <- chunk{to: to, data: p}:
+	case <-ctx.Done():
 	}
-	return agentwire.MaxCDPFramesPerSec - 1
+}
+
+// drain ends the run once the output that waits has gone out.
+func (st *stream) drain() { st.drainFor(closeEnded) }
+
+// sourceGone ends the run like drain, for a source that a later run can open
+// again.
+func (st *stream) sourceGone() { st.drainFor(agentwire.StreamCloseSourceGone) }
+
+func (st *stream) drainFor(reason string) {
+	st.drainOnce.Do(func() {
+		st.drainReason = reason
+		close(st.drained)
+	})
+}
+
+// next returns the next output of the source, or false when the run is over.
+func (st *stream) next(ctx context.Context) (chunk, bool) {
+	select {
+	case <-ctx.Done():
+		return chunk{}, false
+	case c := <-st.chunks:
+		return c, true
+	case <-st.drained:
+	}
+	select {
+	case c := <-st.chunks:
+		return c, true
+	default:
+		st.stop(st.drainReason)
+		return chunk{}, false
+	}
 }
 
 func (st *stream) pump(ctx context.Context) {
 	bytes := newBucket(agentwire.MaxStreamBytesPerSec-streamByteBurst, streamByteBurst, time.Now)
-	frames := newBucket(framesPerSec(st.kind), 1, time.Now)
+	frames := newBucket(st.spec.FramesPerSec, 1, time.Now)
 	var rest []byte
 	for {
-		var frame []byte
+		var out chunk
 		if len(rest) == 0 {
-			select {
-			case <-ctx.Done():
+			var ok bool
+			if out, ok = st.next(ctx); !ok {
 				return
-			case frame = <-st.chunks:
 			}
 		}
 		if !sleep(ctx, frames.take(1)) || !sleep(ctx, st.mux.pause(time.Now())) {
 			return
 		}
-		if st.kind == agentwire.StreamPTY {
-			frame, rest = st.coalesce(rest, frame)
-		} else if len(frame) > agentwire.MaxCDPFrameBytes {
+		if !st.spec.Messages {
+			out.data, rest = st.coalesce(rest, out.data)
+		} else if len(out.data) > agentwire.MaxStreamDataBytes {
+			st.mux.c.l.logf("agent link: drop a message of %d bytes on stream %s", len(out.data), st.id)
 			continue
 		}
-		if !sleep(ctx, bytes.take(len(frame))) {
+		if !sleep(ctx, bytes.take(len(out.data))) {
 			return
 		}
-		raw, err := encodeFrame(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameData, StreamID: st.id, Epoch: st.epoch, Seq: st.seq.Load() + 1, Data: frame})
+		raw, err := encodeFrame(agentwire.StreamFrame{Action: agentwire.ActionStream, Type: agentwire.StreamFrameData, StreamID: st.id, Epoch: st.epoch, Seq: st.seq.Load() + 1, To: out.to, Data: out.data})
 		if err != nil {
 			st.mux.c.l.logf("agent link: encode stream frame: %v", err)
 			continue
@@ -446,7 +600,7 @@ fill:
 	for len(out) < agentwire.MaxStreamDataBytes {
 		select {
 		case more := <-st.chunks:
-			out = append(out, more...)
+			out = append(out, more.data...)
 		default:
 			break fill
 		}
@@ -480,6 +634,9 @@ func (st *stream) stop(reason string) {
 	last := st.seq.Load()
 	st.sendMu.Unlock()
 	st.mux.closeFrame(context.Background(), st.id, st.epoch, reason, last)
+	if reason != closeByViewer {
+		go st.mux.repeatClose(st.id, st.epoch, reason, last)
+	}
 }
 
 // halt ends the run and sends nothing more on it: Nullify refuses the

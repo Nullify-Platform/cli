@@ -1,0 +1,6 @@
+{
+  "id": "q7-4",
+  "op": "search",
+  "query": "func main",
+  "cursor": "cmd/main.go:12"
+}

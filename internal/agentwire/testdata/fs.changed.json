@@ -1,0 +1,6 @@
+{
+  "changed": [
+    "cmd/main.go",
+    "go.mod"
+  ]
+}

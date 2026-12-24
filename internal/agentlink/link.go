@@ -646,6 +646,9 @@ func (c *conn) capabilities(s Session) []string {
 	if s.Terminal {
 		out = append(out, agentwire.StreamPTY)
 	}
+	if s.Workspace && c.e.Kind == KindSandbox {
+		out = append(out, agentwire.StreamShell, agentwire.StreamFS)
+	}
 	if browsers := c.l.opts.CDP; s.Processes && browsers != nil {
 		out = append(out, agentwire.StreamCDP)
 		if browsers.CanOpenPort() {
@@ -841,15 +844,11 @@ func (c *conn) reportTerminal(ctx context.Context, remoteID string, it agentwire
 		return nil
 	}
 	var st agentwire.SessionStatus
-	if json.Unmarshal(it.Payload, &st) != nil || !terminalStatus(st.Status) {
+	if json.Unmarshal(it.Payload, &st) != nil || !agentwire.IsTerminalStatus(st.Status) {
 		return nil
 	}
 	_, err := c.sendEnvelope(ctx, remoteID, st)
 	return err
-}
-
-func terminalStatus(s string) bool {
-	return slices.Contains([]string{agentwire.StatusCompleted, agentwire.StatusFailed, agentwire.StatusStopped, agentwire.StatusKilled, agentwire.StatusTimedOut}, s)
 }
 
 // readLoop decodes every frame from the server.

@@ -248,11 +248,7 @@ func runDaemonGuest(cmd *cobra.Command, baseDir string) error {
 		}
 	}()
 
-	var cdp agentlink.CDPLauncher
-	if chrome := agentlink.FindChrome(); chrome != nil {
-		cdp = chrome
-	}
-	return srv.RunGuest(ctx, g, cdp)
+	return srv.RunGuest(ctx, g, agentlink.FindChrome())
 }
 
 func runDaemonForeground(cmd *cobra.Command, baseDir string) error {

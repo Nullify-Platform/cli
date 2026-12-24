@@ -37,8 +37,10 @@ type claudeHookMatcher struct {
 }
 
 type claudeMCPServer struct {
-	Command string            `json:"command"`
-	Args    []string          `json:"args"`
+	Type    string            `json:"type,omitempty"`
+	URL     string            `json:"url,omitempty"`
+	Command string            `json:"command,omitempty"`
+	Args    []string          `json:"args,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
 }
 
@@ -232,13 +234,19 @@ func (s *Server) claudeHooks(id, _ string) (*processHooks, error) {
 	}
 	settingsPath := filepath.Join(dir, "claude-hooks.json")
 	channelPath := filepath.Join(dir, "claude-channel.json")
-	if err := writeJSONFile(settingsPath, claudeHookSettings(exe)); err != nil {
+	env := map[string]string{ClaudeSocketEnv: hs.path, ClaudeSessionEnv: id}
+	settings := claudeHookSettings(exe)
+	servers := map[string]claudeMCPServer{
+		claudeChannelName: {Command: exe, Args: []string{"agent", "channel", "--session", id}, Env: env},
+	}
+	if s.browser != nil {
+		settings["permissions"] = map[string]any{"allow": allowedBrowserTools()}
+		servers[browserMCPName] = claudeMCPServer{Type: "http", URL: s.browser.url}
+	}
+	if err := writeJSONFile(settingsPath, settings); err != nil {
 		return nil, err
 	}
-	env := map[string]string{ClaudeSocketEnv: hs.path, ClaudeSessionEnv: id}
-	if err := writeJSONFile(channelPath, map[string]any{"mcpServers": map[string]claudeMCPServer{
-		claudeChannelName: {Command: exe, Args: []string{"agent", "channel", "--session", id}, Env: env},
-	}}); err != nil {
+	if err := writeJSONFile(channelPath, map[string]any{"mcpServers": servers}); err != nil {
 		return nil, err
 	}
 

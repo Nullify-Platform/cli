@@ -14,6 +14,7 @@ import (
 	"github.com/nullify-platform/cli/internal/agentwire"
 	"github.com/nullify-platform/cli/internal/logger"
 	"github.com/nullify-platform/cli/internal/procports"
+	"github.com/nullify-platform/cli/internal/workfiles"
 )
 
 const ptySnapshotBytes = 32 << 10
@@ -34,6 +35,9 @@ type LinkHost struct {
 	// defaultInstance returns the instance that gets the sessions the user
 	// started on this machine.
 	defaultInstance func() string
+	// workspace lets people open shells and files in the working directory of
+	// a session. Only the host of a sandbox sets it.
+	workspace bool
 }
 
 // NewLinkHost returns the link host of s for the agent link of instance.
@@ -144,6 +148,7 @@ func (h *LinkHost) Sessions() []agentlink.Session {
 			Pausable:  sess.pausable(),
 			Terminal:  sess.hasTerminal(),
 			Processes: procports.Supported(),
+			Workspace: h.workspace && shellsSupported,
 		})
 	}
 	slices.SortFunc(out, func(a, b agentlink.Session) int { return strings.Compare(a.LocalID, b.LocalID) })
@@ -379,9 +384,79 @@ func (h *LinkHost) SessionPorts(localID string) ([]int, error) {
 		return nil, err
 	}
 	if livePID(sess) != pid {
-		return nil, nil
+		ports = nil
 	}
-	return ports, nil
+	sess.mu.Lock()
+	opened := sess.shells
+	sess.mu.Unlock()
+	if opened == nil {
+		return ports, nil
+	}
+	fromShells, err := procports.Loopback(opened.PID())
+	return append(ports, fromShells...), err
+}
+
+// ErrNoWorkspace means that this host lets no one open a shell or the files
+// of a session: only a sandbox does.
+var ErrNoWorkspace = errors.New("only a sandbox shares its shell and files")
+
+// openWorkspace returns a live session whose working directory people may
+// use.
+func (h *LinkHost) openWorkspace(localID string) (*managedSession, error) {
+	if !h.workspace {
+		return nil, ErrNoWorkspace
+	}
+	sess, err := h.own(localID)
+	if err != nil {
+		return nil, err
+	}
+	if !isActiveStatus(sess.journal.Info().Status) {
+		return nil, fmt.Errorf("%w: session %s has ended", ErrInvalidAction, localID)
+	}
+	return sess, nil
+}
+
+// OpenShell opens shell n of a person in the working directory of a session.
+// The shells of a session stop with it.
+func (h *LinkHost) OpenShell(_ context.Context, localID, userID, n string, emit func([]byte), ended func()) (agentlink.StreamSource, error) {
+	sess, err := h.openWorkspace(localID)
+	if err != nil {
+		return nil, err
+	}
+	sess.mu.Lock()
+	if sess.shells == nil {
+		opened := newShells(h.s.self, sess.journal.Info().WorkDir, buildSessionEnv(os.Environ(), map[string]string{"TERM": "xterm-256color"}))
+		sess.shells = opened
+		go func() {
+			<-sess.done
+			opened.Close()
+		}()
+	}
+	opened := sess.shells
+	sess.mu.Unlock()
+	return opened.Open(shellKey{userID: userID, n: n}, emit, ended)
+}
+
+// OpenFiles serves the files of the working directory of a session until the
+// session ends.
+func (h *LinkHost) OpenFiles(ctx context.Context, localID string, emit func(to string, p []byte), ended func()) (agentlink.StreamSource, error) {
+	sess, err := h.openWorkspace(localID)
+	if err != nil {
+		return nil, err
+	}
+	files, err := workfiles.Open(ctx, sess.journal.Info().WorkDir, emit)
+	if err != nil {
+		return nil, err
+	}
+	go func() {
+		select {
+		case <-sess.done:
+			files.Close()
+			ended()
+		case <-ctx.Done():
+		}
+	}()
+	return files, nil
 }
 
 func (s *managedSession) pausable() bool {
@@ -463,10 +538,17 @@ func (p *ptySource) Input(actor agentwire.Actor, data []byte) error {
 
 // Resize sets the terminal size.
 func (p *ptySource) Resize(cols, rows int) error {
+	if err := checkTerminalSize(cols, rows); err != nil {
+		return err
+	}
+	return p.h.s.ResizeSession(p.id, uint16(cols), uint16(rows))
+}
+
+func checkTerminalSize(cols, rows int) error {
 	if cols <= 0 || rows <= 0 || cols > 1000 || rows > 1000 {
 		return fmt.Errorf("%w: terminal size %dx%d", ErrInvalidAction, cols, rows)
 	}
-	return p.h.s.ResizeSession(p.id, uint16(cols), uint16(rows))
+	return nil
 }
 
 // Close stops the output copy.

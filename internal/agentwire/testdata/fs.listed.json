@@ -1,0 +1,16 @@
+{
+  "id": "q7-1",
+  "entries": [
+    {
+      "name": "cmd",
+      "kind": "dir",
+      "size": 0
+    },
+    {
+      "name": "go.mod",
+      "kind": "file",
+      "size": 4096
+    }
+  ],
+  "cursor": "go.mod"
+}

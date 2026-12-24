@@ -38,6 +38,8 @@ type Env struct {
 	ReadOnly bool
 	// Selfhosted runs the actions of the selfhosted tool. Nil does not declare the tool.
 	Selfhosted SelfhostedRunner
+	// Browser runs the browser tools of a sandbox agent. Nil does not declare them.
+	Browser Browser
 	// ProcessHost, when set, returns the command that starts path with args under the process host of the session,
 	// so that every shell command runs in the process tree of one session process. Nil starts commands directly.
 	ProcessHost func(path string, args []string) (string, []string, error)

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+
+	"github.com/nullify-platform/cli/internal/agentbrowser"
 )
 
 // processHooks let a backend observe a terminal process session: extra
@@ -28,6 +30,9 @@ type NullifyStart struct {
 	// Host starts each shell command of the agent, so that the commands all
 	// run under the process host of the session.
 	Host ProcessHost
+	// Browser is the browser that the agent shares with the people in the
+	// session, or nil when it has none.
+	Browser *agentbrowser.Browser
 }
 
 // NullifySetup is an open Nullify agent and what the session tells its

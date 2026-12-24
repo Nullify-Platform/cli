@@ -104,6 +104,10 @@ func (x *executorImpl) newTool(name string) (tool, bool) {
 		if x.env.Selfhosted != nil {
 			return &selfhostedTool{}, true
 		}
+	default:
+		if x.env.Browser != nil {
+			return newBrowserTool(name)
+		}
 	}
 	return nil, false
 }
@@ -154,7 +158,7 @@ func (x *executorImpl) handleCall(ctx context.Context, call Call, asker Asker, p
 	p, err := t.prepare(ctx, x, d)
 	if err != nil {
 		err = fmt.Errorf("local_%s: %w", call.Name, err)
-		if d.Behavior != permissions.Ask || req.Tool == permissions.ToolSelfhosted {
+		if d.Behavior != permissions.Ask || req.Tool == permissions.ToolSelfhosted || req.Tool == permissions.ToolBrowser {
 			return errorResult(err)
 		}
 		p = x.unprepared(call.Name, req, err)

@@ -44,15 +44,15 @@ type SessionUpdate struct {
 	SessionUpdate string `json:"sessionUpdate"`
 
 	// user_message_chunk, agent_message_chunk, agent_thought_chunk.
-	Content *ContentBlock `json:"content,omitempty"`
+	Content *ContentBlock `json:"content,omitempty" ts:"ContentBlock | ToolCallContent[]"`
 
 	// tool_call, tool_call_update.
 	ToolCallID  string            `json:"toolCallId,omitempty"`
 	Title       string            `json:"title,omitempty"`
 	Kind        string            `json:"kind,omitempty"`
 	Status      string            `json:"status,omitempty"`
-	RawInput    json.RawMessage   `json:"rawInput,omitempty"`
-	RawOutput   json.RawMessage   `json:"rawOutput,omitempty"`
+	RawInput    json.RawMessage   `json:"rawInput,omitempty" ts:"unknown"`
+	RawOutput   json.RawMessage   `json:"rawOutput,omitempty" ts:"unknown"`
 	ToolContent []ToolCallContent `json:"-"`
 	Locations   []ToolLocation    `json:"locations,omitempty"`
 

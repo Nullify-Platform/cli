@@ -57,7 +57,8 @@ const (
 )
 
 // ToolKind is the rule family of a tool: Read covers read, glob and grep; Edit covers edit and write; Bash covers
-// shell. Selfhosted covers the selfhosted tool, which no rule matches.
+// shell. Selfhosted covers the selfhosted tool and
+// Browser the browser tools, which no rule matches.
 type ToolKind int
 
 const (
@@ -65,6 +66,7 @@ const (
 	ToolEdit
 	ToolBash
 	ToolSelfhosted
+	ToolBrowser
 )
 
 // Rule is one permission rule, written as Tool(specifier), for example Bash(go test *).
@@ -123,7 +125,8 @@ type Request struct {
 	Tool    ToolKind
 	Paths   []Access
 	Command string // ToolBash only
-	// Change is set for a ToolSelfhosted request that changes the installation.
+	// Change is set for a ToolSelfhosted request that changes the installation, and for a ToolBrowser request that
+	// reaches past the app under test.
 	Change bool
 }
 

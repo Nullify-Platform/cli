@@ -16,6 +16,8 @@ func (k ToolKind) String() string {
 		return "Bash"
 	case ToolSelfhosted:
 		return "Selfhosted"
+	case ToolBrowser:
+		return "Browser"
 	default:
 		return fmt.Sprintf("ToolKind(%d)", int(k))
 	}

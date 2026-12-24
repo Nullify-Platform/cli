@@ -258,26 +258,57 @@ func (g Guest) hostInfo() agentwire.HostInfo {
 	return info
 }
 
+// guestSlot is the one session that a guest daemon runs. The commands of the
+// agent reach the socket of the daemon too, and the session relay closes the
+// agent link when the guest names another session.
+type guestSlot struct {
+	id    string
+	taken bool
+}
+
+func (g *guestSlot) take(id string) error {
+	if g.taken || id != g.id {
+		return fmt.Errorf("%w: a sandbox runs one session", ErrTooManySessions)
+	}
+	g.taken = true
+	return nil
+}
+
 // RunGuest starts the session of a sandbox guest and reports it over the
 // guest's agent link. It reads no host token, login or model key: the
 // session relay adds every credential. It returns once the session ended
 // and Nullify has every event and cancel of it, so the daemon
 // exits and the guest status route reports the exit. It returns when ctx
-// ends too.
-func (s *Server) RunGuest(ctx context.Context, g Guest, cdp agentlink.CDPLauncher) error {
+// ends too. With a chrome, the agent and the people in the session share
+// one browser. After it starts, the daemon creates no other session.
+func (s *Server) RunGuest(ctx context.Context, g Guest, chrome *agentlink.ChromeLauncher) error {
+	var streams agentlink.CDPLauncher
+	if chrome != nil && chrome.CanOpenPort() {
+		browser, err := s.startGuestBrowser(chrome.Path, guestLocalID(g.Start.SessionID))
+		if err != nil {
+			return err
+		}
+		defer browser.stop()
+		s.browser = browser
+		streams = guestStreams{ChromeLauncher: chrome, browser: browser}
+	}
+
+	s.mu.Lock()
+	s.guest = &guestSlot{id: guestLocalID(g.Start.SessionID)}
+	s.mu.Unlock()
 	info, err := s.CreateSession(g.sessionRequest())
 	if err != nil {
 		return fmt.Errorf("start the guest session %s: %w", g.Start.SessionID, err)
 	}
 
-	host := &LinkHost{s: s, config: g.config, info: g.hostInfo, instance: guestLinkInstance, defaultInstance: func() string { return guestLinkInstance }}
+	host := &LinkHost{s: s, config: g.config, info: g.hostInfo, instance: guestLinkInstance, defaultInstance: func() string { return guestLinkInstance }, workspace: true}
 	link := agentlink.New(agentlink.Options{
 		Creds:  agentlink.Guest{SessionID: g.Start.SessionID},
 		Local:  host,
 		Config: g.config,
 		Logf:   func(m string) { s.logf("%s", m) },
 		URL:    func(string, agentlink.LinkToken) string { return g.LinkURL },
-		CDP:    cdp,
+		CDP:    streams,
 	})
 	s.SetChangeObserver(func(string) { link.Wake() })
 	defer s.SetChangeObserver(nil)

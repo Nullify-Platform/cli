@@ -80,8 +80,8 @@ type RepoRef struct {
 	BaseBranch   string `json:"baseBranch,omitempty"`
 }
 
-// Open names the source of a viewer stream: a PTY, a view-only preview of a
-// local port, or a browser tab over the DevTools protocol.
+// Open names the source of a viewer stream: its kind, and the target that the
+// kind needs (a port, a browser page or the number of a shell).
 type Open struct {
 	Kind   string `json:"kind"`
 	Target string `json:"target,omitempty"`
@@ -90,19 +90,11 @@ type Open struct {
 // Validate reports an unknown stream kind or a target that the kind cannot
 // use.
 func (o Open) Validate() error {
-	if err := requireOneOf("kind", o.Kind, StreamKinds); err != nil {
-		return err
+	spec, ok := SpecOf(o.Kind)
+	if !ok {
+		return requireOneOf("kind", o.Kind, StreamKinds)
 	}
-	switch o.Kind {
-	case StreamPort:
-		port, err := strconv.Atoi(o.Target)
-		if err != nil || port < 1 || port > 65535 {
-			return invalid("port target %q must be a port from 1 to 65535", o.Target)
-		}
-	case StreamCDP:
-		return requireField("target", o.Target)
-	}
-	return nil
+	return spec.checkTarget(o.Target)
 }
 
 // HostInfo describes a host in its hello.
@@ -595,10 +587,12 @@ func (a Ack) Validate() error {
 // Actor is the user who caused a command, a session start, a stream or a
 // stream frame. Nullify sets it on every message it forwards to a host. On a
 // viewer's stream frame SenderID names the viewer connection, so the host
-// orders the frames of each sender by seq.
+// orders the frames of each sender by seq, and MayWrite is true when the
+// person may change what an InputDrivers stream serves.
 type Actor struct {
 	UserID   string `json:"userId"`
 	SenderID string `json:"senderId,omitempty"`
+	MayWrite bool   `json:"mayWrite,omitempty"`
 }
 
 // Validate checks the user id.
@@ -773,13 +767,14 @@ func (s StreamOpen) Validate() error {
 	if s.ControlID != StreamOpenControlID(s.StreamID, s.Epoch) {
 		return invalid("the controlId of a stream.open is <streamId>:<epoch>")
 	}
-	if s.Interactive && s.Kind == StreamPort {
-		return invalid("a port stream is view-only")
-	}
 	if err := s.Actor.Validate(); err != nil {
 		return err
 	}
-	return s.Open.Validate()
+	if err := s.Open.Validate(); err != nil {
+		return err
+	}
+	spec, _ := SpecOf(s.Kind)
+	return spec.checkInteractive(s.Interactive)
 }
 
 // StreamJoin asks Nullify for a grant to view a stream. A viewer sends it to
@@ -800,9 +795,10 @@ func (j StreamJoin) Validate() error {
 
 // StreamJoined grants a viewer the stream until ExpiresAt. Epoch is the
 // current run of the stream. MayInput reports whether the viewer may send
-// input and resize frames. It is decided at each join and renewal, so a
-// change of the person in control of the session reaches a viewer at its
-// next renewal.
+// input and resize frames, or on an InputDrivers stream, which takes the
+// requests of every viewer, whether the viewer may write. It is decided at
+// each join and renewal, so a change of the person in control of the session
+// reaches a viewer at its next renewal.
 type StreamJoined struct {
 	StreamID  string    `json:"streamId"`
 	Epoch     int64     `json:"epoch"`

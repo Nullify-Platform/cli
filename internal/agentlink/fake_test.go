@@ -316,13 +316,29 @@ type fakeSource struct {
 	noBrowser bool
 	// hold, when set, keeps a browser stream starting until it is closed.
 	hold chan struct{}
+	// reply answers one viewer, and ended ends the output of a shell.
+	reply func(to string, p []byte)
+	ended func()
 }
 
-func (s *fakeSource) Input(_ agentwire.Actor, p []byte) error {
+// Input records the input of a viewer. A files source answers the sender.
+func (s *fakeSource) Input(actor agentwire.Actor, p []byte) error {
+	s.mu.Lock()
+	s.inputs = append(s.inputs, string(p))
+	reply := s.reply
+	s.mu.Unlock()
+	if reply != nil {
+		reply(actor.SenderID, []byte("reply to "+string(p)))
+	}
+	return nil
+}
+
+// End writes the last output of a shell and ends it.
+func (s *fakeSource) End() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.inputs = append(s.inputs, string(p))
-	return nil
+	s.emit([]byte("exit"))
+	s.ended()
 }
 
 func (s *fakeSource) Resize(int, int) error { return nil }
@@ -349,17 +365,38 @@ func (s *fakeSource) open(emit func([]byte), target string) (StreamSource, error
 	return s, nil
 }
 
+func (s *fakeSource) endsWith(ended func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ended = ended
+}
+
 func (s *fakeSource) CanOpenPort() bool { return !s.noBrowser }
 
-func (s *fakeSource) OpenPort(_ context.Context, port int, emit func([]byte)) (StreamSource, error) {
+func (s *fakeSource) OpenPort(_ context.Context, port int, emit func([]byte), ended func()) (StreamSource, error) {
+	s.endsWith(ended)
 	return s.open(emit, "port "+strconv.Itoa(port))
 }
 
-func (s *fakeSource) Attach(_ context.Context, ports []int, target string, _ bool, emit func([]byte)) (StreamSource, error) {
+func (s *fakeSource) Attach(_ context.Context, ports []int, page func() string, _ bool, emit func([]byte), ended func()) (StreamSource, error) {
 	if len(ports) == 0 {
 		return nil, errors.New("no browser in the session")
 	}
-	return s.open(emit, "attach "+strconv.Itoa(ports[0])+" "+target)
+	s.endsWith(ended)
+	return s.open(emit, "attach "+strconv.Itoa(ports[0])+" "+page())
+}
+
+// OpenShell and OpenFiles return the terminal source of the fake.
+func (l *fakeLocal) OpenShell(_ context.Context, _, userID, n string, emit func([]byte), ended func()) (StreamSource, error) {
+	l.pty.endsWith(ended)
+	return l.pty.open(emit, "shell "+n+" of "+userID)
+}
+
+func (l *fakeLocal) OpenFiles(_ context.Context, _ string, emit func(to string, p []byte), _ func()) (StreamSource, error) {
+	l.pty.mu.Lock()
+	l.pty.reply = emit
+	l.pty.mu.Unlock()
+	return l.pty.open(func(p []byte) { emit("", p) }, "files")
 }
 
 func newFakeLocal(sessions []Session, items map[string][]Item) *fakeLocal {

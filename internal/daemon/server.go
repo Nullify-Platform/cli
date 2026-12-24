@@ -100,6 +100,7 @@ type managedSession struct {
 	answerers map[string]Answerer
 	taps      map[int]tap
 	nextTap   int
+	shells    *shells
 }
 
 func (s *managedSession) addSubscriber() *subscriber {
@@ -154,6 +155,8 @@ type Server struct {
 	logger      func(string)
 	links       *LinkSupervisor
 	nullifyAI   NullifyAgentFactory
+	browser     *guestBrowser
+	guest       *guestSlot
 	self        []string
 	onChange    func(string)
 
@@ -1153,6 +1156,11 @@ func (s *Server) reserveSession(id string) error {
 	defer s.mu.Unlock()
 	if s.closed {
 		return ErrServerClosed
+	}
+	if s.guest != nil {
+		if err := s.guest.take(id); err != nil {
+			return err
+		}
 	}
 	if _, exists := s.sessions[id]; exists {
 		return fmt.Errorf("%w: %s", ErrSessionExists, id)
