@@ -292,3 +292,32 @@ func TestConfigSetWarnsWhenItRepairsTheDatabase(t *testing.T) {
 		})
 	}
 }
+
+// TestConfigSetOfTheSameValuesFinishesAFailedRevision previews the values that
+// the release has already.
+func TestConfigSetOfTheSameValuesFinishesAFailedRevision(t *testing.T) {
+	const manifest = `kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n`
+	for _, tt := range []struct {
+		name, status, want string
+	}{
+		{name: "helm completed the revision", status: "deployed", want: "No setting changes: the release already has these values."},
+		{name: "helm did not complete the revision", status: "failed", want: "helm did not complete revision 4: --apply gives them to it again."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			fakeToolsWithInput(t, []response{
+				{match: "helm*status nullify --output json", out: `{"version":4,"info":{"status":"` + tt.status + `"}}`},
+				{match: "helm*list*", out: installed},
+				{match: "helm*get values*", out: `{"platform":"eks","domain":"a.example"}`},
+				{match: "helm*get metadata*", out: deployed},
+				{match: "helm*--dry-run=client*", out: `{"manifest":"` + manifest + `","chart":{"metadata":{"version":"1.2.0"},"values":{"platform":"eks","domain":"a.example"}}}`},
+				{match: "helm*get manifest*", out: strings.ReplaceAll(manifest, `\n`, "\n")},
+				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)},
+			})
+			stdout, _, err := runSelfhosted(t, Options{}, "--kube-context", "prod", "config", "set", "domain=a.example", "--chart", "/chart")
+
+			require.NoError(t, err)
+			require.Contains(t, stdout, tt.want)
+		})
+	}
+}
