@@ -36,10 +36,12 @@ while IFS=$'\t' read -r pattern code; do
     cat "$FAKE_DIR/out.$i"
     if [[ -s "$FAKE_DIR/err.$i" ]]; then cat "$FAKE_DIR/err.$i" >&2; fi
     if [[ -s "$FAKE_DIR/next.$i" ]]; then mv "$FAKE_DIR/next.$i" "$FAKE_DIR/out.$i"; fi
+    if [[ "$call" == *"--single-transaction"* ]]; then printf '\nnullify-status:%s\n' "$code"; fi
     exit "$code"
   fi
   i=$((i + 1))
 done <"$FAKE_DIR/responses"
+if [[ "$call" == *"--single-transaction"* ]]; then printf '\nnullify-status:%s\n' 0; fi
 `
 
 // fakeToolsWithInput installs fakeToolWithInput and returns the call log.

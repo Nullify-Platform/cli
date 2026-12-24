@@ -49,6 +49,47 @@ func TestKeepNewerSecrets(t *testing.T) {
 	}
 }
 
+// TestARestoreLeavesOutTheCertificatesOfAnotherNamespace proves that a restore
+// into another namespace does not bring certificates that its Services cannot
+// use: secrets init makes the ones that are missing.
+func TestARestoreLeavesOutTheCertificatesOfAnotherNamespace(t *testing.T) {
+	saved := func(secret string, group keyGroup) savedSecret {
+		made, err := group.make(map[string][]byte{})
+		require.NoError(t, err)
+		data := map[string]string{}
+		for key, value := range made {
+			data[key] = base64.StdEncoding.EncodeToString(value)
+		}
+		return savedSecretOf(secret, "kubernetes.io/tls", data)
+	}
+	temporal := func(secret, namespace string) savedSecret {
+		return saved(secret, temporalCertificates(temporalNames(&chartValues{}, "nullify", namespace), "nullify-temporal-client"))
+	}
+	server := func(secret, host string) savedSecret { return saved(secret, serverCertificate("test", []string{host})) }
+	tests := []struct {
+		name   string
+		secret savedSecret
+		want   int
+	}{
+		{name: "Temporal of the same namespace", secret: temporal("nullify-temporal-tls", "nullify"), want: 1},
+		{name: "Temporal of another namespace", secret: temporal("nullify-temporal-tls", "production")},
+		{name: "Temporal of a namespace whose name ends the same", secret: temporal("nullify-temporal-tls", "old-nullify")},
+		{name: "PostgreSQL of another namespace", secret: server("nullify-postgresql-tls", "nullify-postgresql.production.svc")},
+		{name: "MinIO of another namespace", secret: server("nullify-minio-tls", "nullify-minio.production.svc")},
+		{name: "a certificate without a Service name", secret: server("nullify-minio-tls", "blob.example.com"), want: 1},
+		{name: "a Secret of the operator", secret: temporal("own-tls", "production"), want: 1},
+		{name: "a Secret without a certificate", secret: savedSecretOf("nullify-temporal-tls", "kubernetes.io/tls", map[string]string{"tls.crt": "eA=="}), want: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := keepNewerSecrets(t.Context(), testKube(), []savedSecret{tt.secret})
+
+			require.NoError(t, err)
+			require.Len(t, got, tt.want)
+		})
+	}
+}
+
 // TestKeepNewerSecretsOfTheSetupRecord checks that setup works after a
 // restore: the record names the cluster of the restore, and the record of the
 // cluster wins over the older one of the backup.

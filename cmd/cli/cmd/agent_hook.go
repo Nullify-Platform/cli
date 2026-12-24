@@ -17,7 +17,7 @@ func addAgentHookCommands(root *cobra.Command) {
 		Hidden: true,
 		Args:   cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			daemon.RunClaudeHook(cmd.Context(), args[0], cmd.InOrStdin(), os.Getenv)
+			daemon.RunClaudeHook(cmd.Context(), args[0], cmd.InOrStdin(), cmd.OutOrStdout(), os.Getenv)
 			return nil
 		},
 	}

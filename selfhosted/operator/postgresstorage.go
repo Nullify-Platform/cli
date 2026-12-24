@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	ggcrname "github.com/google/go-containerregistry/pkg/name"
 )
 
 // newPostgresStorage is the size of the database volume that setup gives to a
@@ -65,23 +67,30 @@ func (a *answers) sizePostgres(ctx context.Context, k *kube) {
 // checked against a cluster.
 const postgresSizeNote = "postgresql.internal.storage is " + newPostgresStorage + ", the size for a new install. On an existing install, set the size that its database volume has: Kubernetes refuses a change."
 
-// bundledPostgresDown reports whether the bundled PostgreSQL of the release has
-// no ready Pod. A release with another database has no such StatefulSet.
-func bundledPostgresDown(ctx context.Context, k *kube) (bool, error) {
+// bundledPostgres returns the StatefulSet of the bundled PostgreSQL. It is nil
+// for a release with another database.
+func bundledPostgres(ctx context.Context, k *kube) (*rolloutItem, error) {
 	set := name(k.release, "postgresql")
 	out, err := k.kubectlIn(ctx, "get", "statefulset", set, "--ignore-not-found", "-o", "json")
 	if err != nil {
-		return false, fmt.Errorf("read StatefulSet %s: %w", set, err)
+		return nil, fmt.Errorf("read StatefulSet %s: %w", set, err)
 	}
 	if strings.TrimSpace(string(out)) == "" {
-		return false, nil
+		return nil, nil
 	}
 
 	var installed rolloutItem
 	if err := json.Unmarshal(out, &installed); err != nil {
-		return false, fmt.Errorf("decode StatefulSet %s: %w", set, err)
+		return nil, fmt.Errorf("decode StatefulSet %s: %w", set, err)
 	}
-	return installed.Status.ReadyReplicas == 0, nil
+	return &installed, nil
+}
+
+// bundledPostgresDown reports whether the bundled PostgreSQL of the release has
+// no ready Pod.
+func bundledPostgresDown(ctx context.Context, k *kube) (bool, error) {
+	set, err := bundledPostgres(ctx, k)
+	return set != nil && set.Status.ReadyReplicas == 0, err
 }
 
 // postgresChange is a configuration change that gives the bundled PostgreSQL
@@ -90,6 +99,8 @@ type postgresChange struct {
 	// repairs is true when the database had no ready Pod at one time before the
 	// change, so that the earlier settings can be what stopped it.
 	repairs bool
+	// generation is the generation of the StatefulSet before the change.
+	generation int64
 }
 
 // newPostgresChange returns nil when diff keeps the settings of the bundled
@@ -99,9 +110,16 @@ func newPostgresChange(ctx context.Context, k *kube, diff ConfigDiff) (*postgres
 	if !slices.Contains(diff.Changed, "StatefulSet/"+k.namespace+"/"+set) {
 		return nil, nil
 	}
-	change := &postgresChange{}
-	if err := change.read(ctx, k); err != nil || !change.repairs {
-		return change, err
+	before, err := bundledPostgres(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	if before == nil {
+		return &postgresChange{}, nil
+	}
+	change := &postgresChange{repairs: before.Status.ReadyReplicas == 0, generation: before.Metadata.Generation}
+	if !change.repairs {
+		return change, nil
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: warning: PostgreSQL (statefulset/%s) is not ready, and this change gives it new settings. "+
 		"No backup of the databases can be made before the change. The data stays on the volume of the database. "+
@@ -120,24 +138,54 @@ func (c *postgresChange) read(ctx context.Context, k *kube) error {
 	return err
 }
 
-// keepsRevision reports whether a failed change stays: it repaired the database
-// and helm deployed it as a revision after last. A rollback would give the
-// database the settings that stopped it.
-func (c *postgresChange) keepsRevision(ctx context.Context, k *kube, last int) (bool, error) {
-	if c == nil || !c.repairs {
+// stopped reports whether the change is a repair of the database.
+func (c *postgresChange) stopped() bool { return c != nil && c.repairs }
+
+// keptSettings reports whether the new settings of a failed repair stay. A
+// rollback would give the database the settings that stopped it, so they stay
+// when helm gave them to the StatefulSet, whatever failed after that, and when
+// the CLI cannot read the StatefulSet.
+func (c *postgresChange) keptSettings(ctx context.Context, k *kube) (bool, error) {
+	if !c.stopped() {
 		return false, nil
 	}
-	state, _, err := readHelmState(ctx, k)
+	now, err := bundledPostgres(ctx, k)
 	if err != nil {
-		return false, err
+		return true, err
 	}
-	return state.Version > last && state.Info.Status == "deployed", nil
+	return now == nil || now.Metadata.Generation != c.generation, nil
+}
+
+// keptError says which settings the release has after a failed repair, and what
+// to do. last is the revision before the change. stateErr is set when the CLI
+// could not read whether the database has the new settings.
+func (c *postgresChange) keptError(k *kube, last int, runErr, stateErr error) error {
+	set := name(k.release, "postgresql")
+	kept := fmt.Sprintf("Release %s keeps the new values", k.release)
+	if stateErr != nil {
+		kept = fmt.Sprintf("Release %s can have the new values: the CLI could not read it (%v), so it did not roll back", k.release, stateErr)
+	}
+	return fmt.Errorf("%w. %s, because PostgreSQL had no ready Pod before the change. Revision %d has the earlier values. "+
+		"If the Pod still has the earlier settings, run %s. "+
+		"If PostgreSQL does not start with the new settings, give it other ones: nullify selfhosted config set postgresql.internal.<setting>=<value> --apply. "+
+		"Then run nullify selfhosted health", runErr, kept, last, k.kubectlHint("delete pod "+set+"-0"))
 }
 
 // sameMigrations reports whether target has the migrations of the installed
 // release: the schema-runner image contains them. The migration key also changes
 // with the settings of the migration Pod.
 func sameMigrations(installed, target *chartValues) bool {
-	image := target.facts.SchemaRunnerImage
-	return installed != nil && image != "" && installed.facts.SchemaRunnerImage == image && installed.facts.Version == target.facts.Version
+	return installed != nil && installed.facts.Version == target.facts.Version && sameImage(installed.facts.SchemaRunnerImage, target.facts.SchemaRunnerImage)
+}
+
+// sameImage reports whether two references name the same image, also in two
+// registries: the same digest, or the same repository path and tag.
+func sameImage(a, b string) bool {
+	first, firstErr := ggcrname.ParseReference(a)
+	second, secondErr := ggcrname.ParseReference(b)
+	if firstErr != nil || secondErr != nil || first.Identifier() != second.Identifier() {
+		return false
+	}
+	_, digest := first.(ggcrname.Digest)
+	return digest || first.Context().RepositoryStr() == second.Context().RepositoryStr()
 }

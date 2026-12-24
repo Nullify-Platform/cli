@@ -12,8 +12,10 @@ import (
 // arguments and environment for the process, its terminal output, and a
 // report to the daemon once the session exists.
 type processHooks struct {
-	Args   []string
-	Env    map[string]string
+	Args []string
+	Env  map[string]string
+	// Prompt is set when Args hold the first prompt.
+	Prompt bool
 	Attach func(r Report)
 	Output func(p []byte)
 	Close  func()
@@ -106,10 +108,10 @@ func (s *Server) driverFor(req CreateSessionRequest, id string) (Driver, error) 
 
 // hooksFor returns the hooks of a terminal backend that reports through
 // hooks, or nil.
-func (s *Server) hooksFor(agent, id, workDir string) (*processHooks, error) {
+func (s *Server) hooksFor(agent, id, workDir, prompt string) (*processHooks, error) {
 	switch agent {
 	case "claude-code":
-		return s.claudeHooks(id, workDir)
+		return s.claudeHooks(id, workDir, prompt)
 	default:
 		return nil, nil
 	}

@@ -621,6 +621,15 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		}
 	}
 	if !valuesChange && !o.writesSecrets() {
+		state, _, err := readHelmState(ctx, k)
+		if err != nil {
+			return err
+		}
+		if valuesChange = state.Info.Status == "failed"; valuesChange && !quiet {
+			_, _ = fmt.Fprintf(out, "The release has these values, but helm did not complete revision %d: --apply gives them to it again.\n", state.Version)
+		}
+	}
+	if !valuesChange && !o.writesSecrets() {
 		if o.apply {
 			if err := recordReleaseValues(ctx, k); err != nil {
 				return err
@@ -677,14 +686,13 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	keeps := false
 	if runErr != nil && !needsAction(runErr) && !errors.Is(runErr, ErrNotConfirmed) {
 		var stateErr error
-		if keeps, stateErr = postgres.keepsRevision(context.WithoutCancel(ctx), k, last.Version); stateErr != nil {
-			runErr = errors.Join(runErr, stateErr)
+		if keeps, stateErr = postgres.keptSettings(context.WithoutCancel(ctx), k); keeps {
+			runErr = postgres.keptError(k, last.Version, runErr, stateErr)
+			ctx = context.WithoutCancel(ctx)
 		}
 	}
-	if keeps {
-		runErr = fmt.Errorf("%w. Release %s keeps the new values, because PostgreSQL was not ready with the earlier ones. "+
-			"If its Pod still keeps the earlier settings, run %s. Then run nullify selfhosted health", runErr, k.release, k.kubectlHint("delete pod "+name(k.release, "postgresql")+"-0"))
-		ctx = context.WithoutCancel(ctx)
+	if postgres.stopped() && proof.unproven == "" {
+		proof.unproven = "PostgreSQL had no ready Pod with its settings"
 	}
 	if runErr != nil && !needsAction(runErr) && !keeps {
 		restored, restoreErr := restoreSecretKeys(context.WithoutCancel(ctx), k, snapshots)

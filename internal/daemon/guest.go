@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -75,6 +76,20 @@ func GuestEnv(environ []string) []string {
 		}
 	}
 	return out
+}
+
+// guestProxyEnv returns each proxy variable of the sandbox, empty when the
+// sandbox has none, so that no other settings can add one. The model relay is
+// on loopback, which never goes through a proxy.
+func guestProxyEnv(getenv func(string) string) map[string]string {
+	env := map[string]string{}
+	for _, name := range guestProxyNames {
+		env[name] = getenv(name)
+	}
+	for _, name := range []string{"NO_PROXY", "no_proxy"} {
+		env[name] = strings.TrimPrefix(getenv(name)+",127.0.0.1,localhost", ",")
+	}
+	return env
 }
 
 // withoutUserinfo removes the user name and password from a proxy URL, with
@@ -244,6 +259,12 @@ func (g Guest) sessionRequest() CreateSessionRequest {
 	if anthropic, ok := g.ModelURLs[ProviderAnthropic]; ok && req.Agent == "claude-code" {
 		req.Env["ANTHROPIC_BASE_URL"] = anthropic
 		req.Env["ANTHROPIC_AUTH_TOKEN"] = guestRelayToken
+		req.Env["CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"] = "1"
+		req.Env["CLAUDE_CODE_USE_BEDROCK"] = ""
+		req.Env["CLAUDE_CODE_USE_VERTEX"] = ""
+		req.Env["CLAUDE_CODE_USE_FOUNDRY"] = ""
+		req.Env["CLAUDE_CODE_ENABLE_TELEMETRY"] = ""
+		maps.Copy(req.Env, guestProxyEnv(os.Getenv))
 	}
 	return req
 }
@@ -264,6 +285,8 @@ func (g Guest) hostInfo() agentwire.HostInfo {
 type guestSlot struct {
 	id    string
 	taken bool
+	// env is the environment that the settings of a repository cannot change.
+	env map[string]string
 }
 
 func (g *guestSlot) take(id string) error {
@@ -293,10 +316,11 @@ func (s *Server) RunGuest(ctx context.Context, g Guest, chrome *agentlink.Chrome
 		streams = guestStreams{ChromeLauncher: chrome, browser: browser}
 	}
 
+	request := g.sessionRequest()
 	s.mu.Lock()
-	s.guest = &guestSlot{id: guestLocalID(g.Start.SessionID)}
+	s.guest = &guestSlot{id: request.ID, env: request.Env}
 	s.mu.Unlock()
-	info, err := s.CreateSession(g.sessionRequest())
+	info, err := s.CreateSession(request)
 	if err != nil {
 		return fmt.Errorf("start the guest session %s: %w", g.Start.SessionID, err)
 	}

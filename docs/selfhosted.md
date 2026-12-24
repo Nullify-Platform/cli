@@ -214,8 +214,9 @@ workload.
   the change gives it new settings, `config set` goes on without this step. It
   warns that no backup can be made, and names the command for a Pod that keeps
   the earlier settings. When a later step of this change fails, the release
-  keeps the new values, because the earlier ones stopped the database. Another
-  change stops, and the error names the commands that can repair the database.
+  keeps the new values, because the earlier ones can be what stopped the
+  database. The error names the earlier revision and the command that gives
+  PostgreSQL other settings. Another change stops, and the error names the commands that can repair the database.
 - **Chart refusals before helm.** `config set` refuses the value combinations
   that the chart refuses, with the message of the chart, before it renders the
   chart.
@@ -430,6 +431,18 @@ A restore or rollback replaces each database of the backup: in one
 transaction it drops the schemas, tables, views, sequences, types and routines
 that the backup does not hold (not those of extensions), then loads the dump.
 A failed restore changes nothing.
+
+The backup of an external PostgreSQL names the roles of that server as the
+owners of the tables. When the login of the restore is a superuser, as on the
+PostgreSQL in the cluster, the restore gives the objects of an owner that the
+server does not have to the owner of the database, and prints a warning. That owner and the login get
+the default privileges. It does
+not make a role that only has rights on the tables: make such a role first. On an
+external PostgreSQL of an installed release, the restore checks that each dump
+fits before it changes anything, as `backup verify` does.
+
+A restore leaves out the certificates of the bundled Temporal, PostgreSQL and
+object store when they are of another namespace. The install makes new ones.
 
 When a database of an installed release does not exist, the restore makes it
 before the load, with its owner. When the owner role of the release cannot make

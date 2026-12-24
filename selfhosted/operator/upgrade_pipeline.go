@@ -1181,11 +1181,19 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 }
 
 // checkNoMigrationRunning fails when a migration Job of the release is active.
-// A change that repairs a stopped bundled PostgreSQL goes on when it keeps the
-// migration key: the Job waits for that database, and helm does not touch it.
+// A change that repairs the bundled PostgreSQL goes on while that database is
+// stopped, when it keeps the migration key: the Job waits for the database, and
+// helm does not touch it.
 func (u *upgradeRun) checkNoMigrationRunning(ctx context.Context) error {
 	running := checkNoMigrationRunning(ctx, u.k)
-	if !errors.Is(running, ErrMigrationRunning) || u.o.postgresChange == nil || !u.o.postgresChange.repairs {
+	if !errors.Is(running, ErrMigrationRunning) || !u.o.postgresChange.stopped() {
+		return running
+	}
+	down, err := bundledPostgresDown(ctx, u.k)
+	if err != nil {
+		return errors.Join(running, err)
+	}
+	if !down {
 		return running
 	}
 	installed, err := installedRelease(ctx, u.k)

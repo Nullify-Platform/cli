@@ -101,6 +101,7 @@ var failureClasses = []failureClass{
 	{err: ErrReleaseMissing, code: "release-missing", exit: ExitUsage, next: "status"},
 	{err: ErrReleaseExists, code: "release-exists", exit: ExitUsage, next: "upgrade"},
 	{err: ErrSecretConflict, code: "secret-conflict", exit: ExitFailed},
+	{err: ErrBackupNotFit, code: "backup-does-not-fit", exit: ExitNeedsPerson, retrySafe: true},
 	{err: ErrDatabaseMissing, code: "database-missing", exit: ExitNeedsPerson, retrySafe: true},
 	{err: ErrObjectStorePath, code: "object-store-path", exit: ExitFailed, retrySafe: true},
 	{err: ErrSecretIncomplete, code: "secret-incomplete", exit: ExitFailed, next: "secrets init"},
