@@ -338,7 +338,7 @@ func (s *Server) answerInTerminal(id, text string) (bool, error) {
 	if obs == nil || !obs.answers(text) {
 		return false, nil
 	}
-	return true, s.WriteTerminal(id, []byte(text))
+	return true, s.typeKeys(id, []byte(text))
 }
 
 // claudeDeliver sends a message to a claude-code session through its channel

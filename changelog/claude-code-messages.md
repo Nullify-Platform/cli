@@ -1,7 +1,7 @@
 ### Fixed
 
 - Messages reach Claude Code 2.1.280 and later in a session that the daemon runs. Before, the first message, and later messages in an account without Claude Code channels, could get lost without a sign. A message now waits until Claude Code is ready, and the session says when a message waits or did not reach Claude Code.
-- A session says when the version of Claude Code is older than 2.1.280, and when Claude Code waits for an answer in its terminal at the start.
+- A session says when the version of Claude Code is older than 2.1.280, and when Claude Code waits for an answer in its terminal at the start. Nullify presses nothing in such a question, and delivers the message after you answer it.
 
 ### Changed
 

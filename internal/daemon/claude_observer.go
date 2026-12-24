@@ -374,6 +374,11 @@ type claudeObserver struct {
 	// started is set when Claude first calls a hook, worked when it used a
 	// tool or ended a turn, and done when the session ended.
 	started, worked, done bool
+	// start holds the output of the terminal until Claude takes its first
+	// message, which sets prompted. Claude can ask a question of its own there,
+	// with no hook.
+	start    strings.Builder
+	prompted bool
 
 	write func(p []byte) error
 	note  func(text string)
@@ -649,6 +654,8 @@ func (o *claudeObserver) follow(event string, raw json.RawMessage) {
 			o.idle, o.draft, o.draftNoted = o.idle || !o.first, false, false
 		}
 	case "UserPromptSubmit":
+		o.prompted = true
+		o.start.Reset()
 		o.idle, o.first, o.draft, o.draftNoted, o.asking, o.taken = false, false, false, false, nil, o.typed
 		if _, meta := unwrapChannelPrompt(p.Prompt); meta != nil {
 			o.channels, o.sent = true, nil
@@ -682,6 +689,10 @@ func (o *claudeObserver) keys(p []byte, write func() error) error {
 	text := string(terminalReport.ReplaceAll(p, nil))
 	o.mu.Lock()
 	switch {
+	case o.startAsksLocked():
+		if claudeChoice.MatchString(text) || text == "\r" || text == "\x1b" {
+			o.start.Reset()
+		}
 	case text == "", text == "\x03", o.questionLocked():
 	case text == "\r" && !o.draft:
 	default:
@@ -729,7 +740,7 @@ var claudeChoice = regexp.MustCompile(`^\d$`)
 func (o *claudeObserver) answers(text string) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return claudeChoice.MatchString(text) && (!o.started || len(o.asking) > 0)
+	return claudeChoice.MatchString(text) && (!o.started || len(o.asking) > 0 || o.startAsksLocked())
 }
 
 // deliver gives Claude a message through the channel relay. Without the relay
@@ -814,17 +825,38 @@ func (o *claudeObserver) sendLocked(msg *claudeMessage) {
 	o.queue = append([]*claudeMessage{msg}, o.queue...)
 }
 
+// claudeTyping is a message on its way into the input box of Claude.
+type claudeTyping struct {
+	text string
+	// n is the count of typed messages with this one.
+	n int
+	// enters is how many times Enter can still be pressed.
+	enters int
+	// pasted is set when the terminal got the text.
+	pasted bool
+	// asked is set when Claude showed a question of its own meanwhile, and
+	// noted when the session says so.
+	asked, noted bool
+}
+
 func (o *claudeObserver) typeLocked(msg *claudeMessage) {
 	o.idle = false
 	o.typed++
-	typed := o.typed
-	var err error
-	o.unlocked(func() { err = o.typeMessage(msg.text) })
-	if err != nil {
-		msg.err = err
+	t := &claudeTyping{text: msg.text, n: o.typed, enters: claudeEnters}
+	if !o.startAsksLocked() {
+		o.unlocked(func() { msg.err = o.paste(t) })
+	}
+	if msg.err != nil {
 		return
 	}
-	time.AfterFunc(claudeTakesMessage, func() { o.checkTaken(typed, claudeEnters-1) })
+	time.AfterFunc(claudeTakesMessage, func() { o.checkTaken(t) })
+}
+
+// paste types the message t and presses Enter.
+func (o *claudeObserver) paste(t *claudeTyping) error {
+	t.pasted = true
+	t.enters--
+	return o.typeMessage(t.text)
 }
 
 // noteDraftLocked says once why a message waits for the person at the
@@ -864,24 +896,44 @@ func (o *claudeObserver) typeMessage(text string) error {
 
 const notTaken = "Claude Code did not take the last message. Open the terminal of the session to see why."
 
-// checkTaken presses Enter again when Claude did not take the message that
-// the terminal got, and says so in the session after the last Enter.
-func (o *claudeObserver) checkTaken(typed, enters int) {
+const claudeAsksAtStart = "Claude Code asks a question in its terminal, and a message waits for the answer. Open the terminal of the session and answer it."
+
+// checkTaken looks whether Claude took the message t. If not, it presses Enter
+// again, and says so in the session after the last Enter. It presses nothing
+// while Claude asks a question of its own. Such a question swallows the text,
+// so after the answer the message is typed again when Enter does not submit it.
+func (o *claudeObserver) checkTaken(t *claudeTyping) {
 	o.mu.Lock()
-	lost := o.taken < typed && !o.done
-	again := enters > 0 && !o.draft && !o.questionLocked()
+	lost := o.taken < t.n && !o.done
+	asks := o.startAsksLocked()
+	blocked := o.draft || o.questionLocked()
 	o.mu.Unlock()
+
+	var err error
 	switch {
 	case !lost:
-	case !again:
-		o.note(notTaken)
-	default:
-		if err := o.write([]byte("\r")); err != nil {
-			o.note("A message did not reach Claude Code: " + err.Error())
-			return
+		return
+	case asks:
+		if !t.noted {
+			o.note(claudeAsksAtStart)
 		}
-		time.AfterFunc(claudeTakesMessage, func() { o.checkTaken(typed, enters-1) })
+		t.asked, t.noted = true, true
+	case blocked, t.enters == 0:
+		o.note(notTaken)
+		return
+	case !t.pasted:
+		t.asked = false
+		err = o.paste(t)
+	default:
+		t.enters--
+		t.pasted, t.asked = !t.asked, false
+		err = o.write([]byte("\r"))
 	}
+	if err != nil {
+		o.note("A message did not reach Claude Code: " + err.Error())
+		return
+	}
+	time.AfterFunc(claudeTakesMessage, func() { o.checkTaken(t) })
 }
 
 // checkWaits says in the session that Claude has not taken msg: it still waits
@@ -946,19 +998,16 @@ const maxClaudeScreen = 16 << 10
 // channels, until the agent can write to the terminal.
 func (o *claudeObserver) output(p []byte) {
 	o.mu.Lock()
+	if !o.prompted {
+		addScreen(&o.start, p)
+	}
 	warns := !o.started && !o.acked && !o.noChannels
 	says := !o.worked && !o.channels && !o.noChannels
 	if !warns && !says {
 		o.mu.Unlock()
 		return
 	}
-	o.screen.Write(p)
-	text := o.screen.String()
-	if len(text) > maxClaudeScreen {
-		text = text[len(text)-maxClaudeScreen:]
-		o.screen.Reset()
-		o.screen.WriteString(text)
-	}
+	text := addScreen(&o.screen, p)
 	late := false
 	if says && strings.Contains(text, "hannels") && noClaudeChannels.MatchString(screenText(text)) {
 		o.noChannels, late = true, true
@@ -968,6 +1017,7 @@ func (o *claudeObserver) output(p []byte) {
 	if press {
 		o.acked = true
 		o.screen.Reset()
+		o.start.Reset()
 	}
 	o.mu.Unlock()
 	if late {
@@ -978,6 +1028,33 @@ func (o *claudeObserver) output(p []byte) {
 			o.s.logf("accept claude-code channel warning for %s: %v", o.id, err)
 		}
 	}
+}
+
+// addScreen adds output to screen, which keeps the last maxClaudeScreen bytes,
+// and returns what it holds.
+func addScreen(screen *strings.Builder, output []byte) string {
+	screen.Write(output)
+	text := screen.String()
+	if len(text) > maxClaudeScreen {
+		text = text[len(text)-maxClaudeScreen:]
+		screen.Reset()
+		screen.WriteString(text)
+	}
+	return text
+}
+
+// claudeAsks matches the keys that a question of Claude Code shows, without
+// the spaces: Claude draws only the characters that change.
+var claudeAsks = regexp.MustCompile(`(?i)entertoconfirm|esctodecline|esctocancel`)
+
+// startAsksLocked reports whether Claude shows a question of its own before it
+// takes its first message, for example about a new permission mode. Claude
+// calls no hook for it, and an Enter would answer it.
+func (o *claudeObserver) startAsksLocked() bool {
+	if o.prompted || o.first {
+		return false
+	}
+	return claudeAsks.MatchString(strings.ReplaceAll(screenText(o.start.String()), " ", ""))
 }
 
 var ansiSequence = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[@-Z\\-_]`)

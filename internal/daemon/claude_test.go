@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -854,9 +855,62 @@ func TestClaudeObserverRepeatsEnter(t *testing.T) {
 			tt.steps(o)
 			o.write = func([]byte) error { presses++; return nil }
 
-			o.checkTaken(1, 1)
+			o.checkTaken(&claudeTyping{text: "add a test", n: 1, enters: 1, pasted: true})
 
 			require.Equal(t, tt.want, presses)
+		})
+	}
+}
+
+// TestAStartQuestionOfClaudeGetsNoKeys uses the recorded screen of Claude Code
+// 2.1.358, which asks about its permission mode after it calls SessionStart.
+func TestAStartQuestionOfClaudeGetsNoKeys(t *testing.T) {
+	screen, err := os.ReadFile(filepath.Join("testdata", "claude", "screen-start-question-2.1.358.txt"))
+	require.NoError(t, err)
+	paste := "\x1b[200~add a test\x1b[201~"
+	event := func(name, payload string) func(*claudeObserver) {
+		return func(o *claudeObserver) { o.hook(name, json.RawMessage(payload)) }
+	}
+	started, taken := event("SessionStart", `{"source":"startup"}`), event("UserPromptSubmit", `{}`)
+	asks := func(o *claudeObserver) { o.output(screen) }
+	message := func(o *claudeObserver) { _ = o.deliver("add a test") }
+	keys := func(text string) func(*claudeObserver) {
+		return func(o *claudeObserver) { _ = o.keys([]byte(text), func() error { return nil }) }
+	}
+	after := func(d time.Duration) func(*claudeObserver) { return func(*claudeObserver) { time.Sleep(d) } }
+	tests := []struct {
+		name      string
+		steps     []func(*claudeObserver)
+		want      []string
+		wantNotes []string
+	}{
+		{name: "the question stays open", steps: []func(*claudeObserver){started, asks, message, after(time.Minute)}, wantNotes: []string{claudeAsksAtStart}},
+		{name: "the person moves to another option", steps: []func(*claudeObserver){started, asks, message, keys("\x1b[B"), after(time.Minute)}, wantNotes: []string{claudeAsksAtStart}},
+		{name: "the person answers after the message", steps: []func(*claudeObserver){started, asks, message, after(time.Second), keys("\x1b[B"), keys("\r"), after(claudeTakesMessage), taken}, want: []string{paste, "\r"}},
+		{name: "the person answers before the message", steps: []func(*claudeObserver){started, asks, keys("\x1b"), message, taken}, want: []string{paste, "\r"}},
+		{name: "the question takes the text of the message", steps: []func(*claudeObserver){started, message, asks, after(2 * claudeTakesMessage), keys("\r"), after(2 * claudeTakesMessage), taken},
+			want: []string{paste, "\r", "\r", paste, "\r"}, wantNotes: []string{claudeAsksAtStart}},
+		{name: "the text of the message is still in the input box", steps: []func(*claudeObserver){started, message, asks, after(2 * claudeTakesMessage), keys("\r"), after(claudeTakesMessage), taken},
+			want: []string{paste, "\r", "\r"}, wantNotes: []string{claudeAsksAtStart}},
+		{name: "the same words after the first message", steps: []func(*claudeObserver){started, taken, event("Stop", `{}`), asks, message, taken}, want: []string{paste, "\r"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var got, notes []string
+				o := testObserver(t, false)
+				o.write = func(p []byte) error { got = append(got, string(p)); return nil }
+				o.note = func(text string) { notes = append(notes, text) }
+				for _, step := range tt.steps {
+					step(o)
+					synctest.Wait()
+				}
+
+				require.Equal(t, tt.want, got)
+				require.Equal(t, tt.wantNotes, notes)
+				o.ended()
+				time.Sleep(2 * claudeWaits)
+			})
 		})
 	}
 }
@@ -890,6 +944,7 @@ func TestOnlyANumberAnswersAQuestionOfClaude(t *testing.T) {
 	}{
 		{name: "a number before Claude started", text: "1", want: true},
 		{name: "a number for the question of a tool", steps: []func(*claudeObserver){started, question}, text: "2", want: true},
+		{name: "a number for a question of Claude at its start", steps: []func(*claudeObserver){started, func(o *claudeObserver) { o.output([]byte("Enter to confirm")) }}, text: "2", want: true},
 		{name: "a number with no question", steps: []func(*claudeObserver){started}, text: "1"},
 		{name: "a message before Claude started", text: "fix the login"},
 		{name: "a number and a new line", text: "1\n"},
@@ -936,10 +991,10 @@ func TestClaudeObserverSaysWhatClaudeDidNotTake(t *testing.T) {
 	}{
 		{name: "a message that Claude took", steps: func(o *claudeObserver) {
 			o.hook("UserPromptSubmit", json.RawMessage(`{}`))
-			o.checkTaken(1, 0)
+			o.checkTaken(&claudeTyping{n: 1, pasted: true})
 			o.ended()
 		}},
-		{name: "a message that Claude did not take", steps: func(o *claudeObserver) { o.checkTaken(1, 0) }, want: []string{notTaken}},
+		{name: "a message that Claude did not take", steps: func(o *claudeObserver) { o.checkTaken(&claudeTyping{n: 1, pasted: true}) }, want: []string{notTaken}},
 		{name: "a message that waits behind a refused tool", steps: func(o *claudeObserver) {
 			o.hook("UserPromptSubmit", json.RawMessage(`{}`))
 			o.hook("PreToolUse", json.RawMessage(`{"tool_name":"Bash","tool_input":{}}`))
