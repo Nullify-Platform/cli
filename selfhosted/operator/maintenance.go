@@ -480,6 +480,8 @@ func (s maintenanceState) afterUnlock(ctx context.Context, k *kube) (string, err
 		return "run nullify selfhosted migrate up --apply again with the same options", nil
 	case operationRotate:
 		return "run the same nullify selfhosted secrets rotate command again: until then, the workloads can have different values", nil
+	case operationConfig:
+		return "check the release with nullify selfhosted health, then run the same command again: it applies the values that the release does not have yet", nil
 	case operationUnlock, "":
 		return "", nil
 	default:

@@ -137,6 +137,13 @@ var ErrUnfinishedJournal = errors.New("the release has an unfinished maintenance
 // ErrInterrupted is returned when a signal stops an operation.
 var ErrInterrupted = errors.New("interrupted by a signal")
 
+// errStoppedEarly marks an interrupted run that did not change the release.
+var errStoppedEarly = errors.New("stopped before the first change")
+
+// ErrReleaseChanged is returned when somebody else changed the release after
+// the command read it.
+var ErrReleaseChanged = errors.New("the release changed")
+
 // ErrHelmPending is returned when helm reports the release in a pending
 // state, which an interrupted helm command leaves.
 var ErrHelmPending = errors.New("helm reports the release in a pending state")

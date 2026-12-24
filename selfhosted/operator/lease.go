@@ -321,6 +321,9 @@ func checkHolder(ctx context.Context, k *kube, holder string) error {
 // context runs for.
 type runKey struct{}
 
+// holdsLease reports a context of a run that holds the maintenance Lease.
+func holdsLease(ctx context.Context) bool { return ctx.Value(runKey{}) != nil }
+
 // holdLease renews the Lease of holder every leaseHeartbeat until the
 // returned stop function runs. When another holder takes the Lease, or no
 // renewal succeeds for renewalLimit, it cancels the returned

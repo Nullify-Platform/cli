@@ -280,6 +280,7 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 		{name: "uninstall that removed the release", operation: operationUninstall, journal: earlier, releases: "[]",
 			want: "next: the release is not installed any more. If the uninstall was with --purge, run the same command again to delete what is left\n"},
 		{name: "migrate", operation: operationMigrate, journal: earlier, releases: installed, want: "next: run nullify selfhosted migrate up --apply again with the same options\n"},
+		{name: "a configuration change", operation: operationConfig, journal: earlier, releases: installed, want: "next: check the release with nullify selfhosted health, then run the same command again: it applies the values that the release does not have yet\n"},
 		{name: "secrets rotate", operation: operationRotate, journal: earlier, releases: installed, want: "next: run the same nullify selfhosted secrets rotate command again: until then, the workloads can have different values\n"},
 		{name: "restore before its journal", operation: operationRestore, journal: earlier, releases: installed, want: "next: the restore stopped before its first change: run it again\n"},
 		{name: "restore that finished", operation: operationRestore, journal: killed, releases: installed},

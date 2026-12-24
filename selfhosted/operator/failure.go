@@ -66,6 +66,8 @@ var failureClasses = []failureClass{
 	{err: ErrNoAutoRollback, code: "not-rolled-back", exit: ExitFailed, next: "maintenance status"},
 	{err: ErrRolledBack, code: "rolled-back", exit: ExitFailed, next: "health"},
 	{err: ErrLeaseLost, code: "lock-lost", exit: ExitBusy, next: "maintenance status"},
+	{err: ErrReleaseChanged, code: "release-changed", exit: ExitBusy, retrySafe: true},
+	{err: errStoppedEarly, code: "interrupted", exit: ExitFailed, retrySafe: true},
 	{err: ErrInterrupted, code: "interrupted", exit: ExitFailed, next: "maintenance status"},
 	{err: ErrMaintenanceKept, code: "maintenance-kept", exit: ExitFailed, next: "maintenance status"},
 	{err: ErrMaintenanceLocked, code: "locked", exit: ExitBusy, retrySafe: true, next: "maintenance status"},
