@@ -140,19 +140,19 @@ func TestAStuckPodThatChangesIsReadAgain(t *testing.T) {
 		want string
 		// deletes counts the delete calls.
 		deletes int
-		// late is a deadline that leaves no time for a second read.
-		late bool
+		// remaining is the time until the deadline.
+		remaining time.Duration
 	}{
-		{name: "it became ready", sets: response{out: stuckSet(set)}, pods: response{out: stuckPod(set, neverStarted), next: stuckPod(set, isReady)}, deletes: 1},
-		{name: "it was ready between the two reads", sets: response{out: stuckSet(set)}, pods: response{out: stuckPod(set, neverStarted), next: stuckPod(set, wasReady)}, deletes: 1,
+		{name: "it became ready", remaining: time.Minute, sets: response{out: stuckSet(set)}, pods: response{out: stuckPod(set, neverStarted), next: stuckPod(set, isReady)}, deletes: 1},
+		{name: "it was ready between the two reads", remaining: time.Minute, sets: response{out: stuckSet(set)}, pods: response{out: stuckPod(set, neverStarted), next: stuckPod(set, wasReady)}, deletes: 1,
 			want: "it was ready before, or that cannot be told"},
-		{name: "Kubernetes did not see the change yet", sets: response{out: stuckSet(set, `"observedGeneration":2`, `"observedGeneration":1`), next: stuckSet(set)}, pods: response{out: stuckPod(set, wasReady)},
+		{name: "Kubernetes did not see the change yet", remaining: time.Minute, sets: response{out: stuckSet(set, `"observedGeneration":2`, `"observedGeneration":1`), next: stuckSet(set)}, pods: response{out: stuckPod(set, wasReady)},
 			want: "it was ready before, or that cannot be told"},
-		{name: "Kubernetes does not see the change in time", sets: response{out: stuckSet(set, `"observedGeneration":2`, `"observedGeneration":1`)}, pods: response{out: stuckPod(set, neverStarted)}, late: true,
+		{name: "Kubernetes does not see the change in time", sets: response{out: stuckSet(set, `"observedGeneration":2`, `"observedGeneration":1`)}, pods: response{out: stuckPod(set, neverStarted)},
 			want: "Kubernetes did not report the change of the StatefulSet in time. If it does not become ready, run kubectl --context prod --namespace nullify delete pod nullify-minio-0"},
-		{name: "the first read fails", sets: response{exit: 1, stderr: "Unable to connect to the server", nextOK: true, next: stuckSet(set)}, pods: response{out: stuckPod(set, wasReady)},
+		{name: "the first read fails", remaining: time.Minute, sets: response{out: "not JSON", next: stuckSet(set)}, pods: response{out: stuckPod(set, wasReady)},
 			want: "it was ready before, or that cannot be told"},
-		{name: "no read works in time", sets: response{exit: 1, stderr: "Unable to connect to the server"}, late: true,
+		{name: "no read works in time", sets: response{exit: 1, stderr: "Unable to connect to the server"},
 			want: "cannot tell whether a Pod keeps the settings from before this change"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -161,7 +161,7 @@ func TestAStuckPodThatChangesIsReadAgain(t *testing.T) {
 			k, stderr := testKube(), &bytes.Buffer{}
 			k.stderr = stderr
 
-			replaceStuckPods(t.Context(), k, time.Now().Add(map[bool]time.Duration{false: time.Minute}[tt.late]))
+			replaceStuckPods(t.Context(), k, time.Now().Add(tt.remaining))
 
 			logged := loggedCalls(t, calls)
 			require.Equal(t, tt.deletes, strings.Count(strings.Join(logged, "\n"), podDelete))
@@ -201,6 +201,43 @@ func TestPreviewNamesThePodsThatItCanDelete(t *testing.T) {
 
 			require.Equal(t, tt.want, out.String())
 			require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), " delete ")
+		})
+	}
+}
+
+// TestACommandNamesTheStuckPodInItsPreview checks that each preview of a change
+// has the line, also in JSON.
+func TestACommandNamesTheStuckPodInItsPreview(t *testing.T) {
+	const set = "nullify-minio"
+	for _, tt := range []struct {
+		name string
+		args []string
+	}{
+		{name: "config set", args: []string{"config", "set", "domain=b.example", "--chart", "/chart"}},
+		{name: "config set as JSON", args: []string{"config", "set", "domain=b.example", "--chart", "/chart", "--output", "json"}},
+		{name: "upgrade", args: []string{"upgrade", "--chart", "/chart", "--skip-preflight"}},
+		{name: "rollback", args: []string{"rollback", "--backup", rollbackBackup(t)}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeToolsWithInput(t, []response{
+				{match: "kubectl*get statefulset *", out: stuckSet(set)},
+				{match: "kubectl*get pods *", out: stuckPod(set, neverStarted)},
+				{match: "helm*list*", out: installed},
+				{match: "helm*status nullify*", out: helmDeployed},
+				{match: "helm*history*", out: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`},
+				{match: "helm*get values*", out: `{"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"}}`},
+				{match: "helm*get metadata*", out: deployed},
+				{match: "helm*--dry-run=client*", out: plannedExternal},
+				{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"databases\":[\"nullify\"]}"}}`},
+				{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))},
+				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)},
+			})
+			root, out := commandRoot(t, append([]string{"--kube-context", "prod"}, tt.args...)...)
+
+			require.NoError(t, root.Execute())
+
+			require.Contains(t, out.String(), "Pod nullify-minio-0 was never ready")
+			require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), "kubectl --context prod delete")
 		})
 	}
 }
