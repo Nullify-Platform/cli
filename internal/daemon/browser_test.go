@@ -1,0 +1,79 @@
+//go:build !windows
+
+package daemon
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/stretchr/testify/require"
+
+	"github.com/nullify-platform/cli/internal/agentbrowser"
+	"github.com/nullify-platform/cli/internal/agentwire"
+)
+
+// claude-code gets the browser of a sandbox guest over MCP. It runs the tools
+// that stay in the app under test without asking, and no tool that acts while
+// a person controls the session.
+func TestGuestBrowserToolsReachClaudeCode(t *testing.T) {
+	fakeClaude(t)
+	srv, host, _ := newLinkTestServer(t)
+	browser, err := srv.startGuestBrowser(filepath.Join(t.TempDir(), "no-chromium"), "work-1")
+	require.NoError(t, err)
+	t.Cleanup(browser.stop)
+	srv.browser = browser
+	_, err = srv.CreateSession(CreateSessionRequest{ID: "work-1", Agent: "claude-code", WorkDir: t.TempDir()})
+	require.NoError(t, err)
+	dir := filepath.Join(srv.baseDir, "sessions", "work-1")
+
+	var settings struct {
+		Permissions struct {
+			Allow []string `json:"allow"`
+		} `json:"permissions"`
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "claude-hooks.json"))
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &settings))
+	require.Equal(t, []string{
+		"mcp__nullify-browser__browser_open_app", "mcp__nullify-browser__browser_snapshot", "mcp__nullify-browser__browser_click", "mcp__nullify-browser__browser_type",
+		"mcp__nullify-browser__browser_press", "mcp__nullify-browser__browser_select_tab", "mcp__nullify-browser__browser_screenshot",
+	}, settings.Permissions.Allow)
+
+	var config struct {
+		MCPServers map[string]claudeMCPServer `json:"mcpServers"`
+	}
+	raw, err = os.ReadFile(filepath.Join(dir, "claude-channel.json"))
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &config))
+	c, err := client.NewStreamableHttpClient(config.MCPServers[browserMCPName].URL)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+	require.NoError(t, c.Start(t.Context()))
+	_, err = c.Initialize(t.Context(), mcp.InitializeRequest{Params: mcp.InitializeParams{ProtocolVersion: mcp.LATEST_PROTOCOL_VERSION}})
+	require.NoError(t, err)
+
+	owner := agentwire.Actor{UserID: "user-1"}
+	tests := []struct {
+		name    string
+		command string
+		want    string
+	}{
+		{name: "a person took the session over", command: agentwire.CommandTakeover, want: agentbrowser.ErrTakenOver.Error()},
+		{name: "the person gave it back", command: agentwire.CommandRelease, want: agentbrowser.ErrNotStarted.Error()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Empty(t, host.Command(t.Context(), "work-1", agentwire.Command{Kind: tt.command, Actor: owner}))
+
+			res, err := c.CallTool(t.Context(), mcp.CallToolRequest{Params: mcp.CallToolParams{Name: "browser_open_app", Arguments: map[string]any{"port": 3000}}})
+
+			require.NoError(t, err)
+			require.True(t, res.IsError)
+			require.Contains(t, res.Content[0].(mcp.TextContent).Text, tt.want)
+		})
+	}
+}

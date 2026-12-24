@@ -15,7 +15,7 @@ const (
 	AckUnsupported  = agentwire.ErrorCodeUnsupported
 	AckNotFound     = "not_found"
 	AckFailed       = "failed"
-	AckTakenOver    = "taken_over"
+	AckTakenOver    = agentwire.ErrorCodeTakenOver
 	AckRootRefused  = "root_not_allowed"
 	// AckLoginExpired refuses a session start because the Nullify login on
 	// this host has expired. The user must run `nullify auth login` on it.

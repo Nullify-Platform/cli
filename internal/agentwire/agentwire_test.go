@@ -91,7 +91,7 @@ func TestGoldenErrorCodesRoundTrip(t *testing.T) {
 }
 
 func TestGoldenStreamFramesRoundTrip(t *testing.T) {
-	tests := []string{"stream.data", "stream.resize", "stream.input"}
+	tests := []string{"stream.data", "stream.resize", "stream.input", "stream.request", "stream.reply"}
 
 	for _, fixture := range tests {
 		t.Run(fixture, func(t *testing.T) {
@@ -309,21 +309,11 @@ func TestDefaultLinkLimitsCarryTheStreamCaps(t *testing.T) {
 	}
 }
 
-func TestKnownCapabilities(t *testing.T) {
-	tests := []struct {
-		name   string
-		listed []string
-		want   []string
-	}{
-		{name: "a session with everything", listed: []string{"takeover", "pty", "port", "pause", "cdp"}, want: []string{"cdp", "pause", "port", "pty", "takeover"}},
-		{name: "a session with no terminal", listed: []string{"port", "cdp"}, want: []string{"cdp", "port"}},
-		{name: "a host that lists nothing", listed: nil, want: []string{}},
-		{name: "a capability of a later version", listed: []string{"pty", "vnc"}, want: []string{"pty"}},
-		{name: "a capability named twice", listed: []string{"pty", "pty"}, want: []string{"pty"}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, KnownCapabilities(tt.listed))
-		})
-	}
+func TestCodesAreTheContractList(t *testing.T) {
+	require.Equal(t, []any{
+		"user_limit", "team_limit", "tenant_limit", "run_limit", "concurrency_limit", "budget_unavailable",
+		"host_offline", "session_ended", "turned_off", "not_offered", "busy", "diff_pending",
+		"repository_unavailable", "shared_channel", "forbidden", "not_found", "invalid", "conflict",
+		"start_key_reused", "already_resolved", "internal",
+	}, Code("").Enum())
 }

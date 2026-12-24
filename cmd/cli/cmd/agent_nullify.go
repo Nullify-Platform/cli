@@ -284,6 +284,9 @@ func guestLocalTools(ctx context.Context, workspace string, start daemon.Nullify
 		return nil, nil, "", fmt.Errorf("load the guest permissions: %w", err)
 	}
 	env := localtools.Env{Root: status.Root, Cwd: start.WorkDir, Home: home, OS: runtime.GOOS, Arch: runtime.GOARCH, ProcessHost: start.Host}
+	if start.Browser != nil {
+		env.Browser = start.Browser
+	}
 	return localtools.NewExecutor(engine, env), localtools.Definitions(env), "", nil
 }
 

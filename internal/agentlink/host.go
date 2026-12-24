@@ -30,6 +30,9 @@ type Session struct {
 	// Processes is set while the session can run processes whose ports
 	// SessionPorts finds.
 	Processes bool
+	// Workspace is set while OpenShell and OpenFiles serve the working
+	// directory of the session: only on a sandbox host.
+	Workspace bool
 }
 
 // Item is one journaled ACP event with its epoch.
@@ -43,6 +46,13 @@ type StreamSource interface {
 	Input(actor agentwire.Actor, p []byte) error
 	Resize(cols, rows int) error
 	Close()
+}
+
+// EndableSource is a source that the person who opened it can end, such as a
+// shell. Close only stops the copy of its output.
+type EndableSource interface {
+	StreamSource
+	End()
 }
 
 // Local is the daemon side of the link.
@@ -74,6 +84,14 @@ type Local interface {
 	Start(ctx context.Context, s agentwire.SessionStart) (string, string)
 	// OpenPTY starts a terminal stream of a session; emit gets its output.
 	OpenPTY(ctx context.Context, localID string, emit func([]byte)) (StreamSource, error)
+	// OpenShell opens shell n of a person in the working directory of a
+	// session, or attaches to it when it runs. ended is called when the shell
+	// exits, after its last output.
+	OpenShell(ctx context.Context, localID, userID, n string, emit func([]byte), ended func()) (StreamSource, error)
+	// OpenFiles serves the files of the working directory of a session. emit
+	// gets each message with the viewer it is for, or none for all of them,
+	// and can wait. ended is called when the session ends.
+	OpenFiles(ctx context.Context, localID string, emit func(to string, p []byte), ended func()) (StreamSource, error)
 	// SessionPorts returns the TCP ports that the processes of a session
 	// listen on, reachable on loopback.
 	SessionPorts(localID string) ([]int, error)

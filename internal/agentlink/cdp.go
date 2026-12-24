@@ -1,27 +1,20 @@
 package agentlink
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	neturl "net/url"
 	"os"
 	"os/exec"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/coder/websocket"
-
 	"github.com/nullify-platform/cli/internal/agentwire"
+	"github.com/nullify-platform/cli/internal/cdp"
 )
 
 var (
@@ -31,19 +24,20 @@ var (
 	// stream can attach to.
 	ErrNoSessionBrowser = errors.New("the session runs no browser with a DevTools port")
 	errBadPort          = errors.New("a port preview needs a port from 1 to 65535")
-	errCDPClosed        = errors.New("the browser closed the DevTools pipe")
 )
 
 // CDPLauncher opens the browser streams of a session.
 type CDPLauncher interface {
 	// CanOpenPort reports whether this machine has a browser for OpenPort.
 	CanOpenPort() bool
-	// OpenPort starts a view-only browser on http://127.0.0.1:<port>.
-	OpenPort(ctx context.Context, port int, emit func([]byte)) (StreamSource, error)
+	// OpenPort starts a view-only browser on http://127.0.0.1:<port>. ended
+	// is called when the browser is gone.
+	OpenPort(ctx context.Context, port int, emit func([]byte), ended func()) (StreamSource, error)
 	// Attach screencasts a page of the browser whose DevTools endpoint
-	// listens on one of ports. target picks a page by its target id; any
-	// other value picks the first page.
-	Attach(ctx context.Context, ports []int, target string, interactive bool, emit func([]byte)) (StreamSource, error)
+	// listens on one of ports. page returns the target id of the page to
+	// show, and any other value is the first page. The cast follows it when
+	// it changes. ended is called when the browser is gone.
+	Attach(ctx context.Context, ports []int, page func() string, interactive bool, emit func([]byte), ended func()) (StreamSource, error)
 }
 
 const (
@@ -53,8 +47,7 @@ const (
 	minScreencastSide = 320
 	cdpCallTimeout    = 15 * time.Second
 	frameInterval     = time.Second / agentwire.MaxCDPFramesPerSec
-	devToolsProbe     = 2 * time.Second
-	devToolsReadLimit = 32 << 20
+	followInterval    = 500 * time.Millisecond
 )
 
 // ChromeLauncher starts a headless Chromium with --remote-debugging-pipe for
@@ -86,7 +79,7 @@ func (l *ChromeLauncher) CanOpenPort() bool { return l.Path != "" }
 
 // OpenPort starts the browser on a loopback port and streams JPEG frames to
 // emit. The browser and every process it starts end with the stream.
-func (l *ChromeLauncher) OpenPort(ctx context.Context, port int, emit func([]byte)) (StreamSource, error) {
+func (l *ChromeLauncher) OpenPort(ctx context.Context, port int, emit func([]byte), ended func()) (StreamSource, error) {
 	if l.Path == "" {
 		return nil, ErrNoBrowser
 	}
@@ -131,227 +124,161 @@ func (l *ChromeLauncher) OpenPort(ctx context.Context, port int, emit func([]byt
 		_ = cmd.Wait()
 		_ = os.RemoveAll(dir)
 	}
-	sc, err := startScreencast(ctx, chromeOut, chromeIn, createTarget(url), false, emit, time.Now)
-	if err != nil {
+	sc := newScreencast(false, emit, time.Now)
+	sc.conn = cdp.NewConn(chromeOut, chromeIn, sc.event)
+	sc.cleanup = cleanup
+	var target struct {
+		TargetID string `json:"targetId"`
+	}
+	if err := sc.conn.Call(ctx, "", "Target.createTarget", map[string]any{"url": url}, &target); err != nil {
 		cleanup()
 		return nil, err
 	}
-	sc.cleanup = cleanup
+	if err := sc.show(ctx, target.TargetID); err != nil {
+		cleanup()
+		return nil, err
+	}
+	go sc.frameLoop(ended)
+	go sc.inputLoop()
 	return sc, nil
 }
 
 // Attach finds the DevTools endpoint among ports and screencasts one of its
 // pages. It never opens a page or a URL, and it leaves the browser running
 // when the stream ends.
-func (l *ChromeLauncher) Attach(ctx context.Context, ports []int, target string, interactive bool, emit func([]byte)) (StreamSource, error) {
+func (l *ChromeLauncher) Attach(ctx context.Context, ports []int, page func() string, interactive bool, emit func([]byte), ended func()) (StreamSource, error) {
 	for _, port := range ports {
-		path, ok := devToolsPath(ctx, port)
-		if !ok {
+		sc := newScreencast(interactive, emit, time.Now)
+		conn, err := cdp.Dial(ctx, port, sc.event)
+		if errors.Is(err, cdp.ErrNoDevTools) {
 			continue
 		}
-		ws, _, err := websocket.Dial(ctx, "ws://127.0.0.1:"+strconv.Itoa(port)+path, &websocket.DialOptions{HTTPClient: noRedirects})
 		if err != nil {
-			return nil, fmt.Errorf("connect to the session browser: %w", err)
-		}
-		ws.SetReadLimit(devToolsReadLimit)
-		wctx, cancel := context.WithCancel(context.Background())
-		pipe := newWSPipe(wctx, ws)
-		sc, err := startScreencast(ctx, pipe, pipe, existingPage(target), interactive, emit, time.Now)
-		if err != nil {
-			cancel()
-			_ = ws.CloseNow()
 			return nil, err
 		}
-		sc.cleanup = func() {
-			detachCtx, stop := context.WithTimeout(context.Background(), time.Second)
-			sc.mu.Lock()
-			session := sc.session
-			sc.mu.Unlock()
-			_ = sc.call(detachCtx, session, "Page.stopScreencast", nil, nil)
-			_ = sc.call(detachCtx, "", "Target.detachFromTarget", map[string]any{"sessionId": session}, nil)
-			stop()
-			cancel()
-			_ = ws.Close(websocket.StatusNormalClosure, "")
+		sc.conn = conn
+		want := page()
+		if err := sc.showWanted(ctx, want); err != nil {
+			conn.Close()
+			return nil, err
 		}
+		fctx, stop := context.WithCancel(context.Background())
+		sc.cleanup = func() {
+			stop()
+			go sc.detach()
+		}
+		go sc.frameLoop(ended)
+		go sc.inputLoop()
+		go sc.follow(fctx, page, want)
 		return sc, nil
 	}
 	return nil, ErrNoSessionBrowser
-}
-
-// noRedirects is the HTTP client of the DevTools probe and dial. It does not
-// follow a redirect, so a session port cannot send them to another host.
-var noRedirects = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-
-// devToolsPath asks a loopback port for its DevTools browser endpoint and
-// returns the path of its WebSocket. The host part of the reply is not
-// used, so the stream stays on the loopback port.
-func devToolsPath(ctx context.Context, port int) (string, bool) {
-	pctx, cancel := context.WithTimeout(ctx, devToolsProbe)
-	defer cancel()
-	req, err := http.NewRequestWithContext(pctx, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+"/json/version", nil)
-	if err != nil {
-		return "", false
-	}
-	resp, err := noRedirects.Do(req)
-	if err != nil {
-		return "", false
-	}
-	defer func() { _ = resp.Body.Close() }()
-	var v struct {
-		WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
-	}
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&v) != nil {
-		return "", false
-	}
-	u, err := neturl.Parse(v.WebSocketDebuggerURL)
-	if err != nil || u.Scheme != "ws" || !strings.HasPrefix(u.Path, "/devtools/browser/") {
-		return "", false
-	}
-	return u.Path, true
-}
-
-// pickTarget returns the target id that a screencast attaches to.
-type pickTarget func(ctx context.Context, sc *screencast) (string, error)
-
-func createTarget(url string) pickTarget {
-	return func(ctx context.Context, sc *screencast) (string, error) {
-		var target struct {
-			TargetID string `json:"targetId"`
-		}
-		err := sc.call(ctx, "", "Target.createTarget", map[string]any{"url": url}, &target)
-		return target.TargetID, err
-	}
-}
-
-func existingPage(want string) pickTarget {
-	return func(ctx context.Context, sc *screencast) (string, error) {
-		var targets struct {
-			TargetInfos []struct {
-				TargetID string `json:"targetId"`
-				Type     string `json:"type"`
-			} `json:"targetInfos"`
-		}
-		if err := sc.call(ctx, "", "Target.getTargets", nil, &targets); err != nil {
-			return "", err
-		}
-		first := ""
-		for _, t := range targets.TargetInfos {
-			if t.Type != "page" {
-				continue
-			}
-			if t.TargetID == want {
-				return t.TargetID, nil
-			}
-			if first == "" {
-				first = t.TargetID
-			}
-		}
-		if first == "" {
-			return "", ErrNoSessionBrowser
-		}
-		return first, nil
-	}
-}
-
-// wsPipe carries DevTools messages over a WebSocket as the NUL-delimited
-// stream of --remote-debugging-pipe.
-type wsPipe struct {
-	ctx context.Context
-	ws  *websocket.Conn
-	r   *io.PipeReader
-}
-
-func newWSPipe(ctx context.Context, ws *websocket.Conn) *wsPipe {
-	r, w := io.Pipe()
-	go func() {
-		for {
-			_, msg, err := ws.Read(ctx)
-			if err != nil {
-				_ = w.CloseWithError(err)
-				return
-			}
-			if _, err := w.Write(append(msg, 0)); err != nil {
-				return
-			}
-		}
-	}()
-	return &wsPipe{ctx: ctx, ws: ws, r: r}
-}
-
-func (p *wsPipe) Read(b []byte) (int, error) { return p.r.Read(b) }
-
-func (p *wsPipe) Write(b []byte) (int, error) {
-	if err := p.ws.Write(p.ctx, websocket.MessageText, bytes.TrimSuffix(b, []byte{0})); err != nil {
-		return 0, err
-	}
-	return len(b), nil
-}
-
-type cdpMessage struct {
-	ID        int             `json:"id,omitempty"`
-	Method    string          `json:"method,omitempty"`
-	Params    json.RawMessage `json:"params,omitempty"`
-	SessionID string          `json:"sessionId,omitempty"`
-	Result    json.RawMessage `json:"result,omitempty"`
-	Error     *struct {
-		Message string `json:"message"`
-	} `json:"error,omitempty"`
 }
 
 // screencast drives one page over the DevTools protocol and keeps its frames
 // within the stream caps: at most agentwire.MaxCDPFramesPerSec frames a second
 // and agentwire.MaxCDPFrameBytes a frame.
 type screencast struct {
-	w           io.Writer
+	conn        *cdp.Conn
 	emit        func([]byte)
 	now         func() time.Time
 	interactive bool
 	cleanup     func()
+	frames      chan cdp.Message
+	// inputs holds the viewer input until the page takes it: a page that
+	// hangs takes none, and must not hold up the agent link.
+	inputs chan browserInput
+	// failed holds the last input that the page refused.
+	failed chan error
 
-	writeMu sync.Mutex
 	mu      sync.Mutex
-	nextID  int
-	pending map[int]chan cdpMessage
 	session string
 	last    time.Time
 	quality int
 	width   int
-	closed  chan struct{}
-	frames  chan cdpMessage
-	once    sync.Once
 }
 
-func startScreencast(ctx context.Context, r io.Reader, w io.Writer, pick pickTarget, interactive bool, emit func([]byte), now func() time.Time) (*screencast, error) {
-	sc := &screencast{w: w, emit: emit, now: now, interactive: interactive, pending: map[int]chan cdpMessage{},
-		quality: CDPJPEGQuality, width: screencastWidth, closed: make(chan struct{}), frames: make(chan cdpMessage, 4)}
-	go sc.read(r)
-	go sc.frameLoop()
+func newScreencast(interactive bool, emit func([]byte), now func() time.Time) *screencast {
+	return &screencast{emit: emit, now: now, interactive: interactive, quality: CDPJPEGQuality, width: screencastWidth, frames: make(chan cdp.Message, 4),
+		inputs: make(chan browserInput, 64), failed: make(chan error, 1)}
+}
 
-	targetID, err := pick(ctx, sc)
-	if err != nil {
-		return nil, err
-	}
-	var attached struct {
-		SessionID string `json:"sessionId"`
-	}
-	if err := sc.call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": targetID, "flatten": true}, &attached); err != nil {
-		return nil, err
-	}
+func (sc *screencast) current() string {
 	sc.mu.Lock()
-	sc.session = attached.SessionID
-	sc.mu.Unlock()
-	if err := sc.call(ctx, attached.SessionID, "Page.enable", nil, nil); err != nil {
-		return nil, err
+	defer sc.mu.Unlock()
+	return sc.session
+}
+
+// show casts the page and stops the cast before it.
+func (sc *screencast) show(ctx context.Context, page string) error {
+	session, err := sc.conn.Attach(ctx, page)
+	if err != nil {
+		return err
 	}
-	if interactive {
-		if err := sc.call(ctx, attached.SessionID, "Page.setInterceptFileChooserDialog", map[string]any{"enabled": true}, nil); err != nil {
-			return nil, err
+	if err := sc.conn.Call(ctx, session, "Page.enable", nil, nil); err != nil {
+		return err
+	}
+	if sc.interactive {
+		if err := sc.conn.Call(ctx, session, "Page.setInterceptFileChooserDialog", map[string]any{"enabled": true}, nil); err != nil {
+			return err
 		}
 	}
-	if err := sc.start(ctx); err != nil {
-		return nil, err
+	sc.hide(ctx)
+	sc.mu.Lock()
+	sc.session = session
+	sc.mu.Unlock()
+	return sc.start(ctx)
+}
+
+// hide stops the cast of the current page, which can be gone.
+func (sc *screencast) hide(ctx context.Context) {
+	if session := sc.current(); session != "" {
+		_ = sc.conn.Call(ctx, session, "Page.stopScreencast", nil, nil)
+		_ = sc.conn.Call(ctx, "", "Target.detachFromTarget", map[string]any{"sessionId": session}, nil)
 	}
-	return sc, nil
+}
+
+// detach lets go of a browser that keeps running. A page that hangs answers
+// late or never, so the caller must not wait for it.
+func (sc *screencast) detach() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	sc.hide(ctx)
+	sc.conn.Close()
+}
+
+// showWanted casts the page want, or the first page when there is none.
+func (sc *screencast) showWanted(ctx context.Context, want string) error {
+	pages, err := sc.conn.Pages(ctx)
+	if err != nil {
+		return err
+	}
+	if len(pages) == 0 {
+		return ErrNoSessionBrowser
+	}
+	chosen := pages[0].ID
+	if slices.ContainsFunc(pages, func(p cdp.Page) bool { return p.ID == want }) {
+		chosen = want
+	}
+	return sc.show(ctx, chosen)
+}
+
+// follow casts another page when the one to show changes.
+func (sc *screencast) follow(ctx context.Context, page func() string, shown string) {
+	t := time.NewTicker(followInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-sc.conn.Closed():
+			return
+		case <-t.C:
+			if want := page(); want != shown && sc.showWanted(ctx, want) == nil {
+				shown = want
+			}
+		}
+	}
 }
 
 func (sc *screencast) start(ctx context.Context) error {
@@ -359,100 +286,27 @@ func (sc *screencast) start(ctx context.Context) error {
 	params := map[string]any{"format": "jpeg", "quality": sc.quality, "maxWidth": sc.width, "maxHeight": sc.width * screencastHeight / screencastWidth}
 	session := sc.session
 	sc.mu.Unlock()
-	return sc.call(ctx, session, "Page.startScreencast", params, nil)
+	return sc.conn.Call(ctx, session, "Page.startScreencast", params, nil)
 }
 
-func (sc *screencast) write(m cdpMessage) error {
-	raw, err := json.Marshal(m)
-	if err != nil {
-		return err
+// event takes a frame off the read loop, and drops one that the cast has no
+// time for.
+func (sc *screencast) event(m cdp.Message) {
+	if m.Method != "Page.screencastFrame" {
+		return
 	}
-	sc.writeMu.Lock()
-	defer sc.writeMu.Unlock()
-	if _, err := sc.w.Write(append(raw, 0)); err != nil {
-		return fmt.Errorf("write DevTools pipe: %w", err)
-	}
-	return nil
-}
-
-func (sc *screencast) call(ctx context.Context, session, method string, params any, out any) error {
-	var raw json.RawMessage
-	if params != nil {
-		var err error
-		if raw, err = json.Marshal(params); err != nil {
-			return err
-		}
-	}
-	sc.mu.Lock()
-	sc.nextID++
-	id := sc.nextID
-	reply := make(chan cdpMessage, 1)
-	sc.pending[id] = reply
-	sc.mu.Unlock()
-	defer func() {
-		sc.mu.Lock()
-		delete(sc.pending, id)
-		sc.mu.Unlock()
-	}()
-
-	if err := sc.write(cdpMessage{ID: id, Method: method, Params: raw, SessionID: session}); err != nil {
-		return err
-	}
-	timer := time.NewTimer(cdpCallTimeout)
-	defer timer.Stop()
 	select {
-	case m := <-reply:
-		if m.Error != nil {
-			return fmt.Errorf("%s: %s", method, m.Error.Message)
-		}
-		if out != nil && len(m.Result) > 0 {
-			return json.Unmarshal(m.Result, out)
-		}
-		return nil
-	case <-sc.closed:
-		return errCDPClosed
-	case <-timer.C:
-		return fmt.Errorf("%s: no reply in %s", method, cdpCallTimeout)
-	case <-ctx.Done():
-		return ctx.Err()
+	case sc.frames <- m:
+	default:
+		go sc.ack(m)
 	}
 }
 
-func (sc *screencast) read(r io.Reader) {
-	defer sc.once.Do(func() { close(sc.closed) })
-	br := bufio.NewReaderSize(r, 1<<20)
-	for {
-		raw, err := br.ReadBytes(0)
-		if err != nil {
-			return
-		}
-		var m cdpMessage
-		if json.Unmarshal(raw[:len(raw)-1], &m) != nil {
-			continue
-		}
-		if m.ID != 0 {
-			sc.mu.Lock()
-			reply := sc.pending[m.ID]
-			sc.mu.Unlock()
-			if reply != nil {
-				reply <- m
-			}
-			continue
-		}
-		if m.Method == "Page.screencastFrame" {
-			select {
-			case sc.frames <- m:
-			default:
-				sc.ack(m)
-			}
-		}
-	}
-}
-
-func (sc *screencast) frameLoop() {
+func (sc *screencast) frameLoop(ended func()) {
 	for {
 		select {
-		case <-sc.closed:
+		case <-sc.conn.Closed():
+			ended()
 			return
 		case m := <-sc.frames:
 			sc.frame(m)
@@ -460,18 +314,18 @@ func (sc *screencast) frameLoop() {
 	}
 }
 
-func (sc *screencast) ack(m cdpMessage) {
+func (sc *screencast) ack(m cdp.Message) {
 	var p struct {
 		SessionID int `json:"sessionId"`
 	}
 	if json.Unmarshal(m.Params, &p) == nil {
-		_ = sc.write(cdpMessage{Method: "Page.screencastFrameAck", Params: mustRaw(map[string]int{"sessionId": p.SessionID}), SessionID: m.SessionID})
+		_ = sc.conn.Send(cdp.Message{Method: "Page.screencastFrameAck", Params: mustRaw(map[string]int{"sessionId": p.SessionID}), SessionID: m.SessionID})
 	}
 }
 
 // frame acknowledges a frame and passes it on when it fits the caps. A frame
 // over agentwire.MaxCDPFrameBytes lowers the JPEG quality, then the size, and restarts the cast.
-func (sc *screencast) frame(m cdpMessage) {
+func (sc *screencast) frame(m cdp.Message) {
 	sc.ack(m)
 	var p struct {
 		Data string `json:"data"`
@@ -506,7 +360,7 @@ func (sc *screencast) frame(m cdpMessage) {
 
 	switch {
 	case tooBig:
-		_ = sc.call(ctx, session, "Page.stopScreencast", nil, nil)
+		_ = sc.conn.Call(ctx, session, "Page.stopScreencast", nil, nil)
 		_ = sc.start(ctx)
 	case !tooSoon:
 		sc.emit(jpeg)
@@ -521,6 +375,51 @@ var browserInputs = []string{"Input.dispatchMouseEvent", "Input.dispatchKeyEvent
 // errBrowserInputRefused means a viewer sent a DevTools command that is not
 // mouse, key, text or touch input.
 var errBrowserInputRefused = errors.New("this browser input is not allowed")
+
+// errBrowserBusy means that the page takes no input now.
+var errBrowserBusy = errors.New("the page does not take input")
+
+// browserInput is one DevTools command that waits for the page.
+type browserInput struct {
+	method string
+	params any
+}
+
+// queue passes input on without waiting for the page. It returns the error of
+// an earlier input that failed.
+func (sc *screencast) queue(in browserInput) error {
+	select {
+	case sc.inputs <- in:
+	default:
+		return errBrowserBusy
+	}
+	select {
+	case err := <-sc.failed:
+		return fmt.Errorf("earlier browser input: %w", err)
+	default:
+		return nil
+	}
+}
+
+func (sc *screencast) inputLoop() {
+	for {
+		select {
+		case <-sc.conn.Closed():
+			return
+		case in := <-sc.inputs:
+			ctx, cancel := context.WithTimeout(context.Background(), cdpCallTimeout)
+			err := sc.conn.Call(ctx, sc.current(), in.method, in.params, nil)
+			cancel()
+			if err == nil {
+				continue
+			}
+			select {
+			case sc.failed <- err:
+			default:
+			}
+		}
+	}
+}
 
 // Input sends one mouse, key, text or touch command from an authorized
 // viewer.
@@ -538,26 +437,16 @@ func (sc *screencast) Input(_ agentwire.Actor, p []byte) error {
 	if !slices.Contains(browserInputs, in.Method) {
 		return fmt.Errorf("%w: %q", errBrowserInputRefused, in.Method)
 	}
-	sc.mu.Lock()
-	session := sc.session
-	sc.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), cdpCallTimeout)
-	defer cancel()
 	var params any
 	if len(in.Params) > 0 {
 		params = in.Params
 	}
-	return sc.call(ctx, session, in.Method, params, nil)
+	return sc.queue(browserInput{method: in.Method, params: params})
 }
 
 // Resize sets the page viewport in CSS pixels.
 func (sc *screencast) Resize(width, height int) error {
-	sc.mu.Lock()
-	session := sc.session
-	sc.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), cdpCallTimeout)
-	defer cancel()
-	return sc.call(ctx, session, "Emulation.setDeviceMetricsOverride", map[string]any{"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false}, nil)
+	return sc.queue(browserInput{method: "Emulation.setDeviceMetricsOverride", params: map[string]any{"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false}})
 }
 
 // Close stops the browser.

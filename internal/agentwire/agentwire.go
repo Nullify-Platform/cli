@@ -41,7 +41,9 @@ const (
 // host joins the pty output of each 100 ms into one data frame, so a pty
 // stream sends at most MaxPTYFramesPerSec frames: each frame costs one
 // message in, one message out per viewer and one call of the Nullify
-// service.
+// service. A host runs at most MaxStreamsPerSession streams of a session at
+// once, of which one person has MaxStreamsPerPerson. It runs at most
+// MaxShellsPerSession shells, of which one person has MaxShellsPerPerson.
 const (
 	MaxMessageBytes        = 96 * 1024
 	MaxFrameBytes          = 32 * 1024
@@ -50,7 +52,10 @@ const (
 	MaxUnackedBytes        = 1 << 20
 	MaxUpdateBytes         = 32 * 1024
 	MaxStreamDataBytes     = 22 * 1024
-	MaxStreamsPerSession   = 4
+	MaxStreamsPerSession   = 16
+	MaxStreamsPerPerson    = 8
+	MaxShellsPerPerson     = 4
+	MaxShellsPerSession    = 8
 	MaxStreamBytesPerSec   = 256 * 1024
 	MaxCDPFrameBytes       = MaxStreamDataBytes
 	MaxCDPFramesPerSec     = 5
@@ -69,20 +74,17 @@ const (
 	StreamGrantRenewal = 30 * time.Second
 )
 
-// Host kinds. A sandbox is a sandbox that Nullify runs, nullify is a run
-// that Nullify hosts (such as a job), and cloud is a third-party cloud
-// agent.
+// Host kinds. A sandbox is a sandbox that Nullify runs, and nullify is a run
+// that Nullify hosts, such as a job.
 const (
 	HostSandbox = "sandbox"
 	HostLaptop  = "laptop"
 	HostServer  = "server"
-	HostPlugin  = "plugin"
 	HostNullify = "nullify"
-	HostCloud   = "cloud"
 )
 
 // HostKinds lists every host kind.
-var HostKinds = []string{HostSandbox, HostLaptop, HostServer, HostPlugin, HostNullify, HostCloud}
+var HostKinds = []string{HostSandbox, HostLaptop, HostServer, HostNullify}
 
 // Origin kinds: what started a session.
 const (
@@ -110,15 +112,14 @@ const (
 	StatusCompleted    = "completed"
 	StatusFailed       = "failed"
 	StatusStopped      = "stopped"
-	StatusKilled       = "killed"
 	StatusTimedOut     = "timed_out"
 )
 
 // Statuses lists every session status.
-var Statuses = []string{StatusQueued, StatusProvisioning, StatusRunning, StatusPaused, StatusCompleted, StatusFailed, StatusStopped, StatusKilled, StatusTimedOut}
+var Statuses = []string{StatusQueued, StatusProvisioning, StatusRunning, StatusPaused, StatusCompleted, StatusFailed, StatusStopped, StatusTimedOut}
 
 // TerminalStatuses lists the statuses a session does not leave.
-var TerminalStatuses = []string{StatusCompleted, StatusFailed, StatusStopped, StatusKilled, StatusTimedOut}
+var TerminalStatuses = []string{StatusCompleted, StatusFailed, StatusStopped, StatusTimedOut}
 
 // IsTerminalStatus reports whether a session in status has ended.
 func IsTerminalStatus(status string) bool {
@@ -251,28 +252,18 @@ const (
 var OptionKinds = []string{OptionAllowOnce, OptionAllowAlways, OptionRejectOnce, OptionRejectAlways, OptionChoice}
 
 // Stream kinds of a viewer stream. A port stream is a view-only preview: a
-// screencast of a host-side headless tab, not proxied HTTP.
+// screencast of a host-side headless tab, not proxied HTTP. A pty stream is the
+// terminal of the agent. A shell stream is a person's own shell in the working
+// directory of the session: its target is a number from 1 to
+// MaxShellsPerPerson. An fs stream carries an FSRequest in each input frame and
+// an FSReply in each data frame. StreamSpec holds the rules of each kind.
 const (
-	StreamPTY  = "pty"
-	StreamPort = "port"
-	StreamCDP  = "cdp"
+	StreamPTY   = "pty"
+	StreamPort  = "port"
+	StreamCDP   = "cdp"
+	StreamShell = "shell"
+	StreamFS    = "fs"
 )
-
-// StreamKinds lists every stream kind.
-var StreamKinds = []string{StreamPTY, StreamPort, StreamCDP}
-
-// Capabilities lists what a host may offer for a session: each stream kind,
-// and the commands that not every session takes. Every host takes the other
-// commands.
-var Capabilities = append(slices.Clone(StreamKinds), CommandPause, CommandTakeover)
-
-// KnownCapabilities returns the capabilities in listed that this version
-// knows, sorted and each once.
-func KnownCapabilities(listed []string) []string {
-	known := slices.DeleteFunc(slices.Clone(Capabilities), func(c string) bool { return !slices.Contains(listed, c) })
-	slices.Sort(known)
-	return known
-}
 
 // Error codes of an error message.
 const (
@@ -298,6 +289,9 @@ const (
 	// ErrorCodeConflict refuses an action that the current state does not
 	// allow.
 	ErrorCodeConflict = "conflict"
+	// ErrorCodeTakenOver refuses a message or a release from a person who does
+	// not control a taken-over session.
+	ErrorCodeTakenOver = "taken_over"
 	// ErrorCodeRateLimited refuses a frame over a stream rate cap, a join
 	// over the join rate or a quota, and a hello or heartbeat over the cap
 	// of live links of one host or of linked hosts of one tenant. A hello or

@@ -40,7 +40,12 @@ const (
 	// again.
 	StreamCloseIdle = "idle"
 	// StreamCloseEnded tells a viewer that the stream or its session ended.
+	// The person who opened an Endable stream sends it to end the source.
 	StreamCloseEnded = "ended"
+	// StreamCloseSourceGone is the reason of a host whose browser stopped
+	// while the session runs. A viewer that joins later opens the stream
+	// again.
+	StreamCloseSourceGone = "source_gone"
 	// StreamCloseExpired tells a viewer that its stream grant expired before
 	// it renewed the grant with stream.join. The viewer can join again.
 	StreamCloseExpired = "expired"
@@ -98,6 +103,9 @@ type StreamFrame struct {
 	Cols     int    `json:"cols,omitempty"`
 	Rows     int    `json:"rows,omitempty"`
 	Reason   string `json:"reason,omitempty"`
+	// To is the sender id of the one viewer that a data frame of a host is
+	// for. Nullify sends a frame with no To to every viewer.
+	To string `json:"to,omitempty"`
 	// Actor is the viewer that sent the frame. Nullify sets it on every
 	// viewer frame it forwards to a host; host frames have none.
 	Actor *Actor `json:"actor,omitempty"`
@@ -119,6 +127,9 @@ func (f StreamFrame) Validate() error {
 		if err := f.Actor.Validate(); err != nil {
 			return err
 		}
+	}
+	if f.To != "" && f.Type != StreamFrameData {
+		return invalid("only a data frame names the viewer it is for")
 	}
 	if f.Epoch < 0 {
 		return invalid("epoch must be 0 or more")

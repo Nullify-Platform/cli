@@ -2,6 +2,7 @@ package agentlink
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -537,15 +538,21 @@ func TestLinkReportsWhatEachSessionOffers(t *testing.T) {
 	noProcesses.Processes = false
 	noPause.Pausable = false
 	ended.Status = agentwire.StatusCompleted
+	shared := noTerminal
+	shared.Workspace = true
 	live := running
 	live.LocalID, live.RemoteID = "work-2", "remote-2"
 	tests := []struct {
 		name    string
+		kind    string
 		session Session
 		browser CDPLauncher
 		sync    string
 		want    []string
 	}{
+		{name: "a sandbox that shares its workspace", kind: KindSandbox, session: shared, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "shell", "fs"}},
+		{name: "a sandbox that sends metadata only", kind: KindSandbox, session: shared, sync: agentwire.SyncMetadata, want: []string{"pause", "takeover"}},
+		{name: "a server never shares its workspace", session: shared, sync: agentwire.SyncFull, want: []string{"pause", "takeover"}},
 		{name: "a terminal session on a host with a browser", session: running, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "pty", "cdp", "port"}},
 		{name: "a session with no terminal", session: noTerminal, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "cdp", "port"}},
 		{name: "a host with no Chromium for port previews", session: running, browser: &fakeSource{noBrowser: true}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "pty", "cdp"}},
@@ -561,7 +568,7 @@ func TestLinkReportsWhatEachSessionOffers(t *testing.T) {
 			f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
 				return agentwire.HelloOK{HostID: "host-1", Sessions: acceptAll(h), Limits: agentwire.LinkLimits{SyncLevel: tc.sync}}
 			}
-			startLinkWith(t, f, newFakeLocal([]Session{tc.session, live}, nil), testEnrolment(KindServer, ""), Config{SyncLevel: agentwire.SyncFull}, tc.browser)
+			startLinkWith(t, f, newFakeLocal([]Session{tc.session, live}, nil), testEnrolment(cmp.Or(tc.kind, KindServer), ""), Config{SyncLevel: agentwire.SyncFull}, tc.browser)
 
 			sent := f.waitFor(agentwire.TypeHeartbeat, 1)
 
@@ -635,7 +642,7 @@ func TestLinkAcksWhatItCannotDecode(t *testing.T) {
 		{
 			name: "a stream of a kind this CLI does not know", typ: agentwire.TypeStreamOpen,
 			row:     map[string]any{"sessionId": "remote-1", "streamId": "s1", "epoch": 1, "controlId": "s1:1", "kind": "vnc", "actor": actor},
-			wantAck: []agentwire.CommandAck{{ControlID: "s1:1", SessionID: "remote-1", Error: agentwire.ErrorCodeUnsupported, Reason: `update the nullify CLI on this host: kind "vnc" is not one of [pty port cdp]`}},
+			wantAck: []agentwire.CommandAck{{ControlID: "s1:1", SessionID: "remote-1", Error: agentwire.ErrorCodeUnsupported, Reason: `update the nullify CLI on this host: kind "vnc" is not one of [pty port cdp shell fs]`}},
 		},
 		{
 			name: "a message type this CLI does not know", typ: "session.fork",

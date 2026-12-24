@@ -296,6 +296,62 @@ func TestGuestDaemonExitsOnceNullifyHasTheEndedSession(t *testing.T) {
 	}
 }
 
+// TestGuestDaemonRefusesASecondSession creates sessions on the socket of a
+// guest daemon, as a process in the sandbox can. The agent link must go on
+// with the session of the guest only.
+func TestGuestDaemonRefusesASecondSession(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexec cat\n"), 0o700))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	relay := &guestRelay{hello: make(chan agentwire.Hello, 8)}
+	srv := httptest.NewServer(relay)
+	t.Cleanup(srv.Close)
+	fixture, err := os.ReadFile(filepath.Join("testdata", "guest", "session.json"))
+	require.NoError(t, err)
+	g, err := LoadGuest(guestEnviron(t, string(fixture), map[string]string{
+		GuestLinkURLEnv: "ws" + strings.TrimPrefix(srv.URL, "http") + "/broadcast",
+	}))
+	require.NoError(t, err)
+	baseDir := shortTempDir(t)
+	daemon, err := NewServer(ServerOptions{BaseDir: baseDir})
+	require.NoError(t, err)
+	require.NoError(t, daemon.Start())
+	t.Cleanup(func() { _ = daemon.Stop() })
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- daemon.RunGuest(ctx, g, nil) }()
+	t.Cleanup(func() { cancel(); <-done })
+	hello := <-relay.hello
+	client := NewLocalClient(SocketPath(baseDir), t.TempDir())
+	t.Cleanup(func() { _ = client.Close() })
+
+	tests := []struct {
+		name string
+		req  CreateSessionRequest
+	}{
+		{name: "a session that Nullify does not know", req: CreateSessionRequest{Agent: "claude-code"}},
+		{name: "a session that names a Nullify session", req: CreateSessionRequest{Agent: "claude-code", RemoteID: "01JFQ3Z8K4M2N6P7R9S0T1V2W4", LinkInstance: guestLinkInstance}},
+		{name: "the session of the guest again", req: CreateSessionRequest{ID: guestLocalID(guestSessionID), Agent: "claude-code"}},
+		{name: "a command of the person who asks", req: CreateSessionRequest{Command: "true"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.req.WorkDir = t.TempDir()
+
+			_, err := client.CreateSession(ctx, tt.req)
+
+			require.ErrorContains(t, err, "a sandbox runs one session")
+			require.Len(t, daemon.ListSessions(), 1)
+		})
+	}
+	require.Len(t, hello.Sessions, 1)
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	require.NotContains(t, relay.types, agentwire.TypeSessionOpen)
+}
+
 func names(entries []os.DirEntry) []string {
 	out := make([]string, 0, len(entries))
 	for _, e := range entries {

@@ -445,7 +445,9 @@ func (e *engineImpl) evaluate(req Request) (Decision, bool, *linkQuery) {
 		d, autoEdit := e.evaluatePaths(req)
 		return d, autoEdit, nil
 	case ToolSelfhosted:
-		return e.evaluateSelfhosted(req), false, nil
+		return e.evaluateChange(req, reasonSelfhostedChange), false, nil
+	case ToolBrowser:
+		return e.evaluateChange(req, reasonBrowserReach), false, nil
 	default:
 		return Decision{Behavior: Deny, Reason: "Unknown tool.", Source: SourceNullify}, false, nil
 	}
@@ -454,16 +456,19 @@ func (e *engineImpl) evaluate(req Request) (Decision, bool, *linkQuery) {
 // reasonSelfhostedChange is the approval reason of a selfhosted change.
 const reasonSelfhostedChange = "This changes your self-hosted Nullify installation."
 
-// evaluateSelfhosted decides a selfhosted request. A read runs without asking. A change always asks, because no rule
-// or mode allows it, and plan mode denies it.
-func (e *engineImpl) evaluateSelfhosted(req Request) Decision {
+// reasonBrowserReach is the approval reason of a browser call that reaches past the app under test.
+const reasonBrowserReach = "This opens another site or runs a script in the browser."
+
+// evaluateChange decides a request of a tool that no rule matches. A request with no change runs without asking. A
+// change always asks, because no rule or mode allows it, and plan mode denies it.
+func (e *engineImpl) evaluateChange(req Request, reason string) Decision {
 	switch {
 	case !req.Change:
 		return Decision{Behavior: Allow, Source: SourceNullify}
 	case e.mode() == ModePlan:
 		return Decision{Behavior: Deny, Reason: planMessage, Source: SourceNullify}
 	default:
-		return Decision{Behavior: Ask, Reason: reasonSelfhostedChange, Source: SourceNullify}
+		return Decision{Behavior: Ask, Reason: reason, Source: SourceNullify}
 	}
 }
 
