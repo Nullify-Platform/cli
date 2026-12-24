@@ -224,7 +224,7 @@ func TestARestoreEndsWhenPsqlEnded(t *testing.T) {
 	}{
 		{name: "psql stopped with an error", restore: `echo '` + missing + `' >&2; echo 'pg_restore: error: Broken pipe' >&2; printf '\nnullify-status:3\n'; exec sleep 60`, wantErr: ErrCommand, want: "psql stopped with exit 3: " + missing},
 		{name: "psql loaded the dump", restore: `printf '\nnullify-status:0\n'; exec sleep 60`, want: "%!s(<nil>)"},
-		{name: "pg-tool refused the dump", restore: `echo 'pg-tool: the archive is from PostgreSQL 18 and the server is version 17' >&2; echo 'psql:<stdin>:9: error: invalid command \restore_failed' >&2; printf '\nnullify-status:3\n'; exit 3`, wantErr: ErrCommand, want: "exit 3: pg-tool: the archive is from PostgreSQL 18"},
+		{name: "pg-tool refused the dump", restore: `echo 'pg-tool: the archive is from PostgreSQL 18 and the server is version 17' >&2; echo 'psql:<stdin>:9: error: invalid command \restore_failed' >&2; echo 'pg_restore: error: could not write to output file: Broken pipe' >&2; printf '\nnullify-status:3\n'; exit 3`, wantErr: ErrCommand, want: "exit 3: pg-tool: the archive is from PostgreSQL 18"},
 		{name: "psql was killed", restore: `printf '\nnullify-status:137\n'; exit 137`, wantErr: ErrCommand, want: "psql stopped with exit 137: psql gave no error text"},
 		{name: "the connection ended without a result", restore: `exit 0`, wantErr: ErrConnectionLost, want: "ended before the result of the restore arrived"},
 		{name: "the connection ended with an error and without a result", restore: `exit 1`, wantErr: ErrCommand, want: "exit 1"},
