@@ -451,6 +451,7 @@ func hasSuspendedCronJobs(ctx context.Context, k *kube) (bool, error) {
 // Deployment when only is nil, its replicas back. Helm does so only where the
 // chart sets replicas, so not with an autoscaler.
 func startDeployments(ctx context.Context, k *kube, timeout string, only []string) error {
+	since := time.Now()
 	var list deploymentList
 	if err := k.getJSON(ctx, &list, "deployments", "--selector", ownedSelector(k.release)); err != nil {
 		return fmt.Errorf("list the Deployments of release %s: %w", k.release, err)
@@ -473,12 +474,13 @@ func startDeployments(ctx context.Context, k *kube, timeout string, only []strin
 		}
 		started = append(started, waitTarget{ref: "deployment/" + item.Metadata.Name})
 	}
-	return waitRollouts(ctx, k, started, timeout)
+	return waitRollouts(ctx, k, started, since, timeout)
 }
 
 // waitRollouts waits until each workload is ready, and prints the progress.
-// timeout is the limit for all the workloads together, not for each.
-func waitRollouts(ctx context.Context, k *kube, workloads []waitTarget, timeout string) error {
+// timeout is the limit for all the workloads together, not for each. since is
+// the start of the change that they get.
+func waitRollouts(ctx context.Context, k *kube, workloads []waitTarget, since time.Time, timeout string) error {
 	if len(workloads) == 0 {
 		return nil
 	}
@@ -501,7 +503,7 @@ func waitRollouts(ctx context.Context, k *kube, workloads []waitTarget, timeout 
 			wait = left.String()
 		}
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: waiting for %s to be ready (%d of %d, up to %s)\n", w.ref, i+1, len(workloads), wait)
-		if _, err := in.kubectlIn(watched, "rollout", "status", w.ref, "--timeout="+wait); err != nil {
+		if err := waitRollout(watched, in, w, since, deadline, wait); err != nil {
 			if cause := context.Cause(watched); errors.Is(cause, ErrPodBlocked) {
 				return withFailedPods(ctx, k, workloads, fmt.Errorf("start %s of namespace %s: %w", w.ref, in.namespace, cause))
 			}
@@ -509,6 +511,75 @@ func waitRollouts(ctx context.Context, k *kube, workloads []waitTarget, timeout 
 		}
 	}
 	return nil
+}
+
+// progressDeadlineError is the text of kubectl rollout status for a Deployment
+// that is over its progress deadline.
+const progressDeadlineError = "exceeded its progress deadline"
+
+const clockMargin = time.Minute
+
+// waitRollout runs kubectl rollout status for w, which takes at most wait.
+// kubectl fails at once for a Deployment that Kubernetes marked as over its
+// progress deadline, also when that was before the change that began at since:
+// the mark stays until the Deployment makes progress. Then waitRollout goes on
+// until deadline.
+func waitRollout(ctx context.Context, k *kube, w waitTarget, since, deadline time.Time, wait string) error {
+	for told := false; ; told = true {
+		_, err := k.kubectlIn(ctx, "rollout", "status", w.ref, "--timeout="+wait)
+		if err == nil || !strings.Contains(err.Error(), progressDeadlineError) {
+			return err
+		}
+		failed, readErr := changeMissedDeadline(ctx, k, w, since)
+		if readErr != nil {
+			return errors.Join(err, readErr)
+		}
+		if failed {
+			return err
+		}
+		if !told {
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s was over its progress deadline, counted from before this change; the CLI gives it until %s to be ready\n", w.ref, deadline.UTC().Format(time.RFC3339))
+		}
+		if err := sleep(ctx, pollInterval); err != nil {
+			return err
+		}
+		left := time.Until(deadline).Round(time.Second)
+		if left <= 0 {
+			return fmt.Errorf("%w: %s was not ready in time: %w", ErrTimeout, w.ref, err)
+		}
+		wait = left.String()
+	}
+}
+
+// changeMissedDeadline reports whether the Deployment w is over its progress
+// deadline because of the change that began at since. Kubernetes counts the
+// deadline from the last progress, and a change of the Pods is progress. So a
+// mark that comes sooner than one whole deadline after the change counted time
+// from before it. clockMargin allows for a clock of this computer that is ahead
+// of the clock of the cluster.
+func changeMissedDeadline(ctx context.Context, k *kube, w waitTarget, since time.Time) (bool, error) {
+	var deployment struct {
+		Spec struct {
+			ProgressDeadlineSeconds int `json:"progressDeadlineSeconds"`
+		} `json:"spec"`
+		Status struct {
+			Conditions []struct {
+				Type           string    `json:"type"`
+				Reason         string    `json:"reason"`
+				LastUpdateTime time.Time `json:"lastUpdateTime"`
+			} `json:"conditions"`
+		} `json:"status"`
+	}
+	if err := k.getJSON(ctx, &deployment, "deployment", w.name()); err != nil {
+		return false, fmt.Errorf("read since when %s is over its progress deadline: %w", w.ref, err)
+	}
+	limit := time.Duration(deployment.Spec.ProgressDeadlineSeconds) * time.Second
+	for _, c := range deployment.Status.Conditions {
+		if c.Type == "Progressing" && c.Reason == "ProgressDeadlineExceeded" {
+			return !c.LastUpdateTime.Before(since.Truncate(time.Second).Add(limit - min(clockMargin, limit/2))), nil
+		}
+	}
+	return false, nil
 }
 
 // cleanupTimeout returns the limit of the rollout wait in the cleanup after a
