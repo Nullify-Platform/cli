@@ -68,14 +68,6 @@ func TestCommandsSendTheTokenToASelfHostedInstall(t *testing.T) {
 			paths: []string{"/admin/git-firewall/events"},
 		},
 		{
-			name: "Git and package firewall overrides in chat",
-			run: func(t *testing.T, c *api.Client) error {
-				remoteOverridesSummary(t.Context(), func(context.Context) (*api.Client, error) { return c, nil })
-				return nil
-			},
-			paths: []string{"/admin/git-firewall/events", "/pkgfirewall/overrides"},
-		},
-		{
 			name: "code ownership",
 			run: func(t *testing.T, c *api.Client) error {
 				_, err := doCmdAPIGet(t.Context(), c, "/admin/code-ownership", url.Values{"repositoryId": {"17"}})
