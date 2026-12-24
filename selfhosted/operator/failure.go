@@ -166,7 +166,13 @@ func (s *settings) failed(cmd *cobra.Command, args []string, err error) error {
 	switch class.err {
 	case ErrNotConfirmable, ErrNotConfirmed:
 		f.next = s.sameCommand(cmd, args, "apply", "yes")
-	case ErrSetupIncomplete, errHookJobRuns:
+	case errHookJobRuns:
+		if flag := cmd.Flags().Lookup("confirm-release"); flag != nil && flag.Changed {
+			f.next = s.sameCommand(cmd, args, "apply", "yes")
+			break
+		}
+		f.next = s.sameCommand(cmd, args)
+	case ErrSetupIncomplete:
 		f.next = s.sameCommand(cmd, args)
 	case ErrInterrupted:
 		if s.changesCluster(cmd) && s.commandName(cmd) != "selfhosted doctor" {

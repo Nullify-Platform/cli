@@ -843,6 +843,8 @@ func TestRollbackPlanNamesTheRuntimeServerThatItLeavesOut(t *testing.T) {
 		{match: "helm*history*", out: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`},
 		{match: "helm*get values*", out: `{"postgresql":{"mode":"external","external":{"host":"app.test","hosts":{"runtime":"runtime.test"}}}}`},
 		{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"databases\":[\"nullify\"]}"}}`},
+		{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
+		{match: "kubectl*get jobs*", out: `{"items":[]}`},
 	})
 	root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
 	root.AddCommand(New(Options{}))
@@ -863,10 +865,16 @@ func TestRollbackPlanNamesTheJobsThatItStops(t *testing.T) {
 	tests := []struct {
 		name      string
 		jobs      string
+		exit      int
+		stderr    string
 		wantNotes int
 		want      string
 	}{
 		{name: "a migration that runs", jobs: `{"metadata":{"name":"nullify-migrate",` + labels + `},"status":{"active":1}}`, wantNotes: 1, want: note + "nullify-migrate\n"},
+		{name: "a run of a CronJob of the release", jobs: `{"metadata":{"name":"nullify-import-1","ownerReferences":[{"kind":"CronJob","name":"nullify-import"}]},"status":{"active":1}}`, wantNotes: 1, want: note + "nullify-import-1\n"},
+		{name: "a run of the CronJob that the rollback leaves", jobs: `{"metadata":{"name":"nullify-pull-1","ownerReferences":[{"kind":"CronJob","name":"nullify-pull"}]},"status":{"active":1}}`, want: "dry run: nothing changed"},
+		{name: "the Jobs of scans", jobs: `{"metadata":{"name":"scan-1","labels":{"nullify.io/job-owner":"nullify"}},"status":{"active":1}},{"metadata":{"name":"scan-2","labels":{"nullify.io/job-owner":"nullify"}},"status":{}}`, wantNotes: 1, want: note + "2 of scans and tasks in namespace "},
+		{name: "an account that cannot list Jobs", exit: 1, stderr: `Error from server (Forbidden): jobs.batch is forbidden: User "viewer" cannot list resource "jobs"`, want: "note: this account cannot list the Jobs, so nothing checked which ones the rollback stops and deletes"},
 		{name: "a migration that ended", jobs: `{"metadata":{"name":"nullify-migrate",` + labels + `},"status":{"succeeded":1,"conditions":[{"type":"Complete","status":"True"}]}}`, want: "dry run: nothing changed"},
 		{name: "a Job of another release", jobs: `{"metadata":{"name":"other-migrate","labels":{"app.kubernetes.io/instance":"other","app.kubernetes.io/name":"nullify"}},"status":{"active":1}}`, want: "dry run: nothing changed"},
 	}
@@ -879,13 +887,15 @@ func TestRollbackPlanNamesTheJobsThatItStops(t *testing.T) {
 				{match: "helm*history*", out: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`},
 				{match: "helm*get values*", out: `{"postgresql":{"mode":"external"}}`},
 				{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"databases\":[\"nullify\"]}"}}`},
-				{match: "kubectl*get jobs*", out: `{"items":[` + tt.jobs + `]}`},
+				{match: "kubectl*get cronjobs*", out: `{"items":[{"metadata":{"name":"nullify-import"}},{"metadata":{"name":"nullify-pull","labels":{"app.kubernetes.io/component":"pull-credentials"}}}]}`},
+				{match: "kubectl*get jobs*", exit: tt.exit, stderr: tt.stderr, out: `{"items":[` + tt.jobs + `]}`},
 			})
 
 			out, _, err := runSelfhosted(t, Options{}, "rollback", "--backup", dir, "--kube-context", "prod")
 
 			require.NoError(t, err)
 			require.Contains(t, out, tt.want)
+			require.Contains(t, out, "--confirm-release nullify/nullify@3f2a9c1b --apply")
 			require.Equal(t, tt.wantNotes, strings.Count(out, note))
 			require.Empty(t, callsWith(t, calls, "delete"))
 		})
