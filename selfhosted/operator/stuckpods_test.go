@@ -152,6 +152,10 @@ func TestAStuckPodThatChangesIsReadAgain(t *testing.T) {
 			want: "Kubernetes did not report the change of the StatefulSet in time. If it does not become ready, run kubectl --context prod --namespace nullify delete pod nullify-minio-0"},
 		{name: "the first read fails", remaining: time.Minute, sets: response{out: "not JSON", next: stuckSet(set)}, pods: response{out: oldPod(set, wasReady)},
 			want: "it was ready before, or that cannot be told"},
+		{name: "no read works", remaining: time.Minute, sets: response{exit: 1, stderr: "Unable to connect to the server"},
+			want: "cannot tell whether a Pod keeps the settings from before this change"},
+		{name: "it changes before each delete", remaining: time.Minute, sets: response{out: stuckSet(set)}, pods: response{out: oldPod(set, neverStarted)}, deletes: stuckPodTries + 1,
+			want: "the ResourceVersion in the precondition (7) does not match. If it does not become ready, run"},
 		{name: "no read works in time", sets: response{exit: 1, stderr: "Unable to connect to the server"},
 			want: "cannot tell whether a Pod keeps the settings from before this change"},
 	} {
@@ -169,6 +173,22 @@ func TestAStuckPodThatChangesIsReadAgain(t *testing.T) {
 			require.NotContains(t, stderr.String(), "deleted Pod")
 		})
 	}
+}
+
+// TestAStuckPodIsReplacedWhileAnotherStatefulSetIsNotReported checks that a
+// StatefulSet that Kubernetes does not report holds back no other one.
+func TestAStuckPodIsReplacedWhileAnotherStatefulSetIsNotReported(t *testing.T) {
+	late := strings.TrimSuffix(strings.TrimPrefix(stuckSet("nullify-late", `"observedGeneration":2`, `"observedGeneration":1`, "set-1", "set-2"), `{"items":[`), `]}`)
+	calls := fakeToolsWithInput(t, []response{
+		{match: "kubectl * get statefulset *", out: strings.Replace(stuckSet("nullify-minio"), `{"items":[`, `{"items":[`+late+`,`, 1)},
+		{match: "kubectl * get pods *", out: oldPod("nullify-minio", neverStarted)},
+		{match: podDelete + "*"},
+	})
+	k := testKube()
+
+	replaceStuckPods(t.Context(), k, time.Now().Add(2*pollInterval))
+
+	require.Equal(t, 1, strings.Count(strings.Join(loggedCalls(t, calls), "\n"), podDelete+"nullify-minio-0"))
 }
 
 // TestTheDeleteOfAStuckPodHasPreconditions checks the body of the delete.

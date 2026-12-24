@@ -15,6 +15,10 @@ import (
 // be read, or when a Pod changes between the read and the delete.
 const stuckPodTries = 3
 
+// stuckPodLimit is how long replaceStuckPods waits at most, so that the wait for
+// the workloads after it still finds a Pod that cannot start early.
+const stuckPodLimit = 2 * time.Minute
+
 const (
 	revisionLabel       = "controller-revision-hash"
 	postgresqlComponent = "postgresql"
@@ -136,11 +140,16 @@ func readStatefulSets(ctx context.Context, k *kube) ([]statefulSet, podList, err
 // before a change for ever: Kubernetes replaces a StatefulSet Pod of an old
 // revision only after it is ready. It deletes only a Pod that was never ready,
 // and prints the command for every other one. The volume claims stay. It waits
-// until deadline for Kubernetes to see the change. A cluster that cannot be read
-// does not stop the operation: the wait for the workloads that follows judges it.
+// until deadline, at most stuckPodLimit, for Kubernetes to see the change. A
+// cluster that cannot be read does not stop the operation: the wait for the
+// workloads that follows judges it.
 func replaceStuckPods(ctx context.Context, k *kube, deadline time.Time) {
 	settled := map[string]bool{}
-	failures, conflicts := 0, 0
+	conflicts := map[string]int{}
+	failures := 0
+	if limit := time.Now().Add(stuckPodLimit); limit.Before(deadline) {
+		deadline = limit
+	}
 	for {
 		last := !time.Now().Add(pollInterval).Before(deadline)
 		sets, pods, err := readStatefulSets(ctx, k)
@@ -154,6 +163,7 @@ func replaceStuckPods(ctx context.Context, k *kube, deadline time.Time) {
 			}
 			return
 		}
+		failures = 0
 
 		again := false
 		for _, s := range sets {
@@ -176,8 +186,8 @@ func replaceStuckPods(ctx context.Context, k *kube, deadline time.Time) {
 					case err == nil:
 						_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: deleted Pod %s of StatefulSet %s: it was never ready, and Kubernetes does not give the new settings to such a Pod. The StatefulSet makes it again with them, and its volume claims stay\n", p.Metadata.Name, s.Metadata.Name)
 					case strings.Contains(err.Error(), "(NotFound)"):
-					case strings.Contains(err.Error(), "(Conflict)") && conflicts < stuckPodTries && !last:
-						conflicts++
+					case strings.Contains(err.Error(), "(Conflict)") && conflicts[p.Metadata.UID] < stuckPodTries && !last:
+						conflicts[p.Metadata.UID]++
 						again = true
 						continue
 					default:
