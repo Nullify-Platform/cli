@@ -264,7 +264,7 @@ func TestAFailedRollbackNamesOnlyAWorkingRevision(t *testing.T) {
 		ready    = `{"items":[{"kind":"Deployment","metadata":{"name":"nullify-api","generation":1},"spec":{"replicas":1},"status":{"observedGeneration":1,"replicas":1,"readyReplicas":1,"updatedReplicas":1}}]}`
 		notReady = `{"items":[{"kind":"StatefulSet","metadata":{"name":"nullify-minio","generation":1},"spec":{"replicas":1},"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1}}]}`
 		rollback = "helm rollback nullify 3"
-		doctor   = "Run nullify selfhosted doctor"
+		doctor   = "Run nullify selfhosted --kube-context prod doctor"
 	)
 	for _, tt := range []struct {
 		name      string
