@@ -371,9 +371,9 @@ type claudeObserver struct {
 	// typed counts the messages that the terminal got, and taken is the
 	// count when Claude last took one.
 	typed, taken int
-	// started is set when Claude first calls a hook, and done when the
-	// session ended.
-	started, done bool
+	// started is set when Claude first calls a hook, worked when it used a
+	// tool or ended a turn, and done when the session ended.
+	started, worked, done bool
 
 	write func(p []byte) error
 	note  func(text string)
@@ -394,8 +394,8 @@ func newClaudeObserver(s *Server, id string, withPrompt bool) *claudeObserver {
 func (o *claudeObserver) attach(r Report) {
 	o.mu.Lock()
 	o.r = r
-	time.AfterFunc(claudeStarts, o.checkStarted)
 	o.mu.Unlock()
+	time.AfterFunc(claudeStarts, o.checkStarted)
 }
 
 func (o *claudeObserver) report() Report {
@@ -620,9 +620,16 @@ func (o *claudeObserver) verdict(id string, v agentlink.AnswerValue) error {
 	return nil
 }
 
-// claudeTakesMessage is how long Claude has to take a message that the
-// terminal got.
-const claudeTakesMessage = 15 * time.Second
+// The input box of Claude can drop an Enter, for example while Claude starts,
+// and then keeps the text. claudeTakesMessage is how long Claude has to take
+// the message before the next Enter, and claudeEnters is how many it gets.
+const (
+	claudeTakesMessage = 3 * time.Second
+	claudeEnters       = 5
+)
+
+// claudeWaits is how long a message can wait before the session says so.
+const claudeWaits = time.Minute
 
 // claudeStarts is how long Claude has to call its first hook.
 const claudeStarts = 30 * time.Second
@@ -639,15 +646,15 @@ func (o *claudeObserver) follow(event string, raw json.RawMessage) {
 	switch event {
 	case "SessionStart":
 		if p.Source != "compact" {
-			o.idle, o.draft = o.idle || !o.first, false
+			o.idle, o.draft, o.draftNoted = o.idle || !o.first, false, false
 		}
 	case "UserPromptSubmit":
-		o.idle, o.first, o.draft, o.asking, o.taken = false, false, false, nil, o.typed
+		o.idle, o.first, o.draft, o.draftNoted, o.asking, o.taken = false, false, false, false, nil, o.typed
 		if _, meta := unwrapChannelPrompt(p.Prompt); meta != nil {
 			o.channels, o.sent = true, nil
 		}
 	case "PreToolUse":
-		o.idle = false
+		o.idle, o.worked = false, true
 	case "PermissionRequest":
 		o.asking = append(o.asking, claudeToolUse{tool: p.ToolName, input: p.ToolInput})
 	case "PostToolUse", "PostToolUseFailure":
@@ -655,6 +662,7 @@ func (o *claudeObserver) follow(event string, raw json.RawMessage) {
 			return u.tool == p.ToolName && jsonEqual(u.input, p.ToolInput)
 		})
 	case "Stop", "StopFailure":
+		o.worked = true
 		if len(p.BackgroundTasks) == 0 {
 			o.idle, o.asking = true, nil
 		}
@@ -713,18 +721,30 @@ type claudeMessage struct {
 	err  error
 }
 
+var claudeChoice = regexp.MustCompile(`^\d$`)
+
+// answers reports whether text of the person at this machine is the number of
+// an answer to a question that Claude shows in its terminal: at the start,
+// before Claude calls a hook, or for a tool.
+func (o *claudeObserver) answers(text string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return claudeChoice.MatchString(text) && (!o.started || len(o.asking) > 0)
+}
+
 // deliver gives Claude a message through the channel relay. Without the relay
 // the message waits until Claude is idle and then goes to the terminal, where
 // a command of Claude Code is refused.
 func (o *claudeObserver) deliver(text string) error {
 	msg := &claudeMessage{text: text}
 	o.mu.Lock()
-	if !o.channelLocked() && isClaudeCommand(text) {
+	if o.started && !o.channelLocked() && isClaudeCommand(text) {
 		o.mu.Unlock()
 		return errClaudeCommand
 	}
 	o.queue = append(o.queue, msg)
 	o.mu.Unlock()
+	time.AfterFunc(claudeWaits, func() { o.checkWaits(msg) })
 	o.flush()
 
 	o.mu.Lock()
@@ -785,9 +805,13 @@ func (o *claudeObserver) sendLocked(msg *claudeMessage) {
 	if err == nil {
 		return
 	}
-	msg.err = fmt.Errorf("send channel message: %w", err)
-	failed := func(m *claudeMessage) bool { return m == msg }
-	o.sent, o.queue = slices.DeleteFunc(o.sent, failed), slices.DeleteFunc(o.queue, failed)
+
+	if o.relay == relay {
+		o.relay, o.ready = nil, false
+	}
+	same := func(m *claudeMessage) bool { return m == msg }
+	o.sent, o.queue = slices.DeleteFunc(o.sent, same), slices.DeleteFunc(o.queue, same)
+	o.queue = append([]*claudeMessage{msg}, o.queue...)
 }
 
 func (o *claudeObserver) typeLocked(msg *claudeMessage) {
@@ -800,7 +824,7 @@ func (o *claudeObserver) typeLocked(msg *claudeMessage) {
 		msg.err = err
 		return
 	}
-	time.AfterFunc(claudeTakesMessage, func() { o.checkTaken(typed) })
+	time.AfterFunc(claudeTakesMessage, func() { o.checkTaken(typed, claudeEnters-1) })
 }
 
 // noteDraftLocked says once why a message waits for the person at the
@@ -815,23 +839,67 @@ func (o *claudeObserver) noteDraftLocked() {
 	})
 }
 
+var errClaudeAsks = fmt.Errorf("%w: Claude Code asked a question at the same time; answer it and send the message again", ErrInvalidAction)
+
 // typeMessage puts text in the input box of Claude as one paste and submits
-// it.
+// it. Claude reads a backslash before Enter as a new line, so a space comes
+// after it.
 func (o *claudeObserver) typeMessage(text string) error {
-	if err := o.write([]byte("\x1b[200~" + cleanTyped(text) + "\x1b[201~")); err != nil {
+	text = cleanTyped(text)
+	if strings.HasSuffix(text, "\\") {
+		text += " "
+	}
+	if err := o.write([]byte("\x1b[200~" + text + "\x1b[201~")); err != nil {
 		return err
+	}
+
+	o.mu.Lock()
+	asks := o.questionLocked()
+	o.mu.Unlock()
+	if asks {
+		return errClaudeAsks
 	}
 	return o.write([]byte("\r"))
 }
 
-// checkTaken says in the session when Claude did not take the message that
-// the terminal got.
-func (o *claudeObserver) checkTaken(typed int) {
+const notTaken = "Claude Code did not take the last message. Open the terminal of the session to see why."
+
+// checkTaken presses Enter again when Claude did not take the message that
+// the terminal got, and says so in the session after the last Enter.
+func (o *claudeObserver) checkTaken(typed, enters int) {
 	o.mu.Lock()
 	lost := o.taken < typed && !o.done
+	again := enters > 0 && !o.draft && !o.questionLocked()
 	o.mu.Unlock()
-	if lost {
-		o.note("Claude Code did not take the last message. Open the terminal of the session to see why.")
+	switch {
+	case !lost:
+	case !again:
+		o.note(notTaken)
+	default:
+		if err := o.write([]byte("\r")); err != nil {
+			o.note("A message did not reach Claude Code: " + err.Error())
+			return
+		}
+		time.AfterFunc(claudeTakesMessage, func() { o.checkTaken(typed, enters-1) })
+	}
+}
+
+// checkWaits says in the session that Claude has not taken msg: it still waits
+// for its turn, or the relay got it and Claude does nothing with it.
+func (o *claudeObserver) checkWaits(msg *claudeMessage) {
+	o.mu.Lock()
+	waits := slices.Contains(o.queue, msg) && !o.draftNoted
+	sent := slices.Contains(o.sent, msg)
+	idle, done := o.idle, o.done
+	o.mu.Unlock()
+	switch {
+	case done:
+	case waits:
+		o.note("A message waits until Claude Code is ready for it. If Claude Code does nothing, open the terminal of the session: it can wait for an answer or for your next instruction.")
+	case sent && idle:
+		o.note(notTaken)
+	case sent:
+		time.AfterFunc(claudeWaits, func() { o.checkWaits(msg) })
 	}
 }
 
@@ -872,12 +940,15 @@ func cleanTyped(text string) string {
 const maxClaudeScreen = 16 << 10
 
 // output watches the terminal for the development channels warning and
-// presses Enter once when it lists only the Nullify channel. It also watches
-// for the text that says that Claude uses no channels, until Claude takes a
-// message from the channel.
+// presses Enter once when it lists only the Nullify channel. Claude shows the
+// warning before it calls a hook: later, the same text can come from the agent
+// in a question. It also watches for the text that says that Claude uses no
+// channels, until the agent can write to the terminal.
 func (o *claudeObserver) output(p []byte) {
 	o.mu.Lock()
-	if o.acked && (o.channels || o.noChannels) {
+	warns := !o.started && !o.acked && !o.noChannels
+	says := !o.worked && !o.channels && !o.noChannels
+	if !warns && !says {
 		o.mu.Unlock()
 		return
 	}
@@ -889,11 +960,11 @@ func (o *claudeObserver) output(p []byte) {
 		o.screen.WriteString(text)
 	}
 	late := false
-	if !o.channels && !o.noChannels && strings.Contains(text, "hannels") && noClaudeChannels.MatchString(screenText(text)) {
+	if says && strings.Contains(text, "hannels") && noClaudeChannels.MatchString(screenText(text)) {
 		o.noChannels, late = true, true
 		o.queue, o.sent = append(o.sent, o.queue...), nil
 	}
-	press := !o.acked && claudeChannelAck(text)
+	press := warns && claudeChannelAck(text)
 	if press {
 		o.acked = true
 		o.screen.Reset()
@@ -920,7 +991,7 @@ func screenText(output string) string {
 // noClaudeChannels matches what Claude Code shows when the account, the
 // provider or the organization has no channels. The words change between
 // versions.
-var noClaudeChannels = regexp.MustCompile(`(?i)channels ignored \(|channels (?:aren't|are not|not) (?:currently )?(?:available|enabled)|channels (?:are )?blocked`)
+var noClaudeChannels = regexp.MustCompile(`(?i)channels ignored \(|channels (?:aren't|are not|not) (?:currently )?(?:available|enabled)|channels are (?:off|blocked)|channels blocked`)
 
 // claudeChannelAck reports whether terminal output shows the development
 // channels warning with "local development" selected and only the Nullify

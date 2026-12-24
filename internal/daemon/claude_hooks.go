@@ -141,7 +141,7 @@ func (hs *hookSocket) accept(s *Server) {
 
 func (hs *hookSocket) serve(s *Server, conn net.Conn) {
 	if peerUIDSupported {
-		uid, _, err := peerIDs(conn)
+		uid, err := peerUID(conn)
 		if err != nil || uid != os.Getuid() {
 			return
 		}
@@ -230,8 +230,9 @@ func (r relayWriter) send(typ string, body any) error {
 }
 
 // claudeHooks writes the hook settings and channel MCP configuration of a
-// claude-code session and returns the hooks that report it. Claude gets the
-// first prompt as an argument, because its input box is not ready at the start.
+// claude-code session and returns the hooks that report it. In a sandbox guest
+// Claude gets the first prompt as an argument. On other machines all users can
+// read the arguments of a process, so the prompt waits until Claude is ready.
 func (s *Server) claudeHooks(id, workDir, prompt string) (*processHooks, error) {
 	hs, err := s.hookSocket()
 	if err != nil {
@@ -273,7 +274,8 @@ func (s *Server) claudeHooks(id, workDir, prompt string) (*processHooks, error) 
 		return nil, err
 	}
 
-	obs := newClaudeObserver(s, id, prompt != "")
+	asArgument := s.guest != nil && prompt != "" && len(prompt) <= maxPromptArgument && !strings.Contains(prompt, "\x00")
+	obs := newClaudeObserver(s, id, asArgument)
 	hs.mu.Lock()
 	hs.observers[id] = obs
 	hs.mu.Unlock()
@@ -283,12 +285,13 @@ func (s *Server) claudeHooks(id, workDir, prompt string) (*processHooks, error) 
 		"--mcp-config", channelPath,
 		"--dangerously-load-development-channels", "server:" + claudeChannelName,
 	}
-	if prompt != "" {
+	if asArgument {
 		args = append(args, "--", prompt)
 	}
 	return &processHooks{
 		Args:   args,
 		Env:    env,
+		Prompt: asArgument,
 		Attach: obs.attach,
 		Output: obs.output,
 		Close: func() {
@@ -300,6 +303,24 @@ func (s *Server) claudeHooks(id, workDir, prompt string) (*processHooks, error) 
 			hs.mu.Unlock()
 		},
 	}, nil
+}
+
+// maxPromptArgument is the longest prompt that goes in an argument. Linux
+// refuses an argument of 128 KiB.
+const maxPromptArgument = 100 << 10
+
+// answerInTerminal types text of the person at this machine when it answers a
+// question that Claude shows in its terminal, and reports whether it did.
+func (s *Server) answerInTerminal(id, text string) (bool, error) {
+	v, ok := hookSockets.Load(s)
+	if !ok {
+		return false, nil
+	}
+	obs := v.(*hookSocket).observer(id)
+	if obs == nil || !obs.answers(text) {
+		return false, nil
+	}
+	return true, s.WriteTerminal(id, []byte(text))
 }
 
 // claudeDeliver sends a message to a claude-code session through its channel

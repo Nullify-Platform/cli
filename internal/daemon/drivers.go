@@ -12,8 +12,10 @@ import (
 // arguments and environment for the process, its terminal output, and a
 // report to the daemon once the session exists.
 type processHooks struct {
-	Args   []string
-	Env    map[string]string
+	Args []string
+	Env  map[string]string
+	// Prompt is set when Args hold the first prompt.
+	Prompt bool
 	Attach func(r Report)
 	Output func(p []byte)
 	Close  func()

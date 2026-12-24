@@ -106,7 +106,7 @@ func TestClaudeAllowChecksTheLinkAgain(t *testing.T) {
 			require.ErrorIs(t, err, nil)
 
 			rep := &fakeReport{answerers: map[string]Answerer{}}
-			o := newClaudeObserver(nil, "s1")
+			o := testObserver(t, false)
 			o.attach(rep)
 			o.relayUp(&fakeRelay{}, claudeChannelHello{Ready: true})
 			o.hook("PreToolUse", json.RawMessage(`{"tool_name":"Write","tool_use_id":"toolu_w","tool_input":`+string(input)+`}`))

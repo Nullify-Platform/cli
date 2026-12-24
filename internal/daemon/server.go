@@ -763,7 +763,7 @@ func (s *Server) handleConn(conn net.Conn) {
 				}
 				continue
 			}
-			if err := s.SendInput(env.SessionID, req.Content); err != nil {
+			if err := s.sendFromMachine(env.SessionID, req.Content); err != nil {
 				if !writeErr(env.ID, errorCodeFor(err), err.Error()) {
 					return
 				}
@@ -1139,14 +1139,12 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 
 	go s.superviseSession(sess, stdoutPipe, stderrPipe)
 
-	if hooks == nil {
-		s.sendFirstPrompt(sess, req.Prompt)
-		return sess.journal.Info(), nil
-	}
-	if req.Prompt != "" {
+	if hooks != nil && hooks.Prompt {
 		_, _ = sess.appendAndBroadcast(JournalEvent{Kind: EventKindInput, Data: req.Prompt})
+	} else {
+		s.sendFirstPrompt(sess, req.Prompt)
 	}
-	if !info.Custom {
+	if hooks != nil && !info.Custom {
 		go s.checkClaudeVersion(id, cmd.Env)
 	}
 	return sess.journal.Info(), nil
@@ -1172,11 +1170,32 @@ func (s *Server) noteSession(id, text string) {
 		s.logf("session %s: %s", id, text)
 		return
 	}
-	status := sess.journal.Info().Status
-	if _, err := sess.appendAndBroadcast(JournalEvent{Kind: EventKindStatus, Status: status, Data: text}); err != nil {
+	if _, err := sess.appendAndBroadcast(JournalEvent{Kind: EventKindStatus, Status: ReasonNotice, Data: text}); err != nil {
 		s.logf("journal a note of %s: %v", id, err)
 	}
-	s.recordStatus(sess, status, text)
+	reporter{s: s, sess: sess}.Update(agentwire.SessionUpdate{
+		SessionUpdate: agentwire.UpdateAgentMessage,
+		Content:       &agentwire.ContentBlock{Type: "text", Text: text},
+		Meta:          &agentwire.UpdateMeta{Nullify: agentwire.UpdateNullify{Reason: ReasonNotice}},
+	})
+}
+
+// sendFromMachine sends content of the person at this machine: the answer to a
+// question in the terminal of Claude, else a message.
+func (s *Server) sendFromMachine(id, content string) error {
+	answered, err := s.answerInTerminal(id, content)
+	if err != nil {
+		return err
+	}
+	if !answered {
+		return s.SendInput(id, content)
+	}
+	sess, err := s.lookupSession(id)
+	if err != nil {
+		return err
+	}
+	_, err = sess.appendAndBroadcast(JournalEvent{Kind: EventKindInput, Data: content})
+	return err
 }
 
 // reserveSession checks the session limit and marks id as being created.
