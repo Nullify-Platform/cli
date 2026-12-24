@@ -30,12 +30,26 @@ const vulnDataWaitNote = "scans wait for the first vulnerability data import; nu
 // itself. So the CLI waits for every workload but vuln-database with kubectl
 // rollout status, then for vuln-database until it is ready or the first
 // import runs.
+//
+// Helm 4 applies objects on the server by default and then refuses a field
+// that another program changed, such as the suspend of a CronJob that the CLI
+// stopped or that stopped itself. helmWait therefore makes it apply them in the
+// client, as Helm 3 does, also for a release that Helm 4 installed. Helm 4.0.0
+// to 4.0.4 ignore that for the first install of a release, where no other
+// program has changed a field yet.
 func (k *kube) helmWait(ctx context.Context, timeout string, args ...string) error {
 	limit, err := time.ParseDuration(timeout)
 	if err != nil {
 		limit = 45 * time.Minute
 	}
 	deadline := time.Now().Add(limit)
+	major, _, err := helmMajor(ctx)
+	if err != nil {
+		return err
+	}
+	if major > 3 {
+		args = append(slices.Clone(args), clientSideApply)
+	}
 	if err := deleteFailedMigrations(ctx, k); err != nil {
 		return err
 	}

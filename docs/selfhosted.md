@@ -389,6 +389,13 @@ the rest of the preview.
 The preview lists these checks apart, each with the reason and what you can
 do.
 
+The CLI works with Helm 3 and Helm 4, also when the release was installed with the
+other one. Helm 4 applies objects on the server by default, and then refuses a
+field that another program changed, such as the replicas of a Deployment that
+the CLI stopped. The CLI therefore passes `--server-side=false` to Helm 4. Add
+that flag to each `helm upgrade` and `helm rollback` that you run by hand with
+Helm 4; Helm 3 does not know it.
+
 The error is `ErrRolledBack` when the rollback worked: the release runs the
 earlier version again. `--no-rollback` keeps a failed upgrade in maintenance
 mode instead, as does a signal. With the release in maintenance mode, the

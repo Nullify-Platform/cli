@@ -76,6 +76,23 @@ jobs:
           go -C selfhosted test -skip TestIntegration ./...
       - name: read and restore the licence state on PostgreSQL
         run: go -C selfhosted test -count=1 -timeout=8m -run '^TestIntegration(LicenseStateMerge|DatabaseContent|DumpTarget)$' ./operator/
+      - name: install Helm 3 and Helm 4
+        run: |
+          fetch() {
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/helm.tar.gz" "https://get.helm.sh/helm-$2-linux-amd64.tar.gz"
+            echo "$3  $RUNNER_TEMP/helm.tar.gz" | sha256sum --check --strict
+            mkdir -p "$RUNNER_TEMP/$1"
+            tar -xzf "$RUNNER_TEMP/helm.tar.gz" -C "$RUNNER_TEMP/$1" --strip-components=1 linux-amd64/helm
+          }
+          fetch helm-3 v3.19.4 759c656fbd9c11e6a47784ecbeac6ad1eb16a9e76d202e51163ab78504848862
+          fetch helm-4 v4.3.3 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
+          kind create cluster --name helm-versions --wait 120s
+      - name: upgrade and take back a release with Helm 3 and Helm 4
+        env:
+          NULLIFY_TEST_KIND_CONTEXT: kind-helm-versions
+          NULLIFY_TEST_HELM_3: ${{ runner.temp }}/helm-3
+          NULLIFY_TEST_HELM_4: ${{ runner.temp }}/helm-4
+        run: go -C selfhosted test -count=1 -timeout=15m -v -run '^TestIntegrationHelmVersions$' ./operator/
       - name: list the tests that need the chart
         # The chart is not in this repository. The CI of the chart runs these
         # tests against this CLI.

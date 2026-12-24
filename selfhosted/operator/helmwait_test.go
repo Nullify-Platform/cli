@@ -2,6 +2,8 @@ package operator
 
 import (
 	"bytes"
+	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -327,4 +329,29 @@ func TestHelmWaitSkipsAJobThatItsTTLRemoved(t *testing.T) {
 
 	require.NoError(t, k.helmWait(t.Context(), "45m", "upgrade", "nullify", "chart.tgz"))
 	require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), "get job nullify-blob-init -o json")
+}
+
+// TestHelmWaitAppliesInTheClient checks the flag for each version of helm.
+func TestHelmWaitAppliesInTheClient(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		version string
+		exit    int
+		want    []string
+		wantErr error
+	}{
+		{name: "helm 3 does not know the flag", version: "v3.19.4+g7cfb6e4", want: []string{"helm --namespace nullify rollback nullify 3 --timeout 1m"}},
+		{name: "helm 4", version: "v4.0.0+g99cd196", want: []string{"helm --namespace nullify rollback nullify 3 --server-side=false --timeout 1m"}},
+		{name: "a later helm", version: "v10.1.0", want: []string{"helm --namespace nullify rollback nullify 3 --server-side=false --timeout 1m"}},
+		{name: "helm does not tell its version", exit: 1, want: []string{}, wantErr: ErrCommand},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeTools(t, []response{{match: "helm version --short", out: tt.version, exit: tt.exit}, {match: "kubectl*get *", out: `{"items":[]}`}})
+			k := &kube{namespace: "nullify", release: "nullify", stdout: io.Discard, stderr: io.Discard}
+
+			require.ErrorIs(t, k.helmWait(t.Context(), "1m", "rollback", "nullify", "3"), tt.wantErr)
+
+			require.Equal(t, tt.want, slices.DeleteFunc(loggedCalls(t, calls), func(call string) bool { return !strings.Contains(call, " rollback ") }))
+		})
+	}
 }
