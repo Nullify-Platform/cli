@@ -1,0 +1,185 @@
+package operator
+
+import (
+	"bytes"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	stuckManifest = `---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: %s
+`
+	podDelete = "kubectl --context prod delete --raw /api/v1/namespaces/nullify/pods/"
+
+	neverStarted = `"phase":"Pending","startTime":"2026-12-01T10:00:00Z","conditions":[{"type":"Ready","status":"False","lastTransitionTime":"2026-12-01T10:00:00Z"}],"containerStatuses":[{"name":"app","state":{"waiting":{"reason":"ImagePullBackOff"}}}]`
+	neverReady   = `"phase":"Running","startTime":"2026-12-01T10:00:00Z","conditions":[{"type":"Ready","status":"False","lastTransitionTime":"2026-12-01T10:00:00Z"}],"containerStatuses":[{"name":"app","restartCount":3,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]`
+	initRan      = `"phase":"Pending","startTime":"2026-12-01T10:00:00Z","conditions":[{"type":"Ready","status":"False","lastTransitionTime":"2026-12-01T10:00:00Z"}],"initContainerStatuses":[{"name":"init","state":{"terminated":{"exitCode":0}}}],"containerStatuses":[{"name":"app","state":{"waiting":{"reason":"ImagePullBackOff"}}}]`
+	wasReady     = `"phase":"Running","startTime":"2026-12-01T10:00:00Z","conditions":[{"type":"Ready","status":"False","lastTransitionTime":"2026-12-02T10:00:00Z"}],"containerStatuses":[{"name":"app","state":{"running":{"startedAt":"2026-12-02T10:00:00Z"}}}]`
+	isReady      = `"phase":"Running","startTime":"2026-12-01T10:00:00Z","conditions":[{"type":"Ready","status":"True","lastTransitionTime":"2026-12-01T10:01:00Z"}]`
+	unscheduled  = `"phase":"Pending","conditions":[{"type":"PodScheduled","status":"False","reason":"Unschedulable"}]`
+	noStatus     = `"phase":"Running"`
+)
+
+// stuckSet is a StatefulSet of the release at revision new. The edits are pairs
+// of a text and its replacement.
+func stuckSet(name string, edits ...string) string {
+	return strings.NewReplacer(edits...).Replace(fmt.Sprintf(`{"items":[{"metadata":{"name":%q,"uid":"set-1","generation":2,"labels":{"app.kubernetes.io/managed-by":"Helm"},"annotations":{"meta.helm.sh/release-name":"nullify","meta.helm.sh/release-namespace":"nullify"}},`+
+		`"spec":{"podManagementPolicy":"OrderedReady","updateStrategy":{"type":"RollingUpdate"}},"status":{"observedGeneration":2,"updateRevision":"new"}}]}`, name))
+}
+
+// stuckPod is Pod 0 of stuckSet at revision old.
+func stuckPod(set, status string, edits ...string) string {
+	return strings.NewReplacer(edits...).Replace(podsJSON(fmt.Sprintf(`{"metadata":{"name":"%s-0","uid":"pod-1","resourceVersion":"7","labels":{"controller-revision-hash":"old"},"ownerReferences":[{"kind":"StatefulSet","uid":"set-1","controller":true}]},"status":{%s}}`, set, status)))
+}
+
+// TestHelmWaitReplacesStuckPods checks which Pods with the settings from before
+// the change helmWait deletes, for which it prints the command, and which it does
+// not name because Kubernetes replaces them or they have the new settings.
+func TestHelmWaitReplacesStuckPods(t *testing.T) {
+	const (
+		minio, postgresql = "nullify-minio", "nullify-postgresql"
+		deleted           = "deleted Pod nullify-minio-0 of StatefulSet nullify-minio: it was never ready"
+		command           = "run kubectl --context prod --namespace nullify delete pod "
+	)
+	for _, tt := range []struct {
+		name string
+		set  string
+		sets string
+		pods string
+		// refused is the answer of Kubernetes to the delete.
+		refused    string
+		wantDelete bool
+		want       []string
+	}{
+		{name: "its image could not be pulled", set: minio, sets: stuckSet(minio), pods: stuckPod(minio, neverStarted), wantDelete: true, want: []string{deleted}},
+		{name: "its container crashed and it was never ready", set: minio, sets: stuckSet(minio), pods: stuckPod(minio, neverReady), wantDelete: true, want: []string{deleted}},
+		{name: "no node took it", set: minio, sets: stuckSet(minio), pods: stuckPod(minio, unscheduled), wantDelete: true, want: []string{deleted}},
+		{name: "PostgreSQL in which no container started", set: postgresql, sets: stuckSet(postgresql), pods: stuckPod(postgresql, neverStarted), wantDelete: true,
+			want: []string{"deleted Pod nullify-postgresql-0 of StatefulSet nullify-postgresql"}},
+		{name: "somebody deleted it first", set: minio, sets: stuckSet(minio), pods: stuckPod(minio, neverStarted), refused: "Error from server (NotFound): pods \"nullify-minio-0\" not found", wantDelete: true},
+
+		{name: "PostgreSQL whose container started", set: postgresql, sets: stuckSet(postgresql), pods: stuckPod(postgresql, neverReady),
+			want: []string{"a container of PostgreSQL has started in it", command + "nullify-postgresql-0"}},
+		{name: "PostgreSQL whose init container ran", set: postgresql, sets: stuckSet(postgresql), pods: stuckPod(postgresql, initRan),
+			want: []string{"a container of PostgreSQL has started in it", command + "nullify-postgresql-0"}},
+		{name: "it was ready before", set: minio, sets: stuckSet(minio), pods: stuckPod(minio, wasReady),
+			want: []string{"it was ready before, or that cannot be told", command + "nullify-minio-0"}},
+		{name: "it does not report whether it was ready", set: minio, sets: stuckSet(minio), pods: stuckPod(minio, noStatus),
+			want: []string{"it was ready before, or that cannot be told", command + "nullify-minio-0"}},
+		{name: "a StatefulSet of another release", set: minio, sets: stuckSet(minio, `release-name":"nullify"`, `release-name":"other"`), pods: stuckPod(minio, neverStarted),
+			want: []string{notOfRelease, command + "nullify-minio-0"}},
+		{name: "a StatefulSet that helm did not make", set: minio, sets: stuckSet(minio, `"Helm"`, `"other"`), pods: stuckPod(minio, neverStarted),
+			want: []string{notOfRelease, command + "nullify-minio-0"}},
+		{name: "a StatefulSet with a partition", set: minio, sets: stuckSet(minio, `"type":"RollingUpdate"`, `"type":"RollingUpdate","rollingUpdate":{"partition":1}`), pods: stuckPod(minio, neverStarted),
+			want: []string{"holds back its updates with a partition", command + "nullify-minio-0"}},
+		{name: "a Pod without a revision", set: minio, sets: stuckSet(minio), pods: stuckPod(minio, neverStarted, `"controller-revision-hash":"old"`, ""),
+			want: []string{"its revision cannot be told", command + "nullify-minio-0"}},
+		{name: "Kubernetes refuses the delete", set: minio, sets: stuckSet(minio), pods: stuckPod(minio, neverStarted), refused: "Error from server (Forbidden): pods is forbidden", wantDelete: true,
+			want: []string{"pods is forbidden", command + "nullify-minio-0"}},
+
+		{name: "it has the new settings", set: minio, sets: stuckSet(minio), pods: stuckPod(minio, neverStarted, `hash":"old"`, `hash":"new"`)},
+		{name: "it is ready", set: minio, sets: stuckSet(minio), pods: stuckPod(minio, isReady)},
+		{name: "Kubernetes deletes it already", set: minio, sets: stuckSet(minio), pods: stuckPod(minio, neverStarted, `"uid":"pod-1"`, `"uid":"pod-1","deletionTimestamp":"2026-12-01T11:00:00Z"`)},
+		{name: "a Pod of another owner", set: minio, sets: stuckSet(minio), pods: stuckPod(minio, neverStarted, `"uid":"set-1"`, `"uid":"set-2"`)},
+		{name: "a StatefulSet that replaces all its Pods", set: minio, sets: stuckSet(minio, "OrderedReady", "Parallel"), pods: stuckPod(minio, neverStarted)},
+		{name: "a StatefulSet that a person updates", set: minio, sets: stuckSet(minio, `"type":"RollingUpdate"`, `"type":"OnDelete"`), pods: stuckPod(minio, neverStarted)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeToolsWithInput(t, []response{
+				{match: "helm * get manifest nullify", out: fmt.Sprintf(stuckManifest, tt.set)},
+				{match: "helm *"},
+				{match: "kubectl * get statefulset *", out: tt.sets},
+				{match: "kubectl * get pods *", out: tt.pods},
+				{match: podDelete + "*", exit: len(tt.refused), stderr: tt.refused},
+			})
+			k, stderr := testKube(), &bytes.Buffer{}
+			k.stdout, k.stderr = &bytes.Buffer{}, stderr
+
+			require.NoError(t, k.helmWait(t.Context(), "45m", "upgrade", "nullify", "chart.tgz"))
+
+			logged := strings.Join(loggedCalls(t, calls), "\n")
+			require.Equal(t, tt.wantDelete, strings.Contains(logged, podDelete+tt.set+"-0 --filename -"), logged)
+			require.NotContains(t, logged, "persistentvolumeclaims")
+			require.Equal(t, len(tt.want) > 0, strings.Contains(stderr.String(), "Pod "+tt.set+"-0 of StatefulSet"), stderr)
+			for _, want := range tt.want {
+				require.Contains(t, stderr.String(), want)
+			}
+		})
+	}
+}
+
+// TestAStuckPodThatChangesIsReadAgain checks that the delete names the exact Pod
+// that was judged, and that a Pod that changed is judged again.
+func TestAStuckPodThatChangesIsReadAgain(t *testing.T) {
+	const set = "nullify-minio"
+	conflict := response{match: podDelete + "*", exit: 1, stderr: "Error from server (Conflict): the ResourceVersion in the precondition (7) does not match"}
+	for _, tt := range []struct {
+		name string
+		sets response
+		pods response
+		want string
+		// deletes counts the delete calls.
+		deletes int
+	}{
+		{name: "it became ready", sets: response{out: stuckSet(set)}, pods: response{out: stuckPod(set, neverStarted), next: stuckPod(set, isReady)}, deletes: 1},
+		{name: "it was ready between the two reads", sets: response{out: stuckSet(set)}, pods: response{out: stuckPod(set, neverStarted), next: stuckPod(set, wasReady)}, deletes: 1,
+			want: "it was ready before, or that cannot be told"},
+		{name: "Kubernetes did not see the change yet", sets: response{out: stuckSet(set, `"observedGeneration":2`, `"observedGeneration":1`), next: stuckSet(set)}, pods: response{out: stuckPod(set, wasReady)},
+			want: "it was ready before, or that cannot be told"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.sets.match, tt.pods.match = "kubectl * get statefulset *", "kubectl * get pods *"
+			calls := fakeToolsWithInput(t, []response{tt.sets, tt.pods, conflict})
+			k, stderr := testKube(), &bytes.Buffer{}
+			k.stderr = stderr
+
+			replaceStuckPods(t.Context(), k)
+
+			logged := loggedCalls(t, calls)
+			require.Equal(t, tt.deletes, strings.Count(strings.Join(logged, "\n"), podDelete))
+			require.Contains(t, stderr.String(), tt.want)
+			require.NotContains(t, stderr.String(), "deleted Pod")
+		})
+	}
+}
+
+// TestTheDeleteOfAStuckPodHasPreconditions checks the body of the delete.
+func TestTheDeleteOfAStuckPodHasPreconditions(t *testing.T) {
+	calls := fakeToolsWithInput(t, []response{{match: podDelete + "*"}})
+	p := decodeJSON[podList](t, stuckPod("nullify-minio", neverStarted)).Items[0]
+
+	require.NoError(t, deletePod(t.Context(), testKube(), p))
+
+	require.JSONEq(t, `{"apiVersion":"v1","kind":"DeleteOptions","preconditions":{"uid":"pod-1","resourceVersion":"7"}}`, string(callInput(t, calls, 1)))
+}
+
+// TestPreviewNamesThePodsThatItCanDelete checks the line of the preview.
+func TestPreviewNamesThePodsThatItCanDelete(t *testing.T) {
+	const set = "nullify-minio"
+	for _, tt := range []struct {
+		name string
+		pods string
+		want string
+	}{
+		{name: "never ready", pods: stuckPod(set, neverStarted), want: "Pod nullify-minio-0 was never ready. If the change gives StatefulSet nullify-minio new settings, the CLI deletes this Pod, so that it is made again with them. Its volume claims stay.\n"},
+		{name: "ready before", pods: stuckPod(set, wasReady)},
+		{name: "ready", pods: stuckPod(set, isReady)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeTools(t, []response{{match: "kubectl * get statefulset *", out: stuckSet(set)}, {match: "kubectl * get pods *", out: tt.pods}})
+			var out bytes.Buffer
+
+			previewStuckPods(t.Context(), testKube(), &out)
+
+			require.Equal(t, tt.want, out.String())
+			require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), " delete ")
+		})
+	}
+}

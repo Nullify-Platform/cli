@@ -62,6 +62,7 @@ func fakeTools(t *testing.T, responses []response) string {
 	responses = append(slices.Clone(responses),
 		response{match: "kubectl*get namespace *jsonpath={.metadata.uid}", out: testClusterUID},
 		response{match: "kubectl*get jobs*,nullify.io/migration-key -o json", out: `{"items":[]}`},
+		response{match: "kubectl*get statefulset --selector app.kubernetes.io/instance=* -o json", out: `{"items":[]}`},
 		response{match: "kubectl*get jobs*,app.kubernetes.io/component=migrate -o json", out: `{"items":[]}`},
 		response{match: "kubectl*-jobs get jobs -o json", out: `{"items":[]}`},
 		response{match: "kubectl*-recipe-sandbox get jobs -o json", out: `{"items":[]}`})

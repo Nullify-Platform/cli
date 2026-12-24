@@ -633,6 +633,9 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		return nil
 	}
 	if !o.apply {
+		if valuesChange && !quiet {
+			previewStuckPods(ctx, k, out)
+		}
 		setData(out, result)
 		_, _ = fmt.Fprintln(out, "Preview only: nothing changed. Run the same command with --apply to upgrade the release with the new values.")
 		return nil

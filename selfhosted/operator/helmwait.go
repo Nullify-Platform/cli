@@ -29,7 +29,8 @@ const vulnDataWaitNote = "scans wait for the first vulnerability data import; nu
 // first vulnerability data import, and --wait-for-jobs for that import
 // itself. So the CLI waits for every workload but vuln-database with kubectl
 // rollout status, then for vuln-database until it is ready or the first
-// import runs.
+// import runs. Before that wait it deletes the Pods that Kubernetes would never
+// give the new settings (replaceStuckPods).
 //
 // Helm 4 applies objects on the server by default and then refuses a field
 // that another program changed, such as the suspend of a CronJob that the CLI
@@ -74,6 +75,9 @@ func (k *kube) helmWait(ctx context.Context, timeout string, args ...string) err
 	workloads, vulnDatabase, err := releaseWorkloads(manifest)
 	if err != nil {
 		return err
+	}
+	if slices.ContainsFunc(workloads, func(w waitTarget) bool { return strings.HasPrefix(w.ref, "statefulset/") }) {
+		replaceStuckPods(ctx, k)
 	}
 	if err := waitRolloutsUntil(ctx, k, workloads, deadline); err != nil {
 		return err
