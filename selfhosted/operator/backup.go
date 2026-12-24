@@ -675,7 +675,7 @@ func dumpDatabase(ctx context.Context, box *toolbox, values *chartValues, databa
 		if openErr != nil {
 			return fmt.Errorf("create %s: %w", path, openErr)
 		}
-		dumpErr := box.execStream(ctx, nil, file, "dump of database "+database, dumpStalled, command...)
+		dumpErr := box.execStream(ctx, nil, 0, file, "dump of database "+database, dumpStalled, command...)
 		closeErr := file.Close()
 		if err = errors.Join(dumpErr, closeErr); err == nil {
 			break

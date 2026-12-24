@@ -190,7 +190,7 @@ func TestAStalledDumpStops(t *testing.T) {
 		return dumpStalled(ctx)
 	}
 
-	err := (&toolbox{k: testKube(), pod: "box"}).execStream(t.Context(), nil, &out, "dump", stalled, "pg_dump")
+	err := (&toolbox{k: testKube(), pod: "box"}).execStream(t.Context(), nil, 0, &out, "dump", stalled, "pg_dump")
 
 	require.ErrorIs(t, err, ErrConnectionLost)
 	require.Equal(t, "part", out.String())
@@ -203,12 +203,48 @@ func TestARestoreWaitsForPsqlAndStopsWhenItIsGone(t *testing.T) {
 	box := &toolbox{k: testKube(), pod: "box"}
 
 	fakeExec(t, quiet+`sleep 2; exit 0; fi; echo running; exit 0`)
-	require.NoError(t, box.execStream(t.Context(), bytes.NewReader([]byte("dump")), new(bytes.Buffer), "restore", box.restoreStalled(), "psql"))
+	require.NoError(t, box.execStream(t.Context(), bytes.NewReader([]byte("dump")), 4, new(bytes.Buffer), "restore", box.restoreStalled(), "psql"))
 
 	fake := fakeExec(t, quiet+`exec sleep 60; fi; echo ended; exit 0`)
-	err := box.execStream(t.Context(), bytes.NewReader([]byte("dump")), new(bytes.Buffer), "restore", box.restoreStalled(), "psql")
+	err := box.execStream(t.Context(), bytes.NewReader([]byte("dump")), 4, new(bytes.Buffer), "restore", box.restoreStalled(), "psql")
 	require.ErrorIs(t, err, ErrConnectionLost)
 	require.Len(t, mustRead(t, filepath.Join(fake, "checks")), restoreStrikes*len("x\n"))
+}
+
+func TestARestoreTellsHowFarItIs(t *testing.T) {
+	setForTest(t, &streamProgress, 100*time.Millisecond)
+	fakeExec(t, `if [[ "$*" == *"pg_restore --list"* ]]; then printf ';\n\nnullify-status:0\n'; exit 0; fi; cat >/dev/null; sleep 1; exit 0`,
+		response{match: "kubectl*get deployment *", out: `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`})
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "databases"), 0o700))
+	for _, database := range []string{"app", "work"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "databases", database+".dump"), make([]byte, 3<<20), 0o600))
+	}
+	var stderr lockedBuffer
+	k := testKube()
+	k.stderr = &stderr
+
+	require.NoError(t, restoreDatabases(t.Context(), k, &chartValues{}, dir, []string{"app", "work"}))
+
+	require.Regexp(t, `(?s)restoring database app \(1 of 2\)\n.*restore of database app: all 3 MiB sent after .*restored database app in \d+s\n`+
+		`.*restoring database work \(2 of 2\)\n.*restore of database work: all 3 MiB sent after .*restored database work in \d+s\n`, stderr.String())
+}
+
+func TestStreamStatus(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		moved, size int64
+		want        string
+	}{
+		{name: "a dump has no known size", moved: 130 << 20, want: "130 MiB after 30s"},
+		{name: "a restore that sends the dump", moved: 130 << 20, size: 1777 << 20, want: "130 of 1777 MiB sent after 30s"},
+		{name: "a restore that sent the dump", moved: 1777 << 20, size: 1777 << 20,
+			want: "all 1777 MiB sent after 30s; PostgreSQL loads the last rows and builds the indexes, which can take longer than the rest"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, streamStatus(tt.moved, tt.size, 30*time.Second+200*time.Millisecond))
+		})
+	}
 }
 
 func TestAnExecWithoutAnAnswerStops(t *testing.T) {

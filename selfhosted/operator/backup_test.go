@@ -792,15 +792,15 @@ func TestDatabaseScriptsTakeTheClientOfTheServer(t *testing.T) {
 		wantRestore string
 	}{
 		{name: "pg-tool", tools: map[string]string{"pg-tool": pgTool},
-			wantDump: "pg-tool dump app --format=custom\n", wantRestore: "CLEAR\nCREATE TABLE from_pg_tool ();\n"},
+			wantDump: "pg-tool dump app --format=custom\n", wantRestore: "SET client_min_messages = warning;\nCLEAR\nCREATE TABLE from_pg_tool ();\n"},
 		{name: "image of an earlier release",
-			wantDump: "pg_dump --format=custom --dbname=app\n", wantRestore: "CLEAR\nSET lock_timeout = 0;\nCREATE EXTENSION IF NOT EXISTS vector;\nCREATE TABLE t ();\nCOPY t FROM stdin;\nDROP EXTENSION row;\n"},
+			wantDump: "pg_dump --format=custom --dbname=app\n", wantRestore: "SET client_min_messages = warning;\nCLEAR\nSET lock_timeout = 0;\nCREATE EXTENSION IF NOT EXISTS vector;\nCREATE TABLE t ();\nCOPY t FROM stdin;\nDROP EXTENSION row;\n"},
 		{name: "unreadable dump", restoreExit: "1",
-			wantDump: "pg_dump --format=custom --dbname=app\n", wantRestore: "CLEAR\nSET lock_timeout = 0;\nCREATE EXTENSION IF NOT EXISTS vector;\nCREATE TABLE t ();\nCOPY t FROM stdin;\nDROP EXTENSION row;\n\n\\.\n\\restore_failed\n"},
+			wantDump: "pg_dump --format=custom --dbname=app\n", wantRestore: "SET client_min_messages = warning;\nCLEAR\nSET lock_timeout = 0;\nCREATE EXTENSION IF NOT EXISTS vector;\nCREATE TABLE t ();\nCOPY t FROM stdin;\nDROP EXTENSION row;\n\n\\.\n\\restore_failed\n"},
 		{name: "SQL after the dump", tools: map[string]string{"pg-tool": pgTool}, after: "AFTER",
-			wantDump: "pg-tool dump app --format=custom\n", wantRestore: "CLEAR\nCREATE TABLE from_pg_tool ();\nAFTER\n"},
+			wantDump: "pg-tool dump app --format=custom\n", wantRestore: "SET client_min_messages = warning;\nCLEAR\nCREATE TABLE from_pg_tool ();\nAFTER\n"},
 		{name: "SQL after an unreadable dump comes after the command that stops psql", restoreExit: "1", after: "AFTER",
-			wantDump: "pg_dump --format=custom --dbname=app\n", wantRestore: "CLEAR\nSET lock_timeout = 0;\nCREATE EXTENSION IF NOT EXISTS vector;\nCREATE TABLE t ();\nCOPY t FROM stdin;\nDROP EXTENSION row;\n\n\\.\n\\restore_failed\nAFTER\n"},
+			wantDump: "pg_dump --format=custom --dbname=app\n", wantRestore: "SET client_min_messages = warning;\nCLEAR\nSET lock_timeout = 0;\nCREATE EXTENSION IF NOT EXISTS vector;\nCREATE TABLE t ();\nCOPY t FROM stdin;\nDROP EXTENSION row;\n\n\\.\n\\restore_failed\nAFTER\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			bin := t.TempDir()

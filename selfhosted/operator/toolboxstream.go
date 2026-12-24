@@ -188,8 +188,9 @@ func (w countWriter) Write(p []byte) (int, error) {
 }
 
 // execStream runs a command that streams a dump, and prints its progress as what. When the stream moves no data
-// for streamStall it calls stalled, and stops the command with the error that stalled returns.
-func (t *toolbox) execStream(ctx context.Context, stdin io.Reader, stdout io.Writer, what string, stalled func(context.Context) error, command ...string) error {
+// for streamStall it calls stalled, and stops the command with the error that stalled returns. size is the number
+// of bytes of stdin, or 0 for a stream whose size nobody knows, such as a dump.
+func (t *toolbox) execStream(ctx context.Context, stdin io.Reader, size int64, stdout io.Writer, what string, stalled func(context.Context) error, command ...string) error {
 	streamCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	var moved atomic.Int64
@@ -200,7 +201,7 @@ func (t *toolbox) execStream(ctx context.Context, stdin io.Reader, stdout io.Wri
 	watched := make(chan struct{})
 	go func() {
 		defer close(watched)
-		watchStream(streamCtx, t.k.stderr, &moved, what, func(err error) { cancel(err) }, stalled)
+		watchStream(streamCtx, t.k.stderr, &moved, size, what, func(err error) { cancel(err) }, stalled)
 	}()
 	err := t.exec(streamCtx, stdin, countWriter{stdout, &moved}, command...)
 	stopped := context.Cause(streamCtx)
@@ -213,7 +214,7 @@ func (t *toolbox) execStream(ctx context.Context, stdin io.Reader, stdout io.Wri
 	return err
 }
 
-func watchStream(ctx context.Context, out io.Writer, moved *atomic.Int64, what string, stop func(error), stalled func(context.Context) error) {
+func watchStream(ctx context.Context, out io.Writer, moved *atomic.Int64, size int64, what string, stop func(error), stalled func(context.Context) error) {
 	ticker := time.NewTicker(min(streamProgress, streamStall))
 	defer ticker.Stop()
 	started, changed, last := time.Now(), time.Now(), int64(0)
@@ -227,7 +228,7 @@ func watchStream(ctx context.Context, out io.Writer, moved *atomic.Int64, what s
 		if now != last {
 			last, changed = now, time.Now()
 		}
-		_, _ = fmt.Fprintf(out, "nullify selfhosted: %s: %d MiB after %s\n", what, now>>20, time.Since(started).Round(time.Second))
+		_, _ = fmt.Fprintf(out, "nullify selfhosted: %s: %s\n", what, streamStatus(now, size, time.Since(started)))
 		if time.Since(changed) < streamStall {
 			continue
 		}
@@ -237,6 +238,19 @@ func watchStream(ctx context.Context, out io.Writer, moved *atomic.Int64, what s
 		}
 		changed = time.Now()
 	}
+}
+
+// streamStatus tells how far a stream of size bytes is, or of an unknown size when size is 0. A restore can need
+// more time for the indexes than for the data, and moves nothing in that time.
+func streamStatus(moved, size int64, elapsed time.Duration) string {
+	after := " after " + elapsed.Round(time.Second).String()
+	switch {
+	case size == 0:
+		return fmt.Sprintf("%d MiB%s", moved>>20, after)
+	case moved < size:
+		return fmt.Sprintf("%d of %d MiB sent%s", moved>>20, size>>20, after)
+	}
+	return fmt.Sprintf("all %d MiB sent%s; PostgreSQL loads the last rows and builds the indexes, which can take longer than the rest", size>>20, after)
 }
 
 // dumpStalled stops a dump that moves no data.
