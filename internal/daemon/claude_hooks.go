@@ -250,6 +250,7 @@ func (s *Server) claudeHooks(id, workDir string) (*processHooks, error) {
 		}
 		env[claudeConfigDirEnv] = configDir
 		settings["enableAllProjectMcpServers"] = true
+		settings["env"] = s.guest.env
 	}
 	if err := writeJSONFile(settingsPath, settings); err != nil {
 		return nil, err

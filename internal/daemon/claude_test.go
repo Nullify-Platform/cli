@@ -449,14 +449,16 @@ func TestOnlyAGuestAnswersTheFirstRunQuestionsOfClaude(t *testing.T) {
 		wantEnv    []string
 		wantConfig string
 		wantMCP    any
+		wantModel  any
 		wantErr    error
 	}{
 		{
 			name:       "sandbox guest",
-			guest:      &guestSlot{id: "s1"},
+			guest:      &guestSlot{id: "s1", env: map[string]string{"ANTHROPIC_BASE_URL": "http://127.0.0.1:4101"}},
 			wantEnv:    []string{claudeConfigDirEnv, ClaudeSessionEnv, ClaudeSocketEnv},
 			wantConfig: `{ "hasCompletedOnboarding": true, "projects": { "WORKSPACE": { "hasTrustDialogAccepted": true } } }`,
 			wantMCP:    true,
+			wantModel:  map[string]any{"ANTHROPIC_BASE_URL": "http://127.0.0.1:4101"},
 		},
 		{
 			name:    "person's machine",
@@ -488,6 +490,7 @@ func TestOnlyAGuestAnswersTheFirstRunQuestionsOfClaude(t *testing.T) {
 			var settings map[string]any
 			require.NoError(t, json.Unmarshal(raw, &settings))
 			require.Equal(t, tc.wantMCP, settings["enableAllProjectMcpServers"])
+			require.Equal(t, tc.wantModel, settings["env"])
 		})
 	}
 }
