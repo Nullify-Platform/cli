@@ -29,7 +29,7 @@ func TestIntegrationDumpTarget(t *testing.T) {
 		"GRANT full_member TO owner_role; GRANT no_set TO owner_role WITH INHERIT TRUE, SET FALSE; GRANT no_inherit TO owner_role WITH INHERIT FALSE, SET TRUE;\n"
 	const tables = "CREATE TABLE public.findings (id int PRIMARY KEY); INSERT INTO public.findings VALUES (1); ALTER TABLE public.findings OWNER TO owner_role;\n" +
 		"GRANT USAGE ON SCHEMA public TO app; GRANT SELECT ON public.findings TO app;\n"
-	const stateSQL = `SELECT format('%s %s %s', t.tableowner, (SELECT count(*) FROM pg_default_acl), (SELECT count(*) FROM pg_roles WHERE rolname = 'gone')) FROM pg_tables t WHERE t.tablename = 'findings'`
+	const stateSQL = `SELECT format('%s %s %s', t.tableowner, (SELECT count(*) FROM pg_default_acl WHERE pg_get_userbyid(defaclrole) = t.tableowner), (SELECT count(*) FROM pg_roles WHERE rolname = 'gone')) FROM pg_tables t WHERE t.tablename = 'findings'`
 	const create = "GRANT CREATE ON SCHEMA public TO full_member, no_set, no_inherit, stranger;"
 	tests := []struct {
 		name string
@@ -56,6 +56,9 @@ func TestIntegrationDumpTarget(t *testing.T) {
 		{name: "a role that is missing on a server where the owner is a superuser", attribute: "SUPERUSER",
 			source: "CREATE ROLE gone; CREATE SCHEMA extra AUTHORIZATION gone; ALTER TABLE public.findings OWNER TO gone; ALTER DEFAULT PRIVILEGES FOR ROLE gone IN SCHEMA public GRANT SELECT ON TABLES TO app; ALTER DEFAULT PRIVILEGES FOR ROLE gone GRANT USAGE ON SEQUENCES TO app;",
 			after:  "DROP ROLE gone;", target: "owner_role", want: []string{}, wantText: "role gone owns objects of the backup and does not exist on this server: role owner_role owns them now", wantState: "owner_role 2 0"},
+		{name: "a missing role in a database of another role", attribute: "SUPERUSER",
+			source: "CREATE ROLE gone; ALTER TABLE public.findings OWNER TO gone; ALTER DEFAULT PRIVILEGES FOR ROLE gone IN SCHEMA public GRANT SELECT ON TABLES TO PUBLIC;",
+			after:  "DROP ROLE gone;", target: "app", want: []string{}, wantText: "role app owns them now", wantState: "app 1 0"},
 		{name: "a role without membership", source: "ALTER TABLE public.findings OWNER TO stranger;", target: "owner_role",
 			want: []string{"role stranger owns objects of the dump, and owner_role cannot act as it"}, wantErr: ErrCommand, wantText: `must be able to SET ROLE "stranger"`},
 		{name: "a membership without SET", source: "ALTER TABLE public.findings OWNER TO no_set;", target: "owner_role",

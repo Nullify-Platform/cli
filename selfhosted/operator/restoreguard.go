@@ -224,7 +224,7 @@ func checkRestoreDatabases(ctx context.Context, k *kube, values *chartValues, o 
 			return fmt.Errorf("%w. Nothing changed", err)
 		}
 		if len(problems) > 0 {
-			return fmt.Errorf("%w: the dump of database %s does not fit the server: %s. Nothing changed", ErrBackupNotFit, database, strings.Join(problems, "; "))
+			return fmt.Errorf("%w: the dump of database %s does not fit the server: %s. Nothing changed. Correct this on the server, then check it with: nullify selfhosted backup verify %s", ErrBackupNotFit, database, strings.Join(problems, "; "), o.from)
 		}
 	}
 	return nil

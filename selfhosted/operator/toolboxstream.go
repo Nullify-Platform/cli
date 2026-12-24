@@ -191,22 +191,31 @@ func (t *toolbox) loadDump(ctx context.Context, dump io.Reader, size int64, what
 	err := box.execStream(limited, dump, size, out, what, t.restoreStalled(), command...)
 	_, status, ended := out.result()
 	switch {
-	case ctx.Err() != nil || !ended:
-		return err
-	case status != 0:
+	case ended && status == 0:
+		return nil
+	case ended:
 		return fmt.Errorf("%w: psql stopped with exit %d: %s", ErrCommand, status, firstPsqlError(said.String()))
+	case err != nil:
+		return err
 	}
-	return nil
+	return fmt.Errorf("%w: the connection to toolbox Pod %s ended before the result of the restore arrived", ErrConnectionLost, t.pod)
 }
 
-// firstPsqlError returns the error that stopped psql. The tools that write to psql report a broken pipe after it.
+// firstPsqlError returns the first error of a load, which is its cause. The tools that write to psql report a
+// broken pipe after an error of psql, and end the SQL with the invalid command restore_failed after one of their own.
 func firstPsqlError(log string) string {
+	var other []string
 	for _, line := range strings.Split(log, "\n") {
-		if strings.Contains(line, "ERROR: ") || strings.Contains(line, "FATAL: ") {
-			return redact.Text(strings.TrimSpace(line))
+		for _, mark := range []string{"ERROR: ", "FATAL: ", "pg-tool: ", "pg_restore: error: "} {
+			if strings.Contains(line, mark) {
+				return redact.Text(strings.TrimSpace(line))
+			}
+		}
+		if !strings.HasPrefix(line, "nullify selfhosted: ") && !strings.Contains(line, `\restore_failed`) {
+			other = append(other, line)
 		}
 	}
-	return lastError(log)
+	return firstNonEmpty(lastError(strings.Join(other, "\n")), "psql gave no error text")
 }
 
 // countReader and countWriter count the bytes that a stream moves.
@@ -306,24 +315,28 @@ func dumpStalled(context.Context) error {
 
 // restoreStalled returns the check of a restore that reads no more of the dump. psql can build indexes for a
 // long time after it has all the data, so the restore stops only when no psql runs in the toolbox Pod
-// restoreStrikes times in a row, or when the Pod did not answer for restoreStrikes times streamStall.
+// restoreStrikes times in a row, or when the Pod gives no answer for restoreStrikes times streamStall.
 func (t *toolbox) restoreStalled() func(context.Context) error {
 	const running = `for f in /proc/[0-9]*/comm; do if read -r name <"$f" && [ "$name" = psql ]; then echo running; exit 0; fi; done 2>/dev/null; echo ended`
-	strikes, answered := 0, time.Now()
+	strikes, silentSince := 0, time.Time{}
 	return func(ctx context.Context) error {
 		out, err := t.output(ctx, "sh", "-c", running)
-		switch {
-		case err != nil && time.Since(answered) < restoreStrikes*streamStall:
+		if err != nil {
+			if silentSince.IsZero() {
+				silentSince = time.Now()
+			}
+			if time.Since(silentSince) < restoreStrikes*streamStall {
+				return nil
+			}
+			return fmt.Errorf("%w: toolbox Pod %s does not answer, and the result of the restore did not arrive: %w", ErrConnectionLost, t.pod, err)
+		}
+		silentSince = time.Time{}
+		if strings.TrimSpace(string(out)) == "running" {
+			strikes = 0
 			return nil
-		case err == nil:
-			answered = time.Now()
-			if strings.TrimSpace(string(out)) == "running" {
-				strikes = 0
-				return nil
-			}
-			if strikes++; strikes < restoreStrikes {
-				return nil
-			}
+		}
+		if strikes++; strikes < restoreStrikes {
+			return nil
 		}
 		return fmt.Errorf("%w: the restore does not run any more in toolbox Pod %s, and its result did not arrive", ErrConnectionLost, t.pod)
 	}

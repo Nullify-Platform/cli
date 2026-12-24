@@ -224,6 +224,9 @@ func TestARestoreEndsWhenPsqlEnded(t *testing.T) {
 	}{
 		{name: "psql stopped with an error", restore: `echo '` + missing + `' >&2; echo 'pg_restore: error: Broken pipe' >&2; printf '\nnullify-status:3\n'; exec sleep 60`, wantErr: ErrCommand, want: "psql stopped with exit 3: " + missing},
 		{name: "psql loaded the dump", restore: `printf '\nnullify-status:0\n'; exec sleep 60`, want: "%!s(<nil>)"},
+		{name: "pg-tool refused the dump", restore: `echo 'pg-tool: the archive is from PostgreSQL 18 and the server is version 17' >&2; echo 'psql:<stdin>:9: error: invalid command \restore_failed' >&2; printf '\nnullify-status:3\n'; exit 3`, wantErr: ErrCommand, want: "exit 3: pg-tool: the archive is from PostgreSQL 18"},
+		{name: "psql was killed", restore: `printf '\nnullify-status:137\n'; exit 137`, wantErr: ErrCommand, want: "psql stopped with exit 137: psql gave no error text"},
+		{name: "the connection ended without a result", restore: `exit 0`, wantErr: ErrConnectionLost, want: "ended before the result of the restore arrived"},
 		{name: "the connection ended with an error and without a result", restore: `exit 1`, wantErr: ErrCommand, want: "exit 1"},
 	}
 	for _, tt := range tests {
@@ -272,6 +275,21 @@ func TestARestoreThatSentTheDumpLooksForPsql(t *testing.T) {
 	}
 }
 
+// TestARestoreWaitsForAPodThatDoesNotAnswer checks a Pod that stops to answer after a long load.
+func TestARestoreWaitsForAPodThatDoesNotAnswer(t *testing.T) {
+	setForTest(t, &streamStall, 100*time.Millisecond)
+	fakeExec(t, `exit 1`)
+	stalled := (&toolbox{k: testKube(), pod: "box"}).restoreStalled()
+	time.Sleep((restoreStrikes + 1) * streamStall)
+
+	require.NoError(t, stalled(t.Context()), "the first check without an answer")
+	time.Sleep((restoreStrikes + 1) * streamStall)
+
+	err := stalled(t.Context())
+	require.ErrorIs(t, err, ErrConnectionLost)
+	require.ErrorContains(t, err, "toolbox Pod box does not answer")
+}
+
 // TestRestoreScriptTellsThatPsqlEnded gives psql more of a dump than it reads, and keeps stdin open.
 func TestRestoreScriptTellsThatPsqlEnded(t *testing.T) {
 	bin := t.TempDir()
@@ -304,7 +322,7 @@ func TestRestoreScriptTellsThatPsqlEnded(t *testing.T) {
 
 func TestARestoreTellsHowFarItIs(t *testing.T) {
 	setForTest(t, &streamProgress, 100*time.Millisecond)
-	fakeExec(t, `if [[ "$*" == *"pg_restore --list"* ]]; then printf ';\n\nnullify-status:0\n'; exit 0; fi; cat >/dev/null; sleep 1; exit 0`,
+	fakeExec(t, `if [[ "$*" == *"pg_restore --list"* ]]; then printf ';\n\nnullify-status:0\n'; exit 0; fi; cat >/dev/null; sleep 1; printf '\nnullify-status:0\n'; exit 0`,
 		response{match: "kubectl*get deployment *", out: `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`})
 	dir := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "databases"), 0o700))

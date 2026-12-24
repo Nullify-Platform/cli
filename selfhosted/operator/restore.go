@@ -1332,17 +1332,18 @@ const makeOwnersBlock = "DO $owners$ DECLARE made text[]; owner_name text; BEGIN
 	"PERFORM set_config('nullify.restore_owners', array_to_string(made, ','), true); END $owners$; "
 
 // adoptOwnersBlock gives the objects and the default privileges of the owners
-// that makeOwnersBlock made to the restoring role, and drops these owners. The
+// that makeOwnersBlock made to the owner of the database, and drops these
+// owners: the bundled Temporal signs in as the owner of its databases. The
 // dump empties search_path, and every name here is in pg_catalog.
-const adoptOwnersBlock = "DO $owners$ DECLARE owner_name text; command text; BEGIN " +
+const adoptOwnersBlock = "DO $owners$ DECLARE owner_name text; command text; new_owner text := (SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database()); BEGIN " +
 	"FOREACH owner_name IN ARRAY string_to_array(current_setting('nullify.restore_owners'), ',') LOOP " +
-	"FOR command IN SELECT format('ALTER DEFAULT PRIVILEGES%s GRANT %s ON %s TO %s%s', CASE WHEN n.nspname IS NULL THEN '' ELSE format(' IN SCHEMA %I', n.nspname) END, a.privilege_type, " +
+	"FOR command IN SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I%s GRANT %s ON %s TO %s%s', new_owner, CASE WHEN n.nspname IS NULL THEN '' ELSE format(' IN SCHEMA %I', n.nspname) END, a.privilege_type, " +
 	"CASE d.defaclobjtype WHEN 'r' THEN 'TABLES' WHEN 'S' THEN 'SEQUENCES' WHEN 'f' THEN 'FUNCTIONS' WHEN 'T' THEN 'TYPES' WHEN 'n' THEN 'SCHEMAS' ELSE 'LARGE OBJECTS' END, " +
 	"CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END, CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END) " +
 	"FROM pg_default_acl d JOIN pg_roles r ON r.oid = d.defaclrole LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace, aclexplode(d.defaclacl) a " +
 	"WHERE r.rolname = owner_name AND a.grantee <> d.defaclrole LOOP EXECUTE command; END LOOP; " +
-	"EXECUTE format('REASSIGN OWNED BY %I TO CURRENT_USER', owner_name); EXECUTE format('DROP OWNED BY %I', owner_name); EXECUTE format('DROP ROLE %I', owner_name); " +
-	"RAISE WARNING 'role % owns objects of the backup and does not exist on this server: role % owns them now', owner_name, current_user; " +
+	"EXECUTE format('REASSIGN OWNED BY %I TO %I', owner_name, new_owner); EXECUTE format('DROP OWNED BY %I', owner_name); EXECUTE format('DROP ROLE %I', owner_name); " +
+	"RAISE WARNING 'role % owns objects of the backup and does not exist on this server: role % owns them now', owner_name, new_owner; " +
 	"END LOOP; END $owners$;"
 
 // tocSchemas parses the pg_restore --list lines "id; catalog oid KIND schema
