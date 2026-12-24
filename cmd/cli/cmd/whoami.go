@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
+	"slices"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/apierror"
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/output"
@@ -100,7 +103,9 @@ func expiryFields(unix int64) map[string]any {
 func checkMachineToken(ctx context.Context, hosts *commandAuthContext) (refused bool, err error) {
 	token, err := lib.GetNullifyToken(ctx, hosts.AuthHost, nullifyToken, githubToken)
 	if err != nil {
-		return true, err
+		var refusal *apierror.APIError
+		refused = errors.As(err, &refusal) && slices.Contains([]int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden}, refusal.StatusCode)
+		return refused, fmt.Errorf("cannot exchange the GitHub token: %w", err)
 	}
 
 	list, _, err := listOrgsFresh(ctx, hosts.DataHost, hosts.DataHost, token)

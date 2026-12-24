@@ -542,6 +542,44 @@ func TestWhoamiChecksAnAPIToken(t *testing.T) {
 	}
 }
 
+// whoami in GitHub Actions says that it is not signed in only when the server
+// refused to exchange the token.
+func TestWhoamiChecksTheGitHubActionsToken(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		status int
+		want   any
+	}{
+		{name: "the server refuses the token", status: http.StatusBadRequest, want: false},
+		{name: "the server is not available", status: http.StatusServiceUnavailable},
+		{name: "too many requests", status: http.StatusTooManyRequests},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			resetCommandFlags(t)
+			t.Setenv("NULLIFY_HOST", "acme.nullify.ai")
+			t.Setenv("NULLIFY_TOKEN", "")
+			t.Setenv("GITHUB_ACTIONS", "true")
+			t.Setenv("GITHUB_REPOSITORY", "acme/web")
+			githubToken = "gh-token"
+			oldTransport := http.DefaultTransport
+			t.Cleanup(func() { http.DefaultTransport = oldTransport })
+			http.DefaultTransport = roundTripperFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: tt.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":"no"}`))}, nil
+			})
+
+			whoamiCmd.SetContext(context.Background())
+			out := captureStdout(t, func() { require.NoError(t, whoamiCmd.RunE(whoamiCmd, nil)) })
+
+			var info map[string]any
+			require.NoError(t, json.Unmarshal([]byte(out), &info), out)
+			require.Equal(t, "github_actions", info["auth"])
+			require.Equal(t, tt.want, info["authenticated"])
+			require.Contains(t, info["error"], "cannot exchange the GitHub token")
+		})
+	}
+}
+
 // auth status and auth config report an invalid NULLIFY_HOST or config host
 // as an error, not as "no host configured".
 func TestAuthStatusReportsAnInvalidEnvOrConfigHost(t *testing.T) {
