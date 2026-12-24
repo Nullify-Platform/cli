@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/nullify-platform/cli/internal/output"
@@ -70,6 +72,16 @@ func checkReportReads(reports []scannerReport) error {
 		fmt.Fprintf(os.Stderr, "Warning: %d API requests failed while generating the report\n", failed)
 	}
 	return nil
+}
+
+// anyFindingOf reports whether a finding names the repository of scope as its
+// own. A finding without a repository does not count.
+func anyFindingOf(reports []scannerReport, scope repositoryScope) bool {
+	return slices.ContainsFunc(reports, func(report scannerReport) bool {
+		return report.ep.hasRepository && slices.ContainsFunc(report.findings, func(finding json.RawMessage) bool {
+			return strings.EqualFold(findingRepositoryID(finding), scope.id)
+		})
+	})
 }
 
 // reportRows counts each scanner's findings by their own severity, most

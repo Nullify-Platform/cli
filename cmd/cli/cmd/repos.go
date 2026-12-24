@@ -255,12 +255,17 @@ func monitoredRepository(repos []models.ModelsRepositoryPublic, name string) (mo
 // listAdminRepositories reads every page of GET /admin/repositories that matches search. An empty search lists every
 // repository.
 func listAdminRepositories(ctx context.Context, c *api.Client, search string) ([]models.ModelsRepositoryPublic, error) {
-	var all []models.ModelsRepositoryPublic
-	seen := map[string]bool{}
 	in := api.ListAdminRepositoriesInput{}
 	if search != "" {
 		in.Search = &search
 	}
+	return pageAdminRepositories(ctx, c, in)
+}
+
+// pageAdminRepositories reads every page of GET /admin/repositories that in selects.
+func pageAdminRepositories(ctx context.Context, c *api.Client, in api.ListAdminRepositoriesInput) ([]models.ModelsRepositoryPublic, error) {
+	var all []models.ModelsRepositoryPublic
+	seen := map[string]bool{}
 	for {
 		page, err := c.ListAdminRepositories(ctx, in)
 		if err != nil {
