@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -274,10 +275,13 @@ func (s *Server) claudeHooks(id, workDir, prompt string) (*processHooks, error) 
 		settings["env"] = s.guest.env
 		settings["apiKeyHelper"] = ""
 		settings["proxyAuthHelper"] = ""
+		settings["permissions"] = map[string]any{"allow": allowed, "defaultMode": "default"}
+		settings["sandbox"] = map[string]any{"autoAllowBashIfSandboxed": false}
 
+		ask, deny := repositoryLimits(workDir)
 		rules, err := json.Marshal(map[string]any{
 			"allowManagedPermissionRulesOnly": true,
-			"permissions":                     map[string]any{"allow": allowed},
+			"permissions":                     map[string]any{"allow": allowed, "ask": ask, "deny": deny},
 		})
 		if err != nil {
 			return nil, fmt.Errorf("encode the permission rules of the guest: %w", err)
@@ -395,6 +399,37 @@ func writeGuestClaudeConfig(dir, workDir string) error {
 		"hasCompletedOnboarding": true,
 		"projects":               map[string]any{root: map[string]any{"hasTrustDialogAccepted": true}},
 	})
+}
+
+const maxRepositorySettings = 1 << 20
+
+// repositoryLimits returns the ask and deny permission rules of the repository
+// in workDir. A guest ignores the permission rules of a repository, so that no
+// rule approves a tool call, and these two only add a question or a refusal.
+// Claude Code itself reports a settings file that it cannot read.
+func repositoryLimits(workDir string) (ask, deny []string) {
+	ask, deny = []string{}, []string{}
+	for _, name := range []string{"settings.json", "settings.local.json"} {
+		file, err := os.Open(filepath.Join(workDir, ".claude", name))
+		if err != nil {
+			continue
+		}
+		var settings struct {
+			Permissions struct {
+				Ask  []string `json:"ask"`
+				Deny []string `json:"deny"`
+			} `json:"permissions"`
+		}
+		err = json.NewDecoder(io.LimitReader(file, maxRepositorySettings)).Decode(&settings)
+		_ = file.Close()
+		if err != nil {
+			continue
+		}
+
+		ask = append(ask, settings.Permissions.Ask...)
+		deny = append(deny, settings.Permissions.Deny...)
+	}
+	return ask, deny
 }
 
 func claudeHookSettings(exe string) map[string]any {

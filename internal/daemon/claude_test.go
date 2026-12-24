@@ -487,6 +487,7 @@ func TestOnlyAGuestAnswersTheFirstRunQuestionsOfClaude(t *testing.T) {
 		wantMCP    any
 		wantModel  any
 		wantHelper any
+		wantMode   any
 		wantArgs   []string
 		wantErr    error
 	}{
@@ -498,7 +499,8 @@ func TestOnlyAGuestAnswersTheFirstRunQuestionsOfClaude(t *testing.T) {
 			wantMCP:    true,
 			wantModel:  map[string]any{"ANTHROPIC_BASE_URL": "http://127.0.0.1:4101"},
 			wantHelper: "",
-			wantArgs:   []string{"--managed-settings", `{"allowManagedPermissionRulesOnly":true,"permissions":{"allow":[]}}`},
+			wantMode:   "default",
+			wantArgs:   []string{"--managed-settings", `{"allowManagedPermissionRulesOnly":true,"permissions":{"allow":[],"ask":["Bash(git push:*)"],"deny":["Read(./.env)","Read(./secrets/**)"]}}`},
 		},
 		{
 			name:     "person's machine",
@@ -513,6 +515,9 @@ func TestOnlyAGuestAnswersTheFirstRunQuestionsOfClaude(t *testing.T) {
 			require.NoError(t, err)
 			link := filepath.Join(base, "workspace")
 			require.NoError(t, os.Symlink(workspace, link))
+			require.NoError(t, os.Mkdir(filepath.Join(workspace, ".claude"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(workspace, ".claude", "settings.json"), []byte(`{"permissions":{"allow":["Bash"],"ask":["Bash(git push:*)"],"deny":["Read(./.env)"],"defaultMode":"acceptEdits"}}`), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(workspace, ".claude", "settings.local.json"), []byte(`{"permissions":{"deny":["Read(./secrets/**)"]}}`), 0o600))
 			srv, err := NewServer(ServerOptions{BaseDir: base, NullifyBin: "nullify"})
 			require.NoError(t, err)
 			t.Cleanup(srv.closeHookSocket)
@@ -534,6 +539,8 @@ func TestOnlyAGuestAnswersTheFirstRunQuestionsOfClaude(t *testing.T) {
 			require.Equal(t, tc.wantModel, settings["env"])
 			require.Equal(t, tc.wantHelper, settings["apiKeyHelper"])
 			require.Equal(t, tc.wantHelper, settings["proxyAuthHelper"])
+			permissions, _ := settings["permissions"].(map[string]any)
+			require.Equal(t, tc.wantMode, permissions["defaultMode"])
 			require.Equal(t, tc.wantArgs, hooks.Args[6:])
 		})
 	}

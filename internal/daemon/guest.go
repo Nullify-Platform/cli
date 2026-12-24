@@ -260,6 +260,9 @@ func (g Guest) sessionRequest() CreateSessionRequest {
 		req.Env["ANTHROPIC_BASE_URL"] = anthropic
 		req.Env["ANTHROPIC_AUTH_TOKEN"] = guestRelayToken
 		req.Env["CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST"] = "1"
+		req.Env["CLAUDE_CODE_USE_BEDROCK"] = ""
+		req.Env["CLAUDE_CODE_USE_VERTEX"] = ""
+		req.Env["CLAUDE_CODE_USE_FOUNDRY"] = ""
 		req.Env["CLAUDE_CODE_ENABLE_TELEMETRY"] = ""
 		maps.Copy(req.Env, guestProxyEnv(os.Getenv))
 	}
