@@ -13,8 +13,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// exampleSecretFlags returns the Secret flags that setup needs for each
-// example values file of the chart.
+// exampleSecretFlags returns the flags that setup needs for each example values
+// file of the chart: those of its secrets, and the public ingress class that
+// values-minimal.yaml leaves to the operator, because onprem has no default.
 func exampleSecretFlags() map[string][]string {
 	github := []string{"--github-private-key", "--github-webhook-secret", "--github-client-secret"}
 	aiKeys := []string{"--anthropic-api-key", "--fireworks-api-key"}
@@ -35,7 +36,7 @@ func exampleSecretFlags() map[string][]string {
 		"values-bitbucket-datacenter.example.yaml": join(oidc, aiKeys),
 		"values-github-enterprise.example.yaml":    join(github, aiKeys),
 		"values-gitlab.example.yaml":               join([]string{"--gitlab-signin-client-secret"}, aiKeys),
-		"values-minimal.yaml":                      join(github, aiKeys),
+		"values-minimal.yaml":                      join(github, aiKeys, []string{"--webhook-ingress-class"}),
 		"values-production-ack.example.yaml":       join(github, oidc, aiKeys, postgres, temporal, store),
 		"values-production-aks.example.yaml":       join(github, oidc, []string{"--fireworks-api-key"}, postgres),
 		"values-production-eks.example.yaml":       join(github, oidc, []string{"--fireworks-api-key"}),
@@ -56,7 +57,7 @@ func exampleFiles(t *testing.T, chart string) []string {
 }
 
 // TestSetupTakesTheChartExamples checks that setup -f accepts each example
-// values file of the chart, and asks only for secrets.
+// values file of the chart, and asks only for what the file leaves out.
 func TestSetupTakesTheChartExamples(t *testing.T) {
 	secrets := exampleSecretFlags()
 	files := exampleFiles(t, chartDir(t))
@@ -200,7 +201,7 @@ func TestChartExamplesRenderAfterSetup(t *testing.T) {
 	secrets := exampleSecretFlags()
 	appKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
-	keyFiles := map[string]string{"--github-private-key": writeRSAKey(t, appKey)}
+	keyFiles := map[string]string{"--github-private-key": writeRSAKey(t, appKey), "--webhook-ingress-class": "nginx-public"}
 	ids := map[string][]string{"--github-private-key": {"--github-app-slug", "nullify", "--github-owner-type", "Organization", "--github-client-id", "Iv1.example"}}
 	for _, file := range files {
 		t.Run(filepath.Base(file), func(t *testing.T) {
