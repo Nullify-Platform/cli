@@ -3,6 +3,7 @@ package operator
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -295,6 +296,8 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 		releases  string
 		pending   string
 		madeAfter time.Duration
+		// broken is the write that fails in the first unlock.
+		broken    string
 		want      string
 		wantFreed int
 	}{
@@ -306,6 +309,8 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 		{name: "a configuration change", operation: operationConfig, journal: earlier, releases: installed, want: configAgain},
 		{name: "a configuration change in helm upgrade", operation: operationConfig, journal: earlier, releases: installed, pending: pendingUpgrade, want: configAgain, wantFreed: 1},
 		{name: "a configuration change, and a later helm upgrade by hand", operation: operationConfig, journal: earlier, releases: installed, pending: pendingUpgrade, madeAfter: 10 * time.Minute, want: configAgain},
+		{name: "a configuration change whose revision the first unlock could not mark", operation: operationConfig, journal: earlier, releases: installed, pending: pendingUpgrade, broken: " replace -f -", want: configAgain, wantFreed: 1},
+		{name: "a configuration change of a release that is gone", operation: operationConfig, journal: earlier, releases: "[]", pending: pendingUpgrade, want: configAgain},
 		{name: "secrets rotate", operation: operationRotate, journal: earlier, releases: installed, want: "next: run the same nullify selfhosted secrets rotate command again: until then, the workloads can have different values\n"},
 		{name: "restore before its journal", operation: operationRestore, journal: earlier, releases: installed, want: "next: the restore stopped before its first change: run it again\n"},
 		{name: "restore that finished", operation: operationRestore, journal: killed, releases: installed},
@@ -321,7 +326,7 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 			c.set(t, "made", time.Now().Add(tt.madeAfter).UTC().Format(time.RFC3339))
 			unlock := removeLock + " --apply --yes --confirm-release " + testConfirmation
 
-			c.set(t, "broken", "delete lease")
+			c.set(t, "broken", cmp.Or(tt.broken, "delete lease"))
 			_, err := runCommand(t, unlock)
 			require.ErrorContains(t, err, "run the same nullify selfhosted maintenance unlock command again")
 

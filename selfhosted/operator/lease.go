@@ -173,6 +173,11 @@ func acquireLease(ctx context.Context, k *kube, holder, operation string, now ti
 		l.Spec.AcquireTime = firstNonEmpty(current.Spec.AcquireTime, l.Spec.AcquireTime)
 	case ended == anyHolder || ended != "" && current.Spec.HolderIdentity == ended:
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: taking over the maintenance lock of %s from a run that ended or with --force (%s)\n", k.release, current.describe())
+		if operation == operationConfig {
+			// Only an unlock takes this over. When it is cut off, its next run
+			// finds the revision of the ended run by this time.
+			l.Spec.AcquireTime = firstNonEmpty(current.Spec.AcquireTime, l.Spec.AcquireTime)
+		}
 	case current.expired(now):
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the maintenance lock of %s expired (%s); taking it over\n", k.release, current.describe())
 	default:

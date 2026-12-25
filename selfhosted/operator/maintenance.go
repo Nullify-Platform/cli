@@ -528,8 +528,14 @@ func maintenanceUnlock(ctx context.Context, k *kube, in io.Reader, apply, yes bo
 	}
 	var pending *pendingRevision
 	if lease != nil && lease.operation() == operationConfig {
-		if pending, err = readPendingRevision(ctx, k); err != nil {
+		installed, err := k.releaseInstalled(ctx)
+		if err != nil {
 			return err
+		}
+		if installed {
+			if pending, err = readPendingRevision(ctx, k); err != nil {
+				return err
+			}
 		}
 	}
 	if pending != nil && (pending.Info.Status == pendingInstall || !pending.madeBy(lease)) {
@@ -556,8 +562,13 @@ func maintenanceUnlock(ctx context.Context, k *kube, in io.Reader, apply, yes bo
 		if err := pending.checkHookJobs(ctx, k); err != nil {
 			return err
 		}
-		if record, err = readHelmRecord(ctx, k, pending.Version); err != nil {
+		record, err = readHelmRecord(ctx, k, pending.Version)
+		if noAnswer(err) {
 			return err
+		}
+		if err != nil {
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: warning: %s stays pending, because the unlock cannot change its record: %v\n", pending.describe(k), err)
+			pending = nil
 		}
 	}
 	holder, ended, operation := newHolder(), "", operationUnlock
