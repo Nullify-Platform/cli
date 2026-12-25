@@ -266,6 +266,8 @@ func TestMaintenanceUnlock(t *testing.T) {
 // TestUnlockKeepsTheLockWhileAHookJobRuns unlocks a killed configuration change
 // whose migration still works: helm would refuse the next change.
 func TestUnlockKeepsTheLockWhileAHookJobRuns(t *testing.T) {
+	testHome(t)
+	t.Setenv("K8S_CONTEXT", "prod")
 	c := newUpgradeCluster(t, "", "", response{match: "helm*list*", out: installed},
 		response{match: "kubectl*get jobs *", out: `{"items":[{"metadata":{"name":"nullify-migrate","annotations":{"helm.sh/hook":"pre-upgrade"}},"status":{"active":1}}]}`})
 	c.set(t, "lease", strings.Replace(leaseJSON(t, "other@laptop/run-1", time.Now()), `"`+operationUpgrade+`"`, `"`+operationConfig+`"`, 1))
@@ -279,6 +281,40 @@ func TestUnlockKeepsTheLockWhileAHookJobRuns(t *testing.T) {
 	require.NotContains(t, c.events(t), "revision failed")
 	_, locked := c.state(t)
 	require.True(t, locked)
+}
+
+// TestUnlockWithoutAHelmRecord unlocks a killed configuration change whose
+// revision has no record that the unlock can change.
+func TestUnlockWithoutAHelmRecord(t *testing.T) {
+	const record = "kubectl*get secret sh.helm.release*"
+	tests := []struct {
+		name        string
+		record      response
+		wantErr     error
+		wantPrinted string
+		wantLocked  bool
+	}{
+		{name: "no record", record: response{match: record, exit: 1, stderr: `Error from server (NotFound): secrets "sh.helm.release.v1.nullify.v8" not found`}, wantPrinted: "stays pending"},
+		{name: "a record of another form", record: response{match: record, out: `{"data":{"release":"bm90IGhlbG0="}}`}, wantPrinted: "stays pending"},
+		{name: "the server gives an error", record: response{match: record, exit: 1, stderr: "Error from server: etcdserver: request timed out"}, wantErr: ErrCommand, wantLocked: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			t.Setenv("K8S_CONTEXT", "prod")
+			c := newUpgradeCluster(t, "", "", response{match: "helm*list*", out: installed}, tt.record)
+			c.set(t, "lease", strings.Replace(leaseJSON(t, "other@laptop/run-1", time.Now()), `"`+operationUpgrade+`"`, `"`+operationConfig+`"`, 1))
+			c.set(t, "pending", pendingUpgrade)
+			c.set(t, "made", time.Now().UTC().Format(time.RFC3339))
+
+			printed, err := runCommand(t, removeLock+" --apply --yes --confirm-release "+testConfirmation)
+
+			require.ErrorIs(t, err, tt.wantErr, printed)
+			require.Contains(t, printed, tt.wantPrinted)
+			_, locked := c.state(t)
+			require.Equal(t, tt.wantLocked, locked)
+		})
+	}
 }
 
 // TestUnlockNamesTheNextCommand ends the lock of a run that has no journal of its
@@ -296,6 +332,8 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 		releases  string
 		pending   string
 		madeAfter time.Duration
+		// broken is the write that fails in the first unlock.
+		broken    string
 		want      string
 		wantFreed int
 	}{
@@ -307,6 +345,8 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 		{name: "a configuration change", operation: operationConfig, journal: earlier, releases: installed, want: configAgain},
 		{name: "a configuration change in helm upgrade", operation: operationConfig, journal: earlier, releases: installed, pending: pendingUpgrade, want: configAgain, wantFreed: 1},
 		{name: "a configuration change, and a later helm upgrade by hand", operation: operationConfig, journal: earlier, releases: installed, pending: pendingUpgrade, madeAfter: 10 * time.Minute, want: configAgain},
+		{name: "a configuration change whose revision the first unlock could not mark", operation: operationConfig, journal: earlier, releases: installed, pending: pendingUpgrade, broken: " replace -f -", want: configAgain, wantFreed: 1},
+		{name: "a configuration change of a release that is gone", operation: operationConfig, journal: earlier, releases: "[]", pending: pendingUpgrade, want: configAgain},
 		{name: "secrets rotate", operation: operationRotate, journal: earlier, releases: installed, want: "next: run the same nullify selfhosted secrets rotate command again: until then, the workloads can have different values\n"},
 		{name: "restore before its journal", operation: operationRestore, journal: earlier, releases: installed, want: "next: the restore stopped before its first change: run it again\n"},
 		{name: "restore that finished", operation: operationRestore, journal: killed, releases: installed},
@@ -322,7 +362,7 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 			c.set(t, "made", time.Now().Add(tt.madeAfter).UTC().Format(time.RFC3339))
 			unlock := removeLock + " --apply --yes --confirm-release " + testConfirmation
 
-			c.set(t, "broken", "delete lease")
+			c.set(t, "broken", cmp.Or(tt.broken, "delete lease"))
 			_, err := runCommand(t, unlock)
 			require.ErrorContains(t, err, "run the same nullify selfhosted maintenance unlock command again")
 

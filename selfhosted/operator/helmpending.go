@@ -292,7 +292,11 @@ func readHelmRecord(ctx context.Context, k *kube, revision int) (*helmRecord, er
 	name := helmRecordName(k, revision)
 	r := &helmRecord{}
 	if err := k.getJSON(ctx, &r.secret, "secret", name); err != nil {
-		return nil, fmt.Errorf("%w: read Secret %s: %w", errHelmRecord, name, err)
+		err = fmt.Errorf("read Secret %s: %w", name, err)
+		if strings.Contains(err.Error(), "NotFound") {
+			return nil, fmt.Errorf("%w: %w", errHelmRecord, err)
+		}
+		return nil, err
 	}
 	data, _ := r.secret["data"].(map[string]any)
 	encoded, _ := data["release"].(string)
