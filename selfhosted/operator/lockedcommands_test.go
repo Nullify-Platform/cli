@@ -142,10 +142,18 @@ func TestRepairsAfterAFailedOperation(t *testing.T) {
 		resume    = "That run ended, and its upgrade is failed: continue it with nullify selfhosted upgrade --resume --apply"
 	)
 
-	doctor := func(t *testing.T) (string, error) {
-		_, err := (&settings{}).doctorFixes(t.Context(), testKube(), nil, &report{results: []checkResult{{check: admissionCheck, status: statusFail, fix: policyFix}}}, true)
-		return "", err
+	window := journalConfigMap(t, journal{Operation: operationMaintenance, Holder: holder, State: journalHeld})
+	doctorFixes := func(needed ...string) func(*testing.T) (string, error) {
+		r := &report{}
+		for _, fix := range needed {
+			r.results = append(r.results, checkResult{status: statusFail, fix: fix})
+		}
+		return func(t *testing.T) (string, error) {
+			_, err := (&settings{}).doctorFixes(t.Context(), testKube(), objectStoreValues("nullify-minio-users"), r, true)
+			return "", err
+		}
 	}
+	doctor, doctorAll := doctorFixes(policyFix, objectStoreUsersFix), doctorFixes(secretsInitFix, policyFix, objectStoreUsersFix)
 	drain := func(t *testing.T) (string, error) {
 		r := &report{out: new(strings.Builder)}
 		drainWorkers(t.Context(), testKube(), &chartValues{}, r)
@@ -156,6 +164,7 @@ func TestRepairsAfterAFailedOperation(t *testing.T) {
 		return stderr, err
 	}
 	const policy, build = " create -f -", "delete deployment nullify-pipelineworker-old"
+	const bucketJob = " delete job "
 	for _, tt := range []struct {
 		name        string
 		run         func(*testing.T) (string, error)
@@ -165,13 +174,14 @@ func TestRepairsAfterAFailedOperation(t *testing.T) {
 		wantText    string
 		wantChanges map[string]int
 	}{
-		{name: "doctor --fix after a failed upgrade", run: doctor, journal: failedUpgrade, lease: leaseJSON(t, holder, time.Now()), wantChanges: map[string]int{policy: 1, build: 0, "delete lease": 1}},
-		{name: "doctor --fix after a failed upgrade whose lock is gone", run: doctor, journal: failedUpgrade, wantChanges: map[string]int{policy: 1, build: 0, "delete lease": 1}},
-		{name: "doctor --fix after a failed upgrade that another run continues", run: doctor, journal: failedUpgrade, lease: leaseJSON(t, "other@laptop/run-1", time.Now()), wantErr: ErrMaintenanceLocked, wantText: stillRuns, wantChanges: map[string]int{policy: 0, build: 0, "delete lease": 0}},
-		{name: "doctor --fix while an upgrade runs", run: doctor, journal: killedUpgrade, lease: leaseJSON(t, holder, time.Now()), wantErr: ErrMaintenanceLocked, wantText: stillRuns, wantChanges: map[string]int{policy: 0, build: 0, "delete lease": 0}},
-		{name: "doctor --fix after a killed upgrade", run: doctor, journal: killedUpgrade, lease: leaseJSON(t, holder, time.Now().Add(-time.Hour)), wantErr: ErrMaintenanceLocked, wantText: dead, wantChanges: map[string]int{policy: 0, build: 0, "delete lease": 0}},
-		{name: "doctor --fix after a killed upgrade whose lock expired", run: doctor, journal: killedUpgrade, lease: leaseJSON(t, holder, time.Now().Add(-3*time.Hour)), wantErr: ErrUnfinishedJournal, wantText: dead, wantChanges: map[string]int{policy: 0, build: 0, "delete lease": 0}},
-		{name: "doctor --fix after a failed restore", run: doctor, journal: failedRestore, wantErr: ErrUnfinishedJournal, wantText: again, wantChanges: map[string]int{policy: 0, build: 0, "delete lease": 0}},
+		{name: "doctor --fix after a failed upgrade", run: doctor, journal: failedUpgrade, lease: leaseJSON(t, holder, time.Now()), wantChanges: map[string]int{policy: 1, bucketJob: 1, "delete lease": 1}},
+		{name: "doctor --fix after a failed upgrade whose lock is gone", run: doctor, journal: failedUpgrade, wantChanges: map[string]int{policy: 1, bucketJob: 1, "delete lease": 1}},
+		{name: "doctor --fix after a failed upgrade that another run continues", run: doctor, journal: failedUpgrade, lease: leaseJSON(t, "other@laptop/run-1", time.Now()), wantErr: ErrMaintenanceLocked, wantText: stillRuns, wantChanges: map[string]int{policy: 0, bucketJob: 0, " patch secret ": 0, "delete lease": 0}},
+		{name: "doctor --fix while an upgrade runs", run: doctorAll, journal: killedUpgrade, lease: leaseJSON(t, holder, time.Now()), wantErr: ErrMaintenanceLocked, wantText: stillRuns, wantChanges: map[string]int{policy: 0, bucketJob: 0, " patch secret ": 0, "delete lease": 0}},
+		{name: "doctor --fix after a killed upgrade", run: doctorAll, journal: killedUpgrade, lease: leaseJSON(t, holder, time.Now().Add(-time.Hour)), wantErr: ErrMaintenanceLocked, wantText: dead, wantChanges: map[string]int{policy: 0, bucketJob: 0, " patch secret ": 0, "delete lease": 0}},
+		{name: "doctor --fix after a killed upgrade whose lock expired", run: doctorAll, journal: killedUpgrade, lease: leaseJSON(t, holder, time.Now().Add(-3*time.Hour)), wantErr: ErrUnfinishedJournal, wantText: dead, wantChanges: map[string]int{policy: 0, bucketJob: 0, " patch secret ": 0, "delete lease": 0}},
+		{name: "doctor --fix after a failed restore", run: doctorAll, journal: failedRestore, wantErr: ErrUnfinishedJournal, wantText: again, wantChanges: map[string]int{policy: 0, bucketJob: 0, " patch secret ": 0, "delete lease": 0}},
+		{name: "doctor --fix in a maintenance window", run: doctor, journal: window, lease: leaseJSON(t, holder, time.Now()), wantChanges: map[string]int{policy: 1, bucketJob: 1, "delete lease": 0}},
 		{name: "doctor --drain-workers after a failed upgrade", run: drain, journal: failedUpgrade, lease: leaseJSON(t, holder, time.Now()), wantChanges: map[string]int{policy: 0, build: 1, "delete lease": 1}},
 		{name: "doctor --drain-workers after a killed upgrade", run: drain, journal: killedUpgrade, lease: leaseJSON(t, holder, time.Now().Add(-time.Hour)), wantErr: ErrChecksFailed, wantText: dead, wantChanges: map[string]int{policy: 0, build: 0, "delete lease": 0}},
 		{name: "license install after a failed upgrade", run: license, journal: failedUpgrade, lease: leaseJSON(t, holder, time.Now()), wantErr: ErrMaintenanceLocked, wantText: resume, wantChanges: map[string]int{" upgrade nullify ": 0, "delete lease": 0}},
@@ -184,12 +194,13 @@ func TestRepairsAfterAFailedOperation(t *testing.T) {
 			calls := fakeTools(t, []response{
 				{match: "helm*list*", out: installed},
 				{match: "helm*get values*", out: `{"ai":{"mode":"byo"}}`},
-				{match: "helm*get manifest*", out: "kind: ValidatingAdmissionPolicy\nmetadata: {name: nullify-jobs}\nspec: {failurePolicy: Fail}\n"},
+				{match: "helm*get manifest*", out: bucketManifest + "---\nkind: ValidatingAdmissionPolicy\nmetadata: {name: nullify-jobs}\nspec: {failurePolicy: Fail}\n"},
 				{match: "helm*status nullify*", out: `{"version":4,"info":{"status":"deployed"}}`},
 				{match: "kubectl*get configmap nullify-maintenance*", out: tt.journal},
 				{match: "kubectl*get secret nullify-generated*", out: generatedSecretJSON("install-a")},
 				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, claims)},
 				{match: "kubectl*get validating*", out: `{"items":[]}`},
+				{match: "kubectl*get job *", out: `{"status":{"conditions":[{"type":"Complete","status":"True"}]}}`},
 				{match: "kubectl*get deployments*", out: oldWorkerDeployment},
 			})
 			addFakeTool(t, calls, "kubectl", leaseKubectl+fakeTool)
@@ -203,6 +214,108 @@ func TestRepairsAfterAFailedOperation(t *testing.T) {
 			for call, want := range tt.wantChanges {
 				require.Len(t, callsWith(t, calls, call), want, call)
 			}
+		})
+	}
+}
+
+// TestDoctorOffersNoFixThatAnOpenOperationStops reads the preview of doctor --fix.
+func TestDoctorOffersNoFixThatAnOpenOperationStops(t *testing.T) {
+	const holder = "op@laptop/run-0"
+	for _, tt := range []struct {
+		name        string
+		journal     journal
+		lease       string
+		wantSafe    bool
+		wantCommand string
+	}{
+		{name: "a failed upgrade", journal: journal{Operation: operationUpgrade, Holder: holder, State: journalFailed}, wantSafe: true, wantCommand: "nullify selfhosted doctor --fix --apply"},
+		{name: "a maintenance window", journal: journal{Operation: operationMaintenance, Holder: holder, State: journalHeld}, wantSafe: true, wantCommand: "nullify selfhosted doctor --fix --apply"},
+		{name: "a killed upgrade", journal: journal{Operation: operationUpgrade, Holder: holder, State: journalRunning}, lease: leaseJSON(t, holder, time.Now().Add(-time.Hour)), wantCommand: "nullify selfhosted maintenance unlock --force"},
+		{name: "a failed restore", journal: journal{Operation: operationRestore, Holder: holder, State: journalFailed, BackupDir: "/backups/a"}, wantCommand: "nullify selfhosted restore --from /backups/a"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeTools(t, []response{
+				{match: "helm*status nullify*", out: `{"version":4,"info":{"status":"deployed"}}`},
+				{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, tt.journal)},
+				{match: "kubectl*get lease*", out: tt.lease},
+			})
+			r := &report{results: []checkResult{{status: statusFail, fix: policyFix}}}
+
+			fixes, err := (&settings{}).doctorFixes(t.Context(), testKube(), nil, r, false)
+
+			require.NoError(t, err)
+			require.Equal(t, "admission-policies", fixes[0].Name)
+			require.Equal(t, tt.wantSafe, fixes[0].Safe)
+			require.Equal(t, tt.wantCommand, fixes[0].Command)
+			requireNoWrites(t, calls)
+		})
+	}
+}
+
+// TestALicenseInstallThatASignalStopsCanRunAgain stops the helm upgrade of the
+// licence settings, and runs the same command on the revision that it left.
+func TestALicenseInstallThatASignalStopsCanRunAgain(t *testing.T) {
+	const (
+		deployedNow = `{"version":3,"info":{"status":"deployed"}}`
+		history     = `[{"revision":3,"status":"deployed","chart":"nullify-1.2.0"},{"revision":4,"status":"pending-upgrade","chart":"nullify-1.2.0"}]`
+	)
+	pending := func(age time.Duration) string {
+		return `{"version":4,"info":{"status":"pending-upgrade","last_deployed":"` + time.Now().Add(-age).UTC().Format(time.RFC3339) + `"}}`
+	}
+	claims := euGatewayLicense
+	claims.InstallID = "install-a"
+	decided, err := licenseSettings(claims)
+	require.NoError(t, err)
+	applied := string(mustJSON(t, licenseValues(append(decided, licenseSetting{path: licenseSecretPath, value: "nullify-license"}))))
+	for _, tt := range []struct {
+		name         string
+		status, next string
+		values       string
+		jobs         string
+		signalAt     string
+		wantErr      error
+		wantText     string
+		wantFailed   int
+		wantUpgrades int
+		wantFreed    int
+	}{
+		{name: "a signal in helm upgrade", status: deployedNow, next: pending(0), values: `{"ai":{"mode":"byo"}}`, jobs: `{"items":[]}`, signalAt: "upgrading it on the same chart",
+			wantErr: ErrInterrupted, wantText: "Run the same command again to complete it", wantFailed: 1, wantFreed: 1},
+		{name: "a signal while a hook Job works", status: deployedNow, next: pending(0), values: `{"ai":{"mode":"byo"}}`, jobs: `{"items":[{"metadata":{"name":"nullify-migrate","annotations":{"helm.sh/hook":"pre-upgrade"}},"status":{"active":1}}]}`, signalAt: "upgrading it on the same chart",
+			wantErr: ErrMaintenanceKept, wantText: "maintenance unlock --force, which marks the revision failed"},
+		{name: "again on a pending revision that no helm command works on", status: pending(24 * time.Hour), values: applied, jobs: `{"items":[]}`, signalAt: "no such text", wantFailed: 1, wantUpgrades: 1, wantFreed: 1},
+		{name: "again on a pending revision that helm can work on", status: pending(0), values: applied, jobs: `{"items":[]}`, signalAt: "no such text", wantErr: ErrHelmPending, wantText: "can still run", wantFreed: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			signals := make(chan os.Signal, 1)
+			replaceSignals(t, signals)
+			calls := fakeToolsWithInput(t, []response{
+				{match: "helm*list*", out: installed},
+				{match: "helm*status nullify*", out: tt.status, next: tt.next},
+				{match: "helm*history nullify*", out: history},
+				{match: "helm*get values*--revision 3*", out: `{"ai":{"mode":"byo"}}`},
+				{match: "helm*get values*", out: tt.values},
+				{match: "kubectl*get secret nullify-generated*", out: generatedSecretJSON("install-a")},
+				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, claims)},
+				{match: "kubectl*get secret sh.helm.release.v1.nullify.v4*", out: helmSecret(t, "1.2.0")},
+				{match: "kubectl*get namespace kube-system*", out: "3f2a9c1b-0000"},
+				{match: "kubectl*get jobs*", out: tt.jobs},
+			})
+			addFakeTool(t, calls, "kubectl", leaseKubectl+fakeTool)
+			root, _ := commandRoot(t, "--kube-context", "prod", "license", "install", "--pending", "--chart", "/chart", "--apply")
+			root.SetErr(&stopWriter{text: tt.signalAt, cancel: func() {
+				signals <- os.Interrupt
+				time.Sleep(500 * time.Millisecond)
+			}})
+
+			err := root.Execute()
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, fmt.Sprint(err), tt.wantText)
+			require.Len(t, callsWith(t, calls, " replace -f -"), tt.wantFailed)
+			require.Len(t, callsWith(t, calls, " upgrade nullify "), tt.wantUpgrades)
+			require.Len(t, callsWith(t, calls, "delete lease"), tt.wantFreed)
 		})
 	}
 }

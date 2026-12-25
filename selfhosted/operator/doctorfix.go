@@ -35,8 +35,13 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 		fixes = append(fixes, fix)
 		runs = append(runs, run)
 	}
-	locked := func(run func(context.Context) error) func(context.Context) error {
-		return func(ctx context.Context) error { return repairUnderLease(ctx, k, operationDoctor, run) }
+	state, stateErr := readMaintenanceState(ctx, k)
+	addLocked := func(fix DoctorFix, run func(context.Context) error) {
+		if !apply && stateErr == nil && (state.running() || state.Journal.unfinished() && !state.Journal.allowsRepair()) {
+			fix.Safe, fix.Command = false, state.endCommand()
+			fix.Detail += ". An open operation must end first: see the command, then run doctor --fix again"
+		}
+		add(fix, func(ctx context.Context) error { return repairUnderLease(ctx, k, operationDoctor, run) })
 	}
 
 	pull, initNeeded, keysLost, usersMissing, policies := false, false, false, false, false
@@ -81,24 +86,23 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 			Command: "nullify selfhosted restore --from <backup> --secrets-key <key> --secrets-only --only-missing"}, nil)
 	}
 	if initNeeded && values != nil {
-		add(DoctorFix{Name: "secrets-init", Safe: true, Detail: "add the missing install keys and generated Secrets; existing values do not change",
-			Command: secretsInitFix}, locked(func(ctx context.Context) error {
+		addLocked(DoctorFix{Name: "secrets-init", Safe: true, Detail: "add the missing install keys and generated Secrets; existing values do not change",
+			Command: secretsInitFix}, func(ctx context.Context) error {
 			return initSecretsChecked(ctx, k, values, keyGuard{newKeys: func(ctx context.Context) error { return s.checkNewKeys(ctx, k, values, "") }})
-		}))
+		})
 	}
 	if usersMissing && values != nil {
-		add(DoctorFix{Name: "object-store-users", Safe: true, Detail: "run the bucket Job again, which makes the object store users and fills Secret " + values.facts.Blob.UsersSecret,
-			Command: "nullify selfhosted doctor --fix --apply"}, locked(func(ctx context.Context) error { return rerunBucketJob(ctx, k, values) }))
+		addLocked(DoctorFix{Name: "object-store-users", Safe: true, Detail: "run the bucket Job again, which makes the object store users and fills Secret " + values.facts.Blob.UsersSecret,
+			Command: "nullify selfhosted doctor --fix --apply"}, func(ctx context.Context) error { return rerunBucketJob(ctx, k, values) })
 	}
 	if policies {
-		add(DoctorFix{Name: "admission-policies", Safe: true, Detail: "write the missing and changed admission policies of the installed release again",
-			Command: "nullify selfhosted doctor --fix --apply"}, locked(func(ctx context.Context) error { return restorePolicies(ctx, k) }))
+		addLocked(DoctorFix{Name: "admission-policies", Safe: true, Detail: "write the missing and changed admission policies of the installed release again",
+			Command: "nullify selfhosted doctor --fix --apply"}, func(ctx context.Context) error { return restorePolicies(ctx, k) })
 	}
-	state, stateErr := readMaintenanceState(ctx, k)
 	if p, err := readPendingRevision(ctx, k); err == nil && p != nil {
-		fix, run := DoctorFix{Name: "helm-pending", Detail: p.explain(ctx, k).Error()}, locked(func(ctx context.Context) error {
-			return freeStaleRevision(ctx, k, nil, s.timeoutValue(), time.Now())
-		})
+		fix, run := DoctorFix{Name: "helm-pending", Detail: p.explain(ctx, k).Error()}, func(ctx context.Context) error {
+			return repairUnderLease(ctx, k, operationDoctor, func(ctx context.Context) error { return freeStaleRevision(ctx, k, nil, s.timeoutValue(), time.Now()) })
+		}
 		switch {
 		case stateErr != nil:
 			fix.Command, run = "nullify selfhosted maintenance status", nil

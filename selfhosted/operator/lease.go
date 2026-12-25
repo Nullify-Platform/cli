@@ -250,18 +250,23 @@ func underLease(ctx context.Context, k *kube, operation string, change func(cont
 	return holdFor(ctx, k, operation, "", change)
 }
 
-// repairUnderLease is underLease for a command that can remove the cause of a
-// failed upgrade, so it also runs while such an upgrade waits for --resume. It
-// takes the Lease of the ended run over and frees it: the journal still refuses
-// all other operations. After a failed restore or rollback it refuses, because the
-// databases can be half restored.
+// repairUnderLease is underLease for a command that repairs the release, which also
+// runs in the operations of allowsRepair. In a maintenance window, the lock of the
+// window stays. After a failed upgrade, it takes the Lease of the ended run over and
+// frees it: the journal still refuses all other operations.
 func repairUnderLease(ctx context.Context, k *kube, operation string, change func(context.Context) error) error {
 	j, err := readJournal(ctx, k)
 	if err != nil {
 		return err
 	}
-	if !j.continues(operationUpgrade) {
+	if !j.allowsRepair() {
 		return underLease(ctx, k, operation, change)
+	}
+	if j.inWindow() {
+		if _, err := checkNoActiveRun(ctx, k, time.Now()); err != nil {
+			return err
+		}
+		return change(ctx)
 	}
 	return holdFor(ctx, k, operation, j.Holder, change)
 }
@@ -279,6 +284,12 @@ func holdFor(ctx context.Context, k *kube, operation, ended string, change func(
 	err := runHeld(sig, k, holder, operation, change)
 	if errors.Is(err, ErrLeaseLost) {
 		return fmt.Errorf("%w. Another run can change release %s now, so this one stopped. Run the same command again when that run ended", err, k.release)
+	}
+	if errors.Is(err, ErrMaintenanceKept) {
+		return err
+	}
+	if errors.Is(err, ErrInterrupted) {
+		err = fmt.Errorf("%w. What this command changed before that stays. Run the same command again to complete it", err)
 	}
 	return errors.Join(err, freeLock(sig.cleanup, k, holder, operation))
 }

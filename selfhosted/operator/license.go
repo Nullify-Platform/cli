@@ -240,13 +240,24 @@ func (s *settings) finishPendingLicense(cmd *cobra.Command, k *kube, none error)
 }
 
 // applyLicenseSettings gives the release the settings of its licence under the
-// maintenance Lease. It takes no Lease when the release has them.
+// maintenance Lease. It takes no Lease when the release has them. A helm command
+// that a signal ended leaves a pending revision, which helm refuses to upgrade: it is
+// marked failed, so that the same command can run again.
 func (s *settings) applyLicenseSettings(cmd *cobra.Command, k *kube) error {
 	drift, err := s.releaseLicenseDrift(cmd.Context(), k)
 	if err != nil || len(drift) == 0 {
 		return err
 	}
-	return underLease(cmd.Context(), k, operationConfig, func(ctx context.Context) error { return s.reapplyLicenseValues(ctx, cmd, k) })
+	return underLease(cmd.Context(), k, operationConfig, func(ctx context.Context) error {
+		if err := freeStaleRevision(ctx, k, nil, s.timeoutValue(), time.Now()); err != nil {
+			return err
+		}
+		err := s.reapplyLicenseValues(ctx, cmd, k)
+		if interruption(ctx) == nil {
+			return err
+		}
+		return errors.Join(err, endPendingRevision(context.WithoutCancel(ctx), k))
+	})
 }
 
 func licenseShowCommand(s *settings) *cobra.Command {
