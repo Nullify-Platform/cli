@@ -192,7 +192,7 @@ func TestLicenseInstallSaysThatTheLicenceIsStoredWhenItsSettingsFail(t *testing.
 		want     []string
 	}{
 		{name: "helm fails", wantExit: ExitFailed, want: []string{"and stays there", "helm upgrade nullify: exit 1"}},
-		{name: "another operation holds the release", lease: leaseJSON(t, "other@laptop/run-0", time.Now()), wantExit: ExitNeedsAction, want: []string{"its settings are not applied to the release, because another operation holds it"}},
+		{name: "another operation holds the release", lease: leaseJSON(t, "other@laptop/run-0", time.Now()), wantExit: ExitBusy, want: []string{"but its settings are not applied to the release", "other@laptop/run-0"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeToolsWithInput(t, []response{

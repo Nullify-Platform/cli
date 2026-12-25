@@ -603,6 +603,9 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 			if j == nil {
 				return fmt.Errorf("%w: %s holds it", ErrMaintenanceLocked, held.Spec.HolderIdentity)
 			}
+			if !j.unfinished() {
+				return lockedError(ctx, k, held)
+			}
 			if j.Operation == operationUpgrade && j.State != journalHeld {
 				return fmt.Errorf("%w: the maintenance lock belongs to the unfinished %s; run nullify selfhosted migrate up --resume --apply to migrate for it", ErrMaintenanceLocked, j.Operation)
 			}

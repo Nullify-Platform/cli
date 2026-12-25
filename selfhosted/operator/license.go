@@ -156,19 +156,28 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 				}
 				return previewLicenseInstall(cmd, k, o, bundle)
 			}
+			if o.pending && refs.Installed {
+				if err := checkReleaseFree(cmd.Context(), k, time.Now()); err != nil {
+					return fmt.Errorf("%w. Nothing changed", err)
+				}
+			}
 			if err := installLicense(cmd.Context(), k, o, bundle); err != nil {
 				return err
 			}
 			if !refs.Installed {
 				return nil
 			}
+			again := "run the same license install command again"
+			if o.pending {
+				again = "run nullify selfhosted upgrade --apply" + s.targetFlags() + ", which gives the release the settings of the stored licence"
+			}
 			if err := checkReleaseFree(cmd.Context(), k, time.Now()); err != nil {
-				return &outcomeError{code: ExitNeedsAction, err: fmt.Errorf("the licence is stored in Secret %s, but its settings are not applied to the release, because another operation holds it: %w. "+
-					"When that operation ended, run the same license install command again", o.secret, err)}
+				return fmt.Errorf("the licence is stored in Secret %s, but its settings are not applied to the release: %w. "+
+					"After that, %s", o.secret, err, again)
 			}
 			if err := s.reapplyLicenseValues(cmd, k); err != nil {
 				return fmt.Errorf("the licence is stored in Secret %s and stays there; only its settings are not applied to the release: %w. "+
-					"To try again, run the same license install command again", o.secret, err)
+					"To try again, %s", o.secret, err, again)
 			}
 			return nil
 		},

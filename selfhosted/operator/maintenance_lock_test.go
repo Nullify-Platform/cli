@@ -107,6 +107,8 @@ func TestMigrateUpWithoutResumeNeverRemovesAnotherLease(t *testing.T) {
 			journal: journal{Operation: operationMaintenance, Holder: other, State: journalHeld}},
 		{name: "an upgrade that waits for a resume is refused",
 			journal: journal{Operation: operationUpgrade, Holder: other, State: journalFailed}, wantErr: ErrMaintenanceLocked, want: "migrate up --resume --apply"},
+		{name: "an upgrade that is done and kept its lock",
+			journal: journal{Operation: operationUpgrade, Holder: other, State: journalDone}, wantErr: ErrMaintenanceLocked, want: "free the lock with nullify selfhosted maintenance"},
 		{name: "a run in progress is refused",
 			journal: journal{Operation: operationUpgrade, Holder: other, State: journalRunning}, wantErr: ErrMaintenanceLocked},
 	}
