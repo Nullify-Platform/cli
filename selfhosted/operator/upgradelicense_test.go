@@ -200,6 +200,7 @@ func TestLicenseInstallSaysThatTheLicenceIsStoredWhenItsSettingsFail(t *testing.
 				{match: "kubectl*get lease*", out: tt.lease},
 				{match: "helm*list*", out: installed},
 				{match: "helm*get values*", out: `{"billing":{"mode":"","cloud":{"region":"","url":""}},"ai":{"mode":"byo"},"license":{"existingSecret":""}}`},
+				{match: "helm*status nullify*", out: `{"version":4,"info":{"status":"deployed"}}`},
 				{match: "helm* upgrade *", exit: 1, stderr: "Error: timed out"},
 				{match: "kubectl*get secret nullify-generated*", out: generatedSecretJSON("install-a")},
 				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, claims)},

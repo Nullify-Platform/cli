@@ -138,8 +138,9 @@ func TestRepairsAfterAFailedOperation(t *testing.T) {
 	const (
 		stillRuns = "a run renews it every 5m0s, so it still runs, or it ended a short time ago. Wait until it ends"
 		dead      = "so it probably no longer runs. When that run no longer runs, for example because it was killed, run nullify selfhosted maintenance unlock --force"
+		deadProd  = "so it probably no longer runs. When that run no longer runs, for example because it was killed, run nullify selfhosted --kube-context prod maintenance unlock --force"
 		again     = "restore by op@laptop/run-0 is failed; run nullify selfhosted restore --from /backups/a"
-		resume    = "That run ended, and its upgrade is failed: continue it with nullify selfhosted upgrade --resume --apply"
+		resume    = "That run ended, and its upgrade is failed: continue it with nullify selfhosted --kube-context prod upgrade --resume --apply"
 	)
 
 	window := journalConfigMap(t, journal{Operation: operationMaintenance, Holder: holder, State: journalHeld})
@@ -174,8 +175,8 @@ func TestRepairsAfterAFailedOperation(t *testing.T) {
 		wantText    string
 		wantChanges map[string]int
 	}{
-		{name: "doctor --fix after a failed upgrade", run: doctor, journal: failedUpgrade, lease: leaseJSON(t, holder, time.Now()), wantChanges: map[string]int{policy: 1, bucketJob: 1, "delete lease": 1}},
-		{name: "doctor --fix after a failed upgrade whose lock is gone", run: doctor, journal: failedUpgrade, wantChanges: map[string]int{policy: 1, bucketJob: 1, "delete lease": 1}},
+		{name: "doctor --fix after a failed upgrade", run: doctor, journal: failedUpgrade, lease: leaseJSON(t, holder, time.Now()), wantChanges: map[string]int{policy: 1, bucketJob: 1, "delete lease": 2}},
+		{name: "doctor --fix after a failed upgrade whose lock is gone", run: doctor, journal: failedUpgrade, wantChanges: map[string]int{policy: 1, bucketJob: 1, "delete lease": 2}},
 		{name: "doctor --fix after a failed upgrade that another run continues", run: doctor, journal: failedUpgrade, lease: leaseJSON(t, "other@laptop/run-1", time.Now()), wantErr: ErrMaintenanceLocked, wantText: stillRuns, wantChanges: map[string]int{policy: 0, bucketJob: 0, " patch secret ": 0, "delete lease": 0}},
 		{name: "doctor --fix while an upgrade runs", run: doctorAll, journal: killedUpgrade, lease: leaseJSON(t, holder, time.Now()), wantErr: ErrMaintenanceLocked, wantText: stillRuns, wantChanges: map[string]int{policy: 0, bucketJob: 0, " patch secret ": 0, "delete lease": 0}},
 		{name: "doctor --fix after a killed upgrade", run: doctorAll, journal: killedUpgrade, lease: leaseJSON(t, holder, time.Now().Add(-time.Hour)), wantErr: ErrMaintenanceLocked, wantText: dead, wantChanges: map[string]int{policy: 0, bucketJob: 0, " patch secret ": 0, "delete lease": 0}},
@@ -185,7 +186,7 @@ func TestRepairsAfterAFailedOperation(t *testing.T) {
 		{name: "doctor --drain-workers after a failed upgrade", run: drain, journal: failedUpgrade, lease: leaseJSON(t, holder, time.Now()), wantChanges: map[string]int{policy: 0, build: 1, "delete lease": 1}},
 		{name: "doctor --drain-workers after a killed upgrade", run: drain, journal: killedUpgrade, lease: leaseJSON(t, holder, time.Now().Add(-time.Hour)), wantErr: ErrChecksFailed, wantText: dead, wantChanges: map[string]int{policy: 0, build: 0, "delete lease": 0}},
 		{name: "license install after a failed upgrade", run: license, journal: failedUpgrade, lease: leaseJSON(t, holder, time.Now()), wantErr: ErrMaintenanceLocked, wantText: resume, wantChanges: map[string]int{" upgrade nullify ": 0, "delete lease": 0}},
-		{name: "license install after a killed upgrade", run: license, journal: killedUpgrade, lease: leaseJSON(t, holder, time.Now().Add(-time.Hour)), wantErr: ErrMaintenanceLocked, wantText: dead, wantChanges: map[string]int{" upgrade nullify ": 0, "delete lease": 0}},
+		{name: "license install after a killed upgrade", run: license, journal: killedUpgrade, lease: leaseJSON(t, holder, time.Now().Add(-time.Hour)), wantErr: ErrMaintenanceLocked, wantText: deadProd, wantChanges: map[string]int{" upgrade nullify ": 0, "delete lease": 0}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			testHome(t)
