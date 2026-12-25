@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -188,6 +189,29 @@ func bundleFiles(t *testing.T, r io.Reader) map[string]string {
 		files[header.Name] = string(data)
 	}
 	return files
+}
+
+// TestLogTail writes a log in chunks that do not end at the end of a line.
+func TestLogTail(t *testing.T) {
+	const left = "... lines left out: the bundle keeps the last 0 MiB of the log of each container, and no line longer than that\n"
+	for _, tt := range []struct{ name, log, want string }{
+		{name: "a short log without a last newline", log: "[pod/a/b] one\n[pod/a/b] two", want: "[pod/a/b] one\n[pod/a/b] two\n"},
+		{name: "the last lines", log: "[pod/a/b] one\n[pod/a/b] two\n[pod/a/b] three\n", want: "[pod/a/b] " + left + "[pod/a/b] two\n[pod/a/b] three\n"},
+		{name: "each container has its own limit", log: "[pod/a/b] one\n[pod/a/b] two\n[pod/a/c] one\n[pod/a/c] two\n",
+			want: "[pod/a/b] one\n[pod/a/b] two\n[pod/a/c] one\n[pod/a/c] two\n"},
+		{name: "a line over the limit", log: "[pod/a/b] one\n[pod/a/b] " + strings.Repeat("x", 50) + "\n", want: "[pod/a/b] " + left + "[pod/a/b] one\n"},
+	} {
+		for _, size := range []int{1, 7, 1000} {
+			t.Run(fmt.Sprintf("%s in chunks of %d", tt.name, size), func(t *testing.T) {
+				tail := &logTail{limit: 30}
+
+				_, err := io.CopyBuffer(struct{ io.Writer }{tail}, struct{ io.Reader }{strings.NewReader(tt.log)}, make([]byte, size))
+
+				require.NoError(t, err)
+				require.Equal(t, tt.want, string(tail.bytes()))
+			})
+		}
+	}
 }
 
 // TestSupportBundleWithoutAnyRead collects a bundle when some or all of the reads

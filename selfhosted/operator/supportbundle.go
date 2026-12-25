@@ -109,7 +109,7 @@ func supportBundle(ctx context.Context, k *kube, output, since string, summaryOn
 		return nil
 	}
 	if !b.read {
-		return fmt.Errorf("no read of the cluster worked, so %s holds only the errors: %w", output, b.firstErr)
+		return fmt.Errorf("no read of the cluster worked without an error; %s holds the errors: %w", output, b.firstErr)
 	}
 	_, _ = fmt.Fprintf(k.stdout, "wrote %s (%d files, %d collection errors listed in errors.txt)\n", output, b.files, len(b.failures))
 	return nil
@@ -241,6 +241,7 @@ func (b *bundle) podDetails(ctx context.Context, namespace, dir, since string) {
 		b.fail(dir+"pods", err)
 		return
 	}
+	b.read = true
 	var pods struct {
 		Items []struct {
 			Metadata struct {
@@ -327,7 +328,7 @@ func (b *bundle) addRead(path string, out []byte, err error) {
 
 // logTail keeps the last lines of each container of kubectl logs --prefix, at
 // most limit bytes each. It drops whole lines only, because the masking of a
-// credential needs the whole line.
+// credential needs the whole line, and it drops a line that is longer than limit.
 type logTail struct {
 	limit    int
 	sections []*logSection
@@ -368,6 +369,10 @@ func (t *logTail) endLine() {
 	}
 
 	s := t.sections[len(t.sections)-1]
+	if len(t.line) >= t.limit {
+		t.line, s.dropped = nil, true
+		return
+	}
 	s.lines = append(s.lines, append(t.line, '\n'))
 	s.size += len(t.line) + 1
 	t.line = nil
@@ -386,7 +391,7 @@ func (t *logTail) bytes() []byte {
 	var out bytes.Buffer
 	for _, s := range t.sections {
 		if s.dropped {
-			_, _ = fmt.Fprintf(&out, "%s... earlier lines left out: the bundle keeps the last %d MiB of each container\n", s.prefix, t.limit>>20)
+			_, _ = fmt.Fprintf(&out, "%s... lines left out: the bundle keeps the last %d MiB of the log of each container, and no line longer than that\n", s.prefix, t.limit>>20)
 		}
 		for _, line := range s.lines {
 			out.Write(line)
