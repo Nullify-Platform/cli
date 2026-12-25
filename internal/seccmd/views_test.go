@@ -99,7 +99,7 @@ func TestReadViews(t *testing.T) {
 				ok("GET", "/dast/pentest/applications/01KXH83DVSSCRA1PF9NER6H813/estimate", `{"estimate":{"basedOnHistoricalRuns":0,"confidence":"low","durationSeconds":150,"inputTokens":120000,"llmCostUsdCents":4,"outputTokens":9000,"source":"heuristic"}}`),
 				ok("GET", "/dast/pentest/applications/01KXH83DVSSCRA1PF9NER6H813/preflight/latest", `{}`),
 			},
-			want: "Pentest estimate for 01KXH83DVSSCRA1PF9NER6H813: about 2 minutes and US$0.04 of AI cost (low confidence, from heuristic, 0 earlier runs).\n" +
+			want: "Pentest estimate for 01KXH83DVSSCRA1PF9NER6H813: about 2 minutes (low confidence, from heuristic, 0 earlier runs).\n" +
 				"No readiness check has run for this application.\n" +
 				"To request a pentest, use the Pentests page of the Nullify dashboard.",
 		},
@@ -242,7 +242,8 @@ func TestUsage(t *testing.T) {
 	got, err := f.service("", "").Usage(context.Background(), "chat-1", since)
 
 	require.NoError(t, err)
-	require.Equal(t, "Nullify chat cost since 10 Dec 09:00: US$0.05 over 3 runs for your whole organisation. The usage ledger does not record which chat a run belongs to, so this is not the cost of this chat alone.", got)
+	require.Equal(t, "Nullify chat usage since 10 Dec 09:00: 3 runs for your whole organisation. The usage ledger does not record which chat a run belongs to, so this is not the usage of this chat alone.", got)
+	require.NotContains(t, got, "$")
 }
 
 func TestDoctor(t *testing.T) {

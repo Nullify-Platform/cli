@@ -225,8 +225,8 @@ func pentestReadiness(ctx context.Context, c *api.Client, appID string) (string,
 
 	var b strings.Builder
 	e := estimate.Estimate
-	fmt.Fprintf(&b, "Pentest estimate for %s: about %d minutes and US$%.2f of AI cost (%s confidence, from %s, %d earlier runs).\n",
-		output.Cell(appID, 40), e.DurationSeconds/60, float64(e.LlmCostUsdCents)/100, output.Cell(string(e.Confidence), 20), output.Cell(string(e.Source), 20), e.BasedOnHistoricalRuns)
+	fmt.Fprintf(&b, "Pentest estimate for %s: about %d minutes (%s confidence, from %s, %d earlier runs).\n",
+		output.Cell(appID, 40), e.DurationSeconds/60, output.Cell(string(e.Confidence), 20), output.Cell(string(e.Source), 20), e.BasedOnHistoricalRuns)
 	if p := latest.Preflight; p == nil {
 		b.WriteString("No readiness check has run for this application.\n")
 	} else {
