@@ -249,7 +249,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 			}
 			o.release.chart = chartSource{ref: s.chart, version: s.version}
 			o.release.values = s.values
-			o.release.timeout = s.timeoutValue()
+			o.release.timeout, o.timeoutGiven = s.timeoutValue(), s.timeoutGiven()
 			o.backup.timeout = o.release.timeout
 			o.cliVersion = cmd.Root().Version
 			o.yes = s.g.yes
@@ -688,7 +688,7 @@ func rollbackCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			o.timeout, o.timeoutGiven = s.timeoutValue(), settingFromEnv(s.timeout, "K8S_TIMEOUT", "") != ""
+			o.timeout, o.timeoutGiven = s.timeoutValue(), s.timeoutGiven()
 			o.yes = s.g.yes
 			return withResult(cmd, k, func() (any, error) {
 				err := rollback(cmd.Context(), k, cmd.InOrStdin(), o)
@@ -892,7 +892,7 @@ func backupCommand(s *settings) *cobra.Command {
 			}
 			if err := backupRun(ctx, k, o); err != nil {
 				if o.inCluster {
-					return result, stoppedRun(ctx, err, "The backup Job or Backup object of this run can still run and complete in the cluster: kubectl --namespace "+k.namespace+" get jobs shows the Job", "status")
+					return result, stoppedRun(ctx, err, fmt.Sprintf("The backup of this run can still run and complete in the cluster. See its Job with kubectl --context %s --namespace %s get jobs, and the base backup of CloudNativePG with get backups.postgresql.cnpg.io", k.context, k.namespace), "status")
 				}
 				return result, stoppedRun(ctx, err, "No backup was written", "")
 			}

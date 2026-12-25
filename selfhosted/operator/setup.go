@@ -1175,7 +1175,7 @@ func (r *setupRun) install(ctx context.Context) error {
 	if err := checkHelmNotPending(ctx, k); err != nil {
 		return err
 	}
-	if r.releaseExists {
+	if r.releaseExists && r.values.UsesExternalPostgres() {
 		if err := checkNoMigrationRunning(ctx, k); err != nil {
 			return err
 		}

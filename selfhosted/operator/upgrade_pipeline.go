@@ -41,6 +41,7 @@ var retryDelay = 3 * time.Second
 // upgradeOptions are the inputs of nullify selfhosted upgrade.
 type upgradeOptions struct {
 	release       releaseOptions
+	timeoutGiven  bool
 	backup        backupOptions
 	to            string
 	apply         bool
@@ -618,8 +619,11 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		ctx, stop := interruptible(ctx)
 		defer stop()
 		err := u.run(ctx)
+		if !u.helmRan && o.noBackup {
+			return stoppedRun(ctx, err, fmt.Sprintf("release %s was not upgraded", k.release), "")
+		}
 		if !u.helmRan {
-			return stoppedRun(ctx, err, fmt.Sprintf("release %s was not upgraded. A backup that finished stays in its directory, so give the next run another --backup-dir", k.release), "")
+			return stoppedRun(ctx, err, fmt.Sprintf("release %s was not upgraded. Run the upgrade again with another --backup-dir, and with --backup-recipient for a key pair that this run made", k.release), "status")
 		}
 		return stoppedRun(ctx, err, fmt.Sprintf("release %s can be partly upgraded", k.release), "status")
 	}
@@ -1548,7 +1552,7 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 		}
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade failed: %v\nnullify selfhosted: rolling back to the backup %s (databases and chart). "+
 			"The workloads of the new release ran after helm upgrade; what they wrote since the backup is lost\n", runErr, j.BackupDir)
-		if err := rollback(ctx, k, u.in, rollbackOptions{backupDir: j.BackupDir, timeout: u.o.release.timeout, apply: true, yes: true, confirmed: true}); err != nil {
+		if err := rollback(ctx, k, u.in, rollbackOptions{backupDir: j.BackupDir, timeout: u.o.release.timeout, timeoutGiven: u.o.timeoutGiven, apply: true, yes: true, confirmed: true}); err != nil {
 			return true, errors.Join(runErr, fmt.Errorf("the automatic rollback also failed: %w. nullify selfhosted maintenance status shows the state; run nullify selfhosted rollback --backup %s again when the cause is fixed (the preview prints how to confirm it); it %s", err, shellWord(j.BackupDir), replacesData))
 		}
 		return true, fmt.Errorf("%w to the backup %s: %w. Release %s runs %s again with the data of the backup. Fix the cause, then run the upgrade again",
