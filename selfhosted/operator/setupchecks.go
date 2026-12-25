@@ -73,29 +73,36 @@ func (c *setupCheck) run(ctx context.Context, r *report) {
 }
 
 func (c *setupCheck) checkLicense(r *report) {
+	r.add(c.licenseResult())
+	for _, refusal := range refusedSources(c.lic.claims.SCMProviders(), c.values) {
+		r.add(refusedSourceResult(refusal))
+	}
+}
+
+func (c *setupCheck) licenseResult() checkResult {
 	claims := c.lic.claims
 	lp := InstallProfileFromLicense(claims)
 	detail := fmt.Sprintf("%s for %s: %s, region %s, products %s", claims.ID, claims.Customer,
 		lp.EffectiveConnectivity(), firstNonEmpty(lp.Region, "au"), strings.Join(claims.Products, ", "))
+	if allowed := claims.SCMProviders(); len(allowed) > 0 {
+		detail += ", source control " + strings.Join(allowed, ", ")
+	}
 	if !claims.ExpiresAt.IsZero() {
 		grace := claims.ExpiresAt.AddDate(0, 0, claims.GraceDays)
 		switch {
 		case c.now.After(grace):
-			r.add(checkResult{check: "licence", status: statusFail, detail: detail + fmt.Sprintf("; expired on %s", claims.ExpiresAt.Format(time.DateOnly)),
-				fix: "ask Nullify for a renewed licence file, then run setup again with it"})
-			return
+			return checkResult{check: "licence", status: statusFail, detail: detail + fmt.Sprintf("; expired on %s", claims.ExpiresAt.Format(time.DateOnly)),
+				fix: "ask Nullify for a renewed licence file, then run setup again with it"}
 		case c.now.After(claims.ExpiresAt):
-			r.add(checkResult{check: "licence", status: statusWarn, detail: detail + fmt.Sprintf("; expired on %s, grace ends %s", claims.ExpiresAt.Format(time.DateOnly), grace.Format(time.DateOnly)),
-				fix: "ask Nullify for a renewed licence file, then run nullify selfhosted license install <file> --apply"})
-			return
+			return checkResult{check: "licence", status: statusWarn, detail: detail + fmt.Sprintf("; expired on %s, grace ends %s", claims.ExpiresAt.Format(time.DateOnly), grace.Format(time.DateOnly)),
+				fix: "ask Nullify for a renewed licence file, then run nullify selfhosted license install <file> --apply"}
 		case c.now.Add(30 * 24 * time.Hour).After(claims.ExpiresAt):
 			detail += fmt.Sprintf("; expires on %s", claims.ExpiresAt.Format(time.DateOnly))
-			r.add(checkResult{check: "licence", status: statusWarn, detail: detail, fix: "ask Nullify for a renewal before it expires"})
-			return
+			return checkResult{check: "licence", status: statusWarn, detail: detail, fix: "ask Nullify for a renewal before it expires"}
 		}
 		detail += fmt.Sprintf("; expires on %s", claims.ExpiresAt.Format(time.DateOnly))
 	}
-	r.pass("licence", detail)
+	return checkResult{check: "licence", status: statusPass, detail: detail}
 }
 
 // checkInstallIdentity checks that the licence names the install of this

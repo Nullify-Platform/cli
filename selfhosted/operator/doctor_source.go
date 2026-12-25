@@ -124,17 +124,11 @@ func checkSourceControl(ctx context.Context, values *chartValues, r *report) {
 func checkOnboarding(values *chartValues, r *report) {
 	a := values.Advanced
 	dataCenter := bitbucketDataCenter(values)
-	enabled := map[string]bool{
-		"GitHub":    values.GitHub.Enabled,
-		"GitLab":    a.SCM.GitLab.Enabled,
-		"Bitbucket": a.SCM.Bitbucket.Enabled || dataCenter,
-		"Azure":     a.SCM.AzureDevOps.Enabled,
+	enabled := map[string]bool{}
+	for _, provider := range enabledSources(values) {
+		enabled[provider] = true
 	}
-	anyEnabled := false
-	for _, on := range enabled {
-		anyEnabled = anyEnabled || on
-	}
-	if !anyEnabled {
+	if len(enabled) == 0 {
 		r.add(checkResult{check: "source control", status: statusFail, detail: "no source control system is enabled: nobody can onboard a tenant",
 			fix: "set github.enabled, advanced.scm.gitlab.enabled, advanced.scm.azureDevOps.enabled, advanced.scm.bitbucket.enabled (Bitbucket Cloud) or a Bitbucket tenant (Bitbucket Data Center) " +
 				"(see the source control page of https://docs.nullify.ai/self-hosted)"})
@@ -168,6 +162,26 @@ func checkOnboarding(values *chartValues, r *report) {
 		detail += " on Bitbucket Data Center: connect the server in the web app (Settings, Connectors)"
 	}
 	r.pass("source control", detail)
+}
+
+// enabledSources returns the tenant providers whose source control system the values enable.
+func enabledSources(values *chartValues) []string {
+	scm := values.Advanced.SCM
+	var enabled []string
+	for _, source := range []struct {
+		provider string
+		on       bool
+	}{
+		{"GitHub", values.GitHub.Enabled},
+		{"GitLab", scm.GitLab.Enabled},
+		{"Bitbucket", scm.Bitbucket.Enabled || bitbucketDataCenter(values)},
+		{"Azure", scm.AzureDevOps.Enabled},
+	} {
+		if source.on {
+			enabled = append(enabled, source.provider)
+		}
+	}
+	return enabled
 }
 
 // bitbucketDataCenter reports a Bitbucket tenant without Bitbucket Cloud: the
@@ -288,9 +302,11 @@ func checkEgress(values *chartValues, endpoint scmEndpoint, host string, addrs [
 // install accepts (checkInstalledLicense), and that the licence allows the
 // settings of the release.
 func checkLicense(ctx context.Context, k *kube, values *chartValues, r *report) {
-	if summary, ok := checkInstalledLicense(ctx, k, values, r); ok {
+	summary, ok := checkInstalledLicense(ctx, k, values, r)
+	if ok {
 		checkLicenseOptions(summary, values, r)
 	}
+	checkLicensedSources(ctx, k, summary.SCMProviders, values, r)
 }
 
 // checkInstalledLicense checks that the licence Secret holds a licence that
@@ -357,12 +373,13 @@ func checkInstalledLicense(ctx context.Context, k *kube, values *chartValues, r 
 	if k.opts.License == nil {
 		if installed, err := k.releaseInstalled(ctx); err != nil || !installed {
 			r.skip("license", "the release checks the licence in the cluster after install; run nullify selfhosted doctor again then")
-			return LicenseSummary{}, false
+			return LicenseSummary{SCMProviders: claims.SCMProviders()}, false
 		}
 	}
 	summary, err = k.licenseAuthority().Verify(ctx, LicenseRequest{
 		License: signed, Revocations: data[revocationsSecretKey], Secret: secret, InstallID: installID, Deployment: deploymentOf(values), Admit: true,
 	})
+	summary.SCMProviders = claims.SCMProviders()
 	if errors.Is(err, ErrLicenseRefused) && claimsErr == nil && summary.ExpiresAt.IsZero() && !claims.ExpiresAt.IsZero() {
 		summary.ExpiresAt = claims.ExpiresAt
 		if graceDays := max(claims.GraceDays, 0); graceDays > 0 {

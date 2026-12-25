@@ -97,8 +97,10 @@ type LicenseSummary struct {
 	InstallPublicKey string `json:"installPublicKey,omitempty"`
 	// TenantLimit is the number of organizations the licence allows. Zero
 	// is no limit.
-	TenantLimit int            `json:"tenantLimit,omitempty"`
-	Profile     LicenseProfile `json:"profile"`
+	TenantLimit int `json:"tenantLimit,omitempty"`
+	// SCMProviders are the source code providers that the licence allows. Empty allows every provider.
+	SCMProviders []string       `json:"scmProviders,omitempty"`
+	Profile      LicenseProfile `json:"profile"`
 	// Problems are the settings of the Deployment that the licence does not
 	// allow.
 	Problems []LicenseProblem `json:"problems,omitempty"`
