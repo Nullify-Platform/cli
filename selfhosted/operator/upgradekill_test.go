@@ -578,7 +578,9 @@ func TestABackupAfterTheMigrationsIsNoWayBack(t *testing.T) {
 
 	for _, change := range []func(*journal){
 		func(*journal) {},
-		func(j *journal) { j.BackupTooLate, j.Steps[slices.IndexFunc(j.Steps, func(s journalStep) bool { return s.Name == stepMigrate })].At = false, time.Now().Add(-time.Hour) },
+		func(j *journal) {
+			j.BackupTooLate, j.Steps[slices.IndexFunc(j.Steps, func(s journalStep) bool { return s.Name == stepMigrate })].At = false, time.Now().Add(-time.Hour)
+		},
 	} {
 		c.edit(t, change)
 		err = rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: c.backups, timeout: "45m", apply: true, yes: true, confirmed: true})
