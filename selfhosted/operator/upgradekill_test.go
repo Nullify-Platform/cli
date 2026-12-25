@@ -656,7 +656,9 @@ func TestResumeWithoutTheDatabasesAfterTheMigrations(t *testing.T) {
 
 	require.NoError(t, err, "%s", printed)
 	require.Equal(t, journalDone, c.journal(t).State)
-	c.requireRuns(t)
+	workloads, locked := c.state(t)
+	require.Equal(t, "running", workloads)
+	require.False(t, locked)
 }
 
 // TestCheckMigratedRelease checks what maintenance off does after migrate up for
