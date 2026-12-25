@@ -267,7 +267,7 @@ func TestLicenseInstallPendingAgain(t *testing.T) {
 		wantErr error
 		want    string
 	}{
-		{name: "the settings are not applied", values: `{"ai":{"mode":"byo"}}`, wantErr: ErrCommand, want: "helm upgrade nullify: exit 1"},
+		{name: "the settings are not applied", values: `{"ai":{"mode":"byo"}}`, history: `[{"revision":4,"status":"deployed","chart":"nullify-1.2.0"}]`, wantErr: ErrCommand, want: "helm upgrade nullify: exit 1"},
 		{name: "another operation holds the release", values: `{"ai":{"mode":"byo"}}`, lease: leaseJSON(t, "other@laptop/run-0", time.Now()), wantErr: ErrMaintenanceLocked, want: "Nothing changed"},
 		{name: "helm upgrade failed with the settings", values: string(mustJSON(t, applied)), status: "failed", history: sameChart, before: `{"ai":{"mode":"byo"}}`, wantErr: ErrCommand, want: "helm upgrade nullify: exit 1"},
 		{name: "helm upgrade failed with the settings of a file", values: string(mustJSON(t, applied)), status: "failed", history: sameChart, before: `{"ai":{"mode":"byo"}}`, file: file, wantErr: ErrCommand, want: "helm upgrade nullify: exit 1"},
