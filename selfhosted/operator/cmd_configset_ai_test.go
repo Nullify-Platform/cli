@@ -282,22 +282,23 @@ func TestAFailedRollbackNamesOnlyAWorkingRevision(t *testing.T) {
 		pods      string
 		want      []string
 		notWant   string
+		timeout   string
 	}{
-		{name: "all workloads were ready", status: "deployed", workloads: response{out: ready}, want: []string{"All workloads of revision 3 were ready before the change", rollback}, notWant: doctor},
+		{name: "all workloads were ready", status: "deployed", workloads: response{out: ready}, want: []string{"All workloads of revision 3 were ready before the change", rollback}, notWant: doctor, timeout: "45m"},
 		{name: "the vulnerability database waited for its first import", status: "deployed", workloads: response{out: importing}, pods: podsJSON(firstImportPod, waitingVulnDBPod),
-			want: []string{"except deployment/nullify-vuln-database, which waited for the first vulnerability data import (importing osv-advisories", rollback}, notWant: doctor},
-		{name: "a workload was not ready", status: "deployed", workloads: response{out: notReady}, want: []string{doctor, "statefulset/nullify-minio 0/1 ready"}, notWant: rollback},
-		{name: "helm marked the revision as failed", status: "failed", workloads: response{out: ready}, want: []string{doctor, "helm gave it the status failed"}, notWant: rollback},
-		{name: "the workloads cannot be read", status: "deployed", workloads: response{exit: 1, stderr: "forbidden"}, want: []string{doctor, "forbidden"}, notWant: rollback},
-		{name: "a workload in the Job namespace was not ready", status: "deployed", workloads: response{out: ready}, jobs: dns, want: []string{doctor, "deployment/nullify-sandbox-dns 0/1 ready"}, notWant: rollback},
-		{name: "a maintenance run stopped Deployments", status: "deployed", workloads: response{out: ready}, owned: stopped, want: []string{doctor, "a maintenance run stopped Deployments"}, notWant: rollback},
-		{name: "a workload is missing", status: "deployed", workloads: response{out: none}, want: []string{doctor, "deployment/nullify-api is missing"}, notWant: rollback},
+			want: []string{"except deployment/nullify-vuln-database, which waited for the first vulnerability data import (importing osv-advisories", rollback}, notWant: doctor, timeout: "45m"},
+		{name: "a workload was not ready", status: "deployed", workloads: response{out: notReady}, want: []string{doctor, "statefulset/nullify-minio 0/1 ready"}, notWant: rollback, timeout: "10m0s"},
+		{name: "helm marked the revision as failed", status: "failed", workloads: response{out: ready}, want: []string{doctor, "helm gave it the status failed"}, notWant: rollback, timeout: "10m0s"},
+		{name: "the workloads cannot be read", status: "deployed", workloads: response{exit: 1, stderr: "forbidden"}, want: []string{doctor, "forbidden"}, notWant: rollback, timeout: "10m0s"},
+		{name: "a workload in the Job namespace was not ready", status: "deployed", workloads: response{out: ready}, jobs: dns, want: []string{doctor, "deployment/nullify-sandbox-dns 0/1 ready"}, notWant: rollback, timeout: "10m0s"},
+		{name: "a maintenance run stopped Deployments", status: "deployed", workloads: response{out: ready}, owned: stopped, want: []string{doctor, "a maintenance run stopped Deployments"}, notWant: rollback, timeout: "10m0s"},
+		{name: "a workload is missing", status: "deployed", workloads: response{out: none}, want: []string{doctor, "deployment/nullify-api is missing"}, notWant: rollback, timeout: "10m0s"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			testHome(t)
 			runHolder(t, "me@host/run-1")
 			tt.workloads.match = "kubectl*get deployment,statefulset,daemonset *"
-			fakeToolsWithInput(t, []response{
+			calls := fakeToolsWithInput(t, []response{
 				{match: "kubectl*-jobs get deployment,statefulset,daemonset *", out: cmp.Or(tt.jobs, none)},
 				{match: "kubectl*get deployments --selector *", out: cmp.Or(tt.owned, none)},
 				tt.workloads,
@@ -325,6 +326,7 @@ func TestAFailedRollbackNamesOnlyAWorkingRevision(t *testing.T) {
 				require.ErrorContains(t, err, want)
 			}
 			require.NotContains(t, err.Error(), tt.notWant)
+			require.Len(t, callsWith(t, calls, "rollback nullify 3 --timeout "+tt.timeout), 1)
 		})
 	}
 }

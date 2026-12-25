@@ -120,6 +120,14 @@ func checkGitHubAppWithOptions(ctx context.Context, k *kube, values *chartValues
 	dexSecretName, dexKeyName, usesDexGitHub := dexGitHubConnectorSecret(values, !isGitHubCom)
 	if usesDexGitHub {
 		checkGitHubDexSecret(ctx, k, secretName, data["client-secret"], dexSecretName, dexKeyName, r)
+		if _, signsIn := dexConnectorsOf(values, values.GitHub.ClientID); signsIn && values.GitHub.ClientID != "" {
+			r.add(checkResult{
+				check:  githubDexSecretCheck,
+				status: statusFail,
+				detail: "the GitHub connector in identity.dex.connectors has another clientID than github.clientId, so sign-in with GitHub fails",
+				fix:    "set clientID of that connector to " + values.GitHub.ClientID,
+			})
+		}
 	}
 
 	airGapped := values.Advanced.AirGapped || values.InstallProfile().IsAirgapped()
@@ -248,8 +256,8 @@ func dexGitHubConnectorKey(connectors []any, ghes bool) (keyName string, found b
 		}
 		key := defaultKey
 		if cfg, isCfg := connector["config"].(map[string]any); isCfg {
-			if raw, isStr := cfg["clientSecret"].(string); isStr && strings.HasPrefix(raw, "$") && len(raw) > 1 {
-				key = strings.TrimPrefix(raw, "$")
+			if raw, isStr := cfg[foldedKey(sortedKeys(cfg), "clientSecret")].(string); isStr && strings.HasPrefix(raw, "$") && len(raw) > 1 {
+				key = strings.Trim(raw, "${}")
 			}
 		}
 		return key, true

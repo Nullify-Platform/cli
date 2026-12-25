@@ -220,6 +220,13 @@ func upgradeCommand(s *settings) *cobra.Command {
 			"  nullify selfhosted upgrade --resume --apply",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if s.version != "" && !strings.HasPrefix(s.chart, "oci://") {
+				advice := "To choose the release, give --to " + strings.TrimPrefix(s.version, "v")
+				if check || o.resume || s.chart != "" {
+					advice = "Leave it out"
+				}
+				return fmt.Errorf("%w: upgrade uses --version only as the version of an OCI chart (--chart oci://...). %s. Nothing changed", ErrInvalidOption, advice)
+			}
 			if check {
 				return s.upgradeCheck(cmd, &source, o)
 			}
@@ -242,7 +249,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 			}
 			o.release.chart = chartSource{ref: s.chart, version: s.version}
 			o.release.values = s.values
-			o.release.timeout = s.timeoutValue()
+			o.release.timeout, o.timeoutGiven = s.timeoutValue(), s.timeoutGiven()
 			o.backup.timeout = o.release.timeout
 			o.cliVersion = cmd.Root().Version
 			o.yes = s.g.yes
@@ -280,7 +287,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 				err := runUpgrade(ctx, k, cmd.InOrStdin(), o, src)
 				switch {
 				case errors.Is(err, ErrRolledBack):
-					err = errors.Join(err, s.reapplyLicenseValues(cmd, k))
+					err = errors.Join(err, s.reapplyLicenseValues(cmd.Context(), cmd, k))
 				case o.apply && (err == nil || needsAction(err)):
 					err = errors.Join(err, recordReleaseValues(ctx, k))
 				}
@@ -600,8 +607,17 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 			if err != nil {
 				return err
 			}
-			if j == nil || j.Operation != operationMaintenance || j.State != journalHeld {
+			if j == nil {
+				return fmt.Errorf("%w: %s holds it", ErrMaintenanceLocked, held.Spec.HolderIdentity)
+			}
+			if !j.unfinished() {
+				return lockedError(ctx, k, held)
+			}
+			if j.Operation == operationUpgrade && j.State != journalHeld {
 				return fmt.Errorf("%w: the maintenance lock belongs to the unfinished %s; run nullify selfhosted migrate up --resume --apply to migrate for it", ErrMaintenanceLocked, j.Operation)
+			}
+			if j.Operation != operationMaintenance || j.State != journalHeld {
+				return fmt.Errorf("%w: the maintenance lock belongs to the unfinished %s: %s", ErrMaintenanceLocked, j.Operation, j.nextStep(k))
 			}
 			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: running the migrations in the open maintenance window; the lock stays\n")
 			return migrateApply(ctx, k, o, k.stdout)
@@ -624,6 +640,14 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 	j, err := resumableJournal(ctx, k, operationUpgrade)
 	if err != nil {
 		return err
+	}
+	started, err := helmStarted(ctx, k, j)
+	if err != nil {
+		return fmt.Errorf("%w. Nothing changed", err)
+	}
+	if !started {
+		return fmt.Errorf("%w: the upgrade stopped before helm upgrade, and a backup that its resume makes after the migrations could not take the upgrade back. Nothing changed. "+
+			"The upgrade runs the migrations itself: continue it with %s", ErrUnfinishedJournal, j.resumeCommand("upgrade")+resumeAsks)
 	}
 	if _, err := acquireLease(ctx, k, holder, operationUpgrade, time.Now(), j.endedHolder()); err != nil {
 		return err
@@ -681,12 +705,12 @@ func rollbackCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			o.timeout = s.timeoutValue()
+			o.timeout, o.timeoutGiven = s.timeoutValue(), s.timeoutGiven()
 			o.yes = s.g.yes
 			return withResult(cmd, k, func() (any, error) {
 				err := rollback(cmd.Context(), k, cmd.InOrStdin(), o)
 				if err == nil && o.apply {
-					if reapplyErr := s.reapplyLicenseValues(cmd, k); reapplyErr != nil {
+					if reapplyErr := s.reapplyLicenseValues(cmd.Context(), cmd, k); reapplyErr != nil {
 						err = &outcomeError{code: ExitNeedsAction, err: fmt.Errorf("the rollback is complete, do not run it again. The licence settings need your action: %w", reapplyErr)}
 					}
 				}
@@ -877,8 +901,17 @@ func backupCommand(s *settings) *cobra.Command {
 			if o.quiesce {
 				backupRun = quiescedBackup
 			}
-			if err := backupRun(cmd.Context(), k, o); err != nil {
-				return result, err
+			ctx := cmd.Context()
+			if !o.quiesce {
+				stoppable, stop := interruptible(ctx)
+				defer stop()
+				ctx = stoppable
+			}
+			if err := backupRun(ctx, k, o); err != nil {
+				if o.inCluster {
+					return result, stoppedRun(ctx, err, fmt.Sprintf("The backup of this run can still run and complete in the cluster. See its Job with kubectl --context %s --namespace %s get jobs, and the base backup of CloudNativePG with get backups.postgresql.cnpg.io", k.context, k.namespace), "status")
+				}
+				return result, stoppedRun(ctx, err, "No backup was written", "")
 			}
 			if !o.inCluster {
 				if manifest, err := readBackup(o.output, true); err == nil {

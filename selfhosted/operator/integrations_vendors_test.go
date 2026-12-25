@@ -553,6 +553,7 @@ func TestCheckIntegrationsWithoutOne(t *testing.T) {
 	}{
 		{name: "nothing to check says so", want: []checkResult{{check: "integrations", status: statusSkip, detail: "the release has none besides source control: nullify selfhosted integrations list shows what it can have"}}},
 		{name: "a name that the release does not have", names: []string{"slack"}, want: []checkResult{{check: "slack", status: statusNotChecked, detail: "the release does not have it", fix: "nullify selfhosted integrations setup slack --apply"}}},
+		{name: "single sign-on that the release does not have", names: []string{"sso"}, want: []checkResult{{check: "sso", status: statusNotChecked, detail: "the release does not have it", fix: "nullify selfhosted sso create <entra|okta|google|keycloak|oidc> --apply"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

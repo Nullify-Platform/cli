@@ -77,6 +77,14 @@ var ErrWritersRunning = errors.New("the databases are in use")
 // ErrTimeout is returned when a wait ends before its condition is true.
 var ErrTimeout = errors.New("timed out")
 
+// ErrGitHubAppPending is returned by github create when a new GitHub App exists
+// and its keys are saved, but the command or the release needs one more step.
+var ErrGitHubAppPending = errors.New("the GitHub App needs one more step")
+
+// ErrRestoreNeeds is returned by restore when the values of the backup name a
+// Secret or ConfigMap that the person must make first.
+var ErrRestoreNeeds = errors.New("the restore needs objects that do not exist")
+
 // ErrSecretIncomplete is returned when a Secret that the release reads lacks
 // keys that nullify selfhosted secrets init cannot add without a change to a key
 // that exists, or when a Secret that the values name lacks a key.
@@ -136,6 +144,13 @@ var ErrUnfinishedJournal = errors.New("the release has an unfinished maintenance
 
 // ErrInterrupted is returned when a signal stops an operation.
 var ErrInterrupted = errors.New("interrupted by a signal")
+
+// errStoppedEarly marks an interrupted run that did not change the release.
+var errStoppedEarly = errors.New("stopped before the first change")
+
+// ErrReleaseChanged is returned when somebody else changed the release after
+// the command read it.
+var ErrReleaseChanged = errors.New("the release changed")
 
 // ErrHelmPending is returned when helm reports the release in a pending
 // state, which an interrupted helm command leaves.

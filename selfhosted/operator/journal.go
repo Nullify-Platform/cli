@@ -52,6 +52,7 @@ const (
 	operationUninstall = "uninstall"
 	operationUnlock    = "unlock"
 	operationRotate    = "secrets rotate"
+	operationConfig    = "configuration change"
 )
 
 // journal records the inputs and the steps of an upgrade, a rollback or a

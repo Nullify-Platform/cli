@@ -181,16 +181,15 @@ func registryPullSecretCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			secretName := firstNonEmpty(secret, name(k.release, "registry"))
-			jobs := jobsNamespace
+			secretName, jobs := secret, jobsNamespace
 			values, _, valuesErr := installedValues(cmd.Context(), k)
-			switch {
-			case valuesErr != nil:
+			if valuesErr != nil {
 				_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the values of release %s cannot be read, so the defaults apply: %v\n", k.release, valuesErr)
+				secretName = firstNonEmpty(secretName, name(k.release, "registry"))
 				jobs = firstNonEmpty(jobs, k.namespace+"-jobs")
-			case jobs == "":
-				jobs = values.jobsNamespace(k.namespace)
-				secretName = firstNonEmpty(secret, values.Advanced.Images.PullCredentials.SecretName, name(k.release, "registry"))
+			} else {
+				secretName = firstNonEmpty(secretName, managedPullSecret(k, values))
+				jobs = firstNonEmpty(jobs, values.jobsNamespace(k.namespace))
 			}
 			namespaces := []string{k.namespace}
 			if jobs != k.namespace {

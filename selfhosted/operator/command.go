@@ -172,6 +172,10 @@ func (s *settings) timeoutValue() string {
 	return settingFromEnv(s.timeout, "K8S_TIMEOUT", "45m")
 }
 
+func (s *settings) timeoutGiven() bool {
+	return settingFromEnv(s.timeout, "K8S_TIMEOUT", "") != ""
+}
+
 // credentialVariables are the variables of Nullify and GitHub credentials,
 // which helm, kubectl and their plugins never get.
 var credentialVariables = []string{"NULLIFY_TOKEN", "GITHUB_TOKEN"}
@@ -810,6 +814,8 @@ type restorePreview struct {
 	Note string `json:"note,omitempty"`
 	// MissingDatabases do not exist: the restore makes them.
 	MissingDatabases []string `json:"missingDatabases,omitempty"`
+	// MissingObjects are the Secrets and ConfigMaps to make before the restore.
+	MissingObjects []missingObject `json:"missingObjects,omitempty"`
 	// Warning names the backup stores that the restored release would share
 	// with the installation of the backup, or tells why nothing shows that the
 	// backup of a restore with --only-missing is of this install.
@@ -895,6 +901,9 @@ func previewRestore(cmd *cobra.Command, k *kube, o restoreOptions) error {
 		if preview.Warning != "" {
 			text += preview.Warning + "\n"
 		}
+		if len(preview.MissingObjects) > 0 {
+			text += describeMissing(k, preview.MissingObjects) + "\n"
+		}
 	}
 	return emit(cmd, preview, func(w io.Writer) error {
 		if _, err := io.WriteString(w, text); err != nil {
@@ -949,6 +958,13 @@ func previewRestoreTarget(ctx context.Context, k *kube, o restoreOptions, secret
 		}
 	}
 
+	if !installed && preview.SecretsKeyChecked {
+		preview.MissingObjects, err = missingForRestore(ctx, k, o, values, secrets)
+		if err != nil && !refusedByRBAC(err) {
+			return err
+		}
+	}
+	unread := err
 	if !installed && !o.rehearsal {
 		preview.Warning = sharedBackupWarning(k, values)
 	}
@@ -956,6 +972,9 @@ func previewRestoreTarget(ctx context.Context, k *kube, o restoreOptions, secret
 		preview.Note = runtimeRestoreNote(server, installed)
 	}
 	preview.Target = databaseTarget(k, values)
+	if unread != nil {
+		preview.Target += ". This account cannot read every object that the values name, so the list of missing objects can be too short: " + unread.Error()
+	}
 	if values.UsesExternalPostgres() {
 		preview.Target += ". With --apply, the restore first asks these databases whether another installation uses them"
 	}

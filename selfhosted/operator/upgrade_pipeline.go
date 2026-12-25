@@ -41,6 +41,7 @@ var retryDelay = 3 * time.Second
 // upgradeOptions are the inputs of nullify selfhosted upgrade.
 type upgradeOptions struct {
 	release       releaseOptions
+	timeoutGiven  bool
 	backup        backupOptions
 	to            string
 	apply         bool
@@ -60,6 +61,9 @@ type upgradeOptions struct {
 	// allowDataStoreChange lets the values move a data store into or out of
 	// the cluster.
 	allowDataStoreChange bool
+	// postgresChange is set for a configuration change that gives the bundled
+	// PostgreSQL new settings.
+	postgresChange *postgresChange
 	// noteless is true for config set, which prints the change itself.
 	noteless       bool
 	yes            bool
@@ -397,6 +401,8 @@ type upgradeRun struct {
 	// servedBefore is true when an earlier run started helm upgrade: the new
 	// release can have written data since then, and the backup lacks it.
 	servedBefore bool
+	// helmRan is true when this run started helm upgrade.
+	helmRan bool
 }
 
 // runUpgrade upgrades the installed release. Without --apply it prints the
@@ -604,10 +610,22 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 
 	u := &upgradeRun{k: k, o: o, in: in, values: values, want: firstNonEmpty(want, values.chartVersion), now: time.Now, cleanup: context.WithoutCancel(ctx)}
 	if o.noMaintenance {
+		if holdsLease(ctx) {
+			return u.run(ctx)
+		}
 		if err := checkReleaseFree(ctx, k, u.now()); err != nil {
 			return err
 		}
-		return u.run(ctx)
+		ctx, stop := interruptible(ctx)
+		defer stop()
+		err := u.run(ctx)
+		if !u.helmRan && o.noBackup {
+			return stoppedRun(ctx, err, fmt.Sprintf("release %s was not upgraded", k.release), "")
+		}
+		if !u.helmRan {
+			return stoppedRun(ctx, err, fmt.Sprintf("release %s was not upgraded. Run the upgrade again with another --backup-dir, and with --backup-recipient for a key pair that this run made", k.release), "status")
+		}
+		return stoppedRun(ctx, err, fmt.Sprintf("release %s can be partly upgraded", k.release), "status")
 	}
 
 	stopped := false
@@ -652,7 +670,10 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 			IncludeVulnDatabase: o.backupVulnDatabase, NoBackup: o.noBackup, SkipVerify: o.skipVerify, NoRollback: o.noRollback, RepeatFlags: o.repeatFlags, FromRevision: revision, FromDeployed: deployed, MigrationKey: installedFacts.MigrationKey,
 			TargetMigrationKey: values.facts.MigrationKey, StartedAt: u.now().UTC()}
 	}
-	u.servedBefore = o.resume && helmStarted(ctx, k, j)
+	if o.resume {
+		started, err := helmStarted(ctx, k, j)
+		u.servedBefore = started || err != nil
+	}
 	if o.resume && !u.servedBefore {
 		_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: helm upgrade did not start in the earlier run, so this run stops the workloads again and makes its own backup")
 		j.forget(stepQuiesce, stepBackup)
@@ -680,12 +701,12 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 // answers no only when it is certain: the journal is of a run that records the
 // step before helm starts and has no such record, and the release still is the
 // one that the run found.
-func helmStarted(ctx context.Context, k *kube, j *journal) bool {
+func helmStarted(ctx context.Context, k *kube, j *journal) (bool, error) {
 	if j.step(stepUpgrade).State != "" || j.FromRevision == 0 || j.FromDeployed == "" {
-		return true
+		return true, nil
 	}
 	revision, deployed, err := deployedRevision(ctx, k)
-	return err != nil || revision != j.FromRevision || deployed != j.FromDeployed
+	return revision != j.FromRevision || deployed != j.FromDeployed, err
 }
 
 // runHeld runs an operation that holds the maintenance Lease: it renews the
@@ -1125,7 +1146,7 @@ func (u *upgradeRun) record(name, state, detail string) error {
 // secrets init has not added a key yet is a warning: secrets init runs after
 // the backup.
 func (u *upgradeRun) preflight(ctx context.Context) error {
-	if err := checkNoMigrationRunning(ctx, u.k); err != nil {
+	if err := u.checkNoMigrationRunning(ctx); err != nil {
 		return fmt.Errorf("preflight: %w", err)
 	}
 	_, created, err := printSecretsPlan(ctx, u.k, u.values, nil, "")
@@ -1136,21 +1157,16 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 	r := &report{out: io.Discard, table: true}
 	preflight(ctx, u.k, u.values, r)
 	checkLicense(ctx, u.k, u.values, r)
-	podCtx, stop := ctx, func() {}
-	if u.o.noMaintenance {
-		podCtx, stop = interruptible(ctx)
-	}
-	checkPlannedPods(podCtx, u.k, u.values, true, r)
-	interrupted := interruption(podCtx)
-	stop()
-	if interrupted != nil {
-		return fmt.Errorf("preflight: %w", interrupted)
+	checkPlannedPods(ctx, u.k, u.values, true, r)
+	if err := interruption(ctx); err != nil {
+		return fmt.Errorf("preflight: %w", err)
 	}
 	checked := &report{out: u.k.stdout, table: true, revise: reviseUpgrade(ctx, u.k)}
 	for _, result := range r.results {
 		checked.add(result)
 	}
-	if installed, err := installedRelease(ctx, u.k); err != nil {
+	installed, err := installedRelease(ctx, u.k)
+	if err != nil {
 		checked.warn("backups", "the installed release cannot be read: "+err.Error())
 	} else {
 		checkBackups(ctx, u.k, installed, u.o.backup.skipDatabases && !u.o.noBackup, time.Now(), checked)
@@ -1170,15 +1186,85 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 		_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: secrets init creates %d Secrets after the backup\n", created)
 	}
 
-	err = migratePlan(ctx, u.k, u.o.release, u.k.stdout)
-	if errors.Is(err, ErrMigrationUnsupported) {
-		_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: migrate plan skipped: %v\n", err)
-		return nil
-	}
-	if err != nil {
+	if err := u.planMigrations(ctx, installed); err != nil {
 		return fmt.Errorf("migrate plan: %w", err)
 	}
 	return nil
+}
+
+// checkNoMigrationRunning fails when a migration Job of the release is active.
+// A change that repairs the bundled PostgreSQL goes on while that database is
+// stopped, when it keeps the migration key: the Job waits for the database, and
+// helm does not touch it.
+func (u *upgradeRun) checkNoMigrationRunning(ctx context.Context) error {
+	running := checkNoMigrationRunning(ctx, u.k)
+	if !errors.Is(running, ErrMigrationRunning) || !u.o.postgresChange.stopped() {
+		return running
+	}
+	down, err := bundledPostgresDown(ctx, u.k)
+	if err != nil {
+		return errors.Join(running, err)
+	}
+	if !down {
+		return running
+	}
+	installed, err := installedRelease(ctx, u.k)
+	if err != nil {
+		return errors.Join(running, err)
+	}
+	if key := u.values.facts.MigrationKey; key == "" || installed.facts.MigrationKey != key {
+		return running
+	}
+	return nil
+}
+
+// planMigrations prints the pending migrations of the target. A change of the
+// bundled PostgreSQL goes on without them while that database is not ready, when
+// it keeps the migrations of the installed release. For another change, the
+// error names the command that can repair the database. installed is nil when the
+// release cannot be read.
+func (u *upgradeRun) planMigrations(ctx context.Context, installed *chartValues) error {
+	const skipped = "nullify selfhosted: migrate plan skipped: %s\n"
+	set := name(u.k.release, "postgresql")
+	withoutPlan := "PostgreSQL is not ready, and this change keeps the migrations of the installed release. Migrations of it that did not finish run when PostgreSQL is ready"
+	change := u.o.postgresChange
+	keeps := change != nil && sameMigrations(installed, u.values)
+	if keeps {
+		if err := change.read(ctx, u.k); err != nil {
+			return err
+		}
+		if change.repairs {
+			_, _ = fmt.Fprintf(u.k.stderr, skipped, withoutPlan)
+			return nil
+		}
+	}
+
+	planErr := migratePlan(ctx, u.k, u.o.release, u.k.stdout)
+	if errors.Is(planErr, ErrMigrationUnsupported) {
+		_, _ = fmt.Fprintf(u.k.stderr, skipped, planErr)
+		return nil
+	}
+	if planErr == nil {
+		return nil
+	}
+	down, err := bundledPostgresDown(ctx, u.k)
+	if err != nil {
+		return errors.Join(planErr, err)
+	}
+	if !down {
+		return planErr
+	}
+	if keeps {
+		change.repairs = true
+		_, _ = fmt.Fprintf(u.k.stderr, skipped, withoutPlan)
+		return nil
+	}
+	if change != nil {
+		return fmt.Errorf("%w. PostgreSQL (statefulset/%s) is not ready, and the CLI cannot prove that this change keeps the migrations of the installed release. Change only the setting that stopped PostgreSQL", planErr, set)
+	}
+	return fmt.Errorf("%w. PostgreSQL (statefulset/%s) is not ready, so its migrations cannot be read. nullify selfhosted logs postgresql shows why. "+
+		"When a wrong setting stopped it, correct that setting first: nullify selfhosted config set postgresql.internal.<setting>=<value> --apply. That command does not need the database. "+
+		"When the settings are correct, its Pod can keep earlier ones: run %s", planErr, set, u.k.kubectlHint("delete pod "+set+"-0"))
 }
 
 // helmUpgrade upgrades the release to the chart. The migration hook runs
@@ -1194,7 +1280,7 @@ func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 	if err := checkHelmNotPending(ctx, k); err != nil {
 		return err
 	}
-	if err := checkNoMigrationRunning(ctx, k); err != nil {
+	if err := u.checkNoMigrationRunning(ctx); err != nil {
 		return err
 	}
 	args := append(o.upgradeArgs(k.release), chartDescriptionArgs(o.chart)...)
@@ -1207,6 +1293,7 @@ func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 		}
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: upgrading release %s from %s\n", k.release, o.chart.ref)
+	u.helmRan = true
 	hooks := followHookLogs(ctx, k)
 	err := k.helmWait(ctx, o.timeout, args...)
 	hooks.stop()
@@ -1355,7 +1442,9 @@ func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) er
 		if !interrupted && !u.o.noRollback && !u.o.noMaintenance {
 			handled, err := u.autoRollback(ctx, holder, runErr)
 			if handled {
-				report()
+				if !errors.Is(err, ErrLeaseLost) {
+					report()
+				}
 				return err
 			}
 			if err != nil {
@@ -1466,7 +1555,7 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 		}
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade failed: %v\nnullify selfhosted: rolling back to the backup %s (databases and chart). "+
 			"The workloads of the new release ran after helm upgrade; what they wrote since the backup is lost\n", runErr, j.BackupDir)
-		if err := rollback(ctx, k, u.in, rollbackOptions{backupDir: j.BackupDir, timeout: u.o.release.timeout, apply: true, yes: true, confirmed: true}); err != nil {
+		if err := rollback(ctx, k, u.in, rollbackOptions{backupDir: j.BackupDir, timeout: u.o.release.timeout, timeoutGiven: u.o.timeoutGiven, apply: true, yes: true, confirmed: true}); err != nil {
 			return true, errors.Join(runErr, fmt.Errorf("the automatic rollback also failed: %w. nullify selfhosted maintenance status shows the state; run nullify selfhosted rollback --backup %s again when the cause is fixed (the preview prints how to confirm it); it %s", err, shellWord(j.BackupDir), replacesData))
 		}
 		return true, fmt.Errorf("%w to the backup %s: %w. Release %s runs %s again with the data of the backup. Fix the cause, then run the upgrade again",
@@ -1476,22 +1565,38 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 		if err := joinLicenseSecretFor(ctx, k, j.FromRevision); err != nil {
 			return false, fmt.Errorf("helm was not rolled back: %w", err)
 		}
-		if err := helmRollback(ctx, k, u.o.release.timeout, j.FromRevision); err != nil {
-			return false, fmt.Errorf("the automatic helm rollback to revision %d failed: %w", j.FromRevision, err)
+		held, stopLease := holdLease(ctx, k, holder, j.Operation)
+		handled, err := u.helmBack(held, runErr)
+		if lost := stopLease(); lost != nil {
+			return true, fmt.Errorf("%w; %w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock", runErr, lost)
 		}
-		j.RolledBack = "helm"
-		if err := u.saveAborted(ctx); err != nil {
-			return true, errors.Join(runErr, err)
-		}
-		if err := resumeWorkloads(ctx, k, u.o.release.timeout); err != nil {
-			return true, errors.Join(runErr, fmt.Errorf("helm rolled back to revision %d, so release %s has the chart of %s again, but its workloads did not start: %w. "+
-				"Do not run upgrade --resume, which continues the failed upgrade: run nullify selfhosted maintenance off --apply to start the workloads and free the lock, then run the upgrade again",
-				j.FromRevision, k.release, firstNonEmpty(j.From, "the earlier release"), err))
+		if err != nil {
+			return handled, err
 		}
 		return true, errors.Join(fmt.Errorf("%w to revision %d: %w. Release %s runs %s again. Fix the cause, then run the upgrade again",
 			ErrRolledBack, j.FromRevision, runErr, k.release, firstNonEmpty(j.From, "the earlier release")), freeLock(ctx, k, holder, j.Operation))
 	}
 	return false, nil
+}
+
+// helmBack rolls helm back to the revision before the upgrade, closes the
+// journal and starts the workloads. It reports whether it handled the failure
+// runErr, as autoRollback does.
+func (u *upgradeRun) helmBack(ctx context.Context, runErr error) (bool, error) {
+	k, j := u.k, u.journal
+	if err := helmRollback(ctx, k, u.o.release.timeout, j.FromRevision); err != nil {
+		return false, fmt.Errorf("the automatic helm rollback to revision %d failed: %w", j.FromRevision, err)
+	}
+	j.RolledBack = "helm"
+	if err := u.saveAborted(ctx); err != nil {
+		return true, errors.Join(runErr, err)
+	}
+	if err := resumeWorkloads(ctx, k, u.o.release.timeout); err != nil {
+		return true, errors.Join(runErr, fmt.Errorf("helm rolled back to revision %d, so release %s has the chart of %s again, but its workloads did not start: %w. "+
+			"Do not run upgrade --resume, which continues the failed upgrade: run nullify selfhosted maintenance off --apply to start the workloads and free the lock, then run the upgrade again",
+			j.FromRevision, k.release, firstNonEmpty(j.From, "the earlier release"), err))
+	}
+	return true, nil
 }
 
 // confirmsNoBackup reports whether an upgrade without a backup needs the

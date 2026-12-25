@@ -165,6 +165,9 @@ func runIntegrations(cmd *cobra.Command, s *settings, run *integrationRun, items
 	if err := refuseLostKeys(ctx, k, e.values); err != nil {
 		return err
 	}
+	if err := checkReleaseFree(ctx, k, time.Now()); err != nil {
+		return fmt.Errorf("%w. Nothing changed, and the command registered nothing at a vendor", err)
+	}
 
 	checks, err := applyIntegrations(ctx, cmd, s, run, k, e, p, route, items)
 	result := run.result(cmd, items, checks)

@@ -43,7 +43,11 @@ func checkIntegrations(ctx context.Context, k *kube, client *http.Client, e inte
 		case configured(spec):
 			checkIntegration(ctx, k, client, e, spec, r)
 		case len(names) > 0:
-			r.notChecked(spec.name, "the release does not have it", "nullify selfhosted integrations setup "+spec.name+" --apply")
+			setup := "integrations setup " + spec.name + " --apply"
+			if spec.name == ssoListSpec.name {
+				setup = "sso create <entra|okta|google|keycloak|oidc> --apply"
+			}
+			r.notChecked(spec.name, "the release does not have it", "nullify selfhosted "+setup)
 		}
 	}
 }
