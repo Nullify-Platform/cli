@@ -96,7 +96,7 @@ func updateValuesOutputGitHub(path string, summary GitHubCreateSummary) error {
 	case github.Kind != yaml.MappingNode:
 		return fmt.Errorf("%w: github in %s is not a mapping, or it is a YAML alias. Write its settings there and run the same command again", ErrInvalidOption, path)
 	}
-	if yamlChild(github, "appId").Value != summary.AppID {
+	if app := findYAMLChild(github, "appId"); app == nil || app.Value != summary.AppID {
 		removeYAMLChild(github, "installationId")
 	}
 	removeYAMLChild(github, "baseURL")
@@ -115,13 +115,21 @@ func updateValuesOutputGitHub(path string, summary GitHubCreateSummary) error {
 	return replaceFile(path, buf.Bytes())
 }
 
-// yamlChild returns the value of key in a mapping, and adds an empty one when
-// the mapping does not have it.
-func yamlChild(mapping *yaml.Node, key string) *yaml.Node {
+// findYAMLChild returns the value of key in a mapping, or nil.
+func findYAMLChild(mapping *yaml.Node, key string) *yaml.Node {
 	for i := 0; i+1 < len(mapping.Content); i += 2 {
 		if mapping.Content[i].Value == key {
 			return mapping.Content[i+1]
 		}
+	}
+	return nil
+}
+
+// yamlChild is findYAMLChild that adds an empty value when the mapping does not
+// have key.
+func yamlChild(mapping *yaml.Node, key string) *yaml.Node {
+	if value := findYAMLChild(mapping, key); value != nil {
+		return value
 	}
 	value := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null"}
 	mapping.Content = append(mapping.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, value)

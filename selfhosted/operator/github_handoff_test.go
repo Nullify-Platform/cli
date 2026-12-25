@@ -104,6 +104,8 @@ func (f *fakeGitHubApps) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(app)
 	case path == "/app/installations" && f.installed:
 		_ = json.NewEncoder(w).Encode([]githubInstallation{inst})
+	case path == "/app/installations/101" && f.installed:
+		_ = json.NewEncoder(w).Encode(inst)
 	case path == "/app/installations", path == "/app/hook/deliveries":
 		_, _ = w.Write([]byte("[]"))
 	default:
