@@ -840,6 +840,7 @@ func TestHelmStarted(t *testing.T) {
 		journal journal
 		status  response
 		want    bool
+		wantErr error
 	}{
 		{name: "the journal has the end of the step", journal: journal{FromRevision: 3, FromDeployed: deployedAt, Steps: []journalStep{{Name: stepUpgrade, State: stepFailed}}}, status: found, want: true},
 		{name: "the journal has the start of the step", journal: journal{FromRevision: 3, FromDeployed: deployedAt, Steps: []journalStep{{Name: stepUpgrade, State: stepStarted}}}, status: found, want: true},
@@ -849,13 +850,16 @@ func TestHelmStarted(t *testing.T) {
 		{name: "the release that the run found", journal: journal{FromRevision: 3, FromDeployed: deployedAt}, status: found},
 		{name: "a journal that does not record the start of helm", journal: journal{FromRevision: 3}, status: found, want: true},
 		{name: "a journal without the revision", journal: journal{FromDeployed: deployedAt}, status: found, want: true},
-		{name: "a revision that cannot be read", journal: journal{FromRevision: 3, FromDeployed: deployedAt}, status: response{match: "helm*status nullify*", exit: 1, stderr: "i/o timeout"}, want: true},
+		{name: "a revision that cannot be read", journal: journal{FromRevision: 3, FromDeployed: deployedAt}, status: response{match: "helm*status nullify*", exit: 1, stderr: "i/o timeout"}, want: true, wantErr: ErrClusterUnreachable},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, []response{tt.status})
 
-			require.Equal(t, tt.want, helmStarted(t.Context(), testKube(), &tt.journal))
+			started, err := helmStarted(t.Context(), testKube(), &tt.journal)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.want, started)
 		})
 	}
 }
