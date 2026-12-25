@@ -53,6 +53,14 @@ const (
 	operationUnlock    = "unlock"
 	operationRotate    = "secrets rotate"
 	operationConfig    = "configuration change"
+
+	operationSecretsInit    = "secrets init"
+	operationLicenseRequest = "license request"
+	operationGitHubRepair   = "github repair"
+	operationBackfill       = "migrate backfill"
+	operationVulnData       = "vulndata import"
+	operationDoctor         = "doctor"
+	operationResetRuntime   = "migrate reset-runtime"
 )
 
 // journal records the inputs and the steps of an upgrade, a rollback or a
@@ -202,6 +210,18 @@ func (j *journal) continues(operations ...string) bool {
 	return j.resumable() && slices.Contains(operations, j.Operation)
 }
 
+// allowsRepair reports an open operation in which a command that repairs the
+// release can run: a failed upgrade, whose cause it can remove, or a maintenance
+// window. A failed restore or rollback can have half restored databases.
+func (j *journal) allowsRepair() bool {
+	return j.continues(operationUpgrade) || j.inWindow()
+}
+
+// inWindow reports an open maintenance window.
+func (j *journal) inWindow() bool {
+	return j != nil && j.State == journalHeld && j.Operation == operationMaintenance
+}
+
 // endedHolder returns the holder of a run that ended, whose Lease a new run
 // can take over, or "".
 func (j *journal) endedHolder() string {
@@ -219,6 +239,11 @@ func refuseUnfinished(ctx context.Context, k *kube) error {
 	if err != nil || !j.unfinished() {
 		return err
 	}
+	return j.refusal(k)
+}
+
+// refusal is the error of an operation that the unfinished journal stops.
+func (j *journal) refusal(k *kube) error {
 	return fmt.Errorf("%w: %s by %s is %s; %s", ErrUnfinishedJournal, j.Operation, j.Holder, j.State, j.nextStep(k))
 }
 

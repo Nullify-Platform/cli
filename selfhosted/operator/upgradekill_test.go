@@ -518,6 +518,35 @@ func TestRollbackWithoutANewRevision(t *testing.T) {
 	}
 }
 
+// TestMigrateUpBeforeHelmIsRefused kills an upgrade before helm upgrade: its
+// resume makes a new backup, which must not hold migrated databases.
+func TestMigrateUpBeforeHelmIsRefused(t *testing.T) {
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	for _, last := range []string{"stop", "backup stopped", "journal backup done"} {
+		t.Run(last, func(t *testing.T) {
+			c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+			_, err := c.upgrade(t, helmWorks, "", false)
+			require.NoError(t, err)
+			kill := slices.Index(c.events(t), last) + 1
+			require.Positive(t, kill)
+			c = newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+			c.set(t, "kill", strconv.Itoa(kill))
+			_, err = c.upgrade(t, helmWorks, "", false)
+			require.Error(t, err)
+			c.revive(t)
+			c.unlock(t)
+			before := c.events(t)
+
+			err = migrateUpApply(t.Context(), testKube(), releaseOptions{chart: chartSource{ref: chart}, timeout: "45m"}, true)
+
+			require.ErrorIs(t, err, ErrUnfinishedJournal)
+			require.ErrorContains(t, err, "upgrade --resume --apply")
+			require.Equal(t, before, c.events(t))
+		})
+	}
+}
+
 // TestUnlockBeforeHelmNamesOnlyCommandsThatWork kills an upgrade before helm
 // upgrade and runs the command that maintenance unlock names to end it.
 func TestUnlockBeforeHelmNamesOnlyCommandsThatWork(t *testing.T) {
@@ -872,6 +901,8 @@ func TestResumeAfterTheMigrationsKeepsTheWorkloadsStopped(t *testing.T) {
 }
 
 // TestMigrateUpKilledDuringItsJob kills migrate up --resume while its Job runs.
+// CLI 1.43 ran it for an upgrade that stopped before helm upgrade. The CLI does
+// so now only for a journal without the time of the revision.
 // Neither a resume nor maintenance off --force starts the earlier release on the
 // migrated databases, until a helm rollback after a restore of the snapshot.
 func TestMigrateUpKilledDuringItsJob(t *testing.T) {
@@ -909,6 +940,7 @@ func TestMigrateUpKilledDuringItsJob(t *testing.T) {
 			}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			var deployed string
 			stoppedUpgrade := func() *upgradeCluster {
 				rendered := response{match: "helm*--set advanced.migrations.command=up --dry-run=client*", out: strings.Replace(migrationManifest, "COMMAND", "up", 1)}
 				c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"), rendered)
@@ -922,6 +954,8 @@ func TestMigrateUpKilledDuringItsJob(t *testing.T) {
 				require.Error(t, err)
 				c.revive(t)
 				c.unlock(t)
+				deployed = c.journal(t).FromDeployed
+				c.edit(t, func(j *journal) { j.FromDeployed = "" })
 				return c
 			}
 			migrate := "selfhosted migrate up --resume --apply --chart " + chart
@@ -935,6 +969,7 @@ func TestMigrateUpKilledDuringItsJob(t *testing.T) {
 			_, err = runCommand(t, migrate)
 			require.Error(t, err)
 			c.revive(t)
+			c.edit(t, func(j *journal) { j.FromDeployed = deployed })
 
 			err = tt.next(t, c)
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -173,6 +174,45 @@ func licenseDrift(settings []licenseSetting, computed map[string]any) []string {
 	return drift
 }
 
+// releaseLicenseDrift returns the settings that the licence decides and the
+// values of the release do not have. A failed or pending revision has the values of a
+// helm upgrade that did not finish, so the last deployed revision decides then.
+func (s *settings) releaseLicenseDrift(ctx context.Context, k *kube) ([]string, error) {
+	settings, err := releaseLicenseSettings(ctx, k, s.g.license, nil)
+	if err != nil || settings == nil {
+		return nil, err
+	}
+	_, computed, err := installedValues(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	if drift := licenseDrift(settings, computed); len(drift) > 0 {
+		return drift, nil
+	}
+
+	state, _, err := readHelmState(ctx, k)
+	if err != nil || state.Info.Status == "deployed" || state.Info.Status == pendingInstall {
+		return nil, err
+	}
+	history, err := readHelmHistory(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(history, func(r helmRevision) bool { return r.Status == "deployed" })
+	if i < 0 {
+		return licenseDrift(settings, nil), nil
+	}
+	if _, computed, err = revisionValues(ctx, k, "--revision", strconv.Itoa(history[i].Revision)); err != nil {
+		return nil, err
+	}
+	drift := licenseDrift(settings, computed)
+	if newest := history[len(history)-1]; len(drift) > 0 && newest.Chart != history[i].Chart {
+		return nil, fmt.Errorf("%w: the upgrade of release %s from %s to %s failed, so its workloads can lack the licence settings %s. Finish that upgrade or roll it back first",
+			ErrUnfinishedJournal, k.release, history[i].Chart, newest.Chart, strings.Join(drift, ", "))
+	}
+	return drift, nil
+}
+
 // reapplyLicenseValues runs after helm rolled the release back to an earlier
 // revision, and after license install wrote a new licence. helm rollback
 // restores the values of that revision as they were, and a new licence can
@@ -180,23 +220,15 @@ func licenseDrift(settings []licenseSetting, computed map[string]any) []string {
 // licence decides, it upgrades the release on its installed chart with its
 // values and these settings.
 func (s *settings) reapplyLicenseValues(ctx context.Context, cmd *cobra.Command, k *kube) error {
-	settings, err := releaseLicenseSettings(ctx, k, s.g.license, nil)
-	if err != nil || settings == nil {
+	drift, err := s.releaseLicenseDrift(ctx, k)
+	if err != nil || len(drift) == 0 {
 		return err
-	}
-	_, computed, err := installedValues(ctx, k)
-	if err != nil {
-		return err
-	}
-	drift := licenseDrift(settings, computed)
-	if len(drift) == 0 {
-		return nil
 	}
 	if err := refuseUnfinishedChart(ctx, k); err != nil {
 		return fmt.Errorf("release %s does not have the licence settings %s: %w", k.release, strings.Join(drift, ", "), err)
 	}
 
-	fix := fmt.Sprintf("release %s runs a revision without the licence settings %s", k.release, strings.Join(drift, ", "))
+	fix := fmt.Sprintf("release %s has no finished revision with the licence settings %s", k.release, strings.Join(drift, ", "))
 	chart, removeChart, err := s.installedChart(cmd, k)
 	if err != nil {
 		return fmt.Errorf("%s, and the chart of that revision is not available: %w. Run nullify selfhosted config set with any change, or nullify selfhosted upgrade --apply, to apply them", fix, err)
@@ -208,6 +240,15 @@ func (s *settings) reapplyLicenseValues(ctx context.Context, cmd *cobra.Command,
 		return err
 	}
 	defer removeValues()
+	values, _, err := installedValues(ctx, k)
+	if err != nil {
+		return err
+	}
+	if values.UsesExternalPostgres() {
+		if err := checkNoMigrationRunning(ctx, k); err != nil {
+			return fmt.Errorf("%s: %w", fix, err)
+		}
+	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s; upgrading it on the same chart to apply them\n", fix)
 	args := append(o.upgradeArgs(k.release), chartDescriptionArgs(chart)...)
 	if err := k.helmWait(ctx, o.timeout, args...); err != nil {

@@ -325,6 +325,7 @@ func TestUnlockWithoutAHelmRecord(t *testing.T) {
 func TestUnlockNamesTheNextCommand(t *testing.T) {
 	const killed, earlier = "other@laptop/run-1", "other@laptop/run-0"
 	const configAgain = "next: check the release with nullify selfhosted health, then run the same command again: it applies the values that the release does not have yet. " +
+		"When that command was an upgrade or a rollback, run nullify selfhosted license install --pending --apply instead: only the licence settings were left. " +
 		"If that run changed Secret keys, make the application read them with kubectl --context prod --namespace nullify rollout restart deployment --selector app.kubernetes.io/instance=nullify\n"
 	const uninstallAgain = "next: run the same nullify selfhosted uninstall command again. Or, to keep the release, start its workloads with nullify selfhosted maintenance off --apply\n"
 	tests := []struct {
@@ -354,6 +355,7 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 		{name: "a configuration change whose revision the first unlock could not mark", operation: operationConfig, journal: earlier, releases: installed, pending: pendingUpgrade, broken: " replace -f -", want: configAgain, wantFreed: 1},
 		{name: "a configuration change of a release that is gone", operation: operationConfig, journal: earlier, releases: "[]", pending: pendingUpgrade, want: configAgain},
 		{name: "secrets rotate", operation: operationRotate, journal: earlier, releases: installed, want: "next: run the same nullify selfhosted secrets rotate command again: until then, the workloads can have different values\n"},
+		{name: "a command that writes no journal", operation: operationSecretsInit, journal: earlier, releases: installed, want: "next: run the same nullify selfhosted secrets init command again: it completes what that run did not\n"},
 		{name: "restore before its journal", operation: operationRestore, journal: earlier, releases: installed, want: "next: the restore stopped before its first change: run it again\n"},
 		{name: "restore that finished", operation: operationRestore, journal: killed, releases: installed},
 	}
@@ -999,8 +1001,15 @@ func TestRollback(t *testing.T) {
 		prior    journal
 		facts    string
 		wantFrom string
-		wantErr  error
+		// wantTimeout is the helm timeout when it is not that of --timeout.
+		wantTimeout string
+		timeout     string
+		wantErr     error
 	}{
+		{name: "waits a short time for a revision that helm recorded as failed",
+			history: `[{"revision":3,"status":"failed","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`, facts: "1.3.0", wantFrom: "1.3.0", wantTimeout: "10m0s"},
+		{name: "keeps the timeout that the operator gives for such a revision", timeout: "45m",
+			history: `[{"revision":3,"status":"failed","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`, facts: "1.3.0", wantFrom: "1.3.0"},
 		{name: "restores the databases, then rolls helm back to the revision of the backup",
 			history: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`, facts: "1.3.0", wantFrom: "1.3.0"},
 		{name: "names the target of an upgrade that stopped before the cluster had the facts of that release",
@@ -1031,6 +1040,7 @@ func TestRollback(t *testing.T) {
 				{match: "kubectl*pg_restore --list*", out: tocAnswer("", 0)},
 				{match: "kubectl*get jobs*", out: `{"items":[]}`},
 			})
+			t.Setenv("K8S_TIMEOUT", tt.timeout)
 			root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
 			root.AddCommand(New(Options{}))
 			root.SetOut(new(bytes.Buffer))
@@ -1051,7 +1061,7 @@ func TestRollback(t *testing.T) {
 				return
 			}
 			restored := indexOf(t, got, "-c toolbox -- sh -c "+restoreScript+" sh nullify ")
-			rolledBack := indexOf(t, got, "helm --kube-context prod --namespace nullify rollback nullify 3 --timeout 45m")
+			rolledBack := indexOf(t, got, "helm --kube-context prod --namespace nullify rollback nullify 3 --timeout "+cmp.Or(tt.wantTimeout, "45m"))
 			require.Less(t, indexOf(t, got, "get cronjobs"), restored)
 			require.Less(t, restored, rolledBack)
 			require.Less(t, rolledBack, indexOf(t, got, kubectlProd+"delete lease nullify-maintenance --ignore-not-found"))
