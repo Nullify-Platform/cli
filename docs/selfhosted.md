@@ -290,6 +290,13 @@ counts as the second one, and the cleanup goes on when the reader of its output,
 A failure or a signal starts them again and frees the lock. When they do not
 start, the error prints `maintenance off --apply --force`.
 
+`config set`, `config unset`, `integrations create` and `sso create` hold the
+lock while they apply a change, and free it at the end. A failure or a signal
+puts the earlier values back first. A second Ctrl-C stops that at once. The new
+values stay after a repair of a stopped PostgreSQL that helm applied, and after a
+signal in the last step, in which the Deployments restart to read new Secret
+keys: the error then says so and names the restart command.
+
 A run that was killed, or whose machine is gone, cannot clean up: its lock
 stays for up to 2 hours, and the workloads can be stopped. `maintenance status`,
 `status`, `health`, `doctor` and each command that the lock refuses then name the
@@ -300,7 +307,7 @@ run no longer runs:
 |---|---|---|
 | `backup --quiesce`, `maintenance on` | `maintenance off --apply --force` | Starts the workloads and frees the lock. These operations change no data. |
 | `restore`, `rollback` | `maintenance unlock --force` | Its preview prints how to confirm it. It frees the lock and prints the next command, which is the same `restore` or `rollback` again. The workloads stay as they are, because the databases can be half restored: some hold the backup and others the data from before. |
-| `upgrade`, `migrate up`, `uninstall` | `maintenance unlock --force` | Frees the lock and prints the next command: `upgrade --resume --apply` for an upgrade, the same command again for the others. For an upgrade that stopped before `helm upgrade`, it also prints the command that starts the workloads and ends the upgrade. When the uninstall removed the release already, it says so. The workloads stay as they are. |
+| `upgrade`, `migrate up`, `uninstall`, a configuration change | `maintenance unlock --force` | Frees the lock and prints the next command: `upgrade --resume --apply` for an upgrade, the same command again for the others. For an upgrade that stopped before `helm upgrade`, it also prints the command that starts the workloads and ends the upgrade. When the uninstall removed the release already, it says so. The workloads stay as they are. |
 
 `health` and `status` fail while CronJobs of the release are suspended by a run
 that holds the lock, or when that run missed three renewals (after about 18
@@ -532,7 +539,7 @@ release cache that `bundle import` fills is used.
 | `license public-key` | The public key of the install. |
 | `license request [--customer <name>] [--apply]` | Prints a licence request token: the install id and its public key, signed with the install key. Send the token to Nullify to get a licence for this install. On a cluster that has no install id and install key yet, `--apply` makes them (and the namespace); without it, the command prints what it would make. |
 | `license show [<file> \| --license <file>]` | The fields and computed expiry summary of a licence file, or of the installed licence, as JSON, without a check of the signature. |
-| `license status [<file> \| --license <file>]` | Prints a human-readable summary of a licence file, or of the installed licence: identity, connectivity, expiry state, days remaining, grace end date and renewal next step, without a check of the signature. Informational (exits 0; use `doctor` or `health` for non-zero CI checks). |
+| `license status [<file> \| --license <file>]` | Prints a human-readable summary of a licence file, or of the installed licence: identity, connectivity, expiry state, days remaining, grace end date and renewal next step, without a check of the signature. For an installed licence it also says when `license.existingSecret` names a Secret of your own: Nullify renews only the Secret `<release>-license` by itself, so you install each new licence file with `license install`. `health` and `doctor` say the same in their licence row. Informational (exits 0; use `doctor` or `health` for non-zero CI checks). |
 | `license install {<file> \| --license <file> \| --pending} [--revocations <file>] [--apply]` | Checks a new or renewed licence in the cluster, and that the install accepts it now (revocation list, dates, newest accepted licence), and writes it to the licence Secret of the release. A renewal without a credential keeps the installed credential. `--pending` installs the newer licence that the licence sync received but did not install, because it changes settings of the release. |
 | `license pull-secret [--license-file <file>] --token-service-url <url> [--apply]` | Exchanges the licence for an image pull credential and writes the pull Secret. Without `--apply` it gets no credential and prints the Secrets it would write. |
 | `license usage export [--from] [--to] [--file]` | Runs the usage export Job in the cluster and writes the signed usage report. |

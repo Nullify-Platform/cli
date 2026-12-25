@@ -88,7 +88,7 @@ case "$call" in
       printf '{"version":%s,"info":{"status":"%s","last_deployed":"%s","description":"Rollback \\"nullify\\" failed: no CronJob with the name \\"nullify-backfill-1\\" found"}}' "$revision" "$status" "$REPLY"; exit
     fi
     printf '{"version":%s,"info":{"status":"deployed","last_deployed":"%s"}}' "$revision" "$revision"; exit ;;
-  *" get secret sh.helm.release.v1."*) show record; exit ;;
+  *" get secret sh.helm.release.v1."*) show record; [[ -n "$REPLY" ]] || refuse 'Error from server (NotFound): secrets not found'; exit ;;
   *" replace -f -"*)
     if [[ "$input" == *'"name":"sh.helm.release.v1.'* && "$input" == *'"status":"failed"'* ]]; then : >pending; event 'revision failed'; exit; fi ;;
   "helm "*" get manifest "*" --revision 3") printf 'apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: nullify-backfill-1\n'; exit ;;
@@ -511,6 +511,35 @@ func TestRollbackWithoutANewRevision(t *testing.T) {
 			changes := regexp.MustCompile(`(?m)^(restore|helm rollback|start)\b`).FindAllString(strings.Join(c.events(t)[before:], "\n"), -1)
 			require.Equal(t, tt.want, changes)
 			require.Equal(t, tt.wantMigrations, c.migrationDeletes(t))
+		})
+	}
+}
+
+// TestMigrateUpBeforeHelmIsRefused kills an upgrade before helm upgrade: its
+// resume makes a new backup, which must not hold migrated databases.
+func TestMigrateUpBeforeHelmIsRefused(t *testing.T) {
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	for _, last := range []string{"stop", "backup stopped", "journal backup done"} {
+		t.Run(last, func(t *testing.T) {
+			c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+			_, err := c.upgrade(t, helmWorks, "", false)
+			require.NoError(t, err)
+			kill := slices.Index(c.events(t), last) + 1
+			require.Positive(t, kill)
+			c = newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+			c.set(t, "kill", strconv.Itoa(kill))
+			_, err = c.upgrade(t, helmWorks, "", false)
+			require.Error(t, err)
+			c.revive(t)
+			c.unlock(t)
+			before := c.events(t)
+
+			err = migrateUpApply(t.Context(), testKube(), releaseOptions{chart: chartSource{ref: chart}, timeout: "45m"}, true)
+
+			require.ErrorIs(t, err, ErrUnfinishedJournal)
+			require.ErrorContains(t, err, "upgrade --resume --apply")
+			require.Equal(t, before, c.events(t))
 		})
 	}
 }

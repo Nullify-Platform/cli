@@ -92,6 +92,30 @@ func TestLicenseInstallPendingUsesTheSecretsOfTheRelease(t *testing.T) {
 	require.ErrorIs(t, installLicense(t.Context(), k, licenseInstallOptions{}.withDefaults(refs), pending), ErrLicenseInvalid)
 }
 
+// TestLicenseInstallPendingKeepsThePendingLicence holds the release with another
+// operation: a repeat needs the pending licence.
+func TestLicenseInstallPendingKeepsThePendingLicence(t *testing.T) {
+	_, pending := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, Customer: "acme", InstallID: "install-a", Plan: "enterprise"}, "")
+	raw, err := pending.encode()
+	require.NoError(t, err)
+	calls := fakeTools(t, []response{
+		{match: "kubectl*get lease*", out: leaseJSON(t, "other@laptop/run-0", time.Now())},
+		{match: "helm*list*", out: installed},
+		{match: "helm*get values*", out: `{"license":{"existingSecret":"nullify-license"}}`},
+		{match: "kubectl*get secret nullify-license*", out: string(mustJSON(t, map[string]any{"data": encodeData(map[string][]byte{pendingSecretKey: raw})}))},
+	})
+	cmd := licenseInstallCommand(&settings{kubeContext: "prod", namespace: "nullify", release: "nullify", opts: Options{License: &fakeAuthority{summary: LicenseSummary{ID: "lic-2"}}}})
+	cmd.SetOut(new(bytes.Buffer))
+	cmd.SetErr(new(bytes.Buffer))
+	cmd.SetArgs([]string{"--pending", "--apply"})
+
+	err = cmd.ExecuteContext(t.Context())
+
+	require.ErrorIs(t, err, ErrMaintenanceLocked)
+	require.ErrorContains(t, err, "Nothing changed")
+	requireNoWrites(t, calls)
+}
+
 func TestStatusShowsTheLicenceSyncAndTheReportDeadline(t *testing.T) {
 	soon := time.Now().Add(time.Hour)
 	state := InstallState{

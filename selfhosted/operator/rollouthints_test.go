@@ -100,6 +100,27 @@ func TestWatchRolloutShowsCrashAndImport(t *testing.T) {
 	require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), "nullify-worker-1")
 }
 
+func TestRolloutNotesSayWhyThereIsNoCause(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		log  response
+		want string
+	}{
+		{name: "no line", want: "container api crashed 4 times: the log is empty"},
+		{name: "a failed read", log: response{exit: 1, stderr: "previous terminated container not found"}, want: "container api crashed 4 times: its log cannot be read: command failed: kubectl logs nullify-api-1: exit 1: previous terminated container not found"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.log.match = "kubectl * logs nullify-api-1 -c api --previous *"
+			fakeTools(t, []response{{match: "kubectl * get pods *", out: hintPods}, tt.log})
+			var out bytes.Buffer
+
+			rolloutNotes(t.Context(), &kube{namespace: "nullify", release: "nullify"}, &out, map[string]bool{}, time.Now())
+
+			require.Contains(t, out.String(), tt.want)
+		})
+	}
+}
+
 func TestBusyReleaseError(t *testing.T) {
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	tests := []struct {

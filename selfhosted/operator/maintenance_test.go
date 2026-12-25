@@ -3,6 +3,7 @@ package operator
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -262,24 +263,92 @@ func TestMaintenanceUnlock(t *testing.T) {
 	require.Contains(t, j.Error, "maintenance unlock --force")
 }
 
+// TestUnlockKeepsTheLockWhileAHookJobRuns unlocks a killed configuration change
+// whose migration still works: helm would refuse the next change.
+func TestUnlockKeepsTheLockWhileAHookJobRuns(t *testing.T) {
+	testHome(t)
+	t.Setenv("K8S_CONTEXT", "prod")
+	c := newUpgradeCluster(t, "", "", response{match: "helm*list*", out: installed},
+		response{match: "kubectl*get jobs *", out: `{"items":[{"metadata":{"name":"nullify-migrate","annotations":{"helm.sh/hook":"pre-upgrade"}},"status":{"active":1}}]}`})
+	c.set(t, "lease", strings.Replace(leaseJSON(t, "other@laptop/run-1", time.Now()), `"`+operationUpgrade+`"`, `"`+operationConfig+`"`, 1))
+	c.set(t, "pending", pendingUpgrade)
+	c.set(t, "made", time.Now().UTC().Format(time.RFC3339))
+
+	printed, err := runCommand(t, removeLock+" --apply --yes --confirm-release "+testConfirmation)
+
+	require.ErrorIs(t, err, errHookJobRuns, printed)
+	require.ErrorContains(t, err, "Run this command again when that Job ended")
+	require.NotContains(t, c.events(t), "revision failed")
+	_, locked := c.state(t)
+	require.True(t, locked)
+}
+
+// TestUnlockWithoutAHelmRecord unlocks a killed configuration change whose
+// revision has no record that the unlock can change.
+func TestUnlockWithoutAHelmRecord(t *testing.T) {
+	tests := []struct {
+		name        string
+		record      string
+		broken      string
+		wantErr     error
+		wantPrinted string
+		wantLocked  bool
+	}{
+		{name: "no record", wantPrinted: "stays pending"},
+		{name: "a record of another form", record: `{"data":{"release":"bm90IGhlbG0="}}`, wantPrinted: "stays pending"},
+		{name: "the server gives an error", broken: " get secret sh.helm.release", wantErr: ErrCommand, wantLocked: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			t.Setenv("K8S_CONTEXT", "prod")
+			c := newUpgradeCluster(t, "", "", response{match: "helm*list*", out: installed})
+			c.set(t, "record", tt.record)
+			c.set(t, "broken", tt.broken)
+			c.set(t, "lease", strings.Replace(leaseJSON(t, "other@laptop/run-1", time.Now()), `"`+operationUpgrade+`"`, `"`+operationConfig+`"`, 1))
+			c.set(t, "pending", pendingUpgrade)
+			c.set(t, "made", time.Now().UTC().Format(time.RFC3339))
+
+			printed, err := runCommand(t, removeLock+" --apply --yes --confirm-release "+testConfirmation)
+
+			require.ErrorIs(t, err, tt.wantErr, printed)
+			require.Contains(t, printed, tt.wantPrinted)
+			_, locked := c.state(t)
+			require.Equal(t, tt.wantLocked, locked)
+		})
+	}
+}
+
 // TestUnlockNamesTheNextCommand ends the lock of a run that has no journal of its
 // own, and of one that finished. The first unlock cannot delete the Lease, so the
 // second one ends what the first one left.
 func TestUnlockNamesTheNextCommand(t *testing.T) {
 	const killed, earlier = "other@laptop/run-1", "other@laptop/run-0"
+	const configAgain = "next: check the release with nullify selfhosted health, then run the same command again: it applies the values that the release does not have yet. " +
+		"If that run changed Secret keys, make the application read them with kubectl --context prod --namespace nullify rollout restart deployment --selector app.kubernetes.io/instance=nullify\n"
 	const uninstallAgain = "next: run the same nullify selfhosted uninstall command again. Or, to keep the release, start its workloads with nullify selfhosted maintenance off --apply\n"
 	tests := []struct {
 		name      string
 		operation string
 		journal   string
 		releases  string
+		pending   string
+		madeAfter time.Duration
+		// broken is the write that fails in the first unlock.
+		broken    string
 		want      string
+		wantFreed int
 	}{
 		{name: "uninstall", operation: operationUninstall, journal: earlier, releases: installed, want: uninstallAgain},
 		{name: "uninstall that replaced an unfinished journal", operation: operationUninstall, journal: killed, releases: installed, want: uninstallAgain},
 		{name: "uninstall that removed the release", operation: operationUninstall, journal: earlier, releases: "[]",
 			want: "next: the release is not installed any more. If the uninstall was with --purge, run the same command again to delete what is left\n"},
 		{name: "migrate", operation: operationMigrate, journal: earlier, releases: installed, want: "next: run nullify selfhosted migrate up --apply again with the same options\n"},
+		{name: "a configuration change", operation: operationConfig, journal: earlier, releases: installed, want: configAgain},
+		{name: "a configuration change in helm upgrade", operation: operationConfig, journal: earlier, releases: installed, pending: pendingUpgrade, want: configAgain, wantFreed: 1},
+		{name: "a configuration change, and a later helm upgrade by hand", operation: operationConfig, journal: earlier, releases: installed, pending: pendingUpgrade, madeAfter: 10 * time.Minute, want: configAgain},
+		{name: "a configuration change whose revision the first unlock could not mark", operation: operationConfig, journal: earlier, releases: installed, pending: pendingUpgrade, broken: " replace -f -", want: configAgain, wantFreed: 1},
+		{name: "a configuration change of a release that is gone", operation: operationConfig, journal: earlier, releases: "[]", pending: pendingUpgrade, want: configAgain},
 		{name: "secrets rotate", operation: operationRotate, journal: earlier, releases: installed, want: "next: run the same nullify selfhosted secrets rotate command again: until then, the workloads can have different values\n"},
 		{name: "restore before its journal", operation: operationRestore, journal: earlier, releases: installed, want: "next: the restore stopped before its first change: run it again\n"},
 		{name: "restore that finished", operation: operationRestore, journal: killed, releases: installed},
@@ -291,9 +360,11 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 			c := newUpgradeCluster(t, "", "", response{match: "helm*list*", out: tt.releases})
 			c.set(t, "journal", journalConfigMap(t, journal{Operation: operationUpgrade, Holder: tt.journal, State: journalDone}))
 			c.set(t, "lease", strings.Replace(leaseJSON(t, killed, time.Now()), `"`+operationUpgrade+`"`, `"`+tt.operation+`"`, 1))
+			c.set(t, "pending", tt.pending)
+			c.set(t, "made", time.Now().Add(tt.madeAfter).UTC().Format(time.RFC3339))
 			unlock := removeLock + " --apply --yes --confirm-release " + testConfirmation
 
-			c.set(t, "broken", "delete lease")
+			c.set(t, "broken", cmp.Or(tt.broken, "delete lease"))
 			_, err := runCommand(t, unlock)
 			require.ErrorContains(t, err, "run the same nullify selfhosted maintenance unlock command again")
 
@@ -301,6 +372,8 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 			printed, err := runCommand(t, unlock)
 			require.NoError(t, err, printed)
 			require.Contains(t, printed, "maintenance status shows the journal)\n"+tt.want+"nullify selfhosted: context prod")
+			freed := slices.DeleteFunc(c.events(t), func(event string) bool { return event != "revision failed" })
+			require.Len(t, freed, tt.wantFreed)
 			_, locked := c.state(t)
 			require.False(t, locked)
 		})
@@ -919,8 +992,15 @@ func TestRollback(t *testing.T) {
 		prior    journal
 		facts    string
 		wantFrom string
-		wantErr  error
+		// wantTimeout is the helm timeout when it is not that of --timeout.
+		wantTimeout string
+		timeout     string
+		wantErr     error
 	}{
+		{name: "waits a short time for a revision that helm recorded as failed",
+			history: `[{"revision":3,"status":"failed","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`, facts: "1.3.0", wantFrom: "1.3.0", wantTimeout: "10m0s"},
+		{name: "keeps the timeout that the operator gives for such a revision", timeout: "45m",
+			history: `[{"revision":3,"status":"failed","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`, facts: "1.3.0", wantFrom: "1.3.0"},
 		{name: "restores the databases, then rolls helm back to the revision of the backup",
 			history: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`, facts: "1.3.0", wantFrom: "1.3.0"},
 		{name: "names the target of an upgrade that stopped before the cluster had the facts of that release",
@@ -951,6 +1031,7 @@ func TestRollback(t *testing.T) {
 				{match: "kubectl*pg_restore --list*", out: tocAnswer("", 0)},
 				{match: "kubectl*get jobs*", out: `{"items":[]}`},
 			})
+			t.Setenv("K8S_TIMEOUT", tt.timeout)
 			root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
 			root.AddCommand(New(Options{}))
 			root.SetOut(new(bytes.Buffer))
@@ -971,7 +1052,7 @@ func TestRollback(t *testing.T) {
 				return
 			}
 			restored := indexOf(t, got, "-c toolbox -- sh -c "+restoreScript+" sh nullify ")
-			rolledBack := indexOf(t, got, "helm --kube-context prod --namespace nullify rollback nullify 3 --timeout 45m")
+			rolledBack := indexOf(t, got, "helm --kube-context prod --namespace nullify rollback nullify 3 --timeout "+cmp.Or(tt.wantTimeout, "45m"))
 			require.Less(t, indexOf(t, got, "get cronjobs"), restored)
 			require.Less(t, restored, rolledBack)
 			require.Less(t, rolledBack, indexOf(t, got, kubectlProd+"delete lease nullify-maintenance --ignore-not-found"))

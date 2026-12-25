@@ -214,6 +214,7 @@ func TestAFailedRepairOfTheDatabaseKeepsTheNewValues(t *testing.T) {
 		name          string
 		change        string
 		limit         string
+		metadata      string
 		before        string
 		database      response
 		after         string
@@ -227,12 +228,12 @@ func TestAFailedRepairOfTheDatabaseKeepsTheNewValues(t *testing.T) {
 		{name: "helm deployed the repair", database: response{out: postgresDown, next: postgresNew}, after: `{"version":4,"info":{"status":"deployed"}}`, wantErr: ErrCommand, want: keeps, wantNoPlan: 1, wantLong: 1},
 		{name: "helm deployed settings that the database had already", database: response{out: postgresDown}, after: `{"version":4,"info":{"status":"deployed"}}`, wantErr: ErrCommand, want: keeps, wantNoPlan: 1, wantLong: 1},
 		{name: "helm did not run", database: response{out: postgresDown, next: "no JSON"}, after: revision, wantErr: ErrCommand, want: "step ", wantNoPlan: 1, wantLong: 1},
-		{name: "the same values after a revision that failed", change: "domain=a.example", limit: "12Mi", before: failed, database: response{out: postgresDown}, after: failed, wantErr: ErrCommand, want: again, wantNoPlan: 1, wantLong: 1},
-		{name: "the same values, and helm deployed them", change: "domain=a.example", limit: "12Mi", before: failed, database: response{out: postgresDown}, after: `{"version":5,"info":{"status":"deployed"}}`, wantErr: ErrCommand, want: "had no ready Pod before the change. If helm did not complete", wantNoPlan: 1, wantLong: 1},
+		{name: "the same values after a revision that failed", change: "domain=a.example", limit: "12Mi", metadata: `{"version":"1.2.0","revision":4,"status":"failed"}`, before: failed, database: response{out: postgresDown}, after: failed, wantErr: ErrCommand, want: again, wantNoPlan: 1, wantLong: 1},
+		{name: "the same values, and helm deployed them", change: "domain=a.example", limit: "12Mi", metadata: `{"version":"1.2.0","revision":4,"status":"failed"}`, before: failed, database: response{out: postgresDown}, after: `{"version":5,"info":{"status":"deployed"}}`, wantErr: ErrCommand, want: "had no ready Pod before the change. If helm did not complete", wantNoPlan: 1, wantLong: 1},
 		{name: "a hook failed after the repair", database: response{out: postgresDown, next: postgresNew}, after: failed, wantErr: ErrCommand, want: keeps, wantNoPlan: 1, wantLong: 1},
 		{name: "the database cannot be read after the failure", database: response{out: postgresDown, next: "no JSON"}, after: failed, wantErr: ErrCommand, want: unknown, wantNoPlan: 1, wantLong: 1},
-		{name: "helm did not apply the repair", database: response{out: postgresDown}, after: failed, wantErr: ErrRolledBack, want: back, wantNoPlan: 1, wantRollbacks: 1, wantLong: 3},
-		{name: "helm did not apply the repair and the rollback fails", database: response{out: postgresDown}, after: failed, rollback: response{exit: 1, stderr: "timed out"}, wantErr: ErrCommand, want: noWay, wantNoPlan: 1, wantRollbacks: 1, wantLong: 2},
+		{name: "helm did not apply the repair", database: response{out: postgresDown}, after: failed, wantErr: ErrRolledBack, want: back, wantNoPlan: 1, wantRollbacks: 1, wantLong: 2},
+		{name: "helm did not apply the repair and the rollback fails", database: response{out: postgresDown}, after: failed, rollback: response{exit: 1, stderr: "timed out"}, wantErr: ErrCommand, want: noWay, wantNoPlan: 1, wantRollbacks: 1, wantLong: 1},
 		{name: "the database was ready before the change", database: response{out: postgresReady}, after: `{"version":4,"info":{"status":"deployed"}}`, wantErr: ErrRolledBack, want: back, wantRollbacks: 1, wantLong: 3},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -248,7 +249,7 @@ func TestAFailedRepairOfTheDatabaseKeepsTheNewValues(t *testing.T) {
 				{match: "helm*list*", out: installed},
 				{match: "kubectl*version --output=json*", out: `{"serverVersion":{"major":"1","minor":"32","gitVersion":"v1.32.2"}}`},
 				{match: "helm*get values*", out: `{"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"}}`},
-				{match: "helm*get metadata*", out: deployed},
+				{match: "helm*get metadata*", out: cmp.Or(tt.metadata, deployed)},
 				{match: "helm*--dry-run=client*", out: `{"manifest":"` + strings.Replace(manifest, "LIMIT", cmp.Or(tt.limit, "2Gi"), 1) + `","chart":{"metadata":{"version":"1.2.0"},"values":{"platform":"eks","domain":"a.example","webhooks":"direct","advanced":{"install":{"testInstall":true}},"admin":{"email":"admin@example.com"}}}}`},
 				{match: "helm*get manifest*", out: strings.NewReplacer("LIMIT", "12Mi", `\n`, "\n", `\"`, `"`).Replace(manifest)},
 				{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"` + facts + `"}}`},
@@ -264,7 +265,7 @@ func TestAFailedRepairOfTheDatabaseKeepsTheNewValues(t *testing.T) {
 			require.ErrorContains(t, err, tt.want)
 			require.Equal(t, tt.wantNoPlan, strings.Count(warnings, noPlan))
 			require.Len(t, callsWith(t, calls, "helm --kube-context prod --namespace nullify rollback nullify 3"), tt.wantRollbacks)
-			require.Len(t, callsWith(t, calls, "--timeout 45m"), tt.wantLong, "the change, then the rollback and the licence values after it")
+			require.Len(t, callsWith(t, calls, "--timeout 45m"), tt.wantLong, "the change, a rollback to a revision that was ready, and the licence values after a rollback")
 		})
 	}
 }
@@ -327,11 +328,10 @@ func TestConfigSetOfTheSameValues(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			testHome(t)
 			fakeToolsWithInput(t, []response{
-				{match: "helm*status nullify --output json", out: `{"version":4,"info":{"status":"` + tt.status + `"}}`},
 				{match: "kubectl*get statefulset nullify-postgresql *", out: tt.database},
 				{match: "helm*list*", out: installed},
 				{match: "helm*get values*", out: `{"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"}}`},
-				{match: "helm*get metadata*", out: deployed},
+				{match: "helm*get metadata*", out: `{"version":"1.2.0","revision":4,"status":"` + tt.status + `"}`},
 				{match: "helm*--dry-run=client*", out: `{"manifest":"` + manifest + `","chart":{"metadata":{"version":"1.2.0"},"values":{"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"}}}}`},
 				{match: "helm*get manifest*", out: strings.ReplaceAll(manifest, `\n`, "\n")},
 				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)},
