@@ -282,21 +282,25 @@ func (b *bundle) podDetails(ctx context.Context, namespace, dir, since string) {
 // podLogs adds the logs of a pod, and for each container that ran before the
 // log of its previous run, which holds the cause of a crash. kubectl ends the
 // read of all containers at the first one without a log, so after a failure it
-// reads each container on its own. path is the path of the files without
+// reads each container on its own, and keeps what the first read returned when
+// none of them has a log. path is the path of the files without
 // their suffix. The masking of a JSON line needs the prefix.
 func (b *bundle) podLogs(ctx context.Context, namespace, path, since, pod string, containers []summaryContainer) {
 	logs, err := b.readLogs(ctx, pod, "--namespace", namespace, "--all-containers", "--prefix", "--since="+since)
-	if err == nil || len(containers) == 0 {
-		b.addRead(path+".log", logs, err)
-	}
-
+	read := err == nil
 	for _, c := range containers {
 		if err != nil {
-			b.logs(ctx, path+"."+c.Name+".log", pod, "--namespace", namespace, "--container="+c.Name, "--prefix", "--since="+since)
+			own, ownErr := b.readLogs(ctx, pod, "--namespace", namespace, "--container="+c.Name, "--prefix", "--since="+since)
+			b.addRead(path+"."+c.Name+".log", own, ownErr)
+			read = read || ownErr == nil
 		}
 		if c.Restarts > 0 || c.LastState.Terminated != nil {
 			b.logs(ctx, path+"."+c.Name+".previous.log", pod, "--namespace", namespace, "--container="+c.Name, "--prefix", "--previous")
 		}
+	}
+
+	if err == nil || len(containers) == 0 || !read && len(logs) > 0 {
+		b.addRead(path+".log", logs, err)
 	}
 }
 
