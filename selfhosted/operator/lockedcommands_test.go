@@ -145,17 +145,17 @@ func TestRepairsAfterAFailedOperation(t *testing.T) {
 	)
 
 	window := journalConfigMap(t, journal{Operation: operationMaintenance, Holder: holder, State: journalHeld})
-	doctorFixes := func(needed ...string) func(*testing.T) (string, error) {
+	doctorFixes := func(needed ...remedy) func(*testing.T) (string, error) {
 		r := &report{}
-		for _, fix := range needed {
-			r.results = append(r.results, checkResult{status: statusFail, fix: fix})
+		for _, repair := range needed {
+			r.results = append(r.results, checkResult{status: statusFail, remedy: repair})
 		}
 		return func(t *testing.T) (string, error) {
 			_, err := (&settings{}).doctorFixes(t.Context(), testKube(), objectStoreValues("nullify-minio-users"), r, true)
 			return "", err
 		}
 	}
-	doctor, doctorAll := doctorFixes(policyFix, objectStoreUsersFix), doctorFixes(secretsInitFix, policyFix, objectStoreUsersFix)
+	doctor, doctorAll := doctorFixes(remedyPolicies, remedyObjectStoreUsers), doctorFixes(remedySecretsInit, remedyPolicies, remedyObjectStoreUsers)
 	drain := func(t *testing.T) (string, error) {
 		r := &report{out: new(strings.Builder)}
 		drainWorkers(t.Context(), testKube(), &chartValues{}, r)
