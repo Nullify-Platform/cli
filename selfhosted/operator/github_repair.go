@@ -6,10 +6,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -117,6 +120,9 @@ func runGitHubRepair(ctx context.Context, cmd *cobra.Command, s *settings, apply
 			}
 		}
 		if err := patchGitHubWebhook(ctx, client, api, token, summary.WantWebhookURL, webhookSecret); err != nil {
+			if rotate && errors.Is(err, errAnswerLost) {
+				return fmt.Errorf("%w. GitHub can have the new webhook secret, and Secret %s has it. Run nullify selfhosted github repair --rotate-webhook-secret --apply%s again: it makes one that both have", err, secretName, s.targetFlags())
+			}
 			if rotate {
 				if back := patchSecret(context.WithoutCancel(ctx), k, secretName, map[string][]byte{"webhook-secret": data["webhook-secret"]}); back != nil {
 					return fmt.Errorf("%w. Secret %s keeps a webhook-secret that the App does not have (%w): run nullify selfhosted github repair --rotate-webhook-secret --apply", err, secretName, back)
@@ -223,6 +229,10 @@ func setGitHubWebhook(ctx context.Context, client *http.Client, baseURL string, 
 	return patchGitHubWebhook(ctx, client, githubAPIURL(baseURL), token, webhookURL, conv.WebhookSecret)
 }
 
+// errAnswerLost marks a change that GitHub can have made: the request went out,
+// and no answer says what became of it.
+var errAnswerLost = errors.New("nothing shows whether GitHub made the change")
+
 func patchGitHubWebhook(ctx context.Context, client *http.Client, api, token, webhookURL, secret string) error {
 	body, err := json.Marshal(githubHookConfig{URL: webhookURL, ContentType: "json", Secret: secret, InsecureSSL: "0"})
 	if err != nil {
@@ -237,11 +247,20 @@ func patchGitHubWebhook(ctx context.Context, client *http.Client, api, token, we
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Content-Type", "application/json")
+	var sent atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { sent.Store(true) }}))
 	resp, err := withoutRedirects(client).Do(req)
 	if err != nil {
-		return fmt.Errorf("set the webhook of the GitHub App: %w", err)
+		err = fmt.Errorf("set the webhook of the GitHub App: %w", err)
+		if sent.Load() {
+			err = errors.Join(err, errAnswerLost)
+		}
+		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= http.StatusInternalServerError {
+		return fmt.Errorf("%w: GitHub answered PATCH /app/hook/config with HTTP %d: %w", ErrCommand, resp.StatusCode, errAnswerLost)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("%w: GitHub answered PATCH /app/hook/config with HTTP %d", ErrCommand, resp.StatusCode)
 	}

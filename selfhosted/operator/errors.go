@@ -77,6 +77,10 @@ var ErrWritersRunning = errors.New("the databases are in use")
 // ErrTimeout is returned when a wait ends before its condition is true.
 var ErrTimeout = errors.New("timed out")
 
+// ErrGitHubAppPending is returned by github create when a new GitHub App exists
+// and its keys are saved, but the command or the release needs one more step.
+var ErrGitHubAppPending = errors.New("the GitHub App needs one more step")
+
 // ErrRestoreNeeds is returned by restore when the values of the backup name a
 // Secret or ConfigMap that the person must make first.
 var ErrRestoreNeeds = errors.New("the restore needs objects that do not exist")
