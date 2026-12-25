@@ -193,7 +193,7 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&modeFlag, "mode", "", "Persona mode: dev (Developer) or sec (Security Engineer) (default $NULLIFY_MODE or saved config)")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Enable verbose logging")
 	rootCmd.PersistentFlags().BoolVarP(&debug, "debug", "d", false, "Enable debug logging")
-	rootCmd.PersistentFlags().StringVarP(&outputFmt, "output", "o", "json", "Output format (table in a terminal, json in a pipe, yaml, or sarif for findings)")
+	rootCmd.PersistentFlags().StringVarP(&outputFmt, "output", "o", "", "Output format (table in a terminal, json in a pipe, yaml, or sarif for findings)")
 	rootCmd.PersistentFlags().StringVar(&nullifyToken, "nullify-token", "", "Nullify API token")
 	rootCmd.PersistentFlags().StringVar(&githubToken, "github-token", "", "GitHub actions job token to exchange for a Nullify API token")
 	rootCmd.PersistentFlags().BoolVarP(&quiet, "quiet", "q", false, "Suppress informational output")

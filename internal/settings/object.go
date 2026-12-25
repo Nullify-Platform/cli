@@ -127,7 +127,7 @@ func (r resource) requests(document map[string]any, changes []Change) ([]Request
 		body = map[string]any{r.wrapper: fields}
 	}
 	for name, source := range r.expected {
-		if value, ok := stored[source]; ok {
+		if value, ok := stored[source]; ok && value != nil {
 			body[name] = value
 		}
 	}

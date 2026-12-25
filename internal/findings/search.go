@@ -49,6 +49,10 @@ type SearchOptions struct {
 	To   string
 	// Limit is the most findings to collect across pages.
 	Limit int
+	// IncludePRBranches includes pull-request workflow findings. By default
+	// only push-workflow findings (and non-workflow types such as cloud,
+	// secrets, pentest and bughunt) are returned.
+	IncludePRBranches bool
 	// Debug receives one line per page when it is not nil.
 	Debug io.Writer
 }
@@ -88,7 +92,7 @@ func Search(ctx context.Context, c *api.Client, opts SearchOptions) (SearchResul
 		return SearchResult{}, err
 	}
 
-	pageSize := min(max(opts.Limit, 20), 100)
+	pageSize := min(max(opts.Limit, 1), 100)
 	result := SearchResult{Findings: make([]json.RawMessage, 0)}
 	hasMore := true
 
@@ -195,6 +199,9 @@ func decodeSearchPage(body []byte) (searchPage, error) {
 
 func (o SearchOptions) query() (models.ModelsUnifiedFindingsQuery, error) {
 	query := models.ModelsUnifiedFindingsQuery{Type: o.APITypes}
+	if !o.IncludePRBranches {
+		query.IsPushWorkflow = new(true)
+	}
 	if o.Repository != "" {
 		query.Repository = RepositoryFilter(o.Repository)
 	}

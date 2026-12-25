@@ -22,6 +22,7 @@ With no --type inside a repository, the repository filter therefore excludes clo
 Results are paginated automatically up to --limit total findings.
 
 The search returns triaged findings only: a finding whose triage has not finished or has failed is not listed.
+By default it excludes findings from pull request scans while keeping default-branch, cloud, secrets and DAST findings; pass --include-pr-branches to include pull request scans.
 A repository filter matches the exact stored name, so a wrong name returns nothing. Pass owner/name: a bare name misses pentest findings that hold the full name.
 
 The output reports total, returned and truncated. An empty result has total 0.
@@ -75,15 +76,17 @@ func runFindingsList(cmd *cobra.Command, _ []string) error {
 	from, _ := cmd.Flags().GetString("from")
 	to, _ := cmd.Flags().GetString("to")
 	limit, _ := cmd.Flags().GetInt("limit")
+	includePRBranches, _ := cmd.Flags().GetBool("include-pr-branches")
 	debug, _ := cmd.Flags().GetBool("debug")
 
 	opts := findings.SearchOptions{
-		Severity: severity,
-		Priority: priority,
-		Status:   status,
-		From:     from,
-		To:       to,
-		Limit:    limit,
+		Severity:          severity,
+		Priority:          priority,
+		Status:            status,
+		From:              from,
+		To:                to,
+		Limit:             limit,
+		IncludePRBranches: includePRBranches,
 	}
 
 	if findingType != "" {
@@ -243,6 +246,7 @@ func addFindingsListFlags(cmd *cobra.Command) {
 	cmd.Flags().String("from", "", "Only findings at or after this RFC 3339 time, such as 2026-11-01T00:00:00Z")
 	cmd.Flags().String("to", "", "Only findings at or before this RFC 3339 time, such as 2026-11-01T00:00:00Z")
 	cmd.Flags().Int("limit", 100, "Maximum total findings to return (fetches multiple pages as needed)")
+	cmd.Flags().Bool("include-pr-branches", false, "Include findings from pull request scans")
 	cmd.Flags().Bool("debug", false, "Print one line per page to stderr")
 }
 

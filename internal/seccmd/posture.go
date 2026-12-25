@@ -55,7 +55,7 @@ func readPosture(ctx context.Context, c *api.Client, repo string, n int) (Postur
 	g, gctx := errgroup.WithContext(ctx)
 	for i, pc := range postureCounts[:n] {
 		g.Go(func() error {
-			q := models.ModelsUnifiedFindingsQuery{IsResolved: new(false), Page: new(1), PageSize: new(1)}
+			q := models.ModelsUnifiedFindingsQuery{IsResolved: new(false), IsPushWorkflow: new(true), Page: new(1), PageSize: new(1)}
 			if repo != "" {
 				q.Repository = findings.RepositoryFilter(repo)
 			}
