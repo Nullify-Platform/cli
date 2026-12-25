@@ -87,6 +87,7 @@ selfhosted_backup_list	read-only	selfhosted,selfhosted-write
 selfhosted_certs_status	read-only	selfhosted,selfhosted-write
 selfhosted_diagnose	write	selfhosted,selfhosted-write
 selfhosted_doctor	write	selfhosted,selfhosted-write
+selfhosted_domains	read-only	selfhosted,selfhosted-write
 selfhosted_events	read-only	selfhosted,selfhosted-write
 selfhosted_health	write	selfhosted,selfhosted-write
 selfhosted_license_show	read-only	selfhosted,selfhosted-write
