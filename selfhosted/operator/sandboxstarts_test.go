@@ -36,7 +36,7 @@ func TestHealthAndDoctorTellThatSandboxesAreRefused(t *testing.T) {
 			"dependency scan of a repository: refused since 2026-12-25T03:58:27Z (2 times, the last at 2026-12-25T03:59:40Z): start sandbox guest: open the port with token=[REDACTED]; " +
 			"scan of a container image: started at 2026-12-25T04:01:31Z; lockfile of a dependency fix: unknown, no start in the last 7 days (fix: "},
 		{name: "one kind unknown", answer: response{out: "[" + started + "," + unknown + "]"}, want: "PASS  sandbox starts: scan of a container image: started at 2026-12-25T04:01:31Z; lockfile of a dependency fix: unknown, no start in the last 7 days\n"},
-		{name: "no sandbox yet", answer: response{out: "[" + unknown + "]"}, want: "SKIP  sandbox starts: lockfile of a dependency fix: unknown, no start in the last 7 days\n"},
+		{name: "no sandbox yet", answer: response{out: "[" + unknown + "]"}, want: "NOT CHECKED  sandbox starts: lockfile of a dependency fix: unknown, no start in the last 7 days (fix: start a dependency scan"},
 		{name: "a database that does not answer", answer: response{exit: 1}, want: "WARN  sandbox starts: read the starts of the sandboxes: "},
 	}
 	for _, command := range commands {
@@ -91,9 +91,9 @@ func TestIntegrationSandboxStarts(t *testing.T) {
 			want: []start{{kind: "image_sbom"}, {kind: "native_lockfile"}, {kind: "sbom", refused: 1, reason: "the first reason"}}},
 		{name: "the refused kind starts again", rows: []string{started, refused, again, later}, wantStatus: statusPass,
 			want: []start{{kind: "image_sbom"}, {kind: "native_lockfile"}, {kind: "sbom", recent: true}}},
-		{name: "a start of 8 days ago is unknown", rows: []string{old}, wantStatus: statusSkip,
+		{name: "a start of 8 days ago is unknown", rows: []string{old}, wantStatus: statusNotChecked,
 			want: []start{{kind: "image_sbom"}, {kind: "native_lockfile"}, {kind: "sbom"}}},
-		{name: "a release that does not record the refusal", rows: []string{other}, wantStatus: statusSkip,
+		{name: "a release that does not record the refusal", rows: []string{other}, wantStatus: statusNotChecked,
 			want: []start{{kind: "image_sbom"}, {kind: "native_lockfile"}, {kind: "sbom"}}},
 	}
 

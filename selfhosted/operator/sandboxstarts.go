@@ -103,7 +103,8 @@ func sandboxStartsResult(starts []sandboxStarts) checkResult {
 		result.detail = "the release refuses sandboxes, so this work does not finish. " + result.detail
 		result.fix = "correct the cause that the reason names; nullify selfhosted doctor tests the runtime class and the network policies (" + sandboxIsolationCheck + ", " + cniCheck + "). Then start that work again: this row stays until a sandbox of each named kind starts"
 	case len(started) == 0:
-		result.status = statusSkip
+		result.status = statusNotChecked
+		result.fix = "start a dependency scan, then run the command again"
 	}
 	return result
 }
