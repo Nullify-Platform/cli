@@ -25,8 +25,10 @@ type missingObject struct {
 // neededObject is a Secret or ConfigMap that the release cannot start without.
 type neededObject struct {
 	option string
-	// keys are the keys that the release reads by name.
-	keys []string
+	// keys are the keys that the release reads by name, and whole is true when
+	// it can read others too.
+	keys  []string
+	whole bool
 }
 
 // missingForRestore lists the objects that the person who restores must make
@@ -55,17 +57,23 @@ func missingForRestore(ctx context.Context, k *kube, o restoreOptions, values *c
 
 // neededForRestore returns, by kind/name, the objects that the values name and
 // that the rendered Pods, or secrets init, cannot do without. It leaves out what
-// the backup holds, what the chart and the CLI make, and the licence Secret,
-// without which a release starts.
+// the backup holds, and what the chart and the CLI make. A release starts
+// without its licence Secret, but managed pull credentials need the licence.
 func neededForRestore(k *kube, o restoreOptions, values *chartValues, saved []savedSecret) (map[string]*neededObject, error) {
-	made := map[string]bool{"secret/" + values.License.ExistingSecret: true}
+	made := map[string]bool{}
 	for _, secret := range saved {
 		made["secret/"+secret.Metadata.Name] = true
 	}
-	if credentials := values.Advanced.Images.PullCredentials; credentials.Enabled && o.refreshPullSecrets != nil {
-		made["secret/"+firstNonEmpty(credentials.SecretName, name(k.release, "registry"))] = true
-	}
 	needed := map[string]*neededObject{}
+	licence := "secret/" + values.License.ExistingSecret
+	if values.Advanced.Images.PullCredentials.Enabled {
+		made["secret/"+managedPullSecret(k, values)] = true
+	}
+	if values.Advanced.Images.PullCredentials.Enabled && values.License.ExistingSecret != "" && o.license == "" {
+		needed[licence] = &neededObject{option: "license.existingSecret"}
+	} else {
+		made[licence] = true
+	}
 	for _, plan := range secretPlans(values, k.release, k.namespace) {
 		if plan.owned {
 			made["secret/"+plan.name] = true
@@ -105,11 +113,10 @@ func neededForRestore(k *kube, o restoreOptions, values *chartValues, saved []sa
 			if needed[ref] == nil {
 				needed[ref] = &neededObject{option: named[objectName]}
 			}
-			if kind == "secret" {
-				keys := append(needed[ref].keys, podSecretKeys(spec, objectName)...)
-				slices.Sort(keys)
-				needed[ref].keys = slices.Compact(keys)
-			}
+			keys, whole := podKeys(spec, kind, objectName)
+			keys = append(keys, needed[ref].keys...)
+			slices.Sort(keys)
+			needed[ref].keys, needed[ref].whole = slices.Compact(keys), needed[ref].whole || whole
 		}
 	}
 	for ref := range made {
@@ -119,11 +126,11 @@ func neededForRestore(k *kube, o restoreOptions, values *chartValues, saved []sa
 }
 
 // startSpec returns what the containers of a workload need to start, as one
-// Pod spec: the init containers are with the others, and a Secret that a
+// Pod spec. It is empty for a CronJob, which no restore waits for. The init containers are with the others, and a Secret that a
 // container takes its whole environment from is an environment variable.
 func startSpec(object map[string]any) map[string]any {
-	if jobTemplate, isCronJob := valuesAt(object, "spec.jobTemplate"); isCronJob {
-		object, _ = jobTemplate.(map[string]any)
+	if stringAt(object, "kind") == "CronJob" {
+		return nil
 	}
 	pod := jobPodSpec(object)
 	spec := map[string]any{"volumes": pod["volumes"], "imagePullSecrets": pod["imagePullSecrets"]}
@@ -166,11 +173,19 @@ func namedObjects(path string, value any, found map[string]string) {
 // makeObject returns the command that makes an object with the keys that the
 // release reads.
 func makeObject(k *kube, kind, object string, needed *neededObject) string {
+	others := ""
+	if needed.whole {
+		others = " and each other key that the README, Secrets, names for it"
+	}
 	switch {
+	case needed.option == "license.existingSecret":
+		return "add --license <license.json> to this command"
 	case kind == "secret" && strings.HasPrefix(needed.option, "advanced.images.pullSecrets"):
 		return makePullSecret(k, object)
 	case kind == "secret" && len(needed.keys) > 0:
-		return secretCommand(k, object, needed.keys)
+		return secretCommand(k, object, needed.keys) + others
+	case kind == "configmap" && len(needed.keys) > 0:
+		return k.kubectlHint("create configmap " + object + " --from-file=" + strings.Join(needed.keys, "=<file> --from-file=") + "=<file>")
 	case kind == "configmap" && strings.HasPrefix(needed.option, "advanced.params"):
 		return k.kubectlHint("create configmap " + object + " --from-file=<key>=<file with the value>")
 	}
@@ -179,7 +194,7 @@ func makeObject(k *kube, kind, object string, needed *neededObject) string {
 
 // describeMissing says what to make before a restore.
 func describeMissing(k *kube, missing []missingObject) string {
-	lines := []string{fmt.Sprintf("The values of the backup name objects that are not in namespace %s and not in the backup. Make them first, with the values of the installation of the backup and no newline at the end of a value:", k.namespace)}
+	lines := []string{fmt.Sprintf("The values of the backup name objects that are not in namespace %s and not in the backup. Make them first, with the values of the installation of the backup and no newline at the end of a value, in bash or zsh:", k.namespace)}
 	for _, object := range missing {
 		lines = append(lines, fmt.Sprintf("  - %s %s (%s): %s", object.Kind, object.Name, object.Option, object.Fix))
 	}
