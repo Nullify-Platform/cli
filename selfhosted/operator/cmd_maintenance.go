@@ -625,13 +625,15 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 	if err != nil {
 		return err
 	}
+	if !helmStarted(ctx, k, j) {
+		return fmt.Errorf("%w: the upgrade stopped before helm upgrade, so the resume makes a new backup, and after the migrations that backup could not take the upgrade back. Nothing changed. "+
+			"The upgrade runs the migrations itself: continue it with %s", ErrUnfinishedJournal, j.resumeCommand("upgrade")+resumeAsks)
+	}
 	if _, err := acquireLease(ctx, k, holder, operationUpgrade, time.Now(), j.endedHolder()); err != nil {
 		return err
 	}
 	prior := *j
-	prior.Steps = slices.Clone(j.Steps)
 	j.Holder, j.State = holder, journalRunning
-	j.record(stepMigrate, stepStarted, "", time.Now())
 	if err := j.open(ctx, k, &prior, time.Now()); err != nil {
 		return err
 	}

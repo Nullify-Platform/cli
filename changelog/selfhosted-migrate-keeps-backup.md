@@ -1,3 +1,3 @@
 ### Fixed
 
-- `nullify selfhosted upgrade --resume` after `nullify selfhosted migrate up --resume` keeps the backup from before the migrations. When the upgrade had stopped before `helm upgrade`, it made a new backup of the migrated databases and used that one for a rollback, which put the earlier release on a schema that it does not know.
+- `nullify selfhosted migrate up --resume` is refused when the upgrade stopped before `helm upgrade`, and names `upgrade --resume`, which runs the migrations itself. Before, it migrated the databases, and the resumed upgrade then took its backup from them, so a rollback put the earlier release on a schema that it does not know.

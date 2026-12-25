@@ -515,6 +515,35 @@ func TestRollbackWithoutANewRevision(t *testing.T) {
 	}
 }
 
+// TestMigrateUpBeforeHelmIsRefused kills an upgrade before helm upgrade: its
+// resume makes a new backup, which must not hold migrated databases.
+func TestMigrateUpBeforeHelmIsRefused(t *testing.T) {
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	for _, last := range []string{"stop", "backup stopped", "journal backup done"} {
+		t.Run(last, func(t *testing.T) {
+			c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+			_, err := c.upgrade(t, helmWorks, "", false)
+			require.NoError(t, err)
+			kill := slices.Index(c.events(t), last) + 1
+			require.Positive(t, kill)
+			c = newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+			c.set(t, "kill", strconv.Itoa(kill))
+			_, err = c.upgrade(t, helmWorks, "", false)
+			require.Error(t, err)
+			c.revive(t)
+			c.unlock(t)
+			before := c.events(t)
+
+			err = migrateUpApply(t.Context(), testKube(), releaseOptions{chart: chartSource{ref: chart}, timeout: "45m"}, true)
+
+			require.ErrorIs(t, err, ErrUnfinishedJournal)
+			require.ErrorContains(t, err, "upgrade --resume --apply")
+			require.Equal(t, before, c.events(t))
+		})
+	}
+}
+
 // TestUnlockBeforeHelmNamesOnlyCommandsThatWork kills an upgrade before helm
 // upgrade and runs the command that maintenance unlock names to end it.
 func TestUnlockBeforeHelmNamesOnlyCommandsThatWork(t *testing.T) {
