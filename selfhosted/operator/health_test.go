@@ -474,7 +474,7 @@ func TestReleaseNoticeResult(t *testing.T) {
 	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	const (
 		upgrade = "nullify selfhosted upgrade shows the path to a newer release"
-		refresh = "connected: check the CronJob vulndb-release-index in nullify selfhosted status; with offline bundles: import the newest one with nullify selfhosted vulndata import"
+		refresh = "connected: correct the cause of the failed read, for example the egress to the distribution service, and the daily CronJob vulndb-release-index reads the index again; with offline bundles: import the newest one with nullify selfhosted vulndata import"
 		unknown = "not known whether the release is withdrawn or a newer one has a security fix: "
 	)
 	tests := []struct {
@@ -494,6 +494,8 @@ func TestReleaseNoticeResult(t *testing.T) {
 			want: checkResult{status: statusWarn, detail: "a newer release had a security fix but is withdrawn, and no release replaces it yet; release index read 2026-12-25T04:41:00Z", fix: "nullify selfhosted update check shows when a new release is available"}},
 		{name: "an old index without a notice", body: `{"signature":"verified","read_at":"2026-12-10T04:41:00Z"}`,
 			want: checkResult{status: statusWarn, detail: unknown + "the index is older than 14 days; release index read 2026-12-10T04:41:00Z", fix: refresh}},
+		{name: "not read yet", body: `{"signature":"missing"}`,
+			want: checkResult{status: statusWarn, detail: "not known whether the release is withdrawn or a newer one has a security fix; release index never read", fix: "connected: the first read comes with the next daily run of the CronJob vulndb-release-index; with offline bundles: import one with nullify selfhosted vulndata import"}},
 		{name: "never read", body: `{"signature":"missing","problem":"no route to host"}`,
 			want: checkResult{status: statusWarn, detail: unknown + "no verified release index; release index never read; the last read failed: no route to host", fix: refresh}},
 		{name: "a wrong signature", body: `{"signature":"rejected","read_at":"2026-12-25T04:41:00Z","problem":"it does not verify"}`,

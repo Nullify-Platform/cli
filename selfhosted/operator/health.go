@@ -866,8 +866,10 @@ func (n releaseNotice) result(now time.Time) checkResult {
 		read += "; the last read failed: " + cell(n.Problem)
 	}
 	upgrade := "nullify selfhosted upgrade shows the path to a newer release"
-	refresh := "connected: check the CronJob vulndb-release-index in nullify selfhosted status; with offline bundles: import the newest one with nullify selfhosted vulndata import"
+	refresh := "connected: correct the cause of the failed read, for example the egress to the distribution service, and the daily CronJob vulndb-release-index reads the index again; with offline bundles: import the newest one with nullify selfhosted vulndata import"
 	switch {
+	case n.ReadAt.IsZero() && n.Problem == "":
+		return checkResult{check: check, status: statusWarn, detail: "not known whether the release is withdrawn or a newer one has a security fix; " + read, fix: "connected: the first read comes with the next daily run of the CronJob vulndb-release-index; with offline bundles: import one with nullify selfhosted vulndata import"}
 	case n.Signature != "verified":
 		return checkResult{check: check, status: statusWarn, detail: "not known whether the release is withdrawn or a newer one has a security fix: no verified release index; " + read, fix: refresh}
 	case n.Withdrawn != "" && n.SecurityFix:
