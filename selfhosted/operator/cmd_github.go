@@ -187,7 +187,7 @@ func githubCreateCommand(s *settings) *cobra.Command {
 	f.StringVar(&o.name, "name", "", githubAppNameUsage)
 	f.StringVar(&o.githubBaseURL, "github-base-url", "", "GitHub origin URL (default from values, else https://github.com)")
 	f.StringVar(&o.domain, "domain", "", "DNS domain of the Nullify install (default from values)")
-	f.StringVar(&o.webhookHost, "webhook-host", "", "public DNS host for direct webhooks (default from values; required for github.com with --webhooks direct)")
+	f.StringVar(&o.webhookHost, "webhook-host", "", "public DNS host for direct webhooks (default from values; required for github.com with --webhooks direct; not used with GitHub Enterprise Server, which calls the private host)")
 	f.StringVar(&o.webhooks, "webhooks", "", "webhook delivery mode: direct or relay (default from values, else direct)")
 	f.StringVar(&o.identityMode, "identity-mode", "", "sign-in mode: dex or oidc (default from values, else dex)")
 	f.StringVar(&o.secretName, "secret-name", "", "Kubernetes Secret name for GitHub App credentials (default from values, else "+githubAppSecret+")")

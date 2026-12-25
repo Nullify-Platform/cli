@@ -324,6 +324,9 @@ func TestOktaEnsureApp(t *testing.T) {
 			clientID: "0oaother", existing: map[string][]byte{"client-secret": []byte("other-secret")}, wantErr: ErrInvalidOption},
 		{name: "two applications of the name", listed: "[" + nullifyApp + "," + strings.Replace(nullifyApp, "0oa1", "0oa2", 1) + "]", token: "env:TEST_OKTA_TOKEN", wantErr: ErrInvalidOption},
 		{name: "an application with the redirect URIs of another install is refused", listed: "[" + strings.Replace(nullifyApp, "nullify.example.com", "staging.example.com", 1) + "]", secrets: `[{"id":"ocs0"}]`, token: "env:TEST_OKTA_TOKEN", wantErr: ErrInvalidOption},
+		{name: "the application of the release is reused after a change of domain", listed: "[" + strings.Replace(nullifyApp, "nullify.example.com", "old.example.com", 1) + "]", token: "env:TEST_OKTA_TOKEN",
+			clientID: "0oaclient", existing: map[string][]byte{"client-secret": []byte("kept-secret")},
+			wantClientID: "0oaclient", wantKnown: map[string]string{"client-secret": "kept-secret"}},
 		{name: "Okta refuses the token", refuse: true, token: "env:TEST_OKTA_TOKEN", wantErr: ErrInvalidOption},
 	}
 	for _, tt := range tests {
@@ -480,6 +483,9 @@ func TestAzEnsureApp(t *testing.T) {
 			wantCalls: []string{exact, show, update, fmt.Sprintf(spList, "app-1"), fmt.Sprintf(reset, "app-1")}},
 		{name: "an application with the redirect URIs of another install is refused", appName: "Nullify", found: "app-1", principal: "sp-1", clientID: "app-2", secret: "kept", redirects: "https://staging.example.com/callback",
 			wantCalls: []string{exact, show}, wantErr: ErrInvalidOption},
+		{name: "the redirect URIs of a shared application stay", appName: "Nullify", found: "app-1", principal: "sp-1", redirects: "https://staging.example.com/callback\nhttps://nullify.example.com/callback",
+			wantApp:   azApp{id: "app-1", principal: "sp-1", secret: "new-secret", reused: true},
+			wantCalls: []string{exact, show, update + " https://staging.example.com/callback", fmt.Sprintf(spList, "app-1"), fmt.Sprintf(reset, "app-1")}},
 		{name: "the application of the release keeps the secret of the release", appName: "Nullify", found: "app-1", principal: "sp-1", clientID: "app-1", secret: "kept",
 			wantApp:   azApp{id: "app-1", principal: "sp-1", secret: "kept", reused: true},
 			wantCalls: []string{exact, update, fmt.Sprintf(spList, "app-1")}},

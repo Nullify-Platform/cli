@@ -382,7 +382,7 @@ func integrationStatus(ctx context.Context, k *kube, e integrationEnv, spec inte
 	switch {
 	case setting == "":
 		row.Detail = spec.title + ": " + spec.configured + " is empty"
-		if spec.inbound && e.webhook == "" {
+		if e.lacksWebhookHost(spec) {
 			row.Detail += "; it also needs the public webhook host (exposure.webhooks.host)"
 			row.Command += " --webhook-host " + webhookHostDefault(e.domain)
 		}
@@ -407,7 +407,7 @@ func integrationStatus(ctx context.Context, k *kube, e integrationEnv, spec inte
 		row.Detail = "Secret " + secret + " does not exist"
 	case len(missing) > 0:
 		row.Detail = "Secret " + secret + " has no key " + strings.Join(missing, ", ")
-	case spec.inbound && e.webhook == "":
+	case e.lacksWebhookHost(spec):
 		row.Detail = spec.title + " calls the install from the internet, and the release has no public webhook host (exposure.webhooks.host)"
 	default:
 		row.Configured = true
@@ -454,6 +454,19 @@ func readIntegrationEnv(ctx context.Context, k *kube) (integrationEnv, error) {
 	return e, nil
 }
 
+// servesWebhooks reports whether the chart gives the integration a route on the
+// public webhook host. An air-gapped release has Teams without one: its cards
+// then have links and no buttons.
+func (e integrationEnv) servesWebhooks(spec integrationSpec) bool {
+	return spec.inbound && (spec.name != "teams" || !e.values.Advanced.AirGapped)
+}
+
+// lacksWebhookHost reports whether the integration needs the public webhook
+// host and the release has none.
+func (e integrationEnv) lacksWebhookHost(spec integrationSpec) bool {
+	return e.servesWebhooks(spec) && e.webhook == ""
+}
+
 func integrationCreateCommand(s *settings, spec integrationSpec) *cobra.Command {
 	run := &integrationRun{}
 	o := &integrationOptions{app: spec.name}
@@ -491,7 +504,7 @@ func (spec integrationSpec) addFlags(set *pflag.FlagSet, o *integrationOptions, 
 // addFlags registers the flags that the integrations of a run share.
 func (run *integrationRun) addFlags(f *pflag.FlagSet, inbound bool) {
 	if inbound {
-		f.StringVar(&run.webhookHost, "webhook-host", "", "public DNS name of the webhook ingress (exposure.webhooks.host), when the release has none: Slack, Linear and Jira call the install from the internet")
+		f.StringVar(&run.webhookHost, "webhook-host", "", "public DNS name of the webhook ingress (exposure.webhooks.host), when the release has none: Slack, Linear, Jira and Teams call the install from the internet")
 		f.StringVar(&run.webhookClass, "webhook-ingress-class", "", "IngressClass of your internet-facing ingress controller for the webhook host (exposure.webhooks.className; needed on oke, ack and onprem)")
 		f.StringVar(&run.webhookAllowFrom, "webhook-allow-from", "", "CIDRs of the internet-facing load balancer or of the Pods of its controller, comma-separated (exposure.webhooks.allowFrom)")
 		f.StringVar(&run.webhookGateway, "webhook-gateway-parent", "", "internet-facing Gateway of the webhook host as namespace/name[/section] (exposure.webhooks.gateway.parentRefs), with ingress.mode gateway")
@@ -843,7 +856,8 @@ type azApp struct {
 // azEnsureApp returns the single-tenant Entra application with exactly the
 // name and the web redirect URIs: the one that exists, else a new one. It
 // refuses an application that is not of the release and lacks the first
-// redirect URI, because another install can use it. It makes the
+// redirect URI, because another install can use it, and keeps the other redirect
+// URIs of one that has it. It makes the
 // service principal when the application has none, and a client secret that
 // expires after one year, unless the release already has the secret of this
 // application (clientID and secret of the release).
@@ -866,10 +880,12 @@ func azEnsureApp(ctx context.Context, name, clientID string, secret []byte, redi
 			if err != nil {
 				return azApp{}, err
 			}
-			if !slices.Contains(strings.Fields(registered), redirects[0]) {
+			other := strings.Fields(registered)
+			if !slices.Contains(other, redirects[0]) {
 				return azApp{}, fmt.Errorf("%w: Entra application %s is named %q and has other redirect URIs, which another install can use. Add the web redirect URI %s to it if it is of this release, else make an application for this release and give --client-id and --client-secret, without --use-az. Nothing changed",
 					ErrInvalidOption, app.id, name, redirects[0])
 			}
+			redirects = append(redirects, slices.DeleteFunc(other, func(uri string) bool { return slices.Contains(redirects, uri) })...)
 		}
 		if _, err := runAz(ctx, append([]string{"ad", "app", "update", "--id", app.id, "--web-redirect-uris"}, redirects...)...); err != nil {
 			return azApp{}, fmt.Errorf("application %s exists, but %w", app.id, err)

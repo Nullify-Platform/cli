@@ -119,10 +119,16 @@ func (v *chartValues) publicWebhookHost() bool {
 	return v.Exposure.Webhooks.Host != "" && (!ok || public)
 }
 
-// isGitHubCom reports whether the base URL of the GitHub settings is
-// GitHub.com, which an empty one is too.
+// isGitHubCom reports whether the chart takes the base URL of the GitHub
+// settings for GitHub.com, which an empty one is too.
 func isGitHubCom(baseURL string) bool {
-	return strings.EqualFold(strings.TrimSuffix(firstNonEmpty(baseURL, githubCom), "/"), githubCom)
+	return strings.TrimSuffix(firstNonEmpty(baseURL, githubCom), "/") == githubCom
+}
+
+// isGitLabCom reports whether the chart takes the base URL of the GitLab
+// settings for GitLab.com, which an empty one is too.
+func isGitLabCom(baseURL string) bool {
+	return strings.HasPrefix(firstNonEmpty(baseURL, gitlabCom)+"/", gitlabCom+"/")
 }
 
 // githubWebhookURL is the GitHub App webhook URL: on the webhook host when
@@ -139,7 +145,7 @@ func (v *chartValues) githubWebhookURL(app string) string {
 // webhook host when GitLab.com sends the events and the values have a public
 // webhook ingress, else on the API origin.
 func (v *chartValues) gitlabWebhookURL(api string) string {
-	if v.publicWebhookHost() && strings.TrimSuffix(firstNonEmpty(v.Advanced.SCM.GitLab.BaseURL, gitlabCom), "/") == gitlabCom {
+	if v.publicWebhookHost() && isGitLabCom(v.Advanced.SCM.GitLab.BaseURL) {
 		return "https://" + v.Exposure.Webhooks.Host + gitlabWebhookPath
 	}
 	return api + "/core/gitlab/webhook"

@@ -274,19 +274,39 @@ const teamsPackageStep = "when the release has the values, get the Teams app pac
 // endpoint.
 func teamsBotStep(tenant, client, endpoint string) string {
 	const bot = " --resource-group <resource group> --name <bot name>"
-	return "az bot create" + bot + " --app-type SingleTenant --tenant-id " + firstNonEmpty(tenant, "<tenant id>") + " --appid " + firstNonEmpty(client, "<client id>") + " --endpoint " + endpoint +
+	if endpoint != "" {
+		endpoint = " --endpoint " + endpoint
+	}
+	return "az bot create" + bot + " --app-type SingleTenant --tenant-id " + firstNonEmpty(tenant, "<tenant id>") + " --appid " + firstNonEmpty(client, "<client id>") + endpoint +
 		", then az bot msteams create" + bot + " with the same name. The name must be unique in Azure: 4 to 42 letters, numbers, - and _, with no period, because az removes it. The Azure CLI needs a sign-in to the tenant with a subscription, and the resource group must exist"
+}
+
+// teamsBotUpdateStep tells how to give a bot that exists the messaging endpoint.
+func teamsBotUpdateStep(endpoint string) string {
+	if endpoint == "" {
+		return ""
+	}
+	return " For a bot that exists: az bot update --resource-group <resource group> --name <bot name> --endpoint " + endpoint + "."
+}
+
+// teamsEndpoint is the address to which Teams sends the clicks on message
+// buttons, or "" for a release that serves none.
+func teamsEndpoint(e integrationEnv) string {
+	if e.values.Advanced.AirGapped {
+		return ""
+	}
+	return e.webhookURL(teamsWebhookPath)
 }
 
 func teamsPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) {
 	const central = "set the central channel of Microsoft Teams, which the web app cannot set yet: https://docs.nullify.ai/self-hosted/operations#set-the-microsoft-teams-central-channel"
-	endpoint := e.webhookURL(teamsWebhookPath)
+	endpoint := teamsEndpoint(e)
 	plan := integrationPlan{
-		register: []string{"Messaging endpoint of the bot: " + endpoint},
+		register: []string{"Messaging endpoint of the bot: " + firstNonEmpty(endpoint, "none, because the release is air-gapped")},
 		steps: []string{
 			"In the Microsoft Entra admin center, register a single-tenant application for the Teams bot, and add a client secret.",
 			"Give the application the Microsoft Graph application permissions " + strings.Join(teamsPermissions, ", ") + ", and grant admin consent.",
-			"Make an Azure Bot for the application: " + teamsBotStep(*o.answer("tenant-id"), *o.answer("client-id"), endpoint) + ".",
+			"Make an Azure Bot for the application: " + teamsBotStep(*o.answer("tenant-id"), *o.answer("client-id"), endpoint) + "." + teamsBotUpdateStep(endpoint),
 			"Give this command the tenant id, the application (client) id and the client secret.",
 			"Or run this command with " + o.flag("use-teams-cli") + ", which does these steps.",
 		},
@@ -298,13 +318,13 @@ func teamsPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error)
 	}
 	if o.useTeamsCLI {
 		plan.steps = []string{
-			"With --apply, this command creates the bot, its Entra application and its Teams app with the Teams CLI, or reuses those that exist. It gives the bot the messaging endpoint, to which Teams sends the clicks on message buttons.",
+			"With --apply, this command creates the bot, its Entra application and its Teams app with the Teams CLI, or reuses those that exist. It gives the bot the messaging endpoint, to which Teams sends the clicks on message buttons, unless the release is air-gapped.",
 			"It gives the application the Microsoft Graph application permissions " + strings.Join(teamsPermissions, ", ") + " with the Azure CLI. An administrator grants the consent.",
 		}
 		plan.open, plan.next = "", []string{central}
 		plan.prepare = teamsTenantAnswer
 		plan.create = func(ctx context.Context, cmd *cobra.Command, o *integrationOptions) error {
-			return teamsEnsureApp(ctx, cmd, e.webhookURL(teamsWebhookPath), o)
+			return teamsEnsureApp(ctx, cmd, endpoint, o)
 		}
 	}
 	return plan, nil
@@ -330,7 +350,7 @@ func teamsWithAzureDevOps(e integrationEnv, o *integrationOptions, plan integrat
 		}
 	}
 	graph := strings.Join(teamsPermissions, ", ") + ", and grant admin consent"
-	bot := teamsBotStep(*o.answer("tenant-id"), *o.answer("client-id"), e.webhookURL(teamsWebhookPath))
+	bot := teamsBotStep(*o.answer("tenant-id"), *o.answer("client-id"), teamsEndpoint(e))
 	plan.steps = []string{
 		"Azure DevOps of this release has its Entra application, and " + rule + ": the bot uses its tenant id and client id.",
 		"Give that application the Microsoft Graph application permissions " + graph + ".",
@@ -338,7 +358,7 @@ func teamsWithAzureDevOps(e integrationEnv, o *integrationOptions, plan integrat
 	}
 	plan.next = append([]string{
 		"give the Entra application of Azure DevOps the Microsoft Graph application permissions " + graph + ", if nobody did that yet.",
-		"make an Azure Bot for it, if nobody did that yet: " + bot + ".",
+		"make an Azure Bot for it, if nobody did that yet: " + bot + "." + teamsBotUpdateStep(teamsEndpoint(e)),
 	}, plan.next...)
 	if secret := e.values.Advanced.SCM.AzureDevOps.ExistingSecret; secret != "" {
 		plan.sharedSecret = secret
@@ -726,8 +746,8 @@ const oktaMaxClientSecrets = 2
 // oktaEnsureApp finds the OIDC application of Nullify through the Okta Apps
 // API, or creates it, and takes its client id and a client secret: the
 // secret of the release when it belongs to the same client, else a new one.
-// It refuses an application with other redirect URIs, which another install can
-// use, and adds no secret to an application that already has the most.
+// It refuses an application that is not of the release and has other redirect
+// URIs, which another install can use, and adds no secret to an application that already has the most.
 func oktaEnsureApp(ctx context.Context, cmd *cobra.Command, client *http.Client, org, api string, o *integrationOptions, access oktaAccess) error {
 	token, err := secretFlagValue(oktaTokenFlag, *o.token(oktaTokenFlag))
 	if err != nil {
@@ -749,7 +769,8 @@ func oktaEnsureApp(ctx context.Context, cmd *cobra.Command, client *http.Client,
 		}
 	case 1:
 		app = listed[0]
-		if !slices.Contains(app.Settings.OAuthClient.RedirectURIs, api+"/auth/oidc/callback") {
+		known := o.clientID != "" && app.Credentials.OAuthClient.ClientID == o.clientID
+		if !known && !slices.Contains(app.Settings.OAuthClient.RedirectURIs, api+"/auth/oidc/callback") {
 			return fmt.Errorf("%w: Okta application %s is named %q and has other redirect URIs, which another install can use. Add the redirect URI %s/auth/oidc/callback to it if it is of this release, else make an application for this release and give --client-id and --client-secret, without --okta-api-token. Nothing changed",
 				ErrInvalidOption, app.ID, oktaAppLabel, api)
 		}

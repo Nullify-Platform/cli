@@ -291,7 +291,8 @@ type teamsApp struct {
 
 // teamsEnsureApp makes the bot of the release with the Teams CLI, or a new
 // secret for the one of the name teamsAppName, and gives its Entra application
-// the Graph permissions. Teams sends the clicks on message buttons to endpoint.
+// the Graph permissions. Teams sends the clicks on message buttons to endpoint,
+// which is empty for a release that serves none.
 func teamsEnsureApp(ctx context.Context, cmd *cobra.Command, endpoint string, o *integrationOptions) error {
 	w := cmd.ErrOrStderr()
 	appID := o.ids["teams-app-id"]
@@ -310,7 +311,7 @@ func teamsEnsureApp(ctx context.Context, cmd *cobra.Command, endpoint string, o 
 		}
 	}
 
-	if appID != "" {
+	if appID != "" && endpoint != "" {
 		if err := teamsSetEndpoint(ctx, appID, endpoint, stored); err != nil {
 			return err
 		}
@@ -327,7 +328,11 @@ func teamsEnsureApp(ctx context.Context, cmd *cobra.Command, endpoint string, o 
 		}
 		o.did(w, "Reused", "the Teams app %s with a new client secret (not shown).", appID)
 	default:
-		if err := teamsCLI(ctx, &app, "app", "create", "--name", teamsAppName, "--sign-in-audience", "myOrg", "--teams-managed", "--endpoint", endpoint); err != nil {
+		create := []string{"app", "create", "--name", teamsAppName, "--sign-in-audience", "myOrg", "--teams-managed"}
+		if endpoint != "" {
+			create = append(create, "--endpoint", endpoint)
+		}
+		if err := teamsCLI(ctx, &app, create...); err != nil {
 			return err
 		}
 		appID = app.TeamsAppID
@@ -355,7 +360,8 @@ func teamsEnsureApp(ctx context.Context, cmd *cobra.Command, endpoint string, o 
 
 // teamsSetEndpoint gives the bot of a Teams app that exists the messaging
 // endpoint of the release. It refuses an app that the release did not store
-// and that has another endpoint, because another install can use it.
+// and that does not have this endpoint, because another install can use it. The
+// Teams CLI also answers no endpoint for a bot of Azure and for a failed read.
 func teamsSetEndpoint(ctx context.Context, appID, endpoint string, stored bool) error {
 	var details teamsApp
 	if err := teamsCLI(ctx, &details, "app", "get", appID); err != nil {
@@ -364,9 +370,9 @@ func teamsSetEndpoint(ctx context.Context, appID, endpoint string, stored bool) 
 	if details.Endpoint == endpoint {
 		return nil
 	}
-	if !stored && details.Endpoint != "" {
-		return fmt.Errorf("%w: the bot of Teams app %s (%s) sends its messages to %s, which another install can use. Delete the app if nothing uses it, or make a bot for this release and give its tenant id, client id and client secret without the Teams CLI. Nothing changed",
-			ErrInvalidOption, appID, teamsAppName, details.Endpoint)
+	if !stored {
+		return fmt.Errorf("%w: the bot of Teams app %s (%s) sends its messages to %s, so another install can use it. Delete the app if nothing uses it, or make a bot for this release and give its tenant id, client id and client secret without the Teams CLI. Nothing changed",
+			ErrInvalidOption, appID, teamsAppName, firstNonEmpty(details.Endpoint, "an address that the Teams CLI does not give"))
 	}
 	var updated struct{}
 	return teamsCLI(ctx, &updated, "app", "update", appID, "--endpoint", endpoint)

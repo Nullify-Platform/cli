@@ -337,18 +337,20 @@ func TestTeamsEnsureApp(t *testing.T) {
 	}{
 		{name: "no app: the Teams CLI makes the bot and az its permissions", listed: "[]", azTenant: "tid", wantCalls: append([]string{list, create}, permissions...),
 			wantKnown: map[string]string{"client-secret": "made-secret"}, wantNext: []string{"https://teams.example/install"}},
-		{name: "the app of the name gets a new secret", listed: `[{"teamsAppId":"T1","appName":"Nullify Teams bot"},{"teamsAppId":"T2","appName":"Nullify"}]`, azTenant: "tid",
-			wantCalls: append(append([]string{list, get, update, secret}, permissions...), get), wantKnown: map[string]string{"client-secret": "made-secret"}, wantNext: []string{"--install-link"}},
+		{name: "the app of the name gets a new secret", listed: `[{"teamsAppId":"T1","appName":"Nullify Teams bot"},{"teamsAppId":"T2","appName":"Nullify"}]`, azTenant: "tid", endpoint: "https://hooks.example.com/api/core/teams/messages",
+			wantCalls: append(append([]string{list, get, secret}, permissions...), get), wantKnown: map[string]string{"client-secret": "made-secret"}, wantNext: []string{"--install-link"}},
 		{name: "the app and the secret of the release are reused, and an administrator grants the consent", clientID: "bot-1", azTenant: "tid", grantExit: 1, endpoint: "https://hooks.old.example.com/api/core/teams/messages",
 			ids: map[string]string{"teams-app-id": "T1"}, existing: map[string][]byte{"client-secret": []byte("kept")},
 			wantCalls: append(append([]string{get, update}, permissions...), get), wantKnown: map[string]string{"client-secret": "kept"},
 			wantNext: []string{"https://login.microsoftonline.com/tid/adminconsent?client_id=bot-1", "--install-link"}},
-		{name: "an app that is not of the release does not get the secret of the release", listed: `[{"teamsAppId":"T1","appName":"Nullify Teams bot"}]`, clientID: "other-1", azTenant: "tid",
+		{name: "an app that is not of the release does not get the secret of the release", listed: `[{"teamsAppId":"T1","appName":"Nullify Teams bot"}]`, clientID: "other-1", azTenant: "tid", endpoint: "https://hooks.example.com/api/core/teams/messages",
 			existing:  map[string][]byte{"client-secret": []byte("kept")},
-			wantCalls: append(append([]string{list, get, update, secret}, permissions...), get), wantKnown: map[string]string{"client-secret": "made-secret"}, wantNext: []string{"--install-link"}},
+			wantCalls: append(append([]string{list, get, secret}, permissions...), get), wantKnown: map[string]string{"client-secret": "made-secret"}, wantNext: []string{"--install-link"}},
 		{name: "the app that an earlier run left keeps its endpoint", listed: `[{"teamsAppId":"T1","appName":"Nullify Teams bot"}]`, azTenant: "tid", endpoint: "https://hooks.example.com/api/core/teams/messages",
 			wantCalls: append(append([]string{list, get, secret}, permissions...), get), wantKnown: map[string]string{"client-secret": "made-secret"}, wantNext: []string{"--install-link"}},
 		{name: "the app of another install is refused", listed: `[{"teamsAppId":"T1","appName":"Nullify Teams bot"}]`, azTenant: "tid", endpoint: "https://hooks.staging.example.com/api/core/teams/messages",
+			wantCalls: []string{list, get}, wantErr: ErrInvalidOption},
+		{name: "an app whose endpoint the Teams CLI does not give is refused", listed: `[{"teamsAppId":"T1","appName":"Nullify Teams bot"}]`, azTenant: "tid",
 			wantCalls: []string{list, get}, wantErr: ErrInvalidOption},
 		{name: "az in another tenant changes nothing", listed: "[]", azTenant: "other", wantCalls: []string{list, create, tenant},
 			wantKnown: map[string]string{"client-secret": "made-secret"}, wantNext: []string{"Team.ReadBasic.All", "https://teams.example/install"}},
@@ -565,6 +567,7 @@ func TestCheckIntegrationsWithoutOne(t *testing.T) {
 
 func TestCheckIntegration(t *testing.T) {
 	const (
+		hooks       = "https://hooks.example.com"
 		slackAccess = "POST slack.com/api/oauth.v2.access"
 		slackEvents = "POST hooks.example.com/api/core/slack/webhook"
 		linearToken = "POST api.linear.app/oauth/token"
@@ -575,31 +578,39 @@ func TestCheckIntegration(t *testing.T) {
 	secrets := map[string]string{"client-secret": "cs-value", "signing-secret": "ss-value", "webhook-signing-secret": "ws-value"}
 	grant, refusal := vendorAnswer{status: http.StatusBadRequest, body: `{"error":"invalid_grant"}`}, vendorAnswer{status: http.StatusUnauthorized, body: `{"error":"invalid_client"}`}
 	tests := []struct {
-		name    string
-		app     string
-		secret  map[string]string
-		answers map[string][]vendorAnswer
-		want    map[string]string
-		wantFix string
+		name      string
+		app       string
+		webhook   string
+		airGapped bool
+		secret    map[string]string
+		answers   map[string][]vendorAnswer
+		want      map[string]string
+		wantFix   string
 	}{
-		{name: "Slack takes the client, and a gateway answers for the release", app: "slack", secret: secrets,
+		{name: "Slack takes the client, and a gateway answers for the release", app: "slack", webhook: hooks, secret: secrets,
 			answers: map[string][]vendorAnswer{slackAccess: answer(`{"ok":false,"error":"invalid_code"}`), slackEvents: answer("<html>")}, want: map[string]string{"slack client": statusPass, "slack events": statusFail}},
-		{name: "Slack refuses the secret, and the release refuses the signature", app: "slack", secret: secrets,
+		{name: "Slack refuses the secret, and the release refuses the signature", app: "slack", webhook: hooks, secret: secrets,
 			answers: map[string][]vendorAnswer{slackAccess: answer(`{"ok":false,"error":"bad_client_secret"}`), slackEvents: {{status: http.StatusUnauthorized}}},
 			want:    map[string]string{"slack client": statusFail, "slack events": statusFail}, wantFix: "nullify selfhosted integrations setup slack --rotate --apply"},
-		{name: "a Secret without a key", app: "slack", secret: map[string]string{"client-secret": "cs-value"}, want: map[string]string{"slack keys": statusFail}, wantFix: "nullify selfhosted integrations setup slack --apply"},
-		{name: "Linear takes the client, and the api refuses an event without a signature", app: "linear", secret: secrets,
+		{name: "a Secret without a key", app: "slack", webhook: hooks, secret: map[string]string{"client-secret": "cs-value"}, want: map[string]string{"slack keys": statusFail}, wantFix: "nullify selfhosted integrations setup slack --apply"},
+		{name: "Linear takes the client, and the api refuses an event without a signature", app: "linear", webhook: hooks, secret: secrets,
 			answers: map[string][]vendorAnswer{linearToken: {grant}, linearHook: {{status: http.StatusUnauthorized}}}, want: map[string]string{"linear client": statusPass, "linear events": statusPass}},
-		{name: "Linear refuses the client, and nothing serves the webhook", app: "linear", secret: secrets,
+		{name: "Linear refuses the client, and nothing serves the webhook", app: "linear", webhook: hooks, secret: secrets,
 			answers: map[string][]vendorAnswer{linearToken: {refusal}}, want: map[string]string{"linear client": statusFail, "linear events": statusFail}},
-		{name: "Linear gives no clear answer", app: "linear", secret: secrets,
+		{name: "Linear gives no clear answer", app: "linear", webhook: hooks, secret: secrets,
 			answers: map[string][]vendorAnswer{linearToken: {{status: http.StatusBadGateway, body: "{}"}}, linearHook: {{status: http.StatusForbidden}}}, want: map[string]string{"linear client": statusNotChecked, "linear events": statusPass}},
-		{name: "Teams with its permissions", app: "teams", secret: secrets, answers: map[string][]vendorAnswer{microsoft: answer(`{"access_token":"` + jwtWithRoles(teamsPermissions...) + `"}`), teamsHook: {{status: http.StatusUnauthorized}}},
+		{name: "Teams with its permissions", app: "teams", webhook: hooks, secret: secrets, answers: map[string][]vendorAnswer{microsoft: answer(`{"access_token":"` + jwtWithRoles(teamsPermissions...) + `"}`), teamsHook: {{status: http.StatusUnauthorized}}},
 			want: map[string]string{"teams client": statusPass, "teams permissions": statusPass, "teams events": statusPass}},
-		{name: "Teams without the consent", app: "teams", secret: secrets, answers: map[string][]vendorAnswer{microsoft: answer(`{"access_token":"` + jwtWithRoles("User.Read.All") + `"}`), teamsHook: {{status: http.StatusUnauthorized}}},
+		{name: "Teams without the consent", app: "teams", webhook: hooks, secret: secrets, answers: map[string][]vendorAnswer{microsoft: answer(`{"access_token":"` + jwtWithRoles("User.Read.All") + `"}`), teamsHook: {{status: http.StatusUnauthorized}}},
 			want: map[string]string{"teams client": statusPass, "teams permissions": statusFail, "teams events": statusPass}, wantFix: "https://login.microsoftonline.com/tid/adminconsent?client_id=client-1"},
-		{name: "Teams with a secret that expired", app: "teams", secret: secrets, answers: map[string][]vendorAnswer{microsoft: {{status: http.StatusUnauthorized, body: `{"error":"invalid_client","error_description":"AADSTS7000222"}`}}},
+		{name: "Teams with a secret that expired", app: "teams", webhook: hooks, secret: secrets, answers: map[string][]vendorAnswer{microsoft: {{status: http.StatusUnauthorized, body: `{"error":"invalid_client","error_description":"AADSTS7000222"}`}}},
 			want: map[string]string{"teams client": statusFail, "teams events": statusFail}, wantFix: "setup teams --rotate --apply"},
+		{name: "Teams on a release without the route", app: "teams", webhook: hooks, secret: secrets, answers: map[string][]vendorAnswer{microsoft: answer(`{"access_token":"` + jwtWithRoles(teamsPermissions...) + `"}`), teamsHook: {{status: http.StatusNotFound}}},
+			want: map[string]string{"teams client": statusPass, "teams permissions": statusPass, "teams events": statusFail}, wantFix: "upgrade the release when it is older than this command"},
+		{name: "Teams without a webhook host", app: "teams", secret: secrets, answers: map[string][]vendorAnswer{microsoft: answer(`{"access_token":"` + jwtWithRoles(teamsPermissions...) + `"}`)},
+			want: map[string]string{"teams client": statusPass, "teams permissions": statusPass, "teams events": statusFail}, wantFix: "setup teams --webhook-host"},
+		{name: "Teams on an air-gapped release", app: "teams", airGapped: true, secret: secrets, answers: map[string][]vendorAnswer{microsoft: answer(`{"access_token":"` + jwtWithRoles(teamsPermissions...) + `"}`)},
+			want: map[string]string{"teams client": statusPass, "teams permissions": statusPass}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -608,6 +619,7 @@ func TestCheckIntegration(t *testing.T) {
 			seedStoredSecret(t, stateDir, spec.defaultSecret, tt.secret)
 			fakeToolsStatefulSecrets(t, stateDir)
 			e := testIntegrationEnv("oidc")
+			e.webhook, e.values.Advanced.AirGapped = tt.webhook, tt.airGapped
 			for path, value := range map[string]string{spec.secretValue: spec.defaultSecret, spec.clientIDPath(): "client-1", "advanced.integrations.teams.tenantId": "tid"} {
 				setPath(e.computed, path, value)
 			}
@@ -625,6 +637,33 @@ func TestCheckIntegration(t *testing.T) {
 			for _, value := range secrets {
 				require.NotContains(t, fmt.Sprintf("%+v", r.results)+sink.String(), value)
 			}
+		})
+	}
+}
+
+func TestTeamsNeedsAWebhookHostUnlessTheReleaseIsAirGapped(t *testing.T) {
+	const byHand = "https://hooks.example.com/api/core/teams/messages"
+	tests := []struct {
+		name         string
+		webhook      string
+		airGapped    bool
+		wantEndpoint string
+		wantErr      error
+	}{
+		{name: "a release with a webhook host", webhook: "https://hooks.example.com", wantEndpoint: byHand},
+		{name: "a release without one", wantEndpoint: "https://<exposure.webhooks.host>/api/core/teams/messages", wantErr: ErrInvalidOption},
+		{name: "an air-gapped release", airGapped: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := testIntegrationEnv("oidc")
+			e.webhook, e.values.Advanced.AirGapped = tt.webhook, tt.airGapped
+			cmd, _ := quietCommand()
+
+			_, err := runWebhookRoute(cmd, &integrationRun{}, nil, &e, []*integrationItem{{spec: specNamed(integrationSpecs, "teams"), o: &integrationOptions{}}})
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantEndpoint, teamsEndpoint(e))
 		})
 	}
 }
