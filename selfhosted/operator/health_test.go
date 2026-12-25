@@ -468,6 +468,49 @@ func TestVendorFeedResults(t *testing.T) {
 	}
 }
 
+// TestReleaseNoticeResult reads the release_index of a /readyz body. A known
+// notice stays in an old index, and an old index without one is not a pass.
+func TestReleaseNoticeResult(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	const (
+		upgrade = "nullify selfhosted upgrade shows the path to a newer release"
+		refresh = "connected: correct the cause of the failed read, for example the egress to the distribution service, and the daily CronJob vulndb-release-index reads the index again; with offline bundles: import the newest one with nullify selfhosted vulndata import"
+		unknown = "not known whether the release is withdrawn or a newer one has a security fix: "
+	)
+	tests := []struct {
+		name string
+		body string
+		want checkResult
+	}{
+		{name: "no notice", body: `{"signature":"verified","read_at":"2026-12-25T04:41:00Z"}`,
+			want: checkResult{status: statusPass, detail: "not withdrawn, no newer release with a security fix; release index read 2026-12-25T04:41:00Z"}},
+		{name: "withdrawn", body: `{"signature":"verified","read_at":"2026-12-25T04:41:00Z","withdrawn":"it loses data"}`,
+			want: checkResult{status: statusWarn, detail: "the release is withdrawn: it loses data; release index read 2026-12-25T04:41:00Z", fix: upgrade}},
+		{name: "a withdrawal stays in an old index", body: `{"signature":"verified","read_at":"2026-11-01T04:41:00Z","problem":"no route to host","withdrawn":"it loses data","security_fix":true,"security_fix_version":"1.4.2"}`,
+			want: checkResult{status: statusWarn, detail: "the release is withdrawn: it loses data; a newer release has a security fix, upgrade to 1.4.2; release index read 2026-11-01T04:41:00Z; the last read failed: no route to host", fix: upgrade}},
+		{name: "a security fix", body: `{"signature":"verified","read_at":"2026-12-25T04:41:00Z","security_fix":true,"security_fix_version":"1.4.2"}`,
+			want: checkResult{status: statusWarn, detail: "a newer release has a security fix, upgrade to 1.4.2; release index read 2026-12-25T04:41:00Z", fix: upgrade}},
+		{name: "a withdrawn security fix without a replacement", body: `{"signature":"verified","read_at":"2026-12-25T04:41:00Z","security_fix":true}`,
+			want: checkResult{status: statusWarn, detail: "a newer release had a security fix but is withdrawn, and no release replaces it yet; release index read 2026-12-25T04:41:00Z", fix: "nullify selfhosted update check shows when a new release is available"}},
+		{name: "an old index without a notice", body: `{"signature":"verified","read_at":"2026-12-10T04:41:00Z"}`,
+			want: checkResult{status: statusWarn, detail: unknown + "the index is older than 14 days; release index read 2026-12-10T04:41:00Z", fix: refresh}},
+		{name: "not read yet", body: `{"signature":"missing"}`,
+			want: checkResult{status: statusWarn, detail: "not known whether the release is withdrawn or a newer one has a security fix; release index never read", fix: "connected: the first read comes with the next daily run of the CronJob vulndb-release-index; with offline bundles: import one with nullify selfhosted vulndata import"}},
+		{name: "never read", body: `{"signature":"missing","problem":"no route to host"}`,
+			want: checkResult{status: statusWarn, detail: unknown + "no verified release index; release index never read; the last read failed: no route to host", fix: refresh}},
+		{name: "a wrong signature", body: `{"signature":"rejected","read_at":"2026-12-25T04:41:00Z","problem":"it does not verify"}`,
+			want: checkResult{status: statusWarn, detail: unknown + "no verified release index; release index read 2026-12-25T04:41:00Z; the last read failed: it does not verify", fix: refresh}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var notice releaseNotice
+			require.NoError(t, json.Unmarshal([]byte(tt.body), &notice))
+			tt.want.check = "release notices"
+			require.Equal(t, tt.want, notice.result(now))
+		})
+	}
+}
+
 func TestReportTable(t *testing.T) {
 	tests := []struct {
 		name    string
