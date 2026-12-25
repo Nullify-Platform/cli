@@ -101,7 +101,7 @@ func supportBundle(ctx context.Context, k *kube, output, since string, summaryOn
 
 	if err := errors.Join(collectErr, archive.Close(), gz.Close(), file.Close()); err != nil {
 		_ = os.Remove(output)
-		return fmt.Errorf("write support bundle %s: %w. The incomplete file was removed: free space or choose another --output, then run the command again", output, err)
+		return fmt.Errorf("write support bundle %s: %w. The incomplete file was removed: free space or choose another --file, then run the command again", output, err)
 	}
 	if summaryOnly {
 		_, _ = fmt.Fprintf(k.stdout, "wrote %s (pod health counts only)\n", output)

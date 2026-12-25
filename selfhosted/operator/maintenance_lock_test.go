@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -98,11 +99,16 @@ func TestMigrateUpWithoutResumeNeverRemovesAnotherLease(t *testing.T) {
 		name    string
 		journal journal
 		wantErr error
+		want    string
 	}{
+		{name: "a rollback that failed names its own command",
+			journal: journal{Operation: operationRollback, Holder: other, State: journalFailed, BackupDir: "/b"}, wantErr: ErrMaintenanceLocked, want: "nullify selfhosted rollback --backup /b"},
 		{name: "an open maintenance window keeps its lock",
 			journal: journal{Operation: operationMaintenance, Holder: other, State: journalHeld}},
 		{name: "an upgrade that waits for a resume is refused",
-			journal: journal{Operation: operationUpgrade, Holder: other, State: journalFailed}, wantErr: ErrMaintenanceLocked},
+			journal: journal{Operation: operationUpgrade, Holder: other, State: journalFailed}, wantErr: ErrMaintenanceLocked, want: "migrate up --resume --apply"},
+		{name: "an upgrade that is done and kept its lock",
+			journal: journal{Operation: operationUpgrade, Holder: other, State: journalDone}, wantErr: ErrMaintenanceLocked, want: "free the lock with nullify selfhosted maintenance"},
 		{name: "a run in progress is refused",
 			journal: journal{Operation: operationUpgrade, Holder: other, State: journalRunning}, wantErr: ErrMaintenanceLocked},
 	}
@@ -119,6 +125,7 @@ func TestMigrateUpWithoutResumeNeverRemovesAnotherLease(t *testing.T) {
 			err := migrateUpApply(t.Context(), testKube(), releaseOptions{chart: chartSource{ref: "/chart"}, timeout: "45m"}, false)
 
 			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, fmt.Sprint(err), tt.want)
 			got := strings.Join(loggedCalls(t, calls), "\n")
 			require.NotContains(t, got, "lease nullify-maintenance --ignore-not-found\n"+kubectlProd+"delete")
 			require.NotContains(t, got, "delete lease")
