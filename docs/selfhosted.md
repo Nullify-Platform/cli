@@ -672,6 +672,7 @@ check them.
 | `events [--since] [--warnings]` | The events of the release and jobs namespaces. |
 | `rollout status [--timeout]` | Waits for the workloads of the release. |
 | `certs status` | Checks the certificates of the release. |
+| `domains` | Checks each host name that people, browsers and webhooks open: whether its DNS record points at the load balancer of the release, and whether the certificate that it serves names the host, is trusted by this machine and has more than 30 days left. It reads the certificate from the host, so it also sees one of a load balancer or a gateway. Run it on a machine that reaches the hosts. |
 | `support-bundle [--full] [--file]` | Writes Pod health counts only. `--full` adds release state and recent logs, with Secret values removed. With bundled monitoring, it also adds the rule, severity and times of the alerts of the last 30 days; a short-lived Pod reads them. Review the archive before you share it. |
 
 ### Vulnerability data
@@ -741,7 +742,7 @@ added; the CLI does not remove or rename fields while the schema stays
 | `errorCode` | A stable name of the kind of error, for example `locked`, `cluster-unreachable` or `confirmation-needed`. Set with `error`. |
 | `retrySafe` | `true` when the same command, repeated without a change, can succeed later and does no harm. Set with `error`. |
 | `nextCommand` | The command to run next, when one is known. It names the install that this command used. |
-| `checks` | The rows of check commands (`doctor`, `health`, `registry status`, `config validate`, `vulndata status`, `rollout status`, `certs status`). `status` is `PASS`, `WARN`, `FAIL`, `SKIP` (the check does not apply), `PLAN` (the object is missing and the command makes it, in the checks of `setup`) or `NOT CHECKED` (the check applies and did not run; `detail` says why and `fix` what you can do). |
+| `checks` | The rows of check commands (`doctor`, `health`, `registry status`, `config validate`, `vulndata status`, `rollout status`, `certs status`, `domains`). `status` is `PASS`, `WARN`, `FAIL`, `SKIP` (the check does not apply), `PLAN` (the object is missing and the command makes it, in the checks of `setup`) or `NOT CHECKED` (the check applies and did not run; `detail` says why and `fix` what you can do). |
 | `pods` | The Pods that were not ready when the wait for the workloads failed: `namespace`, `pod`, `component`, `reasons` and `log` (the last lines, credentials redacted). A rollback removes these Pods. |
 | `data` | The result of the command (see below). |
 | `output` | The text lines of a command that has no structured result. |

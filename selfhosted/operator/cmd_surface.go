@@ -147,6 +147,7 @@ func registerSurface(cmd *cobra.Command, s *settings) {
 		eventsCommand(s),
 		rolloutCommand(s),
 		certsCommand(s),
+		domainsCommand(s),
 		vulndataCommand(s),
 	)
 	for _, child := range cmd.Commands() {
