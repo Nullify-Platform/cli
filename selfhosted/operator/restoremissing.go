@@ -65,11 +65,11 @@ func neededForRestore(k *kube, o restoreOptions, values *chartValues, saved []sa
 		made["secret/"+secret.Metadata.Name] = true
 	}
 	needed := map[string]*neededObject{}
-	licence := "secret/" + values.License.ExistingSecret
+	licence := "secret/" + firstNonEmpty(values.License.ExistingSecret, name(k.release, "license"))
 	if values.Advanced.Images.PullCredentials.Enabled {
 		made["secret/"+managedPullSecret(k, values)] = true
 	}
-	if values.Advanced.Images.PullCredentials.Enabled && values.License.ExistingSecret != "" && o.license == "" {
+	if values.Advanced.Images.PullCredentials.Enabled && o.license == "" {
 		needed[licence] = &neededObject{option: "license.existingSecret"}
 	} else {
 		made[licence] = true

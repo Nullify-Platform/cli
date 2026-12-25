@@ -188,12 +188,13 @@ func TestRestoreNamesTheObjectsToMakeFirst(t *testing.T) {
 		"configmap catalog (advanced.vulnDatabase.threatCatalog.publicKeysConfigMap): kubectl --context new --namespace nullify create configmap catalog --from-file=keys.json=<file>",
 	}
 	others := []string{" site ", " mail ", " late ", " far ", " rendered ", " nullify-config ", " store ", " my-licence "}
+	const managedPull = `"images":{"pullCredentials":{"enabled":true,"secretName":"my-registry"},`
 	apply := []string{"--apply", "--confirm-release", testConfirmation}
 	forbidden := response{exit: 1, stderr: `Error from server (Forbidden): secrets "sign-in" is forbidden: User "me" cannot get resource "secrets"`}
 	for _, tt := range []struct {
 		name     string
 		args     []string
-		images   string
+		edit     []string
 		secret   response
 		others   string
 		want     []string
@@ -204,7 +205,8 @@ func TestRestoreNamesTheObjectsToMakeFirst(t *testing.T) {
 		{name: "the preview", want: append(slices.Clone(steps), "dry run"), notWant: others},
 		{name: "the preview, all there", secret: response{out: "secret/sign-in"}, others: "secret/there", want: []string{"dry run"}, notWant: []string{"Make them first"}},
 		{name: "the preview, a Secret that this account cannot read", secret: forbidden, want: []string{"dry run", steps[1], steps[2], steps[3], "cannot read every object"}, notWant: []string{"secret sign-in ("}},
-		{name: "the preview, managed pull credentials without a licence", images: `"pullCredentials":{"enabled":true,"secretName":"my-registry"},`, want: []string{"secret my-licence (license.existingSecret): add --license <license.json> to this command"}, notWant: []string{"secret my-registry ("}},
+		{name: "the preview, managed pull credentials without a licence", edit: []string{`"images":{`, managedPull}, want: []string{"secret my-licence (license.existingSecret): add --license <license.json> to this command"}, notWant: []string{"secret my-registry ("}},
+		{name: "the preview, managed pull credentials without a licence of the default name", edit: []string{`"images":{`, managedPull, "my-licence", ""}, want: []string{"secret nullify-license (license.existingSecret): add --license <license.json> to this command"}},
 		{name: "apply", args: apply, want: append(slices.Clone(steps), "Nothing changed"), notWant: append(slices.Clone(others), "Target:"), wantIs: ErrRestoreNeeds, wantExit: ExitNeedsPerson},
 		{name: "apply, a Secret that this account cannot read", args: apply, secret: forbidden, want: []string{"read secret sign-in of identity.dex.connectorSecret", "Nothing changed"}, wantIs: ErrCommand, wantExit: ExitFailed},
 		{name: "apply, the cluster does not answer", args: apply, secret: response{exit: 1, stderr: kubectlDown}, want: []string{"Nothing changed"}, wantIs: ErrClusterUnreachable, wantExit: ExitUnreachable},
@@ -217,7 +219,7 @@ func TestRestoreNamesTheObjectsToMakeFirst(t *testing.T) {
 				{match: "kubectl*get configmap *--output=name*", out: tt.others},
 				{match: "helm*list*", out: "[]"},
 				{match: "helm*show chart*", out: "version: 1.2.0\n"},
-				{match: "helm*--dry-run=client*", out: strings.Replace(planned, `"images":{`, `"images":{`+tt.images, 1)},
+				{match: "helm*--dry-run=client*", out: strings.NewReplacer(tt.edit...).Replace(planned)},
 			})
 
 			stdout, stderr, err := runSelfhosted(t, Options{}, append([]string{"restore", "--from", dir, "--secrets-key", key, "--kube-context", "new", "--chart", "/chart"}, tt.args...)...)
