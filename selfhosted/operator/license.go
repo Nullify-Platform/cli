@@ -174,7 +174,7 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 				return fmt.Errorf("the licence is stored in Secret %s, but its settings are not applied to the release: %w. "+
 					"After that, run the same license install command again", o.secret, err)
 			}
-			if err := s.reapplyLicenseValues(cmd, k); err != nil {
+			if err := s.reapplyLicenseValues(cmd.Context(), cmd, k); err != nil {
 				return fmt.Errorf("the licence is stored in Secret %s and stays there; only its settings are not applied to the release: %w. "+
 					"To try again, run the same license install command again", o.secret, err)
 			}
@@ -236,7 +236,7 @@ func (s *settings) finishPendingLicense(cmd *cobra.Command, k *kube, none error)
 	if err := checkReleaseFree(cmd.Context(), k, time.Now()); err != nil {
 		return fmt.Errorf("%w. Nothing changed", err)
 	}
-	return s.reapplyLicenseValues(cmd, k)
+	return s.reapplyLicenseValues(cmd.Context(), cmd, k)
 }
 
 func licenseShowCommand(s *settings) *cobra.Command {

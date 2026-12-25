@@ -3,6 +3,7 @@ package operator
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -28,7 +29,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -314,21 +314,24 @@ func loadGitHubCommandValues(ctx context.Context, k *kube, s *settings) (*chartV
 		}
 		return values, nil
 	}
+	return installedGitHubValues(ctx, k)
+}
+
+// installedGitHubValues returns the values of the installed release, or nil when
+// there is none.
+func installedGitHubValues(ctx context.Context, k *kube) (*chartValues, error) {
 	if k == nil {
 		return nil, nil
 	}
 	installed, err := k.releaseInstalled(ctx)
 	if err != nil || !installed {
-		return nil, nil
+		return nil, err
 	}
 	if values, err := installedRelease(ctx, k); err == nil {
 		return values, nil
 	}
 	values, _, err := installedValues(ctx, k)
-	if err != nil {
-		return nil, nil
-	}
-	return values, nil
+	return values, err
 }
 
 func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *githubCreateOptions) error {
@@ -347,8 +350,14 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 	}
 
 	values, err := loadGitHubCommandValues(ctx, k, s)
-	if err != nil {
-		return err
+	if err != nil && (o.apply || len(s.values) > 0) {
+		return fmt.Errorf("%w. Nothing changed", err)
+	}
+	release := values
+	if o.apply && len(s.values) > 0 {
+		if release, err = installedGitHubValues(ctx, k); err != nil {
+			return fmt.Errorf("%w. Nothing changed", err)
+		}
 	}
 
 	if o.replace {
@@ -357,6 +366,11 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 	resolved, err := resolveGitHubCreateConfig(o, values)
 	if err != nil {
 		return err
+	}
+	if o.apply {
+		if err := checkReleaseSignIn(release, resolved); err != nil {
+			return fmt.Errorf("%w. Nothing changed", err)
+		}
 	}
 
 	var secretExists *bool
@@ -408,6 +422,11 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 		return fmt.Errorf("%w: Secret %s already has a private-key; pass --replace to overwrite it", ErrInvalidOption, resolved.secretName)
 	}
 
+	if resolved.valuesOutput != "" {
+		if _, err := githubValuesFile(resolved.valuesOutput, summary); err != nil {
+			return fmt.Errorf("%w. Nothing changed", err)
+		}
+	}
 	client, err := githubHTTPClient(ctx, k, values, resolved.scmCAFile)
 	if err != nil {
 		return err
@@ -436,7 +455,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 			resolved.dexSecretKey(): []byte(conv.ClientSecret),
 		}
 		if err := upsertSecret(ctx, k, resolved.dexSecretName, dexData, false, true); err != nil {
-			return err
+			return appSaved(conv, err, o.replace)
 		}
 	}
 
@@ -459,7 +478,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 			if sink, ok := jsonOutput(cmd); ok {
 				sink.data, sink.hasData = summary, true
 			}
-			return err
+			return appSaved(conv, cmp.Or(interruption(ctx), err), o.replace)
 		}
 		if instID > 0 {
 			summary.InstallationID = strconv.FormatInt(instID, 10)
@@ -467,8 +486,8 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 	}
 
 	if resolved.valuesOutput != "" {
-		if err := updateValuesOutputGitHub(resolved.valuesOutput, summary, !strings.EqualFold(resolved.baseURL, githubCom)); err != nil {
-			return err
+		if err := updateValuesOutputGitHub(resolved.valuesOutput, summary); err != nil {
+			return appSaved(conv, err, o.replace)
 		}
 	}
 
@@ -484,7 +503,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 		skipInstallRequired: !o.waitInstall,
 	}, verifyReport)
 
-	return emit(cmd, summary, func(w io.Writer) error {
+	if err := emit(cmd, summary, func(w io.Writer) error {
 		if err := printGitHubCreateResult(w, summary); err != nil {
 			return err
 		}
@@ -493,7 +512,23 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 			_, _ = w.Write(verifyBuf.Bytes())
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+
+	open := adoptGitHubApp(s, release, summary, noTerminal(cmd.InOrStdin()))
+	if failed := verifyReport.result(); failed != nil {
+		verify := "nullify selfhosted github verify" + s.targetFlags()
+		failed = fmt.Errorf("GitHub App %s exists and its keys are saved, but its checks did not pass: %w. Fix them, then run %s", conv.Slug, failed, verify)
+		if open == nil {
+			return &githubAppPending{err: failed, next: verify}
+		}
+		open.err = errors.Join(open.err, failed)
+	}
+	if open != nil {
+		return open
+	}
+	return nil
 }
 
 // githubHandoff is how a person confirms the App in a browser.
@@ -1300,59 +1335,6 @@ func waitForGitHubInstallation(ctx context.Context, client *http.Client, baseURL
 	}
 }
 
-func updateValuesOutputGitHub(path string, summary GitHubCreateSummary, includeBaseURL bool) error {
-	doc := map[string]any{}
-	if raw, err := os.ReadFile(path); err == nil {
-		if len(bytes.TrimSpace(raw)) > 0 {
-			if err := yaml.Unmarshal(raw, &doc); err != nil {
-				return fmt.Errorf("decode %s: %w", path, err)
-			}
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("read %s: %w", path, err)
-	}
-
-	gh, _ := doc["github"].(map[string]any)
-	if gh == nil {
-		gh = map[string]any{}
-	}
-	gh["enabled"] = true
-	gh["appId"] = summary.AppID
-	gh["appSlug"] = summary.AppSlug
-	gh["clientId"] = summary.ClientID
-	gh["existingSecret"] = summary.SecretName
-	gh["ownerId"] = summary.OwnerID
-	gh["ownerType"] = summary.OwnerType
-	if includeBaseURL {
-		gh["baseURL"] = summary.GitHubBaseURL
-	} else {
-		delete(gh, "baseURL")
-	}
-	if summary.InstallationID != "" {
-		gh["installationId"] = summary.InstallationID
-	}
-	doc["github"] = gh
-
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err := enc.Encode(doc); err != nil {
-		return fmt.Errorf("encode %s: %w", path, err)
-	}
-	if err := enc.Close(); err != nil {
-		return fmt.Errorf("encode %s: %w", path, err)
-	}
-	if dir := filepath.Dir(path); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return fmt.Errorf("create directory for %s: %w", path, err)
-		}
-	}
-	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	return nil
-}
-
 func buildPostCreateVerifyValues(base *chartValues, cfg resolvedGitHubCreate, summary GitHubCreateSummary) *chartValues {
 	v := &chartValues{}
 	if base != nil {
@@ -1364,6 +1346,9 @@ func buildPostCreateVerifyValues(base *chartValues, cfg resolvedGitHubCreate, su
 	v.Identity.Mode = cfg.identityMode
 	if cfg.identityMode == "dex" {
 		v.Identity.Dex.ConnectorSecret = cfg.dexSecretName
+	}
+	if connectors, changed := dexConnectorsOf(v, summary.ClientID); changed {
+		v.Identity.Dex.Connectors = connectors
 	}
 	v.GitHub.Enabled = true
 	v.GitHub.BaseURL = cfg.baseURL

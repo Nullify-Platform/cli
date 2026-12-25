@@ -507,6 +507,10 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		return err
 	}
 
+	seen, err := readReleaseMetadata(ctx, k)
+	if err != nil {
+		return fmt.Errorf("read the revision of release %s: %w", k.release, err)
+	}
 	current, _, err := currentValues(ctx, k)
 	if err != nil {
 		return err
@@ -620,7 +624,21 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			_, _ = fmt.Fprintf(out, "Secret %s: sets %s (values not shown), then the Deployments of the release restart to read them.\n", secret.name, strings.Join(sortedKeys(secret.data), ", "))
 		}
 	}
+	again := false
 	if !valuesChange && !o.writesSecrets() {
+		if again = seen.Status == "failed"; again {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: release %s has these values, but helm did not complete revision %d: --apply gives them to it again\n", k.release, seen.Revision)
+		}
+		valuesChange = again
+	}
+	if !valuesChange && !o.writesSecrets() {
+		down, err := bundledPostgresDown(ctx, k)
+		if err != nil {
+			return err
+		}
+		if down && o.apply {
+			return fmt.Errorf("%w: release %s already has these values, and its PostgreSQL has no ready Pod. %s", ErrChecksFailed, k.release, stoppedPostgresSteps(k))
+		}
 		if o.apply {
 			if err := recordReleaseValues(ctx, k); err != nil {
 				return err
@@ -631,6 +649,10 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			_, _ = fmt.Fprintln(out, "No setting changes: the release already has these values.")
 		}
 		return nil
+	}
+	postgres, err := newPostgresChange(ctx, k, result.Diff, again)
+	if err != nil {
+		return err
 	}
 	if !o.apply {
 		if valuesChange {
@@ -646,77 +668,8 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			return err
 		}
 	}
-	var last helmState
-	var proof revisionProof
-	if valuesChange {
-		if last, _, err = readHelmState(ctx, k); err != nil {
-			return err
-		}
-		proof = proveRevision(ctx, k, last, manifest)
-	}
-	snapshots, err := writeSecretKeys(ctx, k, o.secrets)
-	if err != nil {
-		return err
-	}
-	if !valuesChange {
-		if err := restartDeployments(ctx, k, out, options.timeout); err != nil {
-			err = restoreAfter(ctx, k, snapshots, err)
-			return errors.Join(err, restartDeployments(context.WithoutCancel(ctx), k, out, options.timeout))
-		}
-		setData(out, result)
-		_, _ = fmt.Fprintf(out, "Release %s reads the new keys.\n", k.release)
-		return nil
-	}
-
-	upgrade := upgradeOptions{release: options, apply: true, allowRemovedValues: true, noBackup: true, noMaintenance: true, noteless: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion, license: s.g.license}
-	runErr := runUpgrade(ctx, k, cmd.InOrStdin(), upgrade, nil)
-	if runErr != nil && !needsAction(runErr) {
-		restored, restoreErr := restoreSecretKeys(context.WithoutCancel(ctx), k, snapshots)
-		result.RolledBack, err = rollbackConfig(context.WithoutCancel(ctx), k, last.Version, options.timeout)
-		var reapplyErr error
-		if result.RolledBack && err == nil {
-			reapplyErr = s.reapplyLicenseValues(cmd, k)
-		}
-		setData(out, result)
-		if errors.Is(runErr, ErrNotConfirmed) {
-			return errors.Join(runErr, restoreErr)
-		}
-		if err != nil {
-			return errors.Join(runErr, fmt.Errorf("the rollback to revision %d also failed: %w. %s", last.Version, err, wayBack(k, last, proof, restoreErr)), restoreErr)
-		}
-		if result.RolledBack {
-			return errors.Join(fmt.Errorf("%w: %w. Release %s runs revision %d with the earlier values again; the stored values did not change.%s Fix the cause and run the same command again",
-				ErrRolledBack, runErr, k.release, last.Version, restored), restoreErr, reapplyErr)
-		}
-		return errors.Join(runErr, restoreErr)
-	}
-
-	state, err := readSetupState(ctx, k)
-	if err != nil {
-		return err
-	}
-	if state == nil {
-		state = &setupState{OwnValues: true, Context: k.context}
-		if state.ClusterID, err = clusterID(ctx, k); err != nil {
-			return err
-		}
-	}
-	if len(state.values) > 0 {
-		state.previous = state.values
-	}
-	state.values = raw
-	if err := state.save(ctx, k); err != nil {
-		return fmt.Errorf("release %s has the new values, but %w. Run the same command again to record them", k.release, err)
-	}
-	result.Revision, _ = currentRevision(ctx, k)
-	if o.writesSecrets() {
-		if err := restartDeployments(ctx, k, out, options.timeout); err != nil {
-			return err
-		}
-	}
-	setData(out, result)
-	_, _ = fmt.Fprintf(out, "Release %s has the new values (revision %d).\n", k.release, result.Revision)
-	return runErr
+	run := &configRun{s: s, cmd: cmd, k: k, o: &o, options: options, result: result, seen: seen.Revision, manifest: manifest, values: raw, postgres: postgres, valuesChange: valuesChange, again: again}
+	return run.hold(ctx)
 }
 
 // revisionProof is what the CLI read about the last revision before a change.

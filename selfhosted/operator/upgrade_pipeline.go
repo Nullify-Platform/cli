@@ -60,6 +60,9 @@ type upgradeOptions struct {
 	// allowDataStoreChange lets the values move a data store into or out of
 	// the cluster.
 	allowDataStoreChange bool
+	// postgresChange is set for a configuration change that gives the bundled
+	// PostgreSQL new settings.
+	postgresChange *postgresChange
 	// noteless is true for config set, which prints the change itself.
 	noteless       bool
 	yes            bool
@@ -604,8 +607,10 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 
 	u := &upgradeRun{k: k, o: o, in: in, values: values, want: firstNonEmpty(want, values.chartVersion), now: time.Now, cleanup: context.WithoutCancel(ctx)}
 	if o.noMaintenance {
-		if err := checkReleaseFree(ctx, k, u.now()); err != nil {
-			return err
+		if !holdsLease(ctx) {
+			if err := checkReleaseFree(ctx, k, u.now()); err != nil {
+				return err
+			}
 		}
 		return u.run(ctx)
 	}
@@ -1125,7 +1130,7 @@ func (u *upgradeRun) record(name, state, detail string) error {
 // secrets init has not added a key yet is a warning: secrets init runs after
 // the backup.
 func (u *upgradeRun) preflight(ctx context.Context) error {
-	if err := checkNoMigrationRunning(ctx, u.k); err != nil {
+	if err := u.checkNoMigrationRunning(ctx); err != nil {
 		return fmt.Errorf("preflight: %w", err)
 	}
 	_, created, err := printSecretsPlan(ctx, u.k, u.values, nil, "")
@@ -1137,7 +1142,7 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 	preflight(ctx, u.k, u.values, r)
 	checkLicense(ctx, u.k, u.values, r)
 	podCtx, stop := ctx, func() {}
-	if u.o.noMaintenance {
+	if u.o.noMaintenance && !holdsLease(ctx) {
 		podCtx, stop = interruptible(ctx)
 	}
 	checkPlannedPods(podCtx, u.k, u.values, true, r)
@@ -1150,7 +1155,8 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 	for _, result := range r.results {
 		checked.add(result)
 	}
-	if installed, err := installedRelease(ctx, u.k); err != nil {
+	installed, err := installedRelease(ctx, u.k)
+	if err != nil {
 		checked.warn("backups", "the installed release cannot be read: "+err.Error())
 	} else {
 		checkBackups(ctx, u.k, installed, u.o.backup.skipDatabases && !u.o.noBackup, time.Now(), checked)
@@ -1170,15 +1176,85 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 		_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: secrets init creates %d Secrets after the backup\n", created)
 	}
 
-	err = migratePlan(ctx, u.k, u.o.release, u.k.stdout)
-	if errors.Is(err, ErrMigrationUnsupported) {
-		_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: migrate plan skipped: %v\n", err)
-		return nil
-	}
-	if err != nil {
+	if err := u.planMigrations(ctx, installed); err != nil {
 		return fmt.Errorf("migrate plan: %w", err)
 	}
 	return nil
+}
+
+// checkNoMigrationRunning fails when a migration Job of the release is active.
+// A change that repairs the bundled PostgreSQL goes on while that database is
+// stopped, when it keeps the migration key: the Job waits for the database, and
+// helm does not touch it.
+func (u *upgradeRun) checkNoMigrationRunning(ctx context.Context) error {
+	running := checkNoMigrationRunning(ctx, u.k)
+	if !errors.Is(running, ErrMigrationRunning) || !u.o.postgresChange.stopped() {
+		return running
+	}
+	down, err := bundledPostgresDown(ctx, u.k)
+	if err != nil {
+		return errors.Join(running, err)
+	}
+	if !down {
+		return running
+	}
+	installed, err := installedRelease(ctx, u.k)
+	if err != nil {
+		return errors.Join(running, err)
+	}
+	if key := u.values.facts.MigrationKey; key == "" || installed.facts.MigrationKey != key {
+		return running
+	}
+	return nil
+}
+
+// planMigrations prints the pending migrations of the target. A change of the
+// bundled PostgreSQL goes on without them while that database is not ready, when
+// it keeps the migrations of the installed release. For another change, the
+// error names the command that can repair the database. installed is nil when the
+// release cannot be read.
+func (u *upgradeRun) planMigrations(ctx context.Context, installed *chartValues) error {
+	const skipped = "nullify selfhosted: migrate plan skipped: %s\n"
+	set := name(u.k.release, "postgresql")
+	withoutPlan := "PostgreSQL is not ready, and this change keeps the migrations of the installed release. Migrations of it that did not finish run when PostgreSQL is ready"
+	change := u.o.postgresChange
+	keeps := change != nil && sameMigrations(installed, u.values)
+	if keeps {
+		if err := change.read(ctx, u.k); err != nil {
+			return err
+		}
+		if change.repairs {
+			_, _ = fmt.Fprintf(u.k.stderr, skipped, withoutPlan)
+			return nil
+		}
+	}
+
+	planErr := migratePlan(ctx, u.k, u.o.release, u.k.stdout)
+	if errors.Is(planErr, ErrMigrationUnsupported) {
+		_, _ = fmt.Fprintf(u.k.stderr, skipped, planErr)
+		return nil
+	}
+	if planErr == nil {
+		return nil
+	}
+	down, err := bundledPostgresDown(ctx, u.k)
+	if err != nil {
+		return errors.Join(planErr, err)
+	}
+	if !down {
+		return planErr
+	}
+	if keeps {
+		change.repairs = true
+		_, _ = fmt.Fprintf(u.k.stderr, skipped, withoutPlan)
+		return nil
+	}
+	if change != nil {
+		return fmt.Errorf("%w. PostgreSQL (statefulset/%s) is not ready, and the CLI cannot prove that this change keeps the migrations of the installed release. Change only the setting that stopped PostgreSQL", planErr, set)
+	}
+	return fmt.Errorf("%w. PostgreSQL (statefulset/%s) is not ready, so its migrations cannot be read. nullify selfhosted logs postgresql shows why. "+
+		"When a wrong setting stopped it, correct that setting first: nullify selfhosted config set postgresql.internal.<setting>=<value> --apply. That command does not need the database. "+
+		"When the settings are correct, its Pod can keep earlier ones: run %s", planErr, set, u.k.kubectlHint("delete pod "+set+"-0"))
 }
 
 // helmUpgrade upgrades the release to the chart. The migration hook runs
@@ -1194,7 +1270,7 @@ func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 	if err := checkHelmNotPending(ctx, k); err != nil {
 		return err
 	}
-	if err := checkNoMigrationRunning(ctx, k); err != nil {
+	if err := u.checkNoMigrationRunning(ctx); err != nil {
 		return err
 	}
 	args := append(o.upgradeArgs(k.release), chartDescriptionArgs(o.chart)...)

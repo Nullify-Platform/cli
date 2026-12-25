@@ -220,7 +220,7 @@ func TestJoinStopped(t *testing.T) {
 const secretsKubectl = `#!/usr/bin/env bash
 [[ -n "$FAKE_DROP_EXIT" && "$*" == *"patch secret"* ]] && grep -q ':null' "${@: -1}" && exit "$FAKE_DROP_EXIT"
 case "$*" in
-*"get secret nullify-slack "*|*"get secret nullify-linear "*|*"get secret nullify-gitlab"*|*"get secret nullify-github-app "*|*"patch secret"*|*"create -f -"*) exec "$SECRETS_KUBECTL" "$@" ;;
+*"get secret nullify-slack "*|*"get secret nullify-linear "*|*"get secret nullify-gitlab"*|*"get secret nullify-github-app "*|*"get secret nullify-dex-connectors "*|*"patch secret"*|*"create -f -"*) exec "$SECRETS_KUBECTL" "$@" ;;
 esac
 `
 
