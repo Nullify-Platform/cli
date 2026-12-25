@@ -187,7 +187,7 @@ func githubCreateCommand(s *settings) *cobra.Command {
 	f.StringVar(&o.name, "name", "", githubAppNameUsage)
 	f.StringVar(&o.githubBaseURL, "github-base-url", "", "GitHub origin URL (default from values, else https://github.com)")
 	f.StringVar(&o.domain, "domain", "", "DNS domain of the Nullify install (default from values)")
-	f.StringVar(&o.webhookHost, "webhook-host", "", "public DNS host for direct webhooks (default from values; required for github.com with --webhooks direct)")
+	f.StringVar(&o.webhookHost, "webhook-host", "", "public DNS host for direct webhooks (default from values; required for github.com with --webhooks direct; not used with GitHub Enterprise Server, which calls the private host)")
 	f.StringVar(&o.webhooks, "webhooks", "", "webhook delivery mode: direct or relay (default from values, else direct)")
 	f.StringVar(&o.identityMode, "identity-mode", "", "sign-in mode: dex or oidc (default from values, else dex)")
 	f.StringVar(&o.secretName, "secret-name", "", "Kubernetes Secret name for GitHub App credentials (default from values, else "+githubAppSecret+")")
@@ -252,6 +252,7 @@ func githubVerifyCommand(s *settings) *cobra.Command {
 					return err
 				}
 				values.Exposure.Webhooks.Host = webhookHost
+				noteUnusedWebhookHost(cmd.ErrOrStderr(), webhookHost, values.GitHub.BaseURL)
 			}
 			if webhooks != "" {
 				if webhooks != "direct" && webhooks != "relay" {
@@ -290,7 +291,7 @@ func githubVerifyCommand(s *settings) *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&baseURL, "github-base-url", "", "GitHub origin URL override")
 	f.StringVar(&domain, "domain", "", "DNS domain of the Nullify install override")
-	f.StringVar(&webhookHost, "webhook-host", "", "public webhook DNS host override")
+	f.StringVar(&webhookHost, "webhook-host", "", "public webhook DNS host override (not used with GitHub Enterprise Server)")
 	f.StringVar(&webhooks, "webhooks", "", "webhook delivery mode override: direct or relay")
 	f.StringVar(&identityMode, "identity-mode", "", "sign-in mode override: dex or oidc")
 	f.StringVar(&secretName, "secret-name", "", "GitHub App Secret name override")
@@ -372,6 +373,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 			return fmt.Errorf("%w. Nothing changed", err)
 		}
 	}
+	noteUnusedWebhookHost(cmd.ErrOrStderr(), o.webhookHost, resolved.baseURL)
 
 	var secretExists *bool
 	var existingPrivateKey bool
@@ -722,8 +724,18 @@ func (r resolvedGitHubCreate) dexSecretKey() string {
 	return "GITHUB_CLIENT_SECRET"
 }
 
+// noteUnusedWebhookHost says that the flag --webhook-host has no effect: GitHub
+// Enterprise Server sends its events to the private host.
+func noteUnusedWebhookHost(w io.Writer, webhookHost, baseURL string) {
+	if webhookHost != "" && !isGitHubCom(baseURL) {
+		_, _ = fmt.Fprintf(w, "Note: --webhook-host %s is not used: GitHub Enterprise Server at %s sends its events to the private host of the release.\n", webhookHost, baseURL)
+	}
+}
+
+// webhookOrigin is where GitHub sends the events: the public webhook host
+// for GitHub.com, and the private host for GitHub Enterprise Server.
 func (r resolvedGitHubCreate) webhookOrigin() string {
-	if r.webhookHost != "" {
+	if r.webhookHost != "" && isGitHubCom(r.baseURL) {
 		return "https://" + r.webhookHost
 	}
 	return "https://" + r.domain

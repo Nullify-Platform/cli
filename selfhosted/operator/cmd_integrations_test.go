@@ -52,7 +52,8 @@ func TestPlanOfEachIntegration(t *testing.T) {
 				"Webhook URL: https://hooks.example.com/api/core/linear/webhook (data change events Issues and Comments)"}},
 		{name: "gitlab", spec: specNamed(integrationSpecs, "gitlab"),
 			wantRegister: []string{"Redirect URI: https://nullify.example.com/api/admin/integrations/gitlab/connect/callback", "Scopes: api, read_repository, write_repository", "Confidential: on"}},
-		{name: "teams has no inbound address", spec: specNamed(integrationSpecs, "teams")},
+		{name: "teams gives the bot its messaging endpoint", spec: specNamed(integrationSpecs, "teams"),
+			wantRegister: []string{"Messaging endpoint of the bot: https://hooks.example.com/api/core/teams/messages"}},
 		{name: "jira with the id of the app", spec: specNamed(integrationSpecs, "jira"),
 			answers: map[string]string{"forge-app-id": "0b0e2b1c", "install-url": "https://developer.atlassian.com/console/install/0b0e2b1c?signature=x"},
 			wantRegister: []string{"Forge app remote: https://hooks.example.com (the app files of scripts/jira-app.sh hold it)",
@@ -153,6 +154,10 @@ func TestSlackManifestLink(t *testing.T) {
 				RequestURL string   `json:"request_url"`
 				BotEvents  []string `json:"bot_events"`
 			} `json:"event_subscriptions"`
+			Interactivity struct {
+				Enabled    bool   `json:"is_enabled"`
+				RequestURL string `json:"request_url"`
+			} `json:"interactivity"`
 		} `json:"settings"`
 	}
 
@@ -162,7 +167,9 @@ func TestSlackManifestLink(t *testing.T) {
 	require.Equal(t, []string{"https://nullify.example.com/api/admin/integrations/slack/oauth/callback"}, manifest.OAuth.RedirectURLs)
 	require.Equal(t, []string{"app_mentions:read", "chat:write"}, manifest.OAuth.Scopes.Bot)
 	require.Equal(t, "https://hooks.example.com/api/core/slack/webhook", manifest.Settings.Events.RequestURL)
-	require.Equal(t, slackBotEvents, manifest.Settings.Events.BotEvents)
+	require.Equal(t, []string{"app_mention", "app_uninstalled", "member_joined_channel", "member_left_channel", "message.channels", "message.groups", "message.im", "message.mpim", "tokens_revoked"}, manifest.Settings.Events.BotEvents)
+	require.True(t, manifest.Settings.Interactivity.Enabled)
+	require.Equal(t, "https://hooks.example.com/api/core/slack/interactivity", manifest.Settings.Interactivity.RequestURL)
 }
 
 func routeEnv(platform, mode, class string, computed map[string]any) integrationEnv {
@@ -291,7 +298,8 @@ func (f *fakeOkta) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 func TestOktaEnsureApp(t *testing.T) {
 	t.Setenv("TEST_OKTA_TOKEN", "okta-token")
-	nullifyApp := `{"id":"0oa1","label":"Nullify","signOnMode":"OPENID_CONNECT","credentials":{"oauthClient":{"client_id":"0oaclient"}}}`
+	const assign = "assign the application Nullify to your people in Okta, Assignments."
+	nullifyApp := `{"id":"0oa1","label":"Nullify","signOnMode":"OPENID_CONNECT","credentials":{"oauthClient":{"client_id":"0oaclient"}},"settings":{"oauthClient":{"redirect_uris":["https://nullify.example.com/api/auth/oidc/callback"]}}}`
 	tests := []struct {
 		name         string
 		listed       string
@@ -303,19 +311,24 @@ func TestOktaEnsureApp(t *testing.T) {
 		wantWrites   []string
 		wantClientID string
 		wantKnown    map[string]string
+		wantNext     []string
 		wantErr      error
 	}{
 		{name: "no application: Okta creates it", listed: `[{"id":"0oa9","label":"Other","signOnMode":"OPENID_CONNECT"}]`, token: "env:TEST_OKTA_TOKEN",
-			wantWrites: []string{"/api/v1/apps"}, wantClientID: "0oaclientnew", wantKnown: map[string]string{"client-secret": "made-secret"}},
+			wantWrites: []string{"/api/v1/apps"}, wantClientID: "0oaclientnew", wantKnown: map[string]string{"client-secret": "made-secret"}, wantNext: []string{assign}},
 		{name: "the application and the secret of the release are reused", listed: "[" + nullifyApp + "]", token: "env:TEST_OKTA_TOKEN",
 			clientID: "0oaclient", existing: map[string][]byte{"client-secret": []byte("kept-secret")},
-			wantClientID: "0oaclient", wantKnown: map[string]string{"client-secret": "kept-secret"}},
+			wantClientID: "0oaclient", wantKnown: map[string]string{"client-secret": "kept-secret"}, wantNext: []string{assign}},
 		{name: "the application is reused with a new secret when the release has none for it", listed: "[" + nullifyApp + "]", secrets: `[{"id":"ocs0"}]`, token: "env:TEST_OKTA_TOKEN",
 			clientID: "0oaother", existing: map[string][]byte{"client-secret": []byte("other-secret")},
-			wantWrites: []string{"/api/v1/apps/0oa1/credentials/secrets"}, wantClientID: "0oaclient", wantKnown: map[string]string{"client-secret": "rotated-secret"}},
+			wantWrites: []string{"/api/v1/apps/0oa1/credentials/secrets"}, wantClientID: "0oaclient", wantKnown: map[string]string{"client-secret": "rotated-secret"}, wantNext: []string{assign}},
 		{name: "an application with two client secrets gets no third", listed: "[" + nullifyApp + "]", secrets: `[{"id":"ocs0"},{"id":"ocs1"}]`, token: "env:TEST_OKTA_TOKEN",
 			clientID: "0oaother", existing: map[string][]byte{"client-secret": []byte("other-secret")}, wantErr: ErrInvalidOption},
 		{name: "two applications of the name", listed: "[" + nullifyApp + "," + strings.Replace(nullifyApp, "0oa1", "0oa2", 1) + "]", token: "env:TEST_OKTA_TOKEN", wantErr: ErrInvalidOption},
+		{name: "an application with the redirect URIs of another install is refused", listed: "[" + strings.Replace(nullifyApp, "nullify.example.com", "staging.example.com", 1) + "]", secrets: `[{"id":"ocs0"}]`, token: "env:TEST_OKTA_TOKEN", wantErr: ErrInvalidOption},
+		{name: "the application of the release is reused after a change of domain", listed: "[" + strings.Replace(nullifyApp, "nullify.example.com", "old.example.com", 1) + "]", token: "env:TEST_OKTA_TOKEN",
+			clientID: "0oaclient", existing: map[string][]byte{"client-secret": []byte("kept-secret")},
+			wantClientID: "0oaclient", wantKnown: map[string]string{"client-secret": "kept-secret"}, wantNext: []string{assign, "at https://okta.example.com, on the General tab of application 0oa1, add the sign-in redirect URIs https://nullify.example.com/api/auth/oidc/callback and https://nullify.example.com/api/auth/cli/callback. Sign-in fails until it has them."}},
 		{name: "Okta refuses the token", refuse: true, token: "env:TEST_OKTA_TOKEN", wantErr: ErrInvalidOption},
 	}
 	for _, tt := range tests {
@@ -334,6 +347,10 @@ func TestOktaEnsureApp(t *testing.T) {
 			require.Equal(t, tt.wantWrites, fake.writes)
 			require.Equal(t, tt.wantClientID, *o.answer("client-id"))
 			require.Equal(t, tt.wantKnown, o.known)
+			for i := range o.next {
+				o.next[i] = strings.Replace(o.next[i], server.URL, "https://okta.example.com", 1)
+			}
+			require.Equal(t, tt.wantNext, o.next)
 			require.NotContains(t, stderr.String(), "made-secret")
 			require.NotContains(t, stderr.String(), "rotated-secret")
 		})
@@ -394,8 +411,8 @@ func TestTeamsOnAReleaseWithAzureDevOps(t *testing.T) {
 		wantNext   string
 		wantErr    error
 	}{
-		{name: "the bot takes the application and the Secret of Azure DevOps", env: ado("nullify-azure-devops"), wantShared: "nullify-azure-devops", wantTenant: "tid", wantClient: "ado-client", wantNext: "--tenant-id tid --appid ado-client"},
-		{name: "Azure DevOps without a Secret", env: ado(""), wantTenant: "tid", wantClient: "ado-client", wantNext: "--tenant-id tid --appid ado-client"},
+		{name: "the bot takes the application and the Secret of Azure DevOps", env: ado("nullify-azure-devops"), wantShared: "nullify-azure-devops", wantTenant: "tid", wantClient: "ado-client", wantNext: "--tenant-id tid --appid ado-client --endpoint https://hooks.example.com/api/core/teams/messages"},
+		{name: "Azure DevOps without a Secret", env: ado(""), wantTenant: "tid", wantClient: "ado-client", wantNext: "--tenant-id tid --appid ado-client --endpoint https://hooks.example.com/api/core/teams/messages"},
 		{name: "another client id", env: ado("nullify-azure-devops"), clientID: "other", wantTenant: "tid", wantClient: "other", wantErr: ErrInvalidOption},
 		{name: "the Teams CLI would register a second application", env: ado("nullify-azure-devops"), teamsCLI: true, wantErr: ErrInvalidOption},
 		{name: "no Azure DevOps", env: testIntegrationEnv("oidc"), wantNext: "app package"},
@@ -444,6 +461,7 @@ func TestAzEnsureApp(t *testing.T) {
 		exact  = "az ad app list --filter displayName eq 'Nullify' --query [].appId --output tsv"
 		create = "az ad app create --display-name Nullify --sign-in-audience AzureADMyOrg --query appId --output tsv --web-redirect-uris https://nullify.example.com/callback"
 		update = "az ad app update --id app-1 --web-redirect-uris https://nullify.example.com/callback"
+		show   = "az ad app show --id app-1 --query web.redirectUris[] --output tsv"
 		reset  = "az ad app credential reset --id %s --append --display-name nullify --years 1 --query password --output tsv"
 		spList = "az ad sp list --filter appId eq '%s' --query [].id --output tsv"
 	)
@@ -455,6 +473,7 @@ func TestAzEnsureApp(t *testing.T) {
 		found     string
 		prefixed  string
 		principal string
+		redirects string
 		wantApp   azApp
 		wantCalls []string
 		wantErr   error
@@ -465,12 +484,17 @@ func TestAzEnsureApp(t *testing.T) {
 		{name: "an application whose name only starts with the name is not used", appName: "Nullify", prefixed: "app-bot",
 			wantApp:   azApp{id: "app-new", principal: "sp-new", secret: "new-secret"},
 			wantCalls: []string{exact, create, fmt.Sprintf(spList, "app-new"), "az ad sp create --id app-new --query id --output tsv", fmt.Sprintf(reset, "app-new")}},
-		{name: "one application of the name gets the settings and a new secret", appName: "Nullify", found: "app-1", principal: "sp-1",
+		{name: "one application of the name gets the settings and a new secret", appName: "Nullify", found: "app-1", principal: "sp-1", redirects: "https://nullify.example.com/callback",
 			wantApp:   azApp{id: "app-1", principal: "sp-1", secret: "new-secret", reused: true},
-			wantCalls: []string{exact, update, fmt.Sprintf(spList, "app-1"), fmt.Sprintf(reset, "app-1")}},
-		{name: "the application of the release keeps the secret of the release", appName: "Nullify", found: "app-1", principal: "sp-1", clientID: "app-1", secret: "kept",
+			wantCalls: []string{exact, show, update, fmt.Sprintf(spList, "app-1"), fmt.Sprintf(reset, "app-1")}},
+		{name: "an application with the redirect URIs of another install is refused", appName: "Nullify", found: "app-1", principal: "sp-1", clientID: "app-2", secret: "kept", redirects: "https://staging.example.com/callback",
+			wantCalls: []string{exact, show}, wantErr: ErrInvalidOption},
+		{name: "the redirect URIs of a shared application stay", appName: "Nullify", found: "app-1", principal: "sp-1", redirects: "https://staging.example.com/callback\nhttps://nullify.example.com/callback",
+			wantApp:   azApp{id: "app-1", principal: "sp-1", secret: "new-secret", reused: true},
+			wantCalls: []string{exact, show, update + " https://staging.example.com/callback", fmt.Sprintf(spList, "app-1"), fmt.Sprintf(reset, "app-1")}},
+		{name: "the application of the release keeps the secret of the release", appName: "Nullify", found: "app-1", principal: "sp-1", clientID: "app-1", secret: "kept", redirects: "https://staging.example.com/callback",
 			wantApp:   azApp{id: "app-1", principal: "sp-1", secret: "kept", reused: true},
-			wantCalls: []string{exact, update, fmt.Sprintf(spList, "app-1")}},
+			wantCalls: []string{exact, show, update + " https://staging.example.com/callback", fmt.Sprintf(spList, "app-1")}},
 		{name: "two applications of the name are refused", appName: "Nullify", found: "app-1\napp-2",
 			wantCalls: []string{exact}, wantErr: ErrInvalidOption},
 		{name: "a quote in the name is escaped in the filter", appName: "Nullify's", found: "app-1\napp-2",
@@ -481,6 +505,7 @@ func TestAzEnsureApp(t *testing.T) {
 				{match: "az ad app list --filter*", out: tc.found},
 				{match: "az ad app list --display-name*", out: tc.prefixed},
 				{match: "az ad app create*", out: "app-new"},
+				{match: "az ad app show*", out: tc.redirects},
 				{match: "az ad app update*"},
 				{match: "az ad sp list*", out: tc.principal},
 				{match: "az ad sp create*", out: "sp-new"},
@@ -488,7 +513,7 @@ func TestAzEnsureApp(t *testing.T) {
 			})
 			require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(calls), "az"), []byte(fakeTool), 0o700))
 
-			app, err := azEnsureApp(t.Context(), tc.appName, tc.clientID, []byte(tc.secret), "--web-redirect-uris", "https://nullify.example.com/callback")
+			app, err := azEnsureApp(t.Context(), tc.appName, tc.clientID, []byte(tc.secret), "https://nullify.example.com/callback")
 
 			require.ErrorIs(t, err, tc.wantErr)
 			app.expires = time.Time{}

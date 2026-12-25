@@ -236,6 +236,7 @@ func TestAFailedConfigSetGivesTheAIKeysTheirEarlierValue(t *testing.T) {
 			calls := fakeToolsWithInput(t, append(tt.responses,
 				response{match: "helm*list*", out: installed},
 				response{match: "helm*get values*", out: `{"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"},"ai":{"providers":[{"type":"fireworks","auth":{"apiKeySecret":{"name":"nullify-ai","key":"fireworks-api-key"}}}]}}`},
+				response{match: "helm*history nullify*", out: `[{"revision":3,"status":"deployed","chart":"nullify-1.2.0"}]`},
 				response{match: "helm*get metadata*", out: deployed},
 				response{match: "helm*status nullify --output json", out: `{"version":3,"info":{"status":"deployed"}}`},
 				response{match: "helm*--dry-run=client*", out: facts},

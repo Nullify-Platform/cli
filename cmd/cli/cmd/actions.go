@@ -24,7 +24,7 @@ func runPage(cmd *cobra.Command, read func(context.Context, *api.Client, seccmd.
 }
 
 func init() {
-	actions := &cobra.Command{Use: "actions", Short: "Read visible action items"}
+	actions := &cobra.Command{Use: "actions", Short: "Read and answer action items"}
 	list := &cobra.Command{Use: "list", Short: "List open action items by priority across visible teams", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		team, _ := cmd.Flags().GetString("team")
 		state, _ := cmd.Flags().GetString("state")
@@ -51,6 +51,7 @@ func init() {
 	}}
 	pageFlags(reviews)
 	actions.AddCommand(list, get, reviews)
+	addActionWriteCommands(actions)
 	activity := &cobra.Command{Use: "activity", Short: "Show recent organisation events", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return runPage(cmd, seccmd.Activity) }}
 	pageFlags(activity)
 	rootCmd.AddCommand(actions, activity)

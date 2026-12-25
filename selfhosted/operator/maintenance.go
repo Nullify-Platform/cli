@@ -120,7 +120,8 @@ func stopFailedUpgrade(ctx context.Context, k *kube, values *chartValues, j *jou
 // checkMaintenanceOff refuses what maintenance off refuses, for its preview and
 // before its first change: without force, a run that is in progress and an
 // unfinished upgrade, rollback or restore, which it would end. With force, it
-// warns about what the change ends. It returns the journal, or nil.
+// refuses to start a release that cannot use its databases, and warns about what
+// the change ends. It returns the journal, or nil.
 func checkMaintenanceOff(ctx context.Context, k *kube, force bool) (*journal, error) {
 	j, err := readJournal(ctx, k)
 	if err != nil {
@@ -136,6 +137,9 @@ func checkMaintenanceOff(ctx context.Context, k *kube, force bool) (*journal, er
 
 	held := lease != nil && !lease.expired(time.Now()) && (!j.ended() || j.Holder != lease.Spec.HolderIdentity)
 	if force {
+		if err := checkMigratedRelease(ctx, k, j); err != nil {
+			return nil, err
+		}
 		if held {
 			_, _ = fmt.Fprintf(k.stderr, "WARNING: %s, and renewed the lock at %s. maintenance off --force takes the lock: use it only when that run no longer runs\n",
 				lease.describe(), lease.renewed().Format(time.RFC3339))
@@ -155,6 +159,33 @@ func checkMaintenanceOff(ctx context.Context, k *kube, force bool) (*journal, er
 		return nil, lockedError(ctx, k, lease)
 	}
 	return j, nil
+}
+
+// checkMigratedRelease fails when the start of the workloads would start the
+// release from before an unfinished upgrade on databases that migrate up changed
+// for the new one. It warns when helm does not show which release would start.
+func checkMigratedRelease(ctx context.Context, k *kube, j *journal) error {
+	if !j.unfinished() || !j.migrateUpRan() {
+		return nil
+	}
+	installed, err := k.releaseInstalled(ctx)
+	if err != nil || !installed {
+		return err
+	}
+	state, _, err := readHelmState(ctx, k)
+	if err != nil {
+		return fmt.Errorf("%w. migrate up ran for the unfinished upgrade, so the workloads start only when helm tells the revision of the release", err)
+	}
+
+	target := firstNonEmpty(j.To, j.ChartVersion, "the target")
+	if state.Version == j.FromRevision && (j.FromDeployed == "" || state.Info.LastDeployed == j.FromDeployed) {
+		return fmt.Errorf("%w: migrate up started for the upgrade of release %s to %s, and the release still is the earlier one, which cannot use the new schema: %s",
+			ErrUnfinishedJournal, k.release, target, j.nextStep(k))
+	}
+	if j.FromRevision == 0 || state.Info.Status != "deployed" {
+		_, _ = fmt.Fprintf(k.stderr, "WARNING: this starts the workloads. migrate up started for the upgrade to %s, and helm does not show that the release changed after that: the earlier release cannot use the new schema\n", target)
+	}
+	return nil
 }
 
 // maintenanceOff starts the stopped workloads, resumes the CronJobs, closes
@@ -449,6 +480,8 @@ func (s maintenanceState) result(k *kube) checkResult {
 // the journal when it ends, so the state of the release tells what is left.
 func (s maintenanceState) afterUnlock(ctx context.Context, k *kube) (string, error) {
 	switch {
+	case s.Journal.unfinished() && s.Lease != nil && s.Lease.operation() == operationUninstall:
+		return fmt.Sprintf("run the same nullify selfhosted uninstall command again. Or, to keep the release, end the open %s: %s", s.Journal.Operation, s.Journal.nextStep(k)), nil
 	case s.Journal.unfinished():
 		return s.Journal.nextStep(k), nil
 	case s.Lease != nil && s.Lease.operation() == operationUninstall:

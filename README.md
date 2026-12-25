@@ -406,7 +406,7 @@ Use `/campaigns` for remediation campaigns. Open a campaign to see the progress 
 
 The lists are read-only. An action item shows the question, your decision permission and any linked findings and pull requests returned by the server. A blocked item can still be visible to you. Press F2 for terminal selection. Closing a list leaves the page in the transcript for copying or `/find`.
 
-Use `/inbox <id>` or `/campaigns <id>` to read a specific item and `/activity` for recent organization events. Outside chat, use `nullify actions list`, `nullify actions get <id>` or `nullify campaigns list --page 2 --limit 10`. Campaign JSON includes `hasMore` and, when available, `nextPage`. Use `--all` to fetch every campaign page.
+Use `/inbox <id>` or `/campaigns <id>` to read a specific item and `/activity` for recent organization events. Outside chat, use `nullify actions list`, `nullify actions get <id>` or `nullify campaigns list --page 2 --limit 10`. To change an action item or a campaign, see [Manage Nullify from the command line](#manage-nullify-from-the-command-line). Campaign JSON includes `hasMore` and, when available, `nextPage`. Use `--all` to fetch every campaign page.
 
 For local changes, use `/review --staged` or `/review --base main -- src/` in a trusted folder. Use `nullify findings --all` to include findings outside the current repository. `nullify fix --wait-for-pr` waits for a pull request opened by the fix run. The older `--create-pr` flag has the same effect. `nullify scan start` starts a cloud scan and accepts no positional arguments. Use `nullify scan runs --type sast` to inspect past SAST runs.
 
@@ -782,7 +782,20 @@ nullify auth switch
 | `nullify repos` | List every monitored repository |
 | `nullify sbom get` | Get the latest SBOM of each project in a repository, or of one with `--project-id` |
 | `nullify threat list` / `get` / `create` | List, read or create threat investigations (`--severity` takes `critical`, `high`, `medium`, `low` or `informational`) |
+| `nullify threat catalog` / `investigate` / `remediate` | [Manage threats](#manage-nullify-from-the-command-line) |
 | `nullify open` | Open the Nullify dashboard in your browser |
+
+### Manage Nullify
+
+| Command | Description |
+|---------|-------------|
+| `nullify settings` | Read and change [every setting](#manage-nullify-from-the-command-line) of your organisation |
+| `nullify ways-of-working` | Tell Nullify how your organisation and teams work |
+| `nullify campaigns` | List, create, edit, pause, resume, close and delete remediation campaigns |
+| `nullify proposals` / `nullify strategy` | Accept or reject what Nullify proposes, and change your goals |
+| `nullify actions` | List, answer, dismiss, snooze, reopen and assign action items |
+| `nullify pr-reviews` | List and start reviews, and exempt a pull request |
+| `nullify autofix` | List, retry and stop batches of fixes |
 
 ### Package Firewall
 
@@ -806,10 +819,11 @@ nullify auth switch
 
 | Command | Description |
 |---------|-------------|
-| `nullify pentest` | Request a pentest assessment of an application |
-| `nullify bughunt` | Cloud-based automated bug hunting |
+| `nullify pentest` | Request a pentest assessment of an application, list and stop pentests, and run one on a schedule |
+| `nullify bughunt` | Cloud-based automated bug hunting: `status`, `enable`, `disable`, `run`, `scans` and `stop` |
 | `nullify secrets scan-file` | Local secret scan of a single file or stdin buffer; no API call or network access |
 | `nullify scan start` / `status <scanId>` | Start a cloud scan, or check the status of one |
+| `nullify scan repository` | Scan the default branch of a repository (`--type` takes `sast`, `sca`, `secrets` or `scpm`) |
 | `nullify scan runs` | List a repository's scan runs (`--type` takes `sast`, `sca`, `sca_dependencies`, `sca_containers` or `secrets`) |
 
 ### CI/CD
@@ -834,6 +848,45 @@ nullify auth switch
 | `nullify api` | Direct API access, one command per API route (see [Command stability](#command-stability)) |
 | `nullify update` | Install the latest release now (`--check` only reports it) |
 | `nullify version` | Show the version, commit, build date, Go version, and platform |
+
+## Manage Nullify from the command line
+
+Add `--dry-run` to a command that makes a change to see the request without sending it.
+
+```sh
+# Settings: list the sections, read one, change it
+nullify settings list
+nullify settings get pull-requests
+nullify settings set pull-requests prReviewsEnabled=true pushScansEnabled=true --dry-run
+nullify settings set manager automatedThreatInvestigations=true
+
+# Ways of working, for your organisation or for one team
+nullify ways-of-working set --file ways-of-working.md
+nullify ways-of-working add --team <team-id> --title "Reviews" --description "Two approvals on payments code"
+
+# Campaigns
+nullify campaigns create --title "Fix urgent dependencies" --type Dependencies --priority URGENT
+nullify campaigns pause <campaign-id>
+nullify campaigns close <campaign-id>
+nullify proposals list
+nullify proposals accept <proposal-id>
+
+# Action items
+nullify actions list
+nullify actions answer <id> --option <option-id> --reason "Agreed with the platform team"
+
+# Threats
+nullify threat catalog --verdict affected
+nullify threat investigate <threat-id>
+nullify threat remediate <investigation-id>
+
+# Bug hunts and pentests
+nullify bughunt status
+nullify bughunt enable
+nullify pentest schedule set <application-id> --cadence weekly --first-run 2027-01-04 --credential <credential-id>
+```
+
+A setting keeps its value unless you name it. Write `true` or `false` for a switch, commas between the items of a list, and JSON for a structured setting. `@file` reads a value from a file. `nullify settings set` prints each value before and after. If another person saved a change between the read and the write, sections that have a revision refuse the change: run the command again.
 
 ## Findings
 

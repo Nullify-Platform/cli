@@ -207,8 +207,7 @@ func (s *settings) releaseLicenseDrift(ctx context.Context, k *kube) ([]string, 
 	}
 	drift := licenseDrift(settings, computed)
 	if newest := history[len(history)-1]; len(drift) > 0 && newest.Chart != history[i].Chart {
-		return nil, fmt.Errorf("%w: the upgrade of release %s from %s to %s failed, so its workloads can lack the licence settings %s. Finish that upgrade or roll it back first",
-			ErrUnfinishedJournal, k.release, history[i].Chart, newest.Chart, strings.Join(drift, ", "))
+		return nil, fmt.Errorf("the workloads of release %s can lack the licence settings %s: %w", k.release, strings.Join(drift, ", "), unfinishedChart(k, history[i].Chart, newest.Chart))
 	}
 	return drift, nil
 }
@@ -223,6 +222,9 @@ func (s *settings) reapplyLicenseValues(ctx context.Context, cmd *cobra.Command,
 	drift, err := s.releaseLicenseDrift(ctx, k)
 	if err != nil || len(drift) == 0 {
 		return err
+	}
+	if err := refuseUnfinishedChart(ctx, k); err != nil {
+		return fmt.Errorf("release %s does not have the licence settings %s: %w", k.release, strings.Join(drift, ", "), err)
 	}
 
 	fix := fmt.Sprintf("release %s has no finished revision with the licence settings %s", k.release, strings.Join(drift, ", "))
@@ -252,6 +254,37 @@ func (s *settings) reapplyLicenseValues(ctx context.Context, cmd *cobra.Command,
 		return fmt.Errorf("%s: apply them: %w", fix, err)
 	}
 	return nil
+}
+
+// refuseUnfinishedChart fails when the last revision is of a helm upgrade to
+// another chart that did not finish. A change on that chart would run its
+// migrations and finish the upgrade.
+func refuseUnfinishedChart(ctx context.Context, k *kube) error {
+	history, err := readHelmHistory(ctx, k)
+	if err != nil {
+		return err
+	}
+	if len(history) == 0 {
+		return nil
+	}
+	last := history[len(history)-1]
+	i := slices.IndexFunc(history, func(r helmRevision) bool { return r.Status == "deployed" })
+	if i < 0 {
+		i = slices.IndexFunc(history, func(r helmRevision) bool { return r.Chart != last.Chart })
+	}
+	if i < 0 || last.Chart == history[i].Chart {
+		return nil
+	}
+	return unfinishedChart(k, history[i].Chart, last.Chart)
+}
+
+// unfinishedChart is the error of a helm upgrade from one chart to another that did
+// not finish.
+func unfinishedChart(k *kube, from, to string) error {
+	_, version, _ := strings.Cut(to, "-")
+	return fmt.Errorf("%w: the upgrade of release %s from %s to %s stopped. To finish it, run nullify selfhosted upgrade --to %s --apply%s, or the same upgrade command with --chart when the chart is a file. "+
+		"Its migrations can have changed the databases, and the earlier release cannot use a newer schema: restore the databases from before that upgrade first when you want to go back instead",
+		ErrUnfinishedUpgrade, k.release, from, to, shellWord(version), resumeAsks)
 }
 
 // recordReleaseValues stores the values of the release in the setup Secret

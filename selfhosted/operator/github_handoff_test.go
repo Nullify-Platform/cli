@@ -400,7 +400,7 @@ func TestWaitForGitHubInstallation(t *testing.T) {
 func TestGitHubRepair(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
-	const right = "https://hooks.acme.example/api/core/github/webhook"
+	const right = "https://nullify.acme.example/api/core/github/webhook"
 	patch := []string{"PATCH /app/hook/config"}
 	tests := []struct {
 		name       string
@@ -472,7 +472,7 @@ func TestPatchGitHubWebhookNotSent(t *testing.T) {
 }
 
 func TestWebhookChanges(t *testing.T) {
-	const want = "https://hooks.acme.example/api/core/github/webhook"
+	const want = "https://nullify.acme.example/api/core/github/webhook"
 	right := githubHookConfig{URL: want, ContentType: "json", Secret: "********", InsecureSSL: "0"}
 	tests := []struct {
 		name   string
