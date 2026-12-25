@@ -73,6 +73,7 @@ var failureClasses = []failureClass{
 	{err: ErrMaintenanceKept, code: "maintenance-kept", exit: ExitFailed, next: "maintenance status"},
 	{err: ErrMaintenanceLocked, code: "locked", exit: ExitBusy, retrySafe: true, next: "maintenance status"},
 	{err: ErrUnfinishedJournal, code: "unfinished-operation", exit: ExitBusy, next: "maintenance status"},
+	{err: ErrUnfinishedUpgrade, code: "unfinished-upgrade", exit: ExitBusy, next: "doctor"},
 	{err: errHookJobRuns, code: "helm-pending", exit: ExitBusy, retrySafe: true},
 	{err: ErrNoJournal, code: "nothing-to-resume", exit: ExitFailed, next: "maintenance status"},
 	{err: ErrHelmPending, code: "helm-pending", exit: ExitBusy, next: "doctor --fix"},

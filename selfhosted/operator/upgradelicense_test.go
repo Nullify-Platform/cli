@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,26 +148,45 @@ func TestAddLicenseValues(t *testing.T) {
 	}
 }
 
-func TestReapplyLicenseValuesAfterARollback(t *testing.T) {
+func TestReapplyLicenseValues(t *testing.T) {
+	const (
+		without  = `{"billing":{"mode":"","cloud":{"region":"","url":""}},"ai":{"mode":"byo"},"license":{"existingSecret":""}}`
+		with     = `{"billing":{"mode":"remote","cloud":{"region":"eu","url":""}},"ai":{"mode":"nullifyGateway"},"license":{"existingSecret":"nullify-license"}}`
+		deployed = `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`
+	)
 	tests := []struct {
 		name         string
 		computed     string
+		history      string
+		wantErr      error
 		wantUpgrades int
 	}{
-		{name: "a revision without the licence settings is upgraded with them",
-			computed: `{"billing":{"mode":"","cloud":{"region":"","url":""}},"ai":{"mode":"byo"},"license":{"existingSecret":""}}`, wantUpgrades: 1},
-		{name: "a revision with the licence settings is kept",
-			computed: `{"billing":{"mode":"remote","cloud":{"region":"eu","url":""}},"ai":{"mode":"nullifyGateway"},"license":{"existingSecret":"nullify-license"}}`},
+		{name: "a revision without the licence settings is upgraded with them", computed: without, history: deployed, wantUpgrades: 1},
+		{name: "a revision with the licence settings is kept", computed: with, history: deployed},
+		{name: "a failed revision of the same chart is upgraded with them", computed: without, wantUpgrades: 1,
+			history: `[{"revision":3,"status":"deployed","chart":"nullify-1.2.0"},{"revision":4,"status":"failed","chart":"nullify-1.2.0"}]`},
+		{name: "a first install that failed is upgraded with them", computed: without, wantUpgrades: 1,
+			history: `[{"revision":1,"status":"failed","chart":"nullify-1.2.0"}]`},
+		{name: "a failed upgrade to another chart version is not continued", computed: without, wantErr: ErrUnfinishedUpgrade,
+			history: `[{"revision":3,"status":"deployed","chart":"nullify-1.2.0"},{"revision":4,"status":"failed","chart":"nullify-1.3.0"}]`},
+		{name: "a killed upgrade to another chart version is not continued", computed: without, wantErr: ErrUnfinishedUpgrade,
+			history: `[{"revision":3,"status":"deployed","chart":"nullify-1.2.0"},{"revision":4,"status":"pending-upgrade","chart":"nullify-1.3.0"}]`},
+		{name: "a failed upgrade after a first install that failed is not continued", computed: without, wantErr: ErrUnfinishedUpgrade,
+			history: `[{"revision":1,"status":"failed","chart":"nullify-1.2.0"},{"revision":2,"status":"failed","chart":"nullify-1.3.0"}]`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			calls := fakeToolsWithInput(t, []response{{match: "helm*get values*", out: tt.computed}, {match: "helm*status nullify*", out: `{"version":4,"info":{"status":"deployed"}}`},
+			calls := fakeToolsWithInput(t, []response{{match: "helm*get values*", out: tt.computed}, {match: "helm*history*", out: tt.history},
+				{match: "helm*status nullify*", out: `{"version":4,"info":{"status":"deployed"}}`},
 				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)}})
 			s := &settings{chart: "/chart", timeout: "45m"}
 			cmd := &cobra.Command{}
 			cmd.SetContext(t.Context())
 
-			require.NoError(t, s.reapplyLicenseValues(t.Context(), cmd, testKube()))
+			err := s.reapplyLicenseValues(t.Context(), cmd, testKube())
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantErr != nil, strings.Contains(fmt.Sprint(err), "upgrade --to 1.3.0 --apply"))
 
 			var upgrades []string
 			for _, call := range loggedCalls(t, calls) {
@@ -201,6 +221,7 @@ func TestLicenseInstallSaysThatTheLicenceIsStoredWhenItsSettingsFail(t *testing.
 				{match: "helm*list*", out: installed},
 				{match: "helm*get values*", out: `{"billing":{"mode":"","cloud":{"region":"","url":""}},"ai":{"mode":"byo"},"license":{"existingSecret":""}}`},
 				{match: "helm*status nullify*", out: `{"version":4,"info":{"status":"deployed"}}`},
+				{match: "helm*history nullify*", out: `[{"revision":4,"status":"deployed","chart":"nullify-1.2.0"}]`},
 				{match: "helm* upgrade *", exit: 1, stderr: "Error: timed out"},
 				{match: "kubectl*get secret nullify-generated*", out: generatedSecretJSON("install-a")},
 				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, claims)},
@@ -246,11 +267,11 @@ func TestLicenseInstallPendingAgain(t *testing.T) {
 		wantErr error
 		want    string
 	}{
-		{name: "the settings are not applied", values: `{"ai":{"mode":"byo"}}`, wantErr: ErrCommand, want: "helm upgrade nullify: exit 1"},
+		{name: "the settings are not applied", values: `{"ai":{"mode":"byo"}}`, history: `[{"revision":4,"status":"deployed","chart":"nullify-1.2.0"}]`, wantErr: ErrCommand, want: "helm upgrade nullify: exit 1"},
 		{name: "another operation holds the release", values: `{"ai":{"mode":"byo"}}`, lease: leaseJSON(t, "other@laptop/run-0", time.Now()), wantErr: ErrMaintenanceLocked, want: "Nothing changed"},
 		{name: "helm upgrade failed with the settings", values: string(mustJSON(t, applied)), status: "failed", history: sameChart, before: `{"ai":{"mode":"byo"}}`, wantErr: ErrCommand, want: "helm upgrade nullify: exit 1"},
 		{name: "helm upgrade failed with the settings of a file", values: string(mustJSON(t, applied)), status: "failed", history: sameChart, before: `{"ai":{"mode":"byo"}}`, file: file, wantErr: ErrCommand, want: "helm upgrade nullify: exit 1"},
-		{name: "a version upgrade failed", values: string(mustJSON(t, applied)), status: "failed", history: newChart, before: `{"ai":{"mode":"byo"}}`, file: file, wantErr: ErrUnfinishedJournal, want: "Finish that upgrade or roll it back first"},
+		{name: "a version upgrade failed", values: string(mustJSON(t, applied)), status: "failed", history: newChart, before: `{"ai":{"mode":"byo"}}`, file: file, wantErr: ErrUnfinishedUpgrade, want: "upgrade --to 1.3.0 --apply"},
 		{name: "a version upgrade failed and the settings are applied", values: string(mustJSON(t, applied)), status: "failed", history: newChart, before: string(mustJSON(t, applied)), wantErr: errNoPendingLicense, want: "Secret nullify-license"},
 		{name: "the settings are applied", values: string(mustJSON(t, applied)), status: "deployed", wantErr: errNoPendingLicense, want: "Secret nullify-license"},
 	} {
