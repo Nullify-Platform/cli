@@ -409,7 +409,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 		Events:        slices.Clone(manifestPreview.DefaultEvents),
 	}
 	if resolved.identityMode == "dex" {
-		summary.DexCallbackURL = "https://dex." + resolved.domain + "/dex/callback"
+		summary.DexCallbackURL = resolved.dexCallbackURL()
 		summary.DexSecretName = resolved.dexSecretName
 		summary.DexSecretKey = resolved.dexSecretKey()
 	}
@@ -697,6 +697,7 @@ func githubAppSecretData(conv *githubManifestConversion) map[string][]byte {
 }
 
 type resolvedGitHubCreate struct {
+	dexHost       string
 	org           string
 	name          string
 	baseURL       string
@@ -727,6 +728,11 @@ func noteUnusedWebhookHost(w io.Writer, webhookHost, baseURL string) {
 	if webhookHost != "" && !isGitHubCom(baseURL) {
 		_, _ = fmt.Fprintf(w, "Note: --webhook-host %s is not used: GitHub Enterprise Server at %s sends its events to the private host of the release.\n", webhookHost, baseURL)
 	}
+}
+
+// dexCallbackURL is where GitHub sends a person back after the sign-in through Dex.
+func (r resolvedGitHubCreate) dexCallbackURL() string {
+	return "https://" + r.dexHost + "/dex/callback"
 }
 
 // webhookOrigin is where GitHub sends the events: the public webhook host
@@ -833,6 +839,7 @@ func resolveGitHubCreateConfig(o *githubCreateOptions, values *chartValues) (res
 		name:          name,
 		baseURL:       baseURL,
 		domain:        domain,
+		dexHost:       firstNonEmpty(v.Ingress.Hosts["dex"], "dex."+domain),
 		webhookHost:   webhookHost,
 		webhooks:      webhooks,
 		identityMode:  identityMode,
@@ -898,7 +905,7 @@ func buildGitHubAppManifest(cfg resolvedGitHubCreate, redirectURL string) github
 		DefaultEvents:      events,
 	}
 	if cfg.identityMode == "dex" {
-		manifest.CallbackURLs = []string{"https://dex." + cfg.domain + "/dex/callback"}
+		manifest.CallbackURLs = []string{cfg.dexCallbackURL()}
 	}
 	return manifest
 }

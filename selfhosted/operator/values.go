@@ -86,6 +86,8 @@ type chartValues struct {
 			Public    any    `json:"public"`
 			Host      string `json:"host"`
 			ClassName string `json:"className"`
+			// Annotations of the public Ingress win over those of the chart.
+			Annotations map[string]string `json:"annotations"`
 		} `json:"webhooks"`
 	} `json:"exposure"`
 	TLS struct {

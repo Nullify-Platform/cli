@@ -47,6 +47,7 @@ func TestBuildGitHubAppManifest_PrivateAndModes(t *testing.T) {
 		name:         "Nullify",
 		baseURL:      githubCom,
 		domain:       "nullify.acme.example",
+		dexHost:      "login.acme.example",
 		webhookHost:  "hooks.acme.example",
 		webhooks:     "direct",
 		identityMode: "dex",
@@ -58,7 +59,7 @@ func TestBuildGitHubAppManifest_PrivateAndModes(t *testing.T) {
 	require.Equal(t, "https://nullify.acme.example", dexManifest.SetupURL)
 	require.Equal(t, "https://hooks.acme.example/api/core/github/webhook", dexManifest.HookAttributes.URL)
 	require.True(t, dexManifest.HookAttributes.Active)
-	require.Equal(t, []string{"https://dex.nullify.acme.example/dex/callback"}, dexManifest.CallbackURLs)
+	require.Equal(t, []string{"https://login.acme.example/dex/callback"}, dexManifest.CallbackURLs)
 	require.Equal(t, "read", dexManifest.DefaultPermissions["emails"])
 	require.Equal(t, "write", dexManifest.DefaultPermissions["contents"])
 	require.Equal(t, "write", dexManifest.DefaultPermissions["pull_requests"])
@@ -905,4 +906,25 @@ sys.exit(1)
 	require.Equal(t, "0o600", parts[1])
 	_, statErr := os.Stat(parts[0])
 	require.ErrorIs(t, statErr, os.ErrNotExist, "patch temp file must be removed on error")
+}
+
+func TestGitHubAppCallbackUsesTheDexHostOfTheValues(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		hosts map[string]string
+		want  string
+	}{
+		{name: "the default host", want: "https://dex.nullify.acme.example/dex/callback"},
+		{name: "ingress.hosts.dex", hosts: map[string]string{"dex": "login.acme.example"}, want: "https://login.acme.example/dex/callback"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			values := &chartValues{Domain: "nullify.acme.example", Webhooks: "relay"}
+			values.Ingress.Hosts = tt.hosts
+
+			cfg, err := resolveGitHubCreateConfig(&githubCreateOptions{name: "Nullify"}, values)
+
+			require.NoError(t, err)
+			require.Equal(t, []string{tt.want}, buildGitHubAppManifest(cfg, "").CallbackURLs)
+		})
+	}
 }

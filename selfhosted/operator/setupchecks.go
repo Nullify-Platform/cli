@@ -414,7 +414,9 @@ func (c *setupCheck) checkCertificate(ctx context.Context, r *report) {
 			fix: "kubectl describe clusterissuer " + issuer + " shows why"})
 	default:
 		if hosts := c.albHosts(); len(hosts) > 0 {
-			r.add(albCertificateResult(ctx, c.k, hosts, c.values.Ingress.Annotations[albCertificateAnnotation]))
+			for _, annotation := range sortedKeys(hosts) {
+				r.add(albCertificateResult(ctx, c.k, hosts[annotation], annotation))
+			}
 			return
 		}
 		r.skip("tls certificate", "tls.mode "+c.values.TLS.Mode+": the load balancer or Gateway holds the certificate")
@@ -422,15 +424,26 @@ func (c *setupCheck) checkCertificate(ctx context.Context, r *report) {
 }
 
 // albHosts returns the host names of the release that an AWS load balancer
-// serves.
-func (c *setupCheck) albHosts() []string {
+// serves, by the certificate annotation of their Ingress. As in the chart, the
+// webhook Ingress uses the certificate of the private one unless it names its own.
+func (c *setupCheck) albHosts() map[string][]string {
 	hosts, public := c.publicHosts()
 	private := c.values.Ingress.ClassName == albIngressClass
 	webhook := firstNonEmpty(c.values.Exposure.Webhooks.ClassName, platformPublicClasses[c.values.Platform]) == albIngressClass
-	var served []string
+	privateCertificate := c.values.Ingress.Annotations[albCertificateAnnotation]
+	webhookCertificate := firstNonEmpty(c.values.Exposure.Webhooks.Annotations[albCertificateAnnotation], privateCertificate)
+
+	served := map[string][]string{}
 	for _, role := range sortedKeys(hosts) {
-		if host := hosts[role]; (private && !public[role] || webhook && public[role]) && !slices.Contains(served, host) {
-			served = append(served, host)
+		host, onALB, certificate := hosts[role], private, privateCertificate
+		if public[role] {
+			onALB = webhook
+		}
+		if role == "webhooks" {
+			certificate = webhookCertificate
+		}
+		if onALB && !slices.Contains(served[certificate], host) {
+			served[certificate] = append(served[certificate], host)
 		}
 	}
 	return served
@@ -472,7 +485,7 @@ func certificateFileResult(raw []byte, hosts []string, now time.Time, roots *x50
 	}
 	if len(missing) > 0 {
 		return checkResult{check: check, status: statusFail, detail: "the certificate does not cover " + strings.Join(missing, ", "),
-			fix: "issue a certificate for every host (a wildcard *." + firstNonEmpty(parentDomain(missing[0]), missing[0]) + " covers them)"}
+			fix: "issue a certificate that names each of these hosts: " + strings.Join(hosts, ", ") + ". A wildcard covers one label only: *.example.com covers app.example.com, not dex.app.example.com"}
 	}
 	intermediates := x509.NewCertPool()
 	intermediates.AppendCertsFromPEM(rest)
