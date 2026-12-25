@@ -290,7 +290,7 @@ func (s *settings) renderChart(cmd *cobra.Command, set []string, licence []licen
 
 // chartWithoutCluster returns the chart of --chart, else the newest cached release.
 func (s *settings) chartWithoutCluster() (chartSource, error) {
-	chart, err := resolveChart(s.chart, s.version, s.opts.DefaultChart)
+	chart, err := resolveChart(s.chart, s.version)
 	if !errors.Is(err, ErrNoChart) {
 		return chart, err
 	}
