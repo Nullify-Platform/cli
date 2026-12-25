@@ -91,6 +91,9 @@ func checkIntegration(ctx context.Context, k *kube, client *http.Client, e integ
 		addClientResult(r, spec, setup, testClientSecret(ctx, client, tokenEndpoint{URL: base + "/oauth/token"}, clientID, secret, e.api+"/admin/integrations/gitlab/connect/callback"))
 	case "teams":
 		checkTeamsApp(ctx, client, spec, setup, e.value("advanced.integrations.teams.tenantId"), clientID, secret, r)
+		if e.servesWebhooks(spec) {
+			checkWebhookRoute(ctx, client, spec.name, e.webhook+teamsWebhookPath, r)
+		}
 	}
 }
 
@@ -155,13 +158,23 @@ func checkSlackEvents(ctx context.Context, client *http.Client, address, signing
 // which shows that the public webhook host reaches the api.
 func checkWebhookRoute(ctx context.Context, client *http.Client, name, address string, r *report) {
 	check := name + " events"
+	if !strings.HasPrefix(address, "https://") {
+		r.add(checkResult{check: check, status: statusFail, detail: "the release has no public webhook host (exposure.webhooks.host), and the vendor calls the install from the internet", fix: "nullify selfhosted integrations setup " + name + " --webhook-host <public DNS name> --apply"})
+		return
+	}
 	status, _, err := postWebhook(ctx, client, address, []byte("{}"), nil)
 	fix := "check the DNS name, the certificate and the ingress of the public webhook host (exposure.webhooks): nullify selfhosted doctor"
 	switch {
 	case err != nil:
 		r.notChecked(check, "this machine cannot reach "+address+": "+err.Error(), fix)
 	case status == http.StatusBadRequest, status == http.StatusUnauthorized, status == http.StatusForbidden:
-		r.pass(check, fmt.Sprintf("%s answers and refuses an event without a signature (HTTP %d)", address, status))
+		detail := fmt.Sprintf("%s answers and refuses an event without a signature (HTTP %d)", address, status)
+		if name == "teams" {
+			detail += ". This check does not read the messaging endpoint of the bot: it must be this address"
+		}
+		r.pass(check, detail)
+	case status == http.StatusNotFound:
+		r.add(checkResult{check: check, status: statusFail, detail: address + " has no route (HTTP 404)", fix: "upgrade the release when it is older than this command, else " + fix})
 	default:
 		r.add(checkResult{check: check, status: statusFail, detail: fmt.Sprintf("%s answers an event without a signature with HTTP %d, not with a refusal", address, status), fix: fix})
 	}

@@ -304,7 +304,7 @@ func joinStopped(stopped []error) error {
 // integration needs it and the release has none, and sets it in e.
 func runWebhookRoute(cmd *cobra.Command, run *integrationRun, p *prompter, e *integrationEnv, items []*integrationItem) (map[string]any, error) {
 	route := map[string]any{}
-	inbound := slices.IndexFunc(items, func(item *integrationItem) bool { return item.spec.inbound })
+	inbound := slices.IndexFunc(items, func(item *integrationItem) bool { return e.servesWebhooks(item.spec) })
 	if inbound < 0 || e.webhook != "" {
 		return route, nil
 	}
@@ -728,8 +728,10 @@ func integrationsCheckCommand(s *settings) *cobra.Command {
 		Use:   "check [name]...",
 		Short: "Ask each vendor whether it accepts the keys of the integrations of the release",
 		Long: "check reads the Secret of each integration and asks its vendor, from this machine, whether it accepts the client\n" +
-			"id and the secret. For Slack it also sends a signed test event to the public webhook host, as Slack does. For\n" +
-			"Microsoft Teams it compares the permissions of the app with those that the product uses. It changes nothing.",
+			"id and the secret. For Slack it also sends a signed test event to the public webhook host, as Slack does, and\n" +
+			"for Linear, Jira and Microsoft Teams an event without a signature. For Microsoft Teams it compares the\n" +
+			"permissions of the app with those that the product uses, but it does not read the messaging endpoint of the bot.\n" +
+			"It changes nothing.",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			k, err := s.installedRelease(cmd)

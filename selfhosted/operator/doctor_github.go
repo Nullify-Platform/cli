@@ -324,17 +324,14 @@ func expectedGitHubWebhookURL(values *chartValues) string {
 	if values == nil {
 		return ""
 	}
-	if values.Exposure.Webhooks.Host != "" {
-		return "https://" + strings.TrimRight(values.Exposure.Webhooks.Host, "/") + githubWebhookPath
-	}
 	appOrigin := strings.TrimRight(values.appURL(), "/")
 	if appOrigin == "" && values.Domain != "" {
 		appOrigin = "https://" + strings.TrimRight(values.Domain, "/")
 	}
-	if appOrigin == "" {
+	if appOrigin == "" && (!values.publicWebhookHost() || !isGitHubCom(values.GitHub.BaseURL)) {
 		return ""
 	}
-	return appOrigin + githubWebhookPath
+	return values.githubWebhookURL(appOrigin)
 }
 
 func checkGitHubWebhookConfig(ctx context.Context, client *http.Client, api, token string, values *chartValues, secretName, webhooksMode string, r *report) {
