@@ -606,6 +606,28 @@ func TestMadeTooLate(t *testing.T) {
 	}
 }
 
+// TestStartMigrateUpKeepsTheFirstTime runs migrate up again.
+func TestStartMigrateUpKeepsTheFirstTime(t *testing.T) {
+	first := time.Date(2026, 12, 25, 3, 0, 0, 0, time.UTC)
+	now := first.Add(2 * time.Hour)
+	for _, tt := range []struct {
+		name string
+		j    journal
+		want time.Time
+	}{
+		{name: "the first run", want: now},
+		{name: "a second run", j: journal{MigrateUpAt: &first, Steps: []journalStep{{Name: stepMigrate, State: stepDone, At: first.Add(time.Hour)}}}, want: first},
+		{name: "a second run, and the journal has only the step", j: journal{Steps: []journalStep{{Name: stepMigrate, State: stepDone, At: first}}}, want: first},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.j.startMigrateUp(now)
+
+			require.Equal(t, tt.want, *tt.j.MigrateUpAt)
+			require.Equal(t, journalStep{Name: stepMigrate, State: stepStarted, At: now}, tt.j.step(stepMigrate))
+		})
+	}
+}
+
 // TestResumeWithoutTheDatabasesAfterTheMigrations resumes an upgrade after
 // migrate up with a backup that fails, then with the command that the error names.
 func TestResumeWithoutTheDatabasesAfterTheMigrations(t *testing.T) {

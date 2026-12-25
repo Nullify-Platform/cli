@@ -386,6 +386,19 @@ func (j *journal) takesBack() bool {
 	return j.BackupDir != "" && !j.SkipDatabases && !j.BackupTooLate
 }
 
+// startMigrateUp records the start of migrate up, and keeps the time of the first
+// one.
+func (j *journal) startMigrateUp(now time.Time) {
+	if j.MigrateUpAt == nil {
+		first := now.UTC()
+		if earlier := j.step(stepMigrate); earlier.State != "" {
+			first = earlier.At
+		}
+		j.MigrateUpAt = &first
+	}
+	j.record(stepMigrate, stepStarted, "", now)
+}
+
 // madeTooLate reports that a backup made at the time created has the databases
 // from after migrate up started for the unfinished upgrade.
 func (j *journal) madeTooLate(created time.Time) bool {
