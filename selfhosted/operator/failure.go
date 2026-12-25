@@ -174,6 +174,11 @@ func (s *settings) failed(cmd *cobra.Command, args []string, err error) error {
 			break
 		}
 		f.next = s.sameCommand(cmd, args)
+	case ErrPersonNeeded:
+		var person *personNeeded
+		if errors.As(err, &person) && person.without == "--replace" {
+			f.next, f.retrySafe = s.sameCommand(cmd, args, "replace"), false
+		}
 	case ErrSetupIncomplete:
 		f.next = s.sameCommand(cmd, args)
 	case ErrInterrupted:

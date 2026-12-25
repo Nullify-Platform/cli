@@ -6,9 +6,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -117,6 +119,10 @@ func runGitHubRepair(ctx context.Context, cmd *cobra.Command, s *settings, apply
 			}
 		}
 		if err := patchGitHubWebhook(ctx, client, api, token, summary.WantWebhookURL, webhookSecret); err != nil {
+			var lost *url.Error
+			if rotate && errors.As(err, &lost) {
+				return fmt.Errorf("%w. GitHub can have the new webhook secret, and Secret %s has it. Run nullify selfhosted github repair --rotate-webhook-secret --apply%s again: it makes one that both have", err, secretName, s.targetFlags())
+			}
 			if rotate {
 				if back := patchSecret(context.WithoutCancel(ctx), k, secretName, map[string][]byte{"webhook-secret": data["webhook-secret"]}); back != nil {
 					return fmt.Errorf("%w. Secret %s keeps a webhook-secret that the App does not have (%w): run nullify selfhosted github repair --rotate-webhook-secret --apply", err, secretName, back)

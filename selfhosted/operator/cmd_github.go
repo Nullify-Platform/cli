@@ -28,7 +28,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -319,16 +318,13 @@ func loadGitHubCommandValues(ctx context.Context, k *kube, s *settings) (*chartV
 	}
 	installed, err := k.releaseInstalled(ctx)
 	if err != nil || !installed {
-		return nil, nil
+		return nil, err
 	}
 	if values, err := installedRelease(ctx, k); err == nil {
 		return values, nil
 	}
 	values, _, err := installedValues(ctx, k)
-	if err != nil {
-		return nil, nil
-	}
-	return values, nil
+	return values, err
 }
 
 func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *githubCreateOptions) error {
@@ -347,8 +343,8 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 	}
 
 	values, err := loadGitHubCommandValues(ctx, k, s)
-	if err != nil {
-		return err
+	if err != nil && (o.apply || len(s.values) > 0) {
+		return fmt.Errorf("%w. Nothing changed", err)
 	}
 
 	if o.replace {
@@ -459,6 +455,11 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 			if sink, ok := jsonOutput(cmd); ok {
 				sink.data, sink.hasData = summary, true
 			}
+			var person *personNeeded
+			if o.replace && errors.As(err, &person) {
+				person.without = "--replace"
+				person.text += ". Leave out --replace: it makes another App"
+			}
 			return err
 		}
 		if instID > 0 {
@@ -467,7 +468,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 	}
 
 	if resolved.valuesOutput != "" {
-		if err := updateValuesOutputGitHub(resolved.valuesOutput, summary, !strings.EqualFold(resolved.baseURL, githubCom)); err != nil {
+		if err := updateValuesOutputGitHub(resolved.valuesOutput, summary); err != nil {
 			return err
 		}
 	}
@@ -484,7 +485,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 		skipInstallRequired: !o.waitInstall,
 	}, verifyReport)
 
-	return emit(cmd, summary, func(w io.Writer) error {
+	if err := emit(cmd, summary, func(w io.Writer) error {
 		if err := printGitHubCreateResult(w, summary); err != nil {
 			return err
 		}
@@ -493,7 +494,21 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 			_, _ = w.Write(verifyBuf.Bytes())
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+
+	var open error
+	if len(s.values) == 0 && values != nil {
+		open = adoptGitHubApp(s, values, summary)
+	}
+	if failed := verifyReport.result(); failed != nil {
+		open = errors.Join(open, fmt.Errorf("GitHub App %s exists and its keys are saved, but its checks did not pass: %w. Fix them, then run nullify selfhosted github verify%s", conv.Slug, failed, s.targetFlags()))
+	}
+	if open != nil {
+		return &outcomeError{code: ExitNeedsAction, err: open}
+	}
+	return nil
 }
 
 // githubHandoff is how a person confirms the App in a browser.
@@ -1298,59 +1313,6 @@ func waitForGitHubInstallation(ctx context.Context, client *http.Client, baseURL
 			}
 		}
 	}
-}
-
-func updateValuesOutputGitHub(path string, summary GitHubCreateSummary, includeBaseURL bool) error {
-	doc := map[string]any{}
-	if raw, err := os.ReadFile(path); err == nil {
-		if len(bytes.TrimSpace(raw)) > 0 {
-			if err := yaml.Unmarshal(raw, &doc); err != nil {
-				return fmt.Errorf("decode %s: %w", path, err)
-			}
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("read %s: %w", path, err)
-	}
-
-	gh, _ := doc["github"].(map[string]any)
-	if gh == nil {
-		gh = map[string]any{}
-	}
-	gh["enabled"] = true
-	gh["appId"] = summary.AppID
-	gh["appSlug"] = summary.AppSlug
-	gh["clientId"] = summary.ClientID
-	gh["existingSecret"] = summary.SecretName
-	gh["ownerId"] = summary.OwnerID
-	gh["ownerType"] = summary.OwnerType
-	if includeBaseURL {
-		gh["baseURL"] = summary.GitHubBaseURL
-	} else {
-		delete(gh, "baseURL")
-	}
-	if summary.InstallationID != "" {
-		gh["installationId"] = summary.InstallationID
-	}
-	doc["github"] = gh
-
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err := enc.Encode(doc); err != nil {
-		return fmt.Errorf("encode %s: %w", path, err)
-	}
-	if err := enc.Close(); err != nil {
-		return fmt.Errorf("encode %s: %w", path, err)
-	}
-	if dir := filepath.Dir(path); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return fmt.Errorf("create directory for %s: %w", path, err)
-		}
-	}
-	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	return nil
 }
 
 func buildPostCreateVerifyValues(base *chartValues, cfg resolvedGitHubCreate, summary GitHubCreateSummary) *chartValues {

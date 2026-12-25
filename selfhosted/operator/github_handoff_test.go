@@ -64,6 +64,9 @@ type fakeGitHubApps struct {
 	hook        githubHookConfig
 	installed   bool
 	refusePatch bool
+	// losePatch ends the connection before the answer to a write.
+	losePatch   bool
+	fewerEvents bool
 	writes      []string
 	patched     githubHookConfig
 }
@@ -83,6 +86,8 @@ func (f *fakeGitHubApps) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"webhook_secret": "made-webhook-secret", "pem": f.pem, "owner": map[string]any{"id": 7, "login": "acme", "type": "Organization"}})
 	case r.Method == http.MethodPatch && path == "/app/hook/config" && f.refusePatch:
 		w.WriteHeader(http.StatusInternalServerError)
+	case r.Method == http.MethodPatch && path == "/app/hook/config" && f.losePatch:
+		panic(http.ErrAbortHandler)
 	case r.Method == http.MethodPatch && path == "/app/hook/config":
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &f.patched)
@@ -91,7 +96,10 @@ func (f *fakeGitHubApps) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/app/hook/config":
 		_ = json.NewEncoder(w).Encode(f.hook)
 	case path == "/app":
-		app := githubApp{Slug: "nullify-acme", ClientID: "Iv1.new", Permissions: perms, Events: slices.Clone(githubAppEvents[1:])}
+		app := githubApp{Slug: "nullify-acme", ClientID: "Iv1.new", Permissions: perms, Events: githubAppEvents}
+		if f.fewerEvents {
+			app.Events = githubAppEvents[1:]
+		}
 		app.Owner.Login, app.Owner.Type = "acme", "Organization"
 		_ = json.NewEncoder(w).Encode(app)
 	case path == "/app/installations" && f.installed:
@@ -160,6 +168,93 @@ func TestGitHubCreateFromAnotherMachine(t *testing.T) {
 	}
 }
 
+// TestGitHubCreateForAnInstalledRelease runs github create for a release that
+// has a GitHub App already.
+func TestGitHubCreateForAnInstalledRelease(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	keyPEM := encodeRSAKeyPEM(t, key)
+	const (
+		earlier = `"appId":"111","appSlug":"nullify-old","clientId":"Iv1.old","installationId":"55"`
+		same    = `"appId":"999","appSlug":"nullify-acme","clientId":"Iv1.new","installationId":"101"`
+		adopt   = `config set --kube-context prod 'github.appId="999"' 'github.appSlug="nullify-acme"' 'github.clientId="Iv1.new"' 'github.installationId="101"' --apply`
+	)
+	made := []string{"POST /app-manifests/good/conversions", "PATCH /app/hook/config"}
+	for _, tt := range []struct {
+		name        string
+		release     string
+		list        response
+		args        []string
+		notYet      bool
+		fewerEvents bool
+		wantWrites  []string
+		wantExit    int
+		wantText    string
+	}{
+		{name: "a new App", release: earlier, args: []string{"--replace"}, wantWrites: made, wantExit: ExitNeedsAction, wantText: adopt},
+		{name: "the release names the App already", release: same, wantText: "<nil>"},
+		{name: "nobody installed the new App", release: earlier, args: []string{"--replace"}, notYet: true, wantWrites: made, wantExit: ExitNeedsPerson, wantText: "Leave out --replace: it makes another App"},
+		{name: "the installation is not known", release: earlier, args: []string{"--replace", "--wait-install=false"}, notYet: true, wantWrites: made, wantExit: ExitNeedsAction, wantText: "github create --kube-context prod --apply without --replace"},
+		{name: "a check of the App fails", release: same, fewerEvents: true, wantExit: ExitNeedsAction, wantText: "its checks did not pass"},
+		{name: "the release cannot be read", list: response{exit: 1, stderr: "forbidden"}, args: []string{"--replace"}, wantExit: ExitFailed, wantText: "Nothing changed"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &fakeGitHubApps{pem: keyPEM, installed: !tt.notYet, fewerEvents: tt.fewerEvents, hook: githubHookConfig{URL: "https://nullify.acme.example/api/core/github/webhook", ContentType: "json", Secret: "********"}}
+			server := httptest.NewTLSServer(fake)
+			t.Cleanup(server.Close)
+			caFile, _ := writeServerCAPEM(t, server)
+			stateDir := t.TempDir()
+			seedStoredSecret(t, stateDir, githubAppSecret, map[string]string{"private-key": keyPEM, "webhook-secret": "w", "client-secret": "c", "app-id": "999", "app-slug": "nullify-acme",
+				"client-id": "Iv1.new", "owner-id": "7", "owner-login": "acme", "owner-type": "Organization"})
+			t.Setenv("SECRETS_KUBECTL", filepath.Join(filepath.Dir(fakeToolsStatefulSecrets(t, stateDir)), "kubectl"))
+			tt.list.match, tt.list.out = "helm*list*", installed
+			calls := fakeTools(t, []response{
+				tt.list,
+				{match: "helm*get values*", out: `{"domain":"nullify.acme.example","identity":{"mode":"oidc"},"github":{"enabled":true,` + tt.release + `,"ownerId":"7","ownerType":"Organization","existingSecret":"nullify-github-app","baseURL":"` + server.URL + `"}}`},
+				{match: "helm*get metadata*", out: deployed},
+			})
+			addFakeTool(t, calls, "kubectl", secretsKubectl+fakeTool)
+			t.Setenv("TEST_GITHUB_CODE", "http://127.0.0.1:1/callback?code=good&state="+githubPageState)
+
+			_, _, err := runSelfhosted(t, Options{}, append([]string{"--kube-context", "prod", "github", "create", "--org", "acme", "--scm-ca-file", caFile,
+				"--page-file", writeHandoffPageFixture(t, githubPageState), "--wait-browser", "1ms", "--no-browser", "--code", "env:TEST_GITHUB_CODE", "--apply"}, tt.args...)...)
+
+			require.Equal(t, tt.wantExit, exitCode(err), "%v", err)
+			require.Contains(t, fmt.Sprint(err), tt.wantText)
+			require.Equal(t, tt.wantWrites, fake.writes)
+		})
+	}
+}
+
+func TestUpdateValuesOutputGitHub(t *testing.T) {
+	summary := GitHubCreateSummary{GitHubBaseURL: githubCom, AppID: "999", AppSlug: "nullify-acme", ClientID: "Iv1.new", OwnerID: "7", OwnerType: "Organization", SecretName: githubAppSecret}
+	const settings = "  appSlug: nullify-acme\n  clientId: Iv1.new\n  existingSecret: nullify-github-app\n  ownerId: \"7\"\n  ownerType: Organization\n"
+	for _, tt := range []struct {
+		name, before, want string
+		wantErr            error
+	}{
+		{name: "an empty file", want: "github:\n  enabled: true\n  appId: \"999\"\n" + settings},
+		{name: "comments and other settings stay", before: "# our install\nplatform: eks # EKS\ngithub:\n  # the App\n  appId: \"111\" # old\n  installationId: \"55\"\n  baseURL: https://ghes.example\n  custom: 1\n",
+			want: "# our install\nplatform: eks # EKS\ngithub:\n  # the App\n  appId: \"999\" # old\n  custom: 1\n  enabled: true\n" + settings},
+		{name: "the installation of the same App stays", before: "github:\n  appId: \"999\"\n  installationId: \"55\"\n", want: "github:\n  appId: \"999\"\n  installationId: \"55\"\n  enabled: true\n" + settings},
+		{name: "an alias is refused", before: "a: &a {enabled: true}\ngithub: *a\n", want: "a: &a {enabled: true}\ngithub: *a\n", wantErr: ErrInvalidOption},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "values.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tt.before), 0o640))
+
+			require.ErrorIs(t, updateValuesOutputGitHub(path, summary), tt.wantErr)
+
+			raw, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, string(raw))
+			info, err := os.Stat(path)
+			require.NoError(t, err)
+			require.Equal(t, os.FileMode(0o640), info.Mode().Perm())
+		})
+	}
+}
+
 func TestWaitForGitHubInstallation(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
@@ -194,6 +289,7 @@ func TestGitHubRepair(t *testing.T) {
 		args       []string
 		url        string
 		refuse     bool
+		lose       bool
 		cluster    []response
 		wantWrites []string
 		wantURL    string
@@ -206,11 +302,12 @@ func TestGitHubRepair(t *testing.T) {
 		{name: "a right webhook stays", args: []string{"--apply"}, url: right, wantURL: right, wantKept: true, wantText: "The webhook is right"},
 		{name: "a new webhook secret", args: []string{"--apply", "--rotate-webhook-secret"}, url: right, wantWrites: patch, wantURL: right, wantText: "a new one (not shown)"},
 		{name: "a rotation that GitHub refuses keeps the earlier secret", args: []string{"--apply", "--rotate-webhook-secret"}, url: right, refuse: true, wantWrites: patch, wantURL: right, wantKept: true, wantErr: ErrCommand},
+		{name: "a rotation whose answer is lost keeps the new secret", args: []string{"--apply", "--rotate-webhook-secret"}, url: right, lose: true, wantWrites: patch, wantURL: right, wantText: "github repair --rotate-webhook-secret --apply --kube-context prod again", wantErr: io.EOF},
 		{name: "a release that lost its encryption keys keeps its Pods and the secret", args: []string{"--apply", "--rotate-webhook-secret"}, url: right, cluster: lostKeysRelease, wantURL: right, wantKept: true, wantErr: ErrKeysLost},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fake := &fakeGitHubApps{refusePatch: tt.refuse, hook: githubHookConfig{URL: tt.url, ContentType: "json", Secret: "********", InsecureSSL: "0"}}
+			fake := &fakeGitHubApps{refusePatch: tt.refuse, losePatch: tt.lose, fewerEvents: true, hook: githubHookConfig{URL: tt.url, ContentType: "json", Secret: "********", InsecureSSL: "0"}}
 			server := httptest.NewTLSServer(fake)
 			t.Cleanup(server.Close)
 			caFile, _ := writeServerCAPEM(t, server)
@@ -228,7 +325,7 @@ func TestGitHubRepair(t *testing.T) {
 			stdout, stderr, err := runSelfhosted(t, Options{}, append([]string{"--kube-context", "prod", "github", "repair", "--scm-ca-file", caFile}, tt.args...)...)
 
 			require.ErrorIs(t, err, tt.wantErr, stdout+stderr)
-			require.Contains(t, stdout, tt.wantText)
+			require.Contains(t, stdout+fmt.Sprint(err), tt.wantText)
 			require.Equal(t, tt.wantErr == nil, strings.Contains(stdout, "/organizations/acme/settings/apps/nullify-acme/permissions"))
 			require.Equal(t, tt.wantWrites, fake.writes)
 			require.Equal(t, tt.wantURL, fake.hook.URL)
