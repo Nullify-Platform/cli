@@ -676,12 +676,13 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 }
 
 // helmStarted reports whether an earlier run of the upgrade may have started
-// helm upgrade, or whether somebody else changed the release since then. It
+// helm upgrade or the migrations, or whether somebody else changed the release
+// since then: a backup made now cannot take the upgrade back. It
 // answers no only when it is certain: the journal is of a run that records the
 // step before helm starts and has no such record, and the release still is the
 // one that the run found.
 func helmStarted(ctx context.Context, k *kube, j *journal) bool {
-	if j.step(stepUpgrade).State != "" || j.FromRevision == 0 || j.FromDeployed == "" {
+	if j.step(stepUpgrade).State != "" || j.step(stepMigrate).State != "" || j.FromRevision == 0 || j.FromDeployed == "" {
 		return true
 	}
 	revision, deployed, err := deployedRevision(ctx, k)

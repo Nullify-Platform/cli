@@ -676,6 +676,7 @@ func TestUpgradeResumesAfterAnInterruptedMigration(t *testing.T) {
 	require.NotContains(t, got[rendered], chart, "helm renders a private copy of the chart")
 	created := indexOf(t, got, "create -f -")
 	require.Greater(t, created, indexOf(t, got, "delete job nullify-migrate"))
+	require.Less(t, indexOf(t, got, "apply --field-manager=nullify-maintenance"), created, "the journal has the start of the migrations")
 	var job map[string]any
 	require.NoError(t, json.Unmarshal(callInput(t, calls, created+1), &job))
 	metadata := job["metadata"].(map[string]any)

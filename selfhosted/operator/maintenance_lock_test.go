@@ -843,6 +843,8 @@ func TestHelmStarted(t *testing.T) {
 	}{
 		{name: "the journal has the end of the step", journal: journal{FromRevision: 3, FromDeployed: deployedAt, Steps: []journalStep{{Name: stepUpgrade, State: stepFailed}}}, status: found, want: true},
 		{name: "the journal has the start of the step", journal: journal{FromRevision: 3, FromDeployed: deployedAt, Steps: []journalStep{{Name: stepUpgrade, State: stepStarted}}}, status: found, want: true},
+		{name: "migrate up ran", journal: journal{FromRevision: 3, FromDeployed: deployedAt, Steps: []journalStep{{Name: stepMigrate, State: stepDone}}}, status: found, want: true},
+		{name: "migrate up was killed", journal: journal{FromRevision: 3, FromDeployed: deployedAt, Steps: []journalStep{{Name: stepMigrate, State: stepStarted}}}, status: found, want: true},
 		{name: "a newer revision", journal: journal{FromRevision: 2, FromDeployed: deployedAt}, status: found, want: true},
 		{name: "a lower revision", journal: journal{FromRevision: 4, FromDeployed: deployedAt}, status: found, want: true},
 		{name: "the same revision of another installation", journal: journal{FromRevision: 3, FromDeployed: "2026-11-01T00:00:00Z"}, status: found, want: true},

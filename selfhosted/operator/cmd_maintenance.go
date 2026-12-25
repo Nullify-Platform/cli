@@ -629,7 +629,9 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 		return err
 	}
 	prior := *j
+	prior.Steps = slices.Clone(j.Steps)
 	j.Holder, j.State = holder, journalRunning
+	j.record(stepMigrate, stepStarted, "", time.Now())
 	if err := j.open(ctx, k, &prior, time.Now()); err != nil {
 		return err
 	}
