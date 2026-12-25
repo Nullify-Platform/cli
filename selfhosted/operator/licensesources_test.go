@@ -71,7 +71,7 @@ func TestCheckLicenseNamesASourceControlThatTheLicenceDoesNotAllow(t *testing.T)
 	}{
 		{name: "an installed release gets a warning", allowed: []any{"github"}, releases: installed, opts: Options{License: &fakeAuthority{}},
 			want: []checkResult{{check: "licence source control", status: statusWarn,
-				detail: gitlabRefused + ". A connection that exists keeps its access, and the install refuses a new one",
+				detail: gitlabRefused + ". Existing connections stop new scans and refuse new repositories while stored findings remain",
 				fix:    "install the extended licence with nullify selfhosted license install <license.json> --apply, or turn that source control system off in the values"}}},
 		{name: "a first install fails", allowed: []any{"github"}, releases: notInstalled,
 			want: []checkResult{{check: "licence source control", status: statusFail, detail: gitlabRefused,

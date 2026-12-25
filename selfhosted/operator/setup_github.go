@@ -54,8 +54,10 @@ func (r *setupRun) githubAppAnswers(ctx context.Context) error {
 			r.say("GitHub App: setup --apply creates the private GitHub App %s in your browser (the manifest flow of nullify selfhosted github create) and keeps its keys in Secret %s. --github-app-name gives it another name.", appName, githubAppSecret)
 			return nil
 		}
-		if err := admitSource(r.lic.claims.SCMProviders(), "GitHub"); err != nil {
-			return fmt.Errorf("%w. Nothing changed", err)
+		if r.lic != nil {
+			if err := admitSource(r.lic.claims.SCMProviders(), "GitHub"); err != nil {
+				return fmt.Errorf("%w. Nothing changed", err)
+			}
 		}
 		if err := r.createGitHubApp(ctx); err != nil {
 			return err

@@ -90,8 +90,8 @@ func (s *settings) refusedChartSources(ctx context.Context, allowed, set []strin
 }
 
 // checkLicensedSources reports the source control systems that the values enable and the licence does not
-// allow. A first install fails. An installed release gets a warning, because the server refuses only a new
-// connection.
+// allow. A first install fails. An installed release gets a warning: existing connections stop new scans
+// and refuse new repositories while stored findings remain, so an upgrade is not blocked.
 func checkLicensedSources(ctx context.Context, k *kube, allowed []string, values *chartValues, r *report) {
 	refused := refusedSources(allowed, values)
 	if len(refused) == 0 {
@@ -106,7 +106,7 @@ func checkLicensedSources(ctx context.Context, k *kube, allowed []string, values
 		result := refusedSourceResult(refusal)
 		if installed {
 			result.status = statusWarn
-			result.detail += ". A connection that exists keeps its access, and the install refuses a new one"
+			result.detail += ". Existing connections stop new scans and refuse new repositories while stored findings remain"
 			result.fix = "install the extended licence with " + licenseInstallHint + ", or turn that source control system off in the values"
 		}
 		r.add(result)
