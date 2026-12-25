@@ -175,8 +175,8 @@ func licenseDrift(settings []licenseSetting, computed map[string]any) []string {
 }
 
 // releaseLicenseDrift returns the settings that the licence decides and the
-// values of the release do not have. A failed revision has the values of a helm
-// upgrade that did not finish, so the last deployed revision decides then.
+// values of the release do not have. A failed or pending revision has the values of a
+// helm upgrade that did not finish, so the last deployed revision decides then.
 func (s *settings) releaseLicenseDrift(ctx context.Context, k *kube) ([]string, error) {
 	settings, err := releaseLicenseSettings(ctx, k, s.g.license, nil)
 	if err != nil || settings == nil {
@@ -191,7 +191,7 @@ func (s *settings) releaseLicenseDrift(ctx context.Context, k *kube) ([]string, 
 	}
 
 	state, _, err := readHelmState(ctx, k)
-	if err != nil || state.Info.Status != "failed" {
+	if err != nil || state.Info.Status == "deployed" || state.Info.Status == pendingInstall {
 		return nil, err
 	}
 	history, err := readHelmHistory(ctx, k)

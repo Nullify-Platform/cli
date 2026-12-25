@@ -287,7 +287,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 				err := runUpgrade(ctx, k, cmd.InOrStdin(), o, src)
 				switch {
 				case errors.Is(err, ErrRolledBack):
-					err = errors.Join(err, s.reapplyLicenseValues(cmd.Context(), cmd, k))
+					err = errors.Join(err, s.licenseAfterRollback(cmd, k))
 				case o.apply && (err == nil || needsAction(err)):
 					err = errors.Join(err, recordReleaseValues(ctx, k))
 				}
@@ -710,8 +710,8 @@ func rollbackCommand(s *settings) *cobra.Command {
 			return withResult(cmd, k, func() (any, error) {
 				err := rollback(cmd.Context(), k, cmd.InOrStdin(), o)
 				if err == nil && o.apply {
-					if reapplyErr := s.reapplyLicenseValues(cmd.Context(), cmd, k); reapplyErr != nil {
-						err = &outcomeError{code: ExitNeedsAction, err: fmt.Errorf("the rollback is complete, do not run it again. The licence settings need your action: %w", reapplyErr)}
+					if reapplyErr := s.licenseAfterRollback(cmd, k); reapplyErr != nil {
+						err = &outcomeError{code: ExitNeedsAction, err: reapplyErr}
 					}
 				}
 				return withJournal(cmd.Context(), k, journalResult{Apply: o.apply}).previewOf(k, o.apply), err
