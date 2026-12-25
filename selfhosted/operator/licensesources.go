@@ -1,0 +1,73 @@
+package operator
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+const licensedSourcesCheck = "licence source control"
+
+// SCMProviders returns the source code providers that the licence allows the install to connect: github,
+// gitlab, bitbucket or azure. An empty list allows every provider.
+func (c LicenseClaims) SCMProviders() []string {
+	list, _ := c.Limits["scm_providers"].([]any)
+	var providers []string
+	for _, provider := range list {
+		providers = append(providers, fmt.Sprint(provider))
+	}
+	return providers
+}
+
+// admitSource returns nil when the allowed providers of a licence have provider. The error has the words that
+// the server uses when it refuses the connection.
+func admitSource(allowed []string, provider string) error {
+	provider = strings.ToLower(provider)
+	if len(allowed) == 0 || slices.Contains(allowed, provider) {
+		return nil
+	}
+	return fmt.Errorf("%w: the licence of this installation does not allow the source code provider %s; it allows %s; ask Nullify to extend the licence",
+		ErrLicenseConflict, provider, strings.Join(allowed, ", "))
+}
+
+// refusedSources returns one error for each source control system that the values enable and the licence does
+// not allow.
+func refusedSources(allowed []string, values *chartValues) []error {
+	var refused []error
+	for _, provider := range enabledSources(values) {
+		if err := admitSource(allowed, provider); err != nil {
+			refused = append(refused, err)
+		}
+	}
+	return refused
+}
+
+// checkLicensedSources reports the source control systems that the values enable and the licence does not
+// allow. A first install fails. An installed release gets a warning, because the server refuses only a new
+// connection.
+func checkLicensedSources(ctx context.Context, k *kube, allowed []string, values *chartValues, r *report) {
+	refused := refusedSources(allowed, values)
+	if len(refused) == 0 {
+		return
+	}
+	installed, err := k.releaseInstalled(ctx)
+	if err != nil {
+		r.fail(licensedSourcesCheck, err.Error())
+		return
+	}
+	for _, refusal := range refused {
+		result := refusedSourceResult(refusal)
+		if installed {
+			result.status = statusWarn
+			result.detail += ". A connection that exists keeps its access, and the install refuses a new one"
+			result.fix = "install the extended licence with " + licenseInstallHint + ", or turn that source control system off in the values"
+		}
+		r.add(result)
+	}
+}
+
+func refusedSourceResult(err error) checkResult {
+	return checkResult{check: licensedSourcesCheck, status: statusFail, detail: err.Error(),
+		fix: "run the same command again with the extended licence file, or with a source control system that the licence allows"}
+}

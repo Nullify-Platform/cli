@@ -139,6 +139,12 @@ func prepareInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions,
 		run.cleanup()
 		return nil, fmt.Errorf("%w%s", err, run.retryHint)
 	}
+	if o.license != nil {
+		if err := errors.Join(refusedSources(o.license.claims.SCMProviders(), run.values)...); err != nil {
+			run.cleanup()
+			return nil, fmt.Errorf("%w%s", err, run.retryHint)
+		}
+	}
 	if err := run.managedPull(ctx); err != nil {
 		run.cleanup()
 		return nil, fmt.Errorf("%w%s", err, run.retryHint)
