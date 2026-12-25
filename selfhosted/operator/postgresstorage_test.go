@@ -228,6 +228,7 @@ func TestAFailedRepairOfTheDatabaseKeepsTheNewValues(t *testing.T) {
 		{name: "helm deployed settings that the database had already", database: response{out: postgresDown}, after: `{"version":4,"info":{"status":"deployed"}}`, wantErr: ErrCommand, want: keeps, wantNoPlan: 1, wantLong: 1},
 		{name: "helm did not run", database: response{out: postgresDown, next: "no JSON"}, after: revision, wantErr: ErrCommand, want: "step ", wantNoPlan: 1, wantLong: 1},
 		{name: "the same values after a revision that failed", change: "domain=a.example", limit: "12Mi", before: failed, database: response{out: postgresDown}, after: failed, wantErr: ErrCommand, want: again, wantNoPlan: 1, wantLong: 1},
+		{name: "the same values, and helm deployed them", change: "domain=a.example", limit: "12Mi", before: failed, database: response{out: postgresDown}, after: `{"version":5,"info":{"status":"deployed"}}`, wantErr: ErrCommand, want: "had no ready Pod before the change. If helm did not complete", wantNoPlan: 1, wantLong: 1},
 		{name: "a hook failed after the repair", database: response{out: postgresDown, next: postgresNew}, after: failed, wantErr: ErrCommand, want: keeps, wantNoPlan: 1, wantLong: 1},
 		{name: "the database cannot be read after the failure", database: response{out: postgresDown, next: "no JSON"}, after: failed, wantErr: ErrCommand, want: unknown, wantNoPlan: 1, wantLong: 1},
 		{name: "helm did not apply the repair", database: response{out: postgresDown}, after: failed, wantErr: ErrRolledBack, want: back, wantNoPlan: 1, wantRollbacks: 1, wantLong: 3},

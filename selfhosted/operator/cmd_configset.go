@@ -697,6 +697,9 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		var stateErr error
 		if keeps, stateErr = postgres.keptSettings(context.WithoutCancel(ctx), k, last.Version); keeps {
 			runErr = postgres.keptError(k, last.Version, runErr, stateErr)
+			if stateErr != nil && len(snapshots) > 0 {
+				return fmt.Errorf("%w. The new Secret keys stay too. To make the application read them, run %s", runErr, k.kubectlHint("rollout restart deployment --selector "+releaseSelector(k.release)))
+			}
 			if stateErr != nil {
 				return runErr
 			}
