@@ -266,6 +266,8 @@ func TestMaintenanceUnlock(t *testing.T) {
 // TestUnlockKeepsTheLockWhileAHookJobRuns unlocks a killed configuration change
 // whose migration still works: helm would refuse the next change.
 func TestUnlockKeepsTheLockWhileAHookJobRuns(t *testing.T) {
+	testHome(t)
+	t.Setenv("K8S_CONTEXT", "prod")
 	c := newUpgradeCluster(t, "", "", response{match: "helm*list*", out: installed},
 		response{match: "kubectl*get jobs *", out: `{"items":[{"metadata":{"name":"nullify-migrate","annotations":{"helm.sh/hook":"pre-upgrade"}},"status":{"active":1}}]}`})
 	c.set(t, "lease", strings.Replace(leaseJSON(t, "other@laptop/run-1", time.Now()), `"`+operationUpgrade+`"`, `"`+operationConfig+`"`, 1))
