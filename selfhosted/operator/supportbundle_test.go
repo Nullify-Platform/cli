@@ -182,8 +182,8 @@ func TestSupportBundleReadsTheLogOfEachCrashedContainer(t *testing.T) {
 	}{
 		{name: "the container that restarted", responses: []response{crash},
 			want: map[string]string{dir + ".log": "now\n", dir + ".api.previous.log": masked}},
-		{name: "a container has no log yet", responses: []response{crash, {match: "kubectl logs api-0 *--all-containers*", exit: 1, stderr: waiting}, {match: "kubectl logs api-0 *--container=proxy*", exit: 1, stderr: waiting}},
-			want:     map[string]string{dir + ".wait.log": "now\n", dir + ".api.log": "now\n", dir + ".api.previous.log": masked},
+		{name: "a container has no log yet", responses: []response{crash, {match: "kubectl logs api-0 *--container=api --prefix --since=*", out: crash.out}, {match: "kubectl logs api-0 *--all-containers*", exit: 1, stderr: waiting}, {match: "kubectl logs api-0 *--container=proxy*", exit: 1, stderr: waiting}},
+			want:     map[string]string{dir + ".wait.log": "now\n", dir + ".api.log": masked, dir + ".api.previous.log": masked},
 			failures: []string{`logs/api-0.proxy.log: command failed: kubectl logs api-0: exit 1: ` + waiting}},
 		{name: "the earlier run is gone", responses: []response{{match: crash.match, exit: 1, stderr: "not found"}},
 			want:     map[string]string{dir + ".log": "now\n"},
