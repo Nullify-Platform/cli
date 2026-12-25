@@ -119,10 +119,47 @@ func neededForRestore(k *kube, o restoreOptions, values *chartValues, saved []sa
 			needed[ref].keys, needed[ref].whole = slices.Compact(keys), needed[ref].whole || whole
 		}
 	}
+	if object := needed["secret/"+values.Identity.Dex.ConnectorSecret]; object != nil {
+		keys, others := connectorKeys(values.Identity.Dex.Connectors)
+		keys = append(keys, object.keys...)
+		slices.Sort(keys)
+		object.keys = slices.Compact(keys)
+		object.whole = others || object.option != "identity.dex.connectorSecret"
+	}
 	for ref := range made {
 		delete(needed, ref)
 	}
 	return needed, nil
+}
+
+// connectorKeys returns the keys of the connector Secret that the sign-in
+// connectors name as $NAME. others is true when a value has a $ in another
+// place: it can name a key too, or be a credential, so no part of it is shown.
+func connectorKeys(connectors []any) (keys []string, others bool) {
+	var collect func(value any)
+	collect = func(value any) {
+		switch value := value.(type) {
+		case string:
+			if dexVariable.MatchString(value) {
+				keys = append(keys, strings.Trim(value, "${}"))
+			} else if strings.Contains(value, "$") {
+				others = true
+			}
+		case []any:
+			for _, item := range value {
+				collect(item)
+			}
+		case map[string]any:
+			for _, item := range value {
+				collect(item)
+			}
+		}
+	}
+	for _, item := range connectors {
+		connector, _ := item.(map[string]any)
+		collect(connector["config"])
+	}
+	return keys, others
 }
 
 // startSpec returns what the containers of a workload need to start, as one
@@ -175,7 +212,7 @@ func namedObjects(path string, value any, found map[string]string) {
 func makeObject(k *kube, kind, object string, needed *neededObject) string {
 	others := ""
 	if needed.whole {
-		others = " and each other key that the README, Secrets, names for it"
+		others = ". These are only the keys that the rendered release names. It reads the whole Secret, so add each other key that the Secret of that installation has"
 	}
 	switch {
 	case needed.option == "license.existingSecret":
@@ -184,6 +221,8 @@ func makeObject(k *kube, kind, object string, needed *neededObject) string {
 		return makePullSecret(k, object)
 	case kind == "secret" && len(needed.keys) > 0:
 		return secretCommand(k, object, needed.keys) + others
+	case kind == "secret":
+		return k.kubectlHint("create secret generic "+object+" --from-file=<key>=<file with the value>") + ". The rendered release does not name the keys, because it reads the whole Secret: give each key that the Secret of that installation has"
 	case kind == "configmap" && len(needed.keys) > 0:
 		return k.kubectlHint("create configmap " + object + " --from-file=" + strings.Join(needed.keys, "=<file> --from-file=") + "=<file>")
 	case kind == "configmap" && strings.HasPrefix(needed.option, "advanced.params"):

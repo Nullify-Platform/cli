@@ -162,6 +162,60 @@ func TestSupportBundleBoundsThePodLogs(t *testing.T) {
 	require.Contains(t, string(logged), "kubectl logs api-0 --namespace nullify --all-containers --prefix --since=24h --limit-bytes=5242880\n")
 }
 
+// TestSupportBundleReadsTheLogOfEachCrashedContainer collects a Pod whose init
+// container ran once and whose main container restarted. kubectl fails for all
+// containers when one of them has no log.
+func TestSupportBundleReadsTheLogOfEachCrashedContainer(t *testing.T) {
+	const (
+		dir      = "nullify-support/logs/api-0"
+		pods     = `{"items":[{"metadata":{"name":"api-0"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}],"initContainerStatuses":[{"name":"wait"}],"containerStatuses":[{"name":"api","restartCount":2},{"name":"proxy"}]}}]}`
+		notFound = `previous terminated container "wait" in pod "api-0" not found`
+		waiting  = `container "proxy" in pod "api-0" is waiting to start: PodInitializing`
+	)
+	crash := response{match: "kubectl logs api-0 *--container=api --previous*", out: "fatal: no licence, password=hunter2secret\n"}
+	for _, tt := range []struct {
+		name      string
+		responses []response
+		want      map[string]string
+		failures  []string
+	}{
+		{name: "the container that restarted", responses: []response{crash},
+			want: map[string]string{dir + ".log": "now\n", dir + ".api.previous.log": "fatal: no licence, password=[REDACTED]\n"}},
+		{name: "a container has no log yet", responses: []response{crash, {match: "kubectl logs api-0 *--all-containers*", exit: 1, stderr: waiting}, {match: "kubectl logs api-0 *--container=proxy*", exit: 1, stderr: waiting}},
+			want:     map[string]string{dir + ".wait.log": "now\n", dir + ".api.log": "now\n", dir + ".api.previous.log": "fatal: no licence, password=[REDACTED]\n"},
+			failures: []string{"logs/api-0.proxy.log: "}},
+		{name: "the earlier run is gone", responses: []response{{match: crash.match, exit: 1, stderr: "not found"}},
+			want:     map[string]string{dir + ".log": "now\n"},
+			failures: []string{"logs/api-0.api.previous.log: "}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, append(tt.responses,
+				response{match: "kubectl get pods *", out: pods},
+				response{match: "kubectl logs api-0 *--all-containers*--previous*", exit: 1, stderr: notFound},
+				response{match: "kubectl logs api-0 *", out: "now\n"}))
+			var buffer bytes.Buffer
+			b := &bundle{k: &kube{namespace: "nullify", release: "nullify"}, archive: tar.NewWriter(&buffer)}
+
+			b.podDetails(t.Context(), "nullify", "", "24h")
+			require.NoError(t, b.archive.Close())
+
+			got := map[string]string{}
+			archive := tar.NewReader(&buffer)
+			for header, err := archive.Next(); err != io.EOF; header, err = archive.Next() {
+				require.NoError(t, err)
+				data, err := io.ReadAll(archive)
+				require.NoError(t, err)
+				got[header.Name] = string(data)
+			}
+			require.Equal(t, tt.want, got)
+			require.Len(t, b.failures, len(tt.failures), "%v", b.failures)
+			for i, failure := range tt.failures {
+				require.Contains(t, b.failures[i], failure)
+			}
+		})
+	}
+}
+
 // TestRedactValuesMasksEnvironmentVariableCredentials checks that a
 // credential in an env map of the values, whose name has underscores, is
 // masked, and that a plain setting stays.

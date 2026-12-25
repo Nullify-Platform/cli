@@ -177,14 +177,14 @@ func TestRestoreNamesTheObjectsToMakeFirst(t *testing.T) {
 		`---\nkind: CronJob\nmetadata: {name: nullify-sync}\nspec: {jobTemplate: {spec: {template: {spec: {containers: [{name: sync, env: [{name: L, valueFrom: {secretKeyRef: {name: late, key: a, optional: true}}}]}], ` +
 		`volumes: [{name: s, secret: {secretName: store}}]}}}}}\n` +
 		`---\nkind: Job\nmetadata: {name: other, namespace: elsewhere}\nspec: {template: {spec: {containers: [{name: a, envFrom: [{secretRef: {name: far}}]}]}}}\n","hooks":`
-	const names = `"identity":{"mode":"dex","dex":{"connectorSecret":"sign-in"}},"tls":{"mode":"secret","secretName":"site"},"advanced":{"trust":{"caConfigMap":"private-ca"},"images":{"pullSecrets":[{"name":"my-registry"}]},` +
+	const names = `"identity":{"mode":"dex","dex":{"connectorSecret":"sign-in","connectors":[{"type":"oidc","config":{"clientID":"$IDP_ID","clientSecret":"${IDP_SECRET}","scopes":["openid"]}}]}},"tls":{"mode":"secret","secretName":"site"},"advanced":{"trust":{"caConfigMap":"private-ca"},"images":{"pullSecrets":[{"name":"my-registry"}]},` +
 		`"email":{"mode":"off","smtp":{"passwordSecret":"mail"}},"integrations":{"slack":{"existingSecret":"chat"}},"envSecrets":["late","far","rendered","store"],"vulnDatabase":{"threatCatalog":{"publicKeysConfigMap":"catalog"}}},"license":{"existingSecret":"my-licence"},"observability":`
 	planned := strings.NewReplacer(`","hooks":`, workloads, `"observability":`, names).Replace(plannedRestore)
 	steps := []string{
-		"secret sign-in (identity.dex.connectorSecret): kubectl --context new --namespace nullify create secret generic sign-in --from-file=",
+		"secret sign-in (identity.dex.connectorSecret): kubectl --context new --namespace nullify create secret generic sign-in --from-file=IDP_ID=<(printf %s \"$(cat <file with the value>)\") --from-file=IDP_SECRET=<(printf %s \"$(cat <file with the value>)\")\n",
 		"configmap private-ca (advanced.trust.caConfigMap): kubectl --context new --namespace nullify create configmap private-ca --from-file=ca.crt=<ca.pem>",
 		"secret my-registry (advanced.images.pullSecrets[0]): kubectl --context new --namespace nullify create secret docker-registry my-registry ",
-		"secret chat (advanced.integrations.slack.existingSecret): kubectl --context new --namespace nullify create secret generic chat --from-file=signing-secret=<(printf %s \"$(cat <file with the value>)\") and each other key",
+		"secret chat (advanced.integrations.slack.existingSecret): kubectl --context new --namespace nullify create secret generic chat --from-file=signing-secret=<(printf %s \"$(cat <file with the value>)\"). These are only the keys that the rendered release names",
 		"configmap catalog (advanced.vulnDatabase.threatCatalog.publicKeysConfigMap): kubectl --context new --namespace nullify create configmap catalog --from-file=keys.json=<file>",
 	}
 	others := []string{" site ", " mail ", " late ", " far ", " rendered ", " nullify-config ", " store ", " my-licence "}
@@ -207,6 +207,8 @@ func TestRestoreNamesTheObjectsToMakeFirst(t *testing.T) {
 		{name: "the preview, a Secret that this account cannot read", secret: forbidden, want: []string{"dry run", steps[1], steps[2], steps[3], "cannot read every object"}, notWant: []string{"secret sign-in ("}},
 		{name: "the preview, managed pull credentials without a licence", edit: []string{`"images":{`, managedPull}, want: []string{"secret my-licence (license.existingSecret): add --license <license.json> to this command"}, notWant: []string{"secret my-registry ("}},
 		{name: "the preview, managed pull credentials without a licence of the default name", edit: []string{`"images":{`, managedPull, "my-licence", ""}, want: []string{"secret nullify-license (license.existingSecret): add --license <license.json> to this command"}},
+		{name: "the preview, a $ inside a value of a connector", edit: []string{`"$IDP_ID"`, `"pa$word"`}, want: []string{"sign-in --from-file=IDP_SECRET=<(printf %s \"$(cat <file with the value>)\"). These are only the keys"}, notWant: []string{"word="}},
+		{name: "the preview, connectors that name no key", edit: []string{`"$IDP_ID"`, `"a"`, `"${IDP_SECRET}"`, `"b"`}, want: []string{"create secret generic sign-in --from-file=<key>=<file with the value>. The rendered release does not name the keys"}},
 		{name: "apply", args: apply, want: append(slices.Clone(steps), "Nothing changed"), notWant: append(slices.Clone(others), "Target:"), wantIs: ErrRestoreNeeds, wantExit: ExitNeedsPerson},
 		{name: "apply, a Secret that this account cannot read", args: apply, secret: forbidden, want: []string{"read secret sign-in of identity.dex.connectorSecret", "Nothing changed"}, wantIs: ErrCommand, wantExit: ExitFailed},
 		{name: "apply, the cluster does not answer", args: apply, secret: response{exit: 1, stderr: kubectlDown}, want: []string{"Nothing changed"}, wantIs: ErrClusterUnreachable, wantExit: ExitUnreachable},
