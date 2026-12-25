@@ -542,6 +542,7 @@ func TestMigrateUpBeforeHelmIsRefused(t *testing.T) {
 
 			require.ErrorIs(t, err, ErrUnfinishedJournal)
 			require.ErrorContains(t, err, "upgrade --resume --apply")
+			require.ErrorContains(t, err, "use only the first backup of this upgrade")
 			require.Equal(t, before, c.events(t))
 		})
 	}
@@ -901,8 +902,7 @@ func TestResumeAfterTheMigrationsKeepsTheWorkloadsStopped(t *testing.T) {
 }
 
 // TestMigrateUpKilledDuringItsJob kills migrate up --resume while its Job runs.
-// CLI 1.43 ran it for an upgrade that stopped before helm upgrade. The CLI does
-// so now only for a journal without the time of the revision.
+// An earlier migrate up of the same upgrade failed.
 // Neither a resume nor maintenance off --force starts the earlier release on the
 // migrated databases, until a helm rollback after a restore of the snapshot.
 func TestMigrateUpKilledDuringItsJob(t *testing.T) {
@@ -940,7 +940,6 @@ func TestMigrateUpKilledDuringItsJob(t *testing.T) {
 			}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			var deployed string
 			stoppedUpgrade := func() *upgradeCluster {
 				rendered := response{match: "helm*--set advanced.migrations.command=up --dry-run=client*", out: strings.Replace(migrationManifest, "COMMAND", "up", 1)}
 				c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"), rendered)
@@ -954,8 +953,7 @@ func TestMigrateUpKilledDuringItsJob(t *testing.T) {
 				require.Error(t, err)
 				c.revive(t)
 				c.unlock(t)
-				deployed = c.journal(t).FromDeployed
-				c.edit(t, func(j *journal) { j.FromDeployed = "" })
+				c.edit(t, func(j *journal) { j.record(stepMigrate, stepFailed, "lock timeout", time.Now()) })
 				return c
 			}
 			migrate := "selfhosted migrate up --resume --apply --chart " + chart
@@ -969,7 +967,6 @@ func TestMigrateUpKilledDuringItsJob(t *testing.T) {
 			_, err = runCommand(t, migrate)
 			require.Error(t, err)
 			c.revive(t)
-			c.edit(t, func(j *journal) { j.FromDeployed = deployed })
 
 			err = tt.next(t, c)
 

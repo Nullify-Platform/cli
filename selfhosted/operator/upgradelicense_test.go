@@ -271,7 +271,7 @@ func TestLicenseInstallPendingAgain(t *testing.T) {
 		{name: "another operation holds the release", values: `{"ai":{"mode":"byo"}}`, lease: leaseJSON(t, "other@laptop/run-0", time.Now()), wantErr: ErrMaintenanceLocked, want: "Nothing changed"},
 		{name: "helm upgrade failed with the settings", values: string(mustJSON(t, applied)), status: "failed", history: sameChart, before: `{"ai":{"mode":"byo"}}`, wantErr: ErrCommand, want: "helm upgrade nullify: exit 1"},
 		{name: "helm upgrade failed with the settings of a file", values: string(mustJSON(t, applied)), status: "failed", history: sameChart, before: `{"ai":{"mode":"byo"}}`, file: file, wantErr: ErrCommand, want: "helm upgrade nullify: exit 1"},
-		{name: "a version upgrade failed", values: string(mustJSON(t, applied)), status: "failed", history: newChart, before: `{"ai":{"mode":"byo"}}`, file: file, wantErr: ErrUnfinishedJournal, want: "Finish that upgrade or roll it back first"},
+		{name: "a version upgrade failed", values: string(mustJSON(t, applied)), status: "failed", history: newChart, before: `{"ai":{"mode":"byo"}}`, file: file, wantErr: ErrUnfinishedUpgrade, want: "upgrade --to 1.3.0 --apply"},
 		{name: "a version upgrade failed and the settings are applied", values: string(mustJSON(t, applied)), status: "failed", history: newChart, before: string(mustJSON(t, applied)), wantErr: errNoPendingLicense, want: "Secret nullify-license"},
 		{name: "the settings are applied", values: string(mustJSON(t, applied)), status: "deployed", wantErr: errNoPendingLicense, want: "Secret nullify-license"},
 	} {

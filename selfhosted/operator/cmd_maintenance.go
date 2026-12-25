@@ -647,7 +647,8 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 	}
 	if !started {
 		return fmt.Errorf("%w: the upgrade stopped before helm upgrade, and a backup that its resume makes after the migrations could not take the upgrade back. Nothing changed. "+
-			"The upgrade runs the migrations itself: continue it with %s", ErrUnfinishedJournal, j.resumeCommand("upgrade")+resumeAsks)
+			"When an earlier migrate up of this upgrade stopped while it ran, the databases can have the new schema already. To go back then, use only the first backup of this upgrade, from before that migrate up, and never one in a "+
+			"resume-<time> directory. The upgrade runs the migrations itself: continue it with %s", ErrUnfinishedJournal, j.resumeCommand("upgrade")+resumeAsks)
 	}
 	if _, err := acquireLease(ctx, k, holder, operationUpgrade, time.Now(), j.endedHolder()); err != nil {
 		return err
