@@ -620,14 +620,14 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			_, _ = fmt.Fprintf(out, "Secret %s: sets %s (values not shown), then the Deployments of the release restart to read them.\n", secret.name, strings.Join(sortedKeys(secret.data), ", "))
 		}
 	}
+	var last helmState
 	again := false
 	if !valuesChange && !o.writesSecrets() {
-		state, _, err := readHelmState(ctx, k)
-		if err != nil {
+		if last, _, err = readHelmState(ctx, k); err != nil {
 			return err
 		}
-		if again = state.Info.Status == "failed"; again {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: release %s has these values, but helm did not complete revision %d: --apply gives them to it again\n", k.release, state.Version)
+		if again = last.Info.Status == "failed"; again {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: release %s has these values, but helm did not complete revision %d: --apply gives them to it again\n", k.release, last.Version)
 		}
 		valuesChange = again
 	}
@@ -668,11 +668,12 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			return err
 		}
 	}
-	var last helmState
 	var proof revisionProof
 	if valuesChange {
-		if last, _, err = readHelmState(ctx, k); err != nil {
-			return err
+		if !again {
+			if last, _, err = readHelmState(ctx, k); err != nil {
+				return err
+			}
 		}
 		proof = proveRevision(ctx, k, last, manifest)
 	}
