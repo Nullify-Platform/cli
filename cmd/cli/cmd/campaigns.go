@@ -10,7 +10,7 @@ import (
 
 var campaignsCmd = &cobra.Command{
 	Use:   "campaigns",
-	Short: "List and show remediation campaigns",
+	Short: "Manage remediation campaigns",
 }
 
 var campaignsListCmd = &cobra.Command{
