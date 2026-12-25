@@ -163,9 +163,8 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 				return nil
 			}
 			if err := checkReleaseFree(cmd.Context(), k, time.Now()); err != nil {
-				_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the licence is installed; its settings are not applied to the release now: %v. "+
-					"The operation that holds the release applies them when it continues or ends\n", err)
-				return nil
+				return &outcomeError{code: ExitNeedsAction, err: fmt.Errorf("the licence is stored in Secret %s, but its settings are not applied to the release, because another operation holds it: %w. "+
+					"When that operation ended, run the same license install command again", o.secret, err)}
 			}
 			if err := s.reapplyLicenseValues(cmd, k); err != nil {
 				return fmt.Errorf("the licence is stored in Secret %s and stays there; only its settings are not applied to the release: %w. "+

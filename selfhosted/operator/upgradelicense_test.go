@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
@@ -184,24 +185,39 @@ func TestLicenseInstallSaysThatTheLicenceIsStoredWhenItsSettingsFail(t *testing.
 	claims := euGatewayLicense
 	claims.InstallID = "install-a"
 	file, _ := licenseBundleFile(t, claims, "credential")
-	fakeToolsWithInput(t, []response{
-		{match: "helm*list*", out: installed},
-		{match: "helm*get values*", out: `{"billing":{"mode":"","cloud":{"region":"","url":""}},"ai":{"mode":"byo"},"license":{"existingSecret":""}}`},
-		{match: "helm* upgrade *", exit: 1, stderr: "Error: timed out"},
-		{match: "kubectl*get secret nullify-generated*", out: generatedSecretJSON("install-a")},
-		{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, claims)},
-	})
-	cmd := licenseInstallCommand(&settings{kubeContext: "fixture", namespace: "nullify", release: "nullify", chart: "/chart", timeout: "45m",
-		opts: Options{License: &fakeAuthority{summary: LicenseSummary{ID: claims.ID}}}})
-	cmd.SetOut(new(strings.Builder))
-	cmd.SetErr(new(strings.Builder))
-	cmd.SetArgs([]string{file, "--apply"})
+	for _, tt := range []struct {
+		name     string
+		lease    string
+		wantExit int
+		want     []string
+	}{
+		{name: "helm fails", wantExit: ExitFailed, want: []string{"and stays there", "helm upgrade nullify: exit 1"}},
+		{name: "another operation holds the release", lease: leaseJSON(t, "other@laptop/run-0", time.Now()), wantExit: ExitNeedsAction, want: []string{"its settings are not applied to the release, because another operation holds it"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeToolsWithInput(t, []response{
+				{match: "kubectl*get lease*", out: tt.lease},
+				{match: "helm*list*", out: installed},
+				{match: "helm*get values*", out: `{"billing":{"mode":"","cloud":{"region":"","url":""}},"ai":{"mode":"byo"},"license":{"existingSecret":""}}`},
+				{match: "helm* upgrade *", exit: 1, stderr: "Error: timed out"},
+				{match: "kubectl*get secret nullify-generated*", out: generatedSecretJSON("install-a")},
+				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, claims)},
+			})
+			cmd := licenseInstallCommand(&settings{kubeContext: "fixture", namespace: "nullify", release: "nullify", chart: "/chart", timeout: "45m",
+				opts: Options{License: &fakeAuthority{summary: LicenseSummary{ID: claims.ID}}}})
+			cmd.SetOut(new(strings.Builder))
+			cmd.SetErr(new(strings.Builder))
+			cmd.SetArgs([]string{file, "--apply"})
 
-	err := cmd.ExecuteContext(t.Context())
+			err := cmd.ExecuteContext(t.Context())
 
-	require.ErrorContains(t, err, "the licence is stored in Secret nullify-license and stays there")
-	require.ErrorContains(t, err, "helm upgrade nullify: exit 1")
-	require.ErrorContains(t, err, "run the same license install command again")
+			s := &settings{}
+			require.Equal(t, tt.wantExit, exitCode(s.failed(cmd, nil, err)), err)
+			for _, want := range append(tt.want, "the licence is stored in Secret nullify-license", "run the same license install command again") {
+				require.ErrorContains(t, err, want)
+			}
+		})
+	}
 }
 
 // TestCurrentValuesTakesTheValuesOfTheRelease checks that a config change
