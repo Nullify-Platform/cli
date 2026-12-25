@@ -600,7 +600,7 @@ func TestCheckIntegration(t *testing.T) {
 		{name: "Linear gives no clear answer", app: "linear", webhook: hooks, secret: secrets,
 			answers: map[string][]vendorAnswer{linearToken: {{status: http.StatusBadGateway, body: "{}"}}, linearHook: {{status: http.StatusForbidden}}}, want: map[string]string{"linear client": statusNotChecked, "linear events": statusPass}},
 		{name: "Teams with its permissions", app: "teams", webhook: hooks, secret: secrets, answers: map[string][]vendorAnswer{microsoft: answer(`{"access_token":"` + jwtWithRoles(teamsPermissions...) + `"}`), teamsHook: {{status: http.StatusUnauthorized}}},
-			want: map[string]string{"teams client": statusPass, "teams permissions": statusPass, "teams events": statusPass}},
+			want: map[string]string{"teams client": statusPass, "teams permissions": statusPass, "teams events": statusPass}, wantFix: "does not read the messaging endpoint of the bot"},
 		{name: "Teams without the consent", app: "teams", webhook: hooks, secret: secrets, answers: map[string][]vendorAnswer{microsoft: answer(`{"access_token":"` + jwtWithRoles("User.Read.All") + `"}`), teamsHook: {{status: http.StatusUnauthorized}}},
 			want: map[string]string{"teams client": statusPass, "teams permissions": statusFail, "teams events": statusPass}, wantFix: "https://login.microsoftonline.com/tid/adminconsent?client_id=client-1"},
 		{name: "Teams with a secret that expired", app: "teams", webhook: hooks, secret: secrets, answers: map[string][]vendorAnswer{microsoft: {{status: http.StatusUnauthorized, body: `{"error":"invalid_client","error_description":"AADSTS7000222"}`}}},
@@ -680,6 +680,39 @@ func TestTeamsAppOfAnAirGappedRelease(t *testing.T) {
 			require.ErrorIs(t, err, tt.wantErr)
 			logged, _ := os.ReadFile(calls)
 			require.Equal(t, tt.wantCalls, strings.Split(strings.TrimSpace(string(logged)), "\n"))
+		})
+	}
+}
+
+func TestTeamsStatusFollowsTheWebhookHost(t *testing.T) {
+	tests := []struct {
+		name       string
+		webhook    string
+		airGapped  bool
+		want       bool
+		wantDetail string
+	}{
+		{name: "a release with a webhook host", webhook: "https://hooks.example.com", want: true, wantDetail: "Secret nullify-teams"},
+		{name: "a release without one", wantDetail: "the release has no public webhook host"},
+		{name: "an air-gapped release", airGapped: true, want: true, wantDetail: "Secret nullify-teams"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stateDir := t.TempDir()
+			spec := specNamed(integrationSpecs, "teams")
+			seedStoredSecret(t, stateDir, spec.defaultSecret, map[string]string{"client-secret": "cs-value"})
+			fakeToolsStatefulSecrets(t, stateDir)
+			e := testIntegrationEnv("oidc")
+			e.webhook, e.values.Advanced.AirGapped = tt.webhook, tt.airGapped
+			for path, value := range map[string]string{spec.secretValue: spec.defaultSecret, spec.configured: "client-1"} {
+				setPath(e.computed, path, value)
+			}
+
+			row, err := integrationStatus(t.Context(), testKube(), e, spec)
+
+			require.NoError(t, err)
+			require.Equal(t, tt.want, row.Configured)
+			require.Contains(t, row.Detail, tt.wantDetail)
 		})
 	}
 }

@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -154,4 +155,27 @@ func TestConfigInitNamesTheCallbacksOfTheSignInMode(t *testing.T) {
 
 	require.Contains(t, out, "Identity provider https://idp.acme.example: register the redirect URIs https://acme.example/api/auth/oidc/callback and https://acme.example/api/auth/cli/callback")
 	require.NotContains(t, out, "/dex/callback")
+}
+
+func TestNoteUnusedWebhookHost(t *testing.T) {
+	tests := []struct {
+		name string
+		host string
+		base string
+		want string
+	}{
+		{name: "GitHub.com uses the flag", host: "hooks.acme.example", base: "https://github.com"},
+		{name: "no flag", base: "https://github.acme.example"},
+		{name: "GitHub Enterprise Server", host: "hooks.acme.example", base: "https://github.acme.example",
+			want: "Note: --webhook-host hooks.acme.example is not used: GitHub Enterprise Server at https://github.acme.example sends its events to the private host of the release.\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+
+			noteUnusedWebhookHost(&out, tt.host, tt.base)
+
+			require.Equal(t, tt.want, out.String())
+		})
+	}
 }

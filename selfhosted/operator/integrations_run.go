@@ -727,7 +727,8 @@ func integrationsCheckCommand(s *settings) *cobra.Command {
 		Long: "check reads the Secret of each integration and asks its vendor, from this machine, whether it accepts the client\n" +
 			"id and the secret. For Slack it also sends a signed test event to the public webhook host, as Slack does, and\n" +
 			"for Linear, Jira and Microsoft Teams an event without a signature. For Microsoft Teams it compares the\n" +
-			"permissions of the app with those that the product uses. It changes nothing.",
+			"permissions of the app with those that the product uses, but it does not read the messaging endpoint of the bot.\n" +
+			"It changes nothing.",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			k, err := s.installedRelease(cmd)

@@ -561,6 +561,7 @@ func TestGitHubVerifyCommand_JSONOutput(t *testing.T) {
 		"github", "verify",
 		"--github-base-url", srv.URL,
 		"--domain", "nullify.acme.example",
+		"--webhook-host", "hooks.acme.example",
 		"--identity-mode", "oidc",
 		"--scm-ca-file", caFile,
 		"--output", "json",
@@ -571,6 +572,7 @@ func TestGitHubVerifyCommand_JSONOutput(t *testing.T) {
 	cmd.SetContext(ctx)
 
 	require.NoError(t, cmd.Execute())
+	require.Contains(t, errBuf.String(), "--webhook-host hooks.acme.example is not used")
 	var env Envelope
 	require.NoError(t, json.Unmarshal(out.Bytes(), &env))
 	require.Equal(t, EnvelopeSchema, env.Schema)

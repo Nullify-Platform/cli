@@ -252,6 +252,7 @@ func githubVerifyCommand(s *settings) *cobra.Command {
 					return err
 				}
 				values.Exposure.Webhooks.Host = webhookHost
+				noteUnusedWebhookHost(cmd.ErrOrStderr(), webhookHost, values.GitHub.BaseURL)
 			}
 			if webhooks != "" {
 				if webhooks != "direct" && webhooks != "relay" {
@@ -358,6 +359,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 	if err != nil {
 		return err
 	}
+	noteUnusedWebhookHost(cmd.ErrOrStderr(), o.webhookHost, resolved.baseURL)
 
 	var secretExists *bool
 	var existingPrivateKey bool
@@ -682,6 +684,14 @@ func (r resolvedGitHubCreate) dexSecretKey() string {
 		return "GHES_CLIENT_SECRET"
 	}
 	return "GITHUB_CLIENT_SECRET"
+}
+
+// noteUnusedWebhookHost says that the flag --webhook-host has no effect: GitHub
+// Enterprise Server sends its events to the private host.
+func noteUnusedWebhookHost(w io.Writer, webhookHost, baseURL string) {
+	if webhookHost != "" && !isGitHubCom(baseURL) {
+		_, _ = fmt.Fprintf(w, "Note: --webhook-host %s is not used: GitHub Enterprise Server at %s sends its events to the private host of the release.\n", webhookHost, baseURL)
+	}
 }
 
 // webhookOrigin is where GitHub sends the events: the public webhook host

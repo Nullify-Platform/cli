@@ -164,7 +164,11 @@ func checkWebhookRoute(ctx context.Context, client *http.Client, name, address s
 	case err != nil:
 		r.notChecked(check, "this machine cannot reach "+address+": "+err.Error(), fix)
 	case status == http.StatusBadRequest, status == http.StatusUnauthorized, status == http.StatusForbidden:
-		r.pass(check, fmt.Sprintf("%s answers and refuses an event without a signature (HTTP %d)", address, status))
+		detail := fmt.Sprintf("%s answers and refuses an event without a signature (HTTP %d)", address, status)
+		if name == "teams" {
+			detail += ". This check does not read the messaging endpoint of the bot: it must be this address"
+		}
+		r.pass(check, detail)
 	case status == http.StatusNotFound:
 		r.add(checkResult{check: check, status: statusFail, detail: address + " has no route (HTTP 404)", fix: "upgrade the release when it is older than this command, else " + fix})
 	default:
