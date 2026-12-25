@@ -285,6 +285,8 @@ together. A second Ctrl-C stops the cleanup at once: the release can then be
 partly stopped and keep the lock, and `maintenance status` prints the command
 that ends it. A terminal or a connection that closes (SIGHUP) counts as a signal. It never
 counts as the second one, and the cleanup goes on when the reader of its output, such as `tee`, is gone.
+After `migrate up`, such a stop leaves the journal open and the workloads stopped, because the earlier release cannot use the
+new schema. The error names the commands that finish or revert the upgrade.
 
 `backup --quiesce` holds the lock from the stop to the start of the workloads.
 A failure or a signal starts them again and frees the lock. When they do not

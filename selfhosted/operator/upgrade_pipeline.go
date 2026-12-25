@@ -704,7 +704,7 @@ func runHeld(sig *heldSignals, k *kube, holder, operation string, run func(conte
 	if err != nil && sig.run.Err() != nil && !errors.Is(err, ErrLeaseLost) {
 		err = errors.Join(ErrInterrupted, err)
 		if sig.interrupted() {
-			_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: interrupted; the CLI now puts the release back as the journal requires. Press Ctrl-C again to stop at once")
+			_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: interrupted; the CLI now cleans up, and its last lines tell the state of the release. Press Ctrl-C again to stop at once")
 		}
 	}
 	return err
@@ -984,6 +984,10 @@ func (u *upgradeRun) backup(ctx context.Context) error {
 	}
 	if u.journal != nil {
 		u.journal.BackupDir = o.output
+	}
+	if u.journal != nil && u.journal.migrationsStarted() {
+		u.journal.BackupDir = ""
+		_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: the backup in %s holds the databases after the migrations started, so it cannot take this upgrade back\n", o.output)
 	}
 	return nil
 }
@@ -1375,7 +1379,7 @@ func checkVersion(ctx context.Context, k *kube, want string) error {
 // finish records the result of an upgrade that holds the Lease. Before helm
 // upgrade, a failure closes the journal as aborted, starts the workloads again
 // and frees the Lease: the release runs the chart it ran before. A partial stop
-// is undone too. From helm upgrade on, the release stays in
+// is undone too. From migrate up or helm upgrade on, the release stays in
 // maintenance mode and keeps the Lease for --resume or rollback. A run that
 // lost the Lease changes nothing more. A failed step that was not
 // interrupted is recorded in the error reports of the release, after the
@@ -1500,7 +1504,8 @@ func (u *upgradeRun) keepLock(ctx context.Context, failed string, interrupted bo
 
 // autoRollback undoes an upgrade whose helm upgrade or checks failed, and
 // reports whether it handled the failure:
-//   - helm made no new revision: nothing changed; the workloads start again.
+//   - helm made no new revision and migrate up did not run: nothing changed; the
+//     workloads start again.
 //     A lower revision is of a release that somebody installed again, which no
 //     rollback of this upgrade fits.
 //   - a backup with databases: rollback restores the databases and rolls
@@ -1523,6 +1528,9 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 	}
 	if revision < j.FromRevision {
 		return false, fmt.Errorf("%w: release %s has revision %d, and it had revision %d before this upgrade, so somebody installed it again", ErrNoAutoRollback, k.release, revision, j.FromRevision)
+	}
+	if state := j.step(stepMigrate).State; state != "" && revision == j.FromRevision {
+		return false, fmt.Errorf("%w: helm made no new revision, but migrate up is %s, and the earlier release cannot use the new schema", ErrNoAutoRollback, state)
 	}
 	if j.FromRevision > 0 && revision == j.FromRevision {
 		if err := u.saveAborted(ctx); err != nil {

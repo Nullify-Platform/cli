@@ -1096,7 +1096,7 @@ func (l *uninstallLock) endPrior(ctx context.Context) error {
 	ended := *l.prior
 	ended.Holder, ended.State, ended.Error = l.holder, journalDone, "ended by nullify selfhosted uninstall"
 	if err := ended.save(ctx, l.k, time.Now()); err != nil {
-		return fmt.Errorf("close the journal of the %s before the uninstall: %w. The uninstall stopped before helm uninstall and the purge", ended.Operation, err)
+		return fmt.Errorf("close the journal of the %s before the uninstall: %w. The uninstall stopped before helm uninstall and the purge%s", ended.Operation, err, l.keepRelease())
 	}
 	return nil
 }

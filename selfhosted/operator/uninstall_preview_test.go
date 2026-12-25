@@ -169,7 +169,7 @@ func TestUninstallThatStopsEarlyKeepsTheFailedUpgrade(t *testing.T) {
 		wantNext       string
 	}{
 		{name: "the workloads do not stop", broken: "get deployments", wantErr: ErrCommand, wantUnfinished: true, wantNext: "nullify selfhosted upgrade --resume --apply"},
-		{name: "the task Jobs do not stop", broken: "get jobs", wantErr: ErrCommand, wantUnfinished: true, wantNext: "nullify selfhosted upgrade --resume --apply"},
+		{name: "the task Jobs do not stop", broken: "nullify-recipe-sandbox get jobs", wantErr: ErrCommand, wantUnfinished: true, wantNext: "nullify selfhosted upgrade --resume --apply"},
 		{name: "the release is removed"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

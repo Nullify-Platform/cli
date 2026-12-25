@@ -2,6 +2,7 @@ package operator
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"os"
@@ -155,6 +156,7 @@ func TestReapplyLicenseValues(t *testing.T) {
 		name         string
 		computed     string
 		history      string
+		facts        string
 		wantErr      error
 		wantUpgrades int
 	}{
@@ -164,14 +166,17 @@ func TestReapplyLicenseValues(t *testing.T) {
 			history: `[{"revision":3,"status":"deployed","chart":"nullify-1.2.0"},{"revision":4,"status":"failed","chart":"nullify-1.2.0"}]`},
 		{name: "a first install that failed is upgraded with them", computed: without, wantUpgrades: 1,
 			history: `[{"revision":1,"status":"failed","chart":"nullify-1.2.0"}]`},
-		{name: "a failed upgrade to another chart version is not continued", computed: without, wantErr: ErrUnfinishedJournal,
+		{name: "a failed upgrade to another chart version is not continued", computed: without, wantErr: ErrUnfinishedUpgrade,
 			history: `[{"revision":3,"status":"deployed","chart":"nullify-1.2.0"},{"revision":4,"status":"failed","chart":"nullify-1.3.0"}]`},
-		{name: "a killed upgrade to another chart version is not continued", computed: without, wantErr: ErrUnfinishedJournal,
+		{name: "a failed upgrade whose migrations finished is upgraded with them", computed: without, facts: "1.3.0", wantUpgrades: 1,
+			history: `[{"revision":3,"status":"deployed","chart":"nullify-1.2.0"},{"revision":4,"status":"failed","chart":"nullify-1.3.0"}]`},
+		{name: "a killed upgrade to another chart version is not continued", computed: without, wantErr: ErrUnfinishedUpgrade,
 			history: `[{"revision":3,"status":"deployed","chart":"nullify-1.2.0"},{"revision":4,"status":"pending-upgrade","chart":"nullify-1.3.0"}]`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := fakeToolsWithInput(t, []response{{match: "helm*get values*", out: tt.computed}, {match: "helm*history*", out: tt.history},
+				{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"` + cmp.Or(tt.facts, "1.2.0") + `\"}"}}`},
 				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)}})
 			s := &settings{chart: "/chart", timeout: "45m"}
 			cmd := &cobra.Command{}
