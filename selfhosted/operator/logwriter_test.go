@@ -7,7 +7,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -34,13 +37,18 @@ func TestLogWriterMasksAKeyThatArrivesInParts(t *testing.T) {
 		{name: "the log starts inside the key", parts: []string{keyLine1 + "\n", keyLine2 + "\n", keyEnd + "\n", "ready\n"}, want: "[REDACTED]\nready\n"},
 		{name: "the log ends inside the key", parts: []string{keyBegin + "\n", keyLine1}, want: "[REDACTED]\n"},
 		{name: "a message that names the first line only", parts: []string{"no " + keyBegin + " found\n", "try the next file\n", "ready\n"}, want: "no [REDACTED]\ntry the next file\nready\n"},
+		{name: "encrypted, with a time before each line", parts: []string{"10:00 " + keyBegin + "\n", "10:00 Proc-Type: 4,ENCRYPTED\n", "10:00 DEK-Info: AES-256-CBC,00FF\n", "10:00 \n", "10:00 " + keyLine1 + "\n", "10:00 " + keyEnd + "\n", "ready now\n"}, want: "10:00 [REDACTED]\nready now\n"},
+		{name: "a JSON record for each line", parts: []string{`{"msg":"` + keyBegin + `"}` + "\n", `{"msg":"` + keyLine1 + `"}` + "\n", `{"msg":"` + keyEnd + `"}` + "\n"}, want: `{"msg":"[REDACTED]` + "\n" + `"}` + "\n"},
+		{name: "an error after a message that names the first line", parts: []string{"no " + keyBegin + "\n", "open nullify/configuration-of-the-api failed\n", "id " + keyLine1 + "\n"}, want: "no [REDACTED]\nopen nullify/configuration-of-the-api failed\nid [REDACTED]\n"},
+		{name: "text before a last line without a key", parts: []string{"expected " + keyEnd + " here\n"}, want: "expected [REDACTED] here\n"},
+		{name: "more lines than a key has", parts: append(slices.Repeat([]string{keyLine1 + "\n"}, heldLines+1), "ready now\n"), want: strings.Repeat(keyLine1+"\n", heldLines+1) + "ready now\n"},
 		{name: "an encoded line that is no key", parts: []string{keyLine1 + "\n", "ready now\n"}, want: keyLine1 + "\nready now\n"},
 		{name: "an encoded line at the end", parts: []string{"id\n", keyLine1 + "\n"}, want: "id\n" + keyLine1 + "\n"},
 		{name: "a key on one line", parts: []string{"a " + keyBegin + keyLine1 + keyEnd + " b\n", "ready\n"}, want: "a [REDACTED] b\nready\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
-			w := &logWriter{out: &out}
+			w := &logWriter{out: &out, now: time.Now}
 
 			for _, part := range tt.parts {
 				n, err := w.Write([]byte(part))
@@ -110,7 +118,44 @@ func bundleText(t *testing.T, path string) string {
 	return text.String()
 }
 
-// TestScanLogMasksAKeyBeforeItTakesALine has a key as the last lines of a log.
-func TestScanLogMasksAKeyBeforeItTakesALine(t *testing.T) {
-	require.NotContains(t, lastError("starting\n"+keyBegin+"\n"+keyLine1), keyLine1)
+// TestLogWriterReleasesHeldLinesInAFollowedLog writes the next line after each
+// pause.
+func TestLogWriterReleasesHeldLinesInAFollowedLog(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		pause time.Duration
+		want  string
+	}{
+		{name: "a short pause", pause: heldTime, want: "no [REDACTED]\n"},
+		{name: "a long pause", pause: heldTime + time.Second, want: "no [REDACTED]\nuse the default\nready\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			now := time.Now()
+			w := &logWriter{out: &out, now: func() time.Time { return now }}
+
+			for _, part := range []string{"no " + keyBegin + "\n", "use the default\n"} {
+				_, err := w.Write([]byte(part))
+				require.NoError(t, err)
+			}
+			now = now.Add(tt.pause)
+			_, err := w.Write([]byte("ready\n"))
+
+			require.NoError(t, err)
+			require.Equal(t, tt.want, out.String())
+		})
+	}
+}
+
+func TestLastErrorMasksAKey(t *testing.T) {
+	for _, tt := range []struct {
+		name, log, want string
+	}{
+		{name: "the log ends inside a key", log: "starting\n" + keyBegin + "\n" + keyLine1, want: "[REDACTED]"},
+		{name: "an error after a message that names the first line", log: "no " + keyBegin + "\nerror: no file\n", want: "error: no file"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, lastError(tt.log))
+		})
+	}
 }

@@ -231,7 +231,7 @@ func (k *kube) kubectlStream(ctx context.Context, stdin io.Reader, stdout io.Wri
 // overrides and the given streams.
 func (k *kube) kubectlStreamEnv(ctx context.Context, env map[string]string, stdin io.Reader, stdout io.Writer, args ...string) error {
 	if args[0] == "logs" {
-		masked := &logWriter{out: stdout}
+		masked := &logWriter{out: stdout, now: time.Now}
 		defer masked.flush()
 		stdout = masked
 	}
