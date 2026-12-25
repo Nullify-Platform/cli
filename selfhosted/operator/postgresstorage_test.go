@@ -221,8 +221,8 @@ func TestAFailedRepairOfTheDatabaseKeepsTheNewValues(t *testing.T) {
 		{name: "helm deployed the repair", database: response{out: postgresDown, next: postgresNew}, after: `{"version":4,"info":{"status":"deployed"}}`, wantErr: ErrCommand, want: keeps, wantNoPlan: 1, wantLong: 1},
 		{name: "a hook failed after the repair", database: response{out: postgresDown, next: postgresNew}, after: failed, wantErr: ErrCommand, want: keeps, wantNoPlan: 1, wantLong: 1},
 		{name: "the database cannot be read after the failure", database: response{out: postgresDown, next: "no JSON"}, after: failed, wantErr: ErrCommand, want: unknown, wantNoPlan: 1, wantLong: 1},
-		{name: "helm did not apply the repair", database: response{out: postgresDown}, after: failed, wantErr: ErrRolledBack, want: back, wantNoPlan: 1, wantRollbacks: 1, wantLong: 3},
-		{name: "helm did not apply the repair and the rollback fails", database: response{out: postgresDown}, after: failed, rollback: response{exit: 1, stderr: "timed out"}, wantErr: ErrCommand, want: noWay, wantNoPlan: 1, wantRollbacks: 1, wantLong: 2},
+		{name: "helm did not apply the repair", database: response{out: postgresDown}, after: failed, wantErr: ErrRolledBack, want: back, wantNoPlan: 1, wantRollbacks: 1, wantLong: 2},
+		{name: "helm did not apply the repair and the rollback fails", database: response{out: postgresDown}, after: failed, rollback: response{exit: 1, stderr: "timed out"}, wantErr: ErrCommand, want: noWay, wantNoPlan: 1, wantRollbacks: 1, wantLong: 1},
 		{name: "the database was ready before the change", database: response{out: postgresReady}, after: `{"version":4,"info":{"status":"deployed"}}`, wantErr: ErrRolledBack, want: back, wantRollbacks: 1, wantLong: 3},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -254,7 +254,7 @@ func TestAFailedRepairOfTheDatabaseKeepsTheNewValues(t *testing.T) {
 			require.ErrorContains(t, err, tt.want)
 			require.Equal(t, tt.wantNoPlan, strings.Count(warnings, noPlan))
 			require.Len(t, callsWith(t, calls, "helm --kube-context prod --namespace nullify rollback nullify 3"), tt.wantRollbacks)
-			require.Len(t, callsWith(t, calls, "--timeout 45m"), tt.wantLong, "the change, then the rollback and the licence values after it")
+			require.Len(t, callsWith(t, calls, "--timeout 45m"), tt.wantLong, "the change, a rollback to a revision that was ready, and the licence values after a rollback")
 		})
 	}
 }
