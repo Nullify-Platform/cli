@@ -70,6 +70,7 @@ case "$call" in
   *" rollout status "*) event wait; exit ;;
   *" apply -f -"*)
     if [[ "$input" == *'"kind":"Pod"'* ]]; then printf '%s' "$input" >toolbox; exit; fi ;;
+  *" create -f -") if [[ "$input" == *'"up"'* ]]; then event 'migrate up'; exit; fi ;;
   *" get pods "*"component=toolbox "*) value toolbox; printf '{"items":[%s]}' "$REPLY"; exit ;;
   *" delete pod "*) : >toolbox; exit ;;
   *" get cronjobs "*component=* | *" get cronjob "*component=*) echo '{"items":[]}'; exit ;;
@@ -133,6 +134,10 @@ type upgradeCluster struct {
 	chart     string
 	recipient string
 	backups   string
+	// skipDatabases gives --backup-skip-databases to the upgrade.
+	skipDatabases bool
+	// noRollback gives --no-rollback to the upgrade.
+	noRollback bool
 }
 
 // newUpgradeCluster makes a cluster whose workloads run. The answers of extra win
@@ -224,7 +229,7 @@ func (c *upgradeCluster) upgrade(t *testing.T, helm, stopAt string, resume bool)
 	k := testKube()
 	k.stderr = stderr
 	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: c.chart}, timeout: "45m", skipPreflight: true, backupDir: c.backups},
-		backup: backupOptions{recipient: c.recipient, timeout: "45m"}, skipVerify: true, apply: true, yes: true, resume: resume, cliVersion: "0.44.0"}
+		backup: backupOptions{recipient: c.recipient, timeout: "45m", skipDatabases: c.skipDatabases}, skipVerify: true, noRollback: c.noRollback, apply: true, yes: true, resume: resume, cliVersion: "0.44.0"}
 	err := runUpgrade(ctx, k, strings.NewReader(""), o, nil)
 	return stderr.String(), err
 }
@@ -539,6 +544,7 @@ func TestMigrateUpBeforeHelmIsRefused(t *testing.T) {
 
 			require.ErrorIs(t, err, ErrUnfinishedJournal)
 			require.ErrorContains(t, err, "upgrade --resume --apply")
+			require.ErrorContains(t, err, "a backup of the databases that was made before that migrate up")
 			require.Equal(t, before, c.events(t))
 		})
 	}
@@ -570,6 +576,157 @@ func TestUnlockBeforeHelmNamesOnlyCommandsThatWork(t *testing.T) {
 			require.Contains(t, out.String(), "next: continue it with nullify selfhosted upgrade --resume --apply --chart "+chart+" (it asks for the release name; without a terminal, add --yes), or end it with "+startAndUnlock+": it did not change the release yet\n")
 			require.NoError(t, maintenanceOff(t.Context(), testKube(), "45m", true))
 			require.Equal(t, "running", strings.TrimSpace(string(mustRead(t, filepath.Join(c.dir, "workloads")))))
+		})
+	}
+}
+
+// TestABackupAfterTheMigrationsIsNoWayBack resumes twice after migrate up. The
+// first resume makes a backup and stops while it verifies it.
+func TestABackupAfterTheMigrationsIsNoWayBack(t *testing.T) {
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+	_, err := c.upgrade(t, helmWorks, "", false)
+	require.NoError(t, err)
+	kill := slices.Index(c.events(t), "journal quiesce done") + 1
+	require.Positive(t, kill)
+	c = newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+	c.set(t, "kill", strconv.Itoa(kill))
+	_, err = c.upgrade(t, helmWorks, "", false)
+	require.Error(t, err)
+	c.revive(t)
+	c.unlock(t)
+	c.edit(t, func(j *journal) { j.record(stepMigrate, stepDone, "", time.Now().Add(-time.Hour)) })
+	c.set(t, "broken", "creators=")
+	_, err = c.upgrade(t, helmWorks, "", true)
+	require.ErrorIs(t, err, ErrBackupUnverified)
+	c.set(t, "broken", "")
+
+	_, err = c.upgrade(t, helmWorks, stepSecrets, true)
+
+	require.ErrorIs(t, err, ErrInterrupted)
+	require.True(t, c.journal(t).stepDone(stepBackup))
+	require.NotContains(t, err.Error(), "rollback --backup")
+
+	c.edit(t, func(j *journal) { j.BackupTooLate = false })
+	err = rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: c.backups, timeout: "45m", apply: true, yes: true, confirmed: true})
+	require.ErrorIs(t, err, ErrInvalidOption)
+	require.ErrorContains(t, err, "was made after the migrations")
+	require.NotContains(t, err.Error(), "rollback --backup")
+}
+
+// TestMadeTooLate compares the time of a backup with the first migrate up.
+func TestMadeTooLate(t *testing.T) {
+	first := time.Date(2026, 12, 25, 3, 0, 0, 0, time.UTC)
+	migrated := []journalStep{{Name: stepMigrate, State: stepDone, At: first.Add(2 * time.Hour)}}
+	for _, tt := range []struct {
+		name    string
+		j       journal
+		created time.Time
+		want    bool
+	}{
+		{name: "before migrate up", j: journal{MigrateUpAt: &first, Steps: migrated}, created: first.Add(-time.Minute)},
+		{name: "between two runs of migrate up", j: journal{MigrateUpAt: &first, Steps: migrated}, created: first.Add(time.Hour), want: true},
+		{name: "after migrate up, without the time of the first run", j: journal{Steps: migrated}, created: first.Add(3 * time.Hour), want: true},
+		{name: "migrate up did not run", j: journal{}, created: first},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.j.Operation, tt.j.State = operationUpgrade, journalFailed
+
+			require.Equal(t, tt.want, tt.j.madeTooLate(tt.created))
+		})
+	}
+}
+
+// TestStartMigrateUpKeepsTheFirstTime runs migrate up again.
+func TestStartMigrateUpKeepsTheFirstTime(t *testing.T) {
+	first := time.Date(2026, 12, 25, 3, 0, 0, 0, time.UTC)
+	now := first.Add(2 * time.Hour)
+	for _, tt := range []struct {
+		name string
+		j    journal
+		want time.Time
+	}{
+		{name: "the first run", want: now},
+		{name: "a second run", j: journal{MigrateUpAt: &first, Steps: []journalStep{{Name: stepMigrate, State: stepDone, At: first.Add(time.Hour)}}}, want: first},
+		{name: "a second run, and the journal has only the step", j: journal{Steps: []journalStep{{Name: stepMigrate, State: stepDone, At: first}}}, want: first},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.j.startMigrateUp(now)
+
+			require.Equal(t, tt.want, *tt.j.MigrateUpAt)
+			require.Equal(t, journalStep{Name: stepMigrate, State: stepStarted, At: now}, tt.j.step(stepMigrate))
+		})
+	}
+}
+
+// TestResumeWithoutTheDatabasesAfterTheMigrations resumes an upgrade after
+// migrate up with a backup that fails, then with the command that the error names.
+func TestResumeWithoutTheDatabasesAfterTheMigrations(t *testing.T) {
+	setForTest(t, &dumpRetryDelay, 0)
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+	_, err := c.upgrade(t, helmWorks, "", false)
+	require.NoError(t, err)
+	kill := slices.Index(c.events(t), "journal quiesce done") + 1
+	require.Positive(t, kill)
+	c = newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+	c.set(t, "kill", strconv.Itoa(kill))
+	_, err = c.upgrade(t, helmWorks, "", false)
+	require.Error(t, err)
+	c.revive(t)
+	c.unlock(t)
+	c.edit(t, func(j *journal) { j.record(stepMigrate, stepDone, "", time.Now()) })
+	c.set(t, "broken", "pg-tool dump")
+	_, err = c.upgrade(t, helmWorks, "", true)
+	require.ErrorIs(t, err, ErrCommand)
+	require.ErrorContains(t, err, "upgrade --resume --apply --chart "+chart+" --backup-skip-databases")
+
+	c.skipDatabases = true
+	printed, err := c.upgrade(t, helmWorks, "", true)
+
+	require.NoError(t, err, "%s", printed)
+	require.Equal(t, journalDone, c.journal(t).State)
+	workloads, locked := c.state(t)
+	require.Equal(t, "running", workloads)
+	require.False(t, locked)
+}
+
+// TestCheckMigratedRelease checks what maintenance off does after migrate up for
+// each answer of helm.
+func TestCheckMigratedRelease(t *testing.T) {
+	const at = "2026-12-01T00:00:00Z"
+	status := func(revision int, state, deployed string) response {
+		return response{match: "helm*status nullify*", out: fmt.Sprintf(`{"version":%d,"info":{"status":%q,"last_deployed":%q}}`, revision, state, deployed)}
+	}
+	for _, tt := range []struct {
+		name        string
+		from        int
+		releases    string
+		status      response
+		wantErr     error
+		wantWarning bool
+	}{
+		{name: "the earlier release", from: 3, releases: installed, status: status(3, "deployed", at), wantErr: ErrUnfinishedJournal},
+		{name: "a helm rollback", from: 3, releases: installed, status: status(4, "deployed", "2026-12-02T00:00:00Z")},
+		{name: "a helm upgrade that failed", from: 3, releases: installed, status: status(4, "failed", "2026-12-02T00:00:00Z"), wantWarning: true},
+		{name: "a release that was installed again", from: 3, releases: installed, status: status(3, "deployed", "2026-12-02T00:00:00Z")},
+		{name: "an unknown revision before the upgrade", releases: installed, status: status(3, "deployed", at), wantWarning: true},
+		{name: "a release that is gone", from: 3, releases: "[]", status: response{match: "helm*status nullify*", exit: 1, stderr: "Error: release: not found"}},
+		{name: "helm does not answer", from: 3, releases: installed, status: response{match: "helm*status nullify*", exit: 1, stderr: "Error: timeout"}, wantErr: ErrCommand},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{tt.status, {match: "helm*list*", out: tt.releases}})
+			var stderr bytes.Buffer
+			k := testKube()
+			k.stderr = &stderr
+			j := &journal{Operation: operationUpgrade, State: journalFailed, FromRevision: tt.from, FromDeployed: at, Steps: []journalStep{{Name: stepMigrate, State: stepDone}}}
+
+			err := checkMigratedRelease(t.Context(), k, j)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantWarning, strings.Contains(stderr.String(), "WARNING: this starts the workloads"))
 		})
 	}
 }
@@ -683,6 +840,171 @@ func TestNextBackupDir(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Equal(t, filepath.Join(dir, tt.want), got)
+		})
+	}
+}
+
+// TestResumeAfterTheMigrationsKeepsTheWorkloadsStopped resumes an upgrade whose
+// migrations ran after a run that was killed before helm upgrade. The earlier
+// release must not start on the migrated databases.
+func TestResumeAfterTheMigrationsKeepsTheWorkloadsStopped(t *testing.T) {
+	setForTest(t, &dumpRetryDelay, 0)
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	recipient := filepath.Join(fixture, "cert.pem")
+	migrated := func(j *journal) { j.record(stepMigrate, stepDone, "", time.Now()) }
+	halfMigrated := func(j *journal) { j.record(stepMigrate, stepFailed, "lock timeout", time.Now()) }
+	unknownRevision := func(j *journal) {
+		migrated(j)
+		j.FromRevision, j.FromDeployed = 0, ""
+	}
+	for _, tt := range []struct {
+		name      string
+		killAfter string
+		change    func(*journal)
+		helm      string
+		stopAt    string
+		broken    string
+		wantErr   error
+		// wantBackup tells that the error names the backup from before the migrations.
+		wantBackup bool
+	}{
+		{name: "a signal in the secrets step", killAfter: "journal backup done", change: migrated, helm: helmWorks, stopAt: stepSecrets, wantErr: ErrInterrupted, wantBackup: true},
+		{name: "a signal in the secrets step, revision unknown", killAfter: "journal backup done", change: unknownRevision, helm: helmWorks, stopAt: stepSecrets, wantErr: ErrInterrupted, wantBackup: true},
+		{name: "a signal in the secrets step after failed migrations", killAfter: "journal backup done", change: halfMigrated, helm: helmWorks, stopAt: stepSecrets, wantErr: ErrInterrupted, wantBackup: true},
+		{name: "helm upgrade fails before its revision", killAfter: "journal backup done", change: migrated, helm: helmChangesNothing, wantErr: ErrNoAutoRollback, wantBackup: true},
+		{name: "the backup fails", killAfter: "journal quiesce done", change: migrated, helm: helmWorks, broken: "pg-tool dump", wantErr: ErrCommand},
+		{name: "the backup fails, revision unknown", killAfter: "journal quiesce done", change: unknownRevision, helm: helmWorks, broken: "pg-tool dump", wantErr: ErrCommand},
+		{name: "a signal after a backup of the migrated databases", killAfter: "journal quiesce done", change: migrated, helm: helmWorks, stopAt: stepSecrets, wantErr: ErrInterrupted},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newUpgradeCluster(t, chart, recipient)
+			_, err := c.upgrade(t, helmWorks, "", false)
+			require.NoError(t, err)
+			kill := slices.Index(c.events(t), tt.killAfter) + 1
+			require.Positive(t, kill)
+			c = newUpgradeCluster(t, chart, recipient)
+			c.set(t, "kill", strconv.Itoa(kill))
+			_, err = c.upgrade(t, helmWorks, "", false)
+			require.Error(t, err)
+			c.revive(t)
+			c.unlock(t)
+			c.edit(t, tt.change)
+			c.set(t, "broken", tt.broken)
+
+			_, err = c.upgrade(t, tt.helm, tt.stopAt, true)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.ErrorIs(t, err, ErrMaintenanceKept)
+			require.Equal(t, tt.wantBackup, strings.Contains(err.Error(), "rollback --backup"))
+			require.Equal(t, "stopped", strings.TrimSpace(string(mustRead(t, filepath.Join(c.dir, "workloads")))), "%v\n%v", err, c.events(t))
+			require.True(t, c.journal(t).unfinished())
+		})
+	}
+}
+
+// TestLaterResumeKeepsNoRollback resumes with --no-rollback, then with the
+// command that the error prints. helm upgrade fails before its revision each time.
+func TestLaterResumeKeepsNoRollback(t *testing.T) {
+	setForTest(t, &dumpRetryDelay, 0)
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+	_, err := c.upgrade(t, helmWorks, "", false)
+	require.NoError(t, err)
+	kill := slices.Index(c.events(t), "journal backup done") + 1
+	require.Positive(t, kill)
+	c = newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+	c.set(t, "kill", strconv.Itoa(kill))
+	_, err = c.upgrade(t, helmWorks, "", false)
+	require.Error(t, err)
+	c.revive(t)
+	c.unlock(t)
+	c.noRollback = true
+	_, err = c.upgrade(t, helmChangesNothing, "", true)
+	require.ErrorIs(t, err, ErrCommand)
+	c.noRollback = false
+
+	_, err = c.upgrade(t, helmChangesNothing, "", true)
+
+	require.ErrorIs(t, err, ErrCommand)
+	require.True(t, c.journal(t).NoRollback)
+	workloads, _ := c.state(t)
+	require.Equal(t, "stopped", workloads, "%v", c.events(t))
+}
+
+// TestMigrateUpKilledDuringItsJob kills migrate up --resume while its Job runs.
+// An earlier migrate up of the same upgrade failed.
+// Neither a resume nor maintenance off --force starts the earlier release on the
+// migrated databases, until a helm rollback after a restore of the snapshot.
+func TestMigrateUpKilledDuringItsJob(t *testing.T) {
+	setForTest(t, &dumpRetryDelay, 0)
+	t.Setenv("K8S_CONTEXT", "prod")
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	off := func(t *testing.T, _ *upgradeCluster) error {
+		return maintenanceOff(t.Context(), testKube(), "45m", true)
+	}
+	for _, tt := range []struct {
+		name          string
+		next          func(*testing.T, *upgradeCluster) error
+		wantErr       error
+		wantWorkloads string
+	}{
+		{name: "maintenance off --force", next: off, wantErr: ErrUnfinishedJournal, wantWorkloads: "stopped"},
+		{name: "maintenance off --force after the unlock", wantErr: ErrUnfinishedJournal, wantWorkloads: "stopped",
+			next: func(t *testing.T, c *upgradeCluster) error {
+				c.unlock(t)
+				require.NotContains(t, c.journal(t).nextStep(testKube()), "or end it with")
+				return off(t, c)
+			}},
+		{name: "upgrade --resume that stops before helm upgrade", wantErr: ErrInterrupted, wantWorkloads: "stopped",
+			next: func(t *testing.T, c *upgradeCluster) error {
+				c.unlock(t)
+				_, err := c.upgrade(t, helmWorks, stepSecrets, true)
+				return err
+			}},
+		{name: "maintenance off --force after a helm rollback", wantWorkloads: "running",
+			next: func(t *testing.T, c *upgradeCluster) error {
+				c.unlock(t)
+				c.set(t, "revision", "4")
+				return off(t, c)
+			}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stoppedUpgrade := func() *upgradeCluster {
+				rendered := response{match: "helm*--set advanced.migrations.command=up --dry-run=client*", out: strings.Replace(migrationManifest, "COMMAND", "up", 1)}
+				c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"), rendered)
+				_, err := c.upgrade(t, helmWorks, "", false)
+				require.NoError(t, err)
+				kill := slices.Index(c.events(t), "journal backup done") + 1
+				require.Positive(t, kill)
+				c = newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"), rendered)
+				c.set(t, "kill", strconv.Itoa(kill))
+				_, err = c.upgrade(t, helmWorks, "", false)
+				require.Error(t, err)
+				c.revive(t)
+				c.unlock(t)
+				c.edit(t, func(j *journal) { j.record(stepMigrate, stepFailed, "lock timeout", time.Now()) })
+				return c
+			}
+			migrate := "selfhosted migrate up --resume --apply --chart " + chart
+			c := stoppedUpgrade()
+			printed, err := runCommand(t, migrate)
+			require.NoError(t, err, "%s", printed)
+			kill := slices.Index(c.events(t), "migrate up") + 1
+			require.Positive(t, kill)
+			c = stoppedUpgrade()
+			c.set(t, "kill", strconv.Itoa(kill))
+			_, err = runCommand(t, migrate)
+			require.Error(t, err)
+			c.revive(t)
+
+			err = tt.next(t, c)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			workloads, _ := c.state(t)
+			require.Equal(t, tt.wantWorkloads, workloads, "%v", c.events(t))
 		})
 	}
 }

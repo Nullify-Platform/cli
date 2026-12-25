@@ -1,8 +1,14 @@
 nullify			ca-bundle,continue,debug,github-token,host,ide,mode,model,no-color,nullify-token,org,output,permission-mode,print,quiet,resume,verbose	active
 nullify actions				active
+nullify actions answer	<id>		days,dry-run,multiple,option,other,reason,team,text,user,value	active
+nullify actions assign	<id>		dry-run,team	active
+nullify actions assign-repository	<id>		dry-run,team	active
+nullify actions dismiss	<id>		decided,dry-run,reason	active
 nullify actions get	<id>			active
 nullify actions list			limit,page,state,team	active
+nullify actions reopen	<id>		dry-run,reason	active
 nullify actions reviews			limit,page	active
+nullify actions snooze	<id>		days,dry-run,reason	active
 nullify activity			limit,page	active
 nullify agent				active
 nullify agent answer	<session-id> [request-id]		approve,deny,json,option,reason,text	active
@@ -1144,6 +1150,11 @@ nullify auth logout				active
 nullify auth status				active
 nullify auth switch			installation	active
 nullify auth token				active
+nullify autofix				active
+nullify autofix list			limit	active
+nullify autofix retry	<batch-id>		all,dry-run	active
+nullify autofix status	<batch-id>			active
+nullify autofix stop	<batch-id>		dry-run,reason	active
 nullify bughunt				active
 nullify bughunt create-bughunt-findings-allowlist		POST /dast/bughunt/findings/allowlist	data,data-file,github-installation-id	active
 nullify bughunt create-bughunt-findings-allowlist-by-id	<findingId>	POST /dast/bughunt/findings/{findingId}/allowlist	data,data-file,github-installation-id	active
@@ -1157,6 +1168,8 @@ nullify bughunt create-run-now-by-id	<suite>	POST /dast/bughunt/suites/{suite}/r
 nullify bughunt create-scans		POST /dast/bughunt/scans	data,data-file,github-installation-id	active
 nullify bughunt create-validate		POST /dast/bughunt/config/validate	data,data-file,github-installation-id	active
 nullify bughunt delete-bughunt-findings-ticket	<findingId>	DELETE /dast/bughunt/findings/{findingId}/ticket	github-installation-id	active
+nullify bughunt disable			dry-run	active
+nullify bughunt enable			dry-run	active
 nullify bughunt get-bughunt-findings	<findingId>	GET /dast/bughunt/findings/{findingId}	github-installation-id	active
 nullify bughunt get-bughunt-findings-events	<findingId>	GET /dast/bughunt/findings/{findingId}/events	github-installation-id	active
 nullify bughunt get-bughunt-scans	<scanId>	GET /dast/bughunt/scans/{scanId}	github-installation-id	active
@@ -1169,10 +1182,23 @@ nullify bughunt list-bughunt-scans		GET /dast/bughunt/scans	github-installation-
 nullify bughunt list-config		GET /dast/bughunt/config	github-installation-id	active
 nullify bughunt list-suite-runs		GET /dast/bughunt/suite-runs	github-installation-id	active
 nullify bughunt patch-allowlist	<findingId>	PATCH /dast/bughunt/findings/{findingId}/allowlist	data,data-file,github-installation-id	active
+nullify bughunt run			dry-run,intensity,suite	active
+nullify bughunt scans			limit	active
+nullify bughunt status				active
+nullify bughunt stop	<scan-id>		dry-run	active
 nullify bughunt update-config		PUT /dast/bughunt/config	data,data-file,github-installation-id	active
 nullify campaigns				active
+nullify campaigns close	<campaign-id>		dry-run	active
+nullify campaigns create			cve,cwe,description,dry-run,end,exploit-validated,finding,max-story-points,no-end-date,owner,paused,pr-budget,priority,repository-id,severity-confidence,start,team,title,type,user	active
+nullify campaigns delete	<campaign-id>		dry-run,yes	active
+nullify campaigns edit	<campaign-id>		confirm-whole-backlog,cve,cwe,description,dry-run,end,exploit-validated,finding,max-story-points,no-end-date,owner,pr-budget,priority,repository-id,severity-confidence,start,team,title,type,user	active
+nullify campaigns findings	<campaign-id>			active
 nullify campaigns get	<campaign-id>			active
 nullify campaigns list			all,limit,page	active
+nullify campaigns pause	<campaign-id>		dry-run	active
+nullify campaigns resume	<campaign-id>		dry-run	active
+nullify campaigns retry	<campaign-id> <run-id>		dry-run	active
+nullify campaigns runs	<campaign-id>		limit	active
 nullify chat	[prompt]		continue,ide,model,permission-mode,print,resume	active
 nullify ci				active
 nullify ci gate			all-repositories,repo,repository-id,severity-threshold,type	active
@@ -1266,6 +1292,7 @@ nullify packages requests deny	<request-id>		json,note	active
 nullify packages run	-- <manager> [arguments...]		managed,override-reason	active
 nullify packages shims	<new-directory>			active
 nullify pentest			app-id,app-name,github-owner,target-host	active
+nullify pentest applications				active
 nullify pentest create-allowlist-by-id	<findingId>	POST /dast/pentest/findings/{findingId}/allowlist	data,data-file,github-installation-id	active
 nullify pentest create-answer-by-id	<credentialId>	POST /dast/credentials/{credentialId}/login-assist/answer	data,data-file,github-installation-id	active
 nullify pentest create-applications		POST /dast/pentest/applications	data,data-file,github-installation-id	active
@@ -1343,6 +1370,12 @@ nullify pentest list-last		GET /dast/scans/status/last	github-installation-id	ac
 nullify pentest list-pentest-findings		GET /dast/pentest/findings	github-installation-id,is-allowlisted,is-false-positive,is-latest,is-resolved,limit,next-token,priority-label,scan-id,sort,sort-by	active
 nullify pentest list-pentest-scans		GET /dast/pentest/scans	github-installation-id,limit,next-token,offset,search,started-after,started-before,statuses	active
 nullify pentest patch-applications	<applicationId>	PATCH /dast/pentest/applications/{applicationId}	data,data-file,github-installation-id	active
+nullify pentest scans			limit	active
+nullify pentest schedule				active
+nullify pentest schedule remove	<application-id>		dry-run	active
+nullify pentest schedule set	<application-id>		cadence,credential,dry-run,first-run,stage,target-host	active
+nullify pentest schedule show	<application-id>			active
+nullify pentest stop	<scan-id>		dry-run	active
 nullify pentest update-active	<credentialId>	PUT /dast/credentials/{credentialId}/active	data,data-file,github-installation-id	active
 nullify pentest update-applications	<applicationId>	PUT /dast/pentest/applications/{applicationId}	data,data-file,github-installation-id	active
 nullify pentest update-applications-2	<applicationId>	PUT /dast/applications/{applicationId}	data,data-file,github-installation-id	active
@@ -1350,6 +1383,16 @@ nullify pentest update-credentials	<credentialId>	PUT /dast/credentials/{credent
 nullify pentest update-login-definition	<credentialId>	PUT /dast/credentials/{credentialId}/login-definition	data,data-file,github-installation-id	active
 nullify pentest update-schedule	<applicationId>	PUT /dast/pentest/applications/{applicationId}/schedule	data,data-file,github-installation-id	active
 nullify posture			all	active
+nullify pr-reviews				active
+nullify pr-reviews exempt	<pull-request-number>		dry-run,head-sha,reason,repository-id	active
+nullify pr-reviews exemptions				active
+nullify pr-reviews list			blocked,branch,limit,pr,repository-id	active
+nullify pr-reviews remove-exemption	<pull-request-number>		dry-run,reason,repository-id	active
+nullify pr-reviews start	<pull-request-number>		dry-run,repository-id	active
+nullify proposals				active
+nullify proposals accept	<proposal-id>		dry-run	active
+nullify proposals list				active
+nullify proposals reject	<proposal-id>		dry-run	active
 nullify repos				active
 nullify repos context	[owner/name]			active
 nullify review			base,fail-on,head,no-context,paths,staged	active
@@ -1357,6 +1400,7 @@ nullify sandbox				active
 nullify sbom				active
 nullify sbom get			project-id,repository-id	active
 nullify scan				active
+nullify scan repository			dry-run,repository-id,type	active
 nullify scan runs			limit,repository-id,type	active
 nullify scan start				active
 nullify scan status	<scanId>			active
@@ -1407,7 +1451,7 @@ nullify selfhosted integrations create gitlab			apply,client-id,client-secret,gi
 nullify selfhosted integrations create jira			app-dir,apply,client-id,client-secret,forge-api-token,forge-app-id,forge-email,ingress-peer-namespace,install-url,jira-site,no-browser,rotate,secret-name,test-timeout,use-forge-cli,webhook-allow-from,webhook-gateway-parent,webhook-host,webhook-ingress-class	active
 nullify selfhosted integrations create linear			apply,client-id,client-secret,ingress-peer-namespace,no-browser,rotate,secret-name,test-timeout,webhook-allow-from,webhook-gateway-parent,webhook-host,webhook-ingress-class,webhook-signing-secret	active
 nullify selfhosted integrations create slack			apply,client-id,client-secret,ingress-peer-namespace,no-browser,rotate,secret-name,signing-secret,slack-config-token,test-timeout,webhook-allow-from,webhook-gateway-parent,webhook-host,webhook-ingress-class	active
-nullify selfhosted integrations create teams			apply,client-id,client-secret,no-browser,rotate,secret-name,tenant-id,test-timeout,use-teams-cli	active
+nullify selfhosted integrations create teams			apply,client-id,client-secret,ingress-peer-namespace,no-browser,rotate,secret-name,tenant-id,test-timeout,use-teams-cli,webhook-allow-from,webhook-gateway-parent,webhook-host,webhook-ingress-class	active
 nullify selfhosted integrations list				active
 nullify selfhosted integrations setup	[name]...		apply,entra-admin-group,entra-admin-subject,entra-client-id,entra-client-secret,entra-replace-dex,entra-secret-name,entra-tenant-id,entra-use-az,gitlab-api-token,gitlab-client-id,gitlab-client-secret,gitlab-secret-name,google-admin-group,google-admin-subject,google-client-file,google-client-id,google-client-secret,google-domain,google-replace-dex,google-secret-name,ingress-peer-namespace,jira-app-dir,jira-client-id,jira-client-secret,jira-forge-api-token,jira-forge-app-id,jira-forge-email,jira-install-url,jira-secret-name,jira-site,jira-use-forge-cli,keycloak-admin-group,keycloak-admin-subject,keycloak-admin-token,keycloak-client-id,keycloak-client-secret,keycloak-issuer,keycloak-replace-dex,keycloak-secret-name,linear-client-id,linear-client-secret,linear-secret-name,linear-webhook-signing-secret,no-browser,oidc-admin-group,oidc-admin-subject,oidc-client-id,oidc-client-secret,oidc-issuer,oidc-replace-dex,oidc-secret-name,okta-admin-group,okta-admin-subject,okta-api-token,okta-client-id,okta-client-secret,okta-issuer,okta-org-url,okta-replace-dex,okta-secret-name,rotate,slack-client-id,slack-client-secret,slack-config-token,slack-secret-name,slack-signing-secret,teams-client-id,teams-client-secret,teams-secret-name,teams-tenant-id,test-timeout,use-teams-cli,webhook-allow-from,webhook-gateway-parent,webhook-host,webhook-ingress-class	active
 nullify selfhosted license				active
@@ -1473,11 +1517,32 @@ nullify session attach	<name>			active
 nullify session list			json	active
 nullify session new	<name>		agent,detach,dir,via-gateway	active
 nullify session stop	<name>		yes	active
+nullify settings				active
+nullify settings get	[section] [setting]			active
+nullify settings list				active
+nullify settings set	<section> <setting>=<value>...		dry-run	active
 nullify status				active
+nullify strategy				active
+nullify strategy accept	<strategy-id>		dry-run	active
+nullify strategy edit	<quarter>		dry-run,goals	active
+nullify strategy generate			dry-run	active
+nullify strategy proposal				active
+nullify strategy reject	<strategy-id>		dry-run	active
+nullify strategy show				active
+nullify strategy versions				active
 nullify threat				active
+nullify threat catalog			cve,ecosystem,kind,limit,page,search,severity,verdict	active
 nullify threat create			advice,article-links,cve-ids,cvss,description,ecosystem,keywords,severity,title	active
 nullify threat get	<id>			active
+nullify threat investigate	<threat-id>		again,dry-run	active
 nullify threat list			limit	active
+nullify threat notify	<investigation-id>		dry-run	active
+nullify threat progress	<investigation-id>			active
+nullify threat refresh-impact	<investigation-id>		dry-run	active
+nullify threat refresh-research	<investigation-id>		dry-run	active
+nullify threat reinvestigate	<investigation-id>		dry-run	active
+nullify threat remediate	<investigation-id>		dry-run	active
+nullify threat retry	<investigation-id>		dry-run,stage	active
 nullify tools				active
 nullify tools doctor				active
 nullify tools install	<tool>@<version>			active
@@ -1491,4 +1556,12 @@ nullify usage status				active
 nullify usage users			limit,offset,search	active
 nullify version				active
 nullify vuln	<CVE id>			active
+nullify ways-of-working				active
+nullify ways-of-working add			description,dry-run,team,title	active
+nullify ways-of-working disable-workflow	<workflow-id>		dry-run	active
+nullify ways-of-working enable-workflow	<workflow-id>		dry-run	active
+nullify ways-of-working remove	<rule-id>		dry-run,team	active
+nullify ways-of-working set	[text]		dry-run,file	active
+nullify ways-of-working show			team	active
+nullify ways-of-working workflows				active
 nullify whoami				active

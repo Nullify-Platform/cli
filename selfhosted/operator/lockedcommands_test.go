@@ -77,7 +77,7 @@ func TestCommandsHoldTheLockWhileTheyChangeTheRelease(t *testing.T) {
 		wantErr error
 	}{
 		{name: "license install", change: "helm .* upgrade nullify ", want: []string{"lock", "change", "free"},
-			cluster: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{"ai":{"mode":"byo"}}`}, {match: "helm*status nullify*", out: `{"version":4,"info":{"status":"deployed"}}`},
+			cluster: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{"ai":{"mode":"byo"}}`}, {match: "helm*status nullify*", out: `{"version":4,"info":{"status":"deployed"}}`}, {match: "helm*history nullify*", out: `[{"revision":4,"status":"deployed","chart":"nullify-1.2.0"}]`},
 				{match: "kubectl*get secret nullify-generated*", out: generatedSecretJSON("install-a")}, {match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, claims)}},
 			run: command(Options{}, "license", "install", "--pending", "--chart", "/chart", "--apply")},
 		{name: "secrets init", change: " create -f -", want: []string{"lock", "change", "free"},
@@ -347,6 +347,7 @@ func TestLicenseSettingsAfterARollback(t *testing.T) {
 			calls := fakeTools(t, []response{
 				{match: "helm*get values*", out: `{"ai":{"mode":"byo"}}`},
 				{match: "helm*status nullify*", out: `{"version":5,"info":{"status":"deployed"}}`},
+				{match: "helm*history nullify*", out: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"failed","chart":"nullify-1.3.0"},{"revision":5,"status":"deployed","chart":"nullify-1.2.0"}]`},
 				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)},
 			})
 			addFakeTool(t, calls, "kubectl", leaseKubectl+fakeTool)
