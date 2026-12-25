@@ -328,7 +328,7 @@ func TestOktaEnsureApp(t *testing.T) {
 		{name: "an application with the redirect URIs of another install is refused", listed: "[" + strings.Replace(nullifyApp, "nullify.example.com", "staging.example.com", 1) + "]", secrets: `[{"id":"ocs0"}]`, token: "env:TEST_OKTA_TOKEN", wantErr: ErrInvalidOption},
 		{name: "the application of the release is reused after a change of domain", listed: "[" + strings.Replace(nullifyApp, "nullify.example.com", "old.example.com", 1) + "]", token: "env:TEST_OKTA_TOKEN",
 			clientID: "0oaclient", existing: map[string][]byte{"client-secret": []byte("kept-secret")},
-			wantClientID: "0oaclient", wantKnown: map[string]string{"client-secret": "kept-secret"}, wantNext: []string{assign, "on the General tab of Okta application 0oa1, add the sign-in redirect URIs https://nullify.example.com/api/auth/oidc/callback and https://nullify.example.com/api/auth/cli/callback. Sign-in fails until it has them."}},
+			wantClientID: "0oaclient", wantKnown: map[string]string{"client-secret": "kept-secret"}, wantNext: []string{assign, "at https://okta.example.com, on the General tab of application 0oa1, add the sign-in redirect URIs https://nullify.example.com/api/auth/oidc/callback and https://nullify.example.com/api/auth/cli/callback. Sign-in fails until it has them."}},
 		{name: "Okta refuses the token", refuse: true, token: "env:TEST_OKTA_TOKEN", wantErr: ErrInvalidOption},
 	}
 	for _, tt := range tests {
@@ -347,6 +347,9 @@ func TestOktaEnsureApp(t *testing.T) {
 			require.Equal(t, tt.wantWrites, fake.writes)
 			require.Equal(t, tt.wantClientID, *o.answer("client-id"))
 			require.Equal(t, tt.wantKnown, o.known)
+			for i := range o.next {
+				o.next[i] = strings.Replace(o.next[i], server.URL, "https://okta.example.com", 1)
+			}
 			require.Equal(t, tt.wantNext, o.next)
 			require.NotContains(t, stderr.String(), "made-secret")
 			require.NotContains(t, stderr.String(), "rotated-secret")

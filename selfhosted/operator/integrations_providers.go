@@ -824,7 +824,7 @@ func oktaEnsureApp(ctx context.Context, cmd *cobra.Command, client *http.Client,
 	o.did(cmd.ErrOrStderr(), verb, "the Okta application %s (client %s), with %s.", app.ID, clientID, what)
 	o.next = oktaGiveAccess(ctx, client, org, token, app.ID, access)
 	if browser := api + "/auth/oidc/callback"; verb == "Reused" && !slices.Contains(app.Settings.OAuthClient.RedirectURIs, browser) {
-		o.next = append(o.next, "on the General tab of Okta application "+app.ID+", add the sign-in redirect URIs "+browser+" and "+api+"/auth/cli/callback. Sign-in fails until it has them.")
+		o.next = append(o.next, "at "+org+", on the General tab of application "+app.ID+", add the sign-in redirect URIs "+browser+" and "+api+"/auth/cli/callback. Sign-in fails until it has them.")
 	}
 	return nil
 }
