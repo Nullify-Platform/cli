@@ -258,7 +258,7 @@ func campaignInput(flags *pflag.FlagSet, now time.Time) (api.CreateManagerCampai
 
 func campaignPatch(flags *pflag.FlagSet, id string) (api.PatchManagerCampaignsCampaignIdInput, error) {
 	changed := false
-	flags.Visit(func(f *pflag.Flag) { changed = changed || slices.Contains(campaignEditFlags, f.Name) })
+	flags.Visit(func(f *pflag.Flag) { changed = changed || f.Changed && slices.Contains(campaignEditFlags, f.Name) })
 	if !changed {
 		return api.PatchManagerCampaignsCampaignIdInput{}, fmt.Errorf("%w: name at least one part of the campaign, see --help", errNothingToChange)
 	}

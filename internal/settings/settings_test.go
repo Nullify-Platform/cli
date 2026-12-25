@@ -24,9 +24,12 @@ type fakeAPI struct {
 func (f *fakeAPI) RoundTrip(r *http.Request) (*http.Response, error) {
 	status, body := http.StatusOK, f.document
 	if r.Method != http.MethodGet {
-		content, err := io.ReadAll(r.Body)
-		if err != nil {
-			return nil, err
+		var content []byte
+		if r.Body != nil {
+			var err error
+			if content, err = io.ReadAll(r.Body); err != nil {
+				return nil, err
+			}
 		}
 		f.sent = append(f.sent, r.Method+" "+r.URL.Path+" "+string(content))
 		status, body = f.status, `{}`
