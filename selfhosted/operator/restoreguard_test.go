@@ -165,6 +165,51 @@ func TestRestorePreviewWarnsAboutSharedBackupStores(t *testing.T) {
 	require.Contains(t, out, "bucket nullify-backups")
 }
 
+// TestRestoreNamesTheObjectsToMakeFirst restores a backup whose values name a
+// Secret of the operator into an empty namespace.
+func TestRestoreNamesTheObjectsToMakeFirst(t *testing.T) {
+	testHome(t)
+	dir, key := backupFixture(t)
+	planned := strings.Replace(plannedRestore, `"observability":`, `"identity":{"dex":{"connectorSecret":"sign-in"}},"advanced":{"trust":{"caConfigMap":"private-ca"}},"observability":`, 1)
+	const secretStep = "secret sign-in (identity.dex.connectorSecret): kubectl --context new --namespace nullify create secret generic sign-in --from-file="
+	const caStep = "configmap private-ca (advanced.trust.caConfigMap): kubectl --context new --namespace nullify create configmap private-ca --from-file=ca.crt=<ca.pem>"
+	for _, tt := range []struct {
+		name     string
+		args     []string
+		secret   response
+		ca       string
+		want     []string
+		wantNot  string
+		wantExit int
+	}{
+		{name: "the preview", want: []string{secretStep, caStep}, wantNot: "no such text"},
+		{name: "the preview, all there", secret: response{out: "secret/sign-in"}, ca: "configmap/private-ca", want: []string{"dry run"}, wantNot: "Make them first"},
+		{name: "apply", args: []string{"--apply", "--confirm-release", testConfirmation}, want: []string{secretStep, caStep, "Nothing changed"}, wantNot: "Target:", wantExit: ExitNeedsPerson},
+		{name: "a Secret that cannot be read", secret: response{exit: 1, stderr: "forbidden"}, args: []string{"--apply", "--confirm-release", testConfirmation}, want: []string{"read secret sign-in", "Nothing changed"}, wantNot: "create secret", wantExit: ExitFailed},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.secret.match = "kubectl*get secret sign-in *--output=name*"
+			calls := fakeToolsWithInput(t, []response{
+				tt.secret,
+				{match: "kubectl*get configmap private-ca *", out: tt.ca},
+				{match: "helm*list*", out: "[]"},
+				{match: "helm*show chart*", out: "version: 1.2.0\n"},
+				{match: "helm*--dry-run=client*", out: planned},
+			})
+
+			stdout, stderr, err := runSelfhosted(t, Options{}, append([]string{"restore", "--from", dir, "--secrets-key", key, "--kube-context", "new", "--chart", "/chart"}, tt.args...)...)
+
+			text := stdout + stderr + fmt.Sprint(err)
+			require.Equal(t, tt.wantExit, exitCode(err), text)
+			for _, want := range tt.want {
+				require.Contains(t, text, want)
+			}
+			require.NotContains(t, text, tt.wantNot)
+			requireNoWrites(t, calls)
+		})
+	}
+}
+
 func TestRestorePreviewNamesTheRuntimeServerThatTheBackupLeavesOut(t *testing.T) {
 	testHome(t)
 	dir, key := backupFixture(t)

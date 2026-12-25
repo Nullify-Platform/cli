@@ -147,6 +147,11 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 			return err
 		}
 	}
+	if !installed {
+		if err := refuseMissing(ctx, k, values, secrets); err != nil {
+			return err
+		}
+	}
 	_, _ = fmt.Fprintln(k.stderr, databaseTarget(k, values))
 	if server := values.runtimeServer(); server != "" {
 		_, _ = fmt.Fprintf(k.stderr, "note: %s\n", runtimeRestoreNote(server, installed))
