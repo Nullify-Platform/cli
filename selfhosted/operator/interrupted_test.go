@@ -1005,7 +1005,6 @@ func TestAnInterruptedBackupStartsTheWorkloads(t *testing.T) {
 func TestARunWithoutTheLockStopsOnASignal(t *testing.T) {
 	testHome(t)
 	install := "install --apply --chart /chart --skip-preflight"
-	helm := response{match: "helm*upgrade*--timeout*", out: "helm runs", exit: 1}
 	tests := []struct {
 		name     string
 		args     string
@@ -1014,10 +1013,10 @@ func TestARunWithoutTheLockStopsOnASignal(t *testing.T) {
 		want     string
 		wantNext string
 	}{
-		{name: "install, before helm", args: install + " -f /tmp/values.yaml", list: "[]", signalAt: "nullify-generated", want: "helm did not start", wantNext: "Next: nullify selfhosted install"},
-		{name: "install, while helm runs", args: install + " -f /tmp/values.yaml", list: "[]", signalAt: "helm runs", want: "release nullify can be partly installed", wantNext: "Next: nullify selfhosted status"},
+		{name: "install, before helm", args: install + " -f /tmp/values.yaml", list: "[]", signalAt: "context prod", want: "helm did not start", wantNext: "Next: nullify selfhosted install"},
+		{name: "install, while helm runs", args: install + " -f /tmp/values.yaml", list: "[]", signalAt: "installing release nullify", want: "release nullify can be partly installed", wantNext: "Next: nullify selfhosted status"},
 		{name: "upgrade --no-maintenance", args: "upgrade --apply --yes --confirm-release " + testConfirmation + " --no-backup --no-maintenance --skip-verify --chart /chart -f /tmp/values.yaml --skip-preflight",
-			list: installed, signalAt: "helm runs", want: "release nullify can be partly upgraded", wantNext: "Next: nullify selfhosted status"},
+			list: installed, signalAt: "upgrading release nullify", want: "release nullify can be partly upgraded", wantNext: "Next: nullify selfhosted status"},
 		{name: "upgrade --no-maintenance, before helm", args: "upgrade --apply --yes --confirm-release " + testConfirmation + " --no-backup --no-maintenance --skip-verify --chart /chart -f /tmp/values.yaml",
 			list: installed, signalAt: "step preflight", want: "release nullify was not upgraded", wantNext: "Next: nullify selfhosted upgrade"},
 		{name: "backup", args: "backup --apply --skip-databases --dir DIR --recipient CERT --chart CHART",
@@ -1026,8 +1025,9 @@ func TestARunWithoutTheLockStopsOnASignal(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeToolsWithInput(t, []response{
-				helm,
+				{match: "helm*upgrade*--timeout*", exit: 1},
 				{match: "helm*list*", out: tt.list},
+				{match: "helm*get metadata*", out: deployed},
 				{match: "helm*--dry-run=client*", out: plannedExternal},
 				{match: "helm*get values*", out: "{}"},
 				{match: "kubectl*get configmap nullify-operator*", out: operator},
