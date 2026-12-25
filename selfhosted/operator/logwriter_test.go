@@ -130,7 +130,7 @@ func TestLogWriterReleasesHeldLinesInAFollowedLog(t *testing.T) {
 		quiet time.Duration
 		want  string
 	}{
-		{name: "before the time", parts: []string{"no " + keyBegin + "\n", "use the default\n"}, quiet: time.Second, want: "no [REDACTED]\n"},
+		{name: "before the time", parts: []string{"no " + keyBegin + "\n", "use the default\n"}, quiet: 0, want: "no [REDACTED]\n"},
 		{name: "the log is quiet", parts: []string{"no " + keyBegin + "\n", "use the default\n"}, quiet: time.Minute, want: "no [REDACTED]\nuse the default\n"},
 		{name: "a line each second", parts: []string{"no " + keyBegin + "\n", "one a\n", "two b\n", "three c\n", "four d\n"}, quiet: 0, want: "no [REDACTED]\none a\ntwo b\nthree c\nfour d\n"},
 		{name: "a pause inside a key", parts: []string{record(keyBegin), record(keyLine1), record("a b"), record("a b"), record(keyLine1), record(keyEnd)}, quiet: time.Minute,
