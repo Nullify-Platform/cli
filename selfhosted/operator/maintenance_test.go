@@ -267,20 +267,25 @@ func TestMaintenanceUnlock(t *testing.T) {
 // second one ends what the first one left.
 func TestUnlockNamesTheNextCommand(t *testing.T) {
 	const killed, earlier = "other@laptop/run-1", "other@laptop/run-0"
+	const configAgain = "next: check the release with nullify selfhosted health, then run the same command again: it applies the values that the release does not have yet. " +
+		"If that run changed Secret keys, make the application read them with kubectl --context prod --namespace nullify rollout restart deployment --selector app.kubernetes.io/instance=nullify\n"
 	const uninstallAgain = "next: run the same nullify selfhosted uninstall command again. Or, to keep the release, start its workloads with nullify selfhosted maintenance off --apply\n"
 	tests := []struct {
 		name      string
 		operation string
 		journal   string
 		releases  string
+		pending   string
 		want      string
+		wantFreed int
 	}{
 		{name: "uninstall", operation: operationUninstall, journal: earlier, releases: installed, want: uninstallAgain},
 		{name: "uninstall that replaced an unfinished journal", operation: operationUninstall, journal: killed, releases: installed, want: uninstallAgain},
 		{name: "uninstall that removed the release", operation: operationUninstall, journal: earlier, releases: "[]",
 			want: "next: the release is not installed any more. If the uninstall was with --purge, run the same command again to delete what is left\n"},
 		{name: "migrate", operation: operationMigrate, journal: earlier, releases: installed, want: "next: run nullify selfhosted migrate up --apply again with the same options\n"},
-		{name: "a configuration change", operation: operationConfig, journal: earlier, releases: installed, want: "next: check the release with nullify selfhosted health, then run the same command again: it applies the values that the release does not have yet\n"},
+		{name: "a configuration change", operation: operationConfig, journal: earlier, releases: installed, want: configAgain},
+		{name: "a configuration change in helm upgrade", operation: operationConfig, journal: earlier, releases: installed, pending: pendingUpgrade, want: configAgain, wantFreed: 1},
 		{name: "secrets rotate", operation: operationRotate, journal: earlier, releases: installed, want: "next: run the same nullify selfhosted secrets rotate command again: until then, the workloads can have different values\n"},
 		{name: "restore before its journal", operation: operationRestore, journal: earlier, releases: installed, want: "next: the restore stopped before its first change: run it again\n"},
 		{name: "restore that finished", operation: operationRestore, journal: killed, releases: installed},
@@ -292,6 +297,8 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 			c := newUpgradeCluster(t, "", "", response{match: "helm*list*", out: tt.releases})
 			c.set(t, "journal", journalConfigMap(t, journal{Operation: operationUpgrade, Holder: tt.journal, State: journalDone}))
 			c.set(t, "lease", strings.Replace(leaseJSON(t, killed, time.Now()), `"`+operationUpgrade+`"`, `"`+tt.operation+`"`, 1))
+			c.set(t, "pending", tt.pending)
+			c.set(t, "made", time.Now().Add(-time.Minute).UTC().Format(time.RFC3339))
 			unlock := removeLock + " --apply --yes --confirm-release " + testConfirmation
 
 			c.set(t, "broken", "delete lease")
@@ -302,6 +309,8 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 			printed, err := runCommand(t, unlock)
 			require.NoError(t, err, printed)
 			require.Contains(t, printed, "maintenance status shows the journal)\n"+tt.want+"nullify selfhosted: context prod")
+			freed := slices.DeleteFunc(c.events(t), func(event string) bool { return event != "revision failed" })
+			require.Len(t, freed, tt.wantFreed)
 			_, locked := c.state(t)
 			require.False(t, locked)
 		})

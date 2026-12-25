@@ -601,6 +601,7 @@ func commandRoot(t *testing.T, args ...string) (*cobra.Command, *bytes.Buffer) {
 
 func TestCommandsRespectTheMaintenanceLock(t *testing.T) {
 	testHome(t)
+	t.Setenv("TEST_SECRET", "made-up-value")
 	runHolder(t, "me@host/run-1")
 	running := journalConfigMap(t, journal{Operation: operationUpgrade, Holder: "other@laptop/run-0", State: journalRunning})
 	lock := []response{
@@ -618,6 +619,8 @@ func TestCommandsRespectTheMaintenanceLock(t *testing.T) {
 			responses: []response{{match: "helm*list*", out: "[]"}, {match: "helm*--dry-run=client*", out: plannedExternal}}},
 		{name: "uninstall", args: []string{"uninstall", "--apply", "--confirm-release", testConfirmation},
 			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: "{}"}}},
+		{name: "integrations create", args: []string{"integrations", "create", "slack", "--apply", "--yes", "--slack-client-id", "1.2", "--slack-client-secret", "env:TEST_SECRET", "--slack-signing-secret", "env:TEST_SECRET"},
+			responses: []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{"domain":"a.example"}`}, {match: "helm*get metadata*", out: deployed}}},
 		{name: "a restore of the key Secrets", args: []string{"restore", "--apply", "--yes", "--secrets-only", "--from", "{backup}", "--secrets-key", "{backup-key}"}},
 		{name: "a restore of the data", args: []string{"restore", "--apply", "--yes", "--confirm-release", testConfirmation, "--from", "{backup}", "--secrets-key", "{backup-key}", "--chart", "/chart"},
 			responses: []response{{match: "helm*list*", out: "[]"}, {match: "helm*show chart*", out: "version: 1.2.0\n"}, {match: "helm*--dry-run=client*", out: plannedRestore}}},

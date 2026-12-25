@@ -54,7 +54,7 @@ func (r *configRun) hold(ctx context.Context) error {
 	err := runHeld(sig, k, holder, operationConfig, r.apply)
 	switch {
 	case errors.Is(err, ErrLeaseLost):
-		return fmt.Errorf("%w. Another run can change release %s now, so this one did not roll it back. When that run ended, run nullify selfhosted health, then the same command again", err, k.release)
+		return r.lost(err)
 	case err != nil && !r.started:
 		if errors.Is(err, ErrInterrupted) {
 			err = errors.Join(errStoppedEarly, err)
@@ -66,9 +66,24 @@ func (r *configRun) hold(ctx context.Context) error {
 			undoCtx = sig.cleanup
 		}
 		undoCtx, stopLease := holdLease(undoCtx, k, holder, operationConfig)
-		err = errors.Join(r.undo(undoCtx, err), stopLease(), interruption(undoCtx))
+		undone := r.undo(undoCtx, err)
+		if lost := stopLease(); errors.Is(lost, ErrLeaseLost) {
+			return r.lost(errors.Join(err, lost))
+		}
+		err = errors.Join(undone, interruption(undoCtx))
 	}
 	return errors.Join(err, freeLock(sig.cleanup, k, holder, operationConfig))
+}
+
+// lost explains a run that another one took the Lease from. It names no
+// command that changes the release, because the other run can work on it.
+func (r *configRun) lost(err error) error {
+	return fmt.Errorf("%w. Another run can change release %s now, so this one stopped, and did not complete a rollback. When that run ended, run nullify selfhosted health, then the same command again", err, r.k.release)
+}
+
+// restartHint is the command with which the Deployments read changed Secrets.
+func (r *configRun) restartHint() string {
+	return r.k.kubectlHint("rollout restart deployment --selector " + releaseSelector(r.k.release))
 }
 
 func (r *configRun) apply(ctx context.Context) error {
@@ -112,7 +127,7 @@ func (r *configRun) apply(ctx context.Context) error {
 		}
 		runErr = r.postgres.keptError(k, last.Version, runErr, stateErr)
 		if stateErr != nil && len(r.snapshots) > 0 {
-			return fmt.Errorf("%w. The new Secret keys stay too. To make the application read them, run %s", runErr, k.kubectlHint("rollout restart deployment --selector "+releaseSelector(k.release)))
+			return fmt.Errorf("%w. The new Secret keys stay too. To make the application read them, run %s", runErr, r.restartHint())
 		}
 		if stateErr != nil {
 			return runErr
@@ -147,7 +162,7 @@ func (r *configRun) record(runCtx context.Context, runErr error) error {
 	r.result.Revision, _ = currentRevision(ctx, k)
 	if r.o.writesSecrets() {
 		if err := restartDeployments(runCtx, k, out, r.options.timeout); err != nil {
-			return errors.Join(runErr, err)
+			return errors.Join(runErr, fmt.Errorf("release %s has the new values and the new Secret keys, but its Deployments did not all restart to read the keys: %w. Run %s", k.release, err, r.restartHint()))
 		}
 	}
 	setData(out, r.result)

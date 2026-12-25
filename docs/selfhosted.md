@@ -292,7 +292,10 @@ start, the error prints `maintenance off --apply --force`.
 
 `config set`, `config unset`, `integrations create` and `sso create` hold the
 lock while they apply a change, and free it at the end. A failure or a signal
-puts the earlier values back first. A second Ctrl-C stops that at once.
+puts the earlier values back first. A second Ctrl-C stops that at once. The new
+values stay after a repair of a stopped PostgreSQL that helm applied, and after a
+signal in the last step, in which the Deployments restart to read new Secret
+keys: the error then says so and names the restart command.
 
 A run that was killed, or whose machine is gone, cannot clean up: its lock
 stays for up to 2 hours, and the workloads can be stopped. `maintenance status`,

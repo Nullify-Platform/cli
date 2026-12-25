@@ -481,7 +481,8 @@ func (s maintenanceState) afterUnlock(ctx context.Context, k *kube) (string, err
 	case operationRotate:
 		return "run the same nullify selfhosted secrets rotate command again: until then, the workloads can have different values", nil
 	case operationConfig:
-		return "check the release with nullify selfhosted health, then run the same command again: it applies the values that the release does not have yet", nil
+		return "check the release with nullify selfhosted health, then run the same command again: it applies the values that the release does not have yet. If that run changed Secret keys, make the application read them with " +
+			k.kubectlHint("rollout restart deployment --selector "+releaseSelector(k.release)), nil
 	case operationUnlock, "":
 		return "", nil
 	default:
@@ -504,6 +505,8 @@ func unlockAgain(err error) error {
 // over before it changes anything and deletes it last, so it never changes the
 // journal or the Pods of a run that starts at the same time. The Lease keeps the
 // operation of the run that ended, so an unlock that is cut off can run again.
+// A configuration change has no journal that a later command continues, so the
+// unlock marks the revision failed that its helm command left pending.
 func maintenanceUnlock(ctx context.Context, k *kube, in io.Reader, apply, yes bool, confirmRelease string) error {
 	lease, err := readLease(ctx, k)
 	if err != nil {
@@ -555,8 +558,15 @@ func maintenanceUnlock(ctx context.Context, k *kube, in io.Reader, apply, yes bo
 	if lease == nil {
 		deleteEndedToolboxes(ctx, k, holder)
 	}
+	unlocked := time.Now()
 	if err := releaseLease(ctx, k, holder); err != nil {
 		return unlockAgain(err)
+	}
+	if lease != nil && lease.operation() == operationConfig {
+		dead := &journal{Operation: operationUpgrade, State: journalFailed, UpdatedAt: unlocked}
+		if err := freeStaleRevision(ctx, k, dead, defaultHelmWait.String(), time.Now()); err != nil {
+			return fmt.Errorf("the maintenance lock of release %s is removed, but helm does not accept a change yet: %w", k.release, err)
+		}
 	}
 	_, _ = fmt.Fprintf(k.stdout, "maintenance lock of release %s removed; the workloads stay as they are (nullify selfhosted maintenance status shows the journal)\n", k.release)
 	if next != "" {
