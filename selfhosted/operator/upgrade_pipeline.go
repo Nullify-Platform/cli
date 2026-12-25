@@ -720,7 +720,7 @@ func runHeld(sig *heldSignals, k *kube, holder, operation string, run func(conte
 	if err != nil && sig.run.Err() != nil && !errors.Is(err, ErrLeaseLost) {
 		err = errors.Join(ErrInterrupted, err)
 		if sig.interrupted() {
-			_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: interrupted; the CLI now puts the release back as the journal requires. Press Ctrl-C again to stop at once")
+			_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: interrupted; the CLI now cleans up, and its last lines tell the state of the release. Press Ctrl-C again to stop at once")
 		}
 	}
 	return err

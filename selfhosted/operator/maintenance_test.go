@@ -325,6 +325,7 @@ func TestUnlockWithoutAHelmRecord(t *testing.T) {
 func TestUnlockNamesTheNextCommand(t *testing.T) {
 	const killed, earlier = "other@laptop/run-1", "other@laptop/run-0"
 	const configAgain = "next: check the release with nullify selfhosted health, then run the same command again: it applies the values that the release does not have yet. " +
+		"When that command was an upgrade or a rollback, run nullify selfhosted license install --pending --apply instead: only the licence settings were left. " +
 		"If that run changed Secret keys, make the application read them with kubectl --context prod --namespace nullify rollout restart deployment --selector app.kubernetes.io/instance=nullify\n"
 	const uninstallAgain = "next: run the same nullify selfhosted uninstall command again. Or, to keep the release, start its workloads with nullify selfhosted maintenance off --apply\n"
 	tests := []struct {
@@ -350,6 +351,7 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 		{name: "a configuration change whose revision the first unlock could not mark", operation: operationConfig, journal: earlier, releases: installed, pending: pendingUpgrade, broken: " replace -f -", want: configAgain, wantFreed: 1},
 		{name: "a configuration change of a release that is gone", operation: operationConfig, journal: earlier, releases: "[]", pending: pendingUpgrade, want: configAgain},
 		{name: "secrets rotate", operation: operationRotate, journal: earlier, releases: installed, want: "next: run the same nullify selfhosted secrets rotate command again: until then, the workloads can have different values\n"},
+		{name: "a command that writes no journal", operation: operationSecretsInit, journal: earlier, releases: installed, want: "next: run the same nullify selfhosted secrets init command again: it completes what that run did not\n"},
 		{name: "restore before its journal", operation: operationRestore, journal: earlier, releases: installed, want: "next: the restore stopped before its first change: run it again\n"},
 		{name: "restore that finished", operation: operationRestore, journal: killed, releases: installed},
 	}

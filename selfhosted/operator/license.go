@@ -174,7 +174,7 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 				return fmt.Errorf("the licence is stored in Secret %s, but its settings are not applied to the release: %w. "+
 					"After that, run the same license install command again", o.secret, err)
 			}
-			if err := s.reapplyLicenseValues(cmd.Context(), cmd, k); err != nil {
+			if err := s.applyLicenseSettings(cmd, k); err != nil {
 				return fmt.Errorf("the licence is stored in Secret %s and stays there; only its settings are not applied to the release: %w. "+
 					"To try again, run the same license install command again", o.secret, err)
 			}
@@ -236,7 +236,43 @@ func (s *settings) finishPendingLicense(cmd *cobra.Command, k *kube, none error)
 	if err := checkReleaseFree(cmd.Context(), k, time.Now()); err != nil {
 		return fmt.Errorf("%w. Nothing changed", err)
 	}
-	return s.reapplyLicenseValues(cmd.Context(), cmd, k)
+	return s.applyLicenseSettings(cmd, k)
+}
+
+// applyLicenseSettings gives the release the settings of its licence under the
+// maintenance Lease. It takes no Lease when the release has them. A helm command
+// that a signal ended leaves a pending revision, which helm refuses to upgrade: it is
+// marked failed, so that the same command can run again.
+func (s *settings) applyLicenseSettings(cmd *cobra.Command, k *kube) error {
+	drift, err := s.releaseLicenseDrift(cmd.Context(), k)
+	if err != nil || len(drift) == 0 {
+		return err
+	}
+	if err := checkReleaseFree(cmd.Context(), k, time.Now()); err != nil {
+		return err
+	}
+	return holdFor(cmd.Context(), k, operationConfig, "", func(ctx, cleanup context.Context) error {
+		if err := freeStaleRevision(ctx, k, nil, s.timeoutValue(), time.Now()); err != nil {
+			return err
+		}
+		err := s.reapplyLicenseValues(ctx, cmd, k)
+		if interruption(ctx) == nil {
+			return err
+		}
+		return errors.Join(err, endPendingRevision(cleanup, k))
+	})
+}
+
+// applyLicenseCommand applies the settings of the stored licence to the release.
+const applyLicenseCommand = "nullify selfhosted license install --pending --apply"
+
+// licenseAfterRollback is applyLicenseSettings after a rollback, which the operator
+// must not run again when only the licence settings fail.
+func (s *settings) licenseAfterRollback(cmd *cobra.Command, k *kube) error {
+	if err := s.applyLicenseSettings(cmd, k); err != nil {
+		return fmt.Errorf("the rollback is complete, do not run it again. The licence settings need your action, and %s applies them: %w", applyLicenseCommand, err)
+	}
+	return nil
 }
 
 func licenseShowCommand(s *settings) *cobra.Command {

@@ -94,18 +94,20 @@ func resetRuntimeAfterProviderRestore(ctx context.Context, k *kube, o releaseOpt
 	if !allowed {
 		return "", fmt.Errorf("%w: the workloads must be stopped, because this removes the locks of running scans. Run nullify selfhosted maintenance on --stop-temporal --apply, then this command again, then nullify selfhosted maintenance off --apply", ErrWritersRunning)
 	}
-	if failedUpgrade {
-		if err := quiesce(ctx, k, values, cleanupRolloutLimit.String()); err != nil {
-			return "", fmt.Errorf("stop the workloads of the failed upgrade: %w", err)
+	if err := repairUnderLease(ctx, k, operationResetRuntime, func(ctx context.Context) error {
+		if failedUpgrade {
+			if err := quiesce(ctx, k, values, cleanupRolloutLimit.String()); err != nil {
+				return fmt.Errorf("stop the workloads of the failed upgrade: %w", err)
+			}
+			if err := deleteMigrations(ctx, k, cleanupRolloutLimit.String()); err != nil {
+				return err
+			}
 		}
-		if err := deleteMigrations(ctx, k, cleanupRolloutLimit.String()); err != nil {
-			return "", err
+		if err := runMigrationJob(ctx, k, job, k.stdout); err != nil {
+			return err
 		}
-	}
-	if err := runMigrationJob(ctx, k, job, k.stdout); err != nil {
-		return job.name, err
-	}
-	if err := reopenBackfill(ctx, k); err != nil {
+		return reopenBackfill(ctx, k)
+	}); err != nil {
 		return job.name, err
 	}
 	next := "Start the workloads with nullify selfhosted maintenance off --apply"
