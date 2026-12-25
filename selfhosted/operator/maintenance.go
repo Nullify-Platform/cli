@@ -124,9 +124,10 @@ func stopFailedUpgrade(ctx context.Context, k *kube, values *chartValues, j *jou
 }
 
 // checkMaintenanceOff refuses what maintenance off refuses, for its preview and
-// before its first change: without force, a run that is in progress and an
-// unfinished upgrade, rollback or restore, which it would end. With force, it
-// warns about what the change ends. It returns the journal, or nil.
+// before its first change: the start of a release that cannot use its databases,
+// and, without force, a run that is in progress and an unfinished upgrade,
+// rollback or restore, which it would end. With force, it warns about what the
+// change ends. It returns the journal, or nil.
 func checkMaintenanceOff(ctx context.Context, k *kube, force bool) (*journal, error) {
 	j, err := readJournal(ctx, k)
 	if err != nil {
@@ -137,6 +138,9 @@ func checkMaintenanceOff(ctx context.Context, k *kube, force bool) (*journal, er
 		return nil, err
 	}
 	if err := j.checkKeysFitData(); err != nil {
+		return nil, err
+	}
+	if err := refuseEarlierRelease(ctx, k, j); err != nil {
 		return nil, err
 	}
 
@@ -161,6 +165,24 @@ func checkMaintenanceOff(ctx context.Context, k *kube, force bool) (*journal, er
 		return nil, lockedError(ctx, k, lease)
 	}
 	return j, nil
+}
+
+// refuseEarlierRelease fails when the start of the workloads would start the
+// release from before an unfinished upgrade on databases that migrate up changed
+// for the new one.
+func refuseEarlierRelease(ctx context.Context, k *kube, j *journal) error {
+	if !j.unfinished() || !j.migrateUpRan() || j.FromRevision == 0 {
+		return nil
+	}
+	revision, _, err := deployedRevision(ctx, k)
+	if err != nil {
+		return fmt.Errorf("%w. migrate up ran for the unfinished upgrade, so the workloads start only when helm tells the revision of the release", err)
+	}
+	if revision != j.FromRevision {
+		return nil
+	}
+	return fmt.Errorf("%w: migrate up started for the upgrade of release %s to %s, and the release still is the earlier one, which cannot use the new schema: %s",
+		ErrUnfinishedJournal, k.release, firstNonEmpty(j.To, j.ChartVersion, "the target"), j.nextStep(k))
 }
 
 // maintenanceOff starts the stopped workloads, resumes the CronJobs, closes

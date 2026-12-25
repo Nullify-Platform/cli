@@ -241,10 +241,13 @@ func (j *journal) nextStep(k *kube) string {
 // giveUpHint tells how to end an upgrade, a rollback or a restore that failed,
 // without a new run. It is empty after a run that was killed, except before helm
 // upgrade: the workloads could start on a release or on databases that are half
-// changed. It is also empty when maintenance off refuses to start the workloads.
+// changed. It is also empty when maintenance off refuses to start the workloads,
+// or can refuse it because helm upgrade did not finish after migrate up.
 func (j *journal) giveUpHint() string {
 	switch {
 	case j.checkKeysFitData() != nil:
+		return ""
+	case j.migrateUpRan() && j.step(stepUpgrade).State != stepDone:
 		return ""
 	case j.beforeHelm():
 		return ", or end it with " + startAndUnlock + ": it did not change the release yet"
@@ -366,6 +369,13 @@ func (j *journal) beforeHelm() bool {
 // databases can have the new schema, which the earlier release cannot use.
 func (j *journal) migrationsStarted() bool {
 	return j.step(stepUpgrade).State != "" || j.step(stepMigrate).State != ""
+}
+
+// migrateUpRan reports that migrate up started for an upgrade to another schema.
+// Until helm makes a new revision, the release is the earlier one.
+func (j *journal) migrateUpRan() bool {
+	sameSchema := j.MigrationKey != "" && j.MigrationKey == j.TargetMigrationKey
+	return j.Operation == operationUpgrade && j.step(stepMigrate).State != "" && !sameSchema
 }
 
 // takesBack reports that the backup of the upgrade has the databases from
