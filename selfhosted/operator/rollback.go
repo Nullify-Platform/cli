@@ -323,6 +323,11 @@ func (j *journal) changedSteps() []journalStep {
 // migrations and helm made no revision, their Job is not of a revision, so helm
 // would keep it and the next upgrade would not migrate the restored databases.
 func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *chartValues, manifest backupManifest, revision helmRevision, added newObjects, o rollbackOptions) error {
+	startTimeout := o.timeout
+	if revision.Status == "failed" {
+		startTimeout = cleanupTimeout(o.timeout)
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: helm recorded revision %d as failed, so its workloads may never become ready: the rollback waits at most %s for them\n", revision.Revision, startTimeout)
+	}
 	steps := []struct {
 		name string
 		run  func() error
@@ -361,9 +366,9 @@ func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *ch
 			if err := added.delete(ctx, k, o.timeout); err != nil {
 				return err
 			}
-			return helmRollback(ctx, k, o.timeout, revision.Revision)
+			return helmRollback(ctx, k, startTimeout, revision.Revision)
 		}},
-		{stepResume, func() error { return resumeWorkloads(ctx, k, o.timeout) }},
+		{stepResume, func() error { return resumeWorkloads(ctx, k, startTimeout) }},
 	}
 	for _, step := range steps {
 		if err := runStep(cleanup, k, j, step.name, step.run); err != nil {

@@ -884,8 +884,14 @@ func backupCommand(s *settings) *cobra.Command {
 			if o.quiesce {
 				backupRun = quiescedBackup
 			}
-			if err := backupRun(cmd.Context(), k, o); err != nil {
-				return result, err
+			ctx := cmd.Context()
+			if !o.quiesce {
+				stoppable, stop := interruptible(ctx)
+				defer stop()
+				ctx = stoppable
+			}
+			if err := backupRun(ctx, k, o); err != nil {
+				return result, stoppedRun(ctx, err, "No backup was written", "")
 			}
 			if !o.inCluster {
 				if manifest, err := readBackup(o.output, true); err == nil {

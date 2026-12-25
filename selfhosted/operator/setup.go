@@ -1017,6 +1017,8 @@ var everyRunSteps = []string{setupStepLicense, setupStepVerify}
 // steps runs the steps of setup --apply that did not finish in an earlier
 // run, and records each step in the setup state.
 func (r *setupRun) steps(ctx context.Context) error {
+	ctx, stop := interruptible(ctx)
+	defer stop()
 	k := r.k
 	if r.state == nil {
 		r.state = &setupState{}
@@ -1132,9 +1134,6 @@ func (r *setupRun) pullSecret(ctx context.Context) error {
 }
 
 func (r *setupRun) preflight(ctx context.Context) error {
-	ctx, stop := interruptible(ctx)
-	defer stop()
-
 	rep := &report{out: r.out(), table: true}
 	preflight(ctx, r.k, r.values, rep)
 	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false, bootstrap: r.bootstrap != nil || r.databasesExist}

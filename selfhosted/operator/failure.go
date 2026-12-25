@@ -68,6 +68,7 @@ var failureClasses = []failureClass{
 	{err: ErrLeaseLost, code: "lock-lost", exit: ExitBusy, next: "maintenance status"},
 	{err: ErrReleaseChanged, code: "release-changed", exit: ExitBusy, retrySafe: true},
 	{err: errStoppedEarly, code: "interrupted", exit: ExitFailed, retrySafe: true},
+	{err: ErrSetupIncomplete, code: "setup-incomplete", exit: ExitFailed, retrySafe: true},
 	{err: ErrInterrupted, code: "interrupted", exit: ExitFailed, next: "maintenance status"},
 	{err: ErrMaintenanceKept, code: "maintenance-kept", exit: ExitFailed, next: "maintenance status"},
 	{err: ErrMaintenanceLocked, code: "locked", exit: ExitBusy, retrySafe: true, next: "maintenance status"},
@@ -94,7 +95,6 @@ var failureClasses = []failureClass{
 	{err: release.ErrCLITooOld, code: "cli-too-old", exit: ExitFailed},
 	{err: ErrNamespaceMissing, code: "namespace-missing", exit: ExitUsage},
 	{err: ErrKeysLost, code: "keys-lost", exit: ExitFailed, next: "doctor --fix"},
-	{err: ErrSetupIncomplete, code: "setup-incomplete", exit: ExitFailed, retrySafe: true},
 	{err: ErrChecksFailed, code: "checks-failed", exit: ExitFailed, retrySafe: true, next: "doctor --fix"},
 	{err: ErrPodRefused, code: "pod-refused", exit: ExitFailed, next: "doctor"},
 	{err: ErrPodBlocked, code: "pod-blocked", exit: ExitFailed, retrySafe: true, next: "doctor"},
@@ -179,6 +179,14 @@ func (s *settings) failed(cmd *cobra.Command, args []string, err error) error {
 	case ErrSetupIncomplete:
 		f.next = s.sameCommand(cmd, args)
 	case ErrInterrupted:
+		var run *interruptedRun
+		if errors.As(err, &run) {
+			f.next, f.retrySafe = s.sameCommand(cmd, args), run.next == ""
+			if run.next != "" {
+				f.next = "nullify selfhosted " + run.next + s.targetFlags()
+			}
+			break
+		}
 		if s.changesCluster(cmd) && s.commandName(cmd) != "selfhosted doctor" {
 			f.next = "nullify selfhosted " + class.next + s.targetFlags()
 			break

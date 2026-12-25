@@ -607,12 +607,15 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 
 	u := &upgradeRun{k: k, o: o, in: in, values: values, want: firstNonEmpty(want, values.chartVersion), now: time.Now, cleanup: context.WithoutCancel(ctx)}
 	if o.noMaintenance {
-		if !holdsLease(ctx) {
-			if err := checkReleaseFree(ctx, k, u.now()); err != nil {
-				return err
-			}
+		if holdsLease(ctx) {
+			return u.run(ctx)
 		}
-		return u.run(ctx)
+		if err := checkReleaseFree(ctx, k, u.now()); err != nil {
+			return err
+		}
+		ctx, stop := interruptible(ctx)
+		defer stop()
+		return stoppedRun(ctx, u.run(ctx), fmt.Sprintf("release %s can be partly upgraded", k.release), "status")
 	}
 
 	stopped := false
@@ -1141,15 +1144,9 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 	r := &report{out: io.Discard, table: true}
 	preflight(ctx, u.k, u.values, r)
 	checkLicense(ctx, u.k, u.values, r)
-	podCtx, stop := ctx, func() {}
-	if u.o.noMaintenance && !holdsLease(ctx) {
-		podCtx, stop = interruptible(ctx)
-	}
-	checkPlannedPods(podCtx, u.k, u.values, true, r)
-	interrupted := interruption(podCtx)
-	stop()
-	if interrupted != nil {
-		return fmt.Errorf("preflight: %w", interrupted)
+	checkPlannedPods(ctx, u.k, u.values, true, r)
+	if err := interruption(ctx); err != nil {
+		return fmt.Errorf("preflight: %w", err)
 	}
 	checked := &report{out: u.k.stdout, table: true, revise: reviseUpgrade(ctx, u.k)}
 	for _, result := range r.results {
@@ -1512,7 +1509,7 @@ func (u *upgradeRun) keepLock(ctx context.Context, failed string, interrupted bo
 // maintenance lock, because only a backup can return data that a migration
 // changed. When it does not handle the failure, the error tells why the
 // rollback did not start or did not finish.
-func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr error) (bool, error) {
+func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr error) (handled bool, err error) {
 	k, j := u.k, u.journal
 	revision, err := currentRevision(ctx, k)
 	if err != nil {
@@ -1552,6 +1549,12 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 		if err := joinLicenseSecretFor(ctx, k, j.FromRevision); err != nil {
 			return false, fmt.Errorf("helm was not rolled back: %w", err)
 		}
+		ctx, stopLease := holdLease(ctx, k, holder, j.Operation)
+		defer func() {
+			if lost := stopLease(); errors.Is(lost, ErrLeaseLost) {
+				handled, err = true, fmt.Errorf("%w; %w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock", runErr, lost)
+			}
+		}()
 		if err := helmRollback(ctx, k, u.o.release.timeout, j.FromRevision); err != nil {
 			return false, fmt.Errorf("the automatic helm rollback to revision %d failed: %w", j.FromRevision, err)
 		}
