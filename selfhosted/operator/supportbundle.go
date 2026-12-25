@@ -102,7 +102,7 @@ func supportBundle(ctx context.Context, k *kube, output, since string, summaryOn
 
 	if err := errors.Join(collectErr, archive.Close(), gz.Close(), file.Close()); err != nil {
 		_ = os.Remove(output)
-		return fmt.Errorf("write support bundle %s: %w. The incomplete file was removed: free space or choose another --output, then run the command again", output, err)
+		return fmt.Errorf("write support bundle %s: %w. The incomplete file was removed: free space or choose another --file, then run the command again", output, err)
 	}
 	if summaryOnly {
 		_, _ = fmt.Fprintf(k.stdout, "wrote %s (pod health counts only)\n", output)
@@ -122,6 +122,7 @@ type summaryContainerState struct {
 }
 
 type summaryContainer struct {
+	Name      string                `json:"name"`
 	Restarts  uint32                `json:"restartCount"`
 	State     summaryContainerState `json:"state"`
 	LastState summaryContainerState `json:"lastState"`
@@ -253,8 +254,9 @@ func (b *bundle) podDetails(ctx context.Context, namespace, dir, since string) {
 					Type   string `json:"type"`
 					Status string `json:"status"`
 				} `json:"conditions"`
-				InitContainers []summaryContainer `json:"initContainerStatuses"`
-				Containers     []summaryContainer `json:"containerStatuses"`
+				InitContainers      []summaryContainer `json:"initContainerStatuses"`
+				Containers          []summaryContainer `json:"containerStatuses"`
+				EphemeralContainers []summaryContainer `json:"ephemeralContainerStatuses"`
 			} `json:"status"`
 		} `json:"items"`
 	}
@@ -272,22 +274,30 @@ func (b *bundle) podDetails(ctx context.Context, namespace, dir, since string) {
 		if !ready {
 			b.kubectl(ctx, dir+"describe/"+pod.Metadata.Name+".txt", "describe", "pod", pod.Metadata.Name, "--namespace", namespace)
 		}
-		b.logs(ctx, dir+"logs/"+pod.Metadata.Name+".log", pod.Metadata.Name, "--namespace", namespace, "--all-containers", "--prefix", "--since="+since)
-		if restarted(pod.Status.InitContainers) || restarted(pod.Status.Containers) {
-			b.logs(ctx, dir+"logs/"+pod.Metadata.Name+".previous.log", pod.Metadata.Name, "--namespace", namespace, "--all-containers", "--prefix", "--previous")
-		}
+		containers := slices.Concat(pod.Status.InitContainers, pod.Status.Containers, pod.Status.EphemeralContainers)
+		b.podLogs(ctx, namespace, dir+"logs/"+pod.Metadata.Name, since, pod.Metadata.Name, containers)
 	}
 }
 
-// restarted reports whether a container restarted, so that the log of its
-// previous run holds the cause of a crash.
-func restarted(containers []summaryContainer) bool {
+// podLogs adds the logs of a pod, and for each container that ran before the
+// log of its previous run, which holds the cause of a crash. kubectl ends the
+// read of all containers at the first one without a log, so after a failure it
+// reads each container on its own. path is the path of the files without
+// their suffix. The masking of a JSON line needs the prefix.
+func (b *bundle) podLogs(ctx context.Context, namespace, path, since, pod string, containers []summaryContainer) {
+	logs, err := b.readLogs(ctx, pod, "--namespace", namespace, "--all-containers", "--prefix", "--since="+since)
+	if err == nil || len(containers) == 0 {
+		b.addRead(path+".log", logs, err)
+	}
+
 	for _, c := range containers {
-		if c.Restarts > 0 {
-			return true
+		if err != nil {
+			b.logs(ctx, path+"."+c.Name+".log", pod, "--namespace", namespace, "--container="+c.Name, "--prefix", "--since="+since)
+		}
+		if c.Restarts > 0 || c.LastState.Terminated != nil {
+			b.logs(ctx, path+"."+c.Name+".previous.log", pod, "--namespace", namespace, "--container="+c.Name, "--prefix", "--previous")
 		}
 	}
-	return false
 }
 
 // bundleLogBytes bounds the log of each container in a support bundle, so a
@@ -299,9 +309,15 @@ func (b *bundle) kubectl(ctx context.Context, path string, args ...string) {
 	b.addRead(path, out, err)
 }
 
-// logs adds the output of kubectl logs --prefix, with the last bundleLogBytes
-// of each container.
+// logs adds the output of readLogs.
 func (b *bundle) logs(ctx context.Context, path string, args ...string) {
+	out, err := b.readLogs(ctx, args...)
+	b.addRead(path, out, err)
+}
+
+// readLogs returns the output of kubectl logs --prefix, with the last
+// bundleLogBytes of each container.
+func (b *bundle) readLogs(ctx context.Context, args ...string) ([]byte, error) {
 	args = append([]string{"logs"}, args...)
 	tail := &logTail{limit: bundleLogBytes}
 	var stderr bytes.Buffer
@@ -309,7 +325,7 @@ func (b *bundle) logs(ctx context.Context, path string, args ...string) {
 	if err != nil {
 		err = clusterError(fmt.Errorf("%w: %s", err, toolError(stderr.String())))
 	}
-	b.addRead(path, tail.bytes(), err)
+	return tail.bytes(), err
 }
 
 // addRead adds what a read of the cluster returned, also when it failed after a

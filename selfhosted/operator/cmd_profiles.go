@@ -73,12 +73,12 @@ func profileAddCommand(s *settings) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			p.Name = args[0]
 			p.KubeContext = firstNonEmpty(p.KubeContext, s.kubeContext)
-			p.Kubeconfig = firstNonEmpty(p.Kubeconfig, s.kubeconfig)
+			p.Kubeconfig = fullPath(firstNonEmpty(p.Kubeconfig, s.kubeconfig))
 			p.Namespace = firstNonEmpty(p.Namespace, s.namespace)
 			p.Release = firstNonEmpty(p.Release, s.release)
 			p.Host = firstNonEmpty(p.Host, s.g.host)
 			p.DistURL = firstNonEmpty(p.DistURL, s.g.distURL)
-			p.License = firstNonEmpty(p.License, s.g.license)
+			p.License = fullPath(firstNonEmpty(p.License, s.g.license))
 			if p.License != "" {
 				if err := profileFromLicense(&p); err != nil {
 					return err

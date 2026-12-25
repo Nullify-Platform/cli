@@ -15,6 +15,8 @@ const (
 	licenseRenewFix = "Ask Nullify for a new licence, then run " + licenseInstallHint
 	// licenseRenewNextStep is the formatted next step for human-readable licence status output.
 	licenseRenewNextStep = "Ask Nullify for a new licence, then run: " + licenseInstallHint
+	// licenseNoRenewal says that the licence sync does not run for the install.
+	licenseNoRenewal = "This install does not receive a renewal from Nullify: install each licence file with " + licenseInstallHint
 )
 
 // Licence status values returned by evaluateLicenseClaims.
@@ -49,6 +51,8 @@ type LicenseStatus struct {
 	DaysUntilGraceEnd int        `json:"daysUntilGraceEnd"`
 	Warning           string     `json:"warning,omitempty"`
 	NextStep          string     `json:"nextStep,omitempty"`
+	// RenewalNote says that the installed licence is not renewed by itself, and what to do.
+	RenewalNote string `json:"renewalNote,omitempty"`
 }
 
 // daysRemaining returns the whole days from now until target, or 0 when target is not after now.
@@ -258,6 +262,11 @@ func printLicenseStatus(w io.Writer, st LicenseStatus, now time.Time) error {
 	}
 	if st.NextStep != "" {
 		if err := line("Next step:    %s", st.NextStep); err != nil {
+			return err
+		}
+	}
+	if st.RenewalNote != "" {
+		if err := line("Renewal:      %s", st.RenewalNote); err != nil {
 			return err
 		}
 	}

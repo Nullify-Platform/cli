@@ -102,6 +102,29 @@ func interruptible(ctx context.Context) (context.Context, func()) {
 	}
 }
 
+// interruptedRun is an error of a run without the maintenance Lease that a
+// signal stopped. next is the nullify selfhosted command to run then, or "" for
+// the same command, which continues or repeats the run, with the switches of flags added.
+type interruptedRun struct {
+	err   error
+	next  string
+	flags []string
+}
+
+func (e *interruptedRun) Error() string { return e.err.Error() }
+
+func (e *interruptedRun) Unwrap() error { return e.err }
+
+// stoppedRun returns err as an interruptedRun when a signal cancelled ctx. hint
+// says what the run left behind.
+func stoppedRun(ctx context.Context, err error, hint, next string, flags ...string) error {
+	cause := interruption(ctx)
+	if err == nil || cause == nil {
+		return err
+	}
+	return &interruptedRun{err: fmt.Errorf("%w. %s: %w", cause, hint, err), next: next, flags: flags}
+}
+
 // untilDone runs step, which waits for a person, and returns ErrInterrupted
 // when done closes first. A step that then still waits changes nothing.
 func untilDone(done <-chan struct{}, step func() error) error {

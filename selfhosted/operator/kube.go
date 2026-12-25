@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/nullify-platform/cli/selfhosted/internal/redact"
@@ -476,6 +477,13 @@ const commandWaitDelay = 5 * time.Second
 func streamEnv(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, env []string, what, name string, args ...string) error {
 	command := exec.CommandContext(ctx, name, args...)
 	command.WaitDelay = commandWaitDelay
+	if name == "helm" {
+		// helm install and helm upgrade record the revision as failed when they get
+		// this signal. A killed helm leaves the release pending.
+		command.Cancel = func() error {
+			return command.Process.Signal(syscall.SIGTERM)
+		}
+	}
 	command.Env = env
 	command.Stdin = stdin
 	command.Stdout = stdout
