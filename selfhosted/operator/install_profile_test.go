@@ -737,7 +737,7 @@ func TestSettingsInstallProfile(t *testing.T) {
 	}{
 		{
 			name:     "installLicense overrides licence file path",
-			settings: &settings{g: globalOptions{license: airgappedPath}, installLicense: &installLicenseFile{claims: gatewayClaims}},
+			settings: &settings{g: globalOptions{license: airgappedPath}, installLicense: &installLicenseFile{parsedLicense: parsedLicense{claims: gatewayClaims}}},
 			wantMode: DeploymentModeConnectedGateway,
 			wantAir:  false,
 		},
@@ -776,12 +776,12 @@ func TestDistributionClientPolicy(t *testing.T) {
 	airgapped := LicenseClaims{ID: "lic-air", Region: "eu", Connectivity: "airgapped"}
 
 	tests := []struct {
-		name                   string
-		settings               *settings
-		claims                 LicenseClaims
-		allowConnectedDownload bool
-		wantClient             bool
-		wantErr                error
+		name       string
+		settings   *settings
+		claims     LicenseClaims
+		purpose    licensePurpose
+		wantClient bool
+		wantErr    error
 	}{
 		{
 			name:       "connected profile with connected licence",
@@ -796,31 +796,31 @@ func TestDistributionClientPolicy(t *testing.T) {
 			wantErr:  errAirgapped,
 		},
 		{
-			name:                   "connected machine allows offline artifact download for air-gapped licence",
-			settings:               &settings{},
-			claims:                 airgapped,
-			allowConnectedDownload: true,
-			wantClient:             true,
+			name:       "connected machine allows offline artifact download for air-gapped licence",
+			settings:   &settings{},
+			claims:     airgapped,
+			purpose:    forDownload,
+			wantClient: true,
 		},
 		{
-			name:                   "air-gapped profile refuses offline artifact download for air-gapped licence",
-			settings:               &settings{g: globalOptions{hasProfile: true, profile: profile.Install{Name: "lab", Connectivity: profile.Airgapped}}},
-			claims:                 airgapped,
-			allowConnectedDownload: true,
-			wantErr:                errAirgapped,
+			name:     "air-gapped profile refuses offline artifact download for air-gapped licence",
+			settings: &settings{g: globalOptions{hasProfile: true, profile: profile.Install{Name: "lab", Connectivity: profile.Airgapped}}},
+			claims:   airgapped,
+			purpose:  forDownload,
+			wantErr:  errAirgapped,
 		},
 		{
-			name:                   "air-gapped profile refuses offline artifact download for connected licence",
-			settings:               &settings{g: globalOptions{hasProfile: true, profile: profile.Install{Name: "lab", Connectivity: profile.Airgapped}}},
-			claims:                 connected,
-			allowConnectedDownload: true,
-			wantErr:                errAirgapped,
+			name:     "air-gapped profile refuses offline artifact download for connected licence",
+			settings: &settings{g: globalOptions{hasProfile: true, profile: profile.Install{Name: "lab", Connectivity: profile.Airgapped}}},
+			claims:   connected,
+			purpose:  forDownload,
+			wantErr:  errAirgapped,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			client, err := tt.settings.distributionClientWith(bundle, tt.claims, tt.allowConnectedDownload)
+			client, err := tt.settings.distributionClient(parsedLicense{bundle: bundle, claims: tt.claims}, nil, tt.purpose)
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.wantClient, client != nil)
 		})

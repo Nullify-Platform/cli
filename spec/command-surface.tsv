@@ -1217,7 +1217,7 @@ nullify daemon stop				active
 nullify deps				active
 nullify deps analyze			base,fail-on,format,head,idempotency-seed,repo,wait,wait-interval,wait-timeout	active
 nullify doctor			firewall,json,managed,no-cache,report,shell	active
-nullify findings			all,debug,from,limit,priority,repo,severity,status,to,type	active
+nullify findings			all,debug,from,include-pr-branches,limit,priority,repo,severity,status,to,type	active
 nullify findings allowlist	<finding-id>		allowlist-type,reason,type	active
 nullify findings archive	<finding-id>		type	active
 nullify findings create-ticket	<finding-id>		type	active
@@ -1227,7 +1227,7 @@ nullify findings fix-diff	<finding-id>		type	active
 nullify findings fix-status	<finding-id>		type	active
 nullify findings get	<finding-id>		type	active
 nullify findings get-feedback	<finding-id>			active
-nullify findings list			all,debug,from,limit,priority,repo,severity,status,to,type	active
+nullify findings list			all,debug,from,include-pr-branches,limit,priority,repo,severity,status,to,type	active
 nullify findings mark-false-positive	<finding-id>		reason,type	active
 nullify findings triage	<finding-id>		type	active
 nullify findings unallowlist	<finding-id>		reason,type	active

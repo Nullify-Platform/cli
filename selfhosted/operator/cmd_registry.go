@@ -111,16 +111,16 @@ func registryStatusCommand(s *settings) *cobra.Command {
 			if s.installProfile().IsAirgapped() {
 				r.skip("registry login", "the install is air-gapped")
 			} else {
-				lic, claims, p, err := s.installedLicense(cmd.Context(), k)
+				lic, err := s.installedLicense(cmd.Context(), k)
 				switch {
-				case err != nil && s.g.license == "" && s.installLicense == nil && !errors.Is(err, ErrLicenseInvalid):
+				case err != nil && !s.hasLocalLicense() && !errors.Is(err, ErrLicenseInvalid):
 					r.skip("registry login", "no --license, no licence in the install profile and no readable cluster licence Secret")
 				case err != nil:
 					r.add(checkResult{check: "registry login", status: statusFail, detail: err.Error(), fix: distributionFix(err)})
-				case p.IsAirgapped():
+				case s.installProfileFor(lic.claims).IsAirgapped():
 					r.skip("registry login", "the install is air-gapped")
 				default:
-					if token, address, err := s.registryTokenFor(cmd.Context(), lic, claims, s.releaseOfLicence(cmd.Context(), k, claims, values)); err != nil {
+					if token, address, err := s.registryTokenFor(cmd.Context(), lic, s.releaseOfLicence(cmd.Context(), k, lic.claims, values)); err != nil {
 						r.add(checkResult{check: "registry login", status: statusFail, detail: err.Error(), fix: distributionFix(err)})
 					} else {
 						r.pass("registry login", fmt.Sprintf("%s until %s, from %s", token.Registry, token.ExpiresAt.UTC().Format(time.RFC3339), address))
@@ -150,7 +150,7 @@ func registryStatusCommand(s *settings) *cobra.Command {
 // that claims name, else nil: the current context can be another install, and
 // the credential of a local licence must not go to the address of that one.
 func (s *settings) releaseOfLicence(ctx context.Context, k *kube, claims LicenseClaims, values *chartValues) *chartValues {
-	if values == nil || values.Advanced.Images.PullCredentials.TokenServiceURL == "" || s.installLicense == nil && s.g.license == "" {
+	if values == nil || values.Advanced.Images.PullCredentials.TokenServiceURL == "" || !s.hasLocalLicense() {
 		return values
 	}
 	bundle, err := licenseSecretBundle(ctx, k)
@@ -200,11 +200,11 @@ func registryPullSecretCommand(s *settings) *cobra.Command {
 				plan.Secrets = append(plan.Secrets, namespace+"/"+secretName)
 			}
 			if !apply {
-				_, claims, _, err := s.installedLicense(cmd.Context(), k)
+				lic, err := s.installedLicense(cmd.Context(), k)
 				if err != nil {
 					return err
 				}
-				address, err := s.distributionFor(claims, values)
+				address, err := s.distributionFor(lic.claims, values)
 				if err != nil {
 					return err
 				}
@@ -296,20 +296,20 @@ func (s *settings) writePullSecrets(ctx context.Context, k *kube, values *chartV
 // renewal file of --license has no credential, so the credential of the
 // licence Secret is used with it. values is nil without a release.
 func (s *settings) registryToken(ctx context.Context, k *kube, values *chartValues) (release.RegistryToken, distributionAddress, error) {
-	lic, claims, _, err := s.installedLicense(ctx, k)
+	lic, err := s.installedLicense(ctx, k)
 	if err != nil {
 		return release.RegistryToken{}, distributionAddress{}, err
 	}
-	return s.registryTokenFor(ctx, lic, claims, values)
+	return s.registryTokenFor(ctx, lic, values)
 }
 
 // registryTokenFor gets a registry login from the address of distributionFor.
-func (s *settings) registryTokenFor(ctx context.Context, lic LicenseBundle, claims LicenseClaims, values *chartValues) (release.RegistryToken, distributionAddress, error) {
-	client, err := s.distributionClientFor(lic, claims, values, false)
+func (s *settings) registryTokenFor(ctx context.Context, lic parsedLicense, values *chartValues) (release.RegistryToken, distributionAddress, error) {
+	client, err := s.distributionClient(lic, values, forOperation)
 	if err != nil {
 		return release.RegistryToken{}, distributionAddress{}, err
 	}
-	address, err := s.distributionFor(claims, values)
+	address, err := s.distributionFor(lic.claims, values)
 	if err != nil {
 		return release.RegistryToken{}, distributionAddress{}, err
 	}

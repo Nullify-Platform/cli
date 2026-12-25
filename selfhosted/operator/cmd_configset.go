@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -112,6 +113,9 @@ type configChangeOptions struct {
 	// secrets are the Secrets that the change writes before the upgrade,
 	// such as the keys of an integration or of an AI provider.
 	secrets []secretWrite
+	// unread are the Secrets of the change that have the new keys already,
+	// while the Deployments did not restart to read them.
+	unread []string
 	// checkOnly stops after the render: the chart accepts the values, and
 	// nothing is printed or changed.
 	checkOnly bool
@@ -122,18 +126,26 @@ type configChangeOptions struct {
 // dropUnchangedSecrets reads each Secret that the change writes, and leaves
 // out the writes whose keys have these values already, so that a run with
 // the same answers writes nothing and restarts nothing. It returns the names
-// of the Secrets that stay as they are.
+// of the Secrets that stay as they are, and keeps those that the Deployments
+// did not read yet, because the restart of an earlier run failed.
 func dropUnchangedSecrets(ctx context.Context, k *kube, o *configChangeOptions) ([]string, error) {
 	current := map[string]map[string][]byte{}
+	marked := map[string]bool{}
 	for _, write := range o.secrets {
-		_, data, _, err := readSecret(ctx, k, write.name)
+		secret, data, _, err := readSecret(ctx, k, write.name)
 		if err != nil {
 			return nil, err
 		}
 		current[write.name] = data
+		marked[write.name] = secret.Metadata.Annotations[unreadKeysAnnotation] != ""
 	}
 	changed, unchanged := changedSecretWrites(o.secrets, current)
 	o.secrets = changed
+	for _, name := range unchanged {
+		if marked[name] {
+			o.unread = append(o.unread, name)
+		}
+	}
 	return unchanged, nil
 }
 
@@ -196,6 +208,17 @@ func snapshotSecrets(ctx context.Context, k *kube, writes []secretWrite) ([]secr
 	return snapshots, nil
 }
 
+// existingSecrets returns the Secrets that were there before the change.
+func existingSecrets(snapshots []secretSnapshot) []string {
+	var names []string
+	for _, snapshot := range snapshots {
+		if snapshot.found {
+			names = append(names, snapshot.name)
+		}
+	}
+	return names
+}
+
 // restorePatch is the merge patch that gives the Secret its earlier keys
 // again, or nil when the change made the Secret.
 func (s secretSnapshot) restorePatch() map[string]any {
@@ -235,16 +258,21 @@ func restoreSecretKeys(ctx context.Context, k *kube, snapshots []secretSnapshot)
 	return " Secret " + strings.Join(names, ", ") + " has its earlier keys again.", nil
 }
 
-// writeSecretKeys writes the keys of each Secret, and returns the earlier
-// keys for restoreAfter. When a write fails, it restores the Secrets before
-// it returns the error.
-func writeSecretKeys(ctx context.Context, k *kube, writes []secretWrite) ([]secretSnapshot, error) {
+// unreadKeysAnnotation is on a Secret from the write of new keys until the
+// Deployments restarted to read them, so that the next run does a restart
+// that failed or that a stop prevented.
+const unreadKeysAnnotation = "nullify.io/unread-keys"
+
+// writeSecretKeys writes the keys of each Secret with the annotations marks,
+// and returns the earlier keys for restoreAfter. When a write fails, it
+// restores the Secrets before it returns the error.
+func writeSecretKeys(ctx context.Context, k *kube, writes []secretWrite, marks map[string]string) ([]secretSnapshot, error) {
 	snapshots, err := snapshotSecrets(ctx, k, writes)
 	if err != nil {
 		return nil, err
 	}
-	for _, secret := range writes {
-		if err := upsertSecret(ctx, k, secret.name, secret.data, false, true); err != nil {
+	for i, secret := range writes {
+		if err := secret.write(ctx, k, snapshots[i].found, marks); err != nil {
 			return nil, restoreAfter(ctx, k, snapshots, err)
 		}
 	}
@@ -268,10 +296,40 @@ type secretWrite struct {
 	data map[string][]byte
 }
 
-// writesSecrets reports a change that writes keys to a Secret, which the
-// Deployments read only after a restart.
-func (o *configChangeOptions) writesSecrets() bool {
-	return len(o.secrets) > 0
+// write adds the keys and the annotations marks to the Secret in one call.
+func (s secretWrite) write(ctx context.Context, k *kube, found bool, marks map[string]string) error {
+	if !found {
+		return createSecret(ctx, k, secretPlan{name: s.name, secretType: "Opaque", annotations: marks}, s.data)
+	}
+	labels, annotations := secretMetadata(k.release)
+	maps.Copy(annotations, marks)
+	return mergePatchSecret(ctx, k, s.name, map[string]any{
+		"metadata": map[string]any{"labels": labels, "annotations": annotations}, "data": encodeData(s.data)})
+}
+
+// newKeys returns the Secrets with keys that the Deployments read only after
+// a restart.
+func (o *configChangeOptions) newKeys() []string {
+	names := slices.Clone(o.unread)
+	for _, write := range o.secrets {
+		names = append(names, write.name)
+	}
+	return names
+}
+
+// restartForKeys restarts the Deployments of the release, and removes
+// unreadKeysAnnotation from the Secrets that they read then.
+func restartForKeys(ctx context.Context, k *kube, out io.Writer, timeout string, secrets []string) error {
+	if err := restartDeployments(ctx, k, out, timeout); err != nil {
+		return err
+	}
+	if len(secrets) == 0 {
+		return nil
+	}
+	if _, err := k.kubectlIn(ctx, append(append([]string{"annotate", "secret"}, secrets...), unreadKeysAnnotation+"-")...); err != nil {
+		return fmt.Errorf("the Deployments restarted, but the annotation %s of Secret %s stays, so the next run with the same keys restarts them again: %w", unreadKeysAnnotation, strings.Join(secrets, ", "), err)
+	}
+	return nil
 }
 
 func configSetCommand(s *settings) *cobra.Command {
@@ -619,19 +677,22 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			_, _ = fmt.Fprintf(out, "Secret %s: unchanged.\n", name)
 		}
 	}
+	if len(o.unread) > 0 && !quiet {
+		_, _ = fmt.Fprintf(out, "The Deployments of the release did not restart after the last change of Secret %s, so they restart to read it.\n", strings.Join(o.unread, ", "))
+	}
 	for _, secret := range o.secrets {
 		if !quiet {
 			_, _ = fmt.Fprintf(out, "Secret %s: sets %s (values not shown), then the Deployments of the release restart to read them.\n", secret.name, strings.Join(sortedKeys(secret.data), ", "))
 		}
 	}
 	again := false
-	if !valuesChange && !o.writesSecrets() {
+	if !valuesChange && len(o.secrets) == 0 {
 		if again = seen.Status == "failed"; again {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: release %s has these values, but helm did not complete revision %d: --apply gives them to it again\n", k.release, seen.Revision)
 		}
 		valuesChange = again
 	}
-	if !valuesChange && !o.writesSecrets() {
+	if !valuesChange && len(o.newKeys()) == 0 {
 		down, err := bundledPostgresDown(ctx, k)
 		if err != nil {
 			return err
@@ -837,7 +898,7 @@ func (s *settings) installedChart(cmd *cobra.Command, k *kube) (chartSource, fun
 		return chart, cleanup, nil
 	}
 
-	bundle, claims, _, err := s.installedLicense(ctx, k)
+	lic, err := s.installedLicense(ctx, k)
 	if err != nil {
 		chart, err := resolveInstalledChart(ctx, k, "", "")
 		if err != nil {
@@ -849,7 +910,7 @@ func (s *settings) installedChart(cmd *cobra.Command, k *kube) (chartSource, fun
 	if err != nil {
 		return chartSource{}, nil, fmt.Errorf("read the chart version of release %s: %w", k.release, err)
 	}
-	return s.chartOfVersion(cmd, &installLicenseFile{bundle: bundle, claims: claims}, metadata.Version)
+	return s.chartOfVersion(cmd, lic, metadata.Version)
 }
 
 // scriptChart returns the chart whose operator scripts run on this machine:
@@ -868,47 +929,32 @@ func (s *settings) scriptChart(cmd *cobra.Command, k *kube) (chartSource, func()
 		private, _, cleanup, err := privateChart(path, sum)
 		return chartSource{ref: private}, cleanup, err
 	}
-	bundle, claims, _, err := s.installedLicense(cmd.Context(), k)
+	lic, err := s.installedLicense(cmd.Context(), k)
 	if err != nil {
 		return chartSource{}, nil, fmt.Errorf("%w: this machine has no signed chart %s, and %v. Then %s", ErrNoChart, metadata.Version, err, scriptChartHint)
 	}
-	return s.chartOfVersion(cmd, &installLicenseFile{bundle: bundle, claims: claims}, metadata.Version)
+	return s.chartOfVersion(cmd, lic, metadata.Version)
 }
 
 // chartOfVersion returns the signed chart of version, or of the newest
-// release that the licence allows when version is empty. cleanup removes the
-// private chart copy.
-func (s *settings) chartOfVersion(cmd *cobra.Command, lic *installLicenseFile, version string) (chartSource, func(), error) {
+// release that the licence allows when version is empty. It takes the release
+// cache of this machine first, because a download counts against the daily
+// limit of the licence. cleanup removes the private chart copy.
+func (s *settings) chartOfVersion(cmd *cobra.Command, lic parsedLicense, version string) (chartSource, func(), error) {
 	if err := s.checkReleaseKeyFileLicense(lic.claims); err != nil {
 		return chartSource{}, nil, err
 	}
+	if version != "" {
+		if path, found, sum, err := s.cachedChart(version); err == nil {
+			return privateSignedChart(cmd.ErrOrStderr(), path, found, sum)
+		}
+	}
 
-	saved := s.version
-	s.version = version
-	err := s.cachedOrLicensedChart(cmd, lic)
-	s.version = saved
+	chart, cleanup, err := s.signedChart(cmd, lic, version)
 	if err != nil {
 		return chartSource{}, nil, fmt.Errorf("get the signed chart %s: %w", firstNonEmpty(version, "of the newest release"), err)
 	}
-	chart := chartSource{ref: s.chart}
-	s.chart = ""
-	cleanup := func() {}
-	if s.removeChart != nil {
-		cleanup, s.removeChart = s.removeChart, nil
-	}
 	return chart, cleanup, nil
-}
-
-// cachedOrLicensedChart sets --chart to the chart of s.version from the
-// release cache of this machine, because a download counts against the daily
-// limit of the licence, else to the signed chart of the licence.
-func (s *settings) cachedOrLicensedChart(cmd *cobra.Command, lic *installLicenseFile) error {
-	if s.version != "" {
-		if path, version, sum, err := s.cachedChart(s.version); err == nil {
-			return s.useSignedChart(cmd.ErrOrStderr(), path, version, sum)
-		}
-	}
-	return s.licensedChart(cmd, lic)
 }
 
 // chartWithoutRelease returns the signed chart of version for a release that
@@ -920,12 +966,12 @@ func (s *settings) chartWithoutRelease(cmd *cobra.Command, k *kube, version stri
 		return chartSource{ref: private}, cleanup, err
 	}
 
-	bundle, claims, _, err := s.installedLicense(cmd.Context(), k)
+	lic, err := s.installedLicense(cmd.Context(), k)
 	if err != nil {
 		return chartSource{}, nil, fmt.Errorf("%w: release %s is not installed and this machine has no chart %s. Pass --license with your licence file to download it, or --chart with the chart archive of the release",
 			ErrNoChart, k.release, version)
 	}
-	return s.chartOfVersion(cmd, &installLicenseFile{bundle: bundle, claims: claims}, version)
+	return s.chartOfVersion(cmd, lic, version)
 }
 
 // currentRevision returns the helm revision of the release.

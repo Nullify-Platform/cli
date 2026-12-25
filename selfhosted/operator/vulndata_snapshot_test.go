@@ -8,11 +8,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/selfhosted/release"
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 func TestVerifyDBSnapshot(t *testing.T) {
 	f := newReleaseFixture(t)
-	keys := release.Keys{f.signer.key}
+	keys := trust.KeySet{f.signer.key}
 	dump := "PGDMP snapshot"
 	write := func(t *testing.T, d DBSnapshotDescriptor, dumpBody string) string {
 		t.Helper()
@@ -50,7 +51,7 @@ func TestVerifyDBSnapshot(t *testing.T) {
 			p := write(t, good, dump)
 			writeFile(t, filepath.Dir(p), good.ID+".json.sig", string(f.signer.sign(t, []byte("other"))))
 			return p
-		}, wantErr: release.ErrBadSignature},
+		}, wantErr: trust.ErrBadSignature},
 		{name: "not a snapshot descriptor", path: func(t *testing.T) string {
 			bad := good
 			bad.Format = VulnDataFormat

@@ -81,20 +81,20 @@ func (f *sourceFlags) source(ctx context.Context, s *settings, k *kube) (release
 		return src, nil
 	}
 
-	bundle, claims, p, err := s.installedLicense(ctx, k)
+	lic, err := s.installedLicense(ctx, k)
 	if err != nil {
 		if !errors.Is(err, ErrLicenseInvalid) && s.g.distURL == "" {
 			return src, nil
 		}
 		return nil, err
 	}
-	if !p.CanCallDistribution() {
+	if !s.installProfileFor(lic.claims).CanCallDistribution() {
 		return src, nil
 	}
-	if _, err := s.distributionURL(claims); errors.Is(err, ErrInvalidOption) {
+	if _, err := s.distributionURL(lic.claims); errors.Is(err, ErrInvalidOption) {
 		return src, nil
 	}
-	if src.channel, err = s.channelFor(ctx, bundle, claims); err != nil {
+	if src.channel, err = s.channel(ctx, lic, forOperation); err != nil {
 		return nil, err
 	}
 	src.channel.Cache = cache
@@ -365,6 +365,9 @@ func (o *upgradeOptions) validate(s *settings) error {
 		return fmt.Errorf("%w: --resume needs --apply", ErrInvalidOption)
 	case o.resume && (o.to != "" || len(s.values) > 0 || len(o.release.set) > 0 || o.release.backupDir != ""):
 		return fmt.Errorf("%w: --resume takes the target, values and backup of the journal; give none of --to, -f, --set and --backup-dir (--chart only to confirm the unverified chart of the journal)", ErrInvalidOption)
+	case o.resume && (o.noBackup || o.backup.skipDatabases || o.backupVulnDatabase || o.backupSkipVulnDatabase || o.backup.recipient != "" || o.skipVerify):
+		return fmt.Errorf("%w: --resume keeps the backup and the checks of the journal; give none of --no-backup, --backup-skip-databases, --backup-include-vuln-database, --backup-skip-vuln-database, --backup-recipient and --skip-verify. "+
+			"To change them, end the upgrade and start a new one (nullify selfhosted maintenance status prints how)", ErrInvalidOption)
 	case o.resume && o.noMaintenance:
 		return fmt.Errorf("%w: --resume needs the journal that --no-maintenance does not write", ErrInvalidOption)
 	case o.to != "" && s.chart != "":
@@ -650,14 +653,11 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 			"When an earlier migrate up of this upgrade stopped while it ran, the databases can have the new schema already. Then add --no-rollback to the command below. To go back after helm upgrade started, use rollback --backup only with a backup "+
 			"of the databases that was made before that migrate up; without one, use a snapshot of your database provider from before it. The upgrade runs the migrations itself: continue it with %s", ErrUnfinishedJournal, j.resumeCommand("upgrade")+resumeAsks)
 	}
-	if _, err := acquireLease(ctx, k, holder, operationUpgrade, time.Now(), j.endedHolder()); err != nil {
-		return err
-	}
 	prior := *j
 	prior.Steps = slices.Clone(j.Steps)
 	j.Holder, j.State = holder, journalRunning
 	j.startMigrateUp(time.Now())
-	if err := j.open(ctx, k, &prior, time.Now()); err != nil {
+	if err := beginOperation(ctx, k, j, &prior, prior.endedHolder()); err != nil {
 		return err
 	}
 	sig := catchSignals(ctx, k.stderr, operationUpgrade)

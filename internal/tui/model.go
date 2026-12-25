@@ -937,26 +937,37 @@ func (m model) deliver(display, text, hookContext string) (model, tea.Cmd) {
 		message.Text += HookContextBlock(hookContext)
 	}
 	var notices []tea.Cmd
+	room := m.messageRoom(message.Text)
+	var instructions string
+	if m.localOn && !m.memorySent && (!isAgent(m.session) || m.isGateway()) {
+		memory, err := chat.LoadProjectMemory(m.memoryRoot(), m.opts.Cwd)
+		if err != nil {
+			m.log.Warn("project instructions not read", logger.Err(err))
+			notices = append(notices, m.notice(transcript.NoticeError, "Some project instructions could not be read: "+chat.SafeLine(err.Error())))
+		}
+		block := memory.Block()
+		size := len(block) + len("\n\n")
+		switch {
+		case block == "":
+			m.memorySent = true
+		case size > room:
+			notices = append(notices, m.notice(transcript.NoticeError, "The project instructions did not fit in this message. Nullify gets them with the next one."))
+		default:
+			m.memorySent = true
+			m.stats.memoryFiles, m.stats.memoryBytes = len(memory.Files), len(block)
+			instructions = block
+			room -= size
+		}
+	}
 	if len(m.userCommands) > 0 {
-		results := resultsThatFit(m.userCommands, chat.MaxMessageBytes-len(message.Text))
+		results := resultsThatFit(m.userCommands, room)
 		if len(results) < len(m.userCommands) {
 			notices = append(notices, m.notice(transcript.NoticeError, "Some command results did not fit in this message, so it does not hold them."))
 		}
 		message.Text = strings.Join(append(slices.Clone(results), message.Text), "\n\n")
 		m.userCommands = nil
 	}
-	if m.localOn && !m.memorySent && (!isAgent(m.session) || m.isGateway()) {
-		m.memorySent = true
-		memory, err := chat.LoadProjectMemory(m.memoryRoot(), m.opts.Cwd)
-		if err != nil {
-			m.log.Warn("project instructions not read", logger.Err(err))
-			notices = append(notices, m.println(m.render.Render(transcript.NoticeItem{Kind: transcript.NoticeError,
-				Text: "Some project instructions could not be read: " + chat.SafeLine(err.Error())}, m.mainWidth())))
-		}
-		block := memory.Block()
-		m.stats.memoryFiles, m.stats.memoryBytes = len(memory.Files), len(block)
-		message.Text = chat.WithProjectMemory(message.Text, block)
-	}
+	message.Text = chat.WithProjectMemory(message.Text, instructions)
 	m.stats.messages++
 	m.stats.bytes += len(message.Text)
 	m.checklist = nil
@@ -1015,12 +1026,12 @@ func (m model) startTurn(display string, message chat.Message, readOnly bool, ex
 	next, cmd := m.reduce(transcript.Sent{RequestID: message.RequestID, Text: display, Body: message.Text, Declared: declared, At: m.now()})
 	nm := next.(model)
 	nm.progress = ""
-	session, ide, parent := nm.session, nm.opts.IDE, nm.baseCtx()
+	session, ide, parent, room := nm.session, nm.opts.IDE, nm.baseCtx(), nm.messageRoom(message.Text)
 	send := func() tea.Msg {
 		if runner != nil {
 			runner.BeginTurn(message.RequestID)
 		}
-		block, notice := editorContext(parent, ide)
+		block, notice := editorContext(parent, ide, room)
 		message.Text += block
 		ctx, cancel := context.WithTimeout(parent, actionTimeout)
 		defer cancel()

@@ -104,7 +104,7 @@ func TestCheckPullCredentials(t *testing.T) {
 			},
 			want: []checkResult{
 				{check: inRelease, status: statusPass, detail: "Secret nullify/nullify-registry expires at 2026-12-09T06:45:00Z"},
-				{check: inJobs, status: statusFail, detail: "Secret nullify-jobs/nullify-registry expired at 2026-12-09T06:00:00Z", fix: fix},
+				{check: inJobs, status: statusFail, detail: "Secret nullify-jobs/nullify-registry expired at 2026-12-09T06:00:00Z", fix: fix, remedy: remedyPullSecret},
 			},
 		},
 		{
@@ -117,7 +117,7 @@ func TestCheckPullCredentials(t *testing.T) {
 			name:      "a login that nothing refreshed in time warns before it expires",
 			values:    `{"advanced":{"images":{"pullCredentials":{"enabled":true}},"jobs":{"namespace":"nullify"}}}`,
 			responses: []response{{match: "kubectl --namespace nullify get secret nullify-registry *", out: "kubernetes.io/dockerconfigjson|2026-12-09T06:09:00Z"}},
-			want: []checkResult{{check: inRelease, status: statusWarn, fix: fix,
+			want: []checkResult{{check: inRelease, status: statusWarn, fix: fix, remedy: remedyPullSecret,
 				detail: "Secret nullify/nullify-registry expires at 2026-12-09T06:09:00Z and its refresh is overdue: after that, no new Pod can pull an image"}},
 		},
 		{
@@ -128,8 +128,8 @@ func TestCheckPullCredentials(t *testing.T) {
 				{match: "kubectl --namespace nullify-jobs get secret nullify-registry *", out: "Opaque|2026-12-09T06:45:00Z"},
 			},
 			want: []checkResult{
-				{check: inRelease, status: statusFail, detail: "Secret nullify/nullify-registry is missing", fix: fix},
-				{check: inJobs, status: statusFail, detail: "Secret nullify-jobs/nullify-registry must be a kubernetes.io/dockerconfigjson Secret", fix: fix},
+				{check: inRelease, status: statusFail, detail: "Secret nullify/nullify-registry is missing", fix: fix, remedy: remedyPullSecret},
+				{check: inJobs, status: statusFail, detail: "Secret nullify-jobs/nullify-registry must be a kubernetes.io/dockerconfigjson Secret", fix: fix, remedy: remedyPullSecret},
 			},
 		},
 		{
@@ -140,8 +140,8 @@ func TestCheckPullCredentials(t *testing.T) {
 				{match: "kubectl --namespace nullify-jobs get secret nullify-registry *", exit: 1, stderr: "private fixture error value"},
 			},
 			want: []checkResult{
-				{check: inRelease, status: statusFail, detail: "Secret nullify/nullify-registry needs a valid nullify.io/registry-credential-expires-at annotation", fix: fix},
-				{check: inJobs, status: statusFail, detail: "could not read Secret nullify-jobs/nullify-registry metadata"},
+				{check: inRelease, status: statusFail, detail: "Secret nullify/nullify-registry needs a valid nullify.io/registry-credential-expires-at annotation", fix: fix, remedy: remedyPullSecret},
+				{check: inJobs, status: statusFail, detail: "could not read Secret nullify-jobs/nullify-registry metadata", remedy: remedyPullSecret},
 			},
 		},
 	}
@@ -743,7 +743,7 @@ func TestDoctorReportsExpiredPullSecret(t *testing.T) {
 	health(t.Context(), k, values, r)
 
 	require.Contains(t, r.results, checkResult{check: "image pull credentials (nullify)", status: statusFail,
-		detail: "Secret nullify/nullify-registry expired at 2020-01-01T00:00:00Z", fix: pullSecretFix})
+		detail: "Secret nullify/nullify-registry expired at 2020-01-01T00:00:00Z", fix: pullSecretFix, remedy: remedyPullSecret})
 }
 
 func TestOnlyAReleaseThatCannotServeRollsBack(t *testing.T) {

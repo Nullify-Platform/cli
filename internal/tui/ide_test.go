@@ -3,12 +3,18 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/require"
 
+	"github.com/nullify-platform/cli/internal/auth"
+	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/localtools"
 	"github.com/nullify-platform/cli/internal/permissions"
 )
@@ -120,6 +126,46 @@ func TestPromptsCarryEditorContext(t *testing.T) {
 			m = applyEach[sendDoneMsg](m, drain(send))
 			require.Equal(t, tt.want, m.(model).state.Turn.Body)
 			require.Equal(t, []string{tt.want}, sentTexts(session))
+		})
+	}
+}
+
+func TestEditorContextStaysWithinTheMessageLimit(t *testing.T) {
+	const notSent = "The editor context was not sent: it did not fit in this message."
+	tests := []struct {
+		name       string
+		backend    string
+		selection  int
+		wantEditor bool
+		wantLimit  int
+	}{
+		{name: "a selection that fits is sent", selection: 1 << 10, wantEditor: true, wantLimit: chat.MaxMessageBytes},
+		{name: "a selection over the limit is left out with a notice", selection: 16 << 10, wantLimit: chat.MaxMessageBytes},
+		{name: "the gateway takes a selection over the limit of hosted Nullify", backend: auth.BackendGateway, selection: 16 << 10, wantEditor: true, wantLimit: 1 << 20},
+		{name: "an external agent takes a selection over the limit of hosted Nullify", backend: auth.BackendClaudeCode, selection: 16 << 10, wantEditor: true, wantLimit: 1 << 20},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.ErrorIs(t, os.WriteFile(filepath.Join(dir, "NULLIFY.md"), []byte(strings.Repeat("i", chat.MaxProjectMemoryBytes)), 0o600), nil)
+			session := quietSession("c1")
+			opts := trusted(permissions.ModeDefault)(t)
+			opts.Backend, opts.Session, opts.Folder, opts.Cwd = tt.backend, session, dir, dir
+			opts.IDE = &fakeIDE{connected: true, context: IDEContext{SelectionPath: "/work/a.go", StartLine: 1, EndLine: 9, Selection: strings.Repeat("s", tt.selection)}}
+			m, _ := newTestModel(t, opts)
+			for range 2 {
+				m, _ = m.Update(userCommandMsg{command: "ls", result: localtools.Result{Output: strings.Repeat("a", userOutputBytes), Outcome: localtools.OutcomeOK}})
+			}
+
+			_, out := send(m, strings.Repeat("p", 28<<10))
+
+			require.Len(t, session.sent, 1)
+			text := session.sent[0].Text
+			require.LessOrEqual(t, len(text), tt.wantLimit)
+			require.Contains(t, text, "<project-instructions>")
+			require.Equal(t, 2, strings.Count(text, "<local-command "))
+			require.Equal(t, tt.wantEditor, strings.Contains(text, "<editor-context>"))
+			require.Equal(t, !tt.wantEditor, strings.Contains(fmt.Sprint(out), notSent))
 		})
 	}
 }

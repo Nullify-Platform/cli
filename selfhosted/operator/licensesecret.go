@@ -69,13 +69,8 @@ func withInstalledLicense(bundle LicenseBundle, installed map[string][]byte) Lic
 	if err != nil || credential != "" || bundle.Credential == "" || len(installed[licenseSecretKey]) == 0 {
 		return bundle
 	}
-	current, err := parseLicenseBundle(installed[licenseSecretKey])
-	if err != nil {
-		return bundle
-	}
-	currentClaims, currentErr := current.claims()
-	claims, err := bundle.claims()
-	if currentErr != nil || err != nil || claims.InstallID != currentClaims.InstallID || !olderLicense(claims, currentClaims) {
+	current, ok := supersedingLicense(bundle, installed)
+	if !ok {
 		return bundle
 	}
 	return LicenseBundle{License: current.License, Credential: bundle.Credential}

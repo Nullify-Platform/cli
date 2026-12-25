@@ -3,16 +3,22 @@
 package trust
 
 import (
+	"bytes"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha256"
 	"crypto/x509"
 	_ "embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/sigstore/sigstore/pkg/signature"
+	"github.com/sigstore/sigstore/pkg/signature/options"
 )
 
 // Headers of a PUBLIC KEY block that give its validity window, in RFC 3339.
@@ -27,8 +33,15 @@ var ErrNoReleaseKeys = errors.New("this CLI build has no Nullify release signing
 // ErrMalformedKeys is returned for a key file that does not parse.
 var ErrMalformedKeys = errors.New("malformed release key file")
 
-// ErrNoValidKey is returned when no key of the set is valid at a time.
-var ErrNoValidKey = errors.New("no release signing key is valid at that time")
+// ErrBadSignature is returned when no key of the set verifies a signature.
+var ErrBadSignature = errors.New("the signature does not verify with a trusted release key")
+
+// ErrNoTrustedKeys is returned for a verification with an empty key set.
+var ErrNoTrustedKeys = errors.New("no release key is trusted")
+
+// ErrKeyNotValid is returned when the key that verified a signature was not
+// valid at the signed time of the content.
+var ErrKeyNotValid = errors.New("the release key was not valid at the signed time")
 
 //go:embed release-keys.pem
 var releaseKeys []byte
@@ -47,6 +60,15 @@ type Key struct {
 // ValidAt reports whether the key is valid at t.
 func (k Key) ValidAt(t time.Time) bool {
 	return !t.Before(k.NotBefore) && (k.NotAfter.IsZero() || t.Before(k.NotAfter))
+}
+
+// CheckTime refuses the key when it was not valid at signedAt, the signed time
+// of the content that it signed.
+func (k Key) CheckTime(signedAt time.Time) error {
+	if k.ValidAt(signedAt) {
+		return nil
+	}
+	return fmt.Errorf("%w: key %s, signed %s", ErrKeyNotValid, k.Fingerprint, signedAt.UTC().Format(time.RFC3339))
 }
 
 // KeySet is a list of release signing keys.
@@ -113,26 +135,55 @@ func parseKey(block *pem.Block) (Key, error) {
 	return Key{PublicKey: public, Fingerprint: hex.EncodeToString(sum[:]), NotBefore: notBefore, NotAfter: notAfter}, nil
 }
 
-// ValidAt returns the keys that are valid at t, or ErrNoValidKey.
-func (s KeySet) ValidAt(t time.Time) (KeySet, error) {
-	var valid KeySet
+// Verify checks a `cosign sign-blob` signature of the content with SHA-256
+// digest and returns the key that verified it. It does not check the validity
+// window of the key: the caller gives the signed time of the content to
+// CheckTime.
+func (s KeySet) Verify(digest [sha256.Size]byte, sig []byte) (Key, error) {
+	raw, err := decodeSignature(sig)
+	if err != nil {
+		return Key{}, err
+	}
+	if len(s) == 0 {
+		return Key{}, ErrNoTrustedKeys
+	}
 	for _, key := range s {
-		if key.ValidAt(t) {
-			valid = append(valid, key)
+		verifier, err := signature.LoadECDSAVerifier(key.PublicKey, crypto.SHA256)
+		if err != nil {
+			return Key{}, fmt.Errorf("load release key %s: %w", key.Fingerprint, err)
+		}
+		if verifier.VerifySignature(bytes.NewReader(raw), nil, options.WithDigest(digest[:])) == nil {
+			return key, nil
 		}
 	}
-	if len(valid) == 0 {
-		return nil, fmt.Errorf("%w: %s", ErrNoValidKey, t.UTC().Format(time.RFC3339))
-	}
-	return valid, nil
+	return Key{}, ErrBadSignature
 }
 
-// ByFingerprint returns the key with the fingerprint.
-func (s KeySet) ByFingerprint(fingerprint string) (Key, bool) {
-	for _, key := range s {
-		if key.Fingerprint == fingerprint {
-			return key, true
-		}
+// VerifyBlob checks a `cosign sign-blob` signature of blob and that the key
+// that made it was valid at signedAt, and returns the key. Give the signed
+// publication time of the blob, and the current time only for a blob that
+// carries no signed time.
+func (s KeySet) VerifyBlob(blob, sig []byte, signedAt time.Time) (Key, error) {
+	key, err := s.Verify(sha256.Sum256(blob), sig)
+	if err != nil {
+		return Key{}, err
 	}
-	return Key{}, false
+	if err := key.CheckTime(signedAt); err != nil {
+		return Key{}, err
+	}
+	return key, nil
+}
+
+// decodeSignature accepts the base64 text that `cosign sign-blob --output-signature` writes, and raw DER.
+func decodeSignature(sig []byte) ([]byte, error) {
+	text := bytes.TrimSpace(sig)
+	if len(text) == 0 {
+		return nil, fmt.Errorf("%w: the signature is empty", ErrBadSignature)
+	}
+	decoded := make([]byte, base64.StdEncoding.DecodedLen(len(text)))
+	n, err := base64.StdEncoding.Decode(decoded, text)
+	if err != nil {
+		return sig, nil
+	}
+	return decoded[:n], nil
 }

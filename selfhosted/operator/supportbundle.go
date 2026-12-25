@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -18,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nullify-platform/cli/selfhosted/internal/redact"
+	"github.com/nullify-platform/cli/selfhosted/redact"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -282,21 +281,25 @@ func (b *bundle) podDetails(ctx context.Context, namespace, dir, since string) {
 // podLogs adds the logs of a pod, and for each container that ran before the
 // log of its previous run, which holds the cause of a crash. kubectl ends the
 // read of all containers at the first one without a log, so after a failure it
-// reads each container on its own. path is the path of the files without
+// reads each container on its own, and keeps what the first read returned when
+// none of them has a log. path is the path of the files without
 // their suffix. The masking of a JSON line needs the prefix.
 func (b *bundle) podLogs(ctx context.Context, namespace, path, since, pod string, containers []summaryContainer) {
 	logs, err := b.readLogs(ctx, pod, "--namespace", namespace, "--all-containers", "--prefix", "--since="+since)
-	if err == nil || len(containers) == 0 {
-		b.addRead(path+".log", logs, err)
-	}
-
+	read := err == nil
 	for _, c := range containers {
 		if err != nil {
-			b.logs(ctx, path+"."+c.Name+".log", pod, "--namespace", namespace, "--container="+c.Name, "--prefix", "--since="+since)
+			own, ownErr := b.readLogs(ctx, pod, "--namespace", namespace, "--container="+c.Name, "--prefix", "--since="+since)
+			b.addRead(path+"."+c.Name+".log", own, ownErr)
+			read = read || ownErr == nil
 		}
 		if c.Restarts > 0 || c.LastState.Terminated != nil {
 			b.logs(ctx, path+"."+c.Name+".previous.log", pod, "--namespace", namespace, "--container="+c.Name, "--prefix", "--previous")
 		}
+	}
+
+	if err == nil || len(containers) == 0 || !read && len(logs) > 0 {
+		b.addRead(path+".log", logs, err)
 	}
 }
 
@@ -448,7 +451,10 @@ func (b *bundle) writeFailures() error {
 }
 
 func redactBundleOutput(data []byte) []byte {
-	return []byte(redactEmbeddedCredentials(string(redactLogLines(data))))
+	text := string(data)
+	first := redactEmbeddedCredentials(redactLogLines(redact.FirstField(text), redact.FirstField))
+	second := redactEmbeddedCredentials(redact.Text(redactLogLines(text, redact.Text)))
+	return []byte(redact.Both(first, second))
 }
 
 // redactEmbeddedCredentials masks the credentials that redact.Text
@@ -501,18 +507,14 @@ func redactDollarQuotedPasswords(text string) string {
 	}
 }
 
-func redactLogLines(data []byte) []byte {
-	text := redact.Text(string(data))
-	if !strings.Contains(text, "[pod/") {
-		return []byte(text)
-	}
-
+// redactLogLines masks each JSON log line of a pod.
+func redactLogLines(text string, mask func(string) string) string {
 	var output strings.Builder
 	for line := range strings.SplitAfterSeq(text, "\n") {
 		prefix, entry, found := strings.Cut(line, "] ")
 		if found && strings.HasPrefix(prefix, "[pod/") && strings.HasPrefix(entry, "{") {
 			payload, newline := strings.CutSuffix(entry, "\n")
-			output.WriteString(prefix + "] " + redact.Text(payload))
+			output.WriteString(prefix + "] " + mask(payload))
 			if newline {
 				output.WriteByte('\n')
 			}
@@ -520,7 +522,7 @@ func redactLogLines(data []byte) []byte {
 		}
 		output.WriteString(line)
 	}
-	return []byte(output.String())
+	return output.String()
 }
 
 // redactBundleValues masks the credentials of the values of the release for
@@ -564,17 +566,12 @@ func maskValues(values map[string]any) map[string]any {
 func maskSecretObjects(manifest []byte) ([]byte, bool, error) {
 	var out bytes.Buffer
 	encoder := yaml.NewEncoder(&out)
-	decoder := yaml.NewDecoder(bytes.NewReader(manifest))
+	objects, err := decodeManifest[map[string]any](string(manifest))
+	if err != nil {
+		return nil, false, err
+	}
 	masked := false
-	for {
-		var object map[string]any
-		err := decoder.Decode(&object)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, false, fmt.Errorf("decode the manifest: %w", err)
-		}
+	for _, object := range objects {
 		if len(object) == 0 {
 			continue
 		}

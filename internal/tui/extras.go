@@ -295,7 +295,7 @@ func runContext(m model, _ string) (model, tea.Cmd) {
 	case m.memorySent && m.stats.memoryFiles == 0:
 		memory = "none found"
 	case m.memorySent:
-		memory = fmt.Sprintf("sent with the first message (%d %s, %s)", m.stats.memoryFiles, plural(m.stats.memoryFiles, "file"), byteSize(m.stats.memoryBytes))
+		memory = fmt.Sprintf("sent once in this chat (%d %s, %s)", m.stats.memoryFiles, plural(m.stats.memoryFiles, "file"), byteSize(m.stats.memoryBytes))
 	}
 	lines := []string{
 		"What this session sent to Nullify:",

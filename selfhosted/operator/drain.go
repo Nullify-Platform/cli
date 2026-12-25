@@ -3,15 +3,11 @@ package operator
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -79,20 +75,16 @@ func oldWorkerBuilds(list workerDeploymentList, current []string) []workerBuild 
 // manifest.
 func renderedDeployments(manifest string) ([]string, error) {
 	var names []string
-	decoder := yaml.NewDecoder(strings.NewReader(manifest))
-	for {
-		var object manifestObject
-		err := decoder.Decode(&object)
-		if errors.Is(err, io.EOF) {
-			return names, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("decode the manifest of the release: %w", err)
-		}
+	objects, err := decodeManifest[manifestObject](manifest)
+	if err != nil {
+		return nil, err
+	}
+	for _, object := range objects {
 		if object.Kind == "Deployment" {
 			names = append(names, object.Metadata.Name)
 		}
 	}
+	return names, nil
 }
 
 // versionDrained reads the JSON of temporal worker deployment

@@ -2,46 +2,12 @@ package operator
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-
-	"gopkg.in/yaml.v3"
 )
-
-// volumeSizeSet is a StatefulSet with the size of each of its volume claim
-// templates.
-type volumeSizeSet struct {
-	Kind     string `json:"kind" yaml:"kind"`
-	Metadata struct {
-		Name string `json:"name" yaml:"name"`
-	} `json:"metadata" yaml:"metadata"`
-	Spec struct {
-		VolumeClaimTemplates []volumeClaim `json:"volumeClaimTemplates" yaml:"volumeClaimTemplates"`
-	} `json:"spec" yaml:"spec"`
-}
-
-// volumeClaim is the part of a volume claim, or of its template, that decides
-// whether it can grow.
-type volumeClaim struct {
-	Metadata struct {
-		Name string `json:"name" yaml:"name"`
-	} `json:"metadata" yaml:"metadata"`
-	Spec struct {
-		StorageClassName string `json:"storageClassName" yaml:"storageClassName"`
-		Resources        struct {
-			Requests struct {
-				Storage string `json:"storage" yaml:"storage"`
-			} `json:"requests" yaml:"requests"`
-		} `json:"resources" yaml:"resources"`
-	} `json:"spec" yaml:"spec"`
-}
-
-func (c volumeClaim) size() string { return c.Spec.Resources.Requests.Storage }
 
 // volumeSizeChange is a volume claim template whose size the upgrade would
 // change.
@@ -56,11 +22,11 @@ type volumeSizeChange struct {
 // the steps that grow the volume. A StatefulSet that the operator deleted in
 // these steps is not in the cluster, so it passes and helm makes it again.
 func checkVolumeSizes(ctx context.Context, k *kube, planned *chartValues) error {
-	next, err := plannedVolumeSizes(planned.manifest)
+	next, err := renderedStatefulSets(planned.manifest)
 	if err != nil || len(next) == 0 {
 		return err
 	}
-	installed, err := installedVolumeSizes(ctx, k)
+	installed, err := installedStatefulSets(ctx, k)
 	if err != nil {
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: cannot read the StatefulSets of release %s, so the upgrade does not check the size of their volumes: %v\n", k.release, err)
 		return nil
@@ -82,49 +48,24 @@ func checkVolumeSizes(ctx context.Context, k *kube, planned *chartValues) error 
 	return growVolumes(ctx, k, changes)
 }
 
-func plannedVolumeSizes(manifest string) ([]volumeSizeSet, error) {
-	var sets []volumeSizeSet
-	decoder := yaml.NewDecoder(strings.NewReader(manifest))
-	for {
-		var object volumeSizeSet
-		err := decoder.Decode(&object)
-		if errors.Is(err, io.EOF) {
-			return sets, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("decode rendered manifest: %w", err)
-		}
-		if object.Kind == "StatefulSet" && len(object.Spec.VolumeClaimTemplates) > 0 {
-			sets = append(sets, object)
-		}
-	}
-}
-
-func volumeSizeChanges(installed, planned []volumeSizeSet) ([]volumeSizeChange, error) {
+func volumeSizeChanges(installed, planned []volumeStatefulSet) ([]volumeSizeChange, error) {
 	var changes []volumeSizeChange
-	for _, set := range planned {
-		i := slices.IndexFunc(installed, func(s volumeSizeSet) bool { return s.Metadata.Name == set.Metadata.Name })
-		if i < 0 {
+	for _, pair := range claimPairs(installed, planned) {
+		have, want, template := pair.installed.size(), pair.planned.size(), pair.planned.Metadata.Name
+		if want == "" {
 			continue
 		}
-		for _, template := range set.Spec.VolumeClaimTemplates {
-			j := slices.IndexFunc(installed[i].Spec.VolumeClaimTemplates, func(c volumeClaim) bool { return c.Metadata.Name == template.Metadata.Name })
-			if j < 0 || template.size() == "" {
-				continue
-			}
-			have := installed[i].Spec.VolumeClaimTemplates[j].size()
-			haveBytes, err := parseMemory(have)
-			if err != nil {
-				return nil, fmt.Errorf("size of volume %s of StatefulSet %s: %w", template.Metadata.Name, set.Metadata.Name, err)
-			}
-			wantBytes, err := parseMemory(template.size())
-			if err != nil {
-				return nil, fmt.Errorf("%w: size of volume %s of StatefulSet %s: %w", ErrInvalidOption, template.Metadata.Name, set.Metadata.Name, err)
-			}
-			if wantBytes != haveBytes {
-				changes = append(changes, volumeSizeChange{statefulSet: set.Metadata.Name, template: template.Metadata.Name,
-					installed: have, planned: template.size(), smaller: wantBytes < haveBytes})
-			}
+		haveBytes, err := parseMemory(have)
+		if err != nil {
+			return nil, fmt.Errorf("size of volume %s of StatefulSet %s: %w", template, pair.statefulSet, err)
+		}
+		wantBytes, err := parseMemory(want)
+		if err != nil {
+			return nil, fmt.Errorf("%w: size of volume %s of StatefulSet %s: %w", ErrInvalidOption, template, pair.statefulSet, err)
+		}
+		if wantBytes != haveBytes {
+			changes = append(changes, volumeSizeChange{statefulSet: pair.statefulSet, template: template,
+				installed: have, planned: want, smaller: wantBytes < haveBytes})
 		}
 	}
 	return changes, nil
@@ -266,11 +207,11 @@ func orphanResizedSets(ctx context.Context, k *kube, revision int) error {
 	if err != nil {
 		return err
 	}
-	target, err := plannedVolumeSizes(string(manifest))
+	target, err := renderedStatefulSets(string(manifest))
 	if err != nil || len(target) == 0 {
 		return err
 	}
-	installed, err := installedVolumeSizes(ctx, k)
+	installed, err := installedStatefulSets(ctx, k)
 	if err != nil {
 		return err
 	}
@@ -291,14 +232,6 @@ func orphanResizedSets(ctx context.Context, k *kube, revision int) error {
 		}
 	}
 	return nil
-}
-
-func installedVolumeSizes(ctx context.Context, k *kube) ([]volumeSizeSet, error) {
-	var list struct {
-		Items []volumeSizeSet `json:"items"`
-	}
-	err := k.getJSON(ctx, &list, "statefulset", "--selector", releaseSelector(k.release))
-	return list.Items, err
 }
 
 // claimOf reports whether name is the volume claim of a Pod of the

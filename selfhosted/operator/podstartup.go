@@ -35,12 +35,12 @@ var startupReasons = map[string]string{
 }
 
 const imagePullFix = "the node cannot pull the image: a private registry needs a docker-registry Secret in advanced.images.pullSecrets " +
-	"(nullify selfhosted license pull-secret --apply makes one); a wrong path or tag needs advanced.images.registry, advanced.images.overrides or the image tag, and a mirror needs the digest (troubleshooting.md, Image pull errors)"
+	"(" + pullSecretFix + " makes one); a wrong path or tag needs advanced.images.registry, advanced.images.overrides or the image tag, and a mirror needs the digest (troubleshooting.md, Image pull errors)"
 
 func imagePullAdvice(image, managedRegistry string) string {
 	registry, _, _ := strings.Cut(image, "/")
 	if managedRegistry != "" && registry == managedRegistry {
-		return "check the managed pull Secret in the Pod's namespace and rerun nullify selfhosted license pull-secret --apply if it has expired; check that the image tag or digest exists"
+		return "check the managed pull Secret in the Pod's namespace and run " + pullSecretFix + " if it has expired; check that the image tag or digest exists"
 	}
 	if (strings.Contains(registry, ".dkr.ecr.") || strings.Contains(registry, ".dkr.ecr-fips.")) &&
 		(strings.HasSuffix(registry, ".amazonaws.com") || strings.HasSuffix(registry, ".amazonaws.com.cn")) {

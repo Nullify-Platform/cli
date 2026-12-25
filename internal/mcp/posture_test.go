@@ -13,12 +13,13 @@ import (
 // countQuery is the part of a findings count request that the posture test reads.
 type countQuery struct {
 	Query struct {
-		Type       []string `json:"type"`
-		Severity   []string `json:"severity"`
-		IsResolved *bool    `json:"isResolved"`
-		Page       int      `json:"page"`
-		PageSize   int      `json:"pageSize"`
-		Repository []string `json:"repository"`
+		Type           []string `json:"type"`
+		Severity       []string `json:"severity"`
+		IsResolved     *bool    `json:"isResolved"`
+		IsPushWorkflow *bool    `json:"isPushWorkflow"`
+		Page           int      `json:"page"`
+		PageSize       int      `json:"pageSize"`
+		Repository     []string `json:"repository"`
 	} `json:"query"`
 }
 
@@ -66,6 +67,8 @@ func TestPostureSummaryReportsTotalsByTypeAndSeverity(t *testing.T) {
 		require.Equal(t, 1, q.Query.PageSize, "every call reads one finding")
 		require.NotNil(t, q.Query.IsResolved)
 		require.False(t, *q.Query.IsResolved, "only open findings are counted")
+		require.NotNil(t, q.Query.IsPushWorkflow)
+		require.True(t, *q.Query.IsPushWorkflow, "PR-branch findings are excluded")
 		require.Len(t, q.Query.Severity, 1)
 	}
 }

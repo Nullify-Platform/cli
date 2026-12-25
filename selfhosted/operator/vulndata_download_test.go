@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/nullify-platform/cli/selfhosted/release"
+	"github.com/nullify-platform/cli/selfhosted/trust"
 	"github.com/stretchr/testify/require"
 )
 
@@ -104,7 +105,7 @@ func TestDownloadDBSnapshot(t *testing.T) {
 	}{
 		{name: "verified snapshot", version: "1.3.0", dump: dump, signed: descriptor},
 		{name: "changed dump", version: "1.3.0", dump: []byte("PGDMP snapshoT"), signed: descriptor, wantErr: release.ErrDigestMismatch},
-		{name: "descriptor with another signature", version: "1.3.0", dump: dump, signed: []byte("other"), wantErr: release.ErrBadSignature},
+		{name: "descriptor with another signature", version: "1.3.0", dump: dump, signed: []byte("other"), wantErr: trust.ErrBadSignature},
 		{name: "no release version", dump: dump, signed: descriptor, wantErr: ErrInvalidOption},
 	}
 	for _, tt := range tests {
@@ -122,7 +123,7 @@ func TestDownloadDBSnapshot(t *testing.T) {
 				require.Empty(t, entries)
 				return
 			}
-			_, err = verifyDBSnapshot(release.Keys{f.signer.key}, testNow, result.Descriptor, "vulndb", "")
+			_, err = verifyDBSnapshot(trust.KeySet{f.signer.key}, testNow, result.Descriptor, "vulndb", "")
 			require.NoError(t, err)
 			_, err = s.downloadDBSnapshot(t.Context(), client, tt.version, dir)
 			require.ErrorIs(t, err, ErrOutputExists)

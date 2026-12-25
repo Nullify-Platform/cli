@@ -1,7 +1,6 @@
 package operator
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"time"
@@ -81,21 +80,4 @@ func (j *journal) repeatNote() string {
 	}
 	return fmt.Sprintf(". The databases were restored at %s. To repeat the %s is safe: it does not restore them again, so the data written since then stays",
 		j.step(stepRestore).At.Format(time.RFC3339), j.Operation)
-}
-
-// runStep runs one step of a rollback or a restore and writes its result to
-// the journal on cleanup, which a signal does not cancel. It skips a step that
-// an earlier run finished.
-func runStep(cleanup context.Context, k *kube, j *journal, name string, run func() error) error {
-	if j.stepDone(name) {
-		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: step %s finished in an earlier run of this %s; skipped, so the data written since then stays\n", name, j.Operation)
-		return nil
-	}
-	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: step %s\n", name)
-	if err := run(); err != nil {
-		j.record(name, stepFailed, err.Error(), time.Now())
-		return fmt.Errorf("step %s: %w", name, err)
-	}
-	j.record(name, stepDone, "", time.Now())
-	return j.save(cleanup, k, time.Now())
 }

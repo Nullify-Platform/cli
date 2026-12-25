@@ -602,23 +602,70 @@ func TestPathDigest(t *testing.T) {
 	write(t, filepath.Join(dir, "a"), "one")
 	require.NoError(t, os.Symlink("a", filepath.Join(dir, "link")))
 
-	absent, err := pathDigest(filepath.Join(dir, "none"))
+	absent, err := pathDigest(t.Context(), filepath.Join(dir, "none"))
 	require.ErrorIs(t, err, nil)
 	require.Equal(t, pathAbsent, absent)
-	first, err := pathDigest(dir)
+	first, err := pathDigest(t.Context(), dir)
 	require.ErrorIs(t, err, nil)
 	require.Len(t, first, 64)
 
 	write(t, filepath.Join(dir, "a"), "two")
-	second, err := pathDigest(dir)
+	second, err := pathDigest(t.Context(), dir)
 	require.ErrorIs(t, err, nil)
 	require.NotEqual(t, first, second)
 
 	require.NoError(t, os.Remove(filepath.Join(dir, "link")))
 	require.NoError(t, os.Symlink("b", filepath.Join(dir, "link")))
-	third, err := pathDigest(dir)
+	third, err := pathDigest(t.Context(), dir)
 	require.ErrorIs(t, err, nil)
 	require.NotEqual(t, second, third, "a link is bound by its target name, not followed")
+}
+
+func TestPathDigestOfABackup(t *testing.T) {
+	tests := []struct {
+		name   string
+		file   string
+		text   string
+		equals bool
+	}{
+		{name: "other content of a listed file is for the command to refuse", file: "db.dump", text: "pmud", equals: true},
+		{name: "another size of a listed file", file: "db.dump", text: "dump and more"},
+		{name: "a changed list", file: backupChecksums, text: "5678  db.dump\n"},
+		{name: "a file that the list does not have", file: "notes", text: "other"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, filepath.Join(dir, "db.dump"), "dump")
+			write(t, filepath.Join(dir, "notes"), "notes")
+			write(t, filepath.Join(dir, backupChecksums), "1234  db.dump\n")
+			before, err := pathDigest(t.Context(), dir)
+			require.NoError(t, err)
+
+			write(t, filepath.Join(dir, tt.file), tt.text)
+
+			after, err := pathDigest(t.Context(), dir)
+			require.NoError(t, err)
+			require.Equal(t, tt.equals, before == after)
+		})
+	}
+}
+
+func TestApplyKeepsThePlanWhenItsCheckDoesNotFinish(t *testing.T) {
+	f := &fakeCluster{revision: 1}
+	r := newTestRunner(f.newCommand)
+	plan, err := r.Plan(t.Context(), "upgrade", upgradeArgs("1.42.0"))
+	require.NoError(t, err)
+
+	unreachable := errors.New("the cluster does not answer")
+	f.failWith = unreachable
+	_, err = r.Apply(t.Context(), applyOf(plan))
+	require.ErrorContains(t, err, unreachable.Error())
+
+	f.failWith = nil
+	_, err = r.Apply(t.Context(), applyOf(plan))
+	require.NoError(t, err)
+	require.Contains(t, f.calls, "upgrade apply=true yes=true args=[]")
 }
 
 func TestApplyKeepsRunningAfterTheCallIsCancelled(t *testing.T) {

@@ -11,8 +11,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
+
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 const (
@@ -49,18 +50,6 @@ const (
 type Credentials struct {
 	License    json.RawMessage `json:"license"`
 	Credential string          `json:"credential"`
-}
-
-// ParseCredentials reads a licence file.
-func ParseCredentials(raw []byte) (Credentials, error) {
-	var creds Credentials
-	if err := json.Unmarshal(raw, &creds); err != nil {
-		return Credentials{}, fmt.Errorf("read the licence file: %w", err)
-	}
-	if len(bytes.TrimSpace(creds.License)) == 0 || strings.TrimSpace(creds.Credential) == "" {
-		return Credentials{}, errors.New("the licence file needs \"license\" and \"credential\"")
-	}
-	return creds, nil
 }
 
 // Client calls the distribution service with the licence file.
@@ -139,7 +128,7 @@ func (c *Client) Releases(ctx context.Context) (SignedIndex, error) {
 		return SignedIndex{}, fmt.Errorf("%w: the release index in the answer is not base64", ErrInvalidManifest)
 	}
 	if answer.Signature == "" {
-		return SignedIndex{}, fmt.Errorf("%w: the answer has no index signature", ErrBadSignature)
+		return SignedIndex{}, fmt.Errorf("%w: the answer has no index signature", trust.ErrBadSignature)
 	}
 	return SignedIndex{Index: index, Signature: []byte(answer.Signature), Entitled: answer.Entitled, Registry: answer.Registry}, nil
 }
@@ -242,6 +231,8 @@ func (c *Client) ReleaseKey(ctx context.Context) (ServedReleaseKey, error) {
 	return key, nil
 }
 
+// call sends the licence and the credential to the distribution service. It
+// follows no redirect, so they go to no other address.
 func (c *Client) call(ctx context.Context, path string, body, out any) error {
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -255,7 +246,9 @@ func (c *Client) call(ctx context.Context, path string, body, out any) error {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.creds.Credential)
 
-	resp, err := c.http.Do(req)
+	client := *c.http
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("call %s: %w", path, err)
 	}

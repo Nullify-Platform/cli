@@ -38,16 +38,11 @@ type settings struct {
 	// profileContext is the kube context of the install profile when no flag
 	// and no environment variable names one.
 	profileContext string
-	// removeChart removes the private chart copy of licensedChart.
-	removeChart func()
 	// installLicense is the licence that setup or install keeps
 	// (resolveInstallLicense). Nil reads --license.
 	installLicense *installLicenseFile
 	// errOut is the error stream of the running command.
 	errOut io.Writer
-	// signedChart is true when chart is the signed release chart that
-	// licensedChart pulled, not a chart that the operator named.
-	signedChart bool
 	// printedContext is the last context banner written during this command.
 	printedContext string
 	// warnedReleaseKeyFile is the --release-key-file path warned during this command.
@@ -278,7 +273,6 @@ Guide: https://docs.nullify.ai/self-hosted`,
 		licenseCommand(s),
 	)
 	cmd.AddCommand(maintenanceCommands(s)...)
-	cmd.AddCommand(opts.Extra...)
 	registerSurface(cmd, s)
 	return cmd
 }
@@ -338,17 +332,17 @@ func doctorCommand(s *settings) *cobra.Command {
 			if installed && len(s.values) == 0 {
 				values, err = installedRelease(ctx, k)
 			} else {
-				var options releaseOptions
-				var existing *kube
+				var chart chartSource
+				cleanup := func() {}
 				if installed {
-					existing = k
+					chart, cleanup, err = s.installedChart(cmd, k)
+				} else {
+					chart, err = resolveChart(s.chart, s.version)
 				}
-				if options, err = s.releaseOptions(cmd, releaseOptions{}, existing); err == nil {
-					values, err = plannedRelease(ctx, k, options, installed)
+				if err == nil {
+					defer cleanup()
+					values, err = plannedRelease(ctx, k, s.releaseOptions(releaseOptions{}, chart), installed)
 				}
-			}
-			if s.removeChart != nil {
-				defer s.removeChart()
 			}
 			r := &report{out: k.stdout, interrupted: interrupted}
 			if err != nil {
@@ -479,21 +473,11 @@ func releaseFlags(cmd *cobra.Command, o *releaseOptions) {
 	cmd.Flags().BoolVar(&o.skipPreflight, "skip-preflight", false, "do not run the doctor preflight first")
 }
 
-func (s *settings) releaseOptions(cmd *cobra.Command, o releaseOptions, existing *kube) (releaseOptions, error) {
-	var chart chartSource
-	var err error
-	if existing == nil {
-		chart, err = resolveChart(s.chart, s.version, s.opts.DefaultChart)
-	} else {
-		chart, s.removeChart, err = s.installedChart(cmd, existing)
-	}
-	if err != nil {
-		return releaseOptions{}, err
-	}
+func (s *settings) releaseOptions(o releaseOptions, chart chartSource) releaseOptions {
 	o.chart = chart
 	o.values = s.values
 	o.timeout = s.timeoutValue()
-	return o, nil
+	return o
 }
 
 func installCommand(s *settings) *cobra.Command {
@@ -529,24 +513,25 @@ func installCommand(s *settings) *cobra.Command {
 				return err
 			}
 			var lic *installLicenseFile
-			if s.g.license != "" {
+			var chart chartSource
+			if s.g.license == "" {
+				if chart, err = resolveChart(s.chart, s.version); err != nil {
+					return err
+				}
+			} else {
 				if lic, err = readInstallLicense(s.g.license); err != nil {
 					return err
 				}
 				if err := resolveInstallLicense(cmd.Context(), k, s, lic, s.values); err != nil {
 					return err
 				}
-				if err := s.newInstallChart(cmd, lic); err != nil {
+				var cleanup func()
+				if chart, cleanup, err = s.newInstallChart(cmd, lic.parsedLicense); err != nil {
 					return err
 				}
-				if s.removeChart != nil {
-					defer s.removeChart()
-				}
+				defer cleanup()
 			}
-			options, err := s.releaseOptions(cmd, o, nil)
-			if err != nil {
-				return err
-			}
+			options := s.releaseOptions(o, chart)
 			options.license = lic
 			var claims *LicenseClaims
 			if lic != nil {

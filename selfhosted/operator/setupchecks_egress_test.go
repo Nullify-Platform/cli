@@ -28,7 +28,7 @@ func (unresolvedNetwork) Get(_ context.Context, raw string) (int, error) {
 }
 
 func TestCheckEgressNamesAnEndpointThatDoesNotResolve(t *testing.T) {
-	c := &setupCheck{s: &settings{}, net: unresolvedNetwork{}, lic: &installLicenseFile{claims: LicenseClaims{Region: "au"}}}
+	c := &setupCheck{s: &settings{}, net: unresolvedNetwork{}, lic: &installLicenseFile{parsedLicense: parsedLicense{claims: LicenseClaims{Region: "au"}}}}
 	r := &report{table: true}
 
 	c.checkEgress(t.Context(), r)
@@ -47,7 +47,7 @@ func TestTheAddressOfTheValuesIsTheOneThatSetupTests(t *testing.T) {
 	values := &chartValues{}
 	values.Advanced.Images.PullCredentials.Enabled = true
 	values.Advanced.Images.PullCredentials.TokenServiceURL = "https://distribution.example.test"
-	c := &setupCheck{k: &kube{}, s: &settings{}, a: &answers{}, values: values, net: unresolvedNetwork{}, lic: &installLicenseFile{claims: LicenseClaims{Region: "eu"}}}
+	c := &setupCheck{k: &kube{}, s: &settings{}, a: &answers{}, values: values, net: unresolvedNetwork{}, lic: &installLicenseFile{parsedLicense: parsedLicense{claims: LicenseClaims{Region: "eu"}}}}
 	r := &report{table: true}
 
 	c.checkEgress(t.Context(), r)
@@ -90,7 +90,7 @@ func (refusedNetwork) Get(_ context.Context, raw string) (int, error) {
 }
 
 func TestCheckEgressWarnsForAnEndpointThatOnlyTheClusterCalls(t *testing.T) {
-	c := &setupCheck{s: &settings{}, net: refusedNetwork{}, lic: &installLicenseFile{claims: LicenseClaims{Region: "au"}}}
+	c := &setupCheck{s: &settings{}, net: refusedNetwork{}, lic: &installLicenseFile{parsedLicense: parsedLicense{claims: LicenseClaims{Region: "au"}}}}
 	r := &report{table: true}
 
 	c.checkEgress(t.Context(), r)

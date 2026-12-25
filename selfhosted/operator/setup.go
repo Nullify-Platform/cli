@@ -395,16 +395,12 @@ func (r *setupRun) prepare(ctx context.Context) error {
 		return err
 	}
 
-	if err := s.newInstallChart(r.cmd, r.lic); err != nil {
+	chart, cleanup, err := s.newInstallChart(r.cmd, r.lic.parsedLicense)
+	if err != nil {
 		return fmt.Errorf("get the signed chart: %w", err)
 	}
-	if s.removeChart != nil {
-		r.cleanup = append(r.cleanup, s.removeChart)
-	}
-	options, err := s.releaseOptions(r.cmd, releaseOptions{}, nil)
-	if err != nil {
-		return err
-	}
+	r.cleanup = append(r.cleanup, cleanup)
+	options := s.releaseOptions(releaseOptions{}, chart)
 	options.values, options.license, options.timeout = valuesFiles, r.lic, s.timeoutValue()
 	removeLicenseValues, err := prepareInstallLicense(r.k, &options)
 	if err != nil {
@@ -415,42 +411,15 @@ func (r *setupRun) prepare(ctx context.Context) error {
 	if r.values, err = plannedRelease(ctx, r.k, options, r.releaseExists); err != nil {
 		return r.refusedValues(ctx, options, err)
 	}
-	if pull, err := r.managedPull(); err != nil {
-		return err
-	} else if pull != "" {
-		options.values = append(options.values, pull)
-		if r.values, err = plannedRelease(ctx, r.k, options, r.releaseExists); err != nil {
-			return r.refusedValues(ctx, options, err)
+	for _, overlay := range []func(context.Context) (string, error){r.managedPull, r.bundlePlatform, r.olderChartScopes, r.nodePoolsFile, r.limitJobs} {
+		file, err := overlay(ctx)
+		if err != nil {
+			return err
 		}
-	}
-	if platform, err := r.bundlePlatform(ctx); err != nil {
-		return err
-	} else if platform != "" {
-		options.values = append(options.values, platform)
-		if r.values, err = plannedRelease(ctx, r.k, options, r.releaseExists); err != nil {
-			return r.refusedValues(ctx, options, err)
+		if file == "" {
+			continue
 		}
-	}
-	if scopes, err := r.olderChartScopes(); err != nil {
-		return err
-	} else if scopes != "" {
-		options.values = append(options.values, scopes)
-		if r.values, err = plannedRelease(ctx, r.k, options, r.releaseExists); err != nil {
-			return r.refusedValues(ctx, options, err)
-		}
-	}
-	if pools, err := r.nodePoolsFile(ctx); err != nil {
-		return err
-	} else if pools != "" {
-		options.values = append(options.values, pools)
-		if r.values, err = plannedRelease(ctx, r.k, options, r.releaseExists); err != nil {
-			return r.refusedValues(ctx, options, err)
-		}
-	}
-	if limit, err := r.limitJobs(ctx); err != nil {
-		return err
-	} else if limit != "" {
-		options.values = append(options.values, limit)
+		options.values = append(options.values, file)
 		if r.values, err = plannedRelease(ctx, r.k, options, r.releaseExists); err != nil {
 			return r.refusedValues(ctx, options, err)
 		}
@@ -515,7 +484,7 @@ func (r *setupRun) refusedValues(ctx context.Context, options releaseOptions, er
 // managedPull writes the values file that turns on the pull credentials of
 // the Nullify registry, and returns its path. It returns "" when the release
 // needs none (managedPullValues).
-func (r *setupRun) managedPull() (string, error) {
+func (r *setupRun) managedPull(context.Context) (string, error) {
 	files, err := readValuesFiles(r.s.values)
 	if err != nil {
 		return "", err
@@ -536,7 +505,7 @@ func (r *setupRun) managedPull() (string, error) {
 // architecture of the imported offline bundle, and returns its path. It
 // returns "" when the release needs none.
 func (r *setupRun) bundlePlatform(ctx context.Context) (string, error) {
-	if !r.s.signedChart {
+	if r.s.chart != "" {
 		return "", nil
 	}
 	m, cache, err := r.s.cachedRelease(r.values.chartVersion)
@@ -563,7 +532,7 @@ func (r *setupRun) bundlePlatform(ctx context.Context) (string, error) {
 // this scope, and returns its path. It returns "" for a newer chart, which
 // has no default scopes because the release finds them itself, and for a
 // values file that sets the scopes.
-func (r *setupRun) olderChartScopes() (string, error) {
+func (r *setupRun) olderChartScopes(context.Context) (string, error) {
 	if r.oidcScopes == nil || !slices.Contains(r.values.Identity.Scopes, "groups") || slices.Contains(r.oidcScopes, "groups") {
 		return "", nil
 	}
@@ -809,7 +778,7 @@ func plannedResult(result checkResult, pending map[string]bool) bool {
 	if result.status != statusFail && result.status != statusWarn {
 		return false
 	}
-	return result.fix == secretsInitFix || (namesPending(result, pending) && strings.Contains(result.detail, "does not exist"))
+	return result.remedy == remedySecretsInit || (namesPending(result, pending) && strings.Contains(result.detail, "does not exist"))
 }
 
 // namesPending reports a check result about a Secret or ConfigMap that setup
@@ -962,7 +931,7 @@ func (r *setupRun) summary() error {
 // sayOutbound prints the addresses that a firewall must allow.
 func (r *setupRun) sayOutbound() {
 	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic}
-	downloads := r.s.downloadHost(r.cmd.Context(), r.lic.claims, r.values.chartVersion)
+	downloads := r.s.downloadHost(r.cmd.Context(), r.lic.parsedLicense, r.values.chartVersion)
 	r.result.Outbound = c.outboundAddresses(downloads)
 	if len(r.result.Outbound) == 0 {
 		return

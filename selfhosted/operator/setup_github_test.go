@@ -257,7 +257,7 @@ func TestPlannedResult(t *testing.T) {
 		want   bool
 	}{
 		{name: "a Secret that setup makes", result: checkResult{check: "github.existingSecret", status: statusFail, detail: "Secret nullify-github-app does not exist"}, want: true},
-		{name: "a key that secrets init adds", result: checkResult{check: "Secret nullify-generated", status: statusFail, detail: "Secret nullify-generated: no key install-id", fix: secretsInitFix}, want: true},
+		{name: "a key that secrets init adds", result: checkResult{check: "Secret nullify-generated", status: statusFail, detail: "Secret nullify-generated: no key install-id", fix: secretsInitFix, remedy: remedySecretsInit}, want: true},
 		{name: "a Secret of setup that exists without a key", result: checkResult{check: "github.existingSecret", status: statusFail, detail: "Secret nullify-github-app has no key private-key"}},
 		{name: "a Secret that setup does not make", result: checkResult{check: "ai", status: statusFail, detail: "Secret nullify-ai does not exist"}},
 		{name: "a check that passes", result: checkResult{check: "github.existingSecret", status: statusPass, detail: "Secret nullify-github-app does not exist"}},
@@ -338,6 +338,7 @@ func TestSetupNamesTheGitHubApp(t *testing.T) {
 		{name: "--github-app-name", flag: "Acme Security", want: "Acme Security"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, nil)
 			t.Chdir(t.TempDir())
 			nobody, err := os.Open(os.DevNull)
 			require.NoError(t, err)
@@ -346,7 +347,7 @@ func TestSetupNamesTheGitHubApp(t *testing.T) {
 			cmd.SetIn(nobody)
 			cmd.SetOut(&bytes.Buffer{})
 			cmd.SetErr(&bytes.Buffer{})
-			r := &setupRun{cmd: cmd, s: &settings{}, apply: true,
+			r := &setupRun{cmd: cmd, s: &settings{}, k: testKube(), apply: true,
 				a: &answers{scm: scmGitHub, githubCreate: true, githubOrg: "acme", githubAppName: tt.flag, domain: "nullify.acme.example", webhooks: "relay"}}
 
 			err = r.createGitHubApp(t.Context())

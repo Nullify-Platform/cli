@@ -2,6 +2,7 @@ package release
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -9,6 +10,8 @@ import (
 	"time"
 
 	"golang.org/x/mod/semver"
+
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 // Release manifest schema versions that this package reads.
@@ -27,37 +30,34 @@ var (
 	sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-// Manifest is release.json, the signed record of one release. The customer copy has no internal build fields;
-// JSON decoding ignores them when they are present.
+// SigningAlgorithm is the algorithm of the release signing key, as release.json records it.
+const SigningAlgorithm = "ecdsa-p256-sha256"
+
+// Manifest is release.json, the signed record of one release. JSON decoding ignores other fields.
 type Manifest struct {
-	SchemaVersion int    `json:"schemaVersion"`
-	Version       string `json:"version"`
-	// PublishedAt is the signed publication time of the release. The signature counts only when a key that
-	// was valid at this time made it.
-	PublishedAt time.Time       `json:"publishedAt,omitempty"`
-	Source      Source          `json:"source"`
-	Registries  Registries      `json:"registries"`
-	Chart       Chart           `json:"chart"`
-	Images      []Image         `json:"images"`
-	ThirdParty  []ThirdParty    `json:"thirdParty"`
-	Binaries    []Binary        `json:"binaries"`
-	LicenseKeys json.RawMessage `json:"licenseKeys,omitempty"`
-	Signing     Signing         `json:"signing"`
-	VulnData    VulnData        `json:"vulnData"`
-	Upgrade     *Upgrade        `json:"upgrade,omitempty"`
-	Notes       *File           `json:"notes,omitempty"`
-	CLI         *CLIRequirement `json:"cli,omitempty"`
-	FactsSchema int             `json:"factsSchema,omitempty"`
-	Catalog     *File           `json:"catalog,omitempty"`
-	Migrations  *File           `json:"migrationsBundle,omitempty"`
+	SchemaVersion int             `json:"schemaVersion"`
+	Version       string          `json:"version"`
+	Source        Source          `json:"source"`
+	Registries    Registries      `json:"registries"`
+	Chart         Chart           `json:"chart"`
+	Images        []Image         `json:"images"`
+	ThirdParty    []ThirdParty    `json:"thirdParty"`
+	Binaries      []Binary        `json:"binaries"`
+	Signing       Signing         `json:"signing"`
+	VulnData      VulnData        `json:"vulnData"`
+	Upgrade       *Upgrade        `json:"upgrade,omitempty"`
+	Notes         *File           `json:"notes,omitempty"`
+	CLI           *CLIRequirement `json:"cli,omitempty"`
+	FactsSchema   int             `json:"factsSchema,omitempty"`
+	Catalog       *File           `json:"catalog,omitempty"`
+	Migrations    *File           `json:"migrationsBundle,omitempty"`
 	// Infra is the archive of the Terraform modules. Older releases have none.
 	Infra *File `json:"infra,omitempty"`
 }
 
-// Source is the source commit and tag of a release.
+// Source is the source tag of a release.
 type Source struct {
-	Commit string `json:"commit"`
-	Tag    string `json:"tag"`
+	Tag string `json:"tag"`
 }
 
 // Registries names the registry that serves the release.
@@ -82,8 +82,6 @@ type Image struct {
 	Digest    string   `json:"digest"`
 	Reference string   `json:"reference"`
 	Platforms []string `json:"platforms"`
-	Key       string   `json:"key"`
-	Reused    bool     `json:"reused"`
 	// OverrideKey is the advanced.images.overrides key that replaces the image. Older releases leave it empty.
 	OverrideKey string `json:"overrideKey,omitempty"`
 }
@@ -184,6 +182,29 @@ type File struct {
 	SHA256 string `json:"sha256"`
 }
 
+// Check refuses data with a SHA-256 other than the one that release.json pins.
+func (f File) Check(data []byte) error {
+	if got := fmt.Sprintf("%x", sha256.Sum256(data)); got != f.SHA256 {
+		return fmt.Errorf("%w: %s sha256 %s, release.json pins %s", ErrDigestMismatch, f.File, got, f.SHA256)
+	}
+	return nil
+}
+
+// PinnedFiles returns every file that release.json pins by name and SHA-256, except the chart archive, which
+// CheckChartArchive checks. A new pinned file goes here: validation, release verify and bundle import read it.
+func (m *Manifest) PinnedFiles() []File {
+	var files []File
+	for _, binary := range m.Binaries {
+		files = append(files, File{File: binary.Archive, SHA256: binary.SHA256})
+	}
+	for _, file := range []*File{m.Notes, m.Catalog, m.Migrations, m.Infra} {
+		if file != nil {
+			files = append(files, *file)
+		}
+	}
+	return files
+}
+
 // CLIRequirement is the oldest public CLI that can operate a release.
 type CLIRequirement struct {
 	MinVersion string `json:"minVersion"`
@@ -204,20 +225,15 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 	return &m, nil
 }
 
-// VerifyManifest decodes release.json, checks its signature with the keys of set that were valid at its
-// signed publication time, and checks that it names the key that verified it. The publication time is
-// publishedAt of release.json, else at. Give at the publishedAt of the signed index entry that pins raw, and
+// VerifyManifest decodes release.json, checks its signature with a key of set that was valid at at, and checks
+// that it names the key that verified it. Give at the publishedAt of the signed index entry that pins raw, and
 // the current time only when no signed index pins it.
-func VerifyManifest(set KeySet, at time.Time, raw, sig []byte) (*Manifest, error) {
+func VerifyManifest(set trust.KeySet, at time.Time, raw, sig []byte) (*Manifest, error) {
 	m, err := ParseManifest(raw)
 	if err != nil {
 		return nil, err
 	}
-	signedAt := at
-	if !m.PublishedAt.IsZero() {
-		signedAt = m.PublishedAt
-	}
-	key, err := VerifyBlob(set, signedAt, raw, sig)
+	key, err := set.VerifyBlob(raw, sig, at)
 	if err != nil {
 		return nil, fmt.Errorf("verify release.json: %w", err)
 	}
@@ -259,8 +275,10 @@ func (m *Manifest) validate() error {
 			return fmt.Errorf("%w: third-party image %q", ErrInvalidManifest, image.Source)
 		}
 	}
-	if m.Infra != nil && (!isFileName(m.Infra.File) || !sha256Pattern.MatchString(m.Infra.SHA256)) {
-		return fmt.Errorf("%w: file %q with sha256 %q", ErrInvalidManifest, m.Infra.File, m.Infra.SHA256)
+	for _, file := range m.PinnedFiles() {
+		if !isFileName(file.File) || !sha256Pattern.MatchString(file.SHA256) {
+			return fmt.Errorf("%w: file %q with sha256 %q", ErrInvalidManifest, file.File, file.SHA256)
+		}
 	}
 	return m.validateV3()
 }
@@ -275,11 +293,6 @@ func (m *Manifest) validateV3() error {
 	for _, version := range []string{m.Upgrade.MinUpgradeFrom, m.Upgrade.RollbackSafeTo, m.CLI.MinVersion} {
 		if version != "" && !semverPattern.MatchString(version) {
 			return fmt.Errorf("%w: version %q is not a release version", ErrInvalidManifest, version)
-		}
-	}
-	for _, file := range []*File{m.Notes, m.Catalog, m.Migrations} {
-		if file != nil && (!isFileName(file.File) || !sha256Pattern.MatchString(file.SHA256)) {
-			return fmt.Errorf("%w: file %q with sha256 %q", ErrInvalidManifest, file.File, file.SHA256)
 		}
 	}
 	for name, set := range map[string]MigrationSet{"tenant": m.Upgrade.Migrations.Tenant, "vulnDatabase": m.Upgrade.Migrations.VulnDatabase} {

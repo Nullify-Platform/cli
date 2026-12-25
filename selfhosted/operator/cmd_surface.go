@@ -17,6 +17,7 @@ import (
 
 	"github.com/nullify-platform/cli/selfhosted/profile"
 	"github.com/nullify-platform/cli/selfhosted/release"
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 // EnvelopeSchema is the schema of the JSON that every command prints with
@@ -96,7 +97,7 @@ type DistributionOptions struct {
 	Registry func(release.RegistryToken) release.Registry
 	// Keys are the trusted release signing keys. Nil uses the keys that the
 	// CLI embeds.
-	Keys release.KeySet
+	Keys trust.KeySet
 	// Now is the clock. Nil uses time.Now.
 	Now func() time.Time
 	// CacheDir is the release cache. Empty uses ~/.nullify/selfhosted/releases.

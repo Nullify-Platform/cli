@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,7 @@ import (
 	"github.com/nullify-platform/cli/selfhosted/profile"
 	"github.com/nullify-platform/cli/selfhosted/registrycred"
 	"github.com/nullify-platform/cli/selfhosted/release"
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 func TestOutputJSONEnvelope(t *testing.T) {
@@ -390,7 +392,7 @@ func TestReleaseDownloadAndVerify(t *testing.T) {
 	file := writeFile(t, dir, "release.json", string(f.files["1.2.0/release.json"]))
 	writeFile(t, dir, "release.json.sig", string(f.signer.sign(t, []byte("other"))))
 	_, _, err = runSelfhosted(t, f.options(), "release", "verify", "--file", file)
-	require.ErrorIs(t, err, release.ErrBadSignature)
+	require.ErrorIs(t, err, trust.ErrBadSignature)
 	for _, flag := range []string{"--chart", "--signature"} {
 		_, _, err = runSelfhosted(t, f.options(), "release", "verify", "1.2.0", flag, file)
 		require.ErrorIs(t, err, ErrInvalidOption)
@@ -454,6 +456,43 @@ func TestRegistryLoginAndPullSecret(t *testing.T) {
 	require.Contains(t, string(stdin), `"type":"kubernetes.io/dockerconfigjson"`)
 }
 
+func TestImagesMirrorFindsTheLicence(t *testing.T) {
+	licence := func(t *testing.T) string { return writeLicenseFile(t, LicenseClaims{ID: "lic-1", Region: "eu"}) }
+	secret := func(raw []byte) string {
+		return `{"data":{"` + licenseSecretKey + `":"` + base64.StdEncoding.EncodeToString(raw) + `"}}`
+	}
+	tests := []struct {
+		name       string
+		file       string
+		secret     string
+		refused    bool
+		wantLogins int
+	}{
+		{name: "the licence Secret of the release", secret: secret(mustRead(t, licence(t))), wantLogins: 1},
+		{name: "the licence file", file: licence(t), wantLogins: 1},
+		{name: "no licence", refused: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			f := newReleaseFixture(t)
+			f.cacheIndex(t)
+			f.cacheRelease(t, "1.2.0")
+			fakeTools(t, []response{
+				{match: "helm*list*", out: "[]"},
+				{match: "helm * get values nullify --all --output json", out: "{}"},
+				{match: "kubectl * get secret nullify-license * -o json", out: tt.secret},
+			})
+
+			_, _, err := runSelfhosted(t, f.options(), "images", "mirror", "--release", "1.2.0", "--to", f.registry+"/mirror", "--insecure", "--apply",
+				"--license", tt.file, "--kube-context", "fixture", "--dist-url", f.server.URL)
+
+			require.Equal(t, tt.refused, errors.Is(err, ErrInvalidOption))
+			require.Equal(t, tt.wantLogins, f.requests["token"], "the fixture registry has no images, so the copy itself fails after the login")
+		})
+	}
+}
+
 func TestLicensedChartPullsTheSignedChart(t *testing.T) {
 	testHome(t)
 	f := newReleaseFixture(t)
@@ -465,32 +504,37 @@ func TestLicensedChartPullsTheSignedChart(t *testing.T) {
 	cmd := &cobra.Command{}
 	cmd.SetContext(t.Context())
 	cmd.SetErr(new(strings.Builder))
-	require.NoError(t, s.licensedChart(cmd, lic))
-	require.Equal(t, "nullify-1.2.0.tgz", filepath.Base(s.chart))
-	require.NotContains(t, s.chart, f.cacheDir, "helm reads a private copy, not the cache")
-	require.Equal(t, f.archive, mustRead(t, s.chart))
-	require.Empty(t, s.version)
-	s.removeChart()
-	require.NoFileExists(t, s.chart)
+	chart, cleanup, err := s.licensedChart(cmd, lic.parsedLicense)
+	require.NoError(t, err)
+	require.Equal(t, "nullify-1.2.0.tgz", filepath.Base(chart.ref))
+	require.NotContains(t, chart.ref, f.cacheDir, "helm reads a private copy, not the cache")
+	require.Equal(t, f.archive, mustRead(t, chart.ref))
+	require.Empty(t, chart.version)
+	cleanup()
+	require.NoFileExists(t, chart.ref)
 
 	downloads := f.requests["downloads"]
-	s = &settings{opts: f.options(), g: globalOptions{distURL: f.server.URL, license: licence}}
-	require.NoError(t, s.licensedChart(cmd, lic))
+	_, cleanup, err = s.licensedChart(cmd, lic.parsedLicense)
+	require.NoError(t, err)
 	require.Equal(t, downloads, f.requests["downloads"], "a cached release does not count against the download limit again")
-	s.removeChart()
+	cleanup()
 
 	s = &settings{opts: f.options(), version: "1.1.0", g: globalOptions{distURL: f.server.URL}}
-	require.NoError(t, s.licensedChart(cmd, lic), "the licence of the cluster is enough, without --license")
-	require.Contains(t, s.chart, "nullify-1.1.0.tgz")
+	chart, cleanup, err = s.licensedChart(cmd, lic.parsedLicense)
+	require.NoError(t, err, "the licence of the cluster is enough, without --license")
+	require.Contains(t, chart.ref, "nullify-1.1.0.tgz")
+	cleanup()
 
 	old := f.options()
 	old.CLIVersion = "0.30.0"
 	s = &settings{opts: old, g: globalOptions{distURL: f.server.URL, license: licence}}
-	require.ErrorIs(t, s.licensedChart(cmd, lic), release.ErrCLITooOld)
+	_, _, err = s.licensedChart(cmd, lic.parsedLicense)
+	require.ErrorIs(t, err, release.ErrCLITooOld)
 
 	s = &settings{opts: f.options(), chart: "./mine.tgz"}
-	require.NoError(t, s.licensedChart(cmd, lic))
-	require.Equal(t, "./mine.tgz", s.chart)
+	chart, _, err = s.licensedChart(cmd, lic.parsedLicense)
+	require.NoError(t, err)
+	require.Equal(t, "./mine.tgz", chart.ref)
 }
 
 func TestLicensedChartOfAnAirgappedLicenceUsesTheCache(t *testing.T) {
@@ -504,17 +548,21 @@ func TestLicensedChartOfAnAirgappedLicenceUsesTheCache(t *testing.T) {
 	cmd.SetErr(new(strings.Builder))
 
 	s := &settings{opts: f.options(), g: globalOptions{license: licence}}
-	require.ErrorIs(t, s.licensedChart(cmd, lic), release.ErrNotCached)
+	_, _, err = s.licensedChart(cmd, lic.parsedLicense)
+	require.ErrorIs(t, err, release.ErrNotCached)
 
 	f.cacheIndex(t)
 	f.cacheRelease(t, "1.2.0")
 	old := f.options()
 	old.CLIVersion = "0.30.0"
 	tooOld := &settings{opts: old, g: globalOptions{license: licence}}
-	require.ErrorIs(t, tooOld.licensedChart(cmd, lic), release.ErrCLITooOld, "an air-gapped install checks the CLI version too")
+	_, _, err = tooOld.licensedChart(cmd, lic.parsedLicense)
+	require.ErrorIs(t, err, release.ErrCLITooOld, "an air-gapped install checks the CLI version too")
 
-	require.NoError(t, s.licensedChart(cmd, lic))
-	require.Contains(t, s.chart, "nullify-1.2.0.tgz")
+	chart, cleanup, err := s.licensedChart(cmd, lic.parsedLicense)
+	require.NoError(t, err)
+	require.Contains(t, chart.ref, "nullify-1.2.0.tgz")
+	cleanup()
 	require.Empty(t, f.requests, "an air-gapped licence never calls Nullify on install")
 }
 
@@ -979,7 +1027,7 @@ func TestVulnDataVerify(t *testing.T) {
 	opts := f.options()
 	opts.Distribution.CacheDir = t.TempDir()
 	cache := release.NewCache(opts.Distribution.CacheDir)
-	_, err = cache.StoreIndex(release.Keys{f.signer.key}, testNow, index, f.signer.sign(t, index))
+	_, err = cache.StoreIndex(trust.KeySet{f.signer.key}, testNow, index, f.signer.sign(t, index))
 	require.NoError(t, err)
 	_, err = cache.WriteFile("1.2.0", release.ManifestFile, raw)
 	require.NoError(t, err)
@@ -998,11 +1046,11 @@ func TestVulnDataVerify(t *testing.T) {
 		{name: "release.json", src: vulnDataSources{bundle: bundlePath, signature: bundlePath + ".sig", releaseVersion: "1.2.0"},
 			wantID: "vdb-fromrelease", wantSource: "release.json of 1.2.0"},
 		{name: "descriptor without its signature", src: vulnDataSources{bundle: bundlePath, signature: bundlePath + ".sig", descriptor: forged, descriptorSignature: descriptor + ".sig"},
-			wantErr: release.ErrBadSignature},
+			wantErr: trust.ErrBadSignature},
 		{name: "tampered bundle", src: vulnDataSources{bundle: tampered, signature: bundlePath + ".sig", descriptor: descriptor, descriptorSignature: descriptor + ".sig"},
 			wantErr: release.ErrDigestMismatch},
 		{name: "bundle signature of other content", src: vulnDataSources{bundle: bundlePath, signature: badSig, descriptor: descriptor, descriptorSignature: descriptor + ".sig"},
-			wantErr: release.ErrBadSignature},
+			wantErr: trust.ErrBadSignature},
 		{name: "wrong descriptor format", src: vulnDataSources{bundle: bundlePath, signature: bundlePath + ".sig", descriptor: wrongFormat, descriptorSignature: wrongFormat + ".sig"},
 			wantErr: ErrInvalidOption},
 		{name: "no signed document", src: vulnDataSources{bundle: bundlePath, signature: bundlePath + ".sig"}, wantErr: ErrInvalidOption},

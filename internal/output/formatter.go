@@ -45,7 +45,7 @@ func Format(cmd *cobra.Command) string {
 	return "json"
 }
 
-func isTerminal(w io.Writer) bool {
+var isTerminal = func(w io.Writer) bool {
 	f, ok := w.(*os.File)
 	return ok && terminal.IsInteractive(f)
 }

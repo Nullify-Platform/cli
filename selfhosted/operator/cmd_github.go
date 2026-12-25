@@ -409,7 +409,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 		Events:        slices.Clone(manifestPreview.DefaultEvents),
 	}
 	if resolved.identityMode == "dex" {
-		summary.DexCallbackURL = "https://dex." + resolved.domain + "/dex/callback"
+		summary.DexCallbackURL = resolved.dexCallbackURL()
 		summary.DexSecretName = resolved.dexSecretName
 		summary.DexSecretKey = resolved.dexSecretKey()
 	}
@@ -437,10 +437,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 	handoff := githubHandoff{codeFlag: "--code", waitFlag: "--wait-browser", nameFlag: "--name", listen: o.listen, noBrowser: o.noBrowser, code: o.code, pageFile: o.pageFile, wait: browserWait(o.waitBrowser, cmd.InOrStdin())}
 	conv := existing
 	if conv == nil || o.replace {
-		if conv, err = registerGitHubApp(ctx, cmd, client, resolved, handoff); err != nil {
-			return err
-		}
-		if err := upsertSecret(ctx, k, resolved.secretName, githubAppSecretData(conv), true, o.replace); err != nil {
+		if conv, err = newGitHubApp(ctx, cmd, k, client, resolved, handoff, o.replace); err != nil {
 			return err
 		}
 		if err := setGitHubWebhook(ctx, client, resolved.baseURL, conv, resolved.webhookOrigin()+githubWebhookPath); err != nil {
@@ -461,7 +458,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 		}
 	}
 
-	installURL := resolved.baseURL + "/apps/" + url.PathEscape(conv.Slug) + "/installations/new"
+	installURL := githubAppInstallURL(resolved.baseURL, conv.Slug, conv.HTMLURL)
 	summary.AppID = strconv.FormatInt(conv.ID, 10)
 	summary.AppSlug = conv.Slug
 	summary.AppName = firstNonEmpty(conv.Name, conv.Slug)
@@ -473,22 +470,31 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 	existsNow := true
 	summary.SecretExists = &existsNow
 
+	writeValues := func() error {
+		if resolved.valuesOutput == "" {
+			return nil
+		}
+		return updateValuesOutputGitHub(resolved.valuesOutput, summary)
+	}
+	if err := writeValues(); err != nil {
+		return appSaved(conv, err, o.replace)
+	}
+
 	if o.waitInstall {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Install the private GitHub App on %s: %s\n%s\nWaiting for the installation (up to %s)...\n", conv.Owner.Login, installURL, githubInstallNote, handoff.wait)
 		instID, err := waitForGitHubInstallation(ctx, client, resolved.baseURL, conv, handoff.wait)
 		if err != nil {
+			err = appSaved(conv, cmp.Or(interruption(ctx), err), o.replace)
 			if sink, ok := jsonOutput(cmd); ok {
 				sink.data, sink.hasData = summary, true
+				return err
 			}
-			return appSaved(conv, cmp.Or(interruption(ctx), err), o.replace)
+			return errors.Join(err, printGitHubCreateResult(cmd.OutOrStdout(), summary))
 		}
 		if instID > 0 {
 			summary.InstallationID = strconv.FormatInt(instID, 10)
 		}
-	}
-
-	if resolved.valuesOutput != "" {
-		if err := updateValuesOutputGitHub(resolved.valuesOutput, summary); err != nil {
+		if err := writeValues(); err != nil {
 			return appSaved(conv, err, o.replace)
 		}
 	}
@@ -613,7 +619,7 @@ func githubAppOfSecret(data map[string][]byte) *githubManifestConversion {
 }
 
 // registerGitHubApp registers a private GitHub App through the manifest flow
-// and returns its credentials. The code comes from the browser on this
+// and returns its credentials as GitHub gives them. The code comes from the browser on this
 // machine, or from a person who confirmed the App on another one.
 func registerGitHubApp(ctx context.Context, cmd *cobra.Command, client *http.Client, cfg resolvedGitHubCreate, handoff githubHandoff) (*githubManifestConversion, error) {
 	code := strings.TrimSpace(handoff.code)
@@ -631,9 +637,6 @@ func registerGitHubApp(ctx context.Context, cmd *cobra.Command, client *http.Cli
 
 	conv, err := convertGitHubAppManifest(ctx, client, cfg.baseURL, code)
 	if err != nil {
-		return nil, err
-	}
-	if err := validateManifestConversion(conv, cfg.org); err != nil {
 		return nil, err
 	}
 	_ = os.Remove(handoff.pageFile)
@@ -697,6 +700,7 @@ func githubAppSecretData(conv *githubManifestConversion) map[string][]byte {
 }
 
 type resolvedGitHubCreate struct {
+	dexHost       string
 	org           string
 	name          string
 	baseURL       string
@@ -727,6 +731,11 @@ func noteUnusedWebhookHost(w io.Writer, webhookHost, baseURL string) {
 	if webhookHost != "" && !isGitHubCom(baseURL) {
 		_, _ = fmt.Fprintf(w, "Note: --webhook-host %s is not used: GitHub Enterprise Server at %s sends its events to the private host of the release.\n", webhookHost, baseURL)
 	}
+}
+
+// dexCallbackURL is where GitHub sends a person back after the sign-in through Dex.
+func (r resolvedGitHubCreate) dexCallbackURL() string {
+	return "https://" + r.dexHost + "/dex/callback"
 }
 
 // webhookOrigin is where GitHub sends the events: the public webhook host
@@ -833,6 +842,7 @@ func resolveGitHubCreateConfig(o *githubCreateOptions, values *chartValues) (res
 		name:          name,
 		baseURL:       baseURL,
 		domain:        domain,
+		dexHost:       firstNonEmpty(v.Ingress.Hosts["dex"], "dex."+domain),
 		webhookHost:   webhookHost,
 		webhooks:      webhooks,
 		identityMode:  identityMode,
@@ -898,7 +908,7 @@ func buildGitHubAppManifest(cfg resolvedGitHubCreate, redirectURL string) github
 		DefaultEvents:      events,
 	}
 	if cfg.identityMode == "dex" {
-		manifest.CallbackURLs = []string{"https://dex." + cfg.domain + "/dex/callback"}
+		manifest.CallbackURLs = []string{cfg.dexCallbackURL()}
 	}
 	return manifest
 }
@@ -1337,8 +1347,8 @@ func waitForGitHubInstallation(ctx context.Context, client *http.Client, baseURL
 			if last != nil {
 				return 0, fmt.Errorf("read the installations of GitHub App %s: %w", conv.Slug, last)
 			}
-			return 0, &personNeeded{text: fmt.Sprintf("GitHub App %s exists and its keys are saved, but nobody installed it on %s yet. A person with rights on %s must open %s/apps/%s/installations/new, "+
-				"choose the repositories and confirm. %s Then run the same command again: it continues with this App", conv.Slug, conv.Owner.Login, conv.Owner.Login, baseURL, url.PathEscape(conv.Slug), githubInstallNote)}
+			return 0, &personNeeded{text: fmt.Sprintf("GitHub App %s exists and its keys are saved, but nobody installed it on %s yet. A person with rights on %s must open %s, "+
+				"choose the repositories and confirm. %s Then run the same command again: it continues with this App", conv.Slug, conv.Owner.Login, conv.Owner.Login, githubAppInstallURL(baseURL, conv.Slug, conv.HTMLURL), githubInstallNote)}
 		case <-ticker.C:
 			if id, ok, err := checkOnce(); err != nil || ok {
 				return id, err

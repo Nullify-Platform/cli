@@ -30,6 +30,17 @@ func TestDiagnoseReportsTheReadsThatFailed(t *testing.T) {
 			want:     Diagnosis{Pods: []PodProblem{}, Events: []Event{}, Errors: []string{"read the pods: "}},
 			wantText: "Not complete: read the pods: ",
 		},
+		{
+			name: "the events of the Job namespace cannot be read",
+			responses: []response{
+				{match: "kubectl --namespace nullify-jobs get events*", exit: 1, stderr: "forbidden"},
+				{match: "kubectl --namespace nullify get events*", out: `{"items":[{"metadata":{"namespace":"nullify"},"type":"Warning","reason":"BackOff","involvedObject":{"kind":"Pod","name":"api-1"}}]}`},
+				{match: "kubectl*", out: `{"items":[]}`},
+			},
+			want: Diagnosis{Pods: []PodProblem{}, Events: []Event{{Namespace: "nullify", Type: "Warning", Reason: "BackOff", Object: "Pod/api-1"}},
+				Errors: []string{"read the events: namespace nullify-jobs: "}},
+			wantText: "Not complete: read the events: namespace nullify-jobs: ",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, tt.responses)

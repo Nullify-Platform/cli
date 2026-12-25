@@ -128,6 +128,7 @@ var Sections = []Section{
 		expected: map[string]string{
 			"expectedPrScansEnabled":                           "prScansEnabled",
 			"expectedPushScansEnabled":                         "pushScansEnabled",
+			"expectedFixPullRequestAutoMergeMode":              "fixPullRequestAutoMergeMode",
 			"expectedMergeApprovedFixPullRequests":             "mergeApprovedFixPullRequests",
 			"expectedMergeUnreviewedDependencyFixPullRequests": "mergeUnreviewedDependencyFixPullRequests",
 			"expectedMergeUnreviewedCodeFixPullRequests":       "mergeUnreviewedCodeFixPullRequests",
@@ -151,6 +152,7 @@ var Sections = []Section{
 			boolean("failOnIncompleteCoverage", "Fail the check when a scan was not complete"),
 			boolean("skipUnlikelyExploitability", "Do not block on a finding that is unlikely to be exploited"),
 			boolean("holdUnprovenReachability", "Hold a dependency or container finding until triage decides whether it is reachable"),
+			choice("fixPullRequestAutoMergeMode", "When Nullify merges its own fix pull requests: off, on_approval, or without_approval", "off", "on_approval", "without_approval"),
 			boolean("mergeApprovedFixPullRequests", "Merge a Nullify fix pull request after your team approves it and every check passes"),
 			boolean("mergeUnreviewedDependencyFixPullRequests", "Merge a Nullify dependency fix pull request without an approval, when every check passes"),
 			boolean("mergeUnreviewedCodeFixPullRequests", "Merge a low-risk Nullify code fix pull request without an approval, when every check passes"),
