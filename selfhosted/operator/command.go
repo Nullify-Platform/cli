@@ -400,6 +400,9 @@ func doctorCommand(s *settings) *cobra.Command {
 					why, next = "the release is not installed", "run doctor after the install"
 				}
 				sandboxesNotChecked(r, why, next)
+				if installed {
+					r.notChecked(sandboxStartsCheck, why, next)
+				}
 				if inCluster {
 					r.notChecked("in-cluster dependencies", why, next+", with --in-cluster")
 				}

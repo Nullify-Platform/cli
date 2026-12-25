@@ -6,15 +6,21 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"github.com/nullify-platform/cli/selfhosted/internal/redact"
 )
 
 const sandboxStartsCheck = "sandbox starts"
 
+// maxRefusedReason is the length of the reason of a refused start that a row shows.
+const maxRefusedReason = 500
+
 // sandboxStartsSQL reads the sandbox starts that the release refused after the
-// last sandbox that started. A release that does not record a refused start with
-// this class has none.
+// last sandbox that started. A lockfile request starts no sandbox itself: its
+// child job does. A release that does not record a refused start with this class
+// has none.
 const sandboxStartsSQL = `WITH started AS (
-  SELECT max(coalesce(running_at, started_at)) AS at FROM sandbox_jobs WHERE backend_handle IS NOT NULL),
+  SELECT max(coalesce(running_at, started_at)) AS at FROM sandbox_jobs WHERE backend_handle IS NOT NULL AND kind <> 'native_lockfile_request'),
 refused AS (
   SELECT completed_at, failure_reason FROM sandbox_jobs
   WHERE failure_class = 'start_refused' AND completed_at > coalesce((SELECT at FROM started), '-infinity'))
@@ -66,8 +72,8 @@ func (s sandboxStartState) result() checkResult {
 	case s.Refused > 0 && s.Since != nil && s.Last != nil:
 		return checkResult{check: sandboxStartsCheck, status: statusWarn,
 			detail: fmt.Sprintf("the release refuses its sandboxes since %s (%d refused, the last at %s), so dependency scans do not finish: %s",
-				s.Since.UTC().Format(time.RFC3339), s.Refused, s.Last.UTC().Format(time.RFC3339), firstNonEmpty(printableLine(s.Reason), "no reason recorded")),
-			fix: "correct the cause that the reason names; the rows of nullify selfhosted doctor on the runtime class, sandbox isolation and " + sandboxPortCheck + " test it. This row stays until the next scan starts a sandbox"}
+				s.Since.UTC().Format(time.RFC3339), s.Refused, s.Last.UTC().Format(time.RFC3339), firstNonEmpty(truncate(redact.Text(printableLine(s.Reason)), maxRefusedReason), "no reason recorded")),
+			fix: "correct the cause that the reason names; nullify selfhosted doctor tests the runtime class and the network policies (" + sandboxIsolationCheck + ", " + cniCheck + "). Then start a scan: this row stays until a sandbox starts"}
 	case s.Started != nil:
 		return checkResult{check: sandboxStartsCheck, status: statusPass, detail: "the last sandbox started at " + s.Started.UTC().Format(time.RFC3339)}
 	default:
