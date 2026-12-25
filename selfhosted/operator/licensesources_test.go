@@ -50,7 +50,7 @@ func TestSetupChecksTheSourceControlOfTheLicence(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			r := &report{table: true}
 
-			(&setupCheck{values: valuesFrom(t, tt.values), lic: &installLicenseFile{claims: tt.claims}, now: time.Now()}).checkLicense(r)
+			(&setupCheck{values: valuesFrom(t, tt.values), lic: &installLicenseFile{parsedLicense: parsedLicense{claims: tt.claims}}, now: time.Now()}).checkLicense(r)
 
 			require.Equal(t, tt.want, r.results)
 		})
@@ -169,7 +169,7 @@ func TestSetupCreatesNoGitHubAppThatTheLicenceDoesNotAllow(t *testing.T) {
 	cmd.SetIn(strings.NewReader(""))
 	cmd.SetOut(testKube().stdout)
 	cmd.SetErr(testKube().stderr)
-	r := &setupRun{cmd: cmd, s: &settings{}, k: testKube(), apply: true, lic: &installLicenseFile{claims: sourceLicense("gitlab")},
+	r := &setupRun{cmd: cmd, s: &settings{}, k: testKube(), apply: true, lic: &installLicenseFile{parsedLicense: parsedLicense{claims: sourceLicense("gitlab")}},
 		a: &answers{scm: scmGitHub, githubCreate: true, githubOrg: "acme", domain: "nullify.acme.example", webhooks: "relay"}}
 
 	err := r.githubAppAnswers(t.Context())
