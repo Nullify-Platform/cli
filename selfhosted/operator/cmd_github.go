@@ -290,7 +290,7 @@ func githubVerifyCommand(s *settings) *cobra.Command {
 	f := cmd.Flags()
 	f.StringVar(&baseURL, "github-base-url", "", "GitHub origin URL override")
 	f.StringVar(&domain, "domain", "", "DNS domain of the Nullify install override")
-	f.StringVar(&webhookHost, "webhook-host", "", "public webhook DNS host override")
+	f.StringVar(&webhookHost, "webhook-host", "", "public webhook DNS host override (not used with GitHub Enterprise Server)")
 	f.StringVar(&webhooks, "webhooks", "", "webhook delivery mode override: direct or relay")
 	f.StringVar(&identityMode, "identity-mode", "", "sign-in mode override: dex or oidc")
 	f.StringVar(&secretName, "secret-name", "", "GitHub App Secret name override")

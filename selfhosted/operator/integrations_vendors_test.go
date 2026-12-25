@@ -641,8 +641,51 @@ func TestCheckIntegration(t *testing.T) {
 	}
 }
 
+func TestTeamsAppOfAnAirGappedRelease(t *testing.T) {
+	const (
+		list   = "teams app list --json"
+		get    = "teams app get T1 --json"
+		create = "teams app create --name Nullify Teams bot --sign-in-audience myOrg --teams-managed --json"
+	)
+	tests := []struct {
+		name      string
+		listed    string
+		ids       map[string]string
+		wantCalls []string
+		wantErr   error
+	}{
+		{name: "a new bot gets no endpoint", listed: "[]", wantCalls: []string{list, create, "az account show --query tenantId --output tsv"}},
+		{name: "a bot of unknown origin is refused", listed: `[{"teamsAppId":"T1","appName":"Nullify Teams bot"}]`, wantCalls: []string{list, get}, wantErr: ErrInvalidOption},
+		{name: "the bot of the release stays", ids: map[string]string{"teams-app-id": "T1"},
+			wantCalls: []string{get, "teams app auth secret create T1 --json", "az account show --query tenantId --output tsv", get}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			const credentials = `"credentials":{"CLIENT_ID":"bot-1","CLIENT_SECRET":"made-secret"}`
+			calls := fakeTools(t, []response{
+				{match: "teams app list*", out: tt.listed},
+				{match: "teams app create*", out: `{"teamsAppId":"T1","installLink":"https://teams.example/install",` + credentials + `}`},
+				{match: "teams app auth secret create*", out: "{" + credentials + "}"},
+				{match: "teams app get*", out: `{"endpoint":null}`},
+				{match: "az account show*", out: "other"},
+			})
+			addFakeTool(t, calls, "teams", fakeTool)
+			addFakeTool(t, calls, "az", fakeTool)
+			cmd, _ := quietCommand()
+			o := &integrationOptions{app: "teams", ids: maps.Clone(tt.ids)}
+			*o.answer("tenant-id") = "tid"
+
+			err := teamsEnsureApp(t.Context(), cmd, "", o)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			logged, _ := os.ReadFile(calls)
+			require.Equal(t, tt.wantCalls, strings.Split(strings.TrimSpace(string(logged)), "\n"))
+		})
+	}
+}
+
 func TestTeamsNeedsAWebhookHostUnlessTheReleaseIsAirGapped(t *testing.T) {
-	const byHand = "https://hooks.example.com/api/core/teams/messages"
+	const served = "https://hooks.example.com/api/core/teams/messages"
 	tests := []struct {
 		name         string
 		webhook      string
@@ -650,7 +693,7 @@ func TestTeamsNeedsAWebhookHostUnlessTheReleaseIsAirGapped(t *testing.T) {
 		wantEndpoint string
 		wantErr      error
 	}{
-		{name: "a release with a webhook host", webhook: "https://hooks.example.com", wantEndpoint: byHand},
+		{name: "a release with a webhook host", webhook: "https://hooks.example.com", wantEndpoint: served},
 		{name: "a release without one", wantEndpoint: "https://<exposure.webhooks.host>/api/core/teams/messages", wantErr: ErrInvalidOption},
 		{name: "an air-gapped release", airGapped: true},
 	}

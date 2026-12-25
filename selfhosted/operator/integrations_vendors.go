@@ -311,7 +311,7 @@ func teamsEnsureApp(ctx context.Context, cmd *cobra.Command, endpoint string, o 
 		}
 	}
 
-	if appID != "" && endpoint != "" {
+	if appID != "" {
 		if err := teamsSetEndpoint(ctx, appID, endpoint, stored); err != nil {
 			return err
 		}
@@ -367,12 +367,15 @@ func teamsSetEndpoint(ctx context.Context, appID, endpoint string, stored bool) 
 	if err := teamsCLI(ctx, &details, "app", "get", appID); err != nil {
 		return err
 	}
-	if details.Endpoint == endpoint {
+	if endpoint != "" && details.Endpoint == endpoint {
 		return nil
 	}
 	if !stored {
 		return fmt.Errorf("%w: the bot of Teams app %s (%s) sends its messages to %s, so another install can use it. Delete the app if nothing uses it, or make a bot for this release and give its tenant id, client id and client secret without the Teams CLI. Nothing changed",
 			ErrInvalidOption, appID, teamsAppName, firstNonEmpty(details.Endpoint, "an address that the Teams CLI does not give"))
+	}
+	if endpoint == "" {
+		return nil
 	}
 	var updated struct{}
 	return teamsCLI(ctx, &updated, "app", "update", appID, "--endpoint", endpoint)

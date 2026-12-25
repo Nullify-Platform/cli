@@ -310,6 +310,7 @@ func TestOktaEnsureApp(t *testing.T) {
 		wantWrites   []string
 		wantClientID string
 		wantKnown    map[string]string
+		wantNext     []string
 		wantErr      error
 	}{
 		{name: "no application: Okta creates it", listed: `[{"id":"0oa9","label":"Other","signOnMode":"OPENID_CONNECT"}]`, token: "env:TEST_OKTA_TOKEN",
@@ -326,7 +327,7 @@ func TestOktaEnsureApp(t *testing.T) {
 		{name: "an application with the redirect URIs of another install is refused", listed: "[" + strings.Replace(nullifyApp, "nullify.example.com", "staging.example.com", 1) + "]", secrets: `[{"id":"ocs0"}]`, token: "env:TEST_OKTA_TOKEN", wantErr: ErrInvalidOption},
 		{name: "the application of the release is reused after a change of domain", listed: "[" + strings.Replace(nullifyApp, "nullify.example.com", "old.example.com", 1) + "]", token: "env:TEST_OKTA_TOKEN",
 			clientID: "0oaclient", existing: map[string][]byte{"client-secret": []byte("kept-secret")},
-			wantClientID: "0oaclient", wantKnown: map[string]string{"client-secret": "kept-secret"}},
+			wantClientID: "0oaclient", wantKnown: map[string]string{"client-secret": "kept-secret"}, wantNext: []string{"on the General tab of Okta application 0oa1, add the sign-in redirect URIs https://nullify.example.com/api/auth/oidc/callback and https://nullify.example.com/api/auth/cli/callback. Sign-in fails until it has them."}},
 		{name: "Okta refuses the token", refuse: true, token: "env:TEST_OKTA_TOKEN", wantErr: ErrInvalidOption},
 	}
 	for _, tt := range tests {
@@ -345,6 +346,7 @@ func TestOktaEnsureApp(t *testing.T) {
 			require.Equal(t, tt.wantWrites, fake.writes)
 			require.Equal(t, tt.wantClientID, *o.answer("client-id"))
 			require.Equal(t, tt.wantKnown, o.known)
+			require.Equal(t, tt.wantNext, o.next)
 			require.NotContains(t, stderr.String(), "made-secret")
 			require.NotContains(t, stderr.String(), "rotated-secret")
 		})
@@ -486,9 +488,9 @@ func TestAzEnsureApp(t *testing.T) {
 		{name: "the redirect URIs of a shared application stay", appName: "Nullify", found: "app-1", principal: "sp-1", redirects: "https://staging.example.com/callback\nhttps://nullify.example.com/callback",
 			wantApp:   azApp{id: "app-1", principal: "sp-1", secret: "new-secret", reused: true},
 			wantCalls: []string{exact, show, update + " https://staging.example.com/callback", fmt.Sprintf(spList, "app-1"), fmt.Sprintf(reset, "app-1")}},
-		{name: "the application of the release keeps the secret of the release", appName: "Nullify", found: "app-1", principal: "sp-1", clientID: "app-1", secret: "kept",
+		{name: "the application of the release keeps the secret of the release", appName: "Nullify", found: "app-1", principal: "sp-1", clientID: "app-1", secret: "kept", redirects: "https://staging.example.com/callback",
 			wantApp:   azApp{id: "app-1", principal: "sp-1", secret: "kept", reused: true},
-			wantCalls: []string{exact, update, fmt.Sprintf(spList, "app-1")}},
+			wantCalls: []string{exact, show, update + " https://staging.example.com/callback", fmt.Sprintf(spList, "app-1")}},
 		{name: "two applications of the name are refused", appName: "Nullify", found: "app-1\napp-2",
 			wantCalls: []string{exact}, wantErr: ErrInvalidOption},
 		{name: "a quote in the name is escaped in the filter", appName: "Nullify's", found: "app-1\napp-2",

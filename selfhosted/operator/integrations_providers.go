@@ -358,7 +358,7 @@ func teamsWithAzureDevOps(e integrationEnv, o *integrationOptions, plan integrat
 	}
 	plan.next = append([]string{
 		"give the Entra application of Azure DevOps the Microsoft Graph application permissions " + graph + ", if nobody did that yet.",
-		"make an Azure Bot for it, if nobody did that yet: " + bot + "." + teamsBotUpdateStep(teamsEndpoint(e)),
+		"make an Azure Bot for it, if nobody did that yet, at https://portal.azure.com/#create/Microsoft.AzureBot or with the Azure CLI: " + bot + "." + teamsBotUpdateStep(teamsEndpoint(e)),
 	}, plan.next...)
 	if secret := e.values.Advanced.SCM.AzureDevOps.ExistingSecret; secret != "" {
 		plan.sharedSecret = secret
@@ -823,6 +823,9 @@ func oktaEnsureApp(ctx context.Context, cmd *cobra.Command, client *http.Client,
 	}
 	o.did(cmd.ErrOrStderr(), verb, "the Okta application %s (client %s), with %s.", app.ID, clientID, what)
 	o.next = oktaGiveAccess(ctx, client, org, token, app.ID, access)
+	if browser := api + "/auth/oidc/callback"; verb == "Reused" && !slices.Contains(app.Settings.OAuthClient.RedirectURIs, browser) {
+		o.next = append(o.next, "on the General tab of Okta application "+app.ID+", add the sign-in redirect URIs "+browser+" and "+api+"/auth/cli/callback. Sign-in fails until it has them.")
+	}
 	return nil
 }
 
