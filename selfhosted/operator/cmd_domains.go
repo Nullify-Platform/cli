@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -52,8 +53,12 @@ func checkServedCertificates(ctx context.Context, prober NetworkProber, values *
 }
 
 func checkServedCertificatesWithRoots(ctx context.Context, prober NetworkProber, values *chartValues, now time.Time, roots *x509.CertPool, r *report) {
+	if values == nil {
+		return
+	}
 	checked := map[string]bool{}
-	for _, e := range endpoints(values, nil) {
+	es := endpoints(values, nil)
+	for _, e := range es {
 		u, err := url.Parse(e.URL)
 		if err != nil || u.Scheme != "https" || checked[u.Host] {
 			continue
@@ -62,10 +67,26 @@ func checkServedCertificatesWithRoots(ctx context.Context, prober NetworkProber,
 		address := net.JoinHostPort(u.Hostname(), firstNonEmpty(u.Port(), "443"))
 		r.add(servedCertificate(ctx, prober, u.Hostname(), address, now, roots))
 	}
-	if len(checked) == 0 && values != nil && values.Domain != "" {
-		address := net.JoinHostPort(values.Domain, "443")
-		r.add(servedCertificate(ctx, prober, values.Domain, address, now, roots))
+	if len(es) == 0 {
+		if host, address, ok := domainEndpoint(values.Domain); ok {
+			r.add(servedCertificate(ctx, prober, host, address, now, roots))
+		}
 	}
+}
+
+func domainEndpoint(domain string) (string, string, bool) {
+	raw := strings.TrimSpace(domain)
+	if raw == "" {
+		return "", "", false
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return "", "", false
+	}
+	return u.Hostname(), net.JoinHostPort(u.Hostname(), firstNonEmpty(u.Port(), "443")), true
 }
 
 func servedCertificate(ctx context.Context, prober NetworkProber, host, address string, now time.Time, roots *x509.CertPool) checkResult {

@@ -496,6 +496,8 @@ func TestReleaseNoticeResult(t *testing.T) {
 			want: checkResult{status: statusWarn, detail: unknown + "the index is older than 14 days; release index read 2026-12-10T04:41:00Z", fix: refresh}},
 		{name: "not read yet", body: `{"signature":"missing"}`,
 			want: checkResult{status: statusWarn, detail: "not known whether the release is withdrawn or a newer one has a security fix; release index never read", fix: "connected: the first read comes with the next daily run of the CronJob vulndb-release-index; with offline bundles: import one with nullify selfhosted vulndata import"}},
+		{name: "not read yet without signature", body: `{}`,
+			want: checkResult{status: statusWarn, detail: "not known whether the release is withdrawn or a newer one has a security fix; release index never read", fix: "connected: the first read comes with the next daily run of the CronJob vulndb-release-index; with offline bundles: import one with nullify selfhosted vulndata import"}},
 		{name: "never read", body: `{"signature":"missing","problem":"no route to host"}`,
 			want: checkResult{status: statusWarn, detail: unknown + "no verified release index; release index never read; the last read failed: no route to host", fix: refresh}},
 		{name: "a wrong signature", body: `{"signature":"rejected","read_at":"2026-12-25T04:41:00Z","problem":"it does not verify"}`,
@@ -504,6 +506,8 @@ func TestReleaseNoticeResult(t *testing.T) {
 			want: checkResult{status: statusWarn, detail: unknown + "no verified release index; release index never read", fix: refresh}},
 		{name: "a withdrawal without read time", body: `{"signature":"verified","withdrawn":"it loses data"}`,
 			want: checkResult{status: statusWarn, detail: "the release is withdrawn: it loses data; release index never read", fix: upgrade}},
+		{name: "a security fix without read time", body: `{"signature":"verified","security_fix":true,"security_fix_version":"1.4.2"}`,
+			want: checkResult{status: statusWarn, detail: "a newer release has a security fix, upgrade to 1.4.2; release index never read", fix: upgrade}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

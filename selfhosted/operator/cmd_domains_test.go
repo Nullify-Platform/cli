@@ -85,3 +85,40 @@ func TestCheckServedCertificatesTrustedAndDomainFallback(t *testing.T) {
 	require.Equal(t, statusPass, r.results[0].status)
 	require.Equal(t, "acme.example:443", address)
 }
+
+func TestCheckServedCertificatesDomainFallbackEdgeCases(t *testing.T) {
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	raw := testCertificate(t, []string{"acme.example"}, now.AddDate(0, 0, -10), now.AddDate(0, 0, 200))
+	block, _ := pem.Decode(raw)
+	require.NotNil(t, block)
+	cert, err := x509.ParseCertificate(block.Bytes)
+	require.NoError(t, err)
+	roots := testRoots(raw)
+
+	for _, tt := range []struct {
+		name        string
+		domain      string
+		publicURL   map[string]string
+		wantCount   int
+		wantAddress string
+	}{
+		{name: "domain with port", domain: "acme.example:8443", wantCount: 1, wantAddress: "acme.example:8443"},
+		{name: "domain with https scheme and trailing slash", domain: "https://acme.example/", wantCount: 1, wantAddress: "acme.example:443"},
+		{name: "domain with http scheme is skipped", domain: "http://acme.example", wantCount: 0},
+		{name: "http-only public URL does not fall back to domain", domain: "acme.example", publicURL: map[string]string{"ui": "http://acme.example"}, wantCount: 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			values := &chartValues{Domain: tt.domain}
+			values.facts.PublicURL = tt.publicURL
+			r := &report{table: true}
+			address := ""
+			checkServedCertificatesWithRoots(t.Context(), servedChain{chain: []*x509.Certificate{cert}, address: &address}, values, now, roots, r)
+
+			require.Len(t, r.results, tt.wantCount)
+			require.Equal(t, tt.wantAddress, address)
+			if tt.wantCount == 1 {
+				require.Equal(t, statusPass, r.results[0].status)
+			}
+		})
+	}
+}
