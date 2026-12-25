@@ -1147,14 +1147,16 @@ func secretsCommand(s *settings) *cobra.Command {
 			if err := ensureNamespace(ctx, k); err != nil {
 				return err
 			}
-			if identity.ID != "" {
-				if err := seedInstallIdentity(ctx, k, generated, identity); err != nil {
-					return err
+			return underLease(ctx, k, operationSecretsInit, func(ctx context.Context) error {
+				if identity.ID != "" {
+					if err := seedInstallIdentity(ctx, k, generated, identity); err != nil {
+						return err
+					}
 				}
-			}
-			return initSecretsChecked(ctx, k, values, keyGuard{replaceInstallation: replaceInstallation, newKeys: func(ctx context.Context) error {
-				return s.checkNewKeys(ctx, k, values, replaceInstallation)
-			}})
+				return initSecretsChecked(ctx, k, values, keyGuard{replaceInstallation: replaceInstallation, newKeys: func(ctx context.Context) error {
+					return s.checkNewKeys(ctx, k, values, replaceInstallation)
+				}})
+			})
 		},
 	}
 	initCmd.Flags().StringVar(&replaceInstallation, "replace-installation", "", replaceInstallationUsage+"; the release name accepts new keys for an installed release that never had them")

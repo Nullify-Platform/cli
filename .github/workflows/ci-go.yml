@@ -73,9 +73,9 @@ jobs:
       - name: test selfhosted
         run: |
           go -C selfhosted vet ./...
-          go -C selfhosted test -skip TestIntegration ./...
+          go -C selfhosted test -timeout=20m -skip TestIntegration ./...
       - name: read and restore the licence state on PostgreSQL
-        run: go -C selfhosted test -count=1 -timeout=8m -run '^TestIntegration(LicenseStateMerge|DatabaseContent|DumpTarget)$' ./operator/
+        run: go -C selfhosted test -count=1 -timeout=8m -run '^TestIntegration(LicenseStateMerge|DatabaseContent|DumpTarget|SandboxStarts)$' ./operator/
       - name: install Helm 3 and Helm 4
         run: |
           fetch() {

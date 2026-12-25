@@ -192,7 +192,11 @@ func rolloutNotes(ctx context.Context, k *kube, out io.Writer, shown map[string]
 			continue
 		}
 		cause := "the log is empty"
-		if log, err := k.kubectlIn(ctx, "logs", c.pod, "-c", c.container, "--previous", "--tail=50", "--limit-bytes=65536"); err == nil && strings.TrimSpace(string(log)) != "" {
+		log, err := k.kubectlIn(ctx, "logs", c.pod, "-c", c.container, "--previous", "--tail=50", "--limit-bytes=65536")
+		switch {
+		case err != nil:
+			cause = "its log cannot be read: " + redact.Text(err.Error())
+		case strings.TrimSpace(string(log)) != "":
 			if strings.Contains(string(log), temporalSchemaMissing) {
 				if !shown[temporalSchemaNote] {
 					shown[temporalSchemaNote] = true

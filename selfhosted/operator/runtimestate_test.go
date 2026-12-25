@@ -2,6 +2,7 @@ package operator
 
 import (
 	"bytes"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -48,9 +49,11 @@ func TestResetRuntimeAfterAFailedUpgradeDeletesTheMigrationJob(t *testing.T) {
 		name string
 		j    journal
 		want int
+		// wantLocks is the number of locks that the command takes itself.
+		wantLocks int
 	}{
 		{name: "an open maintenance window", j: journal{Operation: operationMaintenance, State: journalHeld}},
-		{name: "a failed upgrade", j: journal{Operation: operationUpgrade, State: journalFailed}, want: 1},
+		{name: "a failed upgrade", j: journal{Operation: operationUpgrade, State: journalFailed}, want: 1, wantLocks: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := newUpgradeCluster(t, chart, "", response{match: "helm*--set advanced.migrations.command=status --dry-run=client*", out: chartMigrationPlan(t)})
@@ -60,6 +63,9 @@ func TestResetRuntimeAfterAFailedUpgradeDeletesTheMigrationJob(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Equal(t, tt.want, c.migrationDeletes(t))
+			calls := string(mustRead(t, filepath.Join(c.dir, "calls.log")))
+			require.Equal(t, tt.wantLocks, strings.Count(calls, " create --field-manager=nullify-maintenance"))
+			require.Equal(t, tt.wantLocks, strings.Count(calls, "delete lease nullify-maintenance"))
 		})
 	}
 }

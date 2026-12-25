@@ -58,7 +58,7 @@ func vulndataDownloadCommand(s *settings) *cobra.Command {
 				}
 				return emit(cmd, snapshot, func(w io.Writer) error {
 					_, _ = fmt.Fprintf(w, "vulnerability database snapshot %s (built %s) downloaded to %s and verified with release key %s\n", snapshot.ID, snapshot.BuiltAt, dir, snapshot.Key)
-					_, err := fmt.Fprintf(w, "next: copy the files to the air-gapped side, then run nullify selfhosted vulndata import <vdb-id>.tar --db-snapshot %s, which prints where to copy them\n", snapshot.Descriptor)
+					_, err := fmt.Fprintf(w, "next: copy the files to the air-gapped side, then run nullify selfhosted vulndata import <vdb-id>.tar --descriptor <vdb-id>.json --db-snapshot %s, which prints where to copy them\n", snapshot.Descriptor)
 					return err
 				})
 			}

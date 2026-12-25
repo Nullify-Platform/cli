@@ -77,9 +77,10 @@ func TestJSONSinkKeepsTextChecksAndJSON(t *testing.T) {
 func TestInstallProfiles(t *testing.T) {
 	home := testHome(t)
 	licence := writeLicenseFile(t, LicenseClaims{ID: "lic-1", Region: "eu", Deployment: &LicenseDeployment{Connectivity: "airgapped"}})
+	t.Chdir(filepath.Dir(licence))
 
 	_, _, err := runSelfhosted(t, Options{}, "install", "add", "lab", "--kube-context", "lab-ctx", "--namespace", "team",
-		"--host", "https://nullify.example.com/api", "--license", licence)
+		"--host", "https://nullify.example.com/api", "--license", filepath.Base(licence))
 	require.NoError(t, err)
 	_, _, err = runSelfhosted(t, Options{}, "install", "add", "prod", "--kube-context", "prod-ctx", "--use")
 	require.NoError(t, err)
@@ -392,6 +393,11 @@ func TestReleaseDownloadAndVerify(t *testing.T) {
 	writeFile(t, dir, "release.json.sig", string(f.signer.sign(t, []byte("other"))))
 	_, _, err = runSelfhosted(t, f.options(), "release", "verify", "--file", file)
 	require.ErrorIs(t, err, trust.ErrBadSignature)
+	for _, flag := range []string{"--chart", "--signature"} {
+		_, _, err = runSelfhosted(t, f.options(), "release", "verify", "1.2.0", flag, file)
+		require.ErrorIs(t, err, ErrInvalidOption)
+		require.ErrorContains(t, err, "go with --file")
+	}
 }
 
 func TestImagesListAndMirrorPreview(t *testing.T) {
@@ -433,6 +439,11 @@ func TestRegistryLoginAndPullSecret(t *testing.T) {
 	require.Contains(t, text, "Preview: add --apply to write nullify/nullify-registry and nullify-jobs/nullify-registry.")
 	require.Contains(t, text, "comes from "+f.server.URL+" (from --dist-url)")
 	require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), "create -f -")
+
+	fakeTools(t, []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: `{"advanced":{"images":{"pullCredentials":{"secretName":"my-registry"}}}}`}})
+	text, _, err = runSelfhosted(t, f.options(), append([]string{"registry", "pull-secret", "refresh", "--kube-context", "c", "--jobs-namespace", "scan-jobs"}, base...)...)
+	require.NoError(t, err)
+	require.Contains(t, text, "write nullify/my-registry and scan-jobs/my-registry.")
 
 	calls = fakeTools(t, []response{{match: "kubectl * get namespace nullify-jobs *", out: "namespace/nullify-jobs\n"}})
 	_, _, err = runSelfhosted(t, f.options(), append([]string{"registry", "pull-secret", "refresh", "--kube-context", "c", "--jobs-namespace", "nullify-jobs", "--apply"}, base...)...)

@@ -16,6 +16,7 @@ import (
 type rollbackOptions struct {
 	backupDir      string
 	timeout        string
+	timeoutGiven   bool
 	apply          bool
 	yes            bool
 	restoreAgain   bool
@@ -37,6 +38,20 @@ type helmRevision struct {
 	lastChart string
 }
 
+// readHelmHistory returns the revisions that helm keeps of the release, the
+// newest one last.
+func readHelmHistory(ctx context.Context, k *kube) ([]helmRevision, error) {
+	out, err := k.helm(ctx, "history", k.release, "--max", "256", "--output", "json")
+	if err != nil {
+		return nil, fmt.Errorf("read the helm history of release %s: %w", k.release, err)
+	}
+	var history []helmRevision
+	if err := json.Unmarshal(out, &history); err != nil {
+		return nil, fmt.Errorf("decode helm history: %w", err)
+	}
+	return history, nil
+}
+
 // rollbackRevision returns the helm revision of the backup, after it checks
 // that the revision runs the chart of the backup. It can be the current
 // revision only when prior changed the databases before helm made a revision.
@@ -44,13 +59,9 @@ func rollbackRevision(ctx context.Context, k *kube, manifest backupManifest, pri
 	if manifest.Revision == 0 {
 		return helmRevision{}, fmt.Errorf("%w: release.json of the backup records no helm revision", ErrInvalidBackup)
 	}
-	out, err := k.helm(ctx, "history", k.release, "--max", "256", "--output", "json")
+	history, err := readHelmHistory(ctx, k)
 	if err != nil {
-		return helmRevision{}, fmt.Errorf("read the helm history of release %s: %w", k.release, err)
-	}
-	var history []helmRevision
-	if err := json.Unmarshal(out, &history); err != nil {
-		return helmRevision{}, fmt.Errorf("decode helm history: %w", err)
+		return helmRevision{}, err
 	}
 	index := slices.IndexFunc(history, func(r helmRevision) bool { return r.Revision == manifest.Revision })
 	if index < 0 {
@@ -315,6 +326,11 @@ func (j *journal) changedSteps() []journalStep {
 // would keep it and the next upgrade would not migrate the restored databases.
 func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *chartValues, manifest backupManifest, revision helmRevision, added newObjects, o rollbackOptions) error {
 	operation := maintenanceOperation{k: k, journal: j, cleanup: cleanup, now: time.Now}
+	startTimeout := o.timeout
+	if revision.Status == "failed" && !o.timeoutGiven {
+		startTimeout = cleanupTimeout(o.timeout)
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: helm recorded revision %d as failed, so its workloads may never become ready: the rollback waits at most %s for them. --timeout sets another limit\n", revision.Revision, startTimeout)
+	}
 	steps := []struct {
 		name string
 		run  func(context.Context) error
@@ -353,9 +369,9 @@ func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *ch
 			if err := added.delete(ctx, k, o.timeout); err != nil {
 				return err
 			}
-			return helmRollback(ctx, k, o.timeout, revision.Revision)
+			return helmRollback(ctx, k, startTimeout, revision.Revision)
 		}},
-		{stepResume, func(ctx context.Context) error { return resumeWorkloads(ctx, k, o.timeout) }},
+		{stepResume, func(ctx context.Context) error { return resumeWorkloads(ctx, k, startTimeout) }},
 	}
 	for _, step := range steps {
 		if err := operation.step(ctx, step.name, false, step.run); err != nil {

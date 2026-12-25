@@ -144,6 +144,9 @@ func releaseVerifyCommand(s *settings) *cobra.Command {
 			if len(args) == 0 {
 				return fmt.Errorf("%w: give a version or --file", ErrInvalidOption)
 			}
+			if signature != "" || chart != "" {
+				return fmt.Errorf("%w: --signature and --chart go with --file. Without it, verify checks the files of the cached release and not these", ErrInvalidOption)
+			}
 			m, cache, err := s.cachedRelease(strings.TrimPrefix(args[0], "v"))
 			if err != nil {
 				return err

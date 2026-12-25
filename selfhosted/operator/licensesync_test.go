@@ -3,7 +3,9 @@ package operator
 import (
 	"encoding/json"
 	"io"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -46,6 +48,59 @@ func TestCheckLicenseSync(t *testing.T) {
 			checkLicenseSync(t.Context(), testKube(), values, r)
 
 			require.Equal(t, tt.want, r.results)
+		})
+	}
+}
+
+func TestLicenceOfYourOwnSecretSaysThatNoRenewalComes(t *testing.T) {
+	const note = "This install does not receive a renewal from Nullify: install each licence file with nullify selfhosted license install <license.json> --apply"
+	now := time.Now()
+	const day = 24 * time.Hour
+	tests := []struct {
+		name       string
+		release    string
+		existing   string
+		expiresIn  time.Duration
+		wantStatus string
+		wantNote   string
+	}{
+		{name: "the Secret of the release by default", release: "nullify", expiresIn: 90 * day, wantStatus: statusPass},
+		{name: "the Secret of the release by name", release: "nullify", existing: "nullify-license", expiresIn: 90 * day, wantStatus: statusPass},
+		{name: "a Secret of your own", release: "nullify", existing: "acme-licence", expiresIn: 90 * day, wantStatus: statusPass, wantNote: note},
+		{name: "the name of another release", release: "acme", existing: "nullify-license", expiresIn: 90 * day, wantStatus: statusPass, wantNote: note},
+		{name: "a Secret of your own near the end", release: "nullify", existing: "acme-licence", expiresIn: 10 * day, wantStatus: statusWarn, wantNote: note},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			claims := LicenseClaims{ID: "lic-1", InstallID: "install-a", Connectivity: "connected", ExpiresAt: now.Add(tt.expiresIn)}
+			values, err := json.Marshal(map[string]any{"license": map[string]any{"existingSecret": tt.existing}})
+			require.NoError(t, err)
+			generated, err := json.Marshal(map[string]any{"data": encodeData(map[string][]byte{"install-id": []byte("install-a")})})
+			require.NoError(t, err)
+			fakeTools(t, []response{
+				{match: "helm*get values*", out: string(values)},
+				{match: "kubectl*get secret " + tt.release + "-generated *", out: string(generated)},
+				{match: "kubectl*get secret " + firstNonEmpty(tt.existing, tt.release+"-license") + " *", out: licensedSecretJSON(t, claims)},
+			})
+			authority := &fakeAuthority{summary: LicenseSummary{ID: "lic-1", InstallID: "install-a", ExpiresAt: claims.ExpiresAt, IntegrityChecked: true}}
+			k := testKube()
+			k.release = tt.release
+			k.opts.License = authority
+			installed := &chartValues{}
+			installed.License.ExistingSecret = tt.existing
+			r := &report{out: io.Discard}
+
+			checkInstalledLicense(t.Context(), k, installed, r)
+			out, _, err := runSelfhosted(t, Options{License: authority}, "license", "status", "--release", tt.release, "--output", "json")
+			require.NoError(t, err)
+
+			var status LicenseStatus
+			dataOf(t, decodeEnvelope(t, out), &status)
+			require.Len(t, r.results, 1)
+			require.Equal(t, tt.wantStatus, r.results[0].status)
+			require.Equal(t, tt.wantNote != "", strings.HasSuffix(r.results[0].detail, ". "+note))
+			require.Equal(t, strings.Replace(tt.wantNote, "nullify selfhosted", "nullify selfhosted --release "+tt.release, 1), status.RenewalNote)
 		})
 	}
 }

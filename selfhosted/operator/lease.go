@@ -240,6 +240,65 @@ func releaseLease(ctx context.Context, k *kube, holder string) error {
 	return err
 }
 
+// underLease runs change while it holds the maintenance Lease, for a command
+// that writes no journal. It refuses a release that another run changes, or that
+// has an unfinished operation, before change starts.
+func underLease(ctx context.Context, k *kube, operation string, change func(context.Context) error) error {
+	if err := checkReleaseFree(ctx, k, time.Now()); err != nil {
+		return err
+	}
+	return holdFor(ctx, k, operation, "", func(run, _ context.Context) error { return change(run) })
+}
+
+// repairUnderLease is underLease for a command that repairs the release, which also
+// runs in the operations of allowsRepair. In a maintenance window, the lock of the
+// window stays. After a failed upgrade, it takes the Lease of the ended run over and
+// frees it: the journal still refuses all other operations.
+func repairUnderLease(ctx context.Context, k *kube, operation string, change func(context.Context) error) error {
+	j, err := readJournal(ctx, k)
+	if err != nil {
+		return err
+	}
+	if !j.allowsRepair() {
+		return underLease(ctx, k, operation, change)
+	}
+	if j.inWindow() {
+		if _, err := checkNoActiveRun(ctx, k, time.Now()); err != nil {
+			return err
+		}
+		return change(ctx)
+	}
+	return holdFor(ctx, k, operation, j.Holder, func(run, _ context.Context) error { return change(run) })
+}
+
+// holdFor runs change while it holds the Lease, which it can take over from the
+// run ended. A first signal cancels the context run of change, and a second one the
+// context cleanup.
+func holdFor(ctx context.Context, k *kube, operation, ended string, change func(run, cleanup context.Context) error) error {
+	holder := newHolder()
+	if _, err := acquireLease(ctx, k, holder, operation, time.Now(), ended); err != nil {
+		return err
+	}
+	sig := catchSignals(ctx, k.stderr, operation)
+	defer sig.stop()
+
+	again := "Run the same command again"
+	if operation == operationConfig {
+		again = "To apply the licence settings, run " + applyLicenseCommand
+	}
+	err := runHeld(sig, k, holder, operation, func(ctx context.Context) error { return change(ctx, sig.cleanup) })
+	if errors.Is(err, ErrLeaseLost) {
+		return fmt.Errorf("%w. Another run can change release %s now, so this one stopped. When that run ended: %s", err, k.release, again)
+	}
+	if errors.Is(err, ErrMaintenanceKept) {
+		return err
+	}
+	if errors.Is(err, ErrInterrupted) {
+		err = fmt.Errorf("%w. What this command changed before that stays. %s", err, again)
+	}
+	return errors.Join(err, freeLock(sig.cleanup, k, holder, operation))
+}
+
 // freeLock deletes the Lease of a run of operation that recorded its end in the
 // journal.
 func freeLock(ctx context.Context, k *kube, holder, operation string) error {
@@ -256,8 +315,12 @@ func lockedError(ctx context.Context, k *kube, l *maintenanceLease) error {
 	if err != nil {
 		return fmt.Errorf("%w: %s; %w", ErrMaintenanceLocked, l.describe(), err)
 	}
-	next := fmt.Sprintf("The lock was renewed at %s; a run renews it every %s. Wait until it ends. %s",
-		l.renewed().Format(time.RFC3339), leaseHeartbeat, deadRunHint(l.operation()))
+	lives := "so it still runs, or it ended a short time ago. Wait until it ends"
+	if l.silent(time.Now()) {
+		lives = "so it probably no longer runs"
+	}
+	next := fmt.Sprintf("The lock was renewed at %s; a run renews it every %s, %s. %s",
+		l.renewed().Format(time.RFC3339), leaseHeartbeat, lives, deadRunHint(l.operation()))
 	switch {
 	case !j.ended() || j.Holder != l.Spec.HolderIdentity:
 	case j.unfinished():
@@ -286,7 +349,14 @@ func checkReleaseFree(ctx context.Context, k *kube, now time.Time) error {
 	if err := checkLeaseFree(ctx, k, now); err != nil {
 		return err
 	}
-	return refuseUnfinished(ctx, k)
+	j, err := readJournal(ctx, k)
+	if err == nil && j != nil && j.State == journalRunning {
+		return fmt.Errorf("%w: %s by %s did not record its end and no longer has the maintenance lock, so it probably no longer runs. %s", ErrUnfinishedJournal, j.Operation, j.Holder, deadRunHint(j.Operation))
+	}
+	if err != nil || !j.unfinished() {
+		return err
+	}
+	return j.refusal(k)
 }
 
 // checkNoActiveRun fails when a run that has not ended holds a valid

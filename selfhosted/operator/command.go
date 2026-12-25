@@ -167,6 +167,10 @@ func (s *settings) timeoutValue() string {
 	return settingFromEnv(s.timeout, "K8S_TIMEOUT", "45m")
 }
 
+func (s *settings) timeoutGiven() bool {
+	return settingFromEnv(s.timeout, "K8S_TIMEOUT", "") != ""
+}
+
 // credentialVariables are the variables of Nullify and GitHub credentials,
 // which helm, kubectl and their plugins never get.
 var credentialVariables = []string{"NULLIFY_TOKEN", "GITHUB_TOKEN"}
@@ -394,6 +398,9 @@ func doctorCommand(s *settings) *cobra.Command {
 					why, next = "the release is not installed", "run doctor after the install"
 				}
 				sandboxesNotChecked(r, why, next)
+				if installed {
+					r.notChecked(sandboxStartsCheck, why, next)
+				}
 				if inCluster {
 					r.notChecked("in-cluster dependencies", why, next+", with --in-cluster")
 				}

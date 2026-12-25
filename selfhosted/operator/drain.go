@@ -207,7 +207,10 @@ func drainWorkers(ctx context.Context, k *kube, values *chartValues, r *report) 
 				fix: "run nullify selfhosted doctor --drain-workers again when its runs finish"})
 			continue
 		}
-		if _, err := k.kubectlIn(ctx, "delete", "deployment", build.deployment, "--ignore-not-found"); err != nil {
+		if err := repairUnderLease(ctx, k, operationDoctor, func(ctx context.Context) error {
+			_, err := k.kubectlIn(ctx, "delete", "deployment", build.deployment, "--ignore-not-found")
+			return err
+		}); err != nil {
 			r.fail(check, fmt.Sprintf("delete Deployment %s: %v", build.deployment, err))
 			continue
 		}

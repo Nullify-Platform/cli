@@ -2,12 +2,14 @@ package operator
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
@@ -158,7 +160,7 @@ func TestReapplyLicenseValuesAfterARollback(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			calls := fakeToolsWithInput(t, []response{{match: "helm*get values*", out: tt.computed},
+			calls := fakeToolsWithInput(t, []response{{match: "helm*get values*", out: tt.computed}, {match: "helm*status nullify*", out: `{"version":4,"info":{"status":"deployed"}}`},
 				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)}})
 			s := &settings{chart: "/chart", timeout: "45m"}
 			cmd := &cobra.Command{}
@@ -184,24 +186,98 @@ func TestLicenseInstallSaysThatTheLicenceIsStoredWhenItsSettingsFail(t *testing.
 	claims := euGatewayLicense
 	claims.InstallID = "install-a"
 	file, _ := licenseBundleFile(t, claims, "credential")
-	fakeToolsWithInput(t, []response{
-		{match: "helm*list*", out: installed},
-		{match: "helm*get values*", out: `{"billing":{"mode":"","cloud":{"region":"","url":""}},"ai":{"mode":"byo"},"license":{"existingSecret":""}}`},
-		{match: "helm* upgrade *", exit: 1, stderr: "Error: timed out"},
-		{match: "kubectl*get secret nullify-generated*", out: generatedSecretJSON("install-a")},
-		{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, claims)},
-	})
-	cmd := licenseInstallCommand(&settings{kubeContext: "fixture", namespace: "nullify", release: "nullify", chart: "/chart", timeout: "45m",
-		opts: Options{License: &fakeAuthority{summary: LicenseSummary{ID: claims.ID}}}})
-	cmd.SetOut(new(strings.Builder))
-	cmd.SetErr(new(strings.Builder))
-	cmd.SetArgs([]string{file, "--apply"})
+	for _, tt := range []struct {
+		name     string
+		lease    string
+		wantExit int
+		want     []string
+	}{
+		{name: "helm fails", wantExit: ExitFailed, want: []string{"and stays there", "helm upgrade nullify: exit 1"}},
+		{name: "another operation holds the release", lease: leaseJSON(t, "other@laptop/run-0", time.Now()), wantExit: ExitBusy, want: []string{"but its settings are not applied to the release", "other@laptop/run-0"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeToolsWithInput(t, []response{
+				{match: "kubectl*get lease*", out: tt.lease},
+				{match: "helm*list*", out: installed},
+				{match: "helm*get values*", out: `{"billing":{"mode":"","cloud":{"region":"","url":""}},"ai":{"mode":"byo"},"license":{"existingSecret":""}}`},
+				{match: "helm*status nullify*", out: `{"version":4,"info":{"status":"deployed"}}`},
+				{match: "helm* upgrade *", exit: 1, stderr: "Error: timed out"},
+				{match: "kubectl*get secret nullify-generated*", out: generatedSecretJSON("install-a")},
+				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, claims)},
+			})
+			cmd := licenseInstallCommand(&settings{kubeContext: "fixture", namespace: "nullify", release: "nullify", chart: "/chart", timeout: "45m",
+				opts: Options{License: &fakeAuthority{summary: LicenseSummary{ID: claims.ID}}}})
+			cmd.SetOut(new(strings.Builder))
+			cmd.SetErr(new(strings.Builder))
+			cmd.SetArgs([]string{file, "--apply"})
 
-	err := cmd.ExecuteContext(t.Context())
+			err := cmd.ExecuteContext(t.Context())
 
-	require.ErrorContains(t, err, "the licence is stored in Secret nullify-license and stays there")
-	require.ErrorContains(t, err, "helm upgrade nullify: exit 1")
-	require.ErrorContains(t, err, "run the same license install command again")
+			s := &settings{}
+			require.Equal(t, tt.wantExit, exitCode(s.failed(cmd, nil, err)), err)
+			for _, want := range append(tt.want, "the licence is stored in Secret nullify-license", "run the same license install command again") {
+				require.ErrorContains(t, err, want)
+			}
+		})
+	}
+}
+
+// TestLicenseInstallPendingAgain repeats the command after a run that stored
+// the pending licence.
+func TestLicenseInstallPendingAgain(t *testing.T) {
+	claims := euGatewayLicense
+	claims.InstallID = "install-a"
+	file, _ := licenseBundleFile(t, claims, "credential")
+	decided, err := licenseSettings(claims)
+	require.NoError(t, err)
+	applied := licenseValues(append(decided, licenseSetting{path: licenseSecretPath, value: "nullify-license"}))
+	const (
+		sameChart = `[{"revision":3,"status":"deployed","chart":"nullify-1.2.0"},{"revision":4,"status":"failed","chart":"nullify-1.2.0"}]`
+		newChart  = `[{"revision":3,"status":"deployed","chart":"nullify-1.2.0"},{"revision":4,"status":"failed","chart":"nullify-1.3.0"}]`
+	)
+	for _, tt := range []struct {
+		name    string
+		values  string
+		status  string
+		history string
+		before  string
+		lease   string
+		file    string
+		wantErr error
+		want    string
+	}{
+		{name: "the settings are not applied", values: `{"ai":{"mode":"byo"}}`, wantErr: ErrCommand, want: "helm upgrade nullify: exit 1"},
+		{name: "another operation holds the release", values: `{"ai":{"mode":"byo"}}`, lease: leaseJSON(t, "other@laptop/run-0", time.Now()), wantErr: ErrMaintenanceLocked, want: "Nothing changed"},
+		{name: "helm upgrade failed with the settings", values: string(mustJSON(t, applied)), status: "failed", history: sameChart, before: `{"ai":{"mode":"byo"}}`, wantErr: ErrCommand, want: "helm upgrade nullify: exit 1"},
+		{name: "helm upgrade failed with the settings of a file", values: string(mustJSON(t, applied)), status: "failed", history: sameChart, before: `{"ai":{"mode":"byo"}}`, file: file, wantErr: ErrCommand, want: "helm upgrade nullify: exit 1"},
+		{name: "a version upgrade failed", values: string(mustJSON(t, applied)), status: "failed", history: newChart, before: `{"ai":{"mode":"byo"}}`, file: file, wantErr: ErrUnfinishedJournal, want: "Finish that upgrade or roll it back first"},
+		{name: "a version upgrade failed and the settings are applied", values: string(mustJSON(t, applied)), status: "failed", history: newChart, before: string(mustJSON(t, applied)), wantErr: errNoPendingLicense, want: "Secret nullify-license"},
+		{name: "the settings are applied", values: string(mustJSON(t, applied)), status: "deployed", wantErr: errNoPendingLicense, want: "Secret nullify-license"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeToolsWithInput(t, []response{
+				{match: "kubectl*get lease*", out: tt.lease},
+				{match: "helm*list*", out: installed},
+				{match: "helm*get values*--revision 3*", out: tt.before},
+				{match: "helm*get values*", out: tt.values},
+				{match: "helm*history nullify*", out: tt.history},
+				{match: "helm*status nullify*", out: `{"version":4,"info":{"status":"` + tt.status + `"}}`},
+				{match: "helm* upgrade *", exit: 1, stderr: "Error: timed out"},
+				{match: "kubectl*get secret nullify-generated*", out: generatedSecretJSON("install-a")},
+				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, claims)},
+			})
+			cmd := licenseInstallCommand(&settings{kubeContext: "fixture", namespace: "nullify", release: "nullify", chart: "/chart", timeout: "45m",
+				opts: Options{License: &fakeAuthority{summary: LicenseSummary{ID: claims.ID}}}})
+			cmd.SetOut(new(strings.Builder))
+			cmd.SetErr(new(strings.Builder))
+			cmd.SetArgs([]string{cmp.Or(tt.file, "--pending"), "--apply"})
+
+			err := cmd.ExecuteContext(t.Context())
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.ErrorContains(t, err, tt.want)
+		})
+	}
 }
 
 // TestCurrentValuesTakesTheValuesOfTheRelease checks that a config change
