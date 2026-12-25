@@ -325,6 +325,7 @@ func TestUnlockWithoutAHelmRecord(t *testing.T) {
 func TestUnlockNamesTheNextCommand(t *testing.T) {
 	const killed, earlier = "other@laptop/run-1", "other@laptop/run-0"
 	const configAgain = "next: check the release with nullify selfhosted health, then run the same command again: it applies the values that the release does not have yet. " +
+		"When that command was an upgrade or a rollback, run nullify selfhosted license install --pending --apply instead: only the licence settings were left. " +
 		"If that run changed Secret keys, make the application read them with kubectl --context prod --namespace nullify rollout restart deployment --selector app.kubernetes.io/instance=nullify\n"
 	const uninstallAgain = "next: run the same nullify selfhosted uninstall command again. Or, to keep the release, start its workloads with nullify selfhosted maintenance off --apply\n"
 	tests := []struct {

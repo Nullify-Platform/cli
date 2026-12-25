@@ -235,6 +235,7 @@ func TestDoctorOffersNoFixThatAnOpenOperationStops(t *testing.T) {
 		{name: "no open operation", journal: journal{Operation: operationUpgrade, Holder: holder, State: journalDone}, needed: secretsInitFix, wantSafe: true, wantCommand: secretsInitFix},
 		{name: "a maintenance window", journal: journal{Operation: operationMaintenance, Holder: holder, State: journalHeld}, needed: policyFix, wantSafe: true, wantCommand: "nullify selfhosted doctor --fix --apply"},
 		{name: "a killed upgrade", journal: journal{Operation: operationUpgrade, Holder: holder, State: journalRunning}, lease: leaseJSON(t, holder, time.Now().Add(-time.Hour)), needed: policyFix, wantCommand: "nullify selfhosted maintenance unlock --force"},
+		{name: "a failed upgrade while a killed run holds the lock", journal: journal{Operation: operationUpgrade, Holder: holder, State: journalFailed}, lease: leaseJSON(t, "other@laptop/run-1", time.Now().Add(-time.Hour)), needed: policyFix, wantCommand: "nullify selfhosted maintenance unlock --force"},
 		{name: "a failed restore", journal: journal{Operation: operationRestore, Holder: holder, State: journalFailed, BackupDir: "/backups/a"}, needed: policyFix, wantCommand: "nullify selfhosted restore --from /backups/a"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
