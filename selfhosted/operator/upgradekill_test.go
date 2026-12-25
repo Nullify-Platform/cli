@@ -80,7 +80,7 @@ case "$call" in
   *" -v databases="*)
     if [[ "$input" == 'SELECT d, EXISTS '* ]]; then echo 'nullify|t|owner'; elif [[ "$input" != *pg_stat_activity* ]]; then echo 0; fi
     exit ;;
-  *"--single-transaction"*) if [[ "$input" == 'dump '* ]]; then event "restore ${input#dump }"; exit; fi ;;
+  *"--single-transaction"*) if [[ "$input" == 'dump '* ]]; then event "restore ${input#dump }"; printf '\nnullify-status:0\n'; exit; fi ;;
   "helm "*" status "*)
     value pending
     if [[ -n "$REPLY" ]]; then
@@ -88,7 +88,7 @@ case "$call" in
       printf '{"version":%s,"info":{"status":"%s","last_deployed":"%s","description":"Rollback \\"nullify\\" failed: no CronJob with the name \\"nullify-backfill-1\\" found"}}' "$revision" "$status" "$REPLY"; exit
     fi
     printf '{"version":%s,"info":{"status":"deployed","last_deployed":"%s"}}' "$revision" "$revision"; exit ;;
-  *" get secret sh.helm.release.v1."*) show record; exit ;;
+  *" get secret sh.helm.release.v1."*) show record; [[ -n "$REPLY" ]] || refuse 'Error from server (NotFound): secrets not found'; exit ;;
   *" replace -f -"*)
     if [[ "$input" == *'"name":"sh.helm.release.v1.'* && "$input" == *'"status":"failed"'* ]]; then : >pending; event 'revision failed'; exit; fi ;;
   "helm "*" get manifest "*" --revision 3") printf 'apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: nullify-backfill-1\n'; exit ;;

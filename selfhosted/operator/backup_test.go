@@ -485,7 +485,7 @@ func TestRestoreClearsTheSchemasOfTheDumpInTheRestoreTransaction(t *testing.T) {
 	require.Contains(t, restore, "DROP %s IF EXISTS %I.%I CASCADE")
 	require.Contains(t, restore, "DROP ROUTINE IF EXISTS %I.%I(%s) CASCADE")
 	require.Contains(t, restore, "DROP SCHEMA IF EXISTS %I CASCADE")
-	require.Contains(t, restore, " sh appdb "+keepLicenseStateSQL+"SELECT set_config(")
+	require.Contains(t, restore, " sh appdb "+makeOwnersSQL([]string{"owner"})+keepLicenseStateSQL+"SELECT set_config(")
 }
 
 func TestClearSchemasSQLQuotesSchemaNames(t *testing.T) {
@@ -818,7 +818,7 @@ func TestDatabaseScriptsTakeTheClientOfTheServer(t *testing.T) {
 			}
 
 			require.Equal(t, tt.wantDump, run(dumpScript))
-			require.Equal(t, tt.wantRestore, run(restoreScript, "CLEAR", tt.after))
+			require.Equal(t, tt.wantRestore+"\n"+tocMarker+"0\n", run(restoreScript, "CLEAR", tt.after))
 		})
 	}
 }

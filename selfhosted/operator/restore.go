@@ -3,8 +3,10 @@ package operator
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -37,6 +39,8 @@ type restoreOptions struct {
 	// values are the values files that a rehearsal puts over the values of
 	// the backup.
 	values []string
+	// license is the licence file of --license.
+	license string
 	// rehearsal demands databases and buckets that the installation of the
 	// backup does not use.
 	rehearsal bool
@@ -139,7 +143,12 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		return err
 	}
 	if o.rehearsal {
-		if err := planRehearsal(ctx, k, o, values); err != nil {
+		if err := planRehearsal(ctx, k, o, values, secrets); err != nil {
+			return err
+		}
+	}
+	if !installed {
+		if err := refuseMissing(ctx, k, o, values, secrets); err != nil {
 			return err
 		}
 	}
@@ -182,8 +191,12 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 	if err != nil {
 		return err
 	}
+	var loaded []string
+	if installed && o.stamp == "" && !keepData {
+		loaded = manifest.Databases
+	}
 	checkCtx, stopCheck := interruptible(ctx)
-	err = checkRestoreDatabases(checkCtx, k, existing, o, installed, installArgs, secrets)
+	err = checkRestoreDatabases(checkCtx, k, existing, o, installed, installArgs, secrets, loaded)
 	if err == nil && installed && o.stamp == "" && !keepData && slices.Contains(existing.facts.Databases, values.Advanced.PostgreSQL.Databases.App) {
 		err = checkBackupTracksLicense(checkCtx, k, values, o.from, manifest.Databases)
 	}
@@ -316,7 +329,9 @@ func restoreData(ctx context.Context, k *kube, o restoreOptions, j *journal, ins
 			return err
 		}
 		if values.Advanced.Images.PullCredentials.Enabled && o.refreshPullSecrets != nil {
-			if err := o.refreshPullSecrets(ctx, k, values); err != nil {
+			planned := *k
+			planned.licenseSecret = values.License.ExistingSecret
+			if err := o.refreshPullSecrets(ctx, &planned, values); err != nil {
 				_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: refresh the image pull Secrets: %v. If Pods show ImagePullBackOff, run nullify selfhosted registry pull-secret refresh --apply\n", err)
 			}
 		}
@@ -849,10 +864,15 @@ var restorableSecretTypes = []string{"", "Opaque", "kubernetes.io/tls", "kuberne
 // copy: an older licence is refused and an old registry login has expired.
 // It leaves out the saved setup record too when the cluster has one, and gives
 // the record the cluster of the restore otherwise: setup refuses the record of
-// another cluster.
+// another cluster. It leaves out the certificates that the CLI made for
+// another namespace.
 func keepNewerSecrets(ctx context.Context, k *kube, secrets []savedSecret) ([]savedSecret, error) {
 	var restored []savedSecret
 	for _, secret := range secrets {
+		if certificateOfOtherNamespace(k, secret) {
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: leaving out Secret %s of the backup: its certificate is for another namespace, not %s. The install of the release makes a new one, or nullify selfhosted secrets init --apply\n", secret.Metadata.Name, k.namespace)
+			continue
+		}
 		record := secret.Metadata.Name == setupSecretName(k.release)
 		if !record && secret.Type != "kubernetes.io/dockerconfigjson" && secret.Data[licenseSecretKey] == "" {
 			restored = append(restored, secret)
@@ -874,6 +894,30 @@ func keepNewerSecrets(ctx context.Context, k *kube, secrets []savedSecret) ([]sa
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: keeping the current Secret %s; the copy in the backup is older\n", secret.Metadata.Name)
 	}
 	return restored, nil
+}
+
+// certificateOfOtherNamespace reports a saved certificate that secrets init
+// made for the Services of another namespace: the clients of these Services
+// refuse it here.
+func certificateOfOtherNamespace(k *kube, secret savedSecret) bool {
+	made := []string{name(k.release, "postgresql-tls"), name(k.release, "minio-tls"), name(k.release, "temporal-tls")}
+	if !slices.Contains(made, secret.Metadata.Name) {
+		return false
+	}
+	raw, err := base64.StdEncoding.DecodeString(secret.Data["tls.crt"])
+	if err != nil {
+		return false
+	}
+	block, _ := pem.Decode(raw)
+	if block == nil {
+		return false
+	}
+	certificate, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return false
+	}
+	services := slices.DeleteFunc(slices.Clone(certificate.DNSNames), func(host string) bool { return !strings.HasSuffix(host, ".svc") })
+	return len(services) > 0 && !slices.ContainsFunc(services, func(host string) bool { return strings.HasSuffix(host, "."+k.namespace+".svc") })
 }
 
 // moveSetupRecord returns the saved setup Secret with the cluster of k in its
@@ -1183,7 +1227,7 @@ func restoreDatabases(ctx context.Context, k *kube, values *chartValues, dir str
 // not commit.
 func restoreDatabase(ctx context.Context, k *kube, box *toolbox, values *chartValues, dir, database string) error {
 	path := filepath.Join(dir, "databases", database+".dump")
-	schemas, err := dumpSchemas(ctx, box, path)
+	toc, err := box.dumpTOC(ctx, path)
 	if err != nil {
 		return fmt.Errorf("read the table of contents of the dump of %s: %w", database, err)
 	}
@@ -1195,11 +1239,14 @@ func restoreDatabase(ctx context.Context, k *kube, box *toolbox, values *chartVa
 	if err != nil {
 		return errors.Join(fmt.Errorf("read the size of the dump of %s: %w", database, err), file.Close())
 	}
-	before, after := clearSchemasSQL(schemas), ""
+	before, after := clearSchemasSQL(tocSchemas(toc)), ""
 	if database == values.Advanced.PostgreSQL.Databases.App {
 		before, after = keepLicenseStateSQL+before, mergeLicenseStateSQL
 	}
-	restoreErr := box.execStream(ctx, file, info.Size(), k.stdout, "restore of database "+database, box.restoreStalled(), databaseScript(restoreScript, values, database, before, after)...)
+	if owners := parseDumpNeeds(toc).owners; len(owners) > 0 {
+		before, after = makeOwnersSQL(owners)+before, strings.TrimSpace(after+" "+adoptOwnersBlock)
+	}
+	restoreErr := box.loadDump(ctx, file, info.Size(), "restore of database "+database, databaseScript(restoreScript, values, database, before, after)...)
 	if err := errors.Join(restoreErr, file.Close()); err != nil {
 		return fmt.Errorf("restore database %s: %w", database, err)
 	}
@@ -1224,12 +1271,14 @@ const (
 // When the dump cannot be read, it ends a COPY that may be open and gives psql
 // an unknown command, so psql stops and the transaction does not commit. The
 // first line turns off the notices of PostgreSQL, one for each object that the
-// clearing drops.
+// clearing drops. The last line of the output has the exit code of psql, and
+// what psql did not read of the dump is read after it.
 const restoreScript = `set -o pipefail; ` +
 	`script() { if command -v pg-tool >/dev/null; then pg-tool sql "$1" - --clean --if-exists; ` +
 	`else pg_restore --clean --if-exists --file=- | sed -E '1,/^COPY .* FROM stdin;$/{/^SET transaction_timeout = 0;$/d;/^(DROP|COMMENT ON) EXTENSION /d;}'; fi; }; ` +
 	`{ printf 'SET client_min_messages = warning;\n%s\n' "$2"; script "$1" || printf '\n\\.\n\\restore_failed\n'; [ -z "$3" ] || printf '%s\n' "$3"; } | ` +
-	`psql -X -q -v ON_ERROR_STOP=1 --single-transaction --output=/dev/null --file=- --dbname="$1"`
+	`psql -X -q -v ON_ERROR_STOP=1 --single-transaction --output=/dev/null --file=- --dbname="$1"; status=$?; ` +
+	drainStdin + `; printf '\n` + tocMarker + `%s\n' "$status"; wait; exit "$status"`
 
 // keepLicenseStateSQL copies the licence state of the app database into a
 // temporary table before the restore replaces the database. A database
@@ -1270,15 +1319,39 @@ const newerLicense = "(EXCLUDED.newest_license_serial, EXCLUDED.newest_license_i
 // restored one.
 const newerRevocations = "EXCLUDED.revocations_issued_at > s.revocations_issued_at OR (s.revocations_issued_at IS NULL AND EXCLUDED.revocations_issued_at IS NOT NULL)"
 
-// dumpSchemas returns the schemas of the dump at path, from its table of
-// contents.
-func dumpSchemas(ctx context.Context, box *toolbox, path string) ([]string, error) {
-	toc, err := box.dumpTOC(ctx, path)
-	if err != nil {
-		return nil, err
-	}
-	return tocSchemas(toc), nil
+// makeOwnersSQL makes the owners of the dump that the server does not have, so
+// that the dump loads. The backup of a database service names the owner role of
+// that service, which the server in the cluster does not have. Only a superuser
+// can make them and take over their objects. For another role the dump fails, as
+// it names the missing role.
+func makeOwnersSQL(owners []string) string {
+	return "SELECT set_config('nullify.restore_owners', '" + strings.ReplaceAll(strings.Join(owners, ","), "'", "''") + "', true); " + makeOwnersBlock
 }
+
+// makeOwnersBlock reads the owners, comma separated, from the setting
+// nullify.restore_owners, and leaves in it the ones that it made.
+const makeOwnersBlock = "DO $owners$ DECLARE made text[]; owner_name text; BEGIN " +
+	"SELECT coalesce(array_agg(o), '{}') INTO made FROM unnest(string_to_array(current_setting('nullify.restore_owners'), ',')) o " +
+	"WHERE NOT EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname = o) AND (SELECT rolsuper FROM pg_roles WHERE rolname = current_user); " +
+	"FOREACH owner_name IN ARRAY made LOOP EXECUTE format('CREATE ROLE %I NOLOGIN', owner_name); END LOOP; " +
+	"PERFORM set_config('nullify.restore_owners', array_to_string(made, ','), true); END $owners$; "
+
+// adoptOwnersBlock gives the objects and the default privileges of the owners
+// that makeOwnersBlock made to the owner of the database, and drops these
+// owners: the bundled Temporal signs in as the owner of its databases. The
+// restoring role gets the default privileges too, because the migrations make
+// the new tables as that role. The
+// dump empties search_path, and every name here is in pg_catalog.
+const adoptOwnersBlock = "DO $owners$ DECLARE owner_name text; command text; new_owner text := (SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database()); BEGIN " +
+	"FOREACH owner_name IN ARRAY string_to_array(current_setting('nullify.restore_owners'), ',') LOOP " +
+	"FOR command IN SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I%s GRANT %s ON %s TO %s%s', m.maker, CASE WHEN n.nspname IS NULL THEN '' ELSE format(' IN SCHEMA %I', n.nspname) END, a.privilege_type, " +
+	"CASE d.defaclobjtype WHEN 'r' THEN 'TABLES' WHEN 'S' THEN 'SEQUENCES' WHEN 'f' THEN 'FUNCTIONS' WHEN 'T' THEN 'TYPES' WHEN 'n' THEN 'SCHEMAS' ELSE 'LARGE OBJECTS' END, " +
+	"CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END, CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END) " +
+	"FROM pg_default_acl d JOIN pg_roles r ON r.oid = d.defaclrole LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace, aclexplode(d.defaclacl) a, (SELECT new_owner UNION SELECT current_user::text) m(maker) " +
+	"WHERE r.rolname = owner_name AND a.grantee <> d.defaclrole LOOP EXECUTE command; END LOOP; " +
+	"EXECUTE format('REASSIGN OWNED BY %I TO %I', owner_name, new_owner); EXECUTE format('DROP OWNED BY %I', owner_name); EXECUTE format('DROP ROLE %I', owner_name); " +
+	"RAISE WARNING 'role % owns objects of the backup and does not exist on this server: role % owns them now', owner_name, new_owner; " +
+	"END LOOP; END $owners$;"
 
 // tocSchemas parses the pg_restore --list lines "id; catalog oid KIND schema
 // name owner" and returns the sorted schemas that the dump creates or puts a

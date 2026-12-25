@@ -471,6 +471,9 @@ func (s maintenanceState) afterUnlock(ctx context.Context, k *kube) (string, err
 		return "run nullify selfhosted migrate up --apply again with the same options", nil
 	case operationRotate:
 		return "run the same nullify selfhosted secrets rotate command again: until then, the workloads can have different values", nil
+	case operationConfig:
+		return "check the release with nullify selfhosted health, then run the same command again: it applies the values that the release does not have yet. If that run changed Secret keys, make the application read them with " +
+			k.kubectlHint("rollout restart deployment --selector "+releaseSelector(k.release)), nil
 	case operationUnlock, "":
 		return "", nil
 	default:
@@ -493,6 +496,9 @@ func unlockAgain(err error) error {
 // over before it changes anything and deletes it last, so it never changes the
 // journal or the Pods of a run that starts at the same time. The Lease keeps the
 // operation of the run that ended, so an unlock that is cut off can run again.
+// A configuration change has no journal that a later command continues, so the
+// unlock marks the revision failed that its helm command left pending. It leaves
+// a revision that this run did not make, such as one of a helm command by hand.
 func maintenanceUnlock(ctx context.Context, k *kube, in io.Reader, apply, yes bool, confirmRelease string) error {
 	lease, err := readLease(ctx, k)
 	if err != nil {
@@ -511,6 +517,24 @@ func maintenanceUnlock(ctx context.Context, k *kube, in io.Reader, apply, yes bo
 	if lease != nil {
 		held = lease.describe()
 	}
+	var pending *pendingRevision
+	if lease != nil && lease.operation() == operationConfig {
+		installed, err := k.releaseInstalled(ctx)
+		if err != nil {
+			return err
+		}
+		if installed {
+			if pending, err = readPendingRevision(ctx, k); err != nil {
+				return err
+			}
+		}
+	}
+	if pending != nil && (pending.Info.Status == pendingInstall || !pending.madeBy(lease)) {
+		pending = nil
+	}
+	if pending != nil {
+		held += ". " + pending.describe(k) + ", and the unlock marks it failed. helm can outlive that run. " + findHelm + " Go on only when none runs"
+	}
 	if !apply {
 		_, _ = fmt.Fprintf(k.stdout, "dry run: would remove the maintenance lock of release %s: %s\n", k.release, held)
 		return k.printConfirmation(ctx, k.stdout)
@@ -523,6 +547,20 @@ func maintenanceUnlock(ctx context.Context, k *kube, in io.Reader, apply, yes bo
 	next, err := maintenanceState{Lease: lease, Journal: j}.afterUnlock(ctx, k)
 	if err != nil {
 		return err
+	}
+	var record *helmRecord
+	if pending != nil {
+		if err := pending.checkHookJobs(ctx, k); err != nil {
+			return err
+		}
+		record, err = readHelmRecord(ctx, k, pending.Version)
+		if err != nil && !errors.Is(err, errHelmRecord) {
+			return err
+		}
+		if err != nil {
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: warning: %s stays pending, because the unlock cannot change its record: %v\n", pending.describe(k), err)
+			pending = nil
+		}
 	}
 	holder, ended, operation := newHolder(), "", operationUnlock
 	if lease != nil {
@@ -543,6 +581,11 @@ func maintenanceUnlock(ctx context.Context, k *kube, in io.Reader, apply, yes bo
 	}
 	if lease == nil {
 		deleteEndedToolboxes(ctx, k, holder)
+	}
+	if pending != nil {
+		if err := pending.markFailed(ctx, k, record); err != nil {
+			return unlockAgain(err)
+		}
 	}
 	if err := releaseLease(ctx, k, holder); err != nil {
 		return unlockAgain(err)

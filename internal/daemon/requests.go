@@ -19,6 +19,7 @@ func (s *Server) raiseRequest(sess *managedSession, req agentwire.Request, answe
 		s.logf("drop request of session %s: %v", sess.journal.Info().ID, err)
 		return
 	}
+	req = redactRequest(req)
 
 	sess.mu.Lock()
 	if sess.answerers == nil {

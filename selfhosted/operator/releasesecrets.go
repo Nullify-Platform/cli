@@ -43,7 +43,7 @@ func readReleaseSecrets(ctx context.Context, k *kube) (releaseSecrets, error) {
 
 func defaultReleaseSecrets(k *kube) releaseSecrets {
 	generated := name(k.release, "generated")
-	return releaseSecrets{License: name(k.release, "license"), Generated: generated, Signing: generated, SigningKey: usageSigningKeyName}
+	return releaseSecrets{License: firstNonEmpty(k.licenseSecret, name(k.release, "license")), Generated: generated, Signing: generated, SigningKey: usageSigningKeyName}
 }
 
 // signingRef returns the Secret and the key of the install usage signing key. The flags secret and key win

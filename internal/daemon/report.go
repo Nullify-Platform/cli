@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -139,12 +140,22 @@ func redactUpdate(u agentwire.SessionUpdate) agentwire.SessionUpdate {
 	return u
 }
 
+// redactRequest removes secrets from what a request shows.
+func redactRequest(req agentwire.Request) agentwire.Request {
+	req.Title, _ = scanfile.Redact(req.Title)
+	req.Question, _ = scanfile.Redact(req.Question)
+	req.ToolCall = redactJSON(req.ToolCall)
+	return req
+}
+
 func redactJSON(raw json.RawMessage) json.RawMessage {
 	if len(raw) == 0 {
 		return raw
 	}
 	var v any
-	if json.Unmarshal(raw, &v) != nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if decoder.Decode(&v) != nil {
 		return nil
 	}
 	out, err := json.Marshal(redactValue(v))

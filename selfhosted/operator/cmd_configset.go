@@ -565,6 +565,10 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		return err
 	}
 
+	seen, err := readReleaseMetadata(ctx, k)
+	if err != nil {
+		return fmt.Errorf("read the revision of release %s: %w", k.release, err)
+	}
 	current, _, err := currentValues(ctx, k)
 	if err != nil {
 		return err
@@ -681,7 +685,21 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			_, _ = fmt.Fprintf(out, "Secret %s: sets %s (values not shown), then the Deployments of the release restart to read them.\n", secret.name, strings.Join(sortedKeys(secret.data), ", "))
 		}
 	}
+	again := false
+	if !valuesChange && len(o.secrets) == 0 {
+		if again = seen.Status == "failed"; again {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: release %s has these values, but helm did not complete revision %d: --apply gives them to it again\n", k.release, seen.Revision)
+		}
+		valuesChange = again
+	}
 	if !valuesChange && len(o.newKeys()) == 0 {
+		down, err := bundledPostgresDown(ctx, k)
+		if err != nil {
+			return err
+		}
+		if down && o.apply {
+			return fmt.Errorf("%w: release %s already has these values, and its PostgreSQL has no ready Pod. %s", ErrChecksFailed, k.release, stoppedPostgresSteps(k))
+		}
 		if o.apply {
 			if err := recordReleaseValues(ctx, k); err != nil {
 				return err
@@ -692,6 +710,10 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			_, _ = fmt.Fprintln(out, "No setting changes: the release already has these values.")
 		}
 		return nil
+	}
+	postgres, err := newPostgresChange(ctx, k, result.Diff, again)
+	if err != nil {
+		return err
 	}
 	if !o.apply {
 		if valuesChange {
@@ -707,85 +729,91 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			return err
 		}
 	}
-	snapshots, err := writeSecretKeys(ctx, k, o.secrets, map[string]string{unreadKeysAnnotation: "true"})
-	if err != nil {
-		return err
-	}
-	if !valuesChange {
-		if err := restartForKeys(ctx, k, out, options.timeout, o.newKeys()); err != nil {
-			if len(snapshots) == 0 {
-				return err
-			}
-			err = restoreAfter(ctx, k, snapshots, err)
-			return errors.Join(err, restartForKeys(context.WithoutCancel(ctx), k, out, options.timeout, existingSecrets(snapshots)))
-		}
-		if err := recordReleaseValues(ctx, k); err != nil {
-			return err
-		}
-		setData(out, result)
-		_, _ = fmt.Fprintf(out, "Release %s reads the new keys.\n", k.release)
-		return nil
-	}
-
-	before0, err := currentRevision(ctx, k)
-	if err != nil {
-		return restoreAfter(ctx, k, snapshots, err)
-	}
-	upgrade := upgradeOptions{release: options, apply: true, allowRemovedValues: true, noBackup: true, noMaintenance: true, noteless: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion, license: s.g.license}
-	runErr := runUpgrade(ctx, k, cmd.InOrStdin(), upgrade, nil)
-	if runErr != nil && !needsAction(runErr) {
-		restored, restoreErr := restoreSecretKeys(context.WithoutCancel(ctx), k, snapshots)
-		result.RolledBack, err = rollbackConfig(context.WithoutCancel(ctx), k, before0, options.timeout)
-		var reapplyErr error
-		if result.RolledBack && err == nil {
-			reapplyErr = s.reapplyLicenseValues(cmd, k)
-		}
-		setData(out, result)
-		if errors.Is(runErr, ErrNotConfirmed) {
-			return errors.Join(runErr, restoreErr)
-		}
-		if err != nil {
-			return errors.Join(runErr, fmt.Errorf("the rollback to revision %d also failed: %w. Run %s, then nullify selfhosted health", before0, err, k.helmHint(fmt.Sprintf("rollback %s %d", k.release, before0))), restoreErr)
-		}
-		if result.RolledBack {
-			return errors.Join(fmt.Errorf("%w: %w. Release %s runs revision %d with the earlier values again; the stored values did not change.%s Fix the cause and run the same command again",
-				ErrRolledBack, runErr, k.release, before0, restored), restoreErr, reapplyErr)
-		}
-		return errors.Join(runErr, restoreErr)
-	}
-
-	if newKeys := o.newKeys(); len(newKeys) > 0 {
-		err = restartForKeys(ctx, k, out, options.timeout, newKeys)
-	}
-	if err := errors.Join(err, storeConfigValues(ctx, k, raw)); err != nil {
-		return err
-	}
-	result.Revision, _ = currentRevision(ctx, k)
-	setData(out, result)
-	_, _ = fmt.Fprintf(out, "Release %s has the new values (revision %d).\n", k.release, result.Revision)
-	return runErr
+	run := &configRun{s: s, cmd: cmd, k: k, o: &o, options: options, result: result, seen: seen.Revision, manifest: manifest, values: raw, postgres: postgres, valuesChange: valuesChange, again: again}
+	return run.hold(ctx)
 }
 
-// storeConfigValues keeps the values of the release for the next change.
-func storeConfigValues(ctx context.Context, k *kube, raw []byte) error {
-	state, err := readSetupState(ctx, k)
-	if err != nil {
-		return err
+// revisionProof is what the CLI read about the last revision before a change.
+// unproven is why it cannot prove that the revision works, or "". importing
+// tells how far the first import is that the vulnerability database waits for.
+type revisionProof struct {
+	unproven  string
+	importing string
+}
+
+// proveRevision proves that the last revision works when helm deployed it and
+// every workload of its manifest is ready. The vulnerability database may
+// still wait for its first import.
+func proveRevision(ctx context.Context, k *kube, last helmState, manifest []byte) revisionProof {
+	if last.Info.Status != "deployed" {
+		return revisionProof{unproven: "helm gave it the status " + last.Info.Status}
 	}
-	if state == nil {
-		state = &setupState{OwnValues: true, Context: k.context}
-		if state.ClusterID, err = clusterID(ctx, k); err != nil {
-			return err
+	problems, importing, err := workloadProblems(ctx, k, manifest)
+	if err != nil {
+		return revisionProof{unproven: "the CLI could not read its workloads before the change: " + err.Error()}
+	}
+	if len(problems) > 0 {
+		return revisionProof{unproven: "workloads were not ready before the change: " + strings.Join(problems, "; ")}
+	}
+	return revisionProof{importing: importing}
+}
+
+// workloadProblems lists the workloads of the release that are not ready, that
+// a maintenance run stopped, or that the manifest has and the cluster has not.
+// importing is the progress of the first import, as openRollouts returns it.
+func workloadProblems(ctx context.Context, k *kube, manifest []byte) (problems []string, importing string, err error) {
+	values, err := installedRelease(ctx, k)
+	if err != nil {
+		return nil, "", err
+	}
+	stopped, err := hasStoppedDeployments(ctx, k)
+	if err != nil {
+		return nil, "", err
+	}
+	wanted, vulnDatabase, err := releaseWorkloads(manifest)
+	if err != nil {
+		return nil, "", err
+	}
+	var list rolloutList
+	if err := k.withJobs(values).getRelease(ctx, &list, "deployment,statefulset,daemonset"); err != nil {
+		return nil, "", err
+	}
+
+	_, problems, importing = openRollouts(ctx, k, list)
+	if stopped {
+		problems = append(problems, "a maintenance run stopped Deployments")
+	}
+	found := map[string]bool{"": true}
+	for _, item := range list.Items {
+		found[strings.ToLower(item.Kind)+"/"+item.Metadata.Name] = true
+	}
+	for _, workload := range append(wanted, vulnDatabase) {
+		if !found[workload.ref] {
+			problems = append(problems, workload.ref+" is missing")
 		}
 	}
-	if len(state.values) > 0 {
-		state.previous = state.values
+	return problems, importing, nil
+}
+
+// wayBack tells what to do when a change and its rollback to last failed. It
+// names last only as a revision that works, so not when before has a reason
+// against it or when the Secrets did not get their earlier keys again.
+func wayBack(k *kube, last helmState, before revisionProof, restoreErr error) string {
+	var reasons []string
+	if before.unproven != "" {
+		reasons = append(reasons, before.unproven)
 	}
-	state.values = raw
-	if err := state.save(ctx, k); err != nil {
-		return fmt.Errorf("release %s has the new values, but %w. Run the same command again to record them", k.release, err)
+	if restoreErr != nil {
+		reasons = append(reasons, "it had other keys in the Secrets of the release")
 	}
-	return nil
+	if len(reasons) > 0 {
+		return fmt.Sprintf("The CLI cannot name a revision that works. It cannot prove that revision %d does: %s. Run nullify selfhosted doctor and nullify selfhosted health to see what fails", last.Version, strings.Join(reasons, "; "))
+	}
+	ready := fmt.Sprintf("All workloads of revision %d were ready before the change", last.Version)
+	if before.importing != "" {
+		ready += fmt.Sprintf(", except deployment/%s, which waited for the first vulnerability data import (%s)", name(k.release, vulnDatabaseComponent), before.importing)
+	}
+	return fmt.Sprintf("%s: run %s, then nullify selfhosted health", ready, k.helmHint(fmt.Sprintf("rollback %s %d", k.release, last.Version)))
 }
 
 // aiChanges reports a change of the AI settings.

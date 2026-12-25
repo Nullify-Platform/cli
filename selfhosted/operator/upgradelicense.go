@@ -178,8 +178,7 @@ func licenseDrift(settings []licenseSetting, computed map[string]any) []string {
 // decide other settings. When the values do not have the settings that the
 // licence decides, it upgrades the release on its installed chart with its
 // values and these settings.
-func (s *settings) reapplyLicenseValues(cmd *cobra.Command, k *kube) error {
-	ctx := cmd.Context()
+func (s *settings) reapplyLicenseValues(ctx context.Context, cmd *cobra.Command, k *kube) error {
 	settings, err := releaseLicenseSettings(ctx, k, s.g.license, nil)
 	if err != nil || settings == nil {
 		return err

@@ -19,11 +19,12 @@ import (
 // A restore needs SET to give an object to its owner, and USAGE to fill and
 // grant it after that. MEMBER says neither: a role can be granted WITH SET
 // FALSE, and Aurora answers false for pg_database_owner, whose member is the
-// owner of the database.
+// owner of the database. A superuser makes a missing owner for the restore, see
+// makeOwnersSQL.
 const dumpTargetSQL = `SELECT current_setting('server_version_num')::int / 10000;
 SELECT format('role %s owns objects of the dump, and %s cannot act as it', coalesce(r.rolname, o || ' (missing)'), current_user)
 FROM unnest(string_to_array(:'owners', ',')) o LEFT JOIN pg_roles r ON r.rolname = o
-WHERE r.oid IS NULL OR NOT pg_has_role(current_user, r.oid, 'SET') OR NOT pg_has_role(current_user, r.oid, 'USAGE') ORDER BY 1;
+WHERE (r.oid IS NULL AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)) OR NOT pg_has_role(current_user, r.oid, 'SET') OR NOT pg_has_role(current_user, r.oid, 'USAGE') ORDER BY 1;
 SELECT format('role %s makes or owns tables of the dump, and it has no CREATE right on schema public', r.rolname)
 FROM pg_roles r
 WHERE :'creators' <> '' AND (r.rolname = current_user OR r.rolname = ANY (string_to_array(:'creators', ','))) AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)

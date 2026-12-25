@@ -3,6 +3,7 @@ package operator
 import (
 	"bytes"
 	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -164,6 +165,79 @@ func TestRestorePreviewWarnsAboutSharedBackupStores(t *testing.T) {
 	require.Contains(t, out, "bucket nullify-backups")
 }
 
+// TestRestoreNamesTheObjectsToMakeFirst restores a backup whose values name
+// objects of the operator into an empty namespace. The release reads all of them
+// but the password of the mail server and the certificate of the Ingress.
+func TestRestoreNamesTheObjectsToMakeFirst(t *testing.T) {
+	testHome(t)
+	dir, key := backupFixture(t)
+	const workloads = `---\nkind: Secret\nmetadata: {name: rendered}\n---\nkind: Deployment\nmetadata: {name: nullify-dex}\nspec: {template: {spec: {imagePullSecrets: [{name: my-registry}], ` +
+		`initContainers: [{name: wait, env: [{name: A, valueFrom: {secretKeyRef: {name: rendered, key: a}}}]}], containers: [{name: dex, envFrom: [{secretRef: {name: sign-in}}, {configMapRef: {name: nullify-config}}]}], ` +
+		`volumes: [{name: s, projected: {sources: [{secret: {name: chat, items: [{key: signing-secret, path: a}]}}, {secret: {name: chat}}, {configMap: {name: private-ca}}]}}, {name: k, configMap: {name: catalog, items: [{key: keys.json, path: a}]}}]}}}\n` +
+		`---\nkind: CronJob\nmetadata: {name: nullify-sync}\nspec: {jobTemplate: {spec: {template: {spec: {containers: [{name: sync, env: [{name: L, valueFrom: {secretKeyRef: {name: late, key: a, optional: true}}}]}], ` +
+		`volumes: [{name: s, secret: {secretName: store}}]}}}}}\n` +
+		`---\nkind: Job\nmetadata: {name: other, namespace: elsewhere}\nspec: {template: {spec: {containers: [{name: a, envFrom: [{secretRef: {name: far}}]}]}}}\n","hooks":`
+	const names = `"identity":{"mode":"dex","dex":{"connectorSecret":"sign-in"}},"tls":{"mode":"secret","secretName":"site"},"advanced":{"trust":{"caConfigMap":"private-ca"},"images":{"pullSecrets":[{"name":"my-registry"}]},` +
+		`"email":{"mode":"off","smtp":{"passwordSecret":"mail"}},"integrations":{"slack":{"existingSecret":"chat"}},"envSecrets":["late","far","rendered","store"],"vulnDatabase":{"threatCatalog":{"publicKeysConfigMap":"catalog"}}},"license":{"existingSecret":"my-licence"},"observability":`
+	planned := strings.NewReplacer(`","hooks":`, workloads, `"observability":`, names).Replace(plannedRestore)
+	steps := []string{
+		"secret sign-in (identity.dex.connectorSecret): kubectl --context new --namespace nullify create secret generic sign-in --from-file=",
+		"configmap private-ca (advanced.trust.caConfigMap): kubectl --context new --namespace nullify create configmap private-ca --from-file=ca.crt=<ca.pem>",
+		"secret my-registry (advanced.images.pullSecrets[0]): kubectl --context new --namespace nullify create secret docker-registry my-registry ",
+		"secret chat (advanced.integrations.slack.existingSecret): kubectl --context new --namespace nullify create secret generic chat --from-file=signing-secret=<(printf %s \"$(cat <file with the value>)\") and each other key",
+		"configmap catalog (advanced.vulnDatabase.threatCatalog.publicKeysConfigMap): kubectl --context new --namespace nullify create configmap catalog --from-file=keys.json=<file>",
+	}
+	others := []string{" site ", " mail ", " late ", " far ", " rendered ", " nullify-config ", " store ", " my-licence "}
+	const managedPull = `"images":{"pullCredentials":{"enabled":true,"secretName":"my-registry"},`
+	apply := []string{"--apply", "--confirm-release", testConfirmation}
+	forbidden := response{exit: 1, stderr: `Error from server (Forbidden): secrets "sign-in" is forbidden: User "me" cannot get resource "secrets"`}
+	for _, tt := range []struct {
+		name     string
+		args     []string
+		edit     []string
+		secret   response
+		others   string
+		want     []string
+		notWant  []string
+		wantIs   error
+		wantExit int
+	}{
+		{name: "the preview", want: append(slices.Clone(steps), "dry run"), notWant: others},
+		{name: "the preview, all there", secret: response{out: "secret/sign-in"}, others: "secret/there", want: []string{"dry run"}, notWant: []string{"Make them first"}},
+		{name: "the preview, a Secret that this account cannot read", secret: forbidden, want: []string{"dry run", steps[1], steps[2], steps[3], "cannot read every object"}, notWant: []string{"secret sign-in ("}},
+		{name: "the preview, managed pull credentials without a licence", edit: []string{`"images":{`, managedPull}, want: []string{"secret my-licence (license.existingSecret): add --license <license.json> to this command"}, notWant: []string{"secret my-registry ("}},
+		{name: "the preview, managed pull credentials without a licence of the default name", edit: []string{`"images":{`, managedPull, "my-licence", ""}, want: []string{"secret nullify-license (license.existingSecret): add --license <license.json> to this command"}},
+		{name: "apply", args: apply, want: append(slices.Clone(steps), "Nothing changed"), notWant: append(slices.Clone(others), "Target:"), wantIs: ErrRestoreNeeds, wantExit: ExitNeedsPerson},
+		{name: "apply, a Secret that this account cannot read", args: apply, secret: forbidden, want: []string{"read secret sign-in of identity.dex.connectorSecret", "Nothing changed"}, wantIs: ErrCommand, wantExit: ExitFailed},
+		{name: "apply, the cluster does not answer", args: apply, secret: response{exit: 1, stderr: kubectlDown}, want: []string{"Nothing changed"}, wantIs: ErrClusterUnreachable, wantExit: ExitUnreachable},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.secret.match = "kubectl*get secret sign-in *--output=name*"
+			calls := fakeToolsWithInput(t, []response{
+				tt.secret,
+				{match: "kubectl*get secret *--output=name*", out: tt.others},
+				{match: "kubectl*get configmap *--output=name*", out: tt.others},
+				{match: "helm*list*", out: "[]"},
+				{match: "helm*show chart*", out: "version: 1.2.0\n"},
+				{match: "helm*--dry-run=client*", out: strings.NewReplacer(tt.edit...).Replace(planned)},
+			})
+
+			stdout, stderr, err := runSelfhosted(t, Options{}, append([]string{"restore", "--from", dir, "--secrets-key", key, "--kube-context", "new", "--chart", "/chart"}, tt.args...)...)
+
+			text := stdout + stderr + fmt.Sprint(err)
+			require.ErrorIs(t, err, tt.wantIs, text)
+			require.Equal(t, tt.wantExit, exitCode(err), text)
+			for _, want := range tt.want {
+				require.Contains(t, text, want)
+			}
+			for _, notWant := range tt.notWant {
+				require.NotContains(t, text, notWant)
+			}
+			requireNoWrites(t, calls)
+		})
+	}
+}
+
 func TestRestorePreviewNamesTheRuntimeServerThatTheBackupLeavesOut(t *testing.T) {
 	testHome(t)
 	dir, key := backupFixture(t)
@@ -227,6 +301,85 @@ func TestRestoreTakesValuesFilesOnlyForARehearsal(t *testing.T) {
 	_, _, err = runSelfhosted(t, Options{}, append(args, "--rehearsal")...)
 	require.ErrorIs(t, err, ErrOtherInstallation)
 	require.ErrorContains(t, err, "the database server db.test of the backup")
+}
+
+// TestRehearsalPreviewChecksTheValuesAgainstTheLicence gives the preview values
+// files that change what the licence decides.
+func TestRehearsalPreviewChecksTheValuesAgainstTheLicence(t *testing.T) {
+	const (
+		licensed = `"billing":{"mode":"remote","cloud":{"region":"eu","url":""}},"ai":{"mode":"nullifyGateway"}`
+		offline  = `"billing":{"mode":"","cloud":{"region":"eu","url":""}},"ai":{"mode":"nullifyGateway"}`
+	)
+	plan := func(postgres, settings string) string {
+		planned := strings.Replace(plannedRestore, `"postgresql":{"mode":"external"}`, `"postgresql":{"mode":"`+postgres+`"}`, 1)
+		return strings.Replace(planned, `"objectStore":{"mode":"external"}`, `"objectStore":{"mode":"internal"},`+settings, 1)
+	}
+	license := []string{"--license", writeLicenseFile(t, euGatewayLicense)}
+	tests := []struct {
+		name    string
+		backup  string
+		copied  string
+		license []string
+		wantErr error
+		want    string
+	}{
+		{name: "files that change the billing mode", backup: licensed, copied: offline, license: license, wantErr: ErrLicenseConflict, want: `billing.mode (the licence decides "remote")`},
+		{name: "files that change no licence setting", backup: licensed, copied: licensed, license: license, want: "%!s(<nil>)"},
+		{name: "a setting that differs in the backup too", backup: offline, copied: offline, license: license, want: "%!s(<nil>)"},
+		{name: "no licence to compare with", backup: licensed, copied: offline, want: "%!s(<nil>)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			dir, key := backupFixture(t)
+			fakeTools(t, []response{{match: "helm*list*", out: "[]"}, {match: "helm*show chart*", out: "version: 1.2.0\n"},
+				{match: "helm*copy.yaml*--dry-run=client*", out: plan("internal", tt.copied)}, {match: "helm*--dry-run=client*", out: plan("external", tt.backup)}})
+
+			_, _, err := runSelfhosted(t, Options{}, append([]string{"restore", "--from", dir, "--secrets-key", key, "--kube-context", "new", "--chart", "/chart", "--rehearsal", "-f", "copy.yaml"}, tt.license...)...)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, fmt.Sprintf("%s", err), tt.want)
+		})
+	}
+}
+
+// TestRestoreAsksTheInstalledDatabasesWhetherTheDumpsFit checks an external
+// database of an installed release before the restore stops anything.
+func TestRestoreAsksTheInstalledDatabasesWhetherTheDumpsFit(t *testing.T) {
+	const problem = "role owner (missing) owns objects of the dump, and app cannot act as it"
+	tests := []struct {
+		name    string
+		answer  string
+		loaded  []string
+		wantErr error
+		want    string
+	}{
+		{name: "the dump fits", answer: "17\n", loaded: []string{"nullify"}, want: "%!s(<nil>)"},
+		{name: "the server does not have the owner of the tables", answer: "17\n" + problem + "\n", loaded: []string{"nullify"}, wantErr: ErrBackupNotFit, want: problem + ". Nothing changed"},
+		{name: "a restore that keeps the databases", answer: "17\n" + problem + "\n", want: "%!s(<nil>)"},
+		{name: "a database that the restore makes", answer: "17\n" + problem + "\n", loaded: []string{"billing"}, want: "%!s(<nil>)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, _ := backupFixture(t)
+			fakeTools(t, []response{
+				{match: "kubectl*get deployment *", out: `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`},
+				{match: "kubectl*get secret *", out: secretWith("nullify-generated", "install-id", "install-a")},
+				{match: "kubectl*exec*-v owners=*", out: tt.answer},
+				{match: "kubectl*exec*pg_restore --list*", out: tocAnswer(dumpTOCFixture, 0)},
+				{match: "kubectl*exec*--dbname=postgres*", out: "\n", next: "nullify\n"},
+				{match: "kubectl*exec*--dbname=nullify*", out: "300\ninstall-a\n"},
+			})
+			values := &chartValues{facts: chartFacts{PostgresHost: "db.test", Databases: []string{"nullify"}}}
+			values.PostgreSQL.Mode, values.PostgreSQL.External.Host = "external", "db.test"
+			values.Advanced.PostgreSQL.Databases.App = "nullify"
+
+			err := checkRestoreDatabases(t.Context(), testKube(), values, restoreOptions{from: dir}, true, nil, nil, tt.loaded)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, fmt.Sprintf("%s", err), tt.want)
+		})
+	}
 }
 
 func TestRestorePreviewChecksTheKeyAndTheFiles(t *testing.T) {

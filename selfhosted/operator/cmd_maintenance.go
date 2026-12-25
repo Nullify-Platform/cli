@@ -220,6 +220,13 @@ func upgradeCommand(s *settings) *cobra.Command {
 			"  nullify selfhosted upgrade --resume --apply",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if s.version != "" && !strings.HasPrefix(s.chart, "oci://") {
+				advice := "To choose the release, give --to " + strings.TrimPrefix(s.version, "v")
+				if check || o.resume || s.chart != "" {
+					advice = "Leave it out"
+				}
+				return fmt.Errorf("%w: upgrade uses --version only as the version of an OCI chart (--chart oci://...). %s. Nothing changed", ErrInvalidOption, advice)
+			}
 			if check {
 				return s.upgradeCheck(cmd, &source, o)
 			}
@@ -280,7 +287,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 				err := runUpgrade(ctx, k, cmd.InOrStdin(), o, src)
 				switch {
 				case errors.Is(err, ErrRolledBack):
-					err = errors.Join(err, s.reapplyLicenseValues(cmd, k))
+					err = errors.Join(err, s.reapplyLicenseValues(cmd.Context(), cmd, k))
 				case o.apply && (err == nil || needsAction(err)):
 					err = errors.Join(err, recordReleaseValues(ctx, k))
 				}
@@ -686,7 +693,7 @@ func rollbackCommand(s *settings) *cobra.Command {
 			return withResult(cmd, k, func() (any, error) {
 				err := rollback(cmd.Context(), k, cmd.InOrStdin(), o)
 				if err == nil && o.apply {
-					if reapplyErr := s.reapplyLicenseValues(cmd, k); reapplyErr != nil {
+					if reapplyErr := s.reapplyLicenseValues(cmd.Context(), cmd, k); reapplyErr != nil {
 						err = &outcomeError{code: ExitNeedsAction, err: fmt.Errorf("the rollback is complete, do not run it again. The licence settings need your action: %w", reapplyErr)}
 					}
 				}

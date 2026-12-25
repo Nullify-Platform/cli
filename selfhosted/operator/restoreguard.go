@@ -179,8 +179,9 @@ func (s restoreTargetState) checkContent(contents []databaseContent) error {
 
 // checkRestoreDatabases asks the external database servers of a restore,
 // before anything changes, whether another installation uses them. The
-// databases in the cluster belong to the release.
-func checkRestoreDatabases(ctx context.Context, k *kube, values *chartValues, o restoreOptions, installed bool, installArgs []string, secrets []savedSecret) error {
+// databases in the cluster belong to the release. It also asks the servers
+// whether the dumps of loaded, the databases that the restore replaces, fit.
+func checkRestoreDatabases(ctx context.Context, k *kube, values *chartValues, o restoreOptions, installed bool, installArgs []string, secrets []savedSecret, loaded []string) error {
 	if !values.UsesExternalPostgres() {
 		return nil
 	}
@@ -207,7 +208,26 @@ func checkRestoreDatabases(ctx context.Context, k *kube, values *chartValues, o 
 	if err != nil {
 		return err
 	}
-	return state.checkContent(contents)
+	if err := state.checkContent(contents); err != nil {
+		return err
+	}
+	for _, database := range loaded {
+		if !slices.Contains(values.facts.Databases, database) {
+			continue
+		}
+		toc, err := box.dumpTOC(ctx, filepath.Join(o.from, "databases", database+".dump"))
+		if err != nil {
+			return fmt.Errorf("read the table of contents of the dump of %s: %w. Nothing changed", database, err)
+		}
+		problems, err := checkDumpTarget(ctx, box, values, database, toc)
+		if err != nil {
+			return fmt.Errorf("%w. Nothing changed", err)
+		}
+		if len(problems) > 0 {
+			return fmt.Errorf("%w: the dump of database %s does not fit the server: %s. Nothing changed. Correct this on the server, then check it with: nullify selfhosted backup verify %s", ErrBackupNotFit, database, strings.Join(problems, "; "), o.from)
+		}
+	}
+	return nil
 }
 
 // checkInstallDatabases asks the external database servers of a release
@@ -523,11 +543,24 @@ func pullSecretStep(k *kube, values *chartValues, missing []string) string {
 	}
 	for _, secret := range values.Advanced.Images.PullSecrets {
 		if slices.Contains(missing, "secret/"+secret.Name) {
-			return fmt.Sprintf(". Make Secret %s with %s", secret.Name,
-				k.kubectlHint("create secret docker-registry "+secret.Name+" --docker-server <registry> --docker-username <user> --docker-password <password>"))
+			return fmt.Sprintf(". Make Secret %s with %s", secret.Name, makePullSecret(k, secret.Name))
 		}
 	}
 	return ""
+}
+
+func makePullSecret(k *kube, secret string) string {
+	return k.kubectlHint("create secret docker-registry " + secret + " --docker-server <registry> --docker-username <user> --docker-password <password>")
+}
+
+// secretCommand makes a Secret from files. It leaves out the newline at the end
+// of a file, which would become part of the value.
+func secretCommand(k *kube, secret string, keys []string) string {
+	command := "create secret generic " + secret
+	for _, key := range keys {
+		command += fmt.Sprintf(` --from-file=%s=<(printf %%s "$(cat <file with the value>)")`, key)
+	}
+	return k.kubectlHint(command)
 }
 
 // podSecretSteps tells how to make each Secret of missing that the Pod reads
@@ -542,42 +575,44 @@ func podSecretSteps(k *kube, values *chartValues, spec map[string]any, missing [
 	var steps strings.Builder
 	for _, ref := range missing {
 		kind, secret, _ := strings.Cut(ref, "/")
-		keys := podSecretKeys(spec, secret)
+		keys, _ := podKeys(spec, kind, secret)
 		if kind != "secret" || owned[secret] || len(keys) == 0 {
 			continue
 		}
-		command := "create secret generic " + secret
-		for _, key := range keys {
-			command += fmt.Sprintf(` --from-file=%s=<(printf %%s "$(cat <file with the value>)")`, key)
-		}
-		_, _ = fmt.Fprintf(&steps, ". Make Secret %s with %s (in bash or zsh, so that the newline at the end of a file does not become part of the value)", secret, k.kubectlHint(command))
+		_, _ = fmt.Fprintf(&steps, ". Make Secret %s with %s (in bash or zsh, so that the newline at the end of a file does not become part of the value)", secret, secretCommand(k, secret, keys))
 	}
 	return steps.String()
 }
 
-// podSecretKeys returns the keys of a Secret that a Pod mounts by name or reads
-// into its environment.
-func podSecretKeys(spec map[string]any, secret string) []string {
-	var keys []string
+// podKeys returns the keys of a Secret or a ConfigMap that a Pod mounts by name
+// or reads into its environment, and cannot start without. whole is true when
+// the Pod also takes the object as a whole, so it can read other keys of it.
+func podKeys(spec map[string]any, kind, object string) (keys []string, whole bool) {
+	volumeField, volumeName, envField := "secret", "secretName", "secretKeyRef"
+	if kind == "configmap" {
+		volumeField, volumeName, envField = "configMap", "name", "configMapKeyRef"
+	}
 	add := func(source any, field string, items ...any) {
 		ref, _ := source.(map[string]any)
-		if ref[field] != secret {
+		if ref[field] != object || ref["optional"] == true {
 			return
 		}
+		named := false
 		for _, item := range append(items, anyList(ref["items"])...) {
 			entry, _ := item.(map[string]any)
 			if key, _ := entry["key"].(string); key != "" {
-				keys = append(keys, key)
+				keys, named = append(keys, key), true
 			}
 		}
+		whole = whole || !named
 	}
 	for _, volume := range anyList(spec["volumes"]) {
 		v, _ := volume.(map[string]any)
-		add(v["secret"], "secretName")
+		add(v[volumeField], volumeName)
 		projected, _ := v["projected"].(map[string]any)
 		for _, source := range anyList(projected["sources"]) {
 			s, _ := source.(map[string]any)
-			add(s["secret"], "name")
+			add(s[volumeField], "name")
 		}
 	}
 	for _, item := range anyList(spec["containers"]) {
@@ -585,11 +620,11 @@ func podSecretKeys(spec map[string]any, secret string) []string {
 		for _, variable := range anyList(container["env"]) {
 			v, _ := variable.(map[string]any)
 			from, _ := v["valueFrom"].(map[string]any)
-			add(from["secretKeyRef"], "name", from["secretKeyRef"])
+			add(from[envField], "name", from[envField])
 		}
 	}
 	slices.Sort(keys)
-	return slices.Compact(keys)
+	return slices.Compact(keys), whole
 }
 
 // postgresArchive returns the path of the PostgreSQL archive of the release,
@@ -655,8 +690,8 @@ func checkRehearsal(target, backup *chartValues) error {
 }
 
 // planRehearsal checks the target of a rehearsal against the installation of
-// the backup, whose values the chart renders.
-func planRehearsal(ctx context.Context, k *kube, o restoreOptions, target *chartValues) error {
+// the backup, whose values the chart renders, and against the licence.
+func planRehearsal(ctx context.Context, k *kube, o restoreOptions, target *chartValues, secrets []savedSecret) error {
 	plan, err := dryRun(ctx, k, restoreInstallArgs(k, o, nil)...)
 	if err != nil {
 		return fmt.Errorf("read the addresses of the installation of the backup: %w", err)
@@ -665,7 +700,51 @@ func planRehearsal(ctx context.Context, k *kube, o restoreOptions, target *chart
 	if err != nil {
 		return err
 	}
-	return checkRehearsal(target, backup)
+	if err := checkRehearsal(target, backup); err != nil {
+		return err
+	}
+	return checkRehearsalLicense(ctx, k, o, target, backup, secrets)
+}
+
+// checkRehearsalLicense refuses values files that change a setting which the
+// licence decides: the services stop when the two do not agree. The licence is
+// the one of --license, of the cluster or of the backup, and without one
+// nothing is checked. A setting that differs in the backup too is not a change
+// of the files.
+func checkRehearsalLicense(ctx context.Context, k *kube, o restoreOptions, target, backup *chartValues, secrets []savedSecret) error {
+	if len(o.values) == 0 {
+		return nil
+	}
+	secret := firstNonEmpty(target.License.ExistingSecret, name(k.release, "license"))
+	claims, found, err := releaseLicense(ctx, k, o.license, secret)
+	if err != nil {
+		return err
+	}
+	if !found {
+		raw := savedSecretData(secrets, firstNonEmpty(backup.License.ExistingSecret, name(k.release, "license")))[licenseSecretKey]
+		if len(raw) == 0 {
+			return nil
+		}
+		if claims, err = licenseClaims(raw); err != nil {
+			return fmt.Errorf("read the licence of the backup: %w", err)
+		}
+	}
+	settings, err := licenseSettings(claims)
+	if err != nil {
+		return err
+	}
+
+	before := licenseDrift(settings, backup.merged)
+	var changed []string
+	for _, setting := range settings {
+		if option := setting.option(); slices.Contains(licenseDrift([]licenseSetting{setting}, target.merged), option) && !slices.Contains(before, option) {
+			changed = append(changed, fmt.Sprintf("%s (the licence decides %q)", option, setting.value))
+		}
+	}
+	if len(changed) > 0 {
+		return fmt.Errorf("%w: the values files of -f change %s. Remove these settings from the files. Nothing changed", ErrLicenseConflict, strings.Join(changed, ", "))
+	}
+	return nil
 }
 
 // licenseStateTable is the table of the app database that keeps the licence

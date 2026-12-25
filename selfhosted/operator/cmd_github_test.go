@@ -676,6 +676,7 @@ sys.exit(1)
 `
 	helmScript := `#!/bin/sh
 echo "helm $*" >> "$FAKE_CALLS_LOG"
+case "$*" in *" list "*) echo "[]"; exit 0 ;; esac
 echo "Error: release: not found" >&2
 exit 1
 `

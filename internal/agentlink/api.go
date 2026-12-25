@@ -25,7 +25,7 @@ var (
 	// or its token is no longer valid.
 	ErrRevoked = errors.New("the Nullify instance refused this machine's agent host token: the host was revoked or the token expired. Run 'nullify agent enroll' to link it again")
 	// ErrCodeRefused means Nullify refused an enrolment code.
-	ErrCodeRefused = errors.New("the Nullify instance refused the enrolment code: it is wrong, already used or expired. Create a new code in the Nullify web app")
+	ErrCodeRefused = errors.New("the Nullify instance refused the enrolment code: it is wrong, already used or expired")
 	// ErrLoginRefused means Nullify refused the CLI sign-in at enrolment.
 	ErrLoginRefused = errors.New("the Nullify instance refused your sign-in for host enrolment: run 'nullify auth login', or ask an admin for a server enrolment code")
 	// ErrExpired means the host token expired before the daemon could renew it.

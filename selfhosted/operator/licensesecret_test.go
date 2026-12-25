@@ -326,3 +326,20 @@ func TestDoctorFailsWithoutAnInstallCredential(t *testing.T) {
 		require.Equal(t, credential == "", failed)
 	}
 }
+
+// TestTheRegistryLoginOfARestoreReadsTheLicenceOfTheValues checks the name of
+// the licence Secret of a release that is not installed.
+func TestTheRegistryLoginOfARestoreReadsTheLicenceOfTheValues(t *testing.T) {
+	for named, want := range map[string]string{"": "nullify-license", "my-licence": "my-licence"} {
+		t.Run(want, func(t *testing.T) {
+			fakeTools(t, []response{{match: "helm*list*", out: "[]"}})
+			k := testKube()
+			k.licenseSecret = named
+
+			refs, err := readReleaseSecrets(t.Context(), k)
+
+			require.NoError(t, err)
+			require.Equal(t, want, refs.License)
+		})
+	}
+}

@@ -331,34 +331,6 @@ func (b *bundle) writeFailures() error {
 	return b.writeErr
 }
 
-// logWriter masks the credentials in the log lines that it writes.
-type logWriter struct {
-	out  io.Writer
-	line []byte
-}
-
-func (w *logWriter) Write(p []byte) (int, error) {
-	w.line = append(w.line, p...)
-	end := bytes.LastIndexByte(w.line, '\n') + 1
-	if end == 0 {
-		return len(p), nil
-	}
-	text := redactBundleOutput(w.line[:end])
-	w.line = append([]byte(nil), w.line[end:]...)
-	if _, err := w.out.Write(text); err != nil {
-		return 0, err
-	}
-	return len(p), nil
-}
-
-// flush writes the last line when it has no line end.
-func (w *logWriter) flush() {
-	if len(w.line) > 0 {
-		_, _ = w.out.Write(redactBundleOutput(w.line))
-		w.line = nil
-	}
-}
-
 func redactBundleOutput(data []byte) []byte {
 	return []byte(redactEmbeddedCredentials(string(redactLogLines(data))))
 }

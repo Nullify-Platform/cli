@@ -117,10 +117,35 @@ func reportedError(log string) string {
 	return reported
 }
 
+// jsonError and jsonNote start the text of a JSON log line, with and without
+// an error.
+const (
+	jsonError = "\x01 "
+	jsonNote  = "\x02 "
+)
+
+// decodeLogLines replaces each JSON line of a log with its message and its
+// error. A mask on the JSON itself can cut the line, which then has no message.
+func decodeLogLines(log string) string {
+	lines := strings.Split(log, "\n")
+	for i, line := range lines {
+		text, isError, ok := parseLogJSONLine(strings.TrimSpace(line))
+		if !ok {
+			continue
+		}
+		start := jsonNote
+		if isError {
+			start = jsonError
+		}
+		lines[i] = start + strings.ReplaceAll(text, "\n", " ")
+	}
+	return strings.Join(lines, "\n")
+}
+
 // scanLog returns the last line of a log that reports an error, and the last
 // complete line.
 func scanLog(log string) (reported, last string) {
-	lines := strings.Split(strings.TrimSpace(log), "\n")
+	lines := strings.Split(strings.TrimSpace(maskLog(decodeLogLines(log))), "\n")
 	fallback := ""
 	lastNonEmpty := ""
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -131,13 +156,11 @@ func scanLog(log string) (reported, last string) {
 		if lastNonEmpty == "" {
 			lastNonEmpty = line
 		}
-		if text, isError, ok := parseLogJSONLine(line); ok {
-			if isError {
-				return redact.Text(strings.TrimSpace(text)), ""
-			}
-			if fallback == "" {
-				fallback = text
-			}
+		if text, isError := strings.CutPrefix(line, jsonError); isError {
+			return redact.Text(strings.TrimSpace(text)), ""
+		}
+		if text, isNote := strings.CutPrefix(line, jsonNote); isNote {
+			fallback = firstNonEmpty(fallback, text)
 			continue
 		}
 		if strings.HasPrefix(line, "{") {
