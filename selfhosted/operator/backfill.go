@@ -201,7 +201,10 @@ func startBackfill(ctx context.Context, k *kube, apply bool) (string, error) {
 		return "", fmt.Errorf("%w; end the operation first: nullify selfhosted maintenance status shows it", ErrMaintenanceLocked)
 	}
 	started := fmt.Sprintf("%s-%d", name(k.release, backfillComponent+"-now"), time.Now().Unix())
-	if _, err := k.kubectlIn(ctx, "create", "job", started, "--from=cronjob/"+state.cronJob); err != nil {
+	if err := underLease(ctx, k, operationBackfill, func(ctx context.Context) error {
+		_, err := k.kubectlIn(ctx, "create", "job", started, "--from=cronjob/"+state.cronJob)
+		return err
+	}); err != nil {
 		return "", fmt.Errorf("start the data backfill: %w", err)
 	}
 	_, _ = fmt.Fprintf(k.stdout, "started Job %s; it continues from the rows that are left. nullify selfhosted logs %s shows its progress, and nullify selfhosted health shows when it is complete\n", started, backfillComponent)

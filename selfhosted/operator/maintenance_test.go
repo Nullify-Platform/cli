@@ -350,6 +350,7 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 		{name: "a configuration change whose revision the first unlock could not mark", operation: operationConfig, journal: earlier, releases: installed, pending: pendingUpgrade, broken: " replace -f -", want: configAgain, wantFreed: 1},
 		{name: "a configuration change of a release that is gone", operation: operationConfig, journal: earlier, releases: "[]", pending: pendingUpgrade, want: configAgain},
 		{name: "secrets rotate", operation: operationRotate, journal: earlier, releases: installed, want: "next: run the same nullify selfhosted secrets rotate command again: until then, the workloads can have different values\n"},
+		{name: "a command that writes no journal", operation: operationSecretsInit, journal: earlier, releases: installed, want: "next: run the same nullify selfhosted secrets init command again: it completes what that run did not\n"},
 		{name: "restore before its journal", operation: operationRestore, journal: earlier, releases: installed, want: "next: the restore stopped before its first change: run it again\n"},
 		{name: "restore that finished", operation: operationRestore, journal: killed, releases: installed},
 	}

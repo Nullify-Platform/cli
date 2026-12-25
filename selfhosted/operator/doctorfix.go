@@ -35,6 +35,9 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 		fixes = append(fixes, fix)
 		runs = append(runs, run)
 	}
+	locked := func(run func(context.Context) error) func(context.Context) error {
+		return func(ctx context.Context) error { return underLease(ctx, k, operationDoctor, run) }
+	}
 
 	pull, initNeeded, keysLost, usersMissing, policies := false, false, false, false, false
 	for _, result := range r.results {
@@ -79,26 +82,23 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 	}
 	if initNeeded && values != nil {
 		add(DoctorFix{Name: "secrets-init", Safe: true, Detail: "add the missing install keys and generated Secrets; existing values do not change",
-			Command: secretsInitFix}, func(ctx context.Context) error {
+			Command: secretsInitFix}, locked(func(ctx context.Context) error {
 			return initSecretsChecked(ctx, k, values, keyGuard{newKeys: func(ctx context.Context) error { return s.checkNewKeys(ctx, k, values, "") }})
-		})
+		}))
 	}
 	if usersMissing && values != nil {
 		add(DoctorFix{Name: "object-store-users", Safe: true, Detail: "run the bucket Job again, which makes the object store users and fills Secret " + values.facts.Blob.UsersSecret,
-			Command: "nullify selfhosted doctor --fix --apply"}, func(ctx context.Context) error { return rerunBucketJob(ctx, k, values) })
+			Command: "nullify selfhosted doctor --fix --apply"}, locked(func(ctx context.Context) error { return rerunBucketJob(ctx, k, values) }))
 	}
 	if policies {
 		add(DoctorFix{Name: "admission-policies", Safe: true, Detail: "write the missing and changed admission policies of the installed release again",
-			Command: "nullify selfhosted doctor --fix --apply"}, func(ctx context.Context) error { return restorePolicies(ctx, k) })
+			Command: "nullify selfhosted doctor --fix --apply"}, locked(func(ctx context.Context) error { return restorePolicies(ctx, k) }))
 	}
 	state, stateErr := readMaintenanceState(ctx, k)
 	if p, err := readPendingRevision(ctx, k); err == nil && p != nil {
-		fix, run := DoctorFix{Name: "helm-pending", Detail: p.explain(ctx, k).Error()}, func(ctx context.Context) error {
-			if err := refuseUnfinished(ctx, k); err != nil {
-				return err
-			}
+		fix, run := DoctorFix{Name: "helm-pending", Detail: p.explain(ctx, k).Error()}, locked(func(ctx context.Context) error {
 			return freeStaleRevision(ctx, k, nil, s.timeoutValue(), time.Now())
-		}
+		})
 		switch {
 		case stateErr != nil:
 			fix.Command, run = "nullify selfhosted maintenance status", nil

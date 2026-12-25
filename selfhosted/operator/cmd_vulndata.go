@@ -185,9 +185,10 @@ func vulndataImportCommand(s *settings) *cobra.Command {
 			}
 
 			if apply {
-				log, err := requestVulnDataImport(cmd.Context(), k, result.ID, result.ContentSHA256)
-				result.JobLog = log
-				if err != nil {
+				if err := underLease(cmd.Context(), k, operationVulnData, func(ctx context.Context) (err error) {
+					result.JobLog, err = requestVulnDataImport(ctx, k, result.ID, result.ContentSHA256)
+					return err
+				}); err != nil {
 					return err
 				}
 				result.Applied = true

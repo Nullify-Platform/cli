@@ -483,6 +483,8 @@ func (s maintenanceState) afterUnlock(ctx context.Context, k *kube) (string, err
 	case operationConfig:
 		return "check the release with nullify selfhosted health, then run the same command again: it applies the values that the release does not have yet. If that run changed Secret keys, make the application read them with " +
 			k.kubectlHint("rollout restart deployment --selector "+releaseSelector(k.release)), nil
+	case operationSecretsInit, operationLicenseRequest, operationGitHubRepair, operationBackfill, operationVulnData, operationDoctor:
+		return "run the same nullify selfhosted " + operation + " command again: it completes what that run did not", nil
 	case operationUnlock, "":
 		return "", nil
 	default:

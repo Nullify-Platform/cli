@@ -337,17 +337,18 @@ func TestGitHubRepair(t *testing.T) {
 		wantWrites []string
 		wantURL    string
 		wantKept   bool
+		wantFreed  int
 		wantText   string
 		wantErr    error
 	}{
 		{name: "a preview changes nothing", url: "https://old.example/hook", wantURL: "https://old.example/hook", wantKept: true, wantText: "Preview only"},
 		{name: "the webhook gets the address of the release", args: []string{"--apply"}, url: "https://old.example/hook", wantWrites: patch, wantURL: right, wantKept: true, wantText: "https://old.example/hook -> " + right},
 		{name: "a right webhook stays", args: []string{"--apply"}, url: right, wantURL: right, wantKept: true, wantText: "The webhook is right"},
-		{name: "a new webhook secret", args: []string{"--apply", "--rotate-webhook-secret"}, url: right, wantWrites: patch, wantURL: right, wantText: "a new one (not shown)"},
-		{name: "a rotation that GitHub refuses keeps the earlier secret", args: []string{"--apply", "--rotate-webhook-secret"}, url: right, refuse: http.StatusUnprocessableEntity, wantWrites: patch, wantURL: right, wantKept: true, wantErr: ErrCommand},
-		{name: "a rotation that a proxy answers for GitHub keeps the new secret", args: []string{"--apply", "--rotate-webhook-secret"}, url: right, refuse: http.StatusBadGateway, wantWrites: patch, wantURL: right, wantText: "github repair --rotate-webhook-secret --apply --kube-context prod again", wantErr: errAnswerLost},
-		{name: "a rotation whose answer is lost keeps the new secret", args: []string{"--apply", "--rotate-webhook-secret"}, url: right, lose: true, wantWrites: patch, wantURL: right, wantText: "github repair --rotate-webhook-secret --apply --kube-context prod again", wantErr: io.EOF},
-		{name: "a release that lost its encryption keys keeps its Pods and the secret", args: []string{"--apply", "--rotate-webhook-secret"}, url: right, cluster: lostKeysRelease, wantURL: right, wantKept: true, wantErr: ErrKeysLost},
+		{name: "a new webhook secret", args: []string{"--apply", "--rotate-webhook-secret"}, wantFreed: 1, url: right, wantWrites: patch, wantURL: right, wantText: "a new one (not shown)"},
+		{name: "a rotation that GitHub refuses keeps the earlier secret", args: []string{"--apply", "--rotate-webhook-secret"}, wantFreed: 1, url: right, refuse: http.StatusUnprocessableEntity, wantWrites: patch, wantURL: right, wantKept: true, wantErr: ErrCommand},
+		{name: "a rotation that a proxy answers for GitHub keeps the new secret", args: []string{"--apply", "--rotate-webhook-secret"}, wantFreed: 1, url: right, refuse: http.StatusBadGateway, wantWrites: patch, wantURL: right, wantText: "github repair --rotate-webhook-secret --apply --kube-context prod again", wantErr: errAnswerLost},
+		{name: "a rotation whose answer is lost keeps the new secret", args: []string{"--apply", "--rotate-webhook-secret"}, wantFreed: 1, url: right, lose: true, wantWrites: patch, wantURL: right, wantText: "github repair --rotate-webhook-secret --apply --kube-context prod again", wantErr: io.EOF},
+		{name: "a release that lost its encryption keys keeps its Pods and the secret", args: []string{"--apply", "--rotate-webhook-secret"}, wantFreed: 1, url: right, cluster: lostKeysRelease, wantURL: right, wantKept: true, wantErr: ErrKeysLost},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -364,7 +365,7 @@ func TestGitHubRepair(t *testing.T) {
 				{match: "helm*get metadata*", out: deployed},
 				{match: "kubectl*get deployment*", out: "deployment.apps/nullify-api"},
 			}...))
-			addFakeTool(t, calls, "kubectl", secretsKubectl+fakeTool)
+			addFakeTool(t, calls, "kubectl", leaseKubectl+secretsKubectl+fakeTool)
 
 			stdout, stderr, err := runSelfhosted(t, Options{}, append([]string{"--kube-context", "prod", "github", "repair", "--scm-ca-file", caFile}, tt.args...)...)
 
@@ -372,6 +373,7 @@ func TestGitHubRepair(t *testing.T) {
 			require.Contains(t, stdout+fmt.Sprint(err), tt.wantText)
 			require.Equal(t, tt.wantErr == nil, strings.Contains(stdout, "/organizations/acme/settings/apps/nullify-acme/permissions"))
 			require.Equal(t, tt.wantWrites, fake.writes)
+			require.Len(t, callsWith(t, calls, "delete lease nullify-maintenance"), tt.wantFreed)
 			require.Equal(t, tt.wantURL, fake.hook.URL)
 			stored := readStoredSecret(t, stateDir, githubAppSecret)["webhook-secret"]
 			require.Equal(t, tt.wantKept, stored == "earlier-secret")

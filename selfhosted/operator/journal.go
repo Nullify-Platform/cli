@@ -53,6 +53,13 @@ const (
 	operationUnlock    = "unlock"
 	operationRotate    = "secrets rotate"
 	operationConfig    = "configuration change"
+
+	operationSecretsInit    = "secrets init"
+	operationLicenseRequest = "license request"
+	operationGitHubRepair   = "github repair"
+	operationBackfill       = "migrate backfill"
+	operationVulnData       = "vulndata import"
+	operationDoctor         = "doctor"
 )
 
 // journal records the inputs and the steps of an upgrade, a rollback or a

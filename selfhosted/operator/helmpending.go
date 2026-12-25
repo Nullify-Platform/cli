@@ -207,14 +207,16 @@ func freeStaleRevision(ctx context.Context, k *kube, j *journal, timeout string,
 	return p.markFailed(ctx, k, record)
 }
 
-// checkAbandoned is checkStale with the evidence of the cluster: no run holds
+// checkAbandoned is checkStale with the evidence of the cluster: no other run holds
 // the maintenance lock, and no hook Job works, which a helm command waits for.
 func (p *pendingRevision) checkAbandoned(ctx context.Context, k *kube, j *journal, timeout string, now time.Time) error {
 	if err := p.checkStale(k, j, timeout, now); err != nil {
 		return err
 	}
-	if _, err := checkNoActiveRun(ctx, k, now); err != nil {
-		return err
+	if !holdsLease(ctx) {
+		if _, err := checkNoActiveRun(ctx, k, now); err != nil {
+			return err
+		}
 	}
 	return p.checkHookJobs(ctx, k)
 }

@@ -216,7 +216,21 @@ func (k *kube) refuseDownloadLicense(claims LicenseClaims) error {
 // request names. With --apply it can create missing keys in the generated Secret.
 func requestIdentity(ctx context.Context, k *kube, refs releaseSecrets, apply bool) (installIdentity, error) {
 	if apply && refs.Signing == refs.Generated && refs.SigningKey == usageSigningKeyName {
-		identity, made, err := ensureInstallIdentity(ctx, k, refs.Generated)
+		var identity installIdentity
+		var made bool
+		ensure := func(ctx context.Context) (err error) {
+			identity, made, err = ensureInstallIdentity(ctx, k, refs.Generated)
+			return err
+		}
+		missing, err := missingInstallIdentity(ctx, k, refs.Generated)
+		if err != nil {
+			return installIdentity{}, err
+		}
+		if len(missing) == 0 {
+			err = ensure(ctx)
+		} else if err = ensureNamespace(ctx, k); err == nil {
+			err = underLease(ctx, k, operationLicenseRequest, ensure)
+		}
 		if err != nil {
 			return installIdentity{}, err
 		}

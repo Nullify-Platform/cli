@@ -240,6 +240,27 @@ func releaseLease(ctx context.Context, k *kube, holder string) error {
 	return err
 }
 
+// underLease runs change while it holds the maintenance Lease, for a command
+// that writes no journal. It refuses a release that another run changes, or that
+// has an unfinished operation, before change starts.
+func underLease(ctx context.Context, k *kube, operation string, change func(context.Context) error) error {
+	if err := refuseUnfinished(ctx, k); err != nil {
+		return err
+	}
+	holder := newHolder()
+	if _, err := acquireLease(ctx, k, holder, operation, time.Now(), ""); err != nil {
+		return err
+	}
+	sig := catchSignals(ctx, k.stderr, operation)
+	defer sig.stop()
+
+	err := runHeld(sig, k, holder, operation, change)
+	if errors.Is(err, ErrLeaseLost) {
+		return fmt.Errorf("%w. Another run can change release %s now, so this one stopped. Run the same command again when that run ended", err, k.release)
+	}
+	return errors.Join(err, freeLock(sig.cleanup, k, holder, operation))
+}
+
 // freeLock deletes the Lease of a run of operation that recorded its end in the
 // journal.
 func freeLock(ctx context.Context, k *kube, holder, operation string) error {
