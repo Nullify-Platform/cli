@@ -149,7 +149,7 @@ func TestUninstallStopsWhenTheWorkloadsDoNotStop(t *testing.T) {
 
 			require.ErrorIs(t, err, ErrTimeout)
 			require.ErrorContains(t, err, tt.want)
-			require.ErrorContains(t, err, "nullify selfhosted --kube-context c maintenance off --apply starts them again")
+			require.ErrorContains(t, err, "To keep the release, start its workloads with nullify selfhosted --kube-context c maintenance off --apply")
 			require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), " uninstall nullify")
 		})
 	}

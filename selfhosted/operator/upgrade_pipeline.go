@@ -681,12 +681,12 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 }
 
 // helmStarted reports whether an earlier run of the upgrade may have started
-// helm upgrade, or whether somebody else changed the release since then. It
-// answers no only when it is certain: the journal is of a run that records the
-// step before helm starts and has no such record, and the release still is the
-// one that the run found.
+// migrate up or helm upgrade, or whether somebody else changed the release since
+// then. It answers no only when it is certain: the journal is of a run that
+// records the step before helm starts and has no such record, and the release
+// still is the one that the run found.
 func helmStarted(ctx context.Context, k *kube, j *journal) bool {
-	if j.step(stepUpgrade).State != "" || j.FromRevision == 0 || j.FromDeployed == "" {
+	if j.migrationsStarted() || j.FromRevision == 0 || j.FromDeployed == "" {
 		return true
 	}
 	revision, deployed, err := deployedRevision(ctx, k)
@@ -1413,6 +1413,9 @@ func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) er
 	switch failed {
 	case stepPreflight, stepQuiesce, stepBackup, stepSecrets:
 		report()
+		if j.migrationsStarted() {
+			return u.keepLock(ctx, failed, interrupted, runErr)
+		}
 		if err := u.saveAborted(ctx); err != nil {
 			return errors.Join(runErr, err)
 		}
@@ -1489,7 +1492,7 @@ func (u *upgradeRun) keepLock(ctx context.Context, failed string, interrupted bo
 	if interrupted {
 		hint = "run " + j.resumeCommand("upgrade") + " to continue" + resumeAsks
 	}
-	if failed == stepCheck {
+	if failed != stepResume {
 		hint += j.revertHint(k)
 	}
 	return j.fail(ctx, k, u.now(), runErr, "the release keeps the maintenance lock", hint, "")

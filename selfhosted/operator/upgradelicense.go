@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -191,6 +192,9 @@ func (s *settings) reapplyLicenseValues(ctx context.Context, cmd *cobra.Command,
 	if len(drift) == 0 {
 		return nil
 	}
+	if err := refuseUnfinishedChart(ctx, k); err != nil {
+		return fmt.Errorf("release %s does not have the licence settings %s: %w", k.release, strings.Join(drift, ", "), err)
+	}
 
 	fix := fmt.Sprintf("release %s runs a revision without the licence settings %s", k.release, strings.Join(drift, ", "))
 	chart, removeChart, err := s.installedChart(cmd, k)
@@ -210,6 +214,26 @@ func (s *settings) reapplyLicenseValues(ctx context.Context, cmd *cobra.Command,
 		return fmt.Errorf("%s: apply them: %w", fix, err)
 	}
 	return nil
+}
+
+// refuseUnfinishedChart fails when the last revision is of a helm upgrade to
+// another chart that did not finish. A change on the chart of that revision
+// would run its migrations and finish the upgrade.
+func refuseUnfinishedChart(ctx context.Context, k *kube) error {
+	history, err := readHelmHistory(ctx, k)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(history, func(r helmRevision) bool { return r.Status == "deployed" })
+	if i < 0 {
+		return nil
+	}
+	last := history[len(history)-1]
+	if last.Chart == history[i].Chart {
+		return nil
+	}
+	return fmt.Errorf("%w: the upgrade of release %s from %s to %s did not finish. Run nullify selfhosted upgrade --apply to finish it, or take the release back with %s",
+		ErrUnfinishedJournal, k.release, history[i].Chart, last.Chart, k.helmHint(fmt.Sprintf("rollback %s %d", k.release, history[i].Revision)))
 }
 
 // recordReleaseValues stores the values of the release in the setup Secret

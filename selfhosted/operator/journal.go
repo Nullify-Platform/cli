@@ -356,7 +356,13 @@ const replacesData = "replaces the databases with the backup, and the data writt
 // beforeHelm reports an upgrade that stopped before helm upgrade and before
 // the migrations, so there is nothing to take back.
 func (j *journal) beforeHelm() bool {
-	return j.Operation == operationUpgrade && j.FromDeployed != "" && j.step(stepUpgrade).State == "" && j.step(stepMigrate).State == ""
+	return j.Operation == operationUpgrade && j.FromDeployed != "" && !j.migrationsStarted()
+}
+
+// migrationsStarted reports that migrate up or helm upgrade started, so the
+// databases can have the new schema, which the earlier release cannot use.
+func (j *journal) migrationsStarted() bool {
+	return j.step(stepUpgrade).State != "" || j.step(stepMigrate).State != ""
 }
 
 // wayOut returns the commands that end a failed upgrade without --resume.

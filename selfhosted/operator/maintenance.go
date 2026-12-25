@@ -458,6 +458,8 @@ func (s maintenanceState) result(k *kube) checkResult {
 // the journal when it ends, so the state of the release tells what is left.
 func (s maintenanceState) afterUnlock(ctx context.Context, k *kube) (string, error) {
 	switch {
+	case s.Journal.unfinished() && s.Lease != nil && s.Lease.operation() == operationUninstall:
+		return fmt.Sprintf("run the same nullify selfhosted uninstall command again. Or, to keep the release, end the open %s: %s", s.Journal.Operation, s.Journal.nextStep(k)), nil
 	case s.Journal.unfinished():
 		return s.Journal.nextStep(k), nil
 	case s.Lease != nil && s.Lease.operation() == operationUninstall:

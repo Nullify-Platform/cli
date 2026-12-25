@@ -700,17 +700,21 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 
 	sig := catchSignals(ctx, k.stderr, operationUninstall)
 	defer sig.stop()
-	release, err := lockUninstall(sig.cleanup, k, installed)
+	lock, err := lockUninstall(sig.cleanup, k, installed)
 	if err != nil {
 		return err
 	}
-	if err := removeRelease(sig.run, k, o, values, installed); err != nil {
-		if releaseErr := release(); releaseErr != nil {
+	err = lock.held(sig, func(ctx context.Context) error { return removeRelease(ctx, k, o, values, lock) })
+	if errors.Is(err, ErrLeaseLost) {
+		return fmt.Errorf("%w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock", err)
+	}
+	if err != nil {
+		if releaseErr := lock.free(sig.cleanup); releaseErr != nil {
 			return errors.Join(err, fmt.Errorf("%w. Then run the same uninstall command again", releaseErr))
 		}
 		return fmt.Errorf("%w. Run the same uninstall command again", err)
 	}
-	if err := release(); err != nil {
+	if err := lock.free(sig.cleanup); err != nil {
 		return err
 	}
 
@@ -787,7 +791,7 @@ func (s *settings) chartOfPurge(cmd *cobra.Command, k *kube) (chartSource, func(
 // release and deletes the pipeline worker Deployments, which the chart keeps
 // on uninstall with worker versioning and which hold no data. With purge it
 // then runs the purge script of the chart.
-func removeRelease(ctx context.Context, k *kube, o uninstallOptions, values *chartValues, installed bool) error {
+func removeRelease(ctx context.Context, k *kube, o uninstallOptions, values *chartValues, lock *uninstallLock) error {
 	var scripts string
 	if o.purge {
 		dir, cleanup, err := chartScripts(ctx, k, o.chart)
@@ -800,14 +804,16 @@ func removeRelease(ctx context.Context, k *kube, o uninstallOptions, values *cha
 		}
 		scripts = dir
 	}
-	if installed {
+	if lock.installed {
 		if err := quiesce(ctx, k, values, o.timeout); err != nil {
-			return fmt.Errorf("stop the workloads of release %s, which start the task Jobs, before the uninstall: %w. The uninstall stopped before helm uninstall and the purge, and the workloads that stopped stay stopped: "+
-				"nullify selfhosted maintenance off --apply starts them again", k.release, err)
+			return fmt.Errorf("stop the workloads of release %s, which start the task Jobs, before the uninstall: %w. The uninstall stopped before helm uninstall and the purge, and the workloads that stopped stay stopped%s", k.release, err, lock.keepRelease())
 		}
 	}
 	deleteEndedToolboxes(ctx, k, "")
 	if err := deleteTaskJobs(ctx, k, cmp.Or(o.jobsNamespace, values.jobsNamespace(k.namespace))); err != nil {
+		return fmt.Errorf("%w%s", err, lock.keepRelease())
+	}
+	if err := lock.endPrior(ctx); err != nil {
 		return err
 	}
 	if !o.purge {
@@ -1042,14 +1048,23 @@ func foreignObjects(objects []namespaceObject, release string, referenced []stri
 	return others
 }
 
+// uninstallLock is the maintenance Lease of an uninstall. A release that is not
+// installed has none.
+type uninstallLock struct {
+	k         *kube
+	holder    string
+	installed bool
+	// prior is the journal from before the uninstall.
+	prior *journal
+}
+
 // lockUninstall takes the maintenance Lease for an uninstall of an installed
-// release, and closes an unfinished journal, which no run can continue after
-// the uninstall. It refuses a run that is in progress. For a release that is
-// not installed, it only checks that no Lease is held. The returned function
-// frees the Lease.
-func lockUninstall(ctx context.Context, k *kube, installed bool) (func() error, error) {
+// release. It refuses a run that is in progress. For a release that is not
+// installed, it only checks that no Lease is held.
+func lockUninstall(ctx context.Context, k *kube, installed bool) (*uninstallLock, error) {
+	lock := &uninstallLock{k: k, installed: installed}
 	if !installed {
-		return func() error { return nil }, checkLeaseFree(ctx, k, time.Now())
+		return lock, checkLeaseFree(ctx, k, time.Now())
 	}
 	j, err := readJournal(ctx, k)
 	if err != nil {
@@ -1058,18 +1073,52 @@ func lockUninstall(ctx context.Context, k *kube, installed bool) (func() error, 
 	if j != nil && j.State == journalRunning {
 		return nil, refuseUnfinished(ctx, k)
 	}
-	holder := newHolder()
-	if _, err := acquireLease(ctx, k, holder, operationUninstall, time.Now(), j.endedHolder()); err != nil {
-		return nil, err
+	lock.holder, lock.prior = newHolder(), j
+	_, err = acquireLease(ctx, k, lock.holder, operationUninstall, time.Now(), j.endedHolder())
+	return lock, err
+}
+
+// held runs the uninstall and renews the Lease while it runs.
+func (l *uninstallLock) held(sig *heldSignals, run func(context.Context) error) error {
+	if !l.installed {
+		return run(sig.run)
 	}
-	if j.unfinished() {
-		prior := *j
-		j.Holder, j.State, j.Error = holder, journalDone, "ended by nullify selfhosted uninstall"
-		if err := j.open(ctx, k, &prior, time.Now()); err != nil {
-			return nil, err
-		}
+	return runHeld(sig, l.k, l.holder, operationUninstall, run)
+}
+
+// endPrior closes an unfinished journal, which no run can continue after the
+// release is gone. The uninstall calls it before it removes the release, so an
+// uninstall that stops earlier leaves the operation as it was.
+func (l *uninstallLock) endPrior(ctx context.Context) error {
+	if !l.prior.unfinished() {
+		return nil
 	}
-	return func() error { return freeLock(ctx, k, holder, operationUninstall) }, nil
+	ended := *l.prior
+	ended.Holder, ended.State, ended.Error = l.holder, journalDone, "ended by nullify selfhosted uninstall"
+	if err := ended.save(ctx, l.k, time.Now()); err != nil {
+		return fmt.Errorf("close the journal of the %s before the uninstall: %w. The uninstall stopped before helm uninstall and the purge", ended.Operation, err)
+	}
+	return nil
+}
+
+// keepRelease tells how to keep the release after an uninstall that stopped
+// before helm uninstall.
+func (l *uninstallLock) keepRelease() string {
+	if !l.installed {
+		return ""
+	}
+	if l.prior.unfinished() {
+		return fmt.Sprintf(". To keep the release, end the open %s: %s", l.prior.Operation, l.prior.nextStep(l.k))
+	}
+	return ". To keep the release, start its workloads with nullify selfhosted maintenance off --apply"
+}
+
+// free frees the Lease.
+func (l *uninstallLock) free(ctx context.Context) error {
+	if !l.installed {
+		return nil
+	}
+	return freeLock(ctx, l.k, l.holder, operationUninstall)
 }
 
 // confirm reads one line and accepts only the expected word. It does not read
