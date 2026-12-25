@@ -1086,7 +1086,7 @@ func (r *setupRun) steps(ctx context.Context) error {
 // signal (Ctrl-C) or a deadline has no cause to fix.
 func stepError(ctx context.Context, step string, err error) error {
 	if cause := context.Cause(ctx); cause != nil || errors.Is(err, ErrInterrupted) {
-		return fmt.Errorf("%w: step %s was interrupted (%w). Run the same command again: setup continues from step %s", ErrSetupIncomplete, step, cmp.Or(cause, err), step)
+		return &interruptedRun{err: fmt.Errorf("%w: step %s was interrupted (%w). Run the same command again: setup continues from step %s", ErrSetupIncomplete, step, cmp.Or(cause, err), step)}
 	}
 	return fmt.Errorf("%w: step %s: %w. Fix the cause, then run the same command again: setup continues from step %s", ErrSetupIncomplete, step, err, step)
 }

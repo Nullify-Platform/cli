@@ -204,8 +204,12 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 	ctx, stop := interruptible(ctx)
 	defer stop()
 	hint, next := "helm did not start, and the Secrets that this run made stay", ""
-	defer func() { err = stoppedRun(ctx, err, hint, next) }()
 	o, values, retryHint := run.o, run.values, run.retryHint
+	var flags []string
+	if retryHint != "" {
+		flags = append(flags, "force")
+	}
+	defer func() { err = stoppedRun(ctx, err, hint, next, flags...) }()
 
 	if err := ensureNamespace(ctx, k); err != nil {
 		return fmt.Errorf("%w%s", err, retryHint)

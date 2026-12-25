@@ -1509,7 +1509,7 @@ func (u *upgradeRun) keepLock(ctx context.Context, failed string, interrupted bo
 // maintenance lock, because only a backup can return data that a migration
 // changed. When it does not handle the failure, the error tells why the
 // rollback did not start or did not finish.
-func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr error) (handled bool, err error) {
+func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr error) (bool, error) {
 	k, j := u.k, u.journal
 	revision, err := currentRevision(ctx, k)
 	if err != nil {
@@ -1549,28 +1549,38 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 		if err := joinLicenseSecretFor(ctx, k, j.FromRevision); err != nil {
 			return false, fmt.Errorf("helm was not rolled back: %w", err)
 		}
-		ctx, stopLease := holdLease(ctx, k, holder, j.Operation)
-		defer func() {
-			if lost := stopLease(); errors.Is(lost, ErrLeaseLost) {
-				handled, err = true, fmt.Errorf("%w; %w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock", runErr, lost)
-			}
-		}()
-		if err := helmRollback(ctx, k, u.o.release.timeout, j.FromRevision); err != nil {
-			return false, fmt.Errorf("the automatic helm rollback to revision %d failed: %w", j.FromRevision, err)
+		held, stopLease := holdLease(ctx, k, holder, j.Operation)
+		handled, err := u.helmBack(held, runErr)
+		if lost := stopLease(); lost != nil {
+			return true, fmt.Errorf("%w; %w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock", runErr, lost)
 		}
-		j.RolledBack = "helm"
-		if err := u.saveAborted(ctx); err != nil {
-			return true, errors.Join(runErr, err)
-		}
-		if err := resumeWorkloads(ctx, k, u.o.release.timeout); err != nil {
-			return true, errors.Join(runErr, fmt.Errorf("helm rolled back to revision %d, so release %s has the chart of %s again, but its workloads did not start: %w. "+
-				"Do not run upgrade --resume, which continues the failed upgrade: run nullify selfhosted maintenance off --apply to start the workloads and free the lock, then run the upgrade again",
-				j.FromRevision, k.release, firstNonEmpty(j.From, "the earlier release"), err))
+		if err != nil {
+			return handled, err
 		}
 		return true, errors.Join(fmt.Errorf("%w to revision %d: %w. Release %s runs %s again. Fix the cause, then run the upgrade again",
 			ErrRolledBack, j.FromRevision, runErr, k.release, firstNonEmpty(j.From, "the earlier release")), freeLock(ctx, k, holder, j.Operation))
 	}
 	return false, nil
+}
+
+// helmBack rolls helm back to the revision before the upgrade, closes the
+// journal and starts the workloads. It reports whether it handled the failure
+// runErr, as autoRollback does.
+func (u *upgradeRun) helmBack(ctx context.Context, runErr error) (bool, error) {
+	k, j := u.k, u.journal
+	if err := helmRollback(ctx, k, u.o.release.timeout, j.FromRevision); err != nil {
+		return false, fmt.Errorf("the automatic helm rollback to revision %d failed: %w", j.FromRevision, err)
+	}
+	j.RolledBack = "helm"
+	if err := u.saveAborted(ctx); err != nil {
+		return true, errors.Join(runErr, err)
+	}
+	if err := resumeWorkloads(ctx, k, cleanupTimeout(u.o.release.timeout)); err != nil {
+		return true, errors.Join(runErr, fmt.Errorf("helm rolled back to revision %d, so release %s has the chart of %s again, but its workloads did not start: %w. "+
+			"Do not run upgrade --resume, which continues the failed upgrade: run nullify selfhosted maintenance off --apply to start the workloads and free the lock, then run the upgrade again",
+			j.FromRevision, k.release, firstNonEmpty(j.From, "the earlier release"), err))
+	}
+	return true, nil
 }
 
 // confirmsNoBackup reports whether an upgrade without a backup needs the

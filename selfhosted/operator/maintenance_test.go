@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"cmp"
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
@@ -949,8 +950,12 @@ func TestRollback(t *testing.T) {
 		prior    journal
 		facts    string
 		wantFrom string
-		wantErr  error
+		// wantTimeout is the helm timeout when it is not that of --timeout.
+		wantTimeout string
+		wantErr     error
 	}{
+		{name: "waits a short time for a revision that helm recorded as failed",
+			history: `[{"revision":3,"status":"failed","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`, facts: "1.3.0", wantFrom: "1.3.0", wantTimeout: "10m0s"},
 		{name: "restores the databases, then rolls helm back to the revision of the backup",
 			history: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`, facts: "1.3.0", wantFrom: "1.3.0"},
 		{name: "names the target of an upgrade that stopped before the cluster had the facts of that release",
@@ -1001,7 +1006,7 @@ func TestRollback(t *testing.T) {
 				return
 			}
 			restored := indexOf(t, got, "-c toolbox -- sh -c "+restoreScript+" sh nullify ")
-			rolledBack := indexOf(t, got, "helm --kube-context prod --namespace nullify rollback nullify 3 --timeout 45m")
+			rolledBack := indexOf(t, got, "helm --kube-context prod --namespace nullify rollback nullify 3 --timeout "+cmp.Or(tt.wantTimeout, "45m"))
 			require.Less(t, indexOf(t, got, "get cronjobs"), restored)
 			require.Less(t, restored, rolledBack)
 			require.Less(t, rolledBack, indexOf(t, got, kubectlProd+"delete lease nullify-maintenance --ignore-not-found"))

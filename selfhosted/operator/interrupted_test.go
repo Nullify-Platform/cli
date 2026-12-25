@@ -1000,6 +1000,61 @@ func TestAnInterruptedBackupStartsTheWorkloads(t *testing.T) {
 	}
 }
 
+// TestARunWithoutTheLockStopsOnASignal sends a signal to a command that holds no
+// maintenance Lease, when it prints signalAt.
+func TestARunWithoutTheLockStopsOnASignal(t *testing.T) {
+	testHome(t)
+	install := "install --apply --chart /chart --skip-preflight"
+	helm := response{match: "helm*upgrade*--timeout*", out: "helm runs", exit: 1}
+	tests := []struct {
+		name     string
+		args     string
+		list     string
+		signalAt string
+		want     string
+		wantNext string
+	}{
+		{name: "install, before helm", args: install + " -f /tmp/values.yaml", list: "[]", signalAt: "nullify-generated", want: "helm did not start", wantNext: "Next: nullify selfhosted install"},
+		{name: "install, while helm runs", args: install + " -f /tmp/values.yaml", list: "[]", signalAt: "helm runs", want: "release nullify can be partly installed", wantNext: "Next: nullify selfhosted status"},
+		{name: "upgrade --no-maintenance", args: "upgrade --apply --yes --confirm-release " + testConfirmation + " --no-backup --no-maintenance --skip-verify --chart /chart -f /tmp/values.yaml --skip-preflight",
+			list: installed, signalAt: "helm runs", want: "release nullify can be partly upgraded", wantNext: "Next: nullify selfhosted status"},
+		{name: "backup", args: "backup --apply --skip-databases --dir DIR --recipient CERT --chart CHART",
+			list: installed, signalAt: "exporting", want: "No backup was written", wantNext: "Next: nullify selfhosted backup"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeToolsWithInput(t, []response{
+				helm,
+				{match: "helm*list*", out: tt.list},
+				{match: "helm*--dry-run=client*", out: plannedExternal},
+				{match: "helm*get values*", out: "{}"},
+				{match: "kubectl*get configmap nullify-operator*", out: operator},
+				{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))},
+			})
+			fixture, _ := backupFixture(t)
+			dir := filepath.Join(t.TempDir(), "backup")
+			chart := chartArchive(t, map[string]string{"export-secrets.sh": "#!/bin/bash\necho exporting >&2\nsleep 1\nexit 1\n"})
+			signals := make(chan os.Signal, 1)
+			replaceSignals(t, signals)
+			output := &stopWriter{text: tt.signalAt, cancel: func() {
+				signals <- syscall.SIGTERM
+				time.Sleep(200 * time.Millisecond)
+			}}
+			args := strings.NewReplacer("DIR", dir, "CERT", filepath.Join(fixture, "cert.pem"), "CHART", chart).Replace(tt.args)
+			root, _ := commandRoot(t, append([]string{"--kube-context", "prod"}, strings.Fields(args)...)...)
+			root.SetOut(output)
+			root.SetErr(output)
+
+			err := root.Execute()
+
+			require.ErrorIs(t, err, ErrInterrupted, output.String())
+			require.ErrorContains(t, err, tt.want)
+			require.ErrorContains(t, err, tt.wantNext)
+			require.NoDirExists(t, dir)
+		})
+	}
+}
+
 // TestABackupThatLostTheLockChangesNothingMore gives the lock to another run
 // when the backup starts.
 func TestABackupThatLostTheLockChangesNothingMore(t *testing.T) {
