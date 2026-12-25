@@ -1,9 +1,9 @@
 package operator
 
 import (
-	"cmp"
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
