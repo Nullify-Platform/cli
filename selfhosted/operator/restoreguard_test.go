@@ -174,7 +174,7 @@ func TestRestoreNamesTheObjectsToMakeFirst(t *testing.T) {
 	const workloads = `---\nkind: Secret\nmetadata: {name: rendered}\n---\nkind: Deployment\nmetadata: {name: nullify-dex}\nspec: {template: {spec: {imagePullSecrets: [{name: my-registry}], ` +
 		`initContainers: [{name: wait, env: [{name: A, valueFrom: {secretKeyRef: {name: rendered, key: a}}}]}], containers: [{name: dex, envFrom: [{secretRef: {name: sign-in}}, {configMapRef: {name: nullify-config}}]}]}}}\n` +
 		`---\nkind: CronJob\nmetadata: {name: nullify-sync}\nspec: {jobTemplate: {spec: {template: {spec: {containers: [{name: sync, env: [{name: L, valueFrom: {secretKeyRef: {name: late, key: a, optional: true}}}]}], ` +
-		`volumes: [{name: s, projected: {sources: [{secret: {name: chat, items: [{key: signing-secret, path: a}]}}, {configMap: {name: private-ca}}]}}]}}}}}}\n` +
+		`volumes: [{name: s, projected: {sources: [{secret: {name: chat, items: [{key: signing-secret, path: a}]}}, {configMap: {name: private-ca}}]}}]}}}}}\n` +
 		`---\nkind: Job\nmetadata: {name: other, namespace: elsewhere}\nspec: {template: {spec: {containers: [{name: a, envFrom: [{secretRef: {name: far}}]}]}}}\n","hooks":`
 	const names = `"identity":{"mode":"dex","dex":{"connectorSecret":"sign-in"}},"tls":{"mode":"secret","secretName":"site"},"advanced":{"trust":{"caConfigMap":"private-ca"},"images":{"pullSecrets":[{"name":"my-registry"}]},` +
 		`"email":{"mode":"off","smtp":{"passwordSecret":"mail"}},"integrations":{"slack":{"existingSecret":"chat"}},"envSecrets":["late","far","rendered"]},"observability":`
