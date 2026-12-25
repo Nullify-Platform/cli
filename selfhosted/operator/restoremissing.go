@@ -212,7 +212,7 @@ func namedObjects(path string, value any, found map[string]string) {
 func makeObject(k *kube, kind, object string, needed *neededObject) string {
 	others := ""
 	if needed.whole {
-		others = ". These are only the keys that the rendered release names. It reads the whole Secret, so add each other key that the Secret of that installation has"
+		others = ". These are only the keys that the release names. It reads the whole Secret, so add each other key that the Secret of that installation has (README, Secrets)"
 	}
 	switch {
 	case needed.option == "license.existingSecret":
@@ -221,8 +221,8 @@ func makeObject(k *kube, kind, object string, needed *neededObject) string {
 		return makePullSecret(k, object)
 	case kind == "secret" && len(needed.keys) > 0:
 		return secretCommand(k, object, needed.keys) + others
-	case kind == "secret":
-		return k.kubectlHint("create secret generic "+object+" --from-file=<key>=<file with the value>") + ". The rendered release does not name the keys, because it reads the whole Secret: give each key that the Secret of that installation has"
+	case needed.option == "identity.dex.connectorSecret":
+		return k.kubectlHint("create secret generic "+object+" --from-file=<key>=<file with the value>") + ". The keys are the variables that the sign-in connectors read, such as $NAME: give each key that the Secret of that installation has"
 	case kind == "configmap" && len(needed.keys) > 0:
 		return k.kubectlHint("create configmap " + object + " --from-file=" + strings.Join(needed.keys, "=<file> --from-file=") + "=<file>")
 	case kind == "configmap" && strings.HasPrefix(needed.option, "advanced.params"):

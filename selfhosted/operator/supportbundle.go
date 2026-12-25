@@ -273,7 +273,7 @@ func (b *bundle) podDetails(ctx context.Context, namespace, dir, since string) {
 // log of its previous run, which holds the cause of a crash. kubectl ends the
 // read of all containers at the first one without a log, so after a failure it
 // reads each container on its own. path is the path of the files without
-// their suffix.
+// their suffix. The masking of a JSON line needs the prefix.
 func (b *bundle) podLogs(ctx context.Context, namespace, path, since, pod string, containers []summaryContainer) {
 	limit := fmt.Sprintf("--limit-bytes=%d", bundlePodLogBytes)
 	logs, err := b.k.kubectl(ctx, "logs", pod, "--namespace", namespace, "--all-containers", "--prefix", "--since="+since, limit)
@@ -286,10 +286,10 @@ func (b *bundle) podLogs(ctx context.Context, namespace, path, since, pod string
 
 	for _, c := range containers {
 		if err != nil {
-			b.kubectl(ctx, path+"."+c.Name+".log", "logs", pod, "--namespace", namespace, "--container="+c.Name, "--since="+since, limit)
+			b.kubectl(ctx, path+"."+c.Name+".log", "logs", pod, "--namespace", namespace, "--container="+c.Name, "--prefix", "--since="+since, limit)
 		}
 		if c.Restarts > 0 || c.LastState.Terminated != nil {
-			b.kubectl(ctx, path+"."+c.Name+".previous.log", "logs", pod, "--namespace", namespace, "--container="+c.Name, "--previous", limit)
+			b.kubectl(ctx, path+"."+c.Name+".previous.log", "logs", pod, "--namespace", namespace, "--container="+c.Name, "--prefix", "--previous", limit)
 		}
 	}
 }

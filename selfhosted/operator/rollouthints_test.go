@@ -107,7 +107,7 @@ func TestRolloutNotesSayWhyThereIsNoCause(t *testing.T) {
 		want string
 	}{
 		{name: "no line", want: "container api crashed 4 times: the log is empty"},
-		{name: "a failed read", log: response{exit: 1, stderr: "previous terminated container not found"}, want: "container api crashed 4 times: its log cannot be read: "},
+		{name: "a failed read", log: response{exit: 1, stderr: "previous terminated container not found"}, want: "container api crashed 4 times: its log cannot be read: command failed: kubectl logs nullify-api-1: exit 1: previous terminated container not found"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.log.match = "kubectl * logs nullify-api-1 -c api --previous *"

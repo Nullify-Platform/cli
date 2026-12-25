@@ -172,7 +172,8 @@ func TestSupportBundleReadsTheLogOfEachCrashedContainer(t *testing.T) {
 		notFound = `previous terminated container "wait" in pod "api-0" not found`
 		waiting  = `container "proxy" in pod "api-0" is waiting to start: PodInitializing`
 	)
-	crash := response{match: "kubectl logs api-0 *--container=api --previous*", out: "fatal: no licence, password=hunter2secret\n"}
+	crash := response{match: "kubectl logs api-0 *--container=api --prefix --previous*", out: `[pod/api-0/api] {"msg":"start","password":["hunter2secret"]}` + "\n[pod/api-0/api] fatal: no licence, password=hunter2secret\n"}
+	masked := `[pod/api-0/api] {"msg":"start","password":"[REDACTED]"}` + "\n[pod/api-0/api] fatal: no licence, password=[REDACTED]\n"
 	for _, tt := range []struct {
 		name      string
 		responses []response
@@ -180,13 +181,13 @@ func TestSupportBundleReadsTheLogOfEachCrashedContainer(t *testing.T) {
 		failures  []string
 	}{
 		{name: "the container that restarted", responses: []response{crash},
-			want: map[string]string{dir + ".log": "now\n", dir + ".api.previous.log": "fatal: no licence, password=[REDACTED]\n"}},
+			want: map[string]string{dir + ".log": "now\n", dir + ".api.previous.log": masked}},
 		{name: "a container has no log yet", responses: []response{crash, {match: "kubectl logs api-0 *--all-containers*", exit: 1, stderr: waiting}, {match: "kubectl logs api-0 *--container=proxy*", exit: 1, stderr: waiting}},
-			want:     map[string]string{dir + ".wait.log": "now\n", dir + ".api.log": "now\n", dir + ".api.previous.log": "fatal: no licence, password=[REDACTED]\n"},
-			failures: []string{"logs/api-0.proxy.log: "}},
+			want:     map[string]string{dir + ".wait.log": "now\n", dir + ".api.log": "now\n", dir + ".api.previous.log": masked},
+			failures: []string{`logs/api-0.proxy.log: command failed: kubectl logs api-0: exit 1: ` + waiting}},
 		{name: "the earlier run is gone", responses: []response{{match: crash.match, exit: 1, stderr: "not found"}},
 			want:     map[string]string{dir + ".log": "now\n"},
-			failures: []string{"logs/api-0.api.previous.log: "}},
+			failures: []string{"logs/api-0.api.previous.log: command failed: kubectl logs api-0: exit 1: not found"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, append(tt.responses,
