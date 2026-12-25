@@ -542,7 +542,7 @@ func TestMigrateUpBeforeHelmIsRefused(t *testing.T) {
 
 			require.ErrorIs(t, err, ErrUnfinishedJournal)
 			require.ErrorContains(t, err, "upgrade --resume --apply")
-			require.ErrorContains(t, err, "use only the first backup of this upgrade")
+			require.ErrorContains(t, err, "a backup of the databases that was made before that migrate up")
 			require.Equal(t, before, c.events(t))
 		})
 	}
