@@ -248,7 +248,10 @@ func (s *settings) applyLicenseSettings(cmd *cobra.Command, k *kube) error {
 	if err != nil || len(drift) == 0 {
 		return err
 	}
-	return underLease(cmd.Context(), k, operationConfig, func(ctx context.Context) error {
+	if err := checkReleaseFree(cmd.Context(), k, time.Now()); err != nil {
+		return err
+	}
+	return holdFor(cmd.Context(), k, operationConfig, "", func(ctx, cleanup context.Context) error {
 		if err := freeStaleRevision(ctx, k, nil, s.timeoutValue(), time.Now()); err != nil {
 			return err
 		}
@@ -256,8 +259,20 @@ func (s *settings) applyLicenseSettings(cmd *cobra.Command, k *kube) error {
 		if interruption(ctx) == nil {
 			return err
 		}
-		return errors.Join(err, endPendingRevision(context.WithoutCancel(ctx), k))
+		return errors.Join(err, endPendingRevision(cleanup, k))
 	})
+}
+
+// applyLicenseCommand applies the settings of the stored licence to the release.
+const applyLicenseCommand = "nullify selfhosted license install --pending --apply"
+
+// licenseAfterRollback is applyLicenseSettings after a rollback, which the operator
+// must not run again when only the licence settings fail.
+func (s *settings) licenseAfterRollback(cmd *cobra.Command, k *kube) error {
+	if err := s.applyLicenseSettings(cmd, k); err != nil {
+		return fmt.Errorf("the rollback is complete, do not run it again. The licence settings need your action, and %s applies them: %w", applyLicenseCommand, err)
+	}
+	return nil
 }
 
 func licenseShowCommand(s *settings) *cobra.Command {

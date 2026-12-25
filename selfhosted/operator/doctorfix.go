@@ -41,6 +41,9 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 			fix.Safe, fix.Command = false, state.endCommand()
 			fix.Detail += ". An open operation must end first: see the command, then run doctor --fix again"
 		}
+		if stateErr == nil && state.Journal.allowsRepair() {
+			fix.Command = "nullify selfhosted doctor --fix --apply"
+		}
 		add(fix, func(ctx context.Context) error { return repairUnderLease(ctx, k, operationDoctor, run) })
 	}
 

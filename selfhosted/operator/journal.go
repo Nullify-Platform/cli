@@ -60,6 +60,7 @@ const (
 	operationBackfill       = "migrate backfill"
 	operationVulnData       = "vulndata import"
 	operationDoctor         = "doctor"
+	operationResetRuntime   = "migrate reset-runtime"
 )
 
 // journal records the inputs and the steps of an upgrade, a rollback or a

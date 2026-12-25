@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
 
@@ -226,13 +227,15 @@ func TestDoctorOffersNoFixThatAnOpenOperationStops(t *testing.T) {
 		name        string
 		journal     journal
 		lease       string
+		needed      string
 		wantSafe    bool
 		wantCommand string
 	}{
-		{name: "a failed upgrade", journal: journal{Operation: operationUpgrade, Holder: holder, State: journalFailed}, wantSafe: true, wantCommand: "nullify selfhosted doctor --fix --apply"},
-		{name: "a maintenance window", journal: journal{Operation: operationMaintenance, Holder: holder, State: journalHeld}, wantSafe: true, wantCommand: "nullify selfhosted doctor --fix --apply"},
-		{name: "a killed upgrade", journal: journal{Operation: operationUpgrade, Holder: holder, State: journalRunning}, lease: leaseJSON(t, holder, time.Now().Add(-time.Hour)), wantCommand: "nullify selfhosted maintenance unlock --force"},
-		{name: "a failed restore", journal: journal{Operation: operationRestore, Holder: holder, State: journalFailed, BackupDir: "/backups/a"}, wantCommand: "nullify selfhosted restore --from /backups/a"},
+		{name: "a failed upgrade", journal: journal{Operation: operationUpgrade, Holder: holder, State: journalFailed}, needed: secretsInitFix, wantSafe: true, wantCommand: "nullify selfhosted doctor --fix --apply"},
+		{name: "no open operation", journal: journal{Operation: operationUpgrade, Holder: holder, State: journalDone}, needed: secretsInitFix, wantSafe: true, wantCommand: secretsInitFix},
+		{name: "a maintenance window", journal: journal{Operation: operationMaintenance, Holder: holder, State: journalHeld}, needed: policyFix, wantSafe: true, wantCommand: "nullify selfhosted doctor --fix --apply"},
+		{name: "a killed upgrade", journal: journal{Operation: operationUpgrade, Holder: holder, State: journalRunning}, lease: leaseJSON(t, holder, time.Now().Add(-time.Hour)), needed: policyFix, wantCommand: "nullify selfhosted maintenance unlock --force"},
+		{name: "a failed restore", journal: journal{Operation: operationRestore, Holder: holder, State: journalFailed, BackupDir: "/backups/a"}, needed: policyFix, wantCommand: "nullify selfhosted restore --from /backups/a"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := fakeTools(t, []response{
@@ -240,12 +243,11 @@ func TestDoctorOffersNoFixThatAnOpenOperationStops(t *testing.T) {
 				{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, tt.journal)},
 				{match: "kubectl*get lease*", out: tt.lease},
 			})
-			r := &report{results: []checkResult{{status: statusFail, fix: policyFix}}}
+			r := &report{results: []checkResult{{status: statusFail, fix: tt.needed}}}
 
-			fixes, err := (&settings{}).doctorFixes(t.Context(), testKube(), nil, r, false)
+			fixes, err := (&settings{}).doctorFixes(t.Context(), testKube(), &chartValues{}, r, false)
 
 			require.NoError(t, err)
-			require.Equal(t, "admission-policies", fixes[0].Name)
 			require.Equal(t, tt.wantSafe, fixes[0].Safe)
 			require.Equal(t, tt.wantCommand, fixes[0].Command)
 			requireNoWrites(t, calls)
@@ -281,7 +283,7 @@ func TestALicenseInstallThatASignalStopsCanRunAgain(t *testing.T) {
 		wantFreed    int
 	}{
 		{name: "a signal in helm upgrade", status: deployedNow, next: pending(0), values: `{"ai":{"mode":"byo"}}`, jobs: `{"items":[]}`, signalAt: "upgrading it on the same chart",
-			wantErr: ErrInterrupted, wantText: "Run the same command again to complete it", wantFailed: 1, wantFreed: 1},
+			wantErr: ErrInterrupted, wantText: "run nullify selfhosted --kube-context prod license install --pending --apply", wantFailed: 1, wantFreed: 1},
 		{name: "a signal while a hook Job works", status: deployedNow, next: pending(0), values: `{"ai":{"mode":"byo"}}`, jobs: `{"items":[{"metadata":{"name":"nullify-migrate","annotations":{"helm.sh/hook":"pre-upgrade"}},"status":{"active":1}}]}`, signalAt: "upgrading it on the same chart",
 			wantErr: ErrMaintenanceKept, wantText: "maintenance unlock --force, which marks the revision failed"},
 		{name: "again on a pending revision that no helm command works on", status: pending(24 * time.Hour), values: applied, jobs: `{"items":[]}`, signalAt: "no such text", wantFailed: 1, wantUpgrades: 1, wantFreed: 1},
@@ -315,6 +317,52 @@ func TestALicenseInstallThatASignalStopsCanRunAgain(t *testing.T) {
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Contains(t, fmt.Sprint(err), tt.wantText)
 			require.Len(t, callsWith(t, calls, " replace -f -"), tt.wantFailed)
+			require.Len(t, callsWith(t, calls, " upgrade nullify "), tt.wantUpgrades)
+			require.Len(t, callsWith(t, calls, "delete lease"), tt.wantFreed)
+		})
+	}
+}
+
+// TestLicenseSettingsAfterARollback applies the licence settings to the revision
+// that a rollback gave back. A failure never tells the operator to repeat the rollback.
+func TestLicenseSettingsAfterARollback(t *testing.T) {
+	const next = "the rollback is complete, do not run it again. The licence settings need your action, and nullify selfhosted license install --pending --apply applies them"
+	for _, tt := range []struct {
+		name         string
+		lease        string
+		signalAt     string
+		wantErr      error
+		wantText     string
+		wantUpgrades int
+		wantFreed    int
+	}{
+		{name: "the settings are applied under the lock", signalAt: "no such text", wantText: "<nil>", wantUpgrades: 1, wantFreed: 1},
+		{name: "another run holds the lock", lease: leaseJSON(t, "other@laptop/run-1", time.Now()), signalAt: "no such text", wantErr: ErrMaintenanceLocked, wantText: next},
+		{name: "a signal", signalAt: "upgrading it on the same chart", wantErr: ErrInterrupted, wantText: next, wantFreed: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			signals := make(chan os.Signal, 1)
+			replaceSignals(t, signals)
+			calls := fakeTools(t, []response{
+				{match: "helm*get values*", out: `{"ai":{"mode":"byo"}}`},
+				{match: "helm*status nullify*", out: `{"version":5,"info":{"status":"deployed"}}`},
+				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)},
+			})
+			addFakeTool(t, calls, "kubectl", leaseKubectl+fakeTool)
+			require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(calls), "lease.json"), []byte(tt.lease), 0o600))
+			k := testKube()
+			k.stderr = &stopWriter{text: tt.signalAt, cancel: func() {
+				signals <- os.Interrupt
+				time.Sleep(500 * time.Millisecond)
+			}}
+			cmd := &cobra.Command{}
+			cmd.SetContext(t.Context())
+
+			err := (&settings{chart: "/chart", timeout: "45m"}).licenseAfterRollback(cmd, k)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, fmt.Sprint(err), tt.wantText)
+			require.NotContains(t, fmt.Sprint(err), "the same command again")
 			require.Len(t, callsWith(t, calls, " upgrade nullify "), tt.wantUpgrades)
 			require.Len(t, callsWith(t, calls, "delete lease"), tt.wantFreed)
 		})

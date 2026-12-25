@@ -247,7 +247,7 @@ func underLease(ctx context.Context, k *kube, operation string, change func(cont
 	if err := checkReleaseFree(ctx, k, time.Now()); err != nil {
 		return err
 	}
-	return holdFor(ctx, k, operation, "", change)
+	return holdFor(ctx, k, operation, "", func(run, _ context.Context) error { return change(run) })
 }
 
 // repairUnderLease is underLease for a command that repairs the release, which also
@@ -268,12 +268,13 @@ func repairUnderLease(ctx context.Context, k *kube, operation string, change fun
 		}
 		return change(ctx)
 	}
-	return holdFor(ctx, k, operation, j.Holder, change)
+	return holdFor(ctx, k, operation, j.Holder, func(run, _ context.Context) error { return change(run) })
 }
 
 // holdFor runs change while it holds the Lease, which it can take over from the
-// run ended.
-func holdFor(ctx context.Context, k *kube, operation, ended string, change func(context.Context) error) error {
+// run ended. A first signal cancels the context run of change, and a second one the
+// context cleanup.
+func holdFor(ctx context.Context, k *kube, operation, ended string, change func(run, cleanup context.Context) error) error {
 	holder := newHolder()
 	if _, err := acquireLease(ctx, k, holder, operation, time.Now(), ended); err != nil {
 		return err
@@ -281,15 +282,19 @@ func holdFor(ctx context.Context, k *kube, operation, ended string, change func(
 	sig := catchSignals(ctx, k.stderr, operation)
 	defer sig.stop()
 
-	err := runHeld(sig, k, holder, operation, change)
+	again := "Run the same command again"
+	if operation == operationConfig {
+		again = "To apply the licence settings, run " + applyLicenseCommand
+	}
+	err := runHeld(sig, k, holder, operation, func(ctx context.Context) error { return change(ctx, sig.cleanup) })
 	if errors.Is(err, ErrLeaseLost) {
-		return fmt.Errorf("%w. Another run can change release %s now, so this one stopped. Run the same command again when that run ended", err, k.release)
+		return fmt.Errorf("%w. Another run can change release %s now, so this one stopped. When that run ended: %s", err, k.release, again)
 	}
 	if errors.Is(err, ErrMaintenanceKept) {
 		return err
 	}
 	if errors.Is(err, ErrInterrupted) {
-		err = fmt.Errorf("%w. What this command changed before that stays. Run the same command again to complete it", err)
+		err = fmt.Errorf("%w. What this command changed before that stays. %s", err, again)
 	}
 	return errors.Join(err, freeLock(sig.cleanup, k, holder, operation))
 }
