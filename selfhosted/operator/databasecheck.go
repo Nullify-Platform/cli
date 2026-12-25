@@ -36,6 +36,7 @@ func checkInstalledDatabase(ctx context.Context, k *kube, values *chartValues, r
 	defer box.stop(ctx)
 	runPostgresPreflight(ctx, box, "health", r)
 	checkRoleSignIns(ctx, k, box, values, r)
+	checkSandboxStarts(ctx, box, values, r)
 }
 
 // checkPlannedPreflight runs the checks of the preflight hook of the chart
