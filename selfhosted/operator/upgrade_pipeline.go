@@ -650,6 +650,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		if o.sourceGiven {
 			j.RepeatFlags = o.repeatFlags
 		}
+		j.NoRollback = o.noRollback
 	} else {
 		from := j.From
 		if from == "" {

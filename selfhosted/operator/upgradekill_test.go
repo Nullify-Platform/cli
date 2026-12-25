@@ -136,6 +136,8 @@ type upgradeCluster struct {
 	backups   string
 	// skipDatabases gives --backup-skip-databases to the upgrade.
 	skipDatabases bool
+	// noRollback gives --no-rollback to the upgrade.
+	noRollback bool
 }
 
 // newUpgradeCluster makes a cluster whose workloads run. The answers of extra win
@@ -227,7 +229,7 @@ func (c *upgradeCluster) upgrade(t *testing.T, helm, stopAt string, resume bool)
 	k := testKube()
 	k.stderr = stderr
 	o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: c.chart}, timeout: "45m", skipPreflight: true, backupDir: c.backups},
-		backup: backupOptions{recipient: c.recipient, timeout: "45m", skipDatabases: c.skipDatabases}, skipVerify: true, apply: true, yes: true, resume: resume, cliVersion: "0.44.0"}
+		backup: backupOptions{recipient: c.recipient, timeout: "45m", skipDatabases: c.skipDatabases}, skipVerify: true, noRollback: c.noRollback, apply: true, yes: true, resume: resume, cliVersion: "0.44.0"}
 	err := runUpgrade(ctx, k, strings.NewReader(""), o, nil)
 	return stderr.String(), err
 }
@@ -899,6 +901,36 @@ func TestResumeAfterTheMigrationsKeepsTheWorkloadsStopped(t *testing.T) {
 			require.True(t, c.journal(t).unfinished())
 		})
 	}
+}
+
+// TestLaterResumeKeepsNoRollback resumes with --no-rollback, then with the
+// command that the error prints. helm upgrade fails before its revision each time.
+func TestLaterResumeKeepsNoRollback(t *testing.T) {
+	setForTest(t, &dumpRetryDelay, 0)
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+	_, err := c.upgrade(t, helmWorks, "", false)
+	require.NoError(t, err)
+	kill := slices.Index(c.events(t), "journal backup done") + 1
+	require.Positive(t, kill)
+	c = newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+	c.set(t, "kill", strconv.Itoa(kill))
+	_, err = c.upgrade(t, helmWorks, "", false)
+	require.Error(t, err)
+	c.revive(t)
+	c.unlock(t)
+	c.noRollback = true
+	_, err = c.upgrade(t, helmChangesNothing, "", true)
+	require.ErrorIs(t, err, ErrCommand)
+	c.noRollback = false
+
+	_, err = c.upgrade(t, helmChangesNothing, "", true)
+
+	require.ErrorIs(t, err, ErrCommand)
+	require.True(t, c.journal(t).NoRollback)
+	workloads, _ := c.state(t)
+	require.Equal(t, "stopped", workloads, "%v", c.events(t))
 }
 
 // TestMigrateUpKilledDuringItsJob kills migrate up --resume while its Job runs.
