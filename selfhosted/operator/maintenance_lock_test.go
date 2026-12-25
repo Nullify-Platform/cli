@@ -1020,6 +1020,7 @@ func TestMaintenanceOnStopsAFailedUpgrade(t *testing.T) {
 
 func TestAutoRollbackKeepsEveryError(t *testing.T) {
 	holder := runHolder(t, "me@host/run-1")
+	setForTest(t, &leaseHeartbeat, time.Millisecond)
 	upgradeFailed := errors.New("helm upgrade failed")
 	deployments := `{"items":[{"metadata":{"name":"nullify-api","annotations":{"` + replicasAnnotation + `":"2"}},"spec":{"replicas":0}}]}`
 	tests := []struct {
@@ -1040,6 +1041,9 @@ func TestAutoRollbackKeepsEveryError(t *testing.T) {
 		{name: "workloads that do not start after the helm rollback",
 			responses:   []response{{match: "kubectl*patch deployment/nullify-api*", exit: 1, stderr: "quota exceeded"}},
 			wantHandled: true, wantErr: upgradeFailed, wantText: "Do not run upgrade --resume", wantRolledBack: "helm"},
+		{name: "another run takes the lock during the helm rollback",
+			responses:   []response{{match: "kubectl*get lease*", out: leaseJSON(t, "other@laptop/run-0", time.Now())}},
+			wantHandled: true, wantErr: ErrLeaseLost, wantText: "this run stopped and changes nothing more"},
 		{name: "a rollback that finishes",
 			wantHandled: true, wantErr: ErrRolledBack, wantText: "Release nullify runs 1.0.0 again", wantRolledBack: "helm"},
 	}

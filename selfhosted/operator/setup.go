@@ -1016,7 +1016,16 @@ var everyRunSteps = []string{setupStepLicense, setupStepVerify}
 
 // steps runs the steps of setup --apply that did not finish in an earlier
 // run, and records each step in the setup state.
-func (r *setupRun) steps(ctx context.Context) error {
+func (r *setupRun) steps(ctx context.Context) (err error) {
+	ctx, stop := interruptible(ctx)
+	defer stop()
+	defer func() {
+		var step *interruptedRun
+		if !errors.As(err, &step) {
+			err = stoppedRun(ctx, err, "Run the same command again: setup continues from the first step that did not finish", "")
+		}
+	}()
+
 	k := r.k
 	if r.state == nil {
 		r.state = &setupState{}
@@ -1084,7 +1093,7 @@ func (r *setupRun) steps(ctx context.Context) error {
 // signal (Ctrl-C) or a deadline has no cause to fix.
 func stepError(ctx context.Context, step string, err error) error {
 	if cause := context.Cause(ctx); cause != nil || errors.Is(err, ErrInterrupted) {
-		return fmt.Errorf("%w: step %s was interrupted (%w). Run the same command again: setup continues from step %s", ErrSetupIncomplete, step, cmp.Or(cause, err), step)
+		return &interruptedRun{err: fmt.Errorf("%w: step %s was interrupted (%w). Run the same command again: setup continues from step %s", ErrSetupIncomplete, step, cmp.Or(cause, err), step)}
 	}
 	return fmt.Errorf("%w: step %s: %w. Fix the cause, then run the same command again: setup continues from step %s", ErrSetupIncomplete, step, err, step)
 }
@@ -1132,9 +1141,6 @@ func (r *setupRun) pullSecret(ctx context.Context) error {
 }
 
 func (r *setupRun) preflight(ctx context.Context) error {
-	ctx, stop := interruptible(ctx)
-	defer stop()
-
 	rep := &report{out: r.out(), table: true}
 	preflight(ctx, r.k, r.values, rep)
 	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false, bootstrap: r.bootstrap != nil || r.databasesExist}
@@ -1168,6 +1174,11 @@ func (r *setupRun) install(ctx context.Context) error {
 	k, o := r.k, r.options
 	if err := checkHelmNotPending(ctx, k); err != nil {
 		return err
+	}
+	if r.releaseExists && r.values.UsesExternalPostgres() {
+		if err := checkNoMigrationRunning(ctx, k); err != nil {
+			return err
+		}
 	}
 	args := o.installArgs(k.release)
 	if r.bootstrap != nil {
