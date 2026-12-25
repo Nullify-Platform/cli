@@ -27,7 +27,7 @@ func (s *settings) now() time.Time {
 }
 
 // releaseKeys returns the trusted release signing keys.
-func (s *settings) releaseKeys() (release.KeySet, error) {
+func (s *settings) releaseKeys() (trust.KeySet, error) {
 	if d := s.opts.Distribution; d != nil && d.Keys != nil {
 		return d.Keys, nil
 	}
@@ -38,7 +38,7 @@ func (s *settings) releaseKeys() (release.KeySet, error) {
 	if err != nil {
 		return nil, noReleaseKeyError(err, s.chart)
 	}
-	return releaseKeySet(set), nil
+	return set, nil
 }
 
 // EnvReleaseKeyFile is the environment variable of --release-key-file.
@@ -59,12 +59,12 @@ func (s *settings) releaseKeyFile() string {
 
 // checkServedReleaseKey reads GET /v1/release-key of the distribution service
 // and refuses when the key that it publishes is not in keys.
-func (s *settings) checkServedReleaseKey(ctx context.Context, client *release.Client, keys release.KeySet) error {
+func (s *settings) checkServedReleaseKey(ctx context.Context, client *release.Client, keys trust.KeySet) error {
 	served, err := client.ReleaseKey(ctx)
 	if err != nil {
 		return fmt.Errorf("read the release key that the distribution service publishes, to check --release-key-file: %w", err)
 	}
-	for _, key := range keys.ReleaseKeys() {
+	for _, key := range keys {
 		if strings.EqualFold(key.Fingerprint, served.Fingerprint) {
 			if s.errOut != nil && s.warnedServedReleaseKey != served.Fingerprint {
 				s.warnedServedReleaseKey = served.Fingerprint
@@ -76,9 +76,9 @@ func (s *settings) checkServedReleaseKey(ctx context.Context, client *release.Cl
 	return fmt.Errorf("%w: it publishes %s, and --release-key-file holds %s", ErrReleaseKeyMismatch, served.Fingerprint, strings.Join(fingerprints(keys), ", "))
 }
 
-func fingerprints(keys release.KeySet) []string {
+func fingerprints(keys trust.KeySet) []string {
 	var out []string
-	for _, key := range keys.ReleaseKeys() {
+	for _, key := range keys {
 		out = append(out, key.Fingerprint)
 	}
 	return out
@@ -90,18 +90,18 @@ func fingerprints(keys release.KeySet) []string {
 // is not a Nullify test licence (deployment.staff_test_stack). The CLI does
 // not verify the licence signature, so this check stops mistakes, not an
 // attacker; the cluster verifies the licence.
-func (s *settings) testReleaseKeys(path string) (release.KeySet, error) {
+func (s *settings) testReleaseKeys(path string) (trust.KeySet, error) {
 	warn := s.errOut != nil && s.warnedReleaseKeyFile != path
 	if warn {
 		s.warnedReleaseKeyFile = path
 		_, _ = fmt.Fprintf(s.errOut, "nullify selfhosted: WARNING: the release keys of %s replace the release keys of this CLI; use them only for a Nullify test install\n", path)
 	}
 	if s.g.license != "" {
-		_, claims, err := s.licenseClaims()
+		lic, err := s.localLicense()
 		if err != nil {
 			return nil, err
 		}
-		if err := s.checkReleaseKeyFileLicense(claims); err != nil {
+		if err := s.checkReleaseKeyFileLicense(lic.claims); err != nil {
 			return nil, err
 		}
 	}
@@ -122,7 +122,7 @@ func (s *settings) testReleaseKeys(path string) (release.KeySet, error) {
 			_, _ = fmt.Fprintf(s.errOut, "nullify selfhosted: release key %s of %s\n", key.Fingerprint, path)
 		}
 	}
-	return releaseKeySet(set), nil
+	return set, nil
 }
 
 // checkReleaseKeyFileLicense refuses --release-key-file with a licence that is
@@ -132,14 +132,6 @@ func (s *settings) checkReleaseKeyFileLicense(claims LicenseClaims) error {
 		return nil
 	}
 	return fmt.Errorf("%w: --release-key-file (%s) is only for a Nullify test licence; licence %s is not one, so remove the option", ErrInvalidOption, EnvReleaseKeyFile, claims.ID)
-}
-
-func releaseKeySet(set trust.KeySet) release.KeySet {
-	keys := make(release.Keys, 0, len(set))
-	for _, key := range set {
-		keys = append(keys, release.Key{PublicKey: key.PublicKey, Fingerprint: key.Fingerprint, NotBefore: key.NotBefore, NotAfter: key.NotAfter})
-	}
-	return keys
 }
 
 // noReleaseKeyError adds to err what the operator can do without a release
@@ -165,24 +157,45 @@ func (s *settings) releaseCache() (*release.Cache, error) {
 	return release.NewCache(dir), nil
 }
 
-// licenseClaims reads the licence file of --license or of the profile, or
+// parsedLicense is a licence bundle with the claims of its licence.
+type parsedLicense struct {
+	bundle LicenseBundle
+	claims LicenseClaims
+}
+
+func newParsedLicense(bundle LicenseBundle) (parsedLicense, error) {
+	claims, err := bundle.claims()
+	if err != nil {
+		return parsedLicense{}, err
+	}
+	return parsedLicense{bundle: bundle, claims: claims}, nil
+}
+
+// newerThan reports whether l is a later licence of the install of other.
+func (l parsedLicense) newerThan(other parsedLicense) bool {
+	return l.claims.InstallID == other.claims.InstallID && olderLicense(other.claims, l.claims)
+}
+
+// hasLocalLicense reports whether the command needs no cluster to find its
+// licence.
+func (s *settings) hasLocalLicense() bool {
+	return s.installLicense != nil || s.g.license != ""
+}
+
+// localLicense reads the licence file of --license or of the profile, or
 // returns the licence that setup or install keeps (resolveInstallLicense).
-func (s *settings) licenseClaims() (LicenseBundle, LicenseClaims, error) {
+func (s *settings) localLicense() (parsedLicense, error) {
 	if s.installLicense != nil {
-		return s.installLicense.bundle, s.installLicense.claims, nil
+		return s.installLicense.parsedLicense, nil
 	}
 	if s.g.license == "" {
-		return LicenseBundle{}, LicenseClaims{}, fmt.Errorf("%w: pass --license %s or add it to the install profile (nullify selfhosted install add)", ErrInvalidOption, LicenseFileName)
+		return parsedLicense{}, fmt.Errorf("%w: pass --license %s or add it to the install profile (nullify selfhosted install add)", ErrInvalidOption, LicenseFileName)
 	}
 	bundle, err := readLicenseBundle(s.g.license)
 	if err != nil {
-		return LicenseBundle{}, LicenseClaims{}, err
+		return parsedLicense{}, err
 	}
-	claims, err := bundle.claims()
-	if err != nil {
-		return LicenseBundle{}, LicenseClaims{}, err
-	}
-	return bundle, claims, nil
+	return newParsedLicense(bundle)
 }
 
 // distributionAddress is the address of the distribution service and what gave
@@ -243,144 +256,103 @@ func (s *settings) distributionFor(claims LicenseClaims, values *chartValues) (d
 	return distributionAddress{}, fmt.Errorf("%w: the licence names no region; pass --dist-url or set distURL in the install profile", ErrInvalidOption)
 }
 
-// channel returns the release channel of the licence. It refuses an
-// air-gapped install profile or licence, which never calls Nullify.
-func (s *settings) channel(ctx context.Context) (*release.Channel, LicenseClaims, error) {
-	return s.channelWith(ctx, false)
+// licensePurpose is what a command does with the release channel of a licence.
+type licensePurpose int
+
+const (
+	// forOperation refuses an air-gapped install profile or licence, which
+	// never calls Nullify.
+	forOperation licensePurpose = iota
+	// forDownload lets a connected machine download the offline artifacts of an
+	// air-gapped licence.
+	forDownload
+)
+
+// inheritClusterCredential returns lic with the install credential of the
+// cluster licence Secret when lic has none and belongs to the same
+// installation (or either licence names no install ID).
+func inheritClusterCredential(ctx context.Context, k *kube, lic parsedLicense) parsedLicense {
+	installed, err := clusterLicense(ctx, k)
+	if err != nil || installed.bundle.Credential == "" {
+		return lic
+	}
+	if lic.claims.InstallID != "" && installed.claims.InstallID != "" && lic.claims.InstallID != installed.claims.InstallID {
+		return lic
+	}
+	lic.bundle.Credential = installed.bundle.Credential
+	return lic
 }
 
-// downloadChannel returns the release channel for a connected download command
-// such as release download or vulndata download, which may fetch offline
-// artifacts for an air-gapped licence from a connected machine. When --license
-// and the install profile name no licence file, it falls back to the licence
-// Secret of the release in the cluster.
-func (s *settings) downloadChannel(ctx context.Context, cmd *cobra.Command) (*release.Channel, LicenseClaims, error) {
-	bundle, claims, _, err := s.installLicenseForCommand(cmd)
-	if err != nil {
-		return nil, LicenseClaims{}, err
-	}
-	ch, err := s.channelForWith(ctx, bundle, claims, true)
-	return ch, claims, err
-}
-
-func (s *settings) channelWith(ctx context.Context, allowConnectedDownload bool) (*release.Channel, LicenseClaims, error) {
-	bundle, claims, err := s.licenseClaims()
-	if err != nil {
-		return nil, LicenseClaims{}, err
-	}
-	ch, err := s.channelForWith(ctx, bundle, claims, allowConnectedDownload)
-	return ch, claims, err
-}
-
-// inheritClusterCredential copies the install credential from the cluster
-// licence Secret into bundle when bundle has no credential and belongs to the
-// same installation (or either licence names no install ID).
-func inheritClusterCredential(ctx context.Context, k *kube, bundle *LicenseBundle, claims LicenseClaims) {
-	if bundle.Credential != "" || k == nil {
-		return
-	}
-	installed, err := licenseSecretBundle(ctx, k)
-	if err != nil || installed.Credential == "" {
-		return
-	}
-	installedClaims, err := installed.claims()
-	if err != nil {
-		return
-	}
-	if claims.InstallID != "" && installedClaims.InstallID != "" && claims.InstallID != installedClaims.InstallID {
-		return
-	}
-	bundle.Credential = installed.Credential
-}
-
-// installedLicense returns the effective licence bundle, claims and install
-// profile: --license (or the install profile licence) first, else the licence
-// Secret of the release when k is not nil. When a local licence file is a
-// renewal (no credential) for a connected profile and k is not nil, it
-// inherits the credential of the cluster licence Secret without overriding a
-// non-empty local credential.
-func (s *settings) installedLicense(ctx context.Context, k *kube) (LicenseBundle, LicenseClaims, InstallProfile, error) {
-	if s.installLicense != nil || s.g.license != "" {
-		bundle, claims, err := s.licenseClaims()
-		if err != nil {
-			return LicenseBundle{}, LicenseClaims{}, InstallProfile{}, err
-		}
-		p := s.installProfileFor(claims)
-		if bundle.Credential == "" && k != nil && p.CanCallDistribution() {
-			inheritClusterCredential(ctx, k, &bundle, claims)
-		}
-		return bundle, claims, p, nil
-	}
-	if k == nil {
-		return LicenseBundle{}, LicenseClaims{}, s.installProfile(), fmt.Errorf("%w: pass --license %s or add it to the install profile (nullify selfhosted install add)", ErrInvalidOption, LicenseFileName)
-	}
+// clusterLicense reads the licence of the licence Secret of the release.
+func clusterLicense(ctx context.Context, k *kube) (parsedLicense, error) {
 	bundle, err := licenseSecretBundle(ctx, k)
 	if err != nil {
-		return LicenseBundle{}, LicenseClaims{}, s.installProfile(), err
+		return parsedLicense{}, err
 	}
-	claims, err := bundle.claims()
+	lic, err := newParsedLicense(bundle)
 	if err != nil {
-		return LicenseBundle{}, LicenseClaims{}, s.installProfile(), fmt.Errorf("read the licence in the licence Secret of the release: %w", err)
+		return parsedLicense{}, fmt.Errorf("read the licence in the licence Secret of the release: %w", err)
 	}
-	return bundle, claims, s.installProfileFor(claims), nil
+	return lic, nil
 }
 
-// installLicenseForCommand resolves the effective licence bundle, claims and
-// install profile for a command that may read the cluster licence Secret.
-func (s *settings) installLicenseForCommand(cmd *cobra.Command) (LicenseBundle, LicenseClaims, InstallProfile, error) {
-	if s.installLicense != nil || s.g.license != "" {
-		bundle, claims, err := s.licenseClaims()
-		if err != nil {
-			return LicenseBundle{}, LicenseClaims{}, InstallProfile{}, err
+// resolveLicense returns the licence of a command: --license (or the licence
+// of the install profile) first, else the licence Secret of the release. A
+// renewal file has no credential, so on a connected install it gets the
+// credential of the licence Secret. It calls cluster only when it needs the
+// licence Secret.
+func (s *settings) resolveLicense(ctx context.Context, cluster func() (*kube, error)) (parsedLicense, error) {
+	if s.hasLocalLicense() {
+		lic, err := s.localLicense()
+		if err != nil || lic.bundle.Credential != "" || !s.installProfileFor(lic.claims).CanCallDistribution() {
+			return lic, err
 		}
-		p := s.installProfileFor(claims)
-		if bundle.Credential == "" && p.CanCallDistribution() {
-			if k, err := s.kube(cmd); err == nil {
-				inheritClusterCredential(cmd.Context(), k, &bundle, claims)
-			}
+		if k, err := cluster(); err == nil {
+			lic = inheritClusterCredential(ctx, k, lic)
 		}
-		return bundle, claims, p, nil
+		return lic, nil
 	}
 
-	k, err := s.kube(cmd)
+	k, err := cluster()
 	if err != nil {
-		return LicenseBundle{}, LicenseClaims{}, s.installProfile(), fmt.Errorf("%w: pass --license %s, add it to the install profile (nullify selfhosted install add), or give the kube context of the install so that the CLI reads its licence Secret: %w", ErrInvalidOption, LicenseFileName, err)
+		return parsedLicense{}, err
 	}
-	bundle, claims, p, err := s.installedLicense(cmd.Context(), k)
-	if err != nil {
-		if errors.Is(err, ErrLicenseInvalid) {
-			return LicenseBundle{}, LicenseClaims{}, p, err
-		}
-		return LicenseBundle{}, LicenseClaims{}, p, fmt.Errorf("%w: pass --license %s, add it to the install profile (nullify selfhosted install add), or give the kube context of the install so that the CLI reads its licence Secret: %w", ErrInvalidOption, LicenseFileName, err)
-	}
-	return bundle, claims, p, nil
+	return clusterLicense(ctx, k)
 }
 
-// installChannel returns the release channel of the licence of --license or
-// of the install profile, else of the licence Secret of the release, which
-// the CLI reads with the kube access of the operator. An operator on a new
-// machine then needs no local copy of the licence. A renewal file without a
-// credential inherits the credential of the cluster licence Secret.
-func (s *settings) installChannel(cmd *cobra.Command) (*release.Channel, error) {
-	bundle, claims, _, err := s.installLicenseForCommand(cmd)
-	if err != nil {
+// installedLicense is resolveLicense for a command that has the client of the
+// cluster. k is nil for a command that reads no cluster.
+func (s *settings) installedLicense(ctx context.Context, k *kube) (parsedLicense, error) {
+	return s.resolveLicense(ctx, func() (*kube, error) {
+		if k == nil {
+			return nil, fmt.Errorf("%w: pass --license %s or add it to the install profile (nullify selfhosted install add)", ErrInvalidOption, LicenseFileName)
+		}
+		return k, nil
+	})
+}
+
+// commandChannel returns the release channel of the licence that
+// resolveLicense finds for cmd. An operator on a new machine then needs no
+// local copy of the licence.
+func (s *settings) commandChannel(ctx context.Context, cmd *cobra.Command, purpose licensePurpose) (*release.Channel, error) {
+	lic, err := s.resolveLicense(ctx, func() (*kube, error) { return s.kube(cmd) })
+	switch {
+	case err == nil:
+		return s.channel(ctx, lic, purpose)
+	case s.hasLocalLicense() || errors.Is(err, ErrLicenseInvalid):
+		return nil, err
+	default:
+		return nil, fmt.Errorf("%w: pass --license %s, add it to the install profile (nullify selfhosted install add), or give the kube context of the install so that the CLI reads its licence Secret: %w", ErrInvalidOption, LicenseFileName, err)
+	}
+}
+
+// channel returns the release channel of a licence. With --release-key-file,
+// it checks that the distribution service publishes a key of that file.
+func (s *settings) channel(ctx context.Context, lic parsedLicense, purpose licensePurpose) (*release.Channel, error) {
+	if err := s.checkReleaseKeyFileLicense(lic.claims); err != nil {
 		return nil, err
 	}
-	return s.channelFor(cmd.Context(), bundle, claims)
-}
-
-// channelFor returns the release channel of a licence bundle. With
-// --release-key-file, it checks that the distribution service publishes a key
-// of that file.
-func (s *settings) channelFor(ctx context.Context, bundle LicenseBundle, claims LicenseClaims) (*release.Channel, error) {
-	return s.channelForWith(ctx, bundle, claims, false)
-}
-
-func (s *settings) channelForWith(ctx context.Context, bundle LicenseBundle, claims LicenseClaims, allowConnectedDownload bool) (*release.Channel, error) {
-	if err := s.checkReleaseKeyFileLicense(claims); err != nil {
-		return nil, err
-	}
-	client, err := s.distributionClientWith(bundle, claims, allowConnectedDownload)
+	client, err := s.distributionClient(lic, nil, purpose)
 	if err != nil {
 		return nil, err
 	}
@@ -400,32 +372,27 @@ func (s *settings) channelForWith(ctx context.Context, bundle LicenseBundle, cla
 	return &release.Channel{Client: client, Cache: cache, Keys: keys, Now: s.now, Registry: s.distributionOptions().Registry}, nil
 }
 
-// distributionClientWith returns a client of the distribution service that
-// authenticates with the credential of the licence bundle.
-func (s *settings) distributionClientWith(bundle LicenseBundle, claims LicenseClaims, allowConnectedDownload bool) (*release.Client, error) {
-	return s.distributionClientFor(bundle, claims, nil, allowConnectedDownload)
-}
-
-// distributionClientFor is distributionClientWith for the release of values,
-// or without one when values is nil.
-func (s *settings) distributionClientFor(bundle LicenseBundle, claims LicenseClaims, values *chartValues, allowConnectedDownload bool) (*release.Client, error) {
-	p := s.installProfileFor(claims)
-	if allowConnectedDownload {
-		if !p.CanDownloadOfflineArtifacts() {
-			return nil, errAirgapped
-		}
-	} else if !p.CanCallDistribution() {
+// distributionClient returns a client of the distribution service that
+// authenticates with the credential of the licence. values is nil without a
+// release.
+func (s *settings) distributionClient(lic parsedLicense, values *chartValues, purpose licensePurpose) (*release.Client, error) {
+	p := s.installProfileFor(lic.claims)
+	allowed := p.CanCallDistribution()
+	if purpose == forDownload {
+		allowed = p.CanDownloadOfflineArtifacts()
+	}
+	if !allowed {
 		return nil, errAirgapped
 	}
-	address, err := s.distributionFor(claims, values)
+	address, err := s.distributionFor(lic.claims, values)
 	if err != nil {
 		return nil, err
 	}
-	if bundle.Credential == "" {
+	if lic.bundle.Credential == "" {
 		return nil, fmt.Errorf("%w: %s has no credential. A renewal file has none: the credential of the first licence file of this installation stays valid, "+
 			"and license install keeps it in the licence Secret. Pass that first file", ErrLicenseInvalid, firstNonEmpty(s.g.license, "the licence"))
 	}
-	return release.NewClient(address.url, release.Credentials{License: bundle.License, Credential: bundle.Credential}, s.distributionOptions().HTTPClient)
+	return release.NewClient(address.url, release.Credentials{License: lic.bundle.License, Credential: lic.bundle.Credential}, s.distributionOptions().HTTPClient)
 }
 
 func (s *settings) distributionOptions() DistributionOptions {
@@ -466,20 +433,19 @@ func (s *settings) cachedRelease(version string) (*release.Manifest, *release.Ca
 
 // newInstallChart is licensedChart for a new install, which refuses a
 // withdrawn release.
-func (s *settings) newInstallChart(cmd *cobra.Command, lic *installLicenseFile) error {
-	version, own := strings.TrimPrefix(s.version, "v"), s.chart != ""
-	err := s.licensedChart(cmd, lic)
-	if own || version == "" {
-		return err
+func (s *settings) newInstallChart(cmd *cobra.Command, lic parsedLicense) (chartSource, func(), error) {
+	chart, cleanup, err := s.licensedChart(cmd, lic)
+	version := strings.TrimPrefix(s.version, "v")
+	if s.chart != "" || version == "" {
+		return chart, cleanup, err
 	}
 	if withdrawn := s.cachedWithdrawal(version); withdrawn != nil {
-		if s.removeChart != nil {
-			s.removeChart()
-			s.removeChart = nil
+		if err == nil {
+			cleanup()
 		}
-		return withdrawn
+		return chartSource{}, nil, withdrawn
 	}
-	return err
+	return chart, cleanup, err
 }
 
 // cachedWithdrawal returns release.ErrWithdrawn when the cached release index
@@ -500,48 +466,46 @@ func (s *settings) cachedWithdrawal(version string) error {
 	return index.CheckNotWithdrawn(version)
 }
 
-// licensedChart sets --chart to the signed chart of the licence: pulled by
-// digest from the registry with the licence credential, or from the release
-// cache of an imported offline bundle on an air-gapped install. helm reads a
-// private copy of the verified archive, which s.removeChart removes. A
-// --chart that the user gives wins.
-func (s *settings) licensedChart(cmd *cobra.Command, lic *installLicenseFile) error {
-	stderr := cmd.ErrOrStderr()
+// licensedChart returns the chart of --chart, else the signed chart of
+// --version, or of the newest release that the licence allows. cleanup removes
+// the private chart copy.
+func (s *settings) licensedChart(cmd *cobra.Command, lic parsedLicense) (chartSource, func(), error) {
 	if s.chart != "" {
-		_, _ = fmt.Fprintf(stderr, "nullify selfhosted: --chart %s is not checked against a signed release.json\n", s.chart)
-		return nil
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: --chart %s is not checked against a signed release.json\n", s.chart)
+		return chartSource{ref: s.chart, version: s.version}, func() {}, nil
 	}
-
-	if err := s.checkReleaseKeyFileLicense(lic.claims); err != nil {
-		return err
-	}
-	var path, version, sum string
-	if s.installProfileFor(lic.claims).ReleaseSource() == ReleaseSourceOfflineBundle {
-		var err error
-		if path, version, sum, err = s.cachedChart(s.version); err != nil {
-			return fmt.Errorf("find the chart of the air-gapped install (import the offline bundle with nullify selfhosted bundle import, or pass --chart): %w", err)
-		}
-	} else {
-		var err error
-		if path, version, sum, err = s.pullChart(cmd.Context(), lic, s.version); err != nil {
-			return err
-		}
-	}
-	return s.useSignedChart(stderr, path, version, sum)
+	return s.signedChart(cmd, lic, s.version)
 }
 
-// useSignedChart sets --chart to a private copy of the verified archive at
-// path, which s.removeChart removes.
-func (s *settings) useSignedChart(stderr io.Writer, path, version, sum string) error {
-	private, _, remove, err := privateChart(path, sum)
-	if err != nil {
-		return err
+// signedChart returns the signed chart of version for the licence: pulled by
+// digest from the registry with the licence credential, or from the release
+// cache of an imported offline bundle on an air-gapped install. helm reads a
+// private copy of the verified archive, which cleanup removes.
+func (s *settings) signedChart(cmd *cobra.Command, lic parsedLicense, version string) (chartSource, func(), error) {
+	if err := s.checkReleaseKeyFileLicense(lic.claims); err != nil {
+		return chartSource{}, nil, err
 	}
-	s.removeChart = remove
+	var path, found, sum string
+	var err error
+	if s.installProfileFor(lic.claims).ReleaseSource() == ReleaseSourceOfflineBundle {
+		if path, found, sum, err = s.cachedChart(version); err != nil {
+			return chartSource{}, nil, fmt.Errorf("find the chart of the air-gapped install (import the offline bundle with nullify selfhosted bundle import, or pass --chart): %w", err)
+		}
+	} else if path, found, sum, err = s.pullChart(cmd.Context(), lic, version); err != nil {
+		return chartSource{}, nil, err
+	}
+	return privateSignedChart(cmd.ErrOrStderr(), path, found, sum)
+}
 
+// privateSignedChart returns a private copy of the verified archive at path,
+// which cleanup removes, and prints the release that it comes from.
+func privateSignedChart(stderr io.Writer, path, version, sum string) (chartSource, func(), error) {
+	private, _, cleanup, err := privateChart(path, sum)
+	if err != nil {
+		return chartSource{}, nil, err
+	}
 	_, _ = fmt.Fprintf(stderr, "nullify selfhosted: chart %s, signed release %s\n", private, version)
-	s.chart, s.version, s.signedChart = private, "", true
-	return nil
+	return chartSource{ref: private}, cleanup, nil
 }
 
 // cachedChart returns the chart archive, the version and the archive sha256
@@ -585,8 +549,8 @@ func (s *settings) checkOperable(m *release.Manifest) error {
 // allows and that the cache of this machine holds is not downloaded again:
 // the licence has a daily download limit. It returns the chart archive, the
 // version and the archive sha256 that release.json pins.
-func (s *settings) pullChart(ctx context.Context, lic *installLicenseFile, version string) (string, string, string, error) {
-	ch, err := s.channelFor(ctx, lic.bundle, lic.claims)
+func (s *settings) pullChart(ctx context.Context, lic parsedLicense, version string) (string, string, string, error) {
+	ch, err := s.channel(ctx, lic, forOperation)
 	if err != nil {
 		return "", "", "", err
 	}

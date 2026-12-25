@@ -2,9 +2,7 @@ package operator
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -139,16 +137,12 @@ func (o claimObject) volumes(namespace string) ([]releaseVolume, error) {
 // releaseVolumes returns every volume that a rendered manifest asks for.
 func releaseVolumes(manifest, namespace string) ([]releaseVolume, error) {
 	var volumes []releaseVolume
-	decoder := yaml.NewDecoder(strings.NewReader(manifest))
-	for {
-		var document yaml.Node
-		err := decoder.Decode(&document)
-		if errors.Is(err, io.EOF) {
-			return volumes, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("decode rendered manifest: %w", err)
-		}
+	documents, err := decodeManifest[yaml.Node](manifest)
+	if err != nil {
+		return nil, err
+	}
+	for i := range documents {
+		document := &documents[i]
 		var kind struct {
 			Kind string `yaml:"kind"`
 		}
@@ -165,6 +159,7 @@ func releaseVolumes(manifest, namespace string) ([]releaseVolume, error) {
 		}
 		volumes = append(volumes, found...)
 	}
+	return volumes, nil
 }
 
 // volumeKinds are the kinds of the objects that can ask for a volume.

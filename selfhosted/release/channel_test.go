@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,6 +24,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/static"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/stretchr/testify/require"
+
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 const testCredential = "install-credential"
@@ -169,7 +172,7 @@ func newChannelFixture(t *testing.T) *channelFixture {
 	channel := &Channel{
 		Client: dist.client(t, testCredential),
 		Cache:  NewCache(t.TempDir()),
-		Keys:   Keys{s.key},
+		Keys:   trust.KeySet{s.key},
 		Registry: func(token RegistryToken) Registry {
 			r := RegistryFromToken(token)
 			r.Insecure = true
@@ -214,7 +217,7 @@ func TestChannelDownloadRefuses(t *testing.T) {
 			name: "release.json differs from the index pin", version: "1.3.0",
 			change: func(t *testing.T, f *channelFixture) {
 				other := *f.manifest
-				other.Source.Commit = "other"
+				other.Source.Tag = "other"
 				raw := mustJSON(t, &other)
 				f.dist.files["1.3.0/"+ManifestFile] = raw
 				f.dist.files["1.3.0/"+ManifestSignatureFile] = f.signer.sign(t, raw)
@@ -227,14 +230,14 @@ func TestChannelDownloadRefuses(t *testing.T) {
 				other := newSigner(t)
 				f.dist.files["1.3.0/"+ManifestSignatureFile] = other.sign(t, f.dist.files["1.3.0/"+ManifestFile])
 			},
-			wantErr: ErrBadSignature,
+			wantErr: trust.ErrBadSignature,
 		},
 		{
 			name: "index signed with another key", version: "1.3.0",
 			change: func(t *testing.T, f *channelFixture) {
 				f.dist.indexSig = newSigner(t).sign(t, f.dist.index)
 			},
-			wantErr: ErrBadSignature,
+			wantErr: trust.ErrBadSignature,
 		},
 		{
 			name: "version outside the entitlement", version: "1.3.0",
@@ -314,8 +317,8 @@ func TestDownloadBundle(t *testing.T) {
 	}{
 		{name: "valid", sumFile: fmt.Sprintf("%x  nullify-1.3.0-offline.tar\n", sum), sig: func(s signer, t *testing.T) []byte { return s.sign(t, bundle) }},
 		{name: "sha256 mismatch", sumFile: fmt.Sprintf("%x  nullify-1.3.0-offline.tar\n", sum), served: []byte("offline bundle bytez"), sig: func(s signer, t *testing.T) []byte { return s.sign(t, bundle) }, wantErr: ErrDigestMismatch},
-		{name: "sha256 file without a signature", sumFile: fmt.Sprintf("%x  nullify-1.3.0-offline.tar\n", make([]byte, 32)), sig: func(s signer, t *testing.T) []byte { return s.sign(t, bundle) }, wantErr: ErrBadSignature},
-		{name: "signature of another key", sumFile: fmt.Sprintf("%x  nullify-1.3.0-offline.tar\n", sum), sig: func(_ signer, t *testing.T) []byte { return newSigner(t).sign(t, bundle) }, wantErr: ErrBadSignature},
+		{name: "sha256 file without a signature", sumFile: fmt.Sprintf("%x  nullify-1.3.0-offline.tar\n", make([]byte, 32)), sig: func(s signer, t *testing.T) []byte { return s.sign(t, bundle) }, wantErr: trust.ErrBadSignature},
+		{name: "signature of another key", sumFile: fmt.Sprintf("%x  nullify-1.3.0-offline.tar\n", sum), sig: func(_ signer, t *testing.T) []byte { return newSigner(t).sign(t, bundle) }, wantErr: trust.ErrBadSignature},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -341,6 +344,27 @@ func TestDownloadBundle(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDownloadBundleKeepsAFinishedBundle(t *testing.T) {
+	bundle := []byte("offline bundle bytes")
+	f := newChannelFixture(t)
+	name := "nullify-1.3.0-offline.tar"
+	f.dist.artifacts[ArtifactBundle] = []string{name, name + ".sha256", name + ".sig"}
+	f.dist.files["1.3.0/"+name] = []byte("a damaged transfer")
+	f.dist.files["1.3.0/"+name+".sha256"] = fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(bundle), name)
+	f.dist.files["1.3.0/"+name+".sig"] = f.signer.sign(t, bundle)
+	dir := t.TempDir()
+
+	_, err := f.channel.DownloadBundle(t.Context(), "1.3.0", "arm64", dir)
+	require.ErrorIs(t, err, ErrDigestMismatch)
+	require.FileExists(t, filepath.Join(dir, name+".sha256"), "the small files come before the bundle")
+	require.FileExists(t, filepath.Join(dir, name+".sig"))
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, name), bundle, 0o600))
+	path, err := f.channel.DownloadBundle(t.Context(), "1.3.0", "arm64", dir)
+	require.NoError(t, err, "the finished bundle is not downloaded again")
+	require.Equal(t, filepath.Join(dir, name), path)
 }
 
 func TestDownloadBundleOfOneArchitecture(t *testing.T) {
@@ -374,11 +398,24 @@ func TestNewClientNeedsHTTPS(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestParseCredentials(t *testing.T) {
-	creds, err := ParseCredentials([]byte(`{"license":{"id":"lic-1"},"credential":"secret"}`))
+func TestTheLicenceGoesToNoRedirectTarget(t *testing.T) {
+	var received []string
+	target := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		received = append(received, string(body))
+	}))
+	t.Cleanup(target.Close)
+	service := httptest.NewTLSServer(http.RedirectHandler(target.URL, http.StatusTemporaryRedirect))
+	t.Cleanup(service.Close)
+	client, err := NewClient(service.URL, Credentials{License: json.RawMessage(`{"id":"lic-1"}`), Credential: testCredential}, service.Client())
 	require.NoError(t, err)
-	require.Equal(t, Credentials{License: json.RawMessage(`{"id":"lic-1"}`), Credential: "secret"}, creds)
 
-	_, err = ParseCredentials([]byte(`{"license":{"id":"lic-1"}}`))
-	require.Error(t, err)
+	_, releasesErr := client.Releases(t.Context())
+	_, downloadsErr := client.Downloads(t.Context(), "1.0.0", ArtifactRelease)
+	_, tokenErr := client.RegistryToken(t.Context())
+
+	require.ErrorContains(t, releasesErr, "HTTP 307")
+	require.ErrorContains(t, downloadsErr, "HTTP 307")
+	require.ErrorContains(t, tokenErr, "HTTP 307")
+	require.Empty(t, received)
 }

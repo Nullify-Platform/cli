@@ -145,17 +145,17 @@ func TestRepairsAfterAFailedOperation(t *testing.T) {
 	)
 
 	window := journalConfigMap(t, journal{Operation: operationMaintenance, Holder: holder, State: journalHeld})
-	doctorFixes := func(needed ...string) func(*testing.T) (string, error) {
+	doctorFixes := func(needed ...remedy) func(*testing.T) (string, error) {
 		r := &report{}
-		for _, fix := range needed {
-			r.results = append(r.results, checkResult{status: statusFail, fix: fix})
+		for _, repair := range needed {
+			r.results = append(r.results, checkResult{status: statusFail, remedy: repair})
 		}
 		return func(t *testing.T) (string, error) {
 			_, err := (&settings{}).doctorFixes(t.Context(), testKube(), objectStoreValues("nullify-minio-users"), r, true)
 			return "", err
 		}
 	}
-	doctor, doctorAll := doctorFixes(policyFix, objectStoreUsersFix), doctorFixes(secretsInitFix, policyFix, objectStoreUsersFix)
+	doctor, doctorAll := doctorFixes(remedyPolicies, remedyObjectStoreUsers), doctorFixes(remedySecretsInit, remedyPolicies, remedyObjectStoreUsers)
 	drain := func(t *testing.T) (string, error) {
 		r := &report{out: new(strings.Builder)}
 		drainWorkers(t.Context(), testKube(), &chartValues{}, r)
@@ -227,16 +227,16 @@ func TestDoctorOffersNoFixThatAnOpenOperationStops(t *testing.T) {
 		name        string
 		journal     journal
 		lease       string
-		needed      string
+		needed      remedy
 		wantSafe    bool
 		wantCommand string
 	}{
-		{name: "a failed upgrade", journal: journal{Operation: operationUpgrade, Holder: holder, State: journalFailed}, needed: secretsInitFix, wantSafe: true, wantCommand: "nullify selfhosted doctor --fix --apply"},
-		{name: "no open operation", journal: journal{Operation: operationUpgrade, Holder: holder, State: journalDone}, needed: secretsInitFix, wantSafe: true, wantCommand: secretsInitFix},
-		{name: "a maintenance window", journal: journal{Operation: operationMaintenance, Holder: holder, State: journalHeld}, needed: policyFix, wantSafe: true, wantCommand: "nullify selfhosted doctor --fix --apply"},
-		{name: "a killed upgrade", journal: journal{Operation: operationUpgrade, Holder: holder, State: journalRunning}, lease: leaseJSON(t, holder, time.Now().Add(-time.Hour)), needed: policyFix, wantCommand: "nullify selfhosted maintenance unlock --force"},
-		{name: "a failed upgrade while a killed run holds the lock", journal: journal{Operation: operationUpgrade, Holder: holder, State: journalFailed}, lease: leaseJSON(t, "other@laptop/run-1", time.Now().Add(-time.Hour)), needed: policyFix, wantCommand: "nullify selfhosted maintenance unlock --force"},
-		{name: "a failed restore", journal: journal{Operation: operationRestore, Holder: holder, State: journalFailed, BackupDir: "/backups/a"}, needed: policyFix, wantCommand: "nullify selfhosted restore --from /backups/a"},
+		{name: "a failed upgrade", journal: journal{Operation: operationUpgrade, Holder: holder, State: journalFailed}, needed: remedySecretsInit, wantSafe: true, wantCommand: "nullify selfhosted doctor --fix --apply"},
+		{name: "no open operation", journal: journal{Operation: operationUpgrade, Holder: holder, State: journalDone}, needed: remedySecretsInit, wantSafe: true, wantCommand: secretsInitFix},
+		{name: "a maintenance window", journal: journal{Operation: operationMaintenance, Holder: holder, State: journalHeld}, needed: remedyPolicies, wantSafe: true, wantCommand: "nullify selfhosted doctor --fix --apply"},
+		{name: "a killed upgrade", journal: journal{Operation: operationUpgrade, Holder: holder, State: journalRunning}, lease: leaseJSON(t, holder, time.Now().Add(-time.Hour)), needed: remedyPolicies, wantCommand: "nullify selfhosted maintenance unlock --force"},
+		{name: "a failed upgrade while a killed run holds the lock", journal: journal{Operation: operationUpgrade, Holder: holder, State: journalFailed}, lease: leaseJSON(t, "other@laptop/run-1", time.Now().Add(-time.Hour)), needed: remedyPolicies, wantCommand: "nullify selfhosted maintenance unlock --force"},
+		{name: "a failed restore", journal: journal{Operation: operationRestore, Holder: holder, State: journalFailed, BackupDir: "/backups/a"}, needed: remedyPolicies, wantCommand: "nullify selfhosted restore --from /backups/a"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := fakeTools(t, []response{
@@ -244,7 +244,7 @@ func TestDoctorOffersNoFixThatAnOpenOperationStops(t *testing.T) {
 				{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, tt.journal)},
 				{match: "kubectl*get lease*", out: tt.lease},
 			})
-			r := &report{results: []checkResult{{status: statusFail, fix: tt.needed}}}
+			r := &report{results: []checkResult{{status: statusFail, remedy: tt.needed}}}
 
 			fixes, err := (&settings{}).doctorFixes(t.Context(), testKube(), &chartValues{}, r, false)
 

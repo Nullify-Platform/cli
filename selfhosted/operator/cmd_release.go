@@ -2,8 +2,6 @@ package operator
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +17,7 @@ import (
 
 	offline "github.com/nullify-platform/cli/selfhosted/bundle"
 	"github.com/nullify-platform/cli/selfhosted/release"
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 // ReleaseFiles is the data of release download and release verify: a
@@ -64,7 +63,7 @@ func releaseDownloadCommand(s *settings) *cobra.Command {
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			version := strings.TrimPrefix(args[0], "v")
-			ch, _, err := s.downloadChannel(cmd.Context(), cmd)
+			ch, err := s.commandChannel(cmd.Context(), cmd, forDownload)
 			if err != nil {
 				return err
 			}
@@ -165,10 +164,7 @@ func releaseVerifyCommand(s *settings) *cobra.Command {
 			} else if !errors.Is(err, release.ErrNotCached) {
 				return err
 			}
-			for _, pinned := range []*release.File{m.Notes, m.Catalog, m.Migrations, m.Infra} {
-				if pinned == nil {
-					continue
-				}
+			for _, pinned := range m.PinnedFiles() {
 				data, err := cache.ReadFile(m.Version, pinned.File)
 				if errors.Is(err, release.ErrNotCached) {
 					continue
@@ -176,10 +172,10 @@ func releaseVerifyCommand(s *settings) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if err := checkSHA256(pinned.File, data, pinned.SHA256); err != nil {
+				if err := pinned.Check(data); err != nil {
 					return err
 				}
-				if pinned == m.Infra {
+				if m.Infra != nil && pinned == *m.Infra {
 					result.Infra = filepath.Join(dir, pinned.File)
 				}
 			}
@@ -192,7 +188,7 @@ func releaseVerifyCommand(s *settings) *cobra.Command {
 	return cmd
 }
 
-func verifyReleaseFiles(s *settings, keys release.KeySet, file, signature, chart string) (ReleaseFiles, error) {
+func verifyReleaseFiles(s *settings, keys trust.KeySet, file, signature, chart string) (ReleaseFiles, error) {
 	raw, err := os.ReadFile(file)
 	if err != nil {
 		return ReleaseFiles{}, err
@@ -217,14 +213,6 @@ func verifyReleaseFiles(s *settings, keys release.KeySet, file, signature, chart
 		result.Chart = chart
 	}
 	return result, nil
-}
-
-func checkSHA256(name string, data []byte, want string) error {
-	sum := sha256.Sum256(data)
-	if got := hex.EncodeToString(sum[:]); got != want {
-		return fmt.Errorf("%w: %s sha256 %s, release.json pins %s", release.ErrDigestMismatch, name, got, want)
-	}
-	return nil
 }
 
 func printReleaseFiles(w io.Writer, verb string, result ReleaseFiles) error {
@@ -468,7 +456,7 @@ func imagesMirrorCommand(s *settings) *cobra.Command {
 			if info, statErr := os.Stat(filepath.Join(dir, "images")); statErr == nil && info.IsDir() {
 				mirrored, err = offline.MirrorBundleSkipping(cmd.Context(), dir, full, skipPaths, target)
 			} else {
-				ch, _, chErr := s.channel(cmd.Context())
+				ch, chErr := s.commandChannel(cmd.Context(), cmd, forOperation)
 				if chErr != nil {
 					return fmt.Errorf("the cache has no offline bundle images for %s and the release registry is not reachable: %w", m.Version, chErr)
 				}

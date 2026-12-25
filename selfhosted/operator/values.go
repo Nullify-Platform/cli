@@ -3,9 +3,7 @@ package operator
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"strings"
 
@@ -472,6 +470,7 @@ type advancedValues struct {
 			NodeSelector     map[string]string `json:"nodeSelector"`
 			Tolerations      []toleration      `json:"tolerations"`
 			SecurityGroupIDs []string          `json:"securityGroupIds"`
+			NodeHeadroom     map[string]scalar `json:"nodeHeadroom"`
 		} `json:"sandbox"`
 	} `json:"jobs"`
 	StorageClassName string `json:"storageClassName"`
@@ -754,22 +753,20 @@ func (p *helmPlan) objects() string { return p.Manifest + "\n" + p.hooks() }
 
 // document returns the rendered object with the kind and name.
 func (p *helmPlan) document(kind, objectName string) ([]byte, error) {
-	decoder := yaml.NewDecoder(strings.NewReader(p.Manifest))
-	for {
-		var node yaml.Node
-		if err := decoder.Decode(&node); errors.Is(err, io.EOF) {
-			return nil, fmt.Errorf("%w: the chart renders no %s %s", ErrInvalidOption, kind, objectName)
-		} else if err != nil {
-			return nil, fmt.Errorf("decode rendered manifest: %w", err)
-		}
+	documents, err := decodeManifest[yaml.Node](p.Manifest)
+	if err != nil {
+		return nil, err
+	}
+	for i := range documents {
 		var object manifestObject
-		if err := node.Decode(&object); err != nil {
+		if err := documents[i].Decode(&object); err != nil {
 			continue
 		}
 		if object.Kind == kind && object.Metadata.Name == objectName {
-			return yaml.Marshal(&node)
+			return yaml.Marshal(&documents[i])
 		}
 	}
+	return nil, fmt.Errorf("%w: the chart renders no %s %s", ErrInvalidOption, kind, objectName)
 }
 
 // mergeValues merges the overlay into base in helm's order: maps merge key by

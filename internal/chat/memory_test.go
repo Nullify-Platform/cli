@@ -147,8 +147,6 @@ func TestWithProjectMemory(t *testing.T) {
 	}{
 		{name: "no block", text: "hi", want: "hi"},
 		{name: "the block comes first", text: "hi", block: "<b>", want: "<b>\n\nhi"},
-		{name: "a message that would be too large is sent without the block", text: strings.Repeat("a", MaxMessageBytes-3), block: "<b>",
-			want: strings.Repeat("a", MaxMessageBytes-3)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

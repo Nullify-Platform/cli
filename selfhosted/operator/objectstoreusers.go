@@ -119,7 +119,7 @@ func checkObjectStoreUsers(ctx context.Context, k *kube, values *chartValues, r 
 			fix: "wait; nullify selfhosted logs " + bucketsComponent + " shows the Job"})
 		return
 	}
-	r.add(checkResult{check: objectStoreUsersCheck, status: statusFail, detail: waiting + ", and bucket Job " + jobName + " ended without filling it", fix: objectStoreUsersFix})
+	r.add(checkResult{check: objectStoreUsersCheck, status: statusFail, detail: waiting + ", and bucket Job " + jobName + " ended without filling it", fix: objectStoreUsersFix, remedy: remedyObjectStoreUsers})
 }
 
 func jobFinished(j job) bool {

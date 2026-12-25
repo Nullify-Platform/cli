@@ -19,7 +19,7 @@ var MemoryFileNames = []string{"NULLIFY.md", "AGENTS.md", "CLAUDE.md"}
 // MaxProjectMemoryBytes is the most project instruction text that the CLI sends, for all files together.
 const MaxProjectMemoryBytes = 16 << 10
 
-// MaxMessageBytes is the largest message that Nullify accepts.
+// MaxMessageBytes is the largest message that hosted Nullify accepts. The other backends do not have this limit.
 const MaxMessageBytes = 64 << 10
 
 // MemoryFile is one project instruction file that the CLI read.
@@ -160,17 +160,12 @@ func (p ProjectMemory) Block() string {
 	return b.String()
 }
 
-// WithProjectMemory returns text after the project instructions block, or text alone when there is no block or the
-// message would be larger than MaxMessageBytes.
+// WithProjectMemory returns text after the project instructions block, or text alone when there is no block.
 func WithProjectMemory(text, block string) string {
 	if block == "" {
 		return text
 	}
-	message := block + "\n\n" + text
-	if len(message) > MaxMessageBytes {
-		return text
-	}
-	return message
+	return block + "\n\n" + text
 }
 
 // NullifyTemplate is the starter NULLIFY.md that /init writes.

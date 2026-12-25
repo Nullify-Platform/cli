@@ -199,7 +199,7 @@ func applyRotation(ctx context.Context, k *kube, r rotation, secret string, read
 			return err
 		}
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s\n", r.interruption)
-		if snapshots, err = writeSecretKeys(ctx, k, []secretWrite{{name: secret, data: added}}); err != nil {
+		if snapshots, err = writeSecretKeys(ctx, k, []secretWrite{{name: secret, data: added}}, nil); err != nil {
 			return err
 		}
 		return restartReaders(ctx, k, readers, timeout)

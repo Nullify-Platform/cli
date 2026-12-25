@@ -312,8 +312,8 @@ func (s *settings) installProfile() InstallProfile {
 	if s.installLicense != nil {
 		claims = &s.installLicense.claims
 	} else if s.g.license != "" {
-		if _, c, err := s.licenseClaims(); err == nil {
-			claims = &c
+		if lic, err := s.localLicense(); err == nil {
+			claims = &lic.claims
 		}
 	}
 	return s.installProfileWith(claims)

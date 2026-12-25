@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -18,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nullify-platform/cli/selfhosted/internal/redact"
+	"github.com/nullify-platform/cli/selfhosted/redact"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -564,17 +563,12 @@ func maskValues(values map[string]any) map[string]any {
 func maskSecretObjects(manifest []byte) ([]byte, bool, error) {
 	var out bytes.Buffer
 	encoder := yaml.NewEncoder(&out)
-	decoder := yaml.NewDecoder(bytes.NewReader(manifest))
+	objects, err := decodeManifest[map[string]any](string(manifest))
+	if err != nil {
+		return nil, false, err
+	}
 	masked := false
-	for {
-		var object map[string]any
-		err := decoder.Decode(&object)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, false, fmt.Errorf("decode the manifest: %w", err)
-		}
+	for _, object := range objects {
 		if len(object) == 0 {
 			continue
 		}

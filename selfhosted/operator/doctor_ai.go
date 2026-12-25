@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nullify-platform/cli/selfhosted/internal/redact"
+	"github.com/nullify-platform/cli/selfhosted/redact"
 )
 
 // anthropicVersion is the API version header of the Anthropic model list.

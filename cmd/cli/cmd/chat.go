@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -782,11 +783,7 @@ func runChatPrint(cmd *cobra.Command, opts chatOptions) error {
 
 	memory := ""
 	if local.executor != nil && !opened.resumed {
-		loaded, err := chat.LoadProjectMemory(folder, cwd)
-		if err != nil {
-			notice("Some project instructions could not be read: " + chat.SafeLine(err.Error()))
-		}
-		memory = loaded.Block()
+		memory = printInstructions(folder, cwd, prompt, chat.MaxMessageBytes, notice)
 	}
 
 	sendTurn := func(o openedChat) (chat.TurnResult, error) {
@@ -894,11 +891,7 @@ func runGatewayPrint(ctx context.Context, cmd *cobra.Command, prompt string, opt
 
 	memory := ""
 	if local.executor != nil {
-		loaded, err := chat.LoadProjectMemory(folder, cwd)
-		if err != nil {
-			notice("Some project instructions could not be read: " + chat.SafeLine(err.Error()))
-		}
-		memory = loaded.Block()
+		memory = printInstructions(folder, cwd, prompt, math.MaxInt, notice)
 	}
 
 	message := printMessage(chat.General{LocalTools: true}, local, repo, cwd, prompt, memory)
@@ -1002,6 +995,22 @@ func (l localSetup) printHandler(notice func(string)) chat.LocalToolHandler {
 // localOutcome converts the result of a local tool call for the chat.
 func localOutcome(r localtools.Result) chat.LocalToolOutcome {
 	return chat.LocalToolOutcome{Outcome: string(r.Outcome), Output: r.Output, Summary: r.Summary, Ran: r.Ran}
+}
+
+// printInstructions returns the project instructions block to send with the prompt of a -p turn, or "" when there are
+// none or they do not fit with the prompt in limit bytes. It gives notice of each instruction that is not sent.
+func printInstructions(folder, cwd, prompt string, limit int, notice func(string)) string {
+	loaded, err := chat.LoadProjectMemory(folder, cwd)
+	if err != nil {
+		notice("Some project instructions could not be read: " + chat.SafeLine(err.Error()))
+	}
+
+	block := loaded.Block()
+	if block != "" && len(chat.WithProjectMemory(prompt, block)) > limit {
+		notice("The project instructions were not sent: the prompt leaves no room for them.")
+		return ""
+	}
+	return block
 }
 
 // printMessage builds the message of a -p turn. It always declares local tools: all of them when they are on, and

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -141,7 +142,7 @@ func TestGitHubCreateFromAnotherMachine(t *testing.T) {
 		{name: "the stop says how to change a name that is taken", wantText: "run the same command again with --name <another name>", wantErr: ErrPersonNeeded},
 		{name: "the address of the browser gives the App", code: address + githubPageState, installed: true, wantAppID: "999",
 			wantWrites: []string{"POST /app-manifests/good/conversions", "PATCH /app/hook/config"}},
-		{name: "an App that nobody installed keeps its keys", code: address + githubPageState, wantAppID: "999", wantText: "/apps/nullify-acme/installations/new",
+		{name: "an App that nobody installed keeps its keys", code: address + githubPageState, wantAppID: "999", wantText: "/github-apps/nullify-acme/installations/new",
 			wantWrites: []string{"POST /app-manifests/good/conversions", "PATCH /app/hook/config"}, wantErr: ErrPersonNeeded},
 		{name: "the address of somebody else is refused", code: address + githubOtherState, wantText: "state differs", wantErr: ErrInvalidOption},
 		{name: "a webhook that GitHub refuses does not stop the command", code: address + githubPageState, installed: true, refuse: http.StatusUnprocessableEntity, wantAppID: "999",
@@ -172,6 +173,63 @@ func TestGitHubCreateFromAnotherMachine(t *testing.T) {
 			for _, secret := range []string{"made-client-secret", "made-webhook-secret", "PRIVATE KEY", "code=good"} {
 				require.NotContains(t, stdout+stderr+fmt.Sprint(err), secret)
 			}
+		})
+	}
+}
+
+func TestGitHubCreateNeverLosesTheKeys(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	keyPEM := encodeRSAKeyPEM(t, key)
+	register := []string{"POST /app-manifests/good/conversions", "PATCH /app/hook/config"}
+	tests := []struct {
+		name       string
+		cluster    string
+		org        string
+		installed  bool
+		wantWrites []string
+		wantFiles  int
+		wantValues bool
+		wantErr    error
+		wantText   string
+	}{
+		{name: "a cluster without the release namespace gets it", cluster: "no-namespace", org: "acme", installed: true, wantWrites: register, wantValues: true},
+		{name: "a cluster that refuses the Secret: no App is made", cluster: "refuse-all", org: "acme", wantErr: ErrCommand, wantText: "No App was made"},
+		{name: "a write that fails later keeps the keys in a file", cluster: "refuse-writes", org: "acme", wantWrites: register[:1], wantFiles: 1, wantErr: ErrCommand, wantText: "apply --server-side"},
+		{name: "an App of another owner keeps its keys in a file", cluster: "ready", org: "other", wantWrites: register[:1], wantFiles: 1, wantErr: ErrInvalidOption, wantText: "apply --server-side"},
+		{name: "an App that nobody installed yet is in the values file", cluster: "ready", org: "acme", wantWrites: register, wantValues: true, wantErr: ErrPersonNeeded},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &fakeGitHubApps{pem: keyPEM, installed: tt.installed, hook: githubHookConfig{URL: "https://nullify.acme.example/api/core/github/webhook", ContentType: "json", Secret: "********"}}
+			server := httptest.NewTLSServer(fake)
+			t.Cleanup(server.Close)
+			caFile, _ := writeServerCAPEM(t, server)
+			stateDir := t.TempDir()
+			fakeToolsStatefulSecrets(t, stateDir)
+			require.NoError(t, os.WriteFile(filepath.Join(stateDir, tt.cluster), nil, 0o600))
+			t.Setenv("TEST_GITHUB_CODE", "http://127.0.0.1:1/callback?code=good&state="+githubPageState)
+			page := writeHandoffPageFixture(t, githubPageState)
+			valuesFile := filepath.Join(t.TempDir(), "values.yaml")
+
+			_, _, err := runSelfhosted(t, Options{}, "--kube-context", "prod", "github", "create", "--org", tt.org, "--domain", "nullify.acme.example", "--github-base-url", server.URL,
+				"--scm-ca-file", caFile, "--identity-mode", "oidc", "--page-file", page, "--wait-browser", "1ms", "--no-browser", "--apply", "--code", "env:TEST_GITHUB_CODE", "--values-output", valuesFile)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, fmt.Sprint(err), tt.wantText)
+			require.NotContains(t, fmt.Sprint(err), "made-client-secret")
+			require.Equal(t, tt.wantWrites, fake.writes)
+			files, err := filepath.Glob(filepath.Join(filepath.Dir(page), "nullify-github-app-keys-*.json"))
+			require.NoError(t, err)
+			require.Len(t, files, tt.wantFiles)
+			for _, file := range files {
+				info, err := os.Stat(file)
+				require.NoError(t, err)
+				require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+				require.Contains(t, string(mustRead(t, file)), base64.StdEncoding.EncodeToString([]byte(keyPEM)))
+			}
+			_, err = os.Stat(valuesFile)
+			require.Equal(t, tt.wantValues, err == nil)
 		})
 	}
 }
@@ -257,6 +315,23 @@ func TestGitHubCreateForAnInstalledRelease(t *testing.T) {
 			require.Contains(t, fmt.Sprint(err), tt.wantText)
 			require.NotContains(t, fmt.Sprint(err), "made-dex-value")
 			require.Equal(t, tt.wantWrites, fake.writes)
+		})
+	}
+}
+
+func TestGitHubAppInstallURL(t *testing.T) {
+	tests := []struct {
+		name, base, html, want string
+	}{
+		{name: "github.com", base: "https://github.com", want: "https://github.com/apps/nullify-acme/installations/new"},
+		{name: "no address is github.com", want: "https://github.com/apps/nullify-acme/installations/new"},
+		{name: "an Enterprise Server", base: "https://ghes.acme.example/", want: "https://ghes.acme.example/github-apps/nullify-acme/installations/new"},
+		{name: "the page that GitHub names", base: "https://ghes.acme.example", html: "https://ghes.acme.example/enterprise-apps/nullify-acme", want: "https://ghes.acme.example/enterprise-apps/nullify-acme/installations/new"},
+		{name: "a page on another host", base: "https://ghes.acme.example", html: "https://other.example/apps/nullify-acme", want: "https://ghes.acme.example/github-apps/nullify-acme/installations/new"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, githubAppInstallURL(tt.base, "nullify-acme", tt.html))
 		})
 	}
 }

@@ -10,19 +10,18 @@ import (
 func TestResolveChart(t *testing.T) {
 	const published = "oci://registry.example.com/nullify/charts/nullify"
 	tests := []struct {
-		name         string
-		ref          string
-		defaultChart string
-		want         chartSource
-		wantErr      error
+		name    string
+		ref     string
+		want    chartSource
+		wantErr error
 	}{
-		{name: "explicit chart", ref: "/charts/nullify", defaultChart: published, want: chartSource{ref: "/charts/nullify", version: "2.0.0"}},
-		{name: "default chart of the build", defaultChart: published, want: chartSource{ref: published, version: "2.0.0"}},
+		{name: "chart directory", ref: "/charts/nullify", want: chartSource{ref: "/charts/nullify", version: "2.0.0"}},
+		{name: "published chart", ref: published, want: chartSource{ref: published, version: "2.0.0"}},
 		{name: "no chart", wantErr: ErrNoChart},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := resolveChart(tt.ref, "2.0.0", tt.defaultChart)
+			got, err := resolveChart(tt.ref, "2.0.0")
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.want, got)
 		})

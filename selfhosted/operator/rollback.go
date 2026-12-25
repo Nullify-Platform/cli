@@ -205,9 +205,6 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	}
 
 	holder := newHolder()
-	if _, err := acquireLease(ctx, k, holder, operationRollback, time.Now(), prior.endedHolder()); err != nil {
-		return err
-	}
 	installedNow, _ := installedVersion(ctx, k)
 	j := &journal{Operation: operationRollback, Holder: holder, From: rollbackFrom(prior, manifest, revision, installedNow), To: manifest.ChartVersion, BackupDir: o.backupDir, BackupSHA256: sum, TargetRevision: revision.Revision,
 		AfterUpgrade: prior.continues(operationUpgrade) || (prior.continues(operationRollback) && prior.AfterUpgrade),
@@ -224,7 +221,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 			}
 		}
 	}
-	if err := j.open(ctx, k, prior, time.Now()); err != nil {
+	if err := beginOperation(ctx, k, j, prior, prior.endedHolder()); err != nil {
 		return err
 	}
 
@@ -248,17 +245,11 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		j.State = journalAborted
 		return errors.Join(fmt.Errorf("%w; nothing was restored and release %s runs as before", err, k.release), j.save(cleanup, k, time.Now()), freeLock(cleanup, k, holder, operationRollback))
 	case err != nil && j.failedStep() == stepQuiesce:
-		j.State, j.Error = journalFailed, err.Error()
-		if errors.Is(err, ErrInterrupted) {
-			j.State = journalInterrupted
-		}
+		j.endedWith(err)
 		return j.fail(cleanup, k, time.Now(), err, fmt.Sprintf("the rollback of release %s did not finish: %s. The workloads that this rollback stopped stay stopped and the release keeps the maintenance lock", k.release, strings.Join(j.changes(), ", ")),
 			fmt.Sprintf("fix the cause, then continue the rollback with %s (%s)", j.continueCommand(), repeatAsks), "")
 	case err != nil:
-		j.State, j.Error = journalFailed, err.Error()
-		if errors.Is(err, ErrInterrupted) {
-			j.State = journalInterrupted
-		}
+		j.endedWith(err)
 		return j.fail(cleanup, k, time.Now(), err, "the release keeps the maintenance lock", "fix the cause and run "+j.continueCommand()+" ("+repeatAsks+")"+j.repeatNote(), "")
 	}
 	if err := j.complete(cleanup, k, time.Now()); err != nil {
@@ -338,6 +329,7 @@ func (j *journal) changedSteps() []journalStep {
 // migrations and helm made no revision, their Job is not of a revision, so helm
 // would keep it and the next upgrade would not migrate the restored databases.
 func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *chartValues, manifest backupManifest, revision helmRevision, added newObjects, o rollbackOptions) error {
+	operation := maintenanceOperation{k: k, journal: j, cleanup: cleanup, now: time.Now}
 	startTimeout := o.timeout
 	if revision.Status == "failed" && !o.timeoutGiven {
 		startTimeout = cleanupTimeout(o.timeout)
@@ -345,15 +337,15 @@ func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *ch
 	}
 	steps := []struct {
 		name string
-		run  func() error
+		run  func(context.Context) error
 	}{
-		{stepQuiesce, func() error {
+		{stepQuiesce, func(ctx context.Context) error {
 			if err := stopWriters(ctx, k, values, o.timeout); err != nil {
 				return err
 			}
 			return checkNoForeignSessions(ctx, k, values)
 		}},
-		{stepRestore, func() error {
+		{stepRestore, func(ctx context.Context) error {
 			j.LoadStarted = true
 			if err := j.save(cleanup, k, time.Now()); err != nil {
 				return err
@@ -363,7 +355,7 @@ func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *ch
 			}
 			return resetRuntimeState(ctx, k, values)
 		}},
-		{stepRollback, func() error {
+		{stepRollback, func(ctx context.Context) error {
 			if revision.current {
 				if err := deleteMigrations(ctx, k, o.timeout); err != nil {
 					return err
@@ -383,10 +375,10 @@ func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *ch
 			}
 			return helmRollback(ctx, k, startTimeout, revision.Revision)
 		}},
-		{stepResume, func() error { return resumeWorkloads(ctx, k, startTimeout) }},
+		{stepResume, func(ctx context.Context) error { return resumeWorkloads(ctx, k, startTimeout) }},
 	}
 	for _, step := range steps {
-		if err := runStep(cleanup, k, j, step.name, step.run); err != nil {
+		if err := operation.step(ctx, step.name, false, step.run); err != nil {
 			return err
 		}
 	}

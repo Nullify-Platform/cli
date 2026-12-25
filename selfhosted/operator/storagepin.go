@@ -1,88 +1,96 @@
 package operator
 
 import (
+	"cmp"
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"sort"
 	"strings"
-
-	"gopkg.in/yaml.v3"
 )
 
 // storageClassValue is the chart value that names the StorageClass of the
 // volumes of the release.
 const storageClassValue = "advanced.storageClassName"
 
-// statefulSetClaims holds the StorageClass of each volume claim template of
-// a StatefulSet, by template name. A template that names none has an empty
-// class.
-type statefulSetClaims map[string]string
-
-type statefulSetObject struct {
+// volumeStatefulSet is a StatefulSet with its volume claim templates.
+type volumeStatefulSet struct {
 	Kind     string `json:"kind" yaml:"kind"`
 	Metadata struct {
 		Name string `json:"name" yaml:"name"`
 	} `json:"metadata" yaml:"metadata"`
 	Spec struct {
-		VolumeClaimTemplates []struct {
-			Metadata struct {
-				Name string `json:"name" yaml:"name"`
-			} `json:"metadata" yaml:"metadata"`
-			Spec struct {
-				StorageClassName *string `json:"storageClassName" yaml:"storageClassName"`
-			} `json:"spec" yaml:"spec"`
-		} `json:"volumeClaimTemplates" yaml:"volumeClaimTemplates"`
+		VolumeClaimTemplates []volumeClaim `json:"volumeClaimTemplates" yaml:"volumeClaimTemplates"`
 	} `json:"spec" yaml:"spec"`
 }
 
-func (s statefulSetObject) claims() statefulSetClaims {
-	claims := statefulSetClaims{}
-	for _, template := range s.Spec.VolumeClaimTemplates {
-		claims[template.Metadata.Name] = ""
-		if template.Spec.StorageClassName != nil {
-			claims[template.Metadata.Name] = *template.Spec.StorageClassName
-		}
-	}
-	return claims
+// volumeClaim is a volume claim, or its template. A claim that names no
+// StorageClass has an empty one.
+type volumeClaim struct {
+	Metadata struct {
+		Name string `json:"name" yaml:"name"`
+	} `json:"metadata" yaml:"metadata"`
+	Spec struct {
+		StorageClassName string `json:"storageClassName" yaml:"storageClassName"`
+		Resources        struct {
+			Requests struct {
+				Storage string `json:"storage" yaml:"storage"`
+			} `json:"requests" yaml:"requests"`
+		} `json:"resources" yaml:"resources"`
+	} `json:"spec" yaml:"spec"`
 }
 
-// renderedStatefulSets returns the volume claim templates of each StatefulSet
-// in a rendered manifest, by StatefulSet name.
-func renderedStatefulSets(manifest string) (map[string]statefulSetClaims, error) {
-	sets := map[string]statefulSetClaims{}
-	decoder := yaml.NewDecoder(strings.NewReader(manifest))
-	for {
-		var object statefulSetObject
-		err := decoder.Decode(&object)
-		if errors.Is(err, io.EOF) {
-			return sets, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("decode rendered manifest: %w", err)
-		}
-		if object.Kind == "StatefulSet" {
-			sets[object.Metadata.Name] = object.claims()
-		}
-	}
-}
+func (c volumeClaim) size() string { return c.Spec.Resources.Requests.Storage }
 
-// installedStatefulSets returns the volume claim templates of each
-// StatefulSet of the release in the cluster, by StatefulSet name.
-func installedStatefulSets(ctx context.Context, k *kube) (map[string]statefulSetClaims, error) {
-	var list struct {
-		Items []statefulSetObject `json:"items"`
-	}
-	if err := k.getJSON(ctx, &list, "statefulset", "--selector", releaseSelector(k.release)); err != nil {
+// renderedStatefulSets returns the StatefulSets with volumes of a rendered
+// manifest.
+func renderedStatefulSets(manifest string) ([]volumeStatefulSet, error) {
+	sets, err := decodeManifest[volumeStatefulSet](manifest)
+	if err != nil {
 		return nil, err
 	}
-	sets := map[string]statefulSetClaims{}
-	for _, item := range list.Items {
-		sets[item.Metadata.Name] = item.claims()
+	return slices.DeleteFunc(sets, func(s volumeStatefulSet) bool {
+		return s.Kind != "StatefulSet" || len(s.Spec.VolumeClaimTemplates) == 0
+	}), nil
+}
+
+// installedStatefulSets returns the StatefulSets of the release in the
+// cluster.
+func installedStatefulSets(ctx context.Context, k *kube) ([]volumeStatefulSet, error) {
+	var list struct {
+		Items []volumeStatefulSet `json:"items"`
 	}
-	return sets, nil
+	err := k.getJSON(ctx, &list, "statefulset", "--selector", releaseSelector(k.release))
+	return list.Items, err
+}
+
+// claimPair is a volume claim template of an installed StatefulSet and the
+// planned one with the same names.
+type claimPair struct {
+	statefulSet        string
+	installed, planned volumeClaim
+}
+
+// claimPairs returns the volume claim templates that are both installed and
+// planned, by StatefulSet and template name.
+func claimPairs(installed, planned []volumeStatefulSet) []claimPair {
+	var pairs []claimPair
+	for _, set := range planned {
+		i := slices.IndexFunc(installed, func(s volumeStatefulSet) bool { return s.Metadata.Name == set.Metadata.Name })
+		if i < 0 {
+			continue
+		}
+		for _, template := range set.Spec.VolumeClaimTemplates {
+			j := slices.IndexFunc(installed[i].Spec.VolumeClaimTemplates, func(c volumeClaim) bool { return c.Metadata.Name == template.Metadata.Name })
+			if j >= 0 {
+				pairs = append(pairs, claimPair{statefulSet: set.Metadata.Name, installed: installed[i].Spec.VolumeClaimTemplates[j], planned: template})
+			}
+		}
+	}
+	slices.SortStableFunc(pairs, func(a, b claimPair) int {
+		return cmp.Or(strings.Compare(a.statefulSet, b.statefulSet), strings.Compare(a.planned.Metadata.Name, b.planned.Metadata.Name))
+	})
+	return pairs
 }
 
 // storageClassChange is a volume claim template whose StorageClass the
@@ -97,18 +105,12 @@ func (c storageClassChange) String() string {
 
 // storageClassChanges compares the installed volume claim templates with the
 // planned ones. Kubernetes refuses a change to them, so helm upgrade fails.
-func storageClassChanges(installed, planned map[string]statefulSetClaims) []storageClassChange {
+func storageClassChanges(installed, planned []volumeStatefulSet) []storageClassChange {
 	var changes []storageClassChange
-	for _, set := range sortedKeys(installed) {
-		next, ok := planned[set]
-		if !ok {
-			continue
-		}
-		for _, template := range sortedKeys(installed[set]) {
-			class := installed[set][template]
-			if plannedClass, ok := next[template]; ok && plannedClass != class {
-				changes = append(changes, storageClassChange{statefulSet: set, template: template, installed: class, planned: plannedClass})
-			}
+	for _, pair := range claimPairs(installed, planned) {
+		have, want := pair.installed.Spec.StorageClassName, pair.planned.Spec.StorageClassName
+		if have != want {
+			changes = append(changes, storageClassChange{statefulSet: pair.statefulSet, template: pair.planned.Metadata.Name, installed: have, planned: want})
 		}
 	}
 	return changes
@@ -128,7 +130,7 @@ func pinStorageClass(ctx context.Context, k *kube, o *releaseOptions, planned *c
 	if err != nil {
 		return "", err
 	}
-	if !anyClaims(next) {
+	if len(next) == 0 {
 		return "", nil
 	}
 	installed, err := installedStatefulSets(ctx, k)
@@ -161,15 +163,6 @@ func pinStorageClass(ctx context.Context, k *kube, o *releaseOptions, planned *c
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: keeps %s=%s: the new chart changes the StorageClass of the installed volumes (%s), and Kubernetes does not change it on a StatefulSet. To move to another class, back up, uninstall and install again\n",
 		storageClassValue, classes[0], joinChanges(changes))
 	return classes[0], nil
-}
-
-func anyClaims(sets map[string]statefulSetClaims) bool {
-	for _, claims := range sets {
-		if len(claims) > 0 {
-			return true
-		}
-	}
-	return false
 }
 
 func joinChanges(changes []storageClassChange) string {

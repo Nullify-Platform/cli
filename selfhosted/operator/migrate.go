@@ -4,14 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
-	"strings"
 	"time"
-
-	"gopkg.in/yaml.v3"
 )
 
 // migrationCommandValue is the chart value that selects the schema-runner
@@ -133,14 +129,11 @@ func planForInstalledServer(ctx context.Context, k *kube, plan *helmPlan, args [
 // Job with the key. For up, it is always the Job with the key.
 func migrationJobObject(manifest, command string) (map[string]any, error) {
 	var keyed map[string]any
-	decoder := yaml.NewDecoder(strings.NewReader(manifest))
-	for {
-		var object map[string]any
-		if err := decoder.Decode(&object); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			return nil, fmt.Errorf("decode rendered manifest: %w", err)
-		}
+	objects, err := decodeManifest[map[string]any](manifest)
+	if err != nil {
+		return nil, err
+	}
+	for _, object := range objects {
 		if object["kind"] != "Job" {
 			continue
 		}

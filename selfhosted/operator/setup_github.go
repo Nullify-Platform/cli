@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 )
@@ -197,18 +196,13 @@ func (r *setupRun) createGitHubApp(ctx context.Context) error {
 	}
 
 	handoff := githubHandoff{codeFlag: "--github-code", nameFlag: "--github-app-name", listen: "127.0.0.1:0", code: a.githubCode, pageFile: "nullify-github-app.html", wait: browserWait(0, r.cmd.InOrStdin())}
-	conv, err := registerGitHubApp(ctx, r.cmd, client, cfg, handoff)
-	if errors.Is(err, ErrPersonNeeded) {
+	conv, err := newGitHubApp(ctx, r.cmd, r.k, client, cfg, handoff, false)
+	var kept githubKeysKept
+	if errors.Is(err, ErrPersonNeeded) || errors.As(err, &kept) {
 		return err
 	}
 	if err != nil {
-		return fmt.Errorf("create the GitHub App: %w. Nothing else changed; run setup again, or create the App with nullify selfhosted github create", err)
-	}
-	if err := ensureNamespace(ctx, r.k); err != nil {
-		return err
-	}
-	if err := upsertSecret(ctx, r.k, githubAppSecret, githubAppSecretData(conv), true, false); err != nil {
-		return fmt.Errorf("GitHub App %s (id %d) is created, but %w. Write its keys with nullify selfhosted github create, or delete the App in its settings and run setup again", conv.Slug, conv.ID, err)
+		return fmt.Errorf("create the GitHub App: %w. Run setup again, or create the App with nullify selfhosted github create", err)
 	}
 	if err := setGitHubWebhook(ctx, client, cfg.baseURL, conv, cfg.webhookOrigin()+githubWebhookPath); err != nil {
 		r.say("%s", webhookNotSet(conv.Slug, err))
@@ -216,7 +210,7 @@ func (r *setupRun) createGitHubApp(ctx context.Context) error {
 	r.say("GitHub App: created the private App %s (id %d) of %s; its keys are in Secret %s.", conv.Slug, conv.ID, conv.Owner.Login, githubAppSecret)
 	githubAnswersFromSecret(a, githubAppSecretData(conv))
 
-	installURL := cfg.baseURL + "/apps/" + url.PathEscape(conv.Slug) + "/installations/new"
+	installURL := githubAppInstallURL(cfg.baseURL, conv.Slug, conv.HTMLURL)
 	_, _ = fmt.Fprintf(r.cmd.ErrOrStderr(), "Install the GitHub App on %s and choose its repositories: %s\n%s\nWaiting for the installation (up to %s)...\n", conv.Owner.Login, installURL, githubInstallNote, handoff.wait)
 	id, err := waitForGitHubInstallation(ctx, client, cfg.baseURL, conv, handoff.wait)
 	if err != nil {
@@ -284,7 +278,7 @@ func (r *setupRun) completeGitHubApp(ctx context.Context) error {
 	if a.githubInstallationID != "" {
 		return nil
 	}
-	installURL := firstNonEmpty(a.githubBaseURL, githubCom) + "/apps/" + url.PathEscape(a.githubAppSlug) + "/installations/new"
+	installURL := githubAppInstallURL(a.githubBaseURL, a.githubAppSlug, app.HTMLURL)
 	if len(candidates) == 0 {
 		r.say("GitHub App %s has no installation that setup can use. Install it on the organization at %s, then give its id (--github-installation-id) or run setup again.", a.githubAppSlug, installURL)
 		return nil

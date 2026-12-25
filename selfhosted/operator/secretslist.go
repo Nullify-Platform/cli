@@ -1,10 +1,8 @@
 package operator
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -14,7 +12,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 )
 
 // SecretUse is a Secret of the release, without its values.
@@ -211,16 +208,11 @@ type secretUsers struct {
 // manifest that name a Secret. A Secret or ConfigMap names none, and its values
 // must not be read as names.
 func addSecretUsers(users map[string]map[string]*secretUsers, manifest []byte, namespace string) error {
-	decoder := yaml.NewDecoder(bytes.NewReader(manifest))
-	for {
-		var object map[string]any
-		err := decoder.Decode(&object)
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("decode the manifest of the release: %w", err)
-		}
+	objects, err := decodeManifest[map[string]any](string(manifest))
+	if err != nil {
+		return err
+	}
+	for _, object := range objects {
 		if object["kind"] == "Secret" || object["kind"] == "ConfigMap" {
 			continue
 		}
@@ -244,6 +236,7 @@ func addSecretUsers(users map[string]map[string]*secretUsers, manifest []byte, n
 			}
 		})
 	}
+	return nil
 }
 
 // secretRefs calls add for each Secret that value names: in the environment,

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nullify-platform/cli/selfhosted/internal/redact"
+	"github.com/nullify-platform/cli/selfhosted/redact"
 )
 
 // aiAddressTimeout bounds the whole test of the new AI addresses, with the

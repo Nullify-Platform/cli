@@ -164,7 +164,7 @@ func TestSetupWritesScopesOnlyForAnOlderChart(t *testing.T) {
 			values.Identity.Scopes = tt.planned
 			r := &setupRun{s: s, values: values, oidcScopes: tt.supports}
 
-			path, err := r.olderChartScopes()
+			path, err := r.olderChartScopes(t.Context())
 
 			require.NoError(t, err)
 			t.Cleanup(func() {
