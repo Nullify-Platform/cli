@@ -1,7 +1,6 @@
 package operator
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -16,7 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
-	"github.com/nullify-platform/cli/selfhosted/internal/redact"
+	"github.com/nullify-platform/cli/selfhosted/redact"
 	"github.com/nullify-platform/cli/selfhosted/release"
 )
 
@@ -67,12 +66,12 @@ func configInitCommand(s *settings) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var claims *LicenseClaims
 			if s.g.license != "" {
-				_, c, err := s.licenseClaims()
+				lic, err := s.localLicense()
 				if err != nil {
 					return err
 				}
-				claims = &c
-				a.licensePentests = slices.Contains(c.Products, productPentest)
+				claims = &lic.claims
+				a.licensePentests = slices.Contains(claims.Products, productPentest)
 			}
 			a.applyInstallProfile(s.installProfileWith(claims))
 			var cluster *kube
@@ -311,16 +310,11 @@ func (s *settings) chartWithoutCluster() (chartSource, error) {
 // kind, namespace and name.
 func manifestObjects(manifest []byte, namespace string) (map[string]string, error) {
 	objects := map[string]string{}
-	decoder := yaml.NewDecoder(bytes.NewReader(manifest))
-	for {
-		var object map[string]any
-		err := decoder.Decode(&object)
-		if errors.Is(err, io.EOF) {
-			return objects, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("decode the manifest: %w", err)
-		}
+	documents, err := decodeManifest[map[string]any](string(manifest))
+	if err != nil {
+		return nil, err
+	}
+	for _, object := range documents {
 		if len(object) == 0 {
 			continue
 		}
@@ -336,6 +330,7 @@ func manifestObjects(manifest []byte, namespace string) (map[string]string, erro
 		}
 		objects[key] = string(encoded)
 	}
+	return objects, nil
 }
 
 func diffObjects(before, after map[string]string) ConfigDiff {

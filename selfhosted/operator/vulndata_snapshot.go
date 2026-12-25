@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nullify-platform/cli/selfhosted/release"
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 // DBSnapshotFormat is the format of a vulnerability database snapshot descriptor.
@@ -46,29 +47,29 @@ type DBSnapshotImport struct {
 
 // readDBSnapshotDescriptor reads the descriptor at descriptorPath and checks it against its release key signature
 // (<descriptor>.sig). It returns the descriptor and the release key that signed it.
-func readDBSnapshotDescriptor(keys release.KeySet, now time.Time, descriptorPath string) (DBSnapshotDescriptor, release.Key, error) {
+func readDBSnapshotDescriptor(keys trust.KeySet, now time.Time, descriptorPath string) (DBSnapshotDescriptor, trust.Key, error) {
 	raw, err := os.ReadFile(descriptorPath)
 	if err != nil {
-		return DBSnapshotDescriptor{}, release.Key{}, err
+		return DBSnapshotDescriptor{}, trust.Key{}, err
 	}
 	sig, err := os.ReadFile(descriptorPath + ".sig")
 	if err != nil {
-		return DBSnapshotDescriptor{}, release.Key{}, fmt.Errorf("read the snapshot descriptor signature: %w", err)
+		return DBSnapshotDescriptor{}, trust.Key{}, fmt.Errorf("read the snapshot descriptor signature: %w", err)
 	}
 	var d DBSnapshotDescriptor
 	if err := json.Unmarshal(raw, &d); err != nil {
-		return DBSnapshotDescriptor{}, release.Key{}, fmt.Errorf("%w: snapshot descriptor %s: %w", ErrInvalidOption, descriptorPath, err)
+		return DBSnapshotDescriptor{}, trust.Key{}, fmt.Errorf("%w: snapshot descriptor %s: %w", ErrInvalidOption, descriptorPath, err)
 	}
 	signedAt, err := time.Parse(time.RFC3339, d.BuiltAt)
 	if err != nil {
 		signedAt = now
 	}
-	key, err := release.VerifyBlob(keys, signedAt, raw, sig)
+	key, err := keys.VerifyBlob(raw, sig, signedAt)
 	if err != nil {
-		return DBSnapshotDescriptor{}, release.Key{}, fmt.Errorf("verify %s: %w", descriptorPath, err)
+		return DBSnapshotDescriptor{}, trust.Key{}, fmt.Errorf("verify %s: %w", descriptorPath, err)
 	}
 	if d.Format != DBSnapshotFormat || !dbSnapshotID.MatchString(d.ID) || d.SizeBytes <= 0 {
-		return DBSnapshotDescriptor{}, release.Key{}, fmt.Errorf("%w: %s is not a %s descriptor", ErrInvalidOption, descriptorPath, DBSnapshotFormat)
+		return DBSnapshotDescriptor{}, trust.Key{}, fmt.Errorf("%w: %s is not a %s descriptor", ErrInvalidOption, descriptorPath, DBSnapshotFormat)
 	}
 	return d, key, nil
 }
@@ -77,7 +78,7 @@ func readDBSnapshotDescriptor(keys release.KeySet, now time.Time, descriptorPath
 // (<descriptor>.sig), and the dump <id>.dump next to it against the size and SHA-256 that the descriptor names.
 // It returns the object keys of the snapshot prefix that the first import reads: <prefix>/<id>.dump and
 // <prefix>/current.json(.sig).
-func verifyDBSnapshot(keys release.KeySet, now time.Time, descriptorPath, bucket, prefix string) (DBSnapshotImport, error) {
+func verifyDBSnapshot(keys trust.KeySet, now time.Time, descriptorPath, bucket, prefix string) (DBSnapshotImport, error) {
 	d, key, err := readDBSnapshotDescriptor(keys, now, descriptorPath)
 	if err != nil {
 		return DBSnapshotImport{}, err

@@ -3,9 +3,12 @@ package operator
 import (
 	"bytes"
 	"cmp"
+	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -256,6 +259,56 @@ func TestAFailedConfigSetGivesTheAIKeysTheirEarlierValue(t *testing.T) {
 			got := regexp.MustCompile(`get deployment,statefulset,daemonset|patch secret nullify-ai|rollout restart|rollout status|rollback nullify 3`).FindAllString(strings.Join(loggedCalls(t, calls), "\n"), -1)
 			require.Equal(t, tt.wantOrder, got)
 			require.NotContains(t, out.String()+err.Error(), "fw-new-key")
+		})
+	}
+}
+
+func TestConfigSetDoesTheRestartThatAnEarlierRunDidNotDo(t *testing.T) {
+	const values = `{"domain":"nullify.example.com","admin":{"email":"admin@example.com"},"platform":"onprem","webhooks":"direct","postgresql":{"mode":"external","external":{"host":"db.example.com"}},"objectStore":{"mode":"external"},` +
+		`"observability":{"mode":"off"},"advanced":{"install":{"testInstall":true}},"ai":{"providers":[{"type":"fireworks","auth":{"apiKeySecret":{"name":"nullify-ai","key":"fireworks-api-key"}}}]}}`
+	const (
+		write   = "patch secret nullify-ai"
+		restart = "rollout restart"
+		status  = "rollout status"
+		clear   = "annotate secret nullify-ai " + unreadKeysAnnotation + "-"
+		stored  = "get secret nullify-setup --ignore-not-found -o name"
+	)
+	oldKey := fmt.Sprintf(`{"metadata":{"name":"nullify-ai"},"data":{"fireworks-api-key":%q}}`, base64.StdEncoding.EncodeToString([]byte("fw-old-key")))
+	newKey := base64.StdEncoding.EncodeToString([]byte("fw-new-key"))
+	failedRestart := response{match: "kubectl*rollout restart*", exit: 1, stderr: "timed out"}
+	for _, tt := range []struct {
+		name      string
+		args      []string
+		secret    string
+		responses []response
+		wantErr   error
+		wantOrder []string
+	}{
+		{name: "new values and a new key", args: []string{"features.dast=true"}, secret: oldKey,
+			wantOrder: []string{write, stored, restart, status, clear}},
+		{name: "a restart that fails keeps the mark and the new values", args: []string{"features.dast=true"}, secret: oldKey, responses: []response{failedRestart}, wantErr: ErrCommand,
+			wantOrder: []string{write, stored, restart}},
+		{name: "the same key after a failed restart", secret: fmt.Sprintf(`{"metadata":{"name":"nullify-ai","annotations":{%q:"true"}},"data":{"fireworks-api-key":%q}}`, unreadKeysAnnotation, newKey),
+			wantOrder: []string{restart, status, clear}},
+		{name: "the same key that the Deployments read", secret: fmt.Sprintf(`{"metadata":{"name":"nullify-ai"},"data":{"fireworks-api-key":%q}}`, newKey)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			runHolder(t, "me@host/run-1")
+			t.Setenv("TEST_FIREWORKS_KEY", "fw-new-key")
+			calls := fakeToolsWithInput(t, slices.Concat(tt.responses, []response{
+				{match: "helm*get manifest*", out: "kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{\"publicURL\":{\"ui\":\"https://nullify.example.com\"}}'}\n"},
+				{match: "kubectl*get secret nullify-ai*", out: tt.secret},
+				{match: "kubectl*get deployment --selector*", out: "deployment.apps/nullify-api\n"},
+			}, healthyRelease(t, values)))
+			patches := recordPatches(t, calls)
+			root, _ := commandRoot(t, append([]string{"--kube-context", "prod", "config", "set", "--chart", "/chart", "--apply", "--yes", "--fireworks-api-key", "env:TEST_FIREWORKS_KEY"}, tt.args...)...)
+
+			require.ErrorIs(t, root.Execute(), tt.wantErr)
+
+			got := regexp.MustCompile(`patch secret nullify-ai|rollout restart|rollout status|annotate secret .*|`+stored).FindAllString(strings.Join(loggedCalls(t, calls), "\n"), -1)
+			require.Equal(t, tt.wantOrder, got)
+			require.Equal(t, strings.Count(strings.Join(got, "\n"), write), strings.Count(string(mustRead(t, patches)), unreadKeysAnnotation))
 		})
 	}
 }

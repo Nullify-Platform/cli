@@ -270,6 +270,9 @@ func TestCertificateFileResult(t *testing.T) {
 	other := certificateFileResult(wildcard, []string{"nullify.acme.test"}, now, testRoots(wildcard))
 	require.Equal(t, statusFail, other.status)
 	require.Contains(t, other.detail, "nullify.acme.test")
+	child := certificateFileResult(wildcard, []string{"app.example.com", "dex.app.example.com"}, now, testRoots(wildcard))
+	require.Equal(t, "the certificate does not cover dex.app.example.com", child.detail)
+	require.Contains(t, child.fix, "names each of these hosts: app.example.com, dex.app.example.com.")
 
 	soon := testCertificate(t, []string{"example.com"}, now.AddDate(0, -1, 0), now.AddDate(0, 0, 5))
 	require.Equal(t, statusWarn, certificateFileResult(soon, []string{"example.com"}, now, testRoots(soon)).status)

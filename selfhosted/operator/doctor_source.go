@@ -348,7 +348,7 @@ func checkInstalledLicense(ctx context.Context, k *kube, values *chartValues, r 
 	}
 	installID := strings.TrimSpace(string(generated["install-id"]))
 	if installID == "" {
-		r.add(checkResult{check: "license", status: statusWarn, detail: "the install id is not known yet, so the licence is not checked against it", fix: secretsInitFix})
+		r.add(checkResult{check: "license", status: statusWarn, detail: "the install id is not known yet, so the licence is not checked against it", fix: secretsInitFix, remedy: remedySecretsInit})
 		return LicenseSummary{}, false
 	}
 	profile := values.InstallProfile()

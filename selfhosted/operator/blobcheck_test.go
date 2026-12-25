@@ -1,38 +1,10 @@
 package operator
 
 import (
-	"crypto/x509"
-	"encoding/pem"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
-
-func TestBlobTLSClientVerifiesMinIOServerName(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	t.Cleanup(server.Close)
-	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
-
-	client, err := blobTLSClient(ca, "example.com")
-	require.NoError(t, err)
-	t.Cleanup(client.CloseIdleConnections)
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
-	require.NoError(t, err)
-	response, err := client.Do(request)
-	require.NoError(t, err)
-	require.NoError(t, response.Body.Close())
-
-	wrongName, err := blobTLSClient(ca, "wrong.minio")
-	require.NoError(t, err)
-	t.Cleanup(wrongName.CloseIdleConnections)
-	_, err = wrongName.Do(request) //nolint:bodyclose // the TLS handshake fails, so there is no body
-	var hostnameError x509.HostnameError
-	require.ErrorAs(t, err, &hostnameError)
-}
 
 func TestToolboxBlobPresignEndpoint(t *testing.T) {
 	template := podTemplate{Spec: mustMap(t, `

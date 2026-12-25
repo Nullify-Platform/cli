@@ -836,7 +836,7 @@ func usageExport(ctx context.Context, k *kube, o usageExportOptions, now time.Ti
 		}
 	}
 
-	report, summary, err := k.usageExporter().Export(ctx, UsageRequest{
+	report, summary, err := clusterUsageExporter{k: k}.Export(ctx, UsageRequest{
 		From:           from,
 		To:             to,
 		LicenseSecret:  licenseSecret,
@@ -853,8 +853,8 @@ func usageExport(ctx context.Context, k *kube, o usageExportOptions, now time.Ti
 		_, _ = fmt.Fprintf(k.stdout, "wrote %s for licence %s, %s to %s, %d AI usage lines, %d scan lines, %d.%06d platform credits\n", o.output, summary.LicenseID, from.Format(time.DateOnly), to.Format(time.DateOnly), summary.AILines, summary.ScanLines, *charge/1_000_000, *charge%1_000_000)
 		return nil
 	}
-	_, _ = fmt.Fprintf(k.stdout, "wrote %s: licence %s, %s to %s, %d AI usage lines, %d scan lines, US$%.2f\n",
-		o.output, summary.LicenseID, from.Format(time.DateOnly), to.Format(time.DateOnly), summary.AILines, summary.ScanLines, float64(summary.TotalUSDMicros)/1e6)
+	_, _ = fmt.Fprintf(k.stdout, "wrote %s: licence %s, %s to %s, %d AI usage lines, %d scan lines\n",
+		o.output, summary.LicenseID, from.Format(time.DateOnly), to.Format(time.DateOnly), summary.AILines, summary.ScanLines)
 	return nil
 }
 

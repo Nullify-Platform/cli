@@ -49,6 +49,7 @@ const githubAppCheck = "github app"
 
 type githubApp struct {
 	Slug        string            `json:"slug"`
+	HTMLURL     string            `json:"html_url,omitempty"`
 	ClientID    string            `json:"client_id"`
 	Permissions map[string]string `json:"permissions"`
 	Events      []string          `json:"events"`

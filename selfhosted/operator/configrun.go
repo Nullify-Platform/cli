@@ -103,11 +103,15 @@ func (r *configRun) apply(ctx context.Context) error {
 		return err
 	}
 	r.started = true
-	if r.snapshots, err = writeSecretKeys(ctx, k, r.o.secrets); err != nil {
+	if r.snapshots, err = writeSecretKeys(ctx, k, r.o.secrets, map[string]string{unreadKeysAnnotation: "true"}); err != nil {
 		return err
 	}
 	if !r.valuesChange {
-		if err := restartDeployments(ctx, k, out, r.options.timeout); err != nil {
+		if err := restartForKeys(ctx, k, out, r.options.timeout, r.o.newKeys()); err != nil {
+			return err
+		}
+		r.kept = true
+		if err := recordReleaseValues(context.WithoutCancel(ctx), k); err != nil {
 			return err
 		}
 		setData(out, r.result)
@@ -160,9 +164,9 @@ func (r *configRun) record(runCtx context.Context, runErr error) error {
 		return errors.Join(runErr, fmt.Errorf("release %s has the new values, but %w. Run the same command again to record them", k.release, err))
 	}
 	r.result.Revision, _ = currentRevision(ctx, k)
-	if r.o.writesSecrets() {
-		if err := restartDeployments(runCtx, k, out, r.options.timeout); err != nil {
-			return errors.Join(runErr, fmt.Errorf("release %s has the new values and the new Secret keys, but its Deployments did not all restart to read the keys: %w. Run %s", k.release, err, r.restartHint()))
+	if newKeys := r.o.newKeys(); len(newKeys) > 0 {
+		if err := restartForKeys(runCtx, k, out, r.options.timeout, newKeys); err != nil {
+			return errors.Join(runErr, fmt.Errorf("release %s has the new values and the new Secret keys, but the restart of its Deployments did not finish: %w. Run the same command again, or %s", k.release, err, r.restartHint()))
 		}
 	}
 	setData(out, r.result)
@@ -180,7 +184,7 @@ func (r *configRun) undo(ctx context.Context, runErr error) error {
 		if len(r.snapshots) == 0 {
 			return errors.Join(runErr, restoreErr)
 		}
-		return errors.Join(fmt.Errorf("%w.%s", runErr, restored), restoreErr, restartDeployments(ctx, k, out, cleanupTimeout(r.options.timeout)))
+		return errors.Join(fmt.Errorf("%w.%s", runErr, restored), restoreErr, restartForKeys(ctx, k, out, cleanupTimeout(r.options.timeout), existingSecrets(r.snapshots)))
 	}
 	if r.again {
 		return fmt.Errorf("%w. Release %s keeps these values: the CLI does not roll back to revision %d, which helm did not complete. Fix the cause and run the same command again", runErr, k.release, last.Version)

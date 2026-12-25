@@ -1,17 +1,13 @@
 package operator
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"slices"
 	"strings"
-
-	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -64,7 +60,7 @@ func checkAdmissionPolicies(ctx context.Context, k *kube, r *report) {
 	}
 	r.add(checkResult{check: admissionCheck, status: statusFail,
 		detail: strings.Join(problems, "; ") + ". The limits on the service accounts of the release do not hold",
-		fix:    policyFix})
+		fix:    policyFix, remedy: remedyPolicies})
 }
 
 const policyFix = "nullify selfhosted doctor --fix --apply, with an account that can write them"
@@ -109,7 +105,8 @@ func restorePolicies(ctx context.Context, k *kube) error {
 		}
 		return nil
 	}
-	return errors.Join(write(missing, k.create), write(changed, k.replace))
+	create := func(ctx context.Context, manifest []byte) error { return k.create(ctx, manifest) }
+	return errors.Join(write(missing, create), write(changed, k.replace))
 }
 
 // ownedByHelm encodes a rendered object with the marks that helm adds to the
@@ -129,16 +126,11 @@ func ownedByHelm(k *kube, object map[string]any) ([]byte, error) {
 // renderedPolicies returns the admission policies and bindings of a manifest.
 func renderedPolicies(manifest []byte) ([]admissionObject, error) {
 	var policies []admissionObject
-	decoder := yaml.NewDecoder(bytes.NewReader(manifest))
-	for {
-		var rendered map[string]any
-		err := decoder.Decode(&rendered)
-		if errors.Is(err, io.EOF) {
-			return policies, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("decode the manifest of the release: %w", err)
-		}
+	documents, err := decodeManifest[map[string]any](string(manifest))
+	if err != nil {
+		return nil, err
+	}
+	for _, rendered := range documents {
 		if rendered["kind"] != policyKind && rendered["kind"] != policyBindingKind {
 			continue
 		}
@@ -154,6 +146,7 @@ func renderedPolicies(manifest []byte) ([]admissionObject, error) {
 		}
 		policies = append(policies, object)
 	}
+	return policies, nil
 }
 
 func policyProblems(wanted, live []admissionObject) (missing, changed []admissionObject) {

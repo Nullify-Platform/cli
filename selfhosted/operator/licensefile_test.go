@@ -313,7 +313,7 @@ func TestCheckLicenseReadsTheInstallID(t *testing.T) {
 			want:      licenseNotChecked(`read Secret nullify-generated: command failed: kubectl get secret: exit 1: Error from server (Forbidden): secrets "nullify-generated" is forbidden`)},
 		{name: "a generated Secret without the install id",
 			generated: response{match: "kubectl * get secret nullify-generated *", out: `{"data":{}}`},
-			want:      checkResult{check: "license", status: statusWarn, detail: "the install id is not known yet, so the licence is not checked against it", fix: secretsInitFix}},
+			want:      checkResult{check: "license", status: statusWarn, detail: "the install id is not known yet, so the licence is not checked against it", fix: secretsInitFix, remedy: remedySecretsInit}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

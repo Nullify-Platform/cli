@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/selfhosted/release"
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 func newRegistry(t *testing.T) release.Registry {
@@ -270,7 +271,7 @@ func TestMirrorReleaseFailsOnMissingImage(t *testing.T) {
 func TestMirrorBundle(t *testing.T) {
 	f := newFixture(t, time.Now())
 	cache := release.NewCache(t.TempDir())
-	imported, err := Import(context.Background(), f.write(t, t.TempDir(), f.entries), release.Keys{f.signer.key}, cache, Options{})
+	imported, err := Import(context.Background(), f.write(t, t.TempDir(), f.entries), trust.KeySet{f.signer.key}, cache, Options{})
 	require.NoError(t, err)
 	target := newRegistry(t)
 
@@ -293,7 +294,7 @@ func TestMirrorBundle(t *testing.T) {
 func TestMirrorBundleSkipsOverriddenImages(t *testing.T) {
 	f := newFixture(t, time.Now())
 	cache := release.NewCache(t.TempDir())
-	imported, err := Import(context.Background(), f.write(t, t.TempDir(), f.entries), release.Keys{f.signer.key}, cache, Options{})
+	imported, err := Import(context.Background(), f.write(t, t.TempDir(), f.entries), trust.KeySet{f.signer.key}, cache, Options{})
 	require.NoError(t, err)
 
 	mirrored, err := MirrorBundleSkipping(context.Background(), imported.Dir, imported.Manifest, map[string]bool{"nullify/api": true}, Target{Registry: newRegistry(t)})
@@ -305,7 +306,7 @@ func TestMirrorBundleSkipsOverriddenImages(t *testing.T) {
 func TestMirrorBundleRefusesUnpinnedDigest(t *testing.T) {
 	f := newFixture(t, time.Now())
 	cache := release.NewCache(t.TempDir())
-	imported, err := Import(context.Background(), f.write(t, t.TempDir(), f.entries), release.Keys{f.signer.key}, cache, Options{})
+	imported, err := Import(context.Background(), f.write(t, t.TempDir(), f.entries), trust.KeySet{f.signer.key}, cache, Options{})
 	require.NoError(t, err)
 	m := *imported.Manifest
 	m.Images = []release.Image{{Name: "api", Digest: "sha256:" + strings.Repeat("cd", 32)}}
@@ -328,7 +329,7 @@ func TestMirrorBundleCopiesExactlyThePinnedImages(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t, time.Now())
 			cache := release.NewCache(t.TempDir())
-			imported, err := Import(context.Background(), f.write(t, t.TempDir(), f.entries), release.Keys{f.signer.key}, cache, Options{})
+			imported, err := Import(context.Background(), f.write(t, t.TempDir(), f.entries), trust.KeySet{f.signer.key}, cache, Options{})
 			require.NoError(t, err)
 			m := *imported.Manifest
 			m.Images = tt.images(imported.Manifest.Images[0])

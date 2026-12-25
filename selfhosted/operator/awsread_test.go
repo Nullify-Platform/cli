@@ -22,7 +22,7 @@ func TestCheckTerraformModuleReadsTheSandboxSecurityGroup(t *testing.T) {
 		{name: "every port is open", rules: dns + "," + api, wantStatus: statusPass,
 			wantDetail: "security group sg-1 of the sandbox Pods opens udp 53, tcp 53 and tcp 8084 to sg-nodes (read from AWS). Not proved: that this is where the nodes of the cluster are"},
 		{name: "DNS is closed", rules: api, wantStatus: statusFail,
-			wantDetail: "security group sg-1 of the sandbox Pods does not open udp 53, tcp 53 to the cluster (read from AWS), so the sandboxes resolve no name or do not reach the API"},
+			wantDetail: "security group sg-1 of the sandbox Pods does not open udp 53, tcp 53 to the cluster (read from AWS), so the sandboxes resolve no name, or do not reach the API or the object store"},
 		{name: "only a public range is open", rules: `{"IsEgress":true,"IpProtocol":"-1","FromPort":-1,"ToPort":-1,"CidrIpv4":"8.0.0.0/7"}`, wantStatus: statusWarn,
 			wantDetail: "security group sg-1 of the sandbox Pods opens udp 53, tcp 53, tcp 8084 only to 8.0.0.0/7 (read from AWS). It is not known if the nodes of the cluster have addresses there"},
 		{name: "a public range opens only some ports", rules: `{"IsEgress":true,"IpProtocol":"tcp","FromPort":0,"ToPort":65535,"CidrIpv4":"8.0.0.0/7"}`, wantStatus: statusFail,
@@ -81,6 +81,73 @@ func TestALBCertificateResult(t *testing.T) {
 
 			require.Equal(t, tt.wantStatus, got.status)
 			require.Contains(t, got.detail, tt.wantDetail)
+		})
+	}
+}
+
+func TestCheckTerraformModuleNeedsThePortOfTheInReleaseObjectStore(t *testing.T) {
+	const ports = `{"IsEgress":true,"IpProtocol":"udp","FromPort":53,"ToPort":53,"CidrIpv4":"10.0.0.0/8"},{"IsEgress":true,"IpProtocol":"tcp","FromPort":53,"ToPort":8084,"CidrIpv4":"10.0.0.0/8"}`
+	for _, tt := range []struct {
+		name, mode, rules      string
+		wantStatus, wantDetail string
+	}{
+		{name: "an external store", mode: "external", rules: ports, wantStatus: statusPass, wantDetail: "opens udp 53, tcp 53 and tcp 8084 to 10.0.0.0/8"},
+		{name: "no rule for the store", mode: "internal", rules: ports, wantStatus: statusFail, wantDetail: "does not open tcp 9000 to the cluster"},
+		{name: "a rule for the store", mode: "internal", rules: ports + `,{"IsEgress":true,"IpProtocol":"tcp","FromPort":9000,"ToPort":9000,"CidrIpv4":"10.0.0.0/8"}`,
+			wantStatus: statusPass, wantDetail: "opens udp 53, tcp 53, tcp 8084 and tcp 9000 to 10.0.0.0/8"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{
+				{match: "kubectl*get nodes*", out: awsNodes},
+				{match: "aws ec2 describe-security-group-rules*", out: `{"SecurityGroupRules":[` + tt.rules + `]}`},
+			})
+			values := &chartValues{}
+			values.ObjectStore.Mode = tt.mode
+			values.Advanced.Jobs.Sandbox.SecurityGroupIDs = []string{"sg-1"}
+			r := &report{table: true}
+
+			checkTerraformModule(t.Context(), testKube(), values, r)
+
+			require.Len(t, r.results, 1)
+			require.Equal(t, tt.wantStatus, r.results[0].status)
+			require.Contains(t, r.results[0].detail, tt.wantDetail)
+		})
+	}
+}
+
+func TestSetupReadsTheCertificateOfEachIngress(t *testing.T) {
+	const app, hooks = "arn:aws:acm:eu-west-1:000000000000:certificate/app", "arn:aws:acm:eu-west-1:000000000000:certificate/hooks"
+	for _, tt := range []struct {
+		name        string
+		annotations map[string]string
+		publicApp   bool
+		want        []string
+	}{
+		{name: "one certificate for both", want: []string{statusFail}},
+		{name: "a certificate for the webhook host", annotations: map[string]string{albCertificateAnnotation: hooks}, want: []string{statusPass, statusPass}},
+		{name: "a public app keeps its certificate", annotations: map[string]string{albCertificateAnnotation: hooks}, publicApp: true, want: []string{statusPass, statusPass}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{
+				{match: "kubectl*get nodes*", out: awsNodes},
+				{match: "aws acm describe-certificate*" + app + "*", out: `{"Certificate":{"Status":"ISSUED","DomainName":"nullify.acme.example"}}`},
+				{match: "aws acm describe-certificate*" + hooks + "*", out: `{"Certificate":{"Status":"ISSUED","DomainName":"hooks.acme.example"}}`},
+			})
+			values := &chartValues{Platform: "eks"}
+			values.TLS.Mode, values.Ingress.ClassName = "upstream", albIngressClass
+			values.Ingress.Annotations = map[string]string{albCertificateAnnotation: app}
+			values.Exposure.AllowPublicApp = tt.publicApp
+			values.Exposure.Webhooks.Host, values.Exposure.Webhooks.Annotations = "hooks.acme.example", tt.annotations
+			values.facts.PublicURL = map[string]string{"api": "https://nullify.acme.example/api"}
+			r := &report{table: true}
+
+			(&setupCheck{k: testKube(), a: &answers{}, values: values}).checkCertificate(t.Context(), r)
+
+			var got []string
+			for _, result := range r.results {
+				got = append(got, result.status)
+			}
+			require.Equal(t, tt.want, got)
 		})
 	}
 }

@@ -75,6 +75,7 @@ func preflight(ctx context.Context, k *kube, values *chartValues, r *report) {
 	checkLoadBalancers(ctx, k, values, r)
 	checkSourceControl(ctx, values, r)
 	checkCapacity(ctx, k, values, r)
+	checkSandboxCapacity(ctx, k, values, r)
 	checkJobRoom(ctx, k, values, r)
 	checkAI(values, r)
 	checkInstalledPentestModel(ctx, k, values, r)
@@ -444,8 +445,17 @@ func runningPlugin(names, prefixes []string) string {
 // a change of the values.
 func reviseUpgrade(ctx context.Context, k *kube) func(checkResult) checkResult {
 	return func(result checkResult) checkResult {
-		return allowInstalledSandboxFault(ctx, k, madeBySecretsInit(result))
+		return allowSmallSandboxNodes(allowInstalledSandboxFault(ctx, k, madeBySecretsInit(result)))
 	}
+}
+
+// allowSmallSandboxNodes makes the row of sandbox nodes that are too small a
+// warning: the installed release runs on those nodes already.
+func allowSmallSandboxNodes(result checkResult) checkResult {
+	if result.check == sandboxCapacityCheck && result.status == statusFail {
+		result.status = statusWarn
+	}
+	return result
 }
 
 // allowInstalledSandboxFault makes the row of a network plugin that leaves the
@@ -453,7 +463,7 @@ func reviseUpgrade(ctx context.Context, k *kube) func(checkResult) checkResult {
 // change does not make it worse, and can be the change that corrects something
 // else. A change that introduces the fault still fails.
 func allowInstalledSandboxFault(ctx context.Context, k *kube, result checkResult) checkResult {
-	if result.check != cniCheck || result.status != statusFail || !slices.Contains([]string{sandboxIsolationFix, podENIFix}, result.fix) {
+	if result.check != cniCheck || result.status != statusFail || result.remedy != remedySandboxNetwork {
 		return result
 	}
 	installed, err := installedRelease(ctx, k)
@@ -557,7 +567,7 @@ func cniEnforcement(names []string, daemonSet, configMap []byte, values *chartVa
 	unknown := checkResult{check: cniCheck, status: statusWarn,
 		detail: "no known network plugin found; no sandbox guest starts until its isolation probe proves that NetworkPolicy is enforced"}
 	if values.Platform == "eks" && len(values.Advanced.Jobs.Sandbox.SecurityGroupIDs) == 0 {
-		unknown.fix = sandboxIsolationFix
+		unknown.fix, unknown.remedy = sandboxIsolationFix, remedySandboxNetwork
 	}
 	return unknown
 }
@@ -575,15 +585,15 @@ func vpcCNISandboxes(vpc vpcCNI, values *chartValues) checkResult {
 	case len(values.Advanced.Jobs.Sandbox.SecurityGroupIDs) > 0:
 		result.status = statusFail
 		result.detail = "advanced.jobs.sandbox.securityGroupIds has no effect, because the Amazon VPC CNI runs with security groups for Pods off; the release refuses to start a sandbox"
-		result.fix = podENIFix
+		result.fix, result.remedy = podENIFix, remedySandboxNetwork
 	case values.Advanced.NetworkPolicy.CoversNodeAddresses:
 		result.status = statusFail
 		result.detail = "the Amazon VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane, and advanced.networkPolicy.coversNodeAddresses counts only with Calico or Cilium as the network policy engine, which this cluster does not run; the release refuses to start every sandbox"
-		result.fix = sandboxIsolationFix
+		result.fix, result.remedy = sandboxIsolationFix, remedySandboxNetwork
 	default:
 		result.status = statusFail
 		result.detail = "the Amazon VPC CNI does not apply NetworkPolicy to the addresses of the nodes and the control plane, so the release refuses to start every sandbox and no dependency scan finishes"
-		result.fix = sandboxIsolationFix
+		result.fix, result.remedy = sandboxIsolationFix, remedySandboxNetwork
 	}
 	return result
 }

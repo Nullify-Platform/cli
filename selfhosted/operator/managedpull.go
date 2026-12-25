@@ -27,7 +27,7 @@ const managedPullNote = "Images: the release pulls from the Nullify registry, so
 // their choice when they set the pull credentials or the pull Secrets, and a
 // release that pulls from another registry (a mirror) needs none.
 func (s *settings) managedPullValues(claims LicenseClaims, values *chartValues, files map[string]any) (map[string]any, error) {
-	if !s.installProfileFor(claims).CanCallDistribution() || !s.signedChart {
+	if !s.installProfileFor(claims).CanCallDistribution() || s.chart != "" {
 		return nil, nil
 	}
 	if _, set := valuesAt(files, pullCredentialsEnabledPath); set {

@@ -2,7 +2,6 @@ package operator
 
 import (
 	"bufio"
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -20,7 +19,6 @@ import (
 
 	"github.com/spf13/cobra"
 	"golang.org/x/mod/semver"
-	"gopkg.in/yaml.v3"
 )
 
 // releaseOptions are the install and upgrade inputs.
@@ -784,8 +782,8 @@ func deleteTaskJobs(ctx context.Context, k *kube, jobsNamespace string) error {
 // release. A purge that stopped halfway has no installed release, and the
 // script of the newest release also removes what is left.
 func (s *settings) chartOfPurge(cmd *cobra.Command, k *kube) (chartSource, func(), error) {
-	if s.chart != "" || s.opts.DefaultChart != "" {
-		chart, err := resolveChart(s.chart, s.version, s.opts.DefaultChart)
+	if s.chart != "" {
+		chart, err := resolveChart(s.chart, s.version)
 		return chart, func() {}, err
 	}
 	installed, err := k.releaseInstalled(cmd.Context())
@@ -1164,17 +1162,11 @@ func releaseClusters(ctx context.Context, k *kube) (kept, deleted []string, err 
 		return nil, nil, fmt.Errorf("read the manifest of release %s: %w", k.release, err)
 	}
 
-	decoder := yaml.NewDecoder(bytes.NewReader(out))
-	for {
-		var object manifestCluster
-		err := decoder.Decode(&object)
-		if errors.Is(err, io.EOF) {
-			return kept, deleted, nil
-		}
-		if err != nil {
-			return nil, nil, fmt.Errorf("decode the manifest of release %s: %w", k.release, err)
-		}
-
+	objects, err := decodeManifest[manifestCluster](string(out))
+	if err != nil {
+		return nil, nil, fmt.Errorf("release %s: %w", k.release, err)
+	}
+	for _, object := range objects {
 		_, policy := object.Metadata.Annotations[keepPolicy]
 		items := []manifestCluster{object}
 		if strings.HasSuffix(object.Kind, "List") {
@@ -1190,6 +1182,7 @@ func releaseClusters(ctx context.Context, k *kube) (kept, deleted []string, err 
 			}
 		}
 	}
+	return kept, deleted, nil
 }
 
 // manifestCluster is the part of a document of a stored release manifest that

@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 func TestVerifyManifest(t *testing.T) {
@@ -37,6 +39,9 @@ func TestVerifyManifest(t *testing.T) {
 	traversalNotes := *v3
 	traversalNotes.Notes = &File{File: "../notes.md", SHA256: hex.EncodeToString(make([]byte, 32))}
 
+	uncheckedBinary := *v2
+	uncheckedBinary.Binaries = []Binary{{Archive: "nullify_linux_amd64.tar.gz", Platform: "linux/amd64"}}
+
 	tests := []struct {
 		name    string
 		m       *Manifest
@@ -48,13 +53,14 @@ func TestVerifyManifest(t *testing.T) {
 		{name: "unknown schema", m: schema5, wantErr: ErrUnsupportedSchema},
 		{name: "schema 3 without upgrade rules", m: v3MissingUpgrade, wantErr: ErrInvalidManifest},
 		{name: "bad chart digest", m: badDigest, wantErr: ErrInvalidManifest},
+		{name: "CLI archive without a SHA-256", m: &uncheckedBinary, wantErr: ErrInvalidManifest},
 		{name: "notes file outside the release directory", m: &traversalNotes, wantErr: ErrInvalidManifest},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			raw := mustJSON(t, tt.m)
 
-			got, err := VerifyManifest(Keys{s.key}, now, raw, s.sign(t, raw))
+			got, err := VerifyManifest(trust.KeySet{s.key}, now, raw, s.sign(t, raw))
 			require.ErrorIs(t, err, tt.wantErr)
 			if tt.wantErr == nil {
 				require.Equal(t, tt.m, got)

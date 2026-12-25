@@ -10,8 +10,8 @@ import (
 )
 
 // Options configure the commands that New returns. The zero value is the
-// public build: the licence check, the usage export and the object store
-// probe run in the cluster, with the api image of the installed release.
+// public build: the licence check runs in the cluster, with the api image of
+// the installed release.
 type Options struct {
 	// Use is the name of the command group. Empty uses "selfhosted".
 	Use string
@@ -20,23 +20,12 @@ type Options struct {
 	// License verifies licences. Nil runs the license-verify Job in the
 	// cluster (LicenseVerifyJob).
 	License LicenseAuthority
-	// Usage writes the signed usage report. Nil runs the usage-export Job
-	// in the cluster (UsageExportJob).
-	Usage UsageExporter
-	// Blob probes the object store from this machine. Nil runs the
-	// object store checks of k8s-preflight in a toolbox Pod of the release.
-	Blob BlobProber
 	// Catalog is the model catalog that values init and doctor use. Nil
 	// uses DefaultCatalog.
 	Catalog *Catalog
-	// DefaultChart is the OCI chart that a command uses when no --chart is
-	// given and the release records no chart source. Empty asks for --chart.
-	DefaultChart string
 	// TestInstall bootstraps and tests a test-profile release. Nil refuses
 	// these commands on a test-profile release.
 	TestInstall TestInstallRunner
-	// Extra are more subcommands of the group.
-	Extra []*cobra.Command
 	// CLIVersion is the version of the CLI, for the version skew checks.
 	// Empty is a development build.
 	CLIVersion string
@@ -142,13 +131,6 @@ type LicenseProblem struct {
 	Detail string `json:"detail"`
 }
 
-// UsageExporter writes the signed usage report of an install.
-type UsageExporter interface {
-	// Export returns the signed nullify-usage/v2 report of [req.From,
-	// req.To) and its summary.
-	Export(ctx context.Context, req UsageRequest) ([]byte, UsageSummary, error)
-}
-
 // UsageRequest selects the period and the Secrets of a usage export.
 type UsageRequest struct {
 	From           time.Time
@@ -168,26 +150,6 @@ type UsageSummary struct {
 	// PlatformMicrocredits is the charge in millionths of a platform credit,
 	// for a licence with local credits.
 	PlatformMicrocredits *int64 `json:"platformMicrocredits,omitempty"`
-}
-
-// BlobProber checks from this machine that an object store supports
-// conditional writes and presigned URLs.
-type BlobProber interface {
-	Probe(ctx context.Context, target BlobTarget) error
-}
-
-// BlobTarget is the object store and the object that a probe writes.
-type BlobTarget struct {
-	Endpoint        string
-	Region          string
-	PathStyle       bool
-	AccessKeyID     string
-	SecretAccessKey string
-	Bucket          string
-	Object          string
-	// HTTPClient reaches the endpoint, for example with the CA of an
-	// in-cluster object store.
-	HTTPClient *http.Client
 }
 
 // TestInstallRunner runs the bootstrap and the end-to-end tests of a

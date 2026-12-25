@@ -11,7 +11,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io/fs"
 	"os"
@@ -26,11 +25,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/selfhosted/release"
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 type signer struct {
 	private *ecdsa.PrivateKey
-	key     release.Key
+	key     trust.Key
 }
 
 func newSigner(t *testing.T) signer {
@@ -39,8 +39,7 @@ func newSigner(t *testing.T) signer {
 	require.NoError(t, err)
 	der, err := x509.MarshalPKIXPublicKey(&private.PublicKey)
 	require.NoError(t, err)
-	key, err := release.ParseKey(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), time.Time{}, time.Time{})
-	require.NoError(t, err)
+	key := trust.Key{PublicKey: &private.PublicKey, Fingerprint: fmt.Sprintf("%x", sha256.Sum256(der))}
 	return signer{private: private, key: key}
 }
 
@@ -187,7 +186,7 @@ func TestImport(t *testing.T) {
 	path := f.write(t, t.TempDir(), f.entries)
 	cache := release.NewCache(filepath.Join(t.TempDir(), "releases"))
 
-	imported, err := Import(context.Background(), path, release.Keys{f.signer.key}, cache, Options{})
+	imported, err := Import(context.Background(), path, trust.KeySet{f.signer.key}, cache, Options{})
 	require.NoError(t, err)
 	require.Equal(t, "1.3.0", imported.Version)
 	require.Equal(t, filepath.Join(cache.Root(), "1.3.0"), imported.Dir)
@@ -195,11 +194,11 @@ func TestImport(t *testing.T) {
 	require.NoError(t, imported.IndexNotStored)
 	require.Equal(t, generated, imported.Index.GeneratedAt)
 
-	cached, err := cache.Manifest(release.Keys{f.signer.key}, time.Now(), "1.3.0")
+	cached, err := cache.Manifest(trust.KeySet{f.signer.key}, time.Now(), "1.3.0")
 	require.NoError(t, err)
 	require.Equal(t, f.manifest, cached)
 
-	again, err := Import(context.Background(), path, release.Keys{f.signer.key}, cache, Options{})
+	again, err := Import(context.Background(), path, trust.KeySet{f.signer.key}, cache, Options{})
 	require.NoError(t, err)
 	require.Equal(t, imported.Dir, again.Dir)
 
@@ -213,15 +212,15 @@ func TestImportKeepsNewerCachedIndex(t *testing.T) {
 	cache := release.NewCache(t.TempDir())
 	newer := mustJSON(t, release.Index{SchemaVersion: release.IndexSchemaV1, GeneratedAt: time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC),
 		Releases: []release.IndexEntry{{Version: "1.4.0", ReleaseJSONSHA256: sha256Hex([]byte("x"))}}})
-	_, err := cache.StoreIndex(release.Keys{f.signer.key}, time.Now(), newer, f.signer.sign(t, newer))
+	_, err := cache.StoreIndex(trust.KeySet{f.signer.key}, time.Now(), newer, f.signer.sign(t, newer))
 	require.NoError(t, err)
 
-	imported, err := Import(context.Background(), f.write(t, t.TempDir(), f.entries), release.Keys{f.signer.key}, cache, Options{})
+	imported, err := Import(context.Background(), f.write(t, t.TempDir(), f.entries), trust.KeySet{f.signer.key}, cache, Options{})
 	require.NoError(t, err)
 	require.ErrorIs(t, imported.IndexNotStored, release.ErrIndexReplayed)
 	require.Nil(t, imported.Index)
 
-	index, err := cache.Index(release.Keys{f.signer.key}, time.Now())
+	index, err := cache.Index(trust.KeySet{f.signer.key}, time.Now())
 	require.NoError(t, err)
 	latest, _ := index.Latest()
 	require.Equal(t, "1.4.0", latest.Version)
@@ -230,41 +229,41 @@ func TestImportKeepsNewerCachedIndex(t *testing.T) {
 func TestImportRefusesBadSignatures(t *testing.T) {
 	tests := []struct {
 		name    string
-		change  func(t *testing.T, f *fixture, path string) release.Keys
+		change  func(t *testing.T, f *fixture, path string) trust.KeySet
 		wantErr error
 	}{
 		{
 			name: "tampered signature",
-			change: func(t *testing.T, f *fixture, path string) release.Keys {
+			change: func(t *testing.T, f *fixture, path string) trust.KeySet {
 				require.NoError(t, os.WriteFile(path+".sig", newSigner(t).sign(t, []byte("other")), 0o600))
-				return release.Keys{f.signer.key}
+				return trust.KeySet{f.signer.key}
 			},
-			wantErr: release.ErrBadSignature,
+			wantErr: trust.ErrBadSignature,
 		},
 		{
 			name: "wrong key",
-			change: func(t *testing.T, _ *fixture, _ string) release.Keys {
-				return release.Keys{newSigner(t).key}
+			change: func(t *testing.T, _ *fixture, _ string) trust.KeySet {
+				return trust.KeySet{newSigner(t).key}
 			},
-			wantErr: release.ErrBadSignature,
+			wantErr: trust.ErrBadSignature,
 		},
 		{
 			name: "sha256 file does not match",
-			change: func(t *testing.T, f *fixture, path string) release.Keys {
+			change: func(t *testing.T, f *fixture, path string) trust.KeySet {
 				require.NoError(t, os.WriteFile(path+".sha256", []byte(hex.EncodeToString(make([]byte, 32))+"  x\n"), 0o600))
-				return release.Keys{f.signer.key}
+				return trust.KeySet{f.signer.key}
 			},
 			wantErr: release.ErrDigestMismatch,
 		},
 		{
 			name: "bundle changed after signing",
-			change: func(t *testing.T, f *fixture, path string) release.Keys {
+			change: func(t *testing.T, f *fixture, path string) trust.KeySet {
 				file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 				require.NoError(t, err)
 				_, err = file.Write(make([]byte, 512))
 				require.NoError(t, err)
 				require.NoError(t, file.Close())
-				return release.Keys{f.signer.key}
+				return trust.KeySet{f.signer.key}
 			},
 			wantErr: release.ErrDigestMismatch,
 		},
@@ -307,7 +306,7 @@ func TestImportRefusesUnsafeEntries(t *testing.T) {
 			path := f.write(t, work, append(append([]entry{}, f.entries...), tt.extra))
 			cache := release.NewCache(filepath.Join(work, "cache", "releases"))
 
-			_, err := Import(context.Background(), path, release.Keys{f.signer.key}, cache, Options{})
+			_, err := Import(context.Background(), path, trust.KeySet{f.signer.key}, cache, Options{})
 			require.ErrorIs(t, err, tt.wantErr)
 
 			for _, escaped := range []string{filepath.Join(work, "escaped"), filepath.Join(work, "cache", "escaped"), filepath.Join(cache.Root(), "escaped")} {
@@ -327,7 +326,7 @@ func TestImportRefusesContentMismatch(t *testing.T) {
 		wantErr error
 	}{
 		{name: "chart archive differs from the pin", replace: entry{name: "nullify-1.3.0-offline/nullify-1.3.0.tgz", typeflag: tar.TypeReg, data: []byte("other chart")}, wantErr: release.ErrDigestMismatch},
-		{name: "release.json signature of another key", replace: entry{name: "nullify-1.3.0-offline/release.json.sig", typeflag: tar.TypeReg, data: []byte("bm90IGEgc2lnbmF0dXJl")}, wantErr: release.ErrBadSignature},
+		{name: "release.json signature of another key", replace: entry{name: "nullify-1.3.0-offline/release.json.sig", typeflag: tar.TypeReg, data: []byte("bm90IGEgc2lnbmF0dXJl")}, wantErr: trust.ErrBadSignature},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -339,7 +338,7 @@ func TestImportRefusesContentMismatch(t *testing.T) {
 				}
 			}
 
-			_, err := Import(context.Background(), f.write(t, t.TempDir(), entries), release.Keys{f.signer.key}, release.NewCache(t.TempDir()), Options{})
+			_, err := Import(context.Background(), f.write(t, t.TempDir(), entries), trust.KeySet{f.signer.key}, release.NewCache(t.TempDir()), Options{})
 			require.ErrorIs(t, err, tt.wantErr)
 		})
 	}
@@ -349,7 +348,7 @@ func TestImportRefusesWrongTopDirectory(t *testing.T) {
 	f := newFixture(t, time.Now())
 	entries := []entry{{name: "bundle/", typeflag: tar.TypeDir}, {name: "bundle/release.json", typeflag: tar.TypeReg, data: []byte("{}")}}
 
-	_, err := Import(context.Background(), f.write(t, t.TempDir(), entries), release.Keys{f.signer.key}, release.NewCache(t.TempDir()), Options{})
+	_, err := Import(context.Background(), f.write(t, t.TempDir(), entries), trust.KeySet{f.signer.key}, release.NewCache(t.TempDir()), Options{})
 	require.ErrorIs(t, err, ErrBadBundle)
 }
 
@@ -361,7 +360,7 @@ func TestImportChecksTheKeyAtThePublicationTime(t *testing.T) {
 		wantErr   error
 	}{
 		{name: "published while the key was valid", published: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)},
-		{name: "published after the key retired", published: time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC), wantErr: release.ErrNoTrustedKeys},
+		{name: "published after the key retired", published: time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC), wantErr: trust.ErrKeyNotValid},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -370,7 +369,7 @@ func TestImportChecksTheKeyAtThePublicationTime(t *testing.T) {
 			key.NotBefore = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 			key.NotAfter = time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 
-			_, err := Import(context.Background(), f.write(t, t.TempDir(), f.entries), release.Keys{key}, release.NewCache(t.TempDir()),
+			_, err := Import(context.Background(), f.write(t, t.TempDir(), f.entries), trust.KeySet{key}, release.NewCache(t.TempDir()),
 				Options{Now: func() time.Time { return now }})
 			require.ErrorIs(t, err, tt.wantErr)
 		})
@@ -379,7 +378,7 @@ func TestImportChecksTheKeyAtThePublicationTime(t *testing.T) {
 
 func TestImportRefusesAWithdrawnRelease(t *testing.T) {
 	f := newFixture(t, time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC))
-	keys := release.Keys{f.signer.key}
+	keys := trust.KeySet{f.signer.key}
 	cache := release.NewCache(t.TempDir())
 	newer := mustJSON(t, release.Index{SchemaVersion: release.IndexSchemaV1, GeneratedAt: time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC),
 		Releases: []release.IndexEntry{{Version: "1.3.0", ReleaseJSONSHA256: sha256Hex([]byte("x")), Withdrawn: "it loses scans"}}})
@@ -414,7 +413,7 @@ func TestInterruptedImportLeavesNoFiles(t *testing.T) {
 	for _, checks := range []int{0, 3, 6} {
 		cache := release.NewCache(filepath.Join(t.TempDir(), "releases"))
 
-		_, err := Import(&cancelAfter{Context: context.Background(), checks: checks}, path, release.Keys{f.signer.key}, cache, Options{})
+		_, err := Import(&cancelAfter{Context: context.Background(), checks: checks}, path, trust.KeySet{f.signer.key}, cache, Options{})
 
 		require.ErrorIs(t, err, context.Canceled)
 		files, err := filepath.Glob(filepath.Join(cache.Root(), "*"))

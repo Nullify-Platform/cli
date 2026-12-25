@@ -104,9 +104,9 @@ func TestResumeCommandRepeatsTheReleaseSource(t *testing.T) {
 			t.Setenv("K8S_CONTEXT", "prod")
 			c := newUpgradeCluster(t, chart, "")
 			c.set(t, "result", helmFails)
-			options := " --apply --yes --skip-preflight --skip-verify --no-rollback --chart " + chart
+			options := " --apply --yes --skip-preflight --no-rollback --chart " + chart
 
-			_, err := runCommand(t, "selfhosted upgrade --no-backup --confirm-release "+testConfirmation+options+tt.start)
+			_, err := runCommand(t, "selfhosted upgrade --no-backup --skip-verify --confirm-release "+testConfirmation+options+tt.start)
 			require.ErrorIs(t, err, ErrCommand)
 			require.ErrorContains(t, err, "upgrade --resume --apply --chart "+chart+tt.start+" (")
 

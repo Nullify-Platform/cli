@@ -1,12 +1,15 @@
 package release
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -67,8 +70,12 @@ func (e localError) Unwrap() error { return e.err }
 
 // FetchLargeFile downloads f to path. It keeps the received data in <path>.part, so it continues at the same
 // byte after a fault, after the link expires and in a second run. It renames the file to path only after the
-// SHA-256 of the whole file matches; a file with another SHA-256 is removed.
+// SHA-256 of the whole file matches; a file with another SHA-256 is removed. When path has the file already,
+// it downloads nothing.
 func (c *Client) FetchLargeFile(ctx context.Context, path string, f LargeFile) error {
+	if there, err := hasSHA256(ctx, path, f.SHA256); there || err != nil {
+		return err
+	}
 	partial := f.Partial
 	if partial == "" {
 		partial = path + ".part"
@@ -92,6 +99,33 @@ func (c *Client) FetchLargeFile(ctx context.Context, path string, f LargeFile) e
 		return errors.Join(err, part.remove())
 	}
 	return part.finish(path)
+}
+
+// hasSHA256 reports a regular file at path with the SHA-256 want. It stops when ctx ends.
+func hasSHA256(ctx context.Context, path string, want [sha256.Size]byte) (bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return false, nil
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false, fmt.Errorf("read %s: %w", path, err)
+	}
+	defer file.Close()
+	stop := context.AfterFunc(ctx, func() { _ = file.Close() })
+	defer stop()
+
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return false, fmt.Errorf("read %s: %w", path, cmp.Or(context.Cause(ctx), err))
+	}
+	return bytes.Equal(hash.Sum(nil), want[:]), nil
 }
 
 // receive runs attempts until the part is complete. Only new data resets the count of failed attempts, so a

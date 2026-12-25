@@ -164,7 +164,7 @@ func (c *setupCheck) checkRegistry(ctx context.Context, r *report) {
 		r.skip("registry pull", "air-gapped: the chart and the images come from the offline bundle and your registry")
 		return
 	}
-	if c.s.chart != "" && !c.s.signedChart {
+	if c.s.chart != "" {
 		r.skip("registry pull", "--chart names your chart: no signed release.json lists its images; the Pods pull them from the registry of the chart values")
 		return
 	}
@@ -326,10 +326,29 @@ func (c *setupCheck) checkNames(ctx context.Context, r *report) {
 		case !publicHost[host] && anyPublic(addresses):
 			r.add(checkResult{check: check, status: statusWarn, detail: fmt.Sprintf("%s resolves to the public address %s, but it should stay in your network", host, strings.Join(addresses, ", ")),
 				fix: "point " + host + " at a private load balancer address"})
+		case c.pointsElsewhere(ctx, addresses, loadBalancers.of(host)):
+			r.add(checkResult{check: check, status: statusWarn, detail: fmt.Sprintf("%s resolves to %s, but the load balancer of this install is %s", host, strings.Join(addresses, ", "), loadBalancers.of(host)),
+				fix: "point " + host + " at " + loadBalancers.of(host) + ". Nothing to do when a proxy of yours at that address sends the traffic on"})
 		default:
 			r.pass(check, strings.Join(addresses, ", "))
 		}
 	}
+}
+
+// pointsElsewhere reports whether none of the addresses of a host is an address
+// of the load balancer. It is false when the cluster shows no load balancer, or
+// when the name of the load balancer does not resolve.
+func (c *setupCheck) pointsElsewhere(ctx context.Context, addresses []string, loadBalancer string) bool {
+	if loadBalancer == "" {
+		return false
+	}
+	want := []string{loadBalancer}
+	if _, err := netip.ParseAddr(loadBalancer); err != nil {
+		if want, err = c.net.LookupHost(ctx, loadBalancer); err != nil {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(addresses, func(address string) bool { return slices.Contains(want, address) })
 }
 
 // addressCommand is the command that shows the address of the load balancer.
@@ -421,7 +440,9 @@ func (c *setupCheck) checkCertificate(ctx context.Context, r *report) {
 			fix: "kubectl describe clusterissuer " + issuer + " shows why"})
 	default:
 		if hosts := c.albHosts(); len(hosts) > 0 {
-			r.add(albCertificateResult(ctx, c.k, hosts, c.values.Ingress.Annotations[albCertificateAnnotation]))
+			for _, annotation := range sortedKeys(hosts) {
+				r.add(albCertificateResult(ctx, c.k, hosts[annotation], annotation))
+			}
 			return
 		}
 		r.skip("tls certificate", "tls.mode "+c.values.TLS.Mode+": the load balancer or Gateway holds the certificate")
@@ -429,15 +450,26 @@ func (c *setupCheck) checkCertificate(ctx context.Context, r *report) {
 }
 
 // albHosts returns the host names of the release that an AWS load balancer
-// serves.
-func (c *setupCheck) albHosts() []string {
+// serves, by the certificate annotation of their Ingress. As in the chart, the
+// webhook Ingress uses the certificate of the private one unless it names its own.
+func (c *setupCheck) albHosts() map[string][]string {
 	hosts, public := c.publicHosts()
 	private := c.values.Ingress.ClassName == albIngressClass
 	webhook := firstNonEmpty(c.values.Exposure.Webhooks.ClassName, platformPublicClasses[c.values.Platform]) == albIngressClass
-	var served []string
+	privateCertificate := c.values.Ingress.Annotations[albCertificateAnnotation]
+	webhookCertificate := firstNonEmpty(c.values.Exposure.Webhooks.Annotations[albCertificateAnnotation], privateCertificate)
+
+	served := map[string][]string{}
 	for _, role := range sortedKeys(hosts) {
-		if host := hosts[role]; (private && !public[role] || webhook && public[role]) && !slices.Contains(served, host) {
-			served = append(served, host)
+		host, onALB, certificate := hosts[role], private, privateCertificate
+		if public[role] {
+			onALB = webhook
+		}
+		if role == "webhooks" {
+			certificate = webhookCertificate
+		}
+		if onALB && !slices.Contains(served[certificate], host) {
+			served[certificate] = append(served[certificate], host)
 		}
 	}
 	return served
@@ -479,7 +511,7 @@ func certificateFileResult(raw []byte, hosts []string, now time.Time, roots *x50
 	}
 	if len(missing) > 0 {
 		return checkResult{check: check, status: statusFail, detail: "the certificate does not cover " + strings.Join(missing, ", "),
-			fix: "issue a certificate for every host (a wildcard *." + firstNonEmpty(parentDomain(missing[0]), missing[0]) + " covers them)"}
+			fix: "issue a certificate that names each of these hosts: " + strings.Join(hosts, ", ") + ". A wildcard covers one label only: *.example.com covers app.example.com, not dex.app.example.com"}
 	}
 	intermediates := x509.NewCertPool()
 	intermediates.AppendCertsFromPEM(rest)
