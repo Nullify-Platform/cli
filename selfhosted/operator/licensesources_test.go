@@ -13,7 +13,7 @@ import (
 
 const (
 	gitlabRefused = "the values conflict with the licence: the licence of this installation does not allow the source code provider gitlab; it allows github; ask Nullify to extend the licence"
-	gitlabValues  = "github: {enabled: false}\nadvanced: {scm: {gitlab: {enabled: true}}, tenant: {provider: GitLab}}\n"
+	gitlabValues  = `{"github":{"enabled":false},"advanced":{"scm":{"gitlab":{"enabled":true}},"tenant":{"provider":"GitLab"}}}`
 )
 
 func sourceLicense(providers ...any) LicenseClaims {
@@ -40,11 +40,11 @@ func TestSetupChecksTheSourceControlOfTheLicence(t *testing.T) {
 			want: []checkResult{{check: "licence", status: statusPass, detail: licence + ", source control github, gitlab"}}},
 		{name: "GitLab with a GitHub licence", claims: sourceLicense("github"), values: gitlabValues,
 			want: []checkResult{{check: "licence", status: statusPass, detail: licence + ", source control github"}, refused("gitlab", "github")}},
-		{name: "GitHub with a GitLab licence", claims: sourceLicense("gitlab"), values: "github: {enabled: true}\n",
+		{name: "GitHub with a GitLab licence", claims: sourceLicense("gitlab"), values: `{"github":{"enabled":true}}`,
 			want: []checkResult{{check: "licence", status: statusPass, detail: licence + ", source control gitlab"}, refused("github", "gitlab")}},
-		{name: "Bitbucket Data Center", claims: sourceLicense("github"), values: "advanced: {tenant: {provider: Bitbucket}}\n",
+		{name: "Bitbucket Data Center", claims: sourceLicense("github"), values: `{"advanced":{"tenant":{"provider":"Bitbucket"}}}`,
 			want: []checkResult{{check: "licence", status: statusPass, detail: licence + ", source control github"}, refused("bitbucket", "github")}},
-		{name: "Azure DevOps", claims: sourceLicense("github"), values: "advanced: {scm: {azureDevOps: {enabled: true}}}\n",
+		{name: "Azure DevOps", claims: sourceLicense("github"), values: `{"advanced":{"scm":{"azureDevOps":{"enabled":true}}}}`,
 			want: []checkResult{{check: "licence", status: statusPass, detail: licence + ", source control github"}, refused("azure", "github")}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
