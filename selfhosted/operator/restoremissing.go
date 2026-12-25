@@ -168,7 +168,7 @@ func namedObjects(path string, value any, found map[string]string) {
 func makeObject(k *kube, kind, object string, needed *neededObject) string {
 	switch {
 	case kind == "secret" && strings.HasPrefix(needed.option, "advanced.images.pullSecrets"):
-		return registryLoginCommand(k, object)
+		return makePullSecret(k, object)
 	case kind == "secret" && len(needed.keys) > 0:
 		return secretCommand(k, object, needed.keys)
 	case kind == "configmap" && strings.HasPrefix(needed.option, "advanced.params"):

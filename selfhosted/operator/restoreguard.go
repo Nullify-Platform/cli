@@ -543,13 +543,13 @@ func pullSecretStep(k *kube, values *chartValues, missing []string) string {
 	}
 	for _, secret := range values.Advanced.Images.PullSecrets {
 		if slices.Contains(missing, "secret/"+secret.Name) {
-			return fmt.Sprintf(". Make Secret %s with %s", secret.Name, registryLoginCommand(k, secret.Name))
+			return fmt.Sprintf(". Make Secret %s with %s", secret.Name, makePullSecret(k, secret.Name))
 		}
 	}
 	return ""
 }
 
-func registryLoginCommand(k *kube, secret string) string {
+func makePullSecret(k *kube, secret string) string {
 	return k.kubectlHint("create secret docker-registry " + secret + " --docker-server <registry> --docker-username <user> --docker-password <password>")
 }
 
