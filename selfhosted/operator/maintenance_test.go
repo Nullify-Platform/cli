@@ -286,23 +286,25 @@ func TestUnlockKeepsTheLockWhileAHookJobRuns(t *testing.T) {
 // TestUnlockWithoutAHelmRecord unlocks a killed configuration change whose
 // revision has no record that the unlock can change.
 func TestUnlockWithoutAHelmRecord(t *testing.T) {
-	const record = "kubectl*get secret sh.helm.release*"
 	tests := []struct {
 		name        string
-		record      response
+		record      string
+		broken      string
 		wantErr     error
 		wantPrinted string
 		wantLocked  bool
 	}{
-		{name: "no record", record: response{match: record, exit: 1, stderr: `Error from server (NotFound): secrets "sh.helm.release.v1.nullify.v8" not found`}, wantPrinted: "stays pending"},
-		{name: "a record of another form", record: response{match: record, out: `{"data":{"release":"bm90IGhlbG0="}}`}, wantPrinted: "stays pending"},
-		{name: "the server gives an error", record: response{match: record, exit: 1, stderr: "Error from server: etcdserver: request timed out"}, wantErr: ErrCommand, wantLocked: true},
+		{name: "no record", wantPrinted: "stays pending"},
+		{name: "a record of another form", record: `{"data":{"release":"bm90IGhlbG0="}}`, wantPrinted: "stays pending"},
+		{name: "the server gives an error", broken: " get secret sh.helm.release", wantErr: ErrCommand, wantLocked: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			testHome(t)
 			t.Setenv("K8S_CONTEXT", "prod")
-			c := newUpgradeCluster(t, "", "", response{match: "helm*list*", out: installed}, tt.record)
+			c := newUpgradeCluster(t, "", "", response{match: "helm*list*", out: installed})
+			c.set(t, "record", tt.record)
+			c.set(t, "broken", tt.broken)
 			c.set(t, "lease", strings.Replace(leaseJSON(t, "other@laptop/run-1", time.Now()), `"`+operationUpgrade+`"`, `"`+operationConfig+`"`, 1))
 			c.set(t, "pending", pendingUpgrade)
 			c.set(t, "made", time.Now().UTC().Format(time.RFC3339))
