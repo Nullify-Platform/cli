@@ -25,6 +25,8 @@ type configRun struct {
 	values       []byte
 	postgres     *postgresChange
 	valuesChange bool
+	// again is true for the values of a revision that helm did not complete.
+	again bool
 
 	// last is the helm state before the change.
 	last      helmState
@@ -105,10 +107,13 @@ func (r *configRun) apply(ctx context.Context) error {
 			return runErr
 		}
 		var stateErr error
-		if r.kept, stateErr = r.postgres.keptSettings(context.WithoutCancel(ctx), k); !r.kept {
+		if r.kept, stateErr = r.postgres.keptSettings(context.WithoutCancel(ctx), k, last.Version); !r.kept {
 			return runErr
 		}
 		runErr = r.postgres.keptError(k, last.Version, runErr, stateErr)
+		if stateErr != nil {
+			return runErr
+		}
 	}
 	return r.record(ctx, runErr)
 }
@@ -158,6 +163,9 @@ func (r *configRun) undo(ctx context.Context, runErr error) error {
 			return errors.Join(runErr, restoreErr)
 		}
 		return errors.Join(fmt.Errorf("%w.%s", runErr, restored), restoreErr, restartDeployments(ctx, k, out, cleanupTimeout(r.options.timeout)))
+	}
+	if r.again {
+		return fmt.Errorf("%w. Release %s keeps these values: the CLI does not roll back to revision %d, which helm did not complete. Fix the cause and run the same command again", runErr, k.release, last.Version)
 	}
 	if r.postgres.stopped() && r.proof.unproven == "" {
 		r.proof.unproven = "PostgreSQL had no ready Pod with its settings"

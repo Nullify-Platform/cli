@@ -104,10 +104,11 @@ type postgresChange struct {
 }
 
 // newPostgresChange returns nil when diff keeps the settings of the bundled
-// PostgreSQL. It warns when that database is not ready.
-func newPostgresChange(ctx context.Context, k *kube, diff ConfigDiff) (*postgresChange, error) {
+// PostgreSQL. It warns when that database is not ready. again is true for the
+// values of a revision that helm did not complete: they can be a repair too.
+func newPostgresChange(ctx context.Context, k *kube, diff ConfigDiff, again bool) (*postgresChange, error) {
 	set := name(k.release, "postgresql")
-	if !slices.Contains(diff.Changed, "StatefulSet/"+k.namespace+"/"+set) {
+	if !again && !slices.Contains(diff.Changed, "StatefulSet/"+k.namespace+"/"+set) {
 		return nil, nil
 	}
 	before, err := bundledPostgres(ctx, k)
@@ -142,12 +143,19 @@ func (c *postgresChange) read(ctx context.Context, k *kube) error {
 func (c *postgresChange) stopped() bool { return c != nil && c.repairs }
 
 // keptSettings reports whether the new settings of a failed repair stay. A
-// rollback would give the database the settings that stopped it, so they stay
-// when helm gave them to the StatefulSet, whatever failed after that, and when
-// the CLI cannot read the StatefulSet.
-func (c *postgresChange) keptSettings(ctx context.Context, k *kube) (bool, error) {
+// rollback to last would give the database the settings that stopped it, so they
+// stay when helm made a newer revision and deployed it or changed the
+// StatefulSet, whatever failed after that, and when the CLI cannot read that.
+func (c *postgresChange) keptSettings(ctx context.Context, k *kube, last int) (bool, error) {
 	if !c.stopped() {
 		return false, nil
+	}
+	state, _, err := readHelmState(ctx, k)
+	if err != nil {
+		return true, err
+	}
+	if state.Version <= last || state.Info.Status == "deployed" {
+		return state.Version > last, nil
 	}
 	now, err := bundledPostgres(ctx, k)
 	if err != nil {
@@ -160,15 +168,20 @@ func (c *postgresChange) keptSettings(ctx context.Context, k *kube) (bool, error
 // to do. last is the revision before the change. stateErr is set when the CLI
 // could not read whether the database has the new settings.
 func (c *postgresChange) keptError(k *kube, last int, runErr, stateErr error) error {
-	set := name(k.release, "postgresql")
 	kept := fmt.Sprintf("Release %s keeps the new values", k.release)
 	if stateErr != nil {
 		kept = fmt.Sprintf("Release %s can have the new values: the CLI could not read it (%v), so it did not roll back", k.release, stateErr)
 	}
 	return fmt.Errorf("%w. %s, because PostgreSQL had no ready Pod before the change. Revision %d has the earlier values. "+
-		"If the Pod still has the earlier settings, run %s. "+
-		"If PostgreSQL does not start with the new settings, give it other ones: nullify selfhosted config set postgresql.internal.<setting>=<value> --apply. "+
-		"Then run nullify selfhosted health", runErr, kept, last, k.kubectlHint("delete pod "+set+"-0"))
+		"If helm did not complete the change, run the same command again. %s", runErr, kept, last, stoppedPostgresSteps(k))
+}
+
+// stoppedPostgresSteps names the commands for a bundled PostgreSQL that is not
+// ready with the settings of the release.
+func stoppedPostgresSteps(k *kube) string {
+	return "If the Pod of PostgreSQL still has the earlier settings, run " + k.kubectlHint("delete pod "+name(k.release, "postgresql")+"-0") + ". " +
+		"If PostgreSQL does not start with the new settings, give it other ones: nullify selfhosted config set postgresql.internal.<setting>=<value> --apply. " +
+		"Then run nullify selfhosted health"
 }
 
 // sameMigrations reports whether target has the migrations of the installed
