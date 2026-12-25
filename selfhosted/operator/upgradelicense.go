@@ -173,7 +173,8 @@ func licenseDrift(settings []licenseSetting, computed map[string]any) []string {
 }
 
 // releaseLicenseDrift returns the settings that the licence decides and the
-// values of the release do not have.
+// values of the release do not have. A failed revision has the values of a helm
+// upgrade that did not finish, so it counts as one without any of them.
 func (s *settings) releaseLicenseDrift(ctx context.Context, k *kube) ([]string, error) {
 	settings, err := releaseLicenseSettings(ctx, k, s.g.license, nil)
 	if err != nil || settings == nil {
@@ -183,7 +184,15 @@ func (s *settings) releaseLicenseDrift(ctx context.Context, k *kube) ([]string, 
 	if err != nil {
 		return nil, err
 	}
-	return licenseDrift(settings, computed), nil
+	if drift := licenseDrift(settings, computed); len(drift) > 0 {
+		return drift, nil
+	}
+
+	state, _, err := readHelmState(ctx, k)
+	if err != nil || state.Info.Status != "failed" {
+		return nil, err
+	}
+	return licenseDrift(settings, nil), nil
 }
 
 // reapplyLicenseValues runs after helm rolled the release back to an earlier
@@ -199,7 +208,7 @@ func (s *settings) reapplyLicenseValues(cmd *cobra.Command, k *kube) error {
 		return err
 	}
 
-	fix := fmt.Sprintf("release %s runs a revision without the licence settings %s", k.release, strings.Join(drift, ", "))
+	fix := fmt.Sprintf("release %s has no finished revision with the licence settings %s", k.release, strings.Join(drift, ", "))
 	chart, removeChart, err := s.installedChart(cmd, k)
 	if err != nil {
 		return fmt.Errorf("%s, and the chart of that revision is not available: %w. Run nullify selfhosted config set with any change, or nullify selfhosted upgrade --apply, to apply them", fix, err)
