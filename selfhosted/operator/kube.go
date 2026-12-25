@@ -28,6 +28,9 @@ type kube struct {
 	stdout     io.Writer
 	stderr     io.Writer
 	opts       Options
+	// licenseSecret names the licence Secret of a release that is not installed
+	// yet, when its values do not use the default name.
+	licenseSecret string
 	// nodeAutoscaler is set when the operator says that the cluster adds
 	// nodes for Pending Pods (--node-autoscaler).
 	nodeAutoscaler bool

@@ -63,6 +63,7 @@ type failureClass struct {
 // failureClasses are in order: an error that wraps several of them has the
 // first one.
 var failureClasses = []failureClass{
+	{err: ErrGitHubAppPending, code: "github-app-pending", exit: ExitFailed},
 	{err: ErrNoAutoRollback, code: "not-rolled-back", exit: ExitFailed, next: "maintenance status"},
 	{err: ErrRolledBack, code: "rolled-back", exit: ExitFailed, next: "health"},
 	{err: ErrLeaseLost, code: "lock-lost", exit: ExitBusy, next: "maintenance status"},
@@ -106,6 +107,7 @@ var failureClasses = []failureClass{
 	{err: ErrBackupNotFit, code: "backup-does-not-fit", exit: ExitNeedsPerson, retrySafe: true},
 	{err: ErrDatabaseMissing, code: "database-missing", exit: ExitNeedsPerson, retrySafe: true},
 	{err: ErrObjectStorePath, code: "object-store-path", exit: ExitFailed, retrySafe: true},
+	{err: ErrRestoreNeeds, code: "restore-needs-objects", exit: ExitNeedsPerson, retrySafe: true},
 	{err: ErrSecretIncomplete, code: "secret-incomplete", exit: ExitFailed, next: "secrets init"},
 	{err: ErrChartRefuses, code: "values-refused", exit: ExitUsage},
 	{err: errAirgapped, code: "airgapped", exit: ExitUsage, next: "bundle import --help"},
@@ -176,6 +178,16 @@ func (s *settings) failed(cmd *cobra.Command, args []string, err error) error {
 			break
 		}
 		f.next = s.sameCommand(cmd, args)
+	case ErrGitHubAppPending:
+		var pending *githubAppPending
+		_ = errors.As(err, &pending)
+		f.next = pending.next
+		if f.next == "" {
+			f.next = s.sameCommand(cmd, args, append(pending.without, "replace")...)
+		}
+		if errors.Is(err, ErrPersonNeeded) {
+			f.exit = ExitNeedsPerson
+		}
 	case ErrSetupIncomplete:
 		f.next = s.sameCommand(cmd, args)
 	case ErrInterrupted:
