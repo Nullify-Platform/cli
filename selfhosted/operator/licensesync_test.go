@@ -67,7 +67,7 @@ func TestLicenceOfYourOwnSecretSaysThatNoRenewalComes(t *testing.T) {
 		{name: "the Secret of the release by default", release: "nullify", expiresIn: 90 * day, wantStatus: statusPass},
 		{name: "the Secret of the release by name", release: "nullify", existing: "nullify-license", expiresIn: 90 * day, wantStatus: statusPass},
 		{name: "a Secret of your own", release: "nullify", existing: "acme-licence", expiresIn: 90 * day, wantStatus: statusPass, wantNote: note},
-		{name: "the name of another release", release: "nullify-prod", existing: "nullify-license", expiresIn: 90 * day, wantStatus: statusPass, wantNote: note},
+		{name: "the name of another release", release: "acme", existing: "nullify-license", expiresIn: 90 * day, wantStatus: statusPass, wantNote: note},
 		{name: "a Secret of your own near the end", release: "nullify", existing: "acme-licence", expiresIn: 10 * day, wantStatus: statusWarn, wantNote: note},
 	}
 	for _, tt := range tests {
