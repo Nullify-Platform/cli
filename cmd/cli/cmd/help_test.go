@@ -22,7 +22,23 @@ func TestHelpPutsCommandsBeforeTheFooter(t *testing.T) {
 	require.Contains(t, got, "Tab completion: nullify completion install")
 	require.NotContains(t, got, "Available Commands:")
 	require.NotContains(t, got, "[=true|false]")
+	require.NotContains(t, got, "(default json)")
 	require.Less(t, bytes.Index(out.Bytes(), []byte("Commands:")), bytes.Index(out.Bytes(), []byte("Tab completion:")))
+}
+
+func TestAPIHelpRendersCleanFlags(t *testing.T) {
+	resetRootCommand(t)
+	var out bytes.Buffer
+	rootCmd.SetOut(&out)
+	rootCmd.SetArgs([]string{"api", "--help"})
+	require.NoError(t, rootCmd.Execute())
+	got := out.String()
+	require.NotContains(t, got, "[=true|false]")
+	require.Contains(t, got, "-h, --help                   help for api")
+	require.Contains(t, got, "-d, --debug                  Enable debug logging")
+	require.Contains(t, got, "-q, --quiet                  Suppress informational output")
+	require.Contains(t, got, "-v, --verbose                Enable verbose logging")
+	require.NotContains(t, got, "(default json)")
 }
 
 func TestCompletionInstallIsAvailable(t *testing.T) {

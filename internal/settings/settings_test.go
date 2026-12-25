@@ -45,6 +45,7 @@ const (
 	managerDocument      = `{"settings":{"groundRules":"Ask first","automatedThreatInvestigations":false,"chatRetentionDays":0,"blockedActionTypes":[],"primaryContactUserId":"u1","updatedAt":"2026-11-09T02:26:41.924237Z"}}`
 	programDocument      = `{"program":{"id":"p1","autonomy":"explicit","announceWindowDays":3,"minCoveragePerGoal":1,"maxConcurrentCampaigns":4,"defaultCampaignDays":30,"reviewCadenceDays":7,"capacityPerWeek":25,"updatedAt":"2026-11-09T03:37:08Z"}}`
 	prDocument           = `{"allowRequestChangesReviews":true,"cvssEnforcement":false,"findingsPolicy":"none","enabled":false,"minPriority":"IMPORTANT","minSeverity":"ANY","mode":"never_block","prReviewsEnabled":false,"prScansEnabled":true,"pushScansEnabled":false,"mergeApprovedFixPullRequests":false,"mergeUnreviewedCodeFixPullRequests":false,"mergeUnreviewedDependencyFixPullRequests":false,"scaBlockCvssThreshold":7,"dependencyExclusions":[{"ecosystem":"npm","package":"left-pad"}]}`
+	prDocumentAutoMerge  = `{"allowRequestChangesReviews":true,"cvssEnforcement":false,"findingsPolicy":"none","enabled":false,"minPriority":"IMPORTANT","minSeverity":"ANY","mode":"never_block","prReviewsEnabled":false,"prScansEnabled":true,"pushScansEnabled":false,"fixPullRequestAutoMergeMode":"off","mergeApprovedFixPullRequests":false,"mergeUnreviewedCodeFixPullRequests":false,"mergeUnreviewedDependencyFixPullRequests":false,"scaBlockCvssThreshold":7}`
 	writesDocument       = `{"externalWrites":{"pullRequests":{"enabled":true,"locked":false},"pullRequestReviews":{"enabled":true,"locked":false},"gitWrites":{"enabled":true,"locked":false},"tickets":{"enabled":false,"locked":true,"lockReason":"No ticket tool is connected"},"messaging":{"enabled":true,"locked":false}}}`
 	featuresDocument     = `{"capabilities":[{"capability":"scheduled_cloud_scans","title":"Cloud scans","description":"Runs them.","enabled":true,"locked":false},{"capability":"scheduled_dependency_scans","title":"Dependency scans","description":"Runs them.","enabled":true,"locked":false,"customerUpdatedAt":"2026-11-23T09:22:58.620403Z"}]}`
 	slaDocument          = `{"slas":[{"id":"s1","priority":"URGENT","severity":"CRITICAL","maxDaysToFix":7,"allowExtensions":true}]}`
@@ -88,6 +89,9 @@ func TestSectionsSaveOnlyWhatWasNamed(t *testing.T) {
 		{name: "a blocking policy turns the gate on", section: "pull-requests", document: prDocument,
 			set:  []Assignment{{Key: "findingsPolicy", Value: "confirmed"}},
 			want: []string{`PUT /admin/pr-gate-settings {"allowRequestChangesReviews":true,"cvssEnforcement":false,"enabled":true,"expectedMergeApprovedFixPullRequests":false,"expectedMergeUnreviewedCodeFixPullRequests":false,"expectedMergeUnreviewedDependencyFixPullRequests":false,"expectedPrScansEnabled":true,"expectedPushScansEnabled":false,"findingsPolicy":"confirmed","minPriority":"IMPORTANT"}`}},
+		{name: "fix pull request auto merge mode sends its expected value", section: "pull-requests", document: prDocumentAutoMerge,
+			set:  []Assignment{{Key: "fixPullRequestAutoMergeMode", Value: "on_approval"}},
+			want: []string{`PUT /admin/pr-gate-settings {"allowRequestChangesReviews":true,"cvssEnforcement":false,"enabled":false,"expectedFixPullRequestAutoMergeMode":"off","expectedMergeApprovedFixPullRequests":false,"expectedMergeUnreviewedCodeFixPullRequests":false,"expectedMergeUnreviewedDependencyFixPullRequests":false,"expectedPrScansEnabled":true,"expectedPushScansEnabled":false,"findingsPolicy":"none","fixPullRequestAutoMergeMode":"on_approval","minPriority":"IMPORTANT"}`}},
 		{name: "external writes", section: "external-writes", document: writesDocument,
 			set:  []Assignment{{Key: "messaging", Value: "off"}},
 			want: []string{`PUT /admin/external-writes {"messaging":false}`}},
@@ -218,6 +222,7 @@ func TestPlanRefusesAWrongChange(t *testing.T) {
 		{name: "not a switch", section: "manager", document: managerDocument, set: []Assignment{{Key: "dailyUpdatesEnabled", Value: "maybe"}}, wantErr: ErrInvalidValue},
 		{name: "not a number", section: "program", document: programDocument, set: []Assignment{{Key: "announceWindowDays", Value: "3.5"}}, wantErr: ErrInvalidValue},
 		{name: "not a choice", section: "pull-requests", document: prDocument, set: []Assignment{{Key: "minPriority", Value: "LOW"}}, wantErr: ErrInvalidValue},
+		{name: "not an auto merge choice", section: "pull-requests", document: prDocumentAutoMerge, set: []Assignment{{Key: "fixPullRequestAutoMergeMode", Value: "always"}}, wantErr: ErrInvalidValue},
 		{name: "not a choice in a list", section: "access", document: `{"defaultInviteeRole":"builtin:viewer","teamScopedRoles":[]}`, set: []Assignment{{Key: "teamScopedRoles", Value: "builtin:admin"}}, wantErr: ErrInvalidValue},
 		{name: "not JSON", section: "bughunt", document: bughuntDocument, set: []Assignment{{Key: "scope", Value: "{"}}, wantErr: ErrInvalidValue},
 		{name: "two JSON values", section: "bughunt", document: bughuntDocument, set: []Assignment{{Key: "scope", Value: "{} {}"}}, wantErr: ErrInvalidValue},
