@@ -272,13 +272,22 @@ func readLicenseArgOrInstalled(cmd *cobra.Command, s *settings, args []string) (
 	if cmd.Flags().Changed("license") && len(args) == 1 {
 		return LicenseBundle{}, fmt.Errorf("%w: give the licence file as an argument or with --license, not both", ErrInvalidOption)
 	}
+	if path := licenseArg(cmd, s, args); path != "" {
+		return readLicenseBundle(path)
+	}
+	return installedLicenseBundle(cmd, s)
+}
+
+// licenseArg returns the licence file that the command line names, or an empty
+// string for the installed licence.
+func licenseArg(cmd *cobra.Command, s *settings, args []string) string {
 	switch {
 	case len(args) == 1:
-		return readLicenseBundle(args[0])
-	case cmd.Flags().Changed("license") && s.g.license != "":
-		return readLicenseBundle(s.g.license)
+		return args[0]
+	case cmd.Flags().Changed("license"):
+		return s.g.license
 	default:
-		return installedLicenseBundle(cmd, s)
+		return ""
 	}
 }
 
