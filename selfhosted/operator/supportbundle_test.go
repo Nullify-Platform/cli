@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -146,20 +147,75 @@ func TestSupportBundleSummaryFailureCreatesNoArchive(t *testing.T) {
 	require.NoFileExists(t, output)
 }
 
-func TestSupportBundleBoundsThePodLogs(t *testing.T) {
-	calls := fakeTools(t, []response{
-		{match: "kubectl get pods --namespace nullify --output=json", out: `{"items":[{"metadata":{"name":"api-0"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}]}`},
-		{match: "kubectl*", out: "log line\n"},
-	})
-	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+// TestSupportBundleKeepsTheEndOfALargeLog reads the logs of two containers: the one
+// that crashed wrote more than the bundle keeps, and its last line tells why.
+func TestSupportBundleKeepsTheEndOfALargeLog(t *testing.T) {
+	const logs = `#!/bin/bash
+case "$*" in
+*"get pods"*) echo '{"items":[{"metadata":{"name":"api-0"},"status":{"phase":"Running","containerStatuses":[{"restartCount":1}]}}]}' ;;
+*" logs "*)
+  limit=1000000000
+  for arg in "$@"; do case "$arg" in --limit-bytes=*) limit="${arg#*=}" ;; esac; done
+  awk 'BEGIN { print "[pod/api-0/wait] the database is ready"; for (i = 1; i <= 60000; i++) printf "[pod/api-0/api] request %05d %0100d\n", i, 0; print "[pod/api-0/api] panic: password=hunter2secret" }' | head -c "$limit" ;;
+esac
+`
+	calls := fakeTools(t, nil)
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(calls), "kubectl"), []byte(logs), 0o700))
 	var archive bytes.Buffer
-	b := &bundle{k: k, archive: tar.NewWriter(&archive)}
+	b := &bundle{k: testKube(), archive: tar.NewWriter(&archive)}
 
-	b.podDetails(t.Context(), "nullify", "namespaces/nullify/", "24h")
+	b.podDetails(t.Context(), "nullify", "", "24h")
+	require.NoError(t, b.archive.Close())
 
-	logged, err := os.ReadFile(calls)
-	require.NoError(t, err)
-	require.Contains(t, string(logged), "kubectl logs api-0 --namespace nullify --all-containers --prefix --since=24h --limit-bytes=5242880\n")
+	files := bundleFiles(t, &archive)
+	for _, name := range []string{"nullify-support/logs/api-0.log", "nullify-support/logs/api-0.previous.log"} {
+		require.True(t, strings.HasPrefix(files[name], "[pod/api-0/wait] the database is ready\n[pod/api-0/api] "), "%.200s", files[name])
+		require.True(t, strings.HasSuffix(files[name], "\n[pod/api-0/api] panic: password=[REDACTED]\n"))
+		require.NotContains(t, files[name], "request 00001 ")
+		require.Less(t, len(files[name]), 6<<20)
+	}
+}
+
+// bundleFiles reads the files of a bundle.
+func bundleFiles(t *testing.T, r io.Reader) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	archive := tar.NewReader(r)
+	for header, err := archive.Next(); err != io.EOF; header, err = archive.Next() {
+		require.NoError(t, err)
+		data, err := io.ReadAll(archive)
+		require.NoError(t, err)
+		files[header.Name] = string(data)
+	}
+	return files
+}
+
+// TestSupportBundleWithoutAnyRead collects a bundle when some or all of the reads
+// of the cluster fail.
+func TestSupportBundleWithoutAnyRead(t *testing.T) {
+	refused := response{match: "*", exit: 1, stderr: "The connection to the server 10.0.0.1:6443 was refused"}
+	for _, tt := range []struct {
+		name      string
+		responses []response
+		wantErr   error
+	}{
+		{name: "the cluster does not answer", wantErr: ErrClusterUnreachable, responses: []response{{match: "kubectl*version*", out: `{"clientVersion":{}}`, exit: 1, stderr: refused.stderr}, refused}},
+		{name: "one read works", responses: []response{{match: "kubectl*get nodes*", out: "node-1\n"}, refused}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, tt.responses)
+			output := filepath.Join(t.TempDir(), "bundle.tar.gz")
+
+			require.ErrorIs(t, supportBundle(t.Context(), testKube(), output, "2h", false), tt.wantErr)
+
+			file, err := os.Open(output)
+			require.NoError(t, err)
+			defer file.Close()
+			gz, err := gzip.NewReader(file)
+			require.NoError(t, err)
+			require.Contains(t, bundleFiles(t, gz)["nullify-support/errors.txt"], "was refused")
+		})
+	}
 }
 
 // TestRedactValuesMasksEnvironmentVariableCredentials checks that a
