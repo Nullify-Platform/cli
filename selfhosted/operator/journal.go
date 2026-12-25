@@ -221,6 +221,11 @@ func refuseUnfinished(ctx context.Context, k *kube) error {
 	if err != nil || !j.unfinished() {
 		return err
 	}
+	return j.refusal(k)
+}
+
+// refusal is the error of an operation that the unfinished journal stops.
+func (j *journal) refusal(k *kube) error {
 	return fmt.Errorf("%w: %s by %s is %s; %s", ErrUnfinishedJournal, j.Operation, j.Holder, j.State, j.nextStep(k))
 }
 

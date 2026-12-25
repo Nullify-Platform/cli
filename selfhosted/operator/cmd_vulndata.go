@@ -185,10 +185,9 @@ func vulndataImportCommand(s *settings) *cobra.Command {
 			}
 
 			if apply {
-				if err := underLease(cmd.Context(), k, operationVulnData, func(ctx context.Context) (err error) {
-					result.JobLog, err = requestVulnDataImport(ctx, k, result.ID, result.ContentSHA256)
-					return err
-				}); err != nil {
+				log, err := requestVulnDataImport(cmd.Context(), k, result.ID, result.ContentSHA256)
+				result.JobLog = log
+				if err != nil {
 					return err
 				}
 				result.Applied = true
@@ -418,7 +417,8 @@ type vulnDataConfirmation struct {
 // and returns the end of its log. The Job must write the result line
 // ResultPrefix {"id", "contentSHA256"} with the content digest of the objects
 // under the bundle prefix; a missing or other digest is
-// ErrVulnDataUnconfirmed.
+// ErrVulnDataUnconfirmed. It holds the maintenance Lease only while it starts the
+// Job, so a long Job stops no other command.
 func requestVulnDataImport(ctx context.Context, k *kube, id, contentDigest string) (string, error) {
 	var cronJob struct {
 		Spec struct {
@@ -442,11 +442,16 @@ func requestVulnDataImport(ctx context.Context, k *kube, id, contentDigest strin
 	if err != nil {
 		return "", fmt.Errorf("encode Job %s: %w", jobName, err)
 	}
-	if _, err := k.kubectlIn(ctx, "delete", "job", jobName, "--ignore-not-found", "--wait=true", "--cascade=foreground"); err != nil {
-		return "", fmt.Errorf("delete Job %s of an earlier import: %w", jobName, err)
-	}
-	if err := k.create(ctx, data); err != nil {
-		return "", fmt.Errorf("create Job %s: %w", jobName, err)
+	if err := underLease(ctx, k, operationVulnData, func(ctx context.Context) error {
+		if _, err := k.kubectlIn(ctx, "delete", "job", jobName, "--ignore-not-found", "--wait=true", "--cascade=foreground"); err != nil {
+			return fmt.Errorf("delete Job %s of an earlier import: %w", jobName, err)
+		}
+		if err := k.create(ctx, data); err != nil {
+			return fmt.Errorf("create Job %s: %w", jobName, err)
+		}
+		return nil
+	}); err != nil {
+		return "", err
 	}
 	waitErr := waitJob(ctx, k, jobName, vulnDataRequestTimeout)
 	logs, _ := k.kubectlIn(ctx, "logs", "job/"+jobName, "--all-containers", "--tail=50")

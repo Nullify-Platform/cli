@@ -36,7 +36,7 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 		runs = append(runs, run)
 	}
 	locked := func(run func(context.Context) error) func(context.Context) error {
-		return func(ctx context.Context) error { return underLease(ctx, k, operationDoctor, run) }
+		return func(ctx context.Context) error { return repairUnderLease(ctx, k, operationDoctor, run) }
 	}
 
 	pull, initNeeded, keysLost, usersMissing, policies := false, false, false, false, false

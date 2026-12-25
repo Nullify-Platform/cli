@@ -65,7 +65,7 @@ func runGitHubRepair(ctx context.Context, cmd *cobra.Command, s *settings, apply
 		return err
 	}
 	if apply && rotate {
-		return underLease(ctx, k, operationGitHubRepair, func(ctx context.Context) error {
+		return repairUnderLease(ctx, k, operationGitHubRepair, func(ctx context.Context) error {
 			return repairGitHubApp(ctx, cmd, s, k, apply, rotate, scmCAFile)
 		})
 	}

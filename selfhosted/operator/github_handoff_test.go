@@ -348,6 +348,8 @@ func TestGitHubRepair(t *testing.T) {
 		{name: "a rotation that GitHub refuses keeps the earlier secret", args: []string{"--apply", "--rotate-webhook-secret"}, wantFreed: 1, url: right, refuse: http.StatusUnprocessableEntity, wantWrites: patch, wantURL: right, wantKept: true, wantErr: ErrCommand},
 		{name: "a rotation that a proxy answers for GitHub keeps the new secret", args: []string{"--apply", "--rotate-webhook-secret"}, wantFreed: 1, url: right, refuse: http.StatusBadGateway, wantWrites: patch, wantURL: right, wantText: "github repair --rotate-webhook-secret --apply --kube-context prod again", wantErr: errAnswerLost},
 		{name: "a rotation whose answer is lost keeps the new secret", args: []string{"--apply", "--rotate-webhook-secret"}, wantFreed: 1, url: right, lose: true, wantWrites: patch, wantURL: right, wantText: "github repair --rotate-webhook-secret --apply --kube-context prod again", wantErr: io.EOF},
+		{name: "a rotation after a failed upgrade", args: []string{"--apply", "--rotate-webhook-secret"}, wantFreed: 1, url: right, wantWrites: patch, wantURL: right, wantText: "a new one (not shown)",
+			cluster: []response{{match: "kubectl*get configmap nullify-maintenance*", out: journalConfigMap(t, journal{Operation: operationUpgrade, Holder: "op@laptop/run-0", State: journalFailed})}}},
 		{name: "a release that lost its encryption keys keeps its Pods and the secret", args: []string{"--apply", "--rotate-webhook-secret"}, wantFreed: 1, url: right, cluster: lostKeysRelease, wantURL: right, wantKept: true, wantErr: ErrKeysLost},
 	}
 	for _, tt := range tests {
