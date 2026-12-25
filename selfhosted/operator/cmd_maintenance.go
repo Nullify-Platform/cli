@@ -60,6 +60,35 @@ func (f *sourceFlags) add(flags *pflag.FlagSet) {
 	flags.StringVar(&f.cacheDir, "release-cache", "", "local release cache (default ~/.nullify/selfhosted/releases)")
 }
 
+// clusterIsAirgapped reports whether the installed release in the cluster is
+// air-gapped when neither --license nor --dist-url was explicitly passed.
+func (s *settings) clusterIsAirgapped(ctx context.Context, cmd *cobra.Command) bool {
+	if (s.g.license != "" && !s.g.licenseFromProfile) || (s.g.distURL != "" && !s.g.distURLFromProfile) {
+		return false
+	}
+	k, err := s.kube(cmd)
+	if err != nil {
+		return false
+	}
+	return releaseIsAirgapped(ctx, k)
+}
+
+func releaseIsAirgapped(ctx context.Context, k *kube) bool {
+	if k == nil {
+		return false
+	}
+	if values, raw, err := installedValues(ctx, k); err == nil {
+		billingMode, _ := lookupValue(raw, []string{"billing", "mode"})
+		if billingMode == string(BillingModeOffline) || values.InstallProfile().IsAirgapped() {
+			return true
+		}
+	}
+	if values, err := installedRelease(ctx, k); err == nil && values.InstallProfile().IsAirgapped() {
+		return true
+	}
+	return false
+}
+
 // source returns the verified release source. It reads the local release
 // cache and, on a connected install, the distribution service of --dist-url
 // or of the licence region. The licence file comes from --license, else from
@@ -80,10 +109,15 @@ func (f *sourceFlags) source(ctx context.Context, s *settings, k *kube) (release
 	if !s.installProfile().CanCallDistribution() {
 		return src, nil
 	}
+	explicitLicense := s.g.license != "" && !s.g.licenseFromProfile
+	explicitDistURL := s.g.distURL != "" && !s.g.distURLFromProfile
+	if k != nil && !explicitLicense && !explicitDistURL && releaseIsAirgapped(ctx, k) {
+		return src, nil
+	}
 
 	lic, err := s.installedLicense(ctx, k)
 	if err != nil {
-		if !errors.Is(err, ErrLicenseInvalid) && s.g.distURL == "" {
+		if !errors.Is(err, ErrLicenseInvalid) && !explicitDistURL {
 			return src, nil
 		}
 		return nil, err

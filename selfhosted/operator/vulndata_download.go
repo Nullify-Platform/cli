@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 
@@ -170,24 +171,26 @@ type DBSnapshotDownload struct {
 	Key                 string `json:"key"`
 }
 
+var vulnDBSnapshotID = regexp.MustCompile(`^vdbs-[0-9a-f]{16,}$`)
+
 // downloadDBSnapshot writes the vulnerability database snapshot of release version to dir. It checks the signed
 // descriptor before the download of the dump and the SHA-256 of the dump after it. A dump download that stopped
 // continues in the next call.
 func (s *settings) downloadDBSnapshot(ctx context.Context, client *release.Client, version, dir string) (DBSnapshotDownload, error) {
-	if !release.ValidVersion(version) {
-		return DBSnapshotDownload{}, fmt.Errorf("%w: --db-snapshot needs --version <release version>", ErrInvalidOption)
+	if !release.ValidVersion(version) && !vulnDBSnapshotID.MatchString(version) {
+		return DBSnapshotDownload{}, fmt.Errorf("%w: --db-snapshot needs --version <release version or vdbs-id>", ErrInvalidOption)
 	}
-	link := func(ctx context.Context, suffix string) (release.Download, error) {
-		downloads, err := client.Downloads(ctx, version, release.ArtifactVulnDBSnapshot)
-		if err != nil {
-			return release.Download{}, err
-		}
+	findLink := func(downloads []release.Download, suffix string) (release.Download, error) {
 		for _, d := range downloads {
 			if strings.HasSuffix(d.Name, suffix) {
 				return d, nil
 			}
 		}
 		return release.Download{}, fmt.Errorf("%w: the %s file of the vulnerability database snapshot of %s", release.ErrNotPublished, suffix, version)
+	}
+	initialDownloads, err := client.Downloads(ctx, version, release.ArtifactVulnDBSnapshot)
+	if err != nil {
+		return DBSnapshotDownload{}, err
 	}
 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -200,7 +203,7 @@ func (s *settings) downloadDBSnapshot(ctx context.Context, client *release.Clien
 	defer os.RemoveAll(staging)
 	staged := filepath.Join(staging, "snapshot.json")
 	for _, suffix := range []string{".json", ".json.sig"} {
-		file, err := link(ctx, suffix)
+		file, err := findLink(initialDownloads, suffix)
 		if err != nil {
 			return DBSnapshotDownload{}, err
 		}
@@ -228,7 +231,18 @@ func (s *settings) downloadDBSnapshot(ctx context.Context, client *release.Clien
 		return DBSnapshotDownload{}, fmt.Errorf("%w: %s exists; use it, or move it away and run the command again", ErrOutputExists, result.Dump)
 	}
 
-	dump := release.LargeFile{Version: described.ID, SHA256: sum, Link: func(ctx context.Context) (release.Download, error) { return link(ctx, ".dump") }}
+	usedInitialDump := false
+	dump := release.LargeFile{Version: described.ID, SHA256: sum, Link: func(ctx context.Context) (release.Download, error) {
+		if !usedInitialDump {
+			usedInitialDump = true
+			return findLink(initialDownloads, ".dump")
+		}
+		downloads, err := client.Downloads(ctx, version, release.ArtifactVulnDBSnapshot)
+		if err != nil {
+			return release.Download{}, err
+		}
+		return findLink(downloads, ".dump")
+	}}
 	if err := client.FetchLargeFile(ctx, result.Dump, dump); err != nil {
 		return DBSnapshotDownload{}, err
 	}

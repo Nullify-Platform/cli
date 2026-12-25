@@ -117,8 +117,10 @@ type globalOptions struct {
 	// install that replace the keys of the build.
 	releaseKeyFile string
 
-	profile    profile.Install
-	hasProfile bool
+	profile            profile.Install
+	hasProfile         bool
+	licenseFromProfile bool
+	distURLFromProfile bool
 }
 
 func addGlobalFlags(cmd *cobra.Command, s *settings) {
@@ -390,7 +392,13 @@ func (s *settings) applyProfile() error {
 	fill(&s.namespace, "K8S_NAMESPACE", p.Namespace)
 	fill(&s.release, "K8S_RELEASE", p.Release)
 	fill(&s.g.host, "", p.Host)
+	if s.g.distURL == "" && p.DistURL != "" {
+		s.g.distURLFromProfile = true
+	}
 	fill(&s.g.distURL, "", p.DistURL)
+	if s.g.license == "" && p.License != "" {
+		s.g.licenseFromProfile = true
+	}
 	fill(&s.g.license, "", p.License)
 	return nil
 }

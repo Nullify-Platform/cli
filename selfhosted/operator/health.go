@@ -427,10 +427,7 @@ func checkPullCredentials(ctx context.Context, k *kube, values *chartValues, now
 	}
 
 	secret := firstNonEmpty(credentials.SecretName, name(k.release, "registry"))
-	namespaces := []string{k.namespace}
-	if jobsNamespace := values.jobsNamespace(k.namespace); jobsNamespace != k.namespace {
-		namespaces = append(namespaces, jobsNamespace)
-	}
+	namespaces := pullSecretNamespaces(k.namespace, values.jobsNamespace(k.namespace), values)
 	expirationPath := strings.ReplaceAll(registrycred.ExpiresAtAnnotation, ".", `\.`)
 	projection := `--output=jsonpath={.type}{"|"}{.metadata.annotations.` + expirationPath + `}`
 	for _, namespace := range namespaces {
@@ -858,6 +855,10 @@ const releaseNoticeMaxAge = 14 * 24 * time.Hour
 // release continues to run, so neither is a failure. A known notice stays at
 // any age of the index.
 func (n releaseNotice) result(now time.Time) checkResult {
+	return n.resultFor(now, false)
+}
+
+func (n releaseNotice) resultFor(now time.Time, bundleMode bool) checkResult {
 	const check = "release notices"
 	read := "release index never read"
 	if !n.ReadAt.IsZero() {
@@ -868,9 +869,14 @@ func (n releaseNotice) result(now time.Time) checkResult {
 	}
 	upgrade := "nullify selfhosted upgrade shows the path to a newer release"
 	refresh := "connected: correct the cause of the failed read, for example the egress to the distribution service, and the daily CronJob vulndb-release-index reads the index again; with offline bundles: import the newest one with nullify selfhosted vulndata import"
+	firstRead := "connected: the first read comes with the next daily run of the CronJob vulndb-release-index; with offline bundles: import one with nullify selfhosted vulndata import"
+	if bundleMode {
+		refresh = "import the newest offline bundle with nullify selfhosted vulndata import; the CronJob vulndb-bundle reads the index on its schedule"
+		firstRead = "import an offline bundle with nullify selfhosted vulndata import; the CronJob vulndb-bundle reads the index on its schedule"
+	}
 	switch {
 	case (n.Signature == "" || n.Signature == "missing") && n.ReadAt.IsZero() && n.Problem == "":
-		return checkResult{check: check, status: statusWarn, detail: "not known whether the release is withdrawn or a newer one has a security fix; " + read, fix: "connected: the first read comes with the next daily run of the CronJob vulndb-release-index; with offline bundles: import one with nullify selfhosted vulndata import"}
+		return checkResult{check: check, status: statusWarn, detail: "not known whether the release is withdrawn or a newer one has a security fix; " + read, fix: firstRead}
 	case n.Signature != "verified":
 		return checkResult{check: check, status: statusWarn, detail: "not known whether the release is withdrawn or a newer one has a security fix: no verified release index; " + read, fix: refresh}
 	case n.Withdrawn != "" && n.SecurityFix:
@@ -907,6 +913,10 @@ type vendorFeed struct {
 // result says which findings a failing feed holds back. The scans run without
 // the feed, so it is a warning.
 func (f vendorFeed) result() checkResult {
+	return f.resultFor(false)
+}
+
+func (f vendorFeed) resultFor(bundleMode bool) checkResult {
 	failing := "not healthy"
 	missing := "the last import is unknown"
 	if !f.FailingSince.IsZero() {
@@ -916,9 +926,13 @@ func (f vendorFeed) result() checkResult {
 	if !f.FinishedAt.IsZero() {
 		missing = "last imported " + f.FinishedAt.UTC().Format(time.RFC3339) + ", so newer findings of it are missing"
 	}
+	fix := "correct the cause, for example the egress to the feed; the CronJob vulndb-" + f.Name + " tries again on its schedule"
+	if bundleMode {
+		fix = "check the CronJob vulndb-bundle in nullify selfhosted status or import a newer offline bundle with nullify selfhosted vulndata import"
+	}
 	return checkResult{check: "vulnerability feed " + f.Name, status: statusWarn,
 		detail: fmt.Sprintf("%s, %s. Cause: %s", failing, missing, firstNonEmpty(cell(f.Error), "not recorded")),
-		fix:    "correct the cause, for example the egress to the feed; the CronJob vulndb-" + f.Name + " tries again on its schedule"}
+		fix:    fix}
 }
 
 // staleVulnDataFix is the fix of old vulnerability data for both values of
@@ -926,9 +940,16 @@ func (f vendorFeed) result() checkResult {
 const staleVulnDataFix = "with offline bundles, get the newest one with nullify selfhosted vulndata download and import it with nullify selfhosted vulndata import; " +
 	"else check the refresh CronJobs (vulndb-*) in nullify selfhosted status. Dependency and container scans report a gap while the data is older than 48 hours"
 
+const staleVulnDataBundleFix = "get the newest offline bundle with nullify selfhosted vulndata download and import it with nullify selfhosted vulndata import; " +
+	"check the CronJob vulndb-bundle in nullify selfhosted status. Dependency and container scans report a gap while the data is older than 48 hours"
+
 // vulnDatabaseResult judges the matcher's /readyz report: unhealthy fails,
 // degraded (stale enrichment feeds) warns.
 func vulnDatabaseResult(report vulnReadyz) checkResult {
+	return vulnDatabaseResultFor(report, false)
+}
+
+func vulnDatabaseResultFor(report vulnReadyz, bundleMode bool) checkResult {
 	var stale, fresh []string
 	for _, syncer := range report.Syncers {
 		if syncer.Healthy {
@@ -949,7 +970,7 @@ func vulnDatabaseResult(report vulnReadyz) checkResult {
 			stale = append(stale, source.Name+": "+source.Error)
 		}
 	}
-	result := vulnDataStatus(report.Status, fresh, stale)
+	result := vulnDataStatusFor(report.Status, fresh, stale, bundleMode)
 	for _, feed := range report.VendorSources {
 		if feed.Gaps != nil {
 			result.detail += fmt.Sprintf("; coverage gap: %s left out %d advisories that the vendor does not serve (%s)",
@@ -961,7 +982,18 @@ func vulnDatabaseResult(report vulnReadyz) checkResult {
 
 // vulnDataStatus judges the status of the /readyz report.
 func vulnDataStatus(status string, fresh, stale []string) checkResult {
+	return vulnDataStatusFor(status, fresh, stale, false)
+}
+
+func vulnDataStatusFor(status string, fresh, stale []string, bundleMode bool) checkResult {
 	fix := "nullify selfhosted logs vuln-database; check the refresh CronJobs (vulndb-*) in nullify selfhosted status"
+	importingFix := "the vulndb-refresh Job imports the data; scans wait for it. Progress: nullify selfhosted vulndata status"
+	staleFix := staleVulnDataFix
+	if bundleMode {
+		fix = "nullify selfhosted logs vuln-database; check the CronJob vulndb-bundle in nullify selfhosted status or import a bundle with nullify selfhosted vulndata import"
+		importingFix = "the vulndb-bundle Job imports the data; scans wait for it. Progress: nullify selfhosted vulndata status"
+		staleFix = staleVulnDataBundleFix
+	}
 	switch status {
 	case "ok":
 		if len(fresh) == 0 {
@@ -970,11 +1002,20 @@ func vulnDataStatus(status string, fresh, stale []string) checkResult {
 		return checkResult{check: "vulnerability data", status: statusPass, detail: "fresh: " + strings.Join(fresh, ", ")}
 	case "importing":
 		return checkResult{check: "vulnerability data", status: statusWarn, detail: "importing: " + strings.Join(stale, "; "),
-			fix: "the vulndb-refresh Job imports the data; scans wait for it. Progress: nullify selfhosted vulndata status"}
+			fix: importingFix}
 	case "degraded":
-		return checkResult{check: "vulnerability data", status: statusWarn, detail: "stale: " + strings.Join(stale, "; "), fix: staleVulnDataFix}
+		return checkResult{check: "vulnerability data", status: statusWarn, detail: "stale: " + strings.Join(stale, "; "), fix: staleFix}
 	}
 	return checkResult{check: "vulnerability data", status: statusFail, detail: status + ": " + strings.Join(stale, "; "), fix: fix}
+}
+
+func isVulnDataBundleMode(ctx context.Context, k *kube) bool {
+	_, raw, err := installedValues(ctx, k)
+	if err != nil {
+		return false
+	}
+	source, _ := lookupValue(raw, []string{"advanced", "vulnDatabase", "toolData", "source"})
+	return source == "bundle"
 }
 
 func checkVulnDatabase(ctx context.Context, k *kube, r *report) {
@@ -992,19 +1033,20 @@ func checkVulnDatabase(ctx context.Context, k *kube, r *report) {
 		r.fail("vulnerability data", "unreadable /readyz: "+err.Error())
 		return
 	}
-	result := vulnDatabaseResult(report)
+	bundleMode := isVulnDataBundleMode(ctx, k)
+	result := vulnDatabaseResultFor(report, bundleMode)
 	if result.status != statusPass {
 		var pods podList
 		if err := k.getJSON(ctx, &pods, "pods", "--selector", "app.kubernetes.io/component=vulndb-refresh"); err == nil {
-			if progress := firstImportProgress(pods, k.release); progress != "" {
+			if progress := firstImportProgressFor(pods, k.release, bundleMode); progress != "" {
 				result.detail += "; first import: " + progress
 			}
 			now := time.Now()
-			if state, err := readFirstImport(ctx, k, pods, now); err == nil && state.failures > 0 {
+			if state, err := readFirstImportFor(ctx, k, pods, now, bundleMode); err == nil && state.failures > 0 {
 				if len(state.sources) == 0 {
 					result.detail = "no import runs: " + strings.TrimPrefix(result.detail, "importing: ")
 				}
-				failed := state.result(now)
+				failed := state.resultForMode(now, false, bundleMode)
 				result.detail += "; first import: " + state.unfinished(now)
 				result.fix = failed.fix
 				if failed.status == statusFail {
@@ -1016,11 +1058,11 @@ func checkVulnDatabase(ctx context.Context, k *kube, r *report) {
 	r.add(result)
 	for _, feed := range report.VendorSources {
 		if !feed.Healthy {
-			r.add(feed.result())
+			r.add(feed.resultFor(bundleMode))
 		}
 	}
 	if report.ReleaseIndex != nil {
-		r.add(report.ReleaseIndex.result(time.Now()))
+		r.add(report.ReleaseIndex.resultFor(time.Now(), bundleMode))
 	}
 }
 
@@ -1030,10 +1072,14 @@ var platformInitContainers = []string{"ca-bundle", "wait-for-schema"}
 // release: the sources (the dbrefresh containers) that finished, that run,
 // and that wait. It is empty when no such Pod runs.
 func firstImportProgress(pods podList, release string) string {
+	return firstImportProgressFor(pods, release, false)
+}
+
+func firstImportProgressFor(pods podList, release string, bundleMode bool) string {
 	var newest *pod
 	for i := range pods.Items {
 		p := &pods.Items[i]
-		if !isFirstImportJob(p.jobName(), release) || p.Status.Phase != "Pending" && p.Status.Phase != "Running" {
+		if !isVulnImportJob(p.jobName(), release, bundleMode) || p.Status.Phase != "Pending" && p.Status.Phase != "Running" {
 			continue
 		}
 		if newest == nil || p.Metadata.CreationTimestamp.After(newest.Metadata.CreationTimestamp) {
@@ -1095,6 +1141,19 @@ func isFirstImportJob(job, release string) bool {
 	}
 	digest, found := strings.CutPrefix(job, base+"-")
 	return found && len(digest) == 10 && strings.Trim(digest, "0123456789abcdef") == ""
+}
+
+// isBundleImportJob reports whether job is a Job of the vulndb-bundle CronJob.
+func isBundleImportJob(job, release string) bool {
+	run, found := strings.CutPrefix(job, name(release, "vulndb-bundle")+"-")
+	return found && run != "" && strings.Trim(run, "0123456789") == ""
+}
+
+func isVulnImportJob(job, release string, bundleMode bool) bool {
+	if isFirstImportJob(job, release) {
+		return true
+	}
+	return bundleMode && isBundleImportJob(job, release)
 }
 
 func checkAIGateway(ctx context.Context, k *kube, r *report) {

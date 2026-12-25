@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -191,10 +192,7 @@ func registryPullSecretCommand(s *settings) *cobra.Command {
 				secretName = firstNonEmpty(secretName, managedPullSecret(k, values))
 				jobs = firstNonEmpty(jobs, values.jobsNamespace(k.namespace))
 			}
-			namespaces := []string{k.namespace}
-			if jobs != k.namespace {
-				namespaces = append(namespaces, jobs)
-			}
+			namespaces := pullSecretNamespaces(k.namespace, jobs, values)
 			plan := PullSecretPlan{Secrets: []string{}}
 			for _, namespace := range namespaces {
 				plan.Secrets = append(plan.Secrets, namespace+"/"+secretName)
@@ -233,14 +231,26 @@ func registryPullSecretCommand(s *settings) *cobra.Command {
 }
 
 // refreshPullSecrets writes a fresh registry login to the image pull Secret
-// of the values in the release namespace and the Job namespace.
+// of the values in the release namespace, the Job namespace, and the recipe
+// sandbox namespace when configured.
 func (s *settings) refreshPullSecrets(ctx context.Context, k *kube, values *chartValues) error {
-	namespaces := []string{k.namespace}
-	if jobs := values.jobsNamespace(k.namespace); jobs != k.namespace {
-		namespaces = append(namespaces, jobs)
-	}
+	namespaces := pullSecretNamespaces(k.namespace, values.jobsNamespace(k.namespace), values)
 	_, err := s.writePullSecrets(ctx, k, values, managedPullSecret(k, values), namespaces)
 	return err
+}
+
+func pullSecretNamespaces(releaseNS, jobsNS string, values *chartValues) []string {
+	namespaces := []string{releaseNS}
+	if jobsNS != "" && jobsNS != releaseNS {
+		namespaces = append(namespaces, jobsNS)
+	}
+	if values != nil && strings.TrimSpace(values.Advanced.Sandbox.Recipe.RuntimeClassName) != "" {
+		recipeNS := releaseNS + "-recipe-sandbox"
+		if !slices.Contains(namespaces, recipeNS) {
+			namespaces = append(namespaces, recipeNS)
+		}
+	}
+	return namespaces
 }
 
 // managedPullSecret returns the name of the image pull Secret of the pull

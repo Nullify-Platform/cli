@@ -61,3 +61,50 @@ func TestReleaseKeyFileShowsAndChecksTheServedKey(t *testing.T) {
 		})
 	}
 }
+
+// TestUpgradeSourceDoesNotCallReleaseKeyWhenStaleProfileIsConnected checks that
+// an upgrade without --license on an air-gapped cluster ignores a stale
+// connected install profile and never calls GET /v1/release-key.
+func TestUpgradeSourceDoesNotCallReleaseKeyWhenStaleProfileIsConnected(t *testing.T) {
+	testHome(t)
+	keyFile := writeReleaseKeyFile(t)
+	connectedLic, _ := licenseBundleFile(t, LicenseClaims{
+		ID: "lic-old-connected", InstallID: "install-1",
+		Deployment: &LicenseDeployment{Connectivity: "connected", Region: "au", StaffTestStack: true},
+	}, "cred-old")
+	airgapLic, _ := licenseBundleFile(t, LicenseClaims{
+		ID: "lic-new-airgap", InstallID: "install-1",
+		Deployment: &LicenseDeployment{Connectivity: "airgapped", Region: "au", StaffTestStack: true},
+	}, "")
+	airgapRaw, err := os.ReadFile(airgapLic)
+	require.NoError(t, err)
+
+	called := false
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	fakeTools(t, []response{
+		{match: "helm*get values*", out: `{"billing":{"mode":"offline"},"license":{"existingSecret":"nullify-license"}}`},
+		{match: "kubectl * get secret nullify-license*", out: secretJSON(t, map[string]string{licenseSecretKey: string(airgapRaw)})},
+	})
+
+	s := &settings{
+		g: globalOptions{
+			distURL:            server.URL,
+			distURLFromProfile: true,
+			license:            connectedLic,
+			licenseFromProfile: true,
+			releaseKeyFile:     keyFile,
+			hasProfile:         true,
+		},
+		opts: Options{Distribution: &DistributionOptions{HTTPClient: server.Client()}},
+	}
+	var sf sourceFlags
+	src, err := sf.source(t.Context(), s, testKube())
+	require.NoError(t, err)
+	require.NotNil(t, src)
+	require.False(t, called, "air-gapped upgrade without --license must not call /v1/release-key even when saved profile is stale connected")
+}
