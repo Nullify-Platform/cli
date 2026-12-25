@@ -253,6 +253,7 @@ func TestWarnGitHubWebhook(t *testing.T) {
 			_, ca := writeServerCAPEM(t, srv)
 			fakeTools(t, []response{secretGetResponse(githubAppSecret, map[string]string{"private-key": encodeRSAKeyPEM(t, key), "webhook-secret": "hook", "client-secret": "client"})})
 			plan := &helmPlan{Manifest: "kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n", Config: map[string]any{
+				"domain":   "nullify.acme.example",
 				"webhooks": tt.mode,
 				"exposure": map[string]any{"webhooks": map[string]any{"host": "hooks.acme.example"}},
 				"github":   map[string]any{"enabled": true, "appId": "12345", "baseURL": srv.URL, "existingSecret": githubAppSecret},
