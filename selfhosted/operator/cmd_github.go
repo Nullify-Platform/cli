@@ -1347,6 +1347,9 @@ func buildPostCreateVerifyValues(base *chartValues, cfg resolvedGitHubCreate, su
 	if cfg.identityMode == "dex" {
 		v.Identity.Dex.ConnectorSecret = cfg.dexSecretName
 	}
+	if connectors, changed := dexConnectorsOf(v, summary.ClientID); changed {
+		v.Identity.Dex.Connectors = connectors
+	}
 	v.GitHub.Enabled = true
 	v.GitHub.BaseURL = cfg.baseURL
 	v.GitHub.AppID = scalar(summary.AppID)

@@ -257,7 +257,7 @@ func dexGitHubConnectorKey(connectors []any, ghes bool) (keyName string, found b
 		key := defaultKey
 		if cfg, isCfg := connector["config"].(map[string]any); isCfg {
 			if raw, isStr := cfg[foldedKey(sortedKeys(cfg), "clientSecret")].(string); isStr && strings.HasPrefix(raw, "$") && len(raw) > 1 {
-				key = strings.TrimPrefix(raw, "$")
+				key = strings.Trim(raw, "${}")
 			}
 		}
 		return key, true

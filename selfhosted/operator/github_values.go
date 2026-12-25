@@ -127,7 +127,8 @@ func holdsCredential(path string, raw []byte) bool {
 }
 
 // dexConnectorsOf returns the Dex connectors of values with clientID in the one
-// for GitHub, and whether that changes it.
+// for GitHub, and whether that changes it. A client id that Dex reads from its
+// environment, as $NAME, counts as the one of the release.
 func dexConnectorsOf(values *chartValues, clientID string) ([]any, bool) {
 	if values.Identity.Mode != "dex" {
 		return nil, false
@@ -140,7 +141,8 @@ func dexConnectorsOf(values *chartValues, clientID string) ([]any, bool) {
 			continue
 		}
 		key := foldedKey(sortedKeys(config), "clientID")
-		if config[key] == clientID {
+		current, _ := config[key].(string)
+		if current == clientID || strings.HasPrefix(current, "$") && values.GitHub.ClientID == clientID {
 			return nil, false
 		}
 		connector, config = maps.Clone(connector), maps.Clone(config)
@@ -173,9 +175,13 @@ func checkReleaseSignIn(values *chartValues, resolved resolvedGitHubCreate) erro
 		connector, _ := entry.(map[string]any)
 		config, _ := connector["config"].(map[string]any)
 		clientSecret, _ := config[foldedKey(sortedKeys(config), "clientSecret")].(string)
-		if connector["type"] == "github" && clientSecret != "" && !strings.HasPrefix(clientSecret, "$") {
+		if connector["type"] != "github" {
+			continue
+		}
+		if clientSecret != "" && !strings.HasPrefix(clientSecret, "$") {
 			return fmt.Errorf("%w: %s", ErrInvalidOption, literalClientSecret("the installed release", key))
 		}
+		break
 	}
 	if resolved.identityMode != "dex" || resolved.dexSecretName != secret || resolved.dexSecretKey() != key {
 		return fmt.Errorf("%w: the installed release reads the client secret for the sign-in with GitHub from key %s of Secret %s, and this run would not write it there. "+
