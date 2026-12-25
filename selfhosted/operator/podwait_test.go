@@ -59,7 +59,6 @@ func TestStartWatch(t *testing.T) {
 // TestWaitJobEndsWhenThePodCannotStart waits for a Job whose Pod mounts a key
 // that does not exist, as after an install without its object store.
 func TestWaitJobEndsWhenThePodCannotStart(t *testing.T) {
-	setForTest(t, &pollInterval, 2*time.Second)
 	fakeTools(t, []response{
 		{match: "kubectl*get job *", out: `{"status":{"active":1}}`},
 		{match: "kubectl*get pods*", out: `{"items":[{"metadata":{"name":"nullify-migrate-1"},"status":{"phase":"Pending"}}]}`},
@@ -101,7 +100,6 @@ func TestBlockLimit(t *testing.T) {
 // TestABlockedJobDoesNotStartLater ends the wait for each Job that the CLI
 // makes, whose Pod mounts a Secret that does not exist.
 func TestABlockedJobDoesNotStartLater(t *testing.T) {
-	setForTest(t, &pollInterval, 2*time.Second)
 	for _, tt := range []struct {
 		name     string
 		run      func(context.Context, *kube) error
@@ -148,7 +146,6 @@ func TestABlockedJobDoesNotStartLater(t *testing.T) {
 // TestARefusedPodEndsTheWait starts the status Job of an upgrade whose Pod the
 // cluster refuses.
 func TestARefusedPodEndsTheWait(t *testing.T) {
-	setForTest(t, &pollInterval, 2*time.Second)
 	const (
 		running = `{"metadata":{"uid":"uid-1"},"status":{"active":0}}`
 		class   = `pods "nullify-migrate-" is forbidden: no PriorityClass with name nullify.nullify.platform was found`
@@ -195,7 +192,6 @@ func TestARefusedPodEndsTheWait(t *testing.T) {
 // blocked. Only at the deadline of the Job is that still the cause: a Pod that
 // started since then and failed has the cause in its logs.
 func TestAFailedJobNamesWhatHeldItsPod(t *testing.T) {
-	setForTest(t, &pollInterval, 2*time.Second)
 	for _, tt := range []struct {
 		name, reason string
 		blocked      bool
