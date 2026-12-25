@@ -115,6 +115,7 @@ func configValidateCommand(s *settings) *cobra.Command {
 			defer r.flush()
 
 			var settings []licenseSetting
+			var refused []error
 			if s.g.license != "" {
 				lic, err := readInstallLicense(s.g.license)
 				if err == nil {
@@ -123,10 +124,17 @@ func configValidateCommand(s *settings) *cobra.Command {
 						err = checkLicenseSettings(settings, s.values, set)
 					}
 				}
-				if err != nil {
+				if err == nil {
+					refused, err = s.refusedChartSources(cmd.Context(), lic.claims.SCMProviders(), set)
+				}
+				switch {
+				case err != nil:
 					r.fail("licence", err.Error())
-				} else {
+				case len(refused) == 0:
 					r.pass("licence", "no value conflicts with licence "+lic.claims.ID)
+				}
+				for _, refusal := range refused {
+					r.add(refusedSourceResult(refusal))
 				}
 			}
 
@@ -259,18 +267,7 @@ func (s *settings) renderChart(cmd *cobra.Command, set []string, licence []licen
 	if err := requireTools("helm"); err != nil {
 		return nil, err
 	}
-	chart, err := resolveChart(s.chart, s.version, s.opts.DefaultChart)
-	if errors.Is(err, ErrNoChart) {
-		m, cache, cacheErr := s.cachedRelease("")
-		if cacheErr != nil {
-			return nil, fmt.Errorf("%w (and no cached release: %w)", err, cacheErr)
-		}
-		dir, dirErr := cache.Dir(m.Version)
-		if dirErr != nil {
-			return nil, dirErr
-		}
-		chart, err = chartSource{ref: filepath.Join(dir, release.ChartArchiveName(m.Version))}, nil
-	}
+	chart, err := s.chartWithoutCluster()
 	if err != nil {
 		return nil, err
 	}
@@ -290,6 +287,24 @@ func (s *settings) renderChart(cmd *cobra.Command, set []string, licence []licen
 	args := append([]string{"template", releaseName, chart.ref,
 		"--namespace", settingFromEnv(s.namespace, "K8S_NAMESPACE", "nullify")}, chart.versionArgs()...)
 	return capture(cmd.Context(), nil, "helm template", "helm", append(args, o.helmValues()...)...)
+}
+
+// chartWithoutCluster returns the chart of --chart, else the newest cached release.
+func (s *settings) chartWithoutCluster() (chartSource, error) {
+	chart, err := resolveChart(s.chart, s.version, s.opts.DefaultChart)
+	if !errors.Is(err, ErrNoChart) {
+		return chart, err
+	}
+
+	m, cache, cacheErr := s.cachedRelease("")
+	if cacheErr != nil {
+		return chartSource{}, fmt.Errorf("%w (and no cached release: %w)", err, cacheErr)
+	}
+	dir, err := cache.Dir(m.Version)
+	if err != nil {
+		return chartSource{}, err
+	}
+	return chartSource{ref: filepath.Join(dir, release.ChartArchiveName(m.Version))}, nil
 }
 
 // manifestObjects splits a rendered manifest into its objects, keyed by

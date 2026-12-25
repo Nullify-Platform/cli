@@ -2,8 +2,6 @@ package operator
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -97,6 +95,40 @@ func TestCheckLicenseNamesASourceControlThatTheLicenceDoesNotAllow(t *testing.T)
 	}
 }
 
+func TestConfigValidateChecksTheSourceControlOfTheLicence(t *testing.T) {
+	const defaults = "github: {enabled: true}\nadvanced: {scm: {gitlab: {enabled: false}}}\n"
+	rendered := Check{Check: "chart render", Status: statusPass, Detail: "the chart accepts the values"}
+	accepted := []Check{{Check: "licence", Status: statusPass, Detail: "no value conflicts with licence lic-1"}, rendered}
+	refused := []Check{{Check: "licence source control", Status: statusFail, Detail: gitlabRefused,
+		Fix: "run the same command again with the extended licence file, or with a source control system that the licence allows"}, rendered}
+	for _, tt := range []struct {
+		name    string
+		allowed []any
+		values  string
+		set     []string
+		want    []Check
+		wantErr error
+	}{
+		{name: "the default of the chart", allowed: []any{"github"}, values: "{}\n", want: accepted},
+		{name: "a licence without the limit", values: gitlabValues, want: accepted},
+		{name: "a values file with GitLab", allowed: []any{"github"}, values: gitlabValues, want: refused, wantErr: ErrChecksFailed},
+		{name: "--set with GitLab", allowed: []any{"github"}, values: "{}\n", set: []string{"--set", "platform=eks,advanced.scm.gitlab.enabled=true"}, want: refused, wantErr: ErrChecksFailed},
+		{name: "--set that turns GitLab off", allowed: []any{"github"}, values: gitlabValues, set: []string{"--set", "advanced.scm.gitlab.enabled=false"}, want: accepted},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			fakeTools(t, []response{{match: "helm show values ./chart", out: defaults}, {match: "helm template *", out: "kind: ConfigMap\n"}})
+			license := writeLicenseFile(t, sourceLicense(tt.allowed...))
+			values := writeFile(t, t.TempDir(), "values.yaml", tt.values)
+
+			out, _, err := runSelfhosted(t, Options{}, append([]string{"config", "validate", "--chart", "./chart", "-f", values, "--license", license, "--output", "json"}, tt.set...)...)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.want, decodeEnvelope(t, out).Checks)
+		})
+	}
+}
+
 func TestInstallRefusesASourceControlThatTheLicenceDoesNotAllow(t *testing.T) {
 	plan := func(t *testing.T) string {
 		var planned map[string]any
@@ -116,8 +148,7 @@ func TestInstallRefusesASourceControlThatTheLicenceDoesNotAllow(t *testing.T) {
 			testHome(t)
 			calls := fakeTools(t, []response{{match: "helm*list*", out: "[]"}, {match: "helm*--dry-run=client*", out: plan(t)}})
 			license := writeLicenseFile(t, sourceLicense("github"))
-			values := filepath.Join(t.TempDir(), "values.yaml")
-			require.NoError(t, os.WriteFile(values, []byte("{}\n"), 0o600))
+			values := writeFile(t, t.TempDir(), "values.yaml", "{}\n")
 
 			_, _, err := runSelfhosted(t, Options{}, append([]string{"install", "--kube-context", "prod", "--license", license,
 				"--chart", "/chart", "--skip-preflight", "-f", values}, tt.args...)...)

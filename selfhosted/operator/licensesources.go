@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 const licensedSourcesCheck = "licence source control"
@@ -41,6 +43,50 @@ func refusedSources(allowed []string, values *chartValues) []error {
 		}
 	}
 	return refused
+}
+
+// refusedChartSources returns the refusedSources of the chart with the values files and the --set values. It
+// needs no cluster. It does not read a list of --set, such as advanced.tenants[0].provider=GitLab.
+func (s *settings) refusedChartSources(ctx context.Context, allowed, set []string) ([]error, error) {
+	if len(allowed) == 0 {
+		return nil, nil
+	}
+	chart, err := s.chartWithoutCluster()
+	if err != nil {
+		return nil, err
+	}
+	out, err := capture(ctx, nil, "helm show values", "helm", append([]string{"show", "values", chart.ref}, chart.versionArgs()...)...)
+	if err != nil {
+		return nil, fmt.Errorf("read the default values of chart %s: %w", chart.ref, err)
+	}
+	merged := map[string]any{}
+	if err := yaml.Unmarshal(out, &merged); err != nil {
+		return nil, fmt.Errorf("decode the default values of chart %s: %w", chart.ref, err)
+	}
+
+	config, err := readValuesFiles(s.values)
+	if err != nil {
+		return nil, err
+	}
+	mergeValues(merged, config)
+	for _, assignments := range set {
+		for key, text := range setValues(assignments) {
+			if strings.Contains(key, "[") || strings.HasPrefix(text, "{") {
+				continue
+			}
+			var value any
+			if err := yaml.Unmarshal([]byte(text), &value); err != nil {
+				return nil, fmt.Errorf("decode --set %s: %w", key, err)
+			}
+			setPath(merged, key, value)
+		}
+	}
+
+	values, err := decodeValues(merged)
+	if err != nil {
+		return nil, err
+	}
+	return refusedSources(allowed, values), nil
 }
 
 // checkLicensedSources reports the source control systems that the values enable and the licence does not
