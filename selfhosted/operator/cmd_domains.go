@@ -48,6 +48,10 @@ var errNoCertificate = errors.New("the host sent no certificate")
 // checkServedCertificates reads the certificate that each HTTPS host of the
 // release serves, whatever ends TLS there.
 func checkServedCertificates(ctx context.Context, prober NetworkProber, values *chartValues, now time.Time, r *report) {
+	checkServedCertificatesWithRoots(ctx, prober, values, now, nil, r)
+}
+
+func checkServedCertificatesWithRoots(ctx context.Context, prober NetworkProber, values *chartValues, now time.Time, roots *x509.CertPool, r *report) {
 	checked := map[string]bool{}
 	for _, e := range endpoints(values, nil) {
 		u, err := url.Parse(e.URL)
@@ -56,11 +60,15 @@ func checkServedCertificates(ctx context.Context, prober NetworkProber, values *
 		}
 		checked[u.Host] = true
 		address := net.JoinHostPort(u.Hostname(), firstNonEmpty(u.Port(), "443"))
-		r.add(servedCertificate(ctx, prober, u.Hostname(), address, now))
+		r.add(servedCertificate(ctx, prober, u.Hostname(), address, now, roots))
+	}
+	if len(checked) == 0 && values != nil && values.Domain != "" {
+		address := net.JoinHostPort(values.Domain, "443")
+		r.add(servedCertificate(ctx, prober, values.Domain, address, now, roots))
 	}
 }
 
-func servedCertificate(ctx context.Context, prober NetworkProber, host, address string, now time.Time) checkResult {
+func servedCertificate(ctx context.Context, prober NetworkProber, host, address string, now time.Time, roots *x509.CertPool) checkResult {
 	check := "served certificate " + host
 	var chain []*x509.Certificate
 	config := &tls.Config{
@@ -85,6 +93,10 @@ func servedCertificate(ctx context.Context, prober NetworkProber, host, address 
 	if err := leaf.VerifyHostname(host); err != nil {
 		return checkResult{check: check, status: statusFail, detail: err.Error(), fix: "serve a certificate that names " + host}
 	}
+	if now.Before(leaf.NotBefore) {
+		return checkResult{check: check, status: statusFail, detail: "the certificate is valid only from " + leaf.NotBefore.UTC().Format(time.RFC3339),
+			fix: "serve a certificate that is valid now"}
+	}
 	result := certificateResult(check, leaf, now)
 	if result.status != statusPass {
 		return result
@@ -93,7 +105,7 @@ func servedCertificate(ctx context.Context, prober NetworkProber, host, address 
 	for _, cert := range chain[1:] {
 		intermediates.AddCert(cert)
 	}
-	if _, err := leaf.Verify(x509.VerifyOptions{DNSName: host, Intermediates: intermediates, CurrentTime: now}); err != nil {
+	if _, err := leaf.Verify(x509.VerifyOptions{DNSName: host, Roots: roots, Intermediates: intermediates, CurrentTime: now}); err != nil {
 		result.status, result.detail = statusWarn, fmt.Sprintf("%s; this machine does not trust it: %v", result.detail, err)
 		result.fix = "with a private CA, install the CA on each machine that opens " + host + "; otherwise serve the complete chain"
 	}
