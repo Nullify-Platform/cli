@@ -165,33 +165,52 @@ func TestRestorePreviewWarnsAboutSharedBackupStores(t *testing.T) {
 	require.Contains(t, out, "bucket nullify-backups")
 }
 
-// TestRestoreNamesTheObjectsToMakeFirst restores a backup whose values name a
-// Secret of the operator into an empty namespace.
+// TestRestoreNamesTheObjectsToMakeFirst restores a backup whose values name
+// objects of the operator into an empty namespace. The release reads all of them
+// but the password of the mail server and the certificate of the Ingress.
 func TestRestoreNamesTheObjectsToMakeFirst(t *testing.T) {
 	testHome(t)
 	dir, key := backupFixture(t)
-	planned := strings.Replace(plannedRestore, `"observability":`, `"identity":{"dex":{"connectorSecret":"sign-in"}},"advanced":{"trust":{"caConfigMap":"private-ca"}},"observability":`, 1)
-	const secretStep = "secret sign-in (identity.dex.connectorSecret): kubectl --context new --namespace nullify create secret generic sign-in --from-file="
-	const caStep = "configmap private-ca (advanced.trust.caConfigMap): kubectl --context new --namespace nullify create configmap private-ca --from-file=ca.crt=<ca.pem>"
+	const workloads = `---\nkind: Secret\nmetadata: {name: rendered}\n---\nkind: Deployment\nmetadata: {name: nullify-dex}\nspec: {template: {spec: {imagePullSecrets: [{name: my-registry}], ` +
+		`initContainers: [{name: wait, env: [{name: A, valueFrom: {secretKeyRef: {name: rendered, key: a}}}]}], containers: [{name: dex, envFrom: [{secretRef: {name: sign-in}}, {configMapRef: {name: nullify-config}}]}]}}}\n` +
+		`---\nkind: CronJob\nmetadata: {name: nullify-sync}\nspec: {jobTemplate: {spec: {template: {spec: {containers: [{name: sync, env: [{name: L, valueFrom: {secretKeyRef: {name: late, key: a, optional: true}}}]}], ` +
+		`volumes: [{name: s, projected: {sources: [{secret: {name: chat, items: [{key: signing-secret, path: a}]}}, {configMap: {name: private-ca}}]}}]}}}}}}\n` +
+		`---\nkind: Job\nmetadata: {name: other, namespace: elsewhere}\nspec: {template: {spec: {containers: [{name: a, envFrom: [{secretRef: {name: far}}]}]}}}\n","hooks":`
+	const names = `"identity":{"mode":"dex","dex":{"connectorSecret":"sign-in"}},"tls":{"mode":"secret","secretName":"site"},"advanced":{"trust":{"caConfigMap":"private-ca"},"images":{"pullSecrets":[{"name":"my-registry"}]},` +
+		`"email":{"mode":"off","smtp":{"passwordSecret":"mail"}},"integrations":{"slack":{"existingSecret":"chat"}},"envSecrets":["late","far","rendered"]},"observability":`
+	planned := strings.NewReplacer(`","hooks":`, workloads, `"observability":`, names).Replace(plannedRestore)
+	steps := []string{
+		"secret sign-in (identity.dex.connectorSecret): kubectl --context new --namespace nullify create secret generic sign-in --from-file=",
+		"configmap private-ca (advanced.trust.caConfigMap): kubectl --context new --namespace nullify create configmap private-ca --from-file=ca.crt=<ca.pem>",
+		"secret my-registry (advanced.images.pullSecrets[0]): kubectl --context new --namespace nullify create secret docker-registry my-registry ",
+		"secret chat (advanced.integrations.slack.existingSecret): kubectl --context new --namespace nullify create secret generic chat --from-file=signing-secret=",
+	}
+	others := []string{" site ", " mail ", " late ", " far ", " rendered ", " nullify-config "}
+	apply := []string{"--apply", "--confirm-release", testConfirmation}
+	forbidden := response{exit: 1, stderr: `Error from server (Forbidden): secrets "sign-in" is forbidden: User "me" cannot get resource "secrets"`}
 	for _, tt := range []struct {
 		name     string
 		args     []string
 		secret   response
-		ca       string
+		others   string
 		want     []string
-		wantNot  string
+		notWant  []string
+		wantIs   error
 		wantExit int
 	}{
-		{name: "the preview", want: []string{secretStep, caStep}, wantNot: "no such text"},
-		{name: "the preview, all there", secret: response{out: "secret/sign-in"}, ca: "configmap/private-ca", want: []string{"dry run"}, wantNot: "Make them first"},
-		{name: "apply", args: []string{"--apply", "--confirm-release", testConfirmation}, want: []string{secretStep, caStep, "Nothing changed"}, wantNot: "Target:", wantExit: ExitNeedsPerson},
-		{name: "a Secret that cannot be read", secret: response{exit: 1, stderr: "forbidden"}, args: []string{"--apply", "--confirm-release", testConfirmation}, want: []string{"read secret sign-in", "Nothing changed"}, wantNot: "create secret", wantExit: ExitFailed},
+		{name: "the preview", want: append(slices.Clone(steps), "dry run"), notWant: others},
+		{name: "the preview, all there", secret: response{out: "secret/sign-in"}, others: "secret/there", want: []string{"dry run"}, notWant: []string{"Make them first"}},
+		{name: "the preview, a Secret that this account cannot read", secret: forbidden, want: []string{"dry run", steps[1], steps[2], steps[3], "cannot read every object"}, notWant: []string{"secret sign-in ("}},
+		{name: "apply", args: apply, want: append(slices.Clone(steps), "Nothing changed"), notWant: append(slices.Clone(others), "Target:"), wantIs: ErrRestoreNeeds, wantExit: ExitNeedsPerson},
+		{name: "apply, a Secret that this account cannot read", args: apply, secret: forbidden, want: []string{"read secret sign-in of identity.dex.connectorSecret", "Nothing changed"}, wantIs: ErrCommand, wantExit: ExitFailed},
+		{name: "apply, the cluster does not answer", args: apply, secret: response{exit: 1, stderr: kubectlDown}, want: []string{"Nothing changed"}, wantIs: ErrClusterUnreachable, wantExit: ExitUnreachable},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.secret.match = "kubectl*get secret sign-in *--output=name*"
 			calls := fakeToolsWithInput(t, []response{
 				tt.secret,
-				{match: "kubectl*get configmap private-ca *", out: tt.ca},
+				{match: "kubectl*get secret *--output=name*", out: tt.others},
+				{match: "kubectl*get configmap *--output=name*", out: tt.others},
 				{match: "helm*list*", out: "[]"},
 				{match: "helm*show chart*", out: "version: 1.2.0\n"},
 				{match: "helm*--dry-run=client*", out: planned},
@@ -200,11 +219,14 @@ func TestRestoreNamesTheObjectsToMakeFirst(t *testing.T) {
 			stdout, stderr, err := runSelfhosted(t, Options{}, append([]string{"restore", "--from", dir, "--secrets-key", key, "--kube-context", "new", "--chart", "/chart"}, tt.args...)...)
 
 			text := stdout + stderr + fmt.Sprint(err)
+			require.ErrorIs(t, err, tt.wantIs, text)
 			require.Equal(t, tt.wantExit, exitCode(err), text)
 			for _, want := range tt.want {
 				require.Contains(t, text, want)
 			}
-			require.NotContains(t, text, tt.wantNot)
+			for _, notWant := range tt.notWant {
+				require.NotContains(t, text, notWant)
+			}
 			requireNoWrites(t, calls)
 		})
 	}

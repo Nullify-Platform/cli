@@ -955,10 +955,12 @@ func previewRestoreTarget(ctx context.Context, k *kube, o restoreOptions, secret
 	}
 
 	if !installed && preview.SecretsKeyChecked {
-		if preview.MissingObjects, err = missingForRestore(ctx, k, values, secrets); err != nil {
+		preview.MissingObjects, err = missingForRestore(ctx, k, o, values, secrets)
+		if err != nil && !refusedByRBAC(err) {
 			return err
 		}
 	}
+	unread := err
 	if !installed && !o.rehearsal {
 		preview.Warning = sharedBackupWarning(k, values)
 	}
@@ -966,6 +968,9 @@ func previewRestoreTarget(ctx context.Context, k *kube, o restoreOptions, secret
 		preview.Note = runtimeRestoreNote(server, installed)
 	}
 	preview.Target = databaseTarget(k, values)
+	if unread != nil {
+		preview.Target += ". This account cannot read every object that the values name, so the list of missing objects can be too short: " + unread.Error()
+	}
 	if values.UsesExternalPostgres() {
 		preview.Target += ". With --apply, the restore first asks these databases whether another installation uses them"
 	}

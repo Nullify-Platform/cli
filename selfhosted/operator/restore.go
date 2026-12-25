@@ -148,7 +148,7 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		}
 	}
 	if !installed {
-		if err := refuseMissing(ctx, k, values, secrets); err != nil {
+		if err := refuseMissing(ctx, k, o, values, secrets); err != nil {
 			return err
 		}
 	}

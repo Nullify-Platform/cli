@@ -543,11 +543,24 @@ func pullSecretStep(k *kube, values *chartValues, missing []string) string {
 	}
 	for _, secret := range values.Advanced.Images.PullSecrets {
 		if slices.Contains(missing, "secret/"+secret.Name) {
-			return fmt.Sprintf(". Make Secret %s with %s", secret.Name,
-				k.kubectlHint("create secret docker-registry "+secret.Name+" --docker-server <registry> --docker-username <user> --docker-password <password>"))
+			return fmt.Sprintf(". Make Secret %s with %s", secret.Name, pullSecretCommand(k, secret.Name))
 		}
 	}
 	return ""
+}
+
+func pullSecretCommand(k *kube, secret string) string {
+	return k.kubectlHint("create secret docker-registry " + secret + " --docker-server <registry> --docker-username <user> --docker-password <password>")
+}
+
+// secretCommand makes a Secret from files. It leaves out the newline at the end
+// of a file, which would become part of the value.
+func secretCommand(k *kube, secret string, keys []string) string {
+	command := "create secret generic " + secret
+	for _, key := range keys {
+		command += fmt.Sprintf(` --from-file=%s=<(printf %%s "$(cat <file with the value>)")`, key)
+	}
+	return k.kubectlHint(command)
 }
 
 // podSecretSteps tells how to make each Secret of missing that the Pod reads
@@ -566,11 +579,7 @@ func podSecretSteps(k *kube, values *chartValues, spec map[string]any, missing [
 		if kind != "secret" || owned[secret] || len(keys) == 0 {
 			continue
 		}
-		command := "create secret generic " + secret
-		for _, key := range keys {
-			command += fmt.Sprintf(` --from-file=%s=<(printf %%s "$(cat <file with the value>)")`, key)
-		}
-		_, _ = fmt.Fprintf(&steps, ". Make Secret %s with %s (in bash or zsh, so that the newline at the end of a file does not become part of the value)", secret, k.kubectlHint(command))
+		_, _ = fmt.Fprintf(&steps, ". Make Secret %s with %s (in bash or zsh, so that the newline at the end of a file does not become part of the value)", secret, secretCommand(k, secret, keys))
 	}
 	return steps.String()
 }
