@@ -976,6 +976,13 @@ func (u *upgradeRun) backup(ctx context.Context) error {
 		}
 	}
 
+	if u.journal != nil && u.journal.migrationsStarted() {
+		_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: the backup in %s holds the databases after the migrations started, so it cannot take this upgrade back\n", o.output)
+		u.journal.BackupTooLate = true
+		if err := u.journal.save(ctx, u.k, u.now()); err != nil {
+			return err
+		}
+	}
 	if err := backup(ctx, u.k, o); err != nil {
 		return err
 	}
@@ -984,10 +991,6 @@ func (u *upgradeRun) backup(ctx context.Context) error {
 	}
 	if u.journal != nil {
 		u.journal.BackupDir = o.output
-	}
-	if u.journal != nil && u.journal.migrationsStarted() {
-		u.journal.BackupDir = ""
-		_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: the backup in %s holds the databases after the migrations started, so it cannot take this upgrade back\n", o.output)
 	}
 	return nil
 }
@@ -1545,9 +1548,9 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 	}
 
 	switch {
-	case j.BackupDir != "" && !j.SkipDatabases && u.servedBefore:
+	case j.takesBack() && u.servedBefore:
 		return false, fmt.Errorf("%w: an earlier run of this upgrade can have started release %s on the new chart, and a rollback deletes what it wrote since the backup %s", ErrNoAutoRollback, k.release, j.BackupDir)
-	case j.BackupDir != "" && !j.SkipDatabases:
+	case j.takesBack():
 		if err := j.save(ctx, k, u.now()); err != nil {
 			return false, fmt.Errorf("no automatic rollback: %w", err)
 		}

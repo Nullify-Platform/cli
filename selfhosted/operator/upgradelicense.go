@@ -217,9 +217,8 @@ func (s *settings) reapplyLicenseValues(ctx context.Context, cmd *cobra.Command,
 }
 
 // refuseUnfinishedChart fails when the last revision is of a helm upgrade to
-// another chart that stopped before the release got that chart. A change on that
-// chart would run its migrations and finish the upgrade. When the facts of the
-// release are of that chart, the migrations are complete.
+// another chart that did not finish. A change on that chart would run its
+// migrations and finish the upgrade.
 func refuseUnfinishedChart(ctx context.Context, k *kube) error {
 	history, err := readHelmHistory(ctx, k)
 	if err != nil {
@@ -233,12 +232,10 @@ func refuseUnfinishedChart(ctx context.Context, k *kube) error {
 	if last.Chart == history[i].Chart {
 		return nil
 	}
-	if facts, err := readVersionFacts(ctx, k); err == nil && facts.Version != "" && strings.HasSuffix(last.Chart, "-"+facts.Version) {
-		return nil
-	}
-	return fmt.Errorf("%w: the upgrade of release %s from %s to %s stopped. Run the same nullify selfhosted upgrade command again to finish it. "+
+	_, version, _ := strings.Cut(last.Chart, "-")
+	return fmt.Errorf("%w: the upgrade of release %s from %s to %s stopped. To finish it, run nullify selfhosted upgrade --to %s --apply, or the same upgrade command with --chart when the chart is a file. "+
 		"Its migrations can have changed the databases, and the earlier release cannot use a newer schema: restore the databases from before that upgrade first when you want to go back instead",
-		ErrUnfinishedUpgrade, k.release, history[i].Chart, last.Chart)
+		ErrUnfinishedUpgrade, k.release, history[i].Chart, last.Chart, shellWord(version))
 }
 
 // recordReleaseValues stores the values of the release in the setup Secret

@@ -76,6 +76,9 @@ type journal struct {
 	ValuesSHA256  []string `json:"valuesSHA256,omitempty"`
 	Set           []string `json:"set,omitempty"`
 	BackupDir     string   `json:"backupDir,omitempty"`
+	// BackupTooLate is true when the backup of the upgrade started after the
+	// migrations, so it holds the new schema and cannot take the upgrade back.
+	BackupTooLate bool `json:"backupTooLate,omitempty"`
 	// BackupSHA256 is the checksum of the checksums file of the backup that a
 	// rollback or a restore reads. It names the backup wherever its folder is.
 	BackupSHA256 string `json:"backupSHA256,omitempty"`
@@ -365,6 +368,12 @@ func (j *journal) migrationsStarted() bool {
 	return j.step(stepUpgrade).State != "" || j.step(stepMigrate).State != ""
 }
 
+// takesBack reports that the backup of the upgrade has the databases from
+// before the migrations.
+func (j *journal) takesBack() bool {
+	return j.BackupDir != "" && !j.SkipDatabases && !j.BackupTooLate
+}
+
 // wayOut returns the commands that end a failed upgrade without --resume.
 func (j *journal) wayOut(k *kube) string {
 	return firstNonEmpty(strings.TrimPrefix(j.revertHint(k)+j.giveUpHint(), ", or "), "see nullify selfhosted maintenance status")
@@ -378,7 +387,7 @@ func (j *journal) revertHint(k *kube) string {
 	if j.beforeHelm() {
 		return ""
 	}
-	if j.BackupDir != "" && !j.SkipDatabases && j.stepDone(stepBackup) {
+	if j.takesBack() && j.stepDone(stepBackup) {
 		return fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s (the preview prints how to confirm it; it %s)", shellWord(j.BackupDir), replacesData)
 	}
 	if j.FromRevision > 0 {

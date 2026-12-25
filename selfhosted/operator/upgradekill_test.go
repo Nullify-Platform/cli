@@ -545,6 +545,35 @@ func TestUnlockBeforeHelmNamesOnlyCommandsThatWork(t *testing.T) {
 	}
 }
 
+// TestABackupAfterTheMigrationsIsNoWayBack resumes twice after migrate up. The
+// first resume makes a backup and stops while it verifies it.
+func TestABackupAfterTheMigrationsIsNoWayBack(t *testing.T) {
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+	_, err := c.upgrade(t, helmWorks, "", false)
+	require.NoError(t, err)
+	kill := slices.Index(c.events(t), "journal quiesce done") + 1
+	require.Positive(t, kill)
+	c = newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"))
+	c.set(t, "kill", strconv.Itoa(kill))
+	_, err = c.upgrade(t, helmWorks, "", false)
+	require.Error(t, err)
+	c.revive(t)
+	c.unlock(t)
+	c.edit(t, func(j *journal) { j.record(stepMigrate, stepDone, "", time.Now()) })
+	c.set(t, "broken", "creators=")
+	_, err = c.upgrade(t, helmWorks, "", true)
+	require.ErrorIs(t, err, ErrBackupUnverified)
+	c.set(t, "broken", "")
+
+	_, err = c.upgrade(t, helmWorks, stepSecrets, true)
+
+	require.ErrorIs(t, err, ErrInterrupted)
+	require.True(t, c.journal(t).stepDone(stepBackup))
+	require.NotContains(t, err.Error(), "rollback --backup")
+}
+
 // TestResumeBeforeHelmTakesItsOwnBackup resumes an upgrade that was killed after
 // its backup, before helm upgrade.
 func TestResumeBeforeHelmTakesItsOwnBackup(t *testing.T) {
@@ -680,15 +709,15 @@ func TestResumeAfterTheMigrationsKeepsTheWorkloadsStopped(t *testing.T) {
 		stopAt    string
 		broken    string
 		wantErr   error
-		// wantBackup tells that the journal names the backup from before the migrations.
+		// wantBackup tells that the error names the backup from before the migrations.
 		wantBackup bool
 	}{
 		{name: "a signal in the secrets step", killAfter: "journal backup done", change: migrated, helm: helmWorks, stopAt: stepSecrets, wantErr: ErrInterrupted, wantBackup: true},
 		{name: "a signal in the secrets step, revision unknown", killAfter: "journal backup done", change: unknownRevision, helm: helmWorks, stopAt: stepSecrets, wantErr: ErrInterrupted, wantBackup: true},
 		{name: "a signal in the secrets step after failed migrations", killAfter: "journal backup done", change: halfMigrated, helm: helmWorks, stopAt: stepSecrets, wantErr: ErrInterrupted, wantBackup: true},
 		{name: "helm upgrade fails before its revision", killAfter: "journal backup done", change: migrated, helm: helmChangesNothing, wantErr: ErrNoAutoRollback, wantBackup: true},
-		{name: "the backup fails", killAfter: "journal quiesce done", change: migrated, helm: helmWorks, broken: "pg-tool dump", wantErr: ErrCommand, wantBackup: true},
-		{name: "the backup fails, revision unknown", killAfter: "journal quiesce done", change: unknownRevision, helm: helmWorks, broken: "pg-tool dump", wantErr: ErrCommand, wantBackup: true},
+		{name: "the backup fails", killAfter: "journal quiesce done", change: migrated, helm: helmWorks, broken: "pg-tool dump", wantErr: ErrCommand},
+		{name: "the backup fails, revision unknown", killAfter: "journal quiesce done", change: unknownRevision, helm: helmWorks, broken: "pg-tool dump", wantErr: ErrCommand},
 		{name: "a signal after a backup of the migrated databases", killAfter: "journal quiesce done", change: migrated, helm: helmWorks, stopAt: stepSecrets, wantErr: ErrInterrupted},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -710,7 +739,7 @@ func TestResumeAfterTheMigrationsKeepsTheWorkloadsStopped(t *testing.T) {
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.ErrorIs(t, err, ErrMaintenanceKept)
-			require.Equal(t, tt.wantBackup, c.journal(t).BackupDir != "")
+			require.Equal(t, tt.wantBackup, strings.Contains(err.Error(), "rollback --backup"))
 			require.Equal(t, "stopped", strings.TrimSpace(string(mustRead(t, filepath.Join(c.dir, "workloads")))), "%v\n%v", err, c.events(t))
 			require.True(t, c.journal(t).unfinished())
 		})
