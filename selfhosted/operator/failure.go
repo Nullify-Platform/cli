@@ -63,6 +63,7 @@ type failureClass struct {
 // failureClasses are in order: an error that wraps several of them has the
 // first one.
 var failureClasses = []failureClass{
+	{err: ErrGitHubAppPending, code: "github-app-pending", exit: ExitFailed},
 	{err: ErrNoAutoRollback, code: "not-rolled-back", exit: ExitFailed, next: "maintenance status"},
 	{err: ErrRolledBack, code: "rolled-back", exit: ExitFailed, next: "health"},
 	{err: ErrLeaseLost, code: "lock-lost", exit: ExitBusy, next: "maintenance status"},
@@ -174,10 +175,15 @@ func (s *settings) failed(cmd *cobra.Command, args []string, err error) error {
 			break
 		}
 		f.next = s.sameCommand(cmd, args)
-	case ErrPersonNeeded:
-		var person *personNeeded
-		if errors.As(err, &person) && person.without == "--replace" {
-			f.next, f.retrySafe = s.sameCommand(cmd, args, "replace"), false
+	case ErrGitHubAppPending:
+		var pending *githubAppPending
+		_ = errors.As(err, &pending)
+		f.next = pending.next
+		if f.next == "" {
+			f.next = s.sameCommand(cmd, args, append(pending.without, "replace")...)
+		}
+		if errors.Is(err, ErrPersonNeeded) {
+			f.exit = ExitNeedsPerson
 		}
 	case ErrSetupIncomplete:
 		f.next = s.sameCommand(cmd, args)

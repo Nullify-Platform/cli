@@ -2,10 +2,13 @@ package operator
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -41,10 +44,30 @@ func githubValuesOf(values *chartValues, summary GitHubCreateSummary) []githubVa
 	return found
 }
 
+// githubAppPending is an error after the keys of an App are saved. The command
+// to run next is next, or else the same command without --replace, which would
+// make another App, and without the flags of without.
+type githubAppPending struct {
+	err     error
+	next    string
+	without []string
+}
+
+func (e *githubAppPending) Error() string { return e.err.Error() }
+
+func (e *githubAppPending) Unwrap() []error { return []error{ErrGitHubAppPending, e.err} }
+
+func appSaved(conv *githubManifestConversion, err error) error {
+	return &githubAppPending{err: fmt.Errorf("GitHub App %s exists and its keys are saved, but the command did not finish: %w. Continue with this App: leave out --replace, which makes another one", conv.Slug, err)}
+}
+
 // adoptGitHubApp says how the installed release gets the App of summary. It
-// returns nil when the values of the release name that App already: a release
-// that names another one signs with the wrong App id.
-func adoptGitHubApp(s *settings, values *chartValues, summary GitHubCreateSummary) error {
+// returns nil when there is no release, or when its values name that App
+// already: a release that names another one signs with the wrong App id.
+func adoptGitHubApp(s *settings, values *chartValues, summary GitHubCreateSummary, unattended bool) *githubAppPending {
+	if values == nil {
+		return nil
+	}
 	var settings []string
 	for _, v := range githubValuesOf(values, summary) {
 		if v.current == fmt.Sprint(v.value) {
@@ -56,45 +79,107 @@ func adoptGitHubApp(s *settings, values *chartValues, summary GitHubCreateSummar
 		}
 		settings = append(settings, shellWord(setting))
 	}
-	if len(settings) == 0 {
+	byHand := ""
+	if connectors, changed := dexConnectorsOf(values, summary.ClientID); changed {
+		raw, err := json.Marshal(connectors)
+		if err != nil || holdsCredential("identity.dex.connectors", raw) {
+			byHand = fmt.Sprintf(" First set clientID of the GitHub connector in identity.dex.connectors to %s in a values file, and upgrade with that file: the connectors hold a credential, so the CLI does not print them.", summary.ClientID)
+		} else {
+			settings = append(settings, shellWord("identity.dex.connectors="+string(raw)))
+		}
+	}
+	if len(settings) == 0 && byHand == "" {
 		return nil
 	}
 
 	uses := "uses no GitHub App"
 	if values.GitHub.Enabled {
-		uses = "still names GitHub App " + firstNonEmpty(string(values.GitHub.AppID), "(none)") + ", and cannot use GitHub after its next restart"
+		uses = "does not name this App in all its settings, so GitHub refuses it or its sign-in now"
 	}
-	if summary.InstallationID == "" && values.GitHub.InstallationID != "" {
-		return fmt.Errorf("the installed release %s. Install the new App at %s, then run nullify selfhosted github create%s --apply without --replace and without --wait-install=false: it continues with this App and prints the command that gives it to the release",
-			uses, summary.InstallURL, s.targetFlags())
+	if summary.InstallationID == "" {
+		return &githubAppPending{without: []string{"wait-install"}, err: fmt.Errorf("the installed release %s. Install the new App at %s, then run the same command again without --replace and without --wait-install=false: "+
+			"it continues with this App and prints the command that gives it to the release", uses, summary.InstallURL)}
 	}
-	return fmt.Errorf("the installed release %s. Give it the new App: nullify selfhosted config set%s %s --apply", uses, s.targetFlags(), strings.Join(settings, " "))
+	if len(settings) == 0 {
+		return &githubAppPending{next: "nullify selfhosted github verify" + s.targetFlags(), err: fmt.Errorf("the installed release %s.%s", uses, byHand)}
+	}
+	next := "nullify selfhosted config set" + s.targetFlags() + " " + strings.Join(settings, " ") + " --apply"
+	if unattended {
+		next += " --yes"
+	}
+	return &githubAppPending{next: next, err: fmt.Errorf("the installed release %s.%s Give it the new App: %s", uses, byHand, next)}
+}
+
+// holdsCredential reports whether raw, the JSON of the setting at path, holds
+// a value that the CLI does not print.
+func holdsCredential(path string, raw []byte) bool {
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return true
+	}
+	masked, err := json.Marshal(redactValue(value, path, ""))
+	return err != nil || !bytes.Equal(masked, raw)
+}
+
+// dexConnectorsOf returns the Dex connectors of values with clientID in the one
+// for GitHub, and whether that changes it.
+func dexConnectorsOf(values *chartValues, clientID string) ([]any, bool) {
+	if values.Identity.Mode != "dex" {
+		return nil, false
+	}
+	connectors := slices.Clone(values.Identity.Dex.Connectors)
+	for i, entry := range connectors {
+		connector, _ := entry.(map[string]any)
+		config, _ := connector["config"].(map[string]any)
+		if connector["type"] != "github" || config == nil {
+			continue
+		}
+		if config["clientID"] == clientID {
+			return nil, false
+		}
+		connector, config = maps.Clone(connector), maps.Clone(config)
+		config["clientID"] = clientID
+		connector["config"] = config
+		connectors[i] = connector
+		return connectors, true
+	}
+	return nil, false
 }
 
 // updateValuesOutputGitHub writes the settings of the App of summary to the
 // values file at path. It keeps the comments and the other settings.
 func updateValuesOutputGitHub(path string, summary GitHubCreateSummary) error {
+	data, err := githubValuesFile(path, summary)
+	if err != nil {
+		return err
+	}
+	return replaceFile(path, data)
+}
+
+// githubValuesFile returns the values file at path with the settings of the App
+// of summary.
+func githubValuesFile(path string, summary GitHubCreateSummary) ([]byte, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("read %s: %w", path, err)
+		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return fmt.Errorf("decode %s: %w", path, err)
+		return nil, fmt.Errorf("%w: %s is not YAML: %w", ErrInvalidOption, path, err)
 	}
 	if len(doc.Content) == 0 || doc.Content[0].Tag == "!!null" {
 		doc.Kind, doc.Content = yaml.DocumentNode, []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}
 	}
 	if doc.Content[0].Kind != yaml.MappingNode {
-		return fmt.Errorf("%w: %s is not a values file: its top level is not a mapping", ErrInvalidOption, path)
+		return nil, fmt.Errorf("%w: %s is not a values file: its top level is not a mapping", ErrInvalidOption, path)
 	}
 
 	github := yamlChild(doc.Content[0], "github")
 	switch {
 	case github.Tag == "!!null":
-		*github = yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", HeadComment: github.HeadComment, LineComment: github.LineComment, FootComment: github.FootComment}
+		*github = yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Anchor: github.Anchor, HeadComment: github.HeadComment, LineComment: github.LineComment, FootComment: github.FootComment}
 	case github.Kind != yaml.MappingNode:
-		return fmt.Errorf("%w: github in %s is not a mapping, or it is a YAML alias. Write its settings there and run the same command again", ErrInvalidOption, path)
+		return nil, fmt.Errorf("%w: github in %s is not a mapping, or it is a YAML alias. Write its settings there and run the same command again", ErrInvalidOption, path)
 	}
 	if app := findYAMLChild(github, "appId"); app == nil || app.Value != summary.AppID {
 		removeYAMLChild(github, "installationId")
@@ -102,17 +187,46 @@ func updateValuesOutputGitHub(path string, summary GitHubCreateSummary) error {
 	removeYAMLChild(github, "baseURL")
 	for _, v := range githubValuesOf(&chartValues{}, summary) {
 		if err := setYAMLScalar(yamlChild(github, v.key), v.value); err != nil {
-			return fmt.Errorf("encode %s: %w", path, err)
+			return nil, fmt.Errorf("encode %s: %w", path, err)
 		}
+	}
+	if err := setDexClientID(doc.Content[0], summary); err != nil {
+		return nil, fmt.Errorf("encode %s: %w", path, err)
 	}
 
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
 	if err := errors.Join(enc.Encode(&doc), enc.Close()); err != nil {
-		return fmt.Errorf("encode %s: %w", path, err)
+		return nil, fmt.Errorf("encode %s: %w", path, err)
 	}
-	return replaceFile(path, buf.Bytes())
+	var check any
+	if err := yaml.Unmarshal(buf.Bytes(), &check); err != nil {
+		return nil, fmt.Errorf("%w: %s uses a part of its github settings in another place, through a YAML anchor. Write the value there and run the same command again: %w", ErrInvalidOption, path, err)
+	}
+	return buf.Bytes(), nil
+}
+
+// setDexClientID sets the client id of the Dex connector for GitHub in a values
+// file that has one.
+func setDexClientID(values *yaml.Node, summary GitHubCreateSummary) error {
+	if summary.IdentityMode != "dex" {
+		return nil
+	}
+	node := values
+	for _, key := range []string{"identity", "dex", "connectors"} {
+		if node = findYAMLChild(node, key); node == nil {
+			return nil
+		}
+	}
+	for _, connector := range node.Content {
+		kind, config := findYAMLChild(connector, "type"), findYAMLChild(connector, "config")
+		if kind == nil || kind.Value != "github" || config == nil || config.Kind != yaml.MappingNode {
+			continue
+		}
+		return setYAMLScalar(yamlChild(config, "clientID"), summary.ClientID)
+	}
+	return nil
 }
 
 // findYAMLChild returns the value of key in a mapping, or nil.
@@ -145,12 +259,13 @@ func removeYAMLChild(mapping *yaml.Node, key string) {
 	}
 }
 
-// setYAMLScalar gives node a new value and keeps its comments.
+// setYAMLScalar gives node a new value and keeps its anchor and comments.
 func setYAMLScalar(node *yaml.Node, value any) error {
 	comments := *node
 	if err := node.Encode(value); err != nil {
 		return err
 	}
+	node.Anchor = comments.Anchor
 	node.HeadComment, node.LineComment, node.FootComment = comments.HeadComment, comments.LineComment, comments.FootComment
 	return nil
 }

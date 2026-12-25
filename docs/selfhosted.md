@@ -607,9 +607,10 @@ Slack, Linear and Jira call the install from the internet. When the release has 
 #### The GitHub App from another machine
 
 `github create --replace` makes a new App and saves its keys. On an installed
-release, it then ends with exit code 12 and prints the `config set` command that
-gives the release the id of the new App. Run it: until then, GitHub refuses the
-release, which has the key of the new App and the id of the earlier one.
+release, it then ends with exit code 1 (`github-app-pending`) and prints the
+`config set` command that gives the release, and its sign-in with GitHub, the ids
+of the new App. Run it: until then, GitHub refuses the release, which has the
+key of the new App and the id of the earlier one.
 
 `github create` opens a page on this machine. When the browser is on another machine, such as with a bastion or an AI tool, add `--page-file <file>`: the command writes the page to the file and waits only as long as `--wait-browser` says. Open the file in a browser that is signed in to GitHub and confirm the App. The browser then goes to an address of `127.0.0.1` that does not open: save that address in a file, and run the same command with `--code file:<path>`. The address works for one hour and one time. The name of the App must be free on all of GitHub: `--name <name>` replaces the default, "Nullify" and the organization, or the domain on a personal account. With `--replace` the default also has the day, because the old App still has its name. When the App exists but is not installed, the command keeps its keys in the Secret and continues with the next run. On the installation page GitHub preselects "All repositories": choose "Only select repositories" to give Nullify fewer. After you click **Install**, the browser opens the address of Nullify. An error there is normal until Nullify runs and its DNS name works: the App is installed.
 

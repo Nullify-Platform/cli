@@ -77,6 +77,10 @@ var ErrWritersRunning = errors.New("the databases are in use")
 // ErrTimeout is returned when a wait ends before its condition is true.
 var ErrTimeout = errors.New("timed out")
 
+// ErrGitHubAppPending is returned by github create when a new GitHub App exists
+// and its keys are saved, but the command or the release needs one more step.
+var ErrGitHubAppPending = errors.New("the GitHub App needs one more step")
+
 // ErrSecretIncomplete is returned when a Secret that the release reads lacks
 // keys that nullify selfhosted secrets init cannot add without a change to a key
 // that exists, or when a Secret that the values name lacks a key.

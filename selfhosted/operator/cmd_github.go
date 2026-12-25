@@ -313,6 +313,12 @@ func loadGitHubCommandValues(ctx context.Context, k *kube, s *settings) (*chartV
 		}
 		return values, nil
 	}
+	return installedGitHubValues(ctx, k)
+}
+
+// installedGitHubValues returns the values of the installed release, or nil when
+// there is none.
+func installedGitHubValues(ctx context.Context, k *kube) (*chartValues, error) {
 	if k == nil {
 		return nil, nil
 	}
@@ -345,6 +351,12 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 	values, err := loadGitHubCommandValues(ctx, k, s)
 	if err != nil && (o.apply || len(s.values) > 0) {
 		return fmt.Errorf("%w. Nothing changed", err)
+	}
+	release := values
+	if o.apply && len(s.values) > 0 {
+		if release, err = installedGitHubValues(ctx, k); err != nil {
+			return fmt.Errorf("%w. Nothing changed", err)
+		}
 	}
 
 	if o.replace {
@@ -404,6 +416,11 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 		return fmt.Errorf("%w: Secret %s already has a private-key; pass --replace to overwrite it", ErrInvalidOption, resolved.secretName)
 	}
 
+	if resolved.valuesOutput != "" {
+		if _, err := githubValuesFile(resolved.valuesOutput, summary); err != nil {
+			return fmt.Errorf("%w. Nothing changed", err)
+		}
+	}
 	client, err := githubHTTPClient(ctx, k, values, resolved.scmCAFile)
 	if err != nil {
 		return err
@@ -432,7 +449,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 			resolved.dexSecretKey(): []byte(conv.ClientSecret),
 		}
 		if err := upsertSecret(ctx, k, resolved.dexSecretName, dexData, false, true); err != nil {
-			return err
+			return appSaved(conv, err)
 		}
 	}
 
@@ -455,12 +472,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 			if sink, ok := jsonOutput(cmd); ok {
 				sink.data, sink.hasData = summary, true
 			}
-			var person *personNeeded
-			if o.replace && errors.As(err, &person) {
-				person.without = "--replace"
-				person.text += ". Leave out --replace: it makes another App"
-			}
-			return err
+			return appSaved(conv, cmp.Or(interruption(ctx), err))
 		}
 		if instID > 0 {
 			summary.InstallationID = strconv.FormatInt(instID, 10)
@@ -469,7 +481,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 
 	if resolved.valuesOutput != "" {
 		if err := updateValuesOutputGitHub(resolved.valuesOutput, summary); err != nil {
-			return err
+			return appSaved(conv, err)
 		}
 	}
 
@@ -498,15 +510,17 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 		return err
 	}
 
-	var open error
-	if len(s.values) == 0 && values != nil {
-		open = adoptGitHubApp(s, values, summary)
-	}
+	open := adoptGitHubApp(s, release, summary, noTerminal(cmd.InOrStdin()))
 	if failed := verifyReport.result(); failed != nil {
-		open = errors.Join(open, fmt.Errorf("GitHub App %s exists and its keys are saved, but its checks did not pass: %w. Fix them, then run nullify selfhosted github verify%s", conv.Slug, failed, s.targetFlags()))
+		verify := "nullify selfhosted github verify" + s.targetFlags()
+		failed = fmt.Errorf("GitHub App %s exists and its keys are saved, but its checks did not pass: %w. Fix them, then run %s", conv.Slug, failed, verify)
+		if open == nil {
+			return &githubAppPending{err: failed, next: verify}
+		}
+		open.err = errors.Join(open.err, failed)
 	}
 	if open != nil {
-		return &outcomeError{code: ExitNeedsAction, err: open}
+		return open
 	}
 	return nil
 }

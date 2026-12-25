@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -60,15 +61,18 @@ func TestCheckedManifestCode(t *testing.T) {
 // fakeGitHubApps serves the App calls of github create and github repair and
 // records the writes.
 type fakeGitHubApps struct {
-	pem         string
-	hook        githubHookConfig
-	installed   bool
-	refusePatch bool
+	pem       string
+	hook      githubHookConfig
+	installed bool
+	// refusePatch is the status of the answer to a change of the webhook.
+	refusePatch int
 	// losePatch ends the connection before the answer to a write.
 	losePatch   bool
 	fewerEvents bool
-	writes      []string
-	patched     githubHookConfig
+	// listDown makes the list of the installations fail.
+	listDown bool
+	writes   []string
+	patched  githubHookConfig
 }
 
 func (f *fakeGitHubApps) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -84,8 +88,8 @@ func (f *fakeGitHubApps) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": 999, "slug": "nullify-acme", "client_id": "Iv1.new", "client_secret": "made-client-secret",
 			"webhook_secret": "made-webhook-secret", "pem": f.pem, "owner": map[string]any{"id": 7, "login": "acme", "type": "Organization"}})
-	case r.Method == http.MethodPatch && path == "/app/hook/config" && f.refusePatch:
-		w.WriteHeader(http.StatusInternalServerError)
+	case r.Method == http.MethodPatch && path == "/app/hook/config" && f.refusePatch != 0:
+		w.WriteHeader(f.refusePatch)
 	case r.Method == http.MethodPatch && path == "/app/hook/config" && f.losePatch:
 		panic(http.ErrAbortHandler)
 	case r.Method == http.MethodPatch && path == "/app/hook/config":
@@ -102,6 +106,8 @@ func (f *fakeGitHubApps) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		app.Owner.Login, app.Owner.Type = "acme", "Organization"
 		_ = json.NewEncoder(w).Encode(app)
+	case path == "/app/installations" && f.listDown:
+		w.WriteHeader(http.StatusServiceUnavailable)
 	case path == "/app/installations" && f.installed:
 		_ = json.NewEncoder(w).Encode([]githubInstallation{inst})
 	case path == "/app/installations/101" && f.installed:
@@ -124,7 +130,7 @@ func TestGitHubCreateFromAnotherMachine(t *testing.T) {
 		name       string
 		secret     map[string]string
 		installed  bool
-		refuse     bool
+		refuse     int
 		code       string
 		wantWrites []string
 		wantAppID  string
@@ -138,7 +144,7 @@ func TestGitHubCreateFromAnotherMachine(t *testing.T) {
 		{name: "an App that nobody installed keeps its keys", code: address + githubPageState, wantAppID: "999", wantText: "/apps/nullify-acme/installations/new",
 			wantWrites: []string{"POST /app-manifests/good/conversions", "PATCH /app/hook/config"}, wantErr: ErrPersonNeeded},
 		{name: "the address of somebody else is refused", code: address + githubOtherState, wantText: "state differs", wantErr: ErrInvalidOption},
-		{name: "a webhook that GitHub refuses does not stop the command", code: address + githubPageState, installed: true, refuse: true, wantAppID: "999",
+		{name: "a webhook that GitHub refuses does not stop the command", code: address + githubPageState, installed: true, refuse: http.StatusUnprocessableEntity, wantAppID: "999",
 			wantWrites: []string{"POST /app-manifests/good/conversions", "PATCH /app/hook/config"}},
 		{name: "the same command with its --code continues with the App", secret: app, installed: true, code: address + githubPageState, wantAppID: "999"},
 		{name: "a second run continues with the App of the Secret", secret: app, installed: true, wantAppID: "999"},
@@ -179,29 +185,40 @@ func TestGitHubCreateForAnInstalledRelease(t *testing.T) {
 	const (
 		earlier = `"appId":"111","appSlug":"nullify-old","clientId":"Iv1.old","installationId":"55"`
 		same    = `"appId":"999","appSlug":"nullify-acme","clientId":"Iv1.new","installationId":"101"`
+		dex     = `{"mode":"dex","dex":{"connectors":[{"type":"ldap","id":"l"},{"type":"github","id":"github","config":{"clientID":"Iv1.old","clientSecret":"$GITHUB_CLIENT_SECRET"}}]}}`
+		dexSet  = `'identity.dex.connectors=[{"id":"l","type":"ldap"},{"config":{"clientID":"Iv1.new","clientSecret":"$GITHUB_CLIENT_SECRET"},"id":"github","type":"github"}]'`
+		dexKey  = `{"mode":"dex","dex":{"connectors":[{"type":"github","config":{"clientID":"Iv1.old","clientSecret":"made-dex-value"}}]}}`
+		again   = "Next: nullify selfhosted github create --apply --kube-context prod --no-browser --org acme"
 		adopt   = `config set --kube-context prod 'github.appId="999"' 'github.appSlug="nullify-acme"' 'github.clientId="Iv1.new"' 'github.installationId="101"' --apply`
 	)
 	made := []string{"POST /app-manifests/good/conversions", "PATCH /app/hook/config"}
 	for _, tt := range []struct {
 		name        string
 		release     string
+		identity    string
 		list        response
 		args        []string
+		values      string
 		notYet      bool
+		listDown    bool
 		fewerEvents bool
 		wantWrites  []string
 		wantExit    int
 		wantText    string
 	}{
-		{name: "a new App", release: earlier, args: []string{"--replace"}, wantWrites: made, wantExit: ExitNeedsAction, wantText: adopt},
+		{name: "a new App", release: earlier, args: []string{"--replace"}, wantWrites: made, wantExit: ExitFailed, wantText: adopt},
+		{name: "a new App with a values file", release: earlier, args: []string{"--replace"}, values: "domain: nullify.acme.example\nidentity: {mode: oidc}\n", wantWrites: made, wantExit: ExitFailed, wantText: adopt},
+		{name: "the sign-in of the release names the earlier App", release: same, identity: dex, wantExit: ExitFailed, wantText: "config set --kube-context prod " + dexSet + " --apply"},
+		{name: "the sign-in of the release holds a credential", release: same, identity: dexKey, wantExit: ExitFailed, wantText: "First set clientID of the GitHub connector in identity.dex.connectors to Iv1.new in a values file"},
 		{name: "the release names the App already", release: same, wantText: "<nil>"},
-		{name: "nobody installed the new App", release: earlier, args: []string{"--replace"}, notYet: true, wantWrites: made, wantExit: ExitNeedsPerson, wantText: "Leave out --replace: it makes another App"},
-		{name: "the installation is not known", release: earlier, args: []string{"--replace", "--wait-install=false"}, notYet: true, wantWrites: made, wantExit: ExitNeedsAction, wantText: "github create --kube-context prod --apply without --replace"},
-		{name: "a check of the App fails", release: same, fewerEvents: true, wantExit: ExitNeedsAction, wantText: "its checks did not pass"},
+		{name: "nobody installed the new App", release: earlier, args: []string{"--replace"}, notYet: true, wantWrites: made, wantExit: ExitNeedsPerson, wantText: again},
+		{name: "GitHub does not list the installations", release: earlier, args: []string{"--replace"}, listDown: true, wantWrites: made, wantExit: ExitFailed, wantText: again},
+		{name: "the installation is not known", release: earlier, args: []string{"--replace", "--wait-install=false"}, notYet: true, wantWrites: made, wantExit: ExitFailed, wantText: again},
+		{name: "a check of the App fails", release: same, fewerEvents: true, wantExit: ExitFailed, wantText: "its checks did not pass"},
 		{name: "the release cannot be read", list: response{exit: 1, stderr: "forbidden"}, args: []string{"--replace"}, wantExit: ExitFailed, wantText: "Nothing changed"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			fake := &fakeGitHubApps{pem: keyPEM, installed: !tt.notYet, fewerEvents: tt.fewerEvents, hook: githubHookConfig{URL: "https://nullify.acme.example/api/core/github/webhook", ContentType: "json", Secret: "********"}}
+			fake := &fakeGitHubApps{pem: keyPEM, installed: !tt.notYet, listDown: tt.listDown, fewerEvents: tt.fewerEvents, hook: githubHookConfig{URL: "https://nullify.acme.example/api/core/github/webhook", ContentType: "json", Secret: "********"}}
 			server := httptest.NewTLSServer(fake)
 			t.Cleanup(server.Close)
 			caFile, _ := writeServerCAPEM(t, server)
@@ -212,24 +229,28 @@ func TestGitHubCreateForAnInstalledRelease(t *testing.T) {
 			tt.list.match, tt.list.out = "helm*list*", installed
 			calls := fakeTools(t, []response{
 				tt.list,
-				{match: "helm*get values*", out: `{"domain":"nullify.acme.example","identity":{"mode":"oidc"},"github":{"enabled":true,` + tt.release + `,"ownerId":"7","ownerType":"Organization","existingSecret":"nullify-github-app","baseURL":"` + server.URL + `"}}`},
+				{match: "helm*get values*", out: `{"domain":"nullify.acme.example","identity":` + cmp.Or(tt.identity, `{"mode":"oidc"}`) + `,"github":{"enabled":true,` + tt.release + `,"ownerId":"7","ownerType":"Organization","existingSecret":"nullify-github-app","baseURL":"` + server.URL + `"}}`},
 				{match: "helm*get metadata*", out: deployed},
 			})
 			addFakeTool(t, calls, "kubectl", secretsKubectl+fakeTool)
 			t.Setenv("TEST_GITHUB_CODE", "http://127.0.0.1:1/callback?code=good&state="+githubPageState)
+			valuesFile := filepath.Join(t.TempDir(), "values.yaml")
+			require.NoError(t, os.WriteFile(valuesFile, []byte(tt.values), 0o600))
+			args := append(tt.args, map[bool][]string{true: {"-f", valuesFile, "--github-base-url", server.URL}}[tt.values != ""]...)
 
 			_, _, err := runSelfhosted(t, Options{}, append([]string{"--kube-context", "prod", "github", "create", "--org", "acme", "--scm-ca-file", caFile,
-				"--page-file", writeHandoffPageFixture(t, githubPageState), "--wait-browser", "1ms", "--no-browser", "--code", "env:TEST_GITHUB_CODE", "--apply"}, tt.args...)...)
+				"--page-file", writeHandoffPageFixture(t, githubPageState), "--wait-browser", "1ms", "--no-browser", "--code", "env:TEST_GITHUB_CODE", "--apply"}, args...)...)
 
 			require.Equal(t, tt.wantExit, exitCode(err), "%v", err)
 			require.Contains(t, fmt.Sprint(err), tt.wantText)
+			require.NotContains(t, fmt.Sprint(err), "made-dex-value")
 			require.Equal(t, tt.wantWrites, fake.writes)
 		})
 	}
 }
 
 func TestUpdateValuesOutputGitHub(t *testing.T) {
-	summary := GitHubCreateSummary{GitHubBaseURL: githubCom, AppID: "999", AppSlug: "nullify-acme", ClientID: "Iv1.new", OwnerID: "7", OwnerType: "Organization", SecretName: githubAppSecret}
+	summary := GitHubCreateSummary{GitHubBaseURL: githubCom, AppID: "999", AppSlug: "nullify-acme", ClientID: "Iv1.new", OwnerID: "7", OwnerType: "Organization", SecretName: githubAppSecret, IdentityMode: "dex"}
 	const settings = "  appSlug: nullify-acme\n  clientId: Iv1.new\n  existingSecret: nullify-github-app\n  ownerId: \"7\"\n  ownerType: Organization\n"
 	for _, tt := range []struct {
 		name, before, want string
@@ -240,6 +261,10 @@ func TestUpdateValuesOutputGitHub(t *testing.T) {
 			want: "# our install\nplatform: eks # EKS\ngithub:\n  # the App\n  appId: \"999\" # old\n  custom: 1\n  enabled: true\n" + settings},
 		{name: "the installation of the same App stays", before: "github:\n  appId: \"999\"\n  installationId: \"55\"\n", want: "github:\n  appId: \"999\"\n  installationId: \"55\"\n  enabled: true\n" + settings},
 		{name: "an alias is refused", before: "a: &a {enabled: true}\ngithub: *a\n", want: "a: &a {enabled: true}\ngithub: *a\n", wantErr: ErrInvalidOption},
+		{name: "the sign-in gets the client id", before: "identity:\n  dex:\n    connectors:\n      - type: github\n        config:\n          clientID: Iv1.old # App\n",
+			want: "identity:\n  dex:\n    connectors:\n      - type: github\n        config:\n          clientID: Iv1.new # App\ngithub:\n  enabled: true\n  appId: \"999\"\n" + settings},
+		{name: "an alias of the App id follows it", before: "github:\n  appId: &app \"111\"\ncustom: *app\n", want: "github:\n  appId: &app \"999\"\n  enabled: true\n" + settings + "custom: *app\n"},
+		{name: "an alias of a setting that goes away is refused", before: "github:\n  baseURL: &url https://ghes.example\ncustom: *url\n", want: "github:\n  baseURL: &url https://ghes.example\ncustom: *url\n", wantErr: ErrInvalidOption},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "values.yaml")
@@ -290,7 +315,7 @@ func TestGitHubRepair(t *testing.T) {
 		name       string
 		args       []string
 		url        string
-		refuse     bool
+		refuse     int
 		lose       bool
 		cluster    []response
 		wantWrites []string
@@ -303,7 +328,8 @@ func TestGitHubRepair(t *testing.T) {
 		{name: "the webhook gets the address of the release", args: []string{"--apply"}, url: "https://old.example/hook", wantWrites: patch, wantURL: right, wantKept: true, wantText: "https://old.example/hook -> " + right},
 		{name: "a right webhook stays", args: []string{"--apply"}, url: right, wantURL: right, wantKept: true, wantText: "The webhook is right"},
 		{name: "a new webhook secret", args: []string{"--apply", "--rotate-webhook-secret"}, url: right, wantWrites: patch, wantURL: right, wantText: "a new one (not shown)"},
-		{name: "a rotation that GitHub refuses keeps the earlier secret", args: []string{"--apply", "--rotate-webhook-secret"}, url: right, refuse: true, wantWrites: patch, wantURL: right, wantKept: true, wantErr: ErrCommand},
+		{name: "a rotation that GitHub refuses keeps the earlier secret", args: []string{"--apply", "--rotate-webhook-secret"}, url: right, refuse: http.StatusUnprocessableEntity, wantWrites: patch, wantURL: right, wantKept: true, wantErr: ErrCommand},
+		{name: "a rotation that a proxy answers for GitHub keeps the new secret", args: []string{"--apply", "--rotate-webhook-secret"}, url: right, refuse: http.StatusBadGateway, wantWrites: patch, wantURL: right, wantText: "github repair --rotate-webhook-secret --apply --kube-context prod again", wantErr: errAnswerLost},
 		{name: "a rotation whose answer is lost keeps the new secret", args: []string{"--apply", "--rotate-webhook-secret"}, url: right, lose: true, wantWrites: patch, wantURL: right, wantText: "github repair --rotate-webhook-secret --apply --kube-context prod again", wantErr: io.EOF},
 		{name: "a release that lost its encryption keys keeps its Pods and the secret", args: []string{"--apply", "--rotate-webhook-secret"}, url: right, cluster: lostKeysRelease, wantURL: right, wantKept: true, wantErr: ErrKeysLost},
 	}
@@ -336,6 +362,18 @@ func TestGitHubRepair(t *testing.T) {
 			require.NotContains(t, stdout+stderr+fmt.Sprint(err), stored)
 		})
 	}
+}
+
+// TestPatchGitHubWebhookNotSent asks a server that is gone: GitHub cannot have
+// the change.
+func TestPatchGitHubWebhookNotSent(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+
+	err := patchGitHubWebhook(t.Context(), server.Client(), server.URL, "token", "https://hooks.example", "secret")
+
+	require.Error(t, err)
+	require.NotErrorIs(t, err, errAnswerLost)
 }
 
 func TestWebhookChanges(t *testing.T) {
