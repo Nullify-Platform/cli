@@ -61,9 +61,10 @@ func licenseStatusCommand(s *settings) *cobra.Command {
 		Short: "Print a human-readable summary of a licence file or of the installed licence",
 		Long: "status decodes the licence bundle or signed licence file and prints its identity, connectivity,\n" +
 			"expiry state, days remaining, grace end date and renewal next step. With no file it reads the licence\n" +
-			"Secret of the release, and says so when that Secret gets no renewal from Nullify by itself. It is informational and exits 0 regardless of expiry state; use nullify selfhosted\n" +
-			"doctor or health for non-zero checks in CI. It does not check the signature: nullify selfhosted license\n" +
-			"install and doctor check it in the cluster.",
+			"Secret of the release. When license.existingSecret names another Secret than <release>-license, it says that\n" +
+			"no renewal arrives by itself. It is informational and exits 0 regardless of expiry state; use nullify\n" +
+			"selfhosted doctor or health for non-zero checks in CI. It does not check the signature: nullify selfhosted\n" +
+			"license install and doctor check it in the cluster.",
 		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
