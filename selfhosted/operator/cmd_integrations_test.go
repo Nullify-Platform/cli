@@ -576,12 +576,12 @@ func TestWriteSecretKeys(t *testing.T) {
 		wantErr    error
 	}{
 		{name: "every Secret is written",
-			wantCalls: []string{getSlack, getLinear, getSlack, patchSlack, getLinear, createNew}},
+			wantCalls: []string{getSlack, getLinear, patchSlack, createNew}},
 		{name: "a failed write gives the written Secrets their earlier keys", createExit: 1,
-			wantCalls: []string{getSlack, getLinear, getSlack, patchSlack, getLinear, createNew, patchSlack, deleteNew},
+			wantCalls: []string{getSlack, getLinear, patchSlack, createNew, patchSlack, deleteNew},
 			wantText:  "Secret nullify-slack, nullify-linear has its earlier keys again.", wantErr: ErrCommand},
 		{name: "a failed restore says which Secret keeps the new keys", createExit: 1, deleteExit: 1,
-			wantCalls: []string{getSlack, getLinear, getSlack, patchSlack, getLinear, createNew, patchSlack, deleteNew},
+			wantCalls: []string{getSlack, getLinear, patchSlack, createNew, patchSlack, deleteNew},
 			wantText:  "the new keys stay in Secret nullify-linear", wantErr: ErrCommand},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -594,7 +594,7 @@ func TestWriteSecretKeys(t *testing.T) {
 			})
 			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
 
-			_, err := writeSecretKeys(t.Context(), k, writes)
+			_, err := writeSecretKeys(t.Context(), k, writes, nil)
 
 			require.ErrorIs(t, err, tc.wantErr)
 			require.Contains(t, fmt.Sprint(err), tc.wantText)

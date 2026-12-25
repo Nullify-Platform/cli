@@ -2,8 +2,6 @@ package release
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"io"
 
@@ -63,11 +61,7 @@ func PullChart(ctx context.Context, m *Manifest, registry Registry) ([]byte, err
 
 // CheckChartArchive checks a chart archive against chart.archiveSHA256 of m.
 func CheckChartArchive(m *Manifest, archive []byte) error {
-	sum := sha256.Sum256(archive)
-	if got := hex.EncodeToString(sum[:]); got != m.Chart.ArchiveSHA256 {
-		return fmt.Errorf("%w: chart archive sha256 %s, release.json pins %s", ErrDigestMismatch, got, m.Chart.ArchiveSHA256)
-	}
-	return nil
+	return File{File: ChartArchiveName(m.Version), SHA256: m.Chart.ArchiveSHA256}.Check(archive)
 }
 
 func readLayer(open func() (io.ReadCloser, error)) ([]byte, error) {

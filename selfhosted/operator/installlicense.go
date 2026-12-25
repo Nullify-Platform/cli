@@ -20,9 +20,9 @@ type installLicenseFile struct {
 	path       string
 	file       LicenseBundle
 	fileClaims LicenseClaims
-	bundle     LicenseBundle
-	claims     LicenseClaims
 	secret     string
+	// parsedLicense is the licence that the run installs.
+	parsedLicense
 	// write is false only when the run keeps a newer installed licence that
 	// the licence Secret holds with its credential. The run then writes
 	// nothing to the Secret.
@@ -35,11 +35,11 @@ func readInstallLicense(path string) (*installLicenseFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	claims, err := bundle.claims()
+	lic, err := newParsedLicense(bundle)
 	if err != nil {
 		return nil, err
 	}
-	return &installLicenseFile{path: path, file: bundle, fileClaims: claims, bundle: bundle, claims: claims, write: true}, nil
+	return &installLicenseFile{path: path, file: bundle, fileClaims: lic.claims, parsedLicense: lic, write: true}, nil
 }
 
 // resolveInstallLicense names the licence Secret of the release (the
@@ -58,15 +58,15 @@ func resolveInstallLicense(ctx context.Context, k *kube, s *settings, lic *insta
 		return err
 	}
 	bundle, write := keptInstallLicense(lic.file, installed)
-	claims, err := bundle.claims()
+	kept, err := newParsedLicense(bundle)
 	if err != nil {
 		return err
 	}
-	lic.bundle, lic.claims, lic.write = bundle, claims, write
+	lic.parsedLicense, lic.write = kept, write
 	s.installLicense = lic
-	if claims.ID != lic.fileClaims.ID {
+	if kept.claims.ID != lic.fileClaims.ID {
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Secret %s has licence %s, which is newer than licence %s of %s. The installed licence stays, and its settings apply\n",
-			lic.secret, claims.ID, lic.fileClaims.ID, filepath.Base(lic.path))
+			lic.secret, kept.claims.ID, lic.fileClaims.ID, filepath.Base(lic.path))
 	}
 	return nil
 }
@@ -76,7 +76,7 @@ func resolveInstallLicense(ctx context.Context, k *kube, s *settings, lic *insta
 // credential of the file when the Secret lost it, else file. write is false
 // only when the newer installed licence stays with its own credential.
 func keptInstallLicense(file LicenseBundle, installed map[string][]byte) (bundle LicenseBundle, write bool) {
-	if kept, _, ok := newerInstalledLicense(file, installed); ok {
+	if kept, ok := newerInstalledLicense(file, installed); ok {
 		return kept, false
 	}
 	return withInstalledLicense(file, installed), true
@@ -227,19 +227,23 @@ func verifyInstallLicense(ctx context.Context, k *kube, lic *installLicenseFile)
 // newerInstalledLicense returns the licence in the data of the licence Secret,
 // with its install credential, when it is a newer licence of the install of
 // bundle and the Secret has a credential. Then the Secret needs no write.
-func newerInstalledLicense(bundle LicenseBundle, installed map[string][]byte) (LicenseBundle, LicenseClaims, bool) {
+func newerInstalledLicense(bundle LicenseBundle, installed map[string][]byte) (LicenseBundle, bool) {
 	credential, err := credentialOf(installed)
 	if err != nil || credential == "" {
-		return LicenseBundle{}, LicenseClaims{}, false
+		return LicenseBundle{}, false
 	}
-	current, err := parseLicenseBundle(installed[licenseSecretKey])
+	current, ok := supersedingLicense(bundle, installed)
+	return LicenseBundle{License: current.License, Credential: credential}, ok
+}
+
+// supersedingLicense returns the bundle in the data of a licence Secret when
+// it is a newer licence of the install of bundle.
+func supersedingLicense(bundle LicenseBundle, installed map[string][]byte) (LicenseBundle, bool) {
+	raw, err := parseLicenseBundle(installed[licenseSecretKey])
 	if err != nil {
-		return LicenseBundle{}, LicenseClaims{}, false
+		return LicenseBundle{}, false
 	}
-	currentClaims, currentErr := current.claims()
-	claims, err := bundle.claims()
-	if currentErr != nil || err != nil || claims.InstallID != currentClaims.InstallID || !olderLicense(claims, currentClaims) {
-		return LicenseBundle{}, LicenseClaims{}, false
-	}
-	return LicenseBundle{License: current.License, Credential: credential}, currentClaims, true
+	current, currentErr := newParsedLicense(raw)
+	given, err := newParsedLicense(bundle)
+	return raw, currentErr == nil && err == nil && current.newerThan(given)
 }

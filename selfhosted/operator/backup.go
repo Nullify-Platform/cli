@@ -220,11 +220,12 @@ func quiescedBackup(ctx context.Context, k *kube, o backupOptions) error {
 		return err
 	}
 	o.underLease = true
+	operation := maintenanceOperation{k: k, journal: j, cleanup: cleanup, now: time.Now}
 	err = runHeld(sig, k, j.Holder, operationBackup, func(ctx context.Context) error {
-		if err := runStep(cleanup, k, j, stepQuiesce, func() error { return quiesce(ctx, k, values, o.timeout) }); err != nil {
+		if err := operation.step(ctx, stepQuiesce, false, func(ctx context.Context) error { return quiesce(ctx, k, values, o.timeout) }); err != nil {
 			return err
 		}
-		return runStep(cleanup, k, j, stepBackup, func() error { return backup(ctx, k, o) })
+		return operation.step(ctx, stepBackup, false, func(ctx context.Context) error { return backup(ctx, k, o) })
 	})
 	return endQuiescedBackup(cleanup, k, j, o, err)
 }

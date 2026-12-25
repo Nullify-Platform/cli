@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 // IndexSchemaV1 is the release index schema that this package reads.
@@ -67,7 +69,7 @@ const MaxClockSkew = 7 * 24 * time.Hour
 // VerifyIndex decodes index.json and checks its signature with the keys of set that were valid at its signed
 // generatedAt, so a key that retires later keeps the indexes it signed. now is the current time: an index
 // generated more than MaxClockSkew after now is refused.
-func VerifyIndex(set KeySet, now time.Time, raw, sig []byte) (*Index, error) {
+func VerifyIndex(set trust.KeySet, now time.Time, raw, sig []byte) (*Index, error) {
 	index, err := ParseIndex(raw)
 	if err != nil {
 		return nil, err
@@ -76,7 +78,7 @@ func VerifyIndex(set KeySet, now time.Time, raw, sig []byte) (*Index, error) {
 		return nil, fmt.Errorf("%w: index.json is generated at %s, after the current time %s; check the clock",
 			ErrInvalidManifest, index.GeneratedAt.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339))
 	}
-	if _, err := VerifyBlob(set, index.GeneratedAt, raw, sig); err != nil {
+	if _, err := set.VerifyBlob(raw, sig, index.GeneratedAt); err != nil {
 		return nil, fmt.Errorf("verify index.json: %w", err)
 	}
 	return index, nil

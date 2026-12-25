@@ -25,7 +25,7 @@ func TestManagedPullValues(t *testing.T) {
 		registry     string
 		pullSecret   string
 		files        map[string]any
-		ownChart     bool
+		ownChart     string
 		connectivity string
 		want         map[string]any
 	}{
@@ -34,11 +34,11 @@ func TestManagedPullValues(t *testing.T) {
 			files: map[string]any{"advanced": map[string]any{"images": map[string]any{"pullCredentials": map[string]any{"enabled": false}}}}},
 		{name: "a mirror", registry: "mirror.example.com/nullify"},
 		{name: "a pull Secret of the values", registry: "registry.example.com", pullSecret: "nullify-registry-own"},
-		{name: "the chart of --chart", registry: "registry.example.com", ownChart: true},
+		{name: "the chart of --chart", registry: "registry.example.com", ownChart: "./nullify-1.0.0.tgz"},
 		{name: "an air-gapped licence", registry: "registry.example.com", connectivity: profile.Airgapped},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			s := &settings{opts: f.options(), signedChart: !tt.ownChart}
+			s := &settings{opts: f.options(), chart: tt.ownChart}
 			s.g.distURL = tokenService
 			values := &chartValues{chartVersion: "1.0.0"}
 			values.Advanced.Images.Registry = tt.registry

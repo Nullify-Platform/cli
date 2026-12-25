@@ -203,7 +203,35 @@ func TestStatusLine(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tt.want, got)
 			require.Len(t, f.calls, tt.wantCalls)
+			for i, call := range f.calls {
+				if call == "POST /admin/findings" {
+					require.Contains(t, f.bodies[i], `"isPushWorkflow":true`)
+					require.NotContains(t, f.bodies[i], `"isDefaultBranch"`)
+				}
+			}
 		})
+	}
+}
+
+func TestReadPostureExcludesPRBranches(t *testing.T) {
+	count := func(contains string, total int) route {
+		return route{method: "POST", path: "/admin/findings", contains: contains, status: 200, body: fmt.Sprintf(`{"findings":[],"total":%d}`, total)}
+	}
+	f := &fakeAPI{routes: []route{
+		count(`"URGENT"`, 2),
+		count(`"IMPORTANT"`, 5),
+		count(`"pastSla":true`, 1),
+		ok("POST", "/admin/findings", `{"findings":[],"total":12}`),
+	}}
+
+	got, err := ReadPosture(context.Background(), f.client(), "")
+
+	require.NoError(t, err)
+	require.Equal(t, Posture{Monitored: true, Open: 12, Urgent: 2, Important: 5, PastSLA: 1}, got)
+	require.Len(t, f.bodies, 4)
+	for _, body := range f.bodies {
+		require.Contains(t, body, `"isPushWorkflow":true`)
+		require.NotContains(t, body, `"isDefaultBranch"`)
 	}
 }
 

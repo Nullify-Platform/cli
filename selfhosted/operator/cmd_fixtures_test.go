@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -29,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/selfhosted/release"
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 const testCredential = "nlc1_test_credential"
@@ -38,7 +40,7 @@ var testNow = time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 // releaseSigner signs release files like cosign sign-blob.
 type releaseSigner struct {
 	private *ecdsa.PrivateKey
-	key     release.Key
+	key     trust.Key
 	pem     string
 }
 
@@ -49,8 +51,7 @@ func newReleaseSigner(t *testing.T) releaseSigner {
 	der, err := x509.MarshalPKIXPublicKey(&private.PublicKey)
 	require.NoError(t, err)
 	text := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
-	key, err := release.ParseKey([]byte(text), time.Time{}, time.Time{})
-	require.NoError(t, err)
+	key := trust.Key{PublicKey: &private.PublicKey, Fingerprint: fmt.Sprintf("%x", sha256.Sum256(der))}
 	return releaseSigner{private: private, key: key, pem: text}
 }
 
@@ -203,7 +204,7 @@ func (f *releaseFixture) options() Options {
 		CLIVersion: "0.50.0",
 		Distribution: &DistributionOptions{
 			HTTPClient: f.server.Client(),
-			Keys:       release.Keys{f.signer.key},
+			Keys:       trust.KeySet{f.signer.key},
 			Now:        func() time.Time { return testNow },
 			CacheDir:   f.cacheDir,
 			Registry: func(token release.RegistryToken) release.Registry {
@@ -218,7 +219,7 @@ func (f *releaseFixture) options() Options {
 // cacheIndex stores the signed index in the release cache.
 func (f *releaseFixture) cacheIndex(t *testing.T) {
 	t.Helper()
-	_, err := release.NewCache(f.cacheDir).StoreIndex(release.Keys{f.signer.key}, testNow, f.index, f.indexSig)
+	_, err := release.NewCache(f.cacheDir).StoreIndex(trust.KeySet{f.signer.key}, testNow, f.index, f.indexSig)
 	require.NoError(t, err)
 }
 

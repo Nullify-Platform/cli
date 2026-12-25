@@ -2,6 +2,7 @@ package output
 
 import (
 	"bytes"
+	"io"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -75,12 +76,52 @@ func TestPrintPicksTheFormat(t *testing.T) {
 				Use:  "test",
 				RunE: func(cmd *cobra.Command, _ []string) error { return Print(cmd, []byte(data)) },
 			}
-			cmd.Flags().StringP("output", "o", "json", "")
+			cmd.Flags().StringP("output", "o", "", "")
 			cmd.SetOut(&buf)
 			cmd.SetArgs(tt.args)
 
 			require.ErrorIs(t, cmd.Execute(), nil)
 			require.Equal(t, tt.want, buf.String())
+		})
+	}
+}
+
+func TestFormatUsesTableOnATerminalUnlessOverridden(t *testing.T) {
+	orig := isTerminal
+	t.Cleanup(func() { isTerminal = orig })
+
+	tests := []struct {
+		name string
+		tty  bool
+		args []string
+		want string
+	}{
+		{name: "terminal without -o picks table", tty: true, args: []string{"list"}, want: "table"},
+		{name: "terminal with -o json picks json", tty: true, args: []string{"list", "-o", "json"}, want: "json"},
+		{name: "terminal with -o yaml picks yaml", tty: true, args: []string{"list", "-o", "yaml"}, want: "yaml"},
+		{name: "pipe without -o picks json", tty: false, args: []string{"list"}, want: "json"},
+		{name: "pipe with -o table picks table", tty: false, args: []string{"list", "-o", "table"}, want: "table"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isTerminal = func(io.Writer) bool { return tt.tty }
+
+			var got string
+			root := &cobra.Command{Use: "nullify"}
+			root.PersistentFlags().StringP("output", "o", "", "")
+			child := &cobra.Command{
+				Use: "list",
+				RunE: func(cmd *cobra.Command, _ []string) error {
+					got = Format(cmd)
+					return nil
+				},
+			}
+			root.AddCommand(child)
+			root.SetArgs(tt.args)
+
+			require.NoError(t, root.Execute())
+			require.Equal(t, tt.want, got)
 		})
 	}
 }

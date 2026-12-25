@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/selfhosted/release"
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 // splitFixture is an imported bundle of release 1.3.0 with the arm64 images of two repositories in one OCI layout.
@@ -132,7 +133,7 @@ func TestImportBundleOfOneArchitecture(t *testing.T) {
 			}
 			bundlePath := (&fixture{signer: f.signer}).write(t, t.TempDir(), f.tarEntries(t, tt.top))
 
-			imported, err := Import(context.Background(), bundlePath, release.Keys{f.signer.key}, release.NewCache(t.TempDir()), Options{Now: time.Now})
+			imported, err := Import(context.Background(), bundlePath, trust.KeySet{f.signer.key}, release.NewCache(t.TempDir()), Options{Now: time.Now})
 
 			require.ErrorIs(t, err, tt.wantErr)
 			if tt.wantErr == nil {

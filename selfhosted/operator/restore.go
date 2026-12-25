@@ -221,7 +221,10 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 	defer sig.stop()
 	cleanup := sig.cleanup
 	err = runHeld(sig, k, holder, operationRestore, func(ctx context.Context) error {
-		step := func(name string, run func() error) error { return runStep(cleanup, k, j, name, run) }
+		operation := maintenanceOperation{k: k, journal: j, cleanup: cleanup, now: time.Now}
+		step := func(name string, run func() error) error {
+			return operation.step(ctx, name, false, func(context.Context) error { return run() })
+		}
 		return restoreData(ctx, k, o, j, installed, installArgs, values, secrets, present, load, step)
 	})
 	return finishRestore(cleanup, k, j, err)
@@ -285,9 +288,6 @@ func startRestore(ctx context.Context, k *kube, o restoreOptions, keepData bool)
 		}
 	}
 	holder := newHolder()
-	if _, err := acquireLease(ctx, k, holder, operationRestore, time.Now(), prior.endedHolder()); err != nil {
-		return "", nil, err
-	}
 	j := &journal{Operation: operationRestore, Holder: holder, BackupDir: firstNonEmpty(backup.dir, backup.stamp), BackupSHA256: backup.sha256, Chart: o.chart.ref, RepeatFlags: o.repeatFlags,
 		State: journalRunning, StartedAt: time.Now().UTC()}
 	if keepData {
@@ -296,7 +296,7 @@ func startRestore(ctx context.Context, k *kube, o restoreOptions, keepData bool)
 	if prior.unfinished() {
 		j.SavedSecrets, j.LoadStarted = prior.SavedSecrets, prior.LoadStarted
 	}
-	if err := j.open(ctx, k, prior, time.Now()); err != nil {
+	if err := beginOperation(ctx, k, j, prior, prior.endedHolder()); err != nil {
 		return "", nil, err
 	}
 	return holder, j, nil
@@ -309,10 +309,7 @@ func finishRestore(ctx context.Context, k *kube, j *journal, err error) error {
 	case errors.Is(err, ErrLeaseLost):
 		return fmt.Errorf("%w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock", err)
 	case err != nil:
-		j.State, j.Error = journalFailed, err.Error()
-		if errors.Is(err, ErrInterrupted) {
-			j.State = journalInterrupted
-		}
+		j.endedWith(err)
 		if putBackErr := putBackSecrets(ctx, k, j); putBackErr != nil {
 			err = errors.Join(err, putBackErr)
 		}
@@ -670,8 +667,8 @@ func planRestore(ctx context.Context, k *kube, values *chartValues, o restoreOpt
 // chart of the installed release, or the chart of the backup when the release
 // is absent or older than the backup. cleanup removes a private chart copy.
 func (s *settings) chartOfRestore(cmd *cobra.Command, k *kube, o restoreOptions) (chartSource, func(), error) {
-	if s.chart != "" || s.opts.DefaultChart != "" {
-		chart, err := resolveChart(s.chart, s.version, s.opts.DefaultChart)
+	if s.chart != "" {
+		chart, err := resolveChart(s.chart, s.version)
 		return chart, func() {}, err
 	}
 	backupVersion := ""

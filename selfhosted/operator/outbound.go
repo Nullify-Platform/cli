@@ -114,11 +114,11 @@ func (c *setupCheck) outboundAddresses(downloads string) []SetupOutbound {
 // reads a real link, because the name of the bucket can change, and returns
 // only the host: the rest of the link is a temporary credential. It is
 // empty when the distribution service gives no link.
-func (s *settings) downloadHost(ctx context.Context, claims LicenseClaims, version string) string {
-	if !s.installProfileFor(claims).CanCallDistribution() || version == "" || s.chart != "" && !s.signedChart {
+func (s *settings) downloadHost(ctx context.Context, lic parsedLicense, version string) string {
+	if !s.installProfileFor(lic.claims).CanCallDistribution() || version == "" || s.chart != "" {
 		return ""
 	}
-	channel, _, err := s.channel(ctx)
+	channel, err := s.channel(ctx, lic, forOperation)
 	if err != nil || channel.Client == nil {
 		return ""
 	}

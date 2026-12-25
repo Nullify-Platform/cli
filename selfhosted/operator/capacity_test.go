@@ -2,6 +2,7 @@ package operator
 
 import (
 	"bytes"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -343,6 +344,13 @@ spec:
 				{"metadata":{},"spec":{"nodeName":"n2","containers":[{"resources":{"requests":{"cpu":"1"}}}]},"status":{"phase":"Running"}}]}`,
 			wantStatus: map[string]string{"node pressure": statusWarn, "node capacity": statusFail},
 			wantDetail: "no current node has room for nullify-api (3.0 CPU, 4.0 GiB memory), after the other Pods; helm and the vulnerability matcher wait for them, so the install does not end"},
+		{name: "a Pod with the quantities that Kubernetes stores for a part of a byte or of a millicore counts",
+			nodes: nodes(""),
+			pods: `{"items":[
+				{"metadata":{},"spec":{"nodeName":"n1","containers":[{"resources":{"requests":{"cpu":"2000000u","memory":"107374182400m"}}}]},"status":{"phase":"Running"}},
+				{"metadata":{},"spec":{"nodeName":"n2","containers":[{"resources":{"requests":{"cpu":"1500000000n","memory":"1Gi"}}}]},"status":{"phase":"Running"}}]}`,
+			wantStatus: map[string]string{"node pressure": statusWarn, "node capacity": statusFail},
+			wantDetail: "no current node has room for nullify-api (3.0 CPU, 4.0 GiB memory), after the other Pods; helm and the vulnerability matcher wait for them, so the install does not end"},
 		{name: "a cluster-autoscaler turns the shortfall into a warning",
 			nodes:      nodes(""),
 			pods:       `{"items":[{"metadata":{},"spec":{"nodeName":"n1","containers":[{"resources":{"requests":{"cpu":"2"}}}]},"status":{"phase":"Running"}},{"metadata":{},"spec":{"nodeName":"n2","containers":[{"resources":{"requests":{"cpu":"2"}}}]},"status":{"phase":"Running"}}]}`,
@@ -371,6 +379,183 @@ spec:
 				}
 			}
 			require.Equal(t, tt.wantStatus, got)
+		})
+	}
+}
+
+func TestParseQuantities(t *testing.T) {
+	tests := []struct {
+		name     string
+		parse    func(string) (int64, error)
+		quantity string
+		want     int64
+	}{
+		{name: "millicores", parse: parseCPU, quantity: "200m", want: 200},
+		{name: "cores", parse: parseCPU, quantity: "0.5", want: 500},
+		{name: "microcores round up", parse: parseCPU, quantity: "1500u", want: 2},
+		{name: "nanocores round up", parse: parseCPU, quantity: "250000001n", want: 251},
+		{name: "bytes", parse: parseMemory, quantity: "1048576", want: 1 << 20},
+		{name: "an exponent", parse: parseMemory, quantity: "1e3", want: 1000},
+		{name: "millibytes", parse: parseMemory, quantity: "107374182400m", want: 107374183},
+		{name: "tebibytes", parse: parseMemory, quantity: "2Ti", want: 2 << 40},
+		{name: "pebibytes", parse: parseMemory, quantity: "2Pi", want: 2 << 50},
+		{name: "exbibytes", parse: parseMemory, quantity: "2Ei", want: 2 << 60},
+		{name: "petabytes", parse: parseMemory, quantity: "2P", want: 2e15},
+		{name: "exabytes", parse: parseMemory, quantity: "2E", want: 2e18},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := tt.parse(tt.quantity)
+
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestSandboxFitResult(t *testing.T) {
+	const ready = `"conditions":[{"type":"Ready","status":"True"}]`
+	const nodes = `{"items":[
+		{"metadata":{"name":"small","labels":{"nullify.io/pool":"8x32"}},"spec":{},"status":{"allocatable":{"cpu":"7910m","memory":"30Gi"},` + ready + `}},
+		{"metadata":{"name":"tiny","labels":{"nullify.io/pool":"tiny"}},"spec":{},"status":{"allocatable":{"cpu":"3500m","memory":"16Gi"},` + ready + `}},
+		{"metadata":{"name":"8x16","labels":{"nullify.io/pool":"8x16"}},"spec":{},"status":{"allocatable":{"cpu":"7900m","memory":"14848Mi"},` + ready + `}},
+		{"metadata":{"name":"tight","labels":{"nullify.io/pool":"tight"}},"spec":{},"status":{"allocatable":{"cpu":"4800m","memory":"30Gi","ephemeral-storage":"200Gi"},` + ready + `}},
+		{"metadata":{"name":"disk50","labels":{"nullify.io/pool":"disk50"}},"spec":{},"status":{"allocatable":{"cpu":"16","memory":"64Gi","ephemeral-storage":"50Gi"},` + ready + `}},
+		{"metadata":{"name":"large","labels":{"nullify.io/pool":"sandboxes"}},"spec":{"taints":[{"key":"nullify.io/pool","value":"sandboxes","effect":"NoSchedule"}]},"status":{"allocatable":{"cpu":"15890m","memory":"60Gi"},` + ready + `}},
+		{"metadata":{"name":"cordoned","labels":{"nullify.io/pool":"sandboxes"}},"spec":{"unschedulable":true,"taints":[{"key":"nullify.io/pool","value":"sandboxes","effect":"NoSchedule"}]},"status":{"allocatable":{"cpu":"64","memory":"256Gi"},` + ready + `}}]}`
+	const medium = "the medium sandbox (4.0 CPU, 16.0 GiB memory, 100 GiB ephemeral storage) for most repositories"
+	const large = "the large sandbox (8.0 CPU, 32.0 GiB memory, 120 GiB ephemeral storage) for Maven, Gradle and sbt builds, repositories with more than 50 projects, and inputs of more than 1.5 GiB"
+	const xlarge = "the xlarge sandbox (8.0 CPU, 36.0 GiB memory, 150 GiB ephemeral storage) for repositories with more than 200 projects or more than 3 GiB of input"
+	sandboxPool := podSpec{NodeSelector: map[string]string{"nullify.io/pool": "sandboxes"},
+		Tolerations: []toleration{{Key: "nullify.io/pool", Operator: "Equal", Value: "sandboxes", Effect: "NoSchedule"}}}
+	pool := func(name string) podSpec { return podSpec{NodeSelector: map[string]string{"nullify.io/pool": name}} }
+	chartHeadroom := sandboxSize(1000, 1, 5)
+	tests := []struct {
+		name       string
+		pods       string
+		sandbox    podSpec
+		headroom   sandboxRoom
+		autoscaler string
+		wantStatus string
+		wantDetail string
+	}{
+		{name: "8 vCPU nodes take the medium sandbox and only warn for the larger ones", pods: `{"items":[]}`, sandbox: pool("8x32"), wantStatus: statusWarn,
+			wantDetail: "no sandbox node can take " + large + ", nor " + xlarge + "; their scans run capped to the largest sandbox node, slower, and can run out of memory or disk " +
+				"(small has 7.9 CPU, 30.0 GiB memory free)"},
+		{name: "nodes too small for the smallest sandbox fail", pods: `{"items":[]}`, sandbox: pool("tiny"), wantStatus: statusFail,
+			wantDetail: "no sandbox node can take the smallest sandbox (4.0 CPU, 8.0 GiB memory, 60 GiB ephemeral storage), so the release refuses every sandbox and the scans that need one do not run " +
+				"(tiny has 3.5 CPU, 16.0 GiB memory free)"},
+		{name: "with a node autoscaler nodes too small for the smallest sandbox only warn", pods: `{"items":[]}`, sandbox: pool("tiny"),
+			autoscaler: "cluster-autoscaler", wantStatus: statusWarn,
+			wantDetail: "no sandbox node can take the smallest sandbox (4.0 CPU, 8.0 GiB memory, 60 GiB ephemeral storage), so the release refuses every sandbox and the scans that need one do not run " +
+				"(tiny has 3.5 CPU, 16.0 GiB memory free); cluster-autoscaler must add larger ones"},
+		{name: "a sandbox pool node that the selector and tolerations accept takes every size", pods: `{"items":[]}`, sandbox: sandboxPool, wantStatus: statusPass,
+			wantDetail: "a sandbox node takes every sandbox size, up to 8.0 CPU, 36.0 GiB memory, 150 GiB ephemeral storage (large has 15.9 CPU, 60.0 GiB memory free)"},
+		{name: "a running sandbox Job, a finished Pod and an unscheduled Pod hold nothing",
+			pods: `{"items":[
+				{"metadata":{"ownerReferences":[{"kind":"Job"}]},"spec":{"nodeName":"large","containers":[{"resources":{"requests":{"cpu":"8","memory":"36Gi"}}}]},"status":{"phase":"Running"}},
+				{"metadata":{"ownerReferences":[{"kind":"DaemonSet"}]},"spec":{"nodeName":"large","containers":[{"resources":{"requests":{"cpu":"8"}}}]},"status":{"phase":"Succeeded"}},
+				{"metadata":{"ownerReferences":[{"kind":"DaemonSet"}]},"spec":{"containers":[{"resources":{"requests":{"cpu":"8"}}}]},"status":{"phase":"Pending"}}]}`,
+			sandbox: sandboxPool, wantStatus: statusPass,
+			wantDetail: "a sandbox node takes every sandbox size, up to 8.0 CPU, 36.0 GiB memory, 150 GiB ephemeral storage (large has 15.9 CPU, 60.0 GiB memory free)"},
+		{name: "DaemonSet and static Pods stay on the node and count",
+			pods: `{"items":[
+				{"metadata":{"ownerReferences":[{"kind":"DaemonSet"}]},"spec":{"nodeName":"large","containers":[{"resources":{"requests":{"cpu":"4","memory":"8Gi"}}}]},"status":{"phase":"Running"}},
+				{"metadata":{"annotations":{"kubernetes.io/config.mirror":"x"}},"spec":{"nodeName":"large","containers":[{"resources":{"requests":{"cpu":"4"}}}]},"status":{"phase":"Running"}}]}`,
+			sandbox: sandboxPool, wantStatus: statusWarn,
+			wantDetail: "no sandbox node can take " + large + ", nor " + xlarge + "; their scans run capped to the largest sandbox node, slower, and can run out of memory or disk " +
+				"(large has 7.9 CPU, 52.0 GiB memory free)"},
+		{name: "a node of 8 vCPU and 16 GiB takes a capped medium sandbox", pods: `{"items":[]}`, sandbox: pool("8x16"), headroom: chartHeadroom, wantStatus: statusWarn,
+			wantDetail: "no sandbox node can take " + medium + ", nor " + large + ", nor " + xlarge + "; their scans run capped to the largest sandbox node, slower, and can run out of memory or disk " +
+				"(8x16 has 6.9 CPU, 13.5 GiB memory free)"},
+		{name: "the headroom of the launcher counts when the DaemonSets ask for less",
+			pods:    `{"items":[{"metadata":{"ownerReferences":[{"kind":"DaemonSet"}]},"spec":{"nodeName":"tight","containers":[{"resources":{"requests":{"cpu":"300m"}}}]},"status":{"phase":"Running"}}]}`,
+			sandbox: pool("tight"), headroom: chartHeadroom, wantStatus: statusFail,
+			wantDetail: "no sandbox node can take the smallest sandbox (4.0 CPU, 8.0 GiB memory, 60 GiB ephemeral storage), so the release refuses every sandbox and the scans that need one do not run " +
+				"(tight has 3.8 CPU, 29.0 GiB memory, 195 GiB ephemeral storage free)"},
+		{name: "a node with a small disk fails", pods: `{"items":[]}`, sandbox: pool("disk50"), headroom: chartHeadroom, wantStatus: statusFail,
+			wantDetail: "no sandbox node can take the smallest sandbox (4.0 CPU, 8.0 GiB memory, 60 GiB ephemeral storage), so the release refuses every sandbox and the scans that need one do not run " +
+				"(disk50 has 15.0 CPU, 63.0 GiB memory, 45 GiB ephemeral storage free)"},
+		{name: "no Ready node accepts the sandbox Pods only warns", pods: `{"items":[]}`,
+			sandbox: pool("gpu"), wantStatus: statusWarn,
+			wantDetail: "no Ready node accepts the sandbox Pods now (advanced.jobs.sandbox.nodeSelector and tolerations)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := sandboxFitResult(decodeJSON[nodeList](t, nodes), decodeJSON[requestedPods](t, tt.pods), tt.sandbox, tt.headroom, tt.autoscaler)
+
+			require.ErrorIs(t, err, nil)
+			require.Equal(t, sandboxCapacityCheck, got.check)
+			require.Equal(t, tt.wantStatus, got.status)
+			require.Equal(t, tt.wantDetail, got.detail)
+		})
+	}
+}
+
+func TestPreflightRunsTheSandboxCapacityRow(t *testing.T) {
+	const nodes = `{"items":[{"metadata":{"name":"sandbox","labels":{"nullify.io/pool":"sandboxes"}},"spec":{},"status":{"allocatable":{"cpu":"16","memory":"64Gi"},"conditions":[{"type":"Ready","status":"True"}]}},
+		{"metadata":{"name":"small","labels":{"nullify.io/pool":"small"}},"spec":{},"status":{"allocatable":{"cpu":"2","memory":"8Gi"},"conditions":[{"type":"Ready","status":"True"}]}}]}`
+	tests := []struct {
+		name         string
+		nodeSelector map[string]string
+		wantInstall  string
+		wantUpgrade  string
+	}{
+		{name: "the sandbox pool takes every size", nodeSelector: map[string]string{"nullify.io/pool": "sandboxes"}, wantInstall: statusPass, wantUpgrade: statusPass},
+		{name: "nodes too small for the smallest sandbox fail an install and warn on an upgrade", nodeSelector: map[string]string{"nullify.io/pool": "small"}, wantInstall: statusFail, wantUpgrade: statusWarn},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{
+				{match: "kubectl*version --output=json*", out: `{"serverVersion":{"major":"1","minor":"31","gitVersion":"v1.31.0"}}`},
+				{match: "kubectl*get nodes *", out: nodes},
+				{match: "kubectl*get pods *", out: `{"items":[]}`},
+			})
+			r := &report{table: true}
+			values := &chartValues{}
+			values.Advanced.Jobs.Sandbox.NodeSelector = tt.nodeSelector
+			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+
+			preflight(t.Context(), k, values, r)
+
+			at := slices.IndexFunc(r.results, func(result checkResult) bool { return result.check == sandboxCapacityCheck })
+			require.GreaterOrEqual(t, at, 0)
+			require.Equal(t, tt.wantInstall, r.results[at].status)
+			require.Equal(t, tt.wantUpgrade, reviseUpgrade(t.Context(), k)(r.results[at]).status)
+		})
+	}
+}
+
+func TestCheckSandboxCapacityReadsTheSandboxScheduling(t *testing.T) {
+	const nodes = `{"items":[{"metadata":{"name":"large","labels":{"nullify.io/pool":"sandboxes"}},"spec":{},"status":{"allocatable":{"cpu":"16","memory":"64Gi"},"conditions":[{"type":"Ready","status":"True"}]}},
+		{"metadata":{"name":"small"},"spec":{},"status":{"allocatable":{"cpu":"16","memory":"16Gi"},"conditions":[{"type":"Ready","status":"True"}]}}]}`
+	tests := []struct {
+		name         string
+		nodeSelector map[string]string
+		headroom     map[string]scalar
+		want         checkResult
+	}{
+		{name: "the sandbox pool", nodeSelector: map[string]string{"nullify.io/pool": "sandboxes"},
+			want: checkResult{check: sandboxCapacityCheck, status: statusPass, detail: "a sandbox node takes every sandbox size, up to 8.0 CPU, 36.0 GiB memory, 150 GiB ephemeral storage (large has 16.0 CPU, 64.0 GiB memory free)"}},
+		{name: "the headroom of the values", nodeSelector: map[string]string{"nullify.io/pool": "sandboxes"}, headroom: map[string]scalar{"cpu": "1", "memory": "1Gi", "ephemeral-storage": "5Gi"},
+			want: checkResult{check: sandboxCapacityCheck, status: statusPass, detail: "a sandbox node takes every sandbox size, up to 8.0 CPU, 36.0 GiB memory, 150 GiB ephemeral storage (large has 15.0 CPU, 63.0 GiB memory free)"}},
+		{name: "a selector that matches no node only warns", nodeSelector: map[string]string{"nullify.io/pool": "gpu"},
+			want: checkResult{check: sandboxCapacityCheck, status: statusWarn,
+				detail: "no Ready node accepts the sandbox Pods now (advanced.jobs.sandbox.nodeSelector and tolerations)",
+				fix: "when no node autoscaler adds them: add sandbox nodes with at least 8.0 CPU, 36.0 GiB memory, 150 GiB ephemeral storage allocatable after advanced.jobs.sandbox.nodeHeadroom and their DaemonSets (for example 16 vCPU, 64 GiB and a 200 GB disk), " +
+					"and select them with advanced.jobs.sandbox.nodeSelector and tolerations (sizing.md)"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "kubectl get nodes *", out: nodes}, {match: "kubectl get pods *", out: `{"items":[]}`}})
+			r := &report{table: true}
+			values := &chartValues{}
+			values.Advanced.Jobs.Sandbox.NodeSelector, values.Advanced.Jobs.Sandbox.NodeHeadroom = tt.nodeSelector, tt.headroom
+			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+
+			checkSandboxCapacity(t.Context(), k, values, r)
+
+			require.Equal(t, []checkResult{tt.want}, r.results)
 		})
 	}
 }

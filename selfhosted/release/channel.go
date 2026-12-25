@@ -11,13 +11,15 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nullify-platform/cli/selfhosted/trust"
 )
 
 // Channel finds, downloads and verifies releases through the distribution service and caches them.
 type Channel struct {
 	Client *Client
 	Cache  *Cache
-	Keys   KeySet
+	Keys   trust.KeySet
 	// Now returns the time to check key validity. Nil means time.Now.
 	Now func() time.Time
 	// Registry turns a registry token into a registry. Nil means RegistryFromToken.
@@ -51,11 +53,6 @@ func (c *Channel) Check(ctx context.Context) (Releases, error) {
 		return Releases{}, err
 	}
 	return Releases{Index: index.Filter(signed.Entitled), Registry: signed.Registry}, nil
-}
-
-// CheckOffline returns the cached release index without a network call.
-func (c *Channel) CheckOffline() (*Index, error) {
-	return c.Cache.Index(c.Keys, c.now())
 }
 
 // Download gets release.json of version and, for schema 3, its release notes, catalog and migrations bundle.
@@ -141,8 +138,8 @@ func (c *Channel) FetchInfra(ctx context.Context, m *Manifest) ([]byte, error) {
 	}
 
 	archive := files[m.Infra.File]
-	if got := sha256Hex(archive); got != m.Infra.SHA256 {
-		return nil, fmt.Errorf("%w: %s sha256 %s, release.json pins %s", ErrDigestMismatch, m.Infra.File, got, m.Infra.SHA256)
+	if err := m.Infra.Check(archive); err != nil {
+		return nil, err
 	}
 	if _, err := c.Cache.WriteFile(m.Version, m.Infra.File, archive); err != nil {
 		return nil, err
@@ -151,8 +148,9 @@ func (c *Channel) FetchInfra(ctx context.Context, m *Manifest) ([]byte, error) {
 }
 
 // DownloadBundle writes the offline bundle of version for architecture, its SHA-256 file and its signature to dir. It checks the
-// signature of the SHA-256 before the download and the SHA-256 of the whole file after it. A download that
-// stopped continues in the next call (FetchLargeFile). A release before the split has one bundle for every
+// signature of the SHA-256 before the download and the SHA-256 of the whole file after it. It writes the two
+// small files first, so a bundle never lacks them. A download that stopped continues in the next call, and a
+// bundle that is there already is not downloaded again (FetchLargeFile). A release before the split has one bundle for every
 // architecture, which any architecture gets. Use the bundle package to import the bundle.
 func (c *Channel) DownloadBundle(ctx context.Context, version, architecture, dir string) (string, error) {
 	if !ValidVersion(version) {
@@ -193,11 +191,11 @@ func (c *Channel) DownloadBundle(ctx context.Context, version, architecture, dir
 		return "", err
 	}
 
-	key, err := VerifyDigestUntimed(c.Keys, want, sig)
+	key, err := c.Keys.Verify(want, sig)
 	if err != nil {
 		return "", fmt.Errorf("verify %s: %w", name, err)
 	}
-	if err := CheckKeyTime(key, c.publishedAt(version)); err != nil {
+	if err := key.CheckTime(c.publishedAt(version)); err != nil {
 		return "", fmt.Errorf("verify %s: %w", name, err)
 	}
 
@@ -216,13 +214,13 @@ func (c *Channel) DownloadBundle(ctx context.Context, version, architecture, dir
 		}
 		return fresh, nil
 	}
-	if err := c.Client.FetchLargeFile(ctx, path, LargeFile{Version: version, SHA256: want, Link: link}); err != nil {
-		return "", err
-	}
 	if err := os.WriteFile(path+".sha256", sumFile, 0o600); err != nil {
 		return "", err
 	}
 	if err := os.WriteFile(path+".sig", sig, 0o600); err != nil {
+		return "", err
+	}
+	if err := c.Client.FetchLargeFile(ctx, path, LargeFile{Version: version, SHA256: want, Link: link}); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -249,8 +247,8 @@ func (c *Channel) fetchPinned(ctx context.Context, m *Manifest) (map[string][]by
 	}
 	for _, artifact := range artifacts {
 		file := pinned[artifact]
-		if got := sha256Hex(files[file.File]); got != file.SHA256 {
-			return nil, fmt.Errorf("%w: %s sha256 %s, release.json pins %s", ErrDigestMismatch, file.File, got, file.SHA256)
+		if err := file.Check(files[file.File]); err != nil {
+			return nil, err
 		}
 	}
 	return files, nil

@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/nullify-platform/cli/selfhosted/internal/redact"
+	"github.com/nullify-platform/cli/selfhosted/redact"
 )
 
 // kube runs kubectl and helm against one kubeconfig context, namespace and
@@ -68,15 +68,6 @@ func (k *kube) licenseAuthority() LicenseAuthority {
 		return k.opts.License
 	}
 	return clusterLicenseAuthority{k: k}
-}
-
-// usageExporter returns the injected UsageExporter, else the Job of the
-// release.
-func (k *kube) usageExporter() UsageExporter {
-	if k.opts.Usage != nil {
-		return k.opts.Usage
-	}
-	return clusterUsageExporter{k: k}
 }
 
 // catalog returns the injected Catalog, else DefaultCatalog.
@@ -260,9 +251,10 @@ func (k *kube) apply(ctx context.Context, manifest []byte) error {
 }
 
 // create creates the objects of a manifest in the release namespace and
-// fails when one exists.
-func (k *kube) create(ctx context.Context, manifest []byte) error {
-	_, err := capture(ctx, bytes.NewReader(manifest), "kubectl create", "kubectl", k.kubectlArgs([]string{"--namespace", k.namespace, "create", "-f", "-"})...)
+// fails when one exists. flags are more flags of kubectl create.
+func (k *kube) create(ctx context.Context, manifest []byte, flags ...string) error {
+	args := append([]string{"--namespace", k.namespace, "create", "-f", "-"}, flags...)
+	_, err := capture(ctx, bytes.NewReader(manifest), "kubectl create", "kubectl", k.kubectlArgs(args)...)
 	return err
 }
 

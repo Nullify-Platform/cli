@@ -3,13 +3,9 @@ package operator
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
-
-	"gopkg.in/yaml.v3"
 )
 
 const clusterObjectsCheck = "cluster objects"
@@ -64,22 +60,18 @@ func (o clusterObject) otherOwner(release, namespace string) string {
 func clusterObjects(manifest string) ([]clusterObject, error) {
 	var objects []clusterObject
 	seen := map[string]bool{}
-	decoder := yaml.NewDecoder(strings.NewReader(manifest))
-	for {
-		var object clusterObject
-		err := decoder.Decode(&object)
-		if errors.Is(err, io.EOF) {
-			return objects, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("decode rendered manifest: %w", err)
-		}
+	documents, err := decodeManifest[clusterObject](manifest)
+	if err != nil {
+		return nil, err
+	}
+	for _, object := range documents {
 		key := object.Kind + "/" + object.Metadata.Name
 		if clusterKinds[object.Kind] && !seen[key] {
 			seen[key] = true
 			objects = append(objects, object)
 		}
 	}
+	return objects, nil
 }
 
 // clusterObjectsText lists objects for a person: each kind with its names.

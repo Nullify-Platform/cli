@@ -78,11 +78,11 @@ func TestReleaseKeyFileNeedsATestLicenseFromTheCluster(t *testing.T) {
 	s := &settings{g: globalOptions{releaseKeyFile: writeReleaseKeyFile(t)}}
 	customer := LicenseClaims{ID: "lic-customer", Region: "eu"}
 
-	_, err := s.channelFor(t.Context(), LicenseBundle{Credential: "credential"}, customer)
+	_, err := s.channel(t.Context(), parsedLicense{bundle: LicenseBundle{Credential: "credential"}, claims: customer}, forOperation)
 	require.ErrorIs(t, err, ErrInvalidOption)
 	require.ErrorContains(t, err, "only for a Nullify test licence")
 
-	err = s.licensedChart(&cobra.Command{}, &installLicenseFile{claims: customer})
+	_, _, err = s.licensedChart(&cobra.Command{}, parsedLicense{claims: customer})
 	require.ErrorIs(t, err, ErrInvalidOption)
 	require.ErrorContains(t, err, "only for a Nullify test licence")
 

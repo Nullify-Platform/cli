@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -15,7 +14,6 @@ import (
 	ggcrname "github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
-	"gopkg.in/yaml.v3"
 )
 
 // ErrImagesMissing is returned when an image that the release pulls is not in
@@ -34,16 +32,11 @@ const overrideImageFix = "push the images that advanced.images.overrides names t
 func releaseImageRefs(manifests ...string) ([]string, error) {
 	seen := map[string]bool{}
 	for _, manifest := range manifests {
-		decoder := yaml.NewDecoder(strings.NewReader(manifest))
-		for {
-			var object any
-			err := decoder.Decode(&object)
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			if err != nil {
-				return nil, fmt.Errorf("decode the rendered manifest: %w", err)
-			}
+		objects, err := decodeManifest[any](manifest)
+		if err != nil {
+			return nil, err
+		}
+		for _, object := range objects {
 			collectImageRefs(object, seen)
 		}
 	}
@@ -77,16 +70,13 @@ func collectImageRefs(node any, seen map[string]bool) {
 }
 
 // pullSecretNames returns the names of the imagePullSecrets of the rendered
-// manifests, sorted and without duplicates.
+// manifests, sorted and without duplicates. releaseImageRefs reports a
+// manifest that does not decode.
 func pullSecretNames(manifests ...string) []string {
 	var names []string
 	for _, manifest := range manifests {
-		decoder := yaml.NewDecoder(strings.NewReader(manifest))
-		for {
-			var object any
-			if err := decoder.Decode(&object); err != nil {
-				break
-			}
+		objects, _ := decodeManifest[any](manifest)
+		for _, object := range objects {
 			collectPullSecrets(object, &names)
 		}
 	}

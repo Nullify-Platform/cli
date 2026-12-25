@@ -834,6 +834,8 @@ func TestCommand(t *testing.T) {
 				"helm --kube-context prod --namespace nullify upgrade --install nullify /chart --values {backup}/values.yaml --timeout 45m",
 				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
 				"kubectl --context prod --namespace nullify apply --field-manager=nullify-maintenance --filename -",
+				"kubectl --context prod --namespace nullify get lease nullify-maintenance --ignore-not-found -o json",
+				"kubectl --context prod --namespace nullify apply --field-manager=nullify-maintenance --filename -",
 			},
 			wantErr: ErrCommand},
 		{name: "uninstall without purge keeps the data and needs no chart", dir: noCheckout,

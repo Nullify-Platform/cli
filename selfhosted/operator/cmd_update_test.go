@@ -385,3 +385,24 @@ func TestUpdateCommandsRenewalLicenseInheritsClusterCredential(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateCheckTellsThatSupportEnded(t *testing.T) {
+	newer := []release.IndexEntry{{Version: "1.1.0"}}
+	tests := []struct {
+		name   string
+		result UpdateCheck
+		want   string
+	}{
+		{name: "a newer release is allowed", result: UpdateCheck{Installed: "1.0.0", Latest: "1.1.0", Available: newer, Unsupported: true},
+			want: "The support window of 1.0.0 has ended: upgrade."},
+		{name: "the licence allows no newer release", result: UpdateCheck{Installed: "1.0.0", Latest: "1.0.0", Unsupported: true},
+			want: "The support window of 1.0.0 has ended: ask Nullify for a licence that allows a newer release."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out strings.Builder
+			require.NoError(t, printUpdateCheck(&out, tt.result))
+			require.Contains(t, out.String(), tt.want)
+		})
+	}
+}

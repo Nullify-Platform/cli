@@ -29,14 +29,11 @@ func (c chartSource) versionArgs() []string {
 
 // resolveChart returns the --chart value, else the default chart of the
 // build. A build without a default chart returns ErrNoChart.
-func resolveChart(ref, version, defaultChart string) (chartSource, error) {
-	if ref != "" {
-		return chartSource{ref: ref, version: version}, nil
-	}
-	if defaultChart == "" {
+func resolveChart(ref, version string) (chartSource, error) {
+	if ref == "" {
 		return chartSource{}, ErrNoChart
 	}
-	return chartSource{ref: defaultChart, version: version}, nil
+	return chartSource{ref: ref, version: version}, nil
 }
 
 // chartSourceDescription starts the helm revision description that records
@@ -91,9 +88,6 @@ func resolveInstalledChart(ctx context.Context, k *kube, ref, version string) (c
 			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: using the recorded chart source %s for release %s; pass --chart to choose another source\n", recorded, k.release)
 			return chartSource{ref: recorded, version: version}, nil
 		}
-	}
-	if k.opts.DefaultChart != "" {
-		return chartSource{ref: k.opts.DefaultChart, version: version}, nil
 	}
 	return chartSource{}, fmt.Errorf("%w: release %s has no recorded OCI source; pass --chart with the chart directory, archive or registry you use", ErrNoChart, k.release)
 }

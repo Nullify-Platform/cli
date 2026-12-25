@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"os"
@@ -82,28 +83,18 @@ func TestParseKeys(t *testing.T) {
 
 	for _, tt := range []struct {
 		at   string
-		want []string
+		want []bool
 	}{
-		{"2026-03-01T00:00:00Z", []string{oldFingerprint}},
-		{"2026-06-15T00:00:00Z", []string{oldFingerprint, currentFingerprint}},
-		{"2026-12-01T00:00:00Z", []string{currentFingerprint}},
+		{"2025-01-01T00:00:00Z", []bool{false, false}},
+		{"2026-03-01T00:00:00Z", []bool{true, false}},
+		{"2026-06-15T00:00:00Z", []bool{true, true}},
+		{"2026-12-01T00:00:00Z", []bool{false, true}},
 	} {
 		at, err := time.Parse(time.RFC3339, tt.at)
 		require.NoError(t, err)
-		valid, err := keys.ValidAt(at)
-		require.NoError(t, err)
-		var got []string
-		for _, key := range valid {
-			got = append(got, key.Fingerprint)
-		}
-		require.Equal(t, tt.want, got, tt.at)
+		require.Equal(t, tt.want, []bool{keys[0].ValidAt(at), keys[1].ValidAt(at)}, tt.at)
 	}
-	_, err = keys.ValidAt(time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC))
-	require.ErrorIs(t, err, ErrNoValidKey)
-
-	key, ok := keys.ByFingerprint(currentFingerprint)
-	require.True(t, ok)
-	require.True(t, key.PublicKey.Equal(&second.PublicKey))
+	require.True(t, keys[1].PublicKey.Equal(&second.PublicKey))
 
 	noStart, _ := publicKeyPEM(t, &first.PublicKey, nil)
 	wrongCurve, _ := publicKeyPEM(t, &p384.PublicKey, map[string]string{HeaderNotBefore: "2026-01-01T00:00:00Z"})
@@ -113,5 +104,66 @@ func TestParseKeys(t *testing.T) {
 	for _, bad := range [][]byte{noStart, wrongCurve, ed, backwards, certificate} {
 		_, err := ParseKeys(bad)
 		require.ErrorIs(t, err, ErrMalformedKeys)
+	}
+}
+
+func newSigner(t *testing.T) (*ecdsa.PrivateKey, Key) {
+	t.Helper()
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	block, _ := publicKeyPEM(t, &private.PublicKey, map[string]string{HeaderNotBefore: "2026-01-01T00:00:00Z"})
+	keys, err := ParseKeys(block)
+	require.NoError(t, err)
+	return private, keys[0]
+}
+
+// signBlob returns what `cosign sign-blob --output-signature` writes: base64 of the ASN.1 ECDSA signature.
+func signBlob(t *testing.T, private *ecdsa.PrivateKey, blob []byte) []byte {
+	t.Helper()
+	sum := sha256.Sum256(blob)
+	sig, err := ecdsa.SignASN1(rand.Reader, private, sum[:])
+	require.NoError(t, err)
+	return []byte(base64.StdEncoding.EncodeToString(sig))
+}
+
+func TestVerifyBlob(t *testing.T) {
+	good, goodKey := newSigner(t)
+	_, otherKey := newSigner(t)
+	blob := []byte(`{"version":"1.2.3"}`)
+	sig := signBlob(t, good, blob)
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+
+	expired := goodKey
+	expired.NotAfter = now.Add(-time.Hour)
+	future := goodKey
+	future.NotBefore = now.Add(time.Hour)
+
+	tampered := append([]byte{}, sig...)
+	tampered[10] ^= 'A' ^ 'B'
+
+	tests := []struct {
+		name    string
+		keys    KeySet
+		blob    []byte
+		sig     []byte
+		wantKey string
+		wantErr error
+	}{
+		{name: "valid", keys: KeySet{goodKey}, blob: blob, sig: sig, wantKey: goodKey.Fingerprint},
+		{name: "second key verifies", keys: KeySet{otherKey, goodKey}, blob: blob, sig: sig, wantKey: goodKey.Fingerprint},
+		{name: "tampered blob", keys: KeySet{goodKey}, blob: []byte(`{"version":"9.9.9"}`), sig: sig, wantErr: ErrBadSignature},
+		{name: "tampered signature", keys: KeySet{goodKey}, blob: blob, sig: tampered, wantErr: ErrBadSignature},
+		{name: "wrong key", keys: KeySet{otherKey}, blob: blob, sig: sig, wantErr: ErrBadSignature},
+		{name: "empty signature", keys: KeySet{goodKey}, blob: blob, sig: []byte("  \n"), wantErr: ErrBadSignature},
+		{name: "expired key", keys: KeySet{expired}, blob: blob, sig: sig, wantErr: ErrKeyNotValid},
+		{name: "key not valid yet", keys: KeySet{future}, blob: blob, sig: sig, wantErr: ErrKeyNotValid},
+		{name: "no keys", keys: nil, blob: blob, sig: sig, wantErr: ErrNoTrustedKeys},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			key, err := tt.keys.VerifyBlob(tt.blob, tt.sig, now)
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantKey, key.Fingerprint)
+		})
 	}
 }

@@ -82,10 +82,7 @@ func maintenanceOn(ctx context.Context, k *kube, timeout string, temporal, stopI
 // workloads, and writes its journal before the first change.
 func openWindow(ctx context.Context, k *kube, operation string) (*journal, error) {
 	j := &journal{Operation: operation, Holder: newHolder(), State: journalRunning, StartedAt: time.Now().UTC()}
-	if _, err := acquireLease(ctx, k, j.Holder, operation, time.Now(), ""); err != nil {
-		return nil, err
-	}
-	if err := j.open(ctx, k, nil, time.Now()); err != nil {
+	if err := beginOperation(ctx, k, j, nil, ""); err != nil {
 		return nil, err
 	}
 	return j, nil
@@ -98,12 +95,9 @@ func openWindow(ctx context.Context, k *kube, operation string) (*journal, error
 // before.
 func stopFailedUpgrade(ctx context.Context, k *kube, values *chartValues, j *journal, timeout string) error {
 	holder := newHolder()
-	if _, err := acquireLease(ctx, k, holder, operationUpgrade, time.Now(), j.endedHolder()); err != nil {
-		return err
-	}
 	prior := *j
 	j.Holder = holder
-	if err := j.open(ctx, k, &prior, time.Now()); err != nil {
+	if err := beginOperation(ctx, k, j, &prior, prior.endedHolder()); err != nil {
 		return err
 	}
 
@@ -212,16 +206,13 @@ func maintenanceOff(ctx context.Context, k *kube, timeout string, force bool) er
 	if j == nil || !j.unfinished() && j.State != journalAborted {
 		j = &journal{Operation: operationMaintenance, StartedAt: time.Now().UTC()}
 	}
-	if _, err := acquireLease(ctx, k, holder, j.Operation, time.Now(), ended); err != nil {
+	opened := *j
+	opened.Holder, opened.State = holder, journalRunning
+	if err := beginOperation(ctx, k, &opened, prior, ended); err != nil {
 		return err
 	}
 	if state := j.step(stepUpgrade).State; j.Operation == operationUpgrade && (state == stepFailed || state == stepStarted) {
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the upgrade to %s stopped in helm upgrade; the workloads start on the chart of the current revision\n", firstNonEmpty(j.To, j.ChartVersion, "the target"))
-	}
-	opened := *j
-	opened.Holder, opened.State = holder, journalRunning
-	if err := opened.open(ctx, k, prior, time.Now()); err != nil {
-		return err
 	}
 	previous := j.State
 	j = &opened

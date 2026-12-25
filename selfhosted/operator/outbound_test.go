@@ -17,7 +17,7 @@ func TestOutboundAddressesNameTheHostThePortAndTheOpener(t *testing.T) {
 	values.Observability.Mode, values.Observability.OTLP.Endpoint = "otlp", "https://otlp.example.com:4318"
 	values.AI.Enabled = true
 	values.AI.Providers = []aiProvider{{Type: "anthropic"}, {Type: "bedrock", Region: "eu-west-1"}}
-	c := &setupCheck{k: &kube{}, s: &settings{}, a: &answers{}, values: values, lic: &installLicenseFile{claims: LicenseClaims{Region: "eu"}}}
+	c := &setupCheck{k: &kube{}, s: &settings{}, a: &answers{}, values: values, lic: &installLicenseFile{parsedLicense: parsedLicense{claims: LicenseClaims{Region: "eu"}}}}
 
 	require.ElementsMatch(t, []SetupOutbound{
 		{Host: "distribution.eu.nullify.ai", Port: "443", From: fromBoth, Use: outboundUse["distribution"]},

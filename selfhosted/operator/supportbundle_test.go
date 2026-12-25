@@ -51,6 +51,51 @@ func TestRedactBundleOutput(t *testing.T) {
 			want: "PGPASSWORD=[REDACTED] psql\n    PGPASSWORD:  [REDACTED]\n    NULLIFY_DB_PASS: [REDACTED]\n    POSTGRES_PASSWD=[REDACTED]\n",
 		},
 		{
+			name: "several credentials on a line",
+			data: "password=ab,PGPASSWORD = example-pg-pass\nsecret=ab;DB_PASS = example-db-pass\npassword=ab,PASSWORD 'example-pass'\npassword=ab,password e'example-pass'\n",
+			want: "password=[REDACTED],PGPASSWORD = [REDACTED]\nsecret=[REDACTED];DB_PASS = [REDACTED]\npassword=[REDACTED],PASSWORD '[REDACTED]'\npassword=[REDACTED],password '[REDACTED]'\n",
+		},
+		{
+			name: "structured credentials in the log line after an empty setting",
+			data: "[pod/api-0/api] PGPASSWORD=\n[pod/api-0/api] {\"credentials\":{\"value\":\"example-secret\"}}\n",
+			want: "[pod/api-0/api] PGPASSWORD=\n[REDACTED] {\"credentials\":\"[REDACTED]\"}\n",
+		},
+		{
+			name: "structured credentials in the log line after an empty setting with a separator in its name",
+			data: "[pod/api-0/api] DB_PASSWORD=\n[pod/api-0/api] {\"credentials\":{\"value\":\"example-secret\"}}\n",
+			want: "[pod/api-0/api] DB_PASSWORD=\n[REDACTED] {\"credentials\":\"[REDACTED]\"}\n",
+		},
+		{
+			name: "a label at the end of a message and the value in the next field",
+			data: "[pod/api-0/api] {\"msg\":\"initial password:\",\"value\":\"example-secret\"}\n",
+			want: "[pod/api-0/api] {\"msg\":\"initial password:[REDACTED]}\n",
+		},
+		{
+			name: "a label at the end of a message and more fields after the value",
+			data: "[pod/api-0/api] {\"msg\":\"initial password: \",\"value\":\"example-secret\",\"time\":1}\n",
+			want: "[pod/api-0/api] {\"msg\":\"initial password: [REDACTED],\"[REDACTED]\":\"[REDACTED]\"}\n",
+		},
+		{
+			name: "a setting at the end of a message and structured credentials in the next field",
+			data: "[pod/api-0/api] {\"msg\":\"PGPASSWORD=example-pass\",\"credentials\":{\"value\":\"example-secret\"}}\n",
+			want: "[pod/api-0/api] {\"credentials\":\"[REDACTED]\",\"msg\":\"PGPASSWORD=[REDACTED]}\n",
+		},
+		{
+			name: "structured credentials in the log line after a second setting that is empty",
+			data: "[pod/api-0/api] GET /cb?token=ab&password=\n[pod/api-0/api] {\"credentials\":{\"value\":\"example-secret\"}}\n",
+			want: "[pod/api-0/api] GET /cb?token=[REDACTED] {\"credentials\":\"[REDACTED]\"}\n",
+		},
+		{
+			name: "a label and the value in the next item of a list",
+			data: "[pod/api-0/api] {\"a\":[\"secret=\",\"example-secret\"]}\n",
+			want: "[pod/api-0/api] {\"a\":[\"secret=[REDACTED][REDACTED]\"]}\n",
+		},
+		{
+			name: "a quoted value that is not closed before the next label",
+			data: "PGPASSWORD=\"example-pass token=\"example-secret b\"\n",
+			want: "PGPASSWORD=[REDACTED] [REDACTED]\"\n",
+		},
+		{
 			name: "SQL password literal with escape-string syntax",
 			data: `STATEMENT:  ALTER ROLE "nullify" LOGIN PASSWORD E'example\\pass''word' VALID UNTIL 'infinity'` + "\n",
 			want: `STATEMENT:  ALTER ROLE "nullify" LOGIN PASSWORD '[REDACTED]' VALID UNTIL 'infinity'` + "\n",
@@ -269,6 +314,10 @@ func TestSupportBundleReadsTheLogOfEachCrashedContainer(t *testing.T) {
 		{name: "a container has no log yet", responses: []response{crash, {match: "kubectl logs api-0 *--container=api --prefix --since=*", out: crash.out}, {match: "kubectl logs api-0 *--all-containers*", exit: 1, stderr: waiting}, {match: "kubectl logs api-0 *--container=proxy*", exit: 1, stderr: waiting}},
 			want:     map[string]string{dir + ".wait.log": "now\n", dir + ".api.log": masked, dir + ".api.previous.log": masked},
 			failures: []string{`logs/api-0.proxy.log: command failed: kubectl logs api-0: exit 1: ` + waiting}},
+		{name: "the connection ends during the read", responses: []response{crash, {match: "kubectl logs api-0 *--all-containers*", out: crash.out, exit: 1, stderr: "unexpected EOF"}, {match: "kubectl logs api-0 *--since=*", exit: 1, stderr: "refused"}},
+			want: map[string]string{dir + ".log": masked, dir + ".api.previous.log": masked},
+			failures: []string{"logs/api-0.wait.log: command failed: kubectl logs api-0: exit 1: refused", "logs/api-0.api.log: command failed: kubectl logs api-0: exit 1: refused",
+				"logs/api-0.proxy.log: command failed: kubectl logs api-0: exit 1: refused", "logs/api-0.log: command failed: kubectl logs api-0: exit 1: unexpected EOF"}},
 		{name: "the earlier run is gone", responses: []response{{match: crash.match, exit: 1, stderr: "not found"}},
 			want:     map[string]string{dir + ".log": "now\n"},
 			failures: []string{"logs/api-0.api.previous.log: command failed: kubectl logs api-0: exit 1: not found"}},

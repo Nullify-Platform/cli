@@ -59,7 +59,7 @@ func updateCheckCommand(s *settings) *cobra.Command {
 			var ch *release.Channel
 			if !useCache {
 				var err error
-				ch, err = s.installChannel(cmd)
+				ch, err = s.commandChannel(cmd.Context(), cmd, forOperation)
 				if errors.Is(err, errAirgapped) {
 					useCache = true
 				} else if err != nil {
@@ -137,8 +137,11 @@ func printUpdateCheck(w io.Writer, result UpdateCheck) error {
 		_, _ = fmt.Fprintln(w, withdrawnWarning(installed, result.Withdrawn, next))
 	}
 	if len(result.Available) == 0 {
-		_, err := fmt.Fprintf(w, "Installed %s is the newest release the licence allows (index from the %s).\n", installed, result.Source)
-		return err
+		_, _ = fmt.Fprintf(w, "Installed %s is the newest release the licence allows (index from the %s).\n", installed, result.Source)
+		if result.Unsupported {
+			_, _ = fmt.Fprintf(w, "The support window of %s has ended: ask Nullify for a licence that allows a newer release.\n", installed)
+		}
+		return nil
 	}
 	_, _ = fmt.Fprintf(w, "Installed %s; %d newer releases (index from the %s):\n", installed, len(result.Available), result.Source)
 	for _, entry := range result.Available {
@@ -205,7 +208,7 @@ func updateNotesCommand(s *settings) *cobra.Command {
 			var ch *release.Channel
 			var index *release.Index
 			if !useCache {
-				ch, err = s.installChannel(cmd)
+				ch, err = s.commandChannel(cmd.Context(), cmd, forOperation)
 				if errors.Is(err, errAirgapped) {
 					useCache = true
 				} else if err != nil {

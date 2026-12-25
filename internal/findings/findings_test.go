@@ -381,27 +381,37 @@ func TestSearchSendsFilters(t *testing.T) {
 		{
 			name: "cspm with a UTC window",
 			opts: SearchOptions{Limit: 40, APITypes: []string{"Cloud"}, From: "2026-11-01T00:00:00Z", To: "2026-11-02T00:00:00Z"},
-			want: map[string]any{"page": 1.0, "pageSize": 40.0, "type": []any{"Cloud"}, "fromDate": "2026-11-01T00:00:00Z", "toDate": "2026-11-02T00:00:00Z"},
+			want: map[string]any{"page": 1.0, "pageSize": 40.0, "isPushWorkflow": yes, "type": []any{"Cloud"}, "fromDate": "2026-11-01T00:00:00Z", "toDate": "2026-11-02T00:00:00Z"},
+		},
+		{
+			name: "small limit is not inflated to 20",
+			opts: SearchOptions{Limit: 3},
+			want: map[string]any{"page": 1.0, "pageSize": 3.0, "isPushWorkflow": yes},
+		},
+		{
+			name: "include PR branches omits isPushWorkflow",
+			opts: SearchOptions{Limit: 10, IncludePRBranches: true},
+			want: map[string]any{"page": 1.0, "pageSize": 10.0},
 		},
 		{
 			name: "severity is sent upper-case with repository",
 			opts: SearchOptions{Limit: 10, Severity: "critical", Repository: "my-repo"},
-			want: map[string]any{"page": 1.0, "pageSize": 20.0, "severity": []any{"CRITICAL"}, "repository": []any{"my-repo"}},
+			want: map[string]any{"page": 1.0, "pageSize": 10.0, "isPushWorkflow": yes, "severity": []any{"CRITICAL"}, "repository": []any{"my-repo"}},
 		},
 		{
 			name: "a full repository name also sends the bare name that most findings hold",
 			opts: SearchOptions{Limit: 10, Repository: "my-org/my-repo"},
-			want: map[string]any{"page": 1.0, "pageSize": 20.0, "repository": []any{"my-org/my-repo", "my-repo"}},
+			want: map[string]any{"page": 1.0, "pageSize": 10.0, "isPushWorkflow": yes, "repository": []any{"my-org/my-repo", "my-repo"}},
 		},
 		{
 			name: "priority is sent upper-case as the priority label",
 			opts: SearchOptions{Limit: 10, Priority: "urgent"},
-			want: map[string]any{"page": 1.0, "pageSize": 20.0, "priorityLabel": []any{"URGENT"}},
+			want: map[string]any{"page": 1.0, "pageSize": 10.0, "isPushWorkflow": yes, "priorityLabel": []any{"URGENT"}},
 		},
-		{name: "open", opts: SearchOptions{Limit: 500, Status: "open"}, want: map[string]any{"page": 1.0, "pageSize": 100.0, "isResolved": no}},
-		{name: "fixed", opts: SearchOptions{Limit: 100, Status: "fixed"}, want: map[string]any{"page": 1.0, "pageSize": 100.0, "isFixed": yes}},
-		{name: "false positive", opts: SearchOptions{Limit: 100, Status: "false_positive"}, want: map[string]any{"page": 1.0, "pageSize": 100.0, "isFalsePositive": yes}},
-		{name: "accepted risk", opts: SearchOptions{Limit: 100, Status: "accepted_risk"}, want: map[string]any{"page": 1.0, "pageSize": 100.0, "isAllowlisted": yes}},
+		{name: "open", opts: SearchOptions{Limit: 500, Status: "open"}, want: map[string]any{"page": 1.0, "pageSize": 100.0, "isPushWorkflow": yes, "isResolved": no}},
+		{name: "fixed", opts: SearchOptions{Limit: 100, Status: "fixed"}, want: map[string]any{"page": 1.0, "pageSize": 100.0, "isPushWorkflow": yes, "isFixed": yes}},
+		{name: "false positive", opts: SearchOptions{Limit: 100, Status: "false_positive"}, want: map[string]any{"page": 1.0, "pageSize": 100.0, "isPushWorkflow": yes, "isFalsePositive": yes}},
+		{name: "accepted risk", opts: SearchOptions{Limit: 100, Status: "accepted_risk"}, want: map[string]any{"page": 1.0, "pageSize": 100.0, "isPushWorkflow": yes, "isAllowlisted": yes}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

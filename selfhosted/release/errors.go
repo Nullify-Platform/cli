@@ -3,13 +3,6 @@ package release
 import "errors"
 
 var (
-	// ErrBadSignature is returned when no trusted release key verifies a signature.
-	ErrBadSignature = errors.New("the signature does not verify with a trusted release key")
-	// ErrNoTrustedKeys is returned when the key set has no key that is valid at the signed time.
-	ErrNoTrustedKeys = errors.New("no trusted release key is valid at the signed time")
-	// ErrKeyNotValid is returned when the key that verified a signature was not valid at the signed time of the
-	// content.
-	ErrKeyNotValid = errors.New("the release key was not valid at the signed time")
 	// ErrKeyMismatch is returned when release.json names a signing key that is not the key that verified it.
 	ErrKeyMismatch = errors.New("release.json names a signing key other than the key that verified it")
 	// ErrUnsupportedSchema is returned for a release.json or index.json schema that this CLI cannot read.

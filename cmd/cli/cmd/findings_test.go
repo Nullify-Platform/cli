@@ -110,4 +110,6 @@ func TestParseFindingsTypesAndPriorityFlag(t *testing.T) {
 
 	require.NotNil(t, findingsCmd.Flags().Lookup("priority"))
 	require.NotNil(t, findingsListCmd.Flags().Lookup("priority"))
+	require.NotNil(t, findingsCmd.Flags().Lookup("include-pr-branches"))
+	require.NotNil(t, findingsListCmd.Flags().Lookup("include-pr-branches"))
 }
