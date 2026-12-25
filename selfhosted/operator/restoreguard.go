@@ -543,11 +543,24 @@ func pullSecretStep(k *kube, values *chartValues, missing []string) string {
 	}
 	for _, secret := range values.Advanced.Images.PullSecrets {
 		if slices.Contains(missing, "secret/"+secret.Name) {
-			return fmt.Sprintf(". Make Secret %s with %s", secret.Name,
-				k.kubectlHint("create secret docker-registry "+secret.Name+" --docker-server <registry> --docker-username <user> --docker-password <password>"))
+			return fmt.Sprintf(". Make Secret %s with %s", secret.Name, makePullSecret(k, secret.Name))
 		}
 	}
 	return ""
+}
+
+func makePullSecret(k *kube, secret string) string {
+	return k.kubectlHint("create secret docker-registry " + secret + " --docker-server <registry> --docker-username <user> --docker-password <password>")
+}
+
+// secretCommand makes a Secret from files. It leaves out the newline at the end
+// of a file, which would become part of the value.
+func secretCommand(k *kube, secret string, keys []string) string {
+	command := "create secret generic " + secret
+	for _, key := range keys {
+		command += fmt.Sprintf(` --from-file=%s=<(printf %%s "$(cat <file with the value>)")`, key)
+	}
+	return k.kubectlHint(command)
 }
 
 // podSecretSteps tells how to make each Secret of missing that the Pod reads
@@ -562,42 +575,44 @@ func podSecretSteps(k *kube, values *chartValues, spec map[string]any, missing [
 	var steps strings.Builder
 	for _, ref := range missing {
 		kind, secret, _ := strings.Cut(ref, "/")
-		keys := podSecretKeys(spec, secret)
+		keys, _ := podKeys(spec, kind, secret)
 		if kind != "secret" || owned[secret] || len(keys) == 0 {
 			continue
 		}
-		command := "create secret generic " + secret
-		for _, key := range keys {
-			command += fmt.Sprintf(` --from-file=%s=<(printf %%s "$(cat <file with the value>)")`, key)
-		}
-		_, _ = fmt.Fprintf(&steps, ". Make Secret %s with %s (in bash or zsh, so that the newline at the end of a file does not become part of the value)", secret, k.kubectlHint(command))
+		_, _ = fmt.Fprintf(&steps, ". Make Secret %s with %s (in bash or zsh, so that the newline at the end of a file does not become part of the value)", secret, secretCommand(k, secret, keys))
 	}
 	return steps.String()
 }
 
-// podSecretKeys returns the keys of a Secret that a Pod mounts by name or reads
-// into its environment.
-func podSecretKeys(spec map[string]any, secret string) []string {
-	var keys []string
+// podKeys returns the keys of a Secret or a ConfigMap that a Pod mounts by name
+// or reads into its environment, and cannot start without. whole is true when
+// the Pod also takes the object as a whole, so it can read other keys of it.
+func podKeys(spec map[string]any, kind, object string) (keys []string, whole bool) {
+	volumeField, volumeName, envField := "secret", "secretName", "secretKeyRef"
+	if kind == "configmap" {
+		volumeField, volumeName, envField = "configMap", "name", "configMapKeyRef"
+	}
 	add := func(source any, field string, items ...any) {
 		ref, _ := source.(map[string]any)
-		if ref[field] != secret {
+		if ref[field] != object || ref["optional"] == true {
 			return
 		}
+		named := false
 		for _, item := range append(items, anyList(ref["items"])...) {
 			entry, _ := item.(map[string]any)
 			if key, _ := entry["key"].(string); key != "" {
-				keys = append(keys, key)
+				keys, named = append(keys, key), true
 			}
 		}
+		whole = whole || !named
 	}
 	for _, volume := range anyList(spec["volumes"]) {
 		v, _ := volume.(map[string]any)
-		add(v["secret"], "secretName")
+		add(v[volumeField], volumeName)
 		projected, _ := v["projected"].(map[string]any)
 		for _, source := range anyList(projected["sources"]) {
 			s, _ := source.(map[string]any)
-			add(s["secret"], "name")
+			add(s[volumeField], "name")
 		}
 	}
 	for _, item := range anyList(spec["containers"]) {
@@ -605,11 +620,11 @@ func podSecretKeys(spec map[string]any, secret string) []string {
 		for _, variable := range anyList(container["env"]) {
 			v, _ := variable.(map[string]any)
 			from, _ := v["valueFrom"].(map[string]any)
-			add(from["secretKeyRef"], "name", from["secretKeyRef"])
+			add(from[envField], "name", from[envField])
 		}
 	}
 	slices.Sort(keys)
-	return slices.Compact(keys)
+	return slices.Compact(keys), whole
 }
 
 // postgresArchive returns the path of the PostgreSQL archive of the release,
