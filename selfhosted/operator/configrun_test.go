@@ -42,7 +42,7 @@ func TestConfigSetHoldsTheRelease(t *testing.T) {
 		{name: "a signal before helm upgrade", lease: free, held: mine, status: before, signalAt: "step preflight", signals: interrupt, wantErr: ErrInterrupted, want: "interrupted by a signal", wantFreed: 1},
 		{name: "a signal after helm upgrade started", lease: free, held: mine, status: before, next: after, signalAt: "step preflight", signals: interrupt, wantErr: ErrRolledBack, want: "interrupted by a signal", wantRollbacks: 1, wantFreed: 1},
 		{name: "a signal in the rollback", lease: free, held: mine, status: before, next: after, signalAt: "rolling release nullify back to revision 3", signals: interrupt, wantErr: ErrInterrupted, want: "the rollback to revision 3 also failed", wantFreed: 1},
-		{name: "another run takes the lock in the rollback", lease: free, held: mine, then: other, status: before, next: after, signalAt: "rolling release nullify back to revision 3", wantErr: ErrLeaseLost, want: "this one stopped, and did not complete a rollback", notWant: "unlock --force"},
+		{name: "another run takes the lock in the rollback", lease: free, held: mine, then: other, status: before, next: after, signalAt: "rolling release nullify back to revision 3", wantErr: ErrLeaseLost, want: "this one stopped, and did not complete a rollback", notWant: "also failed"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			testHome(t)

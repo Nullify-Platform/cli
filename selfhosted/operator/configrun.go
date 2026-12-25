@@ -76,7 +76,7 @@ func (r *configRun) hold(ctx context.Context) error {
 }
 
 // lost explains a run that another one took the Lease from. It names no
-// command that changes the release, because the other run can work on it.
+// command that completes the rollback, because the other run can work on it.
 func (r *configRun) lost(err error) error {
 	return fmt.Errorf("%w. Another run can change release %s now, so this one stopped, and did not complete a rollback. When that run ended, run nullify selfhosted health, then the same command again", err, r.k.release)
 }
