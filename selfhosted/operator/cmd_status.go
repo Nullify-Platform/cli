@@ -179,7 +179,7 @@ func printInstallStateAt(w io.Writer, state *InstallState, now time.Time) error 
 		line("              %s: %s", label, warning)
 	}
 	p := InstallProfileFromState(state)
-	const licenseSyncOff = "off. This install does not receive a renewal from Nullify: install each licence file with " + licenseInstallHint
+	const licenseSyncOff = "off. " + licenseNoRenewal
 	switch {
 	case state.LicenseSync != nil:
 		sync := licenseSyncLine(*state.LicenseSync)

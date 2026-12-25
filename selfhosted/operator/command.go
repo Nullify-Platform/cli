@@ -172,6 +172,10 @@ func (s *settings) timeoutValue() string {
 	return settingFromEnv(s.timeout, "K8S_TIMEOUT", "45m")
 }
 
+func (s *settings) timeoutGiven() bool {
+	return settingFromEnv(s.timeout, "K8S_TIMEOUT", "") != ""
+}
+
 // credentialVariables are the variables of Nullify and GitHub credentials,
 // which helm, kubectl and their plugins never get.
 var credentialVariables = []string{"NULLIFY_TOKEN", "GITHUB_TOKEN"}

@@ -144,6 +144,9 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 			var bundle LicenseBundle
 			if o.pending {
 				bundle, err = pendingLicense(cmd.Context(), k, o.secret)
+				if apply && refs.Installed && errors.Is(err, errNoPendingLicense) {
+					return s.finishPendingLicense(cmd, k, err)
+				}
 			} else {
 				bundle, err = readLicenseBundle(licensePath)
 			}
@@ -156,6 +159,11 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 				}
 				return previewLicenseInstall(cmd, k, o, bundle)
 			}
+			if o.pending && refs.Installed {
+				if err := checkReleaseFree(cmd.Context(), k, time.Now()); err != nil {
+					return fmt.Errorf("%w. Nothing changed", err)
+				}
+			}
 			if err := installLicense(cmd.Context(), k, o, bundle); err != nil {
 				return err
 			}
@@ -163,9 +171,8 @@ func licenseInstallCommand(s *settings) *cobra.Command {
 				return nil
 			}
 			if err := checkReleaseFree(cmd.Context(), k, time.Now()); err != nil {
-				_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the licence is installed; its settings are not applied to the release now: %v. "+
-					"The operation that holds the release applies them when it continues or ends\n", err)
-				return nil
+				return fmt.Errorf("the licence is stored in Secret %s, but its settings are not applied to the release: %w. "+
+					"After that, run the same license install command again", o.secret, err)
 			}
 			if err := s.reapplyLicenseValues(cmd.Context(), cmd, k); err != nil {
 				return fmt.Errorf("the licence is stored in Secret %s and stays there; only its settings are not applied to the release: %w. "+
@@ -199,6 +206,8 @@ func (o licenseInstallOptions) withDefaults(refs releaseSecrets) licenseInstallO
 	return o
 }
 
+var errNoPendingLicense = fmt.Errorf("%w: there is no pending licence", ErrInvalidOption)
+
 // pendingLicense reads the licence that the licence sync put in the licence Secret for the operator.
 func pendingLicense(ctx context.Context, k *kube, secret string) (LicenseBundle, error) {
 	_, data, _, err := readSecret(ctx, k, secret)
@@ -207,10 +216,27 @@ func pendingLicense(ctx context.Context, k *kube, secret string) (LicenseBundle,
 	}
 	raw := data[pendingSecretKey]
 	if len(raw) == 0 {
-		return LicenseBundle{}, fmt.Errorf("%w: Secret %s has no pending licence. nullify selfhosted license show prints the installed one; to renew, install the licence file that Nullify sent",
-			ErrInvalidOption, secret)
+		return LicenseBundle{}, fmt.Errorf("%w in Secret %s. nullify selfhosted license show prints the installed one; to renew, install the licence file that Nullify sent",
+			errNoPendingLicense, secret)
 	}
 	return parseLicenseBundle(raw)
+}
+
+// finishPendingLicense applies the settings of a pending licence that an
+// earlier run installed. It returns none, the error of a Secret without a
+// pending licence, when the release has them.
+func (s *settings) finishPendingLicense(cmd *cobra.Command, k *kube, none error) error {
+	drift, err := s.releaseLicenseDrift(cmd.Context(), k)
+	if err != nil {
+		return err
+	}
+	if len(drift) == 0 {
+		return none
+	}
+	if err := checkReleaseFree(cmd.Context(), k, time.Now()); err != nil {
+		return fmt.Errorf("%w. Nothing changed", err)
+	}
+	return s.reapplyLicenseValues(cmd.Context(), cmd, k)
 }
 
 func licenseShowCommand(s *settings) *cobra.Command {
@@ -246,13 +272,22 @@ func readLicenseArgOrInstalled(cmd *cobra.Command, s *settings, args []string) (
 	if cmd.Flags().Changed("license") && len(args) == 1 {
 		return LicenseBundle{}, fmt.Errorf("%w: give the licence file as an argument or with --license, not both", ErrInvalidOption)
 	}
+	if path := licenseArg(cmd, s, args); path != "" {
+		return readLicenseBundle(path)
+	}
+	return installedLicenseBundle(cmd, s)
+}
+
+// licenseArg returns the licence file that the command line names, or an empty
+// string for the installed licence.
+func licenseArg(cmd *cobra.Command, s *settings, args []string) string {
 	switch {
 	case len(args) == 1:
-		return readLicenseBundle(args[0])
-	case cmd.Flags().Changed("license") && s.g.license != "":
-		return readLicenseBundle(s.g.license)
+		return args[0]
+	case cmd.Flags().Changed("license"):
+		return s.g.license
 	default:
-		return installedLicenseBundle(cmd, s)
+		return ""
 	}
 }
 
