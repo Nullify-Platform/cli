@@ -90,7 +90,12 @@ func (w *logWriter) print(text string) error {
 	if text == "" {
 		return nil
 	}
-	_, err := w.out.Write(redactBundleOutput([]byte(text)))
+	text, newline := strings.CutSuffix(text, "\n")
+	masked := redactBundleOutput([]byte(text))
+	if newline {
+		masked = append(masked, '\n')
+	}
+	_, err := w.out.Write(masked)
 	return err
 }
 
