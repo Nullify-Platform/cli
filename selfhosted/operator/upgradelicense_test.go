@@ -220,6 +220,46 @@ func TestLicenseInstallSaysThatTheLicenceIsStoredWhenItsSettingsFail(t *testing.
 	}
 }
 
+// TestLicenseInstallPendingAgain repeats the command after a run that stored
+// the pending licence.
+func TestLicenseInstallPendingAgain(t *testing.T) {
+	claims := euGatewayLicense
+	claims.InstallID = "install-a"
+	decided, err := licenseSettings(claims)
+	require.NoError(t, err)
+	applied := licenseValues(append(decided, licenseSetting{path: licenseSecretPath, value: "nullify-license"}))
+	for _, tt := range []struct {
+		name    string
+		values  string
+		lease   string
+		wantErr error
+		want    string
+	}{
+		{name: "the settings are not applied", values: `{"ai":{"mode":"byo"}}`, wantErr: ErrCommand, want: "helm upgrade nullify: exit 1"},
+		{name: "another operation holds the release", values: `{"ai":{"mode":"byo"}}`, lease: leaseJSON(t, "other@laptop/run-0", time.Now()), wantErr: ErrMaintenanceLocked, want: "Nothing changed"},
+		{name: "the settings are applied", values: string(mustJSON(t, applied)), wantErr: errNoPendingLicense, want: "Secret nullify-license"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeToolsWithInput(t, []response{
+				{match: "kubectl*get lease*", out: tt.lease},
+				{match: "helm*list*", out: installed},
+				{match: "helm*get values*", out: tt.values},
+				{match: "helm* upgrade *", exit: 1, stderr: "Error: timed out"},
+				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, claims)},
+			})
+			cmd := licenseInstallCommand(&settings{kubeContext: "fixture", namespace: "nullify", release: "nullify", chart: "/chart", timeout: "45m"})
+			cmd.SetOut(new(strings.Builder))
+			cmd.SetErr(new(strings.Builder))
+			cmd.SetArgs([]string{"--pending", "--apply"})
+
+			err := cmd.ExecuteContext(t.Context())
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.ErrorContains(t, err, tt.want)
+		})
+	}
+}
+
 // TestCurrentValuesTakesTheValuesOfTheRelease checks that a config change
 // keeps a setting of the release that the setup state does not hold, such as
 // after a config set that was stopped while it waited.

@@ -172,6 +172,20 @@ func licenseDrift(settings []licenseSetting, computed map[string]any) []string {
 	return drift
 }
 
+// releaseLicenseDrift returns the settings that the licence decides and the
+// values of the release do not have.
+func (s *settings) releaseLicenseDrift(ctx context.Context, k *kube) ([]string, error) {
+	settings, err := releaseLicenseSettings(ctx, k, s.g.license, nil)
+	if err != nil || settings == nil {
+		return nil, err
+	}
+	_, computed, err := installedValues(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	return licenseDrift(settings, computed), nil
+}
+
 // reapplyLicenseValues runs after helm rolled the release back to an earlier
 // revision, and after license install wrote a new licence. helm rollback
 // restores the values of that revision as they were, and a new licence can
@@ -180,17 +194,9 @@ func licenseDrift(settings []licenseSetting, computed map[string]any) []string {
 // values and these settings.
 func (s *settings) reapplyLicenseValues(cmd *cobra.Command, k *kube) error {
 	ctx := cmd.Context()
-	settings, err := releaseLicenseSettings(ctx, k, s.g.license, nil)
-	if err != nil || settings == nil {
+	drift, err := s.releaseLicenseDrift(ctx, k)
+	if err != nil || len(drift) == 0 {
 		return err
-	}
-	_, computed, err := installedValues(ctx, k)
-	if err != nil {
-		return err
-	}
-	drift := licenseDrift(settings, computed)
-	if len(drift) == 0 {
-		return nil
 	}
 
 	fix := fmt.Sprintf("release %s runs a revision without the licence settings %s", k.release, strings.Join(drift, ", "))
