@@ -262,6 +262,24 @@ func TestMaintenanceUnlock(t *testing.T) {
 	require.Contains(t, j.Error, "maintenance unlock --force")
 }
 
+// TestUnlockKeepsTheLockWhileAHookJobRuns unlocks a killed configuration change
+// whose migration still works: helm would refuse the next change.
+func TestUnlockKeepsTheLockWhileAHookJobRuns(t *testing.T) {
+	c := newUpgradeCluster(t, "", "", response{match: "helm*list*", out: installed},
+		response{match: "kubectl*get jobs *", out: `{"items":[{"metadata":{"name":"nullify-migrate","annotations":{"helm.sh/hook":"pre-upgrade"}},"status":{"active":1}}]}`})
+	c.set(t, "lease", strings.Replace(leaseJSON(t, "other@laptop/run-1", time.Now()), `"`+operationUpgrade+`"`, `"`+operationConfig+`"`, 1))
+	c.set(t, "pending", pendingUpgrade)
+	c.set(t, "made", time.Now().UTC().Format(time.RFC3339))
+
+	printed, err := runCommand(t, removeLock+" --apply --yes --confirm-release "+testConfirmation)
+
+	require.ErrorIs(t, err, errHookJobRuns, printed)
+	require.ErrorContains(t, err, "Run this command again when that Job ended")
+	require.NotContains(t, c.events(t), "revision failed")
+	_, locked := c.state(t)
+	require.True(t, locked)
+}
+
 // TestUnlockNamesTheNextCommand ends the lock of a run that has no journal of its
 // own, and of one that finished. The first unlock cannot delete the Lease, so the
 // second one ends what the first one left.
@@ -276,6 +294,7 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 		journal   string
 		releases  string
 		pending   string
+		madeAfter time.Duration
 		want      string
 		wantFreed int
 	}{
@@ -286,6 +305,7 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 		{name: "migrate", operation: operationMigrate, journal: earlier, releases: installed, want: "next: run nullify selfhosted migrate up --apply again with the same options\n"},
 		{name: "a configuration change", operation: operationConfig, journal: earlier, releases: installed, want: configAgain},
 		{name: "a configuration change in helm upgrade", operation: operationConfig, journal: earlier, releases: installed, pending: pendingUpgrade, want: configAgain, wantFreed: 1},
+		{name: "a configuration change, and a later helm upgrade by hand", operation: operationConfig, journal: earlier, releases: installed, pending: pendingUpgrade, madeAfter: 10 * time.Minute, want: configAgain},
 		{name: "secrets rotate", operation: operationRotate, journal: earlier, releases: installed, want: "next: run the same nullify selfhosted secrets rotate command again: until then, the workloads can have different values\n"},
 		{name: "restore before its journal", operation: operationRestore, journal: earlier, releases: installed, want: "next: the restore stopped before its first change: run it again\n"},
 		{name: "restore that finished", operation: operationRestore, journal: killed, releases: installed},
@@ -298,7 +318,7 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 			c.set(t, "journal", journalConfigMap(t, journal{Operation: operationUpgrade, Holder: tt.journal, State: journalDone}))
 			c.set(t, "lease", strings.Replace(leaseJSON(t, killed, time.Now()), `"`+operationUpgrade+`"`, `"`+tt.operation+`"`, 1))
 			c.set(t, "pending", tt.pending)
-			c.set(t, "made", time.Now().Add(-time.Minute).UTC().Format(time.RFC3339))
+			c.set(t, "made", time.Now().Add(tt.madeAfter).UTC().Format(time.RFC3339))
 			unlock := removeLock + " --apply --yes --confirm-release " + testConfirmation
 
 			c.set(t, "broken", "delete lease")
