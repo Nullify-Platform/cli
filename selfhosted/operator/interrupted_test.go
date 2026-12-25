@@ -1018,6 +1018,8 @@ func TestARunWithoutTheLockStopsOnASignal(t *testing.T) {
 		{name: "install, while helm runs", args: install + " -f /tmp/values.yaml", list: "[]", signalAt: "helm runs", want: "release nullify can be partly installed", wantNext: "Next: nullify selfhosted status"},
 		{name: "upgrade --no-maintenance", args: "upgrade --apply --yes --confirm-release " + testConfirmation + " --no-backup --no-maintenance --skip-verify --chart /chart -f /tmp/values.yaml --skip-preflight",
 			list: installed, signalAt: "helm runs", want: "release nullify can be partly upgraded", wantNext: "Next: nullify selfhosted status"},
+		{name: "upgrade --no-maintenance, before helm", args: "upgrade --apply --yes --confirm-release " + testConfirmation + " --no-backup --no-maintenance --skip-verify --chart /chart -f /tmp/values.yaml",
+			list: installed, signalAt: "step preflight", want: "release nullify was not upgraded", wantNext: "Next: nullify selfhosted upgrade"},
 		{name: "backup", args: "backup --apply --skip-databases --dir DIR --recipient CERT --chart CHART",
 			list: installed, signalAt: "exporting", want: "No backup was written", wantNext: "Next: nullify selfhosted backup"},
 	}
@@ -1053,6 +1055,19 @@ func TestARunWithoutTheLockStopsOnASignal(t *testing.T) {
 			require.NoDirExists(t, dir)
 		})
 	}
+}
+
+// TestAStoppedInstallRepeatsWithForce checks the next command of an install
+// that already wrote the values file of the wizard.
+func TestAStoppedInstallRepeatsWithForce(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(ErrInterrupted)
+	s := &settings{}
+	cmd := installCommand(s)
+
+	err := s.failed(cmd, nil, stoppedRun(ctx, errors.New("exit -1"), "helm did not start", "", "force"))
+
+	require.ErrorContains(t, err, "--force")
 }
 
 // TestABackupThatLostTheLockChangesNothingMore gives the lock to another run

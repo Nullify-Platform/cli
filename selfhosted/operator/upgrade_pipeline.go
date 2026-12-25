@@ -400,6 +400,8 @@ type upgradeRun struct {
 	// servedBefore is true when an earlier run started helm upgrade: the new
 	// release can have written data since then, and the backup lacks it.
 	servedBefore bool
+	// helmRan is true when this run started helm upgrade.
+	helmRan bool
 }
 
 // runUpgrade upgrades the installed release. Without --apply it prints the
@@ -615,7 +617,11 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		}
 		ctx, stop := interruptible(ctx)
 		defer stop()
-		return stoppedRun(ctx, u.run(ctx), fmt.Sprintf("release %s can be partly upgraded", k.release), "status")
+		err := u.run(ctx)
+		if !u.helmRan {
+			return stoppedRun(ctx, err, fmt.Sprintf("release %s was not upgraded. A backup that finished stays in its directory, so give the next run another --backup-dir", k.release), "")
+		}
+		return stoppedRun(ctx, err, fmt.Sprintf("release %s can be partly upgraded", k.release), "status")
 	}
 
 	stopped := false
@@ -1280,6 +1286,7 @@ func (u *upgradeRun) helmUpgrade(ctx context.Context) error {
 		}
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: upgrading release %s from %s\n", k.release, o.chart.ref)
+	u.helmRan = true
 	hooks := followHookLogs(ctx, k)
 	err := k.helmWait(ctx, o.timeout, args...)
 	hooks.stop()
@@ -1428,7 +1435,9 @@ func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) er
 		if !interrupted && !u.o.noRollback && !u.o.noMaintenance {
 			handled, err := u.autoRollback(ctx, holder, runErr)
 			if handled {
-				report()
+				if !errors.Is(err, ErrLeaseLost) {
+					report()
+				}
 				return err
 			}
 			if err != nil {
@@ -1575,7 +1584,7 @@ func (u *upgradeRun) helmBack(ctx context.Context, runErr error) (bool, error) {
 	if err := u.saveAborted(ctx); err != nil {
 		return true, errors.Join(runErr, err)
 	}
-	if err := resumeWorkloads(ctx, k, cleanupTimeout(u.o.release.timeout)); err != nil {
+	if err := resumeWorkloads(ctx, k, u.o.release.timeout); err != nil {
 		return true, errors.Join(runErr, fmt.Errorf("helm rolled back to revision %d, so release %s has the chart of %s again, but its workloads did not start: %w. "+
 			"Do not run upgrade --resume, which continues the failed upgrade: run nullify selfhosted maintenance off --apply to start the workloads and free the lock, then run the upgrade again",
 			j.FromRevision, k.release, firstNonEmpty(j.From, "the earlier release"), err))

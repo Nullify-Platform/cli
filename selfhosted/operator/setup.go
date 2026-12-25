@@ -1016,9 +1016,16 @@ var everyRunSteps = []string{setupStepLicense, setupStepVerify}
 
 // steps runs the steps of setup --apply that did not finish in an earlier
 // run, and records each step in the setup state.
-func (r *setupRun) steps(ctx context.Context) error {
+func (r *setupRun) steps(ctx context.Context) (err error) {
 	ctx, stop := interruptible(ctx)
 	defer stop()
+	defer func() {
+		var step *interruptedRun
+		if !errors.As(err, &step) {
+			err = stoppedRun(ctx, err, "Run the same command again: setup continues from the first step that did not finish", "")
+		}
+	}()
+
 	k := r.k
 	if r.state == nil {
 		r.state = &setupState{}
@@ -1167,6 +1174,11 @@ func (r *setupRun) install(ctx context.Context) error {
 	k, o := r.k, r.options
 	if err := checkHelmNotPending(ctx, k); err != nil {
 		return err
+	}
+	if r.releaseExists {
+		if err := checkNoMigrationRunning(ctx, k); err != nil {
+			return err
+		}
 	}
 	args := o.installArgs(k.release)
 	if r.bootstrap != nil {

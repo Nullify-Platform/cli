@@ -16,6 +16,7 @@ import (
 type rollbackOptions struct {
 	backupDir      string
 	timeout        string
+	timeoutGiven   bool
 	apply          bool
 	yes            bool
 	restoreAgain   bool
@@ -324,9 +325,9 @@ func (j *journal) changedSteps() []journalStep {
 // would keep it and the next upgrade would not migrate the restored databases.
 func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *chartValues, manifest backupManifest, revision helmRevision, added newObjects, o rollbackOptions) error {
 	startTimeout := o.timeout
-	if revision.Status == "failed" {
+	if revision.Status == "failed" && !o.timeoutGiven {
 		startTimeout = cleanupTimeout(o.timeout)
-		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: helm recorded revision %d as failed, so its workloads may never become ready: the rollback waits at most %s for them\n", revision.Revision, startTimeout)
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: helm recorded revision %d as failed, so its workloads may never become ready: the rollback waits at most %s for them. --timeout sets another limit\n", revision.Revision, startTimeout)
 	}
 	steps := []struct {
 		name string

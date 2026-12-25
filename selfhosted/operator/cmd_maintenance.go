@@ -688,7 +688,7 @@ func rollbackCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			o.timeout = s.timeoutValue()
+			o.timeout, o.timeoutGiven = s.timeoutValue(), settingFromEnv(s.timeout, "K8S_TIMEOUT", "") != ""
 			o.yes = s.g.yes
 			return withResult(cmd, k, func() (any, error) {
 				err := rollback(cmd.Context(), k, cmd.InOrStdin(), o)
@@ -891,6 +891,9 @@ func backupCommand(s *settings) *cobra.Command {
 				ctx = stoppable
 			}
 			if err := backupRun(ctx, k, o); err != nil {
+				if o.inCluster {
+					return result, stoppedRun(ctx, err, "The backup Job or Backup object of this run can still run and complete in the cluster: kubectl --namespace "+k.namespace+" get jobs shows the Job", "status")
+				}
 				return result, stoppedRun(ctx, err, "No backup was written", "")
 			}
 			if !o.inCluster {

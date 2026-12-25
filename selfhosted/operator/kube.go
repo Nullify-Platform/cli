@@ -475,8 +475,8 @@ func streamEnv(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, e
 	command := exec.CommandContext(ctx, name, args...)
 	command.WaitDelay = commandWaitDelay
 	if name == "helm" {
-		// helm records a revision that it stops as failed only when it can end by
-		// itself. A killed one leaves the release pending.
+		// helm install and helm upgrade record the revision as failed when they get
+		// this signal. A killed helm leaves the release pending.
 		command.Cancel = func() error {
 			return command.Process.Signal(syscall.SIGTERM)
 		}

@@ -104,7 +104,7 @@ func interruptible(ctx context.Context) (context.Context, func()) {
 
 // interruptedRun is an error of a run without the maintenance Lease that a
 // signal stopped. next is the nullify selfhosted command to run then, or "" for
-// the same command, which continues or repeats the run, with flags added.
+// the same command, which continues or repeats the run, with the switches of flags added.
 type interruptedRun struct {
 	err   error
 	next  string

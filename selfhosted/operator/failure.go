@@ -181,7 +181,10 @@ func (s *settings) failed(cmd *cobra.Command, args []string, err error) error {
 	case ErrInterrupted:
 		var run *interruptedRun
 		if errors.As(err, &run) {
-			f.next, f.retrySafe = s.sameCommand(cmd, args, run.flags...), run.next == ""
+			for _, name := range run.flags {
+				_ = cmd.Flags().Set(name, "true")
+			}
+			f.next, f.retrySafe = s.sameCommand(cmd, args), run.next == ""
 			if run.next != "" {
 				f.next = "nullify selfhosted " + run.next + s.targetFlags()
 			}
