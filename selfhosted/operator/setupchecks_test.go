@@ -343,3 +343,50 @@ func TestLabelReleaseNamespace(t *testing.T) {
 		})
 	}
 }
+
+type namedAddresses struct {
+	NetworkProber
+	addresses map[string][]string
+}
+
+func (n namedAddresses) LookupHost(_ context.Context, host string) ([]string, error) {
+	if addresses := n.addresses[host]; len(addresses) > 0 {
+		return addresses, nil
+	}
+	return nil, errors.New("no such host")
+}
+
+func TestCheckNamesComparesTheNameWithTheLoadBalancer(t *testing.T) {
+	const balancer = "internal-nullify.elb.example"
+	for _, tt := range []struct {
+		name       string
+		status     string
+		resolved   map[string][]string
+		wantStatus string
+		wantDetail string
+	}{
+		{name: "an address of the load balancer", status: `{"hostname":"` + balancer + `"}`,
+			resolved: map[string][]string{"acme.example": {"10.0.0.9"}, balancer: {"10.0.0.8", "10.0.0.9"}}, wantStatus: statusPass, wantDetail: "10.0.0.9"},
+		{name: "another address", status: `{"hostname":"` + balancer + `"}`,
+			resolved: map[string][]string{"acme.example": {"10.0.0.7"}, balancer: {"10.0.0.8"}}, wantStatus: statusWarn,
+			wantDetail: "acme.example resolves to 10.0.0.7, but the load balancer of this install is " + balancer},
+		{name: "another address than the IP", status: `{"ip":"10.0.0.8"}`,
+			resolved: map[string][]string{"acme.example": {"10.0.0.7"}}, wantStatus: statusWarn, wantDetail: "is 10.0.0.8"},
+		{name: "a load balancer that does not resolve here", status: `{"hostname":"` + balancer + `"}`,
+			resolved: map[string][]string{"acme.example": {"10.0.0.7"}}, wantStatus: statusPass, wantDetail: "10.0.0.7"},
+		{name: "no load balancer yet", resolved: map[string][]string{"acme.example": {"10.0.0.7"}}, wantStatus: statusPass, wantDetail: "10.0.0.7"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "kubectl*get ingress*", out: `{"items":[{"spec":{"rules":[{"host":"acme.example"}]},"status":{"loadBalancer":{"ingress":[` + tt.status + `]}}}]}`}})
+			values := &chartValues{Domain: "acme.example"}
+			values.facts.PublicURL = map[string]string{"ui": "https://acme.example"}
+			r := &report{table: true}
+
+			(&setupCheck{k: testKube(), values: values, net: namedAddresses{addresses: tt.resolved}, installed: true}).checkNames(t.Context(), r)
+
+			require.Len(t, r.results, 1)
+			require.Equal(t, tt.wantStatus, r.results[0].status)
+			require.Contains(t, r.results[0].detail, tt.wantDetail)
+		})
+	}
+}

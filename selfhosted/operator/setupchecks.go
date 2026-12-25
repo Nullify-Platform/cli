@@ -319,10 +319,29 @@ func (c *setupCheck) checkNames(ctx context.Context, r *report) {
 		case !publicHost[host] && anyPublic(addresses):
 			r.add(checkResult{check: check, status: statusWarn, detail: fmt.Sprintf("%s resolves to the public address %s, but it should stay in your network", host, strings.Join(addresses, ", ")),
 				fix: "point " + host + " at a private load balancer address"})
+		case c.pointsElsewhere(ctx, addresses, loadBalancers.of(host)):
+			r.add(checkResult{check: check, status: statusWarn, detail: fmt.Sprintf("%s resolves to %s, but the load balancer of this install is %s", host, strings.Join(addresses, ", "), loadBalancers.of(host)),
+				fix: "point " + host + " at " + loadBalancers.of(host) + ". Nothing to do when a proxy of yours at that address sends the traffic on"})
 		default:
 			r.pass(check, strings.Join(addresses, ", "))
 		}
 	}
+}
+
+// pointsElsewhere reports whether none of the addresses of a host is an address
+// of the load balancer. It is false when the cluster shows no load balancer, or
+// when the name of the load balancer does not resolve.
+func (c *setupCheck) pointsElsewhere(ctx context.Context, addresses []string, loadBalancer string) bool {
+	if loadBalancer == "" {
+		return false
+	}
+	want := []string{loadBalancer}
+	if _, err := netip.ParseAddr(loadBalancer); err != nil {
+		if want, err = c.net.LookupHost(ctx, loadBalancer); err != nil {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(addresses, func(address string) bool { return slices.Contains(want, address) })
 }
 
 // addressCommand is the command that shows the address of the load balancer.
