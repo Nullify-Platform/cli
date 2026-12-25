@@ -641,6 +641,14 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 	if err != nil {
 		return err
 	}
+	started, err := helmStarted(ctx, k, j)
+	if err != nil {
+		return fmt.Errorf("%w. Nothing changed", err)
+	}
+	if !started {
+		return fmt.Errorf("%w: the upgrade stopped before helm upgrade, and a backup that its resume makes after the migrations could not take the upgrade back. Nothing changed. "+
+			"The upgrade runs the migrations itself: continue it with %s", ErrUnfinishedJournal, j.resumeCommand("upgrade")+resumeAsks)
+	}
 	if _, err := acquireLease(ctx, k, holder, operationUpgrade, time.Now(), j.endedHolder()); err != nil {
 		return err
 	}

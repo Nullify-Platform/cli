@@ -670,7 +670,10 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 			IncludeVulnDatabase: o.backupVulnDatabase, NoBackup: o.noBackup, SkipVerify: o.skipVerify, NoRollback: o.noRollback, RepeatFlags: o.repeatFlags, FromRevision: revision, FromDeployed: deployed, MigrationKey: installedFacts.MigrationKey,
 			TargetMigrationKey: values.facts.MigrationKey, StartedAt: u.now().UTC()}
 	}
-	u.servedBefore = o.resume && helmStarted(ctx, k, j)
+	if o.resume {
+		started, err := helmStarted(ctx, k, j)
+		u.servedBefore = started || err != nil
+	}
 	if o.resume && !u.servedBefore {
 		_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: helm upgrade did not start in the earlier run, so this run stops the workloads again and makes its own backup")
 		j.forget(stepQuiesce, stepBackup)
@@ -698,12 +701,12 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 // answers no only when it is certain: the journal is of a run that records the
 // step before helm starts and has no such record, and the release still is the
 // one that the run found.
-func helmStarted(ctx context.Context, k *kube, j *journal) bool {
+func helmStarted(ctx context.Context, k *kube, j *journal) (bool, error) {
 	if j.step(stepUpgrade).State != "" || j.FromRevision == 0 || j.FromDeployed == "" {
-		return true
+		return true, nil
 	}
 	revision, deployed, err := deployedRevision(ctx, k)
-	return err != nil || revision != j.FromRevision || deployed != j.FromDeployed
+	return revision != j.FromRevision || deployed != j.FromDeployed, err
 }
 
 // runHeld runs an operation that holds the maintenance Lease: it renews the
