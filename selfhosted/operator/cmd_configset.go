@@ -620,7 +620,25 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			_, _ = fmt.Fprintf(out, "Secret %s: sets %s (values not shown), then the Deployments of the release restart to read them.\n", secret.name, strings.Join(sortedKeys(secret.data), ", "))
 		}
 	}
+	var last helmState
+	again := false
 	if !valuesChange && !o.writesSecrets() {
+		if last, _, err = readHelmState(ctx, k); err != nil {
+			return err
+		}
+		if again = last.Info.Status == "failed"; again {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: release %s has these values, but helm did not complete revision %d: --apply gives them to it again\n", k.release, last.Version)
+		}
+		valuesChange = again
+	}
+	if !valuesChange && !o.writesSecrets() {
+		down, err := bundledPostgresDown(ctx, k)
+		if err != nil {
+			return err
+		}
+		if down && o.apply {
+			return fmt.Errorf("%w: release %s already has these values, and its PostgreSQL has no ready Pod. %s", ErrChecksFailed, k.release, stoppedPostgresSteps(k))
+		}
 		if o.apply {
 			if err := recordReleaseValues(ctx, k); err != nil {
 				return err
@@ -631,6 +649,10 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			_, _ = fmt.Fprintln(out, "No setting changes: the release already has these values.")
 		}
 		return nil
+	}
+	postgres, err := newPostgresChange(ctx, k, result.Diff, again)
+	if err != nil {
+		return err
 	}
 	if !o.apply {
 		if valuesChange {
@@ -646,11 +668,12 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			return err
 		}
 	}
-	var last helmState
 	var proof revisionProof
 	if valuesChange {
-		if last, _, err = readHelmState(ctx, k); err != nil {
-			return err
+		if !again {
+			if last, _, err = readHelmState(ctx, k); err != nil {
+				return err
+			}
 		}
 		proof = proveRevision(ctx, k, last, manifest)
 	}
@@ -668,9 +691,29 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		return nil
 	}
 
-	upgrade := upgradeOptions{release: options, apply: true, allowRemovedValues: true, noBackup: true, noMaintenance: true, noteless: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion, license: s.g.license}
+	upgrade := upgradeOptions{release: options, apply: true, postgresChange: postgres, allowRemovedValues: true, noBackup: true, noMaintenance: true, noteless: true, yes: s.g.yes, testTimeout: o.testTimeout, cliVersion: s.opts.CLIVersion, license: s.g.license}
 	runErr := runUpgrade(ctx, k, cmd.InOrStdin(), upgrade, nil)
-	if runErr != nil && !needsAction(runErr) {
+	keeps := false
+	if runErr != nil && !needsAction(runErr) && !errors.Is(runErr, ErrNotConfirmed) {
+		var stateErr error
+		if keeps, stateErr = postgres.keptSettings(context.WithoutCancel(ctx), k, last.Version); keeps {
+			runErr = postgres.keptError(k, last.Version, runErr, stateErr)
+			if stateErr != nil && len(snapshots) > 0 {
+				return fmt.Errorf("%w. The new Secret keys stay too. To make the application read them, run %s", runErr, k.kubectlHint("rollout restart deployment --selector "+releaseSelector(k.release)))
+			}
+			if stateErr != nil {
+				return runErr
+			}
+			ctx = context.WithoutCancel(ctx)
+		}
+	}
+	if again && !keeps && runErr != nil && !needsAction(runErr) {
+		return fmt.Errorf("%w. Release %s keeps these values: the CLI does not roll back to revision %d, which helm did not complete. Fix the cause and run the same command again", runErr, k.release, last.Version)
+	}
+	if postgres.stopped() && proof.unproven == "" {
+		proof.unproven = "PostgreSQL had no ready Pod with its settings"
+	}
+	if runErr != nil && !needsAction(runErr) && !keeps {
 		restored, restoreErr := restoreSecretKeys(context.WithoutCancel(ctx), k, snapshots)
 		result.RolledBack, err = rollbackConfig(context.WithoutCancel(ctx), k, last.Version, options.timeout)
 		var reapplyErr error
@@ -693,12 +736,12 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 
 	state, err := readSetupState(ctx, k)
 	if err != nil {
-		return err
+		return errors.Join(runErr, err)
 	}
 	if state == nil {
 		state = &setupState{OwnValues: true, Context: k.context}
 		if state.ClusterID, err = clusterID(ctx, k); err != nil {
-			return err
+			return errors.Join(runErr, err)
 		}
 	}
 	if len(state.values) > 0 {
@@ -706,12 +749,12 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	}
 	state.values = raw
 	if err := state.save(ctx, k); err != nil {
-		return fmt.Errorf("release %s has the new values, but %w. Run the same command again to record them", k.release, err)
+		return errors.Join(runErr, fmt.Errorf("release %s has the new values, but %w. Run the same command again to record them", k.release, err))
 	}
 	result.Revision, _ = currentRevision(ctx, k)
 	if o.writesSecrets() {
-		if err := restartDeployments(ctx, k, out, options.timeout); err != nil {
-			return err
+		if err := restartDeployments(cmd.Context(), k, out, options.timeout); err != nil {
+			return errors.Join(runErr, err)
 		}
 	}
 	setData(out, result)

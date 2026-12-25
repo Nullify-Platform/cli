@@ -220,6 +220,13 @@ func upgradeCommand(s *settings) *cobra.Command {
 			"  nullify selfhosted upgrade --resume --apply",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if s.version != "" && !strings.HasPrefix(s.chart, "oci://") {
+				advice := "To choose the release, give --to " + strings.TrimPrefix(s.version, "v")
+				if check || o.resume || s.chart != "" {
+					advice = "Leave it out"
+				}
+				return fmt.Errorf("%w: upgrade uses --version only as the version of an OCI chart (--chart oci://...). %s. Nothing changed", ErrInvalidOption, advice)
+			}
 			if check {
 				return s.upgradeCheck(cmd, &source, o)
 			}
