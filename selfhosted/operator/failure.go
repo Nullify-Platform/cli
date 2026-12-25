@@ -105,6 +105,7 @@ var failureClasses = []failureClass{
 	{err: ErrBackupNotFit, code: "backup-does-not-fit", exit: ExitNeedsPerson, retrySafe: true},
 	{err: ErrDatabaseMissing, code: "database-missing", exit: ExitNeedsPerson, retrySafe: true},
 	{err: ErrObjectStorePath, code: "object-store-path", exit: ExitFailed, retrySafe: true},
+	{err: ErrRestoreNeeds, code: "restore-needs-objects", exit: ExitNeedsPerson, retrySafe: true},
 	{err: ErrSecretIncomplete, code: "secret-incomplete", exit: ExitFailed, next: "secrets init"},
 	{err: ErrChartRefuses, code: "values-refused", exit: ExitUsage},
 	{err: errAirgapped, code: "airgapped", exit: ExitUsage, next: "bundle import --help"},

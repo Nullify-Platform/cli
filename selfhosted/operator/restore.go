@@ -147,6 +147,11 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 			return err
 		}
 	}
+	if !installed {
+		if err := refuseMissing(ctx, k, o, values, secrets); err != nil {
+			return err
+		}
+	}
 	_, _ = fmt.Fprintln(k.stderr, databaseTarget(k, values))
 	if server := values.runtimeServer(); server != "" {
 		_, _ = fmt.Fprintf(k.stderr, "note: %s\n", runtimeRestoreNote(server, installed))
@@ -327,7 +332,9 @@ func restoreData(ctx context.Context, k *kube, o restoreOptions, j *journal, ins
 			return err
 		}
 		if values.Advanced.Images.PullCredentials.Enabled && o.refreshPullSecrets != nil {
-			if err := o.refreshPullSecrets(ctx, k, values); err != nil {
+			planned := *k
+			planned.licenseSecret = values.License.ExistingSecret
+			if err := o.refreshPullSecrets(ctx, &planned, values); err != nil {
 				_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: refresh the image pull Secrets: %v. If Pods show ImagePullBackOff, run nullify selfhosted registry pull-secret refresh --apply\n", err)
 			}
 		}
