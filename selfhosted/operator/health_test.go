@@ -468,6 +468,45 @@ func TestVendorFeedResults(t *testing.T) {
 	}
 }
 
+// TestReleaseNoticeResult reads the release_index of a /readyz body. A known
+// notice stays in an old index, and an old index without one is not a pass.
+func TestReleaseNoticeResult(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	const (
+		upgrade = "nullify selfhosted upgrade shows the path to a newer release"
+		refresh = "connected: check the CronJob vulndb-release-index in nullify selfhosted status; with offline bundles: import the newest one with nullify selfhosted vulndata import"
+		unknown = "not known whether the release is withdrawn or misses a security fix: "
+	)
+	tests := []struct {
+		name string
+		body string
+		want checkResult
+	}{
+		{name: "no notice", body: `{"signature":"verified","read_at":"2026-12-25T04:41:00Z"}`,
+			want: checkResult{status: statusPass, detail: "not withdrawn, no missing security fix; release index read 2026-12-25T04:41:00Z"}},
+		{name: "withdrawn", body: `{"signature":"verified","read_at":"2026-12-25T04:41:00Z","withdrawn":"it loses data"}`,
+			want: checkResult{status: statusWarn, detail: "the release is withdrawn: it loses data; release index read 2026-12-25T04:41:00Z", fix: upgrade}},
+		{name: "a withdrawal stays in an old index", body: `{"signature":"verified","read_at":"2026-11-01T04:41:00Z","problem":"no route to host","withdrawn":"it loses data","security_fix_version":"1.4.2"}`,
+			want: checkResult{status: statusWarn, detail: "the release is withdrawn: it loses data; 1.4.2 also brings a security fix; release index read 2026-11-01T04:41:00Z; the last read failed: no route to host", fix: upgrade}},
+		{name: "a security fix", body: `{"signature":"verified","read_at":"2026-12-25T04:41:00Z","security_fix_version":"1.4.2"}`,
+			want: checkResult{status: statusWarn, detail: "the release misses a security fix that 1.4.2 brings; release index read 2026-12-25T04:41:00Z", fix: upgrade}},
+		{name: "an old index without a notice", body: `{"signature":"verified","read_at":"2026-12-10T04:41:00Z"}`,
+			want: checkResult{status: statusWarn, detail: unknown + "the index is older than 14 days; release index read 2026-12-10T04:41:00Z", fix: refresh}},
+		{name: "never read", body: `{"signature":"missing","problem":"no route to host"}`,
+			want: checkResult{status: statusWarn, detail: unknown + "no verified release index; release index never read; the last read failed: no route to host", fix: refresh}},
+		{name: "a wrong signature", body: `{"signature":"rejected","read_at":"2026-12-25T04:41:00Z","problem":"it does not verify"}`,
+			want: checkResult{status: statusWarn, detail: unknown + "no verified release index; release index read 2026-12-25T04:41:00Z; the last read failed: it does not verify", fix: refresh}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var notice releaseNotice
+			require.NoError(t, json.Unmarshal([]byte(tt.body), &notice))
+			tt.want.check = "release notices"
+			require.Equal(t, tt.want, notice.result(now))
+		})
+	}
+}
+
 func TestReportTable(t *testing.T) {
 	tests := []struct {
 		name    string

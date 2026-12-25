@@ -821,6 +821,52 @@ type vulnReadyz struct {
 	// VendorSources are the vendor distribution feeds that recorded an
 	// import. They do not change Status.
 	VendorSources []vendorFeed `json:"vendor_sources"`
+	// ReleaseIndex is what the signed release index says about the installed
+	// release. It is nil for an install that keeps no index.
+	ReleaseIndex *releaseNotice `json:"release_index"`
+}
+
+// releaseNotice is what the signed release index that the install keeps says
+// about the installed release. The install verifies the signature.
+type releaseNotice struct {
+	Signature          string    `json:"signature"`
+	ReadAt             time.Time `json:"read_at"`
+	Problem            string    `json:"problem"`
+	Withdrawn          string    `json:"withdrawn"`
+	SecurityFixVersion string    `json:"security_fix_version"`
+}
+
+// releaseNoticeMaxAge is the age of the index after which no notice in it
+// says nothing about the release.
+const releaseNoticeMaxAge = 14 * 24 * time.Hour
+
+// result warns about a withdrawn release and a missing security fix. The
+// release continues to run, so neither is a failure. A known notice stays at
+// any age of the index.
+func (n releaseNotice) result(now time.Time) checkResult {
+	const check = "release notices"
+	read := "release index never read"
+	if !n.ReadAt.IsZero() {
+		read = "release index read " + n.ReadAt.UTC().Format(time.RFC3339)
+	}
+	if n.Problem != "" {
+		read += "; the last read failed: " + cell(n.Problem)
+	}
+	upgrade := "nullify selfhosted upgrade shows the path to a newer release"
+	refresh := "connected: check the CronJob vulndb-release-index in nullify selfhosted status; with offline bundles: import the newest one with nullify selfhosted vulndata import"
+	switch {
+	case n.Signature != "verified":
+		return checkResult{check: check, status: statusWarn, detail: "not known whether the release is withdrawn or misses a security fix: no verified release index; " + read, fix: refresh}
+	case n.Withdrawn != "" && n.SecurityFixVersion != "":
+		return checkResult{check: check, status: statusWarn, detail: fmt.Sprintf("the release is withdrawn: %s; %s also brings a security fix; %s", cell(n.Withdrawn), n.SecurityFixVersion, read), fix: upgrade}
+	case n.Withdrawn != "":
+		return checkResult{check: check, status: statusWarn, detail: fmt.Sprintf("the release is withdrawn: %s; %s", cell(n.Withdrawn), read), fix: upgrade}
+	case n.SecurityFixVersion != "":
+		return checkResult{check: check, status: statusWarn, detail: fmt.Sprintf("the release misses a security fix that %s brings; %s", n.SecurityFixVersion, read), fix: upgrade}
+	case now.Sub(n.ReadAt) > releaseNoticeMaxAge:
+		return checkResult{check: check, status: statusWarn, detail: "not known whether the release is withdrawn or misses a security fix: the index is older than 14 days; " + read, fix: refresh}
+	}
+	return checkResult{check: check, status: statusPass, detail: "not withdrawn, no missing security fix; " + read}
 }
 
 // vendorFeed is a vendor distribution feed of the /readyz report. A feed
@@ -954,6 +1000,9 @@ func checkVulnDatabase(ctx context.Context, k *kube, r *report) {
 		if !feed.Healthy {
 			r.add(feed.result())
 		}
+	}
+	if report.ReleaseIndex != nil {
+		r.add(report.ReleaseIndex.result(time.Now()))
 	}
 }
 
