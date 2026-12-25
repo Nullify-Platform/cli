@@ -3,6 +3,7 @@ package operator
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -107,6 +108,9 @@ func supportBundle(ctx context.Context, k *kube, output, since string, summaryOn
 		_, _ = fmt.Fprintf(k.stdout, "wrote %s (pod health counts only)\n", output)
 		return nil
 	}
+	if !b.read {
+		return fmt.Errorf("no read of the cluster worked, so %s holds only the errors: %w", output, b.firstErr)
+	}
 	_, _ = fmt.Fprintf(k.stdout, "wrote %s (%d files, %d collection errors listed in errors.txt)\n", output, b.files, len(b.failures))
 	return nil
 }
@@ -188,6 +192,10 @@ type bundle struct {
 	archive  *tar.Writer
 	files    int
 	failures []string
+	// firstErr is the error of the first failure.
+	firstErr error
+	// read is true when a read of the cluster worked.
+	read     bool
 	writeErr error
 }
 
@@ -204,6 +212,7 @@ func (b *bundle) collect(ctx context.Context, since string) {
 	if values, err := k.helm(ctx, "get", "values", k.release, "--output", "json"); err != nil {
 		b.fail("helm/values.yaml", err)
 	} else {
+		b.read = true
 		b.add("helm/values.yaml", redactBundleValues(values))
 	}
 
@@ -262,11 +271,9 @@ func (b *bundle) podDetails(ctx context.Context, namespace, dir, since string) {
 		if !ready {
 			b.kubectl(ctx, dir+"describe/"+pod.Metadata.Name+".txt", "describe", "pod", pod.Metadata.Name, "--namespace", namespace)
 		}
-		b.kubectl(ctx, dir+"logs/"+pod.Metadata.Name+".log", "logs", pod.Metadata.Name, "--namespace", namespace, "--all-containers", "--prefix", "--since="+since,
-			fmt.Sprintf("--limit-bytes=%d", bundlePodLogBytes))
+		b.logs(ctx, dir+"logs/"+pod.Metadata.Name+".log", pod.Metadata.Name, "--namespace", namespace, "--all-containers", "--prefix", "--since="+since)
 		if restarted(pod.Status.InitContainers) || restarted(pod.Status.Containers) {
-			b.kubectl(ctx, dir+"logs/"+pod.Metadata.Name+".previous.log", "logs", pod.Metadata.Name, "--namespace", namespace, "--all-containers", "--prefix",
-				"--previous", fmt.Sprintf("--limit-bytes=%d", bundlePodLogBytes))
+			b.logs(ctx, dir+"logs/"+pod.Metadata.Name+".previous.log", pod.Metadata.Name, "--namespace", namespace, "--all-containers", "--prefix", "--previous")
 		}
 	}
 }
@@ -282,31 +289,119 @@ func restarted(containers []summaryContainer) bool {
 	return false
 }
 
-// bundlePodLogBytes bounds the log of each pod in a support bundle, so a
+// bundleLogBytes bounds the log of each container in a support bundle, so a
 // pod that logs much does not fill the memory of the command or the bundle.
-const bundlePodLogBytes = 5 << 20
+const bundleLogBytes = 5 << 20
 
 func (b *bundle) kubectl(ctx context.Context, path string, args ...string) {
 	out, err := b.k.kubectl(ctx, args...)
+	b.addRead(path, out, err)
+}
+
+// logs adds the output of kubectl logs --prefix, with the last bundleLogBytes
+// of each container.
+func (b *bundle) logs(ctx context.Context, path string, args ...string) {
+	args = append([]string{"logs"}, args...)
+	tail := &logTail{limit: bundleLogBytes}
+	var stderr bytes.Buffer
+	err := stream(ctx, nil, tail, &stderr, label("kubectl", args), "kubectl", b.k.kubectlArgs(args)...)
+	if err != nil {
+		err = clusterError(fmt.Errorf("%w: %s", err, toolError(stderr.String())))
+	}
+	b.addRead(path, tail.bytes(), err)
+}
+
+// addRead adds what a read of the cluster returned, also when it failed after a
+// part of its output.
+func (b *bundle) addRead(path string, out []byte, err error) {
 	if err != nil {
 		b.fail(path, err)
 		if len(out) == 0 {
 			return
 		}
+	} else {
+		b.read = true
 	}
 	b.add(path, redactBundleOutput(out))
+}
+
+// logTail keeps the last lines of each container of kubectl logs --prefix, at
+// most limit bytes each. It drops whole lines only, because the masking of a
+// credential needs the whole line.
+type logTail struct {
+	limit    int
+	sections []*logSection
+	line     []byte
+}
+
+// logSection holds the lines of one container, whose lines all start with prefix.
+type logSection struct {
+	prefix  string
+	lines   [][]byte
+	size    int
+	dropped bool
+}
+
+func (t *logTail) Write(p []byte) (int, error) {
+	written := len(p)
+	for len(p) > 0 {
+		line, rest, ended := bytes.Cut(p, []byte("\n"))
+		if len(t.line) <= t.limit {
+			t.line = append(t.line, line...)
+		}
+		if ended {
+			t.endLine()
+		}
+		p = rest
+	}
+	return written, nil
+}
+
+// endLine moves the read line to the section of its container.
+func (t *logTail) endLine() {
+	prefix := ""
+	if name, _, found := bytes.Cut(t.line, []byte("] ")); found && bytes.HasPrefix(name, []byte("[pod/")) {
+		prefix = string(name) + "] "
+	}
+	if len(t.sections) == 0 || t.sections[len(t.sections)-1].prefix != prefix {
+		t.sections = append(t.sections, &logSection{prefix: prefix})
+	}
+
+	s := t.sections[len(t.sections)-1]
+	s.lines = append(s.lines, append(t.line, '\n'))
+	s.size += len(t.line) + 1
+	t.line = nil
+	for s.size > t.limit {
+		s.size -= len(s.lines[0])
+		s.lines[0] = nil
+		s.lines, s.dropped = s.lines[1:], true
+	}
+}
+
+// bytes returns the kept lines, and says where it left lines out.
+func (t *logTail) bytes() []byte {
+	if len(t.line) > 0 {
+		t.endLine()
+	}
+	var out bytes.Buffer
+	for _, s := range t.sections {
+		if s.dropped {
+			_, _ = fmt.Fprintf(&out, "%s... earlier lines left out: the bundle keeps the last %d MiB of each container\n", s.prefix, t.limit>>20)
+		}
+		for _, line := range s.lines {
+			out.Write(line)
+		}
+	}
+	return out.Bytes()
 }
 
 func (b *bundle) helm(ctx context.Context, path string, args ...string) {
 	out, err := b.k.helm(ctx, args...)
-	if err != nil {
-		b.fail(path, err)
-		return
-	}
-	b.add(path, redactBundleOutput(out))
+	b.addRead(path, out, err)
 }
 
 func (b *bundle) fail(path string, err error) {
+	b.firstErr = cmp.Or(b.firstErr, err)
 	b.failures = append(b.failures, path+": "+err.Error())
 }
 
