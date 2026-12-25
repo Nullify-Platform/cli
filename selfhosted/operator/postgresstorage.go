@@ -101,6 +101,8 @@ type postgresChange struct {
 	repairs bool
 	// generation is the generation of the StatefulSet before the change.
 	generation int64
+	// again is true for the values of a revision that helm did not complete.
+	again bool
 }
 
 // newPostgresChange returns nil when diff keeps the settings of the bundled
@@ -118,7 +120,7 @@ func newPostgresChange(ctx context.Context, k *kube, diff ConfigDiff, again bool
 	if before == nil {
 		return &postgresChange{}, nil
 	}
-	change := &postgresChange{repairs: before.Status.ReadyReplicas == 0, generation: before.Metadata.Generation}
+	change := &postgresChange{repairs: before.Status.ReadyReplicas == 0, generation: before.Metadata.Generation, again: again}
 	if !change.repairs {
 		return change, nil
 	}
@@ -172,8 +174,12 @@ func (c *postgresChange) keptError(k *kube, last int, runErr, stateErr error) er
 	if stateErr != nil {
 		kept = fmt.Sprintf("Release %s can have the new values: the CLI could not read it (%v), so it did not roll back", k.release, stateErr)
 	}
-	return fmt.Errorf("%w. %s, because PostgreSQL had no ready Pod before the change. Revision %d has the earlier values. "+
-		"If helm did not complete the change, run the same command again. %s", runErr, kept, last, stoppedPostgresSteps(k))
+	earlier := ""
+	if !c.again {
+		earlier = fmt.Sprintf("Revision %d has the earlier values. ", last)
+	}
+	return fmt.Errorf("%w. %s, because PostgreSQL had no ready Pod before the change. %s"+
+		"If helm did not complete the change, run the same command again. %s", runErr, kept, earlier, stoppedPostgresSteps(k))
 }
 
 // stoppedPostgresSteps names the commands for a bundled PostgreSQL that is not

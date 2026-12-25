@@ -111,6 +111,9 @@ func (r *configRun) apply(ctx context.Context) error {
 			return runErr
 		}
 		runErr = r.postgres.keptError(k, last.Version, runErr, stateErr)
+		if stateErr != nil && len(r.snapshots) > 0 {
+			return fmt.Errorf("%w. The new Secret keys stay too. To make the application read them, run %s", runErr, k.kubectlHint("rollout restart deployment --selector "+releaseSelector(k.release)))
+		}
 		if stateErr != nil {
 			return runErr
 		}
