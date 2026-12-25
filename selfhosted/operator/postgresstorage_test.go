@@ -246,6 +246,7 @@ func TestAFailedRepairOfTheDatabaseKeepsTheNewValues(t *testing.T) {
 				{match: "kubectl*nullify get deployment,statefulset,daemonset *", out: `{"items":[` + postgresReady + `]}`},
 				{match: "helm*upgrade nullify *--timeout*", exit: 1, stderr: "timed out"},
 				{match: "helm*status nullify --output json", out: cmp.Or(tt.before, revision), next: tt.after},
+				{match: "helm*history nullify*", out: `[{"revision":3,"status":"deployed","chart":"nullify-1.2.0"}]`},
 				{match: "helm*list*", out: installed},
 				{match: "kubectl*version --output=json*", out: `{"serverVersion":{"major":"1","minor":"32","gitVersion":"v1.32.2"}}`},
 				{match: "helm*get values*", out: `{"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"}}`},

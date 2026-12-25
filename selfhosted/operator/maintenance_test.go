@@ -325,12 +325,15 @@ func TestUnlockWithoutAHelmRecord(t *testing.T) {
 func TestUnlockNamesTheNextCommand(t *testing.T) {
 	const killed, earlier = "other@laptop/run-1", "other@laptop/run-0"
 	const configAgain = "next: check the release with nullify selfhosted health, then run the same command again: it applies the values that the release does not have yet. " +
+		"When that command was an upgrade or a rollback, run nullify selfhosted license install --pending --apply instead: only the licence settings were left. " +
 		"If that run changed Secret keys, make the application read them with kubectl --context prod --namespace nullify rollout restart deployment --selector app.kubernetes.io/instance=nullify\n"
 	const uninstallAgain = "next: run the same nullify selfhosted uninstall command again. Or, to keep the release, start its workloads with nullify selfhosted maintenance off --apply\n"
 	tests := []struct {
 		name      string
 		operation string
 		journal   string
+		// state is the state of the journal, done when it is empty.
+		state     string
 		releases  string
 		pending   string
 		madeAfter time.Duration
@@ -341,6 +344,8 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 	}{
 		{name: "uninstall", operation: operationUninstall, journal: earlier, releases: installed, want: uninstallAgain},
 		{name: "uninstall that replaced an unfinished journal", operation: operationUninstall, journal: killed, releases: installed, want: uninstallAgain},
+		{name: "uninstall that did not remove a release with a failed upgrade", operation: operationUninstall, journal: earlier, state: journalFailed, releases: installed,
+			want: "next: run the same nullify selfhosted uninstall command again. Or, to keep the release, end the open upgrade: continue it with nullify selfhosted upgrade --resume --apply" + resumeAsks + ", or end it with " + startAndUnlock + "\n"},
 		{name: "uninstall that removed the release", operation: operationUninstall, journal: earlier, releases: "[]",
 			want: "next: the release is not installed any more. If the uninstall was with --purge, run the same command again to delete what is left\n"},
 		{name: "migrate", operation: operationMigrate, journal: earlier, releases: installed, want: "next: run nullify selfhosted migrate up --apply again with the same options\n"},
@@ -350,6 +355,7 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 		{name: "a configuration change whose revision the first unlock could not mark", operation: operationConfig, journal: earlier, releases: installed, pending: pendingUpgrade, broken: " replace -f -", want: configAgain, wantFreed: 1},
 		{name: "a configuration change of a release that is gone", operation: operationConfig, journal: earlier, releases: "[]", pending: pendingUpgrade, want: configAgain},
 		{name: "secrets rotate", operation: operationRotate, journal: earlier, releases: installed, want: "next: run the same nullify selfhosted secrets rotate command again: until then, the workloads can have different values\n"},
+		{name: "a command that writes no journal", operation: operationSecretsInit, journal: earlier, releases: installed, want: "next: run the same nullify selfhosted secrets init command again: it completes what that run did not\n"},
 		{name: "restore before its journal", operation: operationRestore, journal: earlier, releases: installed, want: "next: the restore stopped before its first change: run it again\n"},
 		{name: "restore that finished", operation: operationRestore, journal: killed, releases: installed},
 	}
@@ -358,7 +364,7 @@ func TestUnlockNamesTheNextCommand(t *testing.T) {
 			testHome(t)
 			t.Setenv("K8S_CONTEXT", "prod")
 			c := newUpgradeCluster(t, "", "", response{match: "helm*list*", out: tt.releases})
-			c.set(t, "journal", journalConfigMap(t, journal{Operation: operationUpgrade, Holder: tt.journal, State: journalDone}))
+			c.set(t, "journal", journalConfigMap(t, journal{Operation: operationUpgrade, Holder: tt.journal, State: cmp.Or(tt.state, journalDone)}))
 			c.set(t, "lease", strings.Replace(leaseJSON(t, killed, time.Now()), `"`+operationUpgrade+`"`, `"`+tt.operation+`"`, 1))
 			c.set(t, "pending", tt.pending)
 			c.set(t, "made", time.Now().Add(tt.madeAfter).UTC().Format(time.RFC3339))
@@ -749,6 +755,9 @@ func TestUpgradeResumesAfterAnInterruptedMigration(t *testing.T) {
 	require.NotContains(t, got[rendered], chart, "helm renders a private copy of the chart")
 	created := indexOf(t, got, "create -f -")
 	require.Greater(t, created, indexOf(t, got, "delete job nullify-migrate"))
+	opened := indexOf(t, got, journalWrite)
+	require.Less(t, opened, created)
+	require.Contains(t, string(callInput(t, calls, opened+1)), `{\"name\":\"migrate\",\"state\":\"started\"`, "a run that is killed during the Job leaves its record")
 	var job map[string]any
 	require.NoError(t, json.Unmarshal(callInput(t, calls, created+1), &job))
 	metadata := job["metadata"].(map[string]any)

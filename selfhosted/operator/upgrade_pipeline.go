@@ -650,6 +650,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		if o.sourceGiven {
 			j.RepeatFlags = o.repeatFlags
 		}
+		j.NoRollback = o.noRollback
 	} else {
 		from := j.From
 		if from == "" {
@@ -697,12 +698,12 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 }
 
 // helmStarted reports whether an earlier run of the upgrade may have started
-// helm upgrade, or whether somebody else changed the release since then. It
-// answers no only when it is certain: the journal is of a run that records the
-// step before helm starts and has no such record, and the release still is the
-// one that the run found.
+// migrate up or helm upgrade, or whether somebody else changed the release since
+// then. It answers no only when it is certain: the journal is of a run that
+// records the step before helm starts and has no such record, and the release
+// still is the one that the run found.
 func helmStarted(ctx context.Context, k *kube, j *journal) (bool, error) {
-	if j.step(stepUpgrade).State != "" || j.FromRevision == 0 || j.FromDeployed == "" {
+	if j.migrationsStarted() || j.FromRevision == 0 || j.FromDeployed == "" {
 		return true, nil
 	}
 	revision, deployed, err := deployedRevision(ctx, k)
@@ -720,7 +721,7 @@ func runHeld(sig *heldSignals, k *kube, holder, operation string, run func(conte
 	if err != nil && sig.run.Err() != nil && !errors.Is(err, ErrLeaseLost) {
 		err = errors.Join(ErrInterrupted, err)
 		if sig.interrupted() {
-			_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: interrupted; the CLI now puts the release back as the journal requires. Press Ctrl-C again to stop at once")
+			_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: interrupted; the CLI now cleans up, and its last lines tell the state of the release. Press Ctrl-C again to stop at once")
 		}
 	}
 	return err
@@ -749,14 +750,15 @@ func (o upgradeOptions) steps() []string {
 }
 
 // fromJournal returns the options of the upgrade that the journal records.
-// The chart and the downgrade rule come from resumeChart.
+// The chart and the downgrade rule come from resumeChart. After the migrations
+// started, a resume can leave the databases out of a backup that fails.
 func (o upgradeOptions) fromJournal(j *journal) upgradeOptions {
 	o.release.values = j.Values
 	o.release.set = j.Set
 	o.release.backupDir = j.BackupDir
 	o.backup.output = j.BackupDir
 	o.backup.recipient = j.Recipient
-	o.backup.skipDatabases = j.SkipDatabases
+	o.backup.skipDatabases = j.SkipDatabases || o.backup.skipDatabases && j.migrationsStarted()
 	o.backupVulnDatabase = j.IncludeVulnDatabase
 	o.noBackup = j.NoBackup
 	o.skipVerify = j.SkipVerify
@@ -953,7 +955,11 @@ func (u *upgradeRun) run(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			_, _ = fmt.Fprintln(u.k.stderr, "nullify selfhosted: stopping the workloads: the application is not available until the upgrade ends. Before helm upgrade starts, Ctrl-C stops the upgrade and starts them again")
+			signal := "Before helm upgrade starts, Ctrl-C stops the upgrade and starts them again"
+			if u.journal != nil && u.journal.migrationsStarted() {
+				signal = "Ctrl-C stops the upgrade, and they stay stopped, because its migrations started"
+			}
+			_, _ = fmt.Fprintln(u.k.stderr, "nullify selfhosted: stopping the workloads: the application is not available until the upgrade ends. "+signal)
 			return quiesce(ctx, u.k, current, o.release.timeout)
 		}},
 		{stepBackup, o.noBackup, u.backup},
@@ -970,12 +976,23 @@ func (u *upgradeRun) run(ctx context.Context) error {
 	return nil
 }
 
-// backup writes the backup before the upgrade. The release can have run since
+// backup runs writeBackup. When it fails after the migrations started, the error
+// names the resume that goes on without the databases.
+func (u *upgradeRun) backup(ctx context.Context) error {
+	err := u.writeBackup(ctx)
+	if err == nil || ctx.Err() != nil || u.o.backup.skipDatabases || u.journal == nil || !u.journal.migrationsStarted() {
+		return err
+	}
+	return fmt.Errorf("%w. The migrations of this upgrade started already, so a new upgrade cannot replace it. When you cannot correct the cause, take a snapshot of the databases with your provider and run %s --backup-skip-databases%s",
+		err, u.journal.resumeCommand("upgrade"), resumeAsks)
+}
+
+// writeBackup writes the backup before the upgrade. The release can have run since
 // an earlier run made its backup, so a resume before helm upgrade makes its own
 // and keeps the earlier one. A resume after an earlier run can have started
 // helm upgrade keeps a complete backup of that run, which is the only one from
 // before the upgrade, and verifies it again.
-func (u *upgradeRun) backup(ctx context.Context) error {
+func (u *upgradeRun) writeBackup(ctx context.Context) error {
 	o := u.o.backup
 	if u.servedBefore {
 		complete, err := resumeBackupDir(u.k, o.output)
@@ -992,6 +1009,13 @@ func (u *upgradeRun) backup(ctx context.Context) error {
 		}
 	}
 
+	if u.journal != nil && u.journal.migrationsStarted() {
+		_, _ = fmt.Fprintf(u.k.stderr, "nullify selfhosted: the backup in %s holds the databases after the migrations started, so it cannot take this upgrade back\n", o.output)
+		u.journal.BackupTooLate = true
+		if err := u.journal.save(ctx, u.k, u.now()); err != nil {
+			return err
+		}
+	}
 	if err := backup(ctx, u.k, o); err != nil {
 		return err
 	}
@@ -1386,7 +1410,7 @@ func checkVersion(ctx context.Context, k *kube, want string) error {
 // finish records the result of an upgrade that holds the Lease. Before helm
 // upgrade, a failure closes the journal as aborted, starts the workloads again
 // and frees the Lease: the release runs the chart it ran before. A partial stop
-// is undone too. From helm upgrade on, the release stays in
+// is undone too. From migrate up or helm upgrade on, the release stays in
 // maintenance mode and keeps the Lease for --resume or rollback. A run that
 // lost the Lease changes nothing more. A failed step that was not
 // interrupted is recorded in the error reports of the release, after the
@@ -1424,6 +1448,9 @@ func (u *upgradeRun) finish(ctx context.Context, holder string, runErr error) er
 	switch failed {
 	case stepPreflight, stepQuiesce, stepBackup, stepSecrets:
 		report()
+		if j.migrationsStarted() {
+			return u.keepLock(ctx, failed, interrupted, runErr)
+		}
 		if err := u.saveAborted(ctx); err != nil {
 			return errors.Join(runErr, err)
 		}
@@ -1502,7 +1529,7 @@ func (u *upgradeRun) keepLock(ctx context.Context, failed string, interrupted bo
 	if interrupted {
 		hint = "run " + j.resumeCommand("upgrade") + " to continue" + resumeAsks
 	}
-	if failed == stepCheck {
+	if failed != stepResume {
 		hint += j.revertHint(k)
 	}
 	return j.fail(ctx, k, u.now(), runErr, "the release keeps the maintenance lock", hint, "")
@@ -1510,7 +1537,8 @@ func (u *upgradeRun) keepLock(ctx context.Context, failed string, interrupted bo
 
 // autoRollback undoes an upgrade whose helm upgrade or checks failed, and
 // reports whether it handled the failure:
-//   - helm made no new revision: nothing changed; the workloads start again.
+//   - helm made no new revision and migrate up did not run: nothing changed; the
+//     workloads start again.
 //     A lower revision is of a release that somebody installed again, which no
 //     rollback of this upgrade fits.
 //   - a backup with databases: rollback restores the databases and rolls
@@ -1534,6 +1562,9 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 	if revision < j.FromRevision {
 		return false, fmt.Errorf("%w: release %s has revision %d, and it had revision %d before this upgrade, so somebody installed it again", ErrNoAutoRollback, k.release, revision, j.FromRevision)
 	}
+	if state := j.step(stepMigrate).State; state != "" && revision == j.FromRevision {
+		return false, fmt.Errorf("%w: helm made no new revision, but migrate up is %s, and the earlier release cannot use the new schema", ErrNoAutoRollback, state)
+	}
 	if j.FromRevision > 0 && revision == j.FromRevision {
 		if err := u.saveAborted(ctx); err != nil {
 			return true, errors.Join(runErr, err)
@@ -1547,9 +1578,9 @@ func (u *upgradeRun) autoRollback(ctx context.Context, holder string, runErr err
 	}
 
 	switch {
-	case j.BackupDir != "" && !j.SkipDatabases && u.servedBefore:
+	case j.takesBack() && u.servedBefore:
 		return false, fmt.Errorf("%w: an earlier run of this upgrade can have started release %s on the new chart, and a rollback deletes what it wrote since the backup %s", ErrNoAutoRollback, k.release, j.BackupDir)
-	case j.BackupDir != "" && !j.SkipDatabases:
+	case j.takesBack():
 		if err := j.save(ctx, k, u.now()); err != nil {
 			return false, fmt.Errorf("no automatic rollback: %w", err)
 		}

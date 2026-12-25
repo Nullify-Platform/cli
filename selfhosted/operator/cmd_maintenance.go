@@ -287,7 +287,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 				err := runUpgrade(ctx, k, cmd.InOrStdin(), o, src)
 				switch {
 				case errors.Is(err, ErrRolledBack):
-					err = errors.Join(err, s.reapplyLicenseValues(cmd.Context(), cmd, k))
+					err = errors.Join(err, s.licenseAfterRollback(cmd, k))
 				case o.apply && (err == nil || needsAction(err)):
 					err = errors.Join(err, recordReleaseValues(ctx, k))
 				}
@@ -310,7 +310,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 	f.BoolVar(&o.release.allowDowngrade, "allow-downgrade", false, "with --chart, upgrade to a chart older than the installed one (migrations are forward only)")
 	f.BoolVar(&o.allowRemovedValues, "allow-removed-values", false, "with -f, remove the settings of the release that the values files leave out (default: refuse, and list them)")
 	f.BoolVar(&o.allowDataStoreChange, "allow-data-store-change", false, "upgrade although the values change postgresql.mode or objectStore.mode: the upgrade does not move the data")
-	f.BoolVar(&o.backup.skipDatabases, "backup-skip-databases", false, "save Secrets and values only in the backup before the upgrade")
+	f.BoolVar(&o.backup.skipDatabases, "backup-skip-databases", false, "save Secrets and values only in the backup before the upgrade; with --resume, only after the migrations started")
 	f.BoolVar(&o.backupVulnDatabase, "backup-include-vuln-database", false, "also dump the vulnerability database in the backup before the upgrade (default: left out, because the vulnerability data snapshot or import makes it again, "+
 		"unless the target release adds migrations to it or comes from --chart)")
 	f.BoolVar(&o.backupSkipVulnDatabase, "backup-skip-vuln-database", false, "leave the vulnerability database out of the backup before the upgrade, also when the upgrade may add migrations to it: a rollback then leaves it on the new schema")
@@ -647,13 +647,16 @@ func migrateUpApply(ctx context.Context, k *kube, o releaseOptions, resume bool)
 	}
 	if !started {
 		return fmt.Errorf("%w: the upgrade stopped before helm upgrade, and a backup that its resume makes after the migrations could not take the upgrade back. Nothing changed. "+
-			"The upgrade runs the migrations itself: continue it with %s", ErrUnfinishedJournal, j.resumeCommand("upgrade")+resumeAsks)
+			"When an earlier migrate up of this upgrade stopped while it ran, the databases can have the new schema already. Then add --no-rollback to the command below. To go back after helm upgrade started, use rollback --backup only with a backup "+
+			"of the databases that was made before that migrate up; without one, use a snapshot of your database provider from before it. The upgrade runs the migrations itself: continue it with %s", ErrUnfinishedJournal, j.resumeCommand("upgrade")+resumeAsks)
 	}
 	if _, err := acquireLease(ctx, k, holder, operationUpgrade, time.Now(), j.endedHolder()); err != nil {
 		return err
 	}
 	prior := *j
+	prior.Steps = slices.Clone(j.Steps)
 	j.Holder, j.State = holder, journalRunning
+	j.startMigrateUp(time.Now())
 	if err := j.open(ctx, k, &prior, time.Now()); err != nil {
 		return err
 	}
@@ -710,8 +713,8 @@ func rollbackCommand(s *settings) *cobra.Command {
 			return withResult(cmd, k, func() (any, error) {
 				err := rollback(cmd.Context(), k, cmd.InOrStdin(), o)
 				if err == nil && o.apply {
-					if reapplyErr := s.reapplyLicenseValues(cmd.Context(), cmd, k); reapplyErr != nil {
-						err = &outcomeError{code: ExitNeedsAction, err: fmt.Errorf("the rollback is complete, do not run it again. The licence settings need your action: %w", reapplyErr)}
+					if reapplyErr := s.licenseAfterRollback(cmd, k); reapplyErr != nil {
+						err = &outcomeError{code: ExitNeedsAction, err: reapplyErr}
 					}
 				}
 				return withJournal(cmd.Context(), k, journalResult{Apply: o.apply}).previewOf(k, o.apply), err

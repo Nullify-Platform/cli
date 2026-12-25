@@ -53,6 +53,14 @@ const (
 	operationUnlock    = "unlock"
 	operationRotate    = "secrets rotate"
 	operationConfig    = "configuration change"
+
+	operationSecretsInit    = "secrets init"
+	operationLicenseRequest = "license request"
+	operationGitHubRepair   = "github repair"
+	operationBackfill       = "migrate backfill"
+	operationVulnData       = "vulndata import"
+	operationDoctor         = "doctor"
+	operationResetRuntime   = "migrate reset-runtime"
 )
 
 // journal records the inputs and the steps of an upgrade, a rollback or a
@@ -76,6 +84,11 @@ type journal struct {
 	ValuesSHA256  []string `json:"valuesSHA256,omitempty"`
 	Set           []string `json:"set,omitempty"`
 	BackupDir     string   `json:"backupDir,omitempty"`
+	// BackupTooLate is true when the backup of the upgrade started after the
+	// migrations, so it holds the new schema and cannot take the upgrade back.
+	BackupTooLate bool `json:"backupTooLate,omitempty"`
+	// MigrateUpAt is the time of the first migrate up of the upgrade.
+	MigrateUpAt *time.Time `json:"migrateUpAt,omitempty"`
 	// BackupSHA256 is the checksum of the checksums file of the backup that a
 	// rollback or a restore reads. It names the backup wherever its folder is.
 	BackupSHA256 string `json:"backupSHA256,omitempty"`
@@ -197,6 +210,18 @@ func (j *journal) continues(operations ...string) bool {
 	return j.resumable() && slices.Contains(operations, j.Operation)
 }
 
+// allowsRepair reports an open operation in which a command that repairs the
+// release can run: a failed upgrade, whose cause it can remove, or a maintenance
+// window. A failed restore or rollback can have half restored databases.
+func (j *journal) allowsRepair() bool {
+	return j.continues(operationUpgrade) || j.inWindow()
+}
+
+// inWindow reports an open maintenance window.
+func (j *journal) inWindow() bool {
+	return j != nil && j.State == journalHeld && j.Operation == operationMaintenance
+}
+
 // endedHolder returns the holder of a run that ended, whose Lease a new run
 // can take over, or "".
 func (j *journal) endedHolder() string {
@@ -214,6 +239,11 @@ func refuseUnfinished(ctx context.Context, k *kube) error {
 	if err != nil || !j.unfinished() {
 		return err
 	}
+	return j.refusal(k)
+}
+
+// refusal is the error of an operation that the unfinished journal stops.
+func (j *journal) refusal(k *kube) error {
 	return fmt.Errorf("%w: %s by %s is %s; %s", ErrUnfinishedJournal, j.Operation, j.Holder, j.State, j.nextStep(k))
 }
 
@@ -238,10 +268,13 @@ func (j *journal) nextStep(k *kube) string {
 // giveUpHint tells how to end an upgrade, a rollback or a restore that failed,
 // without a new run. It is empty after a run that was killed, except before helm
 // upgrade: the workloads could start on a release or on databases that are half
-// changed. It is also empty when maintenance off refuses to start the workloads.
+// changed. It is also empty when maintenance off refuses to start the workloads,
+// or can refuse it because helm upgrade did not finish after migrate up.
 func (j *journal) giveUpHint() string {
 	switch {
 	case j.checkKeysFitData() != nil:
+		return ""
+	case j.migrateUpRan() && j.step(stepUpgrade).State != stepDone:
 		return ""
 	case j.beforeHelm():
 		return ", or end it with " + startAndUnlock + ": it did not change the release yet"
@@ -356,7 +389,52 @@ const replacesData = "replaces the databases with the backup, and the data writt
 // beforeHelm reports an upgrade that stopped before helm upgrade and before
 // the migrations, so there is nothing to take back.
 func (j *journal) beforeHelm() bool {
-	return j.Operation == operationUpgrade && j.FromDeployed != "" && j.step(stepUpgrade).State == "" && j.step(stepMigrate).State == ""
+	return j.Operation == operationUpgrade && j.FromDeployed != "" && !j.migrationsStarted()
+}
+
+// migrationsStarted reports that migrate up or helm upgrade started, so the
+// databases can have the new schema, which the earlier release cannot use.
+func (j *journal) migrationsStarted() bool {
+	return j.step(stepUpgrade).State != "" || j.step(stepMigrate).State != ""
+}
+
+// migrateUpRan reports that migrate up started for an upgrade to another schema.
+// Until helm makes a new revision, the release is the earlier one.
+func (j *journal) migrateUpRan() bool {
+	sameSchema := j.MigrationKey != "" && j.MigrationKey == j.TargetMigrationKey
+	return j.Operation == operationUpgrade && j.step(stepMigrate).State != "" && !sameSchema
+}
+
+// takesBack reports that the backup of the upgrade has the databases from
+// before the migrations.
+func (j *journal) takesBack() bool {
+	return j.BackupDir != "" && !j.SkipDatabases && !j.BackupTooLate
+}
+
+// startMigrateUp records the start of migrate up, and keeps the time of the first
+// one.
+func (j *journal) startMigrateUp(now time.Time) {
+	if j.MigrateUpAt == nil {
+		first := now.UTC()
+		if earlier := j.step(stepMigrate); earlier.State != "" {
+			first = earlier.At
+		}
+		j.MigrateUpAt = &first
+	}
+	j.record(stepMigrate, stepStarted, "", now)
+}
+
+// madeTooLate reports that a backup made at the time created has the databases
+// from after migrate up started for the unfinished upgrade.
+func (j *journal) madeTooLate(created time.Time) bool {
+	if !j.unfinished() || !j.migrateUpRan() {
+		return false
+	}
+	started := j.step(stepMigrate).At
+	if j.MigrateUpAt != nil {
+		started = *j.MigrateUpAt
+	}
+	return created.After(started)
 }
 
 // wayOut returns the commands that end a failed upgrade without --resume.
@@ -372,7 +450,7 @@ func (j *journal) revertHint(k *kube) string {
 	if j.beforeHelm() {
 		return ""
 	}
-	if j.BackupDir != "" && !j.SkipDatabases && j.stepDone(stepBackup) {
+	if j.takesBack() && j.stepDone(stepBackup) {
 		return fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s (the preview prints how to confirm it; it %s)", shellWord(j.BackupDir), replacesData)
 	}
 	if j.FromRevision > 0 {
@@ -534,7 +612,11 @@ func (j *journal) print(w io.Writer) {
 		_, _ = fmt.Fprintf(w, "  from %s to %s\n", firstNonEmpty(j.From, "unknown"), firstNonEmpty(j.To, j.ChartVersion, "unknown"))
 	}
 	if j.BackupDir != "" {
-		_, _ = fmt.Fprintf(w, "  backup %s\n", j.BackupDir)
+		note := ""
+		if j.BackupTooLate {
+			note = " (made after the migrations started, so it cannot take the upgrade back)"
+		}
+		_, _ = fmt.Fprintf(w, "  backup %s%s\n", j.BackupDir, note)
 	}
 	if len(j.Removed) > 0 {
 		_, _ = fmt.Fprintf(w, "  deletes the objects of the interrupted upgrade: %s\n", strings.Join(j.Removed, ", "))

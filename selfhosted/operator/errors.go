@@ -142,6 +142,10 @@ var ErrLeaseLost = errors.New("the run lost the maintenance lock of the release"
 // journal of an operation that did not finish.
 var ErrUnfinishedJournal = errors.New("the release has an unfinished maintenance operation")
 
+// ErrUnfinishedUpgrade is returned when a change of the release would continue a
+// helm upgrade to another chart that stopped.
+var ErrUnfinishedUpgrade = errors.New("the last upgrade of the release did not finish")
+
 // ErrInterrupted is returned when a signal stops an operation.
 var ErrInterrupted = errors.New("interrupted by a signal")
 

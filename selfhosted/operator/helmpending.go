@@ -47,8 +47,9 @@ type pendingRevision struct {
 type helmState struct {
 	Version int `json:"version"`
 	Info    struct {
-		Status      string `json:"status"`
-		Description string `json:"description"`
+		Status       string `json:"status"`
+		Description  string `json:"description"`
+		LastDeployed string `json:"last_deployed"`
 	} `json:"info"`
 }
 
@@ -207,14 +208,40 @@ func freeStaleRevision(ctx context.Context, k *kube, j *journal, timeout string,
 	return p.markFailed(ctx, k, record)
 }
 
-// checkAbandoned is checkStale with the evidence of the cluster: no run holds
+// endPendingRevision marks the revision failed that a helm command of this run
+// left pending when a signal ended it. When that is not possible, the run keeps the
+// maintenance Lease, and maintenance unlock marks the revision later.
+func endPendingRevision(ctx context.Context, k *kube) error {
+	p, err := readPendingRevision(ctx, k)
+	if err == nil && p == nil {
+		return nil
+	}
+	if err == nil {
+		err = p.checkHookJobs(ctx, k)
+	}
+	var record *helmRecord
+	if err == nil {
+		record, err = readHelmRecord(ctx, k, p.Version)
+	}
+	if err == nil {
+		err = p.markFailed(ctx, k, record)
+	}
+	if err != nil {
+		return lockKept{fmt.Errorf("the helm revision of this run can still be pending: %w. The release keeps the maintenance lock: run %s, which marks the revision failed", err, endDeadRun(operationConfig))}
+	}
+	return nil
+}
+
+// checkAbandoned is checkStale with the evidence of the cluster: no other run holds
 // the maintenance lock, and no hook Job works, which a helm command waits for.
 func (p *pendingRevision) checkAbandoned(ctx context.Context, k *kube, j *journal, timeout string, now time.Time) error {
 	if err := p.checkStale(k, j, timeout, now); err != nil {
 		return err
 	}
-	if _, err := checkNoActiveRun(ctx, k, now); err != nil {
-		return err
+	if !holdsLease(ctx) {
+		if _, err := checkNoActiveRun(ctx, k, now); err != nil {
+			return err
+		}
 	}
 	return p.checkHookJobs(ctx, k)
 }

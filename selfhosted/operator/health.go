@@ -662,6 +662,7 @@ func checkToolboxHealth(ctx context.Context, k *kube, values *chartValues, r *re
 	checkRoleSignIns(ctx, k, box, values, r)
 	checkAlerts(ctx, box, values, r)
 	checkErrorReports(ctx, box, values, r)
+	checkSandboxStarts(ctx, box, values, r)
 
 	if values.AI.Enabled {
 		out, err := box.output(ctx, "/usr/local/bin/llm-preflight")

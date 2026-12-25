@@ -64,6 +64,17 @@ func runGitHubRepair(ctx context.Context, cmd *cobra.Command, s *settings, apply
 	if err != nil {
 		return err
 	}
+	if apply && rotate {
+		return repairUnderLease(ctx, k, operationGitHubRepair, func(ctx context.Context) error {
+			return repairGitHubApp(ctx, cmd, s, k, apply, rotate, scmCAFile)
+		})
+	}
+	return repairGitHubApp(ctx, cmd, s, k, apply, rotate, scmCAFile)
+}
+
+// repairGitHubApp compares the App with the release, and with apply changes it.
+// With rotate, the caller holds the maintenance Lease.
+func repairGitHubApp(ctx context.Context, cmd *cobra.Command, s *settings, k *kube, apply, rotate bool, scmCAFile string) error {
 	e, err := readIntegrationEnv(ctx, k)
 	if err != nil {
 		return err

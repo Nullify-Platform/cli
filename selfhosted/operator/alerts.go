@@ -135,5 +135,6 @@ func (b *bundle) alerts(ctx context.Context) {
 		b.fail(path, err)
 		return
 	}
+	b.read = true
 	b.add(path, data)
 }
