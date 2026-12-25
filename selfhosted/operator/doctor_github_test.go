@@ -164,7 +164,7 @@ func TestCheckGitHubApp_FullPassWithCustomCAAndDexSync(t *testing.T) {
 			Events:      githubAppEvents,
 		},
 		hook: githubHookConfig{
-			URL:         "https://hooks.acme.example/api/core/github/webhook",
+			URL:         "https://nullify.acme.example/api/core/github/webhook",
 			ContentType: "json",
 			Secret:      "********",
 		},
@@ -238,10 +238,10 @@ func TestWarnGitHubWebhook(t *testing.T) {
 		want string
 	}{
 		{name: "the App of another address", mode: "direct", hook: "https://other.example/api/core/github/webhook",
-			want: "Warning: github webhook: the App sends webhooks to https://other.example/api/core/github/webhook, not to https://hooks.acme.example/api/core/github/webhook. " +
-				"With direct webhooks the release gets events only from a GitHub App that sends them to https://hooks.acme.example/api/core/github/webhook. " +
-				"Fix: set the Webhook URL of the App to https://hooks.acme.example/api/core/github/webhook (App settings, General, Webhook).\n"},
-		{name: "the App of this release", mode: "direct", hook: "https://hooks.acme.example/api/core/github/webhook"},
+			want: "Warning: github webhook: the App sends webhooks to https://other.example/api/core/github/webhook, not to https://nullify.acme.example/api/core/github/webhook. " +
+				"With direct webhooks the release gets events only from a GitHub App that sends them to https://nullify.acme.example/api/core/github/webhook. " +
+				"Fix: set the Webhook URL of the App to https://nullify.acme.example/api/core/github/webhook (App settings, General, Webhook).\n"},
+		{name: "the App of this release", mode: "direct", hook: "https://nullify.acme.example/api/core/github/webhook"},
 		{name: "the relay", mode: "relay", hook: "https://other.example/api/core/github/webhook"},
 	}
 	for _, tt := range tests {
@@ -759,7 +759,7 @@ func TestCheckGitHubApp_MissingEmailsPermissionFixAndInstallationMessage(t *test
 				Events:      githubAppEvents,
 			},
 			hook: githubHookConfig{
-				URL:         "https://hooks.acme.example/api/core/github/webhook",
+				URL:         "https://nullify.acme.example/api/core/github/webhook",
 				ContentType: "json",
 				Secret:      "********",
 			},

@@ -684,8 +684,10 @@ func (r resolvedGitHubCreate) dexSecretKey() string {
 	return "GITHUB_CLIENT_SECRET"
 }
 
+// webhookOrigin is where GitHub sends the events: the public webhook host
+// for GitHub.com, and the private host for GitHub Enterprise Server.
 func (r resolvedGitHubCreate) webhookOrigin() string {
-	if r.webhookHost != "" {
+	if r.webhookHost != "" && isGitHubCom(r.baseURL) {
 		return "https://" + r.webhookHost
 	}
 	return "https://" + r.domain

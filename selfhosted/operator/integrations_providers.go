@@ -17,8 +17,8 @@ import (
 // handles: mentions and messages of the channels, groups and direct messages
 // of the bot, and the channels that the bot joins or leaves.
 var slackBotEvents = []string{
-	"app_mention", "member_joined_channel", "member_left_channel",
-	"message.channels", "message.groups", "message.im", "message.mpim",
+	"app_mention", "app_uninstalled", "member_joined_channel", "member_left_channel",
+	"message.channels", "message.groups", "message.im", "message.mpim", "tokens_revoked",
 }
 
 // oidcRefreshScopes are the scopes of a provider that gives a refresh token
@@ -58,7 +58,7 @@ var integrationSpecs = []integrationSpec{
 	},
 	{
 		name: "teams", rotatePage: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade", title: "Microsoft Teams", short: "Register the Entra application of the Teams bot and connect it",
-		secretValue: "advanced.integrations.teams.existingSecret", defaultSecret: "nullify-teams", configured: "advanced.integrations.teams.clientId",
+		secretValue: "advanced.integrations.teams.existingSecret", defaultSecret: "nullify-teams", configured: "advanced.integrations.teams.clientId", inbound: true,
 		inputs: append([]integrationInput{{flag: "tenant-id", prompt: "Entra tenant id", usage: "Entra tenant id (advanced.integrations.teams.tenantId)", value: "advanced.integrations.teams.tenantId"}},
 			clientInputs("advanced.integrations.teams", "Entra application", clientSecretInput("Entra application"))...),
 		auto: "With --use-teams-cli, the command creates the bot",
@@ -154,16 +154,16 @@ var ssoSpecs = []integrationSpec{
 
 func slackPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) {
 	redirect := firstNonEmpty(e.value("advanced.integrations.slack.redirectURI"), e.api+"/admin/integrations/slack/oauth/callback")
-	events := e.webhookURL(slackWebhookPath)
-	manifest := slackManifest(redirect, events, e.value("advanced.integrations.slack.scopes"))
+	events, interactivity := e.webhookURL(slackWebhookPath), e.webhookURL(slackInteractivityPath)
+	manifest := slackManifest(redirect, events, interactivity, e.value("advanced.integrations.slack.scopes"))
 	encoded, err := json.Marshal(manifest)
 	if err != nil {
 		return integrationPlan{}, fmt.Errorf("encode the Slack app manifest: %w", err)
 	}
 	plan := integrationPlan{
-		register: []string{"OAuth redirect URL: " + redirect, "Event Subscriptions request URL: " + events + " (bot events " + strings.Join(slackBotEvents, ", ") + ")"},
+		register: []string{"OAuth redirect URL: " + redirect, "Event Subscriptions request URL: " + events + " (bot events " + strings.Join(slackBotEvents, ", ") + ")", "Interactivity request URL: " + interactivity},
 		steps: []string{
-			"Open the page, choose your workspace and create the app from the manifest: it has the redirect URL, the bot scopes and the bot events. Interactivity stays off: the release reads no interactive payloads.",
+			"Open the page, choose your workspace and create the app from the manifest: it has the redirect URL, the bot scopes, the bot events and the request URL of the buttons in Slack messages (Interactivity).",
 			"In Basic Information, copy the Client ID, the Client Secret and the Signing Secret, and give them to this command.",
 			"Slack checks the request URL only when the release answers with the signing secret: after this command, open Event Subscriptions of the app and select Retry if Slack shows it as not verified.",
 		},
@@ -188,7 +188,7 @@ func slackPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error)
 }
 
 // slackManifest is the app manifest of the Slack app of the release.
-func slackManifest(redirect, events, scopes string) map[string]any {
+func slackManifest(redirect, events, interactivity, scopes string) map[string]any {
 	var bot []string
 	for _, scope := range strings.Split(scopes, ",") {
 		if scope = strings.TrimSpace(scope); scope != "" {
@@ -201,6 +201,7 @@ func slackManifest(redirect, events, scopes string) map[string]any {
 		"oauth_config":        map[string]any{"redirect_urls": []string{redirect}, "scopes": map[string]any{"bot": bot}},
 		"settings": map[string]any{
 			"event_subscriptions":    map[string]any{"request_url": events, "bot_events": slackBotEvents},
+			"interactivity":          map[string]any{"is_enabled": true, "request_url": interactivity},
 			"org_deploy_enabled":     false,
 			"socket_mode_enabled":    false,
 			"token_rotation_enabled": false,
@@ -269,21 +270,23 @@ func gitlabPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error
 const teamsPackageStep = "when the release has the values, get the Teams app package from it, and a Teams administrator uploads it: steps 5 and 6 of https://docs.nullify.ai/self-hosted/integrations#set-up-by-hand"
 
 // teamsBotStep tells how to make the bot of an Entra application that exists, and
-// how to turn on its Teams channel.
-func teamsBotStep(tenant, client string) string {
+// how to turn on its Teams channel. Teams sends the clicks on message buttons to
+// endpoint.
+func teamsBotStep(tenant, client, endpoint string) string {
 	const bot = " --resource-group <resource group> --name <bot name>"
-	return "az bot create" + bot + " --app-type SingleTenant --tenant-id " + firstNonEmpty(tenant, "<tenant id>") + " --appid " + firstNonEmpty(client, "<client id>") +
-		", then az bot msteams create" + bot + " with the same name. The name must be unique in Azure: 4 to 42 letters, numbers, - and _, with no period, because az removes it. The Azure CLI needs a sign-in to the tenant with a subscription, and the resource group must exist. " +
-		"Give the bot no messaging endpoint: it only sends messages, and nothing of the install becomes public"
+	return "az bot create" + bot + " --app-type SingleTenant --tenant-id " + firstNonEmpty(tenant, "<tenant id>") + " --appid " + firstNonEmpty(client, "<client id>") + " --endpoint " + endpoint +
+		", then az bot msteams create" + bot + " with the same name. The name must be unique in Azure: 4 to 42 letters, numbers, - and _, with no period, because az removes it. The Azure CLI needs a sign-in to the tenant with a subscription, and the resource group must exist"
 }
 
 func teamsPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) {
 	const central = "set the central channel of Microsoft Teams, which the web app cannot set yet: https://docs.nullify.ai/self-hosted/operations#set-the-microsoft-teams-central-channel"
+	endpoint := e.webhookURL(teamsWebhookPath)
 	plan := integrationPlan{
+		register: []string{"Messaging endpoint of the bot: " + endpoint},
 		steps: []string{
 			"In the Microsoft Entra admin center, register a single-tenant application for the Teams bot, and add a client secret.",
 			"Give the application the Microsoft Graph application permissions " + strings.Join(teamsPermissions, ", ") + ", and grant admin consent.",
-			"Make an Azure Bot for the application: " + teamsBotStep(*o.answer("tenant-id"), *o.answer("client-id")) + ".",
+			"Make an Azure Bot for the application: " + teamsBotStep(*o.answer("tenant-id"), *o.answer("client-id"), endpoint) + ".",
 			"Give this command the tenant id, the application (client) id and the client secret.",
 			"Or run this command with " + o.flag("use-teams-cli") + ", which does these steps.",
 		},
@@ -295,12 +298,14 @@ func teamsPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error)
 	}
 	if o.useTeamsCLI {
 		plan.steps = []string{
-			"With --apply, this command creates the bot, its Entra application and its Teams app with the Teams CLI, or reuses those that exist. The bot has no messaging endpoint: it only sends messages, and nothing of the install becomes public.",
+			"With --apply, this command creates the bot, its Entra application and its Teams app with the Teams CLI, or reuses those that exist. It gives the bot the messaging endpoint, to which Teams sends the clicks on message buttons.",
 			"It gives the application the Microsoft Graph application permissions " + strings.Join(teamsPermissions, ", ") + " with the Azure CLI. An administrator grants the consent.",
 		}
 		plan.open, plan.next = "", []string{central}
 		plan.prepare = teamsTenantAnswer
-		plan.create = teamsEnsureApp
+		plan.create = func(ctx context.Context, cmd *cobra.Command, o *integrationOptions) error {
+			return teamsEnsureApp(ctx, cmd, e.webhookURL(teamsWebhookPath), o)
+		}
 	}
 	return plan, nil
 }
@@ -325,7 +330,7 @@ func teamsWithAzureDevOps(e integrationEnv, o *integrationOptions, plan integrat
 		}
 	}
 	graph := strings.Join(teamsPermissions, ", ") + ", and grant admin consent"
-	bot := teamsBotStep(*o.answer("tenant-id"), *o.answer("client-id"))
+	bot := teamsBotStep(*o.answer("tenant-id"), *o.answer("client-id"), e.webhookURL(teamsWebhookPath))
 	plan.steps = []string{
 		"Azure DevOps of this release has its Entra application, and " + rule + ": the bot uses its tenant id and client id.",
 		"Give that application the Microsoft Graph application permissions " + graph + ".",
@@ -596,7 +601,7 @@ var entraGraphScopes = []string{
 // a client secret. Admin consent needs a person with that right: when az
 // cannot grant it, the command says so.
 func entraWithAz(ctx context.Context, cmd *cobra.Command, e integrationEnv, o *integrationOptions) error {
-	app, err := azEnsureApp(ctx, vendorAppName, o.clientID, o.reusable("client-secret"), "--web-redirect-uris", e.api+"/auth/oidc/callback", e.api+"/auth/cli/callback")
+	app, err := azEnsureApp(ctx, vendorAppName, o.clientID, o.reusable("client-secret"), e.api+"/auth/oidc/callback", e.api+"/auth/cli/callback")
 	if err != nil {
 		return err
 	}
@@ -684,6 +689,11 @@ type oktaApp struct {
 			ClientSecret string `json:"client_secret"`
 		} `json:"oauthClient"`
 	} `json:"credentials"`
+	Settings struct {
+		OAuthClient struct {
+			RedirectURIs []string `json:"redirect_uris"`
+		} `json:"oauthClient"`
+	} `json:"settings"`
 }
 
 // oktaAppRequest is the OIDC web application of Nullify for the Okta Apps API.
@@ -716,7 +726,8 @@ const oktaMaxClientSecrets = 2
 // oktaEnsureApp finds the OIDC application of Nullify through the Okta Apps
 // API, or creates it, and takes its client id and a client secret: the
 // secret of the release when it belongs to the same client, else a new one.
-// It refuses to add a secret to an application that already has the most.
+// It refuses an application with other redirect URIs, which another install can
+// use, and adds no secret to an application that already has the most.
 func oktaEnsureApp(ctx context.Context, cmd *cobra.Command, client *http.Client, org, api string, o *integrationOptions, access oktaAccess) error {
 	token, err := secretFlagValue(oktaTokenFlag, *o.token(oktaTokenFlag))
 	if err != nil {
@@ -738,6 +749,10 @@ func oktaEnsureApp(ctx context.Context, cmd *cobra.Command, client *http.Client,
 		}
 	case 1:
 		app = listed[0]
+		if !slices.Contains(app.Settings.OAuthClient.RedirectURIs, api+"/auth/oidc/callback") {
+			return fmt.Errorf("%w: Okta application %s is named %q and has other redirect URIs, which another install can use. Add the redirect URI %s/auth/oidc/callback to it if it is of this release, else make an application for this release and give --client-id and --client-secret, without --okta-api-token. Nothing changed",
+				ErrInvalidOption, app.ID, oktaAppLabel, api)
+		}
 	default:
 		var ids []string
 		for _, found := range listed {

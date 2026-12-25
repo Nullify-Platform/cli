@@ -1,0 +1,6 @@
+### Fixed
+
+- `nullify selfhosted integrations create slack` turns on Interactivity in the Slack app and subscribes to `app_uninstalled` and `tokens_revoked`. Before, the buttons in Slack messages did nothing, and the installation kept its Slack token after someone removed the app. To correct an app that exists, run the command again with `--slack-config-token`, or set these in the app settings.
+- `nullify selfhosted integrations create teams` gives the bot its messaging endpoint and asks for `--webhook-host` when the installation has none, because Teams sends the clicks on message buttons to the installation. `integrations check` tests that address.
+- With GitHub Enterprise Server or GitLab Self-Managed, the commands use the private address of the installation as the webhook URL, also when the installation has a public webhook host for another integration. Before, `github verify` failed a correct GitHub App, and `github repair --apply` moved its webhook to an address that does not answer.
+- `nullify selfhosted sso create entra --use-az` and `sso create okta` with an API token no longer take over an application named Nullify that has the redirect URIs of another installation. `integrations create teams --use-teams-cli` refuses a bot that sends its messages to another installation.

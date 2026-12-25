@@ -103,7 +103,7 @@ func TestSlackApp(t *testing.T) {
 			*o.token(slackTokenFlag) = "env:TEST_SLACK_TOKEN"
 			_, out := quietCommand()
 
-			err := slackEnsureApp(t.Context(), out, slackManifest("https://api/callback", "https://hooks/events", "chat:write"), o)
+			err := slackEnsureApp(t.Context(), out, slackManifest("https://api/callback", "https://hooks/events", "https://hooks/buttons", "chat:write"), o)
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Contains(t, fmt.Sprint(err), tt.wantText)
@@ -120,7 +120,7 @@ func TestSlackApp(t *testing.T) {
 	fake := &fakeVendor{answers: map[string][]vendorAnswer{update: answer(`{"ok":true,"app_id":"A1"}`)}}
 	o := &integrationOptions{app: "slack", ids: map[string]string{"app-id": "A1"}, integrationRun: integrationRun{client: &http.Client{Transport: fake}}}
 	*o.token(slackTokenFlag) = "env:TEST_SLACK_TOKEN"
-	require.NoError(t, slackUpdateApp(t.Context(), io.Discard, slackManifest("https://api/callback", "https://hooks/events", "chat:write"), o))
+	require.NoError(t, slackUpdateApp(t.Context(), io.Discard, slackManifest("https://api/callback", "https://hooks/events", "https://hooks/buttons", "chat:write"), o))
 	form, err := url.ParseQuery(fake.bodies[0])
 	require.NoError(t, err)
 	require.Equal(t, "A1", form.Get("app_id"))
@@ -307,7 +307,9 @@ func addFakeTool(t *testing.T, calls, tool, script string) {
 func TestTeamsEnsureApp(t *testing.T) {
 	const (
 		list   = "teams app list --json"
-		create = "teams app create --name Nullify Teams bot --sign-in-audience myOrg --teams-managed --json"
+		create = "teams app create --name Nullify Teams bot --sign-in-audience myOrg --teams-managed --endpoint https://hooks.example.com/api/core/teams/messages --json"
+		get    = "teams app get T1 --json"
+		update = "teams app update T1 --endpoint https://hooks.example.com/api/core/teams/messages --json"
 		secret = "teams app auth secret create T1 --json"
 		tenant = "az account show --query tenantId --output tsv"
 		add    = "az ad app permission add --id bot-1 --api 00000003-0000-0000-c000-000000000000 --api-permissions role-1=Role role-1=Role role-1=Role role-1=Role"
@@ -322,6 +324,7 @@ func TestTeamsEnsureApp(t *testing.T) {
 	tests := []struct {
 		name      string
 		listed    string
+		endpoint  string
 		existing  map[string][]byte
 		ids       map[string]string
 		clientID  string
@@ -335,14 +338,18 @@ func TestTeamsEnsureApp(t *testing.T) {
 		{name: "no app: the Teams CLI makes the bot and az its permissions", listed: "[]", azTenant: "tid", wantCalls: append([]string{list, create}, permissions...),
 			wantKnown: map[string]string{"client-secret": "made-secret"}, wantNext: []string{"https://teams.example/install"}},
 		{name: "the app of the name gets a new secret", listed: `[{"teamsAppId":"T1","appName":"Nullify Teams bot"},{"teamsAppId":"T2","appName":"Nullify"}]`, azTenant: "tid",
-			wantCalls: append(append([]string{list, secret}, permissions...), "teams app get T1 --json"), wantKnown: map[string]string{"client-secret": "made-secret"}, wantNext: []string{"--install-link"}},
-		{name: "the app and the secret of the release are reused, and an administrator grants the consent", clientID: "bot-1", azTenant: "tid", grantExit: 1,
+			wantCalls: append(append([]string{list, get, update, secret}, permissions...), get), wantKnown: map[string]string{"client-secret": "made-secret"}, wantNext: []string{"--install-link"}},
+		{name: "the app and the secret of the release are reused, and an administrator grants the consent", clientID: "bot-1", azTenant: "tid", grantExit: 1, endpoint: "https://hooks.old.example.com/api/core/teams/messages",
 			ids: map[string]string{"teams-app-id": "T1"}, existing: map[string][]byte{"client-secret": []byte("kept")},
-			wantCalls: append(append([]string{}, permissions...), "teams app get T1 --json"), wantKnown: map[string]string{"client-secret": "kept"},
+			wantCalls: append(append([]string{get, update}, permissions...), get), wantKnown: map[string]string{"client-secret": "kept"},
 			wantNext: []string{"https://login.microsoftonline.com/tid/adminconsent?client_id=bot-1", "--install-link"}},
 		{name: "an app that is not of the release does not get the secret of the release", listed: `[{"teamsAppId":"T1","appName":"Nullify Teams bot"}]`, clientID: "other-1", azTenant: "tid",
 			existing:  map[string][]byte{"client-secret": []byte("kept")},
-			wantCalls: append(append([]string{list, secret}, permissions...), "teams app get T1 --json"), wantKnown: map[string]string{"client-secret": "made-secret"}, wantNext: []string{"--install-link"}},
+			wantCalls: append(append([]string{list, get, update, secret}, permissions...), get), wantKnown: map[string]string{"client-secret": "made-secret"}, wantNext: []string{"--install-link"}},
+		{name: "the app that an earlier run left keeps its endpoint", listed: `[{"teamsAppId":"T1","appName":"Nullify Teams bot"}]`, azTenant: "tid", endpoint: "https://hooks.example.com/api/core/teams/messages",
+			wantCalls: append(append([]string{list, get, secret}, permissions...), get), wantKnown: map[string]string{"client-secret": "made-secret"}, wantNext: []string{"--install-link"}},
+		{name: "the app of another install is refused", listed: `[{"teamsAppId":"T1","appName":"Nullify Teams bot"}]`, azTenant: "tid", endpoint: "https://hooks.staging.example.com/api/core/teams/messages",
+			wantCalls: []string{list, get}, wantErr: ErrInvalidOption},
 		{name: "az in another tenant changes nothing", listed: "[]", azTenant: "other", wantCalls: []string{list, create, tenant},
 			wantKnown: map[string]string{"client-secret": "made-secret"}, wantNext: []string{"Team.ReadBasic.All", "https://teams.example/install"}},
 		{name: "two apps of the name", listed: `[{"teamsAppId":"T1","appName":"Nullify Teams bot"},{"teamsAppId":"T2","appName":"Nullify Teams bot"}]`, wantCalls: []string{list}, wantErr: ErrInvalidOption},
@@ -353,7 +360,8 @@ func TestTeamsEnsureApp(t *testing.T) {
 				{match: "teams app list*", out: tt.listed},
 				{match: "teams app create*", out: `{"teamsAppId":"T1","installLink":"https://teams.example/install",` + credentials + `}`},
 				{match: "teams app auth secret create*", out: "{" + credentials + "}"},
-				{match: "teams app get*", out: "{}"},
+				{match: "teams app get*", out: `{"endpoint":"` + tt.endpoint + `"}`},
+				{match: "teams app update*", out: "{}"},
 				{match: "az account show*", out: tt.azTenant},
 				{match: "az ad sp show*", out: "role-1"},
 				{match: "az ad app permission admin-consent*", exit: tt.grantExit},
@@ -365,7 +373,7 @@ func TestTeamsEnsureApp(t *testing.T) {
 			o := &integrationOptions{app: "teams", existing: tt.existing, ids: maps.Clone(tt.ids), clientID: tt.clientID}
 			*o.answer("tenant-id") = "tid"
 
-			err := teamsEnsureApp(t.Context(), cmd, o)
+			err := teamsEnsureApp(t.Context(), cmd, "https://hooks.example.com/api/core/teams/messages", o)
 
 			require.ErrorIs(t, err, tt.wantErr)
 			logged, _ := os.ReadFile(calls)
@@ -560,6 +568,7 @@ func TestCheckIntegration(t *testing.T) {
 		slackAccess = "POST slack.com/api/oauth.v2.access"
 		slackEvents = "POST hooks.example.com/api/core/slack/webhook"
 		linearToken = "POST api.linear.app/oauth/token"
+		teamsHook   = "POST hooks.example.com/api/core/teams/messages"
 		linearHook  = "POST hooks.example.com/api/core/linear/webhook"
 		microsoft   = "POST login.microsoftonline.com/tid/oauth2/v2.0/token"
 	)
@@ -585,12 +594,12 @@ func TestCheckIntegration(t *testing.T) {
 			answers: map[string][]vendorAnswer{linearToken: {refusal}}, want: map[string]string{"linear client": statusFail, "linear events": statusFail}},
 		{name: "Linear gives no clear answer", app: "linear", secret: secrets,
 			answers: map[string][]vendorAnswer{linearToken: {{status: http.StatusBadGateway, body: "{}"}}, linearHook: {{status: http.StatusForbidden}}}, want: map[string]string{"linear client": statusNotChecked, "linear events": statusPass}},
-		{name: "Teams with its permissions", app: "teams", secret: secrets, answers: map[string][]vendorAnswer{microsoft: answer(`{"access_token":"` + jwtWithRoles(teamsPermissions...) + `"}`)},
-			want: map[string]string{"teams client": statusPass, "teams permissions": statusPass}},
-		{name: "Teams without the consent", app: "teams", secret: secrets, answers: map[string][]vendorAnswer{microsoft: answer(`{"access_token":"` + jwtWithRoles("User.Read.All") + `"}`)},
-			want: map[string]string{"teams client": statusPass, "teams permissions": statusFail}, wantFix: "https://login.microsoftonline.com/tid/adminconsent?client_id=client-1"},
+		{name: "Teams with its permissions", app: "teams", secret: secrets, answers: map[string][]vendorAnswer{microsoft: answer(`{"access_token":"` + jwtWithRoles(teamsPermissions...) + `"}`), teamsHook: {{status: http.StatusUnauthorized}}},
+			want: map[string]string{"teams client": statusPass, "teams permissions": statusPass, "teams events": statusPass}},
+		{name: "Teams without the consent", app: "teams", secret: secrets, answers: map[string][]vendorAnswer{microsoft: answer(`{"access_token":"` + jwtWithRoles("User.Read.All") + `"}`), teamsHook: {{status: http.StatusUnauthorized}}},
+			want: map[string]string{"teams client": statusPass, "teams permissions": statusFail, "teams events": statusPass}, wantFix: "https://login.microsoftonline.com/tid/adminconsent?client_id=client-1"},
 		{name: "Teams with a secret that expired", app: "teams", secret: secrets, answers: map[string][]vendorAnswer{microsoft: {{status: http.StatusUnauthorized, body: `{"error":"invalid_client","error_description":"AADSTS7000222"}`}}},
-			want: map[string]string{"teams client": statusFail}, wantFix: "setup teams --rotate --apply"},
+			want: map[string]string{"teams client": statusFail, "teams events": statusFail}, wantFix: "setup teams --rotate --apply"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

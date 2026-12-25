@@ -246,7 +246,7 @@ func TestGitHubCreate_FullLoopbackFlow_SecretsDexValuesAndNoLeak(t *testing.T) {
 			_, _ = w.Write(raw)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v3/app/hook/config":
 			_ = json.NewEncoder(w).Encode(githubHookConfig{
-				URL:         "https://hooks.acme.example/api/core/github/webhook",
+				URL:         "https://nullify.acme.example/api/core/github/webhook",
 				ContentType: "json",
 				Secret:      "********",
 			})
@@ -352,7 +352,7 @@ func TestGitHubCreate_FullLoopbackFlow_SecretsDexValuesAndNoLeak(t *testing.T) {
 	require.Contains(t, html.UnescapeString(startBody), `"public":false`)
 	require.Equal(t, http.StatusBadRequest, badStateStatus)
 	require.Equal(t, convCode, convertedCode.Load())
-	require.JSONEq(t, `{"url":"https://hooks.acme.example/api/core/github/webhook","content_type":"json","secret":"`+webhookSecret+`","insecure_ssl":"0"}`, patchedHook.Load().(string))
+	require.JSONEq(t, `{"url":"https://nullify.acme.example/api/core/github/webhook","content_type":"json","secret":"`+webhookSecret+`","insecure_ssl":"0"}`, patchedHook.Load().(string))
 
 	// 2. Verify JSON envelope & summary.
 	var env Envelope

@@ -841,12 +841,13 @@ type azApp struct {
 }
 
 // azEnsureApp returns the single-tenant Entra application with exactly the
-// name: the one that exists, else a new one. settings are arguments of az ad app
-// create and update, which a found application gets too. It makes the
+// name and the web redirect URIs: the one that exists, else a new one. It
+// refuses an application that is not of the release and lacks the first
+// redirect URI, because another install can use it. It makes the
 // service principal when the application has none, and a client secret that
 // expires after one year, unless the release already has the secret of this
 // application (clientID and secret of the release).
-func azEnsureApp(ctx context.Context, name, clientID string, secret []byte, settings ...string) (azApp, error) {
+func azEnsureApp(ctx context.Context, name, clientID string, secret []byte, redirects ...string) (azApp, error) {
 	found, err := runAz(ctx, "ad", "app", "list", "--filter", "displayName eq '"+strings.ReplaceAll(name, "'", "''")+"'", "--query", "[].appId", "--output", "tsv")
 	if err != nil {
 		return azApp{}, err
@@ -854,16 +855,24 @@ func azEnsureApp(ctx context.Context, name, clientID string, secret []byte, sett
 	var app azApp
 	switch ids := strings.Fields(found); len(ids) {
 	case 0:
-		args := append([]string{"ad", "app", "create", "--display-name", name, "--sign-in-audience", "AzureADMyOrg", "--query", "appId", "--output", "tsv"}, settings...)
+		args := append([]string{"ad", "app", "create", "--display-name", name, "--sign-in-audience", "AzureADMyOrg", "--query", "appId", "--output", "tsv", "--web-redirect-uris"}, redirects...)
 		if app.id, err = runAz(ctx, args...); err != nil {
 			return azApp{}, err
 		}
 	case 1:
 		app.id, app.reused = ids[0], true
-		if len(settings) > 0 {
-			if _, err := runAz(ctx, append([]string{"ad", "app", "update", "--id", app.id}, settings...)...); err != nil {
-				return azApp{}, fmt.Errorf("application %s exists, but %w", app.id, err)
+		if app.id != clientID {
+			registered, err := runAz(ctx, "ad", "app", "show", "--id", app.id, "--query", "web.redirectUris[]", "--output", "tsv")
+			if err != nil {
+				return azApp{}, err
 			}
+			if !slices.Contains(strings.Fields(registered), redirects[0]) {
+				return azApp{}, fmt.Errorf("%w: Entra application %s is named %q and has other redirect URIs, which another install can use. Add the web redirect URI %s to it if it is of this release, else make an application for this release and give --client-id and --client-secret, without --use-az. Nothing changed",
+					ErrInvalidOption, app.id, name, redirects[0])
+			}
+		}
+		if _, err := runAz(ctx, append([]string{"ad", "app", "update", "--id", app.id, "--web-redirect-uris"}, redirects...)...); err != nil {
+			return azApp{}, fmt.Errorf("application %s exists, but %w", app.id, err)
 		}
 	default:
 		return azApp{}, fmt.Errorf("%w: %d Entra applications are named %q (%s): give --client-id and --client-secret of the one to use, without --use-az. Nothing changed",

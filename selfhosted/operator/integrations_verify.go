@@ -87,6 +87,7 @@ func checkIntegration(ctx context.Context, k *kube, client *http.Client, e integ
 		addClientResult(r, spec, setup, testClientSecret(ctx, client, tokenEndpoint{URL: base + "/oauth/token"}, clientID, secret, e.api+"/admin/integrations/gitlab/connect/callback"))
 	case "teams":
 		checkTeamsApp(ctx, client, spec, setup, e.value("advanced.integrations.teams.tenantId"), clientID, secret, r)
+		checkWebhookRoute(ctx, client, spec.name, e.webhook+teamsWebhookPath, r)
 	}
 }
 

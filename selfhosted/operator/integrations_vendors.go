@@ -25,10 +25,12 @@ const (
 	keycloakTokenFlag = "keycloak-admin-token"
 	forgeTokenFlag    = "forge-api-token"
 
-	slackAPI          = "https://slack.com/api/"
-	slackWebhookPath  = "/api/core/slack/webhook"
-	linearWebhookPath = "/api/core/linear/webhook"
-	jiraWebhookPath   = "/api/core/jira/forge/webhook"
+	slackAPI               = "https://slack.com/api/"
+	slackWebhookPath       = "/api/core/slack/webhook"
+	slackInteractivityPath = "/api/core/slack/interactivity"
+	teamsWebhookPath       = "/api/core/teams/messages"
+	linearWebhookPath      = "/api/core/linear/webhook"
+	jiraWebhookPath        = "/api/core/jira/forge/webhook"
 
 	// vendorAppName is the name of the apps that the command registers, by
 	// which it finds them again.
@@ -280,6 +282,7 @@ type teamsApp struct {
 	TeamsAppID  string `json:"teamsAppId"`
 	AppName     string `json:"appName"`
 	InstallLink string `json:"installLink"`
+	Endpoint    string `json:"endpoint"`
 	Credentials struct {
 		ClientID     string `json:"CLIENT_ID"`
 		ClientSecret string `json:"CLIENT_SECRET"`
@@ -288,8 +291,8 @@ type teamsApp struct {
 
 // teamsEnsureApp makes the bot of the release with the Teams CLI, or a new
 // secret for the one of the name teamsAppName, and gives its Entra application
-// the Graph permissions.
-func teamsEnsureApp(ctx context.Context, cmd *cobra.Command, o *integrationOptions) error {
+// the Graph permissions. Teams sends the clicks on message buttons to endpoint.
+func teamsEnsureApp(ctx context.Context, cmd *cobra.Command, endpoint string, o *integrationOptions) error {
 	w := cmd.ErrOrStderr()
 	appID := o.ids["teams-app-id"]
 	stored := appID != ""
@@ -307,6 +310,12 @@ func teamsEnsureApp(ctx context.Context, cmd *cobra.Command, o *integrationOptio
 		}
 	}
 
+	if appID != "" {
+		if err := teamsSetEndpoint(ctx, appID, endpoint, stored); err != nil {
+			return err
+		}
+	}
+
 	var app teamsApp
 	switch {
 	case stored && o.clientID != "" && len(o.reusable("client-secret")) > 0:
@@ -318,7 +327,7 @@ func teamsEnsureApp(ctx context.Context, cmd *cobra.Command, o *integrationOptio
 		}
 		o.did(w, "Reused", "the Teams app %s with a new client secret (not shown).", appID)
 	default:
-		if err := teamsCLI(ctx, &app, "app", "create", "--name", teamsAppName, "--sign-in-audience", "myOrg", "--teams-managed"); err != nil {
+		if err := teamsCLI(ctx, &app, "app", "create", "--name", teamsAppName, "--sign-in-audience", "myOrg", "--teams-managed", "--endpoint", endpoint); err != nil {
 			return err
 		}
 		appID = app.TeamsAppID
@@ -342,6 +351,25 @@ func teamsEnsureApp(ctx context.Context, cmd *cobra.Command, o *integrationOptio
 	}
 	o.next = append(o.next, "an owner of each team that gets messages adds the app to the team: "+firstNonEmpty(link, "teams app get "+appID+" --install-link prints the link")+".")
 	return nil
+}
+
+// teamsSetEndpoint gives the bot of a Teams app that exists the messaging
+// endpoint of the release. It refuses an app that the release did not store
+// and that has another endpoint, because another install can use it.
+func teamsSetEndpoint(ctx context.Context, appID, endpoint string, stored bool) error {
+	var details teamsApp
+	if err := teamsCLI(ctx, &details, "app", "get", appID); err != nil {
+		return err
+	}
+	if details.Endpoint == endpoint {
+		return nil
+	}
+	if !stored && details.Endpoint != "" {
+		return fmt.Errorf("%w: the bot of Teams app %s (%s) sends its messages to %s, which another install can use. Delete the app if nothing uses it, or make a bot for this release and give its tenant id, client id and client secret without the Teams CLI. Nothing changed",
+			ErrInvalidOption, appID, teamsAppName, details.Endpoint)
+	}
+	var updated struct{}
+	return teamsCLI(ctx, &updated, "app", "update", appID, "--endpoint", endpoint)
 }
 
 // teamsGrant gives the Entra application of the bot the Graph permissions
