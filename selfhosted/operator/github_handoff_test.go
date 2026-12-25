@@ -187,7 +187,9 @@ func TestGitHubCreateForAnInstalledRelease(t *testing.T) {
 		same    = `"appId":"999","appSlug":"nullify-acme","clientId":"Iv1.new","installationId":"101"`
 		dex     = `{"mode":"dex","dex":{"connectors":[{"type":"ldap","id":"l"},{"type":"github","id":"github","config":{"clientID":"Iv1.old","clientSecret":"$GITHUB_CLIENT_SECRET"}}]}}`
 		dexSet  = `'identity.dex.connectors=[{"id":"l","type":"ldap"},{"config":{"clientID":"Iv1.new","clientSecret":"$GITHUB_CLIENT_SECRET"},"id":"github","type":"github"}]'`
-		dexKey  = `{"mode":"dex","dex":{"connectors":[{"type":"github","config":{"clientID":"Iv1.old","clientSecret":"made-dex-value"}}]}}`
+		dexKey  = `{"mode":"dex","dex":{"connectors":[{"type":"ldap","config":{"bindPW":"made-dex-value"}},{"type":"github","config":{"clientID":"Iv1.old","clientSecret":"$GITHUB_CLIENT_SECRET"}}]}}`
+		literal = `{"mode":"dex","dex":{"connectors":[{"type":"github","config":{"clientID":"Iv1.old","clientSecret":"made-dex-value"}}]}}`
+		folded  = `{"mode":"dex","dex":{"connectors":[{"type":"github","config":{"clientId":"Iv1.new","clientSecret":"$GITHUB_CLIENT_SECRET"}}]}}`
 		again   = "Next: nullify selfhosted github create --apply --kube-context prod --no-browser --org acme"
 		adopt   = `config set --kube-context prod 'github.appId="999"' 'github.appSlug="nullify-acme"' 'github.clientId="Iv1.new"' 'github.installationId="101"' --apply`
 	)
@@ -210,6 +212,11 @@ func TestGitHubCreateForAnInstalledRelease(t *testing.T) {
 		{name: "a new App with a values file", release: earlier, args: []string{"--replace"}, values: "domain: nullify.acme.example\nidentity: {mode: oidc}\n", wantWrites: made, wantExit: ExitFailed, wantText: adopt},
 		{name: "the sign-in of the release names the earlier App", release: same, identity: dex, wantExit: ExitFailed, wantText: "config set --kube-context prod " + dexSet + " --apply"},
 		{name: "the sign-in of the release holds a credential", release: same, identity: dexKey, wantExit: ExitFailed, wantText: "First set clientID of the GitHub connector in identity.dex.connectors to Iv1.new in a values file"},
+		{name: "the client secret is a value of the release", release: same, identity: literal, args: []string{"--replace"}, wantExit: ExitUsage, wantText: "Set it to $GHES_CLIENT_SECRET first. Nothing changed"},
+		{name: "the release reads another Dex Secret", release: same, identity: dex, args: []string{"--replace", "--dex-secret-name", "other"}, wantExit: ExitUsage, wantText: "Add --identity-mode dex --dex-secret-name nullify-dex-connectors"},
+		{name: "the release has no Dex in the run", release: same, identity: dex, args: []string{"--replace", "--identity-mode", "oidc"}, wantExit: ExitUsage, wantText: "Nothing changed"},
+		{name: "the client id of the sign-in in another letter case", release: same, identity: folded, wantText: "<nil>"},
+		{name: "nobody installed the App of the release", release: same, notYet: true, wantExit: ExitNeedsPerson, wantText: "Run the same command again: it continues with this App"},
 		{name: "the release names the App already", release: same, wantText: "<nil>"},
 		{name: "nobody installed the new App", release: earlier, args: []string{"--replace"}, notYet: true, wantWrites: made, wantExit: ExitNeedsPerson, wantText: again},
 		{name: "GitHub does not list the installations", release: earlier, args: []string{"--replace"}, listDown: true, wantWrites: made, wantExit: ExitFailed, wantText: again},
@@ -263,6 +270,10 @@ func TestUpdateValuesOutputGitHub(t *testing.T) {
 		{name: "an alias is refused", before: "a: &a {enabled: true}\ngithub: *a\n", want: "a: &a {enabled: true}\ngithub: *a\n", wantErr: ErrInvalidOption},
 		{name: "the sign-in gets the client id", before: "identity:\n  dex:\n    connectors:\n      - type: github\n        config:\n          clientID: Iv1.old # App\n",
 			want: "identity:\n  dex:\n    connectors:\n      - type: github\n        config:\n          clientID: Iv1.new # App\ngithub:\n  enabled: true\n  appId: \"999\"\n" + settings},
+		{name: "the client id in another letter case", before: "identity:\n  dex:\n    connectors:\n      - type: github\n        config:\n          clientId: Iv1.old\n",
+			want: "identity:\n  dex:\n    connectors:\n      - type: github\n        config:\n          clientId: Iv1.new\ngithub:\n  enabled: true\n  appId: \"999\"\n" + settings},
+		{name: "an alias in the sign-in is refused", before: "a: &a []\nidentity: {dex: {connectors: *a}}\n", want: "a: &a []\nidentity: {dex: {connectors: *a}}\n", wantErr: ErrInvalidOption},
+		{name: "a client secret in the file is refused", before: "identity: {dex: {connectors: [{type: github, config: {clientSecret: s}}]}}\n", want: "identity: {dex: {connectors: [{type: github, config: {clientSecret: s}}]}}\n", wantErr: ErrInvalidOption},
 		{name: "an alias of the App id follows it", before: "github:\n  appId: &app \"111\"\ncustom: *app\n", want: "github:\n  appId: &app \"999\"\n  enabled: true\n" + settings + "custom: *app\n"},
 		{name: "an alias of a setting that goes away is refused", before: "github:\n  baseURL: &url https://ghes.example\ncustom: *url\n", want: "github:\n  baseURL: &url https://ghes.example\ncustom: *url\n", wantErr: ErrInvalidOption},
 	} {

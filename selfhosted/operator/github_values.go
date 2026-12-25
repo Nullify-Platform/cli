@@ -57,7 +57,12 @@ func (e *githubAppPending) Error() string { return e.err.Error() }
 
 func (e *githubAppPending) Unwrap() []error { return []error{ErrGitHubAppPending, e.err} }
 
-func appSaved(conv *githubManifestConversion, err error) error {
+// appSaved says that the App of conv stays after err. replaced is true for a
+// run with --replace, whose repeat would make another App.
+func appSaved(conv *githubManifestConversion, err error, replaced bool) error {
+	if !replaced {
+		return fmt.Errorf("GitHub App %s exists and its keys are saved, but the command did not finish: %w. Run the same command again: it continues with this App", conv.Slug, err)
+	}
 	return &githubAppPending{err: fmt.Errorf("GitHub App %s exists and its keys are saved, but the command did not finish: %w. Continue with this App: leave out --replace, which makes another one", conv.Slug, err)}
 }
 
@@ -134,16 +139,53 @@ func dexConnectorsOf(values *chartValues, clientID string) ([]any, bool) {
 		if connector["type"] != "github" || config == nil {
 			continue
 		}
-		if config["clientID"] == clientID {
+		key := foldedKey(sortedKeys(config), "clientID")
+		if config[key] == clientID {
 			return nil, false
 		}
 		connector, config = maps.Clone(connector), maps.Clone(config)
-		config["clientID"] = clientID
+		config[key] = clientID
 		connector["config"] = config
 		connectors[i] = connector
 		return connectors, true
 	}
 	return nil, false
+}
+
+// foldedKey returns the one of keys that is key in any letter case, or key: Dex
+// reads the settings of a connector so.
+func foldedKey(keys []string, key string) string {
+	if i := slices.IndexFunc(keys, func(k string) bool { return strings.EqualFold(k, key) }); i >= 0 {
+		return keys[i]
+	}
+	return key
+}
+
+// checkReleaseSignIn refuses a run whose client secret would not reach the Dex
+// connector for GitHub of the release: Dex would then have the client id of one
+// App and the client secret of another.
+func checkReleaseSignIn(values *chartValues, resolved resolvedGitHubCreate) error {
+	secret, key, found := dexGitHubConnectorSecret(values, !strings.EqualFold(resolved.baseURL, githubCom))
+	if !found {
+		return nil
+	}
+	for _, entry := range values.Identity.Dex.Connectors {
+		connector, _ := entry.(map[string]any)
+		config, _ := connector["config"].(map[string]any)
+		clientSecret, _ := config[foldedKey(sortedKeys(config), "clientSecret")].(string)
+		if connector["type"] == "github" && clientSecret != "" && !strings.HasPrefix(clientSecret, "$") {
+			return fmt.Errorf("%w: %s", ErrInvalidOption, literalClientSecret("the installed release", key))
+		}
+	}
+	if resolved.identityMode != "dex" || resolved.dexSecretName != secret || resolved.dexSecretKey() != key {
+		return fmt.Errorf("%w: the installed release reads the client secret for the sign-in with GitHub from key %s of Secret %s, and this run would not write it there. "+
+			"Add --identity-mode dex --dex-secret-name %s, and give no values file with another GitHub connector", ErrInvalidOption, key, secret, secret)
+	}
+	return nil
+}
+
+func literalClientSecret(where, key string) string {
+	return fmt.Sprintf("the GitHub connector in identity.dex.connectors of %s holds its clientSecret as a value, so it cannot follow the App. Set it to $%s first", where, key)
 }
 
 // updateValuesOutputGitHub writes the settings of the App of summary to the
@@ -191,7 +233,7 @@ func githubValuesFile(path string, summary GitHubCreateSummary) ([]byte, error) 
 		}
 	}
 	if err := setDexClientID(doc.Content[0], summary); err != nil {
-		return nil, fmt.Errorf("encode %s: %w", path, err)
+		return nil, fmt.Errorf("change %s: %w", path, err)
 	}
 
 	var buf bytes.Buffer
@@ -213,18 +255,36 @@ func setDexClientID(values *yaml.Node, summary GitHubCreateSummary) error {
 	if summary.IdentityMode != "dex" {
 		return nil
 	}
+	alias := func(node *yaml.Node) error {
+		return fmt.Errorf("%w: line %d has a YAML alias in the sign-in settings. Write the value there and run the same command again", ErrInvalidOption, node.Line)
+	}
 	node := values
 	for _, key := range []string{"identity", "dex", "connectors"} {
 		if node = findYAMLChild(node, key); node == nil {
 			return nil
 		}
+		if node.Kind == yaml.AliasNode {
+			return alias(node)
+		}
 	}
 	for _, connector := range node.Content {
 		kind, config := findYAMLChild(connector, "type"), findYAMLChild(connector, "config")
-		if kind == nil || kind.Value != "github" || config == nil || config.Kind != yaml.MappingNode {
+		switch {
+		case connector.Kind == yaml.AliasNode:
+			return alias(connector)
+		case config != nil && config.Kind == yaml.AliasNode:
+			return alias(config)
+		case kind == nil || kind.Value != "github" || config == nil || config.Kind != yaml.MappingNode:
 			continue
 		}
-		return setYAMLScalar(yamlChild(config, "clientID"), summary.ClientID)
+		var keys []string
+		for i := 0; i < len(config.Content); i += 2 {
+			keys = append(keys, config.Content[i].Value)
+		}
+		if secret := findYAMLChild(config, foldedKey(keys, "clientSecret")); secret != nil && secret.Value != "" && !strings.HasPrefix(secret.Value, "$") {
+			return fmt.Errorf("%w: %s", ErrInvalidOption, literalClientSecret("the file", summary.DexSecretKey))
+		}
+		return setYAMLScalar(yamlChild(config, foldedKey(keys, "clientID")), summary.ClientID)
 	}
 	return nil
 }

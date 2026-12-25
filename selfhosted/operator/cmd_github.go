@@ -367,6 +367,11 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 	if err != nil {
 		return err
 	}
+	if o.apply {
+		if err := checkReleaseSignIn(release, resolved); err != nil {
+			return fmt.Errorf("%w. Nothing changed", err)
+		}
+	}
 
 	var secretExists *bool
 	var existingPrivateKey bool
@@ -450,7 +455,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 			resolved.dexSecretKey(): []byte(conv.ClientSecret),
 		}
 		if err := upsertSecret(ctx, k, resolved.dexSecretName, dexData, false, true); err != nil {
-			return appSaved(conv, err)
+			return appSaved(conv, err, o.replace)
 		}
 	}
 
@@ -473,7 +478,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 			if sink, ok := jsonOutput(cmd); ok {
 				sink.data, sink.hasData = summary, true
 			}
-			return appSaved(conv, cmp.Or(interruption(ctx), err))
+			return appSaved(conv, cmp.Or(interruption(ctx), err), o.replace)
 		}
 		if instID > 0 {
 			summary.InstallationID = strconv.FormatInt(instID, 10)
@@ -482,7 +487,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 
 	if resolved.valuesOutput != "" {
 		if err := updateValuesOutputGitHub(resolved.valuesOutput, summary); err != nil {
-			return appSaved(conv, err)
+			return appSaved(conv, err, o.replace)
 		}
 	}
 
