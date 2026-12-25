@@ -564,7 +564,7 @@ func TestABackupAfterTheMigrationsIsNoWayBack(t *testing.T) {
 	require.Error(t, err)
 	c.revive(t)
 	c.unlock(t)
-	c.edit(t, func(j *journal) { j.record(stepMigrate, stepDone, "", time.Now()) })
+	c.edit(t, func(j *journal) { j.record(stepMigrate, stepDone, "", time.Now().Add(-time.Hour)) })
 	c.set(t, "broken", "creators=")
 	_, err = c.upgrade(t, helmWorks, "", true)
 	require.ErrorIs(t, err, ErrBackupUnverified)
@@ -576,16 +576,33 @@ func TestABackupAfterTheMigrationsIsNoWayBack(t *testing.T) {
 	require.True(t, c.journal(t).stepDone(stepBackup))
 	require.NotContains(t, err.Error(), "rollback --backup")
 
-	for _, change := range []func(*journal){
-		func(*journal) {},
-		func(j *journal) {
-			j.BackupTooLate, j.Steps[slices.IndexFunc(j.Steps, func(s journalStep) bool { return s.Name == stepMigrate })].At = false, time.Now().Add(-time.Hour)
-		},
+	c.edit(t, func(j *journal) { j.BackupTooLate = false })
+	err = rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: c.backups, timeout: "45m", apply: true, yes: true, confirmed: true})
+	require.ErrorIs(t, err, ErrInvalidOption)
+	require.ErrorContains(t, err, "was made after the migrations")
+	require.NotContains(t, err.Error(), "rollback --backup")
+}
+
+// TestMadeTooLate compares the time of a backup with the first migrate up.
+func TestMadeTooLate(t *testing.T) {
+	first := time.Date(2026, 12, 25, 3, 0, 0, 0, time.UTC)
+	migrated := []journalStep{{Name: stepMigrate, State: stepDone, At: first.Add(2 * time.Hour)}}
+	for _, tt := range []struct {
+		name    string
+		j       journal
+		created time.Time
+		want    bool
+	}{
+		{name: "before migrate up", j: journal{MigrateUpAt: &first, Steps: migrated}, created: first.Add(-time.Minute)},
+		{name: "between two runs of migrate up", j: journal{MigrateUpAt: &first, Steps: migrated}, created: first.Add(time.Hour), want: true},
+		{name: "after migrate up, without the time of the first run", j: journal{Steps: migrated}, created: first.Add(3 * time.Hour), want: true},
+		{name: "migrate up did not run", j: journal{}, created: first},
 	} {
-		c.edit(t, change)
-		err = rollback(t.Context(), testKube(), strings.NewReader(""), rollbackOptions{backupDir: c.backups, timeout: "45m", apply: true, yes: true, confirmed: true})
-		require.ErrorIs(t, err, ErrInvalidOption)
-		require.ErrorContains(t, err, "was made after the migrations")
+		t.Run(tt.name, func(t *testing.T) {
+			tt.j.Operation, tt.j.State = operationUpgrade, journalFailed
+
+			require.Equal(t, tt.want, tt.j.madeTooLate(tt.created))
+		})
 	}
 }
 

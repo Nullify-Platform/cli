@@ -124,10 +124,10 @@ func stopFailedUpgrade(ctx context.Context, k *kube, values *chartValues, j *jou
 }
 
 // checkMaintenanceOff refuses what maintenance off refuses, for its preview and
-// before its first change: the start of a release that cannot use its databases,
-// and, without force, a run that is in progress and an unfinished upgrade,
-// rollback or restore, which it would end. With force, it warns about what the
-// change ends. It returns the journal, or nil.
+// before its first change: without force, a run that is in progress and an
+// unfinished upgrade, rollback or restore, which it would end. With force, it
+// refuses to start a release that cannot use its databases, and warns about what
+// the change ends. It returns the journal, or nil.
 func checkMaintenanceOff(ctx context.Context, k *kube, force bool) (*journal, error) {
 	j, err := readJournal(ctx, k)
 	if err != nil {
@@ -140,12 +140,12 @@ func checkMaintenanceOff(ctx context.Context, k *kube, force bool) (*journal, er
 	if err := j.checkKeysFitData(); err != nil {
 		return nil, err
 	}
-	if err := checkMigratedRelease(ctx, k, j); err != nil {
-		return nil, err
-	}
 
 	held := lease != nil && !lease.expired(time.Now()) && (!j.ended() || j.Holder != lease.Spec.HolderIdentity)
 	if force {
+		if err := checkMigratedRelease(ctx, k, j); err != nil {
+			return nil, err
+		}
 		if held {
 			_, _ = fmt.Fprintf(k.stderr, "WARNING: %s, and renewed the lock at %s. maintenance off --force takes the lock: use it only when that run no longer runs\n",
 				lease.describe(), lease.renewed().Format(time.RFC3339))

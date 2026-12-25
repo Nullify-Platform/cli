@@ -79,6 +79,8 @@ type journal struct {
 	// BackupTooLate is true when the backup of the upgrade started after the
 	// migrations, so it holds the new schema and cannot take the upgrade back.
 	BackupTooLate bool `json:"backupTooLate,omitempty"`
+	// MigrateUpAt is the time of the first migrate up of the upgrade.
+	MigrateUpAt *time.Time `json:"migrateUpAt,omitempty"`
 	// BackupSHA256 is the checksum of the checksums file of the backup that a
 	// rollback or a restore reads. It names the backup wherever its folder is.
 	BackupSHA256 string `json:"backupSHA256,omitempty"`
@@ -384,13 +386,17 @@ func (j *journal) takesBack() bool {
 	return j.BackupDir != "" && !j.SkipDatabases && !j.BackupTooLate
 }
 
-// madeTooLate reports that the backup in dir, made at the time created, has the
-// databases from after migrate up started for the unfinished upgrade.
-func (j *journal) madeTooLate(dir string, created time.Time) bool {
-	if !j.unfinished() || j.Operation != operationUpgrade {
+// madeTooLate reports that a backup made at the time created has the databases
+// from after migrate up started for the unfinished upgrade.
+func (j *journal) madeTooLate(created time.Time) bool {
+	if !j.unfinished() || !j.migrateUpRan() {
 		return false
 	}
-	return j.BackupTooLate && dir == j.BackupDir || j.migrateUpRan() && created.After(j.step(stepMigrate).At)
+	started := j.step(stepMigrate).At
+	if j.MigrateUpAt != nil {
+		started = *j.MigrateUpAt
+	}
+	return created.After(started)
 }
 
 // wayOut returns the commands that end a failed upgrade without --resume.
