@@ -184,7 +184,7 @@ func checkTerraformModule(ctx context.Context, k *kube, values *chartValues, r *
 	module, _, _ := strings.Cut(used, "-")
 	needed := values.facts.TerraformModuleNeeded
 	if groups := values.Advanced.Jobs.Sandbox.SecurityGroupIDs; used == "" && len(groups) > 0 {
-		r.add(sandboxGroupResult(ctx, k, groups, check))
+		r.add(sandboxGroupResult(ctx, k, groups, neededSandboxPorts(values), check))
 		return
 	}
 	if used == "" {

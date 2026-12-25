@@ -69,18 +69,40 @@ func (r securityGroupRule) peer() string {
 	return cidr
 }
 
-// sandboxPorts are the ports of the cluster that the sandbox Pods need: DNS,
-// and the job port of the API.
-var sandboxPorts = []struct {
+// sandboxPort is a port of the cluster that the sandbox Pods need. number is
+// the IP protocol number that AWS can return in place of the name.
+type sandboxPort struct {
 	protocol, number string
 	port             int
-}{{"udp", "17", 53}, {"tcp", "6", 53}, {"tcp", "6", 8084}}
+}
+
+func (p sandboxPort) String() string { return fmt.Sprintf("%s %d", p.protocol, p.port) }
+
+// neededSandboxPorts are DNS, the job port of the API, and the object store
+// when the release runs it.
+func neededSandboxPorts(values *chartValues) []sandboxPort {
+	ports := []sandboxPort{{"udp", "17", 53}, {"tcp", "6", 53}, {"tcp", "6", 8084}}
+	if values.objectStoreInternal() {
+		ports = append(ports, sandboxPort{"tcp", "6", 9000})
+	}
+	return ports
+}
+
+// joinPorts writes the ports as a list in a sentence.
+func joinPorts(ports []sandboxPort) string {
+	names := make([]string, 0, len(ports))
+	for _, port := range ports {
+		names = append(names, port.String())
+	}
+	last := len(names) - 1
+	return strings.Join(names[:last], ", ") + " and " + names[last]
+}
 
 // closedSandboxPorts returns the ports that no egress rule opens to the
 // cluster, and the peers of the rules that open the others. public has the ranges
 // and prefix lists that rules open for each closed port, "" for none.
-func closedSandboxPorts(rules []securityGroupRule) (closed, peers, public []string) {
-	for _, want := range sandboxPorts {
+func closedSandboxPorts(rules []securityGroupRule, needed []sandboxPort) (closed, peers, public []string) {
+	for _, want := range needed {
 		open := false
 		var reached []string
 		for _, rule := range rules {
@@ -99,7 +121,7 @@ func closedSandboxPorts(rules []securityGroupRule) (closed, peers, public []stri
 			}
 		}
 		if !open {
-			closed = append(closed, fmt.Sprintf("%s %d", want.protocol, want.port))
+			closed = append(closed, want.String())
 			public = append(public, strings.Join(reached, ", "))
 		}
 	}
@@ -109,10 +131,11 @@ func closedSandboxPorts(rules []securityGroupRule) (closed, peers, public []stri
 // sandboxGroupResult reads the rules of the security groups of the sandbox
 // Pods, for values that do not say which Terraform module made them. It
 // states only what AWS answers.
-func sandboxGroupResult(ctx context.Context, k *kube, groups []string, check string) checkResult {
+func sandboxGroupResult(ctx context.Context, k *kube, groups []string, needed []sandboxPort, check string) checkResult {
 	names := strings.Join(groups, ", ")
-	const setValue = "Set advanced.install.terraformModule to the value in the values_overlay output of the module (terraform output -raw values_overlay). " +
-		"When you made the security group yourself, open egress on udp 53, tcp 53 and tcp 8084 to the security group of the nodes and set it to none"
+	ports := joinPorts(needed)
+	setValue := "Set advanced.install.terraformModule to the value in the values_overlay output of the module (terraform output -raw values_overlay). " +
+		"When you made the security group yourself, open egress on " + ports + " to the security group of the nodes and set it to none"
 
 	var answer struct {
 		Rules []securityGroupRule `json:"SecurityGroupRules"`
@@ -129,7 +152,7 @@ func sandboxGroupResult(ctx context.Context, k *kube, groups []string, check str
 			fix: "check the id and the AWS account of your sign-in. " + setValue}
 	}
 
-	closed, peers, public := closedSandboxPorts(answer.Rules)
+	closed, peers, public := closedSandboxPorts(answer.Rules, needed)
 	if len(closed) > 0 && !slices.Contains(public, "") {
 		slices.Sort(public)
 		return checkResult{check: check, status: statusWarn,
@@ -138,11 +161,11 @@ func sandboxGroupResult(ctx context.Context, k *kube, groups []string, check str
 	}
 	if len(closed) > 0 {
 		return checkResult{check: check, status: statusFail,
-			detail: fmt.Sprintf("security group %s of the sandbox Pods does not open %s to the cluster (read from AWS), so the sandboxes resolve no name or do not reach the API", names, strings.Join(closed, ", ")),
+			detail: fmt.Sprintf("security group %s of the sandbox Pods does not open %s to the cluster (read from AWS), so the sandboxes resolve no name, or do not reach the API or the object store", names, strings.Join(closed, ", ")),
 			fix:    "add these egress rules, with the security group of the nodes as the destination, or apply the Terraform module of this release"}
 	}
 	return checkResult{check: check, status: statusPass,
-		detail: fmt.Sprintf("security group %s of the sandbox Pods opens udp 53, tcp 53 and tcp 8084 to %s (read from AWS). Not proved: that this is where the nodes of the cluster are", names, strings.Join(peers, ", "))}
+		detail: fmt.Sprintf("security group %s of the sandbox Pods opens %s to %s (read from AWS). Not proved: that this is where the nodes of the cluster are", names, ports, strings.Join(peers, ", "))}
 }
 
 // acmCertificate is a certificate of AWS Certificate Manager.
