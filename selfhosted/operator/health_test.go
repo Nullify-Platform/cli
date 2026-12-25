@@ -17,7 +17,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func init() { healthRetryInterval = time.Millisecond }
+func init() {
+	healthRetryInterval = time.Millisecond
+	pollInterval = 10 * time.Millisecond
+}
 
 func decodeJSON[T any](t *testing.T, data string) T {
 	t.Helper()

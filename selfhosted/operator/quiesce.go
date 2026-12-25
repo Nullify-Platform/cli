@@ -23,7 +23,8 @@ const (
 // starts. Releases can share a Job namespace.
 const jobOwnerLabel = "nullify.io/job-owner"
 
-const pollInterval = 2 * time.Second
+// pollInterval is the time between two reads of a state that a command waits for.
+var pollInterval = 2 * time.Second
 
 // otherSessions names the sessions of clients other than this one on a
 // database. PostgreSQL hides the type of a session of another role from a role
