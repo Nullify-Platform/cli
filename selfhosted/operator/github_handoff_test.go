@@ -100,7 +100,7 @@ func (f *fakeGitHubApps) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == "/app/hook/config":
 		_ = json.NewEncoder(w).Encode(f.hook)
 	case path == "/app":
-		app := githubApp{Slug: "nullify-acme", ClientID: "Iv1.new", Permissions: perms, Events: githubAppEvents}
+		app := githubApp{Slug: "nullify-acme", ClientID: "Iv1.new", Permissions: requiredGitHubPermissions(true), Events: githubAppEvents}
 		if f.fewerEvents {
 			app.Events = githubAppEvents[1:]
 		}
