@@ -195,13 +195,21 @@ func (r *installRun) wizard(ctx context.Context, p *prompter, apply bool) error 
 // install installs a new release from the chart. Without -f files it asks
 // the wizard questions and writes the values file first; with
 // --create-secrets it also creates the Secrets that file names.
-func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *answers) error {
+func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *answers) (err error) {
 	run, err := prepareInstall(ctx, k, p, o, a, true)
 	if err != nil {
 		return err
 	}
 	defer run.cleanup()
+	ctx, stop := interruptible(ctx)
+	defer stop()
+	hint, next := "helm did not start, and the Secrets that this run made stay", ""
 	o, values, retryHint := run.o, run.values, run.retryHint
+	var flags []string
+	if retryHint != "" {
+		flags = append(flags, "force")
+	}
+	defer func() { err = stoppedRun(ctx, err, hint, next, flags...) }()
 
 	if err := ensureNamespace(ctx, k); err != nil {
 		return fmt.Errorf("%w%s", err, retryHint)
@@ -235,19 +243,17 @@ func install(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *ans
 		r := &report{out: k.stdout}
 		preflight(ctx, k, values, r)
 		checkLicense(ctx, k, values, r)
-		podCtx, stop := interruptible(ctx)
-		defer stop()
-		checkPlannedPods(podCtx, k, values, false, r)
-		if err := interruption(podCtx); err != nil {
+		checkPlannedPods(ctx, k, values, false, r)
+		if err := interruption(ctx); err != nil {
 			return fmt.Errorf("preflight: %w%s", err, retryHint)
 		}
-		stop()
 		if err := r.result(); err != nil {
 			return fmt.Errorf("preflight: %w (resolve the failed checks before retrying)%s", err, retryHint)
 		}
 	}
 
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: installing release %s from %s\n", k.release, o.chart.ref)
+	hint, next = fmt.Sprintf("release %s can be partly installed", k.release), "status"
 	hooks := followHookLogs(ctx, k)
 	err = k.helmWait(ctx, o.timeout, args...)
 	hooks.stop()

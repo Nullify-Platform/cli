@@ -370,6 +370,9 @@ func checkInstalledLicense(ctx context.Context, k *kube, values *chartValues, r 
 		}
 	}
 	result := licenseResultFor(summary, err, installID, time.Now(), profile)
+	if err == nil && ownLicenseSecret(k, values) {
+		result.detail += ". " + licenseNoRenewal
+	}
 	r.add(result)
 	return summary, err == nil && result.status != statusFail
 }

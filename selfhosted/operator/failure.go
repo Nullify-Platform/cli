@@ -191,6 +191,17 @@ func (s *settings) failed(cmd *cobra.Command, args []string, err error) error {
 	case ErrSetupIncomplete:
 		f.next = s.sameCommand(cmd, args)
 	case ErrInterrupted:
+		var run *interruptedRun
+		if errors.As(err, &run) {
+			for _, name := range run.flags {
+				_ = cmd.Flags().Set(name, "true")
+			}
+			f.next, f.retrySafe = s.sameCommand(cmd, args), run.next == ""
+			if run.next != "" {
+				f.next = "nullify selfhosted " + run.next + s.targetFlags()
+			}
+			break
+		}
 		if s.changesCluster(cmd) && s.commandName(cmd) != "selfhosted doctor" {
 			f.next = "nullify selfhosted " + class.next + s.targetFlags()
 			break

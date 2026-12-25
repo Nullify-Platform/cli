@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+
+	"github.com/spf13/cobra"
 )
 
 // licenseSyncAnnotation is the annotation of the licence Secret in which the
@@ -49,14 +51,28 @@ func checkLicenseSync(ctx context.Context, k *kube, values *chartValues, r *repo
 
 // licenseSyncSecret returns the licence Secret that the licence sync of the
 // release keeps current, and false when the release does not sync its
-// licence. The chart syncs the Secret of the release, <release>-license, on a
-// connected install. license.existingSecret empty or with that name is the
-// same Secret. A Secret with another name belongs to the operator, and the
-// chart does not sync it.
+// licence. The chart syncs the Secret of the release on a connected install.
 func licenseSyncSecret(k *kube, values *chartValues) (string, bool) {
-	secret := name(k.release, "license")
-	if values.License.ExistingSecret != "" && values.License.ExistingSecret != secret {
-		return "", false
+	return name(k.release, "license"), !ownLicenseSecret(k, values) && values.InstallProfile().UsesCloudBilling()
+}
+
+// ownLicenseSecret reports a licence Secret that belongs to the operator:
+// license.existingSecret names another Secret than <release>-license. The
+// chart does not sync it.
+func ownLicenseSecret(k *kube, values *chartValues) bool {
+	return values.License.ExistingSecret != "" && values.License.ExistingSecret != name(k.release, "license")
+}
+
+// installedRenewalNote returns licenseNoRenewal for an installed release whose
+// licence Secret belongs to the operator, else an empty string.
+func installedRenewalNote(cmd *cobra.Command, s *settings) (string, error) {
+	k, err := s.kube(cmd)
+	if err != nil {
+		return "", err
 	}
-	return secret, values.InstallProfile().UsesCloudBilling()
+	values, _, err := installedValues(cmd.Context(), k)
+	if err != nil || !ownLicenseSecret(k, values) {
+		return "", err
+	}
+	return licenseNoRenewal, nil
 }
