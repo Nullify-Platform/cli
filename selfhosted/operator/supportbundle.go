@@ -447,7 +447,10 @@ func (b *bundle) writeFailures() error {
 }
 
 func redactBundleOutput(data []byte) []byte {
-	return []byte(redactEmbeddedCredentials(string(redactLogLines(data))))
+	text := string(data)
+	first := redactEmbeddedCredentials(redactLogLines(redact.FirstField(text), redact.FirstField))
+	second := redactEmbeddedCredentials(redact.Text(redactLogLines(text, redact.Text)))
+	return []byte(redact.Both(first, second))
 }
 
 // redactEmbeddedCredentials masks the credentials that redact.Text
@@ -500,18 +503,14 @@ func redactDollarQuotedPasswords(text string) string {
 	}
 }
 
-func redactLogLines(data []byte) []byte {
-	text := redact.Text(string(data))
-	if !strings.Contains(text, "[pod/") {
-		return []byte(text)
-	}
-
+// redactLogLines masks each JSON log line of a pod.
+func redactLogLines(text string, mask func(string) string) string {
 	var output strings.Builder
 	for line := range strings.SplitAfterSeq(text, "\n") {
 		prefix, entry, found := strings.Cut(line, "] ")
 		if found && strings.HasPrefix(prefix, "[pod/") && strings.HasPrefix(entry, "{") {
 			payload, newline := strings.CutSuffix(entry, "\n")
-			output.WriteString(prefix + "] " + redact.Text(payload))
+			output.WriteString(prefix + "] " + mask(payload))
 			if newline {
 				output.WriteByte('\n')
 			}
@@ -519,7 +518,7 @@ func redactLogLines(data []byte) []byte {
 		}
 		output.WriteString(line)
 	}
-	return []byte(output.String())
+	return output.String()
 }
 
 // redactBundleValues masks the credentials of the values of the release for

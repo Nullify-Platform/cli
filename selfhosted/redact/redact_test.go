@@ -1,6 +1,7 @@
 package redact
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -214,5 +215,97 @@ func TestURLsWithADottedUserAndADigitPasswordReadAsAHostAndPort(t *testing.T) {
 		"dial postgres://svc.user:5432?kept@db.example.test/app",
 	} {
 		require.Equal(t, text, Text(text))
+	}
+}
+
+func TestTextMasksEachCredential(t *testing.T) {
+	const canary = "a1B2a1B2a1B2a1B2"
+	for i, tt := range []struct{ input, want string }{
+		{"password=ab," + canary, "password=[REDACTED]"},
+		{"password=ab;" + canary, "password=[REDACTED]"},
+		{"password=ab}" + canary, "password=[REDACTED]"},
+		{"dbPassword: ab,;}" + canary + ", then", "dbPassword: [REDACTED], then"},
+		{"password=," + canary, "password=[REDACTED]"},
+		{"password=" + canary + ",user=bob", "password=[REDACTED],user=bob"},
+		{"password=ab,token=" + canary, "password=[REDACTED],token=[REDACTED]"},
+		{"password=ab,token= " + canary, "password=[REDACTED],token= [REDACTED]"},
+		{"AccountName=acme;AccountKey=" + canary + ";EndpointSuffix=core.windows.net", "AccountName=acme;AccountKey=[REDACTED];EndpointSuffix=core.windows.net"},
+		{"{user: bob, password: " + canary + "}", "{user: bob, password: [REDACTED]}"},
+		{`{"msg":"password=` + canary + `","level":"info"} done`, `{"msg":"password=[REDACTED],"level":"info"} done`},
+		{"password=ab,token = " + canary, "password=[REDACTED],token = [REDACTED]"},
+		{"token=ab;password is " + canary, "token=[REDACTED];password is [REDACTED]"},
+		{"password=,secret = " + canary, "password=,secret = [REDACTED]"},
+		{"password=ab,/token: " + canary, "password=[REDACTED]"},
+		{`password=ab,/token="a ` + canary + `"`, "password=[REDACTED]"},
+		{"password='ab,token= " + canary, "password=[REDACTED],token= [REDACTED]"},
+		{`password="a\"` + canary + `" done`, "password=[REDACTED] done"},
+		{"token=" + canary + "},{user:bob}", "token=[REDACTED]},{user:bob}"},
+		{"password=,user=bob", "password=,user=bob"},
+		{"password=ab,dbPassword = " + canary, "password=[REDACTED],dbPassword = [REDACTED]"},
+		{"token=ab;myApiKey : " + canary, "token=[REDACTED];myApiKey : [REDACTED]"},
+		{"password=ab&token = " + canary, "password=[REDACTED]"},
+		{`password="my ` + canary + `\" done`, "password=[REDACTED] done"},
+		{`password="ab\",token="my ` + canary + `" done`, "password=[REDACTED] done"},
+		{`password="ab,` + canary + `",user=bob`, "password=[REDACTED],user=bob"},
+		{"password=ab&newpassword=" + canary, "password=[REDACTED]"},
+		{"token=ab&DB_PASS=" + canary, "token=[REDACTED]"},
+		{"password=ab&PGPASSWORD = " + canary, "password=[REDACTED]"},
+		{"password=ab,/PGPASSWORD = " + canary, "password=[REDACTED]"},
+		{"password=ab,(DB_PASS = " + canary + ")", "password=[REDACTED]"},
+		{"DB_PASS=ab|token: " + canary, "DB_PASS=[REDACTED]"},
+		{"DB_PASS= token = " + canary, "DB_PASS= [REDACTED]"},
+		{"password=token=" + canary, "password=[REDACTED]"},
+		{"password=" + canary + "_token=x", "password=[REDACTED]"},
+		{"password=" + canary + "-api-key: x", "password=[REDACTED]"},
+		{"token=" + canary + ".client_secret=y,user=bob", "token=[REDACTED],user=bob"},
+		{"secret=" + canary + "Password=1", "secret=[REDACTED]"},
+	} {
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			require.Equal(t, tt.want, Text(tt.input))
+		})
+	}
+}
+
+func TestTextMasksMoreCredentials(t *testing.T) {
+	const canary = "a1B2a1B2a1B2a1B2"
+	for i, address := range []string{
+		"https://acme.webhook.office.com/webhookb2/11111111-2222@33333333-4444/IncomingWebhook/" + canary + "/55555555-6666",
+		"https://outlook.office.com/webhook/11111111-2222@33333333-4444/IncomingWebhook/" + canary + "/55555555-6666",
+		"https://prod-1.westus.logic.azure.com:443/workflows/a/triggers/manual/paths/invoke?api-version=1&sig=" + canary,
+		"https://discord.com/api/webhooks/123456/" + canary,
+		"https://discordapp.com/api/v10/webhooks/123456/" + canary,
+		"https://hooks.slack-gov.com/services/T0000/B0000/" + canary,
+		"https://api.telegram.org/bot123456:" + canary + "/sendMessage",
+		"https://API.telegram.org/bot123456%3A" + canary + "/sendMessage",
+		"https://api.telegram.org/file/bot123456:" + canary + "/a.jpg",
+		"https://discord.com:443/api/webhooks/123456/" + canary,
+		`https:\/\/discord.com\/api\/webhooks\/123456\/` + canary,
+		`https:\/\/acme.webhook.office.com\/webhookb2\/1111-2222@3333\/IncomingWebhook\/` + canary + `\/5555`,
+		`https:\/\/hooks.slack.com\/services\/T0000\/B0000\/` + canary,
+		"https://discord.com/api/webhooks/123456/abc?signature=" + canary,
+	} {
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			got := Text("post " + address + " failed: 404")
+			require.NotContains(t, got, canary)
+			require.Contains(t, got, " failed: 404")
+		})
+	}
+	for _, kept := range []string{
+		"see https://learn.microsoft.com/en-us/microsoftteams/platform/webhooks for setup",
+		"see https://discord.com/developers/docs/resources/webhook for setup",
+	} {
+		require.Equal(t, kept, Text(kept))
+	}
+}
+
+// BenchmarkText has lines of 5 MiB without a space.
+func BenchmarkText(b *testing.B) {
+	for i, field := range []string{"token=a,x=1,", "password="} {
+		line := strings.Repeat(field, 5<<20/len(field))
+		b.Run(strconv.Itoa(i), func(b *testing.B) {
+			for b.Loop() {
+				Text(line)
+			}
+		})
 	}
 }
