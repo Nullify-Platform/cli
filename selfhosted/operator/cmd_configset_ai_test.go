@@ -284,9 +284,9 @@ func TestConfigSetDoesTheRestartThatAnEarlierRunDidNotDo(t *testing.T) {
 		wantOrder []string
 	}{
 		{name: "new values and a new key", args: []string{"features.dast=true"}, secret: oldKey,
-			wantOrder: []string{write, restart, status, clear, stored}},
+			wantOrder: []string{write, stored, restart, status, clear}},
 		{name: "a restart that fails keeps the mark and the new values", args: []string{"features.dast=true"}, secret: oldKey, responses: []response{failedRestart}, wantErr: ErrCommand,
-			wantOrder: []string{write, restart, stored}},
+			wantOrder: []string{write, stored, restart}},
 		{name: "the same key after a failed restart", secret: fmt.Sprintf(`{"metadata":{"name":"nullify-ai","annotations":{%q:"true"}},"data":{"fireworks-api-key":%q}}`, unreadKeysAnnotation, newKey),
 			wantOrder: []string{restart, status, clear}},
 		{name: "the same key that the Deployments read", secret: fmt.Sprintf(`{"metadata":{"name":"nullify-ai"},"data":{"fireworks-api-key":%q}}`, newKey)},

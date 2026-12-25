@@ -53,6 +53,7 @@ func proveGitHubSecrets(ctx context.Context, k *kube, cfg resolvedGitHubCreate) 
 		if err := ensureNamespace(ctx, k); err != nil {
 			return err
 		}
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: made the namespace %s for the Secret of the GitHub App\n", k.namespace)
 		err = proveSecretWrite(ctx, k, cfg.secretName, "private-key")
 	}
 	if err != nil || cfg.identityMode != "dex" {

@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
@@ -766,22 +767,64 @@ func checkCapacity(ctx context.Context, k *kube, values *chartValues, r *report)
 	}
 }
 
+// sandboxRoom is the size of a sandbox Pod, or what a node has for one. A nil
+// disk is a node that reports no ephemeral storage: it takes every disk size.
+type sandboxRoom struct {
+	resources
+	disk *int64
+}
+
+func (r sandboxRoom) holds(size sandboxRoom) bool {
+	return size.fitsIn(r.resources) && (r.disk == nil || *size.disk <= *r.disk)
+}
+
+func (r sandboxRoom) String() string {
+	if r.disk == nil {
+		return r.resources.String()
+	}
+	return fmt.Sprintf("%s, %.0f GiB ephemeral storage", r.resources, math.Floor(float64(*r.disk)/(1<<30)))
+}
+
+// sandboxRoomOf converts quantities by resource name, such as the allocatable
+// of a node, into a sandboxRoom.
+func sandboxRoomOf(quantities map[string]string) (sandboxRoom, error) {
+	amount, err := requestsOf(quantities)
+	if err != nil {
+		return sandboxRoom{}, err
+	}
+	disk, err := parseMemory(cmp.Or(quantities["ephemeral-storage"], "0"))
+	if err != nil {
+		return sandboxRoom{}, fmt.Errorf("decode ephemeral-storage %q: %w", quantities["ephemeral-storage"], err)
+	}
+	if disk == 0 {
+		return sandboxRoom{resources: amount}, nil
+	}
+	return sandboxRoom{resources: amount, disk: &disk}, nil
+}
+
+func sandboxSize(milliCPU, memoryGiB, diskGiB int64) sandboxRoom {
+	return sandboxRoom{resources: resources{milliCPU: milliCPU, memory: memoryGiB << 30}, disk: new(diskGiB << 30)}
+}
+
 // sandboxShape is one size of a sandbox Pod, with requests equal to limits,
 // and the repositories that the release scans in it.
 type sandboxShape struct {
 	tier         string
-	size         resources
+	size         sandboxRoom
 	repositories string
 }
 
-// sandboxShapes are the sandbox sizes from small to large. The small tier
-// has the CPU of the medium tier and less memory, so the medium tier stands
-// for both. No value of the chart caps a tier of a Kubernetes sandbox.
+// smallestSandboxRoom is smallestSandbox with its disk. The sandbox launcher
+// caps a larger tier to the largest sandbox node, but never below this size.
+var smallestSandboxRoom = sandboxRoom{resources: smallestSandbox, disk: new(int64(60) << 30)}
+
+// sandboxShapes are the sandbox sizes that a node can cap, from small to
+// large.
 var sandboxShapes = []sandboxShape{
-	{tier: "medium", size: resources{milliCPU: 4000, memory: 16 << 30}, repositories: "most repositories"},
-	{tier: "large", size: resources{milliCPU: 8000, memory: 32 << 30},
+	{tier: "medium", size: sandboxSize(4000, 16, 100), repositories: "most repositories"},
+	{tier: "large", size: sandboxSize(8000, 32, 120),
 		repositories: "Maven, Gradle and sbt builds, repositories with more than 50 projects, and inputs of more than 1.5 GiB"},
-	{tier: "xlarge", size: resources{milliCPU: 8000, memory: 36 << 30},
+	{tier: "xlarge", size: sandboxSize(8000, 36, 150),
 		repositories: "repositories with more than 200 projects or more than 3 GiB of input"},
 }
 
@@ -796,14 +839,15 @@ func resident(owners []ownerReference, annotations map[string]string) bool {
 
 // sandboxFitResult checks the sizes of sandbox Pod that the Ready, uncordoned
 // nodes that accept the sandbox Pods (the nodeSelector and tolerations of
-// advanced.jobs.sandbox) can take, after the requests of the DaemonSet and
-// static Pods on them. The sandbox launcher caps a size to the largest sandbox
-// node, and refuses a node with less than the smallest tier. It fails when no
-// node can take the medium tier: most scans then run with less than they need,
-// or do not start. It warns when autoscaler names what can add a larger node,
-// when no node can take a larger tier, and names the repositories whose scans
-// then run capped, or when no node accepts the sandbox Pods.
-func sandboxFitResult(list nodeList, pods requestedPods, sandbox podSpec, autoscaler string) (checkResult, error) {
+// advanced.jobs.sandbox) can take. The room of a node is its allocatable less
+// headroom (advanced.jobs.sandbox.nodeHeadroom), which the sandbox launcher
+// leaves to the DaemonSet and static Pods, or less the requests of these Pods
+// when they are higher, because the scheduler counts them. It fails when no
+// node can take the smallest sandbox: the launcher then refuses every sandbox.
+// It only warns when autoscaler names what can add a larger node, when no node
+// can take a larger tier, with the repositories whose scans then run capped,
+// or when no node accepts the sandbox Pods.
+func sandboxFitResult(list nodeList, pods requestedPods, sandbox podSpec, headroom sandboxRoom, autoscaler string) (checkResult, error) {
 	allocated := map[string]resources{}
 	for _, pod := range pods.Items {
 		if pod.Spec.NodeName == "" || pod.Status.Phase == "Succeeded" || pod.Status.Phase == "Failed" {
@@ -820,24 +864,29 @@ func sandboxFitResult(list nodeList, pods requestedPods, sandbox podSpec, autosc
 	}
 
 	var accepting []string
-	fits := make([]bool, len(sandboxShapes))
+	usable, fits := false, make([]bool, len(sandboxShapes))
 	for _, n := range list.Items {
 		if n.Spec.Unschedulable || !n.ready() || !sandbox.accepts(n) {
 			continue
 		}
-		allocatable, err := requestsOf(n.Status.Allocatable)
+		free, err := sandboxRoomOf(n.Status.Allocatable)
 		if err != nil {
 			return checkResult{}, fmt.Errorf("node %s: %w", n.Metadata.Name, err)
 		}
-		free := allocatable.minus(allocated[n.Metadata.Name])
+		used := allocated[n.Metadata.Name]
+		free.resources = free.minus(resources{max(used.milliCPU, headroom.milliCPU), max(used.memory, headroom.memory)})
+		if free.disk != nil && headroom.disk != nil {
+			free.disk = new(*free.disk - *headroom.disk)
+		}
 		accepting = append(accepting, fmt.Sprintf("%s has %s free", n.Metadata.Name, free))
+		usable = usable || free.holds(smallestSandboxRoom)
 		for i, shape := range sandboxShapes {
-			fits[i] = fits[i] || shape.size.fitsIn(free)
+			fits[i] = fits[i] || free.holds(shape.size)
 		}
 	}
 
 	largest := sandboxShapes[len(sandboxShapes)-1].size
-	fix := fmt.Sprintf("add sandbox nodes with at least %s allocatable after their DaemonSets (for example 16 vCPU and 64 GiB), and select them with advanced.jobs.sandbox.nodeSelector and tolerations (sizing.md)", largest)
+	fix := fmt.Sprintf("add sandbox nodes with at least %s allocatable after advanced.jobs.sandbox.nodeHeadroom and their DaemonSets (for example 16 vCPU, 64 GiB and a 200 GB disk), and select them with advanced.jobs.sandbox.nodeSelector and tolerations (sizing.md)", largest)
 	nodes := strings.Join(accepting, "; ")
 	tooSmall, addedBy, override := statusFail, "", ". If a node autoscaler adds nodes for Pending Pods, pass --node-autoscaler"
 	if autoscaler != "" {
@@ -854,13 +903,13 @@ func sandboxFitResult(list nodeList, pods requestedPods, sandbox podSpec, autosc
 		return checkResult{check: sandboxCapacityCheck, status: statusWarn,
 			detail: "no Ready node accepts the sandbox Pods now (advanced.jobs.sandbox.nodeSelector and tolerations)",
 			fix:    "when no node autoscaler adds them: " + fix}, nil
-	case !fits[0]:
+	case !usable:
 		return checkResult{check: sandboxCapacityCheck, status: tooSmall,
-			detail: fmt.Sprintf("no sandbox node can take %s; their scans run with less CPU and memory than they need, or do not start (%s)%s", strings.Join(missing, ", nor "), nodes, addedBy),
+			detail: fmt.Sprintf("no sandbox node can take the smallest sandbox (%s), so the release refuses every sandbox and the scans that need one do not run (%s)%s", smallestSandboxRoom, nodes, addedBy),
 			fix:    fix + override}, nil
 	case len(missing) > 0:
 		return checkResult{check: sandboxCapacityCheck, status: statusWarn,
-			detail: fmt.Sprintf("no sandbox node can take %s; their scans run capped to the largest sandbox node, slower, and can run out of memory (%s)", strings.Join(missing, ", nor "), nodes),
+			detail: fmt.Sprintf("no sandbox node can take %s; their scans run capped to the largest sandbox node, slower, and can run out of memory or disk (%s)", strings.Join(missing, ", nor "), nodes),
 			fix:    fix}, nil
 	}
 	return checkResult{check: sandboxCapacityCheck, status: statusPass,
@@ -880,7 +929,16 @@ func checkSandboxCapacity(ctx context.Context, k *kube, values *chartValues, r *
 		return
 	}
 	sandbox := podSpec{NodeSelector: values.Advanced.Jobs.Sandbox.NodeSelector, Tolerations: values.Advanced.Jobs.Sandbox.Tolerations}
-	result, err := sandboxFitResult(nodes, pods, sandbox, nodeAutoscaler(ctx, k, nodes))
+	quantities := map[string]string{}
+	for name, quantity := range values.Advanced.Jobs.Sandbox.NodeHeadroom {
+		quantities[name] = string(quantity)
+	}
+	headroom, err := sandboxRoomOf(quantities)
+	if err != nil {
+		r.warn(sandboxCapacityCheck, "advanced.jobs.sandbox.nodeHeadroom: "+err.Error())
+		return
+	}
+	result, err := sandboxFitResult(nodes, pods, sandbox, headroom, nodeAutoscaler(ctx, k, nodes))
 	if err != nil {
 		r.warn(sandboxCapacityCheck, err.Error())
 		return

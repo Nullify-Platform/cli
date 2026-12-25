@@ -202,7 +202,7 @@ func (r *setupRun) createGitHubApp(ctx context.Context) error {
 		return err
 	}
 	if err != nil {
-		return fmt.Errorf("create the GitHub App: %w. Nothing else changed; run setup again, or create the App with nullify selfhosted github create", err)
+		return fmt.Errorf("create the GitHub App: %w. Run setup again, or create the App with nullify selfhosted github create", err)
 	}
 	if err := setGitHubWebhook(ctx, client, cfg.baseURL, conv, cfg.webhookOrigin()+githubWebhookPath); err != nil {
 		r.say("%s", webhookNotSet(conv.Slug, err))

@@ -470,6 +470,7 @@ type advancedValues struct {
 			NodeSelector     map[string]string `json:"nodeSelector"`
 			Tolerations      []toleration      `json:"tolerations"`
 			SecurityGroupIDs []string          `json:"securityGroupIds"`
+			NodeHeadroom     map[string]scalar `json:"nodeHeadroom"`
 		} `json:"sandbox"`
 	} `json:"jobs"`
 	StorageClassName string `json:"storageClassName"`
