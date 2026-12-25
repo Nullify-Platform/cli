@@ -2,9 +2,9 @@ package operator
 
 import (
 	"bytes"
-	"fmt"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
