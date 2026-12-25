@@ -298,6 +298,7 @@ func (f *fakeOkta) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 func TestOktaEnsureApp(t *testing.T) {
 	t.Setenv("TEST_OKTA_TOKEN", "okta-token")
+	const assign = "assign the application Nullify to your people in Okta, Assignments."
 	nullifyApp := `{"id":"0oa1","label":"Nullify","signOnMode":"OPENID_CONNECT","credentials":{"oauthClient":{"client_id":"0oaclient"}},"settings":{"oauthClient":{"redirect_uris":["https://nullify.example.com/api/auth/oidc/callback"]}}}`
 	tests := []struct {
 		name         string
@@ -314,20 +315,20 @@ func TestOktaEnsureApp(t *testing.T) {
 		wantErr      error
 	}{
 		{name: "no application: Okta creates it", listed: `[{"id":"0oa9","label":"Other","signOnMode":"OPENID_CONNECT"}]`, token: "env:TEST_OKTA_TOKEN",
-			wantWrites: []string{"/api/v1/apps"}, wantClientID: "0oaclientnew", wantKnown: map[string]string{"client-secret": "made-secret"}},
+			wantWrites: []string{"/api/v1/apps"}, wantClientID: "0oaclientnew", wantKnown: map[string]string{"client-secret": "made-secret"}, wantNext: []string{assign}},
 		{name: "the application and the secret of the release are reused", listed: "[" + nullifyApp + "]", token: "env:TEST_OKTA_TOKEN",
 			clientID: "0oaclient", existing: map[string][]byte{"client-secret": []byte("kept-secret")},
-			wantClientID: "0oaclient", wantKnown: map[string]string{"client-secret": "kept-secret"}},
+			wantClientID: "0oaclient", wantKnown: map[string]string{"client-secret": "kept-secret"}, wantNext: []string{assign}},
 		{name: "the application is reused with a new secret when the release has none for it", listed: "[" + nullifyApp + "]", secrets: `[{"id":"ocs0"}]`, token: "env:TEST_OKTA_TOKEN",
 			clientID: "0oaother", existing: map[string][]byte{"client-secret": []byte("other-secret")},
-			wantWrites: []string{"/api/v1/apps/0oa1/credentials/secrets"}, wantClientID: "0oaclient", wantKnown: map[string]string{"client-secret": "rotated-secret"}},
+			wantWrites: []string{"/api/v1/apps/0oa1/credentials/secrets"}, wantClientID: "0oaclient", wantKnown: map[string]string{"client-secret": "rotated-secret"}, wantNext: []string{assign}},
 		{name: "an application with two client secrets gets no third", listed: "[" + nullifyApp + "]", secrets: `[{"id":"ocs0"},{"id":"ocs1"}]`, token: "env:TEST_OKTA_TOKEN",
 			clientID: "0oaother", existing: map[string][]byte{"client-secret": []byte("other-secret")}, wantErr: ErrInvalidOption},
 		{name: "two applications of the name", listed: "[" + nullifyApp + "," + strings.Replace(nullifyApp, "0oa1", "0oa2", 1) + "]", token: "env:TEST_OKTA_TOKEN", wantErr: ErrInvalidOption},
 		{name: "an application with the redirect URIs of another install is refused", listed: "[" + strings.Replace(nullifyApp, "nullify.example.com", "staging.example.com", 1) + "]", secrets: `[{"id":"ocs0"}]`, token: "env:TEST_OKTA_TOKEN", wantErr: ErrInvalidOption},
 		{name: "the application of the release is reused after a change of domain", listed: "[" + strings.Replace(nullifyApp, "nullify.example.com", "old.example.com", 1) + "]", token: "env:TEST_OKTA_TOKEN",
 			clientID: "0oaclient", existing: map[string][]byte{"client-secret": []byte("kept-secret")},
-			wantClientID: "0oaclient", wantKnown: map[string]string{"client-secret": "kept-secret"}, wantNext: []string{"on the General tab of Okta application 0oa1, add the sign-in redirect URIs https://nullify.example.com/api/auth/oidc/callback and https://nullify.example.com/api/auth/cli/callback. Sign-in fails until it has them."}},
+			wantClientID: "0oaclient", wantKnown: map[string]string{"client-secret": "kept-secret"}, wantNext: []string{assign, "on the General tab of Okta application 0oa1, add the sign-in redirect URIs https://nullify.example.com/api/auth/oidc/callback and https://nullify.example.com/api/auth/cli/callback. Sign-in fails until it has them."}},
 		{name: "Okta refuses the token", refuse: true, token: "env:TEST_OKTA_TOKEN", wantErr: ErrInvalidOption},
 	}
 	for _, tt := range tests {
