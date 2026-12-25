@@ -5,6 +5,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -21,7 +22,7 @@ const (
 	maskedKey = "[REDACTED]"
 	// heldLines is more than the lines of a private key of 16384 bits.
 	heldLines = 250
-	// heldTime is longer than kubectl needs between two lines of one message.
+	// heldTime is longer than kubectl needs for the lines of one message.
 	heldTime = 2 * time.Second
 )
 
@@ -31,7 +32,7 @@ const (
 // to one until the last line of the key, heldLines lines or heldTime.
 type logWriter struct {
 	out  io.Writer
-	now  func() time.Time
+	lock sync.Mutex
 	line []byte
 	keys map[string]*keyLines
 }
@@ -42,25 +43,27 @@ type keyLines struct {
 	// open is true after the first line of a private key.
 	open bool
 	held []string
-	last time.Time
+	// masked is the number of lines in which encoded text is masked, because
+	// the lines before them were written without the last line of the key.
+	masked int
+	// timer writes the held lines, and starts with the first of them.
+	timer *time.Timer
 }
 
 // maskLog masks the credentials in a whole log.
 func maskLog(log string) string {
 	var out bytes.Buffer
-	w := &logWriter{out: &out, now: time.Now}
+	w := &logWriter{out: &out}
 	_, _ = w.Write([]byte(log))
 	w.flush()
 	return out.String()
 }
 
 func (w *logWriter) Write(p []byte) (int, error) {
+	w.lock.Lock()
+	defer w.lock.Unlock()
+
 	var text strings.Builder
-	for _, source := range sortedKeys(w.keys) {
-		if key := w.keys[source]; w.now().Sub(key.last) > heldTime {
-			text.WriteString(key.release())
-		}
-	}
 	w.line = append(w.line, p...)
 	end := bytes.LastIndexByte(w.line, '\n') + 1
 	for line := range strings.Lines(string(w.line[:end])) {
@@ -75,6 +78,9 @@ func (w *logWriter) Write(p []byte) (int, error) {
 
 // flush writes the last line when it has no line end, and the held lines.
 func (w *logWriter) flush() {
+	w.lock.Lock()
+	defer w.lock.Unlock()
+
 	text := ""
 	if len(w.line) > 0 {
 		text = w.maskKey(string(w.line))
@@ -99,15 +105,51 @@ func (w *logWriter) print(text string) error {
 	return err
 }
 
-// release returns the held lines, because no last line of a private key came.
-// After a first line, it masks the encoded text in them.
-func (l *keyLines) release() string {
-	text := strings.Join(l.held, "")
-	if l.open {
-		text = encodedText.ReplaceAllString(text, maskedKey)
+// hold keeps a line, and writes the held lines after heldTime.
+func (w *logWriter) hold(key *keyLines, line string) {
+	key.held = append(key.held, line)
+	if key.timer != nil {
+		return
 	}
-	l.open, l.held = false, nil
-	return text
+	var timer *time.Timer
+	timer = time.AfterFunc(heldTime, func() {
+		w.lock.Lock()
+		defer w.lock.Unlock()
+		if key.timer == timer {
+			_ = w.print(key.release())
+		}
+	})
+	key.timer = timer
+}
+
+// drop forgets the held lines.
+func (l *keyLines) drop() {
+	if l.timer != nil {
+		l.timer.Stop()
+	}
+	l.open, l.held, l.timer = false, nil, nil
+}
+
+// release returns the held lines, because no last line of a private key came.
+// After a first line, it masks the encoded text in them and in the next lines.
+func (l *keyLines) release() string {
+	if l.open {
+		l.masked = len(l.held) + heldLines
+	}
+	var text strings.Builder
+	for _, line := range l.held {
+		text.WriteString(l.mask(line))
+	}
+	l.drop()
+	return text.String()
+}
+
+func (l *keyLines) mask(line string) string {
+	if l.masked == 0 {
+		return line
+	}
+	l.masked--
+	return encodedText.ReplaceAllString(line, maskedKey)
 }
 
 // maskKey returns what to write for a line of the log. That is nothing for a
@@ -138,7 +180,8 @@ func (w *logWriter) maskKey(line string) string {
 		default:
 			before += maskedKey
 		}
-		key.open, key.held = false, nil
+		key.drop()
+		key.masked = 0
 		if before == "" && strings.TrimSpace(rest) == "" {
 			return ""
 		}
@@ -146,15 +189,15 @@ func (w *logWriter) maskKey(line string) string {
 	}
 	if begin != nil {
 		held := key.release()
-		key.open, key.last = true, w.now()
+		key.open = true
 		return held + source + entry[:begin[0]] + maskedKey + "\n"
 	}
 
 	text := strings.TrimSpace(entry)
 	if !key.open && !encodedLine.MatchString(text) && (len(key.held) == 0 || !encodedEnd.MatchString(text)) {
-		return key.release() + source + entry
+		return key.release() + key.mask(source+entry)
 	}
-	key.held, key.last = append(key.held, line), w.now()
+	w.hold(key, line)
 	if len(key.held) > heldLines {
 		return key.release()
 	}

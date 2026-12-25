@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -49,7 +50,7 @@ func TestLogWriterMasksAKeyThatArrivesInParts(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
-			w := &logWriter{out: &out, now: time.Now}
+			w := &logWriter{out: &out}
 
 			for _, part := range tt.parts {
 				n, err := w.Write([]byte(part))
@@ -119,31 +120,37 @@ func bundleText(t *testing.T, path string) string {
 	return text.String()
 }
 
-// TestLogWriterReleasesHeldLinesInAFollowedLog writes the next line after each
-// pause.
+// TestLogWriterReleasesHeldLinesInAFollowedLog writes a part each second, and
+// then nothing more.
 func TestLogWriterReleasesHeldLinesInAFollowedLog(t *testing.T) {
+	record := func(text string) string { return `{"msg":"` + text + `"}` + "\n" }
 	for _, tt := range []struct {
 		name  string
-		pause time.Duration
+		parts []string
+		quiet time.Duration
 		want  string
 	}{
-		{name: "a short pause", pause: heldTime, want: "no [REDACTED]\n"},
-		{name: "a long pause", pause: heldTime + time.Second, want: "no [REDACTED]\nuse the default\nready\n"},
+		{name: "before the time", parts: []string{"no " + keyBegin + "\n", "use the default\n"}, quiet: time.Second, want: "no [REDACTED]\n"},
+		{name: "the log is quiet", parts: []string{"no " + keyBegin + "\n", "use the default\n"}, quiet: time.Minute, want: "no [REDACTED]\nuse the default\n"},
+		{name: "a line each second", parts: []string{"no " + keyBegin + "\n", "one a\n", "two b\n", "three c\n", "four d\n"}, quiet: 0, want: "no [REDACTED]\none a\ntwo b\nthree c\nfour d\n"},
+		{name: "a pause inside a key", parts: []string{record(keyBegin), record(keyLine1), record("a b"), record("a b"), record(keyLine1), record(keyEnd)}, quiet: time.Minute,
+			want: `{"msg":"[REDACTED]` + "\n" + record("[REDACTED]") + record("a b") + record("a b") + record("[REDACTED]") + record("[REDACTED]")},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			var out bytes.Buffer
-			now := time.Now()
-			w := &logWriter{out: &out, now: func() time.Time { return now }}
+			synctest.Test(t, func(t *testing.T) {
+				var out bytes.Buffer
+				w := &logWriter{out: &out}
 
-			for _, part := range []string{"no " + keyBegin + "\n", "use the default\n"} {
-				_, err := w.Write([]byte(part))
-				require.NoError(t, err)
-			}
-			now = now.Add(tt.pause)
-			_, err := w.Write([]byte("ready\n"))
+				for _, part := range tt.parts {
+					_, err := w.Write([]byte(part))
+					require.NoError(t, err)
+					time.Sleep(time.Second)
+				}
+				time.Sleep(tt.quiet)
+				synctest.Wait()
 
-			require.NoError(t, err)
-			require.Equal(t, tt.want, out.String())
+				require.Equal(t, tt.want, out.String())
+			})
 		})
 	}
 }
@@ -154,6 +161,8 @@ func TestLastErrorMasksAKey(t *testing.T) {
 	}{
 		{name: "the log ends inside a key", log: "starting\n" + keyBegin + "\n" + keyLine1, want: "[REDACTED]"},
 		{name: "an error after a message that names the first line", log: "no " + keyBegin + "\nerror: no file\n", want: "error: no file"},
+		{name: "a JSON error that names the first line", log: `{"level":"error","msg":"no ` + keyBegin + ` in the file"}` + "\n" + `{"level":"info","msg":"stop"}`, want: "no [REDACTED]"},
+		{name: "a key in JSON lines", log: `{"level":"info","msg":"` + keyBegin + `"}` + "\n" + `{"level":"info","msg":"` + keyLine1 + `"}`, want: "[REDACTED]"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, lastError(tt.log))
