@@ -15,7 +15,11 @@ import (
 // TestHealthAndDoctorTellThatSandboxesAreRefused checks that both commands show
 // the state of the database.
 func TestHealthAndDoctorTellThatSandboxesAreRefused(t *testing.T) {
-	const refused = `{"started":"2026-12-25T03:45:55+00:00","refused":2,"since":"2026-12-25T03:58:27+00:00","last":"2026-12-25T03:59:40.5+00:00","reason":"start sandbox guest:\n\u001bopen the port with token=example-canary"}`
+	const (
+		started = `{"kind":"image_sbom","started":"2026-12-25T04:01:31+00:00","recent":true,"refused":0,"since":null,"last":null,"reason":""}`
+		refused = `{"kind":"sbom","started":"2026-12-25T03:45:55+00:00","recent":true,"refused":2,"since":"2026-12-25T03:58:27+00:00","last":"2026-12-25T03:59:40.5+00:00","reason":"start sandbox guest:\n\u001bopen the port with token=example-canary"}`
+		unknown = `{"kind":"native_lockfile","started":null,"recent":false,"refused":0,"since":null,"last":null,"reason":""}`
+	)
 	commands := []struct {
 		name  string
 		check func(context.Context, *kube, *chartValues, *report)
@@ -28,9 +32,11 @@ func TestHealthAndDoctorTellThatSandboxesAreRefused(t *testing.T) {
 		answer response
 		want   string
 	}{
-		{name: "refused", answer: response{out: refused}, want: "WARN  sandbox starts: the release refuses its sandboxes since 2026-12-25T03:58:27Z (2 refused, the last at 2026-12-25T03:59:40Z), so dependency scans do not finish: start sandbox guest: open the port with token=[REDACTED] (fix: "},
-		{name: "a sandbox started again", answer: response{out: `{"started":"2026-12-25T04:01:31+00:00","refused":0,"since":null,"last":null,"reason":""}`}, want: "PASS  sandbox starts: the last sandbox started at 2026-12-25T04:01:31Z\n"},
-		{name: "no sandbox yet", answer: response{out: `{"started":null,"refused":0,"since":null,"last":null,"reason":""}`}, want: "PASS  sandbox starts: no refused sandbox is recorded\n"},
+		{name: "one kind refused", answer: response{out: "[" + started + "," + unknown + "," + refused + "]"}, want: "WARN  sandbox starts: the release refuses sandboxes, so this work does not finish. " +
+			"dependency scan of a repository: refused since 2026-12-25T03:58:27Z (2 times, the last at 2026-12-25T03:59:40Z): start sandbox guest: open the port with token=[REDACTED]; " +
+			"scan of a container image: started at 2026-12-25T04:01:31Z; lockfile of a dependency fix: unknown, no start in the last 7 days (fix: "},
+		{name: "one kind unknown", answer: response{out: "[" + started + "," + unknown + "]"}, want: "PASS  sandbox starts: scan of a container image: started at 2026-12-25T04:01:31Z; lockfile of a dependency fix: unknown, no start in the last 7 days\n"},
+		{name: "no sandbox yet", answer: response{out: "[" + unknown + "]"}, want: "SKIP  sandbox starts: lockfile of a dependency fix: unknown, no start in the last 7 days\n"},
 		{name: "a database that does not answer", answer: response{exit: 1}, want: "WARN  sandbox starts: read the starts of the sandboxes: "},
 	}
 	for _, command := range commands {
@@ -56,28 +62,39 @@ func TestIntegrationSandboxStarts(t *testing.T) {
 	const (
 		table = "CREATE TABLE sandbox_jobs (kind text, state text, backend_handle text, failure_class text, failure_reason text, started_at timestamptz, running_at timestamptz, completed_at timestamptz);\n" +
 			"INSERT INTO sandbox_jobs VALUES "
-		started     = "('image_sbom', 'succeeded', 'job-1', NULL, NULL, '2026-12-25 03:40Z', '2026-12-25 03:45Z', '2026-12-25 03:50Z')"
-		refused     = "('image_sbom', 'failed', NULL, 'start_refused', 'the first reason', '2026-12-25 03:57Z', NULL, '2026-12-25 03:58Z')"
-		again       = "('image_sbom', 'failed', NULL, 'start_refused', 'the last reason', '2026-12-25 03:59Z', NULL, '2026-12-25 04:00Z')"
-		request     = "('native_lockfile_request', 'running', 'job-3', NULL, NULL, '2026-12-25 04:05Z', NULL, NULL)"
-		later       = "('image_sbom', 'running', 'job-2', NULL, NULL, '2026-12-25 03:59Z', '2026-12-25 04:02Z', NULL)"
-		unknown     = "('image_sbom', 'failed', NULL, 'other', 'kubesandbox: the isolation probe did not prove that the network policies are enforced', '2026-12-25 04:03Z', NULL, '2026-12-25 04:04Z')"
-		refusedText = "the release refuses its sandboxes since "
+		started = "('sbom', 'succeeded', 'job-1', NULL, NULL, now() - interval '9 hours', now() - interval '8 hours', now() - interval '8 hours')"
+		refused = "('sbom', 'failed', NULL, 'start_refused', 'the first reason', now() - interval '7 hours', NULL, now() - interval '7 hours')"
+		again   = "('sbom', 'failed', NULL, 'start_refused', 'the last reason', now() - interval '6 hours', NULL, now() - interval '6 hours')"
+		image   = "('image_sbom', 'succeeded', 'job-2', NULL, NULL, now() - interval '5 hours', now() - interval '5 hours', now() - interval '4 hours')"
+		request = "('native_lockfile_request', 'running', 'job-3', NULL, NULL, now() - interval '5 hours', NULL, NULL)"
+		later   = "('sbom', 'running', 'job-4', NULL, NULL, now() - interval '7 hours', now() - interval '3 hours', NULL)"
+		old     = "('image_sbom', 'succeeded', 'job-5', NULL, NULL, now() - interval '8 days', now() - interval '8 days', now() - interval '8 days')"
+		other   = "('sbom', 'failed', NULL, 'other', 'kubesandbox: the isolation probe did not prove that the network policies are enforced', now(), NULL, now())"
 	)
+	type start struct {
+		kind    string
+		recent  bool
+		refused int
+		reason  string
+	}
 	tests := []struct {
 		name       string
 		rows       []string
+		want       []start
 		wantStatus string
-		wantDetail string
 	}{
 		{name: "every start since the last sandbox is refused", rows: []string{started, refused, again}, wantStatus: statusWarn,
-			wantDetail: refusedText + "2026-12-25T03:58:00Z (2 refused, the last at 2026-12-25T04:00:00Z), so dependency scans do not finish: the last reason"},
-		{name: "a lockfile request starts no sandbox", rows: []string{refused, request}, wantStatus: statusWarn,
-			wantDetail: refusedText + "2026-12-25T03:58:00Z (1 refused, the last at 2026-12-25T03:58:00Z), so dependency scans do not finish: the first reason"},
-		{name: "no sandbox started yet", rows: []string{refused}, wantStatus: statusWarn,
-			wantDetail: refusedText + "2026-12-25T03:58:00Z (1 refused, the last at 2026-12-25T03:58:00Z), so dependency scans do not finish: the first reason"},
-		{name: "a job from before the last refusal started its sandbox after it", rows: []string{started, refused, again, later}, wantStatus: statusPass, wantDetail: "the last sandbox started at 2026-12-25T04:02:00Z"},
-		{name: "a release that does not record the refusal", rows: []string{unknown}, wantStatus: statusPass, wantDetail: "no refused sandbox is recorded"},
+			want: []start{{kind: "image_sbom"}, {kind: "native_lockfile"}, {kind: "sbom", recent: true, refused: 2, reason: "the last reason"}}},
+		{name: "one kind is refused, then another kind starts", rows: []string{refused, image}, wantStatus: statusWarn,
+			want: []start{{kind: "image_sbom", recent: true}, {kind: "native_lockfile"}, {kind: "sbom", refused: 1, reason: "the first reason"}}},
+		{name: "one kind is refused, then a lockfile request waits", rows: []string{refused, request}, wantStatus: statusWarn,
+			want: []start{{kind: "image_sbom"}, {kind: "native_lockfile"}, {kind: "sbom", refused: 1, reason: "the first reason"}}},
+		{name: "the refused kind starts again", rows: []string{started, refused, again, later}, wantStatus: statusPass,
+			want: []start{{kind: "image_sbom"}, {kind: "native_lockfile"}, {kind: "sbom", recent: true}}},
+		{name: "a start of 8 days ago is unknown", rows: []string{old}, wantStatus: statusSkip,
+			want: []start{{kind: "image_sbom"}, {kind: "native_lockfile"}, {kind: "sbom"}}},
+		{name: "a release that does not record the refusal", rows: []string{other}, wantStatus: statusSkip,
+			want: []start{{kind: "image_sbom"}, {kind: "native_lockfile"}, {kind: "sbom"}}},
 	}
 
 	docker, err := exec.LookPath("docker")
@@ -98,13 +115,15 @@ func TestIntegrationSandboxStarts(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			out, err := psql("DROP TABLE IF EXISTS sandbox_jobs;\n" + table + strings.Join(tt.rows, ", ") + ";\n" + sandboxStartsSQL)
 			require.NoError(t, err, out)
-			var state sandboxStartState
-			require.NoError(t, json.Unmarshal([]byte(out[strings.Index(out, "{"):]), &state), out)
+			var starts []sandboxStarts
+			require.NoError(t, json.Unmarshal([]byte(out[strings.Index(out, "["):]), &starts), out)
 
-			got := state.result()
-
-			require.Equal(t, tt.wantStatus, got.status)
-			require.Equal(t, tt.wantDetail, got.detail)
+			var got []start
+			for _, s := range starts {
+				got = append(got, start{kind: s.Kind, recent: s.Recent, refused: s.Refused, reason: s.Reason})
+			}
+			require.Equal(t, tt.want, got)
+			require.Equal(t, tt.wantStatus, sandboxStartsResult(starts).status)
 		})
 	}
 }
