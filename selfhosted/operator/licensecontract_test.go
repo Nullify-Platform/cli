@@ -104,7 +104,7 @@ func TestLicenseInstallPendingKeepsThePendingLicence(t *testing.T) {
 		{match: "helm*get values*", out: `{"license":{"existingSecret":"nullify-license"}}`},
 		{match: "kubectl*get secret nullify-license*", out: string(mustJSON(t, map[string]any{"data": encodeData(map[string][]byte{pendingSecretKey: raw})}))},
 	})
-	cmd := licenseInstallCommand(&settings{namespace: "nullify", release: "nullify", opts: Options{License: &fakeAuthority{summary: LicenseSummary{ID: "lic-2"}}}})
+	cmd := licenseInstallCommand(&settings{kubeContext: "prod", namespace: "nullify", release: "nullify", opts: Options{License: &fakeAuthority{summary: LicenseSummary{ID: "lic-2"}}}})
 	cmd.SetOut(new(bytes.Buffer))
 	cmd.SetErr(new(bytes.Buffer))
 	cmd.SetArgs([]string{"--pending", "--apply"})
