@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -174,7 +176,7 @@ func licenseDrift(settings []licenseSetting, computed map[string]any) []string {
 
 // releaseLicenseDrift returns the settings that the licence decides and the
 // values of the release do not have. A failed revision has the values of a helm
-// upgrade that did not finish, so it counts as one without any of them.
+// upgrade that did not finish, so the last deployed revision decides then.
 func (s *settings) releaseLicenseDrift(ctx context.Context, k *kube) ([]string, error) {
 	settings, err := releaseLicenseSettings(ctx, k, s.g.license, nil)
 	if err != nil || settings == nil {
@@ -192,7 +194,23 @@ func (s *settings) releaseLicenseDrift(ctx context.Context, k *kube) ([]string, 
 	if err != nil || state.Info.Status != "failed" {
 		return nil, err
 	}
-	return licenseDrift(settings, nil), nil
+	history, err := readHelmHistory(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(history, func(r helmRevision) bool { return r.Status == "deployed" })
+	if i < 0 {
+		return licenseDrift(settings, nil), nil
+	}
+	if _, computed, err = revisionValues(ctx, k, "--revision", strconv.Itoa(history[i].Revision)); err != nil {
+		return nil, err
+	}
+	drift := licenseDrift(settings, computed)
+	if newest := history[len(history)-1]; len(drift) > 0 && newest.Chart != history[i].Chart {
+		return nil, fmt.Errorf("%w: the upgrade of release %s from %s to %s failed, so its workloads can lack the licence settings %s. Finish that upgrade or roll it back first",
+			ErrUnfinishedJournal, k.release, history[i].Chart, newest.Chart, strings.Join(drift, ", "))
+	}
+	return drift, nil
 }
 
 // reapplyLicenseValues runs after helm rolled the release back to an earlier
@@ -220,6 +238,15 @@ func (s *settings) reapplyLicenseValues(cmd *cobra.Command, k *kube) error {
 		return err
 	}
 	defer removeValues()
+	values, _, err := installedValues(ctx, k)
+	if err != nil {
+		return err
+	}
+	if values.UsesExternalPostgres() {
+		if err := checkNoMigrationRunning(ctx, k); err != nil {
+			return fmt.Errorf("%s: %w", fix, err)
+		}
+	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s; upgrading it on the same chart to apply them\n", fix)
 	args := append(o.upgradeArgs(k.release), chartDescriptionArgs(chart)...)
 	if err := k.helmWait(ctx, o.timeout, args...); err != nil {

@@ -37,6 +37,20 @@ type helmRevision struct {
 	lastChart string
 }
 
+// readHelmHistory returns the revisions that helm keeps of the release, the
+// newest one last.
+func readHelmHistory(ctx context.Context, k *kube) ([]helmRevision, error) {
+	out, err := k.helm(ctx, "history", k.release, "--max", "256", "--output", "json")
+	if err != nil {
+		return nil, fmt.Errorf("read the helm history of release %s: %w", k.release, err)
+	}
+	var history []helmRevision
+	if err := json.Unmarshal(out, &history); err != nil {
+		return nil, fmt.Errorf("decode helm history: %w", err)
+	}
+	return history, nil
+}
+
 // rollbackRevision returns the helm revision of the backup, after it checks
 // that the revision runs the chart of the backup. It can be the current
 // revision only when prior changed the databases before helm made a revision.
@@ -44,13 +58,9 @@ func rollbackRevision(ctx context.Context, k *kube, manifest backupManifest, pri
 	if manifest.Revision == 0 {
 		return helmRevision{}, fmt.Errorf("%w: release.json of the backup records no helm revision", ErrInvalidBackup)
 	}
-	out, err := k.helm(ctx, "history", k.release, "--max", "256", "--output", "json")
+	history, err := readHelmHistory(ctx, k)
 	if err != nil {
-		return helmRevision{}, fmt.Errorf("read the helm history of release %s: %w", k.release, err)
-	}
-	var history []helmRevision
-	if err := json.Unmarshal(out, &history); err != nil {
-		return helmRevision{}, fmt.Errorf("decode helm history: %w", err)
+		return helmRevision{}, err
 	}
 	index := slices.IndexFunc(history, func(r helmRevision) bool { return r.Revision == manifest.Revision })
 	if index < 0 {
