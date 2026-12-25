@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"cmp"
 	"bytes"
 	"fmt"
 	"os"
@@ -206,9 +207,14 @@ func TestAFailedRepairOfTheDatabaseKeepsTheNewValues(t *testing.T) {
 		manifest = `kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '` + facts + `'}\n---\nkind: StatefulSet\nmetadata: {name: nullify-postgresql}\nspec: {memory: LIMIT}\n`
 		revision = `{"version":3,"info":{"status":"deployed"}}`
 		failed   = `{"version":4,"info":{"status":"failed"}}`
+		again    = "Release nullify keeps these values: the CLI does not roll back to revision 4, which helm did not complete"
+		repair   = "postgresql.internal.resources.limits.memory=2Gi"
 	)
 	for _, tt := range []struct {
 		name          string
+		change        string
+		limit         string
+		before        string
 		database      response
 		after         string
 		rollback      response
@@ -219,6 +225,9 @@ func TestAFailedRepairOfTheDatabaseKeepsTheNewValues(t *testing.T) {
 		wantLong      int
 	}{
 		{name: "helm deployed the repair", database: response{out: postgresDown, next: postgresNew}, after: `{"version":4,"info":{"status":"deployed"}}`, wantErr: ErrCommand, want: keeps, wantNoPlan: 1, wantLong: 1},
+		{name: "helm deployed settings that the database had already", database: response{out: postgresDown}, after: `{"version":4,"info":{"status":"deployed"}}`, wantErr: ErrCommand, want: keeps, wantNoPlan: 1, wantLong: 1},
+		{name: "helm did not run", database: response{out: postgresDown, next: "no JSON"}, after: revision, wantErr: ErrCommand, want: "step ", wantLong: 1},
+		{name: "the same values after a revision that failed", change: "domain=a.example", limit: "12Mi", before: failed, database: response{out: postgresDown}, after: `{"version":5,"info":{"status":"failed"}}`, wantErr: ErrCommand, want: again, wantNoPlan: 1, wantLong: 1},
 		{name: "a hook failed after the repair", database: response{out: postgresDown, next: postgresNew}, after: failed, wantErr: ErrCommand, want: keeps, wantNoPlan: 1, wantLong: 1},
 		{name: "the database cannot be read after the failure", database: response{out: postgresDown, next: "no JSON"}, after: failed, wantErr: ErrCommand, want: unknown, wantNoPlan: 1, wantLong: 1},
 		{name: "helm did not apply the repair", database: response{out: postgresDown}, after: failed, wantErr: ErrRolledBack, want: back, wantNoPlan: 1, wantRollbacks: 1, wantLong: 3},
@@ -234,12 +243,12 @@ func TestAFailedRepairOfTheDatabaseKeepsTheNewValues(t *testing.T) {
 				tt.rollback,
 				{match: "kubectl*nullify get deployment,statefulset,daemonset *", out: `{"items":[` + postgresReady + `]}`},
 				{match: "helm*upgrade nullify *--timeout*", exit: 1, stderr: "timed out"},
-				{match: "helm*status nullify --output json", out: revision, next: tt.after},
+				{match: "helm*status nullify --output json", out: cmp.Or(tt.before, revision), next: tt.after},
 				{match: "helm*list*", out: installed},
 				{match: "kubectl*version --output=json*", out: `{"serverVersion":{"major":"1","minor":"32","gitVersion":"v1.32.2"}}`},
 				{match: "helm*get values*", out: `{"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"}}`},
 				{match: "helm*get metadata*", out: deployed},
-				{match: "helm*--dry-run=client*", out: `{"manifest":"` + strings.Replace(manifest, "LIMIT", "2Gi", 1) + `","chart":{"metadata":{"version":"1.2.0"},"values":{"platform":"eks","domain":"a.example","webhooks":"direct","advanced":{"install":{"testInstall":true}},"admin":{"email":"admin@example.com"}}}}`},
+				{match: "helm*--dry-run=client*", out: `{"manifest":"` + strings.Replace(manifest, "LIMIT", cmp.Or(tt.limit, "2Gi"), 1) + `","chart":{"metadata":{"version":"1.2.0"},"values":{"platform":"eks","domain":"a.example","webhooks":"direct","advanced":{"install":{"testInstall":true}},"admin":{"email":"admin@example.com"}}}}`},
 				{match: "helm*get manifest*", out: strings.NewReplacer("LIMIT", "12Mi", `\n`, "\n", `\"`, `"`).Replace(manifest)},
 				{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"` + facts + `"}}`},
 				{match: "kubectl*get secret nullify-generated*", out: generatedSecret(t, secretLabels("nullify"))},
@@ -248,7 +257,7 @@ func TestAFailedRepairOfTheDatabaseKeepsTheNewValues(t *testing.T) {
 				{match: "kubectl*get secret*"},
 				{match: "kubectl*get *", out: `{"items":[]}`},
 			})
-			_, warnings, err := runSelfhosted(t, Options{}, "--kube-context", "prod", "config", "set", "postgresql.internal.resources.limits.memory=2Gi", "--chart", "/chart", "--apply", "--yes")
+			_, warnings, err := runSelfhosted(t, Options{}, "--kube-context", "prod", "config", "set", cmp.Or(tt.change, repair), "--chart", "/chart", "--apply", "--yes")
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.ErrorContains(t, err, tt.want)
@@ -293,20 +302,32 @@ func TestConfigSetWarnsWhenItRepairsTheDatabase(t *testing.T) {
 	}
 }
 
-// TestConfigSetOfTheSameValuesFinishesAFailedRevision previews the values that
-// the release has already.
-func TestConfigSetOfTheSameValuesFinishesAFailedRevision(t *testing.T) {
-	const manifest = `kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n`
+// TestConfigSetOfTheSameValues gives the values that the release has already.
+func TestConfigSetOfTheSameValues(t *testing.T) {
+	const (
+		manifest = `kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{}'}\n`
+		same     = "No setting changes: the release already has these values."
+		again    = "helm did not complete revision 4: --apply gives them to it again"
+		stopped  = "its PostgreSQL has no ready Pod. If the Pod of PostgreSQL still has the earlier settings"
+	)
 	for _, tt := range []struct {
-		name, status, want string
+		name, status, database string
+		args                   []string
+		wantErr                error
+		want                   string
 	}{
-		{name: "helm completed the revision", status: "deployed", want: "No setting changes: the release already has these values."},
-		{name: "helm did not complete the revision", status: "failed", want: "helm did not complete revision 4: --apply gives them to it again."},
+		{name: "helm completed the revision", status: "deployed", database: postgresReady, want: same},
+		{name: "helm completed the revision, apply", status: "deployed", database: postgresReady, args: []string{"--apply", "--yes"}, want: same},
+		{name: "a database outside the release", status: "deployed", args: []string{"--apply", "--yes"}, want: same},
+		{name: "the database is stopped", status: "deployed", database: postgresDown, args: []string{"--apply", "--yes"}, wantErr: ErrChecksFailed, want: stopped},
+		{name: "helm did not complete the revision", status: "failed", database: postgresReady, want: again},
+		{name: "helm did not complete the revision, JSON", status: "failed", database: postgresReady, args: []string{"--output", "json"}, want: again},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			testHome(t)
 			fakeToolsWithInput(t, []response{
 				{match: "helm*status nullify --output json", out: `{"version":4,"info":{"status":"` + tt.status + `"}}`},
+				{match: "kubectl*get statefulset nullify-postgresql *", out: tt.database},
 				{match: "helm*list*", out: installed},
 				{match: "helm*get values*", out: `{"platform":"eks","domain":"a.example","admin":{"email":"admin@example.com"}}`},
 				{match: "helm*get metadata*", out: deployed},
@@ -314,10 +335,10 @@ func TestConfigSetOfTheSameValuesFinishesAFailedRevision(t *testing.T) {
 				{match: "helm*get manifest*", out: strings.ReplaceAll(manifest, `\n`, "\n")},
 				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)},
 			})
-			stdout, _, err := runSelfhosted(t, Options{}, "--kube-context", "prod", "config", "set", "domain=a.example", "--chart", "/chart")
+			stdout, stderr, err := runSelfhosted(t, Options{}, append([]string{"--kube-context", "prod", "config", "set", "domain=a.example", "--chart", "/chart"}, tt.args...)...)
 
-			require.NoError(t, err)
-			require.Contains(t, stdout, tt.want)
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, stdout+stderr+fmt.Sprint(err), tt.want)
 		})
 	}
 }

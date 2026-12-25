@@ -620,16 +620,25 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 			_, _ = fmt.Fprintf(out, "Secret %s: sets %s (values not shown), then the Deployments of the release restart to read them.\n", secret.name, strings.Join(sortedKeys(secret.data), ", "))
 		}
 	}
+	again := false
 	if !valuesChange && !o.writesSecrets() {
 		state, _, err := readHelmState(ctx, k)
 		if err != nil {
 			return err
 		}
-		if valuesChange = state.Info.Status == "failed"; valuesChange && !quiet {
-			_, _ = fmt.Fprintf(out, "The release has these values, but helm did not complete revision %d: --apply gives them to it again.\n", state.Version)
+		if again = state.Info.Status == "failed"; again {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: release %s has these values, but helm did not complete revision %d: --apply gives them to it again\n", k.release, state.Version)
 		}
+		valuesChange = again
 	}
 	if !valuesChange && !o.writesSecrets() {
+		down, err := bundledPostgresDown(ctx, k)
+		if err != nil {
+			return err
+		}
+		if down && o.apply {
+			return fmt.Errorf("%w: release %s already has these values, and its PostgreSQL has no ready Pod. %s", ErrChecksFailed, k.release, stoppedPostgresSteps(k))
+		}
 		if o.apply {
 			if err := recordReleaseValues(ctx, k); err != nil {
 				return err
@@ -641,7 +650,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		}
 		return nil
 	}
-	postgres, err := newPostgresChange(ctx, k, result.Diff)
+	postgres, err := newPostgresChange(ctx, k, result.Diff, again)
 	if err != nil {
 		return err
 	}
@@ -686,10 +695,16 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	keeps := false
 	if runErr != nil && !needsAction(runErr) && !errors.Is(runErr, ErrNotConfirmed) {
 		var stateErr error
-		if keeps, stateErr = postgres.keptSettings(context.WithoutCancel(ctx), k); keeps {
+		if keeps, stateErr = postgres.keptSettings(context.WithoutCancel(ctx), k, last.Version); keeps {
 			runErr = postgres.keptError(k, last.Version, runErr, stateErr)
+			if stateErr != nil {
+				return runErr
+			}
 			ctx = context.WithoutCancel(ctx)
 		}
+	}
+	if again && !keeps && runErr != nil && !needsAction(runErr) {
+		return fmt.Errorf("%w. Release %s keeps these values: the CLI does not roll back to revision %d, which helm did not complete. Fix the cause and run the same command again", runErr, k.release, last.Version)
 	}
 	if postgres.stopped() && proof.unproven == "" {
 		proof.unproven = "PostgreSQL had no ready Pod with its settings"
