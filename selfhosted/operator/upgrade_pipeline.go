@@ -607,8 +607,10 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 
 	u := &upgradeRun{k: k, o: o, in: in, values: values, want: firstNonEmpty(want, values.chartVersion), now: time.Now, cleanup: context.WithoutCancel(ctx)}
 	if o.noMaintenance {
-		if err := checkReleaseFree(ctx, k, u.now()); err != nil {
-			return err
+		if !holdsLease(ctx) {
+			if err := checkReleaseFree(ctx, k, u.now()); err != nil {
+				return err
+			}
 		}
 		return u.run(ctx)
 	}
@@ -1140,7 +1142,7 @@ func (u *upgradeRun) preflight(ctx context.Context) error {
 	preflight(ctx, u.k, u.values, r)
 	checkLicense(ctx, u.k, u.values, r)
 	podCtx, stop := ctx, func() {}
-	if u.o.noMaintenance {
+	if u.o.noMaintenance && !holdsLease(ctx) {
 		podCtx, stop = interruptible(ctx)
 	}
 	checkPlannedPods(podCtx, u.k, u.values, true, r)

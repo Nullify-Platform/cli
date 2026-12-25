@@ -216,6 +216,19 @@ func (p *pendingRevision) checkAbandoned(ctx context.Context, k *kube, j *journa
 	if _, err := checkNoActiveRun(ctx, k, now); err != nil {
 		return err
 	}
+	return p.checkHookJobs(ctx, k)
+}
+
+// madeBy reports whether the run of lease can have made the revision: helm
+// made it between the start of the run and the time of its next renewal.
+func (p *pendingRevision) madeBy(lease *maintenanceLease) bool {
+	started, err := time.Parse(time.RFC3339Nano, lease.Spec.AcquireTime)
+	made := p.Info.LastDeployed
+	return err == nil && !made.Before(started.Truncate(time.Second)) && !made.After(lease.renewed().Add(leaseHeartbeat))
+}
+
+// checkHookJobs fails while a hook Job works, which a helm command waits for.
+func (p *pendingRevision) checkHookJobs(ctx context.Context, k *kube) error {
 	var jobs jobList
 	if err := k.getJSON(ctx, &jobs, "jobs", "--selector", releaseSelector(k.release)); err != nil {
 		return fmt.Errorf("list the hook Jobs of helm: %w", err)
@@ -279,7 +292,11 @@ func readHelmRecord(ctx context.Context, k *kube, revision int) (*helmRecord, er
 	name := helmRecordName(k, revision)
 	r := &helmRecord{}
 	if err := k.getJSON(ctx, &r.secret, "secret", name); err != nil {
-		return nil, fmt.Errorf("%w: read Secret %s: %w", errHelmRecord, name, err)
+		err = fmt.Errorf("read Secret %s: %w", name, err)
+		if strings.Contains(err.Error(), "NotFound") {
+			return nil, fmt.Errorf("%w: %w", errHelmRecord, err)
+		}
+		return nil, err
 	}
 	data, _ := r.secret["data"].(map[string]any)
 	encoded, _ := data["release"].(string)

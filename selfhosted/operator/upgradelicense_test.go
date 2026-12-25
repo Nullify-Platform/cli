@@ -164,7 +164,7 @@ func TestReapplyLicenseValuesAfterARollback(t *testing.T) {
 			cmd := &cobra.Command{}
 			cmd.SetContext(t.Context())
 
-			require.NoError(t, s.reapplyLicenseValues(cmd, testKube()))
+			require.NoError(t, s.reapplyLicenseValues(t.Context(), cmd, testKube()))
 
 			var upgrades []string
 			for _, call := range loggedCalls(t, calls) {

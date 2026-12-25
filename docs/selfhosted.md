@@ -290,6 +290,13 @@ counts as the second one, and the cleanup goes on when the reader of its output,
 A failure or a signal starts them again and frees the lock. When they do not
 start, the error prints `maintenance off --apply --force`.
 
+`config set`, `config unset`, `integrations create` and `sso create` hold the
+lock while they apply a change, and free it at the end. A failure or a signal
+puts the earlier values back first. A second Ctrl-C stops that at once. The new
+values stay after a repair of a stopped PostgreSQL that helm applied, and after a
+signal in the last step, in which the Deployments restart to read new Secret
+keys: the error then says so and names the restart command.
+
 A run that was killed, or whose machine is gone, cannot clean up: its lock
 stays for up to 2 hours, and the workloads can be stopped. `maintenance status`,
 `status`, `health`, `doctor` and each command that the lock refuses then name the
@@ -300,7 +307,7 @@ run no longer runs:
 |---|---|---|
 | `backup --quiesce`, `maintenance on` | `maintenance off --apply --force` | Starts the workloads and frees the lock. These operations change no data. |
 | `restore`, `rollback` | `maintenance unlock --force` | Its preview prints how to confirm it. It frees the lock and prints the next command, which is the same `restore` or `rollback` again. The workloads stay as they are, because the databases can be half restored: some hold the backup and others the data from before. |
-| `upgrade`, `migrate up`, `uninstall` | `maintenance unlock --force` | Frees the lock and prints the next command: `upgrade --resume --apply` for an upgrade, the same command again for the others. For an upgrade that stopped before `helm upgrade`, it also prints the command that starts the workloads and ends the upgrade. When the uninstall removed the release already, it says so. The workloads stay as they are. |
+| `upgrade`, `migrate up`, `uninstall`, a configuration change | `maintenance unlock --force` | Frees the lock and prints the next command: `upgrade --resume --apply` for an upgrade, the same command again for the others. For an upgrade that stopped before `helm upgrade`, it also prints the command that starts the workloads and ends the upgrade. When the uninstall removed the release already, it says so. The workloads stay as they are. |
 
 `health` and `status` fail while CronJobs of the release are suspended by a run
 that holds the lock, or when that run missed three renewals (after about 18

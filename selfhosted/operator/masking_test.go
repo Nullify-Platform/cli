@@ -107,7 +107,7 @@ func TestMaskedValuesDoNotReachTheRelease(t *testing.T) {
 		`"advanced":{"proxy":{"httpsProxy":"http://user:proxy-credential-2@proxy.acme.example:3128"},"images":{"pullCredentials":{"tokenServiceURL":"https://dist.acme.example"}}}}`
 	masked := []string{"advanced.proxy.httpsProxy", "identity.dex.connectors[0].config.bindPW"}
 	testHome(t)
-	calls := fakeTools(t, []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: values},
+	calls := fakeTools(t, []response{{match: "helm*list*", out: installed}, {match: "helm*get values*", out: values}, {match: "helm*get metadata*", out: deployed},
 		{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)}})
 	target := []string{"--kube-context", "prod"}
 
