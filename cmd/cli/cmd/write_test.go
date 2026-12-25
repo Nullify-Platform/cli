@@ -90,7 +90,7 @@ func TestCommandsSendTheRequest(t *testing.T) {
 		t.Run(tt.args, func(t *testing.T) {
 			writes := recordWrites(t)
 
-			_, err := runCLI(t, strings.Fields(tt.args)...)
+			_, err := runLeafCommand(t, strings.Fields(tt.args)...)
 
 			require.ErrorIs(t, err, nil)
 			require.Equal(t, []string{tt.want}, *writes)
@@ -114,7 +114,7 @@ func TestDryRunSendsNothing(t *testing.T) {
 		t.Run(tt.args, func(t *testing.T) {
 			writes := recordWrites(t)
 
-			out, err := runCLI(t, strings.Fields(tt.args)...)
+			out, err := runLeafCommand(t, strings.Fields(tt.args)...)
 
 			require.ErrorIs(t, err, nil)
 			require.Contains(t, out, tt.want)
@@ -150,7 +150,7 @@ func TestCommandsRefuseAWrongUse(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			writes := recordWrites(t)
 
-			_, err := runCLI(t, tt.args...)
+			_, err := runLeafCommand(t, tt.args...)
 
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Empty(t, *writes)
@@ -169,7 +169,7 @@ func TestClosedCampaignEndsNow(t *testing.T) {
 func TestBughuntStatusSaysWhyNoHuntStarted(t *testing.T) {
 	recordWrites(t)
 
-	out, err := runCLI(t, "bughunt", "status", "-o", "table")
+	out, err := runLeafCommand(t, "bughunt", "status", "-o", "table")
 
 	require.ErrorIs(t, err, nil)
 	require.Contains(t, out, "invalid-scope")
@@ -178,7 +178,7 @@ func TestBughuntStatusSaysWhyNoHuntStarted(t *testing.T) {
 func TestSettingsGetFailsWhenASectionIsNotReadable(t *testing.T) {
 	recordWrites(t)
 
-	out, err := runCLI(t, "settings", "get", "-o", "json")
+	out, err := runLeafCommand(t, "settings", "get", "-o", "json")
 
 	require.Equal(t, ExitNetworkError, ExitCodeForError(err))
 	require.Contains(t, out, `"value": "Ask first"`)
@@ -218,8 +218,8 @@ func recordWrites(t *testing.T) *[]string {
 	return &writes
 }
 
-// runCLI runs one command of the root command in this process, and gives its flags their defaults again.
-func runCLI(t *testing.T, args ...string) (string, error) {
+// runLeafCommand runs one command of the root command in this process, and gives its flags their defaults again.
+func runLeafCommand(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	cmd, rest, err := rootCmd.Find(args)
 	require.ErrorIs(t, err, nil)
