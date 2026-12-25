@@ -829,18 +829,31 @@ type vulnReadyz struct {
 // releaseNotice is what the signed release index that the install keeps says
 // about the installed release. The install verifies the signature.
 type releaseNotice struct {
-	Signature          string    `json:"signature"`
-	ReadAt             time.Time `json:"read_at"`
-	Problem            string    `json:"problem"`
-	Withdrawn          string    `json:"withdrawn"`
-	SecurityFixVersion string    `json:"security_fix_version"`
+	Signature string    `json:"signature"`
+	ReadAt    time.Time `json:"read_at"`
+	Problem   string    `json:"problem"`
+	Withdrawn string    `json:"withdrawn"`
+	// SecurityFix is true when a newer release has a security fix, also when
+	// that release is withdrawn.
+	SecurityFix bool `json:"security_fix"`
+	// SecurityFixVersion is the release to upgrade to for the fix. It is empty
+	// when each release with the fix is withdrawn and none replaces it yet.
+	SecurityFixVersion string `json:"security_fix_version"`
+}
+
+// securityFix says which security fix the installed release does not have.
+func (n releaseNotice) securityFix() string {
+	if n.SecurityFixVersion != "" {
+		return "a newer release has a security fix, upgrade to " + cell(n.SecurityFixVersion)
+	}
+	return "a newer release had a security fix but is withdrawn, and no release replaces it yet"
 }
 
 // releaseNoticeMaxAge is the age of the index after which no notice in it
 // says nothing about the release.
 const releaseNoticeMaxAge = 14 * 24 * time.Hour
 
-// result warns about a withdrawn release and a missing security fix. The
+// result warns about a withdrawn release and a newer security fix. The
 // release continues to run, so neither is a failure. A known notice stays at
 // any age of the index.
 func (n releaseNotice) result(now time.Time) checkResult {
@@ -856,17 +869,19 @@ func (n releaseNotice) result(now time.Time) checkResult {
 	refresh := "connected: check the CronJob vulndb-release-index in nullify selfhosted status; with offline bundles: import the newest one with nullify selfhosted vulndata import"
 	switch {
 	case n.Signature != "verified":
-		return checkResult{check: check, status: statusWarn, detail: "not known whether the release is withdrawn or misses a security fix: no verified release index; " + read, fix: refresh}
-	case n.Withdrawn != "" && n.SecurityFixVersion != "":
-		return checkResult{check: check, status: statusWarn, detail: fmt.Sprintf("the release is withdrawn: %s; %s also brings a security fix; %s", cell(n.Withdrawn), n.SecurityFixVersion, read), fix: upgrade}
+		return checkResult{check: check, status: statusWarn, detail: "not known whether the release is withdrawn or a newer one has a security fix: no verified release index; " + read, fix: refresh}
+	case n.Withdrawn != "" && n.SecurityFix:
+		return checkResult{check: check, status: statusWarn, detail: fmt.Sprintf("the release is withdrawn: %s; %s; %s", cell(n.Withdrawn), n.securityFix(), read), fix: upgrade}
 	case n.Withdrawn != "":
 		return checkResult{check: check, status: statusWarn, detail: fmt.Sprintf("the release is withdrawn: %s; %s", cell(n.Withdrawn), read), fix: upgrade}
-	case n.SecurityFixVersion != "":
-		return checkResult{check: check, status: statusWarn, detail: fmt.Sprintf("the release misses a security fix that %s brings; %s", n.SecurityFixVersion, read), fix: upgrade}
+	case n.SecurityFix && n.SecurityFixVersion == "":
+		return checkResult{check: check, status: statusWarn, detail: n.securityFix() + "; " + read, fix: "nullify selfhosted update check shows when a new release is available"}
+	case n.SecurityFix:
+		return checkResult{check: check, status: statusWarn, detail: n.securityFix() + "; " + read, fix: upgrade}
 	case now.Sub(n.ReadAt) > releaseNoticeMaxAge:
-		return checkResult{check: check, status: statusWarn, detail: "not known whether the release is withdrawn or misses a security fix: the index is older than 14 days; " + read, fix: refresh}
+		return checkResult{check: check, status: statusWarn, detail: "not known whether the release is withdrawn or a newer one has a security fix: the index is older than 14 days; " + read, fix: refresh}
 	}
-	return checkResult{check: check, status: statusPass, detail: "not withdrawn, no missing security fix; " + read}
+	return checkResult{check: check, status: statusPass, detail: "not withdrawn, no newer release with a security fix; " + read}
 }
 
 // vendorFeed is a vendor distribution feed of the /readyz report. A feed

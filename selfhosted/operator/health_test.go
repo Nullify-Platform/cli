@@ -475,7 +475,7 @@ func TestReleaseNoticeResult(t *testing.T) {
 	const (
 		upgrade = "nullify selfhosted upgrade shows the path to a newer release"
 		refresh = "connected: check the CronJob vulndb-release-index in nullify selfhosted status; with offline bundles: import the newest one with nullify selfhosted vulndata import"
-		unknown = "not known whether the release is withdrawn or misses a security fix: "
+		unknown = "not known whether the release is withdrawn or a newer one has a security fix: "
 	)
 	tests := []struct {
 		name string
@@ -483,13 +483,15 @@ func TestReleaseNoticeResult(t *testing.T) {
 		want checkResult
 	}{
 		{name: "no notice", body: `{"signature":"verified","read_at":"2026-12-25T04:41:00Z"}`,
-			want: checkResult{status: statusPass, detail: "not withdrawn, no missing security fix; release index read 2026-12-25T04:41:00Z"}},
+			want: checkResult{status: statusPass, detail: "not withdrawn, no newer release with a security fix; release index read 2026-12-25T04:41:00Z"}},
 		{name: "withdrawn", body: `{"signature":"verified","read_at":"2026-12-25T04:41:00Z","withdrawn":"it loses data"}`,
 			want: checkResult{status: statusWarn, detail: "the release is withdrawn: it loses data; release index read 2026-12-25T04:41:00Z", fix: upgrade}},
-		{name: "a withdrawal stays in an old index", body: `{"signature":"verified","read_at":"2026-11-01T04:41:00Z","problem":"no route to host","withdrawn":"it loses data","security_fix_version":"1.4.2"}`,
-			want: checkResult{status: statusWarn, detail: "the release is withdrawn: it loses data; 1.4.2 also brings a security fix; release index read 2026-11-01T04:41:00Z; the last read failed: no route to host", fix: upgrade}},
-		{name: "a security fix", body: `{"signature":"verified","read_at":"2026-12-25T04:41:00Z","security_fix_version":"1.4.2"}`,
-			want: checkResult{status: statusWarn, detail: "the release misses a security fix that 1.4.2 brings; release index read 2026-12-25T04:41:00Z", fix: upgrade}},
+		{name: "a withdrawal stays in an old index", body: `{"signature":"verified","read_at":"2026-11-01T04:41:00Z","problem":"no route to host","withdrawn":"it loses data","security_fix":true,"security_fix_version":"1.4.2"}`,
+			want: checkResult{status: statusWarn, detail: "the release is withdrawn: it loses data; a newer release has a security fix, upgrade to 1.4.2; release index read 2026-11-01T04:41:00Z; the last read failed: no route to host", fix: upgrade}},
+		{name: "a security fix", body: `{"signature":"verified","read_at":"2026-12-25T04:41:00Z","security_fix":true,"security_fix_version":"1.4.2"}`,
+			want: checkResult{status: statusWarn, detail: "a newer release has a security fix, upgrade to 1.4.2; release index read 2026-12-25T04:41:00Z", fix: upgrade}},
+		{name: "a withdrawn security fix without a replacement", body: `{"signature":"verified","read_at":"2026-12-25T04:41:00Z","security_fix":true}`,
+			want: checkResult{status: statusWarn, detail: "a newer release had a security fix but is withdrawn, and no release replaces it yet; release index read 2026-12-25T04:41:00Z", fix: "nullify selfhosted update check shows when a new release is available"}},
 		{name: "an old index without a notice", body: `{"signature":"verified","read_at":"2026-12-10T04:41:00Z"}`,
 			want: checkResult{status: statusWarn, detail: unknown + "the index is older than 14 days; release index read 2026-12-10T04:41:00Z", fix: refresh}},
 		{name: "never read", body: `{"signature":"missing","problem":"no route to host"}`,
