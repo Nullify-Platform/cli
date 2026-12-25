@@ -113,7 +113,7 @@ func TestLicenseInstallPendingKeepsThePendingLicence(t *testing.T) {
 
 	require.ErrorIs(t, err, ErrMaintenanceLocked)
 	require.ErrorContains(t, err, "Nothing changed")
-	requireNoWrites(t, strings.Join(loggedCalls(t, calls), "\n"))
+	requireNoWrites(t, calls)
 }
 
 func TestStatusShowsTheLicenceSyncAndTheReportDeadline(t *testing.T) {
