@@ -145,26 +145,39 @@ func TestAddLicenseValues(t *testing.T) {
 	}
 }
 
-func TestReapplyLicenseValuesAfterARollback(t *testing.T) {
+func TestReapplyLicenseValues(t *testing.T) {
+	const (
+		without  = `{"billing":{"mode":"","cloud":{"region":"","url":""}},"ai":{"mode":"byo"},"license":{"existingSecret":""}}`
+		with     = `{"billing":{"mode":"remote","cloud":{"region":"eu","url":""}},"ai":{"mode":"nullifyGateway"},"license":{"existingSecret":"nullify-license"}}`
+		deployed = `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`
+	)
 	tests := []struct {
 		name         string
 		computed     string
+		history      string
+		wantErr      error
 		wantUpgrades int
 	}{
-		{name: "a revision without the licence settings is upgraded with them",
-			computed: `{"billing":{"mode":"","cloud":{"region":"","url":""}},"ai":{"mode":"byo"},"license":{"existingSecret":""}}`, wantUpgrades: 1},
-		{name: "a revision with the licence settings is kept",
-			computed: `{"billing":{"mode":"remote","cloud":{"region":"eu","url":""}},"ai":{"mode":"nullifyGateway"},"license":{"existingSecret":"nullify-license"}}`},
+		{name: "a revision without the licence settings is upgraded with them", computed: without, history: deployed, wantUpgrades: 1},
+		{name: "a revision with the licence settings is kept", computed: with, history: deployed},
+		{name: "a failed revision of the same chart is upgraded with them", computed: without, wantUpgrades: 1,
+			history: `[{"revision":3,"status":"deployed","chart":"nullify-1.2.0"},{"revision":4,"status":"failed","chart":"nullify-1.2.0"}]`},
+		{name: "a first install that failed is upgraded with them", computed: without, wantUpgrades: 1,
+			history: `[{"revision":1,"status":"failed","chart":"nullify-1.2.0"}]`},
+		{name: "a failed upgrade to another chart version is not continued", computed: without, wantErr: ErrUnfinishedJournal,
+			history: `[{"revision":3,"status":"deployed","chart":"nullify-1.2.0"},{"revision":4,"status":"failed","chart":"nullify-1.3.0"}]`},
+		{name: "a killed upgrade to another chart version is not continued", computed: without, wantErr: ErrUnfinishedJournal,
+			history: `[{"revision":3,"status":"deployed","chart":"nullify-1.2.0"},{"revision":4,"status":"pending-upgrade","chart":"nullify-1.3.0"}]`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			calls := fakeToolsWithInput(t, []response{{match: "helm*get values*", out: tt.computed},
+			calls := fakeToolsWithInput(t, []response{{match: "helm*get values*", out: tt.computed}, {match: "helm*history*", out: tt.history},
 				{match: "kubectl*get secret nullify-license*", out: licenseSecretJSON(t, euGatewayLicense)}})
 			s := &settings{chart: "/chart", timeout: "45m"}
 			cmd := &cobra.Command{}
 			cmd.SetContext(t.Context())
 
-			require.NoError(t, s.reapplyLicenseValues(t.Context(), cmd, testKube()))
+			require.ErrorIs(t, s.reapplyLicenseValues(t.Context(), cmd, testKube()), tt.wantErr)
 
 			var upgrades []string
 			for _, call := range loggedCalls(t, calls) {

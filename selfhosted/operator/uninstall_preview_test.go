@@ -1,8 +1,13 @@
 package operator
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
@@ -148,4 +153,58 @@ func TestUninstallStopsWhenTheWorkloadsDoNotStop(t *testing.T) {
 			require.NotContains(t, strings.Join(loggedCalls(t, calls), "\n"), " uninstall nullify")
 		})
 	}
+}
+
+// TestUninstallThatStopsEarlyKeepsTheFailedUpgrade uninstalls a release with
+// an unfinished upgrade. Before helm uninstall, the release and the way to
+// finish or revert its upgrade must stay.
+func TestUninstallThatStopsEarlyKeepsTheFailedUpgrade(t *testing.T) {
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	for _, tt := range []struct {
+		name           string
+		broken         string
+		wantErr        error
+		wantUnfinished bool
+		wantNext       string
+	}{
+		{name: "the workloads do not stop", broken: "get deployments", wantErr: ErrCommand, wantUnfinished: true, wantNext: "nullify selfhosted upgrade --resume --apply"},
+		{name: "the task Jobs do not stop", broken: "get jobs", wantErr: ErrCommand, wantUnfinished: true, wantNext: "nullify selfhosted upgrade --resume --apply"},
+		{name: "the release is removed"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newUpgradeCluster(t, chart, filepath.Join(fixture, "cert.pem"), noPodsAndJobs...)
+			_, err := c.upgrade(t, helmWorks, stepUpgrade, false)
+			require.ErrorIs(t, err, ErrInterrupted)
+			c.set(t, "broken", tt.broken)
+
+			err = uninstall(t.Context(), testKube(), strings.NewReader(""), uninstallOptions{yes: true, confirmRelease: testConfirmation, timeout: "5s"})
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, fmt.Sprint(err), tt.wantNext)
+			require.Equal(t, tt.wantUnfinished, c.journal(t).unfinished())
+			require.Empty(t, strings.TrimSpace(string(mustRead(t, filepath.Join(c.dir, "lease")))))
+		})
+	}
+}
+
+// TestUninstallRenewsItsLock runs an uninstall whose helm uninstall takes many
+// times the interval of the renewals.
+func TestUninstallRenewsItsLock(t *testing.T) {
+	setForTest(t, &leaseHeartbeat, 50*time.Millisecond)
+	c := newUpgradeCluster(t, "", "", noPodsAndJobs...)
+	require.NoError(t, os.WriteFile(filepath.Join(c.dir, "helm"), []byte("#!/bin/bash\n[[ \"$*\" != *'uninstall nullify'* ]] || sleep 2\n"+clusterTool), 0o700))
+
+	require.NoError(t, uninstall(t.Context(), testKube(), strings.NewReader(""), uninstallOptions{yes: true, confirmRelease: testConfirmation, timeout: "5s"}))
+
+	events := c.events(t)
+	require.Greater(t, slices.Index(events, "unlock"), slices.Index(events, "lock")+2, "%v", events)
+	require.Equal(t, "lock", events[slices.Index(events, "unlock")-1])
+}
+
+// noPodsAndJobs are the answers of an installed release whose workloads stopped.
+var noPodsAndJobs = []response{
+	{match: "helm*list*", out: installed},
+	{match: "kubectl*get pods*", out: `{"items":[]}`},
+	{match: "kubectl*get jobs*", out: `{"items":[]}`},
 }

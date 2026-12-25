@@ -657,3 +657,56 @@ func TestNextBackupDir(t *testing.T) {
 		})
 	}
 }
+
+// TestResumeAfterTheMigrationsKeepsTheWorkloadsStopped resumes an upgrade whose
+// migrations ran after a run that was killed before helm upgrade. The earlier
+// release must not start on the migrated databases.
+func TestResumeAfterTheMigrationsKeepsTheWorkloadsStopped(t *testing.T) {
+	setForTest(t, &dumpRetryDelay, 0)
+	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
+	fixture, _ := backupFixture(t)
+	recipient := filepath.Join(fixture, "cert.pem")
+	migrated := func(j *journal) { j.record(stepMigrate, stepDone, "", time.Now()) }
+	halfMigrated := func(j *journal) { j.record(stepMigrate, stepFailed, "lock timeout", time.Now()) }
+	unknownRevision := func(j *journal) {
+		migrated(j)
+		j.FromRevision, j.FromDeployed = 0, ""
+	}
+	for _, tt := range []struct {
+		name      string
+		killAfter string
+		change    func(*journal)
+		stopAt    string
+		broken    string
+		wantErr   error
+	}{
+		{name: "a signal in the secrets step", killAfter: "journal backup done", change: migrated, stopAt: stepSecrets, wantErr: ErrInterrupted},
+		{name: "a signal in the secrets step, revision unknown", killAfter: "journal backup done", change: unknownRevision, stopAt: stepSecrets, wantErr: ErrInterrupted},
+		{name: "a signal in the secrets step after failed migrations", killAfter: "journal backup done", change: halfMigrated, stopAt: stepSecrets, wantErr: ErrInterrupted},
+		{name: "the backup fails", killAfter: "journal quiesce done", change: migrated, broken: "pg-tool dump", wantErr: ErrCommand},
+		{name: "the backup fails, revision unknown", killAfter: "journal quiesce done", change: unknownRevision, broken: "pg-tool dump", wantErr: ErrCommand},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newUpgradeCluster(t, chart, recipient)
+			_, err := c.upgrade(t, helmWorks, "", false)
+			require.NoError(t, err)
+			kill := slices.Index(c.events(t), tt.killAfter) + 1
+			require.Positive(t, kill)
+			c = newUpgradeCluster(t, chart, recipient)
+			c.set(t, "kill", strconv.Itoa(kill))
+			_, err = c.upgrade(t, helmWorks, "", false)
+			require.Error(t, err)
+			c.revive(t)
+			c.unlock(t)
+			c.edit(t, tt.change)
+			c.set(t, "broken", tt.broken)
+
+			_, err = c.upgrade(t, helmWorks, tt.stopAt, true)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.ErrorIs(t, err, ErrMaintenanceKept)
+			require.Equal(t, "stopped", strings.TrimSpace(string(mustRead(t, filepath.Join(c.dir, "workloads")))), "%v\n%v", err, c.events(t))
+			require.True(t, c.journal(t).unfinished())
+		})
+	}
+}
