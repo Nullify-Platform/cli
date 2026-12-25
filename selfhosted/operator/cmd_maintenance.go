@@ -310,7 +310,7 @@ func upgradeCommand(s *settings) *cobra.Command {
 	f.BoolVar(&o.release.allowDowngrade, "allow-downgrade", false, "with --chart, upgrade to a chart older than the installed one (migrations are forward only)")
 	f.BoolVar(&o.allowRemovedValues, "allow-removed-values", false, "with -f, remove the settings of the release that the values files leave out (default: refuse, and list them)")
 	f.BoolVar(&o.allowDataStoreChange, "allow-data-store-change", false, "upgrade although the values change postgresql.mode or objectStore.mode: the upgrade does not move the data")
-	f.BoolVar(&o.backup.skipDatabases, "backup-skip-databases", false, "save Secrets and values only in the backup before the upgrade")
+	f.BoolVar(&o.backup.skipDatabases, "backup-skip-databases", false, "save Secrets and values only in the backup before the upgrade; with --resume, only after the migrations started")
 	f.BoolVar(&o.backupVulnDatabase, "backup-include-vuln-database", false, "also dump the vulnerability database in the backup before the upgrade (default: left out, because the vulnerability data snapshot or import makes it again, "+
 		"unless the target release adds migrations to it or comes from --chart)")
 	f.BoolVar(&o.backupSkipVulnDatabase, "backup-skip-vuln-database", false, "leave the vulnerability database out of the backup before the upgrade, also when the upgrade may add migrations to it: a rollback then leaves it on the new schema")

@@ -287,7 +287,9 @@ that ends it. A terminal or a connection that closes (SIGHUP) counts as a signal
 counts as the second one, and the cleanup goes on when the reader of its output, such as `tee`, is gone.
 After `migrate up`, such a stop leaves the journal open and the workloads stopped, because the earlier release cannot use the
 new schema. The error names the commands that finish or revert the upgrade. Until one of them changes the release,
-`maintenance off --apply --force` refuses to start the workloads.
+`maintenance off --apply --force` refuses to start the workloads. When the backup of the resume fails for a cause that you
+cannot correct, take a snapshot of the databases and add `--backup-skip-databases` to `upgrade --resume --apply`. `rollback`
+refuses a backup that was made after `migrate up` started.
 
 `backup --quiesce` holds the lock from the stop to the start of the workloads.
 A failure or a signal starts them again and frees the lock. When they do not

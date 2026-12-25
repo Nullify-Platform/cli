@@ -140,7 +140,7 @@ func checkMaintenanceOff(ctx context.Context, k *kube, force bool) (*journal, er
 	if err := j.checkKeysFitData(); err != nil {
 		return nil, err
 	}
-	if err := refuseEarlierRelease(ctx, k, j); err != nil {
+	if err := checkMigratedRelease(ctx, k, j); err != nil {
 		return nil, err
 	}
 
@@ -167,22 +167,31 @@ func checkMaintenanceOff(ctx context.Context, k *kube, force bool) (*journal, er
 	return j, nil
 }
 
-// refuseEarlierRelease fails when the start of the workloads would start the
+// checkMigratedRelease fails when the start of the workloads would start the
 // release from before an unfinished upgrade on databases that migrate up changed
-// for the new one.
-func refuseEarlierRelease(ctx context.Context, k *kube, j *journal) error {
-	if !j.unfinished() || !j.migrateUpRan() || j.FromRevision == 0 {
+// for the new one. It warns when helm does not show which release would start.
+func checkMigratedRelease(ctx context.Context, k *kube, j *journal) error {
+	if !j.unfinished() || !j.migrateUpRan() {
 		return nil
 	}
-	revision, _, err := deployedRevision(ctx, k)
+	installed, err := k.releaseInstalled(ctx)
+	if err != nil || !installed {
+		return err
+	}
+	state, _, err := readHelmState(ctx, k)
 	if err != nil {
 		return fmt.Errorf("%w. migrate up ran for the unfinished upgrade, so the workloads start only when helm tells the revision of the release", err)
 	}
-	if revision != j.FromRevision {
-		return nil
+
+	target := firstNonEmpty(j.To, j.ChartVersion, "the target")
+	if state.Version == j.FromRevision && (j.FromDeployed == "" || state.Info.LastDeployed == j.FromDeployed) {
+		return fmt.Errorf("%w: migrate up started for the upgrade of release %s to %s, and the release still is the earlier one, which cannot use the new schema: %s",
+			ErrUnfinishedJournal, k.release, target, j.nextStep(k))
 	}
-	return fmt.Errorf("%w: migrate up started for the upgrade of release %s to %s, and the release still is the earlier one, which cannot use the new schema: %s",
-		ErrUnfinishedJournal, k.release, firstNonEmpty(j.To, j.ChartVersion, "the target"), j.nextStep(k))
+	if j.FromRevision == 0 || state.Info.Status != "deployed" {
+		_, _ = fmt.Fprintf(k.stderr, "WARNING: this starts the workloads. migrate up started for the upgrade to %s, and helm does not show that the release changed after that: the earlier release cannot use the new schema\n", target)
+	}
+	return nil
 }
 
 // maintenanceOff starts the stopped workloads, resumes the CronJobs, closes

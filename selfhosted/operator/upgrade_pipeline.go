@@ -733,14 +733,15 @@ func (o upgradeOptions) steps() []string {
 }
 
 // fromJournal returns the options of the upgrade that the journal records.
-// The chart and the downgrade rule come from resumeChart.
+// The chart and the downgrade rule come from resumeChart. After the migrations
+// started, a resume can leave the databases out of a backup that fails.
 func (o upgradeOptions) fromJournal(j *journal) upgradeOptions {
 	o.release.values = j.Values
 	o.release.set = j.Set
 	o.release.backupDir = j.BackupDir
 	o.backup.output = j.BackupDir
 	o.backup.recipient = j.Recipient
-	o.backup.skipDatabases = j.SkipDatabases
+	o.backup.skipDatabases = j.SkipDatabases || o.backup.skipDatabases && j.migrationsStarted()
 	o.backupVulnDatabase = j.IncludeVulnDatabase
 	o.noBackup = j.NoBackup
 	o.skipVerify = j.SkipVerify
@@ -937,7 +938,11 @@ func (u *upgradeRun) run(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			_, _ = fmt.Fprintln(u.k.stderr, "nullify selfhosted: stopping the workloads: the application is not available until the upgrade ends. Before helm upgrade starts, Ctrl-C stops the upgrade and starts them again")
+			signal := "Before helm upgrade starts, Ctrl-C stops the upgrade and starts them again"
+			if u.journal != nil && u.journal.migrationsStarted() {
+				signal = "Ctrl-C stops the upgrade, and they stay stopped, because its migrations started"
+			}
+			_, _ = fmt.Fprintln(u.k.stderr, "nullify selfhosted: stopping the workloads: the application is not available until the upgrade ends. "+signal)
 			return quiesce(ctx, u.k, current, o.release.timeout)
 		}},
 		{stepBackup, o.noBackup, u.backup},
@@ -954,12 +959,23 @@ func (u *upgradeRun) run(ctx context.Context) error {
 	return nil
 }
 
-// backup writes the backup before the upgrade. The release can have run since
+// backup runs writeBackup. When it fails after the migrations started, the error
+// names the resume that goes on without the databases.
+func (u *upgradeRun) backup(ctx context.Context) error {
+	err := u.writeBackup(ctx)
+	if err == nil || ctx.Err() != nil || u.o.backup.skipDatabases || u.journal == nil || !u.journal.migrationsStarted() {
+		return err
+	}
+	return fmt.Errorf("%w. The migrations of this upgrade started already, so a new upgrade cannot replace it. When you cannot correct the cause, take a snapshot of the databases with your provider and run %s --backup-skip-databases%s",
+		err, u.journal.resumeCommand("upgrade"), resumeAsks)
+}
+
+// writeBackup writes the backup before the upgrade. The release can have run since
 // an earlier run made its backup, so a resume before helm upgrade makes its own
 // and keeps the earlier one. A resume after an earlier run can have started
 // helm upgrade keeps a complete backup of that run, which is the only one from
 // before the upgrade, and verifies it again.
-func (u *upgradeRun) backup(ctx context.Context) error {
+func (u *upgradeRun) writeBackup(ctx context.Context) error {
 	o := u.o.backup
 	if u.servedBefore {
 		complete, err := resumeBackupDir(u.k, o.output)

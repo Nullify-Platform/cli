@@ -116,6 +116,9 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	if err != nil {
 		return err
 	}
+	if prior.madeTooLate(o.backupDir, manifest.CreatedAt) {
+		return fmt.Errorf("%w: the backup in %s was made after the migrations of the unfinished upgrade started, so it holds the new schema, which the earlier release cannot use: %s", ErrInvalidOption, o.backupDir, prior.nextStep(k))
+	}
 	revision, err := rollbackRevision(ctx, k, manifest, prior)
 	if err != nil {
 		return err

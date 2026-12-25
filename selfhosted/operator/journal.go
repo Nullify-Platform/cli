@@ -384,6 +384,15 @@ func (j *journal) takesBack() bool {
 	return j.BackupDir != "" && !j.SkipDatabases && !j.BackupTooLate
 }
 
+// madeTooLate reports that the backup in dir, made at the time created, has the
+// databases from after migrate up started for the unfinished upgrade.
+func (j *journal) madeTooLate(dir string, created time.Time) bool {
+	if !j.unfinished() || j.Operation != operationUpgrade {
+		return false
+	}
+	return j.BackupTooLate && dir == j.BackupDir || j.migrateUpRan() && created.After(j.step(stepMigrate).At)
+}
+
 // wayOut returns the commands that end a failed upgrade without --resume.
 func (j *journal) wayOut(k *kube) string {
 	return firstNonEmpty(strings.TrimPrefix(j.revertHint(k)+j.giveUpHint(), ", or "), "see nullify selfhosted maintenance status")
@@ -559,7 +568,11 @@ func (j *journal) print(w io.Writer) {
 		_, _ = fmt.Fprintf(w, "  from %s to %s\n", firstNonEmpty(j.From, "unknown"), firstNonEmpty(j.To, j.ChartVersion, "unknown"))
 	}
 	if j.BackupDir != "" {
-		_, _ = fmt.Fprintf(w, "  backup %s\n", j.BackupDir)
+		note := ""
+		if j.BackupTooLate {
+			note = " (made after the migrations started, so it cannot take the upgrade back)"
+		}
+		_, _ = fmt.Fprintf(w, "  backup %s%s\n", j.BackupDir, note)
 	}
 	if len(j.Removed) > 0 {
 		_, _ = fmt.Fprintf(w, "  deletes the objects of the interrupted upgrade: %s\n", strings.Join(j.Removed, ", "))

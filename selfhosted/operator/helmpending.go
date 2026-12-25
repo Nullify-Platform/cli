@@ -47,8 +47,9 @@ type pendingRevision struct {
 type helmState struct {
 	Version int `json:"version"`
 	Info    struct {
-		Status      string `json:"status"`
-		Description string `json:"description"`
+		Status       string `json:"status"`
+		Description  string `json:"description"`
+		LastDeployed string `json:"last_deployed"`
 	} `json:"info"`
 }
 

@@ -169,6 +169,8 @@ func TestReapplyLicenseValues(t *testing.T) {
 			history: `[{"revision":3,"status":"deployed","chart":"nullify-1.2.0"},{"revision":4,"status":"failed","chart":"nullify-1.3.0"}]`},
 		{name: "a killed upgrade to another chart version is not continued", computed: without, wantErr: ErrUnfinishedUpgrade,
 			history: `[{"revision":3,"status":"deployed","chart":"nullify-1.2.0"},{"revision":4,"status":"pending-upgrade","chart":"nullify-1.3.0"}]`},
+		{name: "a failed upgrade after a first install that failed is not continued", computed: without, wantErr: ErrUnfinishedUpgrade,
+			history: `[{"revision":1,"status":"failed","chart":"nullify-1.2.0"},{"revision":2,"status":"failed","chart":"nullify-1.3.0"}]`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -224,18 +224,21 @@ func refuseUnfinishedChart(ctx context.Context, k *kube) error {
 	if err != nil {
 		return err
 	}
-	i := slices.IndexFunc(history, func(r helmRevision) bool { return r.Status == "deployed" })
-	if i < 0 {
+	if len(history) == 0 {
 		return nil
 	}
 	last := history[len(history)-1]
-	if last.Chart == history[i].Chart {
+	i := slices.IndexFunc(history, func(r helmRevision) bool { return r.Status == "deployed" })
+	if i < 0 {
+		i = slices.IndexFunc(history, func(r helmRevision) bool { return r.Chart != last.Chart })
+	}
+	if i < 0 || last.Chart == history[i].Chart {
 		return nil
 	}
 	_, version, _ := strings.Cut(last.Chart, "-")
-	return fmt.Errorf("%w: the upgrade of release %s from %s to %s stopped. To finish it, run nullify selfhosted upgrade --to %s --apply, or the same upgrade command with --chart when the chart is a file. "+
+	return fmt.Errorf("%w: the upgrade of release %s from %s to %s stopped. To finish it, run nullify selfhosted upgrade --to %s --apply%s, or the same upgrade command with --chart when the chart is a file. "+
 		"Its migrations can have changed the databases, and the earlier release cannot use a newer schema: restore the databases from before that upgrade first when you want to go back instead",
-		ErrUnfinishedUpgrade, k.release, history[i].Chart, last.Chart, shellWord(version))
+		ErrUnfinishedUpgrade, k.release, history[i].Chart, last.Chart, shellWord(version), resumeAsks)
 }
 
 // recordReleaseValues stores the values of the release in the setup Secret
