@@ -119,6 +119,7 @@ var actions = []Action{
 		}},
 	{Name: "events", Command: []string{"events"}, KeepTail: true, Description: "Recent Kubernetes events of the release."},
 	{Name: "certs_status", Command: []string{"certs", "status"}, Description: "TLS certificates of the installation and when they expire."},
+	{Name: "domains", Command: []string{"domains"}, Description: "DNS record and served certificate of each host name of the installation, read from this computer."},
 	{Name: "vulndata_status", Command: []string{"vulndata", "status"}, Description: "Age and version of the vulnerability data."},
 	{Name: "maintenance_status", Command: []string{"maintenance", "status"}, Description: "Whether maintenance mode is on, who holds it, and the state (running, held, failed, interrupted, aborted or done) and steps of the upgrade or maintenance journal in the cluster."},
 	{Name: "apply_status", Local: true, Description: "Progress, result and maintenance journal state of a change that this assistant session started. A long change, such as an upgrade, keeps running after the apply returns.",
