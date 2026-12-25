@@ -563,7 +563,7 @@ func maintenanceUnlock(ctx context.Context, k *kube, in io.Reader, apply, yes bo
 			return err
 		}
 		record, err = readHelmRecord(ctx, k, pending.Version)
-		if noAnswer(err) {
+		if err != nil && !errors.Is(err, errHelmRecord) {
 			return err
 		}
 		if err != nil {
