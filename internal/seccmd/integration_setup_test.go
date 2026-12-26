@@ -11,6 +11,8 @@ const setupCatalog = `{"connectors":[
  {"providerId":"Grafana","capability":"observability","status":"connected","multiInstance":true,"auth":"api_token","lifecycle":{"connect":true},"configSchema":[{"key":"token","required":true,"secret":true}]},
  {"providerId":"CircleCI","capability":"ci","status":"not_connected","auth":"api_token","lifecycle":{"connect":true},"configSchema":[{"key":"token"}]},
  {"providerId":"Jenkins","capability":"ci","status":"connected","auth":"api_token","lifecycle":{"configure":true},"configSchema":[{"key":"token"}]},
+ {"providerId":"AzureCloud","capability":"cloud","auth":"cloud_role","lifecycle":{"configure":true}},
+ {"providerId":"AWS","capability":"observability","multiInstance":true,"auth":"cloud_role","lifecycle":{"connect":true},"configSchema":[{"key":"accountId"}]},
  {"providerId":"Slack","capability":"chat","auth":"oauth2","lifecycle":{"connect":true}}
 ]}`
 
@@ -21,6 +23,8 @@ func TestConnectorSetup(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, v.Text, "Settings → Connectors")
 	require.Contains(t, v.Text, "Grafana observability")
+	require.Contains(t, v.Text, "create-integrations-cloud-azure-settings --help")
+	require.Contains(t, v.Text, "AWS observability  "+"  --create")
 	v, err = IntegrationSetup(t.Context(), f.client(), IntegrationSetupOptions{Provider: "grafana", Capability: "observability"})
 	require.NoError(t, err)
 	require.Contains(t, v.Text, "token required secret")

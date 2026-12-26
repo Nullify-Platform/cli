@@ -33,10 +33,21 @@ type setupPlan struct {
 const connectorSettings = "Settings → Connectors (/settings?tab=connectors)"
 
 func setupAction(entry models.EndpointsCatalogConnector) string {
-	if deref(entry.Auth) != "api_token" || len(entry.ConfigSchema) == 0 || entry.Lifecycle == nil {
+	if entry.Lifecycle == nil {
 		return connectorSettings
 	}
 	multi := entry.MultiInstance != nil && *entry.MultiInstance
+	cloud := deref(entry.Auth) == "cloud_role"
+	if cloud && deref(entry.Capability) == "cloud" && entry.Lifecycle.Configure != nil && *entry.Lifecycle.Configure {
+		provider := map[string]string{"AWS": "aws", "AzureCloud": "azure", "GCP": "gcp"}[deref(entry.ProviderID)]
+		if provider != "" {
+			return "nullify api admin create-integrations-cloud-" + provider + "-settings --help"
+		}
+	}
+	cloudSource := cloud && multi && deref(entry.Capability) == "observability"
+	if len(entry.ConfigSchema) == 0 || (deref(entry.Auth) != "api_token" && !cloudSource) {
+		return connectorSettings
+	}
 	if !multi && deref(entry.Status) != "not_connected" && deref(entry.Status) != "disconnected" {
 		if deref(entry.Status) == "connected" && entry.Lifecycle.Configure != nil && *entry.Lifecycle.Configure {
 			return "--update"

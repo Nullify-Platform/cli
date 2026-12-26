@@ -348,6 +348,10 @@ Use `nullify integrations setup` to see provider and capability pairs for the se
 
 For a credential connection, pipe a JSON object of field names and string values directly from your secret manager into `nullify integrations setup Grafana observability --create`. Each create adds an instance when the connector supports several. Check Settings → Connectors before retrying if a request times out. Use `--update` for an existing single connection when listed. Open Settings → Connectors for browser consent, app installs and rotations of individual instances.
 
+For cloud account setup, follow the provider command shown by `nullify integrations setup`. For example, `nullify api admin create-integrations-cloud-aws-settings --help` describes the AWS request. Use `--data-file -` to read the request from standard input.
+
+To rotate a specific instance, find its ID and current authority revision with `nullify api admin list-connections`. Pipe a JSON object containing `expectedAuthorityRevision` and `fields` to `nullify api admin update-rotate <connectionId> --data-file -`. Use `nullify api admin create-integrations-connections-test-by-id <connectionId>` to check it.
+
 Open `/integrations` to see connection status. Select a connected Slack or Linear row and press Enter. Esc returns to the same row. You can also go directly to a directory.
 
 | Directory | In chat | From the shell |
