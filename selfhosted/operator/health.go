@@ -970,7 +970,7 @@ func vulnDatabaseResultFor(report vulnReadyz, bundleMode bool) checkResult {
 			stale = append(stale, source.Name+": "+source.Error)
 		}
 	}
-	result := vulnDataStatusFor(report.Status, fresh, stale, bundleMode)
+	result := vulnDataStatus(report.Status, fresh, stale, bundleMode)
 	for _, feed := range report.VendorSources {
 		if feed.Gaps != nil {
 			result.detail += fmt.Sprintf("; coverage gap: %s left out %d advisories that the vendor does not serve (%s)",
@@ -980,12 +980,7 @@ func vulnDatabaseResultFor(report vulnReadyz, bundleMode bool) checkResult {
 	return result
 }
 
-// vulnDataStatus judges the status of the /readyz report.
-func vulnDataStatus(status string, fresh, stale []string) checkResult {
-	return vulnDataStatusFor(status, fresh, stale, false)
-}
-
-func vulnDataStatusFor(status string, fresh, stale []string, bundleMode bool) checkResult {
+func vulnDataStatus(status string, fresh, stale []string, bundleMode bool) checkResult {
 	fix := "nullify selfhosted logs vuln-database; check the refresh CronJobs (vulndb-*) in nullify selfhosted status"
 	importingFix := "the vulndb-refresh Job imports the data; scans wait for it. Progress: nullify selfhosted vulndata status"
 	staleFix := staleVulnDataFix
