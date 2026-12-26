@@ -1262,6 +1262,7 @@ nullify integrate	<claude-code|codex|cursor|vscode|windsurf|jetbrains>		cli-path
 nullify integrations				active
 nullify integrations linear				active
 nullify integrations list				active
+nullify integrations setup	[provider capability]		create,update	active
 nullify integrations slack			cursor	active
 nullify mcp				active
 nullify mcp login			remote-url	active

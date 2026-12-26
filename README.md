@@ -344,6 +344,10 @@ Both reads require configuration read permission. Opening the repository does no
 
 ## Connected services
 
+Use `nullify integrations setup` to see provider and capability pairs for the selected organisation. Run `nullify integrations setup Grafana observability -o json` to inspect the fields and allowed values. This reads the catalog without changing anything.
+
+For a credential connection, pipe a JSON object of field names and string values directly from your secret manager into `nullify integrations setup Grafana observability --create`. Each create adds an instance when the connector supports several. Check Settings → Connectors before retrying if a request times out. Use `--update` for an existing single connection when listed. Open Settings → Connectors for browser consent, app installs and rotations of individual instances.
+
 Open `/integrations` to see connection status. Select a connected Slack or Linear row and press Enter. Esc returns to the same row. You can also go directly to a directory.
 
 | Directory | In chat | From the shell |
