@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -59,6 +60,10 @@ func releaseLicense(ctx context.Context, k *kube, path, secret string) (claims L
 
 	file, err := os.ReadFile(path)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && len(raw) > 0 {
+			claims, err = licenseClaims(raw)
+			return claims, err == nil, err
+		}
 		return LicenseClaims{}, false, fmt.Errorf("read the licence file: %w", err)
 	}
 	claims, err = licenseClaims(file)

@@ -14,6 +14,7 @@ const (
 	// first import a failed check. The chart keeps the last 3 failed Jobs.
 	firstImportFailures = 3
 	firstImportFix      = "nullify selfhosted logs vulndb-refresh shows the error; the CronJob vulndb-first-import starts the next run on its schedule"
+	bundleImportFix     = "nullify selfhosted logs vulndb-refresh shows the error; the CronJob vulndb-bundle starts the next run on its schedule"
 )
 
 // firstImport is the state of the first vulnerability data import of a release.
@@ -33,11 +34,15 @@ type firstImport struct {
 
 // readFirstImport reads the Jobs of the first import and their Pods.
 func readFirstImport(ctx context.Context, k *kube, pods podList, now time.Time) (firstImport, error) {
+	return readFirstImportFor(ctx, k, pods, now, false)
+}
+
+func readFirstImportFor(ctx context.Context, k *kube, pods podList, now time.Time, bundleMode bool) (firstImport, error) {
 	var jobs jobList
 	if err := k.getJSON(ctx, &jobs, "jobs"); err != nil {
 		return firstImport{}, fmt.Errorf("read the Jobs of the first vulnerability data import: %w", err)
 	}
-	return firstImportState(jobs, pods, k.release, now), nil
+	return firstImportStateFor(jobs, pods, k.release, now, bundleMode), nil
 }
 
 // checkFirstImport reports the first import, whose failed sources the matcher
@@ -49,12 +54,13 @@ func checkFirstImport(ctx context.Context, k *kube, r *report) {
 		r.fail(vulnDataImportCheck, err.Error())
 		return
 	}
-	state, err := readFirstImport(ctx, k, pods, now)
+	bundleMode := isVulnDataBundleMode(ctx, k)
+	state, err := readFirstImportFor(ctx, k, pods, now, bundleMode)
 	if err != nil {
 		r.fail(vulnDataImportCheck, err.Error())
 		return
 	}
-	r.add(state.resultFor(now, coreVulnDataReady(r)))
+	r.add(state.resultForMode(now, coreVulnDataReady(r), bundleMode))
 }
 
 // coreVulnDataReady reports whether an earlier check in r already proved that
@@ -85,7 +91,10 @@ func refuseRunningImport(ctx context.Context, k *kube) error {
 		return fmt.Errorf("find out whether the first vulnerability data import runs: %w", err)
 	}
 	now := time.Now()
-	state := firstImportState(jobList{}, pods, k.release, now)
+	bundleMode := slices.ContainsFunc(pods.Items, func(p pod) bool {
+		return isBundleImportJob(p.jobName(), k.release)
+	}) && isVulnDataBundleMode(ctx, k)
+	state := firstImportStateFor(jobList{}, pods, k.release, now, bundleMode)
 	if len(state.sources) == 0 {
 		return nil
 	}
@@ -95,13 +104,17 @@ func refuseRunningImport(ctx context.Context, k *kube) error {
 }
 
 func firstImportState(jobs jobList, pods podList, release string, now time.Time) firstImport {
+	return firstImportStateFor(jobs, pods, release, now, false)
+}
+
+func firstImportStateFor(jobs jobList, pods podList, release string, now time.Time, bundleMode bool) firstImport {
 	imports := podList{Items: slices.DeleteFunc(slices.Clone(pods.Items), func(p pod) bool {
-		return !isFirstImportJob(p.jobName(), release)
+		return !isVulnImportJob(p.jobName(), release, bundleMode)
 	})}
 	state := firstImport{}
 	state.sources, state.started = vulnDataImport(imports)
 
-	items := slices.DeleteFunc(slices.Clone(jobs.Items), func(j job) bool { return !isFirstImportJob(j.Metadata.Name, release) })
+	items := slices.DeleteFunc(slices.Clone(jobs.Items), func(j job) bool { return !isVulnImportJob(j.Metadata.Name, release, bundleMode) })
 	slices.SortFunc(items, func(a, b job) int {
 		return strings.Compare(b.Metadata.CreationTimestamp, a.Metadata.CreationTimestamp)
 	})
@@ -216,12 +229,20 @@ func (f firstImport) result(now time.Time) checkResult {
 // resultFor is result when coreDataReady tells whether the core vulnerability
 // data is already populated and fresh.
 func (f firstImport) resultFor(now time.Time, coreDataReady bool) checkResult {
+	return f.resultForMode(now, coreDataReady, false)
+}
+
+func (f firstImport) resultForMode(now time.Time, coreDataReady, bundleMode bool) checkResult {
 	result := checkResult{check: vulnDataImportCheck, status: statusWarn, detail: f.unfinished(now)}
+	fix := firstImportFix
+	if bundleMode {
+		fix = bundleImportFix
+	}
 	switch {
 	case result.detail == "":
 		return checkResult{check: vulnDataImportCheck, status: statusPass, detail: "no import runs"}
 	case f.failures > 0:
-		result.fix, result.needsAction = firstImportFix, len(f.sources) == 0
+		result.fix, result.needsAction = fix, len(f.sources) == 0
 		if f.failures >= firstImportFailures {
 			result.status = statusFail
 		}

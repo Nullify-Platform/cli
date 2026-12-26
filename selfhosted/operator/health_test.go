@@ -414,6 +414,28 @@ func TestVulnDatabaseResult(t *testing.T) {
 	}
 }
 
+func TestVulnDatabaseResultBundleModeOmitsOnlineCronJobHints(t *testing.T) {
+	var importing vulnReadyz
+	require.NoError(t, json.Unmarshal([]byte(`{"status":"importing","sources":[{"name":"osv","healthy":false,"error":"no data yet"}]}`), &importing))
+	got := vulnDatabaseResultFor(importing, true)
+	require.Contains(t, got.fix, "vulndb-bundle")
+	require.NotContains(t, got.fix, "vulndb-refresh")
+
+	var degraded vulnReadyz
+	require.NoError(t, json.Unmarshal([]byte(`{"status":"degraded","sources":[{"name":"osv","healthy":false,"error":"stale"}]}`), &degraded))
+	gotDegraded := vulnDatabaseResultFor(degraded, true)
+	require.Contains(t, gotDegraded.fix, "vulndb-bundle")
+	require.NotContains(t, gotDegraded.fix, "vulndb-*")
+
+	feed := vendorFeed{Name: "redhat", Healthy: false, Error: "failed"}.resultFor(true)
+	require.Contains(t, feed.fix, "vulndb-bundle")
+	require.NotContains(t, feed.fix, "vulndb-redhat")
+
+	notice := releaseNotice{Signature: "missing"}.resultFor(time.Now(), true)
+	require.Contains(t, notice.fix, "vulndb-bundle")
+	require.NotContains(t, notice.fix, "vulndb-release-index")
+}
+
 func unavailableFeed(name string) checkResult {
 	return checkResult{check: "vulnerability feed " + name, status: statusWarn,
 		detail: "not healthy, the last import is unknown. Cause: the import state is unavailable",

@@ -56,6 +56,9 @@ func updateCheckCommand(s *settings) *cobra.Command {
 			result := UpdateCheck{Installed: strings.TrimPrefix(installed, "v")}
 			var index *release.Index
 			useCache := offline || !s.installProfile().CanCallDistribution()
+			if !useCache && s.clusterIsAirgapped(cmd.Context(), cmd) {
+				useCache = true
+			}
 			var ch *release.Channel
 			if !useCache {
 				var err error
@@ -196,6 +199,9 @@ func updateNotesCommand(s *settings) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			from, to = strings.TrimPrefix(from, "v"), strings.TrimPrefix(to, "v")
 			useCache := offline || !s.installProfile().CanCallDistribution()
+			if !useCache && s.clusterIsAirgapped(cmd.Context(), cmd) {
+				useCache = true
+			}
 			keys, err := s.releaseKeys()
 			if err != nil {
 				return err

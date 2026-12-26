@@ -178,3 +178,44 @@ func TestCheckFirstImportOmitsPendingSCAMessageWhenCoreDataIsFresh(t *testing.T)
 	require.Contains(t, got.detail, "nvd ended with exit code 1: download nvd: upstream 503")
 	require.NotContains(t, got.detail, "dependency (SCA) findings start when the import ends")
 }
+
+func TestCheckFirstImportShowsBundleModeJobsAndHints(t *testing.T) {
+	bundleRunningPod := `{"metadata":{"name":"nullify-vulndb-bundle-29956100-abc","creationTimestamp":"2026-12-16T10:00:00Z","labels":{"app.kubernetes.io/component":"vulndb-refresh","job-name":"nullify-vulndb-bundle-29956100"}},"status":{"phase":"Running",
+		"initContainerStatuses":[{"name":"eol","state":{"running":{"startedAt":"2026-12-16T10:00:00Z"}}}]}}`
+	bundleFailedPod := `{"metadata":{"name":"nullify-vulndb-bundle-29956099-xyz","creationTimestamp":"2026-12-16T09:45:00Z","labels":{"app.kubernetes.io/component":"vulndb-refresh","job-name":"nullify-vulndb-bundle-29956099"}},"status":{"phase":"Failed",
+		"initContainerStatuses":[{"name":"eol","state":{"terminated":{"exitCode":1,"message":"{\"level\":\"error\",\"msg\":\"eol\",\"error\":\"OS lifecycle source frontier moved backwards\"}"}}}]}}`
+	bundleFailedJob := `{"metadata":{"name":"nullify-vulndb-bundle-29956099","creationTimestamp":"2026-12-16T09:45:00Z"},"status":{"conditions":[{"type":"Failed","status":"True"}]}}`
+	bundleValues := `{"advanced":{"vulnDatabase":{"toolData":{"source":"bundle","bundleBucket":"vulndata","bundlePrefix":"vulndb/current"}}}}`
+
+	t.Run("active vulndb-bundle job is shown in bundle mode", func(t *testing.T) {
+		fakeTools(t, []response{
+			{match: "helm*get values*", out: bundleValues},
+			{match: "kubectl * get pods *", out: podsJSON(bundleRunningPod)},
+			{match: "kubectl * get jobs *", out: `{"items":[]}`},
+		})
+		r := &report{table: true}
+
+		checkFirstImport(t.Context(), testKube(), r)
+
+		require.Len(t, r.results, 1)
+		require.Equal(t, statusWarn, r.results[0].status)
+		require.Contains(t, r.results[0].detail, "importing eol")
+	})
+
+	t.Run("failed vulndb-bundle job uses bundle CronJob fix hint", func(t *testing.T) {
+		fakeTools(t, []response{
+			{match: "helm*get values*", out: bundleValues},
+			{match: "kubectl * get pods *", out: podsJSON(bundleFailedPod)},
+			{match: "kubectl * get jobs *", out: `{"items":[` + bundleFailedJob + `]}`},
+		})
+		r := &report{table: true}
+
+		checkFirstImport(t.Context(), testKube(), r)
+
+		require.Len(t, r.results, 1)
+		require.Equal(t, statusWarn, r.results[0].status)
+		require.Contains(t, r.results[0].detail, "eol ended with exit code 1")
+		require.Contains(t, r.results[0].fix, "vulndb-bundle")
+		require.NotContains(t, r.results[0].fix, "vulndb-first-import")
+	})
+}

@@ -304,8 +304,27 @@ func clusterLicense(ctx context.Context, k *kube) (parsedLicense, error) {
 func (s *settings) resolveLicense(ctx context.Context, cluster func() (*kube, error)) (parsedLicense, error) {
 	if s.hasLocalLicense() {
 		lic, err := s.localLicense()
-		if err != nil || lic.bundle.Credential != "" || !s.installProfileFor(lic.claims).CanCallDistribution() {
+		if err != nil {
+			if s.g.licenseFromProfile && s.installLicense == nil && errors.Is(err, os.ErrNotExist) {
+				if k, kErr := cluster(); kErr == nil {
+					if installed, cErr := clusterLicense(ctx, k); cErr == nil {
+						return installed, nil
+					}
+				}
+			}
 			return lic, err
+		}
+		if s.g.licenseFromProfile && s.installLicense == nil {
+			if k, kErr := cluster(); kErr == nil {
+				if installed, cErr := clusterLicense(ctx, k); cErr == nil {
+					if installed.newerThan(lic) || !s.installProfileFor(installed.claims).CanCallDistribution() {
+						return installed, nil
+					}
+				}
+			}
+		}
+		if lic.bundle.Credential != "" || !s.installProfileFor(lic.claims).CanCallDistribution() {
+			return lic, nil
 		}
 		if k, err := cluster(); err == nil {
 			lic = inheritClusterCredential(ctx, k, lic)
