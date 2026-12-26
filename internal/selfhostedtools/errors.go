@@ -41,13 +41,15 @@ var (
 	ErrApplyRunning = errors.New("another change is still running; read apply_status")
 	// ErrUnknownOperation is returned for an operation id that this process
 	// did not start.
-	ErrUnknownOperation = errors.New("this process started no such change; maintenance_status shows the journal of an upgrade in the cluster")
+	ErrUnknownOperation = errors.New("this process started no such operation; maintenance_status shows the journal of an upgrade in the cluster")
 )
 
 var (
 	errNotBool     = errors.New("must be a boolean")
 	errNotInt      = errors.New("must be an integer")
 	errNotString   = errors.New("must be a string")
+	errNotList     = errors.New("must be a list of strings")
+	errListLength  = errors.New("must have")
 	errOutOfRange  = errors.New("must be from")
 	errEmpty       = errors.New("must not be empty")
 	errTooLong     = errors.New("must be at most")

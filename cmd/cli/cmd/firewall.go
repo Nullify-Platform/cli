@@ -715,7 +715,7 @@ func runFirewallCanaryChecks(ctx context.Context, f userFirewall) []routingCheck
 	// 3. Offline secret detection canary dry-run (no network, no files modified).
 	secretCanary := routingCheck{Name: "Secret canary", OK: false, Detail: "Offline secret detector did not trigger on synthetic private key canary"}
 	canaryPEM := []byte("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA000000000000000000000000000000000000000000000000\n-----END RSA PRIVATE KEY-----\n")
-	if findings, sErr := gitfirewall.SecretCheck("canary/dry-run", nil)(ctx, []gitfirewall.Change{
+	if findings, sErr := gitfirewall.SecretCheck()(ctx, []gitfirewall.Change{
 		{Commit: "000000000000", Path: "canary_key.pem", NewOID: "canary", After: canaryPEM},
 	}); sErr == nil && len(findings) > 0 {
 		secretCanary.OK = true

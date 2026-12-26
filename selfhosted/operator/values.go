@@ -3,11 +3,14 @@ package operator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/nullify-platform/cli/selfhosted/release"
 )
 
 // scalar is a values field that YAML may hold as a number or a string, such
@@ -70,6 +73,23 @@ type aiProvider struct {
 	} `json:"headersSecret"`
 }
 
+// maintenanceModeValue is the chart value with the mode of a release, which each
+// upgrade keeps.
+const maintenanceModeValue = "advanced.maintenance.mode"
+
+// The modes of a release that does not serve as usual.
+const (
+	// maintenanceStopped runs no workload that uses the databases.
+	maintenanceStopped = "stopped"
+	// maintenanceRehearsal runs only what reads: the API, which refuses changes,
+	// and the vulnerability database.
+	maintenanceRehearsal = "rehearsal"
+)
+
+// leaveMode is the command that starts the workloads which the mode of the
+// values stops.
+const leaveMode = "nullify selfhosted config unset " + maintenanceModeValue + " --apply"
+
 // chartValues holds the chart values that the commands read: the computed
 // values of the installed release, or of the install or upgrade that helm
 // would run. What the chart derives from them is in facts.
@@ -126,7 +146,6 @@ type chartValues struct {
 		ExistingSecret string `json:"existingSecret"`
 		OwnerID        scalar `json:"ownerId"`
 		OwnerType      string `json:"ownerType"`
-		InstallationID scalar `json:"installationId"`
 	} `json:"github"`
 	Admin struct {
 		Email   string `json:"email"`
@@ -152,9 +171,13 @@ type chartValues struct {
 			ExistingSecret string `json:"existingSecret"`
 			Backup         struct {
 				DestinationPath string   `json:"destinationPath"`
+				ServerName      string   `json:"serverName"`
 				EndpointURL     string   `json:"endpointURL"`
 				EndpointCIDRs   []string `json:"endpointCIDRs"`
 			} `json:"backup"`
+			Recovery struct {
+				SourceDestinationPath string `json:"sourceDestinationPath"`
+			} `json:"recovery"`
 		} `json:"cloudnativepg"`
 		External struct {
 			Host  string `json:"host"`
@@ -189,6 +212,7 @@ type chartValues struct {
 			} `json:"tls"`
 		} `json:"internal"`
 		External struct {
+			Provider  string `json:"provider"`
 			Auth      string `json:"auth"`
 			AccessKey struct {
 				ExistingSecret string `json:"existingSecret"`
@@ -224,6 +248,7 @@ type chartValues struct {
 	Features struct {
 		DAST            bool `json:"dast"`
 		PackageFirewall bool `json:"packageFirewall"`
+		SCPM            bool `json:"scpm"`
 	} `json:"features"`
 	Advanced advancedValues `json:"advanced"`
 
@@ -238,6 +263,9 @@ type chartValues struct {
 
 	// chartVersion is the version of the chart of a planned release.
 	chartVersion string
+	// releaseRegistry is advanced.images.registry of the chart of a planned
+	// release, without the values of the customer.
+	releaseRegistry string
 
 	// config is what the operator set on a planned release, and merged adds
 	// the defaults of its chart.
@@ -247,11 +275,16 @@ type chartValues struct {
 // tenantEntry is one entry of advanced.tenants.
 type tenantEntry struct {
 	Provider             string `json:"provider"`
+	DisplayName          string `json:"displayName"`
 	GitHubOwnerID        scalar `json:"githubOwnerId"`
 	GitLabGroupID        scalar `json:"gitlabGroupId"`
 	BitbucketWorkspaceID string `json:"bitbucketWorkspaceId"`
 	AzureOrganizationID  scalar `json:"azureOrganizationId"`
-	SignIn               struct {
+	// OwnGitHubApp is true for a GitHub tenant with a GitHub App of its own.
+	OwnGitHubApp bool `json:"ownGitHubApp"`
+	// AzureAppSecret names the Secret of the Azure DevOps app of the tenant.
+	AzureAppSecret string `json:"azureAppSecret"`
+	SignIn         struct {
 		Groups       []string `json:"groups"`
 		EmailDomains []string `json:"emailDomains"`
 	} `json:"signIn"`
@@ -273,8 +306,40 @@ func (t tenantEntry) idOption() (string, string) {
 	return "", ""
 }
 
+// chartImages is advanced.images.
+type chartImages struct {
+	Registry string `json:"registry"`
+	// Mirror is the repository path that replaces the hosts of the
+	// third-party images.
+	Mirror string `json:"mirror"`
+	// Platform is the architecture of the images, or empty for every
+	// architecture.
+	Platform    string `json:"platform"`
+	PullSecrets []struct {
+		Name string `json:"name"`
+	} `json:"pullSecrets"`
+	PullCredentials struct {
+		Enabled    bool   `json:"enabled"`
+		SecretName string `json:"secretName"`
+		// TokenServiceURL is the URL of the service that gives the image
+		// pull credential.
+		TokenServiceURL string `json:"tokenServiceURL"`
+	} `json:"pullCredentials"`
+	VerifySignatures struct {
+		Mode string `json:"mode"`
+	} `json:"verifySignatures"`
+	Overrides map[string]any `json:"overrides"`
+}
+
 type advancedValues struct {
-	AirGapped  bool `json:"airGapped"`
+	AirGapped bool `json:"airGapped"`
+	// PublicLookups is nil for a chart without the setting, which means on.
+	PublicLookups *bool `json:"publicLookups"`
+	SCPM          struct {
+		PublicGitHubToken struct {
+			ExistingSecret string `json:"existingSecret"`
+		} `json:"publicGitHubToken"`
+	} `json:"scpm"`
 	Migrations struct {
 		Mode string `json:"mode"`
 	} `json:"migrations"`
@@ -288,26 +353,7 @@ type advancedValues struct {
 	AI struct {
 		FallbackModel string `json:"fallbackModel"`
 	} `json:"ai"`
-	Images struct {
-		Registry string `json:"registry"`
-		// Platform is the architecture of the images, or empty for every
-		// architecture.
-		Platform    string `json:"platform"`
-		PullSecrets []struct {
-			Name string `json:"name"`
-		} `json:"pullSecrets"`
-		PullCredentials struct {
-			Enabled    bool   `json:"enabled"`
-			SecretName string `json:"secretName"`
-			// TokenServiceURL is the URL of the service that gives the image
-			// pull credential.
-			TokenServiceURL string `json:"tokenServiceURL"`
-		} `json:"pullCredentials"`
-		VerifySignatures struct {
-			Mode string `json:"mode"`
-		} `json:"verifySignatures"`
-		Overrides map[string]any `json:"overrides"`
-	} `json:"images"`
+	Images  chartImages `json:"images"`
 	Install struct {
 		StackName       string `json:"stackName"`
 		TerraformModule string `json:"terraformModule"`
@@ -327,15 +373,11 @@ type advancedValues struct {
 	} `json:"tenant"`
 	Tenants []tenantEntry `json:"tenants"`
 	SCM     struct {
-		GitLab              scmProvider `json:"gitlab"`
-		Bitbucket           scmProvider `json:"bitbucket"`
-		AzureDevOps         scmProvider `json:"azureDevOps"`
-		BitbucketDataCenter struct {
-			PrivateCIDRs []string `json:"privateCIDRs"`
-		} `json:"bitbucketDataCenter"`
-		AzureDevOpsServer struct {
-			PrivateCIDRs []string `json:"privateCIDRs"`
-		} `json:"azureDevOpsServer"`
+		GitLab              scmProvider    `json:"gitlab"`
+		Bitbucket           scmProvider    `json:"bitbucket"`
+		AzureDevOps         scmProvider    `json:"azureDevOps"`
+		BitbucketDataCenter privateServers `json:"bitbucketDataCenter"`
+		AzureDevOpsServer   privateServers `json:"azureDevOpsServer"`
 	} `json:"scm"`
 	AIGateway struct {
 		SigningKeySecret string `json:"signingKeySecret"`
@@ -346,6 +388,7 @@ type advancedValues struct {
 			VulnDatabase       string `json:"vulnDatabase"`
 			Temporal           string `json:"temporal"`
 			TemporalVisibility string `json:"temporalVisibility"`
+			Dex                string `json:"dex"`
 		} `json:"databases"`
 		Roles struct {
 			App                string            `json:"app"`
@@ -371,10 +414,28 @@ type advancedValues struct {
 	Keys struct {
 		ExistingSecret string `json:"existingSecret"`
 	} `json:"keys"`
+	InternalTLS struct {
+		Enabled bool `json:"enabled"`
+		// Certificates is secrets, where the CLI makes the certificate, or certManager.
+		Certificates   string `json:"certificates"`
+		ExistingSecret string `json:"existingSecret"`
+	} `json:"internalTLS"`
 	Backup struct {
 		Enabled bool   `json:"enabled"`
 		Bucket  string `json:"bucket"`
+		Blob    bool   `json:"blob"`
+		// VulnDatabase is true when the backups hold the vulnerability database.
+		VulnDatabase bool `json:"vulnDatabase"`
+		// Recipient is a certificate (PEM), or empty for the one of setup.
+		Recipient string `json:"recipient"`
+		Target    struct {
+			Endpoint string `json:"endpoint"`
+		} `json:"target"`
 	} `json:"backup"`
+	Maintenance struct {
+		// Mode is empty, stopped or rehearsal.
+		Mode string `json:"mode"`
+	} `json:"maintenance"`
 	Temporal struct {
 		Mode       string `json:"mode"`
 		Namespace  string `json:"namespace"`
@@ -464,6 +525,7 @@ type advancedValues struct {
 			MaxConcurrent int          `json:"maxConcurrent"`
 			Resources     jobResources `json:"resources"`
 		} `json:"taskClasses"`
+		ScratchSize               scalar   `json:"scratchSize"`
 		RuntimeClassName          string   `json:"runtimeClassName"`
 		SandboxAllowedEgressCIDRs []string `json:"sandboxAllowedEgressCIDRs"`
 		Sandbox                   struct {
@@ -473,6 +535,7 @@ type advancedValues struct {
 			Tolerations      []toleration      `json:"tolerations"`
 			SecurityGroupIDs []string          `json:"securityGroupIds"`
 			NodeHeadroom     map[string]scalar `json:"nodeHeadroom"`
+			NodeSize         map[string]scalar `json:"nodeSize"`
 		} `json:"sandbox"`
 	} `json:"jobs"`
 	StorageClassName string `json:"storageClassName"`
@@ -498,10 +561,20 @@ type advancedValues struct {
 	} `json:"sandbox"`
 	VulnDatabase struct {
 		Enabled bool `json:"enabled"`
+		Refresh struct {
+			Scratch scalar `json:"scratch"`
+		} `json:"refresh"`
 	} `json:"vulnDatabase"`
 	Mocks struct {
 		Enabled bool `json:"enabled"`
 	} `json:"mocks"`
+}
+
+// privateServers are source control servers of the customer: the ranges and the
+// host names that the workloads may reach.
+type privateServers struct {
+	PrivateCIDRs []string `json:"privateCIDRs"`
+	Hosts        []string `json:"hosts"`
 }
 
 type scmProvider struct {
@@ -510,7 +583,8 @@ type scmProvider struct {
 	ExistingSecret string `json:"existingSecret"`
 }
 
-// installedValues reads the computed values of the installed release.
+// installedValues reads the computed values of the installed release. For a
+// release that helm does not know, they are the values that the chart publishes.
 func installedValues(ctx context.Context, k *kube) (*chartValues, map[string]any, error) {
 	return revisionValues(ctx, k)
 }
@@ -519,6 +593,12 @@ func installedValues(ctx context.Context, k *kube) (*chartValues, map[string]any
 // revision that flags name, or of the newest one.
 func revisionValues(ctx context.Context, k *kube, flags ...string) (*chartValues, map[string]any, error) {
 	out, err := k.helm(ctx, append([]string{"get", "values", k.release, "--all", "--output", "json"}, flags...)...)
+	if len(flags) == 0 && helmKnowsNoRelease(err) {
+		values, raw, factsErr := publishedValues(ctx, k)
+		if !errors.Is(factsErr, errNoFacts) {
+			return values, raw, factsErr
+		}
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("read values of release %s: %w", k.release, err)
 	}
@@ -530,9 +610,53 @@ func revisionValues(ctx context.Context, k *kube, flags ...string) (*chartValues
 	return values, raw, err
 }
 
+// publishedValues returns the values that the facts of the release repeat. The
+// chart publishes no value that can hold a credential.
+func publishedValues(ctx context.Context, k *kube) (*chartValues, map[string]any, error) {
+	facts, err := readFacts(ctx, k)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(facts.Values) == 0 {
+		return nil, nil, fmt.Errorf("%w: ConfigMap %s has facts schema %d, which holds no values. Update the chart of release %s", release.ErrUnsupportedSchema, name(k.release, "operator"), facts.FactsSchema, k.release)
+	}
+	values, err := decodeValues(facts.Values)
+	return values, facts.Values, err
+}
+
+// errNoFacts means that the namespace has no ConfigMap with the facts of the
+// release.
+var errNoFacts = errors.New("the release has no facts in the cluster")
+
+// readFacts reads the facts of the installed release.
+func readFacts(ctx context.Context, k *kube) (chartFacts, error) {
+	var configMap manifestObject
+	if err := k.getJSON(ctx, &configMap, "configmap", name(k.release, "operator")); err != nil {
+		if strings.Contains(err.Error(), "NotFound") {
+			err = fmt.Errorf("%w: %w", errNoFacts, err)
+		}
+		return chartFacts{}, fmt.Errorf("read the facts of release %s: %w", k.release, unreachable(err))
+	}
+	return configMap.facts()
+}
+
 // chartFacts is what the chart derives from its values: facts.json of the
 // ConfigMap <release>-operator (templates/operator.yaml).
 type chartFacts struct {
+	FactsSchema           int    `json:"factsSchema"`
+	ReleaseManifestSHA256 string `json:"releaseManifestSHA256"`
+	// CLIMinVersion is the oldest CLI that can operate the release. A chart that is not from a release has none.
+	CLIMinVersion string `json:"cliMinVersion"`
+	// Values are the values that the CLI reads, with the names of values.yaml.
+	Values map[string]any `json:"values"`
+	// RequiredSecretKeys maps each Secret of the CLI to the keys that the release mounts.
+	RequiredSecretKeys map[string][]string `json:"requiredSecretKeys"`
+	// LicenseStateSQL keeps the licence state and the counted use of the app
+	// database: Keep runs before a restore replaces it, and Merge after.
+	LicenseStateSQL struct {
+		Keep  string `json:"keep"`
+		Merge string `json:"merge"`
+	} `json:"licenseStateSQL"`
 	// GitHubRelayForwardsDelivered is true when relay of the release also reads
 	// the deliveries that another server accepted.
 	GitHubRelayForwardsDelivered bool     `json:"githubRelayForwardsDelivered"`
@@ -584,6 +708,40 @@ type chartFacts struct {
 	LicenseCredentialKey string `json:"licenseCredentialKey"`
 	// AlertsTable is true when the bundled Grafana sends the state of its alerts to the API.
 	AlertsTable bool `json:"alertsTable"`
+	// Workloads are the Deployments and StatefulSets that the values render.
+	Workloads []workloadFact `json:"workloads"`
+	// TLSSecrets are the Secrets with a certificate that the release mounts.
+	TLSSecrets []tlsSecretFact `json:"tlsSecrets"`
+	// SandboxesNeeded is false when no feature of the release starts a sandbox.
+	SandboxesNeeded *bool `json:"sandboxesNeeded"`
+}
+
+// workloadFact is one workload of a release. Versioned is true for a worker whose
+// Deployment has the build in its name.
+type workloadFact struct {
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Component string `json:"component"`
+	Replicas  *int   `json:"replicas"`
+	Versioned bool   `json:"versioned"`
+}
+
+// tlsSecretFact is one Secret with a certificate: its keys, what uses it, and what
+// makes it (certManager, cloudnativepg, nullify or customer).
+type tlsSecretFact struct {
+	Secret string   `json:"secret"`
+	Keys   []string `json:"keys"`
+	Use    string   `json:"use"`
+	Source string   `json:"source"`
+}
+
+// checkCLI refuses a release that cliVersion cannot operate.
+func (f chartFacts) checkCLI(cliVersion string) error {
+	m := release.Manifest{Version: f.Version, FactsSchema: f.FactsSchema, CLI: &release.CLIRequirement{MinVersion: f.CLIMinVersion}}
+	if err := m.CheckFactsSchema(supportedFactsSchemas...); err != nil {
+		return err
+	}
+	return m.CheckCLI(cliVersion)
 }
 
 // manifestObject is the part of a rendered object or ConfigMap that the
@@ -665,11 +823,7 @@ func installedRelease(ctx context.Context, k *kube) (*chartValues, error) {
 	if err != nil {
 		return nil, err
 	}
-	var configMap manifestObject
-	if err := k.getJSON(ctx, &configMap, "configmap", name(k.release, "operator")); err != nil {
-		return nil, fmt.Errorf("read the facts of release %s: %w", k.release, err)
-	}
-	values.facts, err = configMap.facts()
+	values.facts, err = readFacts(ctx, k)
 	return values, err
 }
 
@@ -736,6 +890,7 @@ func (p *helmPlan) values(release string) (*chartValues, error) {
 	values.manifest = p.Manifest
 	values.hooks = p.hooks()
 	values.chartVersion = p.Chart.Metadata.Version
+	values.releaseRegistry, _ = lookupValue(p.Chart.Values, []string{"advanced", "images", "registry"})
 	values.config, values.merged = p.Config, merged
 	return values, err
 }
@@ -818,20 +973,6 @@ func (v *chartValues) routed() bool {
 
 func (v *chartValues) jobsNamespace(namespace string) string {
 	return firstNonEmpty(v.Advanced.Jobs.Namespace, namespace+"-jobs")
-}
-
-// tenantID is the tenant of the install: <provider>-<owner id>.
-func (v *chartValues) tenantID() string {
-	t := v.Advanced.Tenant
-	switch t.Provider {
-	case "GitLab":
-		return "GitLab-" + string(t.GitLab.GroupID)
-	case "Bitbucket":
-		return "Bitbucket-" + t.Bitbucket.WorkspaceID
-	case "Azure":
-		return "Azure-" + t.AzureDevOps.OrganizationID
-	}
-	return "GitHub-" + string(v.GitHub.OwnerID)
 }
 
 // temporalBundled reports a release that runs its own Temporal server.
@@ -945,6 +1086,12 @@ func (v *chartValues) referencedSecrets() map[string]string {
 	}
 	for _, ref := range v.mountedSecretKeys() {
 		refs[ref.option] = ref.Name
+	}
+	for i, secret := range a.Images.PullSecrets {
+		refs[fmt.Sprintf("advanced.images.pullSecrets[%d].name", i)] = secret.Name
+	}
+	for i, tenant := range a.Tenants {
+		refs[fmt.Sprintf("advanced.tenants[%d].azureAppSecret", i)] = tenant.AzureAppSecret
 	}
 	if v.TLS.Mode == "secret" && v.routed() {
 		refs["tls.secretName"] = v.TLS.SecretName

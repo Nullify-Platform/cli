@@ -54,6 +54,87 @@ func TestFirstImportResult(t *testing.T) {
 	}
 }
 
+func TestARunningImportShowsWhatItRead(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 10, 0, 0, time.UTC)
+	started := now.Add(-130 * time.Minute)
+	read, err := parseImportProgress([]byte(`{"status":"importing","vendor_sources":[{"name":"amazon","healthy":true},{"name":"redhat","healthy":false,"importing":true,"progress":{"files":41200,"bytes":3328599654}}]}`))
+	require.NoError(t, err)
+
+	for _, tt := range []struct {
+		name    string
+		sources []string
+		read    map[string]importProgress
+		bundle  bool
+		want    string
+		effect  string
+	}{
+		{name: "one source", sources: []string{"redhat"}, read: read, want: "importing redhat for 2h10m0s (redhat: 41200 files, 3.1 GiB)",
+			effect: "After a stop of the workloads, redhat continues from its last checkpoint, which is at most 10 minutes old"},
+		{name: "a source without progress", sources: []string{"amazon", "redhat"}, read: read, want: "importing amazon, redhat for 2h10m0s (redhat: 41200 files, 3.1 GiB)",
+			effect: "Stopping the workloads now loses the work of these sources, and they start again from the beginning; only redhat continues from its last checkpoint, which is at most 10 minutes old"},
+		{name: "a source of an offline bundle", sources: []string{"redhat"}, bundle: true, want: "importing redhat for 2h10m0s",
+			effect: "Stopping the workloads now loses the work of these sources, and they start again from the beginning"},
+		{name: "no source reports progress", sources: []string{"nvd"}, want: "importing nvd for 2h10m0s",
+			effect: "Stopping the workloads now loses the work of these sources, and they start again from the beginning"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			state := firstImport{sources: tt.sources, started: started, read: tt.read}
+
+			require.Equal(t, tt.want, state.unfinished(now))
+			require.Equal(t, tt.effect, state.stopEffect(tt.bundle))
+		})
+	}
+}
+
+// TestARestoreStartsTheImportAgain covers a CronJob that suspended itself when
+// the data was complete, before the restore replaced the database.
+func TestARestoreStartsTheImportAgain(t *testing.T) {
+	const (
+		cronJobs = `{"items":[{"metadata":{"name":"nullify-vulndb-first-import-0a1b2c3d","annotations":{"nullify.io/suspends-itself":"true","` + suspendAnnotation + `":"true"}},"spec":{"suspend":true}},` +
+			`{"metadata":{"name":"nullify-vulndb-osv","annotations":{"` + suspendAnnotation + `":"false"}},"spec":{"suspend":true}}]}`
+		reopened = `patch cronjob/nullify-vulndb-first-import-0a1b2c3d --type=merge --patch {"metadata":{"annotations":{"` + suspendAnnotation + `":"false"}},"spec":{}}`
+	)
+	for _, tt := range []struct {
+		name      string
+		options   restoreOptions
+		wantCalls int
+	}{
+		{name: "the restore replaced the vulnerability database", options: restoreOptions{reopenImport: true}, wantCalls: 1},
+		{name: "the restore left it as it is"},
+		{name: "a rehearsal imports nothing", options: restoreOptions{reopenImport: true, rehearsal: true}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeTools(t, []response{{match: "kubectl*get cronjobs*component=vulndb-refresh*", out: cronJobs}, {match: "kubectl*get *", out: noObjects}})
+			tt.options.chart, tt.options.timeout = chartSource{ref: "/chart"}, "45m"
+
+			require.NoError(t, migrateRestored(t.Context(), testKube(), &chartValues{}, tt.options))
+
+			require.Len(t, callsWith(t, calls, reopened), tt.wantCalls)
+			require.Empty(t, callsWith(t, calls, "patch cronjob/nullify-vulndb-osv"))
+		})
+	}
+}
+
+func TestReplacesVulnData(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		databases []string
+		missing   []missingDatabase
+		want      bool
+	}{
+		{name: "the backup holds the vulnerability database", databases: []string{"nullify", "vulndb"}, want: true},
+		{name: "the restore makes the vulnerability database", databases: []string{"nullify"}, missing: []missingDatabase{{name: "vulndb"}}, want: true},
+		{name: "the vulnerability database stays", databases: []string{"nullify"}, missing: []missingDatabase{{name: "nullify"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			values := &chartValues{}
+			values.Advanced.PostgreSQL.Databases.VulnDatabase = "vulndb"
+
+			require.Equal(t, tt.want, restoreOptions{missing: tt.missing}.replacesVulnData(values, tt.databases))
+		})
+	}
+}
+
 func TestFailedImportCause(t *testing.T) {
 	const heartbeat = `{\"level\":\"info\",\"msg\":\"vendor collection is running\"}`
 	for _, tt := range []struct {
@@ -91,7 +172,9 @@ func TestMaintenanceModeProtectsARunningFirstImport(t *testing.T) {
 		}
 	}
 	window := func(stopImport bool) func(*testing.T, *kube) error {
-		return func(t *testing.T, k *kube) error { return maintenanceOn(t.Context(), k, "1ms", false, stopImport) }
+		return func(t *testing.T, k *kube) error {
+			return maintenanceOn(t.Context(), k, "1ms", windowOptions{stopImport: stopImport})
+		}
 	}
 	for _, tt := range []struct {
 		name       string

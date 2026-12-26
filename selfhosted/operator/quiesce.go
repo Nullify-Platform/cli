@@ -19,6 +19,13 @@ const (
 	replicasAnnotation = "nullify.io/replicas-before-restore"
 )
 
+// maintenanceLabel marks the Pod template of a Deployment that keeps serving
+// while the other workloads are stopped, such as the package firewall.
+const maintenanceLabel = "nullify.io/serves-in-maintenance"
+
+// runsAnnotation names the task that a Job of the running release does.
+const runsAnnotation = "nullify.io/runs"
+
 // jobOwnerLabel names the release of a task or sandbox Job that the release
 // starts. Releases can share a Job namespace.
 const jobOwnerLabel = "nullify.io/job-owner"
@@ -53,7 +60,10 @@ type jobList struct {
 
 type job struct {
 	Metadata objectMeta `json:"metadata"`
-	Status   struct {
+	Spec     struct {
+		ActiveDeadlineSeconds int64 `json:"activeDeadlineSeconds"`
+	} `json:"spec"`
+	Status struct {
 		Active     int `json:"active"`
 		Succeeded  int `json:"succeeded"`
 		Failed     int `json:"failed"`
@@ -123,11 +133,15 @@ func replaceData(ctx context.Context, k *kube, values *chartValues, o restoreOpt
 	if err := step(stepUpgrade, func() error { return migrateRestored(ctx, k, values, o) }); err != nil {
 		return err
 	}
+	if o.rendered {
+		return nil
+	}
 	return step(stepResume, func() error { return resumeWorkloads(ctx, k, o.timeout) })
 }
 
 // migrateRestored upgrades the release, so that its migrations run on the
-// restored databases.
+// restored databases. For a release that helm does not know, it only makes the
+// next sync run them.
 func migrateRestored(ctx context.Context, k *kube, values *chartValues, o restoreOptions) error {
 	if err := deleteMigrations(ctx, k, o.timeout); err != nil {
 		return err
@@ -135,17 +149,35 @@ func migrateRestored(ctx context.Context, k *kube, values *chartValues, o restor
 	if err := reopenBackfill(ctx, k); err != nil {
 		return err
 	}
-	if err := waitTemporalStarted(ctx, k, values, o.timeout); err != nil {
+	if o.reopenImport && o.modeAfter(values) == "" {
+		if err := reopenVulnDataImport(ctx, k); err != nil {
+			return err
+		}
+	}
+	if err := waitTemporalStarted(ctx, k, values, o.timeout); err != nil || o.rendered {
 		return err
 	}
 
 	args := append([]string{"upgrade", k.release, o.chart.ref}, o.chart.versionArgs()...)
 	args = append(args, "--reset-then-reuse-values")
+	if mode := o.modeAfter(values); mode != values.Advanced.Maintenance.Mode {
+		args = append(args, "--set-string", maintenanceModeValue+"="+mode)
+	}
+	args = append(args, o.upgradeArgs...)
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: upgrading release %s so the migrations run on the restored databases\n", k.release)
 	if err := k.helmWait(ctx, o.timeout, args...); err != nil {
 		return fmt.Errorf("upgrade release %s after restore: %w", k.release, err)
 	}
 	return nil
+}
+
+// modeAfter returns the maintenance mode of the restored release. A rehearsal
+// never becomes a second production, also when it is restored again.
+func (o restoreOptions) modeAfter(values *chartValues) string {
+	if o.rehearsal || values.Advanced.Maintenance.Mode == maintenanceRehearsal {
+		return maintenanceRehearsal
+	}
+	return ""
 }
 
 // temporalDatabases are the databases of the backup that Temporal writes:
@@ -166,7 +198,7 @@ func temporalDatabases(values *chartValues) []string {
 // Temporal, deletes the running Jobs, waits until their Pods are gone and
 // checks that no client uses a Temporal database.
 func stopWriters(ctx context.Context, k *kube, values *chartValues, timeout string) error {
-	if err := stopWorkloads(ctx, k, values, timeout, bundledTemporal(values, k.release)); err != nil {
+	if err := stopWorkloads(ctx, k, values, timeout, bundledTemporal(values, k.release), false); err != nil {
 		return err
 	}
 	return checkTemporalStopped(ctx, k, values)
@@ -174,10 +206,10 @@ func stopWriters(ctx context.Context, k *kube, values *chartValues, timeout stri
 
 // quiesce stops everything of the release that writes to the databases for a
 // maintenance window: it suspends the CronJobs, stops the Deployments, deletes
-// the unfinished Jobs and waits until their Pods are gone. Temporal keeps
-// running. resumeWorkloads undoes it.
+// the unfinished Jobs and waits until their Pods are gone. Temporal and the
+// Deployments of maintenanceLabel keep running. resumeWorkloads undoes it.
 func quiesce(ctx context.Context, k *kube, values *chartValues, timeout string) error {
-	return stopWorkloads(ctx, k, values, timeout, nil)
+	return stopWorkloads(ctx, k, values, timeout, nil, true)
 }
 
 // resumeWorkloads gives each stopped Deployment its replicas back, waits at
@@ -190,10 +222,16 @@ func resumeWorkloads(ctx context.Context, k *kube, timeout string) error {
 	return resumeCronJobs(ctx, k)
 }
 
+const componentLabel = "app.kubernetes.io/component"
+
+// relayComponents use the database and have a network policy of their own, so
+// their Pods do not have the label nullify.io/workload.
+var relayComponents = []string{"github-delivery-poller", "scm-relay"}
+
 // stopWorkloads suspends the CronJobs, stops the Deployments and the
 // Deployments of temporal, deletes the running Jobs and waits until their Pods
-// are gone.
-func stopWorkloads(ctx context.Context, k *kube, values *chartValues, timeout string, temporal []string) error {
+// are gone. With keepServing, the Deployments of maintenanceLabel keep running.
+func stopWorkloads(ctx context.Context, k *kube, values *chartValues, timeout string, temporal []string, keepServing bool) error {
 	limit, err := time.ParseDuration(timeout)
 	if err != nil {
 		return fmt.Errorf("%w: timeout %q: %w", ErrInvalidOption, timeout, err)
@@ -202,18 +240,26 @@ func stopWorkloads(ctx context.Context, k *kube, values *chartValues, timeout st
 	if err != nil {
 		return err
 	}
-	grace, err := stopDeployments(ctx, k, temporal)
+	grace, relays, err := stopDeployments(ctx, k, temporal, keepServing)
 	if err != nil {
 		return err
 	}
 	limit = max(limit, grace)
 
 	workloads := ownedSelector(k.release) + ",nullify.io/workload=true,app.kubernetes.io/component!=toolbox,!cnpg.io/cluster"
+	if keepServing {
+		workloads += "," + maintenanceLabel + "!=true"
+	}
 	if err := waitPodsGone(ctx, k, workloads+",!batch.kubernetes.io/job-name", limit); err != nil {
 		return err
 	}
 	if len(temporal) > 0 {
 		if err := waitPodsGone(ctx, k, ownedSelector(k.release)+",nullify.io/temporal-server=true", limit); err != nil {
+			return err
+		}
+	}
+	if relays {
+		if err := waitPodsGone(ctx, k, ownedSelector(k.release)+","+componentLabel+" in ("+strings.Join(relayComponents, ",")+")", limit); err != nil {
 			return err
 		}
 	}
@@ -273,8 +319,8 @@ func previewStoppedJobs(ctx context.Context, k *kube, values *chartValues) error
 }
 
 // stoppedJobs names the unfinished Jobs that stopWorkloads would delete now,
-// and counts those of scans and tasks. With an error, it returns what it found
-// before.
+// and counts those of scans and tasks by what they run. With an error, it
+// returns what it found before.
 func stoppedJobs(ctx context.Context, k *kube, values *chartValues) ([]string, error) {
 	cronJobs, err := releaseCronJobs(ctx, k)
 	if err != nil {
@@ -290,12 +336,53 @@ func stoppedJobs(ctx context.Context, k *kube, values *chartValues) ([]string, e
 		return nil, err
 	}
 
-	jobs := k.in(values.jobsNamespace(k.namespace))
-	tasks, err := unfinishedJobs(ctx, jobs, func(j job) bool { return taskJob(k.release, j) && !owned(j) })
-	if len(tasks) > 0 {
-		names = append(names, fmt.Sprintf("%d of scans and tasks in namespace %s", len(tasks), jobs.namespace))
+	tasks, err := runningWork(ctx, k, values, owned)
+	if tasks != "" {
+		names = append(names, tasks)
 	}
 	return names, err
+}
+
+// runningWork counts the unfinished Jobs of scans and tasks by what they run,
+// without those that owned reports. It is empty when there are none.
+func runningWork(ctx context.Context, k *kube, values *chartValues, owned func(job) bool) (string, error) {
+	jobs := k.in(values.jobsNamespace(k.namespace))
+	tasks, err := listUnfinishedJobs(ctx, jobs, func(j job) bool { return taskJob(k.release, j) && !owned(j) })
+	if err != nil || len(tasks) == 0 {
+		return "", err
+	}
+	counts := map[string]int{}
+	for _, task := range tasks {
+		counts[firstNonEmpty(task.Metadata.Annotations[runsAnnotation], "without a name")]++
+	}
+	kinds := sortedKeys(counts)
+	slices.SortStableFunc(kinds, func(a, b string) int { return counts[b] - counts[a] })
+	for i, kind := range kinds {
+		kinds[i] = fmt.Sprintf("%d %s", counts[kind], kind)
+	}
+	return fmt.Sprintf("%d of scans and tasks in namespace %s (%s)", len(tasks), jobs.namespace, strings.Join(kinds, ", ")), nil
+}
+
+// stopWorkFlag accepts that an operation stops the running scans and tasks.
+const stopWorkFlag = "stop-running-work"
+
+const stopWorkUsage = "also stop the scans and tasks that run now: their unfinished steps start again afterwards and use credits again"
+
+// refuseRunningWork refuses an operation that stops the workloads while scans or
+// tasks run. The Jobs of the release itself, such as the runs of its CronJobs,
+// do not refuse it.
+func refuseRunningWork(ctx context.Context, k *kube, values *chartValues) error {
+	running, err := runningWork(ctx, k, values, func(job) bool { return false })
+	if err != nil {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: WARNING: the CLI cannot tell whether this stops running scans or tasks: %v\n", err)
+		return nil
+	}
+	if running == "" {
+		return nil
+	}
+	return fmt.Errorf("%w: %s. Stopping the workloads now stops them, and their unfinished steps start again and use credits again. "+
+		"Nothing changed. Wait until nullify selfhosted health shows no running work, and run the same command again; or add --%s to stop them",
+		ErrWorkRuns, running, stopWorkFlag)
 }
 
 // ownedSelector selects the objects that the chart of the release renders.
@@ -418,6 +505,8 @@ func suspendCronJobs(ctx context.Context, k *kube) ([]string, error) {
 	return names, nil
 }
 
+// resumeCronJobs gives each suspended CronJob its state back. An upgrade that
+// left the maintenance mode already resumed those that the mode suspended.
 func resumeCronJobs(ctx context.Context, k *kube) error {
 	var list cronJobList
 	if err := k.getJSON(ctx, &list, "cronjobs", "--selector", ownedSelector(k.release)); err != nil {
@@ -428,7 +517,7 @@ func resumeCronJobs(ctx context.Context, k *kube) error {
 		if saved == "" {
 			continue
 		}
-		if err := k.patch(ctx, "cronjob/"+item.Metadata.Name, map[string]any{suspendAnnotation: nil}, map[string]any{"suspend": saved == "true"}); err != nil {
+		if err := k.patch(ctx, "cronjob/"+item.Metadata.Name, map[string]any{suspendAnnotation: nil}, map[string]any{"suspend": saved == "true" && item.Spec.Suspend}); err != nil {
 			return fmt.Errorf("resume CronJob %s: %w", item.Metadata.Name, err)
 		}
 	}
@@ -450,15 +539,21 @@ func bundledTemporal(values *chartValues, release string) []string {
 
 // stopDeployments scales the Nullify Deployments of the release and the
 // Deployments of temporal to zero and keeps their replicas in an annotation.
-// It returns the longest termination grace period of their Pods.
-func stopDeployments(ctx context.Context, k *kube, temporal []string) (time.Duration, error) {
+// With keepServing it leaves out those of maintenanceLabel. It returns the
+// longest termination grace period of their Pods, and whether one of them is of
+// relayComponents.
+func stopDeployments(ctx context.Context, k *kube, temporal []string, keepServing bool) (grace time.Duration, relays bool, err error) {
 	var list deploymentList
 	if err := k.getJSON(ctx, &list, "deployments", "--selector", ownedSelector(k.release)); err != nil {
-		return 0, fmt.Errorf("list the Deployments of release %s: %w", k.release, err)
+		return 0, false, fmt.Errorf("list the Deployments of release %s: %w", k.release, err)
 	}
-	var grace time.Duration
 	for _, item := range list.Items {
-		if item.Spec.Template.Metadata.Labels["nullify.io/workload"] != "true" && !slices.Contains(temporal, item.Metadata.Name) {
+		relay := slices.Contains(relayComponents, item.Spec.Template.Metadata.Labels[componentLabel])
+		if item.Spec.Template.Metadata.Labels["nullify.io/workload"] != "true" && !relay && !slices.Contains(temporal, item.Metadata.Name) {
+			continue
+		}
+		if keepServing && item.Spec.Template.Metadata.Labels[maintenanceLabel] == "true" {
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s keeps running\n", item.Metadata.Name)
 			continue
 		}
 		annotations := map[string]any{}
@@ -466,13 +561,14 @@ func stopDeployments(ctx context.Context, k *kube, temporal []string) (time.Dura
 			annotations[replicasAnnotation] = strconv.Itoa(item.Spec.Replicas)
 		}
 		if err := k.patch(ctx, "deployment/"+item.Metadata.Name, annotations, map[string]any{"replicas": 0}); err != nil {
-			return 0, fmt.Errorf("stop Deployment %s: %w", item.Metadata.Name, err)
+			return 0, false, fmt.Errorf("stop Deployment %s: %w", item.Metadata.Name, err)
 		}
+		relays = relays || relay
 		seconds, _ := item.Spec.Template.Spec["terminationGracePeriodSeconds"].(float64)
 		grace = max(grace, time.Duration(seconds)*time.Second)
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: stopped %s\n", item.Metadata.Name)
 	}
-	return grace, nil
+	return grace, relays, nil
 }
 
 // hasStoppedDeployments reports whether a stop of the workloads left a
@@ -664,17 +760,23 @@ func (j job) finished() bool {
 // unfinishedJobs names the Jobs of the namespace that match, did not finish
 // and are not being deleted.
 func unfinishedJobs(ctx context.Context, k *kube, match func(job) bool) ([]string, error) {
+	jobs, err := listUnfinishedJobs(ctx, k, match)
+	var names []string
+	for _, item := range jobs {
+		names = append(names, item.Metadata.Name)
+	}
+	return names, err
+}
+
+// listUnfinishedJobs returns the Jobs that unfinishedJobs names.
+func listUnfinishedJobs(ctx context.Context, k *kube, match func(job) bool) ([]job, error) {
 	var list jobList
 	if err := k.getJSON(ctx, &list, "jobs"); err != nil {
 		return nil, fmt.Errorf("list the Jobs of namespace %s: %w", k.namespace, err)
 	}
-	var names []string
-	for _, item := range list.Items {
-		if match(item) && !item.finished() && item.Metadata.DeletionTimestamp == "" {
-			names = append(names, item.Metadata.Name)
-		}
-	}
-	return names, nil
+	return slices.DeleteFunc(list.Items, func(j job) bool {
+		return !match(j) || j.finished() || j.Metadata.DeletionTimestamp != ""
+	}), nil
 }
 
 // deleteUnfinishedJobs deletes the Jobs of the namespace that match and did

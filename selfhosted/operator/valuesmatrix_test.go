@@ -19,14 +19,20 @@ import (
 // matrixAnswers are the answers to the questions that have no default.
 var matrixAnswers = map[string]string{
 	"domain": "nullify.acme.example", "admin-email": "admin@acme.example", "kube-api-cidrs": "10.96.0.1/32,10.0.0.10/32",
-	"github-app-id": "42", "github-client-id": "Iv1.acme", "github-owner-id": "123", "github-installation-id": "456", "dex-github-org": "acme",
+	"github-app-id": "42", "github-client-id": "Iv1.acme", "github-owner-id": "123", "dex-github-org": "acme",
 	"github-base-url": "https://github.acme.example", "scm-cidrs": "10.20.0.20/32", "gitlab-group-id": "9", "gitlab-group-name": "acme",
 	"gitlab-base-url": "https://gitlab.acme.example", "gitlab-signin-client-id": "signin", "bitbucket-workspace-id": "acme-dc", "bitbucket-workspace-name": "Acme",
 	"oidc-issuer": "https://sso.acme.example", "tls-issuer": "letsencrypt", "gateway-parent": "gateways/private", "webhook-gateway-parent": "gateways/public",
 	"ingress-class": "openshift-nullify-internal", "ingress-peer-cidrs": "10.0.0.0/19", "ingress-peer-namespace": "ingress-private", "webhook-ingress-class": "nginx-public", "webhook-allow-from": "10.0.128.0/23",
 	"postgres-mode": "internal", "object-store-mode": "internal", "postgres-host": "db.acme.example", "postgres-aws-region": "us-east-1", "postgres-ca-file": "/etc/acme/db-ca.pem",
 	"object-store-region": "us-east-1", "object-store-endpoint": "https://s3.acme.example", "bucket-prefix": "acme-nullify",
-	"ai-base-url": "https://llm.acme.example/v1", "ai-model": "sonnet-5.5:3:15", "bedrock-region": "us-east-1",
+	"openai-compatible-url": "https://llm.acme.example/v1", "openai-compatible-models": "sonnet-5.5:3:15", "anthropic-compatible-url": "https://llm.acme.example/anthropic",
+	"vertex-region": "global", "vertex-project": "acme", "azure-foundry-url": "https://acme.services.ai.azure.com/anthropic",
+	"azure-openai-url": "https://acme.openai.azure.com/openai/v1", "azure-openai-models": "glm-5.3-flash=flash:0.1:0.4",
+	"gcp-service-account": "nullify@acme.iam.gserviceaccount.com", "azure-client-id": "00000000-0000-0000-0000-000000000001", "azure-storage-account": "acmenullify",
+	"scm-host": "bitbucket.acme.example", "azure-tenant-id": "00000000-0000-0000-0000-000000000002", "azure-organization-id": "00000000-0000-0000-0000-000000000003",
+	"azure-organization-name": "acme", "azure-devops-client-id": "00000000-0000-0000-0000-000000000001", "azure-collection-url": "https://tfs.acme.example/DefaultCollection",
+	"bedrock-region": "us-east-1",
 	"bedrock-models": "sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15", "otlp-endpoint": "https://otlp.acme.example", "vulndb-bundle-version": "2026-11-30", "network-policy-covers-nodes": "true",
 }
 
@@ -89,20 +95,21 @@ func matrixCases(platform string) map[string]map[string]string {
 	}
 
 	cases["store internal"] = map[string]string{"object-store-mode": "internal"}
+	own := map[string]string{"gcs": "gke", "azureBlob": "aks"}
 	for _, provider := range storeProviders {
+		if cloud := own[provider]; cloud != "" && cloud != platform {
+			continue
+		}
 		cases["store "+provider] = map[string]string{"object-store-mode": "external", "object-store-provider": provider}
 	}
 
-	ai := []string{"anthropic", "fireworks", "anthropic,fireworks", "openaiCompatible", "off"}
-	if platform == "eks" {
-		ai = append(ai, "bedrock,fireworks")
-		cases["ai bedrock without autofix"] = map[string]string{"ai-providers": "bedrock", "features": "autofix=false"}
-	}
-	for _, providers := range ai {
+	for _, providers := range append(aiKindNames(anyAIKind), "anthropic,fireworks", "bedrock,fireworks", "off") {
 		cases["ai "+providers] = map[string]string{"ai-providers": providers}
 	}
+	// The fix sandboxes reach a model through a gateway that does not take Azure OpenAI.
+	cases["ai azure-openai"]["features"] = "autofix=false"
 	cases["scm gitlab.com"] = map[string]string{"scm": scmGitLab, "gitlab-base-url": "https://gitlab.com"}
-	for _, scm := range []string{scmGitLab, scmGitHubEnterprise, scmBitbucketDataCenter} {
+	for _, scm := range scmModes[1:] {
 		cases["scm "+scm] = map[string]string{"scm": scm}
 	}
 	for _, mode := range []string{"secret", "upstream"} {
@@ -124,7 +131,7 @@ func profileCases(platform string) map[string]map[string]string {
 		}
 		for _, profile := range scaffoldProfiles {
 			scm := choices["scm"]
-			if profile == "airgapped" && (strings.HasPrefix(name, "ai ") || name == "scm gitlab.com") {
+			if profile == "airgapped" && (strings.HasPrefix(name, "ai ") || slices.Contains([]string{"scm gitlab.com", "scm " + scmBitbucketCloud, "scm " + scmAzureDevOps}, name)) {
 				continue
 			}
 			onProfile := map[string]string{"profile": profile}

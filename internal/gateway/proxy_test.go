@@ -297,10 +297,10 @@ func TestProxyModelsFireworksLocalhostAndStrippedEnvKeys(t *testing.T) {
 		if r.URL.Path == tokenMintEndpointPath {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(GatewayToken{
-				Token:         fmt.Sprintf("jwt-%d", attempts.Add(1)),
-				ExpiresAt:     time.Now().Add(time.Hour),
-				GatewayURL:    "http://" + r.Host,
-				AllowedModels: []string{"claude-sonnet-4-5", "gpt-5"},
+				Token:        fmt.Sprintf("jwt-%d", attempts.Add(1)),
+				ExpiresAt:    time.Now().Add(time.Hour),
+				GatewayURL:   "http://" + r.Host,
+				ServedModels: []string{"claude-sonnet-4-5", "gpt-5"},
 			})
 			return
 		}

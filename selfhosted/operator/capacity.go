@@ -3,7 +3,9 @@ package operator
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -759,12 +761,88 @@ func checkCapacity(ctx context.Context, k *kube, values *chartValues, r *report)
 	}
 	plan := placeRelease(demand.workloads, capacity, byNode, daemons)
 	r.add(capacityResult(demand, capacity, others, plan, nodeAutoscaler(ctx, k, nodes)))
+	diskResult, err := nodeDiskResult(values, nodes, demand.workloads)
+	if err != nil {
+		r.warn(nodeDiskCheck, err.Error())
+	} else {
+		r.add(diskResult)
+	}
 	if len(plan.pending) > 0 {
 		return
 	}
 	if result, blocked := cronJobRoomResult(demand.cronJobs, capacity, plan); blocked {
 		r.add(result)
 	}
+}
+
+const nodeDiskCheck = "node disk"
+
+// nodeImageRoom is the disk that the images of the release and of its tasks take
+// on a node.
+const nodeImageRoom = 20 << 30
+
+// nodeDiskResult warns about the nodes whose disk is too small for the images and
+// one scratch volume: that of the vulnerability data refresh on a node that
+// accepts the Pods of the release, that of a task on a node that accepts the task
+// Jobs. These volumes request no disk, so the scheduler does not count them, and
+// the kubelet evicts Pods when the disk is full. A node that reports no disk is
+// left out.
+func nodeDiskResult(values *chartValues, list nodeList, workloads []workload) (checkResult, error) {
+	jobs, refresh := values.Advanced.Jobs, values.Advanced.VulnDatabase
+	jobScratch, err := parseMemory(cmp.Or(string(jobs.ScratchSize), "0"))
+	if err != nil {
+		return checkResult{}, fmt.Errorf("advanced.jobs.scratchSize: %w", err)
+	}
+	refreshScratch := int64(0)
+	if refresh.Enabled {
+		if refreshScratch, err = parseMemory(cmp.Or(string(refresh.Refresh.Scratch), "0")); err != nil {
+			return checkResult{}, fmt.Errorf("advanced.vulnDatabase.refresh.scratch: %w", err)
+		}
+	}
+
+	job := podSpec{NodeSelector: jobs.NodeSelector, Tolerations: jobs.Tolerations}
+	var small []string
+	known, largest := 0, int64(0)
+	for _, n := range list.Items {
+		if n.Spec.Unschedulable || !n.ready() {
+			continue
+		}
+		room, err := sandboxRoomOf(n.Status.Allocatable)
+		if err != nil {
+			return checkResult{}, fmt.Errorf("node %s: %w", n.Metadata.Name, err)
+		}
+		platform := slices.ContainsFunc(workloads, func(w workload) bool { return w.pod.accepts(n) })
+		tasks := job.accepts(n)
+		if room.disk == nil || !platform && !tasks {
+			continue
+		}
+		known++
+		scratch := int64(0)
+		if platform {
+			scratch = refreshScratch
+		}
+		if tasks {
+			scratch = max(scratch, jobScratch)
+		}
+		if needed := scratch + nodeImageRoom; *room.disk < needed {
+			small = append(small, fmt.Sprintf("%s has %s of %s", n.Metadata.Name, gibibytes(*room.disk), gibibytes(needed)))
+			largest = max(largest, needed)
+		}
+	}
+	switch {
+	case known == 0:
+		return checkResult{check: nodeDiskCheck, status: statusNotChecked, detail: "no node reports its ephemeral storage",
+			fix: "give each node a disk for the images and one scratch volume (sizing.md)"}, nil
+	case len(small) > 0:
+		return checkResult{check: nodeDiskCheck, status: statusWarn,
+			detail: "the images and one scratch volume need more disk than these nodes have, and a full disk makes the kubelet evict Pods: " + strings.Join(small, ", "),
+			fix:    "use nodes with at least " + gibibytes(largest) + " of allocatable ephemeral storage (sizing.md)"}, nil
+	}
+	return checkResult{check: nodeDiskCheck, status: statusPass, detail: "each node has room for the images and one scratch volume"}, nil
+}
+
+func gibibytes(amount int64) string {
+	return fmt.Sprintf("%.0f GiB", math.Floor(float64(amount)/(1<<30)))
 }
 
 // sandboxRoom is the size of a sandbox Pod, or what a node has for one. A nil
@@ -775,14 +853,14 @@ type sandboxRoom struct {
 }
 
 func (r sandboxRoom) holds(size sandboxRoom) bool {
-	return size.fitsIn(r.resources) && (r.disk == nil || *size.disk <= *r.disk)
+	return size.fitsIn(r.resources) && (r.disk == nil || size.disk == nil || *size.disk <= *r.disk)
 }
 
 func (r sandboxRoom) String() string {
 	if r.disk == nil {
 		return r.resources.String()
 	}
-	return fmt.Sprintf("%s, %.0f GiB ephemeral storage", r.resources, math.Floor(float64(*r.disk)/(1<<30)))
+	return r.resources.String() + ", " + gibibytes(*r.disk) + " ephemeral storage"
 }
 
 // sandboxRoomOf converts quantities by resource name, such as the allocatable
@@ -814,9 +892,109 @@ type sandboxShape struct {
 	repositories string
 }
 
-// smallestSandboxRoom is smallestSandbox with its disk. The sandbox launcher
-// caps a larger tier to the largest sandbox node, but never below this size.
-var smallestSandboxRoom = sandboxRoom{resources: smallestSandbox, disk: new(int64(60) << 30)}
+// sandboxNeeds is what the sandbox launcher asks of the nodes.
+type sandboxNeeds struct {
+	// pod has the node selector and the tolerations of the values and of the
+	// RuntimeClass, which Kubernetes adds to each sandbox Pod.
+	pod podSpec
+	// overhead is what the RuntimeClass adds to the requests of a Pod.
+	overhead sandboxRoom
+	// headroom stays free on a node for the DaemonSet and static Pods.
+	headroom sandboxRoom
+	// smallest is the least that a sandbox gets on a small node.
+	smallest sandboxRoom
+	// newNode is the allocatable of a node of a pool that can have no nodes, or nil.
+	newNode *sandboxRoom
+}
+
+// runsSandboxes is false when no enabled product starts a sandbox.
+func (v *chartValues) runsSandboxes() bool {
+	return v.facts.SandboxesNeeded == nil || *v.facts.SandboxesNeeded
+}
+
+// noSandboxes is the detail of a check of the sandboxes that runsSandboxes skips.
+const noSandboxes = "no enabled product runs a sandbox"
+
+// readSandboxNeeds reads what the values and the RuntimeClass of the sandboxes
+// ask of a node. A class that does not exist adds nothing: checkRuntimeClasses
+// reports it.
+func readSandboxNeeds(ctx context.Context, k *kube, values *chartValues) (sandboxNeeds, error) {
+	sandbox := values.Advanced.Jobs.Sandbox
+	needs := sandboxNeeds{pod: podSpec{NodeSelector: sandbox.NodeSelector, Tolerations: sandbox.Tolerations}}
+	var err error
+	if needs.headroom, err = sandboxRoomOf(quantities(sandbox.NodeHeadroom)); err != nil {
+		return needs, fmt.Errorf("advanced.jobs.sandbox.nodeHeadroom: %w", err)
+	}
+	smallest := maps.Clone(k.catalog().SmallestGuest)
+	smallest["cpu"] = string(sandbox.MinimumCPU)
+	if needs.smallest, err = sandboxRoomOf(smallest); err != nil {
+		return needs, fmt.Errorf("advanced.jobs.sandbox.minimumCPU: %w", err)
+	}
+	if len(sandbox.NodeSize) > 0 {
+		size, err := sandboxRoomOf(quantities(sandbox.NodeSize))
+		if err != nil {
+			return needs, fmt.Errorf("advanced.jobs.sandbox.nodeSize: %w", err)
+		}
+		needs.newNode = &size
+	}
+
+	class, _ := values.sandboxRuntimeClass(k.catalog())
+	if class == "" {
+		return needs, nil
+	}
+	out, err := k.kubectl(ctx, "get", "runtimeclass", class, "--ignore-not-found", "--output=json")
+	if err != nil || len(out) == 0 {
+		return needs, err
+	}
+	var object struct {
+		Overhead struct {
+			PodFixed map[string]string `json:"podFixed"`
+		} `json:"overhead"`
+		Scheduling struct {
+			NodeSelector map[string]string `json:"nodeSelector"`
+			Tolerations  []toleration      `json:"tolerations"`
+		} `json:"scheduling"`
+	}
+	if err := json.Unmarshal(out, &object); err != nil {
+		return needs, fmt.Errorf("decode RuntimeClass %s: %w", class, err)
+	}
+	if needs.overhead, err = sandboxRoomOf(object.Overhead.PodFixed); err != nil {
+		return needs, fmt.Errorf("overhead of RuntimeClass %s: %w", class, err)
+	}
+	selector := map[string]string{}
+	maps.Copy(selector, object.Scheduling.NodeSelector)
+	maps.Copy(selector, sandbox.NodeSelector)
+	needs.pod.NodeSelector = selector
+	needs.pod.Tolerations = slices.Concat(sandbox.Tolerations, object.Scheduling.Tolerations)
+	return needs, nil
+}
+
+// quantities returns the resource quantities of the values as text.
+func quantities(in map[string]scalar) map[string]string {
+	out := map[string]string{}
+	for name, quantity := range in {
+		out[name] = string(quantity)
+	}
+	return out
+}
+
+// roomOn is what a node with allocatable has for the guest of a sandbox next to
+// staying, the requests of its DaemonSet and static Pods.
+func (n sandboxNeeds) roomOn(allocatable sandboxRoom, staying resources) sandboxRoom {
+	kept := resources{max(staying.milliCPU, n.headroom.milliCPU), max(staying.memory, n.headroom.memory)}
+	free := sandboxRoom{resources: allocatable.minus(kept).minus(n.overhead.resources)}
+	if allocatable.disk == nil {
+		return free
+	}
+	disk := *allocatable.disk
+	for _, taken := range []*int64{n.headroom.disk, n.overhead.disk} {
+		if taken != nil {
+			disk -= *taken
+		}
+	}
+	free.disk = &disk
+	return free
+}
 
 // sandboxShapes are the sandbox sizes that a node can cap, from small to
 // large.
@@ -838,16 +1016,16 @@ func resident(owners []ownerReference, annotations map[string]string) bool {
 }
 
 // sandboxFitResult checks the sizes of sandbox Pod that the Ready, uncordoned
-// nodes that accept the sandbox Pods (the nodeSelector and tolerations of
-// advanced.jobs.sandbox) can take. The room of a node is its allocatable less
-// headroom (advanced.jobs.sandbox.nodeHeadroom), which the sandbox launcher
+// nodes that accept the sandbox Pods can take. The room of a node is its
+// allocatable less advanced.jobs.sandbox.nodeHeadroom, which the sandbox launcher
 // leaves to the DaemonSet and static Pods, or less the requests of these Pods
-// when they are higher, because the scheduler counts them. It fails when no
-// node can take the smallest sandbox: the launcher then refuses every sandbox.
-// It only warns when autoscaler names what can add a larger node, when no node
-// can take a larger tier, with the repositories whose scans then run capped,
-// or when no node accepts the sandbox Pods.
-func sandboxFitResult(list nodeList, pods requestedPods, sandbox podSpec, headroom sandboxRoom, autoscaler string) (checkResult, error) {
+// when they are higher, because the scheduler counts them. With no such node,
+// one new node of advanced.jobs.sandbox.nodeSize counts. It fails when no node can
+// take the smallest sandbox, also with a node autoscaler: the launcher then
+// refuses every sandbox before a Pod exists that would add a node. It only warns
+// when no node can take a larger tier, with the repositories whose scans then run
+// capped, or when no node accepts the sandbox Pods and no size is known.
+func sandboxFitResult(list nodeList, pods requestedPods, needs sandboxNeeds) (checkResult, error) {
 	allocated := map[string]resources{}
 	for _, pod := range pods.Items {
 		if pod.Spec.NodeName == "" || pod.Status.Phase == "Succeeded" || pod.Status.Phase == "Failed" {
@@ -865,33 +1043,33 @@ func sandboxFitResult(list nodeList, pods requestedPods, sandbox podSpec, headro
 
 	var accepting []string
 	usable, fits := false, make([]bool, len(sandboxShapes))
-	for _, n := range list.Items {
-		if n.Spec.Unschedulable || !n.ready() || !sandbox.accepts(n) {
-			continue
-		}
-		free, err := sandboxRoomOf(n.Status.Allocatable)
-		if err != nil {
-			return checkResult{}, fmt.Errorf("node %s: %w", n.Metadata.Name, err)
-		}
-		used := allocated[n.Metadata.Name]
-		free.resources = free.minus(resources{max(used.milliCPU, headroom.milliCPU), max(used.memory, headroom.memory)})
-		if free.disk != nil && headroom.disk != nil {
-			free.disk = new(*free.disk - *headroom.disk)
-		}
-		accepting = append(accepting, fmt.Sprintf("%s has %s free", n.Metadata.Name, free))
-		usable = usable || free.holds(smallestSandboxRoom)
+	judge := func(name string, free sandboxRoom) {
+		accepting = append(accepting, fmt.Sprintf("%s has %s free", name, free))
+		usable = usable || free.holds(needs.smallest)
 		for i, shape := range sandboxShapes {
 			fits[i] = fits[i] || free.holds(shape.size)
 		}
 	}
-
-	largest := sandboxShapes[len(sandboxShapes)-1].size
-	fix := fmt.Sprintf("add sandbox nodes with at least %s allocatable after advanced.jobs.sandbox.nodeHeadroom and their DaemonSets (for example 16 vCPU, 64 GiB and a 200 GB disk), and select them with advanced.jobs.sandbox.nodeSelector and tolerations (sizing.md)", largest)
-	nodes := strings.Join(accepting, "; ")
-	tooSmall, addedBy, override := statusFail, "", ". If a node autoscaler adds nodes for Pending Pods, pass --node-autoscaler"
-	if autoscaler != "" {
-		tooSmall, addedBy, override = statusWarn, "; "+autoscaler+" must add larger ones", ""
+	for _, n := range list.Items {
+		if n.Spec.Unschedulable || !n.ready() || !needs.pod.accepts(n) {
+			continue
+		}
+		allocatable, err := sandboxRoomOf(n.Status.Allocatable)
+		if err != nil {
+			return checkResult{}, fmt.Errorf("node %s: %w", n.Metadata.Name, err)
+		}
+		judge(n.Metadata.Name, needs.roomOn(allocatable, allocated[n.Metadata.Name]))
 	}
+	if len(accepting) == 0 && needs.newNode != nil {
+		judge("a new node of advanced.jobs.sandbox.nodeSize", needs.roomOn(*needs.newNode, resources{}))
+	}
+
+	addNodes := func(size sandboxRoom, example string) string {
+		return fmt.Sprintf("add sandbox nodes with at least %s allocatable after advanced.jobs.sandbox.nodeHeadroom and their DaemonSets (for example %s), and select them with advanced.jobs.sandbox.nodeSelector and tolerations (sizing.md)", size, example)
+	}
+	largest := sandboxShapes[len(sandboxShapes)-1].size
+	fix := addNodes(largest, "16 vCPU, 64 GiB and a 200 GB disk")
+	nodes := strings.Join(accepting, "; ")
 	var missing []string
 	for i, shape := range sandboxShapes {
 		if !fits[i] {
@@ -904,9 +1082,9 @@ func sandboxFitResult(list nodeList, pods requestedPods, sandbox podSpec, headro
 			detail: "no Ready node accepts the sandbox Pods now (advanced.jobs.sandbox.nodeSelector and tolerations)",
 			fix:    "when no node autoscaler adds them: " + fix}, nil
 	case !usable:
-		return checkResult{check: sandboxCapacityCheck, status: tooSmall,
-			detail: fmt.Sprintf("no sandbox node can take the smallest sandbox (%s), so the release refuses every sandbox and the scans that need one do not run (%s)%s", smallestSandboxRoom, nodes, addedBy),
-			fix:    fix + override}, nil
+		return checkResult{check: sandboxCapacityCheck, status: statusFail,
+			detail: fmt.Sprintf("no sandbox node can take the smallest sandbox (%s), so the release refuses every sandbox and the scans that need one do not run (%s)", needs.smallest, nodes),
+			fix:    addNodes(needs.smallest, "4 vCPU, 16 GiB and a 100 GB disk")}, nil
 	case len(missing) > 0:
 		return checkResult{check: sandboxCapacityCheck, status: statusWarn,
 			detail: fmt.Sprintf("no sandbox node can take %s; their scans run capped to the largest sandbox node, slower, and can run out of memory or disk (%s)", strings.Join(missing, ", nor "), nodes),
@@ -918,6 +1096,10 @@ func sandboxFitResult(list nodeList, pods requestedPods, sandbox podSpec, headro
 
 // checkSandboxCapacity checks which sizes of sandbox Pod the nodes can take.
 func checkSandboxCapacity(ctx context.Context, k *kube, values *chartValues, r *report) {
+	if !values.runsSandboxes() {
+		r.skip(sandboxCapacityCheck, noSandboxes)
+		return
+	}
 	var nodes nodeList
 	if err := k.getAny(ctx, &nodes, "nodes"); err != nil {
 		r.warn(sandboxCapacityCheck, err.Error())
@@ -928,17 +1110,12 @@ func checkSandboxCapacity(ctx context.Context, k *kube, values *chartValues, r *
 		r.warn(sandboxCapacityCheck, err.Error())
 		return
 	}
-	sandbox := podSpec{NodeSelector: values.Advanced.Jobs.Sandbox.NodeSelector, Tolerations: values.Advanced.Jobs.Sandbox.Tolerations}
-	quantities := map[string]string{}
-	for name, quantity := range values.Advanced.Jobs.Sandbox.NodeHeadroom {
-		quantities[name] = string(quantity)
-	}
-	headroom, err := sandboxRoomOf(quantities)
+	needs, err := readSandboxNeeds(ctx, k, values)
 	if err != nil {
-		r.warn(sandboxCapacityCheck, "advanced.jobs.sandbox.nodeHeadroom: "+err.Error())
+		r.warn(sandboxCapacityCheck, err.Error())
 		return
 	}
-	result, err := sandboxFitResult(nodes, pods, sandbox, headroom, nodeAutoscaler(ctx, k, nodes))
+	result, err := sandboxFitResult(nodes, pods, needs)
 	if err != nil {
 		r.warn(sandboxCapacityCheck, err.Error())
 		return

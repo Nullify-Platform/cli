@@ -8,12 +8,12 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/nullify-platform/cli/internal/auth"
+	"github.com/nullify-platform/cli/internal/instance"
 	"github.com/nullify-platform/cli/internal/integrate"
 	"github.com/spf13/cobra"
 )
@@ -58,8 +58,9 @@ operating system (--os, default this one), and their paths. It never writes a sy
 target. Every hook and MCP command uses the absolute path of the CLI: --cli-path, else the standard install path
 (/opt/nullify/bin/nullify, or C:\Program Files\Nullify\bin\nullify.exe on Windows). --mcp-url names the hosted
 MCP server; without it the hosted server is the one of the Nullify router you signed in through (nullify.ai when
-you did not sign in through one). The output prints a hosted and a local variant and says which one to deploy, from
-a check of the hosted server. --restrict-mcp adds MCP allowlists that block every other
+you did not sign in through one). The output prints a hosted and a local variant and says which one
+to deploy, from a check of the hosted server. For a self-hosted installation, which has no hosted MCP server, it
+prints only the local variant. --restrict-mcp adds MCP allowlists that block every other
 MCP server.`,
 	Example: `  nullify integrate claude-code
   nullify integrate codex --dry-run
@@ -93,14 +94,18 @@ MCP server.`,
 			if err != nil {
 				return usageError("%w", err)
 			}
-			options.MCPURL = hostedURL
-			hosted, err := integrate.Managed(options)
-			if err != nil {
-				return usageError("%w", err)
-			}
+			if hostedURL == "" {
+				fmt.Fprint(out, "Your Nullify is self-hosted, so the hosted Nullify MCP server does not serve it. Deploy the local server, 'nullify mcp serve'.\n\n"+local.Render())
+			} else {
+				options.MCPURL = hostedURL
+				hosted, err := integrate.Managed(options)
+				if err != nil {
+					return usageError("%w", err)
+				}
 
-			probeErr := integrate.ProbeHostedMCP(cmd.Context(), &http.Client{Timeout: 10 * time.Second}, hostedURL)
-			fmt.Fprint(out, managedVariants(hostedURL, probeErr, hosted.Render(), local.Render()))
+				probeErr := integrate.ProbeHostedMCP(cmd.Context(), &http.Client{Timeout: 10 * time.Second}, hostedURL)
+				fmt.Fprint(out, managedVariants(hostedURL, probeErr, hosted.Render(), local.Render()))
+			}
 			if target == "claude-code" || target == "all" {
 				integrateClaudeVersion(cmd)
 			}
@@ -157,6 +162,11 @@ MCP server.`,
 		}
 		if err != nil {
 			return err
+		}
+		if selected, err := resolveHostE(cmd.Context()); err == nil {
+			if err := rememberCABundle(selected); err != nil {
+				return err
+			}
 		}
 		fmt.Fprintf(out, "Nullify is set up for %s.\n", target)
 		return nil
@@ -232,8 +242,13 @@ func signedInAuthHost(ctx context.Context) string {
 }
 
 // managedMCPURL returns the hosted MCP server for managed payloads: the one of the Nullify router that authHost
-// belongs to, else the one of the default router.
+// belongs to, else the one of the default router. It returns "" for a self-hosted installation, which no hosted
+// server serves.
 func managedMCPURL(authHost string) (string, error) {
+	if instance.IsSelfHosted(authHost) {
+		return "", nil
+	}
+
 	router, ok := auth.RouterFor(authHost)
 	if !ok {
 		router, ok = auth.RouterFor(auth.RouterHost)
@@ -278,14 +293,7 @@ func integrateEnv() (integrate.Env, error) {
 	if err != nil {
 		return integrate.Env{}, fmt.Errorf("find the working directory: %w", err)
 	}
-	bundle := configuredCABundle()
-	if bundle != "" {
-		if bundle, err = filepath.Abs(bundle); err != nil {
-			return integrate.Env{}, fmt.Errorf("CA bundle %s: %w", configuredCABundle(), err)
-		}
-	}
 	return integrate.Env{
-		CABundle: bundle,
 		Home:     home,
 		Dir:      dir,
 		Getenv:   os.Getenv,

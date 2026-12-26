@@ -14,6 +14,10 @@ import (
 
 // rollbackOptions are the inputs of nullify selfhosted rollback.
 type rollbackOptions struct {
+	// stamp names a scheduled backup in place of backupDir, and chart renders its
+	// restore Job.
+	stamp          string
+	chart          chartSource
 	backupDir      string
 	timeout        string
 	timeoutGiven   bool
@@ -24,6 +28,58 @@ type rollbackOptions struct {
 	// confirmed is true for the automatic rollback of a failed upgrade, which
 	// asks nobody.
 	confirmed bool
+}
+
+// backupName names the backup in a message and in the journal.
+func (o rollbackOptions) backupName() string { return firstNonEmpty(o.stamp, o.backupDir) }
+
+// readBackup reads and checks the backup of a rollback. It makes the path of a
+// folder full, and returns the checksum of its checksums file.
+func (o *rollbackOptions) readBackup(ctx context.Context, k *kube) (backupManifest, string, error) {
+	if o.stamp != "" {
+		o.backupDir = ""
+		installed, err := k.releaseInstalled(ctx)
+		if err != nil {
+			return backupManifest{}, "", err
+		}
+		if !installed {
+			return backupManifest{}, "", stampNeedsHelm(ctx, k, o.stamp)
+		}
+		manifest, err := checkStamp(ctx, k, o.chart, o.stamp, o.timeout)
+		return manifest, "", err
+	}
+	manifest, err := readBackup(o.backupDir, false)
+	if err != nil {
+		return manifest, "", err
+	}
+	if o.backupDir, err = filepath.Abs(o.backupDir); err != nil {
+		return manifest, "", fmt.Errorf("find the backup folder: %w", err)
+	}
+	if err := verifyChecksums(o.backupDir); err != nil {
+		if errors.Is(err, ErrNoChecksums) {
+			return manifest, "", fmt.Errorf("%w; rollback restores only a backup whose files it can check. Check the files yourself and use nullify selfhosted restore --from", err)
+		}
+		return manifest, "", err
+	}
+	sum, err := fileSHA256(filepath.Join(o.backupDir, checksumsFile))
+	if err != nil {
+		return manifest, "", fmt.Errorf("read %s: %w", checksumsFile, err)
+	}
+	return manifest, sum, nil
+}
+
+// planLoad returns the step that loads the databases of the backup.
+func planLoad(ctx context.Context, k *kube, values *chartValues, manifest backupManifest, o rollbackOptions) (loadFunc, error) {
+	if o.stamp != "" {
+		job, err := planStamp(ctx, k, o.chart, o.stamp, false)
+		return func(ctx context.Context, j *journal) error { return restoreStamp(ctx, k, job, j, o.timeout) }, err
+	}
+	return func(ctx context.Context, _ *journal) error {
+		if err := restoreDatabases(ctx, k, values, o.backupDir, manifest.Databases); err != nil {
+			return err
+		}
+		return restoreRuntimeParams(ctx, k, values, o.backupDir, false)
+	}, nil
 }
 
 // helmRevision is one revision of helm history.
@@ -55,13 +111,16 @@ func readHelmHistory(ctx context.Context, k *kube) ([]helmRevision, error) {
 // rollbackRevision returns the helm revision of the backup, after it checks
 // that the revision runs the chart of the backup. It can be the current
 // revision only when prior changed the databases before helm made a revision.
-func rollbackRevision(ctx context.Context, k *kube, manifest backupManifest, prior *journal) (helmRevision, error) {
-	if manifest.Revision == 0 {
+func rollbackRevision(ctx context.Context, k *kube, manifest backupManifest, scheduled bool, prior *journal) (helmRevision, error) {
+	if manifest.Revision == 0 && !scheduled {
 		return helmRevision{}, fmt.Errorf("%w: release.json of the backup records no helm revision", ErrInvalidBackup)
 	}
 	history, err := readHelmHistory(ctx, k)
 	if err != nil {
 		return helmRevision{}, err
+	}
+	if scheduled {
+		manifest.Revision = scheduledRevision(history, manifest, prior)
 	}
 	index := slices.IndexFunc(history, func(r helmRevision) bool { return r.Revision == manifest.Revision })
 	if index < 0 {
@@ -79,34 +138,43 @@ func rollbackRevision(ctx context.Context, k *kube, manifest backupManifest, pri
 	return revision, nil
 }
 
+// scheduledRevision returns the revision that a scheduled backup is of, which
+// the backup does not name: the one that the unfinished operation goes back to,
+// else the newest one that ran the chart of the backup. It is 0 when helm keeps none.
+func scheduledRevision(history []helmRevision, manifest backupManifest, prior *journal) int {
+	switch {
+	case prior.continues(operationUpgrade):
+		return prior.FromRevision
+	case prior.continues(operationRollback):
+		return prior.TargetRevision
+	}
+	for _, revision := range slices.Backward(history) {
+		if strings.HasSuffix(revision.Chart, "-"+manifest.ChartVersion) && (revision.Status == "deployed" || revision.Status == "superseded") {
+			return revision.Revision
+		}
+	}
+	return 0
+}
+
 // rollback reverts the data and the chart of the release to a backup that
 // nullify selfhosted upgrade took: it stops what writes to the databases,
 // restores the database dumps, rolls helm back to the revision of the backup
 // and starts the workloads again. It is the one path that takes the chart
 // back below the installed one, because it takes the data back too.
 func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) error {
-	manifest, err := readBackup(o.backupDir, false)
+	manifest, sum, err := o.readBackup(ctx, k)
 	if err != nil {
 		return err
 	}
-	if o.backupDir, err = filepath.Abs(o.backupDir); err != nil {
-		return fmt.Errorf("find the backup folder: %w", err)
-	}
 	if manifest.Release != "" && (manifest.Release != k.release || manifest.Namespace != k.namespace) {
 		return fmt.Errorf("%w: the backup is of release %s in namespace %s, not %s in %s", ErrInvalidBackup, manifest.Release, manifest.Namespace, k.release, k.namespace)
-	}
-	if err := verifyChecksums(o.backupDir); err != nil {
-		if errors.Is(err, ErrNoChecksums) {
-			return fmt.Errorf("%w; rollback restores only a backup whose files it can check. Check the files yourself and use nullify selfhosted restore --from", err)
-		}
-		return err
 	}
 	installed, err := k.releaseInstalled(ctx)
 	if err != nil {
 		return err
 	}
 	if o.apply {
-		if err := detectReleaseOwner(ctx, k).checkRecovery(ctx, k); err != nil {
+		if err := refuseGitOpsRecovery(ctx, k, recoverRollback, false); err != nil {
 			return err
 		}
 	}
@@ -118,10 +186,10 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		return err
 	}
 	if prior.madeTooLate(manifest.CreatedAt) {
-		prior.BackupTooLate = prior.BackupTooLate || o.backupDir == prior.BackupDir
-		return fmt.Errorf("%w: the backup in %s was made after the migrations of the unfinished upgrade started, so it holds the new schema, which the earlier release cannot use: %s", ErrInvalidOption, o.backupDir, prior.nextStep(k))
+		prior.BackupTooLate = prior.BackupTooLate || o.backupName() == prior.backupName()
+		return fmt.Errorf("%w: the backup %s was made after the migrations of the unfinished upgrade started, so it holds the new schema, which the earlier release cannot use: %s", ErrInvalidOption, o.backupName(), prior.nextStep(k))
 	}
-	revision, err := rollbackRevision(ctx, k, manifest, prior)
+	revision, err := rollbackRevision(ctx, k, manifest, o.stamp != "", prior)
 	if err != nil {
 		return err
 	}
@@ -139,10 +207,6 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		if !slices.Contains(values.facts.Databases, database) {
 			return fmt.Errorf("%w: the release has no database %s, only %s", ErrInvalidBackup, database, strings.Join(values.facts.Databases, ", "))
 		}
-	}
-	sum, err := fileSHA256(filepath.Join(o.backupDir, checksumsFile))
-	if err != nil {
-		return fmt.Errorf("read %s: %w", checksumsFile, err)
 	}
 	if prior.unfinished() && !prior.continues(operationUpgrade, operationRollback) {
 		return refuseUnfinished(ctx, k)
@@ -164,7 +228,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	if err != nil {
 		return err
 	}
-	keepData, err := keepsRestoredData(prior, operationRollback, backupIdentity{dir: o.backupDir, sha256: sum}, o.restoreAgain)
+	keepData, err := keepsRestoredData(prior, operationRollback, backupIdentity{dir: o.backupDir, sha256: sum, stamp: o.stamp}, o.restoreAgain)
 	if err != nil {
 		return err
 	}
@@ -178,9 +242,6 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	added.print(k.stdout)
 	previewStuckPods(ctx, k, k.stdout)
 	_, _ = fmt.Fprintln(k.stdout, databaseTarget(k, values))
-	if server := values.runtimeServer(); server != "" {
-		_, _ = fmt.Fprintf(k.stdout, "note: %s\n", runtimeServerNote(server))
-	}
 	if !o.apply {
 		if err := previewStoppedJobs(ctx, k, values); err != nil {
 			return err
@@ -188,7 +249,11 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 		_, _ = fmt.Fprintln(k.stdout, "dry run: nothing changed")
 		return k.printConfirmation(ctx, k.stdout)
 	}
-	if !keepData {
+	load, err := planLoad(ctx, k, values, manifest, o)
+	if err != nil {
+		return err
+	}
+	if !keepData && o.stamp == "" {
 		if err := checkBackupTracksLicense(ctx, k, values, o.backupDir, manifest.Databases); err != nil {
 			return err
 		}
@@ -206,11 +271,14 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 
 	holder := newHolder()
 	installedNow, _ := installedVersion(ctx, k)
-	j := &journal{Operation: operationRollback, Holder: holder, From: rollbackFrom(prior, manifest, revision, installedNow), To: manifest.ChartVersion, BackupDir: o.backupDir, BackupSHA256: sum, TargetRevision: revision.Revision,
+	j := &journal{Operation: operationRollback, Holder: holder, From: rollbackFrom(prior, manifest, revision, installedNow), To: manifest.ChartVersion, BackupDir: o.backupName(), BackupStamp: o.stamp, BackupSHA256: sum, TargetRevision: revision.Revision,
 		AfterUpgrade: prior.continues(operationUpgrade) || (prior.continues(operationRollback) && prior.AfterUpgrade),
 		State:        journalRunning, StartedAt: time.Now().UTC()}
 	if prior.continues(operationRollback) {
 		j.Earlier, j.LoadStarted, j.Removed, j.Left = prior.changedSteps(), prior.halfRestored(), prior.Removed, prior.Left
+		if !o.restoreAgain && prior.BackupStamp == o.stamp {
+			j.RestoreJob = prior.RestoreJob
+		}
 	}
 	j.Removed = union(j.Removed, added.removed())
 	j.Left = union(j.Left, added.kept())
@@ -229,7 +297,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	defer sig.stop()
 	cleanup := sig.cleanup
 	err = runHeld(sig, k, holder, operationRollback, func(ctx context.Context) error {
-		return rollbackSteps(ctx, cleanup, k, j, values, manifest, revision, added, o)
+		return rollbackSteps(ctx, cleanup, k, j, values, load, revision, added, o)
 	})
 	switch {
 	case errors.Is(err, ErrLeaseLost):
@@ -255,7 +323,7 @@ func rollback(ctx context.Context, k *kube, in io.Reader, o rollbackOptions) err
 	if err := j.complete(cleanup, k, time.Now()); err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(k.stdout, "release %s rolled back to revision %d with the data of %s\n", k.release, revision.Revision, o.backupDir)
+	_, _ = fmt.Fprintf(k.stdout, "release %s rolled back to revision %d with the data of %s\n", k.release, revision.Revision, o.backupName())
 	if len(j.Left) > 0 {
 		_, _ = fmt.Fprintf(k.stdout, "note: the interrupted upgrade made these objects, and the CLI did not delete them: %s. Look which of them still exist, and delete those that you do not need\n", strings.Join(j.Left, ", "))
 	}
@@ -328,7 +396,14 @@ func (j *journal) changedSteps() []journalStep {
 // does not replace the data that they wrote since. When the upgrade ran the
 // migrations and helm made no revision, their Job is not of a revision, so helm
 // would keep it and the next upgrade would not migrate the restored databases.
-func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *chartValues, manifest backupManifest, revision helmRevision, added newObjects, o rollbackOptions) error {
+func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *chartValues, load loadFunc, revision helmRevision, added newObjects, o rollbackOptions) error {
+	loaded, err := waitRestoreJob(ctx, k, j.RestoreJob)
+	if err != nil {
+		return err
+	}
+	if loaded {
+		load = func(context.Context, *journal) error { return nil }
+	}
 	operation := maintenanceOperation{k: k, journal: j, cleanup: cleanup, now: time.Now}
 	startTimeout := o.timeout
 	if revision.Status == "failed" && !o.timeoutGiven {
@@ -350,7 +425,7 @@ func rollbackSteps(ctx, cleanup context.Context, k *kube, j *journal, values *ch
 			if err := j.save(cleanup, k, time.Now()); err != nil {
 				return err
 			}
-			if err := restoreDatabases(ctx, k, values, o.backupDir, manifest.Databases); err != nil {
+			if err := load(ctx, j); err != nil {
 				return err
 			}
 			return resetRuntimeState(ctx, k, values)

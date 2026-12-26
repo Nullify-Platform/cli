@@ -44,16 +44,16 @@ const codeInternal = "internal"
 
 // StartInput is a session to start in the Nullify sandbox.
 type StartInput struct {
-	Repository  string
-	Branch      string
-	Prompt      string
-	Template    string
-	Mode        string
-	Backend     string
-	Model       string
-	Title       string
-	BudgetCents int64
-	TTLSeconds  int32
+	Repository         string
+	Branch             string
+	Prompt             string
+	Template           string
+	Mode               string
+	Backend            string
+	Model              string
+	Title              string
+	BudgetMicrocredits int64
+	TTLSeconds         int32
 }
 
 // Start starts a session in the Nullify sandbox. It tries again only when it
@@ -75,7 +75,7 @@ func Start(ctx context.Context, client *api.Client, in StartInput) (*models.Endp
 	request := api.CreateManagerAgentSessionsInput{
 		ControlID: &controlID, HostKind: agentwire.HostSandbox, Mode: in.Mode, AgentBackend: in.Backend, Prompt: in.Prompt,
 		RepositoryID: &repository, Branch: optional(in.Branch), Model: optional(in.Model), Title: optional(in.Title),
-		BudgetLimitCents: optional(in.BudgetCents), TtlSeconds: optional(in.TTLSeconds),
+		BudgetLimitMicrocredits: optional(in.BudgetMicrocredits), TtlSeconds: optional(in.TTLSeconds),
 		Origin: &models.EndpointsAgentSessionOrigin{Kind: agentwire.OriginCLI},
 	}
 	for try := 1; ; try++ {
@@ -131,8 +131,8 @@ func (in StartInput) withTemplate() (StartInput, error) {
 		if in.Mode == "" {
 			in.Mode = template.Mode
 		}
-		if in.BudgetCents == 0 {
-			in.BudgetCents = template.DefaultBudgetCents
+		if in.BudgetMicrocredits == 0 {
+			in.BudgetMicrocredits = template.DefaultBudgetMicrocredits
 		}
 	}
 	if in.Prompt == "" {

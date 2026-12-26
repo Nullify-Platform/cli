@@ -13,11 +13,12 @@ const migrateResetRuntime = "reset-runtime"
 
 // resetRuntimeSQL empties the runtime tables that belong to the processes of
 // the time of the backup: locks with leases of up to 24 hours, cached
-// responses and pending sign-ins. It runs before the migrations, so a table
+// responses, pending sign-ins and sessions, of which some ended since. It runs before the migrations, so a table
 // that the restored schema does not have is not an error.
 const resetRuntimeSQL = `SELECT 'TRUNCATE ' || string_agg(c.oid::regclass::text, ', ')
 FROM pg_class c
-WHERE c.oid IN (to_regclass('runtime_locks'), to_regclass('admin_request_cache'), to_regclass('auth_oidc_login_states'))
+WHERE c.oid IN (to_regclass('runtime_locks'), to_regclass('admin_request_cache'), to_regclass('auth_oidc_login_states'),
+    to_regclass('auth_cli_sessions'), to_regclass('auth_session_refresh_tokens'), to_regclass('auth_sessions'))
 HAVING count(*) > 0 \gexec
 `
 
@@ -40,7 +41,7 @@ func resetRuntimeState(ctx context.Context, k *kube, values *chartValues) error 
 	if runtime := values.runtimeServer(); runtime != "" {
 		servers = append(servers, []string{"--dbname=" + database, "--host=" + runtime})
 	}
-	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: removing the old locks and pending sign-ins from database %s\n", database)
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: removing the old locks and sessions from database %s. Everybody signs in again\n", database)
 	for _, server := range servers {
 		args := append([]string{"-X", "-q", "-v", "ON_ERROR_STOP=1"}, server...)
 		if err := box.psql(ctx, strings.NewReader(resetRuntimeSQL), k.stderr, args...); err != nil {
@@ -79,7 +80,7 @@ func resetRuntimeAfterProviderRestore(ctx context.Context, k *kube, o releaseOpt
 	}
 	_, _ = fmt.Fprintln(k.stdout, databaseTarget(k, values))
 	if !apply {
-		_, _ = fmt.Fprintf(k.stdout, "dry run: would empty the runtime locks, the response cache and the pending sign-ins of the databases of release %s. Add --apply in a maintenance window (nullify selfhosted maintenance on --stop-temporal --apply)\n", k.release)
+		_, _ = fmt.Fprintf(k.stdout, "dry run: would empty the runtime locks, the response cache, the pending sign-ins and the sessions of the databases of release %s. Add --apply in a maintenance window (nullify selfhosted maintenance on --stop-temporal --apply)\n", k.release)
 		return job.name, nil
 	}
 
@@ -91,7 +92,8 @@ func resetRuntimeAfterProviderRestore(ctx context.Context, k *kube, o releaseOpt
 		return "", err
 	}
 	allowed, failedUpgrade := allowsRuntimeReset(j)
-	if !allowed {
+	stopped := values.Advanced.Maintenance.Mode == maintenanceStopped
+	if !allowed && !stopped {
 		return "", fmt.Errorf("%w: the workloads must be stopped, because this removes the locks of running scans. Run nullify selfhosted maintenance on --stop-temporal --apply, then this command again, then nullify selfhosted maintenance off --apply", ErrWritersRunning)
 	}
 	if err := repairUnderLease(ctx, k, operationResetRuntime, func(ctx context.Context) error {
@@ -111,10 +113,13 @@ func resetRuntimeAfterProviderRestore(ctx context.Context, k *kube, o releaseOpt
 		return job.name, err
 	}
 	next := "Start the workloads with nullify selfhosted maintenance off --apply"
+	if stopped {
+		next = "Start the workloads with " + leaveMode
+	}
 	if failedUpgrade {
 		next = "To end the failed upgrade, run " + j.snapshotRevert(k)
 	}
-	_, _ = fmt.Fprintln(k.stdout, "the runtime state is reset. "+next)
+	_, _ = fmt.Fprintln(k.stdout, "the runtime state is reset, and everybody signs in again. "+revokedTokensStep+" "+next)
 	return job.name, nil
 }
 

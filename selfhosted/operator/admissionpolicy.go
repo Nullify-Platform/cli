@@ -35,12 +35,11 @@ func (o admissionObject) id() string { return o.Kind + " " + o.Metadata.Name }
 func checkAdmissionPolicies(ctx context.Context, k *kube, r *report) {
 	wanted, live, err := admissionPolicies(ctx, k)
 	switch {
-	case err != nil && strings.Contains(err.Error(), "Forbidden"):
-		r.add(checkResult{check: admissionCheck, status: statusNotChecked, detail: "you may not read validatingadmissionpolicies and validatingadmissionpolicybindings, which are objects of the cluster",
-			fix: "run doctor with an account that can list them"})
+	case errors.Is(err, errNoHelmRecord):
+		r.notChecked(admissionCheck, errNoHelmRecord.Error(), "")
 		return
 	case err != nil:
-		r.fail(admissionCheck, err.Error())
+		r.add(clusterReadResult(admissionCheck, err))
 		return
 	case len(wanted) == 0:
 		return
@@ -68,9 +67,9 @@ const policyFix = "nullify selfhosted doctor --fix --apply, with an account that
 // admissionPolicies returns the policies and bindings of the installed
 // release and those of the cluster.
 func admissionPolicies(ctx context.Context, k *kube) (wanted, live []admissionObject, err error) {
-	manifest, err := k.helm(ctx, "get", "manifest", k.release)
+	manifest, err := helmManifest(ctx, k)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read the manifest of the release: %w", err)
+		return nil, nil, err
 	}
 	wanted, err = renderedPolicies(manifest)
 	if err != nil || len(wanted) == 0 {

@@ -38,6 +38,7 @@ func serveSelfhostedIO(ctx context.Context, toolSet ToolSet, runner *selfhostedt
 	logger.L(ctx).Debug("starting selfhosted MCP server over stdio", logger.String("toolSet", string(toolSet)))
 	err := server.NewStdioServer(NewSelfhostedServer(toolSet, runner)).Listen(ctx, stdin, stdout)
 	if runner != nil {
+		runner.Close()
 		runner.Drain(ctx)
 	}
 	return err
@@ -59,15 +60,14 @@ func NewSelfhostedServer(toolSet ToolSet, runner *selfhostedtools.Runner) *serve
 	return s
 }
 
-// registerSelfhostedTools adds one tool for each read action that runs a
-// command. A read that creates temporary objects in the cluster has no
-// read-only hint, so the client asks the user first.
+// registerSelfhostedTools adds one tool for each read action. A read that
+// creates temporary objects in the cluster has no read-only hint, so the
+// client asks the user first.
 func registerSelfhostedTools(s *server.MCPServer, runner *selfhostedtools.Runner) {
 	for _, a := range selfhostedtools.Actions() {
-		if a.Write || a.Local {
-			continue
+		if !a.Write {
+			addSelfhostedRead(s, runner, a)
 		}
-		addSelfhostedRead(s, runner, a)
 	}
 }
 
@@ -75,7 +75,7 @@ func addSelfhostedRead(s *server.MCPServer, runner *selfhostedtools.Runner, a se
 	var tool mcp.Tool
 	switch {
 	case a.CreatesObjects:
-		tool = probeTool("selfhosted_"+a.Name, mcp.WithDescription(a.Description+" Changes no setting of the self-hosted Nullify installation; deletes the temporary objects when it ends."+untrustedNote))
+		tool = probeTool("selfhosted_"+a.Name, mcp.WithDescription(a.Description+" Changes no setting of the self-hosted Nullify installation; deletes the temporary objects when it ends. A long check keeps running after this call returns with running set: read selfhosted_apply_status with the operation_id."+untrustedNote))
 	case a.Local:
 		tool = readOnlyTool("selfhosted_"+a.Name, mcp.WithDescription(a.Description))
 	default:
@@ -86,7 +86,7 @@ func addSelfhostedRead(s *server.MCPServer, runner *selfhostedtools.Runner, a se
 		if runner == nil {
 			return toolError(errNoSelfhostedRunner), nil
 		}
-		return selfhostedResult(runner.Read(ctx, a.Name, req.GetArguments()))
+		return selfhostedResult(runner.StartRead(ctx, a.Name, req.GetArguments()))
 	})
 }
 
@@ -97,21 +97,15 @@ func probeTool(name string, options ...mcp.ToolOption) mcp.Tool {
 }
 
 // registerSelfhostedWriteTools adds the two steps of a change: a plan, which
-// shows the dry run, and the apply of that plan. It also adds the local
-// reads, such as the status of a change that an apply started.
+// shows the dry run, and the apply of that plan.
 func registerSelfhostedWriteTools(s *server.MCPServer, runner *selfhostedtools.Runner) {
-	for _, a := range selfhostedtools.Actions() {
-		if a.Local {
-			addSelfhostedRead(s, runner, a)
-		}
-	}
-
 	writes := selfhostedtools.Names(true)
 	s.AddTool(readOnlyTool(selfhostedPlanTool,
 		mcp.WithDescription("Plan a change to the self-hosted Nullify installation. Runs the dry run of the action and "+
-			"returns a plan_id, a summary and a preview of what would change. Nothing changes. Show the summary and the "+
-			"preview to the user, then call selfhosted_apply with the plan_id, the action and the args of the plan only "+
-			"if the user agrees. A plan expires after 10 minutes."),
+			"returns a plan_id, a summary and a preview of what would change. Nothing changes. Show the summary, the "+
+			"warning and the preview to the user, then call selfhosted_apply with the plan_id, the action and the args "+
+			"of the plan only if the user agrees. A plan expires after 10 minutes. A long dry run keeps running after "+
+			"this call returns with running set: selfhosted_apply_status with the operation_id then gives the plan."),
 		mcp.WithString("action", mcp.Required(), mcp.Enum(writes...), mcp.Description("The change to plan.")),
 		mcp.WithObject("args", mcp.Description(selfhostedtools.ArgsHelp(writes)))),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -122,7 +116,7 @@ func registerSelfhostedWriteTools(s *server.MCPServer, runner *selfhostedtools.R
 			if err != nil {
 				return toolError(err), nil
 			}
-			return selfhostedResult(runner.Plan(ctx, getStringArg(req.GetArguments(), "action"), args))
+			return selfhostedResult(runner.StartPlan(ctx, getStringArg(req.GetArguments(), "action"), args))
 		})
 
 	s.AddTool(writeTool(selfhostedApplyTool,

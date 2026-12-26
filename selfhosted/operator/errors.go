@@ -202,6 +202,9 @@ var ErrNoAutoRollback = errors.New("no automatic rollback")
 // vulnerability data import, which loses the work of its unfinished sources.
 var ErrFirstImportRuns = errors.New("the first vulnerability data import is running")
 
+// ErrWorkRuns is returned when an operation would stop running scans or tasks.
+var ErrWorkRuns = errors.New("scans or tasks are running")
+
 // ErrConnectionLost is returned when the connection to a Pod stops before the
 // result of a command is known.
 var ErrConnectionLost = errors.New("the connection to the cluster was lost")

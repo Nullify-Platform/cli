@@ -179,13 +179,13 @@ func TestPrepareInstallLicense(t *testing.T) {
 }
 
 func TestInstallTakesItsAnswersAndSettingsFromTheKeptLicence(t *testing.T) {
-	file := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a", BillingModes: []string{"local"}}
-	newer := LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", BillingModes: []string{"remote"}}
-	older := LicenseClaims{ID: "lic-0", Serial: 0, InstallID: "install-a", BillingModes: []string{"remote"}}
-	otherInstall := LicenseClaims{ID: "lic-9", Serial: 9, InstallID: "install-b", BillingModes: []string{"remote"}}
-	gatewayFile := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a", BillingModes: []string{"remote"}, AISource: aiSourceGateway}
-	ownGateway := LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", BillingModes: []string{"remote"}, AIModes: []string{aiModeCustomerGateway}}
-	airgappedFile := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a", Connectivity: "airgapped"}
+	file := LicenseClaims{ID: "lic-1", InstallID: "install-a", BillingModes: []string{"local"}}
+	newer := LicenseClaims{ID: "lic-2", InstallID: "install-a", BillingModes: []string{"remote"}}
+	older := LicenseClaims{ID: "lic-0", InstallID: "install-a", BillingModes: []string{"remote"}}
+	otherInstall := LicenseClaims{ID: "lic-9", InstallID: "install-b", BillingModes: []string{"remote"}}
+	gatewayFile := LicenseClaims{ID: "lic-1", InstallID: "install-a", BillingModes: []string{"remote"}, AISource: aiSourceGateway}
+	ownGateway := LicenseClaims{ID: "lic-2", InstallID: "install-a", BillingModes: []string{"remote"}, AIModes: []string{aiModeCustomerGateway}}
+	airgappedFile := LicenseClaims{ID: "lic-1", InstallID: "install-a", Connectivity: "airgapped"}
 	const kept = "The installed licence stays, and its settings apply"
 	tests := []struct {
 		name          string
@@ -411,15 +411,6 @@ func TestCheckLicenseWaitsForTheRelease(t *testing.T) {
 	require.Equal(t, []checkResult{{check: "license", status: statusSkip, detail: "the release checks the licence in the cluster after install; run nullify selfhosted doctor again then"}}, r.results)
 }
 
-func TestParseCatalog(t *testing.T) {
-	catalog := DefaultCatalog()
-	require.Contains(t, catalog.BYOKModelIDs, "sonnet-4.5")
-	require.Equal(t, "https://api.anthropic.com", catalog.ProviderBaseURLs["anthropic"])
-
-	_, err := ParseCatalog([]byte(`{"byokModelIds":[]}`))
-	require.ErrorIs(t, err, ErrInvalidOption)
-}
-
 var farFuture = time.Date(2999, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func TestLicenseAIMode(t *testing.T) {
@@ -430,8 +421,8 @@ func TestLicenseAIMode(t *testing.T) {
 }
 
 func TestInstallAndSetupPreviewsShowTheKeptLicence(t *testing.T) {
-	file := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a", Customer: "acme", BillingModes: []string{"remote"}}
-	newer := LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", Customer: "acme", BillingModes: []string{"remote"}}
+	file := LicenseClaims{ID: "lic-1", InstallID: "install-a", Customer: "acme", BillingModes: []string{"remote"}}
+	newer := LicenseClaims{ID: "lic-2", InstallID: "install-a", Customer: "acme", BillingModes: []string{"remote"}}
 	installArgs := []string{"install", "--kube-context", "prod", "--chart", "/chart", "--skip-preflight"}
 	tests := []struct {
 		name       string

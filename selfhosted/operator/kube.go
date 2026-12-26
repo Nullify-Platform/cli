@@ -70,7 +70,8 @@ func (k *kube) licenseAuthority() LicenseAuthority {
 	return clusterLicenseAuthority{k: k}
 }
 
-// catalog returns the injected Catalog, else DefaultCatalog.
+// catalog returns the Catalog of the Options, which setup takes from its chart,
+// else DefaultCatalog.
 func (k *kube) catalog() *Catalog {
 	if k.opts.Catalog != nil {
 		return k.opts.Catalog
@@ -350,6 +351,46 @@ func (k *kube) releaseInstalled(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("decode helm list: %w", err)
 	}
 	return len(releases) > 0, nil
+}
+
+// installRecord tells what the cluster knows of a release.
+type installRecord int
+
+const (
+	// recordNone means that the release is not installed.
+	recordNone installRecord = iota
+	// recordHelm means that helm has a revision of the release.
+	recordHelm
+	// recordFacts means that the chart is applied and helm has no revision: another
+	// tool, such as Argo CD, rendered it.
+	recordFacts
+)
+
+// installRecord reads what the cluster knows of the release. releaseInstalled
+// answers only for a command that needs a revision of helm.
+func (k *kube) installRecord(ctx context.Context) (installRecord, error) {
+	installed, err := k.releaseInstalled(ctx)
+	if err != nil {
+		return recordNone, err
+	}
+	if installed {
+		return recordHelm, nil
+	}
+
+	out, err := k.kubectlIn(ctx, "get", "configmaps", "--field-selector", "metadata.name="+name(k.release, "operator"), "--output=name")
+	if err != nil {
+		return recordNone, fmt.Errorf("read the facts of release %s: %w", k.release, unreachable(err))
+	}
+	if strings.TrimSpace(string(out)) == "" {
+		return recordNone, nil
+	}
+	return recordFacts, nil
+}
+
+// helmKnowsNoRelease reports whether err is the answer of helm for a release
+// without a revision.
+func helmKnowsNoRelease(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "release: not found")
 }
 
 // missingContext matches the kubectl and helm error for a context that the

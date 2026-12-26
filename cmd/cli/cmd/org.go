@@ -12,17 +12,19 @@ import (
 	"strings"
 
 	"github.com/nullify-platform/cli/internal/auth"
+	"github.com/nullify-platform/cli/internal/instance"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/output"
 	"github.com/spf13/cobra"
 )
 
-// listOrgs, promptIn and promptOut are vars so tests can stand in for the
+// listOrgs, listInstallOrgs, promptIn and promptOut are vars so tests can stand in for the
 // router and the terminal.
 var (
-	listOrgs            = auth.ListOrgs
-	promptIn  io.Reader = os.Stdin
-	promptOut io.Writer = os.Stderr
+	listOrgs                  = auth.ListOrgs
+	listInstallOrgs           = auth.ListInstallOrgs
+	promptIn        io.Reader = os.Stdin
+	promptOut       io.Writer = os.Stderr
 )
 
 // orgScope is the org a command runs as and the query parameters that say
@@ -57,6 +59,7 @@ func orgInputsFor(host, flag, source string) auth.OrgInputs {
 		GitOwner:         lib.DetectOwnerFromGit(),
 	}
 	in.Stored = auth.StoredPick(host)
+	in.Tenant, _ = auth.SelectedTenant(host)
 	if managedSettings.Present() {
 		in.DefaultOrg = managedSettings.Defaults.Org
 	}
@@ -103,6 +106,9 @@ func resolveOrgScope(ctx context.Context, host, token string, in auth.OrgInputs,
 		}
 		org, err = promptForOrg(host, notChosen.Orgs)
 		reason = "chosen at the prompt"
+		if err == nil && org.Tenant != "" && !org.SignedIn {
+			err = &auth.ErrOrgNotSignedIn{Host: host, Org: org}
+		}
 		// An ambiguous --org answers this command only; the remembered pick
 		// changes when nothing named an org.
 		if err == nil && !explicit {
@@ -116,6 +122,9 @@ func resolveOrgScope(ctx context.Context, host, token string, in auth.OrgInputs,
 	if err != nil {
 		return orgScope{}, err
 	}
+	if token, err = installOrgToken(ctx, org, token); err != nil {
+		return orgScope{}, err
+	}
 	return orgScope{Org: &org, Query: org.Query(), Reason: reason, Token: token}, nil
 }
 
@@ -124,7 +133,11 @@ func resolveOrgScope(ctx context.Context, host, token string, in auth.OrgInputs,
 // stored expiry, and the org list is often a command's first call. It
 // returns the token the list accepted.
 func listOrgsFresh(ctx context.Context, host, listHost, token string) (auth.OrgList, string, error) {
-	list, err := listOrgs(ctx, host, listHost, token)
+	fetch := func(token string) (auth.OrgList, error) { return listOrgs(ctx, host, listHost, token) }
+	if instance.IsSelfHosted(host) && !usesMachineToken() {
+		fetch = func(token string) (auth.OrgList, error) { return listInstallOrgs(ctx, host, token) }
+	}
+	list, err := fetch(token)
 	if !errors.Is(err, auth.ErrTokenRejected) {
 		return list, token, err
 	}
@@ -132,7 +145,7 @@ func listOrgsFresh(ctx context.Context, host, listHost, token string) (auth.OrgL
 	if refreshErr != nil || fresh == "" || fresh == token {
 		return list, token, err
 	}
-	list, err = listOrgs(ctx, host, listHost, fresh)
+	list, err = fetch(fresh)
 	return list, fresh, err
 }
 
@@ -162,7 +175,8 @@ func promptForOrg(host string, orgs []auth.Org) (auth.Org, error) {
 var orgCmd = &cobra.Command{
 	Use:   "org",
 	Short: "Choose the organization commands run as",
-	Long: "A login can cover several organizations, and a router login several instances. Commands run as the org chosen by " +
+	Long: "A login can cover several organizations, and a router login several instances. On a self-hosted installation, " +
+		"each organization has its own login: sign in to it once with 'nullify auth login --org <name>', then change with 'nullify org use'. Commands run as the org chosen by " +
 		"--org, NULLIFY_ORG, NULLIFY_GITHUB_OWNER_ID, the git remote's owner, your default ('nullify org use' or the last login), or the only org, in that order.",
 }
 
@@ -196,12 +210,20 @@ var orgUseCmd = &cobra.Command{
 	Use:   "use <name|id>",
 	Short: "Remember the organization commands run as",
 	Long: "Remember the organization commands run as. Signed in through the Nullify router, it can name an " +
-		"organization on another instance, and plain commands then run on that instance.",
+		"organization on another instance, and plain commands then run on that instance. On a self-hosted " +
+		"installation, it starts the browser sign-in when you have no login for the organization yet.",
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
 		if usesMachineToken() {
 			return fmt.Errorf("an API token carries its own organization; 'nullify org use' applies to 'nullify auth login' sessions")
+		}
+		hosts, err := resolveCommandHosts(ctx)
+		if err != nil {
+			return err
+		}
+		if instance.IsSelfHosted(hosts.DataHost) {
+			return useInstallOrg(cmd, hosts, args[0])
 		}
 		authCtx, err := resolveCommandToken(ctx)
 		if err != nil {
@@ -221,8 +243,8 @@ var orgUseCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if pinned := managedSettings; pinned.Present() && pinned.Org != "" && !org.Matches(pinned.Org) {
-			return usageError("%w", pinned.Locked("org"))
+		if err := checkPinnedOrg(org); err != nil {
+			return err
 		}
 		// An org on another tenant of the same router signs in through it.
 		if onRouter {
@@ -240,6 +262,59 @@ var orgUseCmd = &cobra.Command{
 		}
 		return nil
 	},
+}
+
+func checkPinnedOrg(org auth.Org) error {
+	if pinned := managedSettings; pinned.Present() && pinned.Org != "" && !org.Matches(pinned.Org) {
+		return usageError("%w", pinned.Locked("org"))
+	}
+	return nil
+}
+
+// useInstallOrg remembers the organization of an install that ref names. It reads the stored logins first, so that a
+// login that expired never stops a change to another one. Without a login for the organization, it signs in.
+func useInstallOrg(cmd *cobra.Command, hosts *commandAuthContext, ref string) error {
+	ctx := cmd.Context()
+	org, ok, err := auth.StoredOrg(hosts.DataHost, ref)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		token, err := lib.GetNullifyToken(ctx, hosts.AuthHost, nullifyToken, githubToken)
+		if err != nil {
+			return authError("%w", err)
+		}
+		list, _, err := listOrgsFresh(ctx, hosts.DataHost, hosts.AuthHost, token)
+		if err != nil {
+			return err
+		}
+		var notSignedIn *auth.ErrOrgNotSignedIn
+		org, err = auth.ResolveOrg(hosts.DataHost, list, auth.OrgInputs{Flag: ref, FlagSource: "org"})
+		if errors.As(err, &notSignedIn) {
+			return signInToOrg(cmd, hosts.DataHost, notSignedIn)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if err := checkPinnedOrg(org); err != nil {
+		return err
+	}
+	if err := auth.SelectOrg(org); err != nil {
+		return err
+	}
+	fmt.Printf("Using %s on %s\n", org, org.DataHost())
+	return nil
+}
+
+func signInToOrg(cmd *cobra.Command, installHost string, needed *auth.ErrOrgNotSignedIn) error {
+	if err := checkPinnedOrg(needed.Org); err != nil {
+		return err
+	}
+	if !stdinIsTTY() {
+		return authError("%w", needed)
+	}
+	return signIn(cmd, installHost, needed.Org.Name)
 }
 
 // pinnedEnvHost is the tenant NULLIFY_HOST pins plain commands to, in

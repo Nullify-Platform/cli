@@ -48,11 +48,11 @@ type LicenseRequestToken struct {
 	CreatedAt        time.Time `json:"createdAt"`
 }
 
-// addLicenseCommands adds request, status and usage export to the license command.
+// addLicenseCommands adds request, status, scope export and usage export to the license command.
 func addLicenseCommands(license *cobra.Command, s *settings) {
 	usage := &cobra.Command{Use: "usage", Short: "Work with the usage reports of the install"}
 	usage.AddCommand(licenseUsageExportCommand(s))
-	license.AddCommand(licenseRequestCommand(s), licenseStatusCommand(s), usage)
+	license.AddCommand(licenseRequestCommand(s), licenseStatusCommand(s), licenseScopeCommand(s), usage)
 }
 
 func licenseStatusCommand(s *settings) *cobra.Command {
@@ -297,30 +297,43 @@ func newLicenseRequest(installID, customer string, key ed25519.PrivateKey, now t
 	}, nil
 }
 
+// UsageBundle is the data of license usage export.
+type UsageBundle struct {
+	File string `json:"file"`
+	UsageSummary
+}
+
 func licenseUsageExportCommand(s *settings) *cobra.Command {
 	o := usageExportOptions{}
 	cmd := &cobra.Command{
 		Use:   "export",
 		Short: "Write a signed bundle of the AI usage and the scans of the release, to send to Nullify",
-		Long: "export runs the usage-export Job of the release, which sums the AI usage and counts the scans over\n" +
+		Long: "export runs the usage-export Job of the release, which sums the AI usage, the credits and the scans over\n" +
 			"[--from, --to) and signs the result with the install key, and writes the nullify-usage/v2 bundle to --file.\n" +
-			"The bundle holds counts and cost only, never code, findings or prompts. An air-gapped install sends the\n" +
-			"file to Nullify.",
+			"Without the two flags, the bundle holds every complete day of the installed licence. A day that Nullify has\n" +
+			"already does not count twice. A bundle holds at most 50,000 lines: for more, export shorter periods, the\n" +
+			"oldest first. It holds counts only, never code, findings or prompts. An air-gapped install sends the file to\n" +
+			"Nullify.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			k, err := s.kube(cmd)
 			if err != nil {
 				return err
 			}
-			if err := usageExport(cmd.Context(), k, o, s.now()); err != nil {
+			summary, err := usageExport(cmd.Context(), k, o)
+			if err != nil {
 				return err
 			}
-			return emit(cmd, map[string]string{"file": o.output}, func(io.Writer) error { return nil })
+			return emit(cmd, UsageBundle{File: o.output, UsageSummary: summary}, func(w io.Writer) error {
+				_, err := fmt.Fprintf(w, "wrote %s for licence %s, %s to %s, %d AI usage lines, %d scan lines, %d credits\n", o.output, summary.LicenseID,
+					summary.From.Format(time.DateOnly), summary.To.Format(time.DateOnly), summary.AILines, summary.ScanLines, summary.Microcredits/1_000_000)
+				return err
+			})
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&o.from, "from", "", "first UTC day, YYYY-MM-DD (default the first day of the previous month)")
-	f.StringVar(&o.to, "to", "", "UTC day after the last day, YYYY-MM-DD (default the first day of this month)")
+	f.StringVar(&o.from, "from", "", "first UTC day, YYYY-MM-DD (default the first day of the installed licence)")
+	f.StringVar(&o.to, "to", "", "UTC day after the last day, YYYY-MM-DD (default today)")
 	f.StringVar(&o.output, "file", "nullify-usage.json", "bundle file to write")
 	f.StringVar(&o.licenseSecret, "license-secret", "", "Secret with the licence file under "+licenseSecretKey+" (default: the licence Secret of the release)")
 	f.StringVar(&o.signingSecret, "signing-secret", "", "Secret with the install usage signing key (default: the Secret of the release)")

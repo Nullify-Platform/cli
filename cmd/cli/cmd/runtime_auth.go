@@ -1,13 +1,16 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"os"
+	"strings"
 
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/client"
+	"github.com/nullify-platform/cli/internal/instance"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/terminal"
 )
@@ -132,6 +135,9 @@ func commandHostsFor(ctx context.Context, commandHost string) (*commandAuthConte
 	if usesMachineToken() {
 		return &commandAuthContext{AuthHost: commandHost, DataHost: commandHost}, nil
 	}
+	if err := useInstallLogin(commandHost); err != nil {
+		return nil, authError("%w", err)
+	}
 
 	if _, _, ok, err := auth.LookupCredentials(commandHost); err == nil && !ok {
 		if _, err := coverTenant(ctx, commandHost); err != nil {
@@ -143,4 +149,43 @@ func commandHostsFor(ctx context.Context, commandHost string) (*commandAuthConte
 		return nil, authError("%w", err)
 	}
 	return &commandAuthContext{AuthHost: authHost, DataHost: commandHost}, nil
+}
+
+// useInstallLogin fixes which login of an install this process uses, because each of its organizations has its own:
+// the organization that --org or the environment names, else the owner of the git remote, else the remembered one.
+// Only an organization with a stored login counts; the organization list answers for any other name.
+func useInstallLogin(installHost string) error {
+	if !instance.IsSelfHosted(installHost) {
+		return nil
+	}
+	named := cmp.Or(strings.TrimSpace(orgFlag), strings.TrimSpace(os.Getenv("NULLIFY_ORG")), strings.TrimSpace(os.Getenv("NULLIFY_GITHUB_OWNER_ID")))
+	ref := cmp.Or(named, lib.DetectOwnerFromGit())
+	org, ok, err := auth.StoredOrg(installHost, ref)
+	if err != nil {
+		return err
+	}
+	if ok {
+		return auth.UseTenant(installHost, org.Tenant)
+	}
+	tenant, err := auth.SelectedTenant(installHost)
+	if err != nil || tenant == "" {
+		return err
+	}
+	return auth.UseTenant(installHost, tenant)
+}
+
+// installOrgToken returns the token of org on an install, and token itself when org has no login of its own or token
+// belongs to it.
+func installOrgToken(ctx context.Context, org auth.Org, token string) (string, error) {
+	if org.Tenant == "" {
+		return token, nil
+	}
+	tenant, err := auth.SelectedTenant(org.DataHost())
+	if err != nil || tenant == org.Tenant {
+		return token, err
+	}
+	if err := auth.UseTenant(org.DataHost(), org.Tenant); err != nil {
+		return "", err
+	}
+	return lib.GetNullifyToken(ctx, org.DataHost(), nullifyToken, githubToken)
 }

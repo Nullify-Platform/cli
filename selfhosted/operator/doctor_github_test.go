@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -207,7 +208,6 @@ func TestCheckGitHubApp_FullPassWithCustomCAAndDexSync(t *testing.T) {
 	values.GitHub.ClientID = "Iv1.acme"
 	values.GitHub.ExistingSecret = githubAppSecret
 	values.GitHub.OwnerID = "42"
-	values.GitHub.InstallationID = "777"
 
 	var out bytes.Buffer
 	k := &kube{namespace: "nullify", release: "nullify", stdout: &out, stderr: &bytes.Buffer{}}
@@ -738,7 +738,7 @@ func TestCheckGitHubApp_SkipInstallRequiredWarnsInsteadOfFail(t *testing.T) {
 
 	instRes := findCheck(t, r, githubInstallationCheck)
 	require.Equal(t, statusWarn, instRes.status)
-	require.Contains(t, instRes.detail, "--wait-install=false")
+	require.Contains(t, instRes.detail, "not installed yet")
 }
 
 func TestCheckGitHubApp_MissingEmailsPermissionFixAndInstallationMessage(t *testing.T) {
@@ -792,7 +792,6 @@ func TestCheckGitHubApp_MissingEmailsPermissionFixAndInstallationMessage(t *test
 		values.GitHub.AppID = "12345"
 		values.GitHub.ExistingSecret = githubAppSecret
 		values.GitHub.OwnerID = "42"
-		values.GitHub.InstallationID = "777"
 
 		k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
 		r := &report{table: true}
@@ -839,4 +838,62 @@ func TestCheckGitHubApp_MissingEmailsPermissionFixAndInstallationMessage(t *test
 		require.NotContains(t, instRes.detail, "with required repository/organization permissions")
 		require.Contains(t, instRes.detail, "repository/organization permissions not checked")
 	})
+}
+
+// TestCheckGitHubAppOfEachOrganization has one App for Acme and Labs, and an own
+// App of Research.
+func TestCheckGitHubAppOfEachOrganization(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	appSecret := map[string]string{"private-key": encodeRSAKeyPEM(t, key), "webhook-secret": "hook", "client-secret": "client", "app-id": "12345", "app-slug": "nullify-acme"}
+	install := func(id, owner int64, login string) githubInstallation {
+		inst := installationOn(id, owner, login, "Organization")
+		inst.Permissions = requiredGitHubPermissions(false)
+		return inst
+	}
+	acme, labs, research := install(1, 42, "acme"), install(2, 43, "labs"), install(3, 44, "research")
+	pass := map[string]string{"github installation (Acme)": statusPass, "github installation (Labs)": statusPass, "github app secret (Research)": statusPass, "github installation (Research)": statusPass}
+	with := func(changed map[string]string) map[string]string {
+		want := maps.Clone(pass)
+		maps.Copy(want, changed)
+		return want
+	}
+	tests := []struct {
+		name          string
+		installations []githubInstallation
+		want          map[string]string
+	}{
+		{name: "every organization installed its App", installations: []githubInstallation{acme, labs, research}, want: pass},
+		{name: "the second organization did not install the App", installations: []githubInstallation{acme, research},
+			want: with(map[string]string{"github installation (Labs)": statusFail})},
+		{name: "the organization with its own App did not install it", installations: []githubInstallation{acme, labs},
+			want: with(map[string]string{"github installation (Research)": statusFail})},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(&fakeGitHubDoctorServer{key: key, appID: "12345", installations: tt.installations,
+				app:  githubApp{Slug: "nullify-acme", Permissions: requiredGitHubPermissions(false), Events: githubAppEvents},
+				hook: githubHookConfig{URL: "https://nullify.acme.example/api/core/github/webhook", ContentType: "json", Secret: "********"}})
+			t.Cleanup(srv.Close)
+			caFile, _ := writeServerCAPEM(t, srv)
+			fakeTools(t, []response{secretGetResponse(githubAppSecret, appSecret), secretGetResponse(githubAppSecret+"-github-44", appSecret)})
+			values := &chartValues{Domain: "nullify.acme.example", Webhooks: "direct"}
+			values.Identity.Mode = "oidc"
+			values.GitHub.Enabled, values.GitHub.BaseURL, values.GitHub.ExistingSecret = true, srv.URL, githubAppSecret
+			values.Advanced.Tenants = []tenantEntry{
+				{Provider: "GitHub", DisplayName: "Acme", GitHubOwnerID: "42"},
+				{Provider: "GitHub", DisplayName: "Labs", GitHubOwnerID: "43"},
+				{Provider: "GitHub", DisplayName: "Research", GitHubOwnerID: "44", OwnGitHubApp: true},
+			}
+			r := &report{table: true}
+
+			checkGitHubAppWithOptions(t.Context(), testKube(), values, githubVerifyOptions{scmCAFile: caFile}, r)
+
+			got := map[string]string{}
+			for name := range tt.want {
+				got[name] = findCheck(t, r, name).status
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
 }

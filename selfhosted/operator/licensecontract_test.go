@@ -21,7 +21,7 @@ func TestLicenseAdmissionFallsBackForAnOlderRelease(t *testing.T) {
 	})
 	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
 
-	summary, err := clusterLicenseAuthority{k: k}.Verify(t.Context(), LicenseRequest{License: []byte(`{}`), Revocations: []byte(`{}`), InstallID: "install-a", Admit: true})
+	summary, err := clusterLicenseAuthority{k: k}.Verify(t.Context(), LicenseRequest{License: []byte(`{}`), InstallID: "install-a", Admit: true})
 
 	require.NoError(t, err)
 	require.Equal(t, "lic-1", summary.ID)
@@ -41,10 +41,10 @@ func TestLicenseRefusalsNameTheNextStep(t *testing.T) {
 }
 
 func TestLicenseInstallPendingUsesTheSecretsOfTheRelease(t *testing.T) {
-	_, pending := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, Customer: "acme", InstallID: "install-a", Plan: "enterprise"}, "")
+	_, pending := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Customer: "acme", InstallID: "install-a", Plan: "enterprise"}, "")
 	pendingRaw, err := pending.encode()
 	require.NoError(t, err)
-	_, installed := licenseBundleFile(t, LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a"}, "credential")
+	_, installed := licenseBundleFile(t, LicenseClaims{ID: "lic-1", InstallID: "install-a"}, "credential")
 	installedRaw, err := installed.encode()
 	require.NoError(t, err)
 	secret := func(data map[string][]byte) string {
@@ -95,7 +95,7 @@ func TestLicenseInstallPendingUsesTheSecretsOfTheRelease(t *testing.T) {
 // TestLicenseInstallPendingKeepsThePendingLicence holds the release with another
 // operation: a repeat needs the pending licence.
 func TestLicenseInstallPendingKeepsThePendingLicence(t *testing.T) {
-	_, pending := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2, Customer: "acme", InstallID: "install-a", Plan: "enterprise"}, "")
+	_, pending := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Customer: "acme", InstallID: "install-a", Plan: "enterprise"}, "")
 	raw, err := pending.encode()
 	require.NoError(t, err)
 	calls := fakeTools(t, []response{

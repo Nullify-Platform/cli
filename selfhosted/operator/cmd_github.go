@@ -324,8 +324,8 @@ func installedGitHubValues(ctx context.Context, k *kube) (*chartValues, error) {
 	if k == nil {
 		return nil, nil
 	}
-	installed, err := k.releaseInstalled(ctx)
-	if err != nil || !installed {
+	record, err := k.installRecord(ctx)
+	if err != nil || record == recordNone {
 		return nil, err
 	}
 	if values, err := installedRelease(ctx, k); err == nil {
@@ -379,7 +379,7 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 	var existingPrivateKey bool
 	var existing *githubManifestConversion
 	if k != nil {
-		_, data, found, err := readSecret(ctx, k, resolved.secretName)
+		current, data, found, err := readSecret(ctx, k, resolved.secretName)
 		if err != nil {
 			if o.apply {
 				return err
@@ -388,6 +388,20 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 			secretExists = &found
 			existingPrivateKey = found && len(bytes.TrimSpace(data["private-key"])) > 0
 			existing = githubAppOfSecret(data)
+			if existing == nil || o.replace {
+				if err := refuseManagedSecret(current, k.release, resolved.secretName, githubSecretCanonicalKeys); err != nil {
+					return fmt.Errorf("%w. Nothing changed", err)
+				}
+			}
+		}
+	}
+	if k != nil && resolved.identityMode == "dex" {
+		current, _, _, err := readSecret(ctx, k, resolved.dexSecretName)
+		if err != nil && o.apply {
+			return err
+		}
+		if err := refuseManagedSecret(current, k.release, resolved.dexSecretName, []string{resolved.dexSecretKey()}); err != nil {
+			return fmt.Errorf("%w. Nothing changed", err)
 		}
 	}
 
@@ -470,14 +484,10 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 	existsNow := true
 	summary.SecretExists = &existsNow
 
-	writeValues := func() error {
-		if resolved.valuesOutput == "" {
-			return nil
+	if resolved.valuesOutput != "" {
+		if err := updateValuesOutputGitHub(resolved.valuesOutput, summary); err != nil {
+			return appSaved(conv, err, o.replace)
 		}
-		return updateValuesOutputGitHub(resolved.valuesOutput, summary)
-	}
-	if err := writeValues(); err != nil {
-		return appSaved(conv, err, o.replace)
 	}
 
 	if o.waitInstall {
@@ -493,9 +503,6 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 		}
 		if instID > 0 {
 			summary.InstallationID = strconv.FormatInt(instID, 10)
-		}
-		if err := writeValues(); err != nil {
-			return appSaved(conv, err, o.replace)
 		}
 	}
 
@@ -1276,12 +1283,15 @@ func validateManifestConversion(conv *githubManifestConversion, expectedOrg stri
 }
 
 func upsertSecret(ctx context.Context, k *kube, secretName string, data map[string][]byte, guardPrivateKey, replace bool) error {
-	_, existing, found, err := readSecret(ctx, k, secretName)
+	current, existing, found, err := readSecret(ctx, k, secretName)
 	if err != nil {
 		return err
 	}
 	if !found {
 		return createSecret(ctx, k, secretPlan{name: secretName, secretType: "Opaque"}, data)
+	}
+	if err := refuseManagedSecret(current, k.release, secretName, sortedKeys(data)); err != nil {
+		return err
 	}
 	if guardPrivateKey && len(bytes.TrimSpace(existing["private-key"])) > 0 && !replace {
 		return fmt.Errorf("%w: Secret %s already has a private-key; pass --replace to overwrite it", ErrInvalidOption, secretName)
@@ -1380,9 +1390,6 @@ func buildPostCreateVerifyValues(base *chartValues, cfg resolvedGitHubCreate, su
 	v.GitHub.ExistingSecret = cfg.secretName
 	v.GitHub.OwnerID = scalar(summary.OwnerID)
 	v.GitHub.OwnerType = summary.OwnerType
-	if summary.InstallationID != "" {
-		v.GitHub.InstallationID = scalar(summary.InstallationID)
-	}
 	return v
 }
 

@@ -90,7 +90,7 @@ func TestCommandsHoldTheLockWhileTheyChangeTheRelease(t *testing.T) {
 		{name: "vulndata import", change: " create -f -", want: []string{"lock", "change", "free", "wait"}, cluster: vulnData, run: importBundle, wantErr: ErrVulnDataUnconfirmed},
 		{name: "vulndata import while another run holds the lock", change: " create -f -", lease: other, cluster: vulnData, run: importBundle, wantErr: ErrMaintenanceLocked},
 		{name: "doctor --fix --apply", change: " replace -f -", want: []string{"lock", "change", "free"},
-			cluster: []response{{match: "helm*status nullify*", out: `{"version":4,"info":{"status":"pending-upgrade","last_deployed":"2026-12-02T00:00:00Z"}}`}, {match: "kubectl*get secret sh.helm.release.v1.nullify.v4*", out: helmSecret(t, "1.3.0")},
+			cluster: []response{{match: "helm*list*", out: installed}, {match: "helm*status nullify*", out: `{"version":4,"info":{"status":"pending-upgrade","last_deployed":"2026-12-02T00:00:00Z"}}`}, {match: "kubectl*get secret sh.helm.release.v1.nullify.v4*", out: helmSecret(t, "1.3.0")},
 				{match: "kubectl*get jobs*", out: `{"items":[]}`}, {match: "kubectl*get cronjob*", out: `{"items":[]}`}, {match: "kubectl*get namespace kube-system*", out: "3f2a9c1b-0000"}},
 			run: func(t *testing.T) error {
 				_, err := (&settings{}).doctorFixes(t.Context(), testKube(), nil, &report{}, true)

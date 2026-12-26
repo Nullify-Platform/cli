@@ -211,6 +211,9 @@ func mcpServeConfig(ctx context.Context, toolsFlag string) (*api.Client, mcp.Too
 				var org auth.Org
 				org, _, err = auth.ResolveOrgReason(dataHost, list, startInputs)
 				if err == nil {
+					err = checkMCPLogin(dataHost, org)
+				}
+				if err == nil {
 					scope.Org, scope.Query = &org, org.Query()
 				}
 			}
@@ -280,6 +283,9 @@ func mcpServeConfig(ctx context.Context, toolsFlag string) (*api.Client, mcp.Too
 					return nil, "", err
 				}
 			}
+			if err := checkMCPLogin(dataHost, o); err != nil {
+				return nil, "", err
+			}
 			return o.Query(), o.String(), nil
 		},
 		List: func(ctx context.Context) (any, error) {
@@ -329,7 +335,23 @@ func describeChoices(orgs []auth.Org) string {
 // many, not found, gone) rather than a failure to reach the org list.
 func isOrgDecision(err error) bool {
 	var notChosen *auth.ErrOrgNotChosen
-	return errors.As(err, &notChosen) || errors.Is(err, auth.ErrNoOrgs) || errors.Is(err, auth.ErrOrgNotFound)
+	var notSignedIn *auth.ErrOrgNotSignedIn
+	return errors.As(err, &notChosen) || errors.As(err, &notSignedIn) || errors.Is(err, errMCPOtherLogin) ||
+		errors.Is(err, auth.ErrNoOrgs) || errors.Is(err, auth.ErrOrgNotFound)
+}
+
+var errMCPOtherLogin = errors.New("this MCP server runs with the login of another organization")
+
+// checkMCPLogin refuses an org of an install that needs another login than the one the server started with.
+func checkMCPLogin(dataHost string, org auth.Org) error {
+	tenant, err := auth.SelectedTenant(dataHost)
+	if err != nil {
+		return err
+	}
+	if org.Tenant != tenant {
+		return fmt.Errorf("%w: restart the MCP server with --org %q", errMCPOtherLogin, org.Name)
+	}
+	return nil
 }
 
 // notHostedTransport drops the server's cached org list when the data host

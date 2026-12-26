@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"time"
 )
 
 // migrationCommandValue is the chart value that selects the schema-runner
@@ -22,10 +21,6 @@ const (
 
 // migrationRunLabel marks a migration Job that the CLI starts.
 const migrationRunLabel = "nullify.io/migration-run"
-
-// migrationJobLimit is above the activeDeadlineSeconds default of the
-// migration Job.
-const migrationJobLimit = 45 * time.Minute
 
 // renderMigrationJob renders the migration Job of the chart and values of o
 // with the schema-runner command. A status Job gets a name of its own, no
@@ -238,7 +233,7 @@ func runMigrationJob(ctx context.Context, k *kube, j *chartJob, out io.Writer) e
 	if err := k.create(ctx, j.manifest); err != nil {
 		return fmt.Errorf("start migration Job %s: %w", j.name, err)
 	}
-	return j.wait(ctx, k, out, migrationJobLimit)
+	return j.wait(ctx, k, out, j.limit())
 }
 
 // deleteMigrations deletes the migration Jobs of the release, so that the next
@@ -251,6 +246,9 @@ func deleteMigrations(ctx context.Context, k *kube, timeout string) error {
 	return nil
 }
 
+// migrationComponents selects the Jobs that prepare the databases of the release.
+const migrationComponents = "app.kubernetes.io/component in (migrate,temporal-schema,temporal-namespace)"
+
 // deleteFailedMigrations deletes the migration Jobs of the release that
 // failed. With a database in the cluster, the Job is part of the release and
 // its name has the migration key: helm would keep the failed Job and not run the
@@ -258,7 +256,7 @@ func deleteMigrations(ctx context.Context, k *kube, timeout string) error {
 // operator deletes it.
 func deleteFailedMigrations(ctx context.Context, k *kube) error {
 	var jobs jobList
-	if err := k.getJSON(ctx, &jobs, "jobs", "--selector", releaseSelector(k.release)+","+migrationKeyLabel); err != nil {
+	if err := k.getJSON(ctx, &jobs, "jobs", "--selector", releaseSelector(k.release)+","+migrationComponents); err != nil {
 		return fmt.Errorf("read the migration Jobs of an earlier run: %w", err)
 	}
 	for _, j := range jobs.Items {
@@ -270,6 +268,16 @@ func deleteFailedMigrations(ctx context.Context, k *kube) error {
 			return fmt.Errorf("delete the failed migration Job %s: %w", j.Metadata.Name, err)
 		}
 	}
+	return nil
+}
+
+// migrateUpBySync makes the next sync of owner run the migrations again: the CLI
+// does not run them for a release that a GitOps controller manages.
+func migrateUpBySync(ctx context.Context, k *kube, owner ReleaseOwner) error {
+	if err := deleteFailedMigrations(ctx, k); err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(k.stdout, "%s runs the migrations of release %s. No failed migration Job is left: sync the release now, and the sync runs the migrations\n", owner, k.release)
 	return nil
 }
 

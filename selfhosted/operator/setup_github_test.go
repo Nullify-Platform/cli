@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
-	"encoding/json"
 	"encoding/pem"
 	"html"
 	"net/http"
@@ -21,29 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fakeGitHubInstallations is fakeGitHub that also lists the installations
-// of the App.
-type fakeGitHubInstallations struct {
-	*fakeGitHub
-	installations []githubInstallation
-}
-
-func (f *fakeGitHubInstallations) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if req.URL.Path == "/api/v3/app/installations" {
-		recorder := httptest.NewRecorder()
-		probe := req.Clone(req.Context())
-		probe.URL.Path = "/api/v3/app"
-		f.fakeGitHub.ServeHTTP(recorder, probe)
-		if recorder.Code != http.StatusOK {
-			w.WriteHeader(recorder.Code)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(f.installations)
-		return
-	}
-	f.fakeGitHub.ServeHTTP(w, req)
-}
-
 func installationOn(id, ownerID int64, login, ownerType string) githubInstallation {
 	var inst githubInstallation
 	inst.ID = id
@@ -53,11 +29,11 @@ func installationOn(id, ownerID int64, login, ownerType string) githubInstallati
 
 // gitHubAppFields are the App answers that setup completes.
 type gitHubAppFields struct {
-	slug, clientID, ownerID, ownerType, installationID string
+	slug, clientID, ownerID, ownerType string
 }
 
 func appFields(a *answers) gitHubAppFields {
-	return gitHubAppFields{a.githubAppSlug, a.githubClientID, a.githubOwnerID, a.githubOwnerType, a.githubInstallationID}
+	return gitHubAppFields{a.githubAppSlug, a.githubClientID, a.githubOwnerID, a.githubOwnerType}
 }
 
 func TestCompleteGitHubAppReadsTheAppAsTheApp(t *testing.T) {
@@ -73,30 +49,30 @@ func TestCompleteGitHubAppReadsTheAppAsTheApp(t *testing.T) {
 		want          gitHubAppFields
 	}{
 		{name: "the App id and the key give the rest", installations: []githubInstallation{acme},
-			want: gitHubAppFields{"nullify-acme", "Iv1.acme", "42", "Organization", "5678"}},
+			want: gitHubAppFields{"nullify-acme", "Iv1.acme", "42", "Organization"}},
 		{name: "several installations leave the choice to the operator", installations: []githubInstallation{acme, other},
 			want: gitHubAppFields{slug: "nullify-acme", clientID: "Iv1.acme"}},
 		{name: "the owner of a flag chooses the installation", installations: []githubInstallation{acme, other},
 			given: gitHubAppFields{ownerID: "43"},
-			want:  gitHubAppFields{"nullify-acme", "Iv1.acme", "43", "Organization", "9999"}},
-		{name: "the installation of a flag gives its owner", installations: []githubInstallation{acme, other},
-			given: gitHubAppFields{installationID: "5678"},
-			want:  gitHubAppFields{"nullify-acme", "Iv1.acme", "42", "Organization", "5678"}},
+			want:  gitHubAppFields{"nullify-acme", "Iv1.acme", "43", "Organization"}},
+		{name: "an owner that did not install the App stays", installations: []githubInstallation{acme},
+			given: gitHubAppFields{ownerID: "43"},
+			want:  gitHubAppFields{slug: "nullify-acme", clientID: "Iv1.acme", ownerID: "43"}},
 		{name: "no installation", want: gitHubAppFields{slug: "nullify-acme", clientID: "Iv1.acme"}},
 		{name: "a flag wins over GitHub, and the github app check compares it", installations: []githubInstallation{acme},
 			given: gitHubAppFields{slug: "nullify-old"},
-			want:  gitHubAppFields{"nullify-old", "Iv1.acme", "42", "Organization", "5678"}},
+			want:  gitHubAppFields{"nullify-old", "Iv1.acme", "42", "Organization"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fake := &fakeGitHubInstallations{fakeGitHub: &fakeGitHub{key: appKey, appID: "1234", app: githubApp{Slug: "nullify-acme", ClientID: "Iv1.acme"}}, installations: tt.installations}
+			fake := &fakeGitHub{key: appKey, appID: "1234", app: githubApp{Slug: "nullify-acme", ClientID: "Iv1.acme"}, installations: tt.installations}
 			server := httptest.NewTLSServer(fake)
 			t.Cleanup(server.Close)
 			caFile := filepath.Join(t.TempDir(), "ca.pem")
 			require.NoError(t, os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
 			keyPath := writeRSAKey(t, appKey)
 			a := &answers{scm: scmGitHubEnterprise, githubBaseURL: server.URL, scmCAFile: caFile, githubAppID: "1234",
-				githubAppSlug: tt.given.slug, githubOwnerID: tt.given.ownerID, githubInstallationID: tt.given.installationID,
+				githubAppSlug: tt.given.slug, githubOwnerID: tt.given.ownerID,
 				secretInputs: map[string]*string{"github-private-key": &keyPath}}
 			cmd := &cobra.Command{}
 			cmd.SetOut(&bytes.Buffer{})
@@ -200,8 +176,8 @@ func TestGitHubCreatePlannedSkipsTheAppQuestions(t *testing.T) {
 				flagOnly[q.flag] = q.flagOnly
 			}
 
-			want := map[string]bool{"github-app-id": tt.flagOnly, "github-owner-id": tt.flagOnly, "github-installation-id": tt.flagOnly}
-			require.Equal(t, want, map[string]bool{"github-app-id": flagOnly["github-app-id"], "github-owner-id": flagOnly["github-owner-id"], "github-installation-id": flagOnly["github-installation-id"]})
+			want := map[string]bool{"github-app-id": tt.flagOnly, "github-owner-id": tt.flagOnly}
+			require.Equal(t, want, map[string]bool{"github-app-id": flagOnly["github-app-id"], "github-owner-id": flagOnly["github-owner-id"]})
 		})
 	}
 }
@@ -219,22 +195,21 @@ func TestCheckGitHubAppCredentialsWithTheKnownKey(t *testing.T) {
 	tests := []struct {
 		name      string
 		ownerType string
-		status    string
-		fixSubstr string
+		installed string
 	}{
-		{name: "the key of the App Secret signs in", ownerType: "Organization", status: statusPass},
-		{name: "an owner type that is not the one of the installation", ownerType: "User", status: statusFail, fixSubstr: "--github-owner-type Organization"},
+		{name: "the key of the App Secret signs in", ownerType: "Organization", installed: statusPass},
+		{name: "an owner type that is not the one of the installation", ownerType: "User", installed: statusFail},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fake := &fakeGitHub{key: appKey, appID: "1234", app: app, installID: "5678", installation: installation, hookURL: "https://nullify.acme.example/api/core/github/webhook"}
+			fake := &fakeGitHub{key: appKey, appID: "1234", app: app, installations: []githubInstallation{installation}, hookURL: "https://nullify.acme.example/api/core/github/webhook"}
 			server := httptest.NewTLSServer(fake)
 			t.Cleanup(server.Close)
 			caFile := filepath.Join(t.TempDir(), "ca.pem")
 			require.NoError(t, os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
 			key := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(appKey)}))
 			a := &answers{scm: scmGitHubEnterprise, githubBaseURL: server.URL, scmCAFile: caFile, githubAppID: "1234", githubAppSlug: "nullify-acme",
-				githubClientID: "Iv1.acme", githubOwnerID: "42", githubOwnerType: tt.ownerType, githubInstallationID: "5678",
+				githubClientID: "Iv1.acme", githubOwnerID: "42", githubOwnerType: tt.ownerType,
 				knownSecrets: map[string]string{"github-private-key": key}}
 			values := &chartValues{}
 			values.facts.PublicURL = map[string]string{"ui": "https://nullify.acme.example", "api": "https://nullify.acme.example/api"}
@@ -242,9 +217,8 @@ func TestCheckGitHubAppCredentialsWithTheKnownKey(t *testing.T) {
 
 			(&setupCheck{a: a, values: values, now: time.Now()}).checkGitHubAppCredentials(t.Context(), r)
 
-			require.Len(t, r.results, 1)
-			require.Equal(t, tt.status, r.results[0].status, r.results[0].detail)
-			require.Contains(t, r.results[0].fix, tt.fixSubstr)
+			require.Equal(t, statusPass, findCheck(t, r, githubAppCheck).status)
+			require.Equal(t, tt.installed, findCheck(t, r, githubInstallationCheck).status)
 		})
 	}
 }

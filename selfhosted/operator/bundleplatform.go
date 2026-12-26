@@ -24,10 +24,10 @@ var ErrBundleArchitecture = errors.New("the offline bundle has the images of ano
 // bundlePlatform returns the architecture of the images of the release m that
 // a customer registry holds, and a sentence about it for the operator. It
 // returns "" when the registry holds the images of every architecture: the
-// release pulls from the Nullify registry, or dir, the directory of m in the
+// release pulls from a Nullify registry, or dir, the directory of m in the
 // release cache, has no offline bundle with the images of one architecture.
 func bundlePlatform(ctx context.Context, k *kube, m *release.Manifest, dir string, planned *chartValues) (platform, note string, err error) {
-	if registryHost(planned.Advanced.Images.Registry) == registryHost(m.Registries.Distribution) {
+	if m.ServesFrom(registryHost(planned.Advanced.Images.Registry)) {
 		return "", "", nil
 	}
 	platform, err = offline.Architecture(dir)

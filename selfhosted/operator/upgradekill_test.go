@@ -144,7 +144,7 @@ type upgradeCluster struct {
 // over the others.
 func newUpgradeCluster(t *testing.T, chart, recipient string, extra ...response) *upgradeCluster {
 	t.Helper()
-	const facts = `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":1,\"databases\":[\"nullify\"]}"}}`
+	const facts = `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":3,\"databases\":[\"nullify\"]}"}}`
 	calls := fakeTools(t, append(extra, upgradeResponses(t, "",
 		response{match: "kubectl*get configmap nullify-operator*", out: facts},
 		response{match: "helm*get values*", out: `{"postgresql":{"mode":"external"}}`},
@@ -430,7 +430,7 @@ func TestResumeAfterMaintenanceOnRunsHelmAgain(t *testing.T) {
 	chart := chartArchive(t, map[string]string{"export-secrets.sh": exportScript})
 	fixture, _ := backupFixture(t)
 	stop := func(t *testing.T) {
-		require.NoError(t, maintenanceOn(t.Context(), testKube(), "45m", false, false))
+		require.NoError(t, maintenanceOn(t.Context(), testKube(), "45m", windowOptions{}))
 	}
 	tests := []struct {
 		name           string

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -41,6 +42,221 @@ func TestAIChangeSetsProvidersAsSetup(t *testing.T) {
 	}, values["ai"])
 }
 
+// TestAIChangeWritesEachProvider writes each provider of the table as setup does,
+// and checks the credentials that the release then reads.
+func TestAIChangeWritesEachProvider(t *testing.T) {
+	keyFrom := func(key string) map[string]any {
+		return map[string]any{"apiKeySecret": map[string]any{"name": aiSecret, "key": key}}
+	}
+	model := func(id, wire string) []any {
+		entry := map[string]any{"id": id, "pricing": map[string]any{"input": 3.0, "output": 15.0}}
+		if wire != "" {
+			entry["wire"] = wire
+		}
+		return []any{entry}
+	}
+	t.Setenv("TEST_AI_VALUE", "secret-value")
+	credentials := writeFile(t, t.TempDir(), "google.json", `{"type":"service_account"}`)
+	identity := map[string]any{"workloadIdentity": true}
+	for _, tt := range []struct {
+		name     string
+		platform string
+		args     []string
+		want     map[string]any
+		writes   []secretWrite
+	}{
+		{name: "anthropic", args: []string{"--anthropic-api-key", "env:TEST_AI_VALUE"}, want: map[string]any{"type": "anthropic", "auth": keyFrom("anthropic-api-key")},
+			writes: []secretWrite{{name: aiSecret, data: map[string][]byte{"anthropic-api-key": []byte("secret-value")}}}},
+		{name: "anthropic", args: []string{"--anthropic-auth", "federation", "--anthropic-federation", "ruleId=r,organizationId=o,serviceAccountId=s,audience=a"},
+			want: map[string]any{"type": "anthropic", "auth": map[string]any{"federation": map[string]any{"ruleId": "r", "organizationId": "o", "serviceAccountId": "s", "audience": "a"}}}},
+		{name: "fireworks", want: map[string]any{"type": "fireworks", "auth": keyFrom("fireworks-api-key")}},
+		{name: "bedrock", platform: "eks", args: []string{"--bedrock-region", "us-east-1", "--bedrock-models", "sonnet-5.5=us.anthropic.sonnet:0:3:15"},
+			want: map[string]any{"type": "bedrock", "region": "us-east-1", "auth": identity, "models": model("sonnet-5.5", "us.anthropic.sonnet:0")}},
+		{name: "bedrock", platform: "onprem", args: []string{"--bedrock-region", "us-east-1", "--bedrock-models", "sonnet-5.5=us.anthropic.sonnet:0:3:15"},
+			want: map[string]any{"type": "bedrock", "region": "us-east-1", "auth": keyFrom("bedrock-api-key"), "models": model("sonnet-5.5", "us.anthropic.sonnet:0")}},
+		{name: "vertex", platform: "gke", args: []string{"--vertex-region", "global", "--vertex-project", "acme"},
+			want: map[string]any{"type": "vertex", "region": "global", "project": "acme", "auth": identity}},
+		{name: "vertex", platform: "onprem", args: []string{"--vertex-region", "global", "--vertex-project", "acme", "--vertex-credentials", "file:" + credentials},
+			want:   map[string]any{"type": "vertex", "region": "global", "project": "acme", "auth": map[string]any{"credentialsSecret": map[string]any{"name": aiSecret, "key": "vertex-credentials"}}},
+			writes: []secretWrite{{name: aiSecret, data: map[string][]byte{"vertex-credentials": []byte(`{"type":"service_account"}`)}}}},
+		{name: "azure-foundry", platform: "aks", args: []string{"--azure-foundry-url", "https://acme.services.ai.azure.com/anthropic"},
+			want: map[string]any{"type": "azure-foundry", "baseURL": "https://acme.services.ai.azure.com/anthropic", "auth": identity}},
+		{name: "azure-openai", platform: "eks", args: []string{"--azure-openai-url", "https://acme.openai.azure.com/openai/v1", "--azure-openai-models", "glm-5.3-flash=flash:3:15"},
+			want: map[string]any{"type": "azure-openai", "baseURL": "https://acme.openai.azure.com/openai/v1", "auth": keyFrom("azure-openai-api-key"), "models": model("glm-5.3-flash", "flash")}},
+		{name: "openai-compatible", args: []string{"--openai-compatible-url", "https://llm.example.com/v1", "--openai-compatible-models", "sonnet-5.5:3:15"},
+			want: map[string]any{"type": "openai-compatible", "baseURL": "https://llm.example.com/v1", "auth": keyFrom("openai-compatible-api-key"), "models": model("sonnet-5.5", "")}},
+		{name: "anthropic-compatible", args: []string{"--anthropic-compatible-url", "https://llm.example.com", "--anthropic-compatible-auth", "headers", "--anthropic-compatible-headers", "x-team=env:TEST_AI_VALUE"},
+			want:   map[string]any{"type": "anthropic-compatible", "baseURL": "https://llm.example.com", "headersSecret": map[string]any{"name": aiHeadersSecret, "headers": []any{"x-team"}}},
+			writes: []secretWrite{{name: aiHeadersSecret, data: map[string][]byte{"x-team": []byte("secret-value")}}}},
+	} {
+		t.Run(tt.name+" "+tt.platform, func(t *testing.T) {
+			c := newAIChange(t, append([]string{"--ai-providers", tt.name}, tt.args...)...)
+			c.answers.platform = tt.platform
+			_, err := c.resolve()
+			require.NoError(t, err)
+			values := map[string]any{}
+
+			c.change(values)
+			writes, err := c.secretWrites(values)
+
+			require.NoError(t, err)
+			require.Equal(t, []any{tt.want}, providersOf(values))
+			require.Equal(t, tt.writes, writes)
+		})
+	}
+}
+
+// TestTheTableHasEachProviderOfTheChart compares aiKinds with the schema.
+// vertex-gemini works only in the roles that a values file gives it.
+func TestTheTableHasEachProviderOfTheChart(t *testing.T) {
+	require.ElementsMatch(t, schemaEnum(t, "ai", "providers", "items", "type"), append(aiKindNames(anyAIKind), "vertex-gemini"))
+	require.ElementsMatch(t, schemaEnum(t, "objectStore", "external", "provider"), storeProviders)
+
+	providers := map[string]bool{"GitHub": true}
+	for _, scm := range scmModes {
+		advanced := map[string]any{}
+		(&answers{scm: scm}).sourceControlAdvanced(advanced)
+		if provider := stringAt(advanced, "tenant", "provider"); provider != "" {
+			providers[provider] = true
+		}
+	}
+	require.ElementsMatch(t, schemaEnum(t, "advanced", "tenant", "provider"), sortedKeys(providers))
+}
+
+// schemaEnum returns the choices of a value in values.schema.json of the chart.
+func schemaEnum(t *testing.T, path ...string) []string {
+	t.Helper()
+	var schema map[string]any
+	require.NoError(t, json.Unmarshal(mustRead(t, filepath.Join(chartDir(t), "values.schema.json")), &schema))
+	resolve := func(node map[string]any) map[string]any {
+		for node["$ref"] != nil {
+			target, _ := valuesAt(schema, strings.ReplaceAll(strings.TrimPrefix(node["$ref"].(string), "#/"), "/", "."))
+			node = asMap(target)
+		}
+		return node
+	}
+	node := schema
+	for _, key := range path {
+		next := asMap(resolve(node)["properties"])[key]
+		if key == "items" {
+			next = resolve(node)["items"]
+		}
+		node = asMap(next)
+	}
+	var choices []string
+	for _, choice := range anyList(resolve(node)["enum"]) {
+		choices = append(choices, choice.(string))
+	}
+	return choices
+}
+
+func TestAIChangeOfRoles(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		args   []string
+		values string
+		want   string
+	}{
+		{name: "a role of a provider that is removed", args: []string{"--ai-providers", "anthropic"},
+			values: `{"ai":{"roles":{"fast":{"model":"glm-5.3-flash","provider":"fireworks"},"large":{"provider":"anthropic"}}}}`,
+			want:   `{"fast":{"model":"glm-5.3-flash"},"large":{"provider":"anthropic"}}`},
+		{name: "a model for a role", args: []string{"--model-fast", "glm-5.3-flash"}, values: `{"ai":{"roles":{"large":{"model":"opus-5.5"}}}}`,
+			want: `{"fast":{"model":"glm-5.3-flash"},"large":{"model":"opus-5.5"}}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newAIChange(t, tt.args...)
+			_, err := c.resolve()
+			require.NoError(t, err)
+			var values map[string]any
+			require.NoError(t, json.Unmarshal([]byte(tt.values), &values))
+
+			c.change(values)
+
+			roles, _ := valuesAt(values, "ai.roles")
+			require.JSONEq(t, tt.want, string(mustJSON(t, roles)))
+		})
+	}
+}
+
+// The values of a release with its own providers, and with the Nullify AI gateway.
+const (
+	ownProviders = `{"platform":"eks","ai":{"enabled":true,"mode":"","providers":[{"type":"anthropic"}],"roles":{"fast":{"model":"","provider":"anthropic"},"large":{"model":"opus-4.6","provider":""},"standard":{"model":"sonnet-5.5"}}},"advanced":{"ai":{"fallbackModel":"opus-4.6"}}}`
+	gatewayOn    = `{"platform":"eks","ai":{"enabled":true,"mode":"nullifyGateway","providers":[]}}`
+	gatewayOff   = `{"platform":"eks","ai":{"enabled":false,"mode":"nullifyGateway","providers":[]}}`
+)
+
+// TestAIChangeForALicence moves a release between its own providers and the Nullify
+// AI gateway, as its licence says.
+func TestAIChangeForALicence(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		source string
+		values string
+		args   []string
+		want   bool
+		wantAI string
+	}{
+		{name: "to the gateway", source: aiSourceGateway, values: ownProviders, want: true,
+			wantAI: `{"enabled":true,"mode":"nullifyGateway","providers":[],"roles":{"fast":{"model":""},"large":{"provider":""},"standard":{"model":"sonnet-5.5"}}}`},
+		{name: "to own providers", source: aiSourceBYOK, values: gatewayOn, args: []string{"--ai-providers", "fireworks"}, want: true,
+			wantAI: `{"enabled":true,"mode":"byo","providers":[{"type":"fireworks","auth":{"apiKeySecret":{"name":"nullify-ai","key":"fireworks-api-key"}}}]}`},
+		{name: "to own providers with AI off", source: aiSourceBYOK, values: gatewayOff, want: true, wantAI: `{"enabled":false,"mode":"byo","providers":[]}`},
+		{name: "the gateway stays", source: aiSourceGateway, values: gatewayOn, wantAI: `{"enabled":true,"mode":"nullifyGateway","providers":[]}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			values := mustMap(t, tt.values)
+			c := newAIChange(t, tt.args...)
+
+			got, err := c.forLicense(LicenseClaims{ID: "lic-2", AISource: tt.source}, values, "nullify selfhosted license install --pending")
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+
+			_, err = c.resolve()
+			require.NoError(t, err)
+			c.change(values)
+			ai, _ := valuesAt(values, "ai")
+			require.JSONEq(t, tt.wantAI, string(mustJSON(t, ai)))
+		})
+	}
+}
+
+func TestAIChangeRefusesWhatTheLicenceDoesNotAllow(t *testing.T) {
+	fireworks := []string{"--ai-providers", "fireworks"}
+	for _, tt := range []struct {
+		name   string
+		source string
+		values string
+		args   []string
+		want   string
+	}{
+		{name: "own providers that nobody named", source: aiSourceBYOK, values: gatewayOn, want: "nullify selfhosted license install --pending --ai-providers"},
+		{name: "own providers with the gateway", source: aiSourceGateway, values: ownProviders, args: fireworks, want: "leave out --ai-providers"},
+		{name: "other providers and the same source", source: aiSourceBYOK, values: ownProviders, args: fireworks, want: "config set --ai-providers"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := newAIChange(t, tt.args...).forLicense(LicenseClaims{ID: "lic-2", AISource: tt.source}, mustMap(t, tt.values), "nullify selfhosted license install --pending")
+
+			require.ErrorIs(t, err, ErrInvalidOption)
+			require.ErrorContains(t, err, tt.want)
+		})
+	}
+}
+
+// TestALicenceForOwnProvidersLimitsTheMode reports a release that still uses the
+// Nullify AI gateway, and leaves the other modes to the install.
+func TestALicenceForOwnProvidersLimitsTheMode(t *testing.T) {
+	settings, err := licenseSettings(LicenseClaims{AISource: aiSourceBYOK})
+	require.NoError(t, err)
+
+	for mode, want := range map[string][]string{"": nil, "byo": nil, "customerGateway": nil, "nullifyGateway": {"ai.mode"}} {
+		drift := licenseDrift(settings, map[string]any{"ai": map[string]any{"mode": mode}})
+
+		require.Equal(t, want, drift, "ai.mode %q", mode)
+		require.Equal(t, want != nil, limitedDrift(settings, drift))
+	}
+	require.Empty(t, licenseValues(settings))
+}
+
 func TestAIChangeKeyOnly(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "key")
 	require.NoError(t, os.WriteFile(path, []byte("rotated\n"), 0o600))
@@ -63,7 +279,7 @@ func TestAIChangeRefusesAnIncompleteProvider(t *testing.T) {
 		wantMsg string
 	}{
 		{name: "unknown provider", args: []string{"--ai-providers", "openai"}, wantMsg: "--ai-providers \"openai\""},
-		{name: "gateway without a base URL", args: []string{"--ai-providers", "openaiCompatible", "--ai-model", "sonnet-5.5:3:15"}, wantMsg: "needs --ai-base-url"},
+		{name: "gateway without a base URL", args: []string{"--ai-providers", "openai-compatible", "--openai-compatible-models", "sonnet-5.5:3:15"}, wantMsg: "needs --openai-compatible-url"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := newAIChange(t, tt.args...).resolve()
@@ -84,7 +300,8 @@ func TestAIChangeReadsTheRelease(t *testing.T) {
 		wantErr string
 	}{
 		{name: "Bedrock on eks", release: `{"platform":"eks"}`, args: bedrock},
-		{name: "Bedrock on gke", release: `{"platform":"gke"}`, args: bedrock, wantErr: "on gke use a gateway"},
+		{name: "Bedrock on gke with a key", release: `{"platform":"gke"}`, args: bedrock},
+		{name: "Bedrock on gke with the identity of eks", release: `{"platform":"gke"}`, args: append([]string{"--bedrock-auth", "workloadIdentity"}, bedrock...), wantErr: "on gke use apiKey"},
 		{name: "Bedrock without a region", release: `{"platform":"eks"}`, args: append([]string{"--bedrock-region", ""}, bedrock[:2]...), wantErr: "bedrock-models"},
 		{name: "the Nullify gateway of the licence", release: `{"platform":"eks","ai":{"mode":"nullifyGateway"}}`, args: []string{"--ai-providers", "nullify"}},
 		{name: "own providers with a gateway licence", release: `{"platform":"eks","ai":{"mode":"nullifyGateway"}}`,
@@ -94,13 +311,13 @@ func TestAIChangeReadsTheRelease(t *testing.T) {
 		{name: "offline billing refuses direct cloud providers", release: `{"platform":"eks","billing":{"mode":"offline"}}`,
 			args: []string{"--ai-providers", "fireworks"}, wantErr: "the airgapped profile reaches only an in-network gateway"},
 		{name: "offline billing allows in-network gateway", release: `{"platform":"eks","billing":{"mode":"offline"}}`,
-			args: []string{"--ai-providers", "openaiCompatible", "--ai-base-url", "https://ai.internal", "--ai-model", "sonnet-5.5:3:15"}},
+			args: []string{"--ai-providers", "openai-compatible", "--openai-compatible-url", "https://ai.internal", "--openai-compatible-models", "sonnet-5.5:3:15"}},
 		{name: "advanced airGapped refuses direct cloud providers", release: `{"platform":"eks","advanced":{"airGapped":true}}`,
 			args: []string{"--ai-providers", "fireworks"}, wantErr: "the airgapped profile reaches only an in-network gateway"},
 		{name: "customerGateway refuses direct cloud providers", release: `{"platform":"eks","ai":{"mode":"customerGateway"}}`,
 			args: []string{"--ai-providers", "fireworks"}, wantErr: "ai.mode=customerGateway"},
-		{name: "customerGateway allows openaiCompatible", release: `{"platform":"eks","ai":{"mode":"customerGateway"}}`,
-			args: []string{"--ai-providers", "openaiCompatible", "--ai-base-url", "https://ai.internal", "--ai-model", "sonnet-5.5:3:15"}},
+		{name: "customerGateway allows a gateway", release: `{"platform":"eks","ai":{"mode":"customerGateway"}}`,
+			args: []string{"--ai-providers", "openai-compatible", "--openai-compatible-url", "https://ai.internal", "--openai-compatible-models", "sonnet-5.5:3:15"}},
 		{name: "customerGateway allows own providers when ai.mode changes", release: `{"platform":"eks","ai":{"mode":"customerGateway"}}`,
 			args: []string{"--ai-providers", "fireworks"}, changes: []string{"ai.mode=byo"}},
 		{name: "transitioning into nullifyGateway refuses direct providers", release: `{"platform":"eks","ai":{"mode":"byo"}}`,
@@ -109,8 +326,8 @@ func TestAIChangeReadsTheRelease(t *testing.T) {
 			args: []string{"--ai-providers", "nullify"}, changes: []string{"ai.mode=nullifyGateway"}},
 		{name: "transitioning into customerGateway refuses direct providers", release: `{"platform":"eks","ai":{"mode":"byo"}}`,
 			args: []string{"--ai-providers", "fireworks"}, changes: []string{"ai.mode=customerGateway"}, wantErr: "ai.mode=customerGateway"},
-		{name: "transitioning into customerGateway allows openaiCompatible", release: `{"platform":"eks","ai":{"mode":"byo"}}`,
-			args: []string{"--ai-providers", "openaiCompatible", "--ai-base-url", "https://ai.internal", "--ai-model", "sonnet-5.5:3:15"}, changes: []string{"ai.mode=customerGateway"}},
+		{name: "transitioning into customerGateway allows a gateway", release: `{"platform":"eks","ai":{"mode":"byo"}}`,
+			args: []string{"--ai-providers", "openai-compatible", "--openai-compatible-url", "https://ai.internal", "--openai-compatible-models", "sonnet-5.5:3:15"}, changes: []string{"ai.mode=customerGateway"}},
 		{name: "last ai.mode argument wins", release: `{"platform":"eks","ai":{"mode":"nullifyGateway"}}`,
 			args: []string{"--ai-providers", "fireworks"}, changes: []string{"ai.mode=customerGateway", "ai.mode=byo"}},
 	} {
@@ -140,10 +357,9 @@ func TestMissingAIKeys(t *testing.T) {
 		map[string]any{"type": "fireworks", "auth": map[string]any{"apiKeySecret": map[string]any{"name": aiSecret, "key": "fireworks-api-key"}}},
 	}}}
 
-	require.Equal(t, []string{"fireworks-api-key"}, (&aiChange{}).missingAIKeys(t.Context(), k, values))
+	require.Equal(t, []missingAIKey{{key: "fireworks-api-key", flag: "--fireworks-api-key"}}, (&aiChange{}).missingAIKeys(t.Context(), k, values))
 	require.Empty(t, (&aiChange{keys: map[string][]byte{"fireworks-api-key": []byte("k")}}).missingAIKeys(t.Context(), k, values))
 	require.Empty(t, (&aiChange{}).missingAIKeys(t.Context(), k, map[string]any{"ai": map[string]any{"enabled": false}}))
-	require.Equal(t, "--fireworks-api-key", keyFlag("fireworks-api-key"))
 }
 
 func TestAIKeysGoToTheSecretThatTheProviderReads(t *testing.T) {
@@ -165,7 +381,7 @@ func TestAIKeysGoToTheSecretThatTheProviderReads(t *testing.T) {
 		{name: "each provider in its own Secret", args: []string{"--anthropic-api-key", "a", "--fireworks-api-key", "b"},
 			providers: []any{provider("fireworks", "team-fireworks", "token"), provider("anthropic", "team-anthropic", "token")},
 			want:      []secretWrite{{name: "team-anthropic", data: map[string][]byte{"token": []byte("a")}}, {name: "team-fireworks", data: map[string][]byte{"token": []byte("b")}}}},
-		{name: "a gateway", args: []string{"--ai-gateway-api-key", "a"}, providers: []any{provider("openai-compatible", "team-ai", "gateway")},
+		{name: "a gateway", args: []string{"--openai-compatible-api-key", "a"}, providers: []any{provider("openai-compatible", "team-ai", "gateway")},
 			want: []secretWrite{{name: "team-ai", data: map[string][]byte{"gateway": []byte("a")}}}},
 		{name: "no provider of the type", args: []string{"--anthropic-api-key", "a"}, providers: []any{provider("fireworks", "team-ai", "token")}, wantErr: ErrInvalidOption},
 		{name: "a provider without an API key", args: []string{"--anthropic-api-key", "a"}, providers: []any{workloadIdentity}, wantErr: ErrInvalidOption},

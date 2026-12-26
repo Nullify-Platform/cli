@@ -29,6 +29,10 @@ type Org struct {
 	// Status is the router's provisioning status: ready, pending or
 	// unavailable. Empty outside router mode.
 	Status string `json:"status,omitempty"`
+	// Tenant is the id of the organization on an install, whose logins are for one organization each. SignedIn
+	// reports whether one is stored for it.
+	Tenant   string `json:"tenant,omitempty"`
+	SignedIn bool   `json:"signedIn,omitempty"`
 }
 
 // DataHost is the org's API host in credential key form, "" when unrouted.
@@ -105,30 +109,9 @@ func ListOrgs(ctx context.Context, host, listHost, token string) (OrgList, error
 // self-hosted install serves every org it lists, so its base URLs are not
 // read and sortOrgs gives its orgs the host they were listed on.
 func fetchOrgs(ctx context.Context, listHost, token string) ([]Org, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, authBaseURL(listHost)+"/admin/installations", nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-
-	resp, err := authClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		err := fmt.Errorf("list organizations on %s: status %d: %s", apiHost(listHost), resp.StatusCode, string(body))
-		if resp.StatusCode == http.StatusUnauthorized || apierror.IsGatewayForbidden(resp.StatusCode, body) {
-			err = fmt.Errorf("%w: %w", ErrTokenRejected, err)
-		}
-		return nil, err
-	}
-
 	var out installationsResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 10<<20)).Decode(&out); err != nil {
-		return nil, fmt.Errorf("decode organizations: %w", err)
+	if err := getOrgs(ctx, listHost, "/admin/installations", token, &out); err != nil {
+		return nil, err
 	}
 
 	router, onRouter := RouterFor(listHost)
@@ -155,6 +138,34 @@ func fetchOrgs(ctx context.Context, listHost, token string) ([]Org, error) {
 		orgs = append(orgs, org)
 	}
 	return orgs, nil
+}
+
+// getOrgs reads an organization list at path on listHost into out.
+func getOrgs(ctx context.Context, listHost, path, token string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, authBaseURL(listHost)+path, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := authClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		err := fmt.Errorf("list organizations on %s: status %d: %s", apiHost(listHost), resp.StatusCode, string(body))
+		if resp.StatusCode == http.StatusUnauthorized || apierror.IsGatewayForbidden(resp.StatusCode, body) {
+			err = fmt.Errorf("%w: %w", ErrTokenRejected, err)
+		}
+		return err
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 10<<20)).Decode(out); err != nil {
+		return fmt.Errorf("decode organizations: %w", err)
+	}
+	return nil
 }
 
 // orgKey is the query parameter that scopes a request to an org of family,
@@ -261,6 +272,8 @@ type OrgInputs struct {
 	Stored *OrgPick
 	// GitOwner is the owner in the current directory's git remote.
 	GitOwner string
+	// Tenant is the tenant of the install login in use; see SelectedTenant.
+	Tenant string
 	// AnyHost lets an explicit name or id match an org on another host of
 	// the same router, for a command that moves to that org's host.
 	AnyHost bool
@@ -312,8 +325,18 @@ func ResolveOrg(host string, list OrgList, in OrgInputs) (Org, error) {
 // that matches nothing is an error, never a fallthrough, and so is a
 // remembered pick that is no longer available: another org is never put in
 // its place. Anything left ambiguous returns *ErrOrgNotChosen; the lowest id
-// is never a default.
+// is never a default. On an install, the git remote owner counts only for an
+// org with a stored login, the org of the login in use is the last choice, and
+// a choice without a stored login returns *ErrOrgNotSignedIn.
 func ResolveOrgReason(host string, list OrgList, in OrgInputs) (Org, string, error) {
+	org, reason, err := chooseOrg(host, list, in)
+	if err == nil && org.Tenant != "" && !org.SignedIn {
+		return Org{}, "", &ErrOrgNotSignedIn{Host: host, Org: org}
+	}
+	return org, reason, err
+}
+
+func chooseOrg(host string, list OrgList, in OrgInputs) (Org, string, error) {
 	explicit := []struct{ ref, source string }{
 		{in.Flag, in.FlagSource},
 		{in.EnvOrg, "NULLIFY_ORG"},
@@ -337,7 +360,7 @@ func ResolveOrgReason(host string, list OrgList, in OrgInputs) (Org, string, err
 	if owner := strings.TrimSpace(in.GitOwner); owner != "" {
 		var match []Org
 		for _, o := range list.Orgs {
-			if strings.EqualFold(o.Name, owner) {
+			if strings.EqualFold(o.Name, owner) && (o.Tenant == "" || o.SignedIn) {
 				match = append(match, o)
 			}
 		}
@@ -361,6 +384,11 @@ func ResolveOrgReason(host string, list OrgList, in OrgInputs) (Org, string, err
 	if in.DefaultOrg != "" {
 		o, err := findOrg(host, list, in.DefaultOrg, "defaults.org", false)
 		return o, "defaults.org", err
+	}
+	for _, o := range list.Orgs {
+		if in.Tenant != "" && o.Tenant == in.Tenant {
+			return o, "your sign-in", nil
+		}
 	}
 	switch len(list.Orgs) {
 	case 0:

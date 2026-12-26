@@ -49,8 +49,8 @@ func licenceSecret(t *testing.T, claims LicenseClaims, credential string, split 
 }
 
 func TestLicenseRenewalKeepsTheCredential(t *testing.T) {
-	first := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a"}
-	renewal := LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a"}
+	first := LicenseClaims{ID: "lic-1", InstallID: "install-a"}
+	renewal := LicenseClaims{ID: "lic-2", InstallID: "install-a"}
 	tests := []struct {
 		name       string
 		installed  map[string][]byte
@@ -137,9 +137,9 @@ func TestInstallWritesTheFormThatTheRunningChartReads(t *testing.T) {
 }
 
 func TestInstallKeepsANewerInstalledLicence(t *testing.T) {
-	first := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a"}
-	renewal := LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a"}
-	synced := LicenseClaims{ID: "lic-3", Serial: 3, InstallID: "install-a"}
+	first := LicenseClaims{ID: "lic-1", InstallID: "install-a"}
+	renewal := LicenseClaims{ID: "lic-2", InstallID: "install-a"}
+	synced := LicenseClaims{ID: "lic-3", InstallID: "install-a"}
 	tests := []struct {
 		name           string
 		installed      map[string][]byte
@@ -203,7 +203,6 @@ func TestInstallKeepsANewerInstalledLicence(t *testing.T) {
 
 func TestRollbackJoinsTheCredentialForAnOlderChart(t *testing.T) {
 	split := licenceSecret(t, LicenseClaims{ID: "lic-1"}, "cred", true)
-	split[revocationsSecretKey] = []byte(`{}`)
 	manifest := func(facts string) string {
 		return "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: nullify-operator}\ndata:\n  facts.json: '" + facts + "'\n"
 	}
@@ -237,7 +236,6 @@ func TestRollbackJoinsTheCredentialForAnOlderChart(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "cred", bundle.Credential)
 			require.NotContains(t, data, licenseCredentialKey)
-			require.Contains(t, data, revocationsSecretKey)
 		})
 	}
 }
@@ -261,7 +259,7 @@ func TestEveryReaderJoinsTheSplitSecret(t *testing.T) {
 }
 
 func TestPullSecretSendsTheCredentialOfTheLicenceSecret(t *testing.T) {
-	renewal, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2", Serial: 2}, "")
+	renewal, _ := licenseBundleFile(t, LicenseClaims{ID: "lic-2"}, "")
 	tests := []struct {
 		name        string
 		installed   map[string][]byte

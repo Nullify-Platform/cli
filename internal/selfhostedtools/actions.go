@@ -22,6 +22,8 @@ const (
 	KindBool
 	// KindInt is a JSON integer.
 	KindInt
+	// KindStringList is a JSON array of strings.
+	KindStringList
 )
 
 // PathKind says whether a parameter names a path on this computer.
@@ -36,7 +38,8 @@ const (
 )
 
 // Param is one argument of an action. Flag is the command flag that gets
-// the value; an empty Flag makes the value a positional argument.
+// the value; an empty Flag makes the value a positional argument. Min and Max
+// bound an integer, or the number of values of a list.
 type Param struct {
 	Name        string
 	Flag        string
@@ -102,7 +105,11 @@ var actions = []Action{
 		Params: []Param{{Name: "offline", Flag: "--offline", Kind: KindBool, Description: "Use the cached release index only."}}},
 	{Name: "update_notes", Command: []string{"update", "notes"}, Description: "Release notes between the installed version and a target version.",
 		Params: []Param{versionParam}},
-	{Name: "doctor", Command: []string{"doctor"}, CreatesObjects: true, Description: "Configuration and prerequisite checks, with the fix for each failure. Creates a temporary licence check Job and Secret, a toolbox Pod, and a Pod that tests the isolation of the sandboxes."},
+	{Name: "doctor", Command: []string{"doctor"}, CreatesObjects: true, Description: "Configuration and prerequisite checks, with the fix for each failure. Creates a temporary licence check Job and Secret, a toolbox Pod, and a Pod that tests the isolation of the sandboxes.",
+		Params: []Param{
+			{Name: "no_pods", Flag: "--no-pods", Kind: KindBool, Description: "Create no Pod in the cluster. The database, the cloud identities and the isolation of the sandboxes are then not checked."},
+			{Name: "in_cluster", Flag: "--in-cluster", Kind: KindBool, Description: "Also probe the database, the object store, Temporal, the sign-in provider, SMTP and the AI provider from inside the cluster."},
+		}},
 	{Name: "health", Command: []string{"health"}, CreatesObjects: true, Description: "Health of each component and dependency. Creates a temporary toolbox Pod that probes the database, the buckets and Temporal."},
 	{Name: "diagnose", Command: []string{"diagnose"}, CreatesObjects: true, Description: "Probable causes of a failing installation. Runs the health checks, which create a temporary toolbox Pod."},
 	{Name: "license_show", Command: []string{"license", "show"}, Description: "Licence of the installation, or of a licence file: products, limits, expiry and grace. The signature is not checked.",
@@ -122,8 +129,8 @@ var actions = []Action{
 	{Name: "domains", Command: []string{"domains"}, Description: "DNS record and served certificate of each host name of the installation, read from this computer."},
 	{Name: "vulndata_status", Command: []string{"vulndata", "status"}, Description: "Age and version of the vulnerability data."},
 	{Name: "maintenance_status", Command: []string{"maintenance", "status"}, Description: "Whether maintenance mode is on, who holds it, and the state (running, held, failed, interrupted, aborted or done) and steps of the upgrade or maintenance journal in the cluster."},
-	{Name: "apply_status", Local: true, Description: "Progress, result and maintenance journal state of a change that this assistant session started. A long change, such as an upgrade, keeps running after the apply returns.",
-		Params: []Param{{Name: "operation_id", Kind: KindString, Description: "The operation_id that the apply returned. Default: the newest change."}}},
+	{Name: "apply_status", Local: true, Description: "Progress and result of an operation that this assistant session started: an apply, a plan or a long check. A long operation, such as an upgrade, keeps running after the call that started it returns. An apply also gives its maintenance journal state.",
+		Params: []Param{{Name: "operation_id", Kind: KindString, Description: "The operation_id that the call returned. Default: the newest operation."}}},
 
 	{Name: "upgrade", Command: []string{"upgrade"}, Write: true, Journaled: true, Description: "Upgrade the installation to a version. Takes and verifies a backup first. When the upgrade or its checks fail, it rolls back to the backup by itself.",
 		Params: []Param{
@@ -159,8 +166,8 @@ var actions = []Action{
 			{Name: "license", Flag: "--license", Kind: KindString, Required: true, Path: LocalPath, Description: "Licence bundle file, for example nullify-license.json."},
 			{Name: "values", Flag: "--values", Kind: KindString, Required: true, Path: LocalPath, Description: "Values file of the release, for example from nullify selfhosted config init."},
 		}},
-	{Name: "config_set", Command: []string{"config", "set"}, Write: true, Description: "Change one setting of the installation. Checks it against the licence and the chart, shows the change, upgrades the release with the new value and rolls back when the upgrade fails.",
-		Params: []Param{{Name: "setting", Kind: KindString, Required: true, Description: "The setting as key=value, for example ingress.className=nginx. The value is YAML."}}},
+	{Name: "config_set", Command: []string{"config", "set"}, Write: true, Description: "Change settings of the installation in one upgrade. Checks them against the licence and the chart, shows the change, upgrades the release with the new values and rolls back when the upgrade fails.",
+		Params: []Param{{Name: "settings", Kind: KindStringList, Required: true, Min: 1, Max: 20, Description: "The settings, each as key=value, for example ingress.className=nginx. A value is YAML. Give settings that depend on each other together."}}},
 	{Name: "pull_secret_refresh", Command: []string{"registry", "pull-secret", "refresh"}, Write: true, Description: "Renew the image pull secret from the licence credential."},
 }
 
@@ -212,15 +219,15 @@ func (a Action) argv(args Args) ([]string, error) {
 			}
 			continue
 		}
-		value, set, err := p.format(v)
+		values, err := p.format(v)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %q: %w", ErrInvalidArgs, p.Name, err)
 		}
-		switch {
-		case !set:
-		case p.Flag == "":
-			positional = append(positional, value)
-		default:
+		if p.Flag == "" {
+			positional = append(positional, values...)
+			continue
+		}
+		for _, value := range values {
 			argv = append(argv, p.Flag+"="+value)
 		}
 	}
@@ -236,35 +243,60 @@ func hasParam(params []Param, name string) bool {
 	return false
 }
 
-// format returns the command text of v. set is false for a false boolean,
-// which adds no flag.
-func (p Param) format(v any) (value string, set bool, err error) {
+// format returns the command texts of v: one for each value of a list, and
+// none for a false boolean, which adds no flag.
+func (p Param) format(v any) ([]string, error) {
 	switch p.Kind {
 	case KindBool:
 		b, ok := v.(bool)
 		if !ok {
-			return "", false, errNotBool
+			return nil, errNotBool
 		}
-		return "true", b, nil
+		if !b {
+			return nil, nil
+		}
+		return []string{"true"}, nil
 	case KindInt:
 		n, ok := v.(float64)
 		if !ok || n != float64(int(n)) {
-			return "", false, errNotInt
+			return nil, errNotInt
 		}
 		if int(n) < p.Min || int(n) > p.Max {
-			return "", false, fmt.Errorf("%w %d to %d", errOutOfRange, p.Min, p.Max)
+			return nil, fmt.Errorf("%w %d to %d", errOutOfRange, p.Min, p.Max)
 		}
-		return strconv.Itoa(int(n)), true, nil
-	default:
-		s, ok := v.(string)
+		return []string{strconv.Itoa(int(n))}, nil
+	case KindStringList:
+		list, ok := v.([]any)
 		if !ok {
-			return "", false, errNotString
+			return nil, errNotList
 		}
-		if err := checkString(s); err != nil {
-			return "", false, err
+		if len(list) < p.Min || len(list) > p.Max {
+			return nil, fmt.Errorf("%w %d to %d values", errListLength, p.Min, p.Max)
 		}
-		return s, true, nil
+		values := make([]string, len(list))
+		for i, item := range list {
+			value, err := stringValue(item)
+			if err != nil {
+				return nil, err
+			}
+			values[i] = value
+		}
+		return values, nil
+	default:
+		value, err := stringValue(v)
+		if err != nil {
+			return nil, err
+		}
+		return []string{value}, nil
 	}
+}
+
+func stringValue(v any) (string, error) {
+	s, ok := v.(string)
+	if !ok {
+		return "", errNotString
+	}
+	return s, checkString(s)
 }
 
 func checkString(s string) error {

@@ -4,21 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"net/http"
-	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/layout"
+	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
+	"github.com/google/go-containerregistry/pkg/v1/static"
+	"github.com/google/go-containerregistry/pkg/v1/types"
 
 	"github.com/nullify-platform/cli/selfhosted/release"
 )
@@ -30,6 +31,12 @@ const (
 	cosignImageIndex     = "dev.cosignproject.cosign/imageIndex"
 	cosignSignatures     = "dev.cosignproject.cosign/sigs"
 	cosignAttestations   = "dev.cosignproject.cosign/atts"
+)
+
+const (
+	// CollectorChartPath is the repository path of the chart of the Kubernetes collector in a mirror.
+	CollectorChartPath = "nullify/charts/nullify-k8s-collector"
+	helmChartConfig    = "application/vnd.cncf.helm.config.v1+json"
 )
 
 // signatureSuffixes are the cosign tag suffixes of signatures and attestations.
@@ -47,8 +54,8 @@ type Target struct {
 type Mirrored struct {
 	Path   string
 	Digest string
-	// Pinned is the digest in release.json. It is not Digest when the bundle has one architecture of a
-	// multi-architecture image.
+	// Pinned is the digest in release.json. It is not Digest for a copy from a bundle, which has one architecture
+	// of a multi-architecture image.
 	Pinned string
 	// Tag is the tag of the copy. It is not ReleaseTag when that tag names another image in the target.
 	Tag        string
@@ -99,101 +106,19 @@ func checkMirrored(ctx context.Context, mirrored []Mirrored, to Target) error {
 	return nil
 }
 
-// MirrorBundle copies the OCI layouts under images/ of an imported bundle, with their signatures and
-// attestations, to the target. It copies exactly the images that m pins: it refuses a layout that m does not
-// pin or whose digest differs, and fails when a first-party or third-party image of m has no layout. The
-// chart layout is optional, because the bundle also carries the chart archive.
-func MirrorBundle(ctx context.Context, dir string, m *release.Manifest, to Target) ([]Mirrored, error) {
-	return MirrorBundleSkipping(ctx, dir, m, nil, to)
-}
-
-// MirrorBundleSkipping is MirrorBundle that leaves out the images of m whose
+// MirrorBundle copies the images of the imported bundle in dir, with their signatures and attestations, to the
+// target. It copies exactly the images of the architecture of the bundle that m pins: it refuses an image that m
+// does not pin or whose digest differs, and fails when a first-party or third-party image of m is missing. The
+// chart image is optional, because the bundle also carries the chart archive. It leaves out the images whose
 // repository paths skip names, such as the images that the values override.
-// The bundle still holds their layouts, which m pins. The last image of a
-// repository path in m has its layout in images/<path>, and each other image of
-// that path has one below it, in images/<path>/sha256-<hex>.
-func MirrorBundleSkipping(ctx context.Context, dir string, m *release.Manifest, skip map[string]bool, to Target) ([]Mirrored, error) {
-	pins := map[string][]release.ImageRef{}
-	for _, ref := range m.ImageList() {
-		pins[ref.Path] = append(pins[ref.Path], ref)
-	}
-	found := map[string]bool{}
-
-	images := filepath.Join(dir, "images")
+func MirrorBundle(ctx context.Context, dir string, m *release.Manifest, skip map[string]bool, to Target) ([]Mirrored, error) {
 	architecture, err := Architecture(dir)
 	if err != nil {
 		return nil, err
 	}
-	if architecture != "" {
-		return mirrorShared(ctx, dir, m, architecture, skip, to)
+	if architecture == "" {
+		return nil, fmt.Errorf("%w: %s has no %s", ErrBadBundle, dir, formatFile)
 	}
-
-	var out []Mirrored
-	err = filepath.WalkDir(images, func(p string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !entry.IsDir() {
-			return nil
-		}
-		if _, err := os.Stat(filepath.Join(filepath.Dir(p), "oci-layout")); err == nil && entry.Name() == "blobs" {
-			return filepath.SkipDir
-		}
-		if _, err := os.Stat(filepath.Join(p, "oci-layout")); err != nil {
-			return nil
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
-		rel, err := filepath.Rel(images, p)
-		if err != nil || !filepath.IsLocal(rel) {
-			return fmt.Errorf("%w: image directory %s", ErrUnsafeEntry, p)
-		}
-		repoPath := filepath.ToSlash(rel)
-		if digestDirectory.MatchString(path.Base(repoPath)) {
-			repoPath = path.Dir(repoPath)
-		}
-		pinned, ok := pins[repoPath]
-		if !ok {
-			return fmt.Errorf("%w: the image layout %s is not in release.json", ErrBadBundle, repoPath)
-		}
-		if skip[repoPath] {
-			for _, pin := range pinned {
-				found[pin.Path+"@"+pin.Digest] = true
-			}
-			return nil
-		}
-		mirrored, err := mirrorLayout(ctx, p, repoPath, pinned, m.Version, to)
-		if err != nil {
-			return fmt.Errorf("mirror %s: %w", repoPath, err)
-		}
-		out = append(out, mirrored)
-		found[mirrored.Path+"@"+mirrored.Digest] = true
-		return nil
-	})
-	if err != nil {
-		return out, err
-	}
-	if len(found) == 0 {
-		return nil, fmt.Errorf("%w: no OCI layout under %s", ErrBadBundle, images)
-	}
-
-	var missing []string
-	for _, ref := range m.ImageList() {
-		if ref.Kind != release.KindChart && !found[ref.Path+"@"+ref.Digest] {
-			missing = append(missing, ref.Path+"@"+ref.Digest)
-		}
-	}
-	if len(missing) > 0 {
-		return out, fmt.Errorf("%w: the bundle has no image layout for these images of release.json: %s", ErrBadBundle, strings.Join(missing, ", "))
-	}
-	return out, checkMirrored(ctx, out, to)
-}
-
-// mirrorShared copies the images of a bundle with one OCI layout for all repositories. It copies exactly the images
-// of architecture that m pins, as MirrorBundle does.
-func mirrorShared(ctx context.Context, dir string, m *release.Manifest, architecture string, skip map[string]bool, to Target) ([]Mirrored, error) {
 	digests, err := platformDigests(dir, m, architecture)
 	if err != nil {
 		return nil, err
@@ -366,32 +291,6 @@ func writeIndex(ctx context.Context, index v1.ImageIndex, target name.Repository
 	return children, nil
 }
 
-// mirrorLayout copies one `cosign save` OCI layout: the image or image index, then its signatures and
-// attestations under the cosign tags of its digest.
-func mirrorLayout(ctx context.Context, dir, repoPath string, pinned []release.ImageRef, version string, to Target) (Mirrored, error) {
-	index, manifest, err := readLayout(dir)
-	if err != nil {
-		return Mirrored{}, err
-	}
-	pin, images := pinned[0], 0
-	for _, desc := range manifest.Manifests {
-		if !isImage(desc) {
-			continue
-		}
-		images++
-		if i := slices.IndexFunc(pinned, func(ref release.ImageRef) bool { return ref.Digest == desc.Digest.String() }); i >= 0 {
-			pin = pinned[i]
-		}
-	}
-	if images > 1 {
-		return Mirrored{}, fmt.Errorf("%w: %s has more than one image", ErrBadBundle, repoPath)
-	}
-	return mirrorEntries(ctx, index, manifest.Manifests, repoPath, pin, version, to)
-}
-
-// digestDirectory is the last directory of the layout of one of several images of a repository path.
-var digestDirectory = regexp.MustCompile(`^sha256-[0-9a-f]{64}$`)
-
 func isImage(desc v1.Descriptor) bool {
 	kind := desc.Annotations[cosignKindAnnotation]
 	return kind == cosignImage || kind == cosignImageIndex
@@ -469,6 +368,29 @@ func mirrorEntries(ctx context.Context, index v1.ImageIndex, entries []v1.Descri
 		}
 	}
 	return Mirrored{Path: repoPath, Digest: main.Digest.String(), Pinned: pin.Digest, Tag: tag, ReleaseTag: releaseTag, Signatures: len(signatures)}, nil
+}
+
+// MirrorCollectorChart pushes archive, the verified chart archive of the Kubernetes collector, to the target as a
+// Helm chart, where a cluster that reaches only the target gets it.
+func MirrorCollectorChart(ctx context.Context, chart release.CollectorChart, archive []byte, to Target) (Mirrored, error) {
+	image, err := mutate.Append(empty.Image, mutate.Addendum{Layer: static.NewLayer(archive, release.HelmChartLayer)})
+	if err != nil {
+		return Mirrored{}, fmt.Errorf("build the chart image: %w", err)
+	}
+	image = mutate.ConfigMediaType(mutate.MediaType(image, types.OCIManifestSchema1), helmChartConfig)
+	digest, err := image.Digest()
+	if err != nil {
+		return Mirrored{}, fmt.Errorf("build the chart image: %w", err)
+	}
+
+	target, err := to.repository(CollectorChartPath)
+	if err != nil {
+		return Mirrored{}, err
+	}
+	if err := remote.Write(target.Tag(chart.Version), image, to.Registry.RemoteOptions(ctx)...); err != nil {
+		return Mirrored{}, fmt.Errorf("mirror %s: %w", CollectorChartPath, err)
+	}
+	return Mirrored{Path: CollectorChartPath, Digest: digest.String(), Pinned: digest.String(), Tag: chart.Version, ReleaseTag: chart.Version}, nil
 }
 
 func (t Target) repository(repoPath string) (name.Repository, error) {

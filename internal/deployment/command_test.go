@@ -8,13 +8,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestCommandNamesAndAliases checks that selfhosted, k8s and self-hosted name
-// the same command group, with the target flags on the group.
+// TestCommandNamesAndAliases checks that selfhosted and self-hosted name the
+// same command group, with the target flags on the group.
 func TestCommandNamesAndAliases(t *testing.T) {
 	root := &cobra.Command{Use: "nullify"}
 	root.AddCommand(NewCommand(func() (string, string) { return "", "" }))
 
-	for _, name := range []string{"selfhosted", "k8s", "self-hosted"} {
+	for _, name := range []string{"selfhosted", "self-hosted"} {
 		group, _, err := root.Find([]string{name})
 		require.NoError(t, err)
 		require.Equal(t, "selfhosted", group.Name())
@@ -27,7 +27,7 @@ func TestCommandNamesAndAliases(t *testing.T) {
 		"upgrade": {"apply", "to", "backup-dir", "backup-recipient"},
 		"install": {"apply", "license", "values"},
 	} {
-		cmd, _, err := root.Find([]string{"k8s", command})
+		cmd, _, err := root.Find([]string{"self-hosted", command})
 		require.NoError(t, err, command)
 		require.Equal(t, command, cmd.Name())
 		for _, flag := range flags {

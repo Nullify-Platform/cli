@@ -35,7 +35,7 @@ use --host nullify.ai to switch back to the shared sign-in page.
 
 For a dedicated instance, use its dashboard address. For self-hosted
 Kubernetes, use the HTTPS API URL from your administrator, including /api
-for the default Helm ingress. Set NULLIFY_CA_BUNDLE for a private CA.
+for the default Helm ingress. Give --ca-bundle for a private CA; the CLI saves it with the host.
 
 Return to this terminal after sign-in and choose an organization if asked.
 Over SSH, open the printed link. If the final page fails to load, paste the
@@ -103,6 +103,9 @@ func signIn(cmd *cobra.Command, target, name string) error {
 	if err := auth.LoginWith(ctx, target, installationPicker(name), loginOptions(cmd)); err != nil {
 		return fmt.Errorf("login failed: %w", err)
 	}
+	if err := rememberCABundle(target); err != nil {
+		return fmt.Errorf("signed in, but %w", err)
+	}
 	if usesMachineToken() {
 		fmt.Println("A token overrides this login. Unset NULLIFY_TOKEN and omit token flags to use your browser login.")
 	}
@@ -152,11 +155,16 @@ var logoutCmd = &cobra.Command{
 	Use:   "logout",
 	Short: "Log out of Nullify",
 	Long: "Clear stored credentials for the current or specified host. On an instance that signs in through the " +
-		"Nullify router, this removes the router login, which every instance signed in through it shares.",
+		"Nullify router, this removes the router login, which every instance signed in through it shares. On a self-hosted " +
+		"installation, it removes the login of one organization: the one of --org, else your default.",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		logoutHost, err := resolveHostForAuth()
 		if err != nil {
 			return err
+		}
+
+		if instance.IsSelfHosted(logoutHost) {
+			return logoutInstallOrg(cmd.Context(), logoutHost)
 		}
 
 		authHost, err := auth.AuthHostFor(logoutHost)
@@ -178,6 +186,52 @@ var logoutCmd = &cobra.Command{
 		}
 		return nil
 	},
+}
+
+// logoutInstallOrg removes the login of one organization of an install, and says which logins stay.
+func logoutInstallOrg(ctx context.Context, installHost string) error {
+	if orgFlag != "" {
+		org, ok, err := auth.StoredOrg(installHost, orgFlag)
+		if err != nil {
+			return fmt.Errorf("logout failed: %w", err)
+		}
+		if !ok {
+			return usageError("you are not signed in to %q on %s", orgFlag, installHost)
+		}
+		if err := auth.UseTenant(installHost, org.Tenant); err != nil {
+			return err
+		}
+	}
+	tenant, err := auth.SelectedTenant(installHost)
+	if err != nil {
+		return fmt.Errorf("logout failed: %w", err)
+	}
+	orgs, err := auth.StoredOrgs(installHost)
+	if err != nil {
+		return fmt.Errorf("logout failed: %w", err)
+	}
+
+	if err := auth.RevokeLogin(ctx, installHost); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: could not revoke the login at %s, so its refresh token stays valid until it expires: %v\n", installHost, err)
+	}
+	if err := auth.Logout(installHost); err != nil {
+		return fmt.Errorf("logout failed: %w", err)
+	}
+
+	left := installHost
+	var kept []string
+	for _, org := range orgs {
+		if org.Tenant == tenant {
+			left = org.Name + " on " + installHost
+		} else {
+			kept = append(kept, org.Name)
+		}
+	}
+	fmt.Printf("Logged out from %s\n", left)
+	if len(kept) > 0 {
+		fmt.Printf("You are still signed in to %s. Choose one with 'nullify org use <name>'.\n", strings.Join(kept, ", "))
+	}
+	return nil
 }
 
 var statusCmd = &cobra.Command{
@@ -215,6 +269,9 @@ var statusCmd = &cobra.Command{
 		}
 
 		fmt.Printf("Host: %s\n", statusHost)
+		if err := useInstallLogin(statusHost); err != nil {
+			return fmt.Errorf("read stored login: %w", err)
+		}
 
 		hostCreds, authHost, ok, err := auth.LookupCredentials(statusHost)
 		if authHost != "" {
@@ -275,6 +332,9 @@ var tokenCmd = &cobra.Command{
 			return err
 		}
 
+		if err := useInstallLogin(hostForToken); err != nil {
+			return err
+		}
 		token, err := auth.GetValidToken(ctx, hostForToken)
 		if err != nil {
 			return err
@@ -323,6 +383,9 @@ var switchCmd = &cobra.Command{
 
 		if err := auth.SelectHost(sanitizedHost); err != nil {
 			return fmt.Errorf("failed to save config: %w", err)
+		}
+		if err := rememberCABundle(sanitizedHost); err != nil {
+			return err
 		}
 
 		fmt.Printf("Switched to %s\n", sanitizedHost)

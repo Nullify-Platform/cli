@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -119,32 +118,27 @@ func planAutoUpdate(state selfupdate.State, now time.Time, quiet bool) (string, 
 }
 
 func startBackgroundUpdate(ctx context.Context) {
-	env, err := backgroundEnv(caBundle, os.Getenv("NULLIFY_CA_BUNDLE"))
+	bundle, err := configuredCABundle(ctx)
 	if err != nil {
 		logger.L(ctx).Debug("automatic update not started", logger.Err(err))
 		return
 	}
+	selectedHost, err := updateHost(ctx)
+	if err != nil {
+		logger.L(ctx).Debug("automatic update not started", logger.Err(err))
+		return
+	}
+
+	var env []string
+	if bundle != "" {
+		env = append(env, "NULLIFY_CA_BUNDLE="+bundle)
+	}
+	if selectedHost != "" {
+		env = append(env, "NULLIFY_HOST="+selectedHost)
+	}
 	if err := selfupdate.StartBackground(logger.Version, env); err != nil {
 		logger.L(ctx).Debug("automatic update not started", logger.Err(err))
 	}
-}
-
-// backgroundEnv returns the environment the background update adds: the CA
-// bundle of --ca-bundle, or else of NULLIFY_CA_BUNDLE, as an absolute path,
-// because the background update runs in another directory.
-func backgroundEnv(flagBundle, envBundle string) ([]string, error) {
-	bundle := flagBundle
-	if bundle == "" {
-		bundle = envBundle
-	}
-	if bundle == "" {
-		return nil, nil
-	}
-	abs, err := filepath.Abs(bundle)
-	if err != nil {
-		return nil, fmt.Errorf("CA bundle %s: %w", bundle, err)
-	}
-	return []string{"NULLIFY_CA_BUNDLE=" + abs}, nil
 }
 
 // autoUpdateApplies reports whether command may update the CLI. Automatic
@@ -175,8 +169,8 @@ func topLevelName(cmd *cobra.Command) string {
 	return cmd.Name()
 }
 
-// runBackgroundUpdate installs the latest release over this binary when it
-// is newer, and leaves a notice of what happened for the next interactive
+// runBackgroundUpdate installs the release of the selected host over this
+// binary when it is newer, and leaves a notice of what happened for the next interactive
 // run. Only one runs at a time.
 func runBackgroundUpdate(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, backgroundBudget)
@@ -184,6 +178,11 @@ func runBackgroundUpdate(ctx context.Context) {
 
 	store, err := selfupdate.DefaultStore()
 	if err != nil {
+		return
+	}
+	selectedHost, err := updateHost(ctx)
+	if err != nil {
+		logger.L(ctx).Debug("automatic update stopped", logger.Err(err))
 		return
 	}
 	exe, exeErr := selfupdate.Executable()
@@ -208,7 +207,9 @@ func runBackgroundUpdate(ctx context.Context) {
 			return
 		}
 	}
-	key, notice := backgroundUpdateNotice(ctx, selfupdate.GitHub(), exe, original, exeErr, logger.Version, runtime.GOOS, runtime.GOARCH)
+	source := selfupdate.GitHub()
+	target := hostUpdateTarget(source, selectedHost)
+	key, notice := backgroundUpdateNotice(ctx, source, target, exe, original, exeErr, logger.Version, runtime.GOOS, runtime.GOARCH)
 
 	state, err := store.Load()
 	if err != nil {
@@ -232,18 +233,23 @@ func recordNotice(state selfupdate.State, key, notice string) selfupdate.State {
 	return state
 }
 
-// backgroundUpdateNotice installs the latest release over exe when it is
+// backgroundUpdateNotice installs the target release over exe when it is
 // newer than current. It returns a key that names the outcome and what to
 // tell the user, both empty when there is nothing to say. exeErr is the
-// error of finding exe.
-func backgroundUpdateNotice(ctx context.Context, source selfupdate.Source, exe string, original os.FileInfo, exeErr error, current, goos, goarch string) (string, string) {
+// error of finding exe. An installation that names no CLI version, or cannot be
+// reached, gets no update and no notice.
+func backgroundUpdateNotice(ctx context.Context, source selfupdate.Source, target updateTarget, exe string, original os.FileInfo, exeErr error, current, goos, goarch string) (string, string) {
 	const retryHint = "Run 'nullify update' to try again, or set " + selfupdate.DisableEnv + "=1 to turn automatic updates off."
 
-	tag, err := source.LatestTag(ctx)
+	tag, err := target.tag(ctx)
+	if err != nil && target.installation {
+		logger.L(ctx).Debug("no CLI version from the installation", logger.Err(err))
+		return "", ""
+	}
 	if err != nil {
 		return "check-failed", fmt.Sprintf("Nullify CLI could not check for updates: %v. %s", err, retryHint)
 	}
-	if !upgradeApplies(current, tag) {
+	if !target.applies(current, tag) {
 		return "", ""
 	}
 	latest := strings.TrimPrefix(tag, "v")

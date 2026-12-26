@@ -121,7 +121,7 @@ func parsePushOptions(args []string) (pushOptions, error) {
 	return options, nil
 }
 
-func gitScopeArgs() []string {
+func gitScopeArgs() ([]string, error) {
 	selectedHost, selectedOrg := host, orgFlag
 	if selectedHost == "" {
 		selectedHost = os.Getenv("NULLIFY_HOST")
@@ -129,19 +129,27 @@ func gitScopeArgs() []string {
 	if selectedOrg == "" {
 		selectedOrg = os.Getenv("NULLIFY_ORG")
 	}
+	bundle, _, err := enteredCABundle()
+	if err != nil {
+		return nil, err
+	}
 	var args []string
-	for _, flag := range []struct{ name, value string }{{"host", selectedHost}, {"org", selectedOrg}, {"ca-bundle", configuredCABundle()}} {
+	for _, flag := range []struct{ name, value string }{{"host", selectedHost}, {"org", selectedOrg}, {"ca-bundle", bundle}} {
 		if flag.value != "" {
 			args = append(args, "--"+flag.name+"="+flag.value)
 		}
 	}
-	return args
+	return args, nil
 }
 
 func preflightGitPush(ctx context.Context, cmd *cobra.Command, self, dir, target string, single bool, overrideReason string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	args := append(gitScopeArgs(), "git")
+	args, err := gitScopeArgs()
+	if err != nil {
+		return err
+	}
+	args = append(args, "git")
 	if gitNoCache(cmd) {
 		args = append(args, "--no-cache")
 	}

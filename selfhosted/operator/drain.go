@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -95,8 +96,13 @@ func versionDrained(out []byte) (bool, error) {
 	if err := json.Unmarshal(out, &version); err != nil {
 		return false, fmt.Errorf("decode temporal worker deployment describe-version: %w", err)
 	}
-	status := strings.ToLower(drainageStatus(version))
-	return status == "drained" || strings.HasSuffix(status, "_drained"), nil
+	return isDrained(drainageStatus(version)), nil
+}
+
+// isDrained reads a drainage status of the temporal CLI or of the Temporal API.
+func isDrained(status string) bool {
+	status = strings.ToLower(status)
+	return status == "drained" || strings.HasSuffix(status, "_drained")
 }
 
 // drainageStatus returns the status of the first drainageInfo object of a
@@ -139,9 +145,13 @@ func drainageStatus(value any) string {
 // environment of the operator for TLS and the API key.
 func drainWorkers(ctx context.Context, k *kube, values *chartValues, r *report) {
 	const check = "worker builds"
-	out, err := k.helm(ctx, "get", "manifest", k.release)
+	out, err := helmManifest(ctx, k)
+	if errors.Is(err, errNoHelmRecord) {
+		r.notChecked(check, errNoHelmRecord.Error()+", so it does not know which build is the current one and deletes none", "")
+		return
+	}
 	if err != nil {
-		r.fail(check, "read the manifest of the release: "+err.Error())
+		r.fail(check, err.Error())
 		return
 	}
 	current, err := renderedDeployments(string(out))
@@ -165,33 +175,19 @@ func drainWorkers(ctx context.Context, k *kube, values *chartValues, r *report) 
 		return
 	}
 
-	address := values.facts.TemporalAddress
-	var tlsArgs []string
-	if values.temporalBundled() {
-		forwarded, stop, err := portForward(ctx, k, "service/"+name(k.release, "temporal-frontend"), "7233")
-		if err != nil {
-			r.fail(check, err.Error())
-			return
-		}
-		defer stop()
-		address = forwarded
-
-		args, cleanup, err := temporalClientTLS(ctx, k, values)
-		if err != nil {
-			r.fail(check, err.Error())
-			return
-		}
-		defer cleanup()
-		tlsArgs = args
+	access, stop, err := temporalAccess(ctx, k, values)
+	if err != nil {
+		r.fail(check, err.Error())
+		return
 	}
+	defer stop()
 
 	for _, build := range builds {
 		if interruption(ctx) != nil {
 			return
 		}
 		args := append([]string{"worker", "deployment", "describe-version",
-			"--address", address, "--namespace", values.Advanced.Temporal.Namespace,
-			"--deployment-name", build.deploymentName, "--build-id", build.buildID, "--output", "json"}, tlsArgs...)
+			"--deployment-name", build.deploymentName, "--build-id", build.buildID, "--output", "json"}, access...)
 		describe, err := capture(ctx, nil, "temporal worker deployment describe-version", "temporal", args...)
 		if err != nil {
 			r.fail(check, fmt.Sprintf("Deployment %s (build %s): %v", build.deployment, build.buildID, err))
@@ -216,6 +212,88 @@ func drainWorkers(ctx context.Context, k *kube, values *chartValues, r *report) 
 		}
 		r.pass(check, fmt.Sprintf("deleted Deployment %s: build %s is drained", build.deployment, build.buildID))
 	}
+}
+
+// temporalAccess returns the temporal CLI flags that reach the Temporal of the
+// release, and a function that ends the access.
+func temporalAccess(ctx context.Context, k *kube, values *chartValues) ([]string, func(), error) {
+	flags := func(address string) []string {
+		return []string{"--address", address, "--namespace", values.Advanced.Temporal.Namespace}
+	}
+	if !values.temporalBundled() {
+		return flags(values.facts.TemporalAddress), func() {}, nil
+	}
+	address, stop, err := portForward(ctx, k, "service/"+name(k.release, "temporal-frontend"), "7233")
+	if err != nil {
+		return nil, nil, err
+	}
+	tls, cleanup, err := temporalClientTLS(ctx, k, values)
+	if err != nil {
+		stop()
+		return nil, nil, err
+	}
+	return append(flags(address), tls...), func() { cleanup(); stop() }, nil
+}
+
+// warnLostWorkerBuilds names the worker builds of the restored Temporal that have
+// runs and no Deployment in this cluster: those runs wait for ever. It says
+// nothing for a release without worker versioning, and ends no run.
+func warnLostWorkerBuilds(ctx context.Context, k *kube, values *chartValues) {
+	lost, err := lostWorkerBuilds(ctx, k, values)
+	switch {
+	case err != nil:
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: WARNING: not known whether restored runs wait for an earlier worker build: %v\n", err)
+	case len(lost) > 0:
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: WARNING: the restored Temporal has runs of the worker builds %s, and this cluster has no Deployment of them. These runs do not continue: start their scans and tasks again\n", strings.Join(lost, ", "))
+	}
+}
+
+func lostWorkerBuilds(ctx context.Context, k *kube, values *chartValues) ([]string, error) {
+	var list workerDeploymentList
+	if err := k.getJSON(ctx, &list, "deployments", "--selector", ownedSelector(k.release)+workerSelector); err != nil {
+		return nil, fmt.Errorf("list the worker Deployments: %w", err)
+	}
+	builds := oldWorkerBuilds(list, nil)
+	if len(builds) == 0 {
+		return nil, nil
+	}
+	if err := requireTools("temporal"); err != nil {
+		return nil, err
+	}
+	access, stop, err := temporalAccess(ctx, k, values)
+	if err != nil {
+		return nil, err
+	}
+	defer stop()
+
+	deployment := builds[0].deploymentName
+	out, err := capture(ctx, nil, "temporal worker deployment describe", "temporal", append([]string{"worker", "deployment", "describe", "--name", deployment, "--output", "json"}, access...)...)
+	if err != nil {
+		return nil, fmt.Errorf("read the worker builds of %s: %w", deployment, err)
+	}
+	return buildsWithoutDeployment(out, builds)
+}
+
+// buildsWithoutDeployment reads the JSON of temporal worker deployment describe,
+// and returns the builds that are not drained and that builds does not have.
+func buildsWithoutDeployment(out []byte, builds []workerBuild) ([]string, error) {
+	var deployment struct {
+		VersionSummaries []struct {
+			BuildID        string `json:"buildID"`
+			DrainageStatus string `json:"drainageStatus"`
+		} `json:"versionSummaries"`
+	}
+	if err := json.Unmarshal(out, &deployment); err != nil {
+		return nil, fmt.Errorf("decode temporal worker deployment describe: %w", err)
+	}
+	var lost []string
+	for _, version := range deployment.VersionSummaries {
+		runs := slices.ContainsFunc(builds, func(b workerBuild) bool { return b.buildID == version.BuildID })
+		if !runs && !isDrained(version.DrainageStatus) {
+			lost = append(lost, version.BuildID)
+		}
+	}
+	return lost, nil
 }
 
 // temporalClientTLS writes the client certificate of the bundled Temporal

@@ -445,7 +445,7 @@ func (m ManagedPlan) Render() string {
 		fmt.Fprintf(&b, "CLI path: %s, from --cli-path.\n", m.CLIPath)
 	}
 	if m.MCPURL == "" {
-		fmt.Fprintf(&b, "MCP server: the local server, '%s %s'. To use the hosted Nullify MCP server, pass --mcp-url.\n", m.CLIPath, strings.Join(mcpCommand[1:], " "))
+		fmt.Fprintf(&b, "MCP server: the local server, '%s %s'.\n", m.CLIPath, strings.Join(mcpCommand[1:], " "))
 	} else {
 		fmt.Fprintf(&b, "MCP server: the hosted Nullify MCP server at %s.\n", m.MCPURL)
 	}

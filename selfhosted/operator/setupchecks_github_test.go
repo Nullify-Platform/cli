@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"cmp"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -20,15 +21,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fakeGitHub serves /api/v3/app and /api/v3/app/installations/<id> of one
-// App, and accepts only tokens that the key of the App signed.
+// fakeGitHub serves /api/v3/app and /api/v3/app/installations of one App
+// , and accepts only tokens that the key of the App signed.
 type fakeGitHub struct {
-	key          *rsa.PrivateKey
-	appID        string
-	app          githubApp
-	installID    string
-	installation githubInstallation
-	hookURL      string
+	key           *rsa.PrivateKey
+	appID         string
+	app           githubApp
+	installations []githubInstallation
+	hookURL       string
 }
 
 func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -61,8 +61,8 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"url": f.hookURL, "content_type": "json", "secret": "********"})
-	case "/api/v3/app/installations/" + f.installID:
-		_ = json.NewEncoder(w).Encode(f.installation)
+	case "/api/v3/app/installations":
+		_ = json.NewEncoder(w).Encode(f.installations)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -92,6 +92,8 @@ func TestCheckGitHubAppCredentials(t *testing.T) {
 		name      string
 		keyPath   func(t *testing.T) string
 		change    func(a *answers, f *fakeGitHub)
+		identity  string
+		check     string
 		status    string
 		detail    string
 		fixSubstr string
@@ -105,10 +107,15 @@ func TestCheckGitHubAppCredentials(t *testing.T) {
 			return path
 		}, status: statusFail, detail: errGitHubAppKey.Error()},
 		{name: "another App id", change: func(a *answers, _ *fakeGitHub) { a.githubAppID = "7" }, status: statusFail, detail: "refuses the key"},
-		{name: "a wrong slug", change: func(a *answers, _ *fakeGitHub) { a.githubAppSlug = "nullify" }, status: statusFail, fixSubstr: "--github-app-slug nullify-acme"},
-		{name: "a wrong client id", change: func(a *answers, _ *fakeGitHub) { a.githubClientID = "Iv1.other" }, status: statusFail, fixSubstr: "--github-client-id Iv1.acme"},
-		{name: "an installation of another App", change: func(a *answers, _ *fakeGitHub) { a.githubInstallationID = "99" }, status: statusFail, detail: "not an installation of App"},
-		{name: "an installation on another owner", change: func(a *answers, _ *fakeGitHub) { a.githubOwnerID = "43" }, status: statusFail, fixSubstr: "--github-owner-id 42"},
+		{name: "a wrong slug", change: func(a *answers, _ *fakeGitHub) { a.githubAppSlug = "nullify" }, status: statusFail, fixSubstr: "--github-app-slug to nullify-acme"},
+		{name: "a wrong client id", change: func(a *answers, _ *fakeGitHub) { a.githubClientID = "Iv1.other" }, status: statusFail, fixSubstr: "--github-client-id to Iv1.acme"},
+		{name: "sign-in with the App through Dex needs the email permission", identity: "dex", status: statusFail, detail: "emails=read", fixSubstr: "Email addresses"},
+		{name: "the App has the email permission", identity: "dex", change: func(_ *answers, f *fakeGitHub) { f.app.Permissions["emails"] = "read" }, status: statusPass},
+		{name: "the installation", check: githubInstallationCheck, status: statusPass, detail: "active on acme"},
+		{name: "nobody installed the App yet", change: func(_ *answers, f *fakeGitHub) { f.installations = nil }, check: githubInstallationCheck,
+			status: statusWarn, detail: "not installed yet", fixSubstr: "/installations/new"},
+		{name: "an installation on another owner", change: func(a *answers, _ *fakeGitHub) { a.githubOwnerID = "43" }, check: githubInstallationCheck,
+			status: statusWarn, detail: "It is installed on acme (id 42)"},
 		{name: "a missing permission", change: func(_ *answers, f *fakeGitHub) {
 			f.app.Permissions = map[string]string{"contents": "read", "metadata": "read"}
 		}, status: statusFail, detail: "contents=write"},
@@ -123,8 +130,8 @@ func TestCheckGitHubAppCredentials(t *testing.T) {
 			a.webhooks, f.hookURL = "relay", "https://user:hook-token@old.acme.example/hook?token=hook-token"
 		}, status: statusFail, detail: "the App sends webhooks to https://old.acme.example/hook, not to", fixSubstr: "its own GitHub App"},
 		{name: "permissions that the installation has not accepted", change: func(_ *answers, f *fakeGitHub) {
-			f.installation.Permissions = map[string]string{"metadata": "read"}
-		}, status: statusFail, detail: "has not accepted"},
+			f.installations[0].Permissions = map[string]string{"metadata": "read"}
+		}, check: githubInstallationCheck, status: statusFail, detail: "has not accepted"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -133,7 +140,7 @@ func TestCheckGitHubAppCredentials(t *testing.T) {
 			for name, level := range goodApp.Permissions {
 				app.Permissions[name] = level
 			}
-			fake := &fakeGitHub{key: appKey, appID: "1234", app: app, installID: "5678", installation: installation,
+			fake := &fakeGitHub{key: appKey, appID: "1234", app: app, installations: []githubInstallation{installation},
 				hookURL: "https://nullify.acme.example/api/core/github/webhook"}
 			server := httptest.NewTLSServer(fake)
 			t.Cleanup(server.Close)
@@ -145,22 +152,23 @@ func TestCheckGitHubAppCredentials(t *testing.T) {
 				keyPath = tt.keyPath(t)
 			}
 			a := &answers{scm: scmGitHubEnterprise, githubBaseURL: server.URL, scmCAFile: caFile, githubAppID: "1234",
-				githubAppSlug: "nullify-acme", githubClientID: "Iv1.acme", githubOwnerID: "42", githubInstallationID: "5678",
+				githubAppSlug: "nullify-acme", githubClientID: "Iv1.acme", githubOwnerID: "42",
 				secretInputs: map[string]*string{"github-private-key": &keyPath}}
 			if tt.change != nil {
 				tt.change(a, fake)
 			}
 			values := &chartValues{}
+			values.Identity.Mode = cmp.Or(tt.identity, "oidc")
 			values.facts.PublicURL = map[string]string{"ui": "https://nullify.acme.example", "api": "https://nullify.acme.example/api"}
 			c := &setupCheck{a: a, values: values, now: time.Now()}
 			r := &report{table: true}
 
 			c.checkGitHubAppCredentials(t.Context(), r)
 
-			require.Len(t, r.results, 1)
-			require.Equal(t, tt.status, r.results[0].status, r.results[0].detail)
-			require.Contains(t, r.results[0].detail, tt.detail)
-			require.Contains(t, r.results[0].fix, tt.fixSubstr)
+			result := findCheck(t, r, cmp.Or(tt.check, githubAppCheck))
+			require.Equal(t, tt.status, result.status, result.detail)
+			require.Contains(t, result.detail, tt.detail)
+			require.Contains(t, result.fix, tt.fixSubstr)
 		})
 	}
 }
@@ -182,4 +190,5 @@ func TestGitHubAPIURL(t *testing.T) {
 	require.Equal(t, "https://api.github.com", githubAPIURL(""))
 	require.Equal(t, "https://api.github.com", githubAPIURL("https://github.com/"))
 	require.Equal(t, "https://github.acme.example/api/v3", githubAPIURL("https://github.acme.example"))
+	require.Equal(t, "https://api.acme.ghe.com", githubAPIURL("https://acme.ghe.com"))
 }

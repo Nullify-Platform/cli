@@ -335,9 +335,12 @@ func runWebhookRoute(cmd *cobra.Command, run *integrationRun, p *prompter, e *in
 func (item *integrationItem) prepare(ctx context.Context, k *kube, e integrationEnv, p *prompter) error {
 	o := item.o
 	item.secret = firstNonEmpty(o.secretName, e.value(item.spec.secretValue), item.spec.defaultSecret)
-	_, data, _, err := readSecret(ctx, k, item.secret)
+	current, data, _, err := readSecret(ctx, k, item.secret)
 	if err != nil {
 		return err
+	}
+	if err := refuseManagedSecret(current, k.release, item.secret, []string{item.spec.unusedKey()}); err != nil {
+		return fmt.Errorf("%w. Nothing changed", err)
 	}
 	item.stored, item.liveID = data, firstNonEmpty(e.value(item.spec.clientIDPath()), string(data["client-id"]))
 	unused, err := unusedKeys(item.spec, data, o.rotate)

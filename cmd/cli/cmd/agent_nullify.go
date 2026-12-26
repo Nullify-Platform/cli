@@ -92,7 +92,7 @@ func openGatewayNullifyAgent(ctx context.Context, g gatewayNullify, start daemon
 		local.executor.SetProcessHost(start.Host)
 	}
 
-	conn := gatewayConnection{api: g.api, client: client, models: tok.AllowedModels}
+	conn := gatewayConnection{api: g.api, client: client, models: tok.ServedModels}
 	session, err := conn.newSession(ctx, local, start.Model, auth.ModeDev, nullifymcp.Defaults{WorkspaceDir: start.WorkDir}, nil)
 	if err != nil {
 		return daemon.NullifySetup{}, err

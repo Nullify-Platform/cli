@@ -161,9 +161,11 @@ type imagePresence struct {
 }
 
 // checkImagePresence asks the registry of each image for its manifest (a
-// HEAD request) with the logins of keychain.
+// HEAD request) with the logins of keychain. It asks a registry that gives no
+// answer only once.
 func checkImagePresence(ctx context.Context, refs []string, keychain authn.Keychain, options ...remote.Option) imagePresence {
 	var result imagePresence
+	silent := map[string]bool{}
 	options = append([]remote.Option{remote.WithContext(ctx), remote.WithAuthFromKeychain(keychain)}, options...)
 	for _, image := range refs {
 		ref, err := ggcrname.ParseReference(image)
@@ -171,12 +173,19 @@ func checkImagePresence(ctx context.Context, refs []string, keychain authn.Keych
 			result.Unchecked = append(result.Unchecked, fmt.Sprintf("%s: %v", image, err))
 			continue
 		}
+		host := ref.Context().RegistryStr()
+		if silent[host] {
+			result.Unchecked = append(result.Unchecked, image+": "+host+" gives no answer")
+			continue
+		}
 		_, err = remote.Head(ref, options...)
+		var answer *transport.Error
 		switch {
 		case err == nil:
 		case manifestNotFound(err):
 			result.Missing = append(result.Missing, image)
 		default:
+			silent[host] = !errors.As(err, &answer)
 			result.Unchecked = append(result.Unchecked, fmt.Sprintf("%s: %v", image, err))
 		}
 	}
@@ -199,6 +208,13 @@ func manifestNotFound(err error) bool {
 		}
 	}
 	return false
+}
+
+// addReleaseImages adds the rows of checkReleaseImages to r.
+func addReleaseImages(ctx context.Context, k *kube, values *chartValues, r *report) {
+	if err := checkReleaseImages(ctx, k, values, r); err != nil && !errors.Is(err, ErrImagesMissing) {
+		r.fail("release images", err.Error())
+	}
 }
 
 // checkReleaseImages checks that every image that the planned release pulls
@@ -238,7 +254,7 @@ func checkReleaseImages(ctx context.Context, k *kube, values *chartValues, r *re
 		}
 		fix := strings.Join(fixes, "; ")
 		r.add(checkResult{check: "release images", status: statusFail, detail: "missing: " + strings.Join(presence.Missing, ", "), fix: fix})
-		return fmt.Errorf("%w; copy them before the upgrade (%s):%s", ErrImagesMissing, fix, list.String())
+		return fmt.Errorf("%w; copy them first (%s):%s", ErrImagesMissing, fix, list.String())
 	}
 	if len(presence.Unchecked) == 0 {
 		r.pass("release images", fmt.Sprintf("%d images in their registries", len(refs)))

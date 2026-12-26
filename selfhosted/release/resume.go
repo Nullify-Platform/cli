@@ -403,10 +403,20 @@ func (p *partFile) accept(resp *http.Response) (bool, error) {
 		return false, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 
-	if free, err := freeBytes(filepath.Dir(p.path)); err == nil && p.state.Size > p.size && uint64(p.state.Size-p.size) > free {
-		return false, localError{fmt.Errorf("%w: %s needs %s more and has %s free", ErrNoSpace, filepath.Dir(p.path), gib(p.state.Size-p.size), gib(int64(min(free, 1<<62))))}
+	if err := CheckFreeSpace(filepath.Dir(p.path), p.state.Size-p.size); err != nil {
+		return false, localError{err}
 	}
 	return false, nil
+}
+
+// CheckFreeSpace returns ErrNoSpace when the file system of dir has less than need bytes free. A file system
+// that does not say how much it has free passes.
+func CheckFreeSpace(dir string, need int64) error {
+	free, err := FreeBytes(dir)
+	if err != nil || need <= 0 || uint64(need) <= free {
+		return nil //nolint:nilerr // see above
+	}
+	return fmt.Errorf("%w: %s needs %s more and has %s free", ErrNoSpace, dir, gib(need), gib(int64(min(free, 1<<62))))
 }
 
 // parseContentRange reads "bytes <start>-<end>/<total>" of a range that goes to the end of the file.

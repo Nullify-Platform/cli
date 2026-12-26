@@ -28,12 +28,15 @@ const (
 
 // GatewayToken is the short-lived token minted by POST /auth/ai-gateway/token.
 type GatewayToken struct {
-	Token         string    `json:"token"`
-	ExpiresAt     time.Time `json:"expiresAt"`
-	GatewayURL    string    `json:"gatewayUrl"`
-	AllowedModels []string  `json:"allowedModels"`
-	UserID        string    `json:"userId"`
-	TenantID      string    `json:"tenantId"`
+	Token      string    `json:"token"`
+	ExpiresAt  time.Time `json:"expiresAt"`
+	GatewayURL string    `json:"gatewayUrl"`
+	// AllowedModels is the policy of the organization. It is empty when every model is allowed.
+	AllowedModels []string `json:"allowedModels"`
+	// ServedModels are the models that this person can use, the default first.
+	ServedModels []string `json:"servedModels"`
+	UserID       string   `json:"userId"`
+	TenantID     string   `json:"tenantId"`
 }
 
 // ValidAt reports whether the token is non-empty, has an expiry, and has at least skew remaining before expiry.
@@ -299,13 +302,13 @@ func classifyGatewayHTTPError(statusCode int, hdr http.Header, body []byte) erro
 	case http.StatusPaymentRequired, http.StatusTooManyRequests:
 		retryAfter := parseRetryAfter(hdr.Get("Retry-After"))
 		return &BudgetError{
-			StatusCode:          statusCode,
-			Message:             msg,
-			ResetAt:             resetAt,
-			RetryAfter:          retryAfter,
-			DailyRemainingUSD:   budget.DailyRemainingUSD,
-			MonthlyRemainingUSD: budget.MonthlyRemainingUSD,
-			BudgetLimit:         statusCode == http.StatusPaymentRequired || isBudget,
+			StatusCode:              statusCode,
+			Message:                 msg,
+			ResetAt:                 resetAt,
+			RetryAfter:              retryAfter,
+			DailyRemainingCredits:   budget.DailyRemainingCredits,
+			MonthlyRemainingCredits: budget.MonthlyRemainingCredits,
+			BudgetLimit:             statusCode == http.StatusPaymentRequired || isBudget,
 		}
 	default:
 		if msg != "" {

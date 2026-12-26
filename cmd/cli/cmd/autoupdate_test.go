@@ -192,29 +192,3 @@ func TestUpgradeApplies(t *testing.T) {
 		})
 	}
 }
-
-func TestBackgroundEnv(t *testing.T) {
-	wd, err := os.Getwd()
-	require.NoError(t, err)
-	bundle := filepath.Join(t.TempDir(), "ca.pem")
-	other := filepath.Join(t.TempDir(), "other.pem")
-
-	tests := []struct {
-		name       string
-		flagBundle string
-		envBundle  string
-		want       []string
-	}{
-		{name: "no CA bundle"},
-		{name: "flag wins", flagBundle: bundle, envBundle: other, want: []string{"NULLIFY_CA_BUNDLE=" + bundle}},
-		{name: "environment", envBundle: bundle, want: []string{"NULLIFY_CA_BUNDLE=" + bundle}},
-		{name: "relative path made absolute", envBundle: filepath.Join("certs", "ca.pem"), want: []string{"NULLIFY_CA_BUNDLE=" + filepath.Join(wd, "certs", "ca.pem")}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			env, err := backgroundEnv(tt.flagBundle, tt.envBundle)
-			require.ErrorIs(t, err, nil)
-			require.Equal(t, tt.want, env)
-		})
-	}
-}

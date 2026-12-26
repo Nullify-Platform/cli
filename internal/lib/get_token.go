@@ -19,7 +19,10 @@ import (
 
 var ErrNoToken = errors.New("no token detected")
 
-var errRouterGitHubExchange = errors.New("GitHub Actions token exchange is not available through nullify.ai - set --host or NULLIFY_HOST to <instance>.nullify.ai or the https address of your self-hosted install's API")
+var (
+	errRouterGitHubExchange     = errors.New("GitHub token exchange is not available through nullify.ai - set --host or NULLIFY_HOST to <instance>.nullify.ai")
+	errSelfHostedGitHubExchange = errors.New("a self-hosted installation does not exchange GitHub tokens: set NULLIFY_TOKEN to the token of a service account")
+)
 
 type githubToken struct {
 	Token string `json:"accessToken"`
@@ -27,16 +30,15 @@ type githubToken struct {
 
 // githubTokenURL is the exchange endpoint on the instance's API. The bare
 // instance name ("acme.nullify.ai") is not the API: it points at the
-// marketing site, so the exchange must name "api.acme.nullify.ai". A
-// self-hosted install serves it under its API path. It is a var so tests can
-// point it at a local server.
+// marketing site, so the exchange must name "api.acme.nullify.ai". It is a var
+// so tests can point it at a local server.
 var githubTokenURL = func(nullifyHost string) string {
 	return instance.BaseURL(nullifyHost) + "/auth/github_token"
 }
 
 // GetNullifyToken resolves a token from the first source that provides one:
-// the --nullify-token flag, NULLIFY_TOKEN, a GitHub Actions token exchange, or
-// the stored credentials.
+// the --nullify-token flag, NULLIFY_TOKEN, a GitHub token exchange in GitHub
+// Actions, or the stored credentials.
 func GetNullifyToken(
 	ctx context.Context,
 	nullifyHost string,
@@ -84,12 +86,15 @@ func resolveNullifyToken(
 		return token, nil
 	}
 
-	// 3. GitHub Actions token exchange
+	// 3. GitHub token exchange in GitHub Actions
 	if os.Getenv("GITHUB_ACTIONS") == "true" &&
 		githubTokenFlag != "" &&
 		os.Getenv("GITHUB_REPOSITORY") != "" {
 		if auth.IsRouterHost(nullifyHost) {
 			return "", errRouterGitHubExchange
+		}
+		if instance.IsSelfHosted(nullifyHost) {
+			return "", errSelfHostedGitHubExchange
 		}
 
 		repo := os.Getenv("GITHUB_REPOSITORY")

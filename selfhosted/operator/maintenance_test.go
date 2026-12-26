@@ -217,7 +217,7 @@ func TestMaintenanceOnRefusesAHeldLockBeforeItStopsAnything(t *testing.T) {
 		{match: "kubectl*get pods*", out: `{"items":[]}`},
 	})
 
-	err := maintenanceOn(t.Context(), testKube(), "45m", false, false)
+	err := maintenanceOn(t.Context(), testKube(), "45m", windowOptions{})
 
 	require.ErrorIs(t, err, ErrMaintenanceLocked)
 	require.ErrorContains(t, err, "other@laptop")
@@ -396,6 +396,8 @@ type fakeSource struct {
 
 func (f *fakeSource) Index(context.Context) (*release.Index, error) { return f.index, nil }
 
+func (f *fakeSource) Origin() string { return originDistribution }
+
 func (f *fakeSource) Manifest(_ context.Context, version string) (*release.Manifest, error) {
 	m, ok := f.manifests[version]
 	if !ok {
@@ -418,7 +420,7 @@ func testManifest(version, archiveSHA256 string) *release.Manifest {
 		Upgrade:       &release.Upgrade{},
 		Notes:         &release.File{File: "RELEASE-NOTES.md"},
 		CLI:           &release.CLIRequirement{MinVersion: "0.44.0"},
-		FactsSchema:   1,
+		FactsSchema:   3,
 	}
 }
 
@@ -437,7 +439,7 @@ func testSource(chart string, entries ...release.IndexEntry) *fakeSource {
 }
 
 func factsVersion(version string) string {
-	return `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"version\":\"` + version + `\",\"factsSchema\":1,\"migrationKey\":\"0123456789abcdef\"}"}}`
+	return `{"metadata":{"name":"nullify-operator"},"data":{"facts.json":"{\"version\":\"` + version + `\",\"factsSchema\":3,\"migrationKey\":\"0123456789abcdef\"}"}}`
 }
 
 func TestResolveTargetSkew(t *testing.T) {
@@ -447,7 +449,6 @@ func TestResolveTargetSkew(t *testing.T) {
 		{Version: "1.3.0", MinUpgradeFrom: "1.1.0"},
 		{Version: "1.5.0", MinUpgradeFrom: "1.3.0"},
 	}
-	factsCall := kubectlProd + "get configmap nullify-operator -o json"
 	tests := []struct {
 		name      string
 		to        string
@@ -457,9 +458,9 @@ func TestResolveTargetSkew(t *testing.T) {
 		wantText  string
 		wantCalls []string
 	}{
-		{name: "a CLI older than cli.minVersion is told to update", to: "1.3.0", cli: "0.40.0", wantErr: release.ErrCLITooOld, wantText: "nullify update"},
-		{name: "an unknown facts schema is refused", to: "1.3.0", cli: "0.44.0", mutate: func(m *release.Manifest) { m.FactsSchema = 3 },
-			wantErr: release.ErrUnsupportedSchema, wantText: "nullify update"},
+		{name: "a CLI older than cli.minVersion is refused", to: "1.3.0", cli: "0.40.0", wantErr: release.ErrCLITooOld, wantText: "needs CLI"},
+		{name: "an unknown facts schema is refused", to: "1.3.0", cli: "0.44.0", mutate: func(m *release.Manifest) { m.FactsSchema = 4 },
+			wantErr: release.ErrUnsupportedSchema, wantText: "facts schema 4"},
 		{name: "a release outside the licence index is refused", to: "1.9.0", cli: "0.44.0", wantErr: release.ErrNotEntitled},
 		{name: "an upgrade from below minUpgradeFrom is refused", to: "1.5.0", cli: "0.44.0", wantErr: release.ErrUpgradePath, wantText: "upgrade 1.2.0 to 1.3.0 first",
 			wantCalls: []string{factsCall}},
@@ -498,10 +499,11 @@ func TestReleaseNotesListRequiredActionsOfEveryRelease(t *testing.T) {
 	src.manifests["1.3.0"].Upgrade.RequiredActions = []string{"set ai.providers"}
 	var out bytes.Buffer
 
-	printReleaseNotes(t.Context(), &out, src, src.index, "1.2.0", src.manifests["1.3.0"])
+	actions := printReleaseNotes(t.Context(), &out, src, src.index, "1.2.0", src.manifests["1.3.0"])
 
 	require.Equal(t, "== release 1.2.1\nsecurity fix release\nnotes of 1.2.1\n== release 1.3.0\nnotes of 1.3.0\n"+
 		"Required actions before the upgrade:\n  - 1.2.1: rotate the webhook secret\n  - 1.3.0: set ai.providers\n", out.String())
+	require.Equal(t, []RequiredAction{{"1.2.1", "rotate the webhook secret"}, {"1.3.0", "set ai.providers"}}, actions)
 }
 
 func TestRetryOnceRetriesOnlyASignatureOrPinMismatch(t *testing.T) {
@@ -920,30 +922,6 @@ func rollbackBackup(t *testing.T) string {
 	return dir
 }
 
-func TestRollbackPlanNamesTheRuntimeServerThatItLeavesOut(t *testing.T) {
-	dir := rollbackBackup(t)
-	fakeToolsWithInput(t, []response{
-		{match: "helm*list*", out: installed},
-		{match: "helm*status nullify*", out: helmDeployed},
-		{match: "helm*history*", out: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`},
-		{match: "helm*get values*", out: `{"postgresql":{"mode":"external","external":{"host":"app.test","hosts":{"runtime":"runtime.test"}}}}`},
-		{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"databases\":[\"nullify\"]}"}}`},
-		{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
-		{match: "kubectl*get jobs*", out: `{"items":[]}`},
-	})
-	root := &cobra.Command{Use: "nullify", SilenceUsage: true, SilenceErrors: true}
-	root.AddCommand(New(Options{}))
-	var out bytes.Buffer
-	root.SetOut(&out)
-	root.SetErr(new(bytes.Buffer))
-	root.SetArgs([]string{"selfhosted", "rollback", "--backup", dir, "--kube-context", "prod"})
-
-	require.NoError(t, root.Execute())
-
-	require.Contains(t, out.String(), "note: the backup does not hold the runtime database on runtime.test (postgresql.external.hosts.runtime)")
-	require.Contains(t, out.String(), "dry run: nothing changed")
-}
-
 func TestRollbackPlanNamesTheJobsThatItStops(t *testing.T) {
 	const labels = `"labels":{"app.kubernetes.io/instance":"nullify","app.kubernetes.io/name":"nullify"}`
 	const note = "note: these Jobs of the release did not finish, and the rollback stops and deletes them first: "
@@ -1115,10 +1093,10 @@ func TestRollbackRefusesABackupThatPredatesLicenceTracking(t *testing.T) {
 		{match: "helm*status nullify*", out: helmDeployed},
 		{match: "helm*history*", out: `[{"revision":3,"status":"superseded","chart":"nullify-1.2.0"},{"revision":4,"status":"deployed","chart":"nullify-1.3.0"}]`},
 		{match: "helm*get values*", out: `{"postgresql":{"mode":"external"},"advanced":{"postgresql":{"databases":{"app":"nullify"}}}}`},
-		{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"databases\":[\"nullify\"]}"}}`},
+		{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"databases\":[\"nullify\"],\"licenseStateSQL\":{\"keep\":\"KEEP;\",\"merge\":\"MERGE;\"}}"}}`},
 		{match: "kubectl*get lease*", out: "", next: leaseJSON(t, holder, time.Now())},
 		{match: "kubectl*get deployment nullify-api*", out: apiTemplate},
-		{match: "kubectl*exec*psql -XAtqc SELECT to_regclass(*", out: "t\n"},
+		{match: "kubectl*exec*psql -XAtqc " + licenseTrackingSQL + "*", out: "billing_license_state\n"},
 		{match: "kubectl*pg_restore --list*", out: tocAnswer(";\n215; 1259 16390 TABLE public findings owner\n", 0)},
 		{match: "kubectl*get jobs*", out: `{"items":[]}`},
 	})
@@ -1455,7 +1433,7 @@ func TestHelmUpgradeRefusesWhileAMigrationRuns(t *testing.T) {
 				{match: "kubectl*get jobs*,app.kubernetes.io/component=migrate -o json", out: tt.jobs},
 				{match: "helm*upgrade nullify*", exit: 1, stderr: "upgrade failed"},
 			})
-			u := &upgradeRun{k: testKube(), o: upgradeOptions{noMaintenance: true, release: releaseOptions{chart: chartSource{ref: "/chart"}, timeout: "45m"}}}
+			u := &upgradeRun{k: testKube(), values: &chartValues{}, o: upgradeOptions{noMaintenance: true, release: releaseOptions{chart: chartSource{ref: "/chart"}, timeout: "45m"}}}
 
 			err := u.helmUpgrade(t.Context())
 
@@ -1606,6 +1584,7 @@ func jsonRoot(out *bytes.Buffer) *cobra.Command {
 }
 
 func TestMaintenanceCommandsPrintOneJSONDocument(t *testing.T) {
+	const getValues = "helm --kube-context prod --namespace nullify get values nullify --all --output json"
 	tests := []struct {
 		name      string
 		args      []string
@@ -1616,11 +1595,11 @@ func TestMaintenanceCommandsPrintOneJSONDocument(t *testing.T) {
 		{name: "maintenance status", args: []string{"maintenance", "status"},
 			responses: []response{{match: "kubectl*get lease*", out: leaseJSON(t, "other@laptop", time.Now())}},
 			wantOK:    true,
-			wantCalls: []string{getLease, kubectlProd + "get configmap nullify-maintenance --ignore-not-found -o json"}},
+			wantCalls: []string{getLease, getValues, kubectlProd + "get configmap nullify-maintenance --ignore-not-found -o json"}},
 		{name: "maintenance on without --apply changes nothing", args: []string{"maintenance", "on"},
 			responses: []response{{match: "kubectl*get pods*", out: `{"items":[]}`}},
 			wantOK:    true,
-			wantCalls: []string{kubectlProd + "get pods --selector app.kubernetes.io/instance=nullify -o json", getLease, kubectlProd + "get configmap nullify-maintenance --ignore-not-found -o json"}},
+			wantCalls: []string{kubectlProd + "get pods --selector app.kubernetes.io/instance=nullify -o json", getLease, getValues, kubectlProd + "get configmap nullify-maintenance --ignore-not-found -o json"}},
 		{name: "a failed maintenance on", args: []string{"maintenance", "on", "--apply", "--yes"},
 			responses: []response{
 				{match: "helm*get values*", out: "{}"},

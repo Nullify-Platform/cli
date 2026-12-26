@@ -100,7 +100,7 @@ func (s *settings) doctorFixes(ctx context.Context, k *kube, values *chartValues
 		default:
 			fix.Command, fix.Safe = "nullify selfhosted doctor --fix --apply", true
 			_, recordErr := readHelmRecord(ctx, k, p.Version)
-			if err := errors.Join(recordErr, detectReleaseOwner(ctx, k).checkMutation(k)); err != nil {
+			if err := errors.Join(recordErr, refuseGitOpsChange(ctx, k)); err != nil {
 				fix.Detail, fix.Command, fix.Safe, run = fmt.Sprintf("%v: %s, and the CLI cannot free the release: %v", ErrHelmPending, p.describe(k), err), k.helmHint("history "+k.release), false, nil
 			}
 		}
@@ -183,11 +183,11 @@ func (s *settings) licenseFix(ctx context.Context, k *kube) (*DoctorFix, func(co
 		return installLicense(ctx, k, licenseInstallOptions{secret: lic.secret}.withDefaults(refs), lic.bundle)
 	}
 	if valuesErr != nil {
-		released, err := k.releaseInstalled(ctx)
+		record, err := k.installRecord(ctx)
 		switch {
 		case err != nil:
 			return uncheckedLicenseFix(fix, "doctor cannot find out if release "+k.release+" is installed ("+err.Error()+")", k.helmHint(strings.Join(append(append([]string{"list"}, helmListAnyStatus...), "--filter", "'^"+k.release+"$'"), " "))), nil
-		case released:
+		case record != recordNone:
 			return uncheckedLicenseFix(fix, "the values of release "+k.release+" cannot be read ("+valuesErr.Error()+")", k.helmHint("get values "+k.release+" --all")), nil
 		}
 		return fix, run

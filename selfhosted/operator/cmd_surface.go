@@ -31,10 +31,12 @@ const (
 )
 
 // annotationProfile set to profileSkip marks a command that manages the
-// install profiles and so does not apply one.
+// install profiles and so does not apply one. profileExplicit marks a command
+// that applies only the profile of --install or $NULLIFY_SELFHOSTED_INSTALL.
 const (
 	annotationProfile = "nullify.ai/selfhosted-profile"
 	profileSkip       = "skip"
+	profileExplicit   = "explicit"
 )
 
 // maxCapturedOutput is the most command text that a JSON envelope keeps.
@@ -219,7 +221,7 @@ func (s *settings) run(cmd *cobra.Command, args []string, run func(*cobra.Comman
 			return err
 		}
 		if cmd.Annotations[annotationProfile] != profileSkip {
-			if err := s.applyProfile(); err != nil {
+			if err := s.applyProfile(cmd.Annotations[annotationProfile] == profileExplicit); err != nil {
 				return err
 			}
 		}
@@ -360,8 +362,9 @@ func emit(cmd *cobra.Command, data any, text func(w io.Writer) error) error {
 
 // applyProfile reads the install profile of --install, $NULLIFY_SELFHOSTED_INSTALL
 // or the current profile, and fills the settings that no flag and no
-// environment variable set.
-func (s *settings) applyProfile() error {
+// environment variable set. The current profile does not apply to a command that
+// is for another kube context, or that takes only an explicit profile.
+func (s *settings) applyProfile(explicit bool) error {
 	if s.g.hasProfile {
 		return nil
 	}
@@ -373,9 +376,17 @@ func (s *settings) applyProfile() error {
 	if err != nil {
 		return err
 	}
-	p, ok, err := f.Select(firstNonEmpty(s.g.install, os.Getenv(profile.EnvInstall)))
+	selected := firstNonEmpty(s.g.install, os.Getenv(profile.EnvInstall))
+	if selected == "" && explicit {
+		return nil
+	}
+	p, ok, err := f.Select(selected)
 	if err != nil || !ok {
 		return err
+	}
+	kubeContext := settingFromEnv(s.kubeContext, "K8S_CONTEXT", "")
+	if selected == "" && kubeContext != "" && kubeContext != p.KubeContext {
+		return nil
 	}
 	s.g.profile, s.g.hasProfile = p, true
 
@@ -384,7 +395,7 @@ func (s *settings) applyProfile() error {
 			*value = fromProfile
 		}
 	}
-	if settingFromEnv(s.kubeContext, "K8S_CONTEXT", "") == "" {
+	if kubeContext == "" {
 		s.profileContext = p.KubeContext
 	}
 	fill(&s.kubeContext, "K8S_CONTEXT", p.KubeContext)

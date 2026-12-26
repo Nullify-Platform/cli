@@ -18,7 +18,6 @@ import (
 )
 
 const (
-	defaultGatewayModel     = "claude-sonnet-4-5"
 	defaultMaxToolLoops     = 25
 	defaultContextLimitByte = 2 << 20
 	compactedToolMaxBytes   = 512
@@ -32,7 +31,8 @@ type LocalToolRunner interface {
 
 // SessionConfig configures a direct AI Gateway chat session.
 type SessionConfig struct {
-	Client            *Client
+	Client *Client
+	// Model is the model of the session. With "" or "auto", the first turn takes the default of the gateway.
 	Model             string
 	SystemPrompt      string
 	MaxTokens         int
@@ -105,8 +105,8 @@ func NewSession(cfg SessionConfig) (*Session, error) {
 		cfg.ToolTimeout = 2 * time.Minute
 	}
 	model := strings.TrimSpace(cfg.Model)
-	if model == "" || model == "auto" {
-		model = defaultGatewayModel
+	if model == "auto" {
+		model = ""
 	}
 
 	s := &Session{
@@ -136,7 +136,7 @@ func (s *Session) ClockMeasured() bool { return false }
 // RunsOwnTools marks Session as a tui.AgentSession so approvals open immediately mid-turn.
 func (s *Session) RunsOwnTools() {}
 
-// Model returns the currently selected model ID.
+// Model returns the currently selected model ID, or "" before the first turn of a session that names none.
 func (s *Session) Model() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -152,6 +152,23 @@ func (s *Session) SetModel(modelID string) {
 	s.mu.Lock()
 	s.model = modelID
 	s.mu.Unlock()
+}
+
+// turnModel returns model, or the default of the gateway when it is empty. The session keeps that default.
+func (s *Session) turnModel(ctx context.Context, model string) (string, error) {
+	if model != "" {
+		return model, nil
+	}
+	model, err := s.cfg.Client.defaultModel(ctx)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.model == "" {
+		s.model = model
+	}
+	return model, nil
 }
 
 // BudgetStatus returns the latest Nullify AI Gateway budget status headers observed.
@@ -337,6 +354,7 @@ func (s *Session) runTurn(ctx context.Context, model string, history []historyEn
 
 	systemPrompt := buildSystemPrompt(s.cfg.SystemPrompt, m.ExtraSystemPrompt)
 	tools, localNames, platformTools := s.collectTools(m.LocalTools, false)
+	model, turnErr := s.turnModel(ctx, model)
 	provider := ProviderForModel(model)
 
 	turnHistory := append(history, historyEntry{Role: "user", Text: m.Text})
@@ -346,8 +364,10 @@ func (s *Session) runTurn(ctx context.Context, model string, history []historyEn
 	committedLen := len(history)
 	hitToolLimit := false
 
-	var turnErr error
 	for step := range s.cfg.MaxToolLoops {
+		if turnErr != nil {
+			break
+		}
 		if ctx.Err() != nil {
 			turnErr = ctx.Err()
 			break
@@ -487,6 +507,10 @@ func (s *Session) runSubagentTurn(ctx context.Context, model, task string) (stri
 		return "", err
 	}
 
+	model, err := s.turnModel(ctx, model)
+	if err != nil {
+		return "", err
+	}
 	systemPrompt := buildSystemPrompt(s.cfg.SystemPrompt, "Subagent mode: read-only analysis only. Do not attempt mutating actions.")
 	tools, localNames, platformTools := s.collectTools(nil, true)
 	provider := ProviderForModel(model)

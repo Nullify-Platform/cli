@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/nullify-platform/cli/internal/agentsession"
 	"github.com/nullify-platform/cli/internal/agentwire"
 	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/apierror"
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/daemon"
 	"github.com/nullify-platform/cli/internal/gitfirewall"
@@ -36,6 +38,8 @@ const (
 	fleetSandboxTimeout      = 3 * time.Second
 	fleetJournalTailTimeout  = 2 * time.Second
 	homeWidgetTimeout        = 2 * time.Second
+
+	budgetUnavailable = "AI budget unavailable"
 )
 
 func defaultLocalDaemonClient() (*daemon.Client, error) {
@@ -51,7 +55,8 @@ func defaultLocalDaemonClient() (*daemon.Client, error) {
 }
 
 // chatBudgetFetcher returns a TUI budget callback backed by GET /admin/ai-limits/me.
-// It uses a short timeout and ignores 404/offline errors so older servers never error.
+// The status is empty when the server has no such route or does not measure the AI use of each person. A read that
+// fails gives a status that says so.
 func chatBudgetFetcher(clientFn func(context.Context) (*api.Client, error)) func(context.Context) (tui.BudgetStatus, error) {
 	if clientFn == nil {
 		return nil
@@ -61,20 +66,26 @@ func chatBudgetFetcher(clientFn func(context.Context) (*api.Client, error)) func
 		defer cancel()
 
 		c, err := clientFn(bCtx)
-		if err != nil || c == nil {
-			return tui.BudgetStatus{}, nil
+		if err != nil {
+			return tui.BudgetStatus{Label: budgetUnavailable}, nil
 		}
 		st, _, err := fetchAILimitsMe(bCtx, c)
-		if err != nil {
+		var apiErr *apierror.APIError
+		switch {
+		case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound:
+			return tui.BudgetStatus{}, nil
+		case err != nil:
+			return tui.BudgetStatus{Label: budgetUnavailable}, nil
+		case !st.PersonalUsage.Measured:
 			return tui.BudgetStatus{}, nil
 		}
 		return tui.BudgetStatus{
-			DailySpentCents:   st.DailySpentCents,
-			DailyLimitCents:   st.DailyLimitCents,
-			MonthlySpentCents: st.MonthlySpentCents,
-			MonthlyLimitCents: st.MonthlyLimitCents,
-			SoftWarning:       st.SoftWarningActive,
-			HardBlocked:       st.HardBlocked || st.IsBlocked,
+			DailySpentMicrocredits:   st.DailySpentMicrocredits,
+			DailyLimitMicrocredits:   value(st.DailyLimitMicrocredits),
+			MonthlySpentMicrocredits: st.MonthlySpentMicrocredits,
+			MonthlyLimitMicrocredits: value(st.MonthlyLimitMicrocredits),
+			SoftWarning:              st.SoftWarningActive,
+			HardBlocked:              st.HardBlocked || st.IsBlocked,
 		}, nil
 	}
 }

@@ -1,8 +1,10 @@
 package operator
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -173,9 +175,12 @@ func registryPullSecretCommand(s *settings) *cobra.Command {
 		Use:   "refresh",
 		Short: "Write fresh image pull Secrets with a registry login of the licence credential",
 		Long: "refresh gets a registry login with the credential of --license, or of the licence Secret of the release,\n" +
-			"and writes it to the image pull Secret of the release namespace and of the Job namespace. The pull-credentials\n" +
+			"and writes it to the image pull Secret of the release namespace and of the Job namespace, and to the Secrets of\n" +
+			"advanced.images.pullCredentials.extraSecrets, which it makes when they do not exist. The pull-credentials\n" +
 			"CronJob refreshes them on its schedule; run this when a credential expired and the CronJob cannot pull its\n" +
-			"own image. Without --apply it prints the Secrets it would write.",
+			"own image. refresh also copies the Secrets of your own registry (advanced.images.pullSecrets) from the release\n" +
+			"namespace to the Job namespace; a release that uses only these needs no registry login. Without --apply it\n" +
+			"prints the Secrets it would write.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			k, err := s.kube(cmd)
@@ -183,7 +188,7 @@ func registryPullSecretCommand(s *settings) *cobra.Command {
 				return err
 			}
 			secretName, jobs := secret, jobsNamespace
-			values, _, valuesErr := installedValues(cmd.Context(), k)
+			values, computed, valuesErr := installedValues(cmd.Context(), k)
 			if valuesErr != nil {
 				_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: the values of release %s cannot be read, so the defaults apply: %v\n", k.release, valuesErr)
 				secretName = firstNonEmpty(secretName, name(k.release, "registry"))
@@ -193,9 +198,29 @@ func registryPullSecretCommand(s *settings) *cobra.Command {
 				jobs = firstNonEmpty(jobs, values.jobsNamespace(k.namespace))
 			}
 			namespaces := pullSecretNamespaces(k.namespace, jobs, values)
+			extra, err := extraPullSecrets(computed)
+			if err != nil {
+				return err
+			}
+			copies := newPullSecretCopies(k, values, namespaces)
+			login := secret != "" || len(copies.names) == 0 || values.Advanced.Images.PullCredentials.Enabled
 			plan := PullSecretPlan{Secrets: []string{}}
-			for _, namespace := range namespaces {
-				plan.Secrets = append(plan.Secrets, namespace+"/"+secretName)
+			if login {
+				for _, namespace := range namespaces {
+					plan.Secrets = append(plan.Secrets, namespace+"/"+secretName)
+				}
+				for _, target := range extra {
+					plan.Secrets = append(plan.Secrets, target.Namespace+"/"+target.Name)
+				}
+			}
+			if !apply {
+				plan.Secrets = append(plan.Secrets, copies.targets()...)
+			}
+			if !apply && !login {
+				return emit(cmd, plan, func(w io.Writer) error {
+					_, err := fmt.Fprintf(w, "Preview: add --apply to write %s from the Secrets of namespace %s.\n", strings.Join(plan.Secrets, " and "), k.namespace)
+					return err
+				})
 			}
 			if !apply {
 				lic, err := s.installedLicense(cmd.Context(), k)
@@ -213,10 +238,22 @@ func registryPullSecretCommand(s *settings) *cobra.Command {
 				})
 			}
 
-			if plan, err = s.writePullSecrets(cmd.Context(), k, values, secretName, namespaces); err != nil {
+			if login {
+				if plan, err = s.writePullSecrets(cmd.Context(), k, values, secretName, namespaces, extra...); err != nil {
+					return err
+				}
+			}
+			if err := copies.copy(cmd.Context()); err != nil {
 				return err
 			}
+			copies.sayOthers()
+			plan.Applied = true
+			plan.Secrets = append(plan.Secrets, copies.current...)
 			return emit(cmd, plan, func(w io.Writer) error {
+				if !login {
+					_, err := fmt.Fprintf(w, "%d copies of the image pull Secrets of namespace %s are up to date: %s\n", len(plan.Secrets), k.namespace, strings.Join(plan.Secrets, ", "))
+					return err
+				}
 				_, err := fmt.Fprintf(w, "wrote %s for %s, expires %s\n", strings.Join(plan.Secrets, " and "), plan.Registry, plan.ExpiresAt.UTC().Format(time.RFC3339))
 				return err
 			})
@@ -261,8 +298,8 @@ func managedPullSecret(k *kube, values *chartValues) string {
 
 // writePullSecrets gets a registry login with the licence credential, checks
 // it and writes it to the image pull Secret secretName of each namespace that
-// exists. The release namespace must exist.
-func (s *settings) writePullSecrets(ctx context.Context, k *kube, values *chartValues, secretName string, namespaces []string) (PullSecretPlan, error) {
+// exists, and to the Secrets extra. The release namespace must exist.
+func (s *settings) writePullSecrets(ctx context.Context, k *kube, values *chartValues, secretName string, namespaces []string, extra ...extraPullSecret) (PullSecretPlan, error) {
 	plan := PullSecretPlan{Secrets: []string{}}
 	token, address, err := s.registryToken(ctx, k, values)
 	if err != nil {
@@ -297,8 +334,95 @@ func (s *settings) writePullSecrets(ctx context.Context, k *kube, values *chartV
 		}
 		plan.Secrets = append(plan.Secrets, namespace+"/"+secretName)
 	}
+	for _, target := range extra {
+		if err := target.write(ctx, k, token, credential); err != nil {
+			return plan, err
+		}
+		plan.Secrets = append(plan.Secrets, target.Namespace+"/"+target.Name)
+	}
 	plan.Applied, plan.Registry, plan.ExpiresAt = true, token.Registry, token.ExpiresAt
 	return plan, nil
+}
+
+const (
+	extraSecretsPath = "advanced.images.pullCredentials.extraSecrets"
+	// formatDockerConfigJSON and formatArgoCDRepository are the formats of an
+	// extraPullSecret.
+	formatDockerConfigJSON = "dockerconfigjson"
+	formatArgoCDRepository = "argocdRepository"
+)
+
+// extraPullSecret is an entry of advanced.images.pullCredentials.extraSecrets:
+// a Secret of a GitOps controller that pulls the chart. The release renews the
+// login in it, and has no right to make it.
+type extraPullSecret struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Format    string `json:"format"`
+}
+
+// extraPullSecrets reads the extra Secrets of the computed values.
+func extraPullSecrets(computed map[string]any) ([]extraPullSecret, error) {
+	value, ok := valuesAt(computed, extraSecretsPath)
+	if !ok {
+		return nil, nil
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", extraSecretsPath, err)
+	}
+	var extra []extraPullSecret
+	if err := json.Unmarshal(raw, &extra); err != nil {
+		return nil, fmt.Errorf("read %s: %w", extraSecretsPath, err)
+	}
+	return extra, nil
+}
+
+// write puts the login into the Secret, and keeps its other keys and labels. It
+// makes a Secret that does not exist.
+func (e extraPullSecret) write(ctx context.Context, k *kube, token release.RegistryToken, credential registrycred.Credential) error {
+	labels := secretLabels(k.release)
+	data, annotations := credential.SecretData()
+	secretType := registrycred.SecretType
+	switch e.Format {
+	case formatDockerConfigJSON:
+	case formatArgoCDRepository:
+		secretType = "Opaque"
+		data = map[string][]byte{"username": []byte(token.Username), "password": []byte(token.Password)}
+	default:
+		return fmt.Errorf("%w: %s: Secret %s/%s has the format %q, not %s or %s", ErrInvalidOption, extraSecretsPath, e.Namespace, e.Name, e.Format, formatDockerConfigJSON, formatArgoCDRepository)
+	}
+
+	target := k.in(e.Namespace)
+	existing, _, found, err := readSecret(ctx, target, e.Name)
+	if err != nil {
+		return err
+	}
+	if found && existing.Type != secretType {
+		return fmt.Errorf("%w: %s: Secret %s/%s is of type %s, not %s. Delete it, and run the command again", ErrInvalidOption, extraSecretsPath, e.Namespace, e.Name, existing.Type, secretType)
+	}
+	if found {
+		return mergePatchSecret(ctx, target, e.Name, map[string]any{"metadata": map[string]any{"annotations": annotations}, "data": encodeData(data)})
+	}
+
+	if e.Format == formatArgoCDRepository {
+		labels["argocd.argoproj.io/secret-type"] = "repository"
+		data["type"], data["enableOCI"], data["url"] = []byte("helm"), []byte("true"), []byte(token.Registry+"/nullify/charts")
+	}
+	manifest, err := json.Marshal(map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Secret",
+		"metadata":   map[string]any{"name": e.Name, "namespace": e.Namespace, "labels": labels, "annotations": annotations},
+		"type":       secretType,
+		"data":       encodeData(data),
+	})
+	if err != nil {
+		return fmt.Errorf("encode Secret %s/%s: %w", e.Namespace, e.Name, err)
+	}
+	if _, err := capture(ctx, bytes.NewReader(manifest), "kubectl create", "kubectl", target.kubectlArgs([]string{"--namespace", e.Namespace, "create", "-f", "-"})...); err != nil {
+		return fmt.Errorf("create Secret %s/%s of %s: %w", e.Namespace, e.Name, extraSecretsPath, err)
+	}
+	return nil
 }
 
 // registryToken gets a registry login with the licence credential of

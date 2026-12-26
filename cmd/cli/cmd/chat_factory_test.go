@@ -103,7 +103,7 @@ func TestChatBudgetFetcher(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			require.Equal(t, "/admin/ai-limits/me", r.URL.Path)
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"dailySpentCents":420,"dailyLimitCents":2500,"monthlySpentCents":1200,"monthlyLimitCents":5000,"softWarningActive":true,"hardBlocked":false}`)
+			_, _ = io.WriteString(w, `{"personalUsage":{"measured":true},"dailySpentMicrocredits":4200000,"dailyLimitMicrocredits":25000000,"monthlySpentMicrocredits":12000000,"monthlyLimitMicrocredits":50000000,"softWarningActive":true,"hardBlocked":false}`)
 		}))
 		defer srv.Close()
 
@@ -112,25 +112,38 @@ func TestChatBudgetFetcher(t *testing.T) {
 		got, err := fetch(context.Background())
 		require.NoError(t, err)
 		require.Equal(t, tui.BudgetStatus{
-			DailySpentCents:   420,
-			DailyLimitCents:   2500,
-			MonthlySpentCents: 1200,
-			MonthlyLimitCents: 5000,
-			SoftWarning:       true,
-			HardBlocked:       false,
+			DailySpentMicrocredits:   4_200_000,
+			DailyLimitMicrocredits:   25_000_000,
+			MonthlySpentMicrocredits: 12_000_000,
+			MonthlyLimitMicrocredits: 50_000_000,
+			SoftWarning:              true,
+			HardBlocked:              false,
 		}, got)
 	})
 
-	t.Run("ignores 404 gracefully for older servers", func(t *testing.T) {
-		srv := httptest.NewServer(http.NotFoundHandler())
-		defer srv.Close()
+	for _, tt := range []struct {
+		name   string
+		status int
+		body   string
+		want   tui.BudgetStatus
+	}{
+		{name: "a server with no such route", status: http.StatusNotFound, body: `{}`},
+		{name: "an installation that does not measure personal use", status: http.StatusOK, body: `{"dailySpentMicrocredits":0,"personalUsage":{"measured":false,"reason":"not_metered"}}`},
+		{name: "a read that fails", status: http.StatusInternalServerError, body: `{}`, want: tui.BudgetStatus{Label: "AI budget unavailable"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			defer srv.Close()
 
-		c := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
-		fetch := chatBudgetFetcher(func(context.Context) (*api.Client, error) { return c, nil })
-		got, err := fetch(context.Background())
-		require.NoError(t, err)
-		require.Equal(t, tui.BudgetStatus{}, got)
-	})
+			c := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
+			got, err := chatBudgetFetcher(func(context.Context) (*api.Client, error) { return c, nil })(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
 }
 
 func TestChatHomeWidgetsForDevAndSec(t *testing.T) {

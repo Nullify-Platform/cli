@@ -4,6 +4,8 @@
 package profile
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +14,8 @@ import (
 	"slices"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/nullify-platform/cli/selfhosted/region"
 )
 
 // EnvInstall names the install profile to use when no --install flag is given.
@@ -82,12 +86,29 @@ func (i Install) Validate() error {
 	default:
 		return fmt.Errorf("%w: connectivity %q: use connected or airgapped", ErrInvalidConfig, i.Connectivity)
 	}
-	switch i.Region {
-	case "", "au", "eu", "us":
-	default:
-		return fmt.Errorf("%w: region %q: use au, eu or us", ErrInvalidConfig, i.Region)
+	if i.Region != "" {
+		if _, err := region.Parse(i.Region); err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidConfig, err)
+		}
 	}
 	return nil
+}
+
+// defaultName is the namespace and the release of a profile that names none.
+const defaultName = "nullify"
+
+// SameInstall reports whether i and p are profiles of one release: the same
+// cluster, namespace and release. A profile i without a cluster id is on the
+// cluster of its kube context.
+func (i Install) SameInstall(p Install) bool {
+	if firstNonEmpty(i.Namespace, defaultName) != firstNonEmpty(p.Namespace, defaultName) ||
+		firstNonEmpty(i.Release, defaultName) != firstNonEmpty(p.Release, defaultName) {
+		return false
+	}
+	if i.ClusterID == "" {
+		return i.KubeContext == p.KubeContext
+	}
+	return i.ClusterID == p.ClusterID
 }
 
 // Get returns the profile name.
@@ -97,6 +118,25 @@ func (f *File) Get(name string) (Install, bool) {
 		return Install{}, false
 	}
 	return f.Installs[i], true
+}
+
+// maxNameLength is the longest name that ValidName accepts.
+const maxNameLength = 63
+
+// NameFor returns the name for the profile p of an install: the name of its
+// stored profile, else a free name made from base.
+func (f *File) NameFor(base string, p Install) string {
+	if i := slices.IndexFunc(f.Installs, func(q Install) bool { return q.SameInstall(p) }); i >= 0 {
+		return f.Installs[i].Name
+	}
+
+	short := base[:min(len(base), maxNameLength)]
+	if _, taken := f.Get(short); !taken {
+		return short
+	}
+	sum := sha256.Sum256([]byte(p.ClusterID + "/" + p.Namespace + "/" + p.Release))
+	suffix := "-" + hex.EncodeToString(sum[:4])
+	return base[:min(len(base), maxNameLength-len(suffix))] + suffix
 }
 
 // Put adds the profile, or replaces the profile of the same name when replace

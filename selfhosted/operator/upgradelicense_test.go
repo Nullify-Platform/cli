@@ -236,7 +236,7 @@ func TestLicenseInstallSaysThatTheLicenceIsStoredWhenItsSettingsFail(t *testing.
 
 			s := &settings{}
 			require.Equal(t, tt.wantExit, exitCode(s.failed(cmd, nil, err)), err)
-			for _, want := range append(tt.want, "the licence is stored in Secret nullify-license", "run the same license install command again") {
+			for _, want := range append(tt.want, "the licence is stored in Secret nullify-license", "run the same command again") {
 				require.ErrorContains(t, err, want)
 			}
 		})
@@ -331,11 +331,11 @@ func TestCurrentValuesTakesTheValuesOfTheRelease(t *testing.T) {
 
 func TestReleaseLicensePrefersTheInstalledLicence(t *testing.T) {
 	installed := euGatewayLicense
-	installed.ID, installed.InstallID, installed.Serial = "lic-2", "install-a", 2
+	installed.ID, installed.InstallID = "lic-2", "install-a"
 	older, newer, download := installed, installed, installed
-	older.ID, older.Serial = "lic-1", 1
-	newer.ID, newer.Serial = "lic-3", 3
-	download.ID, download.InstallID, download.Serial = "lic-download", "", 9
+	older.ID = "lic-1"
+	newer.ID = "lic-3"
+	download.ID, download.InstallID = "lic-download", ""
 	for _, tt := range []struct {
 		name   string
 		file   LicenseClaims

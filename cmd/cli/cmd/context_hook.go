@@ -357,33 +357,7 @@ func detectRepoFullNameInDir(ctx context.Context, dir string) string {
 	if err != nil {
 		return ""
 	}
-	return parseGitRemoteOwnerRepo(strings.TrimSpace(string(out)))
-}
-
-func parseGitRemoteOwnerRepo(raw string) string {
-	raw = strings.TrimSpace(raw)
-	raw = strings.TrimSuffix(raw, ".git")
-	if raw == "" {
-		return ""
-	}
-	if strings.Contains(raw, "://") {
-		u, err := url.Parse(raw)
-		if err != nil {
-			return ""
-		}
-		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-		if len(parts) >= 2 {
-			return parts[len(parts)-2] + "/" + parts[len(parts)-1]
-		}
-		return ""
-	}
-	if _, path, ok := strings.Cut(raw, ":"); ok {
-		parts := strings.Split(strings.Trim(path, "/"), "/")
-		if len(parts) >= 2 {
-			return parts[len(parts)-2] + "/" + parts[len(parts)-1]
-		}
-	}
-	return ""
+	return lib.ExtractRepoFullName(string(out))
 }
 
 func truncateBytes(s string, maxBytes int) string {

@@ -10,15 +10,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/nullify-platform/cli/selfhosted/release"
 )
 
 const (
-	// formatFile says how an offline bundle stores its images. A bundle without it has one OCI layout for each
-	// repository and the images of every architecture.
+	// formatFile names the format of an offline bundle and the architecture of its images.
 	formatFile = "bundle.json"
 	// formatV2 is a bundle with the images of one architecture in one OCI layout, images/.
 	formatV2 = "nullify-offline-bundle/v2"
@@ -29,8 +27,8 @@ const (
 	maxPlatformBytes = 8 << 20
 )
 
-// Architecture returns the architecture of the images of the imported bundle in dir, or "" when the bundle has
-// the images of every architecture.
+// Architecture returns the architecture of the images of the imported bundle in dir, or "" when dir holds no
+// bundle, as after a download of the release.
 func Architecture(dir string) (string, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, formatFile))
 	if errors.Is(err, os.ErrNotExist) {
@@ -50,25 +48,19 @@ func Architecture(dir string) (string, error) {
 	if content.Format != formatV2 {
 		return "", fmt.Errorf("%w: the bundle format is %q; update the CLI to read this bundle", ErrBadBundle, content.Format)
 	}
-	if !slices.Contains(release.Architectures, content.Architecture) {
-		return "", fmt.Errorf("%w: unknown architecture %q", ErrBadBundle, content.Architecture)
+	if err := release.CheckArchitecture(content.Architecture); err != nil {
+		return "", fmt.Errorf("%w: %s: %w", ErrBadBundle, formatFile, err)
 	}
 	return content.Architecture, nil
 }
 
 // parseTop reads the release version and the architecture from the top directory name of a bundle:
-// nullify-<version>-offline or nullify-<version>-offline-<architecture>.
+// nullify-<version>-offline-<architecture>.
 func parseTop(top string) (version, architecture string, err error) {
-	name := top
-	for _, candidate := range release.Architectures {
-		if rest, ok := strings.CutSuffix(top, "-"+candidate); ok {
-			name, architecture = rest, candidate
-		}
-	}
-	version, hasPrefix := strings.CutPrefix(name, "nullify-")
-	version, hasSuffix := strings.CutSuffix(version, "-offline")
-	if !hasPrefix || !hasSuffix || !release.ValidVersion(version) {
-		return "", "", fmt.Errorf("%w: top directory %q is not nullify-<version>-offline[-<architecture>]", ErrBadBundle, top)
+	name, found := strings.CutPrefix(top, "nullify-")
+	version, architecture, hasOffline := strings.Cut(name, "-offline-")
+	if !found || !hasOffline || !release.ValidVersion(version) || release.CheckArchitecture(architecture) != nil {
+		return "", "", fmt.Errorf("%w: top directory %q is not nullify-<version>-offline-<architecture>", ErrBadBundle, top)
 	}
 	return version, architecture, nil
 }

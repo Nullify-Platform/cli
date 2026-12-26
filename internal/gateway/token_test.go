@@ -114,7 +114,7 @@ func TestTokenManagerErrorsNotCached(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"message":"expired session"}`))
 		case 2:
-			w.Header().Set("X-Nullify-User-Daily-Remaining-Usd", "0.00")
+			w.Header().Set("X-Nullify-User-Daily-Remaining-Credits", "0")
 			w.WriteHeader(http.StatusPaymentRequired)
 			_, _ = w.Write([]byte(`{"message":"daily budget reached","resetAt":"2026-12-20T00:00:00Z"}`))
 		default:

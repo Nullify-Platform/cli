@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -39,13 +40,16 @@ type SetupResult struct {
 	Endpoints    []SetupEndpoint `json:"endpoints,omitempty"`
 	Creates      []string        `json:"creates,omitempty"`
 	// Before are the steps that the operator does before setup --apply.
-	Before    []string          `json:"before,omitempty"`
-	Steps     map[string]string `json:"steps,omitempty"`
-	Resumed   bool              `json:"resumed,omitempty"`
-	URL       string            `json:"url,omitempty"`
-	BackupKey string            `json:"backupKey,omitempty"`
-	Profile   string            `json:"profile,omitempty"`
-	NextSteps []string          `json:"nextSteps,omitempty"`
+	Before  []string          `json:"before,omitempty"`
+	Steps   map[string]string `json:"steps,omitempty"`
+	Resumed bool              `json:"resumed,omitempty"`
+	URL     string            `json:"url,omitempty"`
+	// BackupKey is the path of the private backup key that setup made, and
+	// BackupKeyHost the machine that has it.
+	BackupKey     string   `json:"backupKey,omitempty"`
+	BackupKeyHost string   `json:"backupKeyHost,omitempty"`
+	Profile       string   `json:"profile,omitempty"`
+	NextSteps     []string `json:"nextSteps,omitempty"`
 	// ConnectionSettings are the webhook and callback URLs to register at
 	// the source control system and the identity provider.
 	ConnectionSettings []string `json:"connectionSettings,omitempty"`
@@ -81,10 +85,20 @@ type setupRun struct {
 	lic     *installLicenseFile
 	cluster detectedCluster
 	state   *setupState
+	// saved are the answers that an earlier preview or a failed check left on
+	// this machine, until prepare uses them.
+	saved   *savedAnswers
 	options releaseOptions
-	values  *chartValues
-	result  SetupResult
-	apply   bool
+	// merged are the values of options.values.
+	merged map[string]any
+	// secretUpdates are the Secrets of an earlier run that get the new values
+	// of the secret flags of this run.
+	secretUpdates []secretUpdate
+	// recipient is the certificate of --backup-recipient.
+	recipient []byte
+	values    *chartValues
+	result    SetupResult
+	apply     bool
 	// releaseExists is true when helm has a revision of the release, for
 	// example from a setup that stopped during the install.
 	releaseExists bool
@@ -115,7 +129,7 @@ type setupRun struct {
 func setupCommand(s *settings) *cobra.Command {
 	a := &answers{catalog: s.opts.Catalog}
 	var apply, databasesExist bool
-	var masterUser, masterPassword, replaceInstallation string
+	var masterUser, masterPassword, replaceInstallation, backupRecipient string
 	testTimeout := "10m"
 	cmd := &cobra.Command{
 		Use:   "setup",
@@ -140,12 +154,17 @@ func setupCommand(s *settings) *cobra.Command {
 		Example: "  nullify selfhosted setup --license " + LicenseFileName + "\n" +
 			"  nullify selfhosted setup --license " + LicenseFileName + " --apply\n" +
 			"  nullify selfhosted setup --license " + LicenseFileName + " --kube-context prod -f values.yaml --apply --yes",
-		Args: cobra.NoArgs,
+		Args:        cobra.NoArgs,
+		Annotations: map[string]string{annotationProfile: profileExplicit},
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			recipient, err := readBackupRecipient(backupRecipient)
+			if err != nil {
+				return err
+			}
 			a.postgresMaster = masterPassword != ""
-			run := &setupRun{cmd: cmd, s: s, a: a, apply: apply, testTimeout: testTimeout, masterUser: masterUser, masterPassword: masterPassword, databasesExist: databasesExist, replaceInstallation: replaceInstallation}
+			run := &setupRun{cmd: cmd, s: s, a: a, apply: apply, testTimeout: testTimeout, masterUser: masterUser, masterPassword: masterPassword, databasesExist: databasesExist, replaceInstallation: replaceInstallation, recipient: recipient}
 			defer run.close()
-			err := run.run(cmd.Context())
+			err = run.run(cmd.Context())
 			setData(cmd.OutOrStdout(), run.result)
 			return err
 		},
@@ -153,6 +172,7 @@ func setupCommand(s *settings) *cobra.Command {
 	f := cmd.Flags()
 	f.BoolVar(&apply, "apply", false, "create the Secrets and install the release (default: check and preview only)")
 	f.StringVar(&testTimeout, "test-timeout", testTimeout, "helm test timeout")
+	f.StringVar(&backupRecipient, "backup-recipient", "", "certificate (PEM) of a key pair that you keep: backups encrypt the key Secrets to it, and a restore needs its private key (default: setup makes a key pair and writes the private key to this machine)")
 	answerFlags(f, a)
 	secretInputFlags(f, a)
 	f.StringVar(&replaceInstallation, "replace-installation", "", replaceInstallationUsage)
@@ -161,10 +181,10 @@ func setupCommand(s *settings) *cobra.Command {
 	f.BoolVar(&a.githubCreate, "github-create", false, "create the private GitHub App through the manifest flow of github create (setup offers it on a terminal when no --github-app-id is given): "+
 		"with --apply, setup opens GitHub in your browser, keeps the keys in Secret "+githubAppSecret+" and waits for the installation")
 	secretFlag(f, &a.githubCode, "github-code", "the address that the browser shows after a person confirmed the App of --github-create on another machine")
-	f.BoolVar(&databasesExist, "postgres-databases-exist", false, "with IAM sign-in (rdsIam): you created the databases, roles, IAM grants and extensions yourself, so setup needs no master user")
-	f.StringVar(&masterUser, "postgres-master-user", "", "master user of an external RDS or Aurora PostgreSQL with IAM sign-in, for --postgres-master-password (default postgres)")
+	f.BoolVar(&databasesExist, "postgres-databases-exist", false, "for an external PostgreSQL with --postgres-provision false or IAM sign-in (rdsIam): you created the databases, the roles, their grants and the extensions yourself, so setup needs no master user")
+	f.StringVar(&masterUser, "postgres-master-user", "", "master user of an external PostgreSQL with --postgres-provision false or IAM sign-in (rdsIam), for --postgres-master-password (default postgres)")
 	secretFlag(f, &masterPassword, "postgres-master-password",
-		"master password of an external RDS or Aurora PostgreSQL with IAM sign-in (rdsIam): a Job of the chart then makes the databases, roles, IAM grants and extensions once, and setup deletes the Secret with the password after the install")
+		"master password of an external PostgreSQL with --postgres-provision false or IAM sign-in (rdsIam): a Job of the chart then makes the databases, the roles, their grants and the extensions once, and setup deletes the Secret with the password after the install")
 	return cmd
 }
 
@@ -209,6 +229,10 @@ func (r *setupRun) run(ctx context.Context) error {
 	r.result = SetupResult{Apply: r.apply, Release: r.k.release, Namespace: r.k.namespace, Context: r.k.context, ClusterID: r.cluster.ClusterID,
 		Platform: r.cluster.Platform, Cloud: r.cluster.Cloud, LicenseID: lic.claims.ID,
 		Connectivity: string(lp.EffectiveConnectivity()), Region: lp.Region}
+	if err := r.checkProfile(); err != nil {
+		return err
+	}
+	r.nameTarget()
 	r.say("Cluster: context %s, %d nodes, platform %s%s (cluster %s)", r.k.context, r.cluster.Nodes, r.cluster.Platform, cloudText(r.cluster.Cloud), r.cluster.ClusterID)
 	r.say("Licence: %s for %s, %s, region %s, products %s", lic.claims.ID, lic.claims.Customer, r.result.Connectivity,
 		firstNonEmpty(r.result.Region, "au"), strings.Join(lic.claims.Products, ", "))
@@ -221,9 +245,19 @@ func (r *setupRun) run(ctx context.Context) error {
 		return fmt.Errorf("%w: Secret %s records cluster %s, but context %s is cluster %s. Nothing changed. Delete the Secret only if you copied it from another cluster",
 			ErrClusterMismatch, setupSecretName(r.k.release), r.state.ClusterID, r.k.context, r.cluster.ClusterID)
 	}
-	if r.releaseExists, err = r.k.releaseInstalled(ctx); err != nil {
+	if err := r.checkRecipient(); err != nil {
 		return err
 	}
+	record, err := r.k.installRecord(ctx)
+	if err != nil {
+		return err
+	}
+	if record == recordFacts {
+		if err := refuseGitOpsChange(ctx, r.k); err != nil {
+			return err
+		}
+	}
+	r.releaseExists = record == recordHelm
 	if !r.releaseExists && r.state != nil && r.state.done(setupStepInstall) {
 		r.say("Release %s is not in the cluster any more; setup installs it again with the answers and Secrets that are left", r.k.release)
 		r.state.installAgain()
@@ -233,7 +267,11 @@ func (r *setupRun) run(ctx context.Context) error {
 		return r.adopt(ctx)
 	case r.releaseExists && r.state.Complete:
 		return r.alreadySetUp(ctx)
-	case r.state != nil:
+	case r.state == nil:
+		if r.saved, err = r.readAnswers(); err != nil {
+			return err
+		}
+	default:
 		r.result.Resumed = true
 		r.result.Steps = r.state.Steps
 		r.say("Setup of release %s started earlier%s; it continues from there", r.k.release, failedText(r.state))
@@ -247,19 +285,119 @@ func (r *setupRun) run(ctx context.Context) error {
 	}
 	checked := r.check(ctx)
 	if checked != nil && r.apply {
+		r.sayTypedSecrets()
 		return checked
 	}
 	if err := r.summary(); err != nil {
 		return err
 	}
 	if checked != nil {
+		r.sayTypedSecrets()
 		return checked
 	}
 	if !r.apply {
-		r.say("\nPreview only: nothing changed. Run the same command with --apply to set up release %s.", r.k.release)
-		return nil
+		r.say("\nPreview only: nothing changed.")
+		apply, err := r.offerApply()
+		if err != nil {
+			return err
+		}
+		if !apply {
+			r.say("Run the same command with --apply to set up release %s.", r.k.release)
+			r.sayTypedSecrets()
+			return nil
+		}
+		if err := r.switchToApply(ctx); err != nil {
+			return err
+		}
 	}
 	return r.steps(ctx)
+}
+
+// offerApply asks on a terminal whether this run goes on with the install. It
+// asks nothing with --yes and with JSON output.
+func (r *setupRun) offerApply() (bool, error) {
+	if r.p == nil || r.s.g.yes || r.s.g.output == OutputJSON {
+		return false, nil
+	}
+	answer, err := r.p.askValid(question{flag: "apply", prompt: "Set up release " + r.k.release + " now", choices: []string{"yes", "no"}, fallback: "no"})
+	return answer == "yes", err
+}
+
+// switchToApply makes a preview a run with --apply, with the checks of the
+// cluster client for a command that changes the cluster. The GitHub App of
+// --github-create does not exist yet, so its keys need a second look at the
+// answers.
+func (r *setupRun) switchToApply(ctx context.Context) error {
+	if err := r.cmd.Flags().Set("apply", "true"); err != nil {
+		return fmt.Errorf("set --apply: %w", err)
+	}
+	r.apply, r.result.Apply = true, true
+	var err error
+	if r.k, err = r.s.kube(r.cmd); err != nil {
+		return err
+	}
+	if !r.a.githubCreatePlanned() {
+		return nil
+	}
+	if err := r.prepare(ctx); err != nil {
+		return err
+	}
+	return r.check(ctx)
+}
+
+// sayTypedSecrets names the flags of the secrets that a person typed: setup
+// writes no secret to this machine, so the next run needs them again.
+func (r *setupRun) sayTypedSecrets() {
+	var flags []string
+	for _, input := range secretFlags {
+		if *r.a.secretInput(input.flag) != "" && !r.cmd.Flags().Changed(input.flag) {
+			flags = append(flags, "--"+input.flag)
+		}
+	}
+	if len(flags) > 0 {
+		r.say("Setup does not save the secrets that you typed. To give them to the next run without typing, pass file:<path> or env:<variable> to %s.", strings.Join(flags, ", "))
+	}
+}
+
+// checkProfile refuses an install profile, selected for this run, of another
+// install.
+func (r *setupRun) checkProfile() error {
+	if !r.s.g.hasProfile {
+		return nil
+	}
+	selected, target := r.s.g.profile, r.installProfile()
+	selected.KubeContext = firstNonEmpty(selected.KubeContext, target.KubeContext)
+	selected.Namespace = firstNonEmpty(selected.Namespace, target.Namespace)
+	selected.Release = firstNonEmpty(selected.Release, target.Release)
+	if selected.SameInstall(target) {
+		return nil
+	}
+	return fmt.Errorf("%w: install profile %s is for release %s in namespace %s of context %s, and this run is for release %s in namespace %s of context %s. Nothing changed. Leave out --install (and $%s) to set up another install: setup makes a profile for it",
+		ErrInvalidOption, selected.Name, selected.Release, selected.Namespace, selected.KubeContext, target.Release, target.Namespace, target.KubeContext, profile.EnvInstall)
+}
+
+// nameTarget makes the commands that setup prints name this install while the
+// current profile is of another one.
+func (r *setupRun) nameTarget() {
+	_, f, err := loadProfiles()
+	if err != nil {
+		return
+	}
+	current, ok, err := f.Select("")
+	if err != nil || !ok || current.SameInstall(r.installProfile()) {
+		return
+	}
+	r.s.namespace, r.s.release, r.s.targetGiven = r.k.namespace, r.k.release, true
+}
+
+// checkRecipient refuses a --backup-recipient that is not the certificate
+// that setup already keeps for the backups of the release.
+func (r *setupRun) checkRecipient() error {
+	if len(r.recipient) == 0 || r.state == nil || len(r.state.recipient) == 0 || bytes.Equal(r.recipient, r.state.recipient) {
+		return nil
+	}
+	return fmt.Errorf("%w: Secret %s keeps another backup certificate, and --backup-recipient does not replace it. Nothing changed. Leave out --backup-recipient, and give the certificate to each backup: "+
+		"nullify selfhosted backup --recipient <cert.pem>, nullify selfhosted upgrade --backup-recipient <cert.pem>", ErrInvalidOption, setupSecretName(r.k.release))
 }
 
 func cloudText(cloud string) string {
@@ -317,7 +455,7 @@ func (r *setupRun) adopt(ctx context.Context) error {
 		return err
 	}
 	state := &setupState{ClusterID: r.cluster.ClusterID, Context: r.k.context, Platform: r.cluster.Platform, Cloud: r.cluster.Cloud,
-		LicenseID: r.lic.claims.ID, Connectivity: r.result.Connectivity, Region: r.result.Region, OwnValues: true, Complete: true, values: values}
+		LicenseID: r.lic.claims.ID, Connectivity: r.result.Connectivity, Region: r.result.Region, OwnValues: true, Complete: true, values: values, recipient: r.recipient}
 	if metadata, err := readReleaseMetadata(ctx, r.k); err == nil {
 		state.ChartVersion = metadata.Version
 	}
@@ -328,13 +466,16 @@ func (r *setupRun) adopt(ctx context.Context) error {
 		return err
 	}
 	r.state = state
+	r.removeAnswers()
 	r.result.Installed, r.result.ChartVersion = true, state.ChartVersion
 	r.result.Profile = r.saveProfile()
 	r.say("Setup now manages release %s: nullify selfhosted config show prints its values; config set changes them; upgrade upgrades it.", r.k.release)
 	return nil
 }
 
-// alreadySetUp reports a release that setup finished. It changes nothing.
+// alreadySetUp reports a release that setup finished. With apply it installs a
+// newer licence of --license. It refuses answers that the release does not
+// have: config set changes them.
 func (r *setupRun) alreadySetUp(ctx context.Context) error {
 	r.result.Installed, r.result.ChartVersion, r.result.Steps = true, r.state.ChartVersion, r.state.Steps
 	if values, err := installedRelease(ctx, r.k); err == nil {
@@ -342,15 +483,125 @@ func (r *setupRun) alreadySetUp(ctx context.Context) error {
 		r.result.Endpoints = endpoints(values, nil)
 		r.result.URL = values.appURL()
 	}
+	if err := r.refuseChangedAnswers(ctx); err != nil {
+		return err
+	}
+	renewed, err := r.renewLicense(ctx)
+	if err != nil {
+		return err
+	}
+	if r.apply && len(r.recipient) > 0 && len(r.state.recipient) == 0 {
+		r.state.recipient = r.recipient
+		if err := r.state.save(ctx, r.k); err != nil {
+			return err
+		}
+	}
 	r.result.Profile = r.saveProfileIf(r.apply)
-	r.result.NextSteps = []string{
+	r.result.BackupKey, r.result.BackupKeyHost = r.state.BackupKeyPath, r.state.BackupKeyHost
+	r.result.NextSteps = append(r.state.backupKeySteps(),
 		"nullify selfhosted health",
 		"nullify selfhosted config set <key>=<value>",
-		"nullify selfhosted upgrade --check",
+		"nullify selfhosted upgrade --check")
+
+	r.say("Release %s is set up (chart %s)%s.", r.k.release, firstNonEmpty(r.state.ChartVersion, "unknown"), urlText(r.result.URL))
+	if !renewed {
+		r.say("Nothing to do.")
 	}
-	r.say("Release %s is set up (chart %s)%s. Nothing to do.", r.k.release, firstNonEmpty(r.state.ChartVersion, "unknown"), urlText(r.result.URL))
+	for _, step := range r.state.backupKeySteps() {
+		r.say("%s", step)
+	}
 	r.say("To change a setting: nullify selfhosted config set <key>=<value>. To upgrade: nullify selfhosted upgrade. To check health: nullify selfhosted health.")
 	return nil
+}
+
+// refuseChangedAnswers refuses the answer flags and the secret flags of this
+// run whose value the installed release does not have, and names the command
+// that changes each. A flag whose installed value it cannot find is a note.
+func (r *setupRun) refuseChangedAnswers(ctx context.Context) error {
+	raw, err := userValues(ctx, r.k)
+	if err != nil {
+		return err
+	}
+	var values map[string]any
+	if err := yaml.Unmarshal(raw, &values); err != nil {
+		return fmt.Errorf("decode the values of release %s: %w", r.k.release, err)
+	}
+	values = withGatewayNamespaces(values, r.k.namespace)
+	changed, unknown := changedAnswers(r.cmd.Flags(), values, r.state.Answers)
+
+	r.a.prefillFromValues(values)
+	r.state.restoreAnswers(r.a)
+	updates, err := r.changedSecrets(ctx)
+	if err != nil {
+		return err
+	}
+	for _, update := range updates {
+		for _, key := range sortedKeys(update.write.data) {
+			changed = append(changed, changeSecretKey(update, key))
+		}
+	}
+
+	if len(unknown) > 0 {
+		_, _ = fmt.Fprintf(r.cmd.ErrOrStderr(), "NOTE: setup does not change an installed release, and it cannot find %s in the values of release %s. nullify selfhosted config show prints them; config set changes them.\n",
+			strings.Join(unknown, ", "), r.k.release)
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: release %s is installed, and setup does not change it. Nothing changed. These flags differ from the release:\n  - %s",
+		ErrInvalidOption, r.k.release, strings.Join(changed, "\n  - "))
+}
+
+// changeSecretKey says how to change a key of a Secret of an installed release.
+func changeSecretKey(update secretUpdate, key string) string {
+	flag := "--" + update.flags[key]
+	switch {
+	case update.write.name == aiSecret:
+		return flag + ": nullify selfhosted config set " + flag + " file:<path> --apply"
+	case update.write.name == githubAppSecret && key == "webhook-secret":
+		return flag + ": nullify selfhosted github repair --rotate-webhook-secret --apply"
+	}
+	return fmt.Sprintf("%s: change key %s of Secret %s, then restart the Deployments of the release", flag, key, update.write.name)
+}
+
+// renewLicense installs the licence of --license when the licence Secret of
+// the installed release has another one, as license install does. A preview
+// only checks it. It returns false when the release has the licence.
+func (r *setupRun) renewLicense(ctx context.Context) (bool, error) {
+	if !r.lic.write {
+		return false, nil
+	}
+	refs, err := readReleaseSecrets(ctx, r.k)
+	if err != nil {
+		return false, err
+	}
+	o := licenseInstallOptions{}.withDefaults(refs)
+	_, installed, _, err := readSecret(ctx, r.k, o.secret)
+	if err != nil {
+		return false, err
+	}
+	if current, err := parseLicenseBundle(installed[licenseSecretKey]); err == nil {
+		if claims, err := current.claims(); err == nil && claims.ID == r.lic.fileClaims.ID {
+			return false, r.applyLicense()
+		}
+	}
+
+	if r.apply {
+		return true, r.s.installLicenseBundle(r.cmd, r.k, o, refs, r.lic.file, &aiChange{})
+	}
+	if err := checkLicenseInstall(ctx, r.k, o, r.lic.file, r.s.now()); err != nil {
+		return false, err
+	}
+	return true, previewLicenseInstall(r.cmd, r.k, o, r.lic.file)
+}
+
+// applyLicense gives the release the settings of its licence that an earlier
+// run stored and did not apply.
+func (r *setupRun) applyLicense() error {
+	if !r.apply {
+		return nil
+	}
+	return r.s.applyLicenseSettings(r.cmd, r.k)
 }
 
 func urlText(url string) string {
@@ -366,7 +617,6 @@ func (r *setupRun) prepare(ctx context.Context) error {
 	s, a := r.s, r.a
 	p := s.installProfileFor(r.lic.claims)
 	a.applyInstallProfile(p)
-	a.licensePentests = slices.Contains(r.lic.claims.Products, productPentest)
 	if a.platform == "" {
 		a.platform = r.cluster.Platform
 	}
@@ -383,6 +633,10 @@ func (r *setupRun) prepare(ctx context.Context) error {
 			s.version = r.state.ChartVersion
 		}
 	}
+	if r.saved != nil {
+		r.saved.state().restoreAnswers(a)
+		r.saved = nil
+	}
 
 	_, err := r.k.kubectl(ctx, "get", "crd", "certificates.cert-manager.io", "-o", "name")
 	a.certManager, a.certManagerChecked = err == nil, true
@@ -390,16 +644,25 @@ func (r *setupRun) prepare(ctx context.Context) error {
 		r.say("\nNOTE: this folder has %s, the output of the Nullify Terraform module, and this run does not use it. "+
 			"To use its database and buckets, stop and run the same command with -f %s.", infraValuesFile, infraValuesFile)
 	}
-	valuesFiles, err := r.answerValues(ctx, s.values)
-	if err != nil {
-		return err
-	}
 
 	chart, cleanup, err := s.newInstallChart(r.cmd, r.lic.parsedLicense)
 	if err != nil {
 		return fmt.Errorf("get the signed chart: %w", err)
 	}
 	r.cleanup = append(r.cleanup, cleanup)
+	if a.catalog, err = s.loadCatalog(ctx, chart); err != nil {
+		return err
+	}
+	r.k.opts.Catalog = a.catalog
+
+	valuesFiles, err := r.answerValues(ctx, s.values)
+	if err != nil {
+		return err
+	}
+	if r.state == nil {
+		r.keepAnswers()
+	}
+
 	options := s.releaseOptions(releaseOptions{}, chart)
 	options.values, options.license, options.timeout = valuesFiles, r.lic, s.timeoutValue()
 	removeLicenseValues, err := prepareInstallLicense(r.k, &options)
@@ -425,6 +688,9 @@ func (r *setupRun) prepare(ctx context.Context) error {
 		}
 	}
 	r.options = options
+	if r.merged, err = readValuesFiles(options.values); err != nil {
+		return err
+	}
 	if r.bootstrap, err = newPostgresBootstrap(r.masterUser, r.masterPassword, r.values); err != nil {
 		return err
 	}
@@ -456,7 +722,7 @@ func (r *setupRun) readAWSMaster(ctx context.Context, merged map[string]any) err
 		return err
 	}
 	arn := values.PostgreSQL.External.Bootstrap.MasterPasswordSecretARN
-	if arn == "" || !values.UsesRDSIAM() ||
+	if arn == "" || !values.UsesExternalPostgres() || values.PostgreSQL.External.Provision ||
 		r.masterPassword != "" || r.databasesExist {
 		return nil
 	}
@@ -575,6 +841,7 @@ func (r *setupRun) detectSandboxNetwork(ctx context.Context) {
 func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, error) {
 	a := r.a
 	a.githubAppHook = func() error { return r.githubAppAnswers(ctx) }
+	a.azureCollectionHook = func() error { return a.readAzureCollection(ctx, r.cmd.ErrOrStderr()) }
 	createSecrets := r.state == nil || !r.state.done(setupStepSecrets)
 	hint := "Answer on a terminal, or pass the flags (nullify selfhosted setup --help lists them), or give your values files with -f"
 	var overrides map[string]any
@@ -620,6 +887,11 @@ func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, 
 	}
 	if err := a.collect(r.p); err != nil {
 		return nil, fmt.Errorf("%w. %s", err, hint)
+	}
+	if r.state != nil {
+		if err := r.updateSecrets(ctx); err != nil {
+			return nil, err
+		}
 	}
 	if !createSecrets {
 		if err := r.repeatSecrets(ctx); err != nil {
@@ -691,6 +963,99 @@ func (r *setupRun) repeatSecrets(ctx context.Context) error {
 	return nil
 }
 
+// secretUpdate is a Secret of the answers that the cluster has with other
+// values than the secret flags of this run.
+type secretUpdate struct {
+	write secretWrite
+	// flags names the flag of each key of write.
+	flags map[string]string
+	// made is true for a Secret that the CLI made for this release.
+	made bool
+	// unread is true when the Deployments did not restart after an earlier
+	// write.
+	unread bool
+}
+
+// changedSecrets compares the secret flags of this run with the Secrets of
+// the answers that the cluster has.
+func (r *setupRun) changedSecrets(ctx context.Context) ([]secretUpdate, error) {
+	var updates []secretUpdate
+	for _, spec := range r.a.secrets() {
+		given := spec
+		given.keys = slices.DeleteFunc(slices.Clone(spec.keys), func(key secretItem) bool {
+			return key.generate || key.flag == "" || *r.a.secretInput(key.flag) == ""
+		})
+		if spec.configMap || len(given.keys) == 0 {
+			continue
+		}
+		secret, stored, found, err := readSecret(ctx, r.k, spec.name)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			continue
+		}
+		data, err := r.a.secretData(given)
+		if err != nil {
+			return nil, err
+		}
+
+		update := secretUpdate{write: secretWrite{name: spec.name, data: map[string][]byte{}}, flags: map[string]string{},
+			made: holds(secret.Metadata.Labels, secretLabels(r.k.release)), unread: secret.Metadata.Annotations[unreadKeysAnnotation] != ""}
+		for _, key := range given.keys {
+			if value := []byte(data[key.key]); !bytes.Equal(stored[key.key], value) {
+				update.write.data[key.key], update.flags[key.key] = value, key.flag
+			}
+		}
+		if len(update.write.data) > 0 || update.unread {
+			updates = append(updates, update)
+		}
+	}
+	return updates, nil
+}
+
+// updateSecrets plans the new values that the secret flags of this run give
+// the Secrets of an earlier run. It refuses a Secret that setup did not make.
+func (r *setupRun) updateSecrets(ctx context.Context) error {
+	updates, err := r.changedSecrets(ctx)
+	if err != nil {
+		return err
+	}
+	for _, update := range updates {
+		if len(update.write.data) > 0 && !update.made {
+			return fmt.Errorf("%w: setup did not make Secret %s, and its keys %s differ from the flags of this run. Nothing changed. Change the keys there, or delete the Secret so that setup makes it: %s",
+				ErrInvalidOption, update.write.name, strings.Join(sortedKeys(update.write.data), ", "), r.k.kubectlHint("delete secret "+update.write.name))
+		}
+	}
+	r.secretUpdates = updates
+	return nil
+}
+
+// writeSecrets makes the Secrets of the answers that the cluster lacks, and
+// gives those of an earlier run their new values. The Deployments of a
+// release that exists read them after a restart, which the step install does.
+func (r *setupRun) writeSecrets(ctx context.Context) error {
+	if r.a.createSecrets {
+		if err := createSecrets(ctx, r.k, r.a); err != nil {
+			return err
+		}
+	}
+	marks := map[string]string{}
+	if r.releaseExists {
+		marks[unreadKeysAnnotation] = "true"
+	}
+	for _, update := range r.secretUpdates {
+		if len(update.write.data) == 0 {
+			continue
+		}
+		if err := update.write.write(ctx, r.k, true, marks); err != nil {
+			return err
+		}
+		r.say("  Secret %s: new value of %s", update.write.name, strings.Join(sortedKeys(update.write.data), ", "))
+	}
+	return nil
+}
+
 // deepCopyValues copies values, so that a merge into another map does not
 // change them.
 func deepCopyValues(values map[string]any) map[string]any {
@@ -756,7 +1121,7 @@ func (r *setupRun) check(ctx context.Context) error {
 	rep.progress = progress
 	c := &setupCheck{k: r.k, s: r.s, a: r.a, values: r.values, lic: r.lic, cluster: r.cluster, net: r.s.network(), now: r.s.now(), installed: false, bootstrap: r.bootstrap != nil || r.databasesExist}
 	c.run(ctx, rep)
-	if len(c.clusterEgressTargets()) > 0 {
+	if len(c.egressTargets()) > 0 {
 		rep.skip("cluster egress", "a probe Pod in namespace "+r.k.namespace+" tests the egress of the cluster in step preflight of setup --apply, "+
 			"after setup makes the namespace and the pull Secret and before the install; a preview writes nothing")
 	}
@@ -850,6 +1215,11 @@ func (r *setupRun) summary() error {
 			creates = append(creates, "Secret "+spec.name)
 		}
 	}
+	for _, update := range r.secretUpdates {
+		if len(update.write.data) > 0 {
+			creates = append(creates, "Secret "+update.write.name+": new value of "+strings.Join(sortedKeys(update.write.data), ", "))
+		}
+	}
 	if r.lic.write {
 		creates = append(creates, "Secret "+r.lic.secret+" (licence)")
 	}
@@ -869,8 +1239,8 @@ func (r *setupRun) summary() error {
 		creates = append(creates, "outside the namespace: "+line)
 	}
 	r.result.Creates = creates
-	if r.a.createSecrets {
-		r.result.Before = temporalDatabaseSteps(k, r.a, values)
+	if r.a.createSecrets && !r.databasesExist {
+		r.result.Before = databaseSteps(k, r.a, values)
 	}
 	stores := objectStoreSteps(r.a, values)
 
@@ -879,13 +1249,13 @@ func (r *setupRun) summary() error {
 		r.say("  - %s", item)
 	}
 	if len(r.result.Before) > 0 {
-		r.say("\nBefore setup --apply, make the database role of the bundled Temporal, which signs in only with a password:")
+		r.say("\nBefore setup --apply, make the roles and the databases, which nothing in this install makes:")
 		for _, line := range r.result.Before {
 			r.say("  %s", line)
 		}
 	}
 	if len(stores) > 0 {
-		r.say("\nBefore setup --apply, prepare Amazon S3:")
+		r.say("\nBefore setup --apply, prepare the object store:")
 		for _, line := range stores {
 			r.say("  - %s", line)
 		}
@@ -940,9 +1310,6 @@ func (r *setupRun) sayOutbound() {
 	for _, o := range r.result.Outbound {
 		r.say("  %s:%s  from %s: %s", o.Host, o.Port, o.From, o.Use)
 	}
-	if downloads == "" && r.s.installProfileFor(r.lic.claims).CanCallDistribution() {
-		r.say("  *.s3.<AWS region>.amazonaws.com:443  from %s: %s; the download link names the host", fromBoth, outboundDownloads)
-	}
 	r.say("  Scans and the vulnerability data import call more hosts: %s", outboundDocs)
 	if r.a.saasWebhooks() && r.a.githubApp() {
 		r.say("  Inbound: GitHub.com sends the webhooks from the addresses in the hooks list of https://api.github.com/meta")
@@ -980,8 +1347,28 @@ func aiText(values *chartValues) string {
 }
 
 // everyRunSteps run again in every setup --apply: the licence of --license
-// replaces the one of an earlier run, and verify checks the release as it is.
-var everyRunSteps = []string{setupStepLicense, setupStepVerify}
+// replaces the one of an earlier run, a registry login lasts one hour, and
+// verify checks the release as it is.
+var everyRunSteps = []string{setupStepLicense, setupStepPullSecret, setupStepVerify}
+
+// redoChanged makes the steps run again whose result depends on the values,
+// the chart or the Secrets, when they differ from those of the earlier run.
+func (r *setupRun) redoChanged() error {
+	changed, err := r.state.changedValues(r.merged)
+	if err != nil {
+		return err
+	}
+	if r.state.ChartVersion != "" && r.state.ChartVersion != r.values.chartVersion {
+		changed = append(changed, "the chart version")
+	}
+	if len(changed) > 0 && r.state.redo(setupStepState, setupStepNamespace, setupStepSecretsInit, setupStepPreflight, setupStepInstall) {
+		r.say("Changed since the last run: %s", strings.Join(changed, ", "))
+	}
+	if len(r.secretUpdates) > 0 {
+		r.state.redo(setupStepSecrets, setupStepPreflight, setupStepInstall)
+	}
+	return nil
+}
 
 // steps runs the steps of setup --apply that did not finish in an earlier
 // run, and records each step in the setup state.
@@ -1000,6 +1387,9 @@ func (r *setupRun) steps(ctx context.Context) (err error) {
 		r.state = &setupState{}
 	}
 	state := r.state
+	if err := r.redoChanged(); err != nil {
+		return err
+	}
 	state.ClusterID, state.Context, state.Platform, state.Cloud = r.cluster.ClusterID, k.context, r.a.platform, r.cluster.Cloud
 	state.LicenseID, state.Connectivity, state.Region = r.lic.claims.ID, r.result.Connectivity, r.result.Region
 	state.ChartVersion, state.OwnValues = r.values.chartVersion, len(r.s.values) > 0
@@ -1019,12 +1409,7 @@ func (r *setupRun) steps(ctx context.Context) (err error) {
 			}
 			return labelReleaseNamespace(ctx, k, r.values)
 		}},
-		{setupStepSecrets, func(ctx context.Context) error {
-			if !r.a.createSecrets {
-				return nil
-			}
-			return createSecrets(ctx, k, r.a)
-		}},
+		{setupStepSecrets, r.writeSecrets},
 		{setupStepLicense, func(ctx context.Context) error { return writeInstallLicense(ctx, k, r.values, r.lic) }},
 		{setupStepPullSecret, r.pullSecret},
 		{setupStepSecretsInit, func(ctx context.Context) error {
@@ -1071,35 +1456,54 @@ func stepError(ctx context.Context, step string, err error) error {
 // values of the release and the backup certificate, so that a setup that
 // stops can continue and later commands need no local file.
 func (r *setupRun) saveState(ctx context.Context) error {
-	merged, err := readValuesFiles(r.options.values)
-	if err != nil {
-		return err
-	}
-	raw, err := yaml.Marshal(merged)
+	raw, err := yaml.Marshal(r.merged)
 	if err != nil {
 		return fmt.Errorf("encode the values: %w", err)
 	}
 	r.state.values = raw
 	if len(r.state.recipient) == 0 {
-		dir, err := installDir(r.k, r.cluster.ClusterID)
-		if err != nil {
+		if err := r.saveRecipient(); err != nil {
 			return err
 		}
-		cert, keyPath := savedBackupRecipient(dir)
-		if cert != nil {
-			r.say("  uses the backup key %s of an earlier setup: copy it to safe storage now, if you did not; a restore of a backup needs it", keyPath)
-		} else {
-			if cert, keyPath, err = newBackupRecipient(dir, r.k.release, time.Now()); err != nil {
-				return err
-			}
-			r.say("  wrote the backup key %s: copy it to safe storage now; a restore of a backup needs it", keyPath)
-		}
-		r.state.recipient, r.result.BackupKey = cert, keyPath
 	}
 	if err := ensureNamespace(ctx, r.k); err != nil {
 		return err
 	}
 	return r.state.save(ctx, r.k)
+}
+
+// saveRecipient puts the certificate that backups encrypt the key Secrets to in
+// the setup state: the one of --backup-recipient, else the one of a key pair
+// that setup keeps on this machine.
+func (r *setupRun) saveRecipient() error {
+	if len(r.recipient) > 0 {
+		r.state.recipient = r.recipient
+		return nil
+	}
+
+	dir, err := installDir(r.k, r.cluster.ClusterID)
+	if err != nil {
+		return err
+	}
+	host, err := os.Hostname()
+	if err != nil {
+		return fmt.Errorf("read the name of this machine: %w", err)
+	}
+	cert, keyPath := savedBackupRecipient(dir)
+	if cert != nil {
+		r.say("  uses the backup key %s of an earlier setup: copy it to safe storage now, if you did not; a restore of a backup needs it", keyPath)
+	} else {
+		if cert, keyPath, err = newBackupRecipient(dir, r.k.release, time.Now()); err != nil {
+			return err
+		}
+		r.say("  wrote the backup key %s: copy it to safe storage now; a restore of a backup needs it", keyPath)
+	}
+	if r.p == nil {
+		_, _ = fmt.Fprintf(r.cmd.ErrOrStderr(), "NOTE: the only private backup key of release %s is %s on %s. Copy it to safe storage before this machine goes away; a restore of a backup needs it. "+
+			"With --backup-recipient <cert.pem>, the first setup makes no key.\n", r.k.release, keyPath, host)
+	}
+	r.state.recipient, r.state.BackupKeyPath, r.state.BackupKeyHost = cert, keyPath, host
+	return nil
 }
 
 func (r *setupRun) pullSecret(ctx context.Context) error {
@@ -1121,6 +1525,7 @@ func (r *setupRun) preflight(ctx context.Context) error {
 		checkPlannedPods(ctx, r.k, r.values, r.releaseExists, rep)
 	}
 	c.probePlannedIssuer(ctx, rep)
+	addReleaseImages(ctx, r.k, r.values, rep)
 	if err := interruption(ctx); err != nil {
 		return err
 	}
@@ -1168,13 +1573,25 @@ func (r *setupRun) install(ctx context.Context) error {
 	r.say("  installing release %s (chart %s); the CLI waits up to %s for every workload, and for vuln-database only until the first vulnerability data import starts", k.release, firstNonEmpty(r.values.chartVersion, o.chart.ref), o.timeout)
 
 	hooks := followHookLogs(ctx, k)
+	stopCopies := followPullSecretCopies(ctx, k, r.values)
 	err := k.helmWait(ctx, o.timeout, args...)
+	copyErr := stopCopies()
 	hooks.stop()
 	if err != nil {
 		hooks.print(ctx)
-		return fmt.Errorf("install release %s: %w. nullify selfhosted diagnose shows the Pods with problems", k.release, err)
+		return fmt.Errorf("install release %s: %w. nullify selfhosted diagnose shows the Pods with problems", k.release, errors.Join(err, copyErr))
 	}
-	return nil
+	if copyErr != nil {
+		return fmt.Errorf("release %s is installed, but its Jobs cannot pull an image: %w", k.release, copyErr)
+	}
+	if !r.releaseExists || len(r.secretUpdates) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(r.secretUpdates))
+	for _, update := range r.secretUpdates {
+		names = append(names, update.write.name)
+	}
+	return restartForKeys(ctx, k, r.out(), o.timeout, names)
 }
 
 // busyReleaseError explains a release that helm reports as pending. A
@@ -1241,10 +1658,14 @@ func watchRollout(ctx context.Context, k *kube, out io.Writer, interval time.Dur
 }
 
 // verify checks the installed release: status, the smoke test, the licence
-// check of the release, health and doctor. DNS names that do not resolve yet
+// check of the release and doctor, which has the checks of health. DNS names that do not resolve yet
 // are warnings with the address to point them at.
 func (r *setupRun) verify(ctx context.Context) error {
 	k := r.k
+	if r.values.Advanced.Maintenance.Mode == maintenanceStopped {
+		r.say("  the values stop the workloads (%s: %s), so no check runs", maintenanceModeValue, maintenanceStopped)
+		return nil
+	}
 	if err := status(ctx, k); err != nil {
 		return err
 	}
@@ -1254,14 +1675,11 @@ func (r *setupRun) verify(ctx context.Context) error {
 	if err := verifyInstallLicense(ctx, k, r.lic); err != nil {
 		return err
 	}
-	if err := healthCheck(ctx, k); err != nil {
-		return fmt.Errorf("health: %w", err)
-	}
 	return r.doctorInstalled(ctx)
 }
 
-// doctorInstalled runs the doctor checks of the installed release, the
-// isolation test of the sandboxes included.
+// doctorInstalled runs the doctor checks of the installed release: those of
+// health and the isolation test of the sandboxes included.
 func (r *setupRun) doctorInstalled(ctx context.Context) error {
 	k := r.k
 	values, err := installedRelease(ctx, k)
@@ -1271,7 +1689,9 @@ func (r *setupRun) doctorInstalled(ctx context.Context) error {
 	rep := &report{out: r.out(), table: true}
 	preflight(ctx, k, values, rep)
 	checkLicense(ctx, k, values, rep)
-	health(ctx, k, values, rep)
+	if checkRelease(ctx, k, rep) {
+		releaseChecks(ctx, k, values, releaseCheckOptions{pods: true}, rep)
+	}
 	if err := testInstalledSandboxes(ctx, k, values, rep); err != nil {
 		return fmt.Errorf("release %s is installed, but %w", k.release, err)
 	}
@@ -1314,7 +1734,9 @@ func (r *setupRun) finish(ctx context.Context) error {
 	if err := state.save(ctx, r.k); err != nil {
 		return err
 	}
+	r.removeAnswers()
 	r.result.Installed, r.result.Steps = true, state.Steps
+	r.result.BackupKey, r.result.BackupKeyHost = state.BackupKeyPath, state.BackupKeyHost
 	r.result.Endpoints = endpoints(r.values, r.a)
 	r.result.URL = r.values.appURL()
 	r.result.Profile = r.saveProfile()
@@ -1354,6 +1776,9 @@ func dnsSteps(addresses hostAddresses, hosts []string, when string) []string {
 }
 
 func (r *setupRun) nextSteps() []string {
+	if r.values.Advanced.Maintenance.Mode == maintenanceStopped {
+		return append(r.state.backupKeySteps(), "Set the runtime state: nullify selfhosted migrate reset-runtime --apply.", "Start the workloads: "+leaveMode+".")
+	}
 	hosts := make([]string, len(r.result.Endpoints))
 	for i, e := range r.result.Endpoints {
 		hosts[i] = hostOf(e.URL)
@@ -1364,11 +1789,16 @@ func (r *setupRun) nextSteps() []string {
 	} else {
 		steps = append(steps, fmt.Sprintf("Open %s and sign in as an administrator.", firstNonEmpty(r.result.URL, "the app")))
 	}
+	if len(r.s.values) == 0 {
+		steps = append(steps, r.a.signInText())
+	}
 	switch {
 	case len(r.s.values) > 0:
 		steps = append(steps, "Connect your source control system (nullify selfhosted bootstrap prints the webhook URL and the redirect URIs).")
 	case r.a.scm == scmBitbucketDataCenter:
 		steps = append(steps, "Connect Bitbucket Data Center in the web app: Settings, Connectors, Source control connections.")
+	case r.a.needsOIDC():
+		steps = append(steps, r.a.connectSteps(firstNonEmpty(r.result.URL, "the app"))...)
 	case r.a.scm == scmGitLab:
 		steps = append(steps, "Finish the GitLab connection: nullify selfhosted bootstrap prints the webhook URL and the steps.")
 	case githubAppStep(r.values) != "":
@@ -1376,9 +1806,7 @@ func (r *setupRun) nextSteps() []string {
 	}
 	steps = append(steps, "Finish the onboarding in the web app as an administrator: it starts the reviews and the scheduled scans.")
 	steps = append(steps, optionalSteps(r.values)...)
-	if r.result.BackupKey != "" {
-		steps = append(steps, "Copy the backup key "+r.result.BackupKey+" to safe storage; restore needs it.")
-	}
+	steps = append(steps, r.state.backupKeySteps()...)
 	return append(steps,
 		"Check the install at any time: nullify selfhosted health.",
 		"Change a setting: nullify selfhosted config set <key>=<value>. Upgrade: nullify selfhosted upgrade --check, then nullify selfhosted upgrade --apply.")
@@ -1465,36 +1893,28 @@ func (r *setupRun) saveProfileIf(apply bool) string {
 
 var profileNameChars = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
+// installProfile returns the profile of this install, without a name.
+func (r *setupRun) installProfile() profile.Install {
+	lp := InstallProfileFromLicense(r.lic.claims)
+	return profile.Install{KubeContext: r.k.context, Kubeconfig: fullPath(r.k.kubeconfig), Namespace: r.k.namespace, Release: r.k.release,
+		License: fullPath(r.s.g.license), Region: lp.Region, Connectivity: string(lp.Connectivity), ClusterID: r.cluster.ClusterID}
+}
+
 // saveProfile adds or updates the install profile of this install with the
 // context, the namespace, the release, the licence and the cluster, and
-// makes it the current profile. A profile of another cluster is kept.
+// makes it the current profile. A profile of another install is kept.
 func (r *setupRun) saveProfile() string {
 	store, f, err := loadProfiles()
 	if err != nil {
 		_, _ = fmt.Fprintf(r.cmd.ErrOrStderr(), "nullify selfhosted: install profile not saved: %v\n", err)
 		return ""
 	}
-	nameOf := strings.Trim(profileNameChars.ReplaceAllString(r.k.context, "-"), "-.")
-	switch {
-	case r.s.g.install != "":
-		nameOf = r.s.g.install
-	case r.s.g.hasProfile && r.s.g.profile.KubeContext == r.k.context:
-		nameOf = r.s.g.profile.Name
+	p := r.installProfile()
+	p.Name = f.NameFor(strings.Trim(profileNameChars.ReplaceAllString(r.k.context, "-"), "-."), p)
+	if r.s.g.hasProfile {
+		p.Name = r.s.g.profile.Name
 	}
-	if existing, ok := f.Get(nameOf); ok && (existing.KubeContext != r.k.context || existing.ClusterID != "" && existing.ClusterID != r.cluster.ClusterID) {
-		nameOf += "-" + r.k.release
-	}
-	if len(nameOf) > 63 {
-		nameOf = nameOf[:63]
-	}
-	license, err := filepath.Abs(r.s.g.license)
-	if err != nil {
-		license = r.s.g.license
-	}
-	lp := InstallProfileFromLicense(r.lic.claims)
-	p := profile.Install{Name: nameOf, KubeContext: r.k.context, Kubeconfig: r.k.kubeconfig, Namespace: r.k.namespace, Release: r.k.release,
-		License: license, Region: lp.Region, Connectivity: string(lp.Connectivity), ClusterID: r.cluster.ClusterID}
-	if existing, ok := f.Get(nameOf); ok {
+	if existing, ok := f.Get(p.Name); ok {
 		p.Host, p.DistURL = existing.Host, existing.DistURL
 	}
 	if r.s.g.host != "" {
@@ -1504,10 +1924,10 @@ func (r *setupRun) saveProfile() string {
 		_, _ = fmt.Fprintf(r.cmd.ErrOrStderr(), "nullify selfhosted: install profile not saved: %v\n", err)
 		return ""
 	}
-	f.Current = nameOf
+	f.Current = p.Name
 	if err := store.Save(f); err != nil {
 		_, _ = fmt.Fprintf(r.cmd.ErrOrStderr(), "nullify selfhosted: install profile not saved: %v\n", err)
 		return ""
 	}
-	return nameOf
+	return p.Name
 }

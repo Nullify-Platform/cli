@@ -101,6 +101,16 @@ func credentialRules() []engine.Rule {
 			Confidence: engine.ConfidenceHigh,
 		},
 		{
+			ID:         "bitbucket-data-center-http-access-token",
+			Title:      "Bitbucket Data Center HTTP Access Token",
+			SecretType: "Bitbucket Data Center Token",
+			Kind:       engine.KindCredential,
+			Regex:      `\b(BBDC-[A-Za-z0-9+/]{40,50}={0,2})(?:[^\w+/=-]|$)`,
+			Keywords:   []string{"bbdc-"},
+			Entropy:    3,
+			Confidence: engine.ConfidenceHigh,
+		},
+		{
 			ID:         "google-api-key",
 			Title:      "Google API Key",
 			SecretType: "Google API Key",

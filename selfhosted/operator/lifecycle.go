@@ -100,11 +100,16 @@ type installRun struct {
 // it writes the values to a private temporary file. It changes nothing in
 // the cluster.
 func prepareInstall(ctx context.Context, k *kube, p *prompter, o releaseOptions, a *answers, apply bool) (*installRun, error) {
-	installed, err := k.releaseInstalled(ctx)
+	record, err := k.installRecord(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if installed {
+	if record == recordFacts {
+		if err := refuseGitOpsChange(ctx, k); err != nil {
+			return nil, err
+		}
+	}
+	if record != recordNone {
 		return nil, fmt.Errorf("%w: %s in namespace %s", ErrReleaseExists, k.release, k.namespace)
 	}
 	if a.createSecrets && len(o.values) > 0 {
@@ -462,7 +467,8 @@ func (s secretSpec) exists(ctx context.Context, k *kube) (bool, error) {
 }
 
 func secretManifest(spec secretSpec, data map[string]string, release string) map[string]any {
-	metadata := map[string]any{"name": spec.name, "labels": secretLabels(release)}
+	labels, annotations := secretMetadata(release)
+	metadata := map[string]any{"name": spec.name, "labels": labels, "annotations": annotations}
 	if spec.configMap {
 		return map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": metadata, "data": data}
 	}
@@ -508,6 +514,9 @@ func upgradePlan(ctx context.Context, k *kube, o releaseOptions, values *chartVa
 	defer stop()
 
 	installed, err := readReleaseMetadata(ctx, k)
+	if helmKnowsNoRelease(err) {
+		installed.Version, err = installedVersion(ctx, k)
+	}
 	if err != nil {
 		return err
 	}
@@ -582,7 +591,7 @@ func printSecretsPlan(ctx context.Context, k *kube, values *chartValues, pending
 		case len(change.added) > 0:
 			_, _ = fmt.Fprintf(k.stdout, "dry run: secrets init would add keys %s to Secret %s\n", strings.Join(sortedKeys(change.added), ", "), change.plan.name)
 		case change.patch:
-			_, _ = fmt.Fprintf(k.stdout, "dry run: secrets init would update the keep annotation and release labels on Secret %s\n", change.plan.name)
+			_, _ = fmt.Fprintf(k.stdout, "dry run: secrets init would update the keep annotations and release labels on Secret %s\n", change.plan.name)
 		}
 	}
 	for _, problem := range incomplete {
@@ -663,10 +672,21 @@ type uninstallOptions struct {
 // Secrets, PVCs and the Job and recipe sandbox namespaces. The values of an installed release name the Job namespace; for a
 // release that is gone, jobsNamespace does.
 func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) error {
-	installed, err := k.releaseInstalled(ctx)
+	if o.purge {
+		if err := requireTools("bash", "python3"); err != nil {
+			return err
+		}
+	}
+	record, err := k.installRecord(ctx)
 	if err != nil {
 		return err
 	}
+	if record != recordNone {
+		if err := refuseGitOpsRecovery(ctx, k, recoverUninstall, false); err != nil {
+			return err
+		}
+	}
+	installed := record == recordHelm
 	if !installed && !o.purge {
 		return fmt.Errorf("%w: %s in namespace %s", ErrReleaseMissing, k.release, k.namespace)
 	}
@@ -690,13 +710,16 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 		}
 	}
 	what := fmt.Sprintf("Uninstall deletes the task Jobs that still run, removes release %s and its pipeline workers and stops the service; the generated Secrets, volumes and namespace %s are kept", k.release, jobsNamespace)
+	var kept []string
 	if o.purge {
-		what = fmt.Sprintf("Purge deletes the generated Secrets (wrapping and encryption keys), the database, object store and "+
-			"vulnerability data volumes and the namespaces %s and %s-recipe-sandbox. Data encrypted under the deleted keys cannot be "+
-			"read again, and the licence stops working: it names the install id in these Secrets, so a new install needs a new licence, unless you restore a backup of them", jobsNamespace, k.namespace)
+		kept = keptData(ctx, k, values, installed, o.deleteNamespace)
+		what = fmt.Sprintf("Purge deletes the generated Secrets (wrapping and encryption keys), %s "+
+			"and the namespaces %s and %s-recipe-sandbox. Data encrypted under the deleted keys cannot be "+
+			"read again, and the licence stops working: it names the install id in these Secrets, so a new install needs a new licence, unless you restore a backup of them", purgedVolumes(values), jobsNamespace, k.namespace)
 		if o.deleteNamespace {
 			what += fmt.Sprintf(". It then deletes the release namespace %s with everything in it", k.namespace)
 		}
+		what += ". It does not delete " + strings.Join(kept, "; ")
 	}
 	if err := confirmDestructive(ctx, k, in, o.yes, o.confirmRelease, what); err != nil {
 		return err
@@ -741,6 +764,7 @@ func uninstall(ctx context.Context, k *kube, in io.Reader, o uninstallOptions) e
 			return fmt.Errorf("delete namespace %s: %w. Run the same command again", k.namespace, err)
 		}
 	}
+	_, _ = fmt.Fprintf(k.stdout, "release %s is purged. The purge did not delete:\n  - %s\n", k.release, strings.Join(kept, "\n  - "))
 	return nil
 }
 
@@ -815,7 +839,7 @@ func removeRelease(ctx context.Context, k *kube, o uninstallOptions, values *cha
 		scripts = dir
 	}
 	if lock.installed {
-		if err := quiesce(ctx, k, values, o.timeout); err != nil {
+		if err := stopWorkloads(ctx, k, values, o.timeout, nil, false); err != nil {
 			return fmt.Errorf("stop the workloads of release %s, which start the task Jobs, before the uninstall: %w. The uninstall stopped before helm uninstall and the purge, and the workloads that stopped stay stopped%s", k.release, err, lock.keepRelease())
 		}
 	}
@@ -849,7 +873,6 @@ func removeRelease(ctx context.Context, k *kube, o uninstallOptions, values *cha
 	if err != nil {
 		return fmt.Errorf("purge release %s: %w", k.release, err)
 	}
-	noteSavedSecrets(ctx, k)
 	return nil
 }
 
@@ -1157,9 +1180,9 @@ const keepPolicy = "helm.sh/resource-policy"
 // metadata of the List. Helm deletes
 // no object whose policy annotation has another value than keep.
 func releaseClusters(ctx context.Context, k *kube) (kept, deleted []string, err error) {
-	out, err := k.helm(ctx, "get", "manifest", k.release)
+	out, err := helmManifest(ctx, k)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read the manifest of release %s: %w", k.release, err)
+		return nil, nil, err
 	}
 
 	objects, err := decodeManifest[manifestCluster](string(out))
@@ -1239,21 +1262,97 @@ func noteClusters(k *kube, kept, deleted []string) {
 	}
 }
 
-// noteSavedSecrets names the copies of replaced Secrets that a restore made.
-// They have no label of the release, so a purge keeps them.
-func noteSavedSecrets(ctx context.Context, k *kube) {
-	out, err := k.kubectlIn(ctx, "get", "secrets", "--output=jsonpath={range .items[*]}{.metadata.name}{\"\\n\"}{end}")
-	if err != nil {
-		return
+// purgedVolumes names the volumes that a purge deletes. values is of an installed
+// release, or empty.
+func purgedVolumes(values *chartValues) string {
+	var stores []string
+	if values.UsesInClusterPostgres() {
+		stores = append(stores, "database")
 	}
-	var saved []string
-	for _, secret := range strings.Fields(string(out)) {
-		if strings.HasPrefix(secret, k.release+"-") && strings.HasSuffix(secret, savedSecretSuffix) {
-			saved = append(saved, secret)
+	if values.objectStoreInternal() {
+		stores = append(stores, "object store")
+	}
+	if len(stores) == 0 {
+		return "the volumes of the release in this cluster"
+	}
+	return "the volumes of the release in this cluster (" + strings.Join(stores, ", ") + ")"
+}
+
+// keptData names what an uninstall leaves outside the release, and what each
+// place holds: the operator must delete it when no data may stay. values is empty
+// for a release that is not installed. With deleteNamespace, no Secret of the
+// release namespace stays.
+func keptData(ctx context.Context, k *kube, values *chartValues, installed, deleteNamespace bool) []string {
+	kept := []string{"the external databases, buckets and backups that the release used (the release is not installed, so the CLI cannot name them)"}
+	if installed {
+		kept = keptStores(ctx, k, values)
+	}
+	if !deleteNamespace {
+		kept = append(kept, keptSecrets(ctx, k, values)...)
+	}
+	if id, err := clusterID(ctx, k); err != nil {
+		kept = append(kept, "backups of this release on your machines (the CLI cannot find their folder: "+err.Error()+")")
+	} else if dir, err := installDir(k, id); err == nil {
+		if _, err := os.Stat(dir); err == nil {
+			kept = append(kept, "the folder "+dir+" of this machine, with the backup key and the backups of upgrades, whose database dumps are not encrypted")
 		}
 	}
-	if len(saved) == 0 {
-		return
+	return append(kept, "the app or OAuth client of Nullify in "+firstNonEmpty(values.Advanced.Tenant.Provider, "your source control")+", which still has access to your code")
+}
+
+// keptStores names the data stores of the release outside its volumes.
+func keptStores(ctx context.Context, k *kube, values *chartValues) []string {
+	facts, err := readFacts(ctx, k)
+	if err != nil {
+		return []string{"the external databases, buckets and backups of the release (the CLI cannot name them: " + err.Error() + ")"}
 	}
-	_, _ = fmt.Fprintf(k.stdout, "a restore saved old keys and passwords in Secrets that the purge keeps. To delete them: %s\n", k.kubectlHint("delete secret "+strings.Join(saved, " ")))
+	installed := *values
+	installed.facts = facts
+	var kept []string
+	if installed.UsesExternalPostgres() {
+		for _, server := range databaseServers(&installed) {
+			kept = append(kept, fmt.Sprintf("the databases %s on %s, with the findings, settings and stored credentials", strings.Join(server.databases, ", "), firstNonEmpty(server.host, facts.PostgresHost)))
+		}
+	}
+	buckets := slices.Compact(slices.Sorted(maps.Values(facts.Blob.Buckets)))
+	if !installed.objectStoreInternal() && len(buckets) > 0 {
+		kept = append(kept, fmt.Sprintf("the buckets %s on %s, with source code, reports and SBOMs", strings.Join(buckets, ", "), facts.Blob.Endpoint))
+	}
+	if backup := installed.Advanced.Backup; backup.Enabled && (backup.Target.Endpoint != "" || !installed.objectStoreInternal()) {
+		kept = append(kept, fmt.Sprintf("the bucket %s on %s, with the scheduled backups of the databases", backup.Bucket, firstNonEmpty(backup.Target.Endpoint, facts.Blob.Endpoint)))
+	}
+	if path := installed.postgresArchive(); path != "" {
+		kept = append(kept, "the PostgreSQL archive "+path+", from which the databases can be made again")
+	}
+	return kept
+}
+
+// keptSecrets names the Secrets that a purge does not delete: those that the
+// operator made, and the copies of replaced Secrets that a restore made. They have
+// no label of the release.
+func keptSecrets(ctx context.Context, k *kube, values *chartValues) []string {
+	out, err := k.kubectlIn(ctx, "get", "secrets", `--output=jsonpath={range .items[*]}{.metadata.name}{" "}{.metadata.labels.app\.kubernetes\.io/instance}{"\n"}{end}`)
+	if err != nil {
+		return []string{"Secrets of namespace " + k.namespace + " that you made for the release (the CLI cannot list them: " + err.Error() + ")"}
+	}
+	named := append(slices.Collect(maps.Values(values.referencedSecrets())), firstNonEmpty(values.GitHub.ExistingSecret, name(k.release, "github")))
+	var own, saved []string
+	for line := range strings.Lines(string(out)) {
+		secret, instance, _ := strings.Cut(strings.TrimSpace(line), " ")
+		switch {
+		case instance == k.release:
+		case strings.HasPrefix(secret, k.release+"-") && strings.HasSuffix(secret, savedSecretSuffix):
+			saved = append(saved, secret)
+		case slices.Contains(named, secret):
+			own = append(own, secret)
+		}
+	}
+	var kept []string
+	if len(own) > 0 {
+		kept = append(kept, fmt.Sprintf("the Secrets %s, which you made: %s", strings.Join(own, ", "), k.kubectlHint("delete secret "+strings.Join(own, " "))))
+	}
+	if len(saved) > 0 {
+		kept = append(kept, fmt.Sprintf("the Secrets %s, in which a restore saved old keys and passwords: %s", strings.Join(saved, ", "), k.kubectlHint("delete secret "+strings.Join(saved, " "))))
+	}
+	return kept
 }

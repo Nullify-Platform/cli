@@ -24,8 +24,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// bitbucketWorkspaceIDPattern is the workspace id of a Bitbucket Data Center
-// tenant, which the chart takes without braces.
+// bitbucketWorkspaceIDPattern is the workspace id of a Bitbucket tenant, which the
+// chart takes without braces.
 var bitbucketWorkspaceIDPattern = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 
 // Choices of --scm.
@@ -33,10 +33,10 @@ const (
 	scmGitHub              = "github"
 	scmGitHubEnterprise    = "github-enterprise"
 	scmGitLab              = "gitlab"
+	scmBitbucketCloud      = "bitbucket-cloud"
 	scmBitbucketDataCenter = "bitbucket-datacenter"
-	// scmFromValues is the answer for source control that only the -f values
-	// files of setup write: Bitbucket Cloud and Azure DevOps.
-	scmFromValues = "values-files"
+	scmAzureDevOps         = "azure-devops"
+	scmAzureDevOpsServer   = "azure-devops-server"
 )
 
 // githubCom is the URL of GitHub.com.
@@ -74,11 +74,11 @@ var (
 	tlsModes         = []string{"certManager", "secret", "upstream"}
 	identityModes    = []string{"dex", "oidc"}
 	ownerTypes       = []string{"Organization", "User"}
-	scmModes         = []string{scmGitHub, scmGitHubEnterprise, scmGitLab, scmBitbucketDataCenter}
+	scmModes         = []string{scmGitHub, scmGitHubEnterprise, scmGitLab, scmBitbucketCloud, scmBitbucketDataCenter, scmAzureDevOps, scmAzureDevOpsServer}
 	dependencyModes  = []string{"internal", "external"}
 	postgresSSLModes = []string{"verify-full", "verify-ca", "require"}
 	postgresVendors  = []string{"generic", "rds", "aurora", "cloudsql", "alloydb", "azure", "oci", "ibm", "alibaba"}
-	storeProviders   = []string{"s3", "s3Compatible"}
+	storeProviders   = []string{"s3", "s3Compatible", "gcs", "azureBlob"}
 	postgresAuths    = []string{"password", "rdsIam"}
 	storeAuths       = []string{"accessKey", "workloadIdentity"}
 	booleans         = []string{"true", "false"}
@@ -87,12 +87,6 @@ var (
 	// admits without ingress.allowFrom.
 	knownIngressClasses = []string{"nginx", "nginx-internal", "traefik", "webapprouting.kubernetes.azure.com"}
 	observeModes        = []string{"bundled", "otlp", "off"}
-
-	// platformPublicClasses is the internet-facing class of the webhook
-	// ingress (exposure.webhooks) that the chart takes for each platform
-	// when exposure.webhooks.className is empty. Other platforms need the
-	// class.
-	platformPublicClasses = map[string]string{"eks": "alb", "gke": "gce", "aks": "nginx-public", "iks": "public-iks-k8s-nginx", "openshift": "openshift-public"}
 
 	// anyNamespaceIngressPods are the classes whose default peers are Pods
 	// with one label in any namespace; the value is the usual namespace of
@@ -104,18 +98,6 @@ var (
 	// cloudIngressClasses are the classes of cloud load balancers that send
 	// traffic straight to Pod IPs; ingress.allowFrom needs their ranges.
 	cloudIngressClasses = []string{"alb", "gce", "gce-internal", "azure-application-gateway", "native-ic-ingress-class"}
-
-	// nullifyGatewayModels are the models that the Nullify AI gateway serves
-	// (ai.mode=nullifyGateway in the chart).
-	nullifyGatewayModels = []string{"glm-5.3", "glm-5.3-flash", "opus-5.5", "sonnet-5.5"}
-	// aiProviderTypeOf maps the --ai-providers names to the ai.providers types.
-	aiProviderTypeOf = map[string]string{"anthropic": "anthropic", "fireworks": "fireworks", "bedrock": "bedrock", "openaiCompatible": "openai-compatible"}
-
-	// knownFeatures are the keys of the chart's features value.
-	knownFeatures = []string{
-		"sast", "sca", "secrets", "containers", "cspm", "scpm", "dast", "prReview", "autofix", "repoContext",
-		"threatResearch", "managerChat", "notifications", "ticketing", "selfServePentest", "packageFirewall",
-	}
 )
 
 // Names of the Secrets and ConfigMaps the generated values refer to.
@@ -125,6 +107,7 @@ const (
 	gitlabOAuthSecret   = "nullify-gitlab-integration"
 	dexConnectorSecret  = "nullify-dex-connectors"
 	oidcSecret          = "nullify-oidc"
+	azureDevOpsSecret   = "nullify-azure-devops"
 	aiSecret            = "nullify-ai"
 	tlsSecretName       = "nullify-tls"
 	postgresSecretName  = "nullify-postgres"
@@ -156,9 +139,6 @@ type answers struct {
 	// the subnets of the internet-facing load balancer or the Pods of its
 	// controller (exposure.webhooks.allowFrom).
 	webhookAllowFrom string
-	bedrockRegion    string
-	bedrockModelSpec string
-	bedrockModels    []any
 	sandboxDNSIP     string
 	// certManager is true when the wizard finds the cert-manager Certificate
 	// API in the cluster: then cert-manager issues the certificates of the
@@ -185,6 +165,8 @@ type answers struct {
 	gitlabSigninClientID string
 	oidcIssuer           string
 	adminGroup           string
+	memberGroup          string
+	defaultRole          string
 	oidcClientID         string
 	dexGitHubOrg         string
 	githubBaseURL        string
@@ -193,7 +175,6 @@ type answers struct {
 	githubClientID       string
 	githubOwnerID        string
 	githubOwnerType      string
-	githubInstallationID string
 	adminEmail           string
 	postgresMode         string
 	postgresProvider     string
@@ -211,10 +192,11 @@ type answers struct {
 	storeRegion          string
 	storeEndpoint        string
 	storePathStyle       string
+	gcsSignerEmail       string
+	azureStorageAccount  string
 	bucketPrefix         string
 	aiProviders          string
-	aiBaseURL            string
-	aiModelSpec          string
+	modelFast            string
 	modelSmall           string
 	modelStandard        string
 	modelLarge           string
@@ -232,16 +214,22 @@ type answers struct {
 	sandboxSecurityGroups string
 	networkCoversNodes    string
 	vpcCNIAlone           bool
-	// scmCIDRs are the CIDRs of a GitHub Enterprise Server or Bitbucket Data
-	// Center server on a private network.
+	// scmCIDRs are the CIDRs of a source control server on a private network, and
+	// scmHosts the host names of Bitbucket Data Center.
 	scmCIDRs  string
 	scmCAFile string
+	scmHosts  string
 	// privateCIDRs and privateCAFile are the CIDRs and the CA of an identity
 	// provider or an AI gateway on the customer's network.
 	privateCIDRs           string
 	privateCAFile          string
 	bitbucketWorkspaceID   string
 	bitbucketWorkspaceName string
+	azureEntraTenantID     string
+	azureOrganizationID    string
+	azureOrganizationName  string
+	azureDevOpsClientID    string
+	azureCollectionURL     string
 	// licenseAirgapped is set when the licence of the install is air-gapped.
 	licenseAirgapped bool
 	// licenseAIMode is the ai.mode that the licence decides, or empty.
@@ -251,15 +239,20 @@ type answers struct {
 	postgresStorage string
 	// postgresStorageGuess is set when no cluster confirmed postgresStorage.
 	postgresStorageGuess bool
-	// licensePentests is set when the licence has the pentest product.
-	licensePentests bool
 	// objectStoreCIDRs are the CIDRs of an external object store that the
 	// sandbox guests reach when the release has no public egress.
-	objectStoreCIDRs    []string
-	imageRegistry       string
-	imagePullSecret     string
-	awsRoleARN          string
-	sbomImageMirror     string
+	objectStoreCIDRs  []string
+	imageRegistry     string
+	imagePullSecret   string
+	awsRoleARN        string
+	gcpServiceAccount string
+	azureClientID     string
+	azureTenantID     string
+	sbomImageMirror   string
+	// packageMirrors are the mirrors of packageMirrorKinds.
+	packageMirrors [len(packageMirrorKinds)]string
+	// publicGitHubSecret has the token for public data of github.com.
+	publicGitHubSecret  string
 	vulndbBundleVersion string
 
 	// secretInputs are the customer's secret values by flag name: file:<path>,
@@ -275,12 +268,12 @@ type answers struct {
 	// Dex connectors other than GitHub and GitLab, such as LDAP. Setup then
 	// does not know the keys of the connector Secret.
 	otherConnectors bool
-	// valuesAIProviders are the AI providers of a values file that also names
-	// providers which no --ai-providers answer gives. Setup makes their keys.
-	valuesAIProviders []string
-	// allowPublicApp and autofixOff are exposure.allowPublicApp true and
-	// features.autofix false in a values file.
-	allowPublicApp, autofixOff bool
+	// ai holds the answers for each AI provider, and valuesAI the ai.providers of
+	// the values files.
+	ai       [aiKindCount]aiAnswer
+	valuesAI []any
+	// allowPublicApp is exposure.allowPublicApp true in a values file.
+	allowPublicApp bool
 	// postgresMaster is true when setup has the master user of the database
 	// server, so that the bootstrap Job of the chart creates the roles.
 	postgresMaster bool
@@ -307,14 +300,16 @@ type answers struct {
 	// the questions.
 	githubAppHook  func() error
 	githubHookDone bool
+	// azureCollectionHook runs once when collect comes to the organization id of
+	// Azure DevOps Server: setup reads it from the server. Nil asks for it.
+	azureCollectionHook func() error
+	azureHookDone       bool
 	// knownSecrets are secret values by flag that setup has already: those
 	// of the GitHub App that it created, or of the GitHub App Secret in the
 	// cluster.
 	knownSecrets map[string]string
 	// existingSecrets are the Secrets that are in the cluster already, by name.
 	existingSecrets map[string]bool
-
-	aiModel map[string]any
 }
 
 type question struct {
@@ -368,11 +363,19 @@ func (a *answers) usesExternalPostgres() bool {
 	return PostgresMode(a.postgresMode) == PostgresModeExternal
 }
 
-// externalStore reports an external object store that the questions write. The
-// values files of setup write the others (Google Cloud Storage, Azure Blob).
-func (a *answers) externalStore() bool {
-	return a.external(a.storeMode) && (a.storeProvider == "" || slices.Contains(storeProviders, a.storeProvider))
+// packageMirrorKinds are the keys of advanced.sbom.packageMirrors.
+var packageMirrorKinds = [...]struct{ key, name string }{
+	{"npm", "npm"}, {"pypi", "PyPI"}, {"maven", "Maven"}, {"go", "Go"}, {"nuget", "NuGet"}, {"cargo", "Cargo"}, {"rubygems", "RubyGems"}, {"composer", "Composer"},
 }
+
+var packageMirrorPattern = regexp.MustCompile(`^https://[^\s/@?#]+(/[^\s?#]*)?$`)
+
+// usesGitHubCom reports an install whose GitHub App is on github.com.
+func (a *answers) usesGitHubCom() bool {
+	return a.githubApp() && firstNonEmpty(strings.TrimSuffix(a.githubBaseURL, "/"), githubCom) == githubCom && a.scm != scmGitHubEnterprise
+}
+
+func (a *answers) externalStore() bool { return a.external(a.storeMode) }
 
 func (a *answers) applyInstallProfile(p InstallProfile) {
 	a.licenseAirgapped = p.IsAirgapped()
@@ -400,10 +403,15 @@ func (a *answers) githubApp() bool {
 	return a.scm == "" || a.scm == scmGitHub || a.scm == scmGitHubEnterprise
 }
 
-// privateServer reports a source control server on the customer's network:
-// GitHub Enterprise Server, Bitbucket Data Center or GitLab Self-Managed.
+// privateServer reports a source control server on the customer's network.
 func (a *answers) privateServer() bool {
-	return a.scm == scmGitHubEnterprise || a.scm == scmBitbucketDataCenter || a.selfManagedGitLab()
+	return a.scm == scmGitHubEnterprise || a.connectedServer() || a.selfManagedGitLab()
+}
+
+// connectedServer reports a server that an administrator connects in the web app.
+// The values hold only its hosts and its ranges.
+func (a *answers) connectedServer() bool {
+	return a.scm == scmBitbucketDataCenter || a.scm == scmAzureDevOpsServer
 }
 
 func (a *answers) selfManagedGitLab() bool {
@@ -429,6 +437,9 @@ func (a *answers) scmCAConfigMap() string {
 	if a.scm == scmGitLab {
 		return "gitlab-ca"
 	}
+	if a.scm == scmAzureDevOpsServer {
+		return "azure-devops-ca"
+	}
 	return "ghes-ca"
 }
 
@@ -438,8 +449,6 @@ func (a *answers) aiProviderList() []string {
 	}
 	return strings.Split(a.aiProviders, ",")
 }
-
-func (a *answers) gateway() bool { return a.aiProviders == "openaiCompatible" }
 
 // nullifyGateway reports that the models come from the Nullify AI gateway of
 // the licence, with no provider of the customer.
@@ -472,7 +481,7 @@ func (a *answers) questions() []question {
 	case p.UsesNullifyGateway():
 		aiDefault = aiProviderNullify
 	case p.IsAirgapped() || p.UsesCustomerGateway():
-		aiDefault = "openaiCompatible"
+		aiDefault = aiKinds[aiOpenAICompatible].name
 	}
 
 	qs := []question{
@@ -480,11 +489,12 @@ func (a *answers) questions() []question {
 			usage: "eks, gke, aks, oke, iks, ack, openshift or onprem (nullify selfhosted setup detects it): the defaults of the ingress class, storage class, sandbox runtime class and workload identity"},
 		{field: &a.scm, flag: "scm", prompt: "Source control system", choices: scmModes, fallback: scmGitHub,
 			usage: "github (a GitHub App on GitHub.com), github-enterprise (a GitHub App on GitHub Enterprise Server), gitlab (a self-managed GitLab or GitLab.com; " +
-				"the tenant is one top-level group) or bitbucket-datacenter (Bitbucket Data Center or Server; an admin connects it in the web app after the install)"},
+				"the tenant is one top-level group), bitbucket-cloud, bitbucket-datacenter (Bitbucket Data Center or Server), azure-devops (Azure DevOps Services) or azure-devops-server; " +
+				"an admin connects each Bitbucket and Azure DevOps in the web app after the install"},
 		{field: &a.sandboxDNSIP, flag: "sandbox-dns-ip", prompt: "Fixed ClusterIP of the sandbox DNS resolver (empty: the cluster assigns one)", optional: true,
 			usage: "optional fixed ClusterIP of the sandbox DNS resolver, a free IP address of the Service CIDR; required only with Firecracker sandboxes (advanced.sandbox.runtime firecracker)", flagOnly: true},
 		{field: &a.profile, flag: "profile", prompt: "Profile", choices: scaffoldProfiles, fallback: "minimal",
-			usage: "minimal (internal PostgreSQL and object store), production (your PostgreSQL and object store) or airgapped"},
+			usage: "minimal (internal PostgreSQL and object store, one replica of each component), production (your PostgreSQL and object store) or airgapped"},
 		{field: &a.domain, flag: "domain", prompt: "Base DNS name (the app and the API at <domain>, the object store at blob.<domain>)"},
 		{field: &a.webhooks, flag: "webhooks", prompt: "Webhooks of GitHub and the other git servers", choices: webhookModes, fallback: "direct",
 			usage: "direct (the git servers send webhooks to the install; GitHub.com and GitLab.com reach a public webhook ingress of its own, --webhook-host) " +
@@ -538,34 +548,68 @@ func (a *answers) questions() []question {
 	}
 
 	identityDefault := "dex"
-	if a.scm == scmBitbucketDataCenter {
+	if a.needsOIDC() {
 		identityDefault = "oidc"
 	}
 	qs = append(qs, question{field: &a.identityMode, flag: "identity-mode", prompt: "Sign-in", choices: identityModes, fallback: identityDefault,
-		usage: "dex (people sign in with GitHub or GitLab through Dex) or oidc (your OIDC issuer; the only choice with bitbucket-datacenter)"})
+		usage: "dex (people sign in with GitHub or GitLab through Dex) or oidc (your OIDC issuer; the only choice with Bitbucket and Azure DevOps)"})
 	switch {
 	case a.identityMode == "oidc":
 		qs = append(qs,
 			question{field: &a.oidcIssuer, flag: "oidc-issuer", prompt: "OIDC issuer URL"},
 			question{field: &a.oidcClientID, flag: "oidc-client-id", prompt: "OIDC client id", fallback: "nullify"},
 			question{field: &a.adminGroup, flag: "admin-group", prompt: adminGroupPrompt(a.oidcIssuer), optional: !entraIssuer(a.oidcIssuer),
-				usage: "group of the OIDC issuer whose members are administrators (identity.roleMapping); with Microsoft Entra ID, the object id of the group, and required"})
+				usage: "group of the OIDC issuer whose members are administrators (identity.roleMapping); with Microsoft Entra ID, the object id of the group, and required"},
+			question{field: &a.memberGroup, flag: "member-group", prompt: "Group whose members use Nullify with the role member (empty: map the groups later in identity.roleMapping)", optional: true,
+				usage: "group of the OIDC issuer whose members get the role member (identity.roleMapping); with Microsoft Entra ID, the object id of the group"})
 	case a.scm == scmGitLab:
 		qs = append(qs, question{field: &a.gitlabSigninClientID, flag: "gitlab-signin-client-id", prompt: "Client id of the GitLab OAuth application for sign-in (Dex)"})
 	case a.githubApp():
-		qs = append(qs, question{field: &a.dexGitHubOrg, flag: "dex-github-org", prompt: "GitHub organization whose members may sign in"})
+		qs = append(qs, question{field: &a.dexGitHubOrg, flag: "dex-github-org", prompt: "GitHub organization whose members sign in"})
+	}
+	if a.identityMode != "oidc" && !a.otherConnectors && (a.scm == scmGitLab || a.githubApp()) {
+		qs = append(qs, question{field: &a.defaultRole, flag: "default-role", prompt: "Role of these members at their first sign-in", choices: defaultRoles, fallback: "viewer",
+			usage: "role that the members of --dex-github-org or of the GitLab group get at their first sign-in (identity.defaultRole): viewer, member, or none, where nobody except the administrator can sign in until you map groups in identity.roleMapping"})
 	}
 
 	switch a.scm {
-	case scmFromValues:
+	case scmBitbucketCloud:
+		qs = append(qs,
+			question{field: &a.bitbucketWorkspaceID, flag: "bitbucket-workspace-id", prompt: "UUID of the Bitbucket workspace (the tenant), from https://api.bitbucket.org/2.0/workspaces/<workspace>",
+				usage: "workspace id of the tenant: the UUID of the workspace on Bitbucket Cloud, or a stable id that you choose for Bitbucket Data Center"},
+			question{field: &a.bitbucketWorkspaceName, flag: "bitbucket-workspace-name", prompt: "Name of the workspace in its URL (bitbucket.org/<workspace>)",
+				usage: "name of the workspace in the URL of Bitbucket Cloud, or the display name of the tenant for Bitbucket Data Center"})
+	case scmAzureDevOps:
+		qs = append(qs,
+			question{field: &a.azureEntraTenantID, flag: "azure-tenant-id", prompt: "Entra tenant id of the Azure DevOps organization"},
+			question{field: &a.azureOrganizationID, flag: "azure-organization-id", prompt: "Id of the Azure DevOps organization (instanceId of https://dev.azure.com/<organization>/_apis/connectionData)", usage: azureOrganizationIDUsage},
+			question{field: &a.azureOrganizationName, flag: "azure-organization-name", prompt: "Name of the Azure DevOps organization (dev.azure.com/<organization>)", usage: azureOrganizationNameUsage},
+			question{field: &a.azureDevOpsClientID, flag: "azure-devops-client-id", prompt: "Client id of the Entra app of Nullify, which is a member of the organization"})
+	case scmAzureDevOpsServer:
+		known := a.azureOrganizationID != "" || a.valuesAnswered["azure-organization-id"]
+		_, name := splitCollection(a.azureCollectionURL)
+		qs = append(qs,
+			question{field: &a.azureCollectionURL, flag: "azure-collection-url", prompt: "URL of the collection of Azure DevOps Server (https://<server>/<collection>, or with /tfs)",
+				usage: "https URL of the collection of Azure DevOps Server, for example https://azuredevops.example.com/DefaultCollection"},
+			question{field: &a.scmCIDRs, flag: "scm-cidrs", prompt: "Private CIDRs of Azure DevOps Server, comma-separated (RFC 1918, /16 or narrower)"},
+			question{field: &a.scmCAFile, flag: "scm-ca-file", prompt: "PEM file of the CA that signed the server certificate (empty: a public CA)", optional: true})
+		if a.azureCollectionHook != nil {
+			qs = append(qs, question{field: a.secretInput("azure-token"), flag: "azure-token", secret: true, optional: true, flagOnly: known,
+				prompt: "Personal access token of any person of the collection, to read its id one time; setup does not store it (empty: you type the id)"})
+		}
+		qs = append(qs,
+			question{field: &a.azureOrganizationID, flag: "azure-organization-id", prompt: "Id of the collection (instanceId of <collection URL>/_apis/connectionData)", usage: azureOrganizationIDUsage},
+			question{field: &a.azureOrganizationName, flag: "azure-organization-name", prompt: "Name of the collection", fallback: name, usage: azureOrganizationNameUsage})
 	case scmBitbucketDataCenter:
 		qs = append(qs,
 			question{field: &a.bitbucketWorkspaceID, flag: "bitbucket-workspace-id", prompt: "Workspace id of the tenant: a stable id that you choose (letters, digits and dashes; the tenant is Bitbucket-<id>)"},
 			question{field: &a.bitbucketWorkspaceName, flag: "bitbucket-workspace-name", prompt: "Display name of the tenant", fallback: a.bitbucketWorkspaceID},
+			question{field: &a.scmHosts, flag: "scm-host", prompt: "Host name of the Bitbucket Data Center server",
+				usage: "host name of the Bitbucket Data Center server, or a comma-separated list; the sandboxes clone from these hosts, and an administrator can connect only them"},
 			question{field: &a.scmCIDRs, flag: "scm-cidrs", prompt: "Private CIDRs of the Bitbucket Data Center server, comma-separated (RFC 1918, /16 or narrower)",
-				usage: "CIDRs of the GitHub Enterprise Server, GitLab Self-Managed or Bitbucket Data Center server, comma-separated (Bitbucket Data Center: RFC 1918, /16 or narrower)"},
+				usage: "CIDRs of the source control server in your network, comma-separated (Bitbucket Data Center and Azure DevOps Server: RFC 1918, /16 or narrower)"},
 			question{field: &a.scmCAFile, flag: "scm-ca-file", prompt: "PEM file of the CA that signed the server certificate (empty: a public CA)", optional: true,
-				usage: "PEM file of the CA that signed the certificate of the GitHub Enterprise Server, GitLab Self-Managed or Bitbucket Data Center server"},
+				usage: "PEM file of the CA that signed the certificate of the source control server in your network"},
 		)
 	case scmGitLab:
 		qs = append(qs,
@@ -591,8 +635,6 @@ func (a *answers) questions() []question {
 			{field: &a.githubClientID, flag: "github-client-id", prompt: "GitHub App client id", optional: a.identityMode == "oidc" && a.valuesAnswered["github-app-id"]},
 			{field: &a.githubOwnerID, flag: "github-owner-id", prompt: "GitHub owner id of the organization or user (the tenant)"},
 			{field: &a.githubOwnerType, flag: "github-owner-type", prompt: "GitHub owner type", choices: ownerTypes, fallback: "Organization"},
-			{field: &a.githubInstallationID, flag: "github-installation-id", prompt: "GitHub App installation id (install the App on the organization first; the id ends its settings URL, .../settings/installations/<id>)",
-				usage: "GitHub App installation id: install the App on the organization first; the id ends the URL of its settings page (.../settings/installations/<id>). The release does not start without it"},
 		}
 		if a.githubCreatePlanned() {
 			for i := range app {
@@ -639,14 +681,26 @@ func (a *answers) questions() []question {
 	}
 
 	qs = append(qs, question{field: &a.storeMode, flag: "object-store-mode", prompt: "Object store" + a.dataStoreHint("buckets"), choices: dependencyModes, fallback: storeDefault,
-		usage: "internal (MinIO in the release) or external (Amazon S3 or an S3-compatible store)"})
-	if a.external(a.storeMode) {
-		qs = append(qs,
-			question{field: &a.storeProvider, flag: "object-store-provider", prompt: "Object store provider", choices: storeProviders, fallback: storeProviderDefault(a.platform)})
-	}
+		usage: "internal (MinIO in the release) or external (the object store of your cloud, or an S3-compatible store)"})
 	if a.externalStore() {
 		qs = append(qs,
-			question{field: &a.storeRegion, flag: "object-store-region", prompt: "Object store region (oke: the OCI region; iks: the COS region; ack: the region id such as cn-hangzhou)", fallback: "us-east-1"})
+			question{field: &a.storeProvider, flag: "object-store-provider", prompt: "Object store provider", choices: storeProviders, fallback: storeProviderDefault(a.platform),
+				usage: "s3 (Amazon S3), s3Compatible (access keys and an endpoint), gcs (Google Cloud Storage, on gke) or azureBlob (Azure Blob Storage, on aks); the last two sign in with the workload identity"})
+		if a.storeProvider != "azureBlob" {
+			region := question{field: &a.storeRegion, flag: "object-store-region", prompt: "Object store region (gke: the location of the buckets; oke: the OCI region; iks: the COS region; ack: the region id such as cn-hangzhou)"}
+			if a.storeProvider != "gcs" {
+				region.fallback = "us-east-1"
+			}
+			qs = append(qs, region)
+		}
+		if a.storeProvider == "azureBlob" {
+			qs = append(qs, question{field: &a.azureStorageAccount, flag: "azure-storage-account", prompt: "Name of the Azure storage account"})
+		}
+		if a.storeProvider == "gcs" {
+			qs = append(qs, question{field: &a.gcsSignerEmail, flag: "gcs-signer-email", optional: a.platform == "gke", flagOnly: a.platform == "gke",
+				prompt: "Email of the Google service account that signs the download links",
+				usage:  "email of the Google service account that signs the download links of Cloud Storage (objectStore.external.gcs.signerEmail); empty on gke uses --gcp-service-account"})
+		}
 		if a.storeProvider == "s3" {
 			qs = append(qs, question{field: &a.storeAuth, flag: "object-store-auth", prompt: "Object store sign-in: accessKey (a key in a Secret), or workloadIdentity (the IAM role of the ServiceAccounts)",
 				choices: storeAuths, fallback: awsDefault(a.platform, "workloadIdentity", "accessKey")})
@@ -658,29 +712,34 @@ func (a *answers) questions() []question {
 		}
 	}
 	if a.external(a.storeMode) {
-		qs = append(qs, question{field: &a.bucketPrefix, flag: "bucket-prefix", prompt: "Bucket name prefix (bucket names are global on S3: use your own)"})
+		qs = append(qs, question{field: &a.bucketPrefix, flag: "bucket-prefix", prompt: "Bucket name prefix (bucket names are global on Amazon S3 and Cloud Storage: use your own)"})
 	} else {
 		qs = append(qs, question{field: &a.bucketPrefix, flag: "bucket-prefix", prompt: "Bucket name prefix", fallback: "nullify"})
 	}
 
 	qs = append(qs,
-		question{field: &a.aiProviders, flag: "ai-providers", prompt: "AI providers: anthropic, bedrock, fireworks, comma-separated with the primary first, openaiCompatible alone, nullify (the Nullify AI gateway of the licence) alone, or off", fallback: aiDefault})
-	if slices.Contains(a.aiProviderList(), "bedrock") {
-		qs = append(qs,
-			question{field: &a.bedrockRegion, flag: "bedrock-region", prompt: "AWS region of Amazon Bedrock"},
-			question{field: &a.bedrockModelSpec, flag: "bedrock-models", prompt: "Bedrock models as id=wire:inputUSD:outputUSD per million tokens, comma-separated; wire is the model id or inference profile, e.g. sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15",
-				usage: "Bedrock models as id=wire:inputUSD:outputUSD, comma-separated: the Nullify model id, the Bedrock model id or inference profile, and the prices of your AWS agreement per million tokens"})
+		question{field: &a.aiProviders, flag: "ai-providers", fallback: aiDefault, prompt: "AI providers, comma-separated with the primary first: " + strings.Join(aiKindNames(anyAIKind), ", ") +
+			"; nullify (the Nullify AI gateway of the licence) alone; or off"})
+	for _, id := range a.aiKindIDs() {
+		qs = append(qs, a.aiQuestions(id)...)
 	}
-	if a.awsIdentity() {
+	if a.cloudIdentity("eks") {
 		qs = append(qs, question{field: &a.awsRoleARN, flag: "aws-role-arn", prompt: "ARN of the IAM role of the ServiceAccounts, for IRSA (empty: EKS Pod Identity associations)", optional: true,
 			usage: "ARN of the IAM role that the ServiceAccounts of the release use for Amazon S3, Amazon RDS or Amazon Bedrock, for IRSA (advanced.workloadIdentity.aws.roleArn); empty with EKS Pod Identity"})
 	}
-	if a.gateway() {
-		qs = append(qs,
-			question{field: &a.aiBaseURL, flag: "ai-base-url", prompt: "OpenAI-compatible gateway base URL"},
-			question{field: &a.aiModelSpec, flag: "ai-model", prompt: "Gateway model as id:inputUSD:outputUSD per million tokens; the id is a Nullify model id, e.g. sonnet-5.5:3:15"})
+	if a.cloudIdentity("gke") {
+		qs = append(qs, question{field: &a.gcpServiceAccount, flag: "gcp-service-account", prompt: "Email of the Google service account that the ServiceAccounts of the release use",
+			optional: a.storeCloud() != "gke",
+			usage:    "email of the Google service account that the ServiceAccounts of the release use for Cloud Storage or Vertex AI on gke (advanced.workloadIdentity.gcp.serviceAccount); without Cloud Storage it can be empty, when the ServiceAccounts themselves have the access"})
 	}
-	if a.identityMode == "oidc" || a.gateway() {
+	if a.cloudIdentity("aks") {
+		qs = append(qs,
+			question{field: &a.azureClientID, flag: "azure-client-id", prompt: "Client id of the managed identity that the ServiceAccounts of the release use",
+				usage: "client id of the managed identity that the ServiceAccounts of the release use for Azure Blob Storage or the models of Azure on aks (advanced.workloadIdentity.azure.clientId)"},
+			question{field: &a.azureTenantID, flag: "azure-identity-tenant-id", prompt: "Entra tenant id of that identity (empty: the tenant of the cluster)", optional: true,
+				usage: "Entra tenant id of --azure-client-id (advanced.workloadIdentity.azure.tenantId); empty uses the tenant of the cluster"})
+	}
+	if a.identityMode == "oidc" || a.privateGateway() {
 		qs = append(qs,
 			question{field: &a.privateCIDRs, flag: "private-cidrs", prompt: "CIDRs of your identity provider and AI gateway, comma-separated (empty: on public addresses)", optional: true,
 				usage: "CIDRs of the OIDC issuer and the AI gateway when they are on your network, comma-separated (advanced.networkPolicy.allowedEgressCIDRs): the release NetworkPolicies admit no other private address"},
@@ -688,11 +747,11 @@ func (a *answers) questions() []question {
 				usage: "PEM file of the private CA that signed the certificate of the OIDC issuer or the AI gateway; setup puts it in a ConfigMap that the release trusts"})
 	}
 	if a.aiProviderList() != nil {
-		modelPrompt := "Model of the %s tier (empty keeps each agent's model; e.g. glm-5.3-flash, sonnet-5.5, opus-5.5)"
-		qs = append(qs,
-			question{field: &a.modelSmall, flag: "model-small", prompt: fmt.Sprintf(modelPrompt, "small"), optional: true},
-			question{field: &a.modelStandard, flag: "model-standard", prompt: fmt.Sprintf(modelPrompt, "standard"), optional: true},
-			question{field: &a.modelLarge, flag: "model-large", prompt: fmt.Sprintf(modelPrompt, "large"), optional: true})
+		catalog := a.chartCatalog()
+		modelPrompt := "Model of the %s tier (empty keeps each agent's model; e.g. " + defaultFastModel + ", " + catalog.newestModel("sonnet-") + ", " + catalog.newestModel("opus-") + ")"
+		for _, role := range a.aiRoles() {
+			qs = append(qs, question{field: role.field, flag: role.flag, prompt: fmt.Sprintf(modelPrompt, role.role), optional: true})
+		}
 	}
 
 	if a.platform == "eks" {
@@ -727,7 +786,7 @@ func (a *answers) questions() []question {
 	)
 	if a.imageRegistry != "" {
 		qs = append(qs, question{field: &a.imagePullSecret, flag: "image-pull-secret", prompt: "Image pull Secret of your registry (empty: the nodes sign in to it)", optional: true,
-			usage: "name of a Secret of type kubernetes.io/dockerconfigjson for --image-registry; make it in the release namespace before the install, and in the Job namespace after the install made that namespace"})
+			usage: "name of a Secret of type kubernetes.io/dockerconfigjson for --image-registry; make it in the release namespace before the install; setup copies it to the Job namespace"})
 	}
 	if a.profile != "minimal" {
 		qs = append(qs, question{field: &a.temporalAddress, flag: "temporal-address", prompt: "Temporal frontend host:port (empty: Temporal in the release)", optional: true})
@@ -735,7 +794,19 @@ func (a *answers) questions() []question {
 	if a.airgapped() {
 		qs = append(qs,
 			question{field: &a.vulndbBundleVersion, flag: "vulndb-bundle-version", prompt: "Version of the offline vulnerability data bundle"},
-			question{field: &a.sbomImageMirror, flag: "sbom-image-mirror", prompt: "Registry mirror host[:port] for container image SBOMs (empty turns container scanning off)", optional: true})
+			question{field: &a.sbomImageMirror, flag: "sbom-image-mirror", prompt: "Registry mirror host[:port] for container image SBOMs (empty turns container scanning off)", optional: true,
+				usage: "registry mirror host[:port] for container image SBOMs (advanced.sbom.imageMirror.host); empty turns container scanning off on an air-gapped install"})
+		for i, kind := range packageMirrorKinds {
+			qs = append(qs, question{field: &a.packageMirrors[i], flag: "package-mirror-" + kind.key, optional: true,
+				prompt: kind.name + " package mirror as an https URL that needs no sign-in (empty: projects without a complete lock file have gaps)"})
+		}
+	} else {
+		qs = append(qs, question{field: &a.sbomImageMirror, flag: "sbom-image-mirror", optional: true,
+			prompt: "Registry mirror host[:port] for the images that container scans read (empty: Docker Hub and the other registries, which limit pulls without a login)"})
+		if !a.usesGitHubCom() {
+			qs = append(qs, question{field: &a.publicGitHubSecret, flag: "public-github-token-secret", optional: true,
+				prompt: "Secret with a github.com token for the public data of actions and packages (key token, no scopes; empty: GitHub allows 60 requests an hour)"})
+		}
 	}
 	if a.saasWebhooks() {
 		qs = append(qs, question{field: &a.webhookHost, flag: "webhook-host", prompt: "Public DNS name of the webhook ingress, the only address on the internet",
@@ -744,9 +815,9 @@ func (a *answers) questions() []question {
 		if a.ingressMode == "gateway" {
 			qs = append(qs, question{field: &a.webhookGateway, flag: "webhook-gateway-parent", prompt: "Internet-facing Gateway of the webhook host as namespace/name[/section]",
 				usage: "internet-facing Gateway of the webhook host as namespace/name[/section] (exposure.webhooks.gateway.parentRefs), with --ingress-mode gateway"})
-		} else if platformPublicClasses[a.platform] == "" {
+		} else if a.preset().PublicIngress == "" {
 			qs = append(qs, question{field: &a.webhookClass, flag: "webhook-ingress-class", prompt: "IngressClass of your internet-facing ingress controller, for the webhook ingress",
-				usage: "IngressClass of the internet-facing controller for the webhook ingress (exposure.webhooks.className); eks, gke, aks, iks and openshift have a default"})
+				usage: "IngressClass of the internet-facing controller for the webhook ingress (exposure.webhooks.className); eks, gke, iks and openshift have a default"})
 		}
 		if !a.chartDerivesWebhookPeers() {
 			qs = append(qs, question{field: &a.webhookAllowFrom, flag: "webhook-allow-from", prompt: "CIDRs that reach the webhook port: the subnets of the internet-facing load balancer, or the Pods of its controller, comma-separated",
@@ -771,11 +842,11 @@ func (a *answers) refusedPublicClass(class string) bool {
 // ingressClassDefault is the class of the platform, or empty when that class
 // is public: the operator then names a private one.
 func (a *answers) ingressClassDefault() string {
-	preset := presetIngressClass(a.platform)
-	if a.refusedPublicClass(preset) {
+	class := a.preset().Ingress
+	if a.refusedPublicClass(class) {
 		return ""
 	}
-	return preset
+	return class
 }
 
 // bundledPostgresCA reports a provider whose CA the chart carries. The chart
@@ -809,7 +880,7 @@ func (a *answers) usesALB() bool {
 // publicWebhookClass is the class of the public webhook ingress: the answer,
 // or the class that the chart takes for the platform.
 func (a *answers) publicWebhookClass() string {
-	return firstNonEmpty(a.webhookClass, platformPublicClasses[a.platform])
+	return firstNonEmpty(a.webhookClass, a.preset().PublicIngress)
 }
 
 // chartAdmitsIngressClass reports that the chart admits the controller Pods
@@ -883,6 +954,8 @@ type secretItem struct {
 	env string
 	// path is the local file of a file key without a flag.
 	path string
+	// input is the reference to the value of a key without a flag of its own.
+	input string
 }
 
 // secretSpec is a Secret (or the ConfigMap of a CA) that the values file
@@ -895,17 +968,16 @@ type secretSpec struct {
 }
 
 // secretFlags are the secret inputs, by flag name, with their usage.
-var secretFlags = []struct{ flag, usage string }{
+var secretFlags = append([]struct{ flag, usage string }{
 	{"github-private-key", "GitHub App private key PEM file"},
 	{"github-webhook-secret", "GitHub App webhook secret"},
 	{"github-client-secret", "GitHub App client secret"},
 	{"gitlab-token", "GitLab group or personal access token with the api scope"},
 	{"gitlab-client-secret", "secret of the GitLab OAuth application of the connect flow"},
 	{"gitlab-signin-client-secret", "secret of the GitLab OAuth application for sign-in through Dex"},
+	{"azure-devops-client-secret", "client secret of the Entra app of Azure DevOps Services"},
+	{"azure-token", "personal access token of Azure DevOps Server, with which setup reads the id of the collection one time; setup does not store it"},
 	{"oidc-client-secret", "OIDC client secret"},
-	{"anthropic-api-key", "Anthropic API key"},
-	{"fireworks-api-key", "Fireworks API key"},
-	{"ai-gateway-api-key", "API key of the OpenAI-compatible gateway"},
 	{"tls-cert", "certificate PEM file for every host (tls-mode secret)"},
 	{"tls-key", "private key PEM file of the certificate (tls-mode secret)"},
 	{"postgres-owner-password", "password of the PostgreSQL owner role"},
@@ -917,6 +989,14 @@ var secretFlags = []struct{ flag, usage string }{
 	{"postgres-temporal-password", "password of the role of the bundled Temporal (with IAM sign-in and no --postgres-master-password, or postgres-provision false)"},
 	{"object-store-access-key-id", "object store access key id"},
 	{"object-store-secret-access-key", "object store secret access key"},
+}, aiSecretUsages()...)
+
+func aiSecretUsages() []struct{ flag, usage string } {
+	var usages []struct{ flag, usage string }
+	for _, flag := range aiSecretFlags() {
+		usages = append(usages, struct{ flag, usage string }{flag.name, flag.usage})
+	}
+	return usages
 }
 
 // secrets lists the Secrets and ConfigMaps that the values file names, with
@@ -934,6 +1014,11 @@ func (a *answers) secrets() []secretSpec {
 				{key: "client-secret", flag: "gitlab-client-secret", prompt: "secret of the GitLab OAuth application of the connect flow", env: "GITLAB_CLIENT_SECRET"},
 			}})
 		}
+	case a.scm == scmAzureDevOps:
+		specs = append(specs, secretSpec{name: azureDevOpsSecret, keys: []secretItem{
+			{key: "client-secret", flag: "azure-devops-client-secret", prompt: "client secret of the Entra app of Azure DevOps", env: "AZURE_DEVOPS_CLIENT_SECRET"},
+			{key: "webhook-secret", generate: true},
+		}})
 	case a.githubApp():
 		specs = append(specs, secretSpec{name: githubAppSecret, keys: []secretItem{
 			{key: "private-key", flag: "github-private-key", prompt: "GitHub App private key PEM file", file: true},
@@ -955,20 +1040,7 @@ func (a *answers) secrets() []secretSpec {
 		specs = append(specs, secretSpec{name: dexConnectorSecret, keys: []secretItem{{key: "GITHUB_CLIENT_SECRET", flag: "github-client-secret", prompt: "GitHub App client secret"}}})
 	}
 	specs = append(specs, a.caSecrets()...)
-	var aiKeys []secretItem
-	for _, provider := range append(a.aiProviderList(), a.valuesAIProviders...) {
-		switch provider {
-		case "anthropic":
-			aiKeys = append(aiKeys, secretItem{key: "anthropic-api-key", flag: "anthropic-api-key", prompt: "Anthropic API key"})
-		case "fireworks":
-			aiKeys = append(aiKeys, secretItem{key: "fireworks-api-key", flag: "fireworks-api-key", prompt: "Fireworks API key"})
-		case "openaiCompatible":
-			aiKeys = append(aiKeys, secretItem{key: "gateway-api-key", flag: "ai-gateway-api-key", prompt: "API key of the gateway"})
-		}
-	}
-	if len(aiKeys) > 0 {
-		specs = append(specs, secretSpec{name: aiSecret, keys: aiKeys})
-	}
+	specs = append(specs, a.aiSecrets()...)
 	if a.tlsMode == "secret" {
 		specs = append(specs, secretSpec{name: tlsSecretName, tls: true, keys: []secretItem{
 			{key: "tls.crt", flag: "tls-cert", prompt: "certificate PEM file for every host", file: true},
@@ -976,12 +1048,13 @@ func (a *answers) secrets() []secretSpec {
 		}})
 	}
 	if a.usesExternalPostgres() && !a.postgresTokenAuth() {
-		owned := a.postgresProvision != "false"
+		owned := a.postgresProvision != "false" || a.postgresMaster
 		role := func(key, flag, prompt string) secretItem {
-			return secretItem{key: key, flag: flag, prompt: prompt, generate: owned}
+			return secretItem{key: key, flag: flag, prompt: prompt, generate: owned && *a.secretInput(flag) == ""}
 		}
 		keys := []secretItem{
-			{key: "owner-password", flag: "postgres-owner-password", prompt: "password of the PostgreSQL owner role"},
+			{key: "owner-password", flag: "postgres-owner-password", prompt: "password of the PostgreSQL owner role",
+				generate: a.postgresMaster && *a.secretInput("postgres-owner-password") == ""},
 			role("app-password", "postgres-app-password", "password of the app role"),
 			role("readonly-password", "postgres-readonly-password", "password of the readonly role"),
 			role("vulndb-app-password", "postgres-vulndb-app-password", "password of the vulnerability database app role"),
@@ -1229,7 +1302,7 @@ func answerProblem(q question, answer string) string {
 	switch {
 	case q.choices != nil && !slices.Contains(q.choices, answer):
 		return fmt.Sprintf("%q is not one of %s", answer, strings.Join(q.choices, ", "))
-	case slices.Contains([]string{"github-owner-id", "github-app-id", "github-installation-id", "postgres-port"}, q.flag):
+	case slices.Contains([]string{"github-owner-id", "github-app-id", "postgres-port"}, q.flag):
 		if _, err := strconv.ParseUint(answer, 10, 64); err != nil {
 			return fmt.Sprintf("%q is not a number", answer)
 		}
@@ -1273,7 +1346,7 @@ func (a *answers) githubAppSteps() string {
 
 // readFromGitHubApp are the flags whose answers GitHub gives for an App id
 // and its private key.
-var readFromGitHubApp = []string{"--github-app-slug", "--github-client-id", "--github-owner-id", "--github-owner-type", "--github-installation-id"}
+var readFromGitHubApp = []string{"--github-app-slug", "--github-client-id", "--github-owner-id", "--github-owner-type"}
 
 // collect asks for every answer that no flag gave when p is a terminal,
 // fills defaults and checks the answers.
@@ -1293,6 +1366,12 @@ func (a *answers) collect(p *prompter) error {
 				return err
 			}
 			q = a.questions()[i]
+		}
+		if q.flag == "azure-organization-id" && *q.field == "" && a.azureCollectionHook != nil && !a.azureHookDone {
+			a.azureHookDone = true
+			if err := a.azureCollectionHook(); err != nil {
+				return err
+			}
 		}
 		if *q.field == "" && p != nil && !q.flagOnly {
 			if q.flag == "github-app-id" {
@@ -1334,9 +1413,7 @@ func (a *answers) collect(p *prompter) error {
 			}
 		}
 		if slices.ContainsFunc(missing, func(flag string) bool { return strings.HasPrefix(flag, "--github-") || flag == "--dex-github-org" }) {
-			hint += ". The questions write a GitHub.com install by default. For GitLab, pass --scm gitlab; for GitHub Enterprise Server, --scm github-enterprise; " +
-				"for Bitbucket Data Center, --scm bitbucket-datacenter. For Bitbucket Cloud or Azure DevOps, write the values by hand " +
-				"(the chart README and the source control guide), create their Secrets and run nullify selfhosted doctor -f and nullify selfhosted install -f <values> --apply"
+			hint += ". The questions write a GitHub.com install by default. For another system, pass --scm with one of " + strings.Join(scmModes[1:], ", ")
 		}
 		if slices.Contains(missing, "--github-app-id") && a.domain != "" {
 			hint += ". " + a.githubAppSteps()
@@ -1395,8 +1472,13 @@ func (a *answers) needsObjectStoreCIDRs() bool {
 // objectStoreEndpoint is the address of the external object store, as the
 // chart names it.
 func (a *answers) objectStoreEndpoint() string {
-	if a.storeEndpoint != "" {
+	switch {
+	case a.storeEndpoint != "":
 		return strings.TrimSuffix(a.storeEndpoint, "/")
+	case a.storeProvider == "gcs":
+		return "https://storage.googleapis.com"
+	case a.storeProvider == "azureBlob":
+		return "https://" + a.azureStorageAccount + ".blob.core.windows.net"
 	}
 	return "https://s3." + a.storeRegion + ".amazonaws.com"
 }
@@ -1454,16 +1536,11 @@ func (a *answers) validateObjectStoreCIDRs() error {
 }
 
 // refuseMixedSourceControl refuses the flags of another source control
-// system than --scm names, and Bitbucket Cloud, which the questions do not
-// write.
+// system than --scm names.
 func (a *answers) refuseMixedSourceControl() error {
-	if a.scm == "bitbucket" || a.scm == "bitbucket-cloud" {
-		return fmt.Errorf("%w: --scm %s: the questions do not write Bitbucket Cloud, and an air-gapped install cannot use it. "+
-			"For Bitbucket Data Center, pass --scm bitbucket-datacenter. For Bitbucket Cloud, write advanced.scm.bitbucket by hand (the source control guide)", ErrInvalidOption, a.scm)
-	}
 	github := map[string]string{
 		"github-base-url": a.githubBaseURL, "github-app-id": a.githubAppID, "github-app-slug": a.githubAppSlug, "github-client-id": a.githubClientID,
-		"github-owner-id": a.githubOwnerID, "github-owner-type": a.githubOwnerType, "github-installation-id": a.githubInstallationID, "dex-github-org": a.dexGitHubOrg,
+		"github-owner-id": a.githubOwnerID, "github-owner-type": a.githubOwnerType, "dex-github-org": a.dexGitHubOrg,
 	}
 	for _, flag := range []string{"github-private-key", "github-webhook-secret", "github-client-secret"} {
 		github[flag] = *a.secretInput(flag)
@@ -1482,8 +1559,14 @@ func (a *answers) refuseMixedSourceControl() error {
 	}{
 		{"GitHub", github, a.githubApp()},
 		{"GitLab", gitlab, a.scm == scmGitLab},
-		{"Bitbucket Data Center", map[string]string{"bitbucket-workspace-id": a.bitbucketWorkspaceID, "bitbucket-workspace-name": a.bitbucketWorkspaceName},
-			a.scm == scmBitbucketDataCenter},
+		{"Bitbucket", map[string]string{"bitbucket-workspace-id": a.bitbucketWorkspaceID, "bitbucket-workspace-name": a.bitbucketWorkspaceName},
+			a.scm == scmBitbucketDataCenter || a.scm == scmBitbucketCloud},
+		{"Bitbucket Data Center", map[string]string{"scm-host": a.scmHosts}, a.scm == scmBitbucketDataCenter},
+		{"Azure DevOps", map[string]string{"azure-organization-id": a.azureOrganizationID, "azure-organization-name": a.azureOrganizationName},
+			a.scm == scmAzureDevOps || a.scm == scmAzureDevOpsServer},
+		{"Azure DevOps Services", map[string]string{"azure-tenant-id": a.azureEntraTenantID, "azure-devops-client-id": a.azureDevOpsClientID,
+			"azure-devops-client-secret": *a.secretInput("azure-devops-client-secret")}, a.scm == scmAzureDevOps},
+		{"Azure DevOps Server", map[string]string{"azure-collection-url": a.azureCollectionURL, "azure-token": *a.secretInput("azure-token")}, a.scm == scmAzureDevOpsServer},
 		{"private server", map[string]string{"scm-cidrs": a.scmCIDRs, "scm-ca-file": a.scmCAFile}, a.privateServer()},
 	}
 	for _, family := range families {
@@ -1505,8 +1588,8 @@ func (a *answers) refuseMixedSourceControl() error {
 	return nil
 }
 
-// validatePrivateServer checks the answers of GitHub Enterprise Server and
-// Bitbucket Data Center, and normalizes the server CIDRs.
+// validatePrivateServer checks the address of the source control server, and
+// normalizes the server CIDRs.
 func (a *answers) validatePrivateServer() error {
 	if a.scm == scmGitHubEnterprise {
 		parsed, err := url.Parse(a.githubBaseURL)
@@ -1520,12 +1603,17 @@ func (a *answers) validatePrivateServer() error {
 		}
 		a.githubBaseURL = "https://" + parsed.Host
 	}
-	if a.scm == scmBitbucketDataCenter {
-		if a.identityMode != "oidc" {
-			return fmt.Errorf("%w: --scm bitbucket-datacenter has no Dex sign-in: use --identity-mode oidc", ErrInvalidOption)
+	if a.needsOIDC() && a.identityMode != "oidc" && !a.otherConnectors {
+		return fmt.Errorf("%w: --scm %s has no Dex sign-in: use --identity-mode oidc", ErrInvalidOption, a.scm)
+	}
+	for _, host := range splitList(a.scmHosts) {
+		if !serverHostPattern.MatchString(host) {
+			return fmt.Errorf("%w: --scm-host %q is not the DNS name of a server, such as bitbucket.example.com", ErrInvalidOption, host)
 		}
-		if !bitbucketWorkspaceIDPattern.MatchString(a.bitbucketWorkspaceID) {
-			return fmt.Errorf("%w: --bitbucket-workspace-id %q (letters, digits and dashes)", ErrInvalidOption, a.bitbucketWorkspaceID)
+	}
+	if a.azureCollectionURL != "" {
+		if host, name := splitCollection(a.azureCollectionURL); !serverHostPattern.MatchString(host) || name == "" {
+			return fmt.Errorf("%w: --azure-collection-url %q (want the https URL of a collection, https://azuredevops.example.com/DefaultCollection)", ErrInvalidOption, withoutURLSecrets(a.azureCollectionURL))
 		}
 	}
 
@@ -1535,8 +1623,8 @@ func (a *answers) validatePrivateServer() error {
 	}
 	for _, cidr := range cidrs {
 		prefix := netip.MustParsePrefix(cidr)
-		if a.scm == scmBitbucketDataCenter && (!prefix.Addr().Is4() || !prefix.Addr().IsPrivate() || prefix.Bits() < 16) {
-			return fmt.Errorf("%w: --scm-cidrs %q: Bitbucket Data Center takes private (RFC 1918) IPv4 ranges of /16 or narrower", ErrInvalidOption, cidr)
+		if a.connectedServer() && (!prefix.Addr().Is4() || !prefix.Addr().IsPrivate() || prefix.Bits() < 16) {
+			return fmt.Errorf("%w: --scm-cidrs %q: --scm %s takes private (RFC 1918) IPv4 ranges of /16 or narrower", ErrInvalidOption, cidr, a.scm)
 		}
 	}
 	if a.privateServer() && a.airgapped() && len(cidrs) == 0 && !a.valuesAnswered["scm-cidrs"] {
@@ -1546,7 +1634,7 @@ func (a *answers) validatePrivateServer() error {
 	return nil
 }
 
-// refuseSaaSSourceControl refuses GitHub.com and GitLab.com on an air-gapped
+// refuseSaaSSourceControl refuses source control on the internet for an air-gapped
 // install, as the chart does.
 func (a *answers) refuseSaaSSourceControl() error {
 	if !a.airgapped() {
@@ -1554,7 +1642,11 @@ func (a *answers) refuseSaaSSourceControl() error {
 	}
 	if a.scm == "" || a.scm == scmGitHub {
 		return fmt.Errorf("%w: an air-gapped install needs a source control server inside your network, and GitHub.com is on the internet: "+
-			"use --scm github-enterprise, gitlab (self-managed) or bitbucket-datacenter", ErrInvalidOption)
+			"use --scm github-enterprise, gitlab (self-managed), bitbucket-datacenter or azure-devops-server", ErrInvalidOption)
+	}
+	if a.scm == scmBitbucketCloud || a.scm == scmAzureDevOps {
+		return fmt.Errorf("%w: an air-gapped install needs a source control server inside your network, and --scm %s is on the internet: use --scm %s-%s", ErrInvalidOption, a.scm,
+			strings.TrimSuffix(a.scm, "-cloud"), map[string]string{scmBitbucketCloud: "datacenter", scmAzureDevOps: "server"}[a.scm])
 	}
 	if a.scm == scmGitLab && a.gitlabHost() == "gitlab.com" {
 		return fmt.Errorf("%w: an air-gapped install needs a source control server inside your network, and GitLab.com is on the internet: "+
@@ -1595,13 +1687,27 @@ func (a *answers) validate() error {
 	if a.scm == scmGitHub && strings.TrimSuffix(a.githubBaseURL, "/") != githubCom {
 		return invalid("--github-base-url %q is not GitHub.com: for GitHub Enterprise Server, pass --scm github-enterprise", a.githubBaseURL)
 	}
+	if a.bitbucketWorkspaceID != "" && !bitbucketWorkspaceIDPattern.MatchString(strings.Trim(a.bitbucketWorkspaceID, "{}")) {
+		return invalid("--bitbucket-workspace-id %q (letters, digits and dashes)", a.bitbucketWorkspaceID)
+	}
+	if a.scm == scmBitbucketCloud && a.webhooks == "relay" {
+		return invalid("--webhooks relay does not work with --scm bitbucket-cloud: the relay reads only a Bitbucket Data Center server. Use --webhooks direct")
+	}
 	if err := a.validatePrivateServer(); err != nil {
 		return err
+	}
+	if err := a.validateObjectStore(); err != nil {
+		return err
+	}
+	for i, kind := range packageMirrorKinds {
+		if mirror := a.packageMirrors[i]; mirror != "" && !packageMirrorPattern.MatchString(mirror) {
+			return invalid("--package-mirror-%s %q is not an https URL without a user, a query and a fragment", kind.key, withoutURLSecrets(mirror))
+		}
 	}
 	if err := a.refuseSaaSSourceControl(); err != nil {
 		return err
 	}
-	if a.awsIdentity() && a.awsRoleARN != "" && !awsRoleARN.MatchString(a.awsRoleARN) {
+	if a.cloudIdentity("eks") && a.awsRoleARN != "" && !awsRoleARN.MatchString(a.awsRoleARN) {
 		return invalid("--aws-role-arn %q is not the ARN of an IAM role (want arn:aws:iam::<account id>:role/<name>)", a.awsRoleARN)
 	}
 	if strings.Contains(a.domain, "://") || strings.Contains(a.domain, "/") {
@@ -1610,7 +1716,7 @@ func (a *answers) validate() error {
 	if _, err := mail.ParseAddress(a.adminEmail); err != nil && (a.adminEmail != "" || !a.valuesAnswered["admin-email"]) {
 		return invalid("--admin-email %q is not an email address", a.adminEmail)
 	}
-	for flag, number := range map[string]string{"github-owner-id": a.githubOwnerID, "github-app-id": a.githubAppID, "github-installation-id": a.githubInstallationID, "postgres-port": a.postgresPort} {
+	for flag, number := range map[string]string{"github-owner-id": a.githubOwnerID, "github-app-id": a.githubAppID, "postgres-port": a.postgresPort} {
 		if _, err := strconv.ParseUint(number, 10, 64); number != "" && err != nil {
 			return invalid("--%s %q is not a number", flag, number)
 		}
@@ -1708,81 +1814,8 @@ func (a *answers) validate() error {
 	if err := a.validateAI(); err != nil {
 		return err
 	}
-	features, err := a.featureValues()
-	if err != nil {
-		return err
-	}
-	if slices.Equal(a.aiProviderList(), []string{"bedrock"}) && !a.autofixOff && features["autofix"] != false {
-		add := "Add one (--ai-providers bedrock,fireworks or bedrock,anthropic)"
-		if a.licensePentests && features[productPentest] != false {
-			add = "Add Fireworks (--ai-providers bedrock,fireworks), which then receives the pentest prompts. " +
-				"bedrock,anthropic is enough for autofix but not for pentests: their attack steps never run on a Claude model"
-		}
-		return invalid("--ai-providers bedrock alone cannot run autofix: its sandboxes reach the model through a gateway that needs a provider with an API key. " +
-			add + ". Or turn autofix off with --features autofix=false")
-	}
-	return nil
-}
-
-func (a *answers) validateAI() error {
-	providers := a.aiProviderList()
-	seen := map[string]bool{}
-	for _, provider := range providers {
-		alone := provider == "openaiCompatible" || provider == aiProviderNullify
-		if !slices.Contains([]string{"anthropic", "bedrock", "fireworks", "openaiCompatible", aiProviderNullify}, provider) || (alone && len(providers) > 1) || seen[provider] {
-			return fmt.Errorf("%w: --ai-providers %q (anthropic, bedrock, fireworks, each once, openaiCompatible alone, nullify alone, or off)", ErrInvalidOption, a.aiProviders)
-		}
-		seen[provider] = true
-	}
-	p := a.installProfile()
-	switch {
-	case p.UsesNullifyGateway() && !a.nullifyGateway():
-		return fmt.Errorf("%w: --ai-providers %q: the licence takes the models from the Nullify AI gateway (ai.mode=nullifyGateway), which needs AI on and no provider of your own. Use --ai-providers nullify", ErrInvalidOption, a.aiProviders)
-	case a.nullifyGateway() && !p.UsesNullifyGateway():
-		return fmt.Errorf("%w: --ai-providers nullify needs a licence whose AI source is the Nullify AI gateway: give that licence with --license, or choose your own providers", ErrInvalidOption)
-	case p.UsesCustomerGateway() && providers != nil && !a.gateway():
-		return fmt.Errorf("%w: --ai-providers %q: the licence allows only your own gateway (ai.mode=customerGateway). Use --ai-providers openaiCompatible or off", ErrInvalidOption, a.aiProviders)
-	}
-	if slices.Contains(providers, "bedrock") && a.platform != "eks" {
-		return fmt.Errorf("%w: --ai-providers bedrock signs in with the workload identity of eks (IRSA or EKS Pod Identity); on %s use a gateway (openaiCompatible) in front of Bedrock", ErrInvalidOption, a.platform)
-	}
-	if p.IsAirgapped() && providers != nil && !a.gateway() {
-		return fmt.Errorf("%w: the airgapped profile reaches only an in-network gateway: --ai-providers openaiCompatible or off", ErrInvalidOption)
-	}
-
-	catalog := a.catalog
-	if catalog == nil {
-		catalog = DefaultCatalog()
-	}
-	allowed := catalog.BYOKModelIDs
-	if a.nullifyGateway() {
-		allowed = nullifyGatewayModels
-	}
-	if a.gateway() && (a.aiModelSpec != "" || !a.valuesAnswered["ai-model"]) {
-		model, err := parseModel(a.aiModelSpec)
-		if err != nil {
-			return err
-		}
-		id := model["id"].(string)
-		if !slices.Contains(allowed, id) && a.aiModelSpec != a.valuesGiven["ai-model"] {
-			return fmt.Errorf("%w: --ai-model %q (the id is one of %s)", ErrInvalidOption, id, strings.Join(allowed, ", "))
-		}
-		a.aiModel = model
-		allowed = []string{id}
-	}
-	if slices.Contains(providers, "bedrock") && (a.bedrockModelSpec != "" || !a.valuesAnswered["bedrock-models"]) {
-		models, err := parseBedrockModels(a.bedrockModelSpec, allowed)
-		if err != nil {
-			return err
-		}
-		a.bedrockModels = models
-	}
-	for flag, model := range map[string]string{"model-small": a.modelSmall, "model-standard": a.modelStandard, "model-large": a.modelLarge} {
-		if model != "" && !slices.Contains(allowed, model) && model != a.valuesGiven[flag] {
-			return fmt.Errorf("%w: --%s %q (one of %s)", ErrInvalidOption, flag, model, strings.Join(allowed, ", "))
-		}
-	}
-	return nil
+	_, err = a.featureValues()
+	return err
 }
 
 // featureValues reads --features: name=true|false pairs.
@@ -1791,11 +1824,12 @@ func (a *answers) featureValues() (map[string]any, error) {
 	if a.features == "" {
 		return features, nil
 	}
+	known := a.chartCatalog().featureNames()
 	for _, pair := range strings.Split(a.features, ",") {
 		feature, state, _ := strings.Cut(strings.TrimSpace(pair), "=")
 		on, err := strconv.ParseBool(state)
-		if err != nil || !slices.Contains(knownFeatures, feature) {
-			return nil, fmt.Errorf("%w: --features %q (name=true|false with names %s)", ErrInvalidOption, pair, strings.Join(knownFeatures, ", "))
+		if err != nil || !slices.Contains(known, feature) {
+			return nil, fmt.Errorf("%w: --features %q (name=true|false with names %s)", ErrInvalidOption, pair, strings.Join(known, ", "))
 		}
 		features[feature] = on
 	}
@@ -1867,14 +1901,19 @@ func (a *answers) values() map[string]any {
 	}
 
 	if registry := strings.TrimRight(a.imageRegistry, "/"); registry != "" {
-		images := map[string]any{"registry": registry, "mirror": registry + "/nullify/third-party"}
+		images := map[string]any{"registry": registry, "mirror": thirdPartyMirror(registry)}
 		if a.imagePullSecret != "" {
 			images["pullSecrets"] = []any{map[string]any{"name": a.imagePullSecret}}
 		}
 		advanced["images"] = images
 	}
-	if a.awsIdentity() && a.awsRoleARN != "" {
-		advanced["workloadIdentity"] = map[string]any{"aws": map[string]any{"roleArn": a.awsRoleARN}}
+	for _, identity := range []struct{ platform, path, value string }{
+		{"eks", "aws.roleArn", a.awsRoleARN}, {"gke", "gcp.serviceAccount", a.gcpServiceAccount},
+		{"aks", "azure.clientId", a.azureClientID}, {"aks", "azure.tenantId", a.azureTenantID},
+	} {
+		if identity.value != "" && a.cloudIdentity(identity.platform) {
+			setPath(advanced, "workloadIdentity."+identity.path, identity.value)
+		}
 	}
 	if a.keysSecret != "" {
 		advanced["keys"] = map[string]any{"existingSecret": keysSecretName}
@@ -1893,9 +1932,7 @@ func (a *answers) values() map[string]any {
 		temporal["postgresql"] = map[string]any{"user": a.temporalRole(), "existingSecret": a.temporalSecretName()}
 		advanced["temporal"] = temporal
 	}
-	if a.scm == scmGitLab {
-		a.gitlabAdvanced(advanced)
-	}
+	a.sourceControlAdvanced(advanced)
 	if a.profile != "minimal" && a.chartBackup() {
 		advanced["backup"] = map[string]any{"enabled": true, "bucket": a.bucketPrefix + "-backups"}
 	}
@@ -1913,9 +1950,7 @@ func (a *answers) values() map[string]any {
 		if a.scmCAFile != "" {
 			advanced["trust"] = map[string]any{"caConfigMap": a.scmCAConfigMap()}
 		}
-		if a.scm == scmBitbucketDataCenter {
-			a.bitbucketDataCenterAdvanced(advanced, serverCIDRs)
-		} else if len(serverCIDRs) > 0 {
+		if len(serverCIDRs) > 0 && !a.connectedServer() {
 			networkPolicy["allowedEgressCIDRs"] = serverCIDRs
 		}
 	}
@@ -1938,14 +1973,37 @@ func (a *answers) values() map[string]any {
 		advanced["vulnDatabase"] = map[string]any{"toolData": map[string]any{
 			"source": "bundle", "bundleBucket": a.bucketPrefix + toolDataBucketSuffix, "bundleVersion": a.vulndbBundleVersion,
 		}}
-		if a.sbomImageMirror != "" {
-			advanced["sbom"] = map[string]any{"imageMirror": map[string]any{"host": a.sbomImageMirror}}
+	}
+	if a.sbomImageMirror != "" {
+		setPath(advanced, "sbom.imageMirror.host", a.sbomImageMirror)
+	}
+	for i, kind := range packageMirrorKinds {
+		if a.packageMirrors[i] != "" {
+			setPath(advanced, "sbom.packageMirrors."+kind.key, a.packageMirrors[i])
 		}
+	}
+	if a.publicGitHubSecret != "" {
+		setPath(advanced, "scpm.publicGitHubToken.existingSecret", a.publicGitHubSecret)
 	}
 	if exposure := a.exposureValues(); exposure != nil {
 		values["exposure"] = exposure
 	}
+	if a.evaluation() {
+		setPath(advanced, "api.replicas", 1)
+		setPath(advanced, "sandbox.dns.replicas", 1)
+		if a.temporalAddress == "" {
+			setPath(advanced, "temporal.bundled.replicas", map[string]any{"frontend": 1, "history": 1, "matching": 1, "worker": 1})
+		}
+	}
 	return values
+}
+
+// evaluation reports an install for a small cluster, with one replica of each
+// component. The profile minimal is also the answer when nobody gave one, so an
+// external database, which a Terraform overlay gives, keeps the replicas of the
+// chart.
+func (a *answers) evaluation() bool {
+	return a.profile == "minimal" && a.usesInternalPostgres()
 }
 
 // privateCA returns the ConfigMap and the key of the CA of --private-ca-file.
@@ -1995,16 +2053,42 @@ func (a *answers) serverCIDRs() []string {
 	return strings.Split(a.scmCIDRs, ",")
 }
 
-// bitbucketDataCenterAdvanced adds the tenant and the private ranges of a
-// Bitbucket Data Center server to advanced. The chart holds no Bitbucket
-// credential: an admin connects the server in the web app.
-func (a *answers) bitbucketDataCenterAdvanced(advanced map[string]any, cidrs []string) {
-	workspace := map[string]any{"workspaceId": a.bitbucketWorkspaceID}
-	if a.bitbucketWorkspaceName != "" {
-		workspace["workspaceName"] = a.bitbucketWorkspaceName
+// needsOIDC reports a source control system that Dex cannot sign people in with.
+func (a *answers) needsOIDC() bool {
+	return a.scm == scmBitbucketCloud || a.scm == scmAzureDevOps || a.connectedServer()
+}
+
+// sourceControlAdvanced adds the tenant and the settings of the source control
+// system to advanced. The values of GitHub are in github. The chart holds no
+// credential of a system that an administrator connects in the web app.
+func (a *answers) sourceControlAdvanced(advanced map[string]any) {
+	server := func(hosts []string) map[string]any {
+		return map[string]any{"hosts": hosts, "privateCIDRs": a.serverCIDRs()}
 	}
-	advanced["tenant"] = map[string]any{"provider": "Bitbucket", "bitbucket": workspace}
-	advanced["scm"] = map[string]any{"bitbucketDataCenter": map[string]any{"privateCIDRs": cidrs}}
+	bitbucket := map[string]any{"workspaceId": strings.Trim(a.bitbucketWorkspaceID, "{}")}
+	if a.bitbucketWorkspaceName != "" {
+		bitbucket["workspaceName"] = a.bitbucketWorkspaceName
+	}
+	organization := map[string]any{"organizationId": a.azureOrganizationID, "organizationName": a.azureOrganizationName}
+
+	switch a.scm {
+	case scmGitLab:
+		a.gitlabAdvanced(advanced)
+	case scmBitbucketCloud:
+		advanced["tenant"] = map[string]any{"provider": "Bitbucket", "bitbucket": bitbucket}
+		advanced["scm"] = map[string]any{"bitbucket": map[string]any{"enabled": true}}
+	case scmBitbucketDataCenter:
+		advanced["tenant"] = map[string]any{"provider": "Bitbucket", "bitbucket": bitbucket}
+		advanced["scm"] = map[string]any{"bitbucketDataCenter": server(splitList(a.scmHosts))}
+	case scmAzureDevOps:
+		organization["tenantId"] = a.azureEntraTenantID
+		advanced["tenant"] = map[string]any{"provider": "Azure", "azureDevOps": organization}
+		advanced["scm"] = map[string]any{"azureDevOps": map[string]any{"enabled": true, "tenantId": a.azureEntraTenantID, "clientId": a.azureDevOpsClientID, "existingSecret": azureDevOpsSecret}}
+	case scmAzureDevOpsServer:
+		host, _ := splitCollection(a.azureCollectionURL)
+		advanced["tenant"] = map[string]any{"provider": "Azure", "azureDevOps": organization}
+		advanced["scm"] = map[string]any{"azureDevOpsServer": server(splitList(host))}
+	}
 }
 
 // gitlabAdvanced adds the tenant, the token path and the connect flow of
@@ -2057,7 +2141,7 @@ func (a *answers) ingressValues() map[string]any {
 		ingress["gateway"] = map[string]any{"parentRefs": []any{gatewayParentRef(a.gatewayParent)}}
 		return ingress
 	}
-	if a.ingressClass != "" && a.ingressClass != presetIngressClass(a.platform) {
+	if a.ingressClass != "" && a.ingressClass != a.preset().Ingress {
 		ingress["className"] = a.ingressClass
 	}
 	return ingress
@@ -2073,19 +2157,59 @@ func gatewayParentRef(spec string) map[string]any {
 	return parent
 }
 
+// groupRole is a group of the identity provider and the role of its members.
+type groupRole struct{ flag, group, role string }
+
+// givenGroups are the groups of the answers.
+func (a *answers) givenGroups() []groupRole {
+	return slices.DeleteFunc([]groupRole{{"admin-group", a.adminGroup, "admin"}, {"member-group", a.memberGroup, "member"}},
+		func(m groupRole) bool { return m.group == "" })
+}
+
+// roleMappingWith adds a group with its role to an identity.roleMapping that does
+// not have it.
+func roleMappingWith(list []any, group, role string) []any {
+	if slices.ContainsFunc(list, func(item any) bool { m := asMap(item); return m["group"] == group && m["role"] == role }) {
+		return list
+	}
+	return append(slices.Clone(list), map[string]any{"group": group, "role": role})
+}
+
+// signInText says who can sign in to a new install.
+func (a *answers) signInText() string {
+	admin := firstNonEmpty(a.adminEmail, "group "+a.adminGroup)
+	others := "nobody else has a role yet: map your groups in identity.roleMapping, or set identity.defaultRole"
+	members := firstNonEmpty(a.dexGitHubOrg, a.gitlabGroupName)
+	switch {
+	case a.identityMode == "oidc" && a.memberGroup != "":
+		others = "group " + a.memberGroup + " signs in as member"
+	case a.identityMode != "oidc" && members != "" && a.defaultRole != "" && a.defaultRole != defaultRoleNone:
+		others = "members of " + members + " sign in as " + a.defaultRole
+	}
+	return "Sign-in: " + admin + " is administrator; " + others + "."
+}
+
 func (a *answers) identityValues() map[string]any {
 	if a.identityMode == "oidc" {
 		identity := map[string]any{"mode": "oidc", "issuerURL": a.oidcIssuer, "clientId": a.oidcClientID, "clientSecretSecret": oidcSecret}
-		if a.adminGroup != "" {
-			identity["roleMapping"] = []any{map[string]any{"group": a.adminGroup, "role": "admin"}}
+		var mapping []any
+		for _, m := range a.givenGroups() {
+			mapping = roleMappingWith(mapping, m.group, m.role)
+		}
+		if len(mapping) > 0 {
+			identity["roleMapping"] = mapping
 		}
 		return identity
 	}
-	if a.scm == scmFromValues || a.otherConnectors {
+	if a.needsOIDC() || a.otherConnectors {
 		return map[string]any{"mode": "dex"}
 	}
+	defaultRole := a.defaultRole
+	if defaultRole == defaultRoleNone {
+		defaultRole = ""
+	}
 	if a.scm == scmGitLab {
-		return map[string]any{"mode": "dex", "dex": map[string]any{
+		return map[string]any{"mode": "dex", "defaultRole": defaultRole, "dex": map[string]any{
 			"connectorSecret": dexConnectorSecret,
 			"connectors": []any{map[string]any{"type": "gitlab", "id": "gitlab", "name": "GitLab", "config": map[string]any{
 				"baseURL":      a.gitlabBaseURL,
@@ -2109,7 +2233,7 @@ func (a *answers) identityValues() map[string]any {
 			config["rootCA"] = scmCAMountPath
 		}
 	}
-	return map[string]any{"mode": "dex", "dex": map[string]any{
+	return map[string]any{"mode": "dex", "defaultRole": defaultRole, "dex": map[string]any{
 		"connectorSecret": dexConnectorSecret,
 		"connectors":      []any{connector},
 	}}
@@ -2132,9 +2256,6 @@ func (a *answers) githubValues() map[string]any {
 	if a.githubAppSlug != "" {
 		github["appSlug"] = a.githubAppSlug
 	}
-	if a.githubInstallationID != "" {
-		github["installationId"] = a.githubInstallationID
-	}
 	return github
 }
 
@@ -2143,9 +2264,18 @@ func (a *answers) objectStoreValues() map[string]any {
 	if !a.externalStore() {
 		return store
 	}
-	external := map[string]any{"provider": a.storeProvider, "region": a.storeRegion, "auth": "accessKey", "accessKey": map[string]any{"existingSecret": objectStoreSecret}}
+	external := map[string]any{"provider": a.storeProvider, "auth": "accessKey", "accessKey": map[string]any{"existingSecret": objectStoreSecret}}
 	if a.storeWorkloadIdentity() {
-		external = map[string]any{"provider": a.storeProvider, "region": a.storeRegion, "auth": "workloadIdentity", "createBuckets": false}
+		external = map[string]any{"provider": a.storeProvider, "auth": "workloadIdentity", "createBuckets": false}
+	}
+	if a.storeRegion != "" {
+		external["region"] = a.storeRegion
+	}
+	if a.gcsSignerEmail != "" {
+		external["gcs"] = map[string]any{"signerEmail": a.gcsSignerEmail}
+	}
+	if a.azureStorageAccount != "" {
+		external["azureBlob"] = map[string]any{"account": a.azureStorageAccount}
 	}
 	if a.storeProvider == "s3Compatible" {
 		external["endpoint"] = a.storeEndpoint
@@ -2153,56 +2283,6 @@ func (a *answers) objectStoreValues() map[string]any {
 	}
 	store["external"] = external
 	return store
-}
-
-// aiValues writes ai.providers in the order of --ai-providers, the primary
-// first, each with its key in the Secret nullify-ai, and the model of each
-// role that an answer sets.
-func (a *answers) aiValues() map[string]any {
-	providers := a.aiProviderList()
-	if a.aiProviders == "" {
-		return map[string]any{}
-	}
-	if providers == nil {
-		return map[string]any{"enabled": false}
-	}
-	list := make([]any, 0, len(providers))
-	for _, provider := range providers {
-		if provider == aiProviderNullify {
-			continue
-		}
-		entry := map[string]any{"type": aiProviderTypeOf[provider]}
-		switch provider {
-		case "anthropic":
-			entry["auth"] = map[string]any{"apiKeySecret": map[string]any{"name": aiSecret, "key": "anthropic-api-key"}}
-		case "fireworks":
-			entry["auth"] = map[string]any{"apiKeySecret": map[string]any{"name": aiSecret, "key": "fireworks-api-key"}}
-		case "openaiCompatible":
-			entry["baseURL"] = a.aiBaseURL
-			entry["auth"] = map[string]any{"apiKeySecret": map[string]any{"name": aiSecret, "key": "gateway-api-key"}}
-			entry["models"] = []any{a.aiModel}
-		case "bedrock":
-			entry["region"] = a.bedrockRegion
-			entry["auth"] = map[string]any{"workloadIdentity": true}
-			entry["models"] = a.bedrockModels
-		}
-		list = append(list, entry)
-	}
-	ai := map[string]any{"enabled": true, "providers": list}
-	if a.nullifyGateway() {
-		ai["mode"] = string(AIModeNullifyGateway)
-	}
-
-	roles := map[string]any{}
-	for role, model := range map[string]string{"small": a.modelSmall, "standard": a.modelStandard, "large": a.modelLarge} {
-		if model != "" {
-			roles[role] = map[string]any{"model": model}
-		}
-	}
-	if len(roles) > 0 {
-		ai["roles"] = roles
-	}
-	return ai
 }
 
 // writeValues writes the values file of the answers.
@@ -2290,7 +2370,7 @@ func (a *answers) nextSteps(k *kube) string {
 		lines = append(lines, "  "+k.kubectlHint("apply -f "+a.keysSecret)+"   # the wrapping key; keep a copy offline")
 	}
 	if a.storeWorkloadIdentity() {
-		lines = append(lines, "Amazon S3: the release makes no buckets and no IAM role. Before the install, make them; the preview of nullify selfhosted setup -f "+a.output+" lists the bucket names.")
+		lines = append(lines, "Object store: the release makes no buckets, and gives its cloud identity no access. Do both before the install; the preview of nullify selfhosted setup -f "+a.output+" lists the names.")
 		if a.platform == "eks" && a.awsRoleARN == "" {
 			lines = append(lines, "  --aws-role-arn is empty: make an EKS Pod Identity association for each ServiceAccount of the release, or set the role for IRSA.")
 		}
@@ -2301,6 +2381,8 @@ func (a *answers) nextSteps(k *kube) string {
 		return strings.Join(append(lines, a.gitlabSteps(k, app)...), "\n") + "\n"
 	case scmBitbucketDataCenter:
 		return strings.Join(append(lines, a.bitbucketDataCenterSteps(app)...), "\n") + "\n"
+	case scmBitbucketCloud, scmAzureDevOps, scmAzureDevOpsServer:
+		return strings.Join(append(lines, a.connectSteps(app)...), "\n") + "\n"
 	}
 	webhook := "webhook URL " + a.webhookOrigin(app) + githubWebhookPath
 	if a.webhooks == "relay" {
@@ -2330,6 +2412,21 @@ func (a *answers) bitbucketDataCenterSteps(app string) []string {
 			"with its https URL, an HTTP access token and the project keys; " + hook + ".",
 		"Bitbucket must trust the CA of " + app + " to deliver webhooks. Source control guide: Bitbucket, Trust, in both directions.",
 	}
+}
+
+// connectSteps are the steps after the install of a system that an administrator
+// connects in the web app.
+func (a *answers) connectSteps(app string) []string {
+	connect := map[string]string{
+		scmBitbucketCloud:    "Bitbucket Cloud: after the install, connect the workspace " + a.bitbucketWorkspaceName + " with an access token of the workspace",
+		scmAzureDevOps:       "Azure DevOps: add the Entra app " + a.azureDevOpsClientID + " to the organization " + a.azureOrganizationName + ". After the install, connect the organization",
+		scmAzureDevOpsServer: "Azure DevOps Server: after the install, connect the collection " + a.azureCollectionURL + " with a personal access token",
+	}[a.scm]
+	steps := []string{connect + " in the web app, as " + firstNonEmpty(a.adminEmail, "an administrator") + ": Settings, Connectors, Source control connections."}
+	if a.scm == scmAzureDevOpsServer {
+		steps = append(steps, "Azure DevOps Server must trust the CA of "+app+" to deliver its events. Source control guide: Azure DevOps, Trust, in both directions.")
+	}
+	return steps
 }
 
 // gitlabSteps are the steps in GitLab and the notes on trust and egress that
@@ -2414,33 +2511,6 @@ func writeKeysSecret(path string) error {
 	return nil
 }
 
-// parseModel reads id:inputUSD:outputUSD, the priced model of an
-// OpenAI-compatible gateway. Budget admission prices every call with it.
-// parseBedrockModels reads --bedrock-models: id=wire:inputUSD:outputUSD,
-// comma-separated. The wire (a Bedrock model id or inference profile) can
-// contain colons, so the prices are the last two fields.
-func parseBedrockModels(spec string, allowed []string) ([]any, error) {
-	var models []any
-	for _, item := range strings.Split(spec, ",") {
-		id, rest, ok := strings.Cut(strings.TrimSpace(item), "=")
-		fields := strings.Split(rest, ":")
-		if !ok || id == "" || len(fields) < 3 {
-			return nil, fmt.Errorf("%w: --bedrock-models %q (want id=wire:inputUSD:outputUSD, comma-separated)", ErrInvalidOption, item)
-		}
-		if !slices.Contains(allowed, id) {
-			return nil, fmt.Errorf("%w: --bedrock-models %q (the id is one of %s)", ErrInvalidOption, id, strings.Join(allowed, ", "))
-		}
-		wire := strings.Join(fields[:len(fields)-2], ":")
-		in, inErr := strconv.ParseFloat(fields[len(fields)-2], 64)
-		out, outErr := strconv.ParseFloat(fields[len(fields)-1], 64)
-		if wire == "" || inErr != nil || outErr != nil || in <= 0 || out <= 0 {
-			return nil, fmt.Errorf("%w: --bedrock-models %q needs a wire and positive prices", ErrInvalidOption, item)
-		}
-		models = append(models, map[string]any{"id": id, "wire": wire, "pricing": map[string]any{"input": in, "output": out}})
-	}
-	return models, nil
-}
-
 // nonzeroCIDRs checks a comma-separated CIDR list of --flag and returns it
 // masked, without spaces.
 func nonzeroCIDRs(flag, list string) (string, error) {
@@ -2458,19 +2528,6 @@ func nonzeroCIDRs(flag, list string) (string, error) {
 	return strings.Join(cidrs, ","), nil
 }
 
-func parseModel(spec string) (map[string]any, error) {
-	parts := strings.Split(spec, ":")
-	if len(parts) != 3 || parts[0] == "" {
-		return nil, fmt.Errorf("%w: --ai-model %q (want id:inputUSD:outputUSD)", ErrInvalidOption, spec)
-	}
-	in, inErr := strconv.ParseFloat(parts[1], 64)
-	out, outErr := strconv.ParseFloat(parts[2], 64)
-	if inErr != nil || outErr != nil || in <= 0 || out <= 0 {
-		return nil, fmt.Errorf("%w: --ai-model %q needs positive prices", ErrInvalidOption, spec)
-	}
-	return map[string]any{"id": parts[0], "pricing": map[string]any{"input": in, "output": out}}, nil
-}
-
 // secretData resolves the data of a Secret: generated values for the keys
 // Nullify owns, else the customer's input (a literal, file:<path> or
 // env:<variable>; a path for a file key).
@@ -2486,6 +2543,9 @@ func (a *answers) secretData(spec secretSpec) (map[string]string, error) {
 			continue
 		}
 		input := key.path
+		if input == "" {
+			input = key.input
+		}
 		if key.flag != "" {
 			input = *a.secretInput(key.flag)
 		}
@@ -2554,12 +2614,13 @@ func answerFlags(f *pflag.FlagSet, a *answers) {
 // a. It leaves the answers as they were.
 func (a *answers) allQuestions() []question {
 	saved := *a
+	a.ai = [aiKindCount]aiAnswer{}
 	a.platform, a.profile, a.ingressMode, a.tlsMode, a.identityMode = "eks", string(ConnectivityAirgapped), "gateway", "certManager", "oidc"
 	a.postgresMode, a.storeMode, a.storeProvider = string(PostgresModeExternal), "external", "s3Compatible"
-	a.aiProviders, a.observabilityMode, a.createSecrets = "openaiCompatible", "otlp", false
+	a.aiProviders, a.observabilityMode, a.createSecrets = strings.Join(aiKindNames(anyAIKind), ","), "otlp", false
 	a.imageRegistry = "registry.example.com"
 	all := a.questions()
-	a.postgresProvider, a.postgresAuth, a.storeProvider, a.aiProviders = "aurora", "rdsIam", "s3", "bedrock"
+	a.postgresProvider, a.postgresAuth, a.storeProvider = "aurora", "rdsIam", "s3"
 	all = append(all, a.questions()...)
 	a.ingressMode, a.identityMode, a.postgresMode, a.storeMode = "ingress", "dex", string(PostgresModeInternal), "internal"
 	a.ingressClass = "alb"
@@ -2568,7 +2629,11 @@ func (a *answers) allQuestions() []question {
 	all = append(all, a.questions()...)
 	a.platform, a.profile, a.observabilityMode = "onprem", "minimal", "bundled"
 	all = append(all, a.questions()...)
-	for _, scm := range []string{scmGitLab, scmGitHubEnterprise, scmBitbucketDataCenter} {
+	for _, cloud := range []struct{ platform, store string }{{"gke", "gcs"}, {"aks", "azureBlob"}} {
+		a.platform, a.storeMode, a.storeProvider = cloud.platform, "external", cloud.store
+		all = append(all, a.questions()...)
+	}
+	for _, scm := range scmModes {
 		a.scm = scm
 		all = append(all, a.questions()...)
 	}
@@ -2585,12 +2650,35 @@ func secretInputFlags(f *pflag.FlagSet, a *answers) {
 	}
 }
 
-// presetIngressClass is the IngressClass that the chart takes for the
-// platform when ingress.className is empty.
-func presetIngressClass(platform string) string {
-	preset, _ := presetOf(platform)
-	return preset.ingressClass
+// chartCatalog is the catalog of the chart that takes the answers, else
+// DefaultCatalog.
+func (a *answers) chartCatalog() *Catalog {
+	if a.catalog != nil {
+		return a.catalog
+	}
+	return DefaultCatalog()
 }
+
+// readCatalog takes the catalog of the chart that needs no cluster: --chart, or
+// the newest release in the cache of this machine.
+func (a *answers) readCatalog(ctx context.Context, s *settings, stderr io.Writer) error {
+	if a.catalog != nil {
+		return nil
+	}
+	chart, err := s.chartWithoutCluster()
+	if errors.Is(err, ErrNoChart) {
+		_, _ = fmt.Fprintln(stderr, "NOTE: this machine has no chart, so the models, the features and the platform defaults are those of the CLI. Give --chart to read those of the chart that you install.")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	a.catalog, err = s.loadCatalog(ctx, chart)
+	return err
+}
+
+// preset is what the chart takes for the platform when a value is empty.
+func (a *answers) preset() PlatformPreset { return a.chartCatalog().Platforms[a.platform] }
 
 // awsDatabase is true for a database on RDS or Aurora, which can take RDS IAM
 // sign-in.
@@ -2642,20 +2730,49 @@ func (a *answers) postgresValuesAuth() bool {
 	return a.usesExternalPostgres() && slices.Contains([]string{"cloudSqlIam", "azureAd"}, a.valuesGiven["postgres-auth"])
 }
 
-// storeWorkloadIdentity is true when the release signs in to Amazon S3 with
-// the IAM role of its ServiceAccounts (advanced.workloadIdentity, which the
-// eks infra overlay sets), not with an access key.
+// storeWorkloadIdentity is true when the release signs in to the object store with
+// the cloud identity of its ServiceAccounts (advanced.workloadIdentity, which the
+// infra overlays set), not with an access key.
 func (a *answers) storeWorkloadIdentity() bool {
-	return a.external(a.storeMode) && a.storeProvider == "s3" && a.storeAuth == "workloadIdentity"
+	return a.externalStore() && (a.storeProvider == "gcs" || a.storeProvider == "azureBlob" || a.storeProvider == "s3" && a.storeAuth == "workloadIdentity")
+}
+
+// storeCloud is the platform whose identity signs in to the object store, or empty.
+func (a *answers) storeCloud() string {
+	if !a.storeWorkloadIdentity() {
+		return ""
+	}
+	return map[string]string{"s3": "eks", "gcs": "gke", "azureBlob": "aks"}[a.storeProvider]
+}
+
+var azureAccountPattern = regexp.MustCompile(`^[a-z0-9]{3,24}$`)
+
+// validateObjectStore refuses a store that takes only a cloud identity on a platform
+// that does not give it. A values file can give an identity that the questions do
+// not know.
+func (a *answers) validateObjectStore() error {
+	if cloud := a.storeCloud(); a.storeProvider != "s3" && cloud != "" && cloud != a.platform && a.storeProvider != a.valuesGiven["object-store-provider"] {
+		return fmt.Errorf("%w: --object-store-provider %s signs in only with the workload identity of %s: on %s, use an S3-compatible store (--object-store-provider s3Compatible)", ErrInvalidOption, a.storeProvider, cloud, a.platform)
+	}
+	if a.azureStorageAccount != "" && !azureAccountPattern.MatchString(a.azureStorageAccount) {
+		return fmt.Errorf("%w: --azure-storage-account %q is not the name of a storage account (3 to 24 letters and digits)", ErrInvalidOption, a.azureStorageAccount)
+	}
+	return nil
 }
 
 // awsRoleARN matches the ARN of an IAM role in each AWS partition.
 var awsRoleARN = regexp.MustCompile(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$`)
 
-// awsIdentity reports an EKS release whose ServiceAccounts call AWS: Amazon S3,
-// Amazon RDS with IAM sign-in, or Amazon Bedrock.
-func (a *answers) awsIdentity() bool {
-	return a.platform == "eks" && (a.storeWorkloadIdentity() || a.awsDatabase() && a.postgresAuth == "rdsIam" || slices.Contains(a.aiProviderList(), "bedrock"))
+// cloudIdentity reports a release on the platform whose ServiceAccounts sign in to
+// its cloud: for the object store, the database or the models.
+func (a *answers) cloudIdentity(platform string) bool {
+	if a.platform != platform {
+		return false
+	}
+	database := platform == "eks" && a.awsDatabase() && a.postgresAuth == "rdsIam"
+	return database || a.storeCloud() == platform || slices.ContainsFunc(a.aiKindIDs(), func(id aiKindID) bool {
+		return aiKinds[id].platform == platform && a.aiSignIn(id) == signInWorkloadIdentity
+	})
 }
 
 // awsDefault is onEKS on the platform eks, where the infra module gives the
@@ -2668,10 +2785,13 @@ func awsDefault(platform, onEKS, other string) string {
 }
 
 // storeProviderDefault is the object store provider that the questions
-// offer first: s3Compatible on the platforms whose store has an
+// offer first: the store of the cloud on gke and aks, s3Compatible on the platforms whose store has an
 // S3-compatible API with access keys (OCI Object Storage, IBM Cloud Object
 // Storage, OSS and the OpenShift Data Foundation store), s3 elsewhere.
 func storeProviderDefault(platform string) string {
+	if own := map[string]string{"gke": "gcs", "aks": "azureBlob"}[platform]; own != "" {
+		return own
+	}
 	if slices.Contains([]string{"oke", "iks", "ack", "openshift"}, platform) {
 		return "s3Compatible"
 	}
@@ -2705,6 +2825,12 @@ var entraHosts = []string{"login.microsoftonline.com", "sts.windows.net", "login
 func entraIssuer(issuer string) bool {
 	return slices.Contains(entraHosts, strings.ToLower(hostOf(issuer)))
 }
+
+// defaultRoles are the answers of --default-role. defaultRoleNone lets only the
+// people of a mapped group and the first administrator sign in.
+var defaultRoles = []string{"viewer", "member", defaultRoleNone}
+
+const defaultRoleNone = "none"
 
 func adminGroupPrompt(issuer string) string {
 	if entraIssuer(issuer) {

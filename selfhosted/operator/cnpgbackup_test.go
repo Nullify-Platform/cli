@@ -1,9 +1,11 @@
 package operator
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +74,7 @@ func TestAnUpgradeWithoutDumpsNeedsAGoodCNPGBackup(t *testing.T) {
 
 		checkBackups(t.Context(), testKube(), values, onlyRecovery, time.Now(), r)
 
+		r.results = slices.DeleteFunc(r.results, func(result checkResult) bool { return result.check == scheduledBackupCheck })
 		require.Len(t, r.results, 2)
 		if onlyRecovery {
 			require.Error(t, r.result())
@@ -94,7 +97,7 @@ func TestBackupInClusterTakesACNPGBaseBackup(t *testing.T) {
 				{match: "kubectl*get backups.postgresql.cnpg.io nullify-pg-manual-*", out: `{"status":` + tt.status + `}`},
 			})
 
-			err := backupInCluster(t.Context(), testKube(), values, "1m")
+			_, err := backupInCluster(t.Context(), testKube(), values, "1m")
 
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
@@ -162,6 +165,40 @@ func TestAnUpgradeWithoutDumpsNeedsAReadableCNPGCluster(t *testing.T) {
 			checkBackups(t.Context(), testKube(), values, tt.onlyRecovery, time.Now(), r)
 
 			require.ErrorIs(t, r.result(), tt.wantErr)
+		})
+	}
+}
+
+func TestCheckBackupsNamesABackupThatCannotRestoreALostCluster(t *testing.T) {
+	const completed = `{"items":[{"metadata":{"name":"nullify-backup"},"status":{"lastSuccessfulTime":"2026-12-20T02:30:00Z"}}]}`
+	setup := func(key string) string {
+		return `{"data":{"state.json":"` + base64.StdEncoding.EncodeToString([]byte(`{"schema":1}`)) + `","` + key + `":"cGVt"}}`
+	}
+	for _, tt := range []struct {
+		name   string
+		values string
+		setup  string
+		want   []string
+	}{
+		{name: "no backup of a database in the cluster", values: `{"postgresql":{"mode":"internal"}}`, want: []string{"scheduled backup WARN"}},
+		{name: "no backup of an external database", values: `{"postgresql":{"mode":"external"}}`},
+		{name: "another store and the certificate of setup", values: `{"advanced":{"backup":{"enabled":true,"target":{"endpoint":"https://s3.example"}}}}`, setup: setup(setupRecipientKey), want: []string{"scheduled backup PASS"}},
+		{name: "another store and a certificate in the values", values: `{"advanced":{"backup":{"enabled":true,"recipient":"PEM","target":{"endpoint":"https://s3.example"}}}}`, want: []string{"scheduled backup PASS"}},
+		{name: "the store of the release and no certificate", values: `{"advanced":{"backup":{"enabled":true}}}`, setup: setup("other"), want: []string{"backup store WARN", "backup key Secrets WARN", "scheduled backup PASS"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{{match: "kubectl*get cronjob*", out: completed}, {match: "kubectl*get secret nullify-setup*", out: tt.setup}})
+			values := &chartValues{}
+			require.NoError(t, json.Unmarshal([]byte(tt.values), values))
+			r := &report{out: new(strings.Builder), table: true}
+
+			checkBackups(t.Context(), testKube(), values, false, time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC), r)
+
+			var got []string
+			for _, result := range r.results {
+				got = append(got, result.check+" "+result.status)
+			}
+			require.Equal(t, tt.want, got)
 		})
 	}
 }

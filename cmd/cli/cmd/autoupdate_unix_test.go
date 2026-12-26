@@ -102,7 +102,7 @@ func TestBackgroundUpdateNotice(t *testing.T) {
 
 			original, err := selfupdate.InspectExecutable(exe)
 			require.NoError(t, err)
-			key, notice := backgroundUpdateNotice(context.Background(), source, exe, original, tt.exeErr, tt.current, "linux", "amd64")
+			key, notice := backgroundUpdateNotice(context.Background(), source, hostUpdateTarget(source, ""), exe, original, tt.exeErr, tt.current, "linux", "amd64")
 			require.Equal(t, tt.wantKey, key)
 			require.Contains(t, notice, tt.wantNotice)
 			require.Equal(t, tt.wantKey == "", notice == "")

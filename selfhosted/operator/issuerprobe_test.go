@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"os"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -21,13 +19,19 @@ func TestIssuerReachResultNamesTheNodeThatCannotReachIt(t *testing.T) {
 	values := issuerValues()
 	values.Advanced.NetworkPolicy.Enabled = true
 
-	got := issuerReachResult(issuerReach{reached: []string{"b"}, failed: []string{"a"}, cause: "timed out"}, "sso.corp.example:443", values, true)
+	got := issuerReachResult(issuerReach{reached: []string{"b"}, failed: []string{"a"}, cause: "timed out", fix: "open the firewall"}, "sso.corp.example:443", values, true)
 
 	require.Equal(t, statusFail, got.status)
 	require.Contains(t, got.detail, "an api Pod on a cannot reach sso.corp.example:443")
 	require.Contains(t, got.detail, "an api Pod on b can: some sign-ins fail")
 	require.Contains(t, got.fix, "advanced.networkPolicy.allowedEgressCIDRs")
 	require.Contains(t, got.fix, "controller Pods")
+	require.Contains(t, got.fix, "Else open the firewall")
+
+	values.Advanced.Proxy.HTTPSProxy = "http://proxy:3128"
+	proxied := issuerReachResult(issuerReach{failed: []string{"a"}, fix: "allow this host in the outbound proxy"}, "sso.corp.example:443", values, true)
+
+	require.Equal(t, "allow this host in the outbound proxy", proxied.fix)
 }
 
 func TestIssuerReachResultWithoutAProbeIsAWarning(t *testing.T) {
@@ -38,25 +42,41 @@ func TestIssuerReachResultWithoutAProbeIsAWarning(t *testing.T) {
 
 func TestPlannedIssuerProbeRunsOnEachNodeThatAcceptsTheAPI(t *testing.T) {
 	const ready = `"status":{"conditions":[{"type":"Ready","status":"True"}]}`
-	calls := fakeTools(t, []response{
-		{match: "kubectl *get nodes *", out: `{"items":[{"metadata":{"name":"a","labels":{"pool":"nullify"}},` + ready + `},{"metadata":{"name":"b","labels":{"pool":"nullify"}},` + ready + `},{"metadata":{"name":"c"},` + ready + `}]}`},
-		{match: "kubectl *get pod *", out: `{"status":{"containerStatuses":[{"ready":true}]}}`},
-		{match: "kubectl *apply *"},
-		{match: "kubectl *exec *"},
-		{match: "kubectl *delete pod *"},
-		{match: "kubectl *get networkpolicies *", out: `{"items":[]}`},
-	})
-	r := &report{out: new(bytes.Buffer)}
-	k := &kube{release: "nullify", namespace: "nullify", stdout: new(bytes.Buffer), stderr: new(bytes.Buffer)}
+	const issuer = `{"check":"endpoint.sso.corp.example:443","status":"%s","detail":"the outbound proxy refuses it","fix":"allow this host in the outbound proxy"}` + "\n" + `{"check":"clock.skew","status":"%s","detail":"the clock differs"}`
+	for _, tt := range []struct {
+		name  string
+		out   string
+		want  map[string]string
+		value string
+	}{
+		{name: "the issuer answers", out: fmt.Sprintf(issuer, "pass", "pass"), want: map[string]string{checkIssuerReach: statusPass}, value: "2 nodes"},
+		{name: "the proxy refuses the issuer", out: fmt.Sprintf(issuer, "fail", "pass"), want: map[string]string{checkIssuerReach: statusFail}, value: "the outbound proxy refuses it"},
+		{name: "the clock of the nodes is wrong", out: fmt.Sprintf(issuer, "pass", "fail"), want: map[string]string{checkIssuerReach: statusPass, clockCheck: statusFail}, value: "2 nodes"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			noDialWait(t)
+			calls := fakeTools(t, []response{
+				{match: "kubectl *get nodes *", out: `{"items":[{"metadata":{"name":"a","labels":{"pool":"nullify"}},` + ready + `},{"metadata":{"name":"b","labels":{"pool":"nullify"}},` + ready + `},{"metadata":{"name":"c"},` + ready + `}]}`},
+				{match: "kubectl *get pod *", out: `{"status":{"containerStatuses":[{"ready":true}]}}`},
+				{match: "kubectl *apply *"},
+				{match: "kubectl *exec *k8s-preflight *-endpoints sso.corp.example:443=https://sso.corp.example:443", out: tt.out},
+				{match: "kubectl *delete pod *"},
+				{match: "kubectl *get networkpolicies *", out: `{"items":[]}`},
+			})
+			r := &report{out: new(bytes.Buffer)}
+			k := &kube{release: "nullify", namespace: "nullify", stdout: new(bytes.Buffer), stderr: new(bytes.Buffer)}
 
-	(&setupCheck{k: k, values: issuerValues()}).probePlannedIssuer(t.Context(), r)
+			(&setupCheck{k: k, values: issuerValues()}).probePlannedIssuer(t.Context(), r)
 
-	require.Len(t, r.results, 1)
-	require.Equal(t, statusPass, r.results[0].status, r.results[0].detail)
-	require.Contains(t, r.results[0].detail, "2 nodes")
-	log, err := os.ReadFile(calls)
-	require.NoError(t, err)
-	require.Equal(t, 2, strings.Count(string(log), " delete pod "), "each probe Pod is removed")
+			statuses := map[string]string{}
+			for _, result := range r.results {
+				statuses[result.check] = result.status
+			}
+			require.Equal(t, tt.want, statuses)
+			require.Contains(t, r.results[len(r.results)-1].detail, tt.value)
+			require.Len(t, callsWith(t, calls, " delete pod "), 2, "each probe Pod is removed")
+		})
+	}
 }
 
 // noDialWait removes the time between two attempts of dial.
@@ -102,30 +122,6 @@ func TestIssuerReachResultOfALostExecDoesNotBlameTheNetwork(t *testing.T) {
 	require.Equal(t, statusWarn, got.status)
 	require.Contains(t, got.detail, "is not tested")
 	require.NotContains(t, got.fix, "allowedEgressCIDRs")
-}
-
-func TestIssuerReachResultNamesTheProxyAndTheDNS(t *testing.T) {
-	values := issuerValues()
-	values.Advanced.NetworkPolicy.Enabled = true
-	tests := []struct {
-		name  string
-		proxy string
-		cause string
-		fix   string
-	}{
-		{name: "the proxy is blocked", proxy: "http://proxy:3128", cause: "timed out", fix: "add it to advanced.proxy.noProxy"},
-		{name: "the proxy does not resolve", proxy: "http://proxy:3128", cause: "nc: bad address 'proxy'", fix: "correct advanced.proxy.httpsProxy"},
-		{name: "the issuer does not resolve", cause: "nc: bad address 'sso.corp.example'", fix: "make the DNS of the cluster resolve sso.corp.example"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := issuerReachResult(issuerReach{failed: []string{"a"}, cause: tt.cause, proxy: tt.proxy}, "proxy:3128", values, true)
-
-			require.Equal(t, statusFail, got.status)
-			require.Contains(t, got.fix, tt.fix)
-			require.NotContains(t, got.fix, "controller Pods")
-		})
-	}
 }
 
 func TestRefuseOwnerAsMasterReadsThePlannedOwner(t *testing.T) {

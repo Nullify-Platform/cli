@@ -59,11 +59,20 @@ func configShowCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			record, err := k.installRecord(cmd.Context())
+			if err != nil {
+				return err
+			}
 			show := ConfigShow{Source: "setup"}
-			if all {
+			switch {
+			case record == recordFacts:
+				show.Source = "facts"
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "nullify selfhosted: Git has the full values; these are the ones that the CLI reads")
+				_, show.Values, err = installedValues(cmd.Context(), k)
+			case all:
 				show.Source = "release"
 				_, show.Values, err = installedValues(cmd.Context(), k)
-			} else {
+			default:
 				show.Values, show.Source, err = currentValues(cmd.Context(), k)
 			}
 			if err != nil {
@@ -121,6 +130,9 @@ type configChangeOptions struct {
 	checkOnly bool
 	// brief prints no change before the upgrade: the caller prints the result.
 	brief bool
+	// license is the licence that the caller installs with the change. Its
+	// settings count, and not those of the installed licence.
+	license *newLicense
 }
 
 // dropUnchangedSecrets reads each Secret that the change writes, and leaves
@@ -193,8 +205,11 @@ type secretSnapshot struct {
 func snapshotSecrets(ctx context.Context, k *kube, writes []secretWrite) ([]secretSnapshot, error) {
 	var snapshots []secretSnapshot
 	for _, write := range writes {
-		_, data, found, err := readSecret(ctx, k, write.name)
+		current, data, found, err := readSecret(ctx, k, write.name)
 		if err != nil {
+			return nil, err
+		}
+		if err := refuseManagedSecret(current, k.release, write.name, sortedKeys(write.data)); err != nil {
 			return nil, err
 		}
 		snapshot := secretSnapshot{name: write.name, found: found, data: map[string][]byte{}, keys: sortedKeys(write.data)}
@@ -354,7 +369,7 @@ func configSetCommand(s *settings) *cobra.Command {
 			"  nullify selfhosted config set --fireworks-api-key file:new-key.txt --apply",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 && !o.ai.given() {
-				return fmt.Errorf("%w: give a <key>=<value>, --ai-providers or a provider key flag", ErrInvalidOption)
+				return fmt.Errorf("%w: give a <key>=<value>, --ai-providers, a --model flag or a provider key flag", ErrInvalidOption)
 			}
 			if o.ai.given() {
 				k, err := s.installedRelease(cmd)
@@ -362,6 +377,9 @@ func configSetCommand(s *settings) *cobra.Command {
 					return err
 				}
 				if err := o.ai.readRelease(cmd.Context(), k, args); err != nil {
+					return err
+				}
+				if err := o.ai.readCatalog(cmd, s, k); err != nil {
 					return err
 				}
 			}
@@ -551,8 +569,8 @@ func (s *settings) installedRelease(cmd *cobra.Command) (*kube, error) {
 }
 
 // changeConfig changes the values of the installed release: it refuses
-// settings of the licence and the combinations that the chart refuses,
-// renders the installed chart with the new values, prints the change and,
+// settings of the licence, renders the installed chart with the new values,
+// which refuses the combinations that do not work, prints the change and,
 // with apply, upgrades the release and rolls helm back when the upgrade or
 // its checks fail.
 func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys []string, change func(map[string]any), unset bool) error {
@@ -561,8 +579,10 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	if err != nil {
 		return err
 	}
-	if err := refuseLicenseKeys(ctx, s, k, keys); err != nil {
-		return err
+	if o.license == nil {
+		if err := refuseLicenseKeys(ctx, s, k, keys); err != nil {
+			return err
+		}
 	}
 
 	seen, err := readReleaseMetadata(ctx, k)
@@ -578,31 +598,13 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 		return err
 	}
 	change(next)
+	if o.license == nil {
+		if err := refuseLicenseLimits(ctx, s, k, keys, next); err != nil {
+			return err
+		}
+	}
 	if err := refuseMaskedKeys("the new configuration", maskedKeys("", next)); err != nil {
 		return err
-	}
-	if !unset {
-		_, computed, err := installedValues(ctx, k)
-		if err != nil {
-			return err
-		}
-		change(computed)
-		if err := refuseChartRules(computed); err != nil {
-			return fmt.Errorf("%w. Nothing changed", err)
-		}
-		if missing := o.ai.missingAIKeys(ctx, k, computed); len(missing) > 0 {
-			var flags []string
-			for _, key := range missing {
-				flags = append(flags, keyFlag(key))
-			}
-			return fmt.Errorf("%w: the AI providers read %s from the Secret %s, which does not have them. Give %s. Nothing changed",
-				ErrInvalidOption, strings.Join(missing, ", "), aiSecret, strings.Join(flags, " and "))
-		}
-		writes, err := o.ai.secretWrites(computed)
-		if err != nil {
-			return err
-		}
-		o.secrets = append(slices.Clone(o.secrets), writes...)
 	}
 
 	dir, err := os.MkdirTemp("", "nullify-config-")
@@ -625,24 +627,52 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	}
 	defer cleanup()
 	options := releaseOptions{chart: chart, values: []string{file}, timeout: s.timeoutValue()}
-	removeLicenseValues, err := addLicenseValues(ctx, k, s.g.license, &options, nil)
+	removeLicenseValues := func() {}
+	if o.license != nil {
+		options.licenseValues, removeLicenseValues, err = o.license.valuesFile()
+	} else {
+		removeLicenseValues, err = addLicenseValues(ctx, k, s.g.license, &options, nil)
+	}
 	if err != nil {
 		return err
 	}
 	defer removeLicenseValues()
 	plan, err := dryRun(ctx, k, options.upgradeArgs(k.release)...)
 	if err != nil {
-		return fmt.Errorf("the chart refuses the new values: %w. Nothing changed", err)
+		if chartRefusal(err) {
+			err = fmt.Errorf("%w: %w", ErrChartRefuses, err)
+		}
+		return fmt.Errorf("%w. Nothing changed", err)
 	}
 	if err := refuseChartChange(ctx, k, plan); err != nil {
 		return err
 	}
+	if !unset {
+		_, computed, err := installedValues(ctx, k)
+		if err != nil {
+			return err
+		}
+		change(computed)
+		if missing := o.ai.missingAIKeys(ctx, k, computed); len(missing) > 0 {
+			var names, flags []string
+			for _, key := range missing {
+				names, flags = append(names, key.key), append(flags, key.flag)
+			}
+			return fmt.Errorf("%w: the AI providers read %s from the Secret %s, which does not have them. Give %s. Nothing changed",
+				ErrInvalidOption, strings.Join(names, ", "), aiSecret, strings.Join(flags, " and "))
+		}
+		writes, err := o.ai.secretWrites(computed)
+		if err != nil {
+			return err
+		}
+		o.secrets = append(slices.Clone(o.secrets), writes...)
+	}
 	if o.checkOnly {
 		return nil
 	}
-	manifest, err := k.helm(ctx, "get", "manifest", k.release)
+	manifest, err := helmManifest(ctx, k)
 	if err != nil {
-		return fmt.Errorf("read the manifest of release %s: %w", k.release, unreachable(err))
+		return err
 	}
 	before, err := manifestObjects(manifest, k.namespace)
 	if err != nil {
@@ -849,11 +879,29 @@ func refuseLicenseKeys(ctx context.Context, s *settings, k *kube, keys []string)
 	}
 	for _, key := range keys {
 		for _, setting := range settings {
-			option := setting.option()
-			if key == option || strings.HasPrefix(option, key+".") || strings.HasPrefix(key, option+".") {
+			if !setting.limitOnly && setting.decides(key) {
 				return fmt.Errorf("%w: %s comes from the licence %s and cannot be changed here. Nothing changed. A renewed licence changes it: nullify selfhosted license install <file> --apply",
 					ErrLicenseConflict, key, id)
 			}
+		}
+	}
+	return nil
+}
+
+// refuseLicenseLimits refuses a changed key whose new value the licence of the
+// release does not allow.
+func refuseLicenseLimits(ctx context.Context, s *settings, k *kube, keys []string, next map[string]any) error {
+	if !slices.ContainsFunc(keys, (licenseSetting{path: aiModePath}).decides) {
+		return nil
+	}
+	settings, id, err := configLicenseSettings(ctx, s, k)
+	if err != nil {
+		return err
+	}
+	for _, setting := range settings {
+		value, set := lookupValue(next, setting.path)
+		if setting.limitOnly && set && setting.conflicts(value) && slices.ContainsFunc(keys, setting.decides) {
+			return fmt.Errorf("%w: licence %s does not allow %s=%s. Nothing changed", ErrLicenseConflict, id, setting.option(), value)
 		}
 	}
 	return nil
@@ -921,19 +969,19 @@ func (s *settings) scriptChart(cmd *cobra.Command, k *kube) (chartSource, func()
 	if s.chart != "" {
 		return chartSource{ref: s.chart, version: s.version}, func() {}, nil
 	}
-	metadata, err := readReleaseMetadata(cmd.Context(), k)
+	manifest, err := releaseManifest(cmd.Context(), k)
 	if err != nil {
 		return chartSource{}, nil, fmt.Errorf("read the chart version of release %s: %w", k.release, err)
 	}
-	if path, _, sum, err := s.cachedChart(metadata.Version); err == nil {
+	if path, _, sum, err := s.cachedChart(manifest.ChartVersion); err == nil {
 		private, _, cleanup, err := privateChart(path, sum)
 		return chartSource{ref: private}, cleanup, err
 	}
 	lic, err := s.installedLicense(cmd.Context(), k)
 	if err != nil {
-		return chartSource{}, nil, fmt.Errorf("%w: this machine has no signed chart %s, and %v. Then %s", ErrNoChart, metadata.Version, err, scriptChartHint)
+		return chartSource{}, nil, fmt.Errorf("%w: this machine has no signed chart %s, and %v. Then %s", ErrNoChart, manifest.ChartVersion, err, scriptChartHint)
 	}
-	return s.chartOfVersion(cmd, lic, metadata.Version)
+	return s.chartOfVersion(cmd, lic, manifest.ChartVersion)
 }
 
 // chartOfVersion returns the signed chart of version, or of the newest

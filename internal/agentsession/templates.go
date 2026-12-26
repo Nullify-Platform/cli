@@ -10,54 +10,54 @@ import (
 
 // Template defines an opinionated start of a sandbox session.
 type Template struct {
-	Name               string `json:"name"`
-	Mode               string `json:"mode"`
-	DefaultBudgetCents int64  `json:"defaultBudgetCents"`
-	Description        string `json:"description"`
-	PromptPrefix       string `json:"promptPrefix"`
-	SelfContained      bool   `json:"selfContained,omitempty"`
+	Name                      string `json:"name"`
+	Mode                      string `json:"mode"`
+	DefaultBudgetMicrocredits int64  `json:"defaultBudgetMicrocredits"`
+	Description               string `json:"description"`
+	PromptPrefix              string `json:"promptPrefix"`
+	SelfContained             bool   `json:"selfContained,omitempty"`
 }
 
 var builtinTemplates = []Template{
 	{
-		Name:               "bugfix",
-		Mode:               agentwire.ModeCoding,
-		DefaultBudgetCents: 300,
-		Description:        "Reproduce a bug, add a regression test, apply a minimal fix, and verify tests pass.",
-		PromptPrefix:       "Investigate and fix the reported bug. First reproduce the issue with a focused regression test, implement the minimal root-cause fix following repository conventions, and run the affected test suite to confirm everything passes.",
-		SelfContained:      false,
+		Name:                      "bugfix",
+		Mode:                      agentwire.ModeCoding,
+		DefaultBudgetMicrocredits: 3_000_000,
+		Description:               "Reproduce a bug, add a regression test, apply a minimal fix, and verify tests pass.",
+		PromptPrefix:              "Investigate and fix the reported bug. First reproduce the issue with a focused regression test, implement the minimal root-cause fix following repository conventions, and run the affected test suite to confirm everything passes.",
+		SelfContained:             false,
 	},
 	{
-		Name:               "feature",
-		Mode:               agentwire.ModeCoding,
-		DefaultBudgetCents: 500,
-		Description:        "Design and implement a feature with tests and build/lint verification.",
-		PromptPrefix:       "Design and implement the requested feature following repository conventions and existing patterns. Keep changes scoped, add comprehensive unit tests covering edge cases, and run build, lint, and unit test checks.",
-		SelfContained:      false,
+		Name:                      "feature",
+		Mode:                      agentwire.ModeCoding,
+		DefaultBudgetMicrocredits: 5_000_000,
+		Description:               "Design and implement a feature with tests and build/lint verification.",
+		PromptPrefix:              "Design and implement the requested feature following repository conventions and existing patterns. Keep changes scoped, add comprehensive unit tests covering edge cases, and run build, lint, and unit test checks.",
+		SelfContained:             false,
 	},
 	{
-		Name:               "security-audit",
-		Mode:               agentwire.ModeSecurity,
-		DefaultBudgetCents: 500,
-		Description:        "Audit the repository for auth, injection, secrets, dependency, and configuration vulnerabilities.",
-		PromptPrefix:       "Perform a thorough security audit of this repository focusing on authentication and authorization boundaries, injection flaws, hardcoded secrets, insecure defaults, and vulnerable dependencies. Report concrete, verified findings with file paths, exploit scenarios, and remediation guidance.",
-		SelfContained:      true,
+		Name:                      "security-audit",
+		Mode:                      agentwire.ModeSecurity,
+		DefaultBudgetMicrocredits: 5_000_000,
+		Description:               "Audit the repository for auth, injection, secrets, dependency, and configuration vulnerabilities.",
+		PromptPrefix:              "Perform a thorough security audit of this repository focusing on authentication and authorization boundaries, injection flaws, hardcoded secrets, insecure defaults, and vulnerable dependencies. Report concrete, verified findings with file paths, exploit scenarios, and remediation guidance.",
+		SelfContained:             true,
 	},
 	{
-		Name:               "pr-review",
-		Mode:               agentwire.ModeSecurity,
-		DefaultBudgetCents: 300,
-		Description:        "Review the current branch changes for correctness, security flaws, regressions, and test gaps.",
-		PromptPrefix:       "Review the changes on the current branch against the base branch for correctness bugs, security vulnerabilities, race conditions, API contract mismatches, and missing tests. Summarize actionable findings with file references and concrete fixes.",
-		SelfContained:      true,
+		Name:                      "pr-review",
+		Mode:                      agentwire.ModeSecurity,
+		DefaultBudgetMicrocredits: 3_000_000,
+		Description:               "Review the current branch changes for correctness, security flaws, regressions, and test gaps.",
+		PromptPrefix:              "Review the changes on the current branch against the base branch for correctness bugs, security vulnerabilities, race conditions, API contract mismatches, and missing tests. Summarize actionable findings with file references and concrete fixes.",
+		SelfContained:             true,
 	},
 	{
-		Name:               "dep-upgrade",
-		Mode:               agentwire.ModeCoding,
-		DefaultBudgetCents: 400,
-		Description:        "Upgrade outdated or vulnerable dependencies, update lockfiles, and verify tests pass.",
-		PromptPrefix:       "Identify outdated or vulnerable dependencies in this repository, upgrade them safely while minimizing breaking changes, regenerate lockfiles, and verify that the build and test suite pass.",
-		SelfContained:      true,
+		Name:                      "dep-upgrade",
+		Mode:                      agentwire.ModeCoding,
+		DefaultBudgetMicrocredits: 4_000_000,
+		Description:               "Upgrade outdated or vulnerable dependencies, update lockfiles, and verify tests pass.",
+		PromptPrefix:              "Identify outdated or vulnerable dependencies in this repository, upgrade them safely while minimizing breaking changes, regenerate lockfiles, and verify that the build and test suite pass.",
+		SelfContained:             true,
 	},
 }
 

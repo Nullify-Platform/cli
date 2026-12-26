@@ -41,11 +41,14 @@ func ownFile(dir string, info os.FileInfo) bool {
 	return ok && owner.Uid == stat.Uid
 }
 
-// freeBytes returns the space that this user can write in the file system of dir.
-func freeBytes(dir string) (uint64, error) {
+// FreeBytes returns the space that this user can write in the file system of dir.
+func FreeBytes(dir string) (uint64, error) {
 	var stat unix.Statfs_t
 	if err := unix.Statfs(dir, &stat); err != nil {
 		return 0, err
 	}
 	return uint64(stat.Bavail) * uint64(stat.Bsize), nil //nolint:unconvert // the field types differ between Linux and macOS
 }
+
+// IsDiskFull reports whether err is a write to a full disk.
+func IsDiskFull(err error) bool { return errors.Is(err, unix.ENOSPC) }

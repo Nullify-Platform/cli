@@ -102,7 +102,8 @@ func updateCredentials(update func(Credentials) Credentials) error {
 	})
 }
 
-func DeleteHostCredentials(host string) error {
+// deleteLogins removes the logins of keys from the stored credentials.
+func deleteLogins(keys ...string) error {
 	return withStoreLock(func() error {
 		creds, err := LoadCredentials()
 		if err != nil {
@@ -113,7 +114,9 @@ func DeleteHostCredentials(host string) error {
 		}
 
 		next := maps.Clone(creds)
-		delete(next, CredentialKey(host))
+		for _, key := range keys {
+			delete(next, key)
+		}
 
 		return SaveCredentials(next)
 	})

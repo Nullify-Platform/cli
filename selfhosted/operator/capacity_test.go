@@ -2,6 +2,7 @@ package operator
 
 import (
 	"bytes"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -324,7 +325,7 @@ spec:
 		{name: "a node that the release tolerates is usable and a pressured node it cannot use only warns",
 			nodes:      nodes(""),
 			pods:       `{"items":[]}`,
-			wantStatus: map[string]string{"node pressure": statusWarn, "node capacity": statusPass},
+			wantStatus: map[string]string{"node pressure": statusWarn, nodeDiskCheck: statusNotChecked, "node capacity": statusPass},
 			wantDetail: "the release requests 3.0 CPU, 4.0 GiB memory of 8.0 CPU, 32.0 GiB memory free on 2 nodes (task Jobs not counted)"},
 		{name: "others count only on usable nodes, and not Pending or unscheduled Pods",
 			nodes: nodes(""),
@@ -333,7 +334,7 @@ spec:
 				{"metadata":{},"spec":{"containers":[{"resources":{"requests":{"cpu":"8"}}}]},"status":{"phase":"Pending"}},
 				{"metadata":{},"spec":{"nodeName":"n1","containers":[{"resources":{"requests":{"cpu":"8"}}}]},"status":{"phase":"Pending"}},
 				{"metadata":{},"spec":{"nodeName":"n1","containers":[{"resources":{"limits":{"cpu":"1"}}}]},"status":{"phase":"Running"}}]}`,
-			wantStatus: map[string]string{"node pressure": statusWarn, "node capacity": statusPass},
+			wantStatus: map[string]string{"node pressure": statusWarn, nodeDiskCheck: statusNotChecked, "node capacity": statusPass},
 			wantDetail: "the release requests 3.0 CPU, 4.0 GiB memory of 7.0 CPU, 32.0 GiB memory free on 2 nodes (task Jobs not counted)"},
 		{name: "task Job Pods of the release do not count and a Pod with no room fails without a node autoscaler",
 			nodes: nodes(""),
@@ -342,20 +343,20 @@ spec:
 				{"metadata":{},"spec":{"nodeName":"n1","containers":[{"resources":{"requests":{"cpu":"2"}}}]},"status":{"phase":"Running"}},
 				{"metadata":{"ownerReferences":[{"kind":"DaemonSet"}]},"spec":{"nodeName":"n2","containers":[{"resources":{"requests":{"cpu":"500m"}}}]},"status":{"phase":"Running"}},
 				{"metadata":{},"spec":{"nodeName":"n2","containers":[{"resources":{"requests":{"cpu":"1"}}}]},"status":{"phase":"Running"}}]}`,
-			wantStatus: map[string]string{"node pressure": statusWarn, "node capacity": statusFail},
+			wantStatus: map[string]string{"node pressure": statusWarn, nodeDiskCheck: statusNotChecked, "node capacity": statusFail},
 			wantDetail: "no current node has room for nullify-api (3.0 CPU, 4.0 GiB memory), after the other Pods; helm and the vulnerability matcher wait for them, so the install does not end"},
 		{name: "a Pod with the quantities that Kubernetes stores for a part of a byte or of a millicore counts",
 			nodes: nodes(""),
 			pods: `{"items":[
 				{"metadata":{},"spec":{"nodeName":"n1","containers":[{"resources":{"requests":{"cpu":"2000000u","memory":"107374182400m"}}}]},"status":{"phase":"Running"}},
 				{"metadata":{},"spec":{"nodeName":"n2","containers":[{"resources":{"requests":{"cpu":"1500000000n","memory":"1Gi"}}}]},"status":{"phase":"Running"}}]}`,
-			wantStatus: map[string]string{"node pressure": statusWarn, "node capacity": statusFail},
+			wantStatus: map[string]string{"node pressure": statusWarn, nodeDiskCheck: statusNotChecked, "node capacity": statusFail},
 			wantDetail: "no current node has room for nullify-api (3.0 CPU, 4.0 GiB memory), after the other Pods; helm and the vulnerability matcher wait for them, so the install does not end"},
 		{name: "a cluster-autoscaler turns the shortfall into a warning",
 			nodes:      nodes(""),
 			pods:       `{"items":[{"metadata":{},"spec":{"nodeName":"n1","containers":[{"resources":{"requests":{"cpu":"2"}}}]},"status":{"phase":"Running"}},{"metadata":{},"spec":{"nodeName":"n2","containers":[{"resources":{"requests":{"cpu":"2"}}}]},"status":{"phase":"Running"}}]}`,
 			autoscaler: true,
-			wantStatus: map[string]string{"node pressure": statusWarn, "node capacity": statusWarn},
+			wantStatus: map[string]string{"node pressure": statusWarn, nodeDiskCheck: statusNotChecked, "node capacity": statusWarn},
 			wantDetail: "no current node has room for nullify-api (3.0 CPU, 4.0 GiB memory), after the other Pods; helm and the vulnerability matcher wait for them, so the install does not end; cluster-autoscaler must add them"},
 	}
 	for _, tt := range tests {
@@ -417,9 +418,10 @@ func TestSandboxFitResult(t *testing.T) {
 	const ready = `"conditions":[{"type":"Ready","status":"True"}]`
 	const nodes = `{"items":[
 		{"metadata":{"name":"small","labels":{"nullify.io/pool":"8x32"}},"spec":{},"status":{"allocatable":{"cpu":"7910m","memory":"30Gi"},` + ready + `}},
-		{"metadata":{"name":"tiny","labels":{"nullify.io/pool":"tiny"}},"spec":{},"status":{"allocatable":{"cpu":"3500m","memory":"16Gi"},` + ready + `}},
+		{"metadata":{"name":"tiny","labels":{"nullify.io/pool":"tiny"}},"spec":{},"status":{"allocatable":{"cpu":"1500m","memory":"16Gi"},` + ready + `}},
 		{"metadata":{"name":"8x16","labels":{"nullify.io/pool":"8x16"}},"spec":{},"status":{"allocatable":{"cpu":"7900m","memory":"14848Mi"},` + ready + `}},
-		{"metadata":{"name":"tight","labels":{"nullify.io/pool":"tight"}},"spec":{},"status":{"allocatable":{"cpu":"4800m","memory":"30Gi","ephemeral-storage":"200Gi"},` + ready + `}},
+		{"metadata":{"name":"4x16","labels":{"nullify.io/pool":"4x16"}},"spec":{},"status":{"allocatable":{"cpu":"3920m","memory":"14848Mi","ephemeral-storage":"65Gi"},` + ready + `}},
+		{"metadata":{"name":"tight","labels":{"nullify.io/pool":"tight"}},"spec":{},"status":{"allocatable":{"cpu":"2800m","memory":"30Gi","ephemeral-storage":"200Gi"},` + ready + `}},
 		{"metadata":{"name":"disk50","labels":{"nullify.io/pool":"disk50"}},"spec":{},"status":{"allocatable":{"cpu":"16","memory":"64Gi","ephemeral-storage":"50Gi"},` + ready + `}},
 		{"metadata":{"name":"large","labels":{"nullify.io/pool":"sandboxes"}},"spec":{"taints":[{"key":"nullify.io/pool","value":"sandboxes","effect":"NoSchedule"}]},"status":{"allocatable":{"cpu":"15890m","memory":"60Gi"},` + ready + `}},
 		{"metadata":{"name":"cordoned","labels":{"nullify.io/pool":"sandboxes"}},"spec":{"unschedulable":true,"taints":[{"key":"nullify.io/pool","value":"sandboxes","effect":"NoSchedule"}]},"status":{"allocatable":{"cpu":"64","memory":"256Gi"},` + ready + `}}]}`
@@ -435,7 +437,8 @@ func TestSandboxFitResult(t *testing.T) {
 		pods       string
 		sandbox    podSpec
 		headroom   sandboxRoom
-		autoscaler string
+		overhead   sandboxRoom
+		newNode    *sandboxRoom
 		wantStatus string
 		wantDetail string
 	}{
@@ -443,12 +446,19 @@ func TestSandboxFitResult(t *testing.T) {
 			wantDetail: "no sandbox node can take " + large + ", nor " + xlarge + "; their scans run capped to the largest sandbox node, slower, and can run out of memory or disk " +
 				"(small has 7.9 CPU, 30.0 GiB memory free)"},
 		{name: "nodes too small for the smallest sandbox fail", pods: `{"items":[]}`, sandbox: pool("tiny"), wantStatus: statusFail,
-			wantDetail: "no sandbox node can take the smallest sandbox (4.0 CPU, 8.0 GiB memory, 60 GiB ephemeral storage), so the release refuses every sandbox and the scans that need one do not run " +
-				"(tiny has 3.5 CPU, 16.0 GiB memory free)"},
-		{name: "with a node autoscaler nodes too small for the smallest sandbox only warn", pods: `{"items":[]}`, sandbox: pool("tiny"),
-			autoscaler: "cluster-autoscaler", wantStatus: statusWarn,
-			wantDetail: "no sandbox node can take the smallest sandbox (4.0 CPU, 8.0 GiB memory, 60 GiB ephemeral storage), so the release refuses every sandbox and the scans that need one do not run " +
-				"(tiny has 3.5 CPU, 16.0 GiB memory free); cluster-autoscaler must add larger ones"},
+			wantDetail: "no sandbox node can take the smallest sandbox (2.0 CPU, 8.0 GiB memory, 60 GiB ephemeral storage), so the release refuses every sandbox and the scans that need one do not run " +
+				"(tiny has 1.5 CPU, 16.0 GiB memory free)"},
+		{name: "a node of 4 vCPU and 16 GiB takes the smallest sandbox", pods: `{"items":[]}`, sandbox: pool("4x16"), headroom: chartHeadroom, wantStatus: statusWarn,
+			wantDetail: "no sandbox node can take " + medium + ", nor " + large + ", nor " + xlarge + "; their scans run capped to the largest sandbox node, slower, and can run out of memory or disk " +
+				"(4x16 has 2.9 CPU, 13.5 GiB memory, 60 GiB ephemeral storage free)"},
+		{name: "the overhead of the RuntimeClass takes the rest of the node", pods: `{"items":[]}`, sandbox: pool("4x16"), headroom: chartHeadroom, overhead: sandboxRoom{resources: resources{milliCPU: 1000}}, wantStatus: statusFail,
+			wantDetail: "no sandbox node can take the smallest sandbox (2.0 CPU, 8.0 GiB memory, 60 GiB ephemeral storage), so the release refuses every sandbox and the scans that need one do not run " +
+				"(4x16 has 1.9 CPU, 13.5 GiB memory, 60 GiB ephemeral storage free)"},
+		{name: "a pool without nodes has the size of the values", pods: `{"items":[]}`, sandbox: pool("gpu"), headroom: chartHeadroom, newNode: new(sandboxSize(16000, 64, 200)), wantStatus: statusPass,
+			wantDetail: "a sandbox node takes every sandbox size, up to 8.0 CPU, 36.0 GiB memory, 150 GiB ephemeral storage (a new node of advanced.jobs.sandbox.nodeSize has 15.0 CPU, 63.0 GiB memory, 195 GiB ephemeral storage free)"},
+		{name: "new nodes that are too small", pods: `{"items":[]}`, sandbox: pool("gpu"), headroom: chartHeadroom, newNode: new(sandboxSize(2000, 16, 200)), wantStatus: statusFail,
+			wantDetail: "no sandbox node can take the smallest sandbox (2.0 CPU, 8.0 GiB memory, 60 GiB ephemeral storage), so the release refuses every sandbox and the scans that need one do not run " +
+				"(a new node of advanced.jobs.sandbox.nodeSize has 1.0 CPU, 15.0 GiB memory, 195 GiB ephemeral storage free)"},
 		{name: "a sandbox pool node that the selector and tolerations accept takes every size", pods: `{"items":[]}`, sandbox: sandboxPool, wantStatus: statusPass,
 			wantDetail: "a sandbox node takes every sandbox size, up to 8.0 CPU, 36.0 GiB memory, 150 GiB ephemeral storage (large has 15.9 CPU, 60.0 GiB memory free)"},
 		{name: "a running sandbox Job, a finished Pod and an unscheduled Pod hold nothing",
@@ -471,10 +481,10 @@ func TestSandboxFitResult(t *testing.T) {
 		{name: "the headroom of the launcher counts when the DaemonSets ask for less",
 			pods:    `{"items":[{"metadata":{"ownerReferences":[{"kind":"DaemonSet"}]},"spec":{"nodeName":"tight","containers":[{"resources":{"requests":{"cpu":"300m"}}}]},"status":{"phase":"Running"}}]}`,
 			sandbox: pool("tight"), headroom: chartHeadroom, wantStatus: statusFail,
-			wantDetail: "no sandbox node can take the smallest sandbox (4.0 CPU, 8.0 GiB memory, 60 GiB ephemeral storage), so the release refuses every sandbox and the scans that need one do not run " +
-				"(tight has 3.8 CPU, 29.0 GiB memory, 195 GiB ephemeral storage free)"},
+			wantDetail: "no sandbox node can take the smallest sandbox (2.0 CPU, 8.0 GiB memory, 60 GiB ephemeral storage), so the release refuses every sandbox and the scans that need one do not run " +
+				"(tight has 1.8 CPU, 29.0 GiB memory, 195 GiB ephemeral storage free)"},
 		{name: "a node with a small disk fails", pods: `{"items":[]}`, sandbox: pool("disk50"), headroom: chartHeadroom, wantStatus: statusFail,
-			wantDetail: "no sandbox node can take the smallest sandbox (4.0 CPU, 8.0 GiB memory, 60 GiB ephemeral storage), so the release refuses every sandbox and the scans that need one do not run " +
+			wantDetail: "no sandbox node can take the smallest sandbox (2.0 CPU, 8.0 GiB memory, 60 GiB ephemeral storage), so the release refuses every sandbox and the scans that need one do not run " +
 				"(disk50 has 15.0 CPU, 63.0 GiB memory, 45 GiB ephemeral storage free)"},
 		{name: "no Ready node accepts the sandbox Pods only warns", pods: `{"items":[]}`,
 			sandbox: pool("gpu"), wantStatus: statusWarn,
@@ -482,7 +492,9 @@ func TestSandboxFitResult(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := sandboxFitResult(decodeJSON[nodeList](t, nodes), decodeJSON[requestedPods](t, tt.pods), tt.sandbox, tt.headroom, tt.autoscaler)
+			needs := sandboxNeeds{pod: tt.sandbox, headroom: tt.headroom, overhead: tt.overhead, newNode: tt.newNode, smallest: sandboxSize(2000, 8, 60)}
+
+			got, err := sandboxFitResult(decodeJSON[nodeList](t, nodes), decodeJSON[requestedPods](t, tt.pods), needs)
 
 			require.ErrorIs(t, err, nil)
 			require.Equal(t, sandboxCapacityCheck, got.check)
@@ -492,9 +504,89 @@ func TestSandboxFitResult(t *testing.T) {
 	}
 }
 
+func TestNodeDiskResult(t *testing.T) {
+	const nodes = `{"items":[
+		{"metadata":{"name":"platform","labels":{"pool":"platform"}},"spec":{},"status":{"allocatable":{%s},"conditions":[{"type":"Ready","status":"True"}]}},
+		{"metadata":{"name":"jobs","labels":{"pool":"jobs"}},"spec":{},"status":{"allocatable":{%s},"conditions":[{"type":"Ready","status":"True"}]}}]}`
+	platform := []workload{{pod: podSpec{NodeSelector: map[string]string{"pool": "platform"}}}}
+	disk := func(size string) string { return `"cpu":"4","ephemeral-storage":"` + size + `"` }
+	tests := []struct {
+		name           string
+		platform, jobs string
+		want           checkResult
+	}{
+		{name: "room on each node", platform: disk("60Gi"), jobs: disk("40Gi"), want: checkResult{check: nodeDiskCheck, status: statusPass, detail: "each node has room for the images and one scratch volume"}},
+		{name: "small disks", platform: disk("45Gi"), jobs: disk("28Gi"), want: checkResult{check: nodeDiskCheck, status: statusWarn,
+			detail: "the images and one scratch volume need more disk than these nodes have, and a full disk makes the kubelet evict Pods: platform has 45 GiB of 50 GiB, jobs has 28 GiB of 40 GiB",
+			fix:    "use nodes with at least 50 GiB of allocatable ephemeral storage (sizing.md)"}},
+		{name: "a node that reports no disk is left out", platform: disk("60Gi"), jobs: `"cpu":"4"`, want: checkResult{check: nodeDiskCheck, status: statusPass, detail: "each node has room for the images and one scratch volume"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			values, err := decodeValues(mustMap(t, `{"advanced":{"jobs":{"scratchSize":"20Gi","nodeSelector":{"pool":"jobs"}},"vulnDatabase":{"enabled":true,"refresh":{"scratch":"30Gi"}}}}`))
+			require.NoError(t, err)
+
+			got, err := nodeDiskResult(values, decodeJSON[nodeList](t, fmt.Sprintf(nodes, tt.platform, tt.jobs)), platform)
+
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestReadSandboxNeedsAddsTheSchedulingOfTheRuntimeClass(t *testing.T) {
+	fakeTools(t, []response{{match: "kubectl * get runtimeclass gvisor *", out: `{"overhead":{"podFixed":{"cpu":"250m","memory":"64Mi"}},
+		"scheduling":{"nodeSelector":{"sandbox":"gvisor","pool":"class"},"tolerations":[{"key":"sandbox","operator":"Exists"}]}}`}})
+	values, err := decodeValues(mustMap(t, `{"advanced":{"jobs":{"sandbox":{"runtimeClassName":"gvisor","minimumCPU":"2","nodeSelector":{"pool":"values"},"tolerations":[{"key":"own","operator":"Exists"}],"nodeSize":{"cpu":"16","memory":"64Gi"}}}}}`))
+	require.NoError(t, err)
+
+	needs, err := readSandboxNeeds(t.Context(), testKube(), values)
+
+	require.NoError(t, err)
+	require.Equal(t, sandboxNeeds{
+		pod: podSpec{NodeSelector: map[string]string{"sandbox": "gvisor", "pool": "values"},
+			Tolerations: []toleration{{Key: "own", Operator: "Exists"}, {Key: "sandbox", Operator: "Exists"}}},
+		overhead: sandboxRoom{resources: resources{milliCPU: 250, memory: 64 << 20}},
+		smallest: sandboxSize(2000, 8, 60),
+		newNode:  &sandboxRoom{resources: resources{milliCPU: 16000, memory: 64 << 30}},
+	}, needs)
+}
+
+func TestAReleaseWithoutSandboxesNeedsNoRuntimeClass(t *testing.T) {
+	needed, notNeeded := true, false
+	for _, tt := range []struct {
+		name   string
+		needed *bool
+		want   map[string]string
+	}{
+		{name: "a product runs sandboxes", needed: &needed, want: map[string]string{"advanced.jobs.sandbox.runtimeClassName": statusFail, sandboxCapacityCheck: statusFail}},
+		{name: "no product runs sandboxes", needed: &notNeeded, want: map[string]string{"advanced.jobs.sandbox.runtimeClassName": statusSkip, sandboxCapacityCheck: statusSkip, sandboxIsolationCheck: statusSkip, sandboxPortCheck: statusSkip}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, []response{
+				{match: "kubectl*get nodes *", out: `{"items":[{"metadata":{"name":"small"},"status":{"allocatable":{"cpu":"1","memory":"4Gi"},"conditions":[{"type":"Ready","status":"True"}]}}]}`},
+				{match: "kubectl*get pods *", out: `{"items":[]}`},
+				{match: "kubectl*get runtimeclass *"},
+			})
+			values, err := decodeValues(mustMap(t, `{"advanced":{"jobs":{"sandbox":{"runtimeClassName":"gvisor"}}}}`))
+			require.NoError(t, err)
+			values.facts.SandboxesNeeded = tt.needed
+			r := &report{table: true}
+
+			checkRuntimeClasses(t.Context(), testKube(), values, r)
+			checkSandboxCapacity(t.Context(), testKube(), values, r)
+			probeSandboxIsolation(t.Context(), testKube(), values, r)
+
+			for check, status := range tt.want {
+				require.True(t, slices.ContainsFunc(r.results, func(result checkResult) bool { return result.check == check && result.status == status }), "%s %s in %v", check, status, r.results)
+			}
+		})
+	}
+}
+
 func TestPreflightRunsTheSandboxCapacityRow(t *testing.T) {
 	const nodes = `{"items":[{"metadata":{"name":"sandbox","labels":{"nullify.io/pool":"sandboxes"}},"spec":{},"status":{"allocatable":{"cpu":"16","memory":"64Gi"},"conditions":[{"type":"Ready","status":"True"}]}},
-		{"metadata":{"name":"small","labels":{"nullify.io/pool":"small"}},"spec":{},"status":{"allocatable":{"cpu":"2","memory":"8Gi"},"conditions":[{"type":"Ready","status":"True"}]}}]}`
+		{"metadata":{"name":"small","labels":{"nullify.io/pool":"small"}},"spec":{},"status":{"allocatable":{"cpu":"1","memory":"8Gi"},"conditions":[{"type":"Ready","status":"True"}]}}]}`
 	tests := []struct {
 		name         string
 		nodeSelector map[string]string
@@ -513,7 +605,7 @@ func TestPreflightRunsTheSandboxCapacityRow(t *testing.T) {
 			})
 			r := &report{table: true}
 			values := &chartValues{}
-			values.Advanced.Jobs.Sandbox.NodeSelector = tt.nodeSelector
+			values.Advanced.Jobs.Sandbox.NodeSelector, values.Advanced.Jobs.Sandbox.MinimumCPU = tt.nodeSelector, "2"
 			k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
 
 			preflight(t.Context(), k, values, r)

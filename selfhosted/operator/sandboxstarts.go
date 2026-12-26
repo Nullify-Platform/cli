@@ -73,6 +73,10 @@ func readSandboxStarts(ctx context.Context, box *toolbox, values *chartValues) (
 // sandbox, because it could not prove the isolation. It is not a failure: after a
 // correction, the row stays until a sandbox of that kind starts.
 func checkSandboxStarts(ctx context.Context, box *toolbox, values *chartValues, r *report) {
+	if !values.runsSandboxes() {
+		r.skip(sandboxStartsCheck, noSandboxes)
+		return
+	}
 	starts, err := readSandboxStarts(ctx, box, values)
 	if err != nil {
 		r.add(checkResult{check: sandboxStartsCheck, status: statusWarn, detail: err.Error(), fix: "run the command again; the postgres checks show a database that does not answer"})

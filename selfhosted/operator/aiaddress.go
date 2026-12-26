@@ -2,10 +2,8 @@ package operator
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"net"
 	"slices"
 	"strings"
 	"time"
@@ -19,31 +17,11 @@ const aiAddressTimeout = 4 * time.Minute
 
 // newAIAddresses are the addresses of the AI providers of next that current
 // does not use.
-func newAIAddresses(current, next *chartValues, catalog *Catalog) []clusterEgressTarget {
-	if !next.AI.Enabled {
-		return nil
-	}
-	var known []string
-	if current.AI.Enabled {
-		for _, provider := range current.AI.Providers {
-			known = append(known, providerEndpoint(provider, catalog))
-		}
-	}
-
-	var targets []clusterEgressTarget
-	for i, provider := range next.AI.Providers {
-		address := providerEndpoint(provider, catalog)
-		if address == "" || slices.Contains(known, address) {
-			continue
-		}
-		known = append(known, address)
-		source := fmt.Sprintf("ai.providers[%d]", i)
-		if provider.BaseURL != "" {
-			source += ".baseURL"
-		}
-		targets = append(targets, clusterEgressTarget{name: "ai provider", url: address, source: source})
-	}
-	return targets
+func newAIAddresses(current, next *chartValues, catalog *Catalog) []egressTarget {
+	known := aiTargets(current, catalog)
+	return slices.DeleteFunc(aiTargets(next, catalog), func(target egressTarget) bool {
+		return slices.ContainsFunc(known, func(k egressTarget) bool { return k.url == target.url })
+	})
 }
 
 // changesEgress reports a change of the proxy or of a network policy, which the
@@ -54,9 +32,9 @@ func changesEgress(current, next *chartValues, diff ConfigDiff) bool {
 		slices.ContainsFunc(slices.Concat(diff.Added, diff.Removed, diff.Changed), func(object string) bool { return strings.Contains(object, "NetworkPolicy") })
 }
 
-// checkNewAIAddresses opens a connection from a short-lived Pod of the release
-// to each new AI address, and refuses the change when one does not answer. It
-// sends no key and no request. A test that cannot run is a warning, and so is
+// checkNewAIAddresses sends a request without a key from a short-lived Pod of the
+// release to each new AI address, and refuses the change when one does not answer.
+// A test that cannot run is a warning, and so is
 // an address that does not answer when the change also changes the egress.
 func checkNewAIAddresses(ctx context.Context, k *kube, plan *helmPlan, diff ConfigDiff, out io.Writer) error {
 	ctx, stop := interruptible(ctx)
@@ -83,7 +61,7 @@ func checkNewAIAddresses(ctx context.Context, k *kube, plan *helmPlan, diff Conf
 
 	limited, cancel := context.WithTimeout(ctx, aiAddressTimeout)
 	defer cancel()
-	results := dialFromRelease(limited, k, next, targets)
+	results := askFromRelease(limited, k, next, targets)
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
@@ -108,10 +86,9 @@ func checkNewAIAddresses(ctx context.Context, k *kube, plan *helmPlan, diff Conf
 	return nil
 }
 
-// dialFromRelease opens a connection to each target from a Pod with the labels
-// and the scheduling of the release. Only an address that does not answer is a
-// FAIL.
-func dialFromRelease(ctx context.Context, k *kube, values *chartValues, targets []clusterEgressTarget) []checkResult {
+// askFromRelease tests each target from a Pod with the labels and the scheduling of
+// the release. Only an address that does not answer is a FAIL.
+func askFromRelease(ctx context.Context, k *kube, values *chartValues, targets []egressTarget) []checkResult {
 	untested := func(detail string) []checkResult {
 		return []checkResult{{check: "ai provider", status: statusWarn, detail: detail}}
 	}
@@ -123,27 +100,13 @@ func dialFromRelease(ctx context.Context, k *kube, values *chartValues, targets 
 	if err != nil {
 		return untested(err.Error())
 	}
-	box, blocked := startEgressProbe(ctx, k, manifest)
+	box, blocked := startEgressProbe(ctx, k, values.managedPullRegistry(), manifest)
 	if box == nil {
 		return untested(blocked.detail)
 	}
 	defer box.stop(ctx)
 	waitPolicies(ctx, k, values, true)
 
-	var results []checkResult
-	for _, target := range targets {
-		dest, proxy, err := probeDestination(target.url, values)
-		if err != nil {
-			results = append(results, checkResult{check: target.name, status: statusFail, detail: err.Error(), fix: "correct " + target.source})
-			continue
-		}
-		host, port, _ := net.SplitHostPort(dest)
-		answer, err := box.dial(ctx, host, port)
-		if errors.Is(err, ErrConnectionLost) {
-			results = append(results, dialNotTested(target.name, dest, err))
-			continue
-		}
-		results = append(results, egressProbeResult(target, dest, proxy, answer, err, values, true))
-	}
-	return results
+	rows, _ := box.probeTargets(ctx, targets, values, true)
+	return rows
 }

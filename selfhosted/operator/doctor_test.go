@@ -482,6 +482,34 @@ func TestDoctorAIProviders(t *testing.T) {
 }
 
 // TestDoctorSaysThatItWasInterrupted sends a signal after the first rows.
+func TestCheckIdentity(t *testing.T) {
+	for _, tt := range []struct {
+		name, values string
+		want         []string
+	}{
+		{name: "an administrator by email", values: `{"admin":{"email":"admin@example.com"}}`},
+		{name: "an administrator by subject", values: `{"admin":{"subject":"00000000-0000-0000-0000-000000000009"}}`},
+		{name: "a role mapping", values: `{"identity":{"roleMapping":[{"group":"admins","role":"admin"}]}}`},
+		{name: "everybody is an administrator", values: `{"identity":{"defaultRole":"admin"}}`},
+		{name: "everybody is a viewer", values: `{"identity":{"defaultRole":"viewer"}}`, want: []string{"admin.email"}},
+		{name: "nobody has a role", values: `{}`, want: []string{"admin.email"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			values, err := decodeValues(mustMap(t, tt.values))
+			require.NoError(t, err)
+			r := &report{table: true}
+
+			checkIdentity(values, r)
+
+			var got []string
+			for _, result := range r.results {
+				got = append(got, result.check)
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestDoctorSaysThatItWasInterrupted(t *testing.T) {
 	signals := make(chan os.Signal)
 	saved := notifySignals

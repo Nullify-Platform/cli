@@ -134,7 +134,39 @@ func TestProfileFillsTheClusterSettings(t *testing.T) {
 	calls = fakeTools(t, nil)
 	_, _, err = runSelfhosted(t, Options{}, "rollout", "status", "--kube-context", "flag-ctx")
 	require.ErrorIs(t, err, ErrChecksFailed)
-	require.Equal(t, []string{"kubectl --context flag-ctx --namespace from-env get deployment,statefulset,daemonset --selector app.kubernetes.io/instance=acme --output=name"}, loggedCalls(t, calls))
+	require.Equal(t, []string{"kubectl --context flag-ctx --namespace from-env get deployment,statefulset,daemonset --selector app.kubernetes.io/instance=nullify --output=name"}, loggedCalls(t, calls))
+}
+
+func TestApplyProfile(t *testing.T) {
+	tests := []struct {
+		name      string
+		context   string
+		install   string
+		explicit  bool
+		wantUsed  bool
+		namespace string
+	}{
+		{name: "the current profile", wantUsed: true, namespace: "lab"},
+		{name: "the context of the current profile", context: "lab-ctx", wantUsed: true, namespace: "lab"},
+		{name: "another context", context: "prod-ctx"},
+		{name: "another context with a selected profile", context: "prod-ctx", install: "lab", wantUsed: true, namespace: "lab"},
+		{name: "setup with the current profile", explicit: true},
+		{name: "setup with a selected profile", explicit: true, install: "lab", wantUsed: true, namespace: "lab"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			_, _, err := runSelfhosted(t, Options{}, "install", "add", "lab", "--kube-context", "lab-ctx", "--namespace", "lab", "--connectivity", "airgapped", "--use")
+			require.NoError(t, err)
+			s := &settings{kubeContext: tt.context, g: globalOptions{install: tt.install}}
+
+			require.NoError(t, s.applyProfile(tt.explicit))
+
+			require.Equal(t, tt.wantUsed, s.g.hasProfile)
+			require.Equal(t, tt.namespace, s.namespace)
+			require.Equal(t, tt.wantUsed, s.installProfileFor(LicenseClaims{Region: "eu"}).IsAirgapped())
+		})
+	}
 }
 
 func installStateServer(t *testing.T, status int, body string) (*httptest.Server, *[]string) {
@@ -195,7 +227,7 @@ func TestStatusClusterFacts(t *testing.T) {
 	fakeTools(t, []response{
 		{match: "helm * get metadata acme --output json", out: `{"version":"1.2.0","revision":4}`},
 		{match: "helm*list*", out: "[]"},
-		{match: "kubectl * get configmap acme-operator -o json", out: `{"data":{"facts.json":"{\"version\":\"v1.2.0\",\"migrationKey\":\"m-0042\"}"}}`},
+		{match: "kubectl * get configmap acme-operator -o json", out: `{"data":{"facts.json":"{\"version\":\"1.2.0\",\"migrationKey\":\"m-0042\"}"}}`},
 		{match: "kubectl * get secret acme-license -o json", out: string(secret)},
 		{match: "kubectl * get lease acme-maintenance *", out: "", next: leaseJSON(t, "other@laptop", time.Now())},
 	})
@@ -276,7 +308,7 @@ func TestUpdateCheckOffline(t *testing.T) {
 	f.cacheIndex(t)
 
 	out, _, err := runSelfhosted(t, f.options(), "update", "check", "--offline", "--installed", "1.0.0", "--output", "json")
-	require.NoError(t, err)
+	require.Equal(t, ExitUpdateAvailable, exitCode(err))
 	var check UpdateCheck
 	dataOf(t, decodeEnvelope(t, out), &check)
 	require.Equal(t, "cache", check.Source)
@@ -293,7 +325,7 @@ func TestUpdateCheckOnline(t *testing.T) {
 	licence := writeLicenseFile(t, LicenseClaims{ID: "lic-1", Region: "eu"})
 
 	out, _, err := runSelfhosted(t, f.options(), "update", "check", "--license", licence, "--dist-url", f.server.URL, "--installed", "1.0.0", "--output", "json")
-	require.NoError(t, err)
+	require.Equal(t, ExitUpdateAvailable, exitCode(err))
 	var check UpdateCheck
 	dataOf(t, decodeEnvelope(t, out), &check)
 	require.Equal(t, "distribution", check.Source)
@@ -324,18 +356,14 @@ func TestAirgappedProfileNeverCallsNullify(t *testing.T) {
 
 // TestAirgappedLicenceNeverCallsNullify proves that an air-gapped licence
 // counts as air-gapped with no air-gapped profile, except in release download
-// on a connected machine, which gets the offline bundle.
+// and update check on a connected machine, which gets the offline bundle.
 func TestAirgappedLicenceNeverCallsNullify(t *testing.T) {
 	testHome(t)
 	f := newReleaseFixture(t)
 	licence := writeLicenseFile(t, LicenseClaims{ID: "lic-1", Region: "eu", Deployment: &LicenseDeployment{Connectivity: "airgapped"}})
 	base := []string{"--license", licence, "--dist-url", f.server.URL}
 
-	_, _, err := runSelfhosted(t, f.options(), append([]string{"update", "check", "--installed", "1.0.0"}, base...)...)
-	require.ErrorIs(t, err, release.ErrNotCached, "update check reads the cache")
-	_, _, err = runSelfhosted(t, f.options(), append([]string{"update", "notes", "--from", "1.0.0"}, base...)...)
-	require.Error(t, err)
-	_, _, err = runSelfhosted(t, f.options(), append([]string{"registry", "login", "--tool", "none"}, base...)...)
+	_, _, err := runSelfhosted(t, f.options(), append([]string{"registry", "login", "--tool", "none"}, base...)...)
 	require.ErrorIs(t, err, errAirgapped)
 	require.Empty(t, f.requests)
 
@@ -740,10 +768,11 @@ func TestLicenseRequestPreviewDoesNotReplaceALostIdentity(t *testing.T) {
 
 	require.ErrorIs(t, err, ErrReleaseMissing)
 	reads := loggedCalls(t, calls)
-	require.Len(t, reads, 3)
+	require.Len(t, reads, 4)
 	require.Contains(t, reads[0], " list ")
-	require.Contains(t, reads[1], " get secret ")
+	require.Contains(t, reads[1], " get configmaps ")
 	require.Contains(t, reads[2], " get secret ")
+	require.Contains(t, reads[3], " get secret ")
 }
 
 func TestLicenseRequestCommandMakesTheInstallIdentityOfANewCluster(t *testing.T) {
@@ -828,7 +857,7 @@ func TestConfigValidateAndRenderApplyTheLicence(t *testing.T) {
 	calls = fakeTools(t, []response{{match: "helm template *", out: "kind: ConfigMap\n"}})
 	_, _, err = runSelfhosted(t, Options{}, "config", "render", "--chart", "./chart", "-f", values)
 	require.NoError(t, err)
-	require.Equal(t, []string{"helm template nullify ./chart --namespace nullify --values " + values}, loggedCalls(t, calls))
+	require.Equal(t, []string{"helm template nullify ./chart --skip-tests --namespace nullify --values " + values}, loggedCalls(t, calls))
 }
 
 func TestConfigRenderRefusesValuesThatConflictWithTheLicence(t *testing.T) {
@@ -874,6 +903,8 @@ func TestConfigDiffHelpers(t *testing.T) {
 func TestUninstallPreviewAndConfirmation(t *testing.T) {
 	testHome(t)
 	calls := fakeTools(t, []response{{match: "helm * list *", out: `[{"name":"nullify"}]`}, {match: "kubectl*get priorityclasses*", out: `{"items":[]}`},
+		{match: "helm * get values *", out: `{"postgresql":{"mode":"cloudnativepg","cloudnativepg":{"backup":{"destinationPath":"s3://wal/nullify"}}},"objectStore":{"mode":"internal"}}`},
+		{match: "kubectl * get configmap nullify-operator -o json", out: `{"data":{"facts.json":"{\"factsSchema\":3}"}}`},
 		{match: "kubectl * get namespace nullify-recipe-sandbox *", out: "nullify/nullify/nullify"}})
 
 	out, _, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c", "--purge", "--output", "json")
@@ -884,6 +915,9 @@ func TestUninstallPreviewAndConfirmation(t *testing.T) {
 	require.Equal(t, "c", plan.Context)
 	require.Equal(t, testConfirmation, plan.ConfirmRelease)
 	require.Contains(t, plan.Deletes[len(plan.Deletes)-1], "recipe-sandbox")
+	require.Contains(t, plan.Deletes, "the volumes of the release in this cluster (database, object store)")
+	require.Contains(t, plan.Deletes, "the task Jobs that still run")
+	require.Contains(t, plan.Keeps, "the PostgreSQL archive s3://wal/nullify, from which the databases can be made again")
 	for _, call := range loggedCalls(t, calls) {
 		require.NotContains(t, call, " uninstall ")
 		require.NotContains(t, call, "delete")
@@ -1346,7 +1380,7 @@ func TestUnknownSubcommandsExitNonZero(t *testing.T) {
 
 func TestVersionWithoutReleaseKeys(t *testing.T) {
 	testHome(t)
-	fakeTools(t, []response{{match: "kubectl * get configmap nullify-operator -o json", out: `{"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":2}"}}`}})
+	fakeTools(t, []response{{match: "kubectl * get configmap nullify-operator -o json", out: `{"data":{"facts.json":"{\"version\":\"1.2.0\",\"factsSchema\":3}"}}`}})
 
 	out, _, err := runSelfhosted(t, Options{}, "version", "--kube-context", "c", "--output", "json")
 	require.NoError(t, err)

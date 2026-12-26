@@ -28,15 +28,5 @@ func Credentials() []engine.Rule {
 				Regexes:     []string{`(?i)(?:^|[^a-z])(?:csrf|xsrf|public|page|pagination|continuation|cursor|sync)[_.-]?token`},
 			}},
 		},
-		engine.Rule{
-			ID:          "generic-credential-template",
-			Title:       "Credential variable substitution",
-			Kind:        engine.KindCredential,
-			SecretType:  "Credential Template",
-			Regex:       assignment + `(\$\{[a-z_][a-z0-9_]{0,127}\})` + literalEnd,
-			SecretGroup: 1,
-			Keywords:    []string{"${"},
-			Confidence:  engine.ConfidenceMedium,
-		},
 	)
 }

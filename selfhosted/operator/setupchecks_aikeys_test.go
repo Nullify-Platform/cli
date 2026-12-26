@@ -34,7 +34,7 @@ func TestCheckAIKeyInputs(t *testing.T) {
 			values.AI.Enabled, values.AI.Providers = true, []aiProvider{provider}
 			key := tt.key
 			a := &answers{secretInputs: map[string]*string{"anthropic-api-key": &key}}
-			c := &setupCheck{a: a, values: values}
+			c := &setupCheck{k: testKube(), a: a, values: values}
 			r := &report{table: true}
 
 			c.checkAIKeyInputs(t.Context(), r)
@@ -55,7 +55,7 @@ func TestCheckAIKeyInputsSkipsKeysThatNoFlagGives(t *testing.T) {
 	values := &chartValues{}
 	values.AI.Enabled, values.AI.Providers = true, []aiProvider{provider}
 	key := "sk-good"
-	c := &setupCheck{a: &answers{secretInputs: map[string]*string{"anthropic-api-key": &key}}, values: values}
+	c := &setupCheck{a: &answers{secretInputs: map[string]*string{"anthropic-api-key": &key}}, k: testKube(), values: values}
 	r := &report{table: true}
 
 	c.checkAIKeyInputs(t.Context(), r)

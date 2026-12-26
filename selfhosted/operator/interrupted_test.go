@@ -794,7 +794,7 @@ func TestAShortLossOfTheConnection(t *testing.T) {
 				}
 			}()
 
-			require.NoError(t, maintenanceOn(t.Context(), k, "45m", false, false))
+			require.NoError(t, maintenanceOn(t.Context(), k, "45m", windowOptions{}))
 
 			require.Equal(t, journalHeld, c.journal(t).State)
 		})

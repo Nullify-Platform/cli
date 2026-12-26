@@ -3,8 +3,10 @@ package commands
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -70,7 +72,7 @@ func TestClassifyVerdict_InconclusiveIsNotMalicious(t *testing.T) {
 
 func TestDepsGateResult(t *testing.T) {
 	answered := func(name string, status string, verdict Verdict) analyzedDep {
-		return analyzedDep{Dep: dep(name), Resp: &depVerdict{Status: status, Verdict: verdict}}
+		return analyzedDep{Dep: dep(name), Resp: &depVerdict{Status: status, Verdict: verdict, AnalysisAvailable: true}}
 	}
 	failed := func(name string) analyzedDep {
 		return analyzedDep{Dep: dep(name), Err: "scpm 500"}
@@ -308,22 +310,62 @@ func TestVerdictFromResult(t *testing.T) {
 		row  models.EndpointsBatchQueryDependencyResult
 		want depVerdict
 	}{
-		{"a benign complete analysis", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), MalwareVerdict: str("benign"), IsMalicious: &no}, depVerdict{"complete", VerdictBenign}},
-		{"a complete analysis with no verdict and no malware is benign", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), IsMalicious: &no}, depVerdict{"complete", VerdictBenign}},
-		{"a confirmed malicious verdict", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), MalwareVerdict: str("confirmed_malicious"), IsMalicious: &yes}, depVerdict{"complete", VerdictMalicious}},
-		{"a suspicious verdict", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), MalwareVerdict: str("suspicious")}, depVerdict{"complete", VerdictSuspicious}},
-		{"the malicious flag outranks a benign verdict", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), MalwareVerdict: str("benign"), IsMalicious: &yes}, depVerdict{"complete", VerdictMalicious}},
-		{"a malware advisory on a version the index has not analysed", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("none"), Vulnerabilities: malwareVuln}, depVerdict{"none", VerdictMalicious}},
-		{"a benign version with a known vulnerability is vulnerable", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), MalwareVerdict: str("benign"), Vulnerabilities: plainVuln}, depVerdict{"complete", VerdictVulnerable}},
-		{"a suspicious version with a known vulnerability stays suspicious", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), MalwareVerdict: str("suspicious"), Vulnerabilities: plainVuln}, depVerdict{"complete", VerdictSuspicious}},
-		{"an inconclusive verdict stays inconclusive", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), MalwareVerdict: str("inconclusive")}, depVerdict{"complete", VerdictInconclusive}},
-		{"a queued analysis has no verdict", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("queued")}, depVerdict{"queued", ""}},
-		{"a never-indexed version has no verdict", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("unknown"), Found: &no}, depVerdict{"unknown", ""}},
-		{"a row with no status has no verdict", models.EndpointsBatchQueryDependencyResult{}, depVerdict{"", ""}},
+		{"a benign complete analysis", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), MalwareVerdict: str("benign"), IsMalicious: &no}, depVerdict{"complete", VerdictBenign, true}},
+		{"a complete analysis with no verdict and no malware is benign", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), IsMalicious: &no}, depVerdict{"complete", VerdictBenign, true}},
+		{"a confirmed malicious verdict", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), MalwareVerdict: str("confirmed_malicious"), IsMalicious: &yes}, depVerdict{"complete", VerdictMalicious, true}},
+		{"a suspicious verdict", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), MalwareVerdict: str("suspicious")}, depVerdict{"complete", VerdictSuspicious, true}},
+		{"the malicious flag outranks a benign verdict", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), MalwareVerdict: str("benign"), IsMalicious: &yes}, depVerdict{"complete", VerdictMalicious, true}},
+		{"a malware advisory on a version the index has not analysed", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("none"), Vulnerabilities: malwareVuln}, depVerdict{"none", VerdictMalicious, true}},
+		{"a benign version with a known vulnerability is vulnerable", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), MalwareVerdict: str("benign"), Vulnerabilities: plainVuln}, depVerdict{"complete", VerdictVulnerable, true}},
+		{"a suspicious version with a known vulnerability stays suspicious", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), MalwareVerdict: str("suspicious"), Vulnerabilities: plainVuln}, depVerdict{"complete", VerdictSuspicious, true}},
+		{"an inconclusive verdict stays inconclusive", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("complete"), MalwareVerdict: str("inconclusive")}, depVerdict{"complete", VerdictInconclusive, true}},
+		{"a queued analysis has no verdict", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("queued")}, depVerdict{"queued", "", true}},
+		{"a never-indexed version has no verdict", models.EndpointsBatchQueryDependencyResult{AnalysisStatus: str("unknown"), Found: &no}, depVerdict{"unknown", "", true}},
+		{"a row with no status has no verdict", models.EndpointsBatchQueryDependencyResult{}, depVerdict{"", "", true}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			require.Equal(t, c.want, *verdictFromResult(c.row))
+			require.Equal(t, c.want, *verdictFromResult(c.row, true))
+		})
+	}
+}
+
+func TestDepsAnalyzeWithoutMalwareAnalysis(t *testing.T) {
+	vulnerable := map[string]any{"analysisStatus": "none", "vulnerabilities": []any{map[string]any{"advisoryId": "GHSA-x"}}}
+	tests := []struct {
+		name        string
+		answer      string
+		row         map[string]any
+		failOn      string
+		wantVerdict Verdict
+		wantCode    int
+	}{
+		{name: "a clean version passes and is not benign", answer: `false`, row: map[string]any{"analysisStatus": "none"}, failOn: "vulnerable", wantVerdict: VerdictNotAnalysed},
+		{name: "a vulnerable version passes the default gate", answer: `false`, row: vulnerable, failOn: "malicious", wantVerdict: VerdictVulnerable},
+		{name: "a vulnerable version fails a vulnerable gate", answer: `false`, row: vulnerable, failOn: "vulnerable", wantVerdict: VerdictVulnerable, wantCode: exitVulnerableFound},
+		{name: "a known malicious version fails", answer: `false`, row: map[string]any{"analysisStatus": "none", "isMalicious": true}, failOn: "malicious", wantVerdict: VerdictMalicious, wantCode: exitMaliciousFound},
+		{name: "advisories that were not checked are incomplete", answer: `false`, row: map[string]any{"analysisStatus": "none", "advisoriesUnavailable": true}, failOn: "malicious", wantCode: exitTransientFailure},
+		{name: "an index that did not answer is incomplete", answer: `false`, row: map[string]any{"analysisStatus": "unknown"}, failOn: "malicious", wantCode: exitTransientFailure},
+		{name: "a version never analysed is incomplete where analysis exists", answer: `true`, row: map[string]any{"analysisStatus": "none"}, failOn: "malicious", wantCode: exitTransientFailure},
+		{name: "a server that does not say has analysis", answer: `null`, row: map[string]any{"analysisStatus": "none"}, failOn: "malicious", wantCode: exitTransientFailure},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			row := map[string]any{"ecosystem": "npm", "name": "a", "version": "1.0.0"}
+			maps.Copy(row, tt.row)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"packageAnalysisAvailable": json.RawMessage(tt.answer), "results": []any{row}})
+			}))
+			defer srv.Close()
+			client := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
+
+			got := analyzeDeps(context.Background(), client, ci.NewLocal(), []scan.ChangedDep{dep("a")}, depsAnalyzeOpts{}, io.Discard)
+
+			require.Len(t, got, 1)
+			require.Equal(t, tt.wantVerdict, got[0].Resp.Verdict)
+			var gate exitErr
+			errors.As(depsGateResult(got, tt.failOn), &gate)
+			require.Equal(t, tt.wantCode, gate.Code)
 		})
 	}
 }

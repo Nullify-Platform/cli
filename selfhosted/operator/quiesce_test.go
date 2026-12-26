@@ -103,7 +103,7 @@ func TestReplaceData(t *testing.T) {
 				kctl + "delete jobs " + selector + ",nullify.io/migration-key --cascade=foreground --timeout=10m",
 				listBackfill,
 				"helm version --short",
-				kctl + "get jobs " + selector + ",nullify.io/migration-key -o json",
+				kctl + "get jobs " + selector + ",app.kubernetes.io/component in (migrate,temporal-schema,temporal-namespace) -o json",
 				"helm --namespace nullify upgrade nullify /chart --reset-then-reuse-values --timeout 10m",
 				"helm --namespace nullify get manifest nullify",
 				listDeployments,
@@ -335,6 +335,107 @@ func TestWaitPodsGoneNamesThePodsOnLostNodes(t *testing.T) {
 			require.ErrorIs(t, err, ErrTimeout)
 			require.ErrorContains(t, err, tt.want)
 			require.NotContains(t, err.Error(), tt.wantMissing)
+		})
+	}
+}
+
+func TestRefuseRunningWork(t *testing.T) {
+	const task = `{"metadata":{"name":"%s","labels":{"nullify.io/job-owner":"nullify"},"annotations":{"nullify.io/runs":"%s"}},"status":%s}`
+	const running, complete = `{"active":1}`, `{"conditions":[{"type":"Complete","status":"True"}]}`
+	jobs := func(items ...string) string { return `{"items":[` + strings.Join(items, ",") + `]}` }
+	for _, tt := range []struct {
+		name     string
+		response response
+		wantErr  error
+		wantText string
+		wantNote string
+	}{
+		{name: "running scans", response: response{out: jobs(fmt.Sprintf(task, "a", "dast-pentest", running), fmt.Sprintf(task, "b", "sast-review", running), fmt.Sprintf(task, "c", "sast-review", running))},
+			wantErr: ErrWorkRuns, wantText: "3 of scans and tasks in namespace nullify-jobs (2 sast-review, 1 dast-pentest)"},
+		{name: "scans that ended", response: response{out: jobs(fmt.Sprintf(task, "a", "sast-review", complete))}, wantText: "<nil>"},
+		{name: "a Job of another release", response: response{out: jobs(`{"metadata":{"name":"a","labels":{"nullify.io/job-owner":"other"}},"status":{"active":1}}`)}, wantText: "<nil>"},
+		{name: "Jobs that cannot be read", response: response{exit: 1, stderr: "forbidden"}, wantText: "<nil>", wantNote: "cannot tell whether this stops running scans"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.response.match = "kubectl*--namespace nullify-jobs get jobs -o json"
+			fakeTools(t, []response{tt.response})
+			k := testKube()
+
+			err := refuseRunningWork(t.Context(), k, &chartValues{})
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Contains(t, fmt.Sprint(err), tt.wantText)
+			require.Contains(t, k.stderr.(*bytes.Buffer).String(), tt.wantNote)
+		})
+	}
+}
+
+func TestAMaintenanceStopKeepsTheDeploymentsThatServe(t *testing.T) {
+	const deployments = `{"items":[{"metadata":{"name":"nullify-api"},"spec":{"replicas":2,"template":{"metadata":{"labels":{"nullify.io/workload":"true"}}}}},` +
+		`{"metadata":{"name":"nullify-pkgfirewall"},"spec":{"replicas":2,"template":{"metadata":{"labels":{"nullify.io/workload":"true","nullify.io/serves-in-maintenance":"true"}}}}}]}`
+	for _, tt := range []struct {
+		name         string
+		stop         func(context.Context, *kube) error
+		wantPatched  []string
+		wantSelector bool
+	}{
+		{name: "a maintenance window", wantPatched: []string{"nullify-api"}, wantSelector: true,
+			stop: func(ctx context.Context, k *kube) error { return quiesce(ctx, k, &chartValues{}, "1m") }},
+		{name: "a restore", wantPatched: []string{"nullify-api", "nullify-pkgfirewall"},
+			stop: func(ctx context.Context, k *kube) error { return stopWriters(ctx, k, &chartValues{}, "1m") }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			log := fakeTools(t, []response{
+				{match: "kubectl*get cronjobs*", out: noItems},
+				{match: "kubectl*get deployments*", out: deployments},
+				{match: "kubectl*get pods*", out: noItems},
+				{match: "kubectl*get jobs*", out: noItems},
+			})
+
+			require.NoError(t, tt.stop(t.Context(), testKube()))
+
+			var patched []string
+			selected := false
+			for _, call := range loggedCalls(t, log) {
+				if _, patch, ok := strings.Cut(call, "patch deployment/"); ok {
+					patched = append(patched, strings.Fields(patch)[0])
+				}
+				selected = selected || strings.Contains(call, ",nullify.io/serves-in-maintenance!=true")
+			}
+			require.Equal(t, tt.wantPatched, patched)
+			require.Equal(t, tt.wantSelector, selected)
+		})
+	}
+}
+
+// TestAStopIncludesTheRelays checks the Deployments that use the database without the
+// label of the workloads.
+func TestAStopIncludesTheRelays(t *testing.T) {
+	deployment := func(component string) string {
+		return `{"items":[{"metadata":{"name":"nullify-` + component + `"},"spec":{"replicas":1,"template":{"metadata":{"labels":{"app.kubernetes.io/component":"` + component + `"}}}}}]}`
+	}
+	tests := []struct {
+		component string
+		want      bool
+	}{
+		{component: "github-delivery-poller", want: true},
+		{component: "scm-relay", want: true},
+		{component: "dex"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.component, func(t *testing.T) {
+			calls := fakeTools(t, []response{
+				{match: "kubectl*get deployments*", out: deployment(tt.component)},
+				{match: "kubectl*get cronjobs*", out: `{"items":[]}`},
+				{match: "kubectl*get jobs*", out: `{"items":[]}`},
+				{match: "kubectl*get pods*", out: `{"items":[]}`},
+			})
+
+			require.NoError(t, quiesce(t.Context(), testKube(), &chartValues{}, "1m"))
+
+			logged := strings.Join(loggedCalls(t, calls), "\n")
+			require.Equal(t, tt.want, strings.Contains(logged, "patch deployment/nullify-"+tt.component))
+			require.Equal(t, tt.want, strings.Contains(logged, "app.kubernetes.io/component in (github-delivery-poller,scm-relay)"))
 		})
 	}
 }

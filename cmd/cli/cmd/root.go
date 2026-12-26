@@ -86,7 +86,10 @@ func prepareCommand(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
-	bundle := configuredCABundle()
+	bundle, err := configuredCABundle(ctx)
+	if err != nil {
+		return err
+	}
 	if bundle != "" {
 		if err := client.TrustCABundle(bundle); err != nil {
 			return withExitCode(1, err)
@@ -94,13 +97,6 @@ func prepareCommand(cmd *cobra.Command, _ []string) error {
 	}
 	autoUpdate(cmd)
 	return nil
-}
-
-func configuredCABundle() string {
-	if caBundle != "" {
-		return caBundle
-	}
-	return os.Getenv("NULLIFY_CA_BUNDLE")
 }
 
 func Execute() error {
@@ -150,7 +146,7 @@ func setRuntimeErrorBehavior(cmd *cobra.Command) {
 			if !keepUsage || errors.As(err, &apiErr) {
 				cmd.SilenceUsage = true
 			}
-			return &terminalError{err: err}
+			return &terminalError{err: err, hint: olderServerHint(cmd.Context(), err)}
 		}
 	}
 	for _, child := range cmd.Commands() {
@@ -188,14 +184,14 @@ func resetCommandOutput(
 
 func init() {
 	rootCmd.PersistentFlags().StringVar(&host, "host", "", "Nullify Cloud (nullify.ai), dedicated instance (acme.nullify.ai) or self-hosted API (https://nullify.example.com/api)")
-	rootCmd.PersistentFlags().StringVar(&caBundle, "ca-bundle", "", "PEM file of extra certificate authorities to trust, for a self-hosted install behind a private CA (default $NULLIFY_CA_BUNDLE)")
+	rootCmd.PersistentFlags().StringVar(&caBundle, "ca-bundle", "", "PEM file of extra certificate authorities to trust, for a self-hosted install behind a private CA (default $NULLIFY_CA_BUNDLE, then the one saved at sign-in)")
 	rootCmd.PersistentFlags().StringVar(&orgFlag, "org", "", "Organization to run as, by name or id, when your login covers several (see 'nullify org list')")
 	rootCmd.PersistentFlags().StringVar(&modeFlag, "mode", "", "Persona mode: dev (Developer) or sec (Security Engineer) (default $NULLIFY_MODE or saved config)")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Enable verbose logging")
 	rootCmd.PersistentFlags().BoolVarP(&debug, "debug", "d", false, "Enable debug logging")
 	rootCmd.PersistentFlags().StringVarP(&outputFmt, "output", "o", "", "Output format (table in a terminal, json in a pipe, yaml, or sarif for findings)")
 	rootCmd.PersistentFlags().StringVar(&nullifyToken, "nullify-token", "", "Nullify API token")
-	rootCmd.PersistentFlags().StringVar(&githubToken, "github-token", "", "GitHub actions job token to exchange for a Nullify API token")
+	rootCmd.PersistentFlags().StringVar(&githubToken, "github-token", "", "GitHub user token to exchange for a Nullify token (Nullify Cloud, in GitHub Actions)")
 	rootCmd.PersistentFlags().BoolVarP(&quiet, "quiet", "q", false, "Suppress informational output")
 	rootCmd.PersistentFlags().BoolVar(&noColor, "no-color", false, "Disable colored output")
 

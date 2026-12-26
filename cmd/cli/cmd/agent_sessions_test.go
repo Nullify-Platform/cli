@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	cloudSession  = `{"id":"s1","tenantId":"t","status":"running","agentBackend":"claude-code","hostKind":"sandbox","hostLabel":"Nullify sandbox","repoName":"acme/api","mode":"coding","needsMe":true,"capabilities":["pty"],"viewerCan":["view","publish"],"owner":{"kind":"user","id":"u1","name":"Ada"},"display":{"title":"Fix login","status":"Waiting for you","reason":"a request is open"},"createdAt":"2026-12-24T08:00:00Z","updatedAt":"2026-12-24T08:05:00Z","budgetLimitCents":500,"origin":{"kind":"cli"},"tokenSource":"nullify","ttlSeconds":3600`
+	cloudSession  = `{"id":"s1","tenantId":"t","status":"running","agentBackend":"claude-code","hostKind":"sandbox","hostLabel":"Nullify sandbox","repoName":"acme/api","mode":"coding","needsMe":true,"capabilities":["pty"],"viewerCan":["view","publish"],"owner":{"kind":"user","id":"u1","name":"Ada"},"display":{"title":"Fix login","status":"Waiting for you","reason":"a request is open"},"createdAt":"2026-12-24T08:00:00Z","updatedAt":"2026-12-24T08:05:00Z","budgetLimitMicrocredits":5000000,"origin":{"kind":"cli"},"tokenSource":"nullify","ttlSeconds":3600`
 	cloudRequest  = `{"id":"q1","title":"Run a command","detailedQuestion":"Allow it?","answerType":"single_choice","toolCall":"{\"tool_name\":\"Bash\",\"input\":{\"command\":\"make deploy\\u001b[2K\"}}","answerSpec":{"options":[{"id":"yes","label":"Allow once","kind":"allow_once"},{"id":"no","label":"Reject","kind":"reject_once"}]}}`
 	cloudDetail   = cloudSession + `,"openRequests":[` + cloudRequest + `]}`
 	cloudEnded    = `{"id":"s1","status":"completed","updatedAt":"2026-12-24T08:05:00Z","capabilities":[],"viewerCan":["view"],"owner":{},"display":{"title":"Fix login","status":"Completed"},"openRequests":[]}`
@@ -88,17 +88,17 @@ func TestAgentSessionCommands(t *testing.T) {
 	}{
 		{name: "list", args: []string{"list", "--needs-me", "--mine", "--json"}, routes: map[string]string{"GET " + sessionsRoute: `{"sessions":[` + cloudSession + `}]}`}, wantOut: []string{`"sessions"`, `"id": "s1"`}},
 		{name: "list with a wrong state", args: []string{"list", "--state", "x"}, wantExit: ExitUsageError, wantErr: "needs-me, running or finished"},
-		{name: "templates", args: []string{"templates"}, wantOut: []string{"dep-upgrade"}},
+		{name: "templates", args: []string{"templates"}, wantOut: []string{"dep-upgrade", `"defaultBudgetMicrocredits": 4000000`}},
 		{name: "list with two states", args: []string{"list", "--needs-me", "--state", "running"}, wantExit: ExitUsageError, wantErr: "not both"},
 		{name: "show with no session", args: []string{"show"}, wantExit: ExitUsageError, wantErr: "accepts 1 arg"},
 		{name: "an unknown flag", args: []string{"show", "s1", "--nope"}, wantExit: ExitUsageError, wantErr: "unknown flag"},
 		{name: "show", args: []string{"show", "s1"}, routes: map[string]string{"GET " + one: cloudDetail}, wantOut: []string{`"openRequests"`, "make deploy"}},
 
-		{name: "start with the prompt on standard input", args: []string{"start", "--repo", "acme/api", "--budget-usd", "1.5"}, stdin: "fix it\n", routes: map[string]string{"GET /admin/repositories": cloudRepos, "POST " + sessionsRoute: cloudSession + "}"},
-			wantOut: []string{`"id": "s1"`}, wantBody: map[string]string{"POST " + sessionsRoute: `"budgetLimitCents":150`}},
+		{name: "start with the prompt on standard input", args: []string{"start", "--repo", "acme/api", "--budget-credits", "1.5"}, stdin: "fix it\n", routes: map[string]string{"GET /admin/repositories": cloudRepos, "POST " + sessionsRoute: cloudSession + "}"},
+			wantOut: []string{`"id": "s1"`}, wantBody: map[string]string{"POST " + sessionsRoute: `"budgetLimitMicrocredits":1500000`}},
 		{name: "a template with no task leaves standard input alone", args: []string{"start", "--repo", "acme/api", "--template", "dep-upgrade"}, stdin: "not for the agent", routes: map[string]string{"GET /admin/repositories": cloudRepos, "POST " + sessionsRoute: cloudSession + "}"},
 			wantBody: map[string]string{"POST " + sessionsRoute: `verify that the build and test suite pass."`}},
-		{name: "a budget of less than a cent", args: []string{"start", "--prompt", "p", "--budget-usd", "0.004"}, wantExit: ExitUsageError, wantErr: "at least 0.01"},
+		{name: "a budget of less than a hundredth of a credit", args: []string{"start", "--prompt", "p", "--budget-credits", "0.004"}, wantExit: ExitUsageError, wantErr: "at least 0.01"},
 		{name: "a time of less than a second", args: []string{"start", "--prompt", "p", "--ttl", "500ms"}, wantExit: ExitUsageError, wantErr: "at least 1s"},
 		{name: "start needs a prompt", args: []string{"start", "--repo", "acme/api"}, wantExit: ExitUsageError, wantErr: "say what the agent must do"},
 		{name: "start in an unknown repository", args: []string{"start", "--repo", "acme/web", "--prompt", "p"}, routes: map[string]string{"GET /admin/repositories": cloudRepos}, wantExit: ExitUsageError, wantErr: `no repository "acme/web"`},

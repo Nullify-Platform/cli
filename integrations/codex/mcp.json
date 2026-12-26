@@ -2,8 +2,9 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
   "mcpServers": {
     "nullify": {
-      "type": "streamable-http",
-      "url": "https://mcp.nullify.ai/mcp"
+      "type": "stdio",
+      "command": "nullify",
+      "args": ["mcp", "serve"]
     }
   }
 }

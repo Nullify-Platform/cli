@@ -141,12 +141,13 @@ func TestSharedBackupWarning(t *testing.T) {
 	values := &chartValues{}
 	values.PostgreSQL.Mode = "cloudnativepg"
 	values.Advanced.Backup.Bucket = "nullify-backups"
-	require.Empty(t, sharedBackupWarning(testKube(), values))
+	require.Empty(t, sharedBackupWarning(testKube(), values, "nullify-pg-2"))
 
 	values.Advanced.Backup.Enabled = true
 	values.PostgreSQL.CloudNativePG.Backup.DestinationPath = "s3://wal/nullify"
-	warning := sharedBackupWarning(testKube(), values)
-	require.Contains(t, warning, "scheduled backups to bucket nullify-backups and its PostgreSQL archive to s3://wal/nullify")
+	warning := sharedBackupWarning(testKube(), values, "nullify-pg-2")
+	require.Contains(t, warning, "scheduled backups to bucket nullify-backups")
+	require.Contains(t, warning, "new folder nullify-pg-2 of s3://wal/nullify")
 	require.Contains(t, warning, "--rehearsal")
 }
 
@@ -178,14 +179,14 @@ func TestRestoreNamesTheObjectsToMakeFirst(t *testing.T) {
 		`volumes: [{name: s, secret: {secretName: store}}]}}}}}\n` +
 		`---\nkind: Job\nmetadata: {name: other, namespace: elsewhere}\nspec: {template: {spec: {containers: [{name: a, envFrom: [{secretRef: {name: far}}]}]}}}\n","hooks":`
 	const names = `"identity":{"mode":"dex","dex":{"connectorSecret":"sign-in","connectors":[{"type":"oidc","config":{"clientID":"$IDP_ID","clientSecret":"${IDP_SECRET}","scopes":["openid"]}}]}},"tls":{"mode":"secret","secretName":"site"},"advanced":{"trust":{"caConfigMap":"private-ca"},"images":{"pullSecrets":[{"name":"my-registry"}]},` +
-		`"email":{"mode":"off","smtp":{"passwordSecret":"mail"}},"integrations":{"slack":{"existingSecret":"chat"}},"envSecrets":["late","far","rendered","store"],"vulnDatabase":{"threatCatalog":{"publicKeysConfigMap":"catalog"}}},"license":{"existingSecret":"my-licence"},"observability":`
+		`"email":{"mode":"off","smtp":{"passwordSecret":"mail"}},"integrations":{"slack":{"existingSecret":"chat"}},"envSecrets":["late","far","rendered","store"],"temporal":{"external":{"tls":{"caConfigMap":"catalog"}}}},"license":{"existingSecret":"my-licence"},"observability":`
 	planned := strings.NewReplacer(`","hooks":`, workloads, `"observability":`, names).Replace(plannedRestore)
 	steps := []string{
 		"secret sign-in (identity.dex.connectorSecret): kubectl --context new --namespace nullify create secret generic sign-in --from-file=IDP_ID=<(printf %s \"$(cat <file with the value>)\") --from-file=IDP_SECRET=<(printf %s \"$(cat <file with the value>)\")\n",
 		"configmap private-ca (advanced.trust.caConfigMap): kubectl --context new --namespace nullify create configmap private-ca --from-file=ca.crt=<ca.pem>",
 		"secret my-registry (advanced.images.pullSecrets[0]): kubectl --context new --namespace nullify create secret docker-registry my-registry ",
 		"secret chat (advanced.integrations.slack.existingSecret): kubectl --context new --namespace nullify create secret generic chat --from-file=signing-secret=<(printf %s \"$(cat <file with the value>)\"). These are only the keys that the release names",
-		"configmap catalog (advanced.vulnDatabase.threatCatalog.publicKeysConfigMap): kubectl --context new --namespace nullify create configmap catalog --from-file=keys.json=<file>",
+		"configmap catalog (advanced.temporal.external.tls.caConfigMap): kubectl --context new --namespace nullify create configmap catalog --from-file=keys.json=<file>",
 	}
 	others := []string{" site ", " mail ", " late ", " far ", " rendered ", " nullify-config ", " store ", " my-licence "}
 	const managedPull = `"images":{"pullCredentials":{"enabled":true,"secretName":"my-registry"},`
@@ -512,6 +513,8 @@ func TestCheckBackupTracksLicense(t *testing.T) {
 		kctl         = "kubectl --namespace nullify "
 		apiTemplate  = `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}]}}}}`
 		withTable    = ";\n210; 1259 16385 TABLE public billing_license_state owner\n215; 1259 16390 TABLE public findings owner\n"
+		withBoth     = withTable + "216; 1259 16395 TABLE public billing_license_credit_use owner\n"
+		both         = "billing_license_state\nbilling_license_credit_use\n"
 		withoutTable = ";\n215; 1259 16390 TABLE public findings owner\n"
 	)
 	tests := []struct {
@@ -519,12 +522,15 @@ func TestCheckBackupTracksLicense(t *testing.T) {
 		databases []string
 		current   string
 		toc       string
+		merge     string
 		wantErr   error
 	}{
-		{name: "a backup without the table into a database with it", databases: []string{"appdb"}, current: "t\n", toc: withoutTable, wantErr: ErrInvalidBackup},
-		{name: "a backup with the table", databases: []string{"appdb"}, current: "t\n", toc: withTable},
-		{name: "a database without the table", databases: []string{"appdb"}, current: "f\n", toc: withoutTable},
-		{name: "a backup without the app database", databases: []string{"temporal"}, current: "t\n", toc: withoutTable},
+		{name: "a backup without the tables into a database with them", databases: []string{"appdb"}, current: both, toc: withoutTable, merge: "MERGE;", wantErr: ErrInvalidBackup},
+		{name: "a backup without the counted use", databases: []string{"appdb"}, current: both, toc: withTable, merge: "MERGE;", wantErr: ErrInvalidBackup},
+		{name: "a backup with both tables", databases: []string{"appdb"}, current: both, toc: withBoth, merge: "MERGE;"},
+		{name: "a database without the tables", databases: []string{"appdb"}, toc: withoutTable},
+		{name: "a backup without the app database", databases: []string{"temporal"}, current: both, toc: withoutTable},
+		{name: "a chart that does not say how to keep the tables", databases: []string{"appdb"}, current: both, toc: withBoth, wantErr: ErrInvalidOption},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -536,6 +542,7 @@ func TestCheckBackupTracksLicense(t *testing.T) {
 			k := &kube{namespace: "nullify", release: "nullify", stdout: new(bytes.Buffer), stderr: new(bytes.Buffer)}
 			values := &chartValues{}
 			values.Advanced.PostgreSQL.Databases.App = "appdb"
+			values.facts.LicenseStateSQL.Keep, values.facts.LicenseStateSQL.Merge = "KEEP;", tt.merge
 			dir := t.TempDir()
 			require.NoError(t, os.Mkdir(filepath.Join(dir, "databases"), 0o700))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "databases", "appdb.dump"), []byte("dump"), 0o600))

@@ -83,7 +83,7 @@ func repairGitHubApp(ctx context.Context, cmd *cobra.Command, s *settings, k *ku
 		return fmt.Errorf("%w: github.enabled is false on release %s. Nothing changed", ErrInvalidOption, k.release)
 	}
 	secretName := githubAppSecretName(k, e.values)
-	_, data, found, err := readSecret(ctx, k, secretName)
+	current, data, found, err := readSecret(ctx, k, secretName)
 	if err != nil {
 		return err
 	}
@@ -118,6 +118,11 @@ func repairGitHubApp(ctx context.Context, cmd *cobra.Command, s *settings, k *ku
 	summary.Changes = webhookChanges(hook, summary.WantWebhookURL, secretName, rotate)
 	summary.Person = githubPersonSteps(app, requiredGitHubPermissions(usesDex), githubAppSettingsURL(baseURL, app.Owner.Login, app.Owner.Type, app.Slug))
 
+	if rotate {
+		if err := refuseManagedSecret(current, k.release, secretName, []string{"webhook-secret"}); err != nil {
+			return fmt.Errorf("%w. Nothing changed", err)
+		}
+	}
 	if apply && len(summary.Changes) > 0 {
 		if rotate {
 			if err := refuseLostKeys(ctx, k, e.values); err != nil {

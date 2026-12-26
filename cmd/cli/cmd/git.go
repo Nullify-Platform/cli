@@ -293,7 +293,7 @@ func enforceGitUpdatesWithPolicy(ctx context.Context, cmd *cobra.Command, authCt
 	} else if submit || id != "" {
 		evaluate = p.EvaluateForApproval
 	}
-	result := evaluate(ctx, ".", repo, updates, gitSecretCheck(authCtx, repo, p), gitfirewall.DependencyCheck(client, p, managedGateway()))
+	result := evaluate(ctx, ".", repo, updates, gitfirewall.SecretCheck(), gitfirewall.DependencyCheck(client, p, managedGateway()))
 	for _, f := range result.Findings[:min(len(result.Findings), 50)] {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Git firewall [%s] %s\n", f.Rule, chat.SafeLine(f.Message))
 	}
@@ -386,9 +386,9 @@ func checkGitCommit(ctx context.Context, cmd *cobra.Command, args []string) erro
 		if readErr != nil {
 			return errors.New("cannot read Git commit message file")
 		}
-		result = p.EvaluateCommitMessage(ctx, data, gitSecretCheck(authCtx, repo, p))
+		result = p.EvaluateCommitMessage(ctx, data, gitfirewall.SecretCheck())
 	} else {
-		result = p.EvaluateStaged(ctx, ".", gitSecretCheck(authCtx, repo, p), gitfirewall.DependencyCheck(client, p, managedGateway()))
+		result = p.EvaluateStaged(ctx, ".", gitfirewall.SecretCheck(), gitfirewall.DependencyCheck(client, p, managedGateway()))
 	}
 
 	for _, f := range result.Findings[:min(len(result.Findings), 50)] {
@@ -777,8 +777,12 @@ func writePushHooks(hooks, original, self string, approval gitfirewall.Approval)
 }
 
 func writePushHooksWithOverride(hooks, original, self string, approval gitfirewall.Approval, overrideReason string) error {
+	scope, err := gitScopeArgs()
+	if err != nil {
+		return err
+	}
 	command := shellPath(filepath.ToSlash(self))
-	for _, arg := range gitScopeArgs() {
+	for _, arg := range scope {
 		command += " " + shellPath(arg)
 	}
 	command += " git"
@@ -848,8 +852,12 @@ func prepareCommitHooks(ctx context.Context, bin, self, dir string, commitFlags 
 }
 
 func writeCommitHooks(hooks, original, self, overrideReason string) error {
+	scope, err := gitScopeArgs()
+	if err != nil {
+		return err
+	}
 	command := shellPath(filepath.ToSlash(self))
-	for _, arg := range gitScopeArgs() {
+	for _, arg := range scope {
 		command += " " + shellPath(arg)
 	}
 	command += " git"

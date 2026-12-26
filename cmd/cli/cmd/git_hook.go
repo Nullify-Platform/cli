@@ -164,8 +164,7 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 		}
 	}
 	if needsCommitCheck {
-		repo := currentGitRepoCanonical(ctx)
-		d := p.EvaluateStaged(ctx, dir, gitSecretCheck(authCtx, repo, p), gitfirewall.DependencyCheck(client, p, managedGateway()))
+		d := p.EvaluateStaged(ctx, dir, gitfirewall.SecretCheck(), gitfirewall.DependencyCheck(client, p, managedGateway()))
 		if d.Blocked {
 			return pkgpolicy.GateDeny, formatGitHookDecision("commit", d)
 		}

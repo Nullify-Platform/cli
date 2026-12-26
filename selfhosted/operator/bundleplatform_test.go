@@ -34,7 +34,7 @@ func TestUpgradeUsesTheArchitectureOfTheBundle(t *testing.T) {
 			wantSet: []string{"advanced.images.platform=arm64"}, wantNote: "the cluster has amd64 and arm64 nodes"},
 		{name: "cluster of another architecture", bundle: arm64Bundle, registry: "mirror.example/nullify", nodes: amd64Node, wantErr: ErrBundleArchitecture},
 		{name: "values that name it already", bundle: arm64Bundle, registry: "mirror.example/nullify", installed: "arm64", nodes: arm64Node},
-		{name: "bundle with every architecture", registry: "mirror.example/nullify", nodes: arm64Node},
+		{name: "release without a bundle", registry: "mirror.example/nullify", nodes: arm64Node},
 		{name: "images from the Nullify registry", bundle: arm64Bundle, registry: "registry.example.com/nullify", nodes: amd64Node},
 	}
 	for _, tt := range tests {
