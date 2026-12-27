@@ -1,0 +1,1290 @@
+openapi: 3.0.3
+paths:
+  /admin/search:
+    post:
+      description: >-
+        Fast tenant-scoped search across findings, applications, repositories, assets, campaigns, goals, threats, assessments, vault documents, memories, and operator items.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EndpointsAdminSearchInput'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsAdminSearchOutput'
+          description: OK
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Unauthorized
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Service Unavailable
+        '504':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Gateway Timeout
+      summary: Global Search
+  /manager/action-items/count:
+    get:
+      description: >-
+        Counts the open action items of a kind that are not snoozed, and how many of them wait on the caller: the items the caller owns and the items of the caller's teams.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - in: query
+          name: kind
+          schema:
+            type: string
+        - description: me counts waitingOnMe for the caller
+          in: query
+          name: audience
+          schema:
+            description: me counts waitingOnMe for the caller
+            enum:
+              - me
+            type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsGetActionItemsCountOutput'
+          description: OK
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Service Unavailable
+      summary: Count Action Items
+  /manager/agent-hosts:
+    get:
+      description: >-
+        Lists the live hosts the caller may see: their own laptops, the servers they operate, and every host for an admin.
+      parameters:
+        - description: me, or an admin_users id
+          in: query
+          name: owner
+          schema:
+            description: me, or an admin_users id
+            type: string
+        - in: query
+          name: kind
+          schema:
+            enum:
+              - laptop
+              - server
+            type: string
+        - in: query
+          name: online
+          schema:
+            type: boolean
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsListAgentHostsOutput'
+          description: OK
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Service Unavailable
+      summary: List hosts
+    post:
+      description: Creates a server host for its operators and returns a one-time enrolment code that expires in 24 hours.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EndpointsCreateAgentServerHostInput'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsCreateAgentServerHostOutput'
+          description: OK
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Service Unavailable
+      summary: Create a server host
+  /manager/agent-hosts/{hostId}:
+    delete:
+      description: Revokes a host. Its token stops working and its agent link closes. The laptop's owner or an admin may revoke.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - in: path
+          name: hostId
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsAgentDeleteOutput'
+          description: OK
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Not Found
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Service Unavailable
+      summary: Revoke a host
+    patch:
+      description: Changes a host's label or a server's operators. The laptop's owner changes a laptop; an admin changes a server.
+      parameters:
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - in: path
+          name: hostId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EndpointsUpdateAgentHostInput'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsAgentHost'
+          description: OK
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Not Found
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Service Unavailable
+      summary: Update a host
+  /sca/containers/findings/{findingId}/vulnerabilities:
+    get:
+      description: >-
+        Returns the vulnerabilities of a container finding, one page at a time. Start from the finding's vulnerabilitiesNextToken, or without a token for the complete list.
+      parameters:
+        - in: query
+          name: nextToken
+          schema:
+            type: string
+        - description: The Azure organization ID
+          in: query
+          name: azureOrganizationId
+          schema:
+            description: The Azure organization ID
+            type: string
+        - description: The Bitbucket workspace ID
+          in: query
+          name: bitbucketWorkspaceId
+          schema:
+            description: The Bitbucket workspace ID
+            type: string
+        - description: The Github owner ID
+          in: query
+          name: githubOwnerId
+          schema:
+            description: The Github owner ID
+            format: int64
+            type: integer
+        - description: >-
+            Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.
+          in: query
+          name: githubInstallationId
+          schema:
+            description: >-
+              Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.
+            format: int64
+            type: integer
+        - description: The GitLab group ID
+          in: query
+          name: gitlabGroupId
+          schema:
+            description: The GitLab group ID
+            format: int64
+            type: integer
+        - description: The Nullify installation ID
+          in: query
+          name: installationId
+          schema:
+            description: The Nullify installation ID
+            type: string
+        - description: Filter by Azure repository IDs
+          in: query
+          name: azureRepositoryId
+          schema:
+            description: Filter by Azure repository IDs
+            items:
+              type: string
+            type: array
+        - description: Filter by GitHub repository IDs
+          in: query
+          name: githubRepositoryId
+          schema:
+            description: Filter by GitHub repository IDs
+            items:
+              format: int64
+              type: integer
+            type: array
+        - description: Filter by GitHub team ID
+          in: query
+          name: githubTeamId
+          schema:
+            description: Filter by GitHub team ID
+            format: int64
+            type: integer
+        - description: Filter by Bitbucket repository IDs
+          in: query
+          name: bitbucketRepositoryId
+          schema:
+            description: Filter by Bitbucket repository IDs
+            items:
+              type: string
+            type: array
+        - in: path
+          name: findingId
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointsGetSCAContainerFindingVulnerabilitiesOutput'
+          description: OK
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Bad Request
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Not Found
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestErrResponse'
+          description: Internal Server Error
+      summary: Get SCA Container Finding Vulnerabilities
+components:
+  schemas:
+    EndpointsAdminSearchInput:
+      properties:
+        categories:
+          description: >-
+            Optional category filter: findings, assets, work, threats, knowledge, operator, activity. Activity needs user:manage: a request for activity alone without it is refused, and activity is left out of a wider request.
+          items:
+            type: string
+          type: array
+        limit:
+          description: Maximum total results to return (default 24, max 60)
+          type: integer
+        limitPerCategory:
+          description: Maximum results per category when searching more than one category (default 6, max 20)
+          type: integer
+        mode:
+          description: 'Search execution mode: fast (Postgres lexical/trigram only) or hybrid (Postgres + pgvector semantic RRF)'
+          enum:
+            - fast
+            - hybrid
+          type: string
+        query:
+          description: >-
+            Search query text, identifier, CVE ID, PR number, ticket key, or natural-language phrase (at most 256 characters)
+          maxLength: 256
+          type: string
+      required:
+        - query
+      type: object
+    EndpointsAdminSearchOutput:
+      properties:
+        categoryCounts:
+          additionalProperties:
+            type: integer
+          description: >-
+            Number of deduplicated candidates per category that the search returned before the result limits. Each category search stops at its own limit, so a count is a lower bound, not the total number of matches.
+          nullable: true
+          type: object
+        mode:
+          type: string
+        results:
+          items:
+            $ref: '#/components/schemas/EndpointsAdminSearchResult'
+          nullable: true
+          type: array
+        semanticStatus:
+          description: >-
+            State of the search by meaning. not_requested: fast mode, or no requested category supports search by meaning. ok: the search by meaning ran; when nothing of the organization is indexed for it yet, it sends nothing to the embedding provider and adds no results. disabled: the organization's semantic_search setting is off, the search service has no embedding provider configured (hybrid search needs one even with the setting on), or the organization's AI budget or inference region refused the query. degraded: the search service could not complete the search by meaning, so its results are missing or incomplete; keyword results are still returned.
+          enum:
+            - not_requested
+            - ok
+            - degraded
+            - disabled
+          type: string
+        tookMs:
+          format: int64
+          type: integer
+        version:
+          type: string
+      required:
+        - results
+        - categoryCounts
+        - mode
+        - semanticStatus
+        - tookMs
+      type: object
+    EndpointsAdminSearchResult:
+      properties:
+        category:
+          type: string
+        entityType:
+          type: string
+        id:
+          type: string
+        matchType:
+          enum:
+            - exact
+            - lexical
+            - semantic
+            - hybrid
+          type: string
+        metadata:
+          additionalProperties: {}
+          type: object
+        routePath:
+          type: string
+        score:
+          format: double
+          type: number
+        snippet:
+          type: string
+        subtitle:
+          type: string
+        title:
+          type: string
+        updatedAt:
+          format: date-time
+          nullable: true
+          type: string
+      required:
+        - id
+        - entityType
+        - category
+        - title
+        - routePath
+        - matchType
+        - score
+      type: object
+    ModelsPriorityLabel:
+      enum:
+        - URGENT
+        - IMPORTANT
+        - MEDIUM
+        - INFORMATIONAL
+        - LOW
+        - NEGLIGIBLE
+        - FALSE_POSITIVE
+        - UNKNOWN
+      type: string
+    ModelsSeverity:
+      enum:
+        - CRITICAL
+        - HIGH
+        - MEDIUM
+        - LOW
+        - NONE
+        - INFORMATIONAL
+        - UNKNOWN
+      type: string
+    RestErrResponse:
+      properties:
+        code:
+          description: Application-specific error code.
+          type: integer
+        context:
+          additionalProperties: {}
+          description: Application context.
+          type: object
+        error:
+          description: Error message.
+          type: string
+        status:
+          description: Status text.
+          type: string
+      type: object
+    EndpointsAgentDeleteOutput:
+      properties:
+        success:
+          type: boolean
+      required:
+        - success
+      type: object
+    EndpointsAgentHost:
+      properties:
+        backends:
+          items:
+            type: string
+          type: array
+        cliVersion:
+          type: string
+        createdAt:
+          format: date-time
+          type: string
+        enrolled:
+          type: boolean
+        hostname:
+          type: string
+        id:
+          type: string
+        kind:
+          enum:
+            - laptop
+            - server
+          type: string
+        label:
+          type: string
+        lastSeenAt:
+          format: date-time
+          nullable: true
+          type: string
+        online:
+          type: boolean
+        operators:
+          items:
+            type: string
+          type: array
+        osVersion:
+          type: string
+        ownerUserId:
+          type: string
+        platform:
+          type: string
+      required:
+        - id
+        - kind
+        - ownerUserId
+        - online
+        - enrolled
+        - createdAt
+      type: object
+    EndpointsCreateAgentServerHostInput:
+      properties:
+        label:
+          maxLength: 100
+          type: string
+        operators:
+          items:
+            type: string
+          maxItems: 50
+          minItems: 1
+          nullable: true
+          type: array
+      required:
+        - operators
+      type: object
+    EndpointsCreateAgentServerHostOutput:
+      properties:
+        codeExpiresAt:
+          format: date-time
+          type: string
+        enrollCommand:
+          type: string
+        enrolmentCode:
+          type: string
+        host:
+          $ref: '#/components/schemas/EndpointsAgentHost'
+      required:
+        - host
+        - enrolmentCode
+        - codeExpiresAt
+        - enrollCommand
+      type: object
+    EndpointsGetActionItemsCountOutput:
+      properties:
+        adminUserId:
+          type: string
+        open:
+          description: open items of the kind that are not snoozed
+          type: integer
+        waitingOnMe:
+          description: open items the caller owns or that a team of the caller owns
+          type: integer
+      required:
+        - open
+        - waitingOnMe
+      type: object
+    EndpointsListAgentHostsOutput:
+      properties:
+        hosts:
+          items:
+            $ref: '#/components/schemas/EndpointsAgentHost'
+          type: array
+      required:
+        - hosts
+      type: object
+    EndpointsUpdateAgentHostInput:
+      properties:
+        label:
+          maxLength: 100
+          nullable: true
+          type: string
+        operators:
+          items:
+            type: string
+          maxItems: 50
+          nullable: true
+          type: array
+      type: object
+    EndpointsGetSCAContainerFindingVulnerabilitiesOutput:
+      properties:
+        nextToken:
+          type: string
+        numItems:
+          type: integer
+        offset:
+          type: integer
+        version:
+          type: string
+        vulnerabilities:
+          items:
+            $ref: '#/components/schemas/ModelsSCAContainerfileVulnerability'
+          nullable: true
+          type: array
+      required:
+        - vulnerabilities
+        - offset
+        - numItems
+        - nextToken
+      type: object
+    ModelsCVE:
+      properties:
+        cisaKev:
+          type: boolean
+        cisaKevUnknown:
+          type: boolean
+        cvss:
+          format: double
+          type: number
+        epss:
+          format: double
+          type: number
+        epssPercentile:
+          format: double
+          type: number
+        epssUnknown:
+          type: boolean
+        exploitabilityScore:
+          format: double
+          type: number
+        id:
+          type: string
+        impactScore:
+          format: double
+          type: number
+        osvReachability:
+          $ref: '#/components/schemas/ModelsOSVReachability'
+        priorTriageConfidence:
+          format: double
+          type: number
+        priorTriageExploitability:
+          format: double
+          type: number
+        priorTriageImpact:
+          format: double
+          type: number
+        priorTriageSeverity:
+          format: double
+          type: number
+        priority:
+          $ref: '#/components/schemas/ModelsPriorityLabel'
+        reachabilityConfidence:
+          $ref: '#/components/schemas/ModelsCVEReachConfidence'
+        reachabilityEvidence:
+          type: string
+        reachabilityKnown:
+          nullable: true
+          type: boolean
+        reachabilityMethod:
+          $ref: '#/components/schemas/ModelsCVEReachMethod'
+        reachable:
+          type: boolean
+        severity:
+          $ref: '#/components/schemas/ModelsSeverity'
+        vectorString:
+          type: string
+        version:
+          type: string
+      required:
+        - id
+        - epss
+        - epssPercentile
+        - cisaKev
+        - cvss
+        - version
+        - priority
+        - severity
+        - exploitabilityScore
+        - impactScore
+        - osvReachability
+        - vectorString
+      type: object
+    ModelsCVEReachConfidence:
+      enum:
+        - high
+        - medium
+        - low
+      type: string
+    ModelsCVEReachMethod:
+      enum:
+        - symbol_lsp
+        - symbol_grep
+        - package_only
+        - ai_judgment
+        - build_stage_excluded
+        - osv_call_analysis
+      type: string
+    ModelsOSVReachability:
+      properties:
+        analysed:
+          type: boolean
+        called:
+          type: boolean
+      required:
+        - called
+      type: object
+    ModelsSCAContainerfileArtifact:
+      properties:
+        locations:
+          items:
+            type: string
+          type: array
+        name:
+          type: string
+        purl:
+          type: string
+        type:
+          type: string
+        version:
+          type: string
+      required:
+        - name
+        - version
+        - type
+        - purl
+      type: object
+    ModelsSCAContainerfileScoreProvenance:
+      properties:
+        cvss:
+          $ref: '#/components/schemas/ModelsSeverityOrigin'
+        cvssMatchesSeverity:
+          nullable: true
+          type: boolean
+        severity:
+          $ref: '#/components/schemas/ModelsSeverityOrigin'
+      type: object
+    ModelsSCAContainerfileVulnerability:
+      properties:
+        artifact:
+          $ref: '#/components/schemas/ModelsSCAContainerfileArtifact'
+        canonicalAliases:
+          items:
+            type: string
+          type: array
+        cves:
+          $ref: '#/components/schemas/ModelsCVE'
+        fixed:
+          type: string
+        hasFix:
+          type: boolean
+        provenance:
+          $ref: '#/components/schemas/ModelsSCAContainerfileScoreProvenance'
+        severity:
+          $ref: '#/components/schemas/ModelsSeverity'
+      required:
+        - severity
+        - cves
+        - hasFix
+        - fixed
+        - artifact
+      type: object
+    ModelsSeverityOrigin:
+      properties:
+        assigner:
+          type: string
+        cvssVersion:
+          type: string
+        source:
+          type: string
+        type:
+          type: string
+      required:
+        - source
+      type: object

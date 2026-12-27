@@ -29,6 +29,7 @@ var specFiles = []string{
 	"../../spec/nullify-openapi-bundle.yaml",
 	"../../spec/pkgfirewall-openapi-public.yaml",
 	"../../spec/agent-sessions-openapi-public.yaml",
+	"../../spec/deployed-api-routes.yaml",
 }
 
 // privateRoutes are routes that hand-written code calls and that the API

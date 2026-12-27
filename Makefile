@@ -1,4 +1,4 @@
-.PHONY: build clean lint lint-go lint-docker fetch-agentwire fetch-spec generate-api command-surface compat unit cov
+.PHONY: build clean lint lint-go lint-docker fetch-agentwire fetch-spec fetch-deployed-spec generate-api command-surface compat unit cov
 
 # set the version as the latest commit sha if it's not already defined
 ifndef VERSION
@@ -51,6 +51,13 @@ PKGFIREWALL_SPEC_LOCAL ?= spec/pkgfirewall-openapi-public.yaml
 # those routes and their schemas are vendored from their service's public spec.
 AGENT_SESSIONS_SPEC_PATH_IN_REPO ?= manager/api/openapi-public.yml
 AGENT_SESSIONS_SPEC_LOCAL ?= spec/agent-sessions-openapi-public.yaml
+# These deployed routes are newer than the bundle pinned above. Keep the
+# vendored agent session definitions until the public bundle catches up.
+DEPLOYED_SPEC_REF ?= 534868358df11b7fa99017f8fb0ad8f67f23fd57
+DEPLOYED_SPEC_LOCAL ?= spec/deployed-api-routes.yaml
+DEPLOYED_SPEC_PATHS := --path /admin/search --path /manager/action-items/count \
+	--path /manager/agent-hosts --path '/manager/agent-hosts/{hostId}' \
+	--path '/sca/containers/findings/{findingId}/vulnerabilities'
 
 # fetch-agentwire copies the agent link wire types shared with the Nullify
 # service into internal/agentwire, with the same golden fixtures. The copy is
@@ -92,7 +99,7 @@ endif
 
 # fetch-spec downloads the pinned OpenAPI bundle from the monorepo. Requires
 # GitHub auth (`gh auth login`) with access to the private monorepo.
-fetch-spec:
+fetch-spec: fetch-deployed-spec
 	@mkdir -p $(dir $(SPEC_LOCAL))
 	gh api "repos/$(SPEC_REPO)/contents/$(SPEC_PATH_IN_REPO)?ref=$(SPEC_REF)" \
 		-H "Accept: application/vnd.github.raw" > $(SPEC_LOCAL)
@@ -104,9 +111,14 @@ fetch-spec:
 		-H "Accept: application/vnd.github.raw" | env -u GH_TOKEN -u GITHUB_TOKEN go run ./scripts/specsubset --prefix /manager/agent-sessions > $(AGENT_SESSIONS_SPEC_LOCAL)
 	@echo "fetched $(AGENT_SESSIONS_SPEC_LOCAL) from $(SPEC_REPO)@$(SPEC_REF)"
 
+fetch-deployed-spec:
+	gh api "repos/$(SPEC_REPO)/contents/$(SPEC_PATH_IN_REPO)?ref=$(DEPLOYED_SPEC_REF)" \
+		-H "Accept: application/vnd.github.raw" | env -u GH_TOKEN -u GITHUB_TOKEN go run ./scripts/specsubset $(DEPLOYED_SPEC_PATHS) > $(DEPLOYED_SPEC_LOCAL)
+	@echo "fetched $(DEPLOYED_SPEC_LOCAL) from $(SPEC_REPO)@$(DEPLOYED_SPEC_REF)"
+
 generate-api:
 	go run ./scripts/generate --spec $(SPEC_LOCAL) --extra-spec $(PKGFIREWALL_SPEC_LOCAL) \
-		--extra-spec $(AGENT_SESSIONS_SPEC_LOCAL) \
+		--extra-spec $(AGENT_SESSIONS_SPEC_LOCAL) --extra-spec $(DEPLOYED_SPEC_LOCAL) \
 		--output internal/api --cmd-output internal/commands
 
 # command-surface checks the command tree against spec/command-surface.tsv and the
