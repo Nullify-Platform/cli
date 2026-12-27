@@ -7,6 +7,7 @@ package scan
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"fmt"
 	"os/exec"
 	"path"
@@ -104,22 +105,27 @@ func dropCoveredManifests(paths []string) []string {
 	})
 }
 
-// listChangedFiles runs `git diff --name-only base..head`. Missing
-// lockfiles (e.g., deleted at head) are still returned — the parser
-// just produces zero entries for that rev.
+// listChangedFiles lists the paths that differ between the base and head commits. Git reads the commits from
+// standard input, so no revision becomes a command argument. Missing lockfiles (e.g., deleted at head) are still
+// returned — the parser just produces zero entries for that rev.
 func listChangedFiles(ctx context.Context, repoPath, base, head string) ([]string, error) {
-	if err := lib.ValidateGitRef(base); err != nil {
+	baseID, err := resolveCommitID(ctx, repoPath, base)
+	if err != nil {
 		return nil, err
 	}
-	if err := lib.ValidateGitRef(head); err != nil {
+	headID, err := resolveCommitID(ctx, repoPath, head)
+	if err != nil {
 		return nil, err
 	}
 
-	cmd := exec.CommandContext(ctx, "git", "diff", "--name-only", base+".."+head, "--")
+	// -M detects renames, so a renamed file is listed only under its new path.
+	cmd := exec.CommandContext(ctx, "git", "diff-tree", "--stdin", "--no-commit-id", "--name-only", "-r", "-M")
 	cmd.Dir = repoPath
+	// diff-tree compares the first commit on the line with the second as its parent.
+	cmd.Stdin = strings.NewReader(headID + " " + baseID + "\n")
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("git diff --name-only: %w", err)
+		return nil, fmt.Errorf("git diff-tree: %w", err)
 	}
 	var paths []string
 	for _, line := range strings.Split(string(out), "\n") {
@@ -130,6 +136,27 @@ func listChangedFiles(ctx context.Context, repoPath, base, head string) ([]strin
 		paths = append(paths, line)
 	}
 	return paths, nil
+}
+
+// resolveCommitID returns the object ID of the commit that ref names.
+func resolveCommitID(ctx context.Context, repoPath, ref string) (string, error) {
+	if err := lib.ValidateGitRef(ref); err != nil {
+		return "", err
+	}
+
+	cmd := exec.CommandContext(ctx, "git", "cat-file", "--batch-check=%(objectname)")
+	cmd.Dir = repoPath
+	cmd.Stdin = strings.NewReader(ref + "^{commit}\n")
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git cat-file: %w", err)
+	}
+	// cat-file exits successfully for an unknown revision, so only a single object ID is accepted.
+	id := strings.TrimSpace(string(out))
+	if _, err := hex.DecodeString(id); err != nil || id == "" {
+		return "", fmt.Errorf("revision %q does not name a commit", ref)
+	}
+	return id, nil
 }
 
 func filterLockfiles(paths []string, parsers []manifest.Parser) []string {

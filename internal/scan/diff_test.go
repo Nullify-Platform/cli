@@ -98,6 +98,34 @@ func TestGitRevisionBoundaries(t *testing.T) {
 		})
 	}
 
+	t.Run("same commit", func(t *testing.T) {
+		paths, err := listChangedFiles(ctx, repo, head, head)
+		require.NoError(t, err)
+		require.Empty(t, paths)
+	})
+
+	for _, tt := range []struct{ name, ref string }{
+		{"unknown revision", "missing-branch"},
+		{"shell syntax", "HEAD; git tag unexpected"},
+		{"two lines", "HEAD\nHEAD"},
+		{"revision range", "HEAD~..HEAD"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := listChangedFiles(ctx, repo, base, tt.ref)
+			require.ErrorContains(t, err, "does not name a commit")
+			require.Empty(t, git("tag", "--list"))
+		})
+	}
+
+	t.Run("renamed file is listed under its new path", func(t *testing.T) {
+		git("mv", "--", path, "renamed-lock.txt")
+		git("commit", "-m", "rename")
+
+		paths, err := listChangedFiles(ctx, repo, head, "HEAD")
+		require.NoError(t, err)
+		require.Equal(t, []string{"renamed-lock.txt"}, paths)
+	})
+
 	for _, tt := range []struct{ name, ref string }{
 		{"help", "--help"}, {"short option", "-p"}, {"output option", "--output=unexpected"},
 	} {
