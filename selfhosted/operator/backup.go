@@ -53,16 +53,17 @@ type backupOptions struct {
 // backupManifest is release.json of a backup directory. A scheduled backup has
 // no revision of Helm and no context.
 type backupManifest struct {
-	Release      string    `json:"release"`
-	Namespace    string    `json:"namespace"`
-	Context      string    `json:"context"`
-	Revision     int       `json:"revision"`
-	Chart        string    `json:"chart"`
-	ChartVersion string    `json:"chartVersion"`
-	AppVersion   string    `json:"appVersion"`
-	CreatedAt    time.Time `json:"createdAt"`
-	Databases    []string  `json:"databases"`
-	InstallID    string    `json:"installId,omitempty"`
+	Release       string    `json:"release"`
+	Namespace     string    `json:"namespace"`
+	Context       string    `json:"context"`
+	Revision      int       `json:"revision"`
+	Chart         string    `json:"chart"`
+	ChartVersion  string    `json:"chartVersion"`
+	AppVersion    string    `json:"appVersion"`
+	CreatedAt     time.Time `json:"createdAt"`
+	Databases     []string  `json:"databases"`
+	InstallID     string    `json:"installId,omitempty"`
+	RuntimeParams bool      `json:"runtimeParams,omitempty"`
 	// KeySecrets is true when the backup holds the key Secrets of the release.
 	KeySecrets bool `json:"keySecrets"`
 }
@@ -172,6 +173,7 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 		if err != nil {
 			return err
 		}
+		manifest.RuntimeParams = values.runtimeServer() != ""
 	}
 	if err := writeJSON(filepath.Join(staging, "release.json"), manifest); err != nil {
 		return err
@@ -944,7 +946,7 @@ func verifyRestoreChecksums(dir string, secretsOnly bool) error {
 		return err
 	}
 	for file := range listed {
-		if secretsOnly && strings.HasPrefix(file, "databases/") {
+		if secretsOnly && (file == runtimeParamsFile || strings.HasPrefix(file, "databases/")) {
 			continue
 		}
 		if !slices.Contains(files, file) {

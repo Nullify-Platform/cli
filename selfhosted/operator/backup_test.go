@@ -806,6 +806,9 @@ func TestQuiescedBackupDumpsWhileTheWorkloadsAreStopped(t *testing.T) {
 	require.ErrorIs(t, err, nil, "%s", k.stderr.(*bytes.Buffer).String())
 	require.Contains(t, k.stdout.(*bytes.Buffer).String(), "2 databases\n")
 	require.FileExists(t, filepath.Join(o.output, runtimeParamsFile))
+	manifest, err := readBackup(o.output, false)
+	require.NoError(t, err)
+	require.True(t, manifest.RuntimeParams)
 	require.NoError(t, verifyChecksums(o.output))
 	phases := slices.DeleteFunc(loggedCalls(t, calls), func(call string) bool {
 		return !strings.Contains(call, "patch deployment/nullify-api") && !strings.Contains(call, "pg-tool dump")
@@ -907,4 +910,30 @@ func TestUpgradeRequiresDumpsUnlessExplicitlySkipped(t *testing.T) {
 	require.ErrorIs(t, verifyUpgradeBackup(t.Context(), testKube(), backupOptions{output: dir}), ErrBackupUnverified)
 	require.NoError(t, verifyUpgradeBackup(t.Context(), testKube(), backupOptions{output: dir, skipDatabases: true}))
 	require.Empty(t, loggedCalls(t, calls))
+}
+
+func TestBackupRequiresDeclaredRuntimeKeyRings(t *testing.T) {
+	dir := rollbackBackup(t)
+	manifest, err := readBackup(dir, false)
+	require.NoError(t, err)
+	manifest.RuntimeParams = true
+	require.NoError(t, writeJSON(filepath.Join(dir, "release.json"), manifest))
+	require.NoError(t, writeChecksums(dir))
+	_, err = readBackup(dir, false)
+	require.ErrorIs(t, err, ErrInvalidBackup)
+	require.ErrorContains(t, err, runtimeParamsFile)
+
+	path := filepath.Join(dir, runtimeParamsFile)
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	require.NoError(t, writeChecksums(dir))
+	_, err = verifyBackupReport(t.Context(), nil, dir, "", &bytes.Buffer{}, true)
+	require.ErrorIs(t, err, ErrChecksFailed)
+
+	require.NoError(t, os.WriteFile(path, []byte("rings"), 0o600))
+	require.NoError(t, writeChecksums(dir))
+	_, err = readBackup(dir, false)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(path))
+	_, err = checkBackupFiles(testKube(), restoreOptions{from: dir, secretsOnly: true})
+	require.NoError(t, err)
 }

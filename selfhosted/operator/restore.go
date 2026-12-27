@@ -1022,14 +1022,23 @@ func (manifest backupManifest) checkDumps(dir string, required bool) error {
 		if database == "" || strings.ContainsAny(database, `/\`) || slices.Contains(manifest.Databases[:i], database) {
 			return fmt.Errorf("%w: release.json has an invalid or repeated database name %q", ErrInvalidBackup, database)
 		}
-		path := filepath.Join(dir, "databases", database+".dump")
-		info, err := os.Stat(path)
-		if err != nil {
-			return fmt.Errorf("%w: %w", ErrInvalidBackup, err)
+		if err := checkDumpFile(filepath.Join(dir, "databases", database+".dump")); err != nil {
+			return err
 		}
-		if !info.Mode().IsRegular() || info.Size() == 0 {
-			return fmt.Errorf("%w: %s must be a nonempty dump file", ErrInvalidBackup, path)
-		}
+	}
+	if manifest.RuntimeParams {
+		return checkDumpFile(filepath.Join(dir, runtimeParamsFile))
+	}
+	return nil
+}
+
+func checkDumpFile(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidBackup, err)
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return fmt.Errorf("%w: %s must be a nonempty dump file", ErrInvalidBackup, path)
 	}
 	return nil
 }
