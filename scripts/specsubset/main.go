@@ -51,7 +51,15 @@ func run(prefix string, paths []string, in io.Reader, out io.Writer) error {
 		return errNotSpec
 	}
 
-	subset, err := extract(doc.Content[0], func(path string) bool {
+	root := doc.Content[0]
+	available := child(root, "paths")
+	for _, path := range paths {
+		if child(available, path).Kind == 0 {
+			return fmt.Errorf("%w: %q", errNoPaths, path)
+		}
+	}
+
+	subset, err := extract(root, func(path string) bool {
 		if len(paths) > 0 {
 			return slices.Contains(paths, path)
 		}

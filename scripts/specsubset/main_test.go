@@ -84,6 +84,7 @@ func TestRun(t *testing.T) {
 		{name: "keeps the paths under the prefix and the schemas they use", prefix: "/manager/agent-sessions", in: spec, want: agentSessions},
 		{name: "keeps only the exact path and the schemas it uses", paths: []string{"/manager/agent-sessions"}, in: spec, want: agentSessions},
 		{name: "an exact path does not match a longer path", paths: []string{"/manager/agent"}, in: spec, wantErr: errNoPaths},
+		{name: "every exact path must exist", paths: []string{"/manager/agent-sessions", "/missing"}, in: spec, wantErr: errNoPaths},
 		{name: "a prefix with no path", prefix: "/manager/agent-hosts", in: spec, wantErr: errNoPaths},
 		{name: "a schema that is not in the spec", prefix: "/manager/broken", in: spec, wantErr: errMissingSchema},
 		{name: "an empty download", prefix: "/manager/agent-sessions", wantErr: errNotSpec},
