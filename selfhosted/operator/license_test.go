@@ -264,15 +264,15 @@ func TestLicenseInstallBeforeTheFirstInstall(t *testing.T) {
 	}{
 		{name: "a licence of this install is written",
 			claims:    LicenseClaims{ID: "lic-1", Customer: "acme", InstallID: "install-a", InstallPublicKey: encodePublicKey(installPublic), Plan: "enterprise", ExpiresAt: time.Date(2027, 1, 14, 0, 0, 0, 0, time.UTC)},
-			wantCalls: []string{checkFacts, listRelease, findFacts, getGenerated, readLicence, readFacts, getGenerated, getLicence, create},
+			wantCalls: []string{checkFacts, listRelease, findFacts, getGenerated, readLicence, readFacts, listRelease, findFacts, getGenerated, getLicence, create},
 			wantOutput: "wrote licence lic-1 (customer acme, plan enterprise, expires 2027-01-14) to Secret nullify-license\n" +
 				"the release is not installed yet: install id and install key match; the release checks the licence signature when it starts\n"},
 		{name: "a licence of another install is refused",
 			claims:    LicenseClaims{ID: "lic-1", Customer: "acme", InstallID: "install-b", Plan: "enterprise"},
-			wantCalls: []string{checkFacts, listRelease, findFacts, getGenerated, readLicence, readFacts}, wantErr: ErrLicenseWrongInstall},
+			wantCalls: []string{checkFacts, listRelease, findFacts, getGenerated, readLicence, readFacts, listRelease, findFacts}, wantErr: ErrLicenseWrongInstall},
 		{name: "a licence of another install key is refused",
 			claims:    LicenseClaims{ID: "lic-1", Customer: "acme", InstallID: "install-a", InstallPublicKey: encodePublicKey(otherPublic), Plan: "enterprise"},
-			wantCalls: []string{checkFacts, listRelease, findFacts, getGenerated, readLicence, readFacts, getGenerated}, wantErr: ErrLicenseInstallKey},
+			wantCalls: []string{checkFacts, listRelease, findFacts, getGenerated, readLicence, readFacts, listRelease, findFacts, getGenerated}, wantErr: ErrLicenseInstallKey},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

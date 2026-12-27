@@ -117,6 +117,7 @@ func TestBedrockProvider(t *testing.T) {
 
 	t.Run("bedrock needs no key Secret", func(t *testing.T) {
 		a := eks("bedrock", "sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15")
+		a.modelSmall, a.modelStandard, a.modelLarge = "", "sonnet-5.5", "sonnet-5.5"
 		require.NoError(t, a.collect(nil))
 		for _, spec := range a.secrets() {
 			require.NotEqual(t, aiSecret, spec.name)

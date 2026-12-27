@@ -76,6 +76,7 @@ func TestFollowPullSecretCopies(t *testing.T) {
 	calls := fakeTools(t, []response{
 		{match: sourcePullSecret, out: pullSecretJSON(t, "new", nil)},
 		{match: jobNamespace, next: "namespace/nullify-jobs\n"},
+		{match: jobPullSecret, next: pullSecretJSON(t, "new", secretLabels("nullify"))},
 	})
 
 	stop := followPullSecretCopies(t.Context(), testKube(), valuesFrom(t, ownRegistry))

@@ -167,6 +167,7 @@ func TestIngressPeerQuestions(t *testing.T) {
 	}{
 		{platform: "openshift", class: "openshift-nullify-internal"},
 		{platform: "onprem", class: "nginx"},
+		{platform: "aks", class: "nginx-internal", want: "ingress-peer-namespace"},
 		{platform: "oke", class: "native-ic-ingress-class", want: "ingress-peer-cidrs"},
 		{platform: "ack", class: "nginx", want: "ingress-peer-namespace", fallback: "kube-system"},
 		{platform: "iks", class: "private-iks-k8s-nginx", want: "ingress-peer-namespace", fallback: "kube-system"},

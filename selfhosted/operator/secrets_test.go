@@ -506,7 +506,7 @@ func TestInitSecretsCheckedMakesTheInstallKeysLast(t *testing.T) {
 			wantCreated: []string{"created Secret nullify-minio"}},
 		{name: "an installed release that lost its keys Secret gets no new keys", responses: []response{namesKeys}, wantErr: ErrKeysLost},
 		{name: "an installed release that lost a key gets no new key", responses: []response{namesKeys, onlyID}, wantErr: ErrKeysLost},
-		{name: "a release that helm does not know and that lost a key gets no new key", responses: append(renderedRelease(t, nil), onlyID), wantErr: ErrKeysLost},
+		{name: "a release that helm does not know and that lost a key gets no new key", responses: append(renderedRelease(t, nil), onlyID, minio), wantErr: ErrKeysLost},
 		{name: "--replace-installation accepts new keys for the installed release", responses: []response{namesKeys}, replace: "nullify",
 			wantCreated: []string{"created Secret nullify-minio", "created Secret nullify-generated"}},
 		{name: "a key that the installed release does not read yet is made without the check", responses: []response{namesNoKeys, onlyID}, check: refused,

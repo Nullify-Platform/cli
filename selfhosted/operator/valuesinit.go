@@ -85,7 +85,7 @@ var (
 
 	// knownIngressClasses are the classes whose controller Pods the chart
 	// admits without ingress.allowFrom.
-	knownIngressClasses = []string{"nginx", "nginx-internal", "traefik", "webapprouting.kubernetes.azure.com"}
+	knownIngressClasses = []string{"nginx", "traefik"}
 	observeModes        = []string{"bundled", "otlp", "off"}
 
 	// anyNamespaceIngressPods are the classes whose default peers are Pods

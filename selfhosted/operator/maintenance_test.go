@@ -694,7 +694,7 @@ func TestUpgradeFailureBeforeHelmUpgradeResumesTheWorkloads(t *testing.T) {
 	err = runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, src)
 	require.ErrorIs(t, err, ErrNoJournal)
 	require.ErrorContains(t, err, "nullify selfhosted maintenance off --apply, which starts them, then run the upgrade again without --resume")
-	require.Len(t, loggedCalls(t, calls), 3)
+	require.Len(t, loggedCalls(t, calls), 4)
 }
 
 // migrationManifest is a rendered migration hook Job of chart 1.3.0.
@@ -747,7 +747,7 @@ func TestUpgradeResumesAfterAnInterruptedMigration(t *testing.T) {
 	root.SetErr(new(bytes.Buffer))
 	root.SetArgs([]string{"selfhosted", "migrate", "up", "--resume", "--apply", "--kube-context", "prod"})
 	require.ErrorIs(t, root.Execute(), ErrUnverifiedChart)
-	require.Len(t, loggedCalls(t, calls), 1)
+	require.Len(t, loggedCalls(t, calls), 2)
 
 	calls = fakeToolsWithInput(t, migrateResponses)
 	root.SetArgs([]string{"selfhosted", "migrate", "up", "--resume", "--apply", "--kube-context", "prod", "--chart", chart})
@@ -905,7 +905,7 @@ func TestUpgradeResumeNeedsAnUnfinishedJournal(t *testing.T) {
 	err := runUpgrade(t.Context(), testKube(), strings.NewReader(""), o, nil)
 
 	require.ErrorIs(t, err, ErrNoJournal)
-	require.Len(t, loggedCalls(t, calls), 3)
+	require.Len(t, loggedCalls(t, calls), 4)
 }
 
 // rollbackBackup writes a backup of revision 3 on chart 1.2.0 with one
@@ -1096,7 +1096,7 @@ func TestRollbackRefusesABackupThatPredatesLicenceTracking(t *testing.T) {
 		{match: "kubectl*get configmap nullify-operator*", out: `{"data":{"facts.json":"{\"version\":\"1.3.0\",\"databases\":[\"nullify\"],\"licenseStateSQL\":{\"keep\":\"KEEP;\",\"merge\":\"MERGE;\"}}"}}`},
 		{match: "kubectl*get lease*", out: "", next: leaseJSON(t, holder, time.Now())},
 		{match: "kubectl*get deployment nullify-api*", out: apiTemplate},
-		{match: "kubectl*exec*psql -XAtqc " + licenseTrackingSQL + "*", out: "billing_license_state\n"},
+		{match: "kubectl*exec*psql -XAtqc " + strings.ReplaceAll(licenseTrackingSQL, "[", "[[]") + "*", out: "billing_license_state\n"},
 		{match: "kubectl*pg_restore --list*", out: tocAnswer(";\n215; 1259 16390 TABLE public findings owner\n", 0)},
 		{match: "kubectl*get jobs*", out: `{"items":[]}`},
 	})
@@ -1597,9 +1597,17 @@ func TestMaintenanceCommandsPrintOneJSONDocument(t *testing.T) {
 			wantOK:    true,
 			wantCalls: []string{getLease, getValues, kubectlProd + "get configmap nullify-maintenance --ignore-not-found -o json"}},
 		{name: "maintenance on without --apply changes nothing", args: []string{"maintenance", "on"},
-			responses: []response{{match: "kubectl*get pods*", out: `{"items":[]}`}},
+			responses: []response{{match: "kubectl*get configmap nullify-operator*", out: operator}, {match: "helm*get values*", out: "{}"}, {match: "kubectl*get pods*", out: `{"items":[]}`}},
 			wantOK:    true,
-			wantCalls: []string{kubectlProd + "get pods --selector app.kubernetes.io/instance=nullify -o json", getLease, getValues, kubectlProd + "get configmap nullify-maintenance --ignore-not-found -o json"}},
+			wantCalls: []string{
+				kubectlProd + "get deployment --selector app.kubernetes.io/instance=nullify -o json",
+				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
+				kubectlProd + "get pods --selector app.kubernetes.io/instance=nullify -o json",
+				getValues,
+				kubectlProd + "get configmap nullify-operator -o json",
+				"kubectl --context prod --namespace nullify-jobs get jobs -o json",
+				getLease, getValues, kubectlProd + "get configmap nullify-maintenance --ignore-not-found -o json",
+			}},
 		{name: "a failed maintenance on", args: []string{"maintenance", "on", "--apply", "--yes"},
 			responses: []response{
 				{match: "helm*get values*", out: "{}"},

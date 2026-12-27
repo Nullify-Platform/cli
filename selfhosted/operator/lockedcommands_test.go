@@ -86,7 +86,7 @@ func TestCommandsHoldTheLockWhileTheyChangeTheRelease(t *testing.T) {
 			run: command(Options{}, "secrets", "init", "--chart", "/chart", "-f", "/tmp/values.yaml", "--apply")},
 		{name: "license request", change: " create -f -", want: []string{"lock", "change", "free"}, cluster: []response{{match: "helm*list*", out: "[]"}}, run: request},
 		{name: "license request while another run holds the lock", change: " create -f -", lease: other, cluster: []response{{match: "helm*list*", out: "[]"}}, run: request, wantErr: ErrMaintenanceLocked},
-		{name: "migrate backfill", change: " create job nullify-backfill-now-", want: []string{"lock", "change", "free"}, cluster: backfillResponses(backfillCron, failedBackfill), run: command(Options{}, "migrate", "backfill", "--apply")},
+		{name: "migrate backfill", change: " create job nullify-backfill-now-", want: []string{"lock", "change", "free"}, cluster: append([]response{{match: "kubectl*get configmap nullify-operator*", out: factsVersion("1.2.0")}}, backfillResponses(backfillCron, failedBackfill)...), run: command(Options{}, "migrate", "backfill", "--apply")},
 		{name: "vulndata import", change: " create -f -", want: []string{"lock", "change", "free", "wait"}, cluster: vulnData, run: importBundle, wantErr: ErrVulnDataUnconfirmed},
 		{name: "vulndata import while another run holds the lock", change: " create -f -", lease: other, cluster: vulnData, run: importBundle, wantErr: ErrMaintenanceLocked},
 		{name: "doctor --fix --apply", change: " replace -f -", want: []string{"lock", "change", "free"},

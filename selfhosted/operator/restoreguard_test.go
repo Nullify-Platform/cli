@@ -242,17 +242,17 @@ func TestRestoreNamesTheObjectsToMakeFirst(t *testing.T) {
 	}
 }
 
-func TestRestorePreviewNamesTheRuntimeServerThatTheBackupLeavesOut(t *testing.T) {
+func TestRestorePreviewNamesBothDatabaseServers(t *testing.T) {
 	testHome(t)
 	dir, key := backupFixture(t)
 	split := strings.Replace(plannedRestore, `"postgresql":{"mode":"external"}`, `"postgresql":{"mode":"external","external":{"host":"db.test","hosts":{"runtime":"runtime.test"}}}`, 1)
+	split = strings.Replace(split, `"objectStore"`, `"advanced":{"postgresql":{"databases":{"app":"nullify"}}},"objectStore"`, 1)
 	fakeTools(t, []response{{match: "helm*list*", out: "[]"}, {match: "helm*show chart*", out: "version: 1.2.0\n"}, {match: "helm*--dry-run=client*", out: split}})
 
 	out, _, err := runSelfhosted(t, Options{}, "restore", "--from", dir, "--secrets-key", key, "--kube-context", "new", "--chart", "/chart")
 
 	require.NoError(t, err)
-	require.Contains(t, out, "note: the backup does not hold the runtime database of its installation, and this restore uses the one on runtime.test (postgresql.external.hosts.runtime)")
-	require.Contains(t, out, "load the table runtime_params of the dump of the old runtime database into it when the migration Job of this restore is complete")
+	require.Contains(t, out, "databases nullify on db.test; nullify on runtime.test")
 }
 
 // TestRestoreRefusesTheDatabasesOfAnotherInstallation runs restore --apply on
@@ -536,7 +536,7 @@ func TestCheckBackupTracksLicense(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, []response{
 				{match: kctl + "get deployment *", out: apiTemplate},
-				{match: kctl + "exec * psql -XAtqc " + licenseTrackingSQL + " --dbname=appdb", out: tt.current},
+				{match: kctl + "exec * psql -XAtqc " + strings.ReplaceAll(licenseTrackingSQL, "[", "[[]") + " --dbname=appdb", out: tt.current},
 				{match: kctl + "exec * pg_restore --list *", out: tocAnswer(tt.toc, 0)},
 			})
 			k := &kube{namespace: "nullify", release: "nullify", stdout: new(bytes.Buffer), stderr: new(bytes.Buffer)}

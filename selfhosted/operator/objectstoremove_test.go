@@ -63,6 +63,7 @@ func TestUpgradeMovesTheObjectStore(t *testing.T) {
 				response{match: "helm*--set-json*--dry-run=client*", out: `{"manifest":"kind: Job\nmetadata: {name: nullify-objectstore-move}\nspec: {activeDeadlineSeconds: 60}\n"}`},
 				response{match: "helm*--dry-run=client*", out: planned},
 				response{match: "kubectl*" + wait, out: `{"status":{"conditions":[{"type":"` + tt.condition + `","status":"True"}]}}`})
+			c.set(t, "cronjobs", "active")
 			c.set(t, "result", helmWorks)
 			o := upgradeOptions{release: releaseOptions{chart: chartSource{ref: c.chart}, timeout: "45m", skipPreflight: true}, moveObjectStore: true,
 				noBackup: true, skipVerify: true, apply: true, yes: true, confirmRelease: testConfirmation, cliVersion: "0.44.0"}

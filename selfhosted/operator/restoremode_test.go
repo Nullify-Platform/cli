@@ -106,7 +106,7 @@ func TestARepeatedRestoreFindsTheJobOfTheEarlierRun(t *testing.T) {
 		{name: "it runs and then fails", prior: unfinished, options: restoreOptions{stamp: stamp}, job: response{out: running, next: failed}, wantErr: ErrCommand},
 		{name: "it failed", prior: unfinished, options: restoreOptions{stamp: stamp}, job: response{out: failed}},
 		{name: "another Job has its name", prior: unfinished, options: restoreOptions{stamp: stamp}, job: response{out: other}},
-		{name: "it is gone", prior: unfinished, options: restoreOptions{stamp: stamp}, job: response{exit: 1, stderr: "Error from server (NotFound): jobs.batch not found"}},
+		{name: "it is gone", prior: unfinished, options: restoreOptions{stamp: stamp}, job: response{exit: 1, out: `{"kind":"Status","reason":"NotFound","details":{"name":"nullify-restore-20261130t023000z","kind":"jobs"}}`, stderr: "Error from server (NotFound): jobs.batch not found"}},
 		{name: "the operator restores again", prior: unfinished, options: restoreOptions{stamp: stamp, restoreAgain: true}, job: response{out: complete}},
 		{name: "another backup", prior: unfinished, options: restoreOptions{stamp: "20261201T023000Z"}, job: response{out: complete}},
 		{name: "no earlier run", options: restoreOptions{stamp: stamp}, job: response{out: complete}},

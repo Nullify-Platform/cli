@@ -106,8 +106,9 @@ func matrixCases(platform string) map[string]map[string]string {
 	for _, providers := range append(aiKindNames(anyAIKind), "anthropic,fireworks", "bedrock,fireworks", "off") {
 		cases["ai "+providers] = map[string]string{"ai-providers": providers}
 	}
-	// The fix sandboxes reach a model through a gateway that does not take Azure OpenAI.
-	cases["ai azure-openai"]["features"] = "autofix=false"
+	for _, provider := range []string{"azure-openai", "anthropic-compatible"} {
+		cases["ai "+provider]["features"] = "autofix=false"
+	}
 	cases["scm gitlab.com"] = map[string]string{"scm": scmGitLab, "gitlab-base-url": "https://gitlab.com"}
 	for _, scm := range scmModes[1:] {
 		cases["scm "+scm] = map[string]string{"scm": scm}

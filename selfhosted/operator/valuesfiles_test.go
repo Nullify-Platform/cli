@@ -2,6 +2,8 @@ package operator
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -134,7 +136,17 @@ func TestSetupMakesNoSecretThatTheFilesReplace(t *testing.T) {
 // finished the step secrets.
 func TestSetupMakesTheSecretOfAChangedAnswer(t *testing.T) {
 	first := []string{githubAppSecret, dexConnectorSecret, aiSecret, "nullify-temporal-postgres"}
-	var made []response
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	appKey := encodeRSAKeyPEM(t, key)
+	flags := append(slices.Clone(eksAnswerFlags), "--github-app-slug", "nullify", "--github-owner-type", "Organization")
+	flags[slices.Index(flags, "--github-private-key")+1] = "file:" + writeRSAKey(t, key)
+	made := []response{
+		secretGetResponse(githubAppSecret, map[string]string{"private-key": appKey, "webhook-secret": "hook", "client-secret": "client"}),
+		secretGetResponse(dexConnectorSecret, map[string]string{"GITHUB_CLIENT_SECRET": "client"}),
+		secretGetResponse(aiSecret, map[string]string{"fireworks-api-key": "fw-key"}),
+		secretGetResponse("nullify-temporal-postgres", map[string]string{temporalPasswordKey: "temporal"}),
+	}
 	for _, name := range first {
 		made = append(made, response{match: "kubectl*get secret " + name + " *", out: "secret/" + name + "\n"})
 	}
@@ -150,7 +162,7 @@ func TestSetupMakesTheSecretOfAChangedAnswer(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := setupWithFlags(t, made, append(slices.Clone(eksAnswerFlags), tt.args...)...)
+			r := setupWithFlags(t, made, append(slices.Clone(flags), tt.args...)...)
 			r.state = &setupState{Steps: map[string]string{setupStepSecrets: stepDone}}
 
 			_, err := r.answerValues(t.Context(), []string{writeOverlay(t, eksOverlay)})

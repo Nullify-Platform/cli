@@ -503,7 +503,7 @@ func TestValuesInitWithoutGitHubPointsToTheSourceControlExamples(t *testing.T) {
 
 	require.ErrorIs(t, err, ErrInvalidOption)
 	require.ErrorContains(t, err, "set --dex-github-org, --github-app-id. Setup reads --github-client-id, --github-owner-id from GitHub")
-	require.ErrorContains(t, err, "pass --scm gitlab")
+	require.ErrorContains(t, err, "pass --scm with one of github-enterprise, gitlab")
 	require.NoFileExists(t, a.output)
 }
 
@@ -767,11 +767,11 @@ func TestPrivateSourceControlRefuses(t *testing.T) {
 		{name: "server CIDRs are CIDRs", profile: "github-enterprise", change: func(a *answers) { a.scmCIDRs = "10.20.0.20" }, wantErr: "invalid CIDR"},
 		{name: "bitbucket-datacenter has no Dex sign-in", profile: "bitbucket-datacenter", change: func(a *answers) { a.identityMode = "dex" }, wantErr: "use --identity-mode oidc"},
 		{name: "bitbucket-datacenter needs its workspace id", profile: "bitbucket-datacenter", change: func(a *answers) { a.bitbucketWorkspaceID = "" }, wantErr: "--bitbucket-workspace-id"},
-		{name: "bitbucket-datacenter workspace id has no braces", profile: "bitbucket-datacenter", change: func(a *answers) { a.bitbucketWorkspaceID = "{abc}" }, wantErr: "letters, digits and dashes"},
+		{name: "bitbucket-datacenter workspace id rejects slashes", profile: "bitbucket-datacenter", change: func(a *answers) { a.bitbucketWorkspaceID = "abc/def" }, wantErr: "letters, digits and dashes"},
 		{name: "bitbucket-datacenter needs its private ranges", profile: "bitbucket-datacenter", change: func(a *answers) { a.scmCIDRs = "" }, wantErr: "--scm-cidrs"},
 		{name: "bitbucket-datacenter ranges are private", profile: "bitbucket-datacenter", change: func(a *answers) { a.scmCIDRs = "203.0.113.0/24" }, wantErr: "RFC 1918"},
 		{name: "bitbucket-datacenter ranges are /16 or narrower", profile: "bitbucket-datacenter", change: func(a *answers) { a.scmCIDRs = "10.0.0.0/8" }, wantErr: "/16 or narrower"},
-		{name: "bitbucket flags with github", profile: "minimal", change: func(a *answers) { a.bitbucketWorkspaceID = "x" }, wantErr: "set Bitbucket Data Center flags, but --scm is github"},
+		{name: "bitbucket flags with github", profile: "minimal", change: func(a *answers) { a.bitbucketWorkspaceID = "x" }, wantErr: "set Bitbucket flags, but --scm is github"},
 		{name: "server flags with github", profile: "minimal", change: func(a *answers) { a.scmCIDRs = "10.20.0.0/24" }, wantErr: "set private server flags, but --scm is github"},
 	}
 	for _, tt := range tests {
