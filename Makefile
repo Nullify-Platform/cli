@@ -112,11 +112,13 @@ fetch-spec: fetch-deployed-spec
 	@echo "fetched $(AGENT_SESSIONS_SPEC_LOCAL) from $(SPEC_REPO)@$(SPEC_REF)"
 
 fetch-deployed-spec:
-	@tmp=$$(mktemp "$(DEPLOYED_SPEC_LOCAL).XXXXXX") && \
-	trap 'rm -f -- "$$tmp"' EXIT && \
+	@download=$$(mktemp "$(DEPLOYED_SPEC_LOCAL).download.XXXXXX") && \
+	trap 'rm -f -- "$$download" "$${subset:-}"' EXIT && \
+	subset=$$(mktemp "$(DEPLOYED_SPEC_LOCAL).subset.XXXXXX") && \
 	gh api "repos/$(SPEC_REPO)/contents/$(SPEC_PATH_IN_REPO)?ref=$(DEPLOYED_SPEC_REF)" \
-		-H "Accept: application/vnd.github.raw" | env -u GH_TOKEN -u GITHUB_TOKEN go run ./scripts/specsubset $(DEPLOYED_SPEC_PATHS) > "$$tmp" && \
-	chmod 644 "$$tmp" && mv -- "$$tmp" "$(DEPLOYED_SPEC_LOCAL)"
+		-H "Accept: application/vnd.github.raw" > "$$download" && \
+	env -u GH_TOKEN -u GITHUB_TOKEN go run ./scripts/specsubset $(DEPLOYED_SPEC_PATHS) < "$$download" > "$$subset" && \
+	chmod 644 "$$subset" && mv -- "$$subset" "$(DEPLOYED_SPEC_LOCAL)"
 	@echo "fetched $(DEPLOYED_SPEC_LOCAL) from $(SPEC_REPO)@$(DEPLOYED_SPEC_REF)"
 
 generate-api:

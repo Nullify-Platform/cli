@@ -3,17 +3,18 @@ package main
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
 
-// TestGenerateReadsOnlyFetchedSpecs keeps every spec that make generate-api
-// merges at the same SPEC_REF. A spec that make fetch-spec does not refresh
-// goes stale, and its schemas then conflict with the next bundle.
+// TestGenerateReadsOnlyFetchedSpecs checks that make fetch-spec refreshes
+// every spec that make generate-api merges.
 func TestGenerateReadsOnlyFetchedSpecs(t *testing.T) {
 	fetched := map[string]bool{}
-	for _, match := range regexp.MustCompile(`> (\S+)`).FindAllStringSubmatch(dryRun(t, "fetch-spec"), -1) {
+	for _, match := range regexp.MustCompile(`(?:> |mv -- "\$\w+" ")([^"\s]+)`).FindAllStringSubmatch(dryRun(t, "fetch-spec"), -1) {
 		fetched[match[1]] = true
 	}
 
@@ -29,7 +30,48 @@ func TestGenerateReadsOnlyFetchedSpecs(t *testing.T) {
 	}
 }
 
+func TestFetchDeployedSpecKeepsExistingFileOnDownloadFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("make fetch-deployed-spec requires a POSIX shell")
+	}
+	dir := t.TempDir()
+	gh := filepath.Join(dir, "gh")
+	if err := os.WriteFile(gh, []byte("#!/bin/sh\ncat spec/deployed-api-routes.yaml\nexit 18\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	destination := filepath.Join(dir, "deployed.yaml")
+	const original = "existing vendored spec"
+	if err := os.WriteFile(destination, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	cmd := makeCommand(t, "fetch-deployed-spec", "DEPLOYED_SPEC_LOCAL="+destination)
+	output, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(output), "Error 18") {
+		t.Fatalf("expected the download failure, got %v\n%s", err, output)
+	}
+	got, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != original {
+		t.Error("failed download replaced the vendored spec")
+	}
+}
+
 func dryRun(t *testing.T, target string) string {
+	t.Helper()
+
+	out, err := makeCommand(t, "-n", target).Output()
+	if err != nil {
+		t.Fatalf("make -n %s: %v", target, err)
+	}
+	return string(out)
+}
+
+func makeCommand(t *testing.T, args ...string) *exec.Cmd {
 	t.Helper()
 
 	makePath, err := exec.LookPath("make")
@@ -37,7 +79,7 @@ func dryRun(t *testing.T, target string) string {
 		t.Skip("make is not installed")
 	}
 
-	cmd := exec.Command(makePath, "--no-print-directory", "-n", target)
+	cmd := exec.Command(makePath, append([]string{"--no-print-directory"}, args...)...)
 	cmd.Dir = "../.."
 	for _, variable := range os.Environ() {
 		if !strings.HasPrefix(variable, "MAKE") && !strings.HasPrefix(variable, "MFLAGS=") {
@@ -45,9 +87,5 @@ func dryRun(t *testing.T, target string) string {
 		}
 	}
 
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("make -n %s: %v", target, err)
-	}
-	return string(out)
+	return cmd
 }
