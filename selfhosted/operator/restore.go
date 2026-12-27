@@ -991,6 +991,14 @@ func runRestoreJob(ctx context.Context, k *kube, job *chartJob, timeout string, 
 }
 
 func readBackup(dir string, secretsOnly bool) (backupManifest, error) {
+	manifest, err := readBackupManifest(dir)
+	if err != nil || secretsOnly {
+		return manifest, err
+	}
+	return manifest, manifest.checkDumps(dir, true)
+}
+
+func readBackupManifest(dir string) (backupManifest, error) {
 	var manifest backupManifest
 	data, err := os.ReadFile(filepath.Join(dir, "release.json"))
 	if err != nil {
@@ -1002,18 +1010,28 @@ func readBackup(dir string, secretsOnly bool) (backupManifest, error) {
 	if _, err := os.Stat(filepath.Join(dir, secretsFile)); err != nil {
 		return manifest, fmt.Errorf("%w: the backup does not hold the key Secrets (%s). On an installed release, restore --stamp loads the databases of a scheduled backup without them: %w", ErrInvalidBackup, secretsFile, err)
 	}
-	if secretsOnly {
-		return manifest, nil
+	return manifest, nil
+}
+
+func (manifest backupManifest) checkDumps(dir string, required bool) error {
+	if required && len(manifest.Databases) == 0 {
+		return fmt.Errorf("%w: release.json names no database; use --secrets-only to recover the key Secrets", ErrInvalidBackup)
 	}
-	if len(manifest.Databases) == 0 {
-		return manifest, fmt.Errorf("%w: release.json names no database; use --secrets-only to recover the key Secrets", ErrInvalidBackup)
-	}
-	for _, database := range manifest.Databases {
-		if _, err := os.Stat(filepath.Join(dir, "databases", database+".dump")); err != nil {
-			return manifest, fmt.Errorf("%w: %w", ErrInvalidBackup, err)
+
+	for i, database := range manifest.Databases {
+		if database == "" || strings.ContainsAny(database, `/\`) || slices.Contains(manifest.Databases[:i], database) {
+			return fmt.Errorf("%w: release.json has an invalid or repeated database name %q", ErrInvalidBackup, database)
+		}
+		path := filepath.Join(dir, "databases", database+".dump")
+		info, err := os.Stat(path)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidBackup, err)
+		}
+		if !info.Mode().IsRegular() || info.Size() == 0 {
+			return fmt.Errorf("%w: %s must be a nonempty dump file", ErrInvalidBackup, path)
 		}
 	}
-	return manifest, nil
+	return nil
 }
 
 // openRestoreSecrets decrypts the key Secrets of the backup of a restore. It
@@ -1386,7 +1404,7 @@ func checkBackupFiles(k *kube, o restoreOptions) (backupManifest, error) {
 		return manifest, fmt.Errorf("%w: --release: the backup holds the data and key Secrets of release %s, not %s. A restore keeps the release name, also in another namespace or cluster: use --release %s. Nothing changed",
 			ErrInvalidOption, manifest.Release, k.release, shellWord(manifest.Release))
 	}
-	switch err := verifyChecksums(o.from); {
+	switch err := verifyRestoreChecksums(o.from, o.secretsOnly); {
 	case errors.Is(err, ErrNoChecksums):
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: backup %s has no %s, so its files cannot be checked; a CLI before checksums wrote it\n", o.from, checksumsFile)
 	case err != nil:

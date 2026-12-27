@@ -920,6 +920,10 @@ func writeChecksums(dir string) error {
 // lists every file of the backup. It returns ErrNoChecksums for a backup
 // without the file.
 func verifyChecksums(dir string) error {
+	return verifyRestoreChecksums(dir, false)
+}
+
+func verifyRestoreChecksums(dir string, secretsOnly bool) error {
 	data, err := os.ReadFile(filepath.Join(dir, checksumsFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("%w: %s", ErrNoChecksums, dir)
@@ -940,7 +944,10 @@ func verifyChecksums(dir string) error {
 		return err
 	}
 	for file := range listed {
-		if !slices.Contains(files, file) && !strings.HasPrefix(file, "databases/") {
+		if secretsOnly && strings.HasPrefix(file, "databases/") {
+			continue
+		}
+		if !slices.Contains(files, file) {
 			return fmt.Errorf("%w: %s lists %s, which the backup does not have", ErrInvalidBackup, checksumsFile, file)
 		}
 	}
@@ -978,13 +985,16 @@ func fileDigest(path string) (string, error) {
 // toolbox Pod of the release. It returns ErrConnectionLost, and checks no
 // other dump, when the connection to the Pod fails.
 func verifyBackup(ctx context.Context, k *kube, dir, secretsKey string, out io.Writer) error {
-	_, err := verifyBackupReport(ctx, k, dir, secretsKey, out)
+	_, err := verifyBackupReport(ctx, k, dir, secretsKey, out, true)
 	return err
 }
 
-func verifyBackupReport(ctx context.Context, k *kube, dir, secretsKey string, out io.Writer) ([]checkResult, error) {
+func verifyBackupReport(ctx context.Context, k *kube, dir, secretsKey string, out io.Writer, requireDatabases bool) ([]checkResult, error) {
 	r := &report{out: out}
-	manifest, err := readBackup(dir, true)
+	manifest, err := readBackupManifest(dir)
+	if err == nil {
+		err = manifest.checkDumps(dir, requireDatabases)
+	}
 	if err != nil {
 		r.fail("files", err.Error())
 		return r.results, r.result()

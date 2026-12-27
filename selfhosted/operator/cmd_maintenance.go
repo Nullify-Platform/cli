@@ -1191,7 +1191,7 @@ func backupCommand(s *settings) *cobra.Command {
 				}
 				ctx, stop := interruptible(cmd.Context())
 				defer stop()
-				checks, err := verifyBackupReport(ctx, cluster, args[0], secretsKey, &out)
+				checks, err := verifyBackupReport(ctx, cluster, args[0], secretsKey, &out, false)
 				if sink, ok := jsonOutput(cmd); ok {
 					for _, result := range checks {
 						sink.addCheck(result)

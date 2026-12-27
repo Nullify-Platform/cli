@@ -207,6 +207,8 @@ func TestReadBackup(t *testing.T) {
 		{name: "a complete backup", manifest: `{"databases":["nullify"]}`, files: complete},
 		{name: "secrets-only accepts metadata without dumps", manifest: `{"databases":[]}`, files: []string{"values.yaml", secretsFile}, secretsOnly: true},
 		{name: "no databases", manifest: `{"databases":[]}`, files: complete, wantErr: ErrInvalidBackup},
+		{name: "duplicate database", manifest: `{"databases":["nullify","nullify"]}`, files: complete, wantErr: ErrInvalidBackup},
+		{name: "database path", manifest: `{"databases":["../databases/nullify"]}`, files: complete, wantErr: ErrInvalidBackup},
 		{name: "a database with no dump", manifest: `{"databases":["nullify","billing"]}`, files: complete, wantErr: ErrInvalidBackup},
 	}
 	for _, tt := range tests {
@@ -215,7 +217,7 @@ func TestReadBackup(t *testing.T) {
 			require.NoError(t, os.Mkdir(filepath.Join(dir, "databases"), 0o700))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "release.json"), []byte(tt.manifest), 0o600))
 			for _, file := range tt.files {
-				require.NoError(t, os.WriteFile(filepath.Join(dir, file), nil, 0o600))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte("data"), 0o600))
 			}
 			_, err := readBackup(dir, tt.secretsOnly)
 			require.ErrorIs(t, err, tt.wantErr)

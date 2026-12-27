@@ -459,10 +459,21 @@ runs `helm upgrade` and the checks again.
 `secrets init`, `restore` and `uninstall` respect the lock; `backup` runs in an
 open maintenance window.
 
-A restore or rollback replaces each database of the backup: in one
-transaction it drops the schemas, tables, views, sequences, types and routines
-that the backup does not hold (not those of extensions), then loads the dump.
-A failed restore changes nothing.
+Before an upgrade, run `nullify selfhosted backup verify <dir> --offline --secrets-key <key>`
+on the copy you plan to use for recovery. This checks the files, checksums
+and decryption key. If the backup predates checksums the command warns you.
+Run the same check without `--offline` against the target cluster to check
+dump contents and database compatibility. A backup created with
+`--skip-databases` needs matching provider snapshots for data recovery.
+
+A restore or rollback replaces each database in a separate transaction.
+It removes objects outside extensions that the backup does not hold and
+loads the dump. If a database fails to load, earlier databases can already
+have committed. Keep the workloads stopped, inspect
+`nullify selfhosted maintenance status` and follow the recovery command
+for the failed step. If only the key Secrets are missing, use
+`restore --secrets-only --only-missing`. That recovery can still work if
+a database dump went missing from the backup.
 
 The backup of an external PostgreSQL names the roles of that server as the
 owners of the tables. When the login of the restore is a superuser, as on the
@@ -518,19 +529,15 @@ A restore keeps each Secret that it replaces as `<name>-before-restore`, and
 never overwrites such a copy. When it stops before it loads the databases, it
 puts the Secrets back.
 
-The backup leaves out a separate runtime server
-(`postgresql.external.hosts.runtime`), so a restore does not replay its
-queues, locks and sessions. That server also has the key rings of a key
-rotation (`advanced.keys.rings`): without them, nobody can read the
-credentials that they encrypt. `backup` and `backup verify` name the server and
-print the `pg_dump` command for it: run it directly after each backup and before
-an upgrade, and keep the dump together with the backup. With cloud token
-sign-in, take a provider snapshot. Load the table `runtime_params` of that dump
-only into a new runtime server, after the old one is lost or for a rehearsal,
-never in a normal rollback: older key rings cannot read newer credentials. Do
-it when the migration Job has made the tables, then restart the workloads. The
-backup page of the public documentation has the commands. After a rollback the server keeps the schema of the newest
-migrations, which the earlier release must read.
+If you set `postgresql.external.hosts.runtime`, local backups that include
+database dumps also save the runtime key rings in `runtime-params.dump`.
+Keep this file with the backup. A restore needs the rings to read encrypted
+credentials. The backup excludes the separate server's queues, locks and
+sessions. A normal rollback retains existing runtime keys. A restore into
+a new or stopped installation can replace them. For cloud token sign-in,
+take coordinated provider snapshots of both servers. For an older backup
+of a split deployment without the runtime file, confirm that you also have
+the original runtime keys before attempting recovery on a new server.
 
 The global `--license` and `--dist-url` select the release source of
 `upgrade --to` and `migrate --to`. Without `--license`, the licence Secret of

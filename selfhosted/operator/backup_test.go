@@ -844,3 +844,67 @@ func TestQuiescedBackupChecksTheTargetBeforeTheWorkloadsStop(t *testing.T) {
 		})
 	}
 }
+
+func TestBackupVerifyOfflineRequiresDeclaredDumps(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		empty     bool
+		checksums bool
+	}{
+		{name: "missing dump in a legacy backup"},
+		{name: "missing dump in a checksummed backup", checksums: true},
+		{name: "empty dump with matching checksum", empty: true, checksums: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, key := backupFixture(t)
+			dump := filepath.Join(dir, "databases", "nullify.dump")
+			if tt.empty {
+				require.NoError(t, os.Truncate(dump, 0))
+			}
+			if tt.checksums {
+				require.NoError(t, writeChecksums(dir))
+			}
+			if !tt.empty {
+				require.NoError(t, os.Remove(dump))
+			}
+			calls := fakeTools(t, nil)
+
+			out, _, err := runSelfhosted(t, Options{}, "backup", "verify", dir, "--offline", "--secrets-key", key)
+			require.ErrorIs(t, err, ErrChecksFailed)
+			require.Contains(t, out, "FAIL  files")
+			require.Contains(t, out, "nullify.dump")
+			require.Empty(t, loggedCalls(t, calls))
+		})
+	}
+}
+
+func TestMissingDumpAllowsOnlySecretRecovery(t *testing.T) {
+	dir := rollbackBackup(t)
+	require.NoError(t, os.Remove(filepath.Join(dir, "databases", "nullify.dump")))
+	k := testKube()
+
+	complete, err := resumeBackupDir(k, dir)
+	require.False(t, complete)
+	require.ErrorIs(t, err, ErrInvalidBackup)
+
+	_, err = checkBackupFiles(k, restoreOptions{from: dir, secretsOnly: true})
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, secretsFile), []byte("changed"), 0o600))
+	_, err = checkBackupFiles(k, restoreOptions{from: dir, secretsOnly: true})
+	require.ErrorIs(t, err, ErrInvalidBackup)
+}
+
+func TestUpgradeRequiresDumpsUnlessExplicitlySkipped(t *testing.T) {
+	dir, key := backupFixture(t)
+	require.NoError(t, os.Remove(filepath.Join(dir, "databases", "nullify.dump")))
+	require.NoError(t, writeJSON(filepath.Join(dir, "release.json"), backupManifest{Release: "nullify"}))
+	require.NoError(t, writeChecksums(dir))
+	calls := fakeTools(t, nil)
+
+	_, _, err := runSelfhosted(t, Options{}, "backup", "verify", dir, "--offline", "--secrets-key", key)
+	require.NoError(t, err)
+	require.ErrorIs(t, verifyUpgradeBackup(t.Context(), testKube(), backupOptions{output: dir}), ErrBackupUnverified)
+	require.NoError(t, verifyUpgradeBackup(t.Context(), testKube(), backupOptions{output: dir, skipDatabases: true}))
+	require.Empty(t, loggedCalls(t, calls))
+}

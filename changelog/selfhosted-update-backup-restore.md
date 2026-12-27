@@ -19,12 +19,16 @@
 
 ### Changed
 
+- Local database backups save the key rings of a separate runtime server in `runtime-params.dump`. Keep it with the other backup files.
+
 - The CLI pulls from the registry of the licence region when the signed release names it, and refuses a registry that the release does not name. A licence of another region changes the registry in the same upgrade.
 - `nullify selfhosted secrets init`, `doctor` and the preflight fail when your own database Secret has no password for the role of Dex, and print the commands that add it.
 - `nullify selfhosted upgrade` and `maintenance on` stop before a change when scans or tasks run.
 - `nullify selfhosted doctor --in-cluster` and `restore` report how many of the newest files are missing in the object store.
 
 ### Fixed
+
+- `nullify selfhosted backup verify --offline` now rejects missing or empty database dumps listed in the backup. Previously it could report success after an incomplete copy. You can still recover key Secrets with `restore --secrets-only`.
 
 - `nullify selfhosted bundle import` checks the free disk space first, runs once at a time, and removes what a stopped import left. Before, a killed import left its files in the release cache.
 - The fix for the Terraform module of an install names the variables file and the cluster manifest. Without the variables file, the plan removes resources.
