@@ -8,28 +8,40 @@ import (
 	"testing"
 )
 
-// TestGenerateReadsOnlyFetchedSpecs keeps every spec that make generate-api
-// merges at the same SPEC_REF. A spec that make fetch-spec does not refresh
-// goes stale, and its schemas then conflict with the next bundle.
-func TestGenerateReadsOnlyFetchedSpecs(t *testing.T) {
+func TestGenerateReadsFetchedSpecsAndVendoredAgentSessions(t *testing.T) {
+	const sessionSpec = "spec/agent-sessions-openapi-public.yaml"
+	const sharedRef = "1111111111111111111111111111111111111111"
+	const sessionRef = "2222222222222222222222222222222222222222"
+
+	fetch := dryRun(t, "fetch-spec", "SPEC_REF="+sharedRef)
+	if strings.Contains(fetch, sessionSpec) || strings.Contains(fetch, "manager/api/openapi-public.yml") {
+		t.Fatalf("shared spec fetch must preserve the vendored agent-session spec:\n%s", fetch)
+	}
+
 	fetched := map[string]bool{}
-	for _, match := range regexp.MustCompile(`> (\S+)`).FindAllStringSubmatch(dryRun(t, "fetch-spec"), -1) {
+	for _, match := range regexp.MustCompile(`> (\S+)`).FindAllStringSubmatch(fetch, -1) {
 		fetched[match[1]] = true
 	}
 
-	inputs := regexp.MustCompile(`--(?:extra-)?spec (\S+)`).FindAllStringSubmatch(dryRun(t, "generate-api"), -1)
-	if len(inputs) == 0 {
-		t.Fatal("make generate-api names no spec")
+	generate := dryRun(t, "generate-api")
+	if !strings.Contains(generate, "--extra-spec "+sessionSpec) {
+		t.Fatalf("generation must include %s", sessionSpec)
 	}
-
-	for _, input := range inputs {
-		if !fetched[input[1]] {
+	for _, input := range regexp.MustCompile(`--(?:extra-)?spec (\S+)`).FindAllStringSubmatch(generate, -1) {
+		if input[1] != sessionSpec && !fetched[input[1]] {
 			t.Errorf("make generate-api reads %s, which make fetch-spec does not refresh", input[1])
 		}
 	}
+
+	refresh := dryRun(t, "fetch-agent-sessions-spec", "SPEC_REF="+sharedRef, "AGENT_SESSIONS_SPEC_REF="+sessionRef)
+	if !strings.Contains(refresh, "manager/api/openapi-public.yml?ref="+sessionRef) ||
+		strings.Contains(refresh, sharedRef) ||
+		!strings.Contains(refresh, `mv -- "$subset" "`+sessionSpec+`"`) {
+		t.Fatalf("session spec refresh must use its own commit and replace the snapshot:\n%s", refresh)
+	}
 }
 
-func dryRun(t *testing.T, target string) string {
+func dryRun(t *testing.T, target string, variables ...string) string {
 	t.Helper()
 
 	makePath, err := exec.LookPath("make")
@@ -37,7 +49,7 @@ func dryRun(t *testing.T, target string) string {
 		t.Skip("make is not installed")
 	}
 
-	cmd := exec.Command(makePath, "--no-print-directory", "-n", target)
+	cmd := exec.Command(makePath, append([]string{"--no-print-directory", "-n", target}, variables...)...)
 	cmd.Dir = "../.."
 	for _, variable := range os.Environ() {
 		if !strings.HasPrefix(variable, "MAKE") && !strings.HasPrefix(variable, "MFLAGS=") {
