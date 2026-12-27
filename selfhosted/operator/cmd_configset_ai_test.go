@@ -220,6 +220,40 @@ func TestAIChangeForALicence(t *testing.T) {
 	}
 }
 
+func TestBYOKGatewayLicenseChange(t *testing.T) {
+	claims := LicenseClaims{AISource: aiSourceBYOK, AIModes: []string{aiModeCustomerGateway}}
+	for _, tt := range []struct {
+		name       string
+		values     string
+		args       []string
+		wantChange bool
+		wantErr    string
+	}{
+		{name: "replace direct providers", values: ownProviders, wantErr: "--ai-providers openai-compatible"},
+		{name: "replace Nullify gateway", values: gatewayOn, wantErr: "--ai-providers openai-compatible"},
+		{name: "preserve compatible providers", values: `{"ai":{"mode":"byo","providers":[{"type":"openai-compatible"}]}}`},
+		{name: "preserve disabled AI", values: gatewayOff, wantChange: true},
+		{name: "turn off direct providers", values: ownProviders, args: []string{"--ai-providers", "off"}, wantChange: true},
+		{name: "configure the gateway", values: ownProviders, args: []string{"--ai-providers", "openai-compatible", "--openai-compatible-url", "https://ai.internal", "--openai-compatible-models", "sonnet-5.5:3:15"}, wantChange: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newAIChange(t, tt.args...)
+			changed, err := c.forLicense(claims, mustMap(t, tt.values), "nullify selfhosted license install --pending")
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.wantChange, changed)
+			if changed {
+				require.Equal(t, aiModeCustomerGateway, c.mode)
+				_, err = c.resolve()
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestAIChangeRefusesWhatTheLicenceDoesNotAllow(t *testing.T) {
 	fireworks := []string{"--ai-providers", "fireworks"}
 	for _, tt := range []struct {

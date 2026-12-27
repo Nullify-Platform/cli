@@ -28,8 +28,8 @@
 
 ### Fixed
 
+- A licence with your own AI keys and one allowed AI mode now sets that mode during setup and renewal. Before, the CLI let you pick a mode that the server would refuse.
 - `nullify selfhosted backup verify --offline` now rejects missing or empty database dumps listed in the backup. Previously it could report success after an incomplete copy. You can still recover key Secrets with `restore --secrets-only`.
-
 - `nullify selfhosted bundle import` checks the free disk space first, runs once at a time, and removes what a stopped import left. Before, a killed import left its files in the release cache.
 - The fix for the Terraform module of an install names the variables file and the cluster manifest. Without the variables file, the plan removes resources.
 - A restore or a rollback also stops the GitHub delivery poller and the source control relay, which use the database.

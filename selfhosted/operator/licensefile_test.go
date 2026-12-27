@@ -66,8 +66,12 @@ func TestLicenseSettings(t *testing.T) {
 			want: map[string]any{"billing": map[string]any{"cloud": map[string]any{"region": "", "url": "https://billing.test.example"}}}},
 		{name: "legacy cloud URL is the AU region", claims: LicenseClaims{CloudURL: "https://billing.nullify.ai"},
 			want: map[string]any{"billing": map[string]any{"cloud": map[string]any{"region": "au", "url": ""}}}},
-		{name: "own keys leave the AI mode to the install", claims: LicenseClaims{AISource: aiSourceBYOK, AIModes: []string{"byo"}},
+		{name: "own keys with no mode leave the choice to the install", claims: LicenseClaims{AISource: aiSourceBYOK},
 			want: map[string]any{}},
+		{name: "own keys with both modes leave the choice to the install", claims: LicenseClaims{AISource: aiSourceBYOK, AIModes: []string{"byo", "customerGateway"}},
+			want: map[string]any{}},
+		{name: "own keys with an explicit provider mode", claims: LicenseClaims{AISource: aiSourceBYOK, AIModes: []string{"byo"}},
+			want: map[string]any{"ai": map[string]any{"mode": "byo"}}},
 		{name: "one AI mode", claims: LicenseClaims{AIModes: []string{"customerGateway"}},
 			want: map[string]any{"ai": map[string]any{"mode": "customerGateway"}}},
 		{name: "the gateway without local credits needs remote billing", claims: LicenseClaims{Deployment: &LicenseDeployment{Connectivity: "connected",
@@ -85,6 +89,23 @@ func TestLicenseSettings(t *testing.T) {
 			settings, err := licenseSettings(tt.claims)
 			require.NoError(t, err)
 			require.Equal(t, tt.want, licenseValues(settings))
+		})
+	}
+}
+
+func TestBYOKGatewayLicenseRestrictsSetup(t *testing.T) {
+	for _, connectivity := range []string{"connected", "airgapped"} {
+		t.Run(connectivity, func(t *testing.T) {
+			deployment := &LicenseDeployment{Connectivity: connectivity}
+			deployment.AI.Source = aiSourceBYOK
+			claims := LicenseClaims{Deployment: deployment, AIModes: []string{aiModeCustomerGateway}}
+			settings, err := licenseSettings(claims)
+			require.NoError(t, err)
+
+			require.Equal(t, map[string]any{"mode": aiModeCustomerGateway}, licenseValues(settings)["ai"])
+			require.ErrorContains(t, checkLicenseSettings(settings, nil, []string{"ai.mode=byo"}), "ai.mode")
+			a := answers{licenseAIMode: licenseAIMode(claims), aiProviders: "fireworks"}
+			require.ErrorContains(t, a.validateAI(), "ai.mode=customerGateway")
 		})
 	}
 }

@@ -68,6 +68,22 @@ func (c *aiChange) forLicense(claims LicenseClaims, computed map[string]any, ins
 			return false, nil
 		}
 		c.answers.aiProviders, c.mode = aiProviderNullify, string(AIModeNullifyGateway)
+	case p.UsesCustomerGateway() && mode != string(AIModeCustomerGateway):
+		if enabled == false && c.answers.aiProviders == "" {
+			c.answers.aiProviders = "off"
+		}
+		if c.answers.aiProviders == "" {
+			providers := providersOf(computed)
+			needsGateway := len(providers) == 0 || slices.ContainsFunc(providers, func(provider any) bool {
+				id, ok := aiKindOf(stringAt(asMap(provider), "type"))
+				return !ok || !aiKinds[id].private
+			})
+			if !needsGateway {
+				return false, nil
+			}
+			return false, fmt.Errorf("%w: licence %s allows only your own AI gateway. Run %s with --ai-providers openai-compatible or anthropic-compatible and its connection settings, or use --ai-providers off. Nothing changed", ErrInvalidOption, claims.ID, install)
+		}
+		c.mode = string(AIModeCustomerGateway)
 	case gateway && refusesNullifyGateway(claims):
 		if enabled != false && (c.answers.aiProviders == "" || c.answers.nullifyGateway()) {
 			return false, fmt.Errorf("%w: licence %s takes the models from your own providers, and the release uses the Nullify AI gateway. Name the providers in the same command, for example: "+
