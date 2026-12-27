@@ -627,7 +627,7 @@ func (s *settings) changeConfig(cmd *cobra.Command, o configChangeOptions, keys 
 	}
 	defer cleanup()
 	options := releaseOptions{chart: chart, values: []string{file}, timeout: s.timeoutValue()}
-	removeLicenseValues := func() {}
+	var removeLicenseValues func()
 	if o.license != nil {
 		options.licenseValues, removeLicenseValues, err = o.license.valuesFile()
 	} else {
