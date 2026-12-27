@@ -17,6 +17,7 @@ import (
 	"github.com/nullify-platform/cli/internal/output"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 func attachOutputFlag(cmd *cobra.Command) {
@@ -131,9 +132,13 @@ func TestUsageStatusCommand(t *testing.T) {
 		cmd.SetArgs([]string{"status", "-o", "yaml"})
 		require.NoError(t, cmd.Execute())
 
-		out := buf.String()
-		require.Contains(t, out, "userId: user-42")
-		require.Contains(t, out, "dailySpentMicrocredits: 37500000")
+		var status struct {
+			UserID                 string `yaml:"userId"`
+			DailySpentMicrocredits int64  `yaml:"dailySpentMicrocredits"`
+		}
+		require.NoError(t, yaml.Unmarshal(buf.Bytes(), &status))
+		require.Equal(t, "user-42", status.UserID)
+		require.Equal(t, int64(37_500_000), status.DailySpentMicrocredits)
 	})
 }
 

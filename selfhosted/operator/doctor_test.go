@@ -408,7 +408,7 @@ func TestDoctorAppOrigin(t *testing.T) {
 			values.facts.PublicURL = map[string]string{"ui": tt.origin, "api": tt.origin + "/api"}
 			r := &report{table: true}
 
-			checkIngress(t.Context(), nil, &values, r)
+			checkIngress(t.Context(), testKube(), &values, r)
 
 			require.Equal(t, tt.failed, r.failed > 0)
 			if !tt.failed {

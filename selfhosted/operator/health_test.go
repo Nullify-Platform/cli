@@ -706,7 +706,7 @@ func TestWorkloadFacts(t *testing.T) {
 func TestCheckVolumes(t *testing.T) {
 	const (
 		pod = `{"metadata":{"name":"nullify-postgresql-0","namespace":"nullify"},"spec":{"nodeName":"n1","volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"data-0"}}],` +
-			`"containers":[{"name":"postgresql","volumeMounts":[{"name":"data","mountPath":"/var/lib/postgresql"}]}]},"status":{"phase":"Running","containerStatuses":[{"name":"postgresql","state":{"running":{}}}]}}`
+			`"containers":[{"name":"postgres","volumeMounts":[{"name":"data","mountPath":"/var/lib/postgresql"}]}]},"status":{"phase":"Running","containerStatuses":[{"name":"postgres","state":{"running":{}}}]}}`
 		pending = `{"metadata":{"name":"nullify-postgresql-0","namespace":"nullify"},"spec":{"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"data-0"}}]},"status":{"phase":"Pending"}}`
 		job     = `{"metadata":{"name":"nullify-copy-x","namespace":"nullify"},"spec":{"nodeName":"n1","volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"copy"}}]},"status":{"phase":"Succeeded"}}`
 		usage   = `{"pods":[{"volume":[{"capacityBytes":10737418240,"usedBytes":1073741824,"pvcRef":{"name":"data-0","namespace":"nullify"}}]}]}`
@@ -718,7 +718,7 @@ func TestCheckVolumes(t *testing.T) {
 		return r
 	}
 	df := func(r response) response {
-		r.match = "kubectl*exec nullify-postgresql-0 -c postgresql -- df -Pk /var/lib/postgresql"
+		r.match = "kubectl*exec nullify-postgresql-0 -c postgres -- df -Pk /var/lib/postgresql"
 		return r
 	}
 	disk := func(blocks, used int) string {

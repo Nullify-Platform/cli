@@ -116,7 +116,7 @@ func (s *settings) versionReport(cmd *cobra.Command) (VersionReport, error) {
 		}
 	}
 	if err == nil {
-		report.ReleaseKeys = fingerprints(keys)
+		report.ReleaseKeys = fingerprints(keys.For(trust.PurposeRelease))
 		if cache, err := s.releaseCache(); err == nil {
 			if index, err := cache.Index(keys, s.now()); err == nil {
 				if entry, ok := index.Latest(); ok && (report.Latest == "" || release.Compare(entry.Version, report.Latest) > 0) {

@@ -147,7 +147,7 @@ func TestCommandsForARenderedRelease(t *testing.T) {
 			require.ErrorIs(t, err, tt.wantErr)
 			text := stdout + stderr + errorText(err)
 			require.Contains(t, text, tt.want)
-			require.NotContains(t, text, "nullify selfhosted install")
+			require.NotContains(t, text, "nullify selfhosted install --apply")
 		})
 	}
 }

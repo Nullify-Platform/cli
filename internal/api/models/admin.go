@@ -164,10 +164,10 @@ type DependencyexclusionRule struct {
 
 type EndpointsAILimitDefaults struct {
 	AllowedModels []string `json:"allowedModels"`
-	DailyLimitCents *int `json:"dailyLimitCents,omitempty"`
+	DailyLimitMicrocredits *int `json:"dailyLimitMicrocredits,omitempty"`
 	Enabled bool `json:"enabled"`
 	EnforcementMode string `json:"enforcementMode"`
-	MonthlyLimitCents *int `json:"monthlyLimitCents,omitempty"`
+	MonthlyLimitMicrocredits *int `json:"monthlyLimitMicrocredits,omitempty"`
 	SoftWarningPct int32 `json:"softWarningPct"`
 	UpdatedAt *string `json:"updatedAt,omitempty"`
 	UpdatedBy *string `json:"updatedBy,omitempty"`
@@ -3213,6 +3213,11 @@ type EndpointsPatchUISavedViewOutput struct {
 	SavedView ModelsUISavedView `json:"savedView"`
 }
 
+type EndpointsPersonalAIUsage struct {
+	Measured bool `json:"measured"`
+	Reason *string `json:"reason,omitempty"`
+}
+
 type EndpointsPlatformUnavailable struct {
 	Platform string `json:"platform"`
 	Reason string `json:"reason"`
@@ -3707,10 +3712,10 @@ type EndpointsPrivacyAcknowledgmentExport struct {
 
 type EndpointsPutAdminAILimitDefaultsInput struct {
 	AllowedModels []string `json:"allowedModels,omitzero"`
-	DailyLimitCents *int `json:"dailyLimitCents,omitempty"`
+	DailyLimitMicrocredits *int `json:"dailyLimitMicrocredits,omitempty"`
 	Enabled *bool `json:"enabled,omitempty"`
 	EnforcementMode string `json:"enforcementMode"`
-	MonthlyLimitCents *int `json:"monthlyLimitCents,omitempty"`
+	MonthlyLimitMicrocredits *int `json:"monthlyLimitMicrocredits,omitempty"`
 	Reason *string `json:"reason,omitempty"`
 	SoftWarningPct int32 `json:"softWarningPct"`
 }
@@ -3728,10 +3733,10 @@ type EndpointsPutAdminNotificationConfigOutput struct {
 
 type EndpointsPutAdminUserAILimitOverrideInput struct {
 	AllowedModels []string `json:"allowedModels,omitzero"`
-	DailyLimitCents *int `json:"dailyLimitCents,omitempty"`
+	DailyLimitMicrocredits *int `json:"dailyLimitMicrocredits,omitempty"`
 	EnforcementMode *string `json:"enforcementMode,omitempty"`
 	IsBlocked *bool `json:"isBlocked,omitempty"`
-	MonthlyLimitCents *int `json:"monthlyLimitCents,omitempty"`
+	MonthlyLimitMicrocredits *int `json:"monthlyLimitMicrocredits,omitempty"`
 	OverrideUntil *string `json:"overrideUntil,omitempty"`
 	Reason *string `json:"reason,omitempty"`
 	SoftWarningPct *int `json:"softWarningPct,omitempty"`
@@ -4489,14 +4494,14 @@ type EndpointsUpdateJiraConfigOutput struct {
 type EndpointsUserAILimitSummary struct {
 	AllowedModels []string `json:"allowedModels"`
 	BySource []EndpointsUserAISpendBySource `json:"bySource,omitzero"`
-	DailyLimitCents *int `json:"dailyLimitCents,omitempty"`
-	DailySpentCents int64 `json:"dailySpentCents"`
+	DailyLimitMicrocredits *int `json:"dailyLimitMicrocredits,omitempty"`
+	DailySpentMicrocredits int64 `json:"dailySpentMicrocredits"`
 	EnforcementMode string `json:"enforcementMode"`
 	HardBlocked bool `json:"hardBlocked"`
 	HasOverride bool `json:"hasOverride"`
 	IsBlocked bool `json:"isBlocked"`
-	MonthlyLimitCents *int `json:"monthlyLimitCents,omitempty"`
-	MonthlySpentCents int64 `json:"monthlySpentCents"`
+	MonthlyLimitMicrocredits *int `json:"monthlyLimitMicrocredits,omitempty"`
+	MonthlySpentMicrocredits int64 `json:"monthlySpentMicrocredits"`
 	OverrideUntil *string `json:"overrideUntil,omitempty"`
 	Reason *string `json:"reason,omitempty"`
 	SoftWarningActive bool `json:"softWarningActive"`
@@ -4509,25 +4514,26 @@ type EndpointsUserAILimitSummary struct {
 type EndpointsUserAILimitsSelfStatusOutput struct {
 	AllowedModels []string `json:"allowedModels"`
 	BySource []EndpointsUserAISpendBySource `json:"bySource"`
-	DailyLimitCents *int `json:"dailyLimitCents,omitempty"`
+	DailyLimitMicrocredits *int `json:"dailyLimitMicrocredits,omitempty"`
 	DailyResetAt string `json:"dailyResetAt"`
-	DailySpentCents int64 `json:"dailySpentCents"`
+	DailySpentMicrocredits int64 `json:"dailySpentMicrocredits"`
 	EnforcementMode string `json:"enforcementMode"`
 	HardBlocked bool `json:"hardBlocked"`
 	HasOverride bool `json:"hasOverride"`
 	IsBlocked bool `json:"isBlocked"`
-	MonthlyLimitCents *int `json:"monthlyLimitCents,omitempty"`
+	MonthlyLimitMicrocredits *int `json:"monthlyLimitMicrocredits,omitempty"`
 	MonthlyResetAt string `json:"monthlyResetAt"`
-	MonthlySpentCents int64 `json:"monthlySpentCents"`
+	MonthlySpentMicrocredits int64 `json:"monthlySpentMicrocredits"`
 	OverrideUntil *string `json:"overrideUntil,omitempty"`
+	PersonalUsage EndpointsPersonalAIUsage `json:"personalUsage"`
 	SoftWarningActive bool `json:"softWarningActive"`
 	SoftWarningPct int32 `json:"softWarningPct"`
 	UserID string `json:"userId"`
 }
 
 type EndpointsUserAISpendBySource struct {
-	DailyCents int64 `json:"dailyCents"`
-	MonthlyCents int64 `json:"monthlyCents"`
+	DailyMicrocredits int64 `json:"dailyMicrocredits"`
+	MonthlyMicrocredits int64 `json:"monthlyMicrocredits"`
 	Source string `json:"source"`
 }
 
@@ -6831,15 +6837,15 @@ type ServiceSlackChannel struct {
 type ServiceUserAILimitEntry struct {
 	AllowedModels []string `json:"allowedModels"`
 	BySource []EndpointsUserAISpendBySource `json:"bySource,omitzero"`
-	DailyLimitCents *int `json:"dailyLimitCents,omitempty"`
-	DailySpentCents int64 `json:"dailySpentCents"`
+	DailyLimitMicrocredits *int `json:"dailyLimitMicrocredits,omitempty"`
+	DailySpentMicrocredits int64 `json:"dailySpentMicrocredits"`
 	Email *string `json:"email,omitempty"`
 	EnforcementMode string `json:"enforcementMode"`
 	HardBlocked bool `json:"hardBlocked"`
 	HasOverride bool `json:"hasOverride"`
 	IsBlocked bool `json:"isBlocked"`
-	MonthlyLimitCents *int `json:"monthlyLimitCents,omitempty"`
-	MonthlySpentCents int64 `json:"monthlySpentCents"`
+	MonthlyLimitMicrocredits *int `json:"monthlyLimitMicrocredits,omitempty"`
+	MonthlySpentMicrocredits int64 `json:"monthlySpentMicrocredits"`
 	Name *string `json:"name,omitempty"`
 	OverrideUntil *string `json:"overrideUntil,omitempty"`
 	Reason *string `json:"reason,omitempty"`

@@ -205,7 +205,7 @@ func TestEgressTargets(t *testing.T) {
 		{name: "AI is off", claims: LicenseClaims{Connectivity: "airgapped"}, values: `{"ai":{"enabled":false,"providers":[{"type":"anthropic"}]}}`},
 		{name: "source control", claims: LicenseClaims{Connectivity: "airgapped"},
 			values: `{"github":{"enabled":true,"baseURL":"https://github.com"},"advanced":{"scm":{"gitlab":{"enabled":true,"baseURL":"https://gitlab.example.com"},"bitbucket":{"enabled":true},"bitbucketDataCenter":{"hosts":["bitbucket.corp.example"]},"azureDevOpsServer":{"hosts":["tfs.corp.example"]}}}}`,
-			want:   "https://gitlab.example.com https://api.github.com https://api.bitbucket.org https://bitbucket.corp.example https://tfs.corp.example"},
+			want:   "https://gitlab.example.com https://api.github.com https://bitbucket.corp.example https://tfs.corp.example https://api.bitbucket.org"},
 		{name: "the servers of the customer", claims: LicenseClaims{Connectivity: "airgapped"},
 			values: `{"postgresql":{"mode":"external","external":{"host":"db.corp.example"}},"observability":{"mode":"otlp","otlp":{"endpoint":"https://otel.corp.example:4318"}},"advanced":{"temporal":{"mode":"external","external":{"address":"temporal.corp.example:7233"}},"email":{"mode":"smtp","smtp":{"host":"smtp.corp.example","port":587}}}}`,
 			want:   "db.corp.example:5432 temporal.corp.example:7233 smtp.corp.example:587 https://otel.corp.example:4318"},

@@ -165,7 +165,7 @@ func TestCheckAIKeysFixOfAnotherSecret(t *testing.T) {
 
 	require.Equal(t, []checkResult{{check: "ai provider openai-compatible key", status: statusFail,
 		detail: "GET " + server.URL + "/models from this machine: the key is rejected with HTTP 401",
-		fix:    "put a valid key in key token of Secret team-ai (ai.providers[0].auth.apiKeySecret), then kubectl --namespace nullify rollout restart deployment --selector app.kubernetes.io/instance=nullify"}}, r.results)
+		fix:    "put a valid key in key token of Secret team-ai (ai.providers[0].auth.apiKeySecret); nullify selfhosted config set --openai-compatible-api-key env:<variable> --apply writes it and restarts the Deployments"}}, r.results)
 }
 
 func TestCheckAIKeysSkips(t *testing.T) {

@@ -946,7 +946,7 @@ type CreateManagerAgentSessionsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	AgentBackend string `json:"agentBackend"`
 	Branch *string `json:"branch,omitempty"`
-	BudgetLimitCents *int64 `json:"budgetLimitCents,omitempty"`
+	BudgetLimitMicrocredits *int64 `json:"budgetLimitMicrocredits,omitempty"`
 	ControlID *string `json:"controlId,omitempty"`
 	Cwd *string `json:"cwd,omitempty"`
 	HostID *string `json:"hostId,omitempty"`
@@ -985,7 +985,7 @@ func (c *Client) CreateManagerAgentSessions(ctx context.Context, in CreateManage
 	bodyBytes, err := json.Marshal(struct {
 		AgentBackend string `json:"agentBackend"`
 		Branch *string `json:"branch,omitempty"`
-		BudgetLimitCents *int64 `json:"budgetLimitCents,omitempty"`
+		BudgetLimitMicrocredits *int64 `json:"budgetLimitMicrocredits,omitempty"`
 		ControlID *string `json:"controlId,omitempty"`
 		Cwd *string `json:"cwd,omitempty"`
 		HostID *string `json:"hostId,omitempty"`
@@ -1002,7 +1002,7 @@ func (c *Client) CreateManagerAgentSessions(ctx context.Context, in CreateManage
 	}{
 		AgentBackend: in.AgentBackend,
 		Branch: in.Branch,
-		BudgetLimitCents: in.BudgetLimitCents,
+		BudgetLimitMicrocredits: in.BudgetLimitMicrocredits,
 		ControlID: in.ControlID,
 		Cwd: in.Cwd,
 		HostID: in.HostID,
@@ -1251,6 +1251,99 @@ func (c *Client) ListManagerAgentSessionsSessionIdEvents(ctx context.Context, in
 	return &out, nil
 }
 
+// DeleteManagerAgentSessionsSessionIdMembersKindMemberIdInput is the input for DeleteManagerAgentSessionsSessionIdMembersKindMemberId — Stop sharing an agent session.
+type DeleteManagerAgentSessionsSessionIdMembersKindMemberIdInput struct {
+	SessionID string `path:"sessionId" json:"-"`
+	Kind string `path:"kind" json:"-"`
+	MemberID string `path:"memberId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// DeleteManagerAgentSessionsSessionIdMembersKindMemberId - Stop sharing an agent session
+// DELETE /manager/agent-sessions/{sessionId}/members/{kind}/{memberId}
+func (c *Client) DeleteManagerAgentSessionsSessionIdMembersKindMemberId(ctx context.Context, in DeleteManagerAgentSessionsSessionIdMembersKindMemberIdInput) (*models.EndpointsAgentSession, error) {
+	path := "/manager/agent-sessions/{sessionId}/members/{kind}/{memberId}"
+	path = strings.Replace(path, "{sessionId}", url.PathEscape(in.SessionID), 1)
+	path = strings.Replace(path, "{kind}", url.PathEscape(in.Kind), 1)
+	path = strings.Replace(path, "{memberId}", url.PathEscape(in.MemberID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "DELETE", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAgentSession
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// UpdateManagerAgentSessionsSessionIdMembersKindMemberIdInput is the input for UpdateManagerAgentSessionsSessionIdMembersKindMemberId — Share an agent session.
+type UpdateManagerAgentSessionsSessionIdMembersKindMemberIdInput struct {
+	SessionID string `path:"sessionId" json:"-"`
+	Kind string `path:"kind" json:"-"`
+	MemberID string `path:"memberId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Role string `json:"role"`
+	models.RequestScope
+}
+
+// UpdateManagerAgentSessionsSessionIdMembersKindMemberId - Share an agent session
+// PUT /manager/agent-sessions/{sessionId}/members/{kind}/{memberId}
+func (c *Client) UpdateManagerAgentSessionsSessionIdMembersKindMemberId(ctx context.Context, in UpdateManagerAgentSessionsSessionIdMembersKindMemberIdInput) (*models.EndpointsAgentSession, error) {
+	path := "/manager/agent-sessions/{sessionId}/members/{kind}/{memberId}"
+	path = strings.Replace(path, "{sessionId}", url.PathEscape(in.SessionID), 1)
+	path = strings.Replace(path, "{kind}", url.PathEscape(in.Kind), 1)
+	path = strings.Replace(path, "{memberId}", url.PathEscape(in.MemberID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Role string `json:"role"`
+	}{
+		Role: in.Role,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "PUT", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAgentSession
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // CreateManagerAgentSessionsSessionIdPublishPrInput is the input for CreateManagerAgentSessionsSessionIdPublishPr — Publish an agent session pull request.
 type CreateManagerAgentSessionsSessionIdPublishPrInput struct {
 	SessionID string `path:"sessionId" json:"-"`
@@ -1307,12 +1400,59 @@ func (c *Client) CreateManagerAgentSessionsSessionIdPublishPr(ctx context.Contex
 	return &out, nil
 }
 
+// PatchManagerAgentSessionsSessionIdSharingInput is the input for PatchManagerAgentSessionsSessionIdSharing — Change what members of an agent session see.
+type PatchManagerAgentSessionsSessionIdSharingInput struct {
+	SessionID string `path:"sessionId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	MembersMayWatch bool `json:"membersMayWatch"`
+	models.RequestScope
+}
+
+// PatchManagerAgentSessionsSessionIdSharing - Change what members of an agent session see
+// PATCH /manager/agent-sessions/{sessionId}/sharing
+func (c *Client) PatchManagerAgentSessionsSessionIdSharing(ctx context.Context, in PatchManagerAgentSessionsSessionIdSharingInput) (*models.EndpointsAgentSession, error) {
+	path := "/manager/agent-sessions/{sessionId}/sharing"
+	path = strings.Replace(path, "{sessionId}", url.PathEscape(in.SessionID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		MembersMayWatch bool `json:"membersMayWatch"`
+	}{
+		MembersMayWatch: in.MembersMayWatch,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "PATCH", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAgentSession
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // CreateManagerAgentSessionsSessionIdStreamsInput is the input for CreateManagerAgentSessionsSessionIdStreams — Open an agent session stream.
 type CreateManagerAgentSessionsSessionIdStreamsInput struct {
 	SessionID string `path:"sessionId" json:"-"`
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	Interactive *bool `json:"interactive,omitempty"`
-	Kind string `json:"kind"`
+	Kind models.EndpointsAgentSessionStreamKind `json:"kind"`
 	Target *string `json:"target,omitempty"`
 	models.RequestScope
 }
@@ -1339,7 +1479,7 @@ func (c *Client) CreateManagerAgentSessionsSessionIdStreams(ctx context.Context,
 
 	bodyBytes, err := json.Marshal(struct {
 		Interactive *bool `json:"interactive,omitempty"`
-		Kind string `json:"kind"`
+		Kind models.EndpointsAgentSessionStreamKind `json:"kind"`
 		Target *string `json:"target,omitempty"`
 	}{
 		Interactive: in.Interactive,

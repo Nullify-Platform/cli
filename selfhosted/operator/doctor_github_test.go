@@ -100,7 +100,7 @@ func secretGetResponse(name string, data map[string]string) response {
 	for k, v := range data {
 		encoded[k] = base64.StdEncoding.EncodeToString([]byte(v))
 	}
-	body, _ := json.Marshal(map[string]any{"data": encoded})
+	body, _ := json.Marshal(map[string]any{"metadata": map[string]string{"name": name}, "data": encoded})
 	return response{
 		match: "kubectl*get secret " + name + " --ignore-not-found -o json",
 		out:   string(body),

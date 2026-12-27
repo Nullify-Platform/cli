@@ -179,7 +179,7 @@ func TestSSOCreateDex(t *testing.T) {
 		`"objectStore":{"mode":"external"},"observability":{"mode":"off"},"advanced":{"install":{"testInstall":true},"networkPolicy":{"enabled":true,"allowedEgressCIDRs":["10.20.0.0/16"]}}}`
 	metadata := filepath.Join(t.TempDir(), "metadata.xml")
 	require.NoError(t, os.WriteFile(metadata, []byte(strings.ReplaceAll(oktaMetadata, "CERT", base64.StdEncoding.EncodeToString(samlSigningCertificate(t)))), 0o600))
-	ldap := []string{"ldap", "--directory", "openldap", "--bind-dn", "cn=svc", "--user-base-dn", "ou=users", "--group-base-dn", "ou=groups", "--host"}
+	ldap := []string{"ldap", "--directory", "openldap", "--bind-dn", "cn=svc", "--user-base-dn", "ou=users", "--group-base-dn", "ou=groups", "--ldap-host"}
 	for _, tt := range []struct {
 		name     string
 		args     []string

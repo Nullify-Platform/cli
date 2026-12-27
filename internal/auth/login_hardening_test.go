@@ -269,7 +269,7 @@ func TestAuthRequestsSendUserAgent(t *testing.T) {
 	var got string
 	newAuthServer(t, func(w http.ResponseWriter, r *http.Request) {
 		got = r.Header.Get("User-Agent")
-		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"revoked":true}`))
 	})
 	require.NoError(t, SaveHostCredentials("acme.nullify.ai", HostCredentials{AccessToken: "a", RefreshToken: "r", ExpiresAt: 1}))
 

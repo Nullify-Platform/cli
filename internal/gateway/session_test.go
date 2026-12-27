@@ -180,7 +180,7 @@ done:
 	require.Contains(t, finalFrame.Message, "Investigating...")
 	require.Contains(t, finalFrame.Message, "All fixed.")
 	require.GreaterOrEqual(t, len(inProgressMsgs), 3, "must stream live in-progress deltas")
-	require.Contains(t, budgetNotice, "$2.50")
+	require.Contains(t, budgetNotice, "daily credits remaining: 2.5")
 	require.Equal(t, 2, toolStarts)
 	require.Equal(t, 2, toolResults)
 	require.NotEmpty(t, approvedAction)

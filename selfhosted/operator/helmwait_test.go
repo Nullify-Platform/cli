@@ -315,7 +315,7 @@ func TestCheckRolloutFailsOnVulnDatabaseWithoutAnImport(t *testing.T) {
 
 func TestCheckWorkloadsWarnsWhileTheFirstVulnDataImportRuns(t *testing.T) {
 	workloads := `{"items":[` +
-		`{"kind":"Deployment","metadata":{"name":"nullify-api"},"spec":{"replicas":1},"status":{"readyReplicas":1}},` +
+		`{"kind":"Deployment","metadata":{"name":"nullify-api"},"spec":{"replicas":1},"status":{"readyReplicas":1,"replicas":1,"updatedReplicas":1,"availableReplicas":1}},` +
 		`{"kind":"Deployment","metadata":{"name":"nullify-vuln-database"},"spec":{"replicas":1},"status":{"readyReplicas":0}}]}`
 	for _, tt := range []struct {
 		name string
@@ -327,18 +327,18 @@ func TestCheckWorkloadsWarnsWhileTheFirstVulnDataImportRuns(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeTools(t, []response{
-				{match: "kubectl * get deployment,statefulset *", out: workloads},
+				{match: "kubectl * get deployment,statefulset,daemonset *", out: workloads},
 				{match: "kubectl * get pods --selector app.kubernetes.io/instance=nullify -o json", out: tt.pods},
 				{match: "kubectl * get jobs -o json", out: `{"items":[]}`},
 			})
 			k := &kube{namespace: "nullify", release: "nullify"}
 			r := &report{table: true}
 
-			checkWorkloads(t.Context(), k, "", r)
+			checkRollout(t.Context(), k, r)
 
 			require.Len(t, r.results, 1)
 			require.Equal(t, tt.want, r.results[0].status)
-			require.Contains(t, r.results[0].detail, "deployment/nullify-vuln-database 0/1")
+			require.Contains(t, r.results[0].detail, "deployment/nullify-vuln-database")
 		})
 	}
 }

@@ -423,7 +423,7 @@ func (c *cancelAfter) Err() error {
 	return nil
 }
 
-func TestInterruptedImportLeavesNoFiles(t *testing.T) {
+func TestInterruptedImportLeavesNoReleaseFiles(t *testing.T) {
 	f := newFixture(t, time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC))
 	path := f.write(t, t.TempDir(), f.entries)
 	for _, checks := range []int{0, 3, 6} {
@@ -432,11 +432,13 @@ func TestInterruptedImportLeavesNoFiles(t *testing.T) {
 		_, err := Import(&cancelAfter{Context: context.Background(), checks: checks}, path, trust.KeySet{f.signer.key}, cache, Options{})
 
 		require.ErrorIs(t, err, context.Canceled)
-		files, err := filepath.Glob(filepath.Join(cache.Root(), "*"))
+		unlock, err := cache.LockImport()
 		require.NoError(t, err)
-		hidden, err := filepath.Glob(filepath.Join(cache.Root(), stagingPrefix+"*"))
+		unlock()
+		files, err := os.ReadDir(cache.Root())
 		require.NoError(t, err)
-		require.Empty(t, append(files, hidden...))
+		require.Len(t, files, 1)
+		require.Equal(t, ".import.lock", files[0].Name())
 	}
 }
 

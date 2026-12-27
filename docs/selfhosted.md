@@ -663,7 +663,7 @@ For a provider that speaks only SAML or LDAP, `sso create` adds a connector to t
 
 ```bash
 nullify selfhosted sso create saml --metadata https://idp.example.com/metadata.xml --admin-group nullify-admins --apply
-nullify selfhosted sso create ldap --directory active-directory --host ldap.corp.example:636 --bind-dn 'cn=svc-nullify,ou=services,dc=corp,dc=example' --bind-password env:BIND_PASSWORD --user-base-dn 'ou=users,dc=corp,dc=example' --group-base-dn 'ou=groups,dc=corp,dc=example' --admin-group nullify-admins --apply
+nullify selfhosted sso create ldap --directory active-directory --ldap-host ldap.corp.example:636 --bind-dn 'cn=svc-nullify,ou=services,dc=corp,dc=example' --bind-password env:BIND_PASSWORD --user-base-dn 'ou=users,dc=corp,dc=example' --group-base-dn 'ou=groups,dc=corp,dc=example' --admin-group nullify-admins --apply
 ```
 
 `saml` reads the sign-in address and the signing certificates from the metadata, and prints the assertion consumer service URL and the entity id to register at the provider. Give `--name-attr`, `--email-attr` and `--groups-attr` when your provider sends other attribute names. `ldap` has the searches of `active-directory` (without disabled accounts) and `openldap`. It uses LDAPS, or StartTLS with `--start-tls`, and writes the bind password to the Secret of the connectors. A directory at a private address needs its range in `advanced.networkPolicy.allowedEgressCIDRs`. Without `--apply`, both print a preview.

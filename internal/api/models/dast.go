@@ -1020,6 +1020,11 @@ type EndpointsPostDASTCredentialLoginDefinitionInput struct {
 	Name string `json:"name"`
 }
 
+type EndpointsPostDASTCredentialLoginResetInput struct {
+	ExpectedRevision int64 `json:"expectedRevision"`
+	Reason string `json:"reason"`
+}
+
 type EndpointsPostDASTCredentialLoginRetryInput struct {
 	Reason string `json:"reason"`
 	StopObservedAt string `json:"stopObservedAt"`
@@ -1355,6 +1360,7 @@ type EndpointsStartPentestScanFromApplicationInput struct {
 }
 
 type EndpointsStartPentestScanFromApplicationOutput struct {
+	Message *string `json:"message,omitempty"`
 	Mode *EndpointsPentestStartMode `json:"mode,omitempty"`
 	Scan ModelsPentestScan `json:"scan"`
 	Version *string `json:"version,omitempty"`

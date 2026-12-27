@@ -26,15 +26,20 @@ var (
 
 func main() {
 	prefix := flag.String("prefix", "", "path prefix to keep")
+	schema := flag.String("schema", "", "comma-separated schemas whose dependencies are in the bundle")
 	flag.Parse()
 
-	if err := run(*prefix, os.Stdin, os.Stdout); err != nil {
+	if err := subsetSpec(*prefix, *schema, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
 }
 
 func run(prefix string, in io.Reader, out io.Writer) error {
+	return subsetSpec(prefix, "", in, out)
+}
+
+func subsetSpec(prefix, schema string, in io.Reader, out io.Writer) error {
 	raw, err := io.ReadAll(in)
 	if err != nil {
 		return err
@@ -47,9 +52,24 @@ func run(prefix string, in io.Reader, out io.Writer) error {
 		return errNotSpec
 	}
 
-	subset, err := extract(doc.Content[0], prefix)
-	if err != nil {
-		return err
+	root := doc.Content[0]
+	var subset *yaml.Node
+	if schema != "" {
+		schemas := child(child(root, "components"), "schemas")
+		selected := mapping()
+		for _, name := range strings.Split(schema, ",") {
+			item := child(schemas, name)
+			if item.Kind == 0 {
+				return fmt.Errorf("%w: %s", errMissingSchema, name)
+			}
+			selected.Content = append(selected.Content, mapping(name, item).Content...)
+		}
+		subset = mapping("openapi", child(root, "openapi"), "components", mapping("schemas", selected))
+	} else {
+		subset, err = extract(root, prefix)
+		if err != nil {
+			return err
+		}
 	}
 	encoder := yaml.NewEncoder(out)
 	encoder.SetIndent(2)

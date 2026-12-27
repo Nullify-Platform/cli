@@ -38,7 +38,7 @@ lint-docker:
 # reproducible and offline. To update: bump SPEC_REF, run `make fetch-spec`,
 # `make generate-api` and `make command-surface`, and commit spec/ and the
 # regenerated code. The spec-drift workflow does this on a schedule.
-SPEC_REF ?= 3512ec9b179408dd17d28fe9c8b2ac49147a803c
+SPEC_REF ?= 0294086e941bc72f4c71a5cdd630f1d2cba350da
 SPEC_REPO ?= nullify-platform/nullify
 SPEC_PATH_IN_REPO ?= public-docs/.gitbook/assets/api/nullify-openapi-bundle.yaml
 SPEC_LOCAL ?= spec/nullify-openapi-bundle.yaml
@@ -50,6 +50,11 @@ PKGFIREWALL_SPEC_LOCAL ?= spec/pkgfirewall-openapi-public.yaml
 # The agent session routes are not in the published bundle yet either. Only
 # those routes and their schemas are vendored from their service's public spec.
 AGENT_SESSIONS_SPEC_PATH_IN_REPO ?= manager/api/openapi-public.yml
+SCAN_STATUS_SPEC_LOCAL ?= spec/scan-status.yaml
+STATUS_SPEC_LOCAL ?= spec/assessment-status.yaml
+LIMITS_SPEC_LOCAL ?= spec/credit-limits.yaml
+LIMITS_SCHEMAS := EndpointsPersonalAIUsage,EndpointsAILimitDefaults,EndpointsPutAdminAILimitDefaultsInput,EndpointsPutAdminUserAILimitOverrideInput,EndpointsUserAILimitSummary,EndpointsUserAILimitsSelfStatusOutput,EndpointsUserAISpendBySource,ServiceUserAILimitEntry
+STATUS_SCHEMA ?= EndpointsStartPentestScanFromApplicationOutput
 AGENT_SESSIONS_SPEC_LOCAL ?= spec/agent-sessions-openapi-public.yaml
 
 # fetch-agentwire copies the agent link wire types shared with the Nullify
@@ -104,10 +109,19 @@ fetch-spec:
 		-H "Accept: application/vnd.github.raw" | env -u GH_TOKEN -u GITHUB_TOKEN go run ./scripts/specsubset --prefix /manager/agent-sessions > $(AGENT_SESSIONS_SPEC_LOCAL)
 	@echo "fetched $(AGENT_SESSIONS_SPEC_LOCAL) from $(SPEC_REPO)@$(SPEC_REF)"
 
+	gh api "repos/$(SPEC_REPO)/contents/dast/api/openapi-public.yml?ref=$(SPEC_REF)" \
+		-H "Accept: application/vnd.github.raw" | env -u GH_TOKEN -u GITHUB_TOKEN go run ./scripts/specsubset --schema $(STATUS_SCHEMA) > $(STATUS_SPEC_LOCAL)
+
+	gh api "repos/$(SPEC_REPO)/contents/orchestrator/api/openapi-public.yml?ref=$(SPEC_REF)" \
+		-H "Accept: application/vnd.github.raw" | env -u GH_TOKEN -u GITHUB_TOKEN go run ./scripts/specsubset --schema EndpointsStartRepositoryScanOutput > $(SCAN_STATUS_SPEC_LOCAL)
+
+	gh api "repos/$(SPEC_REPO)/contents/admin/api/openapi-public.yml?ref=$(SPEC_REF)" \
+		-H "Accept: application/vnd.github.raw" | env -u GH_TOKEN -u GITHUB_TOKEN go run ./scripts/specsubset --schema $(LIMITS_SCHEMAS) > $(LIMITS_SPEC_LOCAL)
+
 generate-api:
 	go run ./scripts/generate --spec $(SPEC_LOCAL) --extra-spec $(PKGFIREWALL_SPEC_LOCAL) \
-		--extra-spec $(AGENT_SESSIONS_SPEC_LOCAL) \
-		--output internal/api --cmd-output internal/commands
+		--extra-spec $(AGENT_SESSIONS_SPEC_LOCAL) --extra-spec $(STATUS_SPEC_LOCAL) --extra-spec $(SCAN_STATUS_SPEC_LOCAL) \
+		--extra-spec $(LIMITS_SPEC_LOCAL) --output internal/api --cmd-output internal/commands
 
 # command-surface checks the command tree against spec/command-surface.tsv and the
 # MCP tools against spec/mcp-tools.tsv, and rewrites both snapshots. It fails on a

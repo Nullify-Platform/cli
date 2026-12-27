@@ -332,7 +332,7 @@ func ssoLDAPCommand(s *settings) *cobra.Command {
 		Long: "ldap adds an LDAP connector to the Dex of the release, with the searches of Active Directory or OpenLDAP, and writes\n" +
 			"the password of the bind account to the Secret of the connectors. The other connectors stay. The bind account needs only\n" +
 			"search access. With --apply it first opens a connection to the directory from a Pod of the release.",
-		Example: "  nullify selfhosted sso create ldap --directory active-directory --host ldap.corp.example:636 \\\n" +
+		Example: "  nullify selfhosted sso create ldap --directory active-directory --ldap-host ldap.corp.example:636 \\\n" +
 			"    --bind-dn 'cn=svc-nullify,ou=services,dc=corp,dc=example' --bind-password env:BIND_PASSWORD \\\n" +
 			"    --user-base-dn 'ou=users,dc=corp,dc=example' --group-base-dn 'ou=groups,dc=corp,dc=example' --admin-group nullify-admins --apply",
 		Args: cobra.NoArgs,
@@ -367,7 +367,7 @@ func ssoLDAPCommand(s *settings) *cobra.Command {
 	}
 	o.addFlags(cmd, "ldap", "Corporate directory")
 	f := cmd.Flags()
-	f.StringVar(&o.host, "host", "", "directory server as host:port. The connection uses LDAPS, or StartTLS with --start-tls")
+	f.StringVar(&o.host, "ldap-host", "", "directory server as host:port. The connection uses LDAPS, or StartTLS with --start-tls")
 	f.BoolVar(&o.startTLS, "start-tls", false, "connect without TLS and start it before the first request, usually on port 389")
 	f.StringVar(&o.directory, "directory", "", "searches to use: "+strings.Join(sortedKeys(ldapDirectories), " or "))
 	f.StringVar(&o.bindDN, "bind-dn", "", "distinguished name of the account that searches the directory")
@@ -380,7 +380,7 @@ func ssoLDAPCommand(s *settings) *cobra.Command {
 // check refuses missing answers and a port that takes no TLS.
 func (o *ldapOptions) check() error {
 	var missing []string
-	for _, flag := range []struct{ name, value string }{{"host", o.host}, {"directory", o.directory}, {"bind-dn", o.bindDN}, {"user-base-dn", o.userBaseDN}, {"group-base-dn", o.groupBaseDN}} {
+	for _, flag := range []struct{ name, value string }{{"ldap-host", o.host}, {"directory", o.directory}, {"bind-dn", o.bindDN}, {"user-base-dn", o.userBaseDN}, {"group-base-dn", o.groupBaseDN}} {
 		if flag.value == "" {
 			missing = append(missing, "--"+flag.name)
 		}
@@ -393,7 +393,7 @@ func (o *ldapOptions) check() error {
 	}
 	host, port, err := net.SplitHostPort(o.host)
 	if err != nil || host == "" || port == "" {
-		return fmt.Errorf("%w: --host %q must be host:port, such as ldap.corp.example:636", ErrInvalidOption, o.host)
+		return fmt.Errorf("%w: --ldap-host %q must be host:port, such as ldap.corp.example:636", ErrInvalidOption, o.host)
 	}
 	if !o.startTLS && slices.Contains([]string{"389", "3268"}, port) {
 		return fmt.Errorf("%w: port %s of a directory takes no LDAPS, and passwords do not go in clear text. Use port 636, or add --start-tls", ErrInvalidOption, port)
@@ -471,7 +471,7 @@ func (o *ldapOptions) secretWrites(ctx context.Context, k *kube, name string, p 
 func (o *ldapOptions) checkReach(ctx context.Context, errOut io.Writer, k *kube, values *chartValues) error {
 	host, port, err := net.SplitHostPort(o.host)
 	if err != nil {
-		return fmt.Errorf("%w: --host: %w", ErrInvalidOption, err)
+		return fmt.Errorf("%w: --ldap-host: %w", ErrInvalidOption, err)
 	}
 	inCluster := strings.HasSuffix(host, ".svc") || strings.HasSuffix(host, ".svc.cluster.local")
 	if values.Advanced.NetworkPolicy.Enabled && !inCluster {

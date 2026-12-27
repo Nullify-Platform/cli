@@ -952,7 +952,7 @@ func mergeExtraSpec(spec *OpenAPISpec, extra OpenAPISpec) (skipped []string, err
 		schema := extra.Components.Schemas[name]
 		existing, ok := spec.Components.Schemas[name]
 		switch {
-		case !ok || extends(schema, existing):
+		case !ok || extends(schema, existing) || replacesCreditLimits(name, schema, existing):
 			spec.Components.Schemas[name] = schema
 		case !extends(existing, schema):
 			return nil, fmt.Errorf("%w: schema %s has another definition in the bundle", ErrSpecConflict, name)
@@ -978,7 +978,9 @@ func mergeExtraSpec(spec *OpenAPISpec, extra OpenAPISpec) (skipped []string, err
 // properties or more enum values.
 func extends(wide, narrow Schema) bool {
 	for name, property := range narrow.Properties {
-		if !reflect.DeepEqual(wide.Properties[name], property) {
+		candidate, ok := wide.Properties[name]
+		candidate.Description = property.Description
+		if !ok || !reflect.DeepEqual(candidate, property) {
 			return false
 		}
 	}
@@ -993,4 +995,40 @@ func extends(wide, narrow Schema) bool {
 
 	wide.Properties, wide.Enum = narrow.Properties, narrow.Enum
 	return reflect.DeepEqual(wide, narrow)
+}
+
+func replacesCreditLimits(name string, next, prior Schema) bool {
+	switch name {
+	case "EndpointsAILimitDefaults", "EndpointsPutAdminAILimitDefaultsInput", "EndpointsPutAdminUserAILimitOverrideInput",
+		"EndpointsUserAILimitSummary", "EndpointsUserAILimitsSelfStatusOutput", "EndpointsUserAISpendBySource", "ServiceUserAILimitEntry":
+	default:
+		return false
+	}
+
+	properties := make(map[string]SchemaRef, len(prior.Properties))
+	changed := false
+	for key, field := range prior.Properties {
+		if stem, ok := strings.CutSuffix(key, "Cents"); ok {
+			key = stem + "Microcredits"
+			if field.Type != "integer" || next.Properties[key].Type != "integer" {
+				return false
+			}
+			field.Format = next.Properties[key].Format
+			changed = true
+		}
+		properties[key] = field
+	}
+	prior.Properties = properties
+	prior.Required = slices.Clone(prior.Required)
+	for i, key := range prior.Required {
+		if stem, ok := strings.CutSuffix(key, "Cents"); ok {
+			prior.Required[i] = stem + "Microcredits"
+		}
+	}
+	if name == "EndpointsUserAILimitsSelfStatusOutput" && !slices.Contains(prior.Required, "personalUsage") &&
+		next.Properties["personalUsage"].Ref == "#/components/schemas/EndpointsPersonalAIUsage" {
+		prior.Required = append(prior.Required, "personalUsage")
+	}
+	prior.Description = next.Description
+	return changed && extends(next, prior)
 }

@@ -439,11 +439,11 @@ func TestAFailedConfigSetGivesTheAIKeysTheirEarlierValue(t *testing.T) {
 			wantText:  "Pod nullify-api-6c9f-x: api: CrashLoopBackOff"},
 		{name: "new values whose upgrade fails", args: []string{"domain=b.example", "--fireworks-api-key", "env:TEST_FIREWORKS_KEY"},
 			responses: []response{
-				{match: "kubectl*get deployments --selector *", out: `{"items":[]}`},
+				{match: "kubectl*get deployment --selector * -o json", out: `{"items":[]}`},
 				{match: "helm*upgrade nullify *--timeout*", exit: 1, stderr: "timed out"},
 				{match: "helm*status nullify --output json", out: `{"version":3,"info":{"status":"deployed"}}`, next: `{"version":4,"info":{"status":"failed"}}`},
 			},
-			wantOrder: []string{"get deployment,statefulset,daemonset", "patch secret nullify-ai", "patch secret nullify-ai", "rollback nullify 3"}},
+			wantOrder: []string{"patch secret nullify-ai", "patch secret nullify-ai", "rollback nullify 3"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			testHome(t)
@@ -515,6 +515,7 @@ func TestConfigSetDoesTheRestartThatAnEarlierRunDidNotDo(t *testing.T) {
 			calls := fakeToolsWithInput(t, slices.Concat(tt.responses, []response{
 				{match: "helm*get manifest*", out: "kind: ConfigMap\nmetadata: {name: nullify-operator}\ndata: {facts.json: '{\"publicURL\":{\"ui\":\"https://nullify.example.com\"}}'}\n"},
 				{match: "kubectl*get secret nullify-ai*", out: tt.secret},
+				{match: "kubectl*get deployment --selector * -o json", out: `{"items":[]}`},
 				{match: "kubectl*get deployment --selector*", out: "deployment.apps/nullify-api\n"},
 			}, healthyRelease(t, values)))
 			patches := recordPatches(t, calls)

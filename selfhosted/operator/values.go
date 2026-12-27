@@ -121,6 +121,7 @@ type chartValues struct {
 		Annotations map[string]string `json:"annotations"`
 	} `json:"ingress"`
 	Identity struct {
+		DefaultRole        string   `json:"defaultRole"`
 		Mode               string   `json:"mode"`
 		IssuerURL          string   `json:"issuerURL"`
 		ClientID           string   `json:"clientId"`
@@ -515,6 +516,7 @@ type advancedValues struct {
 		// CreateNamespace is false when the operator makes the Job and recipe
 		// sandbox namespaces. Nil means the chart default, true.
 		CreateNamespace *bool             `json:"createNamespace"`
+		ResourceQuota   map[string]scalar `json:"resourceQuota"`
 		Namespace       string            `json:"namespace"`
 		ClusterDomain   string            `json:"clusterDomain"`
 		MaxConcurrent   int               `json:"maxConcurrent"`
@@ -531,6 +533,7 @@ type advancedValues struct {
 		Sandbox                   struct {
 			RuntimeClassName string            `json:"runtimeClassName"`
 			RuntimeClassKind string            `json:"runtimeClassKind"`
+			MinimumCPU       scalar            `json:"minimumCPU"`
 			NodeSelector     map[string]string `json:"nodeSelector"`
 			Tolerations      []toleration      `json:"tolerations"`
 			SecurityGroupIDs []string          `json:"securityGroupIds"`

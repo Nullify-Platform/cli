@@ -256,6 +256,7 @@ func TestLocalBackupAndRestoreUseTargetServers(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{
+		"psql -XAtq -v ON_ERROR_STOP=1 -v databases=appdb -v roles= --dbname=appdb",
 		"sh -c " + firstQueryScript + " sh appdb",
 		"sh -c " + dumpScript + " sh appdb",
 		"env PGHOST=vuln.test sh -c " + firstQueryScript + " sh findings",
@@ -430,7 +431,7 @@ func TestDumpedDatabasesLeaveOutTheVulnDatabaseOnlyWhenAsked(t *testing.T) {
 	require.Equal(t, []string{"appdb", "work"}, names)
 	require.Equal(t, "findings", left)
 	require.Equal(t, []string{"appdb", "findings", "work"}, values.facts.Databases)
-	require.Contains(t, vulnDatabaseNote(left), "--backup-include-vuln-database")
+	require.Contains(t, vulnDatabaseNote(left), "rollback to this backup keeps that database")
 
 	names, left = dumpedDatabases(values, backupOptions{})
 	require.Equal(t, []string{"appdb", "findings", "work"}, names)

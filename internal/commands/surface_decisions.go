@@ -1,9 +1,13 @@
 package commands
 
-// Decisions is the record of command surface changes for this CLI. Every row
-// has passed review. The evidence for a removal names the monorepo change that
-// took the route away.
+// Decisions records the changes that the command surface check accepts.
 var Decisions = SurfaceDecisions{
+	Arguments: []ChangedArguments{
+		{Command: "nullify selfhosted backup list", From: "<dir>", To: "[<dir>]"},
+		{Command: "nullify selfhosted backup verify", From: "<dir>", To: "[<dir>]"},
+		{Command: "nullify selfhosted bundle import", From: "<nullify-<version>-offline.tar>", To: "<nullify-<version>-offline-<arch>.tar>"},
+		{Command: "nullify selfhosted sso create", From: "<entra|okta|google|keycloak|oidc>", To: "<entra|okta|google|keycloak|oidc|saml|ldap>"},
+	},
 	Moved: []MovedCommand{
 		{From: "nullify api asset-graph list-reachability", To: "nullify api context list-reachability"},
 		{From: "nullify api asset-graph list-search", To: "nullify api context list-search"},
@@ -105,6 +109,23 @@ var Decisions = SurfaceDecisions{
 		{Command: "nullify api cspm list-scans", Flag: "scan-type", Evidence: "GET /cspm/scans no longer filters by scan type; the flag has no effect"},
 	},
 	RemovedFlags: []RemovedFlag{
+		{Command: "nullify agent start", Flag: "budget-usd", Evidence: "agent start uses --budget-credits and sends budgetLimitMicrocredits"},
+		{Command: "nullify selfhosted config init", Flag: "ai-base-url", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted config init", Flag: "ai-model", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted config init", Flag: "github-installation-id", Evidence: "the GitHub App connection supplies the installation ID"},
+		{Command: "nullify selfhosted config set", Flag: "ai-base-url", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted config set", Flag: "ai-gateway-api-key", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted config set", Flag: "ai-model", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted install", Flag: "ai-base-url", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted install", Flag: "ai-gateway-api-key", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted install", Flag: "ai-model", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted install", Flag: "github-installation-id", Evidence: "the GitHub App connection supplies the installation ID"},
+		{Command: "nullify selfhosted license install", Flag: "revocations", Evidence: "license install reads the signed licence bundle without a separate revocations file"},
+		{Command: "nullify selfhosted setup", Flag: "ai-base-url", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted setup", Flag: "ai-gateway-api-key", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted setup", Flag: "ai-model", Evidence: "use --ai-providers and the options for the selected provider"},
+		{Command: "nullify selfhosted setup", Flag: "github-installation-id", Evidence: "the GitHub App connection supplies the installation ID"},
+
 		{Command: "nullify pentest", Flag: "local", Evidence: "the command no longer runs a scanner in Docker on this machine; request a hosted pentest with nullify pentest --app-name"},
 		{Command: "nullify pentest", Flag: "spec-path", Evidence: "the command no longer runs a scanner in Docker on this machine; request a hosted pentest with nullify pentest --app-name"},
 		{Command: "nullify pentest", Flag: "header", Evidence: "the command no longer runs a scanner in Docker on this machine; request a hosted pentest with nullify pentest --app-name"},

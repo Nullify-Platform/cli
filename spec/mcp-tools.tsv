@@ -82,7 +82,7 @@ nullify_unarchive_finding	destructive	all,default-write,findings-write
 nullify_unmark_false_positive	destructive	all,default-write,findings-write
 nullify_who_owns	read-only	all,dev,sec
 selfhosted_apply	destructive	selfhosted-write
-selfhosted_apply_status	read-only	selfhosted-write
+selfhosted_apply_status	read-only	selfhosted,selfhosted-write
 selfhosted_backup_list	read-only	selfhosted,selfhosted-write
 selfhosted_certs_status	read-only	selfhosted,selfhosted-write
 selfhosted_diagnose	write	selfhosted,selfhosted-write

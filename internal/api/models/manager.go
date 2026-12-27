@@ -114,6 +114,7 @@ type EndpointsActionItem struct {
 	OwnerUserID *string `json:"ownerUserId,omitempty"`
 	PullRequests []EndpointsActionItemPullRequest `json:"pullRequests,omitzero"`
 	RegistryAccess *bool `json:"registryAccess,omitempty"`
+	RegistryConnector *string `json:"registryConnector,omitempty"`
 	RegistryTestPackage *string `json:"registryTestPackage,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
 	ResolutionMode *ModelsActionItemResolutionMode `json:"resolutionMode,omitempty"`
@@ -202,11 +203,20 @@ type EndpointsAgentDeleteOutput struct {
 	Success bool `json:"success"`
 }
 
+type EndpointsAgentMember struct {
+	AddedBy *string `json:"addedBy,omitempty"`
+	CreatedAt string `json:"createdAt"`
+	ID string `json:"id"`
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+	Role string `json:"role"`
+}
+
 type EndpointsAgentSession struct {
 	AgentBackend string `json:"agentBackend"`
 	BaseBranch *string `json:"baseBranch,omitempty"`
 	Branch *string `json:"branch,omitempty"`
-	BudgetLimitCents int64 `json:"budgetLimitCents"`
+	BudgetLimitMicrocredits int64 `json:"budgetLimitMicrocredits"`
 	Capabilities []EndpointsAgentSessionCapability `json:"capabilities"`
 	CompletedAt *string `json:"completedAt,omitempty"`
 	ControlledByMe bool `json:"controlledByMe"`
@@ -220,6 +230,8 @@ type EndpointsAgentSession struct {
 	HostKind string `json:"hostKind"`
 	HostLabel *string `json:"hostLabel,omitempty"`
 	ID string `json:"id"`
+	Members []EndpointsAgentMember `json:"members"`
+	MembersMayWatch bool `json:"membersMayWatch"`
 	Mode string `json:"mode"`
 	Model *string `json:"model,omitempty"`
 	NeedsMe bool `json:"needsMe"`
@@ -240,6 +252,7 @@ type EndpointsAgentSession struct {
 	TtlSeconds int32 `json:"ttlSeconds"`
 	UpdatedAt string `json:"updatedAt"`
 	ViewerCan []EndpointsAgentSessionAction `json:"viewerCan"`
+	ViewerRole string `json:"viewerRole"`
 	Waiting bool `json:"waiting"`
 }
 
@@ -247,14 +260,17 @@ type EndpointsAgentSessionAction string
 
 const (
 	EndpointsAgentSessionActionView EndpointsAgentSessionAction = "view"
+	EndpointsAgentSessionActionRead EndpointsAgentSessionAction = "read"
 	EndpointsAgentSessionActionWatch EndpointsAgentSessionAction = "watch"
 	EndpointsAgentSessionActionMessage EndpointsAgentSessionAction = "message"
+	EndpointsAgentSessionActionControl EndpointsAgentSessionAction = "control"
 	EndpointsAgentSessionActionInput EndpointsAgentSessionAction = "input"
 	EndpointsAgentSessionActionAnswer EndpointsAgentSessionAction = "answer"
 	EndpointsAgentSessionActionCancel EndpointsAgentSessionAction = "cancel"
 	EndpointsAgentSessionActionPublish EndpointsAgentSessionAction = "publish"
 	EndpointsAgentSessionActionDelete EndpointsAgentSessionAction = "delete"
 	EndpointsAgentSessionActionShare EndpointsAgentSessionAction = "share"
+	EndpointsAgentSessionActionUnshare EndpointsAgentSessionAction = "unshare"
 )
 
 type EndpointsAgentSessionCapability string
@@ -263,6 +279,8 @@ const (
 	EndpointsAgentSessionCapabilityPty EndpointsAgentSessionCapability = "pty"
 	EndpointsAgentSessionCapabilityPort EndpointsAgentSessionCapability = "port"
 	EndpointsAgentSessionCapabilityCdp EndpointsAgentSessionCapability = "cdp"
+	EndpointsAgentSessionCapabilityShell EndpointsAgentSessionCapability = "shell"
+	EndpointsAgentSessionCapabilityFs EndpointsAgentSessionCapability = "fs"
 	EndpointsAgentSessionCapabilityPause EndpointsAgentSessionCapability = "pause"
 	EndpointsAgentSessionCapabilityTakeover EndpointsAgentSessionCapability = "takeover"
 )
@@ -276,7 +294,7 @@ type EndpointsAgentSessionDetail struct {
 	AgentBackend string `json:"agentBackend"`
 	BaseBranch *string `json:"baseBranch,omitempty"`
 	Branch *string `json:"branch,omitempty"`
-	BudgetLimitCents int64 `json:"budgetLimitCents"`
+	BudgetLimitMicrocredits int64 `json:"budgetLimitMicrocredits"`
 	Capabilities []EndpointsAgentSessionCapability `json:"capabilities"`
 	CompletedAt *string `json:"completedAt,omitempty"`
 	ControlledByMe bool `json:"controlledByMe"`
@@ -290,6 +308,8 @@ type EndpointsAgentSessionDetail struct {
 	HostKind string `json:"hostKind"`
 	HostLabel *string `json:"hostLabel,omitempty"`
 	ID string `json:"id"`
+	Members []EndpointsAgentMember `json:"members"`
+	MembersMayWatch bool `json:"membersMayWatch"`
 	Mode string `json:"mode"`
 	Model *string `json:"model,omitempty"`
 	NeedsMe bool `json:"needsMe"`
@@ -312,6 +332,7 @@ type EndpointsAgentSessionDetail struct {
 	TtlSeconds int32 `json:"ttlSeconds"`
 	UpdatedAt string `json:"updatedAt"`
 	ViewerCan []EndpointsAgentSessionAction `json:"viewerCan"`
+	ViewerRole string `json:"viewerRole"`
 	Waiting bool `json:"waiting"`
 }
 
@@ -351,8 +372,8 @@ type EndpointsAgentSessionOwner struct {
 }
 
 type EndpointsAgentSessionSpend struct {
+	Microcredits int64 `json:"microcredits"`
 	Settled bool `json:"settled"`
-	UsdMicros int64 `json:"usdMicros"`
 }
 
 type EndpointsAgentSessionStatus string
@@ -366,6 +387,16 @@ const (
 	EndpointsAgentSessionStatusFailed EndpointsAgentSessionStatus = "failed"
 	EndpointsAgentSessionStatusStopped EndpointsAgentSessionStatus = "stopped"
 	EndpointsAgentSessionStatusTimedOut EndpointsAgentSessionStatus = "timed_out"
+)
+
+type EndpointsAgentSessionStreamKind string
+
+const (
+	EndpointsAgentSessionStreamKindPty EndpointsAgentSessionStreamKind = "pty"
+	EndpointsAgentSessionStreamKindPort EndpointsAgentSessionStreamKind = "port"
+	EndpointsAgentSessionStreamKindCdp EndpointsAgentSessionStreamKind = "cdp"
+	EndpointsAgentSessionStreamKindShell EndpointsAgentSessionStreamKind = "shell"
+	EndpointsAgentSessionStreamKindFs EndpointsAgentSessionStreamKind = "fs"
 )
 
 type EndpointsAnswerActionItemInput struct {
@@ -473,7 +504,7 @@ type EndpointsControlSandboxInput struct {
 type EndpointsCreateAgentSessionInput struct {
 	AgentBackend string `json:"agentBackend"`
 	Branch *string `json:"branch,omitempty"`
-	BudgetLimitCents *int64 `json:"budgetLimitCents,omitempty"`
+	BudgetLimitMicrocredits *int64 `json:"budgetLimitMicrocredits,omitempty"`
 	ControlID *string `json:"controlId,omitempty"`
 	Cwd *string `json:"cwd,omitempty"`
 	HostID *string `json:"hostId,omitempty"`
@@ -1043,7 +1074,7 @@ type EndpointsNudgeFixPROutput struct {
 
 type EndpointsOpenAgentSessionStreamInput struct {
 	Interactive *bool `json:"interactive,omitempty"`
-	Kind string `json:"kind"`
+	Kind EndpointsAgentSessionStreamKind `json:"kind"`
 	Target *string `json:"target,omitempty"`
 }
 
@@ -1346,6 +1377,10 @@ type EndpointsPutActionItemChatOutput struct {
 	ChatID *string `json:"chatId,omitempty"`
 }
 
+type EndpointsPutAgentSessionMemberInput struct {
+	Role string `json:"role"`
+}
+
 type EndpointsPutGeneralChatOutput struct {
 	ChatID *string `json:"chatId,omitempty"`
 	LocalTools *bool `json:"localTools,omitempty"`
@@ -1634,6 +1669,10 @@ type EndpointsTriggerStrategyOutput struct {
 type EndpointsTriggerTacitKnowledgeOutput struct {
 	Message *string `json:"message,omitempty"`
 	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsUpdateAgentSessionSharingInput struct {
+	MembersMayWatch bool `json:"membersMayWatch"`
 }
 
 type EndpointsVulnDBThreatSummary struct {

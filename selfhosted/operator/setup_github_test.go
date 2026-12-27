@@ -7,7 +7,6 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"html"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"

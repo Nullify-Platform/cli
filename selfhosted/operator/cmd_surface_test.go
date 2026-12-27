@@ -825,7 +825,7 @@ func TestConfigValidate(t *testing.T) {
 	require.Equal(t, Check{Check: "chart render", Status: statusPass, Detail: "the chart accepts the values"}, e.Checks[1])
 	logged := loggedCalls(t, calls)
 	require.Len(t, logged, 1)
-	require.Regexp(t, `^helm template nullify \./chart --namespace nullify --values `+regexp.QuoteMeta(values)+` --values \S+/license-values\.yaml$`, logged[0])
+	require.Regexp(t, `^helm template nullify \./chart --skip-tests --namespace nullify --values `+regexp.QuoteMeta(values)+` --values \S+/license-values\.yaml$`, logged[0])
 
 	fakeTools(t, []response{{match: "helm template *", exit: 1, stderr: "values don't meet the specifications of the schema"}})
 	_, _, err = runSelfhosted(t, Options{}, "config", "validate", "--chart", "./chart")
@@ -1001,6 +1001,7 @@ func TestUninstallSaysWhatHappensToACloudNativePGDatabase(t *testing.T) {
 func TestUninstallPreviewWithDeleteDatabase(t *testing.T) {
 	testHome(t)
 	fakeTools(t, []response{{match: "helm*list*", out: `[{"name":"nullify"}]`}, {match: "kubectl*get priorityclasses*", out: `{"items":[]}`},
+		{match: "helm*get values*", out: `{"postgresql":{"mode":"cloudnativepg"}}`},
 		{match: "helm*get manifest nullify", out: "apiVersion: postgresql.cnpg.io/v1\nkind: Cluster\nmetadata:\n  name: nullify-pg\n"}})
 
 	preview, _, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c", "--delete-database")

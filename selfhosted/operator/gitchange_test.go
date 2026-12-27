@@ -88,7 +88,7 @@ func TestLicenseInstallAsksForTheValuesInGitFirst(t *testing.T) {
 		wantGit     bool
 		wantErr     error
 	}{
-		{name: "Git lacks the settings", deployments: argoDeployment, values: map[string]any{}, wantGit: true, wantErr: ErrLicenseConflict},
+		{name: "Git lacks the settings", deployments: argoDeployment, values: map[string]any{"domain": "a.example"}, wantGit: true, wantErr: ErrLicenseConflict},
 		{name: "Git has the settings", deployments: argoDeployment, values: licenseValues(settings), wantGit: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

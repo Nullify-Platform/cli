@@ -95,3 +95,11 @@ func TestRun(t *testing.T) {
 		})
 	}
 }
+
+func TestResponseSubset(t *testing.T) {
+	var output bytes.Buffer
+	require.NoError(t, subsetSpec("", "List", strings.NewReader(spec), &output))
+	require.Contains(t, output.String(), "List:")
+	require.NotContains(t, output.String(), "paths:")
+	require.ErrorIs(t, subsetSpec("", "Missing", strings.NewReader(spec), &output), errMissingSchema)
+}

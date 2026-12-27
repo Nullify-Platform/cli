@@ -57,7 +57,7 @@ func TestCheckSourceControl(t *testing.T) {
 		{name: "a Bitbucket Cloud tenant is not probed either",
 			values: `{"github":{"enabled":false},"advanced":{"tenant":{"provider":"Bitbucket","bitbucket":{"workspaceId":"{x}"}},
 				"scm":{"bitbucket":{"enabled":true,"baseURL":"https://bitbucket.org"}}}}`,
-			want: []checkResult{{check: "source control", status: statusPass, detail: "tenant Bitbucket-{x}"}}},
+			want: []checkResult{{check: "source control", status: statusPass, detail: "tenant Bitbucket-x"}}},
 		{name: "a GitLab tenant without GitLab",
 			values: `{"github":{"enabled":true},"advanced":{"tenant":{"provider":"GitLab"}}}`,
 			want: []checkResult{{check: "advanced.tenant.provider", status: statusFail, detail: "GitLab is the tenant provider, but that source control system is not enabled",
