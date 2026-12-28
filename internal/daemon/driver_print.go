@@ -55,7 +55,7 @@ func (s *Server) newPrintDriver(req CreateSessionRequest, _ string) (Driver, err
 		if home.Dir != "" {
 			extra[home.Key] = home.Dir
 			if home.Named {
-				baseEnv = stripProviderKeys(baseEnv, req.Agent)
+				baseEnv = stripProviderKeys(baseEnv, req.Agent, false)
 			}
 		}
 	}

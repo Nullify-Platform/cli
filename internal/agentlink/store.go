@@ -65,6 +65,8 @@ type Config struct {
 	// MembersMayWatch lets shared members of a laptop session watch its live
 	// terminal or browser streams when Nullify authorizes them.
 	MembersMayWatch bool `json:"membersMayWatch,omitempty"`
+	// SubscriptionPools lists named logins by enrolled instance and backend.
+	SubscriptionPools map[string]map[string][]string `json:"subscriptionPools,omitempty"`
 	// ChromeProfile is the default persistent Chrome profile name for browser
 	// streams and agent browsers. Empty uses an ephemeral temporary directory.
 	ChromeProfile string `json:"chromeProfile,omitempty"`

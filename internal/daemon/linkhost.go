@@ -378,26 +378,32 @@ func (h *LinkHost) Start(_ context.Context, st agentwire.SessionStart) (string, 
 	if scope == "" {
 		return "", agentlink.AckRootRefused
 	}
+	profiles, err := h.subscriptionPool(cfg, st)
+	if err != nil {
+		h.s.logf("session start %s: %v", st.SessionID, err)
+		return "", agentlink.AckFailed
+	}
 	id := "nl-" + strings.ToLower(st.SessionID)
 	if !ValidSessionID(id) {
 		id = ""
 	}
 	info, err := h.s.CreateSession(CreateSessionRequest{
-		ID:              id,
-		Agent:           st.Backend,
-		SkipPermissions: st.SkipPermissions,
-		shellOwner:      st.Actor.UserID,
-		WorkDir:         st.Cwd,
-		Prompt:          st.Prompt,
-		RemoteID:        st.SessionID,
-		LinkInstance:    h.instance,
-		Title:           st.Title,
-		Mode:            st.Mode,
-		Model:           st.Model,
-		OriginKind:      st.Origin.Kind,
-		OriginID:        st.Origin.ID,
-		ToolScope:       scope,
-		ViaGateway:      st.TokenSource == agentwire.TokenSourceNullify && st.Backend != AgentNullify,
+		ID:               id,
+		Agent:            st.Backend,
+		SkipPermissions:  st.SkipPermissions,
+		shellOwner:       st.Actor.UserID,
+		subscriptionPool: profiles,
+		WorkDir:          st.Cwd,
+		Prompt:           st.Prompt,
+		RemoteID:         st.SessionID,
+		LinkInstance:     h.instance,
+		Title:            st.Title,
+		Mode:             st.Mode,
+		Model:            st.Model,
+		OriginKind:       st.Origin.Kind,
+		OriginID:         st.Origin.ID,
+		ToolScope:        scope,
+		ViaGateway:       st.TokenSource == agentwire.TokenSourceNullify && st.Backend != AgentNullify,
 	})
 	switch {
 	case errors.Is(err, ErrLoginExpired):
@@ -411,6 +417,25 @@ func (h *LinkHost) Start(_ context.Context, st agentwire.SessionStart) (string, 
 		return "", agentlink.AckFailed
 	}
 	return info.ID, ""
+}
+
+func (h *LinkHost) subscriptionPool(cfg agentlink.Config, st agentwire.SessionStart) ([]string, error) {
+	if h.s.guest != nil || st.TokenSource != agentwire.TokenSourceCustomer || (st.Backend != "codex" && st.Backend != "claude-code") {
+		return nil, nil
+	}
+	pools, configured := cfg.SubscriptionPools[h.instance]
+	if !configured {
+		return nil, nil
+	}
+	if len(pools) == 0 {
+		return nil, errors.New("empty subscription pools for this instance")
+	}
+	for backend, names := range pools {
+		if (backend != "claude-code" && backend != "codex") || len(names) == 0 {
+			return nil, errors.New("subscription pool requires a supported backend and named profiles")
+		}
+	}
+	return pools[st.Backend], nil
 }
 
 // SessionPorts returns the loopback ports that the process tree of a

@@ -104,14 +104,15 @@ type managedSession struct {
 	done          chan struct{}
 	subs          map[*subscriber]struct{}
 
-	acp       *Journal
-	drv       Driver
-	hooks     *processHooks
-	answerers map[string]Answerer
-	taps      map[int]tap
-	nextTap   int
-	shells    *shells
-	gwProxy   *sessionGatewayProxy
+	acp                 *Journal
+	drv                 Driver
+	hooks               *processHooks
+	answerers           map[string]Answerer
+	taps                map[int]tap
+	nextTap             int
+	shells              *shells
+	gwProxy             *sessionGatewayProxy
+	releaseSubscription func()
 }
 
 func (s *managedSession) addSubscriber() *subscriber {
@@ -174,6 +175,7 @@ type Server struct {
 	resourceCheck   func(dir string) error
 	chromeProfile   string
 	gatewayUpstream *GatewayUpstream
+	subscriptions   providerhome.Pool
 
 	mu       sync.RWMutex
 	sessions map[string]*managedSession
@@ -991,13 +993,17 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 		return SessionInfo{}, err
 	}
 	var (
-		journalRef atomic.Pointer[Journal]
-		gwProxy    *sessionGatewayProxy
-		hooks      *processHooks
-		committed  bool
+		journalRef          atomic.Pointer[Journal]
+		gwProxy             *sessionGatewayProxy
+		hooks               *processHooks
+		committed           bool
+		releaseSubscription func()
 	)
 	defer func() {
 		if !committed {
+			if releaseSubscription != nil {
+				releaseSubscription()
+			}
 			s.stopSessionBrowser(id)
 			if hooks != nil && hooks.Close != nil {
 				hooks.Close()
@@ -1010,6 +1016,15 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 			s.mu.Unlock()
 		}
 	}()
+
+	if req.subscriptionPool != nil {
+		home, release, err := s.subscriptions.Acquire(agentLabel, req.subscriptionPool)
+		if err != nil {
+			return SessionInfo{}, err
+		}
+		releaseSubscription = release
+		req.subscriptionHome = home
+	}
 
 	if s.gatewayUpstream != nil {
 		sessionDir := filepath.Join(s.baseDir, "sessions", id)
@@ -1090,12 +1105,13 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 		Custom:          strings.TrimSpace(req.Command) != "",
 	}
 	sess := &managedSession{
-		journal: j,
-		acp:     acp,
-		drv:     drv,
-		gwProxy: gwProxy,
-		done:    make(chan struct{}),
-		subs:    make(map[*subscriber]struct{}),
+		journal:             j,
+		acp:                 acp,
+		drv:                 drv,
+		gwProxy:             gwProxy,
+		releaseSubscription: releaseSubscription,
+		done:                make(chan struct{}),
+		subs:                make(map[*subscriber]struct{}),
 	}
 
 	if drv != nil {
@@ -1135,7 +1151,7 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 
 	baseEnv := os.Environ()
 	if !req.ViaGateway && s.guest == nil && strings.TrimSpace(req.Command) == "" {
-		home, herr := providerhome.Resolve(agentLabel)
+		home, herr := req.providerHome(agentLabel)
 		if herr != nil {
 			closeJournals()
 			return SessionInfo{}, herr
@@ -1145,7 +1161,7 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 				req.Env = mergeEnv(req.Env, map[string]string{home.Key: home.Dir})
 			}
 			if home.Named {
-				baseEnv = stripProviderKeys(baseEnv, agentLabel)
+				baseEnv = stripProviderKeys(baseEnv, agentLabel, req.subscriptionHome.Named)
 			}
 		}
 	}
@@ -1464,8 +1480,20 @@ func (s *Server) admitResources(workDir string) error {
 	return nil
 }
 
-func stripProviderKeys(env []string, agent string) []string {
+func (req CreateSessionRequest) providerHome(agent string) (providerhome.Home, error) {
+	if req.subscriptionHome.Named {
+		return req.subscriptionHome, nil
+	}
+	return providerhome.Resolve(agent)
+}
+
+func stripProviderKeys(env []string, agent string, pooled bool) []string {
 	drop := map[string]bool{}
+	if pooled {
+		for _, key := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "CLAUDE_CONFIG_DIR", "CODEX_HOME"} {
+			drop[key] = true
+		}
+	}
 	switch agent {
 	case "claude-code":
 		drop["ANTHROPIC_API_KEY"] = true
@@ -1674,6 +1702,9 @@ func (s *Server) superviseDriver(sess *managedSession) {
 // endSession withdraws the open requests of an ended session and records its
 // final status for the agent link.
 func (s *Server) endSession(sess *managedSession, status, reason string) {
+	if sess.releaseSubscription != nil {
+		sess.releaseSubscription()
+	}
 	s.stopSessionBrowser(sess.journal.Info().ID)
 	for _, req := range sess.journal.Info().Requests {
 		s.closeRequest(sess, req.RequestID, agentlink.AnswerValue{}, "", "")

@@ -19,7 +19,6 @@ import (
 
 	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
-	"github.com/nullify-platform/cli/internal/providerhome"
 )
 
 // The codex app-server speaks JSON-RPC 2.0 without the "jsonrpc" member, one
@@ -187,14 +186,14 @@ func (s *Server) newCodexDriver(req CreateSessionRequest, id string) (Driver, er
 	baseEnv := os.Environ()
 	extra := map[string]string{}
 	if !req.ViaGateway && s.guest == nil {
-		home, err := providerhome.Resolve("codex")
+		home, err := req.providerHome("codex")
 		if err != nil {
 			return nil, err
 		}
 		if home.Dir != "" {
 			extra[home.Key] = home.Dir
 			if home.Named {
-				baseEnv = stripProviderKeys(baseEnv, "codex")
+				baseEnv = stripProviderKeys(baseEnv, "codex", req.subscriptionHome.Named)
 			}
 		}
 	}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nullify-platform/cli/internal/agentwire"
+	"github.com/nullify-platform/cli/internal/providerhome"
 )
 
 // ProtocolVersion is the major version of the nullify-daemon wire protocol.
@@ -312,20 +313,22 @@ type HelloResponse struct {
 
 // CreateSessionRequest starts a new managed session in the daemon.
 type CreateSessionRequest struct {
-	shellOwner      string
-	SkipPermissions bool              `json:"skipPermissions,omitempty"`
-	ID              string            `json:"id,omitempty"`
-	Name            string            `json:"name,omitempty"`
-	Agent           string            `json:"agent,omitempty"`
-	Command         string            `json:"command,omitempty"`
-	Args            []string          `json:"args,omitempty"`
-	WorkDir         string            `json:"workDir,omitempty"`
-	Env             map[string]string `json:"env,omitempty"`
-	Prompt          string            `json:"prompt,omitempty"`
-	ViaGateway      bool              `json:"viaGateway,omitempty"`
-	PTY             bool              `json:"pty,omitempty"`
-	Cols            uint16            `json:"cols,omitempty"`
-	Rows            uint16            `json:"rows,omitempty"`
+	shellOwner       string
+	subscriptionPool []string
+	subscriptionHome providerhome.Home
+	SkipPermissions  bool              `json:"skipPermissions,omitempty"`
+	ID               string            `json:"id,omitempty"`
+	Name             string            `json:"name,omitempty"`
+	Agent            string            `json:"agent,omitempty"`
+	Command          string            `json:"command,omitempty"`
+	Args             []string          `json:"args,omitempty"`
+	WorkDir          string            `json:"workDir,omitempty"`
+	Env              map[string]string `json:"env,omitempty"`
+	Prompt           string            `json:"prompt,omitempty"`
+	ViaGateway       bool              `json:"viaGateway,omitempty"`
+	PTY              bool              `json:"pty,omitempty"`
+	Cols             uint16            `json:"cols,omitempty"`
+	Rows             uint16            `json:"rows,omitempty"`
 	// RemoteID is the Nullify session id of a session that Nullify started.
 	RemoteID string `json:"remoteId,omitempty"`
 	// LinkInstance is the enrolled instance whose agent link started the

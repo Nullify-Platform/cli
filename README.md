@@ -606,6 +606,25 @@ Sessions report in ACP from the Nullify agent, claude-code (hooks), codex (app-s
 
 Only agent sessions link to Nullify. A shell, a gateway chat or a custom command stays on this machine. With more than one enrolment, the sessions you start go to the default instance: the first one you enrolled, or the one you enrol with `--default`. On a laptop, only its owner may answer, view a stream or type in one.
 
+To spread customer-funded machine sessions across existing Claude Code or Codex logins, add a `subscriptionPools` entry to `~/.nullify/agent/config.json` on each host. Keep the existing allowed roots and other settings. Use the exact enrolled instance key and list only profiles you own and can use on that machine.
+
+```json
+{
+  "subscriptionPools": {
+    "example.nullify.ai": {
+      "claude-code": ["work", "team"],
+      "codex": ["first", "second"]
+    }
+  }
+}
+```
+
+Sign in to each profile ahead of time using the provider's CLI with `CLAUDE_CONFIG_DIR=~/.nullify/subscriptions/claude/<name>` or `CODEX_HOME=~/.nullify/subscriptions/codex/<name>`. Keep the subscriptions directory, provider directory and profile directories private (0700 on Unix). Use lowercase letters, numbers, underscores and hyphens, starting with a letter or number, up to 64 characters. Empty lists, duplicate names, `default`, missing directories and symlinks are refused. A provider may still require sign-in if a saved login expires.
+
+The daemon reads the configuration for each linked launch. It picks the profile with the fewest starting or running sessions in its pool and rotates ties. The selected directory stays fixed until the session ends. This leaves the active profile unchanged. Local launches, gateway calls and sandbox guests keep their existing login behavior. Removing the pool affects future sessions. Each host counts its own sessions. Provider usage limits still apply.
+
+Only configure a pool when you trust everyone authorized to start sessions on that instance. All sessions run as the daemon's OS user and can access that user's files. Use separate OS accounts for separate trust boundaries.
+
 A browser stream shows the browser that the session itself started, and a port preview shows a port that the session's own processes listen on, on loopback. A dev server that runs in Docker is outside the session's processes, so it has no port preview.
 
 A `nullify` session runs the agent of `nullify chat` with the gateway backend. In a folder you trust, its file and shell tools work on this machine, and each edit and command asks for approval at the terminal or in any Nullify client. An edit approval shows the diff or the new file, up to 400 lines, and says how many lines it leaves out. In a session that Nullify started, the tools also ask before they read or change a path outside the allowed root that holds the session folder, also when the repository around it is larger. Your UserPromptSubmit and Stop hooks run as in `nullify chat`, and the session shows their notices and each problem found while it was set up. Its commands run under one process host per session (`nullify daemon process-host`), so browser streams and port previews find what they start. When the session stops, the host stops every command and every process under it. On Linux the host adopts a command that detaches, so that command stops too and keeps its port preview. On macOS a command that detaches leaves the session's processes and has no port preview. The host looks for such processes each time a command forks and at least every 50 ms, and stops each one it saw. A process that detaches and loses its parent before the host looks keeps running after the session stops. In a folder you have not trusted, the session has no tools on this machine and says why. When your organization does not use the AI gateway, the session is a hosted Nullify chat with no tools on this machine. When the gateway cannot be reached, the session starts with its tools and each message tries the gateway again. When the login on the machine has expired, the session does not start, Nullify says that the machine's sign-in has expired, and the daemon logs an error: run `nullify auth login` on that machine.
