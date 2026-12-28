@@ -23,8 +23,9 @@ type processHooks struct {
 
 // NullifyStart is what a "nullify" session opens its agent with.
 type NullifyStart struct {
-	WorkDir string
-	Model   string
+	SkipPermissions bool
+	WorkDir         string
+	Model           string
 	// Scope is the allowed root that holds WorkDir when Nullify started the
 	// session, or "" for a session that the owner started on this machine.
 	// The local tools ask before they use a path out of it.
@@ -35,6 +36,9 @@ type NullifyStart struct {
 	// Browser is the browser that the agent shares with the people in the
 	// session, or nil when it has none.
 	Browser *agentbrowser.Browser
+	// GatewaySocket is the per-session 0600 Unix socket proxy path for Nullify
+	// CLI / API / MCP tool calls, or "" when not configured.
+	GatewaySocket string
 }
 
 // NullifySetup is an open Nullify agent and what the session tells its
@@ -96,7 +100,7 @@ func (s *Server) driverFor(req CreateSessionRequest, id string) (Driver, error) 
 			return nil, nil
 		}
 		return s.newCodexDriver(req, id)
-	case "cursor-agent", "antigravity":
+	case "cursor-agent", "antigravity", "devin":
 		if req.PTY {
 			return nil, nil
 		}

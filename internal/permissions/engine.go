@@ -45,8 +45,9 @@ type engineImpl struct {
 	anchors map[Source]pathAnchors
 	guards  guards
 
-	current atomic.Pointer[Mode]
-	links   linkScans
+	current         atomic.Pointer[Mode]
+	skipPermissions bool
+	links           linkScans
 
 	mu   sync.Mutex
 	sets map[Source]ruleSet
@@ -549,6 +550,9 @@ func (e *engineImpl) evaluatePath(tool ToolKind, a Access) (Decision, bool) {
 		}
 		if d, ok := e.matchPathRules(both, []ToolKind{ToolEdit}, Allow, true); ok {
 			return d, true
+		}
+		if e.skipPermissions {
+			return Decision{Behavior: Allow, Source: SourceSession}, true
 		}
 		if e.mode() == ModeAcceptEdits {
 			return Decision{Behavior: Allow, Reason: "Accepted automatically in accept edits mode.", Source: SourceNullify}, true

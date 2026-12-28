@@ -274,6 +274,25 @@ You can type and edit a prompt while the full-screen chat connects in the backgr
 
 **Limits.** With an API token (`NULLIFY_TOKEN`), the chat has no local tools and works for GitHub organisations only. Print mode (`-p`) cannot ask, so it refuses actions that need approval. `-p -` reads up to 64 KiB from standard input, and a reply stops when Nullify sends no update for 2 minutes or runs for 16 minutes. Print mode exits 0 when the reply finishes, 1 when it fails or stops, 2 for sign-in or access, 3 for the network or a server error, and 4 for invalid flags or a prompt too large to send. The chat log is `~/.nullify/logs/chat.log`; `--debug` adds the connection, the frames and the sent actions, without tokens, cookies or message text.
 
+### Talk and dictate
+
+Use `nullify talk --voice` for spoken replies, or enter `/voice on` during
+`nullify talk`. Use `/voice off` to return to typing. You can type a message
+even when spoken replies are on.
+
+For dictation, set `NULLIFY_STT_CMD` or pass `--stt-cmd` to override it.
+Use a trusted shell command that records one utterance, prints only the
+transcript to standard output and exits. Press Enter on an empty line to
+run it. **The transcript goes directly to the assistant.** Check how your
+chosen command handles microphone recordings before using it with sensitive data.
+
+On macOS, create a shortcut named **Nullify Dictate** in Shortcuts with
+the **Dictate Text** action. Return the dictated text as its output.
+
+```bash
+nullify talk --voice --stt-cmd 'shortcuts run "Nullify Dictate" --output-path -'
+```
+
 ## Managed tools
 
 On an enrolled machine, type `/toolchains` in chat to see the active policy and
@@ -599,6 +618,12 @@ nullify agent delete <session-id>                          # a session that has 
 
 `nullify session` is different: it holds the native agent sessions of this machine and does not use Nullify.
 
+### Agent gateway tools
+
+Inside a linked agent session, use `nullify tool list` and `nullify tool call <name> --input '{}'`. For a stdio MCP client, use `nullify mcp serve --gateway`. These commands use the session proxy. The daemon requests a short-lived credential for the linked session and restricts that socket to the gateway MCP endpoint. If renewal fails, the call fails.
+
+Outside the proxy, sign in and select the organization that owns the live session. Use `nullify tool list --session <session-id>` or `nullify tool call <name> --session <session-id> --input '{}'`. The gateway checks your role and session permissions on each request.
+
 ## Agent hosts
 
 Enrol a laptop or server so its coding agent sessions show in every Nullify client and take messages, approvals and commands from the web, desktop, mobile, Slack and Teams. The daemon links over one outbound connection; nothing listens on the machine.
@@ -622,6 +647,25 @@ The host token is stored in `~/.nullify/agent/host.json` (mode 0600) and is rene
 Sessions report in ACP from the Nullify agent, claude-code (hooks), codex (app-server), and cursor-agent and antigravity (print mode). An approval can be answered at the terminal or from any client; the first answer wins and the others close. A codex file change approval carries each file with its diff or new content, and a claude-code approval carries the complete tool input. A change or input over 1 MiB is left out, and the request says so. Terminal and browser streams need `full` sync on both the host and the organization.
 
 Only agent sessions link to Nullify. A shell, a gateway chat or a custom command stays on this machine. With more than one enrolment, the sessions you start go to the default instance: the first one you enrolled, or the one you enrol with `--default`. On a laptop, only its owner may answer, view a stream or type in one.
+
+To spread customer-funded machine sessions across existing Claude Code or Codex logins, add a `subscriptionPools` entry to `~/.nullify/agent/config.json` on each host. Keep the existing allowed roots and other settings. Use the exact enrolled instance key and list only profiles you own and can use on that machine.
+
+```json
+{
+  "subscriptionPools": {
+    "example.nullify.ai": {
+      "claude-code": ["work", "team"],
+      "codex": ["first", "second"]
+    }
+  }
+}
+```
+
+Sign in to each profile ahead of time using the provider's CLI with `CLAUDE_CONFIG_DIR=~/.nullify/subscriptions/claude/<name>` or `CODEX_HOME=~/.nullify/subscriptions/codex/<name>`. Keep the subscriptions directory, provider directory and profile directories private (0700 on Unix). Use lowercase letters, numbers, underscores and hyphens, starting with a letter or number, up to 64 characters. Empty lists, duplicate names, `default`, missing directories and symlinks are refused. A provider may still require sign-in if a saved login expires.
+
+The daemon reads the configuration for each linked launch. It picks the profile with the fewest starting or running sessions in its pool and rotates ties. The selected directory stays fixed until the session ends. This leaves the active profile unchanged. Local launches, gateway calls and sandbox guests keep their existing login behavior. Removing the pool affects future sessions. Each host counts its own sessions. Provider usage limits still apply.
+
+Only configure a pool when you trust everyone authorized to start sessions on that instance. All sessions run as the daemon's OS user and can access that user's files. Use separate OS accounts for separate trust boundaries.
 
 A browser stream shows the browser that the session itself started, and a port preview shows a port that the session's own processes listen on, on loopback. A dev server that runs in Docker is outside the session's processes, so it has no port preview.
 

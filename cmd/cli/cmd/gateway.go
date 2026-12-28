@@ -21,6 +21,7 @@ import (
 
 	"github.com/nullify-platform/cli/internal/client"
 	"github.com/nullify-platform/cli/internal/gateway"
+	"github.com/nullify-platform/cli/internal/gatewayclient"
 	"github.com/nullify-platform/cli/internal/instance"
 	"github.com/nullify-platform/cli/internal/logger"
 	"github.com/nullify-platform/cli/internal/output"
@@ -280,7 +281,8 @@ func mergeGatewayExecEnv(base []string, overrides map[string]string) []string {
 	out := make([]string, 0, len(base)+len(overrides))
 	for _, entry := range base {
 		key, _, _ := strings.Cut(entry, "=")
-		if strings.HasPrefix(strings.ToUpper(key), "NULLIFY_") {
+		upper := strings.ToUpper(key)
+		if strings.HasPrefix(upper, "NULLIFY_") && upper != gatewayclient.EnvSocket && upper != gatewayclient.EnvURL {
 			continue
 		}
 		if _, replaced := overrides[key]; replaced {

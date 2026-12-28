@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/oklog/ulid/v2"
@@ -16,6 +17,9 @@ import (
 	"github.com/nullify-platform/cli/internal/api/models"
 	"github.com/nullify-platform/cli/internal/apierror"
 )
+
+// SandboxSizes lists the valid values of StartInput.Size.
+var SandboxSizes = []string{"small", "medium", "large", "xlarge"}
 
 // DefaultBackend is the agent of a session that names none.
 const DefaultBackend = "nullify"
@@ -42,8 +46,10 @@ const codeStartKeyReused = "start_key_reused"
 // codeInternal is the code of a failure of the server.
 const codeInternal = "internal"
 
-// StartInput is a session to start in the Nullify sandbox.
+// StartInput is a session to start in the Nullify sandbox or on a linked host.
 type StartInput struct {
+	HostID             string
+	Cwd                string
 	Repository         string
 	Branch             string
 	Prompt             string
@@ -52,34 +58,76 @@ type StartInput struct {
 	Backend            string
 	Model              string
 	Title              string
+	TokenSource        string
+	Size               string
+	ChromeProfile      string
 	BudgetMicrocredits int64
 	TTLSeconds         int32
 }
 
-// Start starts a session in the Nullify sandbox. It tries again only when it
-// did not reach the server, so it never starts a second session.
+// Start starts a session in the Nullify sandbox or on a linked host. It tries
+// again only when it did not reach the server, so it never starts a second session.
 func Start(ctx context.Context, client *api.Client, in StartInput) (*models.EndpointsAgentSession, error) {
 	in, err := in.withTemplate()
 	if err != nil {
 		return nil, err
 	}
-	if in.Repository == "" {
-		return nil, fmt.Errorf("%w: name the repository", ErrStart)
+	in.HostID = strings.TrimSpace(in.HostID)
+	in.Cwd = strings.TrimSpace(in.Cwd)
+	in.TokenSource = strings.TrimSpace(in.TokenSource)
+	in.Size = strings.TrimSpace(in.Size)
+	in.ChromeProfile = strings.TrimSpace(in.ChromeProfile)
+
+	if in.TokenSource != "" && !slices.Contains(agentwire.TokenSources, in.TokenSource) {
+		return nil, fmt.Errorf("%w: invalid token source %q: choose %s", ErrStart, in.TokenSource, strings.Join(agentwire.TokenSources, " or "))
 	}
-	repository, err := FindRepository(ctx, client, in.Repository)
-	if err != nil {
-		return nil, err
+	if in.Size != "" && !slices.Contains(SandboxSizes, in.Size) {
+		return nil, fmt.Errorf("%w: invalid size %q: choose %s", ErrStart, in.Size, strings.Join(SandboxSizes, ", "))
+	}
+	if in.Cwd != "" && in.HostID == "" {
+		return nil, fmt.Errorf("%w: cwd requires host-id", ErrStart)
+	}
+
+	hostKind := agentwire.HostSandbox
+	if in.HostID != "" {
+		hostKind = agentwire.HostServer
+	}
+
+	var repositoryID *string
+	if in.Repository != "" {
+		repository, err := FindRepository(ctx, client, in.Repository)
+		if err != nil {
+			return nil, err
+		}
+		repositoryID = &repository
+	} else if hostKind == agentwire.HostSandbox {
+		return nil, fmt.Errorf("%w: name the repository", ErrStart)
 	}
 
 	controlID := ulid.Make().String()
-	request := api.CreateManagerAgentSessionsInput{
-		ControlID: &controlID, HostKind: agentwire.HostSandbox, Mode: in.Mode, AgentBackend: in.Backend, Prompt: in.Prompt,
-		RepositoryID: &repository, Branch: optional(in.Branch), Model: optional(in.Model), Title: optional(in.Title),
-		BudgetLimitMicrocredits: optional(in.BudgetMicrocredits), TtlSeconds: optional(in.TTLSeconds),
-		Origin: &models.EndpointsAgentSessionOrigin{Kind: agentwire.OriginCLI},
+	request := api.CreateAgentSessionOptions{
+		CreateManagerAgentSessionsInput: api.CreateManagerAgentSessionsInput{
+			ControlID:          &controlID,
+			HostKind:           hostKind,
+			HostID:             optional(in.HostID),
+			Cwd:                optional(in.Cwd),
+			Mode:               in.Mode,
+			AgentBackend:       in.Backend,
+			Prompt:             in.Prompt,
+			RepositoryID:       repositoryID,
+			Branch:             optional(in.Branch),
+			Model:              optional(in.Model),
+			Title:              optional(in.Title),
+			TokenSource:        optional(in.TokenSource),
+			BudgetMicrocredits: optional(in.BudgetMicrocredits),
+			TtlSeconds:         optional(in.TTLSeconds),
+			Origin:             &models.EndpointsAgentSessionOrigin{Kind: agentwire.OriginCLI},
+		},
+		Size:          optional(in.Size),
+		ChromeProfile: optional(in.ChromeProfile),
 	}
 	for try := 1; ; try++ {
-		session, err := client.CreateManagerAgentSessions(ctx, request)
+		session, err := client.CreateAgentSession(ctx, request)
 		if err == nil {
 			return session, nil
 		}

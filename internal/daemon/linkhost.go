@@ -21,7 +21,7 @@ const ptySnapshotBytes = 32 << 10
 
 // AgentBackends are the agent backends that Nullify may start or message.
 // A shell, the gateway chat and a custom command are not among them.
-var AgentBackends = []string{AgentNullify, "claude-code", "codex", "cursor-agent", "antigravity"}
+var AgentBackends = []string{AgentNullify, "claude-code", "codex", "cursor-agent", "antigravity", "devin"}
 
 // LinkHost is the daemon side of the agent link of one enrolled instance: it
 // reports the sessions of that instance and runs the commands, answers,
@@ -83,7 +83,15 @@ func remoteAgent(info SessionInfo) bool {
 var _ agentlink.Local = (*LinkHost)(nil)
 
 // HostInfo describes this machine and the backends it can run.
-func (h *LinkHost) HostInfo() agentwire.HostInfo { return h.info() }
+func (h *LinkHost) HostInfo() agentwire.HostInfo {
+	info := h.info()
+	if h.config != nil {
+		if cfg, err := h.config(); err == nil {
+			info.AllowedRoots = slices.Clone(cfg.AllowedRoots)
+		}
+	}
+	return info
+}
 
 // LocalHostInfo describes this machine and the agent backends on its PATH.
 func LocalHostInfo() agentwire.HostInfo {
@@ -92,9 +100,21 @@ func LocalHostInfo() agentwire.HostInfo {
 		hostname = "unknown"
 	}
 	backends := []string{AgentNullify}
-	for _, b := range []struct{ name, bin string }{{"claude-code", "claude"}, {"codex", "codex"}, {"cursor-agent", "cursor-agent"}, {"antigravity", "agy"}} {
-		if _, err := exec.LookPath(b.bin); err == nil {
-			backends = append(backends, b.name)
+	for _, b := range []struct {
+		name string
+		bins []string
+	}{
+		{"claude-code", []string{"claude"}},
+		{"codex", []string{"codex"}},
+		{"cursor-agent", []string{"cursor-agent"}},
+		{"antigravity", []string{"antigravity", "agy"}},
+		{"devin", []string{"devin"}},
+	} {
+		for _, bin := range b.bins {
+			if _, err := exec.LookPath(bin); err == nil {
+				backends = append(backends, b.name)
+				break
+			}
 		}
 	}
 	return agentwire.HostInfo{
@@ -126,7 +146,9 @@ func (h *LinkHost) Sessions() []agentlink.Session {
 		}
 		acked := info.LinkAcked
 		last := int64(sess.acp.Info().LastSeq)
-		if !isActiveStatus(info.Status) && (info.RemoteID == "" || acked.Seq >= last) && len(info.OutboundCancels) == 0 {
+		st := linkStatus(info.Status)
+		terminalPending := info.RemoteID != "" && agentwire.IsTerminalStatus(st) && info.LinkTerminalSent != st
+		if !isActiveStatus(info.Status) && (info.RemoteID == "" || (acked.Seq >= last && !terminalPending)) && len(info.OutboundCancels) == 0 {
 			continue
 		}
 		requests := make([]agentwire.Request, 0, len(info.Requests))
@@ -136,19 +158,23 @@ func (h *LinkHost) Sessions() []agentlink.Session {
 			}
 		}
 		out = append(out, agentlink.Session{
-			LocalID:   info.ID,
-			RemoteID:  info.RemoteID,
-			Denied:    info.LinkDenied != "",
-			Open:      openOf(info),
-			Status:    linkStatus(info.Status),
-			Acked:     acked,
-			LastSeq:   last,
-			Requests:  requests,
-			Cancels:   info.OutboundCancels,
-			Pausable:  sess.pausable(),
-			Terminal:  sess.hasTerminal(),
-			Processes: procports.Supported(),
-			Workspace: h.workspace && shellsSupported,
+			LocalID:         info.ID,
+			SkipPermissions: info.SkipPermissions,
+			RemoteID:        info.RemoteID,
+			Denied:          info.LinkDenied != "",
+			Open:            openOf(info),
+			Status:          linkStatus(info.Status),
+			Acked:           acked,
+			LastSeq:         last,
+			Requests:        requests,
+			Cancels:         info.OutboundCancels,
+			Pausable:        sess.pausable(),
+			Terminal:        sess.hasTerminal(),
+			Processes:       procports.Supported(),
+			Browser:         h.s.sessionBrowser(info.ID) != nil || (!usesSessionBrowser(info.Agent) && procports.Supported()),
+			Workspace:       h.workspace && shellsSupported,
+			ShellOwner:      info.ShellOwner,
+			MachineShell:    !h.workspace && shellsSupported && info.ShellOwner != "",
 		})
 	}
 	slices.SortFunc(out, func(a, b agentlink.Session) int { return strings.Compare(a.LocalID, b.LocalID) })
@@ -169,18 +195,20 @@ func openOf(info SessionInfo) agentwire.SessionOpen {
 		tokens = agentwire.TokenSourceCustomer
 	}
 	return agentwire.SessionOpen{
-		LocalID:     info.ID,
-		Backend:     info.Agent,
-		Mode:        mode,
-		Cwd:         info.WorkDir,
-		Title:       info.Title,
-		Model:       info.Model,
-		TokenSource: tokens,
-		Origin:      origin,
+		SkipPermissions: &info.SkipPermissions,
+		LocalID:         info.ID,
+		Backend:         info.Agent,
+		Mode:            mode,
+		Cwd:             info.WorkDir,
+		Title:           info.Title,
+		Model:           info.Model,
+		TokenSource:     tokens,
+		Origin:          origin,
 	}
 }
 
-// Items returns up to max ACP events of a session after cursor.
+// Items returns up to max ACP events of a session after cursor. When after
+// names an epoch, Replay handles epoch rollbacks safely.
 func (h *LinkHost) Items(localID string, after agentwire.Cursor, max int) ([]agentlink.Item, error) {
 	sess, err := h.s.lookupSession(localID)
 	if err != nil {
@@ -189,7 +217,12 @@ func (h *LinkHost) Items(localID string, after agentwire.Cursor, max int) ([]age
 	if sess.acp == nil {
 		return nil, nil
 	}
-	events, err := sess.acp.ReplayAfterSeq(uint64(max64(after.Seq, 0)))
+	var events []JournalEvent
+	if after.Epoch != "" {
+		_, events, err = sess.acp.Replay(Cursor{Epoch: after.Epoch, Seq: uint64(max64(after.Seq, 0))})
+	} else {
+		events, err = sess.acp.ReplayAfterSeq(uint64(max64(after.Seq, 0)))
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -233,12 +266,18 @@ func (h *LinkHost) Denied(localID, reason, message string) error {
 	return h.update(localID, func(si *SessionInfo) { si.LinkDenied = strings.TrimSpace(reason + ": " + message) })
 }
 
-// Acked records the committed cursor of a session when it moves forward.
+// Acked records the committed cursor of a session, allowing rollback when
+// hello.ok resets the cursor to an earlier sequence or epoch.
 func (h *LinkHost) Acked(localID string, c agentwire.Cursor) error {
 	return h.update(localID, func(si *SessionInfo) {
-		if c.Seq >= si.LinkAcked.Seq {
-			si.LinkAcked = c
-		}
+		si.LinkAcked = c
+	})
+}
+
+// TerminalReported records that a terminal status was sent to Nullify.
+func (h *LinkHost) TerminalReported(localID, status string) error {
+	return h.update(localID, func(si *SessionInfo) {
+		si.LinkTerminalSent = status
 	})
 }
 
@@ -339,34 +378,64 @@ func (h *LinkHost) Start(_ context.Context, st agentwire.SessionStart) (string, 
 	if scope == "" {
 		return "", agentlink.AckRootRefused
 	}
+	profiles, err := h.subscriptionPool(cfg, st)
+	if err != nil {
+		h.s.logf("session start %s: %v", st.SessionID, err)
+		return "", agentlink.AckFailed
+	}
 	id := "nl-" + strings.ToLower(st.SessionID)
 	if !ValidSessionID(id) {
 		id = ""
 	}
 	info, err := h.s.CreateSession(CreateSessionRequest{
-		ID:           id,
-		Agent:        st.Backend,
-		WorkDir:      st.Cwd,
-		Prompt:       st.Prompt,
-		RemoteID:     st.SessionID,
-		LinkInstance: h.instance,
-		Title:        st.Title,
-		Mode:         st.Mode,
-		Model:        st.Model,
-		OriginKind:   st.Origin.Kind,
-		OriginID:     st.Origin.ID,
-		ToolScope:    scope,
-		ViaGateway:   st.TokenSource == agentwire.TokenSourceNullify && st.Backend != AgentNullify,
+		ID:               id,
+		Agent:            st.Backend,
+		SkipPermissions:  st.SkipPermissions,
+		shellOwner:       st.Actor.UserID,
+		subscriptionPool: profiles,
+		WorkDir:          st.Cwd,
+		Prompt:           st.Prompt,
+		RemoteID:         st.SessionID,
+		LinkInstance:     h.instance,
+		Title:            st.Title,
+		Mode:             st.Mode,
+		Model:            st.Model,
+		OriginKind:       st.Origin.Kind,
+		OriginID:         st.Origin.ID,
+		ToolScope:        scope,
+		ViaGateway:       st.TokenSource == agentwire.TokenSourceNullify && st.Backend != AgentNullify,
 	})
 	switch {
 	case errors.Is(err, ErrLoginExpired):
 		h.s.errorf("session start %s: %v", st.SessionID, err)
 		return "", agentlink.AckLoginExpired
+	case errors.Is(err, ErrResourceSaturated):
+		h.s.errorf("session start %s: %v", st.SessionID, err)
+		return "", agentlink.AckResourceSaturated
 	case err != nil:
 		h.s.logf("session start %s: %v", st.SessionID, err)
 		return "", agentlink.AckFailed
 	}
 	return info.ID, ""
+}
+
+func (h *LinkHost) subscriptionPool(cfg agentlink.Config, st agentwire.SessionStart) ([]string, error) {
+	if h.s.guest != nil || st.TokenSource != agentwire.TokenSourceCustomer || (st.Backend != "codex" && st.Backend != "claude-code") {
+		return nil, nil
+	}
+	pools, configured := cfg.SubscriptionPools[h.instance]
+	if !configured {
+		return nil, nil
+	}
+	if len(pools) == 0 {
+		return nil, errors.New("empty subscription pools for this instance")
+	}
+	for backend, names := range pools {
+		if (backend != "claude-code" && backend != "codex") || len(names) == 0 {
+			return nil, errors.New("subscription pool requires a supported backend and named profiles")
+		}
+	}
+	return pools[st.Backend], nil
 }
 
 // SessionPorts returns the loopback ports that the process tree of a
@@ -398,7 +467,7 @@ func (h *LinkHost) SessionPorts(localID string) ([]int, error) {
 
 // ErrNoWorkspace means that this host lets no one open a shell or the files
 // of a session: only a sandbox does.
-var ErrNoWorkspace = errors.New("only a sandbox shares its shell and files")
+var ErrNoWorkspace = errors.New("the host does not share this workspace")
 
 // openWorkspace returns a live session whose working directory people may
 // use.
@@ -419,9 +488,16 @@ func (h *LinkHost) openWorkspace(localID string) (*managedSession, error) {
 // OpenShell opens shell n of a person in the working directory of a session.
 // The shells of a session stop with it.
 func (h *LinkHost) OpenShell(_ context.Context, localID, userID, n string, emit func([]byte), ended func()) (agentlink.StreamSource, error) {
-	sess, err := h.openWorkspace(localID)
+	sess, err := h.own(localID)
 	if err != nil {
 		return nil, err
+	}
+	info := sess.journal.Info()
+	if !h.workspace && (userID == "" || userID != info.ShellOwner) {
+		return nil, ErrNoWorkspace
+	}
+	if !isActiveStatus(info.Status) {
+		return nil, ErrInvalidAction
 	}
 	sess.mu.Lock()
 	if sess.shells == nil {

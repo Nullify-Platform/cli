@@ -7,6 +7,7 @@
 
 import argparse
 import asyncio
+import json
 import os
 import re
 from pathlib import Path
@@ -95,7 +96,9 @@ async def exercise(browser, root, binary, output):
     server = ("--server", "builder")
     t = None
     try:
-        assert "No running sessions" in session("list")
+        assert "No running sessions" in session("list", "--output", "table")
+        assert json.loads(session("list")) == []
+        assert json.loads(session("list", *server)) == []
         assert "needs a terminal" in session("attach", "review", success=False)
         session("new", "review", "--agent", "claude-code", "--dir", str(project), "--detach")
         assert "duplicate session" in session("new", "review", "--agent", "claude-code",
@@ -115,7 +118,11 @@ async def exercise(browser, root, binary, output):
         (second / "codex").chmod(0o700)
         env["PATH"] = str(second) + os.pathsep + env["PATH"]
         session("new", "build", "--agent", "codex", "--dir", str(project), "--detach", *server)
-        assert "build " in session("list", *server)
+        assert "build " in session("list", "--output", "table", *server)
+        items = json.loads(session("list", *server))
+        assert sorted(item["name"] for item in items) == ["build", "review"], items
+        assert all(item["server"] == "builder" and item["transport"] == "tmux"
+                   and item["status"] == "running" for item in items), items
         assert "--yes" in session("stop", "build", *server, success=False)
         assert "can't find session" in session("stop", "buil", "--yes", *server, success=False)
         t = await open_terminal("attach", "build", *server)
@@ -138,9 +145,9 @@ async def exercise(browser, root, binary, output):
         session("stop", "build", "--yes", *server)
         calls = (root / "calls").read_text()
         assert calls.count("session new build") == 1 and calls.count("session attach build") == 2
-        assert "review " in session("list")
+        assert "review " in session("list", "--output", "table")
         session("stop", "review", "--yes")
-        assert "No running sessions" in session("list")
+        assert "No running sessions" in session("list", "--output", "table")
     except Exception:
         if t and t.proc:
             await t.shot("failure")

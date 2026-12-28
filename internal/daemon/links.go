@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -66,26 +67,42 @@ func (sup *LinkSupervisor) scan(ctx context.Context) {
 		want[e.Instance] = e
 	}
 
+	var toStop []*runningLink
 	sup.mu.Lock()
-	defer sup.mu.Unlock()
 	for key, rl := range sup.links {
 		if e, ok := want[key]; !ok || e.HostID != rl.link.State().HostID || (e.Token != rl.token && finished(rl)) {
-			rl.cancel()
-			<-rl.done
 			delete(sup.links, key)
+			toStop = append(toStop, rl)
 		}
 	}
+	sup.mu.Unlock()
+
+	for _, rl := range toStop {
+		rl.cancel()
+		<-rl.done
+	}
+	if ctx.Err() != nil {
+		return
+	}
+
+	sup.mu.Lock()
+	defer sup.mu.Unlock()
 	for key, e := range want {
 		if _, ok := sup.links[key]; ok {
 			continue
 		}
 		creds := agentlink.NewCredentials(sup.store, agentlink.NewAPI(e.Instance, sup.userAgent), e)
+		statePath := ""
+		if base := sup.srv.BaseDir(); base != "" {
+			statePath = filepath.Join(base, "link-state-"+e.HostID+".json")
+		}
 		link := agentlink.New(agentlink.Options{
-			Creds:  creds,
-			Local:  NewLinkHost(sup.srv, sup.store.LoadConfig, e.Instance, sup.defaultInstance),
-			Config: sup.store.LoadConfig,
-			Logf:   sup.logf,
-			CDP:    sup.cdp,
+			Creds:     creds,
+			Local:     NewLinkHost(sup.srv, sup.store.LoadConfig, e.Instance, sup.defaultInstance),
+			Config:    sup.store.LoadConfig,
+			Logf:      sup.logf,
+			CDP:       sup.cdp,
+			StatePath: statePath,
 		})
 		lctx, cancel := context.WithCancel(ctx)
 		rl := &runningLink{link: link, token: e.Token, cancel: cancel, done: make(chan struct{})}
@@ -132,11 +149,16 @@ func (sup *LinkSupervisor) wakeAll() {
 
 func (sup *LinkSupervisor) stopAll() {
 	sup.mu.Lock()
-	defer sup.mu.Unlock()
+	toStop := make([]*runningLink, 0, len(sup.links))
 	for key, rl := range sup.links {
+		delete(sup.links, key)
+		toStop = append(toStop, rl)
+	}
+	sup.mu.Unlock()
+
+	for _, rl := range toStop {
 		rl.cancel()
 		<-rl.done
-		delete(sup.links, key)
 	}
 }
 

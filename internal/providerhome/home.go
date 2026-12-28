@@ -23,16 +23,22 @@ type Home struct {
 
 // Resolve preserves an explicit directory and otherwise checks the user's selected profile.
 func Resolve(agent string) (Home, error) {
+	return resolve(agent, "")
+}
+
+func resolve(agent, name string) (Home, error) {
 	var key, provider string
 	switch agent {
 	case "claude-code":
 		key, provider = "CLAUDE_CONFIG_DIR", "claude"
 	case "codex":
 		key, provider = "CODEX_HOME", "codex"
+	case "antigravity":
+		key, provider = "ANTIGRAVITY_CONFIG_DIR", "antigravity"
 	default:
 		return Home{}, nil
 	}
-	if dir := os.Getenv(key); dir != "" {
+	if dir := os.Getenv(key); name == "" && dir != "" {
 		path, err := filepath.Abs(dir)
 		return Home{Key: key, Dir: path}, err
 	}
@@ -43,16 +49,18 @@ func Resolve(agent string) (Home, error) {
 	}
 	root := filepath.Join(home, ".nullify", "subscriptions")
 	base := filepath.Join(root, provider)
-	data, err := statefile.Read(filepath.Join(base, ".active"), 65)
-	if errors.Is(err, os.ErrNotExist) {
-		return Home{}, nil
-	}
-	if err != nil {
-		return Home{}, fmt.Errorf("read selected %s profile: %w", provider, err)
-	}
-	name := strings.TrimSpace(string(data))
-	if name == "default" {
-		return Home{}, nil
+	if name == "" {
+		data, err := statefile.Read(filepath.Join(base, ".active"), 65)
+		if errors.Is(err, os.ErrNotExist) {
+			return Home{}, nil
+		}
+		if err != nil {
+			return Home{}, fmt.Errorf("read selected %s profile: %w", provider, err)
+		}
+		name = strings.TrimSpace(string(data))
+		if name == "default" {
+			return Home{}, nil
+		}
 	}
 	if !validName.MatchString(name) {
 		return Home{}, fmt.Errorf("invalid selected %s profile", provider)

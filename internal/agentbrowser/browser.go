@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -45,11 +46,46 @@ const (
 
 // Options configures a Browser.
 type Options struct {
+	Guest bool
 	// Path is the Chromium program.
 	Path string
+	// Profile names a persistent Chrome profile stored under
+	// ~/.nullify/agent/chrome-profiles/<name>. Empty uses an ephemeral temp dir.
+	Profile string
+	// ProfileDir specifies an explicit persistent Chrome profile directory.
+	// When set, it takes precedence over Profile and is preserved on Close.
+	ProfileDir string
 	// Held reports whether a person controls the session.
 	Held func() bool
 	Logf func(string)
+}
+
+var validProfileName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// ResolveProfileDir returns the persistent Chrome profile directory for name
+// under ~/.nullify/agent/chrome-profiles/<name> with 0700 permissions.
+func ResolveProfileDir(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if !validProfileName.MatchString(name) || strings.Contains(name, "..") {
+		return "", fmt.Errorf("invalid chrome profile name %q", name)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve home directory: %w", err)
+	}
+	base := filepath.Join(home, ".nullify", "agent", "chrome-profiles")
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return "", fmt.Errorf("create chrome profiles directory: %w", err)
+	}
+	_ = os.Chmod(base, 0o700)
+	dir := filepath.Join(base, name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("create chrome profile %q: %w", name, err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return "", fmt.Errorf("protect chrome profile %q: %w", name, err)
+	}
+	return dir, nil
 }
 
 // Browser is one Chromium that starts on its first use. Its DevTools port is
@@ -67,11 +103,12 @@ type Browser struct {
 
 // instance is one run of the Chromium process.
 type instance struct {
-	cmd     *exec.Cmd
-	profile string
-	port    int
-	conn    *cdp.Conn
-	exited  chan struct{}
+	cmd        *exec.Cmd
+	profile    string
+	persistent bool
+	port       int
+	conn       *cdp.Conn
+	exited     chan struct{}
 
 	mu      sync.Mutex
 	page    string
@@ -105,6 +142,20 @@ func (b *Browser) Page() string {
 	return page
 }
 
+// SelectPage makes the tab chosen by a viewer current for the agent.
+func (b *Browser) SelectPage(ctx context.Context, page string) error {
+	b.use.Lock()
+	defer b.use.Unlock()
+	run, err := b.ensure(ctx)
+	if err != nil {
+		return err
+	}
+	if current, _ := run.current(); current == page {
+		return nil
+	}
+	return run.show(ctx, page)
+}
+
 // Close stops the browser. It does not start again.
 func (b *Browser) Close() {
 	b.mu.Lock()
@@ -134,10 +185,19 @@ func (b *Browser) ensure(ctx context.Context) (*instance, error) {
 		b.run = nil
 	}
 
-	run, err := start(ctx, b.opts.Path)
-	if err != nil && ctx.Err() == nil {
+	profileDir, persistent, err := b.resolveProfile()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrNotStarted, err)
+	}
+	run, err := start(ctx, b.opts.Path, profileDir, persistent)
+	if err != nil && b.opts.Guest && ctx.Err() == nil {
 		b.opts.Logf(fmt.Sprintf("the browser did not start with its own sandbox (%v), so it starts without it inside the session sandbox", err))
-		run, err = start(ctx, b.opts.Path, "--no-sandbox")
+		if !persistent {
+			profileDir, persistent, err = b.resolveProfile()
+		}
+		if err == nil {
+			run, err = start(ctx, b.opts.Path, profileDir, persistent, "--no-sandbox")
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrNotStarted, err)
@@ -146,20 +206,49 @@ func (b *Browser) ensure(ctx context.Context) (*instance, error) {
 	return run, nil
 }
 
-func start(ctx context.Context, path string, extra ...string) (*instance, error) {
-	profile, err := os.MkdirTemp("", "nullify-browser-*")
+func (b *Browser) resolveProfile() (string, bool, error) {
+	if dir := strings.TrimSpace(b.opts.ProfileDir); dir != "" {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return "", false, fmt.Errorf("resolve the browser profile: %w", err)
+		}
+		if err := os.MkdirAll(abs, 0o700); err != nil {
+			return "", false, fmt.Errorf("create the browser profile: %w", err)
+		}
+		if err := os.Chmod(abs, 0o700); err != nil {
+			return "", false, fmt.Errorf("protect the browser profile: %w", err)
+		}
+		return abs, true, nil
+	}
+	if name := strings.TrimSpace(b.opts.Profile); name != "" {
+		dir, err := ResolveProfileDir(name)
+		if err != nil {
+			return "", false, err
+		}
+		return dir, true, nil
+	}
+	dir, err := os.MkdirTemp("", "nullify-browser-*")
 	if err != nil {
-		return nil, fmt.Errorf("create the browser profile: %w", err)
+		return "", false, fmt.Errorf("create the browser profile: %w", err)
+	}
+	return dir, false, nil
+}
+
+func start(ctx context.Context, path, profile string, persistent bool, extra ...string) (*instance, error) {
+	if persistent {
+		_ = os.Remove(filepath.Join(profile, portFile))
 	}
 	args := append([]string{"--headless=new", "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check",
 		"--disable-dev-shm-usage", "--user-data-dir=" + profile, "--window-size=" + windowSize}, extra...)
 	cmd := exec.Command(path, append(args, "about:blank")...)
 	ownGroup(cmd)
 	if err := cmd.Start(); err != nil {
-		_ = os.RemoveAll(profile)
+		if !persistent {
+			_ = os.RemoveAll(profile)
+		}
 		return nil, err
 	}
-	run := &instance{cmd: cmd, profile: profile, exited: make(chan struct{})}
+	run := &instance{cmd: cmd, profile: profile, persistent: persistent, exited: make(chan struct{})}
 	go func() {
 		_ = cmd.Wait()
 		close(run.exited)
@@ -225,7 +314,9 @@ func (r *instance) stop() {
 	}
 	killGroup(r.cmd)
 	<-r.exited
-	_ = os.RemoveAll(r.profile)
+	if !r.persistent {
+		_ = os.RemoveAll(r.profile)
+	}
 }
 
 func (r *instance) current() (page, session string) {
@@ -249,8 +340,12 @@ func (r *instance) show(ctx context.Context, page string) error {
 		return err
 	}
 	r.mu.Lock()
+	previous := r.session
 	r.page, r.session = page, session
 	r.mu.Unlock()
+	if previous != "" {
+		_ = r.conn.Call(ctx, "", "Target.detachFromTarget", map[string]string{"sessionId": previous}, nil)
+	}
 	return nil
 }
 

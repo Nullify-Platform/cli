@@ -272,10 +272,10 @@ func writeAgentSession(w io.Writer, session *models.EndpointsAgentSessionDetail)
 	field("Created", session.CreatedAt)
 	field("Expires", value(session.ExpiresAt))
 	if session.Spend != nil {
-		field("Used", output.Credits(session.Spend.Microcredits))
+		field("Used", output.Credits(session.Spend.UsedMicrocredits))
 	}
-	if session.BudgetLimitMicrocredits > 0 {
-		field("Budget", output.Credits(session.BudgetLimitMicrocredits))
+	if session.BudgetMicrocredits != nil && *session.BudgetMicrocredits > 0 {
+		field("Budget", output.Credits(*session.BudgetMicrocredits))
 	}
 	field("Changes", value(session.DiffSummary))
 	field("Pull request", value(session.PrURL))

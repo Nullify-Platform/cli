@@ -351,13 +351,23 @@ func TestScreencastKeepsFramesWithinTheCaps(t *testing.T) {
 			var sent [][]byte
 			now := start
 			sc := newScreencast(false, func(p []byte) { sent = append(sent, p) }, func() time.Time { return now })
-			sc.conn = cdp.NewConn(strings.NewReader(""), io.Discard, sc.event)
+			var acks bytes.Buffer
+			sc.conn = cdp.NewConn(strings.NewReader(""), &acks, sc.event)
 			<-sc.conn.Closed()
+			lastID := 0
 			for i, frame := range tc.frames {
 				now = start.Add(tc.gaps[i])
 				params, err := json.Marshal(map[string]any{"data": frame, "sessionId": i + 1})
 				require.NoError(t, err)
-				sc.frame(cdp.Message{Method: "Page.screencastFrame", Params: params})
+				sc.frame(cdp.Message{Method: "Page.screencastFrame", SessionID: "tab", Params: params})
+				var ack cdp.Message
+				require.NoError(t, json.Unmarshal(bytes.TrimSuffix(acks.Bytes(), []byte{0}), &ack))
+				require.Greater(t, ack.ID, lastID)
+				require.Equal(t, "Page.screencastFrameAck", ack.Method)
+				require.Equal(t, "tab", ack.SessionID)
+				require.JSONEq(t, fmt.Sprintf(`{"sessionId":%d}`, i+1), string(ack.Params))
+				lastID = ack.ID
+				acks.Reset()
 			}
 			require.Len(t, sent, tc.wantSent)
 			require.Equal(t, tc.wantQuality, sc.quality)

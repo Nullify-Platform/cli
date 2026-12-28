@@ -1174,7 +1174,8 @@ type CreateManagerAgentSessionsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
 	AgentBackend string `json:"agentBackend"`
 	Branch *string `json:"branch,omitempty"`
-	BudgetLimitMicrocredits *int64 `json:"budgetLimitMicrocredits,omitempty"`
+	BudgetMicrocredits *int64 `json:"budgetMicrocredits,omitempty"`
+	ChromeProfile *string `json:"chromeProfile,omitempty"`
 	ControlID *string `json:"controlId,omitempty"`
 	Cwd *string `json:"cwd,omitempty"`
 	HostID *string `json:"hostId,omitempty"`
@@ -1185,6 +1186,8 @@ type CreateManagerAgentSessionsInput struct {
 	Prompt string `json:"prompt"`
 	RepoName *string `json:"repoName,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
+	SizeTier *string `json:"sizeTier,omitempty"`
+	SkipPermissions *bool `json:"skipPermissions,omitempty"`
 	Title *string `json:"title,omitempty"`
 	TokenSource *string `json:"tokenSource,omitempty"`
 	TtlSeconds *int32 `json:"ttlSeconds,omitempty"`
@@ -1213,7 +1216,8 @@ func (c *Client) CreateManagerAgentSessions(ctx context.Context, in CreateManage
 	bodyBytes, err := json.Marshal(struct {
 		AgentBackend string `json:"agentBackend"`
 		Branch *string `json:"branch,omitempty"`
-		BudgetLimitMicrocredits *int64 `json:"budgetLimitMicrocredits,omitempty"`
+		BudgetMicrocredits *int64 `json:"budgetMicrocredits,omitempty"`
+		ChromeProfile *string `json:"chromeProfile,omitempty"`
 		ControlID *string `json:"controlId,omitempty"`
 		Cwd *string `json:"cwd,omitempty"`
 		HostID *string `json:"hostId,omitempty"`
@@ -1224,13 +1228,16 @@ func (c *Client) CreateManagerAgentSessions(ctx context.Context, in CreateManage
 		Prompt string `json:"prompt"`
 		RepoName *string `json:"repoName,omitempty"`
 		RepositoryID *string `json:"repositoryId,omitempty"`
+		SizeTier *string `json:"sizeTier,omitempty"`
+		SkipPermissions *bool `json:"skipPermissions,omitempty"`
 		Title *string `json:"title,omitempty"`
 		TokenSource *string `json:"tokenSource,omitempty"`
 		TtlSeconds *int32 `json:"ttlSeconds,omitempty"`
 	}{
 		AgentBackend: in.AgentBackend,
 		Branch: in.Branch,
-		BudgetLimitMicrocredits: in.BudgetLimitMicrocredits,
+		BudgetMicrocredits: in.BudgetMicrocredits,
+		ChromeProfile: in.ChromeProfile,
 		ControlID: in.ControlID,
 		Cwd: in.Cwd,
 		HostID: in.HostID,
@@ -1241,6 +1248,8 @@ func (c *Client) CreateManagerAgentSessions(ctx context.Context, in CreateManage
 		Prompt: in.Prompt,
 		RepoName: in.RepoName,
 		RepositoryID: in.RepositoryID,
+		SizeTier: in.SizeTier,
+		SkipPermissions: in.SkipPermissions,
 		Title: in.Title,
 		TokenSource: in.TokenSource,
 		TtlSeconds: in.TtlSeconds,
@@ -1342,6 +1351,7 @@ type CreateManagerAgentSessionsSessionIdCommandsInput struct {
 	ControlID string `json:"controlId"`
 	Kind string `json:"kind"`
 	Reason *string `json:"reason,omitempty"`
+	SizeTier *string `json:"sizeTier,omitempty"`
 	Text *string `json:"text,omitempty"`
 	models.RequestScope
 }
@@ -1370,11 +1380,13 @@ func (c *Client) CreateManagerAgentSessionsSessionIdCommands(ctx context.Context
 		ControlID string `json:"controlId"`
 		Kind string `json:"kind"`
 		Reason *string `json:"reason,omitempty"`
+		SizeTier *string `json:"sizeTier,omitempty"`
 		Text *string `json:"text,omitempty"`
 	}{
 		ControlID: in.ControlID,
 		Kind: in.Kind,
 		Reason: in.Reason,
+		SizeTier: in.SizeTier,
 		Text: in.Text,
 	})
 	if err != nil {

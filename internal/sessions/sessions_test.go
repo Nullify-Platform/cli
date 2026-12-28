@@ -64,7 +64,7 @@ func TestRemoteBinShellQuoted(t *testing.T) {
 		},
 	}
 	require.NoError(t, c.Do(t.Context(), Request{Action: "list"}))
-	require.Equal(t, `exec '/opt/bin/nullify;id'\''$(whoami)' session list`, remoteCmd)
+	require.Equal(t, `exec '/opt/bin/nullify;id'\''$(whoami)' session list --output table`, remoteCmd)
 }
 
 func TestRejectedBeforeExecution(t *testing.T) {

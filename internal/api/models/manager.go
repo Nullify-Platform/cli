@@ -233,8 +233,9 @@ type EndpointsAgentSession struct {
 	AgentBackend string `json:"agentBackend"`
 	BaseBranch *string `json:"baseBranch,omitempty"`
 	Branch *string `json:"branch,omitempty"`
-	BudgetLimitMicrocredits int64 `json:"budgetLimitMicrocredits"`
+	BudgetMicrocredits *int64 `json:"budgetMicrocredits,omitempty"`
 	Capabilities []EndpointsAgentSessionCapability `json:"capabilities"`
+	ChromeProfile *string `json:"chromeProfile,omitempty"`
 	CompletedAt *string `json:"completedAt,omitempty"`
 	ControlledByMe bool `json:"controlledByMe"`
 	Controller *EndpointsAgentSessionController `json:"controller,omitempty"`
@@ -260,6 +261,7 @@ type EndpointsAgentSession struct {
 	Prompt *string `json:"prompt,omitempty"`
 	RepoName *string `json:"repoName,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
+	SizeTier *string `json:"sizeTier,omitempty"`
 	StartedAt *string `json:"startedAt,omitempty"`
 	Status EndpointsAgentSessionStatus `json:"status"`
 	StatusReason *string `json:"statusReason,omitempty"`
@@ -311,8 +313,9 @@ type EndpointsAgentSessionDetail struct {
 	AgentBackend string `json:"agentBackend"`
 	BaseBranch *string `json:"baseBranch,omitempty"`
 	Branch *string `json:"branch,omitempty"`
-	BudgetLimitMicrocredits int64 `json:"budgetLimitMicrocredits"`
+	BudgetMicrocredits *int64 `json:"budgetMicrocredits,omitempty"`
 	Capabilities []EndpointsAgentSessionCapability `json:"capabilities"`
+	ChromeProfile *string `json:"chromeProfile,omitempty"`
 	CompletedAt *string `json:"completedAt,omitempty"`
 	ControlledByMe bool `json:"controlledByMe"`
 	Controller *EndpointsAgentSessionController `json:"controller,omitempty"`
@@ -339,6 +342,7 @@ type EndpointsAgentSessionDetail struct {
 	Prompt *string `json:"prompt,omitempty"`
 	RepoName *string `json:"repoName,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
+	SizeTier *string `json:"sizeTier,omitempty"`
 	Spend *EndpointsAgentSessionSpend `json:"spend,omitempty"`
 	StartedAt *string `json:"startedAt,omitempty"`
 	Status EndpointsAgentSessionStatus `json:"status"`
@@ -389,8 +393,8 @@ type EndpointsAgentSessionOwner struct {
 }
 
 type EndpointsAgentSessionSpend struct {
-	Microcredits int64 `json:"microcredits"`
 	Settled bool `json:"settled"`
+	UsedMicrocredits int64 `json:"usedMicrocredits"`
 }
 
 type EndpointsAgentSessionStatus string
@@ -533,7 +537,8 @@ type EndpointsCreateAgentServerHostOutput struct {
 type EndpointsCreateAgentSessionInput struct {
 	AgentBackend string `json:"agentBackend"`
 	Branch *string `json:"branch,omitempty"`
-	BudgetLimitMicrocredits *int64 `json:"budgetLimitMicrocredits,omitempty"`
+	BudgetMicrocredits *int64 `json:"budgetMicrocredits,omitempty"`
+	ChromeProfile *string `json:"chromeProfile,omitempty"`
 	ControlID *string `json:"controlId,omitempty"`
 	Cwd *string `json:"cwd,omitempty"`
 	HostID *string `json:"hostId,omitempty"`
@@ -544,6 +549,8 @@ type EndpointsCreateAgentSessionInput struct {
 	Prompt string `json:"prompt"`
 	RepoName *string `json:"repoName,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
+	SizeTier *string `json:"sizeTier,omitempty"`
+	SkipPermissions *bool `json:"skipPermissions,omitempty"`
 	Title *string `json:"title,omitempty"`
 	TokenSource *string `json:"tokenSource,omitempty"`
 	TtlSeconds *int32 `json:"ttlSeconds,omitempty"`
@@ -1577,6 +1584,7 @@ type EndpointsSendAgentSessionCommandInput struct {
 	ControlID string `json:"controlId"`
 	Kind string `json:"kind"`
 	Reason *string `json:"reason,omitempty"`
+	SizeTier *string `json:"sizeTier,omitempty"`
 	Text *string `json:"text,omitempty"`
 }
 
@@ -1759,6 +1767,7 @@ const (
 	ModelsActionItemKindStrategyProposal ModelsActionItemKind = "STRATEGY_PROPOSAL"
 	ModelsActionItemKindCampaignProposal ModelsActionItemKind = "CAMPAIGN_PROPOSAL"
 	ModelsActionItemKindAgentRequest ModelsActionItemKind = "AGENT_REQUEST"
+	ModelsActionItemKindNotification ModelsActionItemKind = "NOTIFICATION"
 )
 
 type ModelsActionItemLinkType string

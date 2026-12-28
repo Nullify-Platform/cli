@@ -57,6 +57,23 @@ func replayCodex(path string) int {
 		var want, got codexMessage
 		_ = json.Unmarshal(rec.Msg, &want)
 		_ = json.Unmarshal(in.Bytes(), &got)
+		if got.Method == codexThreadStart {
+			var params struct {
+				ApprovalPolicy string
+				Sandbox        string
+			}
+			if json.Unmarshal(got.Params, &params) != nil {
+				return 6
+			}
+			policy, sandbox := "untrusted", "workspace-write"
+			if os.Getenv("TEST_CODEX_EXPECT_SKIP") == "true" {
+				policy, sandbox = "never", "danger-full-access"
+			}
+			if params.ApprovalPolicy != policy || params.Sandbox != sandbox {
+				fmt.Fprintf(os.Stderr, "unexpected thread policy %s", got.Params)
+				return 7
+			}
+		}
 		if want.Method != got.Method || string(want.ID) != string(got.ID) || string(want.Result) != string(got.Result) {
 			fmt.Fprintf(os.Stderr, "want %s, got %s\n", rec.Msg, in.Bytes())
 			return 5

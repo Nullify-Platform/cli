@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1074,18 +1075,27 @@ func TestClaudeObserverRepeatsEnter(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				presses := 0
+				var counting atomic.Bool
+				var presses atomic.Int32
 				o := testObserver(t, false)
 				o.r = &fakeReport{answerers: map[string]Answerer{}}
-				o.write = func([]byte) error { return nil }
+				o.write = func([]byte) error {
+					if counting.Load() {
+						presses.Add(1)
+					}
+					return nil
+				}
 				o.hook("SessionStart", json.RawMessage(`{"source":"startup"}`))
 				require.NoError(t, o.deliver("add a test"))
 				time.Sleep(settled)
+				synctest.Wait()
 				tt.step(o)
-				o.write = func([]byte) error { presses++; return nil }
+				synctest.Wait()
+				counting.Store(true)
 				time.Sleep(time.Minute)
+				synctest.Wait()
 
-				require.Equal(t, tt.want, presses)
+				require.Equal(t, tt.want, int(presses.Load()))
 				endObserver(o)
 			})
 		})
@@ -1362,7 +1372,9 @@ func TestClaudeObserverSaysWhatClaudeDidNotTake(t *testing.T) {
 				o.hook("SessionStart", json.RawMessage(`{"source":"startup"}`))
 				require.NoError(t, o.deliver("add a test"))
 				time.Sleep(settled)
+				synctest.Wait()
 				tt.steps(o)
+				synctest.Wait()
 				require.Equal(t, tt.want, notes)
 				endObserver(o)
 			})

@@ -50,8 +50,8 @@ func TestOfferedCapabilities(t *testing.T) {
 		want   []string
 	}{
 		{name: "sandbox", kind: HostSandbox, listed: all, want: []string{"cdp", "fs", "pause", "port", "pty", "shell", "takeover"}},
-		{name: "laptop never offers its files or a shell", kind: HostLaptop, listed: all, want: []string{"cdp", "pause", "port", "pty", "takeover"}},
-		{name: "server never offers its files or a shell", kind: HostServer, listed: all, want: []string{"cdp", "pause", "port", "pty", "takeover"}},
+		{name: "laptop may offer a shell but never files", kind: HostLaptop, listed: all, want: []string{"cdp", "pause", "port", "pty", "shell", "takeover"}},
+		{name: "server may offer a shell but never files", kind: HostServer, listed: all, want: []string{"cdp", "pause", "port", "pty", "shell", "takeover"}},
 		{name: "a session with no terminal", kind: HostLaptop, listed: []string{"port", "cdp"}, want: []string{"cdp", "port"}},
 		{name: "a host that lists nothing", kind: HostSandbox, listed: nil, want: []string{}},
 		{name: "a capability of a later version", kind: HostSandbox, listed: []string{"pty", "vnc"}, want: []string{"pty"}},

@@ -76,7 +76,7 @@ func readCloudAgent(ctx context.Context, client *api.Client, id string) (tui.Fle
 		DiffSummary: value(detail.DiffSummary), PRURL: value(detail.PrURL), PendingApproval: cloudApproval(detail),
 	}
 	if detail.Spend != nil {
-		agent.SpentMicrocredits = detail.Spend.Microcredits
+		agent.SpentMicrocredits = detail.Spend.UsedMicrocredits
 	}
 
 	events, err := session.Newest(ctx, maxFleetEvents)

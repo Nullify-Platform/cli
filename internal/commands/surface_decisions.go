@@ -109,7 +109,7 @@ var Decisions = SurfaceDecisions{
 		{Command: "nullify api cspm list-scans", Flag: "scan-type", Evidence: "GET /cspm/scans no longer filters by scan type; the flag has no effect"},
 	},
 	RemovedFlags: []RemovedFlag{
-		{Command: "nullify agent start", Flag: "budget-usd", Evidence: "agent start uses --budget-credits and sends budgetLimitMicrocredits"},
+		{Command: "nullify agent start", Flag: "budget-usd", Evidence: "agent start uses --budget-credits and sends budgetMicrocredits"},
 		{Command: "nullify selfhosted config init", Flag: "ai-base-url", Evidence: "use --ai-providers and the options for the selected provider"},
 		{Command: "nullify selfhosted config init", Flag: "ai-model", Evidence: "use --ai-providers and the options for the selected provider"},
 		{Command: "nullify selfhosted config init", Flag: "github-installation-id", Evidence: "the GitHub App connection supplies the installation ID"},

@@ -9,7 +9,10 @@ import (
 
 // Session is a local session as the link sees it.
 type Session struct {
-	LocalID string
+	MachineShell    bool
+	ShellOwner      string
+	SkipPermissions bool
+	LocalID         string
 	// RemoteID is empty until Nullify opened the session.
 	RemoteID string
 	// Denied is set when Nullify refused to record the session.
@@ -30,6 +33,9 @@ type Session struct {
 	// Processes is set while the session can run processes whose ports
 	// SessionPorts finds.
 	Processes bool
+	// Browser indicates that the session offers a managed browser or
+	// supports attaching to a browser started by its agent.
+	Browser bool
 	// Workspace is set while OpenShell and OpenFiles serve the working
 	// directory of the session: only on a sandbox host.
 	Workspace bool
@@ -95,6 +101,12 @@ type Local interface {
 	// SessionPorts returns the TCP ports that the processes of a session
 	// listen on, reachable on loopback.
 	SessionPorts(localID string) ([]int, error)
+}
+
+// TerminalReporter is optionally implemented by Local to record that a
+// session's terminal status was delivered to Nullify.
+type TerminalReporter interface {
+	TerminalReported(localID, status string) error
 }
 
 // stripUpdate removes transcript text from an ACP update for metadata sync:

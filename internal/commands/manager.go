@@ -1144,7 +1144,7 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "create-agent-sessions",
 			Short: "Create an agent session",
-			Long: "Request body (JSON) fields: agentBackend (string, required), branch (string), budgetLimitMicrocredits (integer), controlId (string), cwd (string), hostId (string), hostKind (string, required), mode (string, required), model (string), origin (object), prompt (string, required), repoName (string), repositoryId (string), title (string), tokenSource (string), ttlSeconds (integer).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Long: "Request body (JSON) fields: agentBackend (string, required), branch (string), budgetMicrocredits (integer), chromeProfile (string), controlId (string), cwd (string), hostId (string), hostKind (string, required), mode (string, required), model (string), origin (object), prompt (string, required), repoName (string), repositoryId (string), sizeTier (string), skipPermissions (boolean), title (string), tokenSource (string), ttlSeconds (integer).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1262,7 +1262,7 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "create-commands-by-id <sessionId>",
 			Short: "Send an agent session command",
-			Long: "Request body (JSON) fields: controlId (string, required), kind (string, required), reason (string), text (string).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Long: "Request body (JSON) fields: controlId (string, required), kind (string, required), reason (string), sizeTier (string), text (string).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
 			Args:  cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
