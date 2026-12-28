@@ -51,7 +51,11 @@ func TestPackageFirewallProxyPrefixErrors(t *testing.T) {
 			root := &cobra.Command{Use: "api", SilenceErrors: true, SilenceUsage: true}
 			RegisterAdminCommands(root, factory)
 			RegisterPkgfirewallCommands(root, factory)
-			root.SetArgs([]string{tt.service, tt.command})
+			args := []string{tt.service, tt.command}
+			if tt.service == "admin" {
+				args = append(args, "--type=sast")
+			}
+			root.SetArgs(args)
 			err := root.ExecuteContext(t.Context())
 			require.EqualError(t, err, fmt.Sprintf(tt.want, tt.base+tt.route))
 			var apiErr *apierror.APIError

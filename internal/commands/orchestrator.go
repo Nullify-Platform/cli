@@ -865,6 +865,12 @@ func RegisterOrchestratorCommands(parent *cobra.Command, getClient ClientFactory
 			Use:   "get-autofix-iterations <findingID>",
 			Short: "Get Finding Autofix Iterations",
 			Args:  cobra.ExactArgs(1),
+			PreRunE: func(cmd *cobra.Command, _ []string) error {
+				if flag := cmd.Flags().Lookup("finding-type"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -898,7 +904,8 @@ func RegisterOrchestratorCommands(parent *cobra.Command, getClient ClientFactory
 		}
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /orchestrator/findings/{findingID}/autofix-iterations")
-		cmd.Flags().String("finding-type", "", "")
+		cmd.Flags().String("finding-type", "", "(required)")
+		_ = cmd.MarkFlagRequired("finding-type")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		serviceCmd.AddCommand(cmd)
 	}

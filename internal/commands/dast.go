@@ -1163,6 +1163,12 @@ func RegisterDastCommands(parent *cobra.Command, getClient ClientFactory) {
 			Use:   "get-bughunt-scans-diff <scanId>",
 			Short: "Get BugHunt Scan Diff",
 			Args:  cobra.ExactArgs(1),
+			PreRunE: func(cmd *cobra.Command, _ []string) error {
+				if flag := cmd.Flags().Lookup("against"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1196,7 +1202,8 @@ func RegisterDastCommands(parent *cobra.Command, getClient ClientFactory) {
 		}
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /dast/bughunt/scans/{scanId}/diff")
-		cmd.Flags().String("against", "", "")
+		cmd.Flags().String("against", "", "(required)")
+		_ = cmd.MarkFlagRequired("against")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		serviceCmd.AddCommand(cmd)
 	}
@@ -2416,6 +2423,12 @@ func RegisterDastCommands(parent *cobra.Command, getClient ClientFactory) {
 			Use:   "get-exploit-validation-findings-evidence <findingId> <evidenceId>",
 			Short: "Get an Exploit Validation Evidence File",
 			Args:  cobra.ExactArgs(2),
+			PreRunE: func(cmd *cobra.Command, _ []string) error {
+				if flag := cmd.Flags().Lookup("finding-type"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -2450,7 +2463,8 @@ func RegisterDastCommands(parent *cobra.Command, getClient ClientFactory) {
 		}
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /dast/exploit-validation/findings/{findingId}/evidence/{evidenceId}")
-		cmd.Flags().String("finding-type", "", "")
+		cmd.Flags().String("finding-type", "", "(required)")
+		_ = cmd.MarkFlagRequired("finding-type")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		serviceCmd.AddCommand(cmd)
 	}
@@ -3113,6 +3127,12 @@ func RegisterDastCommands(parent *cobra.Command, getClient ClientFactory) {
 			Use:   "delete-access-policy <applicationId>",
 			Short: "Create Interactor []",
 			Args:  cobra.ExactArgs(1),
+			PreRunE: func(cmd *cobra.Command, _ []string) error {
+				if flag := cmd.Flags().Lookup("revision"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -3148,7 +3168,8 @@ func RegisterDastCommands(parent *cobra.Command, getClient ClientFactory) {
 		setRoute(cmd, "DELETE /dast/pentest/applications/{applicationId}/access-policy")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		cmd.Flags().String("reason", "", "Why the policy was cleared. Recorded in the audit log.")
-		cmd.Flags().String("revision", "", "The revision from the last read.")
+		cmd.Flags().String("revision", "", "The revision from the last read. (required)")
+		_ = cmd.MarkFlagRequired("revision")
 		serviceCmd.AddCommand(cmd)
 	}
 

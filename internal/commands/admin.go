@@ -364,6 +364,12 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-scan-coverage",
 			Short: "Get Scan Coverage",
+			PreRunE: func(cmd *cobra.Command, _ []string) error {
+				if flag := cmd.Flags().Lookup("type"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -430,7 +436,8 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd.Flags().String("search", "", "Case-insensitive substring filter on repository name or owner")
 		cmd.Flags().String("sort-by", "", "Sort column (default lastCommitAt)")
 		cmd.Flags().String("sort-order", "", "Sort direction (default desc)")
-		cmd.Flags().String("type", "", "Scanner type")
+		cmd.Flags().String("type", "", "Scanner type (required)")
+		_ = cmd.MarkFlagRequired("type")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -438,6 +445,15 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-assessments-scan-coverage-findings",
 			Short: "Get Scan Coverage Findings",
+			PreRunE: func(cmd *cobra.Command, _ []string) error {
+				if flag := cmd.Flags().Lookup("repository-id"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				if flag := cmd.Flags().Lookup("type"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -493,8 +509,10 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		cmd.Flags().String("limit", "", "Max findings per page (default 50, max 500)")
 		cmd.Flags().String("offset", "", "Pagination offset (default 0)")
-		cmd.Flags().String("repository-id", "", "Repository ID to drill into")
-		cmd.Flags().String("type", "", "Scanner type")
+		cmd.Flags().String("repository-id", "", "Repository ID to drill into (required)")
+		_ = cmd.MarkFlagRequired("repository-id")
+		cmd.Flags().String("type", "", "Scanner type (required)")
+		_ = cmd.MarkFlagRequired("type")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -941,6 +959,12 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-code-ownership",
 			Short: "Get Code Ownership",
+			PreRunE: func(cmd *cobra.Command, _ []string) error {
+				if flag := cmd.Flags().Lookup("repository-id"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -979,7 +1003,8 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		setRoute(cmd, "GET /admin/code-ownership")
 		cmd.Flags().String("file-path", "", "")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
-		cmd.Flags().String("repository-id", "", "")
+		cmd.Flags().String("repository-id", "", "(required)")
+		_ = cmd.MarkFlagRequired("repository-id")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -1589,6 +1614,18 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-getFileContents",
 			Short: "Get File Contents",
+			PreRunE: func(cmd *cobra.Command, _ []string) error {
+				if flag := cmd.Flags().Lookup("file-path"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				if flag := cmd.Flags().Lookup("reference"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				if flag := cmd.Flags().Lookup("repository-id"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1654,11 +1691,14 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /admin/getFileContents")
 		cmd.Flags().String("end-line", "", "")
-		cmd.Flags().String("file-path", "", "")
+		cmd.Flags().String("file-path", "", "(required)")
+		_ = cmd.MarkFlagRequired("file-path")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		cmd.Flags().String("project-id", "", "")
-		cmd.Flags().String("reference", "", "")
-		cmd.Flags().String("repository-id", "", "")
+		cmd.Flags().String("reference", "", "(required)")
+		_ = cmd.MarkFlagRequired("reference")
+		cmd.Flags().String("repository-id", "", "(required)")
+		_ = cmd.MarkFlagRequired("repository-id")
 		cmd.Flags().String("scan-family", "", "Scan family whose scope must admit the file: code (default) or secrets")
 		cmd.Flags().String("start-line", "", "")
 		serviceCmd.AddCommand(cmd)
@@ -1710,6 +1750,15 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-getPullRequest",
 			Short: "Get PR State",
+			PreRunE: func(cmd *cobra.Command, _ []string) error {
+				if flag := cmd.Flags().Lookup("pr-id"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				if flag := cmd.Flags().Lookup("repository-id"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1747,8 +1796,10 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /admin/getPullRequest")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
-		cmd.Flags().String("pr-id", "", "")
-		cmd.Flags().String("repository-id", "", "")
+		cmd.Flags().String("pr-id", "", "(required)")
+		_ = cmd.MarkFlagRequired("pr-id")
+		cmd.Flags().String("repository-id", "", "(required)")
+		_ = cmd.MarkFlagRequired("repository-id")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -3388,6 +3439,12 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "delete-connect",
 			Short: "Disconnect an Azure DevOps organization",
+			PreRunE: func(cmd *cobra.Command, _ []string) error {
+				if flag := cmd.Flags().Lookup("organization-id"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -3421,7 +3478,8 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "DELETE /admin/integrations/azure/connect")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
-		cmd.Flags().String("organization-id", "", "")
+		cmd.Flags().String("organization-id", "", "(required)")
+		_ = cmd.MarkFlagRequired("organization-id")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -3677,6 +3735,15 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "delete-installations",
 			Short: "Delete Azure DevOps webhook installation",
+			PreRunE: func(cmd *cobra.Command, _ []string) error {
+				if flag := cmd.Flags().Lookup("organization-id"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				if flag := cmd.Flags().Lookup("project-id"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -3714,8 +3781,10 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "DELETE /admin/integrations/azure/installations")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
-		cmd.Flags().String("organization-id", "", "")
-		cmd.Flags().String("project-id", "", "")
+		cmd.Flags().String("organization-id", "", "(required)")
+		_ = cmd.MarkFlagRequired("organization-id")
+		cmd.Flags().String("project-id", "", "(required)")
+		_ = cmd.MarkFlagRequired("project-id")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -7955,6 +8024,12 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "delete-personal_tokens",
 			Short: "Revoke Personal Token",
+			PreRunE: func(cmd *cobra.Command, _ []string) error {
+				if flag := cmd.Flags().Lookup("token-id"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -7988,7 +8063,8 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "DELETE /admin/personal_tokens")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
-		cmd.Flags().String("token-id", "", "The token ID")
+		cmd.Flags().String("token-id", "", "The token ID (required)")
+		_ = cmd.MarkFlagRequired("token-id")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -8194,6 +8270,12 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-acknowledgment",
 			Short: "Get Privacy Acknowledgment",
+			PreRunE: func(cmd *cobra.Command, _ []string) error {
+				if flag := cmd.Flags().Lookup("policy-version"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -8227,7 +8309,8 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /admin/privacy/acknowledgment")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
-		cmd.Flags().String("policy-version", "", "The version of the privacy policy to check")
+		cmd.Flags().String("policy-version", "", "The version of the privacy policy to check (required)")
+		_ = cmd.MarkFlagRequired("policy-version")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -8277,6 +8360,12 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-pullrequests",
 			Short: "Get Pull Request Record",
+			PreRunE: func(cmd *cobra.Command, _ []string) error {
+				if flag := cmd.Flags().Lookup("id"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -8310,7 +8399,8 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /admin/pullrequests")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
-		cmd.Flags().String("id", "", "")
+		cmd.Flags().String("id", "", "(required)")
+		_ = cmd.MarkFlagRequired("id")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -9631,6 +9721,15 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "delete-tokens",
 			Short: "Revoke Service Account Token",
+			PreRunE: func(cmd *cobra.Command, _ []string) error {
+				if flag := cmd.Flags().Lookup("service-account-id"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				if flag := cmd.Flags().Lookup("token-id"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -9668,8 +9767,10 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "DELETE /admin/service_accounts/tokens")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
-		cmd.Flags().String("service-account-id", "", "The service account ID")
-		cmd.Flags().String("token-id", "", "The token ID")
+		cmd.Flags().String("service-account-id", "", "The service account ID (required)")
+		_ = cmd.MarkFlagRequired("service-account-id")
+		cmd.Flags().String("token-id", "", "The token ID (required)")
+		_ = cmd.MarkFlagRequired("token-id")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -9677,6 +9778,12 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-tokens",
 			Short: "Get Service Account Tokens",
+			PreRunE: func(cmd *cobra.Command, _ []string) error {
+				if flag := cmd.Flags().Lookup("service-account-id"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -9710,7 +9817,8 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /admin/service_accounts/tokens")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
-		cmd.Flags().String("service-account-id", "", "The service account ID")
+		cmd.Flags().String("service-account-id", "", "The service account ID (required)")
+		_ = cmd.MarkFlagRequired("service-account-id")
 		serviceCmd.AddCommand(cmd)
 	}
 
@@ -12779,6 +12887,15 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-mapping",
 			Short: "Get User Mapping",
+			PreRunE: func(cmd *cobra.Command, _ []string) error {
+				if flag := cmd.Flags().Lookup("provider-id"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				if flag := cmd.Flags().Lookup("user-id"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -12816,8 +12933,10 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /admin/user/mapping")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
-		cmd.Flags().String("provider-id", "", "")
-		cmd.Flags().String("user-id", "", "")
+		cmd.Flags().String("provider-id", "", "(required)")
+		_ = cmd.MarkFlagRequired("provider-id")
+		cmd.Flags().String("user-id", "", "(required)")
+		_ = cmd.MarkFlagRequired("user-id")
 		serviceCmd.AddCommand(cmd)
 	}
 

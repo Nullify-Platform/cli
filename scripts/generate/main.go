@@ -661,6 +661,13 @@ func emitCobraCommand(sb *strings.Builder, ep Endpoint, r *modelRegistry) {
 	}
 	sort.Slice(queryParams, func(i, j int) bool { return queryParams[i].Name < queryParams[j].Name })
 
+	var requiredFlags []string
+	for _, p := range queryParams {
+		if p.Required {
+			requiredFlags = append(requiredFlags, toKebabCase(p.Name))
+		}
+	}
+
 	sb.WriteString("\t{\n")
 	useStr := cobraUse
 	for _, name := range pathNames {
@@ -672,6 +679,15 @@ func emitCobraCommand(sb *strings.Builder, ep Endpoint, r *modelRegistry) {
 	}
 	if len(pathNames) > 0 {
 		fmt.Fprintf(sb, "\t\t\tArgs:  cobra.ExactArgs(%d),\n", len(pathNames))
+	}
+	if len(requiredFlags) > 0 {
+		sb.WriteString("\t\t\tPreRunE: func(cmd *cobra.Command, _ []string) error {\n")
+		for _, name := range requiredFlags {
+			fmt.Fprintf(sb, "\t\t\t\tif flag := cmd.Flags().Lookup(%q); flag.Changed && flag.Value.String() == \"\" {\n", name)
+			sb.WriteString("\t\t\t\t\treturn fmt.Errorf(\"--%s requires a non-empty value\", flag.Name)\n")
+			sb.WriteString("\t\t\t\t}\n")
+		}
+		sb.WriteString("\t\t\t\treturn nil\n\t\t\t},\n")
 	}
 	sb.WriteString("\t\t\tRunE: func(cmd *cobra.Command, args []string) error {\n")
 	sb.WriteString("\t\t\t\tclient, err := getClient(cmd.Context())\n")
@@ -719,8 +735,14 @@ func emitCobraCommand(sb *strings.Builder, ep Endpoint, r *modelRegistry) {
 	// Flag declarations.
 	for _, p := range queryParams {
 		desc := p.Description
+		if p.Required {
+			desc = strings.TrimSpace(desc + " (required)")
+		}
 		flagName := toKebabCase(p.Name)
 		fmt.Fprintf(sb, "\t\tcmd.Flags().String(%q, \"\", %q)\n", flagName, desc)
+		if p.Required {
+			fmt.Fprintf(sb, "\t\t_ = cmd.MarkFlagRequired(%q)\n", flagName)
+		}
 	}
 	if ep.HasBody && ep.BodySchema != "" {
 		sb.WriteString("\t\tcmd.Flags().String(\"data\", \"\", \"Request body as a raw JSON string\")\n")

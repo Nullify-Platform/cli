@@ -1544,6 +1544,12 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-scan-runs",
 			Short: "List Scan Runs",
+			PreRunE: func(cmd *cobra.Command, _ []string) error {
+				if flag := cmd.Flags().Lookup("repository-id"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1608,7 +1614,8 @@ func RegisterSecretsCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		cmd.Flags().String("limit", "", "Max scan runs per page (default 10, max 50)")
 		cmd.Flags().String("offset", "", "Pagination offset (default 0)")
-		cmd.Flags().String("repository-id", "", "Repository ID to list scan runs for")
+		cmd.Flags().String("repository-id", "", "Repository ID to list scan runs for (required)")
+		_ = cmd.MarkFlagRequired("repository-id")
 		cmd.Flags().String("sort", "", "Sort order by start time (default newest)")
 		cmd.Flags().String("to", "", "Only include scan runs started at or before this RFC3339 timestamp")
 		serviceCmd.AddCommand(cmd)

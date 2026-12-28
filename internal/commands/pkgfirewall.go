@@ -781,6 +781,15 @@ func RegisterPkgfirewallCommands(parent *cobra.Command, getClient ClientFactory)
 		cmd := &cobra.Command{
 			Use:   "list-exposure",
 			Short: "Get package firewall exposure",
+			PreRunE: func(cmd *cobra.Command, _ []string) error {
+				if flag := cmd.Flags().Lookup("ecosystem"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				if flag := cmd.Flags().Lookup("name"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -821,9 +830,11 @@ func RegisterPkgfirewallCommands(parent *cobra.Command, getClient ClientFactory)
 		}
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /pkgfirewall/downloads/exposure")
-		cmd.Flags().String("ecosystem", "", "")
+		cmd.Flags().String("ecosystem", "", "(required)")
+		_ = cmd.MarkFlagRequired("ecosystem")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
-		cmd.Flags().String("name", "", "")
+		cmd.Flags().String("name", "", "(required)")
+		_ = cmd.MarkFlagRequired("name")
 		cmd.Flags().String("version", "", "Absent covers every version")
 		serviceCmd.AddCommand(cmd)
 	}
@@ -1097,6 +1108,15 @@ func RegisterPkgfirewallCommands(parent *cobra.Command, getClient ClientFactory)
 		cmd := &cobra.Command{
 			Use:   "list-exception-requests-explain",
 			Short: "Explain why a package is blocked",
+			PreRunE: func(cmd *cobra.Command, _ []string) error {
+				if flag := cmd.Flags().Lookup("ecosystem"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				if flag := cmd.Flags().Lookup("name"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1141,10 +1161,12 @@ func RegisterPkgfirewallCommands(parent *cobra.Command, getClient ClientFactory)
 		}
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /pkgfirewall/exception-requests/explain")
-		cmd.Flags().String("ecosystem", "", "")
+		cmd.Flags().String("ecosystem", "", "(required)")
+		_ = cmd.MarkFlagRequired("ecosystem")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		cmd.Flags().String("license", "", "Declared SPDX license expression for the package when known")
-		cmd.Flags().String("name", "", "")
+		cmd.Flags().String("name", "", "(required)")
+		_ = cmd.MarkFlagRequired("name")
 		cmd.Flags().String("version", "", "Exact package version; optional for ecosystems such as brew")
 		serviceCmd.AddCommand(cmd)
 	}
@@ -1534,6 +1556,15 @@ func RegisterPkgfirewallCommands(parent *cobra.Command, getClient ClientFactory)
 		cmd := &cobra.Command{
 			Use:   "list-explain",
 			Short: "Explain package firewall decision",
+			PreRunE: func(cmd *cobra.Command, _ []string) error {
+				if flag := cmd.Flags().Lookup("ecosystem"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				if flag := cmd.Flags().Lookup("name"); flag.Changed && flag.Value.String() == "" {
+					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+				}
+				return nil
+			},
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1578,10 +1609,12 @@ func RegisterPkgfirewallCommands(parent *cobra.Command, getClient ClientFactory)
 		}
 		preserveRuntimeUsage(cmd)
 		setRoute(cmd, "GET /pkgfirewall/explain")
-		cmd.Flags().String("ecosystem", "", "")
+		cmd.Flags().String("ecosystem", "", "(required)")
+		_ = cmd.MarkFlagRequired("ecosystem")
 		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
 		cmd.Flags().String("license", "", "Declared SPDX license expression for the package when known")
-		cmd.Flags().String("name", "", "")
+		cmd.Flags().String("name", "", "(required)")
+		_ = cmd.MarkFlagRequired("name")
 		cmd.Flags().String("version", "", "Absent explains the project as a range request")
 		serviceCmd.AddCommand(cmd)
 	}

@@ -81,6 +81,7 @@ func TestGeneratedInputErrorsIncludeUsage(t *testing.T) {
 		root,
 		"admin",
 		"list-scan-coverage",
+		"--type=sast",
 		"--limit",
 		"invalid",
 	)
@@ -102,7 +103,7 @@ func TestGeneratedClientFactoryErrorsReturnThroughCobra(t *testing.T) {
 	var output bytes.Buffer
 	root.SetOut(&output)
 	root.SetErr(&output)
-	root.SetArgs([]string{"admin", "list-scan-coverage"})
+	root.SetArgs([]string{"admin", "list-scan-coverage", "--type=sast"})
 
 	err := root.Execute()
 
@@ -156,7 +157,7 @@ func TestGeneratedRuntimeErrorsUsage(t *testing.T) {
 			)
 			setRuntimeErrorBehavior(root)
 
-			output := executeCommand(t, root, "admin", "list-scan-coverage")
+			output := executeCommand(t, root, "admin", "list-scan-coverage", "--type=sast")
 
 			require.Contains(t, output, tt.want)
 			require.Equal(t, tt.wantUsage, strings.Contains(output, "Usage:"))
