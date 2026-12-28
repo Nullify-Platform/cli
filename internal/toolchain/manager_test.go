@@ -7,10 +7,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -18,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/client"
 	"github.com/nullify-platform/cli/internal/managed"
 	"github.com/stretchr/testify/require"
 )
@@ -92,6 +95,49 @@ func testManager(t *testing.T) *testCatalog {
 		return nil
 	}
 	return f
+}
+
+func TestDownloadsUseTheTransportOfTheCLI(t *testing.T) {
+	catalogue := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(catalogue.Close)
+	bundle := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(bundle, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: catalogue.Certificate().Raw}), 0600))
+	var proxied []string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied = append(proxied, r.Method+" "+r.Host)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(proxy.Close)
+	proxyURL, err := url.Parse(proxy.URL)
+	require.NoError(t, err)
+
+	for _, tt := range []struct {
+		name    string
+		prepare func(*http.Transport) error
+		address string
+		want    string
+	}{
+		{"private certificate authority", func(*http.Transport) error { return client.TrustCABundle(bundle) }, catalogue.URL, ""},
+		{"unknown certificate authority", func(*http.Transport) error { return nil }, catalogue.URL, "certificate"},
+		{"proxy", func(tr *http.Transport) error { tr.Proxy = http.ProxyURL(proxyURL); return nil }, "https://tools.example.com/catalog", "Forbidden"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			original := http.DefaultTransport
+			t.Cleanup(func() { http.DefaultTransport = original })
+			transport := original.(*http.Transport).Clone()
+			http.DefaultTransport = transport
+			require.NoError(t, tt.prepare(transport))
+			m := &Manager{client: newHTTPClient()}
+
+			_, err := m.get(t.Context(), tt.address, maxCatalog)
+
+			require.Contains(t, fmt.Sprint(err), tt.want)
+			require.Equal(t, tt.want == "", err == nil, "%v", err)
+		})
+	}
+	require.Equal(t, []string{"CONNECT tools.example.com:443"}, proxied)
 }
 
 func TestManagedToolLifecycle(t *testing.T) {

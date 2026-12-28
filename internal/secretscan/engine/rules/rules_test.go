@@ -56,7 +56,6 @@ func TestCredentialAssignments(t *testing.T) {
 	}
 	const value = "qT8!1vW9D@mS72xBf#5y"
 	const secret = "generic-credential-assignment"
-	const template = "generic-credential-template"
 	for _, tt := range []struct {
 		name, input, rule, want string
 	}{
@@ -64,8 +63,7 @@ func TestCredentialAssignments(t *testing.T) {
 		{"password", "db_password=" + value, secret, value},
 		{"json token", `{"accessToken":"` + value + `"}`, secret, value},
 		{"yaml", "api-key: '" + value + "'", secret, value},
-		{"substitution", "API_TOKEN=${CI_TOKEN}", template, "${CI_TOKEN}"},
-		{"quoted substitution", `password: "${SECRET}"`, template, "${SECRET}"},
+		{"substitution", "API_TOKEN=${CI_DEPLOY_TOKEN_2}", "", ""},
 		{"partial substitution", "TOKEN=${CI_TOKEN}extra", "", ""},
 		{"low entropy", "TOKEN=aaaaaaaaaaaaaaaaaaaaaaaa", "", ""},
 		{"ordinary text", "description=" + value, "", ""},
@@ -79,7 +77,7 @@ func TestCredentialAssignments(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, m := range matches {
-				if m.RuleID != secret && m.RuleID != template {
+				if m.RuleID != secret {
 					continue
 				}
 				if found || m.RuleID != tt.rule || m.Secret != tt.want {

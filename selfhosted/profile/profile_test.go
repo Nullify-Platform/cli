@@ -59,6 +59,43 @@ func TestValidate(t *testing.T) {
 	require.NoError(t, profile.Install{Name: "a.b_c-1", Region: "us", Connectivity: profile.Connected}.Validate())
 }
 
+func TestNameFor(t *testing.T) {
+	const eks = "arn-aws-eks-ap-southeast-2-123456789012-cluster-platform-security-"
+	stored := []profile.Install{
+		{Name: "prod", KubeContext: "prod", ClusterID: "c-1", Namespace: "nullify", Release: "nullify"},
+		{Name: "lab", KubeContext: "lab"},
+		{Name: eks[:63], KubeContext: eks + "blue", ClusterID: "c-2", Namespace: "nullify", Release: "nullify"},
+	}
+	for _, tt := range []struct {
+		name    string
+		base    string
+		install profile.Install
+		want    string
+	}{
+		{name: "the same install again", base: "prod", want: "prod",
+			install: profile.Install{KubeContext: "prod", ClusterID: "c-1", Namespace: "nullify", Release: "nullify"}},
+		{name: "the same install through a renamed context", base: "prod-admin", want: "prod",
+			install: profile.Install{KubeContext: "prod-admin", ClusterID: "c-1", Namespace: "nullify", Release: "nullify"}},
+		{name: "another namespace on the same context", base: "prod", want: "prod-c39f2e25",
+			install: profile.Install{KubeContext: "prod", ClusterID: "c-1", Namespace: "nullify-test", Release: "nullify"}},
+		{name: "a stored profile with only a context", base: "lab", want: "lab",
+			install: profile.Install{KubeContext: "lab", ClusterID: "c-3", Namespace: "nullify", Release: "nullify"}},
+		{name: "two contexts with the same first 63 characters", base: eks + "green", want: eks[:54] + "-f89eaf27",
+			install: profile.Install{KubeContext: eks + "green", ClusterID: "c-4", Namespace: "nullify", Release: "nullify"}},
+		{name: "a new install", base: "staging", want: "staging",
+			install: profile.Install{KubeContext: "staging", ClusterID: "c-5", Namespace: "nullify", Release: "nullify"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &profile.File{Installs: stored}
+
+			got := f.NameFor(tt.base, tt.install)
+
+			require.Equal(t, tt.want, got)
+			require.True(t, profile.ValidName(got))
+		})
+	}
+}
+
 func TestLoadRefusesInvalidProfiles(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "installs.yaml")
 	require.NoError(t, os.WriteFile(path, []byte("installs:\n- name: x\n  region: mars\n"), 0o600))

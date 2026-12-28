@@ -34,11 +34,18 @@ type guestBrowser struct {
 // holds a random value, so a web page cannot guess it. Chromium starts on
 // the first use.
 func (s *Server) startGuestBrowser(chrome, localID string) (*guestBrowser, error) {
+	return s.startBrowser(chrome, localID, s.chromeProfile, true)
+}
+
+func (s *Server) startBrowser(chrome, localID, profile string, guest bool) (*guestBrowser, error) {
+	if err := s.admitResources(s.baseDir); err != nil {
+		return nil, err
+	}
 	held := func() bool {
 		sess, err := s.lookupSession(localID)
 		return err == nil && sess.journal.Info().Controller != ""
 	}
-	browser := agentbrowser.New(agentbrowser.Options{Path: chrome, Held: held, Logf: func(m string) { s.logf("%s", m) }})
+	browser := agentbrowser.New(agentbrowser.Options{Path: chrome, Profile: profile, Guest: guest, Held: held, Logf: func(m string) { s.logf("%s", m) }})
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -95,18 +102,32 @@ func allowedBrowserTools() []string {
 	return out
 }
 
-// guestStreams are the browser streams of a sandbox guest. A cdp stream
-// shows the browser of the agent and follows the tab that the agent uses.
-type guestStreams struct {
-	*agentlink.ChromeLauncher
-	browser *guestBrowser
+func usesSessionBrowser(agent string) bool {
+	return agent == "codex" || agent == "claude-code" || agent == AgentNullify
 }
 
-// Attach shows the shared browser and starts it when it does not run yet.
-func (g guestStreams) Attach(ctx context.Context, _ []int, _ func() string, interactive bool, emit func([]byte), ended func()) (agentlink.StreamSource, error) {
-	port, err := g.browser.Port(ctx)
-	if err != nil {
+func (s *Server) sessionBrowser(id string) *guestBrowser {
+	if s.browser != nil {
+		return s.browser
+	}
+	v, _ := s.browsers.Load(id)
+	browser, _ := v.(*guestBrowser)
+	return browser
+}
+
+func (s *Server) stopSessionBrowser(id string) {
+	if value, ok := s.browsers.LoadAndDelete(id); ok {
+		value.(*guestBrowser).stop()
+	}
+}
+
+// SessionBrowser returns the browser shared with this session's agent.
+func (h *LinkHost) SessionBrowser(id string) (agentlink.SessionBrowser, error) {
+	if _, err := h.own(id); err != nil {
 		return nil, err
 	}
-	return g.ChromeLauncher.Attach(ctx, []int{port}, g.browser.Page, interactive, emit, ended)
+	if browser := h.s.sessionBrowser(id); browser != nil {
+		return browser, nil
+	}
+	return nil, nil
 }

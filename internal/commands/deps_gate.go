@@ -14,7 +14,9 @@ import (
 // other non-empty verdict is treated as unknown and fails closed (see
 // classifyVerdict) so a server-side rename can't silently bypass the gate.
 // vuln-database writes confirmed_malicious, suspicious, benign and
-// inconclusive. vulnerable is kept for the --fail-on=vulnerable threshold.
+// inconclusive. vulnerable is kept for the --fail-on=vulnerable threshold. The
+// CLI sets not_analysed for a version whose advisories were checked by a Nullify
+// without malware analysis.
 type Verdict string
 
 const (
@@ -23,6 +25,7 @@ const (
 	VerdictSuspicious   Verdict = "suspicious"
 	VerdictMalicious    Verdict = "confirmed_malicious"
 	VerdictInconclusive Verdict = "inconclusive"
+	VerdictNotAnalysed  Verdict = "not_analysed"
 )
 
 // gateOutcome is the worst result seen across analysed deps: a comparable
@@ -79,6 +82,8 @@ func missingVerdict(a analyzedDep) (string, bool) {
 		return "", false
 	case isPending(a.Resp):
 		return fmt.Sprintf("the analysis is still %q; pass --wait to wait for it", a.Resp.Status), true
+	case !a.Resp.AnalysisAvailable:
+		return fmt.Sprintf("the advisories could not be checked (status %q)", a.Resp.Status), true
 	default:
 		return fmt.Sprintf("the dependency index has not analysed this version (status %q)", a.Resp.Status), true
 	}
@@ -94,7 +99,7 @@ func classifyVerdict(v Verdict, d scan.ChangedDep) gateOutcome {
 	switch v {
 	case "", VerdictInconclusive:
 		return gateOutcome{}
-	case VerdictBenign:
+	case VerdictBenign, VerdictNotAnalysed:
 		return gateOutcome{rank: 1, label: string(v), code: exitVulnerableFound}
 	case VerdictVulnerable:
 		return gateOutcome{rank: 2, label: string(v), code: exitVulnerableFound}
@@ -132,7 +137,7 @@ func verdictRank(v Verdict) int {
 		return 3
 	case VerdictVulnerable:
 		return 2
-	case VerdictBenign:
+	case VerdictBenign, VerdictNotAnalysed:
 		return 1
 	default:
 		return 0

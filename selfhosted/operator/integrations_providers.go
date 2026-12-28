@@ -118,6 +118,8 @@ func ssoSpec(name, title string, plan func(e integrationEnv, o *integrationOptio
 		}, inputs...),
 		flags: func(f *flagNames, o *integrationOptions) {
 			f.str(&o.adminGroup, "admin-group", "", "group whose members are administrators (adds it to identity.roleMapping with role admin); with Entra ID, its object id, or its name with --use-az")
+			f.str(&o.memberGroup, "member-group", "", memberGroupUsage)
+			f.str(&o.defaultRole, "default-role", "", defaultRoleUsage)
 			f.boolean(&o.replaceDex, "replace-dex", "confirm that the provider replaces the Dex sign-in of the release: Dex sign-in stops at the upgrade")
 			f.str(&o.adminSubject, "admin-subject", "", "subject of the first administrator (admin.subject); with Entra ID, the object id of the person")
 			if flags != nil {
@@ -407,6 +409,9 @@ func jiraPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) 
 			"With --apply, this command makes the Forge app files in " + o.appDir + ", then registers and deploys the app with the Forge CLI. It reuses the app of that folder.",
 			jiraInstallStep(o),
 		}, plan.steps[3], "Give this command the client id and the client secret of the OAuth 2.0 integration.")
+		if o.jiraSite != "" {
+			plan.next = append(plan.next, "to connect Confluence too, run forge install --product Confluence --site "+o.jiraSite+" --environment production in the folder "+o.appDir+": the command installs the app for Jira only.")
+		}
 		plan.create = forgeEnsureApp
 		plan.hand, plan.asks = plan.steps[2:], []string{"client-id", "client-secret"}
 		if o.jiraSite == "" {
@@ -420,7 +425,7 @@ func jiraPlan(e integrationEnv, o *integrationOptions) (integrationPlan, error) 
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Folder %s exists: the command keeps it as it is.\n", o.appDir)
 			return nil
 		}
-		chart, cleanup, err := s.installedChart(cmd, k)
+		chart, cleanup, err := s.scriptChart(cmd, k)
 		if err != nil {
 			return err
 		}
@@ -478,22 +483,13 @@ func oidcRedirects(e integrationEnv) []string {
 // ssoPlan is the plan of every provider: the redirect URIs, identity.mode
 // oidc with the issuer, and the administrator of the flags.
 func ssoPlan(e integrationEnv, o *integrationOptions, issuer string, steps []string, open string) (integrationPlan, error) {
-	values := map[string]any{"identity.mode": "oidc"}
+	values, err := roleOptions{adminGroup: o.adminGroup, memberGroup: o.memberGroup, defaultRole: o.defaultRole}.values(e.computed)
+	if err != nil {
+		return integrationPlan{}, err
+	}
+	values["identity.mode"] = "oidc"
 	if issuer != "" {
 		values["identity.issuerURL"] = issuer
-	}
-	if o.adminGroup != "" {
-		mapping, _ := valueTree{e.computed}.get("identity.roleMapping")
-		list, _ := mapping.([]any)
-		list = slices.Clone(list)
-		entry := map[string]any{"group": o.adminGroup, "role": "admin"}
-		if !slices.ContainsFunc(list, func(item any) bool {
-			m, _ := item.(map[string]any)
-			return m["group"] == o.adminGroup && m["role"] == "admin"
-		}) {
-			list = append(list, entry)
-		}
-		values["identity.roleMapping"] = list
 	}
 	if o.adminSubject != "" {
 		values["admin.subject"] = o.adminSubject
@@ -652,8 +648,10 @@ func mappedGroups(e integrationEnv, o *integrationOptions) []string {
 			groups = append(groups, group)
 		}
 	}
-	if o.adminGroup != "" && !slices.Contains(groups, o.adminGroup) {
-		groups = append(groups, o.adminGroup)
+	for _, group := range []string{o.adminGroup, o.memberGroup} {
+		if group != "" && !slices.Contains(groups, group) {
+			groups = append(groups, group)
+		}
 	}
 	return groups
 }

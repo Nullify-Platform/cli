@@ -173,6 +173,10 @@ func checkCloudIdentities(ctx context.Context, k *kube, values *chartValues, r *
 	}
 }
 
+// manifestModules are the Terraform modules with the output cluster_manifest: the cluster objects that the
+// release needs and the chart does not own.
+var manifestModules = []string{"eks", "aks", "oke", "iks"}
+
 // checkTerraformModule fails when the planned release does not work with the
 // cloud resources of the install until its Terraform module is applied, and
 // warns when they come from another revision of the module. The modules of
@@ -191,9 +195,14 @@ func checkTerraformModule(ctx context.Context, k *kube, values *chartValues, r *
 		module = firstNonEmpty(needed.Module, cloudModule(values))
 	}
 	released := values.facts.TerraformModules[module]
+	manifest := ""
+	if slices.Contains(manifestModules, module) {
+		manifest = "; terraform output -raw cluster_manifest | kubectl apply -f -"
+	}
 	fix := fmt.Sprintf("nullify selfhosted release download %s unpacks the modules of the release. Copy your variables, backend and state files to its %s module, then run there: "+
-		"terraform init; terraform plan -out=upgrade.tfplan (read the plan); terraform apply upgrade.tfplan; terraform output -raw values_overlay > values-infra.yaml. "+
-		"Then run this command again with -f values-infra.yaml and your other values files. See "+terraformUpgradeDocs, firstNonEmpty(values.facts.Version, "<version>"), module)
+		"terraform init; terraform plan -var-file=nullify.tfvars -out=upgrade.tfplan (use the name of your own variables file: without it, the plan removes the database. Read the plan); "+
+		"terraform apply upgrade.tfplan; terraform output -raw values_overlay > values-infra.yaml%s. "+
+		"Then run this command again with -f values-infra.yaml and your other values files. See "+terraformUpgradeDocs, firstNonEmpty(values.facts.Version, "<version>"), module, manifest)
 	ownResources := ". If you made them yourself, compare them with the module and set advanced.install.terraformModule to none"
 	switch {
 	case needed.Module != "":
@@ -250,9 +259,13 @@ func checkInstalledPods(ctx context.Context, k *kube, values *chartValues, ident
 
 // checkInstalledIdentities is checkCloudIdentities for the installed release.
 func checkInstalledIdentities(ctx context.Context, k *kube, values *chartValues, r *report) {
-	manifest, err := k.helm(ctx, "get", "manifest", k.release)
+	manifest, err := helmManifest(ctx, k)
+	if errors.Is(err, errNoHelmRecord) {
+		r.notChecked(identityCheck, errNoHelmRecord.Error(), "")
+		return
+	}
 	if err != nil {
-		r.fail(identityCheck, "read the manifest of the release: "+err.Error())
+		r.fail(identityCheck, err.Error())
 		return
 	}
 	installed := *values

@@ -52,6 +52,7 @@ const (
 	operationUninstall = "uninstall"
 	operationUnlock    = "unlock"
 	operationRotate    = "secrets rotate"
+	operationKeys      = "keys rotate"
 	operationConfig    = "configuration change"
 
 	operationSecretsInit    = "secrets init"
@@ -84,6 +85,11 @@ type journal struct {
 	ValuesSHA256  []string `json:"valuesSHA256,omitempty"`
 	Set           []string `json:"set,omitempty"`
 	BackupDir     string   `json:"backupDir,omitempty"`
+	// BackupInCluster is true when the backup of the upgrade is a run of the
+	// backup CronJob, and BackupStamp names its folder. A rollback to such a
+	// backup has the stamp too.
+	BackupInCluster bool   `json:"backupInCluster,omitempty"`
+	BackupStamp     string `json:"backupStamp,omitempty"`
 	// BackupTooLate is true when the backup of the upgrade started after the
 	// migrations, so it holds the new schema and cannot take the upgrade back.
 	BackupTooLate bool `json:"backupTooLate,omitempty"`
@@ -100,6 +106,9 @@ type journal struct {
 	// a resume keeps.
 	AllowDowngrade       bool `json:"allowDowngrade,omitempty"`
 	AllowDataStoreChange bool `json:"allowDataStoreChange,omitempty"`
+	// MoveObjectStore is true when the upgrade copies the files of the object store
+	// to another one.
+	MoveObjectStore bool `json:"moveObjectStore,omitempty"`
 	// TargetRevision is the helm revision that a rollback goes back to.
 	TargetRevision int `json:"targetRevision,omitempty"`
 	// Removed names the objects of the interrupted upgrade that a rollback
@@ -129,12 +138,20 @@ type journal struct {
 	// no migration and a helm rollback is safe.
 	MigrationKey       string `json:"migrationKey,omitempty"`
 	TargetMigrationKey string `json:"targetMigrationKey,omitempty"`
+	// KeepsSchema is true when the signed release.json of the target says that
+	// the installed release can run on the data of the target.
+	KeepsSchema bool `json:"keepsSchema,omitempty"`
 	// SavedSecrets maps each Secret that a restore replaced to the Secret
 	// with its data from before the restore.
 	SavedSecrets map[string]string `json:"savedSecrets,omitempty"`
 	// LoadStarted is true when a restore or a rollback started to load the
 	// databases, so they can hold the backup in part and need its keys.
 	LoadStarted bool `json:"loadStarted,omitempty"`
+	// RestoreJob is the name and the uid of the Job that loads a scheduled backup,
+	// as name/uid. It can still run after the CLI ended.
+	RestoreJob string `json:"restoreJob,omitempty"`
+	// Archive is set for a restore of a CloudNativePG cluster to a point in time.
+	Archive *archiveRestore `json:"archive,omitempty"`
 	// RolledBack tells how a failed upgrade was undone: backup (databases
 	// and chart) or helm (chart only).
 	RolledBack string `json:"rolledBack,omitempty"`
@@ -305,13 +322,29 @@ func (j *journal) continueCommand() string {
 	case j.continues(operationUpgrade):
 		return j.resumeCommand("upgrade")
 	case j.continues(operationRollback):
-		return "nullify selfhosted rollback --backup " + shellWord(j.BackupDir)
+		return j.rollbackCommand()
+	case j.continues(operationRestore) && j.Archive != nil:
+		return "nullify selfhosted restore --point-in-time " + shellWord(j.Archive.Target) + j.RepeatFlags
 	case j.continues(operationRestore) && filepath.IsAbs(j.BackupDir):
 		return "nullify selfhosted restore --from " + shellWord(j.BackupDir) + j.RepeatFlags
 	case j.continues(operationRestore):
 		return "nullify selfhosted restore --stamp " + shellWord(j.BackupDir) + j.RepeatFlags
 	}
 	return startAndUnlock
+}
+
+// rollbackCommand returns the command that takes the release back to the backup
+// of the journal.
+func (j *journal) rollbackCommand() string {
+	if j.BackupStamp != "" {
+		return "nullify selfhosted rollback --stamp " + shellWord(j.BackupStamp)
+	}
+	return "nullify selfhosted rollback --backup " + shellWord(j.BackupDir)
+}
+
+// backupName names the backup of the upgrade in a message.
+func (j *journal) backupName() string {
+	return firstNonEmpty(j.BackupStamp, j.BackupDir)
 }
 
 // resumeAsks tells how to confirm resumeCommand("upgrade").
@@ -401,14 +434,19 @@ func (j *journal) migrationsStarted() bool {
 // migrateUpRan reports that migrate up started for an upgrade to another schema.
 // Until helm makes a new revision, the release is the earlier one.
 func (j *journal) migrateUpRan() bool {
-	sameSchema := j.MigrationKey != "" && j.MigrationKey == j.TargetMigrationKey
-	return j.Operation == operationUpgrade && j.step(stepMigrate).State != "" && !sameSchema
+	return j.Operation == operationUpgrade && j.step(stepMigrate).State != "" && !j.sameSchema()
+}
+
+// sameSchema reports that the release from before the upgrade can run on the
+// databases after it.
+func (j *journal) sameSchema() bool {
+	return j.KeepsSchema || j.MigrationKey != "" && j.MigrationKey == j.TargetMigrationKey
 }
 
 // takesBack reports that the backup of the upgrade has the databases from
 // before the migrations.
 func (j *journal) takesBack() bool {
-	return j.BackupDir != "" && !j.SkipDatabases && !j.BackupTooLate
+	return j.backupName() != "" && !j.SkipDatabases && !j.BackupTooLate
 }
 
 // startMigrateUp records the start of migrate up, and keeps the time of the first
@@ -451,7 +489,7 @@ func (j *journal) revertHint(k *kube) string {
 		return ""
 	}
 	if j.takesBack() && j.stepDone(stepBackup) {
-		return fmt.Sprintf(", or revert data and chart with nullify selfhosted rollback --backup %s (the preview prints how to confirm it; it %s)", shellWord(j.BackupDir), replacesData)
+		return fmt.Sprintf(", or revert data and chart with %s (the preview prints how to confirm it; it %s)", j.rollbackCommand(), replacesData)
 	}
 	if j.FromRevision > 0 {
 		return fmt.Sprintf(", or revert it: stop the workloads with nullify selfhosted maintenance on --apply, restore the provider snapshot of the databases taken before the upgrade, run nullify selfhosted migrate reset-runtime --apply, "+
@@ -542,10 +580,11 @@ func (j *journal) write(ctx context.Context, k *kube, now time.Time) error {
 	if err != nil {
 		return fmt.Errorf("encode the maintenance journal: %w", err)
 	}
+	labels, annotations := secretMetadata(k.release)
 	manifest, err := json.Marshal(map[string]any{
 		"apiVersion": "v1",
 		"kind":       "ConfigMap",
-		"metadata":   map[string]any{"name": maintenanceName(k.release), "labels": secretLabels(k.release)},
+		"metadata":   map[string]any{"name": maintenanceName(k.release), "labels": labels, "annotations": annotations},
 		"data":       map[string]string{journalKey: string(data)},
 	})
 	if err != nil {
@@ -611,12 +650,12 @@ func (j *journal) print(w io.Writer) {
 	if j.From != "" || j.To != "" {
 		_, _ = fmt.Fprintf(w, "  from %s to %s\n", firstNonEmpty(j.From, "unknown"), firstNonEmpty(j.To, j.ChartVersion, "unknown"))
 	}
-	if j.BackupDir != "" {
+	if j.backupName() != "" {
 		note := ""
 		if j.BackupTooLate {
 			note = " (made after the migrations started, so it cannot take the upgrade back)"
 		}
-		_, _ = fmt.Fprintf(w, "  backup %s%s\n", j.BackupDir, note)
+		_, _ = fmt.Fprintf(w, "  backup %s%s\n", j.backupName(), note)
 	}
 	if len(j.Removed) > 0 {
 		_, _ = fmt.Fprintf(w, "  deletes the objects of the interrupted upgrade: %s\n", strings.Join(j.Removed, ", "))

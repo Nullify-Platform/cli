@@ -66,6 +66,14 @@ Pin a release, for example in CI:
 curl -sSfL https://raw.githubusercontent.com/Nullify-Platform/cli/main/install.sh | sh -s -- --version v0.28.0
 ```
 
+Install from an internal copy, for a network with no route to GitHub. Put `checksums.txt`, its signature files and the archives of the release under `<url>/<tag>/`, with the file names of the GitHub release:
+
+```sh
+sh install.sh --base-url https://files.example.com/nullify-cli --version v1.2.3
+```
+
+`NULLIFY_CLI_DOWNLOAD_URL` sets the same address. It must use https and needs `--version`. The checks of the installer stay the same.
+
 The installer writes `nullify` to `/usr/local/bin` when it can, otherwise to `~/.local/bin`. Without `--version` it asks the GitHub API for the latest release; set `GITHUB_TOKEN` to avoid that API's rate limit on shared CI runners. Unknown options are an error, and `--help` lists the options.
 
 The installer always checks the archive against the release's SHA-256 checksums. When [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2.6 or later is installed, it also checks the Sigstore signature of `checksums.txt`, and stops if the signature does not verify or is missing from a release that should have one. Add `--require-signature` to stop also when cosign is missing or older.
@@ -172,7 +180,7 @@ The installer verifies SHA-256 checksums automatically and refuses an archive wi
 
 ### Upgrade
 
-The CLI updates itself, like Claude Code. At most every 6 hours, a command run in a terminal starts a background process that asks GitHub for the latest release. When it is newer, the process downloads the archive for your platform and installs it only if all of these hold:
+The CLI updates itself, like Claude Code. At most every 6 hours, a command run in a terminal starts a background process that asks GitHub for the latest release. When the selected host is a self-hosted installation, the process asks the installation which CLI version it ships and uses that release, so that the CLI does not get ahead of the API; an installation that names no version gets no automatic update. When the release is newer than the running CLI, the process downloads the archive for your platform and installs it only if all of these hold:
 
 - the release tag and the release's `checksums.txt` carry a keyless [Sigstore](https://www.sigstore.dev/) signature of this repository's release workflow on `main`
 - the archive matches its SHA-256 in `checksums.txt`
@@ -180,7 +188,7 @@ The CLI updates itself, like Claude Code. At most every 6 hours, a command run i
 
 It then puts the new binary in place of the running one. The next command in a terminal prints one line that says what changed, or why the update could not finish; the same problem is told once. If the CLI cannot write to the directory that holds the binary, it prints the installer steps instead.
 
-`nullify update` installs the latest release now, with the same checks. `nullify update --check` only reports whether a newer release exists and prints the installer command pinned to it (on Windows, the steps for the zip). Update installations in the standard native package locations with their package manager or installer.
+`nullify update` installs that release now, with the same checks. `nullify update --version v1.2.3` installs the release that you name, also when it is older. Set `NULLIFY_DISABLE_AUTOUPDATE=1` to stay on it. `nullify update --check` only reports whether a newer release exists and prints the installer command pinned to it (on Windows, the steps for the zip). Update installations in the standard native package locations with their package manager or installer.
 
 On Windows, the updater keeps the previous executable beside the new one as `nullify.exe.old-<n>`. If replacement fails, it tries to restore that backup. If restoration also fails, the error gives the backup path so you can rename it to `nullify.exe` after closing running CLI processes.
 
@@ -265,6 +273,32 @@ You can type and edit a prompt while the full-screen chat connects in the backgr
 **Commands and keys.** Type `/help` in the chat for everything. The main ones: `/clear` starts a new chat, `/resume` opens an earlier one, `/status` shows the connection and settings, `/approvals` reviews actions that wait for you, `@` points at a file, `!` runs a command yourself and shares its output, esc stops the reply, and ctrl+c twice exits.
 
 **Limits.** With an API token (`NULLIFY_TOKEN`), the chat has no local tools and works for GitHub organisations only. Print mode (`-p`) cannot ask, so it refuses actions that need approval. `-p -` reads up to 64 KiB from standard input, and a reply stops when Nullify sends no update for 2 minutes or runs for 16 minutes. Print mode exits 0 when the reply finishes, 1 when it fails or stops, 2 for sign-in or access, 3 for the network or a server error, and 4 for invalid flags or a prompt too large to send. The chat log is `~/.nullify/logs/chat.log`; `--debug` adds the connection, the frames and the sent actions, without tokens, cookies or message text.
+
+### Talk and dictate
+
+In the chat TUI, press **F6** with an empty draft or enter `/assistant` or
+`/talk` to start a question. With `NULLIFY_STT_CMD` configured, enter
+`/assistant voice` or `/talk voice` to dictate. Press **Esc** to cancel
+dictation. Review the transcript in the draft and press **Enter** to send.
+
+In the standalone `nullify talk` command, dictation works differently.
+
+Use `nullify talk --voice` for spoken replies, or enter `/voice on` during
+`nullify talk`. Use `/voice off` to return to typing. You can type a message
+even when spoken replies are on.
+
+For dictation, set `NULLIFY_STT_CMD` or pass `--stt-cmd` to override it.
+Use a trusted shell command that records one utterance, prints only the
+transcript to standard output and exits. Press Enter on an empty line to
+run it. **The transcript goes directly to the assistant.** Check how your
+chosen command handles microphone recordings before using it with sensitive data.
+
+On macOS, create a shortcut named **Nullify Dictate** in Shortcuts with
+the **Dictate Text** action. Return the dictated text as its output.
+
+```bash
+nullify talk --voice --stt-cmd 'shortcuts run "Nullify Dictate" --output-path -'
+```
 
 ## Managed tools
 
@@ -510,14 +544,18 @@ receive commands and recursive submodule pushes. Push submodules separately.
 
 The pre-push hook checks the actual destination and each outgoing commit,
 including files that a later commit removes. It requires your saved login.
-Use HTTPS or SSH repository URLs without embedded credentials. A blocking check
+Use HTTPS or SSH repository URLs without an embedded password. A user name, a
+port, `~user` paths and spaces in Azure DevOps project names are supported. An approved owner is the
+host, with its port when that is not the default, and the path before the repository name. A server
+that uses different addresses for HTTPS and SSH needs an entry for each, such as
+`git.example.com/scm/PROJ` and `git.example.com:7999/PROJ` for Bitbucket Data Center. A blocking check
 that cannot finish stops the push. New branches can include all reachable history.
 The scan limits are 512 commits, 5,000 changed paths and 64 MiB of file data.
 
 The secrets check runs Nullify’s credential rules locally on outgoing content and commit messages.
 It ignores inline suppression comments. It scans raw files and up to two levels
-of encoded text. It does not unpack archives. Only keyed identifiers and categorical
-features go to the workspace for triage. A missing verdict keeps the finding open.
+of encoded text. It does not unpack archives. The check runs only on your computer and sends
+no credential data to the workspace. It does not report a variable reference such as `${DB_PASSWORD}`.
 
 To request an exception for a blocked author or committer email, supply a short
 reason at the prompt. The request stops this push. Another administrator can
@@ -564,7 +602,7 @@ A finding blocks when its severity is at or above `--fail-on` (default `high`) a
 `nullify agent` starts, watches and controls the agent sessions of your organization, wherever they run: in the Nullify sandbox, or on a [linked laptop or server](#agent-hosts). You never need to say where a session runs. These commands need a Nullify server that supports cloud agents; on an older server they stop with `this Nullify server does not support cloud agents yet; it needs an update`.
 
 ```bash
-nullify agent start --repo acme/api --prompt "fix the flaky login test" --budget-usd 5
+nullify agent start --repo acme/api --prompt "fix the flaky login test" --budget-credits 5
 nullify agent start --template dep-upgrade --wait --json   # wait for the end; the exit code gives the result
 nullify agent list --needs-me                              # sessions that wait for you
 nullify agent show <session-id>                            # state, spend, changes and open requests
@@ -586,6 +624,12 @@ nullify agent delete <session-id>                          # a session that has 
 - **In the chat.** `/sandbox` and the agent list (F5 or `/agents`) show the sessions in the Nullify sandbox beside those of this machine.
 
 `nullify session` is different: it holds the native agent sessions of this machine and does not use Nullify.
+
+### Agent gateway tools
+
+Inside a linked agent session, use `nullify tool list` and `nullify tool call <name> --input '{}'`. For a stdio MCP client, use `nullify mcp serve --gateway`. These commands use the session proxy. The daemon requests a short-lived credential for the linked session and restricts that socket to the gateway MCP endpoint. If renewal fails, the call fails.
+
+Outside the proxy, sign in and select the organization that owns the live session. Use `nullify tool list --session <session-id>` or `nullify tool call <name> --session <session-id> --input '{}'`. The gateway checks your role and session permissions on each request.
 
 ## Agent hosts
 
@@ -610,6 +654,25 @@ The host token is stored in `~/.nullify/agent/host.json` (mode 0600) and is rene
 Sessions report in ACP from the Nullify agent, claude-code (hooks), codex (app-server), and cursor-agent and antigravity (print mode). An approval can be answered at the terminal or from any client; the first answer wins and the others close. A codex file change approval carries each file with its diff or new content, and a claude-code approval carries the complete tool input. A change or input over 1 MiB is left out, and the request says so. Terminal and browser streams need `full` sync on both the host and the organization.
 
 Only agent sessions link to Nullify. A shell, a gateway chat or a custom command stays on this machine. With more than one enrolment, the sessions you start go to the default instance: the first one you enrolled, or the one you enrol with `--default`. On a laptop, only its owner may answer, view a stream or type in one.
+
+To spread customer-funded machine sessions across existing Claude Code or Codex logins, add a `subscriptionPools` entry to `~/.nullify/agent/config.json` on each host. Keep the existing allowed roots and other settings. Use the exact enrolled instance key and list only profiles you own and can use on that machine.
+
+```json
+{
+  "subscriptionPools": {
+    "example.nullify.ai": {
+      "claude-code": ["work", "team"],
+      "codex": ["first", "second"]
+    }
+  }
+}
+```
+
+Sign in to each profile ahead of time using the provider's CLI with `CLAUDE_CONFIG_DIR=~/.nullify/subscriptions/claude/<name>` or `CODEX_HOME=~/.nullify/subscriptions/codex/<name>`. Keep the subscriptions directory, provider directory and profile directories private (0700 on Unix). Use lowercase letters, numbers, underscores and hyphens, starting with a letter or number, up to 64 characters. Empty lists, duplicate names, `default`, missing directories and symlinks are refused. A provider may still require sign-in if a saved login expires.
+
+The daemon reads the configuration for each linked launch. It picks the profile with the fewest starting or running sessions in its pool and rotates ties. The selected directory stays fixed until the session ends. This leaves the active profile unchanged. Local launches, gateway calls and sandbox guests keep their existing login behavior. Removing the pool affects future sessions. Each host counts its own sessions. Provider usage limits still apply.
+
+Only configure a pool when you trust everyone authorized to start sessions on that instance. All sessions run as the daemon's OS user and can access that user's files. Use separate OS accounts for separate trust boundaries.
 
 A browser stream shows the browser that the session itself started, and a port preview shows a port that the session's own processes listen on, on loopback. A dev server that runs in Docker is outside the session's processes, so it has no port preview.
 
@@ -672,6 +735,8 @@ nullify org use acme-web
 nullify findings --org acme-payments
 ```
 
+On a self-hosted installation, each organization has its own login. `nullify auth login --org globex` signs in to one organization and keeps the logins of the others. `nullify org use globex` changes the default, and starts the browser sign-in when you have no login for that organization yet. `--org` uses the login of the named organization for one command; without one it stops and prints the sign-in command. `nullify auth logout --org globex` removes one login. An MCP server uses the login of the organization that it started with.
+
 An API token (`NULLIFY_TOKEN`) belongs to one organization, and the server uses it when the command names none. With a token, only `--org`, `NULLIFY_ORG` and `NULLIFY_GITHUB_OWNER_ID` apply (the first two are looked up on the instance itself); `nullify org use`, the git remote and the prompt are for browser logins. An API token always needs your instance as the host (`--host` or `NULLIFY_HOST`), never `nullify.ai`. When `NULLIFY_TOKEN` is set it wins over your browser login, and `nullify auth status` says so.
 
 ### Upgrading from an earlier version
@@ -706,15 +771,14 @@ nullify auth login --host https://api.nullify.example.com
 nullify auth login --host https://tools.example.com:8443/nullify/api
 
 # Your install uses a certificate from a private certificate authority
-export NULLIFY_CA_BUNDLE=/etc/ssl/corp-ca.pem
-nullify auth login --host https://nullify.example.com/api
+nullify auth login --host https://nullify.example.com/api --ca-bundle /etc/ssl/corp-ca.pem
 ```
 
-A host outside `nullify.ai` must use `https`. Without a path, or with the path `/`, the API is at the root of the host. Any other path is a proxy prefix and must end in `/api`. A host name with no dot is a `nullify.ai` customer name; for an in-cluster service, give its full name (`https://nullify-api.nullify.svc`), a port other than 443 or a path that ends in `/api`. `--ca-bundle` (or `NULLIFY_CA_BUNDLE`) adds the certificates in a PEM file to the system ones for every request. `nullify integrate` writes its path into configurations that only you read; for a project configuration, which other people use too, set `NULLIFY_CA_BUNDLE` where the editor or agent starts. `NULLIFY_HOST`, API tokens (`NULLIFY_TOKEN`) and the GitHub Actions token exchange (`--github-token`) work the same way against a self-hosted install. `nullify open` opens the web app: `<domain>` for an API at `api.<domain>`, else the API's origin without its `/api` path.
+A host outside `nullify.ai` must use `https`. Without a path, or with the path `/`, the API is at the root of the host. Any other path is a proxy prefix and must end in `/api`. A host name with no dot is a `nullify.ai` customer name; for an in-cluster service, give its full name (`https://nullify-api.nullify.svc`), a port other than 443 or a path that ends in `/api`. `--ca-bundle` (or `NULLIFY_CA_BUNDLE`) adds the certificates in a PEM file to the system ones for every request. `nullify auth login`, `nullify auth switch --host` and `nullify init` save its path with the host, so editors, agent hooks and the daemon trust it too. For a fleet, set [`caBundle`](docs/managed-settings.md) in the managed settings. `NULLIFY_HOST` and API tokens (`NULLIFY_TOKEN`) work the same way against a self-hosted install. A self-hosted install does not exchange GitHub tokens (`--github-token`): in CI, set `NULLIFY_TOKEN` to the token of a service account. `nullify open` opens the web app: `<domain>` for an API at `api.<domain>`, else the API's origin without its `/api` path.
 
 #### Operate a Kubernetes release
 
-`nullify selfhosted` installs and operates a self-hosted release on Kubernetes. `nullify k8s` and `nullify self-hosted` are the same command. Install `kubectl` and `helm` on your PATH. Access comes from your Kubernetes credentials; an API login is not necessary. Set `--kube-context` (or `K8S_CONTEXT`, or an install profile) to select the cluster; a command that changes the cluster refuses to run on the current kubeconfig context without one. The release and namespace both default to `nullify`; set `--release` and `--namespace` for other installations. To use the same context and identity for both tools, the CLI ignores Helm's `HELM_KUBE*` and `HELM_NAMESPACE` overrides, and it does not give Nullify or GitHub tokens to `helm` or `kubectl`.
+`nullify selfhosted` installs and operates a self-hosted release on Kubernetes. `nullify self-hosted` is the same command. Install `kubectl` and `helm` on your PATH. Access comes from your Kubernetes credentials; an API login is not necessary. Set `--kube-context` (or `K8S_CONTEXT`, or an install profile) to select the cluster; a command that changes the cluster refuses to run on the current kubeconfig context without one. The release and namespace both default to `nullify`; set `--release` and `--namespace` for other installations. To use the same context and identity for both tools, the CLI ignores Helm's `HELM_KUBE*` and `HELM_NAMESPACE` overrides, and it does not give Nullify or GitHub tokens to `helm` or `kubectl`.
 
 For a first install, `setup` needs only the licence file. It confirms the context by name, detects the platform, asks only what it cannot detect, checks DNS, TLS, the registry pull and your database and object store before it changes anything, and with `--apply` installs, verifies and prints the URL. It is safe to run again: a setup that stopped continues from the failed step.
 
@@ -805,7 +869,7 @@ nullify auth switch
 | `nullify agent` | Start, watch and control agent sessions (see [Agent sessions](#agent-sessions)), and link this machine (see [Agent hosts](#agent-hosts)) |
 | `nullify review` | Security review of your local change (see [Security review of a change](#security-review-of-a-change)) |
 | `nullify init` | Interactive setup wizard (instance, auth, MCP config); asks before it writes each MCP config |
-| `nullify selfhosted` (`k8s`) | [Install, check and upgrade a self-hosted Kubernetes release](#operate-a-kubernetes-release) |
+| `nullify selfhosted` | [Install, check and upgrade a self-hosted Kubernetes release](#operate-a-kubernetes-release) |
 | `nullify status` | Security posture overview with finding counts by scanner |
 | `nullify findings` | List findings across all scanner types with filters (same as `nullify findings list`) |
 | `nullify findings allowlist` | Suppress a finding, with a required reason and allowlist type |
@@ -818,6 +882,7 @@ nullify auth switch
 | `nullify fix <finding-id>` | Generate an autofix for a finding and wait for it (`--create-pr` reports the pull request it opened, `--no-wait` returns at once) |
 | `nullify findings fix-status` / `fix-diff` | Read the state and pull requests of a finding's autofix run, or the change it proposes |
 | `nullify repos` | List every monitored repository |
+| `nullify repos current` | Show the repository of the git remote, its ID and whether it is monitored |
 | `nullify sbom get` | Get the latest SBOM of each project in a repository, or of one with `--project-id` |
 | `nullify threat list` / `get` / `create` | List, read or create threat investigations (`--severity` takes `critical`, `high`, `medium`, `low` or `informational`) |
 | `nullify threat catalog` / `investigate` / `remediate` | [Manage threats](#manage-nullify-from-the-command-line) |
@@ -834,6 +899,7 @@ nullify auth switch
 | `nullify actions` | List, answer, dismiss, snooze, reopen and assign action items |
 | `nullify pr-reviews` | List and start reviews, and exempt a pull request |
 | `nullify autofix` | List, retry and stop batches of fixes |
+| `nullify fix-work` | On a self-hosted installation: list, check again and end the fixes that are stuck (`--service sast` or `sca`) |
 
 ### Developer firewall package API
 
@@ -844,7 +910,7 @@ nullify auth switch
 | Command | Description |
 |---------|-------------|
 | `nullify auth login` | Authenticate via browser SSO; asks which organization to use when you have several; `--no-browser` (automatic over SSH) prints the address to open |
-| `nullify auth logout` | Clear stored credentials for a host |
+| `nullify auth logout` | Clear stored credentials for a host, or on a self-hosted installation the login of one organization |
 | `nullify auth status` | Show auth state, host, auth host, organization, and token expiry |
 | `nullify auth token` | Print raw access token to stdout (pipe-friendly) |
 | `nullify auth switch` | Switch active instance or list configured instances |
@@ -862,6 +928,7 @@ nullify auth switch
 | `nullify secrets scan-file` | Local secret scan of a single file or stdin buffer; no API call or network access |
 | `nullify scan start` / `status <scanId>` | Start a cloud scan, or check the status of one |
 | `nullify scan repository` | Scan the default branch of a repository (`--type` takes `sast`, `sca`, `secrets` or `scpm`) |
+| `nullify scan rescan-failed` | Scan the repositories again whose last scan failed or did not finish (`--service` and `--limit` select less) |
 | `nullify scan runs` | List a repository's scan runs (`--type` takes `sast`, `sca`, `sca_dependencies`, `sca_containers` or `secrets`) |
 
 ### CI/CD
@@ -874,7 +941,7 @@ nullify auth switch
 
 `ci gate` and `ci report` cover one repository. They read its ID from GitHub Actions (`GITHUB_REPOSITORY_ID`), GitLab CI (`CI_PROJECT_ID`), Bitbucket Pipelines (`BITBUCKET_REPO_UUID`) or Azure Pipelines with Azure Repos (`BUILD_REPOSITORY_ID`). Elsewhere, pass `--repository-id <provider repository ID>`, or `--all-repositories` to gate on every repository; with neither, they exit 4. `--severity-threshold` applies to every scanner; secrets findings, and findings of unknown severity, count at any threshold. Pentest, bug hunt and cloud findings have no repository, so they count in every repository's gate. Exit codes: 0 pass, 1 findings at or above the threshold, 2 authentication failed or a scanner refused access, 3 an API or network failure, 4 invalid flags, no repository ID, a repository that Nullify does not monitor or that the token cannot see, or no finished scan. An unmonitored repository has no findings, so it never passes. The same is true for a repository that the `--type` scanner, or without `--type` every scanner, never finished a scan of. When only some scanners have finished one, the result names the others in the line `Not scanned, so not covered`. A token that is limited to teams cannot see the scan state of a scanner without findings of its teams: the gate then passes and says `No scan state for this token`. To check this, both commands read the repository list, which needs the `config:read` permission. With a token that is limited to teams, findings that belong to other teams are not counted: use a token with full access for a complete gate. When the token cannot see the repository, the gate exits 4. `ci report` then lists the findings of its teams and says that it is not complete, if there are any and the provider repository ID is given.
 
-`deps analyze` reads the malware verdict and known vulnerabilities of each new or changed dependency from the Nullify dependency index. It fails (exit 1) when a dependency has no verdict, because the index is still analysing the version (pass `--wait` to wait for it) or has not analysed it, so a pass always means every dependency was judged benign. A benign version with a known vulnerability fails `--fail-on=vulnerable` (exit 10). Pass `--fail-on=none` to report without gating.
+`deps analyze` reads the malware verdict and known vulnerabilities of each new or changed dependency from the Nullify dependency index. It fails (exit 1) when a dependency has no verdict, because the index is still analysing the version (pass `--wait` to wait for it) or has not analysed it, so a pass always means every dependency was judged benign. A self-hosted installation has no malware analysis of packages: there the gate decides on known malicious packages and on advisories, says so, and reports the other versions as `not_analysed`. A benign version with a known vulnerability fails `--fail-on=vulnerable` (exit 10). Pass `--fail-on=none` to report without gating.
 
 ### Tooling
 
@@ -884,7 +951,7 @@ nullify auth switch
 | `nullify mcp login` | Sign in to the hosted MCP server for `nullify mcp serve --remote` |
 | `nullify completion` | Generate shell completions (bash, zsh, fish, powershell) |
 | `nullify api` | Direct API access, one command per API route (see [Command stability](#command-stability)) |
-| `nullify update` | Install the latest release now (`--check` only reports it) |
+| `nullify update` | Install the latest release now, or the release that your self-hosted installation ships (`--check` only reports it, `--version` names another one) |
 | `nullify version` | Show the version, commit, build date, Go version, and platform |
 
 ## Manage Nullify from the command line
@@ -897,6 +964,7 @@ nullify settings list
 nullify settings get pull-requests
 nullify settings set pull-requests prReviewsEnabled=true pushScansEnabled=true --dry-run
 nullify settings set manager automatedThreatInvestigations=true
+nullify settings set dependencies internalNamespaces=@@acme,go.acme.com/platform
 
 # Ways of working, for your organisation or for one team
 nullify ways-of-working set --file ways-of-working.md
@@ -924,7 +992,7 @@ nullify bughunt enable
 nullify pentest schedule set <application-id> --cadence weekly --first-run 2027-01-04 --credential <credential-id>
 ```
 
-A setting keeps its value unless you name it. Write `true` or `false` for a switch, commas between the items of a list, and JSON for a structured setting. `@file` reads a value from a file. `nullify settings set` prints each value before and after. If another person saved a change between the read and the write, sections that have a revision refuse the change: run the command again.
+A setting keeps its value unless you name it. Write `true` or `false` for a switch, commas between the items of a list, and JSON for a structured setting. `@file` reads a value from a file, and `@@` starts a value that itself begins with `@`, such as a package scope. `nullify settings set` prints each value before and after. If another person saved a change between the read and the write, sections that have a revision refuse the change: run the command again.
 
 ## Findings
 
@@ -976,7 +1044,7 @@ Raw API commands follow the API spec: `nullify api cspm create-allowlist-by-id`,
 
 ## Pentest Scans
 
-`nullify pentest` requests a pentest assessment of an application that is configured in Nullify, as the dashboard's **Request assessment** button does. Nullify reviews every request before the pentest runs, so the command returns with the scan awaiting review and no traffic sent to the target yet. The target must be confirmed as non-production.
+`nullify pentest` requests a pentest assessment of an application that is configured in Nullify, as the dashboard's **Request assessment** button does. Nullify reviews every request before the pentest runs, or on a self-hosted installation an administrator does. The command then returns with the scan awaiting review and no traffic sent to the target yet. The target must be confirmed as non-production.
 
 ```sh
 # The application's only deployment
@@ -1042,11 +1110,11 @@ The CLI includes a built-in [Model Context Protocol](https://modelcontextprotoco
 - **Remediate**: start AI-powered fixes, then follow them with `nullify_get_fix_status` and `nullify_get_fix_diff`
 - **Track**: campaigns, action items, SLA policies and threat investigations
 
-The hosted Nullify MCP server at `https://mcp.nullify.ai/mcp` is the recommended way to connect an AI tool: it needs no local binary and you sign in through your browser. The local server that `nullify mcp serve` runs without `--remote` is deprecated. It is still supported.
+On Nullify Cloud, the hosted Nullify MCP server at `https://mcp.nullify.ai/mcp` is the recommended way to connect an AI tool: it needs no local binary and you sign in through your browser. A self-hosted installation, and the Nullify plugins for Claude Code and Codex, use the local server that `nullify mcp serve` runs without `--remote`.
 
 The default tool set is read-only. `nullify mcp serve --tools findings-write` adds every tool that changes a finding: allowlist, fix, ticket, feedback, archive and false positive. `--tools default-write` is the default set plus those tools, starting a cloud scan and recording a threat investigation. `--tools all` has every tool. Every tool that changes state carries the destructive annotation, so a client can ask a person first. `spec/mcp-tools.tsv` lists every tool, its access and its tool sets.
 
-`nullify mcp serve --tools selfhosted` operates a self-hosted install through your kubeconfig and needs no Nullify login. Its tools (`selfhosted_status`, `selfhosted_logs` and others) run the matching `nullify selfhosted` command with JSON output and mask credentials. `selfhosted_health`, `selfhosted_doctor`, `selfhosted_diagnose` and `selfhosted_migrate_plan` create temporary Pods or Jobs in the cluster, so they carry no read-only hint. `--tools selfhosted-write` adds the tools that change the install in two steps: `selfhosted_plan` runs the dry run of an install, upgrade, migration, backup, restore, rollback, licence install, maintenance switch or pull secret refresh and returns a `plan_id`, a summary and a preview; `selfhosted_apply` runs that plan with the same `action` and `args` and `confirm: true`. A plan expires after 10 minutes, runs once, and is refused when the install or a local file argument changed after it. A cancelled apply does not stop the change: a long change returns an `operation_id` that `selfhosted_apply_status` reads. Uninstall, purge, key rotation and forced actions are not available as tools.
+`nullify mcp serve --tools selfhosted` operates a self-hosted install through your kubeconfig and needs no Nullify login. Its tools (`selfhosted_status`, `selfhosted_logs` and others) run the matching `nullify selfhosted` command with JSON output and mask credentials. `selfhosted_health`, `selfhosted_doctor`, `selfhosted_diagnose` and `selfhosted_migrate_plan` create temporary Pods or Jobs in the cluster, so they carry no read-only hint. `--tools selfhosted-write` adds the tools that change the install in two steps: `selfhosted_plan` runs the dry run of an install, upgrade, migration, backup, restore, rollback, licence install, maintenance switch or pull secret refresh and returns a `plan_id`, a summary and a preview; `selfhosted_apply` runs that plan with the same `action` and `args` and `confirm: true`. A plan expires after 10 minutes, runs once, and is refused when the install or a local file argument changed after it. A cancelled apply does not stop the change. A long change, check or dry run returns an `operation_id` that `selfhosted_apply_status` reads. Uninstall, purge, key rotation and forced actions are not available as tools.
 
 `nullify mcp serve --remote` runs no tools itself: it relays to the hosted server at `https://mcp.nullify.ai/mcp` (`--remote-url` names another `nullify.ai` server), for a client that starts MCP servers only over stdio. A client that connects to an MCP server over HTTP can use the hosted server directly and needs no relay. The relay signs in to the hosted server in your browser as its own OAuth client, not with your `nullify auth login` session, and keeps that sign-in in `~/.nullify/mcp-remote.json`. Run `nullify mcp login` first when your client gives an MCP server little time to start. For automation without a browser, set `NULLIFY_MCP_TOKEN` to a token for the hosted server: the relay then sends only that token, never signs in or refreshes, and does not write it to disk. `--tools` and `--repo` apply only to the local server.
 
@@ -1056,7 +1124,7 @@ The default tool set is read-only. `nullify mcp serve --tools findings-write` ad
 
 | Tool | How to add the server |
 |------|-----------------------|
-| Claude Code | Install the [Nullify Claude Code plugin](integrations/claude-code/), which connects to the hosted server at `https://mcp.nullify.ai/mcp`, or `claude mcp add --scope user nullify -- nullify mcp serve`, or `.mcp.json` in the project root with the `mcpServers` snippet below |
+| Claude Code | Install the [Nullify Claude Code plugin](integrations/claude-code/), which starts the local server, or `claude mcp add --scope user nullify -- nullify mcp serve`, or `.mcp.json` in the project root with the `mcpServers` snippet below |
 | Codex | Install the [Nullify Codex plugin](integrations/codex/) from the public Git marketplace, or run `nullify integrate codex` to configure MCP directly |
 | Cursor | `.cursor/mcp.json` with the `mcpServers` snippet below |
 | VS Code | `.vscode/mcp.json` with the `servers` snippet below |
@@ -1160,7 +1228,7 @@ Host resolution priority:
 2. `NULLIFY_HOST` environment variable
 3. Config file (`~/.nullify/config.json`)
 
-When the host is `nullify.ai`, the CLI signs in and refreshes tokens on nullify.ai and sends data requests to the selected organization's instance. GitHub Actions token exchange (`--github-token`) needs your instance host, not `nullify.ai`.
+When the host is `nullify.ai`, the CLI signs in and refreshes tokens on nullify.ai and sends data requests to the selected organization's instance. The GitHub token exchange in GitHub Actions (`--github-token`) needs your Nullify Cloud instance host, not `nullify.ai`.
 
 ### Global Flags
 
@@ -1172,7 +1240,7 @@ When the host is `nullify.ai`, the CLI signs in and refreshes tokens on nullify.
 | `--verbose, -v` | Enable verbose logging | `false` |
 | `--debug, -d` | Enable debug logging | `false` |
 | `--nullify-token` | API token (overrides stored credentials) | |
-| `--github-token` | GitHub Actions job token (auto-exchanged for Nullify token) | |
+| `--github-token` | GitHub user token to exchange for a Nullify token (Nullify Cloud, in GitHub Actions) | |
 
 ## Requirements
 

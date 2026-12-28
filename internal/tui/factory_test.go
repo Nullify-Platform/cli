@@ -34,7 +34,7 @@ func TestPersonaModesWelcomeStatusHomeAndHotSwitch(t *testing.T) {
 		return auth.SelectModeIn(dir, mode)
 	}
 	opts.Budget = func(context.Context) (BudgetStatus, error) {
-		return BudgetStatus{DailySpentCents: 420, DailyLimitCents: 2500, SoftWarning: true}, nil
+		return BudgetStatus{DailySpentMicrocredits: 4_200_000, DailyLimitMicrocredits: 25_000_000, SoftWarning: true}, nil
 	}
 	opts.HomeWidgets = func(_ context.Context, mode auth.PersonaMode) ([]HomeSection, error) {
 		if mode == auth.ModeDev {
@@ -71,7 +71,7 @@ func TestPersonaModesWelcomeStatusHomeAndHotSwitch(t *testing.T) {
 	require.NotNil(t, budgetCmd)
 	next, _ := m.Update(budgetCmd())
 	m = next.(model)
-	require.Contains(t, ansi.Strip(m.statusView()), "AI $4.20/$25 (16%) !")
+	require.Contains(t, ansi.Strip(m.statusView()), "AI 4.2/25 credits (16%) !")
 
 	// Refresh Home in Dev mode: reviews and tickets prioritized before inbox/campaigns.
 	m, homeCmd := runHome(m, "")
@@ -227,15 +227,15 @@ func TestMultiAgentFleetRailOverlayAndActions(t *testing.T) {
 			ID: "sbx-1", Name: "fix-sqli", Target: FleetTargetSandbox, Host: "k8s-us-east",
 			Backend: "claude-code", Model: "sonnet", Status: FleetStatusRunning,
 			StartedAt: now.Add(-2 * time.Minute), UpdatedAt: now.Add(-10 * time.Second),
-			LiveLine: "Running go test ./...", ProgressPct: 65, SpentCents: 145,
+			LiveLine: "Running go test ./...", ProgressPct: 65, SpentMicrocredits: 1_450_000,
 			DiffSummary: "2 files +18 -4", Output: "Patched SQL query in users.go",
 		},
 		{
 			ID: "dmn-1", Name: "office2-build", Target: FleetTargetDaemon, Host: "office2",
 			Backend: "codex", Model: "gpt-5", Status: FleetStatusNeedsApproval,
 			StartedAt: now.Add(-5 * time.Minute), UpdatedAt: now.Add(-2 * time.Second),
-			PendingApproval: &FleetApproval{ID: "apr-9", Summary: "Run git push origin feat/fix"},
-			SpentCents:      80,
+			PendingApproval:   &FleetApproval{ID: "apr-9", Summary: "Run git push origin feat/fix"},
+			SpentMicrocredits: 800_000,
 		},
 		{
 			ID: "sbx-2", Name: "paused-job", Target: FleetTargetSandbox, Host: "k8s-us-east",

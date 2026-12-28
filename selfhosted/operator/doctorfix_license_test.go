@@ -19,7 +19,7 @@ import (
 func TestDoctorLicenseFixWritesTheSecretOfTheReleaseInLicenceOrder(t *testing.T) {
 	issued := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 	expires := time.Date(2027, 6, 1, 0, 0, 0, 0, time.UTC)
-	installedClaims := LicenseClaims{ID: "lic-1", Serial: 1, IssuedAt: issued, ExpiresAt: expires}
+	installedClaims := LicenseClaims{ID: "lic-1", IssuedAt: issued, ExpiresAt: expires}
 	installedFile := writeLicenseFile(t, installedClaims)
 	installedRaw, err := os.ReadFile(installedFile)
 	require.NoError(t, err)
@@ -30,8 +30,8 @@ func TestDoctorLicenseFixWritesTheSecretOfTheReleaseInLicenceOrder(t *testing.T)
 		claims  LicenseClaims
 		wantFix bool
 	}{
-		{name: "a renewal of the limits with the same expiry", claims: LicenseClaims{ID: "lic-2", Serial: 2, IssuedAt: issued.AddDate(0, 3, 0), ExpiresAt: expires}, wantFix: true},
-		{name: "an older licence with a later expiry", claims: LicenseClaims{ID: "lic-0", Serial: 0, IssuedAt: issued.AddDate(-1, 0, 0), ExpiresAt: expires.AddDate(1, 0, 0)}},
+		{name: "a renewal of the limits with the same expiry", claims: LicenseClaims{ID: "lic-2", IssuedAt: issued.AddDate(0, 3, 0), ExpiresAt: expires}, wantFix: true},
+		{name: "an older licence with a later expiry", claims: LicenseClaims{ID: "lic-0", IssuedAt: issued.AddDate(-1, 0, 0), ExpiresAt: expires.AddDate(1, 0, 0)}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -56,8 +56,8 @@ func TestDoctorLicenseFixWritesTheSecretOfTheReleaseInLicenceOrder(t *testing.T)
 }
 
 func TestDoctorLicenseFixChecksTheSettingsOfTheKeptLicence(t *testing.T) {
-	older := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a", BillingModes: []string{"local"}}
-	newer := LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", BillingModes: []string{"remote"}}
+	older := LicenseClaims{ID: "lic-1", InstallID: "install-a", BillingModes: []string{"local"}}
+	newer := LicenseClaims{ID: "lic-2", InstallID: "install-a", BillingModes: []string{"remote"}}
 	tests := []struct {
 		name        string
 		installed   map[string][]byte
@@ -72,7 +72,7 @@ func TestDoctorLicenseFixChecksTheSettingsOfTheKeptLicence(t *testing.T) {
 		{name: "a licence Secret that cannot be read stops the fix", secretExit: 1, file: older,
 			wantDetail: "Secret nullify-license cannot be read", wantCommand: "--namespace nullify get secret nullify-license"},
 		{name: "a newer file that changes the billing mode upgrades the release", installed: licenceSecret(t, LicenseClaims{ID: "lic-0", InstallID: "install-a", BillingModes: []string{"remote"}}, "cred", true),
-			file: LicenseClaims{ID: "lic-3", Serial: 3, InstallID: "install-a", BillingModes: []string{"local"}}, wantDetail: "The licence changes", wantCommand: "license install"},
+			file: LicenseClaims{ID: "lic-3", InstallID: "install-a", BillingModes: []string{"local"}}, wantDetail: "The licence changes", wantCommand: "license install"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -94,9 +94,9 @@ func TestDoctorLicenseFixChecksTheSettingsOfTheKeptLicence(t *testing.T) {
 }
 
 func TestDoctorLicenseFixNeedsTheValuesOfTheRelease(t *testing.T) {
-	first := secretObject(t, licenceSecret(t, LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a"}, "cred", true))
-	newerInvalid := secretObject(t, licenceSecret(t, LicenseClaims{ID: "lic-3", Serial: 3, InstallID: "install-a", Region: "nowhere-1"}, "", false))
-	renewal := LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", BillingModes: []string{"remote"}}
+	first := secretObject(t, licenceSecret(t, LicenseClaims{ID: "lic-1", InstallID: "install-a"}, "cred", true))
+	newerInvalid := secretObject(t, licenceSecret(t, LicenseClaims{ID: "lic-3", InstallID: "install-a", Region: "nowhere-1"}, "", false))
+	renewal := LicenseClaims{ID: "lic-2", InstallID: "install-a", BillingModes: []string{"remote"}}
 	tests := []struct {
 		name        string
 		values      response
@@ -121,11 +121,11 @@ func TestDoctorLicenseFixNeedsTheValuesOfTheRelease(t *testing.T) {
 			values:   response{exit: 1, stderr: "Error: release: not found"},
 			releases: response{out: "[]"},
 			wantSafe: true, wantCommand: "license install", wantFile: true, wantRun: true},
-		{name: "a licence with settings that cannot be read stops the fix", file: LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", Region: "nowhere-1"}, installed: first,
+		{name: "a licence with settings that cannot be read stops the fix", file: LicenseClaims{ID: "lic-2", InstallID: "install-a", Region: "nowhere-1"}, installed: first,
 			values:     response{out: `{"billing":{"mode":"remote"}}`},
 			releases:   response{out: `[{"name":"nullify"}]`},
 			wantDetail: "the settings of licence lic-2 cannot be read", wantCommand: "nullify selfhosted license show", wantFile: true},
-		{name: "a kept newer licence with settings that cannot be read is shown from the Secret", file: LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", BillingModes: []string{"remote"}},
+		{name: "a kept newer licence with settings that cannot be read is shown from the Secret", file: LicenseClaims{ID: "lic-2", InstallID: "install-a", BillingModes: []string{"remote"}},
 			installed:  newerInvalid,
 			values:     response{out: `{"billing":{"mode":"remote"}}`},
 			releases:   response{out: `[{"name":"nullify"}]`},

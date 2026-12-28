@@ -39,7 +39,7 @@ func newSigner(t *testing.T) signer {
 	require.NoError(t, err)
 	der, err := x509.MarshalPKIXPublicKey(&private.PublicKey)
 	require.NoError(t, err)
-	key := trust.Key{PublicKey: &private.PublicKey, Fingerprint: fmt.Sprintf("%x", sha256.Sum256(der))}
+	key := trust.Key{PublicKey: &private.PublicKey, Purpose: trust.PurposeRelease, Fingerprint: fmt.Sprintf("%x", sha256.Sum256(der))}
 	return signer{private: private, key: key}
 }
 
@@ -71,8 +71,11 @@ type entry struct {
 	linkname string
 }
 
-// fixture is a release 1.3.0 whose offline bundle holds release.json, the chart, an index and the OCI layout
-// of one image saved with its signature.
+// arm64Format is the bundle.json of a bundle with the arm64 images.
+const arm64Format = `{"format":"nullify-offline-bundle/v2","architecture":"arm64"}`
+
+// fixture is a release 1.3.0 whose arm64 offline bundle holds release.json, the chart, an index and the OCI layout
+// of the image of nullify/api with its signature.
 type fixture struct {
 	signer   signer
 	manifest *release.Manifest
@@ -88,10 +91,8 @@ func newFixture(t *testing.T, generated time.Time) *fixture {
 	require.NoError(t, err)
 	sigImage, err := random.Image(64, 1)
 	require.NoError(t, err)
-	digest, err := image.Digest()
-	require.NoError(t, err)
 
-	archive := []byte("chart archive")
+	archive := chartArchive(t, string(mustJSON(t, map[string]map[string]string{pinnedDigest("a"): {"arm64": digestOf(t, image)}})))
 	m := &release.Manifest{
 		SchemaVersion: release.SchemaV2,
 		Version:       "1.3.0",
@@ -100,7 +101,7 @@ func newFixture(t *testing.T, generated time.Time) *fixture {
 			Reference: "oci://registry.example.com/nullify/charts/nullify", Version: "1.3.0",
 			Digest: "sha256:" + hex.EncodeToString(make([]byte, 32)), ArchiveSHA256: sha256Hex(archive),
 		},
-		Images:  []release.Image{{Name: "api", Digest: digest.String()}},
+		Images:  []release.Image{{Name: "api", Digest: pinnedDigest("a")}},
 		Signing: release.Signing{KeyFingerprint: s.key.Fingerprint, Algorithm: release.SigningAlgorithm},
 	}
 	raw := mustJSON(t, m)
@@ -108,28 +109,26 @@ func newFixture(t *testing.T, generated time.Time) *fixture {
 		{Version: "1.3.0", PublishedAt: generated, ReleaseJSONSHA256: sha256Hex(raw)},
 	}})
 
-	top := "nullify-1.3.0-offline/"
+	top := "nullify-1.3.0-offline-arm64/"
 	entries := []entry{
 		{name: top, typeflag: tar.TypeDir},
 		{name: top + "release.json", typeflag: tar.TypeReg, data: raw},
 		{name: top + "release.json.sig", typeflag: tar.TypeReg, data: s.sign(t, raw)},
 		{name: top + "nullify-1.3.0.tgz", typeflag: tar.TypeReg, data: archive},
+		{name: top + formatFile, typeflag: tar.TypeReg, data: []byte(arm64Format)},
 		{name: top + "index.json", typeflag: tar.TypeReg, data: index},
 		{name: top + "index.json.sig", typeflag: tar.TypeReg, data: s.sign(t, index)},
 	}
-	entries = append(entries, layoutEntries(t, top+"images/nullify/api/", image, sigImage)...)
+	entries = append(entries, layoutEntries(t, top+"images/", image, sigImage)...)
 	return &fixture{signer: s, manifest: m, image: image, sigImage: sigImage, entries: entries}
 }
 
-// layoutEntries writes the OCI layout that `cosign save` writes for image and its signature and returns its
-// files as tar entries under prefix.
+// layoutEntries writes the OCI layout of a bundle with image and its signature and returns its files as tar entries
+// under prefix.
 func layoutEntries(t *testing.T, prefix string, image, sigImage v1.Image) []entry {
 	t.Helper()
 	dir := t.TempDir()
-	path, err := layout.Write(dir, empty.Index)
-	require.NoError(t, err)
-	require.NoError(t, path.AppendImage(image, layout.WithAnnotations(map[string]string{cosignKindAnnotation: cosignImage})))
-	require.NoError(t, path.AppendImage(sigImage, layout.WithAnnotations(map[string]string{cosignKindAnnotation: cosignSignatures})))
+	writeLayout(t, dir, bundleImage{"nullify/api", cosignImage, image}, bundleImage{"nullify/api", cosignSignatures, sigImage})
 
 	var entries []entry
 	require.NoError(t, filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -152,10 +151,27 @@ func layoutEntries(t *testing.T, prefix string, image, sigImage v1.Image) []entr
 	return entries
 }
 
+// bundleImage is one image, signature or attestation of the OCI layout of a bundle.
+type bundleImage struct {
+	repository string
+	kind       string
+	image      v1.Image
+}
+
+func writeLayout(t *testing.T, dir string, images ...bundleImage) {
+	t.Helper()
+	path, err := layout.Write(dir, empty.Index)
+	require.NoError(t, err)
+	for _, i := range images {
+		require.NoError(t, path.AppendImage(i.image, layout.WithAnnotations(map[string]string{
+			cosignKindAnnotation: i.kind, repositoryAnnotation: i.repository})))
+	}
+}
+
 // write writes the bundle tar, its sha256sum file and its signature into dir and returns the bundle path.
 func (f *fixture) write(t *testing.T, dir string, entries []entry) string {
 	t.Helper()
-	path := filepath.Join(dir, "nullify-1.3.0-offline.tar")
+	path := filepath.Join(dir, "nullify-1.3.0-offline-arm64.tar")
 	file, err := os.Create(path)
 	require.NoError(t, err)
 	writer := tar.NewWriter(file)
@@ -175,7 +191,7 @@ func (f *fixture) write(t *testing.T, dir string, entries []entry) string {
 
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(path+".sha256", fmt.Appendf(nil, "%s  nullify-1.3.0-offline.tar\n", sha256Hex(data)), 0o600))
+	require.NoError(t, os.WriteFile(path+".sha256", fmt.Appendf(nil, "%s  nullify-1.3.0-offline-arm64.tar\n", sha256Hex(data)), 0o600))
 	require.NoError(t, os.WriteFile(path+".sig", f.signer.sign(t, data), 0o600))
 	return path
 }
@@ -284,7 +300,7 @@ func TestImportRefusesBadSignatures(t *testing.T) {
 }
 
 func TestImportRefusesUnsafeEntries(t *testing.T) {
-	top := "nullify-1.3.0-offline/"
+	top := "nullify-1.3.0-offline-arm64/"
 	tests := []struct {
 		name    string
 		extra   entry
@@ -325,8 +341,8 @@ func TestImportRefusesContentMismatch(t *testing.T) {
 		replace entry
 		wantErr error
 	}{
-		{name: "chart archive differs from the pin", replace: entry{name: "nullify-1.3.0-offline/nullify-1.3.0.tgz", typeflag: tar.TypeReg, data: []byte("other chart")}, wantErr: release.ErrDigestMismatch},
-		{name: "release.json signature of another key", replace: entry{name: "nullify-1.3.0-offline/release.json.sig", typeflag: tar.TypeReg, data: []byte("bm90IGEgc2lnbmF0dXJl")}, wantErr: trust.ErrBadSignature},
+		{name: "chart archive differs from the pin", replace: entry{name: "nullify-1.3.0-offline-arm64/nullify-1.3.0.tgz", typeflag: tar.TypeReg, data: []byte("other chart")}, wantErr: release.ErrDigestMismatch},
+		{name: "release.json signature of another key", replace: entry{name: "nullify-1.3.0-offline-arm64/release.json.sig", typeflag: tar.TypeReg, data: []byte("bm90IGEgc2lnbmF0dXJl")}, wantErr: trust.ErrBadSignature},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -407,7 +423,7 @@ func (c *cancelAfter) Err() error {
 	return nil
 }
 
-func TestInterruptedImportLeavesNoFiles(t *testing.T) {
+func TestInterruptedImportLeavesNoReleaseFiles(t *testing.T) {
 	f := newFixture(t, time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC))
 	path := f.write(t, t.TempDir(), f.entries)
 	for _, checks := range []int{0, 3, 6} {
@@ -416,10 +432,72 @@ func TestInterruptedImportLeavesNoFiles(t *testing.T) {
 		_, err := Import(&cancelAfter{Context: context.Background(), checks: checks}, path, trust.KeySet{f.signer.key}, cache, Options{})
 
 		require.ErrorIs(t, err, context.Canceled)
-		files, err := filepath.Glob(filepath.Join(cache.Root(), "*"))
+		unlock, err := cache.LockImport()
 		require.NoError(t, err)
-		hidden, err := filepath.Glob(filepath.Join(cache.Root(), ".*"))
+		unlock()
+		files, err := os.ReadDir(cache.Root())
 		require.NoError(t, err)
-		require.Empty(t, append(files, hidden...))
+		require.Len(t, files, 1)
+		require.Equal(t, ".import.lock", files[0].Name())
+	}
+}
+
+func TestImportNeedsDiskSpace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nullify-1.3.0-offline-arm64.tar")
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	require.NoError(t, os.Truncate(path, 1<<43), "a sparse file takes no space")
+
+	_, err := Import(t.Context(), path, trust.KeySet{newSigner(t).key}, release.NewCache(t.TempDir()), Options{})
+
+	require.ErrorIs(t, err, release.ErrNoSpace)
+}
+
+func TestOneImportRunsAtATime(t *testing.T) {
+	f := newFixture(t, time.Now())
+	path := f.write(t, t.TempDir(), f.entries)
+	cache := release.NewCache(t.TempDir())
+	unlock, err := cache.LockImport()
+	require.NoError(t, err)
+
+	_, err = Import(t.Context(), path, trust.KeySet{f.signer.key}, cache, Options{})
+	require.ErrorIs(t, err, release.ErrDownloadInUse)
+
+	unlock()
+	_, err = Import(t.Context(), path, trust.KeySet{f.signer.key}, cache, Options{})
+	require.NoError(t, err)
+}
+
+func TestImportRemovesTheLeftoversOfAStoppedImport(t *testing.T) {
+	tests := []struct {
+		name string
+		dirs []string
+		want []string
+	}{
+		{name: "staging directory", dirs: []string{".import-1"}},
+		{name: "old copy of a version that has its directory", dirs: []string{"1.2.0", "1.2.0.old-.import-1"}, want: []string{"1.2.0"}},
+		{name: "only copy of a version", dirs: []string{"1.2.0.old-.import-1"}, want: []string{"1.2.0"}},
+		{name: "directories of the operator", dirs: []string{"1.2.0", "notes", "x.old-.import-1"}, want: []string{"1.2.0", "notes", "x.old-.import-1"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, time.Now())
+			root := t.TempDir()
+			for _, dir := range tt.dirs {
+				require.NoError(t, os.MkdirAll(filepath.Join(root, dir), 0o700))
+			}
+
+			_, err := Import(t.Context(), f.write(t, t.TempDir(), f.entries), trust.KeySet{f.signer.key}, release.NewCache(root), Options{})
+			require.NoError(t, err)
+
+			entries, err := os.ReadDir(root)
+			require.NoError(t, err)
+			var dirs []string
+			for _, entry := range entries {
+				if entry.IsDir() {
+					dirs = append(dirs, entry.Name())
+				}
+			}
+			require.ElementsMatch(t, append([]string{"1.3.0"}, tt.want...), dirs)
+		})
 	}
 }

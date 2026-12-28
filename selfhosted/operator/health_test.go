@@ -2,14 +2,18 @@ package operator
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -284,7 +288,7 @@ func TestPreflightResults(t *testing.T) {
 }
 
 func TestLLMPreflightResult(t *testing.T) {
-	const skipped = "provider nullify: not checked: no free connectivity check is available"
+	const skipped = "provider anthropic-compatible: not checked: no free connectivity check is available"
 	tests := []struct {
 		name   string
 		out    string
@@ -325,21 +329,90 @@ func TestCheckAIGatewayWithoutBroker(t *testing.T) {
 func TestCertificateResult(t *testing.T) {
 	now := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
 	tests := []struct {
-		name     string
-		notAfter time.Time
-		want     checkResult
+		name   string
+		source string
+		days   int
+		want   checkResult
 	}{
-		{name: "valid", notAfter: now.AddDate(0, 0, 90),
+		{name: "valid", source: sourceCustomer, days: 90,
 			want: checkResult{check: "cert", status: statusPass, detail: "nullify.acme.example expires 2027-02-28"}},
-		{name: "expires in ten days", notAfter: now.AddDate(0, 0, 10),
-			want: checkResult{check: "cert", status: statusWarn, detail: "nullify.acme.example expires 2026-12-10 (10 days left)", fix: "renew the certificate"}},
-		{name: "expired", notAfter: now.AddDate(0, 0, -1),
-			want: checkResult{check: "cert", status: statusFail, detail: "nullify.acme.example expires 2026-11-29 (expired)", fix: "renew the certificate"}},
+		{name: "a certificate of the customer ends in ten days", source: sourceCustomer, days: 10,
+			want: checkResult{check: "cert", status: statusWarn, detail: "nullify.acme.example expires 2026-12-10 (10 days left)", fix: certificateRenewals[sourceCustomer].fix}},
+		{name: "cert-manager renews 15 days before the end", source: sourceCertManager, days: 12,
+			want: checkResult{check: "cert", status: statusPass, detail: "nullify.acme.example expires 2026-12-12"}},
+		{name: "cert-manager is late", source: sourceCertManager, days: 9,
+			want: checkResult{check: "cert", status: statusWarn, detail: "nullify.acme.example expires 2026-12-09 (9 days left)", fix: certificateRenewals[sourceCertManager].fix}},
+		{name: "CloudNativePG is late", source: sourceCNPG, days: 6,
+			want: checkResult{check: "cert", status: statusWarn, detail: "nullify.acme.example expires 2026-12-06 (6 days left)", fix: certificateRenewals[sourceCNPG].fix}},
+		{name: "a certificate of secrets init", source: sourceNullify, days: 29,
+			want: checkResult{check: "cert", status: statusWarn, detail: "nullify.acme.example expires 2026-12-29 (29 days left)", fix: certificateRenewals[sourceNullify].fix}},
+		{name: "expired", source: sourceCustomer, days: -1,
+			want: checkResult{check: "cert", status: statusFail, detail: "nullify.acme.example expires 2026-11-29 (expired)", fix: certificateRenewals[sourceCustomer].fix}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cert := &x509.Certificate{Subject: pkix.Name{CommonName: "nullify.acme.example"}, NotAfter: tt.notAfter}
-			require.Equal(t, tt.want, certificateResult("cert", cert, now))
+			cert := &x509.Certificate{Subject: pkix.Name{CommonName: "nullify.acme.example"}, NotAfter: now.AddDate(0, 0, tt.days)}
+			require.Equal(t, tt.want, certificateResult("cert", cert, tt.source, now))
+		})
+	}
+}
+
+func TestCheckCertificates(t *testing.T) {
+	now := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	cert := func(name string, days int) string {
+		return string(testCertificate(t, []string{name}, now.AddDate(-1, 0, 0), now.AddDate(0, 0, days)))
+	}
+	temporal := []tlsSecretFact{{Secret: "temporal-certificates", Keys: []string{"tls.crt", "ca.crt"}, Use: "Temporal", Source: sourceCertManager}}
+	tests := []struct {
+		name   string
+		values string
+		facts  []tlsSecretFact
+		tls    string
+		ca     string
+		want   map[string]string
+	}{
+		{name: "Temporal certificates before their renewal", facts: temporal, tls: cert("temporal", 20), ca: cert("ca", 20),
+			want: map[string]string{"certificate temporal-certificates tls.crt": statusPass, "certificate temporal-certificates ca.crt": statusPass}},
+		{name: "an expired intermediate", facts: temporal, tls: cert("temporal", 90) + cert("intermediate", -1), ca: cert("ca", 90),
+			want: map[string]string{"certificate temporal-certificates tls.crt": statusFail, "certificate temporal-certificates ca.crt": statusPass}},
+		{name: "an old CA beside a new one", facts: temporal, tls: cert("temporal", 90), ca: cert("old", -1) + cert("new", 90),
+			want: map[string]string{"certificate temporal-certificates tls.crt": statusPass, "certificate temporal-certificates ca.crt": statusWarn}},
+		{name: "no valid CA", facts: temporal, tls: cert("temporal", 90), ca: cert("old", -2) + cert("ca", -1),
+			want: map[string]string{"certificate temporal-certificates tls.crt": statusPass, "certificate temporal-certificates ca.crt": statusFail}},
+		{name: "no certificate in the key", facts: temporal, tls: cert("temporal", 90),
+			want: map[string]string{"certificate temporal-certificates tls.crt": statusPass, "certificate temporal-certificates ca.crt": statusFail}},
+		{name: "a chart that lists no Secret", want: map[string]string{"certificates": statusNotChecked}},
+		{name: "a release without a certificate", facts: []tlsSecretFact{}, want: map[string]string{"certificates": statusSkip}},
+		{name: "the trusted CAs", facts: []tlsSecretFact{}, values: `{"advanced":{"trust":{"caConfigMap":"corp-ca"}}}`, ca: cert("corp", 5),
+			want: map[string]string{"certificate advanced.trust.caConfigMap": statusWarn}},
+		{name: "a load balancer that ends TLS", facts: []tlsSecretFact{}, values: `{"domain":"acme.example","ingress":{"mode":"ingress"},"tls":{"mode":"upstream"}}`,
+			want: map[string]string{"served certificate acme.example": statusWarn}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			object := func(encode func(string) string) string {
+				raw, err := json.Marshal(map[string]any{"data": map[string]string{"tls.crt": encode(tt.tls), "ca.crt": encode(tt.ca)}})
+				require.NoError(t, err)
+				return string(raw)
+			}
+			fakeTools(t, []response{
+				{match: "kubectl * get secret temporal-certificates *", out: object(func(text string) string { return base64.StdEncoding.EncodeToString([]byte(text)) })},
+				{match: "kubectl * get configmap corp-ca *", out: object(func(text string) string { return text })},
+			})
+			values, err := decodeValues(mustMap(t, cmp.Or(tt.values, "{}")))
+			require.NoError(t, err)
+			values.facts.TLSSecrets = tt.facts
+			address := ""
+			k := &kube{namespace: "nullify", release: "nullify", opts: Options{Network: servedChain{err: errNoCertificate, address: &address}}}
+			r := &report{table: true}
+
+			checkCertificates(t.Context(), k, values, now, r)
+
+			statuses := map[string]string{}
+			for _, result := range r.results {
+				statuses[result.check] = result.status
+			}
+			require.Equal(t, tt.want, statuses)
 		})
 	}
 }
@@ -576,55 +649,239 @@ func TestReportTable(t *testing.T) {
 	}
 }
 
-func TestExpectedWorkloads(t *testing.T) {
-	base := []expectedWorkload{{"deployment", "acme-api"}, {"deployment", "acme-scanworker"}, {"cronjob", "acme-tenant-retention"}}
-	tests := []struct {
-		name   string
-		values string
-		want   []expectedWorkload
-	}{
-		{name: "direct webhooks", values: `{"webhooks":"direct","github":{"enabled":true}}`, want: base},
-		{name: "bundled observability", values: `{"observability":{"mode":"bundled"}}`,
-			want: append(slices.Clone(base), expectedWorkload{"daemonset", "acme-alloy"})},
-		{name: "external observability", values: `{"observability":{"mode":"otlp"}}`, want: base},
-		{name: "observability off", values: `{"observability":{"mode":"off"}}`, want: base},
-		{name: "relay with GitHub", values: `{"webhooks":"relay","github":{"enabled":true}}`,
-			want: append(slices.Clone(base), expectedWorkload{"deployment", "acme-scm-relay"}, expectedWorkload{"deployment", "acme-github-delivery-poller"})},
-		{name: "relay without GitHub", values: `{"webhooks":"relay","github":{"enabled":false}}`,
-			want: append(slices.Clone(base), expectedWorkload{"deployment", "acme-scm-relay"})},
-		{name: "package firewall, inbound mail and the git mirror",
-			values: `{"webhooks":"direct","features":{"packageFirewall":true,"dast":true},"advanced":{"dast":{"inboundMail":{"enabled":true}},"gitmirror":{"enabled":true}}}`,
-			want: append(slices.Clone(base),
-				expectedWorkload{"deployment", "acme-pkgfirewall"}, expectedWorkload{"cronjob", "acme-pkgfirewall-retention"}, expectedWorkload{"cronjob", "acme-pkgfirewall-expiry"},
-				expectedWorkload{"deployment", "acme-inbound-mail"},
-				expectedWorkload{"deployment", "acme-gitmirror-router"}, expectedWorkload{"statefulset", "acme-gitmirror-shard"})},
+func TestWorkloadFacts(t *testing.T) {
+	const (
+		api     = `{"kind":"deployment","name":"nullify-api","component":"api","replicas":2}`
+		worker  = `{"kind":"deployment","name":"nullify-pipelineworker-new","component":"pipelineworker","replicas":1,"versioned":true}`
+		planned = `{"kind":"deployment","name":"nullify-router","component":"router","replicas":0}`
+		scaled  = `{"kind":"deployment","name":"nullify-router","component":"router"}`
+		purge   = `{"kind":"cronjob","name":"nullify-tenant-retention","component":"tenant-retention"}`
+	)
+	deployment := func(name, component string, replicas int, annotations string) string {
+		return fmt.Sprintf(`{"kind":"Deployment","metadata":{"name":%q,"labels":{"app.kubernetes.io/component":%q},"annotations":{%s}},"spec":{"replicas":%d}}`, name, component, annotations, replicas)
 	}
-	for _, tt := range tests {
+	running := []string{deployment("nullify-api", "api", 2, ""), deployment("nullify-pipelineworker-new", "pipelineworker", 1, ""),
+		`{"kind":"CronJob","metadata":{"name":"nullify-tenant-retention"},"spec":{}}`}
+	exist := func(n int) checkResult {
+		return checkResult{check: expectedWorkloadsCheck, status: statusPass, detail: fmt.Sprintf("%d exist", n)}
+	}
+	none := checkResult{check: stoppedWorkloadsCheck, status: statusPass, detail: "none"}
+	for _, tt := range []struct {
+		name  string
+		facts []string
+		mode  string
+		items []string
+		want  []checkResult
+	}{
+		{name: "all run", facts: []string{api, worker, purge}, items: running, want: []checkResult{exist(3), none}},
+		{name: "the worker of the build before still runs", facts: []string{worker}, items: []string{deployment("nullify-pipelineworker-old", "pipelineworker", 1, "")}, want: []checkResult{exist(1), none}},
+		{name: "a workload is missing", facts: []string{api, worker, purge}, items: running[1:], want: []checkResult{
+			{check: expectedWorkloadsCheck, status: statusFail, detail: "missing: deployment/nullify-api", fix: "nullify selfhosted upgrade with the same values renders them again"}, none}},
+		{name: "somebody scaled the API to 0", facts: []string{api}, items: []string{deployment("nullify-api", "api", 0, "")}, want: []checkResult{exist(1),
+			{check: stoppedWorkloadsCheck, status: statusFail, detail: "scaled to 0, and the values want them to run: deployment/nullify-api", fix: "kubectl --context prod --namespace nullify scale deployment/nullify-api --replicas=2"}}},
+		{name: "somebody scaled an autoscaled workload to 0", facts: []string{scaled}, items: []string{deployment("nullify-router", "router", 0, "")}, want: []checkResult{exist(1),
+			{check: stoppedWorkloadsCheck, status: statusFail, detail: "scaled to 0, and the values want them to run: deployment/nullify-router", fix: "kubectl --context prod --namespace nullify scale deployment/nullify-router --replicas=1"}}},
+		{name: "a maintenance operation stopped the API", facts: []string{api}, items: []string{deployment("nullify-api", "api", 0, `"`+replicasAnnotation+`":"2"`)}, want: []checkResult{exist(1),
+			{check: stoppedWorkloadsCheck, status: statusWarn, detail: "a maintenance operation stopped deployment/nullify-api", fix: "nullify selfhosted maintenance status"}}},
+		{name: "the values keep a workload at 0", facts: []string{planned}, items: []string{deployment("nullify-router", "router", 0, "")}, want: []checkResult{exist(1),
+			{check: stoppedWorkloadsCheck, status: statusWarn, detail: "the values keep at 0: deployment/nullify-router"}}},
+		{name: "the mode of the values stops the workloads", facts: []string{planned}, mode: maintenanceStopped, items: []string{deployment("nullify-router", "router", 0, "")}, want: []checkResult{exist(1),
+			{check: stoppedWorkloadsCheck, status: statusWarn, detail: "advanced.maintenance.mode: stopped keeps 1 workloads at 0", fix: leaveMode + " starts them"}}},
+		{name: "a chart without the list", want: []checkResult{
+			{check: expectedWorkloadsCheck, status: statusNotChecked, detail: "the chart does not list its workloads", fix: upgradeForFacts}}},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			values, err := decodeValues(mustMap(t, tt.values))
-			require.NoError(t, err)
+			fakeTools(t, []response{{match: "kubectl*get deployment,statefulset,daemonset,cronjob *", out: `{"items":[` + strings.Join(tt.items, ",") + `]}`}})
+			values := &chartValues{facts: decodeJSON[chartFacts](t, `{"workloads":[`+strings.Join(tt.facts, ",")+`]}`)}
+			values.Advanced.Maintenance.Mode = tt.mode
+			r := &report{table: true}
 
-			require.Equal(t, tt.want, expectedWorkloads(values, "acme"))
+			checkWorkloadFacts(t.Context(), testKube(), values, r)
+
+			require.Equal(t, tt.want, r.results)
 		})
 	}
 }
 
-func TestCheckExpectedWorkloadsFailsWhenScanworkerIsMissing(t *testing.T) {
-	fakeTools(t, []response{
-		{match: "kubectl * get deployment nullify-api *", out: "deployment.apps/nullify-api"},
-		{match: "kubectl * get deployment nullify-scanworker *"},
-		{match: "kubectl * get cronjob nullify-tenant-retention *", out: "cronjob.batch/nullify-tenant-retention"},
-	})
-	k := &kube{namespace: "nullify", release: "nullify"}
-	r := &report{table: true}
+func TestCheckVolumes(t *testing.T) {
+	const (
+		pod = `{"metadata":{"name":"nullify-postgresql-0","namespace":"nullify"},"spec":{"nodeName":"n1","volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"data-0"}}],` +
+			`"containers":[{"name":"postgres","volumeMounts":[{"name":"data","mountPath":"/var/lib/postgresql"}]}]},"status":{"phase":"Running","containerStatuses":[{"name":"postgres","state":{"running":{}}}]}}`
+		pending = `{"metadata":{"name":"nullify-postgresql-0","namespace":"nullify"},"spec":{"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"data-0"}}]},"status":{"phase":"Pending"}}`
+		job     = `{"metadata":{"name":"nullify-copy-x","namespace":"nullify"},"spec":{"nodeName":"n1","volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"copy"}}]},"status":{"phase":"Succeeded"}}`
+		usage   = `{"pods":[{"volume":[{"capacityBytes":10737418240,"usedBytes":1073741824,"pvcRef":{"name":"data-0","namespace":"nullify"}}]}]}`
+		claims  = `{"items":[{"metadata":{"name":"data-0"},"status":{"capacity":{"storage":"10Gi"}}}]}`
+		watch   = "watch them with the tools of your storage; your account reads the use with get on nodes/proxy or create on pods/exec"
+	)
+	kubelet := func(r response) response {
+		r.match = "kubectl*get --raw /api/v1/nodes/n1/proxy/stats/summary*"
+		return r
+	}
+	df := func(r response) response {
+		r.match = "kubectl*exec nullify-postgresql-0 -c postgres -- df -Pk /var/lib/postgresql"
+		return r
+	}
+	disk := func(blocks, used int) string {
+		return fmt.Sprintf("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sdb %d %d 1 1%% /var/lib/postgresql\n", blocks, used)
+	}
+	for _, tt := range []struct {
+		name      string
+		pod       string
+		responses []response
+		want      checkResult
+	}{
+		{name: "the kubelet tells the use", pod: pod, responses: []response{kubelet(response{out: usage})},
+			want: checkResult{check: "volume data-0", status: statusPass, detail: "10% used (1.0Gi of 10.0Gi)"}},
+		{name: "a driver without stats", pod: pod, responses: []response{kubelet(response{out: `{"pods":[]}`}), df(response{out: disk(10<<20, 9<<20)})},
+			want: checkResult{check: "volume data-0", status: statusFail, detail: "90% used (9.0Gi of 10.0Gi)", fix: volumeResult("", 1, 1).fix}},
+		{name: "a volume on the disk of the node", pod: pod, responses: []response{kubelet(response{out: `{"pods":[]}`}), df(response{out: disk(100<<20, 50<<20)})},
+			want: checkResult{check: "volume data-0", status: statusPass, detail: "50% used (50.0Gi of 100.0Gi); the claim is 10.0Gi, and the volume shares the disk of its node", fix: "free or add disk space on the node of this volume"}},
+		{name: "no running Pod", pod: pending,
+			want: checkResult{check: "volumes not read", status: statusNotChecked, detail: "the use of data-0 is not known: data-0: " + errNotMounted.Error(), fix: watch}},
+		{name: "a Job that ended", pod: job, want: checkResult{check: "volumes", status: statusSkip, detail: "no PVC in the release"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, append(tt.responses, response{match: "kubectl*get persistentvolumeclaims*", out: claims}))
+			r := &report{table: true}
 
-	checkExpectedWorkloads(t.Context(), k, &chartValues{}, r)
+			checkVolumes(t.Context(), testKube(), decodeJSON[podList](t, podsJSON(tt.pod)), r)
 
-	require.Equal(t, []checkResult{{
-		check: "expected workloads", status: statusFail, detail: "missing: deployment/nullify-scanworker",
-		fix: "nullify selfhosted upgrade with the same values renders them again",
-	}}, r.results)
-	require.ErrorIs(t, r.result(), ErrChecksFailed)
+			require.Equal(t, []checkResult{tt.want}, r.results)
+		})
+	}
+}
+
+func TestCheckGitMirror(t *testing.T) {
+	shards := func(wanted, ready int) response {
+		return response{match: "kubectl*get statefulset nullify-gitmirror-shard*", out: fmt.Sprintf(`{"spec":{"replicas":%d},"status":{"readyReplicas":%d}}`, wanted, ready)}
+	}
+	router := response{match: "kubectl*get deployment nullify-gitmirror-router*", out: "deployment.apps/nullify-gitmirror-router"}
+	for _, tt := range []struct {
+		name      string
+		responses []response
+		want      checkResult
+	}{
+		{name: "not installed", want: checkResult{status: statusSkip, detail: "not installed"}},
+		{name: "each shard is ready", responses: []response{router, shards(2, 2)}, want: checkResult{status: statusPass, detail: "2 of 2 shards ready"}},
+		{name: "a shard is not ready", responses: []response{router, shards(2, 1)}, want: checkResult{status: statusFail, detail: "1 of 2 shards ready", fix: "nullify selfhosted logs gitmirror-shard"}},
+		{name: "no shard", responses: []response{router, shards(0, 0)}, want: checkResult{status: statusFail, detail: "0 of 0 shards ready", fix: "nullify selfhosted logs gitmirror-shard"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeTools(t, tt.responses)
+			r := &report{table: true}
+
+			checkGitMirror(t.Context(), testKube(), r)
+
+			tt.want.check = "gitmirror"
+			require.Equal(t, []checkResult{tt.want}, r.results)
+		})
+	}
+}
+
+func TestReadyResult(t *testing.T) {
+	const fix = "nullify selfhosted logs api"
+	for _, tt := range []struct {
+		name   string
+		status int
+		body   string
+		err    error
+		want   checkResult
+	}{
+		{name: "ready", status: 200, body: `{"status":"ok"}`, want: checkResult{status: statusPass, detail: "ready"}},
+		{name: "a dependency is down", status: 503, body: `{"status":"unavailable","failures":["object store"]}`, want: checkResult{status: statusFail, detail: "answered 503, not ready: object store", fix: fix}},
+		{name: "an answer without a body", status: 500, want: checkResult{status: statusFail, detail: "answered 500", fix: fix}},
+		{name: "a release without the path", status: 404, want: checkResult{status: statusNotChecked, detail: "this release does not tell it", fix: "upgrade the release"}},
+		{name: "the server closes the connection", err: ErrCommand, want: checkResult{status: statusFail, detail: ErrCommand.Error(), fix: fix}},
+		{name: "no tunnel", err: errNoForward, want: checkResult{status: statusNotChecked, detail: errNoForward.Error(),
+			fix: "the rows rollout and pods show whether the Pods run; kubectl port-forward needs create on pods/portforward"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.want.check = apiReadyCheck
+			require.Equal(t, tt.want, readyResult(apiReadyCheck, tt.status, []byte(tt.body), tt.err, fix))
+		})
+	}
+}
+
+// addressNetwork answers each GET with a status or an error.
+type addressNetwork struct {
+	unresolvedNetwork
+	status int
+	err    error
+}
+
+func (n addressNetwork) Get(context.Context, string) (int, error) { return n.status, n.err }
+
+func TestCheckPublicAddress(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		app     string
+		network addressNetwork
+		want    string
+	}{
+		{name: "the web app answers", app: "https://nullify.example.com", network: addressNetwork{status: 200}, want: statusPass},
+		{name: "a redirect to the sign-in", app: "https://nullify.example.com", network: addressNetwork{status: 302}, want: statusPass},
+		{name: "only the load balancer answers", app: "https://nullify.example.com", network: addressNetwork{status: 503}, want: statusFail},
+		{name: "no way from this machine", app: "https://nullify.example.com", network: addressNetwork{err: ErrTimeout}, want: statusWarn},
+		{name: "a port-forward install", app: "http://127.0.0.1:18080", network: addressNetwork{status: 503}, want: statusSkip},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			k := testKube()
+			k.opts.Network = tt.network
+			r := &report{table: true}
+
+			checkPublicAddress(t.Context(), k, &chartValues{facts: chartFacts{PublicURL: map[string]string{"ui": tt.app}}}, r)
+
+			require.Len(t, r.results, 1)
+			require.Equal(t, tt.want, r.results[0].status)
+		})
+	}
+}
+
+// TestGetForwardedSpeaksTheInternalTLS asks a server with and without TLS.
+func TestGetForwardedSpeaksTheInternalTLS(t *testing.T) {
+	answer := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+	plain, secure := httptest.NewServer(answer), httptest.NewTLSServer(answer)
+	t.Cleanup(plain.Close)
+	t.Cleanup(secure.Close)
+	for _, tt := range []struct {
+		name, address string
+		wantErr       error
+		wantStatus    int
+	}{
+		{name: "without TLS", address: plain.Listener.Addr().String(), wantStatus: http.StatusOK},
+		{name: "with TLS", address: secure.Listener.Addr().String(), wantStatus: http.StatusOK},
+		{name: "no tunnel", wantErr: errNoForward},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, port, _ := strings.Cut(tt.address, ":")
+			fakeTools(t, []response{{match: "kubectl*port-forward svc/nullify-vuln-database :8080", out: "Forwarding from 127.0.0.1:" + port + " -> 8080\n"}})
+
+			status, _, err := getForwarded(t.Context(), testKube(), "svc/nullify-vuln-database", "8080", "/readyz")
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantStatus, status)
+		})
+	}
+}
+
+// TestDoctorAndHealthFindACrashingUpgrade has old Pods that serve and a new Pod
+// that crashes.
+func TestDoctorAndHealthFindACrashingUpgrade(t *testing.T) {
+	for _, args := range [][]string{{"doctor", "--no-pods"}, {"health"}} {
+		t.Run(args[0], func(t *testing.T) {
+			testHome(t)
+			fakeTools(t, append([]response{
+				{match: "kubectl*get deployment,statefulset,daemonset *", out: `{"items":[{"kind":"Deployment","metadata":{"name":"nullify-api","generation":2},"spec":{"replicas":1},"status":{"observedGeneration":2,"replicas":2,"readyReplicas":1,"updatedReplicas":1}}]}`},
+				{match: "kubectl*get pods --selector app.kubernetes.io/instance=nullify -o json", out: podsJSON(`{"metadata":{"name":"nullify-api-new"},"status":{"containerStatuses":[{"name":"api","state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}`)},
+			}, healthyRelease(t, `{"platform":"onprem","advanced":{"install":{"testInstall":true}}}`)...))
+
+			out, _, err := runSelfhosted(t, Options{Network: unresolvedNetwork{}}, append([]string{"--kube-context", "prod"}, args...)...)
+
+			require.ErrorIs(t, err, ErrChecksFailed)
+			require.Regexp(t, `FAIL +crash loops`, out)
+			require.Regexp(t, `FAIL +rollout`, out)
+		})
+	}
 }
 
 func TestCronJobProblems(t *testing.T) {
@@ -770,10 +1027,26 @@ func TestDoctorReportsExpiredPullSecret(t *testing.T) {
 	k := &kube{namespace: "nullify", release: "nullify", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
 	r := &report{table: true}
 
-	health(t.Context(), k, values, r)
+	releaseChecks(t.Context(), k, values, releaseCheckOptions{}, r)
 
 	require.Contains(t, r.results, checkResult{check: "image pull credentials (nullify)", status: statusFail,
 		detail: "Secret nullify/nullify-registry expired at 2020-01-01T00:00:00Z", fix: pullSecretFix, remedy: remedyPullSecret})
+}
+
+func TestIsBundleImportJob(t *testing.T) {
+	for _, tt := range []struct {
+		name, job, release string
+		want               bool
+	}{
+		{name: "with the key of the bundle", job: "nullify-vulndb-bundle-0a1b2c3d-29956100", release: "nullify", want: true},
+		{name: "with a long release name", job: "a-long-release-name-of-vulndb-bundle-0a1b2c3d-29956100", release: "a-long-release-name-of-the-team", want: true},
+		{name: "the CronJob", job: "nullify-vulndb-bundle-0a1b2c3d", release: "nullify"},
+		{name: "another release", job: "other-vulndb-bundle-0a1b2c3d-29956100", release: "nullify"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, isBundleImportJob(tt.job, tt.release))
+		})
+	}
 }
 
 func TestOnlyAReleaseThatCannotServeRollsBack(t *testing.T) {
@@ -784,7 +1057,7 @@ func TestOnlyAReleaseThatCannotServeRollsBack(t *testing.T) {
 		u := &upgradeRun{}
 		require.ErrorIs(t, u.recordHealth(fail(check)), ErrChecksFailed, check)
 	}
-	for _, check := range []string{"certificate nullify-tls tls.crt", "ingress certificate", "volume data-nullify-postgresql-0", "image pull credentials (nullify)", "ai providers", "vulnerability data", "pending jobs", "postgres.connections"} {
+	for _, check := range []string{"certificate nullify-tls tls.crt", "ingress certificate", "volume data-nullify-postgresql-0", "image pull credentials (nullify)", "ai providers", "vulnerability data", "pending jobs", "postgres.connections", "stopped workloads", "api", "api dependencies", "public address"} {
 		u := &upgradeRun{}
 		require.NoError(t, u.recordHealth(fail(check)), check)
 		require.Equal(t, []string{check}, u.open)

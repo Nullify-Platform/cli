@@ -23,6 +23,8 @@ const (
 	ManifestFile = "release.json"
 	// ManifestSignatureFile is the file name of the release.json signature.
 	ManifestSignatureFile = "release.json.sig"
+
+	importLockFile = ".import.lock"
 )
 
 // Cache is the local release cache: the newest verified index at the root and one directory per release version.
@@ -47,6 +49,22 @@ func DefaultCacheDir() (string, error) {
 // Root returns the cache directory.
 func (c *Cache) Root() string {
 	return c.root
+}
+
+// LockImport creates the cache directory and takes its import lock, so that one import at a time writes to it.
+// It returns ErrDownloadInUse when another process has the lock. unlock gives the lock back.
+func (c *Cache) LockImport() (unlock func(), err error) {
+	if err := os.MkdirAll(c.root, 0o700); err != nil {
+		return nil, fmt.Errorf("create %s: %w", c.root, err)
+	}
+	file, err := openOwnFile(filepath.Join(c.root, importLockFile), os.O_RDWR|os.O_CREATE)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockFile(file); err != nil {
+		return nil, errors.Join(fmt.Errorf("lock %s: %w", c.root, err), file.Close())
+	}
+	return func() { _ = file.Close() }, nil
 }
 
 // Dir returns the directory of release version. It refuses a value that is not a release version.

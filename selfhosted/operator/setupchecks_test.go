@@ -36,8 +36,9 @@ func TestCheckRegistrySkipsYourChart(t *testing.T) {
 
 func TestCheckRegistryChecksTheSignedChart(t *testing.T) {
 	f := newReleaseFixture(t)
-	c := &setupCheck{s: &settings{opts: f.options()},
-		values: &chartValues{chartVersion: "1.0.0"}, lic: &installLicenseFile{}}
+	values := &chartValues{chartVersion: "1.0.0"}
+	values.Advanced.Images.Registry, values.Advanced.Images.PullCredentials.Enabled = f.registry+"/nullify", true
+	c := &setupCheck{s: &settings{opts: f.options()}, values: values, lic: &installLicenseFile{}}
 	r := &report{table: true}
 
 	c.checkRegistry(context.Background(), r)

@@ -18,6 +18,8 @@ type Column struct {
 	Fields []string
 	// Line is a JSON field with a line number. When it is above zero, the value is shown as value:line.
 	Line string
+	// Credits shows a number of millionths of a credit in credits.
+	Credits bool
 	// Width is the most characters the cell shows. Zero means DefaultWidth.
 	Width int
 }
@@ -222,6 +224,9 @@ func columnValue(row any, c Column) string {
 			continue
 		}
 		text := formatValue(value)
+		if microcredits, ok := value.(float64); c.Credits && ok {
+			text = CreditAmount(int64(microcredits))
+		}
 		if line, ok := lookup(row, c.Line).(float64); c.Line != "" && ok && line > 0 {
 			text = fmt.Sprintf("%s:%d", text, int64(line))
 		}

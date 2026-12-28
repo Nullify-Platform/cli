@@ -1,12 +1,14 @@
 package selfhostedtools
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +24,9 @@ import (
 type fakeCluster struct {
 	revision int
 	status   string // status output; empty: the default
+	// statusError makes the status fail with this error and a failed check,
+	// next to its data.
+	statusError string
 	// installed makes the dry run of install fail as on an installed release.
 	installed bool
 	// noConfirmation leaves the confirmation value out of the previews.
@@ -102,6 +107,10 @@ func (f *fakeCluster) handler(a Action) func(cmd *cobra.Command, args []string) 
 			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "helm said: password=hunter2")
 			writeEnvelope(cmd, false, f.failWith.Error(), "", nil)
 			return f.failWith
+		case a.Name == "status" && f.statusError != "":
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), `{"schema":%q,"ok":false,"error":%q,"data":%s,"checks":[{"check":"release","status":"FAIL","detail":"helm status failed"},{"check":"licence","status":"PASS"}]}`,
+				EnvelopeSchema, f.statusError, cmp.Or(f.status, "null"))
+			return errors.New(f.statusError)
 		case a.Name == "status" && f.status != "" && json.Valid([]byte(f.status)):
 			data = f.status
 		case a.Name == "status" && f.status != "":
@@ -204,6 +213,7 @@ func TestReadRefusals(t *testing.T) {
 		{name: "out of range", action: "logs", args: Args{"component": "api", "tail": float64(5000)}, wantErr: ErrInvalidArgs},
 		{name: "not an integer", action: "logs", args: Args{"component": "api", "tail": 1.5}, wantErr: ErrInvalidArgs},
 		{name: "empty string", action: "status", args: Args{"release": " "}, wantErr: ErrInvalidArgs},
+		{name: "boolean as a string", action: "doctor", args: Args{"no_pods": "true"}, wantErr: ErrInvalidArgs},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -227,6 +237,9 @@ func TestArgv(t *testing.T) {
 		{name: "null is left out", action: "update_notes", args: Args{"version": nil}, want: []string{"update", "notes"}},
 		{name: "backup list folder is positional", action: "backup_list", args: Args{"dir": "backups"}, want: []string{"backup", "list", "backups"}},
 		{name: "license show without a file reads the installation", action: "license_show", want: []string{"license", "show"}},
+		{name: "doctor without Pods", action: "doctor", args: Args{"no_pods": true}, want: []string{"doctor", "--no-pods=true"}},
+		{name: "each value of a list is positional", action: "config_set", args: Args{"settings": []any{"smtp.host=mail", "smtp.port=587"}},
+			want: []string{"config", "set", "smtp.host=mail", "smtp.port=587"}},
 		{name: "positional after flags", action: "license_install", args: Args{"file": "nullify-license.json", "kube_context": "prod"},
 			want: []string{"license", "install", "--kube-context=prod", "nullify-license.json"}},
 	}
@@ -318,6 +331,151 @@ func TestPlanIDDependsOnActionArgsAndFacts(t *testing.T) {
 	require.NotEqual(t, a.ID, otherFacts.ID)
 }
 
+func TestPlanOnAnInstallationThatIsNotHealthy(t *testing.T) {
+	const facts = `{"release":"nullify","revision":7,"version":"1.41.0"}`
+	dir := t.TempDir()
+	tests := []struct {
+		name        string
+		action      string
+		args        Args
+		status      string
+		wantWarning string
+		wantErr     error
+	}{
+		{name: "rollback", action: "rollback", args: Args{"backup": dir}, status: facts, wantWarning: "The installation is not healthy:\nFAIL release: helm status failed"},
+		{name: "restore", action: "restore", args: Args{"from": dir}, status: facts, wantWarning: "The installation is not healthy:\nFAIL release: helm status failed"},
+		{name: "license_install", action: "license_install", args: Args{"file": dir}, status: facts, wantWarning: "The installation is not healthy:\nFAIL release: helm status failed"},
+		{name: "config_set", action: "config_set", args: Args{"settings": []any{"a=1"}}, status: facts, wantWarning: "The installation is not healthy:\nFAIL release: helm status failed"},
+		{name: "a status without facts", action: "rollback", args: Args{"backup": dir}, wantErr: ErrCommandFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeCluster{status: tt.status, statusError: "2 checks failed"}
+
+			plan, err := newTestRunner(f.newCommand).Plan(t.Context(), tt.action, tt.args)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantWarning, plan.Warning)
+		})
+	}
+}
+
+func TestApplyAfterTheFailedChecksChanged(t *testing.T) {
+	f := &fakeCluster{status: `{"revision":7}`, statusError: "2 checks failed"}
+	r := newTestRunner(f.newCommand)
+	plan, err := r.Plan(t.Context(), "maintenance_on", nil)
+	require.NoError(t, err)
+
+	f.statusError = ""
+	_, err = r.Apply(t.Context(), applyOf(plan))
+	require.NoError(t, err, "the plan is bound to the facts, not to the checks")
+}
+
+func TestLongReportKeepsTheFailedChecks(t *testing.T) {
+	checks := make([]check, 0, 201)
+	for i := range 200 {
+		checks = append(checks, check{Check: fmt.Sprintf("node %d", i), Status: []string{checkPassed, checkWarning}[i%2], Detail: strings.Repeat("long detail ", 40)})
+	}
+	withFailure := slices.Insert(slices.Clone(checks), 100, check{Check: "database", Status: checkFailed, Detail: "refused password=hunter2", Fix: "renew the Secret"})
+
+	tests := []struct {
+		name   string
+		checks []check
+		ok     bool
+		want   string
+		text   func(out Output, err error) string
+	}{
+		{name: "a report with warnings", checks: checks, ok: true, want: "WARN node 1: long detail", text: func(out Output, _ error) string { return out.Text }},
+		{name: "a report with a failure", checks: withFailure, want: "1 failed\nFAIL database: refused password=[REDACTED] Fix: renew the Secret\nWARN node 1: long detail",
+			text: func(_ Output, err error) string {
+				return strings.TrimPrefix(err.Error(), ErrCommandFailed.Error()+": ")
+			}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newTestRunner(func() *cobra.Command {
+				cmd := (&fakeCluster{}).newCommand()
+				doctor, _, _ := cmd.Find([]string{"doctor"})
+				doctor.RunE = func(cmd *cobra.Command, _ []string) error {
+					return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"schema": EnvelopeSchema, "ok": tt.ok, "error": "1 failed", "checks": tt.checks})
+				}
+				return cmd
+			})
+
+			text := tt.text(r.Read(t.Context(), "doctor", nil))
+
+			require.True(t, strings.HasPrefix(text, tt.want), text)
+			require.Contains(t, text, "100 other checks passed or do not apply.")
+			require.LessOrEqual(t, len(text), MaxOutputBytes)
+		})
+	}
+}
+
+func TestChecksTextCountsTheRowsThatDoNotFit(t *testing.T) {
+	checks := []check{
+		{Check: "first", Status: checkWarning}, {Check: "second", Status: checkFailed}, {Check: "third", Status: "NOT CHECKED", Detail: strings.Repeat("x", 80)}, {Check: "fourth", Status: checkSkipped},
+	}
+
+	require.Equal(t, "FAIL second\nWARN first\n1 more rows do not fit here.\n1 other checks passed or do not apply.", checksText(checks, 140))
+}
+
+func TestLongReadRunsInTheBackground(t *testing.T) {
+	f := &fakeCluster{revision: 1}
+	r := newTestRunner(func() *cobra.Command {
+		cmd := f.newCommand()
+		doctor, _, _ := cmd.Find([]string{"doctor"})
+		doctor.RunE = func(cmd *cobra.Command, _ []string) error {
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "waiting for the Pod")
+			<-cmd.Context().Done()
+			return cmd.Context().Err()
+		}
+		return cmd
+	})
+	r.applyWait = time.Millisecond
+
+	out, err := r.StartRead(t.Context(), "doctor", nil)
+	require.NoError(t, err)
+	require.True(t, out.Running)
+	require.Contains(t, out.Text, "apply_status with operation_id "+out.OperationID)
+	require.Eventually(t, func() bool { return applyStatus(t, r, out.OperationID).Progress == "waiting for the Pod\n" }, 10*time.Second, 10*time.Millisecond)
+
+	r.applyWait = 10 * time.Second
+	plan, err := r.Plan(t.Context(), "maintenance_on", nil)
+	require.NoError(t, err)
+	_, err = r.Apply(t.Context(), applyOf(plan))
+	require.NoError(t, err, "a read does not block an apply")
+
+	r.Close()
+	stopped := applyStatus(t, r, out.OperationID)
+	require.Equal(t, stateFailed, stopped.State)
+	require.Contains(t, stopped.Error, context.Canceled.Error())
+}
+
+func TestLongPlanIsReadFromTheStatus(t *testing.T) {
+	f := &fakeCluster{revision: 1}
+	release := make(chan struct{})
+	r := newTestRunner(func() *cobra.Command {
+		cmd := f.newCommand()
+		status, _, _ := cmd.Find([]string{"status"})
+		status.PreRun = func(*cobra.Command, []string) { <-release }
+		return cmd
+	})
+	r.applyWait = time.Millisecond
+
+	started, err := r.StartPlan(t.Context(), "maintenance_on", nil)
+	require.NoError(t, err)
+	require.True(t, started.Running)
+	require.Nil(t, started.Plan)
+
+	close(release)
+	require.Eventually(t, func() bool { return applyStatus(t, r, started.OperationID).State == stateSucceeded }, 10*time.Second, 10*time.Millisecond)
+	plan := applyStatus(t, r, started.OperationID).Plan
+	require.NotNil(t, plan)
+	r.applyWait = 10 * time.Second
+	_, err = r.Apply(t.Context(), applyOf(*plan))
+	require.NoError(t, err)
+}
+
 func TestApplyRefusals(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -406,6 +564,9 @@ func TestPlanRefusals(t *testing.T) {
 		{name: "read action", action: "status", wantErr: ErrReadAction},
 		{name: "unknown action", action: "uninstall", wantErr: ErrUnknownAction},
 		{name: "missing version", action: "upgrade", wantErr: ErrInvalidArgs},
+		{name: "one string for a list", action: "config_set", args: Args{"settings": "a=1"}, wantErr: ErrInvalidArgs},
+		{name: "an empty list", action: "config_set", args: Args{"settings": []any{}}, wantErr: ErrInvalidArgs},
+		{name: "a flag in a list", action: "config_set", args: Args{"settings": []any{"a=1", "--force"}}, wantErr: ErrInvalidArgs},
 		{name: "status not JSON", action: "migrate_up", status: "release nullify", wantErr: ErrNoFacts},
 		{name: "status without facts", action: "migrate_up", status: `{"pods":3}`, wantErr: ErrNoFacts},
 		{name: "status names only the target", action: "migrate_up", status: `{"release":"nullify","namespace":"nullify","version":""}`, wantErr: ErrNoFacts},

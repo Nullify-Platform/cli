@@ -62,7 +62,7 @@ func TestSetupLimitsTheJobsToTheRoomOfTheirNodes(t *testing.T) {
 				{match: "kubectl *get crd *"},
 				{match: "kubectl *get configmap *"},
 			})
-			jobs := `{"maxConcurrent":10,"resources":{"requests":{"cpu":"1","memory":"2Gi"}}`
+			jobs := `{"maxConcurrent":10,"sandbox":{"minimumCPU":"2"},"resources":{"requests":{"cpu":"1","memory":"2Gi"}}`
 			if tt.jobs != "" {
 				jobs += "," + tt.jobs
 			}
@@ -128,8 +128,8 @@ func TestASandboxTakesANodeOfItsOwnFirst(t *testing.T) {
 	jobs.node.Metadata.Labels = map[string]string{"pool": "jobs"}
 	free := []resources{{milliCPU: 8000, memory: 64 << 30}, {milliCPU: 8000, memory: 64 << 30}}
 
-	require.Equal(t, 1, sandboxNode([]schedulableNode{jobs, other}, free, job, sandbox))
-	require.Equal(t, 0, sandboxNode([]schedulableNode{jobs}, free[:1], job, sandbox))
+	require.Equal(t, 1, sandboxNode([]schedulableNode{jobs, other}, free, job, sandbox, resources{milliCPU: 2000}))
+	require.Equal(t, 0, sandboxNode([]schedulableNode{jobs}, free[:1], job, sandbox, resources{milliCPU: 2000}))
 }
 
 func TestDoctorComparesAllJobPoolsWithTheRoom(t *testing.T) {
@@ -144,6 +144,9 @@ func TestDoctorComparesAllJobPoolsWithTheRoom(t *testing.T) {
 	}{
 		{name: "one pool fits and three do not", limit: 4, cpu: "12", status: statusWarn, text: "set advanced.jobs.maxConcurrent: 2"},
 		{name: "all pools fit", limit: 2, cpu: "12", status: statusPass, text: "allows 6 Jobs"},
+		{name: "a small limit on a grown cluster", limit: 1, cpu: "40", status: statusWarn, text: "nullify selfhosted config set advanced.jobs.maxConcurrent=4 --apply"},
+		{name: "the limit of the chart on a large cluster", limit: 4, cpu: "80", status: statusPass, text: "allows 12 Jobs"},
+		{name: "no room for a sandbox", limit: 1, cpu: "3", status: statusWarn, text: "no node has room for a sandbox beside them"},
 		{name: "no node accepts a Job", limit: 2, cpu: "12", selector: map[string]string{"pool": "jobs"}, status: statusWarn, text: "advanced.jobs.nodeSelector"},
 		{name: "a node autoscaler", limit: 4, cpu: "12", autoscaler: true},
 	}
@@ -161,6 +164,7 @@ func TestDoctorComparesAllJobPoolsWithTheRoom(t *testing.T) {
 			k.nodeAutoscaler = tt.autoscaler
 			values := &chartValues{}
 			values.Advanced.Jobs.MaxConcurrent = tt.limit
+			values.Advanced.Jobs.Sandbox.MinimumCPU = "2"
 			values.Advanced.Jobs.NodeSelector = tt.selector
 			values.Advanced.Jobs.Resources.Requests = map[string]string{"cpu": "1"}
 			r := &report{table: true}
@@ -174,6 +178,32 @@ func TestDoctorComparesAllJobPoolsWithTheRoom(t *testing.T) {
 			require.Len(t, r.results, 1)
 			require.Equal(t, tt.status, r.results[0].status)
 			require.Contains(t, r.results[0].detail+" "+r.results[0].fix, tt.text)
+		})
+	}
+}
+
+func TestJobQuotaResult(t *testing.T) {
+	needs := sandboxNeeds{smallest: sandboxSize(2000, 8, 60)}
+	for _, tt := range []struct {
+		name     string
+		quota    string
+		exceeded bool
+		detail   string
+	}{
+		{name: "no quota", quota: `{}`},
+		{name: "the Jobs and one sandbox fit", quota: `{"requests.cpu":"14","requests.memory":"32Gi"}`},
+		{name: "too little CPU", quota: `{"requests.cpu":"13"}`, exceeded: true, detail: "which need 14.0 CPU, 32.0 GiB memory with one sandbox"},
+		{name: "too little memory", quota: `{"requests.cpu":"40","requests.memory":"31Gi"}`, exceeded: true, detail: "advanced.jobs.resourceQuota admits 40.0 CPU, 31.0 GiB memory"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			values, err := decodeValues(mustMap(t, `{"advanced":{"jobs":{"maxConcurrent":4,"resources":{"requests":{"cpu":"1","memory":"2Gi"}},"resourceQuota":`+tt.quota+`}}}`))
+			require.NoError(t, err)
+
+			result, exceeded, err := jobQuotaResult(values, needs)
+
+			require.NoError(t, err)
+			require.Equal(t, tt.exceeded, exceeded)
+			require.Contains(t, result.detail, tt.detail)
 		})
 	}
 }

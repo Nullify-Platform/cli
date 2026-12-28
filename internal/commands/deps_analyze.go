@@ -53,8 +53,12 @@ const (
 // batchQueryCap is the largest number of packages one batch query accepts.
 const batchQueryCap = 1000
 
-// analysisComplete is the status of a version the index finished analysing.
-const analysisComplete = "complete"
+const (
+	// analysisComplete is the status of a version the index finished analysing.
+	analysisComplete = "complete"
+	// analysisNone is the status of a version the index looked up and never analysed.
+	analysisNone = "none"
+)
 
 // pendingStatuses are the statuses of a version the index is still
 // analysing, so a later lookup can return a verdict. "none" (indexed, never
@@ -123,6 +127,12 @@ verdict elsewhere fails it first. A benign version with a known
 vulnerability counts as vulnerable. To report without gating, pass
 --fail-on=none.
 
+A self-hosted installation has no malware analysis of packages. There the
+gate decides on known malicious packages and on advisories, and says so once.
+Such a version is reported as not_analysed, never as benign, and passes the
+gate. When the advisories could not be checked, the version has no verdict
+and the run exits 1.
+
 Exit codes:
   0  no concerning findings (or --fail-on=none)
   10 vulnerable dependency detected
@@ -180,10 +190,12 @@ type depsAnalyzeOpts struct {
 }
 
 // depVerdict is what the dependency index reports for one dependency
-// version: its analysis status and the verdict the gate reads.
+// version: its analysis status, the verdict the gate reads, and whether the
+// Nullify that answered has malware analysis of packages.
 type depVerdict struct {
-	Status  string  `json:"status"`
-	Verdict Verdict `json:"verdict,omitempty"`
+	Status            string  `json:"status"`
+	Verdict           Verdict `json:"verdict,omitempty"`
+	AnalysisAvailable bool    `json:"analysisAvailable"`
 }
 
 // analyzedDep pairs an actionable dependency with the outcome of its
@@ -257,6 +269,9 @@ func runDepsAnalyze(ctx context.Context, client *api.Client, opts depsAnalyzeOpt
 	fmt.Fprintf(os.Stderr, "nullify deps analyze: %d changed, %d actionable\n", len(changed), len(actionable))
 
 	analyzed := analyzeDeps(ctx, client, provider, actionable, opts, os.Stderr)
+	if slices.ContainsFunc(analyzed, func(a analyzedDep) bool { return a.Resp != nil && !a.Resp.AnalysisAvailable }) {
+		fmt.Fprintln(os.Stderr, "nullify deps analyze: Malware analysis is not available on this installation. Checked: known malicious packages and advisories.")
+	}
 
 	if err := renderResults(opts.OutputFormat, analyzed); err != nil {
 		return exitError(exitTransientFailure, "render: %v", err)
@@ -348,7 +363,7 @@ func lookUpVerdicts(
 			packages[j] = models.EndpointsBatchQueryDependencyPackage{Ecosystem: string(d.Ecosystem), Name: d.Name, Version: d.Version}
 		}
 
-		results, err := postSCPMBatchQuery(ctx, client, provider, packages)
+		results, analysisAvailable, err := postSCPMBatchQuery(ctx, client, provider, packages)
 		if err == nil && len(results) != len(batch) {
 			err = fmt.Errorf("the dependency query returned %d results for %d packages", len(results), len(batch))
 		}
@@ -364,7 +379,7 @@ func lookUpVerdicts(
 				continue
 			}
 			analyzed[i].Err = ""
-			analyzed[i].Resp = verdictFromResult(results[j])
+			analyzed[i].Resp = verdictFromResult(results[j], analysisAvailable)
 			if isPending(analyzed[i].Resp) {
 				pending = append(pending, i)
 			}
@@ -382,9 +397,11 @@ func sameDependency(p models.EndpointsBatchQueryDependencyPackage, r models.Endp
 // verdictFromResult reads the gate verdict from a batch query row. A malware
 // flag on the row or on one of its vulnerabilities is malicious; a benign
 // verdict on a version with known vulnerabilities is vulnerable; a complete
-// analysis that names no verdict and flags no malware is benign.
-func verdictFromResult(r models.EndpointsBatchQueryDependencyResult) *depVerdict {
-	out := &depVerdict{}
+// analysis that names no verdict and flags no malware is benign. Without
+// malware analysis, a version whose advisories were checked is not analysed,
+// or vulnerable.
+func verdictFromResult(r models.EndpointsBatchQueryDependencyResult, analysisAvailable bool) *depVerdict {
+	out := &depVerdict{AnalysisAvailable: analysisAvailable}
 	if r.AnalysisStatus != nil {
 		out.Status = *r.AnalysisStatus
 	}
@@ -399,13 +416,16 @@ func verdictFromResult(r models.EndpointsBatchQueryDependencyResult) *depVerdict
 		}
 	}
 
+	advisoriesChecked := out.Status == analysisNone && (r.AdvisoriesUnavailable == nil || !*r.AdvisoriesUnavailable)
 	switch {
 	case malware && verdictRank(out.Verdict) < verdictRank(VerdictMalicious):
 		out.Verdict = VerdictMalicious
 	case out.Verdict == "" && out.Status == analysisComplete:
 		out.Verdict = VerdictBenign
+	case out.Verdict == "" && !analysisAvailable && advisoriesChecked:
+		out.Verdict = VerdictNotAnalysed
 	}
-	if out.Verdict == VerdictBenign && len(r.Vulnerabilities) > 0 {
+	if (out.Verdict == VerdictBenign || out.Verdict == VerdictNotAnalysed) && len(r.Vulnerabilities) > 0 {
 		out.Verdict = VerdictVulnerable
 	}
 	return out
@@ -417,22 +437,25 @@ func isPending(v *depVerdict) bool {
 	return v.Verdict == "" && pendingStatuses[strings.ToLower(strings.TrimSpace(v.Status))]
 }
 
+// postSCPMBatchQuery returns one row for each package, and whether the Nullify
+// that answered has malware analysis of packages. A server that does not say
+// has it.
 func postSCPMBatchQuery(
 	ctx context.Context,
 	client *api.Client,
 	provider ci.Provider,
 	packages []models.EndpointsBatchQueryDependencyPackage,
-) ([]models.EndpointsBatchQueryDependencyResult, error) {
+) (results []models.EndpointsBatchQueryDependencyResult, analysisAvailable bool, err error) {
 	body, err := json.Marshal(models.EndpointsBatchQueryDependenciesInput{Packages: packages})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	// The org parameters must be sent: the route takes the tenant from them
 	// for a user login, and only an API token carries its own.
 	queryURL := client.DefaultParamsURL("/scpm/dependencies/query/batch")
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, queryURL, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	if client.Token != "" {
@@ -446,19 +469,22 @@ func postSCPMBatchQuery(
 	}
 	resp, err := httpClient.Do(httpReq)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return nil, fmt.Errorf("scpm %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+		return nil, false, fmt.Errorf("scpm %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
-	var out models.EndpointsBatchQueryDependenciesOutput
+	var out struct {
+		models.EndpointsBatchQueryDependenciesOutput
+		PackageAnalysisAvailable *bool `json:"packageAnalysisAvailable"`
+	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return out.Results, nil
+	return out.Results, out.PackageAnalysisAvailable == nil || *out.PackageAnalysisAvailable, nil
 }
 
 func renderResults(format string, analyzed []analyzedDep) error {

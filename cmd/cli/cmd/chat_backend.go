@@ -331,6 +331,7 @@ func connectExternalChat(ctx context.Context, cfg *auth.Config, backendOpts auth
 		OnModeChange: tracker.Select,
 		Budget:       chatBudgetFetcher(clientFn),
 		Fleet:        fleet,
+		Assistant:    newChatAssistantRunner(setup.auth, clientFn, setup.rest.Query, cwd),
 		HomeWidgets:  chatHomeWidgets(clientFn, fleet),
 		Info:         []string{info},
 	}, nil
@@ -340,7 +341,7 @@ func connectExternalChat(ctx context.Context, cfg *auth.Config, backendOpts auth
 type gatewayConnection struct {
 	api    *api.Client
 	client *gateway.Client
-	// models are the models that the organisation allows, the default first.
+	// models are the models that this person can use, the default first.
 	models []string
 }
 
@@ -361,7 +362,7 @@ func connectGateway(ctx context.Context, setup chatSetup) (gatewayConnection, er
 	if err != nil {
 		return gatewayConnection{}, err
 	}
-	return gatewayConnection{api: apiClient, client: gwClient, models: tok.AllowedModels}, nil
+	return gatewayConnection{api: apiClient, client: gwClient, models: tok.ServedModels}, nil
 }
 
 // newSession opens a chat on the gateway. The chat has local tools only when local has an executor. A nil asker asks
@@ -457,6 +458,7 @@ func connectGatewayChat(ctx context.Context, prompt string, opts chatOptions, mo
 		OnModeChange: tracker.Select,
 		Budget:       chatBudgetFetcher(wiring.clientFn),
 		Fleet:        fleet,
+		Assistant:    newChatAssistantRunner(setup.auth, wiring.clientFn, setup.rest.Query, cwd),
 		HomeWidgets:  chatHomeWidgets(wiring.clientFn, fleet),
 		Notices:      wiring.notices,
 		Info:         info,

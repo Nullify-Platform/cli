@@ -25,6 +25,7 @@ var (
 
 func main() {
 	prefix := flag.String("prefix", "", "path prefix to keep")
+	schema := flag.String("schema", "", "comma-separated schemas whose dependencies are in the bundle")
 	var paths []string
 	flag.Func("path", "exact path to keep (repeatable)", func(value string) error {
 		paths = append(paths, value)
@@ -32,13 +33,13 @@ func main() {
 	})
 	flag.Parse()
 
-	if err := run(*prefix, paths, os.Stdin, os.Stdout); err != nil {
+	if err := subsetSpec(*prefix, *schema, paths, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run(prefix string, paths []string, in io.Reader, out io.Writer) error {
+func subsetSpec(prefix, schema string, paths []string, in io.Reader, out io.Writer) error {
 	raw, err := io.ReadAll(in)
 	if err != nil {
 		return err
@@ -52,21 +53,35 @@ func run(prefix string, paths []string, in io.Reader, out io.Writer) error {
 	}
 
 	root := doc.Content[0]
-	available := child(root, "paths")
-	for _, path := range paths {
-		if child(available, path).Kind == 0 {
-			return fmt.Errorf("%w: %q", errNoPaths, path)
+	var subset *yaml.Node
+	if schema != "" {
+		schemas := child(child(root, "components"), "schemas")
+		selected := mapping()
+		for _, name := range strings.Split(schema, ",") {
+			item := child(schemas, name)
+			if item.Kind == 0 {
+				return fmt.Errorf("%w: %s", errMissingSchema, name)
+			}
+			selected.Content = append(selected.Content, mapping(name, item).Content...)
 		}
-	}
+		subset = mapping("openapi", child(root, "openapi"), "components", mapping("schemas", selected))
+	} else {
+		available := child(root, "paths")
+		for _, path := range paths {
+			if child(available, path).Kind == 0 {
+				return fmt.Errorf("%w: %q", errNoPaths, path)
+			}
+		}
 
-	subset, err := extract(root, func(path string) bool {
-		if len(paths) > 0 {
-			return slices.Contains(paths, path)
+		subset, err = extract(root, func(path string) bool {
+			if len(paths) > 0 {
+				return slices.Contains(paths, path)
+			}
+			return strings.HasPrefix(path, prefix)
+		})
+		if err != nil {
+			return err
 		}
-		return strings.HasPrefix(path, prefix)
-	})
-	if err != nil {
-		return err
 	}
 	encoder := yaml.NewEncoder(out)
 	encoder.SetIndent(2)

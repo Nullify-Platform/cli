@@ -38,6 +38,7 @@ func TestGoldenMessagesRoundTrip(t *testing.T) {
 		{fixture: "stream.open", want: &StreamOpen{}},
 		{fixture: "stream.join", want: &StreamJoin{}},
 		{fixture: "stream.joined", want: &StreamJoined{}},
+		{fixture: "presence", want: &Presence{}},
 		{fixture: "error", want: &Error{}},
 	}
 
@@ -156,6 +157,15 @@ func TestDecodeEnvelopeRefusesBrokenMessages(t *testing.T) {
 		{name: "a heartbeat with the session status of a newer host", raw: `{"action":"agent","v":1,"type":"heartbeat","id":"` + id + `","body":{"sessions":[{"sessionId":"s","status":"hibernating"}]}}`, wantErr: nil},
 		{name: "a heartbeat with no session status", raw: `{"action":"agent","v":1,"type":"heartbeat","id":"` + id + `","body":{"sessions":[{"sessionId":"s"}]}}`, wantErr: ErrInvalidMessage},
 		{name: "valid heartbeat", raw: `{"action":"agent","v":1,"type":"heartbeat","id":"` + id + `","body":{"sessions":[{"sessionId":"s","status":"running"}]}}`, wantErr: nil},
+		{name: "valid resize command", raw: `{"action":"agent","v":1,"type":"command","id":"` + id + `","body":{"sessionId":"s","controlId":"c","kind":"resize","sizeTier":"large","actor":{"userId":"u"},"issuedAt":"2026-12-20T03:10:00Z"}}`, wantErr: nil},
+		{name: "resize command with invalid size tier", raw: `{"action":"agent","v":1,"type":"command","id":"` + id + `","body":{"sessionId":"s","controlId":"c","kind":"resize","sizeTier":"huge","actor":{"userId":"u"},"issuedAt":"2026-12-20T03:10:00Z"}}`, wantErr: ErrUnsupported},
+		{name: "resize command without size tier", raw: `{"action":"agent","v":1,"type":"command","id":"` + id + `","body":{"sessionId":"s","controlId":"c","kind":"resize","actor":{"userId":"u"},"issuedAt":"2026-12-20T03:10:00Z"}}`, wantErr: ErrUnsupported},
+		{name: "session start with chrome profile and size tier", raw: `{"action":"agent","v":1,"type":"session.start","id":"` + id + `","body":{"sessionId":"s","backend":"codex","mode":"coding","prompt":"p","tokenSource":"customer","sizeTier":"xlarge","chromeProfile":"staging","origin":{"kind":"api"},"actor":{"userId":"u"}}}`, wantErr: nil},
+		{name: "session start with invalid size tier", raw: `{"action":"agent","v":1,"type":"session.start","id":"` + id + `","body":{"sessionId":"s","backend":"codex","mode":"coding","prompt":"p","tokenSource":"customer","sizeTier":"tiny","origin":{"kind":"api"},"actor":{"userId":"u"}}}`, wantErr: ErrUnsupported},
+		{name: "presence without session id", raw: `{"action":"agent","v":1,"type":"presence","id":"` + id + `","body":{"panel":"terminal"}}`, wantErr: ErrInvalidMessage},
+		{name: "presence with viewer missing userId", raw: `{"action":"agent","v":1,"type":"presence","id":"` + id + `","body":{"sessionId":"s","viewers":[{"updatedAt":"2026-12-20T03:10:00Z"}]}}`, wantErr: ErrInvalidMessage},
+		{name: "presence with viewer missing updatedAt", raw: `{"action":"agent","v":1,"type":"presence","id":"` + id + `","body":{"sessionId":"s","viewers":[{"userId":"u1"}]}}`, wantErr: ErrInvalidMessage},
+		{name: "valid presence heartbeat", raw: `{"action":"agent","v":1,"type":"presence","id":"` + id + `","body":{"sessionId":"s","panel":"terminal","path":"src/main.go","client":"web","name":"Alex"}}`, wantErr: nil},
 	}
 
 	for _, tt := range tests {
@@ -316,4 +326,31 @@ func TestCodesAreTheContractList(t *testing.T) {
 		"repository_unavailable", "shared_channel", "forbidden", "not_found", "invalid", "conflict",
 		"start_key_reused", "already_resolved", "internal",
 	}, Code("").Enum())
+}
+
+func TestSandboxSizesAndChromeProfile(t *testing.T) {
+	for _, tt := range []struct {
+		size string
+		want bool
+	}{
+		{size: SandboxSizeSmall, want: true},
+		{size: SandboxSizeMedium, want: true},
+		{size: SandboxSizeLarge, want: true},
+		{size: SandboxSizeXLarge, want: true},
+		{size: "", want: false},
+		{size: "mega", want: false},
+	} {
+		t.Run(tt.size, func(t *testing.T) {
+			require.Equal(t, tt.want, IsSandboxSize(tt.size))
+		})
+	}
+
+	raw := `{"action":"agent","v":1,"type":"session.start","id":"01JFQ3Z8K4M2N6P7R9S0T1V2W3","body":{"sessionId":"s1","backend":"codex","mode":"coding","prompt":"hi","tokenSource":"nullify","sizeTier":"large","chromeProfile":"pentest-staging","origin":{"kind":"api"},"actor":{"userId":"u1"}}}`
+	_, body, err := DecodeEnvelope([]byte(raw))
+	require.ErrorIs(t, err, nil)
+	start, ok := body.(*SessionStart)
+	require.True(t, ok)
+	require.Equal(t, "pentest-staging", start.ChromeProfile)
+	require.Equal(t, SandboxSizeLarge, start.SizeTier)
+	require.Equal(t, "presence", StreamPresence)
 }

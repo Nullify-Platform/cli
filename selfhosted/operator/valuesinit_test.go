@@ -2,9 +2,11 @@ package operator
 
 import (
 	"bytes"
+	"cmp"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,13 +19,13 @@ import (
 var profileAnswers = map[string]answers{
 	"minimal": {
 		networkCoversNodes: "true", kubeAPICIDRs: "10.96.0.1/32, 10.0.0.10/32", platform: "onprem", sandboxDNSIP: "10.96.0.53", profile: "minimal", domain: "nullify.acme.example", tlsIssuer: "letsencrypt", dexGitHubOrg: "acme",
-		githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", githubInstallationID: "456", adminEmail: "admin@acme.example", webhookClass: "nginx-public",
+		githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", adminEmail: "admin@acme.example", webhookClass: "nginx-public",
 		webhookAllowFrom: "10.0.128.0/23", postgresMode: "internal", storeMode: "internal",
 	},
 	"production": {
-		networkCoversNodes: "true", kubeAPICIDRs: "10.96.0.1/32,10.0.0.10/32", platform: "aks", sandboxDNSIP: "10.0.0.53", profile: "production", domain: "nullify.acme.example", tlsMode: "secret", identityMode: "oidc", oidcIssuer: "https://sso.acme.example",
-		githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", githubInstallationID: "456", adminEmail: "admin@acme.example",
-		postgresProvider: "rds", postgresHost: "db.acme.example", postgresCAFile: "/etc/acme/rds-ca.pem", bucketPrefix: "acme-nullify", modelSmall: "glm-5.3-flash", modelLarge: "opus-5.5",
+		networkCoversNodes: "true", kubeAPICIDRs: "10.96.0.1/32,10.0.0.10/32", platform: "iks", sandboxDNSIP: "10.0.0.53", profile: "production", domain: "nullify.acme.example", tlsMode: "secret", identityMode: "oidc", oidcIssuer: "https://sso.acme.example",
+		githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", adminEmail: "admin@acme.example",
+		storeProvider: "s3", postgresProvider: "rds", postgresHost: "db.acme.example", postgresCAFile: "/etc/acme/rds-ca.pem", bucketPrefix: "acme-nullify", modelSmall: "glm-5.3-flash", modelLarge: "opus-5.5",
 		webhookAllowFrom: "10.0.128.0/23",
 	},
 	"gitlab": {
@@ -33,21 +35,21 @@ var profileAnswers = map[string]answers{
 	},
 	"airgapped": {
 		platform: "onprem", sandboxDNSIP: "10.96.0.53", profile: "airgapped", domain: "nullify.acme.internal", tlsMode: "upstream", identityMode: "oidc", oidcIssuer: "https://sso.acme.internal",
-		scm: "github-enterprise", scmCIDRs: "10.20.0.20/32", githubBaseURL: "https://github.acme.internal", githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", githubInstallationID: "456", adminEmail: "admin@acme.internal",
+		scm: "github-enterprise", scmCIDRs: "10.20.0.20/32", githubBaseURL: "https://github.acme.internal", githubAppID: "42", githubClientID: "Iv1.acme", githubOwnerID: "123", adminEmail: "admin@acme.internal",
 		postgresHost: "db.acme.internal", postgresCAFile: "/etc/acme/db-ca.pem", storeProvider: "s3Compatible", storeEndpoint: "https://ceph.acme.internal",
-		bucketPrefix: "acme", aiBaseURL: "https://llm.acme.internal/v1", aiModelSpec: "sonnet-5.5:3:15", modelStandard: "sonnet-5.5",
+		bucketPrefix: "acme", ai: [aiKindCount]aiAnswer{aiOpenAICompatible: {url: "https://llm.acme.internal/v1", modelSpec: "sonnet-5.5:3:15"}}, modelStandard: "sonnet-5.5",
 		kubeAPICIDRs: "10.96.0.1/32,10.0.0.10/32", vulndbBundleVersion: "2026-11-30", temporalAddress: "temporal-frontend.temporal.svc:7233",
 		objectStoreCIDRs: []string{"10.20.0.0/24"},
 	},
 	"github-enterprise": {
 		kubeAPICIDRs: "10.96.0.1/32,10.0.0.10/32", platform: "onprem", sandboxDNSIP: "10.96.0.53", profile: "minimal", domain: "nullify.example.com", tlsIssuer: "corp-issuer",
 		scm: "github-enterprise", githubBaseURL: "https://github.example.com", githubAppID: "12", githubAppSlug: "nullify", githubClientID: "Iv1.0000000000000000",
-		githubOwnerID: "3", githubInstallationID: "5", dexGitHubOrg: "example-org", scmCIDRs: "10.20.0.20/32", scmCAFile: "/etc/example/ghes-ca.pem",
+		githubOwnerID: "3", dexGitHubOrg: "example-org", scmCIDRs: "10.20.0.20/32", scmCAFile: "/etc/example/ghes-ca.pem",
 		adminEmail: "admin@example.com",
 	},
 	"bitbucket-datacenter": {
 		kubeAPICIDRs: "10.96.0.1/32,10.0.0.10/32", platform: "onprem", sandboxDNSIP: "10.96.0.53", profile: "minimal", domain: "nullify.example.com", tlsIssuer: "corp-issuer",
-		scm: "bitbucket-datacenter", oidcIssuer: "https://sso.example.com", bitbucketWorkspaceID: "example-datacenter", bitbucketWorkspaceName: "Example",
+		scm: "bitbucket-datacenter", oidcIssuer: "https://sso.example.com", bitbucketWorkspaceID: "example-datacenter", bitbucketWorkspaceName: "Example", scmHosts: "bitbucket.example.com",
 		scmCIDRs: "10.20.0.0/24", scmCAFile: "/etc/example/bitbucket-ca.pem", adminEmail: "admin@example.com",
 	},
 }
@@ -77,7 +79,7 @@ func TestValuesInitProfiles(t *testing.T) {
 				"github.existingSecret": "nullify-github-app", "identity.dex.connectorSecret": "nullify-dex-connectors"},
 		}},
 		{profile: "production", want: essentials{
-			Platform: "aks", AdminEmail: "admin@acme.example", Tenant: "GitHub-123", PostgresMode: "external", StoreMode: "external", BackupBucket: "acme-nullify-backups",
+			Platform: "iks", AdminEmail: "admin@acme.example", Tenant: "GitHub-123", PostgresMode: "external", StoreMode: "external", BackupBucket: "acme-nullify-backups",
 			AISecrets: map[string]string{"anthropic": "nullify-ai/anthropic-api-key", "fireworks": "nullify-ai/fireworks-api-key"},
 			ReferencedSecrets: map[string]string{"ai.providers[0].auth.apiKeySecret": "nullify-ai", "ai.providers[1].auth.apiKeySecret": "nullify-ai",
 				"github.existingSecret": "nullify-github-app", "identity.clientSecretSecret": "nullify-oidc",
@@ -86,7 +88,7 @@ func TestValuesInitProfiles(t *testing.T) {
 		}},
 		{profile: "airgapped", want: essentials{
 			Platform: "onprem", AdminEmail: "admin@acme.internal", Tenant: "GitHub-123", PostgresMode: "external", StoreMode: "external", BackupBucket: "acme-backups",
-			AISecrets: map[string]string{"openai-compatible": "nullify-ai/gateway-api-key"},
+			AISecrets: map[string]string{"openai-compatible": "nullify-ai/openai-compatible-api-key"},
 			ReferencedSecrets: map[string]string{"ai.providers[0].auth.apiKeySecret": "nullify-ai", "github.existingSecret": "nullify-github-app",
 				"identity.clientSecretSecret": "nullify-oidc", "objectStore.external.accessKey.existingSecret": "nullify-object-store",
 				"postgresql.external.existingSecret": "nullify-postgres"},
@@ -111,7 +113,7 @@ func TestValuesInitProfiles(t *testing.T) {
 				aiSecrets[provider.Type] = provider.Auth.APIKeySecret.Name + "/" + provider.Auth.APIKeySecret.Key
 			}
 			got := essentials{
-				Platform: values.Platform, AdminEmail: values.Admin.Email, Tenant: values.tenantID(), SandboxRuntimeClass: values.Advanced.Jobs.Sandbox.RuntimeClassName,
+				Platform: values.Platform, AdminEmail: values.Admin.Email, Tenant: values.tenants()[0].id, SandboxRuntimeClass: values.Advanced.Jobs.Sandbox.RuntimeClassName,
 				PostgresMode: values.PostgreSQL.Mode, StoreMode: values.ObjectStore.Mode, BackupBucket: values.Advanced.Backup.Bucket,
 				AISecrets: aiSecrets, ReferencedSecrets: nonEmpty(values.referencedSecrets()),
 			}
@@ -199,7 +201,7 @@ func TestValuesInitRender(t *testing.T) {
 		{name: "byok anthropic", profile: "minimal", change: func(a *answers) { a.aiProviders, a.modelStandard = "anthropic", "sonnet-5.5" }},
 		{name: "byok fireworks", profile: "minimal", change: func(a *answers) { a.aiProviders, a.modelSmall = "fireworks", "glm-5.3-flash" }},
 		{name: "byok openai compatible gateway", profile: "production", change: func(a *answers) {
-			a.aiProviders, a.aiBaseURL, a.aiModelSpec = "openaiCompatible", "https://llm.acme.example/v1", "sonnet-5.5:3:15"
+			a.aiProviders, a.ai[aiOpenAICompatible] = "openai-compatible", aiAnswer{url: "https://llm.acme.example/v1", modelSpec: "sonnet-5.5:3:15"}
 			a.modelSmall, a.modelStandard, a.modelLarge = "", "sonnet-5.5", "sonnet-5.5"
 		}},
 		{name: "ai off", profile: "minimal", change: func(a *answers) { a.aiProviders = "off" }},
@@ -275,13 +277,17 @@ func TestValuesInitRefuses(t *testing.T) {
 		{name: "object store CIDRs need a nonzero prefix", profile: "airgapped", change: func(a *answers) { a.objectStoreCIDRs = []string{"0.0.0.0/0"} }, wantErr: ErrInvalidOption},
 		{name: "an internal object store needs no CIDRs", profile: "airgapped", change: func(a *answers) { a.storeMode, a.objectStoreCIDRs = "internal", nil }},
 		{name: "a model outside the catalog", profile: "minimal", change: func(a *answers) { a.modelLarge = "kimi-k3" }, wantErr: ErrInvalidOption},
-		{name: "a gateway model needs prices", profile: "airgapped", change: func(a *answers) { a.aiModelSpec = "sonnet-5.5" }, wantErr: ErrInvalidOption},
+		{name: "a gateway model needs prices", profile: "airgapped", change: func(a *answers) { a.ai[aiOpenAICompatible].modelSpec = "sonnet-5.5" }, wantErr: ErrInvalidOption},
 		{name: "a gateway model that is not claude or glm", profile: "airgapped", change: func(a *answers) {
-			a.aiModelSpec, a.modelStandard = "corp-large:3:15", "corp-large"
+			a.ai[aiOpenAICompatible].modelSpec, a.modelStandard = "corp-large:3:15", "corp-large"
 		}, wantErr: ErrInvalidOption},
 		{name: "a tier model the gateway does not serve", profile: "airgapped", change: func(a *answers) { a.modelStandard = "opus-5.5" }, wantErr: ErrInvalidOption},
 		{name: "airgapped reaches only a gateway", profile: "airgapped", change: func(a *answers) { a.aiProviders = "anthropic" }, wantErr: ErrInvalidOption},
-		{name: "openaiCompatible stands alone", profile: "minimal", change: func(a *answers) { a.aiProviders = "anthropic,openaiCompatible" }, wantErr: ErrInvalidOption},
+		{name: "a gateway beside another provider", profile: "minimal", change: func(a *answers) {
+			a.aiProviders, a.ai[aiOpenAICompatible] = "anthropic,openai-compatible", aiAnswer{url: "https://llm.acme.example/v1", modelSpec: "sonnet-5.5:3:15"}
+		}},
+		{name: "Cloud Storage needs the identity of gke", profile: "production", change: func(a *answers) { a.storeProvider = "gcs" }, wantErr: ErrInvalidOption},
+		{name: "a package mirror without TLS", profile: "airgapped", change: func(a *answers) { a.packageMirrors[0] = "http://npm.acme.internal" }, wantErr: ErrInvalidOption},
 		{name: "a nullify gateway licence takes the nullify gateway", profile: "minimal", change: func(a *answers) {
 			a.aiProviders, a.licenseAIMode, a.modelSmall, a.modelStandard, a.modelLarge = aiProviderNullify, aiModeGateway, "", "", "sonnet-5.5"
 		}},
@@ -497,7 +503,7 @@ func TestValuesInitWithoutGitHubPointsToTheSourceControlExamples(t *testing.T) {
 
 	require.ErrorIs(t, err, ErrInvalidOption)
 	require.ErrorContains(t, err, "set --dex-github-org, --github-app-id. Setup reads --github-client-id, --github-owner-id from GitHub")
-	require.ErrorContains(t, err, "pass --scm gitlab")
+	require.ErrorContains(t, err, "pass --scm with one of github-enterprise, gitlab")
 	require.NoFileExists(t, a.output)
 }
 
@@ -616,9 +622,9 @@ func TestObjectStoreCIDRs(t *testing.T) {
 		flags := []string{"selfhosted", "config", "init", "--values-output", output,
 			"--platform", a.platform, "--sandbox-dns-ip", a.sandboxDNSIP, "--profile", a.profile, "--domain", a.domain, "--tls-mode", a.tlsMode,
 			"--identity-mode", a.identityMode, "--oidc-issuer", a.oidcIssuer, "--scm", a.scm, "--scm-cidrs", a.scmCIDRs, "--github-base-url", a.githubBaseURL, "--github-app-id", a.githubAppID,
-			"--github-client-id", a.githubClientID, "--github-owner-id", a.githubOwnerID, "--github-installation-id", a.githubInstallationID, "--admin-email", a.adminEmail, "--postgres-host", a.postgresHost,
+			"--github-client-id", a.githubClientID, "--github-owner-id", a.githubOwnerID, "--admin-email", a.adminEmail, "--postgres-host", a.postgresHost,
 			"--postgres-ca-file", a.postgresCAFile, "--object-store-provider", a.storeProvider, "--object-store-endpoint", a.storeEndpoint,
-			"--bucket-prefix", a.bucketPrefix, "--ai-base-url", a.aiBaseURL, "--ai-model", a.aiModelSpec, "--model-standard", a.modelStandard,
+			"--bucket-prefix", a.bucketPrefix, "--openai-compatible-url", a.ai[aiOpenAICompatible].url, "--openai-compatible-models", a.ai[aiOpenAICompatible].modelSpec, "--model-standard", a.modelStandard,
 			"--kube-api-cidrs", a.kubeAPICIDRs, "--vulndb-bundle-version", a.vulndbBundleVersion, "--temporal-address", a.temporalAddress}
 		root.SetArgs(append(flags, args...))
 		if err := root.Execute(); err != nil {
@@ -678,7 +684,7 @@ func TestPrivateSourceControlWritesTheChartExamples(t *testing.T) {
 		{profile: "github-enterprise",
 			want: map[string]any{
 				"github.baseURL": "https://github.example.com", "github.appId": "12", "github.appSlug": "nullify", "github.clientId": "Iv1.0000000000000000",
-				"github.existingSecret": "nullify-github-app", "github.ownerId": "3", "github.ownerType": "Organization", "github.installationId": "5",
+				"github.existingSecret": "nullify-github-app", "github.ownerId": "3", "github.ownerType": "Organization",
 				"webhooks": "direct", "identity.mode": "dex", "identity.dex.connectorSecret": "nullify-dex-connectors",
 				"identity.dex.connectors": []any{map[string]any{"type": "github", "id": "ghes", "name": "GitHub Enterprise", "config": map[string]any{
 					"hostName": "github.example.com", "rootCA": "/etc/nullify/ca/ca.crt", "clientID": "Iv1.0000000000000000",
@@ -699,6 +705,7 @@ func TestPrivateSourceControlWritesTheChartExamples(t *testing.T) {
 				"identity.mode": "oidc", "identity.issuerURL": "https://sso.example.com", "identity.clientSecretSecret": "nullify-oidc",
 				"advanced.tenant.provider": "Bitbucket", "advanced.tenant.bitbucket.workspaceId": "example-datacenter", "advanced.tenant.bitbucket.workspaceName": "Example",
 				"advanced.scm.bitbucketDataCenter.privateCIDRs": []any{"10.20.0.0/24"},
+				"advanced.scm.bitbucketDataCenter.hosts":        []any{"bitbucket.example.com"},
 				"advanced.trust.caConfigMap":                    "bitbucket-ca",
 				"advanced.jobs.sandboxAllowedEgressCIDRs":       []any{"10.20.0.0/24"},
 			},
@@ -760,11 +767,11 @@ func TestPrivateSourceControlRefuses(t *testing.T) {
 		{name: "server CIDRs are CIDRs", profile: "github-enterprise", change: func(a *answers) { a.scmCIDRs = "10.20.0.20" }, wantErr: "invalid CIDR"},
 		{name: "bitbucket-datacenter has no Dex sign-in", profile: "bitbucket-datacenter", change: func(a *answers) { a.identityMode = "dex" }, wantErr: "use --identity-mode oidc"},
 		{name: "bitbucket-datacenter needs its workspace id", profile: "bitbucket-datacenter", change: func(a *answers) { a.bitbucketWorkspaceID = "" }, wantErr: "--bitbucket-workspace-id"},
-		{name: "bitbucket-datacenter workspace id has no braces", profile: "bitbucket-datacenter", change: func(a *answers) { a.bitbucketWorkspaceID = "{abc}" }, wantErr: "letters, digits and dashes"},
+		{name: "bitbucket-datacenter workspace id rejects slashes", profile: "bitbucket-datacenter", change: func(a *answers) { a.bitbucketWorkspaceID = "abc/def" }, wantErr: "letters, digits and dashes"},
 		{name: "bitbucket-datacenter needs its private ranges", profile: "bitbucket-datacenter", change: func(a *answers) { a.scmCIDRs = "" }, wantErr: "--scm-cidrs"},
 		{name: "bitbucket-datacenter ranges are private", profile: "bitbucket-datacenter", change: func(a *answers) { a.scmCIDRs = "203.0.113.0/24" }, wantErr: "RFC 1918"},
 		{name: "bitbucket-datacenter ranges are /16 or narrower", profile: "bitbucket-datacenter", change: func(a *answers) { a.scmCIDRs = "10.0.0.0/8" }, wantErr: "/16 or narrower"},
-		{name: "bitbucket flags with github", profile: "minimal", change: func(a *answers) { a.bitbucketWorkspaceID = "x" }, wantErr: "set Bitbucket Data Center flags, but --scm is github"},
+		{name: "bitbucket flags with github", profile: "minimal", change: func(a *answers) { a.bitbucketWorkspaceID = "x" }, wantErr: "set Bitbucket flags, but --scm is github"},
 		{name: "server flags with github", profile: "minimal", change: func(a *answers) { a.scmCIDRs = "10.20.0.0/24" }, wantErr: "set private server flags, but --scm is github"},
 	}
 	for _, tt := range tests {
@@ -787,8 +794,8 @@ func TestPrivateSourceControlRefuses(t *testing.T) {
 // vulnerability data bundle.
 func airgappedLicence(a *answers) {
 	fixture := profileAnswers["airgapped"]
-	a.licenseAirgapped, a.aiProviders, a.aiBaseURL, a.aiModelSpec, a.modelStandard, a.vulndbBundleVersion =
-		true, "openaiCompatible", fixture.aiBaseURL, fixture.aiModelSpec, fixture.modelStandard, fixture.vulndbBundleVersion
+	a.licenseAirgapped, a.aiProviders, a.ai, a.modelStandard, a.vulndbBundleVersion =
+		true, "openai-compatible", fixture.ai, fixture.modelStandard, fixture.vulndbBundleVersion
 }
 
 // TestAirgappedRefusesSaaSSourceControl checks that an air-gapped profile or
@@ -807,8 +814,10 @@ func TestAirgappedRefusesSaaSSourceControl(t *testing.T) {
 			wantErr: "GitHub.com is on the internet"},
 		{name: "gitlab.com with an air-gapped licence", profile: "gitlab", change: func(a *answers) { airgappedLicence(a); a.gitlabBaseURL = "https://gitlab.com" },
 			wantErr: "GitLab.com is on the internet"},
-		{name: "bitbucket cloud with an air-gapped licence", profile: "bitbucket-datacenter", change: func(a *answers) { airgappedLicence(a); a.scm = "bitbucket" },
-			wantErr: "an air-gapped install cannot use it"},
+		{name: "bitbucket cloud with an air-gapped licence", profile: "bitbucket-datacenter", change: func(a *answers) {
+			airgappedLicence(a)
+			a.scm, a.scmCIDRs, a.scmCAFile, a.scmHosts = scmBitbucketCloud, "", "", ""
+		}, wantErr: "is on the internet: use --scm bitbucket-datacenter"},
 		{name: "github-enterprise on the airgapped profile needs the server CIDRs", profile: "airgapped", change: func(a *answers) { a.scmCIDRs = "" },
 			wantErr: "set --scm-cidrs"},
 		{name: "github-enterprise on the airgapped profile", profile: "airgapped", change: func(*answers) {}},
@@ -864,11 +873,39 @@ func TestAirgappedLicenceWritesTheAirgappedValues(t *testing.T) {
 	}
 }
 
+func TestOnlyAnEvaluationHasOneReplicaOfEachComponent(t *testing.T) {
+	bundled := map[string]any{"frontend": 1, "history": 1, "matching": 1, "worker": 1}
+	tests := []struct {
+		name    string
+		profile string
+		change  func(*answers)
+		want    []any
+	}{
+		{name: "minimal", profile: "minimal", change: func(*answers) {}, want: []any{1, 1, bundled}},
+		{name: "minimal with your Temporal", profile: "minimal", change: func(a *answers) { a.temporalAddress = "temporal.example.com:7233" }, want: []any{1, 1, nil}},
+		{name: "minimal with a database of a Terraform overlay", profile: "minimal", change: func(a *answers) { a.postgresMode = "external" }, want: []any{nil, nil, nil}},
+		{name: "production", profile: "production", change: func(*answers) {}, want: []any{nil, nil, nil}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := profileAnswers[tt.profile]
+			a.postgresMode, a.postgresPort = cmp.Or(a.postgresMode, "internal"), cmp.Or(a.postgresPort, "5432")
+			tt.change(&a)
+
+			advanced := asMap(a.values()["advanced"])
+
+			require.Equal(t, tt.want, []any{
+				asMap(advanced["api"])["replicas"], asMap(asMap(advanced["sandbox"])["dns"])["replicas"], asMap(asMap(advanced["temporal"])["bundled"])["replicas"],
+			})
+		})
+	}
+}
+
 func TestNextStepsKeepSecretValuesOutOfTheCommandLine(t *testing.T) {
 	for _, a := range []*answers{
 		{scm: scmGitHub, identityMode: "dex", aiProviders: "anthropic,fireworks", tlsMode: "secret", postgresMode: "external", postgresProvider: "generic",
 			postgresProvision: "false", storeMode: "external", storeProvider: "s3", storeAuth: "accessKey", domain: "nullify.acme.example", output: "values.yaml"},
-		{scm: scmGitHub, identityMode: "oidc", aiProviders: "openaiCompatible", tlsMode: "certManager", postgresMode: "internal", storeMode: "internal",
+		{scm: scmGitHub, identityMode: "oidc", aiProviders: "openai-compatible", tlsMode: "certManager", postgresMode: "internal", storeMode: "internal",
 			domain: "nullify.acme.example", output: "values.yaml"},
 	} {
 		steps := a.nextSteps(testKube())
@@ -909,7 +946,7 @@ func TestLicenceAIModeDecidesTheDefaultProviders(t *testing.T) {
 	}{
 		{mode: "", want: "anthropic,fireworks"},
 		{mode: aiModeGateway, want: aiProviderNullify},
-		{mode: aiModeCustomerGateway, want: "openaiCompatible"},
+		{mode: aiModeCustomerGateway, want: "openai-compatible"},
 	} {
 		a := answers{licenseAIMode: tt.mode}
 		var fallback string
@@ -947,12 +984,63 @@ func TestConfigInitRefusesTheVPCCNIAloneOnlyForANewInstall(t *testing.T) {
 			root.SetArgs([]string{"selfhosted", "config", "init", "--values-output", output, "--kube-context", "prod", "--platform", "eks",
 				"--postgres-mode", "internal", "--object-store-mode", "internal", "--network-policy-covers-nodes", "true", "--kube-api-cidrs", "10.0.0.1/32",
 				"--domain", "acme.example", "--tls-mode", "upstream", "--admin-email", "admin@acme.example", "--dex-github-org", "acme",
-				"--github-app-id", "1", "--github-client-id", "Iv1", "--github-owner-id", "2", "--github-installation-id", "3",
+				"--github-app-id", "1", "--github-client-id", "Iv1", "--github-owner-id", "2",
 				"--ingress-peer-cidrs", "10.0.1.0/24", "--webhook-allow-from", "10.0.3.0/24"})
 
 			err := root.Execute()
 
 			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+}
+
+func TestSignInRoles(t *testing.T) {
+	group := func(name, role string) map[string]any { return map[string]any{"group": name, "role": role} }
+	github := answers{scm: scmGitHub, dexGitHubOrg: "acme", adminEmail: "admin@acme.example"}
+	gitlab := answers{scm: scmGitLab, gitlabGroupName: "acme/platform", adminEmail: "admin@acme.example"}
+	for _, tt := range []struct {
+		name        string
+		a           answers
+		change      func(*answers)
+		wantRole    any
+		wantMapping any
+		wantText    string
+	}{
+		{name: "GitHub, viewer", a: github, change: func(a *answers) { a.defaultRole = "viewer" }, wantRole: "viewer", wantText: "members of acme sign in as viewer"},
+		{name: "GitHub, member", a: github, change: func(a *answers) { a.defaultRole = "member" }, wantRole: "member", wantText: "members of acme sign in as member"},
+		{name: "GitHub, none", a: github, change: func(a *answers) { a.defaultRole = defaultRoleNone }, wantRole: "", wantText: "nobody else has a role yet"},
+		{name: "GitLab, viewer", a: gitlab, change: func(a *answers) { a.defaultRole = "viewer" }, wantRole: "viewer", wantText: "members of acme/platform sign in as viewer"},
+		{name: "OIDC with both groups", a: answers{identityMode: "oidc"}, change: func(a *answers) { a.adminGroup, a.memberGroup = "admins", "developers" },
+			wantMapping: []any{group("admins", "admin"), group("developers", "member")}, wantText: "group admins is administrator; group developers signs in as member"},
+		{name: "OIDC with an email only", a: answers{identityMode: "oidc", adminEmail: "admin@acme.example"}, change: func(*answers) {}, wantText: "nobody else has a role yet"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.change(&tt.a)
+
+			identity := tt.a.identityValues()
+
+			require.Equal(t, tt.wantRole, identity["defaultRole"])
+			require.Equal(t, tt.wantMapping, identity["roleMapping"])
+			require.Contains(t, tt.a.signInText(), tt.wantText)
+		})
+	}
+}
+
+func TestSetupAsksForTheDefaultRole(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		a    answers
+		want bool
+	}{
+		{name: "GitHub", a: answers{scm: scmGitHub}, want: true},
+		{name: "GitLab", a: answers{scm: scmGitLab}, want: true},
+		{name: "OIDC", a: answers{scm: scmGitHub, identityMode: "oidc"}},
+		{name: "another connector of the files", a: answers{scm: scmGitHub, otherConnectors: true}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			asked := slices.ContainsFunc(tt.a.questions(), func(q question) bool { return q.flag == "default-role" && q.fallback == "viewer" })
+
+			require.Equal(t, tt.want, asked)
 		})
 	}
 }

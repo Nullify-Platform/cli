@@ -13,6 +13,7 @@ import (
 
 	"github.com/nullify-platform/cli/internal/apierror"
 	"github.com/nullify-platform/cli/internal/auth"
+	"github.com/nullify-platform/cli/internal/instance"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/output"
 	"github.com/spf13/cobra"
@@ -30,7 +31,8 @@ var whoamiCmd = &cobra.Command{
 		}
 
 		info := map[string]any{
-			"host": whoamiHost,
+			"host":          whoamiHost,
+			"dashboard_url": instance.DashboardURL(whoamiHost),
 		}
 
 		hosts, hostsErr := commandHostsFor(ctx, whoamiHost)

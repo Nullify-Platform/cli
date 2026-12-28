@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -130,29 +132,33 @@ func TestLoginRejectsUnusableToken(t *testing.T) {
 // Logout revokes the stored refresh token at the auth host, then deletes the
 // local credentials even when the revocation fails.
 func TestRevokeLoginSendsTheRefreshToken(t *testing.T) {
-	tests := map[string]int{"revoked": http.StatusOK, "server error": http.StatusInternalServerError}
-	for name, status := range tests {
-		t.Run(name, func(t *testing.T) {
-			var gotCookie string
+	tests := []struct {
+		name     string
+		status   int
+		body     string
+		wantText string
+	}{
+		{name: "revoked", status: http.StatusOK, body: `{"revoked":true}`},
+		{name: "not revoked", status: http.StatusOK, body: `{"revoked":false}`, wantText: "could not end the session"},
+		{name: "server error", status: http.StatusInternalServerError, wantText: "status 500"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var sent string
 			newAuthServer(t, func(w http.ResponseWriter, r *http.Request) {
-				require.Equal(t, "/auth/logout", r.URL.Path)
-				require.Equal(t, http.MethodGet, r.Method)
-				if c, err := r.Cookie("refresh_token"); err == nil {
-					gotCookie = c.Value
-				}
-				w.WriteHeader(status)
+				body, _ := io.ReadAll(r.Body)
+				sent = r.Method + " " + r.URL.Path + " " + string(body)
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
 			})
 			require.NoError(t, SaveHostCredentials("acme.nullify.ai", HostCredentials{
 				AccessToken: "access", RefreshToken: "refresh-1", ExpiresAt: 1,
 			}))
 
 			err := RevokeLogin(context.Background(), "acme.nullify.ai")
-			if status == http.StatusOK {
-				require.NoError(t, err)
-			} else {
-				require.ErrorContains(t, err, "status 500")
-			}
-			require.Equal(t, "refresh-1", gotCookie)
+			require.Contains(t, fmt.Sprint(err), tt.wantText)
+			require.Equal(t, tt.wantText == "", err == nil)
+			require.Equal(t, `POST /auth/native/logout {"refresh_token":"refresh-1"}`, sent)
 
 			require.NoError(t, Logout("acme.nullify.ai"))
 			creds, err := LoadCredentials()
@@ -176,16 +182,16 @@ func TestRevokeLoginWithOnlyLegacyTenantCredential(t *testing.T) {
 	var revoked string
 	httpClient = &http.Client{Transport: logoutTransport(func(req *http.Request) (*http.Response, error) {
 		require.Equal(t, apiHost(host), req.URL.Host)
-		cookie, err := req.Cookie("refresh_token")
+		body, err := io.ReadAll(req.Body)
 		require.NoError(t, err)
-		revoked = cookie.Value
-		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		revoked = string(body)
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"revoked":true}`))}, nil
 	})}
 	require.NoError(t, SaveHostCredentials(host, HostCredentials{RefreshToken: "legacy"}))
 	require.NoError(t, BindTenant(host, routers[0]))
 
 	require.NoError(t, RevokeLogin(context.Background(), host))
-	require.Equal(t, "legacy", revoked)
+	require.Equal(t, `{"refresh_token":"legacy"}`, revoked)
 }
 
 func TestRevokeLoginWithoutStoredLoginDoesNothing(t *testing.T) {
@@ -263,7 +269,7 @@ func TestAuthRequestsSendUserAgent(t *testing.T) {
 	var got string
 	newAuthServer(t, func(w http.ResponseWriter, r *http.Request) {
 		got = r.Header.Get("User-Agent")
-		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"revoked":true}`))
 	})
 	require.NoError(t, SaveHostCredentials("acme.nullify.ai", HostCredentials{AccessToken: "a", RefreshToken: "r", ExpiresAt: 1}))
 

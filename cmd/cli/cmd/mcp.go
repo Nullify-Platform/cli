@@ -16,6 +16,7 @@ import (
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/client"
+	"github.com/nullify-platform/cli/internal/gatewayclient"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/mcp"
 	"github.com/nullify-platform/cli/internal/mcpremote"
@@ -47,9 +48,19 @@ var mcpServeCmd = &cobra.Command{
 
 		repoFlag, _ := cmd.Flags().GetString("repo")
 		toolsFlag, _ := cmd.Flags().GetString("tools")
+		gatewayFlag, _ := cmd.Flags().GetBool("gateway")
 		remote, remoteURL, err := mcpRemoteFlags(cmd.Flags())
 		if err != nil {
 			return err
+		}
+		if gatewayFlag {
+			if remote {
+				return errors.New("--gateway and --remote cannot be set together")
+			}
+			if cmd.Flags().Changed("tools") || cmd.Flags().Changed("repo") {
+				return errors.New("--tools and --repo apply to the local server; --gateway uses the Agent Gateway MCP endpoint")
+			}
+			return serveGatewayMCP(ctx)
 		}
 		if remote {
 			return serveRemoteRelay(ctx, remoteURL)
@@ -211,6 +222,9 @@ func mcpServeConfig(ctx context.Context, toolsFlag string) (*api.Client, mcp.Too
 				var org auth.Org
 				org, _, err = auth.ResolveOrgReason(dataHost, list, startInputs)
 				if err == nil {
+					err = checkMCPLogin(dataHost, org)
+				}
+				if err == nil {
 					scope.Org, scope.Query = &org, org.Query()
 				}
 			}
@@ -280,6 +294,9 @@ func mcpServeConfig(ctx context.Context, toolsFlag string) (*api.Client, mcp.Too
 					return nil, "", err
 				}
 			}
+			if err := checkMCPLogin(dataHost, o); err != nil {
+				return nil, "", err
+			}
 			return o.Query(), o.String(), nil
 		},
 		List: func(ctx context.Context) (any, error) {
@@ -329,7 +346,23 @@ func describeChoices(orgs []auth.Org) string {
 // many, not found, gone) rather than a failure to reach the org list.
 func isOrgDecision(err error) bool {
 	var notChosen *auth.ErrOrgNotChosen
-	return errors.As(err, &notChosen) || errors.Is(err, auth.ErrNoOrgs) || errors.Is(err, auth.ErrOrgNotFound)
+	var notSignedIn *auth.ErrOrgNotSignedIn
+	return errors.As(err, &notChosen) || errors.As(err, &notSignedIn) || errors.Is(err, errMCPOtherLogin) ||
+		errors.Is(err, auth.ErrNoOrgs) || errors.Is(err, auth.ErrOrgNotFound)
+}
+
+var errMCPOtherLogin = errors.New("this MCP server runs with the login of another organization")
+
+// checkMCPLogin refuses an org of an install that needs another login than the one the server started with.
+func checkMCPLogin(dataHost string, org auth.Org) error {
+	tenant, err := auth.SelectedTenant(dataHost)
+	if err != nil {
+		return err
+	}
+	if org.Tenant != tenant {
+		return fmt.Errorf("%w: restart the MCP server with --org %q", errMCPOtherLogin, org.Name)
+	}
+	return nil
 }
 
 // notHostedTransport drops the server's cached org list when the data host
@@ -369,6 +402,7 @@ func addMCPServeFlags(flags *pflag.FlagSet) {
 	flags.String("tools", "default", "Tool set to register ("+strings.Join(mcp.ValidToolSets(), ", ")+")")
 	flags.Bool("remote", false, "Relay to the hosted Nullify MCP server instead of running the tools locally")
 	flags.String("remote-url", mcpremote.DefaultURL, "Hosted Nullify MCP server that --remote relays to")
+	flags.Bool("gateway", false, "Bridge stdio MCP to the Agent Gateway (/manager/agent-gateway/v1/mcp)")
 }
 
 // mcpRemoteFlags reports whether serve relays to the hosted server, and to
@@ -400,6 +434,19 @@ var mcpLoginCmd = &cobra.Command{
 		}
 		return client.SignIn(cmd.Context())
 	},
+}
+
+// serveGatewayMCP bridges stdio MCP messages to /manager/agent-gateway/v1/mcp
+// via the session proxy.
+func serveGatewayMCP(ctx context.Context) error {
+	gc, err := gatewayclient.NewFromEnv()
+	if err != nil {
+		return err
+	}
+	if err := gc.ServeMCPStdio(ctx, os.Stdin, os.Stdout, os.Stderr); err != nil {
+		return fmt.Errorf("MCP gateway error: %w", err)
+	}
+	return nil
 }
 
 // serveRemoteRelay relays stdio to the hosted MCP server. Stdout carries

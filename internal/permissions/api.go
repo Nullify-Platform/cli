@@ -215,6 +215,16 @@ func (e *Engine) AddDir(path string) error { return e.impl.addDir(path) }
 // Dirs returns the folders that AddDir added.
 func (e *Engine) Dirs() []string { return e.impl.dirs() }
 
+// SkipSessionPrompts permits local commands and edits under the managed policy for this session.
+func (e *Engine) SkipSessionPrompts() {
+	e.impl.mu.Lock()
+	defer e.impl.mu.Unlock()
+	managed := e.impl.opts.Managed
+	if !managed.NoBypass && !managed.RulesOnly && managed.DefaultMode == "" {
+		e.impl.skipPermissions = true
+	}
+}
+
 // Mode returns the current mode.
 func (e *Engine) Mode() Mode { return e.impl.mode() }
 

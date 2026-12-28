@@ -1,7 +1,6 @@
 package operator
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -90,29 +89,19 @@ func TestSignInSendsThePasswordOnTheInput(t *testing.T) {
 	require.Equal(t, "example-password\nSELECT 1;", string(sent))
 }
 
-// TestHealthAndDoctorSignInAsTheRoles checks that both commands run the check.
-func TestHealthAndDoctorSignInAsTheRoles(t *testing.T) {
-	tests := []struct {
-		name  string
-		check func(context.Context, *kube, *chartValues, *report)
-	}{
-		{name: "health", check: checkToolboxHealth},
-		{name: "doctor", check: checkInstalledDatabase},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			secret, err := json.Marshal(map[string]any{"data": encodeData(map[string][]byte{"app-password": []byte("example-password")})})
-			require.NoError(t, err)
-			calls := fakeTools(t, []response{
-				{match: "kubectl*get deployment nullify-api*", out: `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}],"containers":[{"name":"api","image":"api"}]}}}}`},
-				{match: "kubectl*get secret nullify-postgresql*", out: string(secret)},
-			})
-			var values chartValues
-			require.NoError(t, json.Unmarshal([]byte(`{"postgresPasswords":{"secret":"nullify-postgresql","items":{"app-password":"nullify_app"}}}`), &values.facts))
+// TestToolboxChecksSignInAsTheRoles checks that the checks of health and doctor
+// sign in as the roles.
+func TestToolboxChecksSignInAsTheRoles(t *testing.T) {
+	secret, err := json.Marshal(map[string]any{"data": encodeData(map[string][]byte{"app-password": []byte("example-password")})})
+	require.NoError(t, err)
+	calls := fakeTools(t, []response{
+		{match: "kubectl*get deployment nullify-api*", out: `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}],"containers":[{"name":"api","image":"api"}]}}}}`},
+		{match: "kubectl*get secret nullify-postgresql*", out: string(secret)},
+	})
+	var values chartValues
+	require.NoError(t, json.Unmarshal([]byte(`{"postgresPasswords":{"secret":"nullify-postgresql","items":{"app-password":"nullify_app"}}}`), &values.facts))
 
-			tt.check(t.Context(), testKube(), &values, &report{table: true})
+	checkToolbox(t.Context(), testKube(), &values, releaseCheckOptions{pods: true}, &report{table: true})
 
-			require.Len(t, callsWith(t, calls, "--username=nullify_app"), 1)
-		})
-	}
+	require.Len(t, callsWith(t, calls, "--username=nullify_app"), 1)
 }

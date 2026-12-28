@@ -80,9 +80,9 @@ func TestCheckGitHubRelay(t *testing.T) {
 		deliveries     []githubHookDelivery
 		want           map[string]string
 	}{
-		{name: "relay that works", webhooks: "relay", hook: good, deliveries: recorded, want: map[string]string{githubWebhookCheck: statusPass, githubDeliveriesCheck: statusPass}},
-		{name: "relay without a webhook URL", webhooks: "relay", want: map[string]string{githubWebhookCheck: statusFail, githubDeliveriesCheck: statusWarn}},
-		{name: "relay without events", webhooks: "relay", hook: good, want: map[string]string{githubWebhookCheck: statusPass, githubDeliveriesCheck: statusWarn}},
+		{name: "relay that works", webhooks: "relay", hook: good, deliveries: recorded, want: map[string]string{githubInstallationCheck: statusNotChecked, githubWebhookCheck: statusPass, githubDeliveriesCheck: statusPass}},
+		{name: "relay without a webhook URL", webhooks: "relay", want: map[string]string{githubInstallationCheck: statusNotChecked, githubWebhookCheck: statusFail, githubDeliveriesCheck: statusWarn}},
+		{name: "relay without events", webhooks: "relay", hook: good, want: map[string]string{githubInstallationCheck: statusNotChecked, githubWebhookCheck: statusPass, githubDeliveriesCheck: statusWarn}},
 		{name: "direct mode", webhooks: "direct", want: map[string]string{}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -67,14 +67,17 @@ const (
 	loginRetry  = 30 * time.Second
 )
 
-// SourceRegistry returns the release registry with a login that renews
+// SourceRegistry returns the release registry of m with a login that renews
 // itself: before it ends, and once for a read that the registry refuses with
 // HTTP 401 or 403. A copy can so take longer than one login lives. ctx bounds
 // the renewals.
-func (c *Channel) SourceRegistry(ctx context.Context) (Registry, error) {
+func (c *Channel) SourceRegistry(ctx context.Context, m *Manifest) (Registry, error) {
 	login := &renewingLogin{now: c.now, renew: func() (RegistryToken, error) { return c.Client.RegistryToken(ctx) }}
 	token, err := login.renew()
 	if err != nil {
+		return Registry{}, err
+	}
+	if err := checkRegistry(m, token.Registry); err != nil {
 		return Registry{}, err
 	}
 	login.set(token)

@@ -26,9 +26,19 @@ type restoreOptions struct {
 	from       string
 	secretsKey string
 	stamp      string
-	chart      chartSource
-	timeout    string
-	force      bool
+	// pointInTime is the target of --point-in-time: an RFC 3339 time in UTC or
+	// latestPoint.
+	pointInTime string
+	// archive records a restore to pointInTime in the journal.
+	archive *archiveRestore
+	// newArchive is the folder in which a PostgreSQL cluster that this run makes
+	// starts its archive.
+	newArchive string
+	// upgradeArgs are helm values of the upgrade that follows the restore.
+	upgradeArgs []string
+	chart       chartSource
+	timeout     string
+	force       bool
 	// restoreAgain restores the databases although an earlier run did.
 	restoreAgain bool
 	yes          bool
@@ -39,6 +49,17 @@ type restoreOptions struct {
 	// values are the values files that a rehearsal puts over the values of
 	// the backup.
 	values []string
+	// savedValues is the file with the values of the backup. It is empty when
+	// the backup holds none.
+	savedValues string
+	// freshRings is true when no process of the release has key rings that the
+	// backup could take back.
+	freshRings bool
+	// syncOff is the word of the operator that no GitOps tool syncs the release.
+	syncOff bool
+	// rendered is true for a release that helm does not know: the restore ends in
+	// a maintenance window, and a sync from Git starts the release.
+	rendered bool
 	// license is the licence file of --license.
 	license string
 	// rehearsal demands databases and buckets that the installation of the
@@ -52,6 +73,9 @@ type restoreOptions struct {
 	// missing are the databases that the restore makes, because they do not
 	// exist.
 	missing []missingDatabase
+	// reopenImport is true when the restore can leave the vulnerability
+	// database of an installed release without the data that it had.
+	reopenImport bool
 	// repeatFlags are the flags that a repeat of the restore needs again, and
 	// installedFlags those that it needs when the release exists, which takes
 	// no values files.
@@ -92,6 +116,13 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		if secrets, _, err = openRestoreSecrets(ctx, k, o); err != nil {
 			return err
 		}
+		if !o.secretsOnly {
+			removeValues, err := o.readSavedValues(secrets)
+			defer removeValues()
+			if err != nil {
+				return err
+			}
+		}
 		if secrets, err = keepNewerSecrets(ctx, k, secrets); err != nil {
 			return err
 		}
@@ -107,6 +138,14 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 	if err != nil {
 		return err
 	}
+	earlier, err := readRestoreJob(ctx, k, o.earlierJob(prior))
+	if err != nil {
+		return err
+	}
+	if earlier != nil && !keepData {
+		question = fmt.Sprintf("Job %s of an earlier run of this restore replaces the databases of release %s in namespace %s with backup %s. This run waits for it, upgrades the release and starts it.",
+			earlier.Metadata.Name, k.release, k.namespace, o.stamp)
+	}
 	if keepData {
 		question = fmt.Sprintf("An earlier run of this restore restored the databases at %s. This run keeps them, stops release %s in namespace %s, upgrades it and starts it again.",
 			prior.step(stepRestore).At.Format(time.RFC3339), k.release, k.namespace)
@@ -121,26 +160,39 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		return restoreKeySecrets(ctx, k, in, manifest, secrets, o)
 	}
 
-	if err := detectReleaseOwner(ctx, k).checkRecovery(ctx, k); err != nil {
+	if err := refuseGitOpsRecovery(ctx, k, recoverRestore, o.syncOff); err != nil {
 		return err
 	}
-	installed, err := k.releaseInstalled(ctx)
+	record, err := restoreRecord(ctx, k)
 	if err != nil {
 		return err
 	}
+	installed := record != recordNone
+	o.rendered = record == recordFacts
 	if installed && len(o.values) > 0 {
-		return errRehearsalInstalled(k)
+		return o.errInstalledValues(k)
 	}
-	if !installed && o.stamp != "" {
-		return fmt.Errorf("%w: %s in namespace %s", ErrReleaseMissing, k.release, k.namespace)
+	if record != recordHelm && o.stamp != "" {
+		return stampNeedsHelm(ctx, k, o.stamp)
 	}
-	if o.chart, err = restoreChart(ctx, k, o.chart, manifest.ChartVersion, installed); err != nil {
-		return err
+	if !installed {
+		if err := o.checkSavedValues(k); err != nil {
+			return err
+		}
+	}
+	if !o.rendered {
+		if o.chart, err = restoreChart(ctx, k, o.chart, manifest.ChartVersion, installed); err != nil {
+			return err
+		}
 	}
 	installArgs := restoreInstallArgs(k, o, o.values)
 	values, err := restoreTarget(ctx, k, installed, installArgs)
 	if err != nil {
 		return err
+	}
+	if !installed && values.postgresArchive() != "" {
+		o.newArchive = archiveServer(k.release, time.Now())
+		installArgs = append(installArgs, values.newArchiveArgs(o.newArchive)...)
 	}
 	if o.rehearsal {
 		if err := planRehearsal(ctx, k, o, values, secrets); err != nil {
@@ -153,11 +205,9 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		}
 	}
 	_, _ = fmt.Fprintln(k.stderr, databaseTarget(k, values))
-	if server := values.runtimeServer(); server != "" {
-		_, _ = fmt.Fprintf(k.stderr, "note: %s\n", runtimeRestoreNote(server, installed))
-	}
+	o.freshRings = !installed || values.Advanced.Maintenance.Mode == maintenanceStopped
 	if !installed && !o.rehearsal {
-		if warning := sharedBackupWarning(k, values); warning != "" {
+		if warning := sharedBackupWarning(k, values, o.newArchive); warning != "" {
 			_, _ = fmt.Fprintln(k.stderr, warning)
 		}
 	}
@@ -182,6 +232,8 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		if err := checkRestorable(values, o, manifest.Databases); err != nil {
 			return err
 		}
+	}
+	if record == recordHelm {
 		if err := freeStaleRevision(ctx, k, prior, o.timeout, time.Now()); err != nil {
 			return err
 		}
@@ -204,7 +256,7 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 	if err != nil {
 		return err
 	}
-	if installed && !values.temporalBundled() {
+	if installed && !values.temporalBundled() && earlier == nil {
 		checkCtx, stop := interruptible(ctx)
 		err := checkTemporalStopped(checkCtx, k, existing)
 		stop()
@@ -212,6 +264,13 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 			return err
 		}
 	}
+
+	if o.stamp != "" && !keepData && earlier == nil {
+		if manifest, err = checkStamp(ctx, k, o.chart, o.stamp, o.timeout); err != nil {
+			return err
+		}
+	}
+	o.reopenImport = installed && (keepData || earlier != nil || o.replacesVulnData(values, manifest.Databases))
 
 	holder, j, err := startRestore(ctx, k, o, keepData)
 	if err != nil {
@@ -227,7 +286,28 @@ func restore(ctx context.Context, k *kube, in io.Reader, o restoreOptions) error
 		}
 		return restoreData(ctx, k, o, j, installed, installArgs, values, secrets, present, load, step)
 	})
+	if err == nil && o.rendered {
+		return holdForSync(cleanup, k, j, manifest)
+	}
 	return finishRestore(cleanup, k, j, err)
+}
+
+// replacesVulnData reports whether a restore of databases replaces the
+// vulnerability database or makes it because it does not exist.
+func (o restoreOptions) replacesVulnData(values *chartValues, databases []string) bool {
+	name := values.Advanced.PostgreSQL.Databases.VulnDatabase
+	return slices.Contains(databases, name) || slices.ContainsFunc(o.missing, func(d missingDatabase) bool { return d.name == name })
+}
+
+// holdForSync leaves a restored release that helm does not know in a maintenance
+// window: only a sync from Git can run its migrations and start it.
+func holdForSync(ctx context.Context, k *kube, j *journal, manifest backupManifest) error {
+	j.Operation, j.State = operationMaintenance, journalHeld
+	if err := j.save(ctx, k, time.Now()); err != nil {
+		return lockKept{fmt.Errorf("%w. The databases are restored and the workloads of release %s are stopped: %s starts them after the sync", err, k.release, startAndUnlock)}
+	}
+	return &outcomeError{code: ExitNeedsAction, err: fmt.Errorf("the data of release %s is restored and its workloads are stopped. Now set the chart version %s and the values of the backup in the Git repository, "+
+		"sync the application, which runs the migrations, and then run nullify selfhosted maintenance off --apply. Turn the automatic sync on again after that", k.release, firstNonEmpty(manifest.ChartVersion, "of the backup"))}
 }
 
 // planRepeat reports whether this restore continues an earlier run that
@@ -251,6 +331,9 @@ func planRepeat(ctx context.Context, k *kube, o restoreOptions) (bool, *journal,
 // backup returns the identity of the backup that the restore reads. A backup
 // of a CLI before checksums has no checksum.
 func (o restoreOptions) backup() (backupIdentity, error) {
+	if o.pointInTime != "" {
+		return backupIdentity{stamp: "point in time " + o.pointInTime}, nil
+	}
 	if o.stamp != "" {
 		return backupIdentity{stamp: o.stamp}, nil
 	}
@@ -288,13 +371,13 @@ func startRestore(ctx context.Context, k *kube, o restoreOptions, keepData bool)
 		}
 	}
 	holder := newHolder()
-	j := &journal{Operation: operationRestore, Holder: holder, BackupDir: firstNonEmpty(backup.dir, backup.stamp), BackupSHA256: backup.sha256, Chart: o.chart.ref, RepeatFlags: o.repeatFlags,
+	j := &journal{Operation: operationRestore, Holder: holder, BackupDir: firstNonEmpty(backup.dir, backup.stamp), BackupSHA256: backup.sha256, Archive: o.archive, Chart: o.chart.ref, RepeatFlags: o.repeatFlags,
 		State: journalRunning, StartedAt: time.Now().UTC()}
 	if keepData {
 		j.Steps = []journalStep{prior.step(stepRestore)}
 	}
 	if prior.unfinished() {
-		j.SavedSecrets, j.LoadStarted = prior.SavedSecrets, prior.LoadStarted
+		j.SavedSecrets, j.LoadStarted, j.RestoreJob = prior.SavedSecrets, prior.LoadStarted, o.earlierJob(prior)
 	}
 	if err := beginOperation(ctx, k, j, prior, prior.endedHolder()); err != nil {
 		return "", nil, err
@@ -321,7 +404,15 @@ func finishRestore(ctx context.Context, k *kube, j *journal, err error) error {
 
 // restoreData restores the Secrets, installs an absent release and replaces
 // the data.
-func restoreData(ctx context.Context, k *kube, o restoreOptions, j *journal, installed bool, installArgs []string, values *chartValues, secrets []savedSecret, present map[string]bool, load func(context.Context) error, step stepRunner) error {
+func restoreData(ctx context.Context, k *kube, o restoreOptions, j *journal, installed bool, installArgs []string, values *chartValues, secrets []savedSecret, present map[string]bool, load loadFunc, step stepRunner) error {
+	loaded, err := waitRestoreJob(ctx, k, j.RestoreJob)
+	if err != nil {
+		return err
+	}
+	if loaded {
+		load = func(context.Context, *journal) error { return nil }
+	}
+
 	if o.stamp == "" {
 		if err := step(stepSecrets, func() error {
 			return restoreSecrets(ctx, k, secrets, present, func(secret, saved string) error { return j.recordSavedSecret(ctx, k, secret, saved) })
@@ -340,11 +431,16 @@ func restoreData(ctx context.Context, k *kube, o restoreOptions, j *journal, ins
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: release %s is installed; it keeps its current values, not those of the backup\n", k.release)
 		if o.stamp == "" {
 			loadData := load
-			load = func(ctx context.Context) error {
-				if err := loadData(ctx); err != nil {
+			load = func(ctx context.Context, j *journal) error {
+				if err := loadData(ctx, j); err != nil {
 					return err
 				}
-				return restoreObjectStoreUsers(ctx, k, values, o.force && present[values.facts.Blob.Secret], o.timeout)
+				err := restoreObjectStoreUsers(ctx, k, values, o.force && present[values.facts.Blob.Secret], o.timeout)
+				if errors.Is(err, errNoHelmRecord) {
+					_, _ = fmt.Fprintln(k.stderr, "nullify selfhosted: the sync from Git must run the bucket Job again: it gives the object store users their keys")
+					return nil
+				}
+				return err
 			}
 		}
 	} else {
@@ -362,8 +458,7 @@ func restoreData(ctx context.Context, k *kube, o restoreOptions, j *journal, ins
 		}
 	}
 
-	loadData := load
-	load = func(ctx context.Context) error {
+	replace := func(ctx context.Context) error {
 		j.LoadStarted = true
 		if err := j.save(ctx, k, time.Now()); err != nil {
 			return err
@@ -371,23 +466,37 @@ func restoreData(ctx context.Context, k *kube, o restoreOptions, j *journal, ins
 		if err := createDatabases(ctx, k, values, o.missing); err != nil {
 			return err
 		}
-		return loadData(ctx)
+		return load(ctx, j)
 	}
-	if err := replaceData(ctx, k, values, o, load, step); err != nil {
+	if err := replaceData(ctx, k, values, o, replace, step); err != nil {
 		return err
 	}
 	warnMissingLicense(ctx, k, values)
+	if o.rendered {
+		return nil
+	}
 	if err := status(ctx, k); err != nil {
 		return err
 	}
-	printRestoreSteps(ctx, k, o)
+	if !o.rehearsal {
+		warnLostWorkerBuilds(ctx, k, values)
+	}
+	files := &report{out: k.stdout, table: true}
+	checkBlobStore(ctx, k, values, files, blobSample)
+	files.flush()
+	printRestoreSteps(ctx, k, o, !installed || len(o.missing) > 0)
 	return nil
 }
 
+// revokedTokensStep is for databases that replace no earlier ones, so that
+// nothing shows which credentials ended since the backup.
+const revokedTokensStep = "API tokens that were revoked after the backup can work again: check Settings, API tokens."
+
 // printRestoreSteps prints what a restore leaves to the operator: the DNS
 // names, because a new install has a new load balancer, and the files of the
-// object store, which a backup directory does not hold.
-func printRestoreSteps(ctx context.Context, k *kube, o restoreOptions) {
+// object store, which a backup directory does not hold. newDatabases says that no
+// database had the credentials that were revoked after the backup.
+func printRestoreSteps(ctx context.Context, k *kube, o restoreOptions, newDatabases bool) {
 	var steps []string
 	if !o.rehearsal {
 		addresses := ingressAddresses(ctx, k)
@@ -417,6 +526,12 @@ func printRestoreSteps(ctx context.Context, k *kube, o restoreOptions) {
 		}
 		steps = append(steps, what+", because the backup does not hold them. If the object store of this release is new or empty, copy them there from your copy of the buckets with the tools of the object store.")
 	}
+	if o.newArchive != "" {
+		steps = append(steps, fmt.Sprintf("Set %s to %s in your values files: the PostgreSQL cluster archives to this folder, and it cannot write to the folder of the earlier cluster.", archiveServerValue, o.newArchive))
+	}
+	if newDatabases && !o.rehearsal {
+		steps = append(steps, revokedTokensStep)
+	}
 
 	_, _ = fmt.Fprintln(k.stdout, "\nNext steps:")
 	for i, step := range steps {
@@ -431,7 +546,8 @@ func installForRestore(ctx context.Context, k *kube, o restoreOptions, installAr
 		return fmt.Errorf("make the Secrets of release %s that the backup does not hold: %w", k.release, err)
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: installing release %s with the saved values\n", k.release)
-	if err := k.helmWait(ctx, o.timeout, installArgs...); err != nil {
+	stopCopies := followPullSecretCopies(ctx, k, values)
+	if err := errors.Join(k.helmWait(ctx, o.timeout, installArgs...), stopCopies()); err != nil {
 		return fmt.Errorf("install release %s: %w", k.release, err)
 	}
 	if values.temporalBundled() {
@@ -645,22 +761,27 @@ func checkRestorable(values *chartValues, o restoreOptions, databases []string) 
 // planRestore makes the checks that can refuse the restore and changes
 // nothing. It returns the saved Secrets that exist and the step that loads the
 // data.
-func planRestore(ctx context.Context, k *kube, values *chartValues, o restoreOptions, databases []string, secrets []savedSecret) (map[string]bool, func(context.Context) error, error) {
+func planRestore(ctx context.Context, k *kube, values *chartValues, o restoreOptions, databases []string, secrets []savedSecret) (map[string]bool, loadFunc, error) {
 	if err := checkRestorable(values, o, databases); err != nil {
 		return nil, nil, err
 	}
 	if o.stamp != "" {
-		job, err := planStamp(ctx, k, o)
+		job, err := planStamp(ctx, k, o.chart, o.stamp, false)
 		if err != nil {
 			return nil, nil, err
 		}
-		return nil, func(ctx context.Context) error { return restoreStamp(ctx, k, job, o.timeout) }, nil
+		return nil, func(ctx context.Context, j *journal) error { return restoreStamp(ctx, k, job, j, o.timeout) }, nil
 	}
 	present, err := presentSecrets(ctx, k, secrets, o.force)
 	if err != nil {
 		return nil, nil, err
 	}
-	return present, func(ctx context.Context) error { return restoreDatabases(ctx, k, values, o.from, databases) }, nil
+	return present, func(ctx context.Context, _ *journal) error {
+		if err := restoreDatabases(ctx, k, values, o.from, databases); err != nil {
+			return err
+		}
+		return restoreRuntimeParams(ctx, k, values, o.from, o.freshRings)
+	}, nil
 }
 
 // chartOfRestore returns the chart of the upgrade that follows a restore: the
@@ -679,14 +800,20 @@ func (s *settings) chartOfRestore(cmd *cobra.Command, k *kube, o restoreOptions)
 		}
 		backupVersion = backup.ChartVersion
 	}
-	installed, err := k.releaseInstalled(cmd.Context())
+	record, err := restoreRecord(cmd.Context(), k)
 	if err != nil {
 		return chartSource{}, nil, err
 	}
-	if !installed && o.from == "" {
-		return chartSource{}, nil, fmt.Errorf("%w: %s in namespace %s", ErrReleaseMissing, k.release, k.namespace)
+	if record != recordHelm && o.pointInTime != "" {
+		return chartSource{}, nil, pointInTimeNeedsHelm(k, record)
 	}
-	if installed {
+	if record != recordHelm && o.from == "" {
+		return chartSource{}, nil, stampNeedsHelm(cmd.Context(), k, o.stamp)
+	}
+	if record == recordFacts {
+		return chartSource{}, func() {}, nil
+	}
+	if record == recordHelm {
 		metadata, err := readReleaseMetadata(cmd.Context(), k)
 		if err != nil {
 			return chartSource{}, nil, err
@@ -733,14 +860,21 @@ func restoreChart(ctx context.Context, k *kube, chart chartSource, backupVersion
 }
 
 // planStamp renders the chart's restore Job for the in-cluster backup of one
-// CronJob run (a folder of <backup.bucket>/snapshots/).
-func planStamp(ctx context.Context, k *kube, o restoreOptions) (*chartJob, error) {
-	args := append([]string{"upgrade", k.release, o.chart.ref}, o.chart.versionArgs()...)
-	plan, err := dryRun(ctx, k, append(args, "--reset-then-reuse-values", "--set", "advanced.backup.restore.stamp="+o.stamp)...)
+// CronJob run (a folder of <backup.bucket>/snapshots/). With checkOnly, the Job
+// reads the backup and loads nothing.
+func planStamp(ctx context.Context, k *kube, chart chartSource, stamp string, checkOnly bool) (*chartJob, error) {
+	args := append([]string{"upgrade", k.release, chart.ref}, chart.versionArgs()...)
+	args = append(args, "--reset-then-reuse-values", "--set", "advanced.backup.restore.stamp="+stamp)
+	component := "restore-" + strings.ToLower(stamp)
+	if checkOnly {
+		args = append(args, "--set", "advanced.backup.restore.checkOnly=true")
+		component += "-check"
+	}
+	plan, err := dryRun(ctx, k, args...)
 	if err != nil {
 		return nil, err
 	}
-	document, err := plan.document("Job", name(k.release, "restore-"+strings.ToLower(o.stamp)))
+	document, err := plan.document("Job", name(k.release, component))
 	if err != nil {
 		return nil, err
 	}
@@ -756,12 +890,89 @@ func planStamp(ctx context.Context, k *kube, o restoreOptions) (*chartJob, error
 	return job, nil
 }
 
-// restoreJobLimit is above the activeDeadlineSeconds of the restore Job
-// (templates/restore.yaml).
-const restoreJobLimit = 4*time.Hour + 15*time.Minute
+// loadFunc loads the data of a backup for the operation of the journal.
+type loadFunc func(context.Context, *journal) error
 
-// restoreStamp runs the restore Job.
-func restoreStamp(ctx context.Context, k *kube, job *chartJob, timeout string) error {
+// restoreStamp runs the restore Job and records it in the journal, so that a
+// repeat after the end of the CLI finds it.
+func restoreStamp(ctx context.Context, k *kube, job *chartJob, j *journal, timeout string) error {
+	return runRestoreJob(ctx, k, job, timeout, k.stdout, func() error {
+		uid, err := k.kubectlIn(ctx, "get", "job", job.name, "--output", "jsonpath={.metadata.uid}")
+		if err != nil {
+			return fmt.Errorf("read restore Job %s: %w", job.name, err)
+		}
+		j.RestoreJob = job.name + "/" + strings.TrimSpace(string(uid))
+		return j.save(ctx, k, time.Now())
+	})
+}
+
+// earlierJob returns the restore Job of prior, an unfinished restore of the same
+// stamp that this run continues, or "".
+func (o restoreOptions) earlierJob(prior *journal) string {
+	if o.stamp == "" || o.restoreAgain || !prior.continues(operationRestore) || prior.BackupDir != o.stamp {
+		return ""
+	}
+	return prior.RestoreJob
+}
+
+// readRestoreJob returns the Job of a RestoreJob record while it runs or when it
+// completed. It returns nil for a Job that failed or is gone, and for another Job
+// of the same name.
+func readRestoreJob(ctx context.Context, k *kube, record string) (*job, error) {
+	jobName, uid, found := strings.Cut(record, "/")
+	if !found {
+		return nil, nil
+	}
+	var j job
+	if err := k.getJSON(ctx, &j, "job", jobName); err != nil {
+		if strings.Contains(err.Error(), "NotFound") {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read the restore Job of the earlier run: %w", err)
+	}
+	if j.Metadata.UID != uid || j.Metadata.DeletionTimestamp != "" || j.finished() && !j.condition("Complete") {
+		return nil, nil
+	}
+	return &j, nil
+}
+
+// waitRestoreJob waits for the restore Job that an earlier run started, and
+// reports whether it loaded the backup. The earlier run stopped the workloads
+// before it started the Job, and a stop of the workloads would delete the Job, so
+// this comes first.
+func waitRestoreJob(ctx context.Context, k *kube, record string) (bool, error) {
+	j, err := readRestoreJob(ctx, k, record)
+	if err != nil || j == nil {
+		return false, err
+	}
+	if !j.finished() {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Job %s of the earlier run still loads the backup\n", j.Metadata.Name)
+		running := chartJob{name: j.Metadata.Name}
+		if err := running.wait(ctx, k, k.stdout, jobWaitLimit(j.Spec.ActiveDeadlineSeconds)); err != nil {
+			return false, err
+		}
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Job %s of the earlier run loaded the backup, so this run does not load it again\n", j.Metadata.Name)
+	return true, nil
+}
+
+// restoreRecord is installRecord for a restore. It refuses a release whose first
+// install helm did not finish: helm refuses the upgrade that ends the restore.
+// freeStaleRevision reports a state of helm that cannot be read.
+func restoreRecord(ctx context.Context, k *kube) (installRecord, error) {
+	record, err := k.installRecord(ctx)
+	if err != nil || record != recordHelm {
+		return record, err
+	}
+	if p, err := readPendingRevision(ctx, k); err == nil && p != nil && p.Info.Status == pendingInstall {
+		return record, p.explain(ctx, k)
+	}
+	return record, nil
+}
+
+// runRestoreJob runs a Job of planStamp and writes its log to out. It calls
+// started when the Job exists, before it waits.
+func runRestoreJob(ctx context.Context, k *kube, job *chartJob, timeout string, out io.Writer, started func() error) error {
 	if _, err := k.kubectlIn(ctx, "delete", "job", job.name, "--ignore-not-found", "--cascade=foreground", "--timeout="+timeout); err != nil {
 		return fmt.Errorf("delete the restore Job of an earlier run: %w", err)
 	}
@@ -773,10 +984,21 @@ func restoreStamp(ctx context.Context, k *kube, job *chartJob, timeout string) e
 	if err := k.apply(ctx, job.manifest); err != nil {
 		return fmt.Errorf("start restore Job %s: %w", job.name, err)
 	}
-	return job.wait(ctx, k, k.stdout, restoreJobLimit)
+	if err := started(); err != nil {
+		return err
+	}
+	return job.wait(ctx, k, out, job.limit())
 }
 
 func readBackup(dir string, secretsOnly bool) (backupManifest, error) {
+	manifest, err := readBackupManifest(dir)
+	if err != nil || secretsOnly {
+		return manifest, err
+	}
+	return manifest, manifest.checkDumps(dir, true)
+}
+
+func readBackupManifest(dir string) (backupManifest, error) {
 	var manifest backupManifest
 	data, err := os.ReadFile(filepath.Join(dir, "release.json"))
 	if err != nil {
@@ -785,23 +1007,40 @@ func readBackup(dir string, secretsOnly bool) (backupManifest, error) {
 	if err := json.Unmarshal(data, &manifest); err != nil {
 		return manifest, fmt.Errorf("%w: release.json: %w", ErrInvalidBackup, err)
 	}
-	for _, file := range []string{"values.yaml", secretsFile} {
-		if _, err := os.Stat(filepath.Join(dir, file)); err != nil {
-			return manifest, fmt.Errorf("%w: %w", ErrInvalidBackup, err)
-		}
-	}
-	if secretsOnly {
-		return manifest, nil
-	}
-	if len(manifest.Databases) == 0 {
-		return manifest, fmt.Errorf("%w: release.json names no database; use --secrets-only to recover the key Secrets", ErrInvalidBackup)
-	}
-	for _, database := range manifest.Databases {
-		if _, err := os.Stat(filepath.Join(dir, "databases", database+".dump")); err != nil {
-			return manifest, fmt.Errorf("%w: %w", ErrInvalidBackup, err)
-		}
+	if _, err := os.Stat(filepath.Join(dir, secretsFile)); err != nil {
+		return manifest, fmt.Errorf("%w: the backup does not hold the key Secrets (%s). On an installed release, restore --stamp loads the databases of a scheduled backup without them: %w", ErrInvalidBackup, secretsFile, err)
 	}
 	return manifest, nil
+}
+
+func (manifest backupManifest) checkDumps(dir string, required bool) error {
+	if required && len(manifest.Databases) == 0 {
+		return fmt.Errorf("%w: release.json names no database; use --secrets-only to recover the key Secrets", ErrInvalidBackup)
+	}
+
+	for i, database := range manifest.Databases {
+		if database == "" || strings.ContainsAny(database, `/\`) || slices.Contains(manifest.Databases[:i], database) {
+			return fmt.Errorf("%w: release.json has an invalid or repeated database name %q", ErrInvalidBackup, database)
+		}
+		if err := checkDumpFile(filepath.Join(dir, "databases", database+".dump")); err != nil {
+			return err
+		}
+	}
+	if manifest.RuntimeParams {
+		return checkDumpFile(filepath.Join(dir, runtimeParamsFile))
+	}
+	return nil
+}
+
+func checkDumpFile(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidBackup, err)
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return fmt.Errorf("%w: %s must be a nonempty dump file", ErrInvalidBackup, path)
+	}
+	return nil
 }
 
 // openRestoreSecrets decrypts the key Secrets of the backup of a restore. It
@@ -811,6 +1050,7 @@ func openRestoreSecrets(ctx context.Context, k *kube, o restoreOptions) ([]saved
 	if errors.Is(err, errNoSavedKey) {
 		return nil, "", fmt.Errorf("%w: %w", ErrInvalidOption, err)
 	}
+	labelCLISecrets(k.release, secrets)
 	if err == nil && o.secretsKey == "" {
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: using the private key %s, which opens the key Secrets of the backup\n", key)
 	}
@@ -856,7 +1096,22 @@ func decryptSecrets(ctx context.Context, path, key string) ([]savedSecret, error
 
 // restorableSecretTypes are the Secret types that export-secrets.sh saves.
 // A restore refuses others, such as a service account token.
-var restorableSecretTypes = []string{"", "Opaque", "kubernetes.io/tls", "kubernetes.io/dockerconfigjson"}
+var restorableSecretTypes = []string{"", "Opaque", "kubernetes.io/basic-auth", "kubernetes.io/tls", "kubernetes.io/dockerconfigjson"}
+
+// cliSecretComponents are the Secrets <release>-<component> that the CLI makes.
+var cliSecretComponents = []string{"generated", "postgresql", "postgresql-tls", "minio", "minio-tls", "temporal-tls", "internal-tls", "grafana", "license", "setup"}
+
+// labelCLISecrets gives the saved Secrets that the CLI makes the labels and
+// annotations that keep them. A scheduled backup saves no metadata.
+func labelCLISecrets(release string, secrets []savedSecret) {
+	for i := range secrets {
+		metadata := &secrets[i].Metadata
+		made := slices.ContainsFunc(cliSecretComponents, func(component string) bool { return metadata.Name == name(release, component) })
+		if made && len(metadata.Labels)+len(metadata.Annotations) == 0 {
+			metadata.Labels, metadata.Annotations = secretMetadata(release)
+		}
+	}
+}
 
 // keepNewerSecrets leaves out the saved licence and image pull Secrets that
 // the cluster has. The licence sync, licence install and the pull-credentials
@@ -900,7 +1155,7 @@ func keepNewerSecrets(ctx context.Context, k *kube, secrets []savedSecret) ([]sa
 // made for the Services of another namespace: the clients of these Services
 // refuse it here.
 func certificateOfOtherNamespace(k *kube, secret savedSecret) bool {
-	made := []string{name(k.release, "postgresql-tls"), name(k.release, "minio-tls"), name(k.release, "temporal-tls")}
+	made := []string{name(k.release, "postgresql-tls"), name(k.release, "minio-tls"), name(k.release, "temporal-tls"), name(k.release, "internal-tls")}
 	if !slices.Contains(made, secret.Metadata.Name) {
 		return false
 	}
@@ -967,11 +1222,12 @@ func readPresentSecret(ctx context.Context, k *kube, secretName string) (savedSe
 
 // presentSecrets returns the saved Secrets that the cluster has. One with
 // other data is a conflict, unless force is set. A backup from before one of
-// the workerKeys keeps the one of the cluster.
+// the workerKeys keeps the one of the cluster, and a saved Secret without
+// metadata gets the type and the metadata of the cluster.
 func presentSecrets(ctx context.Context, k *kube, secrets []savedSecret, force bool) (map[string]bool, error) {
 	present := map[string]bool{}
 	var conflicts, dataKeys []string
-	for _, secret := range secrets {
+	for i, secret := range secrets {
 		current, found, err := readPresentSecret(ctx, k, secret.Metadata.Name)
 		if err != nil {
 			return nil, err
@@ -980,6 +1236,9 @@ func presentSecrets(ctx context.Context, k *kube, secrets []savedSecret, force b
 			continue
 		}
 		present[secret.Metadata.Name] = true
+		if len(secret.Metadata.Labels)+len(secret.Metadata.Annotations) == 0 {
+			secrets[i].Type, secrets[i].Metadata = current.Type, current.Metadata
+		}
 		for _, name := range workerKeys {
 			if key := current.Data[name]; key != "" && secret.Data[name] == "" {
 				secret.Data[name] = key
@@ -1154,7 +1413,7 @@ func checkBackupFiles(k *kube, o restoreOptions) (backupManifest, error) {
 		return manifest, fmt.Errorf("%w: --release: the backup holds the data and key Secrets of release %s, not %s. A restore keeps the release name, also in another namespace or cluster: use --release %s. Nothing changed",
 			ErrInvalidOption, manifest.Release, k.release, shellWord(manifest.Release))
 	}
-	switch err := verifyChecksums(o.from); {
+	switch err := verifyRestoreChecksums(o.from, o.secretsOnly); {
 	case errors.Is(err, ErrNoChecksums):
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: backup %s has no %s, so its files cannot be checked; a CLI before checksums wrote it\n", o.from, checksumsFile)
 	case err != nil:
@@ -1163,8 +1422,66 @@ func checkBackupFiles(k *kube, o restoreOptions) (backupManifest, error) {
 	return manifest, nil
 }
 
-// errRehearsalInstalled refuses values files for a release that exists.
-func errRehearsalInstalled(k *kube) error {
+// readSavedValues sets savedValues to the values file of the backup: the one of
+// its folder, or a private copy of the values that setup keeps in its Secret.
+// The returned function removes the copy.
+func (o *restoreOptions) readSavedValues(secrets []savedSecret) (func(), error) {
+	keep := func() {}
+	path := filepath.Join(o.from, "values.yaml")
+	if _, err := os.Stat(path); err == nil {
+		o.savedValues = path
+		return keep, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return keep, fmt.Errorf("read the values of the backup: %w", err)
+	}
+
+	for _, secret := range secrets {
+		if !strings.HasSuffix(secret.Metadata.Name, "-setup") || secret.Data[setupValuesKey] == "" {
+			continue
+		}
+		raw, err := base64.StdEncoding.DecodeString(secret.Data[setupValuesKey])
+		if err != nil {
+			return keep, fmt.Errorf("%w: decode %s of Secret %s: %w", ErrInvalidBackup, setupValuesKey, secret.Metadata.Name, err)
+		}
+		dir, err := os.MkdirTemp("", "nullify-values-")
+		if err != nil {
+			return keep, fmt.Errorf("create a folder for the values of the backup: %w", err)
+		}
+		remove := func() { _ = os.RemoveAll(dir) }
+		o.savedValues = filepath.Join(dir, "values.yaml")
+		return remove, writePrivate(o.savedValues, raw)
+	}
+	return keep, nil
+}
+
+// checkSavedValues refuses to install a release without its values, and values
+// files that change those of the backup.
+func (o restoreOptions) checkSavedValues(k *kube) error {
+	switch {
+	case o.savedValues != "" && len(o.values) > 0 && !o.rehearsal:
+		return errChangedValues(k)
+	case o.savedValues == "" && o.rehearsal:
+		return fmt.Errorf("%w: the backup does not hold the values of its installation, so a rehearsal cannot compare the addresses. Nothing changed", ErrInvalidOption)
+	case o.savedValues == "" && len(o.values) == 0:
+		return fmt.Errorf("%w: the backup does not hold the values of the release. Give the values files of your Git repository with -f. Nothing changed", ErrInvalidOption)
+	}
+	return nil
+}
+
+// errChangedValues refuses values files over the values of a backup, and tells
+// how to restore with changed values.
+func errChangedValues(k *kube) error {
+	return fmt.Errorf("%w: restore uses the values of the backup, or those of the installed release. Values files (-f) go only with --rehearsal. "+
+		"To restore with changed values, run these commands: nullify selfhosted restore --from <dir> --secrets-only --yes --apply; "+
+		"nullify selfhosted setup -f <values file> --apply; nullify selfhosted restore --from <dir> --apply. Give each command --release %s --namespace %s. Nothing changed",
+		ErrInvalidOption, k.release, k.namespace)
+}
+
+// errInstalledValues refuses values files for a release that exists.
+func (o restoreOptions) errInstalledValues(k *kube) error {
+	if !o.rehearsal {
+		return errChangedValues(k)
+	}
 	return fmt.Errorf("%w: release %s is installed and keeps its values, so a restore takes no values files (-f). Run the same command without -f, or rehearse in another namespace or cluster", ErrInvalidOption, k.release)
 }
 
@@ -1186,13 +1503,17 @@ func confirmRestore(ctx context.Context, k *kube, in io.Reader, o restoreOptions
 }
 
 // restoreInstallArgs are the helm arguments that install the release of a
-// backup, with values files over the saved values.
+// backup, with values files over the saved values. The workloads stay stopped:
+// on empty databases they would act as the production installation.
 func restoreInstallArgs(k *kube, o restoreOptions, files []string) []string {
 	args := append([]string{"upgrade", "--install", k.release, o.chart.ref}, o.chart.versionArgs()...)
-	for _, file := range append([]string{filepath.Join(o.from, "values.yaml")}, files...) {
+	if o.savedValues != "" {
+		args = append(args, "--values", o.savedValues)
+	}
+	for _, file := range files {
 		args = append(args, "--values", file)
 	}
-	return args
+	return append(args, "--set", maintenanceModeValue+"="+maintenanceStopped)
 }
 
 // restoreDatabases restores each dump in one transaction from a toolbox Pod.
@@ -1241,7 +1562,7 @@ func restoreDatabase(ctx context.Context, k *kube, box *toolbox, values *chartVa
 	}
 	before, after := clearSchemasSQL(tocSchemas(toc)), ""
 	if database == values.Advanced.PostgreSQL.Databases.App {
-		before, after = keepLicenseStateSQL+before, mergeLicenseStateSQL
+		before, after = values.facts.LicenseStateSQL.Keep+" "+before, values.facts.LicenseStateSQL.Merge
 	}
 	if owners := parseDumpNeeds(toc).owners; len(owners) > 0 {
 		before, after = makeOwnersSQL(owners)+before, strings.TrimSpace(after+" "+adoptOwnersBlock)
@@ -1252,6 +1573,60 @@ func restoreDatabase(ctx context.Context, k *kube, box *toolbox, values *chartVa
 	}
 	return nil
 }
+
+// restoreRuntimeParams loads the key rings of the backup into the runtime server
+// of the release, or into the app database that now holds them. The rings of a
+// running installation have every version, so they stay unless fresh is set: a
+// new installation cannot read the stored credentials with its own rings. A
+// backup without the file has them in the dump of the app database.
+func restoreRuntimeParams(ctx context.Context, k *kube, values *chartValues, dir string, fresh bool) error {
+	runtime, app := values.runtimeServer(), values.Advanced.PostgreSQL.Databases.App
+	path := filepath.Join(dir, runtimeParamsFile)
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		if runtime == "" {
+			return nil
+		}
+		path = filepath.Join(dir, "databases", app+".dump")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open the key rings of the backup: %w", err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("read the size of %s: %w", path, err)
+	}
+	box, err := startToolbox(ctx, k, values)
+	if err != nil {
+		return err
+	}
+	defer box.stop(ctx)
+
+	conflict := "DO NOTHING"
+	if fresh || runtime == "" {
+		conflict = "DO UPDATE SET ciphertext = EXCLUDED.ciphertext, updated_at = EXCLUDED.updated_at"
+	}
+	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: restoring the key rings on %s\n", firstNonEmpty(runtime, values.facts.PostgresHost, "the PostgreSQL of the release"))
+	if err := box.loadDump(ctx, file, info.Size(), "restore of the key rings", databaseScript(runtimeRestoreScript, values, app, mergeRuntimeParamsSQL+conflict+";", runtime)...); err != nil {
+		return fmt.Errorf("restore the key rings: %w", err)
+	}
+	return nil
+}
+
+// mergeRuntimeParamsSQL copies the rows of the backup. The caller adds what
+// happens to a row that exists.
+const mergeRuntimeParamsSQL = "INSERT INTO public.runtime_params (id, name, ciphertext, created_at, updated_at) " +
+	"SELECT id, name, ciphertext, created_at, updated_at FROM pg_temp.restored_runtime_params ON CONFLICT (name) "
+
+// runtimeRestoreScript loads the rows of the table runtime_params of the dump
+// into a temporary table of the database $1 on the server $3, and then runs the
+// SQL $2, in one transaction. Its output ends as that of restoreScript.
+const runtimeRestoreScript = `set -o pipefail; export PGHOST="${3:-$PGHOST}"; ` +
+	`{ printf 'SET client_min_messages = warning;\nCREATE TEMP TABLE restored_runtime_params (LIKE public.runtime_params INCLUDING DEFAULTS) ON COMMIT DROP;\n'; ` +
+	`{ pg-tool sql "$1" - --data-only --table=runtime_params || printf '\n\\.\n\\restore_failed\n'; } | sed 's/^COPY public\.runtime_params /COPY pg_temp.restored_runtime_params /'; printf '%s\n' "$2"; } | ` +
+	`psql -X -q -v ON_ERROR_STOP=1 --single-transaction --output=/dev/null --file=- --dbname="$1"; status=$?; ` +
+	drainStdin + `; printf '\n` + tocMarker + `%s\n' "$status"; wait; exit "$status"`
 
 // The catalogs of the table of contents entries that name a schema of the
 // dump: pg_namespace (schemas), pg_class (tables, views, sequences), pg_type
@@ -1279,45 +1654,6 @@ const restoreScript = `set -o pipefail; ` +
 	`{ printf 'SET client_min_messages = warning;\n%s\n' "$2"; script "$1" || printf '\n\\.\n\\restore_failed\n'; [ -z "$3" ] || printf '%s\n' "$3"; } | ` +
 	`psql -X -q -v ON_ERROR_STOP=1 --single-transaction --output=/dev/null --file=- --dbname="$1"; status=$?; ` +
 	drainStdin + `; printf '\n` + tocMarker + `%s\n' "$status"; wait; exit "$status"`
-
-// keepLicenseStateSQL copies the licence state of the app database into a
-// temporary table before the restore replaces the database. A database
-// without the table has no state to keep.
-const keepLicenseStateSQL = "DO $keep$ BEGIN IF to_regclass('billing_license_state') IS NOT NULL THEN " +
-	"CREATE TEMP TABLE kept_license_state ON COMMIT DROP AS SELECT * FROM billing_license_state; END IF; END $keep$; "
-
-// mergeLicenseStateSQL writes the licence state that keepLicenseStateSQL kept
-// into the restored app database, so that no part of it goes back to the
-// time of the backup: the newest licence (by serial, issue time and id), the
-// time high-water mark, the newest revocation list, a cloud revocation and the
-// admitted tenants, in the order of admission. A row that the backup does not
-// have is written as it was. The dump empties search_path, so it is
-// reset first.
-const mergeLicenseStateSQL = "RESET search_path; DO $keep$ BEGIN IF to_regclass('billing_license_state') IS NOT NULL AND to_regclass('pg_temp.kept_license_state') IS NOT NULL THEN " +
-	"INSERT INTO billing_license_state AS s (id, install_id, newest_license_id, newest_license_serial, newest_license_issued_at, time_high_water, " +
-	"revocations, revocations_issued_at, admitted_tenants, cloud_revoked_at, cloud_revoked_reason) " +
-	"SELECT k.id, k.install_id, k.newest_license_id, k.newest_license_serial, k.newest_license_issued_at, k.time_high_water, " +
-	"k.revocations, k.revocations_issued_at, k.admitted_tenants, k.cloud_revoked_at, k.cloud_revoked_reason FROM kept_license_state k " +
-	"ON CONFLICT (install_id) DO UPDATE SET " +
-	"newest_license_id = CASE WHEN " + newerLicense + " THEN EXCLUDED.newest_license_id ELSE s.newest_license_id END, " +
-	"newest_license_serial = CASE WHEN " + newerLicense + " THEN EXCLUDED.newest_license_serial ELSE s.newest_license_serial END, " +
-	"newest_license_issued_at = CASE WHEN " + newerLicense + " THEN EXCLUDED.newest_license_issued_at ELSE s.newest_license_issued_at END, " +
-	"time_high_water = GREATEST(s.time_high_water, EXCLUDED.time_high_water), " +
-	"revocations = CASE WHEN " + newerRevocations + " THEN EXCLUDED.revocations ELSE s.revocations END, " +
-	"revocations_issued_at = CASE WHEN " + newerRevocations + " THEN EXCLUDED.revocations_issued_at ELSE s.revocations_issued_at END, " +
-	"cloud_revoked_at = CASE WHEN EXCLUDED.cloud_revoked_at IS NOT NULL THEN EXCLUDED.cloud_revoked_at ELSE s.cloud_revoked_at END, " +
-	"cloud_revoked_reason = CASE WHEN EXCLUDED.cloud_revoked_at IS NOT NULL THEN EXCLUDED.cloud_revoked_reason ELSE s.cloud_revoked_reason END, " +
-	"admitted_tenants = s.admitted_tenants || ARRAY(SELECT t FROM unnest(EXCLUDED.admitted_tenants) WITH ORDINALITY AS u(t, n) " +
-	"WHERE t <> ALL (s.admitted_tenants) ORDER BY n), " +
-	"updated_at = NOW(); END IF; END $keep$;"
-
-// newerLicense is true when the kept licence comes after the restored one.
-const newerLicense = "(EXCLUDED.newest_license_serial, EXCLUDED.newest_license_issued_at, EXCLUDED.newest_license_id) > " +
-	"(s.newest_license_serial, s.newest_license_issued_at, s.newest_license_id)"
-
-// newerRevocations is true when the kept revocation list was issued after the
-// restored one.
-const newerRevocations = "EXCLUDED.revocations_issued_at > s.revocations_issued_at OR (s.revocations_issued_at IS NULL AND EXCLUDED.revocations_issued_at IS NOT NULL)"
 
 // makeOwnersSQL makes the owners of the dump that the server does not have, so
 // that the dump loads. The backup of a database service names the owner role of

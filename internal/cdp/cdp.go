@@ -165,6 +165,13 @@ func (p *wsPipe) Write(b []byte) (int, error) {
 
 // Send writes a message and waits for no reply.
 func (c *Conn) Send(m Message) error {
+	if m.ID == 0 && m.Method != "" {
+		c.mu.Lock()
+		c.nextID++
+		m.ID = c.nextID
+		c.mu.Unlock()
+	}
+
 	raw, err := json.Marshal(m)
 	if err != nil {
 		return err

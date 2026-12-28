@@ -53,16 +53,21 @@ type artifact struct {
 	Size    int64  `json:"size"`
 }
 
+// newHTTPClient uses the proxy and the certificate authorities of the CLI. Call it after client.TrustCABundle.
 func newHTTPClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if transport.TLSClientConfig == nil {
+		transport.TLSClientConfig = &tls.Config{}
+	}
+	transport.TLSClientConfig.MinVersion = tls.VersionTLS12
+	transport.DisableCompression = true
+	transport.DisableKeepAlives = true
+	transport.ResponseHeaderTimeout = 15 * time.Second
+
 	return &http.Client{
 		Timeout:       5 * time.Minute,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		Transport: &http.Transport{
-			TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
-			DisableCompression:    true,
-			DisableKeepAlives:     true,
-			ResponseHeaderTimeout: 15 * time.Second,
-		},
+		Transport:     transport,
 	}
 }
 
@@ -76,7 +81,7 @@ func (m *Manager) get(ctx context.Context, address string, maxBytes int64) (io.R
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("cannot contact the managed tool catalogue")
+		return nil, fmt.Errorf("cannot contact the managed tool catalogue: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxBytes || resp.Header.Get("Content-Encoding") != "" {
 		_ = resp.Body.Close()

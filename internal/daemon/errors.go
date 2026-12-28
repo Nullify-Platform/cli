@@ -47,4 +47,8 @@ var (
 
 	// ErrTooManySessions indicates the daemon reached its concurrent session limit.
 	ErrTooManySessions = errors.New("maximum concurrent sessions reached")
+
+	// ErrResourceSaturated indicates the host lacks sufficient disk, memory, or
+	// session headroom to spawn another agent or headless browser.
+	ErrResourceSaturated = errors.New("host resources saturated")
 )

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestLoginCallbackValidation(t *testing.T) {
@@ -26,6 +28,9 @@ func TestLoginCallbackValidation(t *testing.T) {
 		{"nonhex secret", "session_id=expected&redemption_secret=" + strings.Repeat("z", 64), "GET", 400},
 		{"duplicate secret", "session_id=expected&redemption_secret=" + secret + "&redemption_secret=" + secret, "GET", 400},
 		{"duplicate session", "session_id=expected&session_id=expected&redemption_secret=" + secret, "GET", 403},
+		{"secret and refusal", "session_id=expected&error=no_access&redemption_secret=" + secret, "GET", 400},
+		{"malformed refusal", "session_id=expected&error=No+Access", "GET", 400},
+		{"refusal of another session", "session_id=other&error=no_access", "GET", 403},
 		{"wrong method", "session_id=expected&redemption_secret=" + secret, "POST", 405},
 	}
 	for _, tt := range tests {
@@ -95,4 +100,15 @@ func TestFetchCLITokenIncludesRedemptionSecret(t *testing.T) {
 	if result.AccessToken != "token" {
 		t.Fatal("missing access token")
 	}
+}
+
+func TestLoginCallbackDeliversARefusal(t *testing.T) {
+	callbacks := make(chan cliCallback, 1)
+	response := httptest.NewRecorder()
+
+	newLoginCallbackHandler("expected", callbacks).ServeHTTP(response, httptest.NewRequest("GET", "/callback?session_id=expected&error=no_access", nil))
+
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Equal(t, cliCallback{SessionID: "expected", Error: "no_access"}, <-callbacks)
+	require.ErrorIs(t, signInRefusal("no_access"), ErrSignInRefused)
 }

@@ -149,7 +149,7 @@ func TestInstallProfileFromLicense(t *testing.T) {
 			},
 		},
 		{
-			name: "connected with BYOK v4 leaves AI mode unset",
+			name: "connected BYOK with an explicit provider mode",
 			claims: LicenseClaims{
 				Region:       "us",
 				BillingModes: []string{"local"},
@@ -160,6 +160,7 @@ func TestInstallProfileFromLicense(t *testing.T) {
 				profile: InstallProfile{
 					Connectivity: ConnectivityConnected,
 					AISource:     AISourceBYOK,
+					AIMode:       AIModeBYO,
 					BillingMode:  BillingModeLocal,
 					Region:       "us",
 				},

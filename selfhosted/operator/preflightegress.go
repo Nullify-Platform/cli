@@ -77,10 +77,10 @@ func plannedEgress(ctx context.Context, k *kube, values *chartValues, pod map[st
 	selected := map[string]any{"matchLabels": map[string]any{preflightRunLabel: result.run}}
 	add := func(policy, spec map[string]any) {
 		object := fmt.Sprintf("nullify-%s-%s-%d", preflightEgress, result.run, len(result.copies))
-		labels := secretLabels(k.release)
+		labels, annotations := secretMetadata(k.release)
 		labels["app.kubernetes.io/component"] = preflightEgress
 		result.copies[strings.ToLower(fmt.Sprint(policy["kind"]))+"/"+object] = map[string]any{"apiVersion": policy["apiVersion"], "kind": policy["kind"],
-			"metadata": map[string]any{"name": object, "labels": labels}, "spec": spec}
+			"metadata": map[string]any{"name": object, "labels": labels, "annotations": annotations}, "spec": spec}
 	}
 	for _, policy := range slices.Concat(planned, others) {
 		spec, _ := policy["spec"].(map[string]any)

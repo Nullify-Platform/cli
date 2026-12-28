@@ -114,6 +114,7 @@ type EndpointsActionItem struct {
 	OwnerUserID *string `json:"ownerUserId,omitempty"`
 	PullRequests []EndpointsActionItemPullRequest `json:"pullRequests,omitzero"`
 	RegistryAccess *bool `json:"registryAccess,omitempty"`
+	RegistryConnector *string `json:"registryConnector,omitempty"`
 	RegistryTestPackage *string `json:"registryTestPackage,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
 	ResolutionMode *ModelsActionItemResolutionMode `json:"resolutionMode,omitempty"`
@@ -219,12 +220,22 @@ type EndpointsAgentHost struct {
 	Platform *string `json:"platform,omitempty"`
 }
 
+type EndpointsAgentMember struct {
+	AddedBy *string `json:"addedBy,omitempty"`
+	CreatedAt string `json:"createdAt"`
+	ID string `json:"id"`
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+	Role string `json:"role"`
+}
+
 type EndpointsAgentSession struct {
 	AgentBackend string `json:"agentBackend"`
 	BaseBranch *string `json:"baseBranch,omitempty"`
 	Branch *string `json:"branch,omitempty"`
-	BudgetLimitCents int64 `json:"budgetLimitCents"`
+	BudgetMicrocredits *int64 `json:"budgetMicrocredits,omitempty"`
 	Capabilities []EndpointsAgentSessionCapability `json:"capabilities"`
+	ChromeProfile *string `json:"chromeProfile,omitempty"`
 	CompletedAt *string `json:"completedAt,omitempty"`
 	ControlledByMe bool `json:"controlledByMe"`
 	Controller *EndpointsAgentSessionController `json:"controller,omitempty"`
@@ -237,6 +248,8 @@ type EndpointsAgentSession struct {
 	HostKind string `json:"hostKind"`
 	HostLabel *string `json:"hostLabel,omitempty"`
 	ID string `json:"id"`
+	Members []EndpointsAgentMember `json:"members"`
+	MembersMayWatch bool `json:"membersMayWatch"`
 	Mode string `json:"mode"`
 	Model *string `json:"model,omitempty"`
 	NeedsMe bool `json:"needsMe"`
@@ -248,6 +261,7 @@ type EndpointsAgentSession struct {
 	Prompt *string `json:"prompt,omitempty"`
 	RepoName *string `json:"repoName,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
+	SizeTier *string `json:"sizeTier,omitempty"`
 	StartedAt *string `json:"startedAt,omitempty"`
 	Status EndpointsAgentSessionStatus `json:"status"`
 	StatusReason *string `json:"statusReason,omitempty"`
@@ -257,6 +271,7 @@ type EndpointsAgentSession struct {
 	TtlSeconds int32 `json:"ttlSeconds"`
 	UpdatedAt string `json:"updatedAt"`
 	ViewerCan []EndpointsAgentSessionAction `json:"viewerCan"`
+	ViewerRole string `json:"viewerRole"`
 	Waiting bool `json:"waiting"`
 }
 
@@ -264,14 +279,17 @@ type EndpointsAgentSessionAction string
 
 const (
 	EndpointsAgentSessionActionView EndpointsAgentSessionAction = "view"
+	EndpointsAgentSessionActionRead EndpointsAgentSessionAction = "read"
 	EndpointsAgentSessionActionWatch EndpointsAgentSessionAction = "watch"
 	EndpointsAgentSessionActionMessage EndpointsAgentSessionAction = "message"
+	EndpointsAgentSessionActionControl EndpointsAgentSessionAction = "control"
 	EndpointsAgentSessionActionInput EndpointsAgentSessionAction = "input"
 	EndpointsAgentSessionActionAnswer EndpointsAgentSessionAction = "answer"
 	EndpointsAgentSessionActionCancel EndpointsAgentSessionAction = "cancel"
 	EndpointsAgentSessionActionPublish EndpointsAgentSessionAction = "publish"
 	EndpointsAgentSessionActionDelete EndpointsAgentSessionAction = "delete"
 	EndpointsAgentSessionActionShare EndpointsAgentSessionAction = "share"
+	EndpointsAgentSessionActionUnshare EndpointsAgentSessionAction = "unshare"
 )
 
 type EndpointsAgentSessionCapability string
@@ -280,6 +298,8 @@ const (
 	EndpointsAgentSessionCapabilityPty EndpointsAgentSessionCapability = "pty"
 	EndpointsAgentSessionCapabilityPort EndpointsAgentSessionCapability = "port"
 	EndpointsAgentSessionCapabilityCdp EndpointsAgentSessionCapability = "cdp"
+	EndpointsAgentSessionCapabilityShell EndpointsAgentSessionCapability = "shell"
+	EndpointsAgentSessionCapabilityFs EndpointsAgentSessionCapability = "fs"
 	EndpointsAgentSessionCapabilityPause EndpointsAgentSessionCapability = "pause"
 	EndpointsAgentSessionCapabilityTakeover EndpointsAgentSessionCapability = "takeover"
 )
@@ -293,8 +313,9 @@ type EndpointsAgentSessionDetail struct {
 	AgentBackend string `json:"agentBackend"`
 	BaseBranch *string `json:"baseBranch,omitempty"`
 	Branch *string `json:"branch,omitempty"`
-	BudgetLimitCents int64 `json:"budgetLimitCents"`
+	BudgetMicrocredits *int64 `json:"budgetMicrocredits,omitempty"`
 	Capabilities []EndpointsAgentSessionCapability `json:"capabilities"`
+	ChromeProfile *string `json:"chromeProfile,omitempty"`
 	CompletedAt *string `json:"completedAt,omitempty"`
 	ControlledByMe bool `json:"controlledByMe"`
 	Controller *EndpointsAgentSessionController `json:"controller,omitempty"`
@@ -307,6 +328,8 @@ type EndpointsAgentSessionDetail struct {
 	HostKind string `json:"hostKind"`
 	HostLabel *string `json:"hostLabel,omitempty"`
 	ID string `json:"id"`
+	Members []EndpointsAgentMember `json:"members"`
+	MembersMayWatch bool `json:"membersMayWatch"`
 	Mode string `json:"mode"`
 	Model *string `json:"model,omitempty"`
 	NeedsMe bool `json:"needsMe"`
@@ -319,6 +342,7 @@ type EndpointsAgentSessionDetail struct {
 	Prompt *string `json:"prompt,omitempty"`
 	RepoName *string `json:"repoName,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
+	SizeTier *string `json:"sizeTier,omitempty"`
 	Spend *EndpointsAgentSessionSpend `json:"spend,omitempty"`
 	StartedAt *string `json:"startedAt,omitempty"`
 	Status EndpointsAgentSessionStatus `json:"status"`
@@ -329,6 +353,7 @@ type EndpointsAgentSessionDetail struct {
 	TtlSeconds int32 `json:"ttlSeconds"`
 	UpdatedAt string `json:"updatedAt"`
 	ViewerCan []EndpointsAgentSessionAction `json:"viewerCan"`
+	ViewerRole string `json:"viewerRole"`
 	Waiting bool `json:"waiting"`
 }
 
@@ -369,7 +394,7 @@ type EndpointsAgentSessionOwner struct {
 
 type EndpointsAgentSessionSpend struct {
 	Settled bool `json:"settled"`
-	UsdMicros int64 `json:"usdMicros"`
+	UsedMicrocredits int64 `json:"usedMicrocredits"`
 }
 
 type EndpointsAgentSessionStatus string
@@ -383,6 +408,16 @@ const (
 	EndpointsAgentSessionStatusFailed EndpointsAgentSessionStatus = "failed"
 	EndpointsAgentSessionStatusStopped EndpointsAgentSessionStatus = "stopped"
 	EndpointsAgentSessionStatusTimedOut EndpointsAgentSessionStatus = "timed_out"
+)
+
+type EndpointsAgentSessionStreamKind string
+
+const (
+	EndpointsAgentSessionStreamKindPty EndpointsAgentSessionStreamKind = "pty"
+	EndpointsAgentSessionStreamKindPort EndpointsAgentSessionStreamKind = "port"
+	EndpointsAgentSessionStreamKindCdp EndpointsAgentSessionStreamKind = "cdp"
+	EndpointsAgentSessionStreamKindShell EndpointsAgentSessionStreamKind = "shell"
+	EndpointsAgentSessionStreamKindFs EndpointsAgentSessionStreamKind = "fs"
 )
 
 type EndpointsAnswerActionItemInput struct {
@@ -502,7 +537,8 @@ type EndpointsCreateAgentServerHostOutput struct {
 type EndpointsCreateAgentSessionInput struct {
 	AgentBackend string `json:"agentBackend"`
 	Branch *string `json:"branch,omitempty"`
-	BudgetLimitCents *int64 `json:"budgetLimitCents,omitempty"`
+	BudgetMicrocredits *int64 `json:"budgetMicrocredits,omitempty"`
+	ChromeProfile *string `json:"chromeProfile,omitempty"`
 	ControlID *string `json:"controlId,omitempty"`
 	Cwd *string `json:"cwd,omitempty"`
 	HostID *string `json:"hostId,omitempty"`
@@ -513,6 +549,8 @@ type EndpointsCreateAgentSessionInput struct {
 	Prompt string `json:"prompt"`
 	RepoName *string `json:"repoName,omitempty"`
 	RepositoryID *string `json:"repositoryId,omitempty"`
+	SizeTier *string `json:"sizeTier,omitempty"`
+	SkipPermissions *bool `json:"skipPermissions,omitempty"`
 	Title *string `json:"title,omitempty"`
 	TokenSource *string `json:"tokenSource,omitempty"`
 	TtlSeconds *int32 `json:"ttlSeconds,omitempty"`
@@ -1082,7 +1120,7 @@ type EndpointsNudgeFixPROutput struct {
 
 type EndpointsOpenAgentSessionStreamInput struct {
 	Interactive *bool `json:"interactive,omitempty"`
-	Kind string `json:"kind"`
+	Kind EndpointsAgentSessionStreamKind `json:"kind"`
 	Target *string `json:"target,omitempty"`
 }
 
@@ -1385,6 +1423,10 @@ type EndpointsPutActionItemChatOutput struct {
 	ChatID *string `json:"chatId,omitempty"`
 }
 
+type EndpointsPutAgentSessionMemberInput struct {
+	Role string `json:"role"`
+}
+
 type EndpointsPutGeneralChatOutput struct {
 	ChatID *string `json:"chatId,omitempty"`
 	LocalTools *bool `json:"localTools,omitempty"`
@@ -1542,6 +1584,7 @@ type EndpointsSendAgentSessionCommandInput struct {
 	ControlID string `json:"controlId"`
 	Kind string `json:"kind"`
 	Reason *string `json:"reason,omitempty"`
+	SizeTier *string `json:"sizeTier,omitempty"`
 	Text *string `json:"text,omitempty"`
 }
 
@@ -1680,6 +1723,10 @@ type EndpointsUpdateAgentHostInput struct {
 	Operators []string `json:"operators,omitzero"`
 }
 
+type EndpointsUpdateAgentSessionSharingInput struct {
+	MembersMayWatch bool `json:"membersMayWatch"`
+}
+
 type EndpointsVulnDBThreatSummary struct {
 	AdvisoryIds []ModelsAdvisoryReference `json:"advisory_ids,omitzero"`
 	AliasCveIds []string `json:"alias_cve_ids,omitzero"`
@@ -1720,6 +1767,7 @@ const (
 	ModelsActionItemKindStrategyProposal ModelsActionItemKind = "STRATEGY_PROPOSAL"
 	ModelsActionItemKindCampaignProposal ModelsActionItemKind = "CAMPAIGN_PROPOSAL"
 	ModelsActionItemKindAgentRequest ModelsActionItemKind = "AGENT_REQUEST"
+	ModelsActionItemKindNotification ModelsActionItemKind = "NOTIFICATION"
 )
 
 type ModelsActionItemLinkType string

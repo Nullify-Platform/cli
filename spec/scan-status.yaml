@@ -1,0 +1,45 @@
+openapi: 3.0.3
+components:
+  schemas:
+    EndpointsStartRepositoryScanOutput:
+      properties:
+        alreadyRunning:
+          description: The branch already had a run in flight; runId names that run
+          type: boolean
+        branch:
+          type: string
+        commitSha:
+          type: string
+        dependencyScanWaits:
+          description: The dependency scan of a self-hosted install starts by itself when its vulnerability data is loaded; services does not name it
+          type: boolean
+        queued:
+          description: 'The scan starts later and runId is empty: a scan scope backfill waits for the run in flight, a dependency scan waits for the vulnerability data (dependencyScanWaits), or the scan waits for the end of setup (waitsForSetup)'
+          type: boolean
+        repositoryId:
+          type: string
+        runId:
+          description: Pipeline run id to poll
+          type: string
+        services:
+          items:
+            $ref: '#/components/schemas/EndpointsRepositoryScanService'
+          nullable: true
+          type: array
+        sideEffects:
+          description: 'What the started run does besides the chosen scanners once the push handler dispatches it: commit-check-run, repo-context-preflight, sbom-generation. A run the handler skips (onboarding gate, a review already in progress) does none of them. Empty when alreadyRunning: this request started nothing, and the in-flight run carries its own triage setting'
+          items:
+            type: string
+          nullable: true
+          type: array
+        waitsForSetup:
+          description: The setup of the organization is not finished; the scan starts by itself when it ends
+          type: boolean
+      required:
+        - runId
+        - repositoryId
+        - branch
+        - commitSha
+        - services
+        - sideEffects
+      type: object

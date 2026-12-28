@@ -27,9 +27,10 @@ type Artifact string
 
 // Artifacts of the distribution service.
 const (
-	// ArtifactRelease is release.json, its signature, the signing public key and the image values.
+	// ArtifactRelease is release.json, its signature, the signing public keys, the image values and the chart
+	// of the Kubernetes collector.
 	ArtifactRelease Artifact = "release"
-	// ArtifactBundle is the offline bundle, its SHA-256 and its signature. It needs the air-gapped entitlement.
+	// ArtifactBundle is the offline bundle of each architecture, with its SHA-256 and its signature. It needs the air-gapped entitlement.
 	ArtifactBundle Artifact = "bundle"
 	// ArtifactVulnData is the newest signed vulnerability data bundle. It needs the air-gapped entitlement.
 	ArtifactVulnData Artifact = "vuln-data"
@@ -43,6 +44,10 @@ const (
 	ArtifactMigrations Artifact = "migrations"
 	// ArtifactInfra is the archive of the Terraform modules of a release.
 	ArtifactInfra Artifact = "infra"
+	// ArtifactSBOM is the software bills of materials of a release and the scan report of its images.
+	ArtifactSBOM Artifact = "sbom"
+	// ArtifactNotices is the licence notices of the third-party software in a release.
+	ArtifactNotices Artifact = "notices"
 )
 
 // Credentials is the content of the licence file (nullify-license.json): the signed licence document and the

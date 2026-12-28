@@ -2,6 +2,8 @@ package agentbrowser
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -105,4 +107,32 @@ func TestClipBoundsWhatTheAgentReads(t *testing.T) {
 			require.Equal(t, tt.want, clip(tt.in, 10))
 		})
 	}
+}
+
+func TestResolveProfilePreservesPersistentProfileAndDefaultsEphemeral(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	// Default (no profile) uses ephemeral temp dir.
+	eph := New(Options{})
+	dir, persistent, err := eph.resolveProfile()
+	require.NoError(t, err)
+	require.False(t, persistent)
+	require.DirExists(t, dir)
+	require.NoError(t, os.RemoveAll(dir))
+
+	// Named persistent profile creates ~/.nullify/agent/chrome-profiles/<name> with 0700 perms.
+	named := New(Options{Profile: "logged-in"})
+	pdir, persistent, err := named.resolveProfile()
+	require.NoError(t, err)
+	require.True(t, persistent)
+	require.Equal(t, filepath.Join(home, ".nullify", "agent", "chrome-profiles", "logged-in"), pdir)
+	st, err := os.Stat(pdir)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o700), st.Mode().Perm())
+
+	// Path traversal names are rejected.
+	bad := New(Options{Profile: "../escape"})
+	_, _, err = bad.resolveProfile()
+	require.Error(t, err)
 }

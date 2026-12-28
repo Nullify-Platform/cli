@@ -22,7 +22,9 @@ import (
 
 	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
+	"github.com/nullify-platform/cli/internal/gatewayclient"
 	"github.com/nullify-platform/cli/internal/gitsafe"
+	"github.com/nullify-platform/cli/internal/providerhome"
 	"github.com/oklog/ulid/v2"
 )
 
@@ -66,6 +68,14 @@ type ServerOptions struct {
 	// Self is the command that runs `nullify daemon`, for the process host
 	// of in-process agent sessions. The default is this executable.
 	Self []string
+	// ResourceCheck overrides host disk/memory admission checks (for tests).
+	ResourceCheck func(dir string) error
+	// ChromeProfile selects a persistent Chrome profile for agent browsers.
+	ChromeProfile string
+	// GatewayUpstream configures per-session Unix socket proxies so every
+	// spawned agent process can call the Nullify CLI / API / MCP without
+	// reading ~/.nullify/credentials.json directly.
+	GatewayUpstream *GatewayUpstream
 }
 
 // DaemonStatus describes the liveness and state of a local daemon.
@@ -94,13 +104,15 @@ type managedSession struct {
 	done          chan struct{}
 	subs          map[*subscriber]struct{}
 
-	acp       *Journal
-	drv       Driver
-	hooks     *processHooks
-	answerers map[string]Answerer
-	taps      map[int]tap
-	nextTap   int
-	shells    *shells
+	acp                 *Journal
+	drv                 Driver
+	hooks               *processHooks
+	answerers           map[string]Answerer
+	taps                map[int]tap
+	nextTap             int
+	shells              *shells
+	gwProxy             *sessionGatewayProxy
+	releaseSubscription func()
 }
 
 func (s *managedSession) addSubscriber() *subscriber {
@@ -145,20 +157,25 @@ func (s *managedSession) appendAndBroadcast(ev JournalEvent) (JournalEvent, erro
 
 // Server listens on a local Unix socket and supervises concurrent agent sessions.
 type Server struct {
-	baseDir     string
-	socketPath  string
-	pidPath     string
-	ringCap     int
-	maxSessions int
-	nullifyBin  string
-	epoch       string
-	logger      func(string)
-	links       *LinkSupervisor
-	nullifyAI   NullifyAgentFactory
-	browser     *guestBrowser
-	guest       *guestSlot
-	self        []string
-	onChange    func(string)
+	baseDir         string
+	socketPath      string
+	pidPath         string
+	ringCap         int
+	maxSessions     int
+	nullifyBin      string
+	epoch           string
+	logger          func(string)
+	links           *LinkSupervisor
+	nullifyAI       NullifyAgentFactory
+	browser         *guestBrowser
+	browsers        sync.Map
+	guest           *guestSlot
+	self            []string
+	onChange        func(string)
+	resourceCheck   func(dir string) error
+	chromeProfile   string
+	gatewayUpstream *GatewayUpstream
+	subscriptions   providerhome.Pool
 
 	mu       sync.RWMutex
 	sessions map[string]*managedSession
@@ -212,20 +229,23 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	}
 
 	return &Server{
-		baseDir:     baseDir,
-		socketPath:  sockPath,
-		pidPath:     PIDPath(baseDir),
-		ringCap:     ringCap,
-		maxSessions: maxSessions,
-		nullifyBin:  strings.TrimSpace(opts.NullifyBin),
-		epoch:       ulid.Make().String(),
-		logger:      opts.Logf,
-		nullifyAI:   opts.NullifyAgent,
-		self:        self,
-		sessions:    make(map[string]*managedSession),
-		creating:    make(map[string]struct{}),
-		conns:       make(map[net.Conn]struct{}),
-		quit:        make(chan struct{}),
+		baseDir:         baseDir,
+		socketPath:      sockPath,
+		pidPath:         PIDPath(baseDir),
+		ringCap:         ringCap,
+		maxSessions:     maxSessions,
+		nullifyBin:      strings.TrimSpace(opts.NullifyBin),
+		epoch:           ulid.Make().String(),
+		logger:          opts.Logf,
+		nullifyAI:       opts.NullifyAgent,
+		self:            self,
+		resourceCheck:   opts.ResourceCheck,
+		chromeProfile:   strings.TrimSpace(opts.ChromeProfile),
+		gatewayUpstream: opts.GatewayUpstream,
+		sessions:        make(map[string]*managedSession),
+		creating:        make(map[string]struct{}),
+		conns:           make(map[net.Conn]struct{}),
+		quit:            make(chan struct{}),
 	}, nil
 }
 
@@ -345,6 +365,9 @@ func (s *Server) Stop() error {
 	s.wg.Wait()
 
 	for _, sess := range sessions {
+		if sess.gwProxy != nil {
+			sess.gwProxy.Close()
+		}
 		_ = sess.journal.Close()
 		if sess.acp != nil {
 			_ = sess.acp.Close()
@@ -907,6 +930,10 @@ type attachedStream struct {
 // CreateSession launches a new managed session and registers its durable
 // journals: a terminal process, or a driver for a headless backend.
 func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
+	if req.SkipPermissions && (req.Mode != "" && req.Mode != agentwire.ModeCoding ||
+		req.Command != "" || req.Agent != AgentNullify && req.Agent != "claude-code" && req.Agent != "codex") {
+		return SessionInfo{}, fmt.Errorf("%w: only Codex, Claude Code and Nullify coding sessions support skipPermissions", ErrInvalidAction)
+	}
 	id := strings.TrimSpace(req.ID)
 	if id == "" {
 		if ValidSessionID(strings.TrimSpace(req.Name)) {
@@ -942,14 +969,20 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 	}
 	req.WorkDir = workDir
 
-	drv, err := s.driverFor(req, id)
-	if err != nil {
+	if err := s.admitResources(workDir); err != nil {
 		return SessionInfo{}, err
 	}
-	var program string
-	var args []string
-	agentLabel := strings.TrimSpace(req.Agent)
-	if drv == nil {
+
+	var (
+		program    string
+		args       []string
+		agentLabel = strings.TrimSpace(req.Agent)
+	)
+	if strings.TrimSpace(req.Command) == "" && agentLabel == AgentNullify {
+		if s.nullifyAI == nil {
+			return SessionInfo{}, fmt.Errorf("%w: this daemon cannot open the Nullify agent; run `nullify auth login` and restart the daemon", ErrInvalidAction)
+		}
+	} else {
 		program, args, agentLabel, err = s.resolveAgentCommand(req)
 		if err != nil {
 			return SessionInfo{}, err
@@ -959,19 +992,85 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 	if err := s.reserveSession(id); err != nil {
 		return SessionInfo{}, err
 	}
-	committed := false
+	var (
+		journalRef          atomic.Pointer[Journal]
+		gwProxy             *sessionGatewayProxy
+		hooks               *processHooks
+		committed           bool
+		releaseSubscription func()
+	)
 	defer func() {
 		if !committed {
+			if releaseSubscription != nil {
+				releaseSubscription()
+			}
+			s.stopSessionBrowser(id)
+			if hooks != nil && hooks.Close != nil {
+				hooks.Close()
+			}
+			if gwProxy != nil {
+				gwProxy.Close()
+			}
 			s.mu.Lock()
 			delete(s.creating, id)
 			s.mu.Unlock()
 		}
 	}()
 
+	if req.subscriptionPool != nil {
+		home, release, err := s.subscriptions.Acquire(agentLabel, req.subscriptionPool)
+		if err != nil {
+			return SessionInfo{}, err
+		}
+		releaseSubscription = release
+		req.subscriptionHome = home
+	}
+
+	if s.gatewayUpstream != nil {
+		sessionDir := filepath.Join(s.baseDir, "sessions", id)
+		gwProxy, err = startSessionGatewayProxy(sessionDir, s.gatewayUpstream, func() (string, string) {
+			if j := journalRef.Load(); j != nil {
+				info := j.Info()
+				return info.RemoteID, info.LinkInstance
+			}
+			return req.RemoteID, req.LinkInstance
+		})
+		if err != nil {
+			return SessionInfo{}, fmt.Errorf("start session gateway proxy: %w", err)
+		}
+		if gwProxy != nil {
+			req.Env = mergeEnv(req.Env, map[string]string{
+				gatewayclient.EnvSocket: gwProxy.SocketPath(),
+			})
+		}
+	}
+
+	if s.guest == nil && s.browser == nil && req.Command == "" && usesSessionBrowser(agentLabel) {
+		s.mu.RLock()
+		links := s.links
+		s.mu.RUnlock()
+		if links != nil {
+			if chrome, ok := links.cdp.(*agentlink.ChromeLauncher); ok && chrome.Path != "" {
+				browser, err := s.startBrowser(chrome.Path, id, "", false)
+				if err != nil {
+					s.logf("browser tools unavailable for %s: %v", id, err)
+				} else {
+					s.browsers.Store(id, browser)
+				}
+			}
+		}
+	}
+
+	drv, err := s.driverFor(req, id)
+	if err != nil {
+		return SessionInfo{}, err
+	}
+
 	j, err := OpenJournal(s.baseDir, id, s.epoch, s.ringCap)
 	if err != nil {
 		return SessionInfo{}, err
 	}
+	journalRef.Store(j)
 	acp, err := OpenJournal(s.acpDir(), id, s.epoch, s.ringCap)
 	if err != nil {
 		_ = j.Close()
@@ -984,31 +1083,35 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 
 	now := time.Now().UTC()
 	info := SessionInfo{
-		ID:           id,
-		Name:         name,
-		Agent:        agentLabel,
-		Status:       StatusRunning,
-		WorkDir:      workDir,
-		Epoch:        s.epoch,
-		CreatedAt:    now,
-		UpdatedAt:    now,
-		ViaGateway:   req.ViaGateway,
-		RemoteID:     req.RemoteID,
-		Title:        req.Title,
-		Mode:         req.Mode,
-		Model:        req.Model,
-		OriginKind:   req.OriginKind,
-		OriginID:     req.OriginID,
-		TokenSource:  tokenSourceFor(req),
-		LinkInstance: req.LinkInstance,
-		Custom:       strings.TrimSpace(req.Command) != "",
+		SkipPermissions: req.SkipPermissions,
+		ShellOwner:      req.shellOwner,
+		ID:              id,
+		Name:            name,
+		Agent:           agentLabel,
+		Status:          StatusRunning,
+		WorkDir:         workDir,
+		Epoch:           s.epoch,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+		ViaGateway:      req.ViaGateway,
+		RemoteID:        req.RemoteID,
+		Title:           req.Title,
+		Mode:            req.Mode,
+		Model:           req.Model,
+		OriginKind:      req.OriginKind,
+		OriginID:        req.OriginID,
+		TokenSource:     tokenSourceFor(req),
+		LinkInstance:    req.LinkInstance,
+		Custom:          strings.TrimSpace(req.Command) != "",
 	}
 	sess := &managedSession{
-		journal: j,
-		acp:     acp,
-		drv:     drv,
-		done:    make(chan struct{}),
-		subs:    make(map[*subscriber]struct{}),
+		journal:             j,
+		acp:                 acp,
+		drv:                 drv,
+		gwProxy:             gwProxy,
+		releaseSubscription: releaseSubscription,
+		done:                make(chan struct{}),
+		subs:                make(map[*subscriber]struct{}),
 	}
 
 	if drv != nil {
@@ -1034,7 +1137,7 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 		return sess.journal.Info(), nil
 	}
 
-	hooks, err := s.hooksFor(agentLabel, id, workDir, req.Prompt)
+	hooks, err = s.hooksFor(agentLabel, id, workDir, req.Prompt)
 	if err != nil {
 		closeJournals()
 		return SessionInfo{}, err
@@ -1046,9 +1149,26 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 		sess.hooks = hooks
 	}
 
+	baseEnv := os.Environ()
+	if !req.ViaGateway && s.guest == nil && strings.TrimSpace(req.Command) == "" {
+		home, herr := req.providerHome(agentLabel)
+		if herr != nil {
+			closeJournals()
+			return SessionInfo{}, herr
+		}
+		if home.Dir != "" {
+			if _, explicit := req.Env[home.Key]; !explicit {
+				req.Env = mergeEnv(req.Env, map[string]string{home.Key: home.Dir})
+			}
+			if home.Named {
+				baseEnv = stripProviderKeys(baseEnv, agentLabel, req.subscriptionHome.Named)
+			}
+		}
+	}
+
 	cmd := exec.Command(program, args...)
 	cmd.Dir = workDir
-	cmd.Env = buildSessionEnv(os.Environ(), req.Env)
+	cmd.Env = buildSessionEnv(baseEnv, req.Env)
 
 	var (
 		stdinCloser io.WriteCloser
@@ -1345,6 +1465,69 @@ func (s *Server) resolveNullifyBin() string {
 	return "nullify"
 }
 
+func (s *Server) admitResources(workDir string) error {
+	if s.resourceCheck != nil {
+		return s.resourceCheck(workDir)
+	}
+	if err := checkHostResources(s.baseDir); err != nil {
+		return err
+	}
+	if workDir != "" && workDir != s.baseDir {
+		if err := checkHostResources(workDir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (req CreateSessionRequest) providerHome(agent string) (providerhome.Home, error) {
+	if req.subscriptionHome.Named {
+		return req.subscriptionHome, nil
+	}
+	return providerhome.Resolve(agent)
+}
+
+func stripProviderKeys(env []string, agent string, pooled bool) []string {
+	drop := map[string]bool{}
+	if pooled {
+		for _, key := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "CLAUDE_CONFIG_DIR", "CODEX_HOME"} {
+			drop[key] = true
+		}
+	}
+	switch agent {
+	case "claude-code":
+		drop["ANTHROPIC_API_KEY"] = true
+		drop["CLAUDE_CODE_OAUTH_TOKEN"] = true
+	case "codex":
+		drop["OPENAI_API_KEY"] = true
+	case "antigravity":
+		drop["ANTIGRAVITY_API_KEY"] = true
+		drop["GEMINI_API_KEY"] = true
+		drop["GOOGLE_API_KEY"] = true
+	default:
+		return env
+	}
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		k, _, _ := strings.Cut(entry, "=")
+		if drop[k] {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func (s *Server) wrapViaGateway(viaGateway bool, agent string, argv []string) []string {
+	if !viaGateway || len(argv) == 0 {
+		return argv
+	}
+	wrapped := make([]string, 0, 6+len(argv))
+	wrapped = append(wrapped, s.resolveNullifyBin(), "gateway", "exec", "--provider", gatewayProviderForAgent(agent), "--")
+	wrapped = append(wrapped, argv...)
+	return wrapped
+}
+
 func gatewayProviderForAgent(agent string) string {
 	switch agent {
 	case "claude-code":
@@ -1379,17 +1562,25 @@ func (s *Server) resolveAgentCommand(req CreateSessionRequest) (string, []string
 		switch agent {
 		case "claude-code":
 			program, args = "claude", append([]string(nil), req.Args...)
+			if req.SkipPermissions {
+				args = append([]string{"--dangerously-skip-permissions"}, args...)
+			}
 		case "codex":
 			program, args = "codex", append([]string(nil), req.Args...)
+			if req.SkipPermissions {
+				args = append([]string{"--dangerously-bypass-approvals-and-sandbox"}, args...)
+			}
 		case "cursor-agent":
 			program, args = "cursor-agent", append([]string(nil), req.Args...)
 		case "antigravity":
-			if _, err := exec.LookPath("agy"); err == nil {
-				program = "agy"
-			} else {
+			if _, err := exec.LookPath("antigravity"); err == nil {
 				program = "antigravity"
+			} else {
+				program = "agy"
 			}
 			args = append([]string(nil), req.Args...)
+		case "devin":
+			program, args = "devin", append([]string(nil), req.Args...)
 		case "gateway":
 			return nullifyBin, append([]string{"chat", "--backend", "gateway"}, req.Args...), agent, nil
 		case "shell":
@@ -1404,10 +1595,8 @@ func (s *Server) resolveAgentCommand(req CreateSessionRequest) (string, []string
 	}
 
 	if req.ViaGateway {
-		wrapped := make([]string, 0, 6+len(args))
-		wrapped = append(wrapped, "gateway", "exec", "--provider", gatewayProviderForAgent(label), "--", program)
-		wrapped = append(wrapped, args...)
-		return nullifyBin, wrapped, label, nil
+		wrapped := s.wrapViaGateway(true, label, append([]string{program}, args...))
+		return wrapped[0], wrapped[1:], label, nil
 	}
 	return program, args, label, nil
 }
@@ -1416,19 +1605,22 @@ func (s *Server) superviseSession(sess *managedSession, stdout, stderr io.ReadCl
 	defer s.wg.Done()
 	defer close(sess.done)
 
+	stdoutTail := newTailBuffer(failureTailMaxBytes)
+	stderrTail := newTailBuffer(failureTailMaxBytes)
+
 	var ioWG sync.WaitGroup
 	if stdout != nil {
 		ioWG.Add(1)
 		go func() {
 			defer ioWG.Done()
-			streamPipe(stdout, EventKindStdout, "stdout", sess, sess.hooks)
+			streamPipe(stdout, EventKindStdout, "stdout", sess, sess.hooks, stdoutTail)
 		}()
 	}
 	if stderr != nil {
 		ioWG.Add(1)
 		go func() {
 			defer ioWG.Done()
-			streamPipe(stderr, EventKindStderr, "stderr", sess, nil)
+			streamPipe(stderr, EventKindStderr, "stderr", sess, nil, stderrTail)
 		}()
 	}
 
@@ -1456,10 +1648,12 @@ func (s *Server) superviseSession(sess *managedSession, stdout, stderr io.ReadCl
 	sess.mu.Unlock()
 
 	finalStatus := StatusCompleted
+	reason := fmt.Sprintf("exited with code %d", exitCode)
 	if wasStopped {
 		finalStatus = StatusStopped
 	} else if waitErr != nil {
 		finalStatus = StatusFailed
+		reason = formatProcessFailureReason(exitCode, stderrTail.String(), stdoutTail.String())
 	}
 
 	codeCopy := exitCode
@@ -1472,9 +1666,9 @@ func (s *Server) superviseSession(sess *managedSession, stdout, stderr io.ReadCl
 		Kind:     EventKindExit,
 		Status:   finalStatus,
 		ExitCode: &codeCopy,
-		Data:     fmt.Sprintf("exited with code %d", exitCode),
+		Data:     reason,
 	})
-	s.endSession(sess, finalStatus, fmt.Sprintf("exited with code %d", exitCode))
+	s.endSession(sess, finalStatus, reason)
 }
 
 // superviseDriver waits for a driver session to end and records its status.
@@ -1495,7 +1689,7 @@ func (s *Server) superviseDriver(sess *managedSession) {
 	case wasStopped:
 		finalStatus, reason = StatusStopped, "stopped"
 	case waitErr != nil:
-		finalStatus, reason = StatusFailed, waitErr.Error()
+		finalStatus, reason = StatusFailed, sanitizeFailureReason(waitErr.Error())
 	}
 	_ = sess.journal.UpdateInfo(func(si *SessionInfo) {
 		si.Status = finalStatus
@@ -1508,16 +1702,23 @@ func (s *Server) superviseDriver(sess *managedSession) {
 // endSession withdraws the open requests of an ended session and records its
 // final status for the agent link.
 func (s *Server) endSession(sess *managedSession, status, reason string) {
+	if sess.releaseSubscription != nil {
+		sess.releaseSubscription()
+	}
+	s.stopSessionBrowser(sess.journal.Info().ID)
 	for _, req := range sess.journal.Info().Requests {
 		s.closeRequest(sess, req.RequestID, agentlink.AnswerValue{}, "", "")
 	}
 	if sess.hooks != nil && sess.hooks.Close != nil {
 		sess.hooks.Close()
 	}
+	if sess.gwProxy != nil {
+		sess.gwProxy.Close()
+	}
 	s.recordStatus(sess, status, reason)
 }
 
-func streamPipe(r io.ReadCloser, kind, stream string, sess *managedSession, hooks *processHooks) {
+func streamPipe(r io.ReadCloser, kind, stream string, sess *managedSession, hooks *processHooks, tail *tailBuffer) {
 	defer func() { _ = r.Close() }()
 	br := bufio.NewReaderSize(r, 16<<10)
 	buf := make([]byte, 4096)
@@ -1527,6 +1728,7 @@ func streamPipe(r io.ReadCloser, kind, stream string, sess *managedSession, hook
 			if hooks != nil && hooks.Output != nil {
 				hooks.Output(buf[:n])
 			}
+			tail.Write(buf[:n])
 			sess.teeOutput(buf[:n])
 			chunk := string(buf[:n])
 			_, _ = sess.appendAndBroadcast(JournalEvent{
@@ -1910,6 +2112,8 @@ func errorCodeFor(err error) string {
 		return "server_closed"
 	case errors.Is(err, ErrTooManySessions):
 		return "too_many_sessions"
+	case errors.Is(err, ErrResourceSaturated):
+		return "resource_saturated"
 	default:
 		return "internal"
 	}

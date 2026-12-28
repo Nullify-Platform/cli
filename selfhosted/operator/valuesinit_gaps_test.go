@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -43,7 +42,7 @@ func TestDirectWebhooksNeedThePeersOfTheWebhookIngress(t *testing.T) {
 			want: []any{map[string]any{"ipBlock": map[string]any{"cidr": "10.0.8.0/24"}}, map[string]any{"ipBlock": map[string]any{"cidr": "10.0.9.0/24"}}}},
 		{name: "onprem without peers", platform: "onprem", class: "nginx-public", wantErr: "--webhook-allow-from"},
 		{name: "eks without peers", platform: "eks", wantErr: "--webhook-allow-from"},
-		{name: "aks without peers", platform: "aks", wantErr: "--webhook-allow-from"},
+		{name: "iks without peers", platform: "iks", wantErr: "--webhook-allow-from"},
 		{name: "gke derives the gce ranges", platform: "gke"},
 		{name: "openshift derives the router Pods", platform: "openshift"},
 		{name: "zero prefix", platform: "onprem", class: "nginx-public", from: "0.0.0.0/0", wantErr: "nonzero prefix"},
@@ -95,7 +94,7 @@ func TestBedrockProvider(t *testing.T) {
 	eks := func(providers, models string) answers {
 		a := profileAnswers["production"]
 		a.platform, a.tlsMode, a.ingressPeerCIDRs, a.webhookAllowFrom = "eks", "upstream", "10.0.0.0/19", "10.0.128.0/23"
-		a.aiProviders, a.bedrockRegion, a.bedrockModelSpec = providers, "us-east-1", models
+		a.aiProviders, a.ai[aiBedrock] = providers, aiAnswer{region: "us-east-1", modelSpec: models}
 		a.postgresAWSRegion = "us-east-1"
 		return a
 	}
@@ -118,7 +117,7 @@ func TestBedrockProvider(t *testing.T) {
 
 	t.Run("bedrock needs no key Secret", func(t *testing.T) {
 		a := eks("bedrock", "sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15")
-		a.features = "autofix=false"
+		a.modelSmall, a.modelStandard, a.modelLarge = "", "sonnet-5.5", "sonnet-5.5"
 		require.NoError(t, a.collect(nil))
 		for _, spec := range a.secrets() {
 			require.NotEqual(t, aiSecret, spec.name)
@@ -132,22 +131,20 @@ func TestBedrockProvider(t *testing.T) {
 	}{
 		{name: "not on eks", answers: func() answers {
 			a := eks("bedrock", "sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15")
-			a.features = "autofix=false"
-			a.platform = "aks"
+			a.platform, a.ai[aiBedrock].signIn = "iks", signInWorkloadIdentity
 			return a
-		}(), want: "workload identity of eks"},
+		}(), want: "--bedrock-auth"},
 		{name: "no models", answers: eks("bedrock", ""), want: "--bedrock-models"},
 		{name: "no region", answers: func() answers {
 			a := eks("bedrock", "sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15")
-			a.features = "autofix=false"
-			a.bedrockRegion = ""
+			a.ai[aiBedrock].region = ""
 			return a
 		}(), want: "--bedrock-region"},
 		{name: "unknown model id", answers: eks("bedrock", "kimi-9=us.moonshot.kimi:1:2"), want: "the id is one of"},
 		{name: "negative price", answers: eks("bedrock", "sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:-15"), want: "positive prices"},
-		{name: "no wire", answers: eks("bedrock", "sonnet-5.5=3:15"), want: "want id=wire"},
+		{name: "no wire", answers: eks("bedrock", "sonnet-5.5=3:15"), want: "want id[=wire]"},
 		{name: "twice", answers: eks("bedrock,bedrock", "sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15"), want: "each once"},
-		{name: "with the gateway", answers: eks("bedrock,openaiCompatible", "sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15"), want: "openaiCompatible alone"},
+		{name: "with the gateway", answers: eks("bedrock,nullify", "sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15"), want: "nullify alone"},
 	}
 	for _, tt := range errs {
 		t.Run(tt.name, func(t *testing.T) {
@@ -319,30 +316,33 @@ func TestIAMDatabaseSignIn(t *testing.T) {
 func TestSetupWarnsWhenNothingCreatesTheDatabases(t *testing.T) {
 	for _, tt := range []struct {
 		name, auth, secret string
+		provision          bool
 		bootstrap          bool
 		want               string
+		wantDetail         string
 	}{
-		{name: "IAM sign-in", auth: "rdsIam", want: statusFail},
-		{name: "IAM sign-in with the master password", auth: "rdsIam", bootstrap: true, want: statusSkip},
-		{name: "IAM sign-in with a bootstrap Secret", auth: "rdsIam", secret: "master", want: statusSkip},
-		{name: "password sign-in", auth: "password"},
+		{name: "IAM sign-in", auth: "rdsIam", want: statusFail, wantDetail: "does not create the databases"},
+		{name: "IAM sign-in with the master password", auth: "rdsIam", bootstrap: true, want: statusSkip, wantDetail: "database_resource_id"},
+		{name: "IAM sign-in with a bootstrap Secret", auth: "rdsIam", secret: "master", want: statusSkip, wantDetail: "database_resource_id"},
+		{name: "password sign-in and own databases", auth: "password", want: statusFail, wantDetail: "does not create the databases"},
+		{name: "password sign-in with the master password", auth: "password", bootstrap: true, want: statusSkip, wantDetail: "the bootstrap Job"},
+		{name: "password sign-in as an owner that makes the databases", auth: "password", provision: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			values := &chartValues{}
 			values.PostgreSQL.Mode, values.PostgreSQL.External.Auth, values.PostgreSQL.External.Bootstrap.MasterSecret = "external", tt.auth, tt.secret
+			values.PostgreSQL.External.Provision = tt.provision
 			r := &report{table: true}
 
 			(&setupCheck{values: values, bootstrap: tt.bootstrap}).checkPostgresDatabases(r)
 
-			if tt.want == "" {
-				require.Empty(t, r.results)
-				return
+			var statuses, details string
+			for _, result := range r.results {
+				statuses += result.status
+				details += result.detail
 			}
-			require.Len(t, r.results, 1)
-			require.Equal(t, tt.want, r.results[0].status)
-			if tt.want == statusSkip {
-				require.Contains(t, r.results[0].detail, "database_resource_id")
-			}
+			require.Equal(t, tt.want, statuses)
+			require.Contains(t, details, tt.wantDetail)
 		})
 	}
 }
@@ -356,17 +356,14 @@ func TestTemporalDatabasePassword(t *testing.T) {
 		change              func(*answers)
 		wantSecret          string
 		wantKey             secretItem
-		wantSteps           []string
 	}{
 		{name: "password sign-in", auth: "password", wantSecret: postgresSecretName, wantKey: secretItem{generate: true}},
 		{name: "password sign-in and own roles", auth: "password", change: func(a *answers) { a.postgresProvision = "false" }, wantSecret: postgresSecretName},
 		{name: "password sign-in and external Temporal", auth: "password", change: func(a *answers) { a.temporalAddress = "temporal:7233" }},
 		{name: "IAM with the master user", auth: "rdsIam", change: func(a *answers) { a.postgresMaster = true },
 			wantSecret: "nullify-temporal-postgres", wantKey: secretItem{generate: true}},
-		{name: "IAM alone", auth: "rdsIam", wantSecret: "nullify-temporal-postgres",
-			wantSteps: []string{"CREATE ROLE nullify_temporal LOGIN PASSWORD", "CREATE DATABASE temporal_visibility OWNER nullify_temporal", "--postgres-temporal-password"}},
-		{name: "IAM with the Terraform values", auth: "rdsIam", overlay: module,
-			wantSteps: []string{"CREATE ROLE module_temporal LOGIN PASSWORD", "create secret generic module-temporal --from-file=temporal-password=", "temporal_password_secret_arn"}},
+		{name: "IAM alone", auth: "rdsIam", wantSecret: "nullify-temporal-postgres"},
+		{name: "IAM with the Terraform values", auth: "rdsIam", overlay: module},
 		{name: "IAM with the Terraform values and the master user", auth: "rdsIam", overlay: module, change: func(a *answers) { a.postgresMaster = true },
 			wantSecret: "module-temporal", wantKey: secretItem{generate: true}},
 		{name: "IAM with external Temporal", auth: "rdsIam", change: func(a *answers) { a.temporalAddress = "temporal:7233" }},
@@ -392,16 +389,9 @@ func TestTemporalDatabasePassword(t *testing.T) {
 					}
 				}
 			}
-			steps := temporalDatabaseSteps(&kube{context: "c", namespace: "nullify"}, &a, &chartValues{})
 
 			require.Equal(t, tt.wantSecret, secret)
 			require.Equal(t, tt.wantKey.generate, found.generate)
-			if tt.wantSteps == nil {
-				require.Empty(t, steps)
-			}
-			for _, want := range tt.wantSteps {
-				require.Contains(t, strings.Join(steps, "\n"), want)
-			}
 		})
 	}
 }
@@ -412,10 +402,6 @@ func TestSetupRefusesWhatTheChartRefuses(t *testing.T) {
 		want   string
 	}{
 		"a public OpenShift class": {func(a *answers) { a.platform, a.ingressClass, a.webhookClass = "openshift", "openshift-default", "" }, "scope Internal"},
-		"Bedrock alone with autofix": {func(a *answers) {
-			a.platform, a.ingressPeerCIDRs, a.tlsMode, a.tlsIssuer, a.webhookClass = "eks", "10.0.0.0/19", "upstream", "", ""
-			a.aiProviders, a.bedrockRegion, a.bedrockModelSpec = "bedrock", "us-east-1", "sonnet-5.5=us.anthropic.claude-sonnet-5-5-v1:0:3:15"
-		}, "--features autofix=false"},
 		"RDS without verify-full": {func(a *answers) {
 			a.postgresMode, a.postgresProvider, a.postgresHost, a.postgresSSLMode = "external", "rds", "db.acme.example", "require"
 		}, "use verify-full"},

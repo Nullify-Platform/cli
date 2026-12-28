@@ -30,11 +30,14 @@ func testInfraArchive(t *testing.T, content string) []byte {
 // writeOfflineBundle writes the signed offline bundle of version with the files of the fixture.
 func (f *releaseFixture) writeOfflineBundle(t *testing.T, version string) string {
 	t.Helper()
-	top := "nullify-" + version + "-offline"
+	top := "nullify-" + version + "-offline-arm64"
 	var buf bytes.Buffer
 	writer := tar.NewWriter(&buf)
-	files := map[string][]byte{release.ChartArchiveName(version): f.archive}
-	for _, name := range []string{release.ManifestFile, release.ManifestSignatureFile, "RELEASE-NOTES.md", infraArchiveName(version)} {
+	files := map[string][]byte{
+		release.ChartArchiveName(version): f.archive,
+		"bundle.json":                     []byte(`{"format":"nullify-offline-bundle/v2","architecture":"arm64"}`),
+	}
+	for _, name := range []string{release.ManifestFile, release.ManifestSignatureFile, "RELEASE-NOTES.md", infraArchiveName(version), "sbom.tar.gz", "vulnerabilities.json"} {
 		if data, ok := f.files[version+"/"+name]; ok {
 			files[name] = data
 		}

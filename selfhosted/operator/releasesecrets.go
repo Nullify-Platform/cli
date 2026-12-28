@@ -8,7 +8,7 @@ import (
 type releaseSecrets struct {
 	// Installed is false when the cluster has no release. The names are then the defaults of the chart.
 	Installed bool
-	// License holds license.json and revocations.json (license.existingSecret).
+	// License holds license.json (license.existingSecret).
 	License string
 	// Generated holds install-id (advanced.secrets.generatedSecret).
 	Generated string
@@ -21,8 +21,8 @@ type releaseSecrets struct {
 // values leave empty is the default of the chart.
 func readReleaseSecrets(ctx context.Context, k *kube) (releaseSecrets, error) {
 	refs := defaultReleaseSecrets(k)
-	installed, err := k.releaseInstalled(ctx)
-	if err != nil || !installed {
+	record, err := k.installRecord(ctx)
+	if err != nil || record == recordNone {
 		return refs, err
 	}
 	refs.Installed = true

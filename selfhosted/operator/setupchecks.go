@@ -69,7 +69,7 @@ func (c *setupCheck) run(ctx context.Context, r *report) {
 	c.checkGitHubAppCredentials(ctx, r)
 	c.checkAIGateway(ctx, r)
 	c.checkAIKeyInputs(ctx, r)
-	checkPentestModel(c.values, c.lic.claims, r)
+	checkPentestModel(c.values, c.k.catalog(), c.lic.claims, r)
 }
 
 func (c *setupCheck) checkLicense(r *report) {
@@ -157,11 +157,12 @@ func (c *setupCheck) checkInstallIdentity(ctx context.Context, r *report) {
 	r.pass(check, "the licence names install "+installID+", the install of this cluster")
 }
 
-// checkRegistry checks that the licence credential pulls the images of the
-// release. The chart was already pulled by digest with it.
+// checkRegistry checks that the images of the release are in the registry of
+// the values: with the licence credential in the Nullify registry, which the
+// chart was already pulled from, else with the image pull Secrets.
 func (c *setupCheck) checkRegistry(ctx context.Context, r *report) {
-	if c.s.installProfileFor(c.lic.claims).IsAirgapped() {
-		r.skip("registry pull", "air-gapped: the chart and the images come from the offline bundle and your registry")
+	if c.values.managedPullRegistry() == "" {
+		addReleaseImages(ctx, c.k, c.values, r)
 		return
 	}
 	if c.s.chart != "" {
@@ -375,6 +376,8 @@ func (a *answers) saasWebhooks() bool {
 	switch a.scm {
 	case scmGitHub, "":
 		return firstNonEmpty(a.githubBaseURL, githubCom) == githubCom
+	case scmBitbucketCloud, scmAzureDevOps:
+		return true
 	case scmGitLab:
 		return slices.Contains(saasSourceControlHosts, hostOf(a.gitlabBaseURL))
 	}
@@ -455,7 +458,7 @@ func (c *setupCheck) checkCertificate(ctx context.Context, r *report) {
 func (c *setupCheck) albHosts() map[string][]string {
 	hosts, public := c.publicHosts()
 	private := c.values.Ingress.ClassName == albIngressClass
-	webhook := firstNonEmpty(c.values.Exposure.Webhooks.ClassName, platformPublicClasses[c.values.Platform]) == albIngressClass
+	webhook := firstNonEmpty(c.values.Exposure.Webhooks.ClassName, c.k.catalog().Platforms[c.values.Platform].PublicIngress) == albIngressClass
 	privateCertificate := c.values.Ingress.Annotations[albCertificateAnnotation]
 	webhookCertificate := firstNonEmpty(c.values.Exposure.Webhooks.Annotations[albCertificateAnnotation], privateCertificate)
 
@@ -607,19 +610,24 @@ const rdsSignInNote = "the IAM sign-in is not tested before the install: the IAM
 	"For a server that you made yourself, set database_resource_id in the Nullify Terraform module, which else gives no permission, and the migrations then fail"
 
 // checkPostgresDatabases fails when nothing in the install creates the
-// databases: the migration Job signs in with an IAM token and runs only the
-// schema migrations. Setup cannot sign in to look for them.
+// databases: the migration Job runs only the schema migrations. Setup cannot
+// sign in to look for them.
 func (c *setupCheck) checkPostgresDatabases(r *report) {
 	const check = "postgresql databases"
-	if c.values == nil || c.installed || !c.values.UsesRDSIAM() {
+	if c.values == nil || c.installed || !c.values.UsesExternalPostgres() || c.values.PostgreSQL.External.Provision {
 		return
 	}
-	if c.bootstrap || c.values.PostgreSQL.External.Bootstrap.MasterSecret != "" {
+	made := c.bootstrap || c.values.PostgreSQL.External.Bootstrap.MasterSecret != ""
+	switch {
+	case made && c.values.UsesRDSIAM():
 		r.skip(check, rdsSignInNote)
+		return
+	case made:
+		r.skip(check, "the bootstrap Job of the install makes them, or you made them (--postgres-databases-exist)")
 		return
 	}
 	r.add(checkResult{check: check, status: statusFail,
-		detail: "with IAM sign-in (postgresql.external.auth rdsIam) the install does not create the databases, the extensions and the IAM roles, and stops at the migrations when they do not exist",
+		detail: "with postgresql.external.provision false the install does not create the databases, the extensions and the roles, and stops at the migrations when they do not exist",
 		fix:    "pass --postgres-master-password (and --postgres-master-user) so that setup creates them, or pass --postgres-databases-exist when you created them"})
 }
 
@@ -786,6 +794,12 @@ func (c *setupCheck) checkSourceControl(ctx context.Context, r *report) {
 		target = c.a.githubBaseURL
 	case scmGitLab:
 		target = c.a.gitlabBaseURL
+	case scmAzureDevOpsServer:
+		target = c.a.azureCollectionURL
+	case scmBitbucketDataCenter:
+		if hosts := splitList(c.a.scmHosts); len(hosts) > 0 {
+			target = "https://" + hosts[0]
+		}
 	}
 	if target == "" {
 		return
@@ -847,30 +861,36 @@ func (c *setupCheck) checkSourceControlTLS(ctx context.Context, r *report, check
 	r.pass(check, target+" answers from this machine with a certificate of the CA of --scm-ca-file")
 }
 
-// checkAIGateway calls the OpenAI-compatible gateway of the answers.
+// checkAIGateway calls each AI gateway of the answers.
 func (c *setupCheck) checkAIGateway(ctx context.Context, r *report) {
-	if c.a == nil || !c.a.gateway() || c.a.aiBaseURL == "" {
+	if c.a == nil {
 		return
 	}
-	if host := hostOf(c.a.aiBaseURL); isClusterHost(host) {
-		r.add(checkResult{check: "ai gateway", status: statusWarn, detail: host + " is a Service of the cluster: this machine cannot test it, and the NetworkPolicies of the release block private addresses",
-			fix: "pass --private-cidrs with the Pod and Service CIDRs of the gateway"})
-		return
+	for _, id := range c.a.aiKindIDs() {
+		if address := c.a.ai[id].url; aiKinds[id].private && address != "" {
+			r.add(c.aiGatewayResult(ctx, address, aiKinds[id].flag("url")))
+		}
+	}
+}
+
+func (c *setupCheck) aiGatewayResult(ctx context.Context, address, flag string) checkResult {
+	const check = "ai gateway"
+	if host := hostOf(address); isClusterHost(host) {
+		return checkResult{check: check, status: statusWarn, detail: host + " is a Service of the cluster: this machine cannot test it, and the NetworkPolicies of the release block private addresses",
+			fix: "pass --private-cidrs with the Pod and Service CIDRs of the gateway"}
 	}
 	client, err := c.privateClient()
 	if err == nil {
-		_, err = getJSON(ctx, client, c.a.aiBaseURL, nil)
+		_, err = getJSON(ctx, client, address, nil)
 	}
 	if err != nil {
-		r.add(checkResult{check: "ai gateway", status: statusFail, detail: fmt.Sprintf("%s does not answer from this machine: %v", c.a.aiBaseURL, err),
-			fix: privateCAFix(err, "check --ai-base-url and the firewall rules")})
-		return
+		return checkResult{check: check, status: statusFail, detail: fmt.Sprintf("%s does not answer from this machine: %v", address, err),
+			fix: privateCAFix(err, "check --"+flag+" and the firewall rules")}
 	}
-	if result, blocked := c.blockedPrivateAddress(ctx, "ai gateway", c.a.aiBaseURL); blocked {
-		r.add(result)
-		return
+	if result, blocked := c.blockedPrivateAddress(ctx, check, address); blocked {
+		return result
 	}
-	r.pass("ai gateway", c.a.aiBaseURL+" answers from this machine")
+	return checkResult{check: check, status: statusPass, detail: address + " answers from this machine"}
 }
 
 func splitList(value string) []string {

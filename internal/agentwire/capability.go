@@ -51,7 +51,7 @@ var streamSpecs = []StreamSpec{
 	{Kind: StreamPTY, Input: InputController, FramesPerSec: MaxPTYFramesPerSec, MaxFramesPerSec: MaxPTYFramesPerSec + 2, checkTarget: anyTarget},
 	{Kind: StreamPort, Input: InputNone, Messages: true, FramesPerSec: MaxCDPFramesPerSec - 1, MaxFramesPerSec: MaxCDPFramesPerSec, checkTarget: checkPortTarget},
 	{Kind: StreamCDP, Input: InputController, Messages: true, FramesPerSec: MaxCDPFramesPerSec - 1, MaxFramesPerSec: MaxCDPFramesPerSec, checkTarget: checkPageTarget},
-	{Kind: StreamShell, SandboxOnly: true, Input: InputOpener, Endable: true, FramesPerSec: MaxPTYFramesPerSec, MaxFramesPerSec: MaxPTYFramesPerSec + 2, checkTarget: checkShellTarget},
+	{Kind: StreamShell, Input: InputOpener, Endable: true, FramesPerSec: MaxPTYFramesPerSec, MaxFramesPerSec: MaxPTYFramesPerSec + 2, checkTarget: checkShellTarget},
 	{Kind: StreamFS, SandboxOnly: true, Input: InputDrivers, Messages: true, FramesPerSec: MaxPTYFramesPerSec, MaxFramesPerSec: MaxPTYFramesPerSec + 2, checkTarget: checkNoTarget},
 }
 
@@ -82,6 +82,8 @@ func SpecOf(kind string) (spec StreamSpec, ok bool) {
 // write. The caller checks first that userID may drive the session.
 func (s StreamSpec) MayInput(userID, opener, controller string) bool {
 	switch s.Input {
+	case InputNone:
+		return false
 	case InputController:
 		return userID != "" && (controller == "" || userID == controller)
 	case InputOpener:

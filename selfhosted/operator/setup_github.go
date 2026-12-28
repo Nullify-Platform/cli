@@ -13,7 +13,7 @@ import (
 // takes the App of the GitHub App Secret in the cluster (from github create or
 // an earlier setup), offers to create the App on a terminal, creates it with
 // --apply, and reads from GitHub what the App id and key do not say: the
-// slug, the client id, the owner and the installation.
+// slug, the client id and the owner.
 func (r *setupRun) githubAppAnswers(ctx context.Context) error {
 	a := r.a
 	if !a.githubApp() {
@@ -217,12 +217,8 @@ func (r *setupRun) createGitHubApp(ctx context.Context) error {
 
 	installURL := githubAppInstallURL(cfg.baseURL, conv.Slug, conv.HTMLURL)
 	_, _ = fmt.Fprintf(r.cmd.ErrOrStderr(), "Install the GitHub App on %s and choose its repositories: %s\n%s\nWaiting for the installation (up to %s)...\n", conv.Owner.Login, installURL, githubInstallNote, handoff.wait)
-	id, err := waitForGitHubInstallation(ctx, client, cfg.baseURL, conv, handoff.wait)
-	if err != nil {
-		return err
-	}
-	a.githubInstallationID = strconv.FormatInt(id, 10)
-	return nil
+	_, err = waitForGitHubInstallation(ctx, client, cfg.baseURL, conv, handoff.wait)
+	return err
 }
 
 // githubClient is the HTTP client of the GitHub API, with --scm-ca-file on
@@ -232,13 +228,13 @@ func (r *setupRun) githubClient() (*http.Client, error) {
 }
 
 // completeGitHubApp reads from GitHub, as the App, what the App id and the
-// key do not give: the slug, the client id, the owner and the installation.
-// An answer that a flag gives stays, and the github app check compares it
-// with GitHub. With no installation, or several, it names them and leaves
-// the question to the operator.
+// key do not give: the slug, the client id and the owner. An answer that a flag
+// gives stays, and the github app check compares it with GitHub. With no
+// installation, or several, it names them and leaves the question to the
+// operator.
 func (r *setupRun) completeGitHubApp(ctx context.Context) error {
 	a := r.a
-	if a.githubAppID == "" || (a.githubAppSlug != "" && a.githubClientID != "" && a.githubOwnerID != "" && a.githubOwnerType != "" && a.githubInstallationID != "") {
+	if a.githubAppID == "" || (a.githubAppSlug != "" && a.githubClientID != "" && a.githubOwnerID != "" && a.githubOwnerType != "") {
 		return nil
 	}
 	raw, err := a.githubPrivateKey()
@@ -272,7 +268,7 @@ func (r *setupRun) completeGitHubApp(ctx context.Context) error {
 	var installations []githubInstallation
 	status, err = githubGet(ctx, client, api+"/app/installations?per_page=100", token, &installations)
 	if err != nil || status != http.StatusOK {
-		r.say("NOTE: setup cannot list the installations of GitHub App %s (%s), so it asks for the installation id.", a.githubAppID, githubReadProblem(status, err))
+		r.say("NOTE: setup cannot list the installations of GitHub App %s (%s), so it asks for the owner id.", a.githubAppID, githubReadProblem(status, err))
 		installations = nil
 	}
 
@@ -280,20 +276,20 @@ func (r *setupRun) completeGitHubApp(ctx context.Context) error {
 	if len(found) > 0 {
 		r.say("GitHub App %s, read from GitHub as the App: %s.", a.githubAppID, strings.Join(found, ", "))
 	}
-	if a.githubInstallationID != "" {
+	if a.githubOwnerID != "" {
 		return nil
 	}
 	installURL := githubAppInstallURL(a.githubBaseURL, a.githubAppSlug, app.HTMLURL)
 	if len(candidates) == 0 {
-		r.say("GitHub App %s has no installation that setup can use. Install it on the organization at %s, then give its id (--github-installation-id) or run setup again.", a.githubAppSlug, installURL)
+		r.say("GitHub App %s has no installation that setup can use. Install it on the organization at %s and run setup again, or give the id of the organization with --github-owner-id.", a.githubAppSlug, installURL)
 		return nil
 	}
 	var owners []string
 	for _, inst := range candidates {
-		owners = append(owners, fmt.Sprintf("%s (%s, owner id %d, installation %d)", inst.Account.Login, inst.Account.Type, inst.Account.ID, inst.ID))
+		owners = append(owners, fmt.Sprintf("%s (%s, owner id %d)", inst.Account.Login, inst.Account.Type, inst.Account.ID))
 	}
 	if r.p == nil {
-		r.say("GitHub App %s is installed on more than one owner: %s. Choose the tenant with --github-owner-id or --github-installation-id.", a.githubAppSlug, strings.Join(owners, "; "))
+		r.say("GitHub App %s is installed on more than one owner: %s. Choose the tenant with --github-owner-id.", a.githubAppSlug, strings.Join(owners, "; "))
 		return nil
 	}
 	logins := make([]string, len(candidates))
@@ -307,17 +303,16 @@ func (r *setupRun) completeGitHubApp(ctx context.Context) error {
 	}
 	for _, inst := range candidates {
 		if inst.Account.Login == answer {
-			setInstallation(a, inst)
+			setGitHubOwner(a, inst)
 		}
 	}
 	return nil
 }
 
 // completeGitHubAnswers fills the empty App answers from the App and its
-// installations as GitHub gives them, and returns what it filled. The
-// installation is the one of --github-installation-id, else the one on the
-// owner of --github-owner-id, else the only one. With no match it returns
-// the installations that the operator chooses from.
+// installations as GitHub gives them, and returns what it filled. The owner is
+// the one of --github-owner-id, else the one of the only installation. With no
+// match it returns the installations that the operator chooses from.
 func completeGitHubAnswers(a *answers, app githubApp, installations []githubInstallation) ([]string, []githubInstallation) {
 	var found []string
 	if a.githubAppSlug == "" && app.Slug != "" {
@@ -333,38 +328,29 @@ func completeGitHubAnswers(a *answers, app githubApp, installations []githubInst
 	for _, inst := range installations {
 		switch {
 		case inst.SuspendedAt != nil:
-		case a.githubInstallationID != "" && strconv.FormatInt(inst.ID, 10) != a.githubInstallationID:
-		case a.githubInstallationID == "" && a.githubOwnerID != "" && strconv.FormatInt(inst.Account.ID, 10) != a.githubOwnerID:
+		case a.githubOwnerID != "" && strconv.FormatInt(inst.Account.ID, 10) != a.githubOwnerID:
 		default:
 			candidates = append(candidates, inst)
 		}
 	}
 	if len(candidates) != 1 {
-		if a.githubInstallationID != "" {
-			return found, nil
-		}
 		return found, candidates
 	}
 	before := *a
-	setInstallation(a, candidates[0])
+	setGitHubOwner(a, candidates[0])
 	if before.githubOwnerID == "" {
 		found = append(found, fmt.Sprintf("owner %s (id %s)", candidates[0].Account.Login, a.githubOwnerID))
 	}
 	if before.githubOwnerType == "" {
 		found = append(found, "owner type "+a.githubOwnerType)
 	}
-	if before.githubInstallationID == "" {
-		found = append(found, "installation "+a.githubInstallationID)
-	}
 	return found, nil
 }
 
-// setInstallation fills the empty owner and installation answers from an
-// installation of the App.
-func setInstallation(a *answers, inst githubInstallation) {
+// setGitHubOwner fills the empty owner answers from an installation of the App.
+func setGitHubOwner(a *answers, inst githubInstallation) {
 	a.githubOwnerID = firstNonEmpty(a.githubOwnerID, strconv.FormatInt(inst.Account.ID, 10))
 	a.githubOwnerType = firstNonEmpty(a.githubOwnerType, inst.Account.Type)
-	a.githubInstallationID = firstNonEmpty(a.githubInstallationID, strconv.FormatInt(inst.ID, 10))
 }
 
 // githubReadProblem says why a GitHub API read failed.

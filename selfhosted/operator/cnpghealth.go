@@ -17,7 +17,8 @@ const cnpgHealthyPhase = "Cluster in healthy state"
 // reads.
 type cnpgCluster struct {
 	Metadata struct {
-		Name string `json:"name"`
+		Name              string    `json:"name"`
+		CreationTimestamp time.Time `json:"creationTimestamp"`
 	} `json:"metadata"`
 	Spec struct {
 		Instances int `json:"instances"`

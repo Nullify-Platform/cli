@@ -64,6 +64,9 @@ func (e *engineImpl) evaluateShell(command string) (d Decision, links *linkQuery
 	if walkedDeny && !hiddenOnly && (!a.parsed || !a.simple || !dirsKnown) {
 		return walked, nil
 	}
+	if e.skipPermissions && !walkedDeny {
+		return Decision{Behavior: Allow, Source: SourceSession}, nil
+	}
 	if !a.parsed {
 		return Decision{Behavior: Ask, Reason: reasonUnparsed, Source: SourceNullify}, nil
 	}

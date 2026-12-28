@@ -45,6 +45,8 @@ func TestCheckSurface(t *testing.T) {
 			live:      []SurfaceEntry{{Command: base.Command, Route: "GET /context/scans", Args: base.Args, Flags: base.Flags}},
 			decisions: SurfaceDecisions{Moved: []MovedCommand{{From: base.Command, To: "nullify api context list-scans"}}},
 		},
+		{name: "recorded change to optional argument", live: []SurfaceEntry{{Command: base.Command, Route: base.Route, Args: "[<id>]", Flags: base.Flags}}, decisions: SurfaceDecisions{Arguments: []ChangedArguments{{Command: base.Command, From: base.Args, To: "[<id>]"}}}},
+		{name: "a later argument change needs a new decision", live: []SurfaceEntry{{Command: base.Command, Route: base.Route, Args: "[<item>]", Flags: base.Flags}}, decisions: SurfaceDecisions{Arguments: []ChangedArguments{{Command: base.Command, From: base.Args, To: "[<id>]"}}}, want: ErrArgsChanged},
 		{name: "arguments changed", live: []SurfaceEntry{{Command: base.Command, Route: base.Route, Args: "<id> <other>", Flags: base.Flags}}, want: ErrArgsChanged},
 	}
 	for _, tt := range tests {

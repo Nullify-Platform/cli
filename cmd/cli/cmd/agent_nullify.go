@@ -86,13 +86,16 @@ func openGatewayNullifyAgent(ctx context.Context, g gatewayNullify, start daemon
 
 	sessionID := ulid.Make().String()
 	local := prepareScopedLocalTools(ctx, chat.General{LocalTools: true}, g.setup.auth.DataHost, start.WorkDir, start.Scope, permissions.ModeDefault, false)
+	if start.SkipPermissions && local.engine != nil {
+		local.engine.SkipSessionPrompts()
+	}
 	w := wireChatWithPersona(ctx, g.setup, local, start.WorkDir, sessionID, func() auth.PersonaMode { return auth.ModeDev })
 	notices = append(notices, w.notices...)
 	if local.executor != nil {
 		local.executor.SetProcessHost(start.Host)
 	}
 
-	conn := gatewayConnection{api: g.api, client: client, models: tok.AllowedModels}
+	conn := gatewayConnection{api: g.api, client: client, models: tok.ServedModels}
 	session, err := conn.newSession(ctx, local, start.Model, auth.ModeDev, nullifymcp.Defaults{WorkspaceDir: start.WorkDir}, nil)
 	if err != nil {
 		return daemon.NullifySetup{}, err
@@ -282,6 +285,9 @@ func guestLocalTools(ctx context.Context, workspace string, start daemon.Nullify
 	engine, err := permissions.Load(ctx, permissions.Options{Root: status.Root, Scope: start.Scope, Cwd: start.WorkDir, Home: home, GOOS: runtime.GOOS, Mode: permissions.ModeAcceptEdits})
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("load the guest permissions: %w", err)
+	}
+	if start.SkipPermissions {
+		engine.SkipSessionPrompts()
 	}
 	env := localtools.Env{Root: status.Root, Cwd: start.WorkDir, Home: home, OS: runtime.GOOS, Arch: runtime.GOARCH, ProcessHost: start.Host}
 	if start.Browser != nil {

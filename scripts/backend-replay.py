@@ -97,6 +97,13 @@ def child_calls(home):
     return [json.loads(line) for line in (home / "children.jsonl").read_text().splitlines()]
 
 
+async def close_agent_detail(t):
+    await t.key("Escape")
+    await t.expect("Agent Fleet ·")
+    await t.key("Escape")
+    await t.expect("Agent Fleet", absent=True)
+
+
 async def claude_agents(t, home):
     await t.submit("/agent reviewer child-review")
     await t.expect("Agent #1 done")
@@ -106,18 +113,19 @@ async def claude_agents(t, home):
     await t.key("Enter")
     await t.expect("Reviewer evidence")
     await t.shot("agent-review")
-    await t.key("Escape")
+    await close_agent_detail(t)
     await t.submit("/workflow plan child-fail simulate quota")
     await t.expect("Agent #2 failed")
     await t.submit("/agents")
     await t.expect("#2  failed")
+    await t.key("Home")
     await asyncio.sleep(0.55)
     await t.key("Enter")
-    await t.expect("Agent Fleet", absent=True)
+    await t.expect("Agent #2 ·")
     view = await t.expect("HTTP 429")
     assert "HTTP 429" in view.rsplit("Agent #2", 1)[-1] and "private provider diagnostic" not in view
     await t.shot("workflow-failed")
-    await t.key("Escape")
+    await close_agent_detail(t)
     review, failed = child_calls(home)
     assert "child-review" in review and "child-fail" in failed
     assert "Reviewer evidence" not in failed
@@ -153,6 +161,9 @@ async def codex_agents(t, home):
     await t.key("ArrowUp")
     await asyncio.sleep(0.55)
     await t.key("x")
+    await t.expect("Press y to confirm")
+    await asyncio.sleep(0.55)
+    await t.key("y")
     await t.expect("#1  stopped")
     pid = int((home / "child.pid").read_text())
     async with asyncio.timeout(6):
@@ -192,6 +203,27 @@ class BackendFixture(Fixture):
         return await super().handle(req)
 
 
+async def choose_chat_only(t):
+    await t.expect("No, chat without local tools")
+    await t.expect("● connected")
+    await asyncio.sleep(0.55)
+    await t.key("2")
+    await t.expect("No, chat without local tools", absent=True)
+
+
+async def switch_backend(t, config, name):
+    await t.submit("/backend " + name)
+    if name == "websocket":
+        await choose_chat_only(t)
+    view = await t.expect("Switched active backend to " + name + " (")
+    if name == "websocket":
+        await t.submit("/backend")
+        await t.expect("Active: websocket. Saved for next interactive chat: websocket")
+    else:
+        assert (name + " · ") in view.splitlines()[-2], view
+    assert json.loads(config.read_text())["backend"] == name
+
+
 async def exercise(browser, output, binary):
     fixture = BackendFixture()
     app = web.Application()
@@ -214,24 +246,18 @@ async def exercise(browser, output, binary):
         t = Terminal(await browser.new_page(), output)
         try:
             await t.start(project, env, 110, 40)
-            await t.expect("No, chat without local tools")
-            await t.expect("● connected")
-            await asyncio.sleep(0.55)
-            await t.key("2")
-            await t.expect("No, chat without local tools", absent=True)
+            await choose_chat_only(t)
             await t.submit("/backend")
             await t.expect("Active: websocket")
             await t.shot("backend-list")
             for name in ("claude-code", "codex"):
-                await t.submit("/backend " + name)
-                await t.expect("Saved backend: " + name)
-                assert json.loads(config.read_text())["backend"] == name
+                await switch_backend(t, config, name)
             await t.submit("/backend invalid")
             await t.expect("Unknown backend")
             assert json.loads(config.read_text())["backend"] == "codex"
-            await t.submit("/backend adapter")
-            await t.expect("Saved backend: adapter")
-            await t.expect("Active: websocket")
+            await switch_backend(t, config, "adapter")
+            await t.submit("/backend")
+            await t.expect("Active: adapter. Saved for next interactive chat: adapter")
             await t.shot("backend-saved")
             await t.close()
 
@@ -273,14 +299,11 @@ async def exercise(browser, output, binary):
             (profiles / "claude/.active").write_text("work-claude\n")
             env.update(PATH=str(project / "bin") + os.pathsep + env["PATH"],
                        CLAUDE_CODE_OAUTH_TOKEN="ambient", CODEX_HOME=str(home / "work-codex"))
-            active = "adapter"
             for name, exe, answer in (("claude-code", "claude", "Claude Code"), ("codex", "codex", "Codex")):
                 provider = project / "bin" / exe
                 provider.write_text("#!" + sys.executable + "\n" + PROVIDER)
                 provider.chmod(0o700)
-                await t.submit("/backend " + name)
-                view = await t.expect("Saved backend: " + name)
-                assert (active + " · ") in view.splitlines()[-2], view
+                await switch_backend(t, config, name)
                 await t.close()
                 t = Terminal(await browser.new_page(), output)
                 await t.start(project, env, 110, 35)
@@ -318,16 +341,11 @@ async def exercise(browser, output, binary):
                     await codex_agents(t, home)
                 assert len(fixture.sent) == 1
 
-            await t.submit("/backend websocket")
-            await t.expect("Saved backend: websocket")
+            await switch_backend(t, config, "websocket")
             await t.close()
             t = Terminal(await browser.new_page(), output)
             await t.start(project, env, 110, 40)
-            await t.expect("No, chat without local tools")
-            await t.expect("● connected")
-            await asyncio.sleep(0.55)
-            await t.key("2")
-            await t.expect("No, chat without local tools", absent=True)
+            await choose_chat_only(t)
             await t.submit("/backend")
             await t.expect("Active: websocket")
             await t.shot("backend-restored")

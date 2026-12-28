@@ -25,6 +25,7 @@ const (
 // Message types a viewer sends to Nullify on a person's connection.
 const (
 	TypeStreamJoin = "stream.join"
+	TypePresence   = "presence"
 )
 
 // Message types Nullify sends to a host. hello.ok, session.opened,
@@ -104,6 +105,10 @@ type HostInfo struct {
 	OSVersion  string   `json:"osVersion,omitempty"`
 	CLIVersion string   `json:"cliVersion"`
 	Backends   []string `json:"backends,omitempty"`
+	// AllowedRoots are the directories that the owner of the host lets
+	// sessions start in. The host enforces them; Nullify only shows them. It is
+	// empty when the owner lets none, and nil when the host does not say.
+	AllowedRoots []string `json:"allowedRoots,omitzero"`
 }
 
 // HelloSession is the last event a host sent for one of its sessions.
@@ -146,6 +151,7 @@ func (h Hello) Validate() error {
 // unique on the host: an open with the LocalID of a live session returns that
 // session.
 type SessionOpen struct {
+	SkipPermissions *bool    `json:"skipPermissions,omitempty"`
 	LocalID         string   `json:"localId"`
 	Backend         string   `json:"backend"`
 	Mode            string   `json:"mode"`
@@ -266,6 +272,10 @@ type Request struct {
 	ToolCall   json.RawMessage `json:"toolCall,omitempty"`
 	Owner      *RequestOwner   `json:"owner,omitempty"`
 	ExpiresAt  *time.Time      `json:"expiresAt,omitempty"`
+	// AnswerOnMachine is true when the host left out the text of the request, so
+	// that a person can read it only on the machine. Nullify then takes no answer
+	// from anywhere else but a rejection.
+	AnswerOnMachine bool `json:"answerOnMachine,omitempty"`
 }
 
 // MessageType returns TypeRequest.
@@ -608,6 +618,7 @@ type Command struct {
 	Kind      string    `json:"kind"`
 	Text      string    `json:"text,omitempty"`
 	Reason    string    `json:"reason,omitempty"`
+	SizeTier  string    `json:"sizeTier,omitempty"`
 	Actor     Actor     `json:"actor"`
 	IssuedAt  time.Time `json:"issuedAt"`
 }
@@ -635,6 +646,11 @@ func (c Command) Validate() error {
 	}
 	if c.Kind == CommandMessage && c.Text == "" {
 		return invalid("a message command needs text")
+	}
+	if c.Kind == CommandResize {
+		if err := requireOneOf("sizeTier", c.SizeTier, SandboxSizes); err != nil {
+			return err
+		}
 	}
 	if c.IssuedAt.IsZero() {
 		return invalid("a command needs issuedAt")
@@ -689,10 +705,13 @@ type SessionStart struct {
 	Title            string   `json:"title,omitempty"`
 	Model            string   `json:"model,omitempty"`
 	Prompt           string   `json:"prompt"`
+	SkipPermissions  bool     `json:"skipPermissions,omitempty"`
 	TokenSource      string   `json:"tokenSource"`
 	Origin           Origin   `json:"origin"`
 	BudgetLimitCents int64    `json:"budgetLimitCents,omitempty"`
 	TTLSeconds       int32    `json:"ttlSeconds,omitempty"`
+	SizeTier         string   `json:"sizeTier,omitempty"`
+	ChromeProfile    string   `json:"chromeProfile,omitempty"`
 	Actor            Actor    `json:"actor"`
 }
 
@@ -720,6 +739,11 @@ func (s SessionStart) Validate() error {
 	}
 	if err := requireOneOf("tokenSource", s.TokenSource, TokenSources); err != nil {
 		return err
+	}
+	if s.SizeTier != "" {
+		if err := requireOneOf("sizeTier", s.SizeTier, SandboxSizes); err != nil {
+			return err
+		}
 	}
 	if s.BudgetLimitCents < 0 || s.TTLSeconds < 0 {
 		return invalid("budgetLimitCents and ttlSeconds must be 0 or more")
@@ -820,6 +844,55 @@ func (j StreamJoined) Validate() error {
 	return nil
 }
 
+// PresenceFrame describes one active viewer of an agent session.
+type PresenceFrame struct {
+	UserID    string    `json:"userId"`
+	Name      string    `json:"name,omitempty"`
+	Client    string    `json:"client,omitempty"`
+	Panel     string    `json:"panel,omitempty"`
+	Path      string    `json:"path,omitempty"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// Validate checks the required fields of a presence frame.
+func (p PresenceFrame) Validate() error {
+	if err := requireField("userId", p.UserID); err != nil {
+		return err
+	}
+	if p.UpdatedAt.IsZero() {
+		return invalid("a presence frame needs updatedAt")
+	}
+	return nil
+}
+
+// Presence reports a viewer's live activity on an agent session, or broadcasts
+// the active viewers of that session to its participants.
+type Presence struct {
+	SessionID string          `json:"sessionId"`
+	Panel     string          `json:"panel,omitempty"`
+	Path      string          `json:"path,omitempty"`
+	Client    string          `json:"client,omitempty"`
+	Name      string          `json:"name,omitempty"`
+	Leaving   bool            `json:"leaving,omitempty"`
+	Viewers   []PresenceFrame `json:"viewers,omitempty"`
+}
+
+// MessageType returns TypePresence.
+func (Presence) MessageType() string { return TypePresence }
+
+// Validate checks the session id and every viewer frame.
+func (p Presence) Validate() error {
+	if err := requireField("sessionId", p.SessionID); err != nil {
+		return err
+	}
+	for _, v := range p.Viewers {
+		if err := v.Validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Error refuses a message.
 type Error struct {
 	Code    string `json:"code"`
@@ -862,6 +935,7 @@ var newBody = map[string]func() Body{
 	TypeStreamOpen:       func() Body { return &StreamOpen{} },
 	TypeStreamJoin:       func() Body { return &StreamJoin{} },
 	TypeStreamJoined:     func() Body { return &StreamJoined{} },
+	TypePresence:         func() Body { return &Presence{} },
 	TypeError:            func() Body { return &Error{} },
 }
 

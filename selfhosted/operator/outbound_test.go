@@ -20,9 +20,10 @@ func TestOutboundAddressesNameTheHostThePortAndTheOpener(t *testing.T) {
 	c := &setupCheck{k: &kube{}, s: &settings{}, a: &answers{}, values: values, lic: &installLicenseFile{parsedLicense: parsedLicense{claims: LicenseClaims{Region: "eu"}}}}
 
 	require.ElementsMatch(t, []SetupOutbound{
-		{Host: "distribution.eu.nullify.ai", Port: "443", From: fromBoth, Use: outboundUse["distribution"]},
-		{Host: "billing.eu.nullify.ai", Port: "443", From: fromCluster, Use: outboundUse["billing"]},
-		{Host: "api.github.com", Port: "443", From: fromCluster, Use: outboundUse["source control"]},
+		{Host: "distribution.eu.nullify.ai", Port: "443", From: fromBoth, Use: useDistribution},
+		{Host: "billing.eu.nullify.ai", Port: "443", From: fromCluster, Use: "licence sync, usage reports and billing"},
+		{Host: "api.github.com", Port: "443", From: fromCluster, Use: useSourceControl},
+		{Host: "downloads.nullify.ai", Port: "443", From: fromBoth, Use: outboundDownloads},
 		{Host: "downloads.example.com", Port: "443", From: fromBoth, Use: outboundDownloads},
 		{Host: "login.example.com", Port: "443", From: fromCluster, Use: "sign-in at the identity provider"},
 		{Host: "otlp.example.com", Port: "4318", From: fromCluster, Use: "traces, metrics and logs"},

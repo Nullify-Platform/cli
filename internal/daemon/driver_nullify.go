@@ -11,6 +11,7 @@ import (
 	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
 	"github.com/nullify-platform/cli/internal/chat"
+	"github.com/nullify-platform/cli/internal/gatewayclient"
 )
 
 // NullifyAgent is the in-process Nullify agent of a "nullify" session: a
@@ -47,13 +48,19 @@ type nullifyDriver struct {
 	err     error
 }
 
-func (s *Server) newNullifyDriver(req CreateSessionRequest, _ string) (Driver, error) {
+func (s *Server) newNullifyDriver(req CreateSessionRequest, id string) (Driver, error) {
 	if s.nullifyAI == nil {
 		return nil, fmt.Errorf("%w: this daemon cannot open the Nullify agent; run `nullify auth login` and restart the daemon", ErrInvalidAction)
 	}
-	start := NullifyStart{WorkDir: req.WorkDir, Model: req.Model, Scope: req.ToolScope}
-	if s.browser != nil {
-		start.Browser = s.browser.Browser
+	start := NullifyStart{
+		WorkDir:         req.WorkDir,
+		Model:           req.Model,
+		Scope:           req.ToolScope,
+		SkipPermissions: req.SkipPermissions,
+		GatewaySocket:   req.Env[gatewayclient.EnvSocket],
+	}
+	if browser := s.sessionBrowser(id); browser != nil {
+		start.Browser = browser.Browser
 	}
 	return newNullifyChat(s.nullifyAI, start, newProcessHost(s.self)), nil
 }

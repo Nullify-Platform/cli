@@ -2,11 +2,11 @@ package operator
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"slices"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -16,7 +16,7 @@ import (
 )
 
 // supportedFactsSchemas are the facts.json schemas that this CLI reads.
-var supportedFactsSchemas = []int{1, 2}
+var supportedFactsSchemas = []int{3}
 
 // Verdicts of nullify selfhosted version.
 const (
@@ -52,21 +52,13 @@ type VersionReport struct {
 	Problems []string `json:"problems,omitempty"`
 }
 
-// installedFacts are the version facts of the chart of an installed release.
-type installedFacts struct {
-	Version               string `json:"version"`
-	FactsSchema           int    `json:"factsSchema"`
-	ReleaseManifestSHA256 string `json:"releaseManifestSHA256"`
-	MigrationKey          string `json:"migrationKey"`
-}
-
 func versionCommand(s *settings) *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Print the CLI and release versions and whether this CLI can operate the release",
 		Long: "version prints the CLI version, the release version of the install (from GET /admin/install of --host, else\n" +
 			"the facts of the chart in the cluster), the newest release that the cached release index names, and a verdict:\n" +
-			"ok, update-available, cli-update-required (the release needs a newer CLI: run nullify update),\n" +
+			"ok, update-available, cli-update-required (the release needs a newer CLI),\n" +
 			"unsupported-facts (the chart is newer than this CLI understands), no-release-keys (this CLI has no release signing key) or unknown. It makes no call to Nullify. It fails when the cluster does not answer.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -111,6 +103,7 @@ func (s *settings) versionReport(cmd *cobra.Command) (VersionReport, error) {
 	}
 	report.Installed, report.Source, report.Latest = facts.Version, source, latest
 	report.FactsSchema, report.ReleaseManifestSHA256 = facts.FactsSchema, facts.ReleaseManifestSHA256
+	outdated := facts.checkCLI(s.opts.CLIVersion)
 
 	keys, err := s.releaseKeys()
 	keyProblemRecorded := false
@@ -123,29 +116,33 @@ func (s *settings) versionReport(cmd *cobra.Command) (VersionReport, error) {
 		}
 	}
 	if err == nil {
-		report.ReleaseKeys = fingerprints(keys)
+		report.ReleaseKeys = fingerprints(keys.For(trust.PurposeRelease))
 		if cache, err := s.releaseCache(); err == nil {
 			if index, err := cache.Index(keys, s.now()); err == nil {
 				if entry, ok := index.Latest(); ok && (report.Latest == "" || release.Compare(entry.Version, report.Latest) > 0) {
 					report.Latest = entry.Version
 				}
 			}
-			if report.Installed != "" {
+			if source == planeAPI {
 				if m, err := cache.Manifest(keys, s.now(), report.Installed); err == nil {
-					if err := m.CheckCLI(s.opts.CLIVersion); err != nil {
-						report.Verdict = VerdictCLIUpdateRequired
-						report.Problems = append(report.Problems, err.Error())
-						return report, clusterErr
-					}
+					outdated = m.CheckCLI(s.opts.CLIVersion)
 				}
 			}
 		}
 	}
 
 	switch {
-	case report.FactsSchema > 0 && !slices.Contains(supportedFactsSchemas, report.FactsSchema):
-		report.Verdict = VerdictUnsupportedFacts
-		report.Problems = append(report.Problems, fmt.Sprintf("the chart has facts schema %d; this CLI reads %v: update the CLI", report.FactsSchema, supportedFactsSchemas))
+	case outdated != nil:
+		report.Verdict = VerdictCLIUpdateRequired
+		if errors.Is(outdated, release.ErrUnsupportedSchema) {
+			report.Verdict = VerdictUnsupportedFacts
+		}
+		s.facts = facts
+		next, problem := s.cliUpdate(outdated, report.Installed)
+		if next != "" {
+			problem = fmt.Errorf("%w: %s", problem, next)
+		}
+		report.Problems = append(report.Problems, problem.Error())
 	case report.Installed == "":
 	case report.Latest != "" && release.ValidVersion(report.Installed) && release.Compare(report.Latest, report.Installed) > 0:
 		report.Verdict = VerdictUpdateAvailable
@@ -160,15 +157,36 @@ func (s *settings) versionReport(cmd *cobra.Command) (VersionReport, error) {
 	return report, clusterErr
 }
 
+// airgappedGuide is the page that installs the CLI of an offline bundle.
+const airgappedGuide = "https://docs.nullify.ai/self-hosted/platforms/air-gapped"
+
+// cliUpdate adds to err, the refusal of a CLI that is too old for release
+// version, where this machine gets a newer one. It returns the command that
+// updates the CLI, or "" when the CLI comes with the offline bundle.
+func (s *settings) cliUpdate(err error, version string) (string, error) {
+	if cache, cacheErr := s.releaseCache(); cacheErr == nil {
+		if dir, dirErr := cache.Dir(version); dirErr == nil {
+			folder := filepath.Join(dir, "public-cli")
+			if _, statErr := os.Stat(folder); statErr == nil {
+				return "", fmt.Errorf("%w. The CLI of release %s is in %s. %s shows how to check and install it", err, version, folder, airgappedGuide)
+			}
+		}
+	}
+	if s.installProfile().IsAirgapped() || installProfileFromFacts(s.facts).IsAirgapped() {
+		return "", fmt.Errorf("%w. The offline bundle of release %s holds the CLI in the folder public-cli. %s shows how to check and install it", err, version, airgappedGuide)
+	}
+	return "nullify update", err
+}
+
 // installedVersion reads the release version of the install from the API of
 // --host, else from the facts of the chart in the cluster. latest is the
 // newest version that the install learnt from Nullify, when the API names it.
-func (s *settings) installedVersion(ctx context.Context, cmd *cobra.Command) (installedFacts, string, string, error) {
+func (s *settings) installedVersion(ctx context.Context, cmd *cobra.Command) (chartFacts, string, string, error) {
 	var problems []error
 	if s.g.host != "" {
 		state, err := s.installState(ctx)
 		if err == nil && state.Release.Version != "" {
-			return installedFacts{Version: state.Release.Version}, planeAPI, state.Update.LatestVersion, nil
+			return chartFacts{Version: state.Release.Version}, planeAPI, state.Update.LatestVersion, nil
 		}
 		if err != nil {
 			problems = append(problems, fmt.Errorf("read the API: %w", err))
@@ -177,11 +195,11 @@ func (s *settings) installedVersion(ctx context.Context, cmd *cobra.Command) (in
 
 	k, err := s.quietKube(cmd)
 	if err != nil {
-		return installedFacts{}, "", "", errors.Join(append(problems, err)...)
+		return chartFacts{}, "", "", errors.Join(append(problems, err)...)
 	}
-	facts, err := readInstalledFacts(ctx, k)
+	facts, err := readFacts(ctx, k)
 	if err != nil {
-		return installedFacts{}, "", "", errors.Join(append(problems, err)...)
+		return chartFacts{}, "", "", errors.Join(append(problems, err)...)
 	}
 	return facts, planeCluster, "", nil
 }
@@ -198,28 +216,4 @@ func (s *settings) quietKube(cmd *cobra.Command) (*kube, error) {
 	}
 	k.stdout, k.stderr = cmd.OutOrStdout(), cmd.ErrOrStderr()
 	return k, nil
-}
-
-// readInstalledFacts reads the version facts of the release, and the chart
-// version of helm when the chart is older than facts schema 2.
-func readInstalledFacts(ctx context.Context, k *kube) (installedFacts, error) {
-	var configMap manifestObject
-	if err := k.getJSON(ctx, &configMap, "configmap", name(k.release, "operator")); err != nil {
-		return installedFacts{}, fmt.Errorf("read the facts of release %s: %w", k.release, unreachable(err))
-	}
-	var facts installedFacts
-	if raw := configMap.Data["facts.json"]; raw != "" {
-		if err := json.Unmarshal([]byte(raw), &facts); err != nil {
-			return installedFacts{}, fmt.Errorf("%w: decode facts.json: %w", ErrCommand, err)
-		}
-	}
-	if facts.Version == "" {
-		metadata, err := readReleaseMetadata(ctx, k)
-		if err != nil {
-			return facts, err
-		}
-		facts.Version = metadata.Version
-	}
-	facts.Version = strings.TrimPrefix(facts.Version, "v")
-	return facts, nil
 }

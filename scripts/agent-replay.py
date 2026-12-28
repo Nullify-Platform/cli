@@ -157,7 +157,7 @@ async def exercise(browser, binary, output):
         try:
             await t.start(project, env, cols=120, rows=32, args=["-i"])
             await t.expect("$ ")
-            await t.submit('nullify agent start --prompt "fix the flaky login test" --budget-usd 5')
+            await t.submit('nullify agent start --prompt "fix the flaky login test" --budget-credits 5')
             await t.expect("Started session " + SESSION)
             assert fixture.starts[0]["repositoryId"] == "r1" and fixture.starts[0]["budgetLimitCents"] == 500, fixture.starts
             await t.submit("nullify agent list --needs-me")

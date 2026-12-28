@@ -129,7 +129,8 @@ func TestMirrorReleaseOutlivesTheRegistryLogin(t *testing.T) {
 				from.Insecure = true
 				return from
 			}}
-			from, err := channel.SourceRegistry(t.Context())
+			m.Registries.Distribution = strings.TrimPrefix(source.URL, "http://")
+			from, err := channel.SourceRegistry(t.Context(), m)
 			require.NoError(t, err)
 
 			mirrored, err := MirrorRelease(context.Background(), m, from, Target{Registry: newRegistry(t)})

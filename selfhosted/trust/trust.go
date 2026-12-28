@@ -21,10 +21,23 @@ import (
 	"github.com/sigstore/sigstore/pkg/signature/options"
 )
 
-// Headers of a PUBLIC KEY block that give its validity window, in RFC 3339.
+// Headers of a PUBLIC KEY block: what the key signs, and its validity window in
+// RFC 3339.
 const (
+	HeaderPurpose   = "Purpose"
 	HeaderNotBefore = "Not-Before"
 	HeaderNotAfter  = "Not-After"
+)
+
+// Purpose is what a key signs.
+type Purpose string
+
+const (
+	// PurposeRelease signs release.json, the release index, the chart, the
+	// images and the offline bundles.
+	PurposeRelease Purpose = "release"
+	// PurposeVulnData signs the vulnerability data and its database snapshots.
+	PurposeVulnData Purpose = "vuln-data"
 )
 
 // ErrNoReleaseKeys is returned when the key set has no key.
@@ -46,11 +59,12 @@ var ErrKeyNotValid = errors.New("the release key was not valid at the signed tim
 //go:embed release-keys.pem
 var releaseKeys []byte
 
-// Key is a release signing public key.
+// Key is a public key that signs releases or vulnerability data.
 type Key struct {
 	PublicKey *ecdsa.PublicKey
+	Purpose   Purpose
 	// Fingerprint is the lowercase hex SHA-256 of the DER (PKIX) public key,
-	// as release.json signing.keyFingerprint states it.
+	// as release.json states it in signing.
 	Fingerprint string
 	NotBefore   time.Time
 	// NotAfter is the end of the window, or zero when the key has no end.
@@ -71,24 +85,36 @@ func (k Key) CheckTime(signedAt time.Time) error {
 	return fmt.Errorf("%w: key %s, signed %s", ErrKeyNotValid, k.Fingerprint, signedAt.UTC().Format(time.RFC3339))
 }
 
-// KeySet is a list of release signing keys.
+// KeySet is a list of signing keys.
 type KeySet []Key
 
-// ReleaseKeys returns the release signing keys that the CLI embeds. It returns
-// ErrNoReleaseKeys when the build lists none.
+// For returns the keys of the set with purpose. A signature counts only for the
+// purpose of its key.
+func (s KeySet) For(purpose Purpose) KeySet {
+	var keys KeySet
+	for _, key := range s {
+		if key.Purpose == purpose {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// ReleaseKeys returns the signing keys that the CLI embeds, of every purpose.
+// It returns ErrNoReleaseKeys when none of them signs releases.
 func ReleaseKeys() (KeySet, error) {
 	keys, err := ParseKeys(releaseKeys)
 	if err != nil {
 		return nil, err
 	}
-	if len(keys) == 0 {
+	if len(keys.For(PurposeRelease)) == 0 {
 		return nil, ErrNoReleaseKeys
 	}
 	return keys, nil
 }
 
 // ParseKeys reads the PUBLIC KEY blocks of a key file. Text outside the blocks
-// is ignored. Each block needs a Not-Before header.
+// is ignored. Each block needs a Purpose and a Not-Before header.
 func ParseKeys(raw []byte) (KeySet, error) {
 	var keys KeySet
 	rest := raw
@@ -118,6 +144,10 @@ func parseKey(block *pem.Block) (Key, error) {
 	if !ok || public.Curve != elliptic.P256() {
 		return Key{}, fmt.Errorf("%w: a %T key, want ECDSA P-256", ErrMalformedKeys, parsed)
 	}
+	purpose := Purpose(block.Headers[HeaderPurpose])
+	if purpose != PurposeRelease && purpose != PurposeVulnData {
+		return Key{}, fmt.Errorf("%w: %s header %q, want %s or %s", ErrMalformedKeys, HeaderPurpose, purpose, PurposeRelease, PurposeVulnData)
+	}
 	notBefore, err := time.Parse(time.RFC3339, block.Headers[HeaderNotBefore])
 	if err != nil {
 		return Key{}, fmt.Errorf("%w: %s header: %w", ErrMalformedKeys, HeaderNotBefore, err)
@@ -132,7 +162,7 @@ func parseKey(block *pem.Block) (Key, error) {
 		}
 	}
 	sum := sha256.Sum256(block.Bytes)
-	return Key{PublicKey: public, Fingerprint: hex.EncodeToString(sum[:]), NotBefore: notBefore, NotAfter: notAfter}, nil
+	return Key{PublicKey: public, Purpose: purpose, Fingerprint: hex.EncodeToString(sum[:]), NotBefore: notBefore, NotAfter: notAfter}, nil
 }
 
 // Verify checks a `cosign sign-blob` signature of the content with SHA-256

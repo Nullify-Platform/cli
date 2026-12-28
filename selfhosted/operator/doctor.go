@@ -8,14 +8,14 @@ import (
 	"io"
 	"maps"
 	"net"
-	"net/http"
 	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
+
+	"github.com/nullify-platform/cli/selfhosted/profile"
 )
 
 // minimumMinor is the lowest Kubernetes 1.x minor version the chart accepts
@@ -65,9 +65,11 @@ func preflight(ctx context.Context, k *kube, values *chartValues, r *report) {
 	}
 	checkStorage(ctx, k, values, r)
 	checkClusterObjects(ctx, k, values, r)
+	checkClusterRights(ctx, k, values, r)
 	checkRuntimeClasses(ctx, k, values, r)
 	checkIngress(ctx, k, values, r)
 	checkReferences(ctx, k, values, r)
+	checkImageMirror(values, r)
 	checkSecretPlans(ctx, k, values, r)
 	checkIdentity(values, r)
 	checkPlatformIdentity(values, r)
@@ -146,7 +148,7 @@ func checkSandboxDNS(ctx context.Context, k *kube, values *chartValues, r *repor
 	}
 	var list serviceList
 	if err := k.getJSON(ctx, &list, "services", "--all-namespaces"); err != nil {
-		r.fail(check, err.Error())
+		r.add(clusterReadResult(check, err))
 		return
 	}
 	if taken := servicesAt(list, address, k.release); len(taken) > 0 {
@@ -172,12 +174,12 @@ func checkSCMPrivateRanges(ctx context.Context, k *kube, values *chartValues, r 
 	}
 	var services serviceList
 	if err := k.getJSON(ctx, &services, "services", "--all-namespaces"); err != nil {
-		r.fail("scm private ranges", err.Error())
+		r.add(clusterReadResult("scm private ranges", err))
 		return
 	}
 	var pods podAddressList
 	if err := k.getJSON(ctx, &pods, "pods", "--all-namespaces"); err != nil {
-		r.fail("scm private ranges", err.Error())
+		r.add(clusterReadResult("scm private ranges", err))
 		return
 	}
 	for _, result := range scmRangeResults(declared, services, pods) {
@@ -314,6 +316,14 @@ func checkTools(ctx context.Context, r *report) {
 		}
 		r.pass(tool.name, version)
 	}
+	for _, tool := range []struct{ name, use string }{
+		{"bash", "the backup and the purge need it; on Windows use WSL"},
+		{"openssl", "a backup and a restore need it"},
+	} {
+		if err := requireTools(tool.name); err != nil {
+			r.add(checkResult{check: tool.name, status: statusWarn, detail: err.Error(), fix: "install it: " + tool.use})
+		}
+	}
 }
 
 var helmVersionPattern = regexp.MustCompile(`v?(\d+)\.(\d+)`)
@@ -367,7 +377,7 @@ func checkNamespace(ctx context.Context, k *kube, r *report) {
 	}
 	out, err := k.kubectl(ctx, "get", "namespace", k.namespace, "--ignore-not-found", "--output=json")
 	if err != nil {
-		r.fail("namespace", err.Error())
+		r.add(clusterReadResult("namespace", err))
 		return
 	}
 	if len(strings.TrimSpace(string(out))) == 0 {
@@ -393,7 +403,7 @@ func checkCNI(ctx context.Context, k *kube, values *chartValues, r *report) {
 func clusterCNI(ctx context.Context, k *kube, values *chartValues) checkResult {
 	network, err := readClusterNetwork(ctx, k)
 	if err != nil {
-		return checkResult{check: cniCheck, status: statusFail, detail: err.Error()}
+		return clusterReadResult(cniCheck, err)
 	}
 	return cniEnforcement(network.names, network.daemonSet, network.configMap, values)
 }
@@ -549,7 +559,7 @@ func cniEnforcement(names []string, daemonSet, configMap []byte, values *chartVa
 	}
 	vpc, err := vpcCNIOf(daemonSet, configMap)
 	if err != nil {
-		return checkResult{check: cniCheck, status: statusFail, detail: err.Error()}
+		return clusterReadResult(cniCheck, err)
 	}
 	if vpc.installed {
 		if vpc.agent && vpc.controller {
@@ -566,7 +576,7 @@ func cniEnforcement(names []string, daemonSet, configMap []byte, values *chartVa
 	}
 	unknown := checkResult{check: cniCheck, status: statusWarn,
 		detail: "no known network plugin found; no sandbox guest starts until its isolation probe proves that NetworkPolicy is enforced"}
-	if values.Platform == "eks" && len(values.Advanced.Jobs.Sandbox.SecurityGroupIDs) == 0 {
+	if values.Platform == "eks" && values.runsSandboxes() && len(values.Advanced.Jobs.Sandbox.SecurityGroupIDs) == 0 {
 		unknown.fix, unknown.remedy = sandboxIsolationFix, remedySandboxNetwork
 	}
 	return unknown
@@ -579,6 +589,9 @@ func cniEnforcement(names []string, daemonSet, configMap []byte, values *chartVa
 func vpcCNISandboxes(vpc vpcCNI, values *chartValues) checkResult {
 	result := checkResult{check: cniCheck}
 	switch {
+	case !values.runsSandboxes():
+		result.status = statusPass
+		result.detail = "the Amazon VPC CNI enforces NetworkPolicy (enableNetworkPolicy), and " + noSandboxes
 	case len(values.Advanced.Jobs.Sandbox.SecurityGroupIDs) > 0 && vpc.podENI:
 		result.status = statusPass
 		result.detail = "the Amazon VPC CNI enforces NetworkPolicy (enableNetworkPolicy), and the sandboxes have security groups of their own"
@@ -716,12 +729,12 @@ func (a *answers) detectNewInstallSandboxNetwork(ctx context.Context, k *kube, o
 	if a.platform != "" && a.platform != "eks" {
 		return
 	}
-	installed, err := k.releaseInstalled(ctx)
+	record, err := k.installRecord(ctx)
 	if err != nil {
 		_, _ = fmt.Fprintf(out, "Release: not read (%v); the preflight checks the sandbox network\n", err)
 		return
 	}
-	if !installed {
+	if record == recordNone {
 		a.detectSandboxNetwork(ctx, k, out)
 	}
 }
@@ -774,7 +787,11 @@ func uncoveredKubeAPICIDRs(cidrs, addresses []string) []string {
 }
 
 func checkRuntimeClasses(ctx context.Context, k *kube, values *chartValues, r *report) {
-	sandboxClass, sandboxOption := values.sandboxRuntimeClass()
+	sandboxClass, sandboxOption := values.sandboxRuntimeClass(k.catalog())
+	if !values.runsSandboxes() {
+		r.skip(sandboxOption, noSandboxes)
+		sandboxClass = ""
+	}
 	classes := []struct{ option, name, kind string }{
 		{sandboxOption, sandboxClass, values.Advanced.Jobs.Sandbox.RuntimeClassKind},
 		{"advanced.jobs.runtimeClassName", values.Advanced.Jobs.RuntimeClassName, ""},
@@ -786,15 +803,16 @@ func checkRuntimeClasses(ctx context.Context, k *kube, values *chartValues, r *r
 		handler, err := k.kubectl(ctx, "get", "runtimeclass", class.name, "--ignore-not-found", "--output=jsonpath={.handler}")
 		switch {
 		case err != nil:
-			r.fail(class.option, err.Error())
+			r.add(clusterReadResult(class.option, err))
 		case len(handler) == 0:
 			fix := missingObjectFix(k, class.option, "runtimeclass", class.name)
-			if preset, ok := presetOf(values.Platform); ok && class.name == sandboxClass {
-				fix = preset.sandboxSetup
+			if class.name == sandboxClass {
+				fix = firstNonEmpty(setupOf(values.Platform).sandboxSetup, fix) +
+					". An install with ai.enabled, features.sca, features.containers and features.autofix false needs no sandbox"
 			}
 			r.add(checkResult{check: class.option, status: statusFail, detail: "RuntimeClass " + class.name + " does not exist", fix: fix})
 		default:
-			r.add(runtimeClassHandlerResult(class.option, class.name, class.kind, string(handler)))
+			r.add(k.catalog().runtimeClassHandlerResult(class.option, class.name, class.kind, string(handler)))
 		}
 	}
 	for _, result := range recipeSandboxResults(values) {
@@ -833,13 +851,13 @@ func checkLoadBalancers(ctx context.Context, k *kube, values *chartValues, r *re
 			services = append(services, releaseLoadBalancer{name: item.Metadata.Name, annotations: item.Metadata.Annotations})
 		}
 	}
-	for _, result := range loadBalancerResults(values.Platform, services) {
+	for _, result := range k.catalog().loadBalancerResults(values.Platform, services) {
 		r.add(result)
 	}
 }
 
 func checkIngress(ctx context.Context, k *kube, values *chartValues, r *report) {
-	if class := values.ingressClass(); values.Ingress.Mode == "ingress" && class != "" && exists(ctx, k, r, "ingress.className", "ingressclass", class, false) {
+	if class := values.ingressClass(k.catalog()); values.Ingress.Mode == "ingress" && class != "" && exists(ctx, k, r, "ingress.className", "ingressclass", class, false) {
 		r.pass("ingress.className", "IngressClass "+class+" exists")
 	}
 	if issuer := values.TLS.CertManagerIssuer; values.routed() && values.TLS.Mode == "certManager" {
@@ -951,8 +969,8 @@ func checkIdentity(values *chartValues, r *report) {
 	if values.Advanced.Install.TestInstall {
 		return
 	}
-	if values.Admin.Email == "" && len(values.Identity.RoleMapping) == 0 {
-		r.fail("admin.email", "empty and identity.roleMapping is empty: nobody can sign in as admin")
+	if values.Admin.Email == "" && values.Admin.Subject == "" && len(values.Identity.RoleMapping) == 0 && values.Identity.DefaultRole != "admin" {
+		r.fail("admin.email", "admin.email, admin.subject and identity.roleMapping are empty: nobody can sign in as admin")
 	}
 	if values.GitHub.Enabled && values.Advanced.Tenant.Provider == "GitHub" && values.GitHub.OwnerID == "" {
 		r.fail("github.ownerId", "empty: the install has no tenant")
@@ -1001,6 +1019,9 @@ func exists(ctx context.Context, k *kube, r *report, option, kind, objectName st
 	out, err := k.kubectl(ctx, args...)
 	if err != nil {
 		result := checkResult{check: option, status: statusFail, detail: err.Error()}
+		if !namespaced {
+			result = clusterReadResult(option, err)
+		}
 		if strings.Contains(err.Error(), "doesn't have a resource type") {
 			result.detail = fmt.Sprintf("the cluster does not know the kind %s", kind)
 			result.fix = missingObjectFix(k, option, kind, objectName)
@@ -1045,29 +1066,6 @@ func missingObjectFix(k *kube, option, kind, objectName string) string {
 	return ""
 }
 
-// health checks the installed release.
-func health(ctx context.Context, k *kube, values *chartValues, r *report) {
-	if !checkRelease(ctx, k, r) {
-		return
-	}
-	k = k.withJobs(values)
-	checkLastUpgrade(ctx, k, r)
-	checkWorkloads(ctx, k, values.managedPullRegistry(), r)
-	checkCronJobs(ctx, k, time.Now(), r)
-	checkPullCredentials(ctx, k, values, time.Now(), r)
-	checkExpectedWorkloads(ctx, k, values, r)
-	checkObjectStoreUsers(ctx, k, values, r)
-	checkLicenseSync(ctx, k, values, r)
-	checkMigrations(ctx, k, values.facts.MigrationKey, r)
-	checkBackfill(ctx, k, r)
-	checkClientSecret(ctx, k, http.DefaultClient, values, r)
-	checkAdmissionPolicies(ctx, k, r)
-	checkPostgresCluster(ctx, k, values, r)
-	if exists(ctx, k, r, "wrapping key", "secret", values.facts.KeySecret, true) {
-		r.pass("wrapping key", "Secret "+values.facts.KeySecret+" exists")
-	}
-}
-
 // releaseMetadata is what helm get metadata reports of the installed
 // revision. helm status does not report the chart.
 type releaseMetadata struct {
@@ -1078,9 +1076,20 @@ type releaseMetadata struct {
 	Status     string `json:"status"`
 }
 
-// readReleaseMetadata reads the metadata of the installed revision.
+// statusRendered is the status of a release that helm does not know: another tool
+// rendered its chart.
+const statusRendered = "rendered"
+
+// readReleaseMetadata reads the metadata of the installed revision, or those of
+// the chart for a release that helm does not know.
 func readReleaseMetadata(ctx context.Context, k *kube) (releaseMetadata, error) {
 	out, err := k.helm(ctx, "get", "metadata", k.release, "--output", "json")
+	if helmKnowsNoRelease(err) {
+		facts, factsErr := readFacts(ctx, k)
+		if !errors.Is(factsErr, errNoFacts) {
+			return releaseMetadata{Chart: "nullify", Version: facts.Version, AppVersion: facts.Version, Status: statusRendered}, factsErr
+		}
+	}
 	if err != nil {
 		return releaseMetadata{}, unreachable(err)
 	}
@@ -1118,12 +1127,21 @@ func checkRelease(ctx context.Context, k *kube, r *report) bool {
 	metadata, err := readReleaseMetadata(ctx, k)
 	if err != nil {
 		result := checkResult{check: "release", status: statusFail, detail: err.Error()}
-		if strings.Contains(err.Error(), "release: not found") {
-			result.detail = fmt.Sprintf("release %s is not installed in namespace %s", k.release, k.namespace)
+		if helmKnowsNoRelease(err) {
+			result.detail = missingRelease(ctx, k, "").Error()
 			result.fix = "nullify selfhosted install, or pass the --namespace, --release and --kube-context of the install"
 		}
 		r.add(result)
 		return false
+	}
+	if metadata.Status == statusRendered {
+		owner, err := detectReleaseOwner(ctx, k)
+		if err != nil {
+			r.fail("release", err.Error())
+			return true
+		}
+		r.pass("release", fmt.Sprintf("chart %s, rendered by %s", metadata.Version, strings.TrimSuffix(owner.String(), ",")))
+		return true
 	}
 	detail := fmt.Sprintf("revision %d, chart %s, app %s, %s", metadata.Revision, metadata.Version, metadata.AppVersion, metadata.Status)
 	if metadata.Status != "deployed" {
@@ -1132,72 +1150,6 @@ func checkRelease(ctx context.Context, k *kube, r *report) bool {
 	}
 	r.pass("release", detail)
 	return true
-}
-
-type workloadList struct {
-	Items []struct {
-		Kind     string `json:"kind"`
-		Metadata struct {
-			Name string `json:"name"`
-		} `json:"metadata"`
-		Spec struct {
-			Replicas *int `json:"replicas"`
-		} `json:"spec"`
-		Status struct {
-			ReadyReplicas int `json:"readyReplicas"`
-		} `json:"status"`
-	} `json:"items"`
-}
-
-func checkWorkloads(ctx context.Context, k *kube, managedPullRegistry string, r *report) {
-	var workloads workloadList
-	if err := k.getRelease(ctx, &workloads, "deployment,statefulset"); err != nil {
-		r.fail("workloads", err.Error())
-		return
-	}
-	var notReady []string
-	vulnDatabase := ""
-	for _, item := range workloads.Items {
-		want := 1
-		if item.Spec.Replicas != nil {
-			want = *item.Spec.Replicas
-		}
-		if item.Status.ReadyReplicas >= want {
-			continue
-		}
-		if item.Kind == "Deployment" && item.Metadata.Name == name(k.release, vulnDatabaseComponent) {
-			vulnDatabase = fmt.Sprintf("deployment/%s %d/%d", item.Metadata.Name, item.Status.ReadyReplicas, want)
-			continue
-		}
-		notReady = append(notReady, fmt.Sprintf("%s/%s %d/%d", strings.ToLower(item.Kind), item.Metadata.Name, item.Status.ReadyReplicas, want))
-	}
-	importing := ""
-	if vulnDatabase != "" {
-		progress, ok := releaseVulnDataHold(ctx, k)
-		if ok {
-			importing = progress
-		} else {
-			notReady = append(notReady, vulnDatabase)
-		}
-	}
-	if len(notReady) > 0 {
-		result := checkResult{check: "workloads", status: statusFail, detail: "not ready: " + strings.Join(notReady, ", "), fix: "nullify selfhosted health says why; nullify selfhosted status shows each Pod"}
-		if pods, err := releasePods(ctx, k); err == nil {
-			if why := podStartupResult(pods, time.Now(), managedPullRegistry); why.status == statusFail {
-				result.detail += "; " + why.detail
-				result.fix = why.fix
-			}
-		}
-		r.add(result)
-		return
-	}
-	if importing != "" {
-		r.add(checkResult{check: "workloads", status: statusWarn,
-			detail: fmt.Sprintf("%s is ready when the first vulnerability data import ends (%s); the other %d are ready", vulnDatabase, importing, len(workloads.Items)-1),
-			fix:    vulnDataWaitNote})
-		return
-	}
-	r.pass("workloads", fmt.Sprintf("%d ready", len(workloads.Items)))
 }
 
 // migrationKeyLabel labels the migration Job of the release (templates/migrations.yaml).
@@ -1225,49 +1177,21 @@ func checkMigrations(ctx context.Context, k *kube, key string, r *report) {
 	r.fail("migrations", fmt.Sprintf("Job %s has not completed (%d failed pods). Check its logs for %s", first.Metadata.Name, first.Status.Failed, recoveryTarget(k)))
 }
 
-// probeDependencies checks from a toolbox Pod that the release reaches its
-// dependencies over TCP, and that PostgreSQL accepts the owner role.
-func probeDependencies(ctx context.Context, k *kube, values *chartValues, r *report) {
-	box, err := startOperatorToolbox(ctx, k, values)
+// probeDependencies checks from a toolbox Pod that the release reaches each address
+// outside the cluster that it calls.
+func probeDependencies(ctx context.Context, k *kube, box *toolbox, values *chartValues, r *report) {
+	var p InstallProfile
+	claims, err := installedLicenseClaims(ctx, k)
 	if err != nil {
-		r.fail("toolbox Pod", err.Error())
-		probeInstalledIssuer(ctx, k, values, r)
-		return
-	}
-	defer box.stop(ctx)
-
-	probeKubeAPI(ctx, k, box, values, r)
-	if out, err := box.output(ctx, "pg_isready", "--timeout=10"); err != nil {
-		r.fail("postgresql", strings.TrimSpace(string(out))+" "+err.Error())
-	} else if err := box.psql(ctx, nil, io.Discard, "-XAtqc", "SELECT 1"); err != nil {
-		r.fail("postgresql", "the owner role cannot connect: "+err.Error())
+		r.notChecked("cluster egress to Nullify", "the installed licence cannot be read: "+err.Error(), "nullify selfhosted license show")
+		p.Connectivity = ConnectivityAirgapped
 	} else {
-		r.pass("postgresql", values.facts.PostgresHost+" accepts the owner role")
-		checkTokenExpiry(ctx, box, values.tenantID(), r)
+		p = InstallProfileFrom(profile.Install{}, false, "", &claims)
 	}
 
-	probeInstalledIssuer(ctx, k, values, r)
-	for _, target := range dependencyTargets(values, k.catalog()) {
-		host, port, err := hostPort(target.address)
-		if err != nil {
-			r.fail(target.check, err.Error())
-			continue
-		}
-		_, err = box.dial(ctx, host, port)
-		if errors.Is(err, ErrConnectionLost) {
-			r.add(dialNotTested(target.check, net.JoinHostPort(host, port), err))
-			continue
-		}
-		if err != nil {
-			detail := fmt.Sprintf("no TCP connection to %s:%s from the release namespace (NetworkPolicy egress or firewall)", host, port)
-			if values.Advanced.Proxy.HTTPSProxy != "" {
-				r.warn(target.check, detail+"; with proxy.httpsProxy set, the release may reach it only through the proxy")
-				continue
-			}
-			r.fail(target.check, detail)
-			continue
-		}
-		r.pass(target.check, fmt.Sprintf("TCP %s:%s reachable", host, port))
+	rows, clock := box.probeTargets(ctx, egressTargets(values, claims, p, k.catalog()), values, true)
+	for _, row := range append(rows, clock...) {
+		r.add(row)
 	}
 }
 
@@ -1315,36 +1239,6 @@ func probeKubeAPI(ctx context.Context, k *kube, box *toolbox, values *chartValue
 		return
 	}
 	r.pass(check, "TCP "+net.JoinHostPort(ip, "443")+" reachable")
-}
-
-type dependencyTarget struct {
-	check   string
-	address string
-}
-
-func dependencyTargets(values *chartValues, catalog *Catalog) []dependencyTarget {
-	a := values.Advanced
-	targets := []dependencyTarget{{"object store", values.facts.Blob.Endpoint}}
-	if a.Temporal.Mode == "external" {
-		targets = append(targets, dependencyTarget{"temporal", a.Temporal.External.Address})
-	}
-	if a.Email.Mode == "smtp" && a.Email.SMTP.Host != "" {
-		targets = append(targets, dependencyTarget{"smtp", net.JoinHostPort(a.Email.SMTP.Host, string(a.Email.SMTP.Port))})
-	}
-	if values.Observability.Mode == "otlp" {
-		targets = append(targets, dependencyTarget{"otlp endpoint", values.Observability.OTLP.Endpoint})
-	}
-	if values.AI.Enabled {
-		for _, provider := range values.AI.Providers {
-			if endpoint := providerEndpoint(provider, catalog); endpoint != "" {
-				targets = append(targets, dependencyTarget{"ai provider " + provider.Type, endpoint})
-			}
-		}
-	}
-	for _, endpoint := range scmEndpoints(values) {
-		targets = append(targets, dependencyTarget{endpoint.option, endpoint.baseURL})
-	}
-	return targets
 }
 
 // providerEndpoint is the URL that an AI provider calls: its baseURL, else the

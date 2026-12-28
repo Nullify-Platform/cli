@@ -93,9 +93,17 @@ func TestRun(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
-			err := run(tt.prefix, tt.paths, strings.NewReader(tt.in), &out)
+			err := subsetSpec(tt.prefix, "", tt.paths, strings.NewReader(tt.in), &out)
 			require.ErrorIs(t, err, tt.wantErr)
 			require.Equal(t, tt.want, out.String())
 		})
 	}
+}
+
+func TestResponseSubset(t *testing.T) {
+	var output bytes.Buffer
+	require.NoError(t, subsetSpec("", "List", nil, strings.NewReader(spec), &output))
+	require.Contains(t, output.String(), "List:")
+	require.NotContains(t, output.String(), "paths:")
+	require.ErrorIs(t, subsetSpec("", "Missing", nil, strings.NewReader(spec), &output), errMissingSchema)
 }

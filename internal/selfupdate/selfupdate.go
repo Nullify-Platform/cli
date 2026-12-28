@@ -53,6 +53,15 @@ var (
 // releaseTag is a tag that is safe to put in a download URL.
 var releaseTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
+// Tag returns the release tag of version, which can lack the leading v.
+func Tag(version string) (string, error) {
+	tag := "v" + strings.TrimPrefix(version, "v")
+	if !releaseTag.MatchString(tag) {
+		return "", fmt.Errorf("%w: %q is not a version such as v1.2.3", ErrBadRelease, version)
+	}
+	return tag, nil
+}
+
 // Source is where releases come from.
 type Source struct {
 	HTTP *http.Client

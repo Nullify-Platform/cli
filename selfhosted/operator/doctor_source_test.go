@@ -31,17 +31,33 @@ func TestCheckSourceControl(t *testing.T) {
 		{name: "no source control system",
 			values: `{"github":{"enabled":false},"advanced":{}}`,
 			want: []checkResult{{check: "source control", status: statusFail, detail: "no source control system is enabled: nobody can onboard a tenant",
-				fix: "set github.enabled, advanced.scm.gitlab.enabled, advanced.scm.azureDevOps.enabled, advanced.scm.bitbucket.enabled (Bitbucket Cloud) or a Bitbucket tenant (Bitbucket Data Center) " +
+				fix: "set github.enabled, advanced.scm.gitlab.enabled, advanced.scm.azureDevOps.enabled, advanced.scm.bitbucket.enabled (Bitbucket Cloud), or a Bitbucket or Azure tenant (Bitbucket Data Center, Azure DevOps Server) " +
 					"(see the source control page of https://docs.nullify.ai/self-hosted)"}}},
 		{name: "a Bitbucket Data Center tenant needs no Bitbucket Cloud values and no bitbucket.org probe",
 			values: `{"github":{"enabled":false},"advanced":{"tenant":{"provider":"Bitbucket","bitbucket":{"workspaceId":"example-datacenter"}},
-				"scm":{"bitbucket":{"enabled":false,"baseURL":"https://bitbucket.org"},"bitbucketDataCenter":{"privateCIDRs":["10.20.0.0/24"]}}}}`,
+				"scm":{"bitbucket":{"enabled":false,"baseURL":"https://bitbucket.org"},"bitbucketDataCenter":{"hosts":["10.20.0.9"],"privateCIDRs":["10.20.0.0/24"]}},
+				"trust":{"caConfigMap":"bitbucket-ca"},"networkPolicy":{"enabled":true},"jobs":{"sandboxAllowedEgressCIDRs":["10.20.0.0/24"]}}}`,
 			want: []checkResult{{check: "source control", status: statusPass,
 				detail: "tenant Bitbucket-example-datacenter on Bitbucket Data Center: connect the server in the web app (Settings, Connectors)"}}},
+		{name: "Azure DevOps Server outside its private ranges",
+			values: `{"github":{"enabled":false},"advanced":{"tenant":{"provider":"Azure","azureDevOps":{"organizationId":"o"}},
+				"scm":{"azureDevOpsServer":{"hosts":["10.30.0.9"],"privateCIDRs":["10.20.0.0/24"]}},
+				"trust":{"caConfigMap":"azure-devops-ca"},"networkPolicy":{"enabled":true},"jobs":{"sandboxAllowedEgressCIDRs":["10.30.0.0/24"]}}}`,
+			want: []checkResult{
+				{check: "source control", status: statusPass, detail: "tenant Azure-o on Azure DevOps Server: connect the collection in the web app (Settings, Connectors)"},
+				{check: "advanced.scm.azureDevOpsServer.hosts[0] egress", status: statusFail,
+					detail: "10.30.0.9 is on a private address and the egress policies do not admit it: advanced.networkPolicy.allowedEgressCIDRs lacks 10.30.0.9",
+					fix:    "add 10.30.0.9/32 to advanced.scm.azureDevOpsServer.privateCIDRs"}}},
+		{name: "a server that the values do not name",
+			values: `{"github":{"enabled":false},"advanced":{"tenant":{"provider":"Bitbucket","bitbucket":{"workspaceId":"dc"}}}}`,
+			want: []checkResult{
+				{check: "source control", status: statusPass, detail: "tenant Bitbucket-dc on Bitbucket Data Center: connect the server in the web app (Settings, Connectors)"},
+				{check: "advanced.scm.bitbucketDataCenter.hosts", status: statusFail, detail: "empty: nobody can connect the server, and no sandbox can clone from it",
+					fix: "set it to the DNS names of the server, and its privateCIDRs to the ranges of these names"}}},
 		{name: "a Bitbucket Cloud tenant is not probed either",
 			values: `{"github":{"enabled":false},"advanced":{"tenant":{"provider":"Bitbucket","bitbucket":{"workspaceId":"{x}"}},
 				"scm":{"bitbucket":{"enabled":true,"baseURL":"https://bitbucket.org"}}}}`,
-			want: []checkResult{{check: "source control", status: statusPass, detail: "tenant Bitbucket-{x}"}}},
+			want: []checkResult{{check: "source control", status: statusPass, detail: "tenant Bitbucket-x"}}},
 		{name: "a GitLab tenant without GitLab",
 			values: `{"github":{"enabled":true},"advanced":{"tenant":{"provider":"GitLab"}}}`,
 			want: []checkResult{{check: "advanced.tenant.provider", status: statusFail, detail: "GitLab is the tenant provider, but that source control system is not enabled",
@@ -95,8 +111,12 @@ func TestCheckSourceControl(t *testing.T) {
 			want: []checkResult{
 				{check: "advanced.tenants[0].signIn", status: statusFail, detail: "missing: with more than one tenant, every tenant needs a rule for who may sign in", fix: "set signIn.groups or signIn.emailDomains"},
 				{check: "advanced.tenants[1]", status: statusFail, detail: "GitLab is the provider of the tenant, but that source control system is not enabled", fix: "enable it, or set provider to an enabled system"},
-				{check: "advanced.tenants[3]", status: statusFail, detail: "Azure is the provider of the tenant, but that source control system is not enabled", fix: "enable it, or set provider to an enabled system"},
-				{check: "advanced.tenants[4]", status: statusFail, detail: `"" is not a tenant provider`, fix: "set provider to GitHub, GitLab, Bitbucket or Azure"}}},
+				{check: "advanced.tenants[3].azureOrganizationId", status: statusFail, detail: "empty: the tenant has no owner", fix: "set it to the id of your top-level group, workspace or organization"},
+				{check: "advanced.tenants[4]", status: statusFail, detail: `"" is not a tenant provider`, fix: "set provider to GitHub, GitLab, Bitbucket or Azure"},
+				{check: "advanced.scm.bitbucketDataCenter.hosts", status: statusFail, detail: "empty: nobody can connect the server, and no sandbox can clone from it",
+					fix: "set it to the DNS names of the server, and its privateCIDRs to the ranges of these names"},
+				{check: "advanced.scm.azureDevOpsServer.hosts", status: statusFail, detail: "empty: nobody can connect the server, and no sandbox can clone from it",
+					fix: "set it to the DNS names of the server, and its privateCIDRs to the ranges of these names"}}},
 		{name: "a tenant with no owner id",
 			values: `{"github":{"enabled":true},"advanced":{"tenants":[{"provider":"GitHub"}]}}`,
 			want:   []checkResult{{check: "advanced.tenants[0].githubOwnerId", status: statusFail, detail: "empty: the tenant has no owner", fix: "set it to the id of your top-level group, workspace or organization"}}},
@@ -429,4 +449,64 @@ type fakeAuthority struct {
 func (f *fakeAuthority) Verify(_ context.Context, req LicenseRequest) (LicenseSummary, error) {
 	f.requests = append(f.requests, req)
 	return f.summary, f.err
+}
+
+func TestCheckPublicGitHubToken(t *testing.T) {
+	const enterprise = `{"features":{"scpm":true},"github":{"enabled":true,"baseURL":"https://github.example.com"}`
+	for _, tt := range []struct {
+		name, values string
+		want         []string
+	}{
+		{name: "GitHub Enterprise Server without a token", values: enterprise + `}`, want: []string{statusWarn}},
+		{name: "GitHub Enterprise Server with a token", values: enterprise + `,"advanced":{"scpm":{"publicGitHubToken":{"existingSecret":"public-github"}}}}`, want: []string{statusPass}},
+		{name: "air-gapped", values: enterprise + `,"advanced":{"airGapped":true}}`},
+		{name: "public lookups off", values: enterprise + `,"advanced":{"publicLookups":false}}`},
+		{name: "github.com", values: `{"features":{"scpm":true},"github":{"enabled":true}}`},
+		{name: "supply chain scans off", values: `{"github":{"enabled":true,"baseURL":"https://github.example.com"}}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			values, err := decodeValues(mustMap(t, tt.values))
+			require.NoError(t, err)
+			r := &report{table: true}
+
+			checkPublicGitHubToken(values, r)
+
+			var got []string
+			for _, result := range r.results {
+				got = append(got, result.status)
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestTenants(t *testing.T) {
+	tests := []struct {
+		name, values string
+		want         []installTenant
+	}{
+		{name: "one GitHub organization", values: `{"github":{"ownerId":42,"ownerType":"User"},"advanced":{"tenant":{"provider":"GitHub"}}}`,
+			want: []installTenant{{id: "GitHub-42", name: "GitHub-42", provider: "GitHub", ownerID: "42", ownerType: "User"}}},
+		{name: "one GitLab group", values: `{"github":{"ownerType":"Organization"},"advanced":{"tenant":{"provider":"GitLab","gitlab":{"groupId":7}}}}`,
+			want: []installTenant{{id: "GitLab-7", name: "GitLab-7", provider: "GitLab", ownerID: "7"}}},
+		{name: "several organizations", values: `{"github":{"ownerType":"Organization"},"advanced":{"tenant":{"provider":"GitHub"},"tenants":[
+			{"provider":"GitHub","githubOwnerId":42,"displayName":"Acme"},
+			{"provider":"GitHub","githubOwnerId":43,"displayName":"Labs","ownGitHubApp":true},
+			{"provider":"Bitbucket","bitbucketWorkspaceId":"{0f-1}"},
+			{"provider":"Azure","azureOrganizationId":"AB-1"}]}}`,
+			want: []installTenant{
+				{id: "GitHub-42", name: "Acme", provider: "GitHub", ownerID: "42"},
+				{id: "GitHub-43", name: "Labs", provider: "GitHub", ownerID: "43", ownApp: true},
+				{id: "Bitbucket-0f-1", name: "Bitbucket-0f-1", provider: "Bitbucket", ownerID: "0f-1"},
+				{id: "Azure-ab-1", name: "Azure-ab-1", provider: "Azure", ownerID: "ab-1"},
+			}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var values chartValues
+			require.NoError(t, json.Unmarshal([]byte(tt.values), &values))
+
+			require.Equal(t, tt.want, values.tenants())
+		})
+	}
 }

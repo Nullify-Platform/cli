@@ -75,7 +75,9 @@ func TestRestoreStepsNameTheNewAddressAndTheBuckets(t *testing.T) {
 		buckets string
 		o       restoreOptions
 		ingress string
-		want    string
+		// newDatabases is true when no earlier database shows what ended since the backup.
+		newDatabases bool
+		want         string
 		// wantWarning is on the standard error.
 		wantWarning string
 	}{
@@ -88,6 +90,9 @@ func TestRestoreStepsNameTheNewAddressAndTheBuckets(t *testing.T) {
 		{name: "one load balancer has no address yet", buckets: `{}`, ingress: strings.Replace(wantIngress, `"ip":"10.0.4.10"`, "", 1),
 			want: "\nNext steps:\n  1. " + web + "\n  2. Point the DNS names blob.nullify.example.com at their load balancer when it has an address: kubectl --namespace nullify get ingress shows it.\n" +
 				"  3. The files of the object store were not restored" + files + "\n"},
+		{name: "databases that hold nothing yet", buckets: `{}`, ingress: `{"items":[]}`, newDatabases: true,
+			want: "\nNext steps:\n  1. Check that the DNS names of the release point at the load balancer of this cluster.\n  2. The files of the object store were not restored" + files + "\n" +
+				"  3. " + revokedTokensStep + "\n"},
 		{name: "no address is known", buckets: `{}`, ingress: `{"items":[]}`,
 			want: "\nNext steps:\n  1. Check that the DNS names of the release point at the load balancer of this cluster.\n  2. The files of the object store were not restored" + files + "\n"},
 	} {
@@ -97,7 +102,7 @@ func TestRestoreStepsNameTheNewAddressAndTheBuckets(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(tt.o.from, bucketsFile), []byte(tt.buckets), 0o600))
 			var stdout, stderr bytes.Buffer
 
-			printRestoreSteps(t.Context(), &kube{release: "nullify", namespace: "nullify", stdout: &stdout, stderr: &stderr}, tt.o)
+			printRestoreSteps(t.Context(), &kube{release: "nullify", namespace: "nullify", stdout: &stdout, stderr: &stderr}, tt.o, tt.newDatabases)
 
 			require.Equal(t, tt.want, stdout.String())
 			require.Contains(t, stderr.String(), tt.wantWarning)
@@ -109,7 +114,7 @@ func TestAnInClusterRestoreNamesOnlyTheAddress(t *testing.T) {
 	fakeTools(t, []response{{match: "kubectl*get ingress*", out: wantIngress}})
 	var stdout bytes.Buffer
 
-	printRestoreSteps(t.Context(), &kube{release: "nullify", namespace: "nullify", stdout: &stdout, stderr: &bytes.Buffer{}}, restoreOptions{stamp: "20261130T023000Z"})
+	printRestoreSteps(t.Context(), &kube{release: "nullify", namespace: "nullify", stdout: &stdout, stderr: &bytes.Buffer{}}, restoreOptions{stamp: "20261130T023000Z"}, false)
 
 	require.Contains(t, stdout.String(), "lb-new.example.com")
 	require.NotContains(t, stdout.String(), "bucket")

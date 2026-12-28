@@ -85,28 +85,28 @@ func TestDependencyTargetsUseConfiguredProviders(t *testing.T) {
 	tests := []struct {
 		name   string
 		values string
-		want   []dependencyTarget
+		want   []string
 	}{
 		{
 			name:   "anthropic and fireworks defaults",
 			values: `{"ai":{"enabled":true,"providers":[{"type":"anthropic"},{"type":"fireworks"}]}}`,
-			want:   []dependencyTarget{{"ai provider anthropic", "https://api.anthropic.com"}, {"ai provider fireworks", "https://api.fireworks.ai/inference"}},
+			want:   []string{"https://api.anthropic.com", "https://api.fireworks.ai/inference"},
 		},
 		{
 			name:   "custom endpoint",
 			values: `{"ai":{"enabled":true,"providers":[{"type":"fireworks","baseURL":"https://models.example/v1"}]}}`,
-			want:   []dependencyTarget{{"ai provider fireworks", "https://models.example/v1"}},
+			want:   []string{"https://models.example/v1"},
 		},
 		{
 			name:   "bedrock and vertex by region",
 			values: `{"ai":{"enabled":true,"providers":[{"type":"bedrock","region":"us-east-1"},{"type":"vertex","region":"europe-west4"},{"type":"vertex-gemini","region":"global"}]}}`,
-			want: []dependencyTarget{{"ai provider bedrock", "https://bedrock-runtime.us-east-1.amazonaws.com"},
-				{"ai provider vertex", "https://europe-west4-aiplatform.googleapis.com"}, {"ai provider vertex-gemini", "https://aiplatform.googleapis.com"}},
+			want: []string{"https://bedrock-runtime.us-east-1.amazonaws.com",
+				"https://europe-west4-aiplatform.googleapis.com", "https://aiplatform.googleapis.com"},
 		},
 		{
 			name:   "vertex in the multi-regions",
 			values: `{"ai":{"enabled":true,"providers":[{"type":"vertex","region":"eu"},{"type":"vertex-gemini","region":"us"}]}}`,
-			want:   []dependencyTarget{{"ai provider vertex", "https://aiplatform.eu.rep.googleapis.com"}, {"ai provider vertex-gemini", "https://aiplatform.us.rep.googleapis.com"}},
+			want:   []string{"https://aiplatform.eu.rep.googleapis.com", "https://aiplatform.us.rep.googleapis.com"},
 		},
 		{
 			name:   "a provider with no fixed endpoint and no baseURL",
@@ -119,7 +119,7 @@ func TestDependencyTargetsUseConfiguredProviders(t *testing.T) {
 		{
 			name:   "GitLab",
 			values: `{"advanced":{"scm":{"gitlab":{"enabled":true,"baseURL":"https://gitlab.example.com"},"bitbucket":{"enabled":false,"baseURL":"https://bitbucket.org"}}}}`,
-			want:   []dependencyTarget{{"advanced.scm.gitlab.baseURL", "https://gitlab.example.com"}},
+			want:   []string{"https://gitlab.example.com"},
 		},
 	}
 	for _, tt := range tests {
@@ -127,8 +127,12 @@ func TestDependencyTargetsUseConfiguredProviders(t *testing.T) {
 			values, err := decodeValues(mustMap(t, tt.values))
 			require.NoError(t, err)
 
-			want := append([]dependencyTarget{{"object store", ""}}, tt.want...)
-			require.Equal(t, want, dependencyTargets(values, DefaultCatalog()))
+			targets := append(sourceControlTargets(values), aiTargets(values, DefaultCatalog())...)
+			var addresses []string
+			for _, target := range targets {
+				addresses = append(addresses, target.url)
+			}
+			require.Equal(t, tt.want, addresses)
 		})
 	}
 }

@@ -105,8 +105,11 @@ func InstallProfileFromLicense(claims LicenseClaims) InstallProfile {
 	switch {
 	case aiSource == AISourceNullifyGateway:
 		aiMode = AIModeNullifyGateway
-	case aiSource == "" && len(claims.AIModes) == 1:
-		aiMode = AIMode(claims.AIModes[0])
+	case len(claims.AIModes) == 1:
+		mode := AIMode(claims.AIModes[0])
+		if aiSource == "" || aiSource == AISourceBYOK && (mode == AIModeBYO || mode == AIModeCustomerGateway) {
+			aiMode = mode
+		}
 	}
 
 	var billingMode BillingMode

@@ -218,7 +218,7 @@ func newAgentTemplatesCmd() *cobra.Command {
 			return printAgentData(cmd, asJSON, agentsession.Templates(), output.Table{Columns: []output.Column{
 				{Header: "NAME", Fields: []string{"name"}},
 				{Header: "MODE", Fields: []string{"mode"}},
-				{Header: "BUDGET (US CENTS)", Fields: []string{"defaultBudgetCents"}},
+				{Header: "BUDGET (CREDITS)", Fields: []string{"defaultBudgetMicrocredits"}, Credits: true},
 				{Header: "DESCRIPTION", Fields: []string{"description"}, Width: 100},
 			}})
 		},
@@ -272,10 +272,10 @@ func writeAgentSession(w io.Writer, session *models.EndpointsAgentSessionDetail)
 	field("Created", session.CreatedAt)
 	field("Expires", value(session.ExpiresAt))
 	if session.Spend != nil {
-		field("Spend", fmt.Sprintf("$%.2f", float64(session.Spend.UsdMicros)/1e6))
+		field("Used", output.Credits(session.Spend.UsedMicrocredits))
 	}
-	if session.BudgetLimitCents > 0 {
-		field("Budget", fmt.Sprintf("$%.2f", float64(session.BudgetLimitCents)/100))
+	if session.BudgetMicrocredits != nil && *session.BudgetMicrocredits > 0 {
+		field("Budget", output.Credits(*session.BudgetMicrocredits))
 	}
 	field("Changes", value(session.DiffSummary))
 	field("Pull request", value(session.PrURL))

@@ -49,7 +49,7 @@ func TestValuesInitEKSKeepsTheInfraOverlayIdentity(t *testing.T) {
 			wantAbsent: []string{"postgresql.external.auth"},
 			wantOut:    []string{objectStoreSecret, postgresSecretName},
 		},
-		{name: "aks keeps access keys and passwords",
+		{name: "iks keeps access keys and passwords",
 			answers: profileAnswers["production"],
 			want: map[string]any{
 				"objectStore.external.auth": "accessKey", "postgresql.external.existingSecret": postgresSecretName, "advanced.backup.enabled": true,

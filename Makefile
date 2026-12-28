@@ -50,6 +50,14 @@ PKGFIREWALL_SPEC_LOCAL ?= spec/pkgfirewall-openapi-public.yaml
 # Generation uses the checked-in agent session snapshot. Refresh it explicitly
 # with make fetch-agent-sessions-spec AGENT_SESSIONS_SPEC_REF=<commit>.
 AGENT_SESSIONS_SPEC_PATH_IN_REPO ?= manager/api/openapi-public.yml
+# Keep the installation status and credit schemas until the published
+# bundle includes the installation API.
+INSTALLATION_SPEC_REF ?= 0294086e941bc72f4c71a5cdd630f1d2cba350da
+SCAN_STATUS_SPEC_LOCAL ?= spec/scan-status.yaml
+STATUS_SPEC_LOCAL ?= spec/assessment-status.yaml
+LIMITS_SPEC_LOCAL ?= spec/credit-limits.yaml
+LIMITS_SCHEMAS := EndpointsPersonalAIUsage,EndpointsAILimitDefaults,EndpointsPutAdminAILimitDefaultsInput,EndpointsPutAdminUserAILimitOverrideInput,EndpointsUserAILimitSummary,EndpointsUserAILimitsSelfStatusOutput,EndpointsUserAISpendBySource,ServiceUserAILimitEntry
+STATUS_SCHEMA ?= EndpointsStartPentestScanFromApplicationOutput
 AGENT_SESSIONS_SPEC_LOCAL ?= spec/agent-sessions-openapi-public.yaml
 # These deployed routes are newer than the bundle pinned above. Keep the
 # vendored agent session definitions until the public bundle catches up.
@@ -129,10 +137,19 @@ fetch-deployed-spec:
 	chmod 644 "$$subset" && mv -- "$$subset" "$(DEPLOYED_SPEC_LOCAL)"
 	@echo "fetched $(DEPLOYED_SPEC_LOCAL) from $(SPEC_REPO)@$(DEPLOYED_SPEC_REF)"
 
+	gh api "repos/$(SPEC_REPO)/contents/dast/api/openapi-public.yml?ref=$(INSTALLATION_SPEC_REF)" \
+		-H "Accept: application/vnd.github.raw" | env -u GH_TOKEN -u GITHUB_TOKEN go run ./scripts/specsubset --schema $(STATUS_SCHEMA) > $(STATUS_SPEC_LOCAL)
+
+	gh api "repos/$(SPEC_REPO)/contents/orchestrator/api/openapi-public.yml?ref=$(INSTALLATION_SPEC_REF)" \
+		-H "Accept: application/vnd.github.raw" | env -u GH_TOKEN -u GITHUB_TOKEN go run ./scripts/specsubset --schema EndpointsStartRepositoryScanOutput > $(SCAN_STATUS_SPEC_LOCAL)
+
+	gh api "repos/$(SPEC_REPO)/contents/admin/api/openapi-public.yml?ref=$(INSTALLATION_SPEC_REF)" \
+		-H "Accept: application/vnd.github.raw" | env -u GH_TOKEN -u GITHUB_TOKEN go run ./scripts/specsubset --schema $(LIMITS_SCHEMAS) > $(LIMITS_SPEC_LOCAL)
+
 generate-api:
 	go run ./scripts/generate --spec $(SPEC_LOCAL) --extra-spec $(PKGFIREWALL_SPEC_LOCAL) \
-		--extra-spec $(AGENT_SESSIONS_SPEC_LOCAL) --extra-spec $(DEPLOYED_SPEC_LOCAL) \
-		--output internal/api --cmd-output internal/commands
+		--extra-spec $(AGENT_SESSIONS_SPEC_LOCAL) --extra-spec $(STATUS_SPEC_LOCAL) --extra-spec $(SCAN_STATUS_SPEC_LOCAL) \
+		--extra-spec $(LIMITS_SPEC_LOCAL) --extra-spec $(DEPLOYED_SPEC_LOCAL) --output internal/api --cmd-output internal/commands
 
 # command-surface checks the command tree against spec/command-surface.tsv and the
 # MCP tools against spec/mcp-tools.tsv, and rewrites both snapshots. It fails on a

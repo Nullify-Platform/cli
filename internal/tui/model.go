@@ -164,6 +164,8 @@ type model struct {
 	cmds        []slashCommand
 	external    []externalRun
 	externalID  int
+	assistant   *assistantRun
+	assistantID int
 	submission  int
 
 	prefs       preferences
@@ -672,6 +674,21 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.doctorDone(msg)
 	case promptEditedMsg:
 		return m.promptEdited(msg)
+	case assistantStatusMsg:
+		return m.assistantStatusUpdated(msg), nil
+	case assistantDoneMsg:
+		return m.assistantFinished(msg)
+	case uiReadScreenMsg:
+		msg.reply <- m.screenSnapshot()
+		return m, nil
+	case uiNavigateViewMsg:
+		next, cmd, err := m.navigateView(msg.view)
+		msg.reply <- uiNavigateResult{snapshot: next.screenSnapshot(), err: err}
+		return next, cmd
+	case uiRunSlashMsg:
+		next, cmd, out, err := m.runAgentSlashCommand(msg.command)
+		msg.reply <- uiSlashResult{output: out, err: err}
+		return next, cmd
 	}
 
 	var cmd tea.Cmd
@@ -1332,6 +1349,9 @@ func (m model) shutdown() {
 	}
 	if m.userRun != nil {
 		m.userRun.cancel()
+	}
+	if m.assistant != nil {
+		m.assistant.cancel()
 	}
 	for _, job := range m.agentJobs {
 		job.cancel()

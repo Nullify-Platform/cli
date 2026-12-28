@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,10 +17,14 @@ import (
 // HostConfig is what the CLI remembers about one API host. AuthHost is the
 // host that ran its login and serves its refresh, which on a router tenant is
 // the router rather than the tenant itself. Org is the org the user picked
-// for this host, if any.
+// for this host, if any. CABundle is the absolute path of the PEM file of extra
+// certificate authorities that the host needs, if any. Tenant is the tenant of an
+// install whose login commands use.
 type HostConfig struct {
 	AuthHost string   `json:"auth_host,omitempty"`
 	Org      *OrgPick `json:"org,omitempty"`
+	Tenant   string   `json:"tenant,omitempty"`
+	CABundle string   `json:"ca_bundle,omitempty"`
 }
 
 // Hosts maps an API host, in CredentialKey form, to its HostConfig. It lives
@@ -92,6 +97,32 @@ func updateHosts(update func(Hosts) Hosts) error {
 	})
 }
 
+// CABundleFor returns the CA bundle saved for host, else the one saved for the
+// auth host that signs it in, or "" when there is none.
+func CABundleFor(host string) (string, error) {
+	hosts, err := LoadHosts()
+	if err != nil {
+		return "", err
+	}
+	config := hosts[CredentialKey(host)]
+	return cmp.Or(config.CABundle, hosts[CredentialKey(config.AuthHost)].CABundle), nil
+}
+
+// SaveCABundle remembers path for host and for the auth host that signs it in,
+// which the other tenants of a router login share.
+func SaveCABundle(host, path string) error {
+	return updateHosts(func(hosts Hosts) Hosts {
+		next := maps.Clone(hosts)
+		key := CredentialKey(host)
+		for _, k := range []string{key, CredentialKey(cmp.Or(hosts[key].AuthHost, host))} {
+			config := next[k]
+			config.CABundle = path
+			next[k] = config
+		}
+		return next
+	})
+}
+
 // AuthHostFor returns the host whose credentials serve host: the auth host
 // recorded at login, or host itself for a login made before the CLI asked
 // (those credentials are stored under the tenant's own key).
@@ -106,21 +137,38 @@ func AuthHostFor(host string) (string, error) {
 	return host, nil
 }
 
+// hostLogin is the login that serves a host. key is its key in credentials.json.
+type hostLogin struct {
+	creds    HostCredentials
+	authHost string
+	key      string
+	ok       bool
+}
+
+func lookupLogin(host string) (hostLogin, error) {
+	authHost, err := AuthHostFor(host)
+	if err != nil {
+		return hostLogin{}, err
+	}
+	hosts, err := LoadHosts()
+	if err != nil {
+		return hostLogin{}, err
+	}
+
+	login := hostLogin{authHost: authHost, key: loginKey(authHost, hosts)}
+	creds, err := LoadCredentials()
+	if err != nil {
+		return login, err
+	}
+	login.creds, login.ok = creds[login.key]
+	return login, nil
+}
+
 // LookupCredentials returns the stored credentials that serve host and the
 // auth host they belong to. ok is false when none are stored.
 func LookupCredentials(host string) (hostCreds HostCredentials, authHost string, ok bool, err error) {
-	authHost, err = AuthHostFor(host)
-	if err != nil {
-		return HostCredentials{}, "", false, err
-	}
-
-	creds, err := LoadCredentials()
-	if err != nil {
-		return HostCredentials{}, authHost, false, err
-	}
-
-	hostCreds, ok = creds[CredentialKey(authHost)]
-	return hostCreds, authHost, ok, nil
+	login, err := lookupLogin(host)
+	return login.creds, login.authHost, login.ok, err
 }
 
 // KnownHosts lists the API hosts the user is signed in to, sorted. Router
@@ -136,10 +184,11 @@ func KnownHosts() ([]string, error) {
 		return nil, err
 	}
 
-	known := map[string]bool{}
-	for h := range creds {
-		known[h] = true
+	signedIn := map[string]bool{}
+	for key := range creds {
+		signedIn[loginHost(key)] = true
 	}
+	known := maps.Clone(signedIn)
 	for h, hc := range hosts {
 		if authKey := CredentialKey(hc.AuthHost); authKey != h {
 			delete(known, authKey)
@@ -148,7 +197,7 @@ func KnownHosts() ([]string, error) {
 	// A bound host is known while the login behind it is: a logout removes
 	// that login and, with it, every host signed in through it.
 	for h, hc := range hosts {
-		if _, ok := creds[CredentialKey(hc.AuthHost)]; ok && hc.AuthHost != "" {
+		if hc.AuthHost != "" && signedIn[CredentialKey(hc.AuthHost)] {
 			known[h] = true
 		}
 	}

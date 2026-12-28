@@ -97,14 +97,14 @@ func checkLicensedSources(ctx context.Context, k *kube, allowed []string, values
 	if len(refused) == 0 {
 		return
 	}
-	installed, err := k.releaseInstalled(ctx)
+	record, err := k.installRecord(ctx)
 	if err != nil {
 		r.fail(licensedSourcesCheck, err.Error())
 		return
 	}
 	for _, refusal := range refused {
 		result := refusedSourceResult(refusal)
-		if installed {
+		if record != recordNone {
 			result.status = statusWarn
 			result.detail += ". Existing connections stop new scans and refuse new repositories while stored findings remain"
 			result.fix = "install the extended licence with " + licenseInstallHint + ", or turn that source control system off in the values"

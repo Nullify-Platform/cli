@@ -154,8 +154,8 @@ func acquireLease(ctx context.Context, k *kube, holder, operation string, now ti
 
 	l := &maintenanceLease{APIVersion: "coordination.k8s.io/v1", Kind: "Lease"}
 	l.Metadata.Name = maintenanceName(k.release)
-	l.Metadata.Labels = secretLabels(k.release)
-	l.Metadata.Annotations = map[string]string{operationAnnotation: operation}
+	l.Metadata.Labels, l.Metadata.Annotations = secretMetadata(k.release)
+	l.Metadata.Annotations[operationAnnotation] = operation
 	l.Spec.HolderIdentity = holder
 	l.Spec.LeaseDurationSeconds = int(leaseDuration.Seconds())
 	l.Spec.AcquireTime = now.UTC().Format(leaseTimeFormat)
@@ -285,6 +285,9 @@ func holdFor(ctx context.Context, k *kube, operation, ended string, change func(
 	again := "Run the same command again"
 	if operation == operationConfig {
 		again = "To apply the licence settings, run " + applyLicenseCommand
+	}
+	if operation == operationKeys {
+		again = "Run the command that continues at the step"
 	}
 	err := runHeld(sig, k, holder, operation, func(ctx context.Context) error { return change(ctx, sig.cleanup) })
 	if errors.Is(err, ErrLeaseLost) {

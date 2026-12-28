@@ -139,7 +139,7 @@ func TestRecipeBudgetAndFirewallCommands(t *testing.T) {
 	f := &fakeAPI{routes: []route{
 		ok("GET", "/admin/repositories", `{"repositories":[{"owner":"acme","repository":"api","repositoryId":"repo-9","isEnrolled":true}]}`),
 		ok("GET", "/context/repositories/repo-9/execution-recipes", `{"recipes":[{"name":"backend","verified":true,"buildCommand":"go build ./...","testCommand":"go test -race ./...","runCommand":"go run ./cmd/api"}]}`),
-		ok("GET", "/admin/ai-limits/me", `{"userId":"u1","dailySpentCents":2500,"dailyLimitCents":5000,"monthlySpentCents":12000,"monthlyLimitCents":20000,"softWarningActive":true,"enforcementMode":"warn","allowedModels":["claude-sonnet-4-6"],"bySource":[{"source":"cli_chat","dailyCents":1500,"monthlyCents":8000},{"source":"ai_gateway","dailyCents":1000,"monthlyCents":4000}]}`),
+		ok("GET", "/admin/ai-limits/me", `{"userId":"u1","personalUsage":{"measured":true},"dailySpentMicrocredits":25000000,"dailyLimitMicrocredits":50000000,"monthlySpentMicrocredits":120000000,"monthlyLimitMicrocredits":200000000,"softWarningActive":true,"enforcementMode":"warn","allowedModels":["claude-sonnet-4-6"],"bySource":[{"source":"cli_chat","dailyMicrocredits":15000000,"monthlyMicrocredits":80000000},{"source":"ai_gateway","dailyMicrocredits":10000000,"monthlyMicrocredits":40000000}]}`),
 		ok("GET", "/admin/git-firewall/policy", `{"revision":4,"vulnMinSeverity":"high","rules":{"secrets":"block","protectedRefs":"block_with_override"}}`),
 		ok("GET", "/admin/git-firewall/events", `{"events":[{"rule":"protectedRefs","repository":"acme/api","reason":"hotfix release"}]}`),
 		ok("GET", "/pkgfirewall/policy", `{"policy":{"enforcementTier":"block_with_override","vulnBlockSeverity":"critical","ecosystems":{"npm":{"enabled":true},"pypi":{"enabled":true,"enforcementTier":"hard_block"},"go":{"enabled":true}}}}`),
@@ -154,7 +154,7 @@ func TestRecipeBudgetAndFirewallCommands(t *testing.T) {
 
 	res, err = svc.Budget(context.Background(), "")
 	require.NoError(t, err)
-	require.Contains(t, res.Text, "$25.00 / $50.00")
+	require.Contains(t, res.Text, "25 credits / 50 credits")
 	require.Contains(t, res.Text, "50%")
 	require.Contains(t, res.Text, "SOFT WARNING")
 	require.Contains(t, res.Text, "cli_chat")

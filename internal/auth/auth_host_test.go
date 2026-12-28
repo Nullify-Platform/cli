@@ -305,7 +305,7 @@ func bindRouter(t *testing.T, access string, expiresAt int64) {
 
 func routedRefresh(t *testing.T) func(w http.ResponseWriter, r *http.Request, host, path string) {
 	return func(w http.ResponseWriter, r *http.Request, host, path string) {
-		if path != "/auth/refresh_token" {
+		if path != "/auth/native/refresh" {
 			t.Errorf("unexpected call to %s%s", host, path)
 		}
 		refreshHandler(w, r)
@@ -483,7 +483,7 @@ func TestAuthCallsDoNotFollowRedirects(t *testing.T) {
 	})
 	t.Run("refresh", func(t *testing.T) {
 		calls := newRoutedAuthServer(t, redirect)
-		if _, err := refreshToken(context.Background(), routerAPI, HostCredentials{RefreshToken: "rt"}); err == nil {
+		if _, err := refreshToken(context.Background(), hostLogin{creds: HostCredentials{RefreshToken: "rt"}, authHost: routerAPI, key: RouterHost}); err == nil {
 			t.Fatal("want an error on a redirected refresh")
 		}
 		if len(*calls) != 1 {

@@ -12,8 +12,6 @@ import (
 	"time"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
-	"github.com/google/go-containerregistry/pkg/v1/empty"
-	"github.com/google/go-containerregistry/pkg/v1/layout"
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/stretchr/testify/require"
 
@@ -60,23 +58,14 @@ func newSplitFixture(t *testing.T) *splitFixture {
 		"release.json":      raw,
 		"release.json.sig":  f.signer.sign(t, raw),
 		"nullify-1.3.0.tgz": archive,
-		formatFile:          []byte(`{"format":"nullify-offline-bundle/v2","architecture":"arm64"}`),
+		formatFile:          []byte(arm64Format),
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(f.dir, name), data, 0o600))
 	}
 
-	path, err := layout.Write(filepath.Join(f.dir, "images"), empty.Index)
-	require.NoError(t, err)
-	f.append(t, path, f.api, "nullify/api", cosignImage)
-	f.append(t, path, f.sigImage, "nullify/api", cosignSignatures)
-	f.append(t, path, f.worker, "nullify/worker", cosignImage)
+	writeLayout(t, filepath.Join(f.dir, "images"), bundleImage{"nullify/api", cosignImage, f.api},
+		bundleImage{"nullify/api", cosignSignatures, f.sigImage}, bundleImage{"nullify/worker", cosignImage, f.worker})
 	return f
-}
-
-func (f *splitFixture) append(t *testing.T, path layout.Path, image v1.Image, repository, kind string) {
-	t.Helper()
-	require.NoError(t, path.AppendImage(image, layout.WithAnnotations(map[string]string{
-		cosignKindAnnotation: kind, repositoryAnnotation: repository})))
 }
 
 // tarEntries returns the files of the bundle under the top directory top.
@@ -121,6 +110,9 @@ func TestImportBundleOfOneArchitecture(t *testing.T) {
 		{name: "valid", top: "nullify-1.3.0-offline-arm64"},
 		{name: "top directory of another architecture", top: "nullify-1.3.0-offline-amd64", wantErr: ErrBadBundle},
 		{name: "top directory without the architecture", top: "nullify-1.3.0-offline", wantErr: ErrBadBundle},
+		{name: "bundle without a format", top: "nullify-1.3.0-offline-arm64", wantErr: ErrBadBundle, change: func(t *testing.T, f *splitFixture) {
+			require.NoError(t, os.Remove(filepath.Join(f.dir, formatFile)))
+		}},
 		{name: "newer bundle format", top: "nullify-1.3.0-offline-arm64", wantErr: ErrBadBundle, change: func(t *testing.T, f *splitFixture) {
 			require.NoError(t, os.WriteFile(filepath.Join(f.dir, formatFile), []byte(`{"format":"nullify-offline-bundle/v3","architecture":"arm64"}`), 0o600))
 		}},
@@ -148,7 +140,7 @@ func TestMirrorBundleOfOneArchitecture(t *testing.T) {
 	f := newSplitFixture(t)
 	target := newRegistry(t)
 
-	mirrored, err := MirrorBundle(context.Background(), f.dir, f.manifest, Target{Registry: target, Prefix: "corp"})
+	mirrored, err := MirrorBundle(context.Background(), f.dir, f.manifest, nil, Target{Registry: target, Prefix: "corp"})
 
 	require.NoError(t, err)
 	require.Equal(t, []Mirrored{
@@ -172,6 +164,9 @@ func TestMirrorBundleOfOneArchitectureCopiesExactlyThePinnedImages(t *testing.T)
 		{name: "image that release.json does not pin", wantErr: ErrBadBundle, change: func(_ *testing.T, f *splitFixture) {
 			f.manifest.Images = f.manifest.Images[:1]
 		}},
+		{name: "pinned image that the bundle does not have", wantErr: ErrBadBundle, change: func(_ *testing.T, f *splitFixture) {
+			f.manifest.Images = append(f.manifest.Images, release.Image{Name: "scanner", Digest: pinnedDigest("a")})
+		}},
 		{name: "image that the chart does not name", wantErr: ErrBadBundle, change: func(_ *testing.T, f *splitFixture) {
 			f.manifest.Images[1].Digest = pinnedDigest("d")
 		}},
@@ -189,7 +184,7 @@ func TestMirrorBundleOfOneArchitectureCopiesExactlyThePinnedImages(t *testing.T)
 				tt.change(t, f)
 			}
 
-			mirrored, err := MirrorBundleSkipping(context.Background(), f.dir, f.manifest, tt.skip, Target{Registry: newRegistry(t)})
+			mirrored, err := MirrorBundle(context.Background(), f.dir, f.manifest, tt.skip, Target{Registry: newRegistry(t)})
 
 			require.ErrorIs(t, err, tt.wantErr)
 			if tt.wantErr == nil {

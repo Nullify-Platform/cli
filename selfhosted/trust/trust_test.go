@@ -29,7 +29,7 @@ func TestEmbeddedKeysParse(t *testing.T) {
 	keys, err := ParseKeys(releaseKeys)
 	require.NoError(t, err)
 	_, err = ReleaseKeys()
-	if len(keys) == 0 {
+	if len(keys.For(PurposeRelease)) == 0 {
 		require.ErrorIs(t, err, ErrNoReleaseKeys)
 		return
 	}
@@ -48,14 +48,13 @@ func TestReleaseBuildEmbedsAKey(t *testing.T) {
 	}
 	keys, err := ReleaseKeys()
 	require.NoError(t, err, "add the release public key to selfhosted/trust/release-keys.pem")
-	require.NotEmpty(t, keys)
 
 	served := os.Getenv("NULLIFY_SERVED_RELEASE_KEY_FINGERPRINT")
 	if served == "" {
 		return
 	}
 	fingerprints := make([]string, 0, len(keys))
-	for _, key := range keys {
+	for _, key := range keys.For(PurposeRelease) {
 		fingerprints = append(fingerprints, key.Fingerprint)
 	}
 	require.Contains(t, fingerprints, served, "add the key that GET /v1/release-key serves to selfhosted/trust/release-keys.pem")
@@ -71,8 +70,8 @@ func TestParseKeys(t *testing.T) {
 	edPublic, _, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 
-	old, oldFingerprint := publicKeyPEM(t, &first.PublicKey, map[string]string{HeaderNotBefore: "2026-01-01T00:00:00Z", HeaderNotAfter: "2026-07-01T00:00:00Z"})
-	current, currentFingerprint := publicKeyPEM(t, &second.PublicKey, map[string]string{HeaderNotBefore: "2026-06-01T00:00:00Z"})
+	old, oldFingerprint := publicKeyPEM(t, &first.PublicKey, map[string]string{HeaderPurpose: string(PurposeRelease), HeaderNotBefore: "2026-01-01T00:00:00Z", HeaderNotAfter: "2026-07-01T00:00:00Z"})
+	current, currentFingerprint := publicKeyPEM(t, &second.PublicKey, map[string]string{HeaderPurpose: string(PurposeVulnData), HeaderNotBefore: "2026-06-01T00:00:00Z"})
 	file := append(append([]byte("comment\n"), old...), current...)
 
 	keys, err := ParseKeys(file)
@@ -96,12 +95,17 @@ func TestParseKeys(t *testing.T) {
 	}
 	require.True(t, keys[1].PublicKey.Equal(&second.PublicKey))
 
-	noStart, _ := publicKeyPEM(t, &first.PublicKey, nil)
-	wrongCurve, _ := publicKeyPEM(t, &p384.PublicKey, map[string]string{HeaderNotBefore: "2026-01-01T00:00:00Z"})
-	ed, _ := publicKeyPEM(t, edPublic, map[string]string{HeaderNotBefore: "2026-01-01T00:00:00Z"})
-	backwards, _ := publicKeyPEM(t, &first.PublicKey, map[string]string{HeaderNotBefore: "2026-07-01T00:00:00Z", HeaderNotAfter: "2026-01-01T00:00:00Z"})
+	require.Equal(t, keys[:1], keys.For(PurposeRelease))
+	require.Equal(t, keys[1:], keys.For(PurposeVulnData))
+
+	noPurpose, _ := publicKeyPEM(t, &first.PublicKey, map[string]string{HeaderNotBefore: "2026-01-01T00:00:00Z"})
+	otherPurpose, _ := publicKeyPEM(t, &first.PublicKey, map[string]string{HeaderPurpose: "other", HeaderNotBefore: "2026-01-01T00:00:00Z"})
+	noStart, _ := publicKeyPEM(t, &first.PublicKey, map[string]string{HeaderPurpose: string(PurposeRelease)})
+	wrongCurve, _ := publicKeyPEM(t, &p384.PublicKey, map[string]string{HeaderPurpose: string(PurposeRelease), HeaderNotBefore: "2026-01-01T00:00:00Z"})
+	ed, _ := publicKeyPEM(t, edPublic, map[string]string{HeaderPurpose: string(PurposeRelease), HeaderNotBefore: "2026-01-01T00:00:00Z"})
+	backwards, _ := publicKeyPEM(t, &first.PublicKey, map[string]string{HeaderPurpose: string(PurposeRelease), HeaderNotBefore: "2026-07-01T00:00:00Z", HeaderNotAfter: "2026-01-01T00:00:00Z"})
 	certificate := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte{1}})
-	for _, bad := range [][]byte{noStart, wrongCurve, ed, backwards, certificate} {
+	for _, bad := range [][]byte{noPurpose, otherPurpose, noStart, wrongCurve, ed, backwards, certificate} {
 		_, err := ParseKeys(bad)
 		require.ErrorIs(t, err, ErrMalformedKeys)
 	}
@@ -111,7 +115,7 @@ func newSigner(t *testing.T) (*ecdsa.PrivateKey, Key) {
 	t.Helper()
 	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	block, _ := publicKeyPEM(t, &private.PublicKey, map[string]string{HeaderNotBefore: "2026-01-01T00:00:00Z"})
+	block, _ := publicKeyPEM(t, &private.PublicKey, map[string]string{HeaderPurpose: string(PurposeRelease), HeaderNotBefore: "2026-01-01T00:00:00Z"})
 	keys, err := ParseKeys(block)
 	require.NoError(t, err)
 	return private, keys[0]

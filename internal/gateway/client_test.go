@@ -41,8 +41,8 @@ func TestClientStreamAnthropicTextToolUseAndBudgetHeaders(t *testing.T) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("X-Nullify-Gateway-Metered", "true")
 			w.Header().Set("X-Nullify-User-Budget-Warning", "true")
-			w.Header().Set("X-Nullify-User-Daily-Remaining-Usd", "1.25")
-			w.Header().Set("X-Nullify-User-Monthly-Remaining-Usd", "18.50")
+			w.Header().Set("X-Nullify-User-Daily-Remaining-Credits", "1.25")
+			w.Header().Set("X-Nullify-User-Monthly-Remaining-Credits", "18.5")
 
 			flusher := w.(http.Flusher)
 			frames := []string{
@@ -102,8 +102,8 @@ func TestClientStreamAnthropicTextToolUseAndBudgetHeaders(t *testing.T) {
 	require.Equal(t, Usage{InputTokens: 42, OutputTokens: 17}, res.Usage)
 	require.True(t, res.Budget.Metered)
 	require.True(t, res.Budget.Warning)
-	require.Equal(t, "1.25", res.Budget.DailyRemainingUSD)
-	require.Equal(t, "18.50", res.Budget.MonthlyRemainingUSD)
+	require.Equal(t, "1.25", res.Budget.DailyRemainingCredits)
+	require.Equal(t, "18.5", res.Budget.MonthlyRemainingCredits)
 	require.NotNil(t, seenTool)
 	require.Len(t, res.ToolCalls, 1)
 	require.Equal(t, "toolu_1", res.ToolCalls[0].ID)
@@ -211,7 +211,7 @@ func TestClientBudgetAndRateLimitErrors(t *testing.T) {
 				if tt.retryAfter != "" {
 					w.Header().Set("Retry-After", tt.retryAfter)
 				}
-				w.Header().Set("X-Nullify-User-Daily-Remaining-Usd", "0.00")
+				w.Header().Set("X-Nullify-User-Daily-Remaining-Credits", "0")
 				w.WriteHeader(tt.status)
 				_, _ = w.Write([]byte(tt.body))
 			}))

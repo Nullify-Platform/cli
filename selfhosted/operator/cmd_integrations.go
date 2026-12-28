@@ -218,6 +218,7 @@ type integrationOptions struct {
 	useAz, useTeamsCLI, useForgeCLI               bool
 	appDir, jiraSite, googleClientFile            string
 	adminGroup, adminSubject, oktaOrg, forgeEmail string
+	memberGroup, defaultRole                      string
 }
 
 // token is the credential of a flag that create uses once.
@@ -301,19 +302,22 @@ func integrationsCommand(s *settings) *cobra.Command {
 func ssoCommand(s *settings) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sso",
-		Short: "Connect your identity provider for sign-in (identity.mode oidc)",
+		Short: "Connect your identity provider for sign-in",
 	}
 	create := &cobra.Command{
-		Use:   "create <entra|okta|google|keycloak|oidc>",
+		Use:   "create <entra|okta|google|keycloak|oidc|saml|ldap>",
 		Short: "Register Nullify at your identity provider and sign people in through it",
 		Long: "create prints the redirect URIs and the steps of the provider (with --use-az for Entra ID or an Okta API token,\n" +
 			"it registers the application itself), asks for the client id and the client secret, writes the Secret and sets\n" +
 			"identity.mode oidc with the issuer, the client, the scopes and the required claims of the provider. It changes how\n" +
-			"everybody signs in: keep an administrator (--admin-group or --admin-subject) that the provider signs in.",
+			"everybody signs in: keep an administrator (--admin-group or --admin-subject) that the provider signs in.\n" +
+			"saml and ldap add a connector to the Dex of the release (identity.mode dex) and keep its other connectors.\n" +
+			"A person gets a role from --admin-group, --member-group or --default-role: without one, the sign-in is refused.",
 	}
 	for _, spec := range ssoSpecs {
 		create.AddCommand(integrationCreateCommand(s, spec))
 	}
+	create.AddCommand(ssoSAMLCommand(s), ssoLDAPCommand(s))
 	cmd.AddCommand(create)
 	return cmd
 }
@@ -505,7 +509,7 @@ func (spec integrationSpec) addFlags(set *pflag.FlagSet, o *integrationOptions, 
 func (run *integrationRun) addFlags(f *pflag.FlagSet, inbound bool) {
 	if inbound {
 		f.StringVar(&run.webhookHost, "webhook-host", "", "public DNS name of the webhook ingress (exposure.webhooks.host), when the release has none: Slack, Linear, Jira and Teams call the install from the internet")
-		f.StringVar(&run.webhookClass, "webhook-ingress-class", "", "IngressClass of your internet-facing ingress controller for the webhook host (exposure.webhooks.className; needed on oke, ack and onprem)")
+		f.StringVar(&run.webhookClass, "webhook-ingress-class", "", "IngressClass of your internet-facing ingress controller for the webhook host (exposure.webhooks.className; needed on aks, oke, ack and onprem)")
 		f.StringVar(&run.webhookAllowFrom, "webhook-allow-from", "", "CIDRs of the internet-facing load balancer or of the Pods of its controller, comma-separated (exposure.webhooks.allowFrom)")
 		f.StringVar(&run.webhookGateway, "webhook-gateway-parent", "", "internet-facing Gateway of the webhook host as namespace/name[/section] (exposure.webhooks.gateway.parentRefs), with ingress.mode gateway")
 		f.StringVar(&run.ingressPeerNamespace, "ingress-peer-namespace", "", "namespace of the private ingress controller Pods (ingress.allowFrom), when a public controller of the same kind serves the webhook host (default the usual namespace of the controller)")
@@ -629,8 +633,8 @@ func webhookRoute(o *integrationRun, e integrationEnv, values map[string]any) (m
 
 	platform := e.values.Platform
 	a := &answers{platform: platform, ingressMode: firstNonEmpty(e.values.Ingress.Mode, "ingress"),
-		ingressClass: firstNonEmpty(e.values.Ingress.ClassName, presetIngressClass(platform)),
 		webhookClass: firstNonEmpty(o.webhookClass, e.value("exposure.webhooks.className"))}
+	a.ingressClass = firstNonEmpty(e.values.Ingress.ClassName, a.preset().Ingress)
 	switch {
 	case a.ingressMode == "gateway":
 		if o.webhookGateway != "" {

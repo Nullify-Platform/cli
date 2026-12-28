@@ -781,8 +781,12 @@ func writePushHooks(hooks, original, self string, approval gitfirewall.Approval)
 }
 
 func writePushHooksWithOverride(hooks, original, self string, approval gitfirewall.Approval, overrideReason string) error {
+	scope, err := gitScopeArgs()
+	if err != nil {
+		return err
+	}
 	command := shellPath(filepath.ToSlash(self))
-	for _, arg := range gitScopeArgs() {
+	for _, arg := range scope {
 		command += " " + shellPath(arg)
 	}
 	command += " git"
@@ -852,8 +856,12 @@ func prepareCommitHooks(ctx context.Context, bin, self, dir string, commitFlags 
 }
 
 func writeCommitHooks(hooks, original, self, overrideReason string) error {
+	scope, err := gitScopeArgs()
+	if err != nil {
+		return err
+	}
 	command := shellPath(filepath.ToSlash(self))
-	for _, arg := range gitScopeArgs() {
+	for _, arg := range scope {
 		command += " " + shellPath(arg)
 	}
 	command += " git"

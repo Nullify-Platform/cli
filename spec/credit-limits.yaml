@@ -1,0 +1,341 @@
+openapi: 3.0.3
+components:
+  schemas:
+    EndpointsPersonalAIUsage:
+      properties:
+        measured:
+          type: boolean
+        reason:
+          description: Why the use of each person is not measured; absent when it is
+          enum:
+            - not_metered
+            - billing_unavailable
+          type: string
+      required:
+        - measured
+      type: object
+    EndpointsAILimitDefaults:
+      properties:
+        allowedModels:
+          items:
+            type: string
+          type: array
+        dailyLimitMicrocredits:
+          minimum: 0
+          nullable: true
+          type: integer
+        enabled:
+          type: boolean
+        enforcementMode:
+          enum:
+            - hard_block
+            - soft_warn
+          type: string
+        monthlyLimitMicrocredits:
+          minimum: 0
+          nullable: true
+          type: integer
+        softWarningPct:
+          format: int32
+          maximum: 100
+          minimum: 1
+          type: integer
+        updatedAt:
+          format: date-time
+          nullable: true
+          type: string
+        updatedBy:
+          type: string
+      required:
+        - softWarningPct
+        - enforcementMode
+        - allowedModels
+        - enabled
+      type: object
+    EndpointsPutAdminAILimitDefaultsInput:
+      properties:
+        allowedModels:
+          items:
+            type: string
+          type: array
+        dailyLimitMicrocredits:
+          minimum: 0
+          nullable: true
+          type: integer
+        enabled:
+          type: boolean
+        enforcementMode:
+          enum:
+            - hard_block
+            - soft_warn
+          type: string
+        monthlyLimitMicrocredits:
+          minimum: 0
+          nullable: true
+          type: integer
+        reason:
+          maxLength: 500
+          type: string
+        softWarningPct:
+          format: int32
+          maximum: 100
+          minimum: 1
+          type: integer
+      required:
+        - softWarningPct
+        - enforcementMode
+      type: object
+    EndpointsPutAdminUserAILimitOverrideInput:
+      properties:
+        allowedModels:
+          items:
+            type: string
+          type: array
+        dailyLimitMicrocredits:
+          minimum: 0
+          nullable: true
+          type: integer
+        enforcementMode:
+          enum:
+            - hard_block
+            - soft_warn
+          nullable: true
+          type: string
+        isBlocked:
+          type: boolean
+        monthlyLimitMicrocredits:
+          minimum: 0
+          nullable: true
+          type: integer
+        overrideUntil:
+          format: date-time
+          nullable: true
+          type: string
+        reason:
+          maxLength: 500
+          type: string
+        softWarningPct:
+          maximum: 100
+          minimum: 1
+          nullable: true
+          type: integer
+      type: object
+    EndpointsUserAILimitSummary:
+      properties:
+        allowedModels:
+          items:
+            type: string
+          type: array
+        bySource:
+          items:
+            $ref: '#/components/schemas/EndpointsUserAISpendBySource'
+          type: array
+        dailyLimitMicrocredits:
+          nullable: true
+          type: integer
+        dailySpentMicrocredits:
+          format: int64
+          type: integer
+        enforcementMode:
+          enum:
+            - hard_block
+            - soft_warn
+          type: string
+        hardBlocked:
+          type: boolean
+        hasOverride:
+          type: boolean
+        isBlocked:
+          type: boolean
+        monthlyLimitMicrocredits:
+          nullable: true
+          type: integer
+        monthlySpentMicrocredits:
+          format: int64
+          type: integer
+        overrideUntil:
+          format: date-time
+          nullable: true
+          type: string
+        reason:
+          type: string
+        softWarningActive:
+          type: boolean
+        softWarningPct:
+          format: int32
+          type: integer
+        updatedAt:
+          format: date-time
+          nullable: true
+          type: string
+        updatedBy:
+          type: string
+        userId:
+          type: string
+      required:
+        - userId
+        - dailySpentMicrocredits
+        - monthlySpentMicrocredits
+        - softWarningPct
+        - enforcementMode
+        - softWarningActive
+        - hardBlocked
+        - isBlocked
+        - allowedModels
+        - hasOverride
+      type: object
+    EndpointsUserAILimitsSelfStatusOutput:
+      properties:
+        allowedModels:
+          items:
+            type: string
+          type: array
+        bySource:
+          items:
+            $ref: '#/components/schemas/EndpointsUserAISpendBySource'
+          type: array
+        dailyLimitMicrocredits:
+          nullable: true
+          type: integer
+        dailyResetAt:
+          format: date-time
+          type: string
+        dailySpentMicrocredits:
+          format: int64
+          type: integer
+        enforcementMode:
+          enum:
+            - hard_block
+            - soft_warn
+          type: string
+        hardBlocked:
+          type: boolean
+        hasOverride:
+          type: boolean
+        isBlocked:
+          type: boolean
+        monthlyLimitMicrocredits:
+          nullable: true
+          type: integer
+        monthlyResetAt:
+          format: date-time
+          type: string
+        monthlySpentMicrocredits:
+          format: int64
+          type: integer
+        overrideUntil:
+          format: date-time
+          nullable: true
+          type: string
+        personalUsage:
+          $ref: '#/components/schemas/EndpointsPersonalAIUsage'
+        softWarningActive:
+          type: boolean
+        softWarningPct:
+          format: int32
+          type: integer
+        userId:
+          type: string
+      required:
+        - userId
+        - dailySpentMicrocredits
+        - monthlySpentMicrocredits
+        - softWarningPct
+        - enforcementMode
+        - softWarningActive
+        - hardBlocked
+        - isBlocked
+        - allowedModels
+        - hasOverride
+        - dailyResetAt
+        - monthlyResetAt
+        - bySource
+        - personalUsage
+      type: object
+    EndpointsUserAISpendBySource:
+      properties:
+        dailyMicrocredits:
+          format: int64
+          type: integer
+        monthlyMicrocredits:
+          format: int64
+          type: integer
+        source:
+          type: string
+      required:
+        - source
+        - dailyMicrocredits
+        - monthlyMicrocredits
+      type: object
+    ServiceUserAILimitEntry:
+      properties:
+        allowedModels:
+          items:
+            type: string
+          type: array
+        bySource:
+          items:
+            $ref: '#/components/schemas/EndpointsUserAISpendBySource'
+          type: array
+        dailyLimitMicrocredits:
+          nullable: true
+          type: integer
+        dailySpentMicrocredits:
+          format: int64
+          type: integer
+        email:
+          type: string
+        enforcementMode:
+          enum:
+            - hard_block
+            - soft_warn
+          type: string
+        hardBlocked:
+          type: boolean
+        hasOverride:
+          type: boolean
+        isBlocked:
+          type: boolean
+        monthlyLimitMicrocredits:
+          nullable: true
+          type: integer
+        monthlySpentMicrocredits:
+          format: int64
+          type: integer
+        name:
+          type: string
+        overrideUntil:
+          format: date-time
+          nullable: true
+          type: string
+        reason:
+          type: string
+        role:
+          type: string
+        softWarningActive:
+          type: boolean
+        softWarningPct:
+          format: int32
+          type: integer
+        updatedAt:
+          format: date-time
+          nullable: true
+          type: string
+        updatedBy:
+          type: string
+        userId:
+          type: string
+        username:
+          type: string
+      required:
+        - userId
+        - dailySpentMicrocredits
+        - monthlySpentMicrocredits
+        - softWarningPct
+        - enforcementMode
+        - softWarningActive
+        - hardBlocked
+        - isBlocked
+        - allowedModels
+        - hasOverride
+      type: object

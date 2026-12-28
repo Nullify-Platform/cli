@@ -22,6 +22,10 @@ import (
 
 const (
 	maxEntries = 200_000
+	// stagingPrefix starts the name of the directory that an import extracts into.
+	stagingPrefix = ".import-"
+	// oldCopySuffix goes between the version directory and the staging name, for the copy that an import replaces.
+	oldCopySuffix = ".old-"
 )
 
 // Options changes how Import finds the bundle signature files.
@@ -37,7 +41,7 @@ type Options struct {
 // Imported is an offline bundle in the release cache.
 type Imported struct {
 	Version string
-	// Architecture is the architecture of the images of the bundle, or empty when it has every architecture.
+	// Architecture is the architecture of the images of the bundle.
 	Architecture string
 	Dir          string
 	Manifest     *release.Manifest
@@ -49,21 +53,33 @@ type Imported struct {
 
 // Import checks the SHA-256 and the signature of the offline bundle at bundlePath, extracts it into the
 // release cache and checks release.json and the chart archive in it. The cache gets the bundle index when it
-// is newer than the cached index.
+// is newer than the cached index. One import runs at a time: it first removes what a stopped import left.
 func Import(ctx context.Context, bundlePath string, keys trust.KeySet, cache *release.Cache, opts Options) (*Imported, error) {
 	now := time.Now
 	if opts.Now != nil {
 		now = opts.Now
 	}
+	unlock, err := cache.LockImport()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if err := removeLeftovers(cache); err != nil {
+		return nil, err
+	}
+	bundleFile, err := os.Stat(bundlePath)
+	if err != nil {
+		return nil, fmt.Errorf("read the bundle: %w", err)
+	}
+	if err := release.CheckFreeSpace(cache.Root(), bundleFile.Size()); err != nil {
+		return nil, err
+	}
+
 	sum, bundleKey, err := checkBundle(ctx, bundlePath, keys, opts)
 	if err != nil {
 		return nil, err
 	}
-
-	if err := os.MkdirAll(cache.Root(), 0o700); err != nil {
-		return nil, fmt.Errorf("create %s: %w", cache.Root(), err)
-	}
-	staging, err := os.MkdirTemp(cache.Root(), ".import-")
+	staging, err := os.MkdirTemp(cache.Root(), stagingPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("create a staging directory: %w", err)
 	}
@@ -93,10 +109,8 @@ func Import(ctx context.Context, bundlePath string, keys trust.KeySet, cache *re
 		return nil, fmt.Errorf("verify the bundle: %w", err)
 	}
 	imported.Architecture = architecture
-	if architecture != "" {
-		if _, err := platformDigests(staging, imported.Manifest, architecture); err != nil {
-			return nil, err
-		}
+	if _, err := platformDigests(staging, imported.Manifest, architecture); err != nil {
+		return nil, err
 	}
 	index, err := storeIndex(staging, keys, now(), cache)
 	switch {
@@ -158,7 +172,7 @@ func checkBundle(ctx context.Context, bundlePath string, keys trust.KeySet, opts
 	if sum != want {
 		return sum, trust.Key{}, fmt.Errorf("%w: the bundle sha256 is %x, the sha256 file says %x", release.ErrDigestMismatch, sum, want)
 	}
-	key, err := keys.Verify(sum, sig)
+	key, err := keys.For(trust.PurposeRelease).Verify(sum, sig)
 	if err != nil {
 		return sum, trust.Key{}, fmt.Errorf("verify the bundle: %w", err)
 	}
@@ -422,7 +436,7 @@ func replaceDir(cache *release.Cache, version, staging string) (string, error) {
 
 	old := ""
 	if _, err := os.Stat(dst); err == nil {
-		old = dst + ".old-" + filepath.Base(staging)
+		old = dst + oldCopySuffix + filepath.Base(staging)
 		if err := os.Rename(dst, old); err != nil {
 			return "", fmt.Errorf("move the cached %s aside: %w", version, err)
 		}
@@ -439,4 +453,39 @@ func replaceDir(cache *release.Cache, version, staging string) (string, error) {
 		}
 	}
 	return dst, nil
+}
+
+// removeLeftovers removes the directories that a stopped import left in the cache. An old copy of a version whose
+// directory is missing is the only copy, so it goes back to its place. The caller has the import lock.
+func removeLeftovers(cache *release.Cache) error {
+	entries, err := os.ReadDir(cache.Root())
+	if err != nil {
+		return fmt.Errorf("read %s: %w", cache.Root(), err)
+	}
+	for _, entry := range entries {
+		leftover := filepath.Join(cache.Root(), entry.Name())
+		version, isOldCopy := oldCopyVersion(entry.Name())
+		if !entry.IsDir() || !isOldCopy && !strings.HasPrefix(entry.Name(), stagingPrefix) {
+			continue
+		}
+		if isOldCopy {
+			dir := filepath.Join(cache.Root(), version)
+			if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+				if err := os.Rename(leftover, dir); err != nil {
+					return fmt.Errorf("put the cached %s back: %w", version, err)
+				}
+				continue
+			}
+		}
+		if err := os.RemoveAll(leftover); err != nil {
+			return fmt.Errorf("remove %s of a stopped import: %w", leftover, err)
+		}
+	}
+	return nil
+}
+
+// oldCopyVersion returns the version of the directory name of a copy that an import moved aside.
+func oldCopyVersion(name string) (string, bool) {
+	version, _, found := strings.Cut(name, oldCopySuffix+stagingPrefix)
+	return version, found && release.ValidVersion(version)
 }

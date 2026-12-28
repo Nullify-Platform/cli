@@ -65,11 +65,11 @@ func checkServedCertificatesWithRoots(ctx context.Context, prober NetworkProber,
 		}
 		checked[u.Host] = true
 		address := net.JoinHostPort(u.Hostname(), firstNonEmpty(u.Port(), "443"))
-		r.add(servedCertificate(ctx, prober, u.Hostname(), address, now, roots))
+		r.add(servedCertificate(ctx, prober, u.Hostname(), address, values.ingressCertificateSource(), now, roots))
 	}
 	if len(es) == 0 {
 		if host, address, ok := domainEndpoint(values.Domain); ok {
-			r.add(servedCertificate(ctx, prober, host, address, now, roots))
+			r.add(servedCertificate(ctx, prober, host, address, values.ingressCertificateSource(), now, roots))
 		}
 	}
 }
@@ -89,7 +89,7 @@ func domainEndpoint(domain string) (string, string, bool) {
 	return u.Hostname(), net.JoinHostPort(u.Hostname(), firstNonEmpty(u.Port(), "443")), true
 }
 
-func servedCertificate(ctx context.Context, prober NetworkProber, host, address string, now time.Time, roots *x509.CertPool) checkResult {
+func servedCertificate(ctx context.Context, prober NetworkProber, host, address, source string, now time.Time, roots *x509.CertPool) checkResult {
 	check := "served certificate " + host
 	var chain []*x509.Certificate
 	config := &tls.Config{
@@ -118,7 +118,7 @@ func servedCertificate(ctx context.Context, prober NetworkProber, host, address 
 		return checkResult{check: check, status: statusFail, detail: "the certificate is valid only from " + leaf.NotBefore.UTC().Format(time.RFC3339),
 			fix: "serve a certificate that is valid now"}
 	}
-	result := certificateResult(check, leaf, now)
+	result := certificateResult(check, leaf, source, now)
 	if result.status != statusPass {
 		return result
 	}

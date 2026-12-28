@@ -241,8 +241,8 @@ func TestGitHubCreateForAnInstalledRelease(t *testing.T) {
 	require.NoError(t, err)
 	keyPEM := encodeRSAKeyPEM(t, key)
 	const (
-		earlier = `"appId":"111","appSlug":"nullify-old","clientId":"Iv1.old","installationId":"55"`
-		same    = `"appId":"999","appSlug":"nullify-acme","clientId":"Iv1.new","installationId":"101"`
+		earlier = `"appId":"111","appSlug":"nullify-old","clientId":"Iv1.old"`
+		same    = `"appId":"999","appSlug":"nullify-acme","clientId":"Iv1.new"`
 		dex     = `{"mode":"dex","dex":{"connectors":[{"type":"ldap","id":"l"},{"type":"github","id":"github","config":{"clientID":"Iv1.old","clientSecret":"$GITHUB_CLIENT_SECRET"}}]}}`
 		dexSet  = `'identity.dex.connectors=[{"id":"l","type":"ldap"},{"config":{"clientID":"Iv1.new","clientSecret":"$GITHUB_CLIENT_SECRET"},"id":"github","type":"github"}]'`
 		dexKey  = `{"mode":"dex","dex":{"connectors":[{"type":"ldap","config":{"bindPW":"made-dex-value"}},{"type":"github","config":{"clientID":"Iv1.old","clientSecret":"$GITHUB_CLIENT_SECRET"}}]}}`
@@ -250,7 +250,7 @@ func TestGitHubCreateForAnInstalledRelease(t *testing.T) {
 		fromEnv = `{"mode":"dex","dex":{"connectors":[{"type":"github","config":{"clientID":"$GITHUB_CLIENT_ID","clientSecret":"${GITHUB_CLIENT_SECRET}"}}]}}`
 		folded  = `{"mode":"dex","dex":{"connectors":[{"type":"github","config":{"clientId":"Iv1.new","clientSecret":"$GITHUB_CLIENT_SECRET"}}]}}`
 		again   = "Next: nullify selfhosted github create --apply --kube-context prod --no-browser --org acme"
-		adopt   = `config set --kube-context prod 'github.appId="999"' 'github.appSlug="nullify-acme"' 'github.clientId="Iv1.new"' 'github.installationId="101"' --apply`
+		adopt   = `config set --kube-context prod 'github.appId="999"' 'github.appSlug="nullify-acme"' 'github.clientId="Iv1.new"' --apply`
 	)
 	made := []string{"POST /app-manifests/good/conversions", "PATCH /app/hook/config"}
 	for _, tt := range []struct {
@@ -344,9 +344,8 @@ func TestUpdateValuesOutputGitHub(t *testing.T) {
 		wantErr            error
 	}{
 		{name: "an empty file", want: "github:\n  enabled: true\n  appId: \"999\"\n" + settings},
-		{name: "comments and other settings stay", before: "# our install\nplatform: eks # EKS\ngithub:\n  # the App\n  appId: \"111\" # old\n  installationId: \"55\"\n  baseURL: https://ghes.example\n  custom: 1\n",
+		{name: "comments and other settings stay", before: "# our install\nplatform: eks # EKS\ngithub:\n  # the App\n  appId: \"111\" # old\n  baseURL: https://ghes.example\n  custom: 1\n",
 			want: "# our install\nplatform: eks # EKS\ngithub:\n  # the App\n  appId: \"999\" # old\n  custom: 1\n  enabled: true\n" + settings},
-		{name: "the installation of the same App stays", before: "github:\n  appId: \"999\"\n  installationId: \"55\"\n", want: "github:\n  appId: \"999\"\n  installationId: \"55\"\n  enabled: true\n" + settings},
 		{name: "an alias is refused", before: "a: &a {enabled: true}\ngithub: *a\n", want: "a: &a {enabled: true}\ngithub: *a\n", wantErr: ErrInvalidOption},
 		{name: "the sign-in gets the client id", before: "identity:\n  dex:\n    connectors:\n      - type: github\n        config:\n          clientID: Iv1.old # App\n",
 			want: "identity:\n  dex:\n    connectors:\n      - type: github\n        config:\n          clientID: Iv1.new # App\ngithub:\n  enabled: true\n  appId: \"999\"\n" + settings},

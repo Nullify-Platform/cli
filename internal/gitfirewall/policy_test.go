@@ -122,29 +122,90 @@ func TestGitPolicyFetchUnavailable(t *testing.T) {
 }
 
 func TestGitDestination(t *testing.T) {
-	for raw, want := range map[string]string{
-		"git@github.com:Acme/One.git":                  "github.com/acme/one",
-		"ssh://git@github.com/Acme/Two.git":            "github.com/acme/two",
-		"https://gitlab.com/team/child/repo.git":       "gitlab.com/team/child/repo",
-		"https://dev.azure.com/team/project/_git/repo": "dev.azure.com/team/project/repo",
-		"git@ssh.dev.azure.com:v3/team/project/repo":   "dev.azure.com/team/project/repo",
-	} {
-		require.Equal(t, want, Repository(raw))
-		require.True(t, approved(want, "github.com/ACME,gitlab.com/team/child,dev.azure.com/team/project"))
+	tests := []struct {
+		name, remote, want string
+	}{
+		{"GitHub", "git@github.com:Acme/One.git", "github.com/acme/one"},
+		{"GitHub SSH URL", "ssh://git@github.com/Acme/Two.git", "github.com/acme/two"},
+		{"GitHub dot repository", "https://github.com/acme/.github", "github.com/acme/.github"},
+		{"GitLab subgroup", "https://gitlab.com/team/child/repo.git", "gitlab.com/team/child/repo"},
+		{"GitLab with its own SSH port", "ssh://git@gitlab.example.com:2222/team/repo.git", "gitlab.example.com:2222/team/repo"},
+		{"Bitbucket Cloud with a user", "https://jane@bitbucket.org/Team/repo.git", "bitbucket.org/team/repo"},
+		{"Bitbucket Data Center HTTPS", "https://bitbucket.example.com/scm/PROJ/repo.git", "bitbucket.example.com/scm/PROJ/repo"},
+		{"Bitbucket Data Center SSH", "ssh://git@bitbucket.example.com:7999/PROJ/repo.git", "bitbucket.example.com:7999/PROJ/repo"},
+		{"Bitbucket Data Center personal repository", "ssh://git@bitbucket.example.com:7999/~jane/repo.git", "bitbucket.example.com:7999/~jane/repo"},
+		{"Azure DevOps", "https://dev.azure.com/team/project/_git/repo", "dev.azure.com/team/project/repo"},
+		{"Azure DevOps with a user and a space", "https://team@dev.azure.com/team/My%20Project/_git/repo", "dev.azure.com/team/My Project/repo"},
+		{"Azure DevOps SSH", "git@ssh.dev.azure.com:v3/team/project/repo", "dev.azure.com/team/project/repo"},
+		{"Azure DevOps old host", "https://team.visualstudio.com/project/_git/repo", "dev.azure.com/team/project/repo"},
+		{"Azure DevOps Server", "https://tfs.example.com/tfs/Main/project/_git/repo", "tfs.example.com/tfs/Main/project/repo"},
+		{"short host name", "https://gitserver:8443/team/repo", "gitserver:8443/team/repo"},
+		{"IP address", "https://192.0.2.10/team/repo", "192.0.2.10/team/repo"},
+		{"another port of a known host", "https://github.com:8443/acme/name", "github.com:8443/acme/name"},
+		{"host after a user", "https://github.com@evil.example/acme/name", "evil.example/acme/name"},
+		{"git protocol", "git://github.com/acme/name", ""},
+		{"plain http", "http://github.com/acme/name", ""},
+		{"password", "https://jane:token@github.com/acme/name", ""},
+		{"another SSH user", "ssh://jane@git.example.com/acme/name", ""},
+		{"parent folder", "https://github.com/acme/../evil/repo", ""},
+		{"encoded parent folder", "git@github.com:acme/%2e%2e", ""},
+		{"encoded slash", "https://github.com/acme%2Fevil/repo", ""},
+		{"query", "https://github.com/acme/repo?next=x", ""},
+		{"extra GitHub path", "git@github.com:acme/a/b", ""},
+		{"Azure path on GitHub", "https://github.com/acme/_git/repo", ""},
+		{"no owner", "https://git.example.com/repo", ""},
+		{"local path", "/tmp/example", ""},
 	}
-	for _, raw := range []string{
-		"git://github.com/acme/name", "http://github.com/acme/name", "https://github.com:8443/acme/name",
-		"https://github.com@evil.example/acme/name", "https://token@github.com/acme/name",
-		"https://github.com/acme/../evil/repo", "https://github.com/acme/repo?next=x",
-		"git@github.com:acme/a/b", "git@github.com:acme/%2e%2e", "/tmp/example",
-	} {
-		require.Empty(t, Repository(raw))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, Repository(tt.remote))
+		})
 	}
-	require.False(t, approved("github.com/acme-fork/repo", "github.com/acme"))
-	require.False(t, approved("gitlab.com/team/child/repo", "gitlab.com/team"))
-	require.False(t, approved("github.com.evil.example/acme/repo", "github.com/acme"))
+}
+
+func TestApprovedOwner(t *testing.T) {
+	const owners = "github.com/ACME, gitlab.com/team/child, dev.azure.com/team/My Project, bitbucket.example.com/scm/PROJ, bitbucket.example.com:7999/PROJ"
+	tests := []struct {
+		repo string
+		want bool
+	}{
+		{"github.com/acme/one", true},
+		{"gitlab.com/team/child/repo", true},
+		{"dev.azure.com/team/My Project/repo", true},
+		{"bitbucket.example.com/scm/PROJ/repo", true},
+		{"bitbucket.example.com:7999/PROJ/repo", true},
+		{"bitbucket.example.com/PROJ/repo", false},
+		{"github.com:8443/acme/one", false},
+		{"github.com/acme-fork/repo", false},
+		{"gitlab.com/team/repo", false},
+		{"github.com.evil.example/acme/repo", false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.repo, func(t *testing.T) {
+			require.Equal(t, tt.want, approved(tt.repo, owners))
+		})
+	}
 	require.True(t, employee("user@EXAMPLE.org", "example.org"))
 	require.False(t, employee("user@external.example.org", "example.org"))
+}
+
+// testdata/owners.json is a copy of hyperdrive/pkg/endpoints/testdata/git_firewall_owners.json in the platform
+// repository, which the server and the web app test.
+func TestValidOwner(t *testing.T) {
+	data, err := os.ReadFile("testdata/owners.json")
+	require.NoError(t, err)
+	var cases []struct {
+		Entry string `json:"entry"`
+		Valid bool   `json:"valid"`
+	}
+	require.NoError(t, json.Unmarshal(data, &cases))
+	require.NotEmpty(t, cases)
+	for _, tt := range cases {
+		t.Run(tt.Entry, func(t *testing.T) {
+			require.Equal(t, tt.Valid, validOwner(tt.Entry))
+		})
+	}
 }
 
 func TestGitPolicyForwardCompatibleUnknownFields(t *testing.T) {

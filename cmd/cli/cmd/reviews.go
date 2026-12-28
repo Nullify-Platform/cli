@@ -18,6 +18,7 @@ import (
 var (
 	errInvalidPullRequest = errors.New("invalid pull request number")
 	errNoExemption        = errors.New("no active exemption")
+	errRescanFailed       = errors.New("some repositories were not scanned again")
 )
 
 var prReviewsCmd = &cobra.Command{
@@ -222,12 +223,69 @@ var scanRepositoryCmd = &cobra.Command{
 			}
 			return c.CreateOrchestratorRepositoriesRepositoryIdScans(ctx, in)
 		}, func(out *models.EndpointsStartRepositoryScanOutput) string {
-			if out.Queued != nil && *out.Queued {
+			if value(out.WaitsForSetup) {
+				return "The scan of " + output.Cell(out.Branch, 0) + " starts by itself when setup of the organization ends."
+			}
+			if value(out.Queued) {
 				return "The scan of " + output.Cell(out.Branch, 0) + " is queued."
 			}
 			return fmt.Sprintf("Scanning %s at %s, run %s.", output.Cell(out.Branch, 0), output.Cell(out.CommitSha, 0), output.Cell(out.RunID, 0))
 		})
 	},
+}
+
+var scanRescanFailedCmd = &cobra.Command{
+	Use:   "rescan-failed",
+	Args:  noScanArgs,
+	Short: "Scan the repositories again whose last scan failed or did not finish",
+	Long: "Scan the default branch again of each repository whose last scan failed, was held or is not complete. " +
+		"The command exits with code 1 when a scan could not start.",
+	Example: `  nullify scan rescan-failed
+  nullify scan rescan-failed --service sca --limit 50`,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		services, err := changedChoices(cmd.Flags(), "service", scanServices)
+		if err != nil {
+			return usageError("%w", err)
+		}
+		in := api.CreateOrchestratorScansRescanFailedInput{Limit: changedInt(cmd.Flags(), "limit")}
+		for _, service := range services {
+			in.Services = append(in.Services, models.EndpointsRepositoryScanService(service))
+		}
+
+		failed := 0
+		err = runWrite(cmd, func(ctx context.Context, c *api.Client) (*models.EndpointsPostRescanFailedScansOutput, error) {
+			out, err := c.CreateOrchestratorScansRescanFailed(ctx, in)
+			if err != nil {
+				return nil, err
+			}
+			failed = value(out.ErrorCount)
+			return out, nil
+		}, rescanResult)
+		if err != nil {
+			return err
+		}
+		if failed > 0 {
+			return withExitCode(ExitFindings, errRescanFailed)
+		}
+		return nil
+	},
+}
+
+func rescanResult(out *models.EndpointsPostRescanFailedScansOutput) string {
+	if value(out.TotalCandidates) == 0 {
+		return "No repository needs another scan."
+	}
+
+	var text strings.Builder
+	fmt.Fprintf(&text, "Repositories that need another scan: %d. Selected: %d. Started: %d. Already running: %d. Skipped: %d. Failed: %d.",
+		value(out.TotalCandidates), value(out.SelectedCount), value(out.DispatchedCount),
+		value(out.AlreadyRunningCount), value(out.SkippedCount), value(out.ErrorCount))
+	for _, candidate := range out.Candidates {
+		if candidate.Error != nil {
+			fmt.Fprintf(&text, "\n%s: %s", output.Cell(candidate.RepositoryID, 0), output.Cell(*candidate.Error, 500))
+		}
+	}
+	return text.String()
 }
 
 func init() {
@@ -247,9 +305,11 @@ func init() {
 	prReviewsExemptCmd.Flags().String("head-sha", "", "Newest commit of the pull request, as you checked it")
 	_ = prReviewsExemptCmd.MarkFlagRequired("head-sha")
 	scanRepositoryCmd.Flags().StringSlice("type", nil, "Scanners to run: "+strings.Join(scanServices, ", ")+" (default all)")
+	scanRescanFailedCmd.Flags().StringSlice("service", nil, "Scanners to run: "+strings.Join(scanServices, ", ")+" (default: the scanners that failed)")
+	scanRescanFailedCmd.Flags().Int("limit", 0, "Most repositories to scan again, at most 100 (default 20)")
 
-	addDryRunFlag(prReviewsStartCmd, prReviewsExemptCmd, prReviewsUnexemptCmd, scanRepositoryCmd)
+	addDryRunFlag(prReviewsStartCmd, prReviewsExemptCmd, prReviewsUnexemptCmd, scanRepositoryCmd, scanRescanFailedCmd)
 	prReviewsCmd.AddCommand(prReviewsListCmd, prReviewsStartCmd, prReviewsExemptCmd, prReviewsUnexemptCmd, prReviewsExemptionsCmd)
-	scanCmd.AddCommand(scanRepositoryCmd)
+	scanCmd.AddCommand(scanRepositoryCmd, scanRescanFailedCmd)
 	rootCmd.AddCommand(prReviewsCmd)
 }

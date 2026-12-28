@@ -65,7 +65,7 @@ func TestJobsBeforeHelmNeedNoObjectOfTheNewChart(t *testing.T) {
 		{name: "up, with the migrations in a hook", mode: "hook", render: migration(migrateUp), wantName: "^nullify-migrate$"},
 		{name: "reset-runtime", mode: "hook", render: migration(migrateResetRuntime), wantName: "^nullify-migrate-reset-runtime-[0-9a-f]{6}$"},
 		{name: "restore", mode: "job", wantName: "^nullify-restore-20261223t023000z$", render: func(t *testing.T) (*chartJob, error) {
-			return planStamp(t.Context(), testKube(), restoreOptions{chart: chartSource{ref: "/chart"}, stamp: "20261223T023000Z"})
+			return planStamp(t.Context(), testKube(), chartSource{ref: "/chart"}, "20261223T023000Z", false)
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -101,7 +101,7 @@ func TestJobBeforeHelmKeepsAPriorityClassOfTheCluster(t *testing.T) {
 	_, plan := chartObjects(t, "job-new")
 	fakeToolsWithInput(t, []response{{match: "helm*--dry-run=client*", out: plan}, {match: "kubectl*get priorityclass nullify.nullify.platform *", out: "priorityclass.scheduling.k8s.io/nullify.nullify.platform\n"}})
 
-	j, err := planStamp(t.Context(), testKube(), restoreOptions{chart: chartSource{ref: "/chart"}, stamp: "20261223T023000Z"})
+	j, err := planStamp(t.Context(), testKube(), chartSource{ref: "/chart"}, "20261223T023000Z", false)
 
 	require.NoError(t, err)
 	require.Contains(t, string(j.manifest), `"priorityClassName":"nullify.nullify.platform"`)
@@ -210,6 +210,45 @@ func TestDoctorPassesAMigrationThatRanAgain(t *testing.T) {
 
 			require.Len(t, r.results, 1)
 			require.Equal(t, tt.want, r.results[0].status)
+		})
+	}
+}
+
+// restoreJobPlan is a dry run of helm with the restore Job of component.
+func restoreJobPlan(t *testing.T, component string) string {
+	t.Helper()
+	plan, err := json.Marshal(helmPlan{Manifest: "kind: Job\nmetadata:\n  name: nullify-" + component + "\nspec:\n  template:\n    spec:\n      containers: [{name: restore}]\n"})
+	require.NoError(t, err)
+	return string(plan)
+}
+
+func TestCheckStampReadsTheBackupInTheCluster(t *testing.T) {
+	const stamp = "20261223T023000Z"
+	const complete = `{"status":{"conditions":[{"type":"Complete","status":"True"}]}}`
+	for _, tt := range []struct {
+		name    string
+		job     string
+		log     string
+		want    backupManifest
+		wantErr error
+	}{
+		{name: "a complete backup", job: complete, log: "[pod/x/download] ok\n[pod/x/restore] NULLIFY-BACKUP {\"release\":\"nullify\",\"databases\":[\"nullify\"],\"keySecrets\":true}\n",
+			want: backupManifest{Release: "nullify", Databases: []string{"nullify"}, KeySecrets: true}},
+		{name: "a damaged backup", job: `{"status":{"conditions":[{"type":"Failed","status":"True"}]}}`, log: "[pod/x/restore] cannot read the dump\n", wantErr: ErrCommand},
+		{name: "a log without the result", job: complete, wantErr: ErrCommand},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := fakeTools(t, []response{
+				{match: "helm*--dry-run=client*", out: restoreJobPlan(t, "restore-20261223t023000z-check")},
+				{match: "kubectl*get job *", out: tt.job},
+				{match: "kubectl*logs job/*", out: tt.log},
+			})
+
+			got, err := checkStamp(t.Context(), testKube(), chartSource{ref: "/chart"}, stamp, "5m")
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.want, got)
+			require.Contains(t, strings.Join(loggedCalls(t, calls), "\n"), "--set advanced.backup.restore.stamp="+stamp+" --set advanced.backup.restore.checkOnly=true")
 		})
 	}
 }

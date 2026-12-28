@@ -103,10 +103,14 @@ func TestGuestNullifyAgentCallsTheModelRelayWithoutACredential(t *testing.T) {
 
 // toolTurn is a model reply that reads path with the read tool.
 func toolTurn(path string) string {
-	input, _ := json.Marshal(map[string]string{"file_path": path})
+	return localToolTurn("read", map[string]string{"file_path": path})
+}
+
+func localToolTurn(tool string, params map[string]string) string {
+	input, _ := json.Marshal(params)
 	partial, _ := json.Marshal(string(input))
 	return "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":10}}}\n\n" +
-		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"read\"}}\n\n" +
+		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"" + tool + "\"}}\n\n" +
 		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":" + string(partial) + "}}\n\n" +
 		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
 		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":5}}\n\n" +
@@ -227,7 +231,7 @@ func gatewayStub(t *testing.T, mintStatus int, relay *modelRelay) *httptest.Serv
 			return
 		}
 		w.WriteHeader(mintStatus)
-		_ = json.NewEncoder(w).Encode(map[string]any{"token": "gateway-token", "gatewayUrl": server.URL, "allowedModels": []string{"claude-example"},
+		_ = json.NewEncoder(w).Encode(map[string]any{"token": "gateway-token", "gatewayUrl": server.URL, "servedModels": []string{"claude-example"},
 			"expiresAt": time.Now().Add(time.Hour)})
 	}))
 	t.Cleanup(server.Close)
@@ -331,6 +335,55 @@ func TestGatewayNullifyAgentToolsOnALaptopAndAServer(t *testing.T) {
 			}
 			require.Equal(t, wantAsks, asks)
 			require.Contains(t, strings.ToLower(second), tc.wantResult)
+		})
+	}
+}
+
+func TestNullifyAgentSessionCommandPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		guest, skip bool
+	}{
+		{"machine default", false, false},
+		{"machine skip", false, true},
+		{"sandbox default", true, false},
+		{"sandbox skip", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("NULLIFY_TOKEN", "")
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			require.NoError(t, os.Mkdir(filepath.Join(root, ".git"), 0o700))
+			require.NoError(t, permissions.Trust(home, root))
+			relay := &modelRelay{replies: []string{localToolTurn("shell", map[string]string{"command": "printf verified > result.txt"}), textTurn}}
+			start := daemon.NullifyStart{WorkDir: root, Scope: root, SkipPermissions: tc.skip}
+			var setup daemon.NullifySetup
+			if tc.guest {
+				server := httptest.NewServer(relay)
+				t.Cleanup(server.Close)
+				g := daemon.Guest{Workspace: root, Start: daemon.GuestStart{Mode: agentwire.ModeCoding, Backend: daemon.AgentNullify}, ModelURLs: map[string]string{daemon.ProviderAnthropic: server.URL + "/anthropic"}}
+				start.Model = "claude-example"
+				setup, err = guestNullifyAgent(g)(t.Context(), start)
+			} else {
+				server := gatewayStub(t, http.StatusOK, relay)
+				setup, err = openGatewayNullifyAgent(t.Context(), gatewayNullifyFor(t, server, nil), start)
+			}
+			require.NoError(t, err)
+			t.Cleanup(setup.Agent.Close)
+			require.Empty(t, setup.LocalToolsOff)
+			asks, second := relay.turn(t, setup.Agent, "Write result.txt.")
+			path := filepath.Join(root, "result.txt")
+			if tc.skip {
+				require.Empty(t, asks)
+				got, err := os.ReadFile(path)
+				require.NoError(t, err, second)
+				require.Equal(t, "verified", string(got))
+			} else {
+				require.Len(t, asks, 1, second)
+				require.NoFileExists(t, path)
+			}
 		})
 	}
 }

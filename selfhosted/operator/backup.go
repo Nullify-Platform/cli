@@ -19,10 +19,14 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/nullify-platform/cli/selfhosted/release"
 )
 
 type backupOptions struct {
-	chart         chartSource
+	chart chartSource
+	// values are the values files of a release that Helm does not know.
+	values        []string
 	recipient     string
 	output        string
 	skipDatabases bool
@@ -40,24 +44,37 @@ type backupOptions struct {
 	// stopImport accepts that quiesce stops the first vulnerability data
 	// import.
 	stopImport bool
+	// stopWork accepts that quiesce stops running scans and tasks.
+	stopWork bool
+	// syncOff is the word of the operator that no GitOps tool syncs the release.
+	syncOff bool
 }
 
-// backupManifest is release.json of a backup directory.
+// backupManifest is release.json of a backup directory. A scheduled backup has
+// no revision of Helm and no context.
 type backupManifest struct {
-	Release      string    `json:"release"`
-	Namespace    string    `json:"namespace"`
-	Context      string    `json:"context"`
-	Revision     int       `json:"revision"`
-	Chart        string    `json:"chart"`
-	ChartVersion string    `json:"chartVersion"`
-	AppVersion   string    `json:"appVersion"`
-	CreatedAt    time.Time `json:"createdAt"`
-	Databases    []string  `json:"databases"`
+	Release       string    `json:"release"`
+	Namespace     string    `json:"namespace"`
+	Context       string    `json:"context"`
+	Revision      int       `json:"revision"`
+	Chart         string    `json:"chart"`
+	ChartVersion  string    `json:"chartVersion"`
+	AppVersion    string    `json:"appVersion"`
+	CreatedAt     time.Time `json:"createdAt"`
+	Databases     []string  `json:"databases"`
+	InstallID     string    `json:"installId,omitempty"`
+	RuntimeParams bool      `json:"runtimeParams,omitempty"`
+	// KeySecrets is true when the backup holds the key Secrets of the release.
+	KeySecrets bool `json:"keySecrets"`
 }
 
 // secretsFile is the key Secrets of the release in a backup directory,
 // encrypted by the chart's export-secrets.sh to the operator's certificate.
 const secretsFile = "secrets.cms"
+
+// runtimeParamsFile is the dump of the table runtime_params of a separate
+// runtime server (postgresql.external.hosts.runtime), which holds the key rings.
+const runtimeParamsFile = "runtime-params.dump"
 
 // bucketsFile names the buckets whose files the backup does not hold.
 const bucketsFile = "buckets.json"
@@ -71,8 +88,7 @@ type backupBuckets struct {
 	BackupBucket string            `json:"backupBucket,omitempty"`
 }
 
-// backup writes a local backup directory of the release, or runs the chart's
-// backup CronJob once.
+// backup writes a local backup directory of the release.
 func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 	values, err := installedRelease(ctx, k)
 	if err != nil {
@@ -86,19 +102,14 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 			return err
 		}
 	}
-	leftOut := ""
-	if server := values.runtimeServer(); server != "" && (!o.skipDatabases || values.postgresTokenAuth()) {
-		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s. %s\n", runtimeServerNote(server), runtimeCopyAdvice(values, o.output))
-		leftOut = ", without the runtime database on " + server
-	}
-	if o.inCluster {
-		return backupInCluster(ctx, k, values, o.timeout)
-	}
 	if !o.skipDatabases && !o.underLease && !o.quiesce {
 		_, _ = fmt.Fprintf(k.stderr, "WARNING: %s\n", runningBackupWarning(k.release))
 	}
 	if err := checkBackupTarget(ctx, o); err != nil {
 		return err
+	}
+	if server := values.runtimeServer(); server != "" && values.postgresTokenAuth() {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: take the provider snapshots of the app server %s and of the runtime server %s at the same time: the runtime server holds the key rings of the credentials\n", values.facts.PostgresHost, server)
 	}
 	staging, createdOutput, err := stageBackup(o.output)
 	if err != nil {
@@ -123,9 +134,12 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 	if err != nil {
 		return err
 	}
-	userValues, err := k.helm(ctx, "get", "values", k.release, "--output", "yaml")
+	if manifest.InstallID, err = savedInstallID(ctx, k, values); err != nil {
+		return err
+	}
+	userValues, err := savedValues(ctx, k, o.values)
 	if err != nil {
-		return fmt.Errorf("read values of release %s: %w", k.release, err)
+		return err
 	}
 	if err := writePrivate(filepath.Join(staging, "values.yaml"), userValues); err != nil {
 		return err
@@ -159,6 +173,7 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 		if err != nil {
 			return err
 		}
+		manifest.RuntimeParams = values.runtimeServer() != ""
 	}
 	if err := writeJSON(filepath.Join(staging, "release.json"), manifest); err != nil {
 		return err
@@ -171,10 +186,10 @@ func backup(ctx context.Context, k *kube, o backupOptions) (err error) {
 		return err
 	}
 
-	_, _ = fmt.Fprintf(k.stdout, "backup of release %s revision %d written to %s: key Secrets encrypted to %s, %d databases%s\n",
-		k.release, manifest.Revision, o.output, o.recipient, len(manifest.Databases), leftOut)
+	_, _ = fmt.Fprintf(k.stdout, "backup of release %s revision %d written to %s: key Secrets encrypted to %s, %d databases\n",
+		k.release, manifest.Revision, o.output, o.recipient, len(manifest.Databases))
 	_, _ = fmt.Fprintln(k.stdout, "The database dumps are not encrypted: store the directory encrypted. Back up the buckets in "+
-		"buckets.json with the object store's own tooling, and keep the Secrets you supplied (AI key, SCM, OIDC) yourself.")
+		"buckets.json with the object store's own tooling.")
 	return nil
 }
 
@@ -190,6 +205,9 @@ func runningBackupWarning(release string) string {
 // local backup and starts the workloads again, so that the dumps of the
 // databases agree with each other.
 func quiescedBackup(ctx context.Context, k *kube, o backupOptions) error {
+	if err := refuseGitOpsRecovery(ctx, k, recoverMaintenance, o.syncOff); err != nil {
+		return err
+	}
 	values, err := installedRelease(ctx, k)
 	if err != nil {
 		return err
@@ -208,6 +226,11 @@ func quiescedBackup(ctx context.Context, k *kube, o backupOptions) error {
 	}
 	if !o.stopImport {
 		if err := refuseRunningImport(ctx, k); err != nil {
+			return err
+		}
+	}
+	if !o.stopWork {
+		if err := refuseRunningWork(ctx, k, values); err != nil {
 			return err
 		}
 	}
@@ -292,7 +315,7 @@ func dumpedDatabases(values *chartValues, o backupOptions) ([]string, string) {
 // database and what that means for a rollback.
 func vulnDatabaseNote(database string) string {
 	return fmt.Sprintf("the backup leaves out the vulnerability database %s: the vulnerability data snapshot or import makes it again. "+
-		"A rollback to this backup keeps that database as the upgrade leaves it. To include it, pass --backup-include-vuln-database", database)
+		"A rollback to this backup keeps that database as the upgrade leaves it", database)
 }
 
 func checkBackupMode(values *chartValues, options backupOptions, skipFlag string) error {
@@ -325,92 +348,6 @@ func checkDatabaseLayout(values *chartValues) error {
 		}
 	}
 	return nil
-}
-
-// runtimeServerNote tells what a backup, restore or rollback does not do for
-// the database of the runtime tables on server. The dumps leave it out, so a
-// restore does not replay its queues and sessions, and never puts older key
-// rings over the live ones.
-func runtimeServerNote(server string) string {
-	return fmt.Sprintf("the backup does not hold the runtime database on %s (postgresql.external.hosts.runtime). "+
-		"That database has the key rings of a key rotation (advanced.keys.rings): without them, nobody can read the credentials that they encrypt. "+
-		"A restore or rollback keeps its key rings, queues and sessions and the schema of the newest migrations, which the earlier release must read. "+
-		"Load a copy of that database only when that server is lost, never in a normal rollback: older key rings cannot read newer credentials", server)
-}
-
-// runtimeRestoreNote is runtimeServerNote for a restore. A release that is not
-// installed can get a new runtime server, which has no key rings.
-func runtimeRestoreNote(server string, installed bool) string {
-	if installed {
-		return runtimeServerNote(server)
-	}
-	return fmt.Sprintf("the backup does not hold the runtime database of its installation, and this restore uses the one on %s (postgresql.external.hosts.runtime). "+
-		"That database has the key rings of a key rotation (advanced.keys.rings): without them, nobody can read the credentials that they encrypt. "+
-		"If %s is a new server and advanced.keys.rings is not empty, load the table runtime_params of the dump of the old runtime database into it when the migration Job of this restore is complete, and restart the workloads. "+
-		"Never load it into a server that still has its key rings", server, server)
-}
-
-// runtimeCopyAdvice tells how to save what runtimeServerNote names, next to the
-// backup in dir.
-func runtimeCopyAdvice(values *chartValues, dir string) string {
-	const when = "directly after each backup, and before you start an upgrade, and keep it together with the backup"
-	external := values.PostgreSQL.External
-	if values.postgresTokenAuth() {
-		return "Take a provider snapshot of that server " + when
-	}
-
-	mode := firstNonEmpty(external.SSLMode, "verify-full")
-	connection := "host=" + conninfoValue(external.Hosts.Runtime) + " port=" + conninfoValue(firstNonEmpty(string(external.Port), "5432")) +
-		" user=" + conninfoValue(firstNonEmpty(external.OwnerUser, "postgres")) + " dbname=" + conninfoValue(firstNonEmpty(values.Advanced.PostgreSQL.Databases.App, "nullify")) +
-		" sslmode=" + conninfoValue(mode)
-	var files []string
-	if strings.HasPrefix(mode, "verify-") {
-		connection += " sslrootcert=server-ca.pem"
-		files = append(files, "server-ca.pem is the CA certificate of the server")
-	}
-	if external.ClientCertSecret != "" {
-		connection += " sslcert=client.crt sslkey=client.key"
-		files = append(files, "client.crt and client.key are tls.crt and tls.key of Secret "+external.ClientCertSecret)
-	}
-
-	advice := "Make a dump of that database " + when + ". Run this on a machine that reaches the server, with the pg_dump of the PostgreSQL major version of the server"
-	if len(files) > 0 {
-		advice += " (" + strings.Join(files, "; ") + ")"
-	}
-	return fmt.Sprintf("%s. It asks for the password: pg_dump --format=custom --file=%s --dbname=%s", advice, shellWord(runtimeDumpFile(dir)), shellWord(connection))
-}
-
-// runtimeDumpFile is the file next to the backup in dir for the dump of the
-// runtime database.
-func runtimeDumpFile(dir string) string {
-	if dir == "" {
-		return "nullify-runtime.dump"
-	}
-	if absolute, err := filepath.Abs(dir); err == nil {
-		dir = absolute
-	}
-	return filepath.Clean(dir) + "-runtime.dump"
-}
-
-// conninfoValue quotes value for a libpq connection string.
-func conninfoValue(value string) string {
-	if !strings.ContainsAny(value, ` '\`) {
-		return value
-	}
-	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(value) + "'"
-}
-
-// savedValues returns the values that the backup in dir holds.
-func savedValues(dir string) (*chartValues, error) {
-	data, err := os.ReadFile(filepath.Join(dir, "values.yaml"))
-	if err != nil {
-		return nil, fmt.Errorf("read the values of the backup: %w", err)
-	}
-	var raw map[string]any
-	if err := yaml.Unmarshal(data, &raw); err != nil {
-		return nil, fmt.Errorf("decode the values of the backup: %w", err)
-	}
-	return decodeValues(raw)
 }
 
 func databaseArgs(values *chartValues, database string) []string {
@@ -446,6 +383,9 @@ func databaseHost(values *chartValues, database string) string {
 // it, only one client, which refuses a newer server.
 const dumpScript = `if command -v pg-tool >/dev/null; then exec pg-tool dump "$1" --format=custom; fi; ` +
 	`exec pg_dump --format=custom --dbname="$1"`
+
+// runtimeDumpScript dumps the table runtime_params of the database $1 on the server $2.
+const runtimeDumpScript = `PGHOST="$2" exec pg-tool dump "$1" --format=custom --table=public.runtime_params`
 
 // databaseScript is the toolbox command that runs script for database on its
 // server, with the name of the database as $1 and args after it.
@@ -498,6 +438,9 @@ func (v *chartValues) temporalLogin() (user, secret string) {
 // a backup. It writes nothing, so a command can call it before its first
 // change.
 func checkBackupTarget(ctx context.Context, o backupOptions) error {
+	if err := requireTools("bash", "openssl"); err != nil {
+		return err
+	}
 	if o.output == "" || o.recipient == "" {
 		return fmt.Errorf("%w: --dir is required (or --in-cluster), and --recipient too when setup kept no backup certificate in the cluster", ErrInvalidOption)
 	}
@@ -563,6 +506,9 @@ func publishBackup(output, staging string) error {
 	for _, dump := range dumps {
 		planned = append(planned, filepath.Join("databases", dump.Name()))
 	}
+	if _, err := os.Stat(filepath.Join(staging, runtimeParamsFile)); err == nil {
+		planned = append(planned, runtimeParamsFile)
+	}
 	planned = append(planned, checksumsFile, "release.json")
 
 	databases := filepath.Join(output, "databases")
@@ -604,9 +550,57 @@ func publishBackupFile(staging, output, name string) error {
 	return nil
 }
 
+// savedValues returns the values that the backup keeps: those that the operator
+// gave to helm. For a release that another tool rendered they are in files, or in
+// the Secret of setup.
+func savedValues(ctx context.Context, k *kube, files []string) ([]byte, error) {
+	out, err := k.helm(ctx, "get", "values", k.release, "--output", "yaml")
+	if err == nil {
+		return out, nil
+	}
+	if !helmKnowsNoRelease(err) {
+		return nil, fmt.Errorf("read values of release %s: %w", k.release, err)
+	}
+
+	if len(files) > 0 {
+		values, err := readValuesFiles(files)
+		if err != nil {
+			return nil, err
+		}
+		if out, err = yaml.Marshal(values); err != nil {
+			return nil, fmt.Errorf("encode the values of release %s: %w", k.release, err)
+		}
+		return out, nil
+	}
+	state, err := readSetupState(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	if state == nil || len(state.values) == 0 {
+		return nil, fmt.Errorf("%w: helm does not know release %s, so the backup cannot read its values. Give the values files of your Git repository with -f. No backup was written", ErrInvalidOption, k.release)
+	}
+	return state.values, nil
+}
+
+// savedInstallID returns the install id of the release, or "" when its Secret
+// has none.
+func savedInstallID(ctx context.Context, k *kube, values *chartValues) (string, error) {
+	_, data, _, err := readSecret(ctx, k, firstNonEmpty(values.facts.GeneratedSecret, name(k.release, "generated")))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(data["install-id"])), nil
+}
+
 func releaseManifest(ctx context.Context, k *kube) (backupManifest, error) {
 	metadata, err := readReleaseMetadata(ctx, k)
-	if err != nil {
+	if helmKnowsNoRelease(err) {
+		facts, err := readFacts(ctx, k)
+		if err != nil {
+			return backupManifest{}, err
+		}
+		metadata = releaseMetadata{Chart: "nullify", Version: facts.Version}
+	} else if err != nil {
 		return backupManifest{}, fmt.Errorf("read release %s: %w", k.release, err)
 	}
 	kubeContext, err := k.contextName(ctx)
@@ -622,6 +616,7 @@ func releaseManifest(ctx context.Context, k *kube) (backupManifest, error) {
 		ChartVersion: metadata.Version,
 		AppVersion:   metadata.AppVersion,
 		CreatedAt:    time.Now().UTC(),
+		KeySecrets:   true,
 	}, nil
 }
 
@@ -634,13 +629,17 @@ const dumpAttempts = 3
 var dumpRetryDelay = 5 * time.Second
 
 // dumpDatabases streams pg_dump of each database from a toolbox Pod into
-// local files. skipFlag is the flag that the error of a failed dump names.
+// local files, and the key rings of a separate runtime server beside dir.
+// skipFlag is the flag that the error of a failed dump names.
 func dumpDatabases(ctx context.Context, k *kube, values *chartValues, databases []string, dir, skipFlag string) ([]string, error) {
 	box, err := startToolbox(ctx, k, values)
 	if err != nil {
 		return nil, err
 	}
 	defer box.stop(ctx)
+	if err := box.checkDumpSpace(ctx, values, databases, dir); err != nil {
+		return nil, err
+	}
 
 	asked := map[string]bool{}
 	for _, database := range databases {
@@ -651,17 +650,107 @@ func dumpDatabases(ctx context.Context, k *kube, values *chartValues, databases 
 			asked[host] = true
 		}
 		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: dumping database %s\n", database)
-		if err := dumpDatabase(ctx, box, values, database, filepath.Join(dir, database+".dump")); err != nil {
+		if err := dumpDatabase(ctx, box, database, filepath.Join(dir, database+".dump"), databaseScript(dumpScript, values, database)); err != nil {
 			return nil, fmt.Errorf("dump database %s: %w. To take the backup without the database dumps, pass %s and take a provider snapshot of the databases first", database, err, skipFlag)
+		}
+	}
+	if runtime := values.runtimeServer(); runtime != "" {
+		_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: dumping the key rings of the runtime server %s\n", runtime)
+		app := values.Advanced.PostgreSQL.Databases.App
+		if err := dumpDatabase(ctx, box, app, filepath.Join(filepath.Dir(dir), runtimeParamsFile), databaseScript(runtimeDumpScript, values, app, runtime)); err != nil {
+			return nil, fmt.Errorf("dump the key rings of database %s on %s: %w", app, runtime, err)
 		}
 	}
 	return databases, nil
 }
 
-// dumpDatabase writes pg_dump of one database to path. It tries again when
-// the dump stops, up to dumpAttempts times.
-func dumpDatabase(ctx context.Context, box *toolbox, values *chartValues, database, path string) error {
-	command := databaseScript(dumpScript, values, database)
+// databaseSizeSQL prints the size of the databases of the list in bytes.
+const databaseSizeSQL = `SELECT coalesce(sum(pg_database_size(d)), 0)::bigint FROM unnest(string_to_array(:'databases', ',')) AS d;
+`
+
+// checkDumpSpace refuses a dump of the databases into dir when the disk cannot
+// hold it, and warns when the space can be too small. A dump is compressed: it
+// takes from a sixth to a half of the size of the database.
+func (t *toolbox) checkDumpSpace(ctx context.Context, values *chartValues, databases []string, dir string) error {
+	dumped := *values
+	dumped.facts.Databases = databases
+	dumped.PostgreSQL.External.Hosts.Runtime = ""
+	var size uint64
+	for _, server := range databaseServers(&dumped) {
+		out, err := t.serverQuery(ctx, &dumped, server, server.databases[0], databaseSizeSQL)
+		if err == nil {
+			var bytes uint64
+			bytes, err = strconv.ParseUint(strings.TrimSpace(out), 10, 64)
+			size += bytes
+		}
+		if err != nil {
+			_, _ = fmt.Fprintf(t.k.stderr, "nullify selfhosted: WARNING: the size of the databases %s is not known, so nothing checks the free disk space: %v\n", strings.Join(server.databases, ", "), err)
+			return nil
+		}
+	}
+
+	folder := existingFolder(dir)
+	free, err := release.FreeBytes(folder)
+	if err != nil {
+		_, _ = fmt.Fprintf(t.k.stderr, "nullify selfhosted: WARNING: the free space of %s is not known: %v\n", folder, err)
+		return nil
+	}
+	const mib = 1 << 20
+	found := fmt.Sprintf("the databases have %d MiB, and %s has %d MiB free", size/mib, folder, free/mib)
+	switch {
+	case free < size/100*15:
+		return fmt.Errorf("%w for the database dumps: %s. Give a folder on a larger disk", release.ErrNoSpace, found)
+	case free < size/100*60:
+		_, _ = fmt.Fprintf(t.k.stderr, "nullify selfhosted: WARNING: the disk can be too small for the database dumps: %s\n", found)
+	}
+	return nil
+}
+
+// checkBackupSpace is checkDumpSpace before a run stops the workloads.
+func checkBackupSpace(ctx context.Context, k *kube, o backupOptions) error {
+	values, err := installedRelease(ctx, k)
+	if err != nil {
+		return err
+	}
+	box, err := startToolbox(ctx, k, values)
+	if err != nil {
+		return err
+	}
+	defer box.stop(ctx)
+	names, _ := dumpedDatabases(values, o)
+	return box.checkDumpSpace(ctx, values, names, o.output)
+}
+
+// existingFolder returns dir, or its first parent that exists.
+func existingFolder(dir string) string {
+	for {
+		parent := filepath.Dir(dir)
+		if _, err := os.Stat(dir); err == nil || parent == dir {
+			return dir
+		}
+		dir = parent
+	}
+}
+
+// dumpWriter keeps the error of a write to the file: the command that streams
+// into it reports only that its output closed.
+type dumpWriter struct {
+	file *os.File
+	err  error
+}
+
+func (w *dumpWriter) Write(p []byte) (int, error) {
+	n, err := w.file.Write(p)
+	if err != nil {
+		w.err = err
+	}
+	return n, err
+}
+
+// dumpDatabase writes the output of command, a dump of database, to path. It
+// tries again when the dump stops, up to dumpAttempts times, unless the disk is
+// full.
+func dumpDatabase(ctx context.Context, box *toolbox, database, path string, command []string) error {
 	flag := os.O_CREATE | os.O_EXCL | os.O_WRONLY
 	var err error
 	for attempt := 1; attempt <= dumpAttempts; attempt++ {
@@ -676,13 +765,17 @@ func dumpDatabase(ctx context.Context, box *toolbox, values *chartValues, databa
 		if openErr != nil {
 			return fmt.Errorf("create %s: %w", path, openErr)
 		}
-		dumpErr := box.execStream(ctx, nil, 0, file, "dump of database "+database, dumpStalled, command...)
+		out := &dumpWriter{file: file}
+		dumpErr := box.execStream(ctx, nil, 0, out, "dump of database "+database, dumpStalled, command...)
 		closeErr := file.Close()
-		if err = errors.Join(dumpErr, closeErr); err == nil {
+		if err = errors.Join(dumpErr, out.err, closeErr); err == nil {
 			break
 		}
 		if ctx.Err() != nil {
 			return err
+		}
+		if release.IsDiskFull(err) {
+			return fmt.Errorf("%w in %s: %w", release.ErrNoSpace, filepath.Dir(path), err)
 		}
 	}
 	if err != nil {
@@ -699,39 +792,72 @@ func dumpDatabase(ctx context.Context, box *toolbox, values *chartValues, databa
 	return nil
 }
 
+// clusterBackup is a run of the backup CronJob: the folder <bucket>/snapshots/<stamp>/.
+type clusterBackup struct {
+	Bucket string `json:"bucket,omitempty"`
+	Stamp  string `json:"stamp,omitempty"`
+}
+
+// scheduledBackup runs the backups that the release takes by itself once.
+func scheduledBackup(ctx context.Context, k *kube, o backupOptions) (clusterBackup, error) {
+	values, err := installedRelease(ctx, k)
+	if err != nil {
+		return clusterBackup{}, err
+	}
+	if err := checkBackupMode(values, o, o.skipDatabasesFlag()); err != nil {
+		return clusterBackup{}, err
+	}
+	if _, err := checkNoActiveRun(ctx, k, time.Now()); err != nil {
+		return clusterBackup{}, err
+	}
+	return backupInCluster(ctx, k, values, o.timeout)
+}
+
 // backupInCluster runs each backup that the release takes by itself once: the
 // chart's backup CronJob and the base backup of CloudNativePG.
-func backupInCluster(ctx context.Context, k *kube, values *chartValues, timeout string) error {
+func backupInCluster(ctx context.Context, k *kube, values *chartValues, timeout string) (clusterBackup, error) {
 	cnpg := values.UsesCNPG()
 	limit, err := time.ParseDuration(timeout)
 	if err != nil {
-		return fmt.Errorf("%w: --timeout %q: %w", ErrInvalidOption, timeout, err)
+		return clusterBackup{}, fmt.Errorf("%w: --timeout %q: %w", ErrInvalidOption, timeout, err)
 	}
 	if cnpg {
 		if err := runCNPGBackup(ctx, k, limit); err != nil {
-			return err
+			return clusterBackup{}, err
 		}
 	}
 	if values.Advanced.Backup.Enabled {
 		return runBackupCronJob(ctx, k, values, limit)
 	}
-	return nil
+	return clusterBackup{}, nil
 }
 
-// runBackupCronJob starts a Job from the chart's backup CronJob and waits for
-// it.
-func runBackupCronJob(ctx context.Context, k *kube, values *chartValues, limit time.Duration) error {
+// runBackupCronJob starts a Job from the chart's backup CronJob, waits for it
+// and returns the folder that its log names.
+func runBackupCronJob(ctx context.Context, k *kube, values *chartValues, limit time.Duration) (clusterBackup, error) {
+	run := clusterBackup{Bucket: values.Advanced.Backup.Bucket}
 	job := name(k.release, "backup-manual-"+strconv.FormatInt(time.Now().Unix(), 10))
 	if _, err := k.kubectlIn(ctx, "create", "job", job, "--from=cronjob/"+name(k.release, "backup")); err != nil {
-		return fmt.Errorf("start backup Job: %w", err)
+		return run, fmt.Errorf("start backup Job: %w", err)
 	}
 	if err := waitJob(ctx, k, job, limit); err != nil {
 		_ = k.kubectlStream(ctx, nil, k.stdout, "logs", "job/"+job, "--all-containers", "--prefix", "--tail=100")
 		err = deleteBlockedJob(ctx, k, job, err)
-		return fmt.Errorf("backup Job %s: %w. The log above shows the cause; fix it and run the same command again", job, err)
+		return run, fmt.Errorf("backup Job %s: %w. The log above shows the cause; fix it and run the same command again", job, err)
 	}
-	_, _ = fmt.Fprintf(k.stdout, "backup Job %s complete; the dumps are in bucket %s under postgres/\n", job, values.Advanced.Backup.Bucket)
-	return nil
+
+	out, err := k.kubectlIn(ctx, "logs", "job/"+job, "--container=upload", "--tail=1")
+	if err == nil {
+		err = json.Unmarshal(out, &run)
+	}
+	if err != nil || !backupStamp.MatchString(run.Stamp) {
+		run.Stamp = ""
+		_, _ = fmt.Fprintf(k.stdout, "backup Job %s complete; the backup is in bucket %s under snapshots/. The CLI cannot read its stamp from the log: nullify selfhosted backup list --in-cluster shows the stamps\n", job, run.Bucket)
+		return run, nil
+	}
+	_, _ = fmt.Fprintf(k.stdout, "backup Job %s complete; the backup is in bucket %s under snapshots/%s/\nCheck it with nullify selfhosted backup verify --stamp %s, and restore it with nullify selfhosted restore --stamp %s\n",
+		job, run.Bucket, run.Stamp, run.Stamp, run.Stamp)
+	return run, nil
 }
 
 func writeJSON(path string, value any) error {
@@ -756,7 +882,14 @@ const checksumsFile = "checksums.sha256"
 // backupFiles returns the files of a backup directory that the checksums
 // cover, relative to the directory, in a stable order.
 func backupFiles(dir string) ([]string, error) {
-	files := []string{"values.yaml", secretsFile, bucketsFile, "release.json"}
+	var files []string
+	for _, file := range []string{"values.yaml", secretsFile, bucketsFile, "release.json", runtimeParamsFile} {
+		if _, err := os.Stat(filepath.Join(dir, file)); err == nil {
+			files = append(files, file)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("read the backup: %w", err)
+		}
+	}
 	dumps, err := os.ReadDir(filepath.Join(dir, "databases"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("read database dumps: %w", err)
@@ -789,6 +922,10 @@ func writeChecksums(dir string) error {
 // lists every file of the backup. It returns ErrNoChecksums for a backup
 // without the file.
 func verifyChecksums(dir string) error {
+	return verifyRestoreChecksums(dir, false)
+}
+
+func verifyRestoreChecksums(dir string, secretsOnly bool) error {
 	data, err := os.ReadFile(filepath.Join(dir, checksumsFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("%w: %s", ErrNoChecksums, dir)
@@ -807,6 +944,14 @@ func verifyChecksums(dir string) error {
 	files, err := backupFiles(dir)
 	if err != nil {
 		return err
+	}
+	for file := range listed {
+		if secretsOnly && (file == runtimeParamsFile || strings.HasPrefix(file, "databases/")) {
+			continue
+		}
+		if !slices.Contains(files, file) {
+			return fmt.Errorf("%w: %s lists %s, which the backup does not have", ErrInvalidBackup, checksumsFile, file)
+		}
 	}
 	for _, file := range files {
 		want, ok := listed[file]
@@ -842,13 +987,16 @@ func fileDigest(path string) (string, error) {
 // toolbox Pod of the release. It returns ErrConnectionLost, and checks no
 // other dump, when the connection to the Pod fails.
 func verifyBackup(ctx context.Context, k *kube, dir, secretsKey string, out io.Writer) error {
-	_, err := verifyBackupReport(ctx, k, dir, secretsKey, out)
+	_, err := verifyBackupReport(ctx, k, dir, secretsKey, out, true)
 	return err
 }
 
-func verifyBackupReport(ctx context.Context, k *kube, dir, secretsKey string, out io.Writer) ([]checkResult, error) {
+func verifyBackupReport(ctx context.Context, k *kube, dir, secretsKey string, out io.Writer, requireDatabases bool) ([]checkResult, error) {
 	r := &report{out: out}
-	manifest, err := readBackup(dir, true)
+	manifest, err := readBackupManifest(dir)
+	if err == nil {
+		err = manifest.checkDumps(dir, requireDatabases)
+	}
 	if err != nil {
 		r.fail("files", err.Error())
 		return r.results, r.result()
@@ -862,12 +1010,6 @@ func verifyBackupReport(ctx context.Context, k *kube, dir, secretsKey string, ou
 		r.fail("checksums", err.Error())
 	default:
 		r.pass("checksums", "every file matches "+checksumsFile)
-	}
-	switch saved, err := savedValues(dir); {
-	case err != nil:
-		r.fail("runtime database", err.Error())
-	case saved.runtimeServer() != "" && (len(manifest.Databases) > 0 || saved.postgresTokenAuth()):
-		r.warn("runtime database", runtimeServerNote(saved.runtimeServer())+". "+runtimeCopyAdvice(saved, dir))
 	}
 	switch secrets, key, err := openSecrets(ctx, dir, secretsKey); {
 	case errors.Is(err, errNoSavedKey):

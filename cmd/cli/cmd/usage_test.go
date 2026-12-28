@@ -14,8 +14,10 @@ import (
 
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/gateway"
+	"github.com/nullify-platform/cli/internal/output"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 func attachOutputFlag(cmd *cobra.Command) {
@@ -25,10 +27,10 @@ func attachOutputFlag(cmd *cobra.Command) {
 func TestUsageStatusCommand(t *testing.T) {
 	payload := `{
 		"userId": "user-42",
-		"dailySpentCents": 3750,
-		"dailyLimitCents": 5000,
-		"monthlySpentCents": 42000,
-		"monthlyLimitCents": 100000,
+		"dailySpentMicrocredits": 37500000,
+		"dailyLimitMicrocredits": 50000000,
+		"monthlySpentMicrocredits": 420000000,
+		"monthlyLimitMicrocredits": 1000000000,
 		"softWarningPct": 75,
 		"enforcementMode": "block",
 		"softWarningActive": true,
@@ -40,11 +42,12 @@ func TestUsageStatusCommand(t *testing.T) {
 		"dailyResetAt": "2026-12-20T00:00:00Z",
 		"monthlyResetAt": "2027-01-01T00:00:00Z",
 		"bySource": [
-			{"source": "cli_chat", "dailyCents": 1500, "monthlyCents": 15000},
-			{"source": "ai_gateway", "dailyCents": 1250, "monthlyCents": 12000},
-			{"source": "cloud_sandbox", "dailyCents": 750, "monthlyCents": 10000},
-			{"source": "cli_proxy", "dailyCents": 250, "monthlyCents": 5000}
-		]
+			{"source": "cli_chat", "dailyMicrocredits": 15000000, "monthlyMicrocredits": 150000000},
+			{"source": "ai_gateway", "dailyMicrocredits": 12500000, "monthlyMicrocredits": 120000000},
+			{"source": "cloud_sandbox", "dailyMicrocredits": 7500000, "monthlyMicrocredits": 100000000},
+			{"source": "cli_proxy", "dailyMicrocredits": 2500000, "monthlyMicrocredits": 50000000}
+		],
+		"personalUsage": {"measured": true}
 	}`
 
 	origNow := usageNow
@@ -79,9 +82,9 @@ func TestUsageStatusCommand(t *testing.T) {
 		out := buf.String()
 		require.Equal(t, "/admin/ai-limits/me", capturedPath)
 		require.Contains(t, out, "SOFT WARNING")
-		require.Contains(t, out, "$37.50 / $50.00")
+		require.Contains(t, out, "37.5 credits / 50 credits")
 		require.Contains(t, out, "75%")
-		require.Contains(t, out, "$420.00 / $1000.00")
+		require.Contains(t, out, "420 credits / 1,000 credits")
 		require.Contains(t, out, "42%")
 		require.Contains(t, out, "2026-12-20T00:00:00Z (resets in 4h 12m)")
 		require.Contains(t, out, "2027-01-01T00:00:00Z (resets in 12d 4h)")
@@ -116,10 +119,8 @@ func TestUsageStatusCommand(t *testing.T) {
 		var decoded aiLimitsStatus
 		require.NoError(t, json.Unmarshal(buf.Bytes(), &decoded))
 		require.Equal(t, "user-42", decoded.UserID)
-		require.Equal(t, int64(3750), decoded.DailySpentCents)
-		require.NotNil(t, decoded.DailyLimitCentsPtr)
-		require.Equal(t, int64(5000), *decoded.DailyLimitCentsPtr)
-		require.Equal(t, int64(5000), decoded.DailyLimitCents)
+		require.Equal(t, int64(37_500_000), decoded.DailySpentMicrocredits)
+		require.Equal(t, new(int64(50_000_000)), decoded.DailyLimitMicrocredits)
 		require.Len(t, decoded.BySource, 4)
 	})
 
@@ -131,21 +132,26 @@ func TestUsageStatusCommand(t *testing.T) {
 		cmd.SetArgs([]string{"status", "-o", "yaml"})
 		require.NoError(t, cmd.Execute())
 
-		out := buf.String()
-		require.Contains(t, out, "userId: user-42")
-		require.Contains(t, out, "dailySpentCents: 3750")
+		var status struct {
+			UserID                 string `yaml:"userId"`
+			DailySpentMicrocredits int64  `yaml:"dailySpentMicrocredits"`
+		}
+		require.NoError(t, yaml.Unmarshal(buf.Bytes(), &status))
+		require.Equal(t, "user-42", status.UserID)
+		require.Equal(t, int64(37_500_000), status.DailySpentMicrocredits)
 	})
 }
 
 func TestUsageZeroHardCapVsUnlimited(t *testing.T) {
 	payload := `{
 		"userId": "user-cap",
-		"dailySpentCents": 0,
-		"dailyLimitCents": 0,
-		"monthlySpentCents": 1200,
-		"monthlyLimitCents": null,
+		"dailySpentMicrocredits": 0,
+		"dailyLimitMicrocredits": 0,
+		"monthlySpentMicrocredits": 12000000,
+		"monthlyLimitMicrocredits": null,
 		"enforcementMode": "hard_block",
-		"hardBlocked": true
+		"hardBlocked": true,
+		"personalUsage": {"measured": true}
 	}`
 
 	origFactory := usageClientFactory
@@ -171,8 +177,33 @@ func TestUsageZeroHardCapVsUnlimited(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 
 	out := buf.String()
-	require.Contains(t, out, "$0.00 / $0.00")
-	require.Contains(t, out, "$12.00 / unlimited")
+	require.Contains(t, out, "0 credits / 0 credits")
+	require.Contains(t, out, "12 credits / unlimited")
+}
+
+func TestUsageNotMeasured(t *testing.T) {
+	const body = `{"dailySpentMicrocredits":0,"monthlySpentMicrocredits":0,"defaults":{"enabled":true},"users":[{"userId":"u-1"}],"personalUsage":{"measured":false,"reason":"not_metered"}}`
+	origFactory := usageClientFactory
+	t.Cleanup(func() { usageClientFactory = origFactory })
+	usageClientFactory = func(context.Context) (*api.Client, error) {
+		return api.NewClient("acme.nullify.ai", "tok", nil, api.WithHTTPClient(&http.Client{
+			Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+			}),
+		})), nil
+	}
+
+	for _, command := range []string{"status", "defaults", "users"} {
+		t.Run(command, func(t *testing.T) {
+			cmd := newUsageCmd()
+			attachOutputFlag(cmd)
+			var buf bytes.Buffer
+			cmd.SetOut(&buf)
+			cmd.SetArgs([]string{command, "-o", "table"})
+			require.NoError(t, cmd.Execute())
+			require.Equal(t, output.PersonalUsageNotMeasured+"\n", buf.String())
+		})
+	}
 }
 
 func TestUsageAdminDefaultsAndUsersAndExitCodes(t *testing.T) {
@@ -190,14 +221,15 @@ func TestUsageAdminDefaultsAndUsersAndExitCodes(t *testing.T) {
 						Body: io.NopCloser(strings.NewReader(`{
 							"defaults": {
 								"enabled": true,
-								"dailyLimitCents": 0,
-								"monthlyLimitCents": null,
+								"dailyLimitMicrocredits": 0,
+								"monthlyLimitMicrocredits": null,
 								"softWarningPct": 80,
 								"enforcementMode": "hard_block",
 								"allowedModels": ["claude-sonnet-4-6"],
 								"updatedBy": "admin@acme.test",
 								"updatedAt": "2026-12-19T10:00:00Z"
-							}
+							},
+							"personalUsage": {"measured": true}
 						}`)),
 						Request: r,
 					}, nil
@@ -215,7 +247,7 @@ func TestUsageAdminDefaultsAndUsersAndExitCodes(t *testing.T) {
 		out := buf.String()
 		require.Equal(t, "/admin/settings/ai-limits/defaults", gotPath)
 		require.Contains(t, out, "Organization AI Limit Defaults")
-		require.Contains(t, out, "Daily limit:   $0.00")
+		require.Contains(t, out, "Daily limit:   0 credits")
 		require.Contains(t, out, "Monthly limit: unlimited")
 		require.Contains(t, out, "claude-sonnet-4-6")
 	})
@@ -237,14 +269,15 @@ func TestUsageAdminDefaultsAndUsersAndExitCodes(t *testing.T) {
 								{
 									"userId": "u-1",
 									"username": "alice",
-									"dailySpentCents": 500,
-									"dailyLimitCents": 0,
-									"monthlySpentCents": 1500,
-									"monthlyLimitCents": null,
+									"dailySpentMicrocredits": 5000000,
+									"dailyLimitMicrocredits": 0,
+									"monthlySpentMicrocredits": 15000000,
+									"monthlyLimitMicrocredits": null,
 									"hardBlocked": true,
 									"hasOverride": false
 								}
-							]
+							],
+							"personalUsage": {"measured": true}
 						}`)),
 						Request: r,
 					}, nil
@@ -265,8 +298,8 @@ func TestUsageAdminDefaultsAndUsersAndExitCodes(t *testing.T) {
 		require.Contains(t, gotQuery, "limit=10")
 		require.Contains(t, out, "alice")
 		require.Contains(t, out, "HARD BLOCKED")
-		require.Contains(t, out, "$5.00 / $0.00")
-		require.Contains(t, out, "$15.00 / unlimited")
+		require.Contains(t, out, "5 credits / 0 credits")
+		require.Contains(t, out, "15 credits / unlimited")
 	})
 
 	t.Run("usage exit codes map 401/403 to authError (2) and 500/network to networkError (3)", func(t *testing.T) {
