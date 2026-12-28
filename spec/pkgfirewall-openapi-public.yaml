@@ -7827,6 +7827,31 @@ components:
       - block_with_override
       - hard_block
       type: string
+    PkgverdictManagedToolPolicy:
+      properties:
+        automaticInstall:
+          type: boolean
+        dockerEnabled:
+          type: boolean
+        mode:
+          type: string
+        revokedDigests:
+          items:
+            type: string
+          nullable: true
+          type: array
+        tools:
+          items:
+            $ref: '#/components/schemas/PkgverdictToolRule'
+          nullable: true
+          type: array
+      required:
+      - mode
+      - automaticInstall
+      - dockerEnabled
+      - tools
+      - revokedDigests
+      type: object
     PkgverdictPolicy:
       properties:
         allowLicenseOverride:
@@ -7861,6 +7886,12 @@ components:
           - block_with_override
           - hard_block
           type: string
+        licenseChecks:
+          description: Check each package download against the organization's accepted
+            licenses
+          type: boolean
+        managedTools:
+          $ref: '#/components/schemas/PkgverdictManagedToolPolicy'
         nameRiskWindowDays:
           description: A project younger than this many days with a name close to
             a popular package is blocked; 0 turns the typosquat rule off
@@ -7937,6 +7968,22 @@ components:
         requireReason:
           description: A request must give a reason
           type: boolean
+      type: object
+    PkgverdictToolRule:
+      properties:
+        defaultVersion:
+          type: string
+        name:
+          type: string
+        versions:
+          items:
+            type: string
+          nullable: true
+          type: array
+      required:
+      - name
+      - versions
+      - defaultVersion
       type: object
     RestErrResponse:
       properties:
