@@ -132,7 +132,7 @@ func FetchPolicy(ctx context.Context, client *api.Client) (Policy, error) {
 		return Policy{}, ErrUnavailable
 	}
 	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden {
-		return Policy{}, errors.New("Git firewall access denied (HTTP 403). Check your sign-in and workspace access. Ask your administrator to confirm your role and firewall subscription")
+		return Policy{}, errors.New("access to the Git firewall denied (HTTP 403). Check your sign-in and workspace access. Ask your administrator to confirm your role and firewall subscription")
 	}
 	if err != nil {
 		return Policy{}, errors.New("cannot load the Git firewall policy. Check your sign-in and workspace access")
