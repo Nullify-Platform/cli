@@ -802,6 +802,7 @@ type EndpointsStartRepositoryScanOutput struct {
 	RunID string `json:"runId"`
 	Services []EndpointsRepositoryScanService `json:"services,omitzero"`
 	SideEffects []string `json:"sideEffects,omitzero"`
+	WaitsForSetup *bool `json:"waitsForSetup,omitempty"`
 }
 
 type ModelsAutofixIteration struct {

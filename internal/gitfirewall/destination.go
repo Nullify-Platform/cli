@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+
+	"github.com/nullify-platform/cli/internal/lib"
 )
 
 var errDestination = errors.New("cannot verify the Git push destinations")
@@ -180,6 +182,16 @@ func (g localGit) destinations(ctx context.Context, target string) ([]string, er
 	return urls, nil
 }
 
+// unreadAddress names only the host, because the address can hold a credential.
+func unreadAddress(raw string) string {
+	const message = "The push address has a form that Nullify does not read"
+	remote, ok := lib.ParseRemote(raw)
+	if !ok {
+		return message + "."
+	}
+	return message + ": " + remote.Host
+}
+
 // CheckDestinations resolves all push URLs without starting a transport.
 func (p Policy) CheckDestinations(ctx context.Context, dir, target string, single bool) Decision {
 	if !p.Destination.Enabled() && !single {
@@ -198,7 +210,12 @@ func (p Policy) CheckDestinations(ctx context.Context, dir, target string, singl
 		return b.finish()
 	}
 	for _, raw := range urls {
-		if !approved(Repository(raw), p.Owners) {
+		repo := Repository(raw)
+		if repo == "" {
+			b.add(Finding{"destination", unreadAddress(raw)}, Off)
+			return b.finish()
+		}
+		if !approved(repo, p.Owners) {
 			b.add(Finding{"destination", "The push destination is outside the approved repository owners."}, Off)
 			return b.finish()
 		}

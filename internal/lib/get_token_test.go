@@ -91,7 +91,7 @@ func TestRefreshNullifyTokenRejectsFixedSources(t *testing.T) {
 	}
 }
 
-func TestGetNullifyTokenRefusesGitHubExchangeOnRouter(t *testing.T) {
+func TestGetNullifyTokenRefusesGitHubExchange(t *testing.T) {
 	ctx, err := logger.ConfigureDevelopmentLogger(context.Background(), "error")
 	require.NoError(t, err)
 	t.Setenv("HOME", t.TempDir())
@@ -99,10 +99,28 @@ func TestGetNullifyTokenRefusesGitHubExchangeOnRouter(t *testing.T) {
 	t.Setenv("GITHUB_ACTIONS", "true")
 	t.Setenv("GITHUB_REPOSITORY", "acme/repo")
 
-	for _, host := range []string{"nullify.ai", "api.nullify.ai", "app.nullify.ai"} {
-		t.Run(host, func(t *testing.T) {
-			_, err := GetNullifyToken(ctx, host, "", "gh-token")
-			require.ErrorIs(t, err, errRouterGitHubExchange)
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
+	t.Cleanup(srv.Close)
+	oldURL := githubTokenURL
+	githubTokenURL = func(string) string { return srv.URL }
+	t.Cleanup(func() { githubTokenURL = oldURL })
+
+	tests := []struct {
+		host    string
+		wantErr error
+	}{
+		{host: "nullify.ai", wantErr: errRouterGitHubExchange},
+		{host: "api.nullify.ai", wantErr: errRouterGitHubExchange},
+		{host: "app.nullify.ai", wantErr: errRouterGitHubExchange},
+		{host: "nullify.example.com/api", wantErr: errSelfHostedGitHubExchange},
+		{host: "acme.example.nullify.ai/api", wantErr: errSelfHostedGitHubExchange},
+	}
+	for _, tt := range tests {
+		t.Run(tt.host, func(t *testing.T) {
+			_, err := GetNullifyToken(ctx, tt.host, "", "gh-token")
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Zero(t, requests.Load())
 		})
 	}
 }

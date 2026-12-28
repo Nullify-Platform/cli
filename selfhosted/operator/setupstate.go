@@ -2,10 +2,17 @@ package operator
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // setupStateSchema is the schema of state.json in the setup Secret.
@@ -63,6 +70,10 @@ type setupState struct {
 	Complete     bool              `json:"complete"`
 	ChartVersion string            `json:"chartVersion,omitempty"`
 	UpdatedAt    time.Time         `json:"updatedAt"`
+	// BackupKeyPath is the private backup key that setup made, on the machine
+	// BackupKeyHost. The cluster never has the key itself.
+	BackupKeyPath string `json:"backupKeyPath,omitempty"`
+	BackupKeyHost string `json:"backupKeyHost,omitempty"`
 
 	// values is the values file of the release: the values that the
 	// operator set, with the settings of the licence.
@@ -81,6 +92,131 @@ func setupSecretName(release string) string {
 // done reports whether the step finished in an earlier run.
 func (s *setupState) done(step string) bool {
 	return s.Steps[step] == stepDone
+}
+
+// redo forgets the steps, so that they run again. It returns false when none
+// of them was done.
+func (s *setupState) redo(steps ...string) bool {
+	redone := slices.ContainsFunc(steps, s.done)
+	for _, step := range steps {
+		delete(s.Steps, step)
+	}
+	return redone
+}
+
+// changedValues returns the paths of merged that differ from the values of the
+// earlier run, or nothing when no run saved values.
+func (s *setupState) changedValues(merged map[string]any) ([]string, error) {
+	if len(s.values) == 0 {
+		return nil, nil
+	}
+	var stored map[string]any
+	if err := yaml.Unmarshal(s.values, &stored); err != nil {
+		return nil, fmt.Errorf("decode the values of the earlier setup: %w", err)
+	}
+	return diffValues("", stored, merged), nil
+}
+
+// backupKeySteps is the next step for the private backup key that setup made.
+func (s *setupState) backupKeySteps() []string {
+	if s == nil || s.BackupKeyPath == "" {
+		return nil
+	}
+	return []string{fmt.Sprintf("Copy the backup key %s on %s to safe storage, if you did not; a restore needs it.", s.BackupKeyPath, s.BackupKeyHost)}
+}
+
+// readBackupRecipient reads the certificate of --backup-recipient. It returns
+// only the certificate: the file can also hold the private key.
+func readBackupRecipient(path string) ([]byte, error) {
+	if path == "" {
+		return nil, nil
+	}
+	rest, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("%w: --backup-recipient: %w", ErrInvalidOption, err)
+	}
+	for {
+		var block *pem.Block
+		if block, rest = pem.Decode(rest); block == nil {
+			return nil, fmt.Errorf("%w: --backup-recipient %s has no certificate (PEM)", ErrInvalidOption, path)
+		}
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return nil, fmt.Errorf("%w: --backup-recipient %s is not a readable certificate (PEM): %w", ErrInvalidOption, path, err)
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: block.Bytes}), nil
+	}
+}
+
+// savedAnswers is the file with the answers of a setup that has no Secret in
+// the cluster yet. It holds no secret value.
+type savedAnswers struct {
+	SavedAt          time.Time         `json:"savedAt"`
+	Answers          map[string]string `json:"answers"`
+	ObjectStoreCIDRs []string          `json:"objectStoreCIDRs,omitempty"`
+}
+
+func (s *savedAnswers) state() *setupState {
+	return &setupState{Answers: s.Answers, ObjectStoreCIDRs: s.ObjectStoreCIDRs}
+}
+
+func (r *setupRun) answersFile() (string, error) {
+	dir, err := installDir(r.k, r.cluster.ClusterID)
+	return filepath.Join(dir, "setup-answers.json"), err
+}
+
+// keepAnswers writes the answers to a private file of this machine, so that
+// the run after a preview or a failed check does not ask again. A file that it
+// cannot write costs only that, so it is a note.
+func (r *setupRun) keepAnswers() {
+	var state setupState
+	state.saveAnswers(r.a)
+	raw, err := json.Marshal(savedAnswers{SavedAt: r.s.now().UTC(), Answers: state.Answers, ObjectStoreCIDRs: state.ObjectStoreCIDRs})
+	path, pathErr := r.answersFile()
+	if err = errors.Join(err, pathErr); err == nil {
+		err = os.MkdirAll(filepath.Dir(path), 0o700)
+	}
+	if err == nil {
+		err = writePrivate(path, raw)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(r.cmd.ErrOrStderr(), "NOTE: the answers are not saved, so the next run asks for them again: %v\n", err)
+	}
+}
+
+// readAnswers returns the answers that keepAnswers wrote, or nil without them.
+func (r *setupRun) readAnswers() (*savedAnswers, error) {
+	path, err := r.answersFile()
+	if err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the saved answers: %w", err)
+	}
+	var saved savedAnswers
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return nil, fmt.Errorf("%w: decode %s: %w. Delete the file to start again", ErrInvalidOption, path, err)
+	}
+	r.say("Using the answers of %s from %s. A flag wins over an answer. Delete the file to start again.", saved.SavedAt.Format(time.RFC3339), path)
+	return &saved, nil
+}
+
+// removeAnswers deletes the file of keepAnswers after the cluster has the
+// answers.
+func (r *setupRun) removeAnswers() {
+	path, err := r.answersFile()
+	if err == nil {
+		err = os.Remove(path)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		_, _ = fmt.Fprintf(r.cmd.ErrOrStderr(), "NOTE: delete the saved answers of the finished setup: %v\n", err)
+	}
 }
 
 // installAgain forgets the steps of a release that was removed. uninstall

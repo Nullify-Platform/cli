@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/pem"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +12,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/nullify-platform/cli/internal/apierror"
+	"github.com/nullify-platform/cli/internal/auth"
+	"github.com/nullify-platform/cli/internal/client"
+	"github.com/nullify-platform/cli/internal/logger"
 	"github.com/nullify-platform/cli/internal/selfupdate"
 	"github.com/stretchr/testify/require"
 )
@@ -45,13 +51,113 @@ func TestManualUpdateRejectsReplacementDuringReleaseLookup(t *testing.T) {
 		HTTP: server.Client(), LatestURL: server.URL + "/latest",
 		DownloadURL: server.URL,
 	}
-	err := runManualUpdate(t.Context(), io.Discard, source,
+	err := runManualUpdate(t.Context(), io.Discard, source, hostUpdateTarget(source, ""),
 		func() (string, error) { return exe, nil }, "1.1.0", true)
 	require.ErrorContains(t, err, "the nullify binary changed during the update")
 	require.EqualValues(t, 1, requests.Load())
 	data, err := os.ReadFile(exe)
 	require.NoError(t, err)
 	require.Equal(t, "replacement", string(data))
+}
+
+// installationServer serves the API of three self-hosted installations: /ships names its CLI, /unnamed does not, and
+// /missing has no such route. The default transport trusts it.
+func installationServer(t *testing.T) string {
+	t.Helper()
+	installation := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answers := map[string]string{
+			"/ships/api/auth/cli/config":   `{"auth_host":"nullify.example.com","cli_version":"1.42.1"}`,
+			"/unnamed/api/auth/cli/config": `{"auth_host":"nullify.example.com"}`,
+		}
+		answer, ok := answers[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, answer)
+	}))
+	t.Cleanup(installation.Close)
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: installation.Certificate().Raw}), 0o600))
+	require.NoError(t, client.TrustCABundle(caFile))
+
+	return installation.URL
+}
+
+func TestUpdateTarget(t *testing.T) {
+	releases := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"tag_name":"v1.50.0"}`)
+	}))
+	t.Cleanup(releases.Close)
+	installation := installationServer(t)
+	ships, unnamed, missing := installation+"/ships/api", installation+"/unnamed/api", installation+"/missing/api"
+	tests := []struct {
+		name        string
+		host        string
+		version     string
+		current     string
+		wantTag     string
+		wantApplies bool
+		wantErr     error
+	}{
+		{name: "Cloud takes the newest release", host: "acme.nullify.ai", current: "1.42.0", wantTag: "v1.50.0", wantApplies: true},
+		{name: "installation with a newer CLI", host: ships, current: "1.42.0", wantTag: "v1.42.1", wantApplies: true},
+		{name: "installation with the same CLI", host: ships, current: "1.42.1", wantTag: "v1.42.1"},
+		{name: "installation with an older CLI", host: ships, current: "1.45.0", wantTag: "v1.42.1"},
+		{name: "installation that names no CLI", host: unnamed, current: "1.42.0", wantErr: selfupdate.ErrBadRelease},
+		{name: "installation without the route", host: missing, current: "1.42.0", wantErr: auth.ErrNoServerInfo},
+		{name: "requested older release", host: ships, version: "1.41.0", current: "1.42.0", wantTag: "v1.41.0", wantApplies: true},
+		{name: "requested release that runs already", host: ships, version: "v1.42.0", current: "1.42.0", wantTag: "v1.42.0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("NULLIFY_HOST", tt.host)
+			source := selfupdate.Source{HTTP: releases.Client(), LatestURL: releases.URL}
+
+			target, err := requestedUpdateTarget(t.Context(), source, tt.version)
+			require.NoError(t, err)
+			tag, err := target.tag(t.Context())
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.wantTag, tag)
+			require.Equal(t, tt.wantApplies, target.applies(tt.current, tag))
+		})
+	}
+}
+
+func TestOlderServerHint(t *testing.T) {
+	installation := installationServer(t)
+	missingRoute := &apierror.APIError{StatusCode: http.StatusNotFound, Message: "404 page not found"}
+	tests := []struct {
+		name    string
+		host    string
+		running string
+		err     error
+		want    string
+	}{
+		{name: "CLI newer than the installation", host: installation + "/ships/api", running: "1.45.0", err: fmt.Errorf("read: %w", missingRoute),
+			want: "Install the CLI of this installation: nullify update --version v1.42.1"},
+		{name: "CLI of the installation", host: installation + "/ships/api", running: "1.42.1", err: missingRoute},
+		{name: "installation that names no CLI", host: installation + "/unnamed/api", running: "1.45.0", err: missingRoute},
+		{name: "Cloud", host: "acme.nullify.ai", running: "1.45.0", err: missingRoute},
+		{name: "another error", host: installation + "/ships/api", running: "1.45.0", err: &apierror.APIError{StatusCode: http.StatusForbidden}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("NULLIFY_HOST", tt.host)
+			running := logger.Version
+			t.Cleanup(func() { logger.Version = running })
+			logger.Version = tt.running
+
+			require.Equal(t, tt.want, olderServerHint(t.Context(), tt.err))
+		})
+	}
+}
+
+func TestUpdateRefusesAVersionThatIsNoRelease(t *testing.T) {
+	_, err := requestedUpdateTarget(t.Context(), selfupdate.Source{}, "v1.42.0-rc.1")
+	require.ErrorIs(t, err, selfupdate.ErrBadRelease)
+	require.Equal(t, ExitUsageError, ExitCodeForError(err))
 }
 
 func TestCompareSemver(t *testing.T) {
@@ -106,7 +212,7 @@ func TestWriteUpdateAdvice(t *testing.T) {
 	}{
 		{
 			name: "same version", current: "1.3.0", latestTag: "v1.3.0", goos: "darwin", goarch: "arm64",
-			contains:    []string{"You are running the latest version (1.3.0)"},
+			contains:    []string{"You are running the latest release (1.3.0)"},
 			notContains: []string{"new version", "curl"},
 		},
 		{
@@ -147,7 +253,7 @@ func TestWriteUpdateAdvice(t *testing.T) {
 		{
 			name: "dev build", current: "dev", latestTag: "v1.3.0", goos: "linux", goarch: "amd64",
 			contains:    []string{"development build (dev)", "latest release is 1.3.0", oneLiner},
-			notContains: []string{"latest version (dev)"},
+			notContains: []string{"latest release (dev)"},
 		},
 		{
 			name: "make build stamped with a commit", current: "3bd1e8c97fa3-tainted", latestTag: "v1.3.0", goos: "darwin", goarch: "arm64",
@@ -172,7 +278,7 @@ func TestWriteUpdateAdvice(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
-			require.NoError(t, writeUpdateAdvice(&out, tt.current, tt.latestTag, tt.goos, tt.goarch))
+			require.NoError(t, writeUpdateAdvice(&out, updateTarget{name: "the latest release"}, tt.current, tt.latestTag, tt.goos, tt.goarch))
 			for _, s := range tt.contains {
 				require.Contains(t, out.String(), s)
 			}
@@ -185,7 +291,7 @@ func TestWriteUpdateAdvice(t *testing.T) {
 
 func TestWriteUpdateAdviceRejectsAnUnexpectedTag(t *testing.T) {
 	var out bytes.Buffer
-	err := writeUpdateAdvice(&out, "1.2.3", "nightly", "linux", "amd64")
+	err := writeUpdateAdvice(&out, updateTarget{name: "the latest release"}, "1.2.3", "nightly", "linux", "amd64")
 	require.ErrorContains(t, err, `"nightly"`)
 	require.Empty(t, out.String())
 }

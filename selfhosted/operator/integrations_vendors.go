@@ -416,20 +416,25 @@ func adminConsentURL(tenant, clientID string) string {
 
 var entraObjectID = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 
-// entraAnswers takes the tenant of az, and the object id of a group that
-// --admin-group names.
+// entraAnswers takes the tenant of az, and the object ids of the groups that
+// --admin-group and --member-group name.
 func entraAnswers(ctx context.Context, o *integrationOptions) error {
 	if err := azTenantAnswer(ctx, o); err != nil {
 		return err
 	}
-	if o.adminGroup == "" || entraObjectID.MatchString(o.adminGroup) {
-		return nil
+	for _, group := range []struct {
+		flag string
+		name *string
+	}{{"admin-group", &o.adminGroup}, {"member-group", &o.memberGroup}} {
+		if *group.name == "" || entraObjectID.MatchString(*group.name) {
+			continue
+		}
+		id, err := runAz(ctx, "ad", "group", "show", "--group", *group.name, "--query", "id", "--output", "tsv")
+		if err != nil || id == "" {
+			return fmt.Errorf("%w: az finds no Entra group %q for %s (%v). Nothing changed", ErrInvalidOption, *group.name, o.flag(group.flag), err)
+		}
+		*group.name = id
 	}
-	id, err := runAz(ctx, "ad", "group", "show", "--group", o.adminGroup, "--query", "id", "--output", "tsv")
-	if err != nil || id == "" {
-		return fmt.Errorf("%w: az finds no Entra group %q for %s (%v). Nothing changed", ErrInvalidOption, o.adminGroup, o.flag("admin-group"), err)
-	}
-	o.adminGroup = id
 	return nil
 }
 

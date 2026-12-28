@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,6 +54,26 @@ type Manifest struct {
 	Migrations    *File           `json:"migrationsBundle,omitempty"`
 	// Infra is the archive of the Terraform modules. Older releases have none.
 	Infra *File `json:"infra,omitempty"`
+	// SBOM is the archive of the software bills of materials of the images.
+	SBOM *File `json:"sbom,omitempty"`
+	// Vulnerabilities is the scan report of the images at the release.
+	Vulnerabilities *File `json:"vulnerabilities,omitempty"`
+	// Notices is the licence notices of the third-party software.
+	Notices *File `json:"notices,omitempty"`
+	// Docs is the archive of the documentation.
+	Docs *File `json:"docs,omitempty"`
+	// Sources is the archive of the third-party sources that a licence obliges
+	// Nullify to offer. No offline bundle has it.
+	Sources *File `json:"sources,omitempty"`
+	// CollectorChart is the Helm chart of the Kubernetes collector.
+	CollectorChart *CollectorChart `json:"collectorChart,omitempty"`
+}
+
+// CollectorChart pins the chart archive of the Kubernetes collector, which has
+// its own version.
+type CollectorChart struct {
+	File
+	Version string `json:"version"`
 }
 
 // Source is the source tag of a release.
@@ -60,9 +81,17 @@ type Source struct {
 	Tag string `json:"tag"`
 }
 
-// Registries names the registry that serves the release.
+// Registries names the registries that serve the release.
 type Registries struct {
 	Distribution string `json:"distribution"`
+	// Replicas are the registry hosts of the other regions. They hold the same
+	// digests as Distribution.
+	Replicas []string `json:"replicas,omitempty"`
+}
+
+// ServesFrom reports whether host is a registry host that serves the release.
+func (m *Manifest) ServesFrom(host string) bool {
+	return host != "" && (host == m.Registries.Distribution || slices.Contains(m.Registries.Replicas, host))
 }
 
 // Chart pins the Helm chart of a release.
@@ -95,6 +124,10 @@ type ThirdParty struct {
 	Mirror string `json:"mirror"`
 	// OverrideKey is the advanced.images.overrides key that replaces the image. Older releases leave it empty.
 	OverrideKey string `json:"overrideKey,omitempty"`
+	// License is the SPDX expression of the software in the image.
+	License string `json:"license,omitempty"`
+	// SourceURL is where the source of the software is.
+	SourceURL string `json:"sourceURL,omitempty"`
 }
 
 // Binary is one operator CLI archive of a release.
@@ -104,12 +137,13 @@ type Binary struct {
 	SHA256   string `json:"sha256"`
 }
 
-// Signing records the release signing key.
+// Signing records the signing keys of the release and of its vulnerability data.
 type Signing struct {
-	PublicKey          string `json:"publicKey"`
-	KeyFingerprint     string `json:"keyFingerprint"`
-	Algorithm          string `json:"algorithm"`
-	GithubAttestations bool   `json:"githubAttestations"`
+	PublicKey      string `json:"publicKey"`
+	KeyFingerprint string `json:"keyFingerprint"`
+	// VulnDataKeyFingerprint is the key that signs the vulnerability data.
+	VulnDataKeyFingerprint string `json:"vulnDataKeyFingerprint,omitempty"`
+	Algorithm              string `json:"algorithm"`
 }
 
 // VulnData is the vulnerability data bundle of a release.
@@ -191,16 +225,19 @@ func (f File) Check(data []byte) error {
 }
 
 // PinnedFiles returns every file that release.json pins by name and SHA-256, except the chart archive, which
-// CheckChartArchive checks. A new pinned file goes here: validation, release verify and bundle import read it.
+// CheckChartArchive checks, and Sources, which has a download of its own. A new pinned file goes here: validation, release verify and bundle import read it.
 func (m *Manifest) PinnedFiles() []File {
 	var files []File
 	for _, binary := range m.Binaries {
 		files = append(files, File{File: binary.Archive, SHA256: binary.SHA256})
 	}
-	for _, file := range []*File{m.Notes, m.Catalog, m.Migrations, m.Infra} {
+	for _, file := range []*File{m.Notes, m.Catalog, m.Migrations, m.Infra, m.SBOM, m.Vulnerabilities, m.Notices, m.Docs} {
 		if file != nil {
 			files = append(files, *file)
 		}
+	}
+	if m.CollectorChart != nil {
+		files = append(files, m.CollectorChart.File)
 	}
 	return files
 }
@@ -225,7 +262,7 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 	return &m, nil
 }
 
-// VerifyManifest decodes release.json, checks its signature with a key of set that was valid at at, and checks
+// VerifyManifest decodes release.json, checks its signature with a release key of set that was valid at at, and checks
 // that it names the key that verified it. Give at the publishedAt of the signed index entry that pins raw, and
 // the current time only when no signed index pins it.
 func VerifyManifest(set trust.KeySet, at time.Time, raw, sig []byte) (*Manifest, error) {
@@ -233,7 +270,7 @@ func VerifyManifest(set trust.KeySet, at time.Time, raw, sig []byte) (*Manifest,
 	if err != nil {
 		return nil, err
 	}
-	key, err := set.VerifyBlob(raw, sig, at)
+	key, err := set.For(trust.PurposeRelease).VerifyBlob(raw, sig, at)
 	if err != nil {
 		return nil, fmt.Errorf("verify release.json: %w", err)
 	}
@@ -280,6 +317,9 @@ func (m *Manifest) validate() error {
 			return fmt.Errorf("%w: file %q with sha256 %q", ErrInvalidManifest, file.File, file.SHA256)
 		}
 	}
+	if m.CollectorChart != nil && !semverPattern.MatchString(m.CollectorChart.Version) {
+		return fmt.Errorf("%w: collector chart version %q", ErrInvalidManifest, m.CollectorChart.Version)
+	}
 	return m.validateV3()
 }
 
@@ -313,7 +353,7 @@ func (m *Manifest) CheckCLI(cliVersion string) error {
 		return nil
 	}
 	if Compare(strings.TrimPrefix(cliVersion, "v"), m.CLI.MinVersion) < 0 {
-		return fmt.Errorf("%w: release %s needs CLI %s or later, this is %s; update the CLI", ErrCLITooOld, m.Version, m.CLI.MinVersion, cliVersion)
+		return &OutdatedCLIError{Version: m.Version, err: fmt.Errorf("%w: release %s needs CLI %s or later, this is %s; update the CLI", ErrCLITooOld, m.Version, m.CLI.MinVersion, cliVersion)}
 	}
 	return nil
 }
@@ -328,7 +368,7 @@ func (m *Manifest) CheckFactsSchema(supported ...int) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("%w: release %s has facts schema %d; update the CLI to read this release", ErrUnsupportedSchema, m.Version, m.FactsSchema)
+	return &OutdatedCLIError{Version: m.Version, err: fmt.Errorf("%w: release %s has facts schema %d; update the CLI to read this release", ErrUnsupportedSchema, m.Version, m.FactsSchema)}
 }
 
 // CheckUpgradeFrom refuses an upgrade from installed to this release when installed is older than

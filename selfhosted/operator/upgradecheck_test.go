@@ -74,6 +74,7 @@ func TestUpgradeRefusesToMoveADataStore(t *testing.T) {
 		installed string
 		planned   func(*chartValues)
 		allow     bool
+		move      bool
 		want      string
 	}{
 		{name: "the same stores", installed: `{"postgresql":{"mode":"internal"},"objectStore":{"mode":"internal"}}`,
@@ -82,6 +83,8 @@ func TestUpgradeRefusesToMoveADataStore(t *testing.T) {
 		{name: "the database moves in", installed: `{"postgresql":{"mode":"external"}}`, planned: func(v *chartValues) { v.PostgreSQL.Mode = "internal" }, want: "empty database"},
 		{name: "the database moves to another one in the cluster", installed: `{"postgresql":{"mode":"internal"}}`, planned: func(v *chartValues) { v.PostgreSQL.Mode = "cloudnativepg" }, want: "empty database"},
 		{name: "the buckets move out", installed: `{"objectStore":{"mode":"internal"}}`, planned: func(v *chartValues) { v.ObjectStore.Mode = "external" }, want: "empty object store"},
+		{name: "the upgrade copies the buckets", installed: `{"objectStore":{"mode":"internal"}}`, planned: func(v *chartValues) { v.ObjectStore.Mode = "external" }, move: true},
+		{name: "the copy of the buckets moves no database", installed: `{"postgresql":{"mode":"internal"}}`, planned: func(v *chartValues) { v.PostgreSQL.Mode = "external" }, move: true, want: "empty database"},
 		{name: "the operator copied the data", installed: `{"postgresql":{"mode":"internal"}}`, planned: func(v *chartValues) { v.PostgreSQL.Mode = "external" }, allow: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -89,7 +92,7 @@ func TestUpgradeRefusesToMoveADataStore(t *testing.T) {
 			planned := &chartValues{}
 			tt.planned(planned)
 
-			err := refuseDataStoreChange(t.Context(), &kube{context: "prod", namespace: "nullify", release: "nullify", stderr: io.Discard}, planned, tt.allow)
+			err := refuseDataStoreChange(t.Context(), &kube{context: "prod", namespace: "nullify", release: "nullify", stderr: io.Discard}, planned, tt.allow, tt.move)
 
 			if tt.want == "" {
 				require.NoError(t, err)

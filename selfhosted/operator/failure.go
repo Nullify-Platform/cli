@@ -79,6 +79,7 @@ var failureClasses = []failureClass{
 	{err: ErrHelmPending, code: "helm-pending", exit: ExitBusy, next: "doctor --fix"},
 	{err: ErrMigrationRunning, code: "migration-running", exit: ExitBusy, retrySafe: true, next: "logs migrate"},
 	{err: ErrFirstImportRuns, code: "first-import-running", exit: ExitBusy, retrySafe: true, next: "vulndata status"},
+	{err: ErrWorkRuns, code: "work-running", exit: ExitBusy, retrySafe: true, next: "health"},
 	{err: ErrNotConfirmable, code: "confirmation-needed", exit: ExitNeedsPerson},
 	{err: ErrNotConfirmed, code: "confirmation-needed", exit: ExitNeedsPerson},
 	{err: ErrPersonNeeded, code: "person-needed", exit: ExitNeedsPerson, retrySafe: true},
@@ -170,6 +171,11 @@ func (s *settings) failed(cmd *cobra.Command, args []string, err error) error {
 	}
 
 	f := &failure{err: err, code: class.code, exit: class.exit, retrySafe: class.retrySafe, text: s.commandText}
+	var outdated *release.OutdatedCLIError
+	if errors.As(err, &outdated) {
+		f.next, f.err = s.cliUpdate(err, outdated.Version)
+		return f
+	}
 	switch class.err {
 	case ErrNotConfirmable, ErrNotConfirmed:
 		f.next = s.sameCommand(cmd, args, "apply", "yes")
@@ -214,8 +220,6 @@ func (s *settings) failed(cmd *cobra.Command, args []string, err error) error {
 		f.next = signInCommand(err.Error())
 	case ErrAPIAuth:
 		f.next = "nullify auth login"
-	case release.ErrCLITooOld:
-		f.next = "nullify update"
 	case ErrInvalidOption, ErrUnknownCommand, ErrChartRefuses, ErrNoChart, ErrOutputExists, errNoLicense:
 		f.next = "nullify " + s.commandName(cmd) + " --help"
 	default:

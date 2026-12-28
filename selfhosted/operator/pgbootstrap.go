@@ -4,13 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 )
 
 // postgresBootstrapValue is the chart value that names the Secret with the
 // master user of the PostgreSQL server. With it, a hook Job of the chart
-// makes the databases, the roles, the IAM grants and the extensions before
-// the migrations.
+// makes the databases, the roles with their passwords or IAM grants, and the
+// extensions before the migrations.
 const postgresBootstrapValue = "postgresql.external.bootstrap.masterSecret"
 
 // postgresBootstrap is the master user that setup gives to the bootstrap
@@ -31,9 +33,11 @@ func newPostgresBootstrap(user, passwordInput string, values *chartValues) (*pos
 	if passwordInput == "" {
 		return nil, nil
 	}
-	if !values.UsesRDSIAM() {
-		return nil, fmt.Errorf("%w: --postgres-master-password is only for an external RDS or Aurora PostgreSQL with IAM sign-in (postgresql.external.auth rdsIam); with password sign-in, the owner role provisions the databases",
-			ErrInvalidOption)
+	if !values.UsesExternalPostgres() {
+		return nil, fmt.Errorf("%w: --postgres-master-password is only for an external PostgreSQL (postgresql.mode external)", ErrInvalidOption)
+	}
+	if values.PostgreSQL.External.Provision {
+		return nil, fmt.Errorf("%w: --postgres-master-password needs postgresql.external.provision false (--postgres-provision false): with true, the owner role makes the databases and the roles", ErrInvalidOption)
 	}
 	user = firstNonEmpty(user, "postgres")
 	if err := refuseOwnerAsMaster(user, values); err != nil {
@@ -52,8 +56,12 @@ func refuseOwnerAsMaster(user string, values *chartValues) error {
 	if user != firstNonEmpty(values.PostgreSQL.External.OwnerUser, "postgres") {
 		return nil
 	}
-	return fmt.Errorf("%w: the master user %s is also the owner role (postgresql.external.ownerUser). The bootstrap Job grants rds_iam to the owner role, which would stop the password sign-in of the master user. Set postgresql.external.ownerUser to another role, for example nullify_owner, or give the master user with --postgres-master-user",
-		ErrInvalidOption, user)
+	reason := "The release would keep the password of the master user as the password of its owner role"
+	if values.UsesRDSIAM() {
+		reason = "The bootstrap Job grants rds_iam to the owner role, which would stop the password sign-in of the master user"
+	}
+	return fmt.Errorf("%w: the master user %s is also the owner role (postgresql.external.ownerUser). %s. Set postgresql.external.ownerUser to another role, for example nullify_owner, or give the master user with --postgres-master-user",
+		ErrInvalidOption, user, reason)
 }
 
 // masterFromAWS reads the master user that the values of the Terraform module
@@ -123,31 +131,164 @@ func (b *postgresBootstrap) remove(ctx context.Context, k *kube) error {
 	return nil
 }
 
-// temporalDatabaseSteps returns the SQL and the Secret step that the operator
-// runs before the install when the release signs in to PostgreSQL with an IAM
-// token and setup has no master user: nothing in the install then creates the
-// password role of the bundled Temporal.
-func temporalDatabaseSteps(k *kube, a *answers, values *chartValues) []string {
-	if !a.temporalPasswordRole() || a.postgresMaster {
+// postgresExtensions are the extensions of the app database and the
+// vulnerability database (files/postgres-requirements.json of the chart).
+var postgresExtensions = []string{"vector", "pg_trgm", "btree_gin", "btree_gist"}
+
+// databaseSteps returns the SQL and the Secret steps that the operator runs
+// before the install when nothing in the install makes the roles and the
+// databases: postgresql.external.provision is false and setup has no master
+// user. The SQL makes what the bootstrap Job of the chart makes.
+func databaseSteps(k *kube, a *answers, values *chartValues) []string {
+	external := values.PostgreSQL.External
+	if !values.UsesExternalPostgres() || external.Provision || external.Bootstrap.MasterSecret != "" || a.postgresMaster {
 		return nil
 	}
 
-	databases := values.Advanced.PostgreSQL.Databases
-	role := a.temporalRole()
-	steps := []string{
-		"1. As the master user of " + a.postgresHost + ":",
-		"     CREATE ROLE " + role + " LOGIN PASSWORD '<password>';",
-		"     GRANT " + role + " TO CURRENT_USER;",
-		"     CREATE DATABASE " + firstNonEmpty(databases.Temporal, "temporal") + " OWNER " + role + ";",
-		"     CREATE DATABASE " + firstNonEmpty(databases.TemporalVisibility, "temporal_visibility") + " OWNER " + role + ";",
-		"     REVOKE " + role + " FROM CURRENT_USER;",
+	var steps []string
+	count := 0
+	step := func(text string, lines ...string) {
+		count++
+		steps = append(steps, fmt.Sprintf("%d. %s", count, text))
+		for _, line := range lines {
+			steps = append(steps, "     "+line)
+		}
 	}
-	if a.createsTemporalSecret() {
-		return append(steps, "2. Give setup the same password: --postgres-temporal-password file:<path>. Setup writes it to Secret "+a.temporalSecretName()+".")
+
+	maintenance := firstNonEmpty(external.Bootstrap.Database, "postgres")
+	servers := []string{external.Host}
+	for _, server := range []string{values.runtimeServer(), external.Hosts.VulnDatabase, external.Hosts.Temporal} {
+		if server != "" && !slices.Contains(servers, server) {
+			servers = append(servers, server)
+		}
 	}
-	return append(steps,
-		"2. Put the same password in the Secret that your values files name:",
-		fmt.Sprintf("     kubectl --context %s --namespace %s create secret generic %s --from-file=%s=<file with the password>", k.context, k.namespace, a.temporalSecretName(), temporalPasswordKey),
-		"   With the Terraform module for EKS, the password is in the AWS secret of output temporal_password_secret_arn.",
-		"Or pass --postgres-master-password: then setup makes the role and the Secret.")
+	for _, server := range servers {
+		if sql := serverSQL(values, server, maintenance); len(sql) > 0 {
+			step("As the administrator of "+server+", in psql on the database "+maintenance+":", sql...)
+		}
+	}
+
+	if !values.postgresTokenAuth() {
+		step("Give setup the same passwords with its --postgres-<role>-password flags, or make Secret "+external.ExistingSecret+" with these keys:", passwordKeys(values)...)
+	}
+	if role, secret := values.temporalLogin(); values.temporalBundled() && secret != external.ExistingSecret {
+		if a.createsTemporalSecret() {
+			step("Give setup the password of " + role + ": --postgres-temporal-password file:<path>. Setup writes it to Secret " + secret + ".")
+		} else {
+			step("Put the password of "+role+" in the Secret that your values files name. With the Terraform module for EKS, it is in the AWS secret of output temporal_password_secret_arn:",
+				fmt.Sprintf("kubectl --context %s --namespace %s create secret generic %s --from-file=%s=<file with the password>", k.context, k.namespace, secret, temporalPasswordKey))
+		}
+	}
+	return append(steps, "Or pass --postgres-master-user and --postgres-master-password: then setup makes the roles, the databases and the extensions.")
+}
+
+// serverSQL returns the statements for one PostgreSQL server of the release.
+// maintenance is the database that the administrator signs in to.
+func serverSQL(values *chartValues, server, maintenance string) []string {
+	external, databases := values.PostgreSQL.External, values.Advanced.PostgreSQL.Databases
+
+	var owned []string
+	if server == external.Host || server == values.runtimeServer() {
+		owned = append(owned, databases.App)
+	}
+	if server == firstNonEmpty(external.Hosts.VulnDatabase, external.Host) {
+		owned = append(owned, databases.VulnDatabase)
+	}
+
+	var sql []string
+	if len(owned) > 0 {
+		sql = releaseSQL(values, owned, maintenance)
+	}
+	if role, _ := values.temporalLogin(); role != "" && values.temporalBundled() && server == firstNonEmpty(external.Hosts.Temporal, external.Host) {
+		sql = append(sql, createRole(role, "", true),
+			"GRANT "+quoteIdentifier(role)+" TO CURRENT_USER;",
+			"CREATE DATABASE "+quoteIdentifier(databases.Temporal)+" OWNER "+quoteIdentifier(role)+";",
+			"CREATE DATABASE "+quoteIdentifier(databases.TemporalVisibility)+" OWNER "+quoteIdentifier(role)+";",
+			"REVOKE "+quoteIdentifier(role)+" FROM CURRENT_USER;")
+	}
+	if values.dexHasDatabase() && server == external.Host {
+		role, database := quoteIdentifier(values.Advanced.PostgreSQL.Roles.Dex), quoteIdentifier(databases.Dex)
+		sql = append(sql, createRole(values.Advanced.PostgreSQL.Roles.Dex, " NOINHERIT", true),
+			"GRANT "+role+" TO CURRENT_USER;",
+			"CREATE DATABASE "+database+" OWNER "+role+";",
+			"REVOKE ALL ON DATABASE "+database+" FROM PUBLIC;",
+			"REVOKE "+role+" FROM CURRENT_USER;")
+	}
+	return sql
+}
+
+// releaseSQL makes the roles of the release and the databases that its owner
+// role has on one server. The administrator makes the databases first, because
+// only it may create the extensions, and then gives them to the owner role.
+// The administrator is never a member of a role with rds_iam: it would lose its
+// password sign-in.
+func releaseSQL(values *chartValues, databases []string, maintenance string) []string {
+	passwords, token := values.facts.PostgresPasswords.Items, values.postgresTokenAuth()
+	ownerRole := firstNonEmpty(values.PostgreSQL.External.OwnerUser, "postgres")
+	owner, app := quoteIdentifier(ownerRole), quoteIdentifier(values.Advanced.PostgreSQL.Roles.App)
+
+	sql := []string{createRole(ownerRole, " CREATEDB CREATEROLE", !token)}
+	signIn := []string{owner}
+	for _, role := range slices.Compact(slices.Sorted(maps.Values(passwords))) {
+		if role != ownerRole {
+			sql = append(sql, createRole(role, "", !token))
+			signIn = append(signIn, quoteIdentifier(role))
+		}
+	}
+	sql = append(sql, "GRANT "+app+", "+quoteIdentifier(passwords["readonly-password"])+" TO "+owner+" WITH ADMIN OPTION;")
+
+	// The package firewall gateway faces the internet and the Dex role owns the sign-in keys: neither is a member.
+	workloads := values.workloadRoles()
+	delete(workloads, "pkgfirewall-gateway")
+	delete(workloads, "dex")
+	for _, role := range slices.Compact(slices.Sorted(maps.Values(workloads))) {
+		if role != "" && role != values.Advanced.PostgreSQL.Roles.App {
+			sql = append(sql, "GRANT "+app+" TO "+quoteIdentifier(role)+";")
+		}
+	}
+
+	for _, database := range databases {
+		sql = append(sql, "CREATE DATABASE "+quoteIdentifier(database)+";", `\connect `+quoteIdentifier(database))
+		for _, extension := range postgresExtensions {
+			sql = append(sql, "CREATE EXTENSION IF NOT EXISTS "+extension+";")
+		}
+	}
+
+	sql = append(sql, `\connect `+quoteIdentifier(maintenance), "GRANT "+owner+" TO CURRENT_USER;")
+	for _, database := range databases {
+		sql = append(sql, "ALTER DATABASE "+quoteIdentifier(database)+" OWNER TO "+owner+";")
+	}
+	sql = append(sql, "REVOKE "+owner+" FROM CURRENT_USER;")
+	if token {
+		sql = append(sql, "GRANT rds_iam TO "+strings.Join(signIn, ", ")+";")
+	}
+	return sql
+}
+
+// createRole returns the statement that makes a role that signs in, with a
+// password or with an IAM token.
+func createRole(role, attributes string, password bool) string {
+	statement := "CREATE ROLE " + quoteIdentifier(role) + " LOGIN" + attributes
+	if password {
+		statement += " PASSWORD " + quoteLiteral("<password of "+role+">")
+	}
+	return statement + ";"
+}
+
+// passwordKeys lists the keys of the database Secret with the role of each.
+func passwordKeys(values *chartValues) []string {
+	roles := map[string]string{}
+	maps.Copy(roles, values.facts.PostgresPasswords.Items)
+	if role, secret := values.temporalLogin(); values.temporalBundled() && secret == values.PostgreSQL.External.ExistingSecret {
+		roles[temporalPasswordKey] = role
+	}
+	if values.dexHasDatabase() {
+		roles[values.Advanced.PostgreSQL.Roles.Dex+"-password"] = values.Advanced.PostgreSQL.Roles.Dex
+	}
+
+	lines := make([]string, 0, len(roles))
+	for _, key := range slices.Sorted(maps.Keys(roles)) {
+		lines = append(lines, key+": the password of "+roles[key])
+	}
+	return lines
 }

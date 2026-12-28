@@ -24,7 +24,8 @@ type Index struct {
 type IndexEntry struct {
 	Version     string    `json:"version"`
 	PublishedAt time.Time `json:"publishedAt"`
-	// SupportedUntil is the last day of support (YYYY-MM-DD), or empty while the release line is supported.
+	// SupportedUntil is the last day of support (YYYY-MM-DD), which can be in the future, or empty while the
+	// release line has no end of support.
 	SupportedUntil    string `json:"supportedUntil,omitempty"`
 	MinUpgradeFrom    string `json:"minUpgradeFrom,omitempty"`
 	RollbackSafeTo    string `json:"rollbackSafeTo,omitempty"`
@@ -66,7 +67,7 @@ func ParseIndex(raw []byte) (*Index, error) {
 // because the cache would then refuse every index until that time.
 const MaxClockSkew = 7 * 24 * time.Hour
 
-// VerifyIndex decodes index.json and checks its signature with the keys of set that were valid at its signed
+// VerifyIndex decodes index.json and checks its signature with the release keys of set that were valid at its signed
 // generatedAt, so a key that retires later keeps the indexes it signed. now is the current time: an index
 // generated more than MaxClockSkew after now is refused.
 func VerifyIndex(set trust.KeySet, now time.Time, raw, sig []byte) (*Index, error) {
@@ -78,7 +79,7 @@ func VerifyIndex(set trust.KeySet, now time.Time, raw, sig []byte) (*Index, erro
 		return nil, fmt.Errorf("%w: index.json is generated at %s, after the current time %s; check the clock",
 			ErrInvalidManifest, index.GeneratedAt.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339))
 	}
-	if _, err := set.VerifyBlob(raw, sig, index.GeneratedAt); err != nil {
+	if _, err := set.For(trust.PurposeRelease).VerifyBlob(raw, sig, index.GeneratedAt); err != nil {
 		return nil, fmt.Errorf("verify index.json: %w", err)
 	}
 	return index, nil

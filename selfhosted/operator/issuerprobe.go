@@ -3,7 +3,6 @@ package operator
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -25,13 +24,13 @@ type issuerReach struct {
 	reached  []string
 	failed   []string
 	untested []string
-	cause    string
+	// cause and fix are those of the last node that cannot reach the issuer.
+	cause string
+	fix   string
 	// lost is the error of a probe Pod that started and gave no result.
 	lost error
 	// notStarted says why a probe Pod did not start, or is "".
 	notStarted string
-	// proxy is the proxy that the probe tested in place of the issuer, or "".
-	proxy string
 }
 
 // probePlannedIssuer tests the OIDC issuer from each node that can run an api
@@ -115,10 +114,10 @@ func apiNodes(ctx context.Context, k *kube, template podTemplate) ([]string, err
 	return nodes, nil
 }
 
-// probeIssuer starts a probe Pod on each node, and opens a TCP connection from
-// it to the issuer, or to the proxy of advanced.proxy.httpsProxy.
+// probeIssuer starts a probe Pod on each node, and sends a request from it to the
+// issuer, as the api Pods do. It also reports a node with a wrong clock.
 func probeIssuer(ctx context.Context, k *kube, values *chartValues, template podTemplate, nodes []string, installed bool, r *report) {
-	dest, proxy, err := probeDestination(values.Identity.IssuerURL, values)
+	host, port, err := hostPort(values.Identity.IssuerURL)
 	if err != nil {
 		r.fail(checkIssuerReach, err.Error())
 		return
@@ -128,7 +127,7 @@ func probeIssuer(ctx context.Context, k *kube, values *chartValues, template pod
 		return
 	}
 
-	reach := issuerReach{proxy: proxy}
+	var reach issuerReach
 	tested := nodes[:min(len(nodes), issuerProbeNodes)]
 	reach.untested = slices.Clone(nodes[len(tested):])
 	boxes := map[string]*toolbox{}
@@ -153,14 +152,13 @@ func probeIssuer(ctx context.Context, k *kube, values *chartValues, template pod
 		boxes[node] = box
 	}
 
-	host, port, _ := net.SplitHostPort(dest)
 	deadline := time.Now().Add(egressProbePodWait)
 	var running []string
 	for _, node := range tested {
 		if boxes[node] == nil {
 			continue
 		}
-		if result := boxes[node].waitEgressProbe(ctx, deadline); result.status != "" {
+		if result := boxes[node].waitEgressProbe(ctx, values.managedPullRegistry(), deadline); result.status != "" {
 			reach.untested = append(reach.untested, node)
 			reach.notStarted = result.detail
 			continue
@@ -172,20 +170,26 @@ func probeIssuer(ctx context.Context, k *kube, values *chartValues, template pod
 		policies = waitPolicies(ctx, k, values, installed)
 	}
 
+	address := net.JoinHostPort(host, port)
 	for _, node := range running {
-		out, err := boxes[node].dial(ctx, host, port)
+		answers, err := boxes[node].askEndpoints(ctx, []string{values.Identity.IssuerURL})
+		answer := answers[address]
 		switch {
-		case errors.Is(err, ErrConnectionLost):
+		case err != nil:
 			reach.untested = append(reach.untested, node)
 			reach.lost = err
-		case err != nil:
+		case answer.status == statusFail:
 			reach.failed = append(reach.failed, node)
-			reach.cause = strings.TrimSpace(string(out) + " " + err.Error())
+			reach.cause, reach.fix = answer.detail, answer.fix
 		default:
 			reach.reached = append(reach.reached, node)
 		}
+		if clock := answers[clockCheck]; clock.status == statusFail {
+			clock.detail = "node " + node + ": " + clock.detail
+			r.add(clock)
+		}
 	}
-	r.add(withNamespacePolicies(issuerReachResult(reach, dest, values, installed), k.namespace, policies))
+	r.add(withNamespacePolicies(issuerReachResult(reach, address, values, installed), k.namespace, policies))
 }
 
 // issuerReachResult is the row of the issuer probe.
@@ -199,7 +203,7 @@ func issuerReachResult(reach issuerReach, dest string, values *chartValues, inst
 
 	switch {
 	case len(reach.failed) == 0 && len(reach.reached) == 0 && reach.lost != nil:
-		return dialNotTested(checkIssuerReach, dest, reach.lost)
+		return notAsked(checkIssuerReach, dest, reach.lost)
 	case len(reach.failed) == 0 && len(reach.reached) == 0:
 		result.status = statusWarn
 		result.detail = "no probe Pod started, so " + dest + " is not tested: " + reach.notStarted
@@ -222,23 +226,9 @@ func issuerReachResult(reach issuerReach, dest string, values *chartValues, inst
 	}
 	result.detail += untested
 
-	host := hostOf(values.Identity.IssuerURL)
-	unresolved := strings.Contains(reach.cause, "bad address")
-	switch {
-	case reach.proxy != "" && unresolved:
-		result.fix = "correct advanced.proxy.httpsProxy, or make the DNS of the cluster resolve " + hostOf(reach.proxy)
-		return result
-	case reach.proxy != "":
-		result.fix = "check advanced.proxy.httpsProxy, and allow port " + portOf(dest) + " from these nodes to the proxy. If the proxy is in your network, list its address in advanced.networkPolicy.allowedEgressCIDRs. " +
-			"If " + host + " needs no proxy, add it to advanced.proxy.noProxy"
-		return result
-	case unresolved:
-		result.fix = "make the DNS of the cluster resolve " + host + " (a private zone of your cloud, or a CoreDNS forwarder to your resolvers)"
-		return result
-	}
-
-	result.fix = "allow HTTPS (" + portOf(dest) + ") from these nodes to " + host + " in your firewall or security groups"
-	if installed && values.Advanced.NetworkPolicy.Enabled {
+	result.fix = reach.fix
+	if installed && values.Advanced.NetworkPolicy.Enabled && values.Advanced.Proxy.HTTPSProxy == "" {
+		host := hostOf(values.Identity.IssuerURL)
 		result.fix = "list the address of " + host + " in advanced.networkPolicy.allowedEgressCIDRs. If an ingress controller of this cluster serves " + host +
 			", list the address range of the controller Pods too: on their node, the connection goes to the Pod and not to the load balancer. Else " + result.fix
 	}

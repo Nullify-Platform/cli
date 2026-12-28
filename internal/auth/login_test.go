@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -29,50 +31,47 @@ func newAuthServer(t *testing.T, h http.HandlerFunc) *httptest.Server {
 	return srv
 }
 
-// refreshHandler mirrors what GET /auth/refresh_token actually returns: the
-// access token only as a Set-Cookie header, with the metadata in the body.
-// See setCookies and RefreshTokenOutput in auth/pkg/endpoints.
+// refreshHandler answers as POST /auth/native/refresh does.
 func refreshHandler(w http.ResponseWriter, _ *http.Request) {
-	http.SetCookie(w, &http.Cookie{
-		Name:     "access_token",
-		Value:    "new-id-token",
-		MaxAge:   3600,
-		Path:     "/",
-		Secure:   true,
-		HttpOnly: true,
-		SameSite: http.SameSiteNoneMode,
-	})
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(`{"expiresIn":3600,"installationIds":[],"expiresAt":1,` +
-		`"queryParameters":{"githubOwnerId":"42"},"isTriaged":false,"isNullifyDev":false}`))
+	_, _ = w.Write([]byte(`{"access_token":"new-id-token","refresh_token":"new-refresh","expiresIn":3600,"installationIds":[],"expiresAt":1,` +
+		`"queryParameters":{"githubOwnerId":"42"}}`))
 }
 
-func TestRefreshTokenReadsSetCookie(t *testing.T) {
-	newAuthServer(t, refreshHandler)
+func TestRefreshToken(t *testing.T) {
+	const host = "example.nullify.ai"
+	tests := []struct {
+		name        string
+		status      int
+		body        string
+		want        string
+		wantRefresh string
+		wantErr     error
+	}{
+		{name: "the server rotates the refresh token", status: http.StatusOK, body: `{"access_token":"new","refresh_token":"rotated","expiresIn":3600}`, want: "new", wantRefresh: "rotated"},
+		{name: "the server keeps the refresh token", status: http.StatusOK, body: `{"access_token":"new","refresh_token":"","expiresIn":3600}`, want: "new", wantRefresh: "stored-refresh"},
+		{name: "the refresh token is refused", status: http.StatusUnauthorized, wantRefresh: "stored-refresh", wantErr: errRefreshRefused},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			newAuthServer(t, func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				assert.Equal(t, "POST /auth/native/refresh", r.Method+" "+r.URL.Path)
+				assert.JSONEq(t, `{"refresh_token":"stored-refresh"}`, string(body))
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			})
 
-	got, err := refreshStored(t, "example.nullify.ai", "stored-refresh")
-	if err != nil {
-		t.Fatalf("refreshToken: %v", err)
-	}
-	if got != "new-id-token" {
-		t.Fatalf("token = %q, want new-id-token", got)
-	}
+			got, err := refreshStored(t, host, "stored-refresh")
 
-	creds, err := LoadCredentials()
-	if err != nil {
-		t.Fatalf("LoadCredentials: %v", err)
-	}
-	saved := creds[CredentialKey("example.nullify.ai")]
-	if saved.AccessToken != "new-id-token" {
-		t.Errorf("saved AccessToken = %q, want new-id-token", saved.AccessToken)
-	}
-	// The endpoint does not rotate the refresh cookie, so the stored one must
-	// survive or every later refresh fails.
-	if saved.RefreshToken != "stored-refresh" {
-		t.Errorf("saved RefreshToken = %q, want stored-refresh", saved.RefreshToken)
-	}
-	if d := saved.ExpiresAt - time.Now().Unix(); d < 3500 || d > 3600 {
-		t.Errorf("ExpiresAt delta = %ds, want ~3600", d)
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.want, got)
+			creds, err := LoadCredentials()
+			require.NoError(t, err)
+			require.Equal(t, tt.want, creds[host].AccessToken)
+			require.Equal(t, tt.wantRefresh, creds[host].RefreshToken)
+		})
 	}
 }
 
@@ -90,7 +89,7 @@ func TestRefreshTokenLeavesStoredOrgAlone(t *testing.T) {
 		t.Fatalf("SaveHostCredentials: %v", err)
 	}
 
-	if _, err := refreshToken(context.Background(), "example.nullify.ai", stored); err != nil {
+	if _, err := refreshToken(context.Background(), hostLogin{creds: stored, authHost: "example.nullify.ai", key: "example.nullify.ai"}); err != nil {
 		t.Fatalf("refreshToken: %v", err)
 	}
 
@@ -103,63 +102,6 @@ func TestRefreshTokenLeavesStoredOrgAlone(t *testing.T) {
 	}
 }
 
-func TestRefreshTokenBodyTokenWins(t *testing.T) {
-	newAuthServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		http.SetCookie(w, &http.Cookie{Name: "access_token", Value: "cookie-token", MaxAge: 3600})
-		_, _ = w.Write([]byte(`{"accessToken":"body-token","expiresIn":60}`))
-	})
-
-	got, err := refreshStored(t, "example.nullify.ai", "rt")
-	if err != nil {
-		t.Fatalf("refreshToken: %v", err)
-	}
-	if got != "body-token" {
-		t.Errorf("token = %q, want body-token to take precedence", got)
-	}
-}
-
-func TestRefreshTokenIgnoresEmptyCookie(t *testing.T) {
-	newAuthServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		// A cleared cookie ahead of the live one must not win.
-		http.SetCookie(w, &http.Cookie{Name: "access_token", Value: "", MaxAge: -1})
-		http.SetCookie(w, &http.Cookie{Name: "access_token", Value: "real-token", MaxAge: 3600})
-		_, _ = w.Write([]byte(`{"expiresIn":3600}`))
-	})
-
-	got, err := refreshStored(t, "example.nullify.ai", "rt")
-	if err != nil {
-		t.Fatalf("refreshToken: %v", err)
-	}
-	if got != "real-token" {
-		t.Errorf("token = %q, want real-token", got)
-	}
-}
-
-func TestRefreshTokenExpiresFallback(t *testing.T) {
-	newAuthServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		// Max-Age absent: the lifetime must come from Expires rather than
-		// collapsing to an already-expired credential.
-		http.SetCookie(w, &http.Cookie{
-			Name:    "access_token",
-			Value:   "expires-token",
-			Expires: time.Now().Add(time.Hour),
-		})
-		_, _ = w.Write([]byte(`{}`))
-	})
-
-	if _, err := refreshStored(t, "example.nullify.ai", "rt"); err != nil {
-		t.Fatalf("refreshToken: %v", err)
-	}
-
-	creds, err := LoadCredentials()
-	if err != nil {
-		t.Fatalf("LoadCredentials: %v", err)
-	}
-	if d := creds[CredentialKey("example.nullify.ai")].ExpiresAt - time.Now().Unix(); d < 3500 {
-		t.Errorf("ExpiresAt delta = %ds, want ~3600 from the Expires attribute", d)
-	}
-}
-
 func TestRefreshTokenNoTokenAnywhere(t *testing.T) {
 	newAuthServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"expiresIn":3600}`))
@@ -167,7 +109,7 @@ func TestRefreshTokenNoTokenAnywhere(t *testing.T) {
 
 	_, err := refreshStored(t, "example.nullify.ai", "rt")
 	if err == nil {
-		t.Fatal("want an error when neither body nor cookie carries a token")
+		t.Fatal("want an error when the answer has no token")
 	}
 }
 
@@ -257,7 +199,7 @@ func refreshStored(t *testing.T, host, rt string) (string, error) {
 	if err := SaveHostCredentials(host, stored); err != nil {
 		t.Fatalf("SaveHostCredentials: %v", err)
 	}
-	return refreshToken(context.Background(), host, stored)
+	return refreshToken(context.Background(), hostLogin{creds: stored, authHost: host, key: CredentialKey(host)})
 }
 
 func TestSelfHostedDiscoveryRefreshAndOrganizationScope(t *testing.T) {
@@ -270,25 +212,14 @@ func TestSelfHostedDiscoveryRefreshAndOrganizationScope(t *testing.T) {
 				"auth_host":    r.Host,
 				"api_base_url": "https://" + r.Host + "/api",
 			})
-		case "/api/auth/refresh_token":
-			if cookie, err := r.Cookie("refresh_token"); err != nil || cookie.Value != "fixture-refresh" {
-				http.Error(w, "missing refresh cookie", http.StatusUnauthorized)
-				return
-			}
+		case "/api/auth/native/refresh":
 			refreshHandler(w, r)
-		case "/api/admin/installations":
+		case "/api/auth/tenants":
 			if r.Header.Get("Authorization") != "Bearer new-id-token" {
 				http.Error(w, "missing API token", http.StatusUnauthorized)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"installations": []any{
-				map[string]any{
-					"name":            "Fixture GitLab",
-					"provider":        map[string]string{"id": "GitLab"},
-					"nullifyBaseUrl":  "https://" + r.Host + "/api",
-					"queryParameters": map[string]string{"gitlabGroupId": "42"},
-				},
-			}})
+			_, _ = w.Write([]byte(`{"tenants":[{"id":"GitLab-42","displayName":"Fixture GitLab","current":true,"queryParameters":{"gitlabGroupId":"42"}}]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -307,7 +238,7 @@ func TestSelfHostedDiscoveryRefreshAndOrganizationScope(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "new-id-token", token)
 
-	list, err := ListOrgs(t.Context(), base, authHost, token)
+	list, err := ListInstallOrgs(t.Context(), base, token)
 	require.NoError(t, err)
 	require.Len(t, list.Orgs, 1)
 	require.Equal(t, base, list.Orgs[0].DataHost())

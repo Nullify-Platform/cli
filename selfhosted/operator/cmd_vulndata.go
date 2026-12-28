@@ -160,6 +160,9 @@ func vulndataImportCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := s.storeBundleIndex(src.bundle); err != nil {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: warning: the release index of the bundle was not stored, so update check does not know its releases: %v\n", err)
+			}
 
 			var k *kube
 			store := vulnDataStore{bucket: bucketPrefix + toolDataBucketSuffix, bundlePrefix: defaultBundlePrefix}
@@ -297,7 +300,7 @@ func (s *settings) verifyVulnData(src vulnDataSources) (VulnDataImport, error) {
 	if err != nil {
 		return VulnDataImport{}, fmt.Errorf("read the bundle signature: %w", err)
 	}
-	key, err := keys.Verify(sum, sig)
+	key, err := keys.For(trust.PurposeVulnData).Verify(sum, sig)
 	if err != nil {
 		return VulnDataImport{}, fmt.Errorf("verify %s: %w", src.bundle, err)
 	}
@@ -328,7 +331,7 @@ func (s *settings) vulnDataOfRelease(keys trust.KeySet, version string) (VulnDat
 }
 
 // vulnDataOfDescriptor returns the vulnerability data of a descriptor after
-// it checks the release key signature of the descriptor at its signed
+// it checks the signature of the descriptor by a vulnerability data key at its signed
 // builtAt, or at now when builtAt is not an RFC 3339 time.
 func vulnDataOfDescriptor(keys trust.KeySet, now time.Time, path, signaturePath string) (VulnDataImport, time.Time, error) {
 	raw, err := os.ReadFile(path)
@@ -351,7 +354,7 @@ func vulnDataOfDescriptor(keys trust.KeySet, now time.Time, path, signaturePath 
 	if err != nil {
 		return VulnDataImport{}, time.Time{}, fmt.Errorf("read the descriptor signature: %w", err)
 	}
-	if _, err := keys.VerifyBlob(raw, sig, signedAt); err != nil {
+	if _, err := keys.For(trust.PurposeVulnData).VerifyBlob(raw, sig, signedAt); err != nil {
 		return VulnDataImport{}, time.Time{}, fmt.Errorf("verify %s: %w", path, err)
 	}
 	return VulnDataImport{ID: descriptor.ID, BuiltAt: descriptor.BuiltAt, SHA256: descriptor.SHA256, Source: "the descriptor"}, signedAt, nil

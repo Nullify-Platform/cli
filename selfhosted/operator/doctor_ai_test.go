@@ -165,7 +165,7 @@ func TestCheckAIKeysFixOfAnotherSecret(t *testing.T) {
 
 	require.Equal(t, []checkResult{{check: "ai provider openai-compatible key", status: statusFail,
 		detail: "GET " + server.URL + "/models from this machine: the key is rejected with HTTP 401",
-		fix:    "put a valid key in key token of Secret team-ai (ai.providers[0].auth.apiKeySecret), then kubectl --namespace nullify rollout restart deployment --selector app.kubernetes.io/instance=nullify"}}, r.results)
+		fix:    "put a valid key in key token of Secret team-ai (ai.providers[0].auth.apiKeySecret); nullify selfhosted config set --openai-compatible-api-key env:<variable> --apply writes it and restarts the Deployments"}}, r.results)
 }
 
 func TestCheckAIKeysSkips(t *testing.T) {
@@ -183,7 +183,7 @@ func TestCheckAIKeysSkips(t *testing.T) {
 	checkAIKeys(t.Context(), k, aiKeyValues(bedrock, vertex, federated, foundry, compatible), r)
 
 	require.Equal(t, []checkResult{
-		{check: "ai provider bedrock key", status: statusSkip, detail: "signs in with workload identity, which only the cluster has; nullify selfhosted health checks it"},
+		{check: "ai provider bedrock key", status: statusSkip, detail: "signs in with workload identity, which only the cluster has; nullify selfhosted health checks it. With the Nullify Terraform module, enable_bedrock of infra/eks gives the access"},
 		{check: "ai provider vertex key", status: statusSkip, detail: "signs in with the credentials of Secret vertex-sa; nullify selfhosted health checks it"},
 		{check: "ai provider anthropic key", status: statusSkip, detail: "signs in without an API key Secret; nullify selfhosted health checks it"},
 		{check: "ai provider azure-foundry key", status: statusSkip, detail: "Azure AI Foundry has no free endpoint that checks a key without a model; nullify selfhosted health checks it"},
@@ -199,7 +199,7 @@ func TestCheckAIKeysNullifyGateway(t *testing.T) {
 	checkAIKeys(t.Context(), testKube(), values, r)
 
 	require.Equal(t, []checkResult{{check: "ai provider key", status: statusSkip,
-		detail: "the Nullify gateway has no free authenticated endpoint; nullify selfhosted health checks its token vendor"}}, r.results)
+		detail: "the Nullify AI gateway needs no key; nullify selfhosted health checks the licence and the models"}}, r.results)
 }
 
 func TestCheckAIKeysTrustsTheCAOfTheValues(t *testing.T) {

@@ -35,9 +35,12 @@ var specFiles = []string{
 // privateRoutes are routes that hand-written code calls and that the API
 // serves but leaves out of the published spec.
 var privateRoutes = map[string]string{
-	"/auth/cli/config":  "CLI sign-in: the login flow reads the API host to sign in against",
-	"/auth/cli/session": "CLI sign-in: starts a browser login session",
-	"/auth/cli/token":   "CLI sign-in: redeems the browser login for a token",
+	"/auth/native/logout":                         "Revoke the stored login on its authentication host",
+	"/auth/native/refresh":                        "Renew the native login on its authentication host",
+	"/auth/tenants":                               "List the tenants of a self-hosted sign-in",
+	"/auth/cli/config":                            "CLI sign-in: the login flow reads the API host to sign in against",
+	"/auth/cli/session":                           "CLI sign-in: starts a browser login session",
+	"/auth/cli/token":                             "CLI sign-in: redeems the browser login for a token",
 	"/manager/chat/sessions/{}/local-tool-calls/": "nullify chat: returns the result of a local tool call; PrivateTag in the manager spec",
 }
 

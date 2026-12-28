@@ -9796,7 +9796,7 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "update-settings-ai-limits-defaults",
 			Short: "Set Per-User AI Limit Defaults",
-			Long: "Request body (JSON) fields: allowedModels (array), dailyLimitCents (integer), enabled (boolean), enforcementMode (string, required), monthlyLimitCents (integer), reason (string), softWarningPct (integer, required).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Long: "Request body (JSON) fields: allowedModels (array), dailyLimitMicrocredits (integer), enabled (boolean), enforcementMode (string, required), monthlyLimitMicrocredits (integer), reason (string), softWarningPct (integer, required).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -9935,7 +9935,7 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "update-settings-ai-limits-users <userId>",
 			Short: "Set User AI Limit Override",
-			Long: "Request body (JSON) fields: allowedModels (array), dailyLimitCents (integer), enforcementMode (string), isBlocked (boolean), monthlyLimitCents (integer), overrideUntil (string), reason (string), softWarningPct (integer).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Long: "Request body (JSON) fields: allowedModels (array), dailyLimitMicrocredits (integer), enforcementMode (string), isBlocked (boolean), monthlyLimitMicrocredits (integer), overrideUntil (string), reason (string), softWarningPct (integer).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
 			Args:  cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())

@@ -2,7 +2,9 @@ package operator
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -22,6 +24,9 @@ type firstImport struct {
 	// sources run now; the oldest started at started.
 	sources []string
 	started time.Time
+	// read is what the sources that report it have read. The total is not
+	// known.
+	read map[string]importProgress
 	// failures counts the failed runs since the last run that succeeded.
 	// cause names the container that failed and its last error.
 	failures int
@@ -30,6 +35,53 @@ type firstImport struct {
 	// to do.
 	stuck    string
 	stuckFix string
+}
+
+// importProgress is the number and the total size of the files that the
+// running import of a source has read.
+type importProgress struct {
+	Files int64 `json:"files"`
+	Bytes int64 `json:"bytes"`
+}
+
+func (p importProgress) String() string {
+	return fmt.Sprintf("%d files, %.1f GiB", p.Files, float64(p.Bytes)/(1<<30))
+}
+
+// checkpointSource is the source that reports its progress and that continues
+// from its last checkpoint after a stop.
+const checkpointSource = "redhat"
+
+// readImportProgress reads the progress of the sources from the vulnerability
+// database.
+func readImportProgress(ctx context.Context, k *kube) (map[string]importProgress, error) {
+	status, body, err := getForwarded(ctx, k, "svc/"+name(k.release, "vuln-database"), "8080", "/readyz")
+	if err != nil {
+		return nil, fmt.Errorf("read the progress of the import: %w", err)
+	}
+	if status != http.StatusOK && status != http.StatusServiceUnavailable {
+		return nil, fmt.Errorf("%w: read the progress of the import: /readyz answered %d", ErrCommand, status)
+	}
+	return parseImportProgress(body)
+}
+
+func parseImportProgress(body []byte) (map[string]importProgress, error) {
+	var report struct {
+		VendorSources []struct {
+			Name     string          `json:"name"`
+			Progress *importProgress `json:"progress"`
+		} `json:"vendor_sources"`
+	}
+	if err := json.Unmarshal(body, &report); err != nil {
+		return nil, fmt.Errorf("decode the progress of the import: %w", err)
+	}
+	read := map[string]importProgress{}
+	for _, source := range report.VendorSources {
+		if source.Progress != nil {
+			read[source.Name] = *source.Progress
+		}
+	}
+	return read, nil
 }
 
 // readFirstImport reads the Jobs of the first import and their Pods.
@@ -60,6 +112,11 @@ func checkFirstImport(ctx context.Context, k *kube, r *report) {
 		r.fail(vulnDataImportCheck, err.Error())
 		return
 	}
+	if slices.Contains(state.sources, checkpointSource) {
+		if state.read, err = readImportProgress(ctx, k); err != nil {
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %v\n", err)
+		}
+	}
 	r.add(state.resultForMode(now, coreVulnDataReady(r), bundleMode))
 }
 
@@ -80,11 +137,11 @@ func coreVulnDataReady(r *report) bool {
 // stopImportFlag accepts that an operation stops the first import.
 const stopImportFlag = "stop-vulnerability-import"
 
-const stopImportUsage = "also stop a running first vulnerability data import: its unfinished sources start again from the beginning afterwards, which can take hours"
+const stopImportUsage = "also stop a running first vulnerability data import: its unfinished sources start again from the beginning afterwards, which can take hours, and only redhat continues from its last checkpoint"
 
 // refuseRunningImport refuses an operation that stops the workloads while the
 // first import runs, because the unfinished sources of the import lose their
-// work and start again.
+// work and start again. Only checkpointSource continues.
 func refuseRunningImport(ctx context.Context, k *kube) error {
 	pods, err := releasePods(ctx, k)
 	if err != nil {
@@ -98,9 +155,43 @@ func refuseRunningImport(ctx context.Context, k *kube) error {
 	if len(state.sources) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%w: %s. Stopping the workloads now loses the work of these sources, and they start again from the beginning. "+
+	return fmt.Errorf("%w: %s. %s. "+
 		"Nothing changed. Wait until nullify selfhosted health reports that no import runs, and run the same command again; or add --%s to stop the import",
-		ErrFirstImportRuns, state.unfinished(now), stopImportFlag)
+		ErrFirstImportRuns, state.unfinished(now), state.stopEffect(bundleMode), stopImportFlag)
+}
+
+// stopEffect says what a stop of the workloads does to the running sources. An
+// import from an offline bundle keeps no checkpoint.
+func (f firstImport) stopEffect(bundleMode bool) string {
+	const continues = "continues from its last checkpoint, which is at most 10 minutes old"
+	switch {
+	case bundleMode || !slices.Contains(f.sources, checkpointSource):
+		return "Stopping the workloads now loses the work of these sources, and they start again from the beginning"
+	case len(f.sources) == 1:
+		return "After a stop of the workloads, " + checkpointSource + " " + continues
+	}
+	return "Stopping the workloads now loses the work of these sources, and they start again from the beginning; only " + checkpointSource + " " + continues
+}
+
+// reopenVulnDataImport makes the import of the vulnerability data run again
+// after a restore that can leave the database without the data. Its CronJob
+// suspends itself when every source is imported, and an upgrade does not start
+// it again. It runs while the CronJobs are suspended, and the import starts when
+// they continue; it imports only what the database does not have.
+func reopenVulnDataImport(ctx context.Context, k *kube) error {
+	var list cronJobList
+	if err := k.getJSON(ctx, &list, "cronjobs", "--selector", releaseSelector(k.release)+","+componentLabel+"="+vulnDataImportComponent); err != nil {
+		return fmt.Errorf("read the CronJob of the vulnerability data import: %w", err)
+	}
+	for _, item := range list.Items {
+		if !suspendsItself(item.Metadata) {
+			continue
+		}
+		if err := k.patch(ctx, "cronjob/"+item.Metadata.Name, map[string]any{suspendAnnotation: "false"}, map[string]any{}); err != nil {
+			return fmt.Errorf("make the vulnerability data import run again: %w", err)
+		}
+	}
+	return nil
 }
 
 func firstImportState(jobs jobList, pods podList, release string, now time.Time) firstImport {
@@ -202,7 +293,13 @@ func exitMeaning(reason string, code int) string {
 func (f firstImport) unfinished(now time.Time) string {
 	var parts []string
 	if len(f.sources) > 0 {
-		parts = append(parts, fmt.Sprintf("importing %s for %s", strings.Join(f.sources, ", "), now.Sub(f.started).Round(time.Minute)))
+		importing := fmt.Sprintf("importing %s for %s", strings.Join(f.sources, ", "), now.Sub(f.started).Round(time.Minute))
+		for _, source := range f.sources {
+			if read, known := f.read[source]; known {
+				importing += fmt.Sprintf(" (%s: %s)", source, read)
+			}
+		}
+		parts = append(parts, importing)
 	}
 	if f.failures > 0 {
 		failed := fmt.Sprintf("the last %d runs failed", f.failures)

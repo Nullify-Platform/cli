@@ -144,6 +144,15 @@ func addLicenseValues(ctx context.Context, k *kube, path string, o *releaseOptio
 	return cleanup, nil
 }
 
+// licenseValuesYAML returns the values document of the settings.
+func licenseValuesYAML(settings []licenseSetting) ([]byte, error) {
+	raw, err := yaml.Marshal(licenseValues(settings))
+	if err != nil {
+		return nil, fmt.Errorf("encode the licence values: %w", err)
+	}
+	return raw, nil
+}
+
 // writeLicenseValues writes the values document of the settings to a new
 // temporary file. It returns the path of the file and the function that
 // removes it.
@@ -153,10 +162,10 @@ func writeLicenseValues(settings []licenseSetting) (string, func(), error) {
 		return "", nil, fmt.Errorf("create the licence values file: %w", err)
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
-	raw, err := yaml.Marshal(licenseValues(settings))
+	raw, err := licenseValuesYAML(settings)
 	if err != nil {
 		cleanup()
-		return "", nil, fmt.Errorf("encode the licence values: %w", err)
+		return "", nil, err
 	}
 	file := filepath.Join(dir, "license-values.yaml")
 	if err := os.WriteFile(file, raw, 0o600); err != nil {
@@ -179,42 +188,67 @@ func licenseDrift(settings []licenseSetting, computed map[string]any) []string {
 	return drift
 }
 
+func limitedDrift(settings []licenseSetting, drift []string) bool {
+	return slices.ContainsFunc(settings, func(s licenseSetting) bool { return s.limitOnly && slices.Contains(drift, s.option()) })
+}
+
+// newLicense is a licence that a command installs, and its Secret.
+type newLicense struct {
+	claims LicenseClaims
+	secret string
+}
+
+// valuesFile writes the settings that the licence decides, as writeLicenseValues.
+func (l newLicense) valuesFile() (string, func(), error) {
+	settings, err := licenseSettings(l.claims)
+	if err != nil {
+		return "", func() {}, err
+	}
+	file, cleanup, err := writeLicenseValues(append(settings, licenseSetting{path: licenseSecretPath, value: l.secret}))
+	if err != nil {
+		return "", func() {}, err
+	}
+	return file, cleanup, nil
+}
+
 // releaseLicenseDrift returns the settings that the licence decides and the
 // values of the release do not have. A failed or pending revision has the values of a
 // helm upgrade that did not finish, so the last deployed revision decides then.
-func (s *settings) releaseLicenseDrift(ctx context.Context, k *kube) ([]string, error) {
+// limited reports a value that the licence does not allow and does not decide.
+func (s *settings) releaseLicenseDrift(ctx context.Context, k *kube) (drift []string, limited bool, err error) {
 	settings, err := releaseLicenseSettings(ctx, k, s.g.license, nil)
 	if err != nil || settings == nil {
-		return nil, err
+		return nil, false, err
 	}
 	_, computed, err := installedValues(ctx, k)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if drift := licenseDrift(settings, computed); len(drift) > 0 {
-		return drift, nil
+		return drift, limitedDrift(settings, drift), nil
 	}
 
 	state, _, err := readHelmState(ctx, k)
 	if err != nil || state.Info.Status == "deployed" || state.Info.Status == pendingInstall {
-		return nil, err
+		return nil, false, err
 	}
 	history, err := readHelmHistory(ctx, k)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	i := slices.IndexFunc(history, func(r helmRevision) bool { return r.Status == "deployed" })
 	if i < 0 {
-		return licenseDrift(settings, nil), nil
+		drift := licenseDrift(settings, nil)
+		return drift, limitedDrift(settings, drift), nil
 	}
 	if _, computed, err = revisionValues(ctx, k, "--revision", strconv.Itoa(history[i].Revision)); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	drift := licenseDrift(settings, computed)
+	drift = licenseDrift(settings, computed)
 	if newest := history[len(history)-1]; len(drift) > 0 && newest.Chart != history[i].Chart {
-		return nil, fmt.Errorf("the workloads of release %s can lack the licence settings %s: %w", k.release, strings.Join(drift, ", "), unfinishedChart(k, history[i].Chart, newest.Chart))
+		return nil, false, fmt.Errorf("the workloads of release %s can lack the licence settings %s: %w", k.release, strings.Join(drift, ", "), unfinishedChart(k, history[i].Chart, newest.Chart))
 	}
-	return drift, nil
+	return drift, limitedDrift(settings, drift), nil
 }
 
 // reapplyLicenseValues runs after helm rolled the release back to an earlier
@@ -224,9 +258,12 @@ func (s *settings) releaseLicenseDrift(ctx context.Context, k *kube) ([]string, 
 // licence decides, it upgrades the release on its installed chart with its
 // values and these settings.
 func (s *settings) reapplyLicenseValues(ctx context.Context, cmd *cobra.Command, k *kube) error {
-	drift, err := s.releaseLicenseDrift(ctx, k)
+	drift, limited, err := s.releaseLicenseDrift(ctx, k)
 	if err != nil || len(drift) == 0 {
 		return err
+	}
+	if limited {
+		return errOwnProvidersNeeded
 	}
 	if err := refuseUnfinishedChart(ctx, k); err != nil {
 		return fmt.Errorf("release %s does not have the licence settings %s: %w", k.release, strings.Join(drift, ", "), err)
@@ -252,6 +289,10 @@ func (s *settings) reapplyLicenseValues(ctx context.Context, cmd *cobra.Command,
 		if err := checkNoMigrationRunning(ctx, k); err != nil {
 			return fmt.Errorf("%s: %w", fix, err)
 		}
+	}
+	secret := firstNonEmpty(values.License.ExistingSecret, name(k.release, "license"))
+	if err := s.followLicenseRegion(ctx, k, values, secret, &o); err != nil {
+		return fmt.Errorf("%s: %w", fix, err)
 	}
 	_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: %s; upgrading it on the same chart to apply them\n", fix)
 	args := append(o.upgradeArgs(k.release), chartDescriptionArgs(chart)...)

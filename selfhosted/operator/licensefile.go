@@ -50,9 +50,8 @@ type LicenseClaims struct {
 	NotBefore        time.Time `json:"not_before"`
 	ExpiresAt        time.Time `json:"expires_at"`
 	GraceDays        int       `json:"grace_days"`
-	// Serial and IssuedAt order the licences of one install. The install
+	// IssuedAt and then ID order the licences of one install. The install
 	// refuses a licence that is older than the newest licence it accepted.
-	Serial   int64     `json:"serial,omitempty"`
 	IssuedAt time.Time `json:"issued_at"`
 	Products []string  `json:"products"`
 	// Limits are the ceilings of the licence (seats, repositories, monthly
@@ -240,7 +239,13 @@ type licenseSetting struct {
 	path  []string
 	value string
 	same  func(string) bool
+	// limitOnly is a setting that the licence only limits: value is the default
+	// among the values that same accepts, and the release keeps its own.
+	limitOnly bool
 }
+
+// aiModePath is the chart value of the AI source.
+var aiModePath = []string{"ai", "mode"}
 
 // conflicts reports whether value, from a values file or --set, differs from
 // the value that the licence decides.
@@ -253,6 +258,12 @@ func (s licenseSetting) conflicts(value string) bool {
 
 func (s licenseSetting) option() string {
 	return strings.Join(s.path, ".")
+}
+
+// decides reports that a change of key changes the setting.
+func (s licenseSetting) decides(key string) bool {
+	option := s.option()
+	return key == option || strings.HasPrefix(option, key+".") || strings.HasPrefix(key, option+".")
 }
 
 // licenseSettings returns the chart values that the claims decide: the
@@ -290,10 +301,23 @@ func licenseSettings(claims LicenseClaims) ([]licenseSetting, error) {
 		}
 	}
 
-	if p.AIMode != "" {
-		settings = append(settings, licenseSetting{path: []string{"ai", "mode"}, value: string(p.AIMode)})
+	switch {
+	case p.AIMode != "":
+		settings = append(settings, licenseSetting{path: aiModePath, value: string(p.AIMode)})
+	case refusesNullifyGateway(claims):
+		settings = append(settings, licenseSetting{path: aiModePath, value: string(AIModeBYO), limitOnly: true,
+			same: func(mode string) bool { return mode != string(AIModeNullifyGateway) }})
 	}
 	return settings, nil
+}
+
+// refusesNullifyGateway reports a licence that takes the models only from the
+// providers or the gateway of the customer.
+func refusesNullifyGateway(claims LicenseClaims) bool {
+	if source := claims.AISourceValue(); source != "" {
+		return AISource(source) != AISourceNullifyGateway
+	}
+	return len(claims.AIModes) > 0 && !slices.Contains(claims.AIModes, string(AIModeNullifyGateway))
 }
 
 // licenseAIMode returns the ai.mode that the licence decides, or empty when
@@ -302,10 +326,13 @@ func licenseAIMode(claims LicenseClaims) string {
 	return string(InstallProfileFromLicense(claims).AIMode)
 }
 
-// licenseValues returns a values document with the settings.
+// licenseValues returns a values document with the settings that the licence decides.
 func licenseValues(settings []licenseSetting) map[string]any {
 	values := map[string]any{}
 	for _, setting := range settings {
+		if setting.limitOnly {
+			continue
+		}
 		node := values
 		for _, key := range setting.path[:len(setting.path)-1] {
 			child, ok := node[key].(map[string]any)

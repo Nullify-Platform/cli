@@ -26,7 +26,7 @@ const schema4ReleaseJSON = `{
   "binaries": [{"archive": "nullify-k8s_1.4.0_linux_amd64.tar.gz", "platform": "linux_amd64",
     "sha256": "4444444444444444444444444444444444444444444444444444444444444444"}],
   "licenseKeys": {},
-  "signing": {"cosignKey": "", "publicKey": "", "keyFingerprint": "abc", "algorithm": "ecdsa-p256-sha256", "githubAttestations": true},
+  "signing": {"cosignKey": "", "publicKey": "", "keyFingerprint": "abc", "algorithm": "ecdsa-p256-sha256"},
   "vulnData": {},
   "vulnDbSnapshot": null,
   "securityFix": true,

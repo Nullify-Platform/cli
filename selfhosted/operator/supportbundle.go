@@ -209,7 +209,7 @@ func (b *bundle) collect(ctx context.Context, since string) {
 
 	b.helm(ctx, "helm/status.txt", "status", k.release)
 	b.helm(ctx, "helm/history.txt", "history", k.release)
-	if values, err := k.helm(ctx, "get", "values", k.release, "--output", "json"); err != nil {
+	if values, err := bundleValues(ctx, k); err != nil {
 		b.fail("helm/values.yaml", err)
 	} else {
 		b.read = true
@@ -523,6 +523,25 @@ func redactLogLines(text string, mask func(string) string) string {
 		output.WriteString(line)
 	}
 	return output.String()
+}
+
+// bundleValues returns the values of the release as JSON: those that the operator
+// gave to helm, or those that the chart publishes when helm does not know the
+// release.
+func bundleValues(ctx context.Context, k *kube) ([]byte, error) {
+	values, err := k.helm(ctx, "get", "values", k.release, "--output", "json")
+	if !helmKnowsNoRelease(err) {
+		return values, err
+	}
+	_, published, err := installedValues(ctx, k)
+	if err != nil {
+		return nil, err
+	}
+	values, err = json.Marshal(published)
+	if err != nil {
+		return nil, fmt.Errorf("encode the values of release %s: %w", k.release, err)
+	}
+	return values, nil
 }
 
 // redactBundleValues masks the credentials of the values of the release for

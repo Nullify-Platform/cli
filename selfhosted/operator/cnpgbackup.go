@@ -159,8 +159,12 @@ func readCNPGBackupResult(ctx context.Context, k *kube, clusterName string, now 
 // CloudNativePG. onlyRecovery makes a CloudNativePG problem a failure, for an
 // upgrade whose own backup has no database dumps.
 func checkBackups(ctx context.Context, k *kube, values *chartValues, onlyRecovery bool, now time.Time, r *report) {
-	if values.Advanced.Backup.Enabled {
-		checkBackupCronJob(ctx, k, now, r)
+	switch {
+	case values.Advanced.Backup.Enabled:
+		checkBackupCronJob(ctx, k, values, now, r)
+	case values.UsesInClusterPostgres() && values.postgresArchive() == "":
+		r.add(checkResult{check: scheduledBackupCheck, status: statusWarn, detail: "the release makes no backups of its databases, which are in the cluster",
+			fix: "nullify selfhosted config set advanced.backup.enabled=true with advanced.backup.target, a store apart from the one of the release"})
 	}
 	if !values.UsesCNPG() {
 		return
@@ -188,8 +192,15 @@ func checkBackups(ctx context.Context, k *kube, values *chartValues, onlyRecover
 	}
 }
 
-func checkBackupCronJob(ctx context.Context, k *kube, now time.Time, r *report) {
-	const check = "scheduled backup"
+const scheduledBackupCheck = "scheduled backup"
+
+func checkBackupCronJob(ctx context.Context, k *kube, values *chartValues, now time.Time, r *report) {
+	const check = scheduledBackupCheck
+	if values.Advanced.Backup.Target.Endpoint == "" {
+		r.add(checkResult{check: "backup store", status: statusWarn, detail: "the backups are in the object store of the release, so they are lost with it",
+			fix: "nullify selfhosted config set advanced.backup.target.endpoint=<another store> advanced.backup.target.existingSecret=<its Secret>"})
+	}
+	keys := checkBackupRecipient(ctx, k, values, r)
 	var list cronJobList
 	if err := k.getJSON(ctx, &list, "cronjob", "--selector", releaseSelector(k.release)+",app.kubernetes.io/component=backup"); err != nil {
 		r.warn(check, "the backup CronJob cannot be read: "+err.Error())
@@ -206,11 +217,33 @@ func checkBackupCronJob(ctx context.Context, k *kube, now time.Time, r *report) 
 		return
 	}
 	if last := list.Items[0].Status.LastSuccessfulTime; last != nil {
-		r.pass(check, "the last backup completed at "+last.UTC().Format(time.RFC3339))
+		r.pass(check, "the last backup completed at "+last.UTC().Format(time.RFC3339)+keys)
 		return
 	}
 	r.add(checkResult{check: check, status: statusWarn, detail: "no backup completed yet",
 		fix: "run nullify selfhosted backup --in-cluster --apply to take the first backup now"})
+}
+
+// checkBackupRecipient reports scheduled backups that cannot hold the key
+// Secrets, because no certificate encrypts them. It returns the end of the
+// sentence on the last backup.
+func checkBackupRecipient(ctx context.Context, k *kube, values *chartValues, r *report) string {
+	const check = "backup key Secrets"
+	const held = " and holds the key Secrets"
+	if values.Advanced.Backup.Recipient != "" {
+		return held
+	}
+	_, data, _, err := readSecret(ctx, k, setupSecretName(k.release))
+	switch {
+	case err != nil:
+		r.warn(check, "the CLI cannot read whether a certificate encrypts the key Secrets of the backups: "+err.Error())
+	case len(data[setupRecipientKey]) == 0:
+		r.add(checkResult{check: check, status: statusWarn, detail: "a backup cannot restore a lost cluster: no certificate encrypts the key Secrets, so the backups leave them out",
+			fix: "set advanced.backup.recipient to a certificate (PEM) whose private key you keep outside the cluster"})
+	default:
+		return held
+	}
+	return ""
 }
 
 // runCNPGBackup takes a base backup of the CloudNativePG cluster of the

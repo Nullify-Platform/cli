@@ -147,7 +147,8 @@ func CheckSurface(base, live []SurfaceEntry, decisions SurfaceDecisions) error {
 			}
 			continue
 		}
-		if got.Args != want.Args && !decisions.commandMoved(want.Command) {
+		if got.Args != want.Args && !decisions.commandMoved(want.Command) &&
+			!slices.Contains(decisions.Arguments, ChangedArguments{Command: want.Command, From: want.Args, To: got.Args}) {
 			errs = append(errs, fmt.Errorf("%w: %s: %q to %q", ErrArgsChanged, want.Command, want.Args, got.Args))
 		}
 		if want.Route != "" && got.Route != want.Route && !decisions.commandMoved(want.Command) {

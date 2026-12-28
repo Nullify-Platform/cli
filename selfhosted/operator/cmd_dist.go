@@ -58,12 +58,13 @@ func (s *settings) releaseKeyFile() string {
 }
 
 // checkServedReleaseKey reads GET /v1/release-key of the distribution service
-// and refuses when the key that it publishes is not in keys.
+// and refuses when the key that it publishes is not a release key of keys.
 func (s *settings) checkServedReleaseKey(ctx context.Context, client *release.Client, keys trust.KeySet) error {
 	served, err := client.ReleaseKey(ctx)
 	if err != nil {
 		return fmt.Errorf("read the release key that the distribution service publishes, to check --release-key-file: %w", err)
 	}
+	keys = keys.For(trust.PurposeRelease)
 	for _, key := range keys {
 		if strings.EqualFold(key.Fingerprint, served.Fingerprint) {
 			if s.errOut != nil && s.warnedServedReleaseKey != served.Fingerprint {
@@ -114,12 +115,12 @@ func (s *settings) testReleaseKeys(path string) (trust.KeySet, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(set) == 0 {
-		return nil, fmt.Errorf("%w: %s has no PUBLIC KEY block", trust.ErrNoReleaseKeys, path)
+	if len(set.For(trust.PurposeRelease)) == 0 {
+		return nil, fmt.Errorf("%w: %s has no PUBLIC KEY block with the header %s: %s", trust.ErrNoReleaseKeys, path, trust.HeaderPurpose, trust.PurposeRelease)
 	}
 	if warn {
 		for _, key := range set {
-			_, _ = fmt.Fprintf(s.errOut, "nullify selfhosted: release key %s of %s\n", key.Fingerprint, path)
+			_, _ = fmt.Fprintf(s.errOut, "nullify selfhosted: %s key %s of %s\n", key.Purpose, key.Fingerprint, path)
 		}
 	}
 	return set, nil
@@ -355,14 +356,19 @@ func (s *settings) installedLicense(ctx context.Context, k *kube) (parsedLicense
 // local copy of the licence.
 func (s *settings) commandChannel(ctx context.Context, cmd *cobra.Command, purpose licensePurpose) (*release.Channel, error) {
 	lic, err := s.resolveLicense(ctx, func() (*kube, error) { return s.kube(cmd) })
-	switch {
-	case err == nil:
-		return s.channel(ctx, lic, purpose)
-	case s.hasLocalLicense() || errors.Is(err, ErrLicenseInvalid):
-		return nil, err
-	default:
-		return nil, fmt.Errorf("%w: pass --license %s, add it to the install profile (nullify selfhosted install add), or give the kube context of the install so that the CLI reads its licence Secret: %w", ErrInvalidOption, LicenseFileName, err)
+	if err != nil {
+		return nil, s.licenseNeeded(err)
 	}
+	return s.channel(ctx, lic, purpose)
+}
+
+// licenseNeeded names the sources of a licence in the error of a command that
+// found none.
+func (s *settings) licenseNeeded(err error) error {
+	if s.hasLocalLicense() || errors.Is(err, ErrLicenseInvalid) {
+		return err
+	}
+	return fmt.Errorf("%w: pass --license %s, add it to the install profile (nullify selfhosted install add), or give the kube context of the install so that the CLI reads its licence Secret: %w", ErrInvalidOption, LicenseFileName, err)
 }
 
 // channel returns the release channel of a licence. With --release-key-file,

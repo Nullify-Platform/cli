@@ -146,22 +146,23 @@ func (s repositoryScope) find(ctx context.Context, c *api.Client) (repositorySco
 			return repositoryScope{}, none, repositoryReadError(err)
 		}
 		if id = normalizeRepositoryID(listing.RepositoryIds[s.lookup]); id == "" {
-			return repositoryScope{}, none, unmonitoredError(ctx, c, s)
+			return repositoryScope{}, none, unmonitoredError(ctx, c, s, "")
 		}
 	}
 
 	var found []models.ModelsRepositoryPublic
+	var hint string
 	var err error
 	if id != "" {
 		found, err = repositoriesByID(ctx, c, id)
 	} else {
-		found, err = repositoriesByName(ctx, c, s.lookup)
+		found, hint, err = repositoriesByName(ctx, c, s.lookup)
 	}
 	switch {
 	case err != nil:
 		return repositoryScope{}, none, repositoryReadError(err)
 	case len(found) == 0:
-		return repositoryScope{}, none, unmonitoredError(ctx, c, s)
+		return repositoryScope{}, none, unmonitoredError(ctx, c, s, hint)
 	case len(found) > 1:
 		var ids []string
 		for _, repo := range found {
@@ -207,14 +208,15 @@ func repositoriesByID(ctx context.Context, c *api.Client, id string) ([]models.M
 }
 
 // repositoriesByName returns the repositories that owner/name or a bare name
-// matches. Of more than one, it returns those that Nullify scans, if any.
-func repositoriesByName(ctx context.Context, c *api.Client, name string) ([]models.ModelsRepositoryPublic, error) {
+// matches. Of more than one, it returns those that Nullify scans, if any. hint
+// names monitored repositories of other owners when nothing matches.
+func repositoriesByName(ctx context.Context, c *api.Client, name string) (found []models.ModelsRepositoryPublic, hint string, err error) {
 	slash := strings.LastIndex(name, "/")
 	owner, bare := name[:max(slash, 0)], name[slash+1:]
 	archived := true
 	repos, err := pageAdminRepositories(ctx, c, api.ListAdminRepositoriesInput{Search: &bare, IncludeArchived: &archived})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	var matches, scanned []models.ModelsRepositoryPublic
@@ -228,9 +230,12 @@ func repositoriesByName(ctx context.Context, c *api.Client, name string) ([]mode
 		}
 	}
 	if len(scanned) > 0 {
-		return scanned, nil
+		return scanned, "", nil
 	}
-	return matches, nil
+	if len(matches) == 0 {
+		return nil, sameNameHint(repos, name), nil
+	}
+	return matches, "", nil
 }
 
 // teamLimited reports whether the server shows the token only the
@@ -246,22 +251,22 @@ func teamLimited(ctx context.Context, c *api.Client) (bool, error) {
 
 // unmonitoredError explains why the server did not return the repository. The
 // server gives a token that is limited to teams the same answer for a
-// repository of another team as for an unknown one.
-func unmonitoredError(ctx context.Context, c *api.Client, scope repositoryScope) error {
+// repository of another team as for an unknown one. hint ends the text.
+func unmonitoredError(ctx context.Context, c *api.Client, scope repositoryScope, hint string) error {
 	repository := fmt.Sprintf("%s (from %s)", scope.name(), scope.source)
 	switch limited, err := teamLimited(ctx, c); {
 	case err != nil:
 		return usageError(
-			"repository %s is %w, or this token cannot read it, so there is no result: connect the repository and turn on its scanning in Nullify, or use a token that can read it. Whether the token is limited to teams could not be read: %w",
-			repository, errRepositoryNotMonitored, err)
+			"repository %s is %w, or this token cannot read it, so there is no result: connect the repository and turn on its scanning in Nullify, or use a token that can read it. Whether the token is limited to teams could not be read: %w%s",
+			repository, errRepositoryNotMonitored, err, hint)
 	case limited:
 		return usageError(
 			"repository %s is %w, so there is no result: the token reads only the repositories of its teams. Use a token that is not limited to teams, or make one of its teams an owner of the repository in Nullify. If the repository is not in Nullify yet, connect it first",
 			repository, errRepositoryHidden)
 	default:
 		return usageError(
-			"repository %s is %w in this organization, so there is no result: connect the repository and turn on its scanning in Nullify, then run this command again",
-			repository, errRepositoryNotMonitored)
+			"repository %s is %w in this organization, so there is no result: connect the repository and turn on its scanning in Nullify, then run this command again%s",
+			repository, errRepositoryNotMonitored, hint)
 	}
 }
 

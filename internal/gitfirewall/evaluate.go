@@ -203,7 +203,9 @@ func (b *decisionBuilder) finish() Decision {
 
 func (p Policy) evaluate(ctx context.Context, dir, repo string, updates []Update, secrets, dependencies Check, approval, receive bool) Decision {
 	b := newDecisionBuilder(p, approval)
-	if p.Destination.Enabled() && !approved(repo, p.Owners) {
+	if p.Destination.Enabled() && repo == "" {
+		b.add(Finding{"destination", unreadAddress(repo)}, Off)
+	} else if p.Destination.Enabled() && !approved(repo, p.Owners) {
 		b.add(Finding{"destination", "The push destination is outside the approved repository owners."}, Off)
 	}
 	hasTip := false

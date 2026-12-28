@@ -64,8 +64,9 @@ func newFakeCluster(t *testing.T) *fakeCluster {
 		"helm * list *":       installed,
 		"helm * status *":     `{"name":"nullify","info":{"status":"deployed"},"version":7}`,
 		"helm * get values *": `{}`,
-		"kubectl * get configmap nullify-operator *": `{"data":{"facts.json":"{\"version\":\"1.41.0\",\"factsSchema\":1,\"migrationKey\":\"m-0042\"}"}}`,
-		"kubectl * get secret nullify-generated *":   secretJSON(map[string]string{"install-id": "install-a"}),
+		"kubectl * get deployment --selector * -o json": `{"items":[]}`,
+		"kubectl * get configmap nullify-operator *":    `{"data":{"facts.json":"{\"version\":\"1.41.0\",\"factsSchema\":3,\"migrationKey\":\"m-0042\"}"}}`,
+		"kubectl * get secret nullify-generated *":      secretJSON(map[string]string{"install-id": "install-a"}),
 	})
 	f.setRevision(t, 7)
 	return f

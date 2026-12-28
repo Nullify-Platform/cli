@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -348,7 +349,8 @@ func TestFixDeadlineCancelsCredentialRefresh(t *testing.T) {
 					fmt.Fprint(w, `{"autoFixState":"in_progress_requested","runId":"r1"}`)
 				case strings.HasSuffix(r.URL.Path, "/status"):
 					w.WriteHeader(http.StatusUnauthorized)
-				case r.URL.Path == "/auth/refresh_token":
+				case r.URL.Path == "/auth/native/refresh":
+					_, _ = io.Copy(io.Discard, r.Body)
 					refreshes.Add(1)
 					if tt.cancel {
 						cancel()

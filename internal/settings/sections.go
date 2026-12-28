@@ -161,6 +161,20 @@ var Sections = []Section{
 	}.section("pull-requests", "Pull request and default branch reviews, scans, blocking and merging"),
 
 	resource{
+		path: "/scpm/settings", method: http.MethodPut,
+		carried: []string{"cooldownEnabled", "cooldownDays"},
+		fields: []Setting{
+			boolean("cooldownEnabled", "Report dependency versions that are too new"),
+			number("cooldownDays", "Days that a new dependency version must wait, 0 to 365"),
+			boolean("cooldownWarnOnly", "Report a version that is too new, but do not fail the pull request check"),
+			document("cooldownOverrides", `Days to wait in one ecosystem, for example {"npm":10,"pypi":14}`),
+			list("acceptedLicenses", "SPDX licences that a project can declare. Empty accepts every licence"),
+			document("packageAllowlist", `Packages that do not wait, for example [{"ecosystem":"npm","packageName":"@acme/widget"}]`),
+			list("internalNamespaces", "Package names that only your own registry holds: a scope (@acme), a Go host or path (go.acme.com/platform), a Maven group (com.acme), a prefix (acme-*) or an exact name"),
+		},
+	}.section("dependencies", "New dependency versions, licences and your internal package names"),
+
+	resource{
 		path: "/admin/external-writes", method: http.MethodPut, object: "externalWrites", nested: true,
 		fields: []Setting{
 			boolean("pullRequests", "Open and update pull requests"),
@@ -252,7 +266,7 @@ var Sections = []Section{
 
 	resource{
 		path: "/admin/settings/ai-limits/defaults", method: http.MethodPut, object: "defaults",
-		carried: []string{"enabled", "enforcementMode", "softWarningPct", "allowedModels", "dailyLimitCents", "monthlyLimitCents"},
+		carried: []string{"enabled", "enforcementMode", "softWarningPct", "allowedModels", "dailyLimitMicrocredits", "monthlyLimitMicrocredits"},
 		fields: []Setting{
 			boolean("enabled", "Limit the AI usage of each person"),
 			choice("enforcementMode", "Stop a person at the limit, or only warn", "hard_block", "soft_warn"),

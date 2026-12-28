@@ -68,3 +68,23 @@ func TestVersionDrained(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildsWithoutDeployment(t *testing.T) {
+	builds := []workerBuild{{deployment: "acme-pipelineworker-v1-3-0-4e5f6a7b", deploymentName: "acme-pipelineworker", buildID: "v1.3.0"}}
+	tests := []struct {
+		name string
+		out  string
+		want []string
+	}{
+		{name: "the build of the backup still has runs", out: `{"versionSummaries":[{"BuildID":"v1.3.0","drainageStatus":""},{"BuildID":"v1.2.0","drainageStatus":"draining"}]}`, want: []string{"v1.2.0"}},
+		{name: "every run of the earlier build ended", out: `{"versionSummaries":[{"BuildID":"v1.3.0"},{"BuildID":"v1.2.0","drainageStatus":"drained"}]}`},
+		{name: "one build", out: `{"versionSummaries":[{"BuildID":"v1.3.0"}]}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := buildsWithoutDeployment([]byte(tt.out), builds)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}

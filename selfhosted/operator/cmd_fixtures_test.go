@@ -1,7 +1,9 @@
 package operator
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -12,10 +14,12 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -51,7 +55,7 @@ func newReleaseSigner(t *testing.T) releaseSigner {
 	der, err := x509.MarshalPKIXPublicKey(&private.PublicKey)
 	require.NoError(t, err)
 	text := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
-	key := trust.Key{PublicKey: &private.PublicKey, Fingerprint: fmt.Sprintf("%x", sha256.Sum256(der))}
+	key := trust.Key{PublicKey: &private.PublicKey, Purpose: trust.PurposeRelease, Fingerprint: fmt.Sprintf("%x", sha256.Sum256(der))}
 	return releaseSigner{private: private, key: key, pem: text}
 }
 
@@ -85,7 +89,7 @@ func testReleaseManifest(s releaseSigner, version string, archive, notes []byte)
 		Upgrade:     &release.Upgrade{MinUpgradeFrom: "1.0.0", RollbackSafeTo: version, RequiredActions: []string{"rotate the " + version + " key"}},
 		Notes:       &release.File{File: "RELEASE-NOTES.md", SHA256: sha256Text(notes)},
 		CLI:         &release.CLIRequirement{MinVersion: "0.40.0"},
-		FactsSchema: 2,
+		FactsSchema: 3,
 	}
 }
 
@@ -94,6 +98,29 @@ func mustJSON(t *testing.T, v any) []byte {
 	raw, err := json.Marshal(v)
 	require.NoError(t, err)
 	return raw
+}
+
+// testChartArchive returns a chart archive with the catalog, the Jira script and the image of each architecture of
+// testReleaseManifest.
+func testChartArchive(t *testing.T) []byte {
+	t.Helper()
+	platforms := `{"sha256:` + strings.Repeat("0", 64) + `":{"amd64":"sha256:` + strings.Repeat("1", 64) + `","arm64":"sha256:` + strings.Repeat("2", 64) + `"}}`
+	files := map[string]string{
+		"files/image-platforms.json": platforms, "files/catalog.json": string(defaultCatalog),
+		"scripts/jira-app.sh":           `mkdir "$2" && cp "$(dirname "$0")"/jira-app/* "$2" && echo "$1" >"$2/host"`,
+		"scripts/jira-app/package.json": "{}", "scripts/jira-app/manifest.yml": "app: {}",
+	}
+	var buf bytes.Buffer
+	zipped := gzip.NewWriter(&buf)
+	writer := tar.NewWriter(zipped)
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		require.NoError(t, writer.WriteHeader(&tar.Header{Name: "nullify/" + name, Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(files[name]))}))
+		_, err := writer.Write([]byte(files[name]))
+		require.NoError(t, err)
+	}
+	require.NoError(t, writer.Close())
+	require.NoError(t, zipped.Close())
+	return buf.Bytes()
 }
 
 // releaseFixture is a release cache with signed releases, and a fake
@@ -125,13 +152,14 @@ func newReleaseFixture(t *testing.T) *releaseFixture {
 	t.Cleanup(registryServer.Close)
 	f.registry = strings.TrimPrefix(registryServer.URL, "http://")
 
-	f.archive = []byte("chart archive bytes")
+	f.archive = testChartArchive(t)
 	digest := pushTestChart(t, f.registry, f.archive)
 	index := release.Index{SchemaVersion: release.IndexSchemaV1, GeneratedAt: testNow.Add(-time.Hour)}
 	for _, version := range []string{"1.0.0", "1.1.0", "1.2.0"} {
 		notes := []byte("# " + version + "\n\n- feat: change of " + version + "\n")
 		m := testReleaseManifest(f.signer, version, f.archive, notes)
 		m.Chart.Digest = digest
+		m.Registries.Replicas = []string{f.registry}
 		raw := mustJSON(t, m)
 		f.files[version+"/"+release.ManifestFile] = raw
 		f.files[version+"/"+release.ManifestSignatureFile] = f.signer.sign(t, raw)
@@ -156,7 +184,7 @@ func newReleaseFixture(t *testing.T) *releaseFixture {
 		}
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		var downloads []release.Download
-		for _, file := range []string{release.ManifestFile, release.ManifestSignatureFile, "RELEASE-NOTES.md", infraArchiveName(req.Version)} {
+		for _, file := range []string{release.ManifestFile, release.ManifestSignatureFile, "RELEASE-NOTES.md", infraArchiveName(req.Version), "sbom.tar.gz", "vulnerabilities.json"} {
 			if _, ok := f.files[req.Version+"/"+file]; ok {
 				downloads = append(downloads, release.Download{Name: file, URL: f.server.URL + "/files/" + req.Version + "/" + file})
 			}
@@ -198,13 +226,20 @@ func writeTestJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// keys returns the key of the fixture for the releases and for the vulnerability data.
+func (f *releaseFixture) keys() trust.KeySet {
+	vulnData := f.signer.key
+	vulnData.Purpose = trust.PurposeVulnData
+	return trust.KeySet{f.signer.key, vulnData}
+}
+
 // options returns the Options that reach the fixture.
 func (f *releaseFixture) options() Options {
 	return Options{
 		CLIVersion: "0.50.0",
 		Distribution: &DistributionOptions{
 			HTTPClient: f.server.Client(),
-			Keys:       trust.KeySet{f.signer.key},
+			Keys:       f.keys(),
 			Now:        func() time.Time { return testNow },
 			CacheDir:   f.cacheDir,
 			Registry: func(token release.RegistryToken) release.Registry {

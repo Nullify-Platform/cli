@@ -1,0 +1,16 @@
+openapi: 3.0.3
+components:
+  schemas:
+    EndpointsStartPentestScanFromApplicationOutput:
+      properties:
+        message:
+          type: string
+        mode:
+          $ref: '#/components/schemas/EndpointsPentestStartMode'
+        scan:
+          $ref: '#/components/schemas/ModelsPentestScan'
+        version:
+          type: string
+      required:
+        - scan
+      type: object

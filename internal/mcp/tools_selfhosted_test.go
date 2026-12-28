@@ -47,16 +47,14 @@ func fakeSelfhostedCommand(revision *int, ran *[]string) selfhostedtools.NewComm
 func TestSelfhostedToolSets(t *testing.T) {
 	reads := []string{}
 	for _, name := range selfhostedtools.Names(false) {
-		if name != "apply_status" {
-			reads = append(reads, "selfhosted_"+name)
-		}
+		reads = append(reads, "selfhosted_"+name)
 	}
 	tests := []struct {
 		set  ToolSet
 		want []string
 	}{
 		{set: ToolSetSelfhosted, want: reads},
-		{set: ToolSetSelfhostedWrite, want: append(slices.Clone(reads), selfhostedApplyTool, selfhostedPlanTool, "selfhosted_apply_status")},
+		{set: ToolSetSelfhostedWrite, want: append(slices.Clone(reads), selfhostedApplyTool, selfhostedPlanTool)},
 	}
 	for _, tt := range tests {
 		t.Run(string(tt.set), func(t *testing.T) {

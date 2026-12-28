@@ -153,14 +153,11 @@ func TestSessionStartHookCLIEnvelopesAndAttach(t *testing.T) {
 	}
 }
 
-func TestTruncateBytesAndParseRemote(t *testing.T) {
+func TestTruncateBytesAndCanceledRepositoryDetection(t *testing.T) {
 	big := strings.Repeat("a", 5000)
 	trimmed := truncateBytes(big, maxContextPackBytes)
 	require.LessOrEqual(t, len(trimmed), maxContextPackBytes)
 	require.True(t, strings.HasSuffix(trimmed, "...[truncated]"))
-
-	require.Equal(t, "acme/payments", parseGitRemoteOwnerRepo("git@github.com:acme/payments.git"))
-	require.Equal(t, "acme/payments", parseGitRemoteOwnerRepo("https://github.com/acme/payments.git"))
 
 	canceledCtx, cancel := context.WithCancel(t.Context())
 	cancel()

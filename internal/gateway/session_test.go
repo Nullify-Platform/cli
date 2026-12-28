@@ -60,7 +60,7 @@ func TestSessionStreamsDeltasRunsInProcessToolsAndApprovals(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("X-Nullify-Gateway-Metered", "true")
 		w.Header().Set("X-Nullify-User-Budget-Warning", "true")
-		w.Header().Set("X-Nullify-User-Daily-Remaining-Usd", "2.50")
+		w.Header().Set("X-Nullify-User-Daily-Remaining-Credits", "2.5")
 
 		switch step.Add(1) {
 		case 1:
@@ -180,7 +180,7 @@ done:
 	require.Contains(t, finalFrame.Message, "Investigating...")
 	require.Contains(t, finalFrame.Message, "All fixed.")
 	require.GreaterOrEqual(t, len(inProgressMsgs), 3, "must stream live in-progress deltas")
-	require.Contains(t, budgetNotice, "$2.50")
+	require.Contains(t, budgetNotice, "daily credits remaining: 2.5")
 	require.Equal(t, 2, toolStarts)
 	require.Equal(t, 2, toolResults)
 	require.NotEmpty(t, approvedAction)
@@ -212,7 +212,7 @@ func TestSessionHardBudgetErrorAndCancel(t *testing.T) {
 			})
 			return
 		}
-		w.Header().Set("X-Nullify-User-Daily-Remaining-Usd", "0.00")
+		w.Header().Set("X-Nullify-User-Daily-Remaining-Credits", "0")
 		w.WriteHeader(http.StatusPaymentRequired)
 		_, _ = w.Write([]byte(`{"message":"daily budget exceeded","resetAt":"2026-12-20T00:00:00Z"}`))
 	}))

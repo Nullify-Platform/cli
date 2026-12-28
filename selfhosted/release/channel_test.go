@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -157,6 +158,7 @@ func newChannelFixture(t *testing.T) *channelFixture {
 	m.Notes = &File{File: "RELEASE-NOTES.md", SHA256: hex.EncodeToString(notesSum[:])}
 	m.CLI = &CLIRequirement{MinVersion: "0.40.0"}
 	m.FactsSchema = 1
+	m.Registries = Registries{Distribution: "registry.example.com", Replicas: []string{host}}
 	m.Chart.Digest = pushChart(t, host, archive)
 	raw := mustJSON(t, m)
 
@@ -293,6 +295,42 @@ func TestFetchChartRefusesArchiveMismatch(t *testing.T) {
 	require.ErrorIs(t, err, ErrDigestMismatch)
 }
 
+func TestFetchChartRefusesARegistryThatTheReleaseDoesNotName(t *testing.T) {
+	f := newChannelFixture(t)
+	m := *f.manifest
+	m.Registries.Replicas = nil
+
+	_, chartErr := f.channel.FetchChart(t.Context(), &m)
+	_, sourceErr := f.channel.SourceRegistry(t.Context(), &m)
+
+	require.ErrorIs(t, chartErr, ErrOtherRegistry)
+	require.ErrorIs(t, sourceErr, ErrOtherRegistry)
+}
+
+func TestFetchPinned(t *testing.T) {
+	sbom := []byte("sbom archive")
+	tests := []struct {
+		name    string
+		served  map[string][]byte
+		wantErr error
+	}{
+		{name: "valid", served: map[string][]byte{"1.3.0/sbom.tar.gz": sbom}},
+		{name: "other content", served: map[string][]byte{"1.3.0/sbom.tar.gz": []byte("other")}, wantErr: ErrDigestMismatch},
+		{name: "not served", wantErr: ErrNotPublished},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newChannelFixture(t)
+			f.dist.artifacts[ArtifactSBOM] = []string{"sbom.tar.gz"}
+			maps.Copy(f.dist.files, tt.served)
+
+			_, err := f.channel.FetchPinned(t.Context(), f.manifest, ArtifactSBOM, File{File: "sbom.tar.gz", SHA256: sha256Hex(sbom)})
+
+			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+}
+
 func TestFetchChartRefusesUnknownDigest(t *testing.T) {
 	f := newChannelFixture(t)
 	m := *f.manifest
@@ -315,15 +353,15 @@ func TestDownloadBundle(t *testing.T) {
 		sig     func(s signer, t *testing.T) []byte
 		wantErr error
 	}{
-		{name: "valid", sumFile: fmt.Sprintf("%x  nullify-1.3.0-offline.tar\n", sum), sig: func(s signer, t *testing.T) []byte { return s.sign(t, bundle) }},
-		{name: "sha256 mismatch", sumFile: fmt.Sprintf("%x  nullify-1.3.0-offline.tar\n", sum), served: []byte("offline bundle bytez"), sig: func(s signer, t *testing.T) []byte { return s.sign(t, bundle) }, wantErr: ErrDigestMismatch},
-		{name: "sha256 file without a signature", sumFile: fmt.Sprintf("%x  nullify-1.3.0-offline.tar\n", make([]byte, 32)), sig: func(s signer, t *testing.T) []byte { return s.sign(t, bundle) }, wantErr: trust.ErrBadSignature},
-		{name: "signature of another key", sumFile: fmt.Sprintf("%x  nullify-1.3.0-offline.tar\n", sum), sig: func(_ signer, t *testing.T) []byte { return newSigner(t).sign(t, bundle) }, wantErr: trust.ErrBadSignature},
+		{name: "valid", sumFile: fmt.Sprintf("%x  nullify-1.3.0-offline-arm64.tar\n", sum), sig: func(s signer, t *testing.T) []byte { return s.sign(t, bundle) }},
+		{name: "sha256 mismatch", sumFile: fmt.Sprintf("%x  nullify-1.3.0-offline-arm64.tar\n", sum), served: []byte("offline bundle bytez"), sig: func(s signer, t *testing.T) []byte { return s.sign(t, bundle) }, wantErr: ErrDigestMismatch},
+		{name: "sha256 file without a signature", sumFile: fmt.Sprintf("%x  nullify-1.3.0-offline-arm64.tar\n", make([]byte, 32)), sig: func(s signer, t *testing.T) []byte { return s.sign(t, bundle) }, wantErr: trust.ErrBadSignature},
+		{name: "signature of another key", sumFile: fmt.Sprintf("%x  nullify-1.3.0-offline-arm64.tar\n", sum), sig: func(_ signer, t *testing.T) []byte { return newSigner(t).sign(t, bundle) }, wantErr: trust.ErrBadSignature},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newChannelFixture(t)
-			name := "nullify-1.3.0-offline.tar"
+			name := "nullify-1.3.0-offline-arm64.tar"
 			f.dist.artifacts[ArtifactBundle] = []string{name, name + ".sha256", name + ".sig"}
 			f.dist.files["1.3.0/"+name] = bundle
 			if tt.served != nil {
@@ -349,7 +387,7 @@ func TestDownloadBundle(t *testing.T) {
 func TestDownloadBundleKeepsAFinishedBundle(t *testing.T) {
 	bundle := []byte("offline bundle bytes")
 	f := newChannelFixture(t)
-	name := "nullify-1.3.0-offline.tar"
+	name := "nullify-1.3.0-offline-arm64.tar"
 	f.dist.artifacts[ArtifactBundle] = []string{name, name + ".sha256", name + ".sig"}
 	f.dist.files["1.3.0/"+name] = []byte("a damaged transfer")
 	f.dist.files["1.3.0/"+name+".sha256"] = fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(bundle), name)
@@ -367,7 +405,7 @@ func TestDownloadBundleKeepsAFinishedBundle(t *testing.T) {
 	require.Equal(t, filepath.Join(dir, name), path)
 }
 
-func TestDownloadBundleOfOneArchitecture(t *testing.T) {
+func TestDownloadBundleNeedsAPublishedArchitecture(t *testing.T) {
 	bundle := []byte("offline bundle bytes")
 	f := newChannelFixture(t)
 	name := "nullify-1.3.0-offline-arm64.tar"

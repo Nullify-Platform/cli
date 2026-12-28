@@ -41,6 +41,10 @@ const (
 	maxRetryAfterWait          = 10 * time.Second
 )
 
+// responseHeaderTimeout is how long the gateway itself waits for a model provider. A shorter wait here would stop a
+// request that the person still pays for.
+const responseHeaderTimeout = 10 * time.Minute
+
 // Provider identifies an upstream wire protocol exposed by the Nullify AI Gateway.
 type Provider string
 
@@ -69,10 +73,10 @@ func ProviderForModel(model string) Provider {
 
 // BudgetStatus captures Nullify AI Gateway per-user metering headers.
 type BudgetStatus struct {
-	Metered             bool
-	Warning             bool
-	DailyRemainingUSD   string
-	MonthlyRemainingUSD string
+	Metered                 bool
+	Warning                 bool
+	DailyRemainingCredits   string
+	MonthlyRemainingCredits string
 }
 
 // Notice returns a user-facing budget warning string when Warning is active, or empty otherwise.
@@ -81,11 +85,11 @@ func (b BudgetStatus) Notice() string {
 		return ""
 	}
 	var parts []string
-	if b.DailyRemainingUSD != "" {
-		parts = append(parts, "daily remaining $"+b.DailyRemainingUSD)
+	if b.DailyRemainingCredits != "" {
+		parts = append(parts, "daily credits remaining: "+b.DailyRemainingCredits)
 	}
-	if b.MonthlyRemainingUSD != "" {
-		parts = append(parts, "monthly remaining $"+b.MonthlyRemainingUSD)
+	if b.MonthlyRemainingCredits != "" {
+		parts = append(parts, "monthly credits remaining: "+b.MonthlyRemainingCredits)
 	}
 	if len(parts) == 0 {
 		return "AI budget soft warning reached."
@@ -95,10 +99,10 @@ func (b BudgetStatus) Notice() string {
 
 func parseBudgetHeaders(h http.Header) BudgetStatus {
 	return BudgetStatus{
-		Metered:             strings.EqualFold(strings.TrimSpace(h.Get("X-Nullify-Gateway-Metered")), "true"),
-		Warning:             strings.EqualFold(strings.TrimSpace(h.Get("X-Nullify-User-Budget-Warning")), "true"),
-		DailyRemainingUSD:   strings.TrimSpace(h.Get("X-Nullify-User-Daily-Remaining-Usd")),
-		MonthlyRemainingUSD: strings.TrimSpace(h.Get("X-Nullify-User-Monthly-Remaining-Usd")),
+		Metered:                 strings.EqualFold(strings.TrimSpace(h.Get("X-Nullify-Gateway-Metered")), "true"),
+		Warning:                 strings.EqualFold(strings.TrimSpace(h.Get("X-Nullify-User-Budget-Warning")), "true"),
+		DailyRemainingCredits:   strings.TrimSpace(h.Get("X-Nullify-User-Daily-Remaining-Credits")),
+		MonthlyRemainingCredits: strings.TrimSpace(h.Get("X-Nullify-User-Monthly-Remaining-Credits")),
 	}
 }
 
@@ -246,10 +250,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.ForceAttemptHTTP2 = true
-		transport.ResponseHeaderTimeout = 60 * time.Second
-		httpClient = &http.Client{Transport: transport}
+		httpClient = &http.Client{Transport: newGatewayTransport()}
 	}
 
 	usageSource := strings.TrimSpace(cfg.UsageSource)
@@ -279,6 +280,29 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		retryBaseDelay: baseDelay,
 		sleep:          sleepFn,
 	}, nil
+}
+
+// newGatewayTransport returns the transport of every model call. The proxy and the chat share it.
+func newGatewayTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ForceAttemptHTTP2 = true
+	transport.ResponseHeaderTimeout = responseHeaderTimeout
+	return transport
+}
+
+// defaultModel returns the model that the gateway names for a person who chose none.
+func (c *Client) defaultModel(ctx context.Context) (string, error) {
+	if c.tokens == nil {
+		return "", ErrNoModel
+	}
+	tok, err := c.tokens.Token(ctx)
+	if err != nil {
+		return "", err
+	}
+	if len(tok.ServedModels) == 0 {
+		return "", ErrNoModel
+	}
+	return tok.ServedModels[0], nil
 }
 
 // StreamAnthropic streams a Messages API turn from /ai/v1/anthropic/v1/messages,

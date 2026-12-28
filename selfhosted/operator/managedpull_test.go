@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/selfhosted/profile"
+	"github.com/nullify-platform/cli/selfhosted/release"
 )
 
 func TestManagedPullValues(t *testing.T) {
@@ -51,6 +52,70 @@ func TestManagedPullValues(t *testing.T) {
 			got, err := s.managedPullValues(LicenseClaims{Connectivity: tt.connectivity}, values, tt.files)
 
 			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestRegionImages(t *testing.T) {
+	const (
+		sydney    = "111122223333.dkr.ecr.ap-southeast-2.amazonaws.com"
+		frankfurt = "111122223333.dkr.ecr.eu-central-1.amazonaws.com"
+	)
+	m := &release.Manifest{Version: "1.3.0", Registries: release.Registries{Distribution: sydney, Replicas: []string{frankfurt}}}
+	tests := []struct {
+		name    string
+		region  string
+		images  chartImages
+		want    map[string]string
+		wantErr error
+	}{
+		{name: "the region of the release", region: "au", images: chartImages{Registry: sydney, Mirror: sydney + "/nullify/third-party"}},
+		{name: "another region", region: "eu", images: chartImages{Registry: sydney, Mirror: sydney + "/nullify/third-party"},
+			want: map[string]string{"registry": frankfurt, "mirror": frankfurt + "/nullify/third-party"}},
+		{name: "a third-party mirror of the customer stays", region: "eu", images: chartImages{Registry: sydney, Mirror: "mirror.example.com/third-party"},
+			want: map[string]string{"registry": frankfurt}},
+		{name: "a licence that moved back", region: "au", images: chartImages{Registry: frankfurt}, want: map[string]string{"registry": sydney}},
+		{name: "a region without this release", region: "us", images: chartImages{Registry: sydney}, wantErr: release.ErrOtherRegistry},
+		{name: "a registry of the customer", region: "eu", images: chartImages{Registry: "999988887777.dkr.ecr.us-west-2.amazonaws.com"}},
+		{name: "a licence without a region", images: chartImages{Registry: sydney}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := regionImages(LicenseClaims{Region: tt.region}, m, tt.images)
+
+			require.ErrorIs(t, err, tt.wantErr)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestCheckImageMirror(t *testing.T) {
+	const released = "registry.example.com"
+	tests := []struct {
+		name        string
+		images      chartImages
+		credentials bool
+		want        []string
+	}{
+		{name: "third-party images still from the release registry", images: chartImages{Registry: "corp.example.com/nullify", Mirror: released + "/nullify/third-party"}, want: []string{statusFail}},
+		{name: "the pull credentials give the login", images: chartImages{Registry: "corp.example.com", Mirror: released + "/nullify/third-party"}, credentials: true},
+		{name: "both from the customer", images: chartImages{Registry: "corp.example.com", Mirror: "corp.example.com/nullify/third-party"}},
+		{name: "both from the release registry", images: chartImages{Registry: released, Mirror: released + "/nullify/third-party"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			values := &chartValues{releaseRegistry: released}
+			values.Advanced.Images = tt.images
+			values.Advanced.Images.PullCredentials.Enabled = tt.credentials
+			r := &report{out: new(strings.Builder)}
+
+			checkImageMirror(values, r)
+
+			var got []string
+			for _, result := range r.results {
+				got = append(got, result.status)
+			}
 			require.Equal(t, tt.want, got)
 		})
 	}
@@ -154,9 +219,9 @@ func pullSteps(t *testing.T, calls string) []string {
 // The failure stands unless install first makes what the preflight reads. A
 // new login in a pull Secret that exists is no such thing.
 func TestInstallPreviewOfAFailedPreflight(t *testing.T) {
-	file := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a", Customer: "acme", Region: "eu", Connectivity: "connected", BillingModes: []string{"remote"}}
+	file := LicenseClaims{ID: "lic-1", InstallID: "install-a", Customer: "acme", Region: "eu", Connectivity: "connected", BillingModes: []string{"remote"}}
 	newer := file
-	newer.ID, newer.Serial = "lic-2", 2
+	newer.ID = "lic-2"
 	planned := strings.Replace(plannedExternal, `"values":{`, `"values":{"advanced":{"images":{"pullCredentials":{"enabled":true,"tokenServiceURL":"https://distribution.example.com"}}},`, 1)
 	tests := []struct {
 		name       string

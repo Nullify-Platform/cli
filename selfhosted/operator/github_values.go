@@ -38,9 +38,6 @@ func githubValuesOf(values *chartValues, summary GitHubCreateSummary) []githubVa
 	if !strings.EqualFold(summary.GitHubBaseURL, githubCom) || current.BaseURL != "" {
 		found = append(found, githubValue{key: "baseURL", value: summary.GitHubBaseURL, current: current.BaseURL})
 	}
-	if summary.InstallationID != "" {
-		found = append(found, githubValue{key: "installationId", value: summary.InstallationID, current: string(current.InstallationID)})
-	}
 	return found
 }
 
@@ -228,9 +225,6 @@ func githubValuesFile(path string, summary GitHubCreateSummary) ([]byte, error) 
 		*github = yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Anchor: github.Anchor, HeadComment: github.HeadComment, LineComment: github.LineComment, FootComment: github.FootComment}
 	case github.Kind != yaml.MappingNode:
 		return nil, fmt.Errorf("%w: github in %s is not a mapping, or it is a YAML alias. Write its settings there and run the same command again", ErrInvalidOption, path)
-	}
-	if app := findYAMLChild(github, "appId"); app == nil || app.Value != summary.AppID {
-		removeYAMLChild(github, "installationId")
 	}
 	removeYAMLChild(github, "baseURL")
 	for _, v := range githubValuesOf(&chartValues{}, summary) {

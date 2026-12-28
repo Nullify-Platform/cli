@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"maps"
 	"math/big"
@@ -29,6 +30,13 @@ import (
 // upgrade no longer renders it.
 const keepAnnotation = "helm.sh/resource-policy"
 
+// The annotations that keep an object that Argo CD finds by its labels and that
+// Git does not have: the label tracking of Argo CD uses instanceLabel.
+const (
+	argoSyncAnnotation    = "argocd.argoproj.io/sync-options"
+	argoCompareAnnotation = "argocd.argoproj.io/compare-options"
+)
+
 const (
 	alphanumeric      = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 	lowerAlphanumeric = "abcdefghijklmnopqrstuvwxyz0123456789"
@@ -44,9 +52,6 @@ type keyGroup struct {
 	// optional is true for keys that the release works without: their absence
 	// is no problem, and secrets init adds them to an owned Secret.
 	optional bool
-	// without tells what the release does without an optional key. The checks
-	// warn about the key when it is set.
-	without string
 }
 
 // secretPlan is a Secret that the chart reads and that the release must have.
@@ -71,20 +76,6 @@ func (p secretPlan) keys() []string {
 		keys = append(keys, group.keys...)
 	}
 	return keys
-}
-
-// warnings lists the optional keys that data lacks and what the release does
-// without them.
-func (p secretPlan) warnings(data map[string][]byte) []string {
-	var warnings []string
-	for _, group := range p.groups {
-		for _, key := range group.keys {
-			if group.optional && group.without != "" && len(data[key]) == 0 {
-				warnings = append(warnings, "no key "+key+". "+group.without)
-			}
-		}
-	}
-	return warnings
 }
 
 // missing returns the keys of the plan that existing lacks, with new values.
@@ -159,6 +150,7 @@ var generatedKeys = []struct {
 	{"service-auth-token", 48},
 	{guestKey, 48},
 	{"task-token-key", 48},
+	{"ai-gateway-jwt-secret", 48},
 	{"job-token-key", 48},
 	{"integrations-encryption-key", 32},
 	{"package-registry-encryption-key", 32},
@@ -243,6 +235,15 @@ func secretPlans(values *chartValues, release, namespace string) []secretPlan {
 			groups: []keyGroup{temporalCertificates(temporalNames(values, release, namespace), name(release, "temporal-client"))}})
 	}
 
+	if tls := values.Advanced.InternalTLS; tls.Enabled && tls.Certificates == "secrets" {
+		internal := secretPlan{name: name(release, "internal-tls"), owned: true, secretType: "kubernetes.io/tls",
+			groups: []keyGroup{serverCertificate("internal", internalNames(values, release, namespace))}}
+		if tls.ExistingSecret != "" {
+			internal.name, internal.option, internal.owned = tls.ExistingSecret, "advanced.internalTLS.existingSecret", false
+		}
+		plans = append(plans, internal)
+	}
+
 	if values.Observability.Mode == "bundled" {
 		grafana := secretPlan{name: name(release, "grafana"), owned: true, secretType: "Opaque", groups: []keyGroup{
 			{keys: []string{"admin-user"}, make: func(map[string][]byte) (map[string][]byte, error) {
@@ -260,12 +261,9 @@ func secretPlans(values *chartValues, release, namespace string) []secretPlan {
 }
 
 // dexPassword is the password of the role of Dex in a Secret of the operator.
-// Without it, the chart starts Dex with sessions in memory.
+// Dex keeps its sessions in its database and does not start without it.
 func dexPassword(values *chartValues) keyGroup {
-	group := randomKey(values.Advanced.PostgreSQL.Roles.Dex+"-password", 32, alphanumeric)
-	group.optional = true
-	group.without = "Dex keeps its sessions in memory, so people sign in again after each restart of Dex"
-	return group
+	return randomKey(values.Advanced.PostgreSQL.Roles.Dex+"-password", 32, alphanumeric)
 }
 
 // alertStatusToken is the token that the bundled Grafana sends to the API with
@@ -308,7 +306,6 @@ func generatedGroups() []keyGroup {
 			return map[string][]byte{"finding-feedback-signing-keys": data}, nil
 		}},
 		rsaKey("service-account-jwt-key"),
-		rsaKey("github-actions-jwt-key"),
 		ed25519Pair("ai-gateway-private.pem", "ai-gateway-public.pem"),
 		rsaPair("recipes-registry-private.pem", "recipes-registry-public.pem"),
 		keyGroup{keys: []string{"install-id"}, make: func(map[string][]byte) (map[string][]byte, error) {
@@ -418,6 +415,18 @@ func minioNames(values *chartValues, release, namespace string) []string {
 	return names
 }
 
+// internalNames are the DNS names of the certificate that the internal servers
+// share: their Service names, the Pod names of the git mirror shards, and
+// localhost for a client in the Pod of the server (nullify.internalTLS).
+func internalNames(values *chartValues, release, namespace string) []string {
+	var names []string
+	for _, component := range []string{"api", "pipelineworker", "ai-gateway", "vuln-database", "dex", "gitmirror-router", "alloy"} {
+		names = append(names, serviceNames(values, name(release, component), namespace)...)
+	}
+	shard := serviceNames(values, name(release, "gitmirror-shard"), namespace)
+	return append(names, "*."+shard[len(shard)-1], "localhost")
+}
+
 // temporalNames are the DNS names of the certificate of the bundled Temporal
 // services: the frontend Service names that the clients check, and the
 // internode name that the services check on each other (nullify.temporalTLS).
@@ -522,10 +531,21 @@ func keyPair[K crypto.Signer](privateKey, publicKey string, generate func() (K, 
 }
 
 // serverCertificate is a self-signed CA (ca.crt) and a certificate of server
-// for names (tls.crt, tls.key).
+// for names (tls.crt, tls.key). tls.crt also has the CA after the certificate, so
+// that the server sends the whole chain.
 func serverCertificate(server string, names []string) keyGroup {
-	return certificateSet("nullify-"+server+"-ca", []string{"tls.crt", "tls.key", "ca.crt"},
+	group := certificateSet("nullify-"+server+"-ca", []string{"tls.crt", "tls.key", "ca.crt"},
 		certificateLeaf{file: "tls", commonName: names[0], dnsNames: names, usage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})
+	issue := group.make
+	group.make = func(existing map[string][]byte) (map[string][]byte, error) {
+		made, err := issue(existing)
+		if err != nil {
+			return nil, err
+		}
+		made["tls.crt"] = slices.Concat(made["tls.crt"], made["ca.crt"])
+		return made, nil
+	}
+	return group
 }
 
 // temporalCertificates is the mTLS of the bundled Temporal: a CA (ca.crt,
@@ -666,7 +686,7 @@ func readSecret(ctx context.Context, k *kube, secretName string) (clusterSecret,
 }
 
 // secretChange is what secrets init does to one owned Secret: create it,
-// add the keys in added, or only add the keep annotation.
+// add the keys in added, or only add the keep annotations.
 type secretChange struct {
 	plan  secretPlan
 	found bool
@@ -704,15 +724,24 @@ func checkLostKeys(ctx context.Context, k *kube, changes []secretChange, replace
 	return true, lostKeysError(k, lost)
 }
 
-// lostKeys returns the keys of missing that the manifest of the installed
-// release names, and whether the release is installed.
+// lostKeys returns the keys of missing that the installed release reads, and
+// whether the release is installed. The manifest that helm keeps names them, or
+// the facts of a release that helm does not know.
 func lostKeys(ctx context.Context, k *kube, missing []string) (bool, []string, error) {
-	manifest, err := k.helm(ctx, "get", "manifest", k.release)
-	if err != nil && strings.Contains(err.Error(), "release: not found") {
-		return false, nil, nil
+	manifest, err := helmManifest(ctx, k)
+	if errors.Is(err, errNoHelmRecord) {
+		facts, err := readFacts(ctx, k)
+		if errors.Is(err, errNoFacts) {
+			return false, nil, nil
+		}
+		if err != nil {
+			return false, nil, err
+		}
+		read := slices.Concat(slices.Collect(maps.Values(facts.RequiredSecretKeys))...)
+		return true, slices.DeleteFunc(slices.Clone(missing), func(key string) bool { return !slices.Contains(read, key) }), nil
 	}
 	if err != nil {
-		return false, nil, fmt.Errorf("read the manifest of release %s, to find out if it already uses the encryption keys: %w", k.release, unreachable(err))
+		return false, nil, fmt.Errorf("find out if release %s already uses the encryption keys: %w", k.release, err)
 	}
 	lost := slices.DeleteFunc(slices.Clone(missing), func(key string) bool { return !strings.Contains(string(manifest), key) })
 	return len(strings.TrimSpace(string(manifest))) > 0, lost, nil
@@ -778,14 +807,12 @@ func planSecretsInit(ctx context.Context, k *kube, values *chartValues, pending 
 		}
 
 		if !plan.owned {
-			switch problems, warnings := plan.problems(data), plan.warnings(data); {
+			switch problems := plan.problems(data); {
 			case !found && slices.Contains(pending, plan.name):
 			case !found:
 				incomplete = append(incomplete, fmt.Sprintf("%s names Secret %s, which does not exist (keys %s)", plan.option, plan.name, strings.Join(plan.keys(), ", ")))
 			case len(problems) > 0:
-				incomplete = append(incomplete, fmt.Sprintf("Secret %s of %s: %s. Fix: %s", plan.name, plan.option, strings.Join(problems, "; "), addKeysFix(k, plan.name)))
-			case len(warnings) > 0:
-				_, _ = fmt.Fprintf(k.stderr, "WARNING: Secret %s of %s: %s. To change it: %s\n", plan.name, plan.option, strings.Join(warnings, "; "), dexPasswordFix(k, values, plan.name))
+				incomplete = append(incomplete, fmt.Sprintf("Secret %s of %s: %s. Fix: %s", plan.name, plan.option, strings.Join(problems, "; "), addKeysFix(k, values, plan, data)))
 			default:
 				_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Secret %s (%s) has every key\n", plan.name, plan.option)
 			}
@@ -857,7 +884,7 @@ func initSecretsChecked(ctx context.Context, k *kube, values *chartValues, guard
 			if err := patchSecret(ctx, k, change.plan.name, change.added); err != nil {
 				return err
 			}
-			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Secret %s kept; added %s\n", change.plan.name, firstNonEmpty(strings.Join(sortedKeys(change.added), ", "), "only the keep annotation and the release labels"))
+			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Secret %s kept; added %s\n", change.plan.name, firstNonEmpty(strings.Join(sortedKeys(change.added), ", "), "only the keep annotations and the release labels"))
 		default:
 			_, _ = fmt.Fprintf(k.stderr, "nullify selfhosted: Secret %s has every key; kept as it is\n", change.plan.name)
 		}
@@ -898,22 +925,31 @@ func madeBySecretsInit(result checkResult) checkResult {
 	return result
 }
 
-// needsPatch reports whether an owned Secret of release lacks keys, the keep
-// annotation or a label of secretLabels.
+// needsPatch reports whether an owned Secret of release lacks keys, or a label
+// or an annotation of secretMetadata.
 func needsPatch(secret clusterSecret, added map[string][]byte, release string) bool {
-	if len(added) > 0 || secret.Metadata.Annotations[keepAnnotation] != "keep" {
-		return true
-	}
-	for key, value := range secretLabels(release) {
-		if secret.Metadata.Labels[key] != value {
-			return true
-		}
-	}
-	return false
+	labels, annotations := secretMetadata(release)
+	return len(added) > 0 || !holds(secret.Metadata.Labels, labels) || !holds(secret.Metadata.Annotations, annotations)
 }
 
+// holds reports whether all has each value of wanted.
+func holds(all, wanted map[string]string) bool {
+	for key, value := range wanted {
+		if all[key] != value {
+			return false
+		}
+	}
+	return true
+}
+
+// secretMetadata returns the labels and the annotations of every object that the
+// CLI makes for release. helm keeps such an object, and Argo CD does not prune it.
 func secretMetadata(release string) (map[string]string, map[string]string) {
-	return secretLabels(release), map[string]string{keepAnnotation: "keep"}
+	return secretLabels(release), map[string]string{
+		keepAnnotation:        "keep",
+		argoSyncAnnotation:    "Prune=false,Delete=false",
+		argoCompareAnnotation: "IgnoreExtraneous",
+	}
 }
 
 func encodeData(data map[string][]byte) map[string]string {
@@ -955,7 +991,7 @@ func createSecret(ctx context.Context, k *kube, plan secretPlan, data map[string
 	return nil
 }
 
-// patchSecret adds keys and the keep annotation to an existing Secret with a
+// patchSecret adds keys and the keep annotations to an existing Secret with a
 // merge patch, which leaves every other key as it is. The patch goes through
 // a private file, so no key reaches a command line.
 func patchSecret(ctx context.Context, k *kube, secretName string, added map[string][]byte) error {
@@ -1011,24 +1047,26 @@ func checkSecretPlans(ctx context.Context, k *kube, values *chartValues, r *repo
 			r.add(checkResult{check: check, status: statusFail, detail: "Secret " + plan.name + " does not exist", fix: fix, remedy: remedy})
 		case !found:
 		case len(plan.problems(data)) > 0:
-			fix, remedy := addKeysFix(k, plan.name), remedyNone
+			fix, remedy := addKeysFix(k, values, plan, data), remedyNone
 			if plan.owned {
 				fix, remedy = secretsFix(ctx, k, plan, data)
 			}
 			r.add(checkResult{check: check, status: statusFail, detail: "Secret " + plan.name + ": " + strings.Join(plan.problems(data), "; "), fix: fix, remedy: remedy})
-		case len(plan.warnings(data)) > 0:
-			r.add(checkResult{check: check, status: statusWarn, detail: "Secret " + plan.name + ": " + strings.Join(plan.warnings(data), "; "), fix: dexPasswordFix(k, values, plan.name)})
 		default:
 			r.pass(check, fmt.Sprintf("Secret %s has the keys that the release needs", plan.name))
 		}
 	}
 }
 
-// addKeysFix returns the command that adds keys to a Secret of the customer.
-// The values go through a file, not through the shell history.
-func addKeysFix(k *kube, secret string) string {
+// addKeysFix returns the commands that add the keys that data lacks to a Secret of
+// the customer. The values go through a file, not through the shell history.
+func addKeysFix(k *kube, values *chartValues, plan secretPlan, data map[string][]byte) string {
+	missing := slices.DeleteFunc(plan.keys(), func(key string) bool { return len(data[key]) > 0 })
+	if values.dexHasDatabase() && slices.Equal(missing, []string{values.Advanced.PostgreSQL.Roles.Dex + "-password"}) {
+		return dexPasswordFix(k, values, plan.name)
+	}
 	return "write the missing keys to a file as stringData: {<key>: <value>}, run " +
-		k.kubectlHint("patch secret "+secret+" --type merge --patch-file <file>") + ", and delete the file"
+		k.kubectlHint("patch secret "+plan.name+" --type merge --patch-file <file>") + ", and delete the file"
 }
 
 // dexPasswordFix returns the commands that add the password of the role of Dex
@@ -1065,11 +1103,11 @@ func secretsFix(ctx context.Context, k *kube, plan secretPlan, data map[string][
 // releaseValues reads the values of the installed release, or of the install
 // or upgrade that the -f files describe.
 func releaseValues(ctx context.Context, k *kube, s *settings) (*chartValues, error) {
-	installed, err := k.releaseInstalled(ctx)
+	record, err := k.installRecord(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if installed && len(s.values) == 0 {
+	if record != recordNone && len(s.values) == 0 {
 		values, _, err := installedValues(ctx, k)
 		return values, err
 	}
@@ -1077,7 +1115,7 @@ func releaseValues(ctx context.Context, k *kube, s *settings) (*chartValues, err
 	if err != nil {
 		return nil, err
 	}
-	return plannedRelease(ctx, k, s.releaseOptions(releaseOptions{}, chart), installed)
+	return plannedRelease(ctx, k, s.releaseOptions(releaseOptions{}, chart), record == recordHelm)
 }
 
 func secretsCommand(s *settings) *cobra.Command {
@@ -1089,8 +1127,9 @@ func secretsCommand(s *settings) *cobra.Command {
 		Short: "Make the install keys and the bundled service credentials once; never change a key that exists",
 		Long: "secrets init makes <release>-generated (the service token, encryption, wrapping and signing keys, the\n" +
 			"install id and the usage signing key) and, for the bundled services, <release>-postgresql,\n" +
-			"<release>-postgresql-tls, <release>-minio, <release>-minio-tls, <release>-temporal-tls and <release>-grafana. It adds only the keys a Secret lacks, never\n" +
-			"changes a key that exists, and marks each Secret helm.sh/resource-policy keep. A Secret that the values\n" +
+			"<release>-postgresql-tls, <release>-minio, <release>-minio-tls, <release>-temporal-tls and <release>-grafana,\n" +
+			"and <release>-internal-tls for the TLS between the Pods. It adds only the keys a Secret lacks, never\n" +
+			"changes a key that exists, and marks each Secret so that Helm and Argo CD keep it. A Secret that the values\n" +
 			"name is yours: secrets init only checks its keys. It then writes <release>-postgres-readonly (key url),\n" +
 			"the NULLIFY_POSTGRES_READONLY_URL of the read-only role for nullify context on an operator machine.\n" +
 			"nullify selfhosted install and upgrade run it first. Without --apply it prints the Secrets it would make or\n" +

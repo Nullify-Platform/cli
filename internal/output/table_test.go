@@ -96,6 +96,12 @@ func TestWriteTableRows(t *testing.T) {
 			want:  "ID  TITLE  LOCATION\na   AI     x.go:4\nb   T2     go.mod\nShowing 2 findings\n",
 		},
 		{
+			name:  "an amount of credits",
+			data:  `[{"name":"bugfix","budget":3500000}]`,
+			table: Table{Columns: []Column{{Header: "name", Fields: []string{"name"}}, {Header: "budget", Fields: []string{"budget"}, Credits: true}}},
+			want:  "NAME    BUDGET\nbugfix  3.5\n",
+		},
+		{
 			name:  "no rows",
 			data:  `{"findings":[],"total":0}`,
 			table: findings,

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 	"github.com/nullify-platform/cli/internal/agentwire"
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/daemon"
+	"github.com/nullify-platform/cli/internal/output"
 )
 
 const (
@@ -472,7 +474,7 @@ func startAgentSessionTool(apiFn func(context.Context) (*api.Client, error)) Too
 					"token_source": {"type": "string", "enum": ["nullify", "customer"], "description": "Token source for the session."},
 					"size": {"type": "string", "enum": ["small", "medium", "large", "xlarge"], "description": "Sandbox size."},
 					"chrome_profile": {"type": "string", "description": "Persistent Chrome profile name for browser tools."},
-					"budget_usd": {"type": "number", "description": "Maximum AI spend in US dollars."},
+					"budget_credits": {"type": "number", "description": "Maximum AI spend in credits."},
 					"ttl_seconds": {"type": "integer", "description": "Maximum session duration in seconds."}
 				},
 				"additionalProperties": false
@@ -480,27 +482,37 @@ func startAgentSessionTool(apiFn func(context.Context) (*api.Client, error)) Too
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
 			var in struct {
-				Prompt        string  `json:"prompt"`
-				Repo          string  `json:"repo"`
-				Branch        string  `json:"branch"`
-				HostID        string  `json:"host_id"`
-				Cwd           string  `json:"cwd"`
-				Backend       string  `json:"backend"`
-				Model         string  `json:"model"`
-				Mode          string  `json:"mode"`
-				Title         string  `json:"title"`
-				Template      string  `json:"template"`
-				TokenSource   string  `json:"token_source"`
-				Size          string  `json:"size"`
-				ChromeProfile string  `json:"chrome_profile"`
-				BudgetUSD     float64 `json:"budget_usd"`
-				TTLSeconds    int32   `json:"ttl_seconds"`
+				Prompt        string   `json:"prompt"`
+				Repo          string   `json:"repo"`
+				Branch        string   `json:"branch"`
+				HostID        string   `json:"host_id"`
+				Cwd           string   `json:"cwd"`
+				Backend       string   `json:"backend"`
+				Model         string   `json:"model"`
+				Mode          string   `json:"mode"`
+				Title         string   `json:"title"`
+				Template      string   `json:"template"`
+				TokenSource   string   `json:"token_source"`
+				Size          string   `json:"size"`
+				ChromeProfile string   `json:"chrome_profile"`
+				BudgetCredits *float64 `json:"budget_credits"`
+				TTLSeconds    int32    `json:"ttl_seconds"`
 			}
-			if err := json.Unmarshal(raw, &in); err != nil {
+			decoder := json.NewDecoder(bytes.NewReader(raw))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&in); err != nil {
 				return "", fmt.Errorf("invalid start_agent_session input: %w", err)
 			}
-			if in.BudgetUSD < 0 {
-				return "", errors.New("budget_usd cannot be negative")
+			if decoder.Decode(&struct{}{}) != io.EOF {
+				return "", errors.New("invalid start_agent_session input: expected a single object")
+			}
+
+			var budgetMicrocredits int64
+			if in.BudgetCredits != nil {
+				if *in.BudgetCredits < 0.01 || *in.BudgetCredits > math.MaxInt32 {
+					return "", errors.New("budget_credits must be between 0.01 and 2147483647")
+				}
+				budgetMicrocredits = int64(math.Round(*in.BudgetCredits*100)) * output.MicrocreditsPerCredit / 100
 			}
 			if in.TTLSeconds < 0 {
 				return "", errors.New("ttl_seconds cannot be negative")
@@ -511,21 +523,21 @@ func startAgentSessionTool(apiFn func(context.Context) (*api.Client, error)) Too
 				return "", err
 			}
 			started, err := agentsession.Start(ctx, c, agentsession.StartInput{
-				HostID:        in.HostID,
-				Cwd:           in.Cwd,
-				Repository:    in.Repo,
-				Branch:        in.Branch,
-				Prompt:        in.Prompt,
-				Template:      in.Template,
-				Mode:          in.Mode,
-				Backend:       in.Backend,
-				Model:         in.Model,
-				Title:         in.Title,
-				TokenSource:   in.TokenSource,
-				Size:          in.Size,
-				ChromeProfile: in.ChromeProfile,
-				BudgetCents:   int64(math.Round(in.BudgetUSD * 100)),
-				TTLSeconds:    in.TTLSeconds,
+				HostID:             in.HostID,
+				Cwd:                in.Cwd,
+				Repository:         in.Repo,
+				Branch:             in.Branch,
+				Prompt:             in.Prompt,
+				Template:           in.Template,
+				Mode:               in.Mode,
+				Backend:            in.Backend,
+				Model:              in.Model,
+				Title:              in.Title,
+				TokenSource:        in.TokenSource,
+				Size:               in.Size,
+				ChromeProfile:      in.ChromeProfile,
+				BudgetMicrocredits: budgetMicrocredits,
+				TTLSeconds:         in.TTLSeconds,
 			})
 			if err != nil {
 				return "", err

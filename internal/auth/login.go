@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -96,7 +98,7 @@ func Login(ctx context.Context, host string, picker InstallationPicker) error {
 // router. A tenant host is asked where its CLI login runs: a tenant on a
 // router signs in at the router, which then covers every tenant it lists for
 // the user, and picker chooses the org among those on host; any other
-// tenant signs in itself.
+// tenant signs in itself. An install has one login for each organization.
 func LoginWith(ctx context.Context, host string, picker InstallationPicker, opts LoginOptions) error {
 	// The login is saved across credentials and hosts; an unreadable hosts
 	// file would fail the second write after the first, so it fails first.
@@ -125,7 +127,10 @@ func LoginWith(ctx context.Context, host string, picker InstallationPicker, opts
 		feed = NewLoginInput(opts.In)
 		picker.In = feed
 	}
-	tokenResp, err := browserLogin(ctx, authHost, opts.NoBrowser, feed)
+	if instance.IsSelfHosted(host) {
+		return loginInstall(ctx, host, strings.TrimSpace(picker.Name), feed, opts)
+	}
+	tokenResp, err := browserLogin(ctx, authHost, "", opts.NoBrowser, feed)
 	if err != nil {
 		return err
 	}
@@ -168,9 +173,10 @@ func pickTenantOrg(ctx context.Context, host, token string, picker InstallationP
 	return &org, nil
 }
 
-// browserLogin runs the browser sign-in at authHost. With noBrowser set it only prints the sign-in address. feed,
-// when set, takes a pasted callback address when the browser cannot reach this computer.
-func browserLogin(ctx context.Context, authHost string, noBrowser bool, feed *LoginInput) (*cliTokenResponse, error) {
+// browserLogin runs the browser sign-in at authHost, to one tenant of an install when tenant is set. With noBrowser
+// set it only prints the sign-in address. feed, when set, takes a pasted callback address when the browser cannot
+// reach this computer.
+func browserLogin(ctx context.Context, authHost, tenant string, noBrowser bool, feed *LoginInput) (*cliTokenResponse, error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("failed to start local server: %w", err)
@@ -199,15 +205,19 @@ func browserLogin(ctx context.Context, authHost string, noBrowser bool, feed *Lo
 	if err := verifyAuthURL(sessionResp.AuthURL, authHost); err != nil {
 		return nil, err
 	}
+	authURL, err := withTenant(sessionResp.AuthURL, tenant)
+	if err != nil {
+		return nil, err
+	}
 
 	fmt.Println(signInHelp(authHost))
 	pasteHelp := noBrowser
 	if noBrowser {
-		fmt.Printf("\nOpen this private link in your browser to sign in:\n  %s\n\n", sessionResp.AuthURL)
+		fmt.Printf("\nOpen this private link in your browser to sign in:\n  %s\n\n", authURL)
 	} else {
 		fmt.Printf("\nOpening browser to authenticate...\n")
-		fmt.Printf("If the browser doesn't open, use this private link:\n  %s\n\n", sessionResp.AuthURL)
-		if err := openBrowser(sessionResp.AuthURL); err != nil {
+		fmt.Printf("If the browser doesn't open, use this private link:\n  %s\n\n", authURL)
+		if err := openBrowser(authURL); err != nil {
 			logger.L(ctx).Debug("could not open browser automatically", logger.Err(err))
 			fmt.Printf("Could not open a browser on this computer (%s). Open the address above in a browser.\n", err)
 			pasteHelp = true
@@ -261,6 +271,10 @@ waitLoop:
 		}
 	}
 
+	if callback.Error != "" {
+		return nil, signInRefusal(callback.Error)
+	}
+
 	tokenResp, err := fetchCLIToken(ctx, authHost, callback.SessionID, callback.RedemptionSecret)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch tokens: %w", err)
@@ -299,18 +313,23 @@ func checkAuthURL(raw, authHost string) error {
 	return nil
 }
 
+func newHostCredentials(tokenResp *cliTokenResponse) HostCredentials {
+	return HostCredentials{
+		AccessToken:  tokenResp.AccessToken,
+		RefreshToken: tokenResp.RefreshToken,
+		ExpiresAt:    time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Unix(),
+	}
+}
+
 // saveTenantLogin stores a login a tenant ran itself. The query parameters it
 // returned are the server's default org, kept only for older CLI versions
 // reading this file; this version never takes them as the user's choice.
 func saveTenantLogin(host string, tokenResp *cliTokenResponse, opts LoginOptions) error {
 	err := saveLogin(opts.configHost(host), func(creds Credentials, hosts Hosts) {
 		key := CredentialKey(host)
-		creds[key] = HostCredentials{
-			AccessToken:     tokenResp.AccessToken,
-			RefreshToken:    tokenResp.RefreshToken,
-			ExpiresAt:       time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Unix(),
-			QueryParameters: tokenResp.QueryParameters,
-		}
+		login := newHostCredentials(tokenResp)
+		login.QueryParameters = tokenResp.QueryParameters
+		creds[key] = login
 		hc := hosts[key]
 		hc.AuthHost = apiHost(host)
 		hosts[key] = hc
@@ -350,11 +369,7 @@ func saveRouterLogin(ctx context.Context, router Router, tenant string, tokenRes
 		return err
 	}
 
-	hostCreds := withSelection(HostCredentials{
-		AccessToken:  tokenResp.AccessToken,
-		RefreshToken: tokenResp.RefreshToken,
-		ExpiresAt:    time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Unix(),
-	}, org)
+	hostCreds := withSelection(newHostCredentials(tokenResp), org)
 
 	tenants := map[string]bool{}
 	for _, o := range routed {
@@ -462,6 +477,12 @@ func saveOrg(org Org, switchHost bool) error {
 		key := CredentialKey(dataHost)
 		hc := hosts[key]
 		hc.Org = pickOf(org)
+		if org.Tenant != "" {
+			hc.Tenant = org.Tenant
+			if err := UseTenant(dataHost, org.Tenant); err != nil {
+				return err
+			}
+		}
 		hosts[key] = hc
 
 		authHost := hc.AuthHost
@@ -562,21 +583,21 @@ func CheckSession(ctx context.Context, host string) error {
 // Logout after it whatever it returns.
 func RevokeLogin(ctx context.Context, host string) error {
 	host = normalizeHost(host)
-	authHost, err := AuthHostFor(host)
-	if err != nil {
-		return err
-	}
-	creds, err := LoadCredentials()
+	login, err := lookupLogin(host)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	creds, err := LoadCredentials()
+	if err != nil {
+		return err
+	}
 	var errs []error
-	token := creds[CredentialKey(authHost)].RefreshToken
+	token := login.creds.RefreshToken
 	if token != "" {
-		errs = append(errs, revokeRefreshToken(ctx, authHost, token))
+		errs = append(errs, revokeRefreshToken(ctx, login.authHost, token))
 	}
 	// A login from before the auth host was recorded sits under host itself.
 	if legacy := creds[CredentialKey(host)].RefreshToken; legacy != "" && legacy != token {
@@ -585,64 +606,89 @@ func RevokeLogin(ctx context.Context, host string) error {
 	return errors.Join(errs...)
 }
 
-// revokeRefreshToken calls GET /auth/logout with the refresh token as its
-// cookie, which revokes it at Cognito.
+// revokeRefreshToken ends the session of the refresh token at authHost.
 func revokeRefreshToken(ctx context.Context, authHost, token string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, authBaseURL(authHost)+"/auth/logout", nil)
-	if err != nil {
-		return err
+	var result struct {
+		Revoked bool `json:"revoked"`
 	}
-	req.AddCookie(&http.Cookie{Name: "refresh_token", Value: token})
-
-	resp, err := authClient().Do(req)
-	if err != nil {
+	status, err := postRefreshToken(ctx, authHost, "/auth/native/logout", token, &result)
+	switch {
+	case err != nil:
 		return fmt.Errorf("revoke the login at %s: %w", apiHost(authHost), err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fmt.Errorf("revoke the login at %s: status %d", apiHost(authHost), resp.StatusCode)
+	case status != http.StatusOK:
+		return fmt.Errorf("revoke the login at %s: status %d", apiHost(authHost), status)
+	case !result.Revoked:
+		return fmt.Errorf("revoke the login at %s: %w", apiHost(authHost), errNotRevoked)
 	}
 	return nil
 }
 
+// errNotRevoked reports that the auth host answered a sign-out and could not end the session.
+var errNotRevoked = errors.New("the server could not end the session")
+
+// postRefreshToken posts the refresh token to path on authHost and decodes the answer into out when the status is
+// 200. It returns the status.
+func postRefreshToken(ctx context.Context, authHost, path, token string, out any) (int, error) {
+	body, err := json.Marshal(map[string]string{"refresh_token": token})
+	if err != nil {
+		return 0, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, authBaseURL(authHost)+path, bytes.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := authClient().Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return resp.StatusCode, nil
+	}
+	return resp.StatusCode, json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
+}
+
 // Logout removes the credentials that serve host. On a router tenant those
 // are the router login, shared with every other tenant signed in through it.
+// On an install it removes the login of the selected organization only.
 func Logout(host string) error {
 	host = normalizeHost(host)
 	authHost, err := AuthHostFor(host)
 	if err != nil {
 		return err
 	}
-	if err := DeleteHostCredentials(authHost); err != nil {
+	hosts, err := LoadHosts()
+	if err != nil {
 		return err
 	}
 	// A login from before the auth host was recorded sits under host itself.
-	return DeleteHostCredentials(host)
+	return deleteLogins(loginKey(authHost, hosts), CredentialKey(host))
 }
 
-// storedCredentials returns the credentials that serve the API host and the
-// auth host that issued them, which is where they must be refreshed.
-func storedCredentials(host string) (HostCredentials, string, error) {
-	hostCreds, authHost, ok, err := LookupCredentials(normalizeHost(host))
+// storedLogin returns the login that serves the API host.
+func storedLogin(host string) (hostLogin, error) {
+	login, err := lookupLogin(normalizeHost(host))
 	if errors.Is(err, os.ErrNotExist) {
-		return HostCredentials{}, "", fmt.Errorf("not authenticated - run 'nullify auth login'")
+		return hostLogin{}, fmt.Errorf("not authenticated - run 'nullify auth login'")
 	}
 	if err != nil {
-		return HostCredentials{}, "", fmt.Errorf("read stored credentials: %w", err)
+		return hostLogin{}, fmt.Errorf("read stored credentials: %w", err)
 	}
-	if !ok {
-		return HostCredentials{}, "", fmt.Errorf("not authenticated for %s - run 'nullify auth login --host %s'", host, host)
+	if !login.ok {
+		return hostLogin{}, fmt.Errorf("not authenticated for %s - run 'nullify auth login --host %s'", host, host)
 	}
-	return hostCreds, authHost, nil
+	return login, nil
 }
 
 func GetValidToken(ctx context.Context, host string) (string, error) {
-	hostCreds, _, err := storedCredentials(host)
+	login, err := storedLogin(host)
 	if err != nil {
 		return "", err
 	}
-	if !expired(hostCreds) {
-		return hostCreds.AccessToken, nil
+	if !expired(login.creds) {
+		return login.creds.AccessToken, nil
 	}
 	return refreshOnce(ctx, host, false)
 }
@@ -698,9 +744,9 @@ type refreshState struct {
 var refreshes sync.Map
 
 // refreshOnce refreshes host's token at its auth host, one refresh at a time
-// per auth host in this process.
+// per login in this process.
 func refreshOnce(ctx context.Context, host string, force bool) (string, error) {
-	_, authHost, err := storedCredentials(host)
+	login, err := storedLogin(host)
 	if err != nil {
 		return "", err
 	}
@@ -708,27 +754,27 @@ func refreshOnce(ctx context.Context, host string, force bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	v, _ := refreshes.LoadOrStore(dir+"|"+CredentialKey(authHost), &refreshState{})
+	v, _ := refreshes.LoadOrStore(dir+"|"+login.key, &refreshState{})
 	state := v.(*refreshState)
 	state.mu.Lock()
 	defer state.mu.Unlock()
 
-	hostCreds, authHost, err := storedCredentials(host)
+	login, err = storedLogin(host)
 	if err != nil {
 		return "", err
 	}
-	if !expired(hostCreds) && (!force || time.Since(state.at) < refreshReuse) {
-		return hostCreds.AccessToken, nil
+	if !expired(login.creds) && (!force || time.Since(state.at) < refreshReuse) {
+		return login.creds.AccessToken, nil
 	}
-	if hostCreds.RefreshToken == "" {
+	if login.creds.RefreshToken == "" {
 		if force {
 			return "", ErrNotRefreshable
 		}
 		return "", fmt.Errorf("%w - run 'nullify auth login'", ErrLoginExpired)
 	}
 
-	logger.L(ctx).Debug("refreshing access token", logger.String("authHost", authHost))
-	token, err := refreshToken(ctx, authHost, hostCreds)
+	logger.L(ctx).Debug("refreshing access token", logger.String("authHost", login.authHost))
+	token, err := refreshToken(ctx, login)
 	if err != nil {
 		switch {
 		case force:
@@ -754,7 +800,49 @@ func routerAuthHost(host string) bool {
 	return false
 }
 
-// DiscoverAuthHost asks host where its CLI login runs (GET /auth/cli/config).
+// ErrNoServerInfo means that the API of a host predates GET /auth/cli/config.
+var ErrNoServerInfo = errors.New("the server does not describe itself to the CLI")
+
+// ServerInfo is what the API of a host tells the CLI without a sign-in.
+type ServerInfo struct {
+	AuthHost string `json:"auth_host"`
+	// CLIVersion is the version of the CLI that a self-hosted install ships.
+	CLIVersion string `json:"cli_version"`
+}
+
+// FetchServerInfo reads GET /auth/cli/config of host.
+func FetchServerInfo(ctx context.Context, host string) (ServerInfo, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, authBaseURL(host)+"/auth/cli/config", nil)
+	if err != nil {
+		return ServerInfo{}, err
+	}
+
+	resp, err := authClient().Do(req)
+	if err != nil {
+		return ServerInfo{}, err
+	}
+	defer resp.Body.Close()
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return ServerInfo{}, ErrNoServerInfo
+	default:
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return ServerInfo{}, fmt.Errorf("auth config request returned status %d: %s", resp.StatusCode, string(body))
+	}
+
+	var info ServerInfo
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&info); err != nil {
+		if instance.IsSelfHosted(host) {
+			return ServerInfo{}, fmt.Errorf("%s did not answer as a Nullify API. For the default Kubernetes ingress, include /api (https://nullify.example.com/api). For a dedicated API host, use its root (https://api.nullify.example.com): %w", instance.BaseURL(host), err)
+		}
+		return ServerInfo{}, fmt.Errorf("decode auth config: %w", err)
+	}
+	return info, nil
+}
+
+// DiscoverAuthHost asks host where its CLI login runs.
 // A stack that predates the endpoint answers 404 and logs in on its own host.
 // A self-hosted install always logs in on its own host: it names the
 // authority of its API, and the login runs under the API path of host.
@@ -764,44 +852,22 @@ func routerAuthHost(host string) bool {
 func DiscoverAuthHost(ctx context.Context, host string) (string, error) {
 	own := apiHost(host)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, authBaseURL(host)+"/auth/cli/config", nil)
-	if err != nil {
-		return "", err
-	}
-
-	resp, err := authClient().Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-
-	switch resp.StatusCode {
-	case http.StatusOK:
-	case http.StatusNotFound:
+	info, err := FetchServerInfo(ctx, host)
+	if errors.Is(err, ErrNoServerInfo) {
 		return own, nil
-	default:
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return "", fmt.Errorf("auth config request returned status %d: %s", resp.StatusCode, string(body))
+	}
+	if err != nil {
+		return "", err
 	}
 
-	var config struct {
-		AuthHost string `json:"auth_host"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&config); err != nil {
-		if instance.IsSelfHosted(host) {
-			return "", fmt.Errorf("%s did not answer as a Nullify API. For the default Kubernetes ingress, include /api (https://nullify.example.com/api). For a dedicated API host, use its root (https://api.nullify.example.com): %w", instance.BaseURL(host), err)
-		}
-		return "", fmt.Errorf("decode auth config: %w", err)
-	}
-
-	authHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(config.AuthHost)), ":443")
+	authHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(info.AuthHost)), ":443")
 	switch {
 	case authHost == instance.Authority(host):
 		return own, nil
 	case routerAuthHost(authHost) && !instance.IsSelfHosted(host):
 		return authHost, nil
 	default:
-		return "", fmt.Errorf("%s names %q as its login host, which is neither this tenant nor a Nullify router", own, config.AuthHost)
+		return "", fmt.Errorf("%s names %q as its login host, which is neither this tenant nor a Nullify router", own, info.AuthHost)
 	}
 }
 
@@ -877,74 +943,44 @@ func fetchCLIToken(ctx context.Context, host string, sessionID string, redemptio
 // or replaced while it ran, so its result must not be saved over the new one.
 var errLoginReplaced = errors.New("the stored login changed during the refresh - run the command again")
 
-// refreshToken exchanges stored's refresh token at authHost and saves the new
-// access token over it. The org scope the server returns is not saved: it is
+// refreshToken exchanges the refresh token of login at its auth host, and saves the new access token and refresh
+// token over it in one write. The org scope the server returns is not saved: it is
 // the server's default (the lowest org id), not a choice the user made. The
 // result is saved only if the stored login is still the one it started from.
-func refreshToken(ctx context.Context, authHost string, stored HostCredentials) (string, error) {
-	refreshURL := authBaseURL(authHost) + "/auth/refresh_token"
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, refreshURL, nil)
-	if err != nil {
-		return "", err
+func refreshToken(ctx context.Context, login hostLogin) (string, error) {
+	var result struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    int    `json:"expiresIn"`
 	}
-	req.AddCookie(&http.Cookie{Name: "refresh_token", Value: stored.RefreshToken})
-
-	resp, err := authClient().Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-
+	status, err := postRefreshToken(ctx, login.authHost, "/auth/native/refresh", login.creds.RefreshToken, &result)
 	// The auth host refuses a refresh token with 400, 401 or 403. Any other
 	// failure, such as 429 or a 5xx, can pass on a new try.
 	switch {
-	case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return "", fmt.Errorf("%w with status %d", errRefreshRefused, resp.StatusCode)
-	case resp.StatusCode != http.StatusOK:
-		return "", fmt.Errorf("refresh failed with status %d", resp.StatusCode)
-	}
-
-	var result struct {
-		AccessToken string `json:"accessToken"`
-		ExpiresIn   int    `json:"expiresIn"`
-	}
-
-	err = json.NewDecoder(resp.Body).Decode(&result)
-	if err != nil {
+	case err != nil:
 		return "", err
-	}
-
-	// The refresh endpoint returns its token in Set-Cookie, not the JSON body.
-	if result.AccessToken == "" {
-		for _, c := range resp.Cookies() {
-			if c.Name != "access_token" || c.Value == "" {
-				continue
-			}
-			result.AccessToken = c.Value
-			if result.ExpiresIn == 0 {
-				result.ExpiresIn = cookieLifetime(c)
-			}
-			break
-		}
-	}
-
-	if result.AccessToken == "" {
+	case status == http.StatusBadRequest || status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return "", fmt.Errorf("%w with status %d", errRefreshRefused, status)
+	case status != http.StatusOK:
+		return "", fmt.Errorf("refresh failed with status %d", status)
+	case result.AccessToken == "":
 		return "", fmt.Errorf("refresh returned empty access token")
 	}
 
+	// Without a lifetime, the token counts as expired and the next use refreshes it again.
 	expiresAt := time.Now().Add(time.Duration(result.ExpiresIn) * time.Second).Unix()
 	replaced := false
 	err = updateCredentials(func(creds Credentials) Credentials {
-		current, ok := creds[CredentialKey(authHost)]
-		if !ok || current.RefreshToken != stored.RefreshToken {
+		current, ok := creds[login.key]
+		if !ok || current.RefreshToken != login.creds.RefreshToken {
 			replaced = true
 			return creds
 		}
 		next := maps.Clone(creds)
 		current.AccessToken = result.AccessToken
+		current.RefreshToken = cmp.Or(result.RefreshToken, current.RefreshToken)
 		current.ExpiresAt = expiresAt
-		next[CredentialKey(authHost)] = current
+		next[login.key] = current
 		return next
 	})
 	if err != nil {
@@ -955,24 +991,6 @@ func refreshToken(ctx context.Context, authHost string, stored HostCredentials) 
 	}
 
 	return result.AccessToken, nil
-}
-
-// cookieLifetime returns a cookie's remaining lifetime in seconds, preferring
-// Max-Age and falling back to Expires. Returns 0 when the cookie carries
-// neither, which refreshToken stores as an already-elapsed ExpiresAt: an
-// unknown lifetime forces a refresh on next use rather than being trusted.
-// Storing 0 instead would read as "never expires" in GetValidToken, which
-// only checks an expiry it was actually given.
-func cookieLifetime(c *http.Cookie) int {
-	if c.MaxAge > 0 {
-		return c.MaxAge
-	}
-	if !c.Expires.IsZero() {
-		if secs := int(time.Until(c.Expires).Seconds()); secs > 0 {
-			return secs
-		}
-	}
-	return 0
 }
 
 // apiHost returns the API of host without the scheme; see instance.APIHost.

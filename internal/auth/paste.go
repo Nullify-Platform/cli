@@ -16,7 +16,7 @@ var errNotCallback = errors.New("that is not the sign-in address of this login")
 
 // parsePastedCallback reads the callback address that the browser shows after sign-in, as the user pasted it. It
 // accepts only the address of this login: http://127.0.0.1 or localhost on port, path /callback, with sessionID and a
-// valid redemption secret.
+// valid redemption secret or the code of a refused sign-in.
 func parsePastedCallback(raw, sessionID string, port int) (cliCallback, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
@@ -29,14 +29,14 @@ func parsePastedCallback(raw, sessionID string, port int) (cliCallback, error) {
 	}
 
 	query := u.Query()
-	secret := query.Get("redemption_secret")
-	switch {
-	case sessionID == "", len(query["session_id"]) != 1, query.Get("session_id") != sessionID:
+	if sessionID == "" || len(query["session_id"]) != 1 || query.Get("session_id") != sessionID {
 		return cliCallback{}, fmt.Errorf("%w: it belongs to another sign-in", errNotCallback)
-	case len(query["redemption_secret"]) != 1, !validRedemptionSecret(secret):
+	}
+	callback, ok := callbackResult(query, sessionID)
+	if !ok {
 		return cliCallback{}, fmt.Errorf("%w: it has no valid redemption secret", errNotCallback)
 	}
-	return cliCallback{SessionID: sessionID, RedemptionSecret: secret}, nil
+	return callback, nil
 }
 
 // LoginInput reads lines from an input in the background, so the sign-in wait can take a pasted line and the

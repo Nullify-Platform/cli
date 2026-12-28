@@ -22,7 +22,7 @@ func bootstrap(ctx context.Context, k *kube, values *chartValues, wait time.Dura
 	if !checkRelease(ctx, k, r) {
 		return r.result()
 	}
-	checkWorkloads(ctx, k, values.managedPullRegistry(), r)
+	checkRolledOut(ctx, k, values.managedPullRegistry(), r)
 	checkIdentity(values, r)
 	checkBootstrapGitHubApp(ctx, k, values, r)
 
@@ -37,12 +37,32 @@ func bootstrap(ctx context.Context, k *kube, values *chartValues, wait time.Dura
 	} else {
 		r.pass("api ready", "")
 	}
-	if values.GitHub.Enabled && values.GitHub.OwnerID != "" {
-		checkOwner(ctx, box, values.tenantID(), wait, r)
+	if values.GitHub.Enabled {
+		deadline := time.Now().Add(wait)
+		for _, tenant := range values.tenants() {
+			if tenant.provider == "GitHub" && tenant.ownerID != "" {
+				checkOwner(ctx, box, tenant, deadline, r)
+			}
+		}
 	}
 
 	printNextSteps(k, values)
 	return r.result()
+}
+
+// checkRolledOut checks the rollout, and says why a Pod does not start when it is
+// not complete.
+func checkRolledOut(ctx context.Context, k *kube, managedPullRegistry string, r *report) {
+	failed := r.failed
+	checkRollout(ctx, k, r)
+	if r.failed == failed {
+		return
+	}
+	if pods, err := releasePods(ctx, k); err == nil {
+		if why := podStartupResult(pods, time.Now(), managedPullRegistry); why.status == statusFail {
+			r.add(why)
+		}
+	}
 }
 
 func checkBootstrapGitHubApp(ctx context.Context, k *kube, values *chartValues, r *report) {
@@ -78,12 +98,11 @@ func checkBootstrapGitHubApp(ctx context.Context, k *kube, values *chartValues, 
 }
 
 // checkOwner checks that the GitHub App installation webhook has stored the
-// tenant owner. With a wait it polls until the row exists.
-func checkOwner(ctx context.Context, box *toolbox, tenant string, wait time.Duration, r *report) {
-	deadline := time.Now().Add(wait)
+// tenant owner. It polls until the row exists or the deadline is over.
+func checkOwner(ctx context.Context, box *toolbox, tenant installTenant, deadline time.Time, r *report) {
 	for {
 		var out bytes.Buffer
-		err := box.psql(ctx, strings.NewReader(ownerQuery), &out, "-XAtq", "-v", "ON_ERROR_STOP=1", "-v", "tenant="+tenant)
+		err := box.psql(ctx, strings.NewReader(ownerQuery), &out, "-XAtq", "-v", "ON_ERROR_STOP=1", "-v", "tenant="+tenant.id)
 		if err != nil {
 			r.fail("tenant owner", "read admin_owner_providers: "+err.Error())
 			return
@@ -94,11 +113,11 @@ func checkOwner(ctx context.Context, box *toolbox, tenant string, wait time.Dura
 			return
 		}
 		if count > 0 {
-			r.pass("tenant owner", tenant+" is registered")
+			r.pass("tenant owner", tenant.name+" is registered")
 			return
 		}
 		if !time.Now().Before(deadline) {
-			r.fail("tenant owner", tenant+" is not registered: install the GitHub App on the owner. The api registers a new installation within 10 minutes; if it does not, check the api log for installation sync errors, or redeliver the installation event in the App settings")
+			r.fail("tenant owner", tenant.name+" is not registered: install the GitHub App on the owner. The api registers a new installation within 10 minutes; if it does not, check the api log for installation sync errors, or redeliver the installation event in the App settings")
 			return
 		}
 		select {
@@ -194,9 +213,7 @@ func printNextSteps(k *kube, values *chartValues) {
 		webhook = "  2. GitHub App: " + relayWebhookSetting(values.githubWebhookURL(app)) + ", with the webhook-secret of " + values.GitHub.ExistingSecret + ";"
 	}
 	if values.GitHub.Enabled {
-		lines = append(lines,
-			webhook,
-			"     then install the App on the owner "+string(values.GitHub.OwnerID)+" (installation "+string(values.GitHub.InstallationID)+").")
+		lines = append(lines, webhook, "     then install the App on "+strings.Join(githubOwners(values), ", ")+".")
 	}
 	if values.Advanced.SCM.GitLab.Enabled {
 		step := "  2. GitLab: authorize the connector as a group owner and enroll a repository for code scanning."
@@ -218,6 +235,17 @@ func printNextSteps(k *kube, values *chartValues) {
 		lines = append(lines, "  - "+step)
 	}
 	_, _ = fmt.Fprintln(k.stdout, strings.Join(lines, "\n"))
+}
+
+// githubOwners names the GitHub organizations of the install.
+func githubOwners(values *chartValues) []string {
+	var owners []string
+	for _, tenant := range values.tenants() {
+		if tenant.provider == "GitHub" {
+			owners = append(owners, tenant.name)
+		}
+	}
+	return owners
 }
 
 // optionalSteps are the commands that connect the optional integrations of
@@ -265,11 +293,11 @@ func redirectStep(values *chartValues, api string) string {
 func smokeTest(ctx context.Context, k *kube, timeout string) error {
 	r := &report{out: k.stdout}
 	if checkRelease(ctx, k, r) {
-		checkWorkloads(ctx, k, "", r)
 		values, err := installedRelease(ctx, k)
 		if err != nil {
 			return err
 		}
+		checkRolledOut(ctx, k, values.managedPullRegistry(), r)
 		checkMigrations(ctx, k, values.facts.MigrationKey, r)
 	}
 	if err := r.result(); err != nil {

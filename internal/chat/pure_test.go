@@ -275,6 +275,7 @@ func TestRemoteName(t *testing.T) {
 		{name: "azure old ssh host", remote: "acme@vs-ssh.visualstudio.com:v3/acme/Payments/api", want: "dev.azure.com/acme/Payments/_git/api"},
 		{name: "azure old https host", remote: "https://acme.visualstudio.com/Payments/_git/api", want: "dev.azure.com/acme/Payments/_git/api"},
 		{name: "azure old host with the default collection", remote: "https://acme.visualstudio.com/DefaultCollection/Payments/_git/api", want: "dev.azure.com/acme/Payments/_git/api"},
+		{name: "azure server keeps its host", remote: "https://tfs.example.com:8443/tfs/Main/Payments/_git/api", want: "tfs.example.com/tfs/Main/Payments/_git/api"},
 		{name: "local path", remote: "/srv/git/repo.git", want: ""},
 		{name: "windows path", remote: `C:\repos\app`, want: ""},
 	}

@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -301,7 +302,7 @@ func (c storageClass) fits(nodes []map[string]string) bool {
 	})
 }
 
-func readVolumeCluster(ctx context.Context, k *kube, volumes []releaseVolume) (volumeCluster, error) {
+func readVolumeCluster(ctx context.Context, k *kube) (volumeCluster, error) {
 	var c volumeCluster
 	var classes struct {
 		Items []storageClass `json:"items"`
@@ -335,7 +336,11 @@ func readVolumeCluster(ctx context.Context, k *kube, volumes []releaseVolume) (v
 			c.nodes = append(c.nodes, node.Metadata.Labels)
 		}
 	}
+	return c, nil
+}
 
+// readClaims adds the claims in the namespaces of volumes to c.
+func (c *volumeCluster) readClaims(ctx context.Context, k *kube, volumes []releaseVolume) error {
 	var namespaces []string
 	for _, v := range volumes {
 		if slices.Contains(namespaces, v.namespace) {
@@ -346,11 +351,11 @@ func readVolumeCluster(ctx context.Context, k *kube, volumes []releaseVolume) (v
 			Items []clusterClaim `json:"items"`
 		}
 		if err := k.in(v.namespace).getJSON(ctx, &claims, "persistentvolumeclaims"); err != nil {
-			return c, fmt.Errorf("list the volume claims of namespace %s: %w", v.namespace, err)
+			return fmt.Errorf("list the volume claims of namespace %s: %w", v.namespace, err)
 		}
 		c.claims = append(c.claims, claims.Items...)
 	}
-	return c, nil
+	return nil
 }
 
 // volumeFault is a cause that keeps volumes from being made, with its fix.
@@ -367,7 +372,11 @@ type volumeFault struct {
 func checkStorage(ctx context.Context, k *kube, values *chartValues, r *report) {
 	manifest := values.manifest
 	if manifest == "" {
-		out, err := k.helm(ctx, "get", "manifest", k.release)
+		out, err := helmManifest(ctx, k)
+		if errors.Is(err, errNoHelmRecord) {
+			r.notChecked(volumesCheck, errNoHelmRecord.Error(), "")
+			return
+		}
 		if err != nil {
 			r.fail(volumesCheck, err.Error())
 			return
@@ -382,8 +391,12 @@ func checkStorage(ctx context.Context, k *kube, values *chartValues, r *report) 
 	if len(volumes) == 0 {
 		return
 	}
-	cluster, err := readVolumeCluster(ctx, k, volumes)
+	cluster, err := readVolumeCluster(ctx, k)
 	if err != nil {
+		r.add(clusterReadResult(volumesCheck, err))
+		return
+	}
+	if err := cluster.readClaims(ctx, k, volumes); err != nil {
 		r.fail(volumesCheck, err.Error())
 		return
 	}
@@ -399,7 +412,7 @@ func checkStorage(ctx context.Context, k *kube, values *chartValues, r *report) 
 			cause = cluster.problem(v, class)
 		}
 		if cause != "" {
-			faults = addFault(faults, cause, v.fix(values, cluster), v.String())
+			faults = addFault(faults, cause, v.fix(values, k.catalog(), cluster), v.String())
 			continue
 		}
 		if text := "StorageClass " + class.Metadata.Name + " (" + class.Provisioner + ")"; !slices.Contains(proved, text) {
@@ -434,16 +447,16 @@ func addFault(faults []volumeFault, cause, fix, volume string) []volumeFault {
 }
 
 // fix names the value that gives the volume a class of the cluster.
-func (v releaseVolume) fix(values *chartValues, c volumeCluster) string {
-	preset, _ := presetOf(values.Platform)
-	if v.class != "" && v.class == preset.storageClass && values.Advanced.StorageClassName == "" && preset.storageSetup != "" {
-		return preset.storageSetup
+func (v releaseVolume) fix(values *chartValues, catalog *Catalog, c volumeCluster) string {
+	how := setupOf(values.Platform).storageSetup
+	if v.class != "" && v.class == catalog.Platforms[values.Platform].Storage && values.Advanced.StorageClassName == "" && how != "" {
+		return how
 	}
 	usable := func(name string) bool {
 		class, cause := c.class(releaseVolume{class: name})
 		return name != "" && cause == "" && c.problem(v, class) == ""
 	}
-	if class := values.storageClass(); usable(class) {
+	if class := values.storageClass(catalog); usable(class) {
 		return "set " + v.classValue() + "=" + class
 	}
 	for _, class := range c.classes {

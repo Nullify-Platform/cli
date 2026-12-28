@@ -19,7 +19,7 @@ const hookLogLines = 40
 
 // hookComponents are the components of the Jobs that helm runs before the
 // workloads.
-var hookComponents = []string{"preflight", "postgres-bootstrap", "migrate", "temporal-schema", "temporal-namespace"}
+var hookComponents = []string{"preflight", "postgres-bootstrap", "stop-workloads", "migrate", "temporal-schema", "temporal-namespace"}
 
 // hookLogs keeps the end of the logs of the containers that failed in
 // the Jobs of hookComponents while helm runs.

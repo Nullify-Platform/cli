@@ -13,7 +13,7 @@ import (
 
 func TestVerifyDBSnapshot(t *testing.T) {
 	f := newReleaseFixture(t)
-	keys := trust.KeySet{f.signer.key}
+	keys := f.keys()
 	dump := "PGDMP snapshot"
 	write := func(t *testing.T, d DBSnapshotDescriptor, dumpBody string) string {
 		t.Helper()

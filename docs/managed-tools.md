@@ -82,6 +82,9 @@ There is no PATH fallback. Revocation blocks subsequent launches through the
 CLI. Remove retired files with device management and restrict direct execution
 outside the launchers. Running processes need separate handling.
 
+Downloads use the proxy of the environment (`HTTPS_PROXY`, `NO_PROXY`) and the
+certificate authorities of the CLI, with `caBundle` of the managed settings.
+
 Automatic install can fetch a missing approved version when the caller has
 write access to the protected tool directory. The CLI never elevates. Preload
 all required versions through administrator-run `tools install` or

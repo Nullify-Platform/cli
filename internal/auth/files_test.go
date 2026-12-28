@@ -95,7 +95,7 @@ func TestSelectOrgDoesNotPartiallySave(t *testing.T) {
 	org := Org{Host: host, Name: "acme", Key: "githubId", ID: "42"}
 	require.ErrorIs(t, SelectOrg(org), statefile.ErrTooLarge)
 	require.ErrorIs(t, RememberOrg(org), statefile.ErrTooLarge)
-	require.ErrorIs(t, DeleteHostCredentials(host), statefile.ErrTooLarge)
+	require.ErrorIs(t, Logout(host), statefile.ErrTooLarge)
 	got, err := LoadHosts()
 	require.NoError(t, err)
 	require.Equal(t, old, got)

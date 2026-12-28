@@ -1133,7 +1133,7 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd.Flags().String("limit", "", "")
 		cmd.Flags().String("origin-id", "", "the id of what started the session, such as a chat; use it with originKind")
 		cmd.Flags().String("origin-kind", "", "")
-		cmd.Flags().String("owner", "", "me, team (the sessions of members of the caller's teams), all (the default), or an admin_users id")
+		cmd.Flags().String("owner", "", "me, shared (shared with the caller, in person or through a team), team (shared with a team of the caller), all (every session the caller may see, the default), or an admin_users id")
 		cmd.Flags().String("repository-id", "", "")
 		cmd.Flags().String("status", "", "")
 		cmd.Flags().String("waiting", "", "")
@@ -1144,7 +1144,7 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "create-agent-sessions",
 			Short: "Create an agent session",
-			Long: "Request body (JSON) fields: agentBackend (string, required), branch (string), budgetLimitCents (integer), controlId (string), cwd (string), hostId (string), hostKind (string, required), mode (string, required), model (string), origin (object), prompt (string, required), repoName (string), repositoryId (string), title (string), tokenSource (string), ttlSeconds (integer).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Long: "Request body (JSON) fields: agentBackend (string, required), branch (string), budgetMicrocredits (integer), chromeProfile (string), controlId (string), cwd (string), hostId (string), hostKind (string, required), mode (string, required), model (string), origin (object), prompt (string, required), repoName (string), repositoryId (string), sizeTier (string), skipPermissions (boolean), title (string), tokenSource (string), ttlSeconds (integer).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1262,7 +1262,7 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "create-commands-by-id <sessionId>",
 			Short: "Send an agent session command",
-			Long: "Request body (JSON) fields: controlId (string, required), kind (string, required), reason (string), text (string).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Long: "Request body (JSON) fields: controlId (string, required), kind (string, required), reason (string), sizeTier (string), text (string).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
 			Args:  cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
@@ -1399,6 +1399,92 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 
 	{
 		cmd := &cobra.Command{
+			Use:   "delete-members <sessionId> <kind> <memberId>",
+			Short: "Stop sharing an agent session",
+			Args:  cobra.ExactArgs(3),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.DeleteManagerAgentSessionsSessionIdMembersKindMemberIdInput{}
+				in.SessionID = args[0]
+				in.Kind = args[1]
+				in.MemberID = args[2]
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				out, err := client.DeleteManagerAgentSessionsSessionIdMembersKindMemberId(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "DELETE /manager/agent-sessions/{sessionId}/members/{kind}/{memberId}")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
+			Use:   "update-members <sessionId> <kind> <memberId>",
+			Short: "Share an agent session",
+			Long: "Request body (JSON) fields: role (string, required).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Args:  cobra.ExactArgs(3),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.UpdateManagerAgentSessionsSessionIdMembersKindMemberIdInput{}
+				if err := readRequestBody(cmd, &in); err != nil {
+					return err
+				}
+				in.SessionID = args[0]
+				in.Kind = args[1]
+				in.MemberID = args[2]
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				out, err := client.UpdateManagerAgentSessionsSessionIdMembersKindMemberId(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "PUT /manager/agent-sessions/{sessionId}/members/{kind}/{memberId}")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("data", "", "Request body as a raw JSON string")
+		cmd.Flags().String("data-file", "", "Read request body JSON from a file (- for stdin)")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
 			Use:   "create-publish-pr-by-id <sessionId>",
 			Short: "Publish an agent session pull request",
 			Long: "Request body (JSON) fields: baseBranch (string), body (string), draft (boolean), title (string, required).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
@@ -1443,9 +1529,53 @@ func RegisterManagerCommands(parent *cobra.Command, getClient ClientFactory) {
 
 	{
 		cmd := &cobra.Command{
+			Use:   "patch-sharing <sessionId>",
+			Short: "Change what members of an agent session see",
+			Long: "Request body (JSON) fields: membersMayWatch (boolean, required).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				client, err := getClient(cmd.Context())
+				if err != nil {
+					cmd.SilenceUsage = true
+					return err
+				}
+				in := api.PatchManagerAgentSessionsSessionIdSharingInput{}
+				if err := readRequestBody(cmd, &in); err != nil {
+					return err
+				}
+				in.SessionID = args[0]
+				if v, _ := cmd.Flags().GetString("github-installation-id"); v != "" {
+					if n, err := strconv.ParseInt(v, 10, 64); err != nil {
+						return fmt.Errorf("githubInstallationId"+": %w", err)
+					} else {
+						x := n
+						in.GithubInstallationID = &x
+					}
+				}
+				out, err := client.PatchManagerAgentSessionsSessionIdSharing(cmd.Context(), in)
+				if err != nil {
+					return err
+				}
+				data, err := json.Marshal(out)
+				if err != nil {
+					return err
+				}
+				return output.Print(cmd, data)
+			},
+		}
+		preserveRuntimeUsage(cmd)
+		setRoute(cmd, "PATCH /manager/agent-sessions/{sessionId}/sharing")
+		cmd.Flags().String("github-installation-id", "", "Operator routes only: the GitHub App installation ID to use alongside githubOwnerId when the tenant's stored record has none. Ignored on customer routes.")
+		cmd.Flags().String("data", "", "Request body as a raw JSON string")
+		cmd.Flags().String("data-file", "", "Read request body JSON from a file (- for stdin)")
+		serviceCmd.AddCommand(cmd)
+	}
+
+	{
+		cmd := &cobra.Command{
 			Use:   "create-streams-by-id <sessionId>",
 			Short: "Open an agent session stream",
-			Long: "Request body (JSON) fields: interactive (boolean), kind (string, required), target (string).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
+			Long: "Request body (JSON) fields: interactive (boolean), kind (object, required), target (string).\n\nProvide the body with --data '<json>', --data-file <path> (- for stdin), or piped stdin.",
 			Args:  cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())

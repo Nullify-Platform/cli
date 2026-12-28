@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -207,4 +208,53 @@ var noPodsAndJobs = []response{
 	{match: "helm*list*", out: installed},
 	{match: "kubectl*get pods*", out: `{"items":[]}`},
 	{match: "kubectl*get jobs*", out: `{"items":[]}`},
+}
+
+// TestKeptDataNamesEveryStoreThatAPurgeLeaves lists what the operator must delete
+// after a purge.
+func TestKeptDataNamesEveryStoreThatAPurgeLeaves(t *testing.T) {
+	const facts = `{"data":{"facts.json":"{\"factsSchema\":3,\"databases\":[\"nullify\",\"vuln_database\"],\"postgresHost\":\"db.test\",\"blob\":{\"endpoint\":\"https://s3.test\",\"buckets\":{\"A\":\"files\",\"B\":\"files\",\"C\":\"sboms\"}}}"}}`
+	const app = "the app or OAuth client of Nullify in GitLab, which still has access to your code"
+	databases := "the databases nullify, vuln_database on db.test, with the findings, settings and stored credentials"
+	buckets := "the buckets files, sboms on https://s3.test, with source code, reports and SBOMs"
+	for _, tt := range []struct {
+		name            string
+		values          string
+		secrets         string
+		gone            bool
+		deleteNamespace bool
+		// folder is a folder of the home of the CLI.
+		folder string
+		want   []string
+	}{
+		{name: "bundled stores", values: `{"postgresql":{"mode":"internal"},"objectStore":{"mode":"internal"},"advanced":{"tenant":{"provider":"GitLab"},"backup":{"enabled":true,"bucket":"nullify-backups"}}}`, want: []string{app}},
+		{name: "external stores", values: `{"postgresql":{"mode":"external"},"objectStore":{"mode":"external"},"advanced":{"tenant":{"provider":"GitLab"},"backup":{"enabled":true,"bucket":"backups","target":{"endpoint":"https://other.test"}}}}`,
+			want: []string{databases, buckets, "the bucket backups on https://other.test, with the scheduled backups of the databases", app}},
+		{name: "a CloudNativePG archive", values: `{"postgresql":{"mode":"cloudnativepg","cloudnativepg":{"backup":{"destinationPath":"s3://wal/nullify"}}},"objectStore":{"mode":"internal"},"advanced":{"tenant":{"provider":"GitLab"}}}`,
+			want: []string{"the PostgreSQL archive s3://wal/nullify, from which the databases can be made again", app}},
+		{name: "Secrets without the label of the release", values: `{"postgresql":{"mode":"external","external":{"existingSecret":"db"}},"objectStore":{"mode":"external"},"advanced":{"tenant":{"provider":"GitLab"}}}`,
+			secrets: "db\nnullify-generated nullify\nnullify-generated-before-restore\nbilling\n",
+			want: []string{databases, buckets, "the Secrets db, which you made: kubectl --context prod --namespace nullify delete secret db",
+				"the Secrets nullify-generated-before-restore, in which a restore saved old keys and passwords: kubectl --context prod --namespace nullify delete secret nullify-generated-before-restore", app}},
+		{name: "the namespace goes with its Secrets", values: `{"objectStore":{"mode":"internal"},"advanced":{"tenant":{"provider":"GitLab"}}}`, secrets: "nullify-generated-before-restore\n", deleteNamespace: true, want: []string{app}},
+		{name: "a folder of this machine", values: `{"objectStore":{"mode":"internal"},"advanced":{"tenant":{"provider":"GitLab"}}}`, folder: "installs/nullify.nullify.3f2a9c1b",
+			want: []string{"the folder FOLDER of this machine, with the backup key and the backups of upgrades, whose database dumps are not encrypted", app}},
+		{name: "a release that is gone", values: `{}`, gone: true,
+			want: []string{"the external databases, buckets and backups that the release used (the release is not installed, so the CLI cannot name them)", "the app or OAuth client of Nullify in your source control, which still has access to your code"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			home := filepath.Join(testHome(t), ".nullify", "selfhosted")
+			require.NoError(t, os.MkdirAll(filepath.Join(home, tt.folder), 0o700))
+			calls := fakeTools(t, []response{{match: factsCall, out: facts}, {match: "kubectl*get secrets*", out: tt.secrets}})
+			var raw map[string]any
+			require.NoError(t, json.Unmarshal([]byte(tt.values), &raw))
+			values, err := decodeValues(raw)
+			require.NoError(t, err)
+
+			got := keptData(t.Context(), testKube(), values, !tt.gone, tt.deleteNamespace)
+
+			require.Equal(t, strings.ReplaceAll(strings.Join(tt.want, "\n"), "FOLDER", filepath.Join(home, tt.folder)), strings.Join(got, "\n"))
+			requireNoWrites(t, calls)
+		})
+	}
 }

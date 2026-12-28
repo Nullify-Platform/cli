@@ -10,120 +10,81 @@ import (
 // recipeSandboxDocs is the guide section on recipe sandboxes.
 const recipeSandboxDocs = "https://docs.nullify.ai/self-hosted/security#recipe-sandboxes"
 
-// platformPreset is what the chart takes for a platform when a value is
-// empty (nullify.platformPresets in the chart helpers): the ingress class,
-// the storage class, the sandbox RuntimeClass and the annotations of an
-// internal and a public Service of type LoadBalancer. identity is true when
-// the chart renders the workload identity of the platform. sandboxSetup
-// tells the operator how to make the sandbox RuntimeClass.
-type platformPreset struct {
+// platformSetup is what the CLI knows of a platform and the chart does not
+// say. identity is true when the chart renders the workload identity of the
+// platform. sandboxSetup and storageSetup tell the operator how to make the
+// sandbox RuntimeClass and the storage class of the platform.
+type platformSetup struct {
 	name         string
-	ingressClass string
-	storageClass string
-	sandboxClass string
-	internalLB   map[string]string
-	publicLB     map[string]string
 	identity     bool
 	sandboxSetup string
 	storageSetup string
 }
 
-// platformPresets are the presets of each value of platform, in the order
-// that values init offers them.
-var platformPresets = []platformPreset{
+// applyClusterManifest says how to make the cluster objects of a Terraform module.
+const applyClusterManifest = "which nullify selfhosted release download unpacks, and run terraform output -raw cluster_manifest | kubectl apply -f -"
+
+// platformSetups has each value of platform, in the order that setup offers
+// them.
+var platformSetups = []platformSetup{
 	{
-		name: "eks", ingressClass: "alb", storageClass: "gp3", sandboxClass: "gvisor", identity: true,
-		internalLB:   awsLoadBalancer("internal"),
-		publicLB:     awsLoadBalancer("internet-facing"),
-		sandboxSetup: "add the gVisor node group and runtimeclass-gvisor.yaml of the Terraform module infra/eks, which nullify selfhosted release download unpacks",
-		storageSetup: "EKS makes no gp3 class: apply the one of the Terraform module infra/eks, which nullify selfhosted release download unpacks (terraform output -raw storage_class_manifest | kubectl apply -f -), " +
-			"or set advanced.storageClassName to a class of your cluster",
+		name: "eks", identity: true,
+		sandboxSetup: "add the gVisor node group of the Terraform module infra/eks, " + applyClusterManifest,
+		storageSetup: "EKS makes no gp3 class: use that of the Terraform module infra/eks, " + applyClusterManifest +
+			", or set advanced.storageClassName to a class of your cluster",
 	},
 	{
-		name: "gke", ingressClass: "gce-internal", storageClass: "standard-rwo", sandboxClass: "gvisor", identity: true,
-		internalLB:   map[string]string{"networking.gke.io/load-balancer-type": "Internal"},
-		publicLB:     map[string]string{},
+		name: "gke", identity: true,
 		sandboxSetup: "add a GKE Sandbox node pool (--sandbox type=gvisor)",
 	},
 	{
-		name: "aks", ingressClass: "nginx-internal", storageClass: "managed-csi", sandboxClass: "kata-vm-isolation",
-		identity:     true,
-		internalLB:   map[string]string{"service.beta.kubernetes.io/azure-load-balancer-internal": "true"},
-		publicLB:     map[string]string{},
+		name: "aks", identity: true,
 		sandboxSetup: "add a node pool with --workload-runtime KataVmIsolation (Pod Sandboxing)",
 	},
 	{
-		name: "oke", ingressClass: "native-ic-ingress-class", storageClass: "oci-bv", sandboxClass: "gvisor",
-		internalLB: map[string]string{
-			"oci.oraclecloud.com/load-balancer-type":             "nlb",
-			"oci-network-load-balancer.oraclecloud.com/internal": "true",
-		},
-		publicLB:     map[string]string{"oci.oraclecloud.com/load-balancer-type": "nlb"},
-		sandboxSetup: "add the gVisor node pool and runtimeclass-gvisor.yaml of the Terraform module infra/oke, which nullify selfhosted release download unpacks",
+		name:         "oke",
+		sandboxSetup: "add the gVisor node pool of the Terraform module infra/oke, " + applyClusterManifest,
 	},
 	{
-		name: "iks", ingressClass: "private-iks-k8s-nginx", storageClass: "ibmc-vpc-block-10iops-tier", sandboxClass: "gvisor",
-		internalLB:   map[string]string{"service.kubernetes.io/ibm-load-balancer-cloud-provider-ip-type": "private"},
-		publicLB:     map[string]string{"service.kubernetes.io/ibm-load-balancer-cloud-provider-ip-type": "public"},
-		sandboxSetup: "apply gvisor-installer.yaml and runtimeclass-gvisor.yaml to the sandbox worker pool: they are in the Terraform module infra/iks, which nullify selfhosted release download unpacks",
+		name:         "iks",
+		sandboxSetup: "add the sandbox worker pool of the Terraform module infra/iks, " + applyClusterManifest,
 	},
 	{
-		name: "ack", ingressClass: "nginx", storageClass: "alicloud-disk-topology-alltype", sandboxClass: "runv",
-		internalLB:   map[string]string{"service.beta.kubernetes.io/alibaba-cloud-loadbalancer-address-type": "intranet"},
-		publicLB:     map[string]string{"service.beta.kubernetes.io/alibaba-cloud-loadbalancer-address-type": "internet"},
+		name:         "ack",
 		sandboxSetup: "add a node pool with the Sandboxed-Container runtime: the Terraform module infra/ack, which nullify selfhosted release download unpacks, makes it",
 	},
 	{
-		name: "openshift", ingressClass: "openshift-default", sandboxClass: "kata",
-		internalLB:   map[string]string{},
-		publicLB:     map[string]string{},
+		name:         "openshift",
 		sandboxSetup: "install the OpenShift sandboxed containers operator and create a KataConfig: the Terraform module infra/openshift, which nullify selfhosted release download unpacks, does both",
 	},
 	{
-		name: "onprem", ingressClass: "nginx", sandboxClass: "gvisor",
-		internalLB:   map[string]string{},
-		publicLB:     map[string]string{},
-		sandboxSetup: "install gVisor (runsc) on the sandbox nodes and create RuntimeClass gvisor",
+		name:         "onprem",
+		sandboxSetup: "install gVisor (runsc) on the sandbox nodes and create RuntimeClass gvisor: gvisor-installer.yaml and runtimeclass-gvisor.yaml of infra/gvisor, which nullify selfhosted release download unpacks, do both",
 	},
-}
-
-func awsLoadBalancer(scheme string) map[string]string {
-	return map[string]string{
-		"service.beta.kubernetes.io/aws-load-balancer-type":            "external",
-		"service.beta.kubernetes.io/aws-load-balancer-nlb-target-type": "ip",
-		"service.beta.kubernetes.io/aws-load-balancer-scheme":          scheme,
-	}
 }
 
 // platforms are the values of platform.
 var platforms = func() []string {
-	names := make([]string, 0, len(platformPresets))
-	for _, preset := range platformPresets {
-		names = append(names, preset.name)
+	names := make([]string, 0, len(platformSetups))
+	for _, platform := range platformSetups {
+		names = append(names, platform.name)
 	}
 	return names
 }()
 
-// presetOf returns the preset of platform, and false for an unknown platform.
-func presetOf(platform string) (platformPreset, bool) {
-	i := slices.IndexFunc(platformPresets, func(p platformPreset) bool { return p.name == platform })
+// setupOf returns the platformSetup of platform, and an empty one for an
+// unknown platform.
+func setupOf(platform string) platformSetup {
+	i := slices.IndexFunc(platformSetups, func(p platformSetup) bool { return p.name == platform })
 	if i < 0 {
-		return platformPreset{}, false
+		return platformSetup{}
 	}
-	return platformPresets[i], true
+	return platformSetups[i]
 }
 
-// knownClassKinds are the RuntimeClass names that the chart knows, with their
-// isolation kind (nullify.runtimeClassKind). gvisorHandlers are the handlers
-// that run gVisor: runsc, and gvisor on GKE Sandbox. hostHandlers run the
-// container on the host kernel.
+// gvisorHandlers are the handlers that run gVisor: runsc, and gvisor on GKE
+// Sandbox. hostHandlers run the container on the host kernel.
 var (
-	knownClassKinds = map[string]string{
-		"gvisor": "gvisor", "runsc": "gvisor",
-		"kata": "kata", "kata-remote": "kata", "runv": "kata", "kata-qemu": "kata", "kata-clh": "kata",
-		"kata-vm-isolation": "kata", "kata-mshv-vm-isolation": "kata", "kata-fc": "kata-fc",
-		"runc": "none", "crun": "none",
-	}
 	gvisorHandlers = []string{"runsc", "gvisor"}
 	hostHandlers   = []string{"runc", "crun", "runhcs-wcow-process"}
 )
@@ -131,16 +92,13 @@ var (
 // runtimeClassKind returns the isolation kind of RuntimeClass name as the
 // chart resolves it: kind when set, else the kind of a known name, else
 // empty (unknown).
-func runtimeClassKind(name, kind string) string {
-	if kind != "" {
-		return kind
-	}
-	return knownClassKinds[name]
+func (c *Catalog) runtimeClassKind(name, kind string) string {
+	return firstNonEmpty(kind, c.RuntimeClasses[name])
 }
 
 // sandboxRuntimeClass returns the RuntimeClass of the sandbox Jobs as the
 // chart resolves it (nullify.sandboxRuntimeClass), and the value that sets it.
-func (v *chartValues) sandboxRuntimeClass() (string, string) {
+func (v *chartValues) sandboxRuntimeClass(catalog *Catalog) (string, string) {
 	const option = "advanced.jobs.sandbox.runtimeClassName"
 	sandbox := v.Advanced.Jobs.Sandbox
 	if sandbox.RuntimeClassName != "" {
@@ -149,35 +107,26 @@ func (v *chartValues) sandboxRuntimeClass() (string, string) {
 	if sandbox.RuntimeClassKind == "none" {
 		return "", option
 	}
-	preset, _ := presetOf(v.Platform)
-	return preset.sandboxClass, option + " (platform preset)"
+	return catalog.Platforms[v.Platform].Sandbox, option + " (platform preset)"
 }
 
 // storageClass returns the storage class of the volumes that set none, as
 // the chart resolves it (nullify.storageClass): empty is the cluster default.
-func (v *chartValues) storageClass() string {
-	if v.Advanced.StorageClassName != "" {
-		return v.Advanced.StorageClassName
-	}
-	preset, _ := presetOf(v.Platform)
-	return preset.storageClass
+func (v *chartValues) storageClass(catalog *Catalog) string {
+	return firstNonEmpty(v.Advanced.StorageClassName, catalog.Platforms[v.Platform].Storage)
 }
 
 // ingressClass returns the IngressClass as the chart resolves it
 // (nullify.ingressClass).
-func (v *chartValues) ingressClass() string {
-	if v.Ingress.ClassName != "" {
-		return v.Ingress.ClassName
-	}
-	preset, _ := presetOf(v.Platform)
-	return preset.ingressClass
+func (v *chartValues) ingressClass(catalog *Catalog) string {
+	return firstNonEmpty(v.Ingress.ClassName, catalog.Platforms[v.Platform].Ingress)
 }
 
 // runtimeClassHandlerResult checks the handler of a sandbox RuntimeClass
 // against its isolation kind (runtimeClassKind): a gVisor class must run
 // gVisor, and a gVisor or Kata class must not run on the host kernel.
-func runtimeClassHandlerResult(option, class, kind, handler string) checkResult {
-	resolved := runtimeClassKind(class, kind)
+func (c *Catalog) runtimeClassHandlerResult(option, class, kind, handler string) checkResult {
+	resolved := c.runtimeClassKind(class, kind)
 	switch {
 	case resolved == "gvisor" && !slices.Contains(gvisorHandlers, handler):
 		return checkResult{check: option, status: statusFail,
@@ -206,8 +155,7 @@ func recipeSandboxResults(values *chartValues) []checkResult {
 // chart renders the cloud identity values only on eks, gke and aks, and
 // refuses an object store with workload identity on oke, iks and ack.
 func identityResults(values *chartValues) []checkResult {
-	preset, ok := presetOf(values.Platform)
-	if !ok || preset.identity {
+	if !slices.Contains(platforms, values.Platform) || setupOf(values.Platform).identity {
 		return nil
 	}
 	var results []checkResult
@@ -246,23 +194,23 @@ type releaseLoadBalancer struct {
 // release whether it carries the internal load balancer annotations of the
 // platform. A public load balancer is a warning: only the webhook endpoint
 // may be public.
-func loadBalancerResults(platform string, services []releaseLoadBalancer) []checkResult {
-	preset, ok := presetOf(platform)
+func (c *Catalog) loadBalancerResults(platform string, services []releaseLoadBalancer) []checkResult {
+	preset, ok := c.Platforms[platform]
 	if !ok {
 		return nil
 	}
 	var results []checkResult
 	for _, service := range services {
 		check := "load balancer " + service.name
-		if len(preset.internalLB) == 0 {
+		if len(preset.InternalLB) == 0 {
 			results = append(results, checkResult{check: check, status: statusSkip,
 				detail: "the chart knows no internal load balancer annotation on " + platform + ": check the scope of the load balancer yourself"})
 			continue
 		}
 		var missing []string
-		for _, key := range slices.Sorted(maps.Keys(preset.internalLB)) {
-			if service.annotations[key] != preset.internalLB[key] {
-				missing = append(missing, key+"="+preset.internalLB[key])
+		for _, key := range slices.Sorted(maps.Keys(preset.InternalLB)) {
+			if service.annotations[key] != preset.InternalLB[key] {
+				missing = append(missing, key+"="+preset.InternalLB[key])
 			}
 		}
 		if len(missing) == 0 {

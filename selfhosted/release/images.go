@@ -1,11 +1,21 @@
 package release
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 )
 
-// Architectures are the architectures of the images of a release. An offline bundle can have the images of one.
+// Architectures are the architectures of the images of a release. An offline bundle has the images of one.
 var Architectures = []string{"amd64", "arm64"}
+
+// CheckArchitecture refuses a value that is not one of Architectures.
+func CheckArchitecture(architecture string) error {
+	if slices.Contains(Architectures, architecture) {
+		return nil
+	}
+	return fmt.Errorf("%w, the architecture of the cluster nodes: %s, not %q", ErrArchitecture, strings.Join(Architectures, " or "), architecture)
+}
 
 // ImageKind says what an ImageRef is.
 type ImageKind string
@@ -69,13 +79,8 @@ func (m *Manifest) chartPath() string {
 
 // stripRegistry removes the registry host from a repository.
 func (m *Manifest) stripRegistry(repository string) string {
-	if m.Registries.Distribution != "" {
-		if rest, ok := strings.CutPrefix(repository, m.Registries.Distribution+"/"); ok {
-			return rest
-		}
-	}
 	first, rest, ok := strings.Cut(repository, "/")
-	if ok && (strings.ContainsAny(first, ".:") || first == "localhost") {
+	if ok && (m.ServesFrom(first) || strings.ContainsAny(first, ".:") || first == "localhost") {
 		return rest
 	}
 	return repository

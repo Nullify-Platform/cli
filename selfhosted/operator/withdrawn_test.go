@@ -96,7 +96,7 @@ func TestUpdateCheckWarnsAboutAWithdrawnInstall(t *testing.T) {
 	require.Contains(t, out, "WARNING: Nullify withdrew the installed release 1.2.0: "+withdrawalReason)
 
 	out, _, err = runSelfhosted(t, f.options(), "update", "check", "--offline", "--installed", "1.0.0", "--output", "json")
-	require.NoError(t, err)
+	require.Equal(t, ExitUpdateAvailable, exitCode(err))
 	var check UpdateCheck
 	dataOf(t, decodeEnvelope(t, out), &check)
 	require.Equal(t, "1.1.0", check.Latest)

@@ -219,7 +219,7 @@ var pentestStopCmd = &cobra.Command{
 var pentestScheduleCmd = &cobra.Command{
 	Use:   "schedule",
 	Short: "Run the pentest of an application on a schedule",
-	Long:  "Run the pentest of an application on a schedule. Nullify approves a new schedule before its first run, and the target must be confirmed as non-production.",
+	Long:  "Run the pentest of an application on a schedule. The target must be confirmed as non-production. On a self-hosted installation, a schedule that an administrator saves starts on its own. Nullify approves other schedules before their first run.",
 }
 
 var pentestScheduleShowCmd = &cobra.Command{

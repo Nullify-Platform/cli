@@ -38,6 +38,8 @@ func rotations() []rotation {
 			interruption: "Sandboxes that run now lose their connection, and their runs fail."},
 		{name: "task-token-key", key: "task-token-key", secret: generated, group: randomKey("task-token-key", 48, alphanumeric),
 			interruption: "Tasks that run now cannot report their result, and their steps fail or time out."},
+		{name: "ai-gateway-jwt-secret", key: "ai-gateway-jwt-secret", secret: generated, group: randomKey("ai-gateway-jwt-secret", 48, alphanumeric),
+			interruption: "Coding agents that run now lose their access to the AI models and sign in again."},
 		{name: "job-token-key", key: "job-token-key", secret: generated, group: randomKey("job-token-key", 48, alphanumeric),
 			interruption: "Open web sessions end when the browser renews them, and people sign in again. With the default settings, this takes at most 1 hour. The settings accessTokenTTL, outageLimit and uncheckedTTL of advanced.identity.session change this time. The API refuses the calls of the Jobs that run now, so they fail. A Job that starts before all workloads have the new key can fail too."},
 		{name: "gitmirror-signing-key", key: "gitmirror-signing-key", secret: generated, group: randomKey("gitmirror-signing-key", 64, alphanumeric),
@@ -144,8 +146,8 @@ func rotateSecret(ctx context.Context, cmd *cobra.Command, k *kube, name string,
 	if err != nil {
 		return err
 	}
-	if writer := current.writer(k.release); writer != "" {
-		return fmt.Errorf("%w: %s manages Secret %s and would write the old value again. Change key %s there, then restart the workloads that nullify selfhosted secrets list names", ErrInvalidOption, writer, secret, r.key)
+	if err := refuseManagedSecret(current, k.release, secret, []string{r.key}); err != nil {
+		return err
 	}
 	if len(data[r.key]) == 0 {
 		return fmt.Errorf("%w: Secret %s has no key %s. nullify selfhosted secrets init --apply makes it", ErrSecretIncomplete, secret, r.key)
@@ -249,6 +251,12 @@ func restartReaders(ctx context.Context, k *kube, readers []string, timeout stri
 // whole Secret. It reads the cluster, because the manifest of the release does
 // not have the workers of older builds that still run.
 func keyReaders(ctx context.Context, k *kube, secret, key string) ([]string, error) {
+	return matchingWorkloads(ctx, k, func(template map[string]any) bool { return readsKey(template, secret, key) })
+}
+
+// matchingWorkloads returns the Deployments and StatefulSets of the release, as
+// kind/name, whose Pod template match reports.
+func matchingWorkloads(ctx context.Context, k *kube, match func(template map[string]any) bool) ([]string, error) {
 	var workloads struct {
 		Items []struct {
 			Kind     string `json:"kind"`
@@ -256,21 +264,32 @@ func keyReaders(ctx context.Context, k *kube, secret, key string) ([]string, err
 				Name string `json:"name"`
 			} `json:"metadata"`
 			Spec struct {
-				Template any `json:"template"`
+				Template map[string]any `json:"template"`
 			} `json:"spec"`
 		} `json:"items"`
 	}
 	if err := k.getJSON(ctx, &workloads, "deployments,statefulsets", "--selector", releaseSelector(k.release)); err != nil {
 		return nil, fmt.Errorf("read the workloads of release %s: %w", k.release, err)
 	}
-	var readers []string
+	var matching []string
 	for _, workload := range workloads.Items {
-		if readsKey(workload.Spec.Template, secret, key) {
-			readers = append(readers, strings.ToLower(workload.Kind)+"/"+workload.Metadata.Name)
+		if match(workload.Spec.Template) {
+			matching = append(matching, strings.ToLower(workload.Kind)+"/"+workload.Metadata.Name)
 		}
 	}
-	slices.Sort(readers)
-	return readers, nil
+	slices.Sort(matching)
+	return matching, nil
+}
+
+// refuseManagedSecret fails when another tool writes the Secret secret, which
+// would write the old values of keys again. It passes for a Secret that does not
+// exist.
+func refuseManagedSecret(current clusterSecret, release, secret string, keys []string) error {
+	writer := current.writer(release)
+	if writer == "" {
+		return nil
+	}
+	return fmt.Errorf("%w: %s manages Secret %s and would write the old value again. Change key %s there, then restart the workloads that nullify selfhosted secrets list names", ErrInvalidOption, writer, secret, strings.Join(keys, ", "))
 }
 
 // writer names what writes the Secret from another place, and would write the

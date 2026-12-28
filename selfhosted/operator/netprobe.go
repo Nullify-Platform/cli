@@ -31,8 +31,12 @@ const probeTimeout = 10 * time.Second
 
 // network returns the NetworkProber of the build.
 func (s *settings) network() NetworkProber {
-	if s.opts.Network != nil {
-		return s.opts.Network
+	return s.opts.network()
+}
+
+func (o Options) network() NetworkProber {
+	if o.Network != nil {
+		return o.Network
 	}
 	return netProber{}
 }

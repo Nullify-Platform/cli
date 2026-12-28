@@ -8,13 +8,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/apierror"
+	"github.com/nullify-platform/cli/internal/lib"
 )
 
 // Mode is the action for a matching rule.
@@ -224,13 +224,12 @@ func decodePolicy(data []byte) (Policy, error) {
 		return Policy{}, errPolicy
 	}
 	for _, entry := range entries(p.Owners) {
-		host, path, ok := strings.Cut(entry, "/")
-		if !ok || !validHost(host) || !validPath(path) {
+		if !validOwner(entry) {
 			return Policy{}, errPolicy
 		}
 	}
 	for _, domain := range entries(p.Domains) {
-		if !validHost(domain) {
+		if !validDomain(domain) {
 			return Policy{}, errPolicy
 		}
 	}
@@ -258,74 +257,70 @@ func entries(value string) []string {
 }
 
 var (
-	errPolicy = errors.New("invalid or unsupported Git policy")
-	dnsName   = regexp.MustCompile(`(?i)^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
-	pathPart  = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$`)
+	errPolicy   = errors.New("invalid or unsupported Git policy")
+	emailDomain = regexp.MustCompile(`(?i)^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
+
+	// The Nullify server and the web app check owner entries with the same two patterns. testdata/owners.json has the
+	// cases that all three share.
+	ownerHost = regexp.MustCompile(`(?i)^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*|\[[0-9a-f:.]{2,45}\])` +
+		`(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$`)
+	ownerPart = regexp.MustCompile(`^~?(?:[a-zA-Z0-9_.-][a-zA-Z0-9_. -]*)?[a-zA-Z0-9_-]$`)
 )
 
-func validHost(host string) bool { return len(host) <= 253 && dnsName.MatchString(host) }
+func validDomain(domain string) bool { return len(domain) <= 253 && emailDomain.MatchString(domain) }
 
-func validPath(path string) bool {
+// validOwner reports whether entry is a host, with an optional port, and a path.
+func validOwner(entry string) bool {
+	host, path, ok := strings.Cut(entry, "/")
+	if !ok || len(host) > 253 || !ownerHost.MatchString(host) {
+		return false
+	}
 	for part := range strings.SplitSeq(path, "/") {
-		if !pathPart.MatchString(part) || strings.HasSuffix(part, ".") {
+		if !ownerPart.MatchString(part) {
 			return false
 		}
 	}
 	return true
 }
 
-// Repository returns a host and repository path without credentials, or an empty string.
+// Repository returns the host and the repository path of an https or ssh address, or an empty string for another
+// address and for an address with a password. The host has a port when the port is not the default.
 func Repository(remote string) string {
-	if strings.ContainsAny(remote, "\\%?#\t\r\n ") {
+	r, ok := lib.ParseRemote(remote)
+	if !ok || len(r.Path) < 2 || r.Password {
 		return ""
 	}
-	if host, path, ok := strings.Cut(remote, ":"); ok && strings.HasPrefix(host, "git@") && !strings.HasPrefix(path, "/") {
-		remote = "ssh://" + host + "/" + path
-	}
-	u, err := url.Parse(remote)
-	if err != nil || !validHost(u.Hostname()) || u.Host != u.Hostname() {
-		return ""
-	}
-	switch u.Scheme {
-	case "ssh":
-		if u.User == nil || u.User.String() != "git" {
-			return ""
-		}
-	case "https":
-		if u.User != nil {
-			return ""
-		}
+	switch {
+	case r.Scheme == "https":
+	case r.Scheme == "ssh" && r.User == "git":
 	default:
 		return ""
 	}
-	host := strings.ToLower(u.Hostname())
-	path := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(u.Path, "/"), "/"), ".git")
-	if !validPath(path) {
-		return ""
-	}
-	parts := strings.Split(path, "/")
-	if len(parts) < 2 {
-		return ""
-	}
-	switch host {
+
+	path := strings.Join(r.Path, "/")
+	organization, project, name, azure := r.Azure()
+	switch r.Host {
 	case "github.com", "bitbucket.org":
-		if len(parts) != 2 {
+		if len(r.Path) != 2 {
 			return ""
 		}
 		path = strings.ToLower(path)
 	case "dev.azure.com":
-		if len(parts) != 4 || parts[2] != "_git" || u.Scheme != "https" {
+		if !azure || len(r.Path) != 4 {
 			return ""
 		}
-		path = parts[0] + "/" + parts[1] + "/" + parts[3]
-	case "ssh.dev.azure.com":
-		if len(parts) != 4 || parts[0] != "v3" || u.Scheme != "ssh" {
-			return ""
+		path = organization + "/" + project + "/" + name
+	default:
+		if azure {
+			path = strings.Join(slices.Delete(slices.Clone(r.Path), len(r.Path)-2, len(r.Path)-1), "/")
 		}
-		host = "dev.azure.com"
-		path = strings.Join(parts[1:], "/")
 	}
-	return host + "/" + path
+
+	repo := r.Host + "/" + path
+	if !validOwner(repo) {
+		return ""
+	}
+	return repo
 }
 
 func approved(repo, owners string) bool {

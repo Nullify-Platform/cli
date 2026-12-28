@@ -3,12 +3,16 @@ package operator
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/nullify-platform/cli/selfhosted/region"
+	"github.com/nullify-platform/cli/selfhosted/release"
 )
 
 // pullCredentialsEnabledPath is the values key that turns on the pull
@@ -41,17 +45,107 @@ func (s *settings) managedPullValues(claims LicenseClaims, values *chartValues, 
 	if err != nil {
 		return nil, fmt.Errorf("read release.json of chart %s: %w", values.chartVersion, err)
 	}
-	if registryHost(images.Registry) != registryHost(m.Registries.Distribution) {
+	if !m.ServesFrom(registryHost(images.Registry)) {
 		return nil, nil
 	}
 	tokenService, err := s.distributionURL(claims)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"advanced": map[string]any{"images": map[string]any{"pullCredentials": map[string]any{
-		"enabled":         true,
-		"tokenServiceURL": tokenService,
-	}}}}, nil
+
+	changed, err := regionImages(claims, m, images)
+	if err != nil {
+		return nil, err
+	}
+	pull := map[string]any{"pullCredentials": map[string]any{"enabled": true, "tokenServiceURL": tokenService}}
+	for key, value := range changed {
+		pull[key] = value
+	}
+	return map[string]any{"advanced": map[string]any{"images": pull}}, nil
+}
+
+// registryRegions are the AWS regions of the Nullify registries. A licence gets a login only for the registry of
+// its region.
+var registryRegions = map[region.Region]string{region.AU: "ap-southeast-2", region.EU: "eu-central-1", region.US: "us-east-1"}
+
+// regionImages returns advanced.images.registry and advanced.images.mirror for the registry of the licence region,
+// or nil when images has them or does not come from a registry of Nullify. The digests of the release are the same
+// in every region. It refuses a release that is not in the registry of the region.
+func regionImages(claims LicenseClaims, m *release.Manifest, images chartImages) (map[string]string, error) {
+	host := registryHost(images.Registry)
+	match := ecrRegistry.FindStringSubmatch(host)
+	endpoints, err := claims.Endpoints()
+	if match == nil || err != nil || !m.ServesFrom(host) {
+		return nil, nil //nolint:nilerr // a licence without a region has the registry of the release
+	}
+	want, ok := registryRegions[endpoints.Region]
+	if !ok || want == match[1] {
+		return nil, nil
+	}
+
+	moved := strings.Replace(host, "."+match[1]+".", "."+want+".", 1)
+	if !m.ServesFrom(moved) {
+		return nil, fmt.Errorf("%w: the licence region is %s, and release %s is not in %s", release.ErrOtherRegistry, endpoints.Region, m.Version, moved)
+	}
+	changed := map[string]string{"registry": moved + strings.TrimPrefix(images.Registry, host)}
+	if mirror := registryHost(images.Mirror); m.ServesFrom(mirror) {
+		changed["mirror"] = moved + strings.TrimPrefix(images.Mirror, mirror)
+	}
+	return changed, nil
+}
+
+// followLicenseRegion makes o pull the images from the registry of the licence region, when a licence of another
+// region replaced the one of the installed values. It writes the image pull Secrets for that registry first,
+// because the Pods that helm starts need them.
+func (s *settings) followLicenseRegion(ctx context.Context, k *kube, values *chartValues, secret string, o *releaseOptions) error {
+	if !values.Advanced.Images.PullCredentials.Enabled || !ecrRegistry.MatchString(registryHost(values.Advanced.Images.Registry)) || s.chart != "" {
+		return nil
+	}
+	claims, found, err := releaseLicense(ctx, k, s.g.license, secret)
+	if err != nil || !found {
+		return err
+	}
+	m, _, err := s.cachedRelease(values.facts.Version)
+	if err != nil {
+		return fmt.Errorf("read release.json of %s, which names the registry of each region: %w", values.facts.Version, err)
+	}
+	changed, err := regionImages(claims, m, values.Advanced.Images)
+	if err != nil || changed == nil {
+		return err
+	}
+
+	service, err := s.distributionFor(claims, nil)
+	if err != nil {
+		return err
+	}
+	changed["pullCredentials.tokenServiceURL"] = service.url
+	moved := *values
+	moved.Advanced.Images.Registry, moved.Advanced.Images.PullCredentials.TokenServiceURL = changed["registry"], service.url
+	if err := s.refreshPullSecrets(ctx, k, &moved); err != nil {
+		return fmt.Errorf("get the registry login of the licence region: %w", err)
+	}
+	for _, key := range slices.Sorted(maps.Keys(changed)) {
+		o.set = append(o.set, "advanced.images."+key+"="+changed[key])
+	}
+	return nil
+}
+
+// thirdPartyMirror is advanced.images.mirror for the third-party images that images mirror copied to registry.
+func thirdPartyMirror(registry string) string {
+	return registry + "/nullify/third-party"
+}
+
+// checkImageMirror fails when the Nullify images come from a registry of the customer and the third-party images
+// still come from the registry of the release, which refuses a pull without a login.
+func checkImageMirror(values *chartValues, r *report) {
+	images := values.Advanced.Images
+	released := registryHost(values.releaseRegistry)
+	if released == "" || registryHost(images.Registry) == released || registryHost(images.Mirror) != released || images.PullCredentials.Enabled {
+		return
+	}
+	r.add(checkResult{check: "third-party images", status: statusFail,
+		detail: fmt.Sprintf("the Nullify images come from %s, but the third-party images come from %s, which needs the pull credentials of the licence", registryHost(images.Registry), released),
+		fix:    "set advanced.images.mirror: " + thirdPartyMirror(images.Registry) + ", where nullify selfhosted images mirror puts them"})
 }
 
 // registryHost returns the host of a registry with an optional path.

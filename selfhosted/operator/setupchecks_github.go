@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -72,9 +71,8 @@ type githubInstallation struct {
 
 // checkGitHubAppCredentials signs in to GitHub as the App of the answers
 // with --github-private-key, and checks the App id, slug, client id, the
-// permissions and events, and that the installation id is an installation
-// of the App on the owner. It finds a wrong key or id before the install,
-// not at the first webhook.
+// permissions and events, and the installation of the App on the owner. It finds
+// a wrong key or id before the install, not at the first webhook.
 func (c *setupCheck) checkGitHubAppCredentials(ctx context.Context, r *report) {
 	if c.a == nil || !c.a.githubApp() || c.a.githubAppID == "" {
 		return
@@ -124,23 +122,11 @@ func (c *setupCheck) checkGitHubAppCredentials(ctx context.Context, r *report) {
 		return
 	}
 
-	var problems, fixes []string
-	if c.a.githubAppSlug != "" && !strings.EqualFold(c.a.githubAppSlug, app.Slug) {
-		problems = append(problems, fmt.Sprintf("--github-app-slug is %s, the App is %s", c.a.githubAppSlug, app.Slug))
-		fixes = append(fixes, "set --github-app-slug "+app.Slug)
-	}
-	if c.a.githubClientID != "" && app.ClientID != "" && c.a.githubClientID != app.ClientID {
-		problems = append(problems, fmt.Sprintf("--github-client-id is %s, the App has %s", c.a.githubClientID, app.ClientID))
-		fixes = append(fixes, "set --github-client-id "+app.ClientID)
-	}
-	if missing := missingPermissions(app.Permissions); len(missing) > 0 {
-		problems = append(problems, "the App lacks the permissions "+strings.Join(missing, ", "))
-		fixes = append(fixes, "grant them in the App settings (Permissions and events), then accept them in the installation")
-	}
-	if missing := missingEvents(app.Events); len(missing) > 0 {
-		problems = append(problems, "the App does not subscribe to the events "+strings.Join(missing, ", "))
-		fixes = append(fixes, "subscribe to them in the App settings (Permissions and events)")
-	}
+	problems, fixes := githubAppFaults(app, githubAppWant{
+		slug: c.a.githubAppSlug, slugSetting: "--github-app-slug",
+		clientID: c.a.githubClientID, clientIDSetting: "--github-client-id",
+		permissions: requiredGitHubPermissions(c.signsInWithGitHub()),
+	})
 
 	var warnings []webhookFault
 	if c.values != nil {
@@ -165,43 +151,26 @@ func (c *setupCheck) checkGitHubAppCredentials(ctx context.Context, r *report) {
 		}
 	}
 
-	if c.a.githubInstallationID != "" {
-		var installation githubInstallation
-		status, err := githubGet(ctx, client, api+"/app/installations/"+c.a.githubInstallationID, token, &installation)
-		switch {
-		case err != nil:
-			problems = append(problems, fmt.Sprintf("read installation %s: %v", c.a.githubInstallationID, err))
-		case status == http.StatusNotFound:
-			problems = append(problems, fmt.Sprintf("installation %s is not an installation of App %s", c.a.githubInstallationID, c.a.githubAppID))
-			fixes = append(fixes, "install the App on the organization and give --github-installation-id the number at the end of the installation settings URL")
-		case status != http.StatusOK:
-			problems = append(problems, fmt.Sprintf("GET /app/installations/%s answered %d", c.a.githubInstallationID, status))
-		default:
-			if c.a.githubOwnerID != "" && strconv.FormatInt(installation.Account.ID, 10) != c.a.githubOwnerID {
-				problems = append(problems, fmt.Sprintf("installation %s is on %s (id %d), not on owner id %s",
-					c.a.githubInstallationID, installation.Account.Login, installation.Account.ID, c.a.githubOwnerID))
-				fixes = append(fixes, fmt.Sprintf("set --github-owner-id %d, or use the installation on the owner of --github-owner-id", installation.Account.ID))
-			}
-			if c.a.githubOwnerType != "" && installation.Account.Type != "" && c.a.githubOwnerType != installation.Account.Type {
-				problems = append(problems, fmt.Sprintf("installation %s is on the %s %s, not on an owner of type %s",
-					c.a.githubInstallationID, installation.Account.Type, installation.Account.Login, c.a.githubOwnerType))
-				fixes = append(fixes, "set --github-owner-type "+installation.Account.Type)
-			}
-			if missing := missingPermissions(installation.Permissions); len(missing) > 0 && len(missingPermissions(app.Permissions)) == 0 {
-				problems = append(problems, "the installation has not accepted the permissions "+strings.Join(missing, ", "))
-				fixes = append(fixes, "accept the new permissions in the installation settings on GitHub")
-			}
-		}
-	}
-
 	if len(problems) > 0 {
 		r.add(checkResult{check: githubAppCheck, status: statusFail, detail: strings.Join(problems, "; "), fix: strings.Join(fixes, "; ")})
-		return
+	} else {
+		r.pass(githubAppCheck, fmt.Sprintf("GitHub accepts the key of App %s (%s)", c.a.githubAppID, app.Slug))
 	}
-	r.pass(githubAppCheck, fmt.Sprintf("GitHub accepts the key of App %s (%s)", c.a.githubAppID, app.Slug))
 	if len(warnings) > 0 {
 		r.add(webhookResult(githubWebhookCheck, warnings))
 	}
+	checkGitHubInstallations(ctx, client, api, token, githubAppInstallURL(c.a.githubBaseURL, app.Slug, app.HTMLURL),
+		[]installTenant{{ownerID: c.a.githubOwnerID, ownerType: c.a.githubOwnerType}}, len(missingPermissionsFor(app.Permissions, githubAppPermissions)) == 0, true, r)
+}
+
+// signsInWithGitHub reports whether people sign in with the GitHub App through
+// Dex. Before the values are rendered, the answers say it.
+func (c *setupCheck) signsInWithGitHub() bool {
+	if c.values == nil {
+		return c.a.identityMode != "oidc"
+	}
+	_, _, uses := dexGitHubConnectorSecret(c.values, !isGitHubCom(c.values.GitHub.BaseURL))
+	return uses
 }
 
 // githubClient returns an HTTP client that trusts --scm-ca-file on GitHub
@@ -291,11 +260,16 @@ func githubHTTPClient(ctx context.Context, k *kube, values *chartValues, extraCA
 	return &http.Client{Timeout: probeTimeout, Transport: transport}, nil
 }
 
-// githubAPIURL returns the REST API root of a GitHub web origin.
+// githubAPIURL returns the REST API root of a GitHub web origin. GitHub
+// Enterprise Cloud with data residency has the origin <name>.ghe.com and a host
+// of its own for the API.
 func githubAPIURL(baseURL string) string {
 	base := strings.TrimSuffix(firstNonEmpty(baseURL, githubCom), "/")
 	if strings.EqualFold(base, githubCom) {
 		return "https://api.github.com"
+	}
+	if host, isHTTPS := strings.CutPrefix(base, "https://"); isHTTPS && strings.HasSuffix(strings.ToLower(host), ".ghe.com") {
+		return "https://api." + host
 	}
 	return base + "/api/v3"
 }
@@ -365,10 +339,6 @@ func requiredGitHubPermissions(includeEmails bool) map[string]string {
 		perms["emails"] = "read"
 	}
 	return perms
-}
-
-func missingPermissions(granted map[string]string) []string {
-	return missingPermissionsFor(granted, githubAppPermissions)
 }
 
 func missingPermissionsFor(granted, required map[string]string) []string {

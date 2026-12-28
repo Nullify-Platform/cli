@@ -206,8 +206,13 @@ func TestCodexDriverReplaysRecordedTurn(t *testing.T) {
 				return drv.turnID == "" && len(drv.open) == 0
 			}, 5*time.Second, 10*time.Millisecond)
 			require.NotZero(t, drv.PID())
-			require.ErrorIs(t, drv.Stop(false), nil)
-			require.ErrorIs(t, drv.Wait(), nil)
+			exited := make(chan error, 1)
+			go func() {
+				exited <- drv.Wait()
+			}()
+
+			require.NoError(t, drv.Stop(false))
+			require.NoError(t, <-exited)
 			require.Zero(t, drv.PID())
 
 			r.mu.Lock()

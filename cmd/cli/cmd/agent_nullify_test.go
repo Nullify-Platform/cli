@@ -231,7 +231,7 @@ func gatewayStub(t *testing.T, mintStatus int, relay *modelRelay) *httptest.Serv
 			return
 		}
 		w.WriteHeader(mintStatus)
-		_ = json.NewEncoder(w).Encode(map[string]any{"token": "gateway-token", "gatewayUrl": server.URL, "allowedModels": []string{"claude-example"},
+		_ = json.NewEncoder(w).Encode(map[string]any{"token": "gateway-token", "gatewayUrl": server.URL, "servedModels": []string{"claude-example"},
 			"expiresAt": time.Now().Add(time.Hour)})
 	}))
 	t.Cleanup(server.Close)

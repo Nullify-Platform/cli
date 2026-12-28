@@ -45,8 +45,8 @@ type DBSnapshotImport struct {
 	Copies        map[string]string `json:"copies"`
 }
 
-// readDBSnapshotDescriptor reads the descriptor at descriptorPath and checks it against its release key signature
-// (<descriptor>.sig). It returns the descriptor and the release key that signed it.
+// readDBSnapshotDescriptor reads the descriptor at descriptorPath and checks its signature
+// (<descriptor>.sig). It returns the descriptor and the vulnerability data key that signed it.
 func readDBSnapshotDescriptor(keys trust.KeySet, now time.Time, descriptorPath string) (DBSnapshotDescriptor, trust.Key, error) {
 	raw, err := os.ReadFile(descriptorPath)
 	if err != nil {
@@ -64,7 +64,7 @@ func readDBSnapshotDescriptor(keys trust.KeySet, now time.Time, descriptorPath s
 	if err != nil {
 		signedAt = now
 	}
-	key, err := keys.VerifyBlob(raw, sig, signedAt)
+	key, err := keys.For(trust.PurposeVulnData).VerifyBlob(raw, sig, signedAt)
 	if err != nil {
 		return DBSnapshotDescriptor{}, trust.Key{}, fmt.Errorf("verify %s: %w", descriptorPath, err)
 	}
@@ -74,7 +74,7 @@ func readDBSnapshotDescriptor(keys trust.KeySet, now time.Time, descriptorPath s
 	return d, key, nil
 }
 
-// verifyDBSnapshot checks the descriptor at descriptorPath against its release key signature
+// verifyDBSnapshot checks the descriptor at descriptorPath against the signature of a vulnerability data key
 // (<descriptor>.sig), and the dump <id>.dump next to it against the size and SHA-256 that the descriptor names.
 // It returns the object keys of the snapshot prefix that the first import reads: <prefix>/<id>.dump and
 // <prefix>/current.json(.sig).

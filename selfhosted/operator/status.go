@@ -16,14 +16,15 @@ const podColumns = "NAMESPACE:.metadata.namespace,POD:.metadata.name,COMPONENT:.
 // of the release namespace and of the task Jobs in the Job namespace, with
 // the reason a pod is not ready. It fails when the release is not deployed.
 func status(ctx context.Context, k *kube) error {
-	installed, err := k.releaseInstalled(ctx)
+	record, err := k.installRecord(ctx)
 	if err != nil {
 		return err
 	}
-	if !installed {
-		return fmt.Errorf("%w: %s in namespace %s; nullify selfhosted install installs it, or pass the --namespace, --release and --kube-context of the install", ErrReleaseMissing, k.release, k.namespace)
+	if record == recordNone {
+		return missingRelease(ctx, k, "; nullify selfhosted install installs it, or pass the --namespace, --release and --kube-context of the install")
 	}
-	r := &report{out: k.stdout}
+	owner, _ := detectReleaseOwner(ctx, k)
+	r := &report{out: k.stdout, revise: owner.reviseFix}
 	if !checkRelease(ctx, k, r) {
 		return r.result()
 	}
@@ -54,10 +55,6 @@ func status(ctx context.Context, k *kube) error {
 			"--output=custom-columns="+podColumns, "--no-headers"); err != nil {
 			return err
 		}
-	}
-	if valuesErr == nil && (values.Advanced.Backup.Enabled || values.UsesCNPG()) {
-		_, _ = fmt.Fprintln(k.stdout)
-		checkBackups(ctx, k, values, false, time.Now(), r)
 	}
 	return r.result()
 }
@@ -181,11 +178,7 @@ type InfoLicense struct {
 
 // releaseInfo reads the facts of the installed release and its licence.
 func releaseInfo(ctx context.Context, k *kube) (ReleaseInfo, error) {
-	var configMap manifestObject
-	if err := k.getJSON(ctx, &configMap, "configmap", name(k.release, "operator")); err != nil {
-		return ReleaseInfo{}, fmt.Errorf("read the facts of release %s: %w", k.release, unreachable(err))
-	}
-	facts, err := configMap.facts()
+	facts, err := readFacts(ctx, k)
 	if err != nil {
 		return ReleaseInfo{}, err
 	}

@@ -12,7 +12,7 @@ func TestMergeExtraSpec(t *testing.T) {
 	shared := Schema{Type: "object", Properties: map[string]SchemaRef{"error": {Type: "string"}}}
 	changed := Schema{Type: "object", Properties: map[string]SchemaRef{"message": {Type: "string"}}}
 
-	wider := Schema{Type: "object", Properties: map[string]SchemaRef{"error": {Type: "string"}, "toolCall": {Type: "string"}}}
+	wider := Schema{Type: "object", Properties: map[string]SchemaRef{"error": {Type: "string", Description: "Updated description"}, "toolCall": {Type: "string"}}}
 	required := wider
 	required.Required = []string{"toolCall"}
 
@@ -122,4 +122,19 @@ func summaries(spec OpenAPISpec) map[string]string {
 		got[path] = methods["get"].Summary
 	}
 	return got
+}
+
+func TestCreditSchemaReplacement(t *testing.T) {
+	prior := Schema{Properties: map[string]SchemaRef{"dailyCents": {Type: "integer"}}, Required: []string{"dailyCents"}}
+	next := Schema{Properties: map[string]SchemaRef{"dailyMicrocredits": {Type: "integer", Format: "int64"}}, Required: []string{"dailyMicrocredits"}}
+	if !replacesCreditLimits("EndpointsUserAISpendBySource", next, prior) || prior.Required[0] != "dailyCents" {
+		t.Fatal("expected replacement without modifying the bundle")
+	}
+	if replacesCreditLimits("Unrelated", next, prior) {
+		t.Fatal("accepted an unrelated schema")
+	}
+	next.Properties["dailyMicrocredits"] = SchemaRef{Type: "string"}
+	if replacesCreditLimits("EndpointsUserAISpendBySource", next, prior) {
+		t.Fatal("accepted a non-integer amount")
+	}
 }

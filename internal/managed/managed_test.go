@@ -52,7 +52,7 @@ func TestBuild(t *testing.T) {
 			name:  "base file only",
 			files: []string{"base.json"},
 			want: &Settings{
-				Host: "acme.nullify.ai", Org: "acme", MinimumVersion: "0.34.0",
+				Host: "acme.nullify.ai", Org: "acme", MinimumVersion: "0.34.0", CABundle: "/etc/ssl/corp-ca.pem",
 				Permissions: Permissions{Allow: []string{"Bash(npm test)"}, Deny: []string{"Read(./.env)"}, DefaultMode: "default"},
 				Hooks: map[string][]Group{"PreToolUse": {{Matcher: "shell", Hooks: []Command{{Type: "command",
 					Command: "/usr/local/bin/acme-policy-check", Timeout: &timeout}}}}},
@@ -66,7 +66,7 @@ func TestBuild(t *testing.T) {
 			name:  "fragments join lists without duplicates and a later file wins a single value",
 			files: []string{"base.json", "10-security.json", "20-host.json"},
 			want: &Settings{
-				Host: "acme-eu.nullify.ai", Org: "acme", MinimumVersion: "0.34.0",
+				Host: "acme-eu.nullify.ai", Org: "acme", MinimumVersion: "0.34.0", CABundle: "/etc/ssl/corp-ca.pem",
 				Permissions: Permissions{Allow: []string{"Bash(npm test)"}, Deny: []string{"Read(./.env)", "Read(~/.aws/**)"},
 					DefaultMode: "default", DisableBypassPermissionsMode: DisableBypass},
 				AllowManagedPermissionRulesOnly: true,
@@ -84,6 +84,7 @@ func TestBuild(t *testing.T) {
 		{name: "a file that does not parse", files: []string{"base.json", "broken.json"}, wantErr: ErrInvalid},
 		{name: "acceptEdits with bypass modes off", files: []string{"bad-mode.json"}, wantErr: ErrInvalid},
 		{name: "a value of the wrong type", files: []string{"bad-type.json"}, wantErr: ErrInvalid},
+		{name: "a CA bundle with a relative path", files: []string{"bad-ca-bundle.json"}, wantErr: ErrInvalid},
 		{name: "an unknown integration", files: []string{"bad-integration.json"}, wantErr: ErrInvalid},
 	}
 	for _, tt := range tests {

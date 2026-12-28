@@ -66,8 +66,12 @@ func TestLicenseSettings(t *testing.T) {
 			want: map[string]any{"billing": map[string]any{"cloud": map[string]any{"region": "", "url": "https://billing.test.example"}}}},
 		{name: "legacy cloud URL is the AU region", claims: LicenseClaims{CloudURL: "https://billing.nullify.ai"},
 			want: map[string]any{"billing": map[string]any{"cloud": map[string]any{"region": "au", "url": ""}}}},
-		{name: "own keys leave the AI mode to the install", claims: LicenseClaims{AISource: aiSourceBYOK, AIModes: []string{"byo"}},
+		{name: "own keys with no mode leave the choice to the install", claims: LicenseClaims{AISource: aiSourceBYOK},
 			want: map[string]any{}},
+		{name: "own keys with both modes leave the choice to the install", claims: LicenseClaims{AISource: aiSourceBYOK, AIModes: []string{"byo", "customerGateway"}},
+			want: map[string]any{}},
+		{name: "own keys with an explicit provider mode", claims: LicenseClaims{AISource: aiSourceBYOK, AIModes: []string{"byo"}},
+			want: map[string]any{"ai": map[string]any{"mode": "byo"}}},
 		{name: "one AI mode", claims: LicenseClaims{AIModes: []string{"customerGateway"}},
 			want: map[string]any{"ai": map[string]any{"mode": "customerGateway"}}},
 		{name: "the gateway without local credits needs remote billing", claims: LicenseClaims{Deployment: &LicenseDeployment{Connectivity: "connected",
@@ -85,6 +89,23 @@ func TestLicenseSettings(t *testing.T) {
 			settings, err := licenseSettings(tt.claims)
 			require.NoError(t, err)
 			require.Equal(t, tt.want, licenseValues(settings))
+		})
+	}
+}
+
+func TestBYOKGatewayLicenseRestrictsSetup(t *testing.T) {
+	for _, connectivity := range []string{"connected", "airgapped"} {
+		t.Run(connectivity, func(t *testing.T) {
+			deployment := &LicenseDeployment{Connectivity: connectivity}
+			deployment.AI.Source = aiSourceBYOK
+			claims := LicenseClaims{Deployment: deployment, AIModes: []string{aiModeCustomerGateway}}
+			settings, err := licenseSettings(claims)
+			require.NoError(t, err)
+
+			require.Equal(t, map[string]any{"mode": aiModeCustomerGateway}, licenseValues(settings)["ai"])
+			require.ErrorContains(t, checkLicenseSettings(settings, nil, []string{"ai.mode=byo"}), "ai.mode")
+			a := answers{licenseAIMode: licenseAIMode(claims), aiProviders: "fireworks"}
+			require.ErrorContains(t, a.validateAI(), "ai.mode=customerGateway")
 		})
 	}
 }
@@ -179,13 +200,13 @@ func TestPrepareInstallLicense(t *testing.T) {
 }
 
 func TestInstallTakesItsAnswersAndSettingsFromTheKeptLicence(t *testing.T) {
-	file := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a", BillingModes: []string{"local"}}
-	newer := LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", BillingModes: []string{"remote"}}
-	older := LicenseClaims{ID: "lic-0", Serial: 0, InstallID: "install-a", BillingModes: []string{"remote"}}
-	otherInstall := LicenseClaims{ID: "lic-9", Serial: 9, InstallID: "install-b", BillingModes: []string{"remote"}}
-	gatewayFile := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a", BillingModes: []string{"remote"}, AISource: aiSourceGateway}
-	ownGateway := LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", BillingModes: []string{"remote"}, AIModes: []string{aiModeCustomerGateway}}
-	airgappedFile := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a", Connectivity: "airgapped"}
+	file := LicenseClaims{ID: "lic-1", InstallID: "install-a", BillingModes: []string{"local"}}
+	newer := LicenseClaims{ID: "lic-2", InstallID: "install-a", BillingModes: []string{"remote"}}
+	older := LicenseClaims{ID: "lic-0", InstallID: "install-a", BillingModes: []string{"remote"}}
+	otherInstall := LicenseClaims{ID: "lic-9", InstallID: "install-b", BillingModes: []string{"remote"}}
+	gatewayFile := LicenseClaims{ID: "lic-1", InstallID: "install-a", BillingModes: []string{"remote"}, AISource: aiSourceGateway}
+	ownGateway := LicenseClaims{ID: "lic-2", InstallID: "install-a", BillingModes: []string{"remote"}, AIModes: []string{aiModeCustomerGateway}}
+	airgappedFile := LicenseClaims{ID: "lic-1", InstallID: "install-a", Connectivity: "airgapped"}
 	const kept = "The installed licence stays, and its settings apply"
 	tests := []struct {
 		name          string
@@ -411,15 +432,6 @@ func TestCheckLicenseWaitsForTheRelease(t *testing.T) {
 	require.Equal(t, []checkResult{{check: "license", status: statusSkip, detail: "the release checks the licence in the cluster after install; run nullify selfhosted doctor again then"}}, r.results)
 }
 
-func TestParseCatalog(t *testing.T) {
-	catalog := DefaultCatalog()
-	require.Contains(t, catalog.BYOKModelIDs, "sonnet-4.5")
-	require.Equal(t, "https://api.anthropic.com", catalog.ProviderBaseURLs["anthropic"])
-
-	_, err := ParseCatalog([]byte(`{"byokModelIds":[]}`))
-	require.ErrorIs(t, err, ErrInvalidOption)
-}
-
 var farFuture = time.Date(2999, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func TestLicenseAIMode(t *testing.T) {
@@ -430,8 +442,8 @@ func TestLicenseAIMode(t *testing.T) {
 }
 
 func TestInstallAndSetupPreviewsShowTheKeptLicence(t *testing.T) {
-	file := LicenseClaims{ID: "lic-1", Serial: 1, InstallID: "install-a", Customer: "acme", BillingModes: []string{"remote"}}
-	newer := LicenseClaims{ID: "lic-2", Serial: 2, InstallID: "install-a", Customer: "acme", BillingModes: []string{"remote"}}
+	file := LicenseClaims{ID: "lic-1", InstallID: "install-a", Customer: "acme", BillingModes: []string{"remote"}}
+	newer := LicenseClaims{ID: "lic-2", InstallID: "install-a", Customer: "acme", BillingModes: []string{"remote"}}
 	installArgs := []string{"install", "--kube-context", "prod", "--chart", "/chart", "--skip-preflight"}
 	tests := []struct {
 		name       string

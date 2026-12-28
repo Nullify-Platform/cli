@@ -12,21 +12,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestHealthAndDoctorTellThatSandboxesAreRefused checks that both commands show
+// TestToolboxChecksTellThatSandboxesAreRefused checks that health and doctor show
 // the state of the database.
-func TestHealthAndDoctorTellThatSandboxesAreRefused(t *testing.T) {
+func TestToolboxChecksTellThatSandboxesAreRefused(t *testing.T) {
 	const (
 		started = `{"kind":"image_sbom","started":"2026-12-25T04:01:31+00:00","recent":true,"refused":0,"since":null,"last":null,"reason":""}`
 		refused = `{"kind":"sbom","started":"2026-12-25T03:45:55+00:00","recent":true,"refused":2,"since":"2026-12-25T03:58:27+00:00","last":"2026-12-25T03:59:40.5+00:00","reason":"start sandbox guest:\n\u001bopen the port with token=example-canary"}`
 		unknown = `{"kind":"native_lockfile","started":null,"recent":false,"refused":0,"since":null,"last":null,"reason":""}`
 	)
-	commands := []struct {
-		name  string
-		check func(context.Context, *kube, *chartValues, *report)
-	}{
-		{name: "health", check: checkToolboxHealth},
-		{name: "doctor", check: checkInstalledDatabase},
-	}
 	states := []struct {
 		name   string
 		answer response
@@ -39,21 +32,19 @@ func TestHealthAndDoctorTellThatSandboxesAreRefused(t *testing.T) {
 		{name: "no sandbox yet", answer: response{out: "[" + unknown + "]"}, want: "NOT CHECKED  sandbox starts: lockfile of a dependency fix: unknown, no start in the last 7 days (fix: start a dependency scan"},
 		{name: "a database that does not answer", answer: response{exit: 1}, want: "WARN  sandbox starts: read the starts of the sandboxes: "},
 	}
-	for _, command := range commands {
-		for _, state := range states {
-			t.Run(command.name+", "+state.name, func(t *testing.T) {
-				state.answer.match = "kubectl*exec*psql*sandbox_jobs*--dbname=appdb*"
-				fakeTools(t, []response{state.answer,
-					{match: "kubectl*get deployment nullify-api*", out: `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}],"containers":[{"name":"api","image":"api"}]}}}}`}})
-				values := &chartValues{}
-				require.NoError(t, json.Unmarshal([]byte(`{"advanced":{"postgresql":{"databases":{"app":"appdb"}}}}`), values))
-				var out bytes.Buffer
+	for _, state := range states {
+		t.Run(state.name, func(t *testing.T) {
+			state.answer.match = "kubectl*exec*psql*sandbox_jobs*--dbname=appdb*"
+			fakeTools(t, []response{state.answer,
+				{match: "kubectl*get deployment nullify-api*", out: `{"spec":{"template":{"spec":{"initContainers":[{"name":"wait-for-schema","image":"schema-runner"}],"containers":[{"name":"api","image":"api"}]}}}}`}})
+			values := &chartValues{}
+			require.NoError(t, json.Unmarshal([]byte(`{"advanced":{"postgresql":{"databases":{"app":"appdb"}}}}`), values))
+			var out bytes.Buffer
 
-				command.check(t.Context(), testKube(), values, &report{out: &out})
+			checkToolbox(t.Context(), testKube(), values, releaseCheckOptions{pods: true}, &report{out: &out})
 
-				require.Contains(t, out.String(), state.want)
-			})
-		}
+			require.Contains(t, out.String(), state.want)
+		})
 	}
 }
 

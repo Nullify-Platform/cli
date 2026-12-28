@@ -153,3 +153,27 @@ func TestWithoutOverridden(t *testing.T) {
 	require.Empty(t, skipped)
 	require.Equal(t, m.ImageList(), kept.ImageList())
 }
+
+func TestServesFrom(t *testing.T) {
+	m := Manifest{Registries: Registries{Distribution: "registry.example.com", Replicas: []string{"registry.eu.example.com"}}}
+
+	for host, want := range map[string]bool{
+		"registry.example.com": true, "registry.eu.example.com": true, "registry.us.example.com": false, "": false,
+	} {
+		require.Equal(t, want, m.ServesFrom(host), host)
+	}
+}
+
+func TestASignatureOfTheVulnerabilityDataKeySignsNoRelease(t *testing.T) {
+	s := newSigner(t)
+	other := s.key
+	other.Purpose = trust.PurposeVulnData
+	raw := mustJSON(t, testManifest(s, "1.3.0", []byte("chart")))
+	index := mustJSON(t, testIndex(time.Now(), entry("1.3.0", raw)))
+
+	_, manifestErr := VerifyManifest(trust.KeySet{other}, time.Now(), raw, s.sign(t, raw))
+	_, indexErr := VerifyIndex(trust.KeySet{other}, time.Now(), index, s.sign(t, index))
+
+	require.ErrorIs(t, manifestErr, trust.ErrNoTrustedKeys)
+	require.ErrorIs(t, indexErr, trust.ErrNoTrustedKeys)
+}

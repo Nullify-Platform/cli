@@ -37,8 +37,16 @@ type RemovedFlag struct {
 	Evidence string
 }
 
-// SurfaceDecisions is the record of every approved change to the command surface.
+// ChangedArguments records one change in the usage of a command.
+type ChangedArguments struct {
+	Command string
+	From    string
+	To      string
+}
+
+// SurfaceDecisions records intentional changes to the command surface.
 type SurfaceDecisions struct {
+	Arguments       []ChangedArguments
 	Moved           []MovedCommand
 	RemovedCommands []RemovedCommand
 	RetiredFlags    []RetiredFlag

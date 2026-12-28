@@ -69,9 +69,9 @@ func (k *kube) helmWait(ctx context.Context, timeout string, args ...string) err
 		return err
 	}
 
-	manifest, err := k.helm(ctx, "get", "manifest", k.release)
+	manifest, err := helmManifest(ctx, k)
 	if err != nil {
-		return fmt.Errorf("read the manifest of release %s: %w", k.release, unreachable(err))
+		return err
 	}
 	workloads, vulnDatabase, err := releaseWorkloads(manifest)
 	if err != nil {

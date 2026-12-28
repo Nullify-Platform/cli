@@ -48,21 +48,21 @@ const codeInternal = "internal"
 
 // StartInput is a session to start in the Nullify sandbox or on a linked host.
 type StartInput struct {
-	HostID        string
-	Cwd           string
-	Repository    string
-	Branch        string
-	Prompt        string
-	Template      string
-	Mode          string
-	Backend       string
-	Model         string
-	Title         string
-	TokenSource   string
-	Size          string
-	ChromeProfile string
-	BudgetCents   int64
-	TTLSeconds    int32
+	HostID             string
+	Cwd                string
+	Repository         string
+	Branch             string
+	Prompt             string
+	Template           string
+	Mode               string
+	Backend            string
+	Model              string
+	Title              string
+	TokenSource        string
+	Size               string
+	ChromeProfile      string
+	BudgetMicrocredits int64
+	TTLSeconds         int32
 }
 
 // Start starts a session in the Nullify sandbox or on a linked host. It tries
@@ -107,21 +107,21 @@ func Start(ctx context.Context, client *api.Client, in StartInput) (*models.Endp
 	controlID := ulid.Make().String()
 	request := api.CreateAgentSessionOptions{
 		CreateManagerAgentSessionsInput: api.CreateManagerAgentSessionsInput{
-			ControlID:        &controlID,
-			HostKind:         hostKind,
-			HostID:           optional(in.HostID),
-			Cwd:              optional(in.Cwd),
-			Mode:             in.Mode,
-			AgentBackend:     in.Backend,
-			Prompt:           in.Prompt,
-			RepositoryID:     repositoryID,
-			Branch:           optional(in.Branch),
-			Model:            optional(in.Model),
-			Title:            optional(in.Title),
-			TokenSource:      optional(in.TokenSource),
-			BudgetLimitCents: optional(in.BudgetCents),
-			TtlSeconds:       optional(in.TTLSeconds),
-			Origin:           &models.EndpointsAgentSessionOrigin{Kind: agentwire.OriginCLI},
+			ControlID:          &controlID,
+			HostKind:           hostKind,
+			HostID:             optional(in.HostID),
+			Cwd:                optional(in.Cwd),
+			Mode:               in.Mode,
+			AgentBackend:       in.Backend,
+			Prompt:             in.Prompt,
+			RepositoryID:       repositoryID,
+			Branch:             optional(in.Branch),
+			Model:              optional(in.Model),
+			Title:              optional(in.Title),
+			TokenSource:        optional(in.TokenSource),
+			BudgetMicrocredits: optional(in.BudgetMicrocredits),
+			TtlSeconds:         optional(in.TTLSeconds),
+			Origin:             &models.EndpointsAgentSessionOrigin{Kind: agentwire.OriginCLI},
 		},
 		Size:          optional(in.Size),
 		ChromeProfile: optional(in.ChromeProfile),
@@ -179,8 +179,8 @@ func (in StartInput) withTemplate() (StartInput, error) {
 		if in.Mode == "" {
 			in.Mode = template.Mode
 		}
-		if in.BudgetCents == 0 {
-			in.BudgetCents = template.DefaultBudgetCents
+		if in.BudgetMicrocredits == 0 {
+			in.BudgetMicrocredits = template.DefaultBudgetMicrocredits
 		}
 	}
 	if in.Prompt == "" {

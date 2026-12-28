@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -86,56 +85,6 @@ func TestLoadBalancerInternal(t *testing.T) {
 	require.True(t, lb(nil, "10.0.0.5").internal())
 	require.False(t, lb(nil, "203.0.113.9").internal())
 	require.False(t, lb(nil).internal())
-}
-
-func TestChartRules(t *testing.T) {
-	for _, tt := range []struct {
-		name   string
-		values map[string]any
-		want   string
-	}{
-		{name: "accepted", values: map[string]any{"tls": map[string]any{"mode": "certManager", "certManagerIssuer": "letsencrypt"}}},
-		{name: "cert-manager without issuer", values: map[string]any{"ingress": map[string]any{"mode": "ingress"}, "tls": map[string]any{"mode": "certManager"}}, want: "tls.mode=certManager needs tls.certManagerIssuer"},
-		{name: "network policy off", values: map[string]any{"advanced": map[string]any{"networkPolicy": map[string]any{"enabled": false}}}, want: "advanced.networkPolicy.enabled=false is not supported"},
-		{name: "grace period", values: map[string]any{"advanced": map[string]any{"pipelineworker": map[string]any{"terminationGracePeriodSeconds": 30}}}, want: "at least 990"},
-		{name: "postgres auth", values: map[string]any{"postgresql": map[string]any{"mode": "external", "external": map[string]any{"host": "db", "auth": "cloudSqlIam"}}},
-			want: "postgresql.external.auth=cloudSqlIam is not supported yet"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			err := refuseChartRules(withAdmin(tt.values))
-			if tt.want == "" {
-				require.NoError(t, err)
-				return
-			}
-			require.ErrorIs(t, err, ErrChartRefuses)
-			require.ErrorContains(t, err, tt.want)
-		})
-	}
-}
-
-// TestChartRulesMatchTheChart checks that each message of chartRules is a
-// message of the chart. NULLIFY_CHART_DIR names the chart directory.
-func TestChartRulesMatchTheChart(t *testing.T) {
-	dir := os.Getenv("NULLIFY_CHART_DIR")
-	if dir == "" {
-		t.Skip("NULLIFY_CHART_DIR is not set")
-	}
-	var templates strings.Builder
-	err := filepath.WalkDir(filepath.Join(dir, "templates"), func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		raw, err := os.ReadFile(path)
-		templates.Write(raw)
-		return err
-	})
-	require.NoError(t, err)
-	verb := regexp.MustCompile(`%[sdvq]`)
-	for _, rule := range chartRules {
-		head := verb.Split(rule.format, -1)[0]
-		require.Contains(t, templates.String(), head, "the chart has no refusal %q", rule.format)
-	}
-	require.Contains(t, templates.String(), sandboxNetworkRefusal)
 }
 
 func TestConfirmDestructive(t *testing.T) {
@@ -297,6 +246,9 @@ func testRoots(certificate []byte) *x509.CertPool {
 func TestSetupStateAnswers(t *testing.T) {
 	a := &answers{platform: "gke", scm: scmGitLab, gitlabBaseURL: "https://gitlab.example.com", domain: "nullify.example.com", profile: "production",
 		webhooks: "direct", objectStoreCIDRs: []string{"10.1.0.0/16"}}
+	for _, secret := range secretFlags {
+		*a.secretInput(secret.flag) = "file:" + secret.flag
+	}
 	state := &setupState{}
 	state.saveAnswers(a)
 	require.Equal(t, "gke", state.Answers["platform"])
@@ -540,56 +492,13 @@ func TestOpenShiftAPI(t *testing.T) {
 	require.False(t, openshiftAPI(t.Context(), &kube{stderr: &bytes.Buffer{}}))
 }
 
-func TestPlatformChartRules(t *testing.T) {
-	store := func(platform string, external map[string]any) map[string]any {
-		return map[string]any{"platform": platform, "objectStore": map[string]any{"mode": "external", "external": external}}
-	}
-	for _, tt := range []struct {
-		name   string
-		values map[string]any
-		want   string
-	}{
-		{name: "store identity on oke", values: store("oke", map[string]any{"auth": "workloadIdentity"}),
-			want: "objectStore.external.auth=workloadIdentity needs AWS, GCP or Azure workload identity: on oke"},
-		{name: "store identity on eks", values: store("eks", map[string]any{"auth": "workloadIdentity", "provider": "s3", "region": "us-east-1"})},
-		{name: "rds iam on ack", values: map[string]any{"platform": "ack", "postgresql": map[string]any{"mode": "external", "external": map[string]any{"host": "db", "auth": "rdsIam"}}},
-			want: "postgresql.external.auth=rdsIam needs AWS workload identity: on ack use auth: password"},
-		{name: "oss path style", values: store("ack", map[string]any{"provider": "s3Compatible", "endpoint": "https://s3.oss-cn-hangzhou-internal.aliyuncs.com", "pathStyle": true, "auth": "accessKey", "accessKey": map[string]any{"existingSecret": "s"}}),
-			want: "pathStyle must be false for Alibaba Cloud OSS"},
-		{name: "oci virtual hosted", values: store("oke", map[string]any{"provider": "s3Compatible", "endpoint": "https://ns.compat.objectstorage.us-ashburn-1.oci.customer-oci.com", "region": "us-ashburn-1", "pathStyle": false, "auth": "accessKey", "accessKey": map[string]any{"existingSecret": "s"}}),
-			want: "pathStyle must be true for the OCI Object Storage endpoint"},
-		{name: "oci region", values: store("oke", map[string]any{"provider": "s3Compatible", "endpoint": "https://ns.compat.objectstorage.us-ashburn-1.oci.customer-oci.com", "region": "us-phoenix-1", "pathStyle": true, "auth": "accessKey", "accessKey": map[string]any{"existingSecret": "s"}}),
-			want: "objectStore.external.region must be the OCI region of the endpoint ns.compat.objectstorage.us-ashburn-1.oci.customer-oci.com (now us-phoenix-1)"},
-		{name: "ai identity on iks", values: map[string]any{"platform": "iks", "ai": map[string]any{"providers": []any{map[string]any{"type": "bedrock", "auth": map[string]any{"workloadIdentity": true}}}}},
-			want: "ai.providers: the bedrock provider uses auth.workloadIdentity, which needs platform eks, gke or aks: use apiKeySecret or credentialsSecret on iks"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			err := refuseChartRules(withAdmin(tt.values))
-			if tt.want == "" {
-				require.NoError(t, err)
-				return
-			}
-			require.ErrorIs(t, err, ErrChartRefuses)
-			require.ErrorContains(t, err, tt.want)
-		})
-	}
-}
-
 func TestStoreDefaultsOfPlatform(t *testing.T) {
 	require.Equal(t, "s3Compatible", storeProviderDefault("oke"))
 	require.Equal(t, "s3", storeProviderDefault("eks"))
 	require.Equal(t, "false", storePathStyleDefault("ack"))
 	require.Equal(t, "true", storePathStyleDefault("iks"))
 	require.Contains(t, storeEndpointHint("oke"), "compat.objectstorage")
-	require.Equal(t, "native-ic-ingress-class", presetIngressClass("oke"))
-}
-
-// withAdmin adds admin.email, which the chart needs for every install.
-func withAdmin(values map[string]any) map[string]any {
-	if _, ok := values["admin"]; !ok {
-		values["admin"] = map[string]any{"email": "admin@acme.example"}
-	}
-	return values
+	require.Equal(t, "native-ic-ingress-class", (&answers{platform: "oke"}).preset().Ingress)
 }
 
 func TestBackupAdviceNamesASourceThatExists(t *testing.T) {
@@ -634,6 +543,7 @@ func TestSetupNextStepsAfterAGitHubInstall(t *testing.T) {
 	require.Contains(t, steps, "Point the DNS names nullify.example.com at 10.0.4.10 ", "each name one time")
 	require.Contains(t, steps, "Point the DNS names blob.nullify.example.com at lb-2.example.com ", "each Ingress can have its own load balancer")
 	require.Contains(t, steps, "Open https://nullify.example.com and sign in as admin@example.com.")
+	require.Contains(t, steps, "Sign-in: admin@example.com is administrator")
 	require.Contains(t, steps, "Finish the onboarding in the web app")
 	require.NotContains(t, steps, "Install the GitHub App", "setup needs an App that is already installed")
 }

@@ -32,7 +32,7 @@ func newSigner(t *testing.T) signer {
 	der, err := x509.MarshalPKIXPublicKey(&private.PublicKey)
 	require.NoError(t, err)
 	text := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
-	key := trust.Key{PublicKey: &private.PublicKey, Fingerprint: fmt.Sprintf("%x", sha256.Sum256(der))}
+	key := trust.Key{PublicKey: &private.PublicKey, Purpose: trust.PurposeRelease, Fingerprint: fmt.Sprintf("%x", sha256.Sum256(der))}
 	return signer{private: private, key: key, pem: text}
 }
 

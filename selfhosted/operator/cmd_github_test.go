@@ -410,7 +410,6 @@ func TestGitHubCreate_FullLoopbackFlow_SecretsDexValuesAndNoLeak(t *testing.T) {
 	require.Equal(t, "42", ghMap["ownerId"])
 	require.Equal(t, "Organization", ghMap["ownerType"])
 	require.Equal(t, srv.URL, ghMap["baseURL"])
-	require.Equal(t, "8888", ghMap["installationId"])
 
 	// 5. Verify ZERO secret leakage across stdout, stderr, YAML, and kubectl argv.
 	callsRaw, err := os.ReadFile(callsPath)
@@ -586,6 +585,35 @@ func TestGitHubVerifyCommand_JSONOutput(t *testing.T) {
 	require.NotContains(t, out.String(), "ghcs-verify")
 }
 
+// TestGitHubCreateRefusesTheSecretOfAnotherToolBeforeGitHub has a Secret that
+// External Secrets Operator writes.
+func TestGitHubCreateRefusesTheSecretOfAnotherToolBeforeGitHub(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("the command calls GitHub")
+	}))
+	t.Cleanup(server.Close)
+	caFile, _ := writeServerCAPEM(t, server)
+	for _, tt := range []struct {
+		name string
+		args []string
+	}{
+		{name: githubAppSecret, args: []string{"--identity-mode", "oidc"}},
+		{name: githubAppSecret, args: []string{"--identity-mode", "oidc", "--apply"}},
+		{name: dexConnectorSecret, args: []string{"--identity-mode", "dex", "--apply"}},
+	} {
+		t.Run(tt.name+" "+strings.Join(tt.args, " "), func(t *testing.T) {
+			testHome(t)
+			fakeTools(t, []response{{match: "helm*list*", out: "[]"}, {match: "kubectl*get secret " + tt.name + " *", out: managedSecret(tt.name)}})
+
+			_, _, err := runSelfhosted(t, Options{}, append([]string{"--kube-context", "prod", "github", "create", "--org", "acme", "--domain", "nullify.acme.example",
+				"--github-base-url", server.URL, "--scm-ca-file", caFile}, tt.args...)...)
+
+			require.ErrorIs(t, err, ErrInvalidOption)
+			require.ErrorContains(t, err, "External Secrets Operator manages Secret "+tt.name)
+		})
+	}
+}
+
 func fakeToolsStatefulSecrets(t *testing.T, stateDir string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -673,6 +701,13 @@ if clean[:2] == ["patch", "secret"] and len(clean) >= 3:
         json.dump(obj, f)
     print("secret/" + name + " patched")
     sys.exit(0)
+
+if clean[:2] == ["get", "configmaps"]:
+    sys.exit(0)
+
+if clean[:2] == ["get", "configmap"]:
+    sys.stderr.write("Error from server (NotFound): configmaps \"" + clean[2] + "\" not found\n")
+    sys.exit(1)
 
 sys.stderr.write("unexpected kubectl call: " + " ".join(args) + "\n")
 sys.exit(1)

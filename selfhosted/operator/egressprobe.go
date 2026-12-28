@@ -8,21 +8,26 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
 )
 
-// clusterEgressTarget is an address outside the cluster that the release
-// calls, and the value or licence field that names it.
-type clusterEgressTarget struct {
-	name   string
-	url    string
+// egressTarget is an address outside the cluster that the release calls.
+type egressTarget struct {
+	url string
+	// source is the value or the licence field that names the address.
 	source string
+	use    string
 	// direct is true for a server that the release reaches without the proxy.
 	direct bool
+	// tcp is true for a server that gets only a connection and no HTTP request.
+	tcp bool
+	// optional is true when the release works without the address, or when the
+	// real port is not known.
+	optional bool
 }
 
 // egressProbePodWait is how long the egress probe Pod may take to start.
@@ -78,71 +83,121 @@ func withNamespacePolicies(result checkResult, namespace string, policies []stri
 	return result
 }
 
-// clusterEgressTargets lists the addresses outside the cluster that the
-// workloads of the release call: billing and the image distribution service
-// of the licence, the AI gateway of Nullify when it is the AI provider, the
-// API of the source control system, and an external database and object store.
-// probePlannedIssuer tests the OIDC issuer.
-func (c *setupCheck) clusterEgressTargets() []clusterEgressTarget {
-	var targets []clusterEgressTarget
-	p := c.s.installProfileFor(c.lic.claims)
-	if !p.IsAirgapped() {
-		if endpoints, err := c.lic.claims.Endpoints(); err == nil {
-			targets = append(targets, clusterEgressTarget{name: "billing", url: endpoints.BillingURL, source: "the licence region"})
-			if p.UsesNullifyGateway() && endpoints.GatewayURL != "" {
-				targets = append(targets, clusterEgressTarget{name: "ai gateway", url: endpoints.GatewayURL, source: "the licence (AI from the Nullify gateway)"})
-			}
-		}
-		if address := c.values.Advanced.Images.PullCredentials.TokenServiceURL; address != "" && c.values.Advanced.Images.PullCredentials.Enabled {
-			targets = append(targets, clusterEgressTarget{name: "distribution", url: address, source: tokenServiceValue})
-		} else if dist, err := c.s.distributionURL(c.lic.claims); err == nil && c.values.Advanced.Images.PullCredentials.Enabled {
-			targets = append(targets, clusterEgressTarget{name: "distribution", url: dist, source: "the licence (the pull credential refresh)"})
-		}
+// outboundDownloadHost serves the downloads of a connected install.
+const outboundDownloadHost = "https://downloads.nullify.ai"
+
+// Uses of an outbound address.
+const (
+	useDistribution  = "registry logins and the release list"
+	useSourceControl = "the API of the source control system"
+)
+
+// egressTargets lists the addresses outside the cluster that the workloads of the
+// release call. An air-gapped install p calls no Nullify service. The OIDC issuer
+// has a check of its own (probeIssuer).
+func egressTargets(values *chartValues, claims LicenseClaims, p InstallProfile, catalog *Catalog) []egressTarget {
+	var targets []egressTarget
+	if !p.IsAirgapped() && !values.Advanced.AirGapped {
+		targets = nullifyTargets(values, claims, p)
 	}
-	targets = append(targets, sourceControlTargets(c.values)...)
-	return append(targets, c.dataStoreTargets()...)
+	targets = append(targets, sourceControlTargets(values)...)
+	targets = append(targets, aiTargets(values, catalog)...)
+
+	if external := values.PostgreSQL.External; values.UsesExternalPostgres() && external.Host != "" {
+		address := net.JoinHostPort(external.Host, firstNonEmpty(string(external.Port), "5432"))
+		targets = append(targets, egressTarget{url: address, source: "postgresql.external.host", use: "the database", direct: true, tcp: true})
+	}
+	if endpoint := values.facts.Blob.Endpoint; values.ObjectStore.Mode == "external" && endpoint != "" {
+		targets = append(targets, egressTarget{url: endpoint, source: "objectStore.external", use: "the object store", direct: true})
+	}
+	if temporal := values.Advanced.Temporal; temporal.Mode == "external" {
+		targets = append(targets, egressTarget{url: temporal.External.Address, source: "advanced.temporal.external.address", use: "Temporal", direct: true, tcp: true})
+	}
+	if email := values.Advanced.Email; email.Mode == "smtp" && email.SMTP.Host != "" {
+		targets = append(targets, egressTarget{url: net.JoinHostPort(email.SMTP.Host, string(email.SMTP.Port)), source: "advanced.email.smtp.host", use: "email", direct: true, tcp: true})
+	}
+	if endpoint := values.Observability.OTLP.Endpoint; values.Observability.Mode == "otlp" && endpoint != "" {
+		targets = append(targets, egressTarget{url: endpoint, source: "observability.otlp.endpoint", use: "traces, metrics and logs", tcp: true})
+	}
+	return targets
 }
 
-// dataStoreTargets are the external database and object store.
-func (c *setupCheck) dataStoreTargets() []clusterEgressTarget {
-	var targets []clusterEgressTarget
-	if external := c.values.PostgreSQL.External; c.values.UsesExternalPostgres() && external.Host != "" {
-		address := net.JoinHostPort(external.Host, firstNonEmpty(string(external.Port), "5432"))
-		targets = append(targets, clusterEgressTarget{name: "postgresql", url: "postgresql://" + address, source: "postgresql.external.host", direct: true})
+// nullifyTargets are the Nullify services that a connected install calls.
+func nullifyTargets(values *chartValues, claims LicenseClaims, p InstallProfile) []egressTarget {
+	var targets []egressTarget
+	if endpoints, err := claims.Endpoints(); err == nil {
+		targets = append(targets, egressTarget{url: outboundDownloadHost, source: "the vulnerability data", use: outboundDownloads, optional: true},
+			egressTarget{url: endpoints.BillingURL, source: "the licence region", use: "licence sync, usage reports and billing"})
+		if p.UsesNullifyGateway() && endpoints.GatewayURL != "" {
+			targets = append(targets, egressTarget{url: endpoints.GatewayURL, source: "the licence (AI from the Nullify gateway)", use: "AI models through the Nullify AI gateway"})
+		}
 	}
-	if c.a != nil && c.a.external(c.a.storeMode) && c.a.externalStore() {
-		targets = append(targets, clusterEgressTarget{name: "object store", url: c.a.objectStoreEndpoint(), source: "objectStore.external", direct: true})
+	if credentials := values.Advanced.Images.PullCredentials; credentials.Enabled {
+		distribution := egressTarget{url: credentials.TokenServiceURL, source: tokenServiceValue, use: useDistribution}
+		if distribution.url == "" {
+			distribution.url, distribution.source = p.DistributionURL, "the licence (the pull credential refresh)"
+		}
+		if distribution.url != "" {
+			targets = append(targets, distribution)
+		}
 	}
 	return targets
 }
 
 // sourceControlTargets are the API addresses of the source control systems
-// that the values turn on. GitHub.com serves its API at api.github.com.
-func sourceControlTargets(values *chartValues) []clusterEgressTarget {
-	var targets []clusterEgressTarget
+// that the values turn on. GitHub.com serves its API at api.github.com. The
+// servers of the customer have only a host name in the values, so their port
+// can be another one.
+func sourceControlTargets(values *chartValues) []egressTarget {
+	var targets []egressTarget
 	for _, endpoint := range scmEndpoints(values) {
-		target := endpoint.baseURL
-		if endpoint.option == "github.baseURL" && strings.TrimSuffix(target, "/") == githubCom {
-			target = "https://api.github.com"
+		address := endpoint.baseURL
+		if endpoint.option == "github.baseURL" && strings.TrimSuffix(address, "/") == githubCom {
+			address = "https://api.github.com"
 		}
-		targets = append(targets, clusterEgressTarget{name: "source control", url: target, source: endpoint.option})
+		targets = append(targets, egressTarget{url: address, source: endpoint.option, use: useSourceControl, optional: endpoint.server})
 	}
-	if bitbucket := values.Advanced.SCM.Bitbucket; bitbucket.Enabled {
-		targets = append(targets, clusterEgressTarget{name: "source control", url: firstNonEmpty(bitbucket.BaseURL, "https://api.bitbucket.org"), source: "advanced.scm.bitbucket.baseURL"})
+	scm := values.Advanced.SCM
+	if scm.Bitbucket.Enabled {
+		targets = append(targets, egressTarget{url: "https://api.bitbucket.org", source: "advanced.scm.bitbucket.enabled", use: useSourceControl})
 	}
 	return targets
 }
 
+// aiTargets are the addresses of the AI providers, each one time.
+func aiTargets(values *chartValues, catalog *Catalog) []egressTarget {
+	if !values.AI.Enabled {
+		return nil
+	}
+	var targets []egressTarget
+	for i, provider := range values.AI.Providers {
+		address := providerEndpoint(provider, catalog)
+		if address == "" || slices.ContainsFunc(targets, func(t egressTarget) bool { return t.url == address }) {
+			continue
+		}
+		source := fmt.Sprintf("ai.providers[%d]", i)
+		if provider.BaseURL != "" {
+			source += ".baseURL"
+		}
+		targets = append(targets, egressTarget{url: address, source: source, use: "AI provider " + provider.Type})
+	}
+	return targets
+}
+
+func (c *setupCheck) egressTargets() []egressTarget {
+	return egressTargets(c.values, c.lic.claims, c.s.installProfileFor(c.lic.claims), c.k.catalog())
+}
+
 // probeClusterEgress starts a short-lived Pod in the release namespace with
 // the labels, scheduling and image pull Secrets of the api Pods of the
-// planned release, and opens a TCP connection from it to each target, or to
-// the proxy of advanced.proxy.httpsProxy. Before the install the release
-// has no NetworkPolicies yet, so the rows test the DNS, the firewall and the
-// proxy of the cluster; after the install they also test the policies.
+// planned release, and tests each target from it (probeTargets). Before the
+// install the release has no NetworkPolicies yet, so the rows test the DNS, the
+// firewall and the proxy of the cluster; after the install they also test the
+// policies.
 // The Pod also proves that the nodes pull the images of the release.
 func (c *setupCheck) probeClusterEgress(ctx context.Context, r *report) {
 	const check = "cluster egress"
-	targets := c.clusterEgressTargets()
+	targets := c.egressTargets()
 	if len(targets) == 0 {
 		return
 	}
@@ -156,7 +211,7 @@ func (c *setupCheck) probeClusterEgress(ctx context.Context, r *report) {
 		r.warn(check, "no probe Pod: "+err.Error())
 		return
 	}
-	box, result := startEgressProbe(ctx, c.k, manifest)
+	box, result := startEgressProbe(ctx, c.k, c.values.managedPullRegistry(), manifest)
 	if box == nil {
 		r.add(result)
 		return
@@ -164,24 +219,149 @@ func (c *setupCheck) probeClusterEgress(ctx context.Context, r *report) {
 	defer box.stop(ctx)
 	policies := waitPolicies(ctx, c.k, c.values, c.installed)
 
-	for _, target := range targets {
-		through := c.values
-		if target.direct {
-			through = &chartValues{}
-		}
-		dest, proxy, err := probeDestination(target.url, through)
-		if err != nil {
-			r.fail(check+" "+target.name, err.Error())
-			continue
-		}
-		host, port, _ := net.SplitHostPort(dest)
-		out, err := box.dial(ctx, host, port)
-		if errors.Is(err, ErrConnectionLost) {
-			r.add(dialNotTested(check+" "+hostOf(target.url), dest, err))
-			continue
-		}
-		r.add(withNamespacePolicies(egressProbeResult(target, dest, proxy, out, err, c.values, c.installed), c.k.namespace, policies))
+	rows, clock := box.probeTargets(ctx, targets, c.values, c.installed)
+	for _, row := range rows {
+		r.add(withNamespacePolicies(row, c.k.namespace, policies))
 	}
+	for _, row := range clock {
+		r.add(row)
+	}
+}
+
+// probeTargets tests each target from the Pod, and returns their rows and that of
+// the clock of the node. An HTTP server gets a request, and every answer passes.
+// The others get a TCP connection.
+func (t *toolbox) probeTargets(ctx context.Context, targets []egressTarget, values *chartValues, installed bool) (rows, clock []checkResult) {
+	addresses := map[string]egressTarget{}
+	var order, requests []string
+	for _, target := range targets {
+		host, port, err := hostPort(target.url)
+		if err != nil {
+			rows = append(rows, checkResult{check: "cluster egress", status: statusFail, detail: target.source + ": " + err.Error(), fix: "correct " + target.source})
+			continue
+		}
+		address := net.JoinHostPort(host, port)
+		if _, known := addresses[address]; known {
+			continue
+		}
+		addresses[address] = target
+		order = append(order, address)
+		if !target.tcp {
+			requests = append(requests, target.url)
+		}
+	}
+	answers, err := t.askEndpoints(ctx, requests)
+	if row, ok := answers[clockCheck]; ok {
+		clock = append(clock, row)
+	}
+
+	for _, address := range order {
+		target := addresses[address]
+		var row checkResult
+		switch {
+		case target.tcp:
+			row = t.dialTarget(ctx, target, address, values, installed)
+		case err != nil:
+			row = notAsked("cluster egress "+hostOf(target.url), address, err)
+		default:
+			row = answerResult(target, address, answers[address], values, installed)
+		}
+		if target.optional && row.status == statusFail {
+			row.status = statusWarn
+		}
+		rows = append(rows, row)
+	}
+	return rows, clock
+}
+
+// clockCheck is the row of askEndpoints that compares the clock of the node with
+// the servers.
+const clockCheck = "clock.skew"
+
+// errNoEndpointCheck means that the image of the Pod cannot send the requests.
+var errNoEndpointCheck = errors.New("the image of the release has no check of outbound addresses")
+
+// askEndpoints sends a request to each HTTP address from the Pod with
+// k8s-preflight: through the proxy and with the CAs that the Pod has from the
+// release. It returns a row for each host:port, and clockCheck. The request has
+// no path, user name or key. It returns ErrConnectionLost when kubectl could not
+// run the check in the Pod: that says nothing about the addresses.
+func (t *toolbox) askEndpoints(ctx context.Context, addresses []string) (map[string]checkResult, error) {
+	if len(addresses) == 0 {
+		return nil, nil
+	}
+	entries := make([]string, len(addresses))
+	for i, address := range addresses {
+		host, port, err := hostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		scheme, _, _ := strings.Cut(address, "://")
+		entries[i] = net.JoinHostPort(host, port) + "=" + scheme + "://" + net.JoinHostPort(host, port)
+	}
+
+	for attempt := 1; ; attempt++ {
+		out, err := t.output(ctx, "/usr/local/bin/k8s-preflight", "-phase", "health", "-format", "json", "-checks", "endpoints", "-endpoints", strings.Join(entries, ","))
+		results := preflightResults(out, err)
+		failed := slices.ContainsFunc(results, func(result checkResult) bool { return result.status == statusFail })
+		if failed && attempt < dialAttempts && sleep(ctx, dialRetryWait) == nil {
+			continue
+		}
+
+		rows := map[string]checkResult{}
+		for _, result := range results {
+			rows[strings.TrimPrefix(result.check, "endpoint.")] = result
+		}
+		if _, answered := rows[clockCheck]; answered {
+			return rows, nil
+		}
+		if refused, ok := rows["config"]; ok {
+			return nil, fmt.Errorf("%w: %s", errNoEndpointCheck, refused.detail)
+		}
+		return nil, fmt.Errorf("%w: %s", ErrConnectionLost, results[len(results)-1].detail)
+	}
+}
+
+// notAsked is the row of an address that askEndpoints could not test.
+func notAsked(check, address string, err error) checkResult {
+	if errors.Is(err, errNoEndpointCheck) {
+		return checkResult{check: check, status: statusNotChecked, detail: address + " is not tested: " + err.Error(), fix: upgradeForFacts}
+	}
+	return dialNotTested(check, address, err)
+}
+
+// answerResult is the row of a target that got a request.
+func answerResult(target egressTarget, address string, answer checkResult, values *chartValues, installed bool) checkResult {
+	host := hostOf(target.url)
+	result := checkResult{check: "cluster egress " + host, status: answer.status}
+	if answer.status != statusFail {
+		result.detail = "a Pod of the release reaches " + address + beforePolicies(installed)
+		return result
+	}
+
+	result.detail = fmt.Sprintf("a Pod of the release cannot reach %s, which %s names: %s%s", address, target.source, answer.detail, beforePolicies(installed))
+	result.fix = answer.fix
+	if installed && values.Advanced.NetworkPolicy.Enabled {
+		result.fix += ". When " + host + " or the proxy has a private address, list it in advanced.networkPolicy.allowedEgressCIDRs"
+	}
+	return result
+}
+
+// beforePolicies says what a probe before the install does not test.
+func beforePolicies(installed bool) string {
+	if installed {
+		return ""
+	}
+	return " (before the install: the NetworkPolicies of the release do not exist yet)"
+}
+
+func (t *toolbox) dialTarget(ctx context.Context, target egressTarget, address string, values *chartValues, installed bool) checkResult {
+	host, port, _ := net.SplitHostPort(address)
+	out, err := t.dial(ctx, host, port)
+	if errors.Is(err, ErrConnectionLost) {
+		return dialNotTested("cluster egress "+host, address, err)
+	}
+	return dialResult(target, address, out, err, values, installed)
 }
 
 // plannedPodTemplate returns the Pod template of a Deployment of the
@@ -217,10 +397,18 @@ func plannedPodTemplate(values *chartValues, deployment string) (podTemplate, er
 // Pods with component toolbox, the image pull Secrets and scheduling of the
 // api Pods, and the schema-runner image, which has nc. The NetworkPolicies of
 // the release give the toolbox the egress of the api, also to the addresses of
-// the Kubernetes API, which can serve the issuer too. The Pod mounts nothing
-// and has no service account token. It takes no priority class: the chart
-// makes the class, so before the install the cluster does not have it.
+// the Kubernetes API, which can serve the issuer too. The Pod has the outbound
+// proxy and the private CAs of the api, mounts nothing else and has no service
+// account token. It takes no priority class: the chart makes the class, so before
+// the install the cluster does not have it.
 func egressProbeManifest(release string, template podTemplate, values *chartValues) (map[string]any, error) {
+	api := cloudAccount{template: template}
+	if values.manifest != "" {
+		var err error
+		if api.configs, err = plannedConfig(values, name(release, "config")); err != nil {
+			return nil, err
+		}
+	}
 	schemaWait := namedContainer(template.Spec, "initContainers", "wait-for-schema")
 	image, pullPolicy, securityContext := schemaWait["image"], schemaWait["imagePullPolicy"], schemaWait["securityContext"]
 	if schemaWait == nil {
@@ -256,10 +444,26 @@ func egressProbeManifest(release string, template podTemplate, values *chartValu
 			"command":         []any{"sleep", "600"},
 			"securityContext": securityContext,
 			"resources": map[string]any{
-				"requests": map[string]any{"cpu": "10m", "memory": "16Mi"},
-				"limits":   map[string]any{"memory": "64Mi"},
+				"requests": map[string]any{"cpu": "10m", "memory": "32Mi"},
+				"limits":   map[string]any{"memory": "128Mi"},
 			},
 		}},
+	}
+	env := api.egressEnv(values.manifest == "")
+	if entry := api.containerEnv(namedContainer(template.Spec, "containers", "api"), "HTTP_PROXY", values.manifest == ""); entry != nil {
+		env = append(env, entry)
+	}
+	if len(env) > 0 {
+		spec["containers"].([]any)[0].(map[string]any)["env"] = env
+	}
+	metadata := map[string]any{"name": name(release, "egress-probe-"+hex.EncodeToString(suffix)), "labels": labels}
+	if volumes, mounts := api.trustVolume(); volumes != nil {
+		if bundle := values.Advanced.Trust.CABundle; bundle != "" {
+			metadata["annotations"] = map[string]string{plannedCAAnnotation: bundle}
+			addPlannedCA(volumes[0])
+		}
+		spec["volumes"] = volumes
+		spec["containers"].([]any)[0].(map[string]any)["volumeMounts"] = mounts
 	}
 	for _, key := range []string{"securityContext", "imagePullSecrets", "nodeSelector", "tolerations", "affinity"} {
 		if value, ok := template.Spec[key]; ok {
@@ -269,9 +473,38 @@ func egressProbeManifest(release string, template podTemplate, values *chartValu
 	return map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Pod",
-		"metadata":   map[string]any{"name": name(release, "egress-probe-"+hex.EncodeToString(suffix)), "labels": labels},
+		"metadata":   metadata,
 		"spec":       spec,
 	}, nil
+}
+
+// plannedConfig returns the data of a ConfigMap of the rendered chart in the form
+// of cloudAccount.configs.
+func plannedConfig(values *chartValues, configMap string) (map[string]map[string]any, error) {
+	document, err := (&helmPlan{Manifest: values.manifest}).document("ConfigMap", configMap)
+	if err != nil {
+		return nil, err
+	}
+	var object struct {
+		Data map[string]any `yaml:"data"`
+	}
+	if err := yaml.Unmarshal(document, &object); err != nil {
+		return nil, fmt.Errorf("decode ConfigMap %s: %w", configMap, err)
+	}
+	return map[string]map[string]any{"/" + configMap: object.Data}, nil
+}
+
+// plannedCAAnnotation holds advanced.trust.caBundle on a probe Pod, which can run
+// before the chart makes the ConfigMap with the bundle.
+const plannedCAAnnotation = "nullify.io/planned-ca-bundle"
+
+// addPlannedCA adds the file of plannedCAAnnotation to a projected volume.
+func addPlannedCA(volume any) {
+	fields, _ := volume.(map[string]any)
+	projected, _ := fields["projected"].(map[string]any)
+	sources, _ := projected["sources"].([]any)
+	projected["sources"] = append(sources, map[string]any{"downwardAPI": map[string]any{"items": []any{map[string]any{
+		"path": "planned-ca-bundle.pem", "fieldRef": map[string]any{"fieldPath": "metadata.annotations['" + plannedCAAnnotation + "']"}}}}})
 }
 
 // egressProbePod is the part of the probe Pod status that says whether it
@@ -303,12 +536,12 @@ type egressProbePod struct {
 // the toolbox of the Pod, or nil and the row that says why the Pod does not
 // run: a FAIL when the nodes cannot pull its image, a WARN otherwise, so
 // that a probe that cannot start never stops setup.
-func startEgressProbe(ctx context.Context, k *kube, manifest map[string]any) (*toolbox, checkResult) {
+func startEgressProbe(ctx context.Context, k *kube, managedRegistry string, manifest map[string]any) (*toolbox, checkResult) {
 	box, result := createEgressProbe(ctx, k, manifest)
 	if box == nil {
 		return nil, result
 	}
-	if result := box.waitEgressProbe(ctx, time.Now().Add(egressProbePodWait)); result.status != "" {
+	if result := box.waitEgressProbe(ctx, managedRegistry, time.Now().Add(egressProbePodWait)); result.status != "" {
 		box.stop(ctx)
 		return nil, result
 	}
@@ -334,12 +567,12 @@ func createEgressProbe(ctx context.Context, k *kube, manifest map[string]any) (*
 
 // waitEgressProbe waits until the probe Pod runs. It returns an empty result,
 // or the row that says why the Pod does not run.
-func (t *toolbox) waitEgressProbe(ctx context.Context, deadline time.Time) checkResult {
+func (t *toolbox) waitEgressProbe(ctx context.Context, managedRegistry string, deadline time.Time) checkResult {
 	var pullFailed time.Time
 	for {
 		var status egressProbePod
 		if err := t.k.getJSON(ctx, &status, "pod", t.pod); err == nil {
-			result, done := probePodState(status)
+			result, done := probePodState(status, managedRegistry)
 			if done && result.status == statusFail {
 				if pullFailed.IsZero() {
 					pullFailed = time.Now()
@@ -364,8 +597,9 @@ func (t *toolbox) waitEgressProbe(ctx context.Context, deadline time.Time) check
 }
 
 // probePodState returns done when the probe Pod runs (an empty result) or
-// cannot run (the result that says why).
-func probePodState(pod egressProbePod) (checkResult, bool) {
+// cannot run (the result that says why). managedRegistry is the registry of
+// the managed pull credentials, or "".
+func probePodState(pod egressProbePod, managedRegistry string) (checkResult, bool) {
 	for _, container := range pod.Status.ContainerStatuses {
 		if container.Ready {
 			return checkResult{}, true
@@ -379,10 +613,13 @@ func probePodState(pod egressProbePod) (checkResult, bool) {
 			for _, secret := range pod.Spec.ImagePullSecrets {
 				secrets = append(secrets, secret.Name)
 			}
+			fix := fmt.Sprintf("allow HTTPS (443) from the nodes to %s and check the image pull Secrets %s; or mirror the images (nullify selfhosted images mirror) and answer --image-registry",
+				hostOf("https://"+image), strings.Join(secrets, ", "))
+			if registry, _, _ := strings.Cut(image, "/"); managedRegistry != "" && registry == managedRegistry {
+				fix = imagePullAdvice(image, managedRegistry) + ", and that the nodes reach " + registry + " over HTTPS (443)"
+			}
 			return checkResult{check: "registry pull from the nodes", status: statusFail,
-				detail: fmt.Sprintf("the nodes cannot pull %s (%s: %s)", image, reason, container.State.Waiting.Message),
-				fix: fmt.Sprintf("allow HTTPS (443) from the nodes to %s and check the image pull Secrets %s; or mirror the images (nullify selfhosted images mirror) and answer --image-registry",
-					hostOf("https://"+image), strings.Join(secrets, ", "))}, true
+				detail: fmt.Sprintf("the nodes cannot pull %s (%s: %s)", image, reason, container.State.Waiting.Message), fix: fix}, true
 		case "CreateContainerConfigError", "CreateContainerError":
 			return checkResult{check: "cluster egress", status: statusWarn, detail: "the probe Pod cannot start: " + container.State.Waiting.Message}, true
 		}
@@ -393,90 +630,32 @@ func probePodState(pod egressProbePod) (checkResult, bool) {
 	return checkResult{}, false
 }
 
-// chartNoProxy are the names of the cluster that the chart adds to NO_PROXY.
-const chartNoProxy = ".svc,.cluster.local,"
-
-// probeDestination returns the host:port that the probe connects to: the
-// proxy of advanced.proxy.httpsProxy, unless advanced.proxy.noProxy names
-// the host, else the target itself.
-func probeDestination(target string, values *chartValues) (string, string, error) {
-	host, port, err := hostPort(target)
-	if err != nil {
-		return "", "", err
-	}
-	proxy := values.Advanced.Proxy.HTTPSProxy
-	if proxy == "" || noProxyMatches(chartNoProxy+values.Advanced.Proxy.NoProxy, host) {
-		return net.JoinHostPort(host, port), "", nil
-	}
-	parsed, err := url.Parse(proxy)
-	if err != nil || parsed.Hostname() == "" {
-		return "", "", fmt.Errorf("%w: advanced.proxy.httpsProxy is not a URL such as http://proxy.example.com:3128", ErrInvalidOption)
-	}
-	proxyPort := parsed.Port()
-	if proxyPort == "" {
-		proxyPort = map[string]string{"http": "80", "https": "443"}[parsed.Scheme]
-	}
-	return net.JoinHostPort(parsed.Hostname(), proxyPort), proxy, nil
-}
-
-// noProxyMatches reports whether a NO_PROXY list names host: the host, or a
-// domain that host is in (example.com and .example.com both match
-// api.example.com), or *.
-func noProxyMatches(list, host string) bool {
-	for _, entry := range strings.Split(list, ",") {
-		entry = strings.TrimPrefix(strings.TrimSpace(entry), ".")
-		if entry == "*" || entry != "" && (host == entry || strings.HasSuffix(host, "."+entry)) {
-			return true
-		}
-	}
-	return false
-}
-
-// egressProbeResult is the row of one target of the egress probe, with the
-// value to change when the connection fails.
-func egressProbeResult(target clusterEgressTarget, dest, proxy string, out []byte, err error, values *chartValues, installed bool) checkResult {
-	host := hostOf(target.url)
+// dialResult is the row of a target that got a TCP connection, with the value to
+// change when the connection fails.
+func dialResult(target egressTarget, dest string, out []byte, err error, values *chartValues, installed bool) checkResult {
+	host := hostOf(dest)
 	result := checkResult{check: "cluster egress " + host}
-	when := " (before the install: the NetworkPolicies of the release do not exist yet)"
-	if installed {
-		when = ""
-	}
 	if err == nil {
 		result.status = statusPass
-		result.detail = "a Pod of the release reaches " + dest + when
-		if proxy != "" {
-			result.detail = "a Pod of the release reaches the proxy " + dest + "; the proxy must allow " + host + ":443" + when
-		}
+		result.detail = "a Pod of the release reaches " + dest + beforePolicies(installed)
 		return result
 	}
 
 	result.status = statusFail
-	message := strings.TrimSpace(string(out) + " " + err.Error())
-	unresolved := strings.Contains(message, "bad address")
+	unresolved := strings.Contains(string(out)+" "+err.Error(), "bad address")
+	result.detail = fmt.Sprintf("a Pod of the release cannot reach %s, which %s names%s", dest, target.source, beforePolicies(installed))
 	switch {
-	case proxy != "" && unresolved:
-		result.detail = fmt.Sprintf("the cluster DNS does not resolve the proxy of advanced.proxy.httpsProxy (%s)", hostOf(proxy))
-		result.fix = "correct advanced.proxy.httpsProxy, or make the DNS of the cluster resolve " + hostOf(proxy)
-	case proxy != "":
-		result.detail = fmt.Sprintf("a Pod of the release cannot open a connection to the proxy %s, which advanced.proxy.httpsProxy names for %s", dest, host)
-		result.fix = "check advanced.proxy.httpsProxy. If the proxy is in your network, list its address in advanced.networkPolicy.allowedEgressCIDRs. " +
-			"If " + host + " needs no proxy, add it to advanced.proxy.noProxy"
-	case unresolved && target.direct:
-		result.detail = fmt.Sprintf("the cluster DNS does not resolve %s, which %s names", host, target.source)
-		result.fix = "check the host, and make the DNS of the cluster resolve it (a private zone of your cloud, or a CoreDNS forwarder to your resolvers). The release reaches it without advanced.proxy.httpsProxy"
+	case !target.direct && values.Advanced.Proxy.HTTPSProxy != "":
+		result.status = statusWarn
+		result.detail += "; with advanced.proxy.httpsProxy set, the release may reach it only through the proxy"
+		result.fix = "make sure that the proxy or the firewall allows " + dest
 	case unresolved:
 		result.detail = fmt.Sprintf("the cluster DNS does not resolve %s, which %s names", host, target.source)
-		result.fix = "make the DNS of the cluster resolve " + host + " (a CoreDNS forwarder to your resolvers), or set advanced.proxy.httpsProxy: <proxy URL> so that the proxy resolves it"
-	case target.direct:
-		result.detail = fmt.Sprintf("a Pod of the release cannot reach %s, which %s names%s", dest, target.source, when)
-		result.fix = "allow port " + portOf(dest) + " from the cluster nodes (and from the Pods, when they have their own security groups) to " + host + " in your firewall or security groups, and check the host and the port"
+		result.fix = "check the host, and make the DNS of the cluster resolve it (a private zone of your cloud, or a CoreDNS forwarder to your resolvers)"
 	case installed && privateEgressOnly(values, host):
-		result.detail = fmt.Sprintf("a Pod of the release cannot reach %s, which %s names", dest, target.source)
-		result.fix = "list the address of " + host + " in advanced.networkPolicy.allowedEgressCIDRs (the release NetworkPolicies admit no other address), or set advanced.proxy.httpsProxy"
+		result.fix = "list the address of " + host + " in advanced.networkPolicy.allowedEgressCIDRs (the release NetworkPolicies admit no other address)"
 	default:
-		result.detail = fmt.Sprintf("a Pod of the release cannot reach %s, which %s names%s", dest, target.source, when)
-		result.fix = "allow HTTPS (" + portOf(dest) + ") from the cluster nodes to " + host + " in your firewall or security groups, " +
-			"or set advanced.proxy.httpsProxy: <proxy URL> (and advanced.proxy.noProxy for the hosts of your network) in a values file and pass it with -f"
+		result.fix = "allow port " + portOf(dest) + " from the cluster nodes (and from the Pods, when they have their own security groups) to " + host + " in your firewall or security groups, and check the host and the port"
 	}
 	return result
 }

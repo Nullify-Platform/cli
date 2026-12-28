@@ -55,9 +55,9 @@ func TestTheAddressOfTheValuesIsTheOneThatSetupTests(t *testing.T) {
 	require.Contains(t, r.results, checkResult{check: "egress distribution.example.test", status: statusFail,
 		detail: tokenServiceValue + " of the release gives https://distribution.example.test, and the name distribution.example.test does not resolve",
 		fix:    "correct the address in " + tokenServiceValue + " of the release, or check the DNS of this machine and of the cluster"})
-	require.Contains(t, c.clusterEgressTargets(), clusterEgressTarget{name: "distribution", url: "https://distribution.example.test", source: tokenServiceValue})
-	require.Contains(t, c.outboundAddresses(""), SetupOutbound{Host: "distribution.example.test", Port: "443", From: fromBoth, Use: outboundUse["distribution"]})
-	require.NotContains(t, fmt.Sprint(r.results, c.clusterEgressTargets(), c.outboundAddresses("")), "distribution.eu.nullify.ai")
+	require.Contains(t, c.egressTargets(), egressTarget{url: "https://distribution.example.test", source: tokenServiceValue, use: useDistribution})
+	require.Contains(t, c.outboundAddresses(""), SetupOutbound{Host: "distribution.example.test", Port: "443", From: fromBoth, Use: useDistribution})
+	require.NotContains(t, fmt.Sprint(r.results, c.egressTargets(), c.outboundAddresses("")), "distribution.eu.nullify.ai")
 }
 
 func TestEgressFailureNamesTheProxyOfThisMachineAndOfTheCluster(t *testing.T) {

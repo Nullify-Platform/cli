@@ -34,7 +34,7 @@ func newGatewayCmd() *cobra.Command {
 		Use:   "gateway",
 		Short: "Route AI requests and inspect the Nullify AI Gateway",
 		Long: "Start a loopback AI Gateway proxy for external coding CLIs, execute commands with " +
-			"ephemeral gateway credentials, or verify AI Gateway connectivity and allowed models.",
+			"ephemeral gateway credentials, or verify AI Gateway connectivity and the models that you can use.",
 	}
 
 	gwCmd.AddCommand(
@@ -92,6 +92,7 @@ func newGatewayProxyCmd() *cobra.Command {
 				"provider":      provider,
 				"gatewayUrl":    tok.GatewayURL,
 				"allowedModels": tok.AllowedModels,
+				"servedModels":  tok.ServedModels,
 				"env":           env,
 			}
 			raw, err := json.Marshal(payload)
@@ -194,7 +195,7 @@ func newGatewayStatusCmd() *cobra.Command {
 
 	c := &cobra.Command{
 		Use:   "status",
-		Short: "Verify Nullify AI Gateway connectivity, token minting, and allowed models",
+		Short: "Verify Nullify AI Gateway connectivity, token minting, and the models that you can use",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 			mgr, err := gatewayTokenManagerFactory(ctx)
@@ -213,6 +214,7 @@ func newGatewayStatusCmd() *cobra.Command {
 				"userId":        tok.UserID,
 				"tenantId":      tok.TenantID,
 				"allowedModels": tok.AllowedModels,
+				"servedModels":  tok.ServedModels,
 			}
 			raw, err := json.Marshal(payload)
 			if err != nil {
@@ -231,8 +233,8 @@ func newGatewayStatusCmd() *cobra.Command {
 				if !tok.ExpiresAt.IsZero() {
 					fmt.Fprintf(w, "Token expires:  %s\n", tok.ExpiresAt.UTC().Format(time.RFC3339))
 				}
-				if len(tok.AllowedModels) > 0 {
-					fmt.Fprintf(w, "Allowed models: %s\n", output.Cell(strings.Join(tok.AllowedModels, ", "), 256))
+				if len(tok.ServedModels) > 0 {
+					fmt.Fprintf(w, "Models:         %s\n", output.Cell(strings.Join(tok.ServedModels, ", "), 256))
 				}
 				return nil
 			})

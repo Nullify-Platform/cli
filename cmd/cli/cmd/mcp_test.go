@@ -43,12 +43,10 @@ func (f *fakeNullify) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 
 	switch {
-	case r.URL.Host == "api.nullify.ai" && r.URL.Path == "/auth/refresh_token":
+	case r.URL.Host == "api.nullify.ai" && r.URL.Path == "/auth/native/refresh":
 		f.refreshes = append(f.refreshes, r.URL.Host)
 		f.live = "refreshed-token"
-		h := http.Header{}
-		h.Add("Set-Cookie", "access_token=refreshed-token; Max-Age=3600; Path=/; Secure; HttpOnly")
-		return reply(200, `{"expiresIn":3600}`, h)
+		return reply(200, `{"access_token":"refreshed-token","refresh_token":"refreshed","expiresIn":3600}`, nil)
 	case r.URL.Host == "api.nullify.ai" && r.URL.Path == "/admin/installations":
 		f.lists++
 		if f.listStatus != 0 {

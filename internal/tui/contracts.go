@@ -154,17 +154,17 @@ type IDEDiagnostic struct {
 
 // BudgetStatus describes the authenticated user's personal AI spend and limits for the status bar and Home dashboard.
 type BudgetStatus struct {
-	DailySpentCents   int64
-	DailyLimitCents   int64
-	MonthlySpentCents int64
-	MonthlyLimitCents int64
-	SoftWarning       bool
-	HardBlocked       bool
+	DailySpentMicrocredits   int64
+	DailyLimitMicrocredits   int64
+	MonthlySpentMicrocredits int64
+	MonthlyLimitMicrocredits int64
+	SoftWarning              bool
+	HardBlocked              bool
 	// Label overrides the formatted short status-bar indicator when non-empty.
 	Label string
 }
 
-// FormatShort returns a compact status bar summary such as "AI $4.20/$25" or "AI LIMIT".
+// FormatShort returns a compact status bar summary such as "AI 4.2/25 credits" or "AI LIMIT".
 func (b BudgetStatus) FormatShort() string {
 	if b.Label != "" {
 		return b.Label
@@ -172,33 +172,33 @@ func (b BudgetStatus) FormatShort() string {
 	if b.HardBlocked {
 		return "AI LIMIT"
 	}
-	if b.DailyLimitCents > 0 {
-		pct := int((b.DailySpentCents * 100) / b.DailyLimitCents)
-		out := fmt.Sprintf("AI $%s/$%s (%d%%)", formatCents(b.DailySpentCents), formatCents(b.DailyLimitCents), pct)
+	if b.DailyLimitMicrocredits > 0 {
+		pct := int((b.DailySpentMicrocredits * 100) / b.DailyLimitMicrocredits)
+		out := fmt.Sprintf("AI %s/%s credits (%d%%)", output.CreditAmount(b.DailySpentMicrocredits), output.CreditAmount(b.DailyLimitMicrocredits), pct)
 		if b.SoftWarning {
 			return out + " !"
 		}
 		return out
 	}
-	if b.MonthlyLimitCents > 0 {
-		pct := int((b.MonthlySpentCents * 100) / b.MonthlyLimitCents)
-		out := fmt.Sprintf("AI $%s/$%s/mo (%d%%)", formatCents(b.MonthlySpentCents), formatCents(b.MonthlyLimitCents), pct)
+	if b.MonthlyLimitMicrocredits > 0 {
+		pct := int((b.MonthlySpentMicrocredits * 100) / b.MonthlyLimitMicrocredits)
+		out := fmt.Sprintf("AI %s/%s credits/mo (%d%%)", output.CreditAmount(b.MonthlySpentMicrocredits), output.CreditAmount(b.MonthlyLimitMicrocredits), pct)
 		if b.SoftWarning {
 			return out + " !"
 		}
 		return out
 	}
-	if b.DailySpentCents > 0 {
-		return fmt.Sprintf("AI $%s today", formatCents(b.DailySpentCents))
+	if b.DailySpentMicrocredits > 0 {
+		return "AI " + output.Credits(b.DailySpentMicrocredits) + " today"
 	}
 	return ""
 }
 
 // FormatMeter renders a compact bar meter for the Home dashboard.
 func (b BudgetStatus) FormatMeter() string {
-	spent, limit, period := b.DailySpentCents, b.DailyLimitCents, "daily"
-	if limit <= 0 && b.MonthlyLimitCents > 0 {
-		spent, limit, period = b.MonthlySpentCents, b.MonthlyLimitCents, "monthly"
+	spent, limit, period := b.DailySpentMicrocredits, b.DailyLimitMicrocredits, "daily"
+	if limit <= 0 && b.MonthlyLimitMicrocredits > 0 {
+		spent, limit, period = b.MonthlySpentMicrocredits, b.MonthlyLimitMicrocredits, "monthly"
 	}
 	if limit <= 0 {
 		return b.FormatShort()
@@ -213,17 +213,7 @@ func (b BudgetStatus) FormatMeter() string {
 	case b.SoftWarning:
 		status = " · warning"
 	}
-	return fmt.Sprintf("[%s] $%s/$%s %s (%d%%)%s", bar, formatCents(spent), formatCents(limit), period, pct, status)
-}
-
-func formatCents(cents int64) string {
-	if cents < 0 {
-		cents = 0
-	}
-	if cents%100 == 0 {
-		return fmt.Sprintf("%d", cents/100)
-	}
-	return fmt.Sprintf("%.2f", float64(cents)/100)
+	return fmt.Sprintf("[%s] %s/%s credits %s (%d%%)%s", bar, output.CreditAmount(spent), output.CreditAmount(limit), period, pct, status)
 }
 
 // HomeSection is a persona-scoped dashboard row shown in the Home view (F3).

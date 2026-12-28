@@ -67,6 +67,7 @@ Use `nullify org use` to change the organization where policy permits it.
   "host": "acme.nullify.ai",
   "org": "acme",
   "minimumVersion": "0.34.0",
+  "caBundle": "/etc/ssl/corp-ca.pem",
   "permissions": {
     "allow": ["Bash(npm test)"],
     "ask": ["Bash(git push:*)"],
@@ -98,6 +99,7 @@ Use `nullify org use` to change the organization where policy permits it.
 | `host` | string | The only Nullify host the CLI uses. `--host`, `NULLIFY_HOST` and `auth login --host` with another host are refused. |
 | `org` | string | The only organisation (name or id). `--org` and `nullify org use` with another organisation are refused. |
 | `minimumVersion` | semver string | Below this version the CLI refuses to run any command except `version`, `update` and `doctor`, and says to run `nullify update`. |
+| `caBundle` | string | Absolute path of a PEM file of extra certificate authorities that the CLI trusts next to the system ones, for a self-hosted installation or a proxy with a private certificate authority. `--ca-bundle` and `NULLIFY_CA_BUNDLE` come first, and the file that a person saved at sign-in comes last. |
 | `permissions.allow` / `ask` / `deny` | rule strings | Same syntax as user settings (`Bash(...)`, `Read(...)`, `Edit(...)`). Managed `deny` and `ask` rules always apply first. |
 | `permissions.defaultMode` | `default` or `plan` | The mode at start. `acceptEdits` is refused here when `disableBypassPermissionsMode` is set. |
 | `permissions.disableBypassPermissionsMode` | `"disable"` | Turns off every mode that skips approval: today `acceptEdits` (Shift+Tab skips it, `--permission-mode acceptEdits` is refused), and any such mode added later. |
@@ -176,7 +178,8 @@ Windows); the tests compare the printed payloads with those files.
   machine first (Codex documents `command_windows`, a Windows-only override, but not its shell).
 - MCP server: the CLI prints two variants: A names the hosted Nullify MCP server (`--mcp-url`, default
   `https://api.nullify.ai/mcp`), B the local server, `<path> mcp serve`. It probes the hosted URL and says which
-  variant to deploy. The probe is an unauthenticated MCP `initialize` POST to the URL: a 401 whose
+  variant to deploy. For a self-hosted installation, which has no hosted server, it sends no probe and prints only
+  the local variant. The probe is an unauthenticated MCP `initialize` POST to the URL: a 401 whose
   `WWW-Authenticate` header carries `resource_metadata` means the hosted server is on; any other answer (today a 404,
   because the server is off) means the local server, with a warning that names the answer. `nullify integrate`
   (unmanaged), `nullify init` and `nullify doctor --managed` use the same probe; in `doctor --managed` the local

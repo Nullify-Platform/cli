@@ -123,7 +123,7 @@ func TestDownloadDBSnapshot(t *testing.T) {
 				require.Empty(t, entries)
 				return
 			}
-			_, err = verifyDBSnapshot(trust.KeySet{f.signer.key}, testNow, result.Descriptor, "vulndb", "")
+			_, err = verifyDBSnapshot(f.keys(), testNow, result.Descriptor, "vulndb", "")
 			require.NoError(t, err)
 			_, err = s.downloadDBSnapshot(t.Context(), client, tt.version, dir)
 			require.ErrorIs(t, err, ErrOutputExists)

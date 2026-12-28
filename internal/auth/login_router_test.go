@@ -307,7 +307,7 @@ func TestRefreshTokenKeepsRouterSelection(t *testing.T) {
 	require.NoError(t, err)
 	got := creds[RouterHost]
 	require.Equal(t, "new-id-token", got.AccessToken)
-	require.Equal(t, "rt", got.RefreshToken)
+	require.Equal(t, "new-refresh", got.RefreshToken)
 	require.Equal(t, "acme.nullify.ai", got.DataHost)
 	require.Equal(t, "acme", got.Installation)
 	require.Equal(t, map[string]string{"githubOwnerId": "7"}, got.QueryParameters)
@@ -315,7 +315,7 @@ func TestRefreshTokenKeepsRouterSelection(t *testing.T) {
 
 func TestRefreshTokenKeepsTheLoginsQueryParameters(t *testing.T) {
 	newAuthServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"accessToken":"new","expiresIn":60}`))
+		_, _ = w.Write([]byte(`{"access_token":"new","expiresIn":60}`))
 	})
 	require.NoError(t, SaveHostCredentials("acme.nullify.ai", HostCredentials{
 		AccessToken:     "old",

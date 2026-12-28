@@ -24,7 +24,7 @@ func writeReleaseKeyFile(t *testing.T) string {
 	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "release-keys.pem")
-	block := &pem.Block{Type: "PUBLIC KEY", Headers: map[string]string{trust.HeaderNotBefore: "2026-01-01T00:00:00Z"}, Bytes: der}
+	block := &pem.Block{Type: "PUBLIC KEY", Headers: map[string]string{trust.HeaderPurpose: string(trust.PurposeRelease), trust.HeaderNotBefore: "2026-01-01T00:00:00Z"}, Bytes: der}
 	require.NoError(t, os.WriteFile(path, pem.EncodeToMemory(block), 0o600))
 	return path
 }

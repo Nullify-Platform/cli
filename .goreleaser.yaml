@@ -5,6 +5,7 @@ project_name: nullify
 before:
   hooks:
     - go mod tidy
+    - go run ./scripts/notices ./cmd/cli THIRD_PARTY_NOTICES
 
 builds:
   - main: ./cmd/cli
@@ -40,6 +41,7 @@ archives:
     files:
       - LICENSE*
       - README*
+      - THIRD_PARTY_NOTICES
 
 nfpms:
   - id: packages
@@ -69,6 +71,12 @@ nfpms:
           mode: 0755
           owner: root
           group: root
+      - src: THIRD_PARTY_NOTICES
+        dst: /opt/nullify/THIRD_PARTY_NOTICES
+        file_info:
+          mode: 0644
+          owner: root
+          group: root
       - src: /opt/nullify/bin/nullify
         dst: /usr/bin/nullify
         type: symlink
@@ -79,6 +87,7 @@ checksum:
   # workflow. checksums.txt covers them too.
   extra_files:
     - glob: '{{ envOrDefault "NULLIFY_INSTALLERS_DIR" "./installers" }}/*'
+    - glob: THIRD_PARTY_NOTICES
 
 signs:
   # Keyless Sigstore signature of checksums.txt, with the GitHub Actions OIDC
@@ -116,5 +125,6 @@ release:
   prerelease: auto
   extra_files:
     - glob: '{{ envOrDefault "NULLIFY_INSTALLERS_DIR" "./installers" }}/*'
+    - glob: THIRD_PARTY_NOTICES
   footer: |
     {{ envOrDefault "NULLIFY_SIGNING_NOTES" "" }}

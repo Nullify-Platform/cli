@@ -31,7 +31,7 @@ const attachSizePoll = 500 * time.Millisecond
 
 func newAgentStartCmd() *cobra.Command {
 	var in agentsession.StartInput
-	var budgetUSD float64
+	var budgetCredits float64
 	var ttl, timeout time.Duration
 	var wait, asJSON bool
 	cmd := &cobra.Command{
@@ -44,7 +44,7 @@ func newAgentStartCmd() *cobra.Command {
 			"With --wait the command ends when the session ends: exit code 0 when it completed, 1 when it did not. " +
 			"The session goes on when you stop waiting.\n\n" +
 			"When the answer to the start is lost, the command says that the session may be running and does not try again. Check 'nullify agent list' before you start it again.\n\n" + agentSessionExitCodes,
-		Example: "  nullify agent start --repo acme/api --prompt \"fix the flaky login test\" --budget-usd 5\n" +
+		Example: "  nullify agent start --repo acme/api --prompt \"fix the flaky login test\" --budget-credits 5\n" +
 			"  nullify agent start --host-id host-01JFQ --cwd /srv/work/api --agent claude-code --token-source customer --prompt \"run the test suite\"\n" +
 			"  nullify agent start --repo acme/api --size large --chrome-profile qa --template dep-upgrade --wait --json\n" +
 			"  nullify agent start --repo acme/api < task.md",
@@ -62,8 +62,8 @@ func newAgentStartCmd() *cobra.Command {
 			if strings.TrimSpace(in.Cwd) != "" && strings.TrimSpace(in.HostID) == "" {
 				return usageError("--cwd requires --host-id")
 			}
-			if budgetUSD < 0 || budgetUSD > math.MaxInt32 {
-				return usageError("invalid --budget-usd %v", budgetUSD)
+			if math.IsNaN(budgetCredits) || budgetCredits < 0 || budgetCredits > math.MaxInt32 {
+				return usageError("invalid --budget-credits %v", budgetCredits)
 			}
 			if ttl < 0 || ttl.Seconds() > math.MaxInt32 {
 				return usageError("invalid --ttl %s", ttl)
@@ -71,10 +71,10 @@ func newAgentStartCmd() *cobra.Command {
 			if timeout < 0 || timeout > 0 && !wait {
 				return usageError("--timeout must be positive and needs --wait")
 			}
-			in.BudgetCents = int64(math.Round(budgetUSD * 100))
+			in.BudgetMicrocredits = int64(math.Round(budgetCredits*100)) * output.MicrocreditsPerCredit / 100
 			in.TTLSeconds = int32(ttl.Seconds())
-			if cmd.Flags().Changed("budget-usd") && in.BudgetCents == 0 {
-				return usageError("--budget-usd must be at least 0.01")
+			if cmd.Flags().Changed("budget-credits") && in.BudgetMicrocredits == 0 {
+				return usageError("--budget-credits must be at least 0.01")
 			}
 			if cmd.Flags().Changed("ttl") && in.TTLSeconds == 0 {
 				return usageError("--ttl must be at least 1s")
@@ -148,7 +148,7 @@ func newAgentStartCmd() *cobra.Command {
 	cmd.Flags().StringVar(&in.TokenSource, "token-source", "", "where AI tokens come from: nullify or customer")
 	cmd.Flags().StringVar(&in.Size, "size", "", "sandbox size: small, medium, large or xlarge")
 	cmd.Flags().StringVar(&in.ChromeProfile, "chrome-profile", "", "persistent Chrome profile name for browser tools")
-	cmd.Flags().Float64Var(&budgetUSD, "budget-usd", 0, "most to spend on AI, in US dollars (default: the limit of your organization)")
+	cmd.Flags().Float64Var(&budgetCredits, "budget-credits", 0, "most to spend on AI, in credits (default: the limit of your organization)")
 	cmd.Flags().DurationVar(&ttl, "ttl", 0, "longest time the session may run, such as 90m (default: the limit of your organization)")
 	cmd.Flags().BoolVar(&wait, "wait", false, "wait until the session ends")
 	cmd.Flags().DurationVar(&timeout, "timeout", 0, "with --wait, stop waiting after this time and exit with 3; the session goes on")

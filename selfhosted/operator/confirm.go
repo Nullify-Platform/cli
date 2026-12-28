@@ -58,22 +58,38 @@ func (k *kube) printConfirmation(ctx context.Context, w io.Writer) error {
 
 // printedFlags are the flags whose value commandLine prints: names, addresses of
 // files and times, never a credential.
-var printedFlags = []string{
-	"admin-email", "admin-group", "ai-model", "ai-providers", "app-dir", "arch", "aws-role-arn", "backup", "backup-dir", "backup-recipient",
-	"backup-recipient-new", "bedrock-models", "bedrock-region", "bitbucket-workspace-id", "bitbucket-workspace-name", "bucket-prefix", "ca-bundle",
-	"chart", "connectivity", "customer", "dex-github-org", "dex-secret-name", "dir", "dist-url", "domain", "features", "file", "from", "gateway-parent",
-	"generated-secret", "github-app-id", "github-app-name", "github-app-slug", "github-base-url", "github-client-id", "github-installation-id", "github-org", "github-owner-id",
+var printedFlags = append([]string{
+	"admin-email", "admin-group", "ai-providers", "app-dir", "arch", "aws-role-arn", "azure-client-id", "azure-collection-url", "azure-devops-client-id", "azure-identity-tenant-id",
+	"azure-organization-id", "azure-organization-name", "azure-storage-account", "azure-tenant-id", "backup", "backup-dir", "backup-recipient",
+	"backup-recipient-new", "bitbucket-workspace-id", "bitbucket-workspace-name", "bucket-prefix", "ca-bundle",
+	"chart", "connectivity", "customer", "dex-github-org", "dex-secret-name", "dir", "dist-url", "domain", "features", "file", "for", "from", "from-step", "gateway-parent", "gcp-service-account", "gcs-signer-email",
+	"generated-secret", "github-app-id", "github-app-name", "github-app-slug", "github-base-url", "github-client-id", "github-org", "github-owner-id",
 	"github-owner-type", "gitlab-group-id", "gitlab-group-name", "gitlab-oauth-client-id", "gitlab-signin-client-id", "host", "identity-mode",
 	"image-pull-secret", "image-registry", "ingress-class", "ingress-mode", "ingress-peer-cidrs", "ingress-peer-namespace", "install",
 	"install-key-file", "jobs-namespace", "keys-secret", "kube-api-cidrs", "kube-context", "kubeconfig", "license", "license-file", "license-secret",
-	"listen", "log-lines", "model-large", "model-small", "model-standard", "name", "namespace", "object-store-auth", "object-store-cidr", "object-store-mode",
-	"object-store-provider", "object-store-region", "observability-mode", "oidc-client-id", "oidc-issuer", "org", "output", "page-file", "plane", "platform",
+	"listen", "log-lines", "model-fast", "model-large", "model-small", "model-standard", "name", "namespace", "object-store-auth", "object-store-cidr", "object-store-mode",
+	"object-store-provider", "object-store-region", "observability-mode", "oidc-client-id", "oidc-issuer", "org", "output", "package-mirror-cargo", "package-mirror-composer", "package-mirror-go",
+	"package-mirror-maven", "package-mirror-npm", "package-mirror-nuget", "package-mirror-pypi", "package-mirror-rubygems", "page-file", "plane", "platform", "point-in-time",
 	"postgres-auth", "postgres-aws-region", "postgres-ca-file", "postgres-host", "postgres-master-user", "postgres-mode", "postgres-owner-user",
-	"postgres-port", "postgres-provider", "postgres-ssl-mode", "private-ca-file", "private-cidrs", "recipient", "region", "release", "release-cache", "release-key-file",
+	"postgres-port", "postgres-provider", "postgres-ssl-mode", "private-ca-file", "private-cidrs", "public-github-token-secret", "recipient", "region", "release", "release-cache", "release-key-file",
 	"replace-installation", "sandbox-dns-ip", "sandbox-runtime-class", "sandbox-security-group-ids", "sbom-image-mirror", "scm", "scm-ca-file",
-	"scm-cidrs", "secret", "secret-name", "secrets-key", "since", "stamp", "tail", "temporal-address", "test-timeout", "timeout", "tls-issuer",
+	"scm-cidrs", "scm-host", "secret", "secret-name", "secrets-key", "service-account", "since", "stamp", "tail", "temporal-address", "tenant", "test-timeout", "timeout", "tls-issuer",
 	"tls-mode", "to", "tool", "values", "values-output", "version", "vulndb-bundle-version", "wait-browser", "wait-install", "watch", "webhook-allow-from",
 	"webhook-host", "webhook-ingress-class", "webhooks",
+}, printedAIFlags()...)
+
+// printedAIFlags are the flags of the AI providers that hold no credential. A
+// mistake in the headers can hold one.
+func printedAIFlags() []string {
+	var names []string
+	for id, kind := range aiKinds {
+		for _, q := range (&answers{}).aiQuestions(aiKindID(id)) {
+			if q.flag != kind.flag("headers") {
+				names = append(names, q.flag)
+			}
+		}
+	}
+	return names
 }
 
 // urlPattern matches the address of a server in a text.

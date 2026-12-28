@@ -406,7 +406,7 @@ func TestTOCScriptDrainsStdinWithoutDeadlock(t *testing.T) {
 
 func TestTOCScriptEmitsMarkerWhenStdinStaysOpen(t *testing.T) {
 	binDir := t.TempDir()
-	stub := "#!/bin/sh\nhead -c 16 >/dev/null\nprintf '215; 1259 16385 TABLE public findings owner\\n'\n"
+	stub := "#!/bin/sh\ndd bs=1 count=16 >/dev/null 2>&1\nprintf '215; 1259 16385 TABLE public findings owner\\n'\n"
 	require.NoError(t, os.WriteFile(filepath.Join(binDir, "pg_restore"), []byte(stub), 0o700))
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

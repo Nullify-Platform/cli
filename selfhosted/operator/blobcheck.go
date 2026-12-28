@@ -7,6 +7,7 @@ import (
 	"io"
 	"os/exec"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -30,12 +31,19 @@ func toolboxBlobEnv(values *chartValues) []any {
 	return []any{map[string]any{"name": envBlobPresignEndpoint, "value": values.facts.Blob.Endpoint}}
 }
 
-// checkBlobStore checks that the object store supports what the platform
-// needs: conditional writes (If-None-Match and If-Match, which the work leases
-// and outboxes rely on) and presigned GET and PUT URLs. It runs the object
-// store checks of k8s-preflight in a toolbox Pod with the configuration and
-// the identity of the api.
-func checkBlobStore(ctx context.Context, k *kube, values *chartValues, r *report) {
+const (
+	// blobFeatures checks that the object store supports what the platform
+	// needs: conditional writes (If-None-Match and If-Match, which the work
+	// leases and outboxes rely on) and presigned GET and PUT URLs.
+	blobFeatures = "objectstore"
+	// blobSample looks for the newest files that the database names, and warns
+	// with the number that the object store does not have.
+	blobSample = "objects"
+)
+
+// checkBlobStore runs groups of the object store checks of k8s-preflight in a
+// toolbox Pod with the configuration and the identity of the api.
+func checkBlobStore(ctx context.Context, k *kube, values *chartValues, r *report, groups ...string) {
 	box, err := startToolboxMode(ctx, k, values, toolboxWorkload)
 	if err != nil {
 		r.add(checkResult{check: blobCheck, status: statusFail, detail: err.Error(), fix: "nullify selfhosted status; the toolbox Pod runs the schema-runner image of the api Deployment"})
@@ -43,7 +51,7 @@ func checkBlobStore(ctx context.Context, k *kube, values *chartValues, r *report
 	}
 	defer box.stop(ctx)
 
-	out, err := box.output(ctx, "/usr/local/bin/k8s-preflight", "-phase", "health", "-format", "json", "-checks", "objectstore")
+	out, err := box.output(ctx, "/usr/local/bin/k8s-preflight", "-phase", "health", "-format", "json", "-checks", strings.Join(groups, ","))
 	for _, result := range preflightResults(out, err) {
 		r.add(result)
 	}

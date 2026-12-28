@@ -116,7 +116,7 @@ func checkGitHubRelay(ctx context.Context, k *kube, r *report) {
 	all := &report{table: true}
 	checkGitHubApp(ctx, k, values, all)
 	for _, result := range all.results {
-		if result.check == githubWebhookCheck || result.check == githubDeliveriesCheck || result.status != statusPass {
+		if isCheckOf(result.check, githubWebhookCheck) || isCheckOf(result.check, githubDeliveriesCheck) || result.status != statusPass {
 			r.add(result)
 		}
 	}

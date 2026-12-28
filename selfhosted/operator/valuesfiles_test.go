@@ -2,6 +2,8 @@ package operator
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -87,7 +89,7 @@ func setupWithFlags(t *testing.T, responses []response, args ...string) *setupRu
 
 var eksAnswerFlags = []string{
 	"--domain", "acme.example", "--tls-mode", "upstream", "--ai-providers", "fireworks", "--fireworks-api-key", "fw-key",
-	"--dex-github-org", "acme", "--github-app-id", "1", "--github-client-id", "Iv1", "--github-owner-id", "2", "--github-installation-id", "3",
+	"--dex-github-org", "acme", "--github-app-id", "1", "--github-client-id", "Iv1", "--github-owner-id", "2",
 	"--github-private-key", "file:app.pem", "--github-webhook-secret", "hook", "--github-client-secret", "client",
 	"--admin-email", "admin@acme.example", "--kube-api-cidrs", "10.0.0.1/32", "--postgres-temporal-password", "temporal",
 }
@@ -134,7 +136,17 @@ func TestSetupMakesNoSecretThatTheFilesReplace(t *testing.T) {
 // finished the step secrets.
 func TestSetupMakesTheSecretOfAChangedAnswer(t *testing.T) {
 	first := []string{githubAppSecret, dexConnectorSecret, aiSecret, "nullify-temporal-postgres"}
-	var made []response
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	appKey := encodeRSAKeyPEM(t, key)
+	flags := append(slices.Clone(eksAnswerFlags), "--github-app-slug", "nullify", "--github-owner-type", "Organization")
+	flags[slices.Index(flags, "--github-private-key")+1] = "file:" + writeRSAKey(t, key)
+	made := []response{
+		secretGetResponse(githubAppSecret, map[string]string{"private-key": appKey, "webhook-secret": "hook", "client-secret": "client"}),
+		secretGetResponse(dexConnectorSecret, map[string]string{"GITHUB_CLIENT_SECRET": "client"}),
+		secretGetResponse(aiSecret, map[string]string{"fireworks-api-key": "fw-key"}),
+		secretGetResponse("nullify-temporal-postgres", map[string]string{temporalPasswordKey: "temporal"}),
+	}
 	for _, name := range first {
 		made = append(made, response{match: "kubectl*get secret " + name + " *", out: "secret/" + name + "\n"})
 	}
@@ -150,7 +162,7 @@ func TestSetupMakesTheSecretOfAChangedAnswer(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := setupWithFlags(t, made, append(slices.Clone(eksAnswerFlags), tt.args...)...)
+			r := setupWithFlags(t, made, append(slices.Clone(flags), tt.args...)...)
 			r.state = &setupState{Steps: map[string]string{setupStepSecrets: stepDone}}
 
 			_, err := r.answerValues(t.Context(), []string{writeOverlay(t, eksOverlay)})
@@ -301,4 +313,39 @@ func TestSetupAddsTheServiceAddressToTheCIDRsOfTheFiles(t *testing.T) {
 	require.NoError(t, err)
 	cidrs, _ := valuesAt(merged, "advanced.networkPolicy.kubeAPICIDRs")
 	require.Equal(t, []any{"10.0.32.0/20", "172.20.0.1/32", "fd00::1/128"}, cidrs)
+}
+
+func TestRolesOfTheValuesFiles(t *testing.T) {
+	const mapped = "identity: {roleMapping: [{group: admins, role: admin}, {group: security, role: auditor}]}\n"
+	group := func(name, role string) map[string]any { return map[string]any{"group": name, "role": role} }
+	for _, tt := range []struct {
+		name         string
+		files        string
+		args         []string
+		wantRole     string
+		wantAnswered bool
+		wantMapping  any
+	}{
+		{name: "no identity in the files", files: "domain: a.example\n"},
+		{name: "a default role", files: "identity: {defaultRole: member}\n", wantRole: "member"},
+		{name: "a mapping without a default role", files: mapped, wantRole: defaultRoleNone, wantAnswered: true},
+		{name: "a member group beside the groups of the files", files: mapped, args: []string{"--member-group", "developers"}, wantRole: defaultRoleNone, wantAnswered: true,
+			wantMapping: []any{group("admins", "admin"), group("security", "auditor"), group("developers", "member")}},
+		{name: "another administrator group", files: mapped, args: []string{"--admin-group", "owners", "--member-group", "developers"}, wantRole: defaultRoleNone, wantAnswered: true,
+			wantMapping: []any{group("security", "auditor"), group("owners", "admin"), group("developers", "member")}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var files map[string]any
+			require.NoError(t, yaml.Unmarshal([]byte(tt.files), &files))
+			r := setupWithFlags(t, nil, tt.args...)
+
+			r.a.prefillFromValues(files)
+			overrides := r.a.flagOverrides(r.cmd.Flags(), files, map[string]any{})
+
+			require.Equal(t, tt.wantRole, r.a.defaultRole)
+			require.Equal(t, tt.wantAnswered, r.a.valuesAnswered["member-group"])
+			mapping, _ := valuesAt(overrides, roleMappingPath)
+			require.Equal(t, tt.wantMapping, mapping)
+		})
+	}
 }

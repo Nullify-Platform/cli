@@ -39,12 +39,22 @@ func chartScripts(ctx context.Context, k *kube, chart chartSource) (string, func
 		return dir, cleanup, nil
 	}
 
+	pulled, err := pullChart(ctx, chart, dir)
+	if err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return pulled, cleanup, nil
+}
+
+// pullChart pulls the chart of an OCI reference into dir and returns the
+// directory of the chart.
+func pullChart(ctx context.Context, chart chartSource, dir string) (string, error) {
 	args := append([]string{"pull", chart.ref, "--untar", "--untardir", dir}, chart.versionArgs()...)
 	if _, err := capture(ctx, nil, "helm pull", "helm", args...); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("pull chart %s: %w", chart.ref, err)
+		return "", fmt.Errorf("pull chart %s: %w", chart.ref, err)
 	}
-	return filepath.Join(dir, "nullify"), cleanup, nil
+	return filepath.Join(dir, "nullify"), nil
 }
 
 // scriptChartHint says where the CLI takes the operator scripts from.
@@ -55,6 +65,9 @@ const scriptChartHint = "the operator scripts of the chart run on this machine w
 // context. The scripts call kubectl and helm without a context flag, so they
 // get a kubeconfig that holds only that context.
 func runChartScript(ctx context.Context, k *kube, chartDir, script string, args ...string) error {
+	if err := requireTools("bash"); err != nil {
+		return err
+	}
 	path := filepath.Join(chartDir, "scripts", script)
 	if _, err := os.Stat(path); err != nil {
 		return fmt.Errorf("%w: the chart has no scripts/%s: %w", ErrInvalidOption, script, err)

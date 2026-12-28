@@ -1,7 +1,6 @@
 package chat
 
 import (
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,59 +61,11 @@ func readBranch(headPath string) string {
 // remote becomes dev.azure.com/<organization>/<project>/_git/<name> in every form (HTTPS, SSH and the old
 // visualstudio.com host), because Nullify binds an Azure repository only when its organization matches.
 func RemoteName(remote string) string {
-	var host, path string
-	switch {
-	case strings.Contains(remote, "://"):
-		u, err := url.Parse(remote)
-		if err != nil {
-			return ""
-		}
-		host, path = u.Hostname(), u.Path
-	case strings.Contains(remote, ":"):
-		hostPart, pathPart, _ := strings.Cut(remote, ":")
-		if at := strings.LastIndex(hostPart, "@"); at >= 0 {
-			hostPart = hostPart[at+1:]
-		}
-		if len(hostPart) <= 1 {
-			return ""
-		}
-		host, path = hostPart, pathPart
-	default:
+	parsed, ok := lib.ParseRemote(remote)
+	if !ok {
 		return ""
 	}
-
-	path = strings.TrimSuffix(strings.Trim(path, "/"), ".git")
-	if host == "" || path == "" {
-		return ""
-	}
-	host = strings.ToLower(host)
-	if azureHost, azurePath, ok := azureRemote(host, path); ok {
-		host, path = azureHost, azurePath
-	}
-	return SafeLine(host + "/" + path)
-}
-
-// azureRemote returns the dev.azure.com form of an Azure DevOps remote. ok is false for a host that is not Azure
-// DevOps, or a path that does not name an organization, a project and a repository.
-func azureRemote(host, path string) (string, string, bool) {
-	parts := strings.Split(path, "/")
-	switch {
-	case host == "ssh.dev.azure.com" || host == "vs-ssh.visualstudio.com":
-		if len(parts) != 4 || parts[0] != "v3" {
-			return "", "", false
-		}
-		return "dev.azure.com", parts[1] + "/" + parts[2] + "/_git/" + parts[3], true
-	case strings.HasSuffix(host, ".visualstudio.com"):
-		organization := strings.TrimSuffix(host, ".visualstudio.com")
-		if strings.EqualFold(parts[0], "DefaultCollection") {
-			parts = parts[1:]
-		}
-		if len(parts) != 3 || parts[1] != "_git" {
-			return "", "", false
-		}
-		return "dev.azure.com", organization + "/" + strings.Join(parts, "/"), true
-	}
-	return "", "", false
+	return SafeLine(parsed.Hostname() + "/" + strings.Join(parsed.Path, "/"))
 }
 
 // PromptContext is what the extra system prompt tells Nullify about the terminal session.
