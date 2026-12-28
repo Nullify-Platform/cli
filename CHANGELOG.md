@@ -4,7 +4,7 @@ The newest changes are in [changelog/](changelog/), one file for each pull reque
 
 ## Unreleased
 
-- Generated `nullify api` commands mark required query flags in help and report missing or empty values before contacting the API.
+- Generated `nullify api` commands mark required query flags in help and report missing or empty values before contacting the API. Deprecated command aliases enforce the same requirements.
 
 ## Released before the changelog folder
 

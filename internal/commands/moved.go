@@ -129,6 +129,7 @@ func aliasFor(target *cobra.Command, name, to string) *cobra.Command {
 		Short:       target.Short,
 		Long:        target.Long,
 		Args:        target.Args,
+		PreRunE:     target.PreRunE,
 		RunE:        target.RunE,
 		Annotations: target.Annotations,
 		Deprecated:  "use `" + to + "`, which calls the new route",
