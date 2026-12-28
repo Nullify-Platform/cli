@@ -1,6 +1,4 @@
-// specsubset copies the paths under one prefix of an OpenAPI spec, with every
-// schema they use, from standard input to standard output. It lets the CLI
-// vendor the public routes of one feature without the rest of a service spec.
+// specsubset copies selected OpenAPI paths and the schemas they use.
 //
 // Usage: go run ./scripts/specsubset --prefix /manager/agent-sessions < openapi.yml > subset.yaml
 package main
@@ -11,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -19,22 +18,27 @@ import (
 const schemaRefPrefix = "#/components/schemas/"
 
 var (
-	errNoPaths       = errors.New("the spec has no path under the prefix")
+	errNoPaths       = errors.New("the spec has no matching path")
 	errMissingSchema = errors.New("the spec has no schema of this name")
 	errNotSpec       = errors.New("the input is not an OpenAPI spec")
 )
 
 func main() {
 	prefix := flag.String("prefix", "", "path prefix to keep")
+	var paths []string
+	flag.Func("path", "exact path to keep (repeatable)", func(value string) error {
+		paths = append(paths, value)
+		return nil
+	})
 	flag.Parse()
 
-	if err := run(*prefix, os.Stdin, os.Stdout); err != nil {
+	if err := run(*prefix, paths, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run(prefix string, in io.Reader, out io.Writer) error {
+func run(prefix string, paths []string, in io.Reader, out io.Writer) error {
 	raw, err := io.ReadAll(in)
 	if err != nil {
 		return err
@@ -47,7 +51,20 @@ func run(prefix string, in io.Reader, out io.Writer) error {
 		return errNotSpec
 	}
 
-	subset, err := extract(doc.Content[0], prefix)
+	root := doc.Content[0]
+	available := child(root, "paths")
+	for _, path := range paths {
+		if child(available, path).Kind == 0 {
+			return fmt.Errorf("%w: %q", errNoPaths, path)
+		}
+	}
+
+	subset, err := extract(root, func(path string) bool {
+		if len(paths) > 0 {
+			return slices.Contains(paths, path)
+		}
+		return strings.HasPrefix(path, prefix)
+	})
 	if err != nil {
 		return err
 	}
@@ -59,10 +76,10 @@ func run(prefix string, in io.Reader, out io.Writer) error {
 	return encoder.Close()
 }
 
-func extract(root *yaml.Node, prefix string) (*yaml.Node, error) {
-	paths := filter(child(root, "paths"), func(path string) bool { return strings.HasPrefix(path, prefix) })
+func extract(root *yaml.Node, keep func(string) bool) (*yaml.Node, error) {
+	paths := filter(child(root, "paths"), keep)
 	if len(paths.Content) == 0 {
-		return nil, fmt.Errorf("%w: %q", errNoPaths, prefix)
+		return nil, errNoPaths
 	}
 
 	all := child(child(root, "components"), "schemas")

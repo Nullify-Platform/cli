@@ -51,6 +51,14 @@ type EndpointsGetSCAContainerFindingUsersOutput struct {
 	Version *string `json:"version,omitempty"`
 }
 
+type EndpointsGetSCAContainerFindingVulnerabilitiesOutput struct {
+	NextToken string `json:"nextToken"`
+	NumItems int `json:"numItems"`
+	Offset int `json:"offset"`
+	Version *string `json:"version,omitempty"`
+	Vulnerabilities []ModelsSCAContainerfileVulnerability `json:"vulnerabilities,omitzero"`
+}
+
 type EndpointsGetSCAContainerFindingsDetailedOutput struct {
 	Findings []ModelsSCAContainerfileFinding `json:"findings,omitzero"`
 	NextToken string `json:"nextToken"`
