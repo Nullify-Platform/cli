@@ -1553,7 +1553,7 @@ nullify threat refresh-research	<investigation-id>		dry-run	active
 nullify threat reinvestigate	<investigation-id>		dry-run	active
 nullify threat remediate	<investigation-id>		dry-run	active
 nullify threat retry	<investigation-id>		dry-run,stage	active
-nullify tool				active
+nullify tool			session	active
 nullify tool call	<name>		input,json	active
 nullify tool list			json	active
 nullify tools				active

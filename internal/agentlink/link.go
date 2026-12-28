@@ -734,13 +734,21 @@ func writeMessage(ctx context.Context, ws *websocket.Conn, raw []byte) error {
 	return w.Close()
 }
 
-func (c *conn) sendEnvelope(ctx context.Context, sessionID string, body agentwire.Body) (string, int, error) {
+func encodeEnvelope(sessionID string, body agentwire.Body) (string, []byte, error) {
 	id := ulid.Make().String()
 	env, err := agentwire.NewEnvelope(id, sessionID, body)
 	if err != nil {
-		return "", 0, err
+		return "", nil, err
 	}
 	raw, err := env.Encode()
+	if err != nil {
+		return "", nil, err
+	}
+	return id, raw, nil
+}
+
+func (c *conn) sendEnvelope(ctx context.Context, sessionID string, body agentwire.Body) (string, int, error) {
+	id, raw, err := encodeEnvelope(sessionID, body)
 	if err != nil {
 		return "", 0, err
 	}
@@ -988,7 +996,7 @@ func (c *conn) pumpSession(ctx context.Context, s Session) error {
 		if c.metadataOnly() {
 			r = stripRequest(r)
 		}
-		envID, _, err := c.sendEnvelope(ctx, s.RemoteID, r)
+		envID, raw, err := encodeEnvelope(s.RemoteID, r)
 		if err != nil {
 			return err
 		}
@@ -997,6 +1005,9 @@ func (c *conn) pumpSession(ctx context.Context, s Session) error {
 		c.sentRequests[key] = envID
 		c.pending[envID] = pendingRef{kind: pendingRequest, remoteID: s.RemoteID, localID: s.LocalID, requestID: r.RequestID}
 		c.mu.Unlock()
+		if err := c.send(ctx, raw); err != nil {
+			return err
+		}
 	}
 	for _, rc := range s.Cancels {
 		key := s.RemoteID + "/" + rc.RequestID
@@ -1007,12 +1018,17 @@ func (c *conn) pumpSession(ctx context.Context, s Session) error {
 			continue
 		}
 		if !c.l.wasRequestSent(key) {
+			if !slices.ContainsFunc(c.l.opts.Local.Sessions(), func(current Session) bool {
+				return current.LocalID == s.LocalID && slices.ContainsFunc(current.Cancels, func(other agentwire.RequestCancel) bool { return other.RequestID == rc.RequestID })
+			}) {
+				continue
+			}
 			if err := c.l.opts.Local.CancelSent(s.LocalID, rc.RequestID); err != nil {
 				c.l.logf("agent link: drop local-only cancel %s: %v", rc.RequestID, err)
 			}
 			continue
 		}
-		envID, _, err := c.sendEnvelope(ctx, s.RemoteID, rc)
+		envID, raw, err := encodeEnvelope(s.RemoteID, rc)
 		if err != nil {
 			return err
 		}
@@ -1020,6 +1036,9 @@ func (c *conn) pumpSession(ctx context.Context, s Session) error {
 		c.sentCancels[key] = envID
 		c.pending[envID] = pendingRef{kind: pendingCancel, remoteID: s.RemoteID, localID: s.LocalID, requestID: rc.RequestID}
 		c.mu.Unlock()
+		if err := c.send(ctx, raw); err != nil {
+			return err
+		}
 	}
 	if err := c.pumpEvents(ctx, s); err != nil {
 		return err
@@ -1340,19 +1359,23 @@ func (c *conn) reply(raw []byte) error {
 			return err
 		}
 		key := a.SessionID + "/" + a.RequestID
+		c.mu.Lock()
+		envID := c.sentCancels[key]
+		delete(c.pending, envID)
+		c.mu.Unlock()
+		if envID == "" {
+			return nil
+		}
+		if local := c.localOf(a.SessionID); local != "" {
+			if err := c.l.opts.Local.CancelSent(local, a.RequestID); err != nil {
+				return fmt.Errorf("record cancel of %s: %w", a.RequestID, err)
+			}
+		}
 		c.l.forgetRequestSent(key)
 		c.mu.Lock()
-		if envID := c.sentCancels[key]; envID != "" {
-			delete(c.pending, envID)
-		}
 		delete(c.sentRequests, key)
 		delete(c.sentCancels, key)
 		c.mu.Unlock()
-		if local := c.localOf(a.SessionID); local != "" {
-			if err := c.l.opts.Local.CancelSent(local, a.RequestID); err != nil {
-				c.l.logf("agent link: record cancel of %s: %v", a.RequestID, err)
-			}
-		}
 	case agentwire.TypeCommand, agentwire.TypeAnswer, agentwire.TypeSessionStart, agentwire.TypeStreamOpen:
 		return c.queue(pushFrame{V: env.V, Type: env.Type, Topic: HostTopic(c.e.HostID), Data: raw})
 	case agentwire.TypeError:

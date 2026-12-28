@@ -543,13 +543,14 @@ func TestProcessStartupFailureSurfacesSanitizedReasonToRemoteClients(t *testing.
 	})
 	require.NoError(t, err)
 
-	require.Eventually(t, func() bool {
-		info, gerr := srv.GetSession("fail-startup")
-		return gerr == nil && info.Status == StatusFailed
-	}, 5*time.Second, 20*time.Millisecond)
-
 	sess, err := srv.lookupSession("fail-startup")
 	require.NoError(t, err)
+	select {
+	case <-sess.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("session did not finish")
+	}
+	require.Equal(t, StatusFailed, sess.journal.Info().Status)
 
 	// Verify local journal exit event includes the actionable ANSI-stripped, masked message.
 	events, err := sess.journal.ReplayAfterSeq(0)

@@ -470,6 +470,11 @@ func TestLinkCleansPendingOnAcksAndSentRequestsOnAnswer(t *testing.T) {
 	require.NotContains(t, c.pending, cancelEnvID)
 	require.NotContains(t, c.sentCancels, cancelKey)
 	require.False(t, link.wasRequestSent(cancelKey))
+
+	stale := Session{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning, Cancels: []agentwire.RequestCancel{{RequestID: "req-2", Reason: agentwire.CancelNotNeeded}}}
+	require.NoError(t, c.pumpSession(t.Context(), stale))
+	require.NoError(t, c.reply(cancelAckRaw))
+	require.Equal(t, []string{"req-2"}, local.cancelsSent)
 }
 
 func TestBlankBrowserFallbackUsesOnlyTemporaryProfile(t *testing.T) {
