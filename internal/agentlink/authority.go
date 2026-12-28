@@ -18,30 +18,52 @@ const (
 	actStreamInput = "stream.input"
 )
 
-// drives are the actions that control the agent, answer for it, or see or
-// use the live terminal, browser or ports of the machine.
-var drives = map[string]bool{
-	actMessage:     true,
+// ownerOnly are the actions that only the laptop owner may perform on a laptop
+// host: taking over, pausing, resuming, answering requests, starting sessions,
+// or sending interactive stream input.
+var ownerOnly = map[string]bool{
 	actPause:       true,
 	actResume:      true,
 	actTakeover:    true,
 	actRelease:     true,
 	actAnswer:      true,
 	actStart:       true,
-	actStreamView:  true,
 	actStreamInput: true,
 }
 
 // authorize returns "" when actor may do action on this host, else
-// AckUnauthorized. On a laptop only the device owner drives, answers or
-// opens a live stream; a tenant admin may still cancel. On a server Nullify checks the
-// operators, and the host needs a named actor. A laptop with no recorded
-// owner refuses every drive.
-func authorize(e Enrolment, action string, actor agentwire.Actor) string {
+// AckUnauthorized. On a laptop:
+//   - only the owner may pause, resume, take over, release, answer, start, or
+//     send interactive stream input;
+//   - authorized shared members forwarded by Nullify may send messages
+//     (actMessage);
+//   - authorized shared members may view streams (actStreamView) only when
+//     cfg.MembersMayWatch is enabled;
+//   - a tenant admin may cancel (actCancel);
+//   - a laptop with no recorded owner refuses every action except cancel.
+//
+// On a server or sandbox Nullify checks operators/members, and the host needs
+// a named actor.
+func authorize(e Enrolment, cfg Config, action string, actor agentwire.Actor) string {
 	if actor.UserID == "" {
 		return AckUnauthorized
 	}
-	if e.Kind == KindLaptop && drives[action] && (e.OwnerUserID == "" || actor.UserID != e.OwnerUserID) {
+	if e.Kind != KindLaptop {
+		return ""
+	}
+	if action == actCancel {
+		return ""
+	}
+	if e.OwnerUserID == "" {
+		return AckUnauthorized
+	}
+	if actor.UserID == e.OwnerUserID {
+		return ""
+	}
+	if ownerOnly[action] {
+		return AckUnauthorized
+	}
+	if action == actStreamView && !cfg.MembersMayWatch {
 		return AckUnauthorized
 	}
 	return ""

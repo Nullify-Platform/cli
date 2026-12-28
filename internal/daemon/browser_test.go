@@ -77,3 +77,23 @@ func TestGuestBrowserToolsReachClaudeCode(t *testing.T) {
 		})
 	}
 }
+
+func TestLinkHostReportsOnlyTheSessionsOwnBrowser(t *testing.T) {
+	fakeClaude(t)
+	srv, host, _ := newLinkTestServer(t)
+	browser, err := srv.startBrowser(filepath.Join(t.TempDir(), "chromium"), "with-browser", "", false)
+	require.NoError(t, err)
+	srv.browsers.Store("with-browser", browser)
+	t.Cleanup(func() { srv.stopSessionBrowser("with-browser") })
+
+	for _, id := range []string{"with-browser", "without-browser"} {
+		_, err := srv.CreateSession(CreateSessionRequest{ID: id, Agent: "claude-code", WorkDir: t.TempDir()})
+		require.NoError(t, err)
+	}
+
+	sessions := host.Sessions()
+	require.Len(t, sessions, 2)
+	for _, session := range sessions {
+		require.Equal(t, session.LocalID == "with-browser", session.Browser)
+	}
+}

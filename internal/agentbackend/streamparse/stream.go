@@ -57,6 +57,8 @@ func New(name string, onUpdate func(StreamUpdate)) Parser {
 		return &cursorStreamParser{onUpdate: onUpdate}
 	case "antigravity":
 		return &antigravityStreamParser{onUpdate: onUpdate}
+	case "devin":
+		return &antigravityStreamParser{onUpdate: onUpdate, name: "devin"}
 	default:
 		return &adapterStreamParser{}
 	}
@@ -754,6 +756,7 @@ func (p *cursorStreamParser) Finalize() (RunResult, error) {
 
 // antigravityStreamParser parses JSONL streaming frames or plain-text streaming lines from `antigravity` / `agy`.
 type antigravityStreamParser struct {
+	name           string
 	onUpdate       func(StreamUpdate)
 	text           strings.Builder
 	streamedDeltas bool
@@ -761,6 +764,13 @@ type antigravityStreamParser struct {
 	isError        bool
 	apiErrorStatus int
 	sessionID      string
+}
+
+func (p *antigravityStreamParser) label() string {
+	if p.name != "" {
+		return p.name
+	}
+	return "antigravity"
 }
 
 func (p *antigravityStreamParser) APIErrorStatus() int { return p.apiErrorStatus }
@@ -847,7 +857,7 @@ func (p *antigravityStreamParser) FeedLine(line string) error {
 		if p.apiErrorStatus == 0 {
 			p.apiErrorStatus = InferAPIStatus(fmt.Sprint(frame.Error) + " " + frame.MessageText + " " + frame.Result)
 		}
-		return fmt.Errorf("antigravity reported a failed turn")
+		return fmt.Errorf("%s reported a failed turn", p.label())
 
 	case "stream_event":
 		if frame.Event.Type == "content_block_delta" && frame.Event.Delta.Type == "text_delta" && frame.Event.Delta.Text != "" {
@@ -985,14 +995,14 @@ func (p *antigravityStreamParser) feedEvent(line string) (bool, error) {
 
 func (p *antigravityStreamParser) Finalize() (RunResult, error) {
 	if p.isError {
-		return RunResult{}, fmt.Errorf("antigravity returned a failed result")
+		return RunResult{}, fmt.Errorf("%s returned a failed result", p.label())
 	}
 	answer := p.resultText
 	if answer == "" {
 		answer = p.text.String()
 	}
 	if strings.TrimSpace(answer) == "" {
-		return RunResult{}, fmt.Errorf("antigravity returned no answer")
+		return RunResult{}, fmt.Errorf("%s returned no answer", p.label())
 	}
 	return RunResult{Answer: answer, SessionID: p.sessionID}, nil
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/nullify-platform/cli/internal/client"
 	"github.com/nullify-platform/cli/internal/commands"
 	"github.com/nullify-platform/cli/internal/deployment"
+	"github.com/nullify-platform/cli/internal/gatewayclient"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/logger"
 	"github.com/spf13/cobra"
@@ -205,6 +206,13 @@ func init() {
 	}
 
 	getAPIClient = func(ctx context.Context) (*api.Client, error) {
+		if gatewayclient.Enabled() {
+			gc, err := gatewayclient.NewFromEnv()
+			if err != nil {
+				return nil, err
+			}
+			return gc.NewAPIClient(), nil
+		}
 		authCtx, err := resolveCommandAuth(ctx)
 		if err != nil {
 			return nil, err

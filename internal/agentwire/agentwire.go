@@ -72,6 +72,9 @@ const (
 	// StreamGrantRenewal is how often a viewer sends stream.join again while
 	// it views a stream.
 	StreamGrantRenewal = 30 * time.Second
+	// PresenceTTL is how long a viewer's ephemeral presence entry stays live
+	// without a refresh.
+	PresenceTTL = 60 * time.Second
 )
 
 // Host kinds. A sandbox is a sandbox that Nullify runs, and nullify is a run
@@ -144,6 +147,22 @@ const (
 // TokenSources lists every token source.
 var TokenSources = []string{TokenSourceNullify, TokenSourceCustomer}
 
+// Sandbox compute size tiers.
+const (
+	SandboxSizeSmall  = "small"
+	SandboxSizeMedium = "medium"
+	SandboxSizeLarge  = "large"
+	SandboxSizeXLarge = "xlarge"
+)
+
+// SandboxSizes lists every sandbox compute size tier.
+var SandboxSizes = []string{SandboxSizeSmall, SandboxSizeMedium, SandboxSizeLarge, SandboxSizeXLarge}
+
+// IsSandboxSize reports whether size is a valid sandbox compute size tier.
+func IsSandboxSize(size string) bool {
+	return slices.Contains(SandboxSizes, size)
+}
+
 // Commands a person sends to a session.
 const (
 	CommandMessage  = "message"
@@ -153,10 +172,11 @@ const (
 	CommandCancel   = "cancel"
 	CommandTakeover = "takeover"
 	CommandRelease  = "release"
+	CommandResize   = "resize"
 )
 
 // Commands lists every command kind.
-var Commands = []string{CommandMessage, CommandAnswer, CommandPause, CommandResume, CommandCancel, CommandTakeover, CommandRelease}
+var Commands = []string{CommandMessage, CommandAnswer, CommandPause, CommandResume, CommandCancel, CommandTakeover, CommandRelease, CommandResize}
 
 // Request kinds.
 const (
@@ -258,11 +278,12 @@ var OptionKinds = []string{OptionAllowOnce, OptionAllowAlways, OptionRejectOnce,
 // MaxShellsPerPerson. An fs stream carries an FSRequest in each input frame and
 // an FSReply in each data frame. StreamSpec holds the rules of each kind.
 const (
-	StreamPTY   = "pty"
-	StreamPort  = "port"
-	StreamCDP   = "cdp"
-	StreamShell = "shell"
-	StreamFS    = "fs"
+	StreamPTY      = "pty"
+	StreamPort     = "port"
+	StreamCDP      = "cdp"
+	StreamShell    = "shell"
+	StreamFS       = "fs"
+	StreamPresence = "presence"
 )
 
 // Error codes of an error message.

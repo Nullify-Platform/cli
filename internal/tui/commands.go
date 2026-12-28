@@ -73,6 +73,10 @@ func builtinCommands(opts Options) []slashCommand {
 		{name: "compact", description: "Explain automatic context compaction", run: runCompact},
 		{name: "context", description: "Show what this chat sent to Nullify", run: runContext},
 	}
+	if opts.Assistant != nil {
+		commands = append(commands,
+			slashCommand{name: "assistant", aliases: []string{"talk"}, usage: "/assistant <question> | clear | stop", description: "Ask the stateless top-level client agent to inspect or drive the CLI", run: runAssistant})
+	}
 	if opts.Usage != nil {
 		commands = append(commands,
 			slashCommand{name: "usage", description: "Show organisation usage since this session started", run: runUsage},

@@ -194,11 +194,17 @@ func (m *streamMux) open(ctx context.Context, o agentwire.StreamOpen) {
 		m.closeFrame(ctx, o.StreamID, o.Epoch, closeUnauthorized, 0)
 		return
 	}
+	if o.Kind == agentwire.StreamShell && m.c.e.Kind != KindSandbox && !slices.ContainsFunc(m.c.l.opts.Local.Sessions(), func(s Session) bool {
+		return s.LocalID == local && s.RemoteID == o.SessionID && s.MachineShell && s.ShellOwner != "" && s.ShellOwner == o.Actor.UserID
+	}) {
+		m.closeFrame(ctx, o.StreamID, o.Epoch, closeUnauthorized, 0)
+		return
+	}
 	action := actStreamView
 	if o.Interactive {
 		action = actStreamInput
 	}
-	if code := authorize(m.c.e, action, o.Actor); code != "" {
+	if code := authorize(m.c.e, m.c.currentConfig(), action, o.Actor); code != "" {
 		m.closeFrame(ctx, o.StreamID, o.Epoch, closeUnauthorized, 0)
 		return
 	}
@@ -309,6 +315,17 @@ func (m *streamMux) source(ctx context.Context, st *stream, o agentwire.StreamOp
 		if m.c.l.opts.CDP == nil {
 			return nil, ErrNoBrowser
 		}
+		if host, ok := m.c.l.opts.Local.(interface {
+			SessionBrowser(string) (SessionBrowser, error)
+		}); ok {
+			browser, err := host.SessionBrowser(local)
+			if err != nil {
+				return nil, err
+			}
+			if browser != nil {
+				return attachSessionBrowser(ctx, browser, o.Interactive, emit, st.sourceGone)
+			}
+		}
 		ports, err := m.c.l.opts.Local.SessionPorts(local)
 		if err != nil {
 			return nil, err
@@ -399,7 +416,7 @@ func (st *stream) mayInput(actor agentwire.Actor) bool {
 			return false
 		}
 	}
-	return (st.interactive || st.spec.Input == agentwire.InputDrivers) && authorize(st.mux.c.e, action, actor) == ""
+	return (st.interactive || st.spec.Input == agentwire.InputDrivers) && authorize(st.mux.c.e, st.mux.c.currentConfig(), action, actor) == ""
 }
 
 // apply gives an input or resize frame to the live run of its epoch.
