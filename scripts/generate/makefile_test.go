@@ -43,6 +43,26 @@ func TestGenerateReadsFetchedSpecsAndVendoredAgentSessions(t *testing.T) {
 	}
 }
 
+func TestSpecDriftWatchesOnlyFetchedSpecs(t *testing.T) {
+	workflow, err := os.ReadFile("../../.github/workflows/spec-drift.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	watched := regexp.MustCompile(`(?m)^  \w*SPEC_PATH: (\S+)$`).FindAllStringSubmatch(string(workflow), -1)
+	if len(watched) == 0 {
+		t.Fatal("the spec-drift workflow watches no spec")
+	}
+
+	const sharedRef = "1111111111111111111111111111111111111111"
+	fetch := dryRun(t, "fetch-spec", "SPEC_REF="+sharedRef)
+	for _, path := range watched {
+		if !strings.Contains(fetch, path[1]+"?ref="+sharedRef) {
+			t.Errorf("the spec-drift workflow watches %s, which make fetch-spec does not refresh at SPEC_REF", path[1])
+		}
+	}
+}
+
 func TestFetchDeployedSpecKeepsExistingFileOnDownloadFailure(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("make fetch-deployed-spec requires a POSIX shell")
