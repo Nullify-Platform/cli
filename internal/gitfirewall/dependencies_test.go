@@ -104,7 +104,9 @@ func TestDependencyPackageDecision(t *testing.T) {
 		{"allow", "cooldown_unknown", "demo", "incomplete"},
 		{"allow", "", "other", "incomplete"},
 		{"block", "cooldown", "demo", "packages"},
-		{"hide", "tenant_deny", "demo", "packages"},
+		{"hide", "tenant_deny", "demo", mandatoryPackageBlock},
+		{"audit", "malware", "demo", mandatoryPackageBlock},
+		{"warn", "canary", "demo", mandatoryPackageBlock},
 	} {
 		t.Run(tt.action+"_"+tt.rule+"_"+tt.name, func(t *testing.T) {
 			c := dependencyClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -257,5 +259,18 @@ func TestDependencyVulnMinSeverity(t *testing.T) {
 				t.Fatalf("got %d findings (%v), want %d", len(found), found, tt.wantCount)
 			}
 		})
+	}
+}
+
+func TestMandatoryPackageBlocksCannotBeApproved(t *testing.T) {
+	for _, mode := range []Mode{Audit, Warn, BlockWithOverride, Block} {
+		for _, approval := range []bool{false, true} {
+			b := newDecisionBuilder(Policy{Packages: mode}, approval)
+			b.add(Finding{Rule: mandatoryPackageBlock}, Off)
+			d := b.finish()
+			if !d.Blocked || d.OverridableOnly || len(d.ApprovalRules()) != 0 || !slices.Equal(d.BlockedRules, []string{"packages"}) {
+				t.Fatalf("mode %s, approval %t: %+v", mode, approval, d)
+			}
+		}
 	}
 }

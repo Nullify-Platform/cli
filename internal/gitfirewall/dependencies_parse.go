@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nullify-platform/cli/internal/pkgpolicy"
 	"github.com/nullify-platform/cli/internal/scan/manifest"
@@ -95,11 +96,15 @@ func changedArtifacts(ctx context.Context, changes []Change, policy Policy, gate
 	return items, findings
 }
 
-var safeDependencyPath = regexp.MustCompile("^[A-Za-z0-9_./-]{1,200}$")
+func dependencyPattern(pattern string) func() *regexp.Regexp {
+	return sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(pattern) })
+}
+
+var safeDependencyPath = dependencyPattern("^[A-Za-z0-9_./-]{1,200}$")
 
 func dependencyLocation(c Change) string {
 	file := c.Path
-	if !safeDependencyPath.MatchString(file) {
+	if !safeDependencyPath().MatchString(file) {
 		file = "dependency file"
 	}
 	if objectID.MatchString(c.Commit) {
@@ -156,10 +161,10 @@ func parseDependencyFile(name string, data []byte, lock npmLock, gateway string)
 }
 
 var (
-	pipPin       = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]{0,199})[ \t]*==[ \t]*([0-9][0-9a-zA-Z._+!-]{0,127})(?:[ \t]+--hash=sha256:([a-fA-F0-9]{64}))?$`)
-	pipSeparator = regexp.MustCompile("[-_.]+")
-	goModule     = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9._+~/-]{0,255}$")
-	crateName    = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+	pipPin       = dependencyPattern(`^([A-Za-z0-9][A-Za-z0-9._-]{0,199})[ \t]*==[ \t]*([0-9][0-9a-zA-Z._+!-]{0,127})(?:[ \t]+--hash=sha256:([a-fA-F0-9]{64}))?$`)
+	pipSeparator = dependencyPattern("[-_.]+")
+	goModule     = dependencyPattern("^[a-zA-Z0-9][a-zA-Z0-9._+~/-]{0,255}$")
+	crateName    = dependencyPattern("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 )
 
 func (d *dependencyFile) requirements(data []byte) {
@@ -169,12 +174,12 @@ func (d *dependencyFile) requirements(data []byte) {
 		if line == "" {
 			continue
 		}
-		m := pipPin.FindStringSubmatch(line)
+		m := pipPin().FindStringSubmatch(line)
 		if m == nil {
 			d.incomplete = true
 			continue
 		}
-		name := pipSeparator.ReplaceAllString(strings.ToLower(m[1]), "-")
+		name := pipSeparator().ReplaceAllString(strings.ToLower(m[1]), "-")
 		a := artifact{coordinate: coordinate{manifest.EcosystemPyPI.String(), name, m[2]}}
 		if m[3] != "" {
 			a.integrity = "sha256:" + m[3]
@@ -197,12 +202,12 @@ func (d *dependencyFile) moduleSums(data []byte) {
 		if len(parts) == 0 {
 			continue
 		}
-		if len(parts) != 3 || !goModule.MatchString(parts[0]) || strings.Contains(parts[0], "..") || !strings.HasPrefix(parts[2], "h1:") || !validDigest(parts[2][3:], 32) {
+		if len(parts) != 3 || !goModule().MatchString(parts[0]) || strings.Contains(parts[0], "..") || !strings.HasPrefix(parts[2], "h1:") || !validDigest(parts[2][3:], 32) {
 			d.incomplete = true
 			continue
 		}
 		v, metadata := strings.CutSuffix(parts[1], "/go.mod")
-		if !strings.HasPrefix(v, "v") || !exactSemver.MatchString(v[1:]) {
+		if !strings.HasPrefix(v, "v") || !exactSemver().MatchString(v[1:]) {
 			d.incomplete = true
 			continue
 		}
@@ -232,7 +237,7 @@ func (d *dependencyFile) cargoLock(data []byte) {
 			d.foreign = true
 			continue
 		}
-		if !crateName.MatchString(entry.Name) || !exactSemver.MatchString(entry.Version) {
+		if !crateName().MatchString(entry.Name) || !exactSemver().MatchString(entry.Version) {
 			d.incomplete = true
 			continue
 		}

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"path"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -32,8 +31,8 @@ func (p npmEntry) unsupported() bool {
 }
 
 var (
-	exactSemver = regexp.MustCompile("^(?:0|[1-9][0-9]{0,15})[.](?:0|[1-9][0-9]{0,15})[.](?:0|[1-9][0-9]{0,15})(?:-[0-9A-Za-z.-]{1,80})?(?:[+][0-9A-Za-z.-]{1,80})?$")
-	npmName     = regexp.MustCompile("^(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$")
+	exactSemver = dependencyPattern("^(?:0|[1-9][0-9]{0,15})[.](?:0|[1-9][0-9]{0,15})[.](?:0|[1-9][0-9]{0,15})(?:-[0-9A-Za-z.-]{1,80})?(?:[+][0-9A-Za-z.-]{1,80})?$")
+	npmName     = dependencyPattern("^(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$")
 )
 
 func npmLockName(base string) bool {
@@ -149,7 +148,7 @@ func lockedNPMArtifacts(lock npmLock, gateway string) dependencyFile {
 }
 
 func satisfiesLock(lock npmLock, parent, name, spec string) bool {
-	if !npmName.MatchString(name) || len(name) > 214 || len(spec) > 512 || spec == "" {
+	if !npmName().MatchString(name) || len(name) > 214 || len(spec) > 512 || spec == "" {
 		return false
 	}
 	for {
@@ -169,7 +168,7 @@ func satisfiesLock(lock npmLock, parent, name, spec string) bool {
 }
 
 func validNPMCoordinate(name, version string) bool {
-	return len(name) <= 214 && npmName.MatchString(name) && exactSemver.MatchString(version)
+	return len(name) <= 214 && npmName().MatchString(name) && exactSemver().MatchString(version)
 }
 
 func (d *dependencyFile) addNPM(key, name string, entry *npmEntry, gateway string) {

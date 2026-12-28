@@ -97,7 +97,7 @@ func parsePushOptions(args []string) (pushOptions, error) {
 			}
 		default:
 			if strings.HasPrefix("--no-verify", key) {
-				return options, usageError("the Git firewall requires pre-push verification")
+				return options, usageError("the Developer firewall requires pre-push verification")
 			}
 			if attached {
 				return options, invalid
@@ -157,7 +157,7 @@ func preflightGitPush(ctx context.Context, cmd *cobra.Command, self, dir, target
 	check.Stdin = strings.NewReader(target)
 	check.Stdout, check.Stderr = cmd.ErrOrStderr(), cmd.ErrOrStderr()
 	if err := check.Run(); err != nil {
-		return withExitCode(ExitFindings, errors.New("the Git firewall stopped the push before contacting the destination"))
+		return withExitCode(ExitFindings, errors.New("the Developer firewall stopped the push before contacting the destination"))
 	}
 	return nil
 }
@@ -168,14 +168,14 @@ func checkGitDestination(ctx context.Context, cmd *cobra.Command, single bool) e
 		return usageError("invalid Git destination")
 	}
 	if managedPush() && (managedSettings.Org == "" || managedSettings.Host == "") {
-		return errors.New("the managed Git firewall requires a workspace host and organisation")
+		return errors.New("the managed Developer firewall requires a workspace host and organisation")
 	}
 	if gitNoCache(cmd) {
 		ctx = gitfirewall.WithNoCache(ctx)
 	}
 	authCtx, err := resolveCommandAuth(ctx)
 	if err != nil {
-		return authError("cannot authenticate the Git firewall. Run 'nullify auth login'")
+		return authError("cannot authenticate the Developer firewall. Run 'nullify auth login'")
 	}
 	client := authCtx.APIClient()
 	p, err := gitfirewall.FetchPolicyCached(ctx, client)
@@ -185,7 +185,7 @@ func checkGitDestination(ctx context.Context, cmd *cobra.Command, single bool) e
 	target := string(raw)
 	decision := p.CheckDestinations(ctx, ".", target, single)
 	for _, f := range decision.Findings {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Git firewall [destination] %s\n", f.Message)
+		fmt.Fprintf(cmd.ErrOrStderr(), "Developer firewall [destination] %s\n", f.Message)
 	}
 	repo := gitfirewall.Repository(target)
 	if repo == "" {

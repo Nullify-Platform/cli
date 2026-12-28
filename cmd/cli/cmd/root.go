@@ -212,7 +212,11 @@ func init() {
 		return authCtx.APIClient(), nil
 	}
 
-	// Register generated API commands under 'api' parent for cleaner top-level help
+	commands.RegisterScanFileCommand(secretsCmd)
+	if _, launcher := userFirewallArgs(os.Args); launcher {
+		return
+	}
+
 	commands.RegisterAPICommands(apiCmd, getAPIClient)
 	commands.RegisterContextPushCommand(apiCmd, getAPIClient)
 	commands.ApplyContextCommandDefaults(apiCmd, getAPIClient)
@@ -225,7 +229,6 @@ func init() {
 	// apiCmd) so `nullify deps analyze` reads naturally in CI scripts.
 	commands.RegisterDepsAnalyzeCommand(rootCmd, getAPIClient)
 
-	commands.RegisterScanFileCommand(secretsCmd)
 	attachContextHookCmd(hooksCmd)
 	rootCmd.AddCommand(
 		selfhostedCommand(),

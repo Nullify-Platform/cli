@@ -67,7 +67,7 @@ func newPackagesAuditCommand() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "audit [dir]",
-		Short: "Audit repository lockfiles against your organisation's package firewall policy",
+		Short: "Audit repository lockfiles against your organisation's package policy",
 		Long: `Discovers and parses supported lockfiles (package-lock.json, pnpm-lock.yaml, yarn.lock,
 uv.lock, poetry.lock, go.mod, Cargo.lock, Gemfile.lock) in the target directory and evaluates
 every pinned dependency against your organisation's package policy.`,
@@ -345,7 +345,7 @@ func buildAuditFinding(lockfile string, pkg pkgpolicy.Package, v pkgpolicy.Verdi
 }
 
 func renderPackagesAuditText(out io.Writer, res packagesAuditOutput) error {
-	fmt.Fprintf(out, "Package Firewall Audit (%d lockfile(s), %d package(s)): %d allowed, %d blocked, %d warned, %d unchecked\n\n",
+	fmt.Fprintf(out, "Developer firewall package audit (%d lockfile(s), %d package(s)): %d allowed, %d blocked, %d warned, %d unchecked\n\n",
 		res.Summary.Lockfiles, res.Summary.Packages, res.Summary.Allowed, res.Summary.Blocked, res.Summary.Warned, res.Summary.Unchecked)
 
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)

@@ -35,11 +35,11 @@ func validApprovalID(id string) bool {
 // Resolve submits a request or consumes a matching approval. Submission always leaves the push blocked.
 func (a Approval) Resolve(ctx context.Context, client *api.Client, repo string, revision int64, updates []Update, result Decision) (string, error) {
 	if !result.Blocked || len(result.approvalRules) == 0 || len(updates) == 0 || len(updates) > 32 || repo == "" || revision <= 0 {
-		return "", errors.New("only overridable Git firewall blocks on an eligible ref can receive an approval")
+		return "", errors.New("only overridable Git policy blocks on an eligible ref can receive an approval")
 	}
 	for _, rule := range result.approvalRules {
 		if !approvableRule(rule) {
-			return "", errors.New("only overridable Git firewall blocks on an eligible ref can receive an approval")
+			return "", errors.New("only overridable Git policy blocks on an eligible ref can receive an approval")
 		}
 	}
 	consume := a.ID != ""

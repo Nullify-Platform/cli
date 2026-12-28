@@ -46,7 +46,7 @@ func TestPackageFirewallRoutesUnavailable(t *testing.T) {
 			c := NewClient("api.example.nullify.ai", "synthetic-test-token", nil,
 				WithHTTPClient(&http.Client{Transport: client.NewRetryTransport(deliverTo(server))}))
 			_, err := c.do(context.Background(), method, c.BaseURL+path, nil)
-			require.EqualError(t, err, fmt.Sprintf("package firewall operation is unavailable on this server (API error 404 on %s)", path))
+			require.EqualError(t, err, fmt.Sprintf("the Developer firewall package operation is unavailable on this server (API error 404 on %s)", path))
 			var apiErr *apierror.APIError
 			require.ErrorAs(t, err, &apiErr)
 			require.True(t, apiErr.IsRouteMissing())
@@ -64,13 +64,13 @@ func TestPackageFirewallProxyPrefix(t *testing.T) {
 		want  string
 	}{
 		{"/admin/assessments/scan-coverage", "", "/admin/assessments/scan-coverage", "operation is unavailable on this server, which may run an older Nullify version than this CLI (API error 404 on /admin/assessments/scan-coverage)"},
-		{"/pkgfirewall/devices", "", "/pkgfirewall/devices", "package firewall operation is unavailable on this server (API error 404 on /pkgfirewall/devices)"},
+		{"/pkgfirewall/devices", "", "/pkgfirewall/devices", "the Developer firewall package operation is unavailable on this server (API error 404 on /pkgfirewall/devices)"},
 		{"/api/admin/assessments/scan-coverage", "/api", "/admin/assessments/scan-coverage", "operation is unavailable on this server, which may run an older Nullify version than this CLI (API error 404 on /api/admin/assessments/scan-coverage)"},
-		{"/api/pkgfirewall/devices", "/api", "/pkgfirewall/devices", "package firewall operation is unavailable on this server (API error 404 on /api/pkgfirewall/devices)"},
+		{"/api/pkgfirewall/devices", "/api", "/pkgfirewall/devices", "the Developer firewall package operation is unavailable on this server (API error 404 on /api/pkgfirewall/devices)"},
 		{"/pkgfirewall/api/admin/assessments/scan-coverage", "/pkgfirewall/api", "/admin/assessments/scan-coverage", "operation is unavailable on this server, which may run an older Nullify version than this CLI (API error 404 on /pkgfirewall/api/admin/assessments/scan-coverage)"},
-		{"/pkgfirewall/api/pkgfirewall/devices", "/pkgfirewall/api", "/pkgfirewall/devices", "package firewall operation is unavailable on this server (API error 404 on /pkgfirewall/api/pkgfirewall/devices)"},
+		{"/pkgfirewall/api/pkgfirewall/devices", "/pkgfirewall/api", "/pkgfirewall/devices", "the Developer firewall package operation is unavailable on this server (API error 404 on /pkgfirewall/api/pkgfirewall/devices)"},
 		{"/edge/api/pkgfirewall/api/admin/assessments/scan-coverage", "/edge/api/pkgfirewall/api", "/admin/assessments/scan-coverage", "operation is unavailable on this server, which may run an older Nullify version than this CLI (API error 404 on /edge/api/pkgfirewall/api/admin/assessments/scan-coverage)"},
-		{"/edge/api/pkgfirewall/api/pkgfirewall/devices", "/edge/api/pkgfirewall/api", "/pkgfirewall/devices", "package firewall operation is unavailable on this server (API error 404 on /edge/api/pkgfirewall/api/pkgfirewall/devices)"},
+		{"/edge/api/pkgfirewall/api/pkgfirewall/devices", "/edge/api/pkgfirewall/api", "/pkgfirewall/devices", "the Developer firewall package operation is unavailable on this server (API error 404 on /edge/api/pkgfirewall/api/pkgfirewall/devices)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

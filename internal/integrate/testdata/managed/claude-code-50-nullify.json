@@ -6,6 +6,12 @@
         "hooks": [
           { "type": "command", "command": "/opt/nullify/bin/nullify packages check --hook claude-code", "timeout": 30, "onFailure": "block" }
         ]
+      },
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          { "type": "command", "command": "/opt/nullify/bin/nullify git check-hook --hook claude-code", "timeout": 30, "onFailure": "block" }
+        ]
       }
     ],
     "PostToolUse": [

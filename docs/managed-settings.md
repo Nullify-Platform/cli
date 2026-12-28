@@ -1,6 +1,6 @@
 # Managed settings for the Nullify CLI
 
-An organisation enforces the Nullify CLI, the package firewall and the editor integrations on the devices it
+An organisation enforces the Nullify CLI, the Developer firewall and the editor integrations on the devices it
 manages with a managed settings file. The model is the same as Claude Code's managed settings: an administrator
 deploys the file with MDM or configuration management. Users can override recommendations in `defaults`.
 
@@ -139,7 +139,7 @@ missing or do not parse. `-o json` gives the same report as JSON. Checks:
   when the helper is on PATH.
 - Required git hooks present in the current repository.
 - Required integrations (drift when missing): Claude Code managed settings (`managed-settings.json` or a
-  `managed-settings.d/` fragment) hold the `nullify packages check --hook claude-code` and `nullify secrets scan-file
+  `managed-settings.d/` fragment) hold the `nullify git check-hook --hook claude-code`, `nullify packages check --hook claude-code` and `nullify secrets scan-file
   --hook claude-code` hooks (absolute path allowed); the Codex `requirements.toml` holds the `--hook codex` hooks;
   Cursor's enterprise `hooks.json` (`/Library/Application Support/Cursor/hooks.json`, `/etc/cursor/hooks.json`,
   `C:\ProgramData\Cursor\hooks.json`) holds the `--hook cursor` hooks; the VS Code extension `nullify.nullify-vscode`
@@ -152,7 +152,7 @@ as the user (an API token is refused). The report is keyed on a stable device id
 folder. It holds the managed sources, the four integration states and the drift findings, with control and
 text-direction characters removed. The device helper token from `device.json` is sent only to link the report to a
 firewall device; when Nullify refuses the link, the report is sent again without it. The report is sent only when
-it changed or a day has passed. When Nullify answers 404 (the package firewall is off, or the server does not have
+it changed or a day has passed. When Nullify answers 404 (the Developer firewall is off, or the server does not have
 the route yet), the CLI says so in one line and exits with the doctor result. Any other failure to send exits 3 on
 a compliant device.
 
@@ -186,6 +186,15 @@ Windows); the tests compare the printed payloads with those files.
 - `nullify integrate claude-code` (managed or not) runs `claude --version` when `claude` is on PATH and says when it is
   older than 2.1.295, or that the version could not be checked. It never fails the command.
 
+The Developer firewall includes a Git check in the managed Claude Code,
+Codex and Cursor settings. Deploy the new settings to existing devices
+and run `nullify doctor --managed` to detect missing hooks. These hooks
+check recognized commit and push commands before a shell runs them.
+Use `nullify git push`, an active Git launcher, or the executable Nullify
+pre-push hook in the target repository to check the outgoing commits.
+If workspace access fails, run `nullify auth login` and confirm your
+organization and firewall subscription with an administrator.
+
 Shell command package detection is advisory. It checks the package operations it can identify from the command text.
 Enforce package source restrictions at the registry or network layer for commands that install through scripts or
 other indirect inputs.
@@ -204,7 +213,8 @@ the package matcher is `Bash|PowerShell|Write|Edit|MultiEdit` and each hook uses
 {
   "hooks": {
     "PreToolUse": [
-      { "matcher": "Bash|Write|Edit|MultiEdit", "hooks": [{ "type": "command", "command": "/opt/nullify/bin/nullify packages check --hook claude-code", "timeout": 30, "onFailure": "block" }] }
+      { "matcher": "Bash|Write|Edit|MultiEdit", "hooks": [{ "type": "command", "command": "/opt/nullify/bin/nullify packages check --hook claude-code", "timeout": 30, "onFailure": "block" }] },
+      { "matcher": "Bash|PowerShell", "hooks": [{ "type": "command", "command": "/opt/nullify/bin/nullify git check-hook --hook claude-code", "timeout": 30, "onFailure": "block" }] }
     ],
     "PostToolUse": [
       { "matcher": "Edit|MultiEdit|Write", "hooks": [{ "type": "command", "command": "/opt/nullify/bin/nullify secrets scan-file --hook claude-code", "timeout": 30 }] }
@@ -249,6 +259,14 @@ type = "command"
 command = "/opt/nullify/bin/nullify packages check --hook codex"
 timeout = 30
 
+[[hooks.PreToolUse]]
+matcher = "^Bash$"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "/opt/nullify/bin/nullify git check-hook --hook codex"
+timeout = 30
+
 [[hooks.PostToolUse]]
 matcher = "^apply_patch$"
 
@@ -282,7 +300,9 @@ Enterprise `hooks.json` at `/Library/Application Support/Cursor/hooks.json`, `/e
   "hooks": {
     "beforeShellExecution": [
       { "command": "/opt/nullify/bin/nullify packages check --hook cursor", "timeout": 30,
-        "matcher": "\\b(npm|npx|pnpm|pnpx|yarn|bun|bunx|pip|pip3|pipx|uv|uvx|poetry|pipenv|pdm|conda|mamba|micromamba|pixi|deno|volta)\\b", "failClosed": true }
+        "matcher": "\\b(brew|bun|bundle|bundler|bunx|cargo|conda|corepack|deno|gem|go|mamba|micromamba|npm|npx|pdm|pip|pip3|pipenv|pipx|pixi|pnpm|pnpx|poetry|python|python3|ruby|uv|uvx|volta|yarn)\\b", "failClosed": true },
+      { "command": "/opt/nullify/bin/nullify git check-hook --hook cursor", "timeout": 30,
+        "matcher": "\\bgit\\b", "failClosed": true }
     ],
     "afterFileEdit": [
       { "command": "/opt/nullify/bin/nullify secrets scan-file --hook cursor", "timeout": 30 }

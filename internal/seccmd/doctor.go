@@ -261,21 +261,21 @@ func checkHooks(ctx context.Context, d DoctorDeps) DoctorCheck {
 }
 
 func checkPackageFirewall(ctx context.Context, d DoctorDeps) DoctorCheck {
-	const name = "Package firewall"
+	const name = "Developer firewall (packages)"
 	if d.PackageFirewall == nil {
 		return notChecked(name)
 	}
 	switch err := d.PackageFirewall(ctx); {
 	case errors.Is(err, pkgpolicy.ErrNoFirewall):
-		return DoctorCheck{Name: name, Detail: "This Nullify server does not offer the package firewall yet, so packages are not checked."}
+		return DoctorCheck{Name: name, Detail: "This Nullify server does not offer Developer firewall package checks, so packages are not checked."}
 	case errors.Is(err, pkgpolicy.ErrNoPolicy):
 		return DoctorCheck{Name: name, OK: true, Detail: "Your organisation has no package policy, so packages are not checked."}
 	case errors.Is(err, pkgpolicy.ErrAccessRefused):
 		return DoctorCheck{Name: name, Detail: fmt.Sprintf("Nullify refused access to the package policy: %s. Run nullify auth login and choose the right organisation.", chat.SafeLine(err.Error()))}
 	case err != nil:
-		return DoctorCheck{Name: name, Detail: fmt.Sprintf("Cannot reach the package firewall: %s. Check your network and proxy.", chat.SafeLine(err.Error()))}
+		return DoctorCheck{Name: name, Detail: fmt.Sprintf("Cannot reach the Developer firewall package service: %s. Check your network and proxy.", chat.SafeLine(err.Error()))}
 	}
-	return DoctorCheck{Name: name, OK: true, Detail: "The package firewall answers."}
+	return DoctorCheck{Name: name, OK: true, Detail: "The Developer firewall package service responded."}
 }
 
 func checkRepository(ctx context.Context, d DoctorDeps) DoctorCheck {

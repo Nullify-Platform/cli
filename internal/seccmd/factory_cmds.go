@@ -1063,9 +1063,9 @@ func (s *Service) Firewall(ctx context.Context, line string) (Result, error) {
 	pkgOverridesData, _ := doAPIGet(ctx, c, "/pkgfirewall/overrides", url.Values{"limit": {"5"}})
 
 	var b strings.Builder
-	b.WriteString("Firewall Status\n\n")
+	b.WriteString("Developer firewall status\n\n")
 
-	b.WriteString("Git Firewall:\n")
+	b.WriteString("Git policy\n")
 	if gitErr != nil {
 		fmt.Fprintf(&b, "  Unavailable (%v)\n", gitErr)
 	} else {
@@ -1148,7 +1148,7 @@ func (s *Service) Firewall(ctx context.Context, line string) (Result, error) {
 		}
 	}
 
-	b.WriteString("\nPackage Firewall:\n")
+	b.WriteString("\nPackage policy\n")
 	if pkgErr != nil {
 		fmt.Fprintf(&b, "  Unavailable (%v)\n", pkgErr)
 	} else {
@@ -1292,7 +1292,7 @@ func (s *Service) Overrides(ctx context.Context, line string) (Result, error) {
 		}
 	} else {
 		shown := rows[:min(len(rows), maxListRows)]
-		fmt.Fprintf(&b, "Break-glass Firewall Overrides (%d):\n", len(rows))
+		fmt.Fprintf(&b, "Developer firewall overrides (%d):\n", len(rows))
 		tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
 		_, _ = fmt.Fprintln(tw, "  SOURCE\tTIME\tACTOR\tTARGET\tRULE\tREASON")
 		for _, r := range shown {
@@ -1309,10 +1309,10 @@ func (s *Service) Overrides(ctx context.Context, line string) (Result, error) {
 	}
 
 	if wantGit && gitErr != nil {
-		fmt.Fprintf(&b, "\nNote: git firewall overrides unavailable (%v)", gitErr)
+		fmt.Fprintf(&b, "\nNote: Git overrides unavailable (%v)", gitErr)
 	}
 	if wantPkg && pkgErr != nil {
-		fmt.Fprintf(&b, "\nNote: package firewall overrides unavailable (%v)", pkgErr)
+		fmt.Fprintf(&b, "\nNote: package overrides unavailable (%v)", pkgErr)
 	}
 	return Result{Text: strings.TrimRight(b.String(), "\n")}, nil
 }

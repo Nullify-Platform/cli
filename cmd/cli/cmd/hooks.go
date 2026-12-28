@@ -116,9 +116,9 @@ var hooksInstallCmd = &cobra.Command{
 	Use:   "install",
 	Short: "Add Nullify checks to the git hooks of this repository",
 	Long: `Adds Nullify checks to the git hooks of this repository, in the hooks folder that git uses (core.hooksPath
-is respected). The pre-commit hook checks staged changes against your workspace Git firewall policy ('nullify git check-commit --hook').
+is respected). The pre-commit hook checks staged changes against your workspace Git policy ('nullify git check-commit --hook').
 The commit-msg hook checks commit messages ('nullify git check-commit --hook --commit-msg "$1"'). The pre-push hook checks outgoing
-pushes against your workspace Git firewall policy (falling back to 'nullify review' when no policy is configured). With no flag, it adds the pre-commit hook.
+pushes against your workspace Git policy (falling back to 'nullify review' when no policy is configured). With no flag, it adds the pre-commit hook.
 
 Nullify writes a marked block. An existing shell hook keeps its content and runs after the block. Nullify does not
 change a hook that is not a shell script. Running it again updates the block.`,
@@ -252,7 +252,7 @@ Review each command and the list of project files included in its approval.`,
 func init() {
 	for _, c := range []*cobra.Command{hooksInstallCmd, hooksUninstallCmd} {
 		c.Flags().BoolVar(&hooksFlags.preCommit, "pre-commit", false, "The pre-commit hook: scan the staged changes for secrets")
-		c.Flags().BoolVar(&hooksFlags.commitMsg, "commit-msg", false, "The commit-msg hook: check the commit message against Git firewall policy")
+		c.Flags().BoolVar(&hooksFlags.commitMsg, "commit-msg", false, "The commit-msg hook: check the commit message against Git policy")
 		c.Flags().BoolVar(&hooksFlags.prePush, "pre-push", false, "The pre-push hook: review the commits you push")
 	}
 	hooksInstallCmd.Flags().BoolVar(&hooksFlags.yes, "yes", false, "Write the hooks without asking")

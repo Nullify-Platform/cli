@@ -20,6 +20,17 @@ func (x *executorImpl) guard(ctx context.Context, call Call, req permissions.Req
 				"Blocked: git hook bypass",
 			), true
 		}
+		if x.guards.Git != nil && strings.Contains(strings.ToLower(req.Command), "git") {
+			gate, message := x.guards.Git(ctx, req.Command, x.env.Cwd)
+			switch gate {
+			case pkgpolicy.GateDeny:
+				return deniedResult(message, "Blocked by the Developer firewall"), true
+			case pkgpolicy.GateAsk:
+				forceAsk(d, message)
+			case pkgpolicy.GateWarn:
+				x.notices = append(x.notices, message)
+			}
+		}
 	}
 	if req.Tool == permissions.ToolSelfhosted && req.Change {
 		forceAsk(d, "")

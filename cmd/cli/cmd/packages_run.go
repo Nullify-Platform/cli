@@ -145,8 +145,8 @@ func runCheckedPackageWithOverride(cmd *cobra.Command, args []string, required b
 	pkgs, install := pkgpolicy.InstallPackages(command, dir, false)
 	if install {
 		report := newPackageChecker(ctx, cmd.ErrOrStderr(), 0).CheckManager(ctx, pkgs, args[0])
-		report.DenyUnchecked = required || managedGateway() != "" || managedDenyUnchecked(managedSettings)
-		if err := enforcePackageRunReport(ctx, cmd.InOrStdin(), cmd.ErrOrStderr(), stdinIsTTY(), report, args, command, overrideReason); err != nil {
+		report.DenyUnchecked = required || report.DenyUnchecked
+		if err := enforcePackageRunReport(ctx, cmd.InOrStdin(), cmd.ErrOrStderr(), stdinIsTTY(), report, args, overrideReason); err != nil {
 			return err
 		}
 	}
@@ -181,13 +181,19 @@ func resolvePackagePolicySettings(ctx context.Context) (pkgpolicy.PolicySettings
 	return settings, c
 }
 
-func enforcePackageRunReport(ctx context.Context, in io.Reader, errOut io.Writer, interactive bool, report pkgpolicy.Report, args []string, command, overrideReason string) error {
+func enforcePackageRunReport(ctx context.Context, in io.Reader, errOut io.Writer, interactive bool, report pkgpolicy.Report, args []string, overrideReason string) error {
+	for _, verdict := range report.Verdicts {
+		if verdict.Ruling() == pkgpolicy.RulingUnknown || verdict.Status == pkgpolicy.StatusNotCovered {
+			report.DenyUnchecked = true
+			break
+		}
+	}
 	var settings pkgpolicy.PolicySettings
 	var client *api.Client
-	if report.Outcome() != pkgpolicy.OutcomeAllowed {
+	if report.Ruling() == pkgpolicy.RulingDeny {
 		settings, client = resolvePackagePolicySettings(ctx)
 	}
-	return evaluateAndEnforcePackageRunWithInput(ctx, in, errOut, interactive, report, settings, client, args, command, overrideReason)
+	return evaluateAndEnforcePackageRunWithInput(ctx, in, errOut, interactive, report, settings, client, args, overrideReason)
 }
 
 func evaluateAndEnforcePackageRun(
@@ -197,10 +203,9 @@ func evaluateAndEnforcePackageRun(
 	settings pkgpolicy.PolicySettings,
 	client *api.Client,
 	args []string,
-	command string,
 	overrideReason string,
 ) error {
-	return evaluateAndEnforcePackageRunWithInput(ctx, nil, errOut, false, report, settings, client, args, command, overrideReason)
+	return evaluateAndEnforcePackageRunWithInput(ctx, nil, errOut, false, report, settings, client, args, overrideReason)
 }
 
 func evaluateAndEnforcePackageRunWithInput(
@@ -212,7 +217,6 @@ func evaluateAndEnforcePackageRunWithInput(
 	settings pkgpolicy.PolicySettings,
 	client *api.Client,
 	args []string,
-	command string,
 	overrideReason string,
 ) error {
 	eval := report.EvaluateTier(settings.EnforcementTier, settings.AllowLicenseOverride)
@@ -268,16 +272,16 @@ func evaluateAndEnforcePackageRunWithInput(
 				Version:   v.Package.Version,
 				Rule:      v.Rule,
 				Reason:    cleanReason,
-				Command:   command,
+				Command:   args[0],
 			})
 			if postErr != nil {
-				return withExitCode(ExitFindings, fmt.Errorf("cannot record package firewall override: %w", postErr))
+				return withExitCode(ExitFindings, fmt.Errorf("cannot record package override: %w", postErr))
 			}
 		}
 		if settings.OverrideNotifySecurity {
-			fmt.Fprintf(errOut, "Package firewall: break-glass override recorded (%s) and security team notified.\n", chat.SafeLine(cleanReason))
+			fmt.Fprintf(errOut, "Developer firewall: break-glass override recorded (%s). Security notifications are enabled.\n", chat.SafeLine(cleanReason))
 		} else {
-			fmt.Fprintf(errOut, "Package firewall: break-glass override recorded (%s).\n", chat.SafeLine(cleanReason))
+			fmt.Fprintf(errOut, "Developer firewall: break-glass override recorded (%s).\n", chat.SafeLine(cleanReason))
 		}
 		return nil
 	}
@@ -285,7 +289,7 @@ func evaluateAndEnforcePackageRunWithInput(
 	fmt.Fprint(errOut, report.Text())
 	if eval.Overridable {
 		if settings.OverrideNotifySecurity {
-			fmt.Fprintf(errOut, "  To override (notifies security team): %s\n", pkgpolicy.OverrideCommandHint(args))
+			fmt.Fprintf(errOut, "  To override (security notifications enabled): %s\n", pkgpolicy.OverrideCommandHint(args))
 		} else {
 			fmt.Fprintf(errOut, "  To override (recorded in audit log): %s\n", pkgpolicy.OverrideCommandHint(args))
 		}

@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/gitfirewall"
+	"github.com/nullify-platform/cli/internal/localfirewall"
 	"github.com/nullify-platform/cli/internal/pkgpolicy"
 	"github.com/spf13/cobra"
 	"mvdan.cc/sh/v3/syntax"
@@ -39,11 +41,11 @@ func runGitPreToolHook(ctx context.Context, cmd *cobra.Command, args []string) e
 
 	data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maxHookInputBytes+1))
 	if err != nil || len(data) > maxHookInputBytes {
-		return answer.write(pkgpolicy.GateAllow, "")
+		return answer.write(pkgpolicy.GateDeny, "Developer firewall could not read the hook input")
 	}
 	var in hookInput
-	if err := json.Unmarshal(data, &in); err != nil {
-		return answer.write(pkgpolicy.GateAllow, "")
+	if err := json.Unmarshal(data, &in); err != nil || (kind != hookCursor && in.ToolName == "") {
+		return answer.write(pkgpolicy.GateDeny, "Developer firewall received invalid hook input")
 	}
 
 	command := in.ToolInput.Command
@@ -51,6 +53,9 @@ func runGitPreToolHook(ctx context.Context, cmd *cobra.Command, args []string) e
 		command = in.Command
 	} else if in.ToolName != "Bash" && in.ToolName != "PowerShell" {
 		return answer.write(pkgpolicy.GateAllow, "")
+	}
+	if strings.TrimSpace(command) == "" {
+		return answer.write(pkgpolicy.GateDeny, "Developer firewall did not receive a shell command")
 	}
 	if !strings.Contains(strings.ToLower(command), "git") {
 		return answer.write(pkgpolicy.GateAllow, "")
@@ -63,7 +68,7 @@ func runGitPreToolHook(ctx context.Context, cmd *cobra.Command, args []string) e
 func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy.Gate, string) {
 	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
 	if err != nil {
-		return pkgpolicy.GateAllow, ""
+		return pkgpolicy.GateDeny, "Developer firewall could not parse this command. Run the Git operation separately"
 	}
 	var gitCalls [][]string
 	var envBypass bool
@@ -89,8 +94,8 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 		for _, w := range call.Args {
 			words = append(words, hookWordValue(w))
 		}
-		if len(words) > 0 && strings.EqualFold(filepath.Base(words[0]), "git") {
-			gitCalls = append(gitCalls, words[1:])
+		if name := filepath.Base(words[0]); strings.EqualFold(name, "git") || strings.EqualFold(name, "git.exe") {
+			gitCalls = append(gitCalls, words)
 		}
 		return true
 	})
@@ -99,73 +104,90 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 		return pkgpolicy.GateAllow, ""
 	}
 	if envBypass {
-		return pkgpolicy.GateDeny, "Git firewall blocked this command: GIT_CONFIG_* / GIT_EXEC_PATH environment overrides are prohibited."
+		return pkgpolicy.GateDeny, "Developer firewall blocked this command: GIT_CONFIG_* / GIT_EXEC_PATH environment overrides are prohibited."
 	}
 
-	needsCommitCheck := false
-	var pushTargets []string
+	type operation struct {
+		dir, target, executable string
+	}
+	var commits, pushes []operation
+	if cwd == "" || !filepath.IsAbs(cwd) {
+		cwd = "."
+	}
 	for _, gitArgs := range gitCalls {
-		call, err := parseGitInvocation(gitArgs)
+		call, err := parseGitInvocation(gitArgs[1:])
 		if err != nil {
-			return pkgpolicy.GateDeny, "Git firewall blocked this command: " + chat.SafeLine(err.Error())
+			return pkgpolicy.GateDeny, "Developer firewall blocked this command: " + chat.SafeLine(err.Error())
+		}
+		op := operation{dir: call.pushDir, executable: gitArgs[0]}
+		if !filepath.IsAbs(op.dir) {
+			op.dir = filepath.Join(cwd, op.dir)
 		}
 		switch call.command {
 		case "send-pack", "http-push", "remote-ext":
-			return pkgpolicy.GateDeny, "Git firewall blocked low-level Git transport command. Use 'git push'."
+			return pkgpolicy.GateDeny, "Developer firewall blocked low-level Git transport command. Use 'git push'."
 		case "commit":
 			if err := parseCommitOptions(call.args); err != nil {
-				return pkgpolicy.GateDeny, "Git firewall blocked this command: " + chat.SafeLine(err.Error())
+				return pkgpolicy.GateDeny, "Developer firewall blocked this command: " + chat.SafeLine(err.Error())
 			}
-			needsCommitCheck = true
+			commits = append(commits, op)
 		case "merge", "cherry-pick", "rebase", "am":
 			if err := parseNoVerifyOnly(call.command, call.args); err != nil {
-				return pkgpolicy.GateDeny, "Git firewall blocked this command: " + chat.SafeLine(err.Error())
+				return pkgpolicy.GateDeny, "Developer firewall blocked this command: " + chat.SafeLine(err.Error())
 			}
-			needsCommitCheck = true
+			commits = append(commits, op)
 		case "push":
 			opts, err := parsePushOptions(call.args)
 			if err != nil {
-				return pkgpolicy.GateDeny, "Git firewall blocked this command: " + chat.SafeLine(err.Error())
+				return pkgpolicy.GateDeny, "Developer firewall blocked this command: " + chat.SafeLine(err.Error())
 			}
-			pushTargets = append(pushTargets, opts.target)
+			op.target = opts.target
+			pushes = append(pushes, op)
 		case "lfs", "subtree":
 			if gitSubcommand(call.args) == "push" {
-				pushTargets = append(pushTargets, extractSubcommandPushTarget(call.command, call.args))
+				op.target = extractSubcommandPushTarget(call.command, call.args)
+				pushes = append(pushes, op)
 			}
 		}
 	}
 
-	if !needsCommitCheck && len(pushTargets) == 0 {
+	if len(commits) == 0 && len(pushes) == 0 {
 		return pkgpolicy.GateAllow, ""
 	}
 
-	dir := cwd
-	if dir == "" || !filepath.IsAbs(dir) {
-		dir = "."
-	}
+	ctx, cancel := context.WithTimeout(ctx, hookDeadline)
+	defer cancel()
 	authCtx, err := resolveCommandAuth(ctx)
 	if err != nil {
-		return pkgpolicy.GateAllow, ""
+		return pkgpolicy.GateDeny, "Developer firewall requires workspace access. Run 'nullify auth login' and 'nullify firewall doctor'"
 	}
 	client := authCtx.APIClient()
 	p, err := gitfirewall.FetchPolicyCached(ctx, client)
 	if err != nil {
-		return pkgpolicy.GateAllow, ""
+		return pkgpolicy.GateDeny, chat.SafeLine(err.Error())
 	}
 
+	bin, err := checkedGitBinary()
+	if err != nil {
+		return pkgpolicy.GateDeny, chat.SafeLine(err.Error())
+	}
+	ctx = gitfirewall.WithNativeGit(ctx, bin)
 	var warnings []string
-	for _, target := range pushTargets {
-		d := p.CheckDestinations(ctx, dir, target, false)
+	for _, op := range pushes {
+		d := p.CheckDestinations(ctx, op.dir, op.target, false)
 		if d.Blocked {
 			return pkgpolicy.GateDeny, formatGitHookDecision("push", d)
+		}
+		if !gitPushRouted(ctx, bin, op.dir, op.executable) {
+			return pkgpolicy.GateDeny, "The outgoing commits could not be verified. Use 'nullify git push' or install the Developer firewall with 'nullify firewall setup'"
 		}
 		for _, f := range d.WarnFindings {
 			warnings = append(warnings, fmt.Sprintf("[%s] %s", f.Rule, chat.SafeLine(f.Message)))
 		}
 	}
-	if needsCommitCheck {
-		repo := currentGitRepoCanonical(ctx)
-		d := p.EvaluateStaged(ctx, dir, gitSecretCheck(authCtx, repo, p), gitfirewall.DependencyCheck(client, p, managedGateway()))
+	for _, op := range commits {
+		repo := gitRepoCanonical(ctx, bin, op.dir)
+		d := p.EvaluateStaged(ctx, op.dir, gitSecretCheck(authCtx, repo, p), gitfirewall.DependencyCheck(client, p, managedGateway()))
 		if d.Blocked {
 			return pkgpolicy.GateDeny, formatGitHookDecision("commit", d)
 		}
@@ -174,7 +196,7 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 		}
 	}
 	if len(warnings) > 0 {
-		return pkgpolicy.GateWarn, "Git firewall warning: " + strings.Join(warnings, "; ")
+		return pkgpolicy.GateWarn, "Developer firewall warning: " + strings.Join(warnings, "; ")
 	}
 	return pkgpolicy.GateAllow, ""
 }
@@ -189,7 +211,7 @@ func formatGitHookDecision(phase string, d gitfirewall.Decision) string {
 			parts = append(parts, fmt.Sprintf("[%s] %s", f.Rule, chat.SafeLine(f.Message)))
 		}
 	}
-	return fmt.Sprintf("Git firewall blocked this %s: %s", phase, strings.Join(parts, "; "))
+	return fmt.Sprintf("Developer firewall blocked this %s: %s", phase, strings.Join(parts, "; "))
 }
 
 func hookWordValue(w *syntax.Word) string {
@@ -209,4 +231,22 @@ func hookWordValue(w *syntax.Word) string {
 		}
 	}
 	return b.String()
+}
+
+func gitPushRouted(ctx context.Context, bin, dir, executable string) bool {
+	home, homeErr := os.UserHomeDir()
+	self, selfErr := os.Executable()
+	if homeErr == nil && selfErr == nil {
+		shims := localfirewall.BinDir(home)
+		if localfirewall.IsShim(shims, self, executable) {
+			return true
+		}
+	}
+	hooks, err := resolveOriginalHooksDir(ctx, bin, dir)
+	if err != nil {
+		return false
+	}
+	path := filepath.Join(hooks, "pre-push")
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Mode()&0111 != 0 && hookStatus(path, prePushHook) == "installed"
 }

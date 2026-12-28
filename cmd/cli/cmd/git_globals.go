@@ -128,7 +128,7 @@ func parseNoVerifyOnly(command string, args []string) error {
 		if strings.HasPrefix(a, "--") {
 			key, _, _ := strings.Cut(a, "=")
 			if key == "--no-verify" || (len(key) >= 6 && strings.HasPrefix("--no-verify", key)) {
-				return usageError("the Git firewall requires hook verification on git %s (remove --no-verify)", command)
+				return usageError("the Developer firewall requires hook verification on git %s (remove --no-verify)", command)
 			}
 		}
 	}
@@ -185,7 +185,7 @@ func parseCommitOptions(args []string) error {
 		if strings.HasPrefix(a, "--") {
 			key, _, attached := strings.Cut(a, "=")
 			if key == "--no-verify" || (len(key) >= 6 && strings.HasPrefix("--no-verify", key)) {
-				return usageError("the Git firewall requires pre-commit verification (remove --no-verify / -n)")
+				return usageError("the Developer firewall requires pre-commit verification (remove --no-verify / -n)")
 			}
 			if !attached && valuedLong[key] {
 				i++
@@ -195,7 +195,7 @@ func parseCommitOptions(args []string) error {
 		for j := 1; j < len(a); j++ {
 			ch := a[j]
 			if ch == 'n' {
-				return usageError("the Git firewall requires pre-commit verification (remove --no-verify / -n)")
+				return usageError("the Developer firewall requires pre-commit verification (remove --no-verify / -n)")
 			}
 			if valuedShort[ch] {
 				if j == len(a)-1 {

@@ -43,7 +43,7 @@ type diffSecurityResult struct {
 func registerCheckPackageTool(s *server.MCPServer, c *api.Client) {
 	s.AddTool(
 		readOnlyTool("nullify_check_package",
-			mcp.WithDescription("Evaluate an open-source package against the organization's Package Firewall policy."),
+			mcp.WithDescription("Evaluate an open-source package against the organization's Developer firewall package policy."),
 			mcp.WithString("ecosystem", mcp.Required(), mcp.Description("Package ecosystem (npm, pypi, pytorch, conda, go, cargo, gem, brew)")),
 			mcp.WithString("name", mcp.Required(), mcp.Description("Package name")),
 			mcp.WithString("version", mcp.Description("Package version (optional)")),

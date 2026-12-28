@@ -96,7 +96,7 @@ func newDecisionBuilder(p Policy, approval bool) *decisionBuilder {
 
 func (b *decisionBuilder) ruleOverridable(rule string) bool {
 	switch canonicalRuleName(rule) {
-	case "secrets", "integrity":
+	case "secrets", "integrity", "incomplete":
 		return false
 	default:
 		return true
@@ -132,6 +132,10 @@ func strictestBlockingMode(modes ...Mode) Mode {
 }
 
 func (b *decisionBuilder) add(f Finding, fallback Mode) {
+	mandatory := f.Rule == mandatoryPackageBlock
+	if mandatory {
+		f.Rule = "packages"
+	}
 	f.Rule = canonicalRuleName(f.Rule)
 	mode, ok := b.modes[f.Rule]
 	if !ok {
@@ -139,6 +143,9 @@ func (b *decisionBuilder) add(f Finding, fallback Mode) {
 		mode = b.incompleteMode
 	}
 	eff := mode.Effective()
+	if mandatory {
+		eff = Block
+	}
 	if f.Rule == "incomplete" {
 		if b.approval {
 			eff = Block
@@ -157,7 +164,7 @@ func (b *decisionBuilder) add(f Finding, fallback Mode) {
 		b.result.WarnFindings = append(b.result.WarnFindings, f)
 		return
 	case BlockWithOverride, Block:
-		if b.approval && approvableRule(f.Rule) {
+		if b.approval && !mandatory && approvableRule(f.Rule) {
 			if !slices.Contains(b.deferred, f.Rule) {
 				b.deferred = append(b.deferred, f.Rule)
 			}
