@@ -206,6 +206,11 @@ func (c *Checker) CheckManifest(ctx context.Context, path string, before, after 
 	if len(pkgs) == 0 {
 		return Report{}, false
 	}
+	if IsLockfile(path) && len(pkgs) > maxPackages {
+		ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+		defer cancel()
+		return c.CheckBatch(ctx, pkgs), true
+	}
 	return c.Check(ctx, pkgs), true
 }
 

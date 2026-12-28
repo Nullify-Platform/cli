@@ -1,6 +1,9 @@
 package pkgpolicy
 
 import (
+	"fmt"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -125,4 +128,54 @@ func TestManifestChanges(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestChangedLockfileCoordinates(t *testing.T) {
+	for _, tc := range []struct {
+		path, source string
+		eco          Ecosystem
+	}{
+		{"app/pnpm-lock.yaml", "packages:\n  'demo@1.0.0': {}\n", EcosystemNPM},
+		{"app/yarn.lock", "demo@^1:\n  version \"1.0.0\"\n", EcosystemNPM},
+		{"app/uv.lock", "[[package]]\nname='demo'\nversion='1.0.0'\n", EcosystemPyPI},
+		{"app/poetry.lock", "[[package]]\nname='demo'\nversion='1.0.0'\n", EcosystemPyPI},
+		{"app/Cargo.lock", "[[package]]\nname='demo'\nversion='1.0.0'\nsource='registry+https://github.com/rust-lang/crates.io-index'\n", EcosystemCargo},
+		{"app/Gemfile.lock", "GEM\n  specs:\n    demo (1.0.0)\n", EcosystemGem},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			require.True(t, IsManifest(tc.path))
+			before := []byte(tc.source)
+			after := []byte(strings.ReplaceAll(tc.source, "1.0.0", "1.0.1"))
+			changed, err := ManifestChanges(tc.path, before, after)
+			require.NoError(t, err)
+			require.Len(t, changed, 1)
+			require.Equal(t, tc.eco, changed[0].Ecosystem)
+			require.Equal(t, "demo", changed[0].Name)
+			require.Equal(t, "1.0.1", changed[0].Version)
+
+			same, err := ManifestChanges(tc.path, before, before)
+			require.NoError(t, err)
+			require.Empty(t, same)
+		})
+	}
+}
+
+func TestLockfileChangesBeyondFirstBatch(t *testing.T) {
+	var after strings.Builder
+	after.WriteString("packages:\n")
+	decisions := map[string]string{}
+	for i := 0; i <= maxPackages; i++ {
+		name := fmt.Sprintf("dep-%03d@1.0.0", i)
+		fmt.Fprintf(&after, "  '%s': {}\n", name)
+		decisions[name] = `{"action":"allow"}`
+	}
+	decisions[fmt.Sprintf("dep-%03d@1.0.0", maxPackages)] = `{"action":"block","rule":"malware"}`
+	var calls atomic.Int32
+	fw := newFirewall(t, decisions, nil, &calls)
+	checker := NewChecker(Config{Explainer: explainerFor(fw)})
+	rep, ok := checker.CheckManifest(t.Context(), "pnpm-lock.yaml", nil, []byte(after.String()))
+	require.True(t, ok)
+	require.Equal(t, int32(maxPackages+1), calls.Load())
+	require.Equal(t, OutcomeBlocked, rep.Outcome())
+	require.Equal(t, "malware", rep.Verdicts[0].Rule)
 }

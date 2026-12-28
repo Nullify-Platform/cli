@@ -311,6 +311,15 @@ every tier, including audit and warning. You cannot override these
 decisions or request an exception. Other commands such as version checks
 pass through.
 
+Use `nullify packages check --manifest pnpm-lock.yaml` to check new or changed
+versions against the last commit, including pinned transitive dependencies.
+The same check runs on supported agent file edits. Supported inputs include
+`pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, `poetry.lock`, `Cargo.lock`, `Gemfile.lock`,
+`package-lock.json` and `go.mod`. To check all recognized pins before installing,
+run `nullify packages audit --fail-on warn`. Review incomplete checks and confirm
+the audit found the expected lockfiles. Changes outside these files and packages
+resolved at install time need separate download controls.
+
 If a policy blocks a package, run `nullify packages explain npm:example@1.0.0`
 with the blocked package and version. For eligible requests, run
 `nullify packages request npm:example@1.0.0 --reason "Required for this release"`.

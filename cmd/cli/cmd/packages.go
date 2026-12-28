@@ -94,6 +94,7 @@ Exit codes: 0 allowed or warned, 1 a package is blocked, 3 a package could not b
   nullify packages check go:golang.org/x/text@v0.20.0 cargo:serde@1.0.200 gem:rack@3.1.8
   nullify packages check -- npm install left-pad@1.3.0
   nullify packages check --manifest package.json -o json
+  nullify packages check --manifest pnpm-lock.yaml
   nullify packages check --hook claude-code < hook-input.json`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, stop := withStopSignals(packagesContext(cmd))
@@ -119,7 +120,7 @@ Exit codes: 0 allowed or warned, 1 a package is blocked, 3 a package could not b
 
 func init() {
 	fs := packagesCheckCmd.Flags()
-	fs.StringVar(&packagesFlags.manifest, "manifest", "", "Check the dependencies that this manifest adds or changes since the last commit")
+	fs.StringVar(&packagesFlags.manifest, "manifest", "", "Check dependencies added or changed in this manifest or lockfile since the last commit")
 	fs.StringVar(&packagesFlags.hook, "hook", "", "Read an agent hook call on stdin and answer in its contract: claude-code, codex or cursor")
 	fs.BoolVar(&packagesFlags.json, "json", false, "Write the result as JSON (the same as -o json)")
 	packagesCmd.PersistentFlags().BoolVar(&packagesFlags.noCache, "no-cache", false, "Bypass the local 60s firewall policy cache")
@@ -242,7 +243,7 @@ func managedDenyUnchecked(settings *managed.Settings) bool {
 func manifestVersions(ctx context.Context, path string) (before, after []byte, err error) {
 	if !pkgpolicy.IsManifest(path) {
 		return nil, nil, fmt.Errorf("%s is not a manifest that the check reads (package.json, requirements*.txt, "+
-			"pyproject.toml, Pipfile, environment.yml, pixi.toml, go.mod, Cargo.toml, Gemfile)", path)
+			"pyproject.toml, Pipfile, environment.yml, pixi.toml, go.mod, Cargo.toml, Gemfile, Brewfile or a supported lockfile)", path)
 	}
 	after, err = os.ReadFile(path)
 	if err != nil {
