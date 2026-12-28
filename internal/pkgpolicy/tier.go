@@ -2,6 +2,7 @@ package pkgpolicy
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -78,6 +79,9 @@ func CanOverrideRule(rule string, allowLicenseOverride bool) bool {
 func (v Verdict) CanOverride(tier EnforcementTier, allowLicenseOverride bool) bool {
 	if v.Status != StatusBlocked {
 		return false
+	}
+	if v.EnforcementTier != "" {
+		allowLicenseOverride = v.Overridable
 	}
 	if !CanOverrideRule(v.Rule, allowLicenseOverride) {
 		return false
@@ -160,7 +164,7 @@ func (r Report) EvaluateTier(tier EnforcementTier, allowLicenseOverride bool) Ti
 		case TierBlockWithOverride:
 			eval.Allow = false
 			eval.Blocked = append(eval.Blocked, v)
-			if !CanOverrideRule(v.Rule, allowLicenseOverride) {
+			if !v.CanOverride(eff, allowLicenseOverride) {
 				eval.HardBlocked = append(eval.HardBlocked, v)
 			}
 		default:
@@ -188,9 +192,16 @@ func PackageCoordinate(p Package) string {
 	return coord
 }
 
-// OverrideCommandHint formats the exact break-glass command for nullify packages run.
+var simpleInstallArg = regexp.MustCompile(`^[A-Za-z0-9@][A-Za-z0-9._/@+-]*$`)
+
+// OverrideCommandHint omits flags and custom arguments from the retry message.
 func OverrideCommandHint(args []string) string {
-	return fmt.Sprintf(`nullify packages run --override-reason "<reason>" -- %s`, strings.Join(args, " "))
+	const prefix = `nullify packages run --override-reason "<reason>" --`
+	if len(args) == 3 && (args[1] == "install" || args[1] == "add") &&
+		simpleInstallArg.MatchString(args[0]) && simpleInstallArg.MatchString(args[2]) {
+		return prefix + " " + strings.Join(args, " ")
+	}
+	return prefix + " <original package manager command>"
 }
 
 // ExceptionRequestHint formats the exact CLI command to request a package firewall exception.

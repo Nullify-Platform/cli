@@ -74,18 +74,17 @@ func runPackagesExplain(ctx context.Context, out io.Writer, client *api.Client, 
 		return networkError("%w", err)
 	}
 
-	settings, settingsErr := pkgpolicy.FetchPolicySettingsCached(ctx, client)
 	verdict := pkgpolicy.VerdictFromDecision(pkg, decision)
 	tier := verdict.EnforcementTier
-	if tier == "" && settingsErr == nil && settings.EnforcementTier != "" {
-		tier = settings.EnforcementTier
-	}
+	allowLicenseOverride := verdict.Overridable
 	if tier == "" {
 		tier = pkgpolicy.TierHardBlock
+		if settings, settingsErr := pkgpolicy.FetchPolicySettingsCached(ctx, client); settingsErr == nil {
+			tier = settings.EnforcementTier.Normalized()
+			allowLicenseOverride = settings.AllowLicenseOverride
+		}
 	}
-	verdict.EnforcementTier = tier
 
-	allowLicenseOverride := settingsErr == nil && settings.AllowLicenseOverride
 	overridable := verdict.CanOverride(tier, allowLicenseOverride)
 	var facts []string
 	if verdict.Rule != "" {

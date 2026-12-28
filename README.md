@@ -311,6 +311,15 @@ every tier, including audit and warning. You cannot override these
 decisions or request an exception. Other commands such as version checks
 pass through.
 
+If a policy blocks a package, run `nullify packages explain npm:example@1.0.0`
+with the blocked package and version. For eligible requests, run
+`nullify packages request npm:example@1.0.0 --reason "Required for this release"`.
+If the policy permits an immediate override, the launcher asks for a reason
+in an interactive terminal. Keep credentials out of that reason. The launcher
+requires a matching recorded override for each blocked package before it runs
+the command. The override sends the manager name and package details to
+Nullify and omits the command arguments.
+
 Aliases only affect commands that use them. For managed machines, deploy the
 [managed gateway policy](docs/managed-settings.md#managed-package-downloads)
 and [install command shims and restrict outbound traffic](packaging/package-firewall/README.md).

@@ -212,11 +212,14 @@ func init() {
 		return authCtx.APIClient(), nil
 	}
 
-	if _, launcher := userFirewallArgs(os.Args); !launcher {
-		commands.RegisterAPICommands(apiCmd, getAPIClient)
-		commands.RegisterContextPushCommand(apiCmd, getAPIClient)
-		commands.ApplyContextCommandDefaults(apiCmd, getAPIClient)
+	commands.RegisterScanFileCommand(secretsCmd)
+	if _, launcher := userFirewallArgs(os.Args); launcher {
+		return
 	}
+
+	commands.RegisterAPICommands(apiCmd, getAPIClient)
+	commands.RegisterContextPushCommand(apiCmd, getAPIClient)
+	commands.ApplyContextCommandDefaults(apiCmd, getAPIClient)
 	// Register pentest and bughunt subcommands from generated DAST commands
 	commands.RegisterPentestSubcommands(pentestCmd, getAPIClient)
 	commands.RegisterBughuntSubcommands(bughuntCmd, getAPIClient)
@@ -226,7 +229,6 @@ func init() {
 	// apiCmd) so `nullify deps analyze` reads naturally in CI scripts.
 	commands.RegisterDepsAnalyzeCommand(rootCmd, getAPIClient)
 
-	commands.RegisterScanFileCommand(secretsCmd)
 	attachContextHookCmd(hooksCmd)
 	rootCmd.AddCommand(
 		selfhostedCommand(),

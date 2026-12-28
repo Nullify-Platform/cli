@@ -100,23 +100,30 @@ func PostOverride(ctx context.Context, apiClient *api.Client, req OverrideReques
 	var wrapped struct {
 		Override *OverrideRecord `json:"override"`
 	}
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) > 0 {
-		if err := json.Unmarshal(trimmed, &wrapped); err != nil {
-			return nil, fmt.Errorf("%w: invalid override response payload", ErrOverride)
-		}
-		if wrapped.Override != nil {
-			return wrapped.Override, nil
-		}
+	if err := json.Unmarshal(data, &wrapped); err != nil {
+		return nil, fmt.Errorf("%w: invalid override response payload", ErrOverride)
 	}
-	return &OverrideRecord{
-		Ecosystem: req.Ecosystem,
-		Name:      req.Name,
-		Version:   req.Version,
-		Rule:      req.Rule,
-		Reason:    req.Reason,
-		Command:   req.Command,
-	}, nil
+
+	ev := wrapped.Override
+	if ev == nil || strings.TrimSpace(ev.ID) == "" || ev.Ecosystem != req.Ecosystem ||
+		ev.Name != overrideName(req.Ecosystem, req.Name) || ev.Version != req.Version ||
+		ev.Rule != req.Rule || ev.EnforcementTier != string(TierBlockWithOverride) {
+		return nil, fmt.Errorf("%w: server did not confirm the requested package override", ErrOverride)
+	}
+	return ev, nil
+}
+
+func overrideName(ecosystem, name string) string {
+	switch ecosystem {
+	case "pypi", "pytorch":
+		return normalizeLockPyPIName(name)
+	case "cargo":
+		return strings.ReplaceAll(strings.ToLower(name), "_", "-")
+	case "conda", "npm", "gem":
+		return strings.ToLower(name)
+	default:
+		return name
+	}
 }
 
 // ListOverrides fetches recent break-glass overrides from GET /pkgfirewall/overrides.

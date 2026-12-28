@@ -124,6 +124,10 @@ func TestReportDecisionEventsAndFailClosedOverride(t *testing.T) {
 		rawBodies = append(rawBodies, raw)
 		mu.Unlock()
 		w.WriteHeader(code)
+		if code == http.StatusOK {
+			raw["id"] = "fixture"
+			_ = json.NewEncoder(w).Encode(map[string]any{"event": raw})
+		}
 	}))
 	defer srv.Close()
 
@@ -245,6 +249,21 @@ func TestReportDecisionEventsAndFailClosedOverride(t *testing.T) {
 		Repository: "github.com/acme/app", Command: "push", Rule: "automation", Action: "audit",
 	}))
 	require.Empty(t, plainAuth, "Bearer token must never be sent over plain HTTP")
+}
+
+func TestGitOverrideRequiresMatchingReceipt(t *testing.T) {
+	for _, body := range []string{"", "{}", `{"event":{"id":"other","repository":"github.com/acme/other","command":"push","action":"override","rule":"automation","overrideReason":"urgent release"}}`} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}))
+		defer srv.Close()
+
+		client := &api.Client{BaseURL: srv.URL, Token: "fixture", HTTPClient: srv.Client()}
+		decision := Decision{Blocked: true, OverridableOnly: true, OverridableRules: []string{"automation"}}
+		overridden, err := ReportDecisionEvents(t.Context(), client, offPolicy(), "push", "github.com/acme/app", nil, decision, "urgent release")
+		require.ErrorIs(t, err, ErrOverrideNotificationRequired)
+		require.False(t, overridden)
+	}
 }
 
 func TestEvaluateStagedAndCommitMessage(t *testing.T) {

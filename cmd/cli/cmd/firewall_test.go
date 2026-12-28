@@ -267,11 +267,14 @@ func TestFirewallStatusAndCanaryTestCommands(t *testing.T) {
 		ShellProfile:  f.profile,
 		ProfileActive: true,
 		ShimmedTools:  []string{"git"},
+		PackagePolicy: &firewallPackageStatus{Available: true, Detail: "Package checks available."},
 	}
 	var textOut, jsonOut bytes.Buffer
 	require.NoError(t, writeFirewallStatus(&textOut, st, false))
 	require.Contains(t, textOut.String(), "Shell Profile:")
 	require.Contains(t, textOut.String(), "Active Shims:    1 (git)")
+	require.Contains(t, textOut.String(), "Package checks available.")
+	require.NotContains(t, textOut.String(), "overrideNotify=false")
 	require.NoError(t, writeFirewallStatus(&jsonOut, st, true))
 	var decoded firewallStatusOutput
 	require.NoError(t, json.Unmarshal(jsonOut.Bytes(), &decoded))

@@ -409,7 +409,7 @@ func decisionVerdict(v Verdict, d Decision) Verdict {
 		if v.EnforcementTier == "" {
 			v.EnforcementTier = TierBlockWithOverride
 		}
-		if !NonOverridableRule(v.Rule) {
+		if CanOverrideRule(v.Rule, false) {
 			v.Overridable = true
 		}
 	default:

@@ -4,7 +4,6 @@ import (
 	"encoding/hex"
 	"net/url"
 	"path"
-	"regexp"
 	"strings"
 
 	"github.com/nullify-platform/cli/internal/scan/manifest"
@@ -14,10 +13,10 @@ import (
 )
 
 var (
-	pypiVersionRe = regexp.MustCompile(`^[0-9][0-9a-zA-Z._+!-]{0,127}$`)
-	gemNameRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
-	gemVersionRe  = regexp.MustCompile(`^[0-9][0-9A-Za-z._-]{0,127}$`)
-	gemSpecLineRe = regexp.MustCompile(`^    ([A-Za-z0-9][A-Za-z0-9_.-]*) \(([^()\s]+)\)$`)
+	pypiVersionRe = dependencyPattern(`^[0-9][0-9a-zA-Z._+!-]{0,127}$`)
+	gemNameRe     = dependencyPattern(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	gemVersionRe  = dependencyPattern(`^[0-9][0-9A-Za-z._-]{0,127}$`)
+	gemSpecLineRe = dependencyPattern(`^    ([A-Za-z0-9][A-Za-z0-9_.-]*) \(([^()\s]+)\)$`)
 )
 
 func validateSubresourceIntegrity(integrity string) bool {
@@ -43,7 +42,7 @@ func validateHexHash(hash string) bool {
 }
 
 func normalizePyPIName(name string) string {
-	return pipSeparator.ReplaceAllString(strings.ToLower(strings.TrimSpace(name)), "-")
+	return pipSeparator().ReplaceAllString(strings.ToLower(strings.TrimSpace(name)), "-")
 }
 
 func allowedNPMRegistryHost(rawURL, gateway string) (host string, ok bool) {
@@ -354,7 +353,7 @@ func parseYarnClassicName(header string) (string, bool) {
 		return "", false
 	}
 	name := first[:at]
-	return name, npmName.MatchString(name)
+	return name, npmName().MatchString(name)
 }
 
 // uvLock parses uv.lock (TOML).
@@ -404,7 +403,7 @@ func (d *dependencyFile) uvLock(data []byte, gateway string) {
 			continue
 		}
 		name := normalizePyPIName(entry.Name)
-		if name == "" || !pypiVersionRe.MatchString(entry.Version) {
+		if name == "" || !pypiVersionRe().MatchString(entry.Version) {
 			d.incomplete = true
 			continue
 		}
@@ -466,7 +465,7 @@ func (d *dependencyFile) poetryLock(data []byte, gateway string) {
 			continue
 		}
 		name := normalizePyPIName(entry.Name)
-		if name == "" || !pypiVersionRe.MatchString(entry.Version) {
+		if name == "" || !pypiVersionRe().MatchString(entry.Version) {
 			d.incomplete = true
 			continue
 		}
@@ -496,7 +495,7 @@ func (d *dependencyFile) goMod(data []byte) {
 		return
 	}
 	for _, req := range file.Require {
-		if !goModule.MatchString(req.Mod.Path) || strings.Contains(req.Mod.Path, "..") || !strings.HasPrefix(req.Mod.Version, "v") {
+		if !goModule().MatchString(req.Mod.Path) || strings.Contains(req.Mod.Path, "..") || !strings.HasPrefix(req.Mod.Version, "v") {
 			d.incomplete = true
 			continue
 		}
@@ -508,7 +507,7 @@ func (d *dependencyFile) goMod(data []byte) {
 			// Local filesystem replace (e.g. "./submod") has no external package version.
 			continue
 		}
-		if !goModule.MatchString(repl.New.Path) || strings.Contains(repl.New.Path, "..") || !strings.HasPrefix(repl.New.Version, "v") {
+		if !goModule().MatchString(repl.New.Path) || strings.Contains(repl.New.Path, "..") || !strings.HasPrefix(repl.New.Version, "v") {
 			d.incomplete = true
 			continue
 		}
@@ -563,7 +562,7 @@ func (d *dependencyFile) gemfileLock(data []byte, gateway string) {
 		if strings.HasPrefix(raw, "      ") {
 			continue
 		}
-		m := gemSpecLineRe.FindStringSubmatch(raw)
+		m := gemSpecLineRe().FindStringSubmatch(raw)
 		if m == nil {
 			continue
 		}
@@ -572,11 +571,11 @@ func (d *dependencyFile) gemfileLock(data []byte, gateway string) {
 		version := rawVer
 		if dash := strings.IndexByte(rawVer, '-'); dash > 0 {
 			base := rawVer[:dash]
-			if gemVersionRe.MatchString(base) && isGemPlatform(rawVer[dash+1:]) {
+			if gemVersionRe().MatchString(base) && isGemPlatform(rawVer[dash+1:]) {
 				version = base
 			}
 		}
-		if !gemNameRe.MatchString(name) || !gemVersionRe.MatchString(version) {
+		if !gemNameRe().MatchString(name) || !gemVersionRe().MatchString(version) {
 			d.incomplete = true
 			continue
 		}

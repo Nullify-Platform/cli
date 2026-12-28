@@ -448,8 +448,11 @@ func firewallPolicies(ctx context.Context) []routingCheck {
 		if pErr := newPackageChecker(ctx, io.Discard, 0).Probe(ctx); pErr != nil {
 			packages.OK = false
 			packages.Detail = "Cannot read the package policy. Check workspace access and connectivity"
-			if errors.Is(pErr, pkgpolicy.ErrNoPolicy) {
-				packages.Detail = "Enable a package policy in Developer firewall (/developer-firewall?tab=policy)"
+			switch {
+			case errors.Is(pErr, pkgpolicy.ErrNoPolicy):
+				packages.Detail = "Ask a security administrator to enable a package policy in Developer firewall"
+			case errors.Is(pErr, pkgpolicy.ErrAccessRefused), errors.Is(pErr, pkgpolicy.ErrNoFirewall):
+				packages.Detail = chat.SafeLine(pErr.Error())
 			}
 		} else if c, clientErr := orgAPIClient(ctx, auth, auth.QueryParams); clientErr == nil {
 			if settings, sErr := pkgpolicy.FetchPolicySettingsCached(ctx, c); sErr == nil {
@@ -612,6 +615,13 @@ func collectFirewallStatus(ctx context.Context, f userFirewall) firewallStatusOu
 					pkgSt.AllowLicenseOverride = settings.AllowLicenseOverride
 					pkgSt.OverrideNotify = settings.OverrideNotifySecurity
 					pkgSt.VulnBlockSeverity = settings.VulnBlockSeverity
+				} else if errors.Is(sErr, pkgpolicy.ErrAccessRefused) {
+					if err := newPackageChecker(pCtx, io.Discard, 0).Probe(pCtx); err != nil {
+						pkgSt.Detail = chat.SafeLine(err.Error())
+					} else {
+						pkgSt.Available = true
+						pkgSt.Detail = "Package checks available. Policy settings require additional permissions."
+					}
 				} else {
 					pkgSt.Detail = sErr.Error()
 				}
@@ -669,7 +679,9 @@ func writeFirewallStatus(out io.Writer, st firewallStatusOutput, asJSON bool) er
 	} else {
 		fmt.Fprintln(out, "Git Policy:      not signed in")
 	}
-	if st.PackagePolicy != nil && st.PackagePolicy.Available {
+	if st.PackagePolicy != nil && st.PackagePolicy.Available && st.PackagePolicy.Detail != "" {
+		fmt.Fprintf(out, "Package Policy:  %s\n", chat.SafeLine(st.PackagePolicy.Detail))
+	} else if st.PackagePolicy != nil && st.PackagePolicy.Available {
 		fmt.Fprintf(out, "Package Policy:  tier=%s, overrideNotify=%t", st.PackagePolicy.EnforcementTier, st.PackagePolicy.OverrideNotify)
 		if st.PackagePolicy.VulnBlockSeverity != "" {
 			fmt.Fprintf(out, ", vulnBlockSeverity=%s", st.PackagePolicy.VulnBlockSeverity)
