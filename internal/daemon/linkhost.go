@@ -194,14 +194,15 @@ func openOf(info SessionInfo) agentwire.SessionOpen {
 		tokens = agentwire.TokenSourceCustomer
 	}
 	return agentwire.SessionOpen{
-		LocalID:     info.ID,
-		Backend:     info.Agent,
-		Mode:        mode,
-		Cwd:         info.WorkDir,
-		Title:       info.Title,
-		Model:       info.Model,
-		TokenSource: tokens,
-		Origin:      origin,
+		SkipPermissions: &info.SkipPermissions,
+		LocalID:         info.ID,
+		Backend:         info.Agent,
+		Mode:            mode,
+		Cwd:             info.WorkDir,
+		Title:           info.Title,
+		Model:           info.Model,
+		TokenSource:     tokens,
+		Origin:          origin,
 	}
 }
 

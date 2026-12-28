@@ -151,6 +151,7 @@ func (h Hello) Validate() error {
 // unique on the host: an open with the LocalID of a live session returns that
 // session.
 type SessionOpen struct {
+	SkipPermissions *bool    `json:"skipPermissions,omitempty"`
 	LocalID         string   `json:"localId"`
 	Backend         string   `json:"backend"`
 	Mode            string   `json:"mode"`

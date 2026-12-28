@@ -639,3 +639,16 @@ func TestSessionCreateSkipPermissions(t *testing.T) {
 		require.Contains(t, args, flag)
 	}
 }
+
+func TestSessionOpenReportsExplicitPermissionMode(t *testing.T) {
+	for _, skip := range []bool{false, true} {
+		open := openOf(SessionInfo{ID: "local-7", Agent: "codex", SkipPermissions: skip})
+		env, err := agentwire.NewEnvelope("01JFQ3Z8K4M2N6P7R9S0T1V2W3", "", open)
+		require.NoError(t, err)
+		raw, err := env.Encode()
+		require.NoError(t, err)
+		_, body, err := agentwire.DecodeEnvelope(raw)
+		require.NoError(t, err)
+		require.Equal(t, &skip, body.(*agentwire.SessionOpen).SkipPermissions)
+	}
+}
