@@ -76,7 +76,7 @@ func firewallArgs(argv []string) ([]string, error) {
 		return args, nil
 	}
 	if len(argv) > 0 && firewallToolName(argv[0]) == "git" {
-		return nil, errors.New("cannot verify the Git firewall launcher. Run 'nullify firewall doctor' from your usual shell")
+		return nil, errors.New("cannot verify the Git launcher. Run 'nullify firewall doctor' from your usual shell")
 	}
 	return nil, nil
 }
@@ -424,7 +424,7 @@ func firewallPolicies(ctx context.Context) []routingCheck {
 		policy, pErr := gitfirewall.FetchPolicyCached(ctx, auth.APIClient())
 		switch {
 		case errors.Is(pErr, gitfirewall.ErrUnavailable):
-			git.Detail = "The Git firewall is not available on this Nullify server yet"
+			git.Detail = "This server does not offer Developer firewall checks for Git"
 		case pErr != nil:
 			git.Detail = chat.SafeLine(pErr.Error())
 		default:
@@ -439,7 +439,7 @@ func firewallPolicies(ctx context.Context) []routingCheck {
 				git.Detail += fmt.Sprintf("; vulnMinSeverity=%s", policy.VulnMinSeverity)
 			}
 			if !git.OK {
-				git.Detail += ". No rules block Git operations. Set at least one rule to block or block with override in Git firewall settings"
+				git.Detail += ". Review the configured Git rules in Developer firewall (/developer-firewall?tab=git)"
 			}
 		}
 	}()
@@ -449,7 +449,7 @@ func firewallPolicies(ctx context.Context) []routingCheck {
 			packages.OK = false
 			packages.Detail = "Cannot read the package policy. Check workspace access and connectivity"
 			if errors.Is(pErr, pkgpolicy.ErrNoPolicy) {
-				packages.Detail = "Enable a package policy in workspace settings"
+				packages.Detail = "Enable a package policy in Developer firewall (/developer-firewall?tab=policy)"
 			}
 		} else if c, clientErr := orgAPIClient(ctx, auth, auth.QueryParams); clientErr == nil {
 			if settings, sErr := pkgpolicy.FetchPolicySettingsCached(ctx, c); sErr == nil {

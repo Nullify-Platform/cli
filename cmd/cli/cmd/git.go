@@ -25,10 +25,10 @@ func init() {
 	git := &cobra.Command{
 		Use:   "git <command> [arguments...]",
 		Short: "Run native Git and check commits and outgoing pushes against your workspace policy",
-		Long: `Run native Git. Use 'nullify git commit' and 'nullify git push' for policy-checked commits and pushes. Sign in with 'nullify auth login' first.
-Use 'nullify git policy' to inspect the active workspace Git firewall policy.
-Use 'nullify git events' to list recent Git firewall events and break-glass overrides.
-Use 'nullify git requests' to list Git firewall approval requests.
+		Long: `Run native Git with the Developer firewall. Review the Git policy at /developer-firewall?tab=git. Use 'nullify git commit' and 'nullify git push' for policy-checked commits and pushes. Sign in with 'nullify auth login' first.
+Use 'nullify git policy' to inspect the active workspace Git policy.
+Use 'nullify git events' to list recent Git events and break-glass overrides.
+Use 'nullify git requests' to list Git approval requests.
 Use 'nullify git check-commit' to check staged changes or a commit message file against your workspace policy.
 Use 'nullify git check-push <destination>' to check pre-push records on standard input.
 Use 'nullify git check-receive' in a bare server pre-receive hook with managed host and org,
@@ -38,7 +38,7 @@ and a server-owned nullify.repository URL set in the local Git configuration.`,
 	git.Flags().SetInterspersed(false)
 	git.Flags().StringArrayP("directory", "C", nil, "Run Git from this directory")
 	git.Flags().Bool("version", false, "Print the native Git version")
-	git.Flags().Bool("request-approval", false, "Request a Git firewall approval for this push. Read a one-line reason from stdin")
+	git.Flags().Bool("request-approval", false, "Request a Git approval for this push. Read a one-line reason from stdin")
 	git.Flags().String("approval", "", "Consume an approved exception for this exact push")
 	git.Flags().String("override-reason", "", "Supply a break-glass justification (min 8 chars) for block_with_override rules")
 	git.Flags().Bool("no-cache", false, "Bypass the local 60s firewall policy cache")
@@ -57,18 +57,18 @@ func gitNoCache(cmd *cobra.Command) bool {
 
 func printGitOverrideRecorded(errOut io.Writer, notifySecurity bool) {
 	if notifySecurity {
-		fmt.Fprintln(errOut, "Git firewall: break-glass override recorded. Security notifications are enabled.")
+		fmt.Fprintln(errOut, "Developer firewall: break-glass override recorded. Security notifications are enabled.")
 		return
 	}
-	fmt.Fprintln(errOut, "Git firewall: break-glass override recorded.")
+	fmt.Fprintln(errOut, "Developer firewall: break-glass override recorded.")
 }
 
 func printGitOverrideHint(errOut io.Writer, verb string, notifySecurity bool) {
 	if notifySecurity {
-		fmt.Fprintf(errOut, "Git firewall: to override (notifies security team), run: nullify git --override-reason \"<reason>\" %s ...\n", verb)
+		fmt.Fprintf(errOut, "Developer firewall: to override (notifies security team), run: nullify git --override-reason \"<reason>\" %s ...\n", verb)
 		return
 	}
-	fmt.Fprintf(errOut, "Git firewall: to override (recorded in audit log), run: nullify git --override-reason \"<reason>\" %s ...\n", verb)
+	fmt.Fprintf(errOut, "Developer firewall: to override (recorded in audit log), run: nullify git --override-reason \"<reason>\" %s ...\n", verb)
 }
 
 func managedPush() bool {
@@ -262,14 +262,14 @@ func checkGitReceive(ctx context.Context, cmd *cobra.Command) error {
 
 func enforceGitUpdates(ctx context.Context, cmd *cobra.Command, repo string, updates []gitfirewall.Update, approval gitfirewall.Approval, receive bool) error {
 	if (managedPush() || receive) && (!managedSettings.Present() || managedSettings.Org == "" || managedSettings.Host == "") {
-		return errors.New("the managed Git firewall requires a workspace host and organisation. Ask IT to set host and org")
+		return errors.New("the managed Developer firewall requires a workspace host and organisation. Ask IT to set host and org")
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	authCtx, err := resolveCommandAuth(ctx)
 	if err != nil {
-		return authError("cannot authenticate the Git firewall. Check your workspace and run 'nullify auth login'")
+		return authError("cannot authenticate the Developer firewall. Check your workspace and run 'nullify auth login'")
 	}
 	client := authCtx.APIClient()
 	var p gitfirewall.Policy
@@ -295,10 +295,10 @@ func enforceGitUpdatesWithPolicy(ctx context.Context, cmd *cobra.Command, authCt
 	}
 	result := evaluate(ctx, ".", repo, updates, gitSecretCheck(authCtx, repo, p), gitfirewall.DependencyCheck(client, p, managedGateway()))
 	for _, f := range result.Findings[:min(len(result.Findings), 50)] {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Git firewall [%s] %s\n", f.Rule, chat.SafeLine(f.Message))
+		fmt.Fprintf(cmd.ErrOrStderr(), "Developer firewall [%s] %s\n", f.Rule, chat.SafeLine(f.Message))
 	}
 	if len(result.Findings) > 50 {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Git firewall found %d additional issues.\n", len(result.Findings)-50)
+		fmt.Fprintf(cmd.ErrOrStderr(), "Developer firewall found %d additional issues.\n", len(result.Findings)-50)
 	}
 	if !receive && (submit || id != "") {
 		requestID, err := approval.Resolve(ctx, client, repo, p.Revision, updates, result)
@@ -329,7 +329,7 @@ func enforceGitUpdatesWithPolicy(ctx context.Context, cmd *cobra.Command, authCt
 		if !receive && result.OverridableOnly {
 			printGitOverrideHint(cmd.ErrOrStderr(), "push", p.OverrideNotifySecurity)
 		}
-		return withExitCode(ExitFindings, errors.New("the Git firewall blocked this push"))
+		return withExitCode(ExitFindings, errors.New("the Developer firewall blocked this push"))
 	}
 	return nil
 }
@@ -357,7 +357,7 @@ func checkGitCommit(ctx context.Context, cmd *cobra.Command, args []string) erro
 		}
 	}
 	if managedCommit() && (!managedSettings.Present() || managedSettings.Org == "" || managedSettings.Host == "") {
-		return errors.New("the managed Git firewall requires a workspace host and organisation. Ask IT to set host and org")
+		return errors.New("the managed Developer firewall requires a workspace host and organisation. Ask IT to set host and org")
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -367,7 +367,7 @@ func checkGitCommit(ctx context.Context, cmd *cobra.Command, args []string) erro
 		if hook && !managedCommit() {
 			return nil
 		}
-		return authError("cannot authenticate the Git firewall. Check your workspace and run 'nullify auth login'")
+		return authError("cannot authenticate the Developer firewall. Check your workspace and run 'nullify auth login'")
 	}
 	client := authCtx.APIClient()
 	p, err := gitfirewall.FetchPolicyCached(ctx, client)
@@ -392,10 +392,10 @@ func checkGitCommit(ctx context.Context, cmd *cobra.Command, args []string) erro
 	}
 
 	for _, f := range result.Findings[:min(len(result.Findings), 50)] {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Git firewall [%s] %s\n", f.Rule, chat.SafeLine(f.Message))
+		fmt.Fprintf(cmd.ErrOrStderr(), "Developer firewall [%s] %s\n", f.Rule, chat.SafeLine(f.Message))
 	}
 	if len(result.Findings) > 50 {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Git firewall found %d additional issues.\n", len(result.Findings)-50)
+		fmt.Fprintf(cmd.ErrOrStderr(), "Developer firewall found %d additional issues.\n", len(result.Findings)-50)
 	}
 
 	overrideReason := gitOverrideReason(cmd)
@@ -412,7 +412,7 @@ func checkGitCommit(ctx context.Context, cmd *cobra.Command, args []string) erro
 		if result.OverridableOnly {
 			printGitOverrideHint(cmd.ErrOrStderr(), "commit", p.OverrideNotifySecurity)
 		}
-		return withExitCode(ExitFindings, errors.New("the Git firewall blocked this commit"))
+		return withExitCode(ExitFindings, errors.New("the Developer firewall blocked this commit"))
 	}
 	return nil
 }
@@ -690,7 +690,7 @@ func shellPath(s string) string {
 func gitApprovalOptions(cmd *cobra.Command) (gitfirewall.Approval, error) {
 	var approval gitfirewall.Approval
 	if submit, _ := cmd.Flags().GetBool("request-approval"); submit {
-		fmt.Fprint(cmd.ErrOrStderr(), "Reason for the Git firewall approval request (one line, no credentials): ")
+		fmt.Fprint(cmd.ErrOrStderr(), "Reason for the Git approval request (one line, no credentials): ")
 		reason, err := bufio.NewReader(io.LimitReader(cmd.InOrStdin(), 514)).ReadString('\n')
 		approval.Reason = strings.TrimSpace(reason)
 		if (err != nil && !errors.Is(err, io.EOF)) || len(reason) > 513 || len(approval.Reason) == 0 || len(approval.Reason) > 512 || strings.ContainsRune(reason, 0) {

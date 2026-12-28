@@ -277,7 +277,9 @@ with `nullify tools install uv@0.9.2` or provision all selected versions with
 `nullify tools sync`. See [managed tool versions](docs/managed-tools.md) for
 signing, deployment, revocation and the limits of executable checks.
 
-## Package firewall
+## Developer firewall for packages
+
+Review the package policy in **Developer firewall** at `/developer-firewall?tab=policy`.
 
 Use `/packages npm ci` in chat or `nullify packages check -- npm ci` in a terminal.
 The coding agent checks installs before executing tools or accepting dependency
@@ -475,10 +477,10 @@ machine or redirect downloads. Your organization owns network rules that block
 direct registry downloads and Git host rules that restrict uploads. Use the
 [managed deployment guide](packaging/package-firewall/README.md) for managed devices.
 
-## Git firewall
+## Developer firewall for Git
 
-Install native Git and sign in with `nullify auth login`. Enable the workspace
-policy in Git firewall settings. The Developer firewall blocks secrets and
+Install native Git and sign in with `nullify auth login`. Review the Git policy in
+**Developer firewall** at `/developer-firewall?tab=git`. The Developer firewall blocks secrets and
 incomplete checks even on the initial policy revision. An administrator
 can configure additional Git rules. A secret, integrity or incomplete
 check block cannot be overridden or approved. If you receive HTTP 403,
@@ -824,9 +826,9 @@ nullify auth switch
 | `nullify pr-reviews` | List and start reviews, and exempt a pull request |
 | `nullify autofix` | List, retry and stop batches of fixes |
 
-### Package Firewall
+### Developer firewall package API
 
-`nullify api pkgfirewall` commands require a server that provides the package firewall API. If the server does not support a requested route, the command exits with an error saying that the package firewall operation is unavailable on that server. A missing record or an access denial remains a separate error; changing credentials does not add a missing route.
+`nullify api pkgfirewall` commands require a server that provides the Developer firewall package API. If the server does not support a requested route, the command exits with an error saying that the Developer firewall package operation is unavailable on that server. A missing record or an access denial remains a separate error; changing credentials does not add a missing route.
 
 ### Authentication
 

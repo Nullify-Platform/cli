@@ -24,7 +24,7 @@ func (x *executorImpl) guard(ctx context.Context, call Call, req permissions.Req
 			gate, message := x.guards.Git(ctx, req.Command, x.env.Cwd)
 			switch gate {
 			case pkgpolicy.GateDeny:
-				return deniedResult(message, "Blocked by the Git firewall"), true
+				return deniedResult(message, "Blocked by the Developer firewall"), true
 			case pkgpolicy.GateAsk:
 				forceAsk(d, message)
 			case pkgpolicy.GateWarn:

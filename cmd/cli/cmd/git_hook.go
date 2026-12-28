@@ -41,11 +41,11 @@ func runGitPreToolHook(ctx context.Context, cmd *cobra.Command, args []string) e
 
 	data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maxHookInputBytes+1))
 	if err != nil || len(data) > maxHookInputBytes {
-		return answer.write(pkgpolicy.GateDeny, "Git firewall could not read the hook input")
+		return answer.write(pkgpolicy.GateDeny, "Developer firewall could not read the hook input")
 	}
 	var in hookInput
 	if err := json.Unmarshal(data, &in); err != nil || (kind != hookCursor && in.ToolName == "") {
-		return answer.write(pkgpolicy.GateDeny, "Git firewall received invalid hook input")
+		return answer.write(pkgpolicy.GateDeny, "Developer firewall received invalid hook input")
 	}
 
 	command := in.ToolInput.Command
@@ -55,7 +55,7 @@ func runGitPreToolHook(ctx context.Context, cmd *cobra.Command, args []string) e
 		return answer.write(pkgpolicy.GateAllow, "")
 	}
 	if strings.TrimSpace(command) == "" {
-		return answer.write(pkgpolicy.GateDeny, "Git firewall did not receive a shell command")
+		return answer.write(pkgpolicy.GateDeny, "Developer firewall did not receive a shell command")
 	}
 	if !strings.Contains(strings.ToLower(command), "git") {
 		return answer.write(pkgpolicy.GateAllow, "")
@@ -68,7 +68,7 @@ func runGitPreToolHook(ctx context.Context, cmd *cobra.Command, args []string) e
 func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy.Gate, string) {
 	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
 	if err != nil {
-		return pkgpolicy.GateDeny, "Git firewall could not parse this command. Run the Git operation separately"
+		return pkgpolicy.GateDeny, "Developer firewall could not parse this command. Run the Git operation separately"
 	}
 	var gitCalls [][]string
 	var envBypass bool
@@ -104,7 +104,7 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 		return pkgpolicy.GateAllow, ""
 	}
 	if envBypass {
-		return pkgpolicy.GateDeny, "Git firewall blocked this command: GIT_CONFIG_* / GIT_EXEC_PATH environment overrides are prohibited."
+		return pkgpolicy.GateDeny, "Developer firewall blocked this command: GIT_CONFIG_* / GIT_EXEC_PATH environment overrides are prohibited."
 	}
 
 	type operation struct {
@@ -117,7 +117,7 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 	for _, gitArgs := range gitCalls {
 		call, err := parseGitInvocation(gitArgs[1:])
 		if err != nil {
-			return pkgpolicy.GateDeny, "Git firewall blocked this command: " + chat.SafeLine(err.Error())
+			return pkgpolicy.GateDeny, "Developer firewall blocked this command: " + chat.SafeLine(err.Error())
 		}
 		op := operation{dir: call.pushDir, executable: gitArgs[0]}
 		if !filepath.IsAbs(op.dir) {
@@ -125,21 +125,21 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 		}
 		switch call.command {
 		case "send-pack", "http-push", "remote-ext":
-			return pkgpolicy.GateDeny, "Git firewall blocked low-level Git transport command. Use 'git push'."
+			return pkgpolicy.GateDeny, "Developer firewall blocked low-level Git transport command. Use 'git push'."
 		case "commit":
 			if err := parseCommitOptions(call.args); err != nil {
-				return pkgpolicy.GateDeny, "Git firewall blocked this command: " + chat.SafeLine(err.Error())
+				return pkgpolicy.GateDeny, "Developer firewall blocked this command: " + chat.SafeLine(err.Error())
 			}
 			commits = append(commits, op)
 		case "merge", "cherry-pick", "rebase", "am":
 			if err := parseNoVerifyOnly(call.command, call.args); err != nil {
-				return pkgpolicy.GateDeny, "Git firewall blocked this command: " + chat.SafeLine(err.Error())
+				return pkgpolicy.GateDeny, "Developer firewall blocked this command: " + chat.SafeLine(err.Error())
 			}
 			commits = append(commits, op)
 		case "push":
 			opts, err := parsePushOptions(call.args)
 			if err != nil {
-				return pkgpolicy.GateDeny, "Git firewall blocked this command: " + chat.SafeLine(err.Error())
+				return pkgpolicy.GateDeny, "Developer firewall blocked this command: " + chat.SafeLine(err.Error())
 			}
 			op.target = opts.target
 			pushes = append(pushes, op)
@@ -159,7 +159,7 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 	defer cancel()
 	authCtx, err := resolveCommandAuth(ctx)
 	if err != nil {
-		return pkgpolicy.GateDeny, "Git firewall requires workspace access. Run 'nullify auth login' and 'nullify firewall doctor'"
+		return pkgpolicy.GateDeny, "Developer firewall requires workspace access. Run 'nullify auth login' and 'nullify firewall doctor'"
 	}
 	client := authCtx.APIClient()
 	p, err := gitfirewall.FetchPolicyCached(ctx, client)
@@ -179,7 +179,7 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 			return pkgpolicy.GateDeny, formatGitHookDecision("push", d)
 		}
 		if !gitPushRouted(ctx, bin, op.dir, op.executable) {
-			return pkgpolicy.GateDeny, "Git firewall cannot verify the outgoing commits. Use 'nullify git push' or install the Developer firewall with 'nullify firewall setup'"
+			return pkgpolicy.GateDeny, "The outgoing commits could not be verified. Use 'nullify git push' or install the Developer firewall with 'nullify firewall setup'"
 		}
 		for _, f := range d.WarnFindings {
 			warnings = append(warnings, fmt.Sprintf("[%s] %s", f.Rule, chat.SafeLine(f.Message)))
@@ -196,7 +196,7 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 		}
 	}
 	if len(warnings) > 0 {
-		return pkgpolicy.GateWarn, "Git firewall warning: " + strings.Join(warnings, "; ")
+		return pkgpolicy.GateWarn, "Developer firewall warning: " + strings.Join(warnings, "; ")
 	}
 	return pkgpolicy.GateAllow, ""
 }
@@ -211,7 +211,7 @@ func formatGitHookDecision(phase string, d gitfirewall.Decision) string {
 			parts = append(parts, fmt.Sprintf("[%s] %s", f.Rule, chat.SafeLine(f.Message)))
 		}
 	}
-	return fmt.Sprintf("Git firewall blocked this %s: %s", phase, strings.Join(parts, "; "))
+	return fmt.Sprintf("Developer firewall blocked this %s: %s", phase, strings.Join(parts, "; "))
 }
 
 func hookWordValue(w *syntax.Word) string {

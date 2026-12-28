@@ -129,7 +129,7 @@ func runGitPolicyCommand(ctx context.Context, cmd *cobra.Command, args []string)
 func runGitPolicy(ctx context.Context, out io.Writer, client *api.Client, asJSON bool) error {
 	pol, err := gitfirewall.FetchPolicyCached(ctx, client)
 	if err != nil {
-		return networkError("cannot fetch Git firewall policy: %w", err)
+		return networkError("cannot fetch Git policy: %w", err)
 	}
 	rules := map[string]string{
 		"destination":   string(pol.Destination.Effective()),
@@ -198,7 +198,7 @@ func runGitEventsCommand(ctx context.Context, cmd *cobra.Command, args []string)
 		action  string
 		jsonOut bool
 	)
-	fs.IntVar(&limit, "limit", 20, "Maximum number of recent Git firewall events to return (1-200)")
+	fs.IntVar(&limit, "limit", 20, "Maximum number of recent Git events to return (1-200)")
 	fs.StringVar(&action, "action", "", "Filter events by action (audit, warn, block, override)")
 	fs.BoolVar(&jsonOut, "json", false, "Write events as JSON")
 	gf := bindGitAdminGlobalFlags(fs)
@@ -236,13 +236,13 @@ func runGitEvents(ctx context.Context, out io.Writer, client *api.Client, limit 
 	}
 	data, err := doCmdAPIGet(ctx, client, "/admin/git-firewall/events", query)
 	if err != nil {
-		return networkError("cannot list Git firewall events: %w", err)
+		return networkError("cannot list Git events: %w", err)
 	}
 	var env struct {
 		Events []gitEventRecord `json:"events"`
 	}
 	if err := json.Unmarshal(data, &env); err != nil {
-		return networkError("invalid Git firewall events response: %w", err)
+		return networkError("invalid Git events response: %w", err)
 	}
 	if env.Events == nil {
 		env.Events = []gitEventRecord{}
@@ -253,7 +253,7 @@ func runGitEvents(ctx context.Context, out io.Writer, client *api.Client, limit 
 		return enc.Encode(map[string]any{"events": env.Events})
 	}
 	if len(env.Events) == 0 {
-		fmt.Fprintln(out, "No recent Git firewall events.")
+		fmt.Fprintln(out, "No recent Developer firewall events for Git.")
 		return nil
 	}
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
@@ -284,7 +284,7 @@ func runGitRequestsCommand(ctx context.Context, cmd *cobra.Command, args []strin
 		requestID string
 		jsonOut   bool
 	)
-	fs.StringVar(&requestID, "request-id", "", "Show a specific Git firewall request by ID")
+	fs.StringVar(&requestID, "request-id", "", "Show a specific Git request by ID")
 	fs.BoolVar(&jsonOut, "json", false, "Write requests as JSON")
 	gf := bindGitAdminGlobalFlags(fs)
 	if err := fs.Parse(args); err != nil {
@@ -321,7 +321,7 @@ func runGitRequests(ctx context.Context, out io.Writer, client *api.Client, requ
 	}
 	resp, err := client.ListAdminGitFirewallRequests(ctx, in)
 	if err != nil {
-		return networkError("cannot list Git firewall requests: %w", err)
+		return networkError("cannot list Git requests: %w", err)
 	}
 	if asJSON {
 		enc := json.NewEncoder(out)
@@ -329,7 +329,7 @@ func runGitRequests(ctx context.Context, out io.Writer, client *api.Client, requ
 		return enc.Encode(resp)
 	}
 	if len(resp.Requests) == 0 {
-		fmt.Fprintln(out, "No Git firewall approval requests found.")
+		fmt.Fprintln(out, "No Git approval requests found.")
 		return nil
 	}
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)

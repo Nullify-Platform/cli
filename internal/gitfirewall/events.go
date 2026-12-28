@@ -86,7 +86,7 @@ func PostEvent(ctx context.Context, apiClient *api.Client, event Event) error {
 	event = normalizeEvent(event)
 	body, err := json.Marshal(event)
 	if err != nil {
-		return fmt.Errorf("encode git firewall event: %w", err)
+		return fmt.Errorf("encode Developer firewall event for Git: %w", err)
 	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, eventPostTimeout)
@@ -125,7 +125,7 @@ func PostEvent(ctx context.Context, apiClient *api.Client, event Event) error {
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("git firewall events endpoint returned HTTP %d", resp.StatusCode)
+		return fmt.Errorf("the Git events endpoint returned HTTP %d", resp.StatusCode)
 	}
 	return nil
 }
@@ -303,7 +303,7 @@ func ReportDecisionEvents(
 			rules = rulesOfFindings(decision.BlockedFindings)
 		}
 		if len(rules) == 0 || slices.ContainsFunc(rules, func(rule string) bool { return !approvableRule(rule) }) {
-			return false, errors.New("the Git firewall cannot override this rule")
+			return false, errors.New("the Developer firewall cannot override this rule")
 		}
 		for _, rule := range rules {
 			postErr := PostEvent(ctx, client, Event{

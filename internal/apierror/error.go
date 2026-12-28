@@ -78,10 +78,10 @@ func (e *APIError) ContextReason() string {
 // permission the caller needs.
 func (e *APIError) Error() string {
 	if e.IsRouteMissing() && strings.HasPrefix(e.route, "/pkgfirewall/") {
-		return fmt.Sprintf("package firewall operation is unavailable on this server (API error %d on %s)", e.StatusCode, e.Path)
+		return fmt.Sprintf("the Developer firewall package operation is unavailable on this server (API error %d on %s)", e.StatusCode, e.Path)
 	}
 	if e.IsRouteMissing() && strings.HasPrefix(e.route, "/admin/git-firewall/") {
-		return fmt.Sprintf("Git firewall operation is unavailable on this server (API error %d on %s)", e.StatusCode, e.Path)
+		return fmt.Sprintf("the Developer firewall Git operation is unavailable on this server (API error %d on %s)", e.StatusCode, e.Path)
 	}
 	if e.IsRouteMissing() && strings.HasPrefix(e.route, "/manager/agent-sessions") {
 		return "this Nullify server does not support cloud agents yet; it needs an update"

@@ -1,6 +1,6 @@
 # Managed settings for the Nullify CLI
 
-An organisation enforces the Nullify CLI, the package firewall and the editor integrations on the devices it
+An organisation enforces the Nullify CLI, the Developer firewall and the editor integrations on the devices it
 manages with a managed settings file. The model is the same as Claude Code's managed settings: an administrator
 deploys the file with MDM or configuration management. Users can override recommendations in `defaults`.
 
@@ -152,7 +152,7 @@ as the user (an API token is refused). The report is keyed on a stable device id
 folder. It holds the managed sources, the four integration states and the drift findings, with control and
 text-direction characters removed. The device helper token from `device.json` is sent only to link the report to a
 firewall device; when Nullify refuses the link, the report is sent again without it. The report is sent only when
-it changed or a day has passed. When Nullify answers 404 (the package firewall is off, or the server does not have
+it changed or a day has passed. When Nullify answers 404 (the Developer firewall is off, or the server does not have
 the route yet), the CLI says so in one line and exits with the doctor result. Any other failure to send exits 3 on
 a compliant device.
 

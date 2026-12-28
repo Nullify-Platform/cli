@@ -25,13 +25,13 @@ func TestPackageFirewallProxyPrefixErrors(t *testing.T) {
 		want    string
 	}{
 		{"/admin", "", "admin", "list-scan-coverage", "/admin/assessments/scan-coverage", "operation is unavailable on this server, which may run an older Nullify version than this CLI (API error 404 on %s)"},
-		{"/pkgfirewall", "", "pkgfirewall", "list-devices", "/pkgfirewall/devices", "package firewall operation is unavailable on this server (API error 404 on %s)"},
+		{"/pkgfirewall", "", "pkgfirewall", "list-devices", "/pkgfirewall/devices", "the Developer firewall package operation is unavailable on this server (API error 404 on %s)"},
 		{"/api/admin", "/api", "admin", "list-scan-coverage", "/admin/assessments/scan-coverage", "operation is unavailable on this server, which may run an older Nullify version than this CLI (API error 404 on %s)"},
-		{"/api/pkgfirewall", "/api", "pkgfirewall", "list-devices", "/pkgfirewall/devices", "package firewall operation is unavailable on this server (API error 404 on %s)"},
+		{"/api/pkgfirewall", "/api", "pkgfirewall", "list-devices", "/pkgfirewall/devices", "the Developer firewall package operation is unavailable on this server (API error 404 on %s)"},
 		{"/pkgfirewall/api/admin", "/pkgfirewall/api", "admin", "list-scan-coverage", "/admin/assessments/scan-coverage", "operation is unavailable on this server, which may run an older Nullify version than this CLI (API error 404 on %s)"},
-		{"/pkgfirewall/api/pkgfirewall", "/pkgfirewall/api", "pkgfirewall", "list-devices", "/pkgfirewall/devices", "package firewall operation is unavailable on this server (API error 404 on %s)"},
+		{"/pkgfirewall/api/pkgfirewall", "/pkgfirewall/api", "pkgfirewall", "list-devices", "/pkgfirewall/devices", "the Developer firewall package operation is unavailable on this server (API error 404 on %s)"},
 		{"/edge/api/pkgfirewall/api/admin", "/edge/api/pkgfirewall/api", "admin", "list-scan-coverage", "/admin/assessments/scan-coverage", "operation is unavailable on this server, which may run an older Nullify version than this CLI (API error 404 on %s)"},
-		{"/edge/api/pkgfirewall/api/pkgfirewall", "/edge/api/pkgfirewall/api", "pkgfirewall", "list-devices", "/pkgfirewall/devices", "package firewall operation is unavailable on this server (API error 404 on %s)"},
+		{"/edge/api/pkgfirewall/api/pkgfirewall", "/edge/api/pkgfirewall/api", "pkgfirewall", "list-devices", "/pkgfirewall/devices", "the Developer firewall package operation is unavailable on this server (API error 404 on %s)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -27,8 +27,8 @@ func TestRouteMissingUnavailableMessage(t *testing.T) {
 		{"handler not found", "/manager/action-items/a1", 404, `{"error":"action item not found"}`, "API error 404 on /manager/action-items/a1: action item not found"},
 		{"gateway message with extra fields", "/admin/install", 404, `{"message":"Not Found","code":"x"}`, "API error 404 on /admin/install: Not Found"},
 		{"router body on 405", "/admin/install", 405, "404 page not found", "API error 405 on /admin/install: 404 page not found"},
-		{"package firewall keeps its message", "/pkgfirewall/devices", 404, `{"message":"Not Found"}`, "package firewall operation is unavailable on this server (API error 404 on /pkgfirewall/devices)"},
-		{"git firewall keeps its message", "/admin/git-firewall/policy", 404, `{"message":"Not Found"}`, "Git firewall operation is unavailable on this server (API error 404 on /admin/git-firewall/policy)"},
+		{"package firewall keeps its message", "/pkgfirewall/devices", 404, `{"message":"Not Found"}`, "the Developer firewall package operation is unavailable on this server (API error 404 on /pkgfirewall/devices)"},
+		{"git firewall keeps its message", "/admin/git-firewall/policy", 404, `{"message":"Not Found"}`, "the Developer firewall Git operation is unavailable on this server (API error 404 on /admin/git-firewall/policy)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

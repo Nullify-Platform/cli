@@ -39,7 +39,7 @@ func newPackagesPolicyCommand() *cobra.Command {
 	var jsonOut bool
 	cmd := &cobra.Command{
 		Use:     "policy",
-		Short:   "View the active package firewall policy and enabled ecosystems",
+		Short:   "View the active package policy and enabled ecosystems",
 		Example: "  nullify packages policy\n  nullify packages policy --json",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -64,7 +64,7 @@ func newPackagesPolicyCommand() *cobra.Command {
 func runPackagesPolicy(ctx context.Context, out io.Writer, client *api.Client, asJSON bool) error {
 	polOut, err := client.ListPkgfirewallPolicy(ctx, api.ListPkgfirewallPolicyInput{})
 	if err != nil {
-		return networkError("cannot fetch package firewall policy: %w", err)
+		return networkError("cannot fetch package policy: %w", err)
 	}
 
 	tier, ok := pkgpolicy.ParseEnforcementTier(polOut.Policy.EnforcementTier)
@@ -163,7 +163,7 @@ func newPackagesExceptionsCommand() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:     "exceptions",
-		Short:   "List package firewall exceptions",
+		Short:   "List package exceptions",
 		Example: "  nullify packages exceptions\n  nullify packages exceptions --state active --json",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -198,7 +198,7 @@ func runPackagesExceptions(ctx context.Context, out io.Writer, client *api.Clien
 	}
 	resp, err := client.ListPkgfirewallExceptions(ctx, in)
 	if err != nil {
-		return networkError("cannot list package firewall exceptions: %w", err)
+		return networkError("cannot list package exceptions: %w", err)
 	}
 	if asJSON {
 		enc := json.NewEncoder(out)
@@ -206,7 +206,7 @@ func runPackagesExceptions(ctx context.Context, out io.Writer, client *api.Clien
 		return enc.Encode(resp)
 	}
 	if len(resp.Exceptions) == 0 {
-		fmt.Fprintln(out, "No package firewall exceptions found.")
+		fmt.Fprintln(out, "No package exceptions found.")
 		return nil
 	}
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
@@ -245,7 +245,7 @@ func newPackagesRequestsCommand() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:     "requests",
-		Short:   "List, approve, or deny package firewall exception requests",
+		Short:   "List, approve, or deny package exception requests",
 		Example: "  nullify packages requests\n  nullify packages requests approve req_123 --days 30 --note \"Approved for release\"\n  nullify packages requests deny req_123 --note \"Use approved alternative\"",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -285,7 +285,7 @@ func runPackagesRequestsList(ctx context.Context, out io.Writer, client *api.Cli
 	}
 	resp, err := client.ListPkgfirewallExceptionRequests(ctx, in)
 	if err != nil {
-		return networkError("cannot list package firewall exception requests: %w", err)
+		return networkError("cannot list package exception requests: %w", err)
 	}
 	if asJSON {
 		enc := json.NewEncoder(out)
@@ -293,7 +293,7 @@ func runPackagesRequestsList(ctx context.Context, out io.Writer, client *api.Cli
 		return enc.Encode(resp)
 	}
 	if len(resp.Requests) == 0 {
-		fmt.Fprintln(out, "No package firewall exception requests found.")
+		fmt.Fprintln(out, "No package exception requests found.")
 		return nil
 	}
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
@@ -339,7 +339,7 @@ func newPackagesRequestsApproveCommand() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:     "approve <request-id>",
-		Short:   "Approve a pending package firewall exception request",
+		Short:   "Approve a pending package exception request",
 		Example: "  nullify packages requests approve req_123 --days 30 --note \"Reviewed and approved\"",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -398,7 +398,7 @@ func runPackagesRequestApprove(
 	}
 	resp, err := client.CreatePkgfirewallExceptionRequestsRequestIdApprove(ctx, in)
 	if err != nil {
-		return networkError("cannot approve package firewall exception request %s: %w", requestID, err)
+		return networkError("cannot approve package exception request %s: %w", requestID, err)
 	}
 	if asJSON {
 		enc := json.NewEncoder(out)
@@ -421,7 +421,7 @@ func newPackagesRequestsDenyCommand() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:     "deny <request-id>",
-		Short:   "Deny a pending package firewall exception request",
+		Short:   "Deny a pending package exception request",
 		Example: "  nullify packages requests deny req_123 --note \"Package does not meet security bar\"",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -453,7 +453,7 @@ func runPackagesRequestDeny(ctx context.Context, out io.Writer, client *api.Clie
 	}
 	resp, err := client.CreatePkgfirewallExceptionRequestsRequestIdDeny(ctx, in)
 	if err != nil {
-		return networkError("cannot deny package firewall exception request %s: %w", requestID, err)
+		return networkError("cannot deny package exception request %s: %w", requestID, err)
 	}
 	if asJSON {
 		enc := json.NewEncoder(out)

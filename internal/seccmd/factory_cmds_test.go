@@ -179,7 +179,7 @@ func TestOverridesCommand(t *testing.T) {
 
 		res, err := svc.Overrides(context.Background(), "")
 		require.NoError(t, err)
-		require.Contains(t, res.Text, "Break-glass Firewall Overrides (2):")
+		require.Contains(t, res.Text, "Developer firewall overrides (2):")
 		require.Contains(t, res.Text, "SOURCE")
 		require.Contains(t, res.Text, "ACTOR")
 		require.Contains(t, res.Text, "npm/left-pad@1.3.0")

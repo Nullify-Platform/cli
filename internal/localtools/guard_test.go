@@ -326,7 +326,7 @@ func TestGitFirewallBlocksShellBeforeExecution(t *testing.T) {
 	x.SetGuards(Guards{Git: func(_ context.Context, command, cwd string) (pkgpolicy.Gate, string) {
 		require.Equal(t, "git push", command)
 		require.NotEmpty(t, cwd)
-		return pkgpolicy.GateDeny, "Git firewall requires workspace access"
+		return pkgpolicy.GateDeny, "Developer firewall requires workspace access"
 	}})
 	res := x.Handle(t.Context(), Call{ID: "policy", Name: "shell", Input: json.RawMessage(`{"command":"git push"}`)}, nil, nil)
 	require.Equal(t, OutcomeDenied, res.Outcome)

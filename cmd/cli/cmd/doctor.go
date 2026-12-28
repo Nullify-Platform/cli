@@ -304,7 +304,7 @@ func sendDeviceReport(ctx context.Context, cmd *cobra.Command, report managed.Re
 	out, err := managed.SendDeviceReport(ctx, reporter, device, destination, filepath.Join(stateDir, "device-report.json"), time.Now())
 	switch {
 	case errors.Is(err, errDeviceReportRoute):
-		fmt.Fprintln(cmd.ErrOrStderr(), "The device report was not sent: your Nullify organisation cannot receive device reports yet (the package firewall is off, or the server does not have the route).")
+		fmt.Fprintln(cmd.ErrOrStderr(), "The device report was not sent: your Nullify organisation cannot receive device reports yet (the Developer firewall is off, or the server does not have the route).")
 		return err
 	case err != nil:
 		err = fmt.Errorf("the device report was not sent: %w", err)
@@ -426,7 +426,7 @@ func gatewayHost(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("the firewall settings of your organisation could not be read: %w", err)
 	}
 	if out.GatewayHost == nil || *out.GatewayHost == "" {
-		return "", errors.New("your organisation has no package firewall gateway")
+		return "", errors.New("your organisation has no package gateway")
 	}
 	return *out.GatewayHost, nil
 }

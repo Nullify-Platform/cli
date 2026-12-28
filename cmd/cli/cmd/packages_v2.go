@@ -34,7 +34,7 @@ func newPackagesExplainCommand() *cobra.Command {
 	var jsonOut bool
 	cmd := &cobra.Command{
 		Use:   "explain <ecosystem>:<name>[@version]",
-		Short: "Explain the package firewall verdict, risk facts, policy rule, and override eligibility",
+		Short: "Explain the Developer firewall verdict for a package, risk facts, policy rule, and override eligibility",
 		Example: `  nullify packages explain npm:lodash@4.17.21
   nullify packages explain pypi:requests@2.32.3 --json
   nullify packages explain brew:jq`,
@@ -164,7 +164,7 @@ func newPackagesRequestCommand() *cobra.Command {
 	var jsonOut bool
 	cmd := &cobra.Command{
 		Use:   "request <ecosystem>:<name>[@version]",
-		Short: "Submit a package firewall exception request to the security team",
+		Short: "Submit a package exception request to the security team",
 		Example: `  nullify packages request npm:fresh-pkg@2.0.0 --reason "Needed for customer hotfix"
   nullify packages request pypi requests@2.32.3 --reason "Required for auth SDK" --days 30`,
 		Args: cobra.RangeArgs(1, 2),
@@ -245,7 +245,7 @@ func newPackagesOverridesCommand() *cobra.Command {
 	var jsonOut bool
 	cmd := &cobra.Command{
 		Use:     "overrides",
-		Short:   "List recent package firewall break-glass overrides",
+		Short:   "List recent package break-glass overrides",
 		Example: `  nullify packages overrides --limit 20`,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -274,7 +274,7 @@ func newPackagesOverridesCommand() *cobra.Command {
 func runPackagesOverrides(ctx context.Context, out io.Writer, client *api.Client, limit int, asJSON bool) error {
 	events, err := pkgpolicy.ListOverrides(ctx, client, limit)
 	if err != nil {
-		return networkError("cannot list package firewall overrides: %w", err)
+		return networkError("cannot list package overrides: %w", err)
 	}
 	if asJSON {
 		enc := json.NewEncoder(out)
@@ -282,7 +282,7 @@ func runPackagesOverrides(ctx context.Context, out io.Writer, client *api.Client
 		return enc.Encode(map[string]any{"overrides": events})
 	}
 	if len(events) == 0 {
-		fmt.Fprintln(out, "No recent package firewall break-glass overrides.")
+		fmt.Fprintln(out, "No recent package break-glass overrides.")
 		return nil
 	}
 	fmt.Fprintf(out, "%-20s  %-18s  %-28s  %-14s  %s\n", "TIMESTAMP", "ACTOR", "PACKAGE", "RULE", "REASON")

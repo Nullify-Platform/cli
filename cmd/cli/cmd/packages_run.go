@@ -277,13 +277,13 @@ func evaluateAndEnforcePackageRunWithInput(
 				Command:   command,
 			})
 			if postErr != nil {
-				return withExitCode(ExitFindings, fmt.Errorf("cannot record package firewall override: %w", postErr))
+				return withExitCode(ExitFindings, fmt.Errorf("cannot record package override: %w", postErr))
 			}
 		}
 		if settings.OverrideNotifySecurity {
-			fmt.Fprintf(errOut, "Package firewall: break-glass override recorded (%s). Security notifications are enabled.\n", chat.SafeLine(cleanReason))
+			fmt.Fprintf(errOut, "Developer firewall: break-glass override recorded (%s). Security notifications are enabled.\n", chat.SafeLine(cleanReason))
 		} else {
-			fmt.Fprintf(errOut, "Package firewall: break-glass override recorded (%s).\n", chat.SafeLine(cleanReason))
+			fmt.Fprintf(errOut, "Developer firewall: break-glass override recorded (%s).\n", chat.SafeLine(cleanReason))
 		}
 		return nil
 	}

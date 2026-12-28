@@ -649,12 +649,12 @@ func chatHomeWidgets(clientFn func(context.Context) (*api.Client, error), fleet 
 			sections := []tui.HomeSection{
 				{
 					Command: "firewall",
-					Label:   "Firewall policy",
+					Label:   "Developer firewall policy",
 					Summary: remoteFirewallPolicySummary(wCtx, clientFn),
 				},
 				{
 					Command: "overrides",
-					Label:   "Firewall overrides",
+					Label:   "Developer firewall overrides",
 					Summary: remoteOverridesSummary(wCtx, clientFn),
 				},
 			}

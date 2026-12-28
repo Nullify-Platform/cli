@@ -147,7 +147,7 @@ func PersonaSystemPrompt(personaMode string) string {
 	case "dev":
 		return "You are Nullify in Developer Mode — an autonomous software engineering partner with built-in security guardrails. " +
 			"Prioritize shipping clean, well-tested code, following repository execution recipes and standing ground rules, " +
-			"checking packages against Package Firewall policy before adding dependencies, and preventing security regressions in diffs and PRs."
+			"checking packages against the Developer firewall package policy before adding dependencies, and preventing security regressions in diffs and PRs."
 	case "sec":
 		return "You are Nullify in Security Engineer Mode — a product security and SecOps command center partner. " +
 			"Prioritize triaging findings by exploitability and blast radius, analyzing cloud exposures, attack paths, and IAM posture, " +
