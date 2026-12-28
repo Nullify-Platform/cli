@@ -28,9 +28,10 @@ type AssistantRunner interface {
 }
 
 type assistantRun struct {
-	id     int
-	status string
-	cancel context.CancelFunc
+	dictating bool
+	id        int
+	status    string
+	cancel    context.CancelFunc
 }
 
 type (
@@ -122,7 +123,12 @@ func runAssistant(m model, args string) (model, tea.Cmd) {
 
 	prompt := strings.TrimSpace(args)
 	if prompt == "" {
-		m.setHint("Usage: /assistant <question> | clear | stop")
+		if m.input.Value() != "" {
+			m.setHint("Finish your draft before opening Assistant.")
+			return m, nil
+		}
+		m.setDraft("/assistant ", "")
+		m.setHint("Type your question or enter /assistant voice to dictate.")
 		return m, nil
 	}
 
@@ -149,6 +155,16 @@ func runAssistant(m model, args string) (model, tea.Cmd) {
 		return m, nil
 	}
 
+	var listener *topagent.CommandListener
+	if strings.EqualFold(prompt, "voice") {
+		listener = topagent.NewCommandListener("")
+		if listener == nil {
+			m.setDraft("/assistant ", "")
+			m.setHint("Type your question. Set NULLIFY_STT_CMD to enable dictation.")
+			return m, nil
+		}
+	}
+
 	m.assistantID++
 	id := m.assistantID
 	runCtx, cancel := context.WithTimeout(m.baseCtx(), assistantTimeout)
@@ -159,6 +175,16 @@ func runAssistant(m model, args string) (model, tea.Cmd) {
 	}
 
 	rt := m.rt
+	if listener != nil {
+		m.assistant.dictating = true
+		m.assistant.status = "Listening… Esc to cancel"
+		return m, rt.track(func() tea.Msg {
+			defer cancel()
+			text, err := listener.Listen(runCtx)
+			return assistantDoneMsg{id: id, answer: text, err: err}
+		})
+	}
+
 	ctrl := modelUIController{post: rt.post}
 	return m, rt.track(func() tea.Msg {
 		defer cancel()
@@ -180,7 +206,25 @@ func (m model) assistantFinished(msg assistantDoneMsg) (tea.Model, tea.Cmd) {
 	if m.assistant == nil || m.assistant.id != msg.id {
 		return m, nil
 	}
+	dictating := m.assistant.dictating
 	m.assistant = nil
+	if dictating {
+		text := chat.SafeLine(msg.answer)
+		switch {
+		case msg.err != nil:
+			m.setHint("Dictation failed. Check NULLIFY_STT_CMD or type your question.")
+		case text == "":
+			m.setHint("No speech detected. Try /assistant voice again.")
+		case len("/assistant ")+len(text) > chat.MaxMessageBytes:
+			m.setHint("Dictation exceeds 64 KiB. Try a shorter question.")
+		case m.input.Value() != "":
+			m.setHint("Kept your typed draft and discarded the dictation.")
+		default:
+			m.setDraft("/assistant "+text, "")
+			m.setHint("Review your question and press Enter to send.")
+		}
+		return m, nil
+	}
 	if msg.err != nil {
 		if errors.Is(msg.err, context.Canceled) {
 			return m, m.println(m.theme.Muted.Render("Assistant cancelled."))

@@ -75,7 +75,7 @@ func builtinCommands(opts Options) []slashCommand {
 	}
 	if opts.Assistant != nil {
 		commands = append(commands,
-			slashCommand{name: "assistant", aliases: []string{"talk"}, usage: "/assistant <question> | clear | stop", description: "Ask the stateless top-level client agent to inspect or drive the CLI", run: runAssistant})
+			slashCommand{name: "assistant", aliases: []string{"talk"}, usage: "/assistant [question] | voice | clear | stop", description: "Ask Assistant (F6) or dictate with /assistant voice", run: runAssistant})
 	}
 	if opts.Usage != nil {
 		commands = append(commands,

@@ -230,3 +230,79 @@ func TestAssistantClearCancelsActiveTurnAndIgnoresStaleDone(t *testing.T) {
 	require.NotNil(t, afterMismatch.(model).assistant)
 	require.Equal(t, secondID, afterMismatch.(model).assistant.id)
 }
+
+func TestAssistantPromptEntry(t *testing.T) {
+	for _, entry := range []string{"/assistant", "/talk", "F6"} {
+		t.Run(entry, func(t *testing.T) {
+			runner := &stubAssistantRunner{}
+			opts := chatOnly(t)
+			opts.Assistant = runner
+			m := newModel(context.Background(), opts, &backgroundWork{})
+			m.width, m.height = 100, 30
+			require.Contains(t, m.footerView(), "F6 Assistant")
+			var next tea.Model
+			if entry == "F6" {
+				next, _ = m.handleKey(tea.KeyPressMsg{Code: tea.KeyF6})
+			} else {
+				m.input.SetValue(entry)
+				next, _ = m.enter()
+			}
+			m = next.(model)
+			require.Equal(t, "/assistant ", m.input.Value())
+			require.Nil(t, m.assistant)
+			require.Empty(t, runner.prompts)
+			m.input.InsertString("Which jobs need attention?")
+			next, _ = m.handleKey(tea.KeyPressMsg{Code: tea.KeyF6})
+			m = next.(model)
+			require.Equal(t, "/assistant Which jobs need attention?", m.input.Value())
+			next, _ = m.enter()
+			m = next.(model)
+			require.NotNil(t, m.assistant)
+			defer m.assistant.cancel()
+			require.Equal(t, "thinking…", m.assistant.status)
+		})
+	}
+}
+
+func TestAssistantDictation(t *testing.T) {
+	runner := &stubAssistantRunner{}
+	opts := chatOnly(t)
+	opts.Assistant = runner
+	t.Setenv(topagent.EnvSTTCommand, "")
+	m := newModel(context.Background(), opts, &backgroundWork{})
+	fallback, cmd := m.runSlash("/assistant voice")
+	require.Nil(t, cmd)
+	require.Equal(t, "/assistant ", fallback.input.Value())
+	require.Contains(t, fallback.hint, "NULLIFY_STT_CMD")
+
+	t.Setenv(topagent.EnvSTTCommand, "unused")
+	for _, tc := range []struct {
+		name, draft, want string
+		cancel            bool
+	}{
+		{"review", "", "/assistant list running jobs", false},
+		{"preserve draft", "my work", "my work", false},
+		{"ignore late result", "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			active, cmd := newModel(context.Background(), opts, &backgroundWork{}).runSlash("/talk voice")
+			require.NotNil(t, cmd)
+			require.NotNil(t, active.assistant)
+			defer active.assistant.cancel()
+			require.Contains(t, active.assistant.status, "Listening")
+			done := assistantDoneMsg{id: active.assistant.id, answer: "list\nrunning jobs"}
+			active.input.SetValue(tc.draft)
+			if tc.cancel {
+				next, _ := active.handleKey(tea.KeyPressMsg{Code: tea.KeyEsc})
+				active = next.(model)
+				require.Nil(t, active.assistant)
+			}
+			next, cmd := active.assistantFinished(done)
+			require.Nil(t, cmd)
+			final := next.(model)
+			require.Nil(t, final.assistant)
+			require.Equal(t, tc.want, final.input.Value())
+			require.Empty(t, runner.prompts)
+		})
+	}
+}

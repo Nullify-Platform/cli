@@ -197,6 +197,8 @@ func runTalkOnce(ctx context.Context, cmd *cobra.Command, rt *talkRuntime, promp
 			return
 		}
 		switch ev.Kind {
+		case topagent.EventThinking:
+			_, _ = fmt.Fprintln(statusOut, "Thinking…")
 		case topagent.EventToolStart:
 			_, _ = fmt.Fprintf(statusOut, "[tool] %s...\n", ev.ToolName)
 		case topagent.EventToolEnd:
@@ -297,6 +299,8 @@ func runTalkREPL(ctx context.Context, cmd *cobra.Command, rt *talkRuntime, opts 
 				return
 			}
 			switch ev.Kind {
+			case topagent.EventThinking:
+				_, _ = fmt.Fprintln(errOut, "Thinking…")
 			case topagent.EventToolStart:
 				_, _ = fmt.Fprintf(errOut, "  [tool] %s...\n", ev.ToolName)
 			case topagent.EventToolEnd:
