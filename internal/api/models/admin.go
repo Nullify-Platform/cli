@@ -1517,6 +1517,14 @@ type EndpointsAdminScmConnectionsOutput struct {
 	Connections []EndpointsAdminScmConnection `json:"connections,omitzero"`
 }
 
+type EndpointsAdminSearchInput struct {
+	Categories []string `json:"categories,omitzero"`
+	Limit *int `json:"limit,omitempty"`
+	LimitPerCategory *int `json:"limitPerCategory,omitempty"`
+	Mode *string `json:"mode,omitempty"`
+	Query string `json:"query"`
+}
+
 type EndpointsAdminSearchObservabilityInput struct {
 	End string `json:"end"`
 	Query string `json:"query"`
@@ -1528,6 +1536,29 @@ type EndpointsAdminSearchObservabilityOutput struct {
 	Limited bool `json:"limited"`
 	Rows []EndpointsObservabilitySearchRow `json:"rows,omitzero"`
 	Services []string `json:"services,omitzero"`
+}
+
+type EndpointsAdminSearchOutput struct {
+	CategoryCounts map[string]int `json:"categoryCounts,omitzero"`
+	Mode string `json:"mode"`
+	Results []EndpointsAdminSearchResult `json:"results,omitzero"`
+	SemanticStatus string `json:"semanticStatus"`
+	TookMs int64 `json:"tookMs"`
+	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsAdminSearchResult struct {
+	Category string `json:"category"`
+	EntityType string `json:"entityType"`
+	ID string `json:"id"`
+	MatchType string `json:"matchType"`
+	Metadata map[string]json.RawMessage `json:"metadata,omitzero"`
+	RoutePath string `json:"routePath"`
+	Score float64 `json:"score"`
+	Snippet *string `json:"snippet,omitempty"`
+	Subtitle *string `json:"subtitle,omitempty"`
+	Title string `json:"title"`
+	UpdatedAt *string `json:"updatedAt,omitempty"`
 }
 
 type EndpointsAdminSecurityOwnerContact struct {

@@ -9998,6 +9998,63 @@ func (c *Client) ListAdminScansOrchestrator(ctx context.Context, in ListAdminSca
 	return &out, nil
 }
 
+// CreateAdminSearchInput is the input for CreateAdminSearch — Global Search.
+type CreateAdminSearchInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Categories []string `json:"categories,omitzero"`
+	Limit *int `json:"limit,omitempty"`
+	LimitPerCategory *int `json:"limitPerCategory,omitempty"`
+	Mode *string `json:"mode,omitempty"`
+	Query string `json:"query"`
+	models.RequestScope
+}
+
+// CreateAdminSearch - Global Search
+// POST /admin/search
+func (c *Client) CreateAdminSearch(ctx context.Context, in CreateAdminSearchInput) (*models.EndpointsAdminSearchOutput, error) {
+	path := "/admin/search"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Categories []string `json:"categories,omitzero"`
+		Limit *int `json:"limit,omitempty"`
+		LimitPerCategory *int `json:"limitPerCategory,omitempty"`
+		Mode *string `json:"mode,omitempty"`
+		Query string `json:"query"`
+	}{
+		Categories: in.Categories,
+		Limit: in.Limit,
+		LimitPerCategory: in.LimitPerCategory,
+		Mode: in.Mode,
+		Query: in.Query,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAdminSearchOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // DeleteAdminServiceAccountsInput is the input for DeleteAdminServiceAccounts — Delete Service Account.
 type DeleteAdminServiceAccountsInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
