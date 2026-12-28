@@ -82,6 +82,8 @@ func SpecOf(kind string) (spec StreamSpec, ok bool) {
 // write. The caller checks first that userID may drive the session.
 func (s StreamSpec) MayInput(userID, opener, controller string) bool {
 	switch s.Input {
+	case InputNone:
+		return false
 	case InputController:
 		return userID != "" && (controller == "" || userID == controller)
 	case InputOpener:

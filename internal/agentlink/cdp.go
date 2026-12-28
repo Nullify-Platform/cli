@@ -1,15 +1,21 @@
 package agentlink
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -55,12 +61,80 @@ const (
 // With no Path it attaches but has no port streams.
 type ChromeLauncher struct {
 	Path string
+	// Profile names a persistent Chrome profile under
+	// ~/.nullify/agent/chrome-profiles/<name>. Empty uses an ephemeral temp dir.
+	Profile string
+	// ProfileBaseDir overrides the parent directory of persistent profiles (for tests).
+	ProfileBaseDir string
+}
+
+var validChromeProfileName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// ErrInvalidChromeProfile means a Chrome profile name is not safe for a directory name.
+var ErrInvalidChromeProfile = errors.New("invalid chrome profile name")
+
+// ChromeProfileDir resolves and creates a persistent Chrome profile directory
+// under baseDir (default ~/.nullify/agent/chrome-profiles) with 0700 permissions.
+func ChromeProfileDir(name, baseDir string) (string, error) {
+	name = strings.TrimSpace(name)
+	if !validChromeProfileName.MatchString(name) || strings.Contains(name, "..") {
+		return "", fmt.Errorf("%w: %q", ErrInvalidChromeProfile, name)
+	}
+	if baseDir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("resolve home directory: %w", err)
+		}
+		baseDir = filepath.Join(home, ".nullify", "agent", "chrome-profiles")
+	}
+	if err := os.MkdirAll(baseDir, dirPerm); err != nil {
+		return "", fmt.Errorf("create chrome profiles dir: %w", err)
+	}
+	_ = os.Chmod(baseDir, dirPerm)
+	dir := filepath.Join(baseDir, name)
+	if err := os.MkdirAll(dir, dirPerm); err != nil {
+		return "", fmt.Errorf("create chrome profile %q: %w", name, err)
+	}
+	if err := os.Chmod(dir, dirPerm); err != nil {
+		return "", fmt.Errorf("protect chrome profile %q: %w", name, err)
+	}
+	return dir, nil
+}
+
+// ResolveChromeProfile resolves a named Chrome profile from cfg.ChromeProfiles
+// or ~/.nullify/agent/chrome-profiles/<name> with 0700 permissions.
+func ResolveChromeProfile(name string, cfg Config) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", nil
+	}
+	if custom, ok := cfg.ChromeProfiles[name]; ok && strings.TrimSpace(custom) != "" {
+		dir, err := filepath.Abs(strings.TrimSpace(custom))
+		if err != nil {
+			return "", fmt.Errorf("resolve chrome profile %q: %w", name, err)
+		}
+		if err := os.MkdirAll(dir, dirPerm); err != nil {
+			return "", fmt.Errorf("create chrome profile %q: %w", name, err)
+		}
+		if err := os.Chmod(dir, dirPerm); err != nil {
+			return "", fmt.Errorf("protect chrome profile %q: %w", name, err)
+		}
+		return dir, nil
+	}
+	return ChromeProfileDir(name, "")
 }
 
 // FindChrome returns a launcher with the first browser it finds.
-// NULLIFY_CHROME names one explicitly. A launcher with no browser still
+// NULLIFY_CHROME names one explicitly, and NULLIFY_CHROME_PROFILE selects a
+// persistent Chrome profile when set. A launcher with no browser still
 // attaches to the browser of a session.
 func FindChrome() *ChromeLauncher {
+	return FindChromeWithProfile(os.Getenv("NULLIFY_CHROME_PROFILE"))
+}
+
+// FindChromeWithProfile returns a ChromeLauncher using profile when non-empty.
+func FindChromeWithProfile(profile string) *ChromeLauncher {
+	profile = strings.TrimSpace(profile)
 	candidates := []string{os.Getenv("NULLIFY_CHROME"), "chromium", "chromium-browser", "google-chrome", "google-chrome-stable",
 		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium"}
 	for _, c := range candidates {
@@ -68,10 +142,10 @@ func FindChrome() *ChromeLauncher {
 			continue
 		}
 		if p, err := exec.LookPath(c); err == nil {
-			return &ChromeLauncher{Path: p}
+			return &ChromeLauncher{Path: p, Profile: profile}
 		}
 	}
-	return &ChromeLauncher{}
+	return &ChromeLauncher{Profile: profile}
 }
 
 // CanOpenPort reports whether the launcher has a browser.
@@ -86,21 +160,36 @@ func (l *ChromeLauncher) OpenPort(ctx context.Context, port int, emit func([]byt
 	if port < 1 || port > 65535 {
 		return nil, errBadPort
 	}
-	url := "http://127.0.0.1:" + strconv.Itoa(port)
-	dir, err := os.MkdirTemp("", "nullify-cdp-*")
+	targetURL := "http://127.0.0.1:" + strconv.Itoa(port)
+	var (
+		dir        string
+		persistent bool
+		err        error
+	)
+	if strings.TrimSpace(l.Profile) != "" {
+		dir, err = ChromeProfileDir(l.Profile, l.ProfileBaseDir)
+		persistent = true
+	} else {
+		dir, err = os.MkdirTemp("", "nullify-cdp-*")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("create browser profile: %w", err)
 	}
+	removeProfile := func() {
+		if !persistent {
+			_ = os.RemoveAll(dir)
+		}
+	}
 	toChrome, chromeIn, err := os.Pipe()
 	if err != nil {
-		_ = os.RemoveAll(dir)
+		removeProfile()
 		return nil, err
 	}
 	chromeOut, fromChrome, err := os.Pipe()
 	if err != nil {
 		_ = toChrome.Close()
 		_ = chromeIn.Close()
-		_ = os.RemoveAll(dir)
+		removeProfile()
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, l.Path, "--headless=new", "--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check",
@@ -111,7 +200,7 @@ func (l *ChromeLauncher) OpenPort(ctx context.Context, port int, emit func([]byt
 		for _, f := range []*os.File{toChrome, chromeIn, chromeOut, fromChrome} {
 			_ = f.Close()
 		}
-		_ = os.RemoveAll(dir)
+		removeProfile()
 		return nil, fmt.Errorf("start browser: %w", err)
 	}
 	_ = toChrome.Close()
@@ -122,7 +211,7 @@ func (l *ChromeLauncher) OpenPort(ctx context.Context, port int, emit func([]byt
 		_ = chromeOut.Close()
 		killBrowser(cmd)
 		_ = cmd.Wait()
-		_ = os.RemoveAll(dir)
+		removeProfile()
 	}
 	sc := newScreencast(false, emit, time.Now)
 	sc.conn = cdp.NewConn(chromeOut, chromeIn, sc.event)
@@ -130,7 +219,7 @@ func (l *ChromeLauncher) OpenPort(ctx context.Context, port int, emit func([]byt
 	var target struct {
 		TargetID string `json:"targetId"`
 	}
-	if err := sc.conn.Call(ctx, "", "Target.createTarget", map[string]any{"url": url}, &target); err != nil {
+	if err := sc.conn.Call(ctx, "", "Target.createTarget", map[string]any{"url": targetURL}, &target); err != nil {
 		cleanup()
 		return nil, err
 	}
@@ -191,6 +280,7 @@ type screencast struct {
 	// failed holds the last input that the page refused.
 	failed chan error
 
+	ctrlMu  sync.Mutex
 	mu      sync.Mutex
 	session string
 	last    time.Time
@@ -211,6 +301,8 @@ func (sc *screencast) current() string {
 
 // show casts the page and stops the cast before it.
 func (sc *screencast) show(ctx context.Context, page string) error {
+	sc.ctrlMu.Lock()
+	defer sc.ctrlMu.Unlock()
 	session, err := sc.conn.Attach(ctx, page)
 	if err != nil {
 		return err
@@ -223,16 +315,26 @@ func (sc *screencast) show(ctx context.Context, page string) error {
 			return err
 		}
 	}
-	sc.hide(ctx)
+	sc.hideLocked(ctx)
 	sc.mu.Lock()
 	sc.session = session
 	sc.mu.Unlock()
-	return sc.start(ctx)
+	return sc.startLocked(ctx)
 }
 
 // hide stops the cast of the current page, which can be gone.
 func (sc *screencast) hide(ctx context.Context) {
-	if session := sc.current(); session != "" {
+	sc.ctrlMu.Lock()
+	defer sc.ctrlMu.Unlock()
+	sc.hideLocked(ctx)
+}
+
+func (sc *screencast) hideLocked(ctx context.Context) {
+	sc.mu.Lock()
+	session := sc.session
+	sc.session = ""
+	sc.mu.Unlock()
+	if session != "" {
 		_ = sc.conn.Call(ctx, session, "Page.stopScreencast", nil, nil)
 		_ = sc.conn.Call(ctx, "", "Target.detachFromTarget", map[string]any{"sessionId": session}, nil)
 	}
@@ -282,11 +384,29 @@ func (sc *screencast) follow(ctx context.Context, page func() string, shown stri
 }
 
 func (sc *screencast) start(ctx context.Context) error {
+	sc.ctrlMu.Lock()
+	defer sc.ctrlMu.Unlock()
+	return sc.startLocked(ctx)
+}
+
+func (sc *screencast) startLocked(ctx context.Context) error {
 	sc.mu.Lock()
 	params := map[string]any{"format": "jpeg", "quality": sc.quality, "maxWidth": sc.width, "maxHeight": sc.width * screencastHeight / screencastWidth}
 	session := sc.session
 	sc.mu.Unlock()
+	if session == "" {
+		return nil
+	}
 	return sc.conn.Call(ctx, session, "Page.startScreencast", params, nil)
+}
+
+func (sc *screencast) restart(ctx context.Context) {
+	sc.ctrlMu.Lock()
+	defer sc.ctrlMu.Unlock()
+	if session := sc.current(); session != "" {
+		_ = sc.conn.Call(ctx, session, "Page.stopScreencast", nil, nil)
+		_ = sc.startLocked(ctx)
+	}
 }
 
 // event takes a frame off the read loop, and drops one that the cast has no
@@ -355,22 +475,52 @@ func (sc *screencast) frame(m cdp.Message) {
 	if !tooSoon && !tooBig {
 		sc.last = now
 	}
-	session := sc.session
 	sc.mu.Unlock()
 
 	switch {
 	case tooBig:
-		_ = sc.conn.Call(ctx, session, "Page.stopScreencast", nil, nil)
-		_ = sc.start(ctx)
+		sc.restart(ctx)
 	case !tooSoon:
 		sc.emit(jpeg)
 	}
 }
 
-// browserInputs are the DevTools commands that a viewer may send: mouse,
-// keys, text and touch. Drag events can carry local files, so they are not
-// among them.
-var browserInputs = []string{"Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText", "Input.dispatchTouchEvent"}
+// browserInputs are the DevTools commands that an authorized interactive viewer
+// may send: mouse, keys, text, touch, page navigation/history, and tab switching.
+// Drag events and file chooser commands can expose local files, so they are refused.
+var browserInputs = []string{
+	"Input.dispatchMouseEvent",
+	"Input.dispatchKeyEvent",
+	"Input.insertText",
+	"Input.dispatchTouchEvent",
+	"Page.navigate",
+	"Page.reload",
+	"Page.getNavigationHistory",
+	"Page.navigateToHistoryEntry",
+	"Target.getTargets",
+	"Target.activateTarget",
+}
+
+// browserLevelInputs run on the browser connection (empty sessionId) instead of
+// a page target session.
+var browserLevelInputs = []string{"Target.getTargets", "Target.activateTarget"}
+
+// allowedNavigationURL permits http, https, and about:blank so a viewer cannot
+// navigate a host browser to file:// or internal chrome:// resources.
+func allowedNavigationURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		return u.Host != ""
+	case "about":
+		return strings.EqualFold(u.Opaque, "blank")
+	default:
+		return false
+	}
+}
 
 // errBrowserInputRefused means a viewer sent a DevTools command that is not
 // mouse, key, text or touch input.
@@ -408,7 +558,21 @@ func (sc *screencast) inputLoop() {
 			return
 		case in := <-sc.inputs:
 			ctx, cancel := context.WithTimeout(context.Background(), cdpCallTimeout)
-			err := sc.conn.Call(ctx, sc.current(), in.method, in.params, nil)
+			sessionID := sc.current()
+			if slices.Contains(browserLevelInputs, in.method) {
+				sessionID = ""
+			}
+			err := sc.conn.Call(ctx, sessionID, in.method, in.params, nil)
+			if err == nil && in.method == "Target.activateTarget" {
+				if raw, ok := in.params.(json.RawMessage); ok {
+					var target struct {
+						TargetID string `json:"targetId"`
+					}
+					if json.Unmarshal(raw, &target) == nil && target.TargetID != "" {
+						_ = sc.show(ctx, target.TargetID)
+					}
+				}
+			}
 			cancel()
 			if err == nil {
 				continue
@@ -419,6 +583,84 @@ func (sc *screencast) inputLoop() {
 			}
 		}
 	}
+}
+
+type safeNavigateParams struct {
+	URL            string `json:"url"`
+	Referrer       string `json:"referrer,omitempty"`
+	TransitionType string `json:"transitionType,omitempty"`
+	FrameID        string `json:"frameId,omitempty"`
+}
+
+// sanitizeNavigateParams strictly decodes Page.navigate parameters, rejecting
+// unknown keys, duplicate keys, and case-variant keys (such as "URL" alongside
+// "url"), validates the destination URL, and returns a freshly marshaled object.
+func sanitizeNavigateParams(raw json.RawMessage) (json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return nil, errors.New("navigate params must be a JSON object")
+	}
+
+	seen := map[string]bool{}
+	var out safeNavigateParams
+	hasURL := false
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return nil, errors.New("navigate param key must be a string")
+		}
+		lowerKey := strings.ToLower(key)
+		if seen[lowerKey] {
+			return nil, fmt.Errorf("duplicate navigate param %q", key)
+		}
+		seen[lowerKey] = true
+
+		var val string
+		if err := dec.Decode(&val); err != nil {
+			return nil, fmt.Errorf("invalid navigate param %q: %w", key, err)
+		}
+		switch key {
+		case "url":
+			hasURL = true
+			out.URL = strings.TrimSpace(val)
+		case "referrer":
+			out.Referrer = val
+		case "transitionType":
+			out.TransitionType = val
+		case "frameId":
+			out.FrameID = val
+		default:
+			return nil, fmt.Errorf("unsupported navigate param %q", key)
+		}
+	}
+
+	endTok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if d, ok := endTok.(json.Delim); !ok || d != '}' {
+		return nil, errors.New("unterminated navigate params object")
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return nil, errors.New("unexpected trailing data in navigate params")
+	}
+	if !hasURL || !allowedNavigationURL(out.URL) {
+		return nil, errors.New("navigation url is not allowed")
+	}
+	sanitized, err := json.Marshal(out)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(sanitized), nil
 }
 
 // Input sends one mouse, key, text or touch command from an authorized
@@ -438,7 +680,13 @@ func (sc *screencast) Input(_ agentwire.Actor, p []byte) error {
 		return fmt.Errorf("%w: %q", errBrowserInputRefused, in.Method)
 	}
 	var params any
-	if len(in.Params) > 0 {
+	if in.Method == "Page.navigate" {
+		sanitized, err := sanitizeNavigateParams(in.Params)
+		if err != nil {
+			return fmt.Errorf("%w: %q", errBrowserInputRefused, in.Method)
+		}
+		params = sanitized
+	} else if len(in.Params) > 0 {
 		params = in.Params
 	}
 	return sc.queue(browserInput{method: in.Method, params: params})

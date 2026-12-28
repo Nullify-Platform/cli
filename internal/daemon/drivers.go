@@ -35,6 +35,9 @@ type NullifyStart struct {
 	// Browser is the browser that the agent shares with the people in the
 	// session, or nil when it has none.
 	Browser *agentbrowser.Browser
+	// GatewaySocket is the per-session 0600 Unix socket proxy path for Nullify
+	// CLI / API / MCP tool calls, or "" when not configured.
+	GatewaySocket string
 }
 
 // NullifySetup is an open Nullify agent and what the session tells its
@@ -96,7 +99,7 @@ func (s *Server) driverFor(req CreateSessionRequest, id string) (Driver, error) 
 			return nil, nil
 		}
 		return s.newCodexDriver(req, id)
-	case "cursor-agent", "antigravity":
+	case "cursor-agent", "antigravity", "devin":
 		if req.PTY {
 			return nil, nil
 		}

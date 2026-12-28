@@ -126,11 +126,19 @@ func TestLinkAuthorizesRemoteCommands(t *testing.T) {
 			executed: []string{"c1"},
 		},
 		{
-			name:     "laptop refuses a message from another user",
+			name:     "laptop allows a shared member to send a message",
 			kind:     KindLaptop,
 			owner:    "user-owner",
 			cmd:      agentwire.Command{SessionID: "remote-1", ControlID: "c2", Kind: agentwire.CommandMessage, Text: "hi", Actor: agentwire.Actor{UserID: "user-admin"}, IssuedAt: recent},
-			wantAck:  agentwire.CommandAck{ControlID: "c2", SessionID: "remote-1", Error: AckUnauthorized},
+			wantAck:  agentwire.CommandAck{ControlID: "c2", SessionID: "remote-1", OK: true},
+			executed: []string{"c2"},
+		},
+		{
+			name:     "laptop refuses a pause from another user",
+			kind:     KindLaptop,
+			owner:    "user-owner",
+			cmd:      agentwire.Command{SessionID: "remote-1", ControlID: "c2p", Kind: agentwire.CommandPause, Actor: agentwire.Actor{UserID: "user-admin"}, IssuedAt: recent},
+			wantAck:  agentwire.CommandAck{ControlID: "c2p", SessionID: "remote-1", Error: AckUnauthorized},
 			executed: []string{},
 		},
 		{

@@ -198,7 +198,7 @@ func (m *streamMux) open(ctx context.Context, o agentwire.StreamOpen) {
 	if o.Interactive {
 		action = actStreamInput
 	}
-	if code := authorize(m.c.e, action, o.Actor); code != "" {
+	if code := authorize(m.c.e, m.c.currentConfig(), action, o.Actor); code != "" {
 		m.closeFrame(ctx, o.StreamID, o.Epoch, closeUnauthorized, 0)
 		return
 	}
@@ -399,7 +399,7 @@ func (st *stream) mayInput(actor agentwire.Actor) bool {
 			return false
 		}
 	}
-	return (st.interactive || st.spec.Input == agentwire.InputDrivers) && authorize(st.mux.c.e, action, actor) == ""
+	return (st.interactive || st.spec.Input == agentwire.InputDrivers) && authorize(st.mux.c.e, st.mux.c.currentConfig(), action, actor) == ""
 }
 
 // apply gives an input or resize frame to the live run of its epoch.

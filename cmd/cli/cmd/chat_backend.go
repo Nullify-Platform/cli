@@ -331,6 +331,7 @@ func connectExternalChat(ctx context.Context, cfg *auth.Config, backendOpts auth
 		OnModeChange: tracker.Select,
 		Budget:       chatBudgetFetcher(clientFn),
 		Fleet:        fleet,
+		Assistant:    newChatAssistantRunner(setup.auth, clientFn, setup.rest.Query, cwd),
 		HomeWidgets:  chatHomeWidgets(clientFn, fleet),
 		Info:         []string{info},
 	}, nil
@@ -457,6 +458,7 @@ func connectGatewayChat(ctx context.Context, prompt string, opts chatOptions, mo
 		OnModeChange: tracker.Select,
 		Budget:       chatBudgetFetcher(wiring.clientFn),
 		Fleet:        fleet,
+		Assistant:    newChatAssistantRunner(setup.auth, wiring.clientFn, setup.rest.Query, cwd),
 		HomeWidgets:  chatHomeWidgets(wiring.clientFn, fleet),
 		Notices:      wiring.notices,
 		Info:         info,

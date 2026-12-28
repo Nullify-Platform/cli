@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/nullify-platform/cli/internal/agentwire"
@@ -34,11 +35,12 @@ var (
 
 // Agent host routes of the manager API.
 const (
-	routeEnroll    = "/manager/agent-hosts/enroll"
-	routeRedeem    = "/manager/agent-hosts/redeem"
-	routeRenew     = "/manager/agent-hosts/renew"
-	routeLinkToken = "/manager/agent-hosts/link-token"
-	maxReplyBytes  = 1 << 20
+	routeEnroll       = "/manager/agent-hosts/enroll"
+	routeRedeem       = "/manager/agent-hosts/redeem"
+	routeRenew        = "/manager/agent-hosts/renew"
+	routeLinkToken    = "/manager/agent-hosts/link-token"
+	routeGatewayToken = "/manager/agent-hosts/gateway-token"
+	maxReplyBytes     = 1 << 20
 )
 
 // API calls the agent host routes of one Nullify instance.
@@ -70,6 +72,21 @@ type HostToken = agentwire.HostToken
 
 // LinkToken is a short-lived agent link token for host:<id>.
 type LinkToken = agentwire.LinkToken
+
+// GatewayToken is a short-lived session-scoped gateway JWT minted for an
+// enrolled host session.
+type GatewayToken struct {
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+// Validate checks that the gateway token reply is complete.
+func (t GatewayToken) Validate() error {
+	if strings.TrimSpace(t.Token) == "" || t.ExpiresAt.IsZero() {
+		return errors.New("the Nullify instance returned an incomplete gateway token reply")
+	}
+	return nil
+}
 
 func validRenewal(t HostToken) error {
 	if t.HostID == "" || t.HostToken == "" || t.ExpiresAt.IsZero() {
@@ -115,6 +132,22 @@ func (a *API) LinkToken(ctx context.Context, hostToken string) (LinkToken, error
 	var out LinkToken
 	if err := a.post(ctx, routeLinkToken, hostToken, nil, struct{}{}, &out, ErrRevoked); err != nil {
 		return LinkToken{}, err
+	}
+	return out, out.Validate()
+}
+
+// GatewayToken returns a short-lived session-scoped gateway JWT for sessionID.
+func (a *API) GatewayToken(ctx context.Context, hostToken, sessionID string) (GatewayToken, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return GatewayToken{}, errors.New("gateway token requires a sessionId")
+	}
+	body := struct {
+		SessionID string `json:"sessionId"`
+	}{SessionID: sessionID}
+	var out GatewayToken
+	if err := a.post(ctx, routeGatewayToken, hostToken, nil, body, &out, ErrRevoked); err != nil {
+		return GatewayToken{}, err
 	}
 	return out, out.Validate()
 }

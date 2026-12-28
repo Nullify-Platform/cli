@@ -47,9 +47,19 @@ var mcpServeCmd = &cobra.Command{
 
 		repoFlag, _ := cmd.Flags().GetString("repo")
 		toolsFlag, _ := cmd.Flags().GetString("tools")
+		gatewayFlag, _ := cmd.Flags().GetBool("gateway")
 		remote, remoteURL, err := mcpRemoteFlags(cmd.Flags())
 		if err != nil {
 			return err
+		}
+		if gatewayFlag {
+			if remote {
+				return errors.New("--gateway and --remote cannot be set together")
+			}
+			if cmd.Flags().Changed("tools") || cmd.Flags().Changed("repo") {
+				return errors.New("--tools and --repo apply to the local server; --gateway uses the Agent Gateway MCP endpoint")
+			}
+			return serveGatewayMCP(ctx)
 		}
 		if remote {
 			return serveRemoteRelay(ctx, remoteURL)
@@ -369,6 +379,7 @@ func addMCPServeFlags(flags *pflag.FlagSet) {
 	flags.String("tools", "default", "Tool set to register ("+strings.Join(mcp.ValidToolSets(), ", ")+")")
 	flags.Bool("remote", false, "Relay to the hosted Nullify MCP server instead of running the tools locally")
 	flags.String("remote-url", mcpremote.DefaultURL, "Hosted Nullify MCP server that --remote relays to")
+	flags.Bool("gateway", false, "Bridge stdio MCP to the Agent Gateway (/manager/agent-gateway/v1/mcp)")
 }
 
 // mcpRemoteFlags reports whether serve relays to the hosted server, and to
@@ -400,6 +411,19 @@ var mcpLoginCmd = &cobra.Command{
 		}
 		return client.SignIn(cmd.Context())
 	},
+}
+
+// serveGatewayMCP bridges stdio MCP messages to /manager/agent-gateway/v1/mcp
+// via Gateway Transport Mode (or the authenticated tenant API).
+func serveGatewayMCP(ctx context.Context) error {
+	gc, err := resolveGatewayClient(ctx)
+	if err != nil {
+		return err
+	}
+	if err := gc.ServeMCPStdio(ctx, os.Stdin, os.Stdout, os.Stderr); err != nil {
+		return fmt.Errorf("MCP gateway error: %w", err)
+	}
+	return nil
 }
 
 // serveRemoteRelay relays stdio to the hosted MCP server. Stdout carries

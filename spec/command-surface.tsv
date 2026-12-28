@@ -30,7 +30,7 @@ nullify agent roots list				active
 nullify agent roots remove	<dir>			active
 nullify agent send	<session-id> <message>		json	active
 nullify agent show	<session-id>		json	active
-nullify agent start			agent,branch,budget-usd,json,mode,model,prompt,repo,template,timeout,title,ttl,wait	active
+nullify agent start			agent,branch,budget-usd,chrome-profile,cwd,host-id,json,mode,model,prompt,repo,size,template,timeout,title,token-source,ttl,wait	active
 nullify agent status			json	active
 nullify agent stop	<session-id>		json,reason,yes	active
 nullify agent sync	<metadata|full>			active
@@ -1205,7 +1205,7 @@ nullify ci gate			all-repositories,repo,repository-id,severity-threshold,type	ac
 nullify ci report			all-repositories,format,repo,repository-id	active
 nullify completion	[bash|zsh|fish|powershell]			active
 nullify completion install	[bash|zsh|fish]			active
-nullify daemon			dir	active
+nullify daemon			chrome-profile,dir	active
 nullify daemon install-service			dry-run,no-enable	active
 nullify daemon process-host	<socket>			active
 nullify daemon process-run	<socket> -- <command> [args...]			active
@@ -1266,7 +1266,7 @@ nullify integrations setup	[provider capability]		create,update	active
 nullify integrations slack			cursor	active
 nullify mcp				active
 nullify mcp login			remote-url	active
-nullify mcp serve			remote,remote-url,repo,tools	active
+nullify mcp serve			gateway,remote,remote-url,repo,tools	active
 nullify memories				active
 nullify memories list				active
 nullify memories search	<query>			active
@@ -1532,6 +1532,7 @@ nullify strategy proposal				active
 nullify strategy reject	<strategy-id>		dry-run	active
 nullify strategy show				active
 nullify strategy versions				active
+nullify talk	[prompt]		json,model,stt-cmd,tts-rate,tts-voice,voice	active
 nullify threat				active
 nullify threat catalog			cve,ecosystem,kind,limit,page,search,severity,verdict	active
 nullify threat create			advice,article-links,cve-ids,cvss,description,ecosystem,keywords,severity,title	active
@@ -1545,6 +1546,9 @@ nullify threat refresh-research	<investigation-id>		dry-run	active
 nullify threat reinvestigate	<investigation-id>		dry-run	active
 nullify threat remediate	<investigation-id>		dry-run	active
 nullify threat retry	<investigation-id>		dry-run,stage	active
+nullify tool				active
+nullify tool call	<name>		input,json	active
+nullify tool list			json	active
 nullify tools				active
 nullify tools doctor				active
 nullify tools install	<tool>@<version>			active

@@ -43,11 +43,15 @@ var privateRoutes = map[string]string{
 // unreleasedRoutes are method and path pairs that hand-written code calls only when the server advertises them, and
 // that the vendored spec does not list yet because the server release that adds them is not in it.
 var unreleasedRoutes = map[string]string{
-	" /auth/ai-gateway/token":          "nullify gateway & gateway chat backend: mints short-lived AI Gateway token",
-	" /manager/agent-hosts/enroll":     "nullify agent enroll: enrols this machine as an agent host; reports agent link unsupported when absent",
-	" /manager/agent-hosts/link-token": "nullify daemon: mints the short-lived agent link token of an enrolled host; reports agent link unsupported when absent",
-	" /manager/agent-hosts/redeem":     "nullify agent enroll --code: redeems a server enrolment code; reports agent link unsupported when absent",
-	" /manager/agent-hosts/renew":      "nullify daemon: renews the agent host token; reports agent link unsupported when absent",
+	" /auth/ai-gateway/token":             "nullify gateway & gateway chat backend: mints short-lived AI Gateway token",
+	" /manager/agent-gateway/v1/mcp":      "nullify tool / gateway client: invokes tenant MCP tools through the agent gateway",
+	" /manager/agent-gateway/v1/tools":    "nullify tool / gateway client: lists tenant tools through the agent gateway",
+	" /manager/agent-hosts":               "nullify topagent: lists enrolled agent hosts for the signed-in user",
+	" /manager/agent-hosts/enroll":        "nullify agent enroll: enrols this machine as an agent host; reports agent link unsupported when absent",
+	" /manager/agent-hosts/gateway-token": "nullify daemon: mints a short-lived session-scoped gateway token for an enrolled host",
+	" /manager/agent-hosts/link-token":    "nullify daemon: mints the short-lived agent link token of an enrolled host; reports agent link unsupported when absent",
+	" /manager/agent-hosts/redeem":        "nullify agent enroll --code: redeems a server enrolment code; reports agent link unsupported when absent",
+	" /manager/agent-hosts/renew":         "nullify daemon: renews the agent host token; reports agent link unsupported when absent",
 }
 
 // specRoutes maps each spec path, with its parameters written as {}, to the

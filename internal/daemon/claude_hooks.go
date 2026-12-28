@@ -21,6 +21,8 @@ var claudeHookEvents = []string{
 	claudePermissionEvent,
 	"PostToolUse",
 	"PostToolUseFailure",
+	"SubagentStart",
+	"SubagentStop",
 	"Stop",
 	"StopFailure",
 	"Notification",

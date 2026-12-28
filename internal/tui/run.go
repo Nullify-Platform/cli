@@ -183,6 +183,8 @@ type Options struct {
 	MaxRunningAgents int
 	// Fleet supplies remote daemon and cloud sandbox agents merged live into the Agent Fleet Rail and Fleet Overlay.
 	Fleet FleetProvider
+	// Assistant runs stateless top-level client agent turns via /assistant and /talk.
+	Assistant AssistantRunner
 	// IDE is the editor bridge, for /ide. Nil means no editor bridge.
 	IDE IDEBridge
 	// ConnectIDE connects to the editor when the chat starts, as /ide does.

@@ -34,11 +34,14 @@ type guestBrowser struct {
 // holds a random value, so a web page cannot guess it. Chromium starts on
 // the first use.
 func (s *Server) startGuestBrowser(chrome, localID string) (*guestBrowser, error) {
+	if err := s.admitResources(s.baseDir); err != nil {
+		return nil, err
+	}
 	held := func() bool {
 		sess, err := s.lookupSession(localID)
 		return err == nil && sess.journal.Info().Controller != ""
 	}
-	browser := agentbrowser.New(agentbrowser.Options{Path: chrome, Held: held, Logf: func(m string) { s.logf("%s", m) }})
+	browser := agentbrowser.New(agentbrowser.Options{Path: chrome, Profile: s.chromeProfile, Held: held, Logf: func(m string) { s.logf("%s", m) }})
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

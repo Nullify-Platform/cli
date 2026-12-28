@@ -23,18 +23,20 @@ import (
 const claudeChannelName = "nullify_agent"
 
 type claudeHookPayload struct {
-	SessionID    string          `json:"session_id"`
-	Prompt       string          `json:"prompt"`
-	ToolName     string          `json:"tool_name"`
-	ToolInput    json.RawMessage `json:"tool_input"`
-	ToolUseID    string          `json:"tool_use_id"`
-	AgentID      string          `json:"agent_id"`
-	Mode         string          `json:"permission_mode"`
-	ToolResponse json.RawMessage `json:"tool_response"`
-	Error        string          `json:"error"`
-	Source       string          `json:"source"`
-	Notification string          `json:"notification_type"`
-	LastMessage  string          `json:"last_assistant_message"`
+	SessionID       string          `json:"session_id"`
+	Prompt          string          `json:"prompt"`
+	ToolName        string          `json:"tool_name"`
+	ToolInput       json.RawMessage `json:"tool_input"`
+	ToolUseID       string          `json:"tool_use_id"`
+	AgentID         string          `json:"agent_id"`
+	AgentType       string          `json:"agent_type"`
+	ParentToolUseID string          `json:"parent_tool_use_id"`
+	Mode            string          `json:"permission_mode"`
+	ToolResponse    json.RawMessage `json:"tool_response"`
+	Error           string          `json:"error"`
+	Source          string          `json:"source"`
+	Notification    string          `json:"notification_type"`
+	LastMessage     string          `json:"last_assistant_message"`
 	// BackgroundTasks are the tasks that go on after the turn ends.
 	BackgroundTasks []json.RawMessage `json:"background_tasks"`
 }
@@ -63,6 +65,10 @@ func claudeHookUpdates(event string, raw json.RawMessage) []agentwire.SessionUpd
 		if p.ToolUseID == "" {
 			return nil
 		}
+		meta := agentwire.UpdateNullify{ToolName: p.ToolName, ParentToolCallID: p.ParentToolUseID}
+		if meta.ParentToolCallID == "" && p.AgentID != "" {
+			meta.ParentToolCallID = "subagent_" + p.AgentID
+		}
 		return []agentwire.SessionUpdate{{
 			SessionUpdate: agentwire.UpdateToolCall,
 			ToolCallID:    p.ToolUseID,
@@ -71,28 +77,59 @@ func claudeHookUpdates(event string, raw json.RawMessage) []agentwire.SessionUpd
 			Status:        agentwire.ToolPending,
 			RawInput:      p.ToolInput,
 			Locations:     claudeToolLocations(p.ToolInput),
-			Meta:          &agentwire.UpdateMeta{Nullify: agentwire.UpdateNullify{ToolName: p.ToolName}},
+			Meta:          &agentwire.UpdateMeta{Nullify: meta},
 		}}
 	case "PostToolUse":
 		if p.ToolUseID == "" {
 			return nil
 		}
-		return []agentwire.SessionUpdate{{
+		u := agentwire.SessionUpdate{
 			SessionUpdate: agentwire.UpdateToolCallUpdate,
 			ToolCallID:    p.ToolUseID,
 			Status:        agentwire.ToolCompleted,
 			RawOutput:     p.ToolResponse,
-		}}
+		}
+		if parentID := cmp.Or(p.ParentToolUseID, subagentParentID(p.AgentID)); parentID != "" {
+			u.Meta = &agentwire.UpdateMeta{Nullify: agentwire.UpdateNullify{ParentToolCallID: parentID}}
+		}
+		return []agentwire.SessionUpdate{u}
 	case "PostToolUseFailure":
 		if p.ToolUseID == "" {
 			return nil
 		}
-		return []agentwire.SessionUpdate{{
+		u := agentwire.SessionUpdate{
 			SessionUpdate: agentwire.UpdateToolCallUpdate,
 			ToolCallID:    p.ToolUseID,
 			Status:        agentwire.ToolFailed,
 			RawOutput:     mustJSON(p.Error),
+		}
+		if parentID := cmp.Or(p.ParentToolUseID, subagentParentID(p.AgentID)); parentID != "" {
+			u.Meta = &agentwire.UpdateMeta{Nullify: agentwire.UpdateNullify{ParentToolCallID: parentID}}
+		}
+		return []agentwire.SessionUpdate{u}
+	case "SubagentStart":
+		subID := cmp.Or(p.ToolUseID, subagentParentID(p.AgentID))
+		if subID == "" {
+			return nil
+		}
+		label := cmp.Or(strings.TrimSpace(p.AgentType), strings.TrimSpace(p.AgentID), "subagent")
+		return []agentwire.SessionUpdate{{
+			SessionUpdate: agentwire.UpdateToolCall,
+			ToolCallID:    subID,
+			Title:         "Subagent: " + cutUTF8(label, 200),
+			Kind:          agentwire.ToolKindOther,
+			Status:        agentwire.ToolInProgress,
+			Meta: &agentwire.UpdateMeta{Nullify: agentwire.UpdateNullify{
+				ToolName:         label,
+				ParentToolCallID: p.ParentToolUseID,
+			}},
 		}}
+	case "SubagentStop":
+		subID := cmp.Or(p.ToolUseID, subagentParentID(p.AgentID))
+		if subID == "" || (strings.TrimSpace(p.AgentType) == "" && p.ToolUseID == "") {
+			return nil
+		}
+		return []agentwire.SessionUpdate{subagentStopUpdate(subID, p)}
 	case "Stop":
 		if strings.TrimSpace(p.LastMessage) == "" {
 			return nil
@@ -355,13 +392,15 @@ type claudeObserver struct {
 	s  *Server
 	id string
 
-	mu     sync.Mutex
-	r      Report
-	relay  claudeRelay
-	ready  bool
-	uses   []claudeToolUse
-	screen strings.Builder
-	acked  bool
+	mu    sync.Mutex
+	r     Report
+	relay claudeRelay
+	ready bool
+	uses  []claudeToolUse
+	// subagents maps an active subagent's agent_id to its tool call id.
+	subagents map[string]string
+	screen    strings.Builder
+	acked     bool
 
 	// noChannels is set when Claude says that it uses no channels, so the
 	// relay delivers nothing.
@@ -461,12 +500,58 @@ func (o *claudeObserver) hook(event string, raw json.RawMessage) {
 	if r == nil {
 		return
 	}
-	for _, u := range claudeHookUpdates(event, raw) {
+	var p claudeHookPayload
+	_ = json.Unmarshal(raw, &p)
+
+	updates := claudeHookUpdates(event, raw)
+	o.mu.Lock()
+	if o.subagents == nil {
+		o.subagents = map[string]string{}
+	}
+	switch event {
+	case "SubagentStart":
+		subID := cmp.Or(p.ToolUseID, subagentParentID(p.AgentID))
+		if p.AgentID != "" && subID != "" {
+			o.subagents[p.AgentID] = subID
+		}
+		// If Claude did not supply parent_tool_use_id, link to an open Task/Agent tool call if one exists.
+		if p.ParentToolUseID == "" && len(updates) > 0 && updates[0].Meta != nil {
+			for i := len(o.uses) - 1; i >= 0; i-- {
+				if o.uses[i].tool == "Task" || o.uses[i].tool == "Agent" {
+					updates[0].Meta.Nullify.ParentToolCallID = o.uses[i].id
+					break
+				}
+			}
+		}
+	case "SubagentStop":
+		if mapped := o.subagents[p.AgentID]; mapped != "" {
+			if len(updates) == 0 {
+				updates = []agentwire.SessionUpdate{subagentStopUpdate(mapped, p)}
+			} else if p.ToolUseID == "" {
+				updates[0].ToolCallID = mapped
+			}
+		}
+		delete(o.subagents, p.AgentID)
+	case "PreToolUse", "PostToolUse", "PostToolUseFailure":
+		if p.AgentID != "" {
+			if mapped := o.subagents[p.AgentID]; mapped != "" {
+				for i := range updates {
+					if updates[i].Meta == nil {
+						updates[i].Meta = &agentwire.UpdateMeta{}
+					}
+					if updates[i].Meta.Nullify.ParentToolCallID == "" || updates[i].Meta.Nullify.ParentToolCallID == subagentParentID(p.AgentID) {
+						updates[i].Meta.Nullify.ParentToolCallID = mapped
+					}
+				}
+			}
+		}
+	}
+	o.mu.Unlock()
+
+	for _, u := range updates {
 		r.Update(u)
 	}
 
-	var p claudeHookPayload
-	_ = json.Unmarshal(raw, &p)
 	switch event {
 	case "PreToolUse":
 		o.mu.Lock()
@@ -480,10 +565,47 @@ func (o *claudeObserver) hook(event string, raw json.RawMessage) {
 	case "UserPromptSubmit", "Stop", "StopFailure", "SessionEnd":
 		o.mu.Lock()
 		o.uses = nil
+		if event == "SessionEnd" {
+			clear(o.subagents)
+		}
 		background := o.background && event != "SessionEnd"
 		o.mu.Unlock()
 		o.closeAsks(notNeeded, func(*claudeAsk) bool { return !background })
 	}
+}
+
+func subagentParentID(agentID string) string {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return ""
+	}
+	return "subagent_" + agentID
+}
+
+func subagentStopUpdate(subID string, p claudeHookPayload) agentwire.SessionUpdate {
+	label := cmp.Or(strings.TrimSpace(p.AgentType), strings.TrimSpace(p.AgentID), "subagent")
+	status := agentwire.ToolCompleted
+	outcome := ""
+	if strings.TrimSpace(p.Error) != "" {
+		status = agentwire.ToolFailed
+		outcome = "failed"
+	}
+	u := agentwire.SessionUpdate{
+		SessionUpdate: agentwire.UpdateToolCallUpdate,
+		ToolCallID:    subID,
+		Status:        status,
+		Meta: &agentwire.UpdateMeta{Nullify: agentwire.UpdateNullify{
+			ToolName:         label,
+			ParentToolCallID: p.ParentToolUseID,
+			Complete:         true,
+			Outcome:          outcome,
+			Reason:           p.Error,
+		}},
+	}
+	if msg := strings.TrimSpace(p.LastMessage); msg != "" {
+		u.ToolContent = []agentwire.ToolCallContent{{Type: "content", Content: &agentwire.ContentBlock{Type: "text", Text: cutUTF8(msg, 4096)}}}
+	}
+	return u
 }
 
 // ask opens a request for a permission question of Claude and returns the

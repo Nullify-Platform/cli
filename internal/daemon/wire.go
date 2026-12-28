@@ -377,6 +377,10 @@ type SessionInfo struct {
 	Controller string `json:"controller,omitempty"`
 	// LinkAcked is the last ACP event that Nullify committed.
 	LinkAcked agentwire.Cursor `json:"linkAcked,omitzero"`
+	// LinkTerminalSent records the terminal status delivered to Nullify so a
+	// connection drop between the final event batch and session.status still
+	// retries on reconnect.
+	LinkTerminalSent string `json:"linkTerminalSent,omitempty"`
 	// LinkDenied is the reason Nullify refused to record the session.
 	LinkDenied string `json:"linkDenied,omitempty"`
 	// OutboundCancels are request cancels that the agent link has not sent.

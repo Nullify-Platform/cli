@@ -21,7 +21,7 @@ const ptySnapshotBytes = 32 << 10
 
 // AgentBackends are the agent backends that Nullify may start or message.
 // A shell, the gateway chat and a custom command are not among them.
-var AgentBackends = []string{AgentNullify, "claude-code", "codex", "cursor-agent", "antigravity"}
+var AgentBackends = []string{AgentNullify, "claude-code", "codex", "cursor-agent", "antigravity", "devin"}
 
 // LinkHost is the daemon side of the agent link of one enrolled instance: it
 // reports the sessions of that instance and runs the commands, answers,
@@ -83,7 +83,15 @@ func remoteAgent(info SessionInfo) bool {
 var _ agentlink.Local = (*LinkHost)(nil)
 
 // HostInfo describes this machine and the backends it can run.
-func (h *LinkHost) HostInfo() agentwire.HostInfo { return h.info() }
+func (h *LinkHost) HostInfo() agentwire.HostInfo {
+	info := h.info()
+	if h.config != nil {
+		if cfg, err := h.config(); err == nil {
+			info.AllowedRoots = slices.Clone(cfg.AllowedRoots)
+		}
+	}
+	return info
+}
 
 // LocalHostInfo describes this machine and the agent backends on its PATH.
 func LocalHostInfo() agentwire.HostInfo {
@@ -92,9 +100,21 @@ func LocalHostInfo() agentwire.HostInfo {
 		hostname = "unknown"
 	}
 	backends := []string{AgentNullify}
-	for _, b := range []struct{ name, bin string }{{"claude-code", "claude"}, {"codex", "codex"}, {"cursor-agent", "cursor-agent"}, {"antigravity", "agy"}} {
-		if _, err := exec.LookPath(b.bin); err == nil {
-			backends = append(backends, b.name)
+	for _, b := range []struct {
+		name string
+		bins []string
+	}{
+		{"claude-code", []string{"claude"}},
+		{"codex", []string{"codex"}},
+		{"cursor-agent", []string{"cursor-agent"}},
+		{"antigravity", []string{"antigravity", "agy"}},
+		{"devin", []string{"devin"}},
+	} {
+		for _, bin := range b.bins {
+			if _, err := exec.LookPath(bin); err == nil {
+				backends = append(backends, b.name)
+				break
+			}
 		}
 	}
 	return agentwire.HostInfo{
@@ -126,7 +146,9 @@ func (h *LinkHost) Sessions() []agentlink.Session {
 		}
 		acked := info.LinkAcked
 		last := int64(sess.acp.Info().LastSeq)
-		if !isActiveStatus(info.Status) && (info.RemoteID == "" || acked.Seq >= last) && len(info.OutboundCancels) == 0 {
+		st := linkStatus(info.Status)
+		terminalPending := info.RemoteID != "" && agentwire.IsTerminalStatus(st) && info.LinkTerminalSent != st
+		if !isActiveStatus(info.Status) && (info.RemoteID == "" || (acked.Seq >= last && !terminalPending)) && len(info.OutboundCancels) == 0 {
 			continue
 		}
 		requests := make([]agentwire.Request, 0, len(info.Requests))
@@ -180,7 +202,8 @@ func openOf(info SessionInfo) agentwire.SessionOpen {
 	}
 }
 
-// Items returns up to max ACP events of a session after cursor.
+// Items returns up to max ACP events of a session after cursor. When after
+// names an epoch, Replay handles epoch rollbacks safely.
 func (h *LinkHost) Items(localID string, after agentwire.Cursor, max int) ([]agentlink.Item, error) {
 	sess, err := h.s.lookupSession(localID)
 	if err != nil {
@@ -189,7 +212,12 @@ func (h *LinkHost) Items(localID string, after agentwire.Cursor, max int) ([]age
 	if sess.acp == nil {
 		return nil, nil
 	}
-	events, err := sess.acp.ReplayAfterSeq(uint64(max64(after.Seq, 0)))
+	var events []JournalEvent
+	if after.Epoch != "" {
+		_, events, err = sess.acp.Replay(Cursor{Epoch: after.Epoch, Seq: uint64(max64(after.Seq, 0))})
+	} else {
+		events, err = sess.acp.ReplayAfterSeq(uint64(max64(after.Seq, 0)))
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -233,12 +261,18 @@ func (h *LinkHost) Denied(localID, reason, message string) error {
 	return h.update(localID, func(si *SessionInfo) { si.LinkDenied = strings.TrimSpace(reason + ": " + message) })
 }
 
-// Acked records the committed cursor of a session when it moves forward.
+// Acked records the committed cursor of a session, allowing rollback when
+// hello.ok resets the cursor to an earlier sequence or epoch.
 func (h *LinkHost) Acked(localID string, c agentwire.Cursor) error {
 	return h.update(localID, func(si *SessionInfo) {
-		if c.Seq >= si.LinkAcked.Seq {
-			si.LinkAcked = c
-		}
+		si.LinkAcked = c
+	})
+}
+
+// TerminalReported records that a terminal status was sent to Nullify.
+func (h *LinkHost) TerminalReported(localID, status string) error {
+	return h.update(localID, func(si *SessionInfo) {
+		si.LinkTerminalSent = status
 	})
 }
 
@@ -362,6 +396,9 @@ func (h *LinkHost) Start(_ context.Context, st agentwire.SessionStart) (string, 
 	case errors.Is(err, ErrLoginExpired):
 		h.s.errorf("session start %s: %v", st.SessionID, err)
 		return "", agentlink.AckLoginExpired
+	case errors.Is(err, ErrResourceSaturated):
+		h.s.errorf("session start %s: %v", st.SessionID, err)
+		return "", agentlink.AckResourceSaturated
 	case err != nil:
 		h.s.logf("session start %s: %v", st.SessionID, err)
 		return "", agentlink.AckFailed

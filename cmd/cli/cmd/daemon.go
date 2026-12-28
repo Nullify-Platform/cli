@@ -1,22 +1,28 @@
 package cmd
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
 
 	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/daemon"
+	"github.com/nullify-platform/cli/internal/instance"
+	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/spf13/cobra"
 )
 
 func newDaemonCmd() *cobra.Command {
 	var baseDir string
+	var chromeProfile string
 
 	root := &cobra.Command{
 		Use:   "daemon",
@@ -24,6 +30,7 @@ func newDaemonCmd() *cobra.Command {
 		Long:  "Run and manage the zero-tmux Nullify agent daemon so coding agents keep running across SSH disconnects and resume with zero lost events.",
 	}
 	root.PersistentFlags().StringVar(&baseDir, "dir", "", "daemon state directory (default ~/.nullify/daemon)")
+	root.PersistentFlags().StringVar(&chromeProfile, "chrome-profile", "", "persistent Chrome profile name under ~/.nullify/agent/chrome-profiles/<name> (default $NULLIFY_CHROME_PROFILE or config.json)")
 
 	var foreground bool
 	var background bool
@@ -36,7 +43,7 @@ func newDaemonCmd() *cobra.Command {
 				return errors.New("--foreground and --background cannot be set together")
 			}
 			if foreground {
-				return runDaemonForeground(cmd, baseDir)
+				return runDaemonForeground(cmd, baseDir, chromeProfile)
 			}
 			status, err := daemon.StartBackground(cmd.Context(), "", baseDir)
 			if err != nil {
@@ -111,7 +118,7 @@ func newDaemonCmd() *cobra.Command {
 					AutoStart: autoStart,
 				}, cmd.InOrStdin(), cmd.OutOrStdout())
 			}
-			return runDaemonForeground(cmd, baseDir)
+			return runDaemonForeground(cmd, baseDir, chromeProfile)
 		},
 	}
 	serveCmd.Flags().BoolVar(&stdioMode, "stdio", false, "bridge NDJSON over stdin/stdout to daemon.sock (for ssh -T)")
@@ -251,21 +258,86 @@ func runDaemonGuest(cmd *cobra.Command, baseDir string) error {
 	return srv.RunGuest(ctx, g, agentlink.FindChrome())
 }
 
-func runDaemonForeground(cmd *cobra.Command, baseDir string) error {
+func daemonGatewayUpstream(ctx context.Context, store agentlink.Store) *daemon.GatewayUpstream {
+	up := &daemon.GatewayUpstream{
+		UserAgent: agentUserAgent(),
+		HasHostAuth: func() bool {
+			enrolments, err := store.List()
+			return err == nil && len(enrolments) > 0
+		},
+		MintSessionToken: func(tctx context.Context, linkInstance, remoteID string) (daemon.HostGatewayToken, error) {
+			enrolment, err := resolveHostEnrolment(store, linkInstance)
+			if err != nil {
+				return daemon.HostGatewayToken{}, err
+			}
+			tok, err := agentlink.NewAPI(enrolment.Instance, agentUserAgent()).GatewayToken(tctx, enrolment.Token, remoteID)
+			if err != nil {
+				return daemon.HostGatewayToken{}, err
+			}
+			return daemon.HostGatewayToken{
+				Token:     tok.Token,
+				ExpiresAt: tok.ExpiresAt,
+				BaseURL:   instance.BaseURL(enrolment.Instance),
+			}, nil
+		},
+	}
+	if authCtx, err := resolveCommandToken(ctx); err == nil {
+		authHost := authCtx.AuthHost
+		dataHost := authCtx.DataHost
+		up.BaseURL = instance.BaseURL(dataHost)
+		up.Token = func(tctx context.Context) (string, error) {
+			return lib.GetNullifyToken(tctx, authHost, nullifyToken, githubToken)
+		}
+		up.Refresh = func(tctx context.Context) (string, error) {
+			return lib.RefreshNullifyToken(tctx, authHost, nullifyToken, githubToken)
+		}
+		up.QueryParams = authCtx.QueryParams
+	}
+	return up
+}
+
+func resolveHostEnrolment(store agentlink.Store, linkInstance string) (agentlink.Enrolment, error) {
+	if inst := strings.TrimSpace(linkInstance); inst != "" {
+		return store.Load(inst)
+	}
+	enrolments, err := store.List()
+	if err != nil {
+		return agentlink.Enrolment{}, err
+	}
+	if len(enrolments) == 0 {
+		return agentlink.Enrolment{}, agentlink.ErrNotEnrolled
+	}
+	cfg, _ := store.LoadConfig()
+	if def := agentlink.DefaultInstance(cfg, enrolments); def != "" {
+		return store.Load(def)
+	}
+	return enrolments[0], nil
+}
+
+func runDaemonForeground(cmd *cobra.Command, baseDir, chromeProfileFlag string) error {
 	logf := daemonLogf
-	srv, err := daemon.NewServer(daemon.ServerOptions{BaseDir: baseDir, NullifyAgent: daemonNullifyAgent(), Logf: logf})
+	store, err := agentlink.DefaultStore()
+	if err != nil {
+		return err
+	}
+	cfg, _ := store.LoadConfig()
+	profile := cmp.Or(strings.TrimSpace(chromeProfileFlag), strings.TrimSpace(os.Getenv("NULLIFY_CHROME_PROFILE")), strings.TrimSpace(cfg.ChromeProfile))
+
+	srv, err := daemon.NewServer(daemon.ServerOptions{
+		BaseDir:         baseDir,
+		NullifyAgent:    daemonNullifyAgent(),
+		Logf:            logf,
+		ChromeProfile:   profile,
+		GatewayUpstream: daemonGatewayUpstream(cmd.Context(), store),
+	})
 	if err != nil {
 		return err
 	}
 	ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	store, err := agentlink.DefaultStore()
-	if err != nil {
-		return err
-	}
 	var cdp agentlink.CDPLauncher
-	if chrome := agentlink.FindChrome(); chrome != nil {
+	if chrome := agentlink.FindChromeWithProfile(profile); chrome != nil {
 		cdp = chrome
 	}
 	srv.StartAgentLinks(ctx, store, agentUserAgent(), cdp)

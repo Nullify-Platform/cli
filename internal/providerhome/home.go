@@ -29,6 +29,8 @@ func Resolve(agent string) (Home, error) {
 		key, provider = "CLAUDE_CONFIG_DIR", "claude"
 	case "codex":
 		key, provider = "CODEX_HOME", "codex"
+	case "antigravity":
+		key, provider = "ANTIGRAVITY_CONFIG_DIR", "antigravity"
 	default:
 		return Home{}, nil
 	}

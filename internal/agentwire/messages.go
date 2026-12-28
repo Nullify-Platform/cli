@@ -104,6 +104,10 @@ type HostInfo struct {
 	OSVersion  string   `json:"osVersion,omitempty"`
 	CLIVersion string   `json:"cliVersion"`
 	Backends   []string `json:"backends,omitempty"`
+	// AllowedRoots are the directories that the owner of the host lets
+	// sessions start in. The host enforces them; Nullify only shows them. It is
+	// empty when the owner lets none, and nil when the host does not say.
+	AllowedRoots []string `json:"allowedRoots,omitzero"`
 }
 
 // HelloSession is the last event a host sent for one of its sessions.
@@ -266,6 +270,10 @@ type Request struct {
 	ToolCall   json.RawMessage `json:"toolCall,omitempty"`
 	Owner      *RequestOwner   `json:"owner,omitempty"`
 	ExpiresAt  *time.Time      `json:"expiresAt,omitempty"`
+	// AnswerOnMachine is true when the host left out the text of the request, so
+	// that a person can read it only on the machine. Nullify then takes no answer
+	// from anywhere else but a rejection.
+	AnswerOnMachine bool `json:"answerOnMachine,omitempty"`
 }
 
 // MessageType returns TypeRequest.

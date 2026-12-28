@@ -182,15 +182,22 @@ type codexDriver struct {
 }
 
 func (s *Server) newCodexDriver(req CreateSessionRequest, _ string) (Driver, error) {
-	home, err := providerhome.Resolve("codex")
-	if err != nil {
-		return nil, err
-	}
+	baseEnv := os.Environ()
 	extra := map[string]string{}
-	if home.Dir != "" {
-		extra[home.Key] = home.Dir
+	if !req.ViaGateway {
+		home, err := providerhome.Resolve("codex")
+		if err != nil {
+			return nil, err
+		}
+		if home.Dir != "" {
+			extra[home.Key] = home.Dir
+			if home.Named {
+				baseEnv = stripProviderKeys(baseEnv, "codex")
+			}
+		}
 	}
-	return newCodexAppServer([]string{"codex", "app-server"}, req.WorkDir, req.Model, buildSessionEnv(os.Environ(), mergeEnv(req.Env, extra))), nil
+	argv := s.wrapViaGateway(req.ViaGateway, "codex", []string{"codex", "app-server"})
+	return newCodexAppServer(argv, req.WorkDir, req.Model, buildSessionEnv(baseEnv, mergeEnv(req.Env, extra))), nil
 }
 
 func newCodexAppServer(argv []string, cwd, model string, env []string) *codexDriver {
@@ -315,7 +322,22 @@ func (d *codexDriver) Stop(force bool) error {
 	if d.cmd == nil || d.cmd.Process == nil {
 		return nil
 	}
-	return terminateProcessGroup(d.cmd.Process.Pid, force, defaultStopGrace)
+	if !force {
+		select {
+		case <-d.readDone:
+			return nil
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	err := terminateProcessGroup(d.cmd.Process.Pid, force, defaultStopGrace)
+	if err != nil {
+		select {
+		case <-d.readDone:
+			return nil
+		default:
+		}
+	}
+	return err
 }
 
 func (d *codexDriver) write(m codexMessage) error {

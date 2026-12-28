@@ -20,6 +20,9 @@ const (
 	// AckLoginExpired refuses a session start because the Nullify login on
 	// this host has expired. The user must run `nullify auth login` on it.
 	AckLoginExpired = "login_expired"
+	// AckResourceSaturated refuses a session start because the host lacks
+	// sufficient disk, memory, or session headroom.
+	AckResourceSaturated = "resource_saturated"
 )
 
 // Option ids of a permission request: each is the kind of its option.

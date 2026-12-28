@@ -97,6 +97,12 @@ type Local interface {
 	SessionPorts(localID string) ([]int, error)
 }
 
+// TerminalReporter is optionally implemented by Local to record that a
+// session's terminal status was delivered to Nullify.
+type TerminalReporter interface {
+	TerminalReported(localID, status string) error
+}
+
 // stripUpdate removes transcript text from an ACP update for metadata sync:
 // it keeps the variant, tool ids, kinds and statuses, and plan entry states.
 func stripUpdate(raw json.RawMessage) json.RawMessage {

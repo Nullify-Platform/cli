@@ -232,6 +232,22 @@ func TestSelectionHintTracksSelection(t *testing.T) {
 	require.NotContains(t, m.View().Content, "Ctrl+C to copy")
 }
 
+func TestSelectionHintVisibleAtCompactWidthOverRecentHint(t *testing.T) {
+	base, _ := newTestModel(t, chatOnly(t))
+	m, _ := base.Update(tea.WindowSizeMsg{Width: 52, Height: 16})
+	m, _ = m.Update(m.(model).println("Action items and findings\n")())
+	// Simulate a recent welcome shortcut hint still within its 4s window.
+	mod := m.(model)
+	mod.setHint("Enter to run · Ctrl+U to clear")
+	m = mod
+
+	m, _ = m.Update(tea.MouseClickMsg{X: 2, Y: 0, Button: tea.MouseLeft})
+	m, _ = m.Update(tea.MouseReleaseMsg{X: 8, Y: 0, Button: tea.MouseLeft})
+	view := m.View().Content
+	require.Contains(t, view, "Ctrl+C to copy")
+	require.NotContains(t, view, "Enter to run · Ctrl+U to clear")
+}
+
 func TestUndoStaysWithinCurrentDraft(t *testing.T) {
 	m, _ := newTestModel(t, chatOnly(t))
 	undo := tea.KeyPressMsg{Code: '_', Mod: tea.ModCtrl}
