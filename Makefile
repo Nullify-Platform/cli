@@ -1,4 +1,4 @@
-.PHONY: build clean lint lint-go lint-docker fetch-agentwire fetch-spec fetch-deployed-spec generate-api command-surface compat unit cov
+.PHONY: build clean lint lint-go lint-docker fetch-agentwire fetch-spec fetch-deployed-spec fetch-agent-sessions-spec generate-api command-surface compat unit cov
 
 # set the version as the latest commit sha if it's not already defined
 ifndef VERSION
@@ -47,8 +47,8 @@ SPEC_LOCAL ?= spec/nullify-openapi-bundle.yaml
 # vendored from the same SPEC_REF and merged in; routes the bundle carries win.
 PKGFIREWALL_SPEC_PATH_IN_REPO ?= pkgfirewall/api/openapi-public.yml
 PKGFIREWALL_SPEC_LOCAL ?= spec/pkgfirewall-openapi-public.yaml
-# The agent session routes are not in the published bundle yet either. Only
-# those routes and their schemas are vendored from their service's public spec.
+# Generation uses the checked-in agent session snapshot. Refresh it explicitly
+# with make fetch-agent-sessions-spec AGENT_SESSIONS_SPEC_REF=<commit>.
 AGENT_SESSIONS_SPEC_PATH_IN_REPO ?= manager/api/openapi-public.yml
 AGENT_SESSIONS_SPEC_LOCAL ?= spec/agent-sessions-openapi-public.yaml
 # These deployed routes are newer than the bundle pinned above. Keep the
@@ -107,9 +107,17 @@ fetch-spec: fetch-deployed-spec
 	gh api "repos/$(SPEC_REPO)/contents/$(PKGFIREWALL_SPEC_PATH_IN_REPO)?ref=$(SPEC_REF)" \
 		-H "Accept: application/vnd.github.raw" > $(PKGFIREWALL_SPEC_LOCAL)
 	@echo "fetched $(PKGFIREWALL_SPEC_LOCAL) from $(SPEC_REPO)@$(SPEC_REF)"
-	gh api "repos/$(SPEC_REPO)/contents/$(AGENT_SESSIONS_SPEC_PATH_IN_REPO)?ref=$(SPEC_REF)" \
-		-H "Accept: application/vnd.github.raw" | env -u GH_TOKEN -u GITHUB_TOKEN go run ./scripts/specsubset --prefix /manager/agent-sessions > $(AGENT_SESSIONS_SPEC_LOCAL)
-	@echo "fetched $(AGENT_SESSIONS_SPEC_LOCAL) from $(SPEC_REPO)@$(SPEC_REF)"
+
+fetch-agent-sessions-spec:
+	@printf '%s\n' "$(AGENT_SESSIONS_SPEC_REF)" | grep -Eq '^[0-9a-fA-F]{40}$$' || { echo "set AGENT_SESSIONS_SPEC_REF to a full commit SHA" >&2; exit 1; }
+	@download=$$(mktemp "$(AGENT_SESSIONS_SPEC_LOCAL).download.XXXXXX") && \
+	trap 'rm -f -- "$$download" "$${subset:-}"' EXIT && \
+	subset=$$(mktemp "$(AGENT_SESSIONS_SPEC_LOCAL).subset.XXXXXX") && \
+	gh api "repos/$(SPEC_REPO)/contents/$(AGENT_SESSIONS_SPEC_PATH_IN_REPO)?ref=$(AGENT_SESSIONS_SPEC_REF)" \
+		-H "Accept: application/vnd.github.raw" > "$$download" && \
+	env -u GH_TOKEN -u GITHUB_TOKEN go run ./scripts/specsubset --prefix /manager/agent-sessions < "$$download" > "$$subset" && \
+	chmod 644 "$$subset" && mv -- "$$subset" "$(AGENT_SESSIONS_SPEC_LOCAL)"
+	@echo "fetched $(AGENT_SESSIONS_SPEC_LOCAL) from $(SPEC_REPO)@$(AGENT_SESSIONS_SPEC_REF)"
 
 fetch-deployed-spec:
 	@download=$$(mktemp "$(DEPLOYED_SPEC_LOCAL).download.XXXXXX") && \
