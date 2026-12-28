@@ -151,6 +151,7 @@ type codexOpen struct {
 
 // codexDriver runs `codex app-server` for one session.
 type codexDriver struct {
+	browserURL      string
 	skipPermissions bool
 	argv            []string
 	cwd             string
@@ -182,7 +183,7 @@ type codexDriver struct {
 	exited bool
 }
 
-func (s *Server) newCodexDriver(req CreateSessionRequest, _ string) (Driver, error) {
+func (s *Server) newCodexDriver(req CreateSessionRequest, id string) (Driver, error) {
 	baseEnv := os.Environ()
 	extra := map[string]string{}
 	if !req.ViaGateway && s.guest == nil {
@@ -200,6 +201,9 @@ func (s *Server) newCodexDriver(req CreateSessionRequest, _ string) (Driver, err
 	argv := s.wrapViaGateway(req.ViaGateway, "codex", []string{"codex", "app-server"})
 	driver := newCodexAppServer(argv, req.WorkDir, req.Model, buildSessionEnv(baseEnv, mergeEnv(req.Env, extra)))
 	driver.skipPermissions = req.SkipPermissions
+	if browser := s.sessionBrowser(id); browser != nil {
+		driver.browserURL = browser.url
+	}
 	return driver, nil
 }
 
@@ -251,6 +255,9 @@ func (d *codexDriver) Start(ctx context.Context, r Report) error {
 		return err
 	}
 	params := map[string]any{"cwd": d.cwd, "approvalPolicy": codexApprovalPolicy, "sandbox": codexSandbox}
+	if d.browserURL != "" {
+		params["config"] = map[string]any{"mcp_servers": map[string]any{browserMCPName: map[string]string{"url": d.browserURL}}}
+	}
 	if d.skipPermissions {
 		params["approvalPolicy"] = "never"
 		params["sandbox"] = "danger-full-access"

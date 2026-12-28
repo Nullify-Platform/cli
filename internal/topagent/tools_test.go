@@ -265,7 +265,7 @@ func TestOperatorPlatformAndDaemonTools(t *testing.T) {
 	require.Contains(t, out, `"ses-new"`)
 
 	// 4. start_agent_session (server host)
-	out, err = reg.Execute(context.Background(), "start_agent_session", json.RawMessage(`{"host_id":"host-1","cwd":"/srv/api","backend":"claude-code","prompt":"run smoke tests"}`))
+	_, err = reg.Execute(context.Background(), "start_agent_session", json.RawMessage(`{"host_id":"host-1","cwd":"/srv/api","backend":"claude-code","prompt":"run smoke tests"}`))
 	require.NoError(t, err)
 	require.Len(t, capturedStart, 2)
 	require.Equal(t, "sandbox", capturedStart[0]["hostKind"])
@@ -332,7 +332,7 @@ func TestOperatorPlatformAndDaemonTools(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, out, `"loc-1"`)
 
-	out, err = reg.Execute(context.Background(), "start_local_session", json.RawMessage(`{"prompt":"fix lint"}`))
+	_, err = reg.Execute(context.Background(), "start_local_session", json.RawMessage(`{"prompt":"fix lint"}`))
 	require.NoError(t, err)
 	require.Len(t, fakeDaemon.created, 1)
 	require.Equal(t, "/tmp/proj", fakeDaemon.created[0].WorkDir)

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"text/tabwriter"
 
@@ -160,14 +159,4 @@ func resolveGatewayClient(ctx context.Context) (*gatewayclient.Client, error) {
 	}
 	baseURL := instance.BaseURL(authCtx.DataHost)
 	return gatewayclient.NewWithHTTPClient(baseURL, apiClient.HTTPClient), nil
-}
-
-// ensureGatewayToolEnv checks whether the gateway socket path exists when set.
-func gatewaySocketReadable() bool {
-	sock := strings.TrimSpace(os.Getenv(gatewayclient.EnvSocket))
-	if sock == "" {
-		return false
-	}
-	_, err := os.Stat(sock)
-	return err == nil
 }

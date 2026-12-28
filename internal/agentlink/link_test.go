@@ -557,6 +557,8 @@ func TestLinkReportsWhatEachSessionOffers(t *testing.T) {
 	ended.Status = agentwire.StatusCompleted
 	shared := noTerminal
 	shared.Workspace = true
+	machine := noTerminal
+	machine.MachineShell, machine.ShellOwner = true, "user-1"
 	live := running
 	live.LocalID, live.RemoteID = "work-2", "remote-2"
 	tests := []struct {
@@ -569,6 +571,7 @@ func TestLinkReportsWhatEachSessionOffers(t *testing.T) {
 	}{
 		{name: "a sandbox that shares its workspace", kind: KindSandbox, session: shared, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "shell", "fs"}},
 		{name: "a sandbox that sends metadata only", kind: KindSandbox, session: shared, sync: agentwire.SyncMetadata, want: []string{"pause", "takeover"}},
+		{name: "a server offers an owner shell without files", session: machine, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "shell"}},
 		{name: "a server never shares its workspace", session: shared, sync: agentwire.SyncFull, want: []string{"pause", "takeover"}},
 		{name: "a terminal session on a host with a browser", session: running, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "pty", "cdp", "port"}},
 		{name: "a session with no terminal", session: noTerminal, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "cdp", "port"}},

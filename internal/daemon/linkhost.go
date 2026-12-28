@@ -172,6 +172,8 @@ func (h *LinkHost) Sessions() []agentlink.Session {
 			Terminal:        sess.hasTerminal(),
 			Processes:       procports.Supported(),
 			Workspace:       h.workspace && shellsSupported,
+			ShellOwner:      info.ShellOwner,
+			MachineShell:    !h.workspace && shellsSupported && info.ShellOwner != "",
 		})
 	}
 	slices.SortFunc(out, func(a, b agentlink.Session) int { return strings.Compare(a.LocalID, b.LocalID) })
@@ -382,6 +384,7 @@ func (h *LinkHost) Start(_ context.Context, st agentwire.SessionStart) (string, 
 		ID:              id,
 		Agent:           st.Backend,
 		SkipPermissions: st.SkipPermissions,
+		shellOwner:      st.Actor.UserID,
 		WorkDir:         st.Cwd,
 		Prompt:          st.Prompt,
 		RemoteID:        st.SessionID,
@@ -437,7 +440,7 @@ func (h *LinkHost) SessionPorts(localID string) ([]int, error) {
 
 // ErrNoWorkspace means that this host lets no one open a shell or the files
 // of a session: only a sandbox does.
-var ErrNoWorkspace = errors.New("only a sandbox shares its shell and files")
+var ErrNoWorkspace = errors.New("the host does not share this workspace")
 
 // openWorkspace returns a live session whose working directory people may
 // use.
@@ -458,9 +461,16 @@ func (h *LinkHost) openWorkspace(localID string) (*managedSession, error) {
 // OpenShell opens shell n of a person in the working directory of a session.
 // The shells of a session stop with it.
 func (h *LinkHost) OpenShell(_ context.Context, localID, userID, n string, emit func([]byte), ended func()) (agentlink.StreamSource, error) {
-	sess, err := h.openWorkspace(localID)
+	sess, err := h.own(localID)
 	if err != nil {
 		return nil, err
+	}
+	info := sess.journal.Info()
+	if !h.workspace && (userID == "" || userID != info.ShellOwner) {
+		return nil, ErrNoWorkspace
+	}
+	if !isActiveStatus(info.Status) {
+		return nil, ErrInvalidAction
 	}
 	sess.mu.Lock()
 	if sess.shells == nil {

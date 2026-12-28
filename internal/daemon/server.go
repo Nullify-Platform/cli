@@ -167,6 +167,7 @@ type Server struct {
 	links           *LinkSupervisor
 	nullifyAI       NullifyAgentFactory
 	browser         *guestBrowser
+	browsers        sync.Map
 	guest           *guestSlot
 	self            []string
 	onChange        func(string)
@@ -997,6 +998,7 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 	)
 	defer func() {
 		if !committed {
+			s.stopSessionBrowser(id)
 			if hooks != nil && hooks.Close != nil {
 				hooks.Close()
 			}
@@ -1028,6 +1030,22 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 		}
 	}
 
+	if s.guest == nil && s.browser == nil && req.Command == "" && (agentLabel == "codex" || agentLabel == "claude-code" || agentLabel == AgentNullify) {
+		s.mu.RLock()
+		links := s.links
+		s.mu.RUnlock()
+		if links != nil {
+			if chrome, ok := links.cdp.(*agentlink.ChromeLauncher); ok && chrome.Path != "" {
+				browser, err := s.startBrowser(chrome.Path, id, "", false)
+				if err != nil {
+					s.logf("browser tools unavailable for %s: %v", id, err)
+				} else {
+					s.browsers.Store(id, browser)
+				}
+			}
+		}
+	}
+
 	drv, err := s.driverFor(req, id)
 	if err != nil {
 		return SessionInfo{}, err
@@ -1051,6 +1069,7 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 	now := time.Now().UTC()
 	info := SessionInfo{
 		SkipPermissions: req.SkipPermissions,
+		ShellOwner:      req.shellOwner,
 		ID:              id,
 		Name:            name,
 		Agent:           agentLabel,
@@ -1655,6 +1674,7 @@ func (s *Server) superviseDriver(sess *managedSession) {
 // endSession withdraws the open requests of an ended session and records its
 // final status for the agent link.
 func (s *Server) endSession(sess *managedSession, status, reason string) {
+	s.stopSessionBrowser(sess.journal.Info().ID)
 	for _, req := range sess.journal.Info().Requests {
 		s.closeRequest(sess, req.RequestID, agentlink.AnswerValue{}, "", "")
 	}

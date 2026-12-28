@@ -274,10 +274,10 @@ func (s *Server) claudeHooks(id, workDir, prompt string) (*processHooks, error) 
 		claudeChannelName: {Command: exe, Args: []string{"agent", "channel", "--session", id}, Env: env},
 	}
 	allowed, policy := []string{}, []string{}
-	if s.browser != nil {
+	if browser := s.sessionBrowser(id); browser != nil {
 		allowed = allowedBrowserTools()
 		settings["permissions"] = map[string]any{"allow": allowed}
-		servers[browserMCPName] = claudeMCPServer{Type: "http", URL: s.browser.url}
+		servers[browserMCPName] = claudeMCPServer{Type: "http", URL: browser.url}
 	}
 	if s.guest != nil {
 		configDir := filepath.Join(dir, "claude")

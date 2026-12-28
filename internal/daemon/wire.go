@@ -312,6 +312,7 @@ type HelloResponse struct {
 
 // CreateSessionRequest starts a new managed session in the daemon.
 type CreateSessionRequest struct {
+	shellOwner      string
 	SkipPermissions bool              `json:"skipPermissions,omitempty"`
 	ID              string            `json:"id,omitempty"`
 	Name            string            `json:"name,omitempty"`
@@ -349,6 +350,7 @@ type PendingApproval struct {
 
 // SessionInfo summarizes a daemon-managed session.
 type SessionInfo struct {
+	ShellOwner      string           `json:"shellOwner,omitempty"`
 	SkipPermissions bool             `json:"skipPermissions,omitempty"`
 	ID              string           `json:"id"`
 	Name            string           `json:"name"`

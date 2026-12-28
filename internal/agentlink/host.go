@@ -9,6 +9,8 @@ import (
 
 // Session is a local session as the link sees it.
 type Session struct {
+	MachineShell    bool
+	ShellOwner      string
 	SkipPermissions bool
 	LocalID         string
 	// RemoteID is empty until Nullify opened the session.

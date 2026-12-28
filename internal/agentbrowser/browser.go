@@ -46,6 +46,7 @@ const (
 
 // Options configures a Browser.
 type Options struct {
+	Guest bool
 	// Path is the Chromium program.
 	Path string
 	// Profile names a persistent Chrome profile stored under
@@ -141,6 +142,20 @@ func (b *Browser) Page() string {
 	return page
 }
 
+// SelectPage makes the tab chosen by a viewer current for the agent.
+func (b *Browser) SelectPage(ctx context.Context, page string) error {
+	b.use.Lock()
+	defer b.use.Unlock()
+	run, err := b.ensure(ctx)
+	if err != nil {
+		return err
+	}
+	if current, _ := run.current(); current == page {
+		return nil
+	}
+	return run.show(ctx, page)
+}
+
 // Close stops the browser. It does not start again.
 func (b *Browser) Close() {
 	b.mu.Lock()
@@ -175,7 +190,7 @@ func (b *Browser) ensure(ctx context.Context) (*instance, error) {
 		return nil, fmt.Errorf("%w: %w", ErrNotStarted, err)
 	}
 	run, err := start(ctx, b.opts.Path, profileDir, persistent)
-	if err != nil && ctx.Err() == nil {
+	if err != nil && b.opts.Guest && ctx.Err() == nil {
 		b.opts.Logf(fmt.Sprintf("the browser did not start with its own sandbox (%v), so it starts without it inside the session sandbox", err))
 		if !persistent {
 			profileDir, persistent, err = b.resolveProfile()
@@ -325,8 +340,12 @@ func (r *instance) show(ctx context.Context, page string) error {
 		return err
 	}
 	r.mu.Lock()
+	previous := r.session
 	r.page, r.session = page, session
 	r.mu.Unlock()
+	if previous != "" {
+		_ = r.conn.Call(ctx, "", "Target.detachFromTarget", map[string]string{"sessionId": previous}, nil)
+	}
 	return nil
 }
 

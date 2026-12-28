@@ -567,15 +567,6 @@ func (c *conn) clearBatchLocked(remoteID string) {
 	}
 }
 
-func (c *conn) trackPending(envID string, ref pendingRef) {
-	if envID == "" {
-		return
-	}
-	c.mu.Lock()
-	c.pending[envID] = ref
-	c.mu.Unlock()
-}
-
 func (c *conn) takePending(envID string) (pendingRef, bool) {
 	if envID == "" {
 		return pendingRef{}, false
@@ -920,6 +911,8 @@ func (c *conn) capabilities(s Session) []string {
 	}
 	if s.Workspace && c.e.Kind == KindSandbox {
 		out = append(out, agentwire.StreamShell, agentwire.StreamFS)
+	} else if s.MachineShell && s.ShellOwner != "" && (c.e.Kind == KindServer || (c.e.Kind == KindLaptop && c.e.OwnerUserID == s.ShellOwner)) {
+		out = append(out, agentwire.StreamShell)
 	}
 	if browsers := c.l.opts.CDP; s.Processes && browsers != nil {
 		out = append(out, agentwire.StreamCDP)

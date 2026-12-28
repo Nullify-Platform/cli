@@ -239,6 +239,25 @@ func (l *ChromeLauncher) openBrowser(ctx context.Context, targetURL string, inte
 // pages. If the session has no browser and no page was requested, it opens
 // a blank browser with a temporary profile for this stream.
 func (l *ChromeLauncher) Attach(ctx context.Context, ports []int, page func() string, interactive bool, emit func([]byte), ended func()) (StreamSource, error) {
+	return l.attach(ctx, ports, page, interactive, emit, ended, nil)
+}
+
+// SessionBrowser keeps an agent and the viewers on the same browser and tab.
+type SessionBrowser interface {
+	Port(context.Context) (int, error)
+	Page() string
+	SelectPage(context.Context, string) error
+}
+
+func attachSessionBrowser(ctx context.Context, b SessionBrowser, interactive bool, emit func([]byte), ended func()) (StreamSource, error) {
+	port, err := b.Port(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return (&ChromeLauncher{}).attach(ctx, []int{port}, b.Page, interactive, emit, ended, b)
+}
+
+func (l *ChromeLauncher) attach(ctx context.Context, ports []int, page func() string, interactive bool, emit func([]byte), ended func(), browser SessionBrowser) (StreamSource, error) {
 	for _, port := range ports {
 		sc := newScreencast(interactive, emit, time.Now)
 		conn, err := cdp.Dial(ctx, port, sc.event)
@@ -249,6 +268,7 @@ func (l *ChromeLauncher) Attach(ctx context.Context, ports []int, page func() st
 			return nil, err
 		}
 		sc.conn = conn
+		sc.browser = browser
 		want := page()
 		if err := sc.showWanted(ctx, want); err != nil {
 			conn.Close()
@@ -287,9 +307,12 @@ type screencast struct {
 	// failed holds the last input that the page refused.
 	failed chan error
 
+	tabMu   sync.Mutex
 	ctrlMu  sync.Mutex
 	mu      sync.Mutex
 	session string
+	page    string
+	browser SessionBrowser
 	last    time.Time
 	quality int
 	width   int
@@ -325,6 +348,8 @@ func (sc *screencast) show(ctx context.Context, page string) error {
 	sc.hideLocked(ctx)
 	sc.mu.Lock()
 	sc.session = session
+	sc.page = page
+	sc.last = time.Time{}
 	sc.mu.Unlock()
 	return sc.startLocked(ctx)
 }
@@ -383,17 +408,15 @@ func (sc *screencast) follow(ctx context.Context, page func() string, shown stri
 		case <-sc.conn.Closed():
 			return
 		case <-t.C:
-			if want := page(); want != shown && sc.showWanted(ctx, want) == nil {
-				shown = want
+			sc.tabMu.Lock()
+			if want := page(); want != shown {
+				if want == sc.activePage() || sc.showWanted(ctx, want) == nil {
+					shown = want
+				}
 			}
+			sc.tabMu.Unlock()
 		}
 	}
-}
-
-func (sc *screencast) start(ctx context.Context) error {
-	sc.ctrlMu.Lock()
-	defer sc.ctrlMu.Unlock()
-	return sc.startLocked(ctx)
 }
 
 func (sc *screencast) startLocked(ctx context.Context) error {
@@ -506,11 +529,9 @@ var browserInputs = []string{
 	"Page.navigateToHistoryEntry",
 	"Target.getTargets",
 	"Target.activateTarget",
+	"Target.createTarget",
+	"Target.closeTarget",
 }
-
-// browserLevelInputs run on the browser connection (empty sessionId) instead of
-// a page target session.
-var browserLevelInputs = []string{"Target.getTargets", "Target.activateTarget"}
 
 // allowedNavigationURL permits http, https, and about:blank so a viewer cannot
 // navigate a host browser to file:// or internal chrome:// resources.
@@ -565,21 +586,9 @@ func (sc *screencast) inputLoop() {
 			return
 		case in := <-sc.inputs:
 			ctx, cancel := context.WithTimeout(context.Background(), cdpCallTimeout)
-			sessionID := sc.current()
-			if slices.Contains(browserLevelInputs, in.method) {
-				sessionID = ""
-			}
-			err := sc.conn.Call(ctx, sessionID, in.method, in.params, nil)
-			if err == nil && in.method == "Target.activateTarget" {
-				if raw, ok := in.params.(json.RawMessage); ok {
-					var target struct {
-						TargetID string `json:"targetId"`
-					}
-					if json.Unmarshal(raw, &target) == nil && target.TargetID != "" {
-						_ = sc.show(ctx, target.TargetID)
-					}
-				}
-			}
+			sc.tabMu.Lock()
+			err := sc.applyInput(ctx, in)
+			sc.tabMu.Unlock()
 			cancel()
 			if err == nil {
 				continue
@@ -687,7 +696,25 @@ func (sc *screencast) Input(_ agentwire.Actor, p []byte) error {
 		return fmt.Errorf("%w: %q", errBrowserInputRefused, in.Method)
 	}
 	var params any
-	if in.Method == "Page.navigate" {
+	if in.Method == "Target.createTarget" {
+		sanitized, err := sanitizeNavigateParams(in.Params)
+		if err != nil {
+			return errBrowserInputRefused
+		}
+		var nav safeNavigateParams
+		if json.Unmarshal(sanitized, &nav) != nil || nav.Referrer != "" || nav.TransitionType != "" || nav.FrameID != "" {
+			return errBrowserInputRefused
+		}
+		params = nav.URL
+	} else if in.Method == "Target.activateTarget" || in.Method == "Target.closeTarget" {
+		var tab struct {
+			TargetID string `json:"targetId"`
+		}
+		if json.Unmarshal(in.Params, &tab) != nil || tab.TargetID == "" {
+			return errBrowserInputRefused
+		}
+		params = tab.TargetID
+	} else if in.Method == "Page.navigate" {
 		sanitized, err := sanitizeNavigateParams(in.Params)
 		if err != nil {
 			return fmt.Errorf("%w: %q", errBrowserInputRefused, in.Method)

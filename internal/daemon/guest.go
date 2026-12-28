@@ -322,7 +322,7 @@ func (s *Server) RunGuest(ctx context.Context, g Guest, chrome *agentlink.Chrome
 		}
 		defer browser.stop()
 		s.browser = browser
-		streams = guestStreams{ChromeLauncher: chrome, browser: browser}
+		streams = chrome
 	}
 
 	request := g.sessionRequest()

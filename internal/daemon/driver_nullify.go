@@ -48,7 +48,7 @@ type nullifyDriver struct {
 	err     error
 }
 
-func (s *Server) newNullifyDriver(req CreateSessionRequest, _ string) (Driver, error) {
+func (s *Server) newNullifyDriver(req CreateSessionRequest, id string) (Driver, error) {
 	if s.nullifyAI == nil {
 		return nil, fmt.Errorf("%w: this daemon cannot open the Nullify agent; run `nullify auth login` and restart the daemon", ErrInvalidAction)
 	}
@@ -59,8 +59,8 @@ func (s *Server) newNullifyDriver(req CreateSessionRequest, _ string) (Driver, e
 		SkipPermissions: req.SkipPermissions,
 		GatewaySocket:   req.Env[gatewayclient.EnvSocket],
 	}
-	if s.browser != nil {
-		start.Browser = s.browser.Browser
+	if browser := s.sessionBrowser(id); browser != nil {
+		start.Browser = browser.Browser
 	}
 	return newNullifyChat(s.nullifyAI, start, newProcessHost(s.self)), nil
 }
