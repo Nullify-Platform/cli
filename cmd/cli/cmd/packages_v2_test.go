@@ -274,6 +274,34 @@ func TestEvaluateAndEnforcePackageRunTiers(t *testing.T) {
 	}
 }
 
+func TestPackagesRequestShowsImmediateDecision(t *testing.T) {
+	const note = "Use a patched version.\n\tCheck policy before installing."
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"request": map[string]string{
+			"id": "req_1", "state": "denied", "decisionNote": note, "url": "https://example.org/requests/req_1",
+		}})
+	}))
+	defer srv.Close()
+
+	client := &api.Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
+	pkg, err := pkgpolicy.ParseSpec("npm:example@1.0.0")
+	require.NoError(t, err)
+	var out bytes.Buffer
+	require.NoError(t, runPackagesRequest(t.Context(), &out, client, pkg, "Required for testing", 0, false))
+	require.Contains(t, out.String(), "req_1 (denied)")
+	require.Contains(t, out.String(), "Decision note: Use a patched version. Check policy before installing.\nReview URL: https://example.org/requests/req_1")
+
+	out.Reset()
+	require.NoError(t, runPackagesRequest(t.Context(), &out, client, pkg, "Required for testing", 0, true))
+	var result struct {
+		Request struct {
+			DecisionNote string `json:"decisionNote"`
+		} `json:"request"`
+	}
+	require.NoError(t, json.Unmarshal(out.Bytes(), &result))
+	require.Equal(t, note, result.Request.DecisionNote)
+}
+
 func TestPackagesExplainRequestAndOverridesCommands(t *testing.T) {
 	t.Setenv("NULLIFY_FIREWALL_NO_CACHE", "1")
 	now := time.Now().UTC().Truncate(time.Second)
@@ -350,6 +378,7 @@ func TestPackagesExplainRequestAndOverridesCommands(t *testing.T) {
 	var reqOut bytes.Buffer
 	require.NoError(t, runPackagesRequest(t.Context(), &reqOut, client, pkg, "Required for customer patch", 14, false))
 	require.Contains(t, reqOut.String(), "req_abc")
+	require.NotContains(t, reqOut.String(), "Decision note:")
 	require.Contains(t, reqOut.String(), "https://app.nullify.ai/pkgfirewall/requests/req_abc")
 
 	// List overrides.

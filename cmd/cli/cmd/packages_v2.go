@@ -233,6 +233,11 @@ func runPackagesRequest(ctx context.Context, out io.Writer, client *api.Client, 
 	req := resp.Request
 	fmt.Fprintf(out, "Submitted package exception request %s (%s) for %s.\n",
 		chat.SafeLine(req.ID), chat.SafeLine(req.State), pkgpolicy.PackageCoordinate(pkg))
+	if req.DecisionNote != nil {
+		if note := chat.SafeLine(*req.DecisionNote); note != "" {
+			fmt.Fprintf(out, "Decision note: %s\n", note)
+		}
+	}
 	if req.URL != "" {
 		fmt.Fprintf(out, "Review URL: %s\n", chat.SafeLine(req.URL))
 	}

@@ -323,6 +323,7 @@ resolved at install time need separate download controls.
 If a policy blocks a package, run `nullify packages explain npm:example@1.0.0`
 with the blocked package and version. For eligible requests, run
 `nullify packages request npm:example@1.0.0 --reason "Required for this release"`.
+The CLI shows the request state and any decision note returned immediately.
 If the policy permits an immediate override, the launcher asks for a reason
 in an interactive terminal. Keep credentials out of that reason. The launcher
 requires a matching recorded override for each blocked package before it runs

@@ -94,7 +94,7 @@ func TestCheckCommand(t *testing.T) {
 			want: "pypi requests 2.31.0: allowed by your package policy\n", outcome: OutcomeAllowed},
 		{name: "blocked malware", command: "npm install evil-pkg@1.0.0 lodash@4.17.21", installs: true,
 			want: "npm evil-pkg 1.0.0: blocked by your package policy (rule malware: Known malware)\n" +
-				"  This rule does not take exception requests.\n" +
+				"  Malware blocks cannot be overridden. Remove this version or update the dependency that requires it.\n" +
 				"npm lodash 4.17.21: allowed by your package policy\n", outcome: OutcomeBlocked},
 		{name: "held back with an open request", command: "npm install fresh-pkg@2.0.0", installs: true,
 			want: "npm fresh-pkg 2.0.0: held back by your package policy (rule cooldown: Published 2 days ago)\n" +
@@ -170,8 +170,8 @@ func TestCheckManifestDenial(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, OutcomeBlocked, rep.Outcome())
 	require.Equal(t, "The organisation's package policy blocks this change, so it did not run.\n"+
-		"- npm evil-pkg 1.0.0: blocked by your package policy (rule malware: Known malware). This rule does not take exception requests.\n"+
-		"Do not try to install it another way. Use a version that the policy allows, or tell the user about the block and the exception request.",
+		"- npm evil-pkg 1.0.0: blocked by your package policy (rule malware: Known malware). Malware blocks cannot be overridden. Remove this version or update the dependency that requires it.\n"+
+		"Do not try to install it another way. Tell the user why the change stopped. Suggest an alternative that passes the policy check.",
 		rep.Denial())
 }
 
