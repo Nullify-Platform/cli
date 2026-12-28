@@ -922,9 +922,11 @@ func (c *conn) capabilities(s Session) []string {
 	} else if s.MachineShell && s.ShellOwner != "" && (c.e.Kind == KindServer || (c.e.Kind == KindLaptop && c.e.OwnerUserID == s.ShellOwner)) {
 		out = append(out, agentwire.StreamShell)
 	}
-	if browsers := c.l.opts.CDP; s.Processes && browsers != nil {
-		out = append(out, agentwire.StreamCDP)
-		if browsers.CanOpenPort() {
+	if browsers := c.l.opts.CDP; browsers != nil {
+		if s.Browser {
+			out = append(out, agentwire.StreamCDP)
+		}
+		if s.Processes && browsers.CanOpenPort() {
 			out = append(out, agentwire.StreamPort)
 		}
 	}

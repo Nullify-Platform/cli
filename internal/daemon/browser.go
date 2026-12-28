@@ -102,6 +102,10 @@ func allowedBrowserTools() []string {
 	return out
 }
 
+func usesSessionBrowser(agent string) bool {
+	return agent == "codex" || agent == "claude-code" || agent == AgentNullify
+}
+
 func (s *Server) sessionBrowser(id string) *guestBrowser {
 	if s.browser != nil {
 		return s.browser

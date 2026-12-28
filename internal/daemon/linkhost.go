@@ -171,6 +171,7 @@ func (h *LinkHost) Sessions() []agentlink.Session {
 			Pausable:        sess.pausable(),
 			Terminal:        sess.hasTerminal(),
 			Processes:       procports.Supported(),
+			Browser:         h.s.sessionBrowser(info.ID) != nil || (!usesSessionBrowser(info.Agent) && procports.Supported()),
 			Workspace:       h.workspace && shellsSupported,
 			ShellOwner:      info.ShellOwner,
 			MachineShell:    !h.workspace && shellsSupported && info.ShellOwner != "",

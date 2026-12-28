@@ -33,6 +33,9 @@ type Session struct {
 	// Processes is set while the session can run processes whose ports
 	// SessionPorts finds.
 	Processes bool
+	// Browser indicates that the session offers a managed browser or
+	// supports attaching to a browser started by its agent.
+	Browser bool
 	// Workspace is set while OpenShell and OpenFiles serve the working
 	// directory of the session: only on a sandbox host.
 	Workspace bool

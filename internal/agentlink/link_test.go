@@ -549,10 +549,12 @@ func TestLinkRemembersCommandsForTheirLifetime(t *testing.T) {
 }
 
 func TestLinkReportsWhatEachSessionOffers(t *testing.T) {
-	running := Session{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning, Pausable: true, Terminal: true, Processes: true}
+	running := Session{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning, Pausable: true, Terminal: true, Processes: true, Browser: true}
 	noTerminal, noProcesses, noPause, ended := running, running, running, running
 	noTerminal.Terminal = false
 	noProcesses.Processes = false
+	noBrowser := running
+	noBrowser.Browser = false
 	noPause.Pausable = false
 	ended.Status = agentwire.StatusCompleted
 	shared := noTerminal
@@ -576,7 +578,9 @@ func TestLinkReportsWhatEachSessionOffers(t *testing.T) {
 		{name: "a terminal session on a host with a browser", session: running, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "pty", "cdp", "port"}},
 		{name: "a session with no terminal", session: noTerminal, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "cdp", "port"}},
 		{name: "a host with no Chromium for port previews", session: running, browser: &fakeSource{noBrowser: true}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "pty", "cdp"}},
-		{name: "a platform that cannot find the ports of a session", session: noProcesses, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "pty"}},
+		{name: "a managed browser does not require process port discovery", session: noProcesses, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "pty", "cdp"}},
+		{name: "a missing session browser does not disable port previews", session: noBrowser, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "pty", "port"}},
+		{name: "a missing session browser and no launcher", session: noBrowser, browser: &fakeSource{noBrowser: true}, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "pty"}},
 		{name: "a host with no browser streams", session: running, sync: agentwire.SyncFull, want: []string{"pause", "takeover", "pty"}},
 		{name: "metadata sync refuses every stream", session: running, browser: &fakeSource{}, sync: agentwire.SyncMetadata, want: []string{"pause", "takeover"}},
 		{name: "a session that this platform cannot pause", session: noPause, browser: &fakeSource{}, sync: agentwire.SyncFull, want: []string{"takeover", "pty", "cdp", "port"}},

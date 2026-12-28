@@ -1030,7 +1030,7 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 		}
 	}
 
-	if s.guest == nil && s.browser == nil && req.Command == "" && (agentLabel == "codex" || agentLabel == "claude-code" || agentLabel == AgentNullify) {
+	if s.guest == nil && s.browser == nil && req.Command == "" && usesSessionBrowser(agentLabel) {
 		s.mu.RLock()
 		links := s.links
 		s.mu.RUnlock()
