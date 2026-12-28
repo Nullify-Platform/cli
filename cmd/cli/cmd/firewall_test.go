@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -325,4 +326,34 @@ func TestFirewallDoctorOutputTableVsJSONAndCompanionProfile(t *testing.T) {
 	require.NoError(t, writeFirewallStatus(&statusText, st, false))
 	require.Contains(t, statusText.String(), "Shell Companion:")
 	require.Contains(t, statusText.String(), ".zshenv (inactive)")
+}
+
+func TestFirewallLauncherStartup(t *testing.T) {
+	if os.Getenv("NULLIFY_TEST_LAUNCHER") == "child" {
+		args, ok := userFirewallArgs(os.Args)
+		require.True(t, ok)
+		require.Empty(t, apiCmd.Commands())
+		for _, path := range [][]string{{"git"}, {"packages", "run"}, {"secrets", "scan-file"}} {
+			command, rest, err := rootCmd.Find(path)
+			require.NoError(t, err)
+			require.Empty(t, rest)
+			require.True(t, command.Runnable())
+		}
+		require.Contains(t, []string{"git", "packages"}, args[0])
+		return
+	}
+	require.NotEmpty(t, apiCmd.Commands())
+	t.Setenv("NULLIFY_TEST_LAUNCHER", "child")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	bin := localfirewall.BinDir(home)
+	self, err := os.Executable()
+	require.NoError(t, err)
+	tools := []string{"git", "npm"}
+	require.NoError(t, localfirewall.Install(bin, self, tools))
+	for _, tool := range tools {
+		child := exec.CommandContext(t.Context(), filepath.Join(bin, tool), "-test.run=^TestFirewallLauncherStartup$")
+		out, err := child.CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
 }

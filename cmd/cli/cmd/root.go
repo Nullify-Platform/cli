@@ -212,10 +212,11 @@ func init() {
 		return authCtx.APIClient(), nil
 	}
 
-	// Register generated API commands under 'api' parent for cleaner top-level help
-	commands.RegisterAPICommands(apiCmd, getAPIClient)
-	commands.RegisterContextPushCommand(apiCmd, getAPIClient)
-	commands.ApplyContextCommandDefaults(apiCmd, getAPIClient)
+	if _, launcher := userFirewallArgs(os.Args); !launcher {
+		commands.RegisterAPICommands(apiCmd, getAPIClient)
+		commands.RegisterContextPushCommand(apiCmd, getAPIClient)
+		commands.ApplyContextCommandDefaults(apiCmd, getAPIClient)
+	}
 	// Register pentest and bughunt subcommands from generated DAST commands
 	commands.RegisterPentestSubcommands(pentestCmd, getAPIClient)
 	commands.RegisterBughuntSubcommands(bughuntCmd, getAPIClient)
