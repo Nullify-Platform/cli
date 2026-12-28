@@ -231,6 +231,8 @@ func (e gitExplainer) Explain(ctx context.Context, eco pkgpolicy.Ecosystem, name
 	return d, nil
 }
 
+const mandatoryPackageBlock = "mandatoryPackageBlock"
+
 func checkPackageRules(ctx context.Context, client *api.Client, gateway string, coords []coordinate, results map[coordinate][]Finding) {
 	checker := pkgpolicy.NewChecker(pkgpolicy.Config{Gateway: gateway, Explainer: gitExplainer{client: client}, DenyUnchecked: true})
 	for batch := range slices.Chunk(coords, 50) {
@@ -263,7 +265,11 @@ func checkPackageRules(ctx context.Context, client *api.Client, gateway string, 
 				case "canary", "tenant_deny", "malware", "suspicious", "reserved_name", "typosquat", "private_namespace", "vulnerability", "not_approved", "cooldown", "license":
 					message += " (" + v.Rule + ")"
 				}
-				results[c] = []Finding{{Rule: "packages", Message: message}}
+				rule := "packages"
+				if pkgpolicy.MandatoryBlockRule(v.Rule) {
+					rule = mandatoryPackageBlock
+				}
+				results[c] = []Finding{{Rule: rule, Message: message}}
 			case pkgpolicy.StatusAllowed:
 				if v.Action == "allow" {
 					results[c] = nil

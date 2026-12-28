@@ -304,7 +304,10 @@ unknown decisions. A sign-in failure or an unreachable policy server stops
 the install. On a personal device, the install can proceed when the server
 explicitly confirms your organization has no package policy. On a managed
 device, an administrator can require a policy even in that case.
-Other commands such as version checks pass through.
+Malware, package canaries and explicit organization denials block in
+every tier, including audit and warning. You cannot override these
+decisions or request an exception. Other commands such as version checks
+pass through.
 
 Aliases only affect commands that use them. For managed machines, deploy the
 [managed gateway policy](docs/managed-settings.md#managed-package-downloads)

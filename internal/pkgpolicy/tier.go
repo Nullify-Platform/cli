@@ -40,13 +40,23 @@ func (t EnforcementTier) Normalized() EnforcementTier {
 	return parsed
 }
 
-// NonOverridableRule reports whether a package firewall rule cannot be bypassed with a break-glass override.
-func NonOverridableRule(rule string) bool {
+// MandatoryBlockRule reports whether a package decision must block in every enforcement tier.
+func MandatoryBlockRule(rule string) bool {
 	switch strings.ToLower(strings.TrimSpace(rule)) {
-	case "malware", "canary", "tenant_deny", "reserved_name", "private_namespace", "cooldown_unknown":
+	case "malware", "canary", "tenant_deny":
 		return true
 	default:
 		return false
+	}
+}
+
+// NonOverridableRule reports whether a package firewall rule cannot be bypassed with a break-glass override.
+func NonOverridableRule(rule string) bool {
+	switch strings.ToLower(strings.TrimSpace(rule)) {
+	case "reserved_name", "private_namespace", "cooldown_unknown":
+		return true
+	default:
+		return MandatoryBlockRule(rule)
 	}
 }
 
@@ -77,6 +87,9 @@ func (v Verdict) CanOverride(tier EnforcementTier, allowLicenseOverride bool) bo
 }
 
 func effectiveVerdictTier(v Verdict, policyTier EnforcementTier) EnforcementTier {
+	if MandatoryBlockRule(v.Rule) {
+		return TierHardBlock
+	}
 	if v.EnforcementTier != "" {
 		return v.EnforcementTier.Normalized()
 	}
@@ -136,7 +149,7 @@ func (r Report) EvaluateTier(tier EnforcementTier, allowLicenseOverride bool) Ti
 			continue
 		}
 		eff := effectiveVerdictTier(v, tier)
-		if eval.Tier == "" {
+		if eval.Tier == "" || eff == TierHardBlock {
 			eval.Tier = eff
 		}
 		switch eff {

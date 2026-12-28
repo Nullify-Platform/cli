@@ -88,23 +88,23 @@ func runPackagesExplain(ctx context.Context, out io.Writer, client *api.Client, 
 	allowLicenseOverride := settingsErr == nil && settings.AllowLicenseOverride
 	overridable := verdict.CanOverride(tier, allowLicenseOverride)
 	var facts []string
-	if decision.Rule != "" {
-		facts = append(facts, "Matched policy rule: "+chat.SafeLine(decision.Rule))
+	if verdict.Rule != "" {
+		facts = append(facts, "Matched policy rule: "+chat.SafeLine(verdict.Rule))
 	}
-	if decision.Reason != "" {
-		facts = append(facts, chat.SafeLine(decision.Reason))
+	if verdict.Reason != "" {
+		facts = append(facts, chat.SafeLine(verdict.Reason))
 	}
 	if verdict.Problem != "" {
 		facts = append(facts, chat.SafeLine(verdict.Problem))
 	}
-	if decision.RetryAfter != nil {
-		facts = append(facts, "Cooldown expires at "+decision.RetryAfter.UTC().Format(time.RFC3339))
+	if verdict.RetryAfter != nil {
+		facts = append(facts, "Cooldown expires at "+verdict.RetryAfter.UTC().Format(time.RFC3339))
 	}
 	if verdict.Status == pkgpolicy.StatusBlocked {
-		if pkgpolicy.NonOverridableRule(decision.Rule) {
-			facts = append(facts, "Hard security rule: break-glass override is disabled for "+chat.SafeLine(decision.Rule))
-		} else if !pkgpolicy.CanOverrideRule(decision.Rule, allowLicenseOverride) {
-			facts = append(facts, "License override disabled: break-glass override is disabled for "+chat.SafeLine(decision.Rule))
+		if pkgpolicy.NonOverridableRule(verdict.Rule) {
+			facts = append(facts, "Hard security rule: break-glass override is disabled for "+chat.SafeLine(verdict.Rule))
+		} else if !pkgpolicy.CanOverrideRule(verdict.Rule, allowLicenseOverride) {
+			facts = append(facts, "License override disabled: break-glass override is disabled for "+chat.SafeLine(verdict.Rule))
 		}
 	}
 
@@ -113,14 +113,14 @@ func runPackagesExplain(ctx context.Context, out io.Writer, client *api.Client, 
 		Name:            decision.Name,
 		Version:         decision.PackageVersion,
 		Verdict:         string(verdict.Ruling()),
-		Action:          decision.Action,
-		Rule:            decision.Rule,
-		Reason:          decision.Reason,
+		Action:          verdict.Action,
+		Rule:            verdict.Rule,
+		Reason:          verdict.Reason,
 		EnforcementTier: tier,
 		Overridable:     overridable,
-		Requestable:     decision.Requestable,
-		RetryAfter:      decision.RetryAfter,
-		OpenRequest:     decision.OpenRequest,
+		Requestable:     verdict.Requestable,
+		RetryAfter:      verdict.RetryAfter,
+		OpenRequest:     verdict.OpenRequest,
 		RiskFacts:       facts,
 	}
 

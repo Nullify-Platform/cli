@@ -549,3 +549,24 @@ func TestLauncherRequiresPolicyDecision(t *testing.T) {
 		})
 	}
 }
+
+func TestMandatoryPackageBlocksStopAgentAndLauncher(t *testing.T) {
+	for _, rule := range []string{"malware", "canary", "tenant_deny"} {
+		for _, tier := range []pkgpolicy.EnforcementTier{pkgpolicy.TierAudit, pkgpolicy.TierWarn, pkgpolicy.TierBlockWithOverride} {
+			settings := pkgpolicy.PolicySettings{EnforcementTier: tier}
+			v := pkgpolicy.VerdictFromDecision(pkgpolicy.Package{Ecosystem: pkgpolicy.EcosystemNPM, Name: "fixture", Version: "1.0.0"}, pkgpolicy.Decision{Action: "warn", Rule: rule, Requestable: true})
+			report := pkgpolicy.Report{Verdicts: []pkgpolicy.Verdict{v}}
+			gate, text := hookGateForReport(report, pkgpolicy.UnavailableWarn, settings)
+			require.Equal(t, pkgpolicy.GateDeny, gate)
+			require.NotContains(t, text, "--override-reason")
+			for _, reason := range []string{"", "emergency release"} {
+				var out bytes.Buffer
+				err := evaluateAndEnforcePackageRun(t.Context(), &out, report, settings, nil, []string{"npm", "install", "fixture@1.0.0"}, "npm install fixture@1.0.0", reason)
+				require.Error(t, err)
+				require.Equal(t, ExitFindings, ExitCodeForError(err))
+				require.NotContains(t, out.String(), "To override")
+				require.NotContains(t, out.String(), "nullify packages request")
+			}
+		}
+	}
+}

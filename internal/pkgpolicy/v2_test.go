@@ -458,3 +458,33 @@ func TestPkgPolicySettingsCache(t *testing.T) {
 	require.Equal(t, int64(2), s3.PolicyRevision)
 	require.Equal(t, int32(2), hits.Load())
 }
+
+func TestMandatoryPackageBlocksAcrossTiers(t *testing.T) {
+	tiers := []EnforcementTier{"", TierAudit, TierWarn, TierBlockWithOverride, TierHardBlock}
+	pkg := Package{Ecosystem: EcosystemNPM, Name: "example", Version: "1.0.0"}
+	for _, rule := range []string{"malware", "tenant_deny", "canary", " MALWARE "} {
+		for _, action := range []string{"allow", "audit", "warn", "block_with_override", "hide", "block"} {
+			for _, tier := range tiers {
+				v := VerdictFromDecision(pkg, Decision{
+					Action: action, Rule: rule, EnforcementTier: tier, Overridable: true, Requestable: true, OpenRequest: &OpenRequest{RequestID: "stale"},
+				})
+				require.Equal(t, StatusBlocked, v.Status)
+				require.Equal(t, "block", v.Action)
+				require.Equal(t, TierHardBlock, v.EnforcementTier)
+				require.False(t, v.Overridable)
+				require.False(t, v.Requestable)
+				require.Nil(t, v.OpenRequest)
+				legacy := Verdict{Package: pkg, Status: StatusBlocked, Rule: rule, Action: action, EnforcementTier: tier}
+				for _, policyTier := range tiers {
+					report := Report{Verdicts: []Verdict{legacy}}
+					eval := report.EvaluateTier(policyTier, true)
+					require.Equal(t, TierHardBlock, eval.Tier)
+					require.False(t, eval.Allow)
+					require.False(t, eval.Silent)
+					require.False(t, eval.Overridable)
+					require.Equal(t, report.Verdicts, eval.HardBlocked)
+				}
+			}
+		}
+	}
+}
