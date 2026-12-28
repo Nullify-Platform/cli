@@ -1286,12 +1286,7 @@ func RegisterSastCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-scan-runs",
 			Short: "List Scan Runs",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("repository-id"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("repository-id"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {

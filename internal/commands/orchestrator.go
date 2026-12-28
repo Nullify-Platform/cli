@@ -864,13 +864,7 @@ func RegisterOrchestratorCommands(parent *cobra.Command, getClient ClientFactory
 		cmd := &cobra.Command{
 			Use:   "get-autofix-iterations <findingID>",
 			Short: "Get Finding Autofix Iterations",
-			Args:  cobra.ExactArgs(1),
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("finding-type"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  cobra.MatchAll(cobra.ExactArgs(1), requireQueryFlags("finding-type")),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {

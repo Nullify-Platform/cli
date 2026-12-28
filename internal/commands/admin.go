@@ -364,12 +364,7 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-scan-coverage",
 			Short: "Get Scan Coverage",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("type"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("type"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -445,15 +440,7 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-assessments-scan-coverage-findings",
 			Short: "Get Scan Coverage Findings",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("repository-id"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				if flag := cmd.Flags().Lookup("type"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("repository-id", "type"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -959,12 +946,7 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-code-ownership",
 			Short: "Get Code Ownership",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("repository-id"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("repository-id"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1614,18 +1596,7 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-getFileContents",
 			Short: "Get File Contents",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("file-path"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				if flag := cmd.Flags().Lookup("reference"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				if flag := cmd.Flags().Lookup("repository-id"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("file-path", "reference", "repository-id"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1750,15 +1721,7 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-getPullRequest",
 			Short: "Get PR State",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("pr-id"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				if flag := cmd.Flags().Lookup("repository-id"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("pr-id", "repository-id"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -3439,12 +3402,7 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "delete-connect",
 			Short: "Disconnect an Azure DevOps organization",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("organization-id"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("organization-id"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -3735,15 +3693,7 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "delete-installations",
 			Short: "Delete Azure DevOps webhook installation",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("organization-id"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				if flag := cmd.Flags().Lookup("project-id"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("organization-id", "project-id"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -8024,12 +7974,7 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "delete-personal_tokens",
 			Short: "Revoke Personal Token",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("token-id"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("token-id"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -8270,12 +8215,7 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-acknowledgment",
 			Short: "Get Privacy Acknowledgment",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("policy-version"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("policy-version"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -8360,12 +8300,7 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-pullrequests",
 			Short: "Get Pull Request Record",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("id"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("id"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -9721,15 +9656,7 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "delete-tokens",
 			Short: "Revoke Service Account Token",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("service-account-id"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				if flag := cmd.Flags().Lookup("token-id"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("service-account-id", "token-id"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -9778,12 +9705,7 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-tokens",
 			Short: "Get Service Account Tokens",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("service-account-id"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("service-account-id"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -12887,15 +12809,7 @@ func RegisterAdminCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-mapping",
 			Short: "Get User Mapping",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("provider-id"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				if flag := cmd.Flags().Lookup("user-id"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("provider-id", "user-id"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {

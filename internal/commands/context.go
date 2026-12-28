@@ -1031,12 +1031,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-node",
 			Short: "Get Asset Graph Node",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("node-id"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("node-id"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1079,12 +1074,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-nodes",
 			Short: "List Asset Graph Nodes",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("kinds"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("kinds"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1152,12 +1142,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-reachability",
 			Short: "Get Asset Graph Reachability",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("node-id"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("node-id"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1256,12 +1241,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-retrieve",
 			Short: "Retrieve Asset Graph Nodes",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("q"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("q"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1313,12 +1293,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-search",
 			Short: "Search Asset Graph",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("q"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("q"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1392,12 +1367,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-subgraph",
 			Short: "Get Asset Graph Subgraph",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("root-node-id"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("root-node-id"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -2337,12 +2307,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-asset-inventory-cluster-fact-groups",
 			Short: "Group Cluster Asset Facts",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("group-by"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("group-by"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -2579,12 +2544,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-asset-inventory-compute-fact-groups",
 			Short: "Group Compute Asset Facts",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("group-by"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("group-by"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -2952,12 +2912,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-asset-inventory-container-fact-groups",
 			Short: "Group Container Asset Facts",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("group-by"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("group-by"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -4779,12 +4734,7 @@ func RegisterContextCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "list-asset-inventory-serverless-fact-groups",
 			Short: "Group Serverless Asset Facts",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("group-by"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("group-by"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {

@@ -781,15 +781,7 @@ func RegisterPkgfirewallCommands(parent *cobra.Command, getClient ClientFactory)
 		cmd := &cobra.Command{
 			Use:   "list-exposure",
 			Short: "Get package firewall exposure",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("ecosystem"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				if flag := cmd.Flags().Lookup("name"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("ecosystem", "name"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1108,15 +1100,7 @@ func RegisterPkgfirewallCommands(parent *cobra.Command, getClient ClientFactory)
 		cmd := &cobra.Command{
 			Use:   "list-exception-requests-explain",
 			Short: "Explain why a package is blocked",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("ecosystem"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				if flag := cmd.Flags().Lookup("name"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("ecosystem", "name"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -1556,15 +1540,7 @@ func RegisterPkgfirewallCommands(parent *cobra.Command, getClient ClientFactory)
 		cmd := &cobra.Command{
 			Use:   "list-explain",
 			Short: "Explain package firewall decision",
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("ecosystem"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				if flag := cmd.Flags().Lookup("name"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  requireQueryFlags("ecosystem", "name"),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {

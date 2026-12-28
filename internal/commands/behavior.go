@@ -1,6 +1,10 @@
 package commands
 
-import "github.com/spf13/cobra"
+import (
+	"fmt"
+
+	"github.com/spf13/cobra"
+)
 
 const (
 	preserveRuntimeUsageAnnotation = "nullify.preserve-runtime-usage"
@@ -27,4 +31,15 @@ func setRoute(cmd *cobra.Command, route string) {
 // string for a command that is not generated.
 func Route(cmd *cobra.Command) string {
 	return cmd.Annotations[routeAnnotation]
+}
+
+func requireQueryFlags(names ...string) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, _ []string) error {
+		for _, name := range names {
+			if flag := cmd.Flags().Lookup(name); flag.Changed && flag.Value.String() == "" {
+				return fmt.Errorf("--%s requires a non-empty value", flag.Name)
+			}
+		}
+		return cmd.ValidateRequiredFlags()
+	}
 }

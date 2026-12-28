@@ -1162,13 +1162,7 @@ func RegisterDastCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "get-bughunt-scans-diff <scanId>",
 			Short: "Get BugHunt Scan Diff",
-			Args:  cobra.ExactArgs(1),
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("against"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  cobra.MatchAll(cobra.ExactArgs(1), requireQueryFlags("against")),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -2422,13 +2416,7 @@ func RegisterDastCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "get-exploit-validation-findings-evidence <findingId> <evidenceId>",
 			Short: "Get an Exploit Validation Evidence File",
-			Args:  cobra.ExactArgs(2),
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("finding-type"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  cobra.MatchAll(cobra.ExactArgs(2), requireQueryFlags("finding-type")),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
@@ -3126,13 +3114,7 @@ func RegisterDastCommands(parent *cobra.Command, getClient ClientFactory) {
 		cmd := &cobra.Command{
 			Use:   "delete-access-policy <applicationId>",
 			Short: "Create Interactor []",
-			Args:  cobra.ExactArgs(1),
-			PreRunE: func(cmd *cobra.Command, _ []string) error {
-				if flag := cmd.Flags().Lookup("revision"); flag.Changed && flag.Value.String() == "" {
-					return fmt.Errorf("--%s requires a non-empty value", flag.Name)
-				}
-				return nil
-			},
+			Args:  cobra.MatchAll(cobra.ExactArgs(1), requireQueryFlags("revision")),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				client, err := getClient(cmd.Context())
 				if err != nil {
