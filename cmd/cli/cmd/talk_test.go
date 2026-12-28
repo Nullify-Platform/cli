@@ -189,3 +189,54 @@ func TestTalkCommandRegisteredOnRoot(t *testing.T) {
 	require.NotNil(t, found.Flags().Lookup("model"))
 	require.NotNil(t, found.Flags().Lookup("json"))
 }
+
+func TestTalkEnablesVoiceDuringTextSession(t *testing.T) {
+	t.Setenv(topagent.EnvTTSCommand, "nullify-missing-speaker-for-test")
+	t.Setenv(topagent.EnvSTTCommand, "echo dictated via environment")
+
+	for _, tc := range []struct {
+		name    string
+		command string
+		want    string
+	}{
+		{name: "environment", want: "dictated via environment"},
+		{name: "command overrides environment", command: "echo /exit", want: "/exit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &fakeTalkMessagesClient{}
+			agent, err := topagent.NewAgent(topagent.AgentConfig{Client: client})
+			require.NoError(t, err)
+			rt := &talkRuntime{agent: agent}
+			orig := talkRuntimeFactory
+			t.Cleanup(func() { talkRuntimeFactory = orig })
+			talkRuntimeFactory = func(context.Context, talkOptions) (*talkRuntime, error) {
+				return rt, nil
+			}
+			var out, status bytes.Buffer
+			cmd := newTalkCmd()
+			cmd.SetIn(strings.NewReader("/voice on\n\n/voice off\n\n/exit\n"))
+			cmd.SetOut(&out)
+			cmd.SetErr(&status)
+			cmd.SetArgs([]string{"--stt-cmd", tc.command})
+			require.NoError(t, cmd.ExecuteContext(t.Context()))
+			require.Equal(t, 1, client.calls)
+			require.Contains(t, out.String(), "heard> "+tc.want)
+			require.Contains(t, out.String(), "Voice mode is off.")
+			require.Contains(t, status.String(), "dictate and send")
+		})
+	}
+}
+
+func TestTalkEnablesPlaybackWithoutDictation(t *testing.T) {
+	t.Setenv(topagent.EnvTTSCommand, "go")
+	t.Setenv(topagent.EnvSTTCommand, "")
+	rt := &talkRuntime{}
+	opts := talkOptions{}
+	var out, status bytes.Buffer
+	_, handled := handleTalkSlash("/voice", rt, &opts, &out, &status)
+	require.True(t, handled)
+	require.True(t, opts.voice)
+	require.NotNil(t, rt.speaker)
+	require.Nil(t, rt.listener)
+	require.Contains(t, status.String(), "--stt-cmd")
+}

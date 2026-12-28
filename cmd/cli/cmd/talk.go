@@ -64,7 +64,7 @@ func newTalkCmd() *cobra.Command {
 		Short: "Talk with the stateless Nullify top-level client agent",
 		Long: "Start an interactive stateless conversation with the Nullify top-level client agent directly over the AI Gateway.\n\n" +
 			"The conversation stays in memory only (use /clear to reset instantly). Pass a prompt argument for a single turn, " +
-			"or enable --voice for real-time spoken replies with keypress barge-in cancellation and optional speech-to-text dictation.",
+			"or use --voice for spoken replies. With --stt-cmd, press Enter on an empty line to dictate and send one message.",
 		Example: "  nullify talk\n" +
 			"  nullify talk --voice\n" +
 			"  nullify talk \"list my running agent sessions\"\n" +
@@ -82,9 +82,11 @@ func newTalkCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if rt.speaker != nil {
-				defer rt.speaker.Stop()
-			}
+			defer func() {
+				if rt.speaker != nil {
+					rt.speaker.Stop()
+				}
+			}()
 
 			if len(args) == 1 {
 				return runTalkOnce(ctx, cmd, rt, args[0], opts)
@@ -96,7 +98,7 @@ func newTalkCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.voice, "voice", false, "Enable real-time voice mode (non-blocking TTS with barge-in cancel and optional STT hook)")
 	cmd.Flags().StringVar(&opts.ttsVoice, "tts-voice", "", "Override the system TTS voice name (for example a macOS say voice)")
 	cmd.Flags().IntVar(&opts.ttsRate, "tts-rate", 0, "Speech rate in words per minute (0 uses the system default)")
-	cmd.Flags().StringVar(&opts.sttCmd, "stt-cmd", "", "Optional speech-to-text command hook (default $NULLIFY_STT_CMD; falls back to keyboard when unset)")
+	cmd.Flags().StringVar(&opts.sttCmd, "stt-cmd", "", "Trusted shell command that prints one transcript to stdout (default $NULLIFY_STT_CMD)")
 	cmd.Flags().StringVar(&opts.model, "model", "auto", "Model override (default auto selects a fast model from allowedModels)")
 	cmd.Flags().BoolVar(&opts.asJSON, "json", false, "Output JSON (single-turn prompt mode)")
 
@@ -131,17 +133,38 @@ func resolveTalkRuntime(ctx context.Context, opts talkOptions) (*talkRuntime, er
 
 	rt := &talkRuntime{agent: agent}
 	if opts.voice {
+		rt.enableVoice(opts)
+	}
+	return rt, nil
+}
+
+func (rt *talkRuntime) enableVoice(opts talkOptions) {
+	if rt.speaker == nil {
 		if spk, err := topagent.NewSystemSpeaker(topagent.SpeakerConfig{
 			Voice: opts.ttsVoice,
 			Rate:  opts.ttsRate,
 		}); err == nil {
 			rt.speaker = spk
 		}
+	}
+	if rt.listener == nil {
 		if listener := topagent.NewCommandListener(opts.sttCmd); listener != nil {
 			rt.listener = listener
 		}
 	}
-	return rt, nil
+}
+
+func (rt *talkRuntime) describeVoice(out io.Writer) {
+	if rt.speaker != nil {
+		_, _ = fmt.Fprintf(out, "Spoken replies use %s. Press Enter to stop playback.\n", rt.speaker.Backend())
+	} else {
+		_, _ = fmt.Fprintln(out, "No system speech synthesizer found. Replies will appear as text.")
+	}
+	if rt.listener != nil {
+		_, _ = fmt.Fprintln(out, "Press Enter on an empty line to dictate and send one message.")
+	} else {
+		_, _ = fmt.Fprintf(out, "Type a message or configure --stt-cmd or $%s for dictation.\n", topagent.EnvSTTCommand)
+	}
 }
 
 func newTopAgentGatewayClient(ctx context.Context, authCtx *commandAuthContext, query map[string]string, model string) (*topagent.GatewayClient, error) {
@@ -208,19 +231,11 @@ func runTalkOnce(ctx context.Context, cmd *cobra.Command, rt *talkRuntime, promp
 func runTalkREPL(ctx context.Context, cmd *cobra.Command, rt *talkRuntime, opts talkOptions) error {
 	out := cmd.OutOrStdout()
 	errOut := cmd.ErrOrStderr()
-	voiceOn := opts.voice
 
 	if !quiet {
 		_, _ = fmt.Fprintln(out, "Nullify Talk (stateless in-memory agent). Commands: /clear, /voice [on|off], /stop, /help, /exit.")
-		if voiceOn {
-			switch {
-			case rt.speaker != nil && rt.listener != nil:
-				_, _ = fmt.Fprintf(errOut, "Voice mode active (TTS: %s, STT hook configured). Press Enter to speak, or type directly; any input cancels playback.\n", rt.speaker.Backend())
-			case rt.speaker != nil:
-				_, _ = fmt.Fprintf(errOut, "Voice mode active (TTS: %s, keyboard input fallback — set --stt-cmd or $%s for dictation). Press Enter or type to barge-in.\n", rt.speaker.Backend(), topagent.EnvSTTCommand)
-			default:
-				_, _ = fmt.Fprintln(errOut, "Voice mode requested, but no system TTS binary was found; continuing with text output.")
-			}
+		if opts.voice {
+			rt.describeVoice(errOut)
 		}
 	}
 
@@ -230,7 +245,7 @@ func runTalkREPL(ctx context.Context, cmd *cobra.Command, rt *talkRuntime, opts 
 			return nil
 		}
 
-		if voiceOn && rt.listener != nil {
+		if opts.voice && rt.listener != nil {
 			_, _ = fmt.Fprint(out, "you (Enter=speak)> ")
 		} else {
 			_, _ = fmt.Fprint(out, "you> ")
@@ -252,7 +267,7 @@ func runTalkREPL(ctx context.Context, cmd *cobra.Command, rt *talkRuntime, opts 
 
 		input := strings.TrimSpace(line)
 		if input == "" {
-			if voiceOn && rt.listener != nil {
+			if opts.voice && rt.listener != nil {
 				_, _ = fmt.Fprintln(errOut, "[listening...]")
 				heard, listenErr := rt.listener.Listen(ctx)
 				if listenErr != nil {
@@ -267,10 +282,8 @@ func runTalkREPL(ctx context.Context, cmd *cobra.Command, rt *talkRuntime, opts 
 			} else {
 				continue
 			}
-		}
-
-		if strings.HasPrefix(input, "/") {
-			done, handled := handleTalkSlash(input, rt, &voiceOn, out, errOut)
+		} else if strings.HasPrefix(input, "/") {
+			done, handled := handleTalkSlash(input, rt, &opts, out, errOut)
 			if done {
 				return nil
 			}
@@ -305,7 +318,7 @@ func runTalkREPL(ctx context.Context, cmd *cobra.Command, rt *talkRuntime, opts 
 
 		_, _ = fmt.Fprintf(out, "\n%s\n\n", res.Text)
 
-		if voiceOn && rt.speaker != nil && strings.TrimSpace(res.Text) != "" {
+		if opts.voice && rt.speaker != nil && strings.TrimSpace(res.Text) != "" {
 			if err := rt.speaker.Speak(ctx, res.Text); err != nil {
 				_, _ = fmt.Fprintf(errOut, "Voice playback unavailable: %v\n", err)
 			}
@@ -313,7 +326,7 @@ func runTalkREPL(ctx context.Context, cmd *cobra.Command, rt *talkRuntime, opts 
 	}
 }
 
-func handleTalkSlash(input string, rt *talkRuntime, voiceOn *bool, out, errOut io.Writer) (done, handled bool) {
+func handleTalkSlash(input string, rt *talkRuntime, opts *talkOptions, out, errOut io.Writer) (done, handled bool) {
 	fields := strings.Fields(input)
 	if len(fields) == 0 {
 		return false, false
@@ -339,23 +352,27 @@ func handleTalkSlash(input string, rt *talkRuntime, voiceOn *bool, out, errOut i
 		return false, true
 	case "/voice":
 		if len(fields) == 1 {
-			*voiceOn = !*voiceOn
+			opts.voice = !opts.voice
 		} else {
 			switch strings.ToLower(fields[1]) {
 			case "on", "true", "1":
-				*voiceOn = true
+				opts.voice = true
 			case "off", "false", "0":
-				*voiceOn = false
+				opts.voice = false
 			default:
 				_, _ = fmt.Fprintln(errOut, "Usage: /voice [on|off]")
 				return false, true
 			}
 		}
-		if !*voiceOn && rt.speaker != nil {
+		if !opts.voice && rt.speaker != nil {
 			rt.speaker.Stop()
 		}
 		state := "off"
-		if *voiceOn {
+		if opts.voice {
+			rt.enableVoice(*opts)
+			if !quiet {
+				rt.describeVoice(errOut)
+			}
 			state = "on"
 		}
 		_, _ = fmt.Fprintf(out, "Voice mode is %s.\n", state)

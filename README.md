@@ -266,6 +266,25 @@ You can type and edit a prompt while the full-screen chat connects in the backgr
 
 **Limits.** With an API token (`NULLIFY_TOKEN`), the chat has no local tools and works for GitHub organisations only. Print mode (`-p`) cannot ask, so it refuses actions that need approval. `-p -` reads up to 64 KiB from standard input, and a reply stops when Nullify sends no update for 2 minutes or runs for 16 minutes. Print mode exits 0 when the reply finishes, 1 when it fails or stops, 2 for sign-in or access, 3 for the network or a server error, and 4 for invalid flags or a prompt too large to send. The chat log is `~/.nullify/logs/chat.log`; `--debug` adds the connection, the frames and the sent actions, without tokens, cookies or message text.
 
+### Talk and dictate
+
+Use `nullify talk --voice` for spoken replies, or enter `/voice on` during
+`nullify talk`. Use `/voice off` to return to typing. You can type a message
+even when spoken replies are on.
+
+For dictation, set `NULLIFY_STT_CMD` or pass `--stt-cmd` to override it.
+Use a trusted shell command that records one utterance, prints only the
+transcript to standard output and exits. Press Enter on an empty line to
+run it. **The transcript goes directly to the assistant.** Check how your
+chosen command handles microphone recordings before using it with sensitive data.
+
+On macOS, create a shortcut named **Nullify Dictate** in Shortcuts with
+the **Dictate Text** action. Return the dictated text as its output.
+
+```bash
+nullify talk --voice --stt-cmd 'shortcuts run "Nullify Dictate" --output-path -'
+```
+
 ## Managed tools
 
 On an enrolled machine, type `/toolchains` in chat to see the active policy and
