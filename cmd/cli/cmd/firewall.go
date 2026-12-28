@@ -308,7 +308,11 @@ func (f userFirewall) checks() []routingCheck {
 	} else if len(inactive) > 0 {
 		profile.Detail = "Run 'nullify firewall setup' for " + strings.Join(inactive, " and ")
 	}
-	checks := []routingCheck{profile}
+	return append([]routingCheck{profile}, f.toolChecks()...)
+}
+
+func (f userFirewall) toolChecks() []routingCheck {
+	var checks []routingCheck
 	tools, err := f.tools()
 	if err != nil {
 		return append(checks, routingCheck{"Tools", false, err.Error()})
@@ -423,7 +427,7 @@ func firewallPolicies(ctx context.Context) []routingCheck {
 			git.Detail = "The Git firewall is not available on this Nullify server yet"
 		case pErr == nil:
 			hardBlock, blockOverride, warnCount, auditCount, offCount := policy.RuleBreakdown()
-			git.OK = policy.HasActiveRules()
+			git.OK = hardBlock+blockOverride > 0
 			git.Detail = fmt.Sprintf(
 				"Revision %d (block=%d, block_with_override=%d, warn=%d, audit=%d, off=%d; codeVulns=%s; overrideNotify=%t)",
 				policy.Revision, hardBlock, blockOverride, warnCount, auditCount, offCount,
@@ -433,7 +437,7 @@ func firewallPolicies(ctx context.Context) []routingCheck {
 				git.Detail += fmt.Sprintf("; vulnMinSeverity=%s", policy.VulnMinSeverity)
 			}
 			if !git.OK {
-				git.Detail += ". Enable at least one rule in Git firewall settings"
+				git.Detail += ". No rules block Git operations. Set at least one rule to block or block with override in Git firewall settings"
 			}
 		}
 	}()
@@ -555,13 +559,14 @@ func collectFirewallStatus(ctx context.Context, f userFirewall) firewallStatusOu
 		ShimmedTools:      []string{},
 		Managed:           managedSettings.Present(),
 	}
-	if tools, err := f.tools(); err == nil {
-		for _, name := range tools {
-			if localfirewall.Check(f.bin, f.self, name) == nil {
-				out.ShimmedTools = append(out.ShimmedTools, name)
-			} else {
-				out.MissingShims = append(out.MissingShims, name)
-			}
+	for _, check := range f.toolChecks() {
+		if _, manager := packageManagers[check.Name]; !manager && check.Name != "git" {
+			continue
+		}
+		if check.OK {
+			out.ShimmedTools = append(out.ShimmedTools, check.Name)
+		} else {
+			out.MissingShims = append(out.MissingShims, check.Name)
 		}
 	}
 	if dir, err := gitHooksDir(ctx); err == nil {
@@ -689,30 +694,34 @@ func runFirewallTest(cmd *cobra.Command, _ []string) error {
 func runFirewallCanaryChecks(ctx context.Context, f userFirewall) []routingCheck {
 	var checks []routingCheck
 
-	// 1. Verify PATH shims.
-	shimCheck := routingCheck{Name: "Shims", OK: false, Detail: "Run 'nullify firewall setup' and open a new shell"}
-	if err := localfirewall.Check(f.bin, f.self, "git"); err == nil {
-		shimCheck.OK = true
-		shimCheck.Detail = fmt.Sprintf("Active in %s (git shim verified on PATH)", f.bin)
-	} else {
-		shimCheck.Detail = err.Error()
+	for _, check := range f.toolChecks() {
+		if check.Name == "git" {
+			check.Name = "Shims"
+			check.Detail = "Git: " + check.Detail
+		}
+		checks = append(checks, check)
 	}
-	checks = append(checks, shimCheck)
 
-	// 2. Verify Git hooks when inside a repository.
-	hookCheck := routingCheck{Name: "Git hooks", OK: true, Detail: "Not inside a Git repository (PATH shim provides global coverage)"}
-	if dir, err := gitHooksDir(ctx); err == nil {
-		preCommit := hookStatus(filepath.Join(dir, "pre-commit"), preCommitHook)
-		commitMsg := hookStatus(filepath.Join(dir, "commit-msg"), commitMsgHook)
-		prePush := hookStatus(filepath.Join(dir, "pre-push"), prePushHook)
-		hookCheck.Detail = fmt.Sprintf("pre-commit=%s, commit-msg=%s, pre-push=%s", preCommit, commitMsg, prePush)
-		if preCommit != "installed" && !shimCheck.OK {
-			hookCheck.OK = false
+	hookCheck := routingCheck{Name: "Git hooks", OK: true, Detail: "Outside a Git repository. Run this check in a repository to verify hooks"}
+	states, inRepo, err := gitHookStates(ctx, []string{"pre-commit", "commit-msg", "pre-push"})
+	if err != nil {
+		hookCheck.OK = false
+		hookCheck.Detail = err.Error()
+	} else if inRepo {
+		hookCheck.Detail = fmt.Sprintf("pre-commit=%s, commit-msg=%s, pre-push=%s", states["pre-commit"], states["commit-msg"], states["pre-push"])
+		if managedSettings.Present() {
+			for _, name := range managedSettings.RequiredGuardrails.GitHooks {
+				if states[name] != "installed" {
+					hookCheck.OK = false
+					hookCheck.Detail += ". Run 'nullify doctor --managed' to check required hooks"
+					break
+				}
+			}
 		}
 	}
 	checks = append(checks, hookCheck)
 
-	// 3. Offline secret detection canary dry-run (no network, no files modified).
+	// Offline secret detection canary dry-run (no network, no files modified).
 	secretCanary := routingCheck{Name: "Secret canary", OK: false, Detail: "Offline secret detector did not trigger on synthetic private key canary"}
 	canaryPEM := []byte("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA000000000000000000000000000000000000000000000000\n-----END RSA PRIVATE KEY-----\n")
 	if findings, sErr := gitfirewall.SecretCheck("canary/dry-run", nil)(ctx, []gitfirewall.Change{
@@ -725,7 +734,7 @@ func runFirewallCanaryChecks(ctx context.Context, f userFirewall) []routingCheck
 	}
 	checks = append(checks, secretCanary)
 
-	// 4. Offline code vulnerability scanner canary dry-run.
+	// Offline code vulnerability scanner canary dry-run.
 	sastCanary := routingCheck{Name: "Code vuln canary", OK: false, Detail: "Offline SAST scanner did not trigger on synthetic TLS canary"}
 	vulns := gitfirewall.ScanCodeVulns([]gitfirewall.Change{
 		{Path: "canary.go", NewOID: "canary", After: []byte("package canary\nvar _ = &tls.Config{InsecureSkipVerify: true}\n")},
@@ -736,7 +745,7 @@ func runFirewallCanaryChecks(ctx context.Context, f userFirewall) []routingCheck
 	}
 	checks = append(checks, sastCanary)
 
-	// 5. Policy connectivity (when authenticated).
+	// Policy connectivity (when authenticated).
 	checks = append(checks, firewallPolicies(ctx)...)
 	return checks
 }

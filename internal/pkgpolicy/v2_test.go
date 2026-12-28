@@ -194,7 +194,6 @@ func TestEnforcementTiersAndNonOverridableRules(t *testing.T) {
 	require.True(t, unpinnedAudit.Silent)
 	require.Len(t, unpinnedAudit.Audited, 1)
 
-	// Managed DenyUnchecked with TierBlockWithOverride allows override (not HardBlocked) unless rule is non-overridable.
 	managedUnpinned := Report{
 		DenyUnchecked: true,
 		Verdicts: []Verdict{{
@@ -203,10 +202,12 @@ func TestEnforcementTiersAndNonOverridableRules(t *testing.T) {
 			Problem: "pin an exact version",
 		}},
 	}
-	managedEval := managedUnpinned.EvaluateTier(TierBlockWithOverride, false)
-	require.False(t, managedEval.Allow)
-	require.True(t, managedEval.Overridable)
-	require.Empty(t, managedEval.HardBlocked)
+	for _, tier := range []EnforcementTier{TierAudit, TierWarn, TierBlockWithOverride, TierHardBlock} {
+		managedEval := managedUnpinned.EvaluateTier(tier, false)
+		require.False(t, managedEval.Allow, tier)
+		require.False(t, managedEval.Overridable, tier)
+		require.Equal(t, managedUnpinned.Verdicts, managedEval.HardBlocked)
+	}
 
 	// Malware verdict check.
 	require.False(t, malwareReport.Verdicts[0].CanOverride(TierBlockWithOverride, true))

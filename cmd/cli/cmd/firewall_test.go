@@ -152,6 +152,23 @@ func TestFirewallDoctorReportsStaleLaunchers(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{"pip"}, failed)
+	t.Setenv("HOME", home)
+	st := collectFirewallStatus(t.Context(), f)
+	require.Equal(t, []string{"pip"}, st.MissingShims)
+	require.Equal(t, []string{"git", "npm"}, st.ShimmedTools)
+	require.Contains(t, localFirewallSummary(), "Git + 1 package manager")
+
+	shadow := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(shadow, "npm"), []byte("#!/bin/sh\nexit 0\n"), 0o700))
+	t.Setenv("PATH", shadow+":"+f.bin+":"+native)
+	require.Contains(t, localFirewallSummary(), "Git shim active")
+	failed = nil
+	for _, check := range runFirewallCanaryChecks(t.Context(), f) {
+		if !check.OK && (check.Name == "npm" || check.Name == "pip") {
+			failed = append(failed, check.Name)
+		}
+	}
+	require.Equal(t, []string{"npm", "pip"}, failed)
 }
 
 func TestFirewallUsesStableNullifyPathAcrossUpgrades(t *testing.T) {

@@ -300,7 +300,11 @@ Review the printed definitions before adding them to a shell profile. Run
 by path. The wrapper invokes the native executable with the original arguments
 and streams, strips Nullify environment variables and preserves the exit code.
 Use native executables on Windows. The wrapper refuses detected installs with
-unknown decisions. Other commands such as version checks pass through.
+unknown decisions. A sign-in failure or an unreachable policy server stops
+the install. On a personal device, the install can proceed when the server
+explicitly confirms your organization has no package policy. On a managed
+device, an administrator can require a policy even in that case.
+Other commands such as version checks pass through.
 
 Aliases only affect commands that use them. For managed machines, deploy the
 [managed gateway policy](docs/managed-settings.md#managed-package-downloads)
@@ -444,12 +448,18 @@ XDG profile directory overrides must point inside your home directory. Use
 Run `nullify firewall uninstall` for the same shell to remove the links and
 profile entry, then reopen your terminal.
 
-Plain `git push` uses the checked launcher. Other Git commands, including
-`git status`, pass through to native Git. Git aliases and unsupported push
-overrides are refused. The CLI also routes npm, npx, pnpm, pnpx, yarn, bun,
-bunx, deno, volta, pip, pip3, uv, uvx, pipx, poetry, pdm, pipenv, conda,
-mamba, micromamba, pixi, go, cargo, gem and bundle. Recognized installs with
-unverifiable dependencies stop. Pin exact versions for Go modules, Cargo
+Run `nullify firewall status` to see active launchers and missing tools.
+Run `nullify firewall test` in a repository to check PATH routing, required
+managed Git hooks, synthetic secret and code checks, and policy connectivity.
+These checks do not push commits or install packages.
+
+The launcher checks `git push` and `git commit`. Read-only commands such as
+`git status` pass through to native Git. Git aliases and unsupported push
+overrides are refused. The CLI also routes brew, npm, npx, pnpm, pnpx,
+yarn, bun, bunx, corepack, deno, volta, pip, pip3, uv, uvx, pipx, poetry,
+pdm, pipenv, conda, mamba, micromamba, pixi, go, cargo, gem, bundle and
+bundler. It checks recognized package commands through python, python3
+and ruby. Recognized installs with unverifiable dependencies stop. Pin exact versions for Go modules, Cargo
 crates and Ruby gems. Use the registered Go module path with its original
 case and leading `v` on the version. An unqualified `cargo add serde@1.0.200`
 permits compatible updates. Use `cargo add serde@=1.0.200` for a pin.

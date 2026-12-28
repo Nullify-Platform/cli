@@ -57,7 +57,7 @@ func gitNoCache(cmd *cobra.Command) bool {
 
 func printGitOverrideRecorded(errOut io.Writer, notifySecurity bool) {
 	if notifySecurity {
-		fmt.Fprintln(errOut, "Git firewall: break-glass override recorded and security team notified.")
+		fmt.Fprintln(errOut, "Git firewall: break-glass override recorded. Security notifications are enabled.")
 		return
 	}
 	fmt.Fprintln(errOut, "Git firewall: break-glass override recorded.")

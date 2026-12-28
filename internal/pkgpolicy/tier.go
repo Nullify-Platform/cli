@@ -118,8 +118,13 @@ func (r Report) EvaluateTier(tier EnforcementTier, allowLicenseOverride bool) Ti
 		eval.Tier = ""
 	}
 	for _, v := range r.Verdicts {
-		isDenied := v.Status == StatusBlocked || (r.DenyUnchecked && v.Ruling() != RulingAllow)
-		if !isDenied {
+		if r.DenyUnchecked && v.Status != StatusBlocked && v.Status != StatusAllowed {
+			eval.Allow = false
+			eval.Blocked = append(eval.Blocked, v)
+			eval.HardBlocked = append(eval.HardBlocked, v)
+			continue
+		}
+		if v.Status != StatusBlocked {
 			if v.Status == StatusUnchecked || v.Status == StatusUnverified {
 				eff := effectiveVerdictTier(v, tier)
 				if eff == TierAudit {

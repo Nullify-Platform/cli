@@ -145,7 +145,7 @@ func runCheckedPackageWithOverride(cmd *cobra.Command, args []string, required b
 	pkgs, install := pkgpolicy.InstallPackages(command, dir, false)
 	if install {
 		report := newPackageChecker(ctx, cmd.ErrOrStderr(), 0).CheckManager(ctx, pkgs, args[0])
-		report.DenyUnchecked = required || managedGateway() != "" || managedDenyUnchecked(managedSettings)
+		report.DenyUnchecked = required || report.DenyUnchecked
 		if err := enforcePackageRunReport(ctx, cmd.InOrStdin(), cmd.ErrOrStderr(), stdinIsTTY(), report, args, command, overrideReason); err != nil {
 			return err
 		}
@@ -182,9 +182,15 @@ func resolvePackagePolicySettings(ctx context.Context) (pkgpolicy.PolicySettings
 }
 
 func enforcePackageRunReport(ctx context.Context, in io.Reader, errOut io.Writer, interactive bool, report pkgpolicy.Report, args []string, command, overrideReason string) error {
+	for _, verdict := range report.Verdicts {
+		if verdict.Ruling() == pkgpolicy.RulingUnknown || verdict.Status == pkgpolicy.StatusNotCovered {
+			report.DenyUnchecked = true
+			break
+		}
+	}
 	var settings pkgpolicy.PolicySettings
 	var client *api.Client
-	if report.Outcome() != pkgpolicy.OutcomeAllowed {
+	if report.Ruling() == pkgpolicy.RulingDeny {
 		settings, client = resolvePackagePolicySettings(ctx)
 	}
 	return evaluateAndEnforcePackageRunWithInput(ctx, in, errOut, interactive, report, settings, client, args, command, overrideReason)
@@ -275,7 +281,7 @@ func evaluateAndEnforcePackageRunWithInput(
 			}
 		}
 		if settings.OverrideNotifySecurity {
-			fmt.Fprintf(errOut, "Package firewall: break-glass override recorded (%s) and security team notified.\n", chat.SafeLine(cleanReason))
+			fmt.Fprintf(errOut, "Package firewall: break-glass override recorded (%s). Security notifications are enabled.\n", chat.SafeLine(cleanReason))
 		} else {
 			fmt.Fprintf(errOut, "Package firewall: break-glass override recorded (%s).\n", chat.SafeLine(cleanReason))
 		}

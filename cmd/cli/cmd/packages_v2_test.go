@@ -97,7 +97,7 @@ func TestEvaluateAndEnforcePackageRunTiers(t *testing.T) {
 		require.Equal(t, "needed for urgent hotfix", posted.Reason)
 		require.Equal(t, "npm install fresh-pkg@1.0.0", posted.Command)
 		require.Contains(t, errOut.String(), "break-glass override recorded")
-		require.Contains(t, errOut.String(), "security team notified")
+		require.Contains(t, errOut.String(), "Security notifications are enabled")
 	})
 
 	t.Run("block_with_override fails closed when override POST fails even if OverrideNotifySecurity=false", func(t *testing.T) {
@@ -115,7 +115,7 @@ func TestEvaluateAndEnforcePackageRunTiers(t *testing.T) {
 		)
 		require.Error(t, err)
 		require.Equal(t, ExitFindings, ExitCodeForError(err))
-		require.NotContains(t, errOut.String(), "security team notified")
+		require.NotContains(t, errOut.String(), "Security notifications are enabled")
 	})
 
 	t.Run("block_with_override without notify does not print security team notified", func(t *testing.T) {
@@ -133,7 +133,7 @@ func TestEvaluateAndEnforcePackageRunTiers(t *testing.T) {
 		)
 		require.NoError(t, err)
 		require.Contains(t, errOut.String(), "break-glass override recorded")
-		require.NotContains(t, errOut.String(), "security team notified")
+		require.NotContains(t, errOut.String(), "Security notifications are enabled")
 	})
 
 	t.Run("interactive TTY prompt overrides block_with_override", func(t *testing.T) {
@@ -517,4 +517,35 @@ func TestPackagesExplainCooldownUnknownMatchesCheck(t *testing.T) {
 	require.NoError(t, runPackagesPolicy(t.Context(), &polText, client, false))
 	require.Equal(t, 1, policyCalls)
 	require.NotContains(t, polText.String(), "Policy Mode:")
+}
+
+func TestLauncherRequiresPolicyDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		status      pkgpolicy.Status
+		managedDeny bool
+		allow       bool
+	}{
+		{"allowed", pkgpolicy.StatusAllowed, false, true},
+		{"authenticated disabled tenant", pkgpolicy.StatusNoPolicy, false, true},
+		{"managed requires policy", pkgpolicy.StatusNoPolicy, true, false},
+		{"unavailable", pkgpolicy.StatusUnchecked, false, false},
+		{"unverifiable", pkgpolicy.StatusUnverified, false, false},
+		{"unsupported", pkgpolicy.StatusNotCovered, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := pkgpolicy.Verdict{Package: pkgpolicy.Package{Ecosystem: pkgpolicy.EcosystemNPM, Name: "example", Version: "1.0.0"}, Status: tc.status}
+			report := pkgpolicy.Report{DenyUnchecked: tc.managedDeny, Verdicts: []pkgpolicy.Verdict{v}}
+			for _, reason := range []string{"", "urgent update"} {
+				var out bytes.Buffer
+				err := enforcePackageRunReport(t.Context(), nil, &out, false, report, []string{"npm", "install", "example@1.0.0"}, "npm install example@1.0.0", reason)
+				if tc.allow {
+					require.NoError(t, err)
+				} else {
+					require.Error(t, err)
+					require.NotContains(t, out.String(), "To override")
+				}
+			}
+		})
+	}
 }

@@ -130,7 +130,7 @@ exec "$GIT_PROOF_CLI" -test.run='^TestGitFixtureHook$' -- "$@"
 		Dependencies: gitfirewall.Off, Packages: gitfirewall.Off, Integrity: gitfirewall.Off, Incomplete: gitfirewall.Block,
 	}
 	var mu sync.Mutex
-	var pending, approved, consumed, triaged, serverChecked bool
+	var pending, approved, consumed, triaged, serverChecked, pushSecretRecorded bool
 	var expectedTip string
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -172,6 +172,22 @@ exec "$GIT_PROOF_CLI" -test.run='^TestGitFixtureHook$' -- "$@"
 			if err := json.NewEncoder(w).Encode(map[string]any{"revision": 7, "policy": policy}); err != nil {
 				t.Error(err)
 			}
+			return
+		}
+		if r.URL.Path == "/admin/git-firewall/events" && r.Method == http.MethodPost {
+			var event gitfirewall.Event
+			if err := json.NewDecoder(r.Body).Decode(&event); err != nil {
+				t.Error(err)
+				http.Error(w, "bad event", http.StatusBadRequest)
+				return
+			}
+			if event.Command == "push" && event.Rule == "secrets" && event.Action == "block" && event.Repository == repository {
+				pushSecretRecorded = true
+				if strings.Contains(event.Summary, value) {
+					t.Error("event contains the synthetic secret")
+				}
+			}
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		var body struct {
@@ -281,6 +297,16 @@ exec "$GIT_PROOF_CLI" -test.run='^TestGitFixtureHook$' -- "$@"
 	git(work, "add", "-A")
 	git(work, "commit", "-qm", "remove file")
 	require.Empty(t, git(work, "diff", tip, "HEAD"))
+	out, err = push(false, "")
+	require.Error(t, err)
+	require.Contains(t, out, "[secrets]")
+	require.NotContains(t, out, value)
+	require.Equal(t, tip, git(bare, "rev-parse", "refs/heads/topic"))
+	mu.Lock()
+	recorded := pushSecretRecorded
+	mu.Unlock()
+	require.True(t, recorded, "the client must report the blocked push")
+
 	blocked, err := exec.CommandContext(t.Context(), "git", "-C", work, "push", "origin", "HEAD:refs/heads/topic").CombinedOutput()
 	require.Error(t, err)
 	require.Contains(t, string(blocked), "[secrets]")
