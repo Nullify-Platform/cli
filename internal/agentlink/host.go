@@ -9,7 +9,8 @@ import (
 
 // Session is a local session as the link sees it.
 type Session struct {
-	LocalID string
+	SkipPermissions bool
+	LocalID         string
 	// RemoteID is empty until Nullify opened the session.
 	RemoteID string
 	// Denied is set when Nullify refused to record the session.

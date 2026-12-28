@@ -77,7 +77,7 @@ func TestLinkResumesFromTheAckedCursor(t *testing.T) {
 	}
 }
 
-func TestLinkStopsSendingAtTheUnackedCap(t *testing.T) {
+func TestLinkWaitsForOneBatchPerSession(t *testing.T) {
 	f := newFakeNullify(t)
 	f.autoAck = false
 	local := newFakeLocal(
@@ -86,16 +86,17 @@ func TestLinkStopsSendingAtTheUnackedCap(t *testing.T) {
 	)
 	startLink(t, f, local, testEnrolment(KindServer, ""), Config{})
 
-	sent := countItems(f.waitFor(agentwire.TypeEvents, agentwire.MaxUnackedItems/agentwire.MaxBatchItems))
-	require.Equal(t, agentwire.MaxUnackedItems, sent)
-	require.Empty(t, f.quiet(agentwire.TypeEvents, 300*time.Millisecond))
-
-	f.ack("remote-1", epochA, 100)
-	more := countItems(f.waitFor(agentwire.TypeEvents, 1)) + countItems(f.quiet(agentwire.TypeEvents, 300*time.Millisecond))
-	require.Equal(t, 100, more)
+	sent := countItems(f.waitFor(agentwire.TypeEvents, 1))
+	require.Equal(t, agentwire.MaxBatchItems, sent)
+	require.Empty(t, f.quiet(agentwire.TypeEvents, 100*time.Millisecond))
+	f.ack("remote-1", epochA, int64(sent))
+	second, err := decodeBody[agentwire.Events](f.waitFor(agentwire.TypeEvents, 1)[0])
+	require.NoError(t, err)
+	require.Equal(t, int64(sent+1), second.FromSeq)
+	require.Empty(t, f.quiet(agentwire.TypeEvents, 100*time.Millisecond))
 	local.mu.Lock()
 	defer local.mu.Unlock()
-	require.Equal(t, agentwire.Cursor{Epoch: epochA, Seq: 100}, local.acked["work-1"])
+	require.Equal(t, agentwire.Cursor{Epoch: epochA, Seq: int64(sent)}, local.acked["work-1"])
 }
 
 func countItems(envs []agentwire.Envelope) int {
@@ -110,12 +111,13 @@ func countItems(envs []agentwire.Envelope) int {
 func TestLinkAuthorizesRemoteCommands(t *testing.T) {
 	recent := time.Now().UTC()
 	tests := []struct {
-		name     string
-		kind     string
-		owner    string
-		cmd      agentwire.Command
-		wantAck  agentwire.CommandAck
-		executed []string
+		skipPermissions bool
+		name            string
+		kind            string
+		owner           string
+		cmd             agentwire.Command
+		wantAck         agentwire.CommandAck
+		executed        []string
 	}{
 		{
 			name:     "laptop owner sends a message",
@@ -132,6 +134,13 @@ func TestLinkAuthorizesRemoteCommands(t *testing.T) {
 			cmd:      agentwire.Command{SessionID: "remote-1", ControlID: "c2", Kind: agentwire.CommandMessage, Text: "hi", Actor: agentwire.Actor{UserID: "user-admin"}, IssuedAt: recent},
 			wantAck:  agentwire.CommandAck{ControlID: "c2", SessionID: "remote-1", OK: true},
 			executed: []string{"c2"},
+		},
+		{
+			name: "laptop refuses shared messages when permissions are skipped",
+			kind: KindLaptop, owner: "user-owner", skipPermissions: true,
+			cmd:      agentwire.Command{SessionID: "remote-1", ControlID: "blocked", Kind: agentwire.CommandMessage, Text: "hi", Actor: agentwire.Actor{UserID: "user-admin"}, IssuedAt: recent},
+			wantAck:  agentwire.CommandAck{ControlID: "blocked", SessionID: "remote-1", Error: AckUnauthorized},
+			executed: []string{},
 		},
 		{
 			name:     "laptop refuses a pause from another user",
@@ -201,7 +210,7 @@ func TestLinkAuthorizesRemoteCommands(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeNullify(t)
-			local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning}}, nil)
+			local := newFakeLocal([]Session{{LocalID: "work-1", RemoteID: "remote-1", Status: agentwire.StatusRunning, SkipPermissions: tc.skipPermissions}}, nil)
 			startLink(t, f, local, testEnrolment(tc.kind, tc.owner), Config{})
 			f.waitFor(agentwire.TypeHello, 1)
 			<-f.connCh
@@ -635,7 +644,7 @@ func TestLinkAcksWhatItCannotDecode(t *testing.T) {
 		{
 			name: "a command of a newer Nullify", typ: agentwire.TypeCommand,
 			row:     map[string]any{"sessionId": "remote-1", "controlId": "ctl-1", "kind": "rewind", "actor": actor, "issuedAt": time.Now()},
-			wantAck: []agentwire.CommandAck{{ControlID: "ctl-1", SessionID: "remote-1", Error: agentwire.ErrorCodeUnsupported, Reason: `update the nullify CLI on this host: kind "rewind" is not one of [message answer pause resume cancel takeover release]`}},
+			wantAck: []agentwire.CommandAck{{ControlID: "ctl-1", SessionID: "remote-1", Error: agentwire.ErrorCodeUnsupported, Reason: `update the nullify CLI on this host: kind "rewind" is not one of [message answer pause resume cancel takeover release resize]`}},
 		},
 		{
 			name: "a command with no actor", typ: agentwire.TypeCommand,

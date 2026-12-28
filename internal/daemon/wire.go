@@ -312,18 +312,19 @@ type HelloResponse struct {
 
 // CreateSessionRequest starts a new managed session in the daemon.
 type CreateSessionRequest struct {
-	ID         string            `json:"id,omitempty"`
-	Name       string            `json:"name,omitempty"`
-	Agent      string            `json:"agent,omitempty"`
-	Command    string            `json:"command,omitempty"`
-	Args       []string          `json:"args,omitempty"`
-	WorkDir    string            `json:"workDir,omitempty"`
-	Env        map[string]string `json:"env,omitempty"`
-	Prompt     string            `json:"prompt,omitempty"`
-	ViaGateway bool              `json:"viaGateway,omitempty"`
-	PTY        bool              `json:"pty,omitempty"`
-	Cols       uint16            `json:"cols,omitempty"`
-	Rows       uint16            `json:"rows,omitempty"`
+	SkipPermissions bool              `json:"skipPermissions,omitempty"`
+	ID              string            `json:"id,omitempty"`
+	Name            string            `json:"name,omitempty"`
+	Agent           string            `json:"agent,omitempty"`
+	Command         string            `json:"command,omitempty"`
+	Args            []string          `json:"args,omitempty"`
+	WorkDir         string            `json:"workDir,omitempty"`
+	Env             map[string]string `json:"env,omitempty"`
+	Prompt          string            `json:"prompt,omitempty"`
+	ViaGateway      bool              `json:"viaGateway,omitempty"`
+	PTY             bool              `json:"pty,omitempty"`
+	Cols            uint16            `json:"cols,omitempty"`
+	Rows            uint16            `json:"rows,omitempty"`
 	// RemoteID is the Nullify session id of a session that Nullify started.
 	RemoteID string `json:"remoteId,omitempty"`
 	// LinkInstance is the enrolled instance whose agent link started the
@@ -348,6 +349,7 @@ type PendingApproval struct {
 
 // SessionInfo summarizes a daemon-managed session.
 type SessionInfo struct {
+	SkipPermissions bool             `json:"skipPermissions,omitempty"`
 	ID              string           `json:"id"`
 	Name            string           `json:"name"`
 	Agent           string           `json:"agent"`

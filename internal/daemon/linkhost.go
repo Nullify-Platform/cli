@@ -158,19 +158,20 @@ func (h *LinkHost) Sessions() []agentlink.Session {
 			}
 		}
 		out = append(out, agentlink.Session{
-			LocalID:   info.ID,
-			RemoteID:  info.RemoteID,
-			Denied:    info.LinkDenied != "",
-			Open:      openOf(info),
-			Status:    linkStatus(info.Status),
-			Acked:     acked,
-			LastSeq:   last,
-			Requests:  requests,
-			Cancels:   info.OutboundCancels,
-			Pausable:  sess.pausable(),
-			Terminal:  sess.hasTerminal(),
-			Processes: procports.Supported(),
-			Workspace: h.workspace && shellsSupported,
+			LocalID:         info.ID,
+			SkipPermissions: info.SkipPermissions,
+			RemoteID:        info.RemoteID,
+			Denied:          info.LinkDenied != "",
+			Open:            openOf(info),
+			Status:          linkStatus(info.Status),
+			Acked:           acked,
+			LastSeq:         last,
+			Requests:        requests,
+			Cancels:         info.OutboundCancels,
+			Pausable:        sess.pausable(),
+			Terminal:        sess.hasTerminal(),
+			Processes:       procports.Supported(),
+			Workspace:       h.workspace && shellsSupported,
 		})
 	}
 	slices.SortFunc(out, func(a, b agentlink.Session) int { return strings.Compare(a.LocalID, b.LocalID) })
@@ -378,19 +379,20 @@ func (h *LinkHost) Start(_ context.Context, st agentwire.SessionStart) (string, 
 		id = ""
 	}
 	info, err := h.s.CreateSession(CreateSessionRequest{
-		ID:           id,
-		Agent:        st.Backend,
-		WorkDir:      st.Cwd,
-		Prompt:       st.Prompt,
-		RemoteID:     st.SessionID,
-		LinkInstance: h.instance,
-		Title:        st.Title,
-		Mode:         st.Mode,
-		Model:        st.Model,
-		OriginKind:   st.Origin.Kind,
-		OriginID:     st.Origin.ID,
-		ToolScope:    scope,
-		ViaGateway:   st.TokenSource == agentwire.TokenSourceNullify && st.Backend != AgentNullify,
+		ID:              id,
+		Agent:           st.Backend,
+		SkipPermissions: st.SkipPermissions,
+		WorkDir:         st.Cwd,
+		Prompt:          st.Prompt,
+		RemoteID:        st.SessionID,
+		LinkInstance:    h.instance,
+		Title:           st.Title,
+		Mode:            st.Mode,
+		Model:           st.Model,
+		OriginKind:      st.Origin.Kind,
+		OriginID:        st.Origin.ID,
+		ToolScope:       scope,
+		ViaGateway:      st.TokenSource == agentwire.TokenSourceNullify && st.Backend != AgentNullify,
 	})
 	switch {
 	case errors.Is(err, ErrLoginExpired):

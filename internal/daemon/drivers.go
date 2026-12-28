@@ -23,8 +23,9 @@ type processHooks struct {
 
 // NullifyStart is what a "nullify" session opens its agent with.
 type NullifyStart struct {
-	WorkDir string
-	Model   string
+	SkipPermissions bool
+	WorkDir         string
+	Model           string
 	// Scope is the allowed root that holds WorkDir when Nullify started the
 	// session, or "" for a session that the owner started on this machine.
 	// The local tools ask before they use a path out of it.

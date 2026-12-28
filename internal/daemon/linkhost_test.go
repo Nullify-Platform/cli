@@ -118,9 +118,9 @@ func TestLinkHostGivesANullifySessionTheAllowedRootThatHoldsIt(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			scopes := make(chan string, 1)
+			starts := make(chan NullifyStart, 1)
 			srv, err := NewServer(ServerOptions{BaseDir: shortTempDir(t), NullifyAgent: func(_ context.Context, start NullifyStart) (NullifySetup, error) {
-				scopes <- start.Scope
+				starts <- start
 				events := make(chan chat.Event)
 				close(events)
 				return NullifySetup{Agent: &framedAgent{events: events}}, nil
@@ -133,12 +133,14 @@ func TestLinkHostGivesANullifySessionTheAllowedRootThatHoldsIt(t *testing.T) {
 			require.NoError(t, store.SaveConfig(agentlink.Config{AllowedRoots: tc.roots}))
 
 			_, code := host.Start(context.Background(), agentwire.SessionStart{
-				SessionID: "01JFKSESSION0000000000000S", Backend: AgentNullify, Mode: "coding", Cwd: svc,
+				SessionID: "01JFKSESSION0000000000000S", Backend: AgentNullify, Mode: "coding", Cwd: svc, SkipPermissions: true,
 				Origin: agentwire.Origin{Kind: "web", ID: "u1"}, TokenSource: agentwire.TokenSourceNullify, Actor: agentwire.Actor{UserID: "u1"},
 			})
 
 			require.Empty(t, code)
-			require.Equal(t, tc.wantScope, <-scopes)
+			start := <-starts
+			require.Equal(t, tc.wantScope, start.Scope)
+			require.True(t, start.SkipPermissions)
 		})
 	}
 }
@@ -594,5 +596,46 @@ func TestAnswerRequestDeliversOnlyTheFirstOfAnswersAtOnce(t *testing.T) {
 			require.Equal(t, tc.wantDelivered, delivered.Load())
 			require.Len(t, slices.DeleteFunc(errs, func(err error) bool { return err == nil }), tc.wantRefused)
 		})
+	}
+}
+
+func TestLinkHostCodexSkipPermissions(t *testing.T) {
+	fakeCodex(t)
+	t.Setenv("TEST_CODEX_EXPECT_SKIP", "true")
+	_, host, store := newLinkTestServer(t)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, store.SaveConfig(agentlink.Config{AllowedRoots: []string{root}}))
+	id, code := host.Start(t.Context(), agentwire.SessionStart{
+		SessionID: "01JFKSESSION0000000000000C", Backend: "codex", Mode: "coding", Cwd: root,
+		Origin: agentwire.Origin{Kind: "web", ID: "u1"}, TokenSource: agentwire.TokenSourceCustomer,
+		Actor: agentwire.Actor{UserID: "u1"}, SkipPermissions: true,
+	})
+	require.Empty(t, code)
+	require.NotEmpty(t, id)
+}
+
+func TestSessionCreateSkipPermissions(t *testing.T) {
+	srv, _, _ := newLinkTestServer(t)
+	for _, req := range []CreateSessionRequest{
+		{Agent: "codex", Mode: agentwire.ModeSecurity, SkipPermissions: true},
+		{Agent: "shell", SkipPermissions: true},
+		{Agent: "codex", Command: "echo", SkipPermissions: true},
+	} {
+		_, err := srv.CreateSession(req)
+		require.ErrorIs(t, err, ErrInvalidAction)
+	}
+	for backend, flag := range map[string]string{
+		"codex":       "--dangerously-bypass-approvals-and-sandbox",
+		"claude-code": "--dangerously-skip-permissions",
+	} {
+		req := CreateSessionRequest{Agent: backend, PTY: true}
+		_, args, _, err := srv.resolveAgentCommand(req)
+		require.NoError(t, err)
+		require.NotContains(t, args, flag)
+		req.SkipPermissions = true
+		_, args, _, err = srv.resolveAgentCommand(req)
+		require.NoError(t, err)
+		require.Contains(t, args, flag)
 	}
 }

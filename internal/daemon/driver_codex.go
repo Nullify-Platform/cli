@@ -151,10 +151,11 @@ type codexOpen struct {
 
 // codexDriver runs `codex app-server` for one session.
 type codexDriver struct {
-	argv  []string
-	cwd   string
-	model string
-	env   []string
+	skipPermissions bool
+	argv            []string
+	cwd             string
+	model           string
+	env             []string
 
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
@@ -184,7 +185,7 @@ type codexDriver struct {
 func (s *Server) newCodexDriver(req CreateSessionRequest, _ string) (Driver, error) {
 	baseEnv := os.Environ()
 	extra := map[string]string{}
-	if !req.ViaGateway {
+	if !req.ViaGateway && s.guest == nil {
 		home, err := providerhome.Resolve("codex")
 		if err != nil {
 			return nil, err
@@ -197,7 +198,9 @@ func (s *Server) newCodexDriver(req CreateSessionRequest, _ string) (Driver, err
 		}
 	}
 	argv := s.wrapViaGateway(req.ViaGateway, "codex", []string{"codex", "app-server"})
-	return newCodexAppServer(argv, req.WorkDir, req.Model, buildSessionEnv(baseEnv, mergeEnv(req.Env, extra))), nil
+	driver := newCodexAppServer(argv, req.WorkDir, req.Model, buildSessionEnv(baseEnv, mergeEnv(req.Env, extra)))
+	driver.skipPermissions = req.SkipPermissions
+	return driver, nil
 }
 
 func newCodexAppServer(argv []string, cwd, model string, env []string) *codexDriver {
@@ -248,6 +251,10 @@ func (d *codexDriver) Start(ctx context.Context, r Report) error {
 		return err
 	}
 	params := map[string]any{"cwd": d.cwd, "approvalPolicy": codexApprovalPolicy, "sandbox": codexSandbox}
+	if d.skipPermissions {
+		params["approvalPolicy"] = "never"
+		params["sandbox"] = "danger-full-access"
+	}
 	if d.model != "" {
 		params["model"] = d.model
 	}

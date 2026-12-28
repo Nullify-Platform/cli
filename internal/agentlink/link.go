@@ -47,6 +47,7 @@ const (
 	stopWriteTimeout        = time.Second // of a write once its connection stops
 	readLimit               = 256 << 10
 	pumpInterval            = 2 * time.Second
+	eventAckTimeout         = 15 * time.Second
 	renewInterval           = 5 * time.Minute
 	maxLinkStateBytes       = 2 << 20
 	// handledKeep is how long the link remembers a command it handled, so a
@@ -454,9 +455,9 @@ func (l *Link) connect(ctx context.Context) (bool, error) {
 }
 
 type flight struct {
-	envID string
-	seq   int64
-	bytes int
+	envID  string
+	sentAt time.Time
+	bytes  int
 }
 
 type pendingKind int
@@ -474,7 +475,6 @@ type pendingRef struct {
 	remoteID  string
 	localID   string
 	requestID string
-	lastSeq   int64
 }
 
 // conn is one live agent link connection.
@@ -492,7 +492,7 @@ type conn struct {
 	syncLevel     string
 	sent          map[string]int64
 	sentEpoch     map[string]string
-	inflight      map[string][]flight
+	inflight      map[string]flight
 	inflightBytes int
 	pending       map[string]pendingRef
 	sentTerminal  map[string]string
@@ -518,7 +518,7 @@ func newConn(l *Link, ws *websocket.Conn, e Enrolment) *conn {
 		e:             e,
 		sent:          map[string]int64{},
 		sentEpoch:     map[string]string{},
-		inflight:      map[string][]flight{},
+		inflight:      map[string]flight{},
 		pending:       map[string]pendingRef{},
 		sentTerminal:  map[string]string{},
 		opening:       map[string]string{},
@@ -556,16 +556,13 @@ func (c *conn) markRefusedLocked(remoteID string) {
 		return
 	}
 	c.refused[remoteID] = true
-	if flights := c.inflight[remoteID]; len(flights) > 0 {
-		for _, fl := range flights {
-			c.inflightBytes -= fl.bytes
-			if fl.envID != "" {
-				delete(c.pending, fl.envID)
-			}
-		}
-		if c.inflightBytes < 0 {
-			c.inflightBytes = 0
-		}
+	c.clearBatchLocked(remoteID)
+}
+
+func (c *conn) clearBatchLocked(remoteID string) {
+	if batch, ok := c.inflight[remoteID]; ok {
+		c.inflightBytes -= batch.bytes
+		delete(c.pending, batch.envID)
 		delete(c.inflight, remoteID)
 	}
 }
@@ -955,6 +952,15 @@ func (c *conn) metadataOnly() bool {
 // pump sends what the host has that Nullify lacks: session opens, requests,
 // request cancels and journaled events, within the backpressure caps.
 func (c *conn) pump(ctx context.Context) error {
+	now := c.l.opts.Now()
+	c.mu.Lock()
+	for remote, batch := range c.inflight {
+		if now.Sub(batch.sentAt) >= eventAckTimeout {
+			c.mu.Unlock()
+			return fmt.Errorf("agent link: event acknowledgement timed out for %s", remote)
+		}
+	}
+	c.mu.Unlock()
 	for _, s := range c.l.opts.Local.Sessions() {
 		if err := c.pumpSession(ctx, s); err != nil {
 			return err
@@ -1035,9 +1041,9 @@ func (c *conn) ensureTerminalReported(ctx context.Context, s Session) error {
 	c.mu.Lock()
 	alreadySent := c.sentTerminal[s.RemoteID] == s.Status
 	allSent := c.sent[s.RemoteID] >= s.LastSeq
-	noInflight := len(c.inflight[s.RemoteID]) == 0
+	_, inflight := c.inflight[s.RemoteID]
 	c.mu.Unlock()
-	if alreadySent || !allSent || !noInflight {
+	if alreadySent || !allSent || inflight {
 		return nil
 	}
 	envID, _, err := c.sendEnvelope(ctx, s.RemoteID, agentwire.SessionStatus{Status: s.Status})
@@ -1080,54 +1086,47 @@ func (c *conn) open(ctx context.Context, s Session) error {
 
 func (c *conn) pumpEvents(ctx context.Context, s Session) error {
 	maxItems, maxBytes := c.maxUnacked()
-	for {
-		c.mu.Lock()
-		if c.refused[s.RemoteID] {
-			c.mu.Unlock()
-			return nil
-		}
-		room := maxItems - len(c.inflight[s.RemoteID])
-		full := c.inflightBytes >= maxBytes
-		after := c.sent[s.RemoteID]
-		afterEpoch := c.sentEpoch[s.RemoteID]
+	c.mu.Lock()
+	_, waiting := c.inflight[s.RemoteID]
+	blocked := waiting || c.refused[s.RemoteID] || c.inflightBytes >= maxBytes
+	after := agentwire.Cursor{Epoch: c.sentEpoch[s.RemoteID], Seq: c.sent[s.RemoteID]}
+	c.mu.Unlock()
+	if blocked {
+		return nil
+	}
+	items, err := c.l.opts.Local.Items(s.LocalID, after, min(maxItems, agentwire.MaxBatchItems))
+	if err != nil {
+		return fmt.Errorf("read events of %s: %w", s.LocalID, err)
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	envID, batch, raw, err := c.buildBatch(s.RemoteID, items)
+	if err != nil {
+		return err
+	}
+
+	sentAt := c.l.opts.Now()
+	c.mu.Lock()
+	if c.refused[s.RemoteID] || (c.inflightBytes > 0 && c.inflightBytes+len(raw) > maxBytes) {
 		c.mu.Unlock()
-		if room <= 0 || full {
-			return nil
-		}
-
-		items, err := c.l.opts.Local.Items(s.LocalID, agentwire.Cursor{Epoch: afterEpoch, Seq: after}, min(room, agentwire.MaxBatchItems))
-		if err != nil {
-			return fmt.Errorf("read events of %s: %w", s.LocalID, err)
-		}
-		if len(items) == 0 {
-			return nil
-		}
-		envID, batch, raw, err := c.buildBatch(s.RemoteID, items)
-		if err != nil {
+		return nil
+	}
+	c.inflight[s.RemoteID] = flight{envID: envID, bytes: len(raw), sentAt: sentAt}
+	c.inflightBytes += len(raw)
+	c.sent[s.RemoteID] = batch.Items[len(batch.Items)-1].Seq
+	c.sentEpoch[s.RemoteID] = batch.Epoch
+	c.pending[envID] = pendingRef{kind: pendingEvents, remoteID: s.RemoteID, localID: s.LocalID}
+	c.mu.Unlock()
+	if err := c.send(ctx, raw); err != nil {
+		return err
+	}
+	for _, it := range batch.Items {
+		if err := c.reportTerminal(ctx, s.LocalID, s.RemoteID, it); err != nil {
 			return err
-		}
-		if err := c.send(ctx, raw); err != nil {
-			return err
-		}
-
-		lastSeq := batch.Items[len(batch.Items)-1].Seq
-		c.mu.Lock()
-		per := len(raw) / len(batch.Items)
-		for _, it := range batch.Items {
-			c.inflight[s.RemoteID] = append(c.inflight[s.RemoteID], flight{envID: envID, seq: it.Seq, bytes: per})
-		}
-		c.inflightBytes += per * len(batch.Items)
-		c.sent[s.RemoteID] = lastSeq
-		c.sentEpoch[s.RemoteID] = batch.Epoch
-		c.pending[envID] = pendingRef{kind: pendingEvents, remoteID: s.RemoteID, localID: s.LocalID, lastSeq: lastSeq}
-		c.mu.Unlock()
-
-		for _, it := range batch.Items {
-			if err := c.reportTerminal(ctx, s.LocalID, s.RemoteID, it); err != nil {
-				return err
-			}
 		}
 	}
+	return nil
 }
 
 // buildBatch makes one events message from consecutive items of one epoch
@@ -1292,7 +1291,7 @@ func (c *conn) reply(raw []byte) error {
 		if err != nil {
 			return err
 		}
-		c.ack(a)
+		return c.ack(a)
 	case agentwire.TypeSessionOpened:
 		o, err := decodeBody[agentwire.SessionOpened](env)
 		if err != nil {
@@ -1375,12 +1374,23 @@ func (c *conn) reply(raw []byte) error {
 			return fmt.Errorf("%w: %s", ErrUnsupportedVersion, e.Message)
 		case agentwire.ErrorCodeUnauthorized:
 			return fmt.Errorf("nullify refused this host: %s", e.Message)
-		case agentwire.ErrorCodeRateLimited:
+		case agentwire.ErrorCodeNotFound, "gone":
+			c.handleRefError(e)
+		default:
+			c.mu.Lock()
+			pending := c.pending[e.RefID]
+			c.mu.Unlock()
+			if pending.kind == pendingEvents {
+				return fmt.Errorf("agent link: server refused events of %s (%s)", pending.remoteID, e.Code)
+			}
+			if e.Code == agentwire.ErrorCodeInvalid {
+				c.handleRefError(e)
+			}
+		}
+		if e.Code == agentwire.ErrorCodeRateLimited {
 			wait := c.streams.rateLimited(c.l.opts.Now())
 			c.l.logf("agent link: over a stream rate limit; streams wait %s", wait)
 			return nil
-		case agentwire.ErrorCodeNotFound, "gone", agentwire.ErrorCodeInvalid:
-			c.handleRefError(e)
 		}
 		c.l.logf("agent link: server error %s: %s (message %s)", e.Code, e.Message, e.RefID)
 	default:
@@ -1398,27 +1408,7 @@ func (c *conn) handleRefError(e agentwire.Error) {
 	switch ref.kind {
 	case pendingEvents:
 		c.mu.Lock()
-		if isGone {
-			c.markRefusedLocked(ref.remoteID)
-		} else {
-			flights := c.inflight[ref.remoteID]
-			kept := flights[:0]
-			for _, fl := range flights {
-				if fl.envID == e.RefID {
-					c.inflightBytes -= fl.bytes
-				} else {
-					kept = append(kept, fl)
-				}
-			}
-			if c.inflightBytes < 0 {
-				c.inflightBytes = 0
-			}
-			if len(kept) == 0 {
-				delete(c.inflight, ref.remoteID)
-			} else {
-				c.inflight[ref.remoteID] = kept
-			}
-		}
+		c.markRefusedLocked(ref.remoteID)
 		c.mu.Unlock()
 		select {
 		case c.acked <- struct{}{}:
@@ -1454,24 +1444,18 @@ func (c *conn) handleRefError(e agentwire.Error) {
 	}
 }
 
-func (c *conn) ack(a agentwire.Ack) {
+func (c *conn) ack(a agentwire.Ack) error {
 	c.mu.Lock()
+	if _, ok := c.inflight[a.SessionID]; !ok {
+		c.mu.Unlock()
+		return nil
+	}
 	local := c.remoteToLocal[a.SessionID]
-	flights := c.inflight[a.SessionID]
-	i := 0
-	for i < len(flights) && flights[i].seq <= a.Seq {
-		c.inflightBytes -= flights[i].bytes
-		if flights[i].envID != "" {
-			if ref, ok := c.pending[flights[i].envID]; ok && ref.lastSeq <= a.Seq {
-				delete(c.pending, flights[i].envID)
-			}
-		}
-		i++
+	if a.Epoch != c.sentEpoch[a.SessionID] || a.Seq != c.sent[a.SessionID] {
+		c.mu.Unlock()
+		return fmt.Errorf("agent link: event cursor mismatch for %s at %d", a.SessionID, a.Seq)
 	}
-	if c.inflightBytes < 0 {
-		c.inflightBytes = 0
-	}
-	c.inflight[a.SessionID] = flights[i:]
+	c.clearBatchLocked(a.SessionID)
 	c.mu.Unlock()
 
 	if local != "" {
@@ -1483,6 +1467,7 @@ func (c *conn) ack(a agentwire.Ack) {
 	case c.acked <- struct{}{}:
 	default:
 	}
+	return nil
 }
 
 // push queues a row of the host topic for the command worker.
@@ -1597,6 +1582,10 @@ func (c *conn) command(ctx context.Context, cmd agentwire.Command) {
 		code = AckNotFound
 	case cmd.Kind == agentwire.CommandAnswer:
 		code = AckUnsupported
+	case cmd.Kind == actMessage && c.e.Kind == KindLaptop && cmd.Actor.UserID != c.e.OwnerUserID && !slices.ContainsFunc(c.l.opts.Local.Sessions(), func(s Session) bool {
+		return s.LocalID == local && s.RemoteID == cmd.SessionID && !s.SkipPermissions
+	}):
+		code = AckUnauthorized
 	default:
 		code = authorize(c.e, c.currentConfig(), cmd.Kind, cmd.Actor)
 	}

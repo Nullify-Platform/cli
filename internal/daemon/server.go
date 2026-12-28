@@ -927,6 +927,10 @@ type attachedStream struct {
 // CreateSession launches a new managed session and registers its durable
 // journals: a terminal process, or a driver for a headless backend.
 func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
+	if req.SkipPermissions && (req.Mode != "" && req.Mode != agentwire.ModeCoding ||
+		req.Command != "" || req.Agent != AgentNullify && req.Agent != "claude-code" && req.Agent != "codex") {
+		return SessionInfo{}, fmt.Errorf("%w: only Codex, Claude Code and Nullify coding sessions support skipPermissions", ErrInvalidAction)
+	}
 	id := strings.TrimSpace(req.ID)
 	if id == "" {
 		if ValidSessionID(strings.TrimSpace(req.Name)) {
@@ -1046,24 +1050,25 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 
 	now := time.Now().UTC()
 	info := SessionInfo{
-		ID:           id,
-		Name:         name,
-		Agent:        agentLabel,
-		Status:       StatusRunning,
-		WorkDir:      workDir,
-		Epoch:        s.epoch,
-		CreatedAt:    now,
-		UpdatedAt:    now,
-		ViaGateway:   req.ViaGateway,
-		RemoteID:     req.RemoteID,
-		Title:        req.Title,
-		Mode:         req.Mode,
-		Model:        req.Model,
-		OriginKind:   req.OriginKind,
-		OriginID:     req.OriginID,
-		TokenSource:  tokenSourceFor(req),
-		LinkInstance: req.LinkInstance,
-		Custom:       strings.TrimSpace(req.Command) != "",
+		SkipPermissions: req.SkipPermissions,
+		ID:              id,
+		Name:            name,
+		Agent:           agentLabel,
+		Status:          StatusRunning,
+		WorkDir:         workDir,
+		Epoch:           s.epoch,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+		ViaGateway:      req.ViaGateway,
+		RemoteID:        req.RemoteID,
+		Title:           req.Title,
+		Mode:            req.Mode,
+		Model:           req.Model,
+		OriginKind:      req.OriginKind,
+		OriginID:        req.OriginID,
+		TokenSource:     tokenSourceFor(req),
+		LinkInstance:    req.LinkInstance,
+		Custom:          strings.TrimSpace(req.Command) != "",
 	}
 	sess := &managedSession{
 		journal: j,
@@ -1510,8 +1515,14 @@ func (s *Server) resolveAgentCommand(req CreateSessionRequest) (string, []string
 		switch agent {
 		case "claude-code":
 			program, args = "claude", append([]string(nil), req.Args...)
+			if req.SkipPermissions {
+				args = append([]string{"--dangerously-skip-permissions"}, args...)
+			}
 		case "codex":
 			program, args = "codex", append([]string(nil), req.Args...)
+			if req.SkipPermissions {
+				args = append([]string{"--dangerously-bypass-approvals-and-sandbox"}, args...)
+			}
 		case "cursor-agent":
 			program, args = "cursor-agent", append([]string(nil), req.Args...)
 		case "antigravity":

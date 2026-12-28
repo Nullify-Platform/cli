@@ -111,7 +111,7 @@ func withoutUserinfo(proxy string) string {
 }
 
 // GuestBackends are the agent backends a guest daemon runs.
-var GuestBackends = []string{AgentNullify, "claude-code"}
+var GuestBackends = []string{AgentNullify, "claude-code", "codex"}
 
 // ErrGuestConfig means the guest environment or session file is not valid.
 var ErrGuestConfig = errors.New("invalid sandbox guest configuration")
@@ -125,16 +125,17 @@ const guestEndCheck = time.Second
 
 // GuestStart is the session start request in the guest's session file.
 type GuestStart struct {
-	SessionID string            `json:"sessionId"`
-	Mode      string            `json:"mode"`
-	Backend   string            `json:"backend"`
-	Model     string            `json:"model,omitempty"`
-	Prompt    string            `json:"prompt"`
-	Title     string            `json:"title,omitempty"`
-	Repo      agentwire.RepoRef `json:"repo"`
-	Providers []string          `json:"providers"`
-	Snapshot  bool              `json:"snapshot"`
-	ExpiresAt time.Time         `json:"expiresAt"`
+	SkipPermissions bool              `json:"skipPermissions,omitempty"`
+	SessionID       string            `json:"sessionId"`
+	Mode            string            `json:"mode"`
+	Backend         string            `json:"backend"`
+	Model           string            `json:"model,omitempty"`
+	Prompt          string            `json:"prompt"`
+	Title           string            `json:"title,omitempty"`
+	Repo            agentwire.RepoRef `json:"repo"`
+	Providers       []string          `json:"providers"`
+	Snapshot        bool              `json:"snapshot"`
+	ExpiresAt       time.Time         `json:"expiresAt"`
 }
 
 // Guest is the configuration of a daemon in a sandbox guest. Every address
@@ -225,6 +226,8 @@ func readGuestStart(path string) (GuestStart, error) {
 		return GuestStart{}, fmt.Errorf("%w: session id %q", ErrGuestConfig, start.SessionID)
 	case !slices.Contains(GuestBackends, start.Backend):
 		return GuestStart{}, fmt.Errorf("%w: a sandbox guest does not run the %q backend", ErrGuestConfig, start.Backend)
+	case start.Backend == "codex" && !slices.Equal(start.Providers, []string{ProviderOpenAI}):
+		return GuestStart{}, fmt.Errorf("%w: codex requires the OpenAI relay", ErrGuestConfig)
 	case !slices.Contains(agentwire.Modes, start.Mode):
 		return GuestStart{}, fmt.Errorf("%w: mode %q", ErrGuestConfig, start.Mode)
 	}
@@ -237,15 +240,16 @@ func guestLocalID(sessionID string) string { return "nl-" + strings.ToLower(sess
 // model calls to the anthropic relay, and no provider key reaches it.
 func (g Guest) sessionRequest() CreateSessionRequest {
 	req := CreateSessionRequest{
-		ID:           guestLocalID(g.Start.SessionID),
-		Agent:        g.Start.Backend,
-		WorkDir:      g.Workspace,
-		Prompt:       g.Start.Prompt,
-		RemoteID:     g.Start.SessionID,
-		LinkInstance: guestLinkInstance,
-		Title:        g.Start.Title,
-		Mode:         g.Start.Mode,
-		Model:        g.Start.Model,
+		ID:              guestLocalID(g.Start.SessionID),
+		Agent:           g.Start.Backend,
+		SkipPermissions: g.Start.SkipPermissions,
+		WorkDir:         g.Workspace,
+		Prompt:          g.Start.Prompt,
+		RemoteID:        g.Start.SessionID,
+		LinkInstance:    guestLinkInstance,
+		Title:           g.Start.Title,
+		Mode:            g.Start.Mode,
+		Model:           g.Start.Model,
 		Env: map[string]string{
 			"ANTHROPIC_API_KEY":       "",
 			"ANTHROPIC_AUTH_TOKEN":    "",
@@ -255,6 +259,11 @@ func (g Guest) sessionRequest() CreateSessionRequest {
 			"GEMINI_API_KEY":          "",
 			"GOOGLE_API_KEY":          "",
 		},
+	}
+	if req.Agent == "codex" {
+		req.Env["OPENAI_BASE_URL"] = strings.TrimRight(g.ModelURLs[ProviderOpenAI], "/") + "/v1"
+		req.Env["OPENAI_API_KEY"] = guestRelayToken
+		req.Env["CODEX_API_KEY"] = guestRelayToken
 	}
 	if anthropic, ok := g.ModelURLs[ProviderAnthropic]; ok && req.Agent == "claude-code" {
 		req.Env["ANTHROPIC_BASE_URL"] = anthropic

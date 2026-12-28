@@ -160,7 +160,10 @@ func (l *ChromeLauncher) OpenPort(ctx context.Context, port int, emit func([]byt
 	if port < 1 || port > 65535 {
 		return nil, errBadPort
 	}
-	targetURL := "http://127.0.0.1:" + strconv.Itoa(port)
+	return l.openBrowser(ctx, "http://127.0.0.1:"+strconv.Itoa(port), false, emit, ended)
+}
+
+func (l *ChromeLauncher) openBrowser(ctx context.Context, targetURL string, interactive bool, emit func([]byte), ended func()) (StreamSource, error) {
 	var (
 		dir        string
 		persistent bool
@@ -213,7 +216,7 @@ func (l *ChromeLauncher) OpenPort(ctx context.Context, port int, emit func([]byt
 		_ = cmd.Wait()
 		removeProfile()
 	}
-	sc := newScreencast(false, emit, time.Now)
+	sc := newScreencast(interactive, emit, time.Now)
 	sc.conn = cdp.NewConn(chromeOut, chromeIn, sc.event)
 	sc.cleanup = cleanup
 	var target struct {
@@ -233,8 +236,8 @@ func (l *ChromeLauncher) OpenPort(ctx context.Context, port int, emit func([]byt
 }
 
 // Attach finds the DevTools endpoint among ports and screencasts one of its
-// pages. It never opens a page or a URL, and it leaves the browser running
-// when the stream ends.
+// pages. If the session has no browser and no page was requested, it opens
+// a blank browser with a temporary profile for this stream.
 func (l *ChromeLauncher) Attach(ctx context.Context, ports []int, page func() string, interactive bool, emit func([]byte), ended func()) (StreamSource, error) {
 	for _, port := range ports {
 		sc := newScreencast(interactive, emit, time.Now)
@@ -260,6 +263,10 @@ func (l *ChromeLauncher) Attach(ctx context.Context, ports []int, page func() st
 		go sc.inputLoop()
 		go sc.follow(fctx, page, want)
 		return sc, nil
+	}
+	if l.Path != "" && page() == "" {
+		ephemeral := ChromeLauncher{Path: l.Path}
+		return ephemeral.openBrowser(ctx, "about:blank", interactive, emit, ended)
 	}
 	return nil, ErrNoSessionBrowser
 }

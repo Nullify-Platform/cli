@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -468,4 +469,65 @@ func TestLinkCleansPendingOnAcksAndSentRequestsOnAnswer(t *testing.T) {
 	require.NotContains(t, c.pending, cancelEnvID)
 	require.NotContains(t, c.sentCancels, cancelKey)
 	require.False(t, link.wasRequestSent(cancelKey))
+}
+
+func TestBlankBrowserFallbackUsesOnlyTemporaryProfile(t *testing.T) {
+	base := t.TempDir()
+	launcher := ChromeLauncher{Path: filepath.Join(base, "absent"), Profile: "persistent", ProfileBaseDir: base}
+	_, err := launcher.Attach(t.Context(), nil, func() string { return "target" }, true, func([]byte) {}, func() {})
+	require.ErrorIs(t, err, ErrNoSessionBrowser)
+	_, err = launcher.Attach(t.Context(), nil, func() string { return "" }, true, func([]byte) {}, func() {})
+	require.ErrorContains(t, err, "start browser")
+	require.NoDirExists(t, filepath.Join(base, "persistent"))
+}
+
+func TestLinkReplaysAfterMissingOrRejectedEventAck(t *testing.T) {
+	for _, scenario := range []string{"gap", "timeout", "error"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newFakeNullify(t)
+			f.autoAck = false
+			var helloCount atomic.Int32
+			f.helloOK = func(h agentwire.Hello) agentwire.HelloOK {
+				sessions := acceptAll(h)
+				if helloCount.Add(1) > 1 {
+					sessions[0].AckedSeq = 17
+				}
+				return agentwire.HelloOK{HostID: "host-1", Sessions: sessions, Limits: agentwire.LinkLimits{SyncLevel: agentwire.SyncFull}}
+			}
+			local := newFakeLocal([]Session{{LocalID: "work", RemoteID: "remote", Status: agentwire.StatusRunning, LastSeq: 374}}, map[string][]Item{"work": items(epochA, 1, 374)})
+			link := newTestLink(t, f, local, testEnrolment(KindServer, ""), Config{SyncLevel: agentwire.SyncFull}, nil)
+			var elapsed atomic.Int64
+			link.opts.Now = func() time.Time { return time.Now().Add(time.Duration(elapsed.Load())) }
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- link.Run(ctx) }()
+			defer func() { cancel(); <-done }()
+			first := f.waitFor(agentwire.TypeEvents, 1)[0]
+			switch scenario {
+			case "gap":
+				f.ack("remote", epochA, 17)
+			case "timeout":
+				elapsed.Store(int64(eventAckTimeout + time.Second))
+				link.Wake()
+			case "error":
+				f.mu.Lock()
+				ws := f.conn
+				f.mu.Unlock()
+				f.reply(ctx, ws, agentwire.TypeError, "", agentwire.Error{Code: agentwire.ErrorCodeInvalid, Message: "rejected", RefID: first.ID})
+			}
+			f.waitFor(agentwire.TypeHello, 1)
+			for next := int64(18); next <= 374; {
+				events, err := decodeBody[agentwire.Events](f.waitFor(agentwire.TypeEvents, 1)[0])
+				require.NoError(t, err)
+				require.Equal(t, next, events.FromSeq)
+				next += int64(len(events.Items))
+				f.ack("remote", epochA, next-1)
+			}
+			require.Eventually(t, func() bool {
+				local.mu.Lock()
+				defer local.mu.Unlock()
+				return local.acked["work"].Seq == 374
+			}, time.Second, 10*time.Millisecond)
+		})
+	}
 }
