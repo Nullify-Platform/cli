@@ -107,13 +107,14 @@ func TestTalkSingleTurnAndJSON(t *testing.T) {
 		return &talkRuntime{agent: agent}, nil
 	}
 
-	var out bytes.Buffer
+	var out, status bytes.Buffer
 	cmd := newTalkCmd()
 	cmd.SetOut(&out)
-	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetErr(&status)
 	cmd.SetArgs([]string{"list my sessions", "--json"})
 	require.NoError(t, cmd.ExecuteContext(context.Background()))
 
+	require.NotContains(t, status.String(), "Thinking…")
 	var parsed topagent.TurnResult
 	require.NoError(t, json.Unmarshal(out.Bytes(), &parsed))
 	require.Equal(t, "You have 2 running sessions.", parsed.Text)
@@ -168,6 +169,7 @@ func TestTalkREPLVoiceBargeInClearAndSTTFallback(t *testing.T) {
 	cmd.SetArgs([]string{"--voice"})
 	require.NoError(t, cmd.ExecuteContext(context.Background()))
 
+	require.Contains(t, errOut.String(), "Thinking…")
 	require.Contains(t, out.String(), "First **voice** answer.")
 	require.Contains(t, out.String(), "heard> dictated prompt")
 	require.Contains(t, out.String(), "Second dictated answer.")

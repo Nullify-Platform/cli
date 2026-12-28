@@ -97,7 +97,17 @@ func (m model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return runResume(m, "")
 	case "f5", "alt+f":
 		return m.toggleFleet()
+	case "f6":
+		if m.opts.Assistant != nil && m.opts.Connect == nil {
+			return runAssistant(m, "")
+		}
 	case "esc":
+		if m.assistant != nil && m.assistant.dictating {
+			m.assistant.cancel()
+			m.assistant = nil
+			m.setHint("Dictation cancelled.")
+			return m, nil
+		}
 		if m.home.open && m.input.Value() == "" {
 			m.home.open = false
 			return m, nil

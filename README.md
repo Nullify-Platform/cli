@@ -268,6 +268,13 @@ You can type and edit a prompt while the full-screen chat connects in the backgr
 
 ### Talk and dictate
 
+In the chat TUI, press **F6** with an empty draft or enter `/assistant` or
+`/talk` to start a question. With `NULLIFY_STT_CMD` configured, enter
+`/assistant voice` or `/talk voice` to dictate. Press **Esc** to cancel
+dictation. Review the transcript in the draft and press **Enter** to send.
+
+In the standalone `nullify talk` command, dictation works differently.
+
 Use `nullify talk --voice` for spoken replies, or enter `/voice on` during
 `nullify talk`. Use `/voice off` to return to typing. You can type a message
 even when spoken replies are on.

@@ -618,6 +618,12 @@ func (m model) footerView() string {
 		right = m.theme.Error.Render("✗ disconnected") + m.theme.Muted.Render(" · /reconnect")
 	}
 
+	if m.opts.Assistant != nil && m.assistant == nil && m.canPoint() && m.input.Value() == "" {
+		const shortcut = "F6 Assistant · "
+		if ansi.StringWidth(left)+ansi.StringWidth(right)+ansi.StringWidth(shortcut)+3 <= width {
+			right = m.theme.Muted.Render(shortcut) + right
+		}
+	}
 	gap := width - ansi.StringWidth(left) - ansi.StringWidth(right) - 2
 	if gap < 1 {
 		if room := width - ansi.StringWidth(right) - 3; room > 8 {
