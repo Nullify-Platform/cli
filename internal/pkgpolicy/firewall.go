@@ -12,6 +12,22 @@ import (
 	"github.com/nullify-platform/cli/internal/apierror"
 )
 
+const disabledReason = "package_firewall_disabled"
+
+// PackagePolicyProblem explains how to restore package checks without printing a server response.
+func PackagePolicyProblem(err error) string {
+	switch {
+	case errors.Is(err, ErrNoPolicy):
+		return "Package firewall is disabled for this workspace. Ask your Nullify administrator to check the package firewall entitlement."
+	case errors.Is(err, ErrNoFirewall):
+		return "The package firewall endpoint is unavailable on this server. Check the Nullify host and ask your administrator to verify the server version."
+	case errors.Is(err, ErrAccessRefused):
+		return "Access to package checks was denied. Run 'nullify auth login' for the correct workspace and ask your administrator to verify your permissions."
+	default:
+		return "Cannot read the package policy. Check workspace access and connectivity."
+	}
+}
+
 // OpenRequest is the user's own open exception request for a package version.
 type OpenRequest struct {
 	RequestID string `json:"requestId"`
@@ -63,7 +79,6 @@ func (a APIExplainer) Explain(ctx context.Context, e Ecosystem, name, version st
 		Ecosystem: &ecosystem, Name: &name, Version: &version,
 	})
 
-	const disabledReason = "package_firewall_disabled"
 	var apiErr *apierror.APIError
 	switch {
 	case errors.As(err, &apiErr) && apiErr.IsRouteMissing():

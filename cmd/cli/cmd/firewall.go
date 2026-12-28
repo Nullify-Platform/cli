@@ -422,12 +422,9 @@ func firewallPolicies(ctx context.Context) []routingCheck {
 	go func() {
 		defer wg.Done()
 		policy, pErr := gitfirewall.FetchPolicyCached(ctx, auth.APIClient())
-		switch {
-		case errors.Is(pErr, gitfirewall.ErrUnavailable):
-			git.Detail = "This server does not offer Developer firewall checks for Git"
-		case pErr != nil:
+		if pErr != nil {
 			git.Detail = chat.SafeLine(pErr.Error())
-		default:
+		} else {
 			hardBlock, blockOverride, warnCount, auditCount, offCount := policy.RuleBreakdown()
 			git.OK = hardBlock+blockOverride > 0
 			git.Detail = fmt.Sprintf(
@@ -447,13 +444,7 @@ func firewallPolicies(ctx context.Context) []routingCheck {
 		defer wg.Done()
 		if pErr := newPackageChecker(ctx, io.Discard, 0).Probe(ctx); pErr != nil {
 			packages.OK = false
-			packages.Detail = "Cannot read the package policy. Check workspace access and connectivity"
-			switch {
-			case errors.Is(pErr, pkgpolicy.ErrNoPolicy):
-				packages.Detail = "Ask a security administrator to enable a package policy in Developer firewall"
-			case errors.Is(pErr, pkgpolicy.ErrAccessRefused), errors.Is(pErr, pkgpolicy.ErrNoFirewall):
-				packages.Detail = chat.SafeLine(pErr.Error())
-			}
+			packages.Detail = pkgpolicy.PackagePolicyProblem(pErr)
 		} else if c, clientErr := orgAPIClient(ctx, auth, auth.QueryParams); clientErr == nil {
 			if settings, sErr := pkgpolicy.FetchPolicySettingsCached(ctx, c); sErr == nil {
 				packages.Detail = fmt.Sprintf(
@@ -463,6 +454,9 @@ func firewallPolicies(ctx context.Context) []routingCheck {
 				if settings.VulnBlockSeverity != "" {
 					packages.Detail += fmt.Sprintf(", vulnBlockSeverity=%s", settings.VulnBlockSeverity)
 				}
+			} else if errors.Is(sErr, pkgpolicy.ErrNoPolicy) || errors.Is(sErr, pkgpolicy.ErrNoFirewall) {
+				packages.OK = false
+				packages.Detail = pkgpolicy.PackagePolicyProblem(sErr)
 			}
 		}
 	}()
@@ -617,16 +611,16 @@ func collectFirewallStatus(ctx context.Context, f userFirewall) firewallStatusOu
 					pkgSt.VulnBlockSeverity = settings.VulnBlockSeverity
 				} else if errors.Is(sErr, pkgpolicy.ErrAccessRefused) {
 					if err := newPackageChecker(pCtx, io.Discard, 0).Probe(pCtx); err != nil {
-						pkgSt.Detail = chat.SafeLine(err.Error())
+						pkgSt.Detail = pkgpolicy.PackagePolicyProblem(err)
 					} else {
 						pkgSt.Available = true
 						pkgSt.Detail = "Package checks available. Policy settings require additional permissions."
 					}
 				} else {
-					pkgSt.Detail = sErr.Error()
+					pkgSt.Detail = pkgpolicy.PackagePolicyProblem(sErr)
 				}
 			} else {
-				pkgSt.Detail = cErr.Error()
+				pkgSt.Detail = pkgpolicy.PackagePolicyProblem(cErr)
 			}
 		}()
 		wg.Wait()
@@ -677,7 +671,7 @@ func writeFirewallStatus(out io.Writer, st firewallStatusOutput, asJSON bool) er
 	} else if st.GitPolicy != nil {
 		fmt.Fprintf(out, "Git Policy:      unavailable (%s)\n", chat.SafeLine(st.GitPolicy.Detail))
 	} else {
-		fmt.Fprintln(out, "Git Policy:      not signed in")
+		fmt.Fprintln(out, "Git Policy:      Run 'nullify auth login' with your personal account to check Git rules.")
 	}
 	if st.PackagePolicy != nil && st.PackagePolicy.Available && st.PackagePolicy.Detail != "" {
 		fmt.Fprintf(out, "Package Policy:  %s\n", chat.SafeLine(st.PackagePolicy.Detail))
@@ -690,7 +684,7 @@ func writeFirewallStatus(out io.Writer, st firewallStatusOutput, asJSON bool) er
 	} else if st.PackagePolicy != nil {
 		fmt.Fprintf(out, "Package Policy:  unavailable (%s)\n", chat.SafeLine(st.PackagePolicy.Detail))
 	} else {
-		fmt.Fprintln(out, "Package Policy:  not signed in")
+		fmt.Fprintln(out, "Package Policy:  Run 'nullify auth login' with your personal account to check package rules.")
 	}
 	return nil
 }

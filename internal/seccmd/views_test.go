@@ -316,13 +316,12 @@ func TestDoctorPackageFirewall(t *testing.T) {
 		want DoctorCheck
 	}{
 		{name: "a decision", want: DoctorCheck{Name: "Developer firewall (packages)", OK: true, Detail: "The Developer firewall package service responded."}},
-		{name: "no package policy", err: pkgpolicy.ErrNoPolicy, want: DoctorCheck{Name: "Developer firewall (packages)", OK: true,
-			Detail: "Your organisation has no package policy, so packages are not checked."}},
+		{name: "no package policy", err: pkgpolicy.ErrNoPolicy, want: DoctorCheck{Name: "Developer firewall (packages)",
+			Detail: "Package firewall is disabled for this workspace. Ask your Nullify administrator to check the package firewall entitlement."}},
 		{name: "no package firewall route", err: pkgpolicy.ErrNoFirewall, want: DoctorCheck{Name: "Developer firewall (packages)",
-			Detail: "This Nullify server does not offer Developer firewall package checks, so packages are not checked."}},
+			Detail: "The package firewall endpoint is unavailable on this server. Check the Nullify host and ask your administrator to verify the server version."}},
 		{name: "access refused", err: fmt.Errorf("%w: Nullify %w (HTTP 403)", pkgpolicy.ErrFirewall, pkgpolicy.ErrAccessRefused),
-			want: DoctorCheck{Name: "Developer firewall (packages)", Detail: "Nullify refused access to the package policy: the package policy could not be read: " +
-				"Nullify refused access (HTTP 403). Run nullify auth login and choose the right organisation."}},
+			want: DoctorCheck{Name: "Developer firewall (packages)", Detail: "Access to package checks was denied. Run 'nullify auth login' for the correct workspace and ask your administrator to verify your permissions."}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
