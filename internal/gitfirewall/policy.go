@@ -131,6 +131,9 @@ func FetchPolicy(ctx context.Context, client *api.Client) (Policy, error) {
 	if errors.As(err, &apiErr) && apiErr.IsRouteMissing() {
 		return Policy{}, ErrUnavailable
 	}
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden {
+		return Policy{}, errors.New("Git firewall access denied (HTTP 403). Check your sign-in and workspace access. Ask your administrator to confirm your role and firewall subscription")
+	}
 	if err != nil {
 		return Policy{}, errors.New("cannot load the Git firewall policy. Check your sign-in and workspace access")
 	}
@@ -201,9 +204,6 @@ func decodePolicy(data []byte) (Policy, error) {
 	if p.Kind != "git-firewall-policy" || p.Version != 1 || len(p.Owners) > 4096 || len(p.Domains) > 2048 {
 		return Policy{}, errPolicy
 	}
-	if p.Secrets == BlockWithOverride || p.Integrity == BlockWithOverride {
-		return Policy{}, errPolicy
-	}
 	for _, mode := range p.modes() {
 		if !mode.Valid() {
 			return Policy{}, errPolicy
@@ -234,7 +234,16 @@ func decodePolicy(data []byte) (Policy, error) {
 			return Policy{}, errPolicy
 		}
 	}
-	return p, nil
+	return p.withRequiredBlocks(), nil
+}
+
+func (p Policy) withRequiredBlocks() Policy {
+	p.Secrets = Block
+	p.Incomplete = Block
+	if p.Integrity == BlockWithOverride {
+		p.Integrity = Block
+	}
+	return p
 }
 
 func entries(value string) []string {

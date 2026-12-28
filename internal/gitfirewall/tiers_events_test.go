@@ -21,6 +21,7 @@ func TestDecodePolicyV2AndV1BackwardCompat(t *testing.T) {
 	p.Revision = 12
 	p.CodeVulns = BlockWithOverride
 	p.Secrets = Block
+	p.Incomplete = Block
 	p.Automation = Audit
 	p.Dependencies = Warn
 	p.VulnMinSeverity = "high"
@@ -34,11 +35,11 @@ func TestDecodePolicyV2AndV1BackwardCompat(t *testing.T) {
 	require.Equal(t, p, decoded)
 
 	block, blockOverride, warn, audit, off := decoded.RuleBreakdown()
-	require.Equal(t, 1, block)
+	require.Equal(t, 2, block)
 	require.Equal(t, 1, blockOverride)
 	require.Equal(t, 1, warn)
 	require.Equal(t, 1, audit)
-	require.Equal(t, 8, off)
+	require.Equal(t, 7, off)
 
 	// V1 policy omitting codeVulns and extra fields decodes cleanly with CodeVulns defaulting to Off.
 	v1Raw := []byte(`{"revision":3,"policy":{"version":1,"kind":"git-firewall-policy","owners":"","domains":"","destination":"off","signatures":"off","author":"off","committer":"off","protectedRefs":"off","secrets":"block","dependencies":"off","packages":"off","integrity":"off","automation":"off","incomplete":"off"}}`)
@@ -139,10 +140,10 @@ func TestReportDecisionEventsAndFailClosedOverride(t *testing.T) {
 		WarnFindings:    []Finding{{"dependencies", "warn note"}},
 		BlockedFindings: []Finding{
 			{"codeVulns", "eval detected"},
-			{"secrets", "possible token"},
+			{"protectedRefs", "protected branch"},
 		},
-		BlockedRules:     []string{"codeVulns", "secrets"},
-		OverridableRules: []string{"codeVulns", "secrets"},
+		BlockedRules:     []string{"codeVulns", "protectedRefs"},
+		OverridableRules: []string{"codeVulns", "protectedRefs"},
 	}
 	updates := []Update{{Old: "0000000000000000000000000000000000000000", New: "abcdef1234567890abcdef1234567890abcdef12", Ref: "refs/heads/main"}}
 	overridden, err := ReportDecisionEvents(t.Context(), client, policy, "push", "github.com/acme/app", updates, decision, "emergency hotfix INC-42")
@@ -169,9 +170,9 @@ func TestReportDecisionEventsAndFailClosedOverride(t *testing.T) {
 	require.Equal(t, "eval detected", received[2].Summary)
 
 	require.Equal(t, "override", received[3].Action)
-	require.Equal(t, "secrets", received[3].Rule)
+	require.Equal(t, "protectedRefs", received[3].Rule)
 	require.Equal(t, "emergency hotfix INC-42", received[3].OverrideReason)
-	require.Equal(t, "possible token", received[3].Summary)
+	require.Equal(t, "protected branch", received[3].Summary)
 
 	// Verify wire keys match monorepo RecordGitFirewallEventInput (no legacy phase/rules fields).
 	for _, body := range rawBodies {
@@ -351,7 +352,7 @@ func TestSecretTriageUnavailableRespectsBlockWithOverride(t *testing.T) {
 		}
 	})
 
-	t.Run("overridable rule with incomplete fallback respects block_with_override", func(t *testing.T) {
+	t.Run("incomplete check stays non-overridable", func(t *testing.T) {
 		pushDir, base, _, tip := historyFixture(t)
 		updates := []Update{{Old: base, New: tip, Ref: "refs/heads/feature/triage"}}
 
@@ -363,8 +364,9 @@ func TestSecretTriageUnavailableRespectsBlockWithOverride(t *testing.T) {
 			return []Finding{{Rule: "incomplete", Message: "dependency check timed out"}}, nil
 		})
 		require.True(t, res.Blocked)
-		require.True(t, res.OverridableOnly)
-		require.Equal(t, []string{"incomplete"}, res.OverridableRules)
+		require.False(t, res.OverridableOnly)
+		require.Empty(t, res.OverridableRules)
+		require.Equal(t, []string{"incomplete"}, res.BlockedRules)
 	})
 
 	t.Run("push evaluate secrets=block incomplete=off stays hard block", func(t *testing.T) {
@@ -379,4 +381,13 @@ func TestSecretTriageUnavailableRespectsBlockWithOverride(t *testing.T) {
 		require.True(t, res.Blocked)
 		require.False(t, res.OverridableOnly)
 	})
+}
+
+func TestGitEventsNeverOverrideRequiredBlocks(t *testing.T) {
+	for _, rule := range []string{"secrets", "integrity", "incomplete"} {
+		d := Decision{Blocked: true, OverridableOnly: true, OverridableRules: []string{rule}}
+		overridden, err := ReportDecisionEvents(t.Context(), nil, offPolicy(), "push", "", nil, d, "emergency release")
+		require.ErrorContains(t, err, "cannot override")
+		require.False(t, overridden)
+	}
 }

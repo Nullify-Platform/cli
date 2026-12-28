@@ -320,3 +320,16 @@ func TestGitHookBypassGuard(t *testing.T) {
 		})
 	}
 }
+
+func TestGitFirewallBlocksShellBeforeExecution(t *testing.T) {
+	x, _ := newTestExecutor(t, fixture{user: map[string][]string{"allow": {"Bash(*)"}}})
+	x.SetGuards(Guards{Git: func(_ context.Context, command, cwd string) (pkgpolicy.Gate, string) {
+		require.Equal(t, "git push", command)
+		require.NotEmpty(t, cwd)
+		return pkgpolicy.GateDeny, "Git firewall requires workspace access"
+	}})
+	res := x.Handle(t.Context(), Call{ID: "policy", Name: "shell", Input: json.RawMessage(`{"command":"git push"}`)}, nil, nil)
+	require.Equal(t, OutcomeDenied, res.Outcome)
+	require.False(t, res.Ran)
+	require.Contains(t, res.Output, "workspace access")
+}

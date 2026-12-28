@@ -25,7 +25,7 @@ import (
 )
 
 func init() {
-	group := &cobra.Command{Use: "firewall", Short: "Route Git and package managers through Nullify for this user"}
+	group := &cobra.Command{Use: "firewall", Short: "Set up and check the Developer firewall for Git and package managers"}
 	setupCmd := &cobra.Command{
 		Use:     "setup",
 		Aliases: []string{"install"},
@@ -425,7 +425,9 @@ func firewallPolicies(ctx context.Context) []routingCheck {
 		switch {
 		case errors.Is(pErr, gitfirewall.ErrUnavailable):
 			git.Detail = "The Git firewall is not available on this Nullify server yet"
-		case pErr == nil:
+		case pErr != nil:
+			git.Detail = chat.SafeLine(pErr.Error())
+		default:
 			hardBlock, blockOverride, warnCount, auditCount, offCount := policy.RuleBreakdown()
 			git.OK = hardBlock+blockOverride > 0
 			git.Detail = fmt.Sprintf(

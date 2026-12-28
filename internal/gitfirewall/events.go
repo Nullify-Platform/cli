@@ -302,6 +302,9 @@ func ReportDecisionEvents(
 		if len(rules) == 0 {
 			rules = rulesOfFindings(decision.BlockedFindings)
 		}
+		if len(rules) == 0 || slices.ContainsFunc(rules, func(rule string) bool { return !approvableRule(rule) }) {
+			return false, errors.New("the Git firewall cannot override this rule")
+		}
 		for _, rule := range rules {
 			postErr := PostEvent(ctx, client, Event{
 				Repository:     repository,

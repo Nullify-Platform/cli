@@ -71,7 +71,9 @@ func (a APIExplainer) Explain(ctx context.Context, e Ecosystem, name, version st
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound &&
 		apiErr.ContextReason() == disabledReason:
 		return Decision{}, ErrNoPolicy
-	case errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden):
+	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden:
+		return Decision{}, fmt.Errorf("%w: Nullify %w (HTTP 403). Check your organisation and ask your administrator to confirm your role and firewall subscription", ErrFirewall, ErrAccessRefused)
+	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized:
 		return Decision{}, fmt.Errorf("%w: Nullify %w (HTTP %d); check that you are signed in to the right organisation",
 			ErrFirewall, ErrAccessRefused, apiErr.StatusCode)
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest:

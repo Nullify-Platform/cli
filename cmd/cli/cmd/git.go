@@ -231,11 +231,11 @@ func tryPersonalGitPushPolicy(ctx context.Context, cmd *cobra.Command, repo stri
 	}
 	client := authCtx.APIClient()
 	p, err := gitfirewall.FetchPolicyCached(checkCtx, client)
-	if err != nil {
-		if errors.Is(err, gitfirewall.ErrUnavailable) {
-			return false, nil
-		}
+	if errors.Is(err, gitfirewall.ErrUnavailable) {
 		return false, nil
+	}
+	if err != nil {
+		return true, networkError("%w", err)
 	}
 	if !p.HasActiveRules() {
 		return false, nil
@@ -444,12 +444,16 @@ func currentGitRepoCanonical(ctx context.Context) string {
 	if err != nil {
 		return ""
 	}
-	if out, err := exec.CommandContext(ctx, bin, "remote", "get-url", "origin").Output(); err == nil {
+	return gitRepoCanonical(ctx, bin, ".")
+}
+
+func gitRepoCanonical(ctx context.Context, bin, dir string) string {
+	if out, err := exec.CommandContext(ctx, bin, "-C", dir, "remote", "get-url", "origin").Output(); err == nil {
 		if canonical := gitfirewall.Repository(strings.TrimSpace(string(out))); canonical != "" {
 			return canonical
 		}
 	}
-	if out, err := exec.CommandContext(ctx, bin, "rev-parse", "--show-toplevel").Output(); err == nil {
+	if out, err := exec.CommandContext(ctx, bin, "-C", dir, "rev-parse", "--show-toplevel").Output(); err == nil {
 		top := strings.TrimSpace(string(out))
 		if base := filepath.Base(top); base != "" && base != "." && base != string(filepath.Separator) {
 			return base

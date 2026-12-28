@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -244,6 +245,16 @@ func TestAuditIntegrations(t *testing.T) {
 		wantItems         []string
 		hostedUnavailable bool
 	}{
+		{name: "claude code missing Git hook", target: "claude-code",
+			files: map[string]string{"claude/managed-settings.d/50-nullify.json": strings.ReplaceAll(readKit("claude-code-50-nullify.json"), "git check-hook", "version"),
+				"claude/managed-mcp.json": readKit("claude-code-managed-mcp.json")},
+			wantStatus: StatusDrift},
+		{name: "codex missing Git hook", target: "codex",
+			files:      map[string]string{"codex/requirements.toml": strings.ReplaceAll(readKit("codex-requirements.toml"), "git check-hook", "version")},
+			wantStatus: StatusDrift},
+		{name: "cursor missing Git hook", target: "cursor",
+			files:      map[string]string{"cursor/hooks.json": strings.ReplaceAll(readKit("cursor-hooks.json"), "git check-hook", "version")},
+			wantStatus: StatusDrift},
 		{name: "claude code with the kit's drop-in and MCP file", target: "claude-code",
 			files: map[string]string{"claude/managed-settings.d/50-nullify.json": readKit("claude-code-50-nullify.json"),
 				"claude/managed-mcp.json": readKit("claude-code-managed-mcp.json")},

@@ -632,7 +632,7 @@ func chatHomeWidgets(clientFn func(context.Context) (*api.Client, error), fleet 
 			sections := []tui.HomeSection{
 				{
 					Command: "firewall",
-					Label:   "Local firewall",
+					Label:   "Developer firewall",
 					Summary: localFirewallSummary(),
 				},
 			}

@@ -21,6 +21,14 @@ type = "command"
 command = "/opt/nullify/bin/nullify packages check --hook codex"
 timeout = 30
 
+[[hooks.PreToolUse]]
+matcher = "^Bash$"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "/opt/nullify/bin/nullify git check-hook --hook codex"
+timeout = 30
+
 # Scan the files that the agent changed for secrets.
 [[hooks.PostToolUse]]
 matcher = "^apply_patch$"

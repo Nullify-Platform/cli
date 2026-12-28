@@ -422,7 +422,7 @@ Use `/inbox <id>` or `/campaigns <id>` to read a specific item and `/activity` f
 
 For local changes, use `/review --staged` or `/review --base main -- src/` in a trusted folder. Use `nullify findings --all` to include findings outside the current repository. `nullify fix --wait-for-pr` waits for a pull request opened by the fix run. The older `--create-pr` flag has the same effect. `nullify scan start` starts a cloud scan and accepts no positional arguments. Use `nullify scan runs --type sast` to inspect past SAST runs.
 
-## Personal firewall setup
+## Developer firewall setup
 
 Run these commands from your usual shell with native Git and your package managers installed.
 
@@ -475,7 +475,12 @@ direct registry downloads and Git host rules that restrict uploads. Use the
 ## Git firewall
 
 Install native Git and sign in with `nullify auth login`. Enable the workspace
-policy in Git firewall settings. A workspace with no saved policy has all rules off.
+policy in Git firewall settings. The Developer firewall blocks secrets and
+incomplete checks even on the initial policy revision. An administrator
+can configure additional Git rules. A secret, integrity or incomplete
+check block cannot be overridden or approved. If you receive HTTP 403,
+confirm the selected organization and ask your administrator to check
+your role and firewall subscription.
 
 ```bash
 nullify git status
@@ -514,7 +519,8 @@ nullify git --approval <request-id> push origin HEAD
 On managed devices, pin `host` and `org` and include `pre-push` in
 [`requiredGuardrails.gitHooks`](docs/managed-settings.md). Install or refresh the
 hook in each repository. The managed hook runs the firewall. A personal
-installation keeps the existing `nullify review` check. Existing shell hooks
+hook uses the workspace policy when signed in and falls back to
+`nullify review` without a login or on a server without a policy route. Existing shell hooks
 receive their original arguments and input after checks pass.
 
 Local hooks can be bypassed. Restrict direct writes at your Git host and network

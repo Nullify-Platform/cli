@@ -1,3 +1,8 @@
+### Changed
+
+- The Developer firewall always blocks Git secrets and incomplete checks, including for older policy revisions. A secret, integrity or incomplete check block cannot receive an override or approval.
+- Local chat and managed Claude Code, Codex and Cursor hooks check Git operations before execution. Regenerate the settings with `nullify integrate all --managed --print`, deploy them, and check for missing hooks with `nullify doctor --managed`.
+
 ### Fixed
 
 - Package launchers stop recognized installs when a check cannot finish. They previously allowed some installs after a warning. Sign in, verify access with `nullify firewall doctor`, and retry with a supported source and version.

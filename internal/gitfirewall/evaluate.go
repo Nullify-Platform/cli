@@ -96,7 +96,7 @@ func newDecisionBuilder(p Policy, approval bool) *decisionBuilder {
 
 func (b *decisionBuilder) ruleOverridable(rule string) bool {
 	switch canonicalRuleName(rule) {
-	case "secrets", "integrity":
+	case "secrets", "integrity", "incomplete":
 		return false
 	default:
 		return true

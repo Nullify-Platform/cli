@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/firewallcache"
@@ -25,14 +26,12 @@ func TestGitPolicy(t *testing.T) {
 	require.NoError(t, err)
 	decoded, err := decodePolicy(raw)
 	require.NoError(t, err)
-	require.Equal(t, p, decoded)
+	require.Equal(t, p.withRequiredBlocks(), decoded)
 	for _, replacement := range [][2]string{
 		{`"revision":7`, `"revision":7,"revision":0`},
 		{`"version":1`, `"version":1,"version":1`},
 		{`"version":1`, `"version":2`}, {`"revision":7`, `"revision":-1`},
 		{`"off"`, `"disabled"`}, {`"off"`, `"monitor"`}, {`"secrets":"off"`, `"future":"off"`},
-		{`"secrets":"off"`, `"secrets":"block_with_override"`},
-		{`"integrity":"off"`, `"integrity":"block_with_override"`},
 		{`"github.com/acme"`, `""`}, {"company.example", "*.example"},
 		{"github.com/acme", "github.com/../evil"}, {"git-firewall-policy", "git-firewall-draft"},
 	} {
@@ -66,7 +65,7 @@ func TestGitPolicyFetch(t *testing.T) {
 	client := api.NewClient(strings.TrimPrefix(server.URL, "https://")+"/", "sample", map[string]string{"githubOwnerId": "123"}, api.WithHTTPClient(server.Client()))
 	got, err := FetchPolicy(t.Context(), client)
 	require.NoError(t, err)
-	want := offPolicy()
+	want := offPolicy().withRequiredBlocks()
 	want.OverrideNotifySecurity = true
 	require.Equal(t, want, got)
 	for range 2 {
@@ -105,6 +104,9 @@ func TestGitPolicyFetchUnavailable(t *testing.T) {
 			_, err := FetchPolicy(t.Context(), client)
 			require.Error(t, err)
 			require.Equal(t, tt.unavailable, errors.Is(err, ErrUnavailable))
+			if tt.status == http.StatusForbidden {
+				require.ErrorContains(t, err, "firewall subscription")
+			}
 			if !tt.unavailable {
 				require.Contains(t, err.Error(), "Check your sign-in and workspace access")
 			}
@@ -208,4 +210,31 @@ func TestGitPolicyCache(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(4), gotEnvFresh.Revision)
 	require.Equal(t, int32(4), requests.Load())
+}
+
+func TestRequiredGitBlocksSurviveLegacyPolicyAndCache(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("NULLIFY_FIREWALL_NO_CACHE", "")
+	c := api.NewClient("example.invalid/", "tok", map[string]string{"githubOwnerId": "111"})
+	path, err := firewallcache.Path("git", c)
+	require.NoError(t, err)
+	for _, mode := range []Mode{Off, Audit, Warn, BlockWithOverride, Block} {
+		p := offPolicy()
+		p.Secrets, p.Incomplete, p.Integrity = mode, mode, BlockWithOverride
+		p.OverrideNotifySecurity = true
+		entry := cachedPolicy{Revision: 0, Policy: p}
+		raw, err := json.Marshal(entry)
+		require.NoError(t, err)
+		decoded, err := decodePolicy(raw)
+		require.NoError(t, err)
+		firewallcache.Write(path, "git", entry, time.Now())
+		cached, err := FetchPolicyCached(t.Context(), c)
+		require.NoError(t, err)
+		require.Equal(t, decoded, cached)
+		require.Equal(t, Block, cached.Secrets)
+		require.Equal(t, Block, cached.Incomplete)
+		require.Equal(t, Block, cached.Integrity)
+	}
 }

@@ -407,7 +407,8 @@ func auditIntegration(ctx context.Context, cfg AuditConfig, target string, hoste
 type claudeSettings struct {
 	Hooks map[string][]struct {
 		Hooks []struct {
-			Command string `json:"command"`
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
 		} `json:"hooks"`
 	} `json:"hooks"`
 	AllowedMcpServers []struct {
@@ -429,7 +430,7 @@ func auditClaudeCode(ctx context.Context, p IntegrationPaths, hostedUnavailable 
 	}
 	files = append(files, filepath.Join(p.ClaudeDir, "managed-mcp.json"))
 
-	var commands []string
+	commands := map[string][]string{}
 	mcp := false
 	var problems []string
 	read := func(path string, data []byte) {
@@ -439,10 +440,10 @@ func auditClaudeCode(ctx context.Context, p IntegrationPaths, hostedUnavailable 
 			return
 		}
 		check.Items = append(check.Items, "read "+path)
-		for _, groups := range s.Hooks {
+		for event, groups := range s.Hooks {
 			for _, g := range groups {
 				for _, h := range g.Hooks {
-					commands = append(commands, h.Command)
+					commands[event] = append(commands[event], strings.TrimSpace(h.Command+" "+strings.Join(h.Args, " ")))
 				}
 			}
 		}
@@ -472,8 +473,12 @@ func auditClaudeCode(ctx context.Context, p IntegrationPaths, hostedUnavailable 
 		}
 	}
 
-	for _, want := range []string{"packages check", "secrets scan-file"} {
-		if !slices.ContainsFunc(commands, func(c string) bool { return runsHook(c, want, "claude-code") }) {
+	for _, want := range []string{"packages check", "git check-hook", "secrets scan-file"} {
+		event := "PreToolUse"
+		if want == "secrets scan-file" {
+			event = "PostToolUse"
+		}
+		if !slices.ContainsFunc(commands[event], func(c string) bool { return runsHook(c, want, "claude-code") }) {
 			problems = append(problems, fmt.Sprintf("no managed hook runs 'nullify %s --hook claude-code'", want))
 		}
 	}
@@ -534,17 +539,26 @@ func auditCodex(ctx context.Context, p IntegrationPaths) Check {
 			lines = append(lines, line)
 		}
 	}
-	if !slices.Contains(lines, "[[hooks.PreToolUse]]") || !slices.ContainsFunc(lines, func(line string) bool {
-		return runsHook(line, "packages check", "codex")
-	}) {
-		problems = append(problems, "Codex requirements do not run 'nullify packages check --hook codex' in a [[hooks.PreToolUse]] hook")
+	var preCommands []string
+	inPreTool := false
+	for _, line := range lines {
+		if strings.HasPrefix(line, "[") {
+			inPreTool = line == "[[hooks.PreToolUse.hooks]]"
+		} else if inPreTool && strings.HasPrefix(line, "command ") {
+			preCommands = append(preCommands, line)
+		}
+	}
+	for _, want := range []string{"packages check", "git check-hook"} {
+		if !slices.ContainsFunc(preCommands, func(line string) bool { return runsHook(line, want, "codex") }) {
+			problems = append(problems, fmt.Sprintf("Codex requirements do not run 'nullify %s --hook codex' in a [[hooks.PreToolUse]] hook", want))
+		}
 	}
 	if slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, "[mcp_servers.nullify") }) {
 		check.Items = append(check.Items, "info: Codex requirements allow the Nullify MCP server")
 	} else {
 		check.Items = append(check.Items, "info: Codex requirements do not name the Nullify MCP server (optional)")
 	}
-	return integrationResult(check, problems, "Codex requirements run the Nullify package check.", "nullify integrate codex --managed --print")
+	return integrationResult(check, problems, "Codex requirements run the Nullify Git and package checks.", "nullify integrate codex --managed --print")
 }
 
 func auditCursor(p IntegrationPaths) Check {
@@ -558,19 +572,23 @@ func auditCursor(p IntegrationPaths) Check {
 		problems = append(problems, fmt.Sprintf("%s cannot be read: %s", p.CursorHooks, err))
 	default:
 		check.Items = append(check.Items, "read "+p.CursorHooks)
+		type shellHook struct {
+			Command    string `json:"command"`
+			FailClosed bool   `json:"failClosed"`
+		}
 		var hooks struct {
-			Hooks map[string][]struct {
-				Command string `json:"command"`
-			} `json:"hooks"`
+			Hooks map[string][]shellHook `json:"hooks"`
 		}
 		if err := json.Unmarshal(data, &hooks); err != nil {
 			problems = append(problems, fmt.Sprintf("%s does not parse: %s", p.CursorHooks, err))
-		} else if !slices.ContainsFunc(hooks.Hooks["beforeShellExecution"], func(h struct {
-			Command string `json:"command"`
-		}) bool {
-			return runsHook(h.Command, "packages check", "cursor")
-		}) {
-			problems = append(problems, p.CursorHooks+" does not run 'nullify packages check --hook cursor' before shell commands")
+		} else {
+			for _, want := range []string{"packages check", "git check-hook"} {
+				if !slices.ContainsFunc(hooks.Hooks["beforeShellExecution"], func(h shellHook) bool {
+					return h.FailClosed && runsHook(h.Command, want, "cursor")
+				}) {
+					problems = append(problems, fmt.Sprintf("%s needs 'nullify %s --hook cursor' with failClosed before shell commands", p.CursorHooks, want))
+				}
+			}
 		}
 	}
 
@@ -584,7 +602,7 @@ func auditCursor(p IntegrationPaths) Check {
 	default:
 		check.Items = append(check.Items, "info: "+p.CursorPermissions+" does not allow Nullify MCP tools (optional)")
 	}
-	return integrationResult(check, problems, "Cursor's enterprise hooks run the Nullify package check.", "nullify integrate cursor --managed --print")
+	return integrationResult(check, problems, "Cursor's enterprise hooks run the Nullify Git and package checks.", "nullify integrate cursor --managed --print")
 }
 
 // runsHook reports whether a hook command runs 'nullify <sub> --hook <agent>'. The nullify program may be given by

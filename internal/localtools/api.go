@@ -166,6 +166,7 @@ func NewExecutor(engine *permissions.Engine, env Env) *Executor { return newExec
 
 // Guards are the checks around the tools. A nil field turns its check off.
 type Guards struct {
+	Git         func(ctx context.Context, command, cwd string) (pkgpolicy.Gate, string)
 	ShellLaunch func(context.Context, string) (string, []string, error)
 	// Packages checks the packages of an install command and the dependencies that a write or edit adds to a
 	// manifest against the organisation's package policy. A blocked package refuses the call; a package that could
