@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -152,6 +153,23 @@ func TestFirewallDoctorReportsStaleLaunchers(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{"pip"}, failed)
+	t.Setenv("HOME", home)
+	st := collectFirewallStatus(t.Context(), f)
+	require.Equal(t, []string{"pip"}, st.MissingShims)
+	require.Equal(t, []string{"git", "npm"}, st.ShimmedTools)
+	require.Contains(t, localFirewallSummary(), "Git + 1 package manager")
+
+	shadow := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(shadow, "npm"), []byte("#!/bin/sh\nexit 0\n"), 0o700))
+	t.Setenv("PATH", shadow+":"+f.bin+":"+native)
+	require.Contains(t, localFirewallSummary(), "Git shim active")
+	failed = nil
+	for _, check := range runFirewallCanaryChecks(t.Context(), f) {
+		if !check.OK && (check.Name == "npm" || check.Name == "pip") {
+			failed = append(failed, check.Name)
+		}
+	}
+	require.Equal(t, []string{"npm", "pip"}, failed)
 }
 
 func TestFirewallUsesStableNullifyPathAcrossUpgrades(t *testing.T) {
@@ -249,11 +267,14 @@ func TestFirewallStatusAndCanaryTestCommands(t *testing.T) {
 		ShellProfile:  f.profile,
 		ProfileActive: true,
 		ShimmedTools:  []string{"git"},
+		PackagePolicy: &firewallPackageStatus{Available: true, Detail: "Package checks available."},
 	}
 	var textOut, jsonOut bytes.Buffer
 	require.NoError(t, writeFirewallStatus(&textOut, st, false))
 	require.Contains(t, textOut.String(), "Shell Profile:")
 	require.Contains(t, textOut.String(), "Active Shims:    1 (git)")
+	require.Contains(t, textOut.String(), "Package checks available.")
+	require.NotContains(t, textOut.String(), "overrideNotify=false")
 	require.NoError(t, writeFirewallStatus(&jsonOut, st, true))
 	var decoded firewallStatusOutput
 	require.NoError(t, json.Unmarshal(jsonOut.Bytes(), &decoded))
@@ -308,4 +329,34 @@ func TestFirewallDoctorOutputTableVsJSONAndCompanionProfile(t *testing.T) {
 	require.NoError(t, writeFirewallStatus(&statusText, st, false))
 	require.Contains(t, statusText.String(), "Shell Companion:")
 	require.Contains(t, statusText.String(), ".zshenv (inactive)")
+}
+
+func TestFirewallLauncherStartup(t *testing.T) {
+	if os.Getenv("NULLIFY_TEST_LAUNCHER") == "child" {
+		args, ok := userFirewallArgs(os.Args)
+		require.True(t, ok)
+		require.Empty(t, apiCmd.Commands())
+		for _, path := range [][]string{{"git"}, {"packages", "run"}, {"secrets", "scan-file"}} {
+			command, rest, err := rootCmd.Find(path)
+			require.NoError(t, err)
+			require.Empty(t, rest)
+			require.True(t, command.Runnable())
+		}
+		require.Contains(t, []string{"git", "packages"}, args[0])
+		return
+	}
+	require.NotEmpty(t, apiCmd.Commands())
+	t.Setenv("NULLIFY_TEST_LAUNCHER", "child")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	bin := localfirewall.BinDir(home)
+	self, err := os.Executable()
+	require.NoError(t, err)
+	tools := []string{"git", "npm"}
+	require.NoError(t, localfirewall.Install(bin, self, tools))
+	for _, tool := range tools {
+		child := exec.CommandContext(t.Context(), filepath.Join(bin, tool), "-test.run=^TestFirewallLauncherStartup$")
+		out, err := child.CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
 }

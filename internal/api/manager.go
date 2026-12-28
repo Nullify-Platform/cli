@@ -105,6 +105,50 @@ func (c *Client) ListManagerActionItems(ctx context.Context, in ListManagerActio
 	return &out, nil
 }
 
+// ListManagerActionItemsCountInput is the input for ListManagerActionItemsCount — Count Action Items.
+type ListManagerActionItemsCountInput struct {
+	Audience *string `url:"audience,omitempty" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Kind *string `url:"kind,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListManagerActionItemsCount - Count Action Items
+// GET /manager/action-items/count
+func (c *Client) ListManagerActionItemsCount(ctx context.Context, in ListManagerActionItemsCountInput) (*models.EndpointsGetActionItemsCountOutput, error) {
+	path := "/manager/action-items/count"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	if in.Kind != nil {
+		query.Set("kind", string(*in.Kind))
+	}
+	if in.Audience != nil {
+		query.Set("audience", string(*in.Audience))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetActionItemsCountOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListManagerActionItemsSummaryInput is the input for ListManagerActionItemsSummary — Action Items Summary.
 type ListManagerActionItemsSummaryInput struct {
 	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
@@ -855,6 +899,190 @@ func (c *Client) CreateManagerActionItemsActionItemIdSnooze(ctx context.Context,
 		return nil, err
 	}
 	var out models.EndpointsSnoozeActionItemOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// ListManagerAgentHostsInput is the input for ListManagerAgentHosts — List hosts.
+type ListManagerAgentHostsInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Kind *string `url:"kind,omitempty" json:"-"`
+	Online *bool `url:"online,omitempty" json:"-"`
+	Owner *string `url:"owner,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// ListManagerAgentHosts - List hosts
+// GET /manager/agent-hosts
+func (c *Client) ListManagerAgentHosts(ctx context.Context, in ListManagerAgentHostsInput) (*models.EndpointsListAgentHostsOutput, error) {
+	path := "/manager/agent-hosts"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.Owner != nil {
+		query.Set("owner", string(*in.Owner))
+	}
+	if in.Kind != nil {
+		query.Set("kind", string(*in.Kind))
+	}
+	if in.Online != nil {
+		query.Set("online", strconv.FormatBool(*in.Online))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsListAgentHostsOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// CreateManagerAgentHostsInput is the input for CreateManagerAgentHosts — Create a server host.
+type CreateManagerAgentHostsInput struct {
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Label *string `json:"label,omitempty"`
+	Operators []string `json:"operators,omitzero"`
+	models.RequestScope
+}
+
+// CreateManagerAgentHosts - Create a server host
+// POST /manager/agent-hosts
+func (c *Client) CreateManagerAgentHosts(ctx context.Context, in CreateManagerAgentHostsInput) (*models.EndpointsCreateAgentServerHostOutput, error) {
+	path := "/manager/agent-hosts"
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Label *string `json:"label,omitempty"`
+		Operators []string `json:"operators,omitzero"`
+	}{
+		Label: in.Label,
+		Operators: in.Operators,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "POST", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsCreateAgentServerHostOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// DeleteManagerAgentHostsHostIdInput is the input for DeleteManagerAgentHostsHostId — Revoke a host.
+type DeleteManagerAgentHostsHostIdInput struct {
+	HostID string `path:"hostId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// DeleteManagerAgentHostsHostId - Revoke a host
+// DELETE /manager/agent-hosts/{hostId}
+func (c *Client) DeleteManagerAgentHostsHostId(ctx context.Context, in DeleteManagerAgentHostsHostIdInput) (*models.EndpointsAgentDeleteOutput, error) {
+	path := "/manager/agent-hosts/{hostId}"
+	path = strings.Replace(path, "{hostId}", url.PathEscape(in.HostID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "DELETE", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAgentDeleteOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
+// PatchManagerAgentHostsHostIdInput is the input for PatchManagerAgentHostsHostId — Update a host.
+type PatchManagerAgentHostsHostIdInput struct {
+	HostID string `path:"hostId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	Label *string `json:"label,omitempty"`
+	Operators []string `json:"operators,omitzero"`
+	models.RequestScope
+}
+
+// PatchManagerAgentHostsHostId - Update a host
+// PATCH /manager/agent-hosts/{hostId}
+func (c *Client) PatchManagerAgentHostsHostId(ctx context.Context, in PatchManagerAgentHostsHostIdInput) (*models.EndpointsAgentHost, error) {
+	path := "/manager/agent-hosts/{hostId}"
+	path = strings.Replace(path, "{hostId}", url.PathEscape(in.HostID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	bodyBytes, err := json.Marshal(struct {
+		Label *string `json:"label,omitempty"`
+		Operators []string `json:"operators,omitzero"`
+	}{
+		Label: in.Label,
+		Operators: in.Operators,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal body: %w", err)
+	}
+	data, err := c.do(ctx, "PATCH", fullURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsAgentHost
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}

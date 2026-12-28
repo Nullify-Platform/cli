@@ -43,5 +43,5 @@ func FetchPolicyCached(ctx context.Context, client *api.Client) (Policy, error) 
 		return Policy{}, err
 	}
 	entry.Policy.Revision = entry.Revision
-	return entry.Policy, nil
+	return entry.Policy.withRequiredBlocks(), nil
 }

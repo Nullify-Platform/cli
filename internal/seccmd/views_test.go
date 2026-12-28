@@ -270,7 +270,7 @@ func TestDoctor(t *testing.T) {
 		{Name: "Server features", OK: true, Detail: "Local tools off, review mode on, new chats off. Without local tools the chat cannot read the files on this computer."},
 		{Name: "MCP", OK: true, Detail: "nullify mcp serve can start from /usr/local/bin/nullify. Used by: Cursor."},
 		{Name: "Hooks", Detail: "Not checked: this build of the CLI cannot run this check."},
-		{Name: "Package firewall", Detail: "Cannot reach the package firewall: dial tcp: lookup firewall: no such host. Check your network and proxy."},
+		{Name: "Developer firewall (packages)", Detail: "Cannot reach the Developer firewall package service: dial tcp: lookup firewall: no such host. Check your network and proxy."},
 		{Name: "Repository", OK: true, Detail: "acme/go-webapp-sample is monitored."},
 	}, got)
 }
@@ -315,13 +315,13 @@ func TestDoctorPackageFirewall(t *testing.T) {
 		err  error
 		want DoctorCheck
 	}{
-		{name: "a decision", want: DoctorCheck{Name: "Package firewall", OK: true, Detail: "The package firewall answers."}},
-		{name: "no package policy", err: pkgpolicy.ErrNoPolicy, want: DoctorCheck{Name: "Package firewall", OK: true,
+		{name: "a decision", want: DoctorCheck{Name: "Developer firewall (packages)", OK: true, Detail: "The Developer firewall package service responded."}},
+		{name: "no package policy", err: pkgpolicy.ErrNoPolicy, want: DoctorCheck{Name: "Developer firewall (packages)", OK: true,
 			Detail: "Your organisation has no package policy, so packages are not checked."}},
-		{name: "no package firewall route", err: pkgpolicy.ErrNoFirewall, want: DoctorCheck{Name: "Package firewall",
-			Detail: "This Nullify server does not offer the package firewall yet, so packages are not checked."}},
+		{name: "no package firewall route", err: pkgpolicy.ErrNoFirewall, want: DoctorCheck{Name: "Developer firewall (packages)",
+			Detail: "This Nullify server does not offer Developer firewall package checks, so packages are not checked."}},
 		{name: "access refused", err: fmt.Errorf("%w: Nullify %w (HTTP 403)", pkgpolicy.ErrFirewall, pkgpolicy.ErrAccessRefused),
-			want: DoctorCheck{Name: "Package firewall", Detail: "Nullify refused access to the package policy: the package policy could not be read: " +
+			want: DoctorCheck{Name: "Developer firewall (packages)", Detail: "Nullify refused access to the package policy: the package policy could not be read: " +
 				"Nullify refused access (HTTP 403). Run nullify auth login and choose the right organisation."}},
 	}
 	for _, tt := range tests {

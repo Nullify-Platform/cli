@@ -367,6 +367,9 @@ func (c *Checker) checkOne(ctx context.Context, p Package) Verdict {
 // VerdictFromDecision converts a policy Decision for pkg into a Verdict.
 // Both Checker and packages explain share this mapping so verdicts stay consistent.
 func VerdictFromDecision(pkg Package, d Decision) Verdict {
+	if MandatoryBlockRule(d.Rule) {
+		return Verdict{Package: pkg, Status: StatusBlocked, Action: "block", Rule: strings.ToLower(strings.TrimSpace(d.Rule)), Reason: chat.SafeLine(d.Reason), EnforcementTier: TierHardBlock}
+	}
 	v := Verdict{Package: pkg}
 	if d.Rule == "cooldown_unknown" && d.Action == "allow" {
 		v.Status = StatusUnchecked
@@ -406,7 +409,7 @@ func decisionVerdict(v Verdict, d Decision) Verdict {
 		if v.EnforcementTier == "" {
 			v.EnforcementTier = TierBlockWithOverride
 		}
-		if !NonOverridableRule(v.Rule) {
+		if CanOverrideRule(v.Rule, false) {
 			v.Overridable = true
 		}
 	default:

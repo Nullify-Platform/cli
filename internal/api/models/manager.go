@@ -203,6 +203,23 @@ type EndpointsAgentDeleteOutput struct {
 	Success bool `json:"success"`
 }
 
+type EndpointsAgentHost struct {
+	Backends []string `json:"backends,omitzero"`
+	CliVersion *string `json:"cliVersion,omitempty"`
+	CreatedAt string `json:"createdAt"`
+	Enrolled bool `json:"enrolled"`
+	Hostname *string `json:"hostname,omitempty"`
+	ID string `json:"id"`
+	Kind string `json:"kind"`
+	Label *string `json:"label,omitempty"`
+	LastSeenAt *string `json:"lastSeenAt,omitempty"`
+	Online bool `json:"online"`
+	Operators []string `json:"operators,omitzero"`
+	OsVersion *string `json:"osVersion,omitempty"`
+	OwnerUserID string `json:"ownerUserId"`
+	Platform *string `json:"platform,omitempty"`
+}
+
 type EndpointsAgentMember struct {
 	AddedBy *string `json:"addedBy,omitempty"`
 	CreatedAt string `json:"createdAt"`
@@ -501,6 +518,18 @@ type EndpointsControlSandboxInput struct {
 	Reason *string `json:"reason,omitempty"`
 }
 
+type EndpointsCreateAgentServerHostInput struct {
+	Label *string `json:"label,omitempty"`
+	Operators []string `json:"operators,omitzero"`
+}
+
+type EndpointsCreateAgentServerHostOutput struct {
+	CodeExpiresAt string `json:"codeExpiresAt"`
+	EnrollCommand string `json:"enrollCommand"`
+	EnrolmentCode string `json:"enrolmentCode"`
+	Host EndpointsAgentHost `json:"host"`
+}
+
 type EndpointsCreateAgentSessionInput struct {
 	AgentBackend string `json:"agentBackend"`
 	Branch *string `json:"branch,omitempty"`
@@ -624,6 +653,12 @@ type EndpointsGetActionItemMessagesOutput struct {
 type EndpointsGetActionItemOutput struct {
 	ActionItem EndpointsActionItem `json:"actionItem"`
 	Version string `json:"version"`
+}
+
+type EndpointsGetActionItemsCountOutput struct {
+	AdminUserID *string `json:"adminUserId,omitempty"`
+	Open int `json:"open"`
+	WaitingOnMe int `json:"waitingOnMe"`
 }
 
 type EndpointsGetActionItemsOutput struct {
@@ -992,6 +1027,10 @@ type EndpointsIdentityClassification struct {
 	ProviderUserID string `json:"providerUserId"`
 	Reason *string `json:"reason,omitempty"`
 	Username *string `json:"username,omitempty"`
+}
+
+type EndpointsListAgentHostsOutput struct {
+	Hosts []EndpointsAgentHost `json:"hosts"`
 }
 
 type EndpointsListAgentSessionEventsOutput struct {
@@ -1669,6 +1708,11 @@ type EndpointsTriggerStrategyOutput struct {
 type EndpointsTriggerTacitKnowledgeOutput struct {
 	Message *string `json:"message,omitempty"`
 	Version *string `json:"version,omitempty"`
+}
+
+type EndpointsUpdateAgentHostInput struct {
+	Label *string `json:"label,omitempty"`
+	Operators []string `json:"operators,omitzero"`
 }
 
 type EndpointsUpdateAgentSessionSharingInput struct {

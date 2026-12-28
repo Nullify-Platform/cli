@@ -5,7 +5,13 @@
       {
         "command": "& 'C:\\Program Files\\Nullify\\bin\\nullify.exe' packages check --hook cursor",
         "timeout": 30,
-        "matcher": "\\b(npm|npx|pnpm|pnpx|yarn|bun|bunx|pip|pip3|pipx|uv|uvx|poetry|pipenv|pdm|conda|mamba|micromamba|pixi|deno|volta)\\b",
+        "matcher": "\\b(brew|bun|bundle|bundler|bunx|cargo|conda|corepack|deno|gem|go|mamba|micromamba|npm|npx|pdm|pip|pip3|pipenv|pipx|pixi|pnpm|pnpx|poetry|python|python3|ruby|uv|uvx|volta|yarn)\\b",
+        "failClosed": true
+      },
+      {
+        "command": "& 'C:\\Program Files\\Nullify\\bin\\nullify.exe' git check-hook --hook cursor",
+        "timeout": 30,
+        "matcher": "\\bgit\\b",
         "failClosed": true
       }
     ],

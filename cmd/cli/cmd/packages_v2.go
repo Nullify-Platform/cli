@@ -34,7 +34,7 @@ func newPackagesExplainCommand() *cobra.Command {
 	var jsonOut bool
 	cmd := &cobra.Command{
 		Use:   "explain <ecosystem>:<name>[@version]",
-		Short: "Explain the package firewall verdict, risk facts, policy rule, and override eligibility",
+		Short: "Explain the Developer firewall verdict for a package, risk facts, policy rule, and override eligibility",
 		Example: `  nullify packages explain npm:lodash@4.17.21
   nullify packages explain pypi:requests@2.32.3 --json
   nullify packages explain brew:jq`,
@@ -74,37 +74,36 @@ func runPackagesExplain(ctx context.Context, out io.Writer, client *api.Client, 
 		return networkError("%w", err)
 	}
 
-	settings, settingsErr := pkgpolicy.FetchPolicySettingsCached(ctx, client)
 	verdict := pkgpolicy.VerdictFromDecision(pkg, decision)
 	tier := verdict.EnforcementTier
-	if tier == "" && settingsErr == nil && settings.EnforcementTier != "" {
-		tier = settings.EnforcementTier
-	}
+	allowLicenseOverride := verdict.Overridable
 	if tier == "" {
 		tier = pkgpolicy.TierHardBlock
+		if settings, settingsErr := pkgpolicy.FetchPolicySettingsCached(ctx, client); settingsErr == nil {
+			tier = settings.EnforcementTier.Normalized()
+			allowLicenseOverride = settings.AllowLicenseOverride
+		}
 	}
-	verdict.EnforcementTier = tier
 
-	allowLicenseOverride := settingsErr == nil && settings.AllowLicenseOverride
 	overridable := verdict.CanOverride(tier, allowLicenseOverride)
 	var facts []string
-	if decision.Rule != "" {
-		facts = append(facts, "Matched policy rule: "+chat.SafeLine(decision.Rule))
+	if verdict.Rule != "" {
+		facts = append(facts, "Matched policy rule: "+chat.SafeLine(verdict.Rule))
 	}
-	if decision.Reason != "" {
-		facts = append(facts, chat.SafeLine(decision.Reason))
+	if verdict.Reason != "" {
+		facts = append(facts, chat.SafeLine(verdict.Reason))
 	}
 	if verdict.Problem != "" {
 		facts = append(facts, chat.SafeLine(verdict.Problem))
 	}
-	if decision.RetryAfter != nil {
-		facts = append(facts, "Cooldown expires at "+decision.RetryAfter.UTC().Format(time.RFC3339))
+	if verdict.RetryAfter != nil {
+		facts = append(facts, "Cooldown expires at "+verdict.RetryAfter.UTC().Format(time.RFC3339))
 	}
 	if verdict.Status == pkgpolicy.StatusBlocked {
-		if pkgpolicy.NonOverridableRule(decision.Rule) {
-			facts = append(facts, "Hard security rule: break-glass override is disabled for "+chat.SafeLine(decision.Rule))
-		} else if !pkgpolicy.CanOverrideRule(decision.Rule, allowLicenseOverride) {
-			facts = append(facts, "License override disabled: break-glass override is disabled for "+chat.SafeLine(decision.Rule))
+		if pkgpolicy.NonOverridableRule(verdict.Rule) {
+			facts = append(facts, "Hard security rule: break-glass override is disabled for "+chat.SafeLine(verdict.Rule))
+		} else if !pkgpolicy.CanOverrideRule(verdict.Rule, allowLicenseOverride) {
+			facts = append(facts, "License override disabled: break-glass override is disabled for "+chat.SafeLine(verdict.Rule))
 		}
 	}
 
@@ -113,14 +112,14 @@ func runPackagesExplain(ctx context.Context, out io.Writer, client *api.Client, 
 		Name:            decision.Name,
 		Version:         decision.PackageVersion,
 		Verdict:         string(verdict.Ruling()),
-		Action:          decision.Action,
-		Rule:            decision.Rule,
-		Reason:          decision.Reason,
+		Action:          verdict.Action,
+		Rule:            verdict.Rule,
+		Reason:          verdict.Reason,
 		EnforcementTier: tier,
 		Overridable:     overridable,
-		Requestable:     decision.Requestable,
-		RetryAfter:      decision.RetryAfter,
-		OpenRequest:     decision.OpenRequest,
+		Requestable:     verdict.Requestable,
+		RetryAfter:      verdict.RetryAfter,
+		OpenRequest:     verdict.OpenRequest,
 		RiskFacts:       facts,
 	}
 
@@ -164,7 +163,7 @@ func newPackagesRequestCommand() *cobra.Command {
 	var jsonOut bool
 	cmd := &cobra.Command{
 		Use:   "request <ecosystem>:<name>[@version]",
-		Short: "Submit a package firewall exception request to the security team",
+		Short: "Submit a package exception request to the security team",
 		Example: `  nullify packages request npm:fresh-pkg@2.0.0 --reason "Needed for customer hotfix"
   nullify packages request pypi requests@2.32.3 --reason "Required for auth SDK" --days 30`,
 		Args: cobra.RangeArgs(1, 2),
@@ -245,7 +244,7 @@ func newPackagesOverridesCommand() *cobra.Command {
 	var jsonOut bool
 	cmd := &cobra.Command{
 		Use:     "overrides",
-		Short:   "List recent package firewall break-glass overrides",
+		Short:   "List recent package break-glass overrides",
 		Example: `  nullify packages overrides --limit 20`,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -274,7 +273,7 @@ func newPackagesOverridesCommand() *cobra.Command {
 func runPackagesOverrides(ctx context.Context, out io.Writer, client *api.Client, limit int, asJSON bool) error {
 	events, err := pkgpolicy.ListOverrides(ctx, client, limit)
 	if err != nil {
-		return networkError("cannot list package firewall overrides: %w", err)
+		return networkError("cannot list package overrides: %w", err)
 	}
 	if asJSON {
 		enc := json.NewEncoder(out)
@@ -282,7 +281,7 @@ func runPackagesOverrides(ctx context.Context, out io.Writer, client *api.Client
 		return enc.Encode(map[string]any{"overrides": events})
 	}
 	if len(events) == 0 {
-		fmt.Fprintln(out, "No recent package firewall break-glass overrides.")
+		fmt.Fprintln(out, "No recent package break-glass overrides.")
 		return nil
 	}
 	fmt.Fprintf(out, "%-20s  %-18s  %-28s  %-14s  %s\n", "TIMESTAMP", "ACTOR", "PACKAGE", "RULE", "REASON")

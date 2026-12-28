@@ -19,8 +19,8 @@ func TestGitFirewallUnavailableMessage(t *testing.T) {
 		body        string
 		want        string
 	}{
-		{"service router missing route", "/admin/git-firewall/policy?githubOwnerId=1", 404, "text/plain; charset=utf-8", "404 page not found\n", "Git firewall operation is unavailable on this server (API error 404 on /admin/git-firewall/policy)"},
-		{"gateway missing route", "/admin/git-firewall/requests", 404, "application/json", `{"message":"Not Found"}`, "Git firewall operation is unavailable on this server (API error 404 on /admin/git-firewall/requests)"},
+		{"service router missing route", "/admin/git-firewall/policy?githubOwnerId=1", 404, "text/plain; charset=utf-8", "404 page not found\n", "the Developer firewall Git operation is unavailable on this server (API error 404 on /admin/git-firewall/policy)"},
+		{"gateway missing route", "/admin/git-firewall/requests", 404, "application/json", `{"message":"Not Found"}`, "the Developer firewall Git operation is unavailable on this server (API error 404 on /admin/git-firewall/requests)"},
 		{"missing request", "/admin/git-firewall/requests/r1/decision", 404, "application/json", `{"error":"request not found"}`, "API error 404 on /admin/git-firewall/requests/r1/decision: request not found"},
 		{"forbidden", "/admin/git-firewall/policy", 403, "text/plain", "404 page not found", "API error 403 on /admin/git-firewall/policy: 404 page not found"},
 		{"server failure", "/admin/git-firewall/policy", 500, "text/plain", "404 page not found", "API error 500 on /admin/git-firewall/policy: 404 page not found"},

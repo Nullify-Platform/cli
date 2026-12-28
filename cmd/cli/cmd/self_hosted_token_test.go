@@ -61,7 +61,7 @@ func TestCommandsSendTheTokenToASelfHostedInstall(t *testing.T) {
 		{name: "usage defaults", run: usage("defaults"), paths: []string{"/admin/settings/ai-limits/defaults"}},
 		{name: "usage users", run: usage("users"), paths: []string{"/admin/settings/ai-limits/users"}},
 		{
-			name: "Git firewall events",
+			name: "Git events",
 			run: func(t *testing.T, c *api.Client) error {
 				return runGitEvents(t.Context(), io.Discard, c, 20, "", true)
 			},

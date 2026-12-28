@@ -285,7 +285,9 @@ with `nullify tools install uv@0.9.2` or provision all selected versions with
 `nullify tools sync`. See [managed tool versions](docs/managed-tools.md) for
 signing, deployment, revocation and the limits of executable checks.
 
-## Package firewall
+## Developer firewall for packages
+
+Review the package policy in **Developer firewall** at `/developer-firewall?tab=policy`.
 
 Use `/packages npm ci` in chat or `nullify packages check -- npm ci` in a terminal.
 The coding agent checks installs before executing tools or accepting dependency
@@ -308,7 +310,23 @@ Review the printed definitions before adding them to a shell profile. Run
 by path. The wrapper invokes the native executable with the original arguments
 and streams, strips Nullify environment variables and preserves the exit code.
 Use native executables on Windows. The wrapper refuses detected installs with
-unknown decisions. Other commands such as version checks pass through.
+unknown decisions. A sign-in failure or an unreachable policy server stops
+the install. On a personal device, the install can proceed when the server
+explicitly confirms your organization has no package policy. On a managed
+device, an administrator can require a policy even in that case.
+Malware, package canaries and explicit organization denials block in
+every tier, including audit and warning. You cannot override these
+decisions or request an exception. Other commands such as version checks
+pass through.
+
+If a policy blocks a package, run `nullify packages explain npm:example@1.0.0`
+with the blocked package and version. For eligible requests, run
+`nullify packages request npm:example@1.0.0 --reason "Required for this release"`.
+If the policy permits an immediate override, the launcher asks for a reason
+in an interactive terminal. Keep credentials out of that reason. The launcher
+requires a matching recorded override for each blocked package before it runs
+the command. The override sends the manager name and package details to
+Nullify and omits the command arguments.
 
 Aliases only affect commands that use them. For managed machines, deploy the
 [managed gateway policy](docs/managed-settings.md#managed-package-downloads)
@@ -426,7 +444,7 @@ Use `/inbox <id>` or `/campaigns <id>` to read a specific item and `/activity` f
 
 For local changes, use `/review --staged` or `/review --base main -- src/` in a trusted folder. Use `nullify findings --all` to include findings outside the current repository. `nullify fix --wait-for-pr` waits for a pull request opened by the fix run. The older `--create-pr` flag has the same effect. `nullify scan start` starts a cloud scan and accepts no positional arguments. Use `nullify scan runs --type sast` to inspect past SAST runs.
 
-## Personal firewall setup
+## Developer firewall setup
 
 Run these commands from your usual shell with native Git and your package managers installed.
 
@@ -452,12 +470,18 @@ XDG profile directory overrides must point inside your home directory. Use
 Run `nullify firewall uninstall` for the same shell to remove the links and
 profile entry, then reopen your terminal.
 
-Plain `git push` uses the checked launcher. Other Git commands, including
-`git status`, pass through to native Git. Git aliases and unsupported push
-overrides are refused. The CLI also routes npm, npx, pnpm, pnpx, yarn, bun,
-bunx, deno, volta, pip, pip3, uv, uvx, pipx, poetry, pdm, pipenv, conda,
-mamba, micromamba, pixi, go, cargo, gem and bundle. Recognized installs with
-unverifiable dependencies stop. Pin exact versions for Go modules, Cargo
+Run `nullify firewall status` to see active launchers and missing tools.
+Run `nullify firewall test` in a repository to check PATH routing, required
+managed Git hooks, synthetic secret and code checks, and policy connectivity.
+These checks do not push commits or install packages.
+
+The launcher checks `git push` and `git commit`. Read-only commands such as
+`git status` pass through to native Git. Git aliases and unsupported push
+overrides are refused. The CLI also routes brew, npm, npx, pnpm, pnpx,
+yarn, bun, bunx, corepack, deno, volta, pip, pip3, uv, uvx, pipx, poetry,
+pdm, pipenv, conda, mamba, micromamba, pixi, go, cargo, gem, bundle and
+bundler. It checks recognized package commands through python, python3
+and ruby. Recognized installs with unverifiable dependencies stop. Pin exact versions for Go modules, Cargo
 crates and Ruby gems. Use the registered Go module path with its original
 case and leading `v` on the version. An unqualified `cargo add serde@1.0.200`
 permits compatible updates. Use `cargo add serde@=1.0.200` for a pin.
@@ -470,10 +494,15 @@ machine or redirect downloads. Your organization owns network rules that block
 direct registry downloads and Git host rules that restrict uploads. Use the
 [managed deployment guide](packaging/package-firewall/README.md) for managed devices.
 
-## Git firewall
+## Developer firewall for Git
 
-Install native Git and sign in with `nullify auth login`. Enable the workspace
-policy in Git firewall settings. A workspace with no saved policy has all rules off.
+Install native Git and sign in with `nullify auth login`. Review the Git policy in
+**Developer firewall** at `/developer-firewall?tab=git`. The Developer firewall blocks secrets and
+incomplete checks even on the initial policy revision. An administrator
+can configure additional Git rules. A secret, integrity or incomplete
+check block cannot be overridden or approved. If you receive HTTP 403,
+confirm the selected organization and ask your administrator to check
+your role and firewall subscription.
 
 ```bash
 nullify git status
@@ -516,7 +545,8 @@ nullify git --approval <request-id> push origin HEAD
 On managed devices, pin `host` and `org` and include `pre-push` in
 [`requiredGuardrails.gitHooks`](docs/managed-settings.md). Install or refresh the
 hook in each repository. The managed hook runs the firewall. A personal
-installation keeps the existing `nullify review` check. Existing shell hooks
+hook uses the workspace policy when signed in and falls back to
+`nullify review` without a login or on a server without a policy route. Existing shell hooks
 receive their original arguments and input after checks pass.
 
 Local hooks can be bypassed. Restrict direct writes at your Git host and network
@@ -820,9 +850,9 @@ nullify auth switch
 | `nullify autofix` | List, retry and stop batches of fixes |
 | `nullify fix-work` | On a self-hosted installation: list, check again and end the fixes that are stuck (`--service sast` or `sca`) |
 
-### Package Firewall
+### Developer firewall package API
 
-`nullify api pkgfirewall` commands require a server that provides the package firewall API. If the server does not support a requested route, the command exits with an error saying that the package firewall operation is unavailable on that server. A missing record or an access denial remains a separate error; changing credentials does not add a missing route.
+`nullify api pkgfirewall` commands require a server that provides the Developer firewall package API. If the server does not support a requested route, the command exits with an error saying that the Developer firewall package operation is unavailable on that server. A missing record or an access denial remains a separate error; changing credentials does not add a missing route.
 
 ### Authentication
 

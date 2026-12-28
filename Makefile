@@ -1,4 +1,4 @@
-.PHONY: build clean lint lint-go lint-docker fetch-agentwire fetch-spec generate-api command-surface compat unit cov
+.PHONY: build clean lint lint-go lint-docker fetch-agentwire fetch-spec fetch-deployed-spec fetch-agent-sessions-spec generate-api command-surface compat unit cov
 
 # set the version as the latest commit sha if it's not already defined
 ifndef VERSION
@@ -47,8 +47,8 @@ SPEC_LOCAL ?= spec/nullify-openapi-bundle.yaml
 # vendored from the same SPEC_REF and merged in; routes the bundle carries win.
 PKGFIREWALL_SPEC_PATH_IN_REPO ?= pkgfirewall/api/openapi-public.yml
 PKGFIREWALL_SPEC_LOCAL ?= spec/pkgfirewall-openapi-public.yaml
-# The agent session routes are not in the published bundle yet either. Only
-# those routes and their schemas are vendored from their service's public spec.
+# Generation uses the checked-in agent session snapshot. Refresh it explicitly
+# with make fetch-agent-sessions-spec AGENT_SESSIONS_SPEC_REF=<commit>.
 AGENT_SESSIONS_SPEC_PATH_IN_REPO ?= manager/api/openapi-public.yml
 SCAN_STATUS_SPEC_LOCAL ?= spec/scan-status.yaml
 STATUS_SPEC_LOCAL ?= spec/assessment-status.yaml
@@ -56,6 +56,13 @@ LIMITS_SPEC_LOCAL ?= spec/credit-limits.yaml
 LIMITS_SCHEMAS := EndpointsPersonalAIUsage,EndpointsAILimitDefaults,EndpointsPutAdminAILimitDefaultsInput,EndpointsPutAdminUserAILimitOverrideInput,EndpointsUserAILimitSummary,EndpointsUserAILimitsSelfStatusOutput,EndpointsUserAISpendBySource,ServiceUserAILimitEntry
 STATUS_SCHEMA ?= EndpointsStartPentestScanFromApplicationOutput
 AGENT_SESSIONS_SPEC_LOCAL ?= spec/agent-sessions-openapi-public.yaml
+# These deployed routes are newer than the bundle pinned above. Keep the
+# vendored agent session definitions until the public bundle catches up.
+DEPLOYED_SPEC_REF ?= 534868358df11b7fa99017f8fb0ad8f67f23fd57
+DEPLOYED_SPEC_LOCAL ?= spec/deployed-api-routes.yaml
+DEPLOYED_SPEC_PATHS := --path /admin/search --path /manager/action-items/count \
+	--path /manager/agent-hosts --path '/manager/agent-hosts/{hostId}' \
+	--path '/sca/containers/findings/{findingId}/vulnerabilities'
 
 # fetch-agentwire copies the agent link wire types shared with the Nullify
 # service into internal/agentwire, with the same golden fixtures. The copy is
@@ -97,7 +104,7 @@ endif
 
 # fetch-spec downloads the pinned OpenAPI bundle from the monorepo. Requires
 # GitHub auth (`gh auth login`) with access to the private monorepo.
-fetch-spec:
+fetch-spec: fetch-deployed-spec
 	@mkdir -p $(dir $(SPEC_LOCAL))
 	gh api "repos/$(SPEC_REPO)/contents/$(SPEC_PATH_IN_REPO)?ref=$(SPEC_REF)" \
 		-H "Accept: application/vnd.github.raw" > $(SPEC_LOCAL)
@@ -105,9 +112,27 @@ fetch-spec:
 	gh api "repos/$(SPEC_REPO)/contents/$(PKGFIREWALL_SPEC_PATH_IN_REPO)?ref=$(SPEC_REF)" \
 		-H "Accept: application/vnd.github.raw" > $(PKGFIREWALL_SPEC_LOCAL)
 	@echo "fetched $(PKGFIREWALL_SPEC_LOCAL) from $(SPEC_REPO)@$(SPEC_REF)"
-	gh api "repos/$(SPEC_REPO)/contents/$(AGENT_SESSIONS_SPEC_PATH_IN_REPO)?ref=$(SPEC_REF)" \
-		-H "Accept: application/vnd.github.raw" | env -u GH_TOKEN -u GITHUB_TOKEN go run ./scripts/specsubset --prefix /manager/agent-sessions > $(AGENT_SESSIONS_SPEC_LOCAL)
-	@echo "fetched $(AGENT_SESSIONS_SPEC_LOCAL) from $(SPEC_REPO)@$(SPEC_REF)"
+
+fetch-agent-sessions-spec:
+	@printf '%s\n' "$(AGENT_SESSIONS_SPEC_REF)" | grep -Eq '^[0-9a-fA-F]{40}$$' || { echo "set AGENT_SESSIONS_SPEC_REF to a full commit SHA" >&2; exit 1; }
+	@download=$$(mktemp "$(AGENT_SESSIONS_SPEC_LOCAL).download.XXXXXX") && \
+	trap 'rm -f -- "$$download" "$${subset:-}"' EXIT && \
+	subset=$$(mktemp "$(AGENT_SESSIONS_SPEC_LOCAL).subset.XXXXXX") && \
+	gh api "repos/$(SPEC_REPO)/contents/$(AGENT_SESSIONS_SPEC_PATH_IN_REPO)?ref=$(AGENT_SESSIONS_SPEC_REF)" \
+		-H "Accept: application/vnd.github.raw" > "$$download" && \
+	env -u GH_TOKEN -u GITHUB_TOKEN go run ./scripts/specsubset --prefix /manager/agent-sessions < "$$download" > "$$subset" && \
+	chmod 644 "$$subset" && mv -- "$$subset" "$(AGENT_SESSIONS_SPEC_LOCAL)"
+	@echo "fetched $(AGENT_SESSIONS_SPEC_LOCAL) from $(SPEC_REPO)@$(AGENT_SESSIONS_SPEC_REF)"
+
+fetch-deployed-spec:
+	@download=$$(mktemp "$(DEPLOYED_SPEC_LOCAL).download.XXXXXX") && \
+	trap 'rm -f -- "$$download" "$${subset:-}"' EXIT && \
+	subset=$$(mktemp "$(DEPLOYED_SPEC_LOCAL).subset.XXXXXX") && \
+	gh api "repos/$(SPEC_REPO)/contents/$(SPEC_PATH_IN_REPO)?ref=$(DEPLOYED_SPEC_REF)" \
+		-H "Accept: application/vnd.github.raw" > "$$download" && \
+	env -u GH_TOKEN -u GITHUB_TOKEN go run ./scripts/specsubset $(DEPLOYED_SPEC_PATHS) < "$$download" > "$$subset" && \
+	chmod 644 "$$subset" && mv -- "$$subset" "$(DEPLOYED_SPEC_LOCAL)"
+	@echo "fetched $(DEPLOYED_SPEC_LOCAL) from $(SPEC_REPO)@$(DEPLOYED_SPEC_REF)"
 
 	gh api "repos/$(SPEC_REPO)/contents/dast/api/openapi-public.yml?ref=$(SPEC_REF)" \
 		-H "Accept: application/vnd.github.raw" | env -u GH_TOKEN -u GITHUB_TOKEN go run ./scripts/specsubset --schema $(STATUS_SCHEMA) > $(STATUS_SPEC_LOCAL)
@@ -121,7 +146,7 @@ fetch-spec:
 generate-api:
 	go run ./scripts/generate --spec $(SPEC_LOCAL) --extra-spec $(PKGFIREWALL_SPEC_LOCAL) \
 		--extra-spec $(AGENT_SESSIONS_SPEC_LOCAL) --extra-spec $(STATUS_SPEC_LOCAL) --extra-spec $(SCAN_STATUS_SPEC_LOCAL) \
-		--extra-spec $(LIMITS_SPEC_LOCAL) --output internal/api --cmd-output internal/commands
+		--extra-spec $(LIMITS_SPEC_LOCAL) --extra-spec $(DEPLOYED_SPEC_LOCAL) --output internal/api --cmd-output internal/commands
 
 # command-surface checks the command tree against spec/command-surface.tsv and the
 # MCP tools against spec/mcp-tools.tsv, and rewrites both snapshots. It fails on a

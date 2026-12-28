@@ -1162,7 +1162,7 @@ func wireChatWithPersona(ctx context.Context, setup chatSetup, local localSetup,
 		}
 	}
 	hooksCfg = managedHooksConfig(hooksCfg, managedSettings)
-	guards := localtools.Guards{Packages: checker}
+	guards := localtools.Guards{Packages: checker, Git: evaluateGitHookCommand}
 	if managedSettings.Present() && managedSettings.RequiredGuardrails.ManagedTools {
 		guards.ShellLaunch = managedShellLaunch
 		w.commands = append(w.commands, tui.ExternalCommand{Name: "toolchains", Usage: "/toolchains", Description: "Show managed tool versions and Docker access", Run: textCommand(toolchainStatus(cwd))})

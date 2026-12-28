@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nullify-platform/cli/internal/localfirewall"
 	"github.com/nullify-platform/cli/internal/mcp"
 )
 
@@ -47,8 +48,7 @@ func DefaultCLIPath(os string) string {
 	return "/opt/nullify/bin/nullify"
 }
 
-// cursorMatcher is the Cursor beforeShellExecution matcher: the package managers that the package check knows.
-const cursorMatcher = `\b(npm|npx|pnpm|pnpx|yarn|bun|bunx|pip|pip3|pipx|uv|uvx|poetry|pipenv|pdm|conda|mamba|micromamba|pixi|deno|volta)\b`
+var cursorMatcher = `\b(` + strings.Join(localfirewall.ShimmedManagers(), "|") + `)\b`
 
 // ManagedOptions selects the managed payloads.
 type ManagedOptions struct {
@@ -225,7 +225,10 @@ func (p managedPrinter) claudeCode() []ManagedFile {
 	}
 
 	var s claudeManaged
-	s.Hooks.PreToolUse = []claudeMatcher{{Matcher: packageMatcher, Hooks: []claudeHook{p.claudeHook("block", "packages", "check", "--hook", "claude-code")}}}
+	s.Hooks.PreToolUse = []claudeMatcher{
+		{Matcher: packageMatcher, Hooks: []claudeHook{p.claudeHook("block", "packages", "check", "--hook", "claude-code")}},
+		{Matcher: "Bash|PowerShell", Hooks: []claudeHook{p.claudeHook("block", "git", "check-hook", "--hook", "claude-code")}},
+	}
 	s.Hooks.PostToolUse = []claudeMatcher{{Matcher: "Edit|MultiEdit|Write", Hooks: []claudeHook{p.claudeHook("", "secrets", "scan-file", "--hook", "claude-code")}}}
 
 	notes := []string{}
@@ -287,6 +290,8 @@ func (p managedPrinter) codex() []ManagedFile {
 	}
 	fmt.Fprintf(&r, "\n[[hooks.PreToolUse]]\nmatcher = \"^(Bash|apply_patch)$\"\n\n[[hooks.PreToolUse.hooks]]\ntype = \"command\"\ncommand = %s\ntimeout = 30\n",
 		tomlString(cmds("packages", "check", "--hook", "codex")))
+	fmt.Fprintf(&r, "\n[[hooks.PreToolUse]]\nmatcher = \"^Bash$\"\n\n[[hooks.PreToolUse.hooks]]\ntype = \"command\"\ncommand = %s\ntimeout = 30\n",
+		tomlString(cmds("git", "check-hook", "--hook", "codex")))
 	fmt.Fprintf(&r, "\n[[hooks.PostToolUse]]\nmatcher = \"^apply_patch$\"\n\n[[hooks.PostToolUse.hooks]]\ntype = \"command\"\ncommand = %s\ntimeout = 30\n",
 		tomlString(cmds("secrets", "scan-file", "--hook", "codex")))
 
@@ -357,9 +362,12 @@ func (p managedPrinter) cursor() []ManagedFile {
 	cmds := func(args ...string) string { return HookCommandsFor(p.OS, p.cli, args...).Cursor }
 	var hooks cursorHooks
 	hooks.Version = 1
-	hooks.Hooks.BeforeShellExecution = []cursorHook{{Command: cmds("packages", "check", "--hook", "cursor"), Timeout: 30, Matcher: cursorMatcher, FailClosed: true}}
+	hooks.Hooks.BeforeShellExecution = []cursorHook{
+		{Command: cmds("packages", "check", "--hook", "cursor"), Timeout: 30, Matcher: cursorMatcher, FailClosed: true},
+		{Command: cmds("git", "check-hook", "--hook", "cursor"), Timeout: 30, Matcher: `\bgit\b`, FailClosed: true},
+	}
 	hooks.Hooks.AfterFileEdit = []cursorHook{{Command: cmds("secrets", "scan-file", "--hook", "cursor"), Timeout: 30}}
-	hookNotes := []string{"failClosed blocks a package install command while the CLI at " + p.cli + " is missing or broken. Other shell commands do not match and run as usual."}
+	hookNotes := []string{"failClosed blocks matching Git and package commands while the CLI at " + p.cli + " is missing or broken. Other shell commands do not match and run as usual."}
 	if p.OS == OSWindows {
 		hookNotes = append(hookNotes, "Cursor runs hook commands in PowerShell on Windows, so the path follows the call operator &.")
 	}

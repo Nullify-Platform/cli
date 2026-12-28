@@ -56,6 +56,7 @@ DELETE /dast/targets/{}/exploit-validation-consent	dast	delete-exploit-validatio
 DELETE /dast/web-services/{}	dast	delete-web-services
 DELETE /dast/web-services/{}/credentials/{}	dast	delete-web-services-credentials
 DELETE /manager/action-items/{}	manager	delete-action-items
+DELETE /manager/agent-hosts/{}	manager	delete-agent-hosts
 DELETE /manager/agent-sessions/{}	manager	delete-agent-sessions
 DELETE /manager/agent-sessions/{}/members/{}/{}	manager	delete-members
 DELETE /manager/campaigns/{}	manager	delete-campaigns
@@ -493,10 +494,12 @@ GET /infrastructure/graphs/{}/download	infrastructure	get-download
 GET /infrastructure/graphs/{}/versions	infrastructure	get-graphs-versions
 GET /infrastructure/graphs/{}/versions/{}	infrastructure	get-graphs-versions-2
 GET /manager/action-items	manager	list-action-items
+GET /manager/action-items/count	manager	list-action-items-count
 GET /manager/action-items/summary	manager	list-summary
 GET /manager/action-items/{}	manager	get-action-items
 GET /manager/action-items/{}/links	manager	get-links
 GET /manager/action-items/{}/messages	manager	get-messages
+GET /manager/agent-hosts	manager	list-agent-hosts
 GET /manager/agent-sessions	manager	list-agent-sessions
 GET /manager/agent-sessions/{}	manager	get-agent-sessions
 GET /manager/agent-sessions/{}/diff	manager	get-diff
@@ -621,6 +624,7 @@ GET /sca/containers/findings/{}/triage	sca	get-containers-findings-triage
 GET /sca/containers/findings/{}/triage/activity	sca	get-containers-findings-triage-activity
 GET /sca/containers/findings/{}/triage/status	sca	get-containers-findings-triage-status
 GET /sca/containers/findings/{}/users	sca	get-containers-findings-users
+GET /sca/containers/findings/{}/vulnerabilities	sca	get-containers-findings-vulnerabilities
 GET /sca/dependencies/findings	sca	list-dependencies-findings
 GET /sca/dependencies/findings/detailed	sca	list-dependencies-findings-detailed
 GET /sca/dependencies/findings/preview	sca	list-dependencies-findings-preview
@@ -703,6 +707,7 @@ PATCH /cspm/findings/{}	cspm	patch-findings
 PATCH /dast/bughunt/findings/{}/allowlist	dast	patch-allowlist
 PATCH /dast/pentest/applications/{}	dast	patch-applications
 PATCH /manager/action-items/{}	manager	patch-action-items
+PATCH /manager/agent-hosts/{}	manager	patch-agent-hosts
 PATCH /manager/agent-sessions/{}/sharing	manager	patch-sharing
 PATCH /manager/campaigns/{}	manager	patch-campaigns
 PATCH /manager/chat/sessions/{}	manager	patch-sessions
@@ -810,6 +815,7 @@ POST /admin/repositories/initialize	admin	create-initialize
 POST /admin/repositories/uninitialize	admin	create-uninitialize
 POST /admin/repository-property-team-keys	admin	create-repository-property-team-keys
 POST /admin/scanners/{}/sync	admin	create-sync-by-id
+POST /admin/search	admin	create-search
 POST /admin/service_accounts	admin	create-service_accounts
 POST /admin/service_accounts/tokens/rotate	admin	create-rotate
 POST /admin/sla	admin	create-sla
@@ -970,6 +976,7 @@ POST /manager/action-items/{}/map-user	manager	create-map-user-by-id
 POST /manager/action-items/{}/nudge	manager	create-action-items-nudge-by-id
 POST /manager/action-items/{}/reopen	manager	create-reopen-by-id
 POST /manager/action-items/{}/snooze	manager	create-snooze-by-id
+POST /manager/agent-hosts	manager	create-agent-hosts
 POST /manager/agent-sessions	manager	create-agent-sessions
 POST /manager/agent-sessions/{}/commands	manager	create-commands-by-id
 POST /manager/agent-sessions/{}/publish-pr	manager	create-publish-pr-by-id

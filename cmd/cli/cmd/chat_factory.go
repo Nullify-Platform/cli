@@ -643,7 +643,7 @@ func chatHomeWidgets(clientFn func(context.Context) (*api.Client, error), fleet 
 			sections := []tui.HomeSection{
 				{
 					Command: "firewall",
-					Label:   "Local firewall",
+					Label:   "Developer firewall",
 					Summary: localFirewallSummary(),
 				},
 			}
@@ -660,12 +660,12 @@ func chatHomeWidgets(clientFn func(context.Context) (*api.Client, error), fleet 
 			sections := []tui.HomeSection{
 				{
 					Command: "firewall",
-					Label:   "Firewall policy",
+					Label:   "Developer firewall policy",
 					Summary: remoteFirewallPolicySummary(wCtx, clientFn),
 				},
 				{
 					Command: "overrides",
-					Label:   "Firewall overrides",
+					Label:   "Developer firewall overrides",
 					Summary: remoteOverridesSummary(wCtx, clientFn),
 				},
 			}
@@ -738,17 +738,17 @@ func localFirewallSummary() string {
 	gitOK := localfirewall.Check(bin, self, "git") == nil
 	pkgShims := 0
 	for name := range packageManagers {
-		if localfirewall.LauncherPresent(bin, name) {
+		if localfirewall.LauncherPresent(bin, name) && localfirewall.Check(bin, self, name) == nil {
 			pkgShims++
 		}
 	}
 	switch {
 	case gitOK && pkgShims > 0:
-		return fmt.Sprintf("Active · git + %d package manager shims", pkgShims)
+		return fmt.Sprintf("Git + %d package manager shims active on PATH", pkgShims)
 	case gitOK:
 		return "Git shim active · run 'nullify firewall doctor'"
 	case pkgShims > 0:
-		return fmt.Sprintf("%d package shims installed · git shim inactive", pkgShims)
+		return fmt.Sprintf("%d package shims active · git shim inactive", pkgShims)
 	default:
 		return "Not configured · run 'nullify firewall setup'"
 	}

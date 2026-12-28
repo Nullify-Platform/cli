@@ -1,48 +1,93 @@
 package gitfirewall
 
 import (
+	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 
-	"github.com/stretchr/testify/require"
+	"github.com/nullify-platform/cli/internal/secretscan/engine"
 )
 
-func TestSecretCheck(t *testing.T) {
-	token := "ghp_" + strings.Repeat("Ab93CdEf8Za7Tp4Qz2", 2)
-	assignment := "github_token = " + token
-	distinct := make([]string, maxSecretFindings+1)
-	for i := range distinct {
-		distinct[i] = fmt.Sprintf("password = qT8!1vW9D@mS72xBf#%03d", i)
+func TestGitEvidenceBoundToScope(t *testing.T) {
+	key := []byte("test-only-device-key")
+	m := engine.Match{RuleID: "generic-token", Secret: "sensitive-synthetic-material"}
+	m.File = "do-not-transmit.txt"
+	ev := evidenceFor(key, "tenant/repo", m)
+	wire, err := json.Marshal(ev)
+	if err != nil || strings.Contains(string(wire), m.Secret) || strings.Contains(string(wire), m.File) || len(ev.ID) != 64 {
+		t.Fatal("invalid redacted evidence")
 	}
-	tests := []struct {
-		name    string
+	if evidenceFor(key, "tenant/repo", m) != ev || evidenceFor(key, "tenant/other", m) == ev || evidenceFor([]byte("other"), "tenant/repo", m) == ev {
+		t.Fatal("evidence key scope mismatch")
+	}
+	m.Secret += "2"
+	if evidenceFor(key, "tenant/repo", m) == ev {
+		t.Fatal("different credentials must not share a verdict")
+	}
+	if validResults([]Evidence{ev}, map[string]string{ev.ID: "allow"}) || validResults([]Evidence{ev}, nil) || validResults([]Evidence{ev}, map[string]string{"another": "example"}) {
+		t.Fatal("accepted invalid result")
+	}
+}
+
+func TestGitSecretCheck(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	value := "ghp_" + strings.Repeat("Ab93CdEf8Za7Tp4Qz2", 2)
+	change := Change{Commit: strings.Repeat("c", 40), NewOID: strings.Repeat("d", 40), Path: "private-name.txt", After: []byte("github_token = \"" + value + "\"\n")}
+	calls := 0
+	scan := SecretCheck("tenant/repo", func(_ context.Context, batch []Evidence) (map[string]string, error) {
+		calls++
+		res := map[string]string{}
+		for _, ev := range batch {
+			res[ev.ID] = "example"
+		}
+		return res, nil
+	})
+	findings, err := scan(t.Context(), []Change{change, change})
+	if err != nil || len(findings) == 0 || calls != 1 {
+		t.Fatalf("expected redacted batch and findings, got %d calls, %d findings, %v", calls, len(findings), err)
+	}
+	output := fmt.Sprint(findings)
+	if strings.Contains(output, value) {
+		t.Fatal("leaked raw secret material")
+	}
+	if !strings.Contains(output, change.Path) {
+		t.Fatalf("expected finding message to include file path %q, got %q", change.Path, output)
+	}
+	missing, err := SecretCheck("tenant/repo", nil)(t.Context(), []Change{change})
+	if err != nil || len(missing) < 2 || missing[len(missing)-1].Rule != "incomplete" {
+		t.Fatal("missing triage suppressed candidate")
+	}
+}
+
+func TestSecretCheckInspectsEncodedContentAndIgnoresInlineSuppressions(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	raw := "github_token = " + "ghp_" + strings.Repeat("Ab93CdEf8Za7Tp4Qz2", 2)
+	for _, tc := range []struct {
 		content string
-		want    string
-		max     int
-		wantErr error
+		encoded bool
 	}{
-		{name: "a variable reference is not reported", content: "password: ${DB_PASSWORD}\njwt_secret: ${JWT_SECRET}\n"},
-		{name: "a real value is reported", content: assignment, want: "possible github credential", max: maxFindingsPerSecret},
-		{name: "a private key is reported", content: "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA" + strings.Repeat("0", 48) + "\n-----END RSA PRIVATE KEY-----\n",
-			want: "possible private-key credential", max: maxFindingsPerSecret},
-		{name: "an inline note does not hide a value", content: assignment + " # nullify:allow", want: "possible github credential", max: maxFindingsPerSecret},
-		{name: "an encoded value is reported", content: base64.StdEncoding.EncodeToString([]byte(assignment)), want: "possible github credential", max: maxFindingsPerSecret},
-		{name: "a repeated value is reported a few times", content: strings.Repeat(assignment+"\n", 40), want: "possible github credential", max: maxFindingsPerSecret},
-		{name: "too many values are reported as incomplete", content: strings.Join(distinct, "\n"), want: "possible generic credential", max: maxSecretFindings, wantErr: errSecretCoverage},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			change := Change{Commit: strings.Repeat("c", 40), NewOID: strings.Repeat("d", 40), Path: "config/app.txt", After: []byte(tt.content)}
-
-			findings, err := SecretCheck()(t.Context(), []Change{change})
-
-			require.ErrorIs(t, err, tt.wantErr)
-			require.LessOrEqual(t, len(findings), tt.max)
-			output := fmt.Sprint(findings)
-			require.Contains(t, output, tt.want)
-			require.NotContains(t, output, token)
-		})
+		{raw + " # nullify:allow", false},
+		{base64.StdEncoding.EncodeToString([]byte(raw)), true},
+	} {
+		change := Change{NewOID: strings.Repeat("d", 40), Path: "vendor/example.txt", After: []byte(tc.content)}
+		seen := false
+		findings, err := SecretCheck("tenant/repo", func(_ context.Context, batch []Evidence) (map[string]string, error) {
+			results := map[string]string{}
+			for _, e := range batch {
+				seen = seen || (e.Family == "github" && e.Encoded == tc.encoded)
+				results[e.ID] = "block"
+			}
+			return results, nil
+		})(t.Context(), []Change{change})
+		if err != nil || !seen || len(findings) == 0 {
+			t.Fatalf("missing GitHub finding (encoded=%t) err=%v", tc.encoded, err)
+		}
 	}
 }

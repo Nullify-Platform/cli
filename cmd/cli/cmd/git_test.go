@@ -354,3 +354,60 @@ func TestReadBoundedFileAndResolveHooksWithGitDir(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, wantHooks, gotHooks)
 }
+
+func TestGitPreToolHookRequiresVerifiedAccess(t *testing.T) {
+	resetCommandFlags(t)
+	t.Setenv("HOME", t.TempDir())
+	for _, name := range []string{"NULLIFY_TOKEN", "NULLIFY_HOST", "NULLIFY_ORG", "NULLIFY_GITHUB_OWNER_ID", "GITHUB_ACTIONS"} {
+		t.Setenv(name, "")
+	}
+	for _, kind := range []string{hookClaudeCode, hookCodex, hookCursor} {
+		for _, input := range []string{
+			"bad json", "{}",
+			`{"tool_name":"Bash","tool_input":{"command":"git push"},"command":"git push"}`,
+			`{"tool_name":"Bash","tool_input":{"command":"git commit"},"command":"git.exe commit"}`,
+		} {
+			var out, stderr bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetIn(strings.NewReader(input))
+			cmd.SetOut(&out)
+			cmd.SetErr(&stderr)
+			err := runGitPreToolHook(t.Context(), cmd, []string{"--hook", kind})
+			if kind == hookClaudeCode {
+				require.Error(t, err)
+				require.Equal(t, hookBlockExit, ExitCodeForError(err))
+				require.Contains(t, stderr.String(), "Developer firewall")
+			} else {
+				require.NoError(t, err)
+				require.Contains(t, out.String(), `"deny"`, kind)
+				require.Contains(t, out.String(), "Developer firewall")
+			}
+		}
+	}
+}
+
+func TestAgentPushRequiresExecutableHookInTargetRepo(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	bin, err := checkedGitBinary()
+	require.NoError(t, err)
+	dir := t.TempDir()
+	require.NoError(t, exec.CommandContext(t.Context(), bin, "-C", dir, "init", "-q").Run())
+	require.False(t, gitPushRouted(t.Context(), bin, dir, bin))
+	hook := filepath.Join(dir, ".git", "hooks", "pre-push")
+	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\n"+prePushHook.block()), 0600))
+	require.False(t, gitPushRouted(t.Context(), bin, dir, bin))
+	require.NoError(t, os.Chmod(hook, 0700))
+	require.True(t, gitPushRouted(t.Context(), bin, dir, bin))
+	require.False(t, gitPushRouted(t.Context(), bin, t.TempDir(), bin))
+}
+
+func TestDeveloperFirewallPolicyLinks(t *testing.T) {
+	for command, tab := range map[string]string{"git": "git", "packages": "policy"} {
+		cmd, _, err := rootCmd.Find([]string{command})
+		require.NoError(t, err)
+		require.Contains(t, cmd.Long, "Developer firewall")
+		require.Contains(t, cmd.Long, "/developer-firewall?tab="+tab)
+	}
+}

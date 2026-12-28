@@ -105,7 +105,7 @@ func TestCheckCommand(t *testing.T) {
 		{name: "firewall unavailable asks", command: "npm install down-pkg@1.0.0", installs: true,
 			want: "npm down-pkg 1.0.0: could not check, the package policy could not be read: Nullify answered HTTP 502\n", outcome: OutcomeUnchecked},
 		{name: "firewall refuses access asks", command: "npm install denied-pkg@1.0.0", installs: true,
-			want:    "npm denied-pkg 1.0.0: could not check, the package policy could not be read: Nullify refused access (HTTP 403); check that you are signed in to the right organisation\n",
+			want:    "npm denied-pkg 1.0.0: could not check, the package policy could not be read: Nullify refused access (HTTP 403). Check your organisation and ask your administrator to confirm your role and firewall subscription\n",
 			outcome: OutcomeUnchecked},
 		{name: "unknown action asks", command: "npm install strange-pkg@1.0.0", installs: true,
 			want: "npm strange-pkg 1.0.0: could not check, the package policy could not be read: unknown action \"maybe\"\n", outcome: OutcomeUnchecked},

@@ -74,7 +74,7 @@ func (p Policy) EvaluateStaged(ctx context.Context, dir string, secrets, depende
 		run(CodeVulnCheck(p), strictestBlockingMode(p.CodeVulns), "Static security checks did not complete.")
 	}
 	if p.Secrets.Enabled() {
-		run(secrets, strictestBlockingMode(p.Secrets), "Secret detection did not complete.")
+		run(secrets, strictestBlockingMode(p.Secrets), "Secret detection or triage did not complete.")
 	}
 	return b.finish()
 }
@@ -88,7 +88,7 @@ func (p Policy) EvaluateCommitMessage(ctx context.Context, message []byte, secre
 	secretsFallback := strictestBlockingMode(p.Secrets)
 	changes := []Change{{Commit: "STAGED", Path: "COMMIT_EDITMSG", NewOID: "staged", After: message}}
 	if secrets == nil || ctx.Err() != nil {
-		b.add(Finding{"incomplete", "Secret detection did not complete."}, secretsFallback)
+		b.add(Finding{"incomplete", "Secret detection or triage did not complete."}, secretsFallback)
 		return b.finish()
 	}
 	found, err := secrets(ctx, changes)
@@ -96,7 +96,7 @@ func (p Policy) EvaluateCommitMessage(ctx context.Context, message []byte, secre
 		b.add(f, secretsFallback)
 	}
 	if err != nil || ctx.Err() != nil {
-		b.add(Finding{"incomplete", "Secret detection did not complete."}, secretsFallback)
+		b.add(Finding{"incomplete", "Secret detection or triage did not complete."}, secretsFallback)
 	}
 	return b.finish()
 }

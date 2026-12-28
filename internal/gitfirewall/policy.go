@@ -117,7 +117,7 @@ func canonicalRuleName(rule string) string {
 }
 
 // ErrUnavailable means the Nullify server does not serve the Git firewall yet.
-var ErrUnavailable = errors.New("the Git firewall is not available on this Nullify server yet. Ask your administrator to check the server version")
+var ErrUnavailable = errors.New("this server does not offer Developer firewall checks for Git. Ask your administrator to check the server version")
 
 // FetchPolicy reads the policy from the authenticated tenant only. It returns ErrUnavailable when the server does not
 // have the policy route.
@@ -131,8 +131,11 @@ func FetchPolicy(ctx context.Context, client *api.Client) (Policy, error) {
 	if errors.As(err, &apiErr) && apiErr.IsRouteMissing() {
 		return Policy{}, ErrUnavailable
 	}
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden {
+		return Policy{}, errors.New("access denied to Developer firewall checks for Git (HTTP 403). Check your sign-in and workspace access. Ask your administrator to confirm your role and firewall subscription")
+	}
 	if err != nil {
-		return Policy{}, errors.New("cannot load the Git firewall policy. Check your sign-in and workspace access")
+		return Policy{}, errors.New("cannot load the Git policy. Check your sign-in and workspace access")
 	}
 	return decodePolicy(data)
 }
@@ -201,9 +204,6 @@ func decodePolicy(data []byte) (Policy, error) {
 	if p.Kind != "git-firewall-policy" || p.Version != 1 || len(p.Owners) > 4096 || len(p.Domains) > 2048 {
 		return Policy{}, errPolicy
 	}
-	if p.Secrets == BlockWithOverride || p.Integrity == BlockWithOverride {
-		return Policy{}, errPolicy
-	}
 	for _, mode := range p.modes() {
 		if !mode.Valid() {
 			return Policy{}, errPolicy
@@ -233,7 +233,16 @@ func decodePolicy(data []byte) (Policy, error) {
 			return Policy{}, errPolicy
 		}
 	}
-	return p, nil
+	return p.withRequiredBlocks(), nil
+}
+
+func (p Policy) withRequiredBlocks() Policy {
+	p.Secrets = Block
+	p.Incomplete = Block
+	if p.Integrity == BlockWithOverride {
+		p.Integrity = Block
+	}
+	return p
 }
 
 func entries(value string) []string {
@@ -248,7 +257,7 @@ func entries(value string) []string {
 }
 
 var (
-	errPolicy   = errors.New("invalid or unsupported Git firewall policy")
+	errPolicy   = errors.New("invalid or unsupported Git policy")
 	emailDomain = regexp.MustCompile(`(?i)^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
 
 	// The Nullify server and the web app check owner entries with the same two patterns. testdata/owners.json has the

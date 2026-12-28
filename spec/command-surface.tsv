@@ -130,6 +130,7 @@ nullify api admin create-retry-by-id	<handle>	POST /admin/integrations/azure/con
 nullify api admin create-rotate		POST /admin/service_accounts/tokens/rotate	data,data-file,github-installation-id	active
 nullify api admin create-saved-filters		POST /admin/ticketing/saved-filters	data,data-file,github-installation-id	active
 nullify api admin create-savedViews		POST /admin/ui/savedViews	data,data-file,github-installation-id	active
+nullify api admin create-search		POST /admin/search	data,data-file,github-installation-id	active
 nullify api admin create-search-by-id	<connectionId>	POST /admin/integrations/connections/{connectionId}/observability/search	data,data-file,github-installation-id	active
 nullify api admin create-service_accounts		POST /admin/service_accounts	data,data-file,github-installation-id	active
 nullify api admin create-settings		POST /admin/integrations/cloud/k8s/settings	data,data-file,github-installation-id	active
@@ -786,6 +787,7 @@ nullify api infrastructure list-info		GET /context/infrastructure/graphs/info	gi
 nullify api infrastructure list-summary		GET /context/infrastructure/graphs/summary	accepts-partial-graphs,github-installation-id	deprecated
 nullify api manager				active
 nullify api manager create-action-items-nudge-by-id	<actionItemId>	POST /manager/action-items/{actionItemId}/nudge	data,data-file,github-installation-id	active
+nullify api manager create-agent-hosts		POST /manager/agent-hosts	data,data-file,github-installation-id	active
 nullify api manager create-agent-sessions		POST /manager/agent-sessions	data,data-file,github-installation-id	active
 nullify api manager create-answer-by-id	<actionItemId>	POST /manager/action-items/{actionItemId}/answer	data,data-file,github-installation-id	active
 nullify api manager create-assign-repo-by-id	<actionItemId>	POST /manager/action-items/{actionItemId}/assign-repo	data,data-file,github-installation-id	active
@@ -827,6 +829,7 @@ nullify api manager create-threat-reports		POST /manager/threat-reports	data,dat
 nullify api manager create-trigger		POST /manager/trigger	data,data-file,github-installation-id	active
 nullify api manager create-withdraw-by-id	<requestId>	POST /manager/threat-reports/{requestId}/withdraw	github-installation-id	active
 nullify api manager delete-action-items	<actionItemId>	DELETE /manager/action-items/{actionItemId}	github-installation-id	active
+nullify api manager delete-agent-hosts	<hostId>	DELETE /manager/agent-hosts/{hostId}	github-installation-id	active
 nullify api manager delete-agent-sessions	<sessionId>	DELETE /manager/agent-sessions/{sessionId}	github-installation-id	active
 nullify api manager delete-campaigns	<campaignId>	DELETE /manager/campaigns/{campaignId}	github-installation-id	active
 nullify api manager delete-events	<eventId>	DELETE /manager/events/{eventId}	github-installation-id	active
@@ -862,6 +865,8 @@ nullify api manager get-threat-investigations-campaign-plan	<threatInvestigation
 nullify api manager get-threat-reports	<requestId>	GET /manager/threat-reports/{requestId}	github-installation-id	active
 nullify api manager get-workflows-runs	<workflowId>	GET /manager/workflows/{workflowId}/runs	github-installation-id,limit	active
 nullify api manager list-action-items		GET /manager/action-items	answer-type,finding-id,finding-type,github-installation-id,group-key,kind,page,page-size,sort,state,status,team-id,unassigned-only	active
+nullify api manager list-action-items-count		GET /manager/action-items/count	audience,github-installation-id,kind	active
+nullify api manager list-agent-hosts		GET /manager/agent-hosts	github-installation-id,kind,online,owner	active
 nullify api manager list-agent-sessions		GET /manager/agent-sessions	cursor,github-installation-id,group,host-id,host-kind,limit,origin-id,origin-kind,owner,repository-id,status,waiting	active
 nullify api manager list-campaigns		GET /manager/campaigns	github-installation-id,page,page-size	active
 nullify api manager list-config		GET /manager/config	github-installation-id	active
@@ -900,6 +905,7 @@ nullify api manager list-users		GET /manager/engagement/users	campaign-id,cursor
 nullify api manager list-versions		GET /manager/strategy/versions	github-installation-id,page,page-size	active
 nullify api manager list-workflows		GET /manager/workflows	github-installation-id	active
 nullify api manager patch-action-items	<actionItemId>	PATCH /manager/action-items/{actionItemId}	data,data-file,github-installation-id	active
+nullify api manager patch-agent-hosts	<hostId>	PATCH /manager/agent-hosts/{hostId}	data,data-file,github-installation-id	active
 nullify api manager patch-campaigns	<campaignId>	PATCH /manager/campaigns/{campaignId}	data,data-file,github-installation-id	active
 nullify api manager patch-groundrules		PATCH /manager/groundrules	data,data-file,github-installation-id	active
 nullify api manager patch-program		PATCH /manager/program	data,data-file,github-installation-id	active
@@ -1045,6 +1051,7 @@ nullify api sca get-containers-findings-triage	<findingId>	GET /sca/containers/f
 nullify api sca get-containers-findings-triage-activity	<findingId>	GET /sca/containers/findings/{findingId}/triage/activity	github-installation-id,limit,since-id	active
 nullify api sca get-containers-findings-triage-status	<findingId>	GET /sca/containers/findings/{findingId}/triage/status	github-installation-id	active
 nullify api sca get-containers-findings-users	<findingId>	GET /sca/containers/findings/{findingId}/users	github-installation-id	active
+nullify api sca get-containers-findings-vulnerabilities	<findingId>	GET /sca/containers/findings/{findingId}/vulnerabilities	github-installation-id,next-token	active
 nullify api sca get-dependencies-findings	<findingId>	GET /sca/dependencies/findings/{findingId}	github-installation-id	active
 nullify api sca get-dependencies-findings-autofix-activity	<findingId>	GET /sca/dependencies/findings/{findingId}/autofix/activity	github-installation-id,limit,since-id	active
 nullify api sca get-dependencies-findings-autofix-state	<findingId>	GET /sca/dependencies/findings/{findingId}/autofix/state	github-installation-id	active

@@ -69,7 +69,7 @@ func wantsPackagesJSON(cmd *cobra.Command, jsonFlag bool) (bool, error) {
 var packagesCmd = &cobra.Command{
 	Use:   "packages",
 	Short: "Check packages against your organisation's package policy",
-	Long:  `Checks packages against your organisation's package firewall policy before you install them. Pin exact versions for preflight checks. Managed gateways check resolved versions when downloaded.`,
+	Long:  `The Developer firewall checks packages against your organisation's policy before installation. Review the policy at /developer-firewall?tab=policy. Pin exact versions for preflight checks. Managed gateways check resolved versions when downloaded.`,
 }
 
 var packagesCheckCmd = &cobra.Command{

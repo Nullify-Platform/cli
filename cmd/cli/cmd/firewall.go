@@ -25,7 +25,7 @@ import (
 )
 
 func init() {
-	group := &cobra.Command{Use: "firewall", Short: "Route Git and package managers through Nullify for this user"}
+	group := &cobra.Command{Use: "firewall", Short: "Set up and check the Developer firewall for Git and package managers"}
 	setupCmd := &cobra.Command{
 		Use:     "setup",
 		Aliases: []string{"install"},
@@ -76,7 +76,7 @@ func firewallArgs(argv []string) ([]string, error) {
 		return args, nil
 	}
 	if len(argv) > 0 && firewallToolName(argv[0]) == "git" {
-		return nil, errors.New("cannot verify the Git firewall launcher. Run 'nullify firewall doctor' from your usual shell")
+		return nil, errors.New("cannot verify the Git launcher. Run 'nullify firewall doctor' from your usual shell")
 	}
 	return nil, nil
 }
@@ -308,7 +308,11 @@ func (f userFirewall) checks() []routingCheck {
 	} else if len(inactive) > 0 {
 		profile.Detail = "Run 'nullify firewall setup' for " + strings.Join(inactive, " and ")
 	}
-	checks := []routingCheck{profile}
+	return append([]routingCheck{profile}, f.toolChecks()...)
+}
+
+func (f userFirewall) toolChecks() []routingCheck {
+	var checks []routingCheck
 	tools, err := f.tools()
 	if err != nil {
 		return append(checks, routingCheck{"Tools", false, err.Error()})
@@ -420,10 +424,12 @@ func firewallPolicies(ctx context.Context) []routingCheck {
 		policy, pErr := gitfirewall.FetchPolicyCached(ctx, auth.APIClient())
 		switch {
 		case errors.Is(pErr, gitfirewall.ErrUnavailable):
-			git.Detail = "The Git firewall is not available on this Nullify server yet"
-		case pErr == nil:
+			git.Detail = "This server does not offer Developer firewall checks for Git"
+		case pErr != nil:
+			git.Detail = chat.SafeLine(pErr.Error())
+		default:
 			hardBlock, blockOverride, warnCount, auditCount, offCount := policy.RuleBreakdown()
-			git.OK = policy.HasActiveRules()
+			git.OK = hardBlock+blockOverride > 0
 			git.Detail = fmt.Sprintf(
 				"Revision %d (block=%d, block_with_override=%d, warn=%d, audit=%d, off=%d; codeVulns=%s; overrideNotify=%t)",
 				policy.Revision, hardBlock, blockOverride, warnCount, auditCount, offCount,
@@ -433,7 +439,7 @@ func firewallPolicies(ctx context.Context) []routingCheck {
 				git.Detail += fmt.Sprintf("; vulnMinSeverity=%s", policy.VulnMinSeverity)
 			}
 			if !git.OK {
-				git.Detail += ". Enable at least one rule in Git firewall settings"
+				git.Detail += ". Review the configured Git rules in Developer firewall (/developer-firewall?tab=git)"
 			}
 		}
 	}()
@@ -442,8 +448,11 @@ func firewallPolicies(ctx context.Context) []routingCheck {
 		if pErr := newPackageChecker(ctx, io.Discard, 0).Probe(ctx); pErr != nil {
 			packages.OK = false
 			packages.Detail = "Cannot read the package policy. Check workspace access and connectivity"
-			if errors.Is(pErr, pkgpolicy.ErrNoPolicy) {
-				packages.Detail = "Enable a package policy in workspace settings"
+			switch {
+			case errors.Is(pErr, pkgpolicy.ErrNoPolicy):
+				packages.Detail = "Ask a security administrator to enable a package policy in Developer firewall"
+			case errors.Is(pErr, pkgpolicy.ErrAccessRefused), errors.Is(pErr, pkgpolicy.ErrNoFirewall):
+				packages.Detail = chat.SafeLine(pErr.Error())
 			}
 		} else if c, clientErr := orgAPIClient(ctx, auth, auth.QueryParams); clientErr == nil {
 			if settings, sErr := pkgpolicy.FetchPolicySettingsCached(ctx, c); sErr == nil {
@@ -555,13 +564,14 @@ func collectFirewallStatus(ctx context.Context, f userFirewall) firewallStatusOu
 		ShimmedTools:      []string{},
 		Managed:           managedSettings.Present(),
 	}
-	if tools, err := f.tools(); err == nil {
-		for _, name := range tools {
-			if localfirewall.Check(f.bin, f.self, name) == nil {
-				out.ShimmedTools = append(out.ShimmedTools, name)
-			} else {
-				out.MissingShims = append(out.MissingShims, name)
-			}
+	for _, check := range f.toolChecks() {
+		if _, manager := packageManagers[check.Name]; !manager && check.Name != "git" {
+			continue
+		}
+		if check.OK {
+			out.ShimmedTools = append(out.ShimmedTools, check.Name)
+		} else {
+			out.MissingShims = append(out.MissingShims, check.Name)
 		}
 	}
 	if dir, err := gitHooksDir(ctx); err == nil {
@@ -605,6 +615,13 @@ func collectFirewallStatus(ctx context.Context, f userFirewall) firewallStatusOu
 					pkgSt.AllowLicenseOverride = settings.AllowLicenseOverride
 					pkgSt.OverrideNotify = settings.OverrideNotifySecurity
 					pkgSt.VulnBlockSeverity = settings.VulnBlockSeverity
+				} else if errors.Is(sErr, pkgpolicy.ErrAccessRefused) {
+					if err := newPackageChecker(pCtx, io.Discard, 0).Probe(pCtx); err != nil {
+						pkgSt.Detail = chat.SafeLine(err.Error())
+					} else {
+						pkgSt.Available = true
+						pkgSt.Detail = "Package checks available. Policy settings require additional permissions."
+					}
 				} else {
 					pkgSt.Detail = sErr.Error()
 				}
@@ -662,7 +679,9 @@ func writeFirewallStatus(out io.Writer, st firewallStatusOutput, asJSON bool) er
 	} else {
 		fmt.Fprintln(out, "Git Policy:      not signed in")
 	}
-	if st.PackagePolicy != nil && st.PackagePolicy.Available {
+	if st.PackagePolicy != nil && st.PackagePolicy.Available && st.PackagePolicy.Detail != "" {
+		fmt.Fprintf(out, "Package Policy:  %s\n", chat.SafeLine(st.PackagePolicy.Detail))
+	} else if st.PackagePolicy != nil && st.PackagePolicy.Available {
 		fmt.Fprintf(out, "Package Policy:  tier=%s, overrideNotify=%t", st.PackagePolicy.EnforcementTier, st.PackagePolicy.OverrideNotify)
 		if st.PackagePolicy.VulnBlockSeverity != "" {
 			fmt.Fprintf(out, ", vulnBlockSeverity=%s", st.PackagePolicy.VulnBlockSeverity)
@@ -689,33 +708,37 @@ func runFirewallTest(cmd *cobra.Command, _ []string) error {
 func runFirewallCanaryChecks(ctx context.Context, f userFirewall) []routingCheck {
 	var checks []routingCheck
 
-	// 1. Verify PATH shims.
-	shimCheck := routingCheck{Name: "Shims", OK: false, Detail: "Run 'nullify firewall setup' and open a new shell"}
-	if err := localfirewall.Check(f.bin, f.self, "git"); err == nil {
-		shimCheck.OK = true
-		shimCheck.Detail = fmt.Sprintf("Active in %s (git shim verified on PATH)", f.bin)
-	} else {
-		shimCheck.Detail = err.Error()
+	for _, check := range f.toolChecks() {
+		if check.Name == "git" {
+			check.Name = "Shims"
+			check.Detail = "Git: " + check.Detail
+		}
+		checks = append(checks, check)
 	}
-	checks = append(checks, shimCheck)
 
-	// 2. Verify Git hooks when inside a repository.
-	hookCheck := routingCheck{Name: "Git hooks", OK: true, Detail: "Not inside a Git repository (PATH shim provides global coverage)"}
-	if dir, err := gitHooksDir(ctx); err == nil {
-		preCommit := hookStatus(filepath.Join(dir, "pre-commit"), preCommitHook)
-		commitMsg := hookStatus(filepath.Join(dir, "commit-msg"), commitMsgHook)
-		prePush := hookStatus(filepath.Join(dir, "pre-push"), prePushHook)
-		hookCheck.Detail = fmt.Sprintf("pre-commit=%s, commit-msg=%s, pre-push=%s", preCommit, commitMsg, prePush)
-		if preCommit != "installed" && !shimCheck.OK {
-			hookCheck.OK = false
+	hookCheck := routingCheck{Name: "Git hooks", OK: true, Detail: "Outside a Git repository. Run this check in a repository to verify hooks"}
+	states, inRepo, err := gitHookStates(ctx, []string{"pre-commit", "commit-msg", "pre-push"})
+	if err != nil {
+		hookCheck.OK = false
+		hookCheck.Detail = err.Error()
+	} else if inRepo {
+		hookCheck.Detail = fmt.Sprintf("pre-commit=%s, commit-msg=%s, pre-push=%s", states["pre-commit"], states["commit-msg"], states["pre-push"])
+		if managedSettings.Present() {
+			for _, name := range managedSettings.RequiredGuardrails.GitHooks {
+				if states[name] != "installed" {
+					hookCheck.OK = false
+					hookCheck.Detail += ". Run 'nullify doctor --managed' to check required hooks"
+					break
+				}
+			}
 		}
 	}
 	checks = append(checks, hookCheck)
 
-	// 3. Offline secret detection canary dry-run (no network, no files modified).
+	// Offline secret detection canary dry-run (no network, no files modified).
 	secretCanary := routingCheck{Name: "Secret canary", OK: false, Detail: "Offline secret detector did not trigger on synthetic private key canary"}
 	canaryPEM := []byte("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA000000000000000000000000000000000000000000000000\n-----END RSA PRIVATE KEY-----\n")
-	if findings, sErr := gitfirewall.SecretCheck()(ctx, []gitfirewall.Change{
+	if findings, sErr := gitfirewall.SecretCheck("canary/dry-run", nil)(ctx, []gitfirewall.Change{
 		{Commit: "000000000000", Path: "canary_key.pem", NewOID: "canary", After: canaryPEM},
 	}); sErr == nil && len(findings) > 0 {
 		secretCanary.OK = true
@@ -725,7 +748,7 @@ func runFirewallCanaryChecks(ctx context.Context, f userFirewall) []routingCheck
 	}
 	checks = append(checks, secretCanary)
 
-	// 4. Offline code vulnerability scanner canary dry-run.
+	// Offline code vulnerability scanner canary dry-run.
 	sastCanary := routingCheck{Name: "Code vuln canary", OK: false, Detail: "Offline SAST scanner did not trigger on synthetic TLS canary"}
 	vulns := gitfirewall.ScanCodeVulns([]gitfirewall.Change{
 		{Path: "canary.go", NewOID: "canary", After: []byte("package canary\nvar _ = &tls.Config{InsecureSkipVerify: true}\n")},
@@ -736,7 +759,7 @@ func runFirewallCanaryChecks(ctx context.Context, f userFirewall) []routingCheck
 	}
 	checks = append(checks, sastCanary)
 
-	// 5. Policy connectivity (when authenticated).
+	// Policy connectivity (when authenticated).
 	checks = append(checks, firewallPolicies(ctx)...)
 	return checks
 }
