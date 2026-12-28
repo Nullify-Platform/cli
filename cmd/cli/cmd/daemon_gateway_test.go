@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -31,6 +32,7 @@ func TestDaemonGatewayUpstreamFallsBackToEnrolledHostStore(t *testing.T) {
 		host = origHost
 	})
 
+	token := "header." + base64.RawURLEncoding.EncodeToString([]byte(`{"tenant_id":"GitHub-42","session_id":"sess-remote-99"}`)) + ".signature"
 	exp := time.Now().UTC().Add(5 * time.Minute).Truncate(time.Second)
 	var gotAuth, gotSessionID string
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,7 +45,7 @@ func TestDaemonGatewayUpstreamFallsBackToEnrolledHostStore(t *testing.T) {
 		gotSessionID = body.SessionID
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"token":     "srv-gateway-jwt",
+			"token":     token,
 			"expiresAt": exp.Format(time.RFC3339),
 		})
 	}))
@@ -74,7 +76,16 @@ func TestDaemonGatewayUpstreamFallsBackToEnrolledHostStore(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "Bearer enrolled-host-secret", gotAuth)
 	require.Equal(t, "sess-remote-99", gotSessionID)
-	require.Equal(t, "srv-gateway-jwt", tok.Token)
+	require.Equal(t, token, tok.Token)
+	require.Equal(t, "GitHub-42", tok.TenantID)
 	require.Equal(t, exp, tok.ExpiresAt)
 	require.Equal(t, srv.URL, tok.BaseURL)
+	enrolment, err := store.Load(srvHost)
+	require.NoError(t, err)
+	enrolment.TenantID = "GitHub-43"
+	require.NoError(t, store.Save(enrolment))
+	_, err = up.MintSessionToken(t.Context(), srvHost, "sess-remote-99")
+	require.ErrorContains(t, err, "tenant does not match")
+	_, err = up.MintSessionToken(t.Context(), "", "sess-remote-99")
+	require.Error(t, err)
 }

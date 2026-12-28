@@ -16,6 +16,7 @@ import (
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/client"
+	"github.com/nullify-platform/cli/internal/gatewayclient"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/mcp"
 	"github.com/nullify-platform/cli/internal/mcpremote"
@@ -414,9 +415,9 @@ var mcpLoginCmd = &cobra.Command{
 }
 
 // serveGatewayMCP bridges stdio MCP messages to /manager/agent-gateway/v1/mcp
-// via Gateway Transport Mode (or the authenticated tenant API).
+// via the session proxy.
 func serveGatewayMCP(ctx context.Context) error {
-	gc, err := resolveGatewayClient(ctx)
+	gc, err := gatewayclient.NewFromEnv()
 	if err != nil {
 		return err
 	}

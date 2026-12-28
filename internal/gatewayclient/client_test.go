@@ -51,40 +51,34 @@ func TestUnixSocketTransportToolsAndMCP(t *testing.T) {
 	require.NoError(t, os.Chmod(sock, 0o600))
 
 	mux := http.NewServeMux()
-	mux.HandleFunc(ToolsPath, func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet:
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"tools": []Tool{{Name: "list_findings", Description: "List security findings"}},
-			})
-		case http.MethodPost:
-			var req struct {
-				Name  string         `json:"name"`
-				Input map[string]any `json:"input"`
-			}
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-			require.Equal(t, "list_findings", req.Name)
-			require.Equal(t, "high", req.Input["severity"])
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"ok":     true,
-				"result": map[string]any{"count": 3},
-			})
-		}
-	})
 	mux.HandleFunc(MCPPath, func(w http.ResponseWriter, r *http.Request) {
-		var req map[string]any
+		require.Equal(t, http.MethodPost, r.Method)
+		var req struct {
+			ID     int    `json:"id"`
+			Method string `json:"method"`
+			Params struct {
+				Name      string            `json:"name"`
+				Arguments map[string]string `json:"arguments"`
+			} `json:"params"`
+		}
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Mcp-Session-Id", "sess-123")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      req["id"],
-			"result":  map[string]any{"protocolVersion": "2025-03-26", "tools": []string{"list_findings"}},
-		})
+		var result any
+		switch req.Method {
+		case "initialize":
+			result = map[string]string{"protocolVersion": "2025-03-26"}
+		case "tools/list":
+			result = map[string]any{"tools": []Tool{{Name: "list_findings"}}}
+		case "tools/call":
+			require.Equal(t, "list_findings", req.Params.Name)
+			require.Equal(t, "high", req.Params.Arguments["severity"])
+			result = map[string]any{"content": []map[string]string{{"type": "text", "text": "f-1"}}}
+		default:
+			http.Error(w, "bad method", 400)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 	})
-
 	srv := &http.Server{Handler: mux}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
@@ -113,9 +107,9 @@ func TestUnixSocketTransportToolsAndMCP(t *testing.T) {
 
 func TestLoopbackURLTransport(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, ToolsPath, r.URL.Path)
+		require.Equal(t, MCPPath, r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"tools":[{"name":"ping"}]}`))
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"ping"}]}}`))
 	}))
 	t.Cleanup(ts.Close)
 
@@ -147,4 +141,35 @@ func TestMCPRelayConcurrentLogWritesRaceFree(t *testing.T) {
 	var out, logOut bytes.Buffer
 	require.NoError(t, gc.ServeMCPStdio(context.Background(), strings.NewReader(in.String()), &out, &logOut))
 	require.Equal(t, 16, strings.Count(logOut.String(), "nullify mcp gateway:"))
+}
+
+func TestSignedInSessionTools(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "session-1", r.Header.Get(SessionHeader))
+		require.Equal(t, "GitHub-42", r.URL.Query().Get("tenantId"))
+		require.Equal(t, "42", r.URL.Query().Get("githubOwnerId"))
+		if r.Method == http.MethodGet {
+			require.Equal(t, ToolsPath, r.URL.Path)
+			_, _ = w.Write([]byte(`{"tools":[{"name":"example"}]}`))
+			return
+		}
+		require.Equal(t, http.MethodPost, r.Method)
+		require.Equal(t, ToolsPath+"/example", r.URL.Path)
+		var body map[string]map[string]string
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		require.Equal(t, map[string]map[string]string{"arguments": {"severity": "high"}}, body)
+		_, _ = w.Write([]byte(`{"status":"success","toolName":"example","output":"done"}`))
+	}))
+	defer ts.Close()
+	c := NewSessionClient(ts.URL, ts.Client(), "GitHub-42", "session-1", map[string]string{"githubOwnerId": "42"})
+	tools, _, err := c.ListTools(t.Context())
+	require.NoError(t, err)
+	require.Len(t, tools, 1)
+	result, _, err := c.CallTool(t.Context(), "example", json.RawMessage(`{"severity":"high"}`))
+	require.NoError(t, err)
+	require.Equal(t, "done", result.Output)
+	for _, name := range []string{"..", "../example", "%2F", "a/b", "a?b"} {
+		_, _, err = c.CallTool(t.Context(), name, nil)
+		require.Error(t, err)
+	}
 }

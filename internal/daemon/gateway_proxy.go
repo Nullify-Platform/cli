@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -27,8 +26,9 @@ const (
 )
 
 // HostGatewayToken is a short-lived session-scoped gateway JWT minted for an
-// enrolled host session when personal user credentials are not present.
+// enrolled host session.
 type HostGatewayToken struct {
+	TenantID  string
 	Token     string
 	ExpiresAt time.Time
 	BaseURL   string
@@ -44,7 +44,7 @@ type GatewayUpstream struct {
 	// Refresh forces a token refresh after an upstream 401. Optional.
 	Refresh func(ctx context.Context) (string, error)
 	// MintSessionToken mints a short-lived session-scoped gateway JWT for an
-	// enrolled host session when personal Token is absent or fails.
+	// enrolled host session. It is the only credential source for linked sessions.
 	MintSessionToken func(ctx context.Context, linkInstance, remoteID string) (HostGatewayToken, error)
 	// HasHostAuth reports whether host enrolment credentials are available so
 	// sessions without personal credentials still expose gateway.sock. Optional.
@@ -79,10 +79,9 @@ type sessionGatewayProxy struct {
 	done           chan struct{}
 	closeOnce      sync.Once
 
-	tokMu          sync.Mutex
-	cachedTok      HostGatewayToken
-	cachedRemoteID string
-	cachedInstance string
+	tokMu     sync.Mutex
+	cachedTok HostGatewayToken
+	bound     gatewayBinding
 }
 
 func startSessionGatewayProxy(sessionDir string, upstream *GatewayUpstream, sessionMeta func() (remoteID, linkInstance string)) (*sessionGatewayProxy, error) {
@@ -167,6 +166,7 @@ func startSessionGatewayProxy(sessionDir string, upstream *GatewayUpstream, sess
 		transport:      tr,
 		ownedTransport: ownedTransport,
 		sessionMeta:    sessionMeta,
+		bound:          gatewayBinding{remoteID: initialRemote, instance: initialInstance},
 		now:            nowFn,
 		renewSkew:      renewSkew,
 		done:           make(chan struct{}),
@@ -208,6 +208,12 @@ func (p *sessionGatewayProxy) Close() {
 }
 
 func (p *sessionGatewayProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	binding, ok := p.binding()
+	sessionRequest := r.Method == http.MethodPost && r.URL.EscapedPath() == gatewayclient.MCPPath && r.URL.RawQuery == "" && !r.URL.IsAbs()
+	if !ok || (binding.linked() && !sessionRequest) || (!binding.linked() && r.URL.Path == gatewayclient.MCPPath) {
+		http.Error(w, "gateway request outside session scope", http.StatusForbidden)
+		return
+	}
 	var (
 		buffered  []byte
 		retryable bool
@@ -230,13 +236,13 @@ func (p *sessionGatewayProxy) serveHTTP(w http.ResponseWriter, r *http.Request) 
 		retryable = true
 	}
 
-	tok, baseURL, usedSessionTok, err := p.resolveAuth(r.Context(), false)
+	auth, err := p.resolveAuth(r.Context(), binding, false)
 	if err != nil {
 		http.Error(w, "gateway auth unavailable", http.StatusBadGateway)
 		return
 	}
 
-	resp, err := p.forward(r, baseURL, tok, firstBody, retryable, int64(len(buffered)))
+	resp, err := p.forward(r, binding, auth, firstBody, retryable, int64(len(buffered)))
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return
@@ -245,17 +251,17 @@ func (p *sessionGatewayProxy) serveHTTP(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	canRefresh := usedSessionTok || p.upstream.Refresh != nil || p.upstream.MintSessionToken != nil
+	canRefresh := binding.linked() || p.upstream.Refresh != nil
 	if resp.StatusCode == http.StatusUnauthorized && retryable && canRefresh {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		_ = resp.Body.Close()
 
-		fresh, freshBaseURL, _, rerr := p.resolveAuth(r.Context(), true)
+		fresh, rerr := p.resolveAuth(r.Context(), binding, true)
 		if rerr != nil {
 			http.Error(w, "gateway auth refresh failed", http.StatusUnauthorized)
 			return
 		}
-		retryResp, retryErr := p.forward(r, freshBaseURL, fresh, bytes.NewReader(buffered), true, int64(len(buffered)))
+		retryResp, retryErr := p.forward(r, binding, fresh, bytes.NewReader(buffered), true, int64(len(buffered)))
 		if retryErr != nil {
 			if errors.Is(retryErr, context.Canceled) {
 				return
@@ -287,78 +293,72 @@ func (p *sessionGatewayProxy) serveHTTP(w http.ResponseWriter, r *http.Request) 
 	}
 }
 
-func (p *sessionGatewayProxy) resolveAuth(ctx context.Context, forceRefresh bool) (token, baseURL string, usedSessionTok bool, err error) {
-	if p.upstream.Token != nil && strings.TrimSpace(p.upstream.BaseURL) != "" {
-		if forceRefresh {
-			if p.upstream.Refresh != nil {
-				tok, rerr := p.upstream.Refresh(ctx)
-				if rerr == nil && strings.TrimSpace(tok) != "" {
-					return tok, strings.TrimSpace(p.upstream.BaseURL), false, nil
-				}
-				if p.upstream.MintSessionToken == nil {
-					if rerr != nil {
-						return "", "", false, rerr
-					}
-					return "", "", false, errors.New("empty refreshed gateway token")
-				}
-			}
-		} else {
-			tok, terr := p.upstream.Token(ctx)
-			if terr == nil && strings.TrimSpace(tok) != "" {
-				return tok, strings.TrimSpace(p.upstream.BaseURL), false, nil
-			}
-			if p.upstream.MintSessionToken == nil {
-				if terr != nil {
-					return "", "", false, terr
-				}
-				return "", "", false, errors.New("empty gateway token")
-			}
-		}
-	}
+type gatewayBinding struct {
+	remoteID string
+	instance string
+}
 
-	if p.upstream.MintSessionToken == nil {
-		return "", "", false, errors.New("no gateway token provider configured")
-	}
-	var remoteID, linkInstance string
+func (b gatewayBinding) linked() bool { return b.remoteID != "" || b.instance != "" }
+
+func (p *sessionGatewayProxy) binding() (gatewayBinding, bool) {
+	var current gatewayBinding
 	if p.sessionMeta != nil {
-		remoteID, linkInstance = p.sessionMeta()
+		current.remoteID, current.instance = p.sessionMeta()
 	}
-	remoteID = strings.TrimSpace(remoteID)
-	linkInstance = strings.TrimSpace(linkInstance)
-	if remoteID == "" {
-		return "", "", true, errors.New("session has no remoteId for host gateway token")
+	p.tokMu.Lock()
+	defer p.tokMu.Unlock()
+	if !p.bound.linked() && current.linked() {
+		p.bound = current
+	}
+	return current, current == p.bound
+}
+
+func (p *sessionGatewayProxy) resolveAuth(ctx context.Context, b gatewayBinding, forceRefresh bool) (HostGatewayToken, error) {
+	if !b.linked() {
+		provider := p.upstream.Token
+		if forceRefresh {
+			provider = p.upstream.Refresh
+		}
+		if provider == nil || p.upstream.BaseURL == "" {
+			return HostGatewayToken{}, errors.New("no local gateway credentials")
+		}
+		tok, err := provider(ctx)
+		if err != nil {
+			return HostGatewayToken{}, err
+		}
+		if strings.TrimSpace(tok) == "" {
+			return HostGatewayToken{}, errors.New("empty gateway token")
+		}
+		return HostGatewayToken{Token: tok, BaseURL: p.upstream.BaseURL}, nil
+	}
+	if p.upstream.MintSessionToken == nil || strings.TrimSpace(b.remoteID) == "" || strings.TrimSpace(b.instance) == "" {
+		return HostGatewayToken{}, errors.New("host gateway needs an enrolled session")
 	}
 
 	p.tokMu.Lock()
 	defer p.tokMu.Unlock()
-	if !forceRefresh &&
-		p.cachedRemoteID == remoteID &&
-		p.cachedInstance == linkInstance &&
-		strings.TrimSpace(p.cachedTok.Token) != "" &&
-		!p.cachedTok.ExpiresAt.IsZero() &&
-		p.now().Add(p.renewSkew).Before(p.cachedTok.ExpiresAt) {
-		base := cmp.Or(strings.TrimSpace(p.cachedTok.BaseURL), strings.TrimSpace(p.upstream.BaseURL))
-		return p.cachedTok.Token, base, true, nil
+	if !forceRefresh && p.now().Add(p.renewSkew).Before(p.cachedTok.ExpiresAt) {
+		return p.cachedTok, nil
 	}
-
-	minted, merr := p.upstream.MintSessionToken(ctx, linkInstance, remoteID)
-	if merr != nil {
-		return "", "", true, merr
+	minted, err := p.upstream.MintSessionToken(ctx, b.instance, b.remoteID)
+	if err != nil {
+		return HostGatewayToken{}, err
 	}
-	if strings.TrimSpace(minted.Token) == "" {
-		return "", "", true, errors.New("minted empty host gateway token")
+	if minted.BaseURL == "" || minted.TenantID == "" || strings.TrimSpace(minted.Token) == "" || !minted.ExpiresAt.After(p.now()) {
+		return HostGatewayToken{}, errors.New("incomplete host gateway token")
 	}
-	base := cmp.Or(strings.TrimSpace(minted.BaseURL), strings.TrimSpace(p.upstream.BaseURL))
-	if base == "" {
-		return "", "", true, errors.New("host gateway token missing upstream base url")
+	if p.cachedTok.Token != "" && (p.cachedTok.TenantID != minted.TenantID || p.cachedTok.BaseURL != minted.BaseURL) {
+		return HostGatewayToken{}, errors.New("gateway scope changed")
 	}
 	p.cachedTok = minted
-	p.cachedRemoteID = remoteID
-	p.cachedInstance = linkInstance
-	return minted.Token, base, true, nil
+	return minted, nil
 }
 
-func (p *sessionGatewayProxy) forward(in *http.Request, baseURL, token string, body io.Reader, knownLen bool, bodyLen int64) (*http.Response, error) {
+func (p *sessionGatewayProxy) forward(in *http.Request, b gatewayBinding, auth HostGatewayToken, body io.Reader, knownLen bool, bodyLen int64) (*http.Response, error) {
+	if now, ok := p.binding(); !ok || now != b {
+		return nil, errors.New("gateway binding changed")
+	}
+	baseURL := auth.BaseURL
 	base, err := url.Parse(strings.TrimRight(strings.TrimSpace(baseURL), "/"))
 	if err != nil || base.Scheme == "" || base.Host == "" {
 		return nil, errors.New("invalid upstream base url")
@@ -372,9 +372,13 @@ func (p *sessionGatewayProxy) forward(in *http.Request, baseURL, token string, b
 	outURL.RawPath = ""
 
 	q := in.URL.Query()
-	for k, v := range p.upstream.QueryParams {
-		if q.Get(k) == "" {
-			q.Set(k, v)
+	if b.linked() {
+		q.Set("tenantId", auth.TenantID)
+	} else {
+		for k, v := range p.upstream.QueryParams {
+			if q.Get(k) == "" {
+				q.Set(k, v)
+			}
 		}
 	}
 	outURL.RawQuery = q.Encode()
@@ -393,18 +397,19 @@ func (p *sessionGatewayProxy) forward(in *http.Request, baseURL, token string, b
 		outReq.ContentLength = in.ContentLength
 	}
 
-	copyGatewayHeaders(outReq.Header, in.Header)
-	outReq.Header.Del("Authorization")
-	outReq.Header.Del("Cookie")
-	outReq.Header.Del(gatewayclient.SessionHeader)
-	if token != "" {
-		outReq.Header.Set("Authorization", "Bearer "+token)
-	}
-	if p.sessionMeta != nil {
-		if rid, _ := p.sessionMeta(); strings.TrimSpace(rid) != "" {
-			outReq.Header.Set(gatewayclient.SessionHeader, strings.TrimSpace(rid))
+	if b.linked() {
+		for _, key := range []string{"Content-Type", "Accept", "Mcp-Session-Id", "MCP-Protocol-Version", "X-Nullify-Approval-Id"} {
+			if value := in.Header.Get(key); value != "" {
+				outReq.Header.Set(key, value)
+			}
 		}
+		outReq.Header.Set(gatewayclient.SessionHeader, b.remoteID)
+	} else {
+		copyGatewayHeaders(outReq.Header, in.Header)
+		outReq.Header.Del("Cookie")
+		outReq.Header.Del(gatewayclient.SessionHeader)
 	}
+	outReq.Header.Set("Authorization", "Bearer "+auth.Token)
 	if outReq.Header.Get("User-Agent") == "" && p.upstream.UserAgent != "" {
 		outReq.Header.Set("User-Agent", p.upstream.UserAgent)
 	}

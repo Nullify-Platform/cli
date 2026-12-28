@@ -32,26 +32,33 @@ func TestToolListAndCallViaGatewaySocketWithoutCredentials(t *testing.T) {
 	require.NoError(t, os.Chmod(sock, 0o600))
 
 	mux := http.NewServeMux()
-	mux.HandleFunc(gatewayclient.ToolsPath, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.Method {
-		case http.MethodGet:
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"tools": []gatewayclient.Tool{{Name: "list_findings", Description: "List open findings"}},
-			})
-		case http.MethodPost:
-			var req struct {
-				Name  string         `json:"name"`
-				Input map[string]any `json:"input"`
-			}
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-			require.Equal(t, "list_findings", req.Name)
-			require.Equal(t, "critical", req.Input["severity"])
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"ok":     true,
-				"result": map[string]any{"items": []string{"f-1"}},
-			})
+	mux.HandleFunc(gatewayclient.MCPPath, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodPost, r.Method)
+		var req struct {
+			ID     int    `json:"id"`
+			Method string `json:"method"`
+			Params struct {
+				Name      string            `json:"name"`
+				Arguments map[string]string `json:"arguments"`
+			} `json:"params"`
 		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		w.Header().Set("Content-Type", "application/json")
+		var result any
+		switch req.Method {
+		case "initialize":
+			result = map[string]string{"protocolVersion": "2025-03-26"}
+		case "tools/list":
+			result = map[string]any{"tools": []gatewayclient.Tool{{Name: "list_findings"}}}
+		case "tools/call":
+			require.Equal(t, "list_findings", req.Params.Name)
+			require.Equal(t, "critical", req.Params.Arguments["severity"])
+			result = map[string]any{"content": []map[string]string{{"type": "text", "text": "f-1"}}}
+		default:
+			http.Error(w, "bad method", 400)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 	})
 	srv := &http.Server{Handler: mux}
 	go func() { _ = srv.Serve(ln) }()
@@ -73,4 +80,18 @@ func TestToolListAndCallViaGatewaySocketWithoutCredentials(t *testing.T) {
 	callCmd.SetArgs([]string{"call", "list_findings", "--input", `{"severity":"critical"}`, "--json"})
 	require.NoError(t, callCmd.ExecuteContext(context.Background()))
 	require.Contains(t, callOut.String(), `"f-1"`)
+}
+
+func TestGatewayRequiresExplicitScope(t *testing.T) {
+	t.Setenv(gatewayclient.EnvSocket, "")
+	t.Setenv(gatewayclient.EnvURL, "")
+	t.Setenv("HOME", t.TempDir())
+	require.ErrorIs(t, serveGatewayMCP(t.Context()), gatewayclient.ErrNotConfigured)
+	cmd := newToolCmd()
+	cmd.SetArgs([]string{"list"})
+	require.ErrorContains(t, cmd.ExecuteContext(t.Context()), "--session")
+	t.Setenv(gatewayclient.EnvSocket, "unused")
+	cmd = newToolCmd()
+	cmd.SetArgs([]string{"list", "--session", "other"})
+	require.ErrorContains(t, cmd.ExecuteContext(t.Context()), "cannot override")
 }

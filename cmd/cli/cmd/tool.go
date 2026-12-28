@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/gatewayclient"
 	"github.com/nullify-platform/cli/internal/instance"
 	"github.com/nullify-platform/cli/internal/output"
@@ -25,10 +25,11 @@ func newToolCmd() *cobra.Command {
 	group := &cobra.Command{
 		Use:   "tool",
 		Short: "Discover and call Nullify Agent Gateway tools",
-		Long: "List and invoke tools exposed by the Nullify Agent Gateway (/manager/agent-gateway/v1/tools).\n\n" +
+		Long: "List and invoke tools for a live session. Outside a session proxy, sign in and supply --session.\n\n" +
 			"Inside a daemon-managed agent session (when NULLIFY_API_GATEWAY_SOCKET or NULLIFY_API_GATEWAY_URL is set), " +
 			"calls route through the local gateway proxy without reading ~/.nullify/credentials.json.",
 	}
+	group.PersistentFlags().String("session", "", "Agent session ID for signed-in calls outside a session proxy")
 	group.AddCommand(newToolListCmd(), newToolCallCmd())
 	return group
 }
@@ -40,7 +41,7 @@ func newToolListCmd() *cobra.Command {
 		Short: "List available Agent Gateway tools",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			gc, err := resolveGatewayClient(cmd.Context())
+			gc, err := resolveGatewayClient(cmd)
 			if err != nil {
 				return err
 			}
@@ -84,7 +85,7 @@ func newToolCallCmd() *cobra.Command {
 			if err != nil {
 				return usageError("%v", err)
 			}
-			gc, err := resolveGatewayClient(cmd.Context())
+			gc, err := resolveGatewayClient(cmd)
 			if err != nil {
 				return err
 			}
@@ -145,9 +146,18 @@ func writeToolJSON(w io.Writer, raw json.RawMessage, fallback any) error {
 // resolveGatewayClient returns a Gateway Transport Mode client when
 // NULLIFY_API_GATEWAY_SOCKET or NULLIFY_API_GATEWAY_URL is set (never reading
 // ~/.nullify/credentials.json), or falls back to the authenticated tenant API.
-func resolveGatewayClient(ctx context.Context) (*gatewayclient.Client, error) {
+func resolveGatewayClient(cmd *cobra.Command) (*gatewayclient.Client, error) {
+	ctx := cmd.Context()
+	sessionID, _ := cmd.Flags().GetString("session")
+	sessionID = strings.TrimSpace(sessionID)
 	if gatewayclient.Enabled() {
+		if sessionID != "" {
+			return nil, usageError("--session cannot override the session proxy")
+		}
 		return gatewayclient.NewFromEnv()
+	}
+	if sessionID == "" {
+		return nil, usageError("provide --session or run inside a linked agent session")
 	}
 	authCtx, err := resolveCommandAuth(ctx)
 	if err != nil {
@@ -158,5 +168,9 @@ func resolveGatewayClient(ctx context.Context) (*gatewayclient.Client, error) {
 		return nil, authError("%w", err)
 	}
 	baseURL := instance.BaseURL(authCtx.DataHost)
-	return gatewayclient.NewWithHTTPClient(baseURL, apiClient.HTTPClient), nil
+	tenant, err := chat.TenantFromQuery(authCtx.QueryParams)
+	if err != nil {
+		return nil, err
+	}
+	return gatewayclient.NewSessionClient(baseURL, apiClient.HTTPClient, tenant.ID, sessionID, authCtx.QueryParams), nil
 }

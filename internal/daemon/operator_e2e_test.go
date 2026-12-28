@@ -284,11 +284,11 @@ func TestClaudeSubagentHooksRegisteredAndPopulateParentToolCallID(t *testing.T) 
 	require.Equal(t, "Found 2 issues", subStop.ToolContent[0].Content.Text)
 }
 
-func TestSessionGatewayProxyInjectsAuthAndSessionHeader(t *testing.T) {
+func TestLocalSessionGatewayProxyRefreshesPersonalAuth(t *testing.T) {
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := calls.Add(1)
-		require.Equal(t, "remote-sess-99", r.Header.Get(gatewayclient.SessionHeader))
+		require.Empty(t, r.Header.Get(gatewayclient.SessionHeader))
 		if n == 1 {
 			require.Equal(t, "Bearer stale-token", r.Header.Get("Authorization"))
 			w.WriteHeader(http.StatusUnauthorized)
@@ -296,10 +296,7 @@ func TestSessionGatewayProxyInjectsAuthAndSessionHeader(t *testing.T) {
 		}
 		require.Equal(t, "Bearer fresh-token", r.Header.Get("Authorization"))
 		require.Equal(t, "42", r.URL.Query().Get("githubOwnerId"))
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"tools": []gatewayclient.Tool{{Name: "get_posture", Description: "Fetch posture"}},
-		})
+		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(upstream.Close)
 
@@ -324,10 +321,9 @@ func TestSessionGatewayProxyInjectsAuthAndSessionHeader(t *testing.T) {
 	t.Cleanup(func() { _ = srv.Stop() })
 
 	_, err = srv.CreateSession(CreateSessionRequest{
-		ID:       "gw-sess",
-		Agent:    "claude-code",
-		WorkDir:  t.TempDir(),
-		RemoteID: "remote-sess-99",
+		ID:      "gw-sess",
+		Agent:   "claude-code",
+		WorkDir: t.TempDir(),
 	})
 	require.NoError(t, err)
 
@@ -352,10 +348,14 @@ func TestSessionGatewayProxyInjectsAuthAndSessionHeader(t *testing.T) {
 
 	gc, err := gatewayclient.NewFromSocket(sockPath)
 	require.NoError(t, err)
-	tools, _, err := gc.ListTools(context.Background())
+	_, _, err = gc.ListTools(t.Context())
+	require.ErrorContains(t, err, "403")
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, gc.BaseURL()+"/status", nil)
 	require.NoError(t, err)
-	require.Len(t, tools, 1)
-	require.Equal(t, "get_posture", tools[0].Name)
+	resp, err := gc.HTTPClient().Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, http.StatusNoContent, resp.StatusCode)
 	require.Equal(t, int32(2), calls.Load())
 }
 
@@ -396,6 +396,9 @@ func TestServerHostGatewayProxyMintsAndRenewsSessionToken(t *testing.T) {
 		}
 
 		apiCalls.Add(1)
+		require.Equal(t, gatewayclient.MCPPath, r.URL.Path)
+		require.Equal(t, http.MethodPost, r.Method)
+		require.Equal(t, "tenantId=GitHub-42", r.URL.RawQuery)
 		require.Equal(t, "remote-srv-42", r.Header.Get(gatewayclient.SessionHeader))
 		if forceNext401.Swap(false) {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -405,7 +408,7 @@ func TestServerHostGatewayProxyMintsAndRenewsSessionToken(t *testing.T) {
 		require.Equal(t, wantBearer, r.Header.Get("Authorization"))
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"tools": []gatewayclient.Tool{{Name: "get_posture", Description: "Fetch posture"}},
+			"jsonrpc": "2.0", "id": 1, "result": map[string]any{"tools": []gatewayclient.Tool{{Name: "get_posture", Description: "Fetch posture"}}},
 		})
 	}))
 	t.Cleanup(upstream.Close)
@@ -431,7 +434,10 @@ func TestServerHostGatewayProxyMintsAndRenewsSessionToken(t *testing.T) {
 	srv, err := NewServer(ServerOptions{
 		BaseDir: shortTempDir(t),
 		GatewayUpstream: &GatewayUpstream{
-			// No personal BaseURL or Token (enrolled server host only).
+			BaseURL:     upstream.URL,
+			Token:       func(context.Context) (string, error) { t.Error("used local token"); return "", nil },
+			Refresh:     func(context.Context) (string, error) { t.Error("used local refresh"); return "", nil },
+			QueryParams: map[string]string{"githubOwnerId": "77"},
 			HasHostAuth: func() bool {
 				list, lerr := store.List()
 				return lerr == nil && len(list) > 0
@@ -446,7 +452,7 @@ func TestServerHostGatewayProxyMintsAndRenewsSessionToken(t *testing.T) {
 				if gerr != nil {
 					return HostGatewayToken{}, gerr
 				}
-				return HostGatewayToken{Token: tok.Token, ExpiresAt: tok.ExpiresAt, BaseURL: srvURL}, nil
+				return HostGatewayToken{TenantID: "GitHub-42", Token: tok.Token, ExpiresAt: tok.ExpiresAt, BaseURL: srvURL}, nil
 			},
 			Transport: upstream.Client().Transport,
 			Now:       nowFn,
@@ -614,10 +620,7 @@ func TestFailureReasonSecretRedactionPatterns(t *testing.T) {
 
 func TestCreateSessionDuplicateIDDoesNotClobberGatewaySock(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"tools": []gatewayclient.Tool{{Name: "ping"}},
-		})
+		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(upstream.Close)
 
@@ -672,10 +675,14 @@ func TestCreateSessionDuplicateIDDoesNotClobberGatewaySock(t *testing.T) {
 	// Original session's gateway proxy socket must still exist and serve requests.
 	gc, err := gatewayclient.NewFromSocket(sockPath)
 	require.NoError(t, err)
-	tools, _, err := gc.ListTools(context.Background())
+	_, _, err = gc.ListTools(t.Context())
+	require.ErrorContains(t, err, "403")
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, gc.BaseURL()+"/status", nil)
 	require.NoError(t, err)
-	require.Len(t, tools, 1)
-	require.Equal(t, "ping", tools[0].Name)
+	resp, err := gc.HTTPClient().Do(req)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, http.StatusNoContent, resp.StatusCode)
 }
 
 func TestLinkSupervisorStopAllAndScanDoNotDeadlockOnWake(t *testing.T) {
@@ -734,4 +741,58 @@ func TestLinkSupervisorStopAllAndScanDoNotDeadlockOnWake(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("scan deadlocked with wakeAll")
 	}
+}
+
+func TestLinkedGatewayRejectsScopeOverrides(t *testing.T) {
+	var attempts, localCalls, mints atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		require.Equal(t, "Bearer scoped", r.Header.Get("Authorization"))
+		require.Equal(t, "one", r.Header.Get(gatewayclient.SessionHeader))
+		require.Empty(t, r.Header.Get("Cookie"))
+		require.Empty(t, r.Header.Get("Validated-Token-Sha256"))
+		require.Equal(t, "tenantId=GitHub-42", r.URL.RawQuery)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer upstream.Close()
+	personal := func(context.Context) (string, error) { localCalls.Add(1); return "personal", nil }
+	id, inst := "one", "first"
+	p := &sessionGatewayProxy{
+		transport: upstream.Client().Transport, now: time.Now,
+		sessionMeta: func() (string, string) { return id, inst },
+		upstream: &GatewayUpstream{BaseURL: upstream.URL, Token: personal, Refresh: personal,
+			MintSessionToken: func(context.Context, string, string) (HostGatewayToken, error) {
+				tenant := "GitHub-42"
+				if mints.Add(1) > 1 {
+					tenant = "GitHub-99"
+				}
+				return HostGatewayToken{Token: "scoped", ExpiresAt: time.Now().Add(time.Minute), BaseURL: upstream.URL, TenantID: tenant}, nil
+			}},
+	}
+	call := func(method, path string) int {
+		req := httptest.NewRequest(method, path, strings.NewReader("{}"))
+		req.Header.Set("Cookie", "untrusted")
+		req.Header.Set("Authorization", "Bearer personal")
+		req.Header.Set("Validated-Token-Sha256", "untrusted")
+		req.Header.Set(gatewayclient.SessionHeader, "two")
+		out := httptest.NewRecorder()
+		p.serveHTTP(out, req)
+		return out.Code
+	}
+	for _, path := range []string{"/other", gatewayclient.MCPPath + "?tenantId=GitHub-99", gatewayclient.MCPPath + "/", gatewayclient.MCPPath + "/../foo", gatewayclient.ToolsPath} {
+		require.Equal(t, http.StatusForbidden, call(http.MethodPost, path))
+	}
+	require.Equal(t, http.StatusForbidden, call(http.MethodGet, gatewayclient.MCPPath))
+	require.Zero(t, mints.Load())
+	require.Equal(t, http.StatusUnauthorized, call(http.MethodPost, gatewayclient.MCPPath))
+	require.EqualValues(t, 2, mints.Load())
+	require.EqualValues(t, 1, attempts.Load())
+	id, inst = "", ""
+	require.Equal(t, http.StatusForbidden, call(http.MethodPost, gatewayclient.MCPPath))
+	id, inst = "two", "other"
+	require.Equal(t, http.StatusForbidden, call(http.MethodPost, gatewayclient.MCPPath))
+	id, inst = "one", "first"
+	p.upstream.MintSessionToken = nil
+	require.Equal(t, http.StatusBadGateway, call(http.MethodPost, gatewayclient.MCPPath))
+	require.Zero(t, localCalls.Load())
 }

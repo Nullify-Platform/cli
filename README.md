@@ -557,6 +557,12 @@ nullify agent delete <session-id>                          # a session that has 
 
 `nullify session` is different: it holds the native agent sessions of this machine and does not use Nullify.
 
+### Agent gateway tools
+
+Inside a linked agent session, use `nullify tool list` and `nullify tool call <name> --input '{}'`. For a stdio MCP client, use `nullify mcp serve --gateway`. These commands use the session proxy. The daemon requests a short-lived credential for the linked session and restricts that socket to the gateway MCP endpoint. If renewal fails, the call fails.
+
+Outside the proxy, sign in and select the organization that owns the live session. Use `nullify tool list --session <session-id>` or `nullify tool call <name> --session <session-id> --input '{}'`. The gateway checks your role and session permissions on each request.
+
 ## Agent hosts
 
 Enrol a laptop or server so its coding agent sessions show in every Nullify client and take messages, approvals and commands from the web, desktop, mobile, Slack and Teams. The daemon links over one outbound connection; nothing listens on the machine.

@@ -266,7 +266,7 @@ func daemonGatewayUpstream(ctx context.Context, store agentlink.Store) *daemon.G
 			return err == nil && len(enrolments) > 0
 		},
 		MintSessionToken: func(tctx context.Context, linkInstance, remoteID string) (daemon.HostGatewayToken, error) {
-			enrolment, err := resolveHostEnrolment(store, linkInstance)
+			enrolment, err := store.Load(linkInstance)
 			if err != nil {
 				return daemon.HostGatewayToken{}, err
 			}
@@ -274,7 +274,15 @@ func daemonGatewayUpstream(ctx context.Context, store agentlink.Store) *daemon.G
 			if err != nil {
 				return daemon.HostGatewayToken{}, err
 			}
+			tenant, err := tok.RoutingTenant(remoteID)
+			if err != nil {
+				return daemon.HostGatewayToken{}, err
+			}
+			if enrolment.TenantID != "" && tenant != enrolment.TenantID {
+				return daemon.HostGatewayToken{}, errors.New("gateway tenant does not match enrollment")
+			}
 			return daemon.HostGatewayToken{
+				TenantID:  tenant,
 				Token:     tok.Token,
 				ExpiresAt: tok.ExpiresAt,
 				BaseURL:   instance.BaseURL(enrolment.Instance),
@@ -294,24 +302,6 @@ func daemonGatewayUpstream(ctx context.Context, store agentlink.Store) *daemon.G
 		up.QueryParams = authCtx.QueryParams
 	}
 	return up
-}
-
-func resolveHostEnrolment(store agentlink.Store, linkInstance string) (agentlink.Enrolment, error) {
-	if inst := strings.TrimSpace(linkInstance); inst != "" {
-		return store.Load(inst)
-	}
-	enrolments, err := store.List()
-	if err != nil {
-		return agentlink.Enrolment{}, err
-	}
-	if len(enrolments) == 0 {
-		return agentlink.Enrolment{}, agentlink.ErrNotEnrolled
-	}
-	cfg, _ := store.LoadConfig()
-	if def := agentlink.DefaultInstance(cfg, enrolments); def != "" {
-		return store.Load(def)
-	}
-	return enrolments[0], nil
 }
 
 func runDaemonForeground(cmd *cobra.Command, baseDir, chromeProfileFlag string) error {

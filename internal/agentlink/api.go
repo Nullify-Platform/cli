@@ -3,6 +3,7 @@ package agentlink
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,6 +79,23 @@ type LinkToken = agentwire.LinkToken
 type GatewayToken struct {
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+// RoutingTenant reads the tenant hint for the session. The gateway verifies the signature.
+func (t GatewayToken) RoutingTenant(sessionID string) (string, error) {
+	parts := strings.Split(t.Token, ".")
+	if len(parts) != 3 {
+		return "", errors.New("invalid gateway token")
+	}
+	data, err := base64.RawURLEncoding.DecodeString(parts[1])
+	var scope struct {
+		TenantID  string `json:"tenant_id"`
+		SessionID string `json:"session_id"`
+	}
+	if err != nil || json.Unmarshal(data, &scope) != nil || scope.TenantID == "" || scope.SessionID != sessionID || sessionID == "" {
+		return "", errors.New("invalid gateway session scope")
+	}
+	return scope.TenantID, nil
 }
 
 // Validate checks that the gateway token reply is complete.

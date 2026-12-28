@@ -86,6 +86,8 @@ type Client struct {
 	baseURL    string
 	httpClient *http.Client
 	socketPath string
+	sessionID  string
+	query      url.Values
 }
 
 // NewFromEnv builds a Client from NULLIFY_API_GATEWAY_SOCKET (preferred) or
@@ -162,6 +164,18 @@ func NewWithHTTPClient(baseURL string, hc *http.Client) *Client {
 	}
 }
 
+// NewSessionClient scopes signed-in REST calls to one live agent session.
+func NewSessionClient(baseURL string, hc *http.Client, tenantID, sessionID string, scope map[string]string) *Client {
+	c := NewWithHTTPClient(baseURL, hc)
+	c.sessionID = sessionID
+	c.query = url.Values{}
+	for k, v := range scope {
+		c.query.Set(k, v)
+	}
+	c.query.Set("tenantId", tenantID)
+	return c
+}
+
 // BaseURL returns the base URL used for gateway requests.
 func (c *Client) BaseURL() string { return c.baseURL }
 
@@ -187,16 +201,63 @@ type Tool struct {
 
 // ToolCallResult is the structured result returned by calling a gateway tool.
 type ToolCallResult struct {
-	OK      bool            `json:"ok,omitempty"`
-	IsError bool            `json:"isError,omitempty"`
-	Result  json.RawMessage `json:"result,omitempty"`
-	Content json.RawMessage `json:"content,omitempty"`
-	Error   string          `json:"error,omitempty"`
+	ToolName         string          `json:"toolName,omitempty"`
+	Status           string          `json:"status,omitempty"`
+	Output           string          `json:"output,omitempty"`
+	ApprovalRequired bool            `json:"approvalRequired,omitempty"`
+	ApprovalID       string          `json:"approvalId,omitempty"`
+	Message          string          `json:"message,omitempty"`
+	Truncated        bool            `json:"truncated,omitempty"`
+	OK               bool            `json:"ok,omitempty"`
+	IsError          bool            `json:"isError,omitempty"`
+	Result           json.RawMessage `json:"result,omitempty"`
+	Content          json.RawMessage `json:"content,omitempty"`
+	Error            string          `json:"error,omitempty"`
 }
 
-// ListTools fetches the available tools from GET /manager/agent-gateway/v1/tools.
+func (c *Client) toolRPC(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	msg, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	if err != nil {
+		return nil, err
+	}
+	relay := mcpRelay{client: c}
+	replies, err := relay.forward(ctx, msg, false)
+	if err != nil {
+		return nil, err
+	}
+	for _, reply := range replies {
+		var rpc struct {
+			ID     json.RawMessage `json:"id"`
+			Result json.RawMessage `json:"result"`
+			Error  *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(reply, &rpc); err != nil {
+			return nil, err
+		}
+		if string(rpc.ID) != "1" {
+			continue
+		}
+		if rpc.Error != nil {
+			return nil, fmt.Errorf("gateway %s: %s", method, rpc.Error.Message)
+		}
+		if len(rpc.Result) > 0 {
+			return rpc.Result, nil
+		}
+	}
+	return nil, errors.New("gateway returned no matching tool response")
+}
+
+// ListTools discovers tools over the session proxy or the signed-in REST API.
 func (c *Client) ListTools(ctx context.Context) ([]Tool, json.RawMessage, error) {
-	raw, err := c.doJSON(ctx, http.MethodGet, ToolsPath, nil)
+	var raw json.RawMessage
+	var err error
+	if c.sessionID != "" {
+		raw, err = c.doJSON(ctx, http.MethodGet, ToolsPath, nil)
+	} else {
+		raw, err = c.toolRPC(ctx, "tools/list", struct{}{})
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -213,31 +274,37 @@ func (c *Client) ListTools(ctx context.Context) ([]Tool, json.RawMessage, error)
 	return nil, raw, fmt.Errorf("decode gateway tools response: unexpected JSON shape")
 }
 
-// CallTool invokes name with JSON input via POST /manager/agent-gateway/v1/tools.
+// CallTool invokes one tool over MCP or the session-scoped REST API.
 func (c *Client) CallTool(ctx context.Context, name string, input json.RawMessage) (ToolCallResult, json.RawMessage, error) {
 	name = strings.TrimSpace(name)
-	if name == "" {
-		return ToolCallResult{}, nil, errors.New("tool name is required")
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\?#%") {
+		return ToolCallResult{}, nil, errors.New("expected a single tool name")
 	}
 	if len(bytes.TrimSpace(input)) == 0 {
 		input = json.RawMessage(`{}`)
 	}
-	if !json.Valid(input) {
-		return ToolCallResult{}, nil, errors.New("tool input must be valid JSON")
+	if !json.Valid(input) || bytes.TrimSpace(input)[0] != '{' {
+		return ToolCallResult{}, nil, errors.New("tool input must be a JSON object")
 	}
-	body, err := json.Marshal(struct {
-		Name  string          `json:"name"`
-		Input json.RawMessage `json:"input"`
-	}{Name: name, Input: input})
-	if err != nil {
-		return ToolCallResult{}, nil, err
+	var raw json.RawMessage
+	var err error
+	if c.sessionID != "" {
+		body, marshalErr := json.Marshal(map[string]json.RawMessage{"arguments": input})
+		if marshalErr != nil {
+			return ToolCallResult{}, nil, marshalErr
+		}
+		raw, err = c.doJSON(ctx, http.MethodPost, ToolsPath+"/"+url.PathEscape(name), body)
+	} else {
+		raw, err = c.toolRPC(ctx, "tools/call", map[string]any{"name": name, "arguments": input})
 	}
-	raw, err := c.doJSON(ctx, http.MethodPost, ToolsPath, body)
 	if err != nil {
 		return ToolCallResult{}, nil, err
 	}
 	var res ToolCallResult
-	_ = json.Unmarshal(raw, &res)
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return ToolCallResult{}, raw, err
+	}
+	res.OK = !res.IsError && res.Error == "" && !res.ApprovalRequired
 	return res, raw, nil
 }
 
@@ -250,6 +317,8 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body []byte) (
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set(SessionHeader, c.sessionID)
+	req.URL.RawQuery = c.query.Encode()
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "Nullify-CLI/"+logger.Version)
 	if body != nil {

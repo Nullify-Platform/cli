@@ -2,6 +2,7 @@ package agentlink
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -530,4 +531,15 @@ func TestLinkReplaysAfterMissingOrRejectedEventAck(t *testing.T) {
 			}, time.Second, 10*time.Millisecond)
 		})
 	}
+}
+
+func TestGatewayRoutingTenant(t *testing.T) {
+	token := GatewayToken{Token: "header." + base64.RawURLEncoding.EncodeToString([]byte(`{"tenant_id":"GitHub-42","session_id":"one"}`)) + ".signature"}
+	tenant, err := token.RoutingTenant("one")
+	require.NoError(t, err)
+	require.Equal(t, "GitHub-42", tenant)
+	_, err = token.RoutingTenant("other")
+	require.Error(t, err)
+	_, err = (GatewayToken{Token: "missing"}).RoutingTenant("one")
+	require.Error(t, err)
 }
