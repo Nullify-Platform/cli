@@ -268,3 +268,22 @@ func TestMissingPolicyRoute(t *testing.T) {
 		})
 	}
 }
+
+func TestPackagesSlashCooldown(t *testing.T) {
+	const deadline = "2027-01-03 15:00:00 UTC"
+	for _, reason := range []string{"Published recently.", "Cooldown ends at " + deadline + "."} {
+		t.Run(reason, func(t *testing.T) {
+			var calls atomic.Int32
+			fw := newFirewall(t, map[string]string{
+				"demo@1.0.0": `{"action":"hide","rule":"cooldown","reason":"` + reason + `","retryAfter":"2027-01-03T15:00:00Z","requestable":true}`,
+			}, nil, &calls)
+			checker := NewChecker(Config{Explainer: explainerFor(fw)})
+			got, err := checker.Slash(t.Context(), "npm:demo@1.0.0")
+			require.NoError(t, err)
+			require.Equal(t, 1, strings.Count(got, "2027-01-03"))
+			require.Contains(t, got, deadline)
+			require.NotContains(t, got, "allowed after")
+			require.Contains(t, got, "nullify packages request npm:demo@1.0.0")
+		})
+	}
+}

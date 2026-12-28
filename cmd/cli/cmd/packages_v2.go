@@ -99,12 +99,16 @@ func runPackagesExplain(ctx context.Context, out io.Writer, client *api.Client, 
 	if verdict.RetryAfter != nil {
 		facts = append(facts, "Cooldown expires at "+verdict.RetryAfter.UTC().Format(time.RFC3339))
 	}
+	var restriction string
 	if verdict.Status == pkgpolicy.StatusBlocked {
 		if pkgpolicy.NonOverridableRule(verdict.Rule) {
-			facts = append(facts, "Hard security rule: break-glass override is disabled for "+chat.SafeLine(verdict.Rule))
+			restriction = "Hard security rule: break-glass override is disabled for " + chat.SafeLine(verdict.Rule)
 		} else if !pkgpolicy.CanOverrideRule(verdict.Rule, allowLicenseOverride) {
-			facts = append(facts, "License override disabled: break-glass override is disabled for "+chat.SafeLine(verdict.Rule))
+			restriction = "License override disabled: break-glass override is disabled for " + chat.SafeLine(verdict.Rule)
 		}
+	}
+	if restriction != "" {
+		facts = append(facts, restriction)
 	}
 
 	result := packageExplainOutput{
@@ -140,14 +144,16 @@ func runPackagesExplain(ctx context.Context, out io.Writer, client *api.Client, 
 	}
 	fmt.Fprintf(out, "Overridable:      %t\n", result.Overridable)
 	fmt.Fprintf(out, "Requestable:      %t\n", result.Requestable)
-	if result.RetryAfter != nil {
-		fmt.Fprintf(out, "Allowed After:    %s\n", result.RetryAfter.UTC().Format(time.RFC3339))
+	if deadline := verdict.CooldownDeadline(); deadline != "" {
+		fmt.Fprintf(out, "Check again at:   %s\n", deadline)
 	}
-	if len(result.RiskFacts) > 0 {
-		fmt.Fprintln(out, "Risk Facts:")
-		for _, fact := range result.RiskFacts {
-			fmt.Fprintf(out, "  - %s\n", fact)
-		}
+	if verdict.Problem != "" {
+		fmt.Fprintf(out, "Check incomplete: %s\n", chat.SafeLine(verdict.Problem))
+	}
+	if verdict.Rule == "malware" {
+		fmt.Fprintln(out, "Next step:        Remove this version or update the dependency that requires it.")
+	} else if restriction != "" {
+		fmt.Fprintln(out, restriction)
 	}
 	if result.OpenRequest != nil {
 		fmt.Fprintf(out, "Open Request:     %s (%s) %s\n", chat.SafeLine(result.OpenRequest.RequestID), chat.SafeLine(result.OpenRequest.State), chat.SafeLine(result.OpenRequest.URL))
@@ -233,10 +239,8 @@ func runPackagesRequest(ctx context.Context, out io.Writer, client *api.Client, 
 	req := resp.Request
 	fmt.Fprintf(out, "Submitted package exception request %s (%s) for %s.\n",
 		chat.SafeLine(req.ID), chat.SafeLine(req.State), pkgpolicy.PackageCoordinate(pkg))
-	if req.DecisionNote != nil {
-		if note := chat.SafeLine(*req.DecisionNote); note != "" {
-			fmt.Fprintf(out, "Decision note: %s\n", note)
-		}
+	if note := requestField(req.DecisionNote); note != "" {
+		fmt.Fprintf(out, "Decision note: %s\n", note)
 	}
 	if req.URL != "" {
 		fmt.Fprintf(out, "Review URL: %s\n", chat.SafeLine(req.URL))

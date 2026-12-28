@@ -58,10 +58,23 @@ func (v Verdict) blockText() string {
 	case v.Reason != "":
 		text += " (" + strings.TrimSuffix(v.Reason, ".") + ")"
 	}
-	if v.RetryAfter != nil {
-		text += ". It is allowed after " + v.RetryAfter.UTC().Format(time.RFC3339)
+	if deadline := v.CooldownDeadline(); deadline != "" {
+		text += ". Check again at " + deadline
 	}
 	return text
+}
+
+// CooldownDeadline returns the UTC deadline if the explanation does not already include it.
+func (v Verdict) CooldownDeadline() string {
+	if v.RetryAfter == nil {
+		return ""
+	}
+	at := v.RetryAfter.UTC()
+	deadline := at.Format("2006-01-02 15:04:05 UTC")
+	if strings.Contains(v.Reason, deadline) || strings.Contains(v.Reason, at.Format(time.RFC3339)) {
+		return ""
+	}
+	return deadline
 }
 
 // exceptionText says how to get an exception for a blocked package.
