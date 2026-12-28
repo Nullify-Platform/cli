@@ -29,6 +29,7 @@ var specFiles = []string{
 	"../../spec/nullify-openapi-bundle.yaml",
 	"../../spec/pkgfirewall-openapi-public.yaml",
 	"../../spec/agent-sessions-openapi-public.yaml",
+	"../../spec/deployed-api-routes.yaml",
 }
 
 // privateRoutes are routes that hand-written code calls and that the API
@@ -46,7 +47,6 @@ var unreleasedRoutes = map[string]string{
 	" /auth/ai-gateway/token":             "nullify gateway & gateway chat backend: mints short-lived AI Gateway token",
 	" /manager/agent-gateway/v1/mcp":      "nullify tool / gateway client: invokes tenant MCP tools through the agent gateway",
 	" /manager/agent-gateway/v1/tools":    "nullify tool / gateway client: lists tenant tools through the agent gateway",
-	" /manager/agent-hosts":               "nullify topagent: lists enrolled agent hosts for the signed-in user",
 	" /manager/agent-hosts/enroll":        "nullify agent enroll: enrols this machine as an agent host; reports agent link unsupported when absent",
 	" /manager/agent-hosts/gateway-token": "nullify daemon: mints a short-lived session-scoped gateway token for an enrolled host",
 	" /manager/agent-hosts/link-token":    "nullify daemon: mints the short-lived agent link token of an enrolled host; reports agent link unsupported when absent",

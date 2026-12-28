@@ -1159,6 +1159,51 @@ func (c *Client) ListScaContainersFindingsFindingIdUsers(ctx context.Context, in
 	return &out, nil
 }
 
+// ListScaContainersFindingsFindingIdVulnerabilitiesInput is the input for ListScaContainersFindingsFindingIdVulnerabilities — Get SCA Container Finding Vulnerabilities.
+type ListScaContainersFindingsFindingIdVulnerabilitiesInput struct {
+	FindingID string `path:"findingId" json:"-"`
+	GithubInstallationID *int64 `url:"githubInstallationId,omitempty" json:"-"`
+	NextToken *string `url:"nextToken,omitempty" json:"-"`
+	models.RequestScope
+}
+
+// SetFindingID sets the finding that the request targets.
+func (in *ListScaContainersFindingsFindingIdVulnerabilitiesInput) SetFindingID(id string) { in.FindingID = id }
+
+// ListScaContainersFindingsFindingIdVulnerabilities - Get SCA Container Finding Vulnerabilities
+// GET /sca/containers/findings/{findingId}/vulnerabilities
+func (c *Client) ListScaContainersFindingsFindingIdVulnerabilities(ctx context.Context, in ListScaContainersFindingsFindingIdVulnerabilitiesInput) (*models.EndpointsGetSCAContainerFindingVulnerabilitiesOutput, error) {
+	path := "/sca/containers/findings/{findingId}/vulnerabilities"
+	path = strings.Replace(path, "{findingId}", url.PathEscape(in.FindingID), 1)
+
+	query := url.Values{}
+	for k, v := range c.DefaultParams {
+		query.Set(k, v)
+	}
+	if in.NextToken != nil {
+		query.Set("nextToken", string(*in.NextToken))
+	}
+	if in.GithubInstallationID != nil {
+		query.Set("githubInstallationId", strconv.FormatInt(*in.GithubInstallationID, 10))
+	}
+	in.RequestScope.AddTo(query)
+
+	fullURL := fmt.Sprintf("%s%s", c.BaseURL, path)
+	if len(query) > 0 {
+		fullURL += "?" + query.Encode()
+	}
+
+	data, err := c.do(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out models.EndpointsGetSCAContainerFindingVulnerabilitiesOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	return &out, nil
+}
+
 // ListScaDependenciesFindingsInput is the input for ListScaDependenciesFindings — Get SCA Dependency Findings.
 type ListScaDependenciesFindingsInput struct {
 	AutoFixState *models.ModelsAutoFixState `url:"autoFixState,omitempty" json:"-"`
