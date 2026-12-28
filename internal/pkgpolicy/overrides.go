@@ -262,6 +262,14 @@ func doPkgFirewallJSON(
 		return nil, fmt.Errorf("%w: Nullify %w (HTTP %d)", baseErr, ErrAccessRefused, resp.StatusCode)
 	}
 	if resp.StatusCode == http.StatusNotFound {
+		var failure struct {
+			Context struct {
+				Reason string `json:"reason"`
+			} `json:"context"`
+		}
+		if endpointPath == "/pkgfirewall/policy" && json.Unmarshal(respBody, &failure) == nil && failure.Context.Reason == disabledReason {
+			return nil, fmt.Errorf("%w: %w", baseErr, ErrNoPolicy)
+		}
 		return nil, fmt.Errorf("%w: %w", baseErr, ErrNoFirewall)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

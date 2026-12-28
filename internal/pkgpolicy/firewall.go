@@ -12,6 +12,8 @@ import (
 	"github.com/nullify-platform/cli/internal/apierror"
 )
 
+const disabledReason = "package_firewall_disabled"
+
 // OpenRequest is the user's own open exception request for a package version.
 type OpenRequest struct {
 	RequestID string `json:"requestId"`
@@ -63,7 +65,6 @@ func (a APIExplainer) Explain(ctx context.Context, e Ecosystem, name, version st
 		Ecosystem: &ecosystem, Name: &name, Version: &version,
 	})
 
-	const disabledReason = "package_firewall_disabled"
 	var apiErr *apierror.APIError
 	switch {
 	case errors.As(err, &apiErr) && apiErr.IsRouteMissing():
