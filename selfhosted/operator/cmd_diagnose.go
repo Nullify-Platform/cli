@@ -475,7 +475,7 @@ func previewUninstall(cmd *cobra.Command, k *kube, purge, deleteNamespace, delet
 	}
 	data := []string{"the generated Secrets (wrapping and encryption keys, and the install id that the licence names) of " + k.release, purgedVolumes(values)}
 	var taskNamespaces []string
-	for _, ns := range []string{jobsNamespaceOf(cmd.Context(), k), k.namespace + "-recipe-sandbox"} {
+	for _, ns := range []string{values.jobsNamespace(k.namespace), k.namespace + "-recipe-sandbox"} {
 		owned, err := k.releaseNamespace(cmd.Context(), ns)
 		if err != nil {
 			return err

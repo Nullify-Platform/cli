@@ -124,6 +124,29 @@ func TestUninstallPreviewSaysThatRunningTaskJobsEnd(t *testing.T) {
 	}
 }
 
+// TestUninstallPreviewKeepsTheRunningScansWarningWhenALaterReadFails checks
+// that the preview names the configured Job namespace from the values that it
+// already read, and does not fall back to the default namespace.
+func TestUninstallPreviewKeepsTheRunningScansWarningWhenALaterReadFails(t *testing.T) {
+	const ends = "the task Jobs that release nullify still runs in namespace scan-jobs: running scans end"
+	for _, output := range []string{"text", "json"} {
+		t.Run(output, func(t *testing.T) {
+			testHome(t)
+			fakeTools(t, []response{
+				{match: "helm*list*", out: `[{"name":"nullify"}]`},
+				{match: "helm*get values*", out: `{"advanced":{"jobs":{"namespace":"scan-jobs"}}}`, next: `{"advanced":`},
+				{match: "kubectl*get namespace scan-jobs*", out: "//"},
+				{match: "kubectl*get namespace nullify-*", out: ""},
+				{match: "kubectl*get priorityclasses*", out: `{"items":[]}`},
+			})
+
+			out, _, err := runSelfhosted(t, Options{}, "uninstall", "--kube-context", "c", "--output", output)
+			require.NoError(t, err)
+			require.Contains(t, out, ends)
+		})
+	}
+}
+
 // listItems returns the list items of a text preview.
 func listItems(text string) []string {
 	var items []string
