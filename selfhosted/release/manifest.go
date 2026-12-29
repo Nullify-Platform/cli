@@ -370,12 +370,12 @@ func (m *Manifest) CheckFactsSchema(supported ...int) error {
 
 	if len(supported) > 0 && m.FactsSchema < slices.Min(supported) {
 		tooNew := &TooNewCLIError{Version: m.Version}
-		install := "the version that cli.minVersion in its release.json names"
+		install := "the CLI version that cli.minVersion in its release.json names"
 		if m.CLI != nil && semverPattern.MatchString(m.CLI.MinVersion) {
 			tooNew.CLIVersion = m.CLI.MinVersion
-			install = m.CLI.MinVersion
+			install = "CLI " + m.CLI.MinVersion
 		}
-		tooNew.err = fmt.Errorf("%w: this CLI is too new for release %s, which has the older facts schema %d; install CLI %s", ErrUnsupportedSchema, m.Version, m.FactsSchema, install)
+		tooNew.err = fmt.Errorf("%w: this CLI is too new for release %s, which has the older facts schema %d; install %s", ErrUnsupportedSchema, m.Version, m.FactsSchema, install)
 		return tooNew
 	}
 	return &OutdatedCLIError{Version: m.Version, err: fmt.Errorf("%w: release %s has facts schema %d; update the CLI to read this release", ErrUnsupportedSchema, m.Version, m.FactsSchema)}

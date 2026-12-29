@@ -59,7 +59,7 @@ func TestVersionTellsACLIThatIsTooNewWhichVersionToInstall(t *testing.T) {
 		wantText string
 	}{
 		{name: "the facts name the CLI", facts: `{\"version\":\"1.0.0\",\"factsSchema\":2,\"cliMinVersion\":\"0.40.0\"}`, wantText: "nullify update --version v0.40.0"},
-		{name: "the facts do not name the CLI", facts: `{\"version\":\"1.0.0\",\"factsSchema\":2}`, wantText: "nullify selfhosted release download 1.0.0 --no-chart --no-infra. Then"},
+		{name: "the facts do not name the CLI", facts: `{\"version\":\"1.0.0\",\"factsSchema\":2}`, wantText: "install the CLI version that cli.minVersion in its release.json names. To get release.json, run nullify selfhosted release download 1.0.0 --no-chart --no-infra. Then"},
 		{name: "the facts do not name the release", facts: `{\"factsSchema\":1}`, wantText: "nullify update --version <version>"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
