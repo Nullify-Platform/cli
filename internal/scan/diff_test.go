@@ -98,6 +98,25 @@ func TestGitRevisionBoundaries(t *testing.T) {
 		})
 	}
 
+	t.Run("same commit", func(t *testing.T) {
+		paths, err := listChangedFiles(ctx, repo, head, head)
+		require.NoError(t, err)
+		require.Empty(t, paths)
+	})
+
+	for _, tt := range []struct{ name, ref string }{
+		{"unknown revision", "missing-branch"},
+		{"shell syntax", "HEAD; git tag unexpected"},
+		{"two lines", "HEAD\nHEAD"},
+		{"revision range", "HEAD~..HEAD"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := listChangedFiles(ctx, repo, base, tt.ref)
+			require.ErrorContains(t, err, "does not name a commit")
+			require.Empty(t, git("tag", "--list"))
+		})
+	}
+
 	for _, tt := range []struct{ name, ref string }{
 		{"help", "--help"}, {"short option", "-p"}, {"output option", "--output=unexpected"},
 	} {
@@ -188,6 +207,73 @@ func TestDiffUsesTheMergeBase(t *testing.T) {
 			sort.Slice(got, func(i, j int) bool { return got[i].Name < got[j].Name })
 
 			require.ErrorIs(t, err, nil)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestDiffFollowsRenameConfig(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	removed := []ChangedDep{{Ecosystem: manifest.EcosystemPyPI, Name: "requests", PreviousVersion: "2.31.0", Kind: KindRemoved, File: "requirements.txt"}}
+	rename := []string{"mv", "requirements.txt", "archive.txt"}
+	tests := []struct {
+		name    string
+		earlier string // A diff.renames value that renames overrides. Empty adds none.
+		renames string // The diff.renames value. Empty leaves it unset.
+		change  []string
+		want    []ChangedDep
+		wantErr string
+	}{
+		{name: "renames disabled", renames: "false", change: rename, want: removed},
+		{name: "renames enabled", renames: "true", change: rename},
+		{name: "renames enabled by number", renames: "2", change: rename},
+		{name: "renames enabled by suffixed number", renames: "1k", change: rename},
+		{name: "unrecognised value", renames: "sometimes", change: rename, wantErr: "git config --type=bool diff.renames"},
+		{name: "renames disabled by number", renames: "0", change: rename, want: removed},
+		{name: "copy detection", renames: "copies", change: rename},
+		{name: "copies overridden by true", earlier: "copies", renames: "true", change: rename},
+		{name: "copies overridden by false", earlier: "copies", renames: "false", change: rename, want: removed},
+		{name: "value with config syntax", renames: "false\"\nrenames = \"true", change: rename, wantErr: "git config --type=bool diff.renames"},
+		{name: "default", change: rename},
+		{name: "ordinary deletion", change: []string{"rm", "requirements.txt"}, want: removed},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			repo := t.TempDir()
+			git := func(args ...string) {
+				t.Helper()
+				cmd := exec.CommandContext(ctx, "git", args...)
+				cmd.Dir = repo
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "%s", out)
+			}
+			git("init", "--initial-branch=main")
+			git("config", "user.email", "test@example.com")
+			git("config", "user.name", "Test")
+			git("config", "commit.gpgsign", "false")
+			require.NoError(t, os.WriteFile(filepath.Join(repo, "requirements.txt"), []byte("requests==2.31.0\n"), 0600))
+			git("add", "--", "requirements.txt")
+			git("commit", "-m", "base")
+			git("checkout", "-b", "feature")
+			git(tt.change...)
+			git("commit", "-m", "change")
+			// Set the values last, so that the fixture's own git commands never read an invalid one.
+			for _, value := range []string{tt.earlier, tt.renames} {
+				if value != "" {
+					git("config", "--add", "diff.renames", value)
+				}
+			}
+
+			got, err := Diff(ctx, repo, "main", "feature", manifest.DefaultParsers())
+
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
 			require.Equal(t, tt.want, got)
 		})
 	}

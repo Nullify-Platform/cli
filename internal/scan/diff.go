@@ -7,6 +7,8 @@ package scan
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"os/exec"
 	"path"
@@ -104,22 +106,40 @@ func dropCoveredManifests(paths []string) []string {
 	})
 }
 
-// listChangedFiles runs `git diff --name-only base..head`. Missing
-// lockfiles (e.g., deleted at head) are still returned — the parser
-// just produces zero entries for that rev.
+// listChangedFiles lists the paths that differ between the base and head commits. Git reads the commits from
+// standard input, so no revision becomes a command argument. Missing lockfiles (e.g., deleted at head) are still
+// returned — the parser just produces zero entries for that rev.
 func listChangedFiles(ctx context.Context, repoPath, base, head string) ([]string, error) {
-	if err := lib.ValidateGitRef(base); err != nil {
+	baseID, err := resolveCommitID(ctx, repoPath, base)
+	if err != nil {
 		return nil, err
 	}
-	if err := lib.ValidateGitRef(head); err != nil {
+	headID, err := resolveCommitID(ctx, repoPath, head)
+	if err != nil {
 		return nil, err
 	}
 
-	cmd := exec.CommandContext(ctx, "git", "diff", "--name-only", base+".."+head, "--")
+	renames, err := renameOption(ctx, repoPath)
+	if err != nil {
+		return nil, err
+	}
+
+	// Each command has only literal arguments.
+	var cmd *exec.Cmd
+	switch renames {
+	case "-C":
+		cmd = exec.CommandContext(ctx, "git", "diff-tree", "--stdin", "--no-commit-id", "--name-only", "-r", "-C")
+	case "-M":
+		cmd = exec.CommandContext(ctx, "git", "diff-tree", "--stdin", "--no-commit-id", "--name-only", "-r", "-M")
+	default:
+		cmd = exec.CommandContext(ctx, "git", "diff-tree", "--stdin", "--no-commit-id", "--name-only", "-r", "--no-renames")
+	}
 	cmd.Dir = repoPath
+	// diff-tree compares the first commit on the line with the second as its parent.
+	cmd.Stdin = strings.NewReader(headID + " " + baseID + "\n")
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("git diff --name-only: %w", err)
+		return nil, fmt.Errorf("git diff-tree: %w", err)
 	}
 	var paths []string
 	for _, line := range strings.Split(string(out), "\n") {
@@ -130,6 +150,70 @@ func listChangedFiles(ctx context.Context, repoPath, base, head string) ([]strin
 		paths = append(paths, line)
 	}
 	return paths, nil
+}
+
+// resolveCommitID returns the object ID of the commit that ref names.
+func resolveCommitID(ctx context.Context, repoPath, ref string) (string, error) {
+	if err := lib.ValidateGitRef(ref); err != nil {
+		return "", err
+	}
+
+	cmd := exec.CommandContext(ctx, "git", "cat-file", "--batch-check=%(objectname)")
+	cmd.Dir = repoPath
+	cmd.Stdin = strings.NewReader(ref + "^{commit}\n")
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git cat-file: %w", err)
+	}
+	// cat-file exits successfully for an unknown revision, so only a single object ID is accepted.
+	id := strings.TrimSpace(string(out))
+	if _, err := hex.DecodeString(id); err != nil || id == "" {
+		return "", fmt.Errorf("revision %q does not name a commit", ref)
+	}
+	return id, nil
+}
+
+// renameOption returns the diff-tree option that matches the diff.renames setting. diff-tree does not read that
+// setting itself. An unset setting detects renames, as git diff does. A value that Git cannot read as a boolean is an
+// error, as it is for git diff.
+func renameOption(ctx context.Context, repoPath string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "config", "--null", "--get-regexp", `^diff\.renames$`)
+	cmd.Dir = repoPath
+	out, err := cmd.Output()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return "-M", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("git config diff.renames: %w", err)
+	}
+
+	// Each record is the key, a newline and the value. A setting written without a value has only the key and means
+	// true. The last record wins.
+	records := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	_, value, hasValue := strings.Cut(records[len(records)-1], "\n")
+	if !hasValue {
+		return "-M", nil
+	}
+	switch strings.ToLower(value) {
+	case "copies", "copy":
+		return "-C", nil
+	}
+
+	// Git converts every other value, so that numbers with a unit suffix such as 1k mean what they mean to git diff.
+	// Git reads only the winning value, from standard input, because it cannot convert an earlier copies value.
+	escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(value)
+	cmd = exec.CommandContext(ctx, "git", "config", "--file", "-", "--type=bool", "--get", "diff.renames")
+	cmd.Dir = repoPath
+	cmd.Stdin = strings.NewReader("[diff]\nrenames = \"" + escaped + "\"\n")
+	out, err = cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git config --type=bool diff.renames: %w", err)
+	}
+	if strings.TrimSpace(string(out)) == "true" {
+		return "-M", nil
+	}
+	return "--no-renames", nil
 }
 
 func filterLockfiles(paths []string, parsers []manifest.Parser) []string {
