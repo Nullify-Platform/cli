@@ -219,15 +219,22 @@ func TestDiffFollowsRenameConfig(t *testing.T) {
 	rename := []string{"mv", "requirements.txt", "archive.txt"}
 	tests := []struct {
 		name    string
+		earlier string // A diff.renames value that renames overrides. Empty adds none.
 		renames string // The diff.renames value. Empty leaves it unset.
 		change  []string
 		want    []ChangedDep
+		wantErr string
 	}{
 		{name: "renames disabled", renames: "false", change: rename, want: removed},
 		{name: "renames enabled", renames: "true", change: rename},
 		{name: "renames enabled by number", renames: "2", change: rename},
+		{name: "renames enabled by suffixed number", renames: "1k", change: rename},
+		{name: "unrecognised value", renames: "sometimes", change: rename, wantErr: "git config --type=bool diff.renames"},
 		{name: "renames disabled by number", renames: "0", change: rename, want: removed},
 		{name: "copy detection", renames: "copies", change: rename},
+		{name: "copies overridden by true", earlier: "copies", renames: "true", change: rename},
+		{name: "copies overridden by false", earlier: "copies", renames: "false", change: rename, want: removed},
+		{name: "value with config syntax", renames: "false\"\nrenames = \"true", change: rename, wantErr: "git config --type=bool diff.renames"},
 		{name: "default", change: rename},
 		{name: "ordinary deletion", change: []string{"rm", "requirements.txt"}, want: removed},
 	}
@@ -247,18 +254,25 @@ func TestDiffFollowsRenameConfig(t *testing.T) {
 			git("config", "user.email", "test@example.com")
 			git("config", "user.name", "Test")
 			git("config", "commit.gpgsign", "false")
-			if tt.renames != "" {
-				git("config", "diff.renames", tt.renames)
-			}
 			require.NoError(t, os.WriteFile(filepath.Join(repo, "requirements.txt"), []byte("requests==2.31.0\n"), 0600))
 			git("add", "--", "requirements.txt")
 			git("commit", "-m", "base")
 			git("checkout", "-b", "feature")
 			git(tt.change...)
 			git("commit", "-m", "change")
+			// Set the values last, so that the fixture's own git commands never read an invalid one.
+			for _, value := range []string{tt.earlier, tt.renames} {
+				if value != "" {
+					git("config", "--add", "diff.renames", value)
+				}
+			}
 
 			got, err := Diff(ctx, repo, "main", "feature", manifest.DefaultParsers())
 
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
 			require.NoError(t, err)
 			require.Equal(t, tt.want, got)
 		})

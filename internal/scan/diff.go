@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/nullify-platform/cli/internal/lib"
@@ -175,8 +174,8 @@ func resolveCommitID(ctx context.Context, repoPath, ref string) (string, error) 
 }
 
 // renameOption returns the diff-tree option that matches the diff.renames setting. diff-tree does not read that
-// setting itself. An unset setting detects renames, as git diff does. An unrecognised value turns detection off,
-// so that both paths are listed.
+// setting itself. An unset setting detects renames, as git diff does. A value that Git cannot read as a boolean is an
+// error, as it is for git diff.
 func renameOption(ctx context.Context, repoPath string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", "config", "--null", "--get-regexp", `^diff\.renames$`)
 	cmd.Dir = repoPath
@@ -199,11 +198,19 @@ func renameOption(ctx context.Context, repoPath string) (string, error) {
 	switch strings.ToLower(value) {
 	case "copies", "copy":
 		return "-C", nil
-	case "true", "yes", "on":
-		return "-M", nil
 	}
-	// git reads any other non-zero integer as true.
-	if n, err := strconv.ParseInt(value, 0, 64); err == nil && n != 0 {
+
+	// Git converts every other value, so that numbers with a unit suffix such as 1k mean what they mean to git diff.
+	// Git reads only the winning value, from standard input, because it cannot convert an earlier copies value.
+	escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(value)
+	cmd = exec.CommandContext(ctx, "git", "config", "--file", "-", "--type=bool", "--get", "diff.renames")
+	cmd.Dir = repoPath
+	cmd.Stdin = strings.NewReader("[diff]\nrenames = \"" + escaped + "\"\n")
+	out, err = cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git config --type=bool diff.renames: %w", err)
+	}
+	if strings.TrimSpace(string(out)) == "true" {
 		return "-M", nil
 	}
 	return "--no-renames", nil
