@@ -58,6 +58,83 @@ func TestUninstallPreviewNamesOnlyTheNamespacesThatAPurgeDeletes(t *testing.T) {
 	}
 }
 
+// TestUninstallPreviewSaysThatRunningTaskJobsEnd checks that the preview of an
+// uninstall that keeps the data names the namespaces whose running task Jobs
+// it deletes, and does not also list these Jobs as kept.
+func TestUninstallPreviewSaysThatRunningTaskJobsEnd(t *testing.T) {
+	const (
+		created = "nullify/nullify/nullify"
+		shared  = "//"
+		ends    = "the task Jobs that release nullify still runs in namespace "
+		stays   = ", with its finished Jobs and the objects that are not of release nullify"
+	)
+	for _, tt := range []struct {
+		name        string
+		jobs        string
+		sandbox     string
+		args        []string
+		wantDeletes []string
+		wantKeeps   []string
+	}{
+		{name: "the operator created both namespaces", jobs: shared, sandbox: shared,
+			wantDeletes: []string{ends + "scan-jobs and namespace nullify-recipe-sandbox: running scans end"},
+			wantKeeps:   []string{"namespace scan-jobs" + stays, "namespace nullify-recipe-sandbox" + stays}},
+		{name: "the release created both namespaces", jobs: created, sandbox: created,
+			wantDeletes: []string{ends + "scan-jobs and namespace nullify-recipe-sandbox: running scans end"},
+			wantKeeps:   []string{"namespace scan-jobs" + stays, "namespace nullify-recipe-sandbox" + stays}},
+		{name: "with --keep-data and no recipe sandbox namespace", jobs: shared, args: []string{"--keep-data"},
+			wantDeletes: []string{ends + "scan-jobs: running scans end"},
+			wantKeeps:   []string{"namespace scan-jobs" + stays}},
+		{name: "no namespace for task Jobs"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			fakeTools(t, []response{
+				{match: "helm*list*", out: `[{"name":"nullify"}]`},
+				{match: "helm*get values*", out: `{"advanced":{"jobs":{"namespace":"scan-jobs"}}}`},
+				{match: "kubectl*get namespace scan-jobs*", out: tt.jobs},
+				{match: "kubectl*get namespace nullify-recipe-sandbox*", out: tt.sandbox},
+				{match: "kubectl*get priorityclasses*", out: `{"items":[]}`},
+			})
+			args := append([]string{"uninstall", "--kube-context", "c"}, tt.args...)
+
+			text, _, err := runSelfhosted(t, Options{}, args...)
+			require.NoError(t, err)
+			out, _, err := runSelfhosted(t, Options{}, append(args, "--output", "json")...)
+			require.NoError(t, err)
+			var plan UninstallPlan
+			dataOf(t, decodeEnvelope(t, out), &plan)
+
+			aboutJobs := func(items []string) []string {
+				var found []string
+				for _, item := range items {
+					if strings.Contains(item, "Jobs") {
+						found = append(found, item)
+					}
+				}
+				return found
+			}
+			require.Equal(t, tt.wantDeletes, aboutJobs(plan.Deletes))
+			require.Equal(t, tt.wantKeeps, aboutJobs(plan.Keeps))
+			deletes, keeps, found := strings.Cut(text, "and keep:")
+			require.True(t, found)
+			require.Equal(t, tt.wantDeletes, aboutJobs(listItems(deletes)))
+			require.Equal(t, tt.wantKeeps, aboutJobs(listItems(keeps)))
+		})
+	}
+}
+
+// listItems returns the list items of a text preview.
+func listItems(text string) []string {
+	var items []string
+	for line := range strings.Lines(text) {
+		if item, ok := strings.CutPrefix(strings.TrimSpace(line), "- "); ok {
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
 func TestForeignObjectsOfTheReleaseNamespace(t *testing.T) {
 	object := func(kind, name, uid string, labels, annotations map[string]string, owners ...string) namespaceObject {
 		o := namespaceObject{Kind: kind}
