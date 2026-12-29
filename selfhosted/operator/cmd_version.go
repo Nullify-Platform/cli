@@ -140,7 +140,7 @@ func (s *settings) versionReport(cmd *cobra.Command) (VersionReport, error) {
 		s.facts = facts
 		next, problem := s.cliUpdate(outdated, report.Installed)
 		if next != "" {
-			problem = fmt.Errorf("%w: %s", problem, next)
+			problem = fmt.Errorf("%w. Next: %s", problem, next)
 		}
 		report.Problems = append(report.Problems, problem.Error())
 	case report.Installed == "":
@@ -159,6 +159,9 @@ func (s *settings) versionReport(cmd *cobra.Command) (VersionReport, error) {
 
 // airgappedGuide is the page that installs the CLI of an offline bundle.
 const airgappedGuide = "https://docs.nullify.ai/self-hosted/platforms/air-gapped"
+
+// keepCLIVersion says how to stay on a CLI that is older than the newest one.
+const keepCLIVersion = "Set NULLIFY_DISABLE_AUTOUPDATE=1 in your shell profile to keep that version, because automatic updates can install a newer CLI"
 
 // cliUpdate adds to err, the refusal of a CLI that is too old or too new for
 // release version, where this machine gets one that operates it. It returns the
@@ -181,11 +184,11 @@ func (s *settings) cliUpdate(err error, version string) (string, error) {
 	case !errors.As(err, &tooNew):
 		return "nullify update", err
 	case tooNew.CLIVersion != "":
-		return "nullify update --version v" + tooNew.CLIVersion, err
+		return "nullify update --version v" + tooNew.CLIVersion, fmt.Errorf("%w. %s", err, keepCLIVersion)
 	case version != "":
-		return "", fmt.Errorf("%w. To get release.json, run nullify selfhosted release download %s. Then run nullify update --version <version>", err, version)
+		return "", fmt.Errorf("%w. To get release.json, run nullify selfhosted release download %s --no-chart --no-infra. Then run nullify update --version <version>. %s", err, version, keepCLIVersion)
 	default:
-		return "", fmt.Errorf("%w. Then run nullify update --version <version>", err)
+		return "", fmt.Errorf("%w. Then run nullify update --version <version>. %s", err, keepCLIVersion)
 	}
 }
 

@@ -59,7 +59,7 @@ func TestVersionTellsACLIThatIsTooNewWhichVersionToInstall(t *testing.T) {
 		wantText string
 	}{
 		{name: "the facts name the CLI", facts: `{\"version\":\"1.0.0\",\"factsSchema\":2,\"cliMinVersion\":\"0.40.0\"}`, wantText: "nullify update --version v0.40.0"},
-		{name: "the facts do not name the CLI", facts: `{\"version\":\"1.0.0\",\"factsSchema\":2}`, wantText: "nullify selfhosted release download 1.0.0"},
+		{name: "the facts do not name the CLI", facts: `{\"version\":\"1.0.0\",\"factsSchema\":2}`, wantText: "nullify selfhosted release download 1.0.0 --no-chart --no-infra. Then"},
 		{name: "the facts do not name the release", facts: `{\"factsSchema\":1}`, wantText: "nullify update --version <version>"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -74,6 +74,7 @@ func TestVersionTellsACLIThatIsTooNewWhichVersionToInstall(t *testing.T) {
 			require.Equal(t, VerdictUnsupportedFacts, report.Verdict)
 			require.Contains(t, report.Problems[0], "this CLI is too new")
 			require.Contains(t, report.Problems[0], tt.wantText)
+			require.Contains(t, report.Problems[0], "NULLIFY_DISABLE_AUTOUPDATE=1")
 		})
 	}
 }
@@ -86,6 +87,7 @@ func TestChangeWithACLIThatIsTooNewGivesTheCommandToRun(t *testing.T) {
 
 	require.ErrorIs(t, err, release.ErrUnsupportedSchema)
 	require.ErrorContains(t, err, "Nothing changed")
+	require.ErrorContains(t, err, "NULLIFY_DISABLE_AUTOUPDATE=1")
 	require.ErrorContains(t, err, "\nNext: nullify update --version v0.40.0")
 	requireNoWrites(t, calls)
 }

@@ -261,7 +261,7 @@ workload.
 | `ok` | The CLI supports the installed release, and no newer release is cached. |
 | `update-available` | The cached index has a newer release. |
 | `cli-update-required` | The installed release needs a newer CLI. |
-| `unsupported-facts` | This CLI does not read the facts schema of the release. The report says whether the CLI is too old or too new, and how to install a version that operates the release. |
+| `unsupported-facts` | This CLI does not read the facts schema of the release. The report says whether the CLI is too old or too new, and how to install a version that operates the release. To stay on an older version, set `NULLIFY_DISABLE_AUTOUPDATE=1`: automatic updates can install a newer CLI. |
 | `no-release-keys` | This CLI has no Nullify release signing key, so it accepts no self-hosted release. |
 | `unknown` | The CLI cannot read the installed version. |
 
