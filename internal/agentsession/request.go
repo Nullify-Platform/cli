@@ -88,6 +88,50 @@ func ToolName(request models.EndpointsActionItem) string {
 	return ""
 }
 
+type commandContext struct {
+	Command string `json:"command"`
+	Cwd     string `json:"cwd"`
+	Reason  string `json:"reason"`
+}
+
+func requestCommand(call, name string) commandContext {
+	var fields struct {
+		commandContext
+		ToolInput *commandContext `json:"tool_input"`
+		Input     *commandContext `json:"input"`
+	}
+	if json.Unmarshal([]byte(call), &fields) != nil {
+		return commandContext{}
+	}
+	switch name {
+	case "":
+		return fields.commandContext
+	case "Bash":
+		if fields.ToolInput != nil {
+			return *fields.ToolInput
+		}
+		if fields.Input != nil {
+			return *fields.Input
+		}
+	}
+	return commandContext{}
+}
+
+func decisionScope(option models.ActionitemanswerOption) string {
+	switch deref(option.Kind) {
+	case agentlink.OptionAllowOnce:
+		return "[Allow once] "
+	case agentlink.OptionAllowAlways:
+		return "[Allow now and for future matches] "
+	case agentlink.OptionRejectOnce:
+		return "[Deny once] "
+	case agentlink.OptionRejectAlways:
+		return "[Deny now and for future matches] "
+	default:
+		return ""
+	}
+}
+
 // WriteRequest writes all of a request: the tool name, the tool call and the
 // question, never shortened. A character that a terminal does not show as
 // itself is written as an escape, so nothing in the request can hide.
@@ -104,10 +148,16 @@ func WriteRequest(w io.Writer, request models.EndpointsActionItem) error {
 
 	if call := deref(request.ToolCall); call != "" {
 		name := ToolName(request)
+		command := requestCommand(call, name)
 		if name == "" {
 			name = "(the agent gave no tool name; read the full call)"
 		}
 		field("Tool", name)
+		if command.Command != "" {
+			field("Command", command.Command)
+			field("Run in", command.Cwd)
+			field("Reason", command.Reason)
+		}
 		b.WriteString("Full tool call:\n")
 		b.WriteString(indented(visibleCall(call)))
 	}
@@ -120,7 +170,7 @@ func WriteRequest(w io.Writer, request models.EndpointsActionItem) error {
 	if options := requestOptions(request); len(options) > 0 {
 		b.WriteString("Answers:\n")
 		for _, option := range options {
-			fmt.Fprintf(&b, "  %-14s %s\n", oneLine(option.ID), oneLine(option.Label))
+			fmt.Fprintf(&b, "  %-14s %s%s\n", oneLine(option.ID), decisionScope(option), oneLine(option.Label))
 		}
 	}
 	_, err := io.WriteString(w, b.String())
