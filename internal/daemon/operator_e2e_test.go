@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -128,7 +129,7 @@ func TestResourceAdmissionReturnsResourceSaturated(t *testing.T) {
 
 	store := agentlink.Store{Dir: t.TempDir()}
 	require.NoError(t, store.SaveConfig(agentlink.Config{AllowedRoots: []string{work}}))
-	host := NewLinkHost(srv, store.LoadConfig, testInstance, func() string { return testInstance })
+	host := NewLinkHost(srv, store, testInstance, func() string { return testInstance })
 	_, code := host.Start(context.Background(), agentwire.SessionStart{
 		SessionID:   "01JFKSESSION0000000000000R",
 		Backend:     "claude-code",
@@ -529,9 +530,10 @@ func TestProcessStartupFailureSurfacesSanitizedReasonToRemoteClients(t *testing.
 
 	binDir := t.TempDir()
 	failScript := filepath.Join(binDir, "fail-launcher")
+	testMarker := "sk-test-" + strings.Repeat("example", 2)
 	require.NoError(t, os.WriteFile(failScript, []byte(
 		"#!/bin/sh\n"+
-			"printf '\\033[31merror: no saved account has confirmed remaining capacity (token=sk-live-secret1234567890)\\033[0m\\n' >&2\n"+
+			"printf '\\033[31merror: no saved account has confirmed remaining capacity (token="+testMarker+")\\033[0m\\n' >&2\n"+
 			"exit 1\n",
 	), 0o700))
 
@@ -564,7 +566,7 @@ func TestProcessStartupFailureSurfacesSanitizedReasonToRemoteClients(t *testing.
 	require.Contains(t, exitData, "exited with code 1:")
 	require.Contains(t, exitData, "no saved account has confirmed remaining capacity")
 	require.NotContains(t, exitData, "\x1b")
-	require.NotContains(t, exitData, "sk-live-secret1234567890")
+	require.NotContains(t, exitData, testMarker)
 	require.LessOrEqual(t, len([]rune(exitData)), maxFailureReasonRunes)
 
 	// Verify ACP terminal status event (sent over agentlink to Web/Desktop/Mobile/Push/Slack) carries it too.
@@ -583,32 +585,38 @@ func TestProcessStartupFailureSurfacesSanitizedReasonToRemoteClients(t *testing.
 	require.NotNil(t, failedStatus)
 	require.Contains(t, failedStatus.Reason, "no saved account has confirmed remaining capacity")
 	require.NotContains(t, failedStatus.Reason, "\x1b")
-	require.NotContains(t, failedStatus.Reason, "sk-live-secret1234567890")
+	require.NotContains(t, failedStatus.Reason, testMarker)
 	require.LessOrEqual(t, len([]rune(failedStatus.Reason)), maxFailureReasonRunes)
 
 	// Verify bounding, JWT masking, and empty output fallback directly.
-	jwtReason := formatProcessFailureReason(1, "auth failed for Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.sig1234567890 "+strings.Repeat("x", 300), "")
-	require.NotContains(t, jwtReason, "eyJhbGciOiJIUzI1NiJ9")
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"typ":"JWT","alg":"test"}`))
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"test-user"}`))
+	fixture := strings.Join([]string{header, payload, "test-signature"}, ".")
+	jwtReason := formatProcessFailureReason(1, "auth failed for Bearer "+fixture+" "+strings.Repeat("x", 300), "")
+	require.NotContains(t, jwtReason, header)
+	require.NotContains(t, jwtReason, payload)
 	require.LessOrEqual(t, len([]rune(jwtReason)), maxFailureReasonRunes)
 	require.Equal(t, "exited with code 2", formatProcessFailureReason(2, "", ""))
 }
 
 func TestFailureReasonSecretRedactionPatterns(t *testing.T) {
+	const marker = "example-redaction-fixture"
+	basic := base64.StdEncoding.EncodeToString([]byte("example:" + marker))
 	cases := []struct {
 		name   string
 		input  string
 		secret string
 	}{
-		{name: "NULLIFY_API_KEY env", input: "failed: NULLIFY_API_KEY=nlf_live_secret_val_999", secret: "nlf_live_secret_val_999"},
-		{name: "OPENAI_API_KEY env", input: "err: OPENAI_API_KEY=openai_secret_val_12345", secret: "openai_secret_val_12345"},
-		{name: "ANTHROPIC_API_KEY env", input: `err: ANTHROPIC_API_KEY="anthropic_secret_98765"`, secret: "anthropic_secret_98765"},
-		{name: "GITHUB_TOKEN env", input: "err: GITHUB_TOKEN=ghp_supersecretvalue1234", secret: "ghp_supersecretvalue1234"},
-		{name: "CLIENT_SECRET env", input: "err: CLIENT_SECRET=myclientsecret99", secret: "myclientsecret99"},
-		{name: "DB_PASSWORD env", input: "err: DB_PASSWORD=hunter2supersecret", secret: "hunter2supersecret"},
-		{name: "JSON access_token", input: `{"error":"denied","access_token": "tok_json_secret_abc"}`, secret: "tok_json_secret_abc"},
-		{name: "Basic auth header", input: "Authorization: Basic dXNlcjpzZWNyZXRwYXNz", secret: "dXNlcjpzZWNyZXRwYXNz"},
-		{name: "Token auth header", input: "Authorization: Token abcdef1234567890", secret: "abcdef1234567890"},
-		{name: "URL userinfo", input: "connect failed: https://alice:supersecretpass@proxy.example.com:8443/api", secret: "supersecretpass"},
+		{name: "NULLIFY_API_KEY env", input: "failed: NULLIFY_API_KEY=" + marker, secret: marker},
+		{name: "OPENAI_API_KEY env", input: "err: OPENAI_API_KEY=" + marker, secret: marker},
+		{name: "ANTHROPIC_API_KEY env", input: fmt.Sprintf("err: ANTHROPIC_API_KEY=%q", marker), secret: marker},
+		{name: "GITHUB_TOKEN env", input: "err: GITHUB_TOKEN=" + marker, secret: marker},
+		{name: "CLIENT_SECRET env", input: "err: CLIENT_SECRET=" + marker, secret: marker},
+		{name: "DB_PASSWORD env", input: "err: DB_PASSWORD=" + marker, secret: marker},
+		{name: "JSON access_token", input: fmt.Sprintf(`{"error":"denied","access_token": %q}`, marker), secret: marker},
+		{name: "Basic auth header", input: "Authorization: Basic " + basic, secret: basic},
+		{name: "Token auth header", input: "Authorization: Token " + marker, secret: marker},
+		{name: "URL userinfo", input: fmt.Sprintf("connect failed: https://alice:%s@proxy.example.com:8443/api", marker), secret: marker},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

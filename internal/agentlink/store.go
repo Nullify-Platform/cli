@@ -67,6 +67,8 @@ type Config struct {
 	MembersMayWatch bool `json:"membersMayWatch,omitempty"`
 	// SubscriptionPools lists named logins by enrolled instance and backend.
 	SubscriptionPools map[string]map[string][]string `json:"subscriptionPools,omitempty"`
+	// SubscriptionUsageCLI is an optional local CLI for subscription usage.
+	SubscriptionUsageCLI string `json:"subscriptionUsageCLI,omitempty"`
 	// ChromeProfile is the default persistent Chrome profile name for browser
 	// streams and agent browsers. Empty uses an ephemeral temporary directory.
 	ChromeProfile string `json:"chromeProfile,omitempty"`
