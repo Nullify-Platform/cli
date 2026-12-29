@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -134,16 +135,21 @@ func (r repository) pushedRefs(ctx context.Context) ([]string, error) {
 	args := []string{"--not"}
 	for _, name := range strings.Fields(string(names)) {
 		urls, _, err := git.read(ctx, "remote", "get-url", "--push", "--all", "--", name)
-		if err == nil && slices.ContainsFunc(strings.Split(strings.TrimSpace(string(urls)), "\n"), folderURL) {
+		if err == nil && !slices.ContainsFunc(strings.Split(strings.TrimSpace(string(urls)), "\n"), r.serverURL) {
 			args = append(args, "--exclude="+name+"/*")
 		}
 	}
 	return append(args, "--remotes"), nil
 }
 
-// folderURL reports whether the push URL of a remote can be a folder on this computer.
-func folderURL(address string) bool {
-	return LocalPath(address) || strings.HasPrefix(address, "file:") || !strings.Contains(address, ":")
+// serverURL reports whether the push URL of a remote is not a folder on this computer. A placeholder that disables the
+// push, such as no_push, counts as a server, because the commits of that remote came from one.
+func (r repository) serverURL(address string) bool {
+	if LocalPath(address) || strings.HasPrefix(address, "file:") {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(r.dir, address))
+	return err != nil || !info.IsDir()
 }
 
 func (r repository) git(ctx context.Context, input string, limit int, args ...string) ([]byte, error) {
