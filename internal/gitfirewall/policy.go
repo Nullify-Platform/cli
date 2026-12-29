@@ -120,7 +120,7 @@ func canonicalRuleName(rule string) string {
 var ErrUnavailable = errors.New("this server does not offer Developer firewall checks for Git. Ask your administrator to check the server version")
 
 // ErrPlanDisabled means the workspace plan excludes Git firewall checks.
-var ErrPlanDisabled = errors.New("Git firewall is disabled because the workspace plan does not include it")
+var ErrPlanDisabled = errors.New("the Git firewall is disabled because the workspace plan does not include it")
 
 // FetchPolicy reads the policy from the authenticated tenant only. It returns ErrUnavailable when the server does not
 // have the policy route.
