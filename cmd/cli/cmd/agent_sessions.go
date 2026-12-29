@@ -326,7 +326,7 @@ func newAgentDiffCmd() *cobra.Command {
 			if diff.Patch == "" {
 				summary := chat.SafeLine(value(diff.Summary))
 				if summary == "" {
-					summary = "The session has no changes."
+					summary = "No diff was reported. For linked sessions, check the working folder on the linked machine."
 				}
 				output.Msg(cmd, "%s", summary)
 				return nil

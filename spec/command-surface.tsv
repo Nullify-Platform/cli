@@ -1218,6 +1218,7 @@ nullify completion	[bash|zsh|fish|powershell]			active
 nullify completion install	[bash|zsh|fish]			active
 nullify daemon			chrome-profile,dir	active
 nullify daemon install-service			dry-run,no-enable	active
+nullify daemon login	<claude-code|codex> <name>		status	active
 nullify daemon process-host	<socket>			active
 nullify daemon process-run	<socket> -- <command> [args...]			active
 nullify daemon serve			auto-start,guest,stdio	active
@@ -1225,6 +1226,10 @@ nullify daemon sessions			json	active
 nullify daemon start			background,foreground	active
 nullify daemon status			json	active
 nullify daemon stop				active
+nullify daemon subscriptions			json	active
+nullify daemon subscriptions auto	<instance> <backend>			active
+nullify daemon subscriptions list	<instance> <backend>			active
+nullify daemon subscriptions pin	<instance> <backend> <name>			active
 nullify deps				active
 nullify deps analyze			base,fail-on,format,head,idempotency-seed,repo,wait,wait-interval,wait-timeout	active
 nullify doctor			firewall,json,managed,no-cache,report,shell	active
