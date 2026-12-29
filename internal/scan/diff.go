@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/nullify-platform/cli/internal/lib"
@@ -198,11 +199,14 @@ func renameOption(ctx context.Context, repoPath string) (string, error) {
 	switch strings.ToLower(value) {
 	case "copies", "copy":
 		return "-C", nil
-	case "true", "yes", "on", "1":
+	case "true", "yes", "on":
 		return "-M", nil
-	default:
-		return "--no-renames", nil
 	}
+	// git reads any other non-zero integer as true.
+	if n, err := strconv.ParseInt(value, 0, 64); err == nil && n != 0 {
+		return "-M", nil
+	}
+	return "--no-renames", nil
 }
 
 func filterLockfiles(paths []string, parsers []manifest.Parser) []string {

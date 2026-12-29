@@ -225,6 +225,8 @@ func TestDiffFollowsRenameConfig(t *testing.T) {
 	}{
 		{name: "renames disabled", renames: "false", change: rename, want: removed},
 		{name: "renames enabled", renames: "true", change: rename},
+		{name: "renames enabled by number", renames: "2", change: rename},
+		{name: "renames disabled by number", renames: "0", change: rename, want: removed},
 		{name: "copy detection", renames: "copies", change: rename},
 		{name: "default", change: rename},
 		{name: "ordinary deletion", change: []string{"rm", "requirements.txt"}, want: removed},
