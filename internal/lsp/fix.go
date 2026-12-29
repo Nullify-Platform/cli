@@ -55,7 +55,7 @@ func (s *Server) fix(ctx context.Context, r request) commandResult {
 		var err error
 		data, err = runVerb(ctx, r, "fix-diff", readTimeout, findings.Params{})
 		var answer *apierror.APIError
-		if err != nil && !(errors.As(err, &answer) && answer.IsNotFound()) {
+		if err != nil && (!errors.As(err, &answer) || !answer.IsNotFound()) {
 			return s.failed(statusError, "Nullify could not read the fix: "+errorText(err))
 		}
 	}

@@ -444,7 +444,7 @@ func (s *Server) explain(ctx context.Context, r request) commandResult {
 	}
 	data, err := runVerb(ctx, r, "triage", readTimeout, findings.Params{})
 	var answer *apierror.APIError
-	if err != nil && !(errors.As(err, &answer) && answer.IsNotFound()) {
+	if err != nil && (!errors.As(err, &answer) || !answer.IsNotFound()) {
 		s.warn("report not loaded", err)
 		return s.failed(statusError, "Nullify could not load the report: "+errorText(err))
 	}

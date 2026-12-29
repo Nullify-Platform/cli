@@ -170,7 +170,7 @@ func getFileContext(ctx context.Context, c *api.Client, repo, file string) (file
 		open     fileFindings
 
 		writtenErr, standingErr                          error
-		teamsErr, notesErr, ownersErr, aboutErr, openErr error = repoErr, repoErr, repoErr, repoErr, repoErr
+		teamsErr, notesErr, ownersErr, aboutErr, openErr = repoErr, repoErr, repoErr, repoErr, repoErr
 	)
 	anchors := repositoryAnchors(repo, repoID)
 	wg.Go(func() { written, writtenErr = readWrittenRules(ctx, c, maxText) })

@@ -28,9 +28,8 @@ const (
 )
 
 var (
-	errNoTeam            = errors.New("no team has this name or ID")
-	errNothingRead       = errors.New("nothing could be read")
-	errInvalidRepository = errors.New("pass one repository as owner/name")
+	errNoTeam      = errors.New("no team has this name or ID")
+	errNothingRead = errors.New("nothing could be read")
 )
 
 // writtenRules is the ways of working text of the organization.
