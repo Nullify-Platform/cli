@@ -136,6 +136,22 @@ func TestOfflineChecksFindSecretsWithoutThePolicy(t *testing.T) {
 		require.Contains(t, stderr.String(), "possible aws credential")
 	})
 
+	t.Run("a folder that has the commit does not hide it from a server without a readable address", func(t *testing.T) {
+		cmd, stderr, git := setup(t)
+		require.NoError(t, os.WriteFile("a.py", []byte(secret), 0o600))
+		git("add", "-A")
+		git("commit", "-qm", "add")
+		tip := git("rev-parse", "HEAD")
+		git("remote", "add", "disk", "/srv/app.git")
+		git("update-ref", "refs/remotes/disk/main", tip)
+		cmd.SetIn(strings.NewReader("https://git.example.com/app\x00refs/heads/x " + tip + " refs/heads/x " + strings.Repeat("0", 40) + "\n\x00"))
+
+		err := checkGitPush(t.Context(), cmd, "--hook")
+
+		require.Equal(t, ExitFindings, ExitCodeForError(err))
+		require.Contains(t, stderr.String(), "possible aws credential")
+	})
+
 	t.Run("a commit message with a secret stops", func(t *testing.T) {
 		cmd, stderr, _ := setup(t)
 		require.NoError(t, os.WriteFile("MSG", []byte(secret), 0o600))

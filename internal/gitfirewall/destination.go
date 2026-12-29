@@ -197,7 +197,7 @@ func unreadAddress(raw string) string {
 func LocalPath(address string) bool {
 	address = strings.TrimPrefix(address, "file://")
 	return strings.HasPrefix(address, "./") || strings.HasPrefix(address, "../") ||
-		filepath.IsAbs(address) && !strings.HasPrefix(address, "//") && !strings.HasPrefix(address, `\\\\`)
+		filepath.IsAbs(address) && !strings.HasPrefix(filepath.ToSlash(address), "//")
 }
 
 // LocalDestination reports whether every push address of target is a folder on this computer.
@@ -207,6 +207,11 @@ func LocalDestination(ctx context.Context, dir, target string) bool {
 		cfg, err := git.settings(ctx)
 		if err != nil {
 			return false
+		}
+		for key := range cfg.values {
+			if strings.HasPrefix(key, "remote."+target+".") {
+				return false
+			}
 		}
 		address, err := cfg.resolveURL(target)
 		return err == nil && LocalPath(address)

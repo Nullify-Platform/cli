@@ -108,6 +108,35 @@ type repository struct {
 	dir     string
 	opts    []string
 	receive bool
+	// folder is set when the push goes to a folder on this computer.
+	folder bool
+}
+
+type folderPush struct{}
+
+// WithFolderPush returns a context for a push to a folder on this computer, which skips every commit that a remote has.
+// Any other push also checks the commits that only a folder on this computer has.
+func WithFolderPush(ctx context.Context) context.Context {
+	return context.WithValue(ctx, folderPush{}, true)
+}
+
+// pushedRefs are the rev-list arguments that leave out the commits that were pushed before.
+func (r repository) pushedRefs(ctx context.Context) ([]string, error) {
+	if r.folder {
+		return []string{"--not", "--remotes"}, nil
+	}
+	git := localGit{dir: r.dir}
+	names, _, err := git.read(ctx, "remote")
+	if err != nil {
+		return nil, errHistory
+	}
+	args := []string{"--not"}
+	for _, name := range strings.Fields(string(names)) {
+		if LocalDestination(ctx, r.dir, name) {
+			args = append(args, "--exclude="+name+"/*")
+		}
+	}
+	return append(args, "--remotes"), nil
 }
 
 func (r repository) git(ctx context.Context, input string, limit int, args ...string) ([]byte, error) {
@@ -150,7 +179,11 @@ func (r repository) commits(ctx context.Context, updates []Update) ([]string, er
 		} else if r.receive {
 			args = append(args, "--not", "--all")
 		} else {
-			args = append(args, "--not", "--remotes")
+			pushed, err := r.pushedRefs(ctx)
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, pushed...)
 		}
 		data, err := r.git(ctx, "", maxMetadata, append(args, "--")...)
 		if err != nil {

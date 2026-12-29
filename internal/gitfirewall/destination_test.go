@@ -87,10 +87,14 @@ func TestLocalDestination(t *testing.T) {
 	run("remote", "set-url", "--add", "--push", "both", "/srv/app.git")
 	run("remote", "set-url", "--add", "--push", "both", "https://git.example.com/acme/app.git")
 	run("config", "url.https://git.example.com/.pushInsteadOf", "/mirror/")
+	run("config", "remote.../scripted.git.receivepack", "/tmp/script")
+	run("config", "remote.../named.git.url", "https://git.example.com/acme/app.git")
 	tests := []struct {
 		target string
 		want   bool
 	}{
+		{target: "../scripted.git"},
+		{target: "../named.git"},
 		{target: "disk", want: true},
 		{target: "/srv/app.git", want: true},
 		{target: "../app.git", want: true},

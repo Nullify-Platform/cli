@@ -64,7 +64,7 @@ func knownPublic(file string, content []byte, match engine.Match) bool {
 		return true
 	}
 	if match.RuleID == "generic-credential-assignment" {
-		return !match.Encoded && slices.Contains(sourceExtensions, path.Ext(file)) && memberExpression.MatchString(match.Match)
+		return !match.Encoded && slices.Contains(sourceExtensions, path.Ext(file)) && memberExpression.MatchString(match.Match) && !commentLine(content, match.StartLine)
 	}
 	if match.RuleID != "url-embedded-credentials" || match.Encoded || !slices.Contains(defaultPasswords, match.Secret) {
 		return false
@@ -80,6 +80,16 @@ func knownPublic(file string, content []byte, match engine.Match) bool {
 		_, rest, found = bytes.Cut(rest, []byte(match.Match))
 	}
 	return true
+}
+
+// commentLine reports whether the numbered line of a source file is a comment, in which a value is text.
+func commentLine(content []byte, number int) bool {
+	lines := bytes.Split(content, []byte("\n"))
+	if number < 1 || number > len(lines) {
+		return true
+	}
+	line := bytes.TrimSpace(lines[number-1])
+	return bytes.HasPrefix(line, []byte("#")) || bytes.HasPrefix(line, []byte("//")) || bytes.HasPrefix(line, []byte("*")) || bytes.HasPrefix(line, []byte("/*"))
 }
 
 // knownSecrets returns the secrets that the file held before the change. The commit that added them is the one to report.
@@ -178,25 +188,19 @@ func SecretCheck(scope string, classify Classifier) Check {
 		var confirmed, reported []Finding
 		for i, change := range changes {
 			if err := ctx.Err(); err != nil {
-				return nil, errSecretCoverage
+				return append(confirmed, reported...), errSecretCoverage
 			}
 			if change.NewOID == "" {
 				continue
 			}
 			matches, err := ruleset.ScanContext(ctx, change.Path, change.After)
 			if err != nil {
-				return nil, errSecretCoverage
+				return append(confirmed, reported...), errSecretCoverage
 			}
 			before := knownSecrets(ctx, ruleset, change, len(matches) > 0)
 			for _, match := range matches {
 				if before[match.Secret] || knownPublic(change.Path, change.After, match) {
 					continue
-				}
-				if key == nil {
-					key, err = evidenceKey()
-					if err != nil {
-						return nil, errSecretCoverage
-					}
 				}
 				ev := evidenceFor(key, scope, match)
 				location := change.Path
@@ -218,9 +222,16 @@ func SecretCheck(scope string, classify Classifier) Check {
 					}
 					continue
 				}
+				if key == nil {
+					key, err = evidenceKey()
+					if err != nil {
+						return append(confirmed, append(reported, f)...), errSecretCoverage
+					}
+				}
+				ev = evidenceFor(key, scope, match)
 				if _, ok := occurrences[ev.ID]; !ok {
 					if len(candidates) == maxCandidates {
-						return nil, errSecretCoverage
+						return append(confirmed, append(reported, f)...), errSecretCoverage
 					}
 					candidates = append(candidates, ev)
 				}

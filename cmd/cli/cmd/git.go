@@ -205,6 +205,10 @@ func checkGitPush(ctx context.Context, cmd *cobra.Command, destination string) e
 	if len(updates) == 0 {
 		return nil
 	}
+	folder := gitfirewall.LocalPath(destination)
+	if folder {
+		ctx = gitfirewall.WithFolderPush(ctx)
+	}
 	if hook && !managedPush() {
 		handled, err := tryPersonalGitPushPolicy(ctx, cmd, gitfirewall.Repository(destination), updates)
 		if handled {
@@ -212,7 +216,7 @@ func checkGitPush(ctx context.Context, cmd *cobra.Command, destination string) e
 		}
 		return reviewGitUpdates(ctx, cmd, updates)
 	}
-	if !managedPush() && approval == (gitfirewall.Approval{}) && gitfirewall.LocalPath(destination) {
+	if !managedPush() && approval == (gitfirewall.Approval{}) && folder {
 		if _, _, err := gitPolicyWithin(ctx, personalPolicyTimeout); err != nil {
 			return localSecretsError(cmd, gitfirewall.CheckLocalSecrets(ctx, ".", updates), "push")
 		}
@@ -345,7 +349,7 @@ func enforceGitUpdatesWithPolicy(ctx context.Context, cmd *cobra.Command, authCt
 const pushPolicyTimeout = 30 * time.Second
 
 // personalPolicyTimeout bounds the policy lookup of a commit, and of a push to a folder on this computer, when IT does
-// not manage the computer. It is short because the next push to a server checks the same commits again.
+// not manage the computer. It is short because a push to a server checks the same commits again.
 const personalPolicyTimeout = 5 * time.Second
 
 const maxCommitMsgBytes = 1 << 20

@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -63,6 +66,7 @@ func TestGitSecretCheck(t *testing.T) {
 		{name: "a member expression in code passes", file: "app.go", content: "token := login.creds.RefreshToken"},
 		{name: "a member expression argument in code passes", file: "app.ts", content: "{ secret: values.facts.PostgresPasswords }"},
 		{name: "a dotted password in a settings file is reported", content: "DB_PASSWORD=purple.monkey.dishwasher.quantum", want: []string{"possible generic credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "a dotted password in a comment is reported", file: "app.py", content: "# password: purple.monkey.dishwasher.quantum", want: []string{"possible generic credential in commit cccccccccccc, app.py, line 1"}},
 		{name: "a quoted dotted value in code is reported", file: "app.go", content: `password = "values.facts.PostgresPasswords"`, want: []string{"possible generic credential in commit cccccccccccc, app.go, line 1"}},
 		{name: "a secret in a URL parameter in code is reported", file: "app.go", content: "https://auth.example.com/t?client_secret=8f3kd93Lq7Zx02mVb5Rt&audience=api.example.com", want: []string{"possible generic credential in commit cccccccccccc, app.go, line 1"}},
 		{name: "a token with a dotted suffix in code is reported", file: "app.go", content: "API_TOKEN=Zx81kQpL09vTn3Ws:acme.prod", want: []string{"possible generic credential in commit cccccccccccc, app.go, line 1"}},
@@ -104,5 +108,52 @@ func TestSecretCheckInspectsEncodedContentAndIgnoresInlineSuppressions(t *testin
 		require.NoError(t, err)
 		require.NotEmpty(t, findings)
 		require.Contains(t, findings[0].Message, "github credential")
+	}
+}
+
+func TestSecretIsReportedWhenTheHomeCannotBeWritten(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(home, nil, 0o600))
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	result := CheckLocalMessage(t.Context(), []byte("AKIA"+"Z7QX5RTWPLM2VN4K"))
+
+	require.Len(t, result.Findings, 1)
+	require.Equal(t, "secrets", result.Findings[0].Rule)
+}
+
+func TestLocalFolderPushDoesNotHideCommitsFromAServerPush(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	git := func(args ...string) string {
+		out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...).CombinedOutput()
+		require.NoError(t, err, string(out))
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.py"), []byte("AKIA"+"Z7QX5RTWPLM2VN4K"), 0o600))
+	git("add", "a.py")
+	git("commit", "-qm", "add")
+	tip := git("rev-parse", "HEAD")
+	tests := []struct {
+		name   string
+		remote string
+		ctx    context.Context
+		want   int
+	}{
+		{name: "a folder has the commit and the push goes to a server", remote: "/srv/app.git", ctx: t.Context(), want: 1},
+		{name: "a folder has the commit and the push goes to a folder", remote: "/srv/app.git", ctx: WithFolderPush(t.Context())},
+		{name: "a server has the commit", remote: "https://git.example.com/acme/app.git", ctx: t.Context()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			git("config", "remote.other.url", tt.remote)
+			git("update-ref", "refs/remotes/other/main", tip)
+
+			result := CheckLocalSecrets(tt.ctx, dir, []Update{{New: tip, Old: strings.Repeat("0", len(tip)), Ref: "refs/heads/x"}})
+
+			require.Len(t, result.Findings, tt.want)
+		})
 	}
 }
