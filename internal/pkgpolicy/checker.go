@@ -32,7 +32,7 @@ const (
 	policyProbeVersion = "1.0.0"
 )
 
-// maxPackages bounds the packages of one check.
+// maxPackages bounds one launcher batch or one interactive check.
 const maxPackages = 50
 
 // batchConcurrency bounds concurrent explainer requests during lockfile batch audits.
@@ -272,7 +272,7 @@ func (c *Checker) CheckManager(ctx context.Context, pkgs []Package, manager stri
 	defer cancel()
 
 	rep := Report{DenyUnchecked: c.denyUnchecked}
-	if len(pkgs) > maxPackages {
+	if manager == "" && len(pkgs) > maxPackages {
 		rep.Verdicts = append(rep.Verdicts, Verdict{Package: Package{Name: fmt.Sprintf("%d more packages", len(pkgs)-maxPackages)},
 			Status: StatusUnchecked, Problem: fmt.Sprintf("a check reads at most %d packages", maxPackages)})
 		pkgs = pkgs[:maxPackages]
@@ -282,21 +282,30 @@ func (c *Checker) CheckManager(ctx context.Context, pkgs []Package, manager stri
 		pkgs[i] = c.preparePackage(p)
 	}
 	verdicts := make([]Verdict, len(pkgs))
-	if c.gateway != "" {
-		verdicts = c.deviceChecks(ctx, pkgs, manager)
-	} else {
+	for start := 0; start < len(pkgs); start += maxPackages {
+		if ctx.Err() != nil {
+			for i := start; i < len(pkgs); i++ {
+				verdicts[i] = Verdict{Package: pkgs[i], Status: StatusUnchecked, Problem: ctx.Err().Error()}
+			}
+			break
+		}
+		end := min(start+maxPackages, len(pkgs))
+		if c.gateway != "" {
+			copy(verdicts[start:end], c.deviceChecks(ctx, pkgs[start:end], manager))
+			continue
+		}
 		g, gctx := errgroup.WithContext(ctx)
 		g.SetLimit(4)
-		for i, p := range pkgs {
+		for i, p := range pkgs[start:end] {
 			g.Go(func() error {
-				verdicts[i] = c.checkOne(gctx, p)
+				verdicts[start+i] = c.checkOne(gctx, p)
 				return nil
 			})
 		}
 		_ = g.Wait()
 	}
 	rep.Verdicts = append(verdicts, rep.Verdicts...)
-	if c.gateway == "" {
+	if c.gateway == "" && ctx.Err() == nil {
 		c.markNoPolicy(ctx, rep.Verdicts)
 	}
 	sort.SliceStable(rep.Verdicts, func(i, j int) bool { return rep.Verdicts[i].Status > rep.Verdicts[j].Status })

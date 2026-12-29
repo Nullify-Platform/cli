@@ -580,7 +580,7 @@ func (s *scan) result(script string) ([]Package, bool) {
 			pkgs = append(pkgs, Package{Ecosystem: in.eco, Name: manifestName, Problem: problemOtherSource})
 		case s.changesManifest:
 			pkgs = append(pkgs, Package{Ecosystem: in.eco, Name: manifestName, Problem: problemManifestChanged})
-		case s.readInputs && len(pkgs) <= maxPackages:
+		case s.readInputs:
 			pkgs = append(pkgs, s.installInputs(in)...)
 		}
 	}
