@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/agenthook"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/gitfirewall"
 	"github.com/nullify-platform/cli/internal/pkgpolicy"
@@ -126,7 +127,7 @@ func runGitCommand(cmd *cobra.Command, args []string) error {
 	}
 	if internal == "check-hook" {
 		if len(dirs) > 0 {
-			return usageError("use nullify git check-hook --hook <claude-code|codex|cursor>")
+			return usageError("use nullify git check-hook --hook with %s", agenthook.Names())
 		}
 		return runGitPreToolHook(ctx, cmd, args[1:])
 	}
@@ -334,6 +335,23 @@ func enforceGitUpdatesWithPolicy(ctx context.Context, cmd *cobra.Command, authCt
 	return nil
 }
 
+// checkCommitOffline is the commit check when there is no Git policy to read: it scans the staged changes for secrets on
+// this computer, and says what it did not check and why. Only a secret stops the commit.
+func checkCommitOffline(cmd *cobra.Command, commitMsgFile, reason string) error {
+	reason = chat.SafeLine(strings.TrimSuffix(reason, "."))
+	if commitMsgFile != "" {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Nullify did not check the commit message: %s.\n", reason)
+		return nil
+	}
+	err := scanStagedSecrets(cmd)
+	if err != nil && ExitCodeForError(err) != ExitFindings {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Nullify did not check this commit: %s.\n", chat.SafeLine(err.Error()))
+		return nil
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "Nullify checked this commit for secrets only: %s.\n", reason)
+	return err
+}
+
 func checkGitCommit(ctx context.Context, cmd *cobra.Command, args []string) error {
 	commitMsgFile := ""
 	hook := false
@@ -365,7 +383,7 @@ func checkGitCommit(ctx context.Context, cmd *cobra.Command, args []string) erro
 	authCtx, err := resolveCommandAuth(ctx)
 	if err != nil {
 		if hook && !managedCommit() {
-			return nil
+			return checkCommitOffline(cmd, commitMsgFile, err.Error())
 		}
 		return authError("cannot authenticate the Developer firewall. Check your workspace and run 'nullify auth login'")
 	}
@@ -373,7 +391,7 @@ func checkGitCommit(ctx context.Context, cmd *cobra.Command, args []string) erro
 	p, err := gitfirewall.FetchPolicyCached(ctx, client)
 	if err != nil {
 		if hook && !managedCommit() && errors.Is(err, gitfirewall.ErrUnavailable) {
-			return nil
+			return checkCommitOffline(cmd, commitMsgFile, "your Nullify has no Git policy")
 		}
 		return networkError("%w", err)
 	}

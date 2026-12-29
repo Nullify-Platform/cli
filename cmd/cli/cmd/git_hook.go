@@ -2,13 +2,12 @@ package cmd
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/nullify-platform/cli/internal/agenthook"
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/gitfirewall"
 	"github.com/nullify-platform/cli/internal/localfirewall"
@@ -31,29 +30,20 @@ func runGitPreToolHook(ctx context.Context, cmd *cobra.Command, args []string) e
 			kind = v
 		}
 	}
-	answer := hookAnswer{kind: kind, out: cmd.OutOrStdout(), errOut: cmd.ErrOrStderr()}
-	switch kind {
-	case hookClaudeCode, hookCodex, hookCursor:
-	default:
-		answer.kind = hookClaudeCode
-		return answer.write(pkgpolicy.GateWarn, fmt.Sprintf("Nullify did not check Git command: --hook %q is not claude-code, codex or cursor.", kind))
+	answer := hookAnswer{cmd: cmd, agent: agenthook.Agent(kind)}
+	if !answer.agent.Known() {
+		answer.agent = agenthook.ClaudeCode
+		return answer.write(pkgpolicy.GateWarn, fmt.Sprintf("Nullify did not check Git command: --hook %q is not %s.", kind, agenthook.Names()))
 	}
 
-	data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maxHookInputBytes+1))
-	if err != nil || len(data) > maxHookInputBytes {
-		return answer.write(pkgpolicy.GateDeny, "Developer firewall could not read the hook input")
-	}
-	var in hookInput
-	if err := json.Unmarshal(data, &in); err != nil || (kind != hookCursor && in.ToolName == "") {
+	in, err := readHookCall(ctx, cmd, answer.agent)
+	if err != nil || in.ToolName == "" {
 		return answer.write(pkgpolicy.GateDeny, "Developer firewall received invalid hook input")
 	}
-
-	command := in.ToolInput.Command
-	if kind == hookCursor {
-		command = in.Command
-	} else if in.ToolName != "Bash" && in.ToolName != "PowerShell" {
+	if !in.IsShell() {
 		return answer.write(pkgpolicy.GateAllow, "")
 	}
+	command := in.ToolInput.Command
 	if strings.TrimSpace(command) == "" {
 		return answer.write(pkgpolicy.GateDeny, "Developer firewall did not receive a shell command")
 	}

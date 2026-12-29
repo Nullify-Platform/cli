@@ -16,7 +16,10 @@ import (
 )
 
 // Targets are the agents and editors that integrate supports, in the order that help shows them.
-var Targets = []string{"claude-code", "codex", "cursor", "vscode", "windsurf", "jetbrains"}
+var Targets = []string{
+	"claude-code", "codex", "cursor", "copilot", "gemini", "antigravity", "opencode", "kiro", "devin", "junie",
+	"vscode", "visual-studio", "jetbrains", "xcode",
+}
 
 // Scopes of an integration.
 const (
@@ -50,6 +53,10 @@ type Env struct {
 	LookPath func(file string) (string, error)
 	// Run runs a command and returns its combined output.
 	Run func(ctx context.Context, name string, args ...string) ([]byte, error)
+	// OS is the operating system: one of ManagedOSes.
+	OS string
+	// CLI is the absolute path of the CLI, for hooks. Empty runs nullify from PATH.
+	CLI string
 	// MCPURL is the hosted Nullify MCP server that answered ProbeHostedMCP. Empty uses the local server,
 	// 'nullify mcp serve'.
 	MCPURL string
@@ -127,10 +134,26 @@ func Build(env Env, target, scope string) (Plan, error) {
 		err = p.cursor()
 	case "vscode":
 		err = p.vscode()
-	case "windsurf":
-		p.windsurf()
+	case "copilot":
+		err = p.copilot()
+	case "gemini":
+		err = p.gemini()
+	case "antigravity":
+		err = p.antigravity()
+	case "opencode":
+		err = p.opencode()
+	case "kiro":
+		err = p.kiro()
+	case "devin":
+		err = p.devin()
+	case "junie":
+		err = p.junie()
+	case "visual-studio":
+		err = p.visualStudio()
 	case "jetbrains":
 		p.jetbrains()
+	case "xcode":
+		p.xcode()
 	}
 	if err == nil {
 		err = p.err

@@ -38,6 +38,8 @@ func (m *machine) Env(claudeOnPath bool) Env {
 	return Env{
 		Home:   m.home,
 		Dir:    m.sub,
+		OS:     OSLinux,
+		CLI:    "/opt/nullify/bin/nullify",
 		Getenv: func(key string) string { return m.env[key] },
 		LookPath: func(file string) (string, error) {
 			return map[bool]string{true: "/usr/local/bin/" + file}[claudeOnPath], map[bool]error{false: errors.New("not found")}[claudeOnPath]
@@ -85,10 +87,29 @@ func TestBuild(t *testing.T) {
 			env: map[string]string{"CODEX_HOME": "cx"}, wantFiles: []string{"cx/config.toml", "cx/AGENTS.md"},
 		},
 		{name: "cursor writes the project server and rule", target: "cursor", wantFiles: []string{"proj/.cursor/mcp.json", "proj/.cursor/rules/nullify.mdc"}},
-		{name: "cursor user scope writes the global server only", target: "cursor", scope: "user", wantFiles: []string{"home/.cursor/mcp.json"}, wantNote: "Cursor rules belong to a project"},
+		{name: "cursor user scope writes the global server only", target: "cursor", scope: "user", wantFiles: []string{"home/.cursor/mcp.json", "home/.cursor/hooks.json"}, wantNote: "Cursor rules belong to a project"},
 		{name: "vscode writes the workspace server", target: "vscode", wantFiles: []string{"proj/.vscode/mcp.json"}, wantNote: "nullify.nullify-vscode"},
 		{name: "vscode has no user scope", target: "vscode", scope: "user", wantErr: ErrScopeNotSupported},
-		{name: "windsurf writes nothing", target: "windsurf", wantNote: "View raw config"},
+		{name: "copilot shares the project server file and writes its instructions", target: "copilot", wantFiles: []string{"proj/.mcp.json", "proj/.github/copilot-instructions.md"}, wantNote: "nullify integrate copilot --scope user"},
+		{name: "copilot user scope adds the hooks", target: "copilot", scope: "user", wantFiles: []string{"home/.copilot/mcp-config.json", "home/.copilot/hooks/nullify.json", "home/.copilot/copilot-instructions.md"}, wantNote: "Copilot refuses a tool call when a hook cannot start"},
+		{name: "copilot reads COPILOT_HOME", target: "copilot", scope: "user", env: map[string]string{"COPILOT_HOME": "gh"}, wantFiles: []string{"gh/mcp-config.json", "gh/hooks/nullify.json", "gh/copilot-instructions.md"}},
+		{name: "gemini writes the project settings", target: "gemini", wantFiles: []string{"proj/.gemini/settings.json", "proj/GEMINI.md"}, wantNote: "nullify integrate gemini --scope user"},
+		{name: "gemini user scope keeps the server and the hooks in one file", target: "gemini", scope: "user", wantFiles: []string{"home/.gemini/settings.json", "home/.gemini/GEMINI.md"}},
+		{name: "antigravity writes the project server", target: "antigravity", wantFiles: []string{"proj/.agents/mcp_config.json", "proj/AGENTS.md"}},
+		{name: "antigravity user scope adds the hooks", target: "antigravity", scope: "user", wantFiles: []string{"home/.gemini/config/mcp_config.json", "home/.gemini/config/hooks.json", "home/.gemini/GEMINI.md"}},
+		{name: "opencode writes the project config", target: "opencode", wantFiles: []string{"proj/opencode.json", "proj/AGENTS.md"}, wantNote: "This needs OpenCode 2"},
+		{name: "opencode user scope adds the plugin", target: "opencode", scope: "user", wantFiles: []string{"home/.config/opencode/plugins/nullify.js", "home/.config/opencode/opencode.json", "home/.config/opencode/AGENTS.md"}},
+		{name: "opencode refuses a config with comments", target: "opencode", files: map[string]string{"proj/opencode.jsonc": "{}"}, wantErr: ErrUnreadableConfig},
+		{name: "kiro writes the project server and steering", target: "kiro", wantFiles: []string{"proj/.kiro/settings/mcp.json", "proj/.kiro/steering/nullify.md"}},
+		{name: "kiro user scope adds the hooks", target: "kiro", scope: "user", wantFiles: []string{"home/.kiro/hooks/nullify.json", "home/.kiro/settings/mcp.json", "home/.kiro/steering/nullify.md"}},
+		{name: "devin writes the project server and rule", target: "devin", wantFiles: []string{"proj/.devin/mcp_config.json", "proj/.devin/rules/nullify.md"}},
+		{name: "devin user scope adds the hooks", target: "devin", scope: "user", wantFiles: []string{"home/.config/devin/config.json", "home/.config/devin/mcp_config.json", "home/.devin/rules/nullify.md"}},
+		{name: "junie writes the project server and guidance", target: "junie", wantFiles: []string{"proj/.junie/mcp/mcp.json", "proj/.junie/AGENTS.md"}},
+		{name: "junie user scope adds the hooks", target: "junie", scope: "user", wantFiles: []string{"home/.junie/config.json", "home/.junie/mcp/mcp.json", "home/.junie/AGENTS.md"}},
+		{name: "visual studio writes the solution server", target: "visual-studio", wantFiles: []string{"proj/.mcp.json"}, wantNote: "nullify hooks install --pre-commit --pre-push"},
+		{name: "visual studio user scope writes the home server", target: "visual-studio", scope: "user", wantFiles: []string{"home/.mcp.json"}},
+		{name: "xcode writes nothing", target: "xcode", wantNote: "/opt/nullify/bin/nullify mcp serve"},
+		{name: "a hook file with comments is refused", target: "devin", scope: "user", files: map[string]string{"home/.config/devin/config.json": "{\n  // mine\n}"}, wantErr: ErrUnreadableConfig},
 		{name: "jetbrains writes nothing", target: "jetbrains", wantNote: "Settings | Tools | AI Assistant | Model Context Protocol (MCP)"},
 		{name: "a config with comments is refused", target: "vscode", files: map[string]string{"proj/.vscode/mcp.json": "{\n  // mine\n}"}, wantErr: ErrUnreadableConfig},
 		{name: "an unknown target", target: "emacs", wantErr: ErrUnknownTarget},
@@ -128,25 +149,42 @@ func TestBuild(t *testing.T) {
 func TestApplyThenBuildAgainChangesNothing(t *testing.T) {
 	tests := []struct {
 		target string
+		scope  string
 		files  map[string]string
 		backup []string
 	}{
 		{target: "claude-code", files: map[string]string{"proj/.mcp.json": `{"mcpServers": {"db": {"command": "pg"}}}`}, backup: []string{"proj/.mcp.json"}},
 		{target: "codex", files: map[string]string{"home/.codex/config.toml": "model = \"o3\"\n", "proj/AGENTS.md": "# Rules\n"}, backup: []string{"home/.codex/config.toml", "proj/AGENTS.md"}},
 		{target: "cursor"},
+		{target: "cursor", scope: "user", files: map[string]string{"home/.cursor/hooks.json": `{"version": 1, "hooks": {"stop": [{"command": "mine"}]}}`}, backup: []string{"home/.cursor/hooks.json"}},
 		{target: "vscode"},
+		{target: "copilot"},
+		{target: "copilot", scope: "user"},
+		{target: "gemini"},
+		{target: "gemini", scope: "user", files: map[string]string{"home/.gemini/settings.json": `{"theme": "dark"}`}, backup: []string{"home/.gemini/settings.json"}},
+		{target: "antigravity"},
+		{target: "antigravity", scope: "user"},
+		{target: "opencode"},
+		{target: "opencode", scope: "user"},
+		{target: "kiro"},
+		{target: "kiro", scope: "user"},
+		{target: "devin"},
+		{target: "devin", scope: "user"},
+		{target: "junie"},
+		{target: "junie", scope: "user"},
+		{target: "visual-studio"},
 	}
 	for _, tt := range tests {
-		t.Run(tt.target, func(t *testing.T) {
+		t.Run(tt.target+" "+tt.scope, func(t *testing.T) {
 			m := newMachine(t, tt.files)
 			root := filepath.Dir(m.home)
 			env := m.Env(true)
 
-			plan, err := Build(env, tt.target, "")
+			plan, err := Build(env, tt.target, tt.scope)
 			require.ErrorIs(t, err, nil)
 			_, err = Apply(context.Background(), env, plan)
 			require.ErrorIs(t, err, nil)
-			again, err := Build(env, tt.target, "")
+			again, err := Build(env, tt.target, tt.scope)
 			require.ErrorIs(t, err, nil)
 
 			require.True(t, again.Empty(), again.Render())

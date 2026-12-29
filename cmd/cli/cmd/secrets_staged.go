@@ -19,24 +19,27 @@ workspace Git policy.
 
 Exit codes: 0 no secrets, 1 a secret is staged, 3 the scan could not run, 4 not in a git repository.`,
 	Args: cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return usageError("find the current folder: %w", err)
-		}
-		scan, err := scanfile.ScanStaged(cmd.Context(), cwd)
-		switch {
-		case errors.Is(err, scanfile.ErrNotRepository):
-			return usageError("%w", err)
-		case err != nil:
-			return networkError("scan the staged changes: %w", err)
-		}
-		fmt.Fprint(cmd.ErrOrStderr(), scan.Text("staged changes"))
-		if len(scan.Findings) > 0 {
-			return withExitCode(ExitFindings, errors.New("secrets are staged for commit"))
-		}
-		return nil
-	},
+	RunE: func(cmd *cobra.Command, _ []string) error { return scanStagedSecrets(cmd) },
+}
+
+// scanStagedSecrets scans the staged changes of the current repository for secrets on this computer.
+func scanStagedSecrets(cmd *cobra.Command) error {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return usageError("find the current folder: %w", err)
+	}
+	scan, err := scanfile.ScanStaged(cmd.Context(), cwd)
+	switch {
+	case errors.Is(err, scanfile.ErrNotRepository):
+		return usageError("%w", err)
+	case err != nil:
+		return networkError("scan the staged changes: %w", err)
+	}
+	fmt.Fprint(cmd.ErrOrStderr(), scan.Text("staged changes"))
+	if len(scan.Findings) > 0 {
+		return withExitCode(ExitFindings, errors.New("secrets are staged for commit"))
+	}
+	return nil
 }
 
 func init() {

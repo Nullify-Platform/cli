@@ -949,6 +949,7 @@ nullify auth switch
 |---------|-------------|
 | `nullify mcp serve` | Start the MCP server for AI coding tools |
 | `nullify mcp login` | Sign in to the hosted MCP server for `nullify mcp serve --remote` |
+| `nullify lsp` | Start the language server that shows Nullify results in an editor ([guide](docs/language-server.md)) |
 | `nullify completion` | Generate shell completions (bash, zsh, fish, powershell) |
 | `nullify api` | Direct API access, one command per API route (see [Command stability](#command-stability)) |
 | `nullify update` | Install the latest release now, or the release that your self-hosted installation ships (`--check` only reports it, `--version` names another one) |
@@ -1112,7 +1113,15 @@ The CLI includes a built-in [Model Context Protocol](https://modelcontextprotoco
 
 On Nullify Cloud, the hosted Nullify MCP server at `https://mcp.nullify.ai/mcp` is the recommended way to connect an AI tool: it needs no local binary and you sign in through your browser. A self-hosted installation, and the Nullify plugins for Claude Code and Codex, use the local server that `nullify mcp serve` runs without `--remote`.
 
-The default tool set is read-only. `nullify mcp serve --tools findings-write` adds every tool that changes a finding: allowlist, fix, ticket, feedback, archive and false positive. `--tools default-write` is the default set plus those tools, starting a cloud scan and recording a threat investigation. `--tools all` has every tool. Every tool that changes state carries the destructive annotation, so a client can ask a person first. `spec/mcp-tools.tsv` lists every tool, its access and its tool sets.
+The default tool set is small and read-only. While an agent writes code, it uses these tools:
+
+- `nullify_get_file_context` before it edits a file: the open findings on the file, what Nullify remembers about it, the written rules of your organization and of the owning teams, who owns it and what its project does. `notRead` names each part that could not be read.
+- `nullify_check_package` before it adds a package: the decision of your package policy. For a refused version it gives the nearest version that the policy allows, among the versions your repositories use or your package firewall let through. Nullify has no list of every published version, so another allowed version can exist.
+- `nullify_scan_diff_security` before it finishes: secrets and unsafe code in the lines that the git changes add, new files included. It runs on your machine and is not a full scan.
+
+The server tells the client when to use each tool, and the `review-local-change` prompt runs the three checks on your uncommitted change. Ownership, memory and ways of working tools of their own are in `--tools dev`, `sec` and `all`, because `nullify_get_file_context` already answers from all of them.
+
+`nullify mcp serve --tools findings-write` adds every tool that changes a finding: allowlist, fix, ticket, feedback, archive and false positive. `--tools default-write` is the default set plus those tools, starting a cloud scan, recording a threat investigation, saving or retracting a memory, and `nullify_request_package_exception`, which asks your security team for an exception for a refused package as `nullify packages request` does. `--tools all` has every tool. Every tool that changes state carries the destructive annotation, so a client can ask a person first. `spec/mcp-tools.tsv` lists every tool, its access and its tool sets.
 
 `nullify mcp serve --tools selfhosted` operates a self-hosted install through your kubeconfig and needs no Nullify login. Its tools (`selfhosted_status`, `selfhosted_logs` and others) run the matching `nullify selfhosted` command with JSON output and mask credentials. `selfhosted_health`, `selfhosted_doctor`, `selfhosted_diagnose` and `selfhosted_migrate_plan` create temporary Pods or Jobs in the cluster, so they carry no read-only hint. `--tools selfhosted-write` adds the tools that change the install in two steps: `selfhosted_plan` runs the dry run of an install, upgrade, migration, backup, restore, rollback, licence install, maintenance switch or pull secret refresh and returns a `plan_id`, a summary and a preview; `selfhosted_apply` runs that plan with the same `action` and `args` and `confirm: true`. A plan expires after 10 minutes, runs once, and is refused when the install or a local file argument changed after it. A cancelled apply does not stop the change. A long change, check or dry run returns an `operation_id` that `selfhosted_apply_status` reads. Uninstall, purge, key rotation and forced actions are not available as tools.
 
@@ -1120,7 +1129,25 @@ The default tool set is read-only. `nullify mcp serve --tools findings-write` ad
 
 ### Setup
 
-`nullify init` configures each client it finds. To do it yourself:
+`nullify integrate all --scope user` sets up each coding agent that it finds: the MCP server, the guidance and the hooks. For Claude Code and Codex the hooks come from the plugin, and the command prints how to install it. The hooks check package installs, commits and pushes before they run, scan each changed file for secrets, and check the changes again when the agent finishes. They run on your computer. When your Git policy checks for secrets, a commit or push with a possible secret is classified with AI, without the value. Run `nullify integrate <agent> --dry-run` to see the changes first.
+
+| Agent or editor | Command | Hooks |
+|------|------|------|
+| Claude Code | `nullify integrate claude-code` | From the [plugin](integrations/claude-code/) |
+| Codex | `nullify integrate codex` | From the [plugin](integrations/codex/) |
+| Cursor | `nullify integrate cursor` | With `--scope user` |
+| GitHub Copilot CLI | `nullify integrate copilot` | With `--scope user` |
+| Gemini CLI | `nullify integrate gemini` | With `--scope user` |
+| Google Antigravity | `nullify integrate antigravity` | With `--scope user` |
+| OpenCode 2 | `nullify integrate opencode` | With `--scope user`, as a plugin |
+| Kiro | `nullify integrate kiro` | With `--scope user` |
+| Devin CLI and Devin Desktop | `nullify integrate devin` | With `--scope user` |
+| JetBrains Junie | `nullify integrate junie` | With `--scope user` |
+| VS Code | `nullify integrate vscode` | None; use the Git hooks |
+| Visual Studio | `nullify integrate visual-studio` | None; use the Git hooks |
+| JetBrains AI Assistant, Xcode | `nullify integrate jetbrains`, `nullify integrate xcode` print the steps | None; use the Git hooks |
+
+`nullify hooks install --pre-commit --pre-push` adds the Git hooks to a repository. To add only the MCP server yourself:
 
 | Tool | How to add the server |
 |------|-----------------------|

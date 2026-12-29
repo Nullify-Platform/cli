@@ -14,10 +14,10 @@ import (
 func registerGroundRulesTool(s *server.MCPServer, c *api.Client) {
 	s.AddTool(
 		readOnlyTool("nullify_get_ground_rules",
-			mcp.WithDescription("Get Manager ground rules controlling automated PR, ticket, and messaging guardrails for the organization."),
+			mcp.WithDescription("Get the switches that stop Nullify's own automation: whether it may open, comment on or close pull requests and tickets, and send messages. These are not rules for writing code: nullify_get_ways_of_working has the written rules of the organization and its teams."),
 		),
 		func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return redactToolResult(wrapTyped(c.ListManagerGroundrules(ctx, api.ListManagerGroundrulesInput{})))
+			return wrapTyped(c.ListManagerGroundrules(ctx, api.ListManagerGroundrulesInput{}))
 		},
 	)
 }
@@ -33,9 +33,9 @@ func registerAppAndDeploymentTools(s *server.MCPServer, c *api.Client, d Default
 			if appID == "" {
 				return toolError(errors.New("application_id is required")), nil
 			}
-			return redactToolResult(wrapTyped(c.ListContextApplicationsApplicationIdSchema(ctx, api.ListContextApplicationsApplicationIdSchemaInput{
+			return wrapTyped(c.ListContextApplicationsApplicationIdSchema(ctx, api.ListContextApplicationsApplicationIdSchemaInput{
 				ApplicationID: appID,
-			})))
+			}))
 		},
 	)
 
@@ -74,7 +74,7 @@ func registerAppAndDeploymentTools(s *server.MCPServer, c *api.Client, d Default
 			if inc, ok := getBoolArg(args, "include_deleted"); ok {
 				in.IncludeDeleted = &inc
 			}
-			return redactToolResult(wrapTyped(c.ListContextArtifactDeployments(ctx, in)))
+			return wrapTyped(c.ListContextArtifactDeployments(ctx, in))
 		},
 	)
 }
@@ -90,9 +90,9 @@ func registerCloudReconTools(s *server.MCPServer, c *api.Client) {
 			if accountID == "" {
 				return toolError(errors.New("account_id is required")), nil
 			}
-			return redactToolResult(wrapTyped(c.ListContextCloudReconAccountsAccountIdNetworkExposures(ctx, api.ListContextCloudReconAccountsAccountIdNetworkExposuresInput{
+			return wrapTyped(c.ListContextCloudReconAccountsAccountIdNetworkExposures(ctx, api.ListContextCloudReconAccountsAccountIdNetworkExposuresInput{
 				AccountID: accountID,
-			})))
+			}))
 		},
 	)
 
@@ -106,9 +106,9 @@ func registerCloudReconTools(s *server.MCPServer, c *api.Client) {
 			if accountID == "" {
 				return toolError(errors.New("account_id is required")), nil
 			}
-			return redactToolResult(wrapTyped(c.ListContextCloudReconAccountsAccountIdIamPosture(ctx, api.ListContextCloudReconAccountsAccountIdIamPostureInput{
+			return wrapTyped(c.ListContextCloudReconAccountsAccountIdIamPosture(ctx, api.ListContextCloudReconAccountsAccountIdIamPostureInput{
 				AccountID: accountID,
-			})))
+			}))
 		},
 	)
 }

@@ -77,7 +77,6 @@ func TestBuildHostedServer(t *testing.T) {
 		{name: "cursor", target: "cursor", wantFile: "proj/.cursor/mcp.json", wantText: `"nullify": {` + "\n" + `      "url": "` + url + `"` + "\n    }", wantNote: "Cursor asks you to sign in"},
 		{name: "vscode", target: "vscode", wantFile: "proj/.vscode/mcp.json", wantText: `"type": "http",` + "\n" + `      "url": "` + url + `"`, wantNote: "VS Code asks you to sign in"},
 		{name: "jetbrains", target: "jetbrains", wantNote: `"url": "` + url + `"`},
-		{name: "windsurf keeps the local server", target: "windsurf", wantNote: "could not check the Windsurf form"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

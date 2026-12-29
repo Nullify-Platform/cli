@@ -10,12 +10,13 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nullify-platform/cli/internal/agenthook"
 	"github.com/nullify-platform/cli/internal/localfirewall"
 	"github.com/nullify-platform/cli/internal/mcp"
 )
 
 // ManagedTargets are the targets that have managed payloads, in the order that 'all' prints them.
-var ManagedTargets = []string{"claude-code", "codex", "cursor", "vscode"}
+var ManagedTargets = []string{"claude-code", "codex", "cursor", "copilot", "gemini", "vscode"}
 
 // Operating systems of the managed payloads.
 const (
@@ -126,6 +127,10 @@ func Managed(o ManagedOptions) (ManagedPlan, error) {
 			m.Files = append(m.Files, p.codex()...)
 		case "cursor":
 			m.Files = append(m.Files, p.cursor()...)
+		case "copilot":
+			m.Files = append(m.Files, p.copilot())
+		case "gemini":
+			m.Files = append(m.Files, p.gemini())
 		case "vscode":
 			m.Files = append(m.Files, p.vscode())
 		}
@@ -198,10 +203,16 @@ type claudeMatcher struct {
 	Hooks   []claudeHook `json:"hooks"`
 }
 
+// claudeStop is a group of an event that has no matcher.
+type claudeStop struct {
+	Hooks []claudeHook `json:"hooks"`
+}
+
 type claudeManaged struct {
 	Hooks struct {
 		PreToolUse  []claudeMatcher `json:"PreToolUse"`
 		PostToolUse []claudeMatcher `json:"PostToolUse"`
+		Stop        []claudeStop    `json:"Stop"`
 	} `json:"hooks"`
 	ManagedMCPServers map[string]remoteServer `json:"managedMcpServers,omitempty"`
 	AllowedMCPServers []map[string]any        `json:"allowedMcpServers,omitempty"`
@@ -219,17 +230,13 @@ func (p managedPrinter) claudeHook(onFailure string, args ...string) claudeHook 
 }
 
 func (p managedPrinter) claudeCode() []ManagedFile {
-	packageMatcher := "Bash|Write|Edit|MultiEdit"
-	if p.OS == OSWindows {
-		packageMatcher = "Bash|PowerShell|Write|Edit|MultiEdit"
-	}
-
 	var s claudeManaged
 	s.Hooks.PreToolUse = []claudeMatcher{
-		{Matcher: packageMatcher, Hooks: []claudeHook{p.claudeHook("block", "packages", "check", "--hook", "claude-code")}},
+		{Matcher: "Bash|PowerShell|Write|Edit|MultiEdit", Hooks: []claudeHook{p.claudeHook("block", "packages", "check", "--hook", "claude-code")}},
 		{Matcher: "Bash|PowerShell", Hooks: []claudeHook{p.claudeHook("block", "git", "check-hook", "--hook", "claude-code")}},
 	}
-	s.Hooks.PostToolUse = []claudeMatcher{{Matcher: "Edit|MultiEdit|Write", Hooks: []claudeHook{p.claudeHook("", "secrets", "scan-file", "--hook", "claude-code")}}}
+	s.Hooks.PostToolUse = []claudeMatcher{{Matcher: "Edit|MultiEdit|Write|NotebookEdit", Hooks: []claudeHook{p.claudeHook("", "secrets", "scan-file", "--hook", "claude-code")}}}
+	s.Hooks.Stop = []claudeStop{{Hooks: []claudeHook{p.claudeHook("", "hooks", "stop", "--hook", "claude-code")}}}
 
 	notes := []string{}
 	if p.RestrictMCP {
@@ -294,6 +301,8 @@ func (p managedPrinter) codex() []ManagedFile {
 		tomlString(cmds("git", "check-hook", "--hook", "codex")))
 	fmt.Fprintf(&r, "\n[[hooks.PostToolUse]]\nmatcher = \"^apply_patch$\"\n\n[[hooks.PostToolUse.hooks]]\ntype = \"command\"\ncommand = %s\ntimeout = 30\n",
 		tomlString(cmds("secrets", "scan-file", "--hook", "codex")))
+	fmt.Fprintf(&r, "\n[[hooks.Stop]]\n\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = %s\ntimeout = 30\n",
+		tomlString(cmds("hooks", "stop", "--hook", "codex")))
 
 	notes := []string{}
 	if p.RestrictMCP {
@@ -355,6 +364,7 @@ type cursorHooks struct {
 	Hooks   struct {
 		BeforeShellExecution []cursorHook `json:"beforeShellExecution"`
 		AfterFileEdit        []cursorHook `json:"afterFileEdit"`
+		Stop                 []cursorHook `json:"stop"`
 	} `json:"hooks"`
 }
 
@@ -367,6 +377,7 @@ func (p managedPrinter) cursor() []ManagedFile {
 		{Command: cmds("git", "check-hook", "--hook", "cursor"), Timeout: 30, Matcher: `\bgit\b`, FailClosed: true},
 	}
 	hooks.Hooks.AfterFileEdit = []cursorHook{{Command: cmds("secrets", "scan-file", "--hook", "cursor"), Timeout: 30}}
+	hooks.Hooks.Stop = []cursorHook{{Command: cmds("hooks", "stop", "--hook", "cursor"), Timeout: 30}}
 	hookNotes := []string{"failClosed blocks matching Git and package commands while the CLI at " + p.cli + " is missing or broken. Other shell commands do not match and run as usual."}
 	if p.OS == OSWindows {
 		hookNotes = append(hookNotes, "Cursor runs hook commands in PowerShell on Windows, so the path follows the call operator &.")
@@ -404,6 +415,47 @@ func (p managedPrinter) cursor() []ManagedFile {
 		{
 			Target: "cursor", Name: "permissions.json", Format: "json", Content: jsonText(map[string]any{"mcpAllowlist": allow}), Notes: permNotes,
 			Where: []string{"~/.cursor/permissions.json for each user"},
+		},
+	}
+}
+
+func (p managedPrinter) copilot() ManagedFile {
+	hooks := agentHooks{agent: agenthook.Copilot, os: p.OS, cli: p.cli}.events()
+	return ManagedFile{
+		Target: "copilot", Name: "policy.d/nullify.json", Format: "json",
+		Content: jsonText(map[string]any{"version": 1, "hooks": hooks}),
+		Where: map[string][]string{
+			OSMacOS:   {"/etc/github-copilot/policy.d/nullify.json"},
+			OSLinux:   {"/etc/github-copilot/policy.d/nullify.json"},
+			OSWindows: {`C:\ProgramData\GitHub\Copilot\policy.d\nullify.json`},
+		}[p.OS],
+		Notes: []string{
+			"Copilot blocks each shell command and file write while the CLI at " + p.cli + " is missing or broken. Install the CLI before you deploy this file. A hook that takes too long does not block.",
+			"On macOS and Linux, root must own the file, and only root may write to it. Copilot in the cloud does not read it.",
+			"Each user adds the MCP server with 'nullify integrate copilot --scope user'. Users who did that before run each check twice: remove their hooks/nullify.json.",
+		},
+	}
+}
+
+func (p managedPrinter) gemini() ManagedFile {
+	server := any(serverEntry{Command: p.cli, Args: mcpCommand[1:]})
+	if p.MCPURL != "" {
+		server = map[string]string{"httpUrl": p.MCPURL}
+	}
+	return ManagedFile{
+		Target: "gemini", Name: "settings.json", Format: "json",
+		Content: jsonText(map[string]any{
+			"hooks":      agentHooks{agent: agenthook.Gemini, os: p.OS, cli: p.cli}.events(),
+			"mcpServers": map[string]any{"nullify": server},
+		}),
+		Where: map[string][]string{
+			OSMacOS:   {"/Library/Application Support/GeminiCli/settings.json"},
+			OSLinux:   {"/etc/gemini-cli/settings.json"},
+			OSWindows: {`C:\ProgramData\gemini-cli\settings.json`},
+		}[p.OS],
+		Notes: []string{
+			"Gemini CLI runs the tool call when a hook cannot start, so a missing CLI at " + p.cli + " does not block.",
+			"If you already deploy system settings, merge these keys into that file.",
 		},
 	}
 }
@@ -462,7 +514,7 @@ func (m ManagedPlan) Render() string {
 	for _, f := range m.Files {
 		if f.Target != target {
 			target = f.Target
-			fmt.Fprintf(&b, "\n=== %s ===\n", map[string]string{"claude-code": "Claude Code", "codex": "Codex", "cursor": "Cursor", "vscode": "VS Code"}[target])
+			fmt.Fprintf(&b, "\n=== %s ===\n", map[string]string{"claude-code": "Claude Code", "codex": "Codex", "cursor": "Cursor", "copilot": "GitHub Copilot CLI", "gemini": "Gemini CLI", "vscode": "VS Code"}[target])
 		}
 		fmt.Fprintf(&b, "\n%s\n", f.Name)
 		for _, w := range f.Where {

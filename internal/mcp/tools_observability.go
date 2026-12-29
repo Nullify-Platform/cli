@@ -40,7 +40,7 @@ func registerListTelemetrySourcesTool(s *server.MCPServer, c *api.Client) {
 		),
 		func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			data, err := doAPIGet(ctx, c, "/admin/observability/sources", nil)
-			return redactToolResult(wrapRaw(data, err))
+			return wrapRaw(data, err)
 		},
 	)
 }
@@ -134,13 +134,13 @@ func runObservabilitySearch(ctx context.Context, c *api.Client, args map[string]
 		end = now.Format(time.RFC3339)
 	}
 
-	return redactToolResult(wrapTyped(c.CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearch(ctx, api.CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearchInput{
+	return wrapTyped(c.CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearch(ctx, api.CreateAdminIntegrationsConnectionsConnectionIdObservabilitySearchInput{
 		ConnectionID: connID,
 		Signal:       signal,
 		Query:        query,
 		Start:        start,
 		End:          end,
-	})))
+	}))
 }
 
 func resolveObservabilityConnectionID(ctx context.Context, c *api.Client, signal string) (string, error) {

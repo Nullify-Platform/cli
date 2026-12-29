@@ -3,6 +3,11 @@ package commands
 // Decisions records the changes that the command surface check accepts.
 var Decisions = SurfaceDecisions{
 	Arguments: []ChangedArguments{
+		{
+			Command: "nullify integrate",
+			From:    "<claude-code|codex|cursor|vscode|windsurf|jetbrains>",
+			To:      "<claude-code|codex|cursor|copilot|gemini|antigravity|opencode|kiro|devin|junie|vscode|visual-studio|jetbrains|xcode|all>",
+		},
 		{Command: "nullify selfhosted backup list", From: "<dir>", To: "[<dir>]"},
 		{Command: "nullify selfhosted backup verify", From: "<dir>", To: "[<dir>]"},
 		{Command: "nullify selfhosted bundle import", From: "<nullify-<version>-offline.tar>", To: "<nullify-<version>-offline-<arch>.tar>"},

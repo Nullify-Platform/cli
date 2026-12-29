@@ -1,15 +1,16 @@
 package cmd
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"slices"
+	"strconv"
 	"strings"
 
+	"github.com/nullify-platform/cli/internal/agenthook"
+	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/scanfile"
 	"github.com/spf13/cobra"
 )
@@ -28,9 +29,6 @@ func init() {
 	addScanFileHook()
 }
 
-// scanFileHooks are the values of 'nullify secrets scan-file --hook'.
-var scanFileHooks = []string{hookClaudeCode, hookCodex, hookCursor}
-
 // errHookInput is the error of a hook call that the scan cannot read.
 var errHookInput = errors.New("the hook call cannot be read")
 
@@ -43,15 +41,13 @@ func addScanFileHook() {
 	}
 
 	var hook string
-	scanFile.Flags().StringVar(&hook, "hook", "", "Read a hook call on stdin and answer in its contract: "+strings.Join(scanFileHooks, ", "))
+	scanFile.Flags().StringVar(&hook, "hook", "", "Read a hook call on stdin and answer in its contract: "+agenthook.Names())
 	scanFile.Long += `
 
-With --hook it reads the hook call of a coding agent on stdin, scans the files that the agent wrote and reports only
-the secrets on the lines that the agent added. On a secret it exits 2 and names the file, line and rule on stderr,
-never the secret value.
-  claude-code  a Claude Code PostToolUse call for Edit, MultiEdit or Write
-  codex        a Codex PostToolUse call for apply_patch: the files that the patch adds or changes
-  cursor       a Cursor afterFileEdit call. Cursor cannot undo the edit, so the report asks the agent to fix it.
+With --hook it reads the hook call that a coding agent makes after it writes a file, scans the files that the agent
+wrote and reports only the secrets on the lines that the agent added. The report names the file, line and rule, never
+the secret value, and asks the agent to repair the file. Claude Code, Codex, Cursor and Junie get it on stderr with
+exit 2; the other agents get it as JSON with exit 0.
 When the scan cannot run (the call cannot be read, the tool is not a file edit, or a file is gone), it never blocks
 the agent: it exits 0 and shows a warning.`
 	scanFile.Example = `  nullify secrets scan-file --hook claude-code < hook-input.json`
@@ -61,13 +57,13 @@ the agent: it exits 0 and shows a warning.`
 		if hook == "" {
 			return run(cmd, args)
 		}
-		if !slices.Contains(scanFileHooks, hook) {
-			return usageError("--hook takes %s", strings.Join(scanFileHooks, ", "))
+		if !agenthook.Agent(hook).Known() {
+			return usageError("--hook takes %s", agenthook.Names())
 		}
 		if len(args) > 0 {
 			return usageError("--hook reads the file path from the hook call, not from arguments")
 		}
-		return runSecretsHook(cmd, hook)
+		return runSecretsHook(cmd.Context(), cmd, agenthook.Agent(hook))
 	}
 }
 
@@ -75,29 +71,31 @@ the agent: it exits 0 and shows a warning.`
 // stands for a whole file. update marks a file that a patch changed rather than added.
 type hookFile struct {
 	path   string
-	edit   hookInput
+	edit   agenthook.Call
 	update bool
 }
 
-// runSecretsHook answers a PostToolUse or afterFileEdit hook call. A secret blocks with exit 2. Every failure of the
-// scan itself exits 0 with a warning, so a broken scan never stops the agent.
-func runSecretsHook(cmd *cobra.Command, hook string) error {
+// runSecretsHook answers a hook call that an agent makes after it writes a file. Every failure of the scan itself is a
+// warning, so a broken scan never stops the agent.
+func runSecretsHook(ctx context.Context, cmd *cobra.Command, agent agenthook.Agent) error {
+	ctx, cancel := context.WithTimeout(ctx, hookDeadline)
+	defer cancel()
 	cmd.SilenceErrors = true
 	cmd.SilenceUsage = true
 
-	data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maxHookInputBytes))
+	call, err := readHookCall(ctx, cmd, agent)
 	if err != nil {
-		return secretsHookWarning(cmd, hook, fmt.Errorf("%w: %w", errHookInput, err))
+		return secretsHookWarning(cmd, agent, err)
 	}
-	files, err := hookFiles(hook, data)
+	files, err := hookFiles(call)
 	if err != nil {
-		return secretsHookWarning(cmd, hook, err)
+		return secretsHookWarning(cmd, agent, err)
 	}
 
 	var report strings.Builder
 	var unread []error
 	for _, f := range files {
-		content, err := os.ReadFile(f.path)
+		content, err := f.content()
 		if err != nil {
 			unread = append(unread, fmt.Errorf("scan %s: %w", f.edit.ToolInput.FilePath, err))
 			continue
@@ -108,50 +106,52 @@ func runSecretsHook(cmd *cobra.Command, hook string) error {
 	}
 
 	if report.Len() == 0 {
-		return secretsHookWarning(cmd, hook, errors.Join(unread...))
+		return secretsHookWarning(cmd, agent, errors.Join(unread...))
 	}
 	for _, e := range unread {
 		fmt.Fprintf(&report, "Nullify could not scan a file for secrets: %v\n", e)
 	}
-	fmt.Fprint(cmd.ErrOrStderr(), report.String())
-	return withExitCode(hookBlockExit, errSecretWritten)
+	return writeHookReply(cmd, agent.AfterWrite(report.String()), errSecretWritten)
 }
 
-// secretsHookWarning shows err to the user without blocking the agent: as a systemMessage for Claude Code and
-// Codex, which show it as a warning, and on stderr for Cursor, whose afterFileEdit hook has no output fields. A nil
-// err shows nothing.
-func secretsHookWarning(cmd *cobra.Command, hook string, err error) error {
-	if err == nil {
-		return nil
+// content returns the text to scan: the file on disk, or the new cell of a notebook, whose file holds it in an
+// escaped form.
+func (f hookFile) content() ([]byte, error) {
+	if f.edit.ToolName == agenthook.ToolNotebook {
+		return []byte(f.edit.ToolInput.Content), nil
 	}
-	text := "Nullify could not scan for secrets: " + strings.ReplaceAll(err.Error(), "\n", "; ")
-	if hook == hookCursor {
-		fmt.Fprintln(cmd.ErrOrStderr(), text)
-		return nil
-	}
-	return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]string{"systemMessage": text})
+	return os.ReadFile(f.path)
 }
 
-// hookFiles returns the files that the hook call in data wrote.
-func hookFiles(hook string, data []byte) ([]hookFile, error) {
-	switch hook {
-	case hookCodex:
-		return codexHookFiles(data)
-	case hookCursor:
-		return cursorHookFiles(data)
+// secretsHookWarning shows err to the user without blocking the agent. A nil err shows nothing.
+func secretsHookWarning(cmd *cobra.Command, agent agenthook.Agent, err error) error {
+	text := ""
+	if err != nil {
+		text = "Nullify could not scan for secrets: " + strings.ReplaceAll(err.Error(), "\n", "; ")
 	}
+	return writeHookReply(cmd, agent.Notice(text), nil)
+}
 
-	var in hookInput
-	if err := json.Unmarshal(data, &in); err != nil {
-		return nil, fmt.Errorf("%w: %w", errHookInput, err)
+// hookFiles returns the files that the hook call wrote.
+func hookFiles(call agenthook.Call) ([]hookFile, error) {
+	switch call.ToolName {
+	case agenthook.ToolPatch:
+		if !strings.Contains(call.ToolInput.Command, "*** Begin Patch") {
+			return nil, fmt.Errorf("%w: the call holds no patch", errHookInput)
+		}
+		var files []hookFile
+		for _, f := range patchedFiles(call.ToolInput.Command) {
+			f.path = hookPath(call.Cwd, f.edit.ToolInput.FilePath)
+			files = append(files, f)
+		}
+		return files, nil
+	case agenthook.ToolWrite, agenthook.ToolEdit, agenthook.ToolMultiEdit, agenthook.ToolNotebook:
+		if call.ToolInput.FilePath == "" {
+			return nil, fmt.Errorf("%w: the call names no file", errHookInput)
+		}
+		return []hookFile{{path: hookPath(call.Cwd, call.ToolInput.FilePath), edit: call}}, nil
 	}
-	if !slices.Contains([]string{"Edit", "MultiEdit", "Write"}, in.ToolName) {
-		return nil, fmt.Errorf("%w: the tool %q is not Edit, MultiEdit or Write", errHookInput, in.ToolName)
-	}
-	if in.ToolInput.FilePath == "" {
-		return nil, fmt.Errorf("%w: the call has no file_path", errHookInput)
-	}
-	return []hookFile{{path: hookPath(in.Cwd, in.ToolInput.FilePath), edit: in}}, nil
+	return nil, fmt.Errorf("%w: the tool %q does not write a file", errHookInput, call.ToolName)
 }
 
 // hookPath returns path, resolved against dir when it is relative.
@@ -160,33 +160,6 @@ func hookPath(dir, path string) string {
 		return path
 	}
 	return filepath.Join(dir, path)
-}
-
-// codexHookFiles reads a Codex PostToolUse call for apply_patch. The patch is in tool_input.command.
-func codexHookFiles(data []byte) ([]hookFile, error) {
-	var in struct {
-		Cwd       string `json:"cwd"`
-		ToolName  string `json:"tool_name"`
-		ToolInput struct {
-			Command string `json:"command"`
-		} `json:"tool_input"`
-	}
-	if err := json.Unmarshal(data, &in); err != nil {
-		return nil, fmt.Errorf("%w: %w", errHookInput, err)
-	}
-	if in.ToolName != "apply_patch" {
-		return nil, fmt.Errorf("%w: the tool %q is not apply_patch", errHookInput, in.ToolName)
-	}
-	if !strings.Contains(in.ToolInput.Command, "*** Begin Patch") {
-		return nil, fmt.Errorf("%w: tool_input.command holds no patch", errHookInput)
-	}
-
-	var files []hookFile
-	for _, f := range patchedFiles(in.ToolInput.Command) {
-		f.path = hookPath(in.Cwd, f.edit.ToolInput.FilePath)
-		files = append(files, f)
-	}
-	return files, nil
 }
 
 // patchedFiles returns the files that an apply_patch patch adds or changes, with the added lines of each change as
@@ -198,7 +171,7 @@ func patchedFiles(patch string) []hookFile {
 	var hunk []string
 	flush := func() {
 		if current >= 0 && len(hunk) > 0 {
-			files[current].edit.ToolInput.Edits = append(files[current].edit.ToolInput.Edits, hookEdit{NewString: strings.Join(hunk, "\n")})
+			files[current].edit.ToolInput.Edits = append(files[current].edit.ToolInput.Edits, agenthook.Edit{NewString: strings.Join(hunk, "\n")})
 		}
 		hunk = nil
 	}
@@ -238,37 +211,15 @@ func patchedFiles(patch string) []hookFile {
 	return scanned
 }
 
-// cursorHookFiles reads a Cursor afterFileEdit call: file_path and the edits with their new text.
-func cursorHookFiles(data []byte) ([]hookFile, error) {
-	var in struct {
-		FilePath       string     `json:"file_path"`
-		Edits          []hookEdit `json:"edits"`
-		WorkspaceRoots []string   `json:"workspace_roots"`
-	}
-	if err := json.Unmarshal(data, &in); err != nil {
-		return nil, fmt.Errorf("%w: %w", errHookInput, err)
-	}
-	if in.FilePath == "" {
-		return nil, fmt.Errorf("%w: the call has no file_path", errHookInput)
-	}
-
-	root := ""
-	if len(in.WorkspaceRoots) > 0 {
-		root = in.WorkspaceRoots[0]
-	}
-	var edit hookInput
-	edit.ToolInput.FilePath = in.FilePath
-	edit.ToolInput.Edits = in.Edits
-	return []hookFile{{path: hookPath(root, in.FilePath), edit: edit}}, nil
-}
-
 // hookSecrets returns the secrets in content that the tool call in wrote. For an edit these are the secrets on the
 // lines of the new text. When the new text cannot be found in the file, every secret in the file counts.
-func hookSecrets(in hookInput, content []byte) []scanfile.NormalizedFinding {
+func hookSecrets(in agenthook.Call, content []byte) []scanfile.NormalizedFinding {
 	all := scanfile.ScanContent(content, in.ToolInput.FilePath, "")
 
 	var added []string
 	switch {
+	case in.ToolInput.Append:
+		added = []string{in.ToolInput.Content}
 	case in.ToolInput.NewString != "":
 		added = []string{in.ToolInput.NewString}
 	case len(in.ToolInput.Edits) > 0:
@@ -305,8 +256,18 @@ func hookSecrets(in hookInput, content []byte) []scanfile.NormalizedFinding {
 	return found
 }
 
+// hookFileName returns a file name for the text that an agent reads. A repository can hold a name with line breaks or
+// control characters, which would read as instructions, so such a name is quoted.
+func hookFileName(name string) string {
+	if chat.SafeLine(name) == name {
+		return name
+	}
+	return strconv.QuoteToASCII(name)
+}
+
 // secretsHookMessage tells the model where each secret is and what to do. It never contains a secret value.
 func secretsHookMessage(file string, found []scanfile.NormalizedFinding) string {
+	file = hookFileName(file)
 	noun := "secrets"
 	if len(found) == 1 {
 		noun = "secret"

@@ -84,6 +84,10 @@ func TestToolAccess(t *testing.T) {
 		{tool: "nullify_create_threat_investigation", annotation: "destructive", sets: []string{"all", "default-write"}},
 		{tool: "nullify_save_memory", annotation: "destructive", sets: []string{"all", "default-write"}},
 		{tool: "nullify_retract_memory", annotation: "destructive", sets: []string{"all", "default-write"}},
+		{tool: "nullify_get_file_context", annotation: "read-only", sets: []string{"all", "default", "default-write", "dev", "sec"}},
+		{tool: "nullify_check_package", annotation: "read-only", sets: []string{"all", "default", "default-write", "dev", "sec"}},
+		{tool: "nullify_scan_diff_security", annotation: "read-only", sets: []string{"all", "default", "default-write", "dev", "sec"}},
+		{tool: "nullify_request_package_exception", annotation: "destructive", sets: []string{"all", "default-write"}},
 		{tool: "start_pentest", annotation: "destructive", sets: []string{"all"}},
 		{tool: "stop_pentest_scan", annotation: "destructive", sets: []string{"all"}},
 	}
