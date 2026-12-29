@@ -1,6 +1,7 @@
 package gitfirewall
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +34,59 @@ var compileCredentials = sync.OnceValues(func() (*engine.Ruleset, error) {
 var errSecretCoverage = errors.New("secret scan incomplete")
 var substitution = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]{0,127}\}$`)
 var errClassification = errors.New("secret classification unavailable")
+
+// publishedExamples are the credentials that AWS prints in its own documentation. They open nothing.
+var publishedExamples = []string{
+	"AKIAIOSFODNN7EXAMPLE",
+	"AKIAI44QH8DHBEXAMPLE",
+	"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+	"je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY",
+}
+
+// defaultPasswords are the passwords that local databases and queues start with.
+var defaultPasswords = []string{"admin", "guest", "mysql", "password", "postgres", "root", "test"}
+
+// localHost matches a loopback address or a host name without a domain, such as a Compose service.
+var localHost = regexp.MustCompile("^(?:127\\.0\\.0\\.1|\\[::1\\]|[A-Za-z0-9_-]+)(?:[:/?\"'`\\s]|$)")
+
+// knownPublic reports whether a match is a published example, or a default password that the content uses only in URLs
+// of local hosts.
+func knownPublic(content []byte, match engine.Match) bool {
+	if slices.Contains(publishedExamples, match.Secret) {
+		return true
+	}
+	if match.RuleID != "url-embedded-credentials" || match.Encoded || !slices.Contains(defaultPasswords, match.Secret) {
+		return false
+	}
+	_, rest, found := bytes.Cut(content, []byte(match.Match))
+	if !found {
+		return false
+	}
+	for found {
+		if !localHost.Match(rest) {
+			return false
+		}
+		_, rest, found = bytes.Cut(rest, []byte(match.Match))
+	}
+	return true
+}
+
+// knownSecrets returns the secrets that the file held before the change. The commit that added them is the one to report.
+// When the old content cannot be scanned, it returns none, and the check reports every match.
+func knownSecrets(ctx context.Context, ruleset *engine.Ruleset, change Change, needed bool) map[string]bool {
+	if !needed || len(change.Before) == 0 {
+		return nil
+	}
+	matches, err := ruleset.ScanContext(ctx, change.Path, change.Before)
+	if err != nil {
+		return nil
+	}
+	known := make(map[string]bool, len(matches))
+	for _, match := range matches {
+		known[match.Secret] = true
+	}
+	return known
+}
 
 // Evidence contains only local, non-reversible identifiers and categorical features.
 type Evidence struct {
@@ -96,7 +151,8 @@ func evidenceFor(key []byte, scope string, match engine.Match) Evidence {
 	return e
 }
 
-// SecretCheck scans every outgoing object supplied by the history walker.
+// SecretCheck scans every outgoing object supplied by the history walker. It asks classify only about variable
+// references, because its answer does not change any other finding.
 func SecretCheck(scope string, classify Classifier) Check {
 	return func(ctx context.Context, changes []Change) ([]Finding, error) {
 		ruleset, err := compileCredentials()
@@ -106,7 +162,7 @@ func SecretCheck(scope string, classify Classifier) Check {
 		var key []byte
 		var candidates []Evidence
 		occurrences := make(map[string][]Finding)
-		var confirmed []Finding
+		var confirmed, reported []Finding
 		for i, change := range changes {
 			if err := ctx.Err(); err != nil {
 				return nil, errSecretCoverage
@@ -118,7 +174,11 @@ func SecretCheck(scope string, classify Classifier) Check {
 			if err != nil {
 				return nil, errSecretCoverage
 			}
+			before := knownSecrets(ctx, ruleset, change, len(matches) > 0)
 			for _, match := range matches {
+				if before[match.Secret] || knownPublic(change.After, match) {
+					continue
+				}
 				if key == nil {
 					key, err = evidenceKey()
 					if err != nil {
@@ -138,6 +198,13 @@ func SecretCheck(scope string, classify Classifier) Check {
 					}
 					continue
 				}
+				if !ev.Template {
+					reported = append(reported, f)
+					if len(reported) >= maxCandidates {
+						return append(confirmed, reported...), nil
+					}
+					continue
+				}
 				if _, ok := occurrences[ev.ID]; !ok {
 					if len(candidates) == maxCandidates {
 						return nil, errSecretCoverage
@@ -153,11 +220,11 @@ func SecretCheck(scope string, classify Classifier) Check {
 			return confirmed, nil
 		}
 		if len(candidates) == 0 {
-			return nil, nil
+			return reported, nil
 		}
 		work, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
-		var findings []Finding
+		findings := reported
 		for len(candidates) > 0 {
 			n := min(maxBatch, len(candidates))
 			batch := candidates[:n]

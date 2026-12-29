@@ -366,7 +366,7 @@ func TestGitPreToolHookRequiresVerifiedAccess(t *testing.T) {
 		for _, input := range []string{
 			"bad json", "{}",
 			`{"tool_name":"Bash","tool_input":{"command":"git push"},"command":"git push"}`,
-			`{"tool_name":"Bash","tool_input":{"command":"git commit"},"command":"git.exe commit"}`,
+			`{"tool_name":"Bash","tool_input":{"command":"git push"},"command":"git.exe push"}`,
 		} {
 			var out, stderr bytes.Buffer
 			cmd := &cobra.Command{}

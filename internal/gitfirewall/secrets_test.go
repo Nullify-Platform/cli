@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/nullify-platform/cli/internal/secretscan/engine"
+	"github.com/stretchr/testify/require"
 )
 
 func TestGitEvidenceBoundToScope(t *testing.T) {
@@ -33,34 +33,51 @@ func TestGitEvidenceBoundToScope(t *testing.T) {
 }
 
 func TestGitSecretCheck(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("USERPROFILE", dir)
-	value := "ghp_" + strings.Repeat("Ab93CdEf8Za7Tp4Qz2", 2)
-	change := Change{Commit: strings.Repeat("c", 40), NewOID: strings.Repeat("d", 40), Path: "private-name.txt", After: []byte("github_token = \"" + value + "\"\n")}
-	calls := 0
-	scan := SecretCheck("tenant/repo", func(_ context.Context, batch []Evidence) (map[string]string, error) {
-		calls++
-		res := map[string]string{}
-		for _, ev := range batch {
-			res[ev.ID] = "example"
-		}
-		return res, nil
-	})
-	findings, err := scan(t.Context(), []Change{change, change})
-	if err != nil || len(findings) == 0 || calls != 1 {
-		t.Fatalf("expected redacted batch and findings, got %d calls, %d findings, %v", calls, len(findings), err)
+	token := "ghp_" + strings.Repeat("Ab93CdEf8Za7Tp4Qz2", 2)
+	awsKey := "AKIA" + "Z7QX5RTWPLM2VN4K"
+	awsExample := "AKIA" + "IOSFODNN7EXAMPLE"
+	tests := []struct {
+		name    string
+		before  string
+		content string
+		want    []string
+	}{
+		{name: "a token is reported without its value", content: token, want: []string{"possible github credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "an AWS key is reported", content: "id = " + awsKey, want: []string{"possible aws credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "a real key next to a published example is reported", content: awsExample + "\n" + awsKey, want: []string{"possible aws credential in commit cccccccccccc, app.yml, line 2"}},
+		{name: "a secret that the file already held passes", before: "id = " + awsKey, content: "# moved\nid = " + awsKey},
+		{name: "a new secret in a file that held another is reported", before: token, content: token + "\n" + awsKey, want: []string{"possible aws credential in commit cccccccccccc, app.yml, line 2"}},
+		{name: "a published example key passes", content: "AWS_ACCESS_KEY_ID=" + awsExample},
+		{name: "a published example secret passes", content: "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCYEXAMPLEKEY"},
+		{name: "a default password on localhost passes", content: "postgres://postgres:postgres@localhost:5432/app"},
+		{name: "a default password on a Compose service passes", content: "postgres://postgres:postgres@db/app"},
+		{name: "a default password on another host is reported", content: "postgres://postgres:postgres@db.example.com/app", want: []string{"possible other credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "a host that only starts with localhost is reported", content: "postgres://postgres:postgres@localhost.example.com/app", want: []string{"possible other credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "one remote use reports a repeated local URL", content: "postgres://root:root@db/a\npostgres://root:root@db.example.com/a", want: []string{"possible other credential in commit cccccccccccc, app.yml, line 1", "possible other credential in commit cccccccccccc, app.yml, line 2"}},
+		{name: "another password on localhost is reported", content: "postgres://app:S3cr3tPr0dPw9x@localhost/app", want: []string{"possible other credential in commit cccccccccccc, app.yml, line 1"}},
 	}
-	output := fmt.Sprint(findings)
-	if strings.Contains(output, value) {
-		t.Fatal("leaked raw secret material")
-	}
-	if !strings.Contains(output, change.Path) {
-		t.Fatalf("expected finding message to include file path %q, got %q", change.Path, output)
-	}
-	missing, err := SecretCheck("tenant/repo", nil)(t.Context(), []Change{change})
-	if err != nil || len(missing) < 2 || missing[len(missing)-1].Rule != "incomplete" {
-		t.Fatal("missing triage suppressed candidate")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			t.Setenv("USERPROFILE", dir)
+			calls := 0
+			scan := SecretCheck("tenant/repo", func(context.Context, []Evidence) (map[string]string, error) {
+				calls++
+				return nil, errClassification
+			})
+
+			findings, err := scan(t.Context(), []Change{{Commit: strings.Repeat("c", 40), NewOID: strings.Repeat("d", 40), Path: "app.yml", Before: []byte(tt.before), After: []byte(tt.content)}})
+
+			require.NoError(t, err)
+			require.Zero(t, calls)
+			var got []string
+			for _, f := range findings {
+				require.Equal(t, "secrets", f.Rule)
+				got = append(got, f.Message)
+			}
+			require.Equal(t, tt.want, got)
+		})
 	}
 }
 
@@ -69,25 +86,11 @@ func TestSecretCheckInspectsEncodedContentAndIgnoresInlineSuppressions(t *testin
 	t.Setenv("HOME", dir)
 	t.Setenv("USERPROFILE", dir)
 	raw := "github_token = " + "ghp_" + strings.Repeat("Ab93CdEf8Za7Tp4Qz2", 2)
-	for _, tc := range []struct {
-		content string
-		encoded bool
-	}{
-		{raw + " # nullify:allow", false},
-		{base64.StdEncoding.EncodeToString([]byte(raw)), true},
-	} {
-		change := Change{NewOID: strings.Repeat("d", 40), Path: "vendor/example.txt", After: []byte(tc.content)}
-		seen := false
-		findings, err := SecretCheck("tenant/repo", func(_ context.Context, batch []Evidence) (map[string]string, error) {
-			results := map[string]string{}
-			for _, e := range batch {
-				seen = seen || (e.Family == "github" && e.Encoded == tc.encoded)
-				results[e.ID] = "block"
-			}
-			return results, nil
-		})(t.Context(), []Change{change})
-		if err != nil || !seen || len(findings) == 0 {
-			t.Fatalf("missing GitHub finding (encoded=%t) err=%v", tc.encoded, err)
-		}
+	for _, content := range []string{raw + " # nullify:allow", base64.StdEncoding.EncodeToString([]byte(raw))} {
+		change := Change{NewOID: strings.Repeat("d", 40), Path: "vendor/example.txt", After: []byte(content)}
+		findings, err := SecretCheck("tenant/repo", nil)(t.Context(), []Change{change})
+		require.NoError(t, err)
+		require.NotEmpty(t, findings)
+		require.Contains(t, findings[0].Message, "github credential")
 	}
 }

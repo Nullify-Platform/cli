@@ -530,6 +530,10 @@ check block cannot be overridden or approved. If you receive HTTP 403,
 confirm the selected organization and ask your administrator to check
 your role and firewall subscription.
 
+If the CLI cannot read the workspace policy, for example offline or signed out, a commit gets a
+secrets scan on your computer and continues when the scan finds none. A push stops until the policy
+can be read. A managed device that requires the commit hooks stops the commit too.
+
 ```bash
 nullify git status
 nullify git -C ./project push origin HEAD
@@ -553,6 +557,8 @@ that cannot finish stops the push. New branches can include all reachable histor
 The scan limits are 512 commits, 5,000 changed paths and 64 MiB of file data.
 
 The secrets check runs Nullify’s credential rules locally on outgoing content and commit messages.
+It reports the secrets that a commit adds, not those that the same file already held. It skips the example
+keys that AWS publishes, and default passwords such as `postgres` in URLs of local hosts.
 It ignores inline suppression comments. It scans raw files and up to two levels
 of encoded text. It does not unpack archives. The check runs only on your computer and sends
 no credential data to the workspace. It does not report a variable reference such as `${DB_PASSWORD}`.

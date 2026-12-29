@@ -335,6 +335,10 @@ func enforceGitUpdatesWithPolicy(ctx context.Context, cmd *cobra.Command, authCt
 	return nil
 }
 
+// personalCommitPolicyTimeout bounds the policy lookup of a commit on a computer that IT does not manage. It is short
+// because the push checks the same commits again and does not continue without the policy.
+const personalCommitPolicyTimeout = 5 * time.Second
+
 // checkCommitOffline is the commit check when there is no Git policy to read: it scans the staged changes for secrets on
 // this computer, and says what it did not check and why. Only a secret stops the commit.
 func checkCommitOffline(cmd *cobra.Command, commitMsgFile, reason string) error {
@@ -352,14 +356,29 @@ func checkCommitOffline(cmd *cobra.Command, commitMsgFile, reason string) error 
 	return err
 }
 
+// gitPolicyWithin signs in and reads the Git policy, and stops at the timeout.
+func gitPolicyWithin(ctx context.Context, timeout time.Duration) (*commandAuthContext, gitfirewall.Policy, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	authCtx, err := resolveCommandAuth(ctx)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil, gitfirewall.Policy{}, networkError("Nullify did not answer in time")
+	}
+	if err != nil {
+		return nil, gitfirewall.Policy{}, authError("cannot authenticate the Developer firewall (%w). Check your connection and workspace, or run 'nullify auth login'", err)
+	}
+	p, err := gitfirewall.FetchPolicyCached(ctx, authCtx.APIClient())
+	if err != nil {
+		return nil, gitfirewall.Policy{}, networkError("%w", err)
+	}
+	return authCtx, p, nil
+}
+
 func checkGitCommit(ctx context.Context, cmd *cobra.Command, args []string) error {
 	commitMsgFile := ""
-	hook := false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
-		case "--launcher":
-		case "--hook":
-			hook = true
+		case "--launcher", "--hook":
 		case "--commit-msg":
 			if i+1 >= len(args) {
 				return usageError("git check-commit --commit-msg requires a file path")
@@ -378,23 +397,21 @@ func checkGitCommit(ctx context.Context, cmd *cobra.Command, args []string) erro
 		return errors.New("the managed Developer firewall requires a workspace host and organisation. Ask IT to set host and org")
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	const checkTimeout = 2 * time.Minute
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	authCtx, err := resolveCommandAuth(ctx)
+	policyTimeout := personalCommitPolicyTimeout
+	if managedCommit() {
+		policyTimeout = checkTimeout
+	}
+	authCtx, p, err := gitPolicyWithin(ctx, policyTimeout)
 	if err != nil {
-		if hook && !managedCommit() {
-			return checkCommitOffline(cmd, commitMsgFile, err.Error())
+		if managedCommit() {
+			return err
 		}
-		return authError("cannot authenticate the Developer firewall. Check your workspace and run 'nullify auth login'")
+		return checkCommitOffline(cmd, commitMsgFile, err.Error())
 	}
 	client := authCtx.APIClient()
-	p, err := gitfirewall.FetchPolicyCached(ctx, client)
-	if err != nil {
-		if hook && !managedCommit() && errors.Is(err, gitfirewall.ErrUnavailable) {
-			return checkCommitOffline(cmd, commitMsgFile, "your Nullify has no Git policy")
-		}
-		return networkError("%w", err)
-	}
 
 	repo := currentGitRepoCanonical(ctx)
 	var result gitfirewall.Decision

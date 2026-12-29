@@ -12,6 +12,7 @@ import (
 	"github.com/nullify-platform/cli/internal/gitfirewall"
 	"github.com/nullify-platform/cli/internal/localfirewall"
 	"github.com/nullify-platform/cli/internal/pkgpolicy"
+	"github.com/nullify-platform/cli/internal/scanfile"
 	"github.com/spf13/cobra"
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -147,15 +148,23 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 
 	ctx, cancel := context.WithTimeout(ctx, hookDeadline)
 	defer cancel()
-	authCtx, err := resolveCommandAuth(ctx)
+	commitOnly := len(pushes) == 0 && !managedSettings.Present()
+	policyTimeout := hookDeadline
+	if commitOnly {
+		policyTimeout = personalCommitPolicyTimeout
+	}
+	authCtx, p, err := gitPolicyWithin(ctx, policyTimeout)
+	if err != nil && commitOnly {
+		dirs := make([]string, 0, len(commits))
+		for _, op := range commits {
+			dirs = append(dirs, op.dir)
+		}
+		return offlineCommitGate(ctx, dirs, err)
+	}
 	if err != nil {
-		return pkgpolicy.GateDeny, "Developer firewall requires workspace access. Run 'nullify auth login' and 'nullify firewall doctor'"
+		return pkgpolicy.GateDeny, "Developer firewall could not check this command: " + chat.SafeLine(err.Error())
 	}
 	client := authCtx.APIClient()
-	p, err := gitfirewall.FetchPolicyCached(ctx, client)
-	if err != nil {
-		return pkgpolicy.GateDeny, chat.SafeLine(err.Error())
-	}
 
 	bin, err := checkedGitBinary()
 	if err != nil {
@@ -189,6 +198,22 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 		return pkgpolicy.GateWarn, "Developer firewall warning: " + strings.Join(warnings, "; ")
 	}
 	return pkgpolicy.GateAllow, ""
+}
+
+// offlineCommitGate is the answer for commits when there is no Git policy to read. It scans the staged changes for
+// secrets on this computer, and only a secret stops the commit.
+func offlineCommitGate(ctx context.Context, dirs []string, reason error) (pkgpolicy.Gate, string) {
+	why := chat.SafeLine(strings.TrimSuffix(reason.Error(), "."))
+	for _, dir := range dirs {
+		scan, err := scanfile.ScanStaged(ctx, dir)
+		if err != nil {
+			return pkgpolicy.GateWarn, fmt.Sprintf("Nullify did not check this commit: %s. %s.", why, chat.SafeLine(err.Error()))
+		}
+		if len(scan.Findings) > 0 {
+			return pkgpolicy.GateDeny, "Developer firewall blocked this commit: " + strings.TrimSpace(scan.Text("staged changes"))
+		}
+	}
+	return pkgpolicy.GateWarn, fmt.Sprintf("Nullify checked this commit for secrets only: %s.", why)
 }
 
 func formatGitHookDecision(phase string, d gitfirewall.Decision) string {

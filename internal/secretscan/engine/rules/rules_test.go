@@ -69,6 +69,10 @@ func TestCredentialAssignments(t *testing.T) {
 		{"ordinary text", "description=" + value, "", ""},
 		{"environment", "token=process.env.ADMIN_AUTH_TOKEN", "", ""},
 		{"pagination", "page_token=" + value, "", ""},
+		{"member expression", "token := login.creds.RefreshToken", "", ""},
+		{"member expression argument", "secret: values.facts.PostgresPasswords,", "", ""},
+		{"quoted dotted value", `password = "values.facts.PostgresPasswords"`, secret, "values.facts.PostgresPasswords"},
+		{"dotted token", "token=MTk4NjIyNDgz.Cl2FMQ.ZnCjm1XVW7vRze4b7Cq4", secret, "MTk4NjIyNDgz.Cl2FMQ.ZnCjm1XVW7vRze4b7Cq4"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			found := false
