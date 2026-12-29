@@ -13,6 +13,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/nullify-platform/cli/internal/ailimits"
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/apierror"
 	"github.com/nullify-platform/cli/internal/output"
@@ -20,75 +21,66 @@ import (
 )
 
 type aiLimitsSourceUsage struct {
-	Source              string `json:"source"`
-	DailyMicrocredits   int64  `json:"dailyMicrocredits"`
-	MonthlyMicrocredits int64  `json:"monthlyMicrocredits"`
-}
+	ailimits.SourceAmounts
 
-// personalAIUsage tells whether the installation measures the AI use of each person.
-type personalAIUsage struct {
-	Measured bool `json:"measured"`
+	Source string `json:"source"`
 }
 
 type aiLimitsStatus struct {
-	UserID                   string                `json:"userId"`
-	DailySpentMicrocredits   int64                 `json:"dailySpentMicrocredits"`
-	DailyLimitMicrocredits   *int64                `json:"dailyLimitMicrocredits"`
-	MonthlySpentMicrocredits int64                 `json:"monthlySpentMicrocredits"`
-	MonthlyLimitMicrocredits *int64                `json:"monthlyLimitMicrocredits"`
-	SoftWarningPct           int                   `json:"softWarningPct"`
-	EnforcementMode          string                `json:"enforcementMode"`
-	SoftWarningActive        bool                  `json:"softWarningActive"`
-	HardBlocked              bool                  `json:"hardBlocked"`
-	IsBlocked                bool                  `json:"isBlocked"`
-	AllowedModels            []string              `json:"allowedModels"`
-	HasOverride              bool                  `json:"hasOverride"`
-	OverrideUntil            string                `json:"overrideUntil"`
-	DailyResetAt             string                `json:"dailyResetAt"`
-	MonthlyResetAt           string                `json:"monthlyResetAt"`
-	BySource                 []aiLimitsSourceUsage `json:"bySource"`
-	PersonalUsage            personalAIUsage       `json:"personalUsage"`
+	ailimits.Amounts
+
+	UserID            string                 `json:"userId"`
+	SoftWarningPct    int                    `json:"softWarningPct"`
+	EnforcementMode   string                 `json:"enforcementMode"`
+	SoftWarningActive bool                   `json:"softWarningActive"`
+	HardBlocked       bool                   `json:"hardBlocked"`
+	IsBlocked         bool                   `json:"isBlocked"`
+	AllowedModels     []string               `json:"allowedModels"`
+	HasOverride       bool                   `json:"hasOverride"`
+	OverrideUntil     string                 `json:"overrideUntil"`
+	DailyResetAt      string                 `json:"dailyResetAt"`
+	MonthlyResetAt    string                 `json:"monthlyResetAt"`
+	BySource          []aiLimitsSourceUsage  `json:"bySource"`
+	PersonalUsage     ailimits.PersonalUsage `json:"personalUsage"`
 }
 
 type aiLimitDefaults struct {
-	Enabled                  bool     `json:"enabled"`
-	DailyLimitMicrocredits   *int64   `json:"dailyLimitMicrocredits"`
-	MonthlyLimitMicrocredits *int64   `json:"monthlyLimitMicrocredits"`
-	SoftWarningPct           int      `json:"softWarningPct"`
-	EnforcementMode          string   `json:"enforcementMode"`
-	AllowedModels            []string `json:"allowedModels"`
-	UpdatedAt                string   `json:"updatedAt,omitempty"`
-	UpdatedBy                string   `json:"updatedBy,omitempty"`
+	ailimits.Amounts
+
+	Enabled         bool     `json:"enabled"`
+	SoftWarningPct  int      `json:"softWarningPct"`
+	EnforcementMode string   `json:"enforcementMode"`
+	AllowedModels   []string `json:"allowedModels"`
+	UpdatedAt       string   `json:"updatedAt,omitempty"`
+	UpdatedBy       string   `json:"updatedBy,omitempty"`
 }
 
 type aiLimitDefaultsResponse struct {
-	Defaults      aiLimitDefaults `json:"defaults"`
-	PersonalUsage personalAIUsage `json:"personalUsage"`
+	Defaults      aiLimitDefaults        `json:"defaults"`
+	PersonalUsage ailimits.PersonalUsage `json:"personalUsage"`
 }
 
 type aiLimitUserEntry struct {
-	UserID                   string   `json:"userId"`
-	Username                 string   `json:"username,omitempty"`
-	Name                     string   `json:"name,omitempty"`
-	Email                    string   `json:"email,omitempty"`
-	Role                     string   `json:"role,omitempty"`
-	DailySpentMicrocredits   int64    `json:"dailySpentMicrocredits"`
-	DailyLimitMicrocredits   *int64   `json:"dailyLimitMicrocredits"`
-	MonthlySpentMicrocredits int64    `json:"monthlySpentMicrocredits"`
-	MonthlyLimitMicrocredits *int64   `json:"monthlyLimitMicrocredits"`
-	SoftWarningPct           int      `json:"softWarningPct"`
-	EnforcementMode          string   `json:"enforcementMode"`
-	SoftWarningActive        bool     `json:"softWarningActive"`
-	HardBlocked              bool     `json:"hardBlocked"`
-	IsBlocked                bool     `json:"isBlocked"`
-	AllowedModels            []string `json:"allowedModels"`
-	HasOverride              bool     `json:"hasOverride"`
-	OverrideUntil            string   `json:"overrideUntil,omitempty"`
+	ailimits.Amounts
+
+	UserID            string   `json:"userId"`
+	Username          string   `json:"username,omitempty"`
+	Name              string   `json:"name,omitempty"`
+	Email             string   `json:"email,omitempty"`
+	Role              string   `json:"role,omitempty"`
+	SoftWarningPct    int      `json:"softWarningPct"`
+	EnforcementMode   string   `json:"enforcementMode"`
+	SoftWarningActive bool     `json:"softWarningActive"`
+	HardBlocked       bool     `json:"hardBlocked"`
+	IsBlocked         bool     `json:"isBlocked"`
+	AllowedModels     []string `json:"allowedModels"`
+	HasOverride       bool     `json:"hasOverride"`
+	OverrideUntil     string   `json:"overrideUntil,omitempty"`
 }
 
 type aiLimitUsersResponse struct {
-	Users         []aiLimitUserEntry `json:"users"`
-	PersonalUsage personalAIUsage    `json:"personalUsage"`
+	Users         []aiLimitUserEntry     `json:"users"`
+	PersonalUsage ailimits.PersonalUsage `json:"personalUsage"`
 }
 
 var (
@@ -117,7 +109,7 @@ func newUsageCmd() *cobra.Command {
 
 	usageCmd := &cobra.Command{
 		Use:   "usage",
-		Short: "Inspect AI usage and limits in credits",
+		Short: "Inspect AI usage and limits",
 		Example: `  nullify usage
   nullify usage status
   nullify usage status --json
@@ -292,7 +284,7 @@ func renderUsageNotMeasured(w io.Writer) error {
 }
 
 func renderUsageStatus(w io.Writer, st aiLimitsStatus) error {
-	if !st.PersonalUsage.Measured {
+	if st.PersonalUsage.NotMeasured() {
 		return renderUsageNotMeasured(w)
 	}
 
@@ -314,16 +306,8 @@ func renderUsageStatus(w io.Writer, st aiLimitsStatus) error {
 	}
 
 	fmt.Fprintln(w)
-	fmt.Fprintf(w, "Daily:       %s  %s / %s\n",
-		usageProgressBar(st.DailySpentMicrocredits, st.DailyLimitMicrocredits, 24),
-		output.Credits(st.DailySpentMicrocredits),
-		formatUsageCap(st.DailyLimitMicrocredits),
-	)
-	fmt.Fprintf(w, "Monthly:     %s  %s / %s\n",
-		usageProgressBar(st.MonthlySpentMicrocredits, st.MonthlyLimitMicrocredits, 24),
-		output.Credits(st.MonthlySpentMicrocredits),
-		formatUsageCap(st.MonthlyLimitMicrocredits),
-	)
+	fmt.Fprintf(w, "Daily:       %s\n", usagePeriod(st.Daily()))
+	fmt.Fprintf(w, "Monthly:     %s\n", usagePeriod(st.Monthly()))
 
 	if st.DailyResetAt != "" || st.MonthlyResetAt != "" {
 		fmt.Fprintln(w)
@@ -371,7 +355,8 @@ func renderUsageStatus(w io.Writer, st aiLimitsStatus) error {
 			if !ok {
 				continue
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\n", output.Cell(src.Source, 24), output.Credits(src.DailyMicrocredits), output.Credits(src.MonthlyMicrocredits))
+			daily, monthly := src.Format(st.Unit())
+			fmt.Fprintf(tw, "%s\t%s\t%s\n", output.Cell(src.Source, 24), daily, monthly)
 		}
 		if err := tw.Flush(); err != nil {
 			return err
@@ -382,7 +367,7 @@ func renderUsageStatus(w io.Writer, st aiLimitsStatus) error {
 }
 
 func renderUsageDefaults(w io.Writer, resp aiLimitDefaultsResponse) error {
-	if !resp.PersonalUsage.Measured {
+	if resp.PersonalUsage.NotMeasured() {
 		return renderUsageNotMeasured(w)
 	}
 
@@ -399,8 +384,8 @@ func renderUsageDefaults(w io.Writer, resp aiLimitDefaultsResponse) error {
 	if d.SoftWarningPct > 0 {
 		fmt.Fprintf(w, "Soft warn:     %d%%\n", d.SoftWarningPct)
 	}
-	fmt.Fprintf(w, "Daily limit:   %s\n", formatUsageCap(d.DailyLimitMicrocredits))
-	fmt.Fprintf(w, "Monthly limit: %s\n", formatUsageCap(d.MonthlyLimitMicrocredits))
+	fmt.Fprintf(w, "Daily limit:   %s\n", d.Daily().LimitText())
+	fmt.Fprintf(w, "Monthly limit: %s\n", d.Monthly().LimitText())
 	if len(d.AllowedModels) > 0 {
 		models := make([]string, 0, len(d.AllowedModels))
 		for _, m := range d.AllowedModels {
@@ -419,7 +404,7 @@ func renderUsageDefaults(w io.Writer, resp aiLimitDefaultsResponse) error {
 }
 
 func renderUsageUsers(w io.Writer, resp aiLimitUsersResponse) error {
-	if !resp.PersonalUsage.Measured {
+	if resp.PersonalUsage.NotMeasured() {
 		return renderUsageNotMeasured(w)
 	}
 
@@ -441,8 +426,8 @@ func renderUsageUsers(w io.Writer, resp aiLimitUsersResponse) error {
 			label = u.UserID
 		}
 		status := usageLimitState(u.HardBlocked || u.IsBlocked, u.SoftWarningActive)
-		daily := fmt.Sprintf("%s / %s", output.Credits(u.DailySpentMicrocredits), formatUsageCap(u.DailyLimitMicrocredits))
-		monthly := fmt.Sprintf("%s / %s", output.Credits(u.MonthlySpentMicrocredits), formatUsageCap(u.MonthlyLimitMicrocredits))
+		daily := fmt.Sprintf("%s / %s", u.Daily().SpentText(), u.Daily().LimitText())
+		monthly := fmt.Sprintf("%s / %s", u.Monthly().SpentText(), u.Monthly().LimitText())
 		override := "-"
 		if u.HasOverride {
 			if u.OverrideUntil != "" {
@@ -516,11 +501,11 @@ func containsString(list []string, target string) bool {
 	return false
 }
 
-func formatUsageCap(microcredits *int64) string {
-	if microcredits == nil || *microcredits < 0 {
-		return "unlimited"
+func usagePeriod(p ailimits.Period) string {
+	if p.Unit == ailimits.Unavailable {
+		return p.SpentText()
 	}
-	return output.Credits(*microcredits)
+	return fmt.Sprintf("%s  %s / %s", usageProgressBar(p.Spent, p.Limit, 24), p.SpentText(), p.LimitText())
 }
 
 func usageProgressBar(spent int64, limit *int64, width int) string {

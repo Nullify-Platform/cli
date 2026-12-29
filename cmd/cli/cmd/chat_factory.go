@@ -16,6 +16,7 @@ import (
 
 	"github.com/nullify-platform/cli/internal/agentsession"
 	"github.com/nullify-platform/cli/internal/agentwire"
+	"github.com/nullify-platform/cli/internal/ailimits"
 	"github.com/nullify-platform/cli/internal/api"
 	"github.com/nullify-platform/cli/internal/apierror"
 	"github.com/nullify-platform/cli/internal/auth"
@@ -76,16 +77,18 @@ func chatBudgetFetcher(clientFn func(context.Context) (*api.Client, error)) func
 			return tui.BudgetStatus{}, nil
 		case err != nil:
 			return tui.BudgetStatus{Label: budgetUnavailable}, nil
-		case !st.PersonalUsage.Measured:
+		case st.PersonalUsage.NotMeasured():
 			return tui.BudgetStatus{}, nil
+		case st.Unit() == ailimits.Unavailable && (st.HardBlocked || st.IsBlocked):
+			return tui.BudgetStatus{HardBlocked: true}, nil
+		case st.Unit() == ailimits.Unavailable:
+			return tui.BudgetStatus{Label: budgetUnavailable}, nil
 		}
 		return tui.BudgetStatus{
-			DailySpentMicrocredits:   st.DailySpentMicrocredits,
-			DailyLimitMicrocredits:   value(st.DailyLimitMicrocredits),
-			MonthlySpentMicrocredits: st.MonthlySpentMicrocredits,
-			MonthlyLimitMicrocredits: value(st.MonthlyLimitMicrocredits),
-			SoftWarning:              st.SoftWarningActive,
-			HardBlocked:              st.HardBlocked || st.IsBlocked,
+			Daily:       st.Daily(),
+			Monthly:     st.Monthly(),
+			SoftWarning: st.SoftWarningActive,
+			HardBlocked: st.HardBlocked || st.IsBlocked,
 		}, nil
 	}
 }

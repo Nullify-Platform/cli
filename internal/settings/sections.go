@@ -133,7 +133,7 @@ var Sections = []Section{
 			"expectedMergeUnreviewedDependencyFixPullRequests": "mergeUnreviewedDependencyFixPullRequests",
 			"expectedMergeUnreviewedCodeFixPullRequests":       "mergeUnreviewedCodeFixPullRequests",
 		},
-		complete: func(body map[string]any) {
+		complete: func(_, body map[string]any) {
 			policy, _ := body["findingsPolicy"].(string)
 			body["enabled"] = body["cvssEnforcement"] == true || (policy != "" && policy != "none")
 		},
@@ -266,7 +266,8 @@ var Sections = []Section{
 
 	resource{
 		path: "/admin/settings/ai-limits/defaults", method: http.MethodPut, object: "defaults",
-		carried: []string{"enabled", "enforcementMode", "softWarningPct", "allowedModels", "dailyLimitMicrocredits", "monthlyLimitMicrocredits"},
+		carried:  []string{"enabled", "enforcementMode", "softWarningPct", "allowedModels"},
+		complete: keepUsageLimits,
 		fields: []Setting{
 			boolean("enabled", "Limit the AI usage of each person"),
 			choice("enforcementMode", "Stop a person at the limit, or only warn", "hard_block", "soft_warn"),
@@ -305,4 +306,19 @@ var Sections = []Section{
 			boolean("repositoryPropertyEnabled", "Read teams from a repository property"),
 		},
 	}.section("team-sources", "Where Nullify reads your teams from"),
+}
+
+// keepUsageLimits makes a write of the AI usage rules keep the stored limits. A server that sends creditPricingAvailable
+// keeps them itself when it gets false and no limit. An older one clears each limit that a write leaves out.
+func keepUsageLimits(stored, body map[string]any) {
+	if _, ok := stored["creditPricingAvailable"]; ok {
+		body["creditPricingAvailable"] = false
+		return
+	}
+
+	for _, name := range []string{"dailyLimitCents", "monthlyLimitCents", "dailyLimitMicrocredits", "monthlyLimitMicrocredits"} {
+		if value := stored[name]; value != nil {
+			body[name] = value
+		}
+	}
 }
