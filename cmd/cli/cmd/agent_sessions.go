@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/nullify-platform/cli/internal/agentsession"
 	"github.com/nullify-platform/cli/internal/api"
@@ -192,9 +193,16 @@ func newAgentListCmd() *cobra.Command {
 				output.Msg(cmd, "Showing the newest %d sessions; raise --limit to read more", len(sessions))
 			}
 
-			if resolvedOutputFormat(cmd, asJSON) == "table" && len(sessions) == 0 {
-				_, err := fmt.Fprintln(cmd.OutOrStdout(), "No agent sessions. Start one with 'nullify agent start'.")
-				return err
+			if resolvedOutputFormat(cmd, asJSON) == "table" {
+				if len(sessions) == 0 {
+					_, err := fmt.Fprintln(cmd.OutOrStdout(), "No agent sessions. Start one with 'nullify agent start'.")
+					return err
+				}
+				if out, ok := cmd.OutOrStdout().(*os.File); ok {
+					if cols, _, err := term.GetSize(int(out.Fd())); err == nil && cols > 0 && cols < 120 {
+						return agentsession.WriteCompactSessions(out, sessions, cols)
+					}
+				}
 			}
 			return printAgentData(cmd, asJSON, map[string]any{"sessions": sessions}, output.Table{Rows: "sessions", Columns: agentSessionColumns})
 		},
