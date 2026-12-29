@@ -531,8 +531,9 @@ confirm the selected organization and ask your administrator to check
 your role and firewall subscription.
 
 If the CLI cannot read the workspace policy, for example offline or signed out, a commit gets a
-secrets scan on your computer and continues when the scan finds none. A push stops until the policy
-can be read. A managed device that requires the commit hooks stops the commit too.
+secrets scan on your computer and continues when the scan finds none. A push through the launcher
+stops until the policy can be read, except a push to a folder on the same computer, which gets the
+secrets scan. A managed device that requires the commit hooks stops the commit too.
 
 ```bash
 nullify git status
@@ -577,8 +578,8 @@ nullify git --approval <request-id> push origin HEAD
 On managed devices, pin `host` and `org` and include `pre-push` in
 [`requiredGuardrails.gitHooks`](docs/managed-settings.md). Install or refresh the
 hook in each repository. The managed hook runs the firewall. A personal
-hook uses the workspace policy when signed in and falls back to
-`nullify review` without a login or on a server without a policy route. Existing shell hooks
+hook uses the workspace policy when signed in. Without a login or on a server without a policy
+route, it checks the outgoing commits for secrets on your computer and then runs `nullify review`. Existing shell hooks
 receive their original arguments and input after checks pass.
 
 Local hooks can be bypassed. Restrict direct writes at your Git host and network

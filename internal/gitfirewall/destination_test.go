@@ -73,3 +73,39 @@ func TestGitDestinationPreflight(t *testing.T) {
 	require.True(t, overridable.Blocked)
 	require.True(t, overridable.OverridableOnly)
 }
+
+func TestLocalDestination(t *testing.T) {
+	dir := t.TempDir()
+	run := func(args ...string) {
+		out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
+	run("init", "-q")
+	run("remote", "add", "disk", "/srv/app.git")
+	run("remote", "add", "host", "https://git.example.com/acme/app.git")
+	run("remote", "add", "both", "/srv/app.git")
+	run("remote", "set-url", "--add", "--push", "both", "/srv/app.git")
+	run("remote", "set-url", "--add", "--push", "both", "https://git.example.com/acme/app.git")
+	run("config", "url.https://git.example.com/.pushInsteadOf", "/mirror/")
+	tests := []struct {
+		target string
+		want   bool
+	}{
+		{target: "disk", want: true},
+		{target: "/srv/app.git", want: true},
+		{target: "../app.git", want: true},
+		{target: "file:///srv/app.git", want: true},
+		{target: "host"},
+		{target: "both"},
+		{target: "/mirror/app.git"},
+		{target: "//server/share/app.git"},
+		{target: "file://server/share/app.git"},
+		{target: "git@git.example.com:acme/app.git"},
+		{target: "missing"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.target, func(t *testing.T) {
+			require.Equal(t, tt.want, LocalDestination(t.Context(), dir, tt.target))
+		})
+	}
+}

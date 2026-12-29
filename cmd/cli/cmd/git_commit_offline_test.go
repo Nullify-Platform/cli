@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/nullify-platform/cli/internal/managed"
@@ -93,6 +94,92 @@ func TestAgentCommitWithoutPolicy(t *testing.T) {
 
 			require.Equal(t, tt.want, gate)
 			require.Contains(t, msg, tt.wantMsg)
+		})
+	}
+}
+
+func TestOfflineChecksFindSecretsWithoutThePolicy(t *testing.T) {
+	const secret = "key = \"AKIA" + "Z7QX5RTWPLM2VN4K\"\n"
+	setup := func(t *testing.T) (*cobra.Command, *bytes.Buffer, func(...string) string) {
+		resetCommandFlags(t)
+		t.Setenv("HOME", t.TempDir())
+		for _, name := range []string{"NULLIFY_TOKEN", "NULLIFY_HOST", "NULLIFY_ORG", "NULLIFY_GITHUB_OWNER_ID", "GITHUB_ACTIONS"} {
+			t.Setenv(name, "")
+		}
+		t.Chdir(t.TempDir())
+		git := func(args ...string) string {
+			out, err := exec.CommandContext(t.Context(), "git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...).CombinedOutput()
+			require.NoError(t, err, string(out))
+			return strings.TrimSpace(string(out))
+		}
+		git("init", "-q")
+		var stderr bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetContext(t.Context())
+		cmd.SetErr(&stderr)
+		return cmd, &stderr, git
+	}
+
+	t.Run("a push hook stops a secret that a later commit removed", func(t *testing.T) {
+		cmd, stderr, git := setup(t)
+		require.NoError(t, os.WriteFile("a.py", []byte(secret), 0o600))
+		git("add", "-A")
+		git("commit", "-qm", "add")
+		require.NoError(t, os.WriteFile("a.py", []byte("a = 1\n"), 0o600))
+		git("commit", "-qam", "remove")
+		tip := git("rev-parse", "HEAD")
+		cmd.SetIn(strings.NewReader("https://github.com/acme/app\x00refs/heads/x " + tip + " refs/heads/x " + strings.Repeat("0", 40) + "\n\x00"))
+
+		err := checkGitPush(t.Context(), cmd, "--hook")
+
+		require.Equal(t, ExitFindings, ExitCodeForError(err))
+		require.Contains(t, stderr.String(), "possible aws credential")
+	})
+
+	t.Run("a commit message with a secret stops", func(t *testing.T) {
+		cmd, stderr, _ := setup(t)
+		require.NoError(t, os.WriteFile("MSG", []byte(secret), 0o600))
+
+		err := checkGitCommit(t.Context(), cmd, []string{"--launcher", "--commit-msg", "MSG"})
+
+		require.Equal(t, ExitFindings, ExitCodeForError(err))
+		require.Contains(t, stderr.String(), "possible aws credential")
+	})
+
+	t.Run("a folder that cannot be read does not hide a secret in the next one", func(t *testing.T) {
+		_, _, git := setup(t)
+		require.NoError(t, os.WriteFile("a.py", []byte(secret), 0o600))
+		git("add", "-A")
+
+		gate, msg := evaluateGitHookCommand(t.Context(), "git -C "+t.TempDir()+" commit -m x; git commit -m x", ".")
+
+		require.Equal(t, pkgpolicy.GateDeny, gate)
+		require.Contains(t, msg, "a.py:1")
+	})
+}
+
+func TestOutputFormatsOfReview(t *testing.T) {
+	previous := outputFmt
+	t.Cleanup(func() { outputFmt = previous })
+	tests := []struct {
+		name string
+		args []string
+		want int
+	}{
+		{name: "review writes text", args: []string{"review"}, want: ExitSuccess},
+		{name: "findings does not", args: []string{"findings"}, want: ExitUsageError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resetCommandFlags(t)
+			cmd, _, err := rootCmd.Find(tt.args)
+			require.NoError(t, err)
+			cmd.SetContext(t.Context())
+			require.NoError(t, cmd.ParseFlags([]string{"-o", "text"}))
+
+			err = prepareCommand(cmd, nil)
+
+			require.Equal(t, tt.want, ExitCodeForError(err))
 		})
 	}
 }

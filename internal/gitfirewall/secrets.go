@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -46,14 +47,24 @@ var publishedExamples = []string{
 // defaultPasswords are the passwords that local databases and queues start with.
 var defaultPasswords = []string{"admin", "guest", "mysql", "password", "postgres", "root", "test"}
 
-// localHost matches a loopback address or a host name without a domain, such as a Compose service.
-var localHost = regexp.MustCompile("^(?:127\\.0\\.0\\.1|\\[::1\\]|[A-Za-z0-9_-]+)(?:[:/?\"'`\\s]|$)")
+// localHost matches one host at the start of the text: a loopback address or a name without a domain, such as a Compose
+// service. A list of hosts, a numeric address and a host parameter do not match.
+var localHost = regexp.MustCompile("^(?:127\\.0\\.0\\.1|\\[::1\\]|[A-Za-z][A-Za-z0-9_-]*)(?::[0-9]+)?(?:/[A-Za-z0-9_-]*)?(?:\\?(?:sslmode|charset|parseTime|retryWrites)=[A-Za-z0-9_-]*)?(?:[\"'`\\s]|$)")
 
-// knownPublic reports whether a match is a published example, or a default password that the content uses only in URLs
-// of local hosts.
-func knownPublic(content []byte, match engine.Match) bool {
+// sourceExtensions are the files in which an unquoted value is an expression, not text.
+var sourceExtensions = []string{".cs", ".go", ".java", ".js", ".jsx", ".kt", ".mjs", ".py", ".rb", ".rs", ".swift", ".ts", ".tsx"}
+
+// memberExpression matches a whole assignment of an unquoted member expression, such as token := login.RefreshToken.
+var memberExpression = regexp.MustCompile("^[^\\w\"'`]?[\\w.-]+[ \\t]*(?::=|=|:)[ \\t]*[A-Za-z_]+(?:\\.[A-Za-z_]+)+[\\s,;})\\]]?$")
+
+// knownPublic reports whether a match is not a secret: a published example, a member expression in source code, or a
+// default password that the content uses only in URLs of local hosts.
+func knownPublic(file string, content []byte, match engine.Match) bool {
 	if slices.Contains(publishedExamples, match.Secret) {
 		return true
+	}
+	if match.RuleID == "generic-credential-assignment" {
+		return !match.Encoded && slices.Contains(sourceExtensions, path.Ext(file)) && memberExpression.MatchString(match.Match)
 	}
 	if match.RuleID != "url-embedded-credentials" || match.Encoded || !slices.Contains(defaultPasswords, match.Secret) {
 		return false
@@ -83,7 +94,9 @@ func knownSecrets(ctx context.Context, ruleset *engine.Ruleset, change Change, n
 	}
 	known := make(map[string]bool, len(matches))
 	for _, match := range matches {
-		known[match.Secret] = true
+		if !knownPublic(change.Path, change.Before, match) {
+			known[match.Secret] = true
+		}
 	}
 	return known
 }
@@ -109,14 +122,14 @@ func evidenceKey() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(home, ".nullify", "push-evidence.key")
+	file := filepath.Join(home, ".nullify", "push-evidence.key")
 	var key []byte
-	err = statefile.WithLock(path, func() error {
-		data, readErr := statefile.Read(path, 32)
+	err = statefile.WithLock(file, func() error {
+		data, readErr := statefile.Read(file, 32)
 		if errors.Is(readErr, os.ErrNotExist) {
 			data = make([]byte, 32)
 			_, _ = rand.Read(data)
-			if err := statefile.Replace(path, data, 32); err != nil {
+			if err := statefile.Replace(file, data, 32); err != nil {
 				return err
 			}
 		} else if readErr != nil {
@@ -176,7 +189,7 @@ func SecretCheck(scope string, classify Classifier) Check {
 			}
 			before := knownSecrets(ctx, ruleset, change, len(matches) > 0)
 			for _, match := range matches {
-				if before[match.Secret] || knownPublic(change.After, match) {
+				if before[match.Secret] || knownPublic(change.Path, change.After, match) {
 					continue
 				}
 				if key == nil {
@@ -264,3 +277,15 @@ func validResults(batch []Evidence, results map[string]string) bool {
 	}
 	return true
 }
+
+// CheckLocalSecrets reports the secrets that the updates add. It uses the rules on this computer and no policy.
+func CheckLocalSecrets(ctx context.Context, dir string, updates []Update) Decision {
+	return localSecretsPolicy.Evaluate(ctx, dir, "", updates, SecretCheck("", nil), nil)
+}
+
+// CheckLocalMessage reports the secrets in a commit message. It uses the rules on this computer and no policy.
+func CheckLocalMessage(ctx context.Context, message []byte) Decision {
+	return localSecretsPolicy.EvaluateCommitMessage(ctx, message, SecretCheck("", nil))
+}
+
+var localSecretsPolicy = Policy{Secrets: Block}

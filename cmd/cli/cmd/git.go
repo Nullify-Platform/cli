@@ -19,6 +19,7 @@ import (
 	"github.com/nullify-platform/cli/internal/chat"
 	"github.com/nullify-platform/cli/internal/gitfirewall"
 	"github.com/nullify-platform/cli/internal/pkgpolicy"
+	"github.com/nullify-platform/cli/internal/review"
 	"github.com/spf13/cobra"
 )
 
@@ -211,6 +212,11 @@ func checkGitPush(ctx context.Context, cmd *cobra.Command, destination string) e
 		}
 		return reviewGitUpdates(ctx, cmd, updates)
 	}
+	if !managedPush() && approval == (gitfirewall.Approval{}) && gitfirewall.LocalPath(destination) {
+		if _, _, err := gitPolicyWithin(ctx, personalPolicyTimeout); err != nil {
+			return localSecretsError(cmd, gitfirewall.CheckLocalSecrets(ctx, ".", updates), "push")
+		}
+	}
 	return enforceGitUpdates(ctx, cmd, gitfirewall.Repository(destination), updates, approval, false)
 }
 
@@ -335,17 +341,39 @@ func enforceGitUpdatesWithPolicy(ctx context.Context, cmd *cobra.Command, authCt
 	return nil
 }
 
-// personalCommitPolicyTimeout bounds the policy lookup of a commit on a computer that IT does not manage. It is short
-// because the push checks the same commits again and does not continue without the policy.
-const personalCommitPolicyTimeout = 5 * time.Second
+// pushPolicyTimeout bounds the policy lookup of a push that cannot continue without it.
+const pushPolicyTimeout = 30 * time.Second
+
+// personalPolicyTimeout bounds the policy lookup of a commit, and of a push to a folder on this computer, when IT does
+// not manage the computer. It is short because the next push to a server checks the same commits again.
+const personalPolicyTimeout = 5 * time.Second
+
+const maxCommitMsgBytes = 1 << 20
+
+// localSecretsError reports the result of a secrets check that used no policy. Only a secret is an error.
+func localSecretsError(cmd *cobra.Command, result gitfirewall.Decision, what string) error {
+	found := false
+	for _, f := range result.Findings {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Developer firewall [%s] %s\n", f.Rule, chat.SafeLine(f.Message))
+		found = found || f.Rule == "secrets"
+	}
+	if found {
+		return withExitCode(ExitFindings, fmt.Errorf("the Developer firewall found a secret in this %s", what))
+	}
+	return nil
+}
 
 // checkCommitOffline is the commit check when there is no Git policy to read: it scans the staged changes for secrets on
 // this computer, and says what it did not check and why. Only a secret stops the commit.
 func checkCommitOffline(cmd *cobra.Command, commitMsgFile, reason string) error {
 	reason = chat.SafeLine(strings.TrimSuffix(reason, "."))
 	if commitMsgFile != "" {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Nullify did not check the commit message: %s.\n", reason)
-		return nil
+		message, err := readBoundedFile(commitMsgFile, maxCommitMsgBytes)
+		if err != nil {
+			fmt.Fprintln(cmd.ErrOrStderr(), "Nullify did not check the commit message: the file cannot be read.")
+			return nil
+		}
+		return localSecretsError(cmd, gitfirewall.CheckLocalMessage(cmd.Context(), message), "commit message")
 	}
 	err := scanStagedSecrets(cmd)
 	if err != nil && ExitCodeForError(err) != ExitFindings {
@@ -400,7 +428,7 @@ func checkGitCommit(ctx context.Context, cmd *cobra.Command, args []string) erro
 	const checkTimeout = 2 * time.Minute
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	policyTimeout := personalCommitPolicyTimeout
+	policyTimeout := personalPolicyTimeout
 	if managedCommit() {
 		policyTimeout = checkTimeout
 	}
@@ -416,7 +444,6 @@ func checkGitCommit(ctx context.Context, cmd *cobra.Command, args []string) erro
 	repo := currentGitRepoCanonical(ctx)
 	var result gitfirewall.Decision
 	if commitMsgFile != "" {
-		const maxCommitMsgBytes = 1 << 20
 		data, readErr := readBoundedFile(commitMsgFile, maxCommitMsgBytes)
 		if readErr != nil {
 			return errors.New("cannot read Git commit message file")
@@ -498,6 +525,9 @@ func gitRepoCanonical(ctx context.Context, bin, dir string) string {
 }
 
 func reviewGitUpdates(ctx context.Context, cmd *cobra.Command, updates []gitfirewall.Update) error {
+	if err := localSecretsError(cmd, gitfirewall.CheckLocalSecrets(ctx, ".", updates), "push"); err != nil {
+		return err
+	}
 	self, err := canonicalGitLauncher()
 	if err != nil {
 		return err
@@ -506,13 +536,13 @@ func reviewGitUpdates(ctx context.Context, cmd *cobra.Command, updates []gitfire
 		if u.Delete() {
 			continue
 		}
-		args := []string{"review", "--head", u.New, "-o", "text"}
+		args := []string{"review", "--head", u.New, "-o", review.FormatText}
 		if !u.Create() {
 			args = append(args, "--base", u.Old)
 		}
-		review := exec.CommandContext(ctx, self, args...)
-		review.Stdout, review.Stderr = cmd.OutOrStdout(), cmd.ErrOrStderr()
-		if err := review.Run(); err != nil {
+		run := exec.CommandContext(ctx, self, args...)
+		run.Stdout, run.Stderr = cmd.OutOrStdout(), cmd.ErrOrStderr()
+		if err := run.Run(); err != nil {
 			var exit *exec.ExitError
 			if !errors.As(err, &exit) || exit.ExitCode() == 1 || ctx.Err() != nil {
 				return errors.New("security review blocked this push")

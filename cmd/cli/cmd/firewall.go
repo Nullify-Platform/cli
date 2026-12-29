@@ -102,7 +102,7 @@ func userFirewallArgs(argv []string) ([]string, bool) {
 		return nil, false
 	}
 	self, err := os.Executable()
-	if err != nil || !localfirewall.IsShim(localfirewall.BinDir(home), self, argv[0]) {
+	if err != nil || !localfirewall.IsShim(localfirewall.InvokedBinDir(home, argv[0]), self, argv[0]) {
 		return nil, false
 	}
 	if name == "git" {

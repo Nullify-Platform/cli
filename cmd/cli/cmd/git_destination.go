@@ -181,16 +181,20 @@ func checkGitDestination(ctx context.Context, cmd *cobra.Command, single bool) e
 	if gitNoCache(cmd) {
 		ctx = gitfirewall.WithNoCache(ctx)
 	}
-	authCtx, err := resolveCommandAuth(ctx)
+	target := string(raw)
+	local := !single && !managedPush() && gitfirewall.LocalDestination(ctx, ".", target)
+	timeout := pushPolicyTimeout
+	if local {
+		timeout = personalPolicyTimeout
+	}
+	authCtx, p, err := gitPolicyWithin(ctx, timeout)
+	if err != nil && local {
+		return nil
+	}
 	if err != nil {
-		return authError("cannot authenticate the Developer firewall. Run 'nullify auth login'")
+		return err
 	}
 	client := authCtx.APIClient()
-	p, err := gitfirewall.FetchPolicyCached(ctx, client)
-	if err != nil {
-		return networkError("%w", err)
-	}
-	target := string(raw)
 	decision := p.CheckDestinations(ctx, ".", target, single)
 	for _, f := range decision.Findings {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Developer firewall [destination] %s\n", f.Message)

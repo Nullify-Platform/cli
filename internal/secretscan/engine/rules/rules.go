@@ -6,10 +6,6 @@ const assignment = `(?im)(?:^|[^\w.-])(?:[a-z0-9][\w.-]{0,95}[_.-])?(?:(?:api|se
 
 const literalEnd = `(?:$|[\s"'\x60,;}\])])`
 
-// codeReference matches an assignment of an unquoted member expression, such as login.creds.RefreshToken. Each name has
-// letters only, because the parts of a dotted token have digits.
-const codeReference = `(?::=|=>|=|:)[ \t]*[A-Za-z_]+(?:\.[A-Za-z_]+)+[\s,;})\]]*$`
-
 // Credentials returns the provider, contextual and assignment rules for Git scans.
 func Credentials() []engine.Rule {
 	rules := append(credentialRules(), keywordProximityRules()...)
@@ -30,9 +26,6 @@ func Credentials() []engine.Rule {
 			}, {
 				RegexTarget: "match",
 				Regexes:     []string{`(?i)(?:^|[^a-z])(?:csrf|xsrf|public|page|pagination|continuation|cursor|sync)[_.-]?token`},
-			}, {
-				RegexTarget: "match",
-				Regexes:     []string{codeReference},
 			}},
 		},
 	)

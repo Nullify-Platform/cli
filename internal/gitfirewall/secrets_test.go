@@ -1,6 +1,7 @@
 package gitfirewall
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -38,6 +39,7 @@ func TestGitSecretCheck(t *testing.T) {
 	awsExample := "AKIA" + "IOSFODNN7EXAMPLE"
 	tests := []struct {
 		name    string
+		file    string
 		before  string
 		content string
 		want    []string
@@ -54,6 +56,16 @@ func TestGitSecretCheck(t *testing.T) {
 		{name: "a default password on another host is reported", content: "postgres://postgres:postgres@db.example.com/app", want: []string{"possible other credential in commit cccccccccccc, app.yml, line 1"}},
 		{name: "a host that only starts with localhost is reported", content: "postgres://postgres:postgres@localhost.example.com/app", want: []string{"possible other credential in commit cccccccccccc, app.yml, line 1"}},
 		{name: "one remote use reports a repeated local URL", content: "postgres://root:root@db/a\npostgres://root:root@db.example.com/a", want: []string{"possible other credential in commit cccccccccccc, app.yml, line 1", "possible other credential in commit cccccccccccc, app.yml, line 2"}},
+		{name: "a list with a remote host is reported", content: "mongodb://root:root@mongo:27017,mongo2.example.com:27017/db", want: []string{"possible other credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "a numeric public address is reported", content: "postgres://postgres:postgres@134744072:5432/db", want: []string{"possible other credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "a host parameter is reported", content: "postgres://postgres:postgres@localhost/db?host=db.example.com", want: []string{"possible other credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "a local URL that moves to a remote host is reported", before: "postgres://postgres:postgres@localhost/db", content: "postgres://postgres:postgres@db.example.com/db", want: []string{"possible other credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "a member expression in code passes", file: "app.go", content: "token := login.creds.RefreshToken"},
+		{name: "a member expression argument in code passes", file: "app.ts", content: "{ secret: values.facts.PostgresPasswords }"},
+		{name: "a dotted password in a settings file is reported", content: "DB_PASSWORD=purple.monkey.dishwasher.quantum", want: []string{"possible generic credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "a quoted dotted value in code is reported", file: "app.go", content: `password = "values.facts.PostgresPasswords"`, want: []string{"possible generic credential in commit cccccccccccc, app.go, line 1"}},
+		{name: "a secret in a URL parameter in code is reported", file: "app.go", content: "https://auth.example.com/t?client_secret=8f3kd93Lq7Zx02mVb5Rt&audience=api.example.com", want: []string{"possible generic credential in commit cccccccccccc, app.go, line 1"}},
+		{name: "a token with a dotted suffix in code is reported", file: "app.go", content: "API_TOKEN=Zx81kQpL09vTn3Ws:acme.prod", want: []string{"possible generic credential in commit cccccccccccc, app.go, line 1"}},
 		{name: "another password on localhost is reported", content: "postgres://app:S3cr3tPr0dPw9x@localhost/app", want: []string{"possible other credential in commit cccccccccccc, app.yml, line 1"}},
 	}
 	for _, tt := range tests {
@@ -67,7 +79,7 @@ func TestGitSecretCheck(t *testing.T) {
 				return nil, errClassification
 			})
 
-			findings, err := scan(t.Context(), []Change{{Commit: strings.Repeat("c", 40), NewOID: strings.Repeat("d", 40), Path: "app.yml", Before: []byte(tt.before), After: []byte(tt.content)}})
+			findings, err := scan(t.Context(), []Change{{Commit: strings.Repeat("c", 40), NewOID: strings.Repeat("d", 40), Path: cmp.Or(tt.file, "app.yml"), Before: []byte(tt.before), After: []byte(tt.content)}})
 
 			require.NoError(t, err)
 			require.Zero(t, calls)

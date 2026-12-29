@@ -151,7 +151,7 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 	commitOnly := len(pushes) == 0 && !managedSettings.Present()
 	policyTimeout := hookDeadline
 	if commitOnly {
-		policyTimeout = personalCommitPolicyTimeout
+		policyTimeout = personalPolicyTimeout
 	}
 	authCtx, p, err := gitPolicyWithin(ctx, policyTimeout)
 	if err != nil && commitOnly {
@@ -203,17 +203,25 @@ func evaluateGitHookCommand(ctx context.Context, command, cwd string) (pkgpolicy
 // offlineCommitGate is the answer for commits when there is no Git policy to read. It scans the staged changes for
 // secrets on this computer, and only a secret stops the commit.
 func offlineCommitGate(ctx context.Context, dirs []string, reason error) (pkgpolicy.Gate, string) {
-	why := chat.SafeLine(strings.TrimSuffix(reason.Error(), "."))
+	var unread []string
 	for _, dir := range dirs {
 		scan, err := scanfile.ScanStaged(ctx, dir)
 		if err != nil {
-			return pkgpolicy.GateWarn, fmt.Sprintf("Nullify did not check this commit: %s. %s.", why, chat.SafeLine(err.Error()))
+			unread = append(unread, chat.SafeLine(err.Error()))
+			continue
 		}
 		if len(scan.Findings) > 0 {
 			return pkgpolicy.GateDeny, "Developer firewall blocked this commit: " + strings.TrimSpace(scan.Text("staged changes"))
 		}
+		for _, file := range scan.Unread() {
+			unread = append(unread, chat.SafeLine(file))
+		}
 	}
-	return pkgpolicy.GateWarn, fmt.Sprintf("Nullify checked this commit for secrets only: %s.", why)
+	msg := fmt.Sprintf("Nullify checked this commit for secrets only: %s.", chat.SafeLine(strings.TrimSuffix(reason.Error(), ".")))
+	if len(unread) > 0 {
+		msg += " Not checked: " + strings.Join(unread[:min(len(unread), 5)], "; ") + "."
+	}
+	return pkgpolicy.GateWarn, msg
 }
 
 func formatGitHookDecision(phase string, d gitfirewall.Decision) string {
