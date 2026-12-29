@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os/exec"
 	"path"
@@ -118,8 +119,21 @@ func listChangedFiles(ctx context.Context, repoPath, base, head string) ([]strin
 		return nil, err
 	}
 
-	// -M detects renames, so a renamed file is listed only under its new path.
-	cmd := exec.CommandContext(ctx, "git", "diff-tree", "--stdin", "--no-commit-id", "--name-only", "-r", "-M")
+	renames, err := renameOption(ctx, repoPath)
+	if err != nil {
+		return nil, err
+	}
+
+	// Each command has only literal arguments.
+	var cmd *exec.Cmd
+	switch renames {
+	case "-C":
+		cmd = exec.CommandContext(ctx, "git", "diff-tree", "--stdin", "--no-commit-id", "--name-only", "-r", "-C")
+	case "-M":
+		cmd = exec.CommandContext(ctx, "git", "diff-tree", "--stdin", "--no-commit-id", "--name-only", "-r", "-M")
+	default:
+		cmd = exec.CommandContext(ctx, "git", "diff-tree", "--stdin", "--no-commit-id", "--name-only", "-r", "--no-renames")
+	}
 	cmd.Dir = repoPath
 	// diff-tree compares the first commit on the line with the second as its parent.
 	cmd.Stdin = strings.NewReader(headID + " " + baseID + "\n")
@@ -157,6 +171,38 @@ func resolveCommitID(ctx context.Context, repoPath, ref string) (string, error) 
 		return "", fmt.Errorf("revision %q does not name a commit", ref)
 	}
 	return id, nil
+}
+
+// renameOption returns the diff-tree option that matches the diff.renames setting. diff-tree does not read that
+// setting itself. An unset setting detects renames, as git diff does. An unrecognised value turns detection off,
+// so that both paths are listed.
+func renameOption(ctx context.Context, repoPath string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "config", "--null", "--get-regexp", `^diff\.renames$`)
+	cmd.Dir = repoPath
+	out, err := cmd.Output()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return "-M", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("git config diff.renames: %w", err)
+	}
+
+	// Each record is the key, a newline and the value. A setting written without a value has only the key and means
+	// true. The last record wins.
+	records := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	_, value, hasValue := strings.Cut(records[len(records)-1], "\n")
+	if !hasValue {
+		return "-M", nil
+	}
+	switch strings.ToLower(value) {
+	case "copies", "copy":
+		return "-C", nil
+	case "true", "yes", "on", "1":
+		return "-M", nil
+	default:
+		return "--no-renames", nil
+	}
 }
 
 func filterLockfiles(paths []string, parsers []manifest.Parser) []string {
