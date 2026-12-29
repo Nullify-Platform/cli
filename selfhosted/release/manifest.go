@@ -358,15 +358,25 @@ func (m *Manifest) CheckCLI(cliVersion string) error {
 	return nil
 }
 
-// CheckFactsSchema refuses a release whose facts schema is not in supported.
+// CheckFactsSchema refuses a release whose facts schema is not in supported. A schema below all of supported is a
+// TooNewCLIError, and another one is an OutdatedCLIError.
 func (m *Manifest) CheckFactsSchema(supported ...int) error {
 	if m.FactsSchema == 0 {
 		return nil
 	}
-	for _, schema := range supported {
-		if schema == m.FactsSchema {
-			return nil
+	if slices.Contains(supported, m.FactsSchema) {
+		return nil
+	}
+
+	if len(supported) > 0 && m.FactsSchema < slices.Min(supported) {
+		tooNew := &TooNewCLIError{Version: m.Version}
+		install := "the version that cli.minVersion in its release.json names"
+		if m.CLI != nil && semverPattern.MatchString(m.CLI.MinVersion) {
+			tooNew.CLIVersion = m.CLI.MinVersion
+			install = m.CLI.MinVersion
 		}
+		tooNew.err = fmt.Errorf("%w: this CLI is too new for release %s, which has the older facts schema %d; install CLI %s", ErrUnsupportedSchema, m.Version, m.FactsSchema, install)
+		return tooNew
 	}
 	return &OutdatedCLIError{Version: m.Version, err: fmt.Errorf("%w: release %s has facts schema %d; update the CLI to read this release", ErrUnsupportedSchema, m.Version, m.FactsSchema)}
 }

@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,6 +50,66 @@ func TestVersionReadsTheCLIThatTheReleaseNeedsFromItsFacts(t *testing.T) {
 	require.Equal(t, VerdictCLIUpdateRequired, report.Verdict)
 	require.Contains(t, report.Problems[0], "needs CLI 99.0.0")
 	require.Contains(t, report.Problems[0], "nullify update")
+}
+
+func TestVersionTellsACLIThatIsTooNewWhichVersionToInstall(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		facts    string
+		wantText string
+	}{
+		{name: "the facts name the CLI", facts: `{\"version\":\"1.0.0\",\"factsSchema\":2,\"cliMinVersion\":\"0.40.0\"}`, wantText: "nullify update --version v0.40.0"},
+		{name: "the facts do not name the CLI", facts: `{\"version\":\"1.0.0\",\"factsSchema\":2}`, wantText: "nullify selfhosted release download 1.0.0"},
+		{name: "the facts do not name the release", facts: `{\"factsSchema\":1}`, wantText: "nullify update --version <version>"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testHome(t)
+			fakeTools(t, []response{{match: "kubectl*get configmap nullify-operator -o json", out: `{"data":{"facts.json":"` + tt.facts + `"}}`}})
+
+			out, _, err := runSelfhosted(t, newReleaseFixture(t).options(), "version", "--kube-context", "prod", "--output", "json")
+
+			require.NoError(t, err)
+			var report VersionReport
+			dataOf(t, decodeEnvelope(t, out), &report)
+			require.Equal(t, VerdictUnsupportedFacts, report.Verdict)
+			require.Contains(t, report.Problems[0], "this CLI is too new")
+			require.Contains(t, report.Problems[0], tt.wantText)
+		})
+	}
+}
+
+func TestChangeWithACLIThatIsTooNewGivesTheCommandToRun(t *testing.T) {
+	testHome(t)
+	calls := fakeTools(t, []response{{match: "kubectl*get configmap nullify-operator -o json", out: `{"data":{"facts.json":"{\"version\":\"1.0.0\",\"factsSchema\":2,\"cliMinVersion\":\"0.40.0\"}"}}`}})
+
+	_, _, err := runSelfhosted(t, newReleaseFixture(t).options(), "maintenance", "on", "--kube-context", "prod", "--apply")
+
+	require.ErrorIs(t, err, release.ErrUnsupportedSchema)
+	require.ErrorContains(t, err, "Nothing changed")
+	require.ErrorContains(t, err, "\nNext: nullify update --version v0.40.0")
+	requireNoWrites(t, calls)
+}
+
+func TestReleaseOfAnOlderFactsSchemaNamesItsCLI(t *testing.T) {
+	testHome(t)
+	f := newReleaseFixture(t)
+	f.editManifest(t, "1.1.0", func(m *release.Manifest) { m.FactsSchema = 2 })
+	server, _ := installStateServer(t, http.StatusOK, installStateJSON)
+	opts := f.options()
+	opts.API = apiOptions(server).API
+	licence := writeLicenseFile(t, LicenseClaims{ID: "lic-1", Region: "us"})
+
+	_, stderr, err := runSelfhosted(t, opts, "release", "download", "1.1.0", "--no-chart", "--no-infra", "--dist-url", f.server.URL, "--license", licence)
+	require.NoError(t, err)
+	require.Contains(t, stderr, "install CLI 0.40.0")
+
+	out, _, err := runSelfhosted(t, opts, "version", "--host", "x", "--output", "json")
+	require.NoError(t, err)
+	var report VersionReport
+	dataOf(t, decodeEnvelope(t, out), &report)
+	require.Equal(t, planeAPI, report.Source)
+	require.Equal(t, VerdictUnsupportedFacts, report.Verdict)
+	require.Contains(t, report.Problems[0], "nullify update --version v0.40.0")
 }
 
 func TestCLIUpdateNamesAWayThatWorks(t *testing.T) {

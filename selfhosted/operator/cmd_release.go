@@ -81,7 +81,7 @@ func releaseDownloadCommand(s *settings) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := downloaded.Manifest.CheckCLI(s.opts.CLIVersion); err != nil {
+			if err := s.checkOperable(downloaded.Manifest); err != nil {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "nullify selfhosted: warning: %v\n", err)
 			}
 			result := releaseFiles(downloaded.Manifest, downloaded.Dir)

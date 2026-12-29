@@ -59,7 +59,7 @@ func versionCommand(s *settings) *cobra.Command {
 		Long: "version prints the CLI version, the release version of the install (from GET /admin/install of --host, else\n" +
 			"the facts of the chart in the cluster), the newest release that the cached release index names, and a verdict:\n" +
 			"ok, update-available, cli-update-required (the release needs a newer CLI),\n" +
-			"unsupported-facts (the chart is newer than this CLI understands), no-release-keys (this CLI has no release signing key) or unknown. It makes no call to Nullify. It fails when the cluster does not answer.",
+			"unsupported-facts (this CLI does not read the facts of the chart: it is too old or too new), no-release-keys (this CLI has no release signing key) or unknown. It makes no call to Nullify. It fails when the cluster does not answer.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			report, reportErr := s.versionReport(cmd)
@@ -125,7 +125,7 @@ func (s *settings) versionReport(cmd *cobra.Command) (VersionReport, error) {
 			}
 			if source == planeAPI {
 				if m, err := cache.Manifest(keys, s.now(), report.Installed); err == nil {
-					outdated = m.CheckCLI(s.opts.CLIVersion)
+					outdated = s.checkOperable(m)
 				}
 			}
 		}
@@ -160,9 +160,9 @@ func (s *settings) versionReport(cmd *cobra.Command) (VersionReport, error) {
 // airgappedGuide is the page that installs the CLI of an offline bundle.
 const airgappedGuide = "https://docs.nullify.ai/self-hosted/platforms/air-gapped"
 
-// cliUpdate adds to err, the refusal of a CLI that is too old for release
-// version, where this machine gets a newer one. It returns the command that
-// updates the CLI, or "" when the CLI comes with the offline bundle.
+// cliUpdate adds to err, the refusal of a CLI that is too old or too new for
+// release version, where this machine gets one that operates it. It returns the
+// command that installs that CLI, or "" when err already says what to do.
 func (s *settings) cliUpdate(err error, version string) (string, error) {
 	if cache, cacheErr := s.releaseCache(); cacheErr == nil {
 		if dir, dirErr := cache.Dir(version); dirErr == nil {
@@ -175,7 +175,18 @@ func (s *settings) cliUpdate(err error, version string) (string, error) {
 	if s.installProfile().IsAirgapped() || installProfileFromFacts(s.facts).IsAirgapped() {
 		return "", fmt.Errorf("%w. The offline bundle of release %s holds the CLI in the folder public-cli. %s shows how to check and install it", err, version, airgappedGuide)
 	}
-	return "nullify update", err
+
+	var tooNew *release.TooNewCLIError
+	switch {
+	case !errors.As(err, &tooNew):
+		return "nullify update", err
+	case tooNew.CLIVersion != "":
+		return "nullify update --version v" + tooNew.CLIVersion, err
+	case version != "":
+		return "", fmt.Errorf("%w. To get release.json, run nullify selfhosted release download %s. Then run nullify update --version <version>", err, version)
+	default:
+		return "", fmt.Errorf("%w. Then run nullify update --version <version>", err)
+	}
 }
 
 // installedVersion reads the release version of the install from the API of
