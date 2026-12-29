@@ -6,10 +6,13 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,6 +36,10 @@ var (
 	ErrNotRepository = errors.New("not in a git repository")
 	// ErrGit is returned when a git command fails.
 	ErrGit = errors.New("git failed")
+
+	// errNestedRepository is returned for a folder in a list of files: a repository inside this one, whose own checks
+	// cover it.
+	errNestedRepository = errors.New("a nested repository")
 )
 
 // ChangeScan is the result of a scan of changed files.
@@ -41,6 +48,8 @@ type ChangeScan struct {
 	Root     string
 	Files    int
 	Findings []NormalizedFinding
+	// Paths are the changed files, relative to Root, that were read or skipped.
+	Paths []string
 	// Skipped names the files that were not read, with the reason.
 	Skipped []string
 }
@@ -52,7 +61,7 @@ func ScanStaged(ctx context.Context, dir string) (ChangeScan, error) {
 	if err != nil {
 		return ChangeScan{}, err
 	}
-	files, err := gitList(ctx, root, "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR", "--no-ext-diff")
+	files, err := gitList(ctx, root, "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMRT", "--no-ext-diff", "--ignore-submodules=all")
 	if err != nil {
 		return ChangeScan{}, err
 	}
@@ -60,7 +69,11 @@ func ScanStaged(ctx context.Context, dir string) (ChangeScan, error) {
 	if err != nil {
 		return ChangeScan{}, err
 	}
-	return scanFiles(ctx, root, files, added, func(path string) ([]byte, error) {
+	merged, err := mergedLines(ctx, root, "--cached")
+	if err != nil {
+		return ChangeScan{}, err
+	}
+	return scanFiles(ctx, root, files, added, merged, func(path string) ([]byte, error) {
 		return gitOut(ctx, root, "show", ":"+path)
 	}), nil
 }
@@ -76,11 +89,15 @@ func ScanChanges(ctx context.Context, dir string) (ChangeScan, error) {
 	if _, err := gitOut(ctx, root, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
 		base = "--cached"
 	}
-	files, err := gitList(ctx, root, "diff", base, "--name-only", "-z", "--diff-filter=ACMR", "--no-ext-diff")
+	files, err := gitList(ctx, root, "diff", base, "--name-only", "-z", "--diff-filter=ACMRT", "--no-ext-diff", "--ignore-submodules=all")
 	if err != nil {
 		return ChangeScan{}, err
 	}
 	added, err := addedLines(ctx, root, base)
+	if err != nil {
+		return ChangeScan{}, err
+	}
+	merged, err := mergedLines(ctx, root)
 	if err != nil {
 		return ChangeScan{}, err
 	}
@@ -90,28 +107,68 @@ func ScanChanges(ctx context.Context, dir string) (ChangeScan, error) {
 	}
 	for _, f := range untracked {
 		added[f] = nil
+		for _, lines := range merged {
+			lines[f] = nil
+		}
 	}
-	return scanFiles(ctx, root, append(files, untracked...), added, func(path string) ([]byte, error) {
-		return os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
+	return scanFiles(ctx, root, append(files, untracked...), added, merged, func(path string) ([]byte, error) {
+		return readWorkingFile(filepath.Join(root, filepath.FromSlash(path)))
 	}), nil
 }
 
-// scanFiles reads and scans each file. added maps a file to its added line ranges; nil means every line.
-func scanFiles(ctx context.Context, root string, files []string, added map[string][][2]int,
+// readWorkingFile returns at most one byte more than maxBlobBytes of the file at path. Git keeps only the target path of
+// a symbolic link, so a link gives that path and not the content of the target.
+func readWorkingFile(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		target, err := os.Readlink(path)
+		return []byte(target), err
+	}
+	if info.IsDir() {
+		return nil, errNestedRepository
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxBlobBytes+1))
+}
+
+// Unread returns the entries of Skipped that a person must know about: every entry except the binary files, which hold
+// no text to scan.
+func (s ChangeScan) Unread() []string {
+	return slices.DeleteFunc(slices.Clone(s.Skipped), func(entry string) bool { return strings.HasSuffix(entry, binaryFile) })
+}
+
+// binaryFile is the reason for a file that has no text.
+const binaryFile = " (binary file)"
+
+// scanFiles reads and scans each file. added maps a file to its added line ranges; nil means every line. merged is the
+// result of mergedLines.
+func scanFiles(ctx context.Context, root string, files []string, added map[string][][2]int, merged []map[string][][2]int,
 	read func(string) ([]byte, error)) ChangeScan {
-	out := ChangeScan{Root: root}
 	sort.Strings(files)
+	out := ChangeScan{Root: root, Paths: files}
 	for i, f := range files {
 		if i >= maxChangedFiles {
-			out.Skipped = append(out.Skipped, fmt.Sprintf("%d more files (a scan reads at most %d)", len(files)-i, maxChangedFiles))
+			out.Skipped = append(out.Skipped, fmt.Sprintf("the files after the first %d", maxChangedFiles))
 			break
 		}
 		if ctx.Err() != nil {
-			out.Skipped = append(out.Skipped, fmt.Sprintf("%d files (stopped)", len(files)-i))
+			out.Skipped = append(out.Skipped, "the other files (the scan was stopped)")
 			break
 		}
 		data, err := read(f)
 		switch {
+		case errors.Is(err, errNestedRepository):
+			continue
 		case err != nil:
 			out.Skipped = append(out.Skipped, f+" (cannot be read: "+err.Error()+")")
 			continue
@@ -122,13 +179,18 @@ func scanFiles(ctx context.Context, root string, files []string, added map[strin
 		if text, ok := decodeUTF16(data); ok {
 			data = text
 		} else if bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0 {
-			out.Skipped = append(out.Skipped, f+" (binary file)")
+			out.Skipped = append(out.Skipped, f+binaryFile)
 			continue
 		}
 		out.Files++
 		ranges, ok := added[f]
 		for _, finding := range ScanContent(data, f, "") {
-			if !ok || ranges == nil || overlaps(ranges, finding.StartLine, finding.EndLine) {
+			isNew := !ok || ranges == nil || overlaps(ranges, finding.StartLine, finding.EndLine)
+			fromMerge := slices.ContainsFunc(merged, func(lines map[string][][2]int) bool {
+				ranges, changed := lines[f]
+				return !changed || ranges != nil && !overlaps(ranges, finding.StartLine, finding.EndLine)
+			})
+			if isNew && !fromMerge {
 				out.Findings = append(out.Findings, finding)
 			}
 		}
@@ -164,39 +226,119 @@ func overlaps(ranges [][2]int, start, end int) bool {
 	return false
 }
 
-var hunkHeader = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
+var hunkHeader = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 
 // addedLines returns, for each file of git diff <args>, the line ranges of the new side that the diff adds.
 func addedLines(ctx context.Context, root string, args ...string) (map[string][][2]int, error) {
 	diff, err := gitOut(ctx, root, append([]string{"diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
-		"--diff-filter=ACMR"}, args...)...)
+		"--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=ACMRT"}, args...)...)
 	if err != nil {
 		return nil, err
 	}
 	out := map[string][][2]int{}
 	file := ""
+	next, before, after := 0, 0, 0 // the next new line, and the old and new lines left in the hunk
 	for _, line := range strings.Split(string(diff), "\n") {
-		if name, ok := strings.CutPrefix(line, "+++ "); ok {
-			file = diffPath(name)
-			if _, seen := out[file]; !seen && file != "" {
-				out[file] = [][2]int{}
+		if before > 0 || after > 0 {
+			switch {
+			case strings.HasPrefix(line, "+"):
+				out[file] = append(out[file], [2]int{next, next})
+				next++
+				after--
+			case strings.HasPrefix(line, "-"):
+				before--
+			case strings.HasPrefix(line, `\`):
+			default:
+				next++
+				before--
+				after--
 			}
 			continue
 		}
-		m := hunkHeader.FindStringSubmatch(line)
-		if m == nil || file == "" {
+		if name, ok := strings.CutPrefix(line, "+++ "); ok {
+			file = diffPath(name)
+			out[file] = [][2]int{}
 			continue
 		}
-		start, _ := strconv.Atoi(m[1])
-		count := 1
-		if m[2] != "" {
-			count, _ = strconv.Atoi(m[2])
+		if m := hunkHeader.FindStringSubmatch(line); m != nil {
+			next, _ = strconv.Atoi(m[2])
+			before, after = hunkCount(m[1]), hunkCount(m[3])
 		}
-		if count > 0 {
-			out[file] = append(out[file], [2]int{start, start + count - 1})
+	}
+	delete(out, "")
+	return out, nil
+}
+
+// mergedLines returns the added lines of the working tree or the index against each commit that a merge brings in, or nil
+// when no merge is in progress. A line that one of these commits already has is not new, although HEAD does not have it.
+// A file that is not in a result is the same as in that commit. A file with nil ranges has no text diff, so every line of
+// it counts as new.
+func mergedLines(ctx context.Context, root string, args ...string) ([]map[string][][2]int, error) {
+	out, err := gitOut(ctx, root, "rev-parse", "--git-path", "MERGE_HEAD")
+	if err != nil {
+		return nil, err
+	}
+	path := strings.TrimRight(string(out), "\r\n")
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(root, path)
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: read the merge: %w", ErrGit, err)
+	}
+
+	var merged []map[string][][2]int
+	for _, head := range strings.Fields(string(data)) {
+		lines, err := changedLines(ctx, root, append(slices.Clone(args), "--find-renames", head)...)
+		if err != nil {
+			return nil, err
+		}
+		merged = append(merged, lines)
+	}
+	return merged, nil
+}
+
+// changedLines returns the added lines of every file that git diff lists. A file whose text gained no line, such as one
+// with only a new name or mode, has empty ranges. A file that git does not compare as text has nil ranges.
+func changedLines(ctx context.Context, root string, args ...string) (map[string][][2]int, error) {
+	lines, err := addedLines(ctx, root, args...)
+	if err != nil {
+		return nil, err
+	}
+	stat, err := gitOut(ctx, root, append([]string{"diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv"}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][][2]int{}
+	records := strings.Split(string(stat), "\x00")
+	for i := 0; i < len(records); i++ {
+		added, rest, _ := strings.Cut(records[i], "\t")
+		_, file, ok := strings.Cut(rest, "\t")
+		if !ok {
+			continue
+		}
+		if file == "" && i+2 < len(records) { // a renamed file: the old name and the new name follow
+			i += 2
+			file = records[i]
+		}
+		out[file] = lines[file]
+		if added == "0" {
+			out[file] = [][2]int{}
 		}
 	}
 	return out, nil
+}
+
+// hunkCount returns a line count of a hunk header, which leaves out a count of 1.
+func hunkCount(text string) int {
+	if text == "" {
+		return 1
+	}
+	n, _ := strconv.Atoi(text)
+	return n
 }
 
 // diffPath returns the path of a "+++ b/<path>" line. git quotes a path with unusual characters as a C string, and
@@ -220,7 +362,10 @@ func diffPath(name string) string {
 func repoRoot(ctx context.Context, dir string) (string, error) {
 	out, err := gitOut(ctx, dir, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return "", fmt.Errorf("%w: %s", ErrNotRepository, dir)
+		if strings.Contains(err.Error(), "not a git repository") {
+			return "", fmt.Errorf("%w: %s", ErrNotRepository, dir)
+		}
+		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
 }
@@ -249,12 +394,12 @@ func gitOut(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	}
 	full := append(append(opts, "-C", dir), args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
-	cmd.Env = append(os.Environ(), gitsafe.Env...)
+	cmd.Env = append(append(os.Environ(), gitsafe.Env...), "LC_ALL=C", "GIT_DIFF_OPTS=")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("%w: git %s: %s", ErrGit, strings.Join(args, " "), strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("%w: git %s: %w: %s", ErrGit, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return out, nil
 }

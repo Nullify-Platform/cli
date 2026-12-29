@@ -1,7 +1,9 @@
 package pkgpolicy
 
 import (
+	"cmp"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -71,6 +73,46 @@ func compareVersions(a, b version) int {
 		return 1
 	}
 }
+
+// NearestVersions returns the versions of candidates without duplicates, the nearest to from first: the same major
+// number before the same minor number, and the newer of two that are equally near. It leaves out from itself, a
+// candidate that is not a version number, and a pre-release unless from is one. When from is not a version
+// number, the newest comes first.
+func NearestVersions(from string, candidates []string) []string {
+	target, known := parseVersion(from)
+	type entry struct {
+		raw string
+		v   version
+	}
+	var entries []entry
+	seen := map[string]bool{from: true}
+	for _, raw := range candidates {
+		v, ok := parseVersion(raw)
+		if !ok || seen[raw] || (v.pre && !target.pre) {
+			continue
+		}
+		seen[raw] = true
+		entries = append(entries, entry{raw: raw, v: v})
+	}
+
+	slices.SortStableFunc(entries, func(a, b entry) int {
+		for i := 0; known && i < max(len(a.v.nums), len(b.v.nums), len(target.nums)); i++ {
+			x, y, want := a.v.num(i), b.v.num(i), target.num(i)
+			if d := cmp.Or(cmp.Compare(distance(x, want), distance(y, want)), cmp.Compare(y, x)); d != 0 {
+				return d
+			}
+		}
+		return compareVersions(b.v, a.v)
+	})
+
+	out := make([]string, len(entries))
+	for i, e := range entries {
+		out[i] = e.raw
+	}
+	return out
+}
+
+func distance(a, b int) int { return max(a-b, b-a) }
 
 // comparator is one condition on a version. With prefix set, == and != compare only the first len(v.nums) numbers,
 // as in ==1.2.* .

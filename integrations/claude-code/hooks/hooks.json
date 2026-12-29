@@ -18,8 +18,13 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Edit|MultiEdit|Write",
+        "matcher": "Edit|MultiEdit|Write|NotebookEdit",
         "hooks": [{ "type": "command", "command": "nullify secrets scan-file --hook claude-code", "timeout": 30 }]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [{ "type": "command", "command": "nullify hooks stop --hook claude-code", "timeout": 30 }]
       }
     ]
   }

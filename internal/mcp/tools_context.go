@@ -32,7 +32,7 @@ func registerRepositoryLookupTools(s *server.MCPServer, c *api.Client) {
 			mcp.WithString("repository_id", mcp.Required(), mcp.Description("Internal repository ID")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return wrapTyped(c.GetContextRepositoriesRepositoryId(ctx, api.GetContextRepositoriesRepositoryIdInput{
+			return wrapDownload(c.GetContextRepositoriesRepositoryId(ctx, api.GetContextRepositoriesRepositoryIdInput{
 				RepositoryID: getStringArg(req.GetArguments(), "repository_id"),
 			}))
 		},
@@ -79,7 +79,7 @@ func registerContextTools(s *server.MCPServer, c *api.Client) {
 			mcp.WithString("repository_id", mcp.Required(), mcp.Description("Internal repository ID")),
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return wrapTyped(c.ListContextSbomsRepositoryRepositoryIdLatest(ctx, api.ListContextSbomsRepositoryRepositoryIdLatestInput{
+			return wrapDownload(c.ListContextSbomsRepositoryRepositoryIdLatest(ctx, api.ListContextSbomsRepositoryRepositoryIdLatestInput{
 				RepositoryID: getStringArg(req.GetArguments(), "repository_id"),
 				PreferURL:    new(true),
 			}))
@@ -94,7 +94,7 @@ func registerContextTools(s *server.MCPServer, c *api.Client) {
 		),
 		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			args := req.GetArguments()
-			return wrapTyped(c.GetContextSbomsRepositoryRepositoryIdProjectProjectId(ctx, api.GetContextSbomsRepositoryRepositoryIdProjectProjectIdInput{
+			return wrapDownload(c.GetContextSbomsRepositoryRepositoryIdProjectProjectId(ctx, api.GetContextSbomsRepositoryRepositoryIdProjectProjectIdInput{
 				RepositoryID: getStringArg(args, "repository_id"),
 				ProjectID:    getStringArg(args, "project_id"),
 				PageSize:     new(1),

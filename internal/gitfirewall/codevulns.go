@@ -342,7 +342,7 @@ func isCommentLine(trimmed string) bool {
 		strings.HasPrefix(trimmed, "-- ")
 }
 
-var diffHunkRe = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
+var diffHunkRe = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 
 // ScanCodeVulns runs the zero-dependency SAST scanner over added lines in changes.
 func ScanCodeVulns(changes []Change, minSeverity string) []CodeVuln {
@@ -371,6 +371,8 @@ func ScanUnifiedDiffCodeVulns(diff, minSeverity string) []CodeVuln {
 		out         []CodeVuln
 		currentFile string
 		lineNum     int
+		before      int // the lines of the old side left in the hunk
+		after       int // the lines of the new side left in the hunk
 		fileLines   []addedLine
 	)
 	flush := func() {
@@ -383,26 +385,57 @@ func ScanUnifiedDiffCodeVulns(diff, minSeverity string) []CodeVuln {
 	}
 
 	for line := range strings.SplitSeq(diff, "\n") {
-		switch {
-		case strings.HasPrefix(line, "+++ b/"):
-			flush()
-			currentFile = strings.TrimPrefix(line, "+++ b/")
-		case strings.HasPrefix(line, "+++ "):
-			flush()
-			currentFile = ""
-		case strings.HasPrefix(line, "@@ "):
-			if m := diffHunkRe.FindStringSubmatch(line); len(m) == 2 {
-				if n, err := strconv.Atoi(m[1]); err == nil {
-					lineNum = n
-				}
+		if before > 0 || after > 0 {
+			switch {
+			case strings.HasPrefix(line, "+"):
+				fileLines = append(fileLines, addedLine{number: lineNum, text: strings.TrimPrefix(line, "+")})
+				lineNum++
+				after--
+			case strings.HasPrefix(line, "-"):
+				before--
+			case strings.HasPrefix(line, `\`):
+			default:
+				lineNum++
+				before--
+				after--
 			}
-		case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
-			fileLines = append(fileLines, addedLine{number: lineNum, text: strings.TrimPrefix(line, "+")})
-			lineNum++
+			continue
+		}
+		if name, ok := strings.CutPrefix(line, "+++ "); ok {
+			flush()
+			currentFile = diffFile(name)
+			continue
+		}
+		if m := diffHunkRe.FindStringSubmatch(line); m != nil {
+			lineNum, _ = strconv.Atoi(m[2])
+			before, after = diffCount(m[1]), diffCount(m[3])
 		}
 	}
 	flush()
 	return out
+}
+
+// diffFile returns the path of a "+++ b/<path>" line. Git writes a path with unusual characters as a C string, and adds
+// a tab after a path that has a space. It returns "" for a deleted file.
+func diffFile(name string) string {
+	name = strings.TrimSuffix(name, "\t")
+	if unquoted, err := strconv.Unquote(name); err == nil && strings.HasPrefix(name, `"`) {
+		name = unquoted
+	}
+	path, ok := strings.CutPrefix(name, "b/")
+	if !ok {
+		return ""
+	}
+	return path
+}
+
+// diffCount returns a line count of a hunk header, which leaves out a count of 1.
+func diffCount(text string) int {
+	if text == "" {
+		return 1
+	}
+	n, _ := strconv.Atoi(text)
+	return n
 }
 
 func scanAddedLines(filePath, commit string, added []addedLine, minRank, maxFindings int, out []CodeVuln) []CodeVuln {

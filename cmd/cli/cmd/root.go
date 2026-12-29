@@ -17,6 +17,7 @@ import (
 	"github.com/nullify-platform/cli/internal/gatewayclient"
 	"github.com/nullify-platform/cli/internal/lib"
 	"github.com/nullify-platform/cli/internal/logger"
+	"github.com/nullify-platform/cli/internal/review"
 	"github.com/spf13/cobra"
 )
 
@@ -59,6 +60,10 @@ func prepareCommand(cmd *cobra.Command, _ []string) error {
 	if flag := cmd.Flags().Lookup("output"); flag != nil && flag.Changed && flag == cmd.Root().PersistentFlags().Lookup("output") {
 		switch outputFmt {
 		case "table", "json", "yaml":
+		case review.FormatText, review.FormatMarkdown, review.FormatGitHub:
+			if cmd.Name() != "review" || cmd.Parent() != cmd.Root() {
+				return usageError("only nullify review writes %s", outputFmt)
+			}
 		case "sarif":
 			if cmd.Parent() == scanCmd {
 				return usageError("scan commands support json, table or yaml")

@@ -4,13 +4,16 @@ package mcp
 type ToolSet string
 
 const (
+	// ToolSetDefault is small and read-only. It has the tools that a coding agent
+	// needs before it edits a file, adds a package or finishes a change, and the
+	// tools that find and explain findings.
 	ToolSetDefault  ToolSet = "default"
 	ToolSetAll      ToolSet = "all"
 	ToolSetMinimal  ToolSet = "minimal"
 	ToolSetFindings ToolSet = "findings"
 	ToolSetAdmin    ToolSet = "admin"
 	// ToolSetDev exposes developer-focused read and local security check tools:
-	// repository context, execution recipes, memories, ways of working, code
+	// file and repository context, execution recipes, memories, ways of working, code
 	// ownership, org chart, observability logs and traces, Vault docs, repo
 	// findings, package firewall checks, local diff checks, and cloud sandboxes.
 	ToolSetDev ToolSet = "dev"
@@ -23,7 +26,8 @@ const (
 	ToolSetFindingsWrite ToolSet = "findings-write"
 	// ToolSetDefaultWrite adds the tools that change state to the default set:
 	// the finding tools of findings-write, start a cloud scan, record a threat
-	// investigation, save or retract memories, and create cloud sandboxes.
+	// investigation, save or retract memories, and request an exception for a
+	// refused package.
 	ToolSetDefaultWrite ToolSet = "default-write"
 	// ToolSetSelfhosted reads a self-hosted installation through the
 	// kubeconfig: status, health, logs and the licence. It needs no Nullify

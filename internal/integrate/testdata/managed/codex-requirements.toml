@@ -38,6 +38,14 @@ type = "command"
 command = "/opt/nullify/bin/nullify secrets scan-file --hook codex"
 timeout = 30
 
+# Check the changes for secrets and packages when the agent finishes.
+[[hooks.Stop]]
+
+[[hooks.Stop.hooks]]
+type = "command"
+command = "/opt/nullify/bin/nullify hooks stop --hook codex"
+timeout = 30
+
 # Optional MCP allowlist. A [mcp_servers] table in requirements is an
 # allowlist: Codex turns off every MCP server that no entry matches. Remove
 # the leading "# " from the three lines below only if you also list every

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nullify-platform/cli/internal/agenthook"
 	"github.com/nullify-platform/cli/internal/logger"
 	"github.com/nullify-platform/cli/internal/output"
 	"github.com/spf13/cobra"
@@ -49,9 +50,6 @@ func init() {
 	rootCmd.AddCommand(versionCmd)
 }
 
-// hookAgents are the agents whose hook contracts the --hook flags answer.
-var hookAgents = []string{hookClaudeCode, hookCodex, hookCursor}
-
 // capabilities returns the sorted capabilities of the command tree under root. A capability is listed only when its
 // command and flag are in this build.
 func capabilities(root *cobra.Command) []string {
@@ -72,10 +70,10 @@ func capabilities(root *cobra.Command) []string {
 	if has("doctor", "report") {
 		out = append(out, "doctor.managed.report")
 	}
-	for _, sub := range []string{"packages check", "secrets scan-file"} {
+	for _, sub := range []string{"packages check", "secrets scan-file", "hooks stop"} {
 		if has(sub, "hook") {
-			for _, agent := range hookAgents {
-				out = append(out, strings.ReplaceAll(sub, " ", ".")+".hook."+agent)
+			for _, agent := range agenthook.Agents {
+				out = append(out, strings.ReplaceAll(sub, " ", ".")+".hook."+string(agent))
 			}
 		}
 	}
