@@ -227,7 +227,7 @@ func (b *Browser) resolveProfile() (string, bool, error) {
 		}
 		return dir, true, nil
 	}
-	dir, err := os.MkdirTemp("", "nullify-browser-*")
+	dir, err := cdp.TempProfile(b.opts.Path, "nullify-browser-*")
 	if err != nil {
 		return "", false, fmt.Errorf("create the browser profile: %w", err)
 	}

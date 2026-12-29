@@ -134,18 +134,7 @@ func FindChrome() *ChromeLauncher {
 
 // FindChromeWithProfile returns a ChromeLauncher using profile when non-empty.
 func FindChromeWithProfile(profile string) *ChromeLauncher {
-	profile = strings.TrimSpace(profile)
-	candidates := []string{os.Getenv("NULLIFY_CHROME"), "chromium", "chromium-browser", "google-chrome", "google-chrome-stable",
-		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium"}
-	for _, c := range candidates {
-		if c == "" {
-			continue
-		}
-		if p, err := exec.LookPath(c); err == nil {
-			return &ChromeLauncher{Path: p, Profile: profile}
-		}
-	}
-	return &ChromeLauncher{Profile: profile}
+	return &ChromeLauncher{Path: cdp.ChromePath(os.Getenv("NULLIFY_CHROME")), Profile: strings.TrimSpace(profile)}
 }
 
 // CanOpenPort reports whether the launcher has a browser.
@@ -173,7 +162,7 @@ func (l *ChromeLauncher) openBrowser(ctx context.Context, targetURL string, inte
 		dir, err = ChromeProfileDir(l.Profile, l.ProfileBaseDir)
 		persistent = true
 	} else {
-		dir, err = os.MkdirTemp("", "nullify-cdp-*")
+		dir, err = cdp.TempProfile(l.Path, "nullify-cdp-*")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("create browser profile: %w", err)

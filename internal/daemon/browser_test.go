@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nullify-platform/cli/internal/agentbrowser"
+	"github.com/nullify-platform/cli/internal/agentlink"
 	"github.com/nullify-platform/cli/internal/agentwire"
 )
 
@@ -95,5 +96,31 @@ func TestLinkHostReportsOnlyTheSessionsOwnBrowser(t *testing.T) {
 	require.Len(t, sessions, 2)
 	for _, session := range sessions {
 		require.Equal(t, session.LocalID == "with-browser", session.Browser)
+	}
+}
+
+func TestLinkedProvidersHaveSeparateBrowsersAndPrivateShells(t *testing.T) {
+	fakeClaude(t)
+	fakeCodex(t)
+	srv, host, store := newLinkTestServer(t)
+	launcher := &agentlink.ChromeLauncher{Path: filepath.Join(t.TempDir(), "chromium")}
+	srv.mu.Lock()
+	srv.links = NewLinkSupervisor(srv, store, "test", launcher, nil)
+	srv.mu.Unlock()
+	for _, agent := range []string{"claude-code", "codex"} {
+		_, err := srv.CreateSession(CreateSessionRequest{ID: agent, Agent: agent, WorkDir: t.TempDir(), shellOwner: "owner", LinkInstance: testInstance})
+		require.NoError(t, err)
+		t.Cleanup(func() { srv.stopSessionBrowser(agent) })
+		require.NotNil(t, srv.sessionBrowser(agent))
+		_, err = host.OpenShell(t.Context(), agent, "other", "1", func([]byte) {}, func() {})
+		require.ErrorIs(t, err, ErrNoWorkspace)
+	}
+	require.NotSame(t, srv.sessionBrowser("claude-code"), srv.sessionBrowser("codex"))
+	listed := host.Sessions()
+	require.Len(t, listed, 2)
+	for _, session := range listed {
+		require.True(t, session.Browser)
+		require.Equal(t, shellsSupported, session.MachineShell)
+		require.Equal(t, session.LocalID == "claude-code", session.Terminal)
 	}
 }
