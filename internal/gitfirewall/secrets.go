@@ -31,6 +31,16 @@ var compileCredentials = sync.OnceValues(func() (*engine.Ruleset, error) {
 
 var errSecretCoverage = errors.New("secret scan incomplete")
 var substitution = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]{0,127}\}$`)
+
+// ErrTriageSession means the classifier connection did not open.
+var ErrTriageSession = errors.New("cannot establish push triage session")
+
+// ErrTriageSend means the client could not send a complete request.
+var ErrTriageSend = errors.New("cannot submit push triage")
+
+// ErrTriageReply means the classifier did not return a matching response.
+var ErrTriageReply = errors.New("push triage response unavailable")
+
 var errClassification = errors.New("secret classification unavailable")
 
 // Evidence contains only local, non-reversible identifiers and categorical features.
@@ -176,7 +186,7 @@ func SecretCheck(scope string, classify Classifier) Check {
 				findings = append(findings, occurrences[ev.ID]...)
 			}
 			if !valid {
-				findings = append(findings, Finding{Rule: "incomplete", Message: "Secret triage is unavailable. Review the reported credentials and retry."})
+				findings = append(findings, Finding{Rule: "incomplete", Message: triageFailureMessage(work, err)})
 				break
 			}
 		}
@@ -196,4 +206,21 @@ func validResults(batch []Evidence, results map[string]string) bool {
 		}
 	}
 	return true
+}
+
+func triageFailureMessage(ctx context.Context, err error) string {
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
+		return "Secret triage timed out. Retry the check."
+	case errors.Is(err, errClassification):
+		return "Secret triage requires workspace and repository context. Check the selected organization and repository."
+	case errors.Is(err, ErrTriageSession):
+		return "Secret triage could not connect. Check your connection and Nullify sign-in."
+	case errors.Is(err, ErrTriageSend):
+		return "The secret triage request could not be sent. Retry the check."
+	case errors.Is(err, ErrTriageReply), err == nil:
+		return "Secret triage did not return a complete matching response. Retry the check."
+	default:
+		return "Secret triage is unavailable. Review the reported credentials and retry."
+	}
 }

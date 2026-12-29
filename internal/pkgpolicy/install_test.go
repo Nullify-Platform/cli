@@ -148,3 +148,12 @@ func TestStrictInstallVersions(t *testing.T) {
 		require.Contains(t, rep.Text(), "pin an exact package version", command)
 	}
 }
+
+func TestLocalPackageQueries(t *testing.T) {
+	dir := t.TempDir()
+	for _, query := range []string{"npm --version", "npm run build", "npx --version", "pnpm --version", "pip list", "uv --version", "uvx --version", "yarn --version", "brew --version", "go env GOPATH", "go version", "go test ./..."} {
+		packages, install := InstallPackages(query, dir, false)
+		require.False(t, install, query)
+		require.Empty(t, packages, query)
+	}
+}

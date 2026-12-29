@@ -606,12 +606,17 @@ func TestLauncherRequiresPolicyDecision(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := pkgpolicy.Verdict{Package: pkgpolicy.Package{Ecosystem: pkgpolicy.EcosystemNPM, Name: "example", Version: "1.0.0"}, Status: tc.status}
-			report := pkgpolicy.Report{DenyUnchecked: tc.managedDeny, Verdicts: []pkgpolicy.Verdict{v}}
+			report := pkgpolicy.Report{DenyUnchecked: tc.managedDeny, NoPolicyNote: tc.status == pkgpolicy.StatusNoPolicy, Verdicts: []pkgpolicy.Verdict{v}}
 			for _, reason := range []string{"", "urgent update"} {
 				var out bytes.Buffer
 				err := enforcePackageRunReport(t.Context(), nil, &out, false, report, []string{"npm", "install", "example@1.0.0"}, reason)
 				if tc.allow {
 					require.NoError(t, err)
+					if tc.status == pkgpolicy.StatusNoPolicy {
+						require.Equal(t, pkgpolicy.PackagePolicyProblem(pkgpolicy.ErrNoPolicy)+"\n", out.String())
+					} else {
+						require.Empty(t, out.String())
+					}
 				} else {
 					require.Error(t, err)
 					require.NotContains(t, out.String(), "To override")

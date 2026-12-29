@@ -91,3 +91,23 @@ func TestSecretCheckInspectsEncodedContentAndIgnoresInlineSuppressions(t *testin
 		}
 	}
 }
+
+func TestTriageFailureMessages(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{context.DeadlineExceeded, "timed out"},
+		{errClassification, "workspace and repository"},
+		{ErrTriageSession, "could not connect"},
+		{ErrTriageSend, "could not be sent"},
+		{ErrTriageReply, "matching response"},
+		{nil, "matching response"},
+		{fmt.Errorf("private details"), "is unavailable"},
+	} {
+		got := triageFailureMessage(t.Context(), tc.err)
+		if !strings.Contains(got, tc.want) || strings.Contains(got, "private details") {
+			t.Fatalf("unexpected diagnostic %q", got)
+		}
+	}
+}

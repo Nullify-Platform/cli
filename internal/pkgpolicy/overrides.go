@@ -273,6 +273,9 @@ func doPkgFirewallJSON(
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", baseErr, err)
 	}
+	if resp.StatusCode == http.StatusForbidden && endpointPath == "/pkgfirewall/policy" {
+		return nil, fmt.Errorf("%w: Nullify %w", baseErr, errPackageForbidden)
+	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return nil, fmt.Errorf("%w: Nullify %w (HTTP %d)", baseErr, ErrAccessRefused, resp.StatusCode)
 	}

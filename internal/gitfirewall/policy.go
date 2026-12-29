@@ -119,6 +119,9 @@ func canonicalRuleName(rule string) string {
 // ErrUnavailable means the Nullify server does not serve the Git firewall yet.
 var ErrUnavailable = errors.New("this server does not offer Developer firewall checks for Git. Ask your administrator to check the server version")
 
+// ErrPlanDisabled means the workspace plan excludes Git firewall checks.
+var ErrPlanDisabled = errors.New("Git firewall is disabled because the workspace plan does not include it")
+
 // FetchPolicy reads the policy from the authenticated tenant only. It returns ErrUnavailable when the server does not
 // have the policy route.
 func FetchPolicy(ctx context.Context, client *api.Client) (Policy, error) {
@@ -132,6 +135,11 @@ func FetchPolicy(ctx context.Context, client *api.Client) (Policy, error) {
 		return Policy{}, ErrUnavailable
 	}
 	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden {
+		switch apiErr.Message {
+		case "permission denied: this feature is off for the organization: git_firewall: Not in your plan.",
+			"permission denied: workspace plan does not include Git firewall":
+			return Policy{}, ErrPlanDisabled
+		}
 		return Policy{}, errors.New("access denied to Developer firewall checks for Git (HTTP 403). Check your sign-in and workspace access. Ask your administrator to confirm your role and firewall subscription")
 	}
 	if err != nil {

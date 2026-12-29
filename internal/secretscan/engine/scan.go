@@ -178,6 +178,9 @@ func (rs *Ruleset) scan(ctx context.Context, path string, content []byte, line i
 			if r.Entropy > 0 && entropy <= r.Entropy || r.excluded(secret, full) {
 				continue
 			}
+			if !encoded && r.ID == "generic-credential-assignment" && typeScriptReference(path, content, start, end) {
+				continue
+			}
 			checksum := ChecksumInapplicable
 			switch r.Validator {
 			case ValidatorGitHubToken:

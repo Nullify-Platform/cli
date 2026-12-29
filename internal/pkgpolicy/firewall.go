@@ -14,6 +14,10 @@ import (
 
 const disabledReason = "package_firewall_disabled"
 
+const permissionGuidance = "Check the selected workspace and ask your administrator to verify your permissions and package firewall entitlement."
+
+var errPackageForbidden = fmt.Errorf("%w (HTTP 403). %s", ErrAccessRefused, permissionGuidance)
+
 // PackagePolicyProblem explains how to restore package checks without printing a server response.
 func PackagePolicyProblem(err error) string {
 	switch {
@@ -21,6 +25,8 @@ func PackagePolicyProblem(err error) string {
 		return "Package firewall is disabled for this workspace. Ask your Nullify administrator to check the package firewall entitlement."
 	case errors.Is(err, ErrNoFirewall):
 		return "The package firewall endpoint is unavailable on this server. Check the Nullify host and ask your administrator to verify the server version."
+	case errors.Is(err, errPackageForbidden):
+		return "Access to package checks was denied (HTTP 403). " + permissionGuidance
 	case errors.Is(err, ErrAccessRefused):
 		return "Access to package checks was denied. Run 'nullify auth login' for the correct workspace and ask your administrator to verify your permissions."
 	default:
@@ -87,7 +93,7 @@ func (a APIExplainer) Explain(ctx context.Context, e Ecosystem, name, version st
 		apiErr.ContextReason() == disabledReason:
 		return Decision{}, ErrNoPolicy
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden:
-		return Decision{}, fmt.Errorf("%w: Nullify %w (HTTP 403). Check your organisation and ask your administrator to confirm your role and firewall subscription", ErrFirewall, ErrAccessRefused)
+		return Decision{}, fmt.Errorf("%w: Nullify %w", ErrFirewall, errPackageForbidden)
 	case errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized:
 		return Decision{}, fmt.Errorf("%w: Nullify %w (HTTP %d); check that you are signed in to the right organisation",
 			ErrFirewall, ErrAccessRefused, apiErr.StatusCode)

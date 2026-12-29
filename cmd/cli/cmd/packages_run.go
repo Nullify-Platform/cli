@@ -221,6 +221,9 @@ func evaluateAndEnforcePackageRunWithInput(
 ) error {
 	eval := report.EvaluateTier(settings.EnforcementTier, settings.AllowLicenseOverride)
 	if eval.Allow {
+		if report.NoPolicyNote {
+			fmt.Fprintln(errOut, pkgpolicy.PackagePolicyProblem(pkgpolicy.ErrNoPolicy))
+		}
 		if eval.Silent {
 			return nil
 		}
