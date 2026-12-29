@@ -1,8 +1,14 @@
 package commands
 
 import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
+	"github.com/nullify-platform/cli/internal/api"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
@@ -126,6 +132,61 @@ func TestApplySurfaceDecisions(t *testing.T) {
 		Deprecated: true,
 		Flags:      []string{"account-id", "limit"},
 	}, surfaceEntry(alias))
+}
+
+func TestRequiredQueryValidationPrecedesPersistentPreRun(t *testing.T) {
+	clientErr := errors.New("test API client initialization")
+	for _, group := range []string{"context", "asset-graph"} {
+		for _, tt := range []struct {
+			name      string
+			flags     []string
+			wantErr   string
+			wantCalls int
+		}{
+			{name: "missing", wantErr: `required flag(s) "q" not set`},
+			{name: "empty", flags: []string{"--q="}, wantErr: "--q requires a non-empty value"},
+			{name: "supplied", flags: []string{"--q=repository"}, wantErr: clientErr.Error(), wantCalls: 1},
+		} {
+			t.Run(group+"/"+tt.name, func(t *testing.T) {
+				var requests atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					requests.Add(1)
+					w.WriteHeader(http.StatusNoContent)
+				}))
+				defer server.Close()
+
+				root := &cobra.Command{
+					Use:           "nullify",
+					SilenceErrors: true,
+					SilenceUsage:  true,
+					PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+						req, err := http.NewRequestWithContext(cmd.Context(), http.MethodGet, server.URL, nil)
+						if err != nil {
+							return err
+						}
+						resp, err := server.Client().Do(req)
+						if err != nil {
+							return err
+						}
+						return resp.Body.Close()
+					},
+				}
+				apiGroup := &cobra.Command{Use: "api"}
+				root.AddCommand(apiGroup)
+				calls := 0
+				RegisterContextCommands(apiGroup, func(context.Context) (*api.Client, error) {
+					calls++
+					return nil, clientErr
+				})
+				ApplySurfaceDecisions(root, Decisions)
+
+				root.SetArgs(append([]string{"api", group, "list-search"}, tt.flags...))
+				require.EqualError(t, root.ExecuteContext(t.Context()), tt.wantErr)
+				require.Equal(t, tt.wantCalls, calls)
+				require.Equal(t, int32(tt.wantCalls), requests.Load())
+			})
+		}
+	}
 }
 
 func TestCallableSurfaceListsAliasPaths(t *testing.T) {
