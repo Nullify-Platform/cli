@@ -31,6 +31,7 @@ const (
 var (
 	errHistory = errors.New("cannot read the complete outgoing Git history")
 	errLimit   = errors.New("outgoing history exceeds the scan limits")
+	errCommits = fmt.Errorf("%w: more than %d commits are new. If the server already has them, run 'git fetch' for that remote and push again", errLimit, maxCommits)
 	errInput   = errors.New("invalid Git pre-push input")
 	objectID   = regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
 )
@@ -132,11 +133,17 @@ func (r repository) pushedRefs(ctx context.Context) ([]string, error) {
 	}
 	args := []string{"--not"}
 	for _, name := range strings.Fields(string(names)) {
-		if LocalDestination(ctx, r.dir, name) {
+		urls, _, err := git.read(ctx, "remote", "get-url", "--push", "--all", "--", name)
+		if err == nil && slices.ContainsFunc(strings.Split(strings.TrimSpace(string(urls)), "\n"), folderURL) {
 			args = append(args, "--exclude="+name+"/*")
 		}
 	}
 	return append(args, "--remotes"), nil
+}
+
+// folderURL reports whether the push URL of a remote can be a folder on this computer.
+func folderURL(address string) bool {
+	return LocalPath(address) || strings.HasPrefix(address, "file:") || !strings.Contains(address, ":")
 }
 
 func (r repository) git(ctx context.Context, input string, limit int, args ...string) ([]byte, error) {
@@ -166,6 +173,7 @@ func (r repository) git(ctx context.Context, input string, limit int, args ...st
 func (r repository) commits(ctx context.Context, updates []Update) ([]string, error) {
 	var commits []string
 	seen := make(map[string]bool)
+	var pushed []string
 	for _, u := range updates {
 		if u.Delete() {
 			continue
@@ -179,9 +187,11 @@ func (r repository) commits(ctx context.Context, updates []Update) ([]string, er
 		} else if r.receive {
 			args = append(args, "--not", "--all")
 		} else {
-			pushed, err := r.pushedRefs(ctx)
-			if err != nil {
-				return nil, err
+			if pushed == nil {
+				var err error
+				if pushed, err = r.pushedRefs(ctx); err != nil {
+					return nil, err
+				}
 			}
 			args = append(args, pushed...)
 		}
@@ -198,7 +208,7 @@ func (r repository) commits(ctx context.Context, updates []Update) ([]string, er
 				commits = append(commits, oid)
 			}
 			if len(commits) > maxCommits {
-				return nil, errLimit
+				return nil, errCommits
 			}
 		}
 	}

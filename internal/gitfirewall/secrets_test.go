@@ -66,6 +66,9 @@ func TestGitSecretCheck(t *testing.T) {
 		{name: "a member expression in code passes", file: "app.go", content: "token := login.creds.RefreshToken"},
 		{name: "a member expression argument in code passes", file: "app.ts", content: "{ secret: values.facts.PostgresPasswords }"},
 		{name: "a dotted password in a settings file is reported", content: "DB_PASSWORD=purple.monkey.dishwasher.quantum", want: []string{"possible generic credential in commit cccccccccccc, app.yml, line 1"}},
+		{name: "a private field in code passes", file: "app.ts", content: "#accessToken = environment.auth.defaultAccessToken;"},
+		{name: "a pointer assignment in code passes", file: "app.go", content: "*token = login.creds.RefreshToken"},
+		{name: "a dotted password in a block comment is reported", file: "app.go", content: " * password: purple.monkey.dishwasher.quantum", want: []string{"possible generic credential in commit cccccccccccc, app.go, line 1"}},
 		{name: "a dotted password in a comment is reported", file: "app.py", content: "# password: purple.monkey.dishwasher.quantum", want: []string{"possible generic credential in commit cccccccccccc, app.py, line 1"}},
 		{name: "a quoted dotted value in code is reported", file: "app.go", content: `password = "values.facts.PostgresPasswords"`, want: []string{"possible generic credential in commit cccccccccccc, app.go, line 1"}},
 		{name: "a secret in a URL parameter in code is reported", file: "app.go", content: "https://auth.example.com/t?client_secret=8f3kd93Lq7Zx02mVb5Rt&audience=api.example.com", want: []string{"possible generic credential in commit cccccccccccc, app.go, line 1"}},
@@ -144,6 +147,9 @@ func TestLocalFolderPushDoesNotHideCommitsFromAServerPush(t *testing.T) {
 	}{
 		{name: "a folder has the commit and the push goes to a server", remote: "/srv/app.git", ctx: t.Context(), want: 1},
 		{name: "a folder has the commit and the push goes to a folder", remote: "/srv/app.git", ctx: WithFolderPush(t.Context())},
+		{name: "a relative folder has the commit and the push goes to a server", remote: "mirrors/app.git", ctx: t.Context(), want: 1},
+		{name: "a file URL has the commit and the push goes to a server", remote: "file://localhost/srv/app.git", ctx: t.Context(), want: 1},
+		{name: "an SSH server has the commit", remote: "git@git.example.com:acme/app.git", ctx: t.Context()},
 		{name: "a server has the commit", remote: "https://git.example.com/acme/app.git", ctx: t.Context()},
 	}
 	for _, tt := range tests {

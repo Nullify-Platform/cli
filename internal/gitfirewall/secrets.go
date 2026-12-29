@@ -64,7 +64,7 @@ func knownPublic(file string, content []byte, match engine.Match) bool {
 		return true
 	}
 	if match.RuleID == "generic-credential-assignment" {
-		return !match.Encoded && slices.Contains(sourceExtensions, path.Ext(file)) && memberExpression.MatchString(match.Match) && !commentLine(content, match.StartLine)
+		return !match.Encoded && slices.Contains(sourceExtensions, path.Ext(file)) && memberExpression.MatchString(match.Match) && !commentLine(file, content, match.StartLine)
 	}
 	if match.RuleID != "url-embedded-credentials" || match.Encoded || !slices.Contains(defaultPasswords, match.Secret) {
 		return false
@@ -83,13 +83,16 @@ func knownPublic(file string, content []byte, match engine.Match) bool {
 }
 
 // commentLine reports whether the numbered line of a source file is a comment, in which a value is text.
-func commentLine(content []byte, number int) bool {
+func commentLine(file string, content []byte, number int) bool {
 	lines := bytes.Split(content, []byte("\n"))
 	if number < 1 || number > len(lines) {
 		return true
 	}
 	line := bytes.TrimSpace(lines[number-1])
-	return bytes.HasPrefix(line, []byte("#")) || bytes.HasPrefix(line, []byte("//")) || bytes.HasPrefix(line, []byte("*")) || bytes.HasPrefix(line, []byte("/*"))
+	if ext := path.Ext(file); ext == ".py" || ext == ".rb" {
+		return bytes.HasPrefix(line, []byte("#"))
+	}
+	return bytes.HasPrefix(line, []byte("//")) || bytes.HasPrefix(line, []byte("/*")) || bytes.HasPrefix(line, []byte("* "))
 }
 
 // knownSecrets returns the secrets that the file held before the change. The commit that added them is the one to report.
