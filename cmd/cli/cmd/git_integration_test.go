@@ -20,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/websocket"
 	"github.com/nullify-platform/cli/internal/auth"
 	"github.com/nullify-platform/cli/internal/gitfirewall"
 	"github.com/nullify-platform/cli/internal/localfirewall"
@@ -130,34 +129,14 @@ exec "$GIT_PROOF_CLI" -test.run='^TestGitFixtureHook$' -- "$@"
 		Dependencies: gitfirewall.Off, Packages: gitfirewall.Off, Integrity: gitfirewall.Off, Incomplete: gitfirewall.Block,
 	}
 	var mu sync.Mutex
-	var pending, approved, consumed, triaged, serverChecked, pushSecretRecorded bool
+	var pending, approved, consumed, serverChecked, pushSecretRecorded bool
 	var expectedTip string
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
 		if r.URL.Path == "/broadcast" {
-			conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{"app.nullify.ai"}})
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			defer func() { _ = conn.CloseNow() }()
-			_, raw, err := conn.Read(r.Context())
-			var batch pushBatch
-			if err != nil || json.Unmarshal(raw, &batch) != nil || batch.TenantID != "GitHub-17" || len(batch.Candidates) == 0 ||
-				bytes.Contains(raw, []byte(value)) || bytes.Contains(raw, []byte("private-fixture.txt")) {
-				t.Error("expected only scoped redacted evidence")
-				return
-			}
-			triaged = true
-			results := map[string]string{}
-			for _, candidate := range batch.Candidates {
-				results[candidate.ID] = "review"
-			}
-			reply, _ := json.Marshal(pushReply{Action: pushTriageAction, RequestID: batch.RequestID, TenantID: batch.TenantID, Results: results})
-			if err := conn.Write(r.Context(), websocket.MessageText, reply); err != nil {
-				t.Error(err)
-			}
+			t.Error("the client must not send evidence about a credential")
+			http.Error(w, "unexpected", http.StatusBadRequest)
 			return
 		}
 		token := r.Header.Get("Authorization")
@@ -318,5 +297,5 @@ exec "$GIT_PROOF_CLI" -test.run='^TestGitFixtureHook$' -- "$@"
 	require.Equal(t, git(work, "rev-parse", "HEAD"), git(bare, "rev-parse", "refs/heads/clean"))
 	mu.Lock()
 	defer mu.Unlock()
-	require.True(t, pending && consumed && triaged && serverChecked)
+	require.True(t, pending && consumed && serverChecked)
 }
