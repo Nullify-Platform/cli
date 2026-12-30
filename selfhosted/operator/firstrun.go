@@ -151,10 +151,10 @@ func isGitLabCom(baseURL string) bool {
 }
 
 // githubWebhookURL is the GitHub App webhook URL: on the webhook host when
-// GitHub.com sends the events and the values have a public webhook ingress,
-// else on the app origin.
+// GitHub.com sends the events in direct mode and the values have a public
+// webhook ingress, else on the app origin.
 func (v *chartValues) githubWebhookURL(app string) string {
-	if v.publicWebhookHost() && isGitHubCom(v.GitHub.BaseURL) {
+	if v.Webhooks != "relay" && v.publicWebhookHost() && isGitHubCom(v.GitHub.BaseURL) {
 		return "https://" + v.Exposure.Webhooks.Host + githubWebhookPath
 	}
 	return app + githubWebhookPath

@@ -7,13 +7,69 @@ import (
 	"strings"
 )
 
+type signaturePolicy struct {
+	crd         string
+	name        string
+	mode        string
+	needs       string
+	podSelector string
+}
+
 // signaturePolicies are the admission controllers that can check the
 // signatures of the release images, the mode of
 // advanced.images.verifySignatures that uses each, and what the mode needs.
-var signaturePolicies = []struct{ crd, name, mode, needs string }{
-	{crd: "clusterpolicies.kyverno.io", name: "Kyverno", mode: "kyverno", needs: "Kyverno 1.12 or later"},
+var signaturePolicies = []signaturePolicy{
+	{crd: "clusterpolicies.kyverno.io", name: "Kyverno", mode: "kyverno", needs: "Kyverno 1.12 or later",
+		podSelector: "app.kubernetes.io/component=admission-controller,app.kubernetes.io/part-of=kyverno"},
 	{crd: "clusterimagepolicies.policy.sigstore.dev", name: "Sigstore policy-controller", mode: "policyController",
-		needs: "the label policy.sigstore.dev/include=true on the release namespace, and on a Job or recipe sandbox namespace that you made yourself"},
+		needs:       "the label policy.sigstore.dev/include=true on the release namespace, and on a Job or recipe sandbox namespace that you made yourself",
+		podSelector: "app.kubernetes.io/name=policy-controller"},
+}
+
+// checkSignatureController verifies that the admission controller CRD (and
+// running controller Pods, when cluster pod listing is available) exists for
+// policy before reporting PASS.
+func checkSignatureController(ctx context.Context, k *kube, policy signaturePolicy, r *report) bool {
+	const check = "image signatures"
+	out, err := k.kubectl(ctx, "get", "crd", policy.crd, "-o", "name", "--ignore-not-found")
+	if err != nil {
+		r.warn(check, fmt.Sprintf("could not check whether %s is installed (%s): %v", policy.name, policy.crd, err))
+		return false
+	}
+	if strings.TrimSpace(string(out)) == "" {
+		r.add(checkResult{
+			check:  check,
+			status: statusFail,
+			detail: fmt.Sprintf("advanced.images.verifySignatures.mode is %s, but %s is not installed (CRD %s not found)", policy.mode, policy.name, policy.crd),
+			fix:    "install " + policy.name + " (" + policy.needs + "), or set advanced.images.verifySignatures.mode to off",
+		})
+		return false
+	}
+	if policy.podSelector != "" {
+		podOut, podErr := k.kubectl(ctx, "get", "pods", "--all-namespaces", "--selector", policy.podSelector, "-o", "json")
+		if podErr == nil && strings.TrimSpace(string(podOut)) != "" {
+			var pods podList
+			if json.Unmarshal(podOut, &pods) == nil {
+				running := false
+				for _, p := range pods.Items {
+					if p.Status.Phase == "Running" {
+						running = true
+						break
+					}
+				}
+				if !running {
+					r.add(checkResult{
+						check:  check,
+						status: statusFail,
+						detail: fmt.Sprintf("advanced.images.verifySignatures.mode is %s and CRD %s exists, but no running %s admission controller Pod was found", policy.mode, policy.crd, policy.name),
+						fix:    "check that " + policy.name + " admission controller Pods are running, or set advanced.images.verifySignatures.mode to off",
+					})
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // checkImageSignatures recommends the signature check that the cluster can
@@ -24,10 +80,30 @@ func (c *setupCheck) checkImageSignatures(ctx context.Context, r *report) {
 	if c.values == nil || c.k == nil {
 		return
 	}
-	if mode := c.values.Advanced.Images.VerifySignatures.Mode; mode == policyControllerMode {
-		checkSignatureNamespaces(ctx, c.k, c.values, c.installed, r)
-		return
-	} else if mode != "" && mode != "off" {
+	if mode := c.values.Advanced.Images.VerifySignatures.Mode; mode != "" && mode != "off" {
+		var matched *signaturePolicy
+		for i := range signaturePolicies {
+			if signaturePolicies[i].mode == mode {
+				matched = &signaturePolicies[i]
+				break
+			}
+		}
+		if matched == nil {
+			r.add(checkResult{
+				check:  check,
+				status: statusFail,
+				detail: fmt.Sprintf("advanced.images.verifySignatures.mode %q is not recognized (use off, kyverno, or policyController)", mode),
+				fix:    "set advanced.images.verifySignatures.mode to off, kyverno, or policyController",
+			})
+			return
+		}
+		if !checkSignatureController(ctx, c.k, *matched, r) {
+			return
+		}
+		if mode == policyControllerMode {
+			checkSignatureNamespaces(ctx, c.k, c.values, c.installed, r)
+			return
+		}
 		r.pass(check, "the cluster admits only signed Nullify images (advanced.images.verifySignatures.mode "+mode+")")
 		return
 	}
@@ -101,11 +177,11 @@ func checkSignatureNamespaces(ctx context.Context, k *kube, values *chartValues,
 		switch {
 		case labels[policyIncludeLabel] == "true":
 			covered = append(covered, ns.name)
-		case ns.chartMakes && (!found || labels["app.kubernetes.io/instance"] == k.release):
-			covered = append(covered, ns.name+" (the chart labels it)")
 		case labels[policyIncludeLabel] == "false":
 			problems = append(problems, "namespace "+ns.name+" has the label "+policyIncludeLabel+"=false")
 			fixes = append(fixes, fmt.Sprintf("when the images of %s must be checked: kubectl%s label namespace %s %s=true --overwrite", ns.name, k.clusterFlags("--context"), ns.name, policyIncludeLabel))
+		case ns.chartMakes && (!found || labels["app.kubernetes.io/instance"] == k.release):
+			covered = append(covered, ns.name+" (the chart labels it)")
 		case ns.name == k.namespace && !installed:
 			covered = append(covered, ns.name+" (the install labels it)")
 		case !found:

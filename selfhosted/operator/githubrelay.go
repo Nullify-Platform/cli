@@ -22,7 +22,7 @@ const (
 // relay mode.
 func relayWebhookSetting(hookURL string) string {
 	return "webhook active, URL " + hookURL + ", content type application/json (relay: GitHub cannot reach this URL, and that is expected; " +
-		"GitHub records events for relay only while the webhook is active with a URL)"
+		"GitHub records events for relay only while the webhook is active with a URL; leave an already-active webhook URL unchanged on a shared App)"
 }
 
 // shownURL is a URL of another system without its credentials and query,

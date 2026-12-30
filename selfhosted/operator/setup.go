@@ -339,6 +339,8 @@ func (r *setupRun) switchToApply(ctx context.Context) error {
 	if !r.a.githubCreatePlanned() {
 		return nil
 	}
+	r.a.githubHookDone = false
+	r.a.azureHookDone = false
 	if err := r.prepare(ctx); err != nil {
 		return err
 	}
@@ -657,6 +659,9 @@ func (r *setupRun) prepare(ctx context.Context) error {
 
 	valuesFiles, err := r.answerValues(ctx, s.values)
 	if err != nil {
+		if r.state == nil && r.p != nil {
+			r.keepAnswers()
+		}
 		return err
 	}
 	if r.state == nil {
@@ -840,6 +845,8 @@ func (r *setupRun) detectSandboxNetwork(ctx context.Context) {
 // name.
 func (r *setupRun) answerValues(ctx context.Context, files []string) ([]string, error) {
 	a := r.a
+	a.githubHookDone = false
+	a.azureHookDone = false
 	a.githubAppHook = func() error { return r.githubAppAnswers(ctx) }
 	a.azureCollectionHook = func() error { return a.readAzureCollection(ctx, r.cmd.ErrOrStderr()) }
 	createSecrets := r.state == nil || !r.state.done(setupStepSecrets)
@@ -1548,6 +1555,11 @@ func (r *setupRun) install(ctx context.Context) error {
 	k, o := r.k, r.options
 	if err := checkHelmNotPending(ctx, k); err != nil {
 		return err
+	}
+	if !r.releaseExists {
+		if err := checkInstallStorage(ctx, k, r.values); err != nil {
+			return err
+		}
 	}
 	if r.releaseExists && r.values.UsesExternalPostgres() {
 		if err := checkNoMigrationRunning(ctx, k); err != nil {

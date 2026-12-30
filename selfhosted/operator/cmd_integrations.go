@@ -295,7 +295,96 @@ func integrationsCommand(s *settings) *cobra.Command {
 	for _, spec := range integrationSpecs {
 		create.AddCommand(integrationCreateCommand(s, spec))
 	}
-	cmd.AddCommand(integrationsListCommand(s), integrationsSetupCommand(s), create, integrationsCheckCommand(s))
+	cmd.AddCommand(integrationsListCommand(s), integrationsSetupCommand(s), create, integrationsCheckCommand(s), integrationsManifestCommand(s))
+	return cmd
+}
+
+const defaultSlackBotScopes = "app_mentions:read,channels:history,channels:manage,channels:read,chat:write,dnd:read,groups:history,groups:read,groups:write,im:history,im:read,im:write,mpim:history,mpim:read,mpim:write,reactions:read,reactions:write,users:read,users:read.email"
+
+func integrationsManifestCommand(s *settings) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "manifest <slack>",
+		Short: "Print a ready-to-paste app manifest JSON for an integration",
+	}
+	cmd.AddCommand(integrationsSlackManifestCommand(s))
+	return cmd
+}
+
+func integrationsSlackManifestCommand(s *settings) *cobra.Command {
+	var domain, webhookHost, scopes string
+	cmd := &cobra.Command{
+		Use:   "slack",
+		Short: "Print a ready-to-paste Slack App Manifest JSON with this install's OAuth, Events, and Interactivity URLs",
+		Example: "  nullify selfhosted integrations manifest slack --domain nullify.acme.example\n" +
+			"  nullify selfhosted integrations manifest slack --domain nullify.acme.example --webhook-host hooks.nullify.acme.example\n" +
+			"  nullify selfhosted integrations manifest slack",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			resolvedDomain := strings.TrimSpace(domain)
+			resolvedWebhookHost := strings.TrimSpace(webhookHost)
+			resolvedScopes := strings.TrimSpace(scopes)
+			redirectURI := ""
+
+			if resolvedDomain == "" {
+				k, err := s.installedRelease(cmd)
+				if err != nil {
+					return fmt.Errorf("%w: --domain is required when no installed release is reachable (%v)", ErrInvalidOption, err)
+				}
+				e, err := readIntegrationEnv(cmd.Context(), k)
+				if err != nil {
+					return err
+				}
+				resolvedDomain = e.domain
+				if resolvedWebhookHost == "" {
+					if e.webhook != "" {
+						if u, parseErr := url.Parse(e.webhook); parseErr == nil && u.Host != "" {
+							resolvedWebhookHost = u.Host
+						}
+					} else if e.values != nil && e.values.Exposure.Webhooks.Host != "" {
+						resolvedWebhookHost = e.values.Exposure.Webhooks.Host
+					}
+				}
+				if resolvedScopes == "" {
+					resolvedScopes = e.value("advanced.integrations.slack.scopes")
+				}
+				redirectURI = e.value("advanced.integrations.slack.redirectURI")
+			}
+
+			if resolvedDomain == "" {
+				return fmt.Errorf("%w: --domain is required", ErrInvalidOption)
+			}
+			if err := validateDomainFlag(resolvedDomain); err != nil {
+				return err
+			}
+			if resolvedWebhookHost == "" {
+				resolvedWebhookHost = webhookHostDefault(resolvedDomain)
+			}
+			if err := validateDomainFlag(resolvedWebhookHost); err != nil {
+				return err
+			}
+			if resolvedScopes == "" {
+				resolvedScopes = defaultSlackBotScopes
+			}
+			if redirectURI == "" {
+				redirectURI = "https://" + resolvedDomain + "/api/admin/integrations/slack/oauth/callback"
+			}
+			webhookOrigin := "https://" + resolvedWebhookHost
+			manifest := slackManifest(redirectURI, webhookOrigin+slackWebhookPath, webhookOrigin+slackInteractivityPath, resolvedScopes)
+
+			return emit(cmd, manifest, func(w io.Writer) error {
+				encoded, err := json.MarshalIndent(manifest, "", "  ")
+				if err != nil {
+					return fmt.Errorf("encode the Slack app manifest: %w", err)
+				}
+				_, err = fmt.Fprintf(w, "%s\n", encoded)
+				return err
+			})
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&domain, "domain", "", "base DNS domain of the Nullify install (default: read from the installed release)")
+	f.StringVar(&webhookHost, "webhook-host", "", "public webhook DNS host (default: exposure.webhooks.host, else hooks.<domain>)")
+	f.StringVar(&scopes, "scopes", "", "comma-separated Slack bot OAuth scopes (default: Nullify chart defaults)")
 	return cmd
 }
 

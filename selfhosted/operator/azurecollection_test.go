@@ -104,7 +104,7 @@ func TestConnectedSystems(t *testing.T) {
 			a.scm, a.azureCollectionURL, a.azureOrganizationID, a.scmCIDRs = scmAzureDevOpsServer, "https://tfs.example.com/Main", organization, "10.20.0.0/24"
 			a.webhookClass, a.webhookAllowFrom, a.scmCAFile = "", "", "/etc/example/tfs-ca.pem"
 		}), want: map[string]any{"advanced.tenant.azureDevOps.organizationName": "Main", "advanced.tenant.azureDevOps.tenantId": nil,
-			"advanced.scm.azureDevOpsServer.hosts": []any{"tfs.example.com"}, "advanced.scm.azureDevOpsServer.privateCIDRs": []any{"10.20.0.0/24"},
+			"advanced.scm.azureDevOpsServer.hosts": nil, "advanced.scm.azureDevOpsServer.privateCIDRs": []any{"10.20.0.0/24"},
 			"advanced.trust.caConfigMap": "azure-devops-ca", "exposure.webhooks.host": nil}, secrets: []string{"azure-devops-ca"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

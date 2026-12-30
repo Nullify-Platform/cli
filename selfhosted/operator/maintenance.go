@@ -47,6 +47,9 @@ func maintenanceOn(ctx context.Context, k *kube, timeout string, o windowOptions
 	if failed.continues(operationUpgrade) {
 		return stopFailedUpgrade(ctx, k, values, failed, timeout)
 	}
+	if o.temporal && failed != nil && failed.Operation == operationMaintenance && failed.State == journalHeld {
+		return stopMaintenanceTemporal(ctx, k, values, failed, timeout)
+	}
 	if err := refuseUnfinished(ctx, k); err != nil {
 		return err
 	}
@@ -95,6 +98,56 @@ func maintenanceOn(ctx context.Context, k *kube, timeout string, o windowOptions
 		return lockKept{fmt.Errorf("%w. The workloads of release %s are stopped: %s starts them", err, k.release, startAndUnlock)}
 	}
 	_, _ = fmt.Fprintf(k.stdout, "release %s is in maintenance mode: the workloads are stopped and the CronJobs suspended. nullify selfhosted maintenance off --apply starts them\n", k.release)
+	printMaintenanceTemporalNote(k.stdout, values, o.temporal)
+	return nil
+}
+
+func printMaintenanceTemporalNote(out io.Writer, values *chartValues, stopTemporal bool) {
+	if values == nil {
+		return
+	}
+	switch {
+	case values.temporalBundled() && !stopTemporal:
+		_, _ = fmt.Fprintln(out, "Bundled Temporal is still running. To stop it too (for example before restoring a database snapshot), run nullify selfhosted maintenance on --stop-temporal --apply")
+	case values.temporalBundled() && stopTemporal:
+		_, _ = fmt.Fprintln(out, "Bundled Temporal is stopped too.")
+	default:
+		_, _ = fmt.Fprintln(out, "External Temporal is not managed by this release and may still be running: stop it separately before restoring a snapshot that holds its databases.")
+	}
+}
+
+// stopMaintenanceTemporal upgrades an already-open maintenance window by
+// stopping bundled Temporal and any remaining workloads while keeping the
+// maintenance window open.
+func stopMaintenanceTemporal(ctx context.Context, k *kube, values *chartValues, j *journal, timeout string) error {
+	holder := newHolder()
+	prior := *j
+	j.Holder = holder
+	j.State = journalRunning
+	if err := beginOperation(ctx, k, j, &prior, prior.Holder); err != nil {
+		return err
+	}
+
+	sig := catchSignals(ctx, k.stderr, operationMaintenance)
+	defer sig.stop()
+	cleanup := sig.cleanup
+	err := runHeld(sig, k, holder, operationMaintenance, func(ctx context.Context) error {
+		return stopWorkloads(ctx, k, values, timeout, bundledTemporal(values, k.release), false)
+	})
+	if errors.Is(err, ErrLeaseLost) {
+		return fmt.Errorf("%w; this run stopped and changes nothing more: nullify selfhosted maintenance status shows who holds the lock", err)
+	}
+	j.State = journalHeld
+	if err != nil {
+		j.Error = err.Error()
+		return errors.Join(fmt.Errorf("stop Temporal in maintenance window: %w", err), j.save(cleanup, k, time.Now()))
+	}
+	j.Error = ""
+	if err := j.save(cleanup, k, time.Now()); err != nil {
+		return lockKept{fmt.Errorf("%w. The workloads and bundled Temporal of release %s are stopped: %s starts them", err, k.release, startAndUnlock)}
+	}
+	_, _ = fmt.Fprintf(k.stdout, "release %s remains in maintenance mode: all workloads and CronJobs are stopped. nullify selfhosted maintenance off --apply starts them\n", k.release)
+	printMaintenanceTemporalNote(k.stdout, values, true)
 	return nil
 }
 

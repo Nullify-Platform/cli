@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // githubAppAnswers runs when setup comes to the GitHub App questions. It
@@ -138,7 +139,7 @@ func (r *setupRun) githubAppFromCluster(ctx context.Context) error {
 func githubAnswersFromSecret(a *answers, data map[string][]byte) {
 	for field, key := range map[*string]string{
 		&a.githubAppID: "app-id", &a.githubAppSlug: "app-slug", &a.githubClientID: "client-id",
-		&a.githubOwnerID: "owner-id", &a.githubOwnerType: "owner-type",
+		&a.githubOwnerID: "owner-id", &a.githubOwnerType: "owner-type", &a.githubInstallationID: "installation-id",
 	} {
 		if *field == "" {
 			*field = strings.TrimSpace(string(data[key]))
@@ -217,7 +218,10 @@ func (r *setupRun) createGitHubApp(ctx context.Context) error {
 
 	installURL := githubAppInstallURL(cfg.baseURL, conv.Slug, conv.HTMLURL)
 	_, _ = fmt.Fprintf(r.cmd.ErrOrStderr(), "Install the GitHub App on %s and choose its repositories: %s\n%s\nWaiting for the installation (up to %s)...\n", conv.Owner.Login, installURL, githubInstallNote, handoff.wait)
-	_, err = waitForGitHubInstallation(ctx, client, cfg.baseURL, conv, handoff.wait)
+	instID, err := waitForGitHubInstallation(ctx, client, cfg.baseURL, conv, handoff.wait)
+	if instID > 0 {
+		a.githubInstallationID = strconv.FormatInt(instID, 10)
+	}
 	return err
 }
 
@@ -234,7 +238,7 @@ func (r *setupRun) githubClient() (*http.Client, error) {
 // operator.
 func (r *setupRun) completeGitHubApp(ctx context.Context) error {
 	a := r.a
-	if a.githubAppID == "" || (a.githubAppSlug != "" && a.githubClientID != "" && a.githubOwnerID != "" && a.githubOwnerType != "") {
+	if a.githubAppID == "" || (a.githubAppSlug != "" && a.githubClientID != "" && a.githubOwnerID != "" && a.githubOwnerType != "" && a.githubInstallationID != "") {
 		return nil
 	}
 	raw, err := a.githubPrivateKey()
@@ -249,7 +253,11 @@ func (r *setupRun) completeGitHubApp(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("%w: --github-private-key: %w", ErrInvalidOption, err)
 	}
-	token, err := githubAppJWT(key, a.githubAppID, r.s.now())
+	now := time.Now()
+	if r.s != nil {
+		now = r.s.now()
+	}
+	token, err := githubAppJWT(key, a.githubAppID, now)
 	if err != nil {
 		return err
 	}
@@ -310,9 +318,8 @@ func (r *setupRun) completeGitHubApp(ctx context.Context) error {
 }
 
 // completeGitHubAnswers fills the empty App answers from the App and its
-// installations as GitHub gives them, and returns what it filled. The owner is
-// the one of --github-owner-id, else the one of the only installation. With no
-// match it returns the installations that the operator chooses from.
+// installations as GitHub gives them, and returns what it filled. Only active
+// installations matching any supplied owner and installation IDs are candidates.
 func completeGitHubAnswers(a *answers, app githubApp, installations []githubInstallation) ([]string, []githubInstallation) {
 	var found []string
 	if a.githubAppSlug == "" && app.Slug != "" {
@@ -328,6 +335,7 @@ func completeGitHubAnswers(a *answers, app githubApp, installations []githubInst
 	for _, inst := range installations {
 		switch {
 		case inst.SuspendedAt != nil:
+		case a.githubInstallationID != "" && strconv.FormatInt(inst.ID, 10) != a.githubInstallationID:
 		case a.githubOwnerID != "" && strconv.FormatInt(inst.Account.ID, 10) != a.githubOwnerID:
 		default:
 			candidates = append(candidates, inst)
@@ -344,6 +352,9 @@ func completeGitHubAnswers(a *answers, app githubApp, installations []githubInst
 	if before.githubOwnerType == "" {
 		found = append(found, "owner type "+a.githubOwnerType)
 	}
+	if before.githubInstallationID == "" && a.githubInstallationID != "" {
+		found = append(found, "installation id "+a.githubInstallationID)
+	}
 	return found, nil
 }
 
@@ -351,6 +362,9 @@ func completeGitHubAnswers(a *answers, app githubApp, installations []githubInst
 func setGitHubOwner(a *answers, inst githubInstallation) {
 	a.githubOwnerID = firstNonEmpty(a.githubOwnerID, strconv.FormatInt(inst.Account.ID, 10))
 	a.githubOwnerType = firstNonEmpty(a.githubOwnerType, inst.Account.Type)
+	if inst.ID > 0 {
+		a.githubInstallationID = firstNonEmpty(a.githubInstallationID, strconv.FormatInt(inst.ID, 10))
+	}
 }
 
 // githubReadProblem says why a GitHub API read failed.

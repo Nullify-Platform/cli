@@ -78,7 +78,11 @@ func (s *settings) commandText(text string) string {
 		var flags string
 		switch {
 		case tool == "kubectl" && slices.Contains(clusterVerbs[tool], verb) && argument != "":
-			flags = flagText(missingFrom(rest, s.toolFlags("--context")))
+			toolFlags := s.toolFlags("--context")
+			if argument == "namespace" || argument == "ns" {
+				toolFlags = slices.DeleteFunc(toolFlags, func(f targetFlag) bool { return f.name == "--namespace" })
+			}
+			flags = flagText(missingFrom(rest, toolFlags))
 		case tool == "helm" && slices.Contains(clusterVerbs[tool], verb) && s.helmArgument(verb, argument):
 			flags = flagText(missingFrom(rest, s.toolFlags("--kube-context")))
 		case tool == "nullify selfhosted" && !slices.ContainsFunc(clusterFreeCommands, func(c string) bool { return strings.HasPrefix(strings.TrimSpace(rest), c) }):

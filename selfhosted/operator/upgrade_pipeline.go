@@ -453,10 +453,22 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 	keepsSchema := false
 	removeChart := func() {}
 	defer func() { removeChart() }()
+	var pendingLeaseHeld bool
+	var pendingConfirmed bool
+	var pendingHolder string
+	defer func() {
+		if pendingLeaseHeld {
+			_ = freeLock(context.WithoutCancel(ctx), k, pendingHolder, operationUpgrade)
+		}
+	}()
 	switch {
 	case o.resume:
 		if j, err = resumableJournal(ctx, k, operationUpgrade); err != nil {
 			return err
+		}
+		if o.backup.skipDatabases && !j.migrationsStarted() && !j.SkipDatabases {
+			return fmt.Errorf("%w: --backup-skip-databases with --resume is allowed only after the migrations started. "+
+				"Before the migrations start, end the upgrade and start a new one (nullify selfhosted maintenance status prints how)", ErrInvalidOption)
 		}
 		chart, err := resumeChart(ctx, k, j, src, o.cliVersion, o.release.chart.ref, o.release.allowDowngrade)
 		if err != nil {
@@ -467,9 +479,35 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		o.release.chart = chartSource{ref: chart.ref}
 		o.release.allowDowngrade = chart.downgrade
 		want = j.To
-		pending, err := freeForResume(ctx, k, j, o.release.timeout, o.apply, time.Now())
-		if err != nil || pending && !o.apply {
+		pendingRev, pendingRecord, err := checkForResume(ctx, k, j, o.release.timeout, time.Now())
+		if err != nil {
 			return err
+		}
+		if pendingRev != nil {
+			target := firstNonEmpty(j.ChartVersion, j.To)
+			if !o.apply {
+				_, _ = fmt.Fprintf(k.stdout, "dry run: %s, because the helm command of the earlier run was killed. With --apply, the CLI marks that revision failed in the record of helm, "+
+					"so that helm accepts an upgrade again, and then finishes the upgrade to chart %s. Nothing changed\n", pendingRev.describe(k), target)
+				return nil
+			}
+			if !o.yes {
+				_, _ = fmt.Fprintf(k.stdout, "Resume upgrade of release %s in namespace %s: mark %s failed and continue to chart %s. Type the release name (%s) to continue: ",
+					k.release, k.namespace, pendingRev.describe(k), firstNonEmpty(target, "unknown"), k.release)
+				if err := untilDone(ctx.Done(), func() error { return confirm(in, k.release) }); err != nil {
+					return err
+				}
+				pendingConfirmed = true
+			}
+			if !o.noMaintenance {
+				pendingHolder = holder
+				if _, err := acquireLease(ctx, k, holder, operationUpgrade, time.Now(), j.endedHolder()); err != nil {
+					return err
+				}
+				pendingLeaseHeld = true
+			}
+			if err := pendingRev.markFailed(ctx, k, pendingRecord); err != nil {
+				return err
+			}
 		}
 	case o.to != "":
 		target, err := resolveTarget(ctx, k, src, o.to, o.cliVersion)
@@ -662,7 +700,7 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 		if err := confirmDestructive(ctx, k, in, o.yes, o.confirmRelease, fmt.Sprintf("Upgrade release %s without a backup: when a migration fails, only your provider snapshots can return the data", k.release)); err != nil {
 			return err
 		}
-	} else if !o.yes {
+	} else if !o.yes && !pendingConfirmed {
 		_, _ = fmt.Fprintf(k.stdout, "Upgrade release %s in namespace %s to chart %s (%s): %s. Type the release name (%s) to continue: ",
 			k.release, k.namespace, firstNonEmpty(values.chartVersion, "unknown"), firstNonEmpty(j.Chart, o.release.chart.ref), strings.Join(o.steps(), ", "), k.release)
 		if err := untilDone(ctx.Done(), func() error { return confirm(in, k.release) }); err != nil {
@@ -701,8 +739,12 @@ func runUpgrade(ctx context.Context, k *kube, in io.Reader, o upgradeOptions, sr
 			return err
 		}
 	}
-	if _, err := acquireLease(ctx, k, holder, operationUpgrade, u.now(), j.endedHolder()); err != nil {
-		return err
+	if !pendingLeaseHeld {
+		if _, err := acquireLease(ctx, k, holder, operationUpgrade, u.now(), j.endedHolder()); err != nil {
+			return err
+		}
+	} else {
+		pendingLeaseHeld = false
 	}
 	var prior *journal
 	if o.resume {
