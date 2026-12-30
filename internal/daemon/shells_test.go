@@ -246,6 +246,23 @@ func TestShellsAreCapped(t *testing.T) {
 	}
 }
 
+func TestShellsKeepTheOrderInWhichTheyOpened(t *testing.T) {
+	s, _ := testShells(t)
+	want := []string{"3", "1", "2"}
+	for _, n := range want {
+		view := &screen{}
+		_, err := s.Open(shellKey{userID: "user-1", n: n}, view.emit, view.end)
+		require.NoError(t, err)
+	}
+
+	got := []string{}
+	for _, tab := range s.List("user-1") {
+		got = append(got, tab.Target)
+	}
+
+	require.Equal(t, want, got)
+}
+
 // Only a sandbox host opens a shell or the files of a session, whatever the
 // link asks for.
 func TestLinkHostSharesItsWorkspaceOnlyInASandbox(t *testing.T) {

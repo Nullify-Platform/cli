@@ -116,6 +116,10 @@ type instance struct {
 	notes   []string
 	// people holds the owner of each tab that a person opened.
 	people map[string]PersonTab
+	// opened holds the place of each tab in the order in which they opened, and
+	// places counts them.
+	opened map[string]int
+	places int
 
 	// opening lets one tab of a person open at a time.
 	opening sync.Mutex
@@ -281,7 +285,7 @@ func start(ctx context.Context, path, profile string, persistent bool, extra ...
 		}
 		return nil, err
 	}
-	run := &instance{cmd: cmd, profile: profile, persistent: persistent, exited: make(chan struct{}), people: map[string]PersonTab{}}
+	run := &instance{cmd: cmd, profile: profile, persistent: persistent, exited: make(chan struct{}), people: map[string]PersonTab{}, opened: map[string]int{}}
 	go func() {
 		_ = cmd.Wait()
 		close(run.exited)

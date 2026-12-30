@@ -107,7 +107,8 @@ func (s *shells) Open(key shellKey, emit func([]byte), ended func()) (agentlink.
 	return source, nil
 }
 
-// List returns the running shells of a person, by number.
+// List returns the running shells of a person, in the order in which they
+// opened.
 func (s *shells) List(userID string) []agentwire.ShellTab {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -119,7 +120,7 @@ func (s *shells) List(userID string) []agentwire.ShellTab {
 			sh.mu.Unlock()
 		}
 	}
-	slices.SortFunc(tabs, func(a, b agentwire.ShellTab) int { return strings.Compare(a.Target, b.Target) })
+	slices.SortFunc(tabs, func(a, b agentwire.ShellTab) int { return a.StartedAt.Compare(b.StartedAt) })
 	return tabs
 }
 

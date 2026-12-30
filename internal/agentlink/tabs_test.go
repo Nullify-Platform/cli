@@ -247,6 +247,28 @@ func TestPersonTabsLeaveTheAgentAlone(t *testing.T) {
 	}, 5*time.Second, 100*time.Millisecond)
 }
 
+// Chrome lists the tab that was used last first.
+func TestBrowserTabsKeepTheOrderInWhichTheyOpened(t *testing.T) {
+	ctx, browser, agent, first := openPersonal(t)
+	want := []string{agent, first}
+	for _, n := range []string{"3", "2"} {
+		_, page, err := browser.OpenPersonTab(ctx, agentbrowser.PersonTab{UserID: "owner", N: n})
+		require.ErrorIs(t, err, nil)
+		want = append(want, page)
+	}
+	_, _, err := browser.OpenPersonTab(ctx, agentbrowser.PersonTab{UserID: "owner", N: "1"})
+	require.ErrorIs(t, err, nil)
+
+	tabs, _, _, err := browser.Tabs(ctx)
+
+	require.ErrorIs(t, err, nil)
+	got := []string{}
+	for _, tab := range tabs {
+		got = append(got, tab.ID)
+	}
+	require.Equal(t, want, got)
+}
+
 // openPersonal returns a browser with a tab of "owner" beside the tab of the
 // agent.
 func openPersonal(t *testing.T) (ctx context.Context, browser *agentbrowser.Browser, agent, personal string) {

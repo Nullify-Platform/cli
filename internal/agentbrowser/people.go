@@ -23,7 +23,7 @@ type Tab struct {
 	Person PersonTab
 }
 
-// Tabs returns the open tabs and the tab that the agent uses. It returns none,
+// Tabs returns the open tabs, in the order in which they opened, and the tab that the agent uses. It returns none,
 // and does not start the browser, when the browser does not run.
 func (b *Browser) Tabs(ctx context.Context) (tabs []Tab, agent string, running bool, err error) {
 	run := b.running()
@@ -60,6 +60,7 @@ func (b *Browser) OpenPersonTab(ctx context.Context, tab PersonTab) (port int, p
 			return run.port, id, run.conn.Call(ctx, "", "Target.activateTarget", map[string]string{"targetId": id}, nil)
 		}
 	}
+	run.order(pages)
 
 	var opened struct {
 		TargetID string `json:"targetId"`
@@ -70,6 +71,7 @@ func (b *Browser) OpenPersonTab(ctx context.Context, tab PersonTab) (port int, p
 	run.mu.Lock()
 	run.people[opened.TargetID] = tab
 	run.mu.Unlock()
+	run.order([]cdp.Page{{ID: opened.TargetID}})
 	return run.port, opened.TargetID, nil
 }
 
@@ -122,7 +124,23 @@ func (r *instance) pages(ctx context.Context) ([]cdp.Page, map[string]PersonTab,
 	if err != nil {
 		return nil, nil, err
 	}
-	return pages, r.adopt(pages), nil
+	people := r.adopt(pages)
+	r.order(pages)
+	return pages, people, nil
+}
+
+// order sorts pages by the time at which they opened. The list of Chrome has the
+// tab that was used last first, so tabs that are new to it count from its end.
+func (r *instance) order(pages []cdp.Page) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, p := range slices.Backward(pages) {
+		if _, known := r.opened[p.ID]; !known {
+			r.places++
+			r.opened[p.ID] = r.places
+		}
+	}
+	slices.SortFunc(pages, func(a, b cdp.Page) int { return r.opened[a.ID] - r.opened[b.ID] })
 }
 
 // adopt returns the owner of each tab of a person. It gives a tab that the page
