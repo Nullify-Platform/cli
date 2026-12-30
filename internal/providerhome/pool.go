@@ -21,7 +21,7 @@ func ValidatePoolNames(agent string, names []string) error {
 
 	seen := make(map[string]bool, len(names))
 	for _, name := range names {
-		if name == "default" || name == "auto" || !validName.MatchString(name) || seen[name] {
+		if name == "default" || !validName.MatchString(name) || seen[name] {
 			return fmt.Errorf("invalid or duplicate %s subscription profile", agent)
 		}
 		seen[name] = true

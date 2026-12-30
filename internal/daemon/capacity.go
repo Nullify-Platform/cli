@@ -13,13 +13,17 @@ import (
 )
 
 type subscriptionCache struct {
-	mu      sync.Mutex
+	mu        sync.Mutex
+	byBackend map[string]*backendCapacity
+}
+
+type backendCapacity struct {
 	loading bool
 	next    time.Time
 	rows    []agentwire.SubscriptionCapacity
 }
 
-// SubscriptionCapacity refreshes in the background so a provider cannot stall a heartbeat.
+// SubscriptionCapacity refreshes each backend separately so slow checks do not delay other backends.
 func (h *LinkHost) SubscriptionCapacity(ctx context.Context) []agentwire.SubscriptionCapacity {
 	if h.s.guest != nil || h.config == nil {
 		return nil
@@ -28,43 +32,50 @@ func (h *LinkHost) SubscriptionCapacity(ctx context.Context) []agentwire.Subscri
 	if err != nil || cfg.SubscriptionUsageCLI == "" {
 		return nil
 	}
-	var current []agentlink.SubscriptionSelection
-	backends := []string{"claude-code", "codex"}
-	for _, backend := range backends {
+
+	var rows []agentwire.SubscriptionCapacity
+	for _, backend := range []string{"claude-code", "codex"} {
 		sel, err := h.store.SubscriptionSelection(cfg, h.instance, backend)
-		if err != nil {
-			return nil
+		if err != nil || len(sel.Profiles) == 0 {
+			continue
 		}
-		current = append(current, sel)
+		rows = append(rows, h.capacity.report(ctx, cfg.SubscriptionUsageCLI, backend, sel)...)
 	}
-	cache := &h.capacity
+	return rows
+}
+
+func (cache *subscriptionCache) report(ctx context.Context, helper, backend string, sel agentlink.SubscriptionSelection) []agentwire.SubscriptionCapacity {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	if !cache.loading && !time.Now().Before(cache.next) {
-		cache.loading = true
+	if cache.byBackend == nil {
+		cache.byBackend = make(map[string]*backendCapacity)
+	}
+	entry := cache.byBackend[backend]
+	if entry == nil {
+		entry = &backendCapacity{}
+		cache.byBackend[backend] = entry
+	}
+	if !entry.loading && !time.Now().Before(entry.next) {
+		entry.loading = true
 		go func() {
-			check, cancel := context.WithTimeout(providerhome.WithUsageCLI(ctx, cfg.SubscriptionUsageCLI), 90*time.Second)
+			check, cancel := context.WithTimeout(providerhome.WithUsageCLI(ctx, helper), 90*time.Second)
 			defer cancel()
-			var rows []agentwire.SubscriptionCapacity
-			for i, backend := range backends {
-				if len(current[i].Profiles) > 0 {
-					rows = append(rows, providerhome.LoadCapacity(check, backend, current[i].Profiles)...)
-				}
-			}
+			rows := providerhome.LoadCapacity(check, backend, sel.Profiles)
+
 			cache.mu.Lock()
 			defer cache.mu.Unlock()
-			cache.loading = false
+			entry.loading = false
 			if ctx.Err() == nil {
-				cache.rows = rows
-				cache.next = time.Now().Add(3 * time.Minute)
+				entry.rows = rows
+				entry.next = time.Now().Add(3 * time.Minute)
 			}
 		}()
 	}
+
 	var rows []agentwire.SubscriptionCapacity
-	for _, row := range cache.rows {
-		i := slices.Index(backends, row.AgentBackend)
-		if i >= 0 && slices.Contains(current[i].Profiles, row.Profile) {
-			row.Selected = current[i].Selected == row.Profile
+	for _, row := range entry.rows {
+		if slices.Contains(sel.Profiles, row.Profile) {
+			row.Selected = sel.Selected == row.Profile
 			rows = append(rows, row)
 		}
 	}
@@ -77,16 +88,19 @@ func (h *LinkHost) availableProfiles(backend string, names []string) ([]string, 
 	var best []string
 	percent := 0
 	now := time.Now()
-	for _, row := range h.capacity.rows {
-		if row.AgentBackend != backend || !slices.Contains(names, row.Profile) || !row.Available(now) {
-			continue
-		}
-		if *row.RemainingPercent > percent {
-			best = nil
-			percent = *row.RemainingPercent
-		}
-		if *row.RemainingPercent == percent {
-			best = append(best, row.Profile)
+	entry := h.capacity.byBackend[backend]
+	if entry != nil {
+		for _, row := range entry.rows {
+			if row.AgentBackend != backend || !slices.Contains(names, row.Profile) || !row.Available(now) {
+				continue
+			}
+			if *row.RemainingPercent > percent {
+				best = nil
+				percent = *row.RemainingPercent
+			}
+			if *row.RemainingPercent == percent {
+				best = append(best, row.Profile)
+			}
 		}
 	}
 	if len(best) == 0 {
