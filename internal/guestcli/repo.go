@@ -136,7 +136,9 @@ type repository struct {
 	name     string
 }
 
-func (r repository) path() string { return "/git/" + r.provider + "/" + r.name + ".git" }
+func (r repository) path() string {
+	return (&url.URL{Path: "/git/" + r.provider + "/" + r.name + ".git"}).EscapedPath()
+}
 
 // repository reads owner/repo or the address of a repository. The provider
 // comes from the flag, then the address, then the connected Git provider.
@@ -145,8 +147,16 @@ func (c *client) repository(ctx context.Context, address, provider string) (repo
 	if rest, ok := strings.CutPrefix(name, "git/"); ok && loopbackHost(host) {
 		host, name, _ = strings.Cut(rest, "/")
 	}
+	azure, isAzure := azureAddress(host, name)
+	if isAzure {
+		if provider != "" && provider != "azure" {
+			return repository{}, fmt.Errorf("%w: %s is in Azure DevOps, not in %s", ErrInput, address, provider)
+		}
+		provider, name = "azure", azure.project+"/"+azure.name
+	}
 	name = strings.TrimSuffix(strings.Trim(name, "/"), ".git")
-	if strings.Count(name, "/") == 0 || strings.Contains(address, "..") || strings.ContainsAny(name, " ?#%\\") {
+	if strings.Count(name, "/") == 0 || strings.Contains(address, "..") || strings.Contains(name, "..") || strings.ContainsAny(name, "?#%\\") ||
+		(!isAzure && strings.HasSuffix(strings.ToLower(host), azureCloud)) {
 		return repository{}, fmt.Errorf("%w: name the repository as owner/repo", ErrInput)
 	}
 	for _, known := range []string{"github", "gitlab", "bitbucket", "azure"} {
@@ -168,6 +178,11 @@ func (c *client) repository(ctx context.Context, address, provider string) (repo
 		}
 		provider = git.Providers[0]
 	}
+	if isAzure {
+		if err := c.checkAzureOrganisation(ctx, azure); err != nil {
+			return repository{}, err
+		}
+	}
 	return repository{provider: url.PathEscape(provider), name: name}, nil
 }
 
@@ -178,6 +193,9 @@ func splitAddress(address string) (string, string) {
 		return u.Host, strings.TrimPrefix(u.Path, "/")
 	}
 	if host, name, ok := strings.Cut(address, ":"); ok {
+		if plain, err := url.PathUnescape(name); err == nil {
+			name = plain
+		}
 		return host[strings.LastIndex(host, "@")+1:], name
 	}
 	if host, name, _ := strings.Cut(address, "/"); strings.Contains(host, ".") && strings.Contains(name, "/") {

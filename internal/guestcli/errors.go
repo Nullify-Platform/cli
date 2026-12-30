@@ -44,6 +44,7 @@ var (
 
 const (
 	codeApprovalRequired = "approval_required"
+	codeApprovalUnusable = "approval_unusable"
 	codeDisconnected     = "integration_disconnected"
 	codeSessionInactive  = "session_inactive"
 
@@ -51,8 +52,8 @@ const (
 )
 
 // refusal is the error body of the gateway. The tool routes put the sentence
-// in error. The git and provider routes put a code there and the sentence in
-// message.
+// in error and the code in context. The git and provider routes put the code
+// in error and the sentence in message.
 type refusal struct {
 	code     string
 	sentence string
@@ -62,6 +63,9 @@ func readRefusal(resp response) refusal {
 	var body struct {
 		Error   any    `json:"error"`
 		Message string `json:"message"`
+		Context struct {
+			Code string `json:"code"`
+		} `json:"context"`
 	}
 	text := strings.TrimSpace(string(resp.body))
 	if err := json.Unmarshal(resp.body, &body); err == nil {
@@ -70,7 +74,7 @@ func readRefusal(resp response) refusal {
 			return refusal{code: code, sentence: body.Message}
 		}
 		if code != "" {
-			return refusal{sentence: code}
+			return refusal{code: body.Context.Code, sentence: code}
 		}
 	}
 	if text == "" {
@@ -95,6 +99,8 @@ func refusalKind(resp response, code string, read bool) error {
 		return ErrApprovalRequired
 	case code == codeDisconnected:
 		return ErrNotConnected
+	case code == codeApprovalUnusable:
+		return ErrUnknownResult
 	case resp.status == http.StatusUnauthorized, code == codeSessionInactive:
 		return ErrNoSession
 	case resp.status == http.StatusTooManyRequests, rateLimited(resp):

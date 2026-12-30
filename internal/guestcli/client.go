@@ -302,9 +302,6 @@ func (c *client) post(ctx context.Context, in call) (toolReply, error) {
 	if err != nil {
 		return toolReply{}, err
 	}
-	if resp.status == http.StatusForbidden && in.approvalID != "" {
-		return toolReply{Status: codeApprovalRequired, ApprovalRequired: true, ApprovalID: in.approvalID, Message: readRefusal(resp).sentence}, nil
-	}
 	if !resp.ok() {
 		return toolReply{}, statusError(resp, in.read)
 	}

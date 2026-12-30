@@ -82,6 +82,7 @@ func TestGuestCommands(t *testing.T) {
 	catalog := []reply{ok(catalogJSON)}
 	const find, write = "POST /tools/find_things", "POST /tools/write_thing"
 	const pulls = "/provider/github/repos/o/r/pulls"
+	const azure = "_apis/git/repositories/7/"
 	waiting := ok(`{"toolName":"write_thing","status":"approval_required","approvalRequired":true,"approvalId":"ap1","message":"Ada must approve."}`)
 	const next = `nullify tools call 'write_thing' --args '{"title":"it'\''s"}' --approval-id 'ap1' --wait`
 
@@ -154,10 +155,23 @@ func TestGuestCommands(t *testing.T) {
 				write + ` {"arguments":{"title":"it's"},"approvalId":"ap1"}`},
 			stdout: `{"tool":"write_thing","status":"ok","output":"done"}` + "\n"},
 		{name: "an approval that is not given yet", args: []string{"tools", "call", "write_thing", "--args", `{"title":"it's"}`, "--approval-id", "ap1"},
-			replies:  map[string][]reply{"GET /tools": catalog, write: {{status: 403, body: `{"status":"PERMISSION_DENIED","error":"Not approved."}`}}},
+			replies:  map[string][]reply{"GET /tools": catalog, write: {ok(`{"toolName":"write_thing","status":"approval_required","approvalRequired":true,"approvalId":"ap1","message":"Not approved."}`)}},
 			requests: []string{"GET /tools", write + ` {"arguments":{"title":"it's"},"approvalId":"ap1"}`},
 			stdout:   `{"tool":"write_thing","status":"approval_required","approvalId":"ap1","message":"Not approved.","continue":"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(next) + `"}` + "\n",
 			want:     ErrApprovalRequired},
+		{name: "a denied approval ends the wait", args: []string{"tickets", "write_thing", "--title", "it's", "--wait=30s"},
+			replies: map[string][]reply{"GET /tools": catalog, write: {waiting, {status: 403, body: `{"status":"PERMISSION_DENIED","error":"Ada said no.","context":{"code":"approval_denied"}}`}, ok(`{"status":"ok"}`)}},
+			requests: []string{"GET /tools", write + ` {"arguments":{"title":"it's"}}`,
+				write + ` {"arguments":{"title":"it's"},"approvalId":"ap1"}`}, want: ErrNotAllowed},
+		{name: "a used approval", args: []string{"tools", "call", "write_thing", "--args", `{"title":"a"}`, "--approval-id", "ap1", "--wait=30s"},
+			replies:  map[string][]reply{"GET /tools": catalog, write: {{status: 403, body: `{"status":"PERMISSION_DENIED","error":"Already used.","context":{"code":"approval_unusable"}}`}}},
+			requests: []string{"GET /tools", write + ` {"arguments":{"title":"a"},"approvalId":"ap1"}`}, want: ErrUnknownResult},
+		{name: "a product that was disconnected", args: []string{"tickets", "write_thing", "--title", "a"},
+			replies:  map[string][]reply{"GET /tools": catalog, write: {{status: 403, body: `{"status":"PERMISSION_DENIED","error":"Connect it.","context":{"code":"integration_disconnected"}}`}}},
+			requests: []string{"GET /tools", write + ` {"arguments":{"title":"a"}}`}, want: ErrNotConnected},
+		{name: "a session that ended during a call", args: []string{"tickets", "write_thing", "--title", "a"},
+			replies:  map[string][]reply{"GET /tools": catalog, write: {{status: 403, body: `{"status":"PERMISSION_DENIED","error":"It ended.","context":{"code":"session_inactive"}}`}}},
+			requests: []string{"GET /tools", write + ` {"arguments":{"title":"a"}}`}, want: ErrNoSession},
 		{name: "a refused call", args: []string{"tickets", "write_thing", "--title", "a"},
 			replies:  map[string][]reply{"GET /tools": catalog, write: {{status: 403, body: `{"status":"PERMISSION_DENIED","error":"Ask an admin."}`}}},
 			requests: []string{"GET /tools", write + ` {"arguments":{"title":"a"}}`}, want: ErrNotAllowed},
@@ -202,6 +216,35 @@ func TestGuestCommands(t *testing.T) {
 		{name: "gh says that there are more pages", args: []string{"gh", "api", "repos/o/r/pulls"},
 			replies:  map[string][]reply{"GET " + pulls: {{status: 200, header: map[string]string{"Link": `<https://api.example.com/x?page=2>; rel="next"`}, body: `[]`}}},
 			requests: []string{"GET " + pulls}, stdout: "[]\n", stderr: "There are more results. Run: nullify gh api 'repos/o/r/pulls?page=2' -X GET\n"},
+		{name: "gh reads the next pages of Bitbucket", args: []string{"gh", "api", "repositories/w/r/refs", "--provider", "bitbucket", "--paginate"},
+			replies: map[string][]reply{
+				"GET /provider/bitbucket/repositories/w/r/refs":        {ok(`{"values":[1],"next":"https://api.example.com/2.0/repositories/w/r/refs?page=2"}`)},
+				"GET /provider/bitbucket/repositories/w/r/refs?page=2": {ok(`{"values":[2]}`)}},
+			requests: []string{"GET /provider/bitbucket/repositories/w/r/refs", "GET /provider/bitbucket/repositories/w/r/refs?page=2"},
+			stdout:   `[{"values":[1],"next":"https://api.example.com/2.0/repositories/w/r/refs?page=2"},{"values":[2]}]` + "\n"},
+		{name: "gh reads the next pages of Azure with the token", args: []string{"gh", "api", azure + "refs?api-version=7.1", "--provider", "azure", "--paginate"},
+			replies: map[string][]reply{
+				"GET /provider/azure/" + azure + "refs?api-version=7.1":                       {{status: 200, header: map[string]string{"X-MS-ContinuationToken": "a b"}, body: `{"value":[1]}`}},
+				"GET /provider/azure/" + azure + "refs?api-version=7.1&continuationToken=a+b": {ok(`{"value":[2]}`)}},
+			requests: []string{"GET /provider/azure/" + azure + "refs?api-version=7.1", "GET /provider/azure/" + azure + "refs?api-version=7.1&continuationToken=a+b"},
+			stdout:   `[{"value":[1]},{"value":[2]}]` + "\n"},
+		{name: "gh skips the items of Azure that it has", args: []string{"gh", "api", azure + "pullrequests?$top=2", "--provider", "azure", "--paginate"},
+			replies: map[string][]reply{
+				"GET /provider/azure/" + azure + "pullrequests?%24top=2":           {ok(`{"value":[1,2]}`)},
+				"GET /provider/azure/" + azure + "pullrequests?%24skip=2&%24top=2": {ok(`{"value":[3]}`)}},
+			requests: []string{"GET /provider/azure/" + azure + "pullrequests?%24top=2", "GET /provider/azure/" + azure + "pullrequests?%24skip=2&%24top=2"},
+			stdout:   `[{"value":[1,2]},{"value":[3]}]` + "\n"},
+		{name: "gh names the skip of Azure commits", args: []string{"gh", "api", azure + "commits?searchCriteria.$top=1", "--provider", "azure", "--paginate"},
+			replies: map[string][]reply{
+				"GET /provider/azure/" + azure + "commits?searchCriteria.%24top=1":                          {ok(`{"value":[1]}`)},
+				"GET /provider/azure/" + azure + "commits?searchCriteria.%24skip=1&searchCriteria.%24top=1": {ok(`{"value":[]}`)}},
+			requests: []string{"GET /provider/azure/" + azure + "commits?searchCriteria.%24top=1", "GET /provider/azure/" + azure + "commits?searchCriteria.%24skip=1&searchCriteria.%24top=1"},
+			stdout:   `[{"value":[1]},{"value":[]}]` + "\n"},
+		{name: "gh stops at a denied approval", args: []string{"gh", "api", "repos/o/r/pulls", "--body", `{"a":1}`, "--wait=30s"},
+			replies: map[string][]reply{"POST " + pulls: {{status: 403, header: map[string]string{approvalHeader: "ap2"}, body: `{"error":"approval_required","message":"Ada must approve."}`},
+				{status: 403, header: map[string]string{approvalHeader: "ap2"}, body: `{"error":"approval_denied","message":"Ada said no."}`}, ok(`{}`)}},
+			requests: []string{"POST " + pulls + ` {"a":1}`, "POST " + pulls + ` ap2{"a":1}`},
+			stdout:   `{"error":"approval_denied","message":"Ada said no."}` + "\n", want: ErrNotAllowed},
 		{name: "gh posts fields with their type", args: []string{"gh", "api", "repos/o/r/pulls", "-f", "title=1", "-F", "draft=true", "-F", "body=@-"}, stdin: "text",
 			replies:  map[string][]reply{"POST " + pulls: {{status: 201, body: `{"id":1}`}}},
 			requests: []string{"POST " + pulls + ` {"body":"text","draft":true,"title":"1"}`}, stdout: `{"id":1}` + "\n"},
@@ -296,7 +339,17 @@ func TestExitCodes(t *testing.T) {
 }
 
 func TestRepositoryAddress(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, catalogJSON) }))
+	mux := http.NewServeMux()
+	serve := func(pattern, body string) {
+		mux.HandleFunc("GET "+pattern, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) })
+	}
+	serve("/tools", catalogJSON)
+	serve("/provider/azure/p/_apis/git/repositories/r", `{"webUrl":"https://dev.azure.com/Acme/p/_git/r"}`)
+	serve("/provider/azure/r/_apis/git/repositories/r", `{"webUrl":"https://acme.visualstudio.com/_git/r"}`)
+	serve("/provider/azure/My%20Project/_apis/git/repositories/a%20repo", `{"webUrl":"https://dev.azure.com/acme/My%20Project/_git/a%20repo"}`)
+	serve("/provider/azure/p/_apis/git/repositories/own", `{"webUrl":"https://tfs.example.com/tfs/Main/p/_git/own"}`)
+	serve("/provider/azure/p/_apis/git/repositories/silent", `{}`)
+	server := httptest.NewServer(mux)
 	defer server.Close()
 	tests := []struct {
 		address  string
@@ -312,6 +365,24 @@ func TestRepositoryAddress(t *testing.T) {
 		{address: "git@github.com:o/r.git", path: "/git/github/o/r.git"},
 		{address: "ssh://git@github.com/o/r.git", path: "/git/github/o/r.git"},
 		{address: "http://127.0.0.1:1/git/gitlab/o/r.git", path: "/git/gitlab/o/r.git"},
+		{address: "https://dev.azure.com/acme/p/_git/r", path: "/git/azure/p/r.git"},
+		{address: "https://acme@dev.azure.com/acme/p/_git/r?path=/a", path: "/git/azure/p/r.git"},
+		{address: "https://dev.azure.com/acme/_git/r", path: "/git/azure/r/r.git"},
+		{address: "https://dev.azure.com/acme/My%20Project/_git/a%20repo", path: "/git/azure/My%20Project/a%20repo.git"},
+		{address: "https://acme.visualstudio.com/p/_git/r", path: "/git/azure/p/r.git"},
+		{address: "https://acme.visualstudio.com/DefaultCollection/p/_git/r", path: "/git/azure/p/r.git"},
+		{address: "https://acme.visualstudio.com/_git/r", path: "/git/azure/r/r.git"},
+		{address: "git@ssh.dev.azure.com:v3/acme/p/r", path: "/git/azure/p/r.git"},
+		{address: "git@ssh.dev.azure.com:v3/acme/My%20Project/a%20repo", path: "/git/azure/My%20Project/a%20repo.git"},
+		{address: "https://tfs.example.com/tfs/Main/p/_git/own", path: "/git/azure/p/own.git"},
+		{address: "http://127.0.0.1:1/git/azure/My%20Project/a%20repo.git", path: "/git/azure/My%20Project/a%20repo.git"},
+		{address: "https://dev.azure.com/other/p/_git/r", want: ErrNotAllowed},
+		{address: "git@ssh.dev.azure.com:v3/other/p/r", want: ErrNotAllowed},
+		{address: "https://tfs.example.com/tfs/Other/p/_git/own", want: ErrNotAllowed},
+		{address: "https://dev.azure.com/acme/p/_git/silent", want: ErrFailed},
+		{address: "https://dev.azure.com/acme/p/_git/missing", want: ErrInput},
+		{address: "https://dev.azure.com/acme/p/_git/r", provider: "github", want: ErrInput},
+		{address: "https://dev.azure.com/acme/p/r", want: ErrInput},
 		{address: "r", want: ErrInput},
 		{address: "../o/r", want: ErrInput},
 	}

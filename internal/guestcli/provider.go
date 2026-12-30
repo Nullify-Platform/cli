@@ -252,7 +252,7 @@ func (f *providerFlags) run(cmd *cobra.Command, c *client, req providerRequest) 
 
 	pages := [][]byte{resp.body}
 	size := len(resp.body)
-	next := nextQuery(resp.header)
+	next := f.nextQuery(req, resp)
 	for f.paginate && req.http.read && next != "" && next != req.query && size < f.maxBytes {
 		req.query = next
 		if resp, err = f.send(cmd, c, req); err == nil && !resp.ok() {
@@ -263,7 +263,7 @@ func (f *providerFlags) run(cmd *cobra.Command, c *client, req providerRequest) 
 		}
 		pages = append(pages, resp.body)
 		size += len(resp.body)
-		next = nextQuery(resp.header)
+		next = f.nextQuery(req, resp)
 	}
 	if printErr := f.print(cmd, joinPages(pages)); printErr != nil {
 		return printErr
@@ -283,7 +283,7 @@ func (f *providerFlags) print(cmd *cobra.Command, body []byte) error {
 }
 
 func needsApproval(resp response) bool {
-	return resp.status == http.StatusForbidden && (resp.header.Get(approvalHeader) != "" || readRefusal(resp).code == codeApprovalRequired)
+	return resp.status == http.StatusForbidden && readRefusal(resp).code == codeApprovalRequired
 }
 
 // command returns the command line that sends req again.
@@ -311,15 +311,32 @@ func (f *providerFlags) command(req providerRequest, approvalID string) string {
 	return strings.Join(parts, " ")
 }
 
-// nextQuery returns the query of the next page. The gateway serves the path
-// that was asked for, and the link of a provider can name the same
-// repository by its number, so only the query is used.
-func nextQuery(header http.Header) string {
-	match := nextLink.FindStringSubmatch(strings.Join(header.Values("Link"), ", "))
+// nextQuery returns the query of the page after resp, or nothing after the
+// last page. The gateway serves the path that was asked for, and the link of
+// a provider can name the same repository by its number, so only the query is
+// used.
+func (f *providerFlags) nextQuery(req providerRequest, resp response) string {
+	switch f.provider {
+	case "bitbucket":
+		var page struct {
+			Next string `json:"next"`
+		}
+		if err := json.Unmarshal(resp.body, &page); err != nil {
+			return ""
+		}
+		return linkQuery(page.Next)
+	case "azure":
+		return azureNextQuery(req, resp)
+	}
+	match := nextLink.FindStringSubmatch(strings.Join(resp.header.Values("Link"), ", "))
 	if match == nil {
 		return ""
 	}
-	u, err := url.Parse(match[1])
+	return linkQuery(match[1])
+}
+
+func linkQuery(link string) string {
+	u, err := url.Parse(link)
 	if err != nil {
 		return ""
 	}
