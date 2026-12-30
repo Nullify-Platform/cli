@@ -47,8 +47,8 @@ type nullifyDriver struct {
 	texts   map[string]string
 	actions map[string]bool
 	stopped bool
-	// turning is set while the agent works on a message.
-	turning bool
+	// working holds the request id of each message that the agent works on.
+	working map[string]bool
 	err     error
 }
 
@@ -81,6 +81,7 @@ func newNullifyChat(open NullifyAgentFactory, start NullifyStart, host *processH
 		done:    make(chan struct{}),
 		texts:   map[string]string{},
 		actions: map[string]bool{},
+		working: map[string]bool{},
 	}
 }
 
@@ -123,32 +124,49 @@ func (d *nullifyDriver) Send(ctx context.Context, text, model string) error {
 	d.mu.Unlock()
 	d.r.Update(agentwire.SessionUpdate{SessionUpdate: agentwire.UpdateUserMessage, Content: &agentwire.ContentBlock{Type: "text", Text: text}})
 	d.r.Output("\n> " + text + "\n")
+	requestID := ulid.Make().String()
+	d.work(requestID)
 	if d.hooks != nil {
 		sent, notices, err := d.hooks.Submit(ctx, text)
 		d.notices(notices)
 		if err != nil {
 			d.notice(ReasonNotice, chat.Sentence(err.Error()))
+			d.rest(requestID)
 			return err
 		}
 		text = sent
 	}
-	d.turn(true)
-	if err := d.agent.SendMessage(ctx, chat.Message{RequestID: ulid.Make().String(), Text: text, ModelID: model}); err != nil {
-		d.turn(false)
+	if err := d.agent.SendMessage(ctx, chat.Message{RequestID: requestID, Text: text, ModelID: model}); err != nil {
+		d.rest(requestID)
 		return err
 	}
 	return nil
 }
 
-func (d *nullifyDriver) turn(on bool) {
+// work records that the agent works on the message requestID.
+func (d *nullifyDriver) work(requestID string) {
 	d.mu.Lock()
-	d.turning = on
+	d.working[requestID] = true
 	d.mu.Unlock()
-	d.r.Turn(func() bool {
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		return !d.turning
-	})
+	d.r.Turn(d.waits)
+}
+
+// rest records that the agent ended the message requestID. Nullify sends some
+// failures with no id, and these end each message.
+func (d *nullifyDriver) rest(requestID string) {
+	d.mu.Lock()
+	delete(d.working, requestID)
+	if requestID == "" {
+		clear(d.working)
+	}
+	d.mu.Unlock()
+	d.r.Turn(d.waits)
+}
+
+func (d *nullifyDriver) waits() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.working) == 0
 }
 
 // PID is the pid of the process host that runs the agent's commands, or 0
@@ -271,7 +289,7 @@ func (d *nullifyDriver) response(fr chat.ResponseFrame) {
 		d.r.Output(delta)
 	}
 	if fr.Status == chat.StatusInProgress {
-		d.turn(true)
+		d.work(fr.RequestID)
 		return
 	}
 	d.endTurn(fr.RequestID)
@@ -286,7 +304,7 @@ func (d *nullifyDriver) endTurn(requestID string) {
 	if d.hooks != nil {
 		d.notices(d.hooks.Stop(d.ctx))
 	}
-	d.turn(false)
+	d.rest(requestID)
 }
 
 func (d *nullifyDriver) pendingAction(fr chat.PendingActionFrame) {

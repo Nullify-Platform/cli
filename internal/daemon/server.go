@@ -448,6 +448,9 @@ func (s *Server) loadExistingSessions() error {
 			info.Name = entry.Name()
 			_ = j.InitState(info)
 		}
+		if info.AwaitsMessage != nil {
+			_ = j.UpdateInfo(func(si *SessionInfo) { si.AwaitsMessage = nil })
+		}
 
 		acp, err := OpenJournal(s.acpDir(), entry.Name(), s.epoch, s.ringCap)
 		if err != nil {

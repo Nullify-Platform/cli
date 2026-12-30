@@ -121,6 +121,7 @@ func TestARestartKeepsOnlyTheAgentThatRuns(t *testing.T) {
 			require.NoError(t, sess.journal.UpdateInfo(func(info *SessionInfo) {
 				info.Status = StatusRunning
 				info.setPID(agent.Process.Pid)
+				info.AwaitsMessage = new(true)
 				tt.change(info)
 			}))
 
@@ -131,6 +132,7 @@ func TestARestartKeepsOnlyTheAgentThatRuns(t *testing.T) {
 			info, err := second.GetSession("work-1")
 			require.NoError(t, err)
 			require.Equal(t, tt.wantStatus, info.Status)
+			require.Nil(t, info.AwaitsMessage)
 			require.NoError(t, second.StopSession("work-1", false))
 
 			info, err = second.GetSession("work-1")
