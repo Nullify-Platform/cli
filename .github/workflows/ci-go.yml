@@ -17,7 +17,7 @@ on:
       - spec/**
 run-name: CI Go by @${{ github.actor }} ${{ github.sha }}
 jobs:
-  build-test:
+  cli:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -70,10 +70,26 @@ jobs:
         run: make unit
       - name: Build an offline npm project with Buildx secrets
         run: go test -count=1 -timeout=3m -run '^TestIntegrationPackageDockerBuild$' ./cmd/cli/cmd
+
+  selfhosted:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
       - name: test selfhosted
         run: |
           go -C selfhosted vet ./...
           go -C selfhosted test -timeout=20m -skip TestIntegration ./...
+
+  integration:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
       - name: read and restore the licence state on PostgreSQL
         run: go -C selfhosted test -count=1 -timeout=8m -run '^TestIntegration(LicenseStateMerge|DatabaseContent|DumpTarget|SandboxStarts)$' ./operator/
       - name: install Helm 3 and Helm 4
@@ -109,3 +125,19 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             echo "::warning::$(echo "$skipped" | wc -l) tests did not run: they need the Nullify chart (see the job summary)"
           fi
+
+  build-test:
+    needs: [cli, selfhosted, integration]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require every job to pass
+        env:
+          CLI: ${{ needs.cli.result }}
+          SELFHOSTED: ${{ needs.selfhosted.result }}
+          INTEGRATION: ${{ needs.integration.result }}
+        run: |
+          echo "cli=$CLI selfhosted=$SELFHOSTED integration=$INTEGRATION"
+          test "$CLI" = success
+          test "$SELFHOSTED" = success
+          test "$INTEGRATION" = success
