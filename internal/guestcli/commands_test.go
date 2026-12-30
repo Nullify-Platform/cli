@@ -284,6 +284,8 @@ func TestGuestCommands(t *testing.T) {
 
 			stdout, stderr, err := runGuest(t, server.URL, tt.stdin, tt.args...)
 
+			g.mu.Lock()
+			defer g.mu.Unlock()
 			require.ErrorIs(t, err, tt.want)
 			require.Equal(t, tt.requests, g.requests)
 			require.Equal(t, tt.stdout, stdout)
