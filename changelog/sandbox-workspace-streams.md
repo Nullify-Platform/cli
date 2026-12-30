@@ -8,4 +8,5 @@
 - A web page that hangs no longer holds up the other live views and commands of a session while a person clicks or types in it.
 - An agent host in a sandbox runs one session only. Before, a command in the sandbox could start a second session, and that ended the live view of the first.
 - A browser session opens its first page at once on a Linux machine whose login keyring is locked. Before, the page stayed blank for about 25 seconds.
+- What a person types into a terminal in the first moment after it opens is no longer lost.
 - When a session or the agent host stops, it waits until every process that the session started has ended.

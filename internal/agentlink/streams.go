@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,6 +49,11 @@ const (
 	// maxEarlyFrames is how many viewer frames wait for a source that still
 	// starts, such as the size of a terminal.
 	maxEarlyFrames = 64
+
+	// heldFor is how long viewer frames wait for the stream.open of their
+	// run, and maxHeldStreams is how many streams they wait for.
+	heldFor        = 5 * time.Second
+	maxHeldStreams = 64
 )
 
 // closeRepeats are the waits before the close of a run goes out again. Nullify drops a close that comes before the first viewer joined,
@@ -62,6 +68,9 @@ type streamMux struct {
 	// runs holds the last run of each stream, also after the run stopped.
 	runs     map[string]*streamRun
 	runOrder []string
+	// held keeps the viewer frames that came before the stream.open of their
+	// run: Nullify sends the two on separate paths.
+	held map[string]heldFrames
 
 	// The backoff that rate_limited errors from Nullify set on every stream.
 	limitedAt   time.Time
@@ -74,12 +83,41 @@ type streamMux struct {
 // frames per connection.
 type streamRun struct {
 	epoch int64
-	mu    sync.Mutex
-	input *inputOrder
+	// opening is true from the claim of the run until its stream takes frames.
+	opening bool
+	mu      sync.Mutex
+	input   *inputOrder
+}
+
+type heldFrames struct {
+	since  time.Time
+	frames []agentwire.StreamFrame
 }
 
 func newStreamMux(l *Link) *streamMux {
-	return &streamMux{l: l, streams: map[string]*stream{}, runs: map[string]*streamRun{}}
+	return &streamMux{l: l, streams: map[string]*stream{}, runs: map[string]*streamRun{}, held: map[string]heldFrames{}}
+}
+
+// hold keeps a viewer frame whose run did not open yet. It returns false for
+// a run that opened or ended. The caller holds m.mu.
+func (m *streamMux) hold(f agentwire.StreamFrame, now time.Time) bool {
+	run := m.runs[f.StreamID]
+	if run != nil && (f.Epoch < run.epoch || (f.Epoch == run.epoch && !run.opening)) {
+		return false
+	}
+	if f.Type == agentwire.StreamFrameClose {
+		return false
+	}
+	maps.DeleteFunc(m.held, func(_ string, h heldFrames) bool { return now.Sub(h.since) > heldFor })
+	h, ok := m.held[f.StreamID]
+	if !ok {
+		h.since = now
+	}
+	if len(h.frames) < maxEarlyFrames && (ok || len(m.held) < maxHeldStreams) {
+		h.frames = append(h.frames, f)
+		m.held[f.StreamID] = h
+	}
+	return true
 }
 
 // claim records epoch as the run of a stream. It returns false when the
@@ -101,7 +139,7 @@ func (m *streamMux) claim(id string, epoch int64) (bool, *stream) {
 			m.runOrder = m.runOrder[1:]
 		}
 	}
-	run.epoch = epoch
+	run.epoch, run.opening = epoch, true
 	return true, m.streams[id]
 }
 
@@ -229,7 +267,17 @@ func (m *streamMux) open(ctx context.Context, o agentwire.StreamOpen) {
 	st.touch()
 	m.mu.Lock()
 	m.streams[o.StreamID] = st
+	if run := m.runs[o.StreamID]; run != nil {
+		run.opening = false
+	}
+	held := m.held[o.StreamID]
+	delete(m.held, o.StreamID)
 	m.mu.Unlock()
+	if time.Since(held.since) <= heldFor {
+		for _, f := range held.frames {
+			m.handle(f)
+		}
+	}
 
 	go st.start(sctx, o)
 }
@@ -403,10 +451,14 @@ func (m *streamMux) source(ctx context.Context, st *stream, o agentwire.StreamOp
 }
 
 // handle takes a viewer frame that Nullify relayed. It drops a frame of
-// another epoch than the run, and a duplicate or stale input or resize
+// an earlier epoch than the run, and a duplicate or stale input or resize
 // frame of a sender.
 func (m *streamMux) handle(f agentwire.StreamFrame) {
 	m.mu.Lock()
+	if m.hold(f, time.Now()) {
+		m.mu.Unlock()
+		return
+	}
 	st := m.streams[f.StreamID]
 	run := m.runs[f.StreamID]
 	m.mu.Unlock()
