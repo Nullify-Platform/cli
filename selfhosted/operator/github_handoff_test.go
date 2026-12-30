@@ -241,8 +241,8 @@ func TestGitHubCreateForAnInstalledRelease(t *testing.T) {
 	require.NoError(t, err)
 	keyPEM := encodeRSAKeyPEM(t, key)
 	const (
-		earlier = `"appId":"111","appSlug":"nullify-old","clientId":"Iv1.old"`
-		same    = `"appId":"999","appSlug":"nullify-acme","clientId":"Iv1.new"`
+		earlier = `"appId":"111","appSlug":"nullify-old","clientId":"Iv1.old","installationId":"55"`
+		same    = `"appId":"999","appSlug":"nullify-acme","clientId":"Iv1.new","installationId":"101"`
 		dex     = `{"mode":"dex","dex":{"connectors":[{"type":"ldap","id":"l"},{"type":"github","id":"github","config":{"clientID":"Iv1.old","clientSecret":"$GITHUB_CLIENT_SECRET"}}]}}`
 		dexSet  = `'identity.dex.connectors=[{"id":"l","type":"ldap"},{"config":{"clientID":"Iv1.new","clientSecret":"$GITHUB_CLIENT_SECRET"},"id":"github","type":"github"}]'`
 		dexKey  = `{"mode":"dex","dex":{"connectors":[{"type":"ldap","config":{"bindPW":"made-dex-value"}},{"type":"github","config":{"clientID":"Iv1.old","clientSecret":"$GITHUB_CLIENT_SECRET"}}]}}`
@@ -250,7 +250,7 @@ func TestGitHubCreateForAnInstalledRelease(t *testing.T) {
 		fromEnv = `{"mode":"dex","dex":{"connectors":[{"type":"github","config":{"clientID":"$GITHUB_CLIENT_ID","clientSecret":"${GITHUB_CLIENT_SECRET}"}}]}}`
 		folded  = `{"mode":"dex","dex":{"connectors":[{"type":"github","config":{"clientId":"Iv1.new","clientSecret":"$GITHUB_CLIENT_SECRET"}}]}}`
 		again   = "Next: nullify selfhosted github create --apply --kube-context prod --no-browser --org acme"
-		adopt   = `config set --kube-context prod 'github.appId="999"' 'github.appSlug="nullify-acme"' 'github.clientId="Iv1.new"' --apply`
+		adopt   = `config set --kube-context prod 'github.appId="999"' 'github.appSlug="nullify-acme"' 'github.clientId="Iv1.new"' 'github.installationId="101"' --apply`
 	)
 	made := []string{"POST /app-manifests/good/conversions", "PATCH /app/hook/config"}
 	for _, tt := range []struct {

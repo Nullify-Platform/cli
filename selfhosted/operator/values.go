@@ -147,6 +147,7 @@ type chartValues struct {
 		ExistingSecret string `json:"existingSecret"`
 		OwnerID        scalar `json:"ownerId"`
 		OwnerType      string `json:"ownerType"`
+		InstallationID scalar `json:"installationId"`
 	} `json:"github"`
 	Admin struct {
 		Email   string `json:"email"`
@@ -679,6 +680,7 @@ type chartFacts struct {
 	PostgresHost           string            `json:"postgresHost"`
 	PostgresEnv            []any             `json:"postgresEnv"`
 	PreflightEnv           []any             `json:"preflightEnv"`
+	PreflightChecks        []string          `json:"preflightChecks"`
 	SchemaRunnerImage      string            `json:"schemaRunnerImage"`
 	SchemaRunnerPullPolicy string            `json:"schemaRunnerPullPolicy"`
 	Databases              []string          `json:"databases"`

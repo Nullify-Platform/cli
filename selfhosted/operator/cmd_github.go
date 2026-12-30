@@ -233,6 +233,7 @@ func githubVerifyCommand(s *settings) *cobra.Command {
 				values = &chartValues{}
 				values.GitHub.Enabled = true
 				values.GitHub.ExistingSecret = githubAppSecret
+				values.Identity.Mode = "dex"
 			}
 			if baseURL != "" {
 				origin, err := normalizeHTTPSOrigin(baseURL)
@@ -312,6 +313,9 @@ func loadGitHubCommandValues(ctx context.Context, k *kube, s *settings) (*chartV
 		}
 		if _, hasEnabled := valuesAt(raw, "github.enabled"); !hasEnabled {
 			values.GitHub.Enabled = true
+		}
+		if _, hasIdentityMode := valuesAt(raw, "identity.mode"); !hasIdentityMode && values.Identity.Mode == "" {
+			values.Identity.Mode = "dex"
 		}
 		return values, nil
 	}
@@ -503,6 +507,11 @@ func runGitHubCreate(ctx context.Context, cmd *cobra.Command, s *settings, o *gi
 		}
 		if instID > 0 {
 			summary.InstallationID = strconv.FormatInt(instID, 10)
+			if resolved.valuesOutput != "" {
+				if err := updateValuesOutputGitHub(resolved.valuesOutput, summary); err != nil {
+					return appSaved(conv, err, o.replace)
+				}
+			}
 		}
 	}
 
@@ -746,9 +755,10 @@ func (r resolvedGitHubCreate) dexCallbackURL() string {
 }
 
 // webhookOrigin is where GitHub sends the events: the public webhook host
-// for GitHub.com, and the private host for GitHub Enterprise Server.
+// for GitHub.com in direct mode, and the private host for relay mode or
+// GitHub Enterprise Server.
 func (r resolvedGitHubCreate) webhookOrigin() string {
-	if r.webhookHost != "" && isGitHubCom(r.baseURL) {
+	if r.webhooks == "direct" && r.webhookHost != "" && isGitHubCom(r.baseURL) {
 		return "https://" + r.webhookHost
 	}
 	return "https://" + r.domain

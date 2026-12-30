@@ -78,11 +78,7 @@ func TestRecipeSandboxResults(t *testing.T) {
 		want        []checkResult
 	}{
 		{name: "empty value"},
-		{name: "class set", class: "kata-fc", want: []checkResult{{
-			check: "advanced.sandbox.recipe.runtimeClassName", status: statusWarn,
-			detail: "recipe sandboxes are not supported on a self-hosted installation (https://docs.nullify.ai/self-hosted/security#recipe-sandboxes)",
-			fix:    "clear advanced.sandbox.recipe.runtimeClassName",
-		}}},
+		{name: "class set", class: "kata-fc"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -1602,9 +1602,10 @@ func TestMaintenanceCommandsPrintOneJSONDocument(t *testing.T) {
 			wantCalls: []string{
 				kubectlProd + "get deployment --selector app.kubernetes.io/instance=nullify -o json",
 				"helm --kube-context prod --namespace nullify list --deployed --failed --pending --superseded --uninstalling --uninstalled --filter ^nullify$ --output json",
-				kubectlProd + "get pods --selector app.kubernetes.io/instance=nullify -o json",
 				getValues,
 				kubectlProd + "get configmap nullify-operator -o json",
+				kubectlProd + "get configmap nullify-maintenance --ignore-not-found -o json",
+				kubectlProd + "get pods --selector app.kubernetes.io/instance=nullify -o json",
 				"kubectl --context prod --namespace nullify-jobs get jobs -o json",
 				getLease, getValues, kubectlProd + "get configmap nullify-maintenance --ignore-not-found -o json",
 			}},

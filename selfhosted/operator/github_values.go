@@ -35,6 +35,9 @@ func githubValuesOf(values *chartValues, summary GitHubCreateSummary) []githubVa
 		{key: "ownerId", value: summary.OwnerID, current: string(current.OwnerID)},
 		{key: "ownerType", value: summary.OwnerType, current: current.OwnerType},
 	}
+	if summary.InstallationID != "" {
+		found = append(found, githubValue{key: "installationId", value: summary.InstallationID, current: string(current.InstallationID)})
+	}
 	if !strings.EqualFold(summary.GitHubBaseURL, githubCom) || current.BaseURL != "" {
 		found = append(found, githubValue{key: "baseURL", value: summary.GitHubBaseURL, current: current.BaseURL})
 	}

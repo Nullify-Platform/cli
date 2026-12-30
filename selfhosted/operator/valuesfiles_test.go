@@ -139,7 +139,7 @@ func TestSetupMakesTheSecretOfAChangedAnswer(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 	appKey := encodeRSAKeyPEM(t, key)
-	flags := append(slices.Clone(eksAnswerFlags), "--github-app-slug", "nullify", "--github-owner-type", "Organization")
+	flags := append(slices.Clone(eksAnswerFlags), "--github-app-slug", "nullify", "--github-owner-type", "Organization", "--github-installation-id", "101")
 	flags[slices.Index(flags, "--github-private-key")+1] = "file:" + writeRSAKey(t, key)
 	made := []response{
 		secretGetResponse(githubAppSecret, map[string]string{"private-key": appKey, "webhook-secret": "hook", "client-secret": "client"}),

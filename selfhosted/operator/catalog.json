@@ -213,6 +213,7 @@
     "github.existingSecret",
     "github.ownerId",
     "github.ownerType",
+    "github.installationId",
     "admin",
     "billing.mode",
     "billing.cloud.installKeySecret",

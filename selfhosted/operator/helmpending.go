@@ -168,32 +168,43 @@ func (p *pendingRevision) explain(ctx context.Context, k *kube) error {
 	return fmt.Errorf("%w: %s, which a helm command that still runs or was killed leaves. %s When none runs, %s", ErrHelmPending, p.describe(k), findHelm, next)
 }
 
+// checkForResume inspects any pending Helm revision and verifies that it
+// belongs to the unfinished upgrade of j and is abandoned. It changes nothing.
+func checkForResume(ctx context.Context, k *kube, j *journal, timeout string, now time.Time) (*pendingRevision, *helmRecord, error) {
+	p, err := readPendingRevision(ctx, k)
+	if err != nil || p == nil {
+		return nil, nil, err
+	}
+	target := firstNonEmpty(j.ChartVersion, j.To)
+	record, err := readHelmRecord(ctx, k, p.Version)
+	switch {
+	case err != nil:
+		return p, nil, p.refuseResume(k, j, err.Error())
+	case p.Info.Status != pendingUpgrade:
+		return p, nil, p.refuseResume(k, j, "a helm upgrade did not make it")
+	case j.step(stepUpgrade).State == "" || p.Version <= j.FromRevision || p.Info.LastDeployed.Before(j.StartedAt.Truncate(time.Second)):
+		return p, nil, p.refuseResume(k, j, "the journal does not show that this upgrade made it")
+	case target == "" || record.chartVersion != target:
+		return p, nil, p.refuseResume(k, j, fmt.Sprintf("it has chart %s, and the upgrade is to chart %s", firstNonEmpty(record.chartVersion, "unknown"), firstNonEmpty(target, "unknown")))
+	}
+	if err := p.checkAbandoned(ctx, k, j, timeout, now); err != nil {
+		return p, nil, err
+	}
+	return p, record, nil
+}
+
 // freeForResume lets the upgrade of j continue after a helm upgrade that was
 // killed: it marks the pending revision failed, as helm itself does when an
 // upgrade fails, and helm upgrade then accepts the release. It refuses a
 // revision that is not certainly of that upgrade. Without apply, it changes
 // nothing. It reports whether it found a pending revision.
 func freeForResume(ctx context.Context, k *kube, j *journal, timeout string, apply bool, now time.Time) (bool, error) {
-	p, err := readPendingRevision(ctx, k)
+	p, record, err := checkForResume(ctx, k, j, timeout, now)
 	if err != nil || p == nil {
-		return false, err
-	}
-	target := firstNonEmpty(j.ChartVersion, j.To)
-	record, err := readHelmRecord(ctx, k, p.Version)
-	switch {
-	case err != nil:
-		return true, p.refuseResume(k, j, err.Error())
-	case p.Info.Status != pendingUpgrade:
-		return true, p.refuseResume(k, j, "a helm upgrade did not make it")
-	case j.step(stepUpgrade).State == "" || p.Version <= j.FromRevision || p.Info.LastDeployed.Before(j.StartedAt.Truncate(time.Second)):
-		return true, p.refuseResume(k, j, "the journal does not show that this upgrade made it")
-	case target == "" || record.chartVersion != target:
-		return true, p.refuseResume(k, j, fmt.Sprintf("it has chart %s, and the upgrade is to chart %s", firstNonEmpty(record.chartVersion, "unknown"), firstNonEmpty(target, "unknown")))
-	}
-	if err := p.checkAbandoned(ctx, k, j, timeout, now); err != nil {
-		return true, err
+		return p != nil, err
 	}
 	if !apply {
+		target := firstNonEmpty(j.ChartVersion, j.To)
 		_, _ = fmt.Fprintf(k.stdout, "dry run: %s, because the helm command of the earlier run was killed. With --apply, the CLI marks that revision failed in the record of helm, "+
 			"so that helm accepts an upgrade again, and then finishes the upgrade to chart %s. Nothing changed\n", p.describe(k), target)
 		return true, nil

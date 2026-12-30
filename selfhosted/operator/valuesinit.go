@@ -175,6 +175,7 @@ type answers struct {
 	githubClientID       string
 	githubOwnerID        string
 	githubOwnerType      string
+	githubInstallationID string
 	adminEmail           string
 	postgresMode         string
 	postgresProvider     string
@@ -225,6 +226,7 @@ type answers struct {
 	privateCAFile          string
 	bitbucketWorkspaceID   string
 	bitbucketWorkspaceName string
+	bitbucketAppKey        string
 	azureEntraTenantID     string
 	azureOrganizationID    string
 	azureOrganizationName  string
@@ -496,7 +498,7 @@ func (a *answers) questions() []question {
 		{field: &a.profile, flag: "profile", prompt: "Profile", choices: scaffoldProfiles, fallback: "minimal",
 			usage: "minimal (internal PostgreSQL and object store, one replica of each component), production (your PostgreSQL and object store) or airgapped"},
 		{field: &a.domain, flag: "domain", prompt: "Base DNS name (the app and the API at <domain>, the object store at blob.<domain>)"},
-		{field: &a.webhooks, flag: "webhooks", prompt: "Webhooks of GitHub and the other git servers", choices: webhookModes, fallback: "direct",
+		{field: &a.webhooks, flag: "webhooks", prompt: "Webhooks of GitHub and the other git servers", choices: webhookModes, fallback: a.webhooksDefault(),
 			usage: "direct (the git servers send webhooks to the install; GitHub.com and GitLab.com reach a public webhook ingress of its own, --webhook-host) " +
 				"or relay (they cannot: the install reads the GitHub deliveries and the changes of each relay connection itself, and nothing is public)"},
 		{field: &a.ingressMode, flag: "ingress-mode", prompt: "Routing", choices: ingressModes, fallback: "ingress", usage: "ingress (an Ingress) or gateway (Gateway API HTTPRoutes)"},
@@ -508,6 +510,9 @@ func (a *answers) questions() []question {
 	if a.ingressMode == "gateway" {
 		gatewayNamespace, _, _ := strings.Cut(a.gatewayParent, "/")
 		tlsDefault = "upstream"
+		if a.tlsMode == "" {
+			tlsChoices = []string{"secret", "upstream"}
+		}
 		qs = append(qs,
 			question{field: &a.gatewayParent, flag: "gateway-parent", prompt: "Gateway as namespace/name[/section]"},
 			question{field: &a.ingressPeerCIDRs, flag: "ingress-peer-cidrs", optional: true,
@@ -578,7 +583,9 @@ func (a *answers) questions() []question {
 			question{field: &a.bitbucketWorkspaceID, flag: "bitbucket-workspace-id", prompt: "UUID of the Bitbucket workspace (the tenant), from https://api.bitbucket.org/2.0/workspaces/<workspace>",
 				usage: "workspace id of the tenant: the UUID of the workspace on Bitbucket Cloud, or a stable id that you choose for Bitbucket Data Center"},
 			question{field: &a.bitbucketWorkspaceName, flag: "bitbucket-workspace-name", prompt: "Name of the workspace in its URL (bitbucket.org/<workspace>)",
-				usage: "name of the workspace in the URL of Bitbucket Cloud, or the display name of the tenant for Bitbucket Data Center"})
+				usage: "name of the workspace in the URL of Bitbucket Cloud, or the display name of the tenant for Bitbucket Data Center"},
+			question{field: &a.bitbucketAppKey, flag: "bitbucket-app-key", prompt: "Key of the Bitbucket Connect app (advanced.scm.bitbucket.appKey)", optional: true,
+				usage: "key of the Bitbucket Connect app (advanced.scm.bitbucket.appKey)"})
 	case scmAzureDevOps:
 		qs = append(qs,
 			question{field: &a.azureEntraTenantID, flag: "azure-tenant-id", prompt: "Entra tenant id of the Azure DevOps organization"},
@@ -598,6 +605,8 @@ func (a *answers) questions() []question {
 				prompt: "Personal access token of any person of the collection, to read its id one time; setup does not store it (empty: you type the id)"})
 		}
 		qs = append(qs,
+			question{field: &a.azureEntraTenantID, flag: "azure-tenant-id", prompt: "Tenant id of the Azure DevOps Server tenant (stable identifier)", optional: true,
+				usage: "Entra tenant id of the Azure DevOps organization, or a stable tenant identifier for Azure DevOps Server"},
 			question{field: &a.azureOrganizationID, flag: "azure-organization-id", prompt: "Id of the collection (instanceId of <collection URL>/_apis/connectionData)", usage: azureOrganizationIDUsage},
 			question{field: &a.azureOrganizationName, flag: "azure-organization-name", prompt: "Name of the collection", fallback: name, usage: azureOrganizationNameUsage})
 	case scmBitbucketDataCenter:
@@ -635,6 +644,7 @@ func (a *answers) questions() []question {
 			{field: &a.githubClientID, flag: "github-client-id", prompt: "GitHub App client id", optional: a.identityMode == "oidc" && a.valuesAnswered["github-app-id"]},
 			{field: &a.githubOwnerID, flag: "github-owner-id", prompt: "GitHub owner id of the organization or user (the tenant)"},
 			{field: &a.githubOwnerType, flag: "github-owner-type", prompt: "GitHub owner type", choices: ownerTypes, fallback: "Organization"},
+			{field: &a.githubInstallationID, flag: "github-installation-id", prompt: "GitHub App installation id on the tenant", optional: true},
 		}
 		if a.githubCreatePlanned() {
 			for i := range app {
@@ -1302,7 +1312,7 @@ func answerProblem(q question, answer string) string {
 	switch {
 	case q.choices != nil && !slices.Contains(q.choices, answer):
 		return fmt.Sprintf("%q is not one of %s", answer, strings.Join(q.choices, ", "))
-	case slices.Contains([]string{"github-owner-id", "github-app-id", "postgres-port"}, q.flag):
+	case slices.Contains([]string{"github-owner-id", "github-app-id", "github-installation-id", "postgres-port"}, q.flag):
 		if _, err := strconv.ParseUint(answer, 10, 64); err != nil {
 			return fmt.Sprintf("%q is not a number", answer)
 		}
@@ -1346,7 +1356,7 @@ func (a *answers) githubAppSteps() string {
 
 // readFromGitHubApp are the flags whose answers GitHub gives for an App id
 // and its private key.
-var readFromGitHubApp = []string{"--github-app-slug", "--github-client-id", "--github-owner-id", "--github-owner-type"}
+var readFromGitHubApp = []string{"--github-app-slug", "--github-client-id", "--github-owner-id", "--github-owner-type", "--github-installation-id"}
 
 // collect asks for every answer that no flag gave when p is a terminal,
 // fills defaults and checks the answers.
@@ -1489,7 +1499,7 @@ func (a *answers) askObjectStoreCIDRs(p *prompter) error {
 	if !a.needsObjectStoreCIDRs() || len(a.objectStoreCIDRs) > 0 || p == nil {
 		return nil
 	}
-	answer, err := p.ask(question{flag: "object-store-cidr", prompt: "CIDRs of the object store " + a.objectStoreEndpoint() +
+	answer, err := p.askValid(question{flag: "object-store-cidr", prompt: "CIDRs of the object store " + a.objectStoreEndpoint() +
 		", comma-separated (the sandbox guests have no public egress and reach it only at these addresses)"})
 	if err != nil {
 		return err
@@ -1540,7 +1550,7 @@ func (a *answers) validateObjectStoreCIDRs() error {
 func (a *answers) refuseMixedSourceControl() error {
 	github := map[string]string{
 		"github-base-url": a.githubBaseURL, "github-app-id": a.githubAppID, "github-app-slug": a.githubAppSlug, "github-client-id": a.githubClientID,
-		"github-owner-id": a.githubOwnerID, "github-owner-type": a.githubOwnerType, "dex-github-org": a.dexGitHubOrg,
+		"github-owner-id": a.githubOwnerID, "github-owner-type": a.githubOwnerType, "github-installation-id": a.githubInstallationID, "dex-github-org": a.dexGitHubOrg,
 	}
 	for _, flag := range []string{"github-private-key", "github-webhook-secret", "github-client-secret"} {
 		github[flag] = *a.secretInput(flag)
@@ -1561,10 +1571,11 @@ func (a *answers) refuseMixedSourceControl() error {
 		{"GitLab", gitlab, a.scm == scmGitLab},
 		{"Bitbucket", map[string]string{"bitbucket-workspace-id": a.bitbucketWorkspaceID, "bitbucket-workspace-name": a.bitbucketWorkspaceName},
 			a.scm == scmBitbucketDataCenter || a.scm == scmBitbucketCloud},
+		{"Bitbucket Cloud", map[string]string{"bitbucket-app-key": a.bitbucketAppKey}, a.scm == scmBitbucketCloud},
 		{"Bitbucket Data Center", map[string]string{"scm-host": a.scmHosts}, a.scm == scmBitbucketDataCenter},
-		{"Azure DevOps", map[string]string{"azure-organization-id": a.azureOrganizationID, "azure-organization-name": a.azureOrganizationName},
+		{"Azure DevOps", map[string]string{"azure-tenant-id": a.azureEntraTenantID, "azure-organization-id": a.azureOrganizationID, "azure-organization-name": a.azureOrganizationName},
 			a.scm == scmAzureDevOps || a.scm == scmAzureDevOpsServer},
-		{"Azure DevOps Services", map[string]string{"azure-tenant-id": a.azureEntraTenantID, "azure-devops-client-id": a.azureDevOpsClientID,
+		{"Azure DevOps Services", map[string]string{"azure-devops-client-id": a.azureDevOpsClientID,
 			"azure-devops-client-secret": *a.secretInput("azure-devops-client-secret")}, a.scm == scmAzureDevOps},
 		{"Azure DevOps Server", map[string]string{"azure-collection-url": a.azureCollectionURL, "azure-token": *a.secretInput("azure-token")}, a.scm == scmAzureDevOpsServer},
 		{"private server", map[string]string{"scm-cidrs": a.scmCIDRs, "scm-ca-file": a.scmCAFile}, a.privateServer()},
@@ -1713,10 +1724,10 @@ func (a *answers) validate() error {
 	if strings.Contains(a.domain, "://") || strings.Contains(a.domain, "/") {
 		return invalid("--domain %q is a DNS name, not a URL", a.domain)
 	}
-	if _, err := mail.ParseAddress(a.adminEmail); err != nil && (a.adminEmail != "" || !a.valuesAnswered["admin-email"]) {
+	if _, err := mail.ParseAddress(a.adminEmail); err != nil && (a.adminEmail != "" || !(a.valuesAnswered["admin-email"] || (a.identityMode == "oidc" && a.adminGroup != ""))) {
 		return invalid("--admin-email %q is not an email address", a.adminEmail)
 	}
-	for flag, number := range map[string]string{"github-owner-id": a.githubOwnerID, "github-app-id": a.githubAppID, "postgres-port": a.postgresPort} {
+	for flag, number := range map[string]string{"github-owner-id": a.githubOwnerID, "github-app-id": a.githubAppID, "github-installation-id": a.githubInstallationID, "postgres-port": a.postgresPort} {
 		if _, err := strconv.ParseUint(number, 10, 64); number != "" && err != nil {
 			return invalid("--%s %q is not a number", flag, number)
 		}
@@ -2058,12 +2069,19 @@ func (a *answers) needsOIDC() bool {
 	return a.scm == scmBitbucketCloud || a.scm == scmAzureDevOps || a.connectedServer()
 }
 
+func (a *answers) webhooksDefault() string {
+	if a.scm == scmAzureDevOpsServer {
+		return "relay"
+	}
+	return "direct"
+}
+
 // sourceControlAdvanced adds the tenant and the settings of the source control
 // system to advanced. The values of GitHub are in github. The chart holds no
 // credential of a system that an administrator connects in the web app.
 func (a *answers) sourceControlAdvanced(advanced map[string]any) {
-	server := func(hosts []string) map[string]any {
-		return map[string]any{"hosts": hosts, "privateCIDRs": a.serverCIDRs()}
+	server := func() map[string]any {
+		return map[string]any{"privateCIDRs": a.serverCIDRs()}
 	}
 	bitbucket := map[string]any{"workspaceId": strings.Trim(a.bitbucketWorkspaceID, "{}")}
 	if a.bitbucketWorkspaceName != "" {
@@ -2076,18 +2094,24 @@ func (a *answers) sourceControlAdvanced(advanced map[string]any) {
 		a.gitlabAdvanced(advanced)
 	case scmBitbucketCloud:
 		advanced["tenant"] = map[string]any{"provider": "Bitbucket", "bitbucket": bitbucket}
-		advanced["scm"] = map[string]any{"bitbucket": map[string]any{"enabled": true}}
+		bb := map[string]any{"enabled": true}
+		if a.bitbucketAppKey != "" {
+			bb["appKey"] = a.bitbucketAppKey
+		}
+		advanced["scm"] = map[string]any{"bitbucket": bb}
 	case scmBitbucketDataCenter:
 		advanced["tenant"] = map[string]any{"provider": "Bitbucket", "bitbucket": bitbucket}
-		advanced["scm"] = map[string]any{"bitbucketDataCenter": server(splitList(a.scmHosts))}
+		advanced["scm"] = map[string]any{"bitbucketDataCenter": server()}
 	case scmAzureDevOps:
 		organization["tenantId"] = a.azureEntraTenantID
 		advanced["tenant"] = map[string]any{"provider": "Azure", "azureDevOps": organization}
 		advanced["scm"] = map[string]any{"azureDevOps": map[string]any{"enabled": true, "tenantId": a.azureEntraTenantID, "clientId": a.azureDevOpsClientID, "existingSecret": azureDevOpsSecret}}
 	case scmAzureDevOpsServer:
-		host, _ := splitCollection(a.azureCollectionURL)
+		if a.azureEntraTenantID != "" {
+			organization["tenantId"] = a.azureEntraTenantID
+		}
 		advanced["tenant"] = map[string]any{"provider": "Azure", "azureDevOps": organization}
-		advanced["scm"] = map[string]any{"azureDevOpsServer": server(splitList(host))}
+		advanced["scm"] = map[string]any{"azureDevOpsServer": server()}
 	}
 }
 
@@ -2256,6 +2280,9 @@ func (a *answers) githubValues() map[string]any {
 	if a.githubAppSlug != "" {
 		github["appSlug"] = a.githubAppSlug
 	}
+	if a.githubInstallationID != "" {
+		github["installationId"] = a.githubInstallationID
+	}
 	return github
 }
 
@@ -2333,18 +2360,26 @@ func valuesInit(k *kube, p *prompter, out io.Writer, a *answers) error {
 // nextSteps prints the commands that create the namespace and the Secrets of
 // the values file; nullify selfhosted install --create-secrets runs the same steps.
 func (a *answers) nextSteps(k *kube) string {
+	target := *k
+	if target.namespace == "" {
+		target.namespace = "nullify"
+	}
 	lines := []string{
 		"Create the namespace and these Secrets (or run nullify selfhosted install --create-secrets --apply), then nullify selfhosted secrets init -f " + a.output +
 			" --apply (the install keys; nullify selfhosted install runs it too) and nullify selfhosted doctor -f " + a.output + ":",
-		"  kubectl" + k.clusterFlags("--context") + " create namespace " + k.namespace,
-		"  kubectl" + k.clusterFlags("--context") + " label namespace " + k.namespace + " pod-security.kubernetes.io/enforce=restricted",
+		"  kubectl" + target.clusterFlags("--context") + " create namespace " + target.namespace,
+		"  kubectl" + target.clusterFlags("--context") + " label namespace " + target.namespace + " pod-security.kubernetes.io/enforce=restricted",
 	}
 	for _, spec := range a.secrets() {
 		var sources []string
 		for _, key := range spec.keys {
 			switch {
 			case spec.tls:
-				sources = append(sources, "--"+strings.TrimPrefix(key.key, "tls.")+"=<"+key.prompt+">")
+				flag := "--" + strings.TrimPrefix(key.key, "tls.")
+				if key.key == "tls.crt" {
+					flag = "--cert"
+				}
+				sources = append(sources, flag+"=<"+key.prompt+">")
 			case key.file && key.flag == "":
 				sources = append(sources, "--from-file="+key.key+"="+key.path)
 			case key.file:
@@ -2364,10 +2399,10 @@ func (a *answers) nextSteps(k *kube) string {
 		case spec.tls:
 			kind = "secret tls"
 		}
-		lines = append(lines, "  "+k.kubectlHint("create "+kind+" "+spec.name+" "+strings.Join(sources, " ")))
+		lines = append(lines, "  "+target.kubectlHint("create "+kind+" "+spec.name+" "+strings.Join(sources, " ")))
 	}
 	if a.keysSecret != "" {
-		lines = append(lines, "  "+k.kubectlHint("apply -f "+a.keysSecret)+"   # the wrapping key; keep a copy offline")
+		lines = append(lines, "  "+target.kubectlHint("apply -f "+a.keysSecret)+"   # the wrapping key; keep a copy offline")
 	}
 	if a.storeWorkloadIdentity() {
 		lines = append(lines, "Object store: the release makes no buckets, and gives its cloud identity no access. Do both before the install; the preview of nullify selfhosted setup -f "+a.output+" lists the names.")
@@ -2378,7 +2413,7 @@ func (a *answers) nextSteps(k *kube) string {
 	app := "https://" + a.domain
 	switch a.scm {
 	case scmGitLab:
-		return strings.Join(append(lines, a.gitlabSteps(k, app)...), "\n") + "\n"
+		return strings.Join(append(lines, a.gitlabSteps(&target, app)...), "\n") + "\n"
 	case scmBitbucketDataCenter:
 		return strings.Join(append(lines, a.bitbucketDataCenterSteps(app)...), "\n") + "\n"
 	case scmBitbucketCloud, scmAzureDevOps, scmAzureDevOpsServer:
@@ -2418,7 +2453,7 @@ func (a *answers) bitbucketDataCenterSteps(app string) []string {
 // connects in the web app.
 func (a *answers) connectSteps(app string) []string {
 	connect := map[string]string{
-		scmBitbucketCloud:    "Bitbucket Cloud: after the install, connect the workspace " + a.bitbucketWorkspaceName + " with an access token of the workspace",
+		scmBitbucketCloud:    "Bitbucket Cloud: after the install, install the Bitbucket Connect app from " + a.webhookOrigin(app) + "/api/core/bitbucket/descriptor for workspace " + a.bitbucketWorkspaceName + ", then verify the connection",
 		scmAzureDevOps:       "Azure DevOps: add the Entra app " + a.azureDevOpsClientID + " to the organization " + a.azureOrganizationName + ". After the install, connect the organization",
 		scmAzureDevOpsServer: "Azure DevOps Server: after the install, connect the collection " + a.azureCollectionURL + " with a personal access token",
 	}[a.scm]
