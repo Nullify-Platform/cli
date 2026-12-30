@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/nullify-platform/cli/internal/api"
+	"github.com/nullify-platform/cli/internal/findings"
 	"github.com/nullify-platform/cli/internal/seccmd"
 
 	mcplib "github.com/mark3labs/mcp-go/mcp"
@@ -17,7 +18,7 @@ func registerResources(s *server.MCPServer, c *api.Client, d Defaults) {
 		mcplib.Resource{
 			URI:         "nullify://posture",
 			Name:        "Security Posture",
-			Description: "Current security posture summary across all finding types",
+			Description: "Current security posture summary across all finding types. " + findings.PushScopeDescription,
 			MIMEType:    "application/json",
 		},
 		func(ctx context.Context, request mcplib.ReadResourceRequest) ([]mcplib.ResourceContents, error) {

@@ -68,7 +68,7 @@ func registerPostureSummaryTool(s *server.MCPServer, c *api.Client, d Defaults) 
 		readOnlyTool("get_security_posture_summary",
 			mcp.WithDescription("High-level security posture across all scanner types: the number of open findings of each type by severity (critical, high, medium, low), and the totals. Typically the first tool to call to understand overall state. "+
 				"Scope org counts every repository of the organization. Scope repo counts the repository argument, else the repository this server started with. With no scope, the counts cover the repository argument, else the server's repository, else every repository. "+
-				"The scope, repository and scopeDetail fields of the result always say which findings were counted. "+findingsSearchScope),
+				"The scope, repository and scopeDetail fields of the result always say which findings were counted. "+findings.PushScopeDescription+" Findings whose triage has not finished or has failed are counted with the severity that the scanner reported."),
 			mcp.WithString("scope", mcp.Description("repo for one repository, org for every repository"), mcp.Enum(scopeRepo, scopeOrg)),
 			mcp.WithString("repository", mcp.Description(repositoryFilterHelp+" Pass * for every repository.")),
 		),
@@ -151,10 +151,11 @@ func countCell(ctx context.Context, c *api.Client, d Defaults, repo string, cell
 		repository = d.searchRepository(repo, apiTypes)
 	}
 	count, err := findings.Count(ctx, c, findings.SearchOptions{
-		APITypes:   apiTypes,
-		Severity:   cell.severity,
-		Status:     "open",
-		Repository: repository,
+		APITypes:     apiTypes,
+		Severity:     cell.severity,
+		Status:       "open",
+		MetricStates: findings.OpenMetricStates,
+		Repository:   repository,
 	})
 	return postureCell{typeIndex: cell.typeIndex, severity: cell.severity, count: count, err: err}
 }
