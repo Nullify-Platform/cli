@@ -25,14 +25,19 @@ const (
 	someJobs    = `{"items":[{"metadata":{"name":"nullify-vulndb-osv-1","ownerReferences":[{"kind":"CronJob","name":"nullify-vulndb-osv"}]},"status":{"active":1}},{"metadata":{"name":"other-1","ownerReferences":[{"kind":"CronJob","name":"nullify-2-backup"}]},"status":{"active":1}},{"metadata":{"name":"nullify-migrate","labels":{"app.kubernetes.io/instance":"nullify","app.kubernetes.io/name":"nullify"}},"status":{"succeeded":1,"conditions":[{"type":"Complete","status":"True"}]}},{"metadata":{"name":"redis-seed","labels":{"app.kubernetes.io/instance":"nullify","app.kubernetes.io/name":"redis"}},"status":{"active":1}}]}`
 	taskJobs    = `{"items":[{"metadata":{"name":"sast-1","labels":{"nullify.io/job-class":"task","nullify.io/job-owner":"nullify"}},"status":{"active":0}},{"metadata":{"name":"other-sast-1","labels":{"nullify.io/job-class":"task","nullify.io/job-owner":"nullify-2"}},"status":{"active":1}}]}`
 	noItems     = `{"items":[]}`
+	shards      = `{"items":[{"metadata":{"name":"nullify-gitmirror-shard"},"spec":{"replicas":3,"template":{"metadata":{"labels":{"app.kubernetes.io/component":"gitmirror-shard"}}}}},{"metadata":{"name":"nullify-postgresql"},"spec":{"replicas":1,"template":{"metadata":{"labels":{"app.kubernetes.io/component":"postgresql"}}}}}]}`
+	stoppedSets = `{"items":[{"metadata":{"name":"nullify-gitmirror-shard","annotations":{"nullify.io/replicas-before-restore":"3"}},"spec":{"replicas":0,"template":{"metadata":{"labels":{"app.kubernetes.io/component":"gitmirror-shard"}}}}},{"metadata":{"name":"nullify-postgresql"},"spec":{"replicas":1,"template":{"metadata":{"labels":{"app.kubernetes.io/component":"postgresql"}}}}}]}`
 	runningPods = `{"items":[{"metadata":{"name":"nullify-api-0"}}]}`
 
 	owned           = selector + ",app.kubernetes.io/name=nullify"
 	listCronJobs    = kctl + "get cronjobs " + owned + " -o json"
 	listBackfill    = kctl + "get cronjobs " + selector + ",app.kubernetes.io/component=backfill -o json"
 	listDeployments = kctl + "get deployments " + owned + " -o json"
+	listSets        = kctl + "get statefulset " + owned + " -o json"
 	podFilter       = " --field-selector status.phase!=Succeeded,status.phase!=Failed -o json"
 	listDeployPods  = kctl + "get pods " + owned + ",nullify.io/workload=true,app.kubernetes.io/component!=toolbox,!cnpg.io/cluster,!batch.kubernetes.io/job-name" + podFilter
+	listShardPods   = kctl + "get pods " + owned + ",app.kubernetes.io/component in (gitmirror-shard)" + podFilter
+	listCronJobPods = kctl + "get pods --selector batch.kubernetes.io/job-name in (nullify-vulndb-osv-1)" + podFilter
 	listPods        = kctl + "get pods " + owned + ",nullify.io/workload=true,app.kubernetes.io/component!=toolbox,!cnpg.io/cluster" + podFilter
 )
 
@@ -44,15 +49,19 @@ var stopCalls = []string{
 	kctl + `patch cronjob/nullify-vulndb-osv --type=merge --patch {"metadata":{"annotations":{"nullify.io/suspend-before-restore":"false"}},"spec":{"suspend":true}}`,
 	listDeployments,
 	kctl + `patch deployment/nullify-api --type=merge --patch {"metadata":{"annotations":{"nullify.io/replicas-before-restore":"2"}},"spec":{"replicas":0}}`,
+	listSets,
+	kctl + `patch statefulset/nullify-gitmirror-shard --type=merge --patch {"metadata":{"annotations":{"nullify.io/replicas-before-restore":"3"}},"spec":{"replicas":0}}`,
 	listDeployPods,
 }
 
 var jobCalls = []string{
+	listShardPods,
 	kctl + "get jobs -o json",
 	kctl + "delete job nullify-vulndb-osv-1 --ignore-not-found --wait=false",
 	jobsKctl + "get jobs -o json",
 	jobsKctl + "delete job sast-1 --ignore-not-found --wait=false",
 	listPods,
+	listCronJobPods,
 	jobsKctl + "get pods --selector nullify.io/job-owner=nullify" + podFilter,
 	kctl + "get jobs -o json",
 	jobsKctl + "get jobs -o json",
@@ -72,8 +81,8 @@ func TestReplaceData(t *testing.T) {
 		{match: kctl + "get jobs*", out: someJobs, next: noItems},
 	}
 	restarted := []response{{match: "kubectl*get pods*", out: noItems}, {match: jobsKctl + "get jobs*", out: taskJobs}, {match: kctl + "get jobs*", out: someJobs, next: noItems}}
-	original := append([]response{{match: kctl + "get cronjobs*", out: cronJobs}, {match: kctl + "get deployments*", out: apiDeploy}}, stopped...)
-	retried := append([]response{{match: kctl + "get cronjobs*", out: stoppedCron}, {match: kctl + "get deployments*", out: stoppedAPI}}, stopped...)
+	original := append([]response{{match: kctl + "get cronjobs*", out: cronJobs}, {match: kctl + "get deployments*", out: apiDeploy}, {match: kctl + "get statefulset*", out: shards}}, stopped...)
+	retried := append([]response{{match: kctl + "get cronjobs*", out: stoppedCron}, {match: kctl + "get deployments*", out: stoppedAPI}, {match: kctl + "get statefulset*", out: stoppedSets}}, stopped...)
 	tests := []struct {
 		name      string
 		responses []response
@@ -98,6 +107,8 @@ func TestReplaceData(t *testing.T) {
 				kctl + `patch cronjob/nullify-vulndb-osv --type=merge --patch {"metadata":{"annotations":{}},"spec":{"suspend":true}}`,
 				listDeployments,
 				kctl + `patch deployment/nullify-api --type=merge --patch {"metadata":{"annotations":{}},"spec":{"replicas":0}}`,
+				listSets,
+				kctl + `patch statefulset/nullify-gitmirror-shard --type=merge --patch {"metadata":{"annotations":{}},"spec":{"replicas":0}}`,
 				listDeployPods,
 			}, jobCalls, []string{
 				kctl + "delete jobs " + selector + ",nullify.io/migration-key --cascade=foreground --timeout=10m",
@@ -109,6 +120,9 @@ func TestReplaceData(t *testing.T) {
 				listDeployments,
 				kctl + `patch deployment/nullify-api --type=merge --patch {"metadata":{"annotations":{"nullify.io/replicas-before-restore":null}},"spec":{"replicas":2}}`,
 				kctl + "rollout status deployment/nullify-api --timeout=10m",
+				listSets,
+				kctl + `patch statefulset/nullify-gitmirror-shard --type=merge --patch {"metadata":{"annotations":{"nullify.io/replicas-before-restore":null}},"spec":{"replicas":3}}`,
+				kctl + "rollout status statefulset/nullify-gitmirror-shard --timeout=10m",
 				listCronJobs,
 				kctl + `patch cronjob/nullify-backup --type=merge --patch {"metadata":{"annotations":{"nullify.io/suspend-before-restore":null}},"spec":{"suspend":true}}`,
 				kctl + `patch cronjob/nullify-vulndb-osv --type=merge --patch {"metadata":{"annotations":{"nullify.io/suspend-before-restore":null}},"spec":{"suspend":false}}`,
@@ -410,8 +424,8 @@ func TestAMaintenanceStopKeepsTheDeploymentsThatServe(t *testing.T) {
 	}
 }
 
-// TestAStopIncludesTheRelays checks the Deployments that use the database without the
-// label of the workloads.
+// TestAStopIncludesTheRelays checks that a stop scales the Deployments that use the
+// database without the label of the workloads, and waits for their Pods.
 func TestAStopIncludesTheRelays(t *testing.T) {
 	deployment := func(component string) string {
 		return `{"items":[{"metadata":{"name":"nullify-` + component + `"},"spec":{"replicas":1,"template":{"metadata":{"labels":{"app.kubernetes.io/component":"` + component + `"}}}}}]}`
@@ -422,7 +436,8 @@ func TestAStopIncludesTheRelays(t *testing.T) {
 	}{
 		{component: "github-delivery-poller", want: true},
 		{component: "scm-relay", want: true},
-		{component: "dex"},
+		{component: "dex", want: true},
+		{component: "gitmirror-router"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.component, func(t *testing.T) {
@@ -437,7 +452,7 @@ func TestAStopIncludesTheRelays(t *testing.T) {
 
 			logged := strings.Join(loggedCalls(t, calls), "\n")
 			require.Equal(t, tt.want, strings.Contains(logged, "patch deployment/nullify-"+tt.component))
-			require.Equal(t, tt.want, strings.Contains(logged, "app.kubernetes.io/component in (github-delivery-poller,scm-relay)"))
+			require.Equal(t, tt.want, strings.Contains(logged, "get pods "+owned+",app.kubernetes.io/component in ("+tt.component+")"))
 		})
 	}
 }

@@ -18,7 +18,7 @@ func TestUpgradeResumeRefusesTheChoicesOfTheJournal(t *testing.T) {
 		{name: "--no-rollback adds to the journal", options: upgradeOptions{noRollback: true}},
 		{name: "--allow-data-store-change adds to the journal", options: upgradeOptions{allowDataStoreChange: true}},
 		{name: "--no-backup", options: upgradeOptions{noBackup: true}, wantErr: ErrInvalidOption},
-		{name: "--backup-skip-databases", options: upgradeOptions{backup: backupOptions{skipDatabases: true}}, wantErr: ErrInvalidOption},
+		{name: "--backup-skip-databases depends on the steps of the journal", options: upgradeOptions{backup: backupOptions{skipDatabases: true}}},
 		{name: "--backup-include-vuln-database", options: upgradeOptions{backupVulnDatabase: true}, wantErr: ErrInvalidOption},
 		{name: "--backup-skip-vuln-database", options: upgradeOptions{backupSkipVulnDatabase: true}, wantErr: ErrInvalidOption},
 		{name: "--backup-recipient", options: upgradeOptions{backup: backupOptions{recipient: "cert.pem"}}, wantErr: ErrInvalidOption},
