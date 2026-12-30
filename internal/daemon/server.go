@@ -1189,7 +1189,7 @@ func (s *Server) CreateSession(req CreateSessionRequest) (SessionInfo, error) {
 		return SessionInfo{}, err
 	}
 	if hooks != nil {
-		args = append(args, hooks.Args...)
+		args = hooks.addTo(args, req.Args)
 		req.PTY = true
 		req.Env = mergeEnv(req.Env, hooks.Env)
 		sess.hooks = hooks

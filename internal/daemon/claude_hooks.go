@@ -335,8 +335,8 @@ func (s *Server) claudeHooks(id, workDir, prompt string) (*processHooks, error) 
 	hs.mu.Unlock()
 
 	args := []string{
-		"--settings", settingsPath,
 		"--mcp-config", channelPath,
+		"--settings", settingsPath,
 		"--dangerously-load-development-channels", "server:" + claudeChannelName,
 	}
 	args = append(args, policy...)

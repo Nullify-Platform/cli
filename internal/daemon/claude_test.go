@@ -744,8 +744,8 @@ func TestClaudeHooksLaunchAndHookSocket(t *testing.T) {
 	require.NoError(t, err)
 	sessDir := filepath.Join(base, "sessions", "s1")
 	require.Equal(t, []string{
-		"--settings", filepath.Join(sessDir, "claude-hooks.json"),
 		"--mcp-config", filepath.Join(sessDir, "claude-channel.json"),
+		"--settings", filepath.Join(sessDir, "claude-hooks.json"),
 		"--dangerously-load-development-channels", "server:nullify_agent",
 	}, hooks.Args)
 	require.Equal(t, map[string]string{ClaudeSocketEnv: filepath.Join(base, "agent.sock"), ClaudeSessionEnv: "s1"}, hooks.Env)

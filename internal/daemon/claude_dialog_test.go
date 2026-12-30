@@ -211,6 +211,47 @@ func TestAMachineThatRequiresApprovalsStartsTheAgentInAModeThatAsks(t *testing.T
 	}
 }
 
+// Claude Code reads what follows "--" as text, so the settings of the daemon
+// go before it.
+func TestTheArgumentsOfAPersonKeepTheSettingsOfTheDaemon(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{name: "no arguments", want: []string{"--permission-mode", "default", "HOOKS"}},
+		{name: "options", args: []string{"--verbose"}, want: []string{"--permission-mode", "default", "--verbose", "HOOKS"}},
+		{name: "the end of the options", args: []string{"--"}, want: []string{"--permission-mode", "default", "HOOKS", "--"}},
+		{name: "text after the options", args: []string{"--verbose", "--", "fix it"}, want: []string{"--permission-mode", "default", "--verbose", "HOOKS", "--", "fix it"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bin, out := t.TempDir(), filepath.Join(t.TempDir(), "args")
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\ntest \"$1\" = --version && exit\nprintf '%s\\n' \"$@\" > \"$ARGS_OUT.tmp\" && mv \"$ARGS_OUT.tmp\" \"$ARGS_OUT\"\n"), 0o700))
+			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+			t.Setenv("ARGS_OUT", out)
+			store := agentlink.Store{Dir: t.TempDir()}
+			require.NoError(t, store.SaveConfig(agentlink.Config{RequireApprovals: true}))
+			base := shortTempDir(t)
+			srv, err := NewServer(ServerOptions{BaseDir: base, NullifyBin: "nullify", Agents: &store})
+			require.NoError(t, err)
+			require.NoError(t, srv.Start())
+			t.Cleanup(func() { _ = srv.Stop() })
+
+			_, err = srv.CreateSession(CreateSessionRequest{ID: "s1", Agent: "claude-code", WorkDir: t.TempDir(), Args: tt.args})
+
+			require.NoError(t, err)
+			require.Eventually(t, func() bool { _, err := os.Stat(out); return err == nil }, 10*time.Second, 20*time.Millisecond)
+			got, err := os.ReadFile(out)
+			require.NoError(t, err)
+			dir := filepath.Join(base, "sessions", "s1")
+			hooks := strings.Join([]string{"--mcp-config", filepath.Join(dir, "claude-channel.json"), "--settings", filepath.Join(dir, "claude-hooks.json"),
+				"--dangerously-load-development-channels", "server:" + claudeChannelName, "--managed-settings", claudeAskSettings}, "\n")
+			require.Equal(t, tt.want, strings.Split(strings.TrimSpace(strings.Replace(string(got), hooks, "HOOKS", 1)), "\n"))
+		})
+	}
+}
+
 func TestARequestWithOneAnswerCanStopTheSession(t *testing.T) {
 	req, stops := withStopOption(agentwire.Request{Options: []agentwire.RequestOption{{ID: "answered"}}})
 	require.True(t, stops)
